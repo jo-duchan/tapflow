@@ -68,14 +68,34 @@ LINK = re.compile(r'\]\(([^)]+)\)')
 HEAD = re.compile(r'^#{1,6} ')
 
 
+def heading_lines(text):
+    """Line numbers of the H2–H6 headings, skipping fenced code (a `## Example` inside ``` is not a heading)."""
+    out, fence = [], None
+    for i, l in enumerate(text.split('\n')):
+        m = re.match(r'^\s*(`{3,}|~{3,})', l)
+        if m and (fence is None or m.group(1)[0] == fence[0] and len(m.group(1)) >= len(fence)):
+            fence = None if fence else m.group(1)
+            continue
+        if fence is None and HEAD.match(l) and not l.startswith('# '):
+            out.append(i)
+    return out
+
+
 def heading_ids(text):
     """Each heading's id in order: the explicit {#id}, else VitePress's slug of its text."""
+    lines = text.split('\n')
     out = []
-    for l in text.split('\n'):
-        if HEAD.match(l) and not l.startswith('# '):
-            m = re.search(r'\{#([^}]+)\}\s*$', l)
-            out.append(m.group(1) if m else slug(l))
+    for i in heading_lines(text):
+        m = re.search(r'\{#([^}]+)\}\s*$', lines[i])
+        out.append(m.group(1) if m else slug(lines[i]))
     return out
+
+
+def with_id(text, line_no, hid):
+    """`text` with `{#hid}` appended to one line, addressed by number: two headings translated alike stay apart."""
+    lines = text.split('\n')
+    lines[line_no] = f'{lines[line_no]} {{#{hid}}}'
+    return '\n'.join(lines)
 
 
 def ko_link(target, page):
@@ -132,11 +152,11 @@ def restore(new, old, page):
         # A new page: nothing to restore from. Keep the translation's own <a id>s (checked against EN in apply),
         # and give each heading the EN id, so `#setup` links still land once `## Setup` reads `## 설정`.
         en_ids = heading_ids((DOCS / f'{page}.md').read_text())
-        nh = [l for l in new.split('\n') if HEAD.match(l) and not l.startswith('# ')]
-        assert len(nh) == len(en_ids), f'{page}: {len(nh)} headings translated vs {len(en_ids)} in EN'
-        for n, eid in zip(nh, en_ids):
-            if '{#' not in n:
-                new = new.replace(n, f'{n} {{#{eid}}}', 1)
+        idx, lines = heading_lines(new), new.split('\n')
+        assert len(idx) == len(en_ids), f'{page}: {len(idx)} headings translated vs {len(en_ids)} in EN'
+        for i, eid in zip(idx, en_ids):
+            if '{#' not in lines[i]:
+                new = with_id(new, i, eid)
         return re.sub(r'\n{3,}', '\n\n', new)
     # 2. <a id> blocks, put back before the same content block they preceded in KO
     ob, nb = blocks(old), [b for b in blocks(new) if not is_anchor_block(b)]
@@ -160,22 +180,24 @@ def restore(new, old, page):
     git = lambda rel: subprocess.run(['git', 'show', f'HEAD:docs/{rel}'], cwd=ROOT, capture_output=True, text=True).stdout
     en_now = heading_ids((DOCS / f'{page}.md').read_text())
     en_old = heading_ids(git(f'{page}.md'))
-    ko_old = [l for l in old.split('\n') if HEAD.match(l) and not l.startswith('# ')]
-    nh = [l for l in new.split('\n') if HEAD.match(l) and not l.startswith('# ')]
-    assert len(nh) == len(en_now), f'{page}: {len(nh)} headings translated vs {len(en_now)} in EN'
+    old_lines = old.split('\n')
+    ko_old = [old_lines[i] for i in heading_lines(old)]
+    idx, lines = heading_lines(new), new.split('\n')
+    assert len(idx) == len(en_now), f'{page}: {len(idx)} headings translated vs {len(en_now)} in EN'
     assert len(en_old) == len(ko_old), f'{page}: EN and KO at HEAD have different heading counts'
     # An explicit KO id (`{#설정}`, kept where the EN heading has none) is restored as written; a KO heading
     # without one gets its old slug pinned when the wording changed. A translated heading that carries the
     # EN `{#id}` already matches (EN and KO explicit ids are the same, docsLocaleParity).
-    for n, eid in zip(nh, en_now):
+    for i, eid in zip(idx, en_now):
+        n = lines[i]
         if '{#' in n or eid not in en_old:
             continue
         o = ko_old[en_old.index(eid)]
         explicit = re.search(r'\{#([^}]+)\}\s*$', o)
         if explicit:
-            new = new.replace(n, f'{n} {{#{explicit.group(1)}}}', 1)
+            new = with_id(new, i, explicit.group(1))
         elif o != n:
-            new = new.replace(n, f'{n} {{#{slug(o)}}}', 1)
+            new = with_id(new, i, slug(o))
     return re.sub(r'\n{3,}', '\n\n', new)
 
 
