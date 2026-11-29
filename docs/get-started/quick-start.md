@@ -54,13 +54,13 @@ When setup finishes, run `tapflow doctor` to confirm. See [Environment Setup](/o
 
 ## 3. Configure tapflow (optional) {#_3-configure-tapflow-optional}
 
-Skip this step if the defaults are fine: port 4000, no tunnel, HTTP. Run it only when you need a tunnel for access from outside the office, or HTTPS.
+Skip this step if the defaults are fine: no tunnel, HTTP, and Lean mode off. `tapflow start` runs on the defaults without a configuration file.
 
 ```sh
 tapflow init
 ```
 
-It asks about a tunnel, streaming performance (HTTP or HTTPS) and Lean mode. For what each question sets and where the configuration is written, see [Configuring tapflow](/operate/configure).
+It asks about a tunnel, streaming performance (HTTP or HTTPS) and Lean mode, and writes the answers to `tapflow.config.json`. It also writes an `AGENTS.md` that tells a coding agent about tapflow. Settings it does not ask about, such as the port, SMTP and secrets, go in that file or in environment variables. See [Configuring tapflow](/operate/configure).
 
 ## 4. Start the relay and agent {#_4-start-the-relay-agent}
 
@@ -70,7 +70,7 @@ On the same Mac, run:
 tapflow start
 ```
 
-It prints the install, config and data paths first, then a banner like the one below once the relay and agent are ready. If an Android environment is present, an `android` agent connects too. If the first agent fails to connect, `start` stops with an error banner; an agent that fails after another has connected is reported on a ⚠ line and the rest keep running.
+It prints the install, config and data paths first, then a banner like the one below once the relay and agent are ready. On a Mac the `ios` agent always connects, and an `android` agent connects as well when the Android environment (adb) is installed. If the first agent fails to connect, `start` stops with an error banner; an agent that fails after another has connected is reported on a ⚠ line and the rest keep running.
 
 ```text
   →  Relay started on http://localhost:4000

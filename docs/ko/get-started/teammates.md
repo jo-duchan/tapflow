@@ -1,6 +1,6 @@
 ---
 title: 팀원 시작 가이드
-description: tapflow 초대 링크를 받은 팀원을 위한 안내입니다. 아무것도 설치하지 않고 브라우저에서 초대를 수락한 뒤 App Center에서 빌드를 골라 QA 세션에서 기기를 조작합니다. 역할별 권한과 프로필 설정도 다룹니다.
+description: tapflow 초대 링크를 받은 팀원을 위한 안내입니다. 아무것도 설치하지 않고 브라우저에서 초대를 수락한 뒤 App Center에서 빌드를 골라 QA 세션에서 기기를 조작합니다. 역할별 권한과 내 설정(프로필, 비밀번호 등)도 다룹니다.
 ---
 
 # 팀원 시작 가이드
@@ -67,9 +67,9 @@ Viewer가 **Upload build** 또는 **Add App**을 클릭하면 QA 또는 Develope
 
 <a id="default"></a>
 
-## 프로필 설정 {#profile}
+## 내 설정 {#profile}
 
-사이드바 아래쪽에서 이름을 클릭하고 **Settings**를 선택하세요.
+사이드바 아래쪽에서 이름을 클릭하고 **Settings**를 선택하세요. 프로필, Flow Capture, 비밀번호를 바꿀 수 있습니다.
 
 - **Profile**에서 **Nickname**과 **Avatar**를 변경한 뒤 **Save changes**를 클릭합니다.
 - **Flow Capture**에서 **Capture my steps**를 켜거나 끕니다. 기능을 켜면 [QA 세션에서 한 동작을 플로우로 저장](/ko/testing/flow-capture)할 수 있습니다. 변경 사항은 즉시 적용됩니다.

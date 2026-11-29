@@ -60,13 +60,13 @@ tapflow setup
 
 ## 3. tapflow 설정(선택 사항) {#_3-configure-tapflow-optional}
 
-기본 설정인 포트 4000, 터널 없음, HTTP로 충분하다면 이 단계를 건너뛰세요. 사무실 밖에서 접속할 터널이나 HTTPS가 필요할 때만 실행하세요.
+기본값인 터널 없음, HTTP, Lean 모드 끔으로 충분하다면 이 단계를 건너뛰세요. 설정 파일이 없어도 `tapflow start`는 기본값으로 실행됩니다.
 
 ```sh
 tapflow init
 ```
 
-`tapflow init`은 터널, 스트리밍 성능(HTTP 또는 HTTPS), Lean 모드를 묻습니다. 각 질문이 정하는 항목과 설정 파일이 저장되는 위치는 [tapflow 설정](/ko/operate/configure)을 참고하세요.
+`tapflow init`은 터널, 스트리밍 성능(HTTP 또는 HTTPS), Lean 모드를 묻고 답을 `tapflow.config.json`에 저장합니다. 코딩 에이전트에게 tapflow를 알려 주는 `AGENTS.md`도 함께 만듭니다. 포트, SMTP, 비밀 값처럼 묻지 않는 설정은 이 파일이나 환경 변수로 바꿉니다. [tapflow 설정](/ko/operate/configure)을 참고하세요.
 
 <a id="_4-릴레이-에이전트-시작"></a>
 
@@ -78,7 +78,7 @@ tapflow init
 tapflow start
 ```
 
-`tapflow start`는 먼저 설치, 설정, 데이터 경로를 출력합니다. 릴레이와 에이전트가 준비되면 아래와 같은 배너가 나타납니다. Android 환경이 있으면 `android` 에이전트도 연결됩니다. 첫 번째 에이전트가 연결에 실패하면 `start`는 오류 배너를 표시하고 중단됩니다. 다른 에이전트가 이미 연결된 뒤에 연결에 실패한 에이전트는 ⚠ 줄에 표시되고 나머지는 계속 실행됩니다.
+`tapflow start`는 먼저 설치, 설정, 데이터 경로를 출력합니다. 릴레이와 에이전트가 준비되면 아래와 같은 배너가 나타납니다. Mac에서는 `ios` 에이전트가 항상 연결되고, Android 환경(adb)이 설치되어 있으면 `android` 에이전트도 함께 연결됩니다. 첫 번째 에이전트가 연결에 실패하면 `start`는 오류 배너를 표시하고 중단됩니다. 다른 에이전트가 이미 연결된 뒤에 연결에 실패한 에이전트는 ⚠ 줄에 표시되고 나머지는 계속 실행됩니다.
 
 ```text
   →  Relay started on http://localhost:4000

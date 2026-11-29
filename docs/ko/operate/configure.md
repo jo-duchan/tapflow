@@ -1,6 +1,6 @@
 # tapflow 설정
 
-`tapflow init`은 이 머신의 tapflow를 설정합니다. `tapflow.config.json`과 코딩 에이전트가 읽을 문서 파일을 쓰고, 선택에 따라 자격 증명 `.env`도 준비합니다. 기본값(포트 4000, 터널 없음, HTTP)으로 충분하다면 이 단계를 건너뛰고 바로 `tapflow start`로 넘어가도 됩니다.
+`tapflow init`은 이 머신의 tapflow를 설정합니다. `tapflow.config.json`과 코딩 에이전트가 읽을 문서 파일을 쓰고, 선택에 따라 자격 증명 `.env`도 준비합니다. 기본값(터널 없음, HTTP, Lean 모드 끔)으로 충분하다면 이 단계를 건너뛰고 바로 `tapflow start`로 넘어가도 됩니다.
 
 ## tapflow init 실행
 

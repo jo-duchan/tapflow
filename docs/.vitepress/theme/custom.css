@@ -352,3 +352,21 @@
 .VPDocFooter .status-badge {
   display: none;
 }
+
+/* ─── Aside (`::: aside`): prose one step below the body ─── */
+.vp-doc .aside {
+  margin: 16px 0;
+  font-size: 14px;
+  line-height: 24px;
+  color: var(--vp-c-text-2);
+}
+.vp-doc .aside p {
+  margin: 8px 0;
+}
+/* Under a list item it belongs to that item: no gap of its own. */
+.vp-doc li > .aside {
+  margin: 4px 0 0;
+}
+.vp-doc li > .aside p {
+  margin: 0;
+}

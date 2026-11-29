@@ -1,6 +1,6 @@
 ---
 title: Introduction
-description: tapflow is an open-source, self-hosted alternative to Appetize and BrowserStack App Live. An operator sets up one Mac, and teammates test apps on iOS simulators and Android emulators from a browser — your app binaries never leave your network. Also defines the relay, agent, dashboard and App Center.
+description: tapflow is an open-source, self-hosted alternative to Appetize and BrowserStack App Live. An operator sets up one Mac, and teammates test apps on iOS simulators and Android emulators from a browser, without uploading builds to a cloud testing service. Also lists the three ways to use tapflow and defines the relay, agent, dashboard, build, MCP server, flow and session.
 ---
 
 # Introduction
@@ -38,13 +38,17 @@ Two kinds of people use tapflow. One operator installs it, and the rest of the t
 
 - **Relay** — the server between the dashboard and the agents. It serves the dashboard, stores accounts and uploaded builds, and carries the device screen and your input between the browser and an agent. A team runs one.
 - **Agent** — the tapflow process that runs iOS simulators and Android emulators and sends their screens to the relay. It usually runs on a Mac. For Android alone it can also run on Windows (see [Requirements](/operate/requirements#windows)).
+  ::: aside
+  "Agent" always means the tapflow agent, and an AI tool such as Claude Code that drives a device over MCP is called an "AI agent".
+  :::
 - **Dashboard** — the tapflow screens you open in a browser. The relay serves it, so there is nothing separate to deploy.
-- **App Center** — the build list inside the dashboard. Builds are grouped by app, and an app is identified by its bundle ID, which can differ between iOS and Android.
-- **Build** — the app file you test: a simulator `.app.zip` or `.tar.gz`/`.tgz` for iOS, an `.apk` for Android.
-- **QA Session** — the screen where you pick a Mac and a device for a build from App Center and drive the device from your browser.
-- **Role** — the permissions an account has: Admin, Developer, QA or Viewer. See [Team, roles & tokens](/operate/team-and-roles).
-
-"Agent" on its own always means the tapflow agent. An AI tool such as Claude Code that drives a device over MCP is called an "AI agent". App Center is unrelated to Microsoft App Center.
+- **Build** — the app file you test, built for a simulator or emulator: `.app.zip` or `.tar.gz`/`.tgz` for iOS, `.apk` for Android. A device `.ipa` does not work. Builds are uploaded to **App Center**, the build list in the dashboard.
+  ::: aside
+  tapflow's App Center is unrelated to Microsoft App Center.
+  :::
+- **MCP server** — `@tapflowio/mcp-server`, the program an AI agent uses to drive tapflow's devices. See [AI Agent QA](/ai-agents).
+- **Flow** — a YAML file that lists steps in order, such as taps, typing and the elements that should be on screen. It replays with no AI model. A flow can be saved from Manual QA or by an AI agent, or written by hand. See [Automation QA](/automation).
+- **Session** — one device in use by a person, an AI agent or a flow run. Nobody else can pick a device while a session holds it. In Manual QA, the browser screen where you drive the device is called a QA Session.
 
 ## How it works
 

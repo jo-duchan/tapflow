@@ -70,7 +70,7 @@ const ALLOW = [
   { text: '에이전트 (Agents)', files: ['reference/api.md'], reason: 'API reference heading glossing the English resource group' },
   { text: '릴레이 (Relay)', files: ['reference/api.md'], reason: 'API reference heading glossing the English resource group' },
   { text: '**AI agent is driving it**', files: ['ai-agents/mcp-server.md'], reason: 'QA session device-card label, shown as-is in the dashboard' },
-  { text: '코딩 에이전트', files: ['operate/configure.md', 'reference/cli.md', 'reference/configuration.md'], reason: '`tapflow init` writes AGENTS.md for a coding tool reading the install directory, not for an AI agent driving a device' },
+  { text: '코딩 에이전트', files: ['get-started/quick-start.md', 'operate/configure.md', 'reference/cli.md', 'reference/configuration.md'], reason: '`tapflow init` writes AGENTS.md for a coding tool reading the install directory, not for an AI agent driving a device' },
   { text: '**Agent activity**', files: ['ai-agents/mcp-server.md'], reason: 'AI session watch page panel title, shown as-is in the dashboard' },
   { text: '디바이스 팜', files: ['reference/sustainability.md'], reason: 'industry term (device farm); "기기 팜" is not a phrase anyone searches for' },
 ]

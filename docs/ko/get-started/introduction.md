@@ -1,6 +1,6 @@
 ---
 title: 소개
-description: tapflow는 Appetize와 BrowserStack App Live를 대체하는 오픈소스 셀프 호스팅 도구입니다. 운영자가 Mac 한 대에 tapflow를 설정하면 팀원은 브라우저에서 iOS 시뮬레이터와 Android 에뮬레이터로 앱을 테스트할 수 있습니다. 앱 바이너리는 네트워크 밖으로 나가지 않습니다. 릴레이, 에이전트, 대시보드, App Center의 뜻도 설명합니다.
+description: tapflow는 Appetize와 BrowserStack App Live를 대체하는 오픈소스 셀프 호스팅 도구입니다. 운영자가 Mac 한 대에 tapflow를 설정하면 팀원은 브라우저에서 iOS 시뮬레이터와 Android 에뮬레이터로 앱을 테스트할 수 있고 빌드를 클라우드 테스트 서비스에 올리지 않습니다. tapflow를 쓰는 세 가지 방법을 소개하고 릴레이, 에이전트, 대시보드, 빌드, MCP 서버, 플로우, 세션의 뜻도 설명합니다.
 ---
 
 # 소개
@@ -38,13 +38,17 @@ tapflow를 쓰는 사람은 두 종류입니다. 운영자 한 명이 tapflow를
 
 - **릴레이**는 대시보드와 에이전트 사이에 있는 서버입니다. 대시보드를 제공하고 계정과 업로드한 빌드를 저장하며 브라우저와 에이전트 사이에서 기기 화면과 사용자 입력을 전달합니다. 팀에 하나만 실행합니다.
 - **에이전트**는 iOS 시뮬레이터와 Android 에뮬레이터를 실행하고 화면을 릴레이에 보내는 tapflow 프로세스입니다. 보통 Mac에서 실행합니다. Android만 사용한다면 Windows에서도 실행할 수 있습니다([시스템 요구사항](/ko/operate/requirements#windows) 참고).
+  ::: aside
+  "에이전트"는 항상 tapflow 에이전트를 뜻하고, Claude Code처럼 MCP로 기기를 조작하는 AI 도구는 "AI 에이전트"라고 부릅니다.
+  :::
 - **대시보드**는 브라우저에서 여는 tapflow 화면입니다. 릴레이가 대시보드를 제공하므로 별도로 배포할 필요가 없습니다.
-- **App Center**는 대시보드 안의 빌드 목록입니다. 빌드는 앱별로 묶이며 각 앱은 bundle ID로 구분합니다. bundle ID는 iOS와 Android에서 다를 수 있습니다.
-- **빌드**는 테스트할 앱 파일입니다. iOS는 시뮬레이터용 `.app.zip` 또는 `.tar.gz`/`.tgz` 파일을 사용하고 Android는 `.apk` 파일을 사용합니다.
-- **QA 세션**은 App Center의 빌드에 사용할 Mac과 기기를 고르고 브라우저에서 기기를 조작하는 화면입니다.
-- **역할**은 계정이 할 수 있는 작업 권한을 정합니다. Admin, Developer, QA, Viewer가 있습니다. [팀·역할·토큰](/ko/operate/team-and-roles)을 참고하세요.
-
-수식어 없이 쓴 "에이전트"는 항상 tapflow 에이전트를 뜻합니다. Claude Code처럼 MCP로 기기를 조작하는 AI 도구는 "AI 에이전트"라고 부릅니다. tapflow의 App Center는 Microsoft App Center와 무관합니다.
+- **빌드**는 테스트할 앱 파일이며 시뮬레이터나 에뮬레이터용으로 빌드한 것이어야 합니다. iOS는 `.app.zip` 또는 `.tar.gz`/`.tgz`, Android는 `.apk` 파일을 씁니다. 실제 기기용 `.ipa`는 쓸 수 없습니다. 빌드는 대시보드의 빌드 목록인 **App Center**에 올립니다.
+  ::: aside
+  tapflow의 App Center는 Microsoft App Center와 무관합니다.
+  :::
+- **MCP 서버**(`@tapflowio/mcp-server`)는 AI 에이전트가 tapflow의 기기를 조작할 때 쓰는 프로그램입니다. [AI 에이전트 QA](/ko/ai-agents)를 참고하세요.
+- **플로우**는 탭, 입력, 화면에 있어야 할 요소 같은 단계를 순서대로 적은 YAML 파일입니다. AI 모델 없이 재생됩니다. 수동 QA나 AI 에이전트가 저장할 수도 있고 직접 작성할 수도 있습니다. [자동화 QA](/ko/automation)를 참고하세요.
+- **세션**은 사람이나 AI 에이전트, 플로우 실행 하나가 기기 한 대를 쓰는 단위입니다. 세션이 잡고 있는 기기는 다른 사람이 고를 수 없습니다. 수동 QA에서 브라우저로 기기를 조작하는 화면은 QA 세션이라고 부릅니다.
 
 ## 작동 방식 {#동작-원리}
 

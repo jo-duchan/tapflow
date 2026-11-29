@@ -1,6 +1,6 @@
 ---
 title: For teammates
-description: For a teammate who received a tapflow invite link. Accept it in the browser with nothing to install, pick a build in App Center and drive the device in a QA Session. Also covers what each role may do and your profile settings.
+description: For a teammate who received a tapflow invite link. Accept it in the browser with nothing to install, pick a build in App Center and drive the device in a QA Session. Also covers what each role may do and your settings (profile, password and more).
 ---
 
 # For teammates
@@ -67,9 +67,9 @@ When a Viewer clicks **Upload build** or **Add App**, a notice says QA or Develo
 
 <a id="default"></a>
 
-## Profile settings {#profile}
+## Your settings {#profile}
 
-Click your name at the bottom of the sidebar and choose **Settings**.
+Click your name at the bottom of the sidebar and choose **Settings**. There you can change your profile, Flow Capture and password.
 
 - **Profile**: change **Nickname** and **Avatar**, then click **Save changes**.
 - **Flow Capture**: turn **Capture my steps** on or off. While it is on, you can [save what you did in a QA Session as a flow](/testing/flow-capture). The change applies at once.
