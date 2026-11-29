@@ -10,6 +10,9 @@
 // works too. The scan covers docs/ko prose only (code blocks and inline code are skipped by `proseLines`
 // and by stripping backtick spans).
 //
+// The scan runs per block of adjacent prose lines, not per line: some pages wrap a paragraph, and a line break
+// does not close bold, so `**Status\n(optional)**에서` is the same defect split over two lines.
+//
 // Mutation run by hand before commit: `<strong>Status (optional)</strong>에서` in
 // docs/ko/testing/app-center.md put back to `**Status (optional)**에서` → red, naming file and line.
 import { describe, it, expect } from 'vitest'
@@ -24,7 +27,7 @@ const koDir = join(root, 'docs/ko')
  * `**…X**` closing on punctuation X, then a Hangul syllable. "Punctuation" is CommonMark's: any Unicode
  * punctuation or symbol, so full-width `）`, `」`, `。` and the em dash count, not only ASCII.
  */
-const UNCLOSED = /\*\*[^*\n]*?[\p{P}\p{S}]\*\*(?=[가-힣])/u
+const UNCLOSED = /\*\*[^*]*?[\p{P}\p{S}]\*\*(?=[가-힣])/u
 
 function pages(dir) {
   return readdirSync(dir).flatMap((e) => {
@@ -34,11 +37,21 @@ function pages(dir) {
 }
 
 export function findUnclosedBold(body) {
+  // Group adjacent prose lines into blocks; a blank line, a skipped line (code) or a gap ends a block.
+  const blocks = []
+  let last = -2
+  for (const { raw, line, index } of proseLines(body, { skipFrontmatter: true })) {
+    if (!line) { last = -2; continue }
+    if (index === last + 1) blocks[blocks.length - 1].push(raw)
+    else blocks.push([raw])
+    last = index
+  }
   const hits = []
-  for (const { raw } of proseLines(body, { skipFrontmatter: true })) {
+  for (const block of blocks) {
     // Inline code may hold `**` literally; only bold around it matters, so blank the code's inside.
-    const text = raw.replace(/(`+)([^`]*?)\1/g, (m, tick, inner) => tick + inner.replace(/./g, 'x') + tick)
-    if (UNCLOSED.test(text)) hits.push(raw.trim())
+    // A code span closes on a backtick run of the same length (CommonMark), so ``a`b`` is one span.
+    const text = block.join('\n').replace(/(?<!`)(`+)(?!`)([\s\S]*?)(?<!`)\1(?!`)/g, (m, tick, inner) => tick + inner.replace(/[^\n]/g, 'x') + tick)
+    if (UNCLOSED.test(text)) hits.push(block[0].trim())
   }
   return hits
 }
@@ -52,6 +65,9 @@ describe('Korean bold followed by a particle', () => {
     expect(findUnclosedBold('**Status (optional)** 항목에서')).toEqual([])      // space after: closes
     expect(findUnclosedBold('<strong>Status (optional)</strong>에서')).toEqual([])
     expect(findUnclosedBold('```\n**a.**가\n```')).toEqual([])                  // code block
+    expect(findUnclosedBold('``**`No route to host`**가``')).toEqual([])       // all inside one code span
+    expect(findUnclosedBold('필요하면 **Status\n(optional)**에서 고릅니다.')).toHaveLength(1) // wrapped
+    expect(findUnclosedBold('**a.**\n\n가')).toEqual([])                        // blank line between
   })
 
   it('docs/ko has none', () => {

@@ -73,7 +73,7 @@ Viewer가 **Upload build** 또는 **Add App**을 클릭하면 QA 또는 Develope
 
 - **Profile**에서 **Nickname**과 **Avatar**를 변경한 뒤 **Save changes**를 클릭합니다.
 - **Flow Capture**에서 **Capture my steps**를 켜거나 끕니다. 기능을 켜면 [QA 세션에서 한 동작을 플로우로 저장](/ko/testing/flow-capture)할 수 있습니다. 변경 사항은 즉시 적용됩니다.
-- **Password**에서 **Current password**, **New password**, **Confirm new password**를 입력합니다.
+- **Password**에서 **Current password**, **New password**, **Confirm new password**를 입력한 뒤 **Change password**를 클릭합니다.
 
 비밀번호를 잊었다면 Admin에게 요청하세요. Admin은 **Settings → Team**에서 **Reset pwd**를 클릭하고 표시된 재설정 링크를 보내줍니다. tapflow에서 이메일을 보낼 수 있도록 SMTP가 설정되어 있다면 이메일로도 링크가 도착합니다. 링크는 2시간 동안 유효하며 한 번만 사용할 수 있습니다. 비밀번호를 재설정하면 모든 곳에서 로그아웃되므로 새 비밀번호로 다시 로그인하세요. 같은 메뉴에 **Log out**도 있습니다.
 

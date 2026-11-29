@@ -149,7 +149,7 @@ Teammates need nothing installed. With one invite link they can sign up and test
 3. Click **Generate invite link**. The link appears in the dialog.
 4. Send it to your teammate over chat or email. It is valid for 7 days.
 
-When you opened the dashboard at `http://localhost:4000` on this Mac, the invite link carries this Mac's LAN address instead of `localhost`. The part before `/invite` (for example `http://192.168.0.10:4000`) is the dashboard address your teammate uses from then on. If you set up a tunnel with `tapflow init`, the address on the startup banner's `Public :` line goes in instead. Without a tunnel, a `relay.url` in your configuration file does.
+The invite link starts with the first of these addresses that exists: the tunnel address on the startup banner's `Public :` line, if you set up a tunnel with `tapflow init`; then `relay.url` in your configuration file, unless it is `localhost`; otherwise, when you opened the dashboard at `http://localhost:4000` on this Mac, this Mac's LAN address. The part before `/invite` (for example `http://192.168.0.10:4000`) is the dashboard address your teammate uses from then on.
 
 A teammate outside your network needs a tunnel to reach the relay; see [External access](/operate/external-access). What each role may do, and managing members, is in [Team, roles & tokens](/operate/team-and-roles#invite-teammates).
 

@@ -23,7 +23,7 @@ tapflow로 테스트하는 방법은 세 가지이고 어느 것으로 시작해
 |----------|---------|
 | Appetize / BrowserStack | 구독료가 들고 앱 빌드를 외부 클라우드에 올려야 합니다. |
 | 실제 기기 | 기기 구입 비용이 들고 분실 위험과 관리 부담이 있습니다. |
-| Xcode / Android Studio 직접 사용 | 팀원마다 Mac과 Xcode 또는 Android Studio 환경이 필요합니다. |
+| Xcode / Android Studio 직접 사용 | 팀원마다 개발 환경이 필요합니다. iOS는 Mac과 Xcode, Android는 Android Studio가 있어야 합니다. |
 
 ## 운영자와 팀원 {#who-does-what}
 
@@ -88,7 +88,7 @@ flowchart TD
 
 ::: info 플랫폼별 스트리밍 형식
 - **iOS** 시뮬레이터: 최대 30fps H.264 스트림(오래된 브라우저에서는 JPEG)
-- **Android** 에뮬레이터: 최대 30fps H.264 스트림
+- **Android** 에뮬레이터: 기본 30fps H.264 스트림
 
 화질과 지연 시간은 두 플랫폼에서 다를 수 있습니다. 해상도와 디코더는 각 사용자의 연결 상태에 맞게 조정됩니다. [스트림 품질](/ko/operate/streaming-quality)을 참고하세요.
 :::

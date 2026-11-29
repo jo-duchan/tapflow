@@ -23,7 +23,7 @@ There are three ways to test with tapflow, and you can start with any of them.
 |----------|---------|
 | Appetize / BrowserStack | Subscription fees, and app builds are uploaded to their cloud |
 | Physical devices | Purchase cost, loss, management overhead |
-| Xcode / Android Studio directly | Every team member needs their own Mac + Xcode or Android Studio setup |
+| Xcode / Android Studio directly | Every team member needs a development setup: a Mac with Xcode for iOS, Android Studio for Android |
 
 ## Operators and teammates {#who-does-what}
 
@@ -88,7 +88,7 @@ flowchart TD
 
 ::: info Streaming format by platform
 - **iOS** Simulator: H.264 stream at up to 30 fps (JPEG on older browsers)
-- **Android** Emulator: H.264 stream at up to 30 fps
+- **Android** Emulator: H.264 stream at 30 fps by default
 
 Visual quality and latency may differ between the two. Resolution and decoder adapt to each viewer's connection — see [Streaming Quality](/operate/streaming-quality).
 :::

@@ -5,7 +5,7 @@ description: For a teammate who received a tapflow invite link. Accept it in the
 
 # For teammates
 
-If someone on your team sent you a tapflow invite link, follow this page. You need nothing installed: the iOS simulators and Android emulators run on a Mac the operator set up, and you see and drive their screens in your browser. By the end you will have picked a build in App Center and tapped its screen yourself.
+If someone on your team sent you a tapflow invite link, follow this page. The iOS simulators and Android emulators run on a Mac the operator set up, so you install none of them; you see and drive their screens in your browser. By the end you will have picked a build in App Center and tapped its screen yourself.
 
 ::: info Before you begin
 - **A current browser**: Chrome, Firefox, Safari or Edge.
@@ -73,7 +73,7 @@ Click your name at the bottom of the sidebar and choose **Settings**. There you 
 
 - **Profile**: change **Nickname** and **Avatar**, then click **Save changes**.
 - **Flow Capture**: turn **Capture my steps** on or off. While it is on, you can [save what you did in a QA Session as a flow](/testing/flow-capture). The change applies at once.
-- **Password**: enter **Current password**, **New password** and **Confirm new password**.
+- **Password**: enter **Current password**, **New password** and **Confirm new password**, then click **Change password**.
 
 If you forget your password, ask an Admin. The Admin clicks **Reset pwd** in **Settings → Team** and sends you the reset link it shows. When tapflow can send email (SMTP is set up), the link also arrives by email. The link works once, for 2 hours. After the reset you are signed out everywhere, so sign in again with the new password. **Log out** is in the same menu.
 

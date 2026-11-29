@@ -158,7 +158,7 @@ tapflow는 파일에서 bundle ID, 버전, 빌드 번호를 읽어 앱 항목을
 3. **Generate invite link**를 클릭합니다. 대화상자에 링크가 나타납니다.
 4. 채팅이나 이메일로 팀원에게 링크를 보냅니다. 링크는 7일 동안 유효합니다.
 
-이 Mac에서 `http://localhost:4000`으로 대시보드를 열었다면 초대 링크에는 `localhost` 대신 이 Mac의 LAN 주소가 들어갑니다. `/invite` 앞부분(예: `http://192.168.0.10:4000`)은 팀원이 이후에 사용할 대시보드 주소입니다. `tapflow init`으로 터널을 설정했다면 시작 배너의 `Public :` 줄에 표시된 주소가 대신 들어갑니다. 터널이 없으면 설정 파일의 `relay.url`이 들어갑니다.
+초대 링크의 주소는 다음 순서로 정해집니다. `tapflow init`으로 터널을 설정했다면 시작 배너의 `Public :` 줄에 표시된 주소가 들어갑니다. 터널이 없으면 설정 파일의 `relay.url`이 들어가는데, 이 값이 `localhost`면 쓰지 않습니다. 둘 다 없을 때 이 Mac에서 `http://localhost:4000`으로 대시보드를 열었다면 `localhost` 대신 이 Mac의 LAN 주소가 들어갑니다. `/invite` 앞부분(예: `http://192.168.0.10:4000`)은 팀원이 이후에 사용할 대시보드 주소입니다.
 
 네트워크 밖에 있는 팀원이 릴레이에 접속하려면 터널이 필요합니다. [외부 접속](/ko/operate/external-access)을 참고하세요. 역할별 권한과 팀원 관리 방법은 [팀·역할·토큰](/ko/operate/team-and-roles#invite-teammates)을 참고하세요.
 
