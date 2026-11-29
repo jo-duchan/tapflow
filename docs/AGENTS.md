@@ -21,8 +21,8 @@ VitePress 표준 구조를 따른다. 사이드바·shiki 테마 주입은 `.vit
 모든 문서는 한국어(`docs/ko/`)와 영어(`docs/`) 두 버전을 함께 작성한다.
 
 - 영어가 원본이다(2026-11-29부터). 내용을 바꿀 때는 영어를 먼저 고치고 한국어로 옮긴다. 한국어는 문장 단위로 옮기지 않고, 뜻을 지킨 채 한국어 어순과 호흡으로 다시 쓴다. 번역투는 `/ai-tells ko detect`로 확인한다.
-- 메인테이너는 이 번역을 Codex(`gpt-6.1-terra`)에 맡기고 결과를 사람과 함께 검토한다. 번역 브리프에는 용어집, 아래 문장 원칙, 링크 글자로 쓸 한국어 페이지 제목을 넣는다. Codex가 없으면 직접 옮기면 된다.
-- 새 페이지를 추가할 때는 `docs/ko/`와 `docs/` 양쪽에 파일을 만들고, `config.ts`의 `koSidebar`와 `enSidebar` 모두에 등록한다. `docs/public/llms.txt`에도 사이드바와 같은 섹션·같은 순서로 행을 추가한다(`scripts/__tests__/agentReadableDocs.test.mjs`가 영어 페이지 집합, 섹션 구성, KO 사이드바 대칭을 검사한다). 작성 절차 전체는 `/write-docs` 커맨드에 있다.
+- 메인테이너는 이 번역을 Codex(기본 `gpt-6.1-terra`)에 맡기고 결과를 검토한다. 브리프 생성과 결과 반영은 `/write-docs` 스킬의 번역 도구가 한다(용어집은 이 파일에서 읽는다). Codex가 없으면 직접 옮기면 된다.
+- 새 페이지를 추가할 때는 `docs/ko/`와 `docs/` 양쪽에 파일을 만들고, `config.ts`의 `koSidebar`와 `enSidebar` 모두에 등록한다. `docs/public/llms.txt`에도 사이드바와 같은 섹션·같은 순서로 행을 추가한다(`scripts/__tests__/agentReadableDocs.test.mjs`가 영어 페이지 집합, 섹션 구성, KO 사이드바 대칭을 검사한다). 작성 절차 전체는 `/write-docs` 스킬(`.claude/skills/write-docs/`)에 있다.
 - 페이지 URL은 섹션 접두사를 따른다(`/get-started/`, `/testing/`, `/ai-agents/`, `/automation/`, `/operate/`, `/reference/`, `/troubleshooting/`). `/testing/`·`/ai-agents/`·`/automation/`은 세 쓰임(수동 QA, AI 에이전트 QA, 자동화 QA) 섹션이다. 페이지를 옮기면 옛 URL을 `.vitepress/moves.json`에 추가하고 `node scripts/docs-redirects.mjs --write`로 `vercel.json`을 다시 만든다. 한 번 렌더된 헤딩 id는 `.vitepress/frozen-ids.json`에 고정되어 있어 없앨 수 없다(`docsMoves` 테스트). 자세한 규칙은 `/write-docs` §4·§5에 있다.
 - 내용·구조가 두 버전 간에 일치해야 한다. 한쪽에만 있는 섹션을 만들지 않는다.
 
@@ -82,11 +82,16 @@ iOS/Android 양쪽을 지원하는 기능을 설명할 때 특정 플랫폼 도�
 | comment on a build | 댓글 | comment | 코멘트 |
 | pinch (two-finger zoom) | 핀치 | pinch | 꼬집기, 핀치 줌 |
 | long press | 길게 누르기 | long press, hold | 롱프레스, 롱 프레스, 롱탭 |
+| toolbar (the bar above the device screen) | 툴바 | toolbar | 도구 모음 |
+| password | 비밀번호 | password | 암호(macOS 화면 문구를 그대로 옮길 때만 예외) |
+| a build's review status | 리뷰 상태 | review status | 검토 상태 |
+| bundle ID | bundle ID | bundle ID | 번들 ID |
 | deep link | 딥 링크 | deep link | KO 산문의 "딥링크" (UI 라벨 **Open a deeplink**, **Deeplink URL**은 그대로) |
 | dashboard token Type **API** (`view, builds:write`) | API 유형 토큰(또는 API 유형 PAT), 스코프를 괄호로 한 번 병기 | API-type token (or API-type PAT), scopes in parentheses once | "view-scope PAT", "API 토큰", 스코프 없는 "PAT"만으로 종류 지시 |
 
 - 약어는 페이지에서 처음 나올 때 풀어 쓴다(AVD, PAT, TLS 등). 업계에서 그대로 쓰는 약어(API, URL, CI)는 예외다.
 - 새 용어가 두 번 이상 나오면 이 표에 행을 추가한다.
+- 툴바·비밀번호·리뷰 상태·bundle ID 행은 2026-11-29에 추가했다. 그 전에 쓴 페이지에는 "번들 ID", "암호"가 남아 있고, 섹션을 다시 쓸 때 맞춘다.
 - 기존 헤딩의 표기를 바꿀 때는 앵커가 깨지지 않게 원래 id를 `{#기존-id}`로 명시한다.
 
 ### 제목
@@ -113,6 +118,36 @@ iOS/Android 양쪽을 지원하는 기능을 설명할 때 특정 플랫폼 도�
 - **절차는 실제 순서대로 쓴다.** "MCP 서버를 설치하고 AI 에이전트에 연결합니다"보다 "npm으로 설치하고 AI 에이전트의 MCP 설정에 등록합니다. 이때 릴레이 주소와 토큰을 넣습니다"처럼 쓴다.
 - **역할 표는 역할마다 할 일이 다를 때만 둔다.** "링크를 열어 지켜본다"처럼 선택 사항뿐인 역할은 표에 넣지 않는다.
 - **문장마다 누가 하는지가 분명해야 한다.** 번역에서 주어가 흐려지기 쉬우니 검토할 때 따로 본다.
+- **KO는 완전한 문장으로 쓴다.** "수동 업로드 없이."처럼 조각 문장을 독립 문장으로 두지 않고, 앞 문장에 잇거나 부사절로 쓴다. 어순은 주어 → 부사어 → 서술어다. "CI에서 빌드를 올리면 팀원 전체가 App Center에서 바로 확인할 수 있습니다." ✅ "팀원 전체가 별도 설치 없이 확인할 수 있습니다. Xcode 없이." ❌
+- EN의 em dash 뒤 짧은 덧붙임(`— no manual uploads`)은 영어에서 자연스러우니 써도 된다. KO로 옮길 때 그 모양을 따라 조각 문장을 만들지 않는다.
+
+#### 빌드 상태 표현
+
+상태 값(`Backlog` / `In Progress` / `Done` / `Rejected`, `packages/relay/src/api/builds.ts`)의 뜻을 설명할 때 이 문구를 쓴다.
+
+| Status | EN | KO |
+|--------|----|----|
+| Done | Stakeholders approved | 이해관계자 승인 완료 |
+| Rejected | Issues found, needs fixes | 문제 발견, 수정 필요 |
+| In Progress | Ready for review | 리뷰 준비 완료 |
+| Backlog | Not yet ready | 준비 전 |
+
+#### GitHub Actions 예제
+
+`${{ }}` 표현식을 `run:` 스크립트 안에 직접 넣지 않는다. GitHub는 표현식을 먼저 치환하고 스크립트를 셸에 넘기므로, 커밋 메시지나 PR 제목처럼 밖에서 들어온 값이 셸 명령으로 실행될 수 있다(스크립트 인젝션). 멀티라인이면 YAML 들여쓰기도 깨진다. 표현식은 `env:`에서 셸 변수로 묶고 `run:`에서는 `"$VAR"`로 쓴다.
+
+```yaml
+# ❌ 밖에서 온 값이 셸 코드로 치환되고 YAML 들여쓰기도 깨진다
+-F "body=Branch: ${{ github.ref_name }}
+Commit: ${{ github.sha }}"
+
+# ✅ env에서 묶은 뒤 $'\n'로 잇는다
+env:
+  BRANCH: ${{ github.ref_name }}
+  COMMIT: ${{ github.sha }}
+run: |
+  COMMENT="Branch: $BRANCH"$'\n'"Commit: $COMMIT"
+```
 
 #### 보조 본문 (`::: aside`)
 
@@ -131,6 +166,8 @@ iOS/Android 양쪽을 지원하는 기능을 설명할 때 특정 플랫폼 도�
 - **상태를 본문에서 되풀이하지 않는다.** "(실험적)" 표시는 사이드바와 배너가 한다. "가장 성숙한 방식" 같은 평가도 쓰지 않는다.
 - **없어도 되는 문장은 뺀다.** 읽는 사람이 묻지 않은 것을 미리 답하는 문장("수동 테스트는 나머지 둘에 의존하지 않는다")은 근거가 있을 때만 둔다.
 - **넓은 말 대신 구체적으로.** "커뮤니티가 지원한다"처럼 뜻이 넓은 말은 무엇을 뜻하는지(누가 테스트하는지, 어디에 조건이 있는지)로 바꾸거나 링크로 넘긴다.
+- **조건이 있는 사실은 조건과 함께 쓴다.** "아무것도 설치할 필요가 없다", "외부로 나가지 않는다"처럼 단정하기 전에 예외(Tailscale을 쓰는 경우, 터널을 쓰는 경우)를 소스에서 확인한다. 예외가 있으면 범위를 좁혀 쓴다.
+- **목록은 기준이 먼저다.** 핵심 개념, 비교 표, 다음 단계처럼 항목을 고르는 목록은 무엇을 넣는지 기준을 정하고 고른다. 한 쓰임(수동 QA)의 시점으로만 고르지 않는다.
 - **수치는 성격까지 맞춘다.** 상한이면 "최대", 평균이면 "평균", 어림이면 "약". 소스의 값이 무엇인지 확인한다.
 - **다이어그램 라벨**은 페이지 언어로 쓰고, 같은 대상은 다이어그램끼리 같은 라벨로, 상자에서 잘리지 않게 `<br/>`로 나눈다.
 - **KO 굵은 글씨 뒤 조사**: `**Status (optional)**에서`처럼 문장부호로 끝나는 굵은 글씨 바로 뒤에 조사를 붙이면 굵게 닫히지 않는다. `<strong>…</strong>`을 쓰거나 띄어 쓴다(`docsKoBold` 테스트가 잡는다).
