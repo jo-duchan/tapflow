@@ -128,7 +128,15 @@ def restore(new, old, page):
     new = LINK.sub(lambda m: f']({known.get(en_of(m.group(1))) or ko_link(en_of(m.group(1)), page)})', new)
     # Bold ending in punctuation right before Hangul never closes (docsKoBold); write it as <strong>.
     new = re.sub(r'\*\*([^*\n]*?[^\w\s*])\*\*(?=[가-힣])', r'<strong>\1</strong>', new)
-    if not old:  # a new page: nothing to restore from, keep the translation's own anchors (checked against EN in apply)
+    if not old:
+        # A new page: nothing to restore from. Keep the translation's own <a id>s (checked against EN in apply),
+        # and give each heading the EN id, so `#setup` links still land once `## Setup` reads `## 설정`.
+        en_ids = heading_ids((DOCS / f'{page}.md').read_text())
+        nh = [l for l in new.split('\n') if HEAD.match(l) and not l.startswith('# ')]
+        assert len(nh) == len(en_ids), f'{page}: {len(nh)} headings translated vs {len(en_ids)} in EN'
+        for n, eid in zip(nh, en_ids):
+            if '{#' not in n:
+                new = new.replace(n, f'{n} {{#{eid}}}', 1)
         return re.sub(r'\n{3,}', '\n\n', new)
     # 2. <a id> blocks, put back before the same content block they preceded in KO
     ob, nb = blocks(old), [b for b in blocks(new) if not is_anchor_block(b)]
