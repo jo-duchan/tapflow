@@ -7,7 +7,7 @@ description: The operator's tutorial. Install tapflow on one Mac, create the adm
 
 # Quick Start
 
-This page takes you from installing tapflow on one Mac to tapping your own build's screen in the browser. The last step invites a teammate to test the same build. If someone on your team sent you an invite link, you have nothing to install — go to [For teammates](/get-started/teammates).
+Install tapflow on one Mac and tap your own build's screen in the browser. The last step invites a teammate to test the same build. If someone on your team sent you an invite link, you need nothing installed: go to [For teammates](/get-started/teammates).
 
 ::: info Before you begin
 - **An Apple Silicon (M-series) Mac**: Intel Macs are not supported. See [Requirements](/operate/requirements) for the supported macOS and Xcode versions.
@@ -15,7 +15,6 @@ This page takes you from installing tapflow on one Mac to tapping your own build
 - **The Mac's administrator password**: `tapflow setup` asks for your sudo password when it installs Homebrew and the JDK, and while it finishes setting up Xcode.
 - **An Apple account**: you sign in with one to download Xcode, from the App Store or from Apple's developer site.
 - **A build to test**: a simulator `.app.zip` or `.tar.gz`/`.tgz` for iOS, an `.apk` for Android. A device `.ipa` cannot be uploaded. An Android APK needs the `arm64-v8a` ABI to install on an Apple Silicon emulator. If you have no build yet, ask your app's developers for a simulator or emulator build; [Upload from CI](/operate/ci-distribution) shows how CI can produce and upload one.
-- **Time**: most of it is `tapflow setup` downloading. Xcode, the simulator runtime, the Android SDK and its system image are large, so a first download takes as long as your network needs. When they are already installed, setup only checks them.
 :::
 
 ## 1. Install tapflow {#_1-install-tapflow}
@@ -55,13 +54,13 @@ When setup finishes, run `tapflow doctor` to confirm. See [Environment Setup](/o
 
 ## 3. Configure tapflow (optional) {#_3-configure-tapflow-optional}
 
-Skip this step if the defaults are fine: port 4000, no tunnel, HTTP. Run it only when you need a tunnel for access from outside the office, or HTTPS.
+Skip this step if the defaults are fine: no tunnel, HTTP, and Lean mode off. `tapflow start` runs on the defaults without a configuration file.
 
 ```sh
 tapflow init
 ```
 
-It asks about a tunnel, streaming performance (HTTP or HTTPS) and Lean mode. For what each question sets and where the configuration is written, see [Configuring tapflow](/operate/configure).
+It asks about a tunnel, streaming performance (HTTP or HTTPS) and Lean mode, and writes the answers to `tapflow.config.json`. It also writes an `AGENTS.md` that tells a coding agent about tapflow. Settings it does not ask about, such as the port, SMTP and secrets, go in that file or in environment variables. See [Configuring tapflow](/operate/configure).
 
 ## 4. Start the relay and agent {#_4-start-the-relay-agent}
 
@@ -71,7 +70,7 @@ On the same Mac, run:
 tapflow start
 ```
 
-It prints the install, config and data paths first, then a banner like the one below once the relay and agent are ready. If an Android environment is present, an `android` agent connects too. If the first agent fails to connect, `start` stops with an error banner; an agent that fails after another has connected is reported on a ⚠ line and the rest keep running.
+It prints the install, config and data paths first, then a banner like the one below once the relay and agent are ready. On a Mac the `ios` agent always connects, and an `android` agent connects as well when the Android environment (adb) is installed. If the first agent fails to connect, `start` stops with an error banner; an agent that fails after another has connected is reported on a ⚠ line and the rest keep running.
 
 ```text
   →  Relay started on http://localhost:4000
@@ -143,14 +142,14 @@ Now a click on the device screen is a tap, and a drag is a swipe. To type, click
 
 ## 9. Invite a teammate {#invite-a-teammate}
 
-Teammates install nothing. One invite link is all they need to sign up and test in their browser.
+Teammates need nothing installed. With one invite link they can sign up and test in their browser.
 
 1. In the dashboard sidebar, open **Team** under **Settings**. Only Admins see it.
 2. Click **Invite member**, then set **Email** and **Role**. The role defaults to **QA**.
 3. Click **Generate invite link**. The link appears in the dialog.
 4. Send it to your teammate over chat or email. It is valid for 7 days.
 
-When you opened the dashboard at `http://localhost:4000` on this Mac, the invite link carries this Mac's LAN address instead of `localhost`. The part before `/invite` (for example `http://192.168.0.10:4000`) is the dashboard address your teammate uses from then on. If you set up a tunnel with `tapflow init`, the address on the startup banner's `Public :` line goes in instead. Without a tunnel, a `relay.url` in your configuration file does.
+The invite link starts with the first of these addresses that exists: the tunnel address on the startup banner's `Public :` line, if you set up a tunnel with `tapflow init`; then `relay.url` in your configuration file, unless it is `localhost`; otherwise, when you opened the dashboard at `http://localhost:4000` on this Mac, this Mac's LAN address. The part before `/invite` (for example `http://192.168.0.10:4000`) is the dashboard address your teammate uses from then on.
 
 A teammate outside your network needs a tunnel to reach the relay; see [External access](/operate/external-access). What each role may do, and managing members, is in [Team, roles & tokens](/operate/team-and-roles#invite-teammates).
 

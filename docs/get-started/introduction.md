@@ -1,28 +1,33 @@
 ---
 title: Introduction
-description: tapflow is an open-source, self-hosted alternative to Appetize and BrowserStack App Live. An operator sets up one Mac, and teammates test apps on iOS simulators and Android emulators from a browser — your app binaries never leave your network. Also defines the relay, agent, dashboard and App Center.
+description: tapflow is an open-source, self-hosted alternative to Appetize and BrowserStack App Live. An operator sets up one Mac, and teammates test apps on iOS simulators and Android emulators from a browser, without uploading builds to a cloud testing service. Also lists the three ways to use tapflow and defines the relay, agent, dashboard, build, MCP server, flow and session.
 ---
 
 # Introduction
 
-**tapflow** lets your entire team run mobile QA directly in the browser — no developer tools, no device management, no external cloud.
+tapflow is an open-source tool that lets anyone on your team test iOS and Android apps in the browser. The simulators and emulators run on a Mac your team already has, so your app builds are never uploaded to a cloud testing service.
+
+<a id="testing-paths"></a>
+
+There are three ways to test with tapflow, and you can start with any of them.
+
+- [Manual QA](/testing): teammates drive a device in the browser.
+- [AI Agent QA](/ai-agents): an AI agent drives a device over MCP.
+- [Automation QA](/automation): saved flows replay with no AI model.
 
 <VideoPlayer src="/media/tapflow-demo.mp4" poster="/demo-thumbnail.png" />
 
-## Why tapflow?
+## Why tapflow
 
 | Solution | Problem |
 |----------|---------|
-| Appetize / BrowserStack | Expensive, app data leaves your network |
-| Physical devices | Cost, loss, management overhead |
-| Xcode / Android Studio directly | Every team member needs their own Mac + Xcode or Android Studio setup |
-| tapflow | Use infra you already own, data stays on-prem |
-
-In short, tapflow is a self-hosted, open-source alternative to cloud testing services like Appetize and BrowserStack App Live — the same browser-based mobile QA, but builds and test data stay on infrastructure you already own.
+| Appetize / BrowserStack | Subscription fees, and app builds are uploaded to their cloud |
+| Physical devices | Purchase cost, loss, management overhead |
+| Xcode / Android Studio directly | Every team member needs a development setup: a Mac with Xcode for iOS, Android Studio for Android |
 
 ## Operators and teammates {#who-does-what}
 
-Two kinds of people use tapflow. One operator installs it; everyone else installs nothing.
+Two kinds of people use tapflow. One operator installs it, and the rest of the team needs nothing installed.
 
 | Who | What they do | Start here |
 |---|---|---|
@@ -32,12 +37,18 @@ Two kinds of people use tapflow. One operator installs it; everyone else install
 ## Key concepts
 
 - **Relay** — the server between the dashboard and the agents. It serves the dashboard, stores accounts and uploaded builds, and carries the device screen and your input between the browser and an agent. A team runs one.
-- **Agent** — the tapflow process that runs iOS simulators and Android emulators and sends their screens to the relay. It usually runs on a Mac, and for Android alone it can also run on Windows (community-supported). In these docs a bare "agent" always means the tapflow agent; an AI tool such as Claude Code that drives a device over MCP is called an "AI agent".
+- **Agent** — the tapflow process that runs iOS simulators and Android emulators and sends their screens to the relay. It usually runs on a Mac. For Android alone it can also run on Windows (see [Requirements](/operate/requirements#windows)).
+  ::: aside
+  "Agent" always means the tapflow agent, and an AI tool such as Claude Code that drives a device over MCP is called an "AI agent".
+  :::
 - **Dashboard** — the tapflow screens you open in a browser. The relay serves it, so there is nothing separate to deploy.
-- **App Center** — the build list inside the dashboard. It has nothing to do with Microsoft App Center. Builds are grouped by app, and an app is identified by its bundle ID, which can differ between iOS and Android.
-- **Build** — the app file you test: a simulator `.app.zip` or `.tar.gz`/`.tgz` for iOS, an `.apk` for Android.
-- **QA Session** — the screen where you pick a Mac and a device for a build from App Center and drive the device from your browser.
-- **Role** — what an account may do: Admin, Developer, QA or Viewer. See [Team, roles & tokens](/operate/team-and-roles).
+- **Build** — the app file you test, built for a simulator or emulator: `.app.zip` or `.tar.gz`/`.tgz` for iOS, `.apk` for Android. A device `.ipa` does not work. Builds are uploaded to **App Center**, the build list in the dashboard.
+  ::: aside
+  tapflow's App Center is unrelated to Microsoft App Center.
+  :::
+- **MCP server** — `@tapflowio/mcp-server`, the program an AI agent uses to drive tapflow's devices. See [AI Agent QA](/ai-agents).
+- **Flow** — a YAML file that lists steps in order, such as taps, typing and the elements that should be on screen. It replays with no AI model. A flow can be saved from Manual QA or by an AI agent, or written by hand. See [Automation QA](/automation).
+- **Session** — one device in use by a person, an AI agent or a flow run. Nobody else can pick a device while a session holds it. In Manual QA, the browser screen where you drive the device is called a QA Session.
 
 ## How it works
 
@@ -45,10 +56,10 @@ The simplest setup is one Mac. `tapflow start` runs the relay and an agent toget
 
 ```mermaid
 flowchart LR
-    B["Teammate's browser"]
+    B["Browser (Team)"]
     subgraph M["One Mac (tapflow start)"]
         R["Relay"]
-        A["Agent<br/>iOS simulators · Android emulators"]
+        A["Agent<br/>iOS simulators<br/>Android emulators"]
     end
 
     B <-->|HTTP · WebSocket| R
@@ -76,31 +87,11 @@ flowchart TD
 3. Clicks and keystrokes reach the device in real time; the screen streams back to the browser.
 
 ::: info Streaming format by platform
-- **iOS** Simulator: H.264 stream (~30 fps; JPEG fallback on older browsers)
-- **Android** Emulator: H.264 stream (~30 fps)
+- **iOS** Simulator: H.264 stream at up to 30 fps (JPEG on older browsers)
+- **Android** Emulator: H.264 stream at 30 fps by default
 
 Visual quality and latency may differ between the two. Resolution and decoder adapt to each viewer's connection — see [Streaming Quality](/operate/streaming-quality).
 :::
-
-## Three ways to use tapflow {#testing-paths}
-
-There are three ways to use tapflow, and a team can start from any of them. All three run on the same devices and sessions.
-
-- **[Manual QA](/testing)**: CI or the operator uploads a build, and teammates test it in the browser. This is the most mature way.
-- **[AI Agent QA](/ai-agents)** (experimental): an AI agent drives a simulator or emulator through the [MCP server](/ai-agents/mcp-server).
-- **[Automation QA](/automation)** (experimental): `tapflow flow run` replays YAML flows with no AI model calls, mainly in CI.
-
-Each one works on its own, and manual testing never depends on the other two.
-
-## Page status {#page-status}
-
-Some pages carry an **Experimental** or **Deprecated** banner at the top, and the same badge beside their entry in the sidebar. A page without one describes a stable feature.
-
-- **Experimental**: the feature works, but its names, options and behavior can still change in a minor release. Each change is listed in the [CHANGELOG](https://github.com/jo-duchan/tapflow/blob/main/CHANGELOG.md).
-- **Deprecated**: the feature still works but will be removed. The banner links to what replaces it.
-- **Stable**: a change adds to the feature rather than altering it. Names, arguments and what a field means (its unit or coordinate space, say) stay as they are. Changing something that already exists goes through Deprecated first.
-
-Where a stable feature carries an experimental one, that part follows the experimental feature's status. This will hold for the MCP server once it is stable: the content of a flow passed to its `run_flow` tool will still follow the status of the [Flow reference](/automation/flows), and `connect_device`'s `capture` option and the replies while capturing will follow [AI Agent Flow Capture](/ai-agents/agent-flow-capture).
 
 ## Next steps {#next-steps}
 

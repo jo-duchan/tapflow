@@ -21,7 +21,7 @@ description: "`tapflow admin init`이 Already initialized로 실패할 때, 초�
 
 ## 초대 시 이미 멤버인 이메일이라고 나옴 {#invite-already-a-member}
 
-이메일 입력란 아래에 **Already a member. Change their role in the list instead.**가 나오거나 초대 수락 화면에 **This email already has an account**가 나옵니다. 초대는 계정을 새로 만들 뿐 기존 계정을 바꾸지 않습니다. 그래서 이미 로그인할 수 있는 주소는 대소문자가 달라도 다시 초대할 수 없습니다.
+이메일 입력란 아래에 <strong>Already a member. Change their role in the list instead.</strong>가 나오거나 초대 수락 화면에 **This email already has an account**가 나옵니다. 초대는 계정을 새로 만들 뿐 기존 계정을 바꾸지 않습니다. 그래서 이미 로그인할 수 있는 주소는 대소문자가 달라도 다시 초대할 수 없습니다.
 
 - 역할을 바꾸려면 **Settings → Team**의 멤버 목록에서 바꾸세요.
 - 비밀번호를 잊었다면 Admin이 그 멤버 행의 **Reset pwd**를 누르세요.

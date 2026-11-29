@@ -1,15 +1,15 @@
 ---
 title: For teammates
-description: For a teammate who received a tapflow invite link. Accept it in the browser with nothing to install, pick a build in App Center and drive the device in a QA Session. Also covers what each role may do and your profile settings.
+description: For a teammate who received a tapflow invite link. Accept it in the browser with nothing to install, pick a build in App Center and drive the device in a QA Session. Also covers what each role may do and your settings (profile, password and more).
 ---
 
 # For teammates
 
-If someone on your team sent you a tapflow invite link, follow this page. You install nothing: the iOS simulators and Android emulators run on a Mac the operator set up, and you see and drive their screens in your browser. By the end you will have picked a build in App Center and tapped its screen yourself.
+If someone on your team sent you a tapflow invite link, follow this page. The iOS simulators and Android emulators run on a Mac the operator set up, so you install none of them; you see and drive their screens in your browser. By the end you will have picked a build in App Center and tapped its screen yourself.
 
 ::: info Before you begin
 - **A current browser**: Chrome, Firefox, Safari or Edge.
-- **An invite link**: an Admin on your team creates it in the dashboard and sends it to you. The person who installed and runs tapflow (the operator) is the first Admin, but any member with the Admin role can invite. It is valid for 7 days from when it was created.
+- **An invite link**: an Admin on your team creates it in the dashboard and sends it to you. It is valid for 7 days from when it was created.
 - **The Tailscale app** (only if the operator uses Tailscale): install Tailscale on your computer and join the same tailnet as the operator, or the dashboard will not open. See [Tailscale](/operate/external-access#tailscale-recommended).
 :::
 
@@ -67,13 +67,13 @@ When a Viewer clicks **Upload build** or **Add App**, a notice says QA or Develo
 
 <a id="default"></a>
 
-## Profile settings {#profile}
+## Your settings {#profile}
 
-Click your name at the bottom of the sidebar and choose **Settings**.
+Click your name at the bottom of the sidebar and choose **Settings**. There you can change your profile, Flow Capture and password.
 
 - **Profile**: change **Nickname** and **Avatar**, then click **Save changes**.
 - **Flow Capture**: turn **Capture my steps** on or off. While it is on, you can [save what you did in a QA Session as a flow](/testing/flow-capture). The change applies at once.
-- **Password**: enter **Current password**, **New password** and **Confirm new password**.
+- **Password**: enter **Current password**, **New password** and **Confirm new password**, then click **Change password**.
 
 If you forget your password, ask an Admin. The Admin clicks **Reset pwd** in **Settings → Team** and sends you the reset link it shows. When tapflow can send email (SMTP is set up), the link also arrives by email. The link works once, for 2 hours. After the reset you are signed out everywhere, so sign in again with the new password. **Log out** is in the same menu.
 

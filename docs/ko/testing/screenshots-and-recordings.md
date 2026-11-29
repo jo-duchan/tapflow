@@ -40,7 +40,7 @@ description: QA 세션의 기기 화면을 PNG로 내려받거나 영상으로 �
 ## 문제 해결 {#troubleshooting}
 
 - **Recordings 탭에 녹화가 없습니다.** 저장 중에 페이지를 떠났거나 저장이 실패했을 수 있습니다. 녹화 버튼이 원래 모양으로 돌아온 뒤 목록을 다시 확인합니다.
-- **Couldn't load recordings.**가 표시되면 목록을 불러오지 못한 상태이므로 페이지를 새로고침합니다.
+- <strong>Couldn't load recordings.</strong>가 표시되면 목록을 불러오지 못한 상태이므로 페이지를 새로고침합니다.
 
 ## 관련 문서 {#related}
 

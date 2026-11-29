@@ -1,6 +1,6 @@
 # Configuring tapflow
 
-`tapflow init` sets up this machine's tapflow: it writes `tapflow.config.json`, the agent documentation files, and, when you choose DNS auto-issue, the credentials `.env`. If the defaults (port 4000, no tunnel, HTTP) are fine, skip this step and go straight to `tapflow start`.
+`tapflow init` sets up this machine's tapflow: it writes `tapflow.config.json`, the agent documentation files, and, when you choose DNS auto-issue, the credentials `.env`. If the defaults (no tunnel, HTTP, Lean mode off) are fine, skip this step and go straight to `tapflow start`.
 
 ## Run tapflow init
 

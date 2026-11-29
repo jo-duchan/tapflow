@@ -11,7 +11,7 @@
 > - AI Agent QA: an AI agent drives a device through @tapflowio/mcp-server
 > - Automation QA: `tapflow flow run` replays saved YAML flows with no AI model calls, mainly in CI
 >
-> A page marked (experimental) below may still change in a minor release; see the Page status section of the Introduction.
+> A page marked (experimental) below may still change in a minor release, and each change is listed in the CHANGELOG.
 >
 > Every page below is also served as its source markdown at the same URL with a `.md` suffix, and all of them concatenated are at https://www.tapflow.dev/llms-full.txt. Korean translations of every page live under `/ko/` with the same paths and the same content.
 >
@@ -19,7 +19,7 @@
 
 ## Get started
 
-- [Introduction](https://www.tapflow.dev/get-started/introduction): What tapflow is, who does what (an operator sets up a Mac; teammates only open a browser), the key concepts (relay, agent, dashboard, App Center, build, QA Session, roles), architecture diagrams, the three ways to use tapflow (manual QA, plus experimental AI agents and automation), and what the Experimental and Deprecated page banners mean.
+- [Introduction](https://www.tapflow.dev/get-started/introduction): What tapflow is, who does what (an operator sets up a Mac; teammates only open a browser), the key concepts (relay, agent, dashboard, App Center, build, QA Session, roles), architecture diagrams, and the three ways to use tapflow (Manual QA, AI Agent QA and Automation QA).
 - [Quick Start](https://www.tapflow.dev/get-started/quick-start): Operator tutorial from install to the first tap: prerequisites, tapflow setup, optional tapflow init, tapflow start and its banner, the admin account, uploading your build, Start QA, picking a Mac and device, Launch app, and inviting a teammate with the dashboard's LAN address.
 - [For teammates](https://www.tapflow.dev/get-started/teammates): For a teammate who received an invite link: accept it, save the dashboard address, pick a build in App Center, start a QA Session, leave comments, what each role (Viewer / QA / Developer / Admin) may do, and profile settings.
 

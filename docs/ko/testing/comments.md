@@ -36,7 +36,7 @@ CI에서 빌드를 올리면서 브랜치나 커밋 정보를 댓글로 남길 �
 
 ## 문제 해결 {#troubleshooting}
 
-- **Couldn't load comments.**가 표시되면 목록을 불러오지 못한 상태이므로 페이지를 새로고침합니다.
+- <strong>Couldn't load comments.</strong>가 표시되면 목록을 불러오지 못한 상태이므로 페이지를 새로고침합니다.
 - **Could not copy link** 알림이 뜹니다. 대시보드 주소가 `http://`로 시작하는지 확인합니다. HTTPS 설정은 운영자에게 요청합니다.
 
 ## 관련 문서 {#related}

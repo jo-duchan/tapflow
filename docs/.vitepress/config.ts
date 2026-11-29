@@ -2,6 +2,7 @@ import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { defineConfig } from 'vitepress'
+import container from 'markdown-it-container'
 import { withMermaid } from 'vitepress-plugin-mermaid'
 import tapflowLight from './theme/tapflow-light.json'
 import tapflowDark from './theme/tapflow-dark.json'
@@ -433,6 +434,19 @@ export default withMermaid(defineConfig({
   markdown: {
     theme: { light: tapflowLight as any, dark: tapflowDark as any },
     anchor: { slugify: nfcSlugify },
+    // `::: aside` is prose one step below the body: a side fact the reader can skip, such as a naming note.
+    // Not a box, unlike tip/info/warning, which draw the eye; docs/AGENTS.md has when to use which.
+    config: (md) => {
+      md.use(container, 'aside', {
+        render: (tokens: { nesting: number }[], idx: number) => (tokens[idx].nesting === 1 ? '<div class="aside">\n' : '</div>\n'),
+      })
+    },
+  },
+
+  // Mermaid sizes an HTML label before the page font has settled, so a three-line node such as the agent box
+  // was cut off at the bottom (introduction, KO). SVG text labels are measured as they are drawn.
+  mermaid: {
+    htmlLabels: false,
   },
 
   vite: {
