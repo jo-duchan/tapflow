@@ -163,11 +163,9 @@ A teammate outside your network needs a tunnel to reach the relay; see [External
 - [Deployment options](/operate/deployment): run the relay on its own host, or add more Macs.
 - [Troubleshooting](/troubleshooting): when an install or a connection gets stuck, find the symptom here, along with your `tapflow doctor` output.
 
-## Moved sections {#moved-sections}
-
-The rest of the former First-time Setup page (`/dashboard/setup`) moved to these pages.
-
-- [Team, roles & tokens](/operate/team-and-roles)
-  - <a id="_3-invite-your-team" data-moved-to="/operate/team-and-roles#_3-invite-your-team"></a>[Invite your team](/operate/team-and-roles#_3-invite-your-team)
-- [For teammates](/get-started/teammates)
-  - <a id="_6-share-access-with-your-team" data-moved-to="/get-started/teammates#_6-share-access-with-your-team"></a>[Share access with your team](/get-started/teammates#_6-share-access-with-your-team)
+<!-- Old ids of sections that moved to other pages. Not shown; a visit to one is sent on to its
+     data-moved-to (theme/MovedAnchors.vue), and docsMoves checks every target exists. -->
+<div class="moved-anchors" hidden>
+<a id="_3-invite-your-team" data-moved-to="/operate/team-and-roles#_3-invite-your-team"></a>
+<a id="_6-share-access-with-your-team" data-moved-to="/get-started/teammates#_6-share-access-with-your-team"></a>
+</div>

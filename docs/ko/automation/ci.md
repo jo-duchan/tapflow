@@ -86,9 +86,8 @@ AI 에이전트 세션 안에서도 결정적 재생을 쓸 수 있습니다. `r
 - **`.mcp.json`은 릴레이 주소와 토큰을 환경 변수에서 가져오므로**(`${TAPFLOW_TOKEN:-}`) 시크릿이 저장소에 남지 않습니다. `env`에 값을 그대로 적으면 환경 변수보다 그 값이 우선하므로 자리표시 문자열을 넣지 마세요. `TAPFLOW_TOKEN`이 비어 있으면 MCP 서버는 [토큰 파일](/ko/ai-agents/mcp-server#token-file)에서 읽습니다. 로컬 기본 주소를 쓰려면 `TAPFLOW_RELAY_URL`을 빈 값으로 두지 말고 아예 설정하지 마세요. 빈 값은 그대로 MCP 서버에 전달될 수 있고 MCP 서버는 빈 주소를 받지 않습니다.
 - **동시 세션** — 릴레이는 세션 단위로 라우팅하므로, 다른 기기에 연결하는 여러 잡을 같은 릴레이에서 동시에 실행해도 됩니다.
 
-## 옮겨진 섹션 {#moved-sections}
-
-이 페이지에 있던 섹션은 아래 페이지로 옮겨졌습니다.
-
-- [CI에서 탐색적 실행](/ko/ai-agents/exploratory-runs)
-  - <a id="탐색적-실행-—-선택-사항" data-moved-to="/ko/ai-agents/exploratory-runs"></a>[CI에서 탐색적 실행](/ko/ai-agents/exploratory-runs)
+<!-- 다른 페이지로 옮겨 간 섹션의 예전 id. 화면에 보이지 않고, 이 id로 들어오면 data-moved-to로
+     보낸다(theme/MovedAnchors.vue). docsMoves가 모든 대상이 있는지 검사한다. -->
+<div class="moved-anchors" hidden>
+<a id="탐색적-실행-—-선택-사항" data-moved-to="/ko/ai-agents/exploratory-runs"></a>
+</div>

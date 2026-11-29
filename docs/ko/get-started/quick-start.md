@@ -172,11 +172,9 @@ tapflow는 파일에서 bundle ID, 버전, 빌드 번호를 읽어 앱 항목을
 - [배포 방식 선택](/ko/operate/deployment): 릴레이를 별도 호스트에서 실행하거나 Mac을 추가합니다.
 - [문제 해결](/ko/troubleshooting): 설치나 연결이 진행되지 않으면 `tapflow doctor` 출력과 함께 증상을 확인하세요.
 
-## 옮겨진 섹션 {#moved-sections}
-
-예전 최초 설정 페이지(`/dashboard/setup`)의 나머지 섹션은 아래 페이지로 옮겨졌습니다.
-
-- [팀·역할·토큰](/ko/operate/team-and-roles)
-  - <a id="_3-팀원-초대" data-moved-to="/ko/operate/team-and-roles#_3-팀원-초대"></a>[팀원 초대](/ko/operate/team-and-roles#_3-팀원-초대)
-- [팀원 시작 가이드](/ko/get-started/teammates)
-  - <a id="_6-팀원에게-공유하기" data-moved-to="/ko/get-started/teammates#_6-팀원에게-공유하기"></a>[팀원에게 공유하기](/ko/get-started/teammates#_6-팀원에게-공유하기)
+<!-- 다른 페이지로 옮겨 간 섹션의 예전 id. 화면에 보이지 않고, 이 id로 들어오면 data-moved-to로
+     보낸다(theme/MovedAnchors.vue). docsMoves가 모든 대상이 있는지 검사한다. -->
+<div class="moved-anchors" hidden>
+<a id="_3-팀원-초대" data-moved-to="/ko/operate/team-and-roles#_3-팀원-초대"></a>
+<a id="_6-팀원에게-공유하기" data-moved-to="/ko/get-started/teammates#_6-팀원에게-공유하기"></a>
+</div>

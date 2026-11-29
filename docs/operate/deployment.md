@@ -61,26 +61,21 @@ The official image runs the relay only. Agents still run on Macs on your LAN and
 
 Teammates open `http://<relay LAN IP>:4000` in a browser. The port is `local.port` in `tapflow.config.json` (default `4000`). Nothing needs to be installed on their side. To pin a fixed signing key instead of the generated one, see [JWT_SECRET](/operate/configure#jwt-secret).
 
-## Moved sections {#moved-sections}
-
-Sections that used to be on this page now live on these pages.
-
-- [Deploy with Docker](/operate/docker)
-  - <a id="docker-compose-lan-server" data-moved-to="/operate/docker#docker-compose-lan-server"></a>[Deploy with Docker](/operate/docker#docker-compose-lan-server)
-- [Configuring tapflow](/operate/configure)
-  - <a id="deployment-configuration" data-moved-to="/operate/configure#deployment-configuration"></a>[Deployment configuration](/operate/configure#deployment-configuration)
-  - <a id="jwt-secret" data-moved-to="/operate/configure#jwt-secret"></a>[JWT_SECRET](/operate/configure#jwt-secret)
-  - <a id="tapflow-config-json" data-moved-to="/operate/configure#tapflow-config-json"></a>[tapflow.config.json](/operate/configure#tapflow-config-json)
-- [External access](/operate/external-access)
-  - <a id="external-access" data-moved-to="/operate/external-access#external-access"></a>[External access](/operate/external-access#external-access)
-  - <a id="tailscale-recommended" data-moved-to="/operate/external-access#tailscale-recommended"></a>[Tailscale (recommended)](/operate/external-access#tailscale-recommended)
-  - <a id="vps-rathole" data-moved-to="/operate/external-access#vps-rathole"></a>[VPS + rathole](/operate/external-access#vps-rathole)
-  - <a id="_1-set-up-caddy-for-https-on-the-vps" data-moved-to="/operate/external-access#_1-set-up-caddy-for-https-on-the-vps"></a>[1. Set up Caddy for HTTPS on the VPS](/operate/external-access#_1-set-up-caddy-for-https-on-the-vps)
-  - <a id="_2-configure-tapflow-on-the-relay-mac" data-moved-to="/operate/external-access#_2-configure-tapflow-on-the-relay-mac"></a>[2. Configure tapflow on the relay Mac](/operate/external-access#_2-configure-tapflow-on-the-relay-mac)
-- [HTTPS](/operate/https)
-  - <a id="enable-https-for-the-smoother-stream-optional" data-moved-to="/operate/https#enable-https-for-the-smoother-stream-optional"></a>[Enable HTTPS for the smoother stream (optional)](/operate/https#enable-https-for-the-smoother-stream-optional)
-- [Backups & uptime](/operate/relay-operations)
-  - <a id="backup" data-moved-to="/operate/relay-operations#backup"></a>[Backup](/operate/relay-operations#backup)
-  - <a id="recommended-litestream-for-sqlite" data-moved-to="/operate/relay-operations#recommended-litestream-for-sqlite"></a>[Recommended: Litestream for SQLite](/operate/relay-operations#recommended-litestream-for-sqlite)
-  - <a id="pm2-keeping-the-relay-mac-always-on" data-moved-to="/operate/relay-operations#pm2-keeping-the-relay-mac-always-on"></a>[PM2 (keeping the relay Mac always on)](/operate/relay-operations#pm2-keeping-the-relay-mac-always-on)
-  - <a id="systemd-linux-relay-server" data-moved-to="/operate/relay-operations#systemd-linux-relay-server"></a>[systemd (Linux relay server)](/operate/relay-operations#systemd-linux-relay-server)
+<!-- Old ids of sections that moved to other pages. Not shown; a visit to one is sent on to its
+     data-moved-to (theme/MovedAnchors.vue), and docsMoves checks every target exists. -->
+<div class="moved-anchors" hidden>
+<a id="docker-compose-lan-server" data-moved-to="/operate/docker#docker-compose-lan-server"></a>
+<a id="deployment-configuration" data-moved-to="/operate/configure#deployment-configuration"></a>
+<a id="jwt-secret" data-moved-to="/operate/configure#jwt-secret"></a>
+<a id="tapflow-config-json" data-moved-to="/operate/configure#tapflow-config-json"></a>
+<a id="external-access" data-moved-to="/operate/external-access#external-access"></a>
+<a id="tailscale-recommended" data-moved-to="/operate/external-access#tailscale-recommended"></a>
+<a id="vps-rathole" data-moved-to="/operate/external-access#vps-rathole"></a>
+<a id="_1-set-up-caddy-for-https-on-the-vps" data-moved-to="/operate/external-access#_1-set-up-caddy-for-https-on-the-vps"></a>
+<a id="_2-configure-tapflow-on-the-relay-mac" data-moved-to="/operate/external-access#_2-configure-tapflow-on-the-relay-mac"></a>
+<a id="enable-https-for-the-smoother-stream-optional" data-moved-to="/operate/https#enable-https-for-the-smoother-stream-optional"></a>
+<a id="backup" data-moved-to="/operate/relay-operations#backup"></a>
+<a id="recommended-litestream-for-sqlite" data-moved-to="/operate/relay-operations#recommended-litestream-for-sqlite"></a>
+<a id="pm2-keeping-the-relay-mac-always-on" data-moved-to="/operate/relay-operations#pm2-keeping-the-relay-mac-always-on"></a>
+<a id="systemd-linux-relay-server" data-moved-to="/operate/relay-operations#systemd-linux-relay-server"></a>
+</div>

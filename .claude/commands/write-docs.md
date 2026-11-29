@@ -128,9 +128,9 @@ KO 헤딩은 `사용 방법 / 플랫폼 지원 / 제한 사항 / 설정(운영�
 - 기존 헤딩 문구를 바꿀 때는 원래 슬러그를 `{#기존-id}`로 명시해 id를 유지한다.
 - 배포된 코드에 박힌 앵커는 절대 옮기거나 바꾸지 않는다. `docsAnchors`의 `LEGACY_URLS`가 원래 형태 그대로 검사한다.
   - `/reference/configuration#https-secure-context`: `packages/dashboard/components/perf/PerformanceModeNotice.tsx:13`. EN/KO 헤딩 양쪽에 명시적 id `{#https-secure-context}`가 있다. KO의 옛 슬러그는 헤딩 아래 `<a id="https-보안-컨텍스트"></a>`로 남아 있다.
-  - `/guide/troubleshooting#ios-simulator-service-version-mismatch`: `packages/ios-agent/src/simctl.ts:49`. 페이지가 나뉘어 옛 URL은 `/troubleshooting`으로 308 리다이렉트되고, 그 페이지의 Moved sections 항목(`<a id>`)이 섹션이 옮겨 간 `/troubleshooting/ios-simulator#…`(명시적 id)로 안내한다.
-  - `/guide/self-hosting#docker-compose-lan-server`: 예전 README(npm에 배포됨). 같은 방식으로 `/operate/deployment`의 Moved sections를 거쳐 `/operate/docker`로 간다.
-- **한 번 렌더된 id는 없어지지 않는다.** `docs/.vitepress/frozen-ids.json`은 개편 직전(main `74bc7dc8`)에 렌더된 모든 id(EN + KO)이고, `docsMoves` 테스트가 페이지 이동을 따라가 지금도 그 id가 있는지 검사한다. 헤딩 문구를 바꾸면 `{#기존-id}`를 붙이거나, `<a id="기존-id"></a>`를 남기거나, 섹션이 다른 페이지로 갔다면 Moved sections 항목(`<a id="…" data-moved-to="/새/경로#id">`)을 둔다. 이 파일은 다시 생성하지 않는다.
+  - `/guide/troubleshooting#ios-simulator-service-version-mismatch`: `packages/ios-agent/src/simctl.ts:49`. 페이지가 나뉘어 옛 URL은 `/troubleshooting`으로 308 리다이렉트되고, 그 페이지 끝의 숨은 앵커(`<a id>`)를 테마가 섹션이 옮겨 간 `/troubleshooting/ios-simulator#…`(명시적 id)로 보낸다.
+  - `/guide/self-hosting#docker-compose-lan-server`: 예전 README(npm에 배포됨). 같은 방식으로 `/operate/deployment`의 숨은 앵커를 거쳐 `/operate/docker`로 간다.
+- **한 번 렌더된 id는 없어지지 않는다.** `docs/.vitepress/frozen-ids.json`은 개편 직전(main `74bc7dc8`)에 렌더된 모든 id(EN + KO)이고, `docsMoves` 테스트가 페이지 이동을 따라가 지금도 그 id가 있는지 검사한다. 헤딩 문구를 바꾸면 `{#기존-id}`를 붙이거나, `<a id="기존-id"></a>`를 남기거나, 섹션이 다른 페이지로 갔다면 그 페이지 맨 끝의 `<div class="moved-anchors" hidden>` 블록에 `<a id="기존-id" data-moved-to="/새/경로#id"></a>`를 한 줄 추가한다(블록이 없으면 다른 페이지의 것을 본떠 주석과 함께 만든다). 화면에는 보이지 않고, 그 id로 들어온 방문을 테마(`theme/MovedAnchors.vue`)가 새 위치로 보낸다. 리다이렉트는 `#조각`을 옮기지 못하기 때문이다. 이 파일은 다시 생성하지 않는다.
 
 ## 5. 등록
 
