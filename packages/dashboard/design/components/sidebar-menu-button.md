@@ -144,4 +144,7 @@ These sit in the same sidebar and look close to a row, but are hand-written:
 ## Figma
 
 Component set **SidebarMenuButton** (`1:2278`) on the `Navigation` page of tapflow-design-system — `variant` ×
-`size` × `state`, with 5 states. The names match this spec.
+`size` × `state`, with 5 states. The names match this spec. The sidebar around it is two more components in their own
+`Sidebar — spec` frame: **SidebarGroup** (`138:61`: `Label`, `Show label`, an `Items` slot for these buttons) and
+**Sidebar** (`138:77`: Header, Content and Footer slots, 256px wide). tapflow-product assembles them into its local
+AppSidebar.
