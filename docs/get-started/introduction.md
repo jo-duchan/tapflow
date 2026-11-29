@@ -11,9 +11,9 @@ tapflow is an open-source tool that lets anyone on your team test iOS and Androi
 
 There are three ways to test with tapflow, and you can start with any of them.
 
-- [Manual QA](/testing): CI or the operator uploads a build, and teammates test it in the browser.
-- [AI Agent QA](/ai-agents): an AI agent such as Claude Code drives a simulator or emulator through the [MCP server](/ai-agents/mcp-server).
-- [Automation QA](/automation): `tapflow flow run` replays YAML flows with no AI model calls, mainly in CI.
+- [Manual QA](/testing): teammates drive a device in the browser.
+- [AI Agent QA](/ai-agents): an AI agent drives a device over MCP.
+- [Automation QA](/automation): saved flows replay with no AI model.
 
 <VideoPlayer src="/media/tapflow-demo.mp4" poster="/demo-thumbnail.png" />
 
@@ -21,10 +21,9 @@ There are three ways to test with tapflow, and you can start with any of them.
 
 | Solution | Problem |
 |----------|---------|
-| Appetize / BrowserStack | Expensive, app data leaves your network |
-| Physical devices | Cost, loss, management overhead |
+| Appetize / BrowserStack | Subscription fees, and app builds are uploaded to their cloud |
+| Physical devices | Purchase cost, loss, management overhead |
 | Xcode / Android Studio directly | Every team member needs their own Mac + Xcode or Android Studio setup |
-| tapflow | Use infra you already own, data stays on-prem |
 
 ## Operators and teammates {#who-does-what}
 

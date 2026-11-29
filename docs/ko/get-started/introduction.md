@@ -11,9 +11,9 @@ tapflow는 팀원 누구나 브라우저에서 iOS와 Android 앱을 테스트�
 
 tapflow로 테스트하는 방법은 세 가지이고 어느 것으로 시작해도 됩니다.
 
-- [수동 QA](/ko/testing): CI 또는 운영자가 빌드를 올리면 팀원이 브라우저에서 테스트합니다.
-- [AI 에이전트 QA](/ko/ai-agents): Claude Code 같은 AI 에이전트가 [MCP 서버](/ko/ai-agents/mcp-server)로 시뮬레이터나 에뮬레이터를 조작합니다.
-- [자동화 QA](/ko/automation): `tapflow flow run`이 AI 모델 호출 없이 YAML 플로우를 재생합니다. 주로 CI에서 사용합니다.
+- [수동 QA](/ko/testing): 팀원이 브라우저에서 기기를 조작합니다.
+- [AI 에이전트 QA](/ko/ai-agents): AI 에이전트가 MCP로 기기를 조작합니다.
+- [자동화 QA](/ko/automation): 저장한 플로우를 AI 모델 없이 재생합니다.
 
 <VideoPlayer src="/media/tapflow-demo.mp4" poster="/demo-thumbnail.png" />
 
@@ -21,10 +21,9 @@ tapflow로 테스트하는 방법은 세 가지이고 어느 것으로 시작해
 
 | 솔루션 | 문제점 |
 |----------|---------|
-| Appetize / BrowserStack | 비용이 많이 들고 앱 데이터가 네트워크 밖으로 나갑니다. |
-| 실제 기기 | 비용이 들고 분실 위험과 관리 부담이 있습니다. |
+| Appetize / BrowserStack | 구독료가 들고 앱 빌드를 외부 클라우드에 올려야 합니다. |
+| 실제 기기 | 기기 구입 비용이 들고 분실 위험과 관리 부담이 있습니다. |
 | Xcode / Android Studio 직접 사용 | 팀원마다 Mac과 Xcode 또는 Android Studio 환경이 필요합니다. |
-| tapflow | 이미 보유한 인프라를 사용하고 데이터는 온프레미스에 남습니다. |
 
 ## 운영자와 팀원 {#who-does-what}
 
