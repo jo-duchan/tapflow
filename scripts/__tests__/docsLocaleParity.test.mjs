@@ -1,7 +1,7 @@
 // The English and Korean docs have the same shape, and neither goes below H3.
 //
-// `docs/AGENTS.md` says every page is written in both languages with the same structure, and that
-// Korean is the source. Nothing checked it. On 2026-09-26 every pair's heading sequence matched, which
+// `docs/AGENTS.md` says every page is written in both languages with the same structure (English
+// has been the source since 2026-11-29; Korean before that). Nothing checked it. On 2026-09-26 every pair's heading sequence matched, which
 // held by care rather than by anything that would notice it stop. Three things are compared per pair,
 // and each catches a different drift:
 //

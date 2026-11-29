@@ -1,22 +1,26 @@
 ---
-description: tapflow VitePress 문서 작성·갱신 — 페이지 유형별 독자, 소스 대조 검증, EN/KO 동시, 사이드바·llms.txt 등록, 빌드 검증. 사용자 대상 가이드·레퍼런스를 새로 쓰거나 고칠 때 사용. 내부 AGENTS.md·작업로그에는 쓰지 않는다.
-model: claude-sonnet-5
-allowed-tools: Read, Edit, Write, Bash, Glob, Grep
+name: write-docs
+description: tapflow VitePress 사용자 문서(docs/)를 쓰거나 고칠 때 쓴다. 새 페이지, 기존 페이지 갱신, 섹션 재작성, 검토, EN→KO 번역, 사용자 피드백 반영을 모두 포함한다. 사실 표(소스 file:line), 같은 사실 grep, 작성 맥락 없는 적대적 리뷰(사실·독자), Codex 번역 도구, 렌더링 스크린샷까지의 절차. 내부 AGENTS.md·작업 로그·contributing/에는 쓰지 않는다(그쪽은 /context-sync).
 ---
 
-아래 주제로 VitePress 문서를 작성하거나 갱신한다: **$ARGUMENTS**
+아래 대상으로 VitePress 문서를 쓰거나 고친다: **$ARGUMENTS**
+
+이 스킬은 절차다. 무엇이 좋은 문장인지, 용어는 어떻게 쓰는지 같은 규칙은 `docs/AGENTS.md`에만 있다(같은 규칙을 두 곳에 적으면 어긋난다). 규칙이 바뀌면 그 파일을 고치고, 여기에는 포인터만 둔다. 예외는 번역에만 해당하는 규칙(번역투, 그대로 둘 것)을 담은 `translate-brief.md`다. 번역 브리프는 문장 원칙과 용어집을 `docs/AGENTS.md`에서 그때그때 붙인다.
 
 ## 사전 준비
 
-- `docs/AGENTS.md` — 한/영 동시 작성, 플랫폼 중립 언어, 코드블럭·`---` 금지 규칙의 **정본**. 이 커맨드는 그 규칙을 다시 적지 않는다. 읽고 따른다.
-- `docs/.vitepress/config.ts` — 현재 사이드바 구조
-- 갱신이면 대상 페이지 EN/KO 양쪽
+- `docs/AGENTS.md`: 한/영 작성, 플랫폼 중립 언어, 배지와 페이지 상태, 용어집, 제목, 문장 원칙, 보조 본문, 검수 체크리스트, 빌드 상태 표현, GitHub Actions 예제, 그리고 "확인된 동작 및 주의사항"(sh 코드블럭의 `<placeholder>` 금지, `---` 구분선 금지 등)의 정본. 읽고 따른다.
+- `docs/.vitepress/config.ts`: 현재 사이드바 구조.
+- 고치는 작업이면 대상 페이지 EN/KO 양쪽.
 
 ## 모드
 
 - **새 페이지**: 아래 유형 중 하나를 고르고 템플릿에서 시작한다. 등록 3곳(EN 사이드바, KO 사이드바, `llms.txt`)을 빠뜨리지 않는다.
-- **기존 페이지 갱신**: 페이지 구조와 헤딩 id를 유지한 채 고친다. 기존 페이지에 frontmatter가 없으면 이번에 `description`을 추가한다.
-- **사실이 바뀌는 모든 변경**(명령·플래그·기본값·숫자·UI 레이블 등): 같은 사실이 나오는 곳을 `docs/` 전체(EN + KO, `docs/public/llms.txt` 포함)에서 grep해 같은 변경에서 모두 고친다. 감사에서 `android-34`(실제는 `setup.ts`의 `android-35`)가 세 페이지에 퍼져 있었던 것처럼, 한 곳만 고치면 나머지가 틀린 채 남는다.
+- **기존 페이지 갱신**: 페이지 구조와 헤딩 id를 유지한 채 고친다. frontmatter가 없으면 이번에 `description`을 추가한다.
+- **섹션 재작성**: 사이드바 섹션 하나(예: AI 에이전트 QA)의 페이지를 EN부터 다시 보고 KO를 새로 옮긴다. 아래 "작업 순서"의 단계를 모두 밟는다. 섹션 하나가 PR 하나다.
+- **사용자 피드백 반영**: 지적받은 문장만 고치지 않는다. 같은 원인이 페이지의 다른 곳, 다른 페이지에도 있는지 본다(같은 사실 grep, 체크리스트). KO만 지적받아도 원본인 EN이 원인인지 먼저 본다.
+
+**사실이 바뀌는 모든 변경**(명령·플래그·기본값·숫자·UI 레이블·동작 조건): 같은 사실이 나오는 곳을 `docs/` 전체(EN + KO, `docs/public/llms.txt` 포함)에서 grep해 같은 변경에서 모두 고친다. 한 곳만 고치면 나머지가 틀린 채 남는다(`android-34`가 세 페이지에, "포트 4000"이 `configure` 페이지에 남았던 것처럼).
 
 ## 1. 독자 — 페이지 유형이 정한다
 
@@ -37,19 +41,26 @@ allowed-tools: Read, Edit, Write, Bash, Glob, Grep
 - **처음 보는 독자 대상 페이지에서는 용어를 처음 나올 때 한 줄로 정의한다.** relay(대시보드와 에이전트를 잇는 서버), agent(시뮬레이터·에뮬레이터를 띄우는 프로세스. 보통 Mac, Android만이면 Windows도), App Center(tapflow 대시보드 안의 빌드 목록 화면으로, Microsoft App Center와 무관) 등이 대상이다. "agent"는 tapflow agent만 뜻하고, Claude Code처럼 MCP로 기기를 조작하는 도구는 "AI agent"(KO "AI 에이전트")로 쓴다.
 - 누가 하는 일인지 구분한다. Mac 세팅은 운영자가 하고, 팀원은 브라우저만 연다.
 
-## 2. 소스 대조 검증 (작성 전 + 작성 후)
+## 2. 사실 표 (작성 전 + 작성 후)
 
 명령, 플래그, 설정 키, 환경 변수, 기본값, 숫자, API 경로, 샘플 출력, 대시보드 UI 레이블은 **모두 소스에서 찾은 것만 쓴다.** 기억이나 다른 docs 페이지를 근거로 쓰지 않는다. 다른 페이지는 틀려 있을 수 있다.
 
 | 사실 | 찾을 곳 |
 |---|---|
-| CLI 명령·플래그 | `packages/cli/src/index.ts`(commander 정의), `packages/cli/src/commands/*.ts` |
+| CLI 명령·플래그 | `packages/cli/src/program.ts`(cac 정의), `packages/cli/src/commands/*.ts` |
 | setup·doctor 동작, 출력 문구 | `packages/cli/src/lib/setup.ts`, `packages/cli/src/lib/doctor.ts`, `packages/cli/src/commands/*.ts` |
 | 설정 키·기본값·환경 변수 | `packages/relay/src/lib/config.ts`, `grep -rn "process.env" packages/*/src` |
 | REST API 경로·인증·스코프 | `packages/relay/src/router.ts`, `packages/relay/src/api/*.ts`, `packages/relay/src/middleware/` |
-| 대시보드 UI 레이블·흐름 | `packages/dashboard/src/pages/`, `packages/dashboard/components/` |
+| 대시보드 UI 레이블·흐름 | `packages/dashboard/src/pages/`, `packages/dashboard/components/`, `packages/dashboard/lib/` |
+| MCP 도구·인자·응답 | `packages/mcp-server/src/tools.ts`, `packages/mcp-server/src/guide.ts` |
+| 플로우 형식·`flow run` | `packages/flow-runner/src/`, `packages/cli/src/commands/flow-run.ts` |
+| 에이전트가 뜨는 조건, 스트림 형식 | `packages/*-agent/src/index.ts`(`canRun`), `IOSAgent.ts`, `AndroidAgent.ts` |
 
-- **작성 전**: 페이지에 들어갈 사실 목록을 만들고 각각의 `file:line`을 찾는다. 소스에서 못 찾으면 쓰지 않고 완료 보고에 "미확인"으로 적는다.
+- **작성 전**: 페이지에 들어갈 사실을 표로 만든다. 열은 `사실 | 성격 | 조건·예외 | file:line`이다.
+  - 성격: 수치라면 기본값인지 상한인지 고정값인지(`TAPFLOW_ANDROID_FPS || 30`은 기본값이지 상한이 아니다).
+  - 조건·예외: "팀원은 아무것도 설치하지 않는다"는 Tailscale을 쓰면 틀린다. 예외를 소스와 다른 페이지에서 찾아 적는다.
+  - 소스에서 못 찾으면 쓰지 않고 완료 보고에 "미확인"으로 적는다. 다른 docs 페이지는 근거가 아니다.
+  - 고치는 작업이면 지금 페이지에 있는 사실도 전부 표에 넣는다. #1273에서 잡힌 사실 오류 중 셋(초대 링크 주소의 순서, **Change password** 누락, Android Studio에 Mac이 필요하다는 서술)은 그 PR이 손대지 않은 문장에 있었다.
 - **작성 후**: 쓴 문서를 다시 읽으며 사실마다 목록과 대조한다. 샘플 출력은 실제 출력 코드와 글자 단위로 맞춘다.
 
 ## 3. 페이지 템플릿
@@ -169,110 +180,109 @@ URL 접두사가 곧 섹션이다. slug는 UI 위치가 아니라 대상 이름�
 
 ## 7. 작성 규칙
 
-한/영 동시 작성(EN이 원본이고 KO는 번역 후 검토, 구조 일치), 플랫폼 중립 언어, **용어집, 제목, 한 페이지 한 주제(H4 기준), 문장 주체**, 코드블럭 `<placeholder>` 금지, `---` 구분선 금지는 `docs/AGENTS.md`를 따른다. 특히 용어집에 없는 표기를 새로 만들지 않는다.
+`docs/AGENTS.md`의 "문서 작성 규칙", "문서 작성 원칙", "확인된 동작 및 주의사항" 전부를 따른다. 특히 문장 원칙과 검수 체크리스트는 쓰는 동안과 리뷰 전에 한 번씩 다시 읽는다. 용어집에 없는 표기를 새로 만들지 않는다.
 
-### 한국어 작성 원칙
+글을 자연스럽게 만드는 방법은 예시를 흉내 내는 것이 아니다. 문장마다 "이걸 지우면 처음 보는 독자가 잃는 게 있나"를 묻고, 없으면 지운다. 나머지는 8절의 독자 렌즈가 맡는다. 이 스킬에 "이렇게 고쳤다" 예시 모음을 두지 않는 이유도 같다. 모델은 예시의 겉모양을 따라 하고, 그러면 새 상투가 생긴다.
 
-- **완전한 문장으로 쓴다.** "수동 업로드 없이."처럼 조각 문장을 독립 문장으로 쓰지 않는다. 앞 문장에 이어 쓰거나 부사절로 처리한다.
-- **자연스러운 어순:** 주어 → 부사어 → 서술어 순서를 따른다. `"CI에서 빌드를 올리면 팀원 전체가 App Center에서 바로 확인할 수 있습니다."` ✅  `"팀원 전체가 별도 설치 없이 확인할 수 있습니다. Xcode 없이."` ❌
-- **"QA팀" 대신 "팀원", "팀 전체"를 쓴다.** tapflow는 QA만이 아니라 PO, PM, 디자이너, 백엔드 모두가 사용한다.
+## 8. 적대적 리뷰 (작성 맥락 없는 눈)
 
-### 영어 작성 원칙
+쓴 사람은 자기가 왜 그 문장을 썼는지 알아서 그 문장이 필요한지 못 본다. 리뷰는 작성 대화를 보지 않은 서브에이전트(Agent 도구)가 한다. 두 렌즈를 병렬로 돌린다. 섹션 재작성과 새 페이지는 생략하지 않는다. 작은 갱신(문장 몇 개)은 사실 렌즈만 돌려도 된다.
 
-- Em dash 뒤 단문 처리(`— no manual uploads`)는 영어에서 자연스러우므로 허용한다. KO에서는 조각 문장이 되는 표현이라도 EN em dash 패턴으로는 쓸 수 있다.
-- 독자는 KO와 같다. 1절의 유형별 독자를 따른다.
+**공통 규칙 (프롬프트에 넣는다)**
+- 리뷰어는 **고쳐 쓰지 않는다.** 지적마다 위치(파일:줄 또는 인용), 문제, 독자가 잃는 것(또는 "없음")만 낸다. 고친 문장을 받으면 리뷰어 문체가 섞인다. 고치는 것은 작성자다.
+- 기준은 `docs/AGENTS.md`다. 리뷰어에게 그 파일을 읽게 한다.
+- 지적 상한(렌즈당 10개 안팎)과 "확인했고 문제없음" 목록을 요구한다. 아무것도 못 찾았을 때도 무엇을 봤는지 보인다.
+- 작성자의 의도나 설명을 프롬프트에 넣지 않는다. 바뀐 파일 목록과 렌즈만 준다.
 
-### 두 가지 테스트 경로
+**사실 렌즈**
+- 페이지의 주장마다 소스와 대조한다(`file:line`). 작성자의 사실 표를 주지 않는다(그 표가 틀렸을 수 있다).
+- 조건 없는 단정, 수치의 성격(기본값/상한), 다른 페이지에 남은 같은 사실, EN과 KO가 같은 말을 하는지.
 
-수동 테스트를 다루는 문서에서는 AI Agent 경로를 별도 기능으로 구분한다.
+**독자 렌즈**
+- 처음 보는 사람으로 렌더된 페이지를 읽는다(`pnpm docs:build` 결과의 HTML이나 render-check 스크린샷, 또는 markdown).
+- 문장마다 지우면 잃는 것, 정의 없이 나온 용어, 기준 없는 목록, 상태·평가를 되풀이하는 문장, 상투, 문서가 문서를 설명하는 문장, 곁가지 사실.
+- `/ai-tells en detect`와 `/ai-tells ko detect`의 규칙 파일(`.claude/ai-tells/rules-*.md`)을 함께 본다.
+- 리뷰 모델: 기본은 Claude 서브에이전트. Codex로 돌려 비교할 수 있다(같은 모델은 자기 문체의 티를 못 보기 쉽다). 어느 쪽이 쓸 만한지 정해지면 여기에 적는다.
 
-```md
-::: info Two testing paths
-This guide covers the **manual review path**: CI delivers the build; people do the testing.
+**처리**: 지적마다 고침 / 반려(이유)를 적는다. 반려 이유는 "범위 밖"이 아니라 사실이어야 한다("독자가 잃는 것 없음"이 아니라 "이 문장이 없으면 X를 모른다").
 
-For automated testing where an LLM agent controls the simulator, see [Exploratory runs in CI](/ai-agents/exploratory-runs). That is a separate, experimental feature.
-:::
+## 9. KO 번역
+
+영어가 원본이다(`docs/AGENTS.md`). 번역 도구는 이 스킬 폴더에 있다.
+
+```sh
+T=.claude/skills/write-docs/scripts/translate.py
+python3 "$T" brief /tmp/brief.md ai-agents ai-agents/mcp-server   # EN 페이지들 → 자립형 브리프
+# 메인테이너: Codex로 옮긴다(레포 밖, 읽기 전용, 모델 명시). 기본 모델은 gpt-6.1-terra.
+mkdir -p /tmp/tr && codex exec -m gpt-6.1-terra -s read-only --skip-git-repo-check --ephemeral -C /tmp/tr -o /tmp/out.md - < /tmp/brief.md
+python3 "$T" apply /tmp/out.md   # KO 파일 쓰기 + 링크·앵커·숨은 블록·KO 슬러그·<strong> 복원
 ```
 
-```md
-::: info 두 가지 테스트 경로
-이 가이드는 **수동 리뷰 경로**를 다룹니다. CI가 빌드를 전달하고, 팀원이 직접 테스트하는 방식입니다.
+- Codex가 없으면 직접 옮긴다. 브리프의 규칙(번역투 금지, 그대로 둘 것)은 사람에게도 같다.
+- 브리프 규칙은 `translate-brief.md`, 용어는 `docs/AGENTS.md` 용어집에서 읽는다. 용어를 브리프에 따로 적지 않는다.
+- `apply`는 git HEAD의 KO 페이지에서 복원하므로 KO를 손으로 고치기 전에 돌린다. 구조가 달라 복원할 수 없으면 실패하고 이유를 말한다.
+- 그다음 KO를 직접 검수한다: `docs/AGENTS.md` 검수 체크리스트, `/ai-tells ko detect`, 8절 독자 렌즈(KO). 고친 것을 **번역 / 브리프 / 원문** 문제로 나눠 적는다. 브리프 문제는 `translate-brief.md`를, 원문 문제는 EN을 고친다. 번역 자체의 문제(번역투, 의미 왜곡, 없는 내용 추가)가 두 섹션 연속 나오면 다른 모델(Sol, Astra)과 같은 브리프로 비교한다.
+- 작은 수정(문장 몇 개)은 KO를 직접 고친다. 문단 단위로 다시 쓸 때만 다시 번역한다.
 
-LLM 에이전트가 시뮬레이터를 자동으로 조작하는 방식은 [CI에서 탐색적 실행](/ko/ai-agents/exploratory-runs)을 참고하세요. 이는 별도의 실험적 기능입니다.
-:::
+## 10. 렌더링 확인
+
+빌드가 통과해도 다이어그램 라벨이 잘리거나 레이아웃이 어긋날 수 있다. 바꾼 페이지를 EN/KO 모두 찍어서 본다.
+
+```sh
+pnpm docs:build
+node .claude/skills/write-docs/scripts/render-check.mjs /tmp/shots get-started/introduction ko/get-started/introduction
 ```
 
-### 빌드 상태 표현
-
-상태 값(`Backlog` / `In Progress` / `Done` / `Rejected`, `packages/relay/src/api/builds.ts`)의 의미를 설명할 때 아래 문구를 쓴다.
-
-| Status | EN | KO |
-|--------|----|----|
-| Done | Stakeholders approved | 이해관계자 승인 완료 |
-| Rejected | Issues found, needs fixes | 문제 발견, 수정 필요 |
-| In Progress | Ready for review | 리뷰 준비 완료 |
-| Backlog | Not yet ready | 준비 전 |
-
-### GitHub Actions YAML
-
-`${{ }}` 표현식을 `run:` 스크립트 안에 직접 넣지 않는다. GitHub는 표현식을 먼저 치환한 뒤 스크립트를 셸에 넘기므로, 커밋 메시지나 PR 제목처럼 외부에서 들어오는 값이 셸 명령으로 실행될 수 있다(스크립트 인젝션). 멀티라인 문자열이라면 YAML 들여쓰기도 깨진다.
-표현식은 `env:`에서 셸 변수로 먼저 바인딩하고, `run:`에서는 `"$VAR"`처럼 따옴표로 감싸 쓴다.
-
-```yaml
-# ❌ 외부 값이 셸 코드로 치환됨 + YAML 들여쓰기 깨짐
--F "body=Branch: ${{ github.ref_name }}
-Commit: ${{ github.sha }}"
-
-# ✅ env에서 바인딩 후 $'\n' 처리
-env:
-  BRANCH: ${{ github.ref_name }}
-  COMMIT: ${{ github.sha }}
-run: |
-  COMMENT="Branch: $BRANCH"$'\n'"Commit: $COMMIT"
-```
+- 스크립트가 미리보기 서버를 매번 새로 띄운다. 이전 빌드에서 띄운 서버는 예전 파일 목록을 들고 있어서 다이어그램이 그려지지 않는다.
+- 옮겨진 `#조각`을 넣으면 테마가 넘겨 준 최종 위치를 출력한다.
+- 스크린샷에서 볼 것: 다이어그램 라벨, 표, aside와 배너 위치, 다크 모드에서의 대비.
 
 ## 작업 순서
 
+모든 모드 공통이다. 사용자 피드백 반영은 등록(6)을 빼고 모두 하되, 사실 표와 리뷰의 범위를 지적받은 문장과 같은 원인이 닿는 곳으로 좁혀도 된다.
+
 1. 사전 준비 파일 읽기, 모드와 페이지 유형 정하기
-2. 소스 대조(작성 전): 사실 목록과 `file:line`
-3. EN 작성 → KO 번역(뜻을 지켜 한국어 어순으로. 메인테이너는 Codex `gpt-6.1-terra`, 없으면 직접) → KO 검토(`/ai-tells ko detect`, 주어·용어집)
-4. 사실이 바뀌었다면 `docs/` 전체 grep 후 다른 출현도 EN/KO 모두 수정
-5. 새 페이지라면 사이드바 EN/KO와 `llms.txt`의 같은 섹션·같은 순서에 등록
-6. 소스 대조(작성 후), 그리고 `docs/AGENTS.md` 용어집 대조(산문의 표기가 표와 같은지)
-7. `pnpm docs:build`, 새 페이지였다면 `pnpm test:scripts`. 오류가 나면 고치고 다시 돌린다. `#앵커` 링크, EN/KO 헤딩 구조, CLI 플래그와 `cli.md`의 일치는 `pnpm test:scripts`와 cli 테스트가 검사한다(`docsAnchors`, `docsLocaleParity`, `cliDocsParity`).
-8. **AI tells detect 게이트**: KO 산문은 `.claude/ai-tells/rules-ko.md`로, EN 산문은 `.claude/ai-tells/rules-en.md`로 `detect`한다. 두 파일의 **docs carve-out**(격식체 종결 균일, glossary 볼드, `~할 수 있습니다` 기능 서술, em dash 단문 closing)을 적용하고, 코드·수치·테이블·frontmatter는 건드리지 않는다.
-   - **detect는 게이트일 뿐 자동으로 고치지 않는다. `rewrite`를 자동 호출하지 않는다.** P0/P1(EN)과 S1(KO)을 완료 보고에 적고 **사람 판단**을 받는다. (정책: `/ai-tells` 커맨드 §0)
+2. 사실 표(2절). 표가 없으면 다음으로 가지 않는다
+3. EN 작성/수정(7절, `docs/AGENTS.md`)
+4. 쓴 EN을 사실 표와 다시 대조(2절 "작성 후"). 샘플 출력은 글자 단위로
+5. 같은 사실 grep, EN/KO와 `llms.txt`의 다른 출현 수정
+6. 새 페이지라면 사이드바 EN/KO와 `llms.txt` 등록(5절)
+7. 적대적 리뷰(8절) → 반영
+8. KO 번역과 KO 검수(9절)
+9. `pnpm docs:build`, `pnpm test:scripts`, 렌더링 확인(10절). `docs/reference/cli.md`를 고쳤다면 `pnpm --filter tapflow test`도(CLI 플래그와 문서의 일치 `cliDocsParity`는 cli 패키지 테스트다). `#앵커`, EN/KO 헤딩 구조, 굵은 글씨 뒤 조사, 컨테이너 이름은 `test:scripts`가 검사한다(`docsAnchors`, `docsLocaleParity`, `docsKoBold`, `docsAside`)
+10. `/ai-tells en detect`, `/ai-tells ko detect`. detect는 게이트일 뿐 자동으로 고치지 않는다. `rewrite`를 자동 호출하지 않는다(`/ai-tells` §0). P0/P1(EN)과 S1(KO)은 보고에 적고 사람이 판단한다
+11. 사용자에게 보고(아래). 사람에게 보이기 전에 위 단계로 걸렀어야 한다
 
 ## 완료 보고
 
 ```
 ## 모드 / 유형
-- {새 페이지 | 갱신} / {튜토리얼 | how-to | 기능 | 레퍼런스 | 개념}
+- {새 페이지 | 갱신 | 섹션 재작성 | 피드백 반영} / {튜토리얼 | how-to | 기능 | 레퍼런스 | 개념}
 
 ## 변경 파일
-- docs/ko/...
 - docs/...
+- docs/ko/...
 
-## 소스 대조
-- `tapflow setup` AVD 이미지 android-35 → packages/cli/src/lib/setup.ts:29
-- {주장} → {file:line}
+## 사실 표
+| 사실 | 성격 | 조건·예외 | file:line |
 - 미확인: {소스에서 못 찾아 쓰지 않은 것 | 없음}
 
-## 용어집 대조
-- 표에 없는 표기 {없음 | 목록}, 새로 추가한 용어 행 {없음 | 목록}
-
 ## 같은 사실의 다른 출현
-- grep "{패턴}" docs/ → {고친 파일 목록 | 없음}
+- grep "{패턴}" docs/ → {고친 파일 | 없음}
+
+## 적대적 리뷰
+- 사실 렌즈: N건 — {지적 → 고침 | 반려(이유)}
+- 독자 렌즈: N건 — {지적 → 고침 | 반려(이유)}
+
+## KO 검수
+- 번역 / 브리프 / 원문 문제: {각각 고친 것}
 
 ## 등록 (새 페이지)
-- config.ts {EN 섹션} > "{EN 레이블}" / {KO 섹션} > "{KO 레이블}"
-- llms.txt {섹션} 행 추가
+- config.ts {EN 섹션} > "{EN 레이블}" / {KO 섹션} > "{KO 레이블}", llms.txt {섹션}
 
-## 빌드·테스트
-- pnpm docs:build 통과 / pnpm test:scripts 통과
+## 빌드·테스트·렌더링
+- pnpm docs:build / pnpm test:scripts / render-check {페이지}
 
-## AI tells detect (게이트)
-- EN: P0/P1 N건 — {인용 또는 "없음(클린)"}
-- KO: S1 N건 — {인용 또는 "없음(클린)"}
-- 판단이 필요한 항목은 사람이 확인한다(자동 수정 안 함)
+## AI tells detect
+- EN: P0/P1 N건, KO: S1 N건 — {인용 또는 "없음"}
 ```
