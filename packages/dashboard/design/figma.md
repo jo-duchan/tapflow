@@ -48,9 +48,11 @@ shapes, elevation, states) and Components (Actions, Forms, Overlays, Navigation,
 - **Device screens reuse captured images.** The iOS bezel is a PNG the agent sends, not something the dashboard
   draws, so the captured bezel is closer to the real thing than a drawn one.
 - **One frame is one moment.** Before drawing a state, find the condition each mark on it hangs on in the code and
-  check they can all be true together. An arrange-mode frame once showed the New app drop zone, which exists only
-  while a row is dragged (`showNewApp`), beside the preview row and faded source row, which exist only after the drop
+  check they can all be true together. An arrange-mode frame once showed the dashed New app drop zone, which is drawn
+  only while a row is dragged, beside a merge's preview row and faded source row, which exist only after the drop
   while its confirmation is open (`incoming`, `held`), and without the dialog itself: no input reaches that screen.
+  A condition can cover more than one moment: `showNewApp` is also true while a split is confirmed, when the same
+  slot is drawn as the new app instead of the dashed zone.
   Where marks look alike (a drop-target ring and a focus ring), the frame name says which state it is.
 - **A grid gives every column the same fixed width.** Children set to Fill in each row come out different widths
   wherever a row is short or a label is long.
@@ -67,7 +69,7 @@ shapes, elevation, states) and Components (Actions, Forms, Overlays, Navigation,
 
 ### Deciding a component's variants
 
-- **Count the call sites before building** (`grep '<Name' --include='*.tsx'`), and rank missing components by how
+- **Count the call sites before building** (`grep -rn --include='*.tsx' '<Name' packages/dashboard`), and rank missing components by how
   many files import them from `@/components/ui`.
 - **A variant is something the render changes, not a prop that exists.** `TooltipContent` takes `side`, but with no
   arrow the four sides look the same, so it is not an axis. The reverse also holds: `SelectTrigger` has no size in
