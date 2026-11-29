@@ -146,5 +146,5 @@ These sit in the same sidebar and look close to a row, but are hand-written:
 Component set **SidebarMenuButton** (`1:2278`) on the `Navigation` page of tapflow-design-system — `variant` ×
 `size` × `state`, with 5 states. The names match this spec. The sidebar around it is two more components in their own
 `Sidebar — spec` frame: **SidebarGroup** (`138:61`: `Label`, `Show label`, an `Items` slot for these buttons) and
-**Sidebar** (`138:77`: Header, Content and Footer slots, 256px wide). tapflow-product assembles them into its local
-AppSidebar.
+**Sidebar** (`145:126`: Header, Content and Footer slots; `state` expanded at 256px, collapsed at the 48px icon rail).
+tapflow-product assembles them into its local AppSidebar, which has the same two states.
