@@ -285,10 +285,10 @@ files themselves — the library or the screens — starts with [design/figma.md
 | Field | assembly pattern — `Label` + control + `FieldHint` / `FieldError` | control 6 × hint 3 × message 3 | [field.md](./design/components/field.md) |
 | UserAvatar | `components/UserAvatar.tsx` | content 7 (image + 6 colors) | [user-avatar.md](./design/components/user-avatar.md) |
 | Stepper | `components/ui/stepper.tsx` | state 3 | [stepper.md](./design/components/stepper.md) |
-| CodeBlock | `components/ui/code-block.tsx` (shadcn `radix-nova`, on Tailwind 3; highlighting by `useHighlightedCode`) | variant 2 × size 2 | pending |
-| Accordion | `components/ui/accordion.tsx` (shadcn, Radix; height animated) | state 2 | pending |
+| CodeBlock | `components/ui/code-block.tsx` (shadcn `radix-nova`, on Tailwind 3; highlighting by `useHighlightedCode`) | variant × size (Figma draws size only: `destructive` has no call site) | [code-block.md](./design/components/code-block.md) |
+| Accordion | `components/ui/accordion.tsx` (shadcn, Radix; height animated) | state 2 | [accordion.md](./design/components/accordion.md) |
 | Collapsible | `components/ui/collapsible.tsx` (shadcn, Radix; a disclosure with no heading, same motion) | state 2 | pending |
-| Checkbox | `components/ui/checkbox.tsx` (shadcn, Radix) | checked 2 × state 3 | pending |
+| Checkbox | `components/ui/checkbox.tsx` (shadcn, Radix) | checked 2 × state 3 | [checkbox.md](./design/components/checkbox.md) |
 
 Not in this list on purpose: components with no call site, or reachable by no device today (`form.tsx`,
 `avatar.tsx`, `CardFooter`, `Sheet`, `DropdownMenuRadioItem`, and others). Code kept for later is not
