@@ -4,7 +4,8 @@
 // renderer turns `::: aside` into the styled div, and every container a page opens is one something renders.
 //
 // Mutations run by hand before commit: registering the container as 'asidex' in config.ts → the first test red;
-// `::: aside` → `::: note` in docs/ko/get-started/introduction.md → the second red, naming the file.
+// `::: aside` → `::: note` in docs/ko/get-started/introduction.md (indented under a list item) → the second red,
+// naming the file. An opener may be indented: under a list item it is.
 import { describe, it, expect } from 'vitest'
 import { readFileSync, readdirSync, statSync } from 'node:fs'
 import { join, relative } from 'node:path'
@@ -38,7 +39,7 @@ describe('docs containers', () => {
     const files = pages(docs)
     expect(files.length).toBeGreaterThanOrEqual(100)
     const unknown = files.flatMap((f) =>
-      [...readFileSync(f, 'utf8').matchAll(/^:{3,}[ \t]*([\w-]+)/gm)]
+      [...readFileSync(f, 'utf8').matchAll(/^[ \t]*:{3,}[ \t]*([\w-]+)/gm)]
         .filter((m) => !KNOWN.has(m[1]))
         .map((m) => `${relative(docs, f)}: ::: ${m[1]}`))
     expect(unknown).toEqual([])
