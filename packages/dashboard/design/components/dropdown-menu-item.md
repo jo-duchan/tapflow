@@ -119,5 +119,6 @@ that frame too, with both avatars. Without a photo the trigger is then named onl
 ## Figma
 
 Component set **DropdownMenuItem** (`1:2619`) on the `Overlays` page of tapflow-design-system — `state` × 3. The
-names match this spec. The content panel, the separator and the destructive item's red text and tint are not in the
-set; draw them from the anatomy and the table above.
+names match this spec. The content panel is **DropdownMenuContent** (`139:210`) in the same spec frame, with an `Items`
+slot to fill with items. The separator and the destructive item's red text and tint are not in the set; draw them
+from the anatomy and the table above.
