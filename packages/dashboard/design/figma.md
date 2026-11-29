@@ -55,7 +55,10 @@ shapes, elevation, states) and Components (Actions, Forms, Overlays, Navigation,
   slot is drawn as the new app instead of the dashed zone.
   Where marks look alike (a drop-target ring and a focus ring), the frame name says which state it is.
 - **A grid gives every column the same fixed width.** Children set to Fill in each row come out different widths
-  wherever a row is short or a label is long.
+  wherever a row is short or a label is long. The width is the row's, less its gaps, divided by the columns, so
+  recompute it on any frame whose content area is a different width: QA Session's 3-column cards are 410px beside
+  the expanded sidebar and 480px beside the collapsed one. The column count follows the window (`lg:`, `2xl:` are
+  viewport breakpoints), not the content area, so collapsing the sidebar keeps three columns at 1920px.
 
 ## Changing the library
 
