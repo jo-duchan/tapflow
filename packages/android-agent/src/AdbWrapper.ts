@@ -11,7 +11,7 @@ import type { LaunchOptions, ReachResult, ReachTarget } from '@tapflowio/protoco
 import { hasLaunchOptions } from '@tapflowio/protocol/launch'
 import { androidLaunchExtras, shellQuote } from './launchExtras.js'
 import { parseKeyguard } from './postures.js'
-import { withoutLeadingText } from './screenshotJpeg.js'
+import { isPng, withoutLeadingText } from './screenshotJpeg.js'
 
 const logger = createLogger('android-agent:adb-wrapper')
 
@@ -679,16 +679,26 @@ export class AdbWrapper {
   /**
    * The screen as a PNG.
    *
-   * On a device with several displays, `screencap -p` writes a warning ahead of the PNG (#1118), so
-   * the bytes are not an image. The warning is cut here, where the bytes are read, so that every
-   * consumer gets a PNG — the MCP reply, the relay's screenshot endpoint and the platform-neutral
-   * `DeviceAgent.screenshot()` alike. Which display was captured is still the device's choice;
+   * On a device with several displays, `screencap -p` writes a warning ahead of the PNG (#1118), so the
+   * bytes are not an image. The warning is cut here, where the bytes are read, so that every consumer gets
+   * a PNG — the MCP reply, the relay's screenshot endpoint and the platform-neutral `DeviceAgent.screenshot()`
+   * alike. Bytes with no picture behind the warning are refused: they are not an image, and handing them out
+   * would leave every consumer with a broken one. Which display was captured is still the device's choice;
    * pinning it is a separate change (#1118).
    */
   async screenshot(serial: string): Promise<Buffer> {
     const shot = await this.runner.execBinary('-s', serial, 'exec-out', 'screencap', '-p')
-
-    return withoutLeadingText(shot)
+    const png = withoutLeadingText(shot)
+    if (!isPng(png)) {
+      // The bytes are not an image: the device wrote text and no picture behind it (#1118), or `screencap`
+      // failed and wrote its error. Handing them out would leave every consumer with a broken image, so they
+      // are refused here, where the bytes are read, and what the device said travels with the error.
+      const said = png.subarray(0, 160).toString('utf8').replace(/\s+/g, ' ').trim()
+      throw new PlatformError(
+        `screencap returned no image on ${serial}: ${png.length} bytes, no PNG signature${said ? ` — "${said}"` : ''}`,
+      )
+    }
+    return png
   }
 
   /**
