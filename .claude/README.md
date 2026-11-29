@@ -21,7 +21,7 @@ Claude Code project configuration directory.
 │   ├── release.md          # /release
 │   └── work-plan.md        # /work-plan
 ├── skills/                 # Skills (team-shared): a SKILL.md plus the files it uses
-│   └── write-docs/         # /write-docs — SKILL.md, translate-brief.md, scripts/ (translate.py, render-check.mjs)
+│   └── write-docs/         # /write-docs — SKILL.md, translate-brief.md, scripts/ (translate.mjs, render-check.mjs)
 ├── ai-tells/               # /ai-tells rule data (ko/en taxonomy + MIT NOTICE)
 ├── hooks/                  # PreToolUse/PostToolUse/Stop gate scripts
 ├── settings.json           # Team settings (hooks, statusLine, etc.)

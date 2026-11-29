@@ -1,4 +1,4 @@
-<!-- Header of the EN→KO translation brief: only what is about translating. scripts/translate.py brief appends the sentence rules and the glossary from docs/AGENTS.md, the KO page titles, the output format and the pages. Edit rules here; edit terms in docs/AGENTS.md. -->
+<!-- Header of the EN→KO translation brief: only what is about translating. scripts/translate.mjs brief appends the sentence rules and the glossary from docs/AGENTS.md, the KO page titles, the output format and the pages. Edit rules here; edit terms in docs/AGENTS.md. -->
 너는 tapflow 문서(VitePress)의 한국어 번역자다. 아래 영어 페이지들을 한국어 문서로 옮겨라. 파일을 읽거나 명령을 실행하지 말고 이 브리프만으로 답하라.
 
 ## 목표

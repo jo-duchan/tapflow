@@ -211,16 +211,16 @@ URL 접두사가 곧 섹션이다. slug는 UI 위치가 아니라 대상 이름�
 영어가 원본이다(`docs/AGENTS.md`). 번역 도구는 이 스킬 폴더에 있다.
 
 ```sh
-T=.claude/skills/write-docs/scripts/translate.py
-python3 "$T" brief /tmp/brief.md ai-agents ai-agents/mcp-server   # EN 페이지들 → 자립형 브리프
+T=.claude/skills/write-docs/scripts/translate.mjs
+node "$T" brief /tmp/brief.md ai-agents ai-agents/mcp-server   # EN 페이지들 → 자립형 브리프
 # 메인테이너: Codex로 옮긴다(레포 밖, 읽기 전용, 모델 명시). 기본 모델은 gpt-6.1-terra.
 mkdir -p /tmp/tr && codex exec -m gpt-6.1-terra -s read-only --skip-git-repo-check --ephemeral -C /tmp/tr -o /tmp/out.md - < /tmp/brief.md
-python3 "$T" apply /tmp/out.md   # KO 파일 쓰기 + 링크·앵커·숨은 블록·KO 슬러그·<strong> 복원
+node "$T" apply /tmp/out.md   # KO 파일 쓰기 + 링크·앵커·숨은 블록·KO 슬러그·<strong> 복원
 ```
 
 - Codex가 없으면 직접 옮긴다. 브리프의 규칙(번역투 금지, 그대로 둘 것)은 사람에게도 같다.
 - 브리프 규칙은 `translate-brief.md`, 용어는 `docs/AGENTS.md` 용어집에서 읽는다. 용어를 브리프에 따로 적지 않는다.
-- `apply`는 git HEAD의 KO 페이지에서 복원하므로 KO를 손으로 고치기 전에 돌린다. 구조가 달라 복원할 수 없으면 실패하고 이유를 말한다.
+- `apply`는 git HEAD의 KO 페이지에서 복원하므로 KO를 손으로 고치기 전에 돌린다. 구조가 달라 복원할 수 없으면 실패하고 이유를 말한다. 마크다운은 사이트와 같은 VitePress 렌더러로 읽는다(정규식으로 헤딩·펜스를 찾던 이전 버전은 CommonMark 예외마다 틀렸다). 도구가 틀려도 `pnpm test:scripts`의 문서 테스트가 잡는다. 도구의 동작은 `writeDocsTranslate` 테스트가 고정한다.
 - 그다음 KO를 직접 검수한다: `docs/AGENTS.md` 검수 체크리스트, `/ai-tells ko detect`, 8절 독자 렌즈(KO). 고친 것을 **번역 / 브리프 / 원문** 문제로 나눠 적는다. 브리프 문제는 `translate-brief.md`를, 원문 문제는 EN을 고친다. 번역 자체의 문제(번역투, 의미 왜곡, 없는 내용 추가)가 두 섹션 연속 나오면 다른 모델(Sol, Astra)과 같은 브리프로 비교한다.
 - 작은 수정(문장 몇 개)은 KO를 직접 고친다. 문단 단위로 다시 쓸 때만 다시 번역한다.
 

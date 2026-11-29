@@ -1,0 +1,115 @@
+// The /write-docs translation helper (.claude/skills/write-docs/scripts/translate.mjs): what `restore` puts back
+// after a translator returns a KO page. It is a helper, not the guard — docsAnchors, docsLocaleParity and
+// docsMoves fail on whatever it gets wrong — but each case below cost a review round once, so it is pinned.
+//
+// The helper reads markdown with VitePress's own markdown-it. A regex version before it was reviewed into a
+// new CommonMark edge case on every fix (indented code, fence length, text after a closing fence, a heading
+// inside a fence); the last two cases here are those, and the renderer handles them by construction.
+//
+// Mutations run by hand before commit, each red: block pieces trimmed of their trailing blank lines (the
+// identity case and the existing-page case); the new-page id pins dropped (both new-page cases); anchor
+// blocks judged by token type instead of source lines (the existing-page case — `<a id="x"></a>` alone on a
+// line is a paragraph to markdown-it).
+import { describe, it, expect } from 'vitest'
+import { readFileSync, readdirSync, statSync } from 'node:fs'
+import { join, relative } from 'node:path'
+import { restore } from '../../.claude/skills/write-docs/scripts/translate.mjs'
+
+const DOCS = join(import.meta.dirname, '../../docs')
+
+/** Sources from in-memory pages: `{ en: {page: text}, enHead: {...}, koHead: {...} }`. */
+const mem = ({ en = {}, enHead = en, koHead = {} }) => ({
+  enNow: (p) => en[p] ?? '',
+  enHead: (p) => enHead[p] ?? '',
+  koHead: (p) => koHead[p] ?? '',
+})
+
+describe('restore, on the real pages', () => {
+  it('gives back every KO page unchanged when fed that page', async () => {
+    const pages = []
+    const walk = (d) => readdirSync(d).forEach((e) => {
+      const p = join(d, e)
+      if (statSync(p).isDirectory()) walk(p)
+      else if (e.endsWith('.md')) pages.push(relative(join(DOCS, 'ko'), p).replace(/\.md$/, ''))
+    })
+    walk(join(DOCS, 'ko'))
+    expect(pages.length).toBeGreaterThanOrEqual(50)
+    const src = {
+      enNow: (p) => { try { return readFileSync(join(DOCS, `${p}.md`), 'utf8') } catch { return '' } },
+      enHead: (p) => { try { return readFileSync(join(DOCS, `${p}.md`), 'utf8') } catch { return '' } },
+      koHead: (p) => { try { return readFileSync(join(DOCS, 'ko', `${p}.md`), 'utf8') } catch { return '' } },
+    }
+    const changed = []
+    for (const p of pages) {
+      const ko = src.koHead(p)
+      if ((await restore(ko, p, src)) !== ko) changed.push(p)
+    }
+    expect(changed).toEqual([])
+  }, 60000)
+})
+
+describe('restore, a new page', () => {
+  const en = { 'zz/page': '# New\n\n## Configuration\n\n```md\n## Example\n```\n\n## Settings\n\nSee [below](#settings).\n\n## Kept {#kept}\n' }
+
+  it('gives each heading the EN id, skips a heading inside a fence, and keeps two alike apart', async () => {
+    const ko = '# 새\n\n## 설정\n\n```md\n## Example\n```\n\n## 설정\n\n[아래](#settings)를 보세요.\n\n## 유지 {#kept}\n'
+    expect(await restore(ko, 'zz/page', mem({ en }))).toBe(
+      '# 새\n\n## 설정 {#configuration}\n\n```md\n## Example\n```\n\n## 설정 {#settings}\n\n[아래](#settings)를 보세요.\n\n## 유지 {#kept}\n')
+  })
+
+  it('does not take indented code or a fence line with text after it as a fence boundary', async () => {
+    const enPage = { 'zz/fence': '# F\n\n    ```\n\n## Setup\n\n```markdown\n```python\n## Example\n```\n\n## Next\n' }
+    const ko = '# F\n\n    ```\n\n## 설정\n\n```markdown\n```python\n## Example\n```\n\n## 다음\n'
+    expect(await restore(ko, 'zz/fence', mem({ en: enPage }))).toBe(
+      '# F\n\n    ```\n\n## 설정 {#setup}\n\n```markdown\n```python\n## Example\n```\n\n## 다음 {#next}\n')
+  })
+})
+
+describe('restore, an existing page', () => {
+  const en = { 'zz/page': '# P\n\n## Why tapflow\n\nIntro.\n\n## Setup {#setup}\n\nBody.\n\n## Old wording\n\nMore.\n' }
+  const koHead = {
+    'zz/page': '# P\n\n## tapflow를 쓰는 이유 {#왜-tapflow인가요}\n\n소개.\n\n<a id="legacy"></a>\n\n## 설정 {#setup}\n\n본문.\n\n## 예전 문구\n\n더.\n\n<!-- moved -->\n<div class="moved-anchors" hidden>\n<a id="gone" data-moved-to="/elsewhere#gone"></a>\n</div>\n',
+  }
+
+  it('puts back an explicit KO id, an <a id> block, the old slug of a reworded heading, and the moved block', async () => {
+    const translated = '# P\n\n## tapflow를 쓰는 이유\n\n소개.\n\n## 설정 {#setup}\n\n본문.\n\n## 새 문구\n\n더.\n'
+    expect(await restore(translated, 'zz/page', mem({ en, koHead }))).toBe(
+      '# P\n\n## tapflow를 쓰는 이유 {#왜-tapflow인가요}\n\n소개.\n\n<a id="legacy"></a>\n\n## 설정 {#setup}\n\n본문.\n\n## 새 문구 {#예전-문구}\n\n더.\n\n<!-- moved -->\n<div class="moved-anchors" hidden>\n<a id="gone" data-moved-to="/elsewhere#gone"></a>\n</div>\n')
+  })
+
+  it('does not swap fragments when Korean word order reverses two links', async () => {
+    const enR = { 'zz/r': '# R\n\n## A\n\n## B\n\nSee [A](#a) and [B](#b).\n' }
+    const koR = { 'zz/r': '# R\n\n## 가\n\n## 나\n\n[나](#나)와 [가](#가)를 보세요.\n' }
+    const translated = '# R\n\n## 가\n\n## 나\n\n[나](#b)와 [가](#a)를 보세요.\n'
+    expect(await restore(translated, 'zz/r', mem({ en: enR, koHead: koR }))).toContain('[나](#나)와 [가](#가)')
+  })
+
+  it('places a KO <a id> block by the heading after it when EN gained a paragraph, and keeps an anchor EN gained', async () => {
+    const enHead = { 'zz/g': '# G\n\n## Intro\n\nOne.\n\n## Setup\n\nBody.\n' }
+    const enNow = { 'zz/g': '# G\n\n## Intro\n\nOne.\n\nTwo.\n\n<a id="new-one"></a>\n\n## Setup\n\nBody.\n' }
+    const koHead = { 'zz/g': '# G\n\n## 소개\n\n하나.\n\n<a id="old"></a>\n\n## 설정\n\n본문.\n' }
+    const translated = '# G\n\n## 소개\n\n하나.\n\n둘.\n\n<a id="new-one"></a>\n\n## 설정\n\n본문.\n'
+    expect(await restore(translated, 'zz/g', mem({ en: enNow, enHead, koHead }))).toBe(
+      '# G\n\n## 소개\n\n하나.\n\n둘.\n\n<a id="new-one"></a>\n\n<a id="old"></a>\n\n## 설정\n\n본문.\n')
+  })
+
+  it('keeps a moved-anchors block EN gained, and leaves blank lines inside code alone on a new page', async () => {
+    const enHead = { 'zz/m': '# M\n\n## Setup\n\nBody.\n' }
+    const enNow = { 'zz/m': '# M\n\n## Setup\n\nBody.\n\n<div class="moved-anchors" hidden>\n<a id="x" data-moved-to="/y#x"></a>\n</div>\n' }
+    const koHead = { 'zz/m': '# M\n\n## 설정 {#setup}\n\n본문.\n' }
+    const moved = '<div class="moved-anchors" hidden>\n<a id="x" data-moved-to="/y#x"></a>\n</div>\n'
+    expect(await restore(`# M\n\n## 설정 {#setup}\n\n본문.\n\n${moved}`, 'zz/m', mem({ en: enNow, enHead, koHead }))).toContain(moved)
+    const code = '# C\n\n```txt\na\n\n\nb\n```\n'
+    expect(await restore(code, 'zz/c', mem({ en: { 'zz/c': code } }))).toBe(code)
+  })
+
+  it('rewrites site links and bold before a particle, and leaves external links and code alone', async () => {
+    const enL = { 'zz/l': '# L\n\nSee [A](/zz/page#old-wording) and [B](https://example.com).\n\n```sh\n[x](/zz/page)\n```\n' }
+    const translated = '# L\n\n[A](/ko/zz/page#old-wording)와 [B](https://example.com)를 보세요. **Status (optional)**에서.\n\n```sh\n[x](/zz/page)\n```\n'
+    const out = await restore(translated, 'zz/l', mem({ en: { ...en, ...enL }, koHead: { ...koHead, 'zz/l': '# L\n\n옛.\n\n```sh\n[x](/zz/page)\n```\n' } }))
+    expect(out).toContain('[A](/ko/zz/page#예전-문구)')
+    expect(out).toContain('[B](https://example.com)')
+    expect(out).toContain('<strong>Status (optional)</strong>에서')
+    expect(out).toContain('```sh\n[x](/zz/page)\n```')
+  })
+})
