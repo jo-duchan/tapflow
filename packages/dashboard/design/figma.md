@@ -19,8 +19,7 @@ shapes, elevation, states) and Components (Actions, Forms, Overlays, Navigation,
 
 | Page | Contents |
 |------|----------|
-| `release` | The old screens, copied from a browser at 1728px with no library instances. Kept for reference until the rebuild replaces it |
-| `release (rebuild)` | The screens, one section per route or feature |
+| `release` | The screens, one section per route or feature |
 | `Local components` | Parts the library does not hold: lucide icons as `icon/<name>`, the device frames, cards and panels of QA Session and Flow Capture |
 | `playground` | Scratch |
 
@@ -48,6 +47,11 @@ shapes, elevation, states) and Components (Actions, Forms, Overlays, Navigation,
   [docs/automation/flows.md](../../../docs/automation/flows.md).
 - **Device screens reuse captured images.** The iOS bezel is a PNG the agent sends, not something the dashboard
   draws, so the captured bezel is closer to the real thing than a drawn one.
+- **One frame is one moment.** Before drawing a state, find the condition each mark on it hangs on in the code and
+  check they can all be true together. An arrange-mode frame once showed the New app drop zone, which exists only
+  while a row is dragged (`showNewApp`), beside the preview row and faded source row, which exist only after the drop
+  while its confirmation is open (`incoming`, `held`), and without the dialog itself: no input reaches that screen.
+  Where marks look alike (a drop-target ring and a focus ring), the frame name says which state it is.
 - **A grid gives every column the same fixed width.** Children set to Fill in each row come out different widths
   wherever a row is short or a label is long.
 
@@ -98,7 +102,7 @@ Each of these produced a screen that looked right in one check and wrong on the 
   put a horizontal frame in the slot.
 - **A slot and its parents clip an outside stroke.** CSS draws `ring-2` as a box-shadow that nothing clips; an
   outside stroke on the first child of Card's `Content` lost its top edge until `clipsContent` was turned off up the
-  chain. Name the state in the frame too: a drop-target ring and a focus ring look alike without it.
+  chain.
 - **Nothing can be appended to an instance** except into a slot. Give the component a slot, or wrap the instance.
 - **`findOne` and `findAll` skip hidden children of instances** unless `figma.skipInvisibleInstanceChildren = false`.
 - **`resize()` sets both axes to fixed.** Set sizing modes after it, and set `layoutSizingVertical = 'HUG'` on frames
