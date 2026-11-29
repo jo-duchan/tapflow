@@ -30,7 +30,7 @@ description: tapflow VitePress 사용자 문서(docs/)를 쓰거나 고칠 때 �
 
 - **첫 문단은 이 페이지로 무엇을 할 수 있게 되는지 말한다**(`docs/AGENTS.md` "정보 구조"). 기능 페이지라면 지원 플랫폼과 기본 켜짐 여부도 첫 문단에서 알 수 있어야 한다.
 - **검색으로 바로 들어와도 읽혀야 한다.** 사이드바 순서로 왔다고 가정하지 않고, 전제조건은 링크로 건다.
-- **처음 보는 독자 대상 페이지에서는 용어를 처음 나올 때 한 줄로 정의한다.** relay(대시보드와 에이전트를 잇는 서버), agent(시뮬레이터·에뮬레이터를 띄우는 프로세스. 보통 Mac, Android만이면 Windows도), App Center(tapflow 대시보드 안의 빌드 목록 화면으로, Microsoft App Center와 무관) 등이 대상이다. "agent"는 tapflow agent만 뜻하고, Claude Code처럼 MCP로 기기를 조작하는 도구는 "AI agent"(KO "AI 에이전트")로 쓴다.
+- **처음 보는 독자 대상 페이지에서는 용어를 처음 나올 때 한 줄로 정의한다.** 정의와 표기는 `docs/AGENTS.md` 용어집을 따른다.
 - 누가 하는 일인지는 `docs/AGENTS.md` "문장"의 주어 규칙을 따른다.
 
 ## 2. 사실 표 (작성 전 + 작성 후)
@@ -129,23 +129,15 @@ KO 절 이름은 `translate-brief.md`의 대응을 따르고 `{#id}`는 EN과 �
 
 - 다른 페이지가 링크할 만한 새 헤딩에는 EN/KO 양쪽에 같은 `{#english-id}`를 붙인다. KO 자동 슬러그는 한글(`#외부-접속`)이라 헤딩 문구만 고쳐도 링크가 끊긴다. VitePress 빌드는 `#앵커`를 검사하지 않으므로 `docsAnchors` 테스트가 대신 잡는다.
 - 기존 헤딩 문구를 바꿀 때는 원래 슬러그를 `{#기존-id}`로 명시해 id를 유지한다.
-- 배포된 코드에 박힌 앵커는 절대 옮기거나 바꾸지 않는다. `docsAnchors`의 `LEGACY_URLS`가 원래 형태 그대로 검사한다.
-  - `/reference/configuration#https-secure-context`: `packages/dashboard/components/perf/PerformanceModeNotice.tsx:13`. EN/KO 헤딩 양쪽에 명시적 id `{#https-secure-context}`가 있다. KO의 옛 슬러그는 헤딩 아래 `<a id="https-보안-컨텍스트"></a>`로 남아 있다.
-  - `/guide/troubleshooting#ios-simulator-service-version-mismatch`: `packages/ios-agent/src/simctl.ts:49`. 페이지가 나뉘어 옛 URL은 `/troubleshooting`으로 308 리다이렉트되고, 그 페이지 끝의 숨은 앵커(`<a id>`)를 테마가 섹션이 옮겨 간 `/troubleshooting/ios-simulator#…`(명시적 id)로 보낸다.
-  - `/guide/self-hosting#docker-compose-lan-server`: 예전 README(npm에 배포됨). 같은 방식으로 `/operate/deployment`의 숨은 앵커를 거쳐 `/operate/docker`로 간다.
+- 배포된 코드나 README에 박힌 앵커(`docsAnchors`의 `LEGACY_URLS` 목록)는 옮기거나 바꾸지 않는다. 테스트가 원래 형태 그대로 검사한다.
 - **한 번 렌더된 id는 없어지지 않는다.** `docs/.vitepress/frozen-ids.json`은 개편 직전(main `74bc7dc8`)에 렌더된 모든 id(EN + KO)이고, `docsMoves` 테스트가 페이지 이동을 따라가 지금도 그 id가 있는지 검사한다. 헤딩 문구를 바꾸면 `{#기존-id}`를 붙이거나, `<a id="기존-id"></a>`를 남기거나, 섹션이 다른 페이지로 갔다면 섹션이 원래 있던 페이지 맨 끝의 `<div class="moved-anchors" hidden>` 블록에 `<a id="기존-id" data-moved-to="/새/경로#id"></a>`를 한 줄 추가한다(블록이 없으면 다른 페이지의 것을 본떠 주석과 함께 만든다). 이미 옮겨진 적 있는 섹션이 또 옮겨 가면, 추가하기 전에 `docs/`에서 `data-moved-to`가 섹션이 방금 떠난 주소(`/그-페이지#그-id`, 경로와 id 둘 다)인 항목을 모두 찾아 새 위치로 바꾼다. id만으로 찾지 않는다. 다른 페이지에 같은 id가 있을 수 있다(`#default`). 항목은 실제 헤딩이 있는 페이지를 가리켜야 하고 다른 숨은 앵커를 가리키면 안 된다(`docsMoves`가 연쇄를 잡는다). 화면에는 보이지 않고, 그 id로 들어온 방문을 테마(`theme/MovedAnchors.vue`)가 새 위치로 보낸다. 리다이렉트는 `#조각`을 옮기지 못하기 때문이다. 이 파일은 다시 생성하지 않는다.
 
 ## 5. 등록
 
 새 페이지는 세 곳에 등록한다.
 
-1. **`docs/.vitepress/config.ts`의 `enSidebar`와 `koSidebar` 양쪽.** 섹션은 독자가 하는 일로 나뉜다. EN은 Get started / Manual QA(하위 그룹 QA Session) / AI Agent QA / Automation QA / Operate(하위 그룹 Set up a Mac / Deploy the relay / Run the team / Deliver builds) / Reference / Troubleshooting / Contributing, KO는 시작하기 / 수동 QA(QA 세션) / AI 에이전트 QA / 자동화 QA / 운영(Mac 준비 / 릴레이 배포 / 팀 운영 / 빌드 전달) / 레퍼런스 / 문제 해결 / 기여. 가운데 세 섹션은 tapflow의 세 쓰임(VISION.md)이다. KO 사이드바는 EN과 같은 트리여야 하고 링크에는 `/ko`만 붙는다(테스트가 검사한다).
-2. **`docs/public/llms.txt`**: 해당 섹션에 `- [제목](https://www.tapflow.dev/{경로}): {한 줄 설명}` 행을 추가한다. `scripts/__tests__/agentReadableDocs.test.mjs`가 강제하는 것은 다음과 같다.
-   - 링크 행의 URL 집합이 `docs/` 아래 영어 `.md` 페이지 전체(`ko/`, `AGENTS.md`/`CLAUDE.md`, `layout: home` 랜딩 제외)와 **정확히 같아야** 한다. 빠져도, 남아도 실패한다.
-   - `## ` 섹션 하나가 사이드바 최상위 그룹 하나다. 섹션 이름이 그룹 이름(EN)과 같고, 섹션 안의 링크가 그 그룹의 페이지와 **같은 순서**여야 한다. Operate와 Manual QA의 하위 그룹은 `### `로 나눠 쓴다.
-   - 모든 URL은 `https://www.tapflow.dev/`로 시작한다(apex `tapflow.dev`는 307 리다이렉트).
-   - 설명 문구 자체는 검사하지 않으므로 사람이 맞춘다. frontmatter `description`과 같은 내용으로 쓴다.
-   - 확인: `pnpm test:scripts`
+1. **`docs/.vitepress/config.ts`의 `enSidebar`와 `koSidebar` 양쪽.** 섹션은 독자가 하는 일로 나뉜다. 현재 그룹은 `config.ts`에서 본다. Manual QA / AI Agent QA / Automation QA는 tapflow의 세 쓰임(VISION.md)이다. KO 사이드바는 EN과 같은 트리이고 링크에는 `/ko`만 붙는다(테스트가 검사한다).
+2. **`docs/public/llms.txt`**: 사이드바와 같은 섹션, 같은 순서에 `- [제목](https://www.tapflow.dev/{경로}): {한 줄 설명}` 행을 추가한다. 페이지 집합, 섹션과 순서, URL 형식은 `agentReadableDocs` 테스트(`pnpm test:scripts`)가 검사한다. 설명 문구는 검사하지 않으므로 frontmatter `description`과 같게 맞춘다.
 3. 파일 경로:
 
 | 위치 | EN | KO |
@@ -160,12 +152,12 @@ KO 절 이름은 `translate-brief.md`의 대응을 따르고 `{#id}`는 EN과 �
 
 URL 접두사가 곧 섹션이다. slug는 UI 위치가 아니라 대상 이름으로 짓는다. 섹션 개요는 `index.md`가 아니라 형제 파일로 둔다(`docs/testing.md` → `/testing`, `docs/troubleshooting.md` → `/troubleshooting`).
 
-**페이지를 옮기거나 없앨 때**: 옛 URL을 `docs/.vitepress/moves.json`의 `pages`에 `"옛 경로": "새 경로"`로 추가하고 `node scripts/docs-redirects.mjs --write`로 `docs/vercel.json`을 다시 만든다. 항목 하나가 EN·KO·`.md` 네 개의 308 리다이렉트가 된다. 이미 옮긴 페이지를 또 옮기면 항목을 이어 붙이지 말고 기존 항목의 목적지를 고친다(연쇄 금지). 레포 안의 링크는 새 경로로 고치고, README처럼 이미 배포된 URL 중 `#fragment`가 있는 것은 `docsAnchors`의 `LEGACY_URLS`에 넣어 옛 형태 그대로 계속 검사한다. fragment가 없는 URL은 넣지 않는다(`LEGACY_URLS`는 fragment만 보므로 항상 실패한다). 그 경우는 `docsMoves`가 목적지 페이지가 있는지 지킨다. 이 규칙은 `docsMoves` 테스트가 강제한다.
+**페이지를 옮기거나 없앨 때**: 옛 URL을 `docs/.vitepress/moves.json`의 `pages`에 `"옛 경로": "새 경로"`로 추가하고 `node scripts/docs-redirects.mjs --write`로 `docs/vercel.json`을 다시 만든다. 항목 하나가 EN·KO·`.md` 네 개의 308 리다이렉트가 된다. 이미 옮긴 페이지를 또 옮기면 항목을 이어 붙이지 말고 기존 항목의 목적지를 고친다(연쇄 금지). 레포 안의 링크는 새 경로로 고친다. README처럼 이미 배포된 URL 중 `#fragment`가 있는 것은 `LEGACY_URLS`에 넣는다(fragment가 없는 URL은 `docsMoves`가 지킨다).
 
 ## 6. 미디어
 
 - 정적인 상태(설정 패널, 토글 위치)는 스크린샷으로, 움직임이나 순서가 핵심인 것은 영상으로 보여 준다. 터미널 출력은 이미지 대신 텍스트로 쓴다.
-- **위치(필수): 영상(mp4/webm/mov)은 `docs/public/media/`에 두고** 본문에서는 `/media/{파일}`로 가리킨다. `scripts/__tests__/docsMedia.test.mjs`가 강제한다. 이미지는 대상이 아니다. 특히 `docs/public/demo-thumbnail.png`는 옮기지 않는다. npm에 배포된 `packages/cli/README.md`가 raw.githubusercontent.com 주소로 불러와서 리다이렉트로 살릴 수 없기 때문이다. 링크 미리보기용 `docs/public/og-image.jpg`(1200×630, `config.ts`의 `og:image`)는 사정이 다르다. 공유된 미리보기가 tapflow.dev 주소를 저장해 두므로 옮기려면 `moves.json`의 `files`에 리다이렉트를 넣어야 한다.
+- **위치(필수): 영상(mp4/webm/mov)은 `docs/public/media/`에 두고** 본문에서는 `/media/{파일}`로 가리킨다. `scripts/__tests__/docsMedia.test.mjs`가 강제한다. `docs/public/demo-thumbnail.png`(npm에 배포된 CLI README가 raw 주소로 씀)는 옮기지 않고, `og-image.jpg`를 옮기면 `moves.json`의 `files`에 리다이렉트를 넣는다.
 - 권고(검사하지 않음): GIF보다 **짧은 무음 루프 영상 + poster 이미지**를 쓴다. 대략 5~15초, 한 클립에 동작 하나, 깜빡임 없이 만든다. 크기는 클립당 약 2MB 이하를 목표로 한다. 소개·설정 영상(`tapflow-demo.mp4`, `tapflow-setup.mp4`)처럼 성격상 긴 영상은 예외다. 현재 `docs/.vitepress/theme/VideoPlayer.vue`는 `src`/`poster`와 `controls`만 지원한다(muted/loop/autoplay 없음).
 - **본문만 읽어도 이해되어야 한다.** 영상이 보여 주는 내용을 옆 문장이 말하고, 단계는 영상 없이도 따라갈 수 있어야 한다.
 - 영상을 옮기면 옛 경로를 `docs/.vitepress/moves.json`의 `files`에 추가한다.
@@ -223,7 +215,7 @@ node "$T" apply /tmp/out.md   # KO 파일 쓰기 + 링크·앵커·숨은 블록
 
 - Codex가 없으면 직접 옮긴다. 브리프의 규칙(번역투 금지, 그대로 둘 것)은 사람에게도 같다.
 - 브리프 규칙은 `translate-brief.md`, 용어는 `docs/AGENTS.md` 용어집에서 읽는다. 용어를 브리프에 따로 적지 않는다.
-- `apply`는 git HEAD의 KO 페이지에서 복원하므로 KO를 손으로 고치기 전에 돌린다. 구조가 달라 복원할 수 없으면 실패하고 이유를 말한다. 마크다운은 사이트와 같은 VitePress 렌더러로 읽는다(정규식으로 헤딩·펜스를 찾던 이전 버전은 CommonMark 예외마다 틀렸다). 도구가 틀려도 `pnpm test:scripts`의 문서 테스트가 잡는다. 도구의 동작은 `writeDocsTranslate` 테스트가 고정한다.
+- `apply`는 git HEAD의 KO 페이지에서 복원하므로 KO를 손으로 고치기 전에 돌린다. 구조가 달라 복원할 수 없으면 실패하고 이유를 말한다. 섹션이 통째로 사라져 옛 KO 슬러그를 알 수 없는 경우처럼 도구가 놓친 것은 `pnpm test:scripts`의 문서 테스트(`docsMoves` 등)가 잡는다.
 - 그다음 KO를 직접 검수한다: `docs/AGENTS.md` 검수 체크리스트, `/ai-tells ko detect`, 8절 독자 렌즈(KO). 고친 것을 **번역 / 브리프 / 원문** 문제로 나눠 적는다. 브리프 문제는 `translate-brief.md`를, 원문 문제는 EN을 고친다. 번역 자체의 문제(번역투, 의미 왜곡, 없는 내용 추가)가 두 섹션 연속 나오면 다른 모델(Sol, Astra)과 같은 브리프로 비교한다.
 - 작은 수정(문장 몇 개)은 KO를 직접 고친다. 문단 단위로 다시 쓸 때만 다시 번역한다.
 
