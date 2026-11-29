@@ -34,19 +34,15 @@ description: 팀원이 브라우저로 빌드를 테스트하는 방법입니다
 
 Flow Capture로 저장한 플로우는 CI에서 AI 모델 없이 재생할 수 있습니다. [자동화 QA](/ko/automation)를 참고하세요.
 
-## 옮겨진 섹션 {#moved-sections}
-
-이 페이지에 있던 섹션은 아래 페이지로 옮겨졌습니다.
-
-- [App Center](/ko/testing/app-center)
-  - <a id="app-center" data-moved-to="/ko/testing/app-center#app-center"></a>[App Center](/ko/testing/app-center#app-center)
-- [QA 세션](/ko/testing/qa-session)
-  - <a id="qa-세션" data-moved-to="/ko/testing/qa-session#qa-세션"></a>[QA 세션](/ko/testing/qa-session#qa-세션)
-- [Mac 리소스 확장](/ko/operate/scaling)
-  - <a id="mac-resources" data-moved-to="/ko/operate/scaling#mac-resources"></a>[Mac Resources](/ko/operate/scaling#mac-resources)
-- [팀·역할·토큰](/ko/operate/team-and-roles)
-  - <a id="settings" data-moved-to="/ko/operate/team-and-roles"></a>[Settings](/ko/operate/team-and-roles)
-  - <a id="team" data-moved-to="/ko/operate/team-and-roles#team"></a>[Team](/ko/operate/team-and-roles#team)
-  - <a id="tokens" data-moved-to="/ko/operate/team-and-roles#tokens"></a>[Tokens](/ko/operate/team-and-roles#tokens)
-- [팀원 시작 가이드](/ko/get-started/teammates)
-  - <a id="default" data-moved-to="/ko/get-started/teammates#default"></a>[Default](/ko/get-started/teammates#default)
+<!-- 다른 페이지로 옮겨 간 섹션의 예전 id. 화면에 보이지 않고, 이 id로 들어오면 data-moved-to로
+     보낸다(theme/MovedAnchors.vue). docsMoves가 모든 대상이 있는지 검사한다. -->
+<div class="moved-anchors" hidden>
+<a id="moved-sections"></a>
+<a id="app-center" data-moved-to="/ko/testing/app-center#app-center"></a>
+<a id="qa-세션" data-moved-to="/ko/testing/qa-session#qa-세션"></a>
+<a id="mac-resources" data-moved-to="/ko/operate/scaling#mac-resources"></a>
+<a id="settings" data-moved-to="/ko/operate/team-and-roles"></a>
+<a id="team" data-moved-to="/ko/operate/team-and-roles#team"></a>
+<a id="tokens" data-moved-to="/ko/operate/team-and-roles#tokens"></a>
+<a id="default" data-moved-to="/ko/get-started/teammates#default"></a>
+</div>

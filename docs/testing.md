@@ -32,19 +32,15 @@ The dashboard is tapflow's web interface. The devices (iOS simulators and Androi
 
 A flow saved with Flow Capture can be replayed in CI with no AI model. See [Automation QA](/automation).
 
-## Moved sections {#moved-sections}
-
-Sections that used to be on this page now live on these pages.
-
-- [App Center](/testing/app-center)
-  - <a id="app-center" data-moved-to="/testing/app-center#app-center"></a>[App Center](/testing/app-center#app-center)
-- [QA Session](/testing/qa-session)
-  - <a id="qa-session" data-moved-to="/testing/qa-session#qa-session"></a>[QA Session](/testing/qa-session#qa-session)
-- [Scaling Mac Resources](/operate/scaling)
-  - <a id="mac-resources" data-moved-to="/operate/scaling#mac-resources"></a>[Mac Resources](/operate/scaling#mac-resources)
-- [Team, roles & tokens](/operate/team-and-roles)
-  - <a id="settings" data-moved-to="/operate/team-and-roles"></a>[Settings](/operate/team-and-roles)
-  - <a id="team" data-moved-to="/operate/team-and-roles#team"></a>[Team](/operate/team-and-roles#team)
-  - <a id="tokens" data-moved-to="/operate/team-and-roles#tokens"></a>[Tokens](/operate/team-and-roles#tokens)
-- [For teammates](/get-started/teammates)
-  - <a id="default" data-moved-to="/get-started/teammates#default"></a>[Default](/get-started/teammates#default)
+<!-- Old ids of sections that moved to other pages. Not shown; a visit to one is sent on to its
+     data-moved-to (theme/MovedAnchors.vue), and docsMoves checks every target exists. -->
+<div class="moved-anchors" hidden>
+<a id="moved-sections"></a>
+<a id="app-center" data-moved-to="/testing/app-center#app-center"></a>
+<a id="qa-session" data-moved-to="/testing/qa-session#qa-session"></a>
+<a id="mac-resources" data-moved-to="/operate/scaling#mac-resources"></a>
+<a id="settings" data-moved-to="/operate/team-and-roles"></a>
+<a id="team" data-moved-to="/operate/team-and-roles#team"></a>
+<a id="tokens" data-moved-to="/operate/team-and-roles#tokens"></a>
+<a id="default" data-moved-to="/get-started/teammates#default"></a>
+</div>

@@ -86,9 +86,9 @@ You can use deterministic replay from within an AI agent session too. The `run_f
 - **`.mcp.json` takes the relay address and token from the environment** (`${TAPFLOW_TOKEN:-}`), so secrets never land in the repo. A value written into `env` as it is wins over the environment, so do not put a placeholder there. With `TAPFLOW_TOKEN` unset, the MCP server reads the [token file](/ai-agents/mcp-server#token-file). To use the local default address, leave `TAPFLOW_RELAY_URL` unset rather than empty: an empty value can reach the MCP server as it is, and the server refuses an empty address.
 - **One session per device.** The relay routes by session, so running multiple jobs against the same relay concurrently is fine as long as they connect to different devices.
 
-## Moved sections {#moved-sections}
-
-Sections that used to be on this page now live on these pages.
-
-- [Exploratory runs in CI](/ai-agents/exploratory-runs)
-  - <a id="exploratory-runs-—-optional" data-moved-to="/ai-agents/exploratory-runs"></a>[Exploratory runs in CI](/ai-agents/exploratory-runs)
+<!-- Old ids of sections that moved to other pages. Not shown; a visit to one is sent on to its
+     data-moved-to (theme/MovedAnchors.vue), and docsMoves checks every target exists. -->
+<div class="moved-anchors" hidden>
+<a id="moved-sections"></a>
+<a id="exploratory-runs-—-optional" data-moved-to="/ai-agents/exploratory-runs"></a>
+</div>

@@ -67,26 +67,22 @@ tapflow agent start --relay ws://192.168.x.x:4000 --token tflw_pat_xxxxxxxx
 
 팀원은 브라우저에서 `http://<릴레이 LAN IP>:4000`을 엽니다. 포트는 `tapflow.config.json`의 `local.port`이고 기본값은 `4000`입니다. 팀원 쪽에는 설치할 것이 없습니다. 자동 생성 대신 고정 서명 키를 쓰려면 [JWT_SECRET](/ko/operate/configure#jwt-secret)을 참고하세요.
 
-## 옮겨진 섹션 {#moved-sections}
-
-이 페이지에 있던 섹션은 아래 페이지로 옮겨졌습니다.
-
-- [Docker로 배포](/ko/operate/docker)
-  - <a id="docker-compose-lan-서버" data-moved-to="/ko/operate/docker#docker-compose-lan-서버"></a>[Docker로 배포](/ko/operate/docker#docker-compose-lan-서버)
-- [tapflow 설정](/ko/operate/configure)
-  - <a id="배포-설정" data-moved-to="/ko/operate/configure#배포-설정"></a>[배포 설정](/ko/operate/configure#배포-설정)
-  - <a id="jwt-secret" data-moved-to="/ko/operate/configure#jwt-secret"></a>[JWT_SECRET](/ko/operate/configure#jwt-secret)
-  - <a id="tapflow-config-json" data-moved-to="/ko/operate/configure#tapflow-config-json"></a>[tapflow.config.json](/ko/operate/configure#tapflow-config-json)
-- [외부 접속](/ko/operate/external-access)
-  - <a id="외부-접속" data-moved-to="/ko/operate/external-access#외부-접속"></a>[외부 접속](/ko/operate/external-access#외부-접속)
-  - <a id="tailscale-권장" data-moved-to="/ko/operate/external-access#tailscale-권장"></a>[Tailscale (권장)](/ko/operate/external-access#tailscale-권장)
-  - <a id="vps-rathole" data-moved-to="/ko/operate/external-access#vps-rathole"></a>[VPS + rathole](/ko/operate/external-access#vps-rathole)
-  - <a id="_1-vps에-caddy-설치" data-moved-to="/ko/operate/external-access#_1-vps에-caddy-설치"></a>[1. VPS에 Caddy 설치](/ko/operate/external-access#_1-vps에-caddy-설치)
-  - <a id="_2-릴레이-mac에서-tapflow-설정" data-moved-to="/ko/operate/external-access#_2-릴레이-mac에서-tapflow-설정"></a>[2. 릴레이 Mac에서 tapflow 설정](/ko/operate/external-access#_2-릴레이-mac에서-tapflow-설정)
-- [HTTPS](/ko/operate/https)
-  - <a id="https로-더-부드러운-스트림-켜기-선택" data-moved-to="/ko/operate/https#https로-더-부드러운-스트림-켜기-선택"></a>[HTTPS로 더 부드러운 스트림 켜기 (선택)](/ko/operate/https#https로-더-부드러운-스트림-켜기-선택)
-- [백업과 상시 운영](/ko/operate/relay-operations)
-  - <a id="백업" data-moved-to="/ko/operate/relay-operations#백업"></a>[백업](/ko/operate/relay-operations#백업)
-  - <a id="권장-sqlite에는-litestream-사용" data-moved-to="/ko/operate/relay-operations#권장-sqlite에는-litestream-사용"></a>[권장: SQLite에는 Litestream 사용](/ko/operate/relay-operations#권장-sqlite에는-litestream-사용)
-  - <a id="pm2-릴레이-mac-상시-운영" data-moved-to="/ko/operate/relay-operations#pm2-릴레이-mac-상시-운영"></a>[PM2 (릴레이 Mac 상시 운영)](/ko/operate/relay-operations#pm2-릴레이-mac-상시-운영)
-  - <a id="systemd-linux-릴레이-서버" data-moved-to="/ko/operate/relay-operations#systemd-linux-릴레이-서버"></a>[systemd (Linux 릴레이 서버)](/ko/operate/relay-operations#systemd-linux-릴레이-서버)
+<!-- 다른 페이지로 옮겨 간 섹션의 예전 id. 화면에 보이지 않고, 이 id로 들어오면 data-moved-to로
+     보낸다(theme/MovedAnchors.vue). docsMoves가 모든 대상이 있는지 검사한다. -->
+<div class="moved-anchors" hidden>
+<a id="moved-sections"></a>
+<a id="docker-compose-lan-서버" data-moved-to="/ko/operate/docker#docker-compose-lan-서버"></a>
+<a id="배포-설정" data-moved-to="/ko/operate/configure#배포-설정"></a>
+<a id="jwt-secret" data-moved-to="/ko/operate/configure#jwt-secret"></a>
+<a id="tapflow-config-json" data-moved-to="/ko/operate/configure#tapflow-config-json"></a>
+<a id="외부-접속" data-moved-to="/ko/operate/external-access#외부-접속"></a>
+<a id="tailscale-권장" data-moved-to="/ko/operate/external-access#tailscale-권장"></a>
+<a id="vps-rathole" data-moved-to="/ko/operate/external-access#vps-rathole"></a>
+<a id="_1-vps에-caddy-설치" data-moved-to="/ko/operate/external-access#_1-vps에-caddy-설치"></a>
+<a id="_2-릴레이-mac에서-tapflow-설정" data-moved-to="/ko/operate/external-access#_2-릴레이-mac에서-tapflow-설정"></a>
+<a id="https로-더-부드러운-스트림-켜기-선택" data-moved-to="/ko/operate/https#https로-더-부드러운-스트림-켜기-선택"></a>
+<a id="백업" data-moved-to="/ko/operate/relay-operations#백업"></a>
+<a id="권장-sqlite에는-litestream-사용" data-moved-to="/ko/operate/relay-operations#권장-sqlite에는-litestream-사용"></a>
+<a id="pm2-릴레이-mac-상시-운영" data-moved-to="/ko/operate/relay-operations#pm2-릴레이-mac-상시-운영"></a>
+<a id="systemd-linux-릴레이-서버" data-moved-to="/ko/operate/relay-operations#systemd-linux-릴레이-서버"></a>
+</div>
