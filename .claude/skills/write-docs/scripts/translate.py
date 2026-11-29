@@ -91,8 +91,9 @@ def ko_link(target, page):
     if frag:
         en_f, ko_f = DOCS / f'{src}.md', DOCS / 'ko' / f'{src}.md'
         if en_f.exists() and ko_f.exists():
-            ek = subprocess.run(['git', 'show', f'HEAD:docs/ko/{src}.md'], cwd=ROOT, capture_output=True, text=True).stdout or ko_f.read_text()
-            e_ids, k_ids = heading_ids(en_f.read_text()), heading_ids(ek)
+            show = lambda rel: subprocess.run(['git', 'show', f'HEAD:docs/{rel}'], cwd=ROOT, capture_output=True, text=True).stdout
+            # Both sides at HEAD, so a heading reordered in the EN being translated cannot shift the pairing.
+            e_ids, k_ids = heading_ids(show(f'{src}.md') or en_f.read_text()), heading_ids(show(f'ko/{src}.md') or ko_f.read_text())
             if frag in e_ids and frag not in k_ids and len(e_ids) == len(k_ids):
                 frag = k_ids[e_ids.index(frag)]
     return path + ('#' + frag if frag else '')
@@ -127,6 +128,8 @@ def restore(new, old, page):
     new = LINK.sub(lambda m: f']({known.get(en_of(m.group(1))) or ko_link(en_of(m.group(1)), page)})', new)
     # Bold ending in punctuation right before Hangul never closes (docsKoBold); write it as <strong>.
     new = re.sub(r'\*\*([^*\n]*?[^\w\s*])\*\*(?=[가-힣])', r'<strong>\1</strong>', new)
+    if not old:  # a new page: nothing to restore from, keep the translation's own anchors (checked against EN in apply)
+        return re.sub(r'\n{3,}', '\n\n', new)
     # 2. <a id> blocks, put back before the same content block they preceded in KO
     ob, nb = blocks(old), [b for b in blocks(new) if not is_anchor_block(b)]
     before, k = {}, 0
@@ -153,11 +156,17 @@ def restore(new, old, page):
     nh = [l for l in new.split('\n') if HEAD.match(l) and not l.startswith('# ')]
     assert len(nh) == len(en_now), f'{page}: {len(nh)} headings translated vs {len(en_now)} in EN'
     assert len(en_old) == len(ko_old), f'{page}: EN and KO at HEAD have different heading counts'
+    # An explicit KO id (`{#설정}`, kept where the EN heading has none) is restored as written; a KO heading
+    # without one gets its old slug pinned when the wording changed. A translated heading that carries the
+    # EN `{#id}` already matches (EN and KO explicit ids are the same, docsLocaleParity).
     for n, eid in zip(nh, en_now):
         if '{#' in n or eid not in en_old:
             continue
         o = ko_old[en_old.index(eid)]
-        if '{#' not in o and o != n:
+        explicit = re.search(r'\{#([^}]+)\}\s*$', o)
+        if explicit:
+            new = new.replace(n, f'{n} {{#{explicit.group(1)}}}', 1)
+        elif o != n:
             new = new.replace(n, f'{n} {{#{slug(o)}}}', 1)
     return re.sub(r'\n{3,}', '\n\n', new)
 
@@ -183,7 +192,10 @@ def apply(path):
         shown = subprocess.run(['git', 'show', f'HEAD:docs/ko/{page}.md'], cwd=ROOT, capture_output=True, text=True)
         orig = shown.stdout if shown.returncode == 0 else ''
         fixed = restore(text.strip() + '\n', orig, page)
-        assert sorted(re.findall(r'<a id="[^"]+"', fixed)) == sorted(re.findall(r'<a id="[^"]+"', orig)), f'{page}: anchors differ'
+        # Every <a id> survives: from KO at HEAD for an existing page, from the EN source for a new one.
+        want = orig or (DOCS / f'{page}.md').read_text()
+        assert sorted(re.findall(r'<a id="[^"]+"', fixed)) == sorted(re.findall(r'<a id="[^"]+"', want)), f'{page}: anchors differ'
+        target.parent.mkdir(parents=True, exist_ok=True)
         target.write_text(fixed)
         print('wrote', target.relative_to(ROOT))
 

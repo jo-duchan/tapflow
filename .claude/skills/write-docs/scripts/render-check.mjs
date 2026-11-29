@@ -50,7 +50,12 @@ const freePort = () => new Promise((res) => {
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms))
 
 /** Rejects after `ms`, so a dead browser fails the run instead of hanging it. */
-const within = (what, promise, ms = 20000) => Promise.race([promise, sleep(ms).then(() => { throw new Error(`timed out: ${what}`) })])
+const within = (what, promise, ms = 20000) => {
+  let timer
+  const timeout = new Promise((_, reject) => { timer = setTimeout(() => reject(new Error(`timed out: ${what}`)), ms) })
+  // Cleared once settled: a pending timer would keep node alive for up to `ms` after the last screenshot.
+  return Promise.race([promise, timeout]).finally(() => clearTimeout(timer))
+}
 
 async function until(what, check, tries = 200, every = 100) {
   for (let i = 0; i < tries; i++) {
