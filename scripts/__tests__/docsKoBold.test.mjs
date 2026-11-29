@@ -24,10 +24,23 @@ const root = join(import.meta.dirname, '../..')
 const koDir = join(root, 'docs/ko')
 
 /**
- * `**…X**` closing on punctuation X, then a Hangul syllable. "Punctuation" is CommonMark's: any Unicode
- * punctuation or symbol, so full-width `）`, `」`, `。` and the em dash count, not only ASCII.
+ * Bold content ending in punctuation. "Punctuation" is CommonMark's: any Unicode punctuation or symbol, so
+ * full-width `）`, `」`, `。` and the em dash count, not only ASCII.
  */
-const UNCLOSED = /\*\*[^*]*?[\p{P}\p{S}]\*\*(?=[가-힣])/u
+const ENDS_IN_PUNCT = /[\p{P}\p{S}]$/u
+
+/**
+ * True when some bold span closes on punctuation with a Hangul syllable right after. The `**` are paired in
+ * order, opener then closer, so the closer of `**설정**` and the opener of a later `(**저장**)` are never read
+ * as one span.
+ */
+function hasUnclosed(text) {
+  const parts = text.split('**')
+  for (let i = 1; i < parts.length - 1; i += 2) {
+    if (ENDS_IN_PUNCT.test(parts[i]) && /^[가-힣]/.test(parts[i + 1])) return true
+  }
+  return false
+}
 
 function pages(dir) {
   return readdirSync(dir).flatMap((e) => {
@@ -51,7 +64,7 @@ export function findUnclosedBold(body) {
     // Inline code may hold `**` literally; only bold around it matters, so blank the code's inside.
     // A code span closes on a backtick run of the same length (CommonMark), so ``a`b`` is one span.
     const text = block.join('\n').replace(/(?<!`)(`+)(?!`)([\s\S]*?)(?<!`)\1(?!`)/g, (m, tick, inner) => tick + inner.replace(/[^\n]/g, 'x') + tick)
-    if (UNCLOSED.test(text)) hits.push(block[0].trim())
+    if (hasUnclosed(text)) hits.push(block[0].trim())
   }
   return hits
 }
@@ -68,6 +81,8 @@ describe('Korean bold followed by a particle', () => {
     expect(findUnclosedBold('``**`No route to host`**가``')).toEqual([])       // all inside one code span
     expect(findUnclosedBold('필요하면 **Status\n(optional)**에서 고릅니다.')).toHaveLength(1) // wrapped
     expect(findUnclosedBold('**a.**\n\n가')).toEqual([])                        // blank line between
+    expect(findUnclosedBold('**설정**에서(**저장**)')).toEqual([])               // closer then next opener
+    expect(findUnclosedBold('**설정**에서 **Status (optional)**을')).toHaveLength(1) // second span
   })
 
   it('docs/ko has none', () => {

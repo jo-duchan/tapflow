@@ -5,7 +5,8 @@
 //
 // Mutations run by hand before commit: registering the container as 'asidex' in config.ts → the first test red;
 // `::: aside` → `::: note` in docs/ko/get-started/introduction.md (indented under a list item) → the second red,
-// naming the file. An opener may be indented (under a list item it is) or quoted (`> ::: tip`).
+// naming the file. An opener may be indented (under a list item it is) or quoted (`> ::: tip`). The name is
+// the whole first word, as markdown-it-container compares it, so `::: aside!` is unknown rather than `aside`.
 import { describe, it, expect } from 'vitest'
 import { readFileSync, readdirSync, statSync } from 'node:fs'
 import { join, relative } from 'node:path'
@@ -39,7 +40,7 @@ describe('docs containers', () => {
     const files = pages(docs)
     expect(files.length).toBeGreaterThanOrEqual(100)
     const unknown = files.flatMap((f) =>
-      [...readFileSync(f, 'utf8').matchAll(/^[ \t>]*:{3,}[ \t]*([\w-]+)/gm)]
+      [...readFileSync(f, 'utf8').matchAll(/^[ \t>]*:{3,}[ \t]*(\S+)/gm)]
         .filter((m) => !KNOWN.has(m[1]))
         .map((m) => `${relative(docs, f)}: ::: ${m[1]}`))
     expect(unknown).toEqual([])
