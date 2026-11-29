@@ -99,6 +99,10 @@ const isMovedBlock = (b) => b.type === 'html_block' && /<div class="moved-anchor
 const isComment = (b) => b.type === 'html_block' && /^\s*<!--[\s\S]*-->\s*$/.test(b.html)
 
 const LINK = /\]\(([^)\s]+)\)/g
+// A code span: a backtick run closed by a run of the same length (CommonMark).
+const CODE_SPAN = /(?<!`)(`+)(?!`)[\s\S]*?(?<!`)\1(?!`)/g
+const spansOf = (l) => [...l.matchAll(CODE_SPAN)].map((m) => [m.index, m.index + m[0].length])
+const inside = (spans, i) => spans.some(([a, b]) => i >= a && i < b)
 
 /**
  * An EN link target as the KO page writes it: `/ko` on site paths, and a fragment moved to the KO heading id.
@@ -123,9 +127,8 @@ async function koLink(target, page, src) {
 }
 
 /**
- * Rewrite links and bold on non-code lines of the body. Not inside inline code spans, and not reference-style
- * links, link titles or angle-bracket links: the docs use none of these (checked 2026-11-29), so they are left
- * to the docs tests rather than handled here.
+ * Rewrite links and bold on non-code lines of the body, outside inline code spans. Not reference-style links,
+ * link titles or angle-bracket links: the docs use none of these (checked 2026-11-29).
  */
 async function fixInline(text, page, src, old) {
   const { fm, body } = splitFrontmatter(text)
@@ -143,7 +146,9 @@ async function fixInline(text, page, src, old) {
     if (!code.has(i)) {
       const parts = []
       let last = 0
+      const spans = spansOf(l)
       for (const m of l.matchAll(LINK)) {
+        if (inside(spans, m.index)) continue
         const en = m[1].replace(/^\/ko(?=\/)/, '') // the translator was told to add /ko; look up by the EN form
         const r = await koLink(en, page, src)
         parts.push(l.slice(last, m.index), `](${r.landed ? r.href : (known.get(en) ?? r.href)})`)
@@ -151,7 +156,8 @@ async function fixInline(text, page, src, old) {
       }
       l = parts.join('') + l.slice(last)
       // Bold ending in punctuation right before Hangul never closes (docsKoBold); write it as <strong>.
-      l = l.replace(/\*\*([^*\n]*?[\p{P}\p{S}])\*\*(?=[가-힣])/gu, '<strong>$1</strong>')
+      const after = spansOf(l)
+      l = l.replace(/\*\*([^*\n]*?[\p{P}\p{S}])\*\*(?=[가-힣])/gu, (all, inner, at) => (inside(after, at) ? all : `<strong>${inner}</strong>`))
     }
     out.push(l)
   }
@@ -208,8 +214,11 @@ export async function restore(translated, page, src = repoSources) {
   const kept = n.blocks.filter((b, i) => !nSpecial.has(i) && (!isAnchorBlock(n, b) || isNewAnchor(b)))
   const content = kept.map((b) => slice(n, b))
   let place = before
-  if (before.size && content.length !== k) {
-    // The page gained or lost blocks, so position k no longer means the same block. Put each KO anchor before
+  // Position k means the same block only if the page kept its shape: same block count and EN headings in the
+  // same order. Otherwise (blocks gained or lost, sections reordered) each anchor is placed by section.
+  const sameShape = content.length === k && enOld.map((h) => h.id).join('\n') === enNow.map((h) => h.id).join('\n')
+  if (before.size && !sameShape) {
+    // The page changed shape, so position k no longer means the same block. Put each KO anchor before
     // the heading that followed it at HEAD, found again through EN (KO heading j -> EN id at HEAD -> EN now -> the
     // translated heading at that index); one with no heading after it goes to the end.
     place = new Map()
@@ -231,6 +240,14 @@ export async function restore(translated, page, src = repoSources) {
   // translation's when KO has none yet (a block EN just gained).
   const span = (p, set) => { const sp = [...set].sort((a, b) => a - b); return sp.length ? [slice(p, { start: p.blocks[sp[0]].start, end: p.blocks[sp.at(-1)].end })] : [] }
   const tail = oSpecial.size ? span(o, oSpecial) : span(n, nSpecial)
+  // KO's block has KO paths and KO ids, so an EN change to its block (a section moved again) cannot be merged
+  // mechanically. Keep KO's and say so; /write-docs §4 has the by-hand procedure.
+  if (oSpecial.size) {
+    const movedOf = async (t, rel) => { const q = await parse(t, rel); return span(q, special(q.blocks)).join('') }
+    if ((await movedOf(src.enHead(page), `${page}.md`)) !== (await movedOf(src.enNow(page), `${page}.md`))) {
+      console.warn(`${page}: the moved-anchors block changed in EN since HEAD; KO keeps its old block. Update it by hand (/write-docs §4).`)
+    }
+  }
   const { fm, body } = splitFrontmatter(text)
   if (body.trim()) {
     const first = n.blocks[0]?.start ?? 0
@@ -247,8 +264,8 @@ export async function restore(translated, page, src = repoSources) {
   nh.forEach((h, i) => {
     if (h.explicit) return
     const j = enOld.findIndex((e) => e.id === enNow[i].id)
-    if (j === -1) return
-    const want = o.headings[j].id
+    // A section KO never had takes the EN id, so a `#settings` link written in the same change lands.
+    const want = j === -1 ? enNow[i].id : o.headings[j].id
     if (want && want !== h.id) pins.push([h.line, want])
   })
   return withIds(text, pins)

@@ -10,7 +10,7 @@
 // identity case and the existing-page case); the new-page id pins dropped (both new-page cases); anchor
 // blocks judged by token type instead of source lines (the existing-page case — `<a id="x"></a>` alone on a
 // line is a paragraph to markdown-it).
-import { describe, it, expect } from 'vitest'
+import { describe, it, expect, vi } from 'vitest'
 import { readFileSync, readdirSync, statSync } from 'node:fs'
 import { join, relative } from 'node:path'
 import { restore } from '../../.claude/skills/write-docs/scripts/translate.mjs'
@@ -101,6 +101,44 @@ describe('restore, an existing page', () => {
     expect(await restore(`# M\n\n## 설정 {#setup}\n\n본문.\n\n${moved}`, 'zz/m', mem({ en: enNow, enHead, koHead }))).toContain(moved)
     const code = '# C\n\n```txt\na\n\n\nb\n```\n'
     expect(await restore(code, 'zz/c', mem({ en: { 'zz/c': code } }))).toBe(code)
+  })
+
+  it('moves a KO <a id> with its section when EN reorders sections without changing the block count', async () => {
+    const enHead = { 'zz/o': '# O\n\n## A\n\na.\n\n## B\n\nb.\n' }
+    const enNow = { 'zz/o': '# O\n\n## B\n\nb.\n\n## A\n\na.\n' }
+    const koHead = { 'zz/o': '# O\n\n## 가\n\n가.\n\n<a id="old-b"></a>\n\n## 나\n\n나.\n' }
+    const translated = '# O\n\n## 나\n\n나.\n\n## 가\n\n가.\n'
+    expect(await restore(translated, 'zz/o', mem({ en: enNow, enHead, koHead }))).toBe('# O\n\n<a id="old-b"></a>\n\n## 나\n\n나.\n\n## 가\n\n가.\n')
+  })
+
+  it('gives a section KO never had the EN id', async () => {
+    const enHead = { 'zz/s': '# S\n\n## Intro\n\nx.\n' }
+    const enNow = { 'zz/s': '# S\n\n## Intro\n\nx. See [settings](#settings).\n\n## Settings\n\ny.\n' }
+    const koHead = { 'zz/s': '# S\n\n## 소개\n\nx.\n' }
+    const out = await restore('# S\n\n## 소개\n\nx. [설정](#settings)을 보세요.\n\n## 설정\n\ny.\n', 'zz/s', mem({ en: enNow, enHead, koHead }))
+    expect(out).toContain('## 설정 {#settings}')
+    expect(out).toContain('[설정](#settings)')
+  })
+
+  it('warns instead of merging when EN changed its moved-anchors block', async () => {
+    const block = (to) => `<div class="moved-anchors" hidden>\n<a id="x" data-moved-to="${to}"></a>\n</div>\n`
+    const enHead = { 'zz/w': `# W\n\n## Setup\n\nBody.\n\n${block('/old#x')}` }
+    const enNow = { 'zz/w': `# W\n\n## Setup\n\nBody.\n\n${block('/new#x')}` }
+    const koHead = { 'zz/w': `# W\n\n## 설정 {#setup}\n\n본문.\n\n${block('/ko/old#x')}` }
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    try {
+      const out = await restore(`# W\n\n## 설정 {#setup}\n\n본문.\n\n${block('/new#x')}`, 'zz/w', mem({ en: enNow, enHead, koHead }))
+      expect(out).toContain(block('/ko/old#x'))
+      expect(warn).toHaveBeenCalledWith(expect.stringContaining('moved-anchors block changed in EN'))
+    } finally {
+      warn.mockRestore()
+    }
+  })
+
+  it('leaves links and bold inside inline code alone', async () => {
+    const enI = { 'zz/i': '# I\n\nWrite `[x](/reference/configuration)` or `**a.**`.\n' }
+    const ko = '# I\n\n`[x](/reference/configuration)` 또는 `**a.**는`처럼 씁니다.\n'
+    expect(await restore(ko, 'zz/i', mem({ en: enI, koHead: { 'zz/i': ko } }))).toBe(ko)
   })
 
   it('rewrites site links and bold before a particle, and leaves external links and code alone', async () => {
