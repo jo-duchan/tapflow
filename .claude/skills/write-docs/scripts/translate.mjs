@@ -332,6 +332,11 @@ export function brief(out, pages) {
   let head = readFileSync(TEMPLATE, 'utf8')
   if (head.startsWith('<!--')) head = head.slice(head.indexOf('\n', head.indexOf('-->')) + 1) // drop the usage comment
   const rules = readFileSync(join(DOCS, 'AGENTS.md'), 'utf8')
+  // A renamed heading would make indexOf answer -1 and the slice below quietly hand the translator the wrong text.
+  for (const mark of ['### 문장', '#### 보조 본문', '| 개념 | KO 산문']) {
+    if (!rules.includes(mark)) throw new Error(`docs/AGENTS.md no longer has "${mark}": update brief() in ${import.meta.filename}`)
+  }
+  if (rules.indexOf('#### 보조 본문') < rules.indexOf('### 문장')) throw new Error(`docs/AGENTS.md: "#### 보조 본문" must come after "### 문장" for brief() in ${import.meta.filename}`)
   // The sentence rules too, so a change to them reaches the translator without editing the template.
   const sentences = rules.slice(rules.indexOf('### 문장'), rules.indexOf('#### 보조 본문')).replace('### 문장', '## 문장 원칙 (docs/AGENTS.md)')
   let table = rules.slice(rules.indexOf('| 개념 | KO 산문'))
