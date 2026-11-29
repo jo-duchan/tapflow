@@ -32,8 +32,8 @@ App Center는 tapflow 대시보드 안의 빌드 목록 화면입니다. Microso
 2. **File** 영역을 클릭해 파일을 고르거나 파일을 끌어다 놓습니다.
    - iOS: 시뮬레이터용 빌드인 `.app.zip` 또는 `.tar.gz`/`.tgz`. `.app.zip`은 [커맨드라인으로 빌드](https://developer.apple.com/library/archive/technotes/tn2339/_index.html)해 `.app` 폴더를 압축한 파일입니다. EAS 같은 클라우드 시뮬레이터 빌드의 `.tar.gz`/`.tgz`는 그대로 올립니다.
    - Android: `.apk`
-3. 필요하면 **Status (optional)**에서 리뷰 상태를 미리 고릅니다. 기본값 **None**이면 상태 없이 올라갑니다.
-4. 필요하면 **Label (optional)**에 브랜치 이름이나 `staging, feature X` 같은 메모를 적습니다. 빌드 행에 표시되고 검색으로 찾을 수 있습니다.
+3. 필요하면 <strong>Status (optional)</strong>에서 리뷰 상태를 미리 고릅니다. 기본값 **None**이면 상태 없이 올라갑니다.
+4. 필요하면 <strong>Label (optional)</strong>에 브랜치 이름이나 `staging, feature X` 같은 메모를 적습니다. 빌드 행에 표시되고 검색으로 찾을 수 있습니다.
 5. 빌드 파일의 버전이나 빌드 번호 대신 다른 값을 쓰려면 **Override version**을 펼쳐 **Version**이나 **Build number**를 적습니다. 비워 둔 칸은 빌드 파일의 값을 씁니다.
 6. **Upload**를 누릅니다. 올라가면 **Build uploaded** 알림이 뜨고 목록에 빌드가 추가됩니다.
 

@@ -5,11 +5,19 @@ description: tapflow is an open-source, self-hosted alternative to Appetize and 
 
 # Introduction
 
-**tapflow** lets your entire team run mobile QA directly in the browser — no developer tools, no device management, no external cloud.
+tapflow is an open-source tool that lets anyone on your team test iOS and Android apps in the browser. The simulators and emulators run on a Mac your team already has, so your app builds are never uploaded to a cloud testing service.
+
+<a id="testing-paths"></a>
+
+There are three ways to test with tapflow, and you can start with any of them.
+
+- [Manual QA](/testing): CI or the operator uploads a build, and teammates test it in the browser.
+- [AI Agent QA](/ai-agents): an AI agent such as Claude Code drives a simulator or emulator through the [MCP server](/ai-agents/mcp-server).
+- [Automation QA](/automation): `tapflow flow run` replays YAML flows with no AI model calls, mainly in CI.
 
 <VideoPlayer src="/media/tapflow-demo.mp4" poster="/demo-thumbnail.png" />
 
-## Why tapflow?
+## Why tapflow
 
 | Solution | Problem |
 |----------|---------|
@@ -18,11 +26,9 @@ description: tapflow is an open-source, self-hosted alternative to Appetize and 
 | Xcode / Android Studio directly | Every team member needs their own Mac + Xcode or Android Studio setup |
 | tapflow | Use infra you already own, data stays on-prem |
 
-In short, tapflow is a self-hosted, open-source alternative to cloud testing services like Appetize and BrowserStack App Live — the same browser-based mobile QA, but builds and test data stay on infrastructure you already own.
-
 ## Operators and teammates {#who-does-what}
 
-Two kinds of people use tapflow. One operator installs it; everyone else installs nothing.
+Two kinds of people use tapflow. One operator installs it, and the rest of the team needs nothing installed.
 
 | Who | What they do | Start here |
 |---|---|---|
@@ -32,12 +38,14 @@ Two kinds of people use tapflow. One operator installs it; everyone else install
 ## Key concepts
 
 - **Relay** — the server between the dashboard and the agents. It serves the dashboard, stores accounts and uploaded builds, and carries the device screen and your input between the browser and an agent. A team runs one.
-- **Agent** — the tapflow process that runs iOS simulators and Android emulators and sends their screens to the relay. It usually runs on a Mac, and for Android alone it can also run on Windows (community-supported). In these docs a bare "agent" always means the tapflow agent; an AI tool such as Claude Code that drives a device over MCP is called an "AI agent".
+- **Agent** — the tapflow process that runs iOS simulators and Android emulators and sends their screens to the relay. It usually runs on a Mac. For Android alone it can also run on Windows (see [Requirements](/operate/requirements#windows)).
 - **Dashboard** — the tapflow screens you open in a browser. The relay serves it, so there is nothing separate to deploy.
-- **App Center** — the build list inside the dashboard. It has nothing to do with Microsoft App Center. Builds are grouped by app, and an app is identified by its bundle ID, which can differ between iOS and Android.
+- **App Center** — the build list inside the dashboard. Builds are grouped by app, and an app is identified by its bundle ID, which can differ between iOS and Android.
 - **Build** — the app file you test: a simulator `.app.zip` or `.tar.gz`/`.tgz` for iOS, an `.apk` for Android.
 - **QA Session** — the screen where you pick a Mac and a device for a build from App Center and drive the device from your browser.
-- **Role** — what an account may do: Admin, Developer, QA or Viewer. See [Team, roles & tokens](/operate/team-and-roles).
+- **Role** — the permissions an account has: Admin, Developer, QA or Viewer. See [Team, roles & tokens](/operate/team-and-roles).
+
+"Agent" on its own always means the tapflow agent. An AI tool such as Claude Code that drives a device over MCP is called an "AI agent". App Center is unrelated to Microsoft App Center.
 
 ## How it works
 
@@ -45,10 +53,10 @@ The simplest setup is one Mac. `tapflow start` runs the relay and an agent toget
 
 ```mermaid
 flowchart LR
-    B["Teammate's browser"]
+    B["Browser (Team)"]
     subgraph M["One Mac (tapflow start)"]
         R["Relay"]
-        A["Agent<br/>iOS simulators · Android emulators"]
+        A["Agent<br/>iOS simulators<br/>Android emulators"]
     end
 
     B <-->|HTTP · WebSocket| R
@@ -76,31 +84,11 @@ flowchart TD
 3. Clicks and keystrokes reach the device in real time; the screen streams back to the browser.
 
 ::: info Streaming format by platform
-- **iOS** Simulator: H.264 stream (~30 fps; JPEG fallback on older browsers)
-- **Android** Emulator: H.264 stream (~30 fps)
+- **iOS** Simulator: H.264 stream at up to 30 fps (JPEG on older browsers)
+- **Android** Emulator: H.264 stream at up to 30 fps
 
 Visual quality and latency may differ between the two. Resolution and decoder adapt to each viewer's connection — see [Streaming Quality](/operate/streaming-quality).
 :::
-
-## Three ways to use tapflow {#testing-paths}
-
-There are three ways to use tapflow, and a team can start from any of them. All three run on the same devices and sessions.
-
-- **[Manual QA](/testing)**: CI or the operator uploads a build, and teammates test it in the browser. This is the most mature way.
-- **[AI Agent QA](/ai-agents)** (experimental): an AI agent drives a simulator or emulator through the [MCP server](/ai-agents/mcp-server).
-- **[Automation QA](/automation)** (experimental): `tapflow flow run` replays YAML flows with no AI model calls, mainly in CI.
-
-Each one works on its own, and manual testing never depends on the other two.
-
-## Page status {#page-status}
-
-Some pages carry an **Experimental** or **Deprecated** banner at the top, and the same badge beside their entry in the sidebar. A page without one describes a stable feature.
-
-- **Experimental**: the feature works, but its names, options and behavior can still change in a minor release. Each change is listed in the [CHANGELOG](https://github.com/jo-duchan/tapflow/blob/main/CHANGELOG.md).
-- **Deprecated**: the feature still works but will be removed. The banner links to what replaces it.
-- **Stable**: a change adds to the feature rather than altering it. Names, arguments and what a field means (its unit or coordinate space, say) stay as they are. Changing something that already exists goes through Deprecated first.
-
-Where a stable feature carries an experimental one, that part follows the experimental feature's status. This will hold for the MCP server once it is stable: the content of a flow passed to its `run_flow` tool will still follow the status of the [Flow reference](/automation/flows), and `connect_device`'s `capture` option and the replies while capturing will follow [AI Agent Flow Capture](/ai-agents/agent-flow-capture).
 
 ## Next steps {#next-steps}
 

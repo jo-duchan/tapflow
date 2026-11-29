@@ -7,7 +7,7 @@ description: The operator's tutorial. Install tapflow on one Mac, create the adm
 
 # Quick Start
 
-This page takes you from installing tapflow on one Mac to tapping your own build's screen in the browser. The last step invites a teammate to test the same build. If someone on your team sent you an invite link, you have nothing to install — go to [For teammates](/get-started/teammates).
+Install tapflow on one Mac and tap your own build's screen in the browser. The last step invites a teammate to test the same build. If someone on your team sent you an invite link, you need nothing installed: go to [For teammates](/get-started/teammates).
 
 ::: info Before you begin
 - **An Apple Silicon (M-series) Mac**: Intel Macs are not supported. See [Requirements](/operate/requirements) for the supported macOS and Xcode versions.
@@ -15,7 +15,6 @@ This page takes you from installing tapflow on one Mac to tapping your own build
 - **The Mac's administrator password**: `tapflow setup` asks for your sudo password when it installs Homebrew and the JDK, and while it finishes setting up Xcode.
 - **An Apple account**: you sign in with one to download Xcode, from the App Store or from Apple's developer site.
 - **A build to test**: a simulator `.app.zip` or `.tar.gz`/`.tgz` for iOS, an `.apk` for Android. A device `.ipa` cannot be uploaded. An Android APK needs the `arm64-v8a` ABI to install on an Apple Silicon emulator. If you have no build yet, ask your app's developers for a simulator or emulator build; [Upload from CI](/operate/ci-distribution) shows how CI can produce and upload one.
-- **Time**: most of it is `tapflow setup` downloading. Xcode, the simulator runtime, the Android SDK and its system image are large, so a first download takes as long as your network needs. When they are already installed, setup only checks them.
 :::
 
 ## 1. Install tapflow {#_1-install-tapflow}
@@ -143,7 +142,7 @@ Now a click on the device screen is a tap, and a drag is a swipe. To type, click
 
 ## 9. Invite a teammate {#invite-a-teammate}
 
-Teammates install nothing. One invite link is all they need to sign up and test in their browser.
+Teammates need nothing installed. With one invite link they can sign up and test in their browser.
 
 1. In the dashboard sidebar, open **Team** under **Settings**. Only Admins see it.
 2. Click **Invite member**, then set **Email** and **Role**. The role defaults to **QA**.

@@ -5,11 +5,11 @@ description: For a teammate who received a tapflow invite link. Accept it in the
 
 # For teammates
 
-If someone on your team sent you a tapflow invite link, follow this page. You install nothing: the iOS simulators and Android emulators run on a Mac the operator set up, and you see and drive their screens in your browser. By the end you will have picked a build in App Center and tapped its screen yourself.
+If someone on your team sent you a tapflow invite link, follow this page. You need nothing installed: the iOS simulators and Android emulators run on a Mac the operator set up, and you see and drive their screens in your browser. By the end you will have picked a build in App Center and tapped its screen yourself.
 
 ::: info Before you begin
 - **A current browser**: Chrome, Firefox, Safari or Edge.
-- **An invite link**: an Admin on your team creates it in the dashboard and sends it to you. The person who installed and runs tapflow (the operator) is the first Admin, but any member with the Admin role can invite. It is valid for 7 days from when it was created.
+- **An invite link**: an Admin on your team creates it in the dashboard and sends it to you. It is valid for 7 days from when it was created.
 - **The Tailscale app** (only if the operator uses Tailscale): install Tailscale on your computer and join the same tailnet as the operator, or the dashboard will not open. See [Tailscale](/operate/external-access#tailscale-recommended).
 :::
 
