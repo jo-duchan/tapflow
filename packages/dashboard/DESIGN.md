@@ -256,7 +256,8 @@ it names, and that every spec below is linked and exists.
 Axes match the Figma library
 [tapflow-design-system](https://www.figma.com/design/9RPM7LAjqD4pJQNuEGY16b/tapflow-design-system), where each
 spec has its own `— spec` frame. A component with a spec lists only the axis names — the values and their count
-live in the spec, which the check holds to code. A component without a spec yet is `pending`.
+live in the spec, which the check holds to code. A component without a spec yet is `pending`. Working in the Figma
+files themselves — the library or the screens — starts with [design/figma.md](./design/figma.md).
 
 | Component | Source | Axes | Spec |
 |-----------|--------|------|------|
