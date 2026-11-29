@@ -215,7 +215,7 @@ node "$T" apply /tmp/out.md   # KO 파일 쓰기 + 링크·앵커·숨은 블록
 
 - Codex가 없으면 직접 옮긴다. 브리프의 규칙(번역투 금지, 그대로 둘 것)은 사람에게도 같다.
 - 브리프 규칙은 `translate-brief.md`, 용어는 `docs/AGENTS.md` 용어집에서 읽는다. 용어를 브리프에 따로 적지 않는다.
-- `apply`는 git HEAD의 KO 페이지에서 복원하므로 KO를 손으로 고치기 전에 돌린다. 구조가 달라 복원할 수 없으면 실패하고 이유를 말한다. 섹션이 통째로 사라져 옛 KO 슬러그를 알 수 없는 경우처럼 도구가 놓친 것은 `pnpm test:scripts`의 문서 테스트(`docsMoves` 등)가 잡는다.
+- `apply`는 git HEAD의 KO 페이지에서 복원하므로 KO를 손으로 고치기 전에 돌린다. 구조가 달라 복원할 수 없으면 실패하고 이유를 말한다. 섹션이 통째로 사라지면 도구는 그 KO 헤딩의 옛 슬러그를 알 수 없다. 그 id가 `frozen-ids.json`에 있으면 `docsMoves`가, 문서 안 링크가 가리키면 `docsAnchors`가 잡지만, 둘 다 아니면 잡는 테스트가 없다. 섹션을 없앨 때는 git HEAD의 KO 헤딩 id를 직접 보고 `<a id>`로 남긴다(4절).
 - 그다음 KO를 직접 검수한다: `docs/AGENTS.md` 검수 체크리스트, `/ai-tells ko detect`, 8절 독자 렌즈(KO). 고친 것을 **번역 / 브리프 / 원문** 문제로 나눠 적는다. 브리프 문제는 `translate-brief.md`를, 원문 문제는 EN을 고친다. 번역 자체의 문제(번역투, 의미 왜곡, 없는 내용 추가)가 두 섹션 연속 나오면 다른 모델(Sol, Astra)과 같은 브리프로 비교한다.
 - 작은 수정(문장 몇 개)은 KO를 직접 고친다. 문단 단위로 다시 쓸 때만 다시 번역한다.
 
@@ -244,7 +244,7 @@ node .claude/skills/write-docs/scripts/render-check.mjs /tmp/shots get-started/i
 6. 같은 사실 grep, EN/KO와 `llms.txt`의 다른 출현 수정
 7. 새 페이지라면 사이드바 EN/KO와 `llms.txt` 등록(5절)
 8. 적대적 리뷰(8절) → 반영(문단 단위로)
-9. KO 번역과 KO 검수(9절)
+9. KO 번역과 KO 검수(9절). 섹션 재작성과 새 페이지는 KO까지 쓴 뒤 사실 렌즈를 한 번 더 돌린다(EN과 KO가 같은 말을 하는지, 8절)
 10. `pnpm docs:build`, `pnpm test:scripts`, 렌더링 확인(10절). `docs/reference/cli.md`를 고쳤다면 `pnpm --filter tapflow test`도(CLI 플래그와 문서의 일치 `cliDocsParity`는 cli 패키지 테스트다). `#앵커`, EN/KO 헤딩 구조, 굵은 글씨 뒤 조사, 컨테이너 이름은 `test:scripts`가 검사한다(`docsAnchors`, `docsLocaleParity`, `docsKoBold`, `docsAside`)
 11. `/ai-tells en detect`, `/ai-tells ko detect`. detect는 게이트일 뿐 자동으로 고치지 않는다. `rewrite`를 자동 호출하지 않는다(`/ai-tells` §0). P0/P1(EN)과 S1(KO)은 보고에 적고 사람이 판단한다
 12. 사용자에게 보고(아래). 사람에게 보이기 전에 위 단계로 걸렀어야 한다
