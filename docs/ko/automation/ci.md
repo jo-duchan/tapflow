@@ -89,5 +89,6 @@ AI 에이전트 세션 안에서도 결정적 재생을 쓸 수 있습니다. `r
 <!-- 다른 페이지로 옮겨 간 섹션의 예전 id. 화면에 보이지 않고, 이 id로 들어오면 data-moved-to로
      보낸다(theme/MovedAnchors.vue). docsMoves가 모든 대상이 있는지 검사한다. -->
 <div class="moved-anchors" hidden>
+<a id="moved-sections"></a>
 <a id="탐색적-실행-—-선택-사항" data-moved-to="/ko/ai-agents/exploratory-runs"></a>
 </div>

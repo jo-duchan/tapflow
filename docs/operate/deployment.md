@@ -64,6 +64,7 @@ Teammates open `http://<relay LAN IP>:4000` in a browser. The port is `local.por
 <!-- Old ids of sections that moved to other pages. Not shown; a visit to one is sent on to its
      data-moved-to (theme/MovedAnchors.vue), and docsMoves checks every target exists. -->
 <div class="moved-anchors" hidden>
+<a id="moved-sections"></a>
 <a id="docker-compose-lan-server" data-moved-to="/operate/docker#docker-compose-lan-server"></a>
 <a id="deployment-configuration" data-moved-to="/operate/configure#deployment-configuration"></a>
 <a id="jwt-secret" data-moved-to="/operate/configure#jwt-secret"></a>

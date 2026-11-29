@@ -70,6 +70,7 @@ tapflow agent start --relay ws://192.168.x.x:4000 --token tflw_pat_xxxxxxxx
 <!-- 다른 페이지로 옮겨 간 섹션의 예전 id. 화면에 보이지 않고, 이 id로 들어오면 data-moved-to로
      보낸다(theme/MovedAnchors.vue). docsMoves가 모든 대상이 있는지 검사한다. -->
 <div class="moved-anchors" hidden>
+<a id="moved-sections"></a>
 <a id="docker-compose-lan-서버" data-moved-to="/ko/operate/docker#docker-compose-lan-서버"></a>
 <a id="배포-설정" data-moved-to="/ko/operate/configure#배포-설정"></a>
 <a id="jwt-secret" data-moved-to="/ko/operate/configure#jwt-secret"></a>

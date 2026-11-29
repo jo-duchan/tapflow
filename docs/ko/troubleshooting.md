@@ -50,6 +50,7 @@ Docker로 운영한다면 컨테이너 밖의 CLI는 원격으로 취급되므�
 <!-- 다른 페이지로 옮겨 간 섹션의 예전 id. 화면에 보이지 않고, 이 id로 들어오면 data-moved-to로
      보낸다(theme/MovedAnchors.vue). docsMoves가 모든 대상이 있는지 검사한다. -->
 <div class="moved-anchors" hidden>
+<a id="moved-sections"></a>
 <a id="에이전트-연결-문제" data-moved-to="/ko/troubleshooting/install-and-agents#에이전트-연결-문제"></a>
 <a id="agent-already-running" data-moved-to="/ko/troubleshooting/install-and-agents#agent-already-running"></a>
 <a id="에이전트가-릴레이에-연결되지-않음" data-moved-to="/ko/troubleshooting/install-and-agents#에이전트가-릴레이에-연결되지-않음"></a>

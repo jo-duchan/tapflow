@@ -48,6 +48,7 @@ Running under Docker, a CLI outside the container counts as remote; use `docker 
 <!-- Old ids of sections that moved to other pages. Not shown; a visit to one is sent on to its
      data-moved-to (theme/MovedAnchors.vue), and docsMoves checks every target exists. -->
 <div class="moved-anchors" hidden>
+<a id="moved-sections"></a>
 <a id="agent-connection-issues" data-moved-to="/troubleshooting/install-and-agents#agent-connection-issues"></a>
 <a id="agent-already-running" data-moved-to="/troubleshooting/install-and-agents#agent-already-running"></a>
 <a id="agent-cannot-connect-to-the-relay" data-moved-to="/troubleshooting/install-and-agents#agent-cannot-connect-to-the-relay"></a>

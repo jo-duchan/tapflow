@@ -166,6 +166,7 @@ A teammate outside your network needs a tunnel to reach the relay; see [External
 <!-- Old ids of sections that moved to other pages. Not shown; a visit to one is sent on to its
      data-moved-to (theme/MovedAnchors.vue), and docsMoves checks every target exists. -->
 <div class="moved-anchors" hidden>
+<a id="moved-sections"></a>
 <a id="_3-invite-your-team" data-moved-to="/operate/team-and-roles#_3-invite-your-team"></a>
 <a id="_6-share-access-with-your-team" data-moved-to="/get-started/teammates#_6-share-access-with-your-team"></a>
 </div>

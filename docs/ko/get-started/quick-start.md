@@ -175,6 +175,7 @@ tapflow는 파일에서 bundle ID, 버전, 빌드 번호를 읽어 앱 항목을
 <!-- 다른 페이지로 옮겨 간 섹션의 예전 id. 화면에 보이지 않고, 이 id로 들어오면 data-moved-to로
      보낸다(theme/MovedAnchors.vue). docsMoves가 모든 대상이 있는지 검사한다. -->
 <div class="moved-anchors" hidden>
+<a id="moved-sections"></a>
 <a id="_3-팀원-초대" data-moved-to="/ko/operate/team-and-roles#_3-팀원-초대"></a>
 <a id="_6-팀원에게-공유하기" data-moved-to="/ko/get-started/teammates#_6-팀원에게-공유하기"></a>
 </div>

@@ -37,6 +37,7 @@ Flow Capture로 저장한 플로우는 CI에서 AI 모델 없이 재생할 수 �
 <!-- 다른 페이지로 옮겨 간 섹션의 예전 id. 화면에 보이지 않고, 이 id로 들어오면 data-moved-to로
      보낸다(theme/MovedAnchors.vue). docsMoves가 모든 대상이 있는지 검사한다. -->
 <div class="moved-anchors" hidden>
+<a id="moved-sections"></a>
 <a id="app-center" data-moved-to="/ko/testing/app-center#app-center"></a>
 <a id="qa-세션" data-moved-to="/ko/testing/qa-session#qa-세션"></a>
 <a id="mac-resources" data-moved-to="/ko/operate/scaling#mac-resources"></a>

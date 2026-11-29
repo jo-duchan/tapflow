@@ -35,6 +35,7 @@ A flow saved with Flow Capture can be replayed in CI with no AI model. See [Auto
 <!-- Old ids of sections that moved to other pages. Not shown; a visit to one is sent on to its
      data-moved-to (theme/MovedAnchors.vue), and docsMoves checks every target exists. -->
 <div class="moved-anchors" hidden>
+<a id="moved-sections"></a>
 <a id="app-center" data-moved-to="/testing/app-center#app-center"></a>
 <a id="qa-session" data-moved-to="/testing/qa-session#qa-session"></a>
 <a id="mac-resources" data-moved-to="/operate/scaling#mac-resources"></a>
