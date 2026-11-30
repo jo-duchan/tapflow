@@ -49,7 +49,7 @@ The flow YAML syntax, selector rules, and exit-code contract are covered in the 
 
 ## Authoring flows with an AI agent {#authoring-flows-with-an-agent}
 
-Flows are an artifact an AI agent produces while exploring the app, not something you hand-write from scratch. Ask an MCP-capable AI agent like Claude Code for a scenario in plain language, and it drives the app through tapflow's MCP tools to confirm the behavior, then extracts the verified sequence as flow YAML and commits it to the repository.
+Flows are an artifact an AI agent produces while exploring the app, not something you hand-write from scratch. Ask an MCP-capable AI agent like Claude Code for a scenario in plain language, and it drives the app through tapflow's MCP tools to confirm the behavior, then saves the verified path as flow YAML with [AI Agent Flow Capture](/ai-agents/agent-flow-capture), which replays it before returning it, and commits it to the repository.
 
 To connect the AI agent to the relay, keep a `.mcp.json` at the repo root pointing at the relay.
 
@@ -71,10 +71,10 @@ Give the AI agent a request that describes the outcome rather than the steps.
 
 ```text
 Build a flow that signs in with an email and password and confirms the orders list.
-Drive the app to verify it works, then save the verified sequence to .tapflow/flows/login-smoke.yaml.
+Drive the app to verify it works, then capture the verified path as a flow and save it to .tapflow/flows/login-smoke.yaml.
 ```
 
-The AI agent reads screen elements with `query_ui_tree`, drives them with `tap` and `type_text` to confirm the scenario, then saves it as a selector-based flow. That flow then replays deterministically in CI.
+The AI agent reads screen elements with `query_ui_tree`, drives them with `tap` and `type_text` to confirm the scenario with a capture open, then saves it as a selector-based flow with `capture_flow`. That flow then replays deterministically in CI.
 
 ## Replaying verified scenarios with run_flow
 

@@ -362,6 +362,8 @@
 }
 .vp-doc .aside p {
   margin: 8px 0;
+  /* `.vp-doc p` sets 28px, the body's; without this the aside's own 24px never reached its paragraphs. */
+  line-height: inherit;
 }
 /* Under a list item it belongs to that item: no gap of its own. */
 .vp-doc li > .aside {
