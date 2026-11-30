@@ -99,12 +99,16 @@ interface Context {
   /**
    * The assertions a subflow file runs, by its resolved path, counted once and added for every call. Without it,
    * subflows that each call the next one twice are read once per path through them, which doubles with every level.
-   * `cutAt` are the files above it whose call back into them stopped the count; the total holds wherever all of them
-   * are being counted again, and nowhere else.
+   * A total depends on the files being counted when it was taken: `cutAt` are those above it whose call back into them
+   * stopped the count, and `within` the files it went into. It is reused only where the file is not itself being
+   * counted, every file in `cutAt` is, and none in `within` is, which is exactly where counting it again would give the
+   * same number.
    */
-  assertionTotals: Map<string, { total: number; cutAt: string[] }>
+  assertionTotals: Map<string, { total: number; cutAt: string[]; within: string[] }>
   /** The files a count met again while counting them, most recent last; each count takes its own share back out. */
   cuts: string[]
+  /** The files a count went into, most recent last; each count takes its own share back out, as with `cuts`. */
+  entered: string[]
 }
 
 /** Where the command being converted is, for the items it adds. */
@@ -203,6 +207,7 @@ export function convertMaestroFlow(file: string, options: MaestroImportOptions =
     secrets: new Map(),
     assertionTotals: new Map(),
     cuts: [],
+    entered: [],
   }
 
   let src: Source
@@ -549,14 +554,16 @@ function nestedAssertions(name: string, arg: unknown, file: string, ctx: Context
       const resolved = path.resolve(ctx.root, sub)
       // `seen` is the chain of files being counted, so a cycle stops; a subflow called twice adds its total twice.
       const known = ctx.assertionTotals.get(resolved)
-      if (known !== undefined && known.cutAt.every((f) => seen.has(f))) {
+      if (seen.has(resolved)) {
+        ctx.cuts.push(resolved)
+      } else if (known !== undefined && known.cutAt.every((f) => seen.has(f)) && !known.within.some((f) => seen.has(f))) {
         n += known.total
         ctx.cuts.push(...known.cutAt)
-      } else if (seen.has(resolved)) {
-        ctx.cuts.push(resolved)
+        ctx.entered.push(resolved, ...known.within)
       } else {
         seen.add(resolved)
         const cutsBefore = ctx.cuts.length
+        const enteredBefore = ctx.entered.length
         let total = 0
         try {
           const parsed = parseMaestroFile(sub, ctx.readFile(sub))
@@ -571,8 +578,10 @@ function nestedAssertions(name: string, arg: unknown, file: string, ctx: Context
         }
         // A call back into this file is not a cut for whoever calls it; a call back into a file above it is.
         const cutAt = [...new Set(ctx.cuts.splice(cutsBefore).filter((f) => f !== resolved))]
+        const within = [...new Set(ctx.entered.splice(enteredBefore))]
         ctx.cuts.push(...cutAt)
-        ctx.assertionTotals.set(resolved, { total, cutAt })
+        ctx.entered.push(resolved, ...within)
+        ctx.assertionTotals.set(resolved, { total, cutAt, within })
         n += total
       }
     } catch {

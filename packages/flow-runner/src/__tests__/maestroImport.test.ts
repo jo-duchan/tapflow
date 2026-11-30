@@ -499,6 +499,21 @@ tags:
     expect(reads).toBeLessThan(100)
   })
 
+  it('does not reuse a total under a caller it depended on, so two subflows that call each other count the same in any order', () => {
+    const base = {
+      'x.yaml': 'appId: a\n---\n- assertVisible: X\n- runFlow: y.yaml\n',
+      'y.yaml': 'appId: a\n---\n- assertVisible: Y\n- runFlow: x.yaml\n',
+    }
+    const calling = (...subs: string[]) => convert({
+      ...base,
+      'flow.yaml': `appId: a\n---\n- runFlow:\n    when:\n      visible: Z\n    commands:\n${subs.map((s) => `      - runFlow: ${s}\n`).join('')}`,
+    }).report.assertions.source
+    expect(calling('x.yaml', 'y.yaml')).toBe(4)
+    expect(calling('y.yaml', 'x.yaml')).toBe(4)
+    expect(calling('x.yaml')).toBe(2)
+    expect(calling('y.yaml')).toBe(2)
+  })
+
   it('keeps a number written with a leading zero as the text it is', () => {
     expect(one('- inputText: 0012\n').flow!.steps).toEqual([{ type: 'inputText', text: '0012' }])
   })
