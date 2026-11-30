@@ -16,16 +16,9 @@ export function withoutLeadingText(buf: Buffer): Buffer {
   return at > 0 ? buf.subarray(at) : buf
 }
 
-/**
- * Whether the bytes are an image: they begin with the PNG signature.
- *
- * A PNG can sit behind text — `withoutLeadingText` cuts what is ahead of it — but bytes with no signature
- * anywhere are text: a device that wrote a warning with no picture behind it (#1118), or `screencap` failing
- * and writing its error. Those are not an image, and handing them out as one leaves a broken file, so the
- * reader refuses them.
- */
+/** Whether the bytes are an image: they begin with the PNG signature. */
 export function isPng(buf: Buffer): boolean {
-  return buf.indexOf(PNG_SIGNATURE) === 0
+  return buf.subarray(0, PNG_SIGNATURE.length).equals(PNG_SIGNATURE)
 }
 
 /** How long a conversion may take: a run's last-screen capture has 5 s in all, and screencap comes first. */

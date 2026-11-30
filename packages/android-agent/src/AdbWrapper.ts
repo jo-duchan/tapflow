@@ -690,9 +690,6 @@ export class AdbWrapper {
     const shot = await this.runner.execBinary('-s', serial, 'exec-out', 'screencap', '-p')
     const png = withoutLeadingText(shot)
     if (!isPng(png)) {
-      // The bytes are not an image: the device wrote text and no picture behind it (#1118), or `screencap`
-      // failed and wrote its error. Handing them out would leave every consumer with a broken image, so they
-      // are refused here, where the bytes are read, and what the device said travels with the error.
       const said = png.subarray(0, 160).toString('utf8').replace(/\s+/g, ' ').trim()
       throw new PlatformError(
         `screencap returned no image on ${serial}: ${png.length} bytes, no PNG signature${said ? ` — "${said}"` : ''}`,

@@ -34,8 +34,7 @@ describe('withoutLeadingText', () => {
 })
 
 describe('isPng', () => {
-  // The reader's own question: are these bytes an image? A PNG behind text is an image once the text is cut;
-  // bytes with no signature anywhere are text, and writing them out as a picture leaves a broken file.
+  // The reader's own question: are these bytes an image?
   it('tells an image from text that holds none', () => {
     const shot = png()
     expect(isPng(shot)).toBe(true)
