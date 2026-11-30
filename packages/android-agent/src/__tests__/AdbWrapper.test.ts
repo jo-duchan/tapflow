@@ -696,6 +696,22 @@ describe('AdbWrapper', () => {
 
       expect(shot.equals(png)).toBe(true)
     })
+
+    // The other half of #1118: the warning is cut, but a device that wrote the warning and no picture behind it
+    // leaves bytes that are not an image. Every consumer — the MCP reply, the relay's screenshot endpoint, the
+    // flow runner's failure artifact — would write them out as one, and the file would be broken.
+    it('refuses bytes that hold no image instead of handing them out as a broken one', async () => {
+      const execBinary = vi.fn(async () => WARNING)
+      const adb = new AdbWrapper({ exec: vi.fn(), execBinary, listAvds: vi.fn(async () => []) } as AdbRunner)
+
+      const failure = await adb.screenshot('emulator-5554').then(() => null, (e: unknown) => e as Error)
+
+      expect(failure).toBeInstanceOf(PlatformError)
+      expect(failure?.message).toMatch(/no image/)
+      // The reason travels with it: what the device actually said, and how much of it there was.
+      expect(failure?.message).toMatch(/Multiple displays were found/)
+      expect(failure?.message).toMatch(new RegExp(`${WARNING.length} bytes`))
+    })
   })
 
   describe('serial map', () => {
