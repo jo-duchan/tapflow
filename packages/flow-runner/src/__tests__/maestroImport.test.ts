@@ -475,6 +475,30 @@ tags:
     rmSync(dir, { recursive: true, force: true })
   })
 
+  it('counts subflows that call each other many times over without reading them once per path', () => {
+    const files: Record<string, string> = {
+      'flow.yaml': 'appId: a\n---\n- runFlow:\n    when:\n      visible: X\n    commands:\n      - runFlow: f1.yaml\n      - runFlow: f1.yaml\n',
+      'f25.yaml': 'appId: a\n---\n- assertVisible: A\n',
+    }
+    for (let i = 1; i < 25; i++) files[`f${i}.yaml`] = `appId: a\n---\n- runFlow: f${i + 1}.yaml\n- runFlow: f${i + 1}.yaml\n`
+    let reads = 0
+    const r = convertMaestroFlow('flow.yaml', { readFile: (f) => { reads++; return files[path.normalize(f)] } })
+    expect(r.report.assertions.source).toBe(2 ** 25)
+    expect(reads).toBeLessThan(100)
+  })
+
+  it('reads subflows that call back into themselves or into a caller only once each', () => {
+    const files: Record<string, string> = {
+      'flow.yaml': 'appId: a\n---\n- runFlow:\n    when:\n      visible: X\n    commands:\n      - runFlow: f1.yaml\n',
+      'f20.yaml': 'appId: a\n---\n- assertVisible: A\n- runFlow:\n    when:\n      visible: Y\n    file: f1.yaml\n',
+    }
+    for (let i = 1; i < 20; i++) files[`f${i}.yaml`] = `appId: a\n---\n- runFlow: f${i}.yaml\n- runFlow: f${i + 1}.yaml\n- runFlow: f${i + 1}.yaml\n`
+    let reads = 0
+    const r = convertMaestroFlow('flow.yaml', { readFile: (f) => { reads++; return files[path.normalize(f)] } })
+    expect(r.report.assertions.source).toBe(2 ** 19)
+    expect(reads).toBeLessThan(100)
+  })
+
   it('keeps a number written with a leading zero as the text it is', () => {
     expect(one('- inputText: 0012\n').flow!.steps).toEqual([{ type: 'inputText', text: '0012' }])
   })

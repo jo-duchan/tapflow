@@ -460,7 +460,7 @@ The report is written to `.tapflow/import/`, at the flow file's path with `.repo
 | Field | Meaning |
 |-------|---------|
 | `complete` | `true` when no item is a gap. Only then is the flow file written. |
-| `assertions` | How many assertion commands the source has, those inside a gap included, and how many converted, so a lost assertion shows. |
+| `assertions` | How many assertion commands the source runs, those inside a gap included, and how many converted, so a lost assertion shows. Both are counted as the flow would run: once per subflow call and per `repeat` pass, and a conditional body once. |
 | `items[].kind` | `step` (a converted step, in the flow file's form), `removed` or `gap` |
 | `items[].reason` | For a gap: `no-step`, `unsupported-option`, `selector`, `script`, `conditional`, `unresolved-variable` or `unreadable`. For a removed command: `implicit`. |
 | `items[].text` | A gap's source, as written |

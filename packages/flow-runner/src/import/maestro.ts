@@ -96,6 +96,15 @@ interface Context {
   overflowDetail: string
   /** Each secret's name, to what it stands for, so one name never types two different values. */
   secrets: Map<string, string>
+  /**
+   * The assertions a subflow file runs, by its resolved path, counted once and added for every call. Without it,
+   * subflows that each call the next one twice are read once per path through them, which doubles with every level.
+   * `cutAt` are the files above it whose call back into them stopped the count; the total holds wherever all of them
+   * are being counted again, and nowhere else.
+   */
+  assertionTotals: Map<string, { total: number; cutAt: string[] }>
+  /** The files a count met again while counting them, most recent last; each count takes its own share back out. */
+  cuts: string[]
 }
 
 /** Where the command being converted is, for the items it adds. */
@@ -192,6 +201,8 @@ export function convertMaestroFlow(file: string, options: MaestroImportOptions =
     overflow: false,
     overflowDetail: '',
     secrets: new Map(),
+    assertionTotals: new Map(),
+    cuts: [],
   }
 
   let src: Source
@@ -536,18 +547,33 @@ function nestedAssertions(name: string, arg: unknown, file: string, ctx: Context
     try {
       const sub = subflowFile(file, target, ctx.root)
       const resolved = path.resolve(ctx.root, sub)
-      // `seen` is the chain of files being counted, so a cycle stops but a subflow called twice counts twice.
-      if (!seen.has(resolved)) {
+      // `seen` is the chain of files being counted, so a cycle stops; a subflow called twice adds its total twice.
+      const known = ctx.assertionTotals.get(resolved)
+      if (known !== undefined && known.cutAt.every((f) => seen.has(f))) {
+        n += known.total
+        ctx.cuts.push(...known.cutAt)
+      } else if (seen.has(resolved)) {
+        ctx.cuts.push(resolved)
+      } else {
         seen.add(resolved)
+        const cutsBefore = ctx.cuts.length
+        let total = 0
         try {
           const parsed = parseMaestroFile(sub, ctx.readFile(sub))
           if (!ctx.files.includes(sub)) ctx.files.push(sub)
           const header = parsed.header === undefined ? undefined : (js(parsed.header.map, parsed.header.doc) as Record<string, unknown>)
-          n += assertionsIn(header?.onFlowStart, sub, ctx, seen) + assertionsIn(header?.onFlowComplete, sub, ctx, seen)
-          if (parsed.commands !== undefined) n += assertionsIn(js(parsed.commands.node, parsed.commands.doc), sub, ctx, seen)
+          total += assertionsIn(header?.onFlowStart, sub, ctx, seen) + assertionsIn(header?.onFlowComplete, sub, ctx, seen)
+          if (parsed.commands !== undefined) total += assertionsIn(js(parsed.commands.node, parsed.commands.doc), sub, ctx, seen)
+        } catch {
+          // Unreadable: its assertions cannot be counted, and the gap that skipped it already says so.
         } finally {
           seen.delete(resolved)
         }
+        // A call back into this file is not a cut for whoever calls it; a call back into a file above it is.
+        const cutAt = [...new Set(ctx.cuts.splice(cutsBefore).filter((f) => f !== resolved))]
+        ctx.cuts.push(...cutAt)
+        ctx.assertionTotals.set(resolved, { total, cutAt })
+        n += total
       }
     } catch {
       // Unreadable: its assertions cannot be counted, and the gap that skipped it already says so.
