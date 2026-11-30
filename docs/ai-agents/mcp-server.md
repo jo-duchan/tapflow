@@ -6,29 +6,15 @@ status: experimental
 
 # MCP Server
 
-With `@tapflowio/mcp-server`, an AI agent such as Claude Code or Codex can use the iOS simulators and Android emulators your team runs with tapflow: boot them, install a build, read the screen, and tap and type on it. The devices are the ones teammates use in the dashboard's QA Session.
+With `@tapflowio/mcp-server`, an AI agent such as Claude Code or Codex can use the iOS simulators and Android emulators your team runs with tapflow: boot them, install a build, read the screen, and tap and type on it.
 
-You can then ask the AI agent to test a screen, to [save the path it checked as a flow](/ai-agents/agent-flow-capture), or to [repair a flow that failed in CI](#fix-a-failed-run). It reaches the devices through the [Model Context Protocol (MCP)](https://modelcontextprotocol.io), which AI agents use to call outside tools.
+You can then ask the AI agent to test a screen, to [save that test as a flow](/ai-agents/agent-flow-capture), or to [repair a flow that failed in CI](#fix-a-failed-run).
 
-Set this up on the computer where you run the AI agent. Install the MCP server, then register it with the AI agent along with a token and the relay's address. The relay is the tapflow server that serves the dashboard. The relay must be reachable from that computer, and nothing else changes on it. For a relay on another machine, see [External access](/operate/external-access).
+Set this up on the computer where you run the AI agent. Install the MCP server, then register it with the AI agent along with a token and the relay's address. The relay is the tapflow server that serves the dashboard. The relay must be reachable from that computer. Nothing changes on the relay. If that computer cannot reach the relay yet, see [External access](/operate/external-access).
+
+The AI agent sends what it reads through the MCP server, such as screenshots and UI trees, to its model. With a model that runs in the cloud, as Claude Code's does and Codex's does by default, that leaves your network, so do not ask it to test with data that must stay inside.
 
 <a id="when-to-use-this"></a>
-
-## How it connects
-
-```text
-AI agent (Claude Code, etc.)
-    ↓  MCP protocol (stdio)
-@tapflowio/mcp-server
-    ↓  WebSocket + REST
-tapflow relay
-    ↓  WebSocket
-tapflow agent (iOS · Android)
-```
-
-The MCP server runs as a local process on the AI agent's computer and talks to your self-hosted relay. The relay passes its requests to the tapflow agent at the bottom, the process that runs the simulators and emulators. It runs on a Mac; on Windows it runs Android emulators only. On these pages, "agent" alone always means that process.
-
-What the AI agent reads through the MCP server, screenshots and UI trees included, goes into the AI agent's context, and so to the model the AI agent uses. With a hosted model such as Claude Code's or Codex's, that is outside your network, so do not test with data that must stay inside it.
 
 ## Prerequisites
 
@@ -48,22 +34,15 @@ npm install -g @tapflowio/mcp-server
 Register tapflow with the `claude mcp add` command:
 
 ```sh
-claude mcp add tapflow --scope project \
+claude mcp add tapflow \
   --env TAPFLOW_RELAY_URL=ws://localhost:4000 \
   --env TAPFLOW_TOKEN=tflw_pat_your_token_here \
   -- tapflow-mcp
 ```
 
-`--scope project` saves the config to `.mcp.json` so the whole team shares it. Use `--scope local` (the default) if you only want it for yourself. A token written into `.mcp.json` is shared with everyone who has the repository; to keep it out, leave `TAPFLOW_TOKEN` out and [keep the token in a file](#token-file).
+This registers tapflow for you only (`--scope local`, the default). To share the registration with the team, add `--scope project`, which saves it to `.mcp.json` in the repository. Then leave `TAPFLOW_TOKEN` out and [keep the token in a file](#token-file): a token in `.mcp.json` reaches everyone who has the repository.
 
-If the relay is on another machine, change the URL:
-
-```sh
-claude mcp add tapflow --scope project \
-  --env TAPFLOW_RELAY_URL=wss://your-relay.example.com \
-  --env TAPFLOW_TOKEN=tflw_pat_your_token_here \
-  -- tapflow-mcp
-```
+For a relay on another computer, use its address: `ws://<host>:4000` on your network, or the `wss://` address you gave it with [External access](/operate/external-access).
 
 ### Other MCP clients (Cursor, VS Code, Codex)
 
@@ -88,12 +67,12 @@ Any MCP-compatible client can use tapflow. Add the following to the client's MCP
 | Variable | Description | Default |
 |----------|-------------|---------|
 | `TAPFLOW_RELAY_URL` | Relay WebSocket URL | `ws://localhost:4000` |
-| `TAPFLOW_TOKEN` | An API-type PAT (`view, builds:write`), created in **Settings → Tokens**. Leave it out, or empty, to read the [token file](#token-file) | (none) |
+| `TAPFLOW_TOKEN` | The PAT from [Prerequisites](#prerequisites). Leave it out, or empty, to read the [token file](#token-file) | (none) |
 | `TAPFLOW_TOKEN_FILE` | Path of the token file | `~/.config/tapflow/credentials.json` |
 
 ## Keep the token in a file {#token-file}
 
-Without `TAPFLOW_TOKEN`, the MCP server reads its token from a file, so the token stays out of the MCP registration and out of the repository. `tapflow token set` is the simplest way to store one: it checks the token with the relay first, then writes it. On a computer without the `tapflow` CLI, write the file by hand in the shape below.
+Without `TAPFLOW_TOKEN`, the MCP server reads its token from a file, so the token stays out of the MCP registration and out of the repository. Store one with `tapflow token set`, which asks for the token (or reads it from stdin), checks it with the relay, then writes it. On a computer without the `tapflow` CLI, write the file by hand in the shape below.
 
 ```json
 {
@@ -104,13 +83,15 @@ Without `TAPFLOW_TOKEN`, the MCP server reads its token from a file, so the toke
 }
 ```
 
-- The file is `~/.config/tapflow/credentials.json`, or `tapflow/credentials.json` under `XDG_CONFIG_HOME` when that is set, or the path in `TAPFLOW_TOKEN_FILE`. It is on the computer that runs the MCP server, not on the relay host.
+- The file is the path in `TAPFLOW_TOKEN_FILE` when that is set, else `tapflow/credentials.json` under `XDG_CONFIG_HOME` when that is set, else `~/.config/tapflow/credentials.json`. It is on the computer that runs the MCP server, not on the relay host.
 - Each relay has its own token, keyed by the relay address's origin. Write `ws://` as `http://` and `wss://` as `https://`. `localhost`, `127.0.0.1` and `[::1]` share one entry, written as `http://localhost:<port>`.
 - The file holds a token, so keep it at mode `600`, readable only by you. The MCP server warns when other users can read it (not checked on Windows).
 
 `TAPFLOW_TOKEN`, when set, wins over the file and is never replaced by it. To move a registered `TAPFLOW_TOKEN` into the file, remove it from the MCP registration.
 
-To replace a token, write the new one to the file; there is no need to register again or restart. A request the relay refuses is retried once if the file by then holds a different token. When a token is revoked, the relay closes the connection right away, and the next tool call reads the file and reconnects if the token in it changed. The relay releases the sessions the old connection held, so the AI agent calls `connect_device` again.
+To replace a token, write the new one to the file. There is no need to register again or restart.
+
+When the relay refuses a request, the MCP server retries it once if the file by then holds a different token. When a token is revoked, the relay closes the connection right away, and the next tool call reads the file and reconnects if the token in it changed. The relay releases the sessions the old connection held, so the AI agent has to call `connect_device` again.
 
 ::: details Without a token, on the relay host
 <a id="without-a-token"></a>
@@ -120,9 +101,27 @@ On the relay host itself, an MCP server connected straight to the relay's own po
 Anywhere else, including through a tunnel or from a container, even when the address is `localhost`, the relay refuses a connection without a token. When that refusal arrives on the MCP server's first request, the server exits; its error says which relay refused, where the token came from, and how to fix it.
 :::
 
+## How it connects
+
+```text
+AI agent (Claude Code, etc.)
+    ↓  MCP protocol (stdio)
+@tapflowio/mcp-server
+    ↓  WebSocket + REST
+tapflow relay
+    ↓  WebSocket
+tapflow agent (iOS · Android)
+```
+
+The MCP server runs as a local process on the AI agent's computer and talks to your self-hosted relay. The relay passes the requests on to the tapflow agent at the bottom. The tapflow agent is the process that runs the simulators and emulators. It runs on a Mac. On Windows it can run Android emulators only, a setup the maintainers do not test ([Requirements](/operate/requirements#windows)).
+
+::: aside
+On these pages, "agent" alone means the tapflow agent.
+:::
+
 ## Typical workflow
 
-Once it is registered, ask the AI agent something like "test the login screen". The AI agent works through a session, the relay's handle on one device: `connect_device` joins it, which lets the AI agent drive that device, and `disconnect_device` lets it go. It typically calls the tools in this order:
+Once it is registered, ask the AI agent something like "test the login screen". The AI agent drives a device after `connect_device` joins the device's session, and `disconnect_device` frees the device for others. It typically calls the tools in this order:
 
 ```text
 get_testing_guide  → read what to cover and how to report (once, before testing)
@@ -137,16 +136,16 @@ query_ui_tree      → check the result → repeat
 disconnect_device  → end the session, freeing the device for others
 ```
 
-`boot_device` is skipped when `list_devices` already returns `"status": "booted"` for the device. To save the path as a flow, the AI agent opens a capture first, with `connect_device` and `capture: true`, then walks the path, and ends with `list_captured_steps` and `capture_flow` before `disconnect_device`. See [AI Agent Flow Capture](/ai-agents/agent-flow-capture).
+`boot_device` is skipped when `list_devices` already returns `"status": "booted"` for the device. To save the test as a flow, the AI agent opens a capture first, with `connect_device` and `capture: true`, then runs the test, and ends with `list_captured_steps` and `capture_flow` before `disconnect_device`. See [AI Agent Flow Capture](/ai-agents/agent-flow-capture).
 
 ## What the AI agent is told {#agent-guidance}
 
 A request as short as "test the login screen" is enough because the MCP server tells the AI agent how to test. The guidance covers inputs, screen states, navigation and the app's lifecycle, so you do not list each case. The guidance comes in two pieces:
 
-- **Server instructions**, sent once when the AI agent connects: the order of the tools, reading the screen with `query_ui_tree` rather than screenshots, releasing the device when done, and what a refused boot or an unconfirmed input means.
-- **`get_testing_guide`**, a tool the AI agent calls before it tests: which cases to cover, what these tools cannot test, how to check a finding before calling it a bug, how to save the verified path as a flow, and the report format.
+- **Server instructions**, which the MCP server sends once when the AI agent connects: the order of the tools, reading the screen with `query_ui_tree` rather than screenshots, releasing the device when done, and what a refused boot or an unconfirmed input means.
+- **`get_testing_guide`**, a tool the AI agent calls before it tests: which cases to cover, what these tools cannot test, how to check a finding before calling it a bug, how to save a verified test as a flow, and the report format.
 
-::: details Which clients receive the instructions, and their size
+::: details Which clients receive the server instructions, and their size
 Clients that support MCP server instructions add them to the AI agent's context: Claude Code and VS Code do, and Gemini CLI does in trusted folders. Codex reads only their first 512 characters, as the description of tapflow's tools, so the rules that matter most come first. `connect_device`'s description repeats the two that matter most, for clients that take none of the instructions.
 
 The instructions are about 1,900 characters (roughly 450 tokens) in every session. The testing guide is about 5,800 characters (roughly 1,400 tokens), spent only when the AI agent calls it.
@@ -154,9 +153,13 @@ The instructions are about 1,900 characters (roughly 450 tokens) in every sessio
 
 ## Watch the device an AI agent drives {#watch-the-device}
 
-When the AI agent starts testing, it gives you a link to watch the device it drives, live. The link is the `watchUrl` that `connect_device` returns. The tool's description tells the AI agent to hand the link to the person who asked for the test.
+When the AI agent starts testing, it should give you a link to watch the device it drives, live. The link is the `watchUrl` that `connect_device` returns, and the tool's description tells the AI agent to hand it to the person who asked for the test. If it does not, ask it for the `watchUrl`.
 
-The page is reached only through the link, so the dashboard has no list of these sessions. Anyone you send the link to can watch, if they are signed in to the dashboard. Up to 4 browser tabs can watch one session at a time, whoever opened them. Watching is read-only: nothing you click reaches the device, and there is no sound. Whatever the AI agent types shows on the device's screen too, so do not test with values the team should not see. A teammate who opens the QA Session's device list sees the device as in use, with **AI agent is driving it** as the reason.
+Anyone you send the link to can watch if they are signed in to the dashboard. The link is the only way in, since the dashboard has no list of these sessions, and up to 4 browser tabs can watch one session at a time, whoever opened them.
+
+Watching is read-only: nothing you click reaches the device, and there is no sound. Whatever the AI agent types shows on the device's screen, so do not test with values the team should not see.
+
+A teammate who opens the QA Session's device list sees the device as in use, with **AI agent is driving it** as the reason.
 
 **Agent activity** beside the device lists what the AI agent does, in the order it happens:
 
@@ -182,7 +185,7 @@ get_run     → which step failed and why, the screen at that moment, and the fl
 run_flow    → replay the fixed flow on a device to check it
 ```
 
-- A recorded flow file path is as the runner was given it, relative to the directory it ran in (the CI job's working directory, for a CI run). The AI agent finds that file in its own checkout.
+- A recorded flow file path is as `tapflow flow run` or `run_flow` was given it, relative to the directory it ran in (the CI job's working directory, for a CI run). The AI agent finds that file in its own checkout.
 - Run records are only read. The AI agent replays the flow itself with `run_flow`; nothing re-runs the CI job.
 - `get_run` returns screenshots of up to 4 failed flows, 4 MB in all, with the record. A passed flow's last screen and the videos are not included; open the run's page at the result's `url` to see them.
 - A failure whose `failureKind` is `environment` was the device, the tapflow agent or the relay, not the app or the flow. There is nothing to fix in the flow.
@@ -228,7 +231,7 @@ A `list_devices` response can also carry values set in the dashboard: `displayNa
 |------|-------------|
 | `list_builds` | List the apps and builds on the relay (where the `buildId` for `install_app` and `launch_app` comes from) |
 | `install_app` | Install a build. Waits up to 2 minutes |
-| `launch_app` | Launch an installed app. Waits up to 15 seconds. Returning does not mean the first screen is up (iOS: the process started; Android: a first frame, which can be a splash), so read the tree next. `arguments` and `env` pass [launch arguments](/automation/flows#launch-arguments). The result's `applied` names the keys the app received, [launch defaults](/reference/configuration#launch-defaults) included |
+| `launch_app` | Launch an installed app. Waits up to 15 seconds. Returning does not mean the first screen is up (iOS: the process started; Android: a first frame, which can be a splash), so the AI agent should read the tree next. `arguments` and `env` pass [launch arguments](/automation/flows#launch-arguments). The result's `applied` names the keys the app received, [launch defaults](/reference/configuration#launch-defaults) included |
 
 ### Flows and runs {#tools-flows}
 
@@ -243,7 +246,7 @@ A `list_devices` response can also carry values set in the dashboard: `displayNa
 
 ## Related {#related}
 
-- [AI Agent Flow Capture](/ai-agents/agent-flow-capture): saving the path an AI agent checked as a flow, verified by a replay.
-- [Exploratory runs in CI](/ai-agents/exploratory-runs): an AI agent judging the screen in a CI job.
+- [AI Agent Flow Capture](/ai-agents/agent-flow-capture): saving the test an AI agent ran as a flow that a replay has verified.
+- [Exploratory runs in CI](/ai-agents/exploratory-runs): adding a CI step that passes or fails on an AI agent's verdict.
 - [Flow reference](/automation/flows): the flow file format that `run_flow` replays.
-- [External access](/operate/external-access): an address for the relay that another computer can reach.
+- [External access](/operate/external-access): letting another computer reach the relay, with Tailscale or a VPS.

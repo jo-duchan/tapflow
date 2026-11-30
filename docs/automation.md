@@ -10,7 +10,7 @@ Automation QA is a way to test your app by replaying saved flows with `tapflow f
 ## Where flows come from {#where-flows-come-from}
 
 - **From Manual QA**: a teammate saves the taps, swipes and typing they did in a QA Session with [Flow Capture](/testing/flow-capture). Before export, the flow is replayed on the device to check it.
-- **From AI Agent QA**: an AI agent saves the path it checked with [AI Agent Flow Capture](/ai-agents/agent-flow-capture).
+- **From AI Agent QA**: an AI agent saves the test it ran with [AI Agent Flow Capture](/ai-agents/agent-flow-capture).
 - **By hand**: write a flow in the format of the [Flow reference](/automation/flows), or edit a saved one.
 
 ## Results {#replay-and-results}

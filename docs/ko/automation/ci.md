@@ -49,7 +49,7 @@ jobs:
 
 ## AI 에이전트로 플로우 작성 {#authoring-flows-with-an-agent}
 
-플로우는 사람이 손으로 처음부터 쓰기보다 AI 에이전트가 앱을 탐색하며 생성하는 산출물입니다. Claude Code 같은 MCP를 지원하는 AI 에이전트에게 시나리오를 자연어로 요청하면 AI 에이전트가 tapflow MCP 도구로 앱을 직접 조작해 동작을 확인합니다. 그다음 검증한 경로를 [AI 에이전트 Flow Capture](/ko/ai-agents/agent-flow-capture)를 사용해 플로우 YAML로 저장하고 리포지토리에 커밋합니다. Flow Capture는 플로우를 반환하기 전에 재생해 검증합니다.
+플로우는 사람이 손으로 처음부터 쓰기보다 AI 에이전트가 앱을 탐색하며 생성하는 산출물입니다. Claude Code 같은 MCP를 지원하는 AI 에이전트에게 시나리오를 자연어로 요청하면 AI 에이전트가 tapflow MCP 도구로 앱을 직접 조작해 동작을 확인합니다. 그다음 그 테스트를 [AI 에이전트 Flow Capture](/ko/ai-agents/agent-flow-capture)를 사용해 플로우 YAML로 저장하고 리포지토리에 커밋합니다. Flow Capture는 플로우를 반환하기 전에 재생해 검증합니다.
 
 AI 에이전트를 릴레이에 연결하려면 저장소 루트에 `.mcp.json`을 두고 릴레이를 가리키게 합니다.
 
@@ -71,7 +71,7 @@ AI 에이전트에게는 단계별 지시가 아니라 결과를 기술하는 �
 
 ```text
 로그인 화면에서 이메일과 비밀번호를 입력하고 주문 목록까지 확인하는 플로우를 만들어줘.
-앱을 실제로 조작해 동작을 확인한 뒤, 확인한 경로를 플로우로 캡처해 .tapflow/flows/login-smoke.yaml로 저장해줘.
+앱을 실제로 조작해 동작을 확인한 뒤, 그 테스트를 플로우로 캡처해 .tapflow/flows/login-smoke.yaml로 저장해줘.
 ```
 
 AI 에이전트가 `query_ui_tree`로 화면 요소를 읽고 `tap`·`type_text`로 조작하며 캡처를 연 상태에서 시나리오를 확인한 다음, `capture_flow`로 셀렉터 기반 플로우를 저장합니다. 이렇게 만든 플로우는 이후 CI에서 결정적으로 재생됩니다.

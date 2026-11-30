@@ -75,6 +75,10 @@ iOS/Android 양쪽을 지원하는 기능을 설명할 때 특정 플랫폼 도�
 | AI 에이전트나 플로우가 조작하는 기기를 브라우저에서 읽기 전용으로 보는 것(watch 링크) | 지켜보기, 지켜보다 | watch | 관전, 시청(시청은 영상 스트리밍에만) |
 | 기록된 플로우를 모델 없이 처음부터 다시 돌리는 것 | 재생, 재생하다 | replay | 재실행, 다시 실행 |
 | AI 에이전트가 테스트하며 거친 화면과 동작(플로우로 저장하는 대상) | (AI 에이전트가) 진행한 테스트 | the test (the AI agent ran) | 경로, path (파일 경로로 읽힌다) |
+| CI 작업 안의 한 단계(GitHub Actions의 step) | CI 단계 | (CI) step | 단계(플로우 단계와 헷갈린다), 스텝 |
+| MCP 서버가 연결 때 AI 에이전트에게 보내는 지시(server instructions) | 서버 지침 | server instructions | 안내, 지침만 단독 |
+| AI 에이전트가 받는 테스트 방법 전체(서버 지침 + `get_testing_guide`) | 안내 | guidance | 지침 |
+| 단계가 재생될 때 찾는 기준(셀렉터나 화면 위치) | (단계의) 이름 | (a step's) name | — |
 | a flow's step (and a captured step) | 단계 | step | KO 산문의 "스텝" |
 | device | 기기 | device | 디바이스 |
 | directory | 디렉터리 | directory | 디렉토리 |
