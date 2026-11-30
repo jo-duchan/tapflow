@@ -1,0 +1,435 @@
+import { describe, it, expect } from 'vitest'
+import path from 'path'
+import { convertMaestroFlow, isMaestroFlowFile, type MaestroImport } from '../import/maestro.js'
+import { flowToYaml } from '../capture/yaml.js'
+import { parseFlow } from '../schema.js'
+import type { ImportItem } from '../import/report.js'
+
+function convert(files: Record<string, string>, entry = 'flow.yaml', env?: Record<string, string>): MaestroImport {
+  const readFile = (f: string): string => {
+    const text = files[path.normalize(f)]
+    if (text === undefined) throw new Error(`ENOENT: ${f}`)
+    return text
+  }
+  return convertMaestroFlow(entry, { readFile, ...(env ? { env } : {}) })
+}
+
+const gaps = (r: MaestroImport) => r.report.items.filter((i): i is Extract<ImportItem, { kind: 'gap' }> => i.kind === 'gap')
+const removedItems = (r: MaestroImport) => r.report.items.filter((i): i is Extract<ImportItem, { kind: 'removed' }> => i.kind === 'removed')
+const stepItems = (r: MaestroImport) => r.report.items.filter((i): i is Extract<ImportItem, { kind: 'step' }> => i.kind === 'step')
+
+function one(flowBody: string, header = 'appId: com.example.app'): MaestroImport {
+  return convert({ 'flow.yaml': `${header}\n---\n${flowBody}` })
+}
+
+describe('convertMaestroFlow', () => {
+  it('converts a flow whose every command has a tapflow step, and reports each step in the flow file\'s form', () => {
+    const r = convert({
+      'flow.yaml': `appId: com.example.app
+name: Login
+tags:
+  - smoke
+---
+- launchApp:
+    clearState: true
+- tapOn:
+    id: "email"
+- inputText: "user@example.com"
+- pressKey: Enter
+- assertVisible:
+    id: "welcome"
+- openLink: "myapp://orders/1"
+- back
+- longPressOn:
+    id: "row"
+- setOrientation: PORTRAIT
+`,
+    })
+    expect(r.report.complete).toBe(true)
+    expect(r.report.source).toEqual({ format: 'maestro', files: ['flow.yaml'] })
+    expect(r.report.assertions).toEqual({ source: 1, converted: 1 })
+    expect(r.flow).toEqual({
+      name: 'Login',
+      appId: 'com.example.app',
+      tags: ['smoke'],
+      steps: [
+        { type: 'clearState' },
+        { type: 'launchApp' },
+        { type: 'tapOn', selector: { id: 'email', timeoutMs: 17000 } },
+        { type: 'inputText', text: 'user@example.com' },
+        { type: 'pressKey', code: 'Enter' },
+        { type: 'assertVisible', selector: { id: 'welcome', timeoutMs: 17000 } },
+        { type: 'openUrl', url: 'myapp://orders/1' },
+        { type: 'pressButton', name: 'back' },
+        { type: 'longPressOn', selector: { id: 'row', timeoutMs: 17000 }, durationMs: 3000 },
+        { type: 'setOrientation', orientation: 'portrait' },
+      ],
+    })
+    expect(r.report.items[0]).toEqual({ kind: 'step', step: 'clearState', origin: { file: 'flow.yaml', line: 6 } })
+    // Every selector waits as long as Maestro looks for an element, so a step never waits longer than Maestro did.
+    expect(r.report.items[2]).toEqual({ kind: 'step', step: { tapOn: { id: 'email', timeout: 17 } }, origin: { file: 'flow.yaml', line: 8 } })
+    // The written flow is one `flow run` loads as the same steps.
+    expect(parseFlow(flowToYaml(r.flow!), 'out.yaml').steps).toEqual(r.flow!.steps)
+  })
+
+  it('matches text as the whole label, exactly, and says where that differs from Maestro', () => {
+    const r = one('- tapOn: "Sign in"\n- assertVisible:\n    text: "Welcome"\n')
+    expect(r.flow!.steps).toEqual([
+      { type: 'tapOn', selector: { label: 'Sign in', exact: true, timeoutMs: 17000 } },
+      { type: 'assertVisible', selector: { label: 'Welcome', exact: true, timeoutMs: 17000 } },
+    ])
+    expect(stepItems(r)[0].step).toEqual({ tapOn: { label: 'Sign in', exact: true, timeout: 17 } })
+    expect(stepItems(r)[0].detail).toMatch(/hint text/)
+  })
+
+  it('makes a negative assertion on text or an id a gap, since a narrower match passes it falsely', () => {
+    const r = one('- assertNotVisible: "Error"\n- assertNotVisible:\n    id: "error"\n- assertNotVisible:\n    id: "com.example.app:id/error"\n- extendedWaitUntil:\n    notVisible: "Loading"\n')
+    expect(r.report.complete).toBe(false)
+    expect(r.flow).toBeUndefined()
+    // Maestro ignores case in an id, so even a full Android id could miss an element Maestro would see.
+    expect(gaps(r).map((g) => [g.command, g.reason, g.origin.line])).toEqual([
+      ['assertNotVisible', 'selector', 3],
+      ['assertNotVisible', 'selector', 4],
+      ['assertNotVisible', 'selector', 6],
+      ['extendedWaitUntil', 'selector', 8],
+    ])
+    expect(r.report.assertions).toEqual({ source: 4, converted: 0 })
+  })
+
+  it('makes index, a pattern and selector options tapflow has no counterpart for gaps', () => {
+    const r = one(`- tapOn:
+    text: "Item"
+    index: 1
+- tapOn: "Item .*"
+- tapOn:
+    id: "row"
+    below: "Header"
+- tapOn:
+    text: "Save"
+    enabled: true
+- tapOn:
+    point: "50%,50%"
+- tapOn: "Total \\\\$12\\\\.50"
+`)
+    expect(gaps(r).map((g) => [g.reason, g.origin.line])).toEqual([
+      ['selector', 3],
+      ['selector', 6],
+      ['selector', 7],
+      ['selector', 10],
+      ['unsupported-option', 13],
+    ])
+    // An escaped character is read as itself, so the last one converts.
+    expect(stepItems(r).map((s) => s.step)).toEqual([{ tapOn: { label: 'Total $12.50', exact: true, timeout: 17 } }])
+  })
+
+  it('makes optional: true a gap, and leaves no removed item for a command that became a gap', () => {
+    const r = one('- tapOn:\n    id: "promo"\n    optional: true\n    label: "Close the promo"\n')
+    expect(r.report.items).toEqual([{
+      kind: 'gap', command: 'tapOn', reason: 'unsupported-option',
+      text: '- tapOn:\n    id: "promo"\n    optional: true\n    label: "Close the promo"',
+      detail: expect.stringMatching(/optional: true/), origin: { file: 'flow.yaml', line: 3 },
+    }])
+  })
+
+  it('lists what it removes, so nothing is dropped silently', () => {
+    const r = one('- tapOn:\n    id: "next"\n    retryTapIfNoChange: false\n    label: "Next page"\n- waitForAnimationToEnd\n')
+    expect(r.report.complete).toBe(true)
+    expect(r.report.items.map((i) => i.kind)).toEqual(['removed', 'removed', 'step', 'removed'])
+    expect(removedItems(r).map((i) => [i.command, i.reason])).toEqual([
+      ['tapOn', 'implicit'], ['tapOn', 'implicit'], ['waitForAnimationToEnd', 'implicit'],
+    ])
+  })
+
+  it('inlines a subflow and records the call chain, so two calls of one subflow can be told apart', () => {
+    const r = convert({
+      'flows/login.yaml': 'appId: com.example.app\n---\n- runFlow: common/auth.yaml\n- runFlow:\n    file: common/auth.yaml\n',
+      'flows/common/auth.yaml': 'appId: com.example.app\n---\n- tapOn:\n    id: "auth"\n- runFlow: inner.yaml\n',
+      'flows/common/inner.yaml': '- takeScreenshot: x\n',
+    }, 'flows/login.yaml')
+    expect(r.report.source.files).toEqual(['flows/login.yaml', 'flows/common/auth.yaml', 'flows/common/inner.yaml'])
+    expect(stepItems(r).map((s) => s.origin)).toEqual([
+      { file: 'flows/common/auth.yaml', line: 3, via: [{ file: 'flows/login.yaml', line: 3 }] },
+      { file: 'flows/common/auth.yaml', line: 3, via: [{ file: 'flows/login.yaml', line: 4 }] },
+    ])
+    expect(gaps(r).map((g) => [g.command, g.reason, g.origin])).toEqual([
+      ['takeScreenshot', 'no-step', { file: 'flows/common/inner.yaml', line: 1, via: [{ file: 'flows/login.yaml', line: 3 }, { file: 'flows/common/auth.yaml', line: 5 }] }],
+      ['takeScreenshot', 'no-step', { file: 'flows/common/inner.yaml', line: 1, via: [{ file: 'flows/login.yaml', line: 4 }, { file: 'flows/common/auth.yaml', line: 5 }] }],
+    ])
+  })
+
+  it('makes a conditional runFlow, a cycle and a missing subflow gaps', () => {
+    const r = convert({
+      'flow.yaml': `appId: com.example.app
+---
+- runFlow:
+    when:
+      visible: "Promo"
+    file: close.yaml
+- runFlow: self.yaml
+- runFlow: missing.yaml
+`,
+      'self.yaml': '- runFlow: self.yaml\n',
+    })
+    expect(gaps(r).map((g) => [g.reason, g.origin.file, g.origin.line])).toEqual([
+      ['conditional', 'flow.yaml', 3],
+      ['unreadable', 'self.yaml', 1],
+      ['unreadable', 'flow.yaml', 8],
+    ])
+    expect(gaps(r)[0].text).toBe('- runFlow:\n    when:\n      visible: "Promo"\n    file: close.yaml')
+  })
+
+  it('keeps the lines of runFlow commands written inline', () => {
+    const r = one('- runFlow:\n    commands:\n      - tapOn:\n          id: "a"\n      - takeScreenshot: x\n')
+    expect(stepItems(r)[0].origin).toEqual({ file: 'flow.yaml', line: 5 })
+    expect(gaps(r)[0].origin).toEqual({ file: 'flow.yaml', line: 7 })
+  })
+
+  it('writes out a repeat with a fixed count, and makes a conditional or very long one a gap', () => {
+    const r = one('- repeat:\n    times: 3\n    commands:\n      - tapOn:\n          id: "next"\n')
+    expect(r.flow!.steps).toEqual(Array.from({ length: 3 }, () => ({ type: 'tapOn', selector: { id: 'next', timeoutMs: 17000 } })))
+    const g = one('- repeat:\n    while:\n      visible: "More"\n    commands:\n      - tapOn: "More"\n- repeat:\n    times: 101\n    commands:\n      - back\n')
+    expect(gaps(g).map((i) => [i.reason, i.origin.line])).toEqual([['conditional', 3], ['unsupported-option', 8]])
+    expect(gaps(g)[0].text).toBe('- repeat:\n    while:\n      visible: "More"\n    commands:\n      - tapOn: "More"')
+  })
+
+  it('types ${NAME} as a secret, so its value is in neither the flow nor the report', () => {
+    const r = convert({ 'flow.yaml': 'appId: com.example.app\nenv:\n  PASSWORD: hunter2\n---\n- tapOn:\n    id: "password"\n- inputText: ${PASSWORD}\n' })
+    expect(r.flow!.steps[1]).toEqual({ type: 'inputSecret', name: 'PASSWORD' })
+    expect(JSON.stringify(r.report)).not.toContain('hunter2')
+    expect(stepItems(r)[1].step).toEqual({ inputText: { secret: 'PASSWORD' } })
+  })
+
+  it('makes a secret a gap in a report with gaps, since run_flow cannot pass one to an agent replaying the steps', () => {
+    const r = one('- inputText: ${PASSWORD}\n- takeScreenshot: x\n')
+    expect(gaps(r).map((g) => [g.command, g.reason, g.text])).toEqual([
+      ['inputText', 'unresolved-variable', '- inputText: ${PASSWORD}'],
+      ['takeScreenshot', 'no-step', '- takeScreenshot: x'],
+    ])
+  })
+
+  it('substitutes variables outside typed text, and makes a missing one or an expression a gap', () => {
+    const r = convert({ 'flow.yaml': 'appId: com.example.app\nenv:\n  BUTTON: save\n---\n- tapOn:\n    id: ${BUTTON}\n- tapOn:\n    id: ${MISSING}\n- tapOn:\n    id: ${output.id}\n- inputText: "Dear ${NAME}"\n' })
+    expect(stepItems(r).map((s) => s.step)).toEqual([{ tapOn: { id: 'save', timeout: 17 } }])
+    expect(gaps(r).map((g) => g.reason)).toEqual(['unresolved-variable', 'script', 'unresolved-variable'])
+    expect(convert({ 'flow.yaml': '---\n- tapOn:\n    id: ${A}\n' }, 'flow.yaml', { A: 'ok' }).flow!.steps).toEqual([{ type: 'tapOn', selector: { id: 'ok', timeoutMs: 17000 } }])
+  })
+
+  it('converts scrollUntilVisible to scroll until, keeping Maestro\'s timeout so the search gives up as soon', () => {
+    const r = one('- scrollUntilVisible:\n    element:\n      id: "footer"\n    direction: UP\n    timeout: 5000\n    speed: 40\n- scrollUntilVisible:\n    element:\n      id: "header"\n')
+    expect(r.flow!.steps).toEqual([
+      { type: 'scroll', direction: 'up', until: { id: 'footer', timeoutMs: 5000 } },
+      { type: 'scroll', direction: 'down', until: { id: 'header', timeoutMs: 20000 } },
+    ])
+    expect(removedItems(r).map((i) => i.detail)).toEqual([expect.stringMatching(/"speed"/)])
+    const g = one('- scrollUntilVisible:\n    element: "Footer"\n    visibilityPercentage: 50\n- scrollUntilVisible:\n    element: "Footer"\n    centerElement: true\n')
+    expect(gaps(g).map((i) => i.reason)).toEqual(['unsupported-option', 'unsupported-option'])
+  })
+
+  it('makes setOrientation values other than portrait gaps, since tapflow says only upright or sideways', () => {
+    expect(gaps(one('- setOrientation: LANDSCAPE_LEFT\n- setOrientation: UPSIDE_DOWN\n')).map((g) => g.reason)).toEqual(['unsupported-option', 'unsupported-option'])
+  })
+
+  it('makes commands with no tapflow step gaps, scripts with their own reason, whatever their variables say', () => {
+    const r = one('- evalScript: ${output.x = 1}\n- assertTrue: ${a == b}\n- hideKeyboard\n- takeScreenshot: ${DIR}/x\n- runScript: ${MISSING}.js\n')
+    expect(gaps(r).map((g) => [g.command, g.reason])).toEqual([
+      ['evalScript', 'script'], ['assertTrue', 'script'], ['hideKeyboard', 'no-step'], ['takeScreenshot', 'no-step'], ['runScript', 'script'],
+    ])
+    expect(r.report.assertions).toEqual({ source: 1, converted: 0 })
+  })
+
+  it('makes config keys tapflow has no counterpart for gaps at their line', () => {
+    const r = convert({ 'flow.yaml': 'appId: com.example.app\nonFlowStart:\n  - runFlow: setup.yaml\nfoo: bar\n---\n- back\n' })
+    expect(gaps(r).map((g) => [g.command, g.reason, g.origin.line, g.text])).toEqual([
+      ['onFlowStart', 'no-step', 2, 'onFlowStart:\n  - runFlow: setup.yaml'],
+      ['foo', 'unsupported-option', 4, 'foo: bar'],
+    ])
+  })
+
+  it('reports a file it cannot read, and a flow that would do nothing', () => {
+    const bad = convert({ 'flow.yaml': 'appId: [\n' })
+    expect(bad.report).toMatchObject({ complete: false, source: { files: ['flow.yaml'] } })
+    expect(gaps(bad).map((g) => g.reason)).toEqual(['unreadable'])
+    const empty = one('- waitForAnimationToEnd\n')
+    expect(gaps(empty).map((g) => g.reason)).toEqual(['no-step'])
+    expect(empty.flow).toBeUndefined()
+  })
+
+  it('names a secret after where its value comes from, so two values under one name are not typed as one', () => {
+    const files = {
+      'flow.yaml': 'appId: com.example.app\n---\n- runFlow:\n    file: login.yaml\n    env:\n      PW: ${REAL}\n- runFlow:\n    file: login.yaml\n    env:\n      PW: ${ADMIN}\n',
+      'login.yaml': '- inputText: ${PW}\n',
+    }
+    const r = convert(files)
+    expect(r.flow!.steps).toEqual([{ type: 'inputSecret', name: 'REAL' }, { type: 'inputSecret', name: 'ADMIN' }])
+    // A value written in the source keeps the name it was set under, and a second value under that name is a gap.
+    const clash = convert({
+      'flow.yaml': 'appId: com.example.app\n---\n- runFlow:\n    file: login.yaml\n    env:\n      PW: wrong\n- runFlow:\n    file: login.yaml\n    env:\n      PW: right\n',
+      'login.yaml': '- inputText: ${PW}\n',
+    })
+    // The first is a gap only because the report has one: run_flow could not type it for an agent filling the second.
+    expect(gaps(clash).map((g) => [g.reason, g.detail])).toEqual([
+      ['unresolved-variable', expect.stringMatching(/run_flow cannot pass a secret/)],
+      ['unresolved-variable', expect.stringMatching(/two different values/)],
+    ])
+    expect(JSON.stringify(clash.report)).not.toContain('wrong')
+    const literal = convert({ 'flow.yaml': 'appId: com.example.app\nenv:\n  USERNAME: alice\n---\n- inputText: ${USERNAME}\n' })
+    expect(literal.flow!.steps).toEqual([{ type: 'inputSecret', name: 'USERNAME' }])
+    expect(stepItems(literal)[0].detail).toMatch(/--secret USERNAME/)
+    expect(JSON.stringify(literal.report)).not.toContain('alice')
+  })
+
+  it('counts the assertions a gap swallows, so their loss shows', () => {
+    const r = convert({
+      'flow.yaml': 'appId: com.example.app\nonFlowStart:\n  - assertVisible: A\n---\n- runFlow:\n    when:\n      visible: X\n    commands:\n      - assertVisible: B\n      - assertNotVisible: C\n- repeat:\n    while:\n      visible: Y\n    commands:\n      - assertVisible: D\n- runFlow:\n    when:\n      visible: Z\n    file: sub.yaml\n',
+      'sub.yaml': '- assertVisible: E\n',
+    })
+    expect(r.report.assertions).toEqual({ source: 5, converted: 0 })
+    expect(r.report.source.files).toEqual(['flow.yaml', 'sub.yaml'])
+  })
+
+  it('reads true and false written as text, and makes any other value of a true/false option a gap', () => {
+    expect(one('- launchApp:\n    clearState: "true"\n').flow!.steps).toEqual([{ type: 'clearState' }, { type: 'launchApp' }])
+    expect(gaps(one('- tapOn:\n    id: a\n    optional: "true"\n')).map((g) => g.reason)).toEqual(['unsupported-option'])
+    expect(gaps(one('- scrollUntilVisible:\n    element:\n      id: a\n    centerElement: "true"\n')).map((g) => g.reason)).toEqual(['unsupported-option'])
+    expect(gaps(one('- launchApp:\n    clearState: maybe\n')).map((g) => g.detail)).toEqual([expect.stringMatching(/true or false/)])
+  })
+
+  it('stops at a step limit, so nested repeats cannot grow a flow without bound', () => {
+    const r = one('- repeat:\n    times: 100\n    commands:\n      - repeat:\n          times: 100\n          commands:\n            - eraseText: 2\n')
+    expect(r.flow).toBeUndefined()
+    // The step that crossed the limit, then the passes of each repeat it cut off, listed rather than dropped.
+    expect(gaps(r).map((g) => g.detail)).toEqual([
+      expect.stringMatching(/would be over 10000 steps/),
+      expect.stringMatching(/99 of its 100 passes/),
+      expect.stringMatching(/49 of its 100 passes/),
+    ])
+    expect(stepItems(r)).toHaveLength(10000)
+  })
+
+  it('makes a list or mapping where selector text belongs unreadable, and reads a YAML alias as what it points at', () => {
+    expect(gaps(one('- assertVisible:\n    id: [x]\n')).map((g) => g.reason)).toEqual(['unreadable'])
+    expect(one('- tapOn:\n    id: &login login\n- assertVisible:\n    id: *login\n').flow!.steps).toEqual([
+      { type: 'tapOn', selector: { id: 'login', timeoutMs: 17000 } },
+      { type: 'assertVisible', selector: { id: 'login', timeoutMs: 17000 } },
+    ])
+  })
+
+  it('lists every command after the step limit as a gap and counts its assertions, so none is dropped', () => {
+    const r = one('- launchApp\n- repeat:\n    times: 100\n    commands:\n      - eraseText: 200\n- assertVisible: z\n- evalScript: x\n')
+    expect(gaps(r).map((g) => [g.command, g.origin.line])).toEqual([['eraseText', 7], ['repeat', 4], ['assertVisible', 8], ['evalScript', 9]])
+    expect(r.report.assertions.source).toBe(1)
+  })
+
+  it('matches UI text with ?, ( ) or + in it as written, since Maestro also matches the text itself', () => {
+    const r = one('- tapOn: "Forgot password?"\n- assertVisible: "Plans (+1)"\n')
+    expect(r.flow!.steps.map((s) => s.type === 'tapOn' || s.type === 'assertVisible' ? s.selector.label : undefined)).toEqual(['Forgot password?', 'Plans (+1)'])
+    expect(stepItems(r)[0].detail).toMatch(/as written/)
+    expect(gaps(one('- tapOn: ".*Welcome.*"\n')).map((g) => g.reason)).toEqual(['selector'])
+  })
+
+  it('reads \\${NAME} as the text ${NAME}, as Maestro does', () => {
+    const r = convert({ 'flow.yaml': 'appId: a\nenv:\n  X: "!"\n---\n- inputText: "\\\\${X}"\n- openLink: "app://\\\\${X}"\n' })
+    expect(r.flow!.steps).toEqual([{ type: 'inputText', text: '${X}' }, { type: 'openUrl', url: 'app://${X}' }])
+  })
+
+  it('makes an env key with no value a gap, as Maestro refuses it', () => {
+    expect(gaps(convert({ 'flow.yaml': 'appId: a\nenv:\n  PW:\n---\n- back\n' })).map((g) => [g.command, g.reason])).toEqual([['env', 'unreadable']])
+  })
+
+  it('keeps a value given with --env out of the report\'s details', () => {
+    const r = convert({ 'flow.yaml': '---\n- pressKey: ${KEY}\n' }, 'flow.yaml', { KEY: 'hunter2' })
+    expect(JSON.stringify(r.report)).not.toContain('hunter2')
+    expect(gaps(r)[0].detail).toContain('${KEY}')
+  })
+
+  it('types True as written, and reads a true/false option written in any case', () => {
+    expect(one('- inputText: True\n- launchApp:\n    clearState: TRUE\n').flow!.steps).toEqual([
+      { type: 'inputText', text: 'True' }, { type: 'clearState' }, { type: 'launchApp' },
+    ])
+  })
+
+  it('lists options written as their default, and what a subflow\'s config says about itself, as removed', () => {
+    const r = convert({
+      'flow.yaml': 'appId: a\njsEngine: graaljs\n---\n- launchApp:\n    stopApp: true\n    clearState: false\n- tapOn:\n    id: x\n    optional: false\n- runFlow: sub.yaml\n',
+      'sub.yaml': 'appId: a\nname: Sub\ntags:\n  - t\n---\n- back\n',
+    })
+    expect(r.report.complete).toBe(true)
+    expect(removedItems(r).map((i) => i.detail)).toEqual([
+      expect.stringMatching(/jsEngine/),
+      expect.stringMatching(/stopApp: true/),
+      expect.stringMatching(/clearState: false/),
+      expect.stringMatching(/optional: false/),
+      expect.stringMatching(/subflow's name/),
+      expect.stringMatching(/subflow's tags/),
+    ])
+  })
+
+  it('makes a launchApp naming an app a gap when the config names none, and a repeat count that is not a whole number', () => {
+    expect(gaps(convert({ 'flow.yaml': '---\n- launchApp: com.other\n' })).map((g) => g.reason)).toEqual(['unsupported-option'])
+    expect(gaps(one('- repeat:\n    times: "0x3"\n    commands:\n      - back\n')).map((g) => g.reason)).toEqual(['unsupported-option'])
+  })
+
+  it('keeps a gap\'s text free of the carriage returns of a CRLF file', () => {
+    const r = convert({ 'flow.yaml': 'appId: a\r\n---\r\n- takeScreenshot:\r\n    path: x\r\n' })
+    expect(gaps(r)[0].text).toBe('- takeScreenshot:\n    path: x')
+  })
+
+  it('reads back\'s options, refuses a swipe with both a direction and points, and empty text', () => {
+    const r = one('- back:\n    label: Go back\n- back:\n    optional: true\n- swipe:\n    direction: UP\n    start: 10%, 10%\n    end: 90%, 90%\n- assertVisible: ""\n')
+    expect(removedItems(r).map((i) => i.command)).toEqual(['back'])
+    expect(gaps(r).map((g) => [g.command, g.reason])).toEqual([['back', 'unsupported-option'], ['swipe', 'unreadable'], ['assertVisible', 'selector']])
+  })
+
+  it('counts the assertions of a retry\'s file, and makes a runFlow path with ${NAME} a gap as Maestro never fills it', () => {
+    const r = convert({ 'flow.yaml': 'appId: a\n---\n- retry:\n    maxRetries: 3\n    file: sub.yaml\n- runFlow: ${SUB}\n', 'sub.yaml': '- assertVisible: A\n- assertVisible: B\n' }, 'flow.yaml', { SUB: 'sub.yaml' })
+    expect(r.report.assertions.source).toBe(2)
+    expect(gaps(r).map((g) => [g.command, g.reason])).toEqual([['retry', 'no-step'], ['runFlow', 'unresolved-variable']])
+  })
+
+  it('leaves env values out of a gap\'s text, since one may be a password a subflow types', () => {
+    const r = one('- runFlow:\n    when:\n      visible: Login\n    file: login.yaml\n    env:\n      PASSWORD: hunter2secret\n')
+    expect(gaps(r)[0].text).toBe('- runFlow:\n    when:\n      visible: Login\n    file: login.yaml\n    env:\n      PASSWORD: …')
+    expect(JSON.stringify(r.report)).not.toContain('hunter2secret')
+  })
+
+  it('lists and counts the repeat passes the step limit cuts off', () => {
+    const r = one('- repeat:\n    times: 20\n    commands:\n      - eraseText: 1000\n      - assertVisible: Done\n- assertVisible: After\n')
+    expect(r.report.assertions.source).toBe(21)
+    expect(gaps(r).map((g) => g.command)).toEqual(['eraseText', 'assertVisible', 'repeat', 'assertVisible'])
+  })
+
+  it('says what launchApp and scrollUntilVisible do differently, lists an empty hook, and reads a numeric tag', () => {
+    const r = convert({ 'flow.yaml': 'appId: a\ntags:\n  - 2024\nonFlowStart: []\n---\n- launchApp\n- scrollUntilVisible:\n    element:\n      id: x\n    visibilityPercentage: 100\n' })
+    expect(r.flow!.tags).toEqual(['2024'])
+    expect(stepItems(r).map((s) => s.detail)).toEqual([expect.stringMatching(/permission/), expect.stringMatching(/cut off/)])
+    expect(removedItems(r).map((i) => i.detail)).toEqual([expect.stringMatching(/empty "onFlowStart"/), expect.stringMatching(/Maestro's default/)])
+  })
+
+  it('reports a missing YAML anchor and a YAML error without quoting the source, which may hold a password', () => {
+    expect(gaps(one('- tapOn: *nope\n')).map((g) => [g.reason, g.detail])).toEqual([['unreadable', expect.stringMatching(/alias/)]])
+    const bad = convert({ 'flow.yaml': 'env:\n  PASSWORD: hunter2secret\n  other: [\n---\n- inputText: ${PASSWORD}\n' })
+    expect(gaps(bad).map((g) => g.reason)).toEqual(['unreadable'])
+    expect(JSON.stringify(bad.report)).not.toContain('hunter2secret')
+  })
+
+  it('reads a key written twice as its last value, as Maestro does, and keeps env values out of details', () => {
+    const r = convert({ 'flow.yaml': 'appId: a\nenv:\n  PASSWORD: first\n  PASSWORD: hunter2secret\n---\n- inputText: ${PASSWORD}\n- pressKey: ${PASSWORD}\n' })
+    expect(JSON.stringify(r.report)).not.toContain('hunter2secret')
+    expect(gaps(r).map((g) => g.command)).toEqual(['inputText', 'pressKey'])
+  })
+
+  it('makes a subflow for another app a gap as a whole, writing none of its steps', () => {
+    const r = convert({ 'flow.yaml': 'appId: a\n---\n- runFlow: s.yaml\n', 's.yaml': 'appId: b\n---\n- launchApp\n- assertVisible: X\n' })
+    expect(r.report.items.map((i) => i.kind)).toEqual(['gap'])
+  })
+
+  it('keeps a number written with a leading zero as the text it is', () => {
+    expect(one('- inputText: 0012\n').flow!.steps).toEqual([{ type: 'inputText', text: '0012' }])
+  })
+
+  it('reads a directory\'s flows but not its config', () => {
+    expect(isMaestroFlowFile('login.yaml')).toBe(true)
+    expect(isMaestroFlowFile('config.yaml')).toBe(false)
+    expect(isMaestroFlowFile('notes.md')).toBe(false)
+  })
+})

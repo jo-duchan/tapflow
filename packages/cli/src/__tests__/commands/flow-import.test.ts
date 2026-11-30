@@ -1,0 +1,245 @@
+import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest'
+import fs from 'fs'
+import os from 'os'
+import path from 'path'
+import { parseFlow, type ImportReport } from '@tapflowio/flow-runner'
+import { cmdFlowImport } from '../../commands/flow-import.js'
+
+let dir: string
+let logs: string[]
+
+function write(rel: string, text: string): void {
+  const file = path.join(dir, rel)
+  fs.mkdirSync(path.dirname(file), { recursive: true })
+  fs.writeFileSync(file, text)
+}
+
+const read = (rel: string): string => fs.readFileSync(path.join(dir, rel), 'utf-8')
+const report = (rel: string): ImportReport => JSON.parse(read(rel)) as ImportReport
+const run = (inputs: string[], opts: Parameters<typeof cmdFlowImport>[1]) => cmdFlowImport(inputs, opts, dir)
+
+beforeEach(() => {
+  dir = fs.mkdtempSync(path.join(os.tmpdir(), 'tapflow-import-'))
+  logs = []
+  vi.spyOn(console, 'log').mockImplementation((...a: unknown[]) => { logs.push(a.join(' ')) })
+  vi.spyOn(console, 'error').mockImplementation((...a: unknown[]) => { logs.push(a.join(' ')) })
+})
+
+afterEach(() => {
+  vi.restoreAllMocks()
+  fs.rmSync(dir, { recursive: true, force: true })
+})
+
+describe('cmdFlowImport', () => {
+  it('writes each complete flow to .tapflow/flows and its report to .tapflow/import, leaving config.yaml and subflows as inputs', async () => {
+    write('.maestro/config.yaml', 'flows:\n  - "*"\n')
+    write('.maestro/login.yaml', 'appId: com.a\n---\n- launchApp\n- runFlow: common/fill.yaml\n- assertVisible:\n    id: home\n')
+    write('.maestro/common/fill.yaml', '- tapOn:\n    id: ${FIELD}\n- inputText: ${PASSWORD}\n')
+
+    expect(await run(['.maestro'], { from: 'maestro', env: 'FIELD=password' })).toBe(0)
+
+    expect(fs.readdirSync(path.join(dir, '.tapflow/flows'))).toEqual(['login.yaml'])
+    const text = read('.tapflow/flows/login.yaml')
+    expect(text.startsWith('# Converted from .maestro/login.yaml by `tapflow flow import --from maestro`.\n')).toBe(true)
+    expect(parseFlow(text, 'login.yaml').steps).toEqual([
+      { type: 'launchApp' },
+      { type: 'tapOn', selector: { id: 'password', timeoutMs: 17000 } },
+      { type: 'inputSecret', name: 'PASSWORD' },
+      { type: 'assertVisible', selector: { id: 'home', timeoutMs: 17000 } },
+    ])
+    const r = report('.tapflow/import/login.report.json')
+    expect(r).toMatchObject({
+      version: 1,
+      source: { format: 'maestro', files: ['.maestro/login.yaml', '.maestro/common/fill.yaml'] },
+      complete: true,
+      assertions: { source: 1, converted: 1 },
+    })
+    expect(r.items[1]).toEqual({
+      kind: 'step', step: { tapOn: { id: 'password', timeout: 17 } },
+      origin: { file: '.maestro/common/fill.yaml', line: 1, via: [{ file: '.maestro/login.yaml', line: 4 }] },
+    })
+  })
+
+  it('writes only the report for a flow with gaps, and exits 1', async () => {
+    write('m/ok.yaml', '- launchApp\n')
+    write('m/bad.yaml', '- launchApp\n- takeScreenshot: x\n')
+
+    expect(await run(['m'], { from: 'maestro', out: 'out' })).toBe(1)
+
+    expect(fs.readdirSync(path.join(dir, 'out'))).toEqual(['ok.yaml'])
+    expect(report('.tapflow/import/out/bad.report.json')).toEqual({
+      version: 1,
+      source: { format: 'maestro', files: ['m/bad.yaml'] },
+      complete: false,
+      assertions: { source: 0, converted: 0 },
+      items: [
+        { kind: 'step', step: 'launchApp', detail: expect.stringMatching(/permission/), origin: { file: 'm/bad.yaml', line: 1 } },
+        { kind: 'gap', command: 'takeScreenshot', reason: 'no-step', text: '- takeScreenshot: x', detail: expect.any(String), origin: { file: 'm/bad.yaml', line: 2 } },
+      ],
+    })
+    expect(report('.tapflow/import/out/ok.report.json').complete).toBe(true)
+  })
+
+  it('keeps each flow\'s path relative to the inputs', async () => {
+    write('suite/a/one.yaml', '- launchApp\n')
+    write('suite/b/two.yaml', '- launchApp\n')
+    expect(await run(['suite/a/one.yaml', 'suite/b'], { from: 'maestro' })).toBe(0)
+    expect(fs.existsSync(path.join(dir, '.tapflow/flows/a/one.yaml'))).toBe(true)
+    expect(fs.existsSync(path.join(dir, '.tapflow/flows/b/two.yaml'))).toBe(true)
+    expect(fs.existsSync(path.join(dir, '.tapflow/import/b/two.report.json'))).toBe(true)
+  })
+
+  it('writes nothing and exits 2 when a flow or a report already exists, until --overwrite', async () => {
+    write('m/login.yaml', '- launchApp\n')
+    expect(await run(['m'], { from: 'maestro' })).toBe(0)
+    // Edited after the import, with the line that says which import wrote it kept.
+    const edited = `${read('.tapflow/flows/login.yaml')}# edited by hand\n`
+    write('.tapflow/flows/login.yaml', edited)
+
+    expect(await run(['m'], { from: 'maestro' })).toBe(2)
+    expect(read('.tapflow/flows/login.yaml')).toBe(edited)
+    expect(logs.join('\n')).toMatch(/--overwrite/)
+
+    expect(await run(['m'], { from: 'maestro', overwrite: true })).toBe(0)
+    expect(read('.tapflow/flows/login.yaml')).not.toMatch(/edited by hand/)
+  })
+
+  it('leaves a flow an earlier import wrote in place when its source now has a gap, and says flow run still replays it', async () => {
+    write('m/login.yaml', '- launchApp\n')
+    expect(await run(['m'], { from: 'maestro' })).toBe(0)
+    write('m/login.yaml', '- launchApp\n- takeScreenshot: x\n')
+
+    expect(await run(['m'], { from: 'maestro', overwrite: true })).toBe(1)
+    expect(read('.tapflow/flows/login.yaml')).toMatch(/launchApp/)
+    expect(logs.join('\n')).toMatch(/stale.*still replays it/)
+  })
+
+  it('refuses outputs that would land on the Maestro files it reads', async () => {
+    write('m/login.yaml', '- launchApp\n')
+    expect(await run(['m'], { from: 'maestro', out: 'm', overwrite: true })).toBe(2)
+    expect(read('m/login.yaml')).toBe('- launchApp\n')
+  })
+
+  it('refuses two sources that would share a report', async () => {
+    write('m/login.yaml', '- launchApp\n')
+    write('m/login.yml', '- launchApp\n')
+    expect(await run(['m'], { from: 'maestro' })).toBe(2)
+    expect(fs.existsSync(path.join(dir, '.tapflow'))).toBe(false)
+  })
+
+  it('re-imports with --overwrite when the input directory holds the import\'s own output', async () => {
+    write('login.yaml', '- launchApp\n')
+    expect(await run(['.'], { from: 'maestro' })).toBe(0)
+    expect(await run(['.'], { from: 'maestro', overwrite: true })).toBe(0)
+  })
+
+  it('keeps a report per output directory, so importing into two --out directories loses neither', async () => {
+    write('ios/login.yaml', '- launchApp\n')
+    write('android/login.yaml', '- back\n')
+    expect(await run(['ios'], { from: 'maestro', out: '.tapflow/flows/ios' })).toBe(0)
+    expect(await run(['android'], { from: 'maestro', out: '.tapflow/flows/android' })).toBe(0)
+    expect(report('.tapflow/import/ios/login.report.json').source.files).toEqual(['ios/login.yaml'])
+    expect(report('.tapflow/import/android/login.report.json').source.files).toEqual(['android/login.yaml'])
+    write('e2e-src/login.yaml', '- launchApp\n')
+    expect(await run(['e2e-src'], { from: 'maestro', out: 'e2e' })).toBe(0)
+    expect(fs.existsSync(path.join(dir, '.tapflow/import/e2e/login.report.json'))).toBe(true)
+  })
+
+  it('refuses two sources whose reports differ only in case, and an --out outside the working directory', async () => {
+    write('f/Login.yaml', '- launchApp\n')
+    write('f/login.yml', '- launchApp\n')
+    expect(await run(['f'], { from: 'maestro' })).toBe(2)
+    write('m/a.yaml', '- launchApp\n')
+    expect(await run(['m'], { from: 'maestro', out: '../elsewhere' })).toBe(2)
+    expect(fs.existsSync(path.join(dir, '.tapflow'))).toBe(false)
+  })
+
+  it('names a source outside the working directory by a relative path, never an absolute one', async () => {
+    write('m/a.yaml', '- launchApp\n')
+    fs.mkdirSync(path.join(dir, 'app'))
+    expect(await cmdFlowImport(['../m'], { from: 'maestro' }, path.join(dir, 'app'))).toBe(0)
+    const r = JSON.parse(fs.readFileSync(path.join(dir, 'app/.tapflow/import/a.report.json'), 'utf-8')) as ImportReport
+    expect(r.source.files).toEqual(['../m/a.yaml'])
+    expect(fs.readFileSync(path.join(dir, 'app/.tapflow/flows/a.yaml'), 'utf-8')).toMatch(/^# Converted from \.\.\/m\/a\.yaml/)
+  })
+
+  it('never overwrites a Maestro file it did not read, even with --overwrite and an --out inside the inputs', async () => {
+    write('.maestro/login.yaml', '- launchApp\n')
+    write('.maestro/common/login.yaml', '- back\n')
+    expect(await run(['.maestro'], { from: 'maestro', out: '.maestro/common', overwrite: true })).toBe(2)
+    expect(read('.maestro/common/login.yaml')).toBe('- back\n')
+  })
+
+  it('refuses to replace a report another source\'s import wrote, even with --overwrite', async () => {
+    write('ios/login.yaml', '- launchApp\n- takeScreenshot: x\n')
+    write('android/login.yaml', '- launchApp\n')
+    expect(await run(['ios'], { from: 'maestro', out: 'e2e' })).toBe(1)
+    expect(await run(['android'], { from: 'maestro', out: '.tapflow/flows/e2e', overwrite: true })).toBe(2)
+    expect(report('.tapflow/import/e2e/login.report.json').source.files).toEqual(['ios/login.yaml'])
+    expect(logs.join('\n')).toMatch(/belongs to another import/)
+  })
+
+  it('refuses a file that is not a Maestro flow, and an --out among the reports', async () => {
+    write('m/flow.txt', '- launchApp\n')
+    write('m/config.yaml', 'flows:\n  - "*"\n')
+    expect(await run(['m/flow.txt'], { from: 'maestro' })).toBe(2)
+    expect(await run(['m/config.yaml'], { from: 'maestro' })).toBe(2)
+    write('m/a.yaml', '- launchApp\n')
+    expect(await run(['m/a.yaml'], { from: 'maestro', out: '.tapflow/import' })).toBe(2)
+    expect(fs.existsSync(path.join(dir, '.tapflow'))).toBe(false)
+  })
+
+  it('never replaces a flow an import of the same source did not write, even with --overwrite', async () => {
+    write('.tapflow/flows/login.yaml', 'name: my hand flow\nsteps:\n  - launchApp\n')
+    write('.maestro/login.yaml', '- launchApp\n')
+    expect(await run(['.maestro'], { from: 'maestro', overwrite: true })).toBe(2)
+    expect(read('.tapflow/flows/login.yaml')).toBe('name: my hand flow\nsteps:\n  - launchApp\n')
+    expect(logs.join('\n')).toMatch(/not written by an import of the same Maestro flow/)
+  })
+
+  it('does not read a flow it wrote as a Maestro flow', async () => {
+    write('m/login.yaml', '- launchApp\n')
+    expect(await run(['m'], { from: 'maestro', out: 'm/out' })).toBe(0)
+    expect(await run(['m/out'], { from: 'maestro', out: 'again' })).toBe(2)
+    expect(await run(['m/out/login.yaml'], { from: 'maestro', out: 'again' })).toBe(2)
+  })
+
+  it('names a file it cannot read relative to the working directory, and reports a broken link without stopping', async () => {
+    write('m/a.yaml', '- runFlow: sub/missing.yaml\n')
+    write('m/b.yaml', '- launchApp\n')
+    fs.symlinkSync('nowhere.yaml', path.join(dir, 'm/c.yaml'))
+    expect(await run(['m'], { from: 'maestro' })).toBe(1)
+    const a = read('.tapflow/import/a.report.json')
+    expect(a).toContain('ENOENT: m/sub/missing.yaml')
+    expect(a).not.toContain(dir)
+    expect(report('.tapflow/import/c.report.json').items.map((i) => i.kind === 'gap' ? i.reason : i.kind)).toEqual(['unreadable'])
+    expect(report('.tapflow/import/b.report.json').complete).toBe(true)
+  })
+
+  it('re-imports a flow whose source path is long', async () => {
+    const deep = `${'d'.repeat(120)}/${'e'.repeat(120)}/login.yaml`
+    write(deep, '- launchApp\n')
+    expect(await run([deep], { from: 'maestro' })).toBe(0)
+    expect(await run([deep], { from: 'maestro', overwrite: true })).toBe(0)
+  })
+
+  it('refuses a second --out that would share an earlier import\'s reports, a flow among the reports, and a repeated option', async () => {
+    write('m/a.yaml', '- launchApp\n')
+    expect(await run(['m'], { from: 'maestro', out: 'e2e' })).toBe(0)
+    expect(await run(['m'], { from: 'maestro', out: '.tapflow/flows/e2e', overwrite: true })).toBe(2)
+    expect(fs.existsSync(path.join(dir, '.tapflow/flows/e2e'))).toBe(false)
+    write('n/x.yaml', '- launchApp\n')
+    write('n/import/y.yaml', '- launchApp\n')
+    expect(await run(['n/x.yaml', 'n/import/y.yaml'], { from: 'maestro', out: '.tapflow' })).toBe(2)
+    expect(await run(['m'], { from: 'maestro', out: ['w1', 'w2'] })).toBe(2)
+    expect(await run(['m'], { from: ['maestro', 'maestro'] })).toBe(2)
+  })
+
+  it('exits 2 on a usage error', async () => {
+    expect(await run(['m'], {})).toBe(2)
+    expect(await run([], { from: 'maestro' })).toBe(2)
+    expect(await run(['missing'], { from: 'maestro' })).toBe(2)
+    write('m/login.yaml', '- launchApp\n')
+    expect(await run(['m'], { from: 'maestro', env: 'not-a-pair' })).toBe(2)
+  })
+})

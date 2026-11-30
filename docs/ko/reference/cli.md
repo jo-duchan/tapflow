@@ -388,6 +388,31 @@ tapflow flow run .tapflow/flows/login-smoke.yaml
 
 토큰을 주면 실행 결과를 릴레이에 기록합니다. 기록은 종료 코드를 바꾸지 않습니다. 자세한 내용은 [실행 기록](/ko/automation/flows#run-records)을 참고하세요.
 
+## `tapflow flow import`
+
+Maestro 플로우를 tapflow 플로우로 변환합니다. 아무것도 실행하지 않으므로 릴레이가 필요 없습니다.
+
+```sh
+tapflow flow import --from maestro .maestro/
+```
+
+| 옵션 | 기본값 | 설명 |
+|------|--------|------|
+| `--from <format>` | — | 변환할 플로우의 형식. 필수이며 지금은 `maestro`만 받습니다. |
+| `--out <dir>` | `.tapflow/flows` | 변환한 플로우를 쓸 디렉터리. 작업 디렉터리 안이면서 `.tapflow/import` 밖이어야 하고, 각 플로우는 입력 기준 상대 경로를 그대로 유지합니다. |
+| `--env <KEY=VALUE>` | — | 원본 플로우의 `${KEY}`에 넣을 값. 여러 개면 반복해서 씁니다. Maestro처럼 플로우 자체의 `env`가 이 값보다 우선합니다. |
+| `--overwrite` | — | 같은 플로우를 이전에 가져오며 쓴 플로우와 보고서를 덮어씀. 없으면 아무것도 쓰기 전에 멈춥니다. 직접 쓴 플로우처럼 가져오기가 쓰지 않은 플로우는 덮어쓰지 않습니다. |
+
+명령에 적은 `.yaml`·`.yml` 파일 하나가 변환할 플로우 하나이고, 디렉터리를 적으면 그 바로 아래의 이런 파일이 각각 플로우 하나입니다. `config.yaml`은 읽지 않으므로 그 안의 `flows` 패턴이나 태그 필터로 대상이 좁혀지지 않습니다. 플로우 옆에 둔 서브플로우도 가져올 플로우를 직접 지정하지 않으면 따로 변환됩니다. `runFlow`로 부르는 서브플로우는 부르는 플로우 안에 펼쳐 넣습니다. 그 디렉터리의 YAML 파일은 모두 Maestro 플로우로 읽으므로, 저장소 루트가 아니라 플로우가 든 디렉터리를 지정하세요.
+
+플로우마다 `.tapflow/import/`에 보고서를 하나씩 씁니다. 경로는 플로우 파일의 경로를 따르고 `.yaml` 대신 `.report.json`이 붙습니다. `.tapflow/flows/ios/login.yaml`에 쓴 플로우의 보고서는 `.tapflow/import/ios/login.report.json`, `e2e/login.yaml`에 쓴 플로우의 보고서는 `.tapflow/import/e2e/login.report.json`입니다. 플로우 파일은 보고서에 `gap`이 없을 때만 씁니다. 명령 하나가 빠진 플로우는 그 명령이 하던 검증 없이도 통과할 수 있기 때문입니다. 무엇이 변환되고 보고서에 무엇이 담기는지는 [Maestro 플로우 가져오기](/ko/automation/flows#importing-maestro-flows)를 참고하세요.
+
+| 종료 코드 | 의미 |
+|-----------|------|
+| `0` | 모든 플로우를 변환함 |
+| `1` | `gap`이 있는 플로우가 하나 이상 있음. 어떤 명령인지는 보고서와 출력에 나옵니다. |
+| `2` | 사용법 오류, 없는 입력, `--overwrite` 없이 이미 있는 출력, 가져오기가 쓰지 않은 플로우나 보고서, 같은 경로에 겹치는 출력, 원본 파일을 덮는 출력, 쓰기 실패. 쓰기에 실패하면 그 전에 쓴 파일은 남습니다. |
+
 ## `tapflow token set`
 
 MCP 서버와 `tapflow flow run`이 읽는 [토큰 파일](/ko/ai-agents/mcp-server#token-file)에 토큰을 저장합니다. 저장하기 전에 릴레이에 한 번 물어보고 릴레이가 받지 않는 토큰은 저장하지 않습니다.

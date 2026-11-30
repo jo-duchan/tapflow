@@ -48,8 +48,8 @@
 
 ## Automation QA
 
-- [Automation QA](https://www.tapflow.dev/automation): Overview of replaying saved YAML flows with `tapflow flow run` and no AI model, mostly in CI: where flows come from (Flow Capture in Manual QA, AI Agent Flow Capture, or by hand), the results on Flow Runs, and running in CI.
-- [Flow Reference](https://www.tapflow.dev/automation/flows): The YAML flow format replayed deterministically by `tapflow flow run` with no LLM calls — file structure, every step type, selectors, running in CI, the link for watching a run, and how it relates to the `run_flow` MCP tool. (experimental)
+- [Automation QA](https://www.tapflow.dev/automation): Overview of replaying saved YAML flows with `tapflow flow run` and no AI model, mostly in CI: where flows come from (Flow Capture in Manual QA, AI Agent Flow Capture, by hand, or converted from Maestro), the results on Flow Runs, and running in CI.
+- [Flow Reference](https://www.tapflow.dev/automation/flows): The YAML flow format replayed deterministically by `tapflow flow run` with no LLM calls — file structure, every step type, selectors, converting Maestro flows with `tapflow flow import` and its report, running in CI, the link for watching a run, and how it relates to the `run_flow` MCP tool. (experimental)
 - [Flow Runs](https://www.tapflow.dev/automation/runs): The dashboard page for `tapflow flow run`'s records — CI and local runs apart, each flow's result, steps, the screen it failed on or ended on and a video of the whole flow, product vs environment failures, and a link to watch a run in progress. (experimental)
 - [Run Flows in CI](https://www.tapflow.dev/automation/ci): Replay saved flows in CI with `tapflow flow run` and no LLM calls (a GitHub Actions example on a self-hosted Mac runner), author those flows with an AI agent over MCP, and replay them inside an agent session with `run_flow`. (experimental)
 
@@ -84,7 +84,7 @@
 
 ## Reference
 
-- [CLI Reference](https://www.tapflow.dev/reference/cli): Every command with a section on that page — doctor, setup, init, admin init, start, relay start, agent start, devices, boot, reset, status, logs, flow run (every option with its default), token set, token status, migrate, migrate data-dir, migrate net-filter. How to write flows, and what each exit code means, is in Flow Reference.
+- [CLI Reference](https://www.tapflow.dev/reference/cli): Every command with a section on that page — doctor, setup, init, admin init, start, relay start, agent start, devices, boot, reset, status, logs, flow run (every option with its default), flow import, token set, token status, migrate, migrate data-dir, migrate net-filter. How to write flows, and what `flow run`'s exit codes mean, is in Flow Reference.
 - [Configuration](https://www.tapflow.dev/reference/configuration): tapflow.config.json schema and environment variable overrides (JWT_SECRET, TAPFLOW_PORT, TAPFLOW_DATA_DIR, SMTP_*, etc.).
 - [REST API](https://www.tapflow.dev/reference/api): Full REST API reference — Auth, Invitations, Password reset, Apps, Builds, Comments, Team, Tokens, Profile, Settings, Recordings, Agents, Logs. Base path: /api/v1/.
 - [Keyboard shortcuts](https://www.tapflow.dev/reference/keyboard-shortcuts): Every dashboard shortcut: QA Session actions (deep link, screenshot, recording, rotate, Home, software keyboard, pinch, clipboard), typing on the device, the sidebar, and the Mac Resources charts.
