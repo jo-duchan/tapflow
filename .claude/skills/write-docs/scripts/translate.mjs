@@ -328,10 +328,10 @@ function titlePairs() {
   return [...side.filter(([e, k]) => e !== k), ...pages.filter(([e, k]) => e && k && e !== k && !seen.has(e))]
 }
 
-export function brief(out, pages) {
+/** `rules` is docs/AGENTS.md's text; tests pass their own. */
+export function brief(out, pages, rules = readFileSync(join(DOCS, 'AGENTS.md'), 'utf8')) {
   let head = readFileSync(TEMPLATE, 'utf8')
   if (head.startsWith('<!--')) head = head.slice(head.indexOf('\n', head.indexOf('-->')) + 1) // drop the usage comment
-  const rules = readFileSync(join(DOCS, 'AGENTS.md'), 'utf8')
   // A renamed heading would make indexOf answer -1 and the slice below quietly hand the translator the wrong text.
   for (const mark of ['### 문장', '#### 보조 본문', '| 개념 | KO 산문']) {
     if (!rules.includes(mark)) throw new Error(`docs/AGENTS.md no longer has "${mark}": update brief() in ${import.meta.filename}`)
