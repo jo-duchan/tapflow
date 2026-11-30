@@ -3,8 +3,8 @@
  * source, and a suite written for another tool (#1095) reports through the same fields. An AI agent fills the gaps
  * over MCP later, so the report is read by people, by CI and by that agent alike.
  *
- * A converter always writes a report. A report with a `gap` has no flow file beside it, because a flow missing a
- * command can pass without the assertion that command made.
+ * A converter always writes a report. A report with a `gap` gets no new flow file, because a flow missing a command
+ * can pass without the assertion that command made; one an earlier import wrote is left as it was, and says so.
  */
 
 /** Why a source command could not be converted. A closed set, so a reader can act on it without parsing prose. */

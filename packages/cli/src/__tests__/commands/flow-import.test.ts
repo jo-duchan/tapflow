@@ -235,6 +235,31 @@ describe('cmdFlowImport', () => {
     expect(await run(['m'], { from: ['maestro', 'maestro'] })).toBe(2)
   })
 
+  it('accepts an --out whose name starts with two dots, refuses an empty one, and one that leaves through a link', async () => {
+    write('m/a.yaml', '- launchApp\n')
+    expect(await run(['m'], { from: 'maestro', out: '..converted' })).toBe(0)
+    expect(fs.existsSync(path.join(dir, '..converted/a.yaml'))).toBe(true)
+    expect(await run(['m'], { from: 'maestro', out: '' })).toBe(2)
+    const outside = fs.mkdtempSync(path.join(os.tmpdir(), 'tapflow-outside-'))
+    fs.symlinkSync(outside, path.join(dir, 'link'))
+    expect(await run(['m'], { from: 'maestro', out: 'link/flows' })).toBe(2)
+    expect(fs.readdirSync(outside)).toEqual([])
+    fs.rmSync(outside, { recursive: true, force: true })
+  })
+
+  it('treats a file at a report path that is not a report as no one\'s to replace', async () => {
+    write('m/a.yaml', '- launchApp\n')
+    write('.tapflow/import/a.report.json', '{"source":{"files":["m/a.yaml"]}}\n')
+    expect(await run(['m'], { from: 'maestro', overwrite: true })).toBe(2)
+    expect(logs.join('\n')).toMatch(/not a report flow import wrote/)
+  })
+
+  it('reads --out as typed, not as cac\'s number', async () => {
+    const { rawOption } = await import('../../commands/flow-import.js')
+    expect(rawOption(['node', 'tapflow', 'flow', 'import', '--out', '007'], '--out')).toBe('007')
+    expect(rawOption(['node', 'tapflow', 'flow', 'import', '--out='], '--out')).toBe('')
+  })
+
   it('exits 2 on a usage error', async () => {
     expect(await run(['m'], {})).toBe(2)
     expect(await run([], { from: 'maestro' })).toBe(2)

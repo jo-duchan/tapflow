@@ -404,7 +404,7 @@ tapflow flow import --from maestro .maestro/
 | `openLink` | `openUrl` |
 | `back` | `pressButton: back` |
 | `visible`을 쓰는 `extendedWaitUntil` | 같은 `timeout`을 쓰는 `assertVisible` |
-| `scrollUntilVisible` | `until`을 쓰는 `scroll`. Maestro의 `timeout`만큼 찾습니다(없으면 20초). 목록 끝에서 tapflow는 일부가 잘린 요소도 받아들이지만 Maestro는 요소 전체가 보일 때까지 찾습니다. |
+| `scrollUntilVisible` | `until`을 쓰는 `scroll`. Maestro의 `timeout`만큼 찾습니다(없으면 20초). tapflow는 중심에 닿을 수 있으면 일부가 잘린 요소에서도 멈추지만, Maestro는 요소 전체가 보일 때까지 스크롤합니다. |
 | `eraseText` | 글자 수만큼 `pressKey: Backspace` (수를 적지 않으면 Maestro처럼 50번) |
 | `pressKey` | `Enter`, `Backspace`, `Tab`만 |
 | `direction`을 쓰거나 `start`·`end`를 퍼센트로 쓴 `swipe` | 같은 지점 사이의 `swipe` |
@@ -413,7 +413,7 @@ tapflow flow import --from maestro .maestro/
 
 그 밖의 `${NAME}` 값은 플로우의 `env`나 `--env`에서 채웁니다. 표현식은 `env` 값에 쓰는 Maestro의 기본값 형태 `${NAME || 'value'}`만 읽습니다.
 
-변환은 Maestro에서는 실패했을 곳에서 단계가 통과하는 일이 없도록 합니다. 그래서 일부 셀렉터는 더 엄격하게 바꾸고 일부는 변환하지 않습니다. 알려진 예외는 아래의 대기 시간과 목록 끝에서의 `scrollUntilVisible`입니다.
+변환은 Maestro에서는 실패했을 곳에서 단계가 통과하는 일이 없도록 합니다. 그래서 일부 셀렉터는 더 엄격하게 바꾸고 일부는 변환하지 않습니다. 알려진 예외는 아래의 대기 시간과, 일부가 잘린 요소에서 멈추는 `scrollUntilVisible`입니다.
 
 - 모든 셀렉터는 Maestro가 요소를 찾는 시간인 17초 동안 기다립니다. 명령에 `timeout`이 있으면 그 값을 쓰고, `flow run --timeout`은 영향을 주지 않습니다. Maestro는 이 시간을 화면을 바꾼 마지막 명령부터 세므로 연이은 검증이 시간을 나눠 쓰지만, 변환한 검증은 각자 이 시간을 씁니다.
 - `text`는 `exact: true`를 쓴 `label`이 됩니다. Maestro의 text는 hint 텍스트도 찾고 대소문자도 무시하므로, hint로 찾던 요소나 대소문자가 다른 요소는 재생할 때 실패합니다. 이 내용은 그 단계의 보고서 항목에 적힙니다.
@@ -434,7 +434,7 @@ tapflow flow import --from maestro .maestro/
 - JavaScript 표현식인 `${...}`, 값이 없는 변수, 값을 적지 않은 `env` 키. `${...}`가 든 `runFlow` 파일 경로도 Maestro가 채우지 않으므로 `gap`이 됩니다. 변수와 다른 텍스트가 섞인 입력 텍스트는 비밀 값으로 바꿀 수 없어 `gap`이 되고, 한 플로우에서 비밀 값 이름 하나가 서로 다른 두 값을 가리켜도 `gap`이 됩니다.
 - `repeat`를 펼쳤을 때 10,000단계를 넘는 플로우
 
-`waitForAnimationToEnd`, `retryTapIfNoChange`, `scrollUntilVisible`의 `speed`처럼 Maestro가 기다리거나 다시 시도하는 방식만 바꾸는 옵션은 빼고 `removed`로 적습니다. tapflow는 모든 셀렉터를 이미 기다립니다. `optional: false`처럼 기본값으로 적은 옵션, 서브플로우의 `name`·`tags`, `jsEngine`도 `removed`로 적습니다.
+`waitForAnimationToEnd`, `retryTapIfNoChange`, `scrollUntilVisible`의 `speed`처럼 Maestro가 기다리거나 다시 시도하는 방식만 바꾸는 옵션은 빼고 `removed`로 적습니다. tapflow는 셀렉터가 맞을 때까지 화면을 다시 읽고, 탭은 요소가 멈출 때까지 기다립니다. `optional: false`처럼 기본값으로 적은 옵션, 서브플로우의 `name`·`tags`, `jsEngine`, Maestro가 받아 두기만 하는 설정 키도 `removed`로 적습니다. 웹 플로우의 `url`은 `gap`이 됩니다.
 
 ### 가져오기 보고서 {#import-report}
 

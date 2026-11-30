@@ -402,7 +402,7 @@ tapflow flow import --from maestro .maestro/
 | `openLink` | `openUrl` |
 | `back` | `pressButton: back` |
 | `extendedWaitUntil` with `visible` | `assertVisible` with the same `timeout` |
-| `scrollUntilVisible` | `scroll` with `until`, searching for as long as Maestro's `timeout` (20 s when it is not given). At the end of the list tapflow takes an element that is partly cut off, where Maestro keeps looking for the whole of it. |
+| `scrollUntilVisible` | `scroll` with `until`, searching for as long as Maestro's `timeout` (20 s when it is not given). tapflow stops at an element whose centre it can reach, even when part of it is cut off, where Maestro keeps scrolling until the whole of it is in view. |
 | `eraseText` | `pressKey: Backspace`, once per character (50 when no count is given, as in Maestro) |
 | `pressKey` | `Enter`, `Backspace` and `Tab` only |
 | `swipe` with `direction`, or with `start` and `end` in percentages | `swipe` between the same points |
@@ -411,7 +411,7 @@ tapflow flow import --from maestro .maestro/
 
 Other `${NAME}` values are filled in from the flow's `env` or from `--env`. The one expression read is Maestro's default, `${NAME || 'value'}` in an `env` value.
 
-The conversion aims never to let a step pass where Maestro's command would have failed, so some selectors are made stricter and some are not converted. The known exceptions are the timing below and `scrollUntilVisible` at the end of a list:
+The conversion aims never to let a step pass where Maestro's command would have failed, so some selectors are made stricter and some are not converted. The known exceptions are the timing below and `scrollUntilVisible` stopping at an element that is partly cut off:
 
 - Every selector waits 17 s, as long as Maestro looks for an element, unless the command gives its own `timeout`, whatever `flow run --timeout` says. Maestro counts that time from the last command that changed the screen, so assertions in a row share it there, while each converted assertion gets its own.
 - `text` becomes `label` with `exact: true`. Maestro's text also matches hint text and ignores case, so an element found by its hint or in another case fails on replay. The step's report item says so.
@@ -432,7 +432,7 @@ A command that cannot be converted is a gap in the report, with its file, line a
 - `${...}` that is a JavaScript expression, a variable that is not set, or an `env` key with no value. A `runFlow` file path with `${...}`, which Maestro does not fill either. Typed text that mixes a variable with other text, which cannot be a secret, and one secret name standing for two different values in a flow.
 - A flow that would be over 10,000 steps once its `repeat`s are written out.
 
-Options that only change how Maestro waits for or retries something, such as `waitForAnimationToEnd`, `retryTapIfNoChange` and `scrollUntilVisible`'s `speed`, are left out and listed as removed. tapflow already waits for every selector. So are options written as their default, such as `optional: false`, a subflow's `name` and `tags`, and `jsEngine`.
+Options that only change how Maestro waits for or retries something, such as `waitForAnimationToEnd`, `retryTapIfNoChange` and `scrollUntilVisible`'s `speed`, are left out and listed as removed. tapflow reads the screen again until a selector matches, and a tap waits for its element to stop moving. So are options written as their default, such as `optional: false`, a subflow's `name` and `tags`, `jsEngine`, and config keys Maestro keeps without acting on them. A web flow's `url` is a gap.
 
 ### The import report {#import-report}
 

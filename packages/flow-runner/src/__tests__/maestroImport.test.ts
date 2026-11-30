@@ -237,12 +237,12 @@ tags:
     expect(r.report.assertions).toEqual({ source: 1, converted: 0 })
   })
 
-  it('makes config keys tapflow has no counterpart for gaps at their line', () => {
+  it('makes a hook a gap at its line, and lists a key Maestro keeps without acting on it as removed', () => {
     const r = convert({ 'flow.yaml': 'appId: com.example.app\nonFlowStart:\n  - runFlow: setup.yaml\nfoo: bar\n---\n- back\n' })
     expect(gaps(r).map((g) => [g.command, g.reason, g.origin.line, g.text])).toEqual([
       ['onFlowStart', 'no-step', 2, 'onFlowStart:\n  - runFlow: setup.yaml'],
-      ['foo', 'unsupported-option', 4, 'foo: bar'],
     ])
+    expect(removedItems(r).map((i) => [i.command, i.origin.line])).toEqual([['foo', 4]])
   })
 
   it('reports a file it cannot read, and a flow that would do nothing', () => {
@@ -421,6 +421,44 @@ tags:
   it('makes a subflow for another app a gap as a whole, writing none of its steps', () => {
     const r = convert({ 'flow.yaml': 'appId: a\n---\n- runFlow: s.yaml\n', 's.yaml': 'appId: b\n---\n- launchApp\n- assertVisible: X\n' })
     expect(r.report.items.map((i) => i.kind)).toEqual(['gap'])
+  })
+
+  it('stops visiting nested repeats of commands with no step, so their gaps cannot grow without bound', () => {
+    const r = one('- repeat:\n    times: 100\n    commands:\n      - repeat:\n          times: 100\n          commands:\n            - repeat:\n                times: 100\n                commands:\n                  - takeScreenshot: x\n')
+    expect(r.report.items.length).toBeLessThan(25_000)
+    expect(gaps(r).some((g) => /visit over 20000 commands/.test(g.detail))).toBe(true)
+  })
+
+  it('reports a subflow named by an absolute path relative to the root', () => {
+    const r = convertMaestroFlow('flow.yaml', {
+      root: '/suite',
+      readFile: (f) => ({ 'flow.yaml': 'appId: a\n---\n- runFlow: /suite/shared/s.yaml\n', 'shared/s.yaml': '- back\n' } as Record<string, string>)[f] ?? (() => { throw new Error(f) })(),
+    })
+    expect(r.report.source.files).toEqual(['flow.yaml', 'shared/s.yaml'])
+    expect(JSON.stringify(r.report)).not.toContain('/suite/')
+  })
+
+  it('counts only assertion commands, a nested fixed-count repeat once per pass', () => {
+    expect(one('- runFlow:\n    when:\n      visible: X\n    commands:\n      - tapOn: assertVisible\n').report.assertions.source).toBe(0)
+    const r = one('- repeat:\n    times: 20\n    commands:\n      - eraseText: 1000\n      - repeat:\n          times: 2\n          commands:\n            - assertVisible: A\n')
+    expect(r.report.assertions.source).toBe(40)
+  })
+
+  it('puts back a short --env value in a detail as the variable it came from, leaving other numbers alone', () => {
+    const r = convert({ 'flow.yaml': 'appId: a\n---\n- pressKey: ${K}\n- repeat:\n    times: 101\n    commands:\n      - back\n' }, 'flow.yaml', { K: '1' })
+    expect(gaps(r).map((g) => g.detail)).toEqual([expect.stringContaining('"${K}"'), expect.stringContaining('101')])
+  })
+
+  it('reads a numeric name, lists a config key Maestro ignores, and makes a web url a gap', () => {
+    const r = convert({ 'flow.yaml': 'appId: a\nname: 2024\next:\n  team: x\n---\n- back\n' })
+    expect(r.flow!.name).toBe('2024')
+    expect(removedItems(r).map((i) => i.command)).toEqual(['ext'])
+    expect(gaps(convert({ 'flow.yaml': 'url: https://example.com\n---\n- back\n' })).map((g) => g.command)).toEqual(['url'])
+  })
+
+  it('reads a key written twice in a command as its last value, as Maestro does', () => {
+    const r = one('- runFlow:\n    commands:\n      - tapOn:\n          id: a\n    commands:\n      - assertVisible:\n          id: b\n')
+    expect(r.flow!.steps).toEqual([{ type: 'assertVisible', selector: { id: 'b', timeoutMs: 17000 } }])
   })
 
   it('keeps a number written with a leading zero as the text it is', () => {

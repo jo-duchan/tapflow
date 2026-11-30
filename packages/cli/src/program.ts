@@ -19,7 +19,7 @@ import { cmdReset } from './commands/reset.js'
 import { cmdStatus } from './commands/status.js'
 import { cmdLogs } from './commands/logs.js'
 import { cmdFlowRun, secretArg, tagsArg, type FlowRunOptions, type TagsArg } from './commands/flow-run.js'
-import { cmdFlowImport, type FlowImportOptions } from './commands/flow-import.js'
+import { cmdFlowImport, rawOption, type FlowImportOptions } from './commands/flow-import.js'
 import { cmdMigrate, cmdMigrateDataDir, cmdMigrateNetFilter } from './commands/migrate.js'
 
 // Options a `flow` subcommand does not take, by the key cac parses them into. A `--no-*` option is set to `false` when
@@ -180,7 +180,9 @@ export function createCli(): CAC {
           console.error(`${runOnly.join(', ')} ${runOnly.length === 1 ? 'applies' : 'apply'} to \`flow run\` only`)
           process.exit(2)
         }
-        process.exitCode = await cmdFlowImport(files, opts)
+        // cac reads `--out 007` as 7 and `--out ""` as 0; the directory is the text as typed.
+        const out = typeof opts.out === 'number' ? rawOption(process.argv, '--out') ?? opts.out : opts.out
+        process.exitCode = await cmdFlowImport(files, { ...opts, out })
         return
       }
       if (subcommand !== 'run') {

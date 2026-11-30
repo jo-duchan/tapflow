@@ -12,8 +12,9 @@ import { BOLD, DIM, GREEN, R, RED, YELLOW } from '../lib/print.js'
 export interface FlowImportOptions {
   /** The source format. Only `maestro` today. cac hands an option given twice as a list. */
   from?: string | string[]
-  /** Where converted flows go. Defaults to `.tapflow/flows`, where `flow run`'s examples read them from. */
-  out?: string | string[]
+  /** Where converted flows go. Defaults to `.tapflow/flows`, where `flow run`'s examples read them from. cac reads a
+   *  value that looks like a number (`007`, or an empty one) as one, so the CLI passes the raw text when it can. */
+  out?: string | string[] | number
   /** `KEY=VALUE`, repeatable. cac hands one occurrence as a string and several as an array. */
   env?: string | string[]
   overwrite?: boolean
@@ -78,7 +79,11 @@ export async function cmdFlowImport(inputs: string[], opts: FlowImportOptions, c
     return EXIT_USAGE
   }
 
-  // cac hands a value that looks like a number over as one.
+  // An empty --out (an unset variable in a script) is not the default; cac reads it as 0.
+  if (opts.out === '' || opts.out === 0) {
+    console.error('flow import needs a directory after --out')
+    return EXIT_USAGE
+  }
   const outDir = path.resolve(cwd, String(opts.out ?? DEFAULT_IMPORT_OUT))
   const reportDir = path.resolve(cwd, IMPORT_REPORT_DIR)
   const flowsDir = path.resolve(cwd, DEFAULT_IMPORT_OUT)
@@ -93,6 +98,13 @@ export async function cmdFlowImport(inputs: string[], opts: FlowImportOptions, c
   if (within(reportDir, outDir)) {
     console.error(`✗ --out ${String(opts.out)} is inside ${IMPORT_REPORT_DIR}, where the reports go; write the flows elsewhere`)
     return EXIT_USAGE
+  }
+  // The same, for where a directory really is: a link inside the working directory can point out of it.
+  for (const [dir, what] of [[outDir, `--out ${String(opts.out ?? DEFAULT_IMPORT_OUT)}`], [reportDir, IMPORT_REPORT_DIR]] as const) {
+    if (!within(realCwd(cwd), real(dir))) {
+      console.error(`✗ ${what} leads outside the working directory through a link; pass a directory inside it`)
+      return EXIT_USAGE
+    }
   }
   // Every Maestro file the import reads, subflows included, and every one under an input directory: a subflow a
   // refused `runFlow` never opened is still a source. By identity rather than by path, since on a case-insensitive
@@ -115,7 +127,7 @@ export async function cmdFlowImport(inputs: string[], opts: FlowImportOptions, c
     const rel = path.relative(base, file)
     return {
       source: file,
-      result: convertMaestroFlow(display(file), { env, readFile }),
+      result: convertMaestroFlow(display(file), { env, readFile, root: cwd }),
       output: path.join(outDir, rel),
       report: path.join(reportDir, reportKey, `${rel.replace(/\.ya?ml$/i, '')}.report.json`),
     }
@@ -199,16 +211,18 @@ export async function cmdFlowImport(inputs: string[], opts: FlowImportOptions, c
     }
   }
 
+  // Each report is written before its flow, so a write that fails part way never leaves a flow without its report.
+  // Without --overwrite every file is created new, so one that appeared since the checks above is not replaced.
   // A write that fails part way leaves the files before it; the error names the one that failed.
   const done: string[] = []
   try {
     for (const p of planned) {
+      write(p.report, `${JSON.stringify(p.result.report, null, 2)}\n`, !opts.overwrite)
+      done.push(display(p.report))
       if (p.yaml !== undefined) {
-        write(p.output, p.yaml)
+        write(p.output, p.yaml, !opts.overwrite)
         done.push(display(p.output))
       }
-      write(p.report, `${JSON.stringify(p.result.report, null, 2)}\n`)
-      done.push(display(p.report))
     }
   } catch (e) {
     console.error(`✗ ${(e as Error).message}${done.length > 0 ? ` (already written: ${done.join(', ')})` : ''}`)
@@ -227,9 +241,24 @@ interface Planned {
   yaml?: string
 }
 
-function write(file: string, text: string): void {
+function write(file: string, text: string, createOnly: boolean): void {
   fs.mkdirSync(path.dirname(file), { recursive: true })
-  fs.writeFileSync(file, text)
+  fs.writeFileSync(file, text, { flag: createOnly ? 'wx' : 'w' })
+}
+
+/** Where `p` really is: the real path of its nearest existing ancestor, with the rest of it on top. */
+function real(p: string): string {
+  let existing = p
+  while (!fs.existsSync(existing)) {
+    const parent = path.dirname(existing)
+    if (parent === existing) return p
+    existing = parent
+  }
+  return path.join(fs.realpathSync(existing), path.relative(existing, p))
+}
+
+function realCwd(cwd: string): string {
+  return fs.realpathSync(cwd)
 }
 
 function printResults(planned: Planned[], display: (p: string) => string): void {
@@ -271,9 +300,20 @@ function identity(file: string): string | undefined {
   }
 }
 
+/** An option's text as it was typed (the last one, `--out x` or `--out=x`), before cac reads it as a number. */
+export function rawOption(argv: readonly string[], flag: string): string | undefined {
+  let value: string | undefined
+  argv.forEach((a, i) => {
+    if (a === flag) value = argv[i + 1] ?? ''
+    else if (a.startsWith(`${flag}=`)) value = a.slice(flag.length + 1)
+  })
+  return value
+}
+
 function within(dir: string, p: string): boolean {
   const rel = path.relative(dir, p)
-  return rel === '' || (!rel.startsWith('..') && !path.isAbsolute(rel))
+  // `..cache` is a name inside `dir`; only `..` itself, or `../` and what follows it, leaves it.
+  return rel === '' || (rel !== '..' && !rel.startsWith(`..${path.sep}`) && !path.isAbsolute(rel))
 }
 
 /**
@@ -283,7 +323,10 @@ function within(dir: string, p: string): boolean {
 function reportOwner(file: string): string | null | undefined {
   if (!fs.existsSync(file)) return undefined
   try {
-    const files = (JSON.parse(fs.readFileSync(file, 'utf-8')) as { source?: { files?: unknown } }).source?.files
+    const report = JSON.parse(fs.readFileSync(file, 'utf-8')) as { version?: unknown; source?: { format?: unknown; files?: unknown }; items?: unknown }
+    const files = report.source?.files
+    // Only a report this command writes has an owner; anything else at that path is no one's to replace.
+    if (report.version !== 1 || report.source?.format !== 'maestro' || !Array.isArray(report.items)) return null
     return Array.isArray(files) && typeof files[0] === 'string' ? files[0] : null
   } catch {
     return null
