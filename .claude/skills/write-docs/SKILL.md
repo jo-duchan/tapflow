@@ -244,7 +244,7 @@ node .claude/skills/write-docs/scripts/render-check.mjs /tmp/shots get-started/i
 6. 같은 사실 grep, EN/KO와 `llms.txt`의 다른 출현 수정
 7. 새 페이지라면 사이드바 EN/KO와 `llms.txt` 등록(5절)
 8. 적대적 리뷰(8절) → 반영(문단 단위로)
-9. KO 번역과 KO 검수(9절). 섹션 재작성과 새 페이지는 KO까지 쓴 뒤 사실 렌즈를 한 번 더 돌린다(EN과 KO가 같은 말을 하는지, 8절)
+9. KO 번역과 KO 검수(9절). 섹션 재작성과 새 페이지는 KO까지 쓴 뒤 사실 렌즈를 한 번 더 돌린다(EN과 KO가 같은 말을 하는지, 8절). 이 KO 사실 렌즈는 EN과 KO를 나란히 받고 두 가지를 대조한다. (1) KO 문장마다 근거가 되는 EN 구절이 있는가(번역기가 덧붙인 문장, "일부"·"확실히" 같은 말). (2) EN의 조동사와 한정어(must, should, can, may, only, by default, up to)가 KO에서 같은 강도로 남았는가(should→"반드시", only 누락, override→"무시"). 자연스러움은 KO 독자 렌즈가, 뜻은 이 렌즈가 맡는다
 10. `pnpm docs:build`, `pnpm test:scripts`, 렌더링 확인(10절). `docs/reference/cli.md`를 고쳤다면 `pnpm --filter tapflow test`도(CLI 플래그와 문서의 일치 `cliDocsParity`는 cli 패키지 테스트다). `#앵커`, EN/KO 헤딩 구조, 굵은 글씨 뒤 조사, 컨테이너 이름은 `test:scripts`가 검사한다(`docsAnchors`, `docsLocaleParity`, `docsKoBold`, `docsAside`)
 11. `/ai-tells en detect`, `/ai-tells ko detect`. detect는 게이트일 뿐 자동으로 고치지 않는다. `rewrite`를 자동 호출하지 않는다(`/ai-tells` §0). P0/P1(EN)과 S1(KO)은 보고에 적고 사람이 판단한다
 12. 사용자에게 보고(아래). 사람에게 보이기 전에 위 단계로 걸렀어야 한다

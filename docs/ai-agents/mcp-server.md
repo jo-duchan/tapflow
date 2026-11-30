@@ -10,7 +10,7 @@ With `@tapflowio/mcp-server`, an AI agent such as Claude Code or Codex can use t
 
 You can then ask the AI agent to test a screen, to [save the path it checked as a flow](/ai-agents/agent-flow-capture), or to [repair a flow that failed in CI](#fix-a-failed-run). It reaches the devices through the [Model Context Protocol (MCP)](https://modelcontextprotocol.io), which AI agents use to call outside tools.
 
-Whoever uses the AI agent sets this up on their own computer: they install the MCP server and register it with the AI agent, along with a token and the address of the relay, the tapflow server the dashboard runs on. Nothing changes on the relay, as long as that computer can reach it. For a relay on another machine, see [External access](/operate/external-access).
+Set this up on the computer where you run the AI agent. Install the MCP server, then register it with the AI agent along with a token and the relay's address. The relay is the tapflow server that serves the dashboard. The relay must be reachable from that computer, and nothing else changes on it. For a relay on another machine, see [External access](/operate/external-access).
 
 <a id="when-to-use-this"></a>
 
@@ -154,7 +154,7 @@ The instructions are about 1,900 characters (roughly 450 tokens) in every sessio
 
 ## Watch the device an AI agent drives {#watch-the-device}
 
-When the AI agent starts testing, it gives you a link to watch the device it drives, live. The link is the `watchUrl` that `connect_device` returns, and the tool's description tells the AI agent to hand it to the person who asked.
+When the AI agent starts testing, it gives you a link to watch the device it drives, live. The link is the `watchUrl` that `connect_device` returns. The tool's description tells the AI agent to hand the link to the person who asked for the test.
 
 The page is reached only through the link, so the dashboard has no list of these sessions. Anyone you send the link to can watch, if they are signed in to the dashboard. Up to 4 browser tabs can watch one session at a time, whoever opened them. Watching is read-only: nothing you click reaches the device, and there is no sound. Whatever the AI agent types shows on the device's screen too, so do not test with values the team should not see. A teammate who opens the QA Session's device list sees the device as in use, with **AI agent is driving it** as the reason.
 
