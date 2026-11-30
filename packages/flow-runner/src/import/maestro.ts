@@ -182,7 +182,8 @@ export function convertMaestroFlow(file: string, options: MaestroImportOptions =
   const ctx: Context = {
     items: [],
     files: [file],
-    readFile: options.readFile ?? ((f) => readFileSync(f, 'utf-8')),
+    // Names are relative to the root; an injected reader gets them as they are.
+    readFile: options.readFile ?? ((f) => readFileSync(path.resolve(options.root ?? process.cwd(), f), 'utf-8')),
     stack: [path.resolve(options.root ?? process.cwd(), file)],
     root: options.root ?? process.cwd(),
     sourceAssertions: 0,
@@ -535,13 +536,18 @@ function nestedAssertions(name: string, arg: unknown, file: string, ctx: Context
     try {
       const sub = subflowFile(file, target, ctx.root)
       const resolved = path.resolve(ctx.root, sub)
+      // `seen` is the chain of files being counted, so a cycle stops but a subflow called twice counts twice.
       if (!seen.has(resolved)) {
         seen.add(resolved)
-        const parsed = parseMaestroFile(sub, ctx.readFile(sub))
-        if (!ctx.files.includes(sub)) ctx.files.push(sub)
-        const header = parsed.header === undefined ? undefined : (js(parsed.header.map, parsed.header.doc) as Record<string, unknown>)
-        n += assertionsIn(header?.onFlowStart, sub, ctx, seen) + assertionsIn(header?.onFlowComplete, sub, ctx, seen)
-        if (parsed.commands !== undefined) n += assertionsIn(js(parsed.commands.node, parsed.commands.doc), sub, ctx, seen)
+        try {
+          const parsed = parseMaestroFile(sub, ctx.readFile(sub))
+          if (!ctx.files.includes(sub)) ctx.files.push(sub)
+          const header = parsed.header === undefined ? undefined : (js(parsed.header.map, parsed.header.doc) as Record<string, unknown>)
+          n += assertionsIn(header?.onFlowStart, sub, ctx, seen) + assertionsIn(header?.onFlowComplete, sub, ctx, seen)
+          if (parsed.commands !== undefined) n += assertionsIn(js(parsed.commands.node, parsed.commands.doc), sub, ctx, seen)
+        } finally {
+          seen.delete(resolved)
+        }
       }
     } catch {
       // Unreadable: its assertions cannot be counted, and the gap that skipped it already says so.

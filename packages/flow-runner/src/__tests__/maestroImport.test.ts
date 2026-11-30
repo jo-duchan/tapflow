@@ -1,5 +1,7 @@
 import { describe, it, expect } from 'vitest'
 import path from 'path'
+import { mkdtempSync, rmSync, writeFileSync } from 'fs'
+import { tmpdir } from 'os'
 import { convertMaestroFlow, isMaestroFlowFile, type MaestroImport } from '../import/maestro.js'
 import { flowToYaml } from '../capture/yaml.js'
 import { parseFlow } from '../schema.js'
@@ -459,6 +461,18 @@ tags:
   it('reads a key written twice in a command as its last value, as Maestro does', () => {
     const r = one('- runFlow:\n    commands:\n      - tapOn:\n          id: a\n    commands:\n      - assertVisible:\n          id: b\n')
     expect(r.flow!.steps).toEqual([{ type: 'assertVisible', selector: { id: 'b', timeoutMs: 17000 } }])
+  })
+
+  it('counts the assertions of a subflow once per call, and reads files against the root by default', () => {
+    const r = convert({
+      'flow.yaml': 'appId: a\n---\n- runFlow:\n    when:\n      visible: X\n    commands:\n      - runFlow: shared.yaml\n      - runFlow: shared.yaml\n',
+      'shared.yaml': 'appId: a\n---\n- assertVisible: A\n',
+    })
+    expect(r.report.assertions.source).toBe(2)
+    const dir = mkdtempSync(path.join(tmpdir(), 'maestro-root-'))
+    writeFileSync(path.join(dir, 'flow.yaml'), 'appId: a\n---\n- back\n')
+    expect(convertMaestroFlow('flow.yaml', { root: dir }).report.complete).toBe(true)
+    rmSync(dir, { recursive: true, force: true })
   })
 
   it('keeps a number written with a leading zero as the text it is', () => {

@@ -404,7 +404,7 @@ tapflow flow import --from maestro .maestro/
 | `openLink` | `openUrl` |
 | `back` | `pressButton: back` |
 | `visible`을 쓰는 `extendedWaitUntil` | 같은 `timeout`을 쓰는 `assertVisible` |
-| `scrollUntilVisible` | `until`을 쓰는 `scroll`. Maestro의 `timeout`만큼 찾습니다(없으면 20초). tapflow는 중심에 닿을 수 있으면 일부가 잘린 요소에서도 멈추지만, Maestro는 요소 전체가 보일 때까지 스크롤합니다. |
+| `scrollUntilVisible` | `until`을 쓰는 `scroll`. Maestro의 `timeout`(없으면 20초)이 지나면 찾기를 멈추고, 그 전이라도 목록 끝에서 세 번 밀어도 움직이지 않으면 멈춥니다. tapflow는 중심에 닿을 수 있으면 일부가 잘린 요소에서도 멈추지만, Maestro는 요소 전체가 보일 때까지 스크롤합니다. |
 | `eraseText` | 글자 수만큼 `pressKey: Backspace` (수를 적지 않으면 Maestro처럼 50번) |
 | `pressKey` | `Enter`, `Backspace`, `Tab`만 |
 | `direction`을 쓰거나 `start`·`end`를 퍼센트로 쓴 `swipe` | 같은 지점 사이의 `swipe` |
@@ -450,7 +450,7 @@ tapflow flow import --from maestro .maestro/
     { "kind": "step", "step": { "tapOn": { "id": "login" } },
       "origin": { "file": "flows/login.yaml", "line": 3 } },
     { "kind": "removed", "command": "waitForAnimationToEnd", "reason": "implicit",
-      "detail": "tapflow waits for the screen before every selector", "origin": { "file": "flows/login.yaml", "line": 5 } },
+      "detail": "tapflow reads the screen again until a selector matches, and a tap waits for its element to stop moving", "origin": { "file": "flows/login.yaml", "line": 5 } },
     { "kind": "gap", "command": "repeat", "reason": "conditional",
       "text": "- repeat:\n    while: …", "detail": "tapflow flows have no loops, so a \"repeat\" with \"while\" cannot be converted",
       "origin": { "file": "flows/common/auth.yaml", "line": 12,

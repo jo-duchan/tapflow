@@ -422,7 +422,7 @@ tapflow flow import --from maestro .maestro/
 | `--from <format>` | — | Format of the flows to convert. Required. Only `maestro` for now. |
 | `--out <dir>` | `.tapflow/flows` | Where converted flows are written: inside the working directory, and not inside `.tapflow/import`. Each keeps its path relative to the inputs. |
 | `--env <KEY=VALUE>` | — | Value for `${KEY}` in the source flows. Repeat for more than one. A flow's own `env` wins over it, as in Maestro. |
-| `--overwrite` | — | Replace the flows and reports an earlier import of the same flows wrote. Without it, the import stops before writing anything. A flow it did not write, such as one written by hand, is never replaced. When a flow now has a gap, its report is replaced and the flow an earlier import wrote stays in place, still run by `flow run`. |
+| `--overwrite` | — | Replace the flows and reports an earlier import of the same flows wrote. Without it, if an output already exists, the import stops before writing anything. A flow it did not write, such as one written by hand, is never replaced. When a flow now has a gap, its report is replaced and the flow an earlier import wrote stays in place, still run by `flow run`. |
 
 A `.yaml` or `.yml` file given on the command line is one flow to convert, and so is each such file directly in a given directory. `config.yaml` is not read, so its `flows` patterns and tag filters do not narrow the import. A subflow kept beside the flows is converted as a flow of its own unless you name the flows to import. `runFlow` subflows are inlined into the flow that runs them. Every YAML file there is read as a Maestro flow, so name the directory that holds the flows rather than the repository root.
 

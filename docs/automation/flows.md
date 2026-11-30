@@ -402,7 +402,7 @@ tapflow flow import --from maestro .maestro/
 | `openLink` | `openUrl` |
 | `back` | `pressButton: back` |
 | `extendedWaitUntil` with `visible` | `assertVisible` with the same `timeout` |
-| `scrollUntilVisible` | `scroll` with `until`, searching for as long as Maestro's `timeout` (20 s when it is not given). tapflow stops at an element whose centre it can reach, even when part of it is cut off, where Maestro keeps scrolling until the whole of it is in view. |
+| `scrollUntilVisible` | `scroll` with `until`. The search ends when Maestro's `timeout` (20 s when it is not given) runs out, or sooner, at the end of the list, when three swipes move nothing. tapflow stops at an element whose centre it can reach, even when part of it is cut off, where Maestro keeps scrolling until the whole of it is in view. |
 | `eraseText` | `pressKey: Backspace`, once per character (50 when no count is given, as in Maestro) |
 | `pressKey` | `Enter`, `Backspace` and `Tab` only |
 | `swipe` with `direction`, or with `start` and `end` in percentages | `swipe` between the same points |
@@ -448,7 +448,7 @@ The report is written to `.tapflow/import/`, at the flow file's path with `.repo
     { "kind": "step", "step": { "tapOn": { "id": "login" } },
       "origin": { "file": "flows/login.yaml", "line": 3 } },
     { "kind": "removed", "command": "waitForAnimationToEnd", "reason": "implicit",
-      "detail": "tapflow waits for the screen before every selector", "origin": { "file": "flows/login.yaml", "line": 5 } },
+      "detail": "tapflow reads the screen again until a selector matches, and a tap waits for its element to stop moving", "origin": { "file": "flows/login.yaml", "line": 5 } },
     { "kind": "gap", "command": "repeat", "reason": "conditional",
       "text": "- repeat:\n    while: …", "detail": "tapflow flows have no loops, so a \"repeat\" with \"while\" cannot be converted",
       "origin": { "file": "flows/common/auth.yaml", "line": 12,
