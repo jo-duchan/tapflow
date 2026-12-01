@@ -49,7 +49,7 @@ The flow YAML syntax, selector rules, and exit-code contract are covered in the 
 
 ## Authoring flows with an AI agent {#authoring-flows-with-an-agent}
 
-Flows are an artifact an AI agent produces while exploring the app, not something you hand-write from scratch. Ask an MCP-capable AI agent like Claude Code for a scenario in plain language, and it drives the app through tapflow's MCP tools to confirm the behavior, then saves that test as a flow with [AI Agent Flow Capture](/ai-agents/agent-flow-capture), which replays it before returning it, and commits it to the repository.
+You can write a flow by hand, save one from the dashboard with [Flow Capture](/testing/flow-capture), or have an AI agent make one. For the last, ask an MCP-capable AI agent like Claude Code for a scenario in plain language, and it drives the app through tapflow's MCP tools to confirm the behavior, then saves that test as a flow with [AI Agent Flow Capture](/ai-agents/agent-flow-capture), which replays it before returning it, and commits it to the repository.
 
 To connect the AI agent to the relay, keep a `.mcp.json` at the repo root pointing at the relay.
 
@@ -74,7 +74,7 @@ Build a flow that signs in with an email and password and confirms the orders li
 Drive the app to verify it works, then capture that test as a flow and save it to .tapflow/flows/login-smoke.yaml.
 ```
 
-The AI agent reads screen elements with `query_ui_tree`, drives them with `tap` and `type_text` to confirm the scenario with a capture open, then saves it as a selector-based flow with `capture_flow`. That flow then replays deterministically in CI.
+The AI agent reads screen elements with `query_ui_tree`, drives them with `tap` and `type_text` to confirm the scenario with a capture open, then saves it as a flow with `capture_flow`. A tap that tapflow cannot tie to an element stays a coordinate-based step, which the header comment marks as `Fragile`, so review those before you commit. The flow then replays deterministically in CI.
 
 ## Replaying verified scenarios with run_flow
 

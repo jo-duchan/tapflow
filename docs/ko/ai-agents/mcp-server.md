@@ -107,7 +107,7 @@ tapflow token set --relay ws://localhost:4000
 ```
 
 - MCP 서버는 `TAPFLOW_TOKEN_FILE`의 경로, `$XDG_CONFIG_HOME/tapflow/credentials.json`, `~/.config/tapflow/credentials.json` 순서로 파일을 찾습니다. 파일은 릴레이 호스트가 아닌 MCP 서버를 실행하는 컴퓨터에 둡니다.
-- 릴레이마다 토큰이 따로 있으며 릴레이 주소의 origin을 키로 사용합니다. `ws://`는 `http://`로, `wss://`는 `https://`로 씁니다. `localhost`, `127.0.0.1`, `[::1]`은 `http://localhost:<port>`로 작성한 하나의 항목을 공유합니다.
+- 릴레이마다 토큰이 따로 있으며 릴레이 주소의 origin을 키로 사용합니다. `ws://`는 `http://`로, `wss://`는 `https://`로 씁니다. `localhost`, `127.0.0.1`, `[::1]`은 스킴마다 하나의 항목을 공유합니다. `ws://` 릴레이는 `http://localhost:<port>`, `wss://` 릴레이는 `https://localhost:<port>`입니다.
 - 파일에 토큰이 들어 있으므로 본인만 읽을 수 있도록 권한을 `600`으로 유지하세요. 다른 사용자가 파일을 읽을 수 있으면 MCP 서버가 경고합니다. Windows에서는 확인하지 않습니다.
 
 `TAPFLOW_TOKEN`을 설정하면 파일보다 우선하며 릴레이가 그 토큰을 거부해도 파일의 토큰으로 바꾸지 않습니다. 등록한 `TAPFLOW_TOKEN`을 파일로 옮기려면 MCP 등록 설정에서 제거하세요.

@@ -26,7 +26,7 @@ The example uses Claude Code in GitHub Actions.
 | `.mcp.json` | At the repository root, registering the MCP server. Use the one in [Authoring flows with an AI agent](/automation/ci#authoring-flows-with-an-agent). It hands the MCP server the step's `TAPFLOW_RELAY_URL` and `TAPFLOW_TOKEN`, so the AI agent reaches the relay the build was uploaded to. |
 | Runner tools | `bash`, `curl` and `jq`, which the step below uses |
 
-A GitHub-hosted runner cannot reach a relay on your LAN. Use a self-hosted runner on that network, or make the relay reachable from outside it with [External access](/operate/external-access).
+By default, a GitHub-hosted runner cannot reach a relay on your LAN. Use a self-hosted runner on that network, or make the relay reachable from outside it with [External access](/operate/external-access).
 
 ## Add the step {#add-the-step}
 

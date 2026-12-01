@@ -61,7 +61,7 @@ On the capture's device, the AI agent types text with `type_text`, after tapping
 
 The AI agent chooses which recorded steps go into the flow. It lists them with `list_captured_steps`, picks a range, and leaves out the steps that the test does not need. It also picks expectations and names the secrets ([Secrets](#secrets)). `capture_flow` takes step and expectation numbers, not YAML, so the flow holds only actions that the AI agent ran on the device.
 
-For each step, `list_captured_steps` offers the elements that the step brought on screen as expectations. If no new element appeared after the step, it offers every element on screen, each marked `before`. Such an element was already there before the step, so it does not show that the step did anything ([What the replay checks](#what-the-replay-checks)).
+For each step, `list_captured_steps` offers the elements that appeared after the step as expectations. If no new element appeared after the step, it offers every element on screen, each marked `before`. Such an element was already there before the step, so it does not show that the step did anything ([What the replay checks](#what-the-replay-checks)).
 
 ### 4. Verify {#verify}
 

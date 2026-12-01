@@ -26,7 +26,7 @@ AI 에이전트는 스크린샷이나 열어 본 저장소 파일처럼 읽은 �
 | `.mcp.json` | MCP 서버를 등록하는 파일로, 저장소 루트에 둡니다. [AI 에이전트로 플로우 작성](/ko/automation/ci#authoring-flows-with-an-agent)에 있는 파일을 쓰세요. 이 파일의 설정으로 MCP 서버가 CI 단계의 `TAPFLOW_RELAY_URL`과 `TAPFLOW_TOKEN`을 받으므로 AI 에이전트는 빌드를 올린 릴레이에 접속합니다. |
 | 러너 도구 | 아래 CI 단계에서 쓰는 `bash`, `curl`, `jq` |
 
-GitHub 호스팅 러너는 LAN에 있는 릴레이에 접속할 수 없습니다. 같은 네트워크에서 자체 호스팅 러너를 쓰거나 [외부 접속](/ko/operate/external-access)을 설정해 네트워크 밖에서 릴레이에 접속할 수 있게 하세요.
+GitHub 호스팅 러너는 기본적으로 LAN에 있는 릴레이에 접속할 수 없습니다. 같은 네트워크에서 자체 호스팅 러너를 쓰거나 [외부 접속](/ko/operate/external-access)을 설정해 네트워크 밖에서 릴레이에 접속할 수 있게 하세요.
 
 ## CI 단계 추가 {#add-the-step}
 

@@ -105,7 +105,7 @@ It asks for the token (or reads it from stdin), checks it with the relay, then s
 ```
 
 - The MCP server looks for the file in this order: the path in `TAPFLOW_TOKEN_FILE`, then `$XDG_CONFIG_HOME/tapflow/credentials.json`, then `~/.config/tapflow/credentials.json`. The file is on the computer that runs the MCP server, not on the relay host.
-- Each relay has its own token, keyed by the relay address's origin. Write `ws://` as `http://` and `wss://` as `https://`. `localhost`, `127.0.0.1` and `[::1]` share one entry, written as `http://localhost:<port>`.
+- Each relay has its own token, keyed by the relay address's origin. Write `ws://` as `http://` and `wss://` as `https://`. `localhost`, `127.0.0.1` and `[::1]` share one entry per scheme: `http://localhost:<port>` for a `ws://` relay and `https://localhost:<port>` for a `wss://` relay.
 - The file holds a token, so keep it at mode `600`, readable only by you. The MCP server warns when other users can read it (not checked on Windows).
 
 A `TAPFLOW_TOKEN` that is set takes precedence over the file, and the MCP server does not fall back to the file even when the relay refuses that token. To move a registered `TAPFLOW_TOKEN` into the file, remove it from the MCP registration.
