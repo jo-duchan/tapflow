@@ -5,7 +5,7 @@ description: Have an AI agent such as Claude Code test your app on iOS simulator
 
 # AI Agent QA {#ai-agent-qa}
 
-With AI Agent QA, you can ask an AI agent such as Claude Code to test your app on your team's iOS simulators and Android emulators. A request as short as "test the login screen" is enough. You can then save the test that the AI agent ran as a flow and run it in CI as a regression test.
+With AI Agent QA, you can ask an AI agent such as Claude Code to test your app on your team's iOS simulators and Android emulators. A request as short as "test the login screen" is enough. If you ask for it together with the test, the AI agent can also save that test as a flow, which you can run in CI as a regression test.
 
 ## Connect an AI agent {#connect}
 
@@ -19,7 +19,7 @@ The AI agent sends what it reads through the MCP server, such as screenshots and
 
 Once the MCP server is set up, ask the AI agent to test a screen or a scenario. The AI agent can pick one of the devices that teammates also use in a [QA Session](/testing/qa-session) and install a build of your app. It then tests the app by reading the screen and acting on it.
 
-When the AI agent connects to a device, it gives you a link to watch the device live. The link only shows the device; nothing on that page controls it. Teammates can open the same link if they are signed in to the dashboard and the link's address is reachable from their computers. See [Watch the device](/ai-agents/mcp-server#watch-the-device) for how the link's address is chosen.
+When the AI agent connects to a device, it is instructed to give you a link to watch the device live. The link only shows the device; nothing on that page controls it. Teammates can open the same link if they are signed in to the dashboard and the link's address is reachable from their computers. See [Watch the device](/ai-agents/mcp-server#watch-the-device) for how the link's address is chosen.
 
 ## Save the test as a flow {#save-as-flow}
 
@@ -27,7 +27,7 @@ When the AI agent connects to a device, it gives you a link to watch the device 
 
 With [AI Agent Flow Capture](/ai-agents/agent-flow-capture), the AI agent can save the test that it ran as a flow. A flow is a UI test written in tapflow's YAML format, which tapflow replays step by step. The [Flow reference](/automation/flows) describes the format.
 
-Before tapflow hands the flow to the AI agent, it resets the device and replays the flow from the start. The AI agent gets the flow only if that replay passes. The flow checks only the screens that test went through, not the rest of the app.
+Before tapflow hands the flow to the AI agent, it resets the device and replays the flow from the start. With an older tapflow agent, the reset clears only the app's data. The AI agent gets the flow only if that replay passes. The flow covers only the screens that test went through, and it checks a screen only where the AI agent chose an element to expect there. Without one, the replay checks only that each step could be done.
 
 ## Run in CI {#ci}
 

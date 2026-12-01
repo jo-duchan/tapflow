@@ -55,10 +55,11 @@ const FORBIDDEN = [
   { re: /코딩\s?에이전트/g, use: 'AI 에이전트' },
   // A Latin word on its own. `tapflow-agent` and `agent.lean` are not words here. `/` is not a
   // boundary: link targets are already stripped, so `relay/agent` in prose is two words.
-  // Rows of the 용어집 whose forbidden spelling has no other meaning in prose. 다시 실행 (for replay) is
-  // not here: "`tapflow doctor`를 다시 실행" is a correct sentence, so only the brief and review hold it.
-  { re: /재실행/g, use: '재생 (replay)' },
+  // Rows of the 용어집 whose forbidden spelling has no other meaning in prose. 재실행 and 다시 실행 (for
+  // replay) are not here: "`tapflow doctor`를 다시 실행" and "릴레이를 재실행" are correct sentences, so only the
+  // brief and review hold them.
   { re: /관전/g, use: '지켜보기 (watch)' },
+  // 비밀값 only: "비밀 값" (spaced) is also a correct phrase for a secret value in general, such as an env var.
   { re: /비밀값/g, use: '시크릿 (flow secret)' },
   { re: /(?<![A-Za-z0-9_.-])relays?(?![A-Za-z0-9_-])/gi, use: '릴레이' },
   { re: /(?<![A-Za-z0-9_.-])agents?(?![A-Za-z0-9_-])/gi, use: '에이전트' },
