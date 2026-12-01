@@ -142,6 +142,26 @@ import { handleDropSnapshot, handleGetSnapshot, handleGetThumbnail, handlePause,
 import { CaptureStore, FIELD_READ_TIMEOUT_MS, type FieldRead, type Holder } from './capture/CaptureStore.js'
 import { FlowCapturePreference } from './capture/preference.js'
 
+/**
+ * `fs.existsSync` with the same answer, asked asynchronously.
+ *
+ * The static and upload paths used the synchronous call, once for the file and twice more when
+ * the precompressed siblings were probed. Every request paid for it, and the cost is the event
+ * loop standing still for the length of the call — the one thing a server serving a dashboard
+ * must not do while other requests are in flight.
+ *
+ * A path that cannot be stat-ed is "not there", not an error: the file is simply not on disk,
+ * and the caller answers that with a 404.
+ */
+async function fileExists(filePath: string): Promise<boolean> {
+  try {
+    await fs.promises.stat(filePath)
+    return true
+  } catch {
+    return false
+  }
+}
+
 const MIME_TYPES: Record<string, string> = {
   '.html': 'text/html',
   '.js': 'application/javascript',
@@ -4525,7 +4545,7 @@ export class RelayServer {
         if (!res.headersSent) json(res, 500, { error: 'Internal server error' })
         return
       }
-      this.serveUpload(req, res)
+      await this.serveUpload(req, res)
       return
     }
 
@@ -4534,7 +4554,7 @@ export class RelayServer {
     if (handled) return
 
     // SPA static fallback
-    this.serveStatic(req, res)
+    await this.serveStatic(req, res)
   }
 
   /**
@@ -4585,14 +4605,14 @@ export class RelayServer {
     rs.pipe(res)
   }
 
-  private serveUpload(req: http.IncomingMessage, res: http.ServerResponse): void {
+  private async serveUpload(req: http.IncomingMessage, res: http.ServerResponse): Promise<void> {
     const urlPath = (req.url ?? '/').split('?')[0]
     const filePath = path.join(this.uploadsDir, urlPath.replace('/uploads/', ''))
     const resolved = path.resolve(filePath)
     if (!resolved.startsWith(path.resolve(this.uploadsDir) + path.sep)) {
       res.writeHead(403); res.end('Forbidden'); return
     }
-    if (!fs.existsSync(filePath)) {
+    if (!await fileExists(filePath)) {
       res.writeHead(404); res.end('Not found'); return
     }
     const contentType = MIME_TYPES[path.extname(filePath)] ?? 'application/octet-stream'
@@ -4604,7 +4624,7 @@ export class RelayServer {
     rs.pipe(res)
   }
 
-  private serveStatic(req: http.IncomingMessage, res: http.ServerResponse): void {
+  private async serveStatic(req: http.IncomingMessage, res: http.ServerResponse): Promise<void> {
     const urlPath = (req.url ?? '/').split('?')[0]
     let filePath = path.join(this.publicDir, urlPath === '/' ? '/index.html' : urlPath)
 
@@ -4619,17 +4639,20 @@ export class RelayServer {
     }
 
     // Next.js static export: try exact path, then path/index.html (trailingSlash)
-    if (!fs.existsSync(filePath)) {
+    let exists = await fileExists(filePath)
+    if (!exists) {
       const withIndex = path.join(filePath, 'index.html')
-      if (fs.existsSync(withIndex)) {
+      if (await fileExists(withIndex)) {
         filePath = withIndex
+        exists = true
       } else {
         // SPA fallback → index.html
         filePath = path.join(this.publicDir, 'index.html')
+        exists = await fileExists(filePath)
       }
     }
 
-    if (!fs.existsSync(filePath)) {
+    if (!exists) {
       res.writeHead(404); res.end('Not found'); return
     }
 
@@ -4683,8 +4706,12 @@ export class RelayServer {
     // to make cheaper. Set it always, and ask the filesystem only about codings that could be served.
     headers['Vary'] = 'Accept-Encoding'
 
-    const hasBr = brQ > 0 && fs.existsSync(filePath + '.br')
-    const hasGz = gzQ > 0 && fs.existsSync(filePath + '.gz')
+    // Both siblings are asked at once: they are independent filesystems calls, and one round trip
+    // is cheaper than two in sequence on the path that serves every asset.
+    const [hasBr, hasGz] = await Promise.all([
+      brQ > 0 ? fileExists(filePath + '.br') : false,
+      gzQ > 0 ? fileExists(filePath + '.gz') : false,
+    ])
 
     let servePath = filePath
     if (brQ > 0 && hasBr && (gzQ <= 0 || !hasGz || brQ >= gzQ)) {
