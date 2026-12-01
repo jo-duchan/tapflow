@@ -462,7 +462,7 @@ tapflow flow import --from maestro .maestro/
 | 필드 | 의미 |
 |------|------|
 | `complete` | `gap`이 하나도 없으면 `true`. 이때만 플로우 파일을 씁니다. |
-| `assertions` | 원본이 실행하는 검증 명령 수(`gap` 안에 든 것 포함)와 변환된 수. 빠진 검증이 드러납니다. 둘 다 플로우가 실행되는 대로 셉니다. 서브플로우는 부를 때마다, `repeat`는 반복할 때마다, 조건부 본문은 한 번 셉니다. |
+| `assertions` | `source`는 원본이 실행하는 검증 명령 수입니다(`gap` 안에 든 것 포함). 플로우가 실행되는 대로 셉니다. 서브플로우는 부를 때마다, `repeat`는 반복할 때마다, 조건부 본문은 한 번 셉니다. `converted`는 변환이 쓴 검증 스텝 수입니다. 조건부 본문은 `gap`이라 그 안의 검증은 `source`에만 들어가고 `converted`에는 들어가지 않습니다. 두 수의 차이가 빠진 검증입니다. |
 | `items[].kind` | `step`(플로우 파일 형태로 적은 변환 단계), `removed`, `gap` |
 | `items[].reason` | `gap`이면 `no-step`, `unsupported-option`, `selector`, `script`, `conditional`, `unresolved-variable`, `unreadable` 중 하나. 뺀 명령이면 `implicit` |
 | `items[].text` | `gap`의 원본 텍스트 |

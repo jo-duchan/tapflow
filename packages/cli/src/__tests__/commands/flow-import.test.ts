@@ -254,6 +254,29 @@ describe('cmdFlowImport', () => {
     expect(logs.join('\n')).toMatch(/not a report flow import wrote/)
   })
 
+  it('treats a report missing a field the import writes as no one\'s to replace', async () => {
+    write('m/a.yaml', '- launchApp\n')
+    write('.tapflow/import/a.report.json', '{"version":1,"source":{"format":"maestro","files":["m/a.yaml"]},"items":[]}\n')
+    expect(await run(['m'], { from: 'maestro', overwrite: true })).toBe(2)
+    expect(logs.join('\n')).toMatch(/not a report flow import wrote/)
+  })
+
+  it('refuses a report or flow path that a link below the output directories carries out of the working directory', async () => {
+    write('m/a.yaml', '- launchApp\n')
+    const outside = fs.mkdtempSync(path.join(os.tmpdir(), 'tapflow-outside-'))
+    fs.mkdirSync(path.join(dir, '.tapflow/import'), { recursive: true })
+    fs.symlinkSync(outside, path.join(dir, '.tapflow/import/e2e'))
+    expect(await run(['m'], { from: 'maestro', out: 'e2e', overwrite: true })).toBe(2)
+    expect(logs.join('\n')).toMatch(/\.tapflow\/import\/e2e\/a\.report\.json leads outside the working directory/)
+    expect(fs.readdirSync(outside)).toEqual([])
+    // A link that points nowhere yet would have the write create its target.
+    fs.mkdirSync(path.join(dir, 'e3'))
+    fs.symlinkSync(path.join(outside, 'a.yaml'), path.join(dir, 'e3/a.yaml'))
+    expect(await run(['m'], { from: 'maestro', out: 'e3', overwrite: true })).toBe(2)
+    expect(fs.readdirSync(outside)).toEqual([])
+    fs.rmSync(outside, { recursive: true, force: true })
+  })
+
   it('reads --out as typed, not as cac\'s number', async () => {
     const { rawOption } = await import('../../commands/flow-import.js')
     expect(rawOption(['node', 'tapflow', 'flow', 'import', '--out', '007'], '--out')).toBe('007')

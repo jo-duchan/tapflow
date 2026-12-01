@@ -11,8 +11,10 @@ import type { GapReason, ImportCallSite, ImportItem, ImportOrigin, ImportReport 
  *
  * **A flow that cannot be carried over whole gets no flow file.** A flow with a command dropped can pass without the
  * assertion that command made. So every command without a tapflow step is a `gap` in the report, with its file, line
- * and source text, and an AI agent fills it later over MCP. A command or option whose whole effect tapflow already has
- * (`waitForAnimationToEnd`: every selector waits) is `removed`, so the report still says it was there.
+ * and source text, and an AI agent fills it later over MCP. A command or option a tapflow step covers in its own way is
+ * `removed`, with a detail saying how, so the report still says it was there. `waitForAnimationToEnd` is one: tapflow
+ * reads the screen again until a selector matches, and a tap waits for its element to stop moving, but an assertion
+ * can still match text shown mid-animation that Maestro would have waited past.
  *
  * A converted step must never pass where Maestro's command would have failed. Where the two match or wait
  * differently, the conversion is made stricter, so a difference fails on replay, or the command is a gap.
@@ -48,6 +50,8 @@ class Gap extends Error {
 
 interface Source {
   file: string
+  /** The import's root, so a gap's text names a subflow the way the report does. */
+  root: string
   text: string
   lines: LineCounter
   header?: { map: YAMLMap; doc: Document }
@@ -87,6 +91,8 @@ interface Context {
   /** Files being inlined, outermost first, resolved, to refuse a `runFlow` cycle. */
   stack: string[]
   appId?: string
+  /** The flow's `appId` as written, `${NAME}` and all, for details that name it. */
+  appIdText?: string
   sourceAssertions: number
   root: string
   /** Steps written and commands visited so far, and why the flow stopped being written out once it outgrew them. */
@@ -97,7 +103,8 @@ interface Context {
   /** Each secret's name, to what it stands for, so one name never types two different values. */
   secrets: Map<string, string>
   /**
-   * The assertions a subflow file runs, by its resolved path, counted once and added for every call. Without it,
+   * The assertions a subflow file runs, by its resolved path and the variables it is counted with (a `repeat` count
+   * may be `${NAME}`), counted once and added for every call. Without it,
    * subflows that each call the next one twice are read once per path through them, which doubles with every level.
    * A total depends on the files being counted when it was taken: `cutAt` are those above it whose call back into them
    * stopped the count, and `within` the files it went into. It is reused only where the file is not itself being
@@ -192,13 +199,14 @@ const LAUNCH_PERMISSIONS_DETAIL = 'Maestro\'s launchApp allows every permission 
 const SCROLL_UNTIL_DETAIL = 'tapflow stops at an element whose centre it can reach, even when part of it is cut off, where Maestro keeps scrolling until the whole of it is in view'
 
 export function convertMaestroFlow(file: string, options: MaestroImportOptions = {}): MaestroImport {
+  const root = options.root ?? process.cwd()
   const ctx: Context = {
     items: [],
     files: [file],
     // Names are relative to the root; an injected reader gets them as they are.
-    readFile: options.readFile ?? ((f) => readFileSync(path.resolve(options.root ?? process.cwd(), f), 'utf-8')),
-    stack: [path.resolve(options.root ?? process.cwd(), file)],
-    root: options.root ?? process.cwd(),
+    readFile: options.readFile ?? ((f) => readFromRoot(root, f)),
+    stack: [path.resolve(root, file)],
+    root,
     sourceAssertions: 0,
     steps: 0,
     visited: 0,
@@ -212,7 +220,7 @@ export function convertMaestroFlow(file: string, options: MaestroImportOptions =
 
   let src: Source
   try {
-    src = parseMaestroFile(file, ctx.readFile(file))
+    src = parseMaestroFile(file, ctx.readFile(file), root)
   } catch (e) {
     const detail = e instanceof Gap ? e.message : `cannot read the file: ${(e as Error).message}`
     ctx.items.push({ kind: 'gap', command: '', reason: 'unreadable', text: '', detail, origin: { file } })
@@ -231,6 +239,7 @@ export function convertMaestroFlow(file: string, options: MaestroImportOptions =
 
   const header = readHeader(src, [], vars, ctx, false)
   ctx.appId = header.appId
+  ctx.appIdText = header.appIdText
   if (src.commands === undefined) {
     ctx.items.push({ kind: 'gap', command: '', reason: 'unreadable', text: '', detail: 'no commands: a Maestro flow lists its commands after the "---" line', origin: { file } })
   } else {
@@ -285,6 +294,15 @@ function finish(ctx: Context, header: { appId?: string; name?: string; tags?: st
   }
 }
 
+/** The default reader. Node's message names the absolute path, which a report that may be committed must not. */
+function readFromRoot(root: string, file: string): string {
+  try {
+    return readFileSync(path.resolve(root, file), 'utf-8')
+  } catch (e) {
+    throw new Error(`${(e as NodeJS.ErrnoException).code ?? 'cannot read'}: ${file}`)
+  }
+}
+
 /** The files Maestro runs for a directory: the flows directly in it, never its config. */
 export function isMaestroFlowFile(name: string): boolean {
   return /\.ya?ml$/i.test(name) && !/^config\.ya?ml$/i.test(name)
@@ -295,11 +313,11 @@ export function isEnvName(name: string): boolean {
   return NAME_PATTERN.test(name)
 }
 
-function parseMaestroFile(file: string, text: string): Source {
+function parseMaestroFile(file: string, text: string, root: string): Source {
   const lines = new LineCounter()
   // A key written twice is read as its last value, as Maestro's parser (Jackson) does.
   const docs = parseAllDocuments(text, { lineCounter: lines, uniqueKeys: false })
-  if (!Array.isArray(docs)) return { file, text, lines }
+  if (!Array.isArray(docs)) return { file, root, text, lines }
   for (const doc of docs) {
     const err = doc.errors[0]
     // The library's message quotes the lines around the error, which may hold a password set in `env`; the code and
@@ -328,10 +346,10 @@ function parseMaestroFile(file: string, text: string): Source {
   const present = docs.filter((d) => d.contents !== null)
   // `appId: x` / `---` / commands is the usual shape; a subflow may be the command list alone.
   const [a, b] = present
-  if (present.length === 1 && isSeq(a.contents)) return { file, text, lines, commands: { node: a.contents, doc: a } }
-  if (present.length === 1 && isMap(a.contents)) return { file, text, lines, header: { map: a.contents, doc: a } }
+  if (present.length === 1 && isSeq(a.contents)) return { file, root, text, lines, commands: { node: a.contents, doc: a } }
+  if (present.length === 1 && isMap(a.contents)) return { file, root, text, lines, header: { map: a.contents, doc: a } }
   if (present.length === 2 && isMap(a.contents) && isSeq(b.contents)) {
-    return { file, text, lines, header: { map: a.contents, doc: a }, commands: { node: b.contents, doc: b } }
+    return { file, root, text, lines, header: { map: a.contents, doc: a }, commands: { node: b.contents, doc: b } }
   }
   throw new Gap('unreadable', 'expected a config section, a "---" line and a list of commands')
 }
@@ -359,7 +377,8 @@ function originOf(node: Node | null | undefined, src: Source, via: ImportCallSit
 /**
  * A command as it is written, from its `- ` to its last line, without the indentation it sits at. The values of any
  * `env` it holds are left out (`…`): a value set there may be one `inputText` types as a secret, which a report must
- * not hold, and an agent filling the gap needs the shape, not the value.
+ * not hold, and an agent filling the gap needs the shape, not the value. A subflow named by an absolute path is
+ * named relative to the root, as the report's files are, or left out when it has no such name.
  */
 function sourceText(node: Node, src: Source): string {
   return sourceSpan(src, node.range?.[0], node.range?.[1], node)
@@ -369,20 +388,25 @@ function sourceSpan(src: Source, start: number | undefined, end: number | undefi
   if (start === undefined || end === undefined) return ''
   const lineStart = src.text.lastIndexOf('\n', start - 1) + 1
   let text = src.text.slice(lineStart, end)
-  const hidden: Array<[number, number]> = []
+  const hidden: Array<[number, number, string]> = []
   if (holder) {
     visit(holder, {
       Pair(_, pair) {
-        if (!isScalar(pair.key) || pair.key.value !== 'env' || !isMap(pair.value)) return
-        for (const item of pair.value.items) {
-          const range = (item.value as Node | null)?.range
-          if (range) hidden.push([range[0], range[1]])
+        if (!isScalar(pair.key)) return
+        if (pair.key.value === 'env' && isMap(pair.value)) {
+          for (const item of pair.value.items) {
+            const range = (item.value as Node | null)?.range
+            if (range) hidden.push([range[0], range[1], '…'])
+          }
+        } else if ((pair.key.value === 'runFlow' || pair.key.value === 'file') && isScalar(pair.value)) {
+          const { value, range } = pair.value
+          if (typeof value === 'string' && path.isAbsolute(value) && range) hidden.push([range[0], range[1], rootRelative(src.root, value) ?? '…'])
         }
       },
     })
   }
-  for (const [from, to] of hidden.sort((a, b) => b[0] - a[0])) {
-    if (from >= lineStart && to <= end) text = `${text.slice(0, from - lineStart)}…${text.slice(to - lineStart)}`
+  for (const [from, to, shown] of hidden.sort((a, b) => b[0] - a[0])) {
+    if (from >= lineStart && to <= end) text = `${text.slice(0, from - lineStart)}${shown}${text.slice(to - lineStart)}`
   }
   const lines = text.replace(/\r/g, '').trimEnd().split('\n')
   const indent = Math.min(...lines.filter((l) => l.trim() !== '').map((l) => l.length - l.trimStart().length))
@@ -393,8 +417,8 @@ function sourceSpan(src: Source, start: number | undefined, end: number | undefi
  * The config section, for a flow or a subflow alike. A subflow's section is read with the same rules, because its
  * hooks run with it in Maestro: skipping them would drop the commands they hold, assertions included.
  */
-function readHeader(src: Source, via: ImportCallSite[], vars: Vars, ctx: Context, subflow: boolean): { appId?: string; name?: string; tags?: string[] } {
-  const out: { appId?: string; name?: string; tags?: string[] } = {}
+function readHeader(src: Source, via: ImportCallSite[], vars: Vars, ctx: Context, subflow: boolean): { appId?: string; appIdText?: string; name?: string; tags?: string[] } {
+  const out: { appId?: string; appIdText?: string; name?: string; tags?: string[] } = {}
   if (src.header === undefined) return out
   const { map, doc } = src.header
   for (const pair of map.items) {
@@ -406,9 +430,10 @@ function readHeader(src: Source, via: ImportCallSite[], vars: Vars, ctx: Context
           const appId = requireString(substitute(value, vars), 'appId')
           // A subflow for another app (Settings, say) would have its bare clearState and launchApp act on the app under test.
           if (subflow && ctx.appId !== undefined && appId !== ctx.appId) {
-            throw new Gap('unsupported-option', `the subflow is for ${appId}, not ${ctx.appId}; tapflow drives only the app under test`)
+            throw new Gap('unsupported-option', `the subflow is for ${appId}, not ${ctx.appIdText}; tapflow drives only the app under test`)
           }
           out.appId = appId
+          out.appIdText = String(value)
           break
         }
         case 'name':
@@ -439,7 +464,7 @@ function readHeader(src: Source, via: ImportCallSite[], vars: Vars, ctx: Context
             headerRemoved(ctx, src, via, pair.key as Node, key, `an empty "${key}" runs nothing`)
             break
           }
-          ctx.sourceAssertions += assertionsIn(value, src.file, ctx)
+          ctx.sourceAssertions += assertionsIn(value, src.file, vars, ctx)
           throw new Gap('no-step', `tapflow has no "${key}" hook; its commands would have to move into the flow`)
         // A web flow's start page: tapflow drives apps.
         case 'url': throw new Gap('unsupported-option', 'tapflow drives apps, so a web flow\'s "url" cannot be converted')
@@ -451,7 +476,7 @@ function readHeader(src: Source, via: ImportCallSite[], vars: Vars, ctx: Context
       if (!(e instanceof Gap)) throw e
       const keyNode = pair.key as Node
       const end = (pair.value as Node | null)?.range?.[1] ?? keyNode.range?.[1]
-      ctx.items.push({ kind: 'gap', command: key, reason: e.reason, text: sourceSpan(src, keyNode.range?.[0], end, pair.value as Node | null), detail: scrub(e.message, vars), origin: originOf(keyNode, src, via) })
+      ctx.items.push({ kind: 'gap', command: key, reason: e.reason, text: sourceSpan(src, keyNode.range?.[0], end, pair.value as Node | null), detail: scrub(e.message, value, vars), origin: originOf(keyNode, src, via) })
     }
   }
   return out
@@ -462,19 +487,37 @@ function headerRemoved(ctx: Context, src: Source, via: ImportCallSite[], keyNode
 }
 
 /**
- * A detail with each variable's value put back as the `${NAME}` it came from. A report may be committed, and a value
- * passed at import time, or one set in `env` that `inputText` may type as a secret, is not meant for it.
+ * A detail with each field of the command that holds a `${NAME}` put back as it was written. A report may be
+ * committed, and a value passed at import time, or one set in `env` that `inputText` may type as a secret, is not
+ * meant for it. Only fields that held a variable are put back, so a literal argument that happens to equal a
+ * variable's value is quoted as it is, and a field is put back whole, so a value with text around it (`X${KEY}Y`)
+ * goes too.
  */
-function scrub(message: string, vars: Vars): string {
-  let out = message
-  for (const v of Object.values(vars)) {
-    if (v.binding.kind === 'mixed' || v.value === undefined || v.value === '') continue
-    const name = v.binding.name
-    // Whole values only, so a short one (`1`) is not taken out of the middle of a number in the message.
-    const escaped = v.value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
-    out = out.replace(new RegExp(`(?<![A-Za-z0-9])${escaped}(?![A-Za-z0-9])`, 'g'), () => `\${${name}}`)
+function scrub(message: string, raw: unknown, vars: Vars): string {
+  const written = new Map<string, string>()
+  const collect = (v: unknown): void => {
+    if (typeof v === 'string') {
+      if (!VARIABLE_START.test(v)) return
+      let value: unknown
+      try {
+        value = substitute(v, vars)
+      } catch {
+        // A variable that cannot be substituted put nothing in the message; the gap names it.
+        return
+      }
+      if (typeof value === 'string' && value !== '' && value !== v) written.set(value, v)
+    } else if (Array.isArray(v)) {
+      v.forEach(collect)
+    } else if (isRecord(v)) {
+      Object.values(v).forEach(collect)
+    }
   }
-  return out
+  collect(raw)
+  if (written.size === 0) return message
+  // In one pass, so text put back is not read again, and longest first, so a field whose value holds a shorter one's
+  // is put back whole. Not out of the middle of a word or number, so a short value (`1`) leaves `101` alone.
+  const values = [...written.keys()].sort((a, b) => b.length - a.length).map((v) => v.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'))
+  return message.replace(new RegExp(`(?<![A-Za-z0-9])(?:${values.join('|')})(?![A-Za-z0-9])`, 'g'), (value) => written.get(value) ?? value)
 }
 
 function convertList(commands: Node, src: Source, via: ImportCallSite[], vars: Vars, ctx: Context): void {
@@ -506,7 +549,7 @@ function convertList(commands: Node, src: Source, via: ImportCallSite[], vars: V
     if (ASSERTIONS.has(name)) ctx.sourceAssertions++
     // Past the step limit nothing more is written out, but every command is still listed and its assertions counted.
     if (ctx.overflow) {
-      ctx.sourceAssertions += nestedAssertions(name, arg, src.file, ctx)
+      ctx.sourceAssertions += nestedAssertions(name, arg, src.file, vars, ctx)
       ctx.items.push({ kind: 'gap', command: name, reason: 'unsupported-option', text: at.text, detail: `not converted: ${ctx.overflowDetail}`, origin: at.origin })
       continue
     }
@@ -518,8 +561,8 @@ function convertList(commands: Node, src: Source, via: ImportCallSite[], vars: V
     } catch (e) {
       if (!(e instanceof Gap)) throw e
       // The assertions a gap holds (a conditional runFlow's, say) are lost with it, and counted so the loss shows.
-      ctx.sourceAssertions += nestedAssertions(name, arg, src.file, ctx)
-      ctx.items.push({ kind: 'gap', command: name, reason: e.reason, text: at.text, detail: scrub(e.message, vars), origin: at.origin })
+      ctx.sourceAssertions += nestedAssertions(name, arg, src.file, vars, ctx)
+      ctx.items.push({ kind: 'gap', command: name, reason: e.reason, text: at.text, detail: scrub(e.message, arg, vars), origin: at.origin })
     }
   }
 }
@@ -527,33 +570,37 @@ function convertList(commands: Node, src: Source, via: ImportCallSite[], vars: V
 /**
  * The assertion commands in a list of commands that will not be converted, counted as they would run: the commands
  * a `repeat`, `retry` or `runFlow` holds and those of a subflow file it names, a fixed-count repeat once per pass and
- * anything conditional once. Only commands count, never a selector's text. A subflow that cannot be read cannot be
- * counted.
+ * anything conditional once. Only commands count, never a selector's text. A repeat's count is read with the
+ * variables in scope where it runs, as a converted repeat's is. A subflow that cannot be read cannot be counted.
  */
-function assertionsIn(commands: unknown, file: string, ctx: Context, seen = new Set(ctx.stack)): number {
+function assertionsIn(commands: unknown, file: string, vars: Vars, ctx: Context, seen = new Set(ctx.stack)): number {
   if (!Array.isArray(commands)) return 0
   let n = 0
   for (const command of commands) {
     if (typeof command === 'string') {
       if (ASSERTIONS.has(command)) n++
     } else if (isRecord(command)) {
-      for (const [name, arg] of Object.entries(command)) n += (ASSERTIONS.has(name) ? 1 : 0) + nestedAssertions(name, arg, file, ctx, seen)
+      for (const [name, arg] of Object.entries(command)) n += (ASSERTIONS.has(name) ? 1 : 0) + nestedAssertions(name, arg, file, vars, ctx, seen)
     }
   }
   return n
 }
 
 /** The assertions a command runs inside it, itself not included. */
-function nestedAssertions(name: string, arg: unknown, file: string, ctx: Context, seen = new Set(ctx.stack)): number {
+function nestedAssertions(name: string, arg: unknown, file: string, vars: Vars, ctx: Context, seen = new Set(ctx.stack)): number {
   if (name !== 'runFlow' && name !== 'repeat' && name !== 'retry') return 0
-  let n = isRecord(arg) ? assertionsIn(arg.commands, file, ctx, seen) : 0
+  // What a runFlow passes is read against the caller's variables, as when it is converted.
+  const callVars = name === 'runFlow' && isRecord(arg) ? passedVars(vars, arg.env) : vars
+  let n = isRecord(arg) ? assertionsIn(arg.commands, file, callVars, ctx, seen) : 0
   const target = typeof arg === 'string' && name === 'runFlow' ? arg : isRecord(arg) && typeof arg.file === 'string' ? arg.file : undefined
   if (target !== undefined && !target.includes('${')) {
     try {
       const sub = subflowFile(file, target, ctx.root)
       const resolved = path.resolve(ctx.root, sub)
+      // A file's total holds for the variables it was counted with; the file's own env is the same on every call.
+      const totalKey = `${resolved}\n${varsSignature(callVars)}`
       // `seen` is the chain of files being counted, so a cycle stops; a subflow called twice adds its total twice.
-      const known = ctx.assertionTotals.get(resolved)
+      const known = ctx.assertionTotals.get(totalKey)
       if (seen.has(resolved)) {
         ctx.cuts.push(resolved)
       } else if (known !== undefined && known.cutAt.every((f) => seen.has(f)) && !known.within.some((f) => seen.has(f))) {
@@ -566,11 +613,17 @@ function nestedAssertions(name: string, arg: unknown, file: string, ctx: Context
         const enteredBefore = ctx.entered.length
         let total = 0
         try {
-          const parsed = parseMaestroFile(sub, ctx.readFile(sub))
+          const parsed = parseMaestroFile(sub, ctx.readFile(sub), ctx.root)
           if (!ctx.files.includes(sub)) ctx.files.push(sub)
+          let subVars = callVars
+          try {
+            subVars = layerVars(callVars, headerEnv(parsed))
+          } catch {
+            // An env that cannot be read is a gap where the subflow is converted; counted with the caller's variables.
+          }
           const header = parsed.header === undefined ? undefined : (js(parsed.header.map, parsed.header.doc) as Record<string, unknown>)
-          total += assertionsIn(header?.onFlowStart, sub, ctx, seen) + assertionsIn(header?.onFlowComplete, sub, ctx, seen)
-          if (parsed.commands !== undefined) total += assertionsIn(js(parsed.commands.node, parsed.commands.doc), sub, ctx, seen)
+          total += assertionsIn(header?.onFlowStart, sub, subVars, ctx, seen) + assertionsIn(header?.onFlowComplete, sub, subVars, ctx, seen)
+          if (parsed.commands !== undefined) total += assertionsIn(js(parsed.commands.node, parsed.commands.doc), sub, subVars, ctx, seen)
         } catch {
           // Unreadable: its assertions cannot be counted, and the gap that skipped it already says so.
         } finally {
@@ -581,15 +634,46 @@ function nestedAssertions(name: string, arg: unknown, file: string, ctx: Context
         const within = [...new Set(ctx.entered.splice(enteredBefore))]
         ctx.cuts.push(...cutAt)
         ctx.entered.push(resolved, ...within)
-        ctx.assertionTotals.set(resolved, { total, cutAt, within })
+        ctx.assertionTotals.set(totalKey, { total, cutAt, within })
         n += total
       }
     } catch {
       // Unreadable: its assertions cannot be counted, and the gap that skipped it already says so.
     }
   }
-  if (name === 'repeat' && isRecord(arg) && arg.while === undefined && /^\d+$/.test(String(arg.times).trim())) n *= Number(String(arg.times).trim())
+  if (name === 'repeat' && isRecord(arg) && arg.while === undefined) n *= passes(arg.times, vars)
   return n
+}
+
+/** The variables a runFlow call defines over the caller's; the caller's alone when what it passes cannot be read. */
+function passedVars(vars: Vars, env: unknown): Vars {
+  try {
+    return layerVars(vars, stringEnv(env))
+  } catch {
+    // The call is a gap where it is converted, which says why.
+    return vars
+  }
+}
+
+/** The values a set of variables holds, as text that is the same for the same values. */
+function varsSignature(vars: Vars): string {
+  return JSON.stringify(Object.keys(vars).sort().map((k) => [k, vars[k].value ?? null]))
+}
+
+/** A repeat's `times` as `repeat` reads it, `${NAME}` filled. */
+function repeatCount(times: unknown, vars: Vars): string {
+  return String(substitute(typeof times === 'number' ? String(times) : times, vars)).trim()
+}
+
+/** How many passes a fixed-count repeat makes; once when its count cannot be read, as anything conditional is. */
+function passes(times: unknown, vars: Vars): number {
+  try {
+    const count = repeatCount(times, vars)
+    return /^\d+$/.test(count) ? Number(count) : 1
+  } catch {
+    // An unset or scripted count is a gap where the repeat is converted.
+    return 1
+  }
 }
 
 /** The value of `key` in a mapping, the last one when the key is written twice, as Maestro's parser reads it. */
@@ -650,26 +734,29 @@ function runFlow(rawArg: unknown, argNode: Node | null, at: At, vars: Vars, ctx:
   }
 
   const subFile = subflowFile(at.src.file, target, ctx.root)
+  // An absolute path is named as the report names the file, relative to the root.
+  const shown = path.isAbsolute(target) ? subFile : target
   const resolved = path.resolve(ctx.root, subFile)
   if (ctx.stack.includes(resolved)) {
-    throw new Gap('unreadable', `"runFlow" ${target} runs itself through ${ctx.stack.map((f) => path.basename(f)).join(' → ')}`)
+    throw new Gap('unreadable', `"runFlow" ${shown} runs itself through ${ctx.stack.map((f) => path.basename(f)).join(' → ')}`)
   }
   let sub: Source
   try {
-    sub = parseMaestroFile(subFile, ctx.readFile(subFile))
+    sub = parseMaestroFile(subFile, ctx.readFile(subFile), ctx.root)
   } catch (e) {
-    throw new Gap('unreadable', `subflow ${target}: ${e instanceof Gap ? e.message : `cannot read it (${(e as Error).message})`}`)
+    throw new Gap('unreadable', `subflow ${shown}: ${e instanceof Gap ? e.message : `cannot read it (${(e as Error).message})`}`)
   }
   if (!ctx.files.includes(subFile)) ctx.files.push(subFile)
-  if (sub.commands === undefined) throw new Gap('unreadable', `subflow ${target} has no commands`)
+  if (sub.commands === undefined) throw new Gap('unreadable', `subflow ${shown} has no commands`)
   // Maestro defines variables in the order it runs: the caller's, then what runFlow passes, then the subflow's own
   // env, so a subflow's constants win over the parent's of the same name, as its docs say.
   const subVars = layerVars(callVars, headerEnv(sub))
   // A subflow for another app (Settings, say) would have its clearState and launchApp act on the app under test, so
   // none of it is converted.
   const subAppId = sub.header === undefined ? undefined : (js(sub.header.map, sub.header.doc) as Record<string, unknown>).appId
+  // Named as written, since the call's own fields do not hold these values for the detail to be put back from.
   if (subAppId !== undefined && ctx.appId !== undefined && substitute(subAppId, subVars) !== ctx.appId) {
-    throw new Gap('unsupported-option', `subflow ${target} is for ${String(substitute(subAppId, subVars))}, not ${ctx.appId}; tapflow drives only the app under test`)
+    throw new Gap('unsupported-option', `subflow ${shown} is for ${String(subAppId)}, not ${ctx.appIdText}; tapflow drives only the app under test`)
   }
   const via = [...at.via, { file: at.origin.file, ...(at.origin.line !== undefined ? { line: at.origin.line } : {}) }]
   flush(ctx, at)
@@ -687,12 +774,16 @@ function runFlow(rawArg: unknown, argNode: Node | null, at: At, vars: Vars, ctx:
  * names an absolute path. With `/` on every platform, so a report written on Windows reads as one from a Mac.
  */
 function subflowFile(from: string, target: string, root: string): string {
-  let file = path.normalize(path.join(path.dirname(from), target))
-  if (path.isAbsolute(target)) {
-    file = path.relative(root, target)
-    if (path.isAbsolute(file)) throw new Gap('unsupported-option', 'the subflow is on another drive than the import, so its path cannot be reported without exposing it')
-  }
-  return file.split(path.sep).join('/')
+  if (!path.isAbsolute(target)) return path.normalize(path.join(path.dirname(from), target)).split(path.sep).join('/')
+  const file = rootRelative(root, target)
+  if (file === undefined) throw new Gap('unsupported-option', 'the subflow is on another drive than the import, so its path cannot be reported without exposing it')
+  return file
+}
+
+/** An absolute path relative to the root, with `/`; none when it is on another drive. */
+function rootRelative(root: string, file: string): string | undefined {
+  const rel = path.relative(root, file)
+  return path.isAbsolute(rel) ? undefined : rel.split(path.sep).join('/')
 }
 
 /** Maestro resolves a subflow's path as written, before any variable is defined, so `${NAME}` there is never filled. */
@@ -710,10 +801,11 @@ function repeat(rawArg: unknown, argNode: Node | null, at: At, vars: Vars, ctx: 
   rejectOptional(optional, at, 'repeat')
   rejectKeys(rest, 'repeat')
   if (times === undefined) throw new Gap('unsupported-option', 'a "repeat" without "times" or "while" has no count to write out')
-  const count = String(substitute(typeof times === 'number' ? String(times) : times, vars)).trim()
+  const count = repeatCount(times, vars)
   const n = /^\d+$/.test(count) ? Number(count) : NaN
   if (!Number.isInteger(n) || n < 1) throw new Gap('unsupported-option', `"repeat" times must be a positive whole number (got ${String(times)})`)
-  if (n > MAX_REPEAT_TIMES) throw new Gap('unsupported-option', `"repeat" ${n} times is over ${MAX_REPEAT_TIMES}, each pass of which would be written out in the flow`)
+  // The count as written: one read from `${NAME}` is named by it, not by the number it holds.
+  if (n > MAX_REPEAT_TIMES) throw new Gap('unsupported-option', `"repeat" ${String(times)} times is over ${MAX_REPEAT_TIMES}, each pass of which would be written out in the flow`)
   if (!Array.isArray(commands)) throw new Gap('unreadable', '"repeat" needs a "commands" list')
   if (label !== undefined) removed(at, 'repeat', LABEL_DETAIL)
   const body = lastValue(argNode, 'commands') as Node
@@ -725,7 +817,7 @@ function repeat(rawArg: unknown, argNode: Node | null, at: At, vars: Vars, ctx: 
   }
   if (pass < n) {
     // Passes the step limit cut off are not written out, but they are listed, and their assertions counted.
-    ctx.sourceAssertions += (n - pass) * assertionsIn(commands, at.src.file, ctx)
+    ctx.sourceAssertions += (n - pass) * assertionsIn(commands, at.src.file, vars, ctx)
     ctx.items.push({ kind: 'gap', command: 'repeat', reason: 'unsupported-option', text: at.text, detail: `${n - pass} of its ${n} passes not converted: ${ctx.overflowDetail}`, origin: at.origin })
   }
 }
@@ -803,7 +895,8 @@ function convertCommand(name: string, rawArg: unknown, at: At, vars: Vars, ctx: 
       }
       const n = count === undefined || count === null ? DEFAULT_ERASE_CHARACTERS : Number(count)
       if (!Number.isInteger(n) || n < 1) throw new Gap('unsupported-option', '"eraseText" takes a positive number of characters')
-      if (n > MAX_ERASE_CHARACTERS) throw new Gap('unsupported-option', `"eraseText" ${n} is over ${MAX_ERASE_CHARACTERS} characters, each of which would be its own key press`)
+      // The field as given rather than the number read from it, so `scrub` can put a `${NAME}` back.
+      if (n > MAX_ERASE_CHARACTERS) throw new Gap('unsupported-option', `"eraseText" ${String(count)} is over ${MAX_ERASE_CHARACTERS} characters, each of which would be its own key press`)
       for (let i = 0; i < n; i++) step(ctx, at, { type: 'pressKey', code: 'Backspace' })
       return
     }
@@ -1172,7 +1265,8 @@ function flag(v: unknown, key: string): boolean | undefined {
   if (v === undefined || v === null) return undefined
   if (typeof v === 'boolean') return v
   if (typeof v === 'string' && /^(true|false)$/i.test(v.trim())) return v.trim().toLowerCase() === 'true'
-  throw new Gap('unsupported-option', `"${key}" must be true or false (got ${JSON.stringify(v)})`)
+  // Text as it is, not JSON-escaped, so `scrub` can put a `${NAME}` back.
+  throw new Gap('unsupported-option', `"${key}" must be true or false (got ${typeof v === 'string' ? `"${v}"` : JSON.stringify(v)})`)
 }
 
 /** `optional: true` lets a step fail; dropping it would make the converted step one that must pass. */

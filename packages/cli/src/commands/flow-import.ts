@@ -101,8 +101,8 @@ export async function cmdFlowImport(inputs: string[], opts: FlowImportOptions, c
   }
   // The same, for where a directory really is: a link inside the working directory can point out of it.
   for (const [dir, what] of [[outDir, `--out ${String(opts.out ?? DEFAULT_IMPORT_OUT)}`], [reportDir, IMPORT_REPORT_DIR]] as const) {
-    if (!within(realCwd(cwd), real(dir))) {
-      console.error(`✗ ${what} leads outside the working directory through a link; pass a directory inside it`)
+    if (!insideReally(cwd, dir)) {
+      console.error(`✗ ${what} leads outside the working directory, or nowhere, through a link; pass a directory inside it`)
       return EXIT_USAGE
     }
   }
@@ -144,6 +144,13 @@ export async function cmdFlowImport(inputs: string[], opts: FlowImportOptions, c
     }
     if (within(reportDir, p.output)) {
       console.error(`✗ ${display(p.output)} would be written among the reports in ${IMPORT_REPORT_DIR}; pass another --out`)
+      return EXIT_USAGE
+    }
+    // Each file, not only the two directories: a link below them (`.tapflow/import/e2e`), or the file itself as a
+    // link, would carry the write out of the working directory.
+    const astray = [p.report, p.output].find((f) => !insideReally(cwd, f))
+    if (astray !== undefined) {
+      console.error(`✗ ${display(astray)} leads outside the working directory, or nowhere, through a link; move the link, or pass another --out`)
       return EXIT_USAGE
     }
   }
@@ -246,19 +253,38 @@ function write(file: string, text: string, createOnly: boolean): void {
   fs.writeFileSync(file, text, { flag: createOnly ? 'wx' : 'w' })
 }
 
-/** Where `p` really is: the real path of its nearest existing ancestor, with the rest of it on top. */
-function real(p: string): string {
+/** Whether `p` is really inside `cwd`, after every link on the way to it, its own included. */
+function insideReally(cwd: string, p: string): boolean {
+  const r = real(p)
+  return r !== undefined && within(fs.realpathSync(cwd), r)
+}
+
+/**
+ * Where `p` really is: the real path of its nearest ancestor that is there, with the rest of it on top. A link counts
+ * as there even when it points nowhere, since a write would follow it; such a link has no real path, so `undefined`.
+ */
+function real(p: string): string | undefined {
   let existing = p
-  while (!fs.existsSync(existing)) {
+  while (!isThere(existing)) {
     const parent = path.dirname(existing)
     if (parent === existing) return p
     existing = parent
   }
-  return path.join(fs.realpathSync(existing), path.relative(existing, p))
+  try {
+    return path.join(fs.realpathSync(existing), path.relative(existing, p))
+  } catch {
+    // A link that points nowhere, or a loop of links.
+    return undefined
+  }
 }
 
-function realCwd(cwd: string): string {
-  return fs.realpathSync(cwd)
+function isThere(p: string): boolean {
+  try {
+    fs.lstatSync(p)
+    return true
+  } catch {
+    return false
+  }
 }
 
 function printResults(planned: Planned[], display: (p: string) => string): void {
@@ -323,11 +349,19 @@ function within(dir: string, p: string): boolean {
 function reportOwner(file: string): string | null | undefined {
   if (!fs.existsSync(file)) return undefined
   try {
-    const report = JSON.parse(fs.readFileSync(file, 'utf-8')) as { version?: unknown; source?: { format?: unknown; files?: unknown }; items?: unknown }
-    const files = report.source?.files
-    // Only a report this command writes has an owner; anything else at that path is no one's to replace.
-    if (report.version !== 1 || report.source?.format !== 'maestro' || !Array.isArray(report.items)) return null
-    return Array.isArray(files) && typeof files[0] === 'string' ? files[0] : null
+    const report = JSON.parse(fs.readFileSync(file, 'utf-8')) as {
+      version?: unknown
+      source?: { format?: unknown; files?: unknown }
+      complete?: unknown
+      assertions?: { source?: unknown; converted?: unknown }
+      items?: unknown
+    } | null
+    // Only a report this command writes has an owner, with every field it writes; anything else at that path is no
+    // one's to replace.
+    const files = report?.source?.files
+    if (report?.version !== 1 || report.source?.format !== 'maestro' || typeof report.complete !== 'boolean') return null
+    if (typeof report.assertions?.source !== 'number' || typeof report.assertions.converted !== 'number' || !Array.isArray(report.items)) return null
+    return Array.isArray(files) && files.length > 0 && files.every((f) => typeof f === 'string') ? (files[0] as string) : null
   } catch {
     return null
   }

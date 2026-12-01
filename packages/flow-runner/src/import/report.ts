@@ -48,8 +48,9 @@ export interface ImportReport {
   /**
    * Assertions in the source and in the converted steps, so lost ones show even when `complete` is true. Both count
    * what runs: an assertion in a subflow called twice, or in a `repeat` written out three times, counts each time.
-   * Inside a gap the commands are counted as they would run too: a fixed-count repeat once per pass, a subflow once
-   * per call, and a conditional body once.
+   * Inside a gap `source` counts the commands as they would run too: a fixed-count repeat once per pass, a subflow
+   * once per call, and a conditional body once. `converted` counts only steps written, so a conditional body's
+   * assertions are in `source` and not in `converted`.
    */
   assertions: { source: number; converted: number }
   items: ImportItem[]

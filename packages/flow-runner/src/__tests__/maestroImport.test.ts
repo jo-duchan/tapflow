@@ -514,6 +514,60 @@ tags:
     expect(calling('y.yaml')).toBe(2)
   })
 
+  it('puts back a field that held a variable whole, and quotes a literal that equals a variable\'s value as it is', () => {
+    const r = convert({ 'flow.yaml': 'appId: a\n---\n- pressKey: X${KEY}Y\n- pressKey: qz\n' }, 'flow.yaml', { KEY: 'qz' })
+    expect(gaps(r).map((g) => g.detail)).toEqual([expect.stringContaining('"X${KEY}Y"'), expect.stringContaining('"qz"')])
+    expect(JSON.stringify(gaps(r)[0])).not.toContain('XqzY')
+  })
+
+  it('names a variable where a detail would quote a value read as a number or escaped', () => {
+    const r = convert({ 'flow.yaml': 'appId: a\n---\n- eraseText: ${N}\n- launchApp:\n    clearState: ${F}\n- repeat:\n    times: ${N}\n    commands:\n      - back\n' }, 'flow.yaml', { N: '01500', F: 'a"hidden' })
+    expect(gaps(r).map((g) => g.detail)).toEqual([expect.stringContaining('${N}'), expect.stringContaining('"${F}"'), expect.stringContaining('${N}')])
+    expect(JSON.stringify(r.report)).not.toMatch(/1500|hidden/)
+  })
+
+  it('names the app a subflow is for as written, not as substituted', () => {
+    const r = convert({
+      'flow.yaml': 'appId: ${APP}\n---\n- runFlow: s.yaml\n',
+      's.yaml': 'appId: ${OTHER}\n---\n- back\n',
+    }, 'flow.yaml', { APP: 'com.hidden.app', OTHER: 'com.hidden.other' })
+    expect(gaps(r)[0].detail).toContain('is for ${OTHER}, not ${APP}')
+    expect(JSON.stringify(r.report)).not.toContain('com.hidden')
+  })
+
+  it('names a subflow given by an absolute path relative to the root in a gap\'s detail and text too', () => {
+    const files: Record<string, string> = {
+      'flow.yaml': 'appId: a\n---\n- runFlow:\n    file: "/suite/missing.yaml"\n- runFlow: /suite/self.yaml\n',
+      'self.yaml': '- runFlow: /suite/self.yaml\n',
+    }
+    const r = convertMaestroFlow('flow.yaml', { root: '/suite', readFile: (f) => files[f] ?? (() => { throw new Error(`ENOENT: ${f}`) })() })
+    expect(gaps(r).map((g) => [g.text, g.detail])).toEqual([
+      ['- runFlow:\n    file: missing.yaml', expect.stringMatching(/^subflow missing\.yaml: /)],
+      ['- runFlow: self.yaml', expect.stringMatching(/^"runFlow" self\.yaml runs itself/)],
+    ])
+    expect(JSON.stringify(r.report)).not.toContain('/suite')
+  })
+
+  it('names a file the default reader cannot read without its absolute path', () => {
+    const dir = mkdtempSync(path.join(tmpdir(), 'maestro-root-'))
+    writeFileSync(path.join(dir, 'flow.yaml'), 'appId: a\n---\n- runFlow: missing.yaml\n')
+    const r = convertMaestroFlow('flow.yaml', { root: dir })
+    rmSync(dir, { recursive: true, force: true })
+    expect(gaps(r)[0].detail).toBe('subflow missing.yaml: cannot read it (ENOENT: missing.yaml)')
+  })
+
+  it('reads a repeat\'s ${NAME} count when counting the passes the step limit cuts off, and what a runFlow passes', () => {
+    const r = convert({ 'flow.yaml': 'appId: a\n---\n- repeat:\n    times: 20\n    commands:\n      - eraseText: 1000\n      - repeat:\n          times: ${COUNT}\n          commands:\n            - assertVisible: A\n' }, 'flow.yaml', { COUNT: '2' })
+    expect(r.report.assertions.source).toBe(40)
+    const passed = one('- runFlow:\n    when:\n      visible: X\n    env:\n      N: 3\n    commands:\n      - repeat:\n          times: ${N}\n          commands:\n            - assertVisible: A\n')
+    expect(passed.report.assertions.source).toBe(3)
+    const sub = convert({
+      'flow.yaml': 'appId: a\n---\n- runFlow:\n    when:\n      visible: X\n    commands:\n      - runFlow:\n          file: s.yaml\n          env:\n            N: 2\n      - runFlow:\n          file: s.yaml\n          env:\n            N: 5\n',
+      's.yaml': '- repeat:\n    times: ${N}\n    commands:\n      - assertVisible: A\n',
+    })
+    expect(sub.report.assertions.source).toBe(7)
+  })
+
   it('keeps a number written with a leading zero as the text it is', () => {
     expect(one('- inputText: 0012\n').flow!.steps).toEqual([{ type: 'inputText', text: '0012' }])
   })
