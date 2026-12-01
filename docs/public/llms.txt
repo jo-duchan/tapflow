@@ -49,9 +49,9 @@
 ## Automation QA
 
 - [Automation QA](https://www.tapflow.dev/automation): Overview of replaying saved YAML flows with `tapflow flow run` and no AI model, mostly in CI: where flows come from (Flow Capture in Manual QA, AI Agent Flow Capture, by hand, or converted from Maestro), the results on Flow Runs, and running in CI.
-- [Flow Reference](https://www.tapflow.dev/automation/flows): The YAML flow format replayed deterministically by `tapflow flow run` with no LLM calls — file structure, every step type, selectors, converting Maestro flows with `tapflow flow import` and its report, running in CI, the link for watching a run, and how it relates to the `run_flow` MCP tool. (experimental)
+- [Flow Reference](https://www.tapflow.dev/automation/flows): The YAML flow format that `tapflow flow run` replays with no AI model: file structure, every step type, selectors, running flows and their exit codes, converting Maestro flows with `tapflow flow import` and its report, the link for watching a run, and how it differs from the `run_flow` MCP tool. (experimental)
 - [Flow Runs](https://www.tapflow.dev/automation/runs): The dashboard page for `tapflow flow run`'s records — CI and local runs apart, each flow's result, steps, the screen it failed on or ended on and a video of the whole flow, product vs environment failures, and a link to watch a run in progress. (experimental)
-- [Run Flows in CI](https://www.tapflow.dev/automation/ci): Replay saved flows in CI with `tapflow flow run` and no LLM calls (a GitHub Actions example on a self-hosted Mac runner), author those flows with an AI agent over MCP, and replay them inside an agent session with `run_flow`. (experimental)
+- [Run Flows in CI](https://www.tapflow.dev/automation/ci): Replay saved flows on every build in CI with `tapflow flow run`, which calls no AI model (a GitHub Actions job that uploads the build and runs the flows), and get those flows from Flow Capture, an AI agent or by hand. (experimental)
 
 ## Operate
 
