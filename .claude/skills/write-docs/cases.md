@@ -103,7 +103,8 @@
 
 ### 기대 동작의 should
 - 원문: "it should give you a link" → KO "알려 줄 것입니다"
-- 개선: "it gives you a link. If it does not, ask it for the `watchUrl`."
+- 개선: "it is instructed to give you a link. If you do not get one, ask it for the `watchUrl`." KO "알려 주도록 안내받습니다."
+- 이유: should는 지침이나 기대를 말한다. "~줄 것입니다"는 번역투이고, 현재형 단정("gives you", "알려 줍니다")은 보장으로 읽힌다. 아래 "독자의 행동을 바꾸지 않는 내부 동작" 사례와 같은 판단이다.
 
 ## KO 현지화
 

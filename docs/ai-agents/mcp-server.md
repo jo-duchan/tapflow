@@ -29,7 +29,7 @@ npm install -g @tapflowio/mcp-server
 
 ## Setup
 
-Every client registers the same command, `tapflow-mcp`. The examples pass the relay address and the token as environment variables. If you [keep the token in a file](#token-file), leave `TAPFLOW_TOKEN` out. The examples use `ws://localhost:4000`, a relay on the same computer. If the relay runs on another computer, use that computer's address instead: `ws://<host>:4000` on the same network, or the `wss://` address you set up with [External access](/operate/external-access).
+Every client registers the same command, `tapflow-mcp`. The examples pass the relay address and the token as environment variables. If you [keep the token in a file](#token-file), leave `TAPFLOW_TOKEN` out. The examples use `ws://localhost:4000`, a relay on the same computer. If the relay runs on another computer, use that computer's address instead: the `wss://` address you set up with [External access](/operate/external-access), or `ws://<host>:4000` on a network you trust. Over `ws://`, the token crosses the network unencrypted.
 
 ### Claude Code
 
@@ -174,7 +174,7 @@ Claude Code and VS Code add the server instructions to the AI agent's context, a
 
 When the AI agent starts testing, it is instructed to give you a link to watch the device it drives, live. If you do not get one, ask it for the `watchUrl`.
 
-A teammate can watch if they are signed in to the dashboard and their browser can open the link's address ([How the link address is chosen](#watch-link-address)). Up to 4 people can watch one device at a time. The dashboard has no list of watch pages, so the link is the only way in. Watching is read-only, with no sound.
+A teammate can watch if they are signed in to the dashboard and their browser can open the link's address ([How the link address is chosen](#watch-link-address)). Up to four watch pages (browser tabs) can be open on one device at a time. The dashboard has no list of watch pages, so the link is the only way in. Watching is read-only, with no sound.
 
 **Agent activity** beside the device lists what the AI agent does, in the order it happens:
 
@@ -202,7 +202,7 @@ get_run     → which step failed and why, the screen at that moment, and the fl
 run_flow    → replay the fixed flow on a device to check it
 ```
 
-- The recorded path is the one passed to `tapflow flow run`, relative to the directory the command ran in. For a CI run, that is the job's working directory, so the AI agent looks for the same path in its own checkout.
+- The recorded path is the one passed to `tapflow flow run`, relative to the directory the command ran in. For a CI run, that is the job's working directory, so the AI agent looks for the path from the same directory in its own checkout, which may be a subdirectory such as `apps/mobile`.
 - Run records are only read. The AI agent replays the flow itself with `run_flow`, and nothing re-runs the CI job.
 - `run_flow` does not take secrets, so a fixed flow that types a secret cannot be checked this way. Check it with `tapflow flow run` and `--secret` instead.
 - `get_run` returns screenshots of up to 4 failed flows, 4 MB in all, with the record. A passed flow's last screen and the videos are not included. Open the run's page at the result's `url` to see them.

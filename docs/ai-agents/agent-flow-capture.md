@@ -139,7 +139,7 @@ tapflow does not write a secret's value in the flow file. The flow keeps only an
 
 ## Edit a captured flow {#edit-a-captured-flow}
 
-If the flow types a secret, capture the test again instead of editing it. The AI agent checks an edited flow with `run_flow`, and `run_flow` does not take secrets.
+If the flow types a secret, the AI agent cannot check your edit, because it checks with `run_flow` and `run_flow` does not take secrets. Check the edited flow yourself with `tapflow flow run` and `--secret`, or capture the test again.
 
 A capture makes no `assertNotVisible` step (for an element that should be gone, such as a spinner) and no per-step `timeout`, except in the steps of a `run_flow` that the AI agent wrote. To add either, or to repair a flow that failed in CI, edit the YAML yourself or ask the AI agent to edit it.
 
