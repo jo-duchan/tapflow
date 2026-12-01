@@ -10,7 +10,7 @@ description: 주로 CI에서 tapflow flow run으로 저장된 YAML 플로우를 
 ## 플로우를 만드는 방법 {#where-flows-come-from}
 
 - **수동 QA에서**: 팀원이 QA 세션에서 탭, 스와이프, 텍스트 입력으로 수행한 동작을 [Flow Capture](/ko/testing/flow-capture)로 저장합니다. 내보내기 전에 기기에서 플로우를 재생해 확인합니다.
-- **AI 에이전트 QA에서**: AI 에이전트가 확인한 경로를 [AI 에이전트 Flow Capture](/ko/ai-agents/agent-flow-capture)로 저장합니다.
+- **AI 에이전트 QA에서**: AI 에이전트가 진행한 테스트를 [AI 에이전트 Flow Capture](/ko/ai-agents/agent-flow-capture)로 저장합니다.
 - **직접 작성**: [플로우 레퍼런스](/ko/automation/flows)의 형식에 맞춰 플로우를 작성하거나 저장된 플로우를 편집합니다.
 - **Maestro에서**: [`tapflow flow import`](/ko/automation/flows#importing-maestro-flows)로 Maestro 테스트를 변환합니다. tapflow에 대응하는 단계가 없는 명령이 있는 플로우는 무엇이 빠졌는지 적은 보고서로 남습니다.
 

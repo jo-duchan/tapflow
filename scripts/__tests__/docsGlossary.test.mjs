@@ -59,6 +59,7 @@ const FORBIDDEN = [
   // replay) are not here: "`tapflow doctor`를 다시 실행" and "릴레이를 재실행" are correct sentences, so only the
   // brief and review hold them.
   { re: /관전/g, use: '지켜보기 (watch)' },
+  { re: /기대 조건/g, use: '기대 요소 (expectation)' },
   // 비밀값 only: "비밀 값" (spaced) is also a correct phrase for a secret value in general, such as an env var.
   { re: /비밀값/g, use: '시크릿 (flow secret)' },
   { re: /(?<![A-Za-z0-9_.-])relays?(?![A-Za-z0-9_-])/gi, use: '릴레이' },

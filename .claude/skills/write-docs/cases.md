@@ -1,0 +1,159 @@
+<!-- Judgment cases for /write-docs. The writer reads them before writing, and scripts/translate.mjs adds them to every reviewer brief (the KO section also to the translation brief). Each case says why the fix is right and when it is not, so that a model learns the judgment rather than copying the surface. Add a case when a review finds a new kind of problem; change docs/AGENTS.md only when no principle there covers it. -->
+# 사례
+
+원칙을 실제 문장에 어떻게 적용했는지 모은 것이다. 같은 단어를 찾지 말고 같은 판단을 찾는다. "예외"에 적힌 상황에서는 같은 고침이 틀린다.
+
+## 정보 설계
+
+### 결과를 해석하고 같은 개념을 되풀이한 도입
+- 맥락: AI Agent Flow Capture 도입부. 독자는 개발자이고, 저장한 플로우를 믿어도 되는지 알고 싶다.
+- 원문: "Before it returns the flow, tapflow resets the device the way `tapflow flow run` does and replays the flow without an AI model. Only a flow whose replay passes is returned. A pass shows that every step could be done and that the elements the AI agent chose to check appeared."
+- 문제: 핵심(반환 전에 검증한다)이 조건절 뒤에 묻혔다. 무엇을 확인하는지 말하는 대신 통과가 무슨 뜻인지 해석한다. 반환, 통과, 수행할 수 있었다를 다섯 번 되풀이한다.
+- 개선: 목적 → 검증 절차 → 검증 범위와 경계로 문단을 나누고 "tapflow verifies each flow before it returns it."로 연다. 범위 문단에서는 무엇을 확인하는지 직접 쓰고, 확인하지 않는 것(좌표 기반 단계가 어디에 닿았는지)을 따로 쓴다.
+- 이유: 독자의 질문은 "무엇을 믿을 수 있나"이고 그 답은 확인 대상과 경계다.
+- 예외: 레퍼런스 표의 한 칸이라면 해석 없이 조건만 나열하는 편이 낫다.
+- 지켜야 할 의미: 통과한 플로우만 반환한다. 좌표 기반 단계는 확인 없이 보낸다. 기대 요소가 없으면 화면 변화를 확인하지 않는다.
+
+### 동작으로 연 기능 소개
+- 맥락: AI Agent Flow Capture 첫 문장. 독자는 이 기능을 쓸지 정하려는 개발자다.
+- 원문: "When an AI agent tests your app on a device, AI Agent Flow Capture saves the test the AI agent ran as a flow."
+- 문제: 기능이 하는 일(저장한다)을 조건절 뒤에 두어, AI 에이전트가 테스트하면 늘 저장되는 것처럼 읽힌다. 독자가 이 기능으로 얻는 것(다시 쓸 수 있는 테스트)은 말하지 않는다.
+- 개선: 독자가 할 수 있는 일과 그 가치로 연다. 예: "AI Agent Flow Capture lets you save a test an AI agent ran as a reusable flow." 저장이 언제 일어나는지는 그 조건을 다루는 문단에서 쓴다.
+- 이유: 첫 문단은 "이걸로 무엇을 할 수 있나"에 답한다(정보 설계 원칙). 동작 순서로 시작하면 독자는 그 동작이 자기에게 무슨 뜻인지 스스로 풀어야 한다.
+- 예외: 레퍼런스와 동작 원리 페이지는 동작 자체가 답이다. "lets you"를 모든 첫 문장의 틀로 쓰지 않는다. 같은 문형이 페이지마다 반복되면 그것도 상투다.
+- 지켜야 할 의미: 저장은 기록(`capture: true`)을 켠 테스트에만 일어난다. "reusable"이 재생 검증을 통과했다는 보장을 덧붙이지 않게 한다.
+
+### 독자의 행동을 바꾸지 않는 내부 동작
+- 맥락: MCP 서버의 지켜보기 절. 독자는 링크를 받아 화면을 보려는 사람이다.
+- 원문: "이 링크는 `connect_device`가 반환하는 `watchUrl`이며 도구 설명에는 링크를 전달하도록 적혀 있습니다."
+- 개선: "AI 에이전트는 테스트를 시작할 때 지켜보기 링크를 알려 주도록 안내받습니다. 링크를 받지 못했다면 `watchUrl`을 요청하세요."
+- 이유: 독자가 할 일은 링크를 못 받았을 때 요청하는 것 하나다. 필드가 어느 도구에서 오는지는 그 일을 바꾸지 않는다. 서버 지침 글자 수, 탭 4개 제한, `type_text`의 반환 필드도 같은 판단으로 뺐다.
+- 예외: MCP 도구 레퍼런스 표에서는 `watchUrl`을 반환한다는 사실이 곧 내용이다.
+- 지켜야 할 의미: 링크 전달은 지침이지 보장이 아니다. 내부 동작(어느 도구, 누가 적은 지침)은 빼도 되지만 "안내받는다"는 한정은 남는다. 이 사례의 첫 개선안은 한정까지 지워 "알려 줍니다"가 됐고, 2차 평가에서 같은 사실을 받은 작성자 둘이 모두 "gives it to you"로 썼다.
+
+### 절 안에서 다른 대상으로 갔다 오기
+- 원문: 지켜보기 화면을 설명하는 절 중간에 "팀원이 QA 세션의 기기 목록을 열면 사용 중으로 표시됩니다."
+- 개선: 그 문장은 기기 연결과 해제를 다루는 "일반적인 작업 순서"로 옮긴다.
+- 이유: 독자는 절 제목으로 내용을 예상한다. 대상이 바뀌면 지금 무엇을 읽는지 놓친다.
+
+### 첫 문단에 정의 끼우기
+- 원문: "확인한 경로는 단계를 담은 YAML 파일인 플로우로 저장해…"
+- 개선: 첫 문단은 "플로우로 저장해 CI에서 실행할 수 있습니다"까지 쓰고, 정의는 저장을 다루는 절에서 한다.
+- 예외: 개념 페이지의 첫 문단은 정의가 곧 핵심이다.
+
+### 설명과 어긋난 예제
+- 원문: "결과를 보여 주는 요소를 지정하세요"라고 쓴 페이지의 예제 프롬프트가 "check that the main screen loaded correctly".
+- 개선: 예제도 "the home screen shows the Welcome title".
+- 이유: 독자는 설명보다 예제를 복사한다.
+
+## 문장
+
+### 업계 용어를 풀어 쓴 과도한 단순화
+- 맥락: 캡처한 플로우 편집 절. 독자는 테스트 자동화를 하는 개발자다.
+- 원문: "replays the flow twice with `run_flow`, to catch a step that passes only sometimes."
+- 개선: "to catch a flaky step."
+- 이유: 이 독자에게 flaky는 정확하고 짧은 말이다. 풀어 쓰면 길어지고, 원인이 테스트 자체의 불안정성이라는 뜻이 흐려진다.
+- 예외: 팀원 가이드처럼 비개발자가 읽는 페이지에서는 "불안정한 테스트"로 쓴다.
+
+### 업계 용어 대신 만든 추상 개념
+- 원문: "A step's name is what the replay uses to find the step's target. It is an element's selector or a position on the screen."
+- 문제: 독자가 아는 selector와 좌표 대신 "이름"이라는 개념을 새로 세우고, 이름, 대상, 셀렉터, 위치의 관계를 독자가 맞춰야 한다.
+- 개선: "The replay finds each step's target by a selector or by screen coordinates."
+- 예외: 헤더 주석 문구(`Not named by …`)와 절 id(`how-steps-are-named`)는 제품과 링크에 있는 이름이라 바꾸지 않는다.
+
+### 기계적인 능동형으로 주어가 줄지어 반복됨
+- 원문: Secrets 목록의 "tapflow writes … / tapflow uses … / tapflow does not use … / tapflow names …"
+- 문제: "누가 하는지 드러낸다"를 문장마다 적용해 같은 주어가 네 번 이어진다. 행위자는 처음부터 하나뿐이었다.
+- 개선: 행위자가 같은 사실은 한 문장으로 합치거나, 대상을 주어로 세운다("A secret's value is used only for the verification and appears in neither the YAML nor the result.").
+- 예외: 행위자가 바뀌는 곳(독자가 하는 일과 AI 에이전트가 하는 일이 섞이는 절차)에서는 주어를 매번 드러낸다.
+
+### 한 생각을 둘로 끊기
+- 원문: "tapflow 에이전트는 시뮬레이터와 에뮬레이터를 실행하는 프로세스입니다. Mac에서 실행합니다."
+- 개선: "tapflow 에이전트는 시뮬레이터와 에뮬레이터를 실행하는 프로세스이며 보통 Mac에서 실행합니다."
+- 이유: 앞 문장의 주어를 이어 받는 짧은 문장은 흐름을 끊는다.
+
+### 하나를 가리키지 못하는 지시어
+- 원문: "다른 컴퓨터에 있는 릴레이에는 그 주소를 사용합니다." / EN "its header comment says so"
+- 개선: "릴레이가 다른 컴퓨터에 있으면 `TAPFLOW_RELAY_URL`에 그 컴퓨터의 주소를 넣으세요." / 무엇이 적히는지 명사로 쓴다.
+
+### 원인 하나만 가리키는 해결
+- 원문: "아직 릴레이에 접속할 수 없다면 외부 접속을 참고하세요."
+- 개선: "…운영자에게 문의하거나 외부 접속을 참고하세요."
+- 이유: 릴레이가 꺼졌을 수도, 네트워크 밖일 수도 있다.
+
+### 역할을 관계절로, 설정을 사람으로 열기
+- 원문: "운영자는 릴레이와, 기기가 실행되는 머신을 관리합니다. 운영자가 따로 설정할 것은 없습니다." / "AI 에이전트를 사용하는 사람이 자신의 컴퓨터에서 설정합니다."
+- 개선: "릴레이 쪽에서는 따로 설정할 것이 없습니다." / "설정은 AI 에이전트를 쓸 컴퓨터에서 합니다."
+
+### 독자가 고르지 않은 선택처럼 쓴 조건
+- 원문: "시나리오를 플로우로 저장하지 않고 CI에서 실행할 수도 있습니다"
+- 개선: "플로우가 없는 시나리오도 CI에서 실행할 수 있습니다"
+
+### 책임 주체가 흐린 데이터 안내
+- 원문: "MCP 서버로 다루는 내용이 네트워크 밖으로 나갑니다"
+- 개선: "AI 에이전트는 읽은 내용을 자기 모델로 보냅니다. Claude Code나 Codex처럼 클라우드 모델을 쓰면…"
+- 이유: 내용을 보내는 것은 tapflow가 아니라 AI 에이전트다.
+
+## 번역될 영어
+
+### 관계절과 모호한 동사
+- 원문: "Only a flow whose replay passes is returned." / "every step could be done" / "the way `tapflow flow run` does"
+- 개선: "tapflow returns the flow only if the replay passes." / 무엇을 확인하는지 말하는 동사 / "the same way as `tapflow flow run`"
+- 예외: 행위자가 중요하지 않은 결과 문장의 수동형은 괜찮다("The value is not written to the file.").
+
+### 기대 동작의 should
+- 원문: "it should give you a link" → KO "알려 줄 것입니다"
+- 개선: "it is instructed to give you a link. If you do not get one, ask it for the `watchUrl`." KO "알려 주도록 안내받습니다."
+- 이유: should는 지침이나 기대를 말한다. "~줄 것입니다"는 번역투이고, 현재형 단정("gives you", "알려 줍니다")은 보장으로 읽힌다. 아래 "독자의 행동을 바꾸지 않는 내부 동작" 사례와 같은 판단이다.
+
+## KO 현지화
+
+### 영어 구조를 따라간 범위 문장
+- 원문: "각 단계가 제한 시간 안에 자기 요소를 찾고 기대 요소가 모두 화면에 나타나면 재생이 통과합니다."
+- 문제: "자기 요소"는 한국어 기술 문서에서 쓰지 않는 말이다. "재생이 통과합니다"는 EN의 "the replay passes"를 옮긴 사물 주어다.
+- 개선 방향: tapflow가 재생하면서 무엇을 확인하는지로 쓴다. 예: "tapflow는 재생하면서 각 단계의 대상 요소를 제한 시간 안에 찾는지, 기대 요소가 모두 화면에 나타나는지 확인합니다."
+- 지켜야 할 의미: 좌표 기반 단계는 대상을 찾지 않으므로 이 확인에서 빠진다. 그 구분이 사라지면 안 된다.
+
+### 사물 주어
+- 원문: "CI는 저장한 플로우를 회귀 테스트로 실행할 수 있습니다."
+- 개선: "저장한 플로우는 CI에서 회귀 테스트로 실행할 수 있습니다."
+
+### 요청을 받는 행위자의 조사
+- 원문: "AI 에이전트에 테스트를 요청" → "AI 에이전트에게"
+- 예외: tapflow 에이전트는 프로세스라 "에"를 쓴다.
+
+### 조각 문장
+- 원문: "팀원 전체가 별도 설치 없이 확인할 수 있습니다. Xcode 없이."
+- 개선: 앞 문장에 잇거나 뺀다.
+
+### 시제
+- 원문: "AI 에이전트를 사용하는 사람" (이미 쓰는 사람) → "AI 에이전트를 쓸 컴퓨터에서"
+
+### 무엇인지 드러나지 않는 번역어
+- 원문: "기대 조건" → "기대 요소"(헤더 주석의 `expectation`)
+
+### 개발자 용어 자리에 들어간 일상어
+- 맥락: 2026-12-01 블라인드 평가. 두 하네스 모두에서 나왔다.
+- 원문: "플로우를 돌려줍니다", "기기를 놓으면", "YAML을 손으로 고칩니다", "텍스트를 가리는 필드", "평문을 평문으로 남깁니다", "자기 모델로 보냅니다"
+- 개선: "플로우를 반환합니다", "기기 연결을 해제하면", "YAML을 직접 편집합니다", "보안 입력 필드", "입력값을 평문으로 저장합니다", "사용하는 모델로 보냅니다"
+- 이유: 한국 개발자 문서에서 쓰는 말이 따로 있다. 일상어로 풀면 친절해지는 것이 아니라 무엇을 가리키는지 흐려진다. 용어집에 행이 있는 말은 지키고, 없으면 용어집에 행을 더한다.
+- 예외: 팀원 가이드처럼 비개발자가 읽는 페이지에서는 "기기를 다 쓰면"처럼 일상어가 맞을 수 있다.
+
+## 의미 대조
+
+### EN 표현으로 되돌린 의미 대조
+- 맥락: KO 리뷰 편집을 마친 뒤 EN과 뜻을 맞추는 단계.
+- 원문(리뷰 편집 후 KO): "AI 에이전트는 기기에 연결할 때 지켜보기 링크를 받으며 테스트를 요청한 사람에게 이 링크를 전달하도록 안내받습니다."
+- 문제가 된 고침: "서버 지침은 AI 에이전트에게 이 링크를 테스트를 요청한 사람에게 전달하라고 지시합니다." EN "Its instructions tell it to give the link…"의 구조를 되살렸다. 같은 단계가 "기대 요소로 드러나지 않는 화면 변화"를 EN "useful expectation"에 맞춰 "쓸모 있는 기대 요소가 없을 때"로 바꿨다.
+- 이유: "안내받는다"는 지침이지 보장이 아니라는 한정을 이미 지켰다. 바뀐 사실이 없으니 고칠 것이 없었다. 되돌린 문장은 메인테이너 평가에서 그 사례의 최하위로 꼽혔다.
+- 판단: 의미 대조가 지적할 것은 사실, 조건, 보장 범위, 관계의 변화다. 표현이 EN과 다르다는 것은 지적 대상이 아니다.
+- 예외: 표현 차이가 강도를 바꾸면 의미 변화다("~하려고" → "~가 없는지 확인", "can" → "합니다").
+- 지켜야 할 의미: 링크 전달은 지침이다. 기대 요소가 모두 이미 화면에 있었으면 그 단계의 화면 변화는 확인되지 않는다.
+
+## 외부 문서에서 본 판단
+
+원문을 옮기지 않고 판단만 적는다. 좋은 문서도 전부가 본보기는 아니다.
+
+- **Playwright, Generating tests (Recording a test):** 첫 문장은 독자가 할 일(run, perform actions), 둘째는 도구가 하는 일이다. 주어가 자연스럽게 번갈아 나온다. locator, assertion, flakiness는 정의 없이 쓴다. 독자가 아는 말이기 때문이다. "여러 요소가 맞으면 locator를 고친다"는 조건, 메커니즘, 이점(flakiness가 준다)을 한 문장에 묶는다. 서로 기대는 사실이라 나누지 않는다.
+- **Playwright, Retries (Introduction):** 세 문장으로 무엇인지, 언제 쓰는지(flaky할 때), 어디서 설정하는지를 말한다. 그다음 절에서야 내부(worker 프로세스)를 설명한다. 독자가 결과를 이해하는 데 필요하기 때문이다.
+- **React 한국어 문서, Effect로 동기화하기:** 소개가 상황 → "Effect를 사용하면 ~할 수 있습니다"의 가치 문장으로 끝난다. 제품 고유 용어 Effect는 번역하지 않고, 일반 개념(부수 효과)과 구분하는 메모를 한 번 단다. 다만 같은 페이지에도 "왜냐하면 … 발생합니다" 같은 번역투가 남아 있다.

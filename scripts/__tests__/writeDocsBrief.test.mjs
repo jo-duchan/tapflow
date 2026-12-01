@@ -26,11 +26,13 @@ const RULES = [
   '',
 ].join('\n')
 
-function run(rules) {
+const CASES = ['<!-- usage -->', '# 사례', '## 정보 설계', 'IA-CASE', '## KO 현지화', 'KO-CASE', '## 외부 문서에서 본 판단', 'EXT-CASE', ''].join('\n')
+
+function run(rules, cases = CASES) {
   const dir = mkdtempSync(join(tmpdir(), 'brief-'))
   try {
     const out = join(dir, 'brief.md')
-    brief(out, [PAGE], rules)
+    brief(out, [PAGE], rules, cases)
     return readFileSync(out, 'utf8')
   } finally {
     rmSync(dir, { recursive: true })
@@ -49,6 +51,17 @@ describe('brief', () => {
     const out = run(RULES)
     expect(out).toContain('| relay | 릴레이 | relay | 리레이 |\n| device | 기기 | device | 디바이스 |')
     expect(out).not.toContain('AFTER-TABLE')
+  })
+
+  it('gives the translator the KO localization cases and no other section of cases.md', () => {
+    const out = run(RULES)
+    expect(out).toContain('## KO 현지화 사례 (cases.md)\nKO-CASE')
+    expect(out).not.toContain('IA-CASE')
+    expect(out).not.toContain('EXT-CASE')
+    expect(() => run(RULES, CASES.replace('## KO 현지화', '## other'))).toThrow('## KO 현지화')
+    // KO as the last section: the slice runs to the end of the file and keeps its last character.
+    const last = run(RULES, ['## 정보 설계', 'IA-CASE', '## KO 현지화', 'KO-CASE-LAST'].join('\n'))
+    expect(last).toContain('KO-CASE-LAST')
   })
 
   it('appends the output format for each page and the English source', () => {

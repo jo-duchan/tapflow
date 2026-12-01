@@ -38,11 +38,13 @@ const LENSES = [
   '',
 ].join('\n')
 
-async function run(lens, rules = RULES, lenses = LENSES) {
+const CASES = ['<!-- usage -->', '# 사례', 'CASE-TEXT', ''].join('\n')
+
+async function run(lens, rules = RULES, lenses = LENSES, cases = CASES) {
   const dir = mkdtempSync(join(tmpdir(), 'review-'))
   try {
     const out = join(dir, 'brief.md')
-    await review(lens, out, [PAGE], rules, lenses)
+    await review(lens, out, [PAGE], rules, lenses, cases)
     return readFileSync(out, 'utf8')
   } finally {
     rmSync(dir, { recursive: true })
@@ -110,7 +112,7 @@ describe('review', () => {
     const dir = mkdtempSync(join(tmpdir(), 'review-'))
     try {
       const out = join(dir, 'brief.md')
-      await review('en-reader', out, [PAGE, 'ai-agents/exploratory-runs'], RULES, LENSES)
+      await review('en-reader', out, [PAGE, 'ai-agents/exploratory-runs'], RULES, LENSES, CASES)
       const lines = readFileSync(out, 'utf8').split('\n').filter((l) => l.startsWith('- /ai-agents/mcp-server — '))
       expect(lines).toHaveLength(1)
     } finally {
@@ -133,6 +135,17 @@ describe('review', () => {
   it('finds a lens section by its whole heading line', async () => {
     const decoy = LENSES.replace('## common', '### common\nDECOY\n## common')
     expect(await run('ko-reader', RULES, decoy)).not.toContain('DECOY')
+  })
+
+  it('gives every lens the cases without their usage comment, and refuses an empty file', async () => {
+    // Reviewers judge by the same cases the writer read; each case carries its reason and exceptions.
+    for (const lens of ['en-reader', 'ko-reader', 'ko-meaning']) {
+      const out = await run(lens)
+      expect(out).toContain('CASE-TEXT')
+      expect(out).not.toContain('<!-- usage -->')
+      expect(out).not.toMatch(/^# 사례$/m)
+    }
+    await expect(run('en-reader', RULES, LENSES, '<!-- only a comment -->\n')).rejects.toThrow('cases.md is empty')
   })
 
   it('throws on an unknown lens or a missing lens section', async () => {
