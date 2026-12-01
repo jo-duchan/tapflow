@@ -409,6 +409,31 @@ The exit codes (`0` passed, `1` a product failure, `2` an environment problem, `
 
 With a token, the run is recorded on the relay. Recording never changes the exit code. See [Run records](/automation/flows#run-records).
 
+## `tapflow flow import`
+
+Convert Maestro flows into tapflow flows. Nothing is run and no relay is needed.
+
+```sh
+tapflow flow import --from maestro .maestro/
+```
+
+| Option | Default | Description |
+|--------|---------|-------------|
+| `--from <format>` | — | Format of the flows to convert. Required. Only `maestro` for now. |
+| `--out <dir>` | `.tapflow/flows` | Where converted flows are written: inside the working directory, and not inside `.tapflow/import`. Each keeps its path relative to the inputs. |
+| `--env <KEY=VALUE>` | — | Value for `${KEY}` in the source flows. Repeat for more than one. A flow's own `env` wins over it, as in Maestro. |
+| `--overwrite` | — | Replace the flows and reports an earlier import of the same flows wrote. Without it, if an output already exists, the import stops before writing anything. A flow it did not write, such as one written by hand, is never replaced. When a flow now has a gap, its report is replaced and the flow an earlier import wrote stays in place, still run by `flow run`. |
+
+A `.yaml` or `.yml` file given on the command line is one flow to convert, and so is each such file directly in a given directory. `config.yaml` is not read, so its `flows` patterns and tag filters do not narrow the import. A subflow kept beside the flows is converted as a flow of its own unless you name the flows to import. `runFlow` subflows are inlined into the flow that runs them. Every YAML file there is read as a Maestro flow, so name the directory that holds the flows rather than the repository root.
+
+Every flow gets a report in `.tapflow/import/`, at the flow file's path with `.report.json` in place of `.yaml`: a flow written to `.tapflow/flows/ios/login.yaml` is reported in `.tapflow/import/ios/login.report.json`, and one written to `e2e/login.yaml` in `.tapflow/import/e2e/login.report.json`. A flow file is written only when the report has no gap, because a flow missing a command could pass without the assertion that command made. See [Importing Maestro flows](/automation/flows#importing-maestro-flows) for what converts and what the report holds.
+
+| Exit code | Meaning |
+|-----------|---------|
+| `0` | Every flow converted |
+| `1` | At least one flow has a gap. Its report and the output say which commands. |
+| `2` | Usage error, a missing input, an output that already exists without `--overwrite`, a flow or report the import did not write, two outputs on one path, an output on a source file, or a write that failed. A failed write leaves the files written before it. |
+
 ## `tapflow token set`
 
 Store a token in the [token file](/ai-agents/mcp-server#token-file) the MCP server and `tapflow flow run` read. The relay is asked first, and a token it does not accept is not stored.

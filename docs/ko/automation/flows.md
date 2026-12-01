@@ -1,6 +1,6 @@
 ---
 title: 플로우 레퍼런스
-description: "tapflow flow run이 LLM 호출 없이 결정적으로 재생하는 YAML 플로우 형식입니다. 파일 구조, 단계 종류, 셀렉터, CI 실행, 실행을 지켜보는 링크를 다룹니다."
+description: "tapflow flow run이 LLM 호출 없이 결정적으로 재생하는 YAML 플로우 형식입니다. 파일 구조, 단계 종류, 셀렉터, tapflow flow import로 Maestro 플로우 변환하기, CI 실행, 실행을 지켜보는 링크를 다룹니다."
 status: experimental
 ---
 
@@ -377,13 +377,100 @@ CI가 결과를 판별할 수 있도록 종료 코드를 계약으로 고정했�
 ```text
 your-app/
 ├── .tapflow/
-│   └── flows/
-│       ├── login-smoke.yaml
-│       └── checkout.yaml
+│   ├── flows/
+│   │   ├── login-smoke.yaml
+│   │   └── checkout.yaml
+│   └── import/           ← tapflow flow import의 보고서
 └── ...
 ```
 
 에디터 자동완성을 위한 JSON Schema는 `@tapflowio/flow-runner` 패키지의 `schema/tapflow-flow.schema.json`에 함께 배포됩니다.
+
+## Maestro 플로우 가져오기 {#importing-maestro-flows}
+
+Maestro로 작성한 테스트는 [`tapflow flow import`](/ko/reference/cli#tapflow-flow-import)로 변환한 뒤 tapflow 플로우로 관리할 수 있습니다. Maestro 플로우마다 보고서가 만들어지고, 모든 명령이 변환된 플로우만 플로우 파일로 저장됩니다.
+
+```sh
+tapflow flow import --from maestro .maestro/
+```
+
+### 변환되는 명령 {#what-converts}
+
+| Maestro | 변환 결과 |
+|---------|-----------|
+| `launchApp` (`clearState: true`, `arguments` 포함) | `launchApp`. 상태를 지웠다면 그 앞에 `clearState`. Maestro는 앱을 열 때 모든 권한을 허용하지만 tapflow는 허용하지 않으므로, 권한 요청 창이 뜨면 다음 단계가 실패합니다. |
+| `clearState`, `tapOn`, `longPressOn`, `assertVisible`, `scroll`, `setOrientation: PORTRAIT` | 같은 이름의 단계. `longPressOn`은 Maestro처럼 3000ms 동안 누릅니다. |
+| `inputText` | `inputText`. 텍스트 전체가 `${NAME}` 하나라면 `inputText: { secret: NAME }`이 되어 값이 플로우에도 보고서에도 남지 않습니다. [비밀 값](#secrets)을 참고하세요. 비밀 값의 이름은 값이 온 곳을 따릅니다. `--env`로 받았거나 한 번도 정하지 않은 변수는 그 이름을 쓰고, `env`에 적은 값은 그 값을 정한 이름을 씁니다. |
+| `openLink` | `openUrl` |
+| `back` | `pressButton: back` |
+| `visible`을 쓰는 `extendedWaitUntil` | 같은 `timeout`을 쓰는 `assertVisible` |
+| `scrollUntilVisible` | `until`을 쓰는 `scroll`. Maestro의 `timeout`(없으면 20초)이 지나면 찾기를 멈추고, 그 전이라도 목록 끝에서 세 번 밀어도 움직이지 않으면 멈춥니다. tapflow는 중심에 닿을 수 있으면 일부가 잘린 요소에서도 멈추지만, Maestro는 요소 전체가 보일 때까지 스크롤합니다. |
+| `eraseText` | 글자 수만큼 `pressKey: Backspace` (수를 적지 않으면 Maestro처럼 50번) |
+| `pressKey` | `Enter`, `Backspace`, `Tab`만 |
+| `direction`을 쓰거나 `start`·`end`를 퍼센트로 쓴 `swipe` | 같은 지점 사이의 `swipe` |
+| `file`, `env`, `commands`를 쓰는 `runFlow` | 서브플로우의 단계를 펼쳐 넣음 |
+| `times`를 쓰는 `repeat` | 그 횟수만큼 명령을 반복해 적음(최대 100번) |
+
+그 밖의 `${NAME}` 값은 플로우의 `env`나 `--env`에서 채웁니다. 표현식은 `env` 값에 쓰는 Maestro의 기본값 형태 `${NAME || 'value'}`만 읽습니다.
+
+변환은 Maestro에서는 실패했을 곳에서 단계가 통과하는 일이 없도록 합니다. 그래서 일부 셀렉터는 더 엄격하게 바꾸고 일부는 변환하지 않습니다. 알려진 예외는 아래의 대기 시간과, 일부가 잘린 요소에서 멈추는 `scrollUntilVisible`입니다.
+
+- 모든 셀렉터는 Maestro가 요소를 찾는 시간인 17초 동안 기다립니다. 명령에 `timeout`이 있으면 그 값을 쓰고, `flow run --timeout`은 영향을 주지 않습니다. Maestro는 이 시간을 화면을 바꾼 마지막 명령부터 세므로 연이은 검증이 시간을 나눠 쓰지만, 변환한 검증은 각자 이 시간을 씁니다.
+- `text`는 `exact: true`를 쓴 `label`이 됩니다. Maestro의 text는 hint 텍스트도 찾고 대소문자도 무시하므로, hint로 찾던 요소나 대소문자가 다른 요소는 재생할 때 실패합니다. 이 내용은 그 단계의 보고서 항목에 적힙니다.
+- `id`는 적힌 그대로 옮깁니다. Android에서 tapflow는 `com.example.app:id/login`처럼 요소의 리소스 ID 전체를 비교하지만 Maestro는 `login`만으로도 찾습니다. 이런 ID로 변환한 탭은 패키지 이름을 붙이기 전까지 재생할 때 실패합니다.
+- Maestro는 `text`와 `id`를 정규식으로 읽으므로, 패턴은 문자 그대로의 텍스트일 때만 변환됩니다. `\(`처럼 이스케이프한 문자는 그 문자로, `.`은 점으로 읽습니다. Maestro는 `text`를 적힌 그대로도 비교하므로, `\` 없이 `?`, `(`, `)`, `+`만 든 텍스트는 적힌 그대로 비교합니다.
+
+### gap이 되는 명령 {#what-becomes-a-gap}
+
+변환할 수 없는 명령은 보고서에 `gap`으로 남고, 파일과 줄 번호와 원본 텍스트가 함께 적힙니다. `gap`이 있는 플로우는 플로우 파일이 만들어지지 않습니다. 다음이 `gap`이 됩니다.
+
+- tapflow에 대응하는 단계가 없는 명령(`takeScreenshot`, `hideKeyboard`, `copyTextFrom`, `doubleTapOn`, `retry` 등)과 스크립트(`evalScript`, `runScript`, `assertTrue`)
+- `while`을 쓰는 `repeat`, `when`을 쓰는 `runFlow`, `onFlowStart`·`onFlowComplete` 훅
+- `optional: true`. tapflow의 단계는 실행되거나 플로우를 실패시키거나 둘 중 하나입니다.
+- 대응하는 기능이 없는 셀렉터 옵션: 상대 위치(`below`, `above`, `leftOf`, `rightOf`), 계층(`childOf`, `containsChild`, `containsDescendants`), 상태(`enabled`, `checked`, `selected`, `focused`), 크기(`width`, `height`, `tolerance`), `traits`, `css`, `point`
+- `index`. Maestro는 화면 위치 순으로, tapflow는 트리 순서로 매치를 세기 때문에 같은 인덱스가 다른 요소를 누를 수 있습니다.
+- `assertNotVisible`, 그리고 `notVisible`을 쓰는 `extendedWaitUntil`. Maestro는 `text`와 `id`를 대소문자를 무시하고 비교하고 text는 hint 텍스트와도 비교하므로, 더 좁게 매칭하면 요소가 화면에 있는데도 이 검증이 통과할 수 있습니다.
+- `stopApp: false`, `clearKeychain`, `permissions`를 쓰거나, 다른 앱을 열거나, 설정 부분에 `appId`가 없는데 앱을 지정하는 `launchApp`. `PORTRAIT`가 아닌 `setOrientation`. 100이 아닌 `visibilityPercentage`나 `centerElement: true`를 쓰는 `scrollUntilVisible`
+- JavaScript 표현식인 `${...}`, 값이 없는 변수, 값을 적지 않은 `env` 키. `${...}`가 든 `runFlow` 파일 경로도 Maestro가 채우지 않으므로 `gap`이 됩니다. 변수와 다른 텍스트가 섞인 입력 텍스트는 비밀 값으로 바꿀 수 없어 `gap`이 되고, 한 플로우에서 비밀 값 이름 하나가 서로 다른 두 값을 가리켜도 `gap`이 됩니다.
+- `repeat`를 펼쳤을 때 10,000단계를 넘는 플로우
+
+`waitForAnimationToEnd`, `retryTapIfNoChange`, `scrollUntilVisible`의 `speed`처럼 Maestro가 기다리거나 다시 시도하는 방식만 바꾸는 옵션은 빼고 `removed`로 적습니다. tapflow는 셀렉터가 맞을 때까지 화면을 다시 읽고, 탭은 요소가 멈출 때까지 기다립니다. `optional: false`처럼 기본값으로 적은 옵션, 서브플로우의 `name`·`tags`, `jsEngine`, Maestro가 받아 두기만 하는 설정 키도 `removed`로 적습니다. 웹 플로우의 `url`은 `gap`이 됩니다.
+
+### 가져오기 보고서 {#import-report}
+
+보고서는 `.tapflow/import/` 아래, 플로우 파일의 경로에 `.yaml` 대신 `.report.json`을 붙인 위치에 씁니다([`tapflow flow import`](/ko/reference/cli#tapflow-flow-import) 참고). 원본의 명령 순서대로 변환된 단계, 뺀 명령, `gap`을 나열합니다.
+
+```json
+{
+  "version": 1,
+  "source": { "format": "maestro", "files": ["flows/login.yaml", "flows/common/auth.yaml"] },
+  "complete": false,
+  "assertions": { "source": 5, "converted": 3 },
+  "items": [
+    { "kind": "step", "step": { "tapOn": { "id": "login" } },
+      "origin": { "file": "flows/login.yaml", "line": 3 } },
+    { "kind": "removed", "command": "waitForAnimationToEnd", "reason": "implicit",
+      "detail": "tapflow reads the screen again until a selector matches, and a tap waits for its element to stop moving", "origin": { "file": "flows/login.yaml", "line": 5 } },
+    { "kind": "gap", "command": "repeat", "reason": "conditional",
+      "text": "- repeat:\n    while: …", "detail": "tapflow flows have no loops, so a \"repeat\" with \"while\" cannot be converted",
+      "origin": { "file": "flows/common/auth.yaml", "line": 12,
+                  "via": [{ "file": "flows/login.yaml", "line": 8 }] } }
+  ]
+}
+```
+
+| 필드 | 의미 |
+|------|------|
+| `complete` | `gap`이 하나도 없으면 `true`. 이때만 플로우 파일을 씁니다. |
+| `assertions` | `source`는 원본이 실행하는 검증 명령 수입니다(`gap` 안에 든 것 포함). 플로우가 실행되는 대로 셉니다. 서브플로우는 부를 때마다, `repeat`는 반복할 때마다, 조건부 본문은 한 번 셉니다. `converted`는 변환이 쓴 검증 단계 수입니다. 조건부 본문은 `gap`이라 그 안의 검증은 `source`에만 들어가고 `converted`에는 들어가지 않습니다. 두 수의 차이가 빠진 검증입니다. |
+| `items[].kind` | `step`(플로우 파일 형태로 적은 변환 단계), `removed`, `gap` |
+| `items[].reason` | `gap`이면 `no-step`, `unsupported-option`, `selector`, `script`, `conditional`, `unresolved-variable`, `unreadable` 중 하나. 뺀 명령이면 `implicit` |
+| `items[].text` | `gap`의 원본 텍스트 |
+| `items[].origin` | 파일과 줄 번호. `via`에는 그 항목을 펼쳐 넣은 `runFlow` 호출이 바깥쪽부터 차례로 담깁니다. |
+
+`run_flow`는 비밀 값을 받지 않으므로, `gap`이 있는 보고서에서는 비밀 값도 `gap`(`unresolved-variable`)이 됩니다.
+
+`gap`이 생긴 플로우라도 이전 가져오기가 쓴 플로우 파일이 있으면 그대로 둡니다. 이때 출력에 `flow run`이 그 파일을 계속 재생한다고 알려 줍니다.
 
 ## CI에서 실행
 

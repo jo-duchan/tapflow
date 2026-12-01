@@ -14,8 +14,11 @@ function selectorValue(s: Selector): unknown {
   }
 }
 
-/** A step as the YAML that `parseFlow` reads back into it: its action, and beside it what its touch brings (#1125). */
-function stepValue(step: Step): unknown {
+/**
+ * A step as the YAML that `parseFlow` reads back into it: its action, and beside it what its touch brings (#1125).
+ * `flow import` writes its report's steps in this form too (#1094), so a report reads like the flow it would become.
+ */
+export function stepValue(step: Step): unknown {
   const action = actionValue(step)
   return 'expect' in step && step.expect ? { ...(action as Record<string, unknown>), expect: step.expect } : action
 }

@@ -1,6 +1,6 @@
 ---
 title: Flow Reference
-description: "The YAML flow format that tapflow flow run replays deterministically with no LLM calls: file structure, step types, selectors, running in CI, and the link for watching a run."
+description: "The YAML flow format that tapflow flow run replays deterministically with no LLM calls: file structure, step types, selectors, converting Maestro flows with tapflow flow import, running in CI, and the link for watching a run."
 status: experimental
 ---
 
@@ -375,13 +375,100 @@ Keep flow files in your app repository under `.tapflow/flows/`. The runner accep
 ```text
 your-app/
 ├── .tapflow/
-│   └── flows/
-│       ├── login-smoke.yaml
-│       └── checkout.yaml
+│   ├── flows/
+│   │   ├── login-smoke.yaml
+│   │   └── checkout.yaml
+│   └── import/           ← reports from tapflow flow import
 └── ...
 ```
 
 A JSON Schema for editor autocomplete ships with the `@tapflowio/flow-runner` package at `schema/tapflow-flow.schema.json`.
+
+## Importing Maestro flows {#importing-maestro-flows}
+
+A suite written for Maestro can be converted with [`tapflow flow import`](/reference/cli#tapflow-flow-import) and then kept as tapflow flows. Each Maestro flow gets a report, and a flow file only when every command in it converted.
+
+```sh
+tapflow flow import --from maestro .maestro/
+```
+
+### What converts {#what-converts}
+
+| Maestro | Becomes |
+|---------|---------|
+| `launchApp` (with `clearState: true`, `arguments`) | `launchApp`, after `clearState` when it cleared state. Maestro allows every permission when it launches; tapflow does not, so a permission prompt fails the next step. |
+| `clearState`, `tapOn`, `longPressOn`, `assertVisible`, `scroll`, `setOrientation: PORTRAIT` | The step of the same name. `longPressOn` holds for 3000 ms, as Maestro does. |
+| `inputText` | `inputText`. Text that is a whole `${NAME}` becomes `inputText: { secret: NAME }`, so its value is in neither the flow nor the report. See [Secrets](#secrets). The secret is named after where the value comes from: `--env` or a variable never set keeps its own name, and a value written in an `env` keeps the name it was set under. |
+| `openLink` | `openUrl` |
+| `back` | `pressButton: back` |
+| `extendedWaitUntil` with `visible` | `assertVisible` with the same `timeout` |
+| `scrollUntilVisible` | `scroll` with `until`. The search ends when Maestro's `timeout` (20 s when it is not given) runs out, or sooner, at the end of the list, when three swipes move nothing. tapflow stops at an element whose centre it can reach, even when part of it is cut off, where Maestro keeps scrolling until the whole of it is in view. |
+| `eraseText` | `pressKey: Backspace`, once per character (50 when no count is given, as in Maestro) |
+| `pressKey` | `Enter`, `Backspace` and `Tab` only |
+| `swipe` with `direction`, or with `start` and `end` in percentages | `swipe` between the same points |
+| `runFlow` with `file`, `env` or `commands` | The subflow's steps, inlined |
+| `repeat` with `times` | Its commands, written out that many times (at most 100) |
+
+Other `${NAME}` values are filled in from the flow's `env` or from `--env`. The one expression read is Maestro's default, `${NAME || 'value'}` in an `env` value.
+
+The conversion aims never to let a step pass where Maestro's command would have failed, so some selectors are made stricter and some are not converted. The known exceptions are the timing below and `scrollUntilVisible` stopping at an element that is partly cut off:
+
+- Every selector waits 17 s, as long as Maestro looks for an element, unless the command gives its own `timeout`, whatever `flow run --timeout` says. Maestro counts that time from the last command that changed the screen, so assertions in a row share it there, while each converted assertion gets its own.
+- `text` becomes `label` with `exact: true`. Maestro's text also matches hint text and ignores case, so an element found by its hint or in another case fails on replay. The step's report item says so.
+- `id` is copied as written. On Android, tapflow matches an element's full resource ID, such as `com.example.app:id/login`, where Maestro also matches `login`. A converted tap with such an ID fails on replay until the package is added.
+- `text` and `id` are read as regular expressions in Maestro, so a pattern converts only when it is literal text. An escaped character such as `\(` is read as the character, and `.` as a dot. Maestro also matches `text` as written, so text with `?`, `(`, `)` or `+` in it and no `\` is matched as written.
+
+### What becomes a gap {#what-becomes-a-gap}
+
+A command that cannot be converted is a gap in the report, with its file, line and source text. A flow with a gap gets no flow file. These are gaps:
+
+- Commands with no tapflow step, such as `takeScreenshot`, `hideKeyboard`, `copyTextFrom`, `doubleTapOn` and `retry`, and scripts: `evalScript`, `runScript` and `assertTrue`.
+- `repeat` with `while`, `runFlow` with `when`, and `onFlowStart` / `onFlowComplete` hooks.
+- `optional: true`, since a tapflow step either runs or fails the flow.
+- Selector options with no counterpart: relative position (`below`, `above`, `leftOf`, `rightOf`), hierarchy (`childOf`, `containsChild`, `containsDescendants`), state (`enabled`, `checked`, `selected`, `focused`), size (`width`, `height`, `tolerance`), `traits`, `css` and `point`.
+- `index`, because Maestro counts matches by screen position and tapflow in tree order, so the same index could tap another element.
+- `assertNotVisible`, and `extendedWaitUntil` with `notVisible`. Maestro matches `text` and `id` ignoring case, and text also against hint text, so a narrower match could make these assertions pass while the element is on screen.
+- `launchApp` with `stopApp: false`, `clearKeychain` or `permissions`, for another app, or naming an app when the config section has no `appId`. `setOrientation` other than `PORTRAIT`. `scrollUntilVisible` with `visibilityPercentage` other than 100, or `centerElement: true`.
+- `${...}` that is a JavaScript expression, a variable that is not set, or an `env` key with no value. A `runFlow` file path with `${...}`, which Maestro does not fill either. Typed text that mixes a variable with other text, which cannot be a secret, and one secret name standing for two different values in a flow.
+- A flow that would be over 10,000 steps once its `repeat`s are written out.
+
+Options that only change how Maestro waits for or retries something, such as `waitForAnimationToEnd`, `retryTapIfNoChange` and `scrollUntilVisible`'s `speed`, are left out and listed as removed. tapflow reads the screen again until a selector matches, and a tap waits for its element to stop moving. So are options written as their default, such as `optional: false`, a subflow's `name` and `tags`, `jsEngine`, and config keys Maestro keeps without acting on them. A web flow's `url` is a gap.
+
+### The import report {#import-report}
+
+The report is written to `.tapflow/import/`, at the flow file's path with `.report.json` in place of `.yaml` (see [`tapflow flow import`](/reference/cli#tapflow-flow-import)). It lists the source's commands in order: each converted step, each removed command and each gap.
+
+```json
+{
+  "version": 1,
+  "source": { "format": "maestro", "files": ["flows/login.yaml", "flows/common/auth.yaml"] },
+  "complete": false,
+  "assertions": { "source": 5, "converted": 3 },
+  "items": [
+    { "kind": "step", "step": { "tapOn": { "id": "login" } },
+      "origin": { "file": "flows/login.yaml", "line": 3 } },
+    { "kind": "removed", "command": "waitForAnimationToEnd", "reason": "implicit",
+      "detail": "tapflow reads the screen again until a selector matches, and a tap waits for its element to stop moving", "origin": { "file": "flows/login.yaml", "line": 5 } },
+    { "kind": "gap", "command": "repeat", "reason": "conditional",
+      "text": "- repeat:\n    while: …", "detail": "tapflow flows have no loops, so a \"repeat\" with \"while\" cannot be converted",
+      "origin": { "file": "flows/common/auth.yaml", "line": 12,
+                  "via": [{ "file": "flows/login.yaml", "line": 8 }] } }
+  ]
+}
+```
+
+| Field | Meaning |
+|-------|---------|
+| `complete` | `true` when no item is a gap. Only then is the flow file written. |
+| `assertions` | `source` is how many assertion commands the source runs, those inside a gap included, counted as the flow would run: once per subflow call and per `repeat` pass, and a conditional body once. `converted` is how many assertion steps the conversion wrote. A conditional body is a gap, so its assertions count in `source` and not in `converted`, and the difference shows what was lost. |
+| `items[].kind` | `step` (a converted step, in the flow file's form), `removed` or `gap` |
+| `items[].reason` | For a gap: `no-step`, `unsupported-option`, `selector`, `script`, `conditional`, `unresolved-variable` or `unreadable`. For a removed command: `implicit`. |
+| `items[].text` | A gap's source, as written |
+| `items[].origin` | The file and line. `via` lists the `runFlow` calls that inlined it, outermost first. |
+
+In a report with gaps, a secret is a gap too (`unresolved-variable`), since `run_flow` does not take secrets.
+
+When a flow has a gap but an earlier import wrote its flow file, that file is left in place, and the output says `flow run` still replays it.
 
 ## Running in CI
 
