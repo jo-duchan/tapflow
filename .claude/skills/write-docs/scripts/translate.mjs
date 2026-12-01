@@ -3,12 +3,13 @@
 //
 //   node translate.mjs brief <out.md> <page>...   a self-contained brief: translate-brief.md beside this folder,
 //                                                 the sentence rules and glossary from docs/AGENTS.md, the KO
-//                                                 page titles for link text, the output format and the EN pages.
+//                                                 localization cases from cases.md, the KO page titles for link
+//                                                 text, the output format and the EN pages.
 //   node translate.mjs review <lens> <out.md> <page>...
 //                                                 a self-contained reviewer brief, lens en-reader | ko-reader |
 //                                                 ko-meaning: review-brief.md's common and lens sections, docs/
 //                                                 AGENTS.md's writing principles through the review checklist, the
-//                                                 translation rules (ko-reader), the title and H2s of every page
+//                                                 cases in cases.md, the translation rules (ko-reader), the title and H2s of every page
 //                                                 the pages link to (reader lenses), and the pages (EN, KO, both).
 //   node translate.mjs apply <translated.md>      write the KO pages, then put back what the translator must not
 //                                                 change, from the KO pages at git HEAD: link targets (KO
@@ -37,6 +38,7 @@ export const ROOT = execFileSync('git', ['rev-parse', '--show-toplevel'], { cwd:
 const DOCS = join(ROOT, 'docs')
 const TEMPLATE = join(HERE, '..', 'translate-brief.md')
 const REVIEW_TEMPLATE = join(HERE, '..', 'review-brief.md')
+const CASES = join(HERE, '..', 'cases.md')
 
 let mdPromise
 /** VitePress's markdown-it with the site's config (loaded the way VitePress loads it, so config.ts's TS is fine). */
@@ -248,11 +250,11 @@ export async function restore(translated, page, src = repoSources) {
   const span = (p, set) => { const sp = [...set].sort((a, b) => a - b); return sp.length ? [slice(p, { start: p.blocks[sp[0]].start, end: p.blocks[sp.at(-1)].end })] : [] }
   const tail = oSpecial.size ? span(o, oSpecial) : span(n, nSpecial)
   // KO's block has KO paths and KO ids, so an EN change to its block (a section moved again) cannot be merged
-  // mechanically. Keep KO's and say so; /write-docs §4 has the by-hand procedure.
+  // mechanically. Keep KO's and say so; /write-docs references/pages.md has the by-hand procedure.
   if (oSpecial.size) {
     const movedOf = async (t, rel) => { const q = await parse(t, rel); return span(q, special(q.blocks)).join('') }
     if ((await movedOf(src.enHead(page), `${page}.md`)) !== (await movedOf(src.enNow(page), `${page}.md`))) {
-      console.warn(`${page}: the moved-anchors block changed in EN since HEAD; KO keeps its old block. Update it by hand (/write-docs §4).`)
+      console.warn(`${page}: the moved-anchors block changed in EN since HEAD; KO keeps its old block. Update it by hand (/write-docs references/pages.md).`)
     }
   }
   const { fm, body } = splitFrontmatter(text)
@@ -335,8 +337,8 @@ function titlePairs() {
   return [...side.filter(([e, k]) => e !== k), ...pages.filter(([e, k]) => e && k && e !== k && !seen.has(e))]
 }
 
-/** `rules` is docs/AGENTS.md's text; tests pass their own. */
-export function brief(out, pages, rules = readFileSync(join(DOCS, 'AGENTS.md'), 'utf8')) {
+/** `rules` is docs/AGENTS.md's text, `cases` cases.md's; tests pass their own. */
+export function brief(out, pages, rules = readFileSync(join(DOCS, 'AGENTS.md'), 'utf8'), cases = readFileSync(CASES, 'utf8')) {
   let head = readFileSync(TEMPLATE, 'utf8')
   if (head.startsWith('<!--')) head = head.slice(head.indexOf('\n', head.indexOf('-->')) + 1) // drop the usage comment
   // A renamed heading would make indexOf answer -1 and the slice below quietly hand the translator the wrong text.
@@ -348,10 +350,15 @@ export function brief(out, pages, rules = readFileSync(join(DOCS, 'AGENTS.md'), 
   const sentences = rules.slice(rules.indexOf('### 문장'), rules.indexOf('#### 보조 본문')).replace('### 문장', '## 문장 원칙 (docs/AGENTS.md)')
   let table = rules.slice(rules.indexOf('| 개념 | KO 산문'))
   table = table.slice(0, table.indexOf('\n\n'))
+  // The translator gets the KO localization cases: principles alone did not carry how far to restructure a sentence.
+  const ko = /^## KO 현지화$/m.exec(cases)
+  if (!ko) throw new Error(`cases.md has no "## KO 현지화" section: update brief() in ${import.meta.filename}`)
+  const koRest = cases.slice(ko.index + ko[0].length)
+  const koCases = '## KO 현지화 사례 (cases.md)' + koRest.slice(0, koRest.search(/^## /m) < 0 ? undefined : koRest.search(/^## /m)).trimEnd()
   const titles = titlePairs().map(([e, k]) => `${e} → ${k}`).join(' / ')
   const outfmt = '## 출력 형식\n파일들을 아래처럼 이어서 출력하고, 그 밖의 설명은 쓰지 마라.\n\n' + pages.map((p) => `===== ko/${p}.md =====\n(파일 내용)\n`).join('')
   const body = '## 원문\n' + pages.map((p) => `===== ${p}.md =====\n` + readFileSync(join(DOCS, `${p}.md`), 'utf8')).join('')
-  writeFileSync(out, `${head.trimEnd()}\n\n${sentences.trimEnd()}\n\n## 용어집 (docs/AGENTS.md, KO 산문 열을 쓴다. 쓰지 않는 표기 열은 쓰지 마라)\n${table}\n\n## 한국어 페이지 제목 (링크 글자)\n${titles}\n\n${outfmt}\n${body}`)
+  writeFileSync(out, `${head.trimEnd()}\n\n${sentences.trimEnd()}\n\n${koCases}\n\n## 용어집 (docs/AGENTS.md, KO 산문 열을 쓴다. 쓰지 않는 표기 열은 쓰지 마라)\n${table}\n\n## 한국어 페이지 제목 (링크 글자)\n${titles}\n\n${outfmt}\n${body}`)
 }
 
 // Reviewer briefs were written by hand per review until 2026-11-30, and each lens got a different slice of the
@@ -391,8 +398,8 @@ async function linkedPaths(rel) {
   return out
 }
 
-/** `rules` is docs/AGENTS.md's text, `lenses` review-brief.md's; tests pass their own. */
-export async function review(lens, out, pages, rules = readFileSync(join(DOCS, 'AGENTS.md'), 'utf8'), lenses = readFileSync(REVIEW_TEMPLATE, 'utf8')) {
+/** `rules` is docs/AGENTS.md's text, `lenses` review-brief.md's, `cases` cases.md's; tests pass their own. */
+export async function review(lens, out, pages, rules = readFileSync(join(DOCS, 'AGENTS.md'), 'utf8'), lenses = readFileSync(REVIEW_TEMPLATE, 'utf8'), cases = readFileSync(CASES, 'utf8')) {
   const which = LENS_PAGES[lens]
   if (!which) throw new Error(`unknown lens "${lens}": use ${Object.keys(LENS_PAGES).join(', ')}`)
   // Headings are found as whole lines: `### common` or a mention in prose must not match `## common`.
@@ -431,7 +438,10 @@ export async function review(lens, out, pages, rules = readFileSync(join(DOCS, '
   }
   const linkedText = linked.length ? linked.map(([path, o]) => `- ${which.includes('ko') ? '/ko' : ''}${path} — ${o}`).join('\n') : '(없음)'
   const body = pages.flatMap((p) => which.map((l) => `===== ${lang(p, l)}.md =====\n` + readFileSync(join(DOCS, `${lang(p, l)}.md`), 'utf8'))).join('\n')
-  const parts = [section('common'), section(lens), '## 작성 규칙 (docs/AGENTS.md)\n' + writing, translation, lens === 'ko-meaning' ? '' : '## 링크된 페이지 (제목: 절 제목)\n' + linkedText, '## 리뷰할 페이지\n' + body]
+  // Each case carries its reason and its exceptions, so reviewers judge by the same cases the writer read.
+  const casesText = cases.replace(/^<!--[\s\S]*?-->\s*/, '').replace(/^# .*\n/, '').trim()
+  if (!casesText) throw new Error(`cases.md is empty: review() in ${import.meta.filename} gives its cases to every lens`)
+  const parts = [section('common'), section(lens), '## 작성 규칙 (docs/AGENTS.md)\n' + writing, '## 사례 (cases.md, 같은 판단을 찾는다)\n' + casesText, translation, lens === 'ko-meaning' ? '' : '## 링크된 페이지 (제목: 절 제목)\n' + linkedText, '## 리뷰할 페이지\n' + body]
   writeFileSync(out, parts.filter(Boolean).join('\n\n') + '\n')
 }
 

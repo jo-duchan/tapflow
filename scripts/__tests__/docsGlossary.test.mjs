@@ -59,6 +59,7 @@ const FORBIDDEN = [
   // not here: "`tapflow doctor`를 다시 실행" is a correct sentence, so only the brief and review hold it.
   { re: /재실행/g, use: '재생 (replay)' },
   { re: /관전/g, use: '지켜보기 (watch)' },
+  { re: /기대 조건/g, use: '기대 요소 (expectation)' },
   { re: /비밀값/g, use: '시크릿 (flow secret)' },
   { re: /(?<![A-Za-z0-9_.-])relays?(?![A-Za-z0-9_-])/gi, use: '릴레이' },
   { re: /(?<![A-Za-z0-9_.-])agents?(?![A-Za-z0-9_-])/gi, use: '에이전트' },

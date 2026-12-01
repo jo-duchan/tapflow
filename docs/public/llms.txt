@@ -43,7 +43,7 @@
 
 - [AI Agent QA](https://www.tapflow.dev/ai-agents): Overview of having an AI agent such as Claude Code test your app on iOS simulators and Android emulators over MCP: connecting an AI agent, testing and watching, saving the test as a flow, and running in CI.
 - [MCP Server](https://www.tapflow.dev/ai-agents/mcp-server): Install and configure @tapflowio/mcp-server. Supports Claude Code, Codex, Cursor, and any MCP-compatible client. Available tools: list_builds, list_devices, connect_device, disconnect_device, boot_device, shutdown_device, screenshot, query_ui_tree, tap, swipe, type_text, press_key, press_button, install_app, launch_app, run_flow, list_runs, get_run, get_testing_guide, list_captured_steps, capture_flow. connect_device returns a dashboard link for watching the device live. (experimental)
-- [AI Agent Flow Capture](https://www.tapflow.dev/ai-agents/agent-flow-capture): Save a test an AI agent ran on a device over MCP as a flow. The MCP server records the agent's taps and typing, and capture_flow resets the device as CI does, replays the flow, and returns it only if it passes. (experimental)
+- [AI Agent Flow Capture](https://www.tapflow.dev/ai-agents/agent-flow-capture): Save a test that an AI agent ran on a device as a reusable flow. tapflow resets the device, replays the flow without an AI model, and returns it only if it passes. (experimental)
 - [Exploratory Runs in CI](https://www.tapflow.dev/ai-agents/exploratory-runs): Run a scenario that has no flow yet in CI, with an AI agent (claude CLI + MCP) judging the screen on every run. Results can differ between runs and every run calls the model's API. Prerequisites and a GitHub Actions step. (experimental)
 
 ## Automation QA
