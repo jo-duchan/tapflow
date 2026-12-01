@@ -80,7 +80,7 @@ After a failure, the capture stays open, and the AI agent can try again in two w
 
 Save the YAML in your app repository, under `.tapflow/flows/` ([File location convention](/automation/flows#file-location-convention)). You can ask the AI agent to write the file, or copy the YAML from its answer. Then add `tapflow flow run` to a CI job ([Run flows in CI](/automation/ci)). For a flow with a secret, pass the value with `--secret` when you run it ([Secrets](#secrets)).
 
-The saved flow has already passed the replay. To change it, follow [Edit a captured flow](#edit-a-captured-flow), so that the AI agent replays it again.
+The saved flow has already passed the replay. To change it, follow [Edit a captured flow](#edit-a-captured-flow), so that the edited flow is replayed again before you keep it.
 
 The flow starts by clearing the app's data (`clearState`) and launching the app, so every run starts with an empty app data container. On iOS, `clearState` leaves the app's keychain items. `tapflow flow run` clears them too, with its device reset. `run_flow` does not. The flow also carries the build's bundle ID as `appId`. When you run the flow against a build with another bundle ID, `tapflow flow run` skips it and prints it as skipped, and `run_flow` with a `buildId` refuses it.
 
@@ -143,7 +143,7 @@ If the flow types a secret, the AI agent cannot check your edit, because it chec
 
 A capture makes no `assertNotVisible` step (for an element that should be gone, such as a spinner) and no per-step `timeout`, except in the steps of a `run_flow` that the AI agent wrote. To add either, or to repair a flow that failed in CI, edit the YAML yourself or ask the AI agent to edit it.
 
-Then ask the AI agent to check the edited flow. The MCP server's guidance tells it to:
+For a flow that types no secret, then ask the AI agent to check the edited flow. The MCP server's guidance tells it to:
 
 1. End the capture by passing `capture: false` to `connect_device`. While a capture is open, the MCP server refuses a `run_flow` that types text on the capture's device.
 2. Replay the flow twice with `run_flow`, to catch a flaky step, and keep the flow only if both replays pass.
