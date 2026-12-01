@@ -16,8 +16,10 @@ import type { GapReason, ImportCallSite, ImportItem, ImportOrigin, ImportReport 
  * reads the screen again until a selector matches, and a tap waits for its element to stop moving, but an assertion
  * can still match text shown mid-animation that Maestro would have waited past.
  *
- * A converted step must never pass where Maestro's command would have failed. Where the two match or wait
- * differently, the conversion is made stricter, so a difference fails on replay, or the command is a gap.
+ * A converted step aims never to pass where Maestro's command would have failed. Where the two match or wait
+ * differently, the conversion is made stricter, so a difference fails on replay, or the command is a gap. The known
+ * exceptions, accepted and documented in flows.md, are each selector's own wait and `scrollUntilVisible` stopping at
+ * an element cut off at an edge.
  *
  * Maestro is read, not run: `runFlow` subflows and a `repeat` with a fixed count are inlined, and `${NAME}` is
  * substituted here, once. Typed text is the exception: `inputText: ${NAME}` becomes a secret, so a password never

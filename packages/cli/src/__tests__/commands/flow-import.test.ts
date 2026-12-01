@@ -290,4 +290,17 @@ describe('cmdFlowImport', () => {
     write('m/login.yaml', '- launchApp\n')
     expect(await run(['m'], { from: 'maestro', env: 'not-a-pair' })).toBe(2)
   })
+
+  it('does not print the value of an --env pair it refuses, which may be a secret', async () => {
+    write('m/login.yaml', '- launchApp\n')
+    expect(await run(['m'], { from: 'maestro', env: 'API-KEY=sk_live_secret' })).toBe(2)
+    expect(logs.join('\n')).toContain('--env takes KEY=VALUE')
+    expect(logs.join('\n')).not.toContain('sk_live_secret')
+  })
+
+  it.runIf(process.platform === 'darwin' || process.platform === 'win32')('refuses an --out among the reports written in another case', async () => {
+    write('m/a.yaml', '- launchApp\n')
+    expect(await run(['m/a.yaml'], { from: 'maestro', out: '.Tapflow/Import' })).toBe(2)
+    expect(logs.join('\n')).toContain('where the reports go')
+  })
 })

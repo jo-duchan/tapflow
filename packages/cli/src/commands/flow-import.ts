@@ -95,7 +95,8 @@ export async function cmdFlowImport(inputs: string[], opts: FlowImportOptions, c
     console.error(`✗ --out ${String(opts.out)} is outside the working directory, where reports are kept in ${IMPORT_REPORT_DIR}; run the import from a directory that holds it`)
     return EXIT_USAGE
   }
-  if (within(reportDir, outDir)) {
+  // On the case-insensitive disks macOS and Windows default to, `.Tapflow/Import` is the report directory too.
+  if (within(fold(reportDir), fold(outDir))) {
     console.error(`✗ --out ${String(opts.out)} is inside ${IMPORT_REPORT_DIR}, where the reports go; write the flows elsewhere`)
     return EXIT_USAGE
   }
@@ -123,6 +124,12 @@ export async function cmdFlowImport(inputs: string[], opts: FlowImportOptions, c
     }
   }
 
+  // A flow on another drive has no path relative to the working directory, and a report must not name it absolutely.
+  if (files.some((f) => path.isAbsolute(path.relative(cwd, f)))) {
+    console.error('✗ a flow on another drive than the working directory cannot be imported; run the import from that drive')
+    return EXIT_USAGE
+  }
+
   const planned: Planned[] = files.map((file) => {
     const rel = path.relative(base, file)
     return {
@@ -142,7 +149,7 @@ export async function cmdFlowImport(inputs: string[], opts: FlowImportOptions, c
       console.error(`✗ ${display(twin)} was imported with the same report path, ${display(p.report)}; import to the same --out as before, or move it`)
       return EXIT_USAGE
     }
-    if (within(reportDir, p.output)) {
+    if (within(fold(reportDir), fold(p.output))) {
       console.error(`✗ ${display(p.output)} would be written among the reports in ${IMPORT_REPORT_DIR}; pass another --out`)
       return EXIT_USAGE
     }
@@ -336,6 +343,10 @@ export function rawOption(argv: readonly string[], flag: string): string | undef
   return value
 }
 
+function fold(p: string): string {
+  return process.platform === 'darwin' || process.platform === 'win32' ? p.toLowerCase() : p
+}
+
 function within(dir: string, p: string): boolean {
   const rel = path.relative(dir, p)
   // `..cache` is a name inside `dir`; only `..` itself, or `../` and what follows it, leaves it.
@@ -421,7 +432,8 @@ function parseEnvPairs(env: string | string[] | undefined): Record<string, strin
   for (const pair of pairs) {
     const eq = String(pair).indexOf('=')
     const key = eq > 0 ? String(pair).slice(0, eq) : ''
-    if (!isEnvName(key)) throw new Error(`--env takes KEY=VALUE (got "${String(pair)}")`)
+    // The pair is not quoted back: its value may be a secret, and this line lands in a CI log.
+    if (!isEnvName(key)) throw new Error('--env takes KEY=VALUE, with a KEY of letters, digits and _ (the value is not shown)')
     out[key] = String(pair).slice(eq + 1)
   }
   return out
