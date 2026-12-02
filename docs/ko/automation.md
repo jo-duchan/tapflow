@@ -20,7 +20,7 @@ description: 저장한 YAML 플로우를 tapflow flow run으로 AI 모델 없이
 
 ## 결과 {#replay-and-results}
 
-`tapflow flow run`에 Viewer가 아닌 사용자의 API 유형 토큰(`view, builds:write`)을 주면 대시보드의 [플로우 실행 기록 (Flow Runs)](/ko/automation/runs) 페이지에 러너가 릴레이에 연결한 시점부터 실행 기록을 남깁니다. `--no-record`를 넘기면 남기지 않습니다. 플로우 파일을 파싱할 수 없는 경우처럼 그 전에 멈춘 실행은 명령의 출력에만 나타납니다. 릴레이가 기록을 거부하거나 응답하지 않으면 러너가 경고를 출력하고 실행을 계속합니다([기록 남기기](/ko/automation/runs#recording)). 팀원 누구나 브라우저에서 실행 기록을 열어 플로우별 결과와 `tapflow flow run`이 저장한 스크린샷과 영상을 확인하고 실패가 앱 문제인지 기기·에이전트·릴레이 같은 환경 문제인지 구분할 수 있습니다.
+`tapflow flow run`에 Viewer가 아닌 사용자의 API 유형 토큰(`view, builds:write`)을 주면 대시보드의 [플로우 실행 기록 (Flow Runs)](/ko/automation/runs) 페이지에 실행 기록을 남깁니다. 기록이 남지 않는 경우는 [기록 남기기](/ko/automation/runs#recording)에 있습니다. 팀원 누구나 브라우저에서 실행 기록을 열어 플로우별 결과와 `tapflow flow run`이 저장한 스크린샷과 영상을 확인하고 실패가 앱 문제인지 기기·에이전트·릴레이 같은 환경 문제인지 구분할 수 있습니다.
 
 ## 관련 문서 {#related}
 
