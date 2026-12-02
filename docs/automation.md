@@ -20,7 +20,7 @@ Run a flow on your own machine first with `tapflow flow run`, as in [Running flo
 
 ## Results {#replay-and-results}
 
-When `tapflow flow run` has an API-type token (`view, builds:write`) whose owner is not a Viewer, the run is recorded on the dashboard's [Flow Runs](/automation/runs) page once the runner connects to the relay. A run that stops before then, such as one whose flow file does not parse, shows only in the command's output. Any teammate can open a run in the browser to see each flow's result, the screenshot and video the runner saved, and whether a failure came from the app or from the environment (the device, the agent or the relay).
+When `tapflow flow run` has an API-type token (`view, builds:write`) whose owner is not a Viewer, the runner records the run on the dashboard's [Flow Runs](/automation/runs) page once it connects to the relay, unless you pass `--no-record`. A run that stops before then, such as one whose flow file does not parse, shows only in the command's output. If the relay refuses the record or does not answer, the runner prints a warning and the run goes on ([Recording runs](/automation/runs#recording)). Any teammate can open a run in the browser to see each flow's result, the screenshot and video the runner saved, and whether a failure came from the app or from the environment (the device, the agent or the relay).
 
 ## Related {#related}
 

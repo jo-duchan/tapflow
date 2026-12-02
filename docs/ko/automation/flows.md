@@ -333,7 +333,7 @@ tapflow flow run .tapflow/flows/login.yaml .tapflow/flows/checkout.yaml --build 
 - **다른 앱의 플로우**: `--build`와 API 유형 토큰(`view, builds:write`)을 쓰면 각 플로우의 `appId`를 그 빌드의 bundle ID와 비교합니다. 다르면 `– login (skipped: flow is for com.example.app, build 42 is com.example.app.debug)`처럼 두 ID를 출력하고 건너뜁니다. 여러 앱의 플로우가 섞인 디렉터리를 넘겨도 빌드에 맞는 플로우만 실행합니다. `appId`가 없는 플로우는 어느 빌드에서나 실행합니다.
 - **태그에 걸러진 플로우**: `--include-tags smoke,login`은 두 태그 중 하나라도 있는 플로우만 실행합니다. `--exclude-tags flaky`는 그 태그가 있는 플로우를 건너뛰고 두 옵션이 겹치면 `--exclude-tags`가 이깁니다.
 
-건너뛴 플로우는 실패로 세지 않고 마지막 줄에 `1/1 flows passed, 1 skipped`처럼 따로 셉니다. 실행된 플로우가 하나도 없으면 아무것도 테스트하지 않은 실행이 통과로 보이지 않도록 기기를 고르기 전에 종료 코드 `2`로 멈춥니다. API 유형 토큰(`view, builds:write`)을 쓸 때 빌드 ID가 릴레이에 없으면 같은 방식으로 멈춥니다. 다른 토큰을 쓰거나 토큰이 없으면 릴레이가 빌드의 존재 여부를 알릴 수 없으므로 설치에 실패할 때까지 실행을 계속합니다. `--no-install`을 넘기면 설치하지 않으므로 대신 첫 `launchApp` 단계가 실패합니다.
+건너뛴 플로우는 실패로 세지 않고 마지막 줄에 `1/1 flows passed, 1 skipped`처럼 따로 셉니다. 실행된 플로우가 하나도 없으면 아무것도 테스트하지 않은 실행이 통과로 보이지 않도록 기기를 고르기 전에 종료 코드 `2`로 멈춥니다. API 유형 토큰(`view, builds:write`)을 쓸 때 빌드 ID가 릴레이에 없으면 같은 방식으로 멈춥니다. 다른 토큰을 쓰거나 토큰이 없으면 릴레이가 빌드의 존재 여부를 알릴 수 없으므로 설치에 실패할 때까지 실행을 계속합니다. `--no-install`을 넘기면 설치하지 않으므로 대신 첫 `launchApp` 단계가 실패합니다. 이때 `launchApp` 단계가 없는 플로우는 기기에 있는 앱으로 실행되며, 빌드가 있는지는 아무것도 확인하지 않습니다.
 
 토큰이 없거나 `view` 토큰을 쓰면 릴레이가 빌드의 앱을 알릴 수 없습니다. 이때 러너는 `appId`를 이유로 플로우를 건너뛰지 않고 `appId`가 있는 플로우에 대해서는 `app check skipped` 줄을 출력합니다. 태그는 그대로 적용합니다. 디버그 빌드처럼 bundle ID에 접미사가 붙는 빌드(`com.example.app.debug`)에서 플로우를 실행한다면 `appId`를 그 빌드의 bundle ID(`com.example.app.debug`)로 맞추세요. `appId`를 지우면 그 플로우는 이 확인을 거치지 않고, 인자 없는 `clearState`가 있는 플로우에는 `appId`가 필요합니다.
 
