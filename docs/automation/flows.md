@@ -1,18 +1,12 @@
 ---
 title: Flow Reference
-description: "The YAML flow format that tapflow flow run replays deterministically with no LLM calls: file structure, step types, selectors, converting Maestro flows with tapflow flow import, running in CI, and the link for watching a run."
+description: "The YAML flow format that tapflow flow run replays with no AI model: file structure, step types, selectors, running flows and their exit codes, converting Maestro flows with tapflow flow import, and the link for watching a run."
 status: experimental
 ---
 
 # Flow Reference
 
-A flow is a UI test scenario written in YAML, replayed deterministically by `tapflow flow run` with no LLM calls. The same flow always runs in the same order from the same input, so it is idempotent — and it costs nothing in API calls in CI.
-
-::: info Three ways to use tapflow
-There are three ways to use tapflow, all on the same devices and sessions: **Manual QA** in the browser dashboard, where your team tests by hand; **AI Agent QA**, where an AI agent drives a device through MCP; and **Automation QA**, the flow runner covered here, whose main stage is CI/CD.
-
-Flows are not a language you hand-write from scratch — they are an artifact an AI agent generates or a recording produces. To author them with an AI agent, see [Run flows in CI](/automation/ci).
-:::
+A flow is a UI test scenario written in YAML, which `tapflow flow run` replays with no AI model. Most flows are saved rather than written from scratch, with [Flow Capture](/testing/flow-capture) or [AI Agent Flow Capture](/ai-agents/agent-flow-capture) ([Automation QA](/automation)). This page describes the format for reading, editing or writing a flow by hand, and how to run one.
 
 ## Flow file structure
 
@@ -37,14 +31,14 @@ steps:
 | `name` | No | Name shown in reports. Defaults to the file name. |
 | `appId` | Conditional | Bundle id of the app under test. Required when `clearState` is used without an argument. With `--build`, it is compared with that build's bundle id ([Choosing flows](#choosing-flows)). |
 | `tags` | No | A list of tags. Use them to pick flows with `--include-tags` and `--exclude-tags`. A tag cannot contain a comma. |
-| `viewport` | No | The screen size the flow's points were made on, `{ width, height }` (iOS in points, Android in pixels). A device of another size does not run the point steps. See [Tapping a point](#tapping-a-point). |
+| `viewport` | No | The screen size the flow's points were made on, `{ width, height }` (iOS in points, Android in pixels). A flow with a point step is refused before its first step on a device that reports another screen size. See [Tapping a point](#tapping-a-point). |
 | `steps` | Yes | The list of steps, run top to bottom. |
 
-Coordinates are normalized 0–1 everywhere. Selectors point at screen elements directly, so you will rarely write pixel coordinates into a flow. Coordinates are measured on the screen as the app draws it. When the app is drawn in landscape, `[0.5, 0.1]` is the top center of the landscape screen.
+Coordinates are normalized 0–1 everywhere. Selectors point at screen elements directly, so you will rarely write coordinates into a flow. Coordinates are measured on the screen as the app draws it. When the app is drawn in landscape, `[0.5, 0.1]` is the top center of the landscape screen.
 
 ## Steps
 
-The vocabulary is deliberately small. These steps cover most scenarios.
+These steps cover most scenarios.
 
 | Step | Form | Behavior |
 |------|------|----------|
@@ -95,9 +89,9 @@ A bare-string selector resolves in the order **exact identifier → exact label 
 
 A placeholder is the hint text an empty input field shows. An input field with neither a label nor an identifier can be found by its placeholder. Because the placeholder is the last stage, an element whose label is the same text matches first. A placeholder never matches in part. On iOS the field can still be found by its placeholder after a value is typed into it. Android's UI tree carries no placeholder, so on Android this stage never matches. A `label:` selector looks at labels only. When no label is exactly the same, `label:` falls back to a label that contains the text; add `exact: true` to match only an element whose whole label is the same. Use it to check a value such as a total or a count: without it, "Total $32.00" also passes on "Total $32.001". `exact` takes a `label` and nothing else.
 
-If a `tapOn` selector matches more than one element, it fails immediately and lists the candidates. It never picks the first one implicitly, so an ambiguous selector fails visibly instead of quietly tapping the wrong place. `assertVisible` checks presence only, so it passes when at least one element matches.
+If the selector of a `tapOn`, a `longPressOn` or a `pinch` matches more than one element, the step fails immediately and lists the candidates. It never picks the first one implicitly, so an ambiguous selector fails visibly instead of quietly tapping the wrong place. `assertVisible` checks presence only, so it passes when at least one element matches.
 
-When a `tapOn` fails because its selector matched nothing or more than one element, the runner prints up to three lines to try instead, taken from the screen at the moment it failed: `try: tapOn: "Sign in"`. Each one is a selector checked to tap exactly that one element on that screen, and it is kept in the [run record](#run-records) too. An input field is suggested by its `id` or its placeholder, never its label, so what was typed into it is not shown. An image is suggested only when its name matches the selector's, ignoring case, spacing and punctuation, because an image's name is usually an asset name rather than text on the screen. A failed `assertVisible` gets no suggestions: the expected text being missing can mean the app changed, and swapping in similar text would hide the regression.
+When a `tapOn`, `longPressOn` or `pinch` fails because its selector matched nothing or more than one element, the runner prints up to three lines to try instead, taken from the screen at the moment it failed: `try: tapOn: "Sign in"`. The line is written as a `tapOn` whatever the step was, so use its selector in your own step. Each one is a selector checked to tap exactly that one element on that screen, and it is kept in the [run record](#run-records) too. An input field is suggested by its `id` or its placeholder, never its label, so what was typed into it is not shown. An image is suggested only when its name matches the selector's, ignoring case, spacing and punctuation, because an image's name is usually an asset name rather than text on the screen. A failed `assertVisible` gets no suggestions: the expected text being missing can mean the app changed, and swapping in similar text would hide the regression.
 
 To resolve an ambiguous match, add a disambiguator to the object form:
 
@@ -114,16 +108,17 @@ How far one swipe scrolls differs from run to run: a list travels further or les
 
 ```yaml
 - scroll: { until: "Row 16" }
-- scroll: { direction: up, until: { id: "header" } }
 - tapOn: "Row 16"
 ```
+
+To search upward, add `direction: up`, as in `scroll: { direction: up, until: { id: "header" } }`.
 
 - The screen is read first, and nothing is scrolled when the element is already in view.
 - An element cut by the edge the list scrolls in from has not arrived yet: the bottom edge when you scroll down. A tap on its center can land on a tab bar drawn over it, so the step scrolls once more.
 - An element inside the screen has not arrived either while the device says a touch at its center would not reach it, as with a row that slid under a tab bar and still reads whole in the UI tree. The step scrolls once more. A device that cannot judge leaves it to the screen's edges, as before.
 - While it searches, the step drags and holds still for a moment before lifting. The list then does not glide on: each scroll moves it as far as the finger moved (40% of the screen up or down), so a search step does not glide on past the element. A list seen through a region shorter than that step can still be stepped past. A long list takes longer than flinging would. When two scrolls in a row move nothing (a pager snaps a held drag back to its page), the next scroll is a fling. On Android, when the emulator's touch channel is down and touches go through adb, every scroll is a fling.
 - The wait is the `until` selector's `timeout`. Without one it is 60 seconds or the run's default wait (`--timeout`), whichever is longer. An emulator takes over 2 seconds to read the screen once, so the default selector wait would allow only a few scrolls.
-- When three scrolls in a row move nothing, the step takes it as the end of the list. Text that changes by itself, such as a clock or a countdown, does not count as movement: when a scroll changed the screen and nothing on it moved, the step keeps reading without scrolling, and counts a part of the screen as changing on its own only when it changes in two of those readings in a row. A "Loading…" placeholder replaced by rows changes once and stops, so it counts as the scroll's doing. At the end, the step passes if the element is on screen, even cut, and the device can reach its centre, and fails if it is not there or is covered. A cut element that stays put for two scrolls, such as a button fixed to the bottom, also counts as arrived when the device can reach its centre; if nothing else on the screen moved either, the step first tries a fling, since a pager may have snapped the drags back.
+- When three scrolls in a row move nothing, the step takes it as the end of the list. Text that changes by itself, such as a clock or a countdown, does not count as movement: when a scroll changed the screen and nothing on it moved, the step keeps reading without scrolling, and counts a part of the screen as changing on its own only when it changes in two of those readings in a row. A "Loading…" placeholder replaced by rows changes once and stops, so it counts as the scroll's doing. At the end, the step passes if the element is on screen, even cut, and the device can reach its center, and fails if it is not there or is covered. A cut element that stays put for two scrolls, such as a button fixed to the bottom, also counts as arrived when the device can reach its center; if nothing else on the screen moved either, the step first tries a fling, since a pager may have snapped the drags back.
 - A screen that scrolls one long text filling the screen, with nothing else moving, reads as unchanged and can be taken for the end of the list. A list that loads more items at its end must show them within two reads of the screen (2–5 seconds).
 
 ### Holding an element {#holding-an-element}
@@ -151,7 +146,7 @@ A place the UI tree has no name for (a game, a map, a canvas) cannot be reached 
 
 A point is the last resort. It does not wait for anything to appear, only for the elements on the screen to stop moving as the UI tree reports them (at most 3 seconds; motion drawn inside one element, such as a game's, is not seen), and a different screen size or layout puts it somewhere else. The same wait comes before every `swipe`, a plain `scroll`, and a `longPressOn` or `pinch` on a point. A tap meant to stop a moving list therefore lands after the list has stopped. Use a selector wherever one reaches the element, and put an `assertVisible` before a point tap to check the screen is the one you expect.
 
-Nothing can check what is under a point, so its step is recorded as `delivered`. With a top-level `viewport`, a device of another size is refused before the first step as an environment failure (exit code `2`). A device held either way counts as the same size. Flow Capture writes the size of the device Verify ran on into a flow that has point steps.
+Nothing can check what is under a point, so its step is recorded as `delivered`. With a top-level `viewport`, a flow that has a point step (a `tapOn`, `longPressOn` or `pinch` on a point, or a `swipe`) is refused on a device of another size before the first step, as an environment failure (exit code `2`). A device held either way counts as the same size, and a device that cannot report its size is not refused. Flow Capture writes the size of the device Verify ran on into a flow that has point steps.
 
 ```yaml
 viewport: { width: 402, height: 874 }
@@ -167,9 +162,9 @@ steps:
 - An element wholly covered by another that takes touches is checked again until the selector's `timeout`, then the step fails with `is covered by …: a touch on it would land on that instead`.
 - An element off the screen, or one that keeps moving, fails the step saying so.
 - iOS uses XCUITest's judgement and Android the drawing order of the accessibility tree. On Android, an element covered only by elements not marked as taking touches cannot be judged.
-- When the device cannot judge (older agents and relays included), the center is pressed as before and the step is recorded `unchecked`. `tapflow flow run` says so even under a flow that passed, as `! 1 touch not checked to land on its element (…)`, and [Flow Runs](/automation/runs) and Verify show the same.
+- When the device cannot judge (older agents and relays included), the center is pressed as before and the step is recorded `unchecked`. `tapflow flow run` says so even under a flow that passed, on a line that starts `! 1 touch not checked to land on its element`, and [Flow Runs](/automation/runs) and Verify show the same.
 
-An overlay with no accessibility information is invisible to this judgement on both platforms, such as a translucent scrim built from a UIView that is not an accessibility element. A tap it takes still counts as reaching the element. [Expected effects](#expected-effects) below catch such a tap. Give an overlay that blocks touches an accessibility identifier, and the device can then judge what it covers.
+An overlay with no accessibility information is invisible to this judgement on both platforms, such as a translucent scrim built from a UIView that is not an accessibility element. A tap it takes still counts as reaching the element. [Expected effects](#expected-effects) below can catch such a tap, because the screen does not change as the step expects. Give an overlay that blocks touches an accessibility identifier, and the device can then judge what it covers.
 
 ### Expected effects {#expected-effects}
 
@@ -187,13 +182,13 @@ A tap that landed elsewhere, or one a hidden overlay took, was sent but changed 
     appear: [{ id: "wifi", checked: true }]
 ```
 
-- Every element under `appear` must be shown, and none under `gone` may remain. The screen is read again for the default selector wait (10 seconds), then the step fails as the product's, naming what was missing.
+- Every element under `appear` must be shown, and none under `gone` may remain. The screen is read again for the run's default selector wait (`--timeout`, 10 seconds by default), then the step fails as a product failure, naming what was missing.
 - A screen that already looked that way before the touch fails the step, because nothing shows the touch did anything. That keeps data left by an earlier run from passing it.
 - An element is named by `id` or `text`, narrowed by `role`, `checked` (a switch or checkbox that is on) and `selected`. `text` must equal the label exactly.
 - Flow Capture writes `expect` from what both Match's replay and Verify's run saw a touch do. Seen twice minutes apart, a number that changes by itself usually reads differently. A touch Match did not watch keeps what Verify saw: a tap the dialog added, or any tap after a Match that was stopped partway.
 - It leaves out input fields, password fields, keyboard keys and labels holding a secret's value, and text that changes by itself: a time, a date, a number of four digits or more, a time such as "5 min ago" or "250ms", a label that is only a number and has no identifier, a count such as "41 items" whose number the touch moved, and text whose number changed in the 1.5 seconds after the screen settled. Text that shows nothing is left out too, such as an icon drawn by an icon font (a box in any other font) or a zero-width space; such an element is named by its identifier if it has one. It picks elements with an identifier and near the top of the screen first, up to 4 of each.
-- A step without `expect` is not checked. A flow you write by hand can go on checking results with `assertVisible`.
-- A flow with `expect` cannot be read by a `tapflow` from before this feature. Update the `tapflow` your CI runs it with as well.
+- Without `expect`, the runner does not check how the screen changed after the touch. A flow you write by hand can go on checking results with `assertVisible`.
+- A flow with `expect` cannot be read by a `tapflow` from before this feature. Update the `tapflow` your CI uses as well.
 
 ### Secrets {#secrets}
 
@@ -270,7 +265,7 @@ A step the device cannot do ends as an environment failure. `setPosture` fails t
 
 `clearState` wipes the app data so every run starts from the same state. It uses `pm clear` on Android and empties the app data container on iOS. The installed binary survives either way, so you can follow `clearState` with `launchApp`.
 
-`tapflow flow run` also resets the device before the flows start, so a run does not begin from an earlier run's data, keychain or permissions. `clearState` is still how a flow resets its app between its own steps. What the run resets is listed under [`tapflow flow run`](/reference/cli#tapflow-flow-run).
+`tapflow flow run` also resets the device once, before its first flow, unless you pass `--no-reset`, to clear what an earlier run left in the app. Flows after the first are not reset between them. On iOS the reset also covers the keychain and privacy permissions of every app on the simulator. A reset that fails, or an agent or relay too old to reset, is reported, and the run goes on. What each platform resets, and when the build is included, is listed under [`tapflow flow run`](/reference/cli#tapflow-flow-run). `clearState` is still how a flow resets its app between its own steps.
 
 If the app is already running, `launchApp` does not restart it: it brings the app forward on whatever screen it was last on. A `launchApp` with [launch arguments](#launch-arguments) is the exception. A flow can then start from a screen an earlier run or a manual test left behind, so a flow that must start from the app's first screen puts `clearState` before `launchApp`. `clearState` stops the app before wiping its data.
 
@@ -305,50 +300,50 @@ If the app is already running, `launchApp` does not restart it: it brings the ap
 - On Android a value's type decides the extra's type: a whole number is an int (a long when it does not fit), `true`/`false` a boolean, a list a string array. Quote a number the app reads as a string, as in `port: "8080"`. On iOS every value arrives as a string.
 - Fractions are refused, because older Android images have no double extra. Quote a fraction to pass it as a string.
 - Write a key without the `-` that iOS adds. A key such as `-FIRDebugEnabled` is refused when the flow loads.
-- Put secrets in `env`. Run records and failure messages show argument values as they are, and env values as `***`.
+- Run records and failure messages show argument values as they are, and `env` values as `***`. On iOS, pass a value you do not want in those, such as a token, through `env`. The flow file still holds it as written.
 - Environment names tapflow depends on are refused: names starting with `DYLD_`, `TAPFLOW_` or `SIMULATOR_`, `HOME`, `TMPDIR` and a few more.
 - Third-party SDKs turn on their debug options differently on each platform. Firebase DebugView, for example, turns on with `FIRDebugEnabled: true` on iOS, but on Android no intent extra turns it on: run `adb shell setprop debug.firebase.analytics.app <package>` on the device instead.
-- The relay and the agent on the device's Mac both need a version that supports launch arguments. If either is older, the step fails rather than launching without them.
+- The relay and the agent running the device both need a version that supports launch arguments. If either is older, the step fails rather than launching without them.
 - The relay can add [launch defaults](/reference/configuration#launch-defaults) for the app from `tapflow.config.json`. When the step and the defaults set the same key, the step's value is used. In the run record, the keys of the defaults a launch applied follow the step's own options, without their values: `launchApp(apiHost="staging.example.com"; config: FIRDebugEnabled, env API_TOKEN)`.
 
 ## Running flows
 
 ```sh
-tapflow flow run .tapflow/flows/login-smoke.yaml
+tapflow flow run .tapflow/flows/login-smoke.yaml --build 42
 ```
 
-You can pass several files at once.
+`--build` takes the ID of a build uploaded to the relay ([Build Distribution](/operate/ci-distribution)). A flow with a `launchApp` step needs it. You can pass several files at once.
 
 ```sh
-tapflow flow run .tapflow/flows/login.yaml .tapflow/flows/checkout.yaml
+tapflow flow run .tapflow/flows/login.yaml .tapflow/flows/checkout.yaml --build 42
 ```
 
-Point the run at a device with `--device`, give it the build under test with `--build`, and write a JUnit report with `--junit`. Every option, with its default, is in the [CLI reference](/reference/cli#tapflow-flow-run).
+Point the run at a device with `--device`, and write a JUnit report with `--junit`. Every option, with its default, is in the [CLI reference](/reference/cli#tapflow-flow-run).
 
 The `launchApp` step names no build and launches the one passed via `--build`. That keeps the build id out of the flow file, so the same flow runs against a fresh build on every CI run.
 
-When the run starts, the runner prints a dashboard link on a `watch this run:` line. Open it to watch, live, the flow driving the device; the watch ends when the run does. In CI the line is not printed (detected from the `CI` environment variable, Jenkins's `JENKINS_URL` or Azure Pipelines' `TF_BUILD`), because the link shows the relay's address and would stay in a public repository's log. How the address is chosen, and who can watch, are the same as for the [MCP server](/ai-agents/mcp-server#watch-the-device), with the `--relay` address in place of `TAPFLOW_RELAY_URL`.
+When the run starts, the runner prints a dashboard link on a `watch this run:` line. Open it to watch, live, the flow driving the device; the watch ends when the run does. In CI the line is not printed (detected from the `CI` environment variable, Jenkins's `JENKINS_URL` or Azure Pipelines' `TF_BUILD`), because the link shows the relay's address and would stay in a public repository's log. A `--parallel` run prints one `watch <device name>:` line per device instead. How the address is chosen, and who can watch, are the same as for the [MCP server](/ai-agents/mcp-server#watch-the-device), with the `--relay` address in place of `TAPFLOW_RELAY_URL`.
 
 ### Choosing flows {#choosing-flows}
 
 A flow that does not fit this run is skipped rather than run. There are two cases.
 
-- **A flow for another app**: with `--build`, each flow's `appId` is compared with that build's bundle id. When they differ, the runner prints both ids, as in `– login (skipped: flow is for com.example.app, build 42 is com.example.app.debug)`, and skips the flow. You can pass a directory that mixes several apps' flows, and only the ones for the build run. A flow with no `appId` runs against any build.
+- **A flow for another app**: with `--build` and an API-type token (`view, builds:write`), each flow's `appId` is compared with that build's bundle id. When they differ, the runner prints both ids, as in `– login (skipped: flow is for com.example.app, build 42 is com.example.app.debug)`, and skips the flow. You can pass a directory that mixes several apps' flows, and only the ones for the build run. A flow with no `appId` runs against any build.
 - **A flow the tags filter out**: `--include-tags smoke,login` runs only flows that carry at least one of the two. `--exclude-tags flaky` skips flows that carry it, and when the two overlap, `--exclude-tags` wins.
 
-A skipped flow does not count as a failure. The last line counts it separately, as in `1/1 flows passed, 1 skipped`. When no flow runs at all, the run stops with exit code `2` before choosing a device, so a run that tested nothing cannot read as a pass. A build id the relay does not have stops the run the same way.
+A skipped flow does not count as a failure. The last line counts it separately, as in `1/1 flows passed, 1 skipped`. When no flow runs at all, the run stops with exit code `2` before choosing a device, so a run that tested nothing cannot read as a pass. With an API-type token (`view, builds:write`), a build id the relay does not have stops the run the same way. With another token or none, the relay cannot say whether it has the build, and the run goes on until the install fails. With `--no-install` nothing is installed, so the first `launchApp` step fails instead. A flow with no `launchApp` step then runs against whatever app is on the device, and nothing checks that the build exists.
 
-Comparing `appId` needs a token that can read the build: an API-type token (`view, builds:write`). With no token, or a `view` token, the runner prints an `app check skipped` line and runs every flow whatever its `appId`. If you run a flow against a build whose bundle id carries a suffix, such as a debug build (`com.example.app.debug`), set `appId` to that build's id or remove it.
+With no token, or a `view` token, the relay cannot say which app the build is. The runner then skips no flow for its `appId`, and prints an `app check skipped` line when a flow has one. The tags still apply. If you run a flow against a build whose bundle id carries a suffix, such as a debug build (`com.example.app.debug`), set `appId` to that build's bundle id (`com.example.app.debug`). Removing `appId` instead turns off this check for the flow, and a flow with a bare `clearState` needs it.
 
 ### Run records {#run-records}
 
-With a token, the runner records the run on the relay: each flow's pass, fail or skip, why a flow was skipped, its steps, a screenshot of the screen each flow failed on or ended on, the device it ran on and what it was reset of, and the build passed with `--build`. In CI it also records the provider, branch, commit and a link to the CI run. When the relay created the record, the runner prints its id on a `recorded as run` line at the end of the run, followed outside CI by a link to the run's dashboard page. The records are on the dashboard's [Flow Runs](/automation/runs) page.
+With a token that can write records, the runner records the run on the relay: each flow's pass, fail or skip, why a flow was skipped, its steps, a screenshot of the screen each flow failed on or ended on, the device it ran on and what was reset on it, and the build passed with `--build`. In CI it also records the provider, branch, commit and a link to the CI run. When the relay created the record, the runner prints its id on a `recorded as run` line at the end of the run, followed outside CI by a link to the run's dashboard page. The records are on the dashboard's [Flow Runs](/automation/runs) page.
 
 - Recording never changes the result or the exit code. If the relay does not answer or refuses the record, the runner prints one warning line and records nothing more for that run. A screenshot the relay cannot take (for example, one over 5 MB) gets its own warning, and the rest of the run is still recorded. At the end of a run it waits at most 10 seconds for the record to finish sending. Capturing a passed flow's last screen takes one screenshot before the next flow starts, at most 5 seconds.
-- While recording, the runner also sends each flow's video. It cuts the device stream it already receives, so a flow never waits on the video being sent. On iOS it asks the agent for an H.264 stream for this, and when the agent is set to send JPEG (`TAPFLOW_IOS_CODEC=jpeg`) no video is kept. If video cannot be sent, the runner prints one warning line and the record carries on. At the end of a run the record is sent first, and video gets what is left of the 10 seconds. The relay keeps a passed flow's video for 3 days by default, and when all videos together pass 20 GB it removes passed flows' videos first, oldest first.
+- While recording, the runner also sends each flow's video. It cuts the device stream it already receives, so a flow never waits on the video being sent. On iOS it asks the agent for an H.264 stream for this, and when the agent is set to send JPEG (`TAPFLOW_IOS_CODEC=jpeg`) no video is kept. If video cannot be sent, the runner prints one warning line and the record carries on. At the end of a run the record is sent first, and video gets what is left of the 10 seconds.
 - Recording needs a token with the `builds:write` scope whose owner is not a Viewer. An API-type token works.
-- A run without a token against a relay on the same Mac is not recorded, and one line says so.
-- A run's record is deleted with its build; a record of a run with no build is deleted after 7 days.
+- A run without a token, which only a relay on the same machine accepts, is not recorded, and one line says so.
+- How long records and videos are kept is in [Recording runs](/automation/runs#recording) on the Flow Runs page.
 
 ### Exit codes {#exit-codes}
 
@@ -356,7 +351,7 @@ The exit codes are a contract so CI can tell what happened.
 
 | Code | Meaning |
 |------|---------|
-| `0` | All flows passed |
+| `0` | At least one flow ran, and every flow that ran passed |
 | `1` | At least one product failure, including a run with both product and environment failures |
 | `2` | Environment/config error before execution, every failed flow was environmental, or a `--parallel` run with no product failure left flows that no device ran |
 | `130` | Cancelled by `SIGINT` (Ctrl+C, or a cancelled GitHub Actions job) |
@@ -366,7 +361,7 @@ Distinguishing `1` from `2` matters: a product failure (`1`) and an infrastructu
 
 A run cancelled while its flows are running leaves its session and, when it is being recorded, marks the record cancelled before it exits. A second signal exits at once.
 
-A failed flow leaves a screenshot from the point of failure in the artifacts directory, and with `--junit` each flow is recorded as one `testcase`. A skipped flow is a `testcase` with `<skipped>`.
+A failed flow leaves a screenshot from the point of failure in `.tapflow/artifacts/` (`--artifacts` changes it), and with `--junit` each flow is recorded as one `testcase`. A skipped flow is a `testcase` with `<skipped>`.
 
 ## File location convention
 
@@ -402,7 +397,7 @@ tapflow flow import --from maestro .maestro/
 | `openLink` | `openUrl` |
 | `back` | `pressButton: back` |
 | `extendedWaitUntil` with `visible` | `assertVisible` with the same `timeout` |
-| `scrollUntilVisible` | `scroll` with `until`. The search ends when Maestro's `timeout` (20 s when it is not given) runs out, or sooner, at the end of the list, when three swipes move nothing. tapflow stops at an element whose centre it can reach, even when part of it is cut off, where Maestro keeps scrolling until the whole of it is in view. |
+| `scrollUntilVisible` | `scroll` with `until`. The search ends when Maestro's `timeout` (20 s when it is not given) runs out, or sooner, at the end of the list, when three swipes move nothing. tapflow stops at an element whose center it can reach, even when part of it is cut off, where Maestro keeps scrolling until the whole of it is in view. |
 | `eraseText` | `pressKey: Backspace`, once per character (50 when no count is given, as in Maestro) |
 | `pressKey` | `Enter`, `Backspace` and `Tab` only |
 | `swipe` with `direction`, or with `start` and `end` in percentages | `swipe` between the same points |
@@ -466,54 +461,26 @@ The report is written to `.tapflow/import/`, at the flow file's path with `.repo
 | `items[].text` | A gap's source, as written |
 | `items[].origin` | The file and line. `via` lists the `runFlow` calls that inlined it, outermost first. |
 
-In a report with gaps, a secret is a gap too (`unresolved-variable`), since `run_flow` does not take secrets.
+When a report has other gaps, a secret is listed as a gap too (`unresolved-variable`). An AI agent finishes such a flow and replays it with `run_flow`, which takes no secrets, so the AI agent types that value with `type_text`.
 
 When a flow has a gap but an earlier import wrote its flow file, that file is left in place, and the output says `flow run` still replays it.
 
-## Running in CI
-
-With a relay and agent always on a self-hosted Mac runner, a CI job only has to replay the flows. No LLM is involved on the replay path, so there is no API cost.
-
-```yaml
-name: Flow smoke test
-
-on:
-  workflow_dispatch:
-  push:
-    branches: [main]
-
-jobs:
-  smoke:
-    runs-on: [self-hosted, macos]
-
-    steps:
-      - uses: actions/checkout@v4
-
-      - name: Run flows
-        env:
-          TAPFLOW_RELAY_URL: ${{ secrets.TAPFLOW_RELAY_URL }}
-          TAPFLOW_TOKEN: ${{ secrets.TAPFLOW_TOKEN }}
-        run: |
-          tapflow flow run .tapflow/flows/*.yaml \
-            --relay "$TAPFLOW_RELAY_URL" \
-            --device "iPhone 16 Pro" \
-            --build "$BUILD_ID" \
-            --junit report.xml
-
-      - name: Publish report
-        if: always()
-        uses: actions/upload-artifact@v4
-        with:
-          name: flow-results
-          path: |
-            report.xml
-            .tapflow/artifacts/
-```
-
-The exit-code contract makes the job fail when a step fails (`1` or `2`). `if: always()` collects the failure screenshots and the JUnit report even on a failing run.
-
 ## Relationship to run_flow
 
-The same flow engine runs through the MCP `run_flow` tool. An AI agent authors a scenario once while exploring the app, then replays that flow deterministically afterward. Exploratory work goes through the individual MCP tools; verified scenarios replay through `run_flow` — a hybrid of the two.
+An AI agent can replay a flow with the MCP `run_flow` tool, which uses the same engine as `tapflow flow run`. The steps, selectors and waits behave the same. What differs is the run around them:
 
-Authoring by an AI agent and replaying with a deterministic runner is covered in more depth in [Run flows in CI](/automation/ci).
+| | `tapflow flow run` | `run_flow` |
+|---|---|---|
+| Device reset before the flow | Yes, unless `--no-reset` | No. Only the flow's own `clearState` |
+| Secrets (`inputText: { secret: NAME }`) | Passed with `--secret` | Not taken: a flow that types a secret is refused before its first step |
+| Run record on [Flow Runs](/automation/runs) | With a token that can write records ([Recording runs](/automation/runs#recording)) | None |
+| Flow file | Any path | A `path` inside the MCP server's working directory, or the YAML inline |
+
+So a flow that passes with `run_flow` can still fail in CI, which starts from a reset device. To run flows in CI, see [Run flows in CI](/automation/ci).
+
+<!-- Old ids of sections that moved to other pages. Not shown; a visit to one is sent on to its
+     data-moved-to (theme/MovedAnchors.vue), and docsMoves checks every target exists. -->
+<div class="moved-anchors" hidden>
+<a id="moved-sections"></a>
+<a id="running-in-ci" data-moved-to="/automation/ci#running-in-ci"></a>
+</div>
