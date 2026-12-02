@@ -8,7 +8,7 @@ status: experimental
 
 <a id="ci-cd에서-mcp-활용하기"></a>
 
-CI 잡에서 새 빌드를 릴레이에 업로드하고 저장한 [플로우](/ko/automation/flows)를 `tapflow flow run`으로 재생할 수 있습니다. 재생할 때는 AI 모델을 호출하지 않으므로 모델 API 호출 비용이 들지 않고 매번 같은 단계를 같은 규칙으로 실행합니다. 다만 단계의 통과 여부는 화면이 로드되는 속도나 앱 서버가 반환하는 값처럼 실행 중 앱과 기기가 어떻게 동작하는지에 따라 달라집니다. 실행마다 AI 모델이 화면을 읽게 하려면 [CI에서 탐색적 실행](/ko/ai-agents/exploratory-runs)을 참고하세요.
+CI 잡에서 새 빌드를 릴레이에 업로드하고 저장한 [플로우](/ko/automation/flows)를 `tapflow flow run`으로 재생할 수 있습니다. 재생할 때는 AI 모델을 호출하지 않으므로 모델 API 호출 비용이 들지 않고 플로우에 적힌 단계만 매번 같은 규칙으로 실행합니다. 다만 단계의 통과 여부는 화면이 로드되는 속도나 앱 서버가 반환하는 값처럼 실행 중 앱과 기기가 어떻게 동작하는지에 따라 달라집니다. 실행마다 AI 모델이 화면을 읽게 하려면 [CI에서 탐색적 실행](/ko/ai-agents/exploratory-runs)을 참고하세요.
 
 ## 빌드마다 플로우 재생 {#deterministic-replay-—-the-main-ci-path}
 

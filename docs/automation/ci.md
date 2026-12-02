@@ -8,7 +8,7 @@ status: experimental
 
 <a id="mcp-in-ci-cd"></a>
 
-A CI job can upload each new build to the relay and replay your saved [flows](/automation/flows) on it with `tapflow flow run`. Replay calls no AI model, so it costs no model API calls and runs the same steps by the same rules each time. Whether a step passes still depends on what the app and the device do while it runs, such as how fast a screen loads or what the app's server returns. To have an AI model read the screen on every run instead, see [Exploratory runs](/ai-agents/exploratory-runs).
+A CI job can upload each new build to the relay and replay your saved [flows](/automation/flows) on it with `tapflow flow run`. Replay calls no AI model, so it costs no model API calls and runs only the steps written in the flow, by the same rules each time. Whether a step passes still depends on what the app and the device do while it runs, such as how fast a screen loads or what the app's server returns. To have an AI model read the screen on every run instead, see [Exploratory runs](/ai-agents/exploratory-runs).
 
 ## Replay flows on every build {#deterministic-replay-—-the-main-ci-path}
 

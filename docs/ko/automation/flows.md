@@ -267,7 +267,7 @@ Android 15 이상의 폴더블은 접을 때 "Swipe up to continue" 잠금 화�
 
 `clearState`는 앱 데이터를 초기화해 매 실행이 같은 시작 상태에서 출발하도록 합니다. Android에서는 `pm clear`, iOS에서는 앱 데이터 컨테이너를 비우는 방식으로 동작하며 설치된 앱 바이너리는 그대로 유지되므로 `clearState` 다음에 `launchApp`을 이어 쓸 수 있습니다.
 
-`tapflow flow run`은 `--no-reset`을 넘기지 않으면 첫 플로우를 시작하기 전에 기기를 한 번 리셋하므로 이전 실행이 앱에 남긴 상태에서 실행이 시작되지 않습니다. 두 번째 플로우부터는 플로우 사이에 리셋하지 않습니다. iOS에서는 시뮬레이터에 있는 모든 앱의 키체인과 개인정보 보호 권한도 리셋합니다. 리셋에 실패하거나 에이전트 또는 릴레이가 리셋하기에 너무 오래된 버전이면 이를 알리고 실행을 계속합니다. 플랫폼별로 리셋하는 항목과 빌드를 포함하는 시점은 [`tapflow flow run`](/ko/reference/cli#tapflow-flow-run)에 있습니다. 플로우 안에서 단계 사이에 앱을 초기화할 때는 여전히 `clearState`를 씁니다.
+`tapflow flow run`은 `--no-reset`을 넘기지 않으면 첫 플로우를 시작하기 전에 기기를 한 번 리셋해 이전 실행이 앱에 남긴 상태를 지웁니다. 두 번째 플로우부터는 플로우 사이에 리셋하지 않습니다. iOS에서는 시뮬레이터에 있는 모든 앱의 키체인과 개인정보 보호 권한도 리셋합니다. 리셋에 실패하거나 에이전트 또는 릴레이가 리셋하기에 너무 오래된 버전이면 이를 알리고 실행을 계속합니다. 플랫폼별로 리셋하는 항목과 빌드를 포함하는 시점은 [`tapflow flow run`](/ko/reference/cli#tapflow-flow-run)에 있습니다. 플로우 안에서 단계 사이에 앱을 초기화할 때는 여전히 `clearState`를 씁니다.
 
 `launchApp`은 앱이 이미 실행 중이면 앱을 새로 시작하지 않고 마지막 화면을 그대로 앞으로 가져옵니다. 단, [실행 인자](#launch-arguments)를 넘기는 `launchApp`은 예외입니다. 앞선 실행이나 수동 테스트가 남긴 화면에서 플로우가 시작될 수 있으므로 앱의 첫 화면에서 시작해야 하는 플로우는 `launchApp` 앞에 `clearState`를 둡니다. `clearState`는 데이터를 지우기 전에 앱을 종료합니다.
 
@@ -333,7 +333,7 @@ tapflow flow run .tapflow/flows/login.yaml .tapflow/flows/checkout.yaml --build 
 - **다른 앱의 플로우**: `--build`와 API 유형 토큰(`view, builds:write`)을 쓰면 각 플로우의 `appId`를 그 빌드의 bundle ID와 비교합니다. 다르면 `– login (skipped: flow is for com.example.app, build 42 is com.example.app.debug)`처럼 두 ID를 출력하고 건너뜁니다. 여러 앱의 플로우가 섞인 디렉터리를 넘겨도 빌드에 맞는 플로우만 실행합니다. `appId`가 없는 플로우는 어느 빌드에서나 실행합니다.
 - **태그에 걸러진 플로우**: `--include-tags smoke,login`은 두 태그 중 하나라도 있는 플로우만 실행합니다. `--exclude-tags flaky`는 그 태그가 있는 플로우를 건너뛰고 두 옵션이 겹치면 `--exclude-tags`가 이깁니다.
 
-건너뛴 플로우는 실패로 세지 않고 마지막 줄에 `1/1 flows passed, 1 skipped`처럼 따로 셉니다. 실행된 플로우가 하나도 없으면 아무것도 테스트하지 않은 실행이 통과로 보이지 않도록 기기를 고르기 전에 종료 코드 `2`로 멈춥니다. API 유형 토큰(`view, builds:write`)을 쓸 때 빌드 ID가 릴레이에 없으면 같은 방식으로 멈춥니다. 다른 토큰을 쓰거나 토큰이 없으면 릴레이가 빌드의 존재 여부를 알릴 수 없으므로 설치에 실패할 때까지 실행을 계속합니다.
+건너뛴 플로우는 실패로 세지 않고 마지막 줄에 `1/1 flows passed, 1 skipped`처럼 따로 셉니다. 실행된 플로우가 하나도 없으면 아무것도 테스트하지 않은 실행이 통과로 보이지 않도록 기기를 고르기 전에 종료 코드 `2`로 멈춥니다. API 유형 토큰(`view, builds:write`)을 쓸 때 빌드 ID가 릴레이에 없으면 같은 방식으로 멈춥니다. 다른 토큰을 쓰거나 토큰이 없으면 릴레이가 빌드의 존재 여부를 알릴 수 없으므로 설치에 실패할 때까지 실행을 계속합니다. `--no-install`을 넘기면 설치하지 않으므로 대신 첫 `launchApp` 단계가 실패합니다.
 
 토큰이 없거나 `view` 토큰을 쓰면 릴레이가 빌드의 앱을 알릴 수 없습니다. 이때 러너는 `appId`를 이유로 플로우를 건너뛰지 않고 `appId`가 있는 플로우에 대해서는 `app check skipped` 줄을 출력합니다. 태그는 그대로 적용합니다. 디버그 빌드처럼 bundle ID에 접미사가 붙는 빌드(`com.example.app.debug`)에서 플로우를 실행한다면 `appId`를 그 빌드의 bundle ID(`com.example.app.debug`)로 맞추세요. `appId`를 지우면 그 플로우는 이 확인을 거치지 않고, 인자 없는 `clearState`가 있는 플로우에는 `appId`가 필요합니다.
 

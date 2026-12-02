@@ -58,7 +58,7 @@ status: experimental
 
 ## 기록 남기기 {#recording}
 
-- `tapflow flow run`에 Viewer가 아닌 사용자의 API 유형 토큰(`view, builds:write`)을 주면 러너가 릴레이에 연결한 시점부터 실행마다 기록이 남습니다. 파싱할 수 없는 플로우 파일이 있는 경우처럼 그 전에 멈춘 실행은 기록되지 않습니다. 토큰은 `--token`이나 `TAPFLOW_TOKEN`으로 주거나 [토큰 파일](/ko/ai-agents/mcp-server#token-file)에 둡니다. 자세한 내용은 [플로우 레퍼런스의 실행 기록](/ko/automation/flows#run-records)을 참고하세요.
+- `tapflow flow run`에 Viewer가 아닌 사용자의 API 유형 토큰(`view, builds:write`)을 주면 러너가 릴레이에 연결한 시점부터 기록을 시작합니다. 파싱할 수 없는 플로우 파일이 있는 경우처럼 그 전에 멈춘 실행은 기록되지 않습니다. 릴레이가 기록을 거부하거나 응답하지 않으면 러너가 경고를 출력하고 결과를 바꾸지 않은 채 실행을 계속합니다([실행 기록](/ko/automation/flows#run-records)). 토큰은 `--token`이나 `TAPFLOW_TOKEN`으로 주거나 [토큰 파일](/ko/ai-agents/mcp-server#token-file)에 둡니다. 자세한 내용은 [플로우 레퍼런스의 실행 기록](/ko/automation/flows#run-records)을 참고하세요.
 - 기록하지 않으려면 `--no-record`를 붙입니다.
 - 영상 보관은 **Settings → Default**의 **Flow run videos** 카드에서 정합니다(Admin). 통과한 플로우의 영상을 며칠 남길지와 영상에 쓸 저장 공간을 정할 수 있고 지금 얼마나 쓰고 있는지도 보입니다. 기본값은 3일과 20 GB입니다. 실패한 플로우의 영상은 저장 공간이 모자라지 않는 한 실행 기록이 남아 있는 동안 함께 남습니다. 저장 공간이 차면 오래된 통과 영상부터 지우고 통과 영상을 모두 지운 뒤에야 실패 영상을 지웁니다.
 - 로컬에서 실행하면 러너가 실행이 끝날 때 그 실행 페이지의 링크를 출력합니다. CI에서는 릴레이 주소가 로그에 남지 않도록 실행 ID만 출력합니다.

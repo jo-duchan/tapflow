@@ -5,7 +5,7 @@ description: Test your app by replaying saved YAML flows with tapflow flow run a
 
 # Automation QA {#automation-qa}
 
-Automation QA is a way to test your app by replaying saved flows with `tapflow flow run`. A flow is a YAML file that lists taps, typing and the elements that should be on screen, in order. Replay uses no AI model, so a flow runs the same steps by the same rules every time and costs no API calls. Whether a step passes still depends on what the app and the device do during the run. Teams mostly run their flows in CI, on every build.
+Automation QA is a way to test your app by replaying saved flows with `tapflow flow run`. A flow is a YAML file that lists taps, typing and the elements that should be on screen, in order. Replay uses no AI model, so a flow runs only the steps written in it, by the same rules every time, and costs no API calls. Whether a step passes still depends on what the app and the device do during the run. Teams mostly run their flows in CI, on every build.
 
 ## Where flows come from {#where-flows-come-from}
 
@@ -20,7 +20,7 @@ Run a flow on your own machine first with `tapflow flow run`, as in [Running flo
 
 ## Results {#replay-and-results}
 
-When `tapflow flow run` has an API-type token (`view, builds:write`) whose owner is not a Viewer, the run is recorded on the dashboard's [Flow Runs](/automation/runs) page. Any teammate can open a run in the browser to see each flow's result, the screenshot and video the runner saved, and whether a failure came from the app or from the environment (the device, the agent or the relay).
+When `tapflow flow run` has an API-type token (`view, builds:write`) whose owner is not a Viewer, the run is recorded on the dashboard's [Flow Runs](/automation/runs) page once the runner connects to the relay. A run that stops before then, such as one whose flow file does not parse, shows only in the command's output. Any teammate can open a run in the browser to see each flow's result, the screenshot and video the runner saved, and whether a failure came from the app or from the environment (the device, the agent or the relay).
 
 ## Related {#related}
 

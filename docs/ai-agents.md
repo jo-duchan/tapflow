@@ -31,7 +31,7 @@ Before tapflow hands the flow to the AI agent, it resets the device and replays 
 
 ## Run in CI {#ci}
 
-In CI, a saved flow replays without an AI model. Every run follows the same steps and makes no calls to a model's API. See [Run flows in CI](/automation/ci) in [Automation QA](/automation).
+In CI, a saved flow replays without an AI model. Every run follows only the steps written in the flow and makes no calls to a model's API. See [Run flows in CI](/automation/ci) in [Automation QA](/automation).
 
 A scenario that has no flow yet can also run in CI. An AI agent then judges the screen on every run of the CI job. Results can then differ between runs, and every run makes calls to the model's API. See [Exploratory runs in CI](/ai-agents/exploratory-runs).
 
