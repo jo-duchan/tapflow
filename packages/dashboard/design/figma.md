@@ -2,26 +2,28 @@
 
 Read this before any work in the dashboard's Figma files, by hand or through the Figma MCP. The code is the source of
 truth: Figma follows it, and a change made only in Figma is not done. [DESIGN.md](../DESIGN.md) holds the tokens and
-rules; this file holds how the two Figma files are organised and what has bitten work in them.
+rules; this file holds how the Figma files are organised and what has bitten work in them.
 
-## The two files
+## The files
 
 | File | Key | What it is |
 |------|-----|------------|
 | [tapflow-design-system](https://www.figma.com/design/9RPM7LAjqD4pJQNuEGY16b/tapflow-design-system) | `9RPM7LAjqD4pJQNuEGY16b` | The library: variables, text and effect styles, and one component per `components/ui` primitive. Each component has a `— spec` frame linking its [`design/components/*.md`](./components/) or its source |
 | [tapflow-product](https://www.figma.com/design/A0fjkaa7vHsHnBenKVqY3Q/tapflow-product) | `A0fjkaa7vHsHnBenKVqY3Q` | The dashboard's screens, built from library instances |
+| [tapflow-playground](https://www.figma.com/design/JCdweXu0GKJiLwQCq0sKk9/tapflow-playground) | `JCdweXu0GKJiLwQCq0sKk9` | The team's drafts, meeting notes and UX test captures. Never published: it is a file of its own so that publishing tapflow-product cannot carry it |
 
 **tapflow-design-system pages:** Cover and Updates are Figma Specs (Markdown). Foundations (colour, type, layout,
 shapes, elevation, states) and Components (Actions, Forms, Overlays, Navigation, Data display) are canvas pages.
 **Every publish gets an entry at the top of Updates**, newest first.
 
-**tapflow-product pages:**
+**tapflow-product pages**, grouped under empty header pages (`——— Screens ———`, `——— Components ———`) the way
+tapflow-design-system groups Foundations and Components:
 
 | Page | Contents |
 |------|----------|
-| `release` | The screens, one section per route or feature |
+| `Cover` | The file's cover |
+| `App Center`, `QA Session`, `Automation`, `Mac Resources`, `Settings`, `Sign` | The screens, one page per area of the dashboard's sidebar and one section per route or feature. `Automation` holds Flow Capture, Flow Runs and AI Session Watch; `Settings` holds Team and Tokens; `Sign` holds the public routes and 404 |
 | `Local components` | Parts the library does not hold: lucide icons as `icon/<name>`, the device frames, cards and panels of QA Session and Flow Capture |
-| `playground` | Scratch |
 
 ## What goes where
 
@@ -41,7 +43,8 @@ shapes, elevation, states) and Components (Actions, Forms, Overlays, Navigation,
 - **Frames are 1920×1080.** A page that scrolls in the dashboard (Settings › Default, a run's detail) is as tall as
   its content.
 - **One section per route or feature**, section fill `#444` so the frames stand out. Frame names say the state
-  (`Flow Runs — loading`), with no `(new)`-style suffix: the page already says which set it belongs to.
+  (`Flow Runs — loading`), with no `(new)`-style suffix: every frame in this file is the current screen, and a
+  draft lives in tapflow-playground.
 - **Words come from the code, verbatim.** Search the source for every string; do not write a plausible one. Sample
   data is neutral (`admin@example.com`, Food Truck, `com.example.*`). A flow's YAML uses the syntax in
   [docs/automation/flows.md](../../../docs/automation/flows.md).
@@ -59,6 +62,38 @@ shapes, elevation, states) and Components (Actions, Forms, Overlays, Navigation,
   recompute it on any frame whose content area is a different width: QA Session's 3-column cards are 410px beside
   the expanded sidebar and 480px beside the collapsed one. The column count follows the window (`lg:`, `2xl:` are
   viewport breakpoints), not the content area, so collapsing the sidebar keeps three columns at 1920px.
+
+## Drafting in tapflow-playground
+
+A draft starts from a fresh copy of the frames in tapflow-product, not from an older copy left in the playground, and
+the finished draft is pasted back. Nothing of record lives in the playground: no screen and no component.
+
+What a copy keeps, measured 2026-12-02 with tapflow-product not published as a library:
+
+- **Into the playground, every link holds.** Library instances stay on the library. Instances of tapflow-product's
+  Local components become remote instances of the product's own components (same key), and the playground gains no
+  local copy. They do not receive the product's later changes, which is why a draft starts from a fresh copy.
+- **Back into tapflow-product, an instance swapped into another instance does not come home.** Instances placed
+  directly relink to `Local components`; an icon in a toolbar button's `Icon` slot comes back as a hidden remote copy
+  of the product's own component. It looks the same and stops following the component. The panel cannot show the
+  difference, since the slot reads `Modified` either way, and these sit several instances deep.
+- **A component made in the playground moves as a new component.** Its main component pasted into tapflow-product
+  becomes a local component with a new key, and instances pasted with the screen still point at the playground's.
+
+Publishing tapflow-product as a library was considered and not done. It might relink the swapped instances, it does
+not fix the moved component, and it puts a second library beside the design system in every file's Assets.
+
+So a draft goes back in this order, and the check is run through the MCP, not by hand:
+
+1. A new local part: paste its main component into `Local components` first. A new library component goes through
+   "Changing the library" below; the playground only drafts it.
+2. Paste the screens.
+3. **Link check.** Collect the keys of the components on `Local components`. On every screen page, swap each
+   instance whose main component is `remote` and whose key, or its set's key, is among them to the local component,
+   outermost first. Then list the remote instances that are neither local nor importable with
+   `importComponentByKeyAsync`: those point into the playground. Swap each to the local component of the same name,
+   or report it if there is none. Both counts end at zero.
+4. Run the stale-instance check in step 5 of "Changing the library".
 
 ## Changing the library
 
