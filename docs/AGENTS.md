@@ -85,6 +85,7 @@ iOS/Android 양쪽을 지원하는 기능을 설명할 때 특정 플랫폼 도�
 | AI 에이전트가 `disconnect_device`로 기기를 내려놓는 것 | (기기) 연결 해제 | disconnect, release the device | 기기를 놓다 |
 | 사람이나 AI 에이전트가 YAML을 고치는 것 | 직접 편집 | edit by hand | 손으로 고치다 |
 | 입력값을 가리는 필드(비밀번호 칸) | 보안 입력 필드 | secure text field | 텍스트를 가리는 필드, 텍스트를 숨기는 필드 |
+| 탭·길게 누르기 뒤 화면이 이렇게 바뀌어야 한다고 플로우 YAML에 적는 `expect`(Flow Capture Export가 씀). `capture_flow`의 `expect` 인자(기대 요소)와 다르다 | 터치 뒤 화면 확인 | expected effect | 기대 요소, expectation |
 | 같은 조건에서 통과와 실패가 바뀌는 테스트나 단계 | flaky 테스트, flaky 단계(팀원 대상 페이지에서는 "불안정한 테스트") | flaky test, flaky step | 간헐적으로만 통과하는, passes only sometimes |
 | 단계가 끝난 뒤 화면에 있어야 하는 요소(`capture_flow`의 `expect`, 헤더 주석의 `expectation`) | 기대 요소 | expectation | 기대 조건, 검증 조건, assertion(`assertVisible` 단계와 헷갈린다) |
 | a flow's step (and a captured step) | 단계 | step | KO 산문의 "스텝" |
@@ -98,7 +99,7 @@ iOS/Android 양쪽을 지원하는 기능을 설명할 때 특정 플랫폼 도�
 | comment on a build | 댓글 | comment | 코멘트 |
 | pinch (two-finger zoom) | 핀치 | pinch | 꼬집기, 핀치 줌 |
 | long press | 길게 누르기 | long press, hold | 롱프레스, 롱 프레스, 롱탭 |
-| toolbar (the bar above the device screen) | 툴바 | toolbar | 도구 모음 |
+| toolbar (the bar beside the device screen) | 툴바 | toolbar | 도구 모음 |
 | password | 비밀번호 | password | 암호(macOS 화면 문구를 그대로 옮길 때만 예외) |
 | a build's review status | 리뷰 상태 | review status | 검토 상태 |
 | bundle ID | bundle ID | bundle ID | 번들 ID |

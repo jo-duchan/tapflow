@@ -1,147 +1,143 @@
 ---
 title: QA 세션
-description: Mac과 기기를 골라 세션을 시작하고 기기 화면을 브라우저에서 조작하는 화면입니다. 세션에서 쓸 수 있는 기능마다 자세한 페이지로 안내합니다.
+description: "브라우저에서 시뮬레이터나 에뮬레이터를 사용합니다. Mac과 기기를 선택하고 빌드를 실행한 뒤 세션을 나가거나 돌아올 수 있습니다. 세션에서 사용할 수 있는 모든 기능과 각 기능의 페이지를 안내합니다."
 ---
 
 # QA 세션
 
-QA 세션은 Mac에서 실행 중인 iOS 시뮬레이터나 Android 에뮬레이터를 브라우저로 보면서 직접 조작하는 화면입니다. 기기는 운영자의 Mac에서 돌아가므로 팀원은 아무것도 설치하지 않습니다. [App Center](/ko/testing/app-center)에서 빌드 행의 **Start QA**를 누르면 열립니다.
+QA 세션에서는 브라우저로 iOS 시뮬레이터나 Android 에뮬레이터에서 빌드를 테스트할 수 있습니다. 기기는 팀에서 tapflow용으로 설정한 Mac에서 실행되며 화면을 보면서 마우스와 키보드로 조작할 수 있습니다. [App Center](/ko/testing/app-center)에서 빌드의 **Start QA**를 클릭하면 세션이 시작됩니다. Mac과 기기를 차례로 선택하면 tapflow가 기기에 빌드를 설치합니다.
 
 ## 세션 시작 {#start-a-session}
 
-### Mac 고르기 {#select-mac}
+### Mac 선택 {#select-mac}
 
-**Select Mac** 화면에는 이 플랫폼의 기기를 가진 Mac이 카드로 나옵니다. 카드마다 이름, 상태 점, 남은 슬롯 수(`2/4 slots`처럼 남은 수/전체 수), CPU와 RAM 사용률이 표시됩니다.
+**Select Mac**에는 빌드의 플랫폼에 맞는 기기가 있는 Mac마다 카드가 표시됩니다. 카드에는 Mac 이름, 부하 상태를 나타내는 점, 실행 중이 아닌 기기 수(`2/4 slots` 등), CPU와 RAM 사용량이 표시됩니다. 가능하면 녹색 점이 표시된 Mac을 선택하세요.
 
-| 상태 점 | 의미 |
+| 상태 표시 점 | 의미 |
 |---|---|
-| 초록 | 여유 있음 |
-| 노랑 | CPU나 RAM 사용률이 70% 이상 80% 이하 |
-| 빨강 | CPU나 RAM 사용률이 80%를 넘음. CPU가 넘으면 카드를 누를 수 없습니다. RAM만 넘으면 이미 켜진 기기가 있을 때만 누를 수 있습니다 |
-| 회색 | 사용률 보고가 없거나 30초 넘게 끊김. 카드에 **Stale**이 붙습니다 |
+| 녹색 | CPU와 RAM 사용량이 70% 미만 |
+| 노란색 | CPU 또는 RAM 사용량이 70% 이상 80% 이하 |
+| 빨간색 | CPU 또는 RAM 사용량이 80% 초과 |
+| 회색 | 최근 사용량 보고가 없습니다. 보고가 끊긴 경우에는 카드에 **Stale**이 표시됩니다. |
 
-빨간 카드에 마우스를 올리면 <strong>This Mac is currently overloaded. Try again later.</strong>가 표시됩니다. 다른 Mac을 고르거나 잠시 뒤에 다시 시도하세요.
+CPU 또는 RAM 사용량이 한도를 넘은 Mac은 선택할 수 없습니다. 운영자가 변경하지 않았다면 한도는 80%입니다. 카드가 비활성화되며 마우스를 올리면 <strong>This Mac is currently overloaded. Try again later.</strong>가 표시됩니다. 다른 Mac을 선택하거나 잠시 후 다시 시도하세요. **Starting a device**가 표시된 카드는 선택할 수 있습니다. RAM 사용량만 한도를 넘은 Mac도 그 Mac의 기기 하나가 실행 중이면 선택할 수 있습니다.
 
-그 Mac에서 기기가 켜지는 중이면 카드에 **Starting a device**가 붙습니다. 이때는 CPU 사용률이 80%를 넘어도 카드를 누를 수 있습니다. 부팅이 CPU를 올리기 때문입니다. 한 Mac에서는 기기를 한 번에 하나씩 켭니다. 고른 기기를 켜야 하면 정보 카드에 <strong>Another device is starting on this Mac. Yours starts next…</strong>가 표시되고 최대 60초 기다린 뒤 켜집니다. Mac의 메모리가 심각하게 부족할 때는 <strong>This Mac is low on memory. Yours starts when it frees up…</strong>가 대신 표시되고 이때도 최대 60초 기다린 뒤 켜집니다.
+Mac은 한 번에 기기 하나만 시작하므로 선택한 기기가 꺼져 있으면 차례를 기다려야 할 수 있습니다. 이때 정보 카드에 <strong>Another device is starting on this Mac. Yours starts next…</strong>가 표시됩니다. Mac의 메모리가 심각하게 부족하면 <strong>This Mac is low on memory. Yours starts when it frees up…</strong>가 표시됩니다. 기기는 최대 60초를 기다린 뒤 그대로 시작합니다.
 
-### 기기 고르기 {#select-device}
+### 기기 선택 {#select-device}
 
-**Select device** 화면에서 기기를 클릭하면 세션이 시작됩니다. 기기마다 상태가 표시됩니다.
+세션을 시작하려면 **Select device**에서 기기를 클릭하세요. 각 기기의 라벨에서 선택할 수 있는지 확인할 수 있습니다.
 
-- **Booted**: 이미 켜져 있는 기기입니다.
-- **Available**: 꺼져 있고 바로 쓸 수 있는 기기입니다. 고르면 켜집니다.
-- **In use**: 다른 팀원이 쓰고 있어 고를 수 없습니다.
-- **Your session is waiting for you**: 연결이 끊긴 내 세션이 이 기기에서 기다리고 있습니다. 고르면 앱 상태 그대로 이어집니다.
-- **Waiting for … to return**: 다른 팀원의 연결이 끊겨 기기가 그 팀원을 기다리고 있습니다. 고르면 누구의 세션인지와 기기가 꺼지기까지 남은 시간을 보여 주고 확인을 받습니다. 쓰기 시작하면 그 팀원의 세션은 끝나고 테스트하던 앱 상태도 사라집니다. 기기가 기다리는 동안 그 팀원이 돌아오면 누가 기기를 쓰고 있는지 알려 줍니다.
-- **Not enough memory to start**: Mac의 RAM 사용률이 80%를 넘어 이 기기를 켤 수 없습니다. tapflow가 이미 켜 둔 기기는 고를 수 있습니다.
+- **Booted**: 실행 중이며 사용 중이 아닙니다.
+- **Available**: 꺼져 있으며 사용 중이 아닙니다. 선택하면 기기가 시작됩니다.
+- **In use**: 팀원이 사용 중이므로 선택할 수 없습니다. AI 에이전트나 플로우 실행에서 사용하는 기기에는 **AI agent is driving it** 또는 **Flow runner is driving it**이 표시됩니다.
+- **Your session is waiting for you**: 이 기기에서 자신의 세션 연결이 끊어진 상태입니다. 기기를 선택하면 앱을 떠났을 때의 상태로 이어서 사용할 수 있습니다.
+- **Waiting for … to return**: 팀원의 연결이 끊어져 기기가 팀원을 기다리고 있습니다. 라벨에는 남은 시간이 대략 몇 분인지 표시됩니다. 확인 후 기기를 이어받을 수 있지만 팀원의 세션이 끝나고 테스트하던 앱 상태가 사라집니다. 기기를 이어받은 뒤 남은 시간 안에 원래 팀원이 돌아오면 그 팀원에게 지금 누가 기기를 쓰고 있는지 표시됩니다.
+- **Not enough memory to start**: Mac의 RAM 사용량이 한도를 넘어 기기를 시작할 수 없습니다. tapflow가 이미 시작한 기기는 선택할 수 있습니다.
 
-켜진 기기에 **Most services off**가 붙어 있으면 자동 실행이 백그라운드 서비스를 대부분 끈 채로 켠 기기입니다(`--service-tier slim`). 그 실행이 켜 두라고 지정한 서비스만 켜져 있습니다. 기기를 다시 켤 때까지 그대로입니다. 고른 뒤 툴바에서 재시작하면 서비스가 다시 켜집니다. 정보 카드에도 같은 안내가 표시됩니다.
+기기를 찾으려면 <strong>Search device…</strong>에 입력하세요. Admin이 기기에 지정한 이름이나 원래 이름으로 검색할 수 있습니다. OS 버전 필터로 목록을 좁힐 수 있으며 기본값은 **Any version**입니다. **Any version**을 선택하면 OS 버전별로 기기가 묶여 최신 버전부터 표시되고 버전을 알 수 없는 기기는 맨 아래 **Other**에 표시됩니다.
 
-**Search device…** 검색창으로 기기를 찾습니다. Admin이 붙인 이름과 기기 원래 이름 모두로 찾을 수 있습니다. OS 버전 필터(기본값 **Any version**)로 목록을 좁힙니다. **Any version**이면 목록이 OS 버전별 제목으로 나뉘고 최신 버전이 위에 옵니다. 묶음이 하나뿐이면 제목은 붙지 않습니다. 버전을 알 수 없는 기기는 맨 아래 **Other**에 모입니다. Android 에뮬레이터는 꺼져 있어도 시스템 이미지의 버전으로 묶입니다.
+새 세션을 시작할 때마다 빌드를 새로 설치하고 앱 데이터를 지웁니다. 기기에 있는 다른 앱의 데이터는 유지됩니다. 다른 앱을 포함해 기기 전체를 먼저 지우려면 기기를 선택하기 전에 **Full reset**을 켜세요. **Full reset**은 한 세션에 적용되며 기기를 선택하면 자동으로 꺼집니다. Mac이 초기화를 지원할 때만 표시됩니다.
 
-**Full reset** 스위치를 켜고 기기를 고르면 다른 앱을 포함한 그 기기의 데이터를 모두 지우고 시작합니다. 스위치를 끈 채로 시작해도 테스트할 빌드는 매번 새로 설치되므로 그 앱의 데이터는 지워진 상태로 시작합니다. [세션으로 돌아갈](#return-to-a-session) 때는 다시 설치하지 않습니다. 한 번만 적용되는 설정이라 기기를 고르는 순간 스위치가 다시 꺼집니다. 이 스위치는 Mac이 초기화를 지원할 때만 보입니다.
+실행 중인 기기에 **Most services off**가 표시된다면 대부분의 백그라운드 서비스를 끈 상태로 자동 실행에서 시작한 기기입니다. 기기를 재시작할 때까지 이 상태가 유지됩니다. 서비스가 필요하면 기기를 선택하고 툴바에서 재시작하세요.
 
-### 기기 목록 정리 {#organize-devices}
+### 앱 시작 {#launch}
 
-Mac에서 시뮬레이터나 에뮬레이터를 추가하거나 지우면 에이전트를 다시 시작하지 않아도 목록에 반영됩니다. 에이전트가 30초마다 기기 목록을 다시 읽으므로 35초쯤 안에 나타나거나 사라집니다. 누가 쓰고 있는 기기는 그 세션이 끝난 뒤에 목록에서 빠집니다. 릴레이와 에이전트가 모두 이 기능이 들어간 버전이어야 합니다.
+기기가 시작되면 빌드가 자동으로 설치됩니다. 기기 오른쪽의 정보 카드에는 **Starting device…**, <strong>Installing app…</strong>과 같은 진행 상황이 표시됩니다. 설치가 끝나면 툴바에 재생 버튼(**Launch app**)이 나타납니다. 버튼을 클릭해 앱을 여세요. [기기 조작](/ko/testing/device-controls#launch-the-app)을 참고하세요.
 
-- **즐겨찾기**: 기기 카드의 별을 누르면 그 기기가 목록 맨 위 **Favourites** 묶음으로 옮겨집니다. 즐겨찾기는 사람마다 따로 저장됩니다.
-- **이름 바꾸기**(Admin): 카드의 ⋯ 메뉴에서 **Rename**을 고릅니다. 팀원 모두의 목록에 새 이름이 보이고 원래 이름은 그 아래 작게 표시됩니다. 이름을 비우고 저장하면 원래 이름으로 돌아갑니다.
-- **숨기기**(Admin): ⋯ 메뉴에서 **Hide**를 고르면 팀원 모두의 목록에서 그 기기가 빠집니다. Admin은 **Show hidden** 스위치를 켜서 숨긴 기기를 볼 수 있습니다. 다시 보이게 하려면 ⋯ 메뉴의 **Show**를 고릅니다.
+## 세션 나가기 {#leave-a-session}
 
-이름과 숨김은 릴레이에 저장되고 Mac의 시뮬레이터나 에뮬레이터는 바뀌지 않습니다. 대시보드 목록에만 적용되므로 MCP 클라이언트와 자동 실행은 숨긴 기기도 원래 이름으로 계속 씁니다.
+상단의 경로 탐색에는 `app name › build › Mac › device`가 표시됩니다. 세션을 나가려면 앞쪽 항목을 클릭하세요. 기기 화면을 나가면 기기가 종료되므로 팀원이 바로 사용할 수 있습니다. 기기에 [Flow Capture](/ko/testing/flow-capture)로 기록한 단계도 삭제되므로 나가기 전에 플로우를 내보내세요.
 
-### 앱 실행 {#launch}
+브라우저 탭을 닫거나 연결이 끊어져도 기기가 바로 종료되지는 않습니다. 다음 절을 참고하세요.
 
-기기가 켜지면 빌드가 자동으로 설치됩니다. 기기 오른쪽 정보 카드에 **Starting device…**, **Installing app…** 같은 진행 상태가 표시됩니다. 설치가 끝나면 툴바에 **Launch app** 버튼이 나타나고 이 버튼을 눌러 앱을 실행합니다. 자세한 내용은 [기기 조작](/ko/testing/device-controls#launch-the-app)을 참고하세요.
+## 세션으로 돌아가기 {#return-to-a-session}
 
-### 세션 나가기 {#leave-a-session}
+기기를 선택하면 주소 표시줄의 URL이 세션을 가리킵니다. 세션이 유지되는 동안 URL을 새로고침하거나 다시 열면 기기를 다시 선택하지 않고 같은 기기로 돌아갈 수 있습니다. 같은 빌드가 기기에 남아 있다면 다시 설치하지 않으므로 로그인 같은 앱 상태도 유지됩니다. 연결이 잠시 끊겼다가 복구되어도 마찬가지입니다.
 
-화면 위쪽 경로 표시(breadcrumb)는 `앱 이름 › 빌드 › Mac › 기기` 순서입니다. 앞 단계를 누르면 그 단계로 돌아갑니다. 기기 화면을 떠나면 그 기기는 종료되므로 다른 팀원이 바로 쓸 수 있습니다.
-
-브라우저 탭을 닫거나 연결이 끊기면 기기는 바로 꺼지지 않고 몇 분(기본 5분) 동안 나를 기다립니다. [세션으로 돌아가기](#return-to-a-session)를 참고하세요.
-
-### 세션으로 돌아가기 {#return-to-a-session}
-
-기기를 고르면 주소창의 URL에 세션이 담깁니다. 이 URL을 새로고침하거나 다시 열면 기기 목록에서 다시 고르지 않아도 같은 기기로 돌아갑니다. 같은 빌드가 기기에 남아 있으면 다시 설치하지 않으므로 로그인 상태 같은 앱 상태가 그대로 이어집니다. 연결이 잠깐 끊겼다가 다시 붙을 때도 마찬가지입니다.
-
-연결이 끊기거나 탭을 닫으면 기기는 일정 시간(기본 5분) 동안 나를 기다린 뒤 꺼집니다. 그동안에는 다음 방법으로 돌아갈 수 있습니다.
+연결이 끊어지거나 탭을 닫으면 기기가 5분 동안 기다린 뒤 종료됩니다. 운영자는 대기 시간을 변경할 수 있습니다. 기기가 기다리는 동안에는 두 가지 방법으로 돌아갈 수 있습니다.
 
 - 같은 URL을 엽니다.
-- App Center나 기기 목록 위에 뜨는 **Your session on … was interrupted** 안내에서 **Resume**을 누릅니다. 같은 계정이면 다른 브라우저에서도 됩니다. 기기를 바로 끄려면 **End**를 누릅니다.
+- App Center 또는 기기 목록 위에 표시되는 **Your session on … was interrupted** 알림에서 **Resume**을 클릭합니다. 같은 계정으로 로그인했다면 다른 브라우저에서도 돌아갈 수 있습니다. 기기를 바로 종료하려면 **End**를 클릭하세요.
 
-URL로 돌아갈 때는 기기 상태에 따라 다음과 같이 안내합니다.
+URL로 돌아가면 대시보드가 상황에 따라 다음 내용을 표시합니다.
 
-| 상황 | 안내 |
+| 상황 | 표시 내용 |
 |---|---|
-| 연결이 끊긴 사이 새로고침해서 이전 탭의 연결이 아직 남아 있습니다. | **Returning to your session on …** 안내가 뜨고 이전 연결이 정리되면 자동으로 이어집니다. 최대 약 45초가 걸립니다. 기다리는 동안에도 다른 기기를 고를 수 있습니다. |
-| 같은 세션이 내 다른 탭에서 아직 열려 있습니다. | 같은 안내가 뜨고 그 탭이 닫히면 이어집니다. 약 45초가 지나도 열려 있으면 다른 탭에서 열려 있다고 알려 줍니다. |
-| 기기가 이미 꺼졌습니다. | **Start … again?** 대화상자가 뜹니다. 다시 시작하면 빌드를 새로 설치합니다. |
-| 다른 팀원이 기기를 쓰기 시작했습니다. | 누가 쓰고 있는지 알림으로 알려 주고 기기 목록을 보여 줍니다. |
-| AI 클라이언트가 기기를 잠시 쓰고 있습니다. | 쓰는 중이라는 안내가 뜨고 끝나면 이어갈 수 있습니다. |
+| 연결이 끊어진 동안 새로고침했습니다. | **Returning to your session on …** 알림이 표시됩니다. 약 45초 안에 이전 연결이 정리되면 세션이 이어집니다. 기다리는 동안 다른 기기를 선택할 수 있습니다. |
+| 다른 탭에서 세션이 아직 열려 있습니다. | 같은 알림이 표시됩니다. 다른 탭을 닫으면 이 탭에서 세션이 이어집니다. 약 45초가 지나도 다른 탭이 열려 있으면 알려 줍니다. |
+| 기기가 종료되었거나 더 이상 기다리지 않아 이전 세션이 끝났습니다. | **Start … again?** 대화상자가 표시됩니다. 다시 시작하면 빌드를 처음부터 설치합니다. |
+| 팀원이 기기를 사용하기 시작했습니다. | 누가 사용 중인지 알리는 알림과 기기 목록이 표시됩니다. |
+| 기기가 기다리는 동안 AI 에이전트가 기기를 사용 중입니다. | AI 에이전트가 사용 중이라는 알림이 표시됩니다. 사용이 끝나면 세션을 이어갈 수 있지만 Flow Capture 단계는 삭제됩니다. |
+| 기기를 실행하는 Mac이 연결되어 있지 않습니다. | <strong>Waiting for the Mac running your device to come back.</strong>이 표시됩니다. 약 45초 안에 Mac이 돌아오지 않으면 기기를 더 이상 사용할 수 없다는 알림이 표시됩니다. |
 
-tapflow 밖에서 기기를 껐다 켰다면(Simulator.app 종료 등) 돌아갈 때 빌드를 다시 설치합니다. 기기에서 앱을 직접 지웠다면 돌아가도 앱이 없으니 기기를 다시 골라 설치합니다.
+Simulator.app을 종료하는 등 tapflow 밖에서 기기를 종료했다면 돌아왔을 때 tapflow가 기기를 다시 시작하고 빌드를 다시 설치합니다. tapflow 밖에서 이미 기기를 다시 시작했다면 tapflow가 다시 시작된 것을 알 수 없어 빌드를 다시 설치하지 않습니다. 기기에서 직접 삭제한 앱도 돌아왔을 때 다시 설치하지 않습니다. 기기를 밖에서 다시 시작했거나 앱을 직접 삭제한 경우 빌드를 새로 설치하려면 툴바에서 기기를 재시작하세요. 재시작하면 [Flow Capture](/ko/testing/flow-capture) 단계가 삭제되므로 먼저 플로우를 내보내세요.
+
+## 기기 목록 정리 {#organize-devices}
+
+운영자가 기기를 추가하거나 삭제하면 기기 목록이 자동으로 갱신됩니다. 누군가 사용 중인 기기를 삭제하면 세션이 끝날 때 목록에서 사라집니다. 변경은 1분 안팎이면 반영됩니다. 목록이 바뀌지 않으면 운영자에게 문의하세요.
+
+- **Favourites**: 기기 카드의 별표를 클릭하면 기기가 목록 상단의 **Favourites** 그룹으로 이동합니다. 즐겨찾기는 개인별로 관리됩니다.
+- **Rename**(Admin): 카드의 **⋯** 메뉴에서 **Rename**을 선택하세요. 모든 사람의 목록에 새 이름이 표시되고 그 아래에 원래 이름이 작은 글씨로 표시됩니다. 원래 이름으로 돌아가려면 이름을 비운 채 저장하세요.
+- **Hide**(Admin): **⋯** 메뉴에서 **Hide**를 선택하면 모든 사람의 목록에서 기기가 사라집니다. 다시 표시하려면 **Show hidden**을 켜고 **⋯** 메뉴에서 **Show**를 선택하세요.
+
+이름을 바꾸거나 숨겨도 대시보드 목록만 변경됩니다. Mac의 시뮬레이터와 에뮬레이터는 그대로 유지되며 AI 에이전트와 플로우 실행에서는 숨긴 기기를 원래 이름으로 계속 사용합니다.
 
 ## 세션에서 할 수 있는 일 {#features}
 
-| 기능 | 설명 |
+| 기능 | 할 수 있는 일 |
 |---|---|
-| [화면 조작](/ko/testing/device-controls#touch-and-gestures) | 클릭으로 터치하고 드래그로 스와이프합니다. Option(Alt)을 누른 채 드래그하면 핀치입니다. |
-| [키 입력](/ko/testing/device-controls#typing) | 기기 화면을 한 번 클릭한 뒤 키보드로 입력합니다. |
-| [앱 실행](/ko/testing/device-controls#launch-the-app) | 설치된 빌드를 **Launch app**으로 실행합니다. |
-| [기기 버튼](/ko/testing/device-controls#device-buttons) | iOS의 Home과 기기 테두리의 측면 버튼, Android의 **Home**·**Back**·**Recent Apps**·**Volume Up**·**Volume Down**·**Power**를 누릅니다. |
-| [소프트웨어 키보드](/ko/testing/device-controls#software-keyboard) | iOS 화면 키보드를 올리거나 내립니다. |
-| [회전](/ko/testing/device-controls#rotate) | iOS와 gRPC로 켠 Android 에뮬레이터는 시계 방향으로 90°씩 돌립니다. Android 실기기와 gRPC 없이 켠 에뮬레이터는 세로와 가로를 오갑니다. |
+| [터치와 제스처](/ko/testing/device-controls#touch-and-gestures) | 클릭으로 탭하고 드래그로 스와이프합니다. Option(Alt)을 누른 채 드래그하면 핀치할 수 있습니다. |
+| [텍스트 입력](/ko/testing/device-controls#typing) | 기기 화면을 한 번 클릭한 뒤 입력합니다. |
+| [앱 시작](/ko/testing/device-controls#launch-the-app) | **Launch app**으로 설치된 빌드를 실행합니다. |
+| [기기 버튼](/ko/testing/device-controls#device-buttons) | 기기 프레임에서 iOS Home과 측면 버튼 또는 Android **Home**, **Back**, **Recent Apps**, **Volume Up**, **Volume Down**, **Power**를 누릅니다. |
+| [소프트웨어 키보드](/ko/testing/device-controls#software-keyboard) | iOS 화면 키보드를 표시하거나 숨깁니다. |
+| [회전](/ko/testing/device-controls#rotate) | 기기를 시계 방향으로 90도 회전합니다. 실제 Android 기기나 gRPC 없이 시작한 에뮬레이터는 세로와 가로 방향 사이에서만 전환됩니다. |
 | [접기와 펼치기](/ko/testing/device-controls#fold) | 폴더블 Android 에뮬레이터나 iPhone Duo를 접거나 펼칩니다. |
-| [기기 재시작](/ko/testing/device-controls#restart) | 기기를 다시 켭니다. 테스트 중인 빌드는 새로 설치되고 다른 앱의 데이터는 남습니다. |
-| [클립보드](/ko/testing/device-controls#clipboard) | 기기와 내 컴퓨터 사이에서 텍스트를 복사하고 붙여 넣습니다. |
-| [딥 링크](/ko/testing/deep-links) | URL을 입력해 앱의 특정 화면을 바로 엽니다. |
-| [네트워크 제어](/ko/testing/network-control) | 기기를 오프라인으로 만들었다가 다시 연결합니다. |
-| [오디오](/ko/testing/audio) | 기기 소리를 브라우저에서 듣습니다. |
-| [스크린샷](/ko/testing/screenshots-and-recordings#screenshots) | 기기 화면을 PNG로 내려받습니다. |
-| [녹화](/ko/testing/screenshots-and-recordings#recordings) | 기기 화면을 영상으로 녹화해 팀과 공유합니다. |
-| [댓글](/ko/testing/comments) | 빌드에 글과 이미지를 남깁니다. |
-| [Flow Capture](/ko/testing/flow-capture) | 세션에서 한 탭, 스와이프, 입력을 플로우 YAML로 저장합니다. |
-| [키보드 단축키](#keyboard-shortcuts) | 자주 쓰는 기능을 단축키로 실행합니다. |
+| [기기 재시작](/ko/testing/device-controls#restart) | 기기를 재시작합니다. 테스트 중인 빌드는 다시 설치되며 다른 앱의 데이터는 유지됩니다. |
+| [클립보드](/ko/testing/device-controls#clipboard) | 기기와 컴퓨터 사이에서 텍스트를 복사하고 붙여넣습니다. |
+| [딥 링크](/ko/testing/deep-links) | URL로 앱의 특정 화면을 엽니다. |
+| [네트워크 제어](/ko/testing/network-control) | 기기를 오프라인으로 전환하고 다시 연결합니다. |
+| [오디오](/ko/testing/audio) | 브라우저에서 기기 소리를 듣습니다. |
+| [스크린샷](/ko/testing/screenshots-and-recordings#screenshots) | 기기 화면을 PNG로 다운로드합니다. |
+| [녹화](/ko/testing/screenshots-and-recordings#recordings) | 기기 화면을 동영상으로 녹화하고 팀과 공유합니다. |
+| [댓글](/ko/testing/comments) | 빌드에 메모와 이미지를 남깁니다. |
+| [Flow Capture](/ko/testing/flow-capture) | 세션에서 탭하고 스와이프하고 입력한 내용을 플로우 YAML로 저장합니다. |
+| [키보드 단축키](#keyboard-shortcuts) | 자주 쓰는 동작을 키 조합 하나로 실행합니다. |
 
-기능 버튼은 기기 오른쪽 툴바에 Navigation(이동), Device(기기 상태), Capture(캡처), Environment(환경) 네 묶음으로 놓여 있습니다. Mac이 지원하지 않는 기능의 버튼은 보이지 않습니다.
+버튼은 기기 오른쪽의 툴바에 용도별로 묶여 있습니다. Mac에서 지원하지 않는 기능의 버튼은 표시되지 않습니다.
 
 ## 정보 카드 {#info-card}
 
-기기 오른쪽 정보 카드에는 세션 상태가 표시됩니다.
+기기 오른쪽의 정보 카드에서 세션 상태를 확인할 수 있습니다.
 
-- **Focus**: 키 입력이 기기로 가는 동안 초록색으로 바뀝니다.
-- **fps**: 초당 받는 화면 수입니다. 15를 넘으면 **Active**, 그 이하이면 **Idle**로 표시됩니다. 화면이 멈춰 있으면 수치가 낮은 것이 정상입니다.
-- **Steps**: [Flow Capture](/ko/testing/flow-capture)가 내 동작을 기록하고 있으면 **On**, 아니면 **Off**입니다. 바꾸는 곳은 **Settings → Default**의 **Flow Capture** 카드입니다.
-- **Smooth** / **Standard**: 이 브라우저가 받는 스트림 프로파일입니다. **Standard**를 누르면 Smooth로 바꾸는 조건을 안내하는 창이 열립니다. 프로파일은 [스트림 품질](/ko/operate/streaming-quality)을 참고하세요.
+- **Focus**: 키 입력이 기기로 전달되는 동안 녹색으로 바뀝니다.
+- **fps**: 수신 중인 초당 프레임 수이며 **Active**나 **Idle**과 함께 표시됩니다. 화면이 정지해 있을 때는 숫자가 낮아도 정상입니다.
+- **Steps**: [Flow Capture](/ko/testing/flow-capture) 설정에서 단계를 기록하면 **On**, 기록하지 않으면 **Off**가 표시됩니다. **Settings → Default**의 **Flow Capture** 카드에서 설정을 변경할 수 있습니다.
+- **Smooth** / **Standard**: 현재 브라우저에 적용되는 스트림 프로필입니다. **Standard**를 클릭하면 Smooth로 전환하는 데 필요한 사항을 안내하는 대화상자가 열립니다. 프로필은 [스트림 품질](/ko/operate/streaming-quality)을 참고하세요.
 
-카드 아래쪽 탭에서 [댓글](/ko/testing/comments)(**Comments**)과 [녹화](/ko/testing/screenshots-and-recordings#recordings)(**Recordings**)를 봅니다.
+카드 아래 탭에는 [댓글](/ko/testing/comments)(**Comments**)과 [녹화](/ko/testing/screenshots-and-recordings#recordings)(**Recordings**)가 있습니다.
 
 ## 키보드 단축키 {#keyboard-shortcuts}
 
-자주 쓰는 동작에는 단축키가 있습니다. <kbd>⌘</kbd> <kbd>K</kbd>는 [딥 링크](/ko/testing/deep-links) 입력창을 엽니다. <kbd>⌘</kbd> <kbd>S</kbd>는 [스크린샷](/ko/testing/screenshots-and-recordings#screenshots)을 찍고 <kbd>⌘</kbd> <kbd>⇧</kbd> <kbd>Y</kbd>는 [녹화](/ko/testing/screenshots-and-recordings#recordings)를 시작하거나 멈춥니다. 대시보드의 입력창에 커서가 있을 때는 동작하지 않습니다. 전체 단축키는 [키보드 단축키](/ko/reference/keyboard-shortcuts#qa-session)에 있습니다.
+자주 쓰는 동작에는 단축키가 있습니다. <kbd>⌘</kbd> <kbd>K</kbd>로 [딥 링크](/ko/testing/deep-links) 입력란을 열고 <kbd>⌘</kbd> <kbd>S</kbd>로 [스크린샷](/ko/testing/screenshots-and-recordings#screenshots)을 찍으며 <kbd>⌘</kbd> <kbd>⇧</kbd> <kbd>Y</kbd>로 [녹화](/ko/testing/screenshots-and-recordings#recordings)를 시작하거나 중지합니다. 대시보드의 텍스트 필드에 커서가 있으면 단축키가 작동하지 않습니다. 전체 단축키는 [키보드 단축키](/ko/reference/keyboard-shortcuts#qa-session)를 참고하세요.
 
-그 밖의 키는 기기 화면을 클릭한 뒤 누르면 기기로 전달됩니다.
-
-## 제한 사항 {#limits}
-
-- 한 기기는 한 번에 한 사람만 씁니다. 다른 팀원이 쓰는 기기는 **In use**로 표시되고 고를 수 없습니다.
-- 기기 화면을 떠나면 기기가 종료됩니다. 화면에 띄워 둔 상태는 남지 않고 다른 앱의 데이터는 남습니다. 테스트할 빌드는 다음 세션을 시작할 때 다시 설치되므로 그 앱의 데이터는 이어지지 않습니다.
+기타 키 입력은 기기 화면을 클릭한 뒤 기기로 전달됩니다.
 
 ## 문제 해결 {#troubleshooting}
 
-세션이 끊기면 대시보드가 이유를 알림으로 보여 주고 Mac 목록으로 돌아갑니다.
+세션이 끝나 돌아갈 수 없으면 대시보드에 이유를 알리는 알림이 표시되고 Mac 목록으로 돌아갑니다. 탭을 닫았거나 연결이 잠시 끊어진 경우에는 [세션으로 돌아가기](#return-to-a-session)를 참고하세요.
 
-| 알림 | 원인과 조치 |
+| 알림 | 원인과 해결 방법 |
 |---|---|
-| **`The agent disconnected — this session ended.`** | Mac 쪽 연결이 끊겼습니다. Mac을 다시 골라 새 세션을 시작합니다. |
-| **This device is already open in another browser session.** | 다른 사람이 그 기기를 쓰고 있습니다. 연결이 끊긴 사이 새로고침했다면 내 이전 탭이 기기를 잡고 있으며 약 45초 안에 풀립니다. |
-| **That Mac is too busy to start a session.** | Mac의 CPU나 RAM이 한도를 넘었습니다. 다른 Mac을 고르거나 잠시 기다립니다. |
+| <strong>`The agent disconnected — this session ended.`</strong> | Mac의 연결이 끊어졌습니다. 새 세션을 시작하려면 Mac을 다시 선택하세요. |
+| **This device is already open in another browser session.** | 팀원이나 자신의 다른 브라우저 세션에서 기기를 사용 중입니다. 자신의 이전 탭이라면 [세션으로 돌아가기](#return-to-a-session)를 참고하세요. |
+| **That Mac is too busy to start a session.** | Mac의 CPU 또는 RAM 사용량이 한도를 넘었습니다. 다른 Mac을 선택하거나 잠시 기다리세요. |
 
-스트림이 끊기거나 느리면 [스트림과 세션 문제 해결](/ko/troubleshooting/streaming)을 참고하세요.
+스트림이 멈추거나 지연되면 [스트림과 세션 문제 해결](/ko/troubleshooting/streaming)을 참고하세요.
 
 ## 관련 문서 {#related}
 
-- [App Center](/ko/testing/app-center): 빌드를 고르고 리뷰 상태를 바꾸는 화면
-- [기기 조작](/ko/testing/device-controls): 터치, 버튼, 회전, 클립보드 등 기기를 다루는 방법
-- [스트림 품질](/ko/operate/streaming-quality): Smooth와 Standard 프로파일의 차이
+- [App Center](/ko/testing/app-center): 빌드를 선택하고 리뷰 상태를 변경하는 방법을 안내합니다.
+- [기기 조작](/ko/testing/device-controls): 터치, 버튼, 회전, 클립보드 등 기기 조작 방법을 안내합니다.
+- [스트림 품질](/ko/operate/streaming-quality): Smooth와 Standard 프로필의 차이를 안내합니다.
