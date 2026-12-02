@@ -73,11 +73,19 @@ function closedWithin(ws: WebSocket, ms = 2000): Promise<{ code: number; reason:
   })
 }
 
+/** The close code and reason, whenever it arrives. */
+function closeOf(ws: WebSocket): Promise<{ code: number; reason: string }> {
+  return new Promise((resolve) => ws.once('close', (code: number, reason: Buffer) => resolve({ code, reason: reason.toString() })))
+}
+
 /**
  * Still open, proven by a round trip on that socket rather than by waiting: the relay answers
  * `agents:list` on any role, and a close it had already sent would arrive first on the same connection.
  */
 function stillOpen(ws: WebSocket): Promise<boolean> {
+  // A socket already closed gets no `close` event to race, and a send on it is dropped silently, so
+  // without this the answer would be the test timeout instead of `false`.
+  if (ws.readyState !== WebSocket.OPEN) return Promise.resolve(false)
   return Promise.race([
     barrier(ws).then(() => true),
     new Promise<boolean>((resolve) => ws.once('close', () => resolve(false))),
@@ -324,15 +332,16 @@ describe('open sockets are re-validated', () => {
     const onRevoked = await remote({ authorization: `Bearer ${revoked.raw}` })
     const onKept = await remote({ authorization: `Bearer ${kept.raw}` })
     const session = await remote({ cookie: cookieFor(2) })
-    const revokedClosed = closedWithin(onRevoked)
-    const keptClosed = closedWithin(onKept, 500)
-    const sessionClosed = closedWithin(session, 500)
+    // The close is awaited outright, with the test timeout as the backstop: a 2 s window read a
+    // late close on a loaded Windows runner as "never closed" (#1277). The other two are proven
+    // open by a round trip after it, so nothing here decides by the clock.
+    const revokedClosed = closeOf(onRevoked)
     getDb().close()
     try {
       (server as unknown as { onAuthChanged: (a: object) => void }).onAuthChanged({ userId: 2, scope: 'token', patId: revoked.id })
       expect(await revokedClosed).toEqual({ code: 1008, reason: WS_ACCESS_CHANGED_REASON })
-      expect(await keptClosed).toBeNull()
-      expect(await sessionClosed).toBeNull()
+      expect(await stillOpen(onKept)).toBe(true)
+      expect(await stillOpen(session)).toBe(true)
     } finally {
       openDb()
     }
