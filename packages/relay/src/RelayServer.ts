@@ -4615,6 +4615,13 @@ export class RelayServer {
     if (!await fileExists(filePath)) {
       res.writeHead(404); res.end('Not found'); return
     }
+    // **The client may already be gone.** The `res.on('close', ...)` listener below is what keeps
+    // the read stream from holding its descriptor open when the connection goes — but a connection
+    // that closed *during* the `await` above has already fired its `close` event, so a listener
+    // registered afterwards never runs. The read stream is then the only thing left holding the
+    // file, which is exactly what that listener exists to prevent. The response is gone either
+    // way, so there is nothing left to stream to: stop before the stream is opened.
+    if (res.destroyed) return
     const contentType = MIME_TYPES[path.extname(filePath)] ?? 'application/octet-stream'
     res.writeHead(200, { 'Content-Type': contentType })
     // Same leak as `handleBuildDownload` above, and the same one line closes it.
@@ -4706,12 +4713,20 @@ export class RelayServer {
     // to make cheaper. Set it always, and ask the filesystem only about codings that could be served.
     headers['Vary'] = 'Accept-Encoding'
 
-    // Both siblings are asked at once: they are independent filesystems calls, and one round trip
+    // Both siblings are asked at once: they are independent filesystem calls, and one round trip
     // is cheaper than two in sequence on the path that serves every asset.
     const [hasBr, hasGz] = await Promise.all([
       brQ > 0 ? fileExists(filePath + '.br') : false,
       gzQ > 0 ? fileExists(filePath + '.gz') : false,
     ])
+
+    // **The client may already be gone.** The last `await` above is the last point at which the
+    // connection can go quiet, and a connection that closed during it has already fired its
+    // `close` event. The `res.on('close', ...)` listener registered further down would therefore
+    // never run, and the read stream would be the only thing left holding the file — which is
+    // exactly what that listener exists to prevent. The response is gone either way, so there is
+    // nothing left to stream to: stop before the stream is opened.
+    if (res.destroyed) return
 
     let servePath = filePath
     if (brQ > 0 && hasBr && (gzQ <= 0 || !hasGz || brQ >= gzQ)) {
