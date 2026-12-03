@@ -122,4 +122,4 @@ The resolution and decoder of the stream are chosen per viewer, from how that vi
 
 On a Mac, while it is connected, the agent keeps the Mac from sleeping, and by default keeps the display awake too: when the display sleeps, macOS slows the simulator's rendering and encoding, and the stream turns sluggish.
 
-To let the display sleep, set `TAPFLOW_ALLOW_DISPLAY_SLEEP` to any value. The Mac still does not go to sleep on its own.
+To let the display sleep, set `TAPFLOW_ALLOW_DISPLAY_SLEEP` to any non-empty value, such as `1`. The Mac still does not go to sleep on its own.

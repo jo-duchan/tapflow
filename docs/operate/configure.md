@@ -13,7 +13,7 @@ description: "Set up this machine's tapflow with tapflow init: the tunnel, the L
 tapflow init
 ```
 
-Run it from any directory. tapflow keeps its install in `~/.tapflow` unless you choose another place ([Which install a command uses](#which-install-a-command-uses)), and everything `init` writes goes inside the install directory, except the `.env` file when you have moved the data directory elsewhere.
+Run it from any directory. tapflow keeps its install in `~/.tapflow` unless you choose another place ([Which install a command uses](#which-install-a-command-uses)), and everything `init` writes goes inside the install directory.
 
 | File | Contents |
 |------|----------|
@@ -74,7 +74,7 @@ For **Smooth**, choose where the HTTPS certificate comes from.
 | **Cloudflare DNS** / **Vercel DNS** | tapflow issues and renews a Let's Encrypt certificate through your DNS provider's API token. You enter a domain; the relay points its A record at the relay host's LAN address and keeps it up to date. |
 | **Existing certificate** | You give the paths of a certificate and key you already have, such as one from an internal certificate authority, and renew it yourself. |
 
-With a DNS provider, `init` creates `<data directory>/.env` with an empty line for that provider's token, `TAPFLOW_CLOUDFLARE_TOKEN` or `TAPFLOW_VERCEL_TOKEN`. Paste the token there. For a Vercel team account, also add `TAPFLOW_VERCEL_TEAM_ID`. Every HTTPS mode and key is in [Configuration — HTTPS](/reference/configuration#https-secure-context).
+With a DNS provider, `init` creates `<data directory>/.env` with an empty line for that provider's token, `TAPFLOW_CLOUDFLARE_TOKEN` or `TAPFLOW_VERCEL_TOKEN`. Paste the token there. For a Vercel team account, also add `TAPFLOW_VERCEL_TEAM_ID`. If the install still has a `.tapflow-data/` directory from an older tapflow, `init` creates no `.env`: run `tapflow migrate data-dir` first, then add the token to `.tapflow/data/.env`. Every HTTPS mode and key is in [Configuration — HTTPS](/reference/configuration#https-secure-context).
 
 ## 4. Lean mode {#_4-lean-mode}
 
@@ -102,6 +102,7 @@ SMTP_PASS=
 - **When it is read**: every `tapflow` command reads it as it loads the configuration, after it has found the install directory and the data directory. A relay under PM2 or launchd therefore gets the secrets without anything exported.
 - **Which value wins**: a variable set in the shell, then `.env`, then `tapflow.config.json`.
 - **Permissions**: `init` creates the file readable only by you (`0600`). If you create it yourself, run `chmod 600` on it. If anyone else has access to it, every `tapflow` command warns and reads it anyway.
+- **With `TAPFLOW_DATA_DIR` set**: commands read `.env` from that directory, not from the data directory `init` created, so put the secrets there.
 - **What it cannot set**: `TAPFLOW_HOME` and `TAPFLOW_DATA_DIR`, because they decide where `.env` is. Set them in the shell, or set the data directory in `tapflow.config.json`.
 
 <a id="what-gets-created"></a>
@@ -136,7 +137,7 @@ Every command decides the install directory the same way, in this order:
 | The current directory is already an install: it has a `tapflow.config.json`, or a `.tapflow/data` or `.tapflow-data` with data in it | The current directory |
 | Otherwise | `~/.tapflow` |
 
-The second rule keeps an install made before tapflow had a home directory working where it is. `tapflow start` and `tapflow relay start` print the install directory, the configuration file and the data directory they found.
+The second rule keeps an install made before tapflow had a home directory working where it is. For the same reason, when `~/.tapflow` has no `tapflow.config.json` but `~/tapflow.config.json` exists, commands read that file. `tapflow start` and `tapflow relay start` print the install directory, the configuration file and the data directory they found.
 
 `TAPFLOW_HOME=/var/lib/tapflow tapflow init` creates that directory, and every later command run with the same variable uses it. If `TAPFLOW_HOME` names a directory that does not exist, `tapflow start`, `relay start`, `agent start`, `status`, `logs` and `admin init` stop with an error rather than start an empty install elsewhere.
 

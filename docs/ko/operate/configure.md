@@ -15,7 +15,7 @@ description: "tapflow init으로 이 컴퓨터의 tapflow를 설정합니다. �
 tapflow init
 ```
 
-어느 디렉터리에서든 실행하세요. 다른 위치를 선택하지 않으면 tapflow는 `~/.tapflow`에 설치됩니다([명령이 사용하는 설치 디렉터리](#which-install-a-command-uses)). `init`이 기록하는 파일은 모두 설치 디렉터리 안에 들어갑니다. 데이터 디렉터리를 다른 곳으로 옮겼다면 `.env` 파일만 그쪽에 생깁니다.
+어느 디렉터리에서든 실행하세요. 다른 위치를 선택하지 않으면 tapflow는 `~/.tapflow`에 설치됩니다([명령이 사용하는 설치 디렉터리](#which-install-a-command-uses)). `init`이 기록하는 파일은 모두 설치 디렉터리 안에 들어갑니다.
 
 | 파일 | 내용 |
 |------|----------|
@@ -82,7 +82,7 @@ tapflow init
 | **Cloudflare DNS** / **Vercel DNS** | tapflow가 DNS 공급자의 API 토큰으로 Let's Encrypt 인증서를 발급하고 갱신합니다. 도메인을 입력하면 릴레이가 A 레코드를 릴레이 호스트의 LAN 주소로 지정하고 최신 상태로 유지합니다. |
 | **Existing certificate** | 내부 인증 기관에서 발급받은 인증서처럼 이미 보유한 인증서와 키의 경로를 입력하세요. 인증서는 직접 갱신해야 합니다. |
 
-DNS 공급자를 선택하면 `init`이 `<data directory>/.env`를 만들고 공급자의 토큰을 넣을 빈 줄을 추가합니다. 토큰 이름은 `TAPFLOW_CLOUDFLARE_TOKEN` 또는 `TAPFLOW_VERCEL_TOKEN`입니다. 그 줄에 토큰을 붙여 넣으세요. Vercel 팀 계정을 사용한다면 `TAPFLOW_VERCEL_TEAM_ID`도 추가하세요. HTTPS 모드와 키 전체는 [설정 파일 — HTTPS](/ko/reference/configuration#https-secure-context)를 참고하세요.
+DNS 공급자를 선택하면 `init`이 `<data directory>/.env`를 만들고 공급자의 토큰을 넣을 빈 줄을 추가합니다. 토큰 이름은 `TAPFLOW_CLOUDFLARE_TOKEN` 또는 `TAPFLOW_VERCEL_TOKEN`입니다. 그 줄에 토큰을 붙여 넣으세요. Vercel 팀 계정을 사용한다면 `TAPFLOW_VERCEL_TEAM_ID`도 추가하세요. 예전 tapflow가 만든 `.tapflow-data/` 디렉터리가 설치에 남아 있으면 `init`은 `.env`를 만들지 않습니다. 먼저 `tapflow migrate data-dir`를 실행한 뒤 `.tapflow/data/.env`에 토큰을 추가하세요. HTTPS 모드와 키 전체는 [설정 파일 — HTTPS](/ko/reference/configuration#https-secure-context)를 참고하세요.
 
 ## 4. Lean 모드 {#_4-lean-mode}
 
@@ -112,6 +112,7 @@ SMTP_PASS=
 - **읽는 시점**: 모든 `tapflow` 명령은 설치 디렉터리와 데이터 디렉터리를 찾은 뒤 설정을 불러오면서 이 파일을 읽습니다. 따라서 PM2나 launchd로 실행하는 릴레이에도 별도로 export하지 않아도 시크릿이 전달됩니다.
 - **값의 우선순위**: 셸에 설정한 변수, `.env`, `tapflow.config.json` 순입니다.
 - **권한**: `init`은 파일을 생성한 사람만 읽을 수 있도록 만듭니다(`0600`). 직접 파일을 만들었다면 `chmod 600`을 실행하세요. 다른 사람이 파일에 접근할 수 있으면 모든 `tapflow` 명령이 경고를 출력하지만 파일은 읽습니다.
+- **`TAPFLOW_DATA_DIR`을 설정한 경우**: 명령은 `init`이 만든 데이터 디렉터리가 아니라 그 디렉터리의 `.env`를 읽습니다. 릴레이 시크릿도 그쪽에 넣으세요.
 - **설정할 수 없는 값**: `TAPFLOW_HOME`과 `TAPFLOW_DATA_DIR`은 `.env`의 위치를 결정하므로 이 파일에서 설정할 수 없습니다. 셸에서 설정하거나 데이터 디렉터리를 `tapflow.config.json`에 설정하세요.
 
 <a id="생성되는-파일"></a>
@@ -152,7 +153,7 @@ your-app/                ← 앱 저장소: 리뷰하고 커밋하며 CI에서 �
 | 현재 디렉터리가 이미 설치 디렉터리임: `tapflow.config.json`이 있거나 데이터가 들어 있는 `.tapflow/data` 또는 `.tapflow-data`가 있음 | 현재 디렉터리 |
 | 그 외 | `~/.tapflow` |
 
-두 번째 규칙은 tapflow에 홈 디렉터리가 생기기 전에 만든 설치가 기존 위치에서 계속 작동하도록 합니다. `tapflow start`와 `tapflow relay start`는 찾은 설치 디렉터리, 설정 파일, 데이터 디렉터리를 출력합니다.
+두 번째 규칙은 tapflow에 홈 디렉터리가 생기기 전에 만든 설치가 기존 위치에서 계속 작동하도록 합니다. 같은 이유로 `~/.tapflow`에 `tapflow.config.json`이 없고 `~/tapflow.config.json`이 있으면 명령은 그 파일을 읽습니다. `tapflow start`와 `tapflow relay start`는 찾은 설치 디렉터리, 설정 파일, 데이터 디렉터리를 출력합니다.
 
 `TAPFLOW_HOME=/var/lib/tapflow tapflow init`을 실행하면 그 디렉터리를 생성하며 이후 같은 변수를 설정해 실행하는 모든 명령이 그 디렉터리를 사용합니다. `TAPFLOW_HOME`에 존재하지 않는 디렉터리를 지정하면 `tapflow start`, `relay start`, `agent start`, `status`, `logs`, `admin init`은 다른 곳에서 빈 설치를 시작하지 않고 오류와 함께 중단됩니다.
 

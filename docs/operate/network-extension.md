@@ -40,7 +40,7 @@ The command waits up to 2 minutes for approval, counted from when macOS asks for
 
 If you have not approved by then, what happens next depends on where the command runs:
 
-- **In a terminal**, unless you declined the offer to open the approval screen, the command waits 2 more minutes and switches the filter on once you approve. If it did not make the offer before the install, it makes it now. If a device comes into use during those 2 minutes, it stops without switching the filter on and names the device; stop the device and run the command again.
+- **In a terminal**, if the command did not offer to open the approval screen before the install, it offers now. Unless you decline that offer, before the install or now, it waits 2 more minutes and switches the filter on once you approve. If a device comes into use during those 2 minutes, it stops without switching the filter on and names the device; stop the device and run the command again.
 - **Otherwise**, or when the 2 extra minutes run out, it ends with **APPROVAL NEEDED**. Approve the extension, then run `tapflow migrate net-filter` again to switch the filter on.
 
 ### 3. When a restart is needed
@@ -67,7 +67,7 @@ Two lines cover the extension, and both are warnings that do not make doctor fai
 | The extension, with no restart mentioned | `tapflow migrate net-filter` |
 | This Mac is set up for a newer tapflow | Upgrade tapflow on this Mac instead. Migrate refuses to go back, because replacing a newer filter breaks the agent that depends on it |
 
-**If the app is gone but the extension is still running, tapflow refuses to reinstall.** The extension's version does not say which tapflow installed it, so tapflow cannot tell whether a newer one did, and installing over it could replace a filter that is in use. Reinstall from the tapflow whose version matches, or remove the extension and start again. `tapflow doctor ios` and the command that refused print the steps:
+**If the app is gone but the extension is still running, tapflow refuses to reinstall.** The extension's version does not say which tapflow installed it, so tapflow cannot tell whether a newer one did, and installing over it could replace a filter that is in use. Every tapflow version refuses while the extension runs, so remove the extension and install again. `tapflow doctor ios` and the command that refused print the steps:
 
 1. Switch the filter off. The app is gone, so this uses the program inside the package; the command prints the exact command to run.
 2. In System Settings → General → Login Items & Extensions → Network Extensions, click the ⋯ button beside TapflowNetFilter and choose **Delete Extension**. This works with the app already gone from `/Applications`.
