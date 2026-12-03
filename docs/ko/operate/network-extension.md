@@ -109,7 +109,7 @@ codesign -dv --verbose=4 /Applications/TapflowNetFilter.app
 spctl -a -vv /Applications/TapflowNetFilter.app
 ```
 
-`spctl`은 어느 Developer ID로 서명된 앱이든 통과시킵니다. 서명자가 tapflow인지 확인하려면 `codesign` 출력의 `TeamIdentifier`가 tapflow의 Team ID인 `6FBS3QP893`인지 보세요.
+출력에서 두 줄을 확인하세요. `spctl`은 공증되지 않은 앱도 통과시킬 수 있으므로 `source=Notarized Developer ID`가 출력되는지 보세요. 또 `spctl`은 어느 Developer ID로 서명된 앱이든 통과시키므로 서명자가 tapflow인지는 `codesign` 출력의 `TeamIdentifier`가 tapflow의 Team ID인 `6FBS3QP893`인지로 확인하세요.
 
 이 바이너리가 저장소의 Swift 소스로 빌드됐다는 것은 이 명령으로 **증명되지 않습니다**. 앱은 메인테이너의 맥에서 빌드하고 서명해 저장소에 커밋하므로 소스만으로는 같은 빌드를 재현할 수 없습니다. 직접 읽은 소스로 빌드한 바이너리를 쓰려면 소스를 읽고 직접 빌드하세요. 유료 Apple 개발자 계정이 필요합니다.
 

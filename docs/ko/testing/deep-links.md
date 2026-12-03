@@ -11,7 +11,7 @@ description: "툴바 버튼이나 ⌘K로 QA 세션 기기에서 URL을 사용�
 
 ## 사용 방법 {#how-to-use}
 
-시작하기 전에 URL을 처리할 앱이 기기에 설치되어 있고 그 URL을 처리하도록 설정되어 있어야 합니다. `myapp://` 같은 커스텀 스킴은 앱이 등록해 두어야 합니다. iOS에서 `https` 링크는 유니버설 링크로 설정되어 있어야 앱이 열립니다. Android에서는 그 링크의 인텐트 필터가 있는 앱이면 받을 수 있습니다. App Link로 설정하면 어느 앱으로 열지 묻지 않고 바로 열립니다. tapflow는 설치와 설정 어느 쪽도 확인하지 않습니다. 설치가 끝났는지 확인하려면 먼저 [앱을 한 번 실행](/ko/testing/device-controls#launch-the-app)하세요.
+시작하기 전에 URL을 처리할 앱이 기기에 설치되어 있고 그 URL을 처리하도록 설정되어 있어야 합니다. `myapp://` 같은 커스텀 스킴은 앱이 등록해 두어야 합니다. iOS에서 `https` 링크는 유니버설 링크로 설정되어 있어야 앱이 열립니다. Android에서는 그 링크의 인텐트 필터가 있는 앱이면 받을 수 있습니다. Android가 검증한 App Link는 어느 앱으로 열지 묻지 않고 바로 열립니다. tapflow는 설치와 설정 어느 쪽도 확인하지 않습니다. 설치가 끝났는지 확인하려면 먼저 [앱을 한 번 실행](/ko/testing/device-controls#launch-the-app)하세요.
 
 1. 툴바의 링크 아이콘(<strong>Deeplink</strong>)을 누르거나 <kbd>⌘</kbd> <kbd>K</kbd>를 누릅니다.
 2. 입력란(<strong>Deeplink URL</strong>)에 URL을 입력합니다. 입력란은 열 때마다 비어 있습니다.

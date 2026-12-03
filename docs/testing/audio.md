@@ -1,6 +1,6 @@
 ---
 title: Audio
-description: "Hear the device's sound in the browser during a QA Session, on iOS simulators and Android emulators. The Mac that runs the device stays silent (for Android, on macOS 14.2 or later)."
+description: "Hear the device's sound in the browser during a QA Session, on iOS simulators and Android emulators. The Mac that runs the device stays silent (for Android, emulators over gRPC on macOS 14.2 or later)."
 ---
 
 # Audio

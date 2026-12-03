@@ -1,6 +1,6 @@
 ---
 title: 오디오
-description: "QA 세션에서 iOS 시뮬레이터와 Android 에뮬레이터의 소리를 브라우저로 듣습니다. 기기를 실행하는 Mac에서는 소리가 나지 않습니다(Android 에뮬레이터는 macOS 14.2 이상일 때)."
+description: "QA 세션에서 iOS 시뮬레이터와 Android 에뮬레이터의 소리를 브라우저로 듣습니다. 기기를 실행하는 Mac에서는 소리가 나지 않습니다(Android는 macOS 14.2 이상에서 gRPC로 연결된 에뮬레이터일 때)."
 ---
 
 # 오디오

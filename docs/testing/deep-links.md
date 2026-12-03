@@ -11,7 +11,7 @@ A deep link is a URL that opens a specific screen of an app, such as `myapp://se
 
 ## How to use {#how-to-use}
 
-Before you start, the app that handles the URL must be installed on the device and set up to handle that URL. A custom scheme such as `myapp://` must be registered by the app. On iOS an `https` link opens the app only if it is set up as a universal link. On Android an app with an intent filter for the link can receive it, and setting it up as an App Link makes it open without asking which app to use. tapflow checks neither the install nor the setup. [Launch the app](/testing/device-controls#launch-the-app) once to make sure the install has finished.
+Before you start, the app that handles the URL must be installed on the device and set up to handle that URL. A custom scheme such as `myapp://` must be registered by the app. On iOS an `https` link opens the app only if it is set up as a universal link. On Android an app with an intent filter for the link can receive it, and an App Link that Android has verified opens the app without asking which app to use. tapflow checks neither the install nor the setup. [Launch the app](/testing/device-controls#launch-the-app) once to make sure the install has finished.
 
 1. Press the link icon in the toolbar (**Deeplink**), or press <kbd>⌘</kbd> <kbd>K</kbd>.
 2. Type the URL into the box (**Deeplink URL**). The box is empty each time it opens.

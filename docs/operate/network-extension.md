@@ -107,7 +107,7 @@ codesign -dv --verbose=4 /Applications/TapflowNetFilter.app
 spctl -a -vv /Applications/TapflowNetFilter.app
 ```
 
-`spctl` accepts an app signed with any Developer ID, so to confirm the signer is tapflow, check that `TeamIdentifier` in the `codesign` output is `6FBS3QP893`, tapflow's Team ID.
+Check two lines of the output. `spctl` should print `source=Notarized Developer ID`; it can also accept an app that is not notarized. And because it accepts an app signed with any Developer ID, confirm the signer is tapflow by checking that `TeamIdentifier` in the `codesign` output is `6FBS3QP893`, tapflow's Team ID.
 
 They do **not** prove that this binary was built from the Swift source in the repository. The app is built and signed on a maintainer's Mac and committed to the repository, so the build cannot be reproduced from the source alone. If you want a binary built from source you have read, read the source and build it yourself, which needs a paid Apple Developer account.
 
