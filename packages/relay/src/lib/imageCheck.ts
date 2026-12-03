@@ -19,7 +19,9 @@ import fs from 'fs'
 export async function isWholeImage(file: string): Promise<boolean> {
   let buf: Buffer
   try { buf = await fs.promises.readFile(file) } catch { return false }
-  return isPng(buf) || isJpeg(buf) || isWebp(buf)
+  // A parser bug on hostile bytes is a refused image, never a throw: the caller is the upload's async listener, where a
+  // rejection nothing handles would end the relay.
+  try { return isPng(buf) || isJpeg(buf) || isWebp(buf) } catch { return false }
 }
 
 // `zlib.crc32` arrived in Node 22.2, after the floor `engines` allows: imported, a relay on 22.0 would not start.
@@ -98,7 +100,7 @@ export function isJpeg(buf: Buffer): boolean {
       const next = buf[at + 1]
       if (next === undefined) return false
       if (next === 0x00 || (next >= 0xd0 && next <= 0xd7)) { at += 2; continue }
-      if (next === 0xff) { at += 1; continue }
+      // Anything else is a marker, fill bytes before it included, which the segment walk takes.
       break
     }
   }
@@ -118,10 +120,10 @@ function isVp8l(body: Buffer): boolean {
 
 /**
  * Chunks from `at` to `end`, each within it (a chunk of odd size is padded by one byte, which a writer may leave off the
- * last), every `VP8 `/`VP8L` bitstream with its header, and an animation frame (`ANMF`) holding chunks of its own.
+ * last: the walk then steps past `end` and stops), every `VP8 `/`VP8L` bitstream with its header, and an animation frame (`ANMF`) holding chunks of its own.
  * Returns the first chunk's kind and whether a picture was among them, or null when the walk does not fit.
  */
-function webpChunks(buf: Buffer, at: number, end: number): { first: string; picture: boolean } | null {
+function webpChunks(buf: Buffer, at: number, end: number, inFrame = false): { first: string; picture: boolean } | null {
   let first = ''
   let picture = false
   while (at < end) {
@@ -135,12 +137,15 @@ function webpChunks(buf: Buffer, at: number, end: number): { first: string; pict
     if (kind === 'VP8L' && !isVp8l(body)) return null
     if (kind === 'VP8 ' || kind === 'VP8L') picture = true
     if (kind === 'ANMF') {
+      // Frames sit at the top level only. Followed inside a frame, a file of nested frames would recurse until the stack
+      // overflows (8000 deep fits under the upload cap), and the throw would end the relay.
+      if (inFrame) return null
       // Position, size, duration and flags (16 bytes), then the frame's own chunks.
-      const frame = size >= 16 ? webpChunks(buf, at + 8 + 16, at + 8 + size) : null
+      const frame = size >= 16 ? webpChunks(buf, at + 8 + 16, at + 8 + size, true) : null
       if (!frame?.picture) return null
       picture = true
     }
-    at = Math.min(at + 8 + size + (size & 1), end)
+    at += 8 + size + (size & 1)
   }
   return first ? { first, picture } : null
 }

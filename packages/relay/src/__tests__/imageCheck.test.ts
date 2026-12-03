@@ -1,13 +1,13 @@
 import { describe, it, expect } from 'vitest'
 import { crc32 as zlibCrc32 } from 'zlib'
 import { crc32, isPng, isJpeg, isWebp } from '../lib/imageCheck'
-import { pngImage, JPEG_IMAGE, WEBP_LOSSLESS, WEBP_LOSSY, WEBP_ALPHA, WEBP_ANIMATED } from './imageFixtures'
+import { pngImage, JPEG_IMAGE, JPEG_RESTARTS, WEBP_LOSSLESS, WEBP_LOSSY, WEBP_ALPHA, WEBP_ANIMATED } from './imageFixtures'
 
 // A signature is not an image (CodeRabbit on #1311): each refused case starts as its format does and is not a whole
 // one, and each accepted one is a real image. Every check in `imageCheck.ts` has a case here that fails without it
 // (mutation-tested: the CRC, IEND at the end, IHDR first, an IDAT, the size in IHDR and SOF, a frame before the scan,
 // the scan's marker rules, the RIFF length, each chunk within it, the VP8 start code, the VP8L signature, a picture
-// behind VP8X, an ANMF's own picture).
+// behind VP8X and its header's size, an ANMF's own picture, frames only at the top level, restarts in a scan).
 
 const garbage = Buffer.alloc(56, 0x42)
 
@@ -57,6 +57,7 @@ describe('isJpeg', () => {
 
   it.each([
     ['a whole JPEG', JPEG_IMAGE],
+    ['restart markers in its scan', JPEG_RESTARTS],
     ['fill bytes before a marker', Buffer.concat([JPEG_IMAGE.subarray(0, 2), Buffer.from([0xff]), JPEG_IMAGE.subarray(2)])],
     // A phone's second picture or gain map, after the first one's EOI.
     ['bytes after EOI', Buffer.concat([JPEG_IMAGE, JPEG_IMAGE])],
@@ -99,5 +100,22 @@ describe('isWebp', () => {
       b.write('JUNK', frame, 'latin1')
       return b
     })()],
+    // A VP8X shorter than its flags and canvas, the rest of the file whole behind it.
+    ['a VP8X too short for its canvas', withRiff(Buffer.concat([Buffer.from('RIFF\0\0\0\0WEBPVP8X', 'latin1'), Buffer.from([2, 0, 0, 0, 0x10, 0]), WEBP_ALPHA.subarray(30)]))],
   ])('refuses %s', (_name, b) => expect(isWebp(b)).toBe(false))
+
+  // Frames sit at the top level only: followed inside one another, enough of them overflow the stack, and that throw
+  // in the upload's handler would end the relay (re-review of #1311). Mutation: follow a frame inside a frame — throws.
+  it('refuses frames nested in frames, however deep, without throwing', () => {
+    const chunk = (kind: string, body: Buffer) => {
+      const head = Buffer.alloc(8)
+      head.write(kind, 0, 'latin1')
+      head.writeUInt32LE(body.length, 4)
+      return Buffer.concat([head, body, Buffer.alloc(body.length & 1)])
+    }
+    let inner = chunk('VP8L', WEBP_LOSSLESS.subarray(20, 33))
+    for (let i = 0; i < 10_000; i++) inner = chunk('ANMF', Buffer.concat([Buffer.alloc(16), inner]))
+    const file = withRiff(Buffer.concat([Buffer.from('RIFF\0\0\0\0WEBP', 'latin1'), chunk('VP8X', Buffer.from([2, 0, 0, 0, 0, 0, 0, 0, 0, 0])), inner]))
+    expect(isWebp(file)).toBe(false)
+  })
 })
