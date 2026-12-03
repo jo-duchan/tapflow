@@ -181,7 +181,7 @@ These variables are set on the **agent** process (`tapflow agent start` / `tapfl
 | `TAPFLOW_ANDROID_BACKEND` | *(auto)* | Force the Android backend — `grpc` or `scrcpy`. Auto-selected by device type when unset. |
 | `TAPFLOW_ANDROID_GRPC_PORT` | `8554` | First port tried when picking a gRPC port for an emulator tapflow boots. The first free port from here, stepping by 2, is used. |
 | `TAPFLOW_AUDIO` | *(on)* | `off` turns off device audio streaming. See [Audio](/testing/audio). |
-| `TAPFLOW_ALLOW_DISPLAY_SLEEP` | *(empty)* | Any value lets the host display sleep during a session. System sleep is still prevented. See [Agent Setup](/operate/agents#host-display-and-sleep). |
+| `TAPFLOW_ALLOW_DISPLAY_SLEEP` | *(empty)* | Any non-empty value, such as `1`, lets the host display sleep during a session. System sleep is still prevented. See [Agent Setup](/operate/agents#host-display-and-sleep). |
 
 ## Lean mode (agent)
 
@@ -306,7 +306,7 @@ The install directory is laid out as follows. `tapflow init` writes `tapflow.con
   data/                 ← relay runtime state
     tapflow.db          ← SQLite database
     jwt-secret          ← per-install signing key
-    .env                ← credentials, when DNS auto-issue is used
+    .env                ← credentials, when a DNS provider issues the certificate
     uploads/
       builds/           ← .app.zip, .tar.gz and .apk files
       avatars/

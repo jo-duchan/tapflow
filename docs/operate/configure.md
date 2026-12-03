@@ -1,201 +1,180 @@
+---
+title: Configure tapflow
+description: "Set up this machine's tapflow with tapflow init: the tunnel, the LAN streaming profile and certificate, Lean mode, where secrets go, and which install directory each command uses."
+---
+
 # Configuring tapflow
 
-`tapflow init` sets up this machine's tapflow: it writes `tapflow.config.json`, the agent documentation files, and, when you choose DNS auto-issue, the credentials `.env`. If the defaults (no tunnel, HTTP, Lean mode off) are fine, skip this step and go straight to `tapflow start`.
+`tapflow init` sets up tapflow on this machine. It asks how teammates reach the relay, how the LAN stream is served and whether devices run lighter, and writes the answers to `tapflow.config.json`. If the defaults suit you (no tunnel, plain HTTP, Lean mode off), skip it and run `tapflow start`.
 
-## Run tapflow init
-
-Run it from anywhere. tapflow keeps one install per machine, in `~/.tapflow` by default, and every command finds it the same way.
+## Run tapflow init {#run-tapflow-init}
 
 ```sh
 tapflow init
 ```
 
-The command can create up to five things, all inside the install directory.
+Run it from any directory. tapflow keeps its install in `~/.tapflow` unless you choose another place ([Which install a command uses](#which-install-a-command-uses)), and everything `init` writes goes inside the install directory, apart from one older layout ([below](#which-install-a-command-uses)).
 
-| Output | Contents |
-|--------|----------|
-| `tapflow.config.json` | Relay configuration. Holds the port, tunnel, HTTPS settings you choose, the data directory, and Lean mode for this machine's agent. |
-| `AGENTS.md` | A tapflow section for coding agents, between `<!-- tapflow:begin -->` markers. Anything you write outside them is kept when you run `init` again. |
-| `CLAUDE.md` | One line, `@AGENTS.md`, for Claude Code. Written only when the install directory is tapflow's own — in a directory that is also something else, such as an app repository an older install lives in, a `CLAUDE.md` would stop Claude Code reading that repository's other `AGENTS.md` files. |
-| `data/.env` | Holds DNS / ACME credentials. Created only when you pick DNS auto-issue. |
-| `.gitignore` entry | Adds the data directory and `/.tapflow/artifacts/` when the install directory is inside a git repository, so runtime data and tokens are never committed (`.tapflow/flows/` stays tracked). |
+| File | Contents |
+|------|----------|
+| `tapflow.config.json` | This install's configuration: the port, the tunnel, HTTPS, the data directory, and Lean mode for the agent. |
+| `AGENTS.md` | A tapflow section for coding agents, between `<!-- tapflow:begin -->` and `<!-- tapflow:end -->` ([below](#asking-a-coding-agent-about-tapflow)). |
+| `CLAUDE.md` | The line `@AGENTS.md`, for Claude Code. Written only when the install directory is tapflow's own, not a directory that is also something else, such as an app repository. |
+| `<data directory>/.env` | Your DNS provider's token, when you choose a DNS provider for the certificate ([below](#secrets-env)). |
+| `.gitignore` entries | When the install directory is inside a git repository: the data directory and `/.tapflow/artifacts/`, to keep runtime data and tokens out of commits. |
 
-Running `init` again keeps your configuration and refreshes only the tapflow section of `AGENTS.md`. Pass `--force` to write a fresh configuration.
+Running `init` again keeps your configuration and refreshes the tapflow section of `AGENTS.md`. To write a new configuration, pass `--force`.
 
-The interactive prompts then appear in order. You pick a tunnel first; the streaming and certificate prompts only show when you run on the LAN with no tunnel, and the Lean mode prompt only where there is a simulator or emulator to make lean.
+The questions come in this order. The streaming and certificate questions appear only for a LAN setup with no tunnel, and the Lean mode question only on a Mac or where `adb` is installed.
 
 ```text
 1. Tunnel              None · Tailscale · rathole
-2. Streaming           Only when tunnel is None — Standard (HTTP) · Smooth (HTTPS)
-3. Certificate         Only when Smooth is chosen — DNS auto-issue · Existing cert
-4. Lean mode           On a Mac, or where adb is installed — Off · On
+2. Streaming           Only with no tunnel — Standard (HTTP) · Smooth (HTTPS)
+3. Certificate         Only with Smooth — Cloudflare DNS · Vercel DNS · Existing certificate
+4. Lean mode           Off · On
 ```
 
-## 1. Pick a tunnel
+## 1. Pick a tunnel {#_1-pick-a-tunnel}
 
-This decides how teammates reach the relay.
+The tunnel decides how teammates reach the relay.
 
 | Choice | Meaning |
 |--------|---------|
-| **None** | Reachable on the same LAN only. This is the default. |
-| **Tailscale** | External access over an encrypted overlay network. No VPS required. |
-| **rathole** | A fully public URL through a VPS you own. |
+| **None** | Reachable on the same LAN only. The default. |
+| **Tailscale** | Access from outside over an encrypted network, with no server of your own. |
+| **rathole** | A public address through a VPS you run. `init` asks for the VPS address, the public URL and, optionally, SSH details. |
 
-Each tunnel's setup steps and prerequisites are covered in [External access](/operate/external-access).
+How to set up each tunnel is in [External access](/operate/external-access).
 
-::: tip Non-interactive environments (CI)
-To set the tunnel without prompts, pass a flag: `tapflow init --tunnel tailscale` or `tapflow init --tunnel rathole`. Use `--force` to overwrite an existing file; without it, `--tunnel` on a configured install stops rather than ignoring the flag. `--tunnel rathole` writes `tunnel.serverAddr` and `tunnel.publicUrl` as empty values, and every `tapflow` command fails config validation until both are filled in, so fill them in `tapflow.config.json` right away.
+::: tip Without prompts (CI)
+`tapflow init --tunnel tailscale` or `tapflow init --tunnel rathole` sets the tunnel without asking anything else, Lean mode included. On an install that already has a configuration, `--tunnel` stops rather than doing nothing; add `--force` to replace the configuration. `--tunnel rathole` leaves `tunnel.serverAddr` and `tunnel.publicUrl` empty, and every `tapflow` command refuses to run until you fill both in `tapflow.config.json`.
 :::
 
-## 2. Streaming performance (LAN only)
+## 2. Streaming performance (LAN only) {#_2-streaming-performance-lan-only}
 
-This step appears only when you pick **None** for the tunnel. It sets the quality teammates on the same LAN stream at.
+With no tunnel, this sets how teammates on the same LAN receive the stream.
 
 | Choice | Meaning |
 |--------|---------|
-| **Standard** | Starts instantly over HTTP. Uses software decode and needs no domain. |
-| **Smooth** | Turns on hardware decode (WebCodecs) over HTTPS. Smoother, but needs a domain. |
+| **Standard** | Plain HTTP. Works at once and needs no domain; the browser decodes the stream in software. |
+| **Smooth** | HTTPS, which lets the browser decode the stream with WebCodecs, in hardware where the browser and computer support it. Smoother, but needs a domain. |
 
-Browser hardware decoding runs only in a secure context (HTTPS), so to give teammates a smoother, more responsive stream, choose **Smooth** and set up HTTPS. How each choice maps to the actual resolution and decoder is explained in [Streaming Quality](/operate/streaming-quality).
+Browsers allow WebCodecs only in a secure context: an HTTPS page, or `localhost`. How each profile maps to a resolution and a decoder is in [Streaming Quality](/operate/streaming-quality).
 
-::: info This step is skipped when you pick a tunnel
-A tunnel handles HTTPS at its own layer, so this step only appears for a direct LAN connection. rathole terminates TLS with Caddy on the VPS; Tailscale terminates it with `tailscale serve` (free, optional). The relay needs no `tls` config either way. For the per-tunnel HTTPS setup, see [External access](/operate/external-access).
+::: info With a tunnel, this step is skipped
+With a tunnel, HTTPS is set up at the tunnel rather than on the relay: through Caddy on the VPS for rathole, and optionally through `tailscale serve` for Tailscale. The relay needs no `tls` configuration either way. See [External access](/operate/external-access).
 :::
 
-## 3. Certificate method (when Smooth is chosen)
+## 3. Certificate method (when Smooth is chosen) {#_3-certificate-method-when-smooth-is-chosen}
 
-If you turn on HTTPS, choose how the certificate is provided.
-
-| Choice | Meaning |
-|--------|---------|
-| **DNS auto-issue** | Auto-issues and renews a Let's Encrypt certificate with a Cloudflare or Vercel API token. Just enter your domain. |
-| **Existing certificate (import)** | Point to an internal PKI or a certificate file you already hold. You manage renewal yourself. |
-
-When you choose DNS auto-issue, you select a provider and enter a domain, and a `.env` for the token is scaffolded in the data directory. The full reference for issuance modes and config keys is in [Configuration — HTTPS](/reference/configuration#https-secure-context).
-
-## 4. Lean mode
-
-This decides whether the simulators and emulators your agent boots run lighter.
+For **Smooth**, choose where the HTTPS certificate comes from.
 
 | Choice | Meaning |
 |--------|---------|
-| **Off** | Simulators run every background service. This is the default. |
-| **On** | On iOS, a fixed list of background services is turned off while tapflow runs the simulator; measured on iOS 27, each simulator uses about a quarter less memory. On Android, four bundled Google apps are kept disabled; measured on API 34, each emulator uses a little under a fifth less. |
+| **Cloudflare DNS** / **Vercel DNS** | tapflow issues and renews a Let's Encrypt certificate through your DNS provider's API token. You enter a domain; the relay points its A record at the relay host's LAN address and keeps it up to date. |
+| **Existing certificate** | You give the paths of a certificate and key you already have, such as one from an internal certificate authority, and renew it yourself. |
 
-The answer is saved as `agent.lean` in `tapflow.config.json`, and you can change it there later. What turns off, what stays on and when it applies are listed in [Configuration — Lean mode](/reference/configuration#lean-mode-agent).
+With a DNS provider, `init` creates `<data directory>/.env` with an empty line for that provider's token, `TAPFLOW_CLOUDFLARE_TOKEN` or `TAPFLOW_VERCEL_TOKEN`. Paste the token there. For a Vercel team account, also add `TAPFLOW_VERCEL_TEAM_ID`. If the install still has a `.tapflow-data/` directory from an older tapflow, `init` creates no `.env`: run `tapflow migrate data-dir` first, then add the token to `.tapflow/data/.env` in the install directory. Every HTTPS mode and key is in [Configuration — HTTPS](/reference/configuration#https-secure-context).
 
-## The data directory's .env — holding secrets
+## 4. Lean mode {#_4-lean-mode}
+
+Lean mode makes the simulators and emulators this machine's agent starts use less memory.
+
+| Choice | Meaning |
+|--------|---------|
+| **Off** | Devices run every background service. The default. |
+| **On** | On iOS, a fixed list of background services is turned off while tapflow runs the simulator, about a quarter less memory per simulator. On Android, four bundled Google apps are kept disabled, a little under a fifth less memory per emulator (measured on API 34). |
+
+The answer is saved as `agent.lean` in `tapflow.config.json`. Change it there, or override it for one run with `TAPFLOW_LEAN=on` or `TAPFLOW_LEAN=off`. What turns off and what stays on is in [Configuration — Lean mode](/reference/configuration#lean-mode-agent).
+
+## Keep secrets in the data directory's .env {#the-data-directory-s-env-—-holding-secrets}
 
 <a id="secrets-env"></a>
 
-`<data directory>/.env` — `~/.tapflow/data/.env` on a default install — is the **default home for every relay secret**. Choosing DNS auto-issue makes `init` scaffold an empty template for the token, but this file holds more than DNS tokens — `JWT_SECRET`, the SMTP password, and any other secret go here too, one per line. Secrets stay out of `tapflow.config.json` and live in this gitignored file instead.
-
-The file `init` creates holds only the token lines for the DNS provider you chose. Add a line for any other secret, as in the example below, and paste each value after the `=`.
+`<data directory>/.env` (`~/.tapflow/data/.env` on a default install) is where every relay secret goes: DNS provider tokens, `JWT_SECRET`, the SMTP password and any other secret, one per line. Keeping them here keeps them out of `tapflow.config.json`.
 
 ```ini
-# tapflow secrets — do not commit. Paste each value after the =.
 TAPFLOW_CLOUDFLARE_TOKEN=
 JWT_SECRET=
 SMTP_PASS=
 ```
 
-| Aspect | Detail |
-|--------|--------|
-| What goes in | Any relay secret — DNS provider tokens (`TAPFLOW_CLOUDFLARE_TOKEN` / `TAPFLOW_VERCEL_TOKEN`), `JWT_SECRET`, `SMTP_PASS`, and so on. |
-| When it's read | The relay reads it first thing on start, before applying any other setting. |
-| Permissions | Created with `0600` so only the owner can read it. |
-| Precedence | **Shell env > `.env` > `tapflow.config.json`.** A shell variable set for the same key overrides the file value. |
+- **When it is read**: every `tapflow` command reads it as it loads the configuration, after it has found the install directory and the data directory. A relay under PM2 or launchd therefore gets the secrets without anything exported.
+- **Which value wins**: a variable set in the shell, then `.env`, then `tapflow.config.json`.
+- **Permissions**: `init` creates the file readable only by you (`0600`). If you create it yourself, run `chmod 600` on it. If anyone else has access to it, every `tapflow` command warns and reads it anyway.
+- **With `TAPFLOW_DATA_DIR` set**: commands read `.env` from that directory, not from the data directory `init` created, so put the secrets there.
+- **What it cannot set**: `TAPFLOW_HOME` and `TAPFLOW_DATA_DIR`, because they decide where `.env` is. Set them in the shell, or set the data directory in `tapflow.config.json`.
 
-`TAPFLOW_DATA_DIR` is the one exception: it decides where `.env` lives (`<dataDir>/.env`), so it can't be read from `.env`. Set the data directory in `tapflow.config.json` or the shell instead.
+<a id="what-gets-created"></a>
 
-This way you don't re-export secrets every time you restart the relay. Put them in the file once, and the relay reads them on boot — handy for long-running setups under PM2 or launchd.
+## What lives where {#what-lives-where}
 
-## What gets created
-
-After `tapflow init` finishes, the install directory looks like this.
+The install holds this machine's tapflow. Flow files are not part of it: they belong in your app repository, next to the code they test.
 
 ```text
-~/.tapflow/
-  tapflow.config.json    ← relay configuration
-  AGENTS.md              ← tapflow section for coding agents
-  CLAUDE.md              ← @AGENTS.md
-  data/                  ← relay runtime state: db, uploads, secrets
-    .env                 ← only when DNS auto-issue is chosen
-```
-
-The relay fills `data/` in on first start.
-
-## What lives where
-
-Flow files are not part of the install. They belong to your app repository, next to the code they test.
-
-```text
-~/.tapflow/              ← this machine: one install, whatever you run
+~/.tapflow/              ← this machine's install
   tapflow.config.json
-  data/                  ← database, uploaded builds, secrets
+  AGENTS.md
+  CLAUDE.md
+  data/                  ← database, uploaded builds, secrets; filled when the relay first starts
+    .env                 ← created by init only when a DNS provider is chosen
 
 your-app/                ← your repository: reviewed, committed, run in CI
   .tapflow/
     flows/               ← the flow YAML you commit
-    artifacts/           ← failure screenshots from `tapflow flow run` (gitignored)
+    artifacts/           ← failure screenshots from `tapflow flow run`; add it to .gitignore
 ```
 
-The line between them is how each side comes back. The repository half is restored by `git clone`; the machine half from a backup, because a database, uploaded builds and a signing key cannot be committed. Flow files also have to be in the repository for CI to run them at all — a runner checks out your app, not your home directory.
+Flows committed to the app repository come back with `git clone`, and CI gets them when it checks out the repository. The relay's database, uploaded builds and JWT secret are not in the repository, so to restore them you need a backup ([Backups & uptime](/operate/relay-operations)). To put the install somewhere else, such as `/var/lib/tapflow` on a server, set `TAPFLOW_HOME` ([systemd example](/operate/relay-operations#systemd-linux-relay-server)).
 
-Uploaded builds are the part that grows, and on a Mac they sit inside your home directory, so Time Machine backs them up with everything else. Set `TAPFLOW_HOME` to put the install somewhere else — `/var/lib/tapflow` on a server, as the [systemd example](/operate/relay-operations#systemd-linux-relay-server) does.
+## Which install a command uses {#which-install-a-command-uses}
 
-## Which install a command uses
-
-Every command answers this the same way, in this order:
+Every command decides the install directory the same way, in this order:
 
 | | Install directory |
 |---|---|
-| `TAPFLOW_HOME` is set | that directory |
-| the current directory is already an install — it holds a `tapflow.config.json`, or a `.tapflow/data` or `.tapflow-data` with data in it | the current directory |
-| otherwise | `~/.tapflow` |
+| `TAPFLOW_HOME` is set | That directory |
+| The current directory is already an install: it has a `tapflow.config.json`, or a `.tapflow/data` or `.tapflow-data` with data in it | The current directory |
+| Otherwise | `~/.tapflow` |
 
-The second rule is what keeps an install created before tapflow had a home working exactly where it is. `tapflow start` and `tapflow relay start` print the directory, the configuration file and the data directory they resolved, so you can always see which one is in use.
+The second rule keeps an install made before tapflow had a home directory working where it is. For the same reason, when the install directory is `~/.tapflow` (the last row) and it has no `tapflow.config.json` but `~/tapflow.config.json` exists, commands read that file, and `init --force` overwrites it. `tapflow start` and `tapflow relay start` print the install directory, the configuration file and the data directory they found.
 
-Set `TAPFLOW_HOME` for a server or a second install: `TAPFLOW_HOME=/var/lib/tapflow tapflow init` creates that directory, and every later command that carries the same variable uses it. A `TAPFLOW_HOME` naming a directory that does not exist stops any command that runs the relay, as well as `agent start`, `status`, `logs` and `admin init`, rather than quietly starting an empty install somewhere else.
+`TAPFLOW_HOME=/var/lib/tapflow tapflow init` creates that directory, and every later command run with the same variable uses it. If `TAPFLOW_HOME` names a directory that does not exist, `tapflow start`, `relay start`, `agent start`, `status`, `logs` and `admin init` stop with an error rather than start an empty install elsewhere.
 
-Data lives at `<install>/data` on a new install. An install that already has `.tapflow/data` or `.tapflow-data` keeps reading it, and `init` writes whichever one it found into `local.dataDir`, so the layout cannot change under you later.
+A new install in tapflow's own directory keeps its data in `<install>/data`; one in a directory that is also something else, such as an app repository, uses `.tapflow/data`. An install that already has `.tapflow/data` or `.tapflow-data` keeps using it, and `init` records it in `local.dataDir` so the layout does not change later.
 
-Every key in `tapflow.config.json` and its environment-variable overrides are detailed in [Configuration](/reference/configuration).
+Every key of `tapflow.config.json` and the environment variable for each is in [Configuration](/reference/configuration).
 
-## Asking a coding agent about tapflow
+## Asking a coding agent about tapflow {#asking-a-coding-agent-about-tapflow}
 
-`init` writes an `AGENTS.md` into the install directory with a tapflow section between `<!-- tapflow:begin -->` and `<!-- tapflow:end -->`. It tells a coding agent to answer from [the documentation index](https://www.tapflow.dev/llms.txt) rather than from memory, how to read any page as markdown, which files hold this install's secrets, and to compare `tapflow --version` against the changelog. Open your agent in that directory (`cd ~/.tapflow`) and it can also read your configuration and run `tapflow doctor`, `tapflow status` and `tapflow logs`.
+The tapflow section `init` writes into `AGENTS.md` tells a coding agent to answer from [the documentation index](https://www.tapflow.dev/llms.txt) rather than from memory, how to read any page as Markdown, which files hold this install's secrets, and to compare `tapflow --version` with the changelog. Open your coding agent in the install directory (`cd ~/.tapflow`), and it can also read the configuration and run `tapflow doctor`, `tapflow status` and `tapflow logs`.
 
-Write your own notes outside the markers — `init` replaces only what is between them.
+`init` replaces only what is between the markers, so keep your own notes outside them. If the install directory already has a `CLAUDE.md` without `@AGENTS.md`, `init` tells you to add that line rather than editing your file.
 
-Claude Code reads `AGENTS.md` directly. A session that cannot (an older version, a third-party provider such as Amazon Bedrock, or telemetry turned off) reads `CLAUDE.md` instead, which is why `init` writes one containing `@AGENTS.md`. If your install directory already has a `CLAUDE.md`, add that line to it yourself; `init` says so rather than editing a file you wrote.
+## Deployment configuration {#deployment-configuration}
 
-## Deployment configuration
+### JWT_SECRET {#jwt-secret}
 
-### JWT_SECRET
+If `JWT_SECRET` is not set, the relay generates a random secret the first time it starts and keeps it in the data directory (`jwt-secret`, readable only by you). A single relay needs nothing more.
 
-If you don't set `JWT_SECRET`, the relay generates a strong per-install secret on first boot and persists it to the data directory (`jwt-secret`, owner-only). No action is required for a single relay.
-
-Set it explicitly only when you need a fixed key — for example, to share one secret across multiple relay instances. Generate a secure random value:
+Set it only when you need a fixed value, for example to share one secret between relay instances. It must be at least 32 characters; a shorter value stops every `tapflow` command. Generate one with:
 
 ```sh
 openssl rand -hex 32
 ```
 
-Add it as a `JWT_SECRET=` line in [the data directory's `.env`](#secrets-env), like any other secret.
+Add it as a `JWT_SECRET=` line in [the data directory's `.env`](#secrets-env). Changing it later signs every member out at once, so change it only if it leaks or you want to sign everyone out.
 
-Once set, keep this value stable — changing it invalidates all active sessions immediately. Only rotate if the secret is compromised or you want to force everyone to log out.
+### tapflow.config.json {#tapflow-config-json}
 
-### tapflow.config.json
+The relay reads `tapflow.config.json` from the install directory. On a server, set `TAPFLOW_HOME` both in the service's environment and in the shell you run `tapflow` commands from, so that they use the same install.
 
-The relay reads `tapflow.config.json` from this machine's install directory — `~/.tapflow` by default, or wherever `TAPFLOW_HOME` points. On a server, set `TAPFLOW_HOME` in the service environment so the unit, your shell and any `tapflow` command you run by hand all mean the same install. See [Configuration](/reference/configuration).
+## Next step {#next-step}
 
-## Next step
-
-Once configured, start the relay and agent.
+Start the relay and the agent:
 
 ```sh
 tapflow start
 ```
 
-For how to start in each deployment scenario (single Mac, separate server, tunnel), see [Deployment options](/operate/deployment).
+How to run the relay on one Mac, on a separate host or in Docker is in [Deployment options](/operate/deployment), and how teammates reach it from outside the office is in [External access](/operate/external-access).

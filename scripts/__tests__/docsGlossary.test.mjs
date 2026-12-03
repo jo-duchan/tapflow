@@ -73,7 +73,7 @@ const FORBIDDEN = [
  */
 const ALLOW = [
   { text: '**Agent**', files: ['operate/agents.md', 'troubleshooting/install-and-agents.md', 'operate/team-and-roles.md'], reason: 'token Type label in Settings → Tokens, shown as-is in the dashboard' },
-  { text: '**AGENT ALREADY RUNNING**', files: ['troubleshooting/install-and-agents.md'], reason: 'literal CLI output the reader will see' },
+  { text: '**AGENT ALREADY RUNNING**', files: ['troubleshooting/install-and-agents.md', 'operate/agents.md'], reason: 'literal CLI output the reader will see' },
   { text: '에이전트 (Agents)', files: ['reference/api.md'], reason: 'API reference heading glossing the English resource group' },
   { text: '릴레이 (Relay)', files: ['reference/api.md'], reason: 'API reference heading glossing the English resource group' },
   { text: '**AI agent is driving it**', files: ['ai-agents/mcp-server.md', 'testing/qa-session.md'], reason: 'QA session device-card label, shown as-is in the dashboard' },

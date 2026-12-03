@@ -1,77 +1,75 @@
+---
+title: Environment setup
+description: "Check a Mac with tapflow doctor and install what is missing with tapflow setup: Xcode and a simulator runtime for iOS, a JDK, the Android SDK and AVDs for Android."
+---
+
 # Environment Setup
 
-The Mac that will run an agent needs an environment that can launch iOS simulators or Android emulators. Use `tapflow doctor` to diagnose the current state, and `tapflow setup` to install and configure whatever is missing.
+A Mac that runs devices for tapflow needs Xcode for iOS simulators and the Android SDK for Android emulators. `tapflow doctor` shows what is in place and what is missing, and `tapflow setup` installs most of what is missing. This page describes a Mac. On a Windows PC, `tapflow setup android` and `tapflow doctor android` work too ([Requirements → Windows](/operate/requirements#windows)), and setup writes the SDK settings to your user environment instead of a shell file.
 
-## tapflow doctor
-
-`tapflow doctor` checks whether the environment is ready.
+## Check with tapflow doctor {#tapflow-doctor}
 
 ```sh
 tapflow doctor
 ```
 
-Pass a platform to check only that one.
+Without an argument it checks iOS on a Mac and Android on every machine, so on a Mac used only for iOS, the missing Android SDK fails the check. Pass a platform to check only that one.
 
 ```sh
 tapflow doctor ios
 tapflow doctor android
 ```
 
-It checks the following:
-
 | Area | Checks |
 |------|--------|
-| Common | Node version, whether port 4000 is free |
-| iOS | Xcode, `xcrun simctl`, an available simulator, network filter (installed state and version), network hook, Lean mode |
-| Android | Android SDK, adb, build-tools (aapt), AVD, Lean mode |
+| Common | Node.js version, whether port 4000 is free |
+| iOS | Xcode, `xcrun simctl`, an available simulator, the network filter (installed, and its version), the network hook and its symbols, Lean mode |
+| Android | Android SDK, `adb`, `aapt` (build-tools), an AVD, Lean mode |
 
-Each item shows as **✓ ready**, **⚠ attention**, or **✗ needs install**. It does not check whether a device is running — booting happens automatically when someone opens a session in the dashboard, so a single bootable device is enough to pass.
+Each line is marked **✓** (ready), **⚠** (needs attention) or **✗** (failed). Only a **✗** makes the command exit with code `1`; warnings alone exit `0`.
 
-The port check always looks at 4000, whatever port your config sets. If something already holds port 4000 (such as a relay on the default port), that check fails and doctor exits with code `1`, so run it with the relay stopped or ignore that line.
+- A missing simulator or AVD is a warning, and doctor does not need a device to be running.
+- Without Xcode, or with Xcode not selected as the developer directory, the iOS section checks only Xcode, the network filter and the network hook.
+- The Android SDK counts as found only when it has `cmdline-tools/latest`, which `tapflow setup android` installs.
+- The port check always looks at 4000, whatever port your configuration sets. If a relay is already running on 4000, that line fails and the command exits with `1`. Run doctor with the relay stopped.
 
-To parse the result from automation or CI, use `--json` for machine-readable output.
+For automation, `--json` prints the result as JSON and exits the same way.
 
 ```sh
 tapflow doctor --json
 ```
 
-## tapflow setup
-
-`tapflow setup` installs and configures whatever `doctor` reported as missing. Run it without an argument to detect the environment and set up every supported platform.
+## Install with tapflow setup {#tapflow-setup}
 
 <VideoPlayer src="/media/tapflow-setup.mp4" />
-
-```sh
-tapflow setup
-```
-
-You can also target a single platform.
 
 ```sh
 tapflow setup ios
 tapflow setup android
 ```
 
-setup is designed to finish in one run. For steps that require installation, it asks for consent in an interactive terminal and then runs the command for you; in non-interactive environments (CI and the like) it prints the command to run instead of installing, and the run ends with exit code `1` because the work is still outstanding.
+Without an argument, `tapflow setup` sets up iOS on a Mac, and Android only when `adb` is already installed. When `adb` is not installed and setup runs in a terminal, it asks **Also set up Android? (adb not found)**.
 
-### iOS
+Run in a terminal, setup asks before most installs and then runs them. Both its input and its output must be the terminal: piped or redirected (`tapflow setup | tee log`, or in CI), it runs nothing and prints the command for each missing step instead, and exits with `1` if any step is left. An environment with nothing missing exits with `0`. At the end it prints **SETUP COMPLETE**, or **SETUP INCOMPLETE** with the steps that are left.
 
-- **Homebrew** is installed if missing.
-- **Xcode** cannot be installed by setup itself, so setup opens the App Store and guides you. Press Enter after the install completes to continue. Xcode is also available from [Apple's developer site](https://developer.apple.com/xcode/).
-- The **Xcode activation** step accepts the license and runs the first-launch setup (`xcode-select`, `xcodebuild -runFirstLaunch`) after consent. These steps require administrator (sudo) access.
-- It downloads a **simulator runtime** when no device is available yet.
-- **Audio permission**: requests the permission simulator audio capture needs, ahead of time. See [Audio](/testing/audio).
-- **Network filter**: installs the filter that network control uses. See [Network Control](/testing/network-control).
+### iOS {#ios}
 
-### Android
+1. **Homebrew**, if it is missing.
+2. **Xcode**: setup cannot install it. It opens the App Store; install Xcode there, or from [Apple's developer site](https://developer.apple.com/xcode/), then press Enter to continue.
+3. **Xcode activation**: when needed, it asks before selecting Xcode as the developer directory, and asks once before accepting the license and running the first-launch setup. Both need an administrator password.
+4. **Simulator runtime**: downloaded when there is no simulator yet.
+5. **Audio permission**: asks for the permission simulator audio needs, ahead of time ([Audio](/testing/audio#permission-one-time)).
+6. **Network extension**: installs the system extension iOS network control needs, which macOS asks you to approve. Outside a terminal it is not installed; run `tapflow migrate net-filter` later. See [iOS network extension](/operate/network-extension).
 
-- **Homebrew** is installed if missing; the JDK and SDK command-line tools steps below use it.
-- **JDK**: installs a JDK with `brew install --cask temurin` if the one required to run the SDK tools is missing.
-- **Android SDK**: builds a self-contained SDK at `~/Library/Android/sdk` with the command-line tools, platform-tools, emulator, build-tools (aapt), and a system image. The `aapt` from build-tools reads an APK's app name, version, and package name at upload time. The Android Studio GUI is not required.
-- **AVDs**: creates four devices across form factors (compact phone, standard phone, large phone, tablet) so you can test across resolutions.
+### Android {#android}
 
-When setup adds `ANDROID_HOME` and PATH to your shell config, the current terminal doesn't pick them up. Open a new terminal (or run `exec $SHELL`), then verify with `tapflow doctor`.
+1. **Homebrew**, if it is missing.
+2. **JDK**: installs Temurin with Homebrew if no JDK is found.
+3. **Android SDK**: builds an SDK at `~/Library/Android/sdk` with the command-line tools, platform-tools, the emulator, build-tools and the android-35 system image, and accepts the SDK licenses. This step does not ask first. The Android Studio app is not needed.
+4. **AVDs**: if there is no AVD at all, asks and then creates up to four, one per form factor: `tapflow-compact`, `tapflow-phone`, `tapflow-large` and `tapflow-tablet`. If any AVD already exists, it creates none.
 
-## Booting is automatic
+setup also writes two settings to `~/.zshrc` or `~/.bashrc`, whichever your shell uses: it sets `ANDROID_HOME` to the SDK, and adds the SDK's `platform-tools` and `emulator` directories to `PATH`. With another shell, add them yourself. The terminal you ran setup in does not pick them up, so open a new one (or run `exec $SHELL`), then run `tapflow doctor` to check.
 
-setup only goes as far as preparing a bootable device or AVD. The actual boot is handled by the relay when a teammate opens a QA session in the dashboard, so there's no need to launch a device yourself right after setup.
+## Devices start when a session opens {#booting-is-automatic}
+
+setup prepares devices that can start; it does not start them. When a teammate opens a QA Session on a device, the agent starts it, so you do not need to start one yourself after setup.

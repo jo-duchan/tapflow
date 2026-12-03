@@ -30,7 +30,7 @@ the dashboard have no such constraint, so only the machine driving the simulator
 Intel support is possible and tracked in
 [#464](https://github.com/jo-duchan/tapflow/issues/464); it needs a universal build and verification on
 hardware the maintainers do not have, so it is not scheduled. See
-[Requirements](/operate/requirements#agent).
+[Requirements](/operate/requirements#ios).
 
 If `uname -m` says `arm64`, this is a different problem — a helper that is missing or not executable
 produces the same message. Check that the agent package installed completely.

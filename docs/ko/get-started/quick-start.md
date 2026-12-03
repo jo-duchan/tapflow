@@ -10,7 +10,7 @@ description: 운영자를 위한 안내입니다. Mac 한 대에 tapflow를 설�
 Mac 한 대에 tapflow를 설치하고 직접 올린 빌드의 화면을 브라우저에서 눌러 보세요. 마지막 단계에서는 팀원을 초대해 같은 빌드를 테스트합니다. 팀원에게 초대 링크를 받았다면 아무것도 설치할 필요가 없습니다. [팀원 시작 가이드](/ko/get-started/teammates)로 이동하세요.
 
 ::: info 시작하기 전에
-- **Apple Silicon(M 시리즈) Mac**이 필요합니다. Intel Mac은 지원하지 않습니다. 지원하는 macOS와 Xcode 버전은 [시스템 요구사항](/ko/operate/requirements)을 참고하세요.
+- **Apple Silicon(M 시리즈) Mac**이 필요합니다. Intel Mac은 지원하지 않습니다. tapflow가 검증한 macOS와 Xcode 버전은 [시스템 요구사항](/ko/operate/requirements)을 참고하세요.
 - **Node.js 22 이상**이 필요합니다.
 - **Mac의 관리자 비밀번호**가 필요합니다. `tapflow setup`이 Homebrew와 JDK를 설치하고 Xcode 설정을 마무리할 때 sudo 비밀번호를 요청합니다.
 - **Apple 계정**이 필요합니다. App Store나 Apple 개발자 사이트에서 Xcode를 다운로드하려면 로그인해야 합니다.
