@@ -108,26 +108,24 @@ describe('a skipped check the session has not followed up', () => {
     expect(blocked([bash('pnpm exec a11y-lens check --pending', '2000-01-01T00:00:00.000Z')])).toBe(true)
   })
 
-  it('is satisfied by the forms a session actually runs it in', () => {
-    for (const command of [
-      'cd /repo && pnpm exec a11y-lens check --pending',
-      'npx a11y-lens check --pending; echo done',
-      'node node_modules/@a11y-lens/cli/bin/a11y-lens.mjs check --pending',
-      'node_modules/.bin/a11y-lens check --pending 2>&1 | tail -5',
-    ]) {
-      expect(blocked([bash(command)]), command).toBe(false)
-    }
+  // One case per form, not a loop in one test: each form spawns the hook, and four spawns in one
+  // test overran vitest's 5 s budget under the full parallel suite (#1288) while taking 0.46 s alone.
+  it.each([
+    'cd /repo && pnpm exec a11y-lens check --pending',
+    'npx a11y-lens check --pending; echo done',
+    'node node_modules/@a11y-lens/cli/bin/a11y-lens.mjs check --pending',
+    'node_modules/.bin/a11y-lens check --pending 2>&1 | tail -5',
+  ])('is satisfied by the form a session actually runs it in: %s', (command) => {
+    expect(blocked([bash(command)])).toBe(false)
   })
 
-  it('is not satisfied by a command that only mentions it', () => {
-    // Each of these would pass the gate with every recorded file still unreviewed.
-    for (const command of [
-      "echo 'run a11y-lens check --pending later'",
-      'grep -n "a11y-lens check --pending" AGENTS.md',
-      'git commit -m "document a11y-lens check --pending"',
-    ]) {
-      expect(blocked([bash(command)]), command).toBe(true)
-    }
+  // Each of these would pass the gate with every recorded file still unreviewed.
+  it.each([
+    "echo 'run a11y-lens check --pending later'",
+    'grep -n "a11y-lens check --pending" AGENTS.md',
+    'git commit -m "document a11y-lens check --pending"',
+  ])('is not satisfied by a command that only mentions it: %s', (command) => {
+    expect(blocked([bash(command)])).toBe(true)
   })
 
   it('is not satisfied by a different a11y-lens command', () => {

@@ -2,17 +2,39 @@
 // repository, because the part that broke twice was the wiring, not the parsing: reading
 // changesets at a merge that had already deleted them, and counting only ADDED ones so a PR that
 // amended an existing entry was reported as a gap.
-import { describe, it, expect, beforeEach, afterEach } from 'vitest'
+import { describe, it, expect, beforeAll, afterAll, beforeEach, afterEach, vi } from 'vitest'
 import { execFileSync } from 'child_process'
-import { mkdtempSync, rmSync, mkdirSync, writeFileSync } from 'fs'
+import { cpSync, mkdtempSync, rmSync, mkdirSync, writeFileSync } from 'fs'
 import { tmpdir } from 'os'
-import { join, dirname } from 'path'
+import { join, dirname, resolve } from 'path'
 import { fileURLToPath } from 'url'
 
 const SCRIPT = join(dirname(fileURLToPath(import.meta.url)), '..', 'check-changeset.mjs')
 
+// **The budget is sized to the work, and that is a decision rather than a retreat (#1277).** One test
+// here is a real git history: up to ~25 process spawns plus a run of the audit CLI, about a second
+// of work on an idle Mac. vitest's 5 s default is sized for in-process unit tests, so under a loaded
+// full suite this file timed out while every assertion in it held. Pass and fail are still decided by
+// what the CLI prints and exits with.
+//
+// The test timeout cannot catch a hang here: every test is synchronous, and vitest measures a
+// synchronous test only after it returns. So each spawn carries its own `timeout`, which is what turns
+// a git waiting on a lock into a red test rather than a worker that never comes back.
+vi.setConfig({ testTimeout: 30_000 })
+const SPAWN_TIMEOUT = 20_000
+
 let repo
-const git = (...args) => execFileSync('git', args, { cwd: repo, encoding: 'utf8' }).trim()
+// Identity through the environment rather than `git config`: two fewer processes per fixture.
+const GIT_ENV = { ...process.env, GIT_AUTHOR_NAME: 'T', GIT_AUTHOR_EMAIL: 't@t.t', GIT_COMMITTER_NAME: 'T', GIT_COMMITTER_EMAIL: 't@t.t' }
+// git by absolute path, resolved once. node resolves a bare `git` by trying each PATH entry in turn,
+// and on macOS every miss costs ~5 ms in a process descended from a shebang-launched node — which
+// `pnpm` is. Under pnpm's PATH that was ~55 ms a call against ~10 ms, measured. Bare `git` on
+// Windows, which has no `/bin/sh` to ask and does not pay that cost. `resolve` because a relative
+// PATH entry yields a relative answer, and the calls below run with `cwd` set to the fixture repo.
+const GIT = process.platform === 'win32'
+  ? 'git'
+  : resolve(execFileSync('/bin/sh', ['-c', 'command -v git'], { encoding: 'utf8' }).trim())
+const git = (...args) => execFileSync(GIT, args, { cwd: repo, encoding: 'utf8', env: GIT_ENV, timeout: SPAWN_TIMEOUT }).trim()
 
 /** Commit `files` on a branch and merge it with a GitHub-shaped merge subject. */
 function mergePr(number, branch, files) {
@@ -32,9 +54,9 @@ function mergePr(number, branch, files) {
  * `out` is both streams joined — most assertions only care that a number was mentioned.
  */
 function audit(since = 'v0') {
-  const opts = { cwd: repo, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }
+  const opts = { cwd: repo, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], timeout: SPAWN_TIMEOUT }
   try {
-    const stdout = execFileSync('node', [SCRIPT, '--audit', since], opts)
+    const stdout = execFileSync(process.execPath, [SCRIPT, '--audit', since], opts)
     return { code: 0, stdout, stderr: '', out: stdout }
   } catch (e) {
     const stdout = e.stdout ?? '', stderr = e.stderr ?? ''
@@ -42,17 +64,26 @@ function audit(since = 'v0') {
   }
 }
 
-beforeEach(() => {
-  repo = mkdtempSync(join(tmpdir(), 'tapflow-audit-'))
+// The starting repository is built once and copied per test. Each of these tests is ~25 process
+// spawns of real work, so under a loaded suite the seven it took to rebuild the same `init` commit
+// every time were a third of what pushed them past the test timeout (#1277). A copy is a file
+// operation and spawns nothing; every test still starts from its own repository.
+let template
+beforeAll(() => {
+  template = repo = mkdtempSync(join(tmpdir(), 'tapflow-audit-template-'))
   git('init', '-q', '-b', 'main')
-  git('config', 'user.email', 't@t.t')
-  git('config', 'user.name', 'T')
   git('config', 'commit.gpgsign', 'false')
   mkdirSync(join(repo, '.changeset'), { recursive: true })
   writeFileSync(join(repo, '.changeset', 'README.md'), 'changesets')
   git('add', '-A')
   git('commit', '-q', '-m', 'init')
   git('tag', 'v0')
+})
+afterAll(() => rmSync(template, { recursive: true, force: true }))
+
+beforeEach(() => {
+  repo = mkdtempSync(join(tmpdir(), 'tapflow-audit-'))
+  cpSync(template, repo, { recursive: true })
 })
 
 afterEach(() => rmSync(repo, { recursive: true, force: true }))
@@ -67,9 +98,9 @@ const CHANGESET = (body) => `---\n"@tapflowio/relay": patch\n---\n\n${body}\n`
  * own header says broke twice.
  */
 function gate(base = 'main') {
-  const opts = { cwd: repo, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], env: { ...process.env, PR_BODY: '' } }
+  const opts = { cwd: repo, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], env: { ...process.env, PR_BODY: '' }, timeout: SPAWN_TIMEOUT }
   try {
-    const stdout = execFileSync('node', [SCRIPT, base], opts)
+    const stdout = execFileSync(process.execPath, [SCRIPT, base], opts)
     return { code: 0, out: stdout }
   } catch (e) {
     return { code: e.status, out: (e.stdout ?? '') + (e.stderr ?? '') }
