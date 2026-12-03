@@ -1,115 +1,102 @@
 ---
 title: 네트워크 제어
-description: "QA 세션의 기기를 오프라인으로 만들었다가 되돌려 오프라인 배너와 재시도를 확인합니다. iOS는 에이전트 맥에 네트워크 확장을 한 번 설치해야 합니다."
+description: "QA 세션에서 기기를 오프라인으로 전환하고 다시 온라인으로 복구해 오프라인 배너와 재시도를 확인합니다. iOS에서는 기기를 실행하는 Mac에 네트워크 확장을 한 번 설치해야 합니다."
 ---
 # 네트워크 제어
 
-툴바의 네트워크 제어 버튼을 누르면 시뮬레이터·에뮬레이터의 네트워크가 오프라인이 되고, 다시 누르면 온라인이 됩니다. 오프라인 배너나 재시도 처리처럼 네트워크가 끊겼을 때만 나오는 동작을 브라우저에서 확인할 수 있습니다.
+브라우저에서 [QA 세션](/ko/testing/qa-session)의 기기를 오프라인으로 전환하고 다시 온라인으로 복구할 수 있습니다. 오프라인 배너와 재시도처럼 연결이 없을 때만 나타나는 동작을 확인할 때 사용합니다. 오프라인으로 전환되는 기기는 선택한 기기뿐입니다. 같은 Mac에서 실행 중인 다른 기기와 Mac 자체의 네트워크는 계속 동작합니다.
 
-버튼은 시뮬레이터·에뮬레이터 단위로 동작합니다. 동일한 에이전트 맥에서 실행되는 다른 기기나 에이전트 맥 자체의 네트워크는 영향을 받지 않습니다.
-
-**끊을 수 없을 때는 요청을 거절합니다.** 트래픽을 실제로 막지 못하는 상태에서 앱에만 오프라인이라고 알리면, 요청은 전부 성공하는데 화면은 오프라인으로 보입니다. 그 상태로 확인한 오프라인 동작은 확인한 것이 아니므로, tapflow는 절반만 적용하는 대신 버튼에 이유를 표시합니다.
+**tapflow는 기기의 새 연결을 막을 수 없으면 기기를 오프라인으로 전환하지 않습니다.** 요청이 그대로 나가는데 앱에만 오프라인이라고 알리면 화면만 오프라인이 되어 앱이 오프라인에서 어떻게 동작하는지 확인할 수 없기 때문입니다. 이때 tapflow는 오프라인 전환을 거부하고 버튼의 툴팁에 이유를 표시합니다. 오프라인이어도 통과하는 연결은 [아래](#what-is-cut-and-what-is-not)에 있습니다.
 
 ## 사용 방법 {#how-to-use}
 
-1. [QA 세션](/ko/testing/qa-session)에서 툴바의 **Take device offline**을 누릅니다.
-2. 화면을 열거나 당겨서 새로고침해 앱이 새 요청을 보내게 하고 오프라인 동작을 확인합니다.
-3. **Bring device online**을 누르면 네트워크가 돌아옵니다.
+iOS에서는 운영자가 Mac에 네트워크 확장을 한 번 설치해 두어야 합니다([설정](#setup-operator)).
 
-## 무엇이 끊기고 무엇이 남는가
+1. iOS에서는 **Launch app**으로 앱을 여세요. tapflow는 자신이 실행한 앱에만 오프라인 상태를 알리고 그 앱에 열려 있던 연결을 닫습니다.
+2. [QA 세션](/ko/testing/qa-session)의 툴바에서 **Take device offline**을 누릅니다.
+3. 화면을 열거나 당겨서 새로고침하는 등 앱이 서버에 새 요청을 보내게 한 뒤 오프라인에서 어떻게 동작하는지 확인합니다.
+4. **Bring device online**을 눌러 네트워크를 복구합니다.
 
-오프라인으로 바꾸면 그 기기가 **새로 여는 연결**은 에이전트 맥의 루프백을 빼고 전부 막힙니다. 이미 열려 있던 연결은 tapflow로 실행한 앱 안에서만 함께 끊깁니다.
+확인을 마치면 **Bring device online**을 누르세요. iOS에서는 세션을 나가도 기기가 온라인으로 돌아옵니다. Android에서는 그렇지 않습니다. 에뮬레이터는 재시작을 포함해 다음에 세션에서 시작될 때나 플로우를 재생하기 전까지 오프라인으로 남습니다.
 
-iOS에서는 맥의 네트워크 필터가 새 연결만 판단합니다. 한 번 통과시킨 연결은 되돌릴 수 없습니다. 그래서 이미 열려 있던 소켓은 앱 안에서 따로 끊는데, 이 방식은 tapflow가 실행한 앱에서만 동작합니다. 그 밖에서 도는 것은 열어 둔 연결을 그대로 씁니다. 시뮬레이터의 브라우저나 tapflow로 실행하지 않은 다른 앱이 여기 해당합니다.
+<a id="무엇이-끊기고-무엇이-남는가"></a>
 
-실제로는 이렇게 보입니다. 오프라인으로 바꾼 순간 이미 내려받고 있던 화면은 잠시 더 진행되고, 같은 순간 새로 연 화면은 바로 실패합니다. 둘 다 정상입니다.
+## 차단되는 연결과 차단되지 않는 연결 {#what-is-cut-and-what-is-not}
 
-**확인은 새 요청으로 합니다.** 화면을 새로 열거나 당겨서 새로고침해 앱이 새 요청을 보내게 하세요. 이미 진행 중이던 요청이 끝나는 것으로 판단하면 오프라인이 걸리지 않은 것처럼 보입니다.
+기기가 오프라인인 동안 기기가 새로 여는 연결은 실패합니다. iOS에서는 세 가지가 계속 통과합니다. Mac 자체의 루프백 주소로 가는 연결([Localhost는 차단되지 않습니다](#localhost-is-not-cut)), DNS 조회, 그리고 Mac이 시뮬레이터의 것인지 판단하지 못한 드문 연결입니다.
 
-## 로컬호스트는 끊기지 않습니다
+버튼을 누르기 전에 이미 열려 있던 연결은 플랫폼마다 다르게 처리합니다.
 
-Metro 같은 개발 서버는 에이전트 맥의 루프백으로 연결되기 때문에 기기를 오프라인으로 둬도 계속 붙어 있습니다. 디버그 빌드를 연결한 채로 오프라인 동작을 확인할 수 있습니다.
+- **iOS**: tapflow가 실행한 앱 안에서만 기존 연결을 닫습니다. 시뮬레이터의 Safari 같은 다른 앱은 기존 연결을 그대로 쓸 수 있습니다.
+- **Android**: 에뮬레이터가 비행기 모드로 바뀌어 기기 전체의 기존 연결이 끊어집니다.
+
+따라서 오프라인 동작은 버튼을 누른 뒤에 보낸 요청으로 확인하세요. 이미 전송 중이던 요청은 끝까지 완료될 수 있어서 기기가 아직 온라인인 것처럼 보일 수 있습니다.
+
+<a id="로컬호스트는-끊기지-않습니다"></a>
+
+## Localhost는 차단되지 않습니다 {#localhost-is-not-cut}
+
+<Badge type="info" text="iOS 전용" />
+
+iOS에서는 기기가 오프라인이어도 시뮬레이터의 앱이 Mac의 루프백 주소에서 실행 중인 Metro 같은 개발 서버에 접속할 수 있습니다. 디버그 빌드를 연결한 상태로 오프라인 동작을 확인할 수 있습니다.
 
 ## 플랫폼 지원 {#platform-support}
 
 | | iOS | Android |
 |---|---|---|
-| 오프라인으로 만드는 방식 | 에이전트 맥의 tapflow 네트워크 확장이 시뮬레이터의 새 연결을 막습니다 | 에뮬레이터의 비행기 모드를 켭니다 |
-| 설정 | 에이전트 맥에 네트워크 확장을 한 번 설치합니다(아래) | 없음 |
+| 오프라인 전환 방식 | Mac의 tapflow 네트워크 확장이 시뮬레이터의 새 연결을 차단합니다 | 에뮬레이터가 비행기 모드로 전환됩니다 |
+| 설정 | 운영자가 Mac에 네트워크 확장을 한 번 설치합니다([아래](#setup-operator)) | 없음 |
 
 ## 제한 사항 {#limits}
 
-::: warning 하이브리드 앱의 WebView는 오프라인 배너를 그리지 않습니다
-WebView 안에서 도는 화면에는 오프라인 통지가 닿지 않아 배너가 뜨지 않습니다. 알려진 제약입니다.
+::: warning iOS에서는 WebView에 오프라인 상태를 알리지 않습니다
+iOS에서는 WebView 안의 화면에 기기의 오프라인 상태를 알리지 않으므로 이 알림을 기다리는 배너가 나타나지 않습니다. WebView에 이미 열려 있던 연결도 끊기지 않습니다. tapflow는 자신이 실행한 앱 안에서만 열린 연결을 닫는데 WebView의 네트워크는 별도 프로세스에서 동작하기 때문입니다. 그 뒤에 WebView가 새로 여는 연결은 다른 연결처럼 실패합니다.
 
-**이미 열려 있던 연결도 WebView에서는 끊기지 않습니다.** 소켓을 끊는 처리는 tapflow가 실행한 앱 안에서만 동작하는데, WebView의 네트워크는 별도 프로세스에서 돌아 거기에 닿지 않습니다. WebView가 새로 여는 연결은 다른 요청과 똑같이 실패합니다.
-
-그 화면의 오프라인 동작은 배너가 아니라 **새 요청**의 실패로 확인하세요.
+이런 화면은 배너 대신 **새 요청**이 실패하는지로 확인하세요.
 :::
 
-::: tip 오류 코드가 실기기와 다릅니다
-앱이 받는 오류는 실기기를 기내 모드로 두었을 때와 다릅니다. iOS 시뮬레이터에서 관찰된 예는 이렇습니다. `URLSession`은 `NSURLErrorNotConnectedToInternet`(`-1009`) 대신 `NSURLErrorNetworkConnectionLost`(`-1005`)를 보고합니다. 저수준 소켓의 `connect()`는 `EBADF`로 실패하고 Safari는 알 수 없는 오류를 띄웁니다. 이 목록이 전부는 아닙니다. 오류 코드로 분기하는 앱이라면 `-1005`와 `-1009`를 모두 처리하고 그 밖의 실패도 오프라인으로 다루세요.
+::: tip 실제 기기와 오류 코드가 다를 수 있습니다
+앱에 표시되는 오류는 비행기 모드의 실제 기기에서 발생하는 오류와 다를 수 있습니다. iOS 시뮬레이터에서 `URLSession`이 `NSURLErrorNotConnectedToInternet` (`-1009`) 대신 `NSURLErrorNetworkConnectionLost` (`-1005`)를 보고하고 저수준 소켓의 `connect()`가 `EBADF`로 실패한 사례가 있습니다. 이는 예시이며 전체 목록은 아닙니다. 앱이 특정 오류 코드에 따라 다르게 동작한다면 실제 기기에서도 비행기 모드로 그 동작을 확인하세요.
 :::
 
 ## 설정(운영자) {#setup-operator}
 
-### iOS는 네트워크 확장이 필요합니다
+<a id="ios는-네트워크-확장이-필요합니다"></a>
 
-iOS 시뮬레이터에서 네트워크 제어를 하려면 tapflow 네트워크 확장이 **에이전트 맥에** 한 번 설치돼 있어야 합니다. 시뮬레이터가 아니라 맥에 설치합니다. 시뮬레이터에는 끌 수 있는 무선 장치가 없고 맥의 네트워크를 함께 쓰기 때문입니다.
+### iOS에는 네트워크 확장이 필요합니다 {#ios-needs-the-network-extension}
 
-확장은 tapflow와 함께 옵니다. 설치와 승인 절차는 [iOS 네트워크 확장](/ko/operate/network-extension#network-not-set-up)에 있고, 모두 에이전트 맥에서 합니다. 승인 단계에는 관리자 암호가 필요합니다.
-
-### 무엇을 신뢰하게 되는가
-
-이 확장은 시뮬레이터가 여는 **모든 연결을 트래픽이 맥을 떠나기 전에 넘겨받아 통과 여부를 정합니다.** tapflow가 요구하는 신뢰 중 가장 큰 것이므로 그대로 적습니다.
-
-- **무엇을 보는가** — 시뮬레이터로 귀속된 연결의 존재와 목적지를 봅니다. 내용은 읽지 않습니다.
-- **무엇이 맥을 떠나는가** — 아무것도 떠나지 않습니다. 판단은 전부 맥 안에서 이뤄지고, 확장이 남기는 상태 파일도 로컬입니다.
-- **누가 서명하는가** — tapflow의 Developer ID입니다. Apple 공증을 거칩니다.
-
-**서명이 증명하는 것과 증명하지 않는 것은 다릅니다.** 아래 두 명령은 이 앱이 tapflow가 만든 것이고 이후 변조되지 않았음을 확인합니다.
-
-```sh
-codesign -dv --verbose=4 /Applications/TapflowNetFilter.app
-spctl -a -vv /Applications/TapflowNetFilter.app
-```
-
-증명하지 **않는** 것은 이 바이너리가 저장소에 커밋된 Swift 소스에서 나왔다는 사실입니다. 앱은 메인테이너의 맥에서 빌드돼 저장소에 커밋되며, 서명 키는 CI에 두지 않습니다 — 태그를 밀 수 있는 사람이 네트워크 필터에 서명할 수 있게 되기 때문입니다. 그 대가로 빌드는 재현 불가능합니다. 소스와 바이너리의 연결까지 직접 확인하려면 소스를 읽고 직접 빌드해야 하며, 여기에는 유료 Apple 개발자 계정이 필요합니다.
-
-**끄는 것과 제거하는 것은 다릅니다.** 시스템 설정 → 일반 → 로그인 항목 및 확장 프로그램 → 네트워크 확장에서 끄면 설치된 채로 동작만 멈춥니다. 완전히 제거하려면 먼저 이 맥에서 도는 tapflow(`tapflow start`, `tapflow agent start`)를 멈추세요. iOS 에이전트가 돌고 있으면 필터를 다시 켭니다. 그다음 필터를 끄고 앱을 지웁니다.
-
-```sh
-/Applications/TapflowNetFilter.app/Contents/MacOS/TapflowNetFilter --off
-rm -rf /Applications/TapflowNetFilter.app
-```
-
-마지막으로 같은 화면에서 TapflowNetFilter 옆 ⋯ 버튼을 눌러 **확장 프로그램 삭제**를 고르고 맥을 재시동합니다. 앱을 지운 뒤에도 목록에 남아 있어서 삭제할 수 있습니다. 제거는 재시동할 때 끝납니다. 그 전까지 `systemextensionsctl list`에는 `terminated waiting to uninstall on reboot`로 남습니다. 필터를 먼저 끄는 이유는 켜진 필터를 지우면 맥의 새 연결이 막힐 수 있기 때문입니다.
-
-`systemextensionsctl uninstall`은 쓸 수 없습니다. 시스템 무결성 보호(SIP)가 켜진 맥에서는 macOS가 이 명령을 거부합니다.
-
-`/Applications/TapflowNetFilter.app`만 지우는 것으로는 제거되지 않습니다. macOS는 컨테이너 앱이 사라진 확장도 계속 실행하며, `tapflow doctor ios`가 바로 그 상태를 따로 알려줍니다.
+iOS에서 네트워크를 제어하려면 시뮬레이터를 실행하는 Mac에 tapflow 네트워크 확장을 한 번 설치해야 합니다. 시뮬레이터는 Mac의 네트워크를 그대로 쓰고 끌 수 있는 무선 장치가 따로 없습니다. 그래서 확장은 시뮬레이터가 아니라 Mac에 설치합니다. 확장은 tapflow에 포함되어 있습니다. 설치와 승인 방법, 확장이 Mac에서 보는 정보, 제거 방법은 [iOS 네트워크 확장](/ko/operate/network-extension)을 참고하세요.
 
 ## 문제 해결 {#troubleshooting}
 
-### 버튼이 이유를 말할 때
+<a id="버튼이-이유를-말할-때"></a>
 
-기기를 끊을 수 없는 상태에서는 버튼이 실패 색으로 바뀌고 무엇을 하면 되는지 함께 표시합니다.
+### 버튼에 이유가 표시되는 경우 {#when-the-button-says-why}
 
-| 버튼이 말하는 것 | 다음에 할 일 |
+tapflow가 기기의 네트워크를 변경할 수 없으면 버튼 이름이 바뀌고 버튼에 마우스를 올렸을 때 이유가 표시됩니다. 이름이 <strong>Retry:</strong>로 시작하면 다시 눌러서 해결될 수 있습니다. 이름이 **— unavailable**로 끝나면 다시 눌러도 같은 결과가 나옵니다.
+
+| 툴팁 문구 | 해결 방법 |
 |---|---|
-| 앱을 실행해 달라 | tapflow로 앱을 실행하세요. 트래픽은 이미 끊을 수 있지만, 앱에 알리려면 앱이 tapflow 아래에서 실행돼야 합니다 |
-| 기기를 재시작해 달라 | 기기를 재시작하세요. 이번 부팅에서 준비가 되지 않았습니다 |
-| 확인하지 못했으니 다시 시도해 달라 | 다시 누르세요. 기기가 부팅 중이거나 연결이 잠깐 끊겼을 때 나옵니다 |
-| 네트워크 상태를 읽지 못했으니 다시 시도해 달라 | 다시 누르세요. tapflow가 아직 이 기기를 한 번도 읽지 못해서 버튼이 켜짐도 꺼짐도 아닌 상태로 표시됩니다. Android 기기가 부팅 중이거나 연결이 끊겼을 때 나옵니다 |
-| 요청했는데 기기가 바뀌지 않았다 | 다시 누르세요. 계속 같으면 그 기기가 설정을 받지 않는 것이니 다른 기기를 쓰세요 |
-| 이 앱에 네트워크가 끊겼다고 알릴 수 없다 | 다시 눌러도 같은 답이 나옵니다. 다른 앱을 실행해 보고 에이전트 맥에서 `tapflow doctor ios`의 `Network hook` 항목을 확인하세요 |
-| 이 맥이 준비되지 않았다 | 아래 [iOS는 네트워크 확장이 필요합니다](#ios는-네트워크-확장이-필요합니다)를 보세요. 에이전트 맥에서 하는 설치 작업입니다 |
+| **Launch an app through tapflow so it is told too.** | **Launch app**으로 앱을 여세요. 기기의 트래픽은 이미 차단되어 있지만 앱에는 tapflow가 실행한 경우에만 오프라인 상태를 알립니다. |
+| **Restart the device so tapflow can set it up.** | [기기를 재시작하세요](/ko/testing/device-controls#restart). 기기가 부팅될 때 네트워크 제어가 설정되지 않았습니다. |
+| **tapflow could not confirm the change — try again.** | 버튼을 다시 누르세요. 기기가 부팅 중이거나 기기 연결이 잠시 끊어지면 발생합니다. |
+| **tapflow could not read the network state — try again.** | 버튼을 다시 누르세요. tapflow가 아직 Android 기기의 네트워크 상태를 읽지 못했습니다. 기기가 부팅 중이거나 기기 연결이 끊어지면 발생합니다. |
+| **The device did not change when tapflow asked — try again, or use another device.** | 버튼을 다시 누르세요. 문제가 계속되면 다른 기기를 쓰세요. |
+| **tapflow cannot tell this app it is off the network.** | 다시 눌러도 같은 결과가 나옵니다. 다른 앱으로 시도하고 운영자에게 Mac에서 `tapflow doctor ios`의 `Network hook` 줄을 확인해 달라고 요청하세요. |
+| **This Mac is not set up to take devices off the network — see the network control guide.** | 운영자에게 네트워크 확장 설치를 요청하세요([설정](#setup-operator)). |
+| **It went back on the network on its own.** | 처음부터 다시 확인하세요. 아래 안내를 참고하세요. |
 
-**다시 시도하라고 표시될 때만 다시 누를 만합니다.** 나머지는 눌러도 같은 답이 돌아옵니다.
+기기가 8초 안에 응답하지 않으면 **The device did not answer. Its network state is unchanged as far as tapflow can tell.** 안내가 표시됩니다. 버튼을 다시 누르세요.
 
-오프라인으로 확인하던 중에 기기가 스스로 온라인으로 돌아왔다는 알림이 뜬다면, 그때까지 확인한 오프라인 동작은 다시 확인해야 합니다. 원인과 대처는 [문제 해결](/ko/operate/network-extension#network-stopped)에 있습니다.
+**The device went back on the network before you took it off. Anything checked while it was offline needs checking again.** 안내가 표시되면 확인하는 동안 기기가 스스로 온라인으로 돌아온 것이므로 처음부터 다시 확인하세요. 원인은 [오프라인이던 기기가 스스로 온라인으로 돌아왔습니다](/ko/operate/network-extension#network-stopped)를 참고하세요.
 
 ## 관련 문서 {#related}
 
-- [QA 세션](/ko/testing/qa-session): 세션에서 쓸 수 있는 기능
-- [iOS 네트워크 확장](/ko/operate/network-extension): 확장 설치, 승인, 문제 해결
+- [QA 세션](/ko/testing/qa-session#features): 세션에서 할 수 있는 일을 안내합니다.
+- [iOS 네트워크 확장](/ko/operate/network-extension): 확장의 설치, 승인, 제거와 문제 해결 방법을 안내합니다.
+
+<!-- Old ids of sections that moved to another page. Not shown; a visit to one of these ids is sent on to
+     data-moved-to (theme/MovedAnchors.vue). docsMoves checks that every target exists. -->
+<div class="moved-anchors" hidden>
+<a id="무엇을-신뢰하게-되는가" data-moved-to="/ko/operate/network-extension#무엇을-신뢰하게-되는가"></a>
+</div>

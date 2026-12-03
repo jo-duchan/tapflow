@@ -1,43 +1,43 @@
 ---
 title: 딥 링크
-description: URL을 입력해 QA 세션의 기기에서 앱의 특정 화면을 바로 엽니다. 툴바 버튼이나 ⌘K로 입력창을 엽니다.
+description: "툴바 버튼이나 ⌘K로 QA 세션 기기에서 URL을 사용해 앱의 특정 화면을 엽니다."
 ---
 
 # 딥 링크
 
-딥 링크는 앱의 특정 화면을 여는 URL입니다(예: `myapp://settings`). QA 세션에서 딥 링크를 입력하면 첫 화면부터 탭해 들어가지 않고 확인할 화면으로 바로 갑니다. 따로 켤 설정은 없습니다.
+딥 링크는 `myapp://settings`처럼 앱의 특정 화면을 여는 URL입니다. QA 세션에 딥 링크를 입력하면 첫 화면부터 차례로 탭하지 않고 확인하려는 화면으로 바로 이동할 수 있습니다.
 
-<!-- 영상 자리: 클립을 docs/public/media/에 넣은 뒤 이 주석을 <VideoPlayer src="/media/파일.mp4" poster="/media/파일.png" />로 바꿉니다. -->
+<!-- Video slot: once the clip is in docs/public/media/, replace this comment with <VideoPlayer src="/media/FILE.mp4" poster="/media/FILE.png" />. -->
 
 ## 사용 방법 {#how-to-use}
 
-1. 앱이 설치된 기기에서 툴바의 링크 아이콘 버튼(툴팁 **Deeplink**, 접근성 이름 **Open a deeplink**)을 누르거나 <kbd>⌘</kbd> <kbd>K</kbd>를 누릅니다.
-2. 입력창(**Deeplink URL**)에 URL을 입력합니다.
-3. <kbd>Enter</kbd>를 누르거나 **Open**을 누릅니다.
+시작하기 전에 URL을 처리할 앱이 기기에 설치되어 있고 그 URL을 처리하도록 설정되어 있어야 합니다. `myapp://` 같은 커스텀 스킴은 앱이 등록해 두어야 합니다. `https` 링크는 iOS의 유니버설 링크나 Android의 App Link로 설정되어 있어야 합니다. tapflow는 URL을 그대로 기기에 넘기며 둘 다 확인하지 않습니다. 설치가 끝났는지 확인하려면 먼저 [앱을 한 번 실행](/ko/testing/device-controls#launch-the-app)하세요.
 
-기기가 URL을 열면 **Deeplink opened** 알림이 뜹니다. 실패하면 기기가 보낸 오류 메시지가 알림으로 뜹니다. 입력창은 열 때마다 비어 있습니다.
+1. 툴바의 링크 아이콘(<strong>Deeplink</strong>)을 누르거나 <kbd>⌘</kbd> <kbd>K</kbd>를 누릅니다.
+2. 입력란(<strong>Deeplink URL</strong>)에 URL을 입력합니다. 입력란은 열 때마다 비어 있습니다.
+3. <kbd>Enter</kbd> 또는 **Open**을 누릅니다.
+
+<strong>Deeplink opened</strong>는 기기가 URL을 받아들이면 표시됩니다. 어떤 화면이 열렸는지는 tapflow가 확인하지 않으므로 기기 화면에서 직접 확인하세요. 어떤 화면을 열지는 URL을 처리하는 앱이 정합니다. Android에서는 URL을 처리하는 앱이 없어도 이 알림이 나타날 수 있습니다. 기기가 URL을 열지 못하면 알림에 기기가 반환한 오류 메시지가 표시됩니다.
 
 ## 플랫폼 지원 {#platform-support}
 
 | | iOS | Android |
 |---|---|---|
 | 지원 | 지원 | 지원 |
-| URL을 여는 방식 | 시뮬레이터에 URL 열기를 요청합니다(`simctl openurl`) | 에뮬레이터에 URL 보기 인텐트를 보냅니다(`am start -a android.intent.action.VIEW`) |
 
-두 플랫폼 모두 폰에서 링크를 탭했을 때처럼 URL을 처리할 앱을 기기가 고릅니다.
+두 플랫폼 모두 휴대전화에서 링크를 탭할 때처럼 기기가 URL을 처리할 앱을 고릅니다.
 
 ## 제한 사항 {#limits}
 
-- URL을 처리할 앱이 기기에 설치되어 있고 그 URL 스킴을 등록해 두어야 합니다. 먼저 [앱을 실행](/ko/testing/device-controls#launch-the-app)해 설치가 끝났는지 확인합니다.
-- 대시보드의 다른 입력창에 커서가 있을 때는 <kbd>⌘</kbd> <kbd>K</kbd>가 동작하지 않습니다.
+- 커서가 대시보드의 텍스트 필드에 있거나 **Capture flow** 대화상자가 열려 있으면 <kbd>⌘</kbd> <kbd>K</kbd>가 작동하지 않습니다.
 
 ## 문제 해결 {#troubleshooting}
 
-- **알림은 떴지만 원하는 화면이 열리지 않습니다.** URL을 받는 쪽은 앱입니다. 앱이 그 경로를 처리하는지 개발자에게 확인합니다. Android에서는 그 URL 스킴을 등록한 앱이 기기에 없어도 **Deeplink opened**가 뜰 수 있습니다.
-- **`no booted device` 또는 `No booted device` 오류가 뜹니다.** 기기가 아직 켜지는 중이거나 세션이 끊긴 상태입니다. 정보 카드의 진행 상태가 사라진 뒤 다시 시도합니다.
-- **세션이 계속 끊깁니다.** [스트림과 세션](/ko/troubleshooting/streaming)을 참고하세요.
+- **Deeplink opened가 표시됐지만 원하는 화면이 열리지 않습니다.** 어떤 화면을 열지는 앱이 정하므로 앱 개발자에게 이 URL을 처리하는지 문의하세요. Android에서는 URL을 처리하는 앱이 없어도 **Deeplink opened**가 나타나므로 앱이 설치되어 있고 그 URL을 처리하도록 설정되어 있는지도 확인하세요.
+- **`no booted device` 또는 `No booted device` 오류가 표시됩니다.** 기기가 아직 부팅 중이라면 정보 카드의 진행 메시지가 사라진 뒤 다시 시도하세요. 세션 연결이 끊어졌다면 [세션으로 돌아가기](/ko/testing/qa-session#return-to-a-session)를 참고하세요.
+- **세션 연결이 계속 끊어집니다.** [스트림과 세션](/ko/troubleshooting/streaming)을 참고하세요.
 
 ## 관련 문서 {#related}
 
-- [QA 세션](/ko/testing/qa-session): 세션에서 쓸 수 있는 기능과 키보드 단축키
-- [기기 조작](/ko/testing/device-controls): 앱 실행과 기기 버튼
+- [QA 세션](/ko/testing/qa-session): 세션에서 사용할 수 있는 기능과 키보드 단축키를 안내합니다.
+- [기기 조작](/ko/testing/device-controls): 앱 실행 방법과 기기 버튼을 안내합니다.

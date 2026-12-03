@@ -1,23 +1,19 @@
 ---
 title: Audio
-description: "The device's sound plays in the browser alongside the video, on by default on iOS and Android; the agent Mac's speakers stay silent (for Android, on macOS 14.2 or later)."
+description: "Hear the device's sound in the browser during a QA Session, on iOS simulators and Android emulators. The Mac that runs the device stays silent (for Android, on macOS 14.2 or later)."
 ---
 
 # Audio
 
-tapflow streams the device's audio to the browser alongside video, so your whole team hears the app — not just sees it. App sound, web audio (e.g. a video playing in the in-app browser), and system sounds all come through.
+You can hear the device's sound in your browser tab while you test in a [QA Session](/testing/qa-session), so you can check the app's sounds as well as its screen. App sound, web audio (such as a video playing in an in-app browser) and system sounds all come through.
 
-## On by default
+## On by default {#on-by-default}
 
-Audio is **on by default** on both iOS and Android. When a viewer opens a device in the browser, its audio plays in that browser tab.
+Audio is on by default on iOS and on Android emulators tapflow drives over gRPC. A real Android device, or an emulator without gRPC, has no sound in the browser ([how to tell which you have](/testing/device-controls#rotate-android)). The sound plays only in the browser tab of the person using the device.
 
-Opt out per agent with an environment variable:
+<a id="volume"></a>
 
-```bash
-TAPFLOW_AUDIO=off tapflow agent start
-```
-
-That disables audio capture on both platforms; the video path is unchanged either way.
+The dashboard has no volume or mute control. To silence it, mute the browser tab. On iOS, the sound in the browser follows the simulator's volume.
 
 <a id="requirements"></a>
 
@@ -25,47 +21,47 @@ That disables audio capture on both platforms; the video path is unchanged eithe
 
 | | iOS | Android |
 |---|---|---|
-| How the sound is captured | Core Audio process taps on the agent Mac | From the emulator's stream |
-| Extra requirement | None — the iOS agent's macOS 26 requirement covers it ([Requirements](/operate/requirements)) | None |
-| Agent Mac speakers | Silent | Silent on macOS 14.2 or later; audible below that |
+| Supported | Yes | Emulators over gRPC |
+| How the sound is captured | From the simulator's processes on the Mac (Core Audio process taps) | From the emulator's audio stream |
+| The Mac's own speakers | Silent | Silent on macOS 14.2 or later, audible below that |
+
+## The Mac stays quiet {#the-agent-mac-stays-quiet}
+
+While audio is on, an iOS simulator is always silent on the Mac that runs it, and an Android emulator is silent on macOS 14.2 or later. On earlier versions the emulator also plays on the Mac's speakers, so lower the Mac's volume. A shared or unattended Mac then makes no noise. tapflow silences only the device's sound, and other apps on the Mac play as usual.
+
+## Limits {#limits}
+
+- When the network is busy, tapflow drops sound before picture on purpose, so the sound can break up while the screen keeps moving.
+- [Recordings](/testing/screenshots-and-recordings#recordings) have no sound.
 
 ## Setup (operator) {#setup-operator}
 
-### Permission (one-time)
+Audio needs no setup beyond a one-time macOS permission. To turn it off for one tapflow agent, start that agent with `TAPFLOW_AUDIO=off`:
 
-Both iOS audio capture and the Android host-mute below use a macOS audio-recording permission, so the first time it's needed macOS shows a one-time prompt.
+```bash
+TAPFLOW_AUDIO=off tapflow agent start
+```
 
-`tapflow agent start` (and `tapflow setup ios`) request it up front, so an unattended operator can grant it while present instead of missing it at first boot. **If browser audio is silent, re-run `tapflow agent start`** — the prompt appears again.
+This turns off audio on both platforms for that agent, and the video does not change. It also changes what the Mac plays: an iOS simulator is no longer silenced, so its sound plays on the Mac's speakers, and an Android emulator tapflow starts runs with no sound at all.
 
-::: tip
-The agent operator (whoever runs the Mac), not the dashboard viewer, grants this permission.
-:::
+### Permission (one-time) {#permission-one-time}
 
-### The agent Mac stays quiet
+macOS's audio recording permission is used for iOS audio, and for keeping the Mac silent on Android. The first time it is needed, macOS asks for it on the Mac that runs the devices, so the person at that Mac allows it, not the person using the dashboard.
 
-When audio is on, the device's sound plays **only in the browser** — the agent Mac's own speakers stay silent, so there's no echo or noise on a shared or unattended Mac:
+`tapflow start` and `tapflow agent start` ask for it when they start, so you can allow it while you are at the Mac rather than miss it at the first boot. When run in a terminal, `tapflow setup ios` asks whether to request it, and then requests it.
 
-- **iOS** — the audio is muted at the capture source.
-- **Android** (macOS 14.2+) — a mute-only tap silences the emulator's host output. Below macOS 14.2 the emulator is audible on the agent Mac; lower the Mac's volume.
+## Troubleshooting {#troubleshooting}
 
-Other apps on the agent Mac are unaffected.
+**No sound in the browser**
 
-## Volume
+- Check that the browser tab is not muted, and on iOS that the simulator's volume is up. On Android, a device that **Rotate** only switches between portrait and landscape has no sound in the browser.
+- If it is still silent, ask your operator to check that `TAPFLOW_AUDIO` is not set to `off`, and that the audio recording permission was allowed on the Mac that runs the device. After allowing it, restart the tapflow agent with `tapflow agent start`.
 
-The device's own volume is reflected in what the browser hears — change the simulator/emulator volume and the streamed audio follows.
+**The Mac plays the emulator's sound (Android)**
 
-## Troubleshooting
-
-**No audio in the browser**
-
-- Re-run `tapflow agent start` to re-trigger the permission prompt, then click Allow.
-- Confirm `TAPFLOW_AUDIO` isn't set to `off`.
-
-**The agent Mac plays the emulator's sound (Android)**
-
-- Expected below macOS 14.2 — lower the Mac's volume. On macOS 14.2+ it's muted automatically.
+- This is expected below macOS 14.2. Lower the Mac's volume.
 
 ## Related {#related}
 
-- [QA Session](/testing/qa-session): everything a session offers
-- [Streaming quality](/operate/streaming-quality): how the video side is tuned
+- [QA Session](/testing/qa-session#features): what you can do in a session
+- [Streaming Quality](/operate/streaming-quality): the stream profiles and how the video is tuned

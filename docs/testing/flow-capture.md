@@ -46,7 +46,7 @@ Then test as usual. The range of steps for the flow starts at the first launch a
 
 ### 2. Open Capture flow {#open}
 
-Click **Capture flow** in the toolbar's Capture group. The dialog goes through five stages: **Range**, **Match**, **Edit**, **Verify** and **Export**. While nothing is replaying, you can go back to an earlier stage, except Match, from the progress bar at the top.
+Click **Capture flow** in the toolbar. The dialog goes through five stages: **Range**, **Match**, **Edit**, **Verify** and **Export**. While nothing is replaying, you can go back to an earlier stage, except Match, from the progress bar at the top.
 
 ### 3. Range: choose the steps {#range}
 

@@ -92,37 +92,37 @@ Renaming and hiding change only the dashboard's list. The simulators and emulato
 | [Touch and gestures](/testing/device-controls#touch-and-gestures) | Click to tap, drag to swipe. Hold Option (Alt) and drag to pinch. |
 | [Typing](/testing/device-controls#typing) | Click the device screen once, then type. |
 | [Launch the app](/testing/device-controls#launch-the-app) | Run the installed build with **Launch app**. |
-| [Device buttons](/testing/device-controls#device-buttons) | Press iOS Home and the side buttons on the device frame, or Android **Home**, **Back**, **Recent Apps**, **Volume Up**, **Volume Down** and **Power**. |
+| [Device buttons](/testing/device-controls#device-buttons) | On iOS, press **Home** in the toolbar or the side buttons on the device frame. On Android, press **Home**, **Back**, **Recent Apps**, **Volume Up**, **Volume Down** and **Power**. |
 | [Software keyboard](/testing/device-controls#software-keyboard) | Show or hide the iOS on-screen keyboard. |
-| [Rotate](/testing/device-controls#rotate) | Turn the device a quarter turn clockwise. A real Android device, or an emulator started without gRPC, switches only between portrait and landscape. |
-| [Fold and unfold](/testing/device-controls#fold) | Fold or unfold a foldable Android emulator or an iPhone Duo. |
+| [Rotate](/testing/device-controls#rotate) | Turn the device a quarter turn clockwise. A real Android device, or an emulator tapflow drives without gRPC, switches only between portrait and landscape. |
+| [Fold and unfold](/testing/device-controls#fold) | Fold or unfold a foldable Android emulator with two postures, or an iPhone Duo (Xcode 27.1 or later, Apple silicon Mac). |
 | [Restart the device](/testing/device-controls#restart) | Restart the device. The build under test is reinstalled, and other apps keep their data. |
-| [Clipboard](/testing/device-controls#clipboard) | Copy and paste text between the device and your computer. |
+| [Clipboard](/testing/device-controls#clipboard) | Copy and paste text between the device and your computer. On Android, emulators over gRPC only. Copying to your computer needs HTTPS or `localhost`. |
 | [Deep links](/testing/deep-links) | Open a specific screen of the app from a URL. |
-| [Network control](/testing/network-control) | Take the device offline and bring it back. |
-| [Audio](/testing/audio) | Hear the device in your browser. |
+| [Network control](/testing/network-control) | Take the device offline and bring it back. iOS needs a network extension the operator installs once. |
+| [Audio](/testing/audio) | Hear the device in your browser. On Android, emulators over gRPC only. |
 | [Screenshots](/testing/screenshots-and-recordings#screenshots) | Download the device screen as a PNG. |
 | [Recordings](/testing/screenshots-and-recordings#recordings) | Record the device screen as a video and share it with the team. |
 | [Comments](/testing/comments) | Leave notes and images on the build. |
 | [Flow Capture](/testing/flow-capture) | Save the taps, swipes and typing you did in the session as a flow YAML. |
 | [Keyboard shortcuts](#keyboard-shortcuts) | Run common actions with one key combination. |
 
-The buttons sit in the toolbar to the right of the device, grouped by purpose. A button for a feature the Mac does not support is not shown.
+The buttons sit in the toolbar to the left of the device, grouped by purpose. A button for a feature the Mac does not support is not shown.
 
 ## Info card {#info-card}
 
 The info card to the right of the device shows the session's state.
 
-- **Focus**: turns green while your keystrokes go to the device.
+- **Focus**: reads **On** and turns green while your keystrokes go to the device.
 - **fps**: frames per second arriving, with **Active** or **Idle**. A low number is normal while the screen is still.
 - **Steps**: **On** when your [Flow Capture](/testing/flow-capture) setting keeps your steps, **Off** when it does not. Change it in the **Flow Capture** card in **Settings → Default**.
 - **Smooth** / **Standard**: the stream profile this browser gets. Click **Standard** for a dialog on what it takes to switch to Smooth. See [Stream quality](/operate/streaming-quality) for the profiles.
 
-The tabs under the card hold [Comments](/testing/comments) (**Comments**) and [Recordings](/testing/screenshots-and-recordings#recordings) (**Recordings**).
+The panel on the right of the page has two tabs, [Comments](/testing/comments) (**Comments**) and [Recordings](/testing/screenshots-and-recordings#recordings) (**Recordings**).
 
 ## Keyboard shortcuts {#keyboard-shortcuts}
 
-Common actions have shortcuts: <kbd>⌘</kbd> <kbd>K</kbd> opens the [deep link](/testing/deep-links) box, <kbd>⌘</kbd> <kbd>S</kbd> takes a [screenshot](/testing/screenshots-and-recordings#screenshots), and <kbd>⌘</kbd> <kbd>⇧</kbd> <kbd>Y</kbd> starts or stops a [recording](/testing/screenshots-and-recordings#recordings). They do not fire while the cursor is in one of the dashboard's text fields. Every shortcut is in [Keyboard shortcuts](/reference/keyboard-shortcuts#qa-session).
+Common actions have shortcuts: <kbd>⌘</kbd> <kbd>K</kbd> opens the [deep link](/testing/deep-links) box, <kbd>⌘</kbd> <kbd>S</kbd> takes a [screenshot](/testing/screenshots-and-recordings#screenshots), and <kbd>⌘</kbd> <kbd>⇧</kbd> <kbd>Y</kbd> starts or stops a [recording](/testing/screenshots-and-recordings#recordings). They do not work while the cursor is in one of the dashboard's text fields, or while the **Capture flow** dialog is open. Every shortcut is in [Keyboard shortcuts](/reference/keyboard-shortcuts#qa-session).
 
 Any other key goes to the device once you have clicked its screen.
 
@@ -142,4 +142,4 @@ If the stream stalls or lags, see [Stream & sessions troubleshooting](/troublesh
 
 - [App Center](/testing/app-center): picking a build and changing its review status
 - [Device controls](/testing/device-controls): touch, buttons, rotation, the clipboard and the rest
-- [Stream quality](/operate/streaming-quality): how the Smooth and Standard profiles differ
+- [Stream quality](/operate/streaming-quality): the stream profiles and how they differ
