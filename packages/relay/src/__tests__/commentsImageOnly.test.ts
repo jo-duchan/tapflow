@@ -7,10 +7,11 @@ import { RelayServer } from '../RelayServer'
 import { initDb, getDb, closeDb } from '../db'
 import { makePasswordHash } from '../api/auth'
 import { signJwt } from '../middleware/auth'
+import { pngImage, JPEG_IMAGE, WEBP_LOSSY } from './imageFixtures'
 
 // A comment is text, an image, or both (#1306). The dashboard already offered to post an image alone and the
 // relay refused it with a 400 the dashboard reported as "try again". Mutations: restore the body-only check
-// (the first case fails); accept any bytes as an image (the not-an-image case stores a broken picture); drop the unlink on the 400 (the leftover-file cases fail); count a refused image
+// (the first case fails); accept any bytes as an image, or a signature with garbage behind it (the not-an-image cases store a broken picture); drop the unlink on the 400 (the leftover-file cases fail); count a refused image
 // type as an attachment (the gif case stores an empty comment).
 
 type Part = { name: string; filename?: string; contentType?: string; data: Buffer | string }
@@ -44,10 +45,7 @@ function post(port: number, parts: Part[], cookie: string): Promise<{ status: nu
   })
 }
 
-// A PNG signature, then bytes that tell one file from another.
-const PNG = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a])
-const pngBytes = (fill: number) => Buffer.concat([PNG, Buffer.alloc(56, fill)])
-const png = (): Part => ({ name: 'attachment', filename: 'shot.png', contentType: 'image/png', data: pngBytes(0x42) })
+const png = (): Part => ({ name: 'attachment', filename: 'shot.png', contentType: 'image/png', data: pngImage(0x42) })
 
 describe('POST /api/v1/comments: text, an image, or both', () => {
   let server: RelayServer
@@ -140,6 +138,9 @@ describe('POST /api/v1/comments: text, an image, or both', () => {
     ['not an image', Buffer.alloc(64, 0x42)],
     // RIFF is a container: only its WEBP form is an image.
     ['a RIFF that is not WebP', Buffer.concat([Buffer.from('RIFF'), Buffer.alloc(4), Buffer.from('WAVE'), Buffer.alloc(52)])],
+    // A signature is not an image (CodeRabbit on #1311): it must be whole behind it too.
+    ['a PNG signature and garbage', Buffer.concat([pngImage().subarray(0, 8), Buffer.alloc(56, 0x42)])],
+    ['a PNG cut short', pngImage().subarray(0, -12)],
   ])('refuses an image that is %s with no text, and does not keep it', async (_name, data) => {
     const bad: Part = { name: 'attachment', filename: 'bad.png', contentType: 'image/png', data }
     const r = await post(port, [{ name: 'build_id', data: buildId }, bad], cookie)
@@ -153,18 +154,18 @@ describe('POST /api/v1/comments: text, an image, or both', () => {
   it('keeps only the first of two images, and nothing else on disk', async () => {
     // Told apart by their bytes: file names come from the clock, so two parts in one millisecond share a name and the
     // count of files on disk alone passes by luck.
-    const second: Part = { name: 'attachment', filename: 'second.png', contentType: 'image/png', data: pngBytes(0x43) }
+    const second: Part = { name: 'attachment', filename: 'second.png', contentType: 'image/png', data: pngImage(0x43) }
     const r = await post(port, [{ name: 'build_id', data: buildId }, png(), second], cookie)
     expect(r.status).toBe(201)
     const rows = getDb().prepare('SELECT file_path FROM comment_attachments').all() as { file_path: string }[]
     expect(rows).toHaveLength(1)
-    expect(fs.readFileSync(rows[0].file_path)).toEqual(pngBytes(0x42))
+    expect(fs.readFileSync(rows[0].file_path)).toEqual(pngImage(0x42))
     expect(leftover()).toHaveLength(1)
   })
 
   it.each([
-    ['JPEG', 'image/jpeg', Buffer.concat([Buffer.from([0xff, 0xd8, 0xff, 0xe0]), Buffer.alloc(60)])],
-    ['WebP', 'image/webp', Buffer.concat([Buffer.from('RIFF'), Buffer.alloc(4), Buffer.from('WEBP'), Buffer.alloc(52)])],
+    ['JPEG', 'image/jpeg', JPEG_IMAGE],
+    ['WebP', 'image/webp', WEBP_LOSSY],
   ])('stores a %s alone', async (_name, contentType, data) => {
     const r = await post(port, [{ name: 'build_id', data: buildId }, { name: 'attachment', filename: 'a', contentType, data }], cookie)
     expect(r.status).toBe(201)

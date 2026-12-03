@@ -6,20 +6,7 @@ import { getDb } from '../db.js'
 import { currentRole, requireAuth, requireBuildAuth } from '../middleware/auth.js'
 import { json } from '../router.js'
 import { pipeUpload, unlinkSafe, StorageFullError } from '../lib/uploads.js'
-
-/** Whether the file starts as a PNG, JPEG or WebP does: the types a comment takes. False when it cannot be read. */
-function isImageFile(file: string): boolean {
-  const head = Buffer.alloc(12)
-  let read = 0
-  try {
-    const fd = fs.openSync(file, 'r')
-    try { read = fs.readSync(fd, head, 0, 12, 0) } finally { fs.closeSync(fd) }
-  } catch { return false }
-  const png = read >= 8 && head.subarray(0, 8).equals(Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]))
-  const jpeg = read >= 3 && head[0] === 0xff && head[1] === 0xd8 && head[2] === 0xff
-  const webp = read >= 12 && head.toString('latin1', 0, 4) === 'RIFF' && head.toString('latin1', 8, 12) === 'WEBP'
-  return png || jpeg || webp
-}
+import { isWholeImage } from '../lib/imageCheck.js'
 
 export function handleListComments(req: http.IncomingMessage, res: http.ServerResponse): void {
   const auth = requireAuth(req, res)
@@ -121,11 +108,11 @@ export function handleCreateComment(
       if (attachmentPath) unlinkSafe(attachmentPath, 'rejected attachment')
       return json(res, 400, { error: 'Attachment exceeds the upload size limit' })
     }
-    // Only bytes that are an image count as one: the type a client names is its word, and an image-only comment of
-    // anything else (an empty file included) is a broken picture (#1306, CodeRabbit). Not an image, it goes as a
-    // refused type does. Read without throwing: this listener is async, and a throw in it is an unhandled rejection,
+    // Only a whole image counts as one (`isWholeImage`): the type a client names is its word, and an image-only comment
+    // of anything else (an empty file, a signature with anything behind it) is a broken picture (#1306, CodeRabbit). Not
+    // an image, it goes as a refused type does. Read without throwing: this listener is async, and a throw in it is an unhandled rejection,
     // which exits the relay.
-    if (attachmentPath && !isImageFile(attachmentPath)) {
+    if (attachmentPath && !isWholeImage(attachmentPath)) {
       unlinkSafe(attachmentPath, 'attachment that is not an image')
       attachmentPath = ''
     }
