@@ -101,7 +101,7 @@ iPhone Duo 시뮬레이터는 Xcode 27.1 이상에 포함되어 있으며 시뮬
 
 Android에서 컴퓨터와 기기 사이의 클립보드 공유는 gRPC로 연결된 에뮬레이터에서만 됩니다. 실제 Android 기기나 gRPC 없이 연결된 에뮬레이터에서는 기기 안에서만 복사하고 붙여넣을 수 있으며 **Clipboard needs the emulator gRPC backend — this device pastes on-device only**가 표시됩니다.
 
-대시보드를 `localhost`가 아닌 `http://` 주소로 열면 기기에서 복사한 텍스트가 기기에만 남고 <strong>Copied on the device. Serving the dashboard over HTTPS also brings it to your clipboard.</strong>이 표시됩니다. 브라우저는 HTTPS나 `localhost`로 연 페이지에서만 컴퓨터 클립보드 쓰기를 허용하기 때문입니다. 운영자에게 HTTPS 설정을 요청하세요.
+대시보드를 `localhost` 같은 루프백 주소가 아닌 `http://` 주소로 열면 기기에서 복사한 텍스트가 기기에만 남고 <strong>Copied on the device. Serving the dashboard over HTTPS also brings it to your clipboard.</strong>이 표시됩니다. 브라우저는 HTTPS나 `localhost`, `127.0.0.1` 같은 루프백 주소로 연 페이지에서만 컴퓨터 클립보드 쓰기를 허용하기 때문입니다. 운영자에게 HTTPS 설정을 요청하세요.
 
 ## 플랫폼 지원 {#platform-support}
 
@@ -125,7 +125,7 @@ Android에서 컴퓨터와 기기 사이의 클립보드 공유는 gRPC로 연�
 ## 문제 해결 {#troubleshooting}
 
 - **키 입력이 기기에 전달되지 않습니다.** 기기 화면을 한 번 클릭하고 **Focus**가 **On**으로 표시되는지 확인하세요.
-- **기기에서 복사한 텍스트가 컴퓨터 클립보드에 없습니다.** [클립보드](#clipboard)에서 설명한 대로 대시보드를 `localhost`가 아닌 `http://`로 열면 복사한 텍스트가 기기에만 남습니다. Android에서는 기기가 gRPC로 연결된 에뮬레이터인지 확인하세요. <strong>The device did not copy anything — is something selected?</strong>이 표시되면 기기에서 텍스트를 선택했는지 확인하세요.
+- **기기에서 복사한 텍스트가 컴퓨터 클립보드에 없습니다.** [클립보드](#clipboard)에서 설명한 대로 대시보드를 `localhost` 같은 루프백 주소가 아닌 `http://` 주소로 열면 복사한 텍스트가 기기에만 남습니다. Android에서는 기기가 gRPC로 연결된 에뮬레이터인지 확인하세요. <strong>The device did not copy anything — is something selected?</strong>이 표시되면 기기에서 텍스트를 선택했는지 확인하세요.
 - **The device is taking too long — try again**이 복사하거나 붙여넣은 뒤 표시됩니다. 기기가 5초 안에 응답하지 않았습니다. 다시 시도하세요.
 - <strong>The device was not restarted.</strong>이 이유와 함께 표시됩니다. **Restart**를 다시 누르세요.
 - <strong>The device has not answered the restart yet.</strong>이 표시됩니다. 기기가 나중에 응답하면 tapflow가 재시작을 마칩니다. 아무 변화가 없으면 **Restart**를 다시 누르세요.

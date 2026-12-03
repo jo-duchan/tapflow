@@ -102,12 +102,14 @@ tapflow doctor ios
 - **확장이 맥 밖으로 보내는 것**: 없습니다. 확장은 맥 안에서 판단하고 확장이 쓰는 상태 파일도 맥에 남습니다.
 - **서명**: tapflow의 Developer ID로 서명하고 Apple 공증을 받습니다.
 
-**서명이 증명하는 것과 증명하지 않는 것은 다릅니다.** 아래 두 명령으로 이 앱이 tapflow의 것이고 서명한 뒤 바뀌지 않았음을 확인할 수 있습니다.
+**서명이 증명하는 것과 증명하지 않는 것은 다릅니다.** 아래 두 명령으로 이 앱이 Developer ID로 서명되고 공증을 받았으며 서명한 뒤 바뀌지 않았음을 확인할 수 있습니다.
 
 ```sh
 codesign -dv --verbose=4 /Applications/TapflowNetFilter.app
 spctl -a -vv /Applications/TapflowNetFilter.app
 ```
+
+`spctl`은 어느 Developer ID로 서명된 앱이든 통과시킵니다. 서명자가 tapflow인지 확인하려면 `codesign` 출력의 `TeamIdentifier`가 tapflow의 Team ID인 `6FBS3QP893`인지 보세요.
 
 이 바이너리가 저장소의 Swift 소스로 빌드됐다는 것은 이 명령으로 **증명되지 않습니다**. 앱은 메인테이너의 맥에서 빌드하고 서명해 저장소에 커밋하므로 소스만으로는 같은 빌드를 재현할 수 없습니다. 직접 읽은 소스로 빌드한 바이너리를 쓰려면 소스를 읽고 직접 빌드하세요. 유료 Apple 개발자 계정이 필요합니다.
 
@@ -116,11 +118,10 @@ spctl -a -vv /Applications/TapflowNetFilter.app
 **끄는 것과 제거하는 것은 다릅니다.** 시스템 설정 → 일반 → 로그인 항목 및 확장 프로그램 → 네트워크 확장에서 항목을 끄면 확장은 설치된 채로 남습니다. 제거하려면 다음 순서를 따르세요.
 
 1. 이 맥에서 `tapflow start`나 `tapflow agent start`로 실행한 tapflow를 모두 멈춥니다. iOS 에이전트가 실행 중이면 끈 필터를 다시 켜기 때문입니다.
-2. 필터를 끄고 앱을 지웁니다.
+2. 필터를 끈 뒤 앱을 지웁니다. `&&` 때문에 필터를 끄는 데 성공했을 때만 앱이 지워집니다. `--off`가 실패하면 앱을 지우지 마세요. 필터를 끄는 명령이 그 앱에 들어 있습니다.
 
    ```sh
-   /Applications/TapflowNetFilter.app/Contents/MacOS/TapflowNetFilter --off
-   rm -rf /Applications/TapflowNetFilter.app
+   /Applications/TapflowNetFilter.app/Contents/MacOS/TapflowNetFilter --off && rm -rf /Applications/TapflowNetFilter.app
    ```
 
 3. 같은 시스템 설정 화면에서 TapflowNetFilter 옆 ⋯ 버튼을 눌러 **확장 프로그램 삭제**를 고릅니다. 앱을 지운 뒤에도 목록에 남아 있으므로 여기서 삭제할 수 있습니다.

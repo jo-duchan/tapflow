@@ -100,12 +100,14 @@ The extension is handed **every new connection the Mac makes**, except over loop
 - **What it sends off the Mac**: nothing. The extension decides on the Mac, and the state file it writes stays on the Mac.
 - **Who signs it**: tapflow's Developer ID, notarized by Apple.
 
-**What a signature proves, and what it does not.** These two commands confirm that the app is tapflow's and has not been changed since it was signed:
+**What a signature proves, and what it does not.** These two commands confirm that the app is signed with a Developer ID, notarized, and has not been changed since it was signed:
 
 ```sh
 codesign -dv --verbose=4 /Applications/TapflowNetFilter.app
 spctl -a -vv /Applications/TapflowNetFilter.app
 ```
+
+`spctl` accepts an app signed with any Developer ID, so to confirm the signer is tapflow, check that `TeamIdentifier` in the `codesign` output is `6FBS3QP893`, tapflow's Team ID.
 
 They do **not** prove that this binary was built from the Swift source in the repository. The app is built and signed on a maintainer's Mac and committed to the repository, so the build cannot be reproduced from the source alone. If you want a binary built from source you have read, read the source and build it yourself, which needs a paid Apple Developer account.
 
@@ -114,11 +116,10 @@ They do **not** prove that this binary was built from the Swift source in the re
 **Switching it off and removing it are different things.** Switching the entry off in System Settings → General → Login Items & Extensions → Network Extensions leaves the extension installed. To remove it:
 
 1. Stop any tapflow you started on this Mac with `tapflow start` or `tapflow agent start`. A running iOS agent switches the filter back on.
-2. Switch the filter off and delete the app:
+2. Switch the filter off, then delete the app. The `&&` deletes the app only if switching off succeeded. If `--off` fails, do not delete the app: it is what switches the filter off.
 
    ```sh
-   /Applications/TapflowNetFilter.app/Contents/MacOS/TapflowNetFilter --off
-   rm -rf /Applications/TapflowNetFilter.app
+   /Applications/TapflowNetFilter.app/Contents/MacOS/TapflowNetFilter --off && rm -rf /Applications/TapflowNetFilter.app
    ```
 
 3. On that same System Settings screen, click the ⋯ button beside TapflowNetFilter and choose **Delete Extension**. It stays in the list after the app is gone, so it can still be deleted there.

@@ -27,7 +27,7 @@ The dashboard has no volume or mute control. To silence it, mute the browser tab
 
 ## The Mac stays quiet {#the-agent-mac-stays-quiet}
 
-While audio is on, an iOS simulator is always silent on the Mac that runs it, and an Android emulator is silent on macOS 14.2 or later. On earlier versions the emulator also plays on the Mac's speakers, so lower the Mac's volume. A shared or unattended Mac then makes no noise. tapflow silences only the device's sound, and other apps on the Mac play as usual.
+While audio is on, an iOS simulator is always silent on the Mac that runs it, and an Android emulator over gRPC is silent on macOS 14.2 or later. On earlier versions, and for an emulator without gRPC, the emulator also plays on the Mac's speakers, so lower the Mac's volume. A shared or unattended Mac then makes no noise. tapflow silences only the device's sound, and other apps on the Mac play as usual.
 
 ## Limits {#limits}
 

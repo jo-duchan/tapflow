@@ -28,7 +28,7 @@ Comments belong to the build, not the device, so they work the same for iOS and 
 
 - Attached images must be PNG, JPG or WebP, up to 5 MB. Another format shows **Only png, jpg, webp allowed**, and a larger file shows **Max 5MB**.
 - You cannot edit or delete a comment in the dashboard. A comment's author or an Admin can delete it through the [REST API](/reference/api#delete-api-v1-comments-id).
-- Copying a comment link works only when the dashboard is open over HTTPS (or `localhost`). Over HTTP at another address, the browser blocks the clipboard write and **Could not copy link** appears.
+- Copying a comment link works only when the dashboard is open over HTTPS or at a loopback address such as `localhost`. Over HTTP at another address, the browser blocks the clipboard write and **Could not copy link** appears.
 
 ## Setup (operator) {#setup-operator}
 
@@ -38,7 +38,7 @@ CI can leave the branch or commit as a comment when it uploads a build. See [Pos
 
 - **Could not post the comment. Try again.** appears. Check that the comment has text, then post it again. What you wrote stays in the box.
 - **Couldn't load comments.** means the list could not be fetched. Reload the page.
-- **Could not copy link** appears. If the dashboard is open over `http://` and not on `localhost`, ask your operator to set up HTTPS.
+- **Could not copy link** appears. If the dashboard is open over `http://` at an address other than a loopback address such as `localhost`, ask your operator to set up HTTPS.
 
 ## Related {#related}
 

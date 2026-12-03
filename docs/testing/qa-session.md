@@ -97,7 +97,7 @@ Renaming and hiding change only the dashboard's list. The simulators and emulato
 | [Rotate](/testing/device-controls#rotate) | Turn the device a quarter turn clockwise. A real Android device, or an emulator tapflow drives without gRPC, switches only between portrait and landscape. |
 | [Fold and unfold](/testing/device-controls#fold) | Fold or unfold a foldable Android emulator with two postures, or an iPhone Duo (Xcode 27.1 or later, Apple silicon Mac). |
 | [Restart the device](/testing/device-controls#restart) | Restart the device. The build under test is reinstalled, and other apps keep their data. |
-| [Clipboard](/testing/device-controls#clipboard) | Copy and paste text between the device and your computer. On Android, emulators over gRPC only. Copying to your computer needs HTTPS or `localhost`. |
+| [Clipboard](/testing/device-controls#clipboard) | Copy and paste text between the device and your computer. On Android, emulators over gRPC only. Copying to your computer needs HTTPS or a loopback address such as `localhost`. |
 | [Deep links](/testing/deep-links) | Open a specific screen of the app from a URL. |
 | [Network control](/testing/network-control) | Take the device offline and bring it back. iOS needs a network extension the operator installs once. |
 | [Audio](/testing/audio) | Hear the device in your browser. On Android, emulators over gRPC only. |

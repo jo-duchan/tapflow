@@ -101,7 +101,7 @@ The clipboard works between your computer and the device while **Focus** reads *
 
 On Android this works only on an emulator tapflow drives over gRPC. On a real device, or an emulator without gRPC, copy and paste happen on the device only, and **Clipboard needs the emulator gRPC backend — this device pastes on-device only** appears.
 
-If the dashboard is open over plain HTTP at an address other than `localhost`, text copied on the device stays on the device, and **Copied on the device. Serving the dashboard over HTTPS also brings it to your clipboard.** appears. Browsers allow a page to write to your clipboard only over a secure connection (HTTPS or `localhost`). Ask your operator to set up HTTPS.
+If the dashboard is open over plain HTTP at an address other than a loopback address such as `localhost`, text copied on the device stays on the device, and **Copied on the device. Serving the dashboard over HTTPS also brings it to your clipboard.** appears. Browsers allow a page to write to your clipboard only over a secure connection: HTTPS, or a loopback address such as `localhost` or `127.0.0.1`. Ask your operator to set up HTTPS.
 
 ## Platform support {#platform-support}
 
@@ -125,7 +125,7 @@ If the dashboard is open over plain HTTP at an address other than `localhost`, t
 ## Troubleshooting {#troubleshooting}
 
 - **Keys do not reach the device.** Click the device screen once and check that **Focus** reads **On**.
-- **Text copied on the device is not on your clipboard.** If the dashboard is open over `http://` and not on `localhost`, the copy stays on the device, as described under [Clipboard](#clipboard). On Android, check that the device is an emulator over gRPC. If **The device did not copy anything — is something selected?** appears, check that text is selected on the device.
+- **Text copied on the device is not on your clipboard.** If the dashboard is open over `http://` at an address other than a loopback address such as `localhost`, the copy stays on the device, as described under [Clipboard](#clipboard). On Android, check that the device is an emulator over gRPC. If **The device did not copy anything — is something selected?** appears, check that text is selected on the device.
 - **The device is taking too long — try again** appears after a copy or paste. The device did not answer within 5 seconds. Try again.
 - **The device was not restarted.** appears, followed by the reason. Press **Restart** again.
 - **The device has not answered the restart yet.** appears. tapflow finishes the restart if the device answers later. If nothing changes, press **Restart** again.

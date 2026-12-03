@@ -28,7 +28,7 @@ description: "QA 세션에서 빌드에 메모와 이미지를 남깁니다. 댓
 
 - 첨부 이미지는 PNG, JPG 또는 WebP 형식이어야 하며 최대 5MB까지 허용됩니다. 다른 형식의 파일을 선택하면 **Only png, jpg, webp allowed**가 표시되고 더 큰 파일을 선택하면 **Max 5MB**가 표시됩니다.
 - 대시보드에서는 댓글을 수정하거나 삭제할 수 없습니다. 댓글 작성자나 Admin은 [REST API](/ko/reference/api#delete-api-v1-comments-id)로 댓글을 삭제할 수 있습니다.
-- 댓글 링크 복사는 대시보드를 HTTPS 또는 `localhost`로 열었을 때만 동작합니다. 그 밖의 주소를 HTTP로 열면 브라우저가 클립보드 쓰기를 막아 **Could not copy link**가 표시됩니다.
+- 댓글 링크 복사는 대시보드를 HTTPS나 `localhost` 같은 루프백 주소로 열었을 때만 동작합니다. 그 밖의 주소를 HTTP로 열면 브라우저가 클립보드 쓰기를 막아 **Could not copy link**가 표시됩니다.
 
 ## 설정(운영자) {#setup-operator}
 
@@ -38,7 +38,7 @@ CI에서 빌드를 업로드할 때 브랜치나 커밋을 댓글로 남길 수 
 
 - <strong>Could not post the comment. Try again.</strong>이 나타나면 댓글에 텍스트가 있는지 확인한 뒤 다시 게시하세요. 작성한 내용은 입력란에 남아 있습니다.
 - <strong>Couldn't load comments.</strong>가 표시되면 목록을 가져오지 못한 것입니다. 페이지를 새로고침하세요.
-- **Could not copy link**가 나타나고 대시보드를 `localhost`가 아닌 `http://`로 열었다면 운영자에게 HTTPS 설정을 요청하세요.
+- **Could not copy link**가 나타나고 대시보드를 `localhost` 같은 루프백 주소가 아닌 `http://` 주소로 열었다면 운영자에게 HTTPS 설정을 요청하세요.
 
 ## 관련 문서 {#related}
 

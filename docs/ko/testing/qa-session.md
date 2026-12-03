@@ -97,7 +97,7 @@ Simulator.app을 종료하는 등 tapflow 밖에서 기기를 종료했다면 �
 | [회전](/ko/testing/device-controls#rotate) | 기기를 시계 방향으로 90도 회전합니다. 실제 Android 기기나 tapflow가 gRPC 없이 다루는 에뮬레이터는 세로와 가로 방향 사이에서만 전환됩니다. |
 | [접기와 펼치기](/ko/testing/device-controls#fold) | 자세가 두 가지인 폴더블 Android 에뮬레이터나 iPhone Duo(Xcode 27.1 이상, Apple silicon Mac)를 접거나 펼칩니다. |
 | [기기 재시작](/ko/testing/device-controls#restart) | 기기를 재시작합니다. 테스트 중인 빌드는 다시 설치되며 다른 앱의 데이터는 유지됩니다. |
-| [클립보드](/ko/testing/device-controls#clipboard) | 기기와 컴퓨터 사이에서 텍스트를 복사하고 붙여넣습니다. Android는 gRPC로 연결된 에뮬레이터에서만 됩니다. 컴퓨터로 복사하려면 HTTPS나 `localhost`가 필요합니다. |
+| [클립보드](/ko/testing/device-controls#clipboard) | 기기와 컴퓨터 사이에서 텍스트를 복사하고 붙여넣습니다. Android는 gRPC로 연결된 에뮬레이터에서만 됩니다. 컴퓨터로 복사하려면 HTTPS나 `localhost` 같은 루프백 주소가 필요합니다. |
 | [딥 링크](/ko/testing/deep-links) | URL로 앱의 특정 화면을 엽니다. |
 | [네트워크 제어](/ko/testing/network-control) | 기기를 오프라인으로 전환하고 다시 연결합니다. iOS는 운영자가 네트워크 확장을 한 번 설치해야 합니다. |
 | [오디오](/ko/testing/audio) | 브라우저에서 기기 소리를 듣습니다. Android는 gRPC로 연결된 에뮬레이터에서만 됩니다. |
