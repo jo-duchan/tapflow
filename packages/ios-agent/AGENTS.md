@@ -473,7 +473,9 @@ observer answers in the runner's own shapes, so `toKeyboardState` and `toFocused
   the app got it, since one begun after cannot have caused it — and the agent waits up to
   1.5 s after the lift for it (`TOUCH_REPORT_WAIT_MS`). **A report with no usable `down`** (an app process started with
   an older observer keeps it until relaunched) is paired by `at`, unless two gestures at its point began before it with
-  neither yet paired: `at` cannot tell the first's late report from the second's own, so it names neither. The verdict
+  neither yet paired: `at` cannot tell the first's late report from the second's own, so it is dropped and both count as
+  settled — left open, they would make every later report at that point doubtful, and a burst of taps would name nothing.
+  Reports are judged in the order the app got them, and one with a single possible gesture claims it first. The verdict
   below still matches by `at`, which names the touch.
   **Cost, measured on Food Truck (iOS 26.5):** the hit test is the cost — 10–30 ms the first time on a screen, 3–5 ms
   after — so one is run 0.7 s after a touch lifts and after the app becomes active, when nothing moves (a touch cancels

@@ -1089,9 +1089,10 @@ describe('IOSAgent', () => {
 
     // Without `down` (an app process started with an older observer), `at` cannot tell a first touch's late report from
     // the second tap's own: CodeRabbit's sequence on #1312, `Open` from the first received after the second went down,
-    // then `Confirm`. Neither is named, rather than the second named `Open`. The control below shows the same reports
-    // pair once there is no doubt. Mutation: drop the ambiguity rule — the second tap is named `Open`.
-    it('names neither of two quick taps from reports timed only by when the app got them', async () => {
+    // then `Confirm`. `Open` is dropped, never the second's; it settles both taps, so `Confirm` after it is not doubted
+    // in turn and goes to the second, the one nearer it. Mutations: drop the ambiguity rule — the second tap is named
+    // `Open`; drop the settling — nothing is named (and a burst of taps there would name nothing).
+    it('names neither tap with a report timed only by when the app got it that either could own', async () => {
       const watch = vi.spyOn(AppObserver.prototype, 'watchTouches').mockResolvedValue()
       const queued: AppTouchReport[] = []
       const take = vi.spyOn(AppObserver.prototype, 'takeTouches').mockImplementation(async () => queued.splice(0))
@@ -1112,8 +1113,14 @@ describe('IOSAgent', () => {
         ({ seq, at, bundle: 'com.app', observation: { point: { x: 0.41, y: 0.5 }, moving: false, element: { label, traits: 1 } } }) as AppTouchReport
       queued.push(report(1, secondDown + 5, 'Open'), report(2, secondDown + 10, 'Confirm'))
       // Each wait polls several times over what it has.
-      for (let k = 0; k < 4; k++) await wake(sleeps.pending)
-      expect(sent.filter((m) => m.type === 'capture:touched')).toEqual([])
+      await vi.waitFor(async () => {
+        await wake(sleeps.pending)
+        const touched = sent.filter((m) => m.type === 'capture:touched') as unknown as Array<{ requestId: string; observation: { element?: { label?: string } } }>
+        expect(touched.map((m) => [m.requestId, m.observation.element?.label])).toEqual([['second', 'Confirm']])
+      }, { timeout: 2000 })
+      // And `Open` is gone, not waiting for either.
+      for (let k = 0; k < 3; k++) await wake(sleeps.pending)
+      expect(sent.filter((m) => m.type === 'capture:touched')).toHaveLength(1)
       agent.disconnect()
       await wake(sleeps.pending)
       watch.mockRestore(); take.mockRestore()

@@ -1647,7 +1647,7 @@ export class IOSAgent implements DeviceAgent, NetworkControlCapability, Posturab
    * writes its report on the next turn of its main queue. A gesture with no report gets nothing, and Capture judges it
    * as before.
    */
-  private async reportTouch(sessionId: string, deviceId: string, requestId: string, start: { x: number; y: number; at: number }): Promise<void> {
+  private async reportTouch(sessionId: string, deviceId: string, requestId: string, start: { x: number; y: number; at: number; span?: { paired?: boolean } }): Promise<void> {
     const watch = this.touchWatch.get(deviceId)
     if (!watch) return
     const bundle = this.lastBundleIds.get(deviceId)
@@ -1685,10 +1685,21 @@ export class IOSAgent implements DeviceAgent, NetworkControlCapability, Posturab
       // received after the second tap's down is nearer the second by `at` (CodeRabbit, #1312). It goes to neither — an
       // unnamed step falls back to the tree or its point, a misnamed one is a wrong flow. One whose gesture before was
       // already paired, or alone at its point, still pairs by `at`.
-      const ambiguous = (r: AppTouch) => !timed(r)
-        && watch.starts.filter((s) => !s.paired && began(s.down, r) && r.at - s.down < TOUCH_REPORT_SKEW_MS && near(r, s)).length > 1
+      // Dropped once, and its rivals settled with it: left unpaired, they would make every later report at that point
+      // ambiguous too, and a burst of taps there would name nothing (review of #1312).
+      // Judged oldest first, as received: a report with one possible gesture claims it, so a later report in the same take
+      // is not doubted over a gesture whose own report is already in hand.
+      const claimed = new Set<object>()
+      const rivals = (r: AppTouch) => watch.starts.filter((s) => !s.paired && !claimed.has(s) && began(s.down, r) && r.at - s.down < TOUCH_REPORT_SKEW_MS && near(r, s))
+      for (const r of watch.reports.filter((r) => !timed(r)).sort((p, q) => p.at - q.at)) {
+        const those = rivals(r)
+        if (those.length === 1) claimed.add(those[0]!)
+        if (those.length < 2) continue
+        for (const s of those) s.paired = true
+        watch.reports.splice(watch.reports.indexOf(r), 1)
+      }
       watch.reports.forEach((r, k) => {
-        if (!near(r, start) || !began(start.at, r) || ambiguous(r)) return
+        if (!near(r, start) || !began(start.at, r)) return
         const d = Math.abs(when(r) - start.at)
         if (d >= TOUCH_REPORT_SKEW_MS) return
         // Strictly nearer: this gesture's own start is at `d` exactly, so it never excludes itself.
@@ -1696,8 +1707,7 @@ export class IOSAgent implements DeviceAgent, NetworkControlCapability, Posturab
         if (i < 0 || d < Math.abs(when(watch.reports[i]!) - start.at)) i = k
       })
       if (i >= 0) {
-        const own = watch.starts.find((s) => s.down === start.at && s.x === start.x && s.y === start.y)
-        if (own) own.paired = true
+        if (start.span) start.span.paired = true
         const [report] = watch.reports.splice(i, 1)
         this.sendMsg({ type: 'capture:touched', sessionId, requestId, observation: { ...report!.observation, seq: report!.seq } })
         await this.reportTouchEnd(sessionId, deviceId, requestId, report!)
@@ -2829,7 +2839,7 @@ export class IOSAgent implements DeviceAgent, NetworkControlCapability, Posturab
         const start = this.touchWatch.get(state.deviceId)?.starts.at(-1)
         if (start) {
           start.up ??= Date.now()
-          void this.reportTouch(msg.sessionId, state.deviceId, requestId, { x: start.x, y: start.y, at: start.down })
+          void this.reportTouch(msg.sessionId, state.deviceId, requestId, { x: start.x, y: start.y, at: start.down, span: start })
           void this.landTouch(msg.sessionId, state.deviceId, requestId, start).catch((e: unknown) => {
             logger.warn('could not place a touch:', (e as Error).message)
           })
