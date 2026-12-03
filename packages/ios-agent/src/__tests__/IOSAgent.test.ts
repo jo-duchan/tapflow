@@ -1078,9 +1078,41 @@ describe('IOSAgent', () => {
       await wake(sleeps.pending)
       // Read again at a second, found nothing, and still waiting.
       await vi.waitFor(() => expect(sleeps.pending.length).toBeGreaterThan(0), { timeout: 2000 })
-      queued.push({ seq: 1, at: down + 762, bundle: 'com.app', observation: { point: { x: 0.41, y: 0.52 }, moving: false, element: { label: 'Submit', traits: 1 } } } as AppTouchReport)
+      queued.push({ seq: 1, at: down + 238, bundle: 'com.app', observation: { point: { x: 0.41, y: 0.52 }, moving: false, element: { label: 'Submit', traits: 1 } } } as AppTouchReport)
       await wake(sleeps.pending)
       await vi.waitFor(() => expect(sent.find((m) => m.type === 'capture:touched')).toMatchObject({ requestId: 'late', observation: { element: { label: 'Submit' } } }), { timeout: 2000 })
+      agent.disconnect()
+      await wake(sleeps.pending)
+      watch.mockRestore(); take.mockRestore()
+      browser.close()
+    })
+
+    // A first touch's report is late, so its wait is still open when the next tap at the same point goes down. The next
+    // tap's report, received after that down, is left for it: taken by the first, the two names would trade (review of
+    // #1296). Mutation: drop the later-gesture check — the first tap is named `Next`.
+    it('leaves a report received after a later tap at the point to that tap', async () => {
+      const watch = vi.spyOn(AppObserver.prototype, 'watchTouches').mockResolvedValue()
+      const queued: AppTouchReport[] = []
+      const take = vi.spyOn(AppObserver.prototype, 'takeTouches').mockImplementation(async () => queued.splice(0))
+      const sleeps = heldSleeps()
+      const { agent, browser, internals, sent } = await bootedAgent(mockSimctl(true), false, { touchPollSleep: sleeps.touchPollSleep })
+      internals.handleRelayMessage({ type: 'device:boot', sessionId: agent.sessionId!, requestId: 'rq-n', payload: { deviceId: 'dev-1', observed: true, touchObservations: true } } as never)
+      await vi.waitFor(() => expect(sent.some((m) => m.type === 'device:ready')).toBe(true), { timeout: 3000 })
+      internals.lastBundleIds.set('dev-1', 'com.app')
+      internals.handleRelayMessage({ type: 'input:touch:start', sessionId: agent.sessionId!, payload: { x: 0.4, y: 0.5 } } as never)
+      internals.handleRelayMessage({ type: 'input:touch:end', sessionId: agent.sessionId!, requestId: 'first' } as never)
+      await vi.waitFor(() => expect(sleeps.pending.length).toBe(1), { timeout: 2000 })
+      // A later millisecond, so the second down is after the first.
+      await new Promise((r) => setTimeout(r, 5))
+      internals.handleRelayMessage({ type: 'input:touch:start', sessionId: agent.sessionId!, payload: { x: 0.4, y: 0.5 } } as never)
+      internals.handleRelayMessage({ type: 'input:touch:end', sessionId: agent.sessionId!, requestId: 'second' } as never)
+      await vi.waitFor(() => expect(sleeps.pending.length).toBe(2), { timeout: 2000 })
+      const secondDown = (internals.touchWatch.get('dev-1') as { starts: Array<{ down: number }> }).starts.at(-1)!.down
+      queued.push({ seq: 2, at: secondDown + 5, bundle: 'com.app', observation: { point: { x: 0.41, y: 0.5 }, moving: false, element: { label: 'Next', traits: 1 } } } as AppTouchReport)
+      await wake(sleeps.pending)
+      await vi.waitFor(() => expect(sent.find((m) => m.type === 'capture:touched')).toBeDefined(), { timeout: 2000 })
+      const touched = sent.filter((m) => m.type === 'capture:touched') as unknown as Array<{ requestId: string; observation: { element?: { label?: string } } }>
+      expect(touched.map((m) => [m.requestId, m.observation.element?.label])).toEqual([['second', 'Next']])
       agent.disconnect()
       await wake(sleeps.pending)
       watch.mockRestore(); take.mockRestore()

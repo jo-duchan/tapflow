@@ -45,8 +45,8 @@ const RUN_RESET_PASTEBOARD_TIMEOUT_MS = 10_000
 // which comes 80 ms or more after its start. A report usually lands within a frame of the touch (one turn of the app's
 // main queue, measured), but **the first touch in an app process is late**: it installs the observer's hooks and runs the
 // screen's first hit test, and on iOS 27.0 (Mac mini, load 12–14) the app wrote it 762 ms after the down, 4 of 4 (#1296).
-// At 500 ms that report was always missed and the step lost its observed name. The wait is the pairing's own skew, the
-// furthest a report may be from its touch and still be paired. Nothing waits on it: the input is acked before, and a
+// At 500 ms that report was always missed and the step lost its observed name. 1.5 s, measured from the lift, is the
+// same span as `TOUCH_REPORT_SKEW_MS`, which is measured from the down. Nothing waits on it: the input is acked before, and a
 // late observation is applied where it arrives. Its cost is reads every `TOUCH_REPORT_POLL_MS` for a touch that never
 // gets a report (one outside the app).
 const TOUCH_REPORT_WAIT_MS = 1_500
@@ -1668,6 +1668,11 @@ export class IOSAgent implements DeviceAgent, NetworkControlCapability, Posturab
       let i = -1
       watch.reports.forEach((r, k) => {
         if (Math.abs(r.observation.point.x - start.x) >= TOUCH_REPORT_NEAR || Math.abs(r.observation.point.y - start.y) >= TOUCH_REPORT_NEAR) return
+        // Received after a later gesture at this point went down: the app cannot receive a touch before it is sent, so
+        // the report may be that gesture's, and this wait (1.5 s, long enough to overlap it) would take it and trade the
+        // two names. Left for that gesture; a first touch answered too slowly to tell apart goes unnamed.
+        if (watch.starts.some((s) => s.down > start.at && s.down <= r.at
+          && Math.abs(s.x - r.observation.point.x) < TOUCH_REPORT_NEAR && Math.abs(s.y - r.observation.point.y) < TOUCH_REPORT_NEAR)) return
         const d = Math.abs(r.at - start.at)
         if (d < TOUCH_REPORT_SKEW_MS && (i < 0 || d < Math.abs(watch.reports[i]!.at - start.at))) i = k
       })
