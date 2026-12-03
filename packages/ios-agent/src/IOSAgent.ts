@@ -1675,12 +1675,16 @@ export class IOSAgent implements DeviceAgent, NetworkControlCapability, Posturab
       const near = (r: AppTouch, p: { x: number; y: number }) =>
         Math.abs(r.observation.point.x - p.x) < TOUCH_REPORT_NEAR && Math.abs(r.observation.point.y - p.y) < TOUCH_REPORT_NEAR
       let i = -1
+      // A gesture that began after the app got a report did not cause it (CodeRabbit, #1312): it neither takes the report
+      // nor keeps it from the gesture that did. A start is noted as its down is written to the helper, so a report the
+      // gesture caused always reaches the app after it (1.1–204 ms, measured).
+      const began = (down: number, r: AppTouch) => down <= r.at
       watch.reports.forEach((r, k) => {
-        if (!near(r, start)) return
+        if (!near(r, start) || !began(start.at, r)) return
         const d = Math.abs(when(r) - start.at)
         if (d >= TOUCH_REPORT_SKEW_MS) return
         // Strictly nearer: this gesture's own start is at `d` exactly, so it never excludes itself.
-        if (watch.starts.some((s) => near(r, s) && Math.abs(when(r) - s.down) < d)) return
+        if (watch.starts.some((s) => began(s.down, r) && near(r, s) && Math.abs(when(r) - s.down) < d)) return
         if (i < 0 || d < Math.abs(when(watch.reports[i]!) - start.at)) i = k
       })
       if (i >= 0) {

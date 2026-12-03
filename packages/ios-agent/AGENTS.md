@@ -469,7 +469,8 @@ observer answers in the runner's own shapes, so `toKeyboardState` and `toFocused
   HID event's) carried onto the realtime clock; it lands within 5 ms of the agent's own down (MacBook iOS 26.5 and Mac
   mini iOS 27.0, #1296). `at` is 2–25 ms later for most touches, but **a process's first touch reached the app 67–203 ms
   late** on a loaded iOS 27.0, after the down of a second tap 150 ms behind it at the same spot. By `at` that report is
-  the second tap's, so a report goes only to the gesture whose down is nearest its `down`, and the agent waits up to
+  the second tap's, so a report goes only to the gesture whose down is nearest its `down` — among gestures begun before
+  the app got it, since one begun after cannot have caused it — and the agent waits up to
   1.5 s after the lift for it (`TOUCH_REPORT_WAIT_MS`). The verdict below still matches by `at`, which names the touch.
   **Cost, measured on Food Truck (iOS 26.5):** the hit test is the cost — 10–30 ms the first time on a screen, 3–5 ms
   after — so one is run 0.7 s after a touch lifts and after the app becomes active, when nothing moves (a touch cancels
