@@ -54,6 +54,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Security
 
 - **A WebSocket peer can no longer exhaust the relay's memory by flooding it with pings.** The `ws` library answered every Ping with a Pong and kept those replies in memory without limit while the peer stopped reading, until the process ran out of memory. tapflow now depends on `ws` 8.23.0, which fixes it. From another machine this took a valid credential, a member's or an agent's, since the relay closes a remote connection it refuses. A connection from the relay's own machine needs none, so any process running there could send the same flood. A fresh install of an earlier release from npm already gets 8.23.0; an existing install and the Docker image get it by upgrading to this release.
+- **`node-forge` 1.4.4 in the Docker image** ([GHSA-w73w-hhm4-q25p](https://github.com/advisories/GHSA-w73w-hhm4-q25p)). It comes in through `acme-client`, which the relay uses only to issue LAN HTTPS certificates, and the advisory sits in a path that issuance does not reach: forge reading a multi-prime RSA private key. The relay makes its keys with `acme-client`'s Node crypto API, not its forge one. An npm install already resolved the patched version; the image is built from the lockfile, which pinned the old one until this release.
 
 ## [0.33.0] - 2026-11-19
 
