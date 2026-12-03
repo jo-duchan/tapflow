@@ -1,0 +1,139 @@
+import { describe, it, expect, beforeAll, afterAll, beforeEach, afterEach } from 'vitest'
+import http from 'http'
+import fs from 'fs'
+import os from 'os'
+import path from 'path'
+import { RelayServer } from '../RelayServer'
+import { initDb, getDb, closeDb } from '../db'
+import { makePasswordHash } from '../api/auth'
+import { signJwt } from '../middleware/auth'
+
+// A comment is text, an image, or both (#1306). The dashboard already offered to post an image alone and the
+// relay refused it with a 400 the dashboard reported as "try again". Mutations: restore the body-only check
+// (the first case fails); drop the unlink on the 400 (the leftover-file cases fail); count a refused image
+// type as an attachment (the gif case stores an empty comment).
+
+type Part = { name: string; filename?: string; contentType?: string; data: Buffer | string }
+
+function post(port: number, parts: Part[], cookie: string): Promise<{ status: number; body: Record<string, unknown> }> {
+  const boundary = 'image-only'
+  const chunks: Buffer[] = []
+  for (const p of parts) {
+    let head = `--${boundary}\r\nContent-Disposition: form-data; name="${p.name}"`
+    if (p.filename) head += `; filename="${p.filename}"`
+    head += '\r\n'
+    if (p.contentType) head += `Content-Type: ${p.contentType}\r\n`
+    chunks.push(Buffer.from(head + '\r\n'), Buffer.isBuffer(p.data) ? p.data : Buffer.from(p.data), Buffer.from('\r\n'))
+  }
+  chunks.push(Buffer.from(`--${boundary}--\r\n`))
+  const body = Buffer.concat(chunks)
+  return new Promise((resolve, reject) => {
+    const req = http.request(
+      {
+        hostname: '127.0.0.1', port, path: '/api/v1/comments', method: 'POST',
+        headers: { 'Content-Type': `multipart/form-data; boundary=${boundary}`, 'Content-Length': body.length, Cookie: cookie },
+      },
+      (res) => {
+        const out: Buffer[] = []
+        res.on('data', (c: Buffer) => out.push(c))
+        res.on('end', () => resolve({ status: res.statusCode!, body: JSON.parse(Buffer.concat(out).toString() || '{}') }))
+      },
+    )
+    req.on('error', reject)
+    req.end(body)
+  })
+}
+
+const png = (): Part => ({ name: 'attachment', filename: 'shot.png', contentType: 'image/png', data: Buffer.alloc(64, 0x42) })
+
+describe('POST /api/v1/comments: text, an image, or both', () => {
+  let server: RelayServer
+  let port: number
+  let tmpDir: string
+  let uploadsDir: string
+  let buildId: string
+  let cookie: string
+
+  const stored = () => getDb().prepare('SELECT COUNT(*) AS n FROM comments').get() as { n: number }
+  const leftover = () => {
+    const dir = path.join(uploadsDir, 'comments')
+    return fs.existsSync(dir) ? fs.readdirSync(dir) : []
+  }
+
+  beforeAll(() => {
+    tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'tapflow-comments-image-'))
+    initDb(path.join(tmpDir, 'test.db'))
+    const db = getDb()
+    db.prepare('INSERT INTO users (email, display_name, role, password_hash) VALUES (?, ?, ?, ?)')
+      .run('admin@example.com', 'Admin', 'Admin', makePasswordHash('password123'))
+    db.prepare(`INSERT INTO apps (name, platform) VALUES ('Coffee', 'ios')`).run()
+    buildId = String(db.prepare(`
+      INSERT INTO builds (app_id, version_name, build_number, bundle_id, file_path)
+      VALUES (1, '1.0.0', '1', 'com.example.coffee', '/tmp/x.zip')
+    `).run().lastInsertRowid)
+    cookie = `tapflow_token=${signJwt({ userId: 1, email: 'admin@example.com', role: 'Admin' })}`
+  })
+
+  afterAll(() => {
+    closeDb()
+    fs.rmSync(tmpDir, { recursive: true, force: true })
+  })
+
+  beforeEach(async () => {
+    getDb().prepare('DELETE FROM comments').run()
+    uploadsDir = fs.mkdtempSync(path.join(os.tmpdir(), 'tapflow-comments-image-uploads-'))
+    server = new RelayServer({ port: 0, uploadsDir })
+    await server.start()
+    port = (server.address() as { port: number }).port
+  })
+
+  afterEach(async () => {
+    await server.stop()
+    fs.rmSync(uploadsDir, { recursive: true, force: true })
+  })
+
+  it.each([
+    ['no body field', [] as Part[]],
+    ['a blank body', [{ name: 'body', data: '  \n ' }]],
+  ])('stores an image with %s, its body empty', async (_name, bodyParts) => {
+    const r = await post(port, [{ name: 'build_id', data: buildId }, ...bodyParts, png()], cookie)
+    expect(r.status).toBe(201)
+    expect(r.body.body).toBe('')
+    const listed = await new Promise<{ body: string; attachments: unknown[] }[]>((resolve, reject) => {
+      http.get({ hostname: '127.0.0.1', port, path: `/api/v1/comments?build_id=${buildId}`, headers: { Cookie: cookie } }, (res) => {
+        const out: Buffer[] = []
+        res.on('data', (c: Buffer) => out.push(c))
+        res.on('end', () => resolve(JSON.parse(Buffer.concat(out).toString())))
+      }).on('error', reject)
+    })
+    expect(listed).toHaveLength(1)
+    expect(listed[0].body).toBe('')
+    expect(listed[0].attachments).toHaveLength(1)
+    expect(leftover()).toHaveLength(1)
+  })
+
+  it('still stores text alone', async () => {
+    const r = await post(port, [{ name: 'build_id', data: buildId }, { name: 'body', data: '  looks off  ' }], cookie)
+    expect(r.status).toBe(201)
+    expect(r.body.body).toBe('looks off')
+  })
+
+  it.each([
+    ['nothing', [] as Part[]],
+    ['a blank body', [{ name: 'body', data: '   ' }]],
+    // Not an allowed type, so never saved: it must not stand in for the text.
+    ['an image of a type it refuses', [{ name: 'attachment', filename: 'a.gif', contentType: 'image/gif', data: Buffer.alloc(64) }]],
+  ])('refuses a comment with %s', async (_name, parts) => {
+    const r = await post(port, [{ name: 'build_id', data: buildId }, ...parts], cookie)
+    expect(r.status).toBe(400)
+    expect(stored().n).toBe(0)
+    expect(leftover()).toEqual([])
+  })
+
+  it('refuses a comment with no build, and does not keep its image', async () => {
+    const r = await post(port, [{ name: 'body', data: 'hi' }, png()], cookie)
+    expect(r.status).toBe(400)
+    expect(stored().n).toBe(0)
+    expect(leftover()).toEqual([])
+  })
+})

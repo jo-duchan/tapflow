@@ -9,7 +9,7 @@ import { CommentPanel } from '@/components/CommentPanel'
 
 vi.mock('sonner', () => ({ toast: { success: vi.fn(), error: vi.fn() } }))
 
-type Post = (body: FormData) => Promise<{ ok: boolean }>
+type Post = (body: FormData) => Promise<{ ok: boolean; status?: number; json?: () => Promise<unknown> }>
 let post: Post
 const posted: FormData[] = []
 
@@ -22,7 +22,7 @@ beforeEach(() => {
     if (url === '/api/v1/comments' && init?.method === 'POST') {
       posted.push(init.body as FormData)
       const res = await post(init.body as FormData)
-      return { ...res, json: async () => ({}) }
+      return { json: async () => ({}), ...res }
     }
     if (url.startsWith('/api/v1/comments')) return { ok: true, json: async () => [] }
     return { ok: true, json: async () => ({}) }
@@ -60,6 +60,33 @@ describe('CommentPanel — posting', () => {
     await user.type(field(), 'a note')
     await user.click(postButton())
     await waitFor(() => expect(toast.error).toHaveBeenCalled())
+    expect(field()).toHaveValue('a note')
+  })
+
+  // #1306: the relay used to refuse an image with no text while this panel offered to post it.
+  it('posts an image with no text', async () => {
+    const user = await setup()
+    await user.upload(fileInput(), png())
+    expect(postButton()).toBeEnabled()
+    await user.click(postButton())
+    await waitFor(() => expect(posted).toHaveLength(1))
+    expect(posted[0].get('body')).toBe('')
+    expect(posted[0].get('attachment')).toBeInstanceOf(File)
+  })
+
+  // A refusal is sent again unchanged, so "try again" would be wrong advice; the relay's reason is not.
+  // Mutation: drop the reason from the toast, or read it from a 5xx too.
+  it.each([
+    [400, 'Attachment exceeds the upload size limit', 'Could not post the comment: Attachment exceeds the upload size limit'],
+    [404, 'Build not found', 'Could not post the comment: Build not found'],
+    [500, 'Could not save the comment', 'Could not post the comment. Try again.'],
+    [400, undefined, 'Could not post the comment. Try again.'],
+  ])('reports a %i refusal saying %s as %s', async (status, error, shown) => {
+    post = async () => ({ ok: false, status, json: async () => (error === undefined ? {} : { error }) })
+    const user = await setup()
+    await user.type(field(), 'a note')
+    await user.click(postButton())
+    await waitFor(() => expect(toast.error).toHaveBeenCalledWith(shown))
     expect(field()).toHaveValue('a note')
   })
 

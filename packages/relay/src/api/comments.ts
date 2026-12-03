@@ -101,8 +101,12 @@ export function handleCreateComment(
       if (attachmentPath) unlinkSafe(attachmentPath, 'rejected attachment')
       return json(res, 400, { error: 'Attachment exceeds the upload size limit' })
     }
-    if (!fields.build_id || !fields.body?.trim()) {
-      return json(res, 400, { error: 'build_id and body required' })
+    // Text, an image, or both: a screenshot is often the whole comment (#1306). An attachment of a type
+    // not allowed above was never saved, so it does not count as one here.
+    const body = (fields.body ?? '').trim()
+    if (!fields.build_id || (!body && !attachmentPath)) {
+      if (attachmentPath) unlinkSafe(attachmentPath, 'rejected attachment')
+      return json(res, 400, { error: 'build_id and a body or an image attachment required' })
     }
 
     const db = getDb()
@@ -119,7 +123,7 @@ export function handleCreateComment(
       const commentId = db.transaction(() => {
         const id = db.prepare(
           "INSERT INTO comments (build_id, author_id, body, created_at) VALUES (?, ?, ?, strftime('%Y-%m-%dT%H:%M:%SZ', 'now'))"
-        ).run(fields.build_id, auth.userId, fields.body.trim()).lastInsertRowid as number
+        ).run(fields.build_id, auth.userId, body).lastInsertRowid as number
         if (attachmentPath) {
           const size = fs.statSync(attachmentPath).size
           db.prepare(
