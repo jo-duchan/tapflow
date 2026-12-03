@@ -1055,7 +1055,40 @@ describe('IOSAgent', () => {
       browser.close()
     })
 
-    // The pairing's own wait, before any report came: it polls for 500 ms, and a disconnect in that wait ends it too.
+    // The first touch in an app process is reported late: 762 ms after the down on iOS 27.0, past the 500 ms the pairing
+    // used to wait (#1296). Here the reads a second after the lift still find nothing, and the report comes after them.
+    // Mutation: the wait back at 500 ms — the pairing gives up at that read and the touch is never named.
+    it('still pairs a touch report that comes a second after the lift', async () => {
+      const watch = vi.spyOn(AppObserver.prototype, 'watchTouches').mockResolvedValue()
+      const queued: AppTouchReport[] = []
+      const take = vi.spyOn(AppObserver.prototype, 'takeTouches').mockImplementation(async () => queued.splice(0))
+      const sleeps = heldSleeps()
+      let ahead = 0
+      const { agent, browser, internals, sent } = await bootedAgent(mockSimctl(true), false, {
+        touchPollSleep: sleeps.touchPollSleep, touchClock: () => Date.now() + ahead,
+      })
+      internals.handleRelayMessage({ type: 'device:boot', sessionId: agent.sessionId!, requestId: 'rq-l', payload: { deviceId: 'dev-1', observed: true, touchObservations: true } } as never)
+      await vi.waitFor(() => expect(sent.some((m) => m.type === 'device:ready')).toBe(true), { timeout: 3000 })
+      internals.lastBundleIds.set('dev-1', 'com.app')
+      const down = Date.now()
+      internals.handleRelayMessage({ type: 'input:touch:start', sessionId: agent.sessionId!, payload: { x: 0.4, y: 0.5 } } as never)
+      internals.handleRelayMessage({ type: 'input:touch:end', sessionId: agent.sessionId!, requestId: 'late' } as never)
+      await vi.waitFor(() => expect(sleeps.pending.length).toBeGreaterThan(0), { timeout: 2000 })
+      ahead = 1_000
+      await wake(sleeps.pending)
+      // Read again at a second, found nothing, and still waiting.
+      await vi.waitFor(() => expect(sleeps.pending.length).toBeGreaterThan(0), { timeout: 2000 })
+      queued.push({ seq: 1, at: down + 762, bundle: 'com.app', observation: { point: { x: 0.41, y: 0.52 }, moving: false, element: { label: 'Submit', traits: 1 } } } as AppTouchReport)
+      await wake(sleeps.pending)
+      await vi.waitFor(() => expect(sent.find((m) => m.type === 'capture:touched')).toMatchObject({ requestId: 'late', observation: { element: { label: 'Submit' } } }), { timeout: 2000 })
+      agent.disconnect()
+      await wake(sleeps.pending)
+      watch.mockRestore(); take.mockRestore()
+      browser.close()
+    })
+
+    // The pairing's own wait, before any report came: it polls up to `TOUCH_REPORT_WAIT_MS`, and a disconnect in that
+    // wait ends it too.
     it('stops waiting for a touch report once its watch ended', async () => {
       const watch = vi.spyOn(AppObserver.prototype, 'watchTouches').mockResolvedValue()
       const take = vi.spyOn(AppObserver.prototype, 'takeTouches').mockResolvedValue([])

@@ -41,9 +41,15 @@ const RUN_RESET_PASTEBOARD_TIMEOUT_MS = 10_000
 // actually took is per device and per app, and `network:state.available` carries that — the split the
 // protocol documents. Added last, after the handler and the boot-time arming, because the string on
 // its own is what puts a control on screen.
-// Pairing the app's touch-down reports with the gestures sent (record-time observation). The report lands within a frame
-// of the touch (one turn of the app's main queue, measured); a tap's end comes 80 ms or more after its start.
-const TOUCH_REPORT_WAIT_MS = 500
+// Pairing the app's touch-down reports with the gestures sent (record-time observation). Waited for from the touch's end,
+// which comes 80 ms or more after its start. A report usually lands within a frame of the touch (one turn of the app's
+// main queue, measured), but **the first touch in an app process is late**: it installs the observer's hooks and runs the
+// screen's first hit test, and on iOS 27.0 (Mac mini, load 12–14) the app wrote it 762 ms after the down, 4 of 4 (#1296).
+// At 500 ms that report was always missed and the step lost its observed name. The wait is the pairing's own skew, the
+// furthest a report may be from its touch and still be paired. Nothing waits on it: the input is acked before, and a
+// late observation is applied where it arrives. Its cost is reads every `TOUCH_REPORT_POLL_MS` for a touch that never
+// gets a report (one outside the app).
+const TOUCH_REPORT_WAIT_MS = 1_500
 // The app's verdict (`acted`) is written a second after the lift (app-observer.m `TFO_ACT_GRACE_MS`), later on a busy
 // main queue: past this it is not waited for, and the gesture keeps the report it already has.
 const TOUCH_END_WAIT_MS = 3_000
@@ -207,6 +213,9 @@ export interface IOSAgentOptions {
   /** How the touch-report waits sleep between reads (every `TOUCH_REPORT_POLL_MS`). Injectable so a test can hold a wait
    *  and end the watch inside it, rather than guess at real time. */
   touchPollSleep?: (ms: number) => Promise<void>
+  /** The clock the touch-report pairing waits on. Injectable with `touchPollSleep`, so a test can move a wait past a
+   *  deadline without spending it. */
+  touchClock?: () => number
   /** How a launched app's log stream is spawned, and its orphans found (#1235). Under vitest the default spawns nothing. */
   appLogStreamDeps?: AppLogStreamDeps
   /** How a watched app's log stream is spawned and its runs read (`app:logs:watch`). Under vitest the default spawns
@@ -475,6 +484,7 @@ export class IOSAgent implements DeviceAgent, NetworkControlCapability, Posturab
   /** Where each recorded touch landed is read from UIKit's dispatch log, one stream per device; null reads nothing. */
   private readonly dispatchLog: (udid: string) => DispatchLog | null
   private readonly touchPollSleep: (ms: number) => Promise<void>
+  private readonly touchClock: () => number
   private readonly appLogStreamDeps: AppLogStreamDeps
   private readonly appLogWatchDeps: AppLogWatchDeps
   private readonly appLogWatchRefreshRetryMs: number
@@ -554,6 +564,7 @@ export class IOSAgent implements DeviceAgent, NetworkControlCapability, Posturab
     )
     this.dispatchLog = options.dispatchLog ?? (process.env.VITEST ? () => null : (udid) => new DispatchLog(udid))
     this.touchPollSleep = options.touchPollSleep ?? ((ms) => new Promise((r) => setTimeout(r, ms)))
+    this.touchClock = options.touchClock ?? Date.now
     this.appLogStreamDeps = options.appLogStreamDeps ?? (process.env.VITEST ? inertAppLogStreamDeps : defaultAppLogStreamDeps)
     this.appLogWatchDeps = options.appLogWatchDeps ?? (process.env.VITEST ? inertAppLogWatchDeps : defaultAppLogWatchDeps)
     this.appLogWatchRefreshRetryMs = options.appLogWatchRefreshRetryMs ?? APP_LOG_WATCH_REFRESH_RETRY_MS
@@ -1639,7 +1650,7 @@ export class IOSAgent implements DeviceAgent, NetworkControlCapability, Posturab
     const watch = this.touchWatch.get(deviceId)
     if (!watch) return
     const bundle = this.lastBundleIds.get(deviceId)
-    const until = Date.now() + TOUCH_REPORT_WAIT_MS
+    const until = this.touchClock() + TOUCH_REPORT_WAIT_MS
     for (;;) {
       // Taken before it is added: a concurrent pairing replaces nothing under it (the list is changed in place only).
       const taken = await this.appObserver.takeTouches(deviceId).catch(() => [] as AppTouchReport[])
@@ -1650,7 +1661,7 @@ export class IOSAgent implements DeviceAgent, NetworkControlCapability, Posturab
       // A report is kept while it is recent, or as old as this gesture: a long press's ends past the keep window.
       for (let k = watch.reports.length - 1; k >= 0; k--) {
         const r = watch.reports[k]!
-        const stale = Date.now() - r.at >= TOUCH_REPORT_KEEP_MS && r.at < start.at - TOUCH_REPORT_SKEW_MS
+        const stale = this.touchClock() - r.at >= TOUCH_REPORT_KEEP_MS && r.at < start.at - TOUCH_REPORT_SKEW_MS
         if (stale || (bundle && r.bundle !== bundle)) watch.reports.splice(k, 1)
       }
       // The report nearest in time among those at the point: two quick taps at one spot must not trade reports.
@@ -1666,7 +1677,7 @@ export class IOSAgent implements DeviceAgent, NetworkControlCapability, Posturab
         await this.reportTouchEnd(sessionId, deviceId, requestId, report!)
         return
       }
-      if (Date.now() >= until || this.touchWatch.get(deviceId) !== watch) return
+      if (this.touchClock() >= until || this.touchWatch.get(deviceId) !== watch) return
       await this.touchPollSleep(TOUCH_REPORT_POLL_MS)
       if (this.touchWatch.get(deviceId) !== watch) return
     }
