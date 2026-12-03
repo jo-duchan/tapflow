@@ -60,8 +60,8 @@ description: tapflow 초대 링크를 받은 팀원을 위한 안내입니다. �
 | 역할 | 권한 |
 |---|---|
 | Viewer | 빌드를 보고 QA 세션에서 테스트하며 댓글과 녹화를 남길 수 있습니다. 댓글과 녹화를 제외하면 읽기 전용이므로 빌드 업로드, 리뷰 상태 변경, 앱 관리는 할 수 없습니다. |
-| QA, Developer | Viewer의 모든 권한에 더해 빌드 업로드, 리뷰 상태 변경, 빌드 삭제 예약, 앱 추가·수정·삭제, 웹훅 관리를 할 수 있습니다. 두 역할의 권한은 같습니다. |
-| Admin | 모든 작업을 할 수 있습니다. 팀원 초대, 역할 변경, 팀원 삭제, 비밀번호 재설정, 워크스페이스 설정과 토큰 관리는 Admin만 할 수 있습니다. |
+| QA, Developer | Viewer의 모든 권한에 더해 빌드 업로드, 리뷰 상태 변경, 빌드 삭제 예약, 앱 추가·수정·삭제, 웹훅 관리, 자기 API 토큰 생성을 할 수 있습니다. 두 역할의 권한은 같습니다. |
+| Admin | 모든 작업을 할 수 있습니다. 팀원 초대, 역할 변경, 팀원 삭제, 비밀번호 재설정, 워크스페이스 설정과 에이전트 토큰 발급은 Admin만 할 수 있습니다. |
 
 Viewer가 **Upload build** 또는 **Add App**을 클릭하면 QA 또는 Developer 권한이 필요하다는 알림이 나타납니다. 역할과 팀원 관리에 관한 자세한 내용은 [팀·역할·토큰](/ko/operate/team-and-roles)을 참고하세요.
 
@@ -69,7 +69,7 @@ Viewer가 **Upload build** 또는 **Add App**을 클릭하면 QA 또는 Develope
 
 ## 내 설정 {#profile}
 
-사이드바 아래쪽에서 이름을 클릭하고 **Settings**를 선택하세요. 프로필, Flow Capture, 비밀번호를 바꿀 수 있습니다.
+사이드바 아래쪽에서 이름을 클릭하고 **Settings**를 선택하세요. **Default** 탭에서 프로필, Flow Capture, 비밀번호를 바꿀 수 있습니다.
 
 - **Profile**에서 **Nickname**과 **Avatar**를 변경한 뒤 **Save changes**를 클릭합니다.
 - **Flow Capture**에서 **Capture my steps**를 켜거나 끕니다. 기능을 켜면 [QA 세션에서 한 동작을 플로우로 저장](/ko/testing/flow-capture)할 수 있습니다. 변경 사항은 즉시 적용됩니다.
@@ -83,5 +83,5 @@ Viewer가 **Upload build** 또는 **Add App**을 클릭하면 QA 또는 Develope
 - [QA 세션](/ko/testing/qa-session): Mac과 기기 선택, 정보 카드, 세션이 종료되는 이유를 확인하세요.
 - [App Center](/ko/testing/app-center): 빌드 목록, 리뷰 상태, 검색과 필터를 확인하세요.
 - [AI 에이전트 QA](/ko/ai-agents): AI 에이전트가 기기에서 테스트하는 모습을 볼 수 있는 링크를 받았다면 어떤 기능인지 확인하세요.
-- [자동화 QA](/ko/automation): QA 세션에서 한 동작을 플로우로 저장하고 CI에서 재생합니다.
+- [Flow Capture](/ko/testing/flow-capture): QA 세션에서 한 동작을 플로우로 저장합니다. 저장한 플로우는 CI에서 재생할 수 있습니다.
 - [로그인과 계정](/ko/troubleshooting/accounts): 초대 또는 비밀번호 재설정 링크가 만료되었을 때 대처하는 방법을 확인하세요.

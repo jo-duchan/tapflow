@@ -94,6 +94,31 @@
 - 개선: "AI 에이전트는 읽은 내용을 자기 모델로 보냅니다. Claude Code나 Codex처럼 클라우드 모델을 쓰면…"
 - 이유: 내용을 보내는 것은 tapflow가 아니라 AI 에이전트다.
 
+### 팀원 페이지에서 뜻을 흐린 쉬운 말
+- 맥락: 수동 QA의 Flow Capture와 QA Session. 독자는 비개발자를 포함한 팀원이다. 2026-12-02 품질 평가에서 네 페이지 모두 지적됐고, 복잡한 동작을 다루는 페이지일수록 심했다.
+- 원문: "the picture of now", "What you go on from with **Continue anyway** is remembered", "the starting device is what raised it", "a step begun within 2 seconds", "Plenty of headroom", "Range: pick the part"
+- 개선: "the current screen", "When you press **Continue anyway**, Match remembers the areas it marked", "starting a device raises CPU usage for a while", "a step that started within 2 seconds", "CPU and RAM under 70%", "Range: choose the steps"
+- 이유: 독자 표가 정한 것은 "tapflow 고유 개념을 안다고 가정하지 않는다"이지 "흔한 말을 피한다"가 아니다. 현재 화면, 화면 전환, 범위처럼 팀원도 쓰는 말을 피해 돌려 말하면 문장이 길어지고 무엇을 가리키는지 흐려진다. 기준이 있는 표현(70%)이 있으면 느낌을 말하는 표현(여유가 충분함)보다 먼저 쓴다.
+- 예외: 개발자만 아는 말(selector, flaky, assertion)은 팀원 페이지에서 처음 나올 때 풀어 쓴다. 풀어 쓰는 대상은 독자가 모르는 말이지 문장 전체가 아니다.
+- 지켜야 할 의미: 고쳐 쓸 때 조건(같은 지점, 400 ms 안)과 범위를 빼지 않는다.
+
+### 선택할 수 있는 일을 할 일처럼 나열한 문장
+- 맥락: 수동 QA 개요의 첫 문단.
+- 원문: "pick it in the dashboard, drive an iOS simulator or Android emulator, and leave comments and recordings for the team." / KO "…조작한 뒤 팀을 위해 댓글과 녹화 영상을 남깁니다."
+- 문제: 쓰임의 본체(빌드 고르기, 조작)와 선택 사항(댓글, 녹화)을 한 줄의 동작 목록으로 묶어 녹화까지 늘 하는 일처럼 읽힌다. 번역은 그 단정을 그대로 옮긴다.
+- 개선: 본체는 평서로, 선택 사항은 문장을 갈라 "할 수 있습니다"로 쓴다. "You can leave comments and recordings on the build for the team." / "발견한 문제는 빌드에 댓글이나 녹화 영상으로 남겨 팀에 공유할 수 있습니다."
+- 이유: 나열은 항목의 지위를 같게 만든다. 필수와 선택이 섞이면 독자는 빠뜨린 단계가 있다고 생각한다.
+- 예외: 번호 절차에서 각 단계가 실제로 모두 필요한 경우.
+- 지켜야 할 의미: 선택 사항을 "권장"으로 바꾸지 않는다.
+
+### 리뷰 지적마다 덧붙인 정의
+- 맥락: 수동 QA 개요. 페이지 사이 흐름 점검이 "릴레이가 App Center와 QA Session에서 정의 없이 나온다"고 지적했다.
+- 원문: 개요 도입에 "The dashboard is tapflow's web interface, served by the relay: the tapflow server that connects your browser to the devices." / KO "대시보드는 tapflow의 웹 인터페이스이고 브라우저와 기기를 잇는 tapflow 서버인 릴레이가 제공합니다."
+- 문제: 개요 독자는 릴레이로 할 일이 없다. 정의를 지적받은 곳이 아니라 가장 앞에 끼워 넣어, 도입부가 무엇을 할 수 있나 → 구조 설명으로 흐려졌고 KO는 관형절이 겹쳤다.
+- 개선: 개요에서 빼고 릴레이가 처음 나오는 문장(App Center의 APK 거부, QA Session의 Mac 제한)에 괄호로 짧게 둔다. "the relay (the tapflow server the dashboard runs on)"
+- 이유: 용어는 독자가 그 용어로 무언가를 하는 자리에서 정의한다(정보 설계 원칙). 검색으로 바로 들어온 독자도 그 자리에서 읽는다.
+- 예외: 섹션의 거의 모든 페이지가 쓰는 개념이면 개요에서 한 번 정의하고 각 페이지는 링크해도 된다.
+
 ## 번역될 영어
 
 ### 관계절과 모호한 동사

@@ -60,8 +60,8 @@ Every account has the role the inviting Admin chose. Only an Admin can change it
 | Role | What it can do |
 |---|---|
 | Viewer | Views builds, tests them in a QA Session, and leaves comments and recordings. Apart from comments and recordings it is read-only: no uploading builds, changing review status or managing apps. |
-| QA, Developer | Everything a Viewer does, plus uploading builds, changing review status, scheduling build deletion, adding, editing and deleting apps, and managing webhooks. The two roles have the same permissions. |
-| Admin | Everything. Inviting members, changing their roles, removing them, resetting passwords, workspace settings and tokens are Admin-only. |
+| QA, Developer | Everything a Viewer does, plus uploading builds, changing review status, scheduling build deletion, adding, editing and deleting apps, managing webhooks, and creating their own API tokens. The two roles have the same permissions. |
+| Admin | Everything. Inviting members, changing their roles, removing them, resetting passwords, workspace settings and Agent tokens are Admin-only. |
 
 When a Viewer clicks **Upload build** or **Add App**, a notice says QA or Developer access is needed. For roles and member management in full, see [Team, roles & tokens](/operate/team-and-roles).
 
@@ -69,7 +69,7 @@ When a Viewer clicks **Upload build** or **Add App**, a notice says QA or Develo
 
 ## Your settings {#profile}
 
-Click your name at the bottom of the sidebar and choose **Settings**. There you can change your profile, Flow Capture and password.
+Click your name at the bottom of the sidebar and choose **Settings**. On its **Default** tab you can change your profile, Flow Capture and password.
 
 - **Profile**: change **Nickname** and **Avatar**, then click **Save changes**.
 - **Flow Capture**: turn **Capture my steps** on or off. While it is on, you can [save what you did in a QA Session as a flow](/testing/flow-capture). The change applies at once.
@@ -83,5 +83,5 @@ If you forget your password, ask an Admin. The Admin clicks **Reset pwd** in **S
 - [QA Session](/testing/qa-session): picking a Mac and a device, the info card, and why a session ends.
 - [App Center](/testing/app-center): the build list, review status, search and filters.
 - [AI Agent QA](/ai-agents): if someone sent you a link to watch an AI agent test on a device, this explains what it is.
-- [Automation QA](/automation): save what you did in a QA Session as a flow and replay it in CI.
+- [Flow Capture](/testing/flow-capture): save what you did in a QA Session as a flow, which CI can replay.
 - [Sign-in & accounts](/troubleshooting/accounts): what to do when an invite or password-reset link has expired.
