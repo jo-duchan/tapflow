@@ -21,7 +21,7 @@ When you finish, press **Bring device online**. On iOS, leaving the session also
 
 ## What is cut, and what is not {#what-is-cut-and-what-is-not}
 
-While the device is offline, the new connections it tries to open fail. On iOS, three kinds still go through: connections to the Mac's own loopback address ([Localhost is not cut](#localhost-is-not-cut)), DNS lookups, and the rare connection the Mac cannot tie to the simulator.
+While the device is offline, the new connections it tries to open fail. On iOS, three kinds still go through: connections to the Mac's own loopback address ([Localhost is not cut](#localhost-is-not-cut)), DNS lookups over UDP (port 53), and the rare connection the Mac cannot tie to the simulator.
 
 Connections that were already open when you pressed the button are handled differently on each platform.
 

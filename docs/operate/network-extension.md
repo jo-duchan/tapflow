@@ -95,7 +95,7 @@ Installing ends with a distinct code per kind of failure.
 The extension is handed **every new connection the Mac makes**, except over loopback (`localhost`), before its traffic leaves the Mac, and decides whether it goes through. It is the largest trust tapflow asks for.
 
 - **What it sees**: which process opened a connection, so it can tell a simulator's from the Mac's own, and the port the connection goes to. It does not read what the connection carries.
-- **What it blocks**: new connections from a simulator that is offline. The Mac's own connections, any it cannot attribute to a simulator, and DNS lookups go through.
+- **What it blocks**: new connections from a simulator that is offline. The Mac's own connections, any it cannot attribute to a simulator, and outbound DNS lookups over UDP port 53 go through. DNS over TCP is blocked.
 - **Inside the app**: separately from the extension, tapflow loads a library into the app it launches on the simulator. The library tells the app the device is offline and closes the app's open connections.
 - **What it sends off the Mac**: nothing. The extension decides on the Mac, and the state file it writes stays on the Mac.
 - **Who signs it**: tapflow's Developer ID, notarized by Apple.
