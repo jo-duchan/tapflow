@@ -1088,8 +1088,9 @@ describe('IOSAgent', () => {
     })
 
     // A first touch's report is late, so its wait is still open when the next tap at the same point goes down. The next
-    // tap's report, received after that down, is left for it: taken by the first, the two names would trade (review of
-    // #1296). Mutation: drop the later-gesture check — the first tap is named `Next`.
+    // tap's report is nearer the next tap's down, so it is left for that tap: taken by the first, the two names would
+    // trade (review of #1296). An observer that predates `down` is timed by `at`, as here. Mutation: drop the
+    // nearest-owner check — the first tap is named `Next`.
     it('leaves a report received after a later tap at the point to that tap', async () => {
       const watch = vi.spyOn(AppObserver.prototype, 'watchTouches').mockResolvedValue()
       const queued: AppTouchReport[] = []
@@ -1113,6 +1114,43 @@ describe('IOSAgent', () => {
       await vi.waitFor(() => expect(sent.find((m) => m.type === 'capture:touched')).toBeDefined(), { timeout: 2000 })
       const touched = sent.filter((m) => m.type === 'capture:touched') as unknown as Array<{ requestId: string; observation: { element?: { label?: string } } }>
       expect(touched.map((m) => [m.requestId, m.observation.element?.label])).toEqual([['second', 'Next']])
+      agent.disconnect()
+      await wake(sleeps.pending)
+      watch.mockRestore(); take.mockRestore()
+      browser.close()
+    })
+
+    // The case `at` cannot decide (CodeRabbit, #1312): the first tap's report reaches the app after the second tap went
+    // down, so by `at` it is nearer the second tap and would name it. The touch's own time (`down`) says whose it is.
+    // Mutation: time reports by `at` — the second tap is named `Open` and the first nothing, or the two trade.
+    it('pairs each of two quick taps at one point with its own report by when the touch happened', async () => {
+      const watch = vi.spyOn(AppObserver.prototype, 'watchTouches').mockResolvedValue()
+      const queued: AppTouchReport[] = []
+      const take = vi.spyOn(AppObserver.prototype, 'takeTouches').mockImplementation(async () => queued.splice(0))
+      const sleeps = heldSleeps()
+      const { agent, browser, internals, sent } = await bootedAgent(mockSimctl(true), false, { touchPollSleep: sleeps.touchPollSleep })
+      internals.handleRelayMessage({ type: 'device:boot', sessionId: agent.sessionId!, requestId: 'rq-o', payload: { deviceId: 'dev-1', observed: true, touchObservations: true } } as never)
+      await vi.waitFor(() => expect(sent.some((m) => m.type === 'device:ready')).toBe(true), { timeout: 3000 })
+      internals.lastBundleIds.set('dev-1', 'com.app')
+      const starts = () => (internals.touchWatch.get('dev-1') as { starts: Array<{ down: number }> }).starts
+      internals.handleRelayMessage({ type: 'input:touch:start', sessionId: agent.sessionId!, payload: { x: 0.4, y: 0.5 } } as never)
+      internals.handleRelayMessage({ type: 'input:touch:end', sessionId: agent.sessionId!, requestId: 'first' } as never)
+      await vi.waitFor(() => expect(sleeps.pending.length).toBe(1), { timeout: 2000 })
+      const firstDown = starts().at(-1)!.down
+      await new Promise((r) => setTimeout(r, 20))
+      internals.handleRelayMessage({ type: 'input:touch:start', sessionId: agent.sessionId!, payload: { x: 0.4, y: 0.5 } } as never)
+      internals.handleRelayMessage({ type: 'input:touch:end', sessionId: agent.sessionId!, requestId: 'second' } as never)
+      await vi.waitFor(() => expect(sleeps.pending.length).toBe(2), { timeout: 2000 })
+      const secondDown = starts().at(-1)!.down
+      expect(secondDown).toBeGreaterThan(firstDown + 10)
+      const report = (seq: number, down: number, at: number, label: string) =>
+        ({ seq, at, down, bundle: 'com.app', observation: { point: { x: 0.41, y: 0.5 }, moving: false, element: { label, traits: 1 } } }) as AppTouchReport
+      // Both arrive at once, the first received just after the second tap went down.
+      queued.push(report(1, firstDown + 1, secondDown + 2, 'Open'), report(2, secondDown + 1, secondDown + 4, 'Confirm'))
+      await wake(sleeps.pending)
+      await vi.waitFor(() => expect(sent.filter((m) => m.type === 'capture:touched')).toHaveLength(2), { timeout: 2000 })
+      const touched = sent.filter((m) => m.type === 'capture:touched') as unknown as Array<{ requestId: string; observation: { element?: { label?: string } } }>
+      expect(Object.fromEntries(touched.map((m) => [m.requestId, m.observation.element?.label]))).toEqual({ first: 'Open', second: 'Confirm' })
       agent.disconnect()
       await wake(sleeps.pending)
       watch.mockRestore(); take.mockRestore()

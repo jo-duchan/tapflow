@@ -262,6 +262,9 @@ export class AppObserver {
 export interface AppTouch {
   seq: number
   at: number
+  /** When the touch happened, on `at`'s clock (the HID event's time, `UITouch.timestamp`); `at` is when the app got it,
+   *  which for a process's first touch is hundreds of milliseconds later (#1296). Absent from an older observer. */
+  down?: number
   bundle: string
   observation: TouchObservation
 }
@@ -303,7 +306,7 @@ function touchOf(body: Record<string, unknown> | undefined): AppTouch | undefine
     if (element) observation.element = element
     if (button) observation.button = button
   }
-  return { seq: body['seq'], at: body['at'], bundle: body['bundle'], observation }
+  return { seq: body['seq'], at: body['at'], ...(num(body['down']) && body['down'] > 0 ? { down: body['down'] } : {}), bundle: body['bundle'], observation }
 }
 
 function touchEndOf(body: Record<string, unknown> | undefined): AppTouchEnd | undefined {

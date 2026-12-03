@@ -1664,17 +1664,21 @@ export class IOSAgent implements DeviceAgent, NetworkControlCapability, Posturab
         const stale = this.touchClock() - r.at >= TOUCH_REPORT_KEEP_MS && r.at < start.at - TOUCH_REPORT_SKEW_MS
         if (stale || (bundle && r.bundle !== bundle)) watch.reports.splice(k, 1)
       }
-      // The report nearest in time among those at the point: two quick taps at one spot must not trade reports.
+      // The report nearest in time among those at the point: two quick taps at one spot must not trade reports. Timed by
+      // when the touch happened (`down`), not when the app got it (`at`): a process's first touch reaches the app
+      // hundreds of milliseconds late (#1296), past the down of a quick second tap at the same spot. A report goes only to
+      // the gesture whose down is nearest that time, so this wait, long enough to overlap the next tap, never takes the
+      // next tap's report, and the next tap never takes this one's.
+      const when = (r: AppTouch) => r.down ?? r.at
+      const near = (r: AppTouch, p: { x: number; y: number }) =>
+        Math.abs(r.observation.point.x - p.x) < TOUCH_REPORT_NEAR && Math.abs(r.observation.point.y - p.y) < TOUCH_REPORT_NEAR
       let i = -1
       watch.reports.forEach((r, k) => {
-        if (Math.abs(r.observation.point.x - start.x) >= TOUCH_REPORT_NEAR || Math.abs(r.observation.point.y - start.y) >= TOUCH_REPORT_NEAR) return
-        // Received after a later gesture at this point went down: the app cannot receive a touch before it is sent, so
-        // the report may be that gesture's, and this wait (1.5 s, long enough to overlap it) would take it and trade the
-        // two names. Left for that gesture; a first touch answered too slowly to tell apart goes unnamed.
-        if (watch.starts.some((s) => s.down > start.at && s.down <= r.at
-          && Math.abs(s.x - r.observation.point.x) < TOUCH_REPORT_NEAR && Math.abs(s.y - r.observation.point.y) < TOUCH_REPORT_NEAR)) return
-        const d = Math.abs(r.at - start.at)
-        if (d < TOUCH_REPORT_SKEW_MS && (i < 0 || d < Math.abs(watch.reports[i]!.at - start.at))) i = k
+        if (!near(r, start)) return
+        const d = Math.abs(when(r) - start.at)
+        if (d >= TOUCH_REPORT_SKEW_MS) return
+        if (watch.starts.some((s) => s.down !== start.at && near(r, s) && Math.abs(when(r) - s.down) < d)) return
+        if (i < 0 || d < Math.abs(when(watch.reports[i]!) - start.at)) i = k
       })
       if (i >= 0) {
         const [report] = watch.reports.splice(i, 1)
