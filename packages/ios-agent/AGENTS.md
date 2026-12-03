@@ -465,6 +465,12 @@ observer answers in the runner's own shapes, so `toKeyboardState` and `toFocused
   accessibility element and nearest button it hit (identifier, label — never a text input's — traits, frame), or only
   the surface for the keyboard, a web view or Flutter. The agent pairs each with the gesture it delivered (point and
   time, both on this Mac) and sends `capture:touched`, only to a relay that asked (`touchObservations` on the boot, or its `capture:observe`).
+  **The time is when the touch happened (`down`), not when the app got it (`at`).** `down` is `UITouch.timestamp` (the
+  HID event's) carried onto the realtime clock; it lands within 5 ms of the agent's own down (MacBook iOS 26.5 and Mac
+  mini iOS 27.0, #1296). `at` is 2–25 ms later for most touches, but **a process's first touch reached the app 67–203 ms
+  late** on a loaded iOS 27.0, after the down of a second tap 150 ms behind it at the same spot. By `at` that report is
+  the second tap's, so a report goes only to the gesture whose down is nearest its `down`, and the agent waits up to
+  1.5 s after the lift for it (`TOUCH_REPORT_WAIT_MS`). The verdict below still matches by `at`, which names the touch.
   **Cost, measured on Food Truck (iOS 26.5):** the hit test is the cost — 10–30 ms the first time on a screen, 3–5 ms
   after — so one is run 0.7 s after a touch lifts and after the app becomes active, when nothing moves (a touch cancels
   it), and the touch-down's own costs under 5.5 ms; the file is written off the main queue. Frame-count comparisons over
