@@ -23,7 +23,7 @@ description: "팀이 운영하는 iOS 시뮬레이터나 Android 에뮬레이터
 
 ## 기기에서 테스트 {#test-on-a-device}
 
-**Start QA**를 누르면 [QA 세션](/ko/testing/qa-session)이 열립니다. Mac과 기기를 차례로 선택하면 tapflow가 앱 데이터를 지우고 기기에 빌드를 새로 설치합니다. 설치가 끝나면 앱을 실행하고 마우스와 키보드로 조작합니다([기기 조작](/ko/testing/device-controls)). 기기 화면 옆 툴바에서는 URL로 앱 화면을 열고([딥 링크](/ko/testing/deep-links)) 기기를 오프라인으로 전환하며([네트워크 제어](/ko/testing/network-control)) 기기의 소리를 브라우저에서 재생할 수도 있습니다([오디오](/ko/testing/audio)).
+**Start QA**를 누르면 [QA 세션](/ko/testing/qa-session)이 열립니다. Mac과 기기를 차례로 선택하면 tapflow가 앱 데이터를 지우고 기기에 빌드를 새로 설치합니다. 설치가 끝나면 앱을 실행하고 마우스와 키보드로 조작합니다([기기 조작](/ko/testing/device-controls)). 기기 화면 옆 툴바에서는 URL로 앱 화면을 열고([딥 링크](/ko/testing/deep-links)) 기기를 오프라인으로 전환할 수 있습니다([네트워크 제어](/ko/testing/network-control)). 기기 소리는 브라우저에서 들을 수 있습니다([오디오](/ko/testing/audio)).
 
 기기는 한 번에 한 사람만 사용할 수 있습니다. 세션을 나가면 기기가 종료되어 다른 팀원이 사용할 수 있습니다.
 
@@ -35,7 +35,7 @@ description: "팀이 운영하는 iOS 시뮬레이터나 Android 에뮬레이터
 
 ## 단계를 플로우로 저장 {#save-as-flow}
 
-[Flow Capture](/ko/testing/flow-capture)로 세션에서 진행한 테스트를 플로우로 저장할 수 있습니다. 플로우는 tapflow의 YAML 형식으로 작성한 UI 테스트입니다. tapflow는 플로우를 내보내기 전에 Match와 Verify 두 단계로 검증합니다([재생 시 확인하는 항목](/ko/testing/flow-capture#what-the-replay-checks)). 검증에 실패한 플로우도 내보낼 수 있습니다. CI에서는 AI 모델 없이 빌드마다 플로우를 재생할 수 있습니다. 자세한 내용은 [자동화 QA](/ko/automation)를 참고하세요.
+[Flow Capture](/ko/testing/flow-capture)로 세션에서 진행한 테스트를 플로우로 저장할 수 있습니다. 플로우는 tapflow의 YAML 형식으로 작성한 UI 테스트입니다. tapflow는 플로우를 내보내기 전에 Match와 Verify 두 단계로 검증합니다([재생 시 확인하는 항목](/ko/testing/flow-capture#what-the-replay-checks)). Verify에 실패한 플로우도 내보낼 수 있습니다. CI에서는 AI 모델 없이 빌드마다 플로우를 재생할 수 있습니다. 자세한 내용은 [자동화 QA](/ko/automation)를 참고하세요.
 
 ## 관련 문서 {#related}
 

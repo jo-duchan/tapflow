@@ -21,7 +21,7 @@ To use the dashboard, you need an account. An Admin on your team invites you, an
 
 ## Test on a device {#test-on-a-device}
 
-**Start QA** opens a [QA Session](/testing/qa-session). You pick a Mac, then a device, and tapflow installs the build on that device fresh, clearing the app's data. Once the install finishes, you launch the app and use it with your mouse and keyboard ([Device controls](/testing/device-controls)). The toolbar beside the device screen also opens a screen of the app from a URL ([Deep links](/testing/deep-links)), takes the device offline ([Network control](/testing/network-control)), and plays its sound in your browser ([Audio](/testing/audio)).
+**Start QA** opens a [QA Session](/testing/qa-session). You pick a Mac, then a device, and tapflow installs the build on that device fresh, clearing the app's data. Once the install finishes, you launch the app and use it with your mouse and keyboard ([Device controls](/testing/device-controls)). The toolbar beside the device screen also opens a screen of the app from a URL ([Deep links](/testing/deep-links)), and takes the device offline ([Network control](/testing/network-control)). You also hear the device's sound in your browser ([Audio](/testing/audio)).
 
 One person uses a device at a time. When you leave the session, the device shuts down, so a teammate can use it.
 
@@ -33,7 +33,7 @@ When testing is done, you can set the build's [review status](/testing/app-cente
 
 ## Save your steps as a flow {#save-as-flow}
 
-With [Flow Capture](/testing/flow-capture), you can save a test you ran in a session as a flow, a UI test in tapflow's YAML format. Before you export it, tapflow verifies the flow in two stages, Match and Verify ([What the replay checks](/testing/flow-capture#what-the-replay-checks)). A flow that fails can still be exported. CI can then replay the flow on every build without an AI model. See [Automation QA](/automation).
+With [Flow Capture](/testing/flow-capture), you can save a test you ran in a session as a flow, a UI test in tapflow's YAML format. Before you export it, tapflow verifies the flow in two stages, Match and Verify ([What the replay checks](/testing/flow-capture#what-the-replay-checks)). A flow that fails Verify can still be exported. CI can then replay the flow on every build without an AI model. See [Automation QA](/automation).
 
 ## Related {#related}
 
