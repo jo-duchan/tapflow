@@ -9,7 +9,7 @@ The dashboard's shortcuts, by where they work. Shortcuts use <kbd>⌘</kbd> (Com
 
 ## QA Session {#qa-session}
 
-These do not fire while the cursor is in one of the dashboard's text fields.
+These do not work while the cursor is in one of the dashboard's text fields, or while the **Capture flow** dialog is open.
 
 | Shortcut | Action | Platform |
 |---|---|---|
@@ -20,7 +20,7 @@ These do not fire while the cursor is in one of the dashboard's text fields.
 | <kbd>⌘</kbd> <kbd>⇧</kbd> <kbd>U</kbd> | Press the [Home button](/testing/device-controls#device-buttons) | iOS |
 | <kbd>⌘</kbd> <kbd>⇧</kbd> <kbd>K</kbd> | Show or hide the [software keyboard](/testing/device-controls#software-keyboard) | iOS |
 | <kbd>⌥</kbd> + drag | [Pinch](/testing/device-controls#touch-and-gestures) | iOS, Android |
-| <kbd>⌘</kbd>/<kbd>Ctrl</kbd> <kbd>C</kbd>·<kbd>X</kbd>·<kbd>V</kbd> | [Clipboard](/testing/device-controls#clipboard) copy, cut and paste between the device and your computer | iOS, Android |
+| <kbd>⌘</kbd>/<kbd>Ctrl</kbd> <kbd>C</kbd>·<kbd>X</kbd>·<kbd>V</kbd> | [Clipboard](/testing/device-controls#clipboard) copy, cut and paste between the device and your computer | iOS, Android emulators over gRPC |
 
 ## Typing on the device {#typing-on-the-device}
 

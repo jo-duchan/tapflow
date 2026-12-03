@@ -9,7 +9,7 @@ description: "tapflow 대시보드의 모든 키보드 단축키: QA Session 동
 
 ## QA Session {#qa-session}
 
-대시보드의 입력창에 커서가 있을 때는 동작하지 않습니다.
+대시보드의 입력창에 커서가 있거나 **Capture flow** 대화상자가 열려 있을 때는 동작하지 않습니다.
 
 | 단축키 | 동작 | 플랫폼 |
 |---|---|---|
@@ -20,7 +20,7 @@ description: "tapflow 대시보드의 모든 키보드 단축키: QA Session 동
 | <kbd>⌘</kbd> <kbd>⇧</kbd> <kbd>U</kbd> | [Home 버튼](/ko/testing/device-controls#device-buttons) 누르기 | iOS |
 | <kbd>⌘</kbd> <kbd>⇧</kbd> <kbd>K</kbd> | [소프트웨어 키보드](/ko/testing/device-controls#software-keyboard) 올리기·내리기 | iOS |
 | <kbd>⌥</kbd> + 드래그 | [핀치](/ko/testing/device-controls#touch-and-gestures) | iOS, Android |
-| <kbd>⌘</kbd>/<kbd>Ctrl</kbd> <kbd>C</kbd>·<kbd>X</kbd>·<kbd>V</kbd> | 기기와 내 컴퓨터 사이의 [클립보드](/ko/testing/device-controls#clipboard) 복사·잘라내기·붙여넣기 | iOS, Android |
+| <kbd>⌘</kbd>/<kbd>Ctrl</kbd> <kbd>C</kbd>·<kbd>X</kbd>·<kbd>V</kbd> | 기기와 내 컴퓨터 사이의 [클립보드](/ko/testing/device-controls#clipboard) 복사·잘라내기·붙여넣기 | iOS, gRPC로 연결된 Android 에뮬레이터 |
 
 ## 기기에 입력하기 {#typing-on-the-device}
 

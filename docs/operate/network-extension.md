@@ -1,6 +1,6 @@
 ---
 title: iOS network extension
-description: Install and approve the network extension that iOS network control needs on the agent Mac, and recover when replacing it cuts the Mac off or a device comes back online by itself.
+description: Install and approve the network extension that iOS network control needs on the agent Mac, see what it can see, remove it, and recover when replacing it cuts the Mac off or a device comes back online by itself.
 ---
 
 # iOS network extension
@@ -74,7 +74,6 @@ It reports four things separately: whether it is **installed**, whether it is **
 2. Click the ⋯ button beside TapflowNetFilter and choose **Delete Extension**, in System Settings → General → Login Items & Extensions → Network Extensions. This works with the app already gone from `/Applications`.
 3. Restart the Mac. The removal finishes then.
 
-`systemextensionsctl uninstall` is not an option: macOS refuses it on any Mac with System Integrity Protection (SIP) on.
 
 ### If it still does not work
 
@@ -91,7 +90,42 @@ Installing ends with a distinct code per kind of failure.
 | 7 | The running filter did not answer |
 | 8 | An argument this build does not understand. Can happen when the installed filter app is older than the agent |
 
-What the extension can and cannot see is in [Network Control](/testing/network-control#what-you-are-trusting).
+## What the extension can see {#what-you-are-trusting}
+
+The extension is handed **every new connection the Mac makes**, except over loopback (`localhost`), before its traffic leaves the Mac, and decides whether it goes through. It is the largest trust tapflow asks for.
+
+- **What it sees**: which process opened a connection, so it can tell a simulator's from the Mac's own, and the port the connection goes to. It does not read what the connection carries.
+- **What it blocks**: new connections from a simulator that is offline. The Mac's own connections, any it cannot attribute to a simulator, and outbound DNS lookups over UDP port 53 go through. DNS over TCP is blocked.
+- **Inside the app**: separately from the extension, tapflow loads a library into the app it launches on the simulator. The library tells the app the device is offline and closes the app's open connections.
+- **What it sends off the Mac**: nothing. The extension decides on the Mac, and the state file it writes stays on the Mac.
+- **Who signs it**: tapflow's Developer ID, notarized by Apple.
+
+**What a signature proves, and what it does not.** These two commands confirm that the app is signed with a Developer ID, notarized, and has not been changed since it was signed:
+
+```sh
+codesign -dv --verbose=4 /Applications/TapflowNetFilter.app
+spctl -a -vv /Applications/TapflowNetFilter.app
+```
+
+Check two lines of the output. `spctl` should print `source=Notarized Developer ID`; it can also accept an app that is not notarized. And because it accepts an app signed with any Developer ID, confirm the signer is tapflow by checking that `TeamIdentifier` in the `codesign` output is `6FBS3QP893`, tapflow's Team ID.
+
+They do **not** prove that this binary was built from the Swift source in the repository. The app is built and signed on a maintainer's Mac and committed to the repository, so the build cannot be reproduced from the source alone. If you want a binary built from source you have read, read the source and build it yourself, which needs a paid Apple Developer account.
+
+## Switch it off or remove it {#remove-the-extension}
+
+**Switching it off and removing it are different things.** Switching the entry off in System Settings → General → Login Items & Extensions → Network Extensions leaves the extension installed. To remove it:
+
+1. Stop any tapflow you started on this Mac with `tapflow start` or `tapflow agent start`. A running iOS agent switches the filter back on.
+2. Switch the filter off, then delete the app. The `&&` deletes the app only if switching off succeeded. If `--off` fails, do not delete the app: it is what switches the filter off.
+
+   ```sh
+   /Applications/TapflowNetFilter.app/Contents/MacOS/TapflowNetFilter --off && rm -rf /Applications/TapflowNetFilter.app
+   ```
+
+3. On that same System Settings screen, click the ⋯ button beside TapflowNetFilter and choose **Delete Extension**. It stays in the list after the app is gone, so it can still be deleted there.
+4. Restart the Mac. The removal finishes then. Until the restart, `systemextensionsctl list` shows it as `terminated waiting to uninstall on reboot`.
+
+`systemextensionsctl uninstall` is not an option: macOS refuses it on any Mac with System Integrity Protection (SIP) on. Deleting `/Applications/TapflowNetFilter.app` alone does not remove the extension either. macOS keeps running an extension whose app is gone, and `tapflow doctor ios` reports that state separately ([Checking what the Mac has](#checking-what-the-mac-has)).
 
 ## Troubleshooting
 

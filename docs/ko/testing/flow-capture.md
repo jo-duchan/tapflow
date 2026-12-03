@@ -46,7 +46,7 @@ iOS에서는 홈 화면처럼 테스트 중인 앱이 전면에 없는 상태에
 
 ### 2. Capture flow 열기 {#open}
 
-툴바의 Capture 그룹에서 **Capture flow**를 클릭하세요. 대화상자는 **Range**, **Match**, **Edit**, **Verify**, **Export**의 다섯 단계를 거칩니다. 재생 중이 아닐 때는 상단 진행 표시줄에서 Match를 제외한 이전 단계로 돌아갈 수 있습니다.
+툴바에서 **Capture flow**를 클릭하세요. 대화상자는 **Range**, **Match**, **Edit**, **Verify**, **Export**의 다섯 단계를 거칩니다. 재생 중이 아닐 때는 상단 진행 표시줄에서 Match를 제외한 이전 단계로 돌아갈 수 있습니다.
 
 ### 3. Range: 단계 선택 {#range}
 

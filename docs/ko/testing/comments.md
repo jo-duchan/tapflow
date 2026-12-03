@@ -1,46 +1,47 @@
 ---
 title: 댓글
-description: QA 세션에서 빌드에 글과 이미지를 남겨 팀과 공유합니다. 댓글은 날짜별 목록으로 쌓이고 댓글마다 링크를 복사해 전달할 수 있습니다.
+description: "QA 세션에서 빌드에 메모와 이미지를 남깁니다. 댓글은 날짜별로 하나의 목록에 모이며 각각 복사해 전달할 수 있는 링크가 있습니다."
 ---
 
 # 댓글
 
-댓글은 빌드마다 남기는 메모입니다. 테스트하며 발견한 문제를 글과 스크린샷으로 남기면 같은 빌드를 여는 팀원 모두가 봅니다. 모든 역할이 댓글을 쓸 수 있고 따로 켤 설정은 없습니다.
+댓글은 빌드에 남기는 메모입니다. 테스트하면서 발견한 내용을 적고 필요하면 스크린샷을 첨부할 수 있습니다. 같은 빌드를 여는 팀원은 역할에 관계없이 모두 댓글을 읽고 쓸 수 있습니다.
 
 ## 사용 방법 {#how-to-use}
 
-1. [QA 세션](/ko/testing/qa-session)에서 정보 카드 아래 **Comments** 탭을 엽니다. 세션을 열면 이 탭이 먼저 보입니다.
-2. **Leave a comment…** 입력란에 내용을 씁니다.
-3. 이미지를 붙이려면 **Attach image** 버튼을 누르고 파일을 고릅니다.
-4. **Post comment** 버튼을 누릅니다.
+1. [QA 세션](/ko/testing/qa-session) 화면 오른쪽 패널에서 **Comments** 탭을 엽니다. 기본으로 열리는 탭입니다.
+2. <strong>Leave a comment…</strong> 입력란에 내용을 적습니다. 이미지가 있어도 댓글에는 텍스트가 필요합니다.
+3. 이미지를 추가하려면 **Attach image**를 누르고 파일을 선택합니다. 댓글에는 이미지 하나를 첨부할 수 있으며 다른 이미지를 선택하면 기존 이미지가 교체됩니다.
+4. **Post comment**를 누릅니다.
 
-댓글은 스레드 없이 하나의 목록으로 쌓이고 **Today**, **Yesterday**, 날짜 순으로 묶여 보입니다. 댓글마다 작성자와 시각이 표시되고 첨부 이미지를 누르면 새 탭에서 열립니다.
+댓글은 답글 없이 하나의 목록에 오래된 순서로 표시되며 **Today**, **Yesterday**와 그 이전 날짜별로 묶입니다. 각 댓글에는 작성자와 시간이 표시되며 첨부 이미지를 클릭하면 새 탭에서 열립니다.
 
 ### 댓글 링크 공유 {#comment-links}
 
-댓글 옆 링크 버튼(**Copy link to comment**)을 누르면 그 댓글로 바로 가는 주소가 복사되고 **Link copied** 알림이 뜹니다. 주소는 `#comment-<번호>`로 끝납니다. 받은 사람이 주소를 열면 그 댓글로 스크롤되고 잠시 강조 표시됩니다.
+댓글에 마우스를 올리고 링크 버튼(**Copy link to comment**)을 누르면 그 댓글로 바로 가는 링크가 복사되고 **Link copied**가 표시됩니다. 링크는 `#comment-<number>`로 끝납니다. 이 링크를 열면 해당 댓글까지 스크롤되고 댓글이 잠시 강조됩니다.
 
 ## 플랫폼 지원 {#platform-support}
 
-댓글은 기기가 아니라 빌드에 붙으므로 iOS와 Android 빌드에서 똑같이 동작합니다.
+댓글은 기기가 아닌 빌드에 속하므로 iOS와 Android 빌드에서 동일하게 동작합니다.
 
 ## 제한 사항 {#limits}
 
-- 첨부 이미지는 PNG, JPG, WebP만 받고 5MB까지입니다. 다른 형식이면 **Only png, jpg, webp allowed**, 크기를 넘으면 **Max 5MB**가 표시됩니다.
-- 대시보드에서는 댓글을 고치거나 지울 수 없습니다. 지우는 것은 [REST API](/ko/reference/api#delete-api-v1-comments-id)로 작성자 본인이나 Admin만 할 수 있습니다.
-- 댓글 링크 복사는 대시보드를 HTTPS(또는 `localhost`)로 열었을 때만 됩니다. HTTP에서는 브라우저가 클립보드 쓰기를 막아 **Could not copy link**가 표시됩니다.
+- 첨부 이미지는 PNG, JPG 또는 WebP 형식이어야 하며 최대 5MB까지 허용됩니다. 다른 형식의 파일을 선택하면 **Only png, jpg, webp allowed**가 표시되고 더 큰 파일을 선택하면 **Max 5MB**가 표시됩니다.
+- 대시보드에서는 댓글을 수정하거나 삭제할 수 없습니다. 댓글 작성자나 Admin은 [REST API](/ko/reference/api#delete-api-v1-comments-id)로 댓글을 삭제할 수 있습니다.
+- 댓글 링크 복사는 대시보드를 HTTPS나 `localhost` 같은 루프백 주소로 열었을 때만 동작합니다. 그 밖의 주소를 HTTP로 열면 브라우저가 클립보드 쓰기를 막아 **Could not copy link**가 표시됩니다.
 
 ## 설정(운영자) {#setup-operator}
 
-CI에서 빌드를 올리면서 브랜치나 커밋 정보를 댓글로 남길 수 있습니다. 방법은 [CI에서 빌드 올리기](/ko/operate/ci-distribution)를 참고하세요. 첨부 크기 상한은 릴레이의 `TAPFLOW_MAX_COMMENT_BYTES`로 바꿀 수 있지만 대시보드는 5MB를 넘는 파일을 올리기 전에 막습니다.
+CI에서 빌드를 업로드할 때 브랜치나 커밋을 댓글로 남길 수 있습니다. 빌드 배포의 [빌드 메타데이터 첨부](/ko/operate/ci-distribution#_3-빌드-메타데이터-첨부-선택)를 참고하세요. REST API로 게시하는 댓글(CI 포함)의 첨부 파일 크기 제한은 릴레이의 `TAPFLOW_MAX_COMMENT_BYTES`로 정합니다. 이 값과 관계없이 대시보드에서는 5MB를 넘는 파일을 거부합니다.
 
 ## 문제 해결 {#troubleshooting}
 
-- <strong>Couldn't load comments.</strong>가 표시되면 목록을 불러오지 못한 상태이므로 페이지를 새로고침합니다.
-- **Could not copy link** 알림이 뜹니다. 대시보드 주소가 `http://`로 시작하는지 확인합니다. HTTPS 설정은 운영자에게 요청합니다.
+- <strong>Could not post the comment. Try again.</strong>이 나타나면 댓글에 텍스트가 있는지 확인한 뒤 다시 게시하세요. 작성한 내용은 입력란에 남아 있습니다.
+- <strong>Couldn't load comments.</strong>가 표시되면 목록을 가져오지 못한 것입니다. 페이지를 새로고침하세요.
+- **Could not copy link**가 나타나고 대시보드를 `localhost` 같은 루프백 주소가 아닌 `http://` 주소로 열었다면 운영자에게 HTTPS 설정을 요청하세요.
 
 ## 관련 문서 {#related}
 
-- [스크린샷과 녹화](/ko/testing/screenshots-and-recordings): 댓글에 붙일 화면을 남기는 방법
-- [App Center](/ko/testing/app-center#review-status): 확인이 끝난 빌드의 리뷰 상태를 바꾸는 방법
-- [CI에서 빌드 올리기](/ko/operate/ci-distribution): CI에서 댓글을 남기는 방법
+- [스크린샷과 녹화](/ko/testing/screenshots-and-recordings): 댓글에 첨부할 화면을 캡처하는 방법을 안내합니다.
+- [App Center](/ko/testing/app-center#review-status): 빌드를 확인한 뒤 리뷰 상태를 변경하는 방법을 안내합니다.
+- [빌드 배포](/ko/operate/ci-distribution#_3-빌드-메타데이터-첨부-선택): CI에서 브랜치나 커밋 정보를 빌드 댓글로 남기는 방법을 안내합니다.
