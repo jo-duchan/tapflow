@@ -1087,6 +1087,25 @@ describe('IOSAgent', () => {
       browser.close()
     })
 
+    // A pinch's down is read before it is written too: noted after, a report the app got during the write would not
+    // count the pinch as begun. Mutation: read the clock after `pinchStart` — the noted down is the later reading.
+    it('notes a pinch\'s down as read before it is written', async () => {
+      const watch = vi.spyOn(AppObserver.prototype, 'watchTouches').mockResolvedValue()
+      let ahead = 0
+      const { agent, browser, internals, sent } = await bootedAgent(mockSimctl(true), false, { touchClock: () => Date.now() + ahead })
+      internals.handleRelayMessage({ type: 'device:boot', sessionId: agent.sessionId!, requestId: 'rq-p', payload: { deviceId: 'dev-1', observed: true, touchObservations: true } } as never)
+      await vi.waitFor(() => expect(sent.some((m) => m.type === 'device:ready')).toBe(true), { timeout: 3000 })
+      const helper = MockTouchHelper.mock.results.at(-1)!.value as { pinchStart: { mockImplementationOnce: (f: () => boolean) => void } }
+      helper.pinchStart.mockImplementationOnce(() => { ahead += 1_000; return true })
+      const before = Date.now()
+      internals.handleRelayMessage({ type: 'input:pinch:start', sessionId: agent.sessionId!, payload: { f0: { x: 0.3, y: 0.5 }, f1: { x: 0.6, y: 0.5 } } } as never)
+      const down = (internals.touchWatch.get('dev-1') as { starts: Array<{ down: number }> }).starts.at(-1)!.down
+      expect(down - before).toBeLessThan(500)
+      agent.disconnect()
+      watch.mockRestore()
+      browser.close()
+    })
+
     // An app whose main thread stalled got the first tap's touch past the skew, after a second tap at the same spot went
     // down (CodeRabbit, #1312). Its `down` agrees with the first tap's, so it is the first's: timed by `at` instead, it is
     // nearer the second. Mutation: fall back to `at` for any `down` that old — the second tap is named `Open`.

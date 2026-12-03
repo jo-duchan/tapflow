@@ -62,8 +62,9 @@ const TOUCH_REPORT_POLL_MS = 50
 const TOUCH_REPORT_KEEP_MS = 5_000
 const TOUCH_REPORT_SKEW_MS = 1_500
 const TOUCH_REPORT_NEAR = 0.03
-// How near a report's `down` is to a gesture's own to be that gesture's, whatever the app's delay: within 5 ms measured.
-const TOUCH_DOWN_AGREE_MS = 100
+// How near a report's `down` is to a gesture's own to be that gesture's, whatever the app's delay: within 5 ms measured,
+// so a misread clock that falls this near an old gesture by chance is rare (it then goes unpaired, not misnamed).
+const TOUCH_DOWN_AGREE_MS = 30
 // A recorded device whose dispatch log, once it has spoken, places none of this many gestures in a row has likely met an
 // iOS that words the line differently: said once, since landings then simply stop, which is what they were before.
 const LANDING_SILENT_WARN = 10
@@ -216,8 +217,9 @@ export interface IOSAgentOptions {
   /** How the touch-report waits sleep between reads (every `TOUCH_REPORT_POLL_MS`). Injectable so a test can hold a wait
    *  and end the watch inside it, rather than guess at real time. */
   touchPollSleep?: (ms: number) => Promise<void>
-  /** The clock the touch-report pairing waits on. Injectable with `touchPollSleep`, so a test can move a wait past a
-   *  deadline without spending it. */
+  /** The clock the touch-report pairing waits on, and the one a gesture's down and up are noted by. Injectable with
+   *  `touchPollSleep`, so a test can move a wait past a deadline without spending it. The dispatch log's landing still
+   *  reads `Date.now`: a test that offsets this clock does not also place landings. */
   touchClock?: () => number
   /** How a launched app's log stream is spawned, and its orphans found (#1235). Under vitest the default spawns nothing. */
   appLogStreamDeps?: AppLogStreamDeps
@@ -2849,7 +2851,7 @@ export class IOSAgent implements DeviceAgent, NetworkControlCapability, Posturab
         // The gesture ending is the one that started last.
         const start = this.touchWatch.get(state.deviceId)?.starts.at(-1)
         if (start) {
-          start.up ??= Date.now()
+          start.up ??= this.touchClock()
           void this.reportTouch(msg.sessionId, state.deviceId, requestId, { x: start.x, y: start.y, at: start.down, span: start })
           void this.landTouch(msg.sessionId, state.deviceId, requestId, start).catch((e: unknown) => {
             logger.warn('could not place a touch:', (e as Error).message)
@@ -2888,7 +2890,7 @@ export class IOSAgent implements DeviceAgent, NetworkControlCapability, Posturab
         const pinchHelper = state.touchHelper
         void this.ackInput(state, pinchHelper?.pinchEnd() ? 'delivered' : this.refusalReason(pinchHelper, 'continuation'), requestId)
         const pinch = this.touchWatch.get(state.deviceId)?.starts.at(-1)
-        if (pinch) pinch.up ??= Date.now()
+        if (pinch) pinch.up ??= this.touchClock()
         break
       }
       case 'input:rotate': {

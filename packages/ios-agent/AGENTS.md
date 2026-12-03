@@ -473,7 +473,7 @@ observer answers in the runner's own shapes, so `toKeyboardState` and `toFocused
   the app got it, since one begun after cannot have caused it; the agent notes its down just before writing it, so it is
   never after the app's — and the agent waits up to
   1.5 s after the lift for it (`TOUCH_REPORT_WAIT_MS`). A `down` more than 1.5 s before `at` is trusted only if it
-  agrees (within 100 ms) with a gesture's: an app stalled that long, not a clock misread. **A report with no usable `down`** (an app process started with
+  agrees (within 30 ms) with a gesture's: an app stalled that long, not a clock misread. **A report with no usable `down`** (an app process started with
   an older observer keeps it until relaunched) is paired by `at`, unless two gestures at its point began before it with
   neither yet paired: `at` cannot tell the first's late report from the second's own, so it is dropped and every gesture
   but the newest (whose own report may still come) counts as settled — left open, they would make every later report
