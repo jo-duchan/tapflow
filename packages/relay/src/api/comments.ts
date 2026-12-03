@@ -7,6 +7,20 @@ import { currentRole, requireAuth, requireBuildAuth } from '../middleware/auth.j
 import { json } from '../router.js'
 import { pipeUpload, unlinkSafe, StorageFullError } from '../lib/uploads.js'
 
+/** Whether the file starts as a PNG, JPEG or WebP does: the types a comment takes. False when it cannot be read. */
+function isImageFile(file: string): boolean {
+  const head = Buffer.alloc(12)
+  let read = 0
+  try {
+    const fd = fs.openSync(file, 'r')
+    try { read = fs.readSync(fd, head, 0, 12, 0) } finally { fs.closeSync(fd) }
+  } catch { return false }
+  const png = read >= 8 && head.subarray(0, 8).equals(Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]))
+  const jpeg = read >= 3 && head[0] === 0xff && head[1] === 0xd8 && head[2] === 0xff
+  const webp = read >= 12 && head.toString('latin1', 0, 4) === 'RIFF' && head.toString('latin1', 8, 12) === 'WEBP'
+  return png || jpeg || webp
+}
+
 export function handleListComments(req: http.IncomingMessage, res: http.ServerResponse): void {
   const auth = requireAuth(req, res)
   if (!auth) return
@@ -107,11 +121,12 @@ export function handleCreateComment(
       if (attachmentPath) unlinkSafe(attachmentPath, 'rejected attachment')
       return json(res, 400, { error: 'Attachment exceeds the upload size limit' })
     }
-    // An empty file is not an image: kept, an image-only comment would be a broken picture. Read without throwing: this
-    // listener is async, and a throw in it is an unhandled rejection, which exits the relay.
-    const attachmentSize = (() => { try { return attachmentPath ? fs.statSync(attachmentPath).size : 0 } catch { return 0 } })()
-    if (attachmentPath && attachmentSize === 0) {
-      unlinkSafe(attachmentPath, 'empty attachment')
+    // Only bytes that are an image count as one: the type a client names is its word, and an image-only comment of
+    // anything else (an empty file included) is a broken picture (#1306, CodeRabbit). Not an image, it goes as a
+    // refused type does. Read without throwing: this listener is async, and a throw in it is an unhandled rejection,
+    // which exits the relay.
+    if (attachmentPath && !isImageFile(attachmentPath)) {
+      unlinkSafe(attachmentPath, 'attachment that is not an image')
       attachmentPath = ''
     }
     // Text, an image, or both: a screenshot is often the whole comment (#1306). An attachment of a type
