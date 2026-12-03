@@ -668,7 +668,9 @@ export class AdbWrapper {
 
   async openUrl(serial: string, url: string): Promise<void> {
     // Bounded on the host like the launch (`hostBound`): a cut call whose intent went out still opened the link.
-    const args = ['-s', serial, 'shell', 'am', 'start', '-a', 'android.intent.action.VIEW', '-d', url]
+    // Quoted: adb joins the arguments and the device shell splits them, so an unquoted `a=1&b=2` sent `am` only
+    // `a=1` and ran the rest as a background job (#1307).
+    const args = ['-s', serial, 'shell', 'am', 'start', '-a', 'android.intent.action.VIEW', '-d', shellQuote(url)]
     try {
       await (this.runner.execBounded?.(hostBound(AM_START_WAIT_SEC), ...args) ?? this.runner.exec(...args))
     } catch (e) {

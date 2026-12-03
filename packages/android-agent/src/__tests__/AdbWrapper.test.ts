@@ -1,4 +1,5 @@
 import { describe, it, expect, vi } from 'vitest'
+import { execFileSync } from 'child_process'
 import { PlatformError, ValidationError } from '@tapflowio/agent-core'
 import { AdbWrapper, DumpNoXmlError } from '../AdbWrapper'
 import type { AdbRunner } from '../adb'
@@ -731,8 +732,26 @@ describe('AdbWrapper', () => {
       await wrapper.openUrl('emulator-5554', 'myapp://home')
       expect(runner.exec).toHaveBeenCalledWith(
         '-s', 'emulator-5554', 'shell', 'am', 'start',
-        '-a', 'android.intent.action.VIEW', '-d', 'myapp://home',
+        '-a', 'android.intent.action.VIEW', '-d', "'myapp://home'",
       )
+    })
+
+    // What `am` receives, not what was passed: adb joins everything after `shell` with spaces and the device shell
+    // splits it again (#1307). A POSIX sh stands in for the device's mksh, which quotes the same way, and `printf`
+    // stands in for `am`, one argument per line. Mutation: pass `url` unquoted — `&` backgrounds the rest, the
+    // space splits it, `$(…)` runs.
+    it.each([
+      'myapp://search?a=1&b=2',
+      'myapp://item/a b',
+      "myapp://q?name=O'Brien;x|y",
+      'myapp://p?v=$(id)`id`$HOME',
+    ])('hands %s to the device unchanged', async (url) => {
+      const runner = mockRunner()
+      await new AdbWrapper(runner).openUrl('emulator-5554', url)
+      const args = vi.mocked(runner.exec).mock.calls[0]
+      const deviceLine = args.slice(args.indexOf('shell') + 1).join(' ').replace(/^am /, "printf '%s\\n' ")
+      const argv = execFileSync('/bin/sh', ['-c', deviceLine], { encoding: 'utf8', timeout: 5_000 }).split('\n').slice(0, -1)
+      expect(argv).toEqual(['start', '-a', 'android.intent.action.VIEW', '-d', url])
     })
   })
 
