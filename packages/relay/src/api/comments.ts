@@ -112,7 +112,7 @@ export function handleCreateComment(
     // of anything else (an empty file, a signature with anything behind it) is a broken picture (#1306, CodeRabbit). Not
     // an image, it goes as a refused type does. Read without throwing: this listener is async, and a throw in it is an unhandled rejection,
     // which exits the relay.
-    if (attachmentPath && !isWholeImage(attachmentPath)) {
+    if (attachmentPath && !(await isWholeImage(attachmentPath))) {
       unlinkSafe(attachmentPath, 'attachment that is not an image')
       attachmentPath = ''
     }
