@@ -138,6 +138,8 @@ describe('POST /api/v1/comments: text, an image, or both', () => {
   it.each([
     ['empty', Buffer.alloc(0)],
     ['not an image', Buffer.alloc(64, 0x42)],
+    // RIFF is a container: only its WEBP form is an image.
+    ['a RIFF that is not WebP', Buffer.concat([Buffer.from('RIFF'), Buffer.alloc(4), Buffer.from('WAVE'), Buffer.alloc(52)])],
   ])('refuses an image that is %s with no text, and does not keep it', async (_name, data) => {
     const bad: Part = { name: 'attachment', filename: 'bad.png', contentType: 'image/png', data }
     const r = await post(port, [{ name: 'build_id', data: buildId }, bad], cookie)
@@ -167,6 +169,16 @@ describe('POST /api/v1/comments: text, an image, or both', () => {
     const r = await post(port, [{ name: 'build_id', data: buildId }, { name: 'attachment', filename: 'a', contentType, data }], cookie)
     expect(r.status).toBe(201)
     expect(leftover()).toHaveLength(1)
+  })
+
+  // With text the comment stands, and a file that is not an image is not kept beside it.
+  it('stores text sent with a file that is not an image, without the file', async () => {
+    const bad: Part = { name: 'attachment', filename: 'bad.png', contentType: 'image/png', data: Buffer.alloc(64, 0x42) }
+    const r = await post(port, [{ name: 'build_id', data: buildId }, { name: 'body', data: 'hi' }, bad], cookie)
+    expect(r.status).toBe(201)
+    expect(r.body.body).toBe('hi')
+    expect(getDb().prepare('SELECT COUNT(*) AS n FROM comment_attachments').get()).toEqual({ n: 0 })
+    expect(leftover()).toEqual([])
   })
 
   it('refuses a comment with no build, and does not keep its image', async () => {
