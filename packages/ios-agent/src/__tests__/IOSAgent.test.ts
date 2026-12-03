@@ -1414,8 +1414,8 @@ describe('IOSAgent', () => {
       const report = (seq: number, at: number, moving: boolean): AppTouch => ({ seq, at, bundle: 'com.app', observation: { point: { x: 0.4, y: 0.5 }, moving } })
       // The first gesture finds nothing at first and keeps asking; both reports arrive while it does, each at its own
       // gesture's moment, so whichever pairing runs first takes its own.
-      const t1 = Date.now()
       internals.handleRelayMessage({ type: 'input:touch:start', sessionId: agent.sessionId!, payload: { x: 0.4, y: 0.5 } } as never)
+      const t1 = Date.now()
       internals.handleRelayMessage({ type: 'input:touch:end', sessionId: agent.sessionId!, requestId: 'g1' } as never)
       await new Promise((r) => setTimeout(r, 200))
       internals.handleRelayMessage({ type: 'input:touch:start', sessionId: agent.sessionId!, payload: { x: 0.4, y: 0.5 } } as never)
@@ -1442,8 +1442,8 @@ describe('IOSAgent', () => {
       await vi.waitFor(() => expect(sent.some((m) => m.type === 'device:ready')).toBe(true), { timeout: 3000 })
       internals.lastBundleIds.set('dev-1', 'com.app')
       const down = (seq: number, at: number, tapCount: number): AppTouch => ({ seq, at, bundle: 'com.app', observation: { point: { x: 0.4, y: 0.5 }, moving: false, tapCount } })
-      const t1 = Date.now()
       internals.handleRelayMessage({ type: 'input:touch:start', sessionId: agent.sessionId!, payload: { x: 0.4, y: 0.5 } } as never)
+      const t1 = Date.now()
       queue.push([down(1, t1, 1)])
       internals.handleRelayMessage({ type: 'input:touch:end', sessionId: agent.sessionId!, requestId: 'g1' } as never)
       await new Promise((r) => setTimeout(r, 150))
@@ -1527,8 +1527,8 @@ describe('IOSAgent', () => {
         internals.lastBundleIds.set('dev-1', 'com.app')
       }
       await boot(1)
-      t1 = Date.now()
       internals.handleRelayMessage({ type: 'input:touch:start', sessionId: agent.sessionId!, payload: { x: 0.9, y: 0.9 } } as never)
+      t1 = Date.now()
       internals.handleRelayMessage({ type: 'input:touch:end', sessionId: agent.sessionId!, requestId: 'g1' } as never)
       await vi.waitFor(() => expect(calls).toBe(2), { timeout: 2000 })
       await boot(2)
