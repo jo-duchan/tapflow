@@ -132,7 +132,7 @@ Export shows the file name (`flows/<name>.yaml`) and the YAML.
 What the file contains:
 
 - The flow starts by clearing the app's data (`clearState`) and launching it (`launchApp`), and runs only against builds of this app (its bundle ID or package name). If the range started with the device sideways, a `setOrientation: landscape` step follows the launch. If the build's bundle ID could not be read, Range shows a warning, and the flow neither clears the app's data nor is tied to one app. Verify then did not start from cleared app data either, so a later run can fail where Verify passed.
-- After a Verify, each tap and long press that changed the screen in Match and Verify carries an expected effect (`expect`). Later runs fail when a tap no longer changes the screen that way ([Expected effects](/automation/flows#expected-effects)). Editing a step drops the Verify result, so verify again to have them written.
+- After a Verify, each tap and long press that changed the screen in Match and Verify carries an expected effect (`expect`), built from what it changed except text that changes by itself, such as a time or a count. Later runs fail when a tap no longer changes the screen that way ([Expected effects](/automation/flows#expected-effects)). Editing a step drops the Verify result, so verify again to have them written.
 - A character you cannot see is written as an escape in double quotes, such as an icon font's glyph as `"\U000F01F0"` or a zero-width space as `"\u200B"`. The flow reads it back as the same character. A zero-width joiner or non-joiner inside text, as in an emoji or a Persian word, is part of the text and stays as it is.
 
 **Done** closes the dialog, and a flow you did not export is lost. Closing the dialog does not clear your captured steps, so you can open it again and export another flow.
@@ -161,7 +161,7 @@ Some taps are not replayed as you made them, because replaying them would not do
 
 Range shows these taps dimmed, and Edit lists them as not in the flow. If tapflow got one wrong, click **Put back** under the step in Range, or **Put back and match again** where Match stopped. **Leave out** removes it again.
 
-A quick second tap, such as the second half of a double tap, is replayed unless tapflow knows the app did not respond to it. When tapflow is unsure, the tap is sent and Edit marks it **fragile**. On Android tapflow cannot tell, so such a tap is always sent and marked **fragile**. Before leaving any tap out, Match asks at its end, except that a tap just before typing, or one that changed the screen in Match, is kept without asking.
+A quick second tap, such as the second half of a double tap, is replayed unless tapflow knows the app did not respond to it. When tapflow is unsure, the tap is sent, and Edit marks it **fragile** if the screen in Match differed from the recording at that tap. On Android tapflow cannot tell, so such a tap is always sent, and marked **fragile** under the same condition. Before leaving any tap out, Match asks at its end, except that a tap just before typing, or one that changed the screen in Match, is kept without asking.
 
 **Typing**
 

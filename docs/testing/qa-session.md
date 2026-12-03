@@ -47,6 +47,8 @@ After the device starts, the build is installed automatically, and the info card
 
 ## Leave a session {#leave-a-session}
 
+<a id="limits"></a>
+
 The breadcrumb at the top reads `app name › build › Mac › device`. To leave, click an earlier part of it. Leaving the device screen shuts the device down, so a teammate can use it right away. It also discards the steps [Flow Capture](/testing/flow-capture) kept on that device, so export a flow before you leave.
 
 Closing the browser tab or losing your connection does not shut the device down at once. See the next section.

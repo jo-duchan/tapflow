@@ -29,6 +29,8 @@ tapflow의 App Center는 Microsoft App Center와 별개입니다.
 
 ## 빌드 업로드 {#upload-a-build}
 
+<a id="대시보드에서-업로드"></a>
+
 빌드가 어느 앱에 속할지는 bundle ID와 **Apps** 목록에서 선택한 앱에 따라 달라집니다([빌드가 속할 앱](#which-app)).
 
 1. 오른쪽 위의 **Upload build**를 클릭합니다.
@@ -60,8 +62,6 @@ tapflow는 bundle ID로 빌드가 속할 앱을 찾습니다. iOS에서는 bundl
 bundle ID를 읽을 수 없고 앱이 선택되어 있으면 iOS 빌드는 선택한 앱에 속하고 `.apk`는 메시지와 함께 거부됩니다. 메시지에 `tapflow setup android`가 나오면 운영자에게 전달하세요. CI에서 앱을 지정하지 않고 업로드했거나 아직 앱이 없어 선택된 앱이 없으면 bundle ID를 읽을 수 없는 빌드는 플랫폼과 관계없이 별도 앱에 모입니다. 이 앱은 bundle ID를 읽을 수 없는 빌드만 모읍니다.
 
 첫 빌드를 업로드하기 전에 앱을 만들려면 **Apps** 목록 아래에서 **Add App**을 클릭하고 **Name**, **Bundle ID**, **Platform**을 입력합니다. **Both**를 선택하면 iOS와 Android에 같은 bundle ID를 사용합니다. 두 ID가 다르면 한 플랫폼의 앱을 추가한 다음 그 앱을 선택한 상태에서 다른 플랫폼의 빌드를 업로드합니다.
-
-<a id="대시보드에서-업로드"></a>
 
 ## 빌드 편집 {#edit-a-build}
 
