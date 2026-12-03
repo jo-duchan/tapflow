@@ -1418,8 +1418,9 @@ describe('IOSAgent', () => {
       internals.handleRelayMessage({ type: 'input:touch:start', sessionId: agent.sessionId!, payload: { x: 0.4, y: 0.5 } } as never)
       internals.handleRelayMessage({ type: 'input:touch:end', sessionId: agent.sessionId!, requestId: 'g1' } as never)
       await new Promise((r) => setTimeout(r, 200))
-      const t2 = Date.now()
       internals.handleRelayMessage({ type: 'input:touch:start', sessionId: agent.sessionId!, payload: { x: 0.4, y: 0.5 } } as never)
+      // After the down: the app gets a touch after it happens, and a report from before a gesture began is not its own.
+      const t2 = Date.now()
       // The first gesture's report first: taking the first report at the point would give it to the second gesture.
       queue.push([report(1, t1, false), report(2, t2, true)])
       internals.handleRelayMessage({ type: 'input:touch:end', sessionId: agent.sessionId!, requestId: 'g2' } as never)
@@ -1446,8 +1447,9 @@ describe('IOSAgent', () => {
       queue.push([down(1, t1, 1)])
       internals.handleRelayMessage({ type: 'input:touch:end', sessionId: agent.sessionId!, requestId: 'g1' } as never)
       await new Promise((r) => setTimeout(r, 150))
-      const t2 = Date.now()
       internals.handleRelayMessage({ type: 'input:touch:start', sessionId: agent.sessionId!, payload: { x: 0.4, y: 0.5 } } as never)
+      // After the down: the app gets a touch after it happens, and a report from before a gesture began is not its own.
+      const t2 = Date.now()
       queue.push([down(2, t2, 2)])
       internals.handleRelayMessage({ type: 'input:touch:end', sessionId: agent.sessionId!, requestId: 'g2' } as never)
       await vi.waitFor(() => expect(sent.filter((m) => m.type === 'capture:touched')).toHaveLength(2), { timeout: 2000 })
@@ -1490,8 +1492,9 @@ describe('IOSAgent', () => {
       internals.handleRelayMessage({ type: 'input:touch:end', sessionId: agent.sessionId!, requestId: 'g1' } as never)
       await vi.waitFor(() => expect(calls).toBe(1))
       await boot(2)
-      const t2 = Date.now()
       internals.handleRelayMessage({ type: 'input:touch:start', sessionId: agent.sessionId!, payload: { x: 0.4, y: 0.5 } } as never)
+      // After the down: the app gets a touch after it happens, and a report from before a gesture began is not its own.
+      const t2 = Date.now()
       internals.handleRelayMessage({ type: 'input:touch:end', sessionId: agent.sessionId!, requestId: 'g2' } as never)
       // The first gesture's take comes back now, with the report of the second.
       release([{ seq: 1, at: t2, bundle: 'com.app', observation: { point: { x: 0.4, y: 0.5 }, moving: false } }])
@@ -1529,8 +1532,9 @@ describe('IOSAgent', () => {
       internals.handleRelayMessage({ type: 'input:touch:end', sessionId: agent.sessionId!, requestId: 'g1' } as never)
       await vi.waitFor(() => expect(calls).toBe(2), { timeout: 2000 })
       await boot(2)
-      const t2 = Date.now()
       internals.handleRelayMessage({ type: 'input:touch:start', sessionId: agent.sessionId!, payload: { x: 0.4, y: 0.5 } } as never)
+      // After the down: the app gets a touch after it happens, and a report from before a gesture began is not its own.
+      const t2 = Date.now()
       internals.handleRelayMessage({ type: 'input:touch:end', sessionId: agent.sessionId!, requestId: 'g2' } as never)
       release([{ seq: 1, at: t2, bundle: 'com.app', observation: { point: { x: 0.4, y: 0.5 }, moving: true } }])
       await vi.waitFor(() => expect(sent.filter((m) => m.type === 'capture:touched').map((m) => m['requestId'])).toEqual(['g1', 'g2']), { timeout: 2000 })
@@ -1565,8 +1569,9 @@ describe('IOSAgent', () => {
       await vi.waitFor(() => expect(calls).toBe(1))
       await new Promise((r) => setTimeout(r, 20))
       await boot(2)
-      const t2 = Date.now()
       internals.handleRelayMessage({ type: 'input:touch:start', sessionId: agent.sessionId!, payload: { x: 0.4, y: 0.5 } } as never)
+      // After the down: the app gets a touch after it happens, and a report from before a gesture began is not its own.
+      const t2 = Date.now()
       internals.handleRelayMessage({ type: 'input:touch:end', sessionId: agent.sessionId!, requestId: 'g2' } as never)
       // g1's report, from before the re-boot, comes back first; g2's own a little later.
       release([{ seq: 1, at: t1, bundle: 'com.app', observation: { point: { x: 0.4, y: 0.5 }, moving: true } }])
@@ -1587,8 +1592,8 @@ describe('IOSAgent', () => {
       internals.handleRelayMessage({ type: 'device:boot', sessionId: agent.sessionId!, requestId: 'rq-r', payload: { deviceId: 'dev-1', observed: true, touchObservations: true } } as never)
       await vi.waitFor(() => expect(sent.some((m) => m.type === 'device:ready')).toBe(true), { timeout: 3000 })
       internals.lastBundleIds.set('dev-1', 'com.app')
-      const t = Date.now()
       internals.handleRelayMessage({ type: 'input:touch:start', sessionId: agent.sessionId!, payload: { x: 0.4, y: 0.5 } } as never)
+      const t = Date.now()
       queue.push([{ seq: 7, at: t, bundle: 'com.app', observation: { point: { x: 0.4, y: 0.5 }, moving: false } }], [{ seq: 7, at: t, bundle: 'com.app', end: true }])
       internals.handleRelayMessage({ type: 'input:touch:end', sessionId: agent.sessionId!, requestId: 'g1' } as never)
       await vi.waitFor(() => expect(queue).toHaveLength(0), { timeout: 2000 })
@@ -1617,7 +1622,9 @@ describe('IOSAgent', () => {
 
     it('sends no touch reports for a boot that is not recorded, or on a relay that did not ask for them', async () => {
       const watch = vi.spyOn(AppObserver.prototype, 'watchTouches').mockResolvedValue()
-      const take = vi.spyOn(AppObserver.prototype, 'takeTouches').mockResolvedValue([{ seq: 1, at: Date.now(), bundle: 'com.app', observation: { point: { x: 0.4, y: 0.5 }, moving: false } }])
+      // Stamped when taken, after the touch: one from before it would be refused by its time, and this test would pass for that
+      // reason instead of the one it is about.
+      const take = vi.spyOn(AppObserver.prototype, 'takeTouches').mockImplementation(async () => [{ seq: 1, at: Date.now(), bundle: 'com.app', observation: { point: { x: 0.4, y: 0.5 }, moving: false } }])
       const { agent, browser, internals, sent } = await bootedAgent(mockSimctl(true), false)
       for (const [i, payload] of [{ observed: true }, { touchObservations: true }].entries()) {
         internals.handleRelayMessage({ type: 'device:boot', sessionId: agent.sessionId!, requestId: `rq-${i}`, payload: { deviceId: 'dev-1', ...payload } } as never)
