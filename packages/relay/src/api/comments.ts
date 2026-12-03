@@ -6,6 +6,7 @@ import { getDb } from '../db.js'
 import { currentRole, requireAuth, requireBuildAuth } from '../middleware/auth.js'
 import { json } from '../router.js'
 import { pipeUpload, unlinkSafe, StorageFullError } from '../lib/uploads.js'
+import { isWholeImage } from '../lib/imageCheck.js'
 
 export function handleListComments(req: http.IncomingMessage, res: http.ServerResponse): void {
   const auth = requireAuth(req, res)
@@ -82,6 +83,9 @@ export function handleCreateComment(
     stream.on('error', () => {})
     const allowed = ['image/png', 'image/jpeg', 'image/webp']
     if (!allowed.includes(info.mimeType)) { stream.resume(); return }
+    // One attachment a comment. A second part replaced the first in this state, so the first stayed on disk with no
+    // row and nothing to remove it.
+    if (attachmentPath) { stream.resume(); return }
     const ext = { 'image/png': '.png', 'image/jpeg': '.jpg', 'image/webp': '.webp' }[info.mimeType]!
     const fileName = `${Date.now()}${ext}`
     attachmentPath = path.join(uploadsDir, 'comments', fileName)
@@ -97,12 +101,27 @@ export function handleCreateComment(
     // 쓰기 완료를 기다린 뒤 삭제해야 잘린 파일이 디스크에 남지 않는다.
     const writeError = await writePromise.then(() => null, (err: unknown) => err)
     if (writeError instanceof StorageFullError) return json(res, 507, { error: writeError.message })
+    // Any other failed write: `pipeUpload` removed the file. Said here, or the comment would be saved without the image
+    // the person attached (and, image-only, refused as if nothing had been sent).
+    if (writeError) return json(res, 500, { error: 'Could not save the attachment' })
     if (sizeError) {
       if (attachmentPath) unlinkSafe(attachmentPath, 'rejected attachment')
       return json(res, 400, { error: 'Attachment exceeds the upload size limit' })
     }
-    if (!fields.build_id || !fields.body?.trim()) {
-      return json(res, 400, { error: 'build_id and body required' })
+    // Only a whole image counts as one (`isWholeImage`): the type a client names is its word, and an image-only comment
+    // of anything else (an empty file, a signature with anything behind it) is a broken picture (#1306, CodeRabbit). Not
+    // an image, it goes as a refused type does. Read without throwing: this listener is async, and a throw in it is an unhandled rejection,
+    // which exits the relay.
+    if (attachmentPath && !(await isWholeImage(attachmentPath))) {
+      unlinkSafe(attachmentPath, 'attachment that is not an image')
+      attachmentPath = ''
+    }
+    // Text, an image, or both: a screenshot is often the whole comment (#1306). An attachment of a type
+    // not allowed above was never saved, so it does not count as one here.
+    const body = (fields.body ?? '').trim()
+    if (!fields.build_id || (!body && !attachmentPath)) {
+      if (attachmentPath) unlinkSafe(attachmentPath, 'rejected attachment')
+      return json(res, 400, { error: 'build_id and a body or an image attachment required' })
     }
 
     const db = getDb()
@@ -119,7 +138,7 @@ export function handleCreateComment(
       const commentId = db.transaction(() => {
         const id = db.prepare(
           "INSERT INTO comments (build_id, author_id, body, created_at) VALUES (?, ?, ?, strftime('%Y-%m-%dT%H:%M:%SZ', 'now'))"
-        ).run(fields.build_id, auth.userId, fields.body.trim()).lastInsertRowid as number
+        ).run(fields.build_id, auth.userId, body).lastInsertRowid as number
         if (attachmentPath) {
           const size = fs.statSync(attachmentPath).size
           db.prepare(
