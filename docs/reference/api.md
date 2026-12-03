@@ -579,7 +579,7 @@ Query:
 ]
 ```
 
-`author` is the author's display name, or the part of their email before `@` when they have none. `authorAvatarUrl` is `null` when there is no profile image.
+`author` is the author's display name, or the part of their email before `@` when they have none. `authorAvatarUrl` is `null` when there is no profile image. `body` is `""` for a comment that is only an image.
 
 
 ### `POST /api/v1/comments`
@@ -591,10 +591,12 @@ Content-Type: multipart/form-data
 
 Fields:
   build_id  number  required
-  body      string  required
+  body      string  required unless an image is attached
 File:
-  attachment  image (PNG/JPEG/WebP, max 5 MB) — optional
+  attachment  image (PNG/JPEG/WebP, 5 MB by default) — optional
 ```
+
+A comment needs a non-blank `body`, an image, or both. With neither, or with no `build_id`, the response is `400`. The relay keeps an attachment only if the client names it PNG, JPEG or WebP and its bytes are a whole PNG, JPEG or WebP file. It drops any other attachment and saves the comment without it, so a comment whose only content was that attachment gets `400`. An image over the limit (5 MB by default, `TAPFLOW_MAX_COMMENT_BYTES`) is refused with `400`. An unknown build gets `404`, and a relay whose disk is full answers `507`.
 
 **Response `201`**
 
@@ -607,7 +609,7 @@ File:
 }
 ```
 
-`author` here is the display name as stored, so it is `null` when the author has none.
+`author` is filled in the same way as in the list above.
 
 
 ### `DELETE /api/v1/comments/:id`

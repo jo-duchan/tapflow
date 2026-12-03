@@ -579,7 +579,7 @@ Query:
 ]
 ```
 
-`author`는 작성자의 표시 이름이고 표시 이름이 없으면 이메일의 `@` 앞부분입니다. `authorAvatarUrl`은 프로필 이미지가 없으면 `null`입니다.
+`author`는 작성자의 표시 이름이고 표시 이름이 없으면 이메일의 `@` 앞부분입니다. `authorAvatarUrl`은 프로필 이미지가 없으면 `null`입니다. 이미지만 있는 댓글의 `body`는 `""`입니다.
 
 
 ### `POST /api/v1/comments`
@@ -591,10 +591,12 @@ Content-Type: multipart/form-data
 
 Fields:
   build_id  number  필수
-  body      string  필수
+  body      string  이미지를 첨부하지 않으면 필수
 File:
-  attachment  이미지 (PNG/JPEG/WebP, 최대 5MB) — 선택
+  attachment  이미지 (PNG/JPEG/WebP, 기본 최대 5MB) — 선택
 ```
+
+댓글에는 공백이 아닌 `body`와 이미지 중 하나 이상이 있어야 합니다. 둘 다 없거나 `build_id`가 없으면 `400`을 응답합니다. 첨부 파일은 클라이언트가 밝힌 형식이 PNG, JPEG, WebP 중 하나이고 파일 내용도 구조가 온전한 PNG, JPEG, WebP일 때만 남깁니다. 그 밖의 첨부 파일은 버리고 댓글만 저장하므로 그 첨부 파일이 댓글의 유일한 내용이었다면 `400`을 응답합니다. 크기 제한(기본 5MB, `TAPFLOW_MAX_COMMENT_BYTES`)을 넘는 이미지는 `400`으로 거부합니다. 없는 빌드면 `404`를, 릴레이의 디스크가 가득 차면 `507`을 응답합니다.
 
 **응답 `201`**
 
@@ -607,7 +609,7 @@ File:
 }
 ```
 
-이 응답의 `author`는 표시 이름 그대로이므로 표시 이름이 없으면 `null`입니다.
+이 응답의 `author`도 위 목록과 같은 방식으로 채웁니다.
 
 
 ### `DELETE /api/v1/comments/:id`

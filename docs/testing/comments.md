@@ -10,7 +10,7 @@ A comment is a note on a build. You can write down what you found while testing,
 ## How to use {#how-to-use}
 
 1. In a [QA Session](/testing/qa-session), open the **Comments** tab in the panel on the right of the page. It is the tab that shows first.
-2. Write in the **Leave a comment…** box. A comment needs text, even when it has an image.
+2. Write in the **Leave a comment…** box.
 3. To add an image, press **Attach image** and choose a file. A comment holds one image, and choosing another replaces it.
 4. Press **Post comment**.
 
@@ -36,7 +36,7 @@ CI can leave the branch or commit as a comment when it uploads a build. See [Pos
 
 ## Troubleshooting {#troubleshooting}
 
-- **Could not post the comment. Try again.** appears. Check that the comment has text, then post it again. What you wrote stays in the box.
+- **Could not post the comment:** followed by a reason means the relay refused the comment, and the reason says why. **Could not post the comment. Try again.** means the post did not get through or the relay could not save it, so post it again. Either way, what you wrote stays in the box.
 - **Couldn't load comments.** means the list could not be fetched. Reload the page.
 - **Could not copy link** appears. If the dashboard is open over `http://` at an address other than a loopback address such as `localhost`, ask your operator to set up HTTPS.
 
