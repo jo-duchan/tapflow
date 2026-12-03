@@ -13,7 +13,7 @@ description: "Set up this machine's tapflow with tapflow init: the tunnel, the L
 tapflow init
 ```
 
-Run it from any directory. tapflow keeps its install in `~/.tapflow` unless you choose another place ([Which install a command uses](#which-install-a-command-uses)), and everything `init` writes goes inside the install directory.
+Run it from any directory. tapflow keeps its install in `~/.tapflow` unless you choose another place ([Which install a command uses](#which-install-a-command-uses)), and everything `init` writes goes inside the install directory, apart from one older layout ([below](#which-install-a-command-uses)).
 
 | File | Contents |
 |------|----------|
@@ -74,7 +74,7 @@ For **Smooth**, choose where the HTTPS certificate comes from.
 | **Cloudflare DNS** / **Vercel DNS** | tapflow issues and renews a Let's Encrypt certificate through your DNS provider's API token. You enter a domain; the relay points its A record at the relay host's LAN address and keeps it up to date. |
 | **Existing certificate** | You give the paths of a certificate and key you already have, such as one from an internal certificate authority, and renew it yourself. |
 
-With a DNS provider, `init` creates `<data directory>/.env` with an empty line for that provider's token, `TAPFLOW_CLOUDFLARE_TOKEN` or `TAPFLOW_VERCEL_TOKEN`. Paste the token there. For a Vercel team account, also add `TAPFLOW_VERCEL_TEAM_ID`. If the install still has a `.tapflow-data/` directory from an older tapflow, `init` creates no `.env`: run `tapflow migrate data-dir` first, then add the token to `.tapflow/data/.env`. Every HTTPS mode and key is in [Configuration — HTTPS](/reference/configuration#https-secure-context).
+With a DNS provider, `init` creates `<data directory>/.env` with an empty line for that provider's token, `TAPFLOW_CLOUDFLARE_TOKEN` or `TAPFLOW_VERCEL_TOKEN`. Paste the token there. For a Vercel team account, also add `TAPFLOW_VERCEL_TEAM_ID`. If the install still has a `.tapflow-data/` directory from an older tapflow, `init` creates no `.env`: run `tapflow migrate data-dir` first, then add the token to `.tapflow/data/.env` in the install directory. Every HTTPS mode and key is in [Configuration — HTTPS](/reference/configuration#https-secure-context).
 
 ## 4. Lean mode {#_4-lean-mode}
 
@@ -137,7 +137,7 @@ Every command decides the install directory the same way, in this order:
 | The current directory is already an install: it has a `tapflow.config.json`, or a `.tapflow/data` or `.tapflow-data` with data in it | The current directory |
 | Otherwise | `~/.tapflow` |
 
-The second rule keeps an install made before tapflow had a home directory working where it is. For the same reason, when `~/.tapflow` has no `tapflow.config.json` but `~/tapflow.config.json` exists, commands read that file. `tapflow start` and `tapflow relay start` print the install directory, the configuration file and the data directory they found.
+The second rule keeps an install made before tapflow had a home directory working where it is. For the same reason, when the install directory is `~/.tapflow` (the last row) and it has no `tapflow.config.json` but `~/tapflow.config.json` exists, commands read that file, and `init --force` overwrites it. `tapflow start` and `tapflow relay start` print the install directory, the configuration file and the data directory they found.
 
 `TAPFLOW_HOME=/var/lib/tapflow tapflow init` creates that directory, and every later command run with the same variable uses it. If `TAPFLOW_HOME` names a directory that does not exist, `tapflow start`, `relay start`, `agent start`, `status`, `logs` and `admin init` stop with an error rather than start an empty install elsewhere.
 

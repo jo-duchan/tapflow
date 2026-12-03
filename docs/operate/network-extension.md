@@ -40,7 +40,7 @@ The command waits up to 2 minutes for approval, counted from when macOS asks for
 
 If you have not approved by then, what happens next depends on where the command runs:
 
-- **In a terminal**, if the command did not offer to open the approval screen before the install, it offers now. Unless you decline that offer, before the install or now, it waits 2 more minutes and switches the filter on once you approve. If a device comes into use during those 2 minutes, it stops without switching the filter on and names the device; stop the device and run the command again.
+- **In a terminal**, if the command did not offer to open the approval screen before the install, it offers now. Unless you decline that offer, before the install or now, it waits 2 more minutes and switches the filter on once you approve. If a device comes into use during those 2 minutes, it stops without switching the filter on and names the device. The extension is approved, but the filter stays off, so iOS network control is unavailable until you stop the device and run the command again. With `--ignore-running-devices`, it does not check for devices and switches the filter on anyway.
 - **Otherwise**, or when the 2 extra minutes run out, it ends with **APPROVAL NEEDED**. Approve the extension, then run `tapflow migrate net-filter` again to switch the filter on.
 
 ### 3. When a restart is needed
