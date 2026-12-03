@@ -43,6 +43,11 @@ static BOOL tfo_bool(id target, const char *sel) {
   return [target respondsToSelector:s] ? ((BOOL (*)(id, SEL))objc_msgSend)(target, s) : NO;
 }
 
+static double tfo_double(id target, const char *sel) {
+  SEL s = sel_registerName(sel);
+  return [target respondsToSelector:s] ? ((double (*)(id, SEL))objc_msgSend)(target, s) : 0;
+}
+
 static NSInteger tfo_int(id target, const char *sel) {
   SEL s = sel_registerName(sel);
   return [target respondsToSelector:s] ? ((NSInteger (*)(id, SEL))objc_msgSend)(target, s) : 0;
@@ -225,6 +230,18 @@ static double tfo_now_ms(void) {
   struct timespec ts;
   clock_gettime(CLOCK_REALTIME, &ts);
   return ts.tv_sec * 1000.0 + ts.tv_nsec / 1e6;
+}
+
+/**
+ * When the touch happened, on `tfo_now_ms`'s clock: `UITouch.timestamp` is the HID event's time since boot, carried
+ * over by the uptime that has passed since. `at` is when the app got the event, which for a process's first touch is
+ * hundreds of milliseconds later (#1296); a later touch at the same point can go down in between, and only this time
+ * tells the two apart. 0 when the touch carries none.
+ */
+static double tfo_event_ms(id touch, double now) {
+  double stamp = tfo_double(touch, "timestamp");
+  if (stamp <= 0) return 0;
+  return now - (clock_gettime_nsec_np(CLOCK_UPTIME_RAW) / 1e6 - stamp * 1000.0);
 }
 
 // ── acted: whether the app acted on a touch (P2a) ────────────────────────────
@@ -485,9 +502,9 @@ static NSDictionary *tfo_element(id e, id window) {
   return d;
 }
 
-static void tfo_touch_answer(uint64_t seq, id window, id view, TFOPoint fixed, TFOPoint inWindow, BOOL moving, double at, NSInteger tapCount) {
+static void tfo_touch_answer(uint64_t seq, id window, id view, TFOPoint fixed, TFOPoint inWindow, BOOL moving, double at, double down, NSInteger tapCount) {
   NSMutableDictionary *out = [@{
-    @"seq": @(seq), @"at": @(at), @"bundle": g_bundle, @"moving": @(moving), @"tapCount": @(tapCount),
+    @"seq": @(seq), @"at": @(at), @"down": @(down), @"bundle": g_bundle, @"moving": @(moving), @"tapCount": @(tapCount),
     @"point": @{ @"x": @(fixed.x), @"y": @(fixed.y) }, @"windowPoint": @{ @"x": @(inWindow.x), @"y": @(inWindow.y) },
   } mutableCopy];
   NSString *surface = tfo_surface(window, view);
@@ -596,16 +613,17 @@ static void tfo_send_event(id app, SEL cmd, id event) {
       // Numbered and opened now, before the event is delivered: what the delivery sets off is this touch's.
       uint64_t seq = ++g_touch_seq;
       double at = tfo_now_ms();
+      double down = tfo_event_ms(t, at);
       NSInteger tapCount = tfo_int(t, "tapCount");
       tfo_open(seq, at, (uintptr_t)(__bridge void *)t, tapCount);
-      [began addObject:@[ @(seq), window, view ?: NSNull.null, @(f.x / fb.w), @(f.y / fb.h), @(p.x / wb.w), @(p.y / wb.h), @(moving), @(at), @(tapCount) ]];
+      [began addObject:@[ @(seq), window, view ?: NSNull.null, @(f.x / fb.w), @(f.y / fb.h), @(p.x / wb.w), @(p.y / wb.h), @(moving), @(at), @(tapCount), @(down) ]];
     }
   }
   ((void (*)(id, SEL, id))g_send_event)(app, cmd, event);
   for (NSArray *b in began) {
     dispatch_async(dispatch_get_main_queue(), ^{
       tfo_touch_answer([b[0] unsignedLongLongValue], b[1], b[2] == NSNull.null ? nil : b[2], (TFOPoint){ [b[3] doubleValue], [b[4] doubleValue] },
-                       (TFOPoint){ [b[5] doubleValue], [b[6] doubleValue] }, [b[7] boolValue], [b[8] doubleValue], [b[9] integerValue]);
+                       (TFOPoint){ [b[5] doubleValue], [b[6] doubleValue] }, [b[7] boolValue], [b[8] doubleValue], [b[10] doubleValue], [b[9] integerValue]);
     });
   }
 }

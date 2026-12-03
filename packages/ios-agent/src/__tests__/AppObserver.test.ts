@@ -303,6 +303,19 @@ describe('the app\'s touch reports', () => {
     expect(t!.observation.element!.identifier).toHaveLength(256)
   })
 
+  // When the touch happened (#1296), read when the observer says it: zero is a touch that carried no time.
+  it('reads the time the touch happened, when the report has one', async () => {
+    const { observer, dir } = setup()
+    await observer.prepare(UDID)
+    const write = (seq: number, extra: Record<string, unknown>) => writeFileSync(join(dir, `touch-${seq}.json`), JSON.stringify({ seq, at: 2000, bundle: 'com.app', point: { x: 0.5, y: 0.4 }, moving: false, ...extra }))
+    write(1, { down: 1762.5 })
+    write(2, { down: 0 })
+    write(3, {})
+    write(4, { down: 'soon' })
+    const touches = await observer.takeTouches(UDID) as AppTouch[]
+    expect(touches.map((t) => t.down)).toEqual([1762.5, undefined, undefined, undefined])
+  })
+
   it('reads each report once, oldest first, and keeps only what the protocol carries', async () => {
     const { observer, dir } = setup()
     await observer.prepare(UDID)
