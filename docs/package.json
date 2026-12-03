@@ -9,7 +9,7 @@
     "preview": "vitepress preview"
   },
   "devDependencies": {
-    "@types/markdown-it-container": "2.0.10",
+    "@types/markdown-it-container": "2.0.12",
     "markdown-it-container": "4.0.0",
     "mermaid": "^11.17.2",
     "vitepress": "^1.6.3",
