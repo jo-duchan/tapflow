@@ -92,37 +92,37 @@ Simulator.app을 종료하는 등 tapflow 밖에서 기기를 종료했다면 �
 | [터치와 제스처](/ko/testing/device-controls#touch-and-gestures) | 클릭으로 탭하고 드래그로 스와이프합니다. Option(Alt)을 누른 채 드래그하면 핀치할 수 있습니다. |
 | [텍스트 입력](/ko/testing/device-controls#typing) | 기기 화면을 한 번 클릭한 뒤 입력합니다. |
 | [앱 시작](/ko/testing/device-controls#launch-the-app) | **Launch app**으로 설치된 빌드를 실행합니다. |
-| [기기 버튼](/ko/testing/device-controls#device-buttons) | 기기 프레임에서 iOS Home과 측면 버튼 또는 Android **Home**, **Back**, **Recent Apps**, **Volume Up**, **Volume Down**, **Power**를 누릅니다. |
+| [기기 버튼](/ko/testing/device-controls#device-buttons) | iOS는 툴바의 **Home**이나 기기 프레임의 측면 버튼을, Android는 **Home**, **Back**, **Recent Apps**, **Volume Up**, **Volume Down**, **Power**를 누릅니다. |
 | [소프트웨어 키보드](/ko/testing/device-controls#software-keyboard) | iOS 화면 키보드를 표시하거나 숨깁니다. |
-| [회전](/ko/testing/device-controls#rotate) | 기기를 시계 방향으로 90도 회전합니다. 실제 Android 기기나 gRPC 없이 시작한 에뮬레이터는 세로와 가로 방향 사이에서만 전환됩니다. |
-| [접기와 펼치기](/ko/testing/device-controls#fold) | 폴더블 Android 에뮬레이터나 iPhone Duo를 접거나 펼칩니다. |
+| [회전](/ko/testing/device-controls#rotate) | 기기를 시계 방향으로 90도 회전합니다. 실제 Android 기기나 tapflow가 gRPC 없이 다루는 에뮬레이터는 세로와 가로 방향 사이에서만 전환됩니다. |
+| [접기와 펼치기](/ko/testing/device-controls#fold) | 자세가 두 가지인 폴더블 Android 에뮬레이터나 iPhone Duo(Xcode 27.1 이상, Apple silicon Mac)를 접거나 펼칩니다. |
 | [기기 재시작](/ko/testing/device-controls#restart) | 기기를 재시작합니다. 테스트 중인 빌드는 다시 설치되며 다른 앱의 데이터는 유지됩니다. |
-| [클립보드](/ko/testing/device-controls#clipboard) | 기기와 컴퓨터 사이에서 텍스트를 복사하고 붙여넣습니다. |
+| [클립보드](/ko/testing/device-controls#clipboard) | 기기와 컴퓨터 사이에서 텍스트를 복사하고 붙여넣습니다. Android는 gRPC로 연결된 에뮬레이터에서만 됩니다. 컴퓨터로 복사하려면 HTTPS나 `localhost` 같은 루프백 주소가 필요합니다. |
 | [딥 링크](/ko/testing/deep-links) | URL로 앱의 특정 화면을 엽니다. |
-| [네트워크 제어](/ko/testing/network-control) | 기기를 오프라인으로 전환하고 다시 연결합니다. |
-| [오디오](/ko/testing/audio) | 브라우저에서 기기 소리를 듣습니다. |
+| [네트워크 제어](/ko/testing/network-control) | 기기를 오프라인으로 전환하고 다시 연결합니다. iOS는 운영자가 네트워크 확장을 한 번 설치해야 합니다. |
+| [오디오](/ko/testing/audio) | 브라우저에서 기기 소리를 듣습니다. Android는 gRPC로 연결된 에뮬레이터에서만 됩니다. |
 | [스크린샷](/ko/testing/screenshots-and-recordings#screenshots) | 기기 화면을 PNG로 다운로드합니다. |
 | [녹화](/ko/testing/screenshots-and-recordings#recordings) | 기기 화면을 동영상으로 녹화하고 팀과 공유합니다. |
 | [댓글](/ko/testing/comments) | 빌드에 메모와 이미지를 남깁니다. |
 | [Flow Capture](/ko/testing/flow-capture) | 세션에서 탭하고 스와이프하고 입력한 내용을 플로우 YAML로 저장합니다. |
 | [키보드 단축키](#keyboard-shortcuts) | 자주 쓰는 동작을 키 조합 하나로 실행합니다. |
 
-버튼은 기기 오른쪽의 툴바에 용도별로 묶여 있습니다. Mac에서 지원하지 않는 기능의 버튼은 표시되지 않습니다.
+버튼은 기기 왼쪽의 툴바에 용도별로 묶여 있습니다. Mac에서 지원하지 않는 기능의 버튼은 표시되지 않습니다.
 
 ## 정보 카드 {#info-card}
 
 기기 오른쪽의 정보 카드에서 세션 상태를 확인할 수 있습니다.
 
-- **Focus**: 키 입력이 기기로 전달되는 동안 녹색으로 바뀝니다.
+- **Focus**: 키 입력이 기기로 전달되는 동안 **On**으로 바뀌고 녹색으로 표시됩니다.
 - **fps**: 수신 중인 초당 프레임 수이며 **Active**나 **Idle**과 함께 표시됩니다. 화면이 정지해 있을 때는 숫자가 낮아도 정상입니다.
 - **Steps**: [Flow Capture](/ko/testing/flow-capture) 설정에서 단계를 기록하면 **On**, 기록하지 않으면 **Off**가 표시됩니다. **Settings → Default**의 **Flow Capture** 카드에서 설정을 변경할 수 있습니다.
 - **Smooth** / **Standard**: 현재 브라우저에 적용되는 스트림 프로필입니다. **Standard**를 클릭하면 Smooth로 전환하는 데 필요한 사항을 안내하는 대화상자가 열립니다. 프로필은 [스트림 품질](/ko/operate/streaming-quality)을 참고하세요.
 
-카드 아래 탭에는 [댓글](/ko/testing/comments)(**Comments**)과 [녹화](/ko/testing/screenshots-and-recordings#recordings)(**Recordings**)가 있습니다.
+화면 오른쪽 패널의 탭에는 [댓글](/ko/testing/comments)(**Comments**)과 [녹화](/ko/testing/screenshots-and-recordings#recordings)(**Recordings**)가 있습니다.
 
 ## 키보드 단축키 {#keyboard-shortcuts}
 
-자주 쓰는 동작에는 단축키가 있습니다. <kbd>⌘</kbd> <kbd>K</kbd>로 [딥 링크](/ko/testing/deep-links) 입력란을 열고 <kbd>⌘</kbd> <kbd>S</kbd>로 [스크린샷](/ko/testing/screenshots-and-recordings#screenshots)을 찍으며 <kbd>⌘</kbd> <kbd>⇧</kbd> <kbd>Y</kbd>로 [녹화](/ko/testing/screenshots-and-recordings#recordings)를 시작하거나 중지합니다. 대시보드의 텍스트 필드에 커서가 있으면 단축키가 작동하지 않습니다. 전체 단축키는 [키보드 단축키](/ko/reference/keyboard-shortcuts#qa-session)를 참고하세요.
+자주 쓰는 동작에는 단축키가 있습니다. <kbd>⌘</kbd> <kbd>K</kbd>로 [딥 링크](/ko/testing/deep-links) 입력란을 열고 <kbd>⌘</kbd> <kbd>S</kbd>로 [스크린샷](/ko/testing/screenshots-and-recordings#screenshots)을 찍으며 <kbd>⌘</kbd> <kbd>⇧</kbd> <kbd>Y</kbd>로 [녹화](/ko/testing/screenshots-and-recordings#recordings)를 시작하거나 중지합니다. 대시보드의 텍스트 필드에 커서가 있거나 **Capture flow** 대화상자가 열려 있으면 단축키가 작동하지 않습니다. 전체 단축키는 [키보드 단축키](/ko/reference/keyboard-shortcuts#qa-session)를 참고하세요.
 
 기타 키 입력은 기기 화면을 클릭한 뒤 기기로 전달됩니다.
 
@@ -142,4 +142,4 @@ Simulator.app을 종료하는 등 tapflow 밖에서 기기를 종료했다면 �
 
 - [App Center](/ko/testing/app-center): 빌드를 선택하고 리뷰 상태를 변경하는 방법을 안내합니다.
 - [기기 조작](/ko/testing/device-controls): 터치, 버튼, 회전, 클립보드 등 기기 조작 방법을 안내합니다.
-- [스트림 품질](/ko/operate/streaming-quality): Smooth와 Standard 프로필의 차이를 안내합니다.
+- [스트림 품질](/ko/operate/streaming-quality): 스트림 프로필과 그 차이를 안내합니다.
