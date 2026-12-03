@@ -1695,7 +1695,10 @@ export class IOSAgent implements DeviceAgent, NetworkControlCapability, Posturab
         const those = rivals(r)
         if (those.length === 1) claimed.add(those[0]!)
         if (those.length < 2) continue
-        for (const s of those) s.paired = true
+        // All but the newest: its own report may still be on its way, past a later tap's down, and settled it would leave
+        // that report to the later tap (re-review of #1312).
+        const newest = those.reduce((a, b) => (b.down > a.down ? b : a))
+        for (const s of those) if (s !== newest) s.paired = true
         watch.reports.splice(watch.reports.indexOf(r), 1)
       }
       watch.reports.forEach((r, k) => {

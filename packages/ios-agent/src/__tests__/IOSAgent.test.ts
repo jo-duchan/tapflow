@@ -1127,6 +1127,42 @@ describe('IOSAgent', () => {
       browser.close()
     })
 
+    // Three quick taps at one point, no `down`, the first two reports each received past the next tap's down. Each
+    // doubtful report settles all its gestures but the newest, whose own report may still come: the second's does,
+    // and is doubted in turn, so only the third is named, by its own (re-review of #1312). Mutation: settle the newest
+    // too — the third tap is named `Second`.
+    it('leaves the newest tap open when a doubtful report is dropped, so a later report is not given to the next tap', async () => {
+      const watch = vi.spyOn(AppObserver.prototype, 'watchTouches').mockResolvedValue()
+      const queued: AppTouchReport[] = []
+      const take = vi.spyOn(AppObserver.prototype, 'takeTouches').mockImplementation(async () => queued.splice(0))
+      const sleeps = heldSleeps()
+      const { agent, browser, internals, sent } = await bootedAgent(mockSimctl(true), false, { touchPollSleep: sleeps.touchPollSleep })
+      internals.handleRelayMessage({ type: 'device:boot', sessionId: agent.sessionId!, requestId: 'rq-n', payload: { deviceId: 'dev-1', observed: true, touchObservations: true } } as never)
+      await vi.waitFor(() => expect(sent.some((m) => m.type === 'device:ready')).toBe(true), { timeout: 3000 })
+      internals.lastBundleIds.set('dev-1', 'com.app')
+      const downs: number[] = []
+      for (const id of ['first', 'second', 'third']) {
+        if (downs.length) await new Promise((r) => setTimeout(r, 5))
+        internals.handleRelayMessage({ type: 'input:touch:start', sessionId: agent.sessionId!, payload: { x: 0.4, y: 0.5 } } as never)
+        internals.handleRelayMessage({ type: 'input:touch:end', sessionId: agent.sessionId!, requestId: id } as never)
+        downs.push((internals.touchWatch.get('dev-1') as { starts: Array<{ down: number }> }).starts.at(-1)!.down)
+      }
+      expect(downs[2]! - downs[0]!).toBeGreaterThan(5)
+      const report = (seq: number, at: number, label: string) =>
+        ({ seq, at, bundle: 'com.app', observation: { point: { x: 0.41, y: 0.5 }, moving: false, element: { label, traits: 1 } } }) as AppTouchReport
+      const touched = () => (sent.filter((m) => m.type === 'capture:touched') as unknown as Array<{ requestId: string; observation: { element?: { label?: string } } }>)
+        .map((m) => [m.requestId, m.observation.element?.label])
+      // The first's after the second went down, the second's after the third went down, the third's last.
+      queued.push(report(1, downs[1]! + 1, 'First'), report(2, downs[2]! + 1, 'Second'), report(3, downs[2]! + 3, 'Third'))
+      await vi.waitFor(async () => { await wake(sleeps.pending); expect(touched()).toEqual([['third', 'Third']]) }, { timeout: 2000 })
+      for (let k = 0; k < 3; k++) await wake(sleeps.pending)
+      expect(touched()).toEqual([['third', 'Third']])
+      agent.disconnect()
+      await wake(sleeps.pending)
+      watch.mockRestore(); take.mockRestore()
+      browser.close()
+    })
+
     // The control: the same two taps, the first one's report in before the second went down. Paired by `at`, the first
     // takes it, and the second's report then has one unpaired gesture behind it, not two. Mutation: count a gesture
     // already paired as a rival — the second tap is named nothing.
