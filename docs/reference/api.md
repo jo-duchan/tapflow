@@ -596,7 +596,7 @@ File:
   attachment  image (PNG/JPEG/WebP, 5 MB by default) — optional
 ```
 
-A comment needs a non-blank `body`, an image, or both. With neither, or with no `build_id`, the response is `400`. The relay keeps an attachment only if the client names it PNG, JPEG or WebP and its bytes are a whole PNG, JPEG or WebP file. It drops any other attachment and saves the comment without it, so a comment whose only content was that attachment gets `400`. An image over the limit (5 MB by default, `TAPFLOW_MAX_COMMENT_BYTES`) is refused with `400`. An unknown build gets `404`, and a relay whose disk is full answers `507`.
+A comment needs a non-blank `body`, an image, or both. With neither, or with no `build_id`, the response is `400`. The relay keeps an attachment only if the client names it PNG, JPEG or WebP and its bytes are a whole PNG, JPEG or WebP file. It drops any other attachment and saves the comment without it, so a comment whose only content was that attachment gets `400`. An image over the limit (5 MB by default, `TAPFLOW_MAX_COMMENT_BYTES`) is refused with `400`, and the comment is not saved even when it has a `body`. An unknown build gets `404`. If the relay's disk fills up while it writes the image, the response is `507`.
 
 **Response `201`**
 
