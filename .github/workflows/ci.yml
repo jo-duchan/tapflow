@@ -6,6 +6,14 @@ on:
   pull_request:
     branches: [main]
 
+# **A new push to a PR cancels the run it replaces.** Nobody reads the result of a commit that has
+# already been superseded, and its jobs hold runners the next run is queued behind. Grouped by PR
+# number, so two PRs never cancel each other; on `main` the group is the commit and nothing is
+# cancelled, because every merge's run is the record of that merge.
+concurrency:
+  group: ci-${{ github.event.pull_request.number || github.sha }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 jobs:
   # **What `test-swift` and `docs` read, decided once so two places cannot disagree about it.**
   #
@@ -95,6 +103,26 @@ jobs:
           echo "netfilter=$changed" | tee -a "$GITHUB_OUTPUT"
           echo "docs=$docs" | tee -a "$GITHUB_OUTPUT"
 
+  # **Lint and typecheck once, not once per Node version.** Neither reads the runtime: eslint and
+  # `tsc` check the same sources against the same `@types/node` whichever Node runs them. In the
+  # single `test` job this used to sit in, the three legs each spent about two minutes on it, in
+  # series with the build and every suite.
+  static:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/setup
+        with:
+          node-version-file: .nvmrc
+          build: 'false'
+      - run: pnpm lint
+      - run: pnpm typecheck
+
   # 22 is the floor `engines.node` declares; 24 is what Docker and the release job run. Testing
   # both is what keeps the floor honest — `>=20.12.0` was declared for a year and never exercised
   # on 20.12, which is how it drifted below what undici already required.
@@ -102,13 +130,27 @@ jobs:
   # 26 is the newest LTS, which nothing here pins and a self-hoster can install today. Its leg finds a
   # break on the next line before a user's install does, and it gates the merge like the other two:
   # a leg allowed to fail would be a signal nobody reads.
+  #
+  # **Split by suite as well as by Node, because one job ran them in series on four vCPUs.** Measured
+  # on the single job this replaces (~9 min a leg): the scripts suite took 83 s before any package
+  # suite could start, and then the dashboard (203 s) shared the runner with android, ios and mcp,
+  # each starving the others. `cli` (21 s) also waited for the dashboard, because `pnpm -r` runs the
+  # graph in chunks. Each suite on its own runner removes both: the longest leg is now one suite plus
+  # the build, not the sum.
+  #
+  # The root `pnpm test` still runs all of them in order; only CI splits it. A package added to the
+  # workspace lands in `packages` without touching this file, because that leg excludes the dashboard
+  # rather than listing the rest.
   test:
     strategy:
       # Without this, a failure on 22 cancels 24 and hides whether the break is version-specific.
       fail-fast: false
       matrix:
         node: [22, 24, 26]
+        suite: [scripts, dashboard, packages]
+    name: test (${{ matrix.node }}, ${{ matrix.suite }})
     runs-on: ubuntu-latest
+    timeout-minutes: 30
     permissions:
       contents: read
     steps:
@@ -121,30 +163,20 @@ jobs:
           fetch-depth: 0
           persist-credentials: false   # runs PR-supplied code; needs no token afterwards
 
-      - uses: pnpm/action-setup@v4
-
-      - uses: actions/setup-node@v4
+      - uses: ./.github/actions/setup
         with:
           node-version: ${{ matrix.node }}
-          cache: pnpm
 
-      - run: pnpm install --frozen-lockfile
+      - if: matrix.suite == 'scripts'
+        run: pnpm test:scripts
 
-      - run: pnpm lint
+      - if: matrix.suite == 'dashboard'
+        run: pnpm --filter @tapflowio/dashboard test
 
-      - run: pnpm typecheck
-
-      # protocol first — dashboard and relay resolve its types from dist/, absent in a clean checkout
-      - run: pnpm --filter @tapflowio/protocol build
-      - run: pnpm --filter @tapflowio/agent-core build
-      - run: pnpm --filter @tapflowio/audiotap-helper build
-      # The dashboard's Flow Capture dialog imports flow-runner from its dist (#1125).
-      - run: pnpm --filter @tapflowio/flow-runner build
-      - run: pnpm --filter @tapflowio/dashboard build
-      - run: pnpm --filter @tapflowio/relay --filter @tapflowio/ios-agent --filter @tapflowio/android-agent build
-      - run: pnpm --filter tapflow --filter @tapflowio/mcp-server build
-
-      - run: pnpm test
+      # `--no-sort`: every package is already built, so a suite has nothing to wait for, and the
+      # topological chunks only hold a short suite behind a long one.
+      - if: matrix.suite == 'packages'
+        run: pnpm -r --no-sort --filter '!@tapflowio/dashboard' test --if-present
 
       # **The injected library's decisions, mutated.** Several of those cases assert that something is
       # *not* loopback, *not* blocking, *not* activated, and a test asserting absence passes when
@@ -153,7 +185,7 @@ jobs:
       #
       # Only on one leg of the matrix: the mutations judge C, and nothing about them varies with the
       # Node version.
-      - if: matrix.node == 24
+      - if: matrix.node == 24 && matrix.suite == 'packages'
         run: packages/ios-agent/mutate-nethook.sh
 
       # **Two guard cases that only root can build, run where root is available.**
@@ -178,7 +210,7 @@ jobs:
       # Last in the job: it runs as root and leaves root-owned cache under `node_modules`, which
       # nothing after it has to read. Only on one leg — this is about filesystem ownership, not Node.
       - name: The state-file guard cases that only root can build
-        if: matrix.node == 24
+        if: matrix.node == 24 && matrix.suite == 'packages'
         run: |
           set -euo pipefail
           sudo -E env "PATH=$PATH" pnpm --filter @tapflowio/ios-agent exec \
@@ -454,8 +486,8 @@ jobs:
   # **The docs build, so a dead link blocks the PR that introduces it.** Until this job only Vercel
   # built the docs, and its failure never reached a required check. VitePress's dead-link check fails
   # the build on a link to a page that does not exist; it does not look at `#fragments`, which
-  # `scripts/__tests__/docsAnchors.test.mjs` covers inside `test` — on every PR, so it also covers
-  # the docs URLs compiled into `packages/`, which a PR can break without touching `docs/`.
+  # `scripts/__tests__/docsAnchors.test.mjs` covers in `test`'s scripts leg — on every PR, so it also
+  # covers the docs URLs compiled into `packages/`, which a PR can break without touching `docs/`.
   #
   # **Gated on `changes.outputs.docs`, and cheap when it runs.** Only the docs package is installed
   # (`--filter`): the site depends on no workspace package, so nothing else needs building. Measured
@@ -486,16 +518,17 @@ jobs:
       - run: pnpm docs:build
 
   # `protect-main` requires the status check named `ci`. A matrix reports per-leg contexts
-  # (`test (22)`, `test (24)`) and never one called `ci`, so the matrix lives in `test` and this
-  # job carries the required name. Changing the matrix stays a code change — the ruleset, which
-  # is repo state outside version control and invisible to review, never has to move with it.
+  # (`test (22, scripts)`, `test (24, dashboard)`) and never one called `ci`, so the matrix lives
+  # in `test` and this job carries the required name. Changing the matrix stays a code change —
+  # the ruleset, which is repo state outside version control and invisible to review, never has to
+  # move with it.
   #
   # Both `if: always()` and the explicit assertion are load bearing. Without `always()` this job
   # is SKIPPED when `test` fails, and a skipped required check counts as passing here — that is
   # exactly how the `changeset` job below exempts bot PRs. Without the assertion it has no step
   # that can fail, so it always succeeds. Either omission makes the gate decorative.
   ci:
-    needs: [changes, test, test-relay-windows, test-swift, docs]
+    needs: [changes, static, test, test-relay-windows, test-swift, docs]
     if: always()
     runs-on: ubuntu-latest
     permissions:
@@ -518,11 +551,13 @@ jobs:
       # a dependency failure, or a mistyped `if:` — every one of which must block.
       - run: |
           echo "changes result:  ${{ needs.changes.result }} (netfilter=${{ needs.changes.outputs.netfilter }})"
+          echo "static result:   ${{ needs.static.result }}"
           echo "test result:     ${{ needs.test.result }}"
           echo "test-relay-windows result: ${{ needs['test-relay-windows'].result }}"
           echo "test-swift result: ${{ needs['test-swift'].result }}"
           echo "docs result:       ${{ needs.docs.result }} (docs=${{ needs.changes.outputs.docs }})"
           [ "${{ needs.changes.result }}" = "success" ]
+          [ "${{ needs.static.result }}" = "success" ]
           [ "${{ needs.test.result }}" = "success" ]
           [ "${{ needs['test-relay-windows'].result }}" = "success" ]
           # **A skipped `test-swift` is accepted only when the gate says why.** Loosening this to

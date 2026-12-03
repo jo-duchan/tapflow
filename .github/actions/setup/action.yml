@@ -1,0 +1,44 @@
+name: Install and build
+description: >-
+  pnpm, Node and a frozen install, then (unless `build: false`) every package in dependency order.
+  Shared by the jobs `ci.yml` splits the suite into, so the build order lives in one place.
+inputs:
+  node-version:
+    description: Node major to install. Give this or `node-version-file`.
+    default: ''
+  node-version-file:
+    description: File naming the Node version, for a job that runs what we ship rather than a matrix leg.
+    default: ''
+  build:
+    description: Build the packages after installing. `false` for jobs that only lint or typecheck.
+    default: 'true'
+runs:
+  using: composite
+  steps:
+    - uses: pnpm/action-setup@v4
+
+    - uses: actions/setup-node@v4
+      with:
+        node-version: ${{ inputs.node-version }}
+        node-version-file: ${{ inputs.node-version-file }}
+        cache: pnpm
+
+    - shell: bash
+      run: pnpm install --frozen-lockfile
+
+    # protocol first — dashboard and relay resolve its types from dist/, absent in a clean checkout.
+    # **Self-sufficient, not leaning on `pnpm typecheck`.** When everything ran in one job, `tsc -b`
+    # ran first and emitted dist/ for every referenced project; the test jobs no longer typecheck,
+    # so this chain has to build everything a test or a later build reads.
+    - if: inputs.build == 'true'
+      shell: bash
+      run: |
+        set -euo pipefail
+        pnpm --filter @tapflowio/protocol build
+        pnpm --filter @tapflowio/agent-core build
+        pnpm --filter @tapflowio/audiotap-helper build
+        # The dashboard's Flow Capture dialog imports flow-runner from its dist (#1125).
+        pnpm --filter @tapflowio/flow-runner build
+        pnpm --filter @tapflowio/dashboard build
+        pnpm --filter @tapflowio/relay --filter @tapflowio/ios-agent --filter @tapflowio/android-agent build
+        pnpm --filter tapflow --filter @tapflowio/mcp-server build
