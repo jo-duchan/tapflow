@@ -1667,9 +1667,11 @@ export class IOSAgent implements DeviceAgent, NetworkControlCapability, Posturab
       // The report nearest in time among those at the point: two quick taps at one spot must not trade reports. Timed by
       // when the touch happened (`down`), not when the app got it (`at`): a process's first touch reaches the app
       // hundreds of milliseconds late (#1296), past the down of a quick second tap at the same spot. A report goes only to
-      // the gesture whose down is nearest that time, so this wait, long enough to overlap the next tap, never takes the
-      // next tap's report, and the next tap never takes this one's.
-      const when = (r: AppTouch) => r.down ?? r.at
+      // the gesture whose down is nearest that time, so with `down` this wait, long enough to overlap the next tap, never
+      // takes the next tap's report, and the next tap never takes this one's. A report with no `down` (an app process
+      // started with an older observer) is timed by `at`, and one whose `down` is not shortly before its `at` (a clock
+      // the observer misread) is too: trusted, it would leave the report unpaired rather than paired by `at`.
+      const when = (r: AppTouch) => r.down !== undefined && r.at - r.down >= 0 && r.at - r.down < TOUCH_REPORT_SKEW_MS ? r.down : r.at
       const near = (r: AppTouch, p: { x: number; y: number }) =>
         Math.abs(r.observation.point.x - p.x) < TOUCH_REPORT_NEAR && Math.abs(r.observation.point.y - p.y) < TOUCH_REPORT_NEAR
       let i = -1
@@ -1677,7 +1679,8 @@ export class IOSAgent implements DeviceAgent, NetworkControlCapability, Posturab
         if (!near(r, start)) return
         const d = Math.abs(when(r) - start.at)
         if (d >= TOUCH_REPORT_SKEW_MS) return
-        if (watch.starts.some((s) => s.down !== start.at && near(r, s) && Math.abs(when(r) - s.down) < d)) return
+        // Strictly nearer: this gesture's own start is at `d` exactly, so it never excludes itself.
+        if (watch.starts.some((s) => near(r, s) && Math.abs(when(r) - s.down) < d)) return
         if (i < 0 || d < Math.abs(when(watch.reports[i]!) - start.at)) i = k
       })
       if (i >= 0) {
