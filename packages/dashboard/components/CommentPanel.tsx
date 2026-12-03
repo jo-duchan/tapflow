@@ -120,10 +120,14 @@ export function CommentPanel({ buildId }: Props) {
     try {
       const res = await fetch('/api/v1/comments', { method: 'POST', credentials: 'include', body: form })
       if (!res.ok) {
-        // A refusal (4xx) comes back the same however often it is sent, so it is reported with the relay's reason
-        // rather than as something to try again (#1306). Anything else may pass on a second try.
-        const said = res.status < 500 ? ((await res.json().catch(() => null)) as { error?: unknown } | null)?.error : undefined
-        if (typeof said === 'string' && said) refusal = said
+        // A refusal (4xx) comes back the same however often it is sent, and so does a relay out of disk space (507)
+        // until someone frees it: both are reported with the relay's reason rather than as something to try again
+        // (#1306). A signed-out session's reason is a protocol word, so it is said plainly. Anything else may pass on a
+        // second try.
+        const final = res.status < 500 || res.status === 507
+        const said = final ? ((await res.json().catch(() => null)) as { error?: unknown } | null)?.error : undefined
+        if (res.status === 401) refusal = 'sign in again to post it'
+        else if (typeof said === 'string' && said) refusal = said
         throw new Error(String(res.status))
       }
       setBody(''); setFile(null); setFileError(''); load()

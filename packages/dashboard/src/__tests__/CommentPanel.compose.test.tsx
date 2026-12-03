@@ -75,11 +75,13 @@ describe('CommentPanel — posting', () => {
   })
 
   // A refusal is sent again unchanged, so "try again" would be wrong advice; the relay's reason is not.
-  // Mutation: drop the reason from the toast, or read it from a 5xx too.
+  // Mutation: drop the reason from the toast, or read it from every 5xx, or from none.
   it.each([
     [400, 'Attachment exceeds the upload size limit', 'Could not post the comment: Attachment exceeds the upload size limit'],
     [404, 'Build not found', 'Could not post the comment: Build not found'],
     [500, 'Could not save the comment', 'Could not post the comment. Try again.'],
+    [507, 'Not enough free disk space for this upload', 'Could not post the comment: Not enough free disk space for this upload'],
+    [401, 'Unauthorized', 'Could not post the comment: sign in again to post it'],
     [400, undefined, 'Could not post the comment. Try again.'],
   ])('reports a %i refusal saying %s as %s', async (status, error, shown) => {
     post = async () => ({ ok: false, status, json: async () => (error === undefined ? {} : { error }) })

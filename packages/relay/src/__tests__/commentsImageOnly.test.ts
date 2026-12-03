@@ -80,6 +80,7 @@ describe('POST /api/v1/comments: text, an image, or both', () => {
   })
 
   beforeEach(async () => {
+    getDb().prepare('DELETE FROM comment_attachments').run()
     getDb().prepare('DELETE FROM comments').run()
     uploadsDir = fs.mkdtempSync(path.join(os.tmpdir(), 'tapflow-comments-image-uploads-'))
     server = new RelayServer({ port: 0, uploadsDir })
@@ -128,6 +129,29 @@ describe('POST /api/v1/comments: text, an image, or both', () => {
     expect(r.status).toBe(400)
     expect(stored().n).toBe(0)
     expect(leftover()).toEqual([])
+  })
+
+  // An empty file of an allowed type is not an image: stored, the whole comment would be a broken picture.
+  it('refuses an empty image with no text, and does not keep it', async () => {
+    const empty: Part = { name: 'attachment', filename: 'empty.png', contentType: 'image/png', data: Buffer.alloc(0) }
+    const r = await post(port, [{ name: 'build_id', data: buildId }, empty], cookie)
+    expect(r.status).toBe(400)
+    expect(stored().n).toBe(0)
+    expect(leftover()).toEqual([])
+  })
+
+  // One attachment a comment: a second file part used to replace the first in the handler's state, leaving the
+  // first written to disk with no row and nothing to remove it.
+  it('keeps only the first of two images, and nothing else on disk', async () => {
+    // Told apart by their bytes: file names come from the clock, so two parts in one millisecond share a name and the
+    // count of files on disk alone passes by luck.
+    const second: Part = { name: 'attachment', filename: 'second.png', contentType: 'image/png', data: Buffer.alloc(64, 0x43) }
+    const r = await post(port, [{ name: 'build_id', data: buildId }, png(), second], cookie)
+    expect(r.status).toBe(201)
+    const rows = getDb().prepare('SELECT file_path FROM comment_attachments').all() as { file_path: string }[]
+    expect(rows).toHaveLength(1)
+    expect(fs.readFileSync(rows[0].file_path)).toEqual(Buffer.alloc(64, 0x42))
+    expect(leftover()).toHaveLength(1)
   })
 
   it('refuses a comment with no build, and does not keep its image', async () => {

@@ -82,6 +82,9 @@ export function handleCreateComment(
     stream.on('error', () => {})
     const allowed = ['image/png', 'image/jpeg', 'image/webp']
     if (!allowed.includes(info.mimeType)) { stream.resume(); return }
+    // One attachment a comment. A second part replaced the first in this state, so the first stayed on disk with no
+    // row and nothing to remove it.
+    if (attachmentPath) { stream.resume(); return }
     const ext = { 'image/png': '.png', 'image/jpeg': '.jpg', 'image/webp': '.webp' }[info.mimeType]!
     const fileName = `${Date.now()}${ext}`
     attachmentPath = path.join(uploadsDir, 'comments', fileName)
@@ -97,9 +100,19 @@ export function handleCreateComment(
     // 쓰기 완료를 기다린 뒤 삭제해야 잘린 파일이 디스크에 남지 않는다.
     const writeError = await writePromise.then(() => null, (err: unknown) => err)
     if (writeError instanceof StorageFullError) return json(res, 507, { error: writeError.message })
+    // Any other failed write: `pipeUpload` removed the file. Said here, or the comment would be saved without the image
+    // the person attached (and, image-only, refused as if nothing had been sent).
+    if (writeError) return json(res, 500, { error: 'Could not save the attachment' })
     if (sizeError) {
       if (attachmentPath) unlinkSafe(attachmentPath, 'rejected attachment')
       return json(res, 400, { error: 'Attachment exceeds the upload size limit' })
+    }
+    // An empty file is not an image: kept, an image-only comment would be a broken picture. Read without throwing: this
+    // listener is async, and a throw in it is an unhandled rejection, which exits the relay.
+    const attachmentSize = (() => { try { return attachmentPath ? fs.statSync(attachmentPath).size : 0 } catch { return 0 } })()
+    if (attachmentPath && attachmentSize === 0) {
+      unlinkSafe(attachmentPath, 'empty attachment')
+      attachmentPath = ''
     }
     // Text, an image, or both: a screenshot is often the whole comment (#1306). An attachment of a type
     // not allowed above was never saved, so it does not count as one here.
