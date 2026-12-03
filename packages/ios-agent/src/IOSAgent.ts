@@ -62,6 +62,8 @@ const TOUCH_REPORT_POLL_MS = 50
 const TOUCH_REPORT_KEEP_MS = 5_000
 const TOUCH_REPORT_SKEW_MS = 1_500
 const TOUCH_REPORT_NEAR = 0.03
+// How near a report's `down` is to a gesture's own to be that gesture's, whatever the app's delay: within 5 ms measured.
+const TOUCH_DOWN_AGREE_MS = 100
 // A recorded device whose dispatch log, once it has spoken, places none of this many gestures in a row has likely met an
 // iOS that words the line differently: said once, since landings then simply stop, which is what they were before.
 const LANDING_SILENT_WARN = 10
@@ -1670,12 +1672,15 @@ export class IOSAgent implements DeviceAgent, NetworkControlCapability, Posturab
       // hundreds of milliseconds late (#1296), past the down of a quick second tap at the same spot. A report goes only to
       // the gesture whose down is nearest that time, so with `down` this wait, long enough to overlap the next tap, never
       // takes the next tap's report, and the next tap never takes this one's. A report with no `down` (an app process
-      // started with an older observer) is timed by `at`, and one whose `down` is not shortly before its `at` (a clock
-      // the observer misread) is too: trusted, it would leave the report unpaired rather than paired by `at`.
-      const timed = (r: AppTouch): r is AppTouch & { down: number } => r.down !== undefined && r.at - r.down >= 0 && r.at - r.down < TOUCH_REPORT_SKEW_MS
-      const when = (r: AppTouch) => timed(r) ? r.down : r.at
+      // started with an older observer) is timed by `at`, and so is one whose `down` is after its `at`, or long before it and
+      // no gesture's (a clock the observer misread): trusted, it would leave the report unpaired rather than paired by `at`.
       const near = (r: AppTouch, p: { x: number; y: number }) =>
         Math.abs(r.observation.point.x - p.x) < TOUCH_REPORT_NEAR && Math.abs(r.observation.point.y - p.y) < TOUCH_REPORT_NEAR
+      // A misread clock is told from a late delivery by whether `down` is a gesture's (CodeRabbit, #1312): an app stalled
+      // past the skew still got a `down` that agrees with the one the agent noted, which a misread does not.
+      const timed = (r: AppTouch): r is AppTouch & { down: number } => r.down !== undefined && r.at - r.down >= 0
+        && (r.at - r.down < TOUCH_REPORT_SKEW_MS || watch.starts.some((s) => near(r, s) && Math.abs(r.down! - s.down) < TOUCH_DOWN_AGREE_MS))
+      const when = (r: AppTouch) => timed(r) ? r.down : r.at
       let i = -1
       // A gesture that began after the app got a report did not cause it (CodeRabbit, #1312): it neither takes the report
       // nor keeps it from the gesture that did. A start is noted as its down is written to the helper, so a report the
@@ -1774,10 +1779,10 @@ export class IOSAgent implements DeviceAgent, NetworkControlCapability, Posturab
    * A recorded gesture's down, in the timeline its report and its landing are paired by. Kept well past what a landing
    * waits for: a tap every 100 ms for `MAX_DISPATCH_LAG_MS` is 30, and one dropped from here is never placed.
    */
-  private noteDown(deviceId: string, x: number, y: number): void {
+  private noteDown(deviceId: string, x: number, y: number, down: number): void {
     const watch = this.touchWatch.get(deviceId)
     if (!watch) return
-    watch.starts.push({ x, y, down: Date.now() })
+    watch.starts.push({ x, y, down })
     if (watch.starts.length > TOUCH_STARTS_KEEP) watch.starts.shift()
   }
 
@@ -2813,8 +2818,11 @@ export class IOSAgent implements DeviceAgent, NetworkControlCapability, Posturab
         if (!state) break
         this.ensureTouchHelper(state)
         const { x, y } = msg.payload as { x: number; y: number }
+        // Read before the down is written (CodeRabbit, #1312): the agent descheduled after it, the app could get the touch
+        // before a later reading, and the pairing would refuse the gesture's own report as one from before it began.
+        const down = this.touchClock()
         state.touchHelper?.touchStart(x, y)
-        this.noteDown(state.deviceId, x, y)
+        this.noteDown(state.deviceId, x, y, down)
         break
       }
       case 'input:touch:move': {
@@ -2859,9 +2867,10 @@ export class IOSAgent implements DeviceAgent, NetworkControlCapability, Posturab
         if (!state) break
         this.ensureTouchHelper(state)
         const { f0, f1 } = msg.payload as { f0: { x: number; y: number }; f1: { x: number; y: number } }
+        const down = this.touchClock()
         state.touchHelper?.pinchStart(f0.x, f0.y, f1.x, f1.y)
         // In the timeline though a pinch is not placed: its events must not be taken for the gesture before it.
-        this.noteDown(state.deviceId, f0.x, f0.y)
+        this.noteDown(state.deviceId, f0.x, f0.y, down)
         break
       }
       case 'input:pinch:move': {

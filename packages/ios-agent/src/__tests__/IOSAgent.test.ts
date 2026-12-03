@@ -1087,6 +1087,78 @@ describe('IOSAgent', () => {
       browser.close()
     })
 
+    // An app whose main thread stalled got the first tap's touch past the skew, after a second tap at the same spot went
+    // down (CodeRabbit, #1312). Its `down` agrees with the first tap's, so it is the first's: timed by `at` instead, it is
+    // nearer the second. Mutation: fall back to `at` for any `down` that old — the second tap is named `Open`.
+    it('pairs a report the app got after a long stall by its touch time when that time is a tap\'s', async () => {
+      const watch = vi.spyOn(AppObserver.prototype, 'watchTouches').mockResolvedValue()
+      const queued: AppTouchReport[] = []
+      const take = vi.spyOn(AppObserver.prototype, 'takeTouches').mockImplementation(async () => queued.splice(0))
+      const sleeps = heldSleeps()
+      let ahead = 0
+      const { agent, browser, internals, sent } = await bootedAgent(mockSimctl(true), false, {
+        touchPollSleep: sleeps.touchPollSleep, touchClock: () => Date.now() + ahead,
+      })
+      internals.handleRelayMessage({ type: 'device:boot', sessionId: agent.sessionId!, requestId: 'rq-st', payload: { deviceId: 'dev-1', observed: true, touchObservations: true } } as never)
+      await vi.waitFor(() => expect(sent.some((m) => m.type === 'device:ready')).toBe(true), { timeout: 3000 })
+      internals.lastBundleIds.set('dev-1', 'com.app')
+      const starts = () => (internals.touchWatch.get('dev-1') as { starts: Array<{ down: number }> }).starts
+      internals.handleRelayMessage({ type: 'input:touch:start', sessionId: agent.sessionId!, payload: { x: 0.4, y: 0.5 } } as never)
+      internals.handleRelayMessage({ type: 'input:touch:end', sessionId: agent.sessionId!, requestId: 'first' } as never)
+      await vi.waitFor(() => expect(sleeps.pending.length).toBe(1), { timeout: 2000 })
+      const firstDown = starts().at(-1)!.down
+      // A second on: inside the first tap's wait.
+      ahead = 1_000
+      internals.handleRelayMessage({ type: 'input:touch:start', sessionId: agent.sessionId!, payload: { x: 0.4, y: 0.5 } } as never)
+      internals.handleRelayMessage({ type: 'input:touch:end', sessionId: agent.sessionId!, requestId: 'second' } as never)
+      await vi.waitFor(() => expect(sleeps.pending.length).toBe(2), { timeout: 2000 })
+      const secondDown = starts().at(-1)!.down
+      expect(secondDown - firstDown).toBeGreaterThanOrEqual(1_000)
+      // Touched 2 ms after the first down, got 1.6 s later, 0.6 s after the second down.
+      queued.push({ seq: 1, at: firstDown + 1_600, down: firstDown + 2, bundle: 'com.app', observation: { point: { x: 0.41, y: 0.5 }, moving: false, element: { label: 'Open', traits: 1 } } } as AppTouchReport)
+      const touched = () => (sent.filter((m) => m.type === 'capture:touched') as unknown as Array<{ requestId: string; observation: { element?: { label?: string } } }>)
+        .map((m) => [m.requestId, m.observation.element?.label])
+      await vi.waitFor(async () => { await wake(sleeps.pending); expect(touched()).toEqual([['first', 'Open']]) }, { timeout: 2000 })
+      agent.disconnect()
+      await wake(sleeps.pending)
+      watch.mockRestore(); take.mockRestore()
+      browser.close()
+    })
+
+    // The agent descheduled between writing a down and noting it: the app got the touch before the note would read the
+    // clock (CodeRabbit, #1312). The down is noted as read before the write, so the report is the gesture's own.
+    // Mutation: read the clock after the write — the report counts as from before the gesture and nothing is named.
+    it('pairs a report the app got before the agent resumed from writing the down', async () => {
+      const watch = vi.spyOn(AppObserver.prototype, 'watchTouches').mockResolvedValue()
+      const queued: AppTouchReport[] = []
+      const take = vi.spyOn(AppObserver.prototype, 'takeTouches').mockImplementation(async () => queued.splice(0))
+      const sleeps = heldSleeps()
+      let ahead = 0
+      const { agent, browser, internals, sent } = await bootedAgent(mockSimctl(true), false, {
+        touchPollSleep: sleeps.touchPollSleep, touchClock: () => Date.now() + ahead,
+      })
+      internals.handleRelayMessage({ type: 'device:boot', sessionId: agent.sessionId!, requestId: 'rq-ds', payload: { deviceId: 'dev-1', observed: true, touchObservations: true } } as never)
+      await vi.waitFor(() => expect(sent.some((m) => m.type === 'device:ready')).toBe(true), { timeout: 3000 })
+      internals.lastBundleIds.set('dev-1', 'com.app')
+      const helper = MockTouchHelper.mock.results.at(-1)!.value as { touchStart: { mockImplementationOnce: (f: () => boolean) => void } }
+      // The write takes 10 ms of the agent's time.
+      helper.touchStart.mockImplementationOnce(() => { ahead += 10; return true })
+      const before = Date.now() + ahead
+      internals.handleRelayMessage({ type: 'input:touch:start', sessionId: agent.sessionId!, payload: { x: 0.4, y: 0.5 } } as never)
+      internals.handleRelayMessage({ type: 'input:touch:end', sessionId: agent.sessionId!, requestId: 'tap' } as never)
+      await vi.waitFor(() => expect(sleeps.pending.length).toBe(1), { timeout: 2000 })
+      // Got by the app 2 ms into the write.
+      queued.push({ seq: 1, at: before + 2, down: before + 1, bundle: 'com.app', observation: { point: { x: 0.41, y: 0.5 }, moving: false, element: { label: 'Open', traits: 1 } } } as AppTouchReport)
+      await vi.waitFor(async () => {
+        await wake(sleeps.pending)
+        expect(sent.find((m) => m.type === 'capture:touched')).toMatchObject({ requestId: 'tap', observation: { element: { label: 'Open' } } })
+      }, { timeout: 2000 })
+      agent.disconnect()
+      await wake(sleeps.pending)
+      watch.mockRestore(); take.mockRestore()
+      browser.close()
+    })
+
     // Without `down` (an app process started with an older observer), `at` cannot tell a first touch's late report from
     // the second tap's own: CodeRabbit's sequence on #1312, `Open` from the first received after the second went down,
     // then `Confirm`. `Open` is dropped, never the second's; it settles both taps, so `Confirm` after it is not doubted

@@ -470,8 +470,10 @@ observer answers in the runner's own shapes, so `toKeyboardState` and `toFocused
   mini iOS 27.0, #1296). `at` is 2–25 ms later for most touches, but **a process's first touch reached the app 67–203 ms
   late** on a loaded iOS 27.0, after the down of a second tap 150 ms behind it at the same spot. By `at` that report is
   the second tap's, so a report goes only to the gesture whose down is nearest its `down` — among gestures begun before
-  the app got it, since one begun after cannot have caused it — and the agent waits up to
-  1.5 s after the lift for it (`TOUCH_REPORT_WAIT_MS`). **A report with no usable `down`** (an app process started with
+  the app got it, since one begun after cannot have caused it; the agent notes its down just before writing it, so it is
+  never after the app's — and the agent waits up to
+  1.5 s after the lift for it (`TOUCH_REPORT_WAIT_MS`). A `down` more than 1.5 s before `at` is trusted only if it
+  agrees (within 100 ms) with a gesture's: an app stalled that long, not a clock misread. **A report with no usable `down`** (an app process started with
   an older observer keeps it until relaunched) is paired by `at`, unless two gestures at its point began before it with
   neither yet paired: `at` cannot tell the first's late report from the second's own, so it is dropped and every gesture
   but the newest (whose own report may still come) counts as settled — left open, they would make every later report
