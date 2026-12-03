@@ -731,7 +731,18 @@ describe('AdbWrapper', () => {
       await wrapper.openUrl('emulator-5554', 'myapp://home')
       expect(runner.exec).toHaveBeenCalledWith(
         '-s', 'emulator-5554', 'shell', 'am', 'start',
-        '-a', 'android.intent.action.VIEW', '-d', 'myapp://home',
+        '-a', 'android.intent.action.VIEW', '-d', "'myapp://home'",
+      )
+    })
+
+    // #1307: unquoted, the device shell read `&` as "run in background" and the intent got `myapp://search?a=1`.
+    it('quotes the url for the device shell so `&`, spaces and quotes reach am start whole', async () => {
+      const runner = mockRunner()
+      const wrapper = new AdbWrapper(runner)
+      await wrapper.openUrl('emulator-5554', "myapp://search?a=1&b=2 it's ok")
+      expect(runner.exec).toHaveBeenCalledWith(
+        '-s', 'emulator-5554', 'shell', 'am', 'start',
+        '-a', 'android.intent.action.VIEW', '-d', `'myapp://search?a=1&b=2 it'\\''s ok'`,
       )
     })
   })
