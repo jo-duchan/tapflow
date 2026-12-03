@@ -312,7 +312,7 @@ API 토큰은 설정 파일이 아니라 `tapflow init`이 데이터 디렉터�
   data/                 ← 릴레이 런타임 상태
     tapflow.db          ← SQLite 데이터베이스
     jwt-secret          ← 설치별 서명 키
-    .env                ← DNS 자동 발급을 쓸 때의 자격 증명
+    .env                ← DNS 업체로 인증서를 발급할 때의 자격 증명
     uploads/
       builds/           ← .app.zip, .tar.gz, .apk 파일
       avatars/

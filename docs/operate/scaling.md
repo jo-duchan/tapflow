@@ -51,7 +51,7 @@ The agent name is Node's `os.hostname()`, which on macOS is usually the local ho
 
 ## Simulators per Mac
 
-iOS Simulator and Android Emulator are memory-intensive. Each Mac can typically run 2–4 simultaneously depending on available RAM.
+iOS simulators and Android emulators use a lot of memory, so how many can run at once depends on the Mac's memory and CPU. tapflow sets no fixed number.
 
 Simulators are booted and managed through the dashboard. The agent reports every available device to the relay, booted or not, and boots one on demand when a teammate starts a session.
 

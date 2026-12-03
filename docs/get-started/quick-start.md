@@ -10,7 +10,7 @@ description: The operator's tutorial. Install tapflow on one Mac, create the adm
 Install tapflow on one Mac and tap your own build's screen in the browser. The last step invites a teammate to test the same build. If someone on your team sent you an invite link, you need nothing installed: go to [For teammates](/get-started/teammates).
 
 ::: info Before you begin
-- **An Apple Silicon (M-series) Mac**: Intel Macs are not supported. See [Requirements](/operate/requirements) for the supported macOS and Xcode versions.
+- **An Apple Silicon (M-series) Mac**: Intel Macs are not supported. See [Requirements](/operate/requirements) for the macOS and Xcode versions tapflow is tested on.
 - **Node.js 22 or later**
 - **The Mac's administrator password**: `tapflow setup` asks for your sudo password when it installs Homebrew and the JDK, and while it finishes setting up Xcode.
 - **An Apple account**: you sign in with one to download Xcode, from the App Store or from Apple's developer site.

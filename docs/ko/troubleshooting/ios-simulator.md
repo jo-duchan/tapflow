@@ -28,7 +28,7 @@ arm64 전용이라 macOS가 실행을 거부하고(`EBADARCH`), Node가 그것�
 
 Intel 지원은 가능하고 [#464](https://github.com/jo-duchan/tapflow/issues/464)에서 다루고 있습니다.
 유니버설 빌드가 필요하고 메인테이너가 갖고 있지 않은 하드웨어에서 검증해야 해서 예정에는 없습니다.
-[시스템 요구사항](/ko/operate/requirements#에이전트)도 참고하세요.
+[시스템 요구사항](/ko/operate/requirements#ios)도 참고하세요.
 
 `uname -m`이 `arm64`를 출력하면 다른 문제입니다. 헬퍼 파일이 없거나 실행 권한이 없을 때도 같은
 메시지가 나오므로, 에이전트 패키지가 온전히 설치됐는지 확인하세요.

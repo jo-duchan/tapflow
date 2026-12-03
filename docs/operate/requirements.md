@@ -1,58 +1,44 @@
+---
+title: Requirements
+description: "What the relay host, the machine that runs the devices and a teammate's browser need: Node.js 22, an Apple silicon Mac with Xcode for iOS, the Android SDK on a Mac or a Windows PC for Android, and the macOS and Xcode versions tapflow is tested on."
+---
+
 # Requirements
 
-## Relay Server
+tapflow has three parts, and they can run on separate machines or on one: the relay (the tapflow server that serves the dashboard), the tapflow agent on the machine that runs the devices (a Mac, or a Windows PC for Android only), and the browser a teammate opens the dashboard in.
 
-- Node.js ≥ 22
-- macOS or any server OS (the relay only routes traffic)
-- ~512 MB RAM, 1 vCPU is sufficient
+## Relay {#relay-server}
 
-## Agent
+- Node.js 22 or later.
+- Any OS that runs Node.js, macOS included. The relay does not run devices, so it needs no Xcode, no emulator and no Apple silicon.
+- To read an Android build's app name, version and package name when it is uploaded, the relay host needs `aapt` from the Android SDK build-tools. Without it, an `.apk` uploaded to a specific app is refused, and one uploaded without an app is filed under an unknown app.
+- On a relay host without `lipo` (Linux, for instance), the relay cannot check that an uploaded iOS build includes a simulator build. A build made only for real devices is then accepted and fails when it is installed.
 
-The agent runs on macOS. iOS and Android can run together on the same Mac. For Android alone, it can also run on Windows ([Windows](#windows)).
+## The machine that runs the devices {#agent}
 
-- On a Mac: macOS on **Apple Silicon** (M-series)
-- Node.js ≥ 22
+The tapflow agent starts the simulators and emulators and streams them to the relay. It needs Node.js 22 or later on any machine. A Mac can run iOS and Android together; a Windows PC runs Android only.
 
-::: warning Intel Macs are not supported
-The agent ships native helper binaries built for arm64 only, so an Intel (x86_64) Mac cannot run them.
-Opening a build fails with a generic `spawn unknown error`.
+### iOS (Mac) {#ios}
 
-Apple Silicon is what tapflow has been developed and verified against. Intel support is possible and
-tracked in [#464](https://github.com/jo-duchan/tapflow/issues/464), but it is not scheduled — it needs
-a universal build plus verification on hardware the maintainers do not have.
+- An Apple silicon Mac. The agent's iOS helper programs are built for arm64 only, so an Intel Mac cannot run iOS simulators with tapflow. Intel support is tracked in [#464](https://github.com/jo-duchan/tapflow/issues/464) and not scheduled.
+- Xcode, with an iOS simulator runtime installed.
+- tapflow is tested on macOS 26 and 27 with Xcode 26 and 27. The agent does not check the version, but other versions are not tested, so when a new one comes out, stay on a tested version until tapflow supports it.
 
-The relay has no such constraint. Only a Mac running the **agent** needs Apple Silicon.
-:::
+### Android (Mac) {#android}
 
-### iOS
-
-- macOS 26 (26.x) or 27 (27.x)
-- Xcode 26 (26.x) or 27 (27.x) with iOS Simulator Runtime installed
-
-::: tip Newer versions
-When a new major version (e.g. Xcode 28) is released, supporting it is our top priority. Until that support lands, please stay on the verified versions above.
-:::
-
-### Android
-
-- Android SDK (`adb` in `$PATH` or `ANDROID_HOME` set)
-- An AVD using `google_apis/arm64-v8a` system image (android-35)
+- tapflow is tested on Apple silicon Macs. Android on an Intel Mac is not tested.
+- The Android SDK, with `adb` and the `emulator` tool. tapflow looks for it in `ANDROID_HOME`, `ANDROID_SDK_ROOT`, `~/Library/Android/sdk` and on `PATH`.
+- An Android Virtual Device (AVD). `tapflow setup android` creates AVDs from the android-35 `google_apis` image, `arm64-v8a` on Apple silicon.
 
 ### Windows (Android only) {#windows}
 
-If you use only Android emulators, the agent can also run on Windows. This is community-supported: it was added by an outside contribution, and the maintainers do not test on Windows.
+If you use only Android emulators, the agent can also run on Windows. Windows is community-supported: the maintainers do not test on it.
 
-- `tapflow doctor` looks for the Android SDK in `ANDROID_HOME` and in `%LOCALAPPDATA%\Android\Sdk`.
-- `tapflow setup android` works only on macOS. On Windows, set up the Android SDK and an emulator (AVD) yourself.
-- iOS simulators run only on macOS.
-- On an x86_64 PC, the AVD needs an `x86_64` system image rather than `arm64-v8a`.
-- Booting and streaming an emulator on Windows has not been verified yet. What has been is that `tapflow doctor` finds the SDK and the AVDs, and that `tapflow start` serves the relay and the agent registers.
+- An x64 PC. The Android Emulator does not run on Windows on Arm, so `tapflow setup android` refuses to set up Android there.
+- `tapflow setup android` installs a JDK, the Android SDK and the AVDs, and checks hardware acceleration. The AVDs use an `x86_64` system image.
+- `tapflow doctor` looks for the SDK in `ANDROID_HOME`, `ANDROID_SDK_ROOT` and `%LOCALAPPDATA%\Android\Sdk`.
+- The encoder a Mac uses for the Android stream does not run on Windows, so the agent streams through its fallback path there. Starting and streaming an emulator on Windows has not been verified.
 
-## Dashboard
+## Browser {#dashboard}
 
-- Any modern browser (Chrome, Firefox, Safari, Edge)
-- No extensions or plugins required
-
-::: tip When using Tailscale tunnel
-Every device that needs dashboard access must have Tailscale installed. → [Tailscale setup](/operate/external-access#tailscale-recommended)
-:::
+Teammates need a current version of any common browser. If you set up [Tailscale](/operate/external-access#tailscale-recommended) for access from outside the office, each teammate's computer also needs Tailscale.

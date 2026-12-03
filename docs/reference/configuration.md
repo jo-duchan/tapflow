@@ -306,7 +306,7 @@ The install directory is laid out as follows. `tapflow init` writes `tapflow.con
   data/                 ← relay runtime state
     tapflow.db          ← SQLite database
     jwt-secret          ← per-install signing key
-    .env                ← credentials, when DNS auto-issue is used
+    .env                ← credentials, when a DNS provider issues the certificate
     uploads/
       builds/           ← .app.zip, .tar.gz and .apk files
       avatars/
