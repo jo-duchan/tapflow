@@ -471,7 +471,10 @@ observer answers in the runner's own shapes, so `toKeyboardState` and `toFocused
   late** on a loaded iOS 27.0, after the down of a second tap 150 ms behind it at the same spot. By `at` that report is
   the second tap's, so a report goes only to the gesture whose down is nearest its `down` — among gestures begun before
   the app got it, since one begun after cannot have caused it — and the agent waits up to
-  1.5 s after the lift for it (`TOUCH_REPORT_WAIT_MS`). The verdict below still matches by `at`, which names the touch.
+  1.5 s after the lift for it (`TOUCH_REPORT_WAIT_MS`). **A report with no usable `down`** (an app process started with
+  an older observer keeps it until relaunched) is paired by `at`, unless two gestures at its point began before it with
+  neither yet paired: `at` cannot tell the first's late report from the second's own, so it names neither. The verdict
+  below still matches by `at`, which names the touch.
   **Cost, measured on Food Truck (iOS 26.5):** the hit test is the cost — 10–30 ms the first time on a screen, 3–5 ms
   after — so one is run 0.7 s after a touch lifts and after the app becomes active, when nothing moves (a touch cancels
   it), and the touch-down's own costs under 5.5 ms; the file is written off the main queue. Frame-count comparisons over

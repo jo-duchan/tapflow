@@ -70,8 +70,9 @@ const TOUCH_STARTS_KEEP = 32
 /** A device whose touches are watched while a person is recorded (record-time observation). */
 interface TouchWatch {
   since: number
-  /** The gestures sent there, newest last: a touch's and a pinch's down, and its up once sent. */
-  starts: Array<{ x: number; y: number } & GestureSpan>
+  /** The gestures sent there, newest last: a touch's and a pinch's down, and its up once sent; `paired` once a report
+   * was paired with it. */
+  starts: Array<{ x: number; y: number; paired?: boolean } & GestureSpan>
   /** The app's touch-down reports not yet paired with a gesture, and its verdicts by touch. */
   reports: AppTouch[]
   ends: Map<string, AppTouchEnd>
@@ -1671,7 +1672,8 @@ export class IOSAgent implements DeviceAgent, NetworkControlCapability, Posturab
       // takes the next tap's report, and the next tap never takes this one's. A report with no `down` (an app process
       // started with an older observer) is timed by `at`, and one whose `down` is not shortly before its `at` (a clock
       // the observer misread) is too: trusted, it would leave the report unpaired rather than paired by `at`.
-      const when = (r: AppTouch) => r.down !== undefined && r.at - r.down >= 0 && r.at - r.down < TOUCH_REPORT_SKEW_MS ? r.down : r.at
+      const timed = (r: AppTouch): r is AppTouch & { down: number } => r.down !== undefined && r.at - r.down >= 0 && r.at - r.down < TOUCH_REPORT_SKEW_MS
+      const when = (r: AppTouch) => timed(r) ? r.down : r.at
       const near = (r: AppTouch, p: { x: number; y: number }) =>
         Math.abs(r.observation.point.x - p.x) < TOUCH_REPORT_NEAR && Math.abs(r.observation.point.y - p.y) < TOUCH_REPORT_NEAR
       let i = -1
@@ -1679,8 +1681,14 @@ export class IOSAgent implements DeviceAgent, NetworkControlCapability, Posturab
       // nor keeps it from the gesture that did. A start is noted as its down is written to the helper, so a report the
       // gesture caused always reaches the app after it (1.1–204 ms, measured).
       const began = (down: number, r: AppTouch) => down <= r.at
+      // Timed by `at` alone, a report two unpaired gestures at its point began before is ambiguous: a first touch's report
+      // received after the second tap's down is nearer the second by `at` (CodeRabbit, #1312). It goes to neither — an
+      // unnamed step falls back to the tree or its point, a misnamed one is a wrong flow. One whose gesture before was
+      // already paired, or alone at its point, still pairs by `at`.
+      const ambiguous = (r: AppTouch) => !timed(r)
+        && watch.starts.filter((s) => !s.paired && began(s.down, r) && r.at - s.down < TOUCH_REPORT_SKEW_MS && near(r, s)).length > 1
       watch.reports.forEach((r, k) => {
-        if (!near(r, start) || !began(start.at, r)) return
+        if (!near(r, start) || !began(start.at, r) || ambiguous(r)) return
         const d = Math.abs(when(r) - start.at)
         if (d >= TOUCH_REPORT_SKEW_MS) return
         // Strictly nearer: this gesture's own start is at `d` exactly, so it never excludes itself.
@@ -1688,6 +1696,8 @@ export class IOSAgent implements DeviceAgent, NetworkControlCapability, Posturab
         if (i < 0 || d < Math.abs(when(watch.reports[i]!) - start.at)) i = k
       })
       if (i >= 0) {
+        const own = watch.starts.find((s) => s.down === start.at && s.x === start.x && s.y === start.y)
+        if (own) own.paired = true
         const [report] = watch.reports.splice(i, 1)
         this.sendMsg({ type: 'capture:touched', sessionId, requestId, observation: { ...report!.observation, seq: report!.seq } })
         await this.reportTouchEnd(sessionId, deviceId, requestId, report!)
