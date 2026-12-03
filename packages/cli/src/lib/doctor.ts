@@ -116,7 +116,7 @@ function buildNetFilterChecks(): DoctorCheck[] {
         label: 'Network filter',
         ok: false,
         warn: true,
-        detail: `Running ${s.activatedExt}, but the app it came from is gone from /Applications. Reinstall it from the tapflow whose version matches, or clear it: ${removalSteps().join('; ')}.`,
+        detail: `Running ${s.activatedExt}, but the app it came from is gone from /Applications. Every tapflow version refuses while the extension runs; clear it, then install again: ${removalSteps().join('; ')}.`,
       }]
     }
     return [{
