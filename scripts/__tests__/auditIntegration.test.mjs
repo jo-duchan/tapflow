@@ -6,7 +6,7 @@ import { describe, it, expect, beforeAll, afterAll, beforeEach, afterEach, vi } 
 import { execFileSync } from 'child_process'
 import { cpSync, mkdtempSync, rmSync, mkdirSync, writeFileSync } from 'fs'
 import { tmpdir } from 'os'
-import { join, dirname } from 'path'
+import { join, dirname, resolve } from 'path'
 import { fileURLToPath } from 'url'
 
 const SCRIPT = join(dirname(fileURLToPath(import.meta.url)), '..', 'check-changeset.mjs')
@@ -29,10 +29,11 @@ const GIT_ENV = { ...process.env, GIT_AUTHOR_NAME: 'T', GIT_AUTHOR_EMAIL: 't@t.t
 // git by absolute path, resolved once. node resolves a bare `git` by trying each PATH entry in turn,
 // and on macOS every miss costs ~5 ms in a process descended from a shebang-launched node — which
 // `pnpm` is. Under pnpm's PATH that was ~55 ms a call against ~10 ms, measured. Bare `git` on
-// Windows, which has no `/bin/sh` to ask and does not pay that cost.
+// Windows, which has no `/bin/sh` to ask and does not pay that cost. `resolve` because a relative
+// PATH entry yields a relative answer, and the calls below run with `cwd` set to the fixture repo.
 const GIT = process.platform === 'win32'
   ? 'git'
-  : execFileSync('/bin/sh', ['-c', 'command -v git'], { encoding: 'utf8' }).trim()
+  : resolve(execFileSync('/bin/sh', ['-c', 'command -v git'], { encoding: 'utf8' }).trim())
 const git = (...args) => execFileSync(GIT, args, { cwd: repo, encoding: 'utf8', env: GIT_ENV, timeout: SPAWN_TIMEOUT }).trim()
 
 /** Commit `files` on a branch and merge it with a GitHub-shaped merge subject. */
