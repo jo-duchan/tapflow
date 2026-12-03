@@ -236,6 +236,37 @@ describe('team accounts', () => {
     })
   })
 
+  describe('a demotion that lands while the body is held back', () => {
+    // Sends the first bytes of the body, demotes the caller in the database, then completes the body.
+    const holdBodyAndDemote = (method: string, pathname: string, payload: string) =>
+      new Promise<number>((resolve, reject) => {
+        const req = http.request({
+          host: '127.0.0.1', port, path: pathname, method,
+          headers: { 'Content-Type': 'application/json', 'Content-Length': Buffer.byteLength(payload), cookie: admin() },
+        }, (res) => { res.resume(); res.on('end', () => resolve(res.statusCode ?? 0)) })
+        req.on('error', reject)
+        req.write(payload.slice(0, 5))
+        void (async () => {
+          // Let the server take the headers and pass its first Admin check before the demotion lands.
+          await new Promise((r) => setTimeout(r, 100))
+          getDb().prepare("UPDATE users SET role = 'QA' WHERE id = 1").run()
+          req.end(payload.slice(5))
+        })()
+      })
+
+    it('a role update is refused and changes nothing', async () => {
+      const status = await holdBodyAndDemote('PATCH', '/api/v1/team/members/2', JSON.stringify({ role: 'Admin' }))
+      expect(status).toBe(403)
+      expect(getDb().prepare('SELECT role FROM users WHERE id = 2').get()).toEqual({ role: 'QA' })
+    })
+
+    it('an invitation is refused and creates nothing', async () => {
+      const status = await holdBodyAndDemote('POST', '/api/v1/team/invite', JSON.stringify({ email: 'new@test.local', role: 'Admin' }))
+      expect(status).toBe(403)
+      expect(getDb().prepare('SELECT COUNT(*) AS n FROM invitations').get()).toEqual({ n: 0 })
+    })
+  })
+
   describe('a password change ends the sessions issued before it', () => {
     it('a reset signs the member out everywhere', async () => {
       const before = `tapflow_token=${signJwt({ userId: 2, email: 'alice@test.local', role: 'QA' })}`
