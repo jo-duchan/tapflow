@@ -100,7 +100,10 @@ export function isJpeg(buf: Buffer): boolean {
       const next = buf[at + 1]
       if (next === undefined) return false
       if (next === 0x00 || (next >= 0xd0 && next <= 0xd7)) { at += 2; continue }
-      // Anything else is a marker, fill bytes before it included, which the segment walk takes.
+      // Fill before a marker stays in the scan (CodeRabbit on #1311): handed to the segment walk, fill then a restart
+      // would leave it reading entropy data as segments, and a file libjpeg draws would be refused.
+      if (next === 0xff) { at += 1; continue }
+      // Anything else is a marker, which the segment walk takes.
       break
     }
   }

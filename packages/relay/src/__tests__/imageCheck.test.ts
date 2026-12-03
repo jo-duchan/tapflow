@@ -7,7 +7,7 @@ import { pngImage, JPEG_IMAGE, JPEG_RESTARTS, WEBP_LOSSLESS, WEBP_LOSSY, WEBP_AL
 // one, and each accepted one is a real image. Every check in `imageCheck.ts` has a case here that fails without it
 // (mutation-tested: the CRC, IEND at the end, IHDR first, an IDAT, the size in IHDR and SOF, a frame before the scan,
 // the scan's marker rules, the RIFF length, each chunk within it, the VP8 start code, the VP8L signature, a picture
-// behind VP8X and its header's size, an ANMF's own picture, frames only at the top level, restarts in a scan).
+// behind VP8X and its header's size, an ANMF's own picture, frames only at the top level, restarts and fill in a scan).
 
 const garbage = Buffer.alloc(56, 0x42)
 
@@ -58,6 +58,11 @@ describe('isJpeg', () => {
   it.each([
     ['a whole JPEG', JPEG_IMAGE],
     ['restart markers in its scan', JPEG_RESTARTS],
+    // Fill before a restart marker, inside a scan (libjpeg draws it).
+    ['fill bytes before a restart marker', (() => {
+      const i = JPEG_RESTARTS.indexOf(Buffer.from([0xff, 0xd0]))
+      return Buffer.concat([JPEG_RESTARTS.subarray(0, i), Buffer.from([0xff]), JPEG_RESTARTS.subarray(i)])
+    })()],
     ['fill bytes before a marker', Buffer.concat([JPEG_IMAGE.subarray(0, 2), Buffer.from([0xff]), JPEG_IMAGE.subarray(2)])],
     // A phone's second picture or gain map, after the first one's EOI.
     ['bytes after EOI', Buffer.concat([JPEG_IMAGE, JPEG_IMAGE])],
