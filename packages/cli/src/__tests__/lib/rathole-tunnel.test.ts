@@ -216,6 +216,58 @@ describe('RatholeTunnel', () => {
     expect(sshExec).toHaveBeenCalledWith(SSH, expect.stringContaining('rathole'))
   })
 
+  // On a VPS behind 1:1 NAT (EC2, GCP) the public address is on no local interface, so the server must
+  // bind every interface on serverAddr's port; serverAddr itself stays the client's remote_addr.
+  describe('setupServer() — uploaded server TOML', () => {
+    const uploadedServerToml = async (serverAddr: string) => {
+      const tunnel = new RatholeTunnel({ ...BASE_OPTS, serverAddr, ssh: SSH })
+      await tunnel.setupServer()
+      const call = vi.mocked(fs.writeFileSync).mock.calls.find(([file]) => String(file).includes('tapflow-rathole-server-'))
+      return String(call![1])
+    }
+
+    // A bracketed IPv6 host gets [::]: the client connects over IPv6, which 0.0.0.0 does not accept.
+    it.each([
+      ['a hostname', 'vps.example.com:2333', '0.0.0.0:2333'],
+      ['an IPv4 address', '203.0.113.7:7000', '0.0.0.0:7000'],
+      ['a bracketed IPv6 address', '[2001:db8::1]:2333', '[::]:2333'],
+    ])('binds every interface on the port of %s', async (_label, serverAddr, bindAddr) => {
+      expect(await uploadedServerToml(serverAddr)).toBe([
+        '[server]',
+        `bind_addr = "${bindAddr}"`,
+        '',
+        '[server.services.tapflow-relay]',
+        'token = "secret"',
+        'bind_addr = "0.0.0.0:4000"',
+      ].join('\n'))
+    })
+
+    it.each([
+      ['nothing in it', ''],
+      ['no port', 'vps.example.com'],
+      ['an empty port', 'vps.example.com:'],
+      ['an unbracketed IPv6 address', '2001:db8::1'],
+      ['a port out of range', 'vps.example.com:70000'],
+    ])('rejects a serverAddr with %s before uploading anything', async (_label, serverAddr) => {
+      const tunnel = new RatholeTunnel({ ...BASE_OPTS, serverAddr, ssh: SSH })
+      await expect(tunnel.setupServer()).rejects.toThrow(/tunnel\.serverAddr/)
+      expect(sshExec).not.toHaveBeenCalled()
+      expect(scpUpload).not.toHaveBeenCalled()
+    })
+
+    it('keeps serverAddr as the client remote_addr after setting up the server', async () => {
+      const tunnel = new RatholeTunnel({ ...BASE_OPTS, serverAddr: '[2001:db8::1]:2333', ssh: SSH })
+      await tunnel.setupServer()
+      const startPromise = tunnel.start(PORTS)
+      await Promise.resolve()
+      proc.stderr!.emit('data', Buffer.from('[INFO] Tunnel started\n'))
+      await startPromise
+      const writes = vi.mocked(fs.writeFileSync).mock.calls.map(([file, body]) => ({ file: String(file), body: String(body) }))
+      expect(writes.find(({ file }) => file.includes('tapflow-rathole-server-'))!.body).not.toContain('2001:db8::1')
+      expect(writes.find(({ file }) => file.includes('tapflow-rathole-client-'))!.body).toContain('remote_addr = "[2001:db8::1]:2333"')
+    })
+  })
+
   // ── stop() ────────────────────────────────────────────
   it('stop() — client kill + 임시 파일 삭제', async () => {
     const fs = await import('fs')
