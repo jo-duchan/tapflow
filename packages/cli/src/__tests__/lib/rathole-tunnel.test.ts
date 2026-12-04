@@ -245,11 +245,12 @@ describe('RatholeTunnel', () => {
       ].join('\n'))
     })
 
-    // 0.0.0.0 would refuse a client that can reach the hostname only over IPv6; [::] fails where the VPS has
-    // IPv6 disabled, so a hostname with any IPv4 address keeps 0.0.0.0 and the client falls back to it.
+    // rathole's client connects to the first address it resolves and never tries another, so the first one
+    // decides: 0.0.0.0 would refuse an IPv6 connection, and [::] fails where the VPS has IPv6 disabled.
     it.each([
       ['only IPv6 addresses', [{ address: '2001:db8::1', family: 6 }], '[::]:2333'],
-      ['IPv4 and IPv6 addresses', [{ address: '2001:db8::1', family: 6 }, { address: '203.0.113.7', family: 4 }], '0.0.0.0:2333'],
+      ['IPv6 first, then IPv4', [{ address: '2001:db8::1', family: 6 }, { address: '203.0.113.7', family: 4 }], '[::]:2333'],
+      ['IPv4 first, then IPv6', [{ address: '203.0.113.7', family: 4 }, { address: '2001:db8::1', family: 6 }], '0.0.0.0:2333'],
       ['no addresses', [], '0.0.0.0:2333'],
     ])('binds a hostname with %s to %s', async (_label, addresses, bindAddr) => {
       vi.mocked(dns.lookup).mockResolvedValue(addresses as never)

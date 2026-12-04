@@ -15,11 +15,13 @@ const REMOTE_PID_FILE = '/tmp/tapflow-rathole.pid'
 
 // Every interface on serverAddr's port, never serverAddr itself: behind 1:1 NAT (AWS EC2, GCP) the public
 // address is on no local interface, so binding it fails and the server never starts. `0.0.0.0` listens on
-// IPv4 only, so a host the client can reach only over IPv6 gets `[::]`: a bracketed IPv6 literal, or a
-// hostname with AAAA records and no A record. A hostname with any IPv4 address keeps `0.0.0.0`, because the
-// client falls back across the addresses it resolves, and `[::]` fails where the VPS has IPv6 disabled. The
-// lookup runs here, where the client runs, so it sees the records the client will. An IPv6 host must be
-// bracketed, as it must be for the client's remote_addr too, or its last group would read as the port.
+// IPv4 only, so a host the client reaches over IPv6 gets `[::]`: a bracketed IPv6 literal, or a hostname
+// whose first resolved address is IPv6. Only the first counts, because rathole's client connects to the
+// first address it resolves and never falls back to another (v0.5.0 `to_socket_addr`). `[::]` also takes
+// IPv4 on Linux's default `bindv6only=0`, but fails where the VPS has IPv6 disabled, so an IPv4-first
+// answer, an empty one and a failed lookup keep `0.0.0.0`. The lookup runs here, where the client runs,
+// and returns the resolver's own order (Node's default), so it sees what the client will. An IPv6 host must be bracketed, as it
+// must be for the client's remote_addr too, or its last group would read as the port.
 async function serverBindAddr(serverAddr: string): Promise<string> {
   if (!serverAddr) throw new Error('tunnel.serverAddr is required in tapflow.config.json')
   const match = /^(\[[^\]]+\]|[^:[\]]+):(\d+)$/.exec(serverAddr.trim())
@@ -31,8 +33,7 @@ async function serverBindAddr(serverAddr: string): Promise<string> {
   if (host.startsWith('[')) return `[::]:${port}`
   if (net.isIP(host)) return `0.0.0.0:${port}`
   const addresses = await dns.lookup(host, { all: true }).catch(() => [])
-  const ipv6Only = addresses.length > 0 && addresses.every(({ family }) => family === 6)
-  return ipv6Only ? `[::]:${port}` : `0.0.0.0:${port}`
+  return addresses[0]?.family === 6 ? `[::]:${port}` : `0.0.0.0:${port}`
 }
 
 async function serverToml(serverAddr: string, token: string): Promise<string> {
