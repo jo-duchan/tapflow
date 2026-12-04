@@ -13,16 +13,10 @@ const REMOTE_BINARY = `${REMOTE_DIR}/rathole`
 const REMOTE_SERVER_TOML = `${REMOTE_DIR}/rathole-server.toml`
 const REMOTE_PID_FILE = '/tmp/tapflow-rathole.pid'
 
-// Every interface on serverAddr's port, never serverAddr itself: behind 1:1 NAT (AWS EC2, GCP) the public
-// address is on no local interface, so binding it fails and the server never starts. `0.0.0.0` listens on
-// IPv4 only, so a host the client reaches over IPv6 gets `[::]`: a bracketed IPv6 literal, or a hostname
-// whose first resolved address is IPv6. Only the first counts, because rathole's client connects to the
-// first address it resolves and never falls back to another (v0.5.0 `to_socket_addr`). `[::]` also takes
-// IPv4 on Linux's default `bindv6only=0`, but fails where the VPS has IPv6 disabled, so an IPv4-first
-// answer, an empty one and a failed lookup keep `0.0.0.0`. The lookup runs here, where the client runs,
-// and asks for the resolver's own order explicitly, so `--dns-result-order=ipv4first` cannot reorder it away
-// from what the client sees. An IPv6 host must be bracketed, as it must be for the client's remote_addr too,
-// or its last group would read as the port.
+// Bind every interface, not serverAddr itself: behind 1:1 NAT (EC2, GCP) the public IP is on no local
+// interface, so binding it fails. rathole's client dials only the first address it resolves (v0.5.0), so an
+// IPv6-first host gets [::] and anything else 0.0.0.0, since [::] fails on a VPS with IPv6 disabled.
+// `verbatim` is for Node 22.0, which ignores `order`; either keeps --dns-result-order from reordering the answer.
 async function serverBindAddr(serverAddr: string): Promise<string> {
   if (!serverAddr) throw new Error('tunnel.serverAddr is required in tapflow.config.json')
   const match = /^(\[[^\]]+\]|[^:[\]]+):(\d+)$/.exec(serverAddr.trim())
@@ -33,7 +27,7 @@ async function serverBindAddr(serverAddr: string): Promise<string> {
   const host = match![1]!
   if (host.startsWith('[')) return `[::]:${port}`
   if (net.isIP(host)) return `0.0.0.0:${port}`
-  const addresses = await dns.lookup(host, { all: true, order: 'verbatim' }).catch(() => [])
+  const addresses = await dns.lookup(host, { all: true, verbatim: true, order: 'verbatim' }).catch(() => [])
   return addresses[0]?.family === 6 ? `[::]:${port}` : `0.0.0.0:${port}`
 }
 
