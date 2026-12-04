@@ -211,6 +211,7 @@ describe('tapflow migrate net-filter — an extension whose app is gone', () => 
     const printed = vi.mocked(console.log).mock.calls.map((c) => String(c[0])).join('\n')
     expect(printed).not.toMatch(/systemextensionsctl uninstall/)
     expect(printed).not.toMatch(/version matches/)
+    expect(printed).toMatch(/Every tapflow version refuses while the extension runs/)
     for (const s of removalSteps()) expect(printed).toContain(s)
   })
 })
