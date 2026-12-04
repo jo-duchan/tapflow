@@ -33,6 +33,17 @@ on:
   schedule:
     - cron: '17 * * * *'   # hourly; off the hour, because runs at :00 queue the longest
 
+  # **The schedule is not the only trigger, because it has already failed once.** After this file
+  # moved to `schedule`, GitHub created no scheduled run for about 29 hours (2026-12-03 to -04),
+  # with the workflow `active` and the cron valid, while other repositories' schedules ran. Disabling
+  # and re-enabling it brought no run back. Community reports since August 2026 describe the same
+  # gap, with no fix from GitHub. A maintainer's always-on machine therefore dispatches this
+  # workflow every 30 minutes, through the `workflow_dispatch` path below. That machine sits
+  # outside version control, which is the cost #1304 turned the repository policy down for. It is
+  # accepted here because it is a backup: with it down, the schedule still runs, and with the
+  # schedule down, the dispatch still runs. Both run the same code, and the marker below keeps
+  # the comment to one per issue when they overlap.
+  #
   # A run on demand walks the same list through the same code. Not a second implementation of the
   # marker, which would disagree with this one the first time either changed.
   workflow_dispatch:
