@@ -247,7 +247,7 @@ export async function runNetFilterMigration(opts: { ignoreRunningDevices?: boole
         'cannot tell whether this Mac was set up by a newer tapflow than this one. Installing over it',
         'would replace a working filter somebody else depends on.',
         '',
-        'Either reinstall from the tapflow whose version matches, or clear the extension and start over:',
+        'Every tapflow version refuses while the extension runs; clear it, then install again:',
       ])
       // **Outside the banner, because the banner wraps at 72 columns** and the first step carries a path
       // into the package that is longer than that. Wrapped, it is two lines nobody can paste.

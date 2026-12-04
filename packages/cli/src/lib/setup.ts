@@ -273,7 +273,7 @@ async function setUpNetFilter(): Promise<SetupStepResult> {
         label: 'Network filter',
         ok: false,
         warn: true,
-        detail: `Left alone — extension ${outcome.activated} is running but /Applications/TapflowNetFilter.app is gone, so tapflow cannot tell whether this Mac's filter is newer than this one. Reinstall from the tapflow whose version matches, or clear it: ${removalSteps().join('; ')}.`,
+        detail: `Left alone — extension ${outcome.activated} is running but /Applications/TapflowNetFilter.app is gone, so tapflow cannot tell whether this Mac's filter is newer than this one. Every tapflow version refuses while the extension runs; clear it, then install again: ${removalSteps().join('; ')}.`,
       }
     case 'refused-downgrade':
       // Not a failure of this machine: it is set up for a newer tapflow than this one.
