@@ -335,7 +335,7 @@ tapflow status
 
 | Option | Default | Description |
 |--------|---------|-------------|
-| `--relay <url>` | `relay.url` in config, or `ws://localhost:4000` | Relay WebSocket URL. Omit if `relay.url` is set in `tapflow.config.json`. |
+| `--relay <url>` | `relay.url` in config, or `ws://localhost:4000` (`wss://localhost:4000` when the config has a `tls` block) | Relay WebSocket URL. Omit if `relay.url` is set in `tapflow.config.json`. |
 
 ::: info How it connects
 `tapflow status` connects to the relay over WebSocket to fetch information. Times out after 5 seconds if there is no response. Use the `--relay` option when connecting to a remote relay.

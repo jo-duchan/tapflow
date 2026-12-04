@@ -314,7 +314,7 @@ tapflow status
 
 | 옵션 | 기본값 | 설명 |
 |------|--------|------|
-| `--relay <url>` | config의 `relay.url`, 없으면 `ws://localhost:4000` | 릴레이 WebSocket URL. `tapflow.config.json`에 `relay.url`이 있으면 생략 가능. |
+| `--relay <url>` | config의 `relay.url`, 없으면 `ws://localhost:4000` (config에 `tls` 블록이 있으면 `wss://localhost:4000`) | 릴레이 WebSocket URL. `tapflow.config.json`에 `relay.url`이 있으면 생략 가능. |
 
 ::: info 연결 방식
 `tapflow status`는 릴레이에 WebSocket으로 연결해 정보를 가져옵니다. 5초 안에 응답이 없으면 타임아웃됩니다. 원격 릴레이를 사용한다면 `--relay` 옵션이 필요합니다.
