@@ -46,6 +46,15 @@ describe('CommentPanel — what it loads', () => {
     await userEvent.click(screen.getByRole('button', { name: /send|post|submit/i }))
     expect(await screen.findByText('second note')).toBeInTheDocument()
   })
+
+  // #1306: a comment may be an image alone. Mutation: render the paragraph unconditionally.
+  it('draws an image-only comment as the image, with no empty paragraph above it', async () => {
+    rows = [{ ...comment(1, ''), attachments: [{ id: 9, file_path: '/uploads/comments/shot.png', mime: 'image/png' }] }]
+    render(withQuery(<CommentPanel buildId={3} />))
+    const img = await screen.findByRole('img', { name: 'shot.png' })
+    const entry = img.closest('[id^="comment-"]')!
+    expect(entry.querySelectorAll('p')).toHaveLength(0)
+  })
 })
 
 describe('CommentPanel — after the move to Query', () => {

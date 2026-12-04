@@ -105,6 +105,7 @@ iOS/Android 양쪽을 지원하는 기능을 설명할 때 특정 플랫폼 도�
 | a build's review status | 리뷰 상태 | review status | 검토 상태 |
 | bundle ID | bundle ID | bundle ID | 번들 ID |
 | deep link | 딥 링크 | deep link | KO 산문의 "딥링크" (UI 라벨 **Deeplink**(툴팁), **Open a deeplink**(접근성 이름), **Deeplink URL**은 그대로) |
+| dashboard token Type **Agent** (`agent`), for a tapflow agent on another host | **Agent** 유형 토큰(또는 **Agent** 유형 PAT), 처음에 스코프 `agent`를 괄호로 한 번 병기 | Agent-type token (or Agent-type PAT), scope `agent` in parentheses once | "agent 토큰"/"agent token" 단독(AI 에이전트용으로 읽힌다), 스코프 없는 "PAT"만으로 종류 지시 |
 | dashboard token Type **API** (`view, builds:write`) | API 유형 토큰(또는 API 유형 PAT), 스코프를 괄호로 한 번 병기 | API-type token (or API-type PAT), scopes in parentheses once | "view-scope PAT", "API 토큰", 스코프 없는 "PAT"만으로 종류 지시 |
 
 - 약어는 페이지에서 처음 나올 때 풀어 쓴다(AVD, PAT, TLS 등). 업계에서 그대로 쓰는 약어(API, URL, CI)는 예외다.
