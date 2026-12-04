@@ -255,7 +255,8 @@ describe('RatholeTunnel', () => {
     ])('binds a hostname with %s to %s', async (_label, addresses, bindAddr) => {
       vi.mocked(dns.lookup).mockResolvedValue(addresses as never)
       expect(await uploadedServerToml('vps.example.com:2333')).toContain(`[server]\nbind_addr = "${bindAddr}"`)
-      expect(dns.lookup).toHaveBeenCalledWith('vps.example.com', { all: true })
+      // The resolver's own order, never the process-wide --dns-result-order, which the client does not follow.
+      expect(dns.lookup).toHaveBeenCalledWith('vps.example.com', { all: true, order: 'verbatim' })
     })
 
     it('binds 0.0.0.0 when the hostname does not resolve here', async () => {

@@ -20,8 +20,9 @@ const REMOTE_PID_FILE = '/tmp/tapflow-rathole.pid'
 // first address it resolves and never falls back to another (v0.5.0 `to_socket_addr`). `[::]` also takes
 // IPv4 on Linux's default `bindv6only=0`, but fails where the VPS has IPv6 disabled, so an IPv4-first
 // answer, an empty one and a failed lookup keep `0.0.0.0`. The lookup runs here, where the client runs,
-// and returns the resolver's own order (Node's default), so it sees what the client will. An IPv6 host must be bracketed, as it
-// must be for the client's remote_addr too, or its last group would read as the port.
+// and asks for the resolver's own order explicitly, so `--dns-result-order=ipv4first` cannot reorder it away
+// from what the client sees. An IPv6 host must be bracketed, as it must be for the client's remote_addr too,
+// or its last group would read as the port.
 async function serverBindAddr(serverAddr: string): Promise<string> {
   if (!serverAddr) throw new Error('tunnel.serverAddr is required in tapflow.config.json')
   const match = /^(\[[^\]]+\]|[^:[\]]+):(\d+)$/.exec(serverAddr.trim())
@@ -32,7 +33,7 @@ async function serverBindAddr(serverAddr: string): Promise<string> {
   const host = match![1]!
   if (host.startsWith('[')) return `[::]:${port}`
   if (net.isIP(host)) return `0.0.0.0:${port}`
-  const addresses = await dns.lookup(host, { all: true }).catch(() => [])
+  const addresses = await dns.lookup(host, { all: true, order: 'verbatim' }).catch(() => [])
   return addresses[0]?.family === 6 ? `[::]:${port}` : `0.0.0.0:${port}`
 }
 
