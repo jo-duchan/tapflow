@@ -1,5 +1,7 @@
 import { execFileSync, spawn, type ChildProcess } from 'child_process'
+import dns from 'dns/promises'
 import fs from 'fs'
+import net from 'net'
 import os from 'os'
 import path from 'path'
 import { sshExec, scpUpload, type SshConfig } from './ssh.js'
@@ -12,23 +14,31 @@ const REMOTE_SERVER_TOML = `${REMOTE_DIR}/rathole-server.toml`
 const REMOTE_PID_FILE = '/tmp/tapflow-rathole.pid'
 
 // Every interface on serverAddr's port, never serverAddr itself: behind 1:1 NAT (AWS EC2, GCP) the public
-// address is on no local interface, so binding it fails and the server never starts. A bracketed IPv6 host
-// gets `[::]`, since the client reaches it over IPv6 and `0.0.0.0` listens on IPv4 only. An IPv6 host must be
+// address is on no local interface, so binding it fails and the server never starts. `0.0.0.0` listens on
+// IPv4 only, so a host the client can reach only over IPv6 gets `[::]`: a bracketed IPv6 literal, or a
+// hostname with AAAA records and no A record. A hostname with any IPv4 address keeps `0.0.0.0`, because the
+// client falls back across the addresses it resolves, and `[::]` fails where the VPS has IPv6 disabled. The
+// lookup runs here, where the client runs, so it sees the records the client will. An IPv6 host must be
 // bracketed, as it must be for the client's remote_addr too, or its last group would read as the port.
-function serverBindAddr(serverAddr: string): string {
+async function serverBindAddr(serverAddr: string): Promise<string> {
   if (!serverAddr) throw new Error('tunnel.serverAddr is required in tapflow.config.json')
   const match = /^(\[[^\]]+\]|[^:[\]]+):(\d+)$/.exec(serverAddr.trim())
   const port = match ? Number(match[2]) : NaN
   if (!Number.isInteger(port) || port < 1 || port > 65535) {
     throw new Error(`tunnel.serverAddr must be host:port, e.g. your-vps.com:2333 or [2001:db8::1]:2333 (got "${serverAddr}")`)
   }
-  return match![1]!.startsWith('[') ? `[::]:${port}` : `0.0.0.0:${port}`
+  const host = match![1]!
+  if (host.startsWith('[')) return `[::]:${port}`
+  if (net.isIP(host)) return `0.0.0.0:${port}`
+  const addresses = await dns.lookup(host, { all: true }).catch(() => [])
+  const ipv6Only = addresses.length > 0 && addresses.every(({ family }) => family === 6)
+  return ipv6Only ? `[::]:${port}` : `0.0.0.0:${port}`
 }
 
-function serverToml(serverAddr: string, token: string): string {
+async function serverToml(serverAddr: string, token: string): Promise<string> {
   return [
     '[server]',
-    `bind_addr = "${serverBindAddr(serverAddr)}"`,
+    `bind_addr = "${await serverBindAddr(serverAddr)}"`,
     '',
     '[server.services.tapflow-relay]',
     `token = "${token}"`,
@@ -122,7 +132,7 @@ export class RatholeTunnel implements TunnelPlugin {
 
     const ssh = this.sshCfg
     // Built first so a serverAddr without a port fails before anything is uploaded or killed on the VPS.
-    const toml = serverToml(this.opts.serverAddr, this.opts.token)
+    const toml = await serverToml(this.opts.serverAddr, this.opts.token)
 
     // 원격 디렉토리 생성
     await sshExec(ssh, `mkdir -p ${REMOTE_DIR}`)

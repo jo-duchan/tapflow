@@ -18,6 +18,7 @@ vi.mock('fs', () => ({
   },
 }))
 vi.mock('os', () => ({ default: { tmpdir: () => '/tmp' } }))
+vi.mock('dns/promises', () => ({ default: { lookup: vi.fn() } }))
 vi.mock('../../lib/ssh.js', () => ({
   sshExec: vi.fn(),
   scpUpload: vi.fn(),
@@ -29,6 +30,7 @@ vi.mock('../../lib/download-binary.js', () => ({
 
 import { spawn, execFileSync } from 'child_process'
 import fs from 'fs'
+import dns from 'dns/promises'
 import { sshExec, scpUpload } from '../../lib/ssh.js'
 import { downloadBinary } from '../../lib/download-binary.js'
 import { RatholeTunnel } from '../../lib/rathole-tunnel.js'
@@ -54,6 +56,7 @@ describe('RatholeTunnel', () => {
     vi.mocked(scpUpload).mockResolvedValue(undefined)
     vi.mocked(downloadBinary).mockResolvedValue('/home/user/.tapflow/bin/rathole-darwin-arm64')
     vi.mocked(execFileSync).mockReturnValue('')
+    vi.mocked(dns.lookup).mockResolvedValue([{ address: '203.0.113.7', family: 4 }] as never)
   })
 
   afterEach(() => vi.restoreAllMocks())
@@ -240,6 +243,23 @@ describe('RatholeTunnel', () => {
         'token = "secret"',
         'bind_addr = "0.0.0.0:4000"',
       ].join('\n'))
+    })
+
+    // 0.0.0.0 would refuse a client that can reach the hostname only over IPv6; [::] fails where the VPS has
+    // IPv6 disabled, so a hostname with any IPv4 address keeps 0.0.0.0 and the client falls back to it.
+    it.each([
+      ['only IPv6 addresses', [{ address: '2001:db8::1', family: 6 }], '[::]:2333'],
+      ['IPv4 and IPv6 addresses', [{ address: '2001:db8::1', family: 6 }, { address: '203.0.113.7', family: 4 }], '0.0.0.0:2333'],
+      ['no addresses', [], '0.0.0.0:2333'],
+    ])('binds a hostname with %s to %s', async (_label, addresses, bindAddr) => {
+      vi.mocked(dns.lookup).mockResolvedValue(addresses as never)
+      expect(await uploadedServerToml('vps.example.com:2333')).toContain(`[server]\nbind_addr = "${bindAddr}"`)
+      expect(dns.lookup).toHaveBeenCalledWith('vps.example.com', { all: true })
+    })
+
+    it('binds 0.0.0.0 when the hostname does not resolve here', async () => {
+      vi.mocked(dns.lookup).mockRejectedValue(new Error('ENOTFOUND'))
+      expect(await uploadedServerToml('vps.example.com:2333')).toContain('[server]\nbind_addr = "0.0.0.0:2333"')
     })
 
     it.each([
