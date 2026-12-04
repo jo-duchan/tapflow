@@ -90,7 +90,7 @@ flowchart TD
 - **iOS** Simulator: H.264 stream at up to 30 fps (JPEG on older browsers)
 - **Android** Emulator: H.264 stream at 30 fps by default
 
-Visual quality and latency may differ between the two. Resolution and decoder adapt to each viewer's connection — see [Streaming Quality](/operate/streaming-quality).
+Visual quality and latency may differ between the two. The resolution follows how the person who starts the session reaches the relay, and each browser picks its own decoder. See [Stream quality](/operate/streaming-quality).
 :::
 
 ## Next steps {#next-steps}

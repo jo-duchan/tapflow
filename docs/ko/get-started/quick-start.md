@@ -120,7 +120,7 @@ tapflow에는 기본 계정이 없습니다. 첫 번째 계정에는 Admin 역�
 :::
 
 ::: tip 브라우저가 없는 서버
-터미널에서 `tapflow admin init`을 실행하세요. 명령이 이메일과 비밀번호를 입력받아 관리자 계정을 만듭니다. 먼저 릴레이가 실행 중이어야 합니다. 아무도 직접 입력할 수 없는 설치 환경이라면 `TAPFLOW_ADMIN_EMAIL`과 `TAPFLOW_ADMIN_PASSWORD`를 설정하세요. 릴레이가 시작될 때 계정을 만듭니다. [설정 파일](/ko/reference/configuration#create-the-first-admin-account-in-a-docker-container-tapflow-admin-email)을 참고하세요.
+터미널에서 `tapflow admin init`을 실행하세요. 명령이 이메일과 비밀번호를 입력받아 관리자 계정을 만듭니다. 먼저 릴레이가 실행 중이어야 합니다. Docker 이미지에는 CLI가 없으므로 컨테이너에 `TAPFLOW_ADMIN_EMAIL`과 `TAPFLOW_ADMIN_PASSWORD`를 설정하세요. 릴레이가 시작될 때 계정을 만듭니다. [설정 파일](/ko/reference/configuration#create-the-first-admin-account-in-a-docker-container-tapflow-admin-email)을 참고하세요.
 :::
 
 <a id="_4-첫-번째-앱-추가"></a>

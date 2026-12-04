@@ -1,115 +1,87 @@
 ---
 title: 외부 접속
-description: 사무실 밖에서 아웃바운드 터널로 릴레이에 접속합니다. tailnet 구성원끼리는 Tailscale을, 공개 URL이 필요하면 직접 운영하는 VPS와 rathole을 씁니다. Smooth 프로파일이 필요하면 HTTPS를 켭니다.
+description: "사무실 밖의 팀원이 터널을 거쳐 대시보드를 열 수 있도록 설정합니다. tailnet 멤버에게는 Tailscale을 사용하고 공개 URL에는 직접 운영하는 VPS를 거쳐 rathole을 사용합니다. 각 방식에서 트래픽을 읽을 수 있는 사람과 설정 방법을 안내합니다."
 ---
 
 # 외부 접속
 
-릴레이와 에이전트는 항상 같은 내부 네트워크에 유지합니다. 외부 접속은 릴레이 Mac에서 외부로 아웃바운드 터널을 열어 브라우저가 공개 URL로 접근하도록 합니다.
+사무실 밖의 팀원은 터널을 거쳐 대시보드를 열 수 있으며 [MCP 서버](/ko/ai-agents/mcp-server)나 CI 러너 같은 도구도 같은 방법으로 릴레이에 접속할 수 있습니다. 릴레이 호스트가 바깥으로 먼저 연결하므로 사무실 네트워크에 포트 포워딩이나 고정 IP가 필요하지 않습니다. tapflow 에이전트는 터널을 거치지 말고 LAN으로 릴레이에 연결하세요([배포 방식 선택](/ko/operate/deployment)).
 
-릴레이는 localhost 밖에서 오는 모든 연결에 인증을 요구합니다. 브라우저는 로그인으로, 에이전트는 `agent` 스코프 토큰으로 인증합니다 — 에이전트 쪽 절차는 [원격 릴레이 인증](/ko/operate/agents#원격-릴레이-인증)에서 다룹니다.
+LAN의 다른 컴퓨터에서 접속할 때와 마찬가지로 터널로 접속하는 사람은 모두 로그인하고 도구는 토큰으로 인증합니다. Tailscale에서는 기본 TUN 모드이고([아래](#tailscale-recommended)) `tailscale serve`가 릴레이 자체 포트를 가리키지 않을 때만 이 규칙이 적용됩니다([HTTPS](/ko/operate/https#tailscale)).
 
-tapflow는 두 가지 터널 프로바이더를 지원합니다:
-
-::: tip 터널 설정은 tapflow init이 만들어 줍니다
-아래에 보이는 `tunnel` 블록은 `tapflow init`을 실행하고 프로바이더를 고르면 대화형으로 생성됩니다. [tapflow 설정](/ko/operate/configure)을 참고하세요. 여기서는 생성된 설정과 프로바이더 쪽 준비 과정을 다룹니다.
-:::
+트래픽이 어디에서 읽힐 수 있는지는 터널마다 다릅니다. Tailscale은 팀원의 컴퓨터와 릴레이 호스트 사이의 트래픽을 종단 간 암호화합니다. rathole을 사용하면 VPS의 Caddy가 HTTPS를 복호화합니다. tapflow가 만드는 구성에서 rathole은 트래픽을 암호화하지 않고 사무실로 전달하므로 VPS와 사무실 사이의 트래픽을 볼 수 있는 사람은 로그인 정보와 앱 화면을 포함한 내용을 읽을 수 있습니다. 이 구간에서 트래픽이 노출되면 안 된다면 Tailscale을 사용하세요.
 
 | | Tailscale | VPS + rathole |
-|---|-----------|---------------|
-| **설정** | 앱 설치 + 로그인 | SSH 접근 가능한 VPS 필요 |
-| **비용** | 비상업용은 무료 Personal 플랜, 업무용은 유료 플랜 | VPS 운영 비용 |
-| **접속 가능 대상** | Tailscale tailnet 멤버만 | URL을 아는 누구나 |
-| **적합한 경우** | 내부 팀 | 외부 협력사, 공개 데모 |
+|---|---|---|
+| **대시보드를 열 수 있는 사람** | tailnet 멤버 | URL을 가진 사람 누구나 열 수 있으며 이후 로그인합니다. |
+| **필요한 것** | 릴레이 호스트와 각 팀원의 컴퓨터에 설치한 Tailscale | 직접 운영하는 VPS, Mac인 릴레이 호스트, HTTPS에 쓸 도메인 또는 [sslip.io](https://sslip.io) |
+| **비용** | Tailscale 요금제. 업무에 사용하려면 유료 요금제가 필요합니다([요금](https://tailscale.com/pricing)). | VPS 비용 |
+| **HTTPS** | 선택. `tailscale serve` 사용 | VPS의 Caddy |
 
-## Tailscale (권장)
+`tapflow init`에서 터널을 선택하면 `tapflow.config.json`에 `tunnel` 블록이 기록됩니다([tapflow 설정](/ko/operate/configure#_1-pick-a-tunnel)). `tapflow start`와 `tapflow relay start`는 시작할 때 이 블록을 읽어 터널을 시작하므로 블록을 추가하거나 변경한 뒤에는 실행 중인 릴레이를 다시 시작하세요. 터널을 시작하지 못하면 명령은 `Tunnel failed to start:`와 함께 원인을 출력하고 릴레이는 LAN에서 계속 실행됩니다. Docker 이미지는 터널을 시작하지 않습니다([Docker로 배포](/ko/operate/docker#tunnel-or-proxy)).
 
-[Tailscale](https://tailscale.com)은 WireGuard 기반 제로 설정 VPN입니다. 포트 포워딩이나 공인 IP 없이 기기 간 암호화 오버레이 네트워크("tailnet")를 구성합니다.
+## Tailscale(권장) {#tailscale-recommended}
+
+<a id="tailscale-권장"></a>
+
+[Tailscale](https://tailscale.com)을 사용하면 컴퓨터를 tailnet이라는 사설 네트워크로 연결할 수 있습니다. 별도의 서버는 필요하지 않습니다.
 
 ```text
-브라우저 (tailnet) ──[WireGuard E2E]──► 릴레이 Mac (tailnet)
-                                               ↑
-                                       에이전트 Mac (같은 내부 네트워크)
+브라우저 (tailnet) ──[암호화]──► 릴레이 호스트 (tailnet)
+                                        ↑
+                                 기기를 실행하는 Mac (LAN)
 ```
 
-트래픽이 평문으로 팀 인프라를 벗어나지 않습니다. Tailscale의 DERP 릴레이를 폴백으로 사용하더라도 암호화된 WireGuard 패킷만 중계되며 Tailscale 서버도 복호화할 수 없습니다.
+1. 릴레이 호스트에 [Tailscale](https://tailscale.com/download)을 설치하고 로그인합니다. 접속이 필요한 팀원도 각자 Tailscale을 설치하고 같은 tailnet에 참여합니다.
+2. `tapflow init`에서 Tailscale을 선택하지 않았다면 `tapflow.config.json`에 `tunnel` 블록을 추가합니다.
 
-**사전 조건**: 릴레이 Mac과 접속할 브라우저 머신 모두에 Tailscale을 설치해야 합니다.
+   ```json
+   {
+     "tunnel": {
+       "provider": "tailscale"
+     }
+   }
+   ```
 
-- [Tailscale 다운로드 →](https://tailscale.com/download) — macOS, Windows, Linux, iOS, Android
-- 무료 Personal 플랜은 비상업용입니다. 팀이 업무에 쓰려면 비즈니스 플랜이 필요합니다 · [요금제 →](https://tailscale.com/pricing)
-
-1. 릴레이 Mac에서 Tailscale을 설치하고 연결합니다:
-
-```sh
-brew install tailscale   # macOS
-sudo tailscale up
-```
-
-2. `tapflow.config.json`에 `tunnel` 섹션 추가:
-
-```json
-{
-  "tunnel": {
-    "provider": "tailscale"
-  }
-}
-```
-
-3. 시작합니다. 배포 시나리오에 따라 명령이 다릅니다.
-
-Mac 한 대로 릴레이와 에이전트를 함께 운영 중이라면:
-
-```sh
-tapflow start
-```
-
-릴레이를 전용 Mac에서 따로 운영 중이라면:
-
-```sh
-tapflow relay start
-```
-
-tapflow가 Tailscale MagicDNS 호스트명(또는 tailnet IP)을 자동으로 읽어 배너에 공개 URL을 출력합니다. Tailscale이 설치된 팀원은 그 URL로 브라우저에서 접속합니다.
-
-::: tip 커스텀 URL
-config의 `tunnel` 섹션에 `"publicUrl": "http://your-hostname.tailnet.ts.net:4000"` 을 추가하면 자동 감지 URL을 덮어쓸 수 있습니다.
-:::
-
-::: info 에이전트는 내부 네트워크 유지
-Tailscale은 브라우저→릴레이 경로만 제공합니다. 에이전트(시뮬레이터 Mac)는 계속 LAN 내부 IP로 릴레이에 연결합니다 — 에이전트 설정 변경 없이 사용 가능합니다.
-:::
+3. `tapflow start`로 릴레이를 시작합니다. 릴레이 전용 호스트에서는 `tapflow relay start`를 사용합니다. 이미 실행 중이라면 릴레이를 다시 시작합니다.
 
 ::: warning tailscaled는 TUN 모드로 실행하세요
-릴레이는 릴레이 포트에 loopback으로 들어온 연결에 로그인을 요구하지 않습니다. userspace-networking 모드(`tailscaled --tun=userspace-networking`, 컨테이너에서 흔함)에서는 Tailscale이 tailnet 연결을 모두 릴레이 머신 안에서 넘겨주므로, 이 방문자들은 로그인 없이 들어옵니다. 기본값인 TUN 모드를 쓰세요. `tapflow start`와 `tapflow relay start`는 userspace 모드를 감지하면 경고합니다.
+userspace 네트워킹 모드(`tailscaled --tun=userspace-networking`, 컨테이너에서 흔히 사용)에서는 tailnet의 누구나 로그인 없이 대시보드에 접속할 수 있습니다. 기본 TUN 모드를 사용하고 팀원에게 주소를 알려 주기 전에 모드를 확인하세요. `tapflow start`와 `tapflow relay start`는 userspace 네트워킹을 발견하면 경고합니다.
 :::
 
-### HTTPS로 더 부드러운 스트림 켜기 (선택)
+팀원과 도구가 쓰는 주소는 다음과 같습니다.
 
-기본 Tailscale 주소는 평문 HTTP이고 tailnet 주소는 외부 주소로 분류되므로 팀원은 1000px로 줄인 스트림을 소프트웨어로 디코딩해 받습니다. Tailscale의 무료 HTTPS로 릴레이를 제공하면 Smooth 프로파일로 바뀝니다. 절차는 [Tailscale 경유 HTTPS](/ko/operate/https#tailscale)에 있습니다.
+- **주소.** 배너의 `Public :` 줄에 `http://<tailnet name>:4000` 형식으로 표시됩니다. 팀원은 이 주소를 열고 도구는 `ws://<tailnet name>:4000`을 사용합니다. 다른 주소를 표시하려면 `tunnel` 블록에 `publicUrl`을 설정하세요.
+- **HTTPS를 사용하는 릴레이.** 릴레이에 `tls` 블록이 있으면 HTTPS 요청에만 응답하므로 tapflow는 tailnet 주소를 출력하지 않습니다. 대신 Tailscale로 HTTPS를 적용하세요([아래](#enable-https-for-the-smoother-stream-optional)).
 
-## VPS + rathole
+### HTTPS로 더 부드러운 스트림 받기(선택) {#enable-https-for-the-smoother-stream-optional}
 
-외부 협력사, 익명 데모, 또는 Tailscale을 사용할 수 없을 때 완전한 공개 URL이 필요한 경우에 사용합니다. 트래픽은 팀 소유 VPS를 경유합니다.
+<a id="https로-더-부드러운-스트림-켜기-선택"></a>
+
+기본 `http://` tailnet 주소로 접속한 팀원은 최대 1000 px의 스트림을 받고 브라우저는 이 스트림을 소프트웨어로 디코딩합니다. `tailscale serve`를 사용해 릴레이에 HTTPS를 적용하면 팀원은 네이티브 해상도로 스트림을 받으며 브라우저가 지원하는 경우 하드웨어로 디코딩합니다. 설정 단계는 [Tailscale로 접속](/ko/operate/https#tailscale)에서 안내합니다.
+
+## VPS + rathole {#vps-rathole}
+
+회사 밖의 협업자나 데모처럼 누구나 열 수 있는 공개 URL이 필요하거나 Tailscale을 사용할 수 없을 때 이 방식을 사용하세요. 브라우저는 팀이 운영하는 VPS에 접속하고 VPS는 터널로 사무실의 릴레이 호스트에 트래픽을 전달합니다.
 
 ```text
-브라우저 → VPS (공개 URL) → 터널 → 릴레이 Mac (사무실)
-                                      ↑
-                                 에이전트 Mac (같은 내부 네트워크)
+브라우저 → VPS (Caddy, HTTPS) → rathole → 릴레이 호스트 (사무실)
+                                              ↑
+                                       기기를 실행하는 Mac (LAN)
 ```
 
-tapflow는 [rathole](https://github.com/rapiz1/rathole) — 경량 리버스 터널 도구 — 을 사용합니다. tapflow가 rathole을 자동으로 관리하므로 VPS에서 수동 설치가 필요 없습니다.
+| 요구 사항 | 설명 |
+|---|---|
+| VPS | Caddy와 rathole 서버를 실행합니다. tapflow가 rathole 서버를 시작하려면 키를 사용한 SSH 접속이 필요합니다. |
+| VPS를 가리키는 도메인 | Caddy 인증서에 사용할 `<VPS IP>.sslip.io`로 대신할 수 있습니다. |
+| `TAPFLOW_TUNNEL_TOKEN` | 직접 정한 무작위 값을 시크릿으로 사용합니다. rathole 클라이언트와 서버가 모두 사용합니다. |
+| Mac인 릴레이 호스트 | Apple silicon Mac이라면 Rosetta 2를 설치하세요. tapflow는 Intel용 rathole 클라이언트를 실행합니다. |
 
-**사전 조건**:
-- SSH 접근 가능한 VPS. 어떤 공급사든 무관합니다 (1 vCPU + 512 MB RAM으로 충분). 예: [Hetzner](https://www.hetzner.com), [DigitalOcean](https://www.digitalocean.com), [Vultr](https://www.vultr.com).
-- HTTPS를 위한 도메인 또는 [sslip.io](https://sslip.io) ([Caddy](https://caddyserver.com)가 처리).
-- `TAPFLOW_TUNNEL_TOKEN` — 직접 정하는 임의의 비밀 문자열. 릴레이 Mac과 rathole 서버 간 터널 인증에 사용됩니다.
+### 1. VPS에 HTTPS용 Caddy 설정 {#_1-set-up-caddy-for-https-on-the-vps}
 
-릴레이 Mac에서 SSH를 통해 VPS로 아웃바운드 터널을 열기 때문에 포트 포워딩이나 CGNAT 없이도 외부 접속이 가능합니다.
+<a id="_1-vps에-caddy-설치"></a>
 
-### 1. VPS에 Caddy 설치
-
-Caddy는 TLS 인증서를 자동으로 발급·갱신합니다 — certbot 별도 설치가 필요 없습니다.
+Caddy는 VPS 도메인의 인증서를 발급받고 갱신하며 rathole 서버가 수신하는 포트 `4000`으로 요청을 전달합니다.
 
 ```sh
 sudo apt install -y caddy
@@ -126,13 +98,15 @@ your-vps.com {
 sudo systemctl reload caddy
 ```
 
-::: tip 도메인이 없다면 sslip.io를 사용하세요
-도메인을 별도로 구매하지 않아도 `<VPS_IP>.sslip.io` 형태로 무료 HTTPS를 사용할 수 있습니다. 예를 들어 `https://1.2.3.4.sslip.io` — Caddy가 Let's Encrypt 인증서를 자동 발급합니다.
-:::
+도메인이 없다면 `your-vps.com` 대신 `<VPS IP>.sslip.io`를 사용하세요. 예를 들어 `1.2.3.4.sslip.io`를 사용할 수 있습니다.
 
-### 2. 릴레이 Mac에서 tapflow 설정
+VPS 방화벽에서 Caddy용 `443`과 아래 `serverAddr`의 포트(예제에서는 `2333`)를 여세요. `4000`은 닫아 두세요. 이 포트로 직접 연결하면 HTTPS를 거치지 않습니다.
 
-`tapflow.config.json`에 `tunnel` 섹션을 추가합니다:
+### 2. 릴레이 호스트에서 tapflow 설정 {#_2-configure-tapflow-on-the-relay-mac}
+
+<a id="_2-릴레이-mac에서-tapflow-설정"></a>
+
+`tapflow init`에서 rathole을 선택했다면 `tunnel` 블록의 값을 확인하세요. 선택하지 않았다면 `tapflow.config.json`에 블록을 추가하세요.
 
 ```json
 {
@@ -149,34 +123,38 @@ sudo systemctl reload caddy
 }
 ```
 
-터널 토큰을 데이터 디렉터리의 `.env`(기본 설치에서는 `~/.tapflow/data/.env`)에 적습니다:
+| 키 | 의미 |
+|---|---|
+| `serverAddr` | rathole 클라이언트가 연결할 VPS 주소와 포트입니다. 포트는 직접 정합니다. |
+| `publicUrl` | 팀원이 여는 주소입니다. tapflow는 `Public :` 줄에 이 주소를 출력합니다. |
+| `ssh` | 선택. 설정하면 tapflow가 VPS에서 rathole 서버를 시작합니다. |
+
+데이터 디렉터리의 `.env`에 터널 시크릿을 넣으세요. 기본 설치에서는 `~/.tapflow/data/.env`입니다.
 
 ```ini
 TAPFLOW_TUNNEL_TOKEN=your-secret-token
 ```
 
-그다음 시작합니다. Mac 한 대로 운영 중이라면:
+`ssh`가 없으면 tapflow는 VPS에 로그인하지 않습니다. 다음 설정으로 VPS에서 rathole 서버를 직접 실행하세요. `[server]` 아래의 `bind_addr`는 VPS의 모든 인터페이스에서 `serverAddr`의 포트로 수신합니다. `token`에는 시크릿을 넣으세요.
 
-```sh
-tapflow start
+```toml
+[server]
+bind_addr = "0.0.0.0:2333"
+
+[server.services.tapflow-relay]
+token = "your-secret-token"
+bind_addr = "0.0.0.0:4000"
 ```
 
-릴레이를 전용 Mac에서 따로 운영 중이라면:
+그런 다음 `tapflow start`로 릴레이를 시작하세요. 릴레이 전용 호스트에서는 `tapflow relay start`를 사용하세요. 이미 실행 중이라면 릴레이를 다시 시작하세요. 시크릿이 없으면 릴레이는 터널 없이 시작하고 경고를 출력합니다. 팀원은 `publicUrl` 주소를 열고 도구는 같은 호스트에 `wss://`를 사용합니다.
 
-```sh
-tapflow relay start
-```
+VPS와 릴레이 호스트에서는 다음과 같이 동작합니다.
 
-tapflow가 SSH로 VPS에 접속해 첫 실행 시 rathole을 자동으로 설치하고, VPS 서버와 로컬 클라이언트를 모두 실행합니다. 터널이 연결되면 배너에 공개 URL이 출력됩니다.
+- **VPS:** 릴레이 호스트에 `tunnel.ssh`가 설정되어 있으면 tapflow는 시작할 때마다 SSH 키로 VPS에 로그인해 rathole 서버를 시작합니다. tapflow를 중지한 뒤에도 서버는 계속 실행될 수 있으며 다음에 시작할 때 교체됩니다.
+- **릴레이 호스트:** rathole 클라이언트는 들어온 연결을 `4000`이 아닌 릴레이의 터널 포트로 전달합니다. 터널 포트의 기본값은 `4001`이며 릴레이 자체가 `4001`에서 실행되면 `4002`입니다. 다른 포트를 사용하려면 `TAPFLOW_TUNNEL_PORT` 또는 `local.tunnelPort`를 설정하세요.
 
-브라우저는 `https://your-vps.com`으로 접속하고, 에이전트는 릴레이의 내부 IP(`ws://192.168.x.x:4000`)로 연결합니다.
+## 관련 문서 {#related}
 
-릴레이 Mac에서 터널은 방문자를 `4000`이 아니라 릴레이의 **터널 포트**(`127.0.0.1:4001`)로 넘깁니다. 이 포트로 들어온 연결은 Mac 안에서 왔더라도 릴레이가 모두 원격으로 보므로, 방문자는 로그인하고 도구는 토큰을 내야 합니다. `4001`을 다른 프로그램이 쓰고 있다면 `TAPFLOW_TUNNEL_PORT`를 설정하세요. tapflow는 배너에 표시된 포트로 터널을 연결합니다.
-
-::: tip VPS 방화벽
-VPS에서 `2333/tcp`(rathole)와 `443/tcp`(Caddy)를 열어야 합니다. `4000` 포트는 닫아 두세요. Caddy는 VPS 안에서 이 포트에 연결합니다. 외부에서 직접 연결하면 TLS를 거치지 않습니다.
-:::
-
-::: danger 릴레이를 클라우드에 직접 배포하지 마세요
-fly.io, Railway 등 클라우드 서비스에 릴레이를 올리면 에이전트→릴레이 구간이 인터넷을 타게 됩니다. 이 경우 RTT가 30fps 기준(33ms/frame)을 초과해 프레임 드롭이 발생하며 스트리밍 품질을 보장할 수 없습니다. tapflow는 이 구성을 지원하지 않습니다.
-:::
+- [HTTPS](/ko/operate/https): LAN이나 터널에서 더 부드러운 스트림을 받는 방법을 안내합니다.
+- [배포 방식 선택](/ko/operate/deployment): 릴레이와 에이전트를 실행할 곳을 안내합니다.
+- [설정 파일](/ko/reference/configuration#터널): 모든 `tunnel` 키를 안내합니다.
