@@ -28,6 +28,22 @@ const mail = vi.hoisted(() => ({ result: true }))
 vi.mock('../lib/mailer.js', () => ({ sendMail: vi.fn(async () => mail.result) }))
 const { sendMail } = await import('../lib/mailer.js')
 
+// A server-side signal for the held-back-body cases: `readJson` is only reached once a handler has passed its first
+// Admin check, so a test can wait for it instead of for a delay.
+const bodyRead = vi.hoisted(() => ({ onStart: null as null | (() => void) }))
+vi.mock('../router.js', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../router.js')>()
+  return {
+    ...actual,
+    readJson: ((...args: Parameters<typeof actual.readJson>) => {
+      const notify = bodyRead.onStart
+      bodyRead.onStart = null
+      notify?.()
+      return actual.readJson(...args)
+    }) as typeof actual.readJson,
+  }
+})
+
 interface Res { status: number; body: Record<string, unknown>; setCookie: string | undefined }
 
 function request(port: number, method: string, pathname: string, payload?: unknown, cookie?: string): Promise<Res> {
@@ -237,21 +253,21 @@ describe('team accounts', () => {
   })
 
   describe('a demotion that lands while the body is held back', () => {
-    // Sends the first bytes of the body, demotes the caller in the database, then completes the body.
+    // Sends the first bytes of the body, waits until the handler has passed its first Admin check and started reading
+    // the body, demotes the caller in the database, then completes the body.
     const holdBodyAndDemote = (method: string, pathname: string, payload: string) =>
       new Promise<number>((resolve, reject) => {
+        const reached = new Promise<void>((r) => { bodyRead.onStart = r })
         const req = http.request({
           host: '127.0.0.1', port, path: pathname, method,
           headers: { 'Content-Type': 'application/json', 'Content-Length': Buffer.byteLength(payload), cookie: admin() },
         }, (res) => { res.resume(); res.on('end', () => resolve(res.statusCode ?? 0)) })
         req.on('error', reject)
         req.write(payload.slice(0, 5))
-        void (async () => {
-          // Let the server take the headers and pass its first Admin check before the demotion lands.
-          await new Promise((r) => setTimeout(r, 100))
+        void reached.then(() => {
           getDb().prepare("UPDATE users SET role = 'QA' WHERE id = 1").run()
           req.end(payload.slice(5))
-        })()
+        })
       })
 
     it('a role update is refused and changes nothing', async () => {
