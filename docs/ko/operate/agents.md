@@ -140,7 +140,7 @@ Xcode나 시뮬레이터 런타임이 없으면 `tapflow setup ios`를 실행하
 
 ## 스트림 품질 {#stream-quality}
 
-스트림의 해상도와 디코더는 각 팀원이 릴레이에 접속하는 방식에 따라 선택됩니다. [스트림 품질](/ko/operate/streaming-quality)을 참고하세요.
+스트림 해상도는 세션을 시작한 사람이 릴레이에 접속한 방식에 따라 정해집니다. 디코더는 브라우저마다 따로 고릅니다. [스트림 품질](/ko/operate/streaming-quality)을 참고하세요.
 
 <a id="호스트-디스플레이와-절전"></a>
 

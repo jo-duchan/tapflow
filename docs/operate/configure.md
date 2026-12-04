@@ -57,9 +57,9 @@ With no tunnel, this sets how teammates on the same LAN receive the stream.
 | Choice | Meaning |
 |--------|---------|
 | **Standard** | Plain HTTP. Works at once and needs no domain; the browser decodes the stream in software. |
-| **Smooth** | HTTPS, which lets the browser decode the stream with WebCodecs, in hardware where the browser and computer support it. Smoother, but needs a domain. |
+| **Smooth** | HTTPS, which lets the browser decode the stream with WebCodecs, in hardware where the browser and computer support it. Smoother, but needs a certificate: one tapflow gets for your domain, or one you already have. |
 
-Browsers allow WebCodecs only in a secure context: an HTTPS page, or `localhost`. How each profile maps to a resolution and a decoder is in [Streaming Quality](/operate/streaming-quality).
+Browsers allow WebCodecs only in a secure context: an HTTPS page, or `localhost`. How each profile maps to a resolution and a decoder is in [Stream quality](/operate/streaming-quality).
 
 ::: info With a tunnel, this step is skipped
 With a tunnel, HTTPS is set up at the tunnel rather than on the relay: through Caddy on the VPS for rathole, and optionally through `tailscale serve` for Tailscale. The relay needs no `tls` configuration either way. See [External access](/operate/external-access).
