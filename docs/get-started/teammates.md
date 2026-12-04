@@ -60,8 +60,8 @@ Every account has the role the inviting Admin chose. Only an Admin can change it
 | Role | What it can do |
 |---|---|
 | Viewer | Views builds, tests them in a QA Session, and leaves comments and recordings. Apart from comments and recordings it is read-only: no uploading builds, changing review status or managing apps. |
-| QA, Developer | Everything a Viewer does, plus uploading builds, changing review status, scheduling build deletion, adding, editing and deleting apps, managing webhooks, and creating their own API tokens. The two roles have the same permissions. |
-| Admin | Everything. Inviting members, changing their roles, removing them, resetting passwords, workspace settings and Agent tokens are Admin-only. |
+| QA, Developer | Everything a Viewer does, plus uploading builds, changing review status, scheduling build deletion, adding, editing and deleting apps, managing webhooks, and creating their own API-type tokens. The two roles have the same permissions. |
+| Admin | Everything. Inviting members, changing their roles, removing them, resetting passwords, workspace settings and Agent-type tokens are Admin-only. |
 
 When a Viewer clicks **Upload build** or **Add App**, a notice says QA or Developer access is needed. For roles and member management in full, see [Team, roles & tokens](/operate/team-and-roles).
 

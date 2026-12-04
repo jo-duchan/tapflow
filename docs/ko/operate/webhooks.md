@@ -1,31 +1,38 @@
-# 웹훅
+---
+title: 웹훅
+description: "팀원이 대시보드에서 빌드를 Done 또는 Rejected로 표시하면 등록해 둔 URL로 tapflow가 POST 요청을 보냅니다. 전송 시점, tapflow.config.json이나 REST API로 엔드포인트를 등록하는 방법, 페이로드, 서명 검증, 요청을 보낼 수 있는 주소를 안내합니다."
+---
 
-팀이 리뷰를 마치고 빌드를 `Done` 또는 `Rejected`로 바꾸면, tapflow가 미리 등록해둔 URL로 그 사실을 알립니다. 이 신호를 Slack 알림이나 다음 배포 단계로 이어 붙이면 리뷰 결과가 자동으로 흐르게 됩니다.
+# 웹훅 {#webhooks}
 
-tapflow는 빌드를 직접 만들지 않으므로, 여기서 알리는 것은 빌드 완료가 아니라 **사람이 내린 리뷰 판정**입니다.
+<a id="웹훅"></a>
 
-## 동작 방식
+팀원이 대시보드에서 빌드를 **Done** 또는 **Rejected**로 표시하면 등록해 둔 URL로 tapflow가 POST 요청을 보내게 할 수 있습니다. 엔드포인트에서 요청을 받아 Slack 메시지를 게시하거나 릴리스의 다음 단계를 시작할 수 있으므로 팀의 판정을 직접 전달할 필요가 없습니다. 요청에는 빌드 ID, 플랫폼, 앱 버전, 새 상태가 담기며 앱 파일이나 화면은 담기지 않습니다.
 
-```
-팀원이 App Center에서 리뷰
-  → 상태를 Done / Rejected 로 변경
-  → tapflow가 등록된 URL로 POST (서명된 metadata)
-  → 수신 측이 Slack 알림 · 다음 CI 단계로 연결
-```
+## 전송 시점 {#when-it-fires}
 
-::: info 수동 리뷰
-이 가이드는 **수동 리뷰**를 다룹니다. CI가 빌드를 전달하면 팀원이 직접 테스트합니다.
+<a id="발화-조건"></a>
 
-CI에서 플로우를 재생하거나 AI 에이전트가 기기를 조작하게 하려면 [CI에서 플로우 실행](/ko/automation/ci)과 [CI에서 탐색적 실행](/ko/ai-agents/exploratory-runs)을 참고하세요. 둘 다 실험적 기능입니다.
-:::
+<a id="동작-방식"></a>
 
-## 엔드포인트 등록
+웹훅은 App Center의 빌드 행에서 누군가 빌드의 [리뷰 상태](/ko/testing/app-center#review-status)를 **Done** 또는 **Rejected**로 변경할 때만 전송됩니다.
 
-등록 방법은 두 가지입니다. 설정을 파일로 관리하면 `tapflow.config.json`으로 선언하고, 런타임에 추가·삭제하려면 REST API를 씁니다. 두 방식으로 등록한 엔드포인트는 함께 발송됩니다.
+- [업로드](/ko/operate/ci-distribution#_2-upload-the-build)할 때 함께 보낸 상태로는 **Done** 또는 **Rejected**라도 웹훅이 전송되지 않습니다. 이후에는 토큰으로 상태를 변경할 수 없으므로 CI만으로는 웹훅을 보낼 수 없습니다.
+- 이미 설정된 상태로 다시 설정하거나 **Backlog** 또는 **In Progress**로 변경해도 웹훅이 전송되지 않습니다.
 
-### tapflow.config.json으로 선언 (권장) {#declare-in-config-json-recommended}
+전송 조건을 만족하는 변경마다 릴레이는 등록 방식과 관계없이 활성화된 엔드포인트마다 POST 요청을 한 번 시도합니다. 연결에 실패하거나 수신자가 오류로 응답하거나 5초 안에 응답이 오지 않아도 다시 보내지 않고 경고 로그만 남깁니다. 상태 변경 자체는 성공합니다.
 
-`tapflow.config.json`의 `webhooks` 배열에 등록합니다. self-hosted 운영자가 TLS·SMTP 같은 다른 설정과 한 파일에서 함께 관리하는 방식입니다.
+## 엔드포인트 등록 {#register-an-endpoint}
+
+<a id="엔드포인트-등록"></a>
+
+`tapflow.config.json`에 엔드포인트를 등록하거나 REST API로 런타임에 추가합니다. 대시보드에는 웹훅 화면이 없습니다.
+
+릴레이가 직접 접속할 수 있는 최종 URL을 입력합니다. 릴레이는 리디렉션을 따라가지 않으며 `localhost`로 요청을 보내지 않습니다. 릴레이 호스트 자체에서 수신한다면 호스트의 LAN 주소를 사용합니다([아래](#security)).
+
+### tapflow.config.json에서 등록 {#declare-in-config-json-recommended}
+
+릴레이 설정을 파일로 관리할 때 이 방법을 사용합니다. 릴레이 호스트의 `tapflow.config.json`에서 `webhooks` 배열에 항목을 추가합니다.
 
 ```json
 {
@@ -35,51 +42,40 @@ CI에서 플로우를 재생하거나 AI 에이전트가 기기를 조작하게 
 }
 ```
 
-secret은 `tapflow.config.json`에 직접 쓰지 않습니다. `secretEnv`에 환경 변수 이름을 지정하면 tapflow가 그 값을 서명 키로 읽어옵니다. 실제 secret은 `.env`에 둡니다.
+| 키 | 설명 |
+|---|---|
+| `url` | POST 요청을 수신할 주소입니다(필수). |
+| `secretEnv` | 서명에 쓸 시크릿이 담긴 환경 변수의 이름입니다. 선택 사항이지만 설정하세요([아래](#verifying-the-signature)). 변수에 값이 없으면 릴레이는 그 엔드포인트에 웹훅을 서명 없이 보냅니다. |
+| `enabled` | `false`로 설정하면 이 엔드포인트로 전송하지 않습니다. 기본값은 `true`입니다. |
 
-```
+시크릿은 `tapflow.config.json`에 넣지 마세요. 데이터 디렉터리의 `.env`(기본 설치에서는 `~/.tapflow/data/.env`)나 릴레이 환경에 넣습니다.
+
+```ini
 TAPFLOW_WEBHOOK_SECRET_CI=a-long-random-string
 ```
 
-| 필드 | 설명 |
-|------|------|
-| `url` | 알림을 받을 주소 (필수) |
-| `secretEnv` | 서명 secret이 담긴 환경 변수 이름 (선택, 강하게 권장) |
-| `enabled` | 활성 여부 (기본 `true`) |
+릴레이는 시작할 때 배열을 읽으므로 변경한 뒤 다시 시작합니다. `url`이 허용하지 않는 주소([아래](#security))인 항목은 릴레이가 건너뛰고 경고 로그를 남깁니다. 배열 자체의 형식이 잘못된 경우에는 배열 전체를 건너뛰고 경고 로그를 남깁니다. 설정 파일로 등록한 엔드포인트는 REST API 목록에 나타나지 않으며 API로 변경할 수도 없습니다.
 
-`tapflow.config.json` 변경은 릴레이를 다시 시작해야 반영됩니다.
+### REST API로 등록 {#register-via-the-rest-api}
 
-### REST API로 등록
+<a id="rest-api로-등록"></a>
 
-런타임에 추가하려면 `POST /api/v1/webhooks`를 씁니다. 인증은 빌드 업로드와 동일하게 `builds:write` 스코프의 개인 액세스 토큰(PAT)을 사용합니다. 토큰 발급은 [빌드 배포](/ko/operate/ci-distribution)의 토큰 생성 절을 참고하세요.
+Admin, Developer, QA는 API 유형 토큰(스코프 `view, builds:write`)으로 `POST /api/v1/webhooks`를 보내 엔드포인트를 등록할 수 있습니다. Viewer는 엔드포인트를 등록하거나 목록을 조회할 수 없습니다.
 
 ```sh
 curl -X POST https://your-relay/api/v1/webhooks \
-  -H "Authorization: Bearer $TAPFLOW_PAT" \
+  -H "Authorization: Bearer $TAPFLOW_TOKEN" \
   -H "Content-Type: application/json" \
   -d '{"url":"https://ci.internal/hooks/tapflow","secret":"a-long-random-string"}'
 ```
 
-| 필드 | 설명 |
-|------|------|
-| `url` | 알림을 받을 주소 (필수) |
-| `secret` | 서명에 쓸 비밀 키 (선택, 강하게 권장) |
-| `enabled` | 활성 여부 (기본 `true`) |
+요청 본문에는 `url`이 필요하고 `secret`과 `enabled`는 선택 사항입니다. 릴레이가 허용하지 않는 주소의 `url`은 `400`으로 거부됩니다. 응답에는 엔드포인트의 `id`가 포함되며 이 ID로 엔드포인트를 변경하거나 삭제합니다. 엔드포인트 목록 조회, 변경, 삭제는 [REST API 레퍼런스](/ko/reference/api#웹훅-webhooks)를 참고하세요. 목록에는 시크릿이 반환되지 않습니다.
 
-REST API는 `tapflow.config.json`과 달리 secret을 요청 본문에 직접 담습니다. 여러 개를 등록하면 활성화된 모든 엔드포인트로 각각 전송되므로, Slack과 사내 CI에 동시에 연결할 수 있습니다.
+## 페이로드 {#payload}
 
-REST 관리용 엔드포인트는 다음과 같습니다.
+<a id="페이로드"></a>
 
-| Method | Path | 설명 |
-|--------|------|------|
-| `POST` | `/api/v1/webhooks` | 엔드포인트 등록 |
-| `GET` | `/api/v1/webhooks` | 목록 조회 (`secret`은 노출되지 않음) |
-| `PATCH` | `/api/v1/webhooks/:id` | `url` · `secret` · `enabled` 수정 |
-| `DELETE` | `/api/v1/webhooks/:id` | 엔드포인트 삭제 |
-
-## 페이로드
-
-전송되는 본문은 다음 형태의 JSON입니다.
+본문은 JSON입니다.
 
 ```json
 {
@@ -95,19 +91,23 @@ REST 관리용 엔드포인트는 다음과 같습니다.
 ```
 
 | 필드 | 설명 |
-|------|------|
-| `event` | 이벤트 종류. 현재는 `build.status_changed` |
-| `build.id` | 빌드 식별자 |
-| `build.platform` | `ios` 또는 `android` |
-| `build.appVersion` | 앱 버전. 없으면 `null` |
-| `build.status` | `Done` 또는 `Rejected` |
-| `changedAt` | 상태가 바뀐 시각 (ISO 8601) |
+|---|---|
+| `event` | 항상 `build.status_changed`입니다. |
+| `build.id` | 문자열로 된 빌드 ID입니다. |
+| `build.platform` | `ios` 또는 `android`입니다. |
+| `build.appVersion` | App Center에 표시되는 빌드 버전입니다. 버전이 없으면 `null`입니다. |
+| `build.status` | `Done` 또는 `Rejected`입니다. |
+| `changedAt` | 상태가 변경된 시각입니다. ISO 8601 형식을 사용합니다. |
 
-본문에는 빌드 식별 정보만 담기며, 앱 바이너리나 스크린 데이터는 포함되지 않습니다.
+요청은 `Content-Type: application/json`으로 전송됩니다.
 
-## 서명 검증
+## 서명 검증 {#verifying-the-signature}
 
-등록할 때 `secret`을 지정하면, tapflow는 본문을 그 비밀 키로 HMAC-SHA256 서명해 `X-Tapflow-Signature` 헤더에 담아 보냅니다. 값은 `sha256=` 접두사가 붙은 16진수입니다. 수신 측이 같은 비밀 키로 본문을 다시 서명해 두 값이 일치하는지 확인하면, 요청이 tapflow에서 왔으며 본문이 변조되지 않았음을 검증할 수 있습니다.
+<a id="서명-검증"></a>
+
+엔드포인트에 시크릿이 있으면 tapflow는 HMAC-SHA256으로 본문에 서명하고 `X-Tapflow-Signature` 헤더에 서명을 담아 보냅니다. 서명은 `sha256=` 뒤에 16진수 다이제스트를 붙인 형식입니다. 시크릿이 없으면 헤더를 보내지 않으며 URL을 알게 된 사람은 누구나 tapflow의 요청처럼 보이는 요청을 수신자에게 보낼 수 있습니다.
+
+요청을 확인하려면 같은 시크릿으로 원본 본문의 서명을 계산해 받은 서명과 비교합니다.
 
 ```js
 import crypto from 'crypto'
@@ -120,30 +120,22 @@ function isFromTapflow(rawBody, signature, secret) {
 }
 ```
 
-서명 검증은 반드시 파싱 전의 원본 본문으로 해야 합니다. JSON으로 파싱한 뒤 다시 직렬화하면 바이트가 달라져 서명이 어긋납니다.
+서명은 받은 그대로의 요청 본문으로 계산합니다. JSON을 파싱한 뒤 다시 직렬화하면 공백이나 이스케이프가 달라져 서명이 일치하지 않을 수 있습니다. 서명은 본문이 tapflow에서 바뀌지 않고 왔다는 것만 보여 주며 요청이 새것인지는 보여 주지 않으므로 캡처된 요청을 다시 보낼 수 있습니다. 이것이 문제가 된다면 `build.id`와 `changedAt`으로 중복을 거르세요.
 
-## 발화 조건
+## 웹훅을 보낼 수 있는 주소 {#security}
 
-웹훅은 `status_label`이 `Done` 또는 `Rejected`로 **바뀔 때만** 전송됩니다.
+<a id="보안"></a>
 
-- 이미 `Done`인 빌드를 다시 `Done`으로 두는 요청처럼 값이 그대로면 전송하지 않습니다.
-- `Backlog`나 `In Progress`로의 변경, 상태 외 필드만 바뀐 변경도 전송하지 않습니다.
-- 전송은 best-effort입니다. 수신 측이 응답하지 않거나 실패해도 빌드 상태 변경 자체는 정상 처리되며, 각 요청은 5초 후 시간 초과로 끊깁니다.
+릴레이는 아래에서 거부하는 주소를 제외하고 LAN이나 인터넷의 `http://` 및 `https://` URL로 웹훅을 보냅니다.
 
-| 상태 | 의미 |
-|------|------|
-| `Done` | 이해관계자 승인 완료 |
-| `Rejected` | 문제 발견, 수정 필요 |
+- **거부하는 주소**: `localhost`와 그 하위 이름, 루프백 범위(`127.0.0.0/8`, `::1`), `0.0.0.0/8`과 `::`, 링크 로컬 주소(`169.254.0.0/16`과 `fe80::/10`), AWS IPv6 메타데이터 주소 `fd00:ec2::254`, 앞의 IPv4 주소를 IPv6 형식으로 쓴 주소입니다. `169.254.0.0/16`에는 클라우드 메타데이터 주소 `169.254.169.254`가 포함됩니다. 사용자 이름이나 비밀번호가 들어간 URL도 거부되므로 전송을 인증하려면 `secret`을 사용합니다.
+- **전송할 때마다 확인**: 릴레이는 전송할 때마다 호스트 이름을 조회하고 허용된 주소에만 연결하므로 거부하는 주소로만 해석되는 이름에는 요청을 보내지 않습니다.
+- **허용하는 주소**: 네트워크의 CI 서버에 쓸 수 있도록 사설 LAN 주소(`10.x`, `172.16.x`~`172.31.x`, `192.168.x`)는 허용됩니다. 릴레이 호스트 자체의 LAN 주소도 포함됩니다. 웹훅을 관리할 수 있는 사람은 누구나 릴레이가 LAN의 주소로 요청을 보내게 할 수 있습니다([접근 제어 경계](/ko/reference/security#접근-제어-경계)).
 
-## 보안
+<a id="빌드를-tapflow에-올리는-방향"></a>
 
-- 페이로드에는 metadata만 담기고 앱 바이너리는 전송되지 않습니다.
-- loopback(`127.0.0.1`, `localhost`와 그 하위 이름)과 클라우드 메타데이터 주소(`169.254.169.254`)로는 웹훅을 보내지 않습니다. 등록할 때 이런 URL을 거부합니다. 전송할 때도 호스트 이름이 그 시점에 가리키는 주소를 매번 다시 확인하고 허용된 주소로만 연결하므로 이런 주소만 가리키는 이름도 거부됩니다.
-- 사내 사설망 주소(`10.x`, `192.168.x` 등)는 self-hosted CI를 위해 허용됩니다. 따라서 웹훅을 관리할 수 있는 사람은 릴레이가 LAN 주소로 요청을 보내게 할 수 있습니다. 자세한 내용은 [접근 제어 경계](/ko/reference/security#접근-제어-경계)를 참고하세요.
-- 리다이렉트는 따라가지 않습니다. 수신 측이 리다이렉트로 응답한다면 최종 URL을 등록하세요.
-- 사용자 이름이나 비밀번호가 들어 있는 URL은 거부합니다. 전송을 인증하려면 `secret`을 쓰세요.
-- `secret`은 선택이지만, 등록 URL이 노출되면 위조 요청이 들어올 수 있으므로 지정하기를 강하게 권장합니다.
+## 관련 문서 {#related}
 
-## 빌드를 tapflow에 올리는 방향
-
-이 기능은 tapflow가 외부로 보내는(outbound) 알림입니다. 반대 방향인, 빌드를 tapflow에 올리는 것은 일반 빌드 업로드이며 [빌드 배포](/ko/operate/ci-distribution)에서 다룹니다.
+- [빌드 배포](/ko/operate/ci-distribution): CI에서 빌드를 업로드하는 방법을 안내합니다.
+- [App Center](/ko/testing/app-center#review-status): 팀원이 리뷰 상태를 설정하는 위치를 안내합니다.
+- [REST API](/ko/reference/api#웹훅-webhooks): 엔드포인트 목록 조회, 변경, 삭제 방법을 안내합니다.
