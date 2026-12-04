@@ -3,7 +3,7 @@ import { z } from 'zod'
 import { RelayServer, initDb, config, loadLaunchDefaults, loadedEnvPath, install, configFound, assertInstallDir, createCertProvider, startTlsBackgroundTasks, buildCorsOrigins, proxyWithoutPublicUrlWarning, resolveRelayDisplayHost, resolveTunnelPort, isInitialized } from '@tapflowio/relay'
 import type { TunnelRuntime } from '@tapflowio/relay'
 import { banner, step, warn } from '../lib/print.js'
-import { startConfiguredTunnel, tunnelRuntimeFor } from '../lib/tunnel-runner.js'
+import { startConfiguredTunnel, stopTunnelBeforeExit, tunnelRuntimeFor } from '../lib/tunnel-runner.js'
 import { refuseUnlessBindable } from '../lib/port-available.js'
 import type { TunnelPlugin } from '../lib/tunnel.js'
 
@@ -114,9 +114,10 @@ export async function cmdRelayStart(opts: RelayStartOptions): Promise<void> {
     'Press Ctrl+C to stop.',
   ])
 
-  process.on('SIGINT', () => {
+  // The tunnel's stop is awaited: rathole kills its VPS-side server over SSH, which an immediate exit would skip (#1319).
+  process.on('SIGINT', async () => {
     stopTls?.()
-    void tunnel?.stop()
+    await stopTunnelBeforeExit(tunnel)
     process.exit(0)
   })
 }

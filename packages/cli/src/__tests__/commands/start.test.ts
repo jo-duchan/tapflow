@@ -311,10 +311,32 @@ describe('cmdStart', () => {
       await cmdStart({ platform: 'ios' })
 
       const call = onSpy.mock.calls.find(([event]) => event === 'SIGINT')
-      const handler = call![1] as () => void
-      handler()
+      const handler = call![1] as () => Promise<void>
+      await handler()
       expect(iosDisconnectSpy).toHaveBeenCalled()
       expect(mockTunnel.stop).toHaveBeenCalled()
+    })
+
+    // #1319: the VPS-side rathole server is killed over an awaited ssh inside stop(); exiting first skipped it.
+    it('SIGINT waits for tunnel.stop() to settle before process.exit', async () => {
+      vi.mocked(config).tunnel = { provider: 'tailscale' }
+      let finishStop!: () => void
+      mockTunnel.stop.mockReturnValue(new Promise<void>((resolve) => { finishStop = resolve }))
+      const onSpy = vi.spyOn(process, 'on')
+      const exit = vi.spyOn(process, 'exit').mockImplementation(() => undefined as never)
+
+      await cmdStart({ platform: 'ios' })
+
+      const call = onSpy.mock.calls.find(([event]) => event === 'SIGINT')
+      const handler = call![1] as () => Promise<void>
+      const exiting = handler()
+      await Promise.resolve()
+      expect(iosDisconnectSpy).toHaveBeenCalled()
+      expect(mockTunnel.stop).toHaveBeenCalled()
+      expect(exit).not.toHaveBeenCalled()
+      finishStop()
+      await exiting
+      expect(exit).toHaveBeenCalledWith(0)
     })
 
     it('SIGTERM stops the agents and the tunnel too, exiting 143', async () => {
@@ -325,8 +347,8 @@ describe('cmdStart', () => {
       await cmdStart({ platform: 'ios' })
 
       const call = onSpy.mock.calls.find(([event]) => event === 'SIGTERM')
-      const handler = call![1] as () => void
-      handler()
+      const handler = call![1] as () => Promise<void>
+      await handler()
       expect(iosDisconnectSpy).toHaveBeenCalled()
       expect(mockTunnel.stop).toHaveBeenCalled()
       expect(exit).toHaveBeenCalledWith(143)
