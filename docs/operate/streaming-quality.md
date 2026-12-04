@@ -62,7 +62,7 @@ The agent applies the caps, so set these on the computer that runs the agent, us
 
 | Variable | Default | Description |
 |---|---|---|
-| `TAPFLOW_MAX_SIZE` | none | Cap for every connection and platform, in px on the longest side. It replaces the caps above, and `0` sends native resolution everywhere. |
+| `TAPFLOW_MAX_SIZE` | none | Cap for every connection and platform, in px on the longest side. It replaces the caps above, and `0` sends native resolution unless a platform variable below sets a cap. |
 | `TAPFLOW_MAX_SIZE_LAN` | `1280` | Cap from the LAN over plain HTTP. |
 | `TAPFLOW_MAX_SIZE_EXTERNAL` | `1000` | Cap for addresses outside the LAN. |
 | `TAPFLOW_IOS_MAX_SIZE` | none | Like `TAPFLOW_MAX_SIZE`, for iOS only. It wins over `TAPFLOW_MAX_SIZE`. |

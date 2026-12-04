@@ -70,7 +70,7 @@ tailnet의 `100.x`를 포함한 다른 모든 주소는 LAN 밖의 주소입니�
 
 | 변수 | 기본값 | 설명 |
 |---|---|---|
-| `TAPFLOW_MAX_SIZE` | 없음 | 모든 연결과 플랫폼에 적용할 제한입니다. 긴 변 기준의 px 단위입니다. 위의 제한을 대체하며 `0`이면 모든 연결에 네이티브 해상도로 보냅니다. |
+| `TAPFLOW_MAX_SIZE` | 없음 | 모든 연결과 플랫폼에 적용할 제한입니다. 긴 변 기준의 px 단위입니다. 위의 제한을 대체하며 `0`이면 아래 플랫폼 변수로 제한하지 않는 한 네이티브 해상도로 보냅니다. |
 | `TAPFLOW_MAX_SIZE_LAN` | `1280` | LAN에서 일반 HTTP로 접속할 때의 제한입니다. |
 | `TAPFLOW_MAX_SIZE_EXTERNAL` | `1000` | LAN 밖의 주소에 적용할 제한입니다. |
 | `TAPFLOW_IOS_MAX_SIZE` | 없음 | `TAPFLOW_MAX_SIZE`와 같지만 iOS에만 적용합니다. `TAPFLOW_MAX_SIZE`보다 우선합니다. |

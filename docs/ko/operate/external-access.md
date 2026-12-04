@@ -7,7 +7,7 @@ description: "사무실 밖의 팀원이 터널을 거쳐 대시보드를 열 �
 
 사무실 밖의 팀원은 터널을 거쳐 대시보드를 열 수 있으며 [MCP 서버](/ko/ai-agents/mcp-server)나 CI 러너 같은 도구도 같은 방법으로 릴레이에 접속할 수 있습니다. 릴레이 호스트가 바깥으로 먼저 연결하므로 사무실 네트워크에 포트 포워딩이나 고정 IP가 필요하지 않습니다. tapflow 에이전트는 터널을 거치지 말고 LAN으로 릴레이에 연결하세요([배포 방식 선택](/ko/operate/deployment)).
 
-LAN의 다른 컴퓨터에서 접속할 때와 마찬가지로 터널로 접속하는 사람은 모두 로그인하고 도구는 토큰으로 인증합니다. Tailscale에서는 기본 TUN 모드에서만 이 규칙이 적용됩니다([아래](#tailscale-recommended)).
+LAN의 다른 컴퓨터에서 접속할 때와 마찬가지로 터널로 접속하는 사람은 모두 로그인하고 도구는 토큰으로 인증합니다. Tailscale에서는 기본 TUN 모드이고([아래](#tailscale-recommended)) `tailscale serve`가 릴레이 자체 포트를 가리키지 않을 때만 이 규칙이 적용됩니다([HTTPS](/ko/operate/https#tailscale)).
 
 트래픽이 어디에서 읽힐 수 있는지는 터널마다 다릅니다. Tailscale은 팀원의 컴퓨터와 릴레이 호스트 사이의 트래픽을 종단 간 암호화합니다. rathole을 사용하면 VPS의 Caddy가 HTTPS를 복호화합니다. tapflow가 만드는 구성에서 rathole은 트래픽을 암호화하지 않고 사무실로 전달하므로 VPS와 사무실 사이의 트래픽을 볼 수 있는 사람은 로그인 정보와 앱 화면을 포함한 내용을 읽을 수 있습니다. 이 구간에서 트래픽이 노출되면 안 된다면 Tailscale을 사용하세요.
 
@@ -125,7 +125,7 @@ VPS 방화벽에서 Caddy용 `443`과 아래 `serverAddr`의 포트(예제에서
 
 | 키 | 의미 |
 |---|---|
-| `serverAddr` | VPS에서 rathole 서버가 수신하는 주소입니다. 포트는 직접 선택합니다. |
+| `serverAddr` | rathole 클라이언트가 연결할 VPS 주소와 포트입니다. 포트는 직접 정합니다. |
 | `publicUrl` | 팀원이 여는 주소입니다. tapflow는 `Public :` 줄에 이 주소를 출력합니다. |
 | `ssh` | 선택. 설정하면 tapflow가 VPS에서 rathole 서버를 시작합니다. |
 
@@ -135,11 +135,11 @@ VPS 방화벽에서 Caddy용 `443`과 아래 `serverAddr`의 포트(예제에서
 TAPFLOW_TUNNEL_TOKEN=your-secret-token
 ```
 
-`ssh`가 없으면 tapflow는 VPS에 로그인하지 않습니다. VPS에서 rathole 서버를 직접 실행하세요. `ssh`가 있을 때 tapflow가 업로드하는 것과 같은 설정을 쓰세요. `[server]` 아래의 `bind_addr`에 `serverAddr`을 넣고 `token`에 시크릿을 넣으세요.
+`ssh`가 없으면 tapflow는 VPS에 로그인하지 않습니다. 다음 설정으로 VPS에서 rathole 서버를 직접 실행하세요. `[server]` 아래의 `bind_addr`는 VPS의 모든 인터페이스에서 `serverAddr`의 포트로 수신합니다. `token`에는 시크릿을 넣으세요.
 
 ```toml
 [server]
-bind_addr = "your-vps.com:2333"
+bind_addr = "0.0.0.0:2333"
 
 [server.services.tapflow-relay]
 token = "your-secret-token"

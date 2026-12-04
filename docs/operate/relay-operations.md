@@ -86,7 +86,7 @@ With tapflow installed from npm:
 
 1. Stop the relay and the agents: Ctrl+C, `pm2 stop relay` and `pm2 stop agent` under PM2, or `sudo systemctl stop tapflow-relay` under systemd.
 2. Install the new version on the relay host and on every computer that runs an agent: `npm update -g tapflow`. The relay does not check which version an agent runs, so upgrade all of them together.
-3. On each of those hosts, run `tapflow migrate`. It lists the migrations that install still needs, such as moving an older `.tapflow-data/` directory or updating the iOS network filter, and runs them ([CLI reference](/reference/cli#tapflow-migrate)).
+3. On each of those hosts, run `tapflow migrate`. It lists the migrations that install still needs, such as moving an older `.tapflow-data/` directory or updating the iOS network filter, and runs them ([CLI reference](/reference/cli#tapflow-migrate)). If it moves the data directory, also update settings that point at the old path, such as `TAPFLOW_DATA_DIR` or the database path in `litestream.yml`.
 4. Start the relay, then the agents: `pm2 start relay` and then `pm2 start agent`, if you added one, under PM2, or `sudo systemctl start tapflow-relay` under systemd.
 
 With Docker, back up the volume ([Deploy with Docker](/operate/docker#data-volume)), then change the image tag in the Compose file if you pinned a version, and run `docker compose pull` and `docker compose up -d`. You do not run `tapflow migrate` in the container: the relay updates its database as it starts. Upgrade the agents to the same version.

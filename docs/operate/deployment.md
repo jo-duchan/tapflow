@@ -47,13 +47,13 @@ The relay runs on one always-on host, and an agent runs on each Mac that runs de
 
 2. Create the first Admin account on the relay host ([below](#first-account)).
 3. As an Admin, open **Settings → Tokens** in the dashboard and create an Agent-type token (scope `agent`). The relay accepts it only while its owner is an Admin.
-4. On each other Mac that runs devices, run the agent command that the banner printed in step 1. Put the relay host's LAN address in place of `<host>`, and the token in place of `<agent-PAT>`. If the relay serves HTTPS, the command already has the host name, so keep it.
+4. On each other Mac that runs devices, run the agent command that the banner printed in step 1. Put the relay host's LAN address in place of `<host>`, and the token in place of `<agent-PAT>`. If the relay serves HTTPS, the command already has the host name, so keep it. If `<host>` is still there, put a host name the certificate covers in its place.
 
    ```sh
    tapflow agent start --relay ws://192.168.x.x:4000 --token tflw_pat_xxxxxxxx
    ```
 
-5. `relay start` starts the relay only, so if the relay host also runs devices, start an agent there with `tapflow agent start`. It connects to `localhost`, where it needs no token. If `relay.url` is set, it connects there instead, so add `--relay ws://localhost:4000`, or `wss://` when the relay serves HTTPS. That works even though the certificate does not name `localhost`.
+5. `relay start` starts the relay only, so if the relay host also runs devices, start an agent there with `tapflow agent start`. It connects to `localhost`, where it needs no token. If `relay.url` is set, it connects there instead, so add `--relay ws://localhost:4000` (with your relay's port), or `wss://` when the relay serves HTTPS. That works even though the certificate does not name `localhost`.
 
 More on tokens is in [Connect to a relay on another host](/operate/agents#remote-relay-authentication).
 
@@ -63,7 +63,7 @@ The official image contains the relay only, with no CLI and no agent. The agents
 
 ## Create the first Admin account {#first-account}
 
-A new relay has no accounts. Create the first Admin account on the relay host, in a browser at `http://localhost:4000` or with `tapflow admin init` in a terminal. A browser on another computer cannot create it.
+A new relay has no accounts. Create the first Admin account on the relay host, in a browser at `http://localhost:4000` (with your relay's port, if not `4000`) or with `tapflow admin init` in a terminal. A browser on another computer cannot create it.
 
 - **A relay with a `tls` block** answers only HTTPS. Open `https://localhost:4000` and accept the certificate warning, which appears because the certificate names your domain, not `localhost`. On a host with no browser, create the account before you add the certificate: `tapflow admin init` checks the certificate, and it does not name `localhost`.
 - **`tapflow admin init`** asks for an email and a password, so it cannot run from a provisioning script. If `relay.url` is set, or the relay uses another port, add `--relay http://localhost:<port>`.
@@ -71,9 +71,9 @@ A new relay has no accounts. Create the first Admin account on the relay host, i
 
 ## Teammates on the same network {#internal-access-same-network}
 
-Teammates open `http://<relay LAN address>:4000` in a browser, with nothing to install. The banner does not print that address, but an invite link created under **Settings → Team** starts with the first of these that applies ([Quick Start](/get-started/quick-start#invite-a-teammate)):
+Teammates open `http://<relay LAN address>:4000` in a browser, with nothing to install, or the `https://` address on the banner when the relay serves HTTPS. The banner does not print that address, but an invite link created under **Settings → Team** starts with the first of these that applies ([Quick Start](/get-started/quick-start#invite-a-teammate)):
 
-1. The tunnel's public address, when a tunnel is running.
+1. The tunnel's public address, when there is one.
 2. `relay.url` (`TAPFLOW_RELAY_URL`), when it is set to an address other than `localhost`.
 3. The relay host's LAN address, when you opened the dashboard at `localhost` on the relay host.
 

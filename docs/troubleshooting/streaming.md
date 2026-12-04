@@ -50,7 +50,7 @@ By default the agent keeps the host display awake while a session is active, bec
 
 ### Blurry or low-resolution stream on LAN
 
-A plain-HTTP LAN connection uses the **Standard** profile, which caps the stream at 1280 px (longest side) so the WASM decoder stays responsive. To stream at the simulator's native resolution, serve the relay over HTTPS — that moves you to the **Smooth** profile (WebCodecs decoding, in hardware where supported, and native resolution on the LAN). See the [certificate method in Configuring tapflow](/operate/configure#_3-certificate-method-when-smooth-is-chosen). You can also raise the cap without HTTPS by setting `TAPFLOW_MAX_SIZE_LAN` on the agent; see [Stream quality](/operate/streaming-quality).
+A plain-HTTP LAN connection uses the **Standard** profile, which caps the stream at 1280 px (longest side) so the WASM decoder stays responsive. To stream at the simulator's native resolution, serve the relay over HTTPS — that moves you to the **Smooth** profile (WebCodecs decoding where the browser supports it, in hardware where the computer does, and native resolution on the LAN). See the [certificate method in Configuring tapflow](/operate/configure#_3-certificate-method-when-smooth-is-chosen). You can also raise the cap without HTTPS by setting `TAPFLOW_MAX_SIZE_LAN` on the agent; see [Stream quality](/operate/streaming-quality).
 
 ## Session issues
 

@@ -51,7 +51,7 @@ Open `http://192.168.x.x:4000` and sign in with that email and password. If the 
 
 What the Compose file sets:
 
-- **The volume.** The relay keeps its database (accounts, tokens, apps, builds), uploaded files, the key that signs logins and an optional `.env` in `/app/.tapflow/data`. The `tapflow-data` volume keeps them when the container is replaced, for example by `docker compose down` and `up`, or by an image update. Without a named volume, the relay starts with no builds, accounts or tokens after `docker compose down` and `up`.
+- **The volume.** The relay keeps its database (accounts, tokens, apps, builds), uploaded files, the key that signs logins and an optional `.env` in `/app/.tapflow/data`. The `tapflow-data` volume keeps them when the container is replaced, for example by `docker compose down` and `up`, or by an image update. With neither a named volume nor a host directory such as `./data` mounted there, the relay starts with no builds, accounts or tokens after `docker compose down` and `up`.
 - **`TAPFLOW_RELAY_URL`.** The relay's own address (`relay.url`), here the `http://` address teammates type in the browser. The relay puts it in the links it emails, such as invitations and password resets. Without it those links point to `http://localhost:4000`, which opens the recipient's own computer. Set it as an environment variable: a `tapflow.config.json` in the volume is not read.
 - **`TAPFLOW_ADMIN_EMAIL` and `TAPFLOW_ADMIN_PASSWORD`.** In a container, the browser cannot create the first Admin account, so the relay creates it from these variables as it starts, on an install with no Admin yet. Once the account exists, the relay ignores both, so you can unset the password in your shell or remove both lines.
 
@@ -67,7 +67,7 @@ docker run --rm -v tapflow-data:/data -v "$PWD":/backup alpine tar czf /backup/t
 docker compose start relay
 ```
 
-What each file holds, and how to restore, is in [Backups & uptime](/operate/relay-operations#backup).
+If you mount a host directory such as `./data` instead of the volume, back up that directory. What each file holds, and how to restore, is in [Backups & uptime](/operate/relay-operations#backup).
 
 ## Connect the agents {#connect-agents}
 

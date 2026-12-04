@@ -51,13 +51,13 @@ tapflow start
 
 2. 릴레이 호스트에서 첫 Admin 계정을 만듭니다([아래](#first-account)).
 3. Admin 계정으로 대시보드의 **Settings → Tokens**를 열고 **Agent** 유형 토큰(스코프 `agent`)을 만듭니다. 토큰 소유자가 Admin이 아니게 되면 릴레이는 이 토큰을 거부합니다.
-4. 기기를 실행하는 다른 Mac마다 1단계 배너에 출력된 에이전트 명령을 실행합니다. `<host>` 자리에 릴레이 호스트의 LAN 주소를 넣고 `<agent-PAT>` 자리에 토큰을 넣습니다. 릴레이가 HTTPS를 사용하면 명령에 이미 호스트 이름이 들어 있으므로 그대로 둡니다.
+4. 기기를 실행하는 다른 Mac마다 1단계 배너에 출력된 에이전트 명령을 실행합니다. `<host>` 자리에 릴레이 호스트의 LAN 주소를 넣고 `<agent-PAT>` 자리에 토큰을 넣습니다. 릴레이가 HTTPS를 사용하면 명령에 이미 호스트 이름이 들어 있으므로 그대로 둡니다. `<host>`가 남아 있다면 인증서가 적용되는 호스트 이름을 넣으세요.
 
    ```sh
    tapflow agent start --relay ws://192.168.x.x:4000 --token tflw_pat_xxxxxxxx
    ```
 
-5. `relay start`는 릴레이만 시작하므로 릴레이 호스트에서도 기기를 실행한다면 그곳에서 `tapflow agent start`로 에이전트를 시작합니다. 에이전트는 `localhost`에 연결하며 이때 토큰이 필요하지 않습니다. `relay.url`이 설정되어 있으면 대신 그 주소에 연결하므로 `--relay ws://localhost:4000`을 추가합니다. 릴레이가 HTTPS를 사용하면 `wss://`를 씁니다. 인증서에 `localhost`가 없어도 이렇게 연결됩니다.
+5. `relay start`는 릴레이만 시작하므로 릴레이 호스트에서도 기기를 실행한다면 그곳에서 `tapflow agent start`로 에이전트를 시작합니다. 에이전트는 `localhost`에 연결하며 이때 토큰이 필요하지 않습니다. `relay.url`이 설정되어 있으면 대신 그 주소에 연결하므로 릴레이 포트에 맞춰 `--relay ws://localhost:4000`을 추가합니다. 릴레이가 HTTPS를 사용하면 `wss://`를 씁니다. 인증서에 `localhost`가 없어도 이렇게 연결됩니다.
 
 토큰에 관한 자세한 내용은 [다른 호스트의 릴레이에 연결](/ko/operate/agents#remote-relay-authentication)을 참고하세요.
 
@@ -67,7 +67,7 @@ tapflow start
 
 ## 첫 Admin 계정 생성 {#first-account}
 
-새 릴레이에는 계정이 없습니다. 릴레이 호스트의 브라우저에서 `http://localhost:4000`을 열거나 터미널에서 `tapflow admin init`을 실행해 첫 Admin 계정을 만드세요. 다른 컴퓨터의 브라우저에서는 첫 계정을 만들 수 없습니다.
+새 릴레이에는 계정이 없습니다. 릴레이 호스트의 브라우저에서 `http://localhost:4000`(포트가 `4000`이 아니면 릴레이 포트)을 열거나 터미널에서 `tapflow admin init`을 실행해 첫 Admin 계정을 만드세요. 다른 컴퓨터의 브라우저에서는 첫 계정을 만들 수 없습니다.
 
 - **`tls` 블록으로 인증서를 설정한 릴레이**는 HTTPS 요청에만 응답합니다. 인증서에 `localhost`가 아니라 도메인이 들어 있으므로 `https://localhost:4000`을 열면 경고가 나옵니다. 경고를 수락하세요. `tapflow admin init`은 인증서를 검증하므로 인증서에 없는 이름인 `localhost`로 연결하면 실패합니다. 그래서 브라우저가 없는 호스트에서는 인증서를 추가하기 전에 계정을 만드세요.
 - <strong>`tapflow admin init`</strong>은 이메일과 비밀번호를 입력받으므로 프로비저닝 스크립트에서 실행할 수 없습니다. `relay.url`이 설정되어 있거나 릴레이가 다른 포트를 사용하면 `--relay http://localhost:<port>`를 추가하세요.
@@ -77,9 +77,9 @@ tapflow start
 
 <a id="내부-접속-같은-네트워크"></a>
 
-팀원은 별도 설치 없이 브라우저에서 `http://<relay LAN address>:4000`을 엽니다. 배너에는 이 주소가 출력되지 않지만 **Settings → Team**에서 만든 초대 링크의 주소는 아래 순서로 정해지며 위에서부터 처음 해당하는 주소를 씁니다([빠른 시작](/ko/get-started/quick-start#invite-a-teammate)).
+팀원은 별도 설치 없이 브라우저에서 `http://<relay LAN address>:4000`을 엽니다. 릴레이가 HTTPS를 사용하면 배너의 `https://` 주소를 엽니다. 배너에는 이 주소가 출력되지 않지만 **Settings → Team**에서 만든 초대 링크의 주소는 아래 순서로 정해지며 위에서부터 처음 해당하는 주소를 씁니다([빠른 시작](/ko/get-started/quick-start#invite-a-teammate)).
 
-1. 터널이 실행 중이면 터널의 공개 주소
+1. 터널의 공개 주소가 있으면 그 주소
 2. `relay.url`(`TAPFLOW_RELAY_URL`)이 `localhost`가 아닌 주소로 설정되어 있으면 그 주소
 3. 릴레이 호스트에서 `localhost`로 대시보드를 열었다면 릴레이 호스트의 LAN 주소
 

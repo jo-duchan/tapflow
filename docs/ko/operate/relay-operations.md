@@ -93,7 +93,7 @@ npm으로 tapflow를 설치했다면 다음 단계를 따르세요.
 
 1. 릴레이와 에이전트를 중지합니다. Ctrl+C를 누르거나 PM2에서는 `pm2 stop relay`와 `pm2 stop agent`를 실행하고 systemd에서는 `sudo systemctl stop tapflow-relay`를 실행합니다.
 2. 릴레이 호스트와 에이전트를 실행하는 모든 컴퓨터에 새 버전을 설치합니다. `npm update -g tapflow`를 실행합니다. 릴레이는 에이전트가 실행하는 버전을 확인하지 않으므로 모두 함께 업그레이드합니다.
-3. 각 호스트에서 `tapflow migrate`를 실행합니다. 이 명령은 이전 `.tapflow-data/` 디렉터리를 옮기거나 iOS 네트워크 필터를 업데이트하는 등 설치에 필요한 마이그레이션을 나열하고 실행합니다([CLI 레퍼런스](/ko/reference/cli#tapflow-migrate)).
+3. 각 호스트에서 `tapflow migrate`를 실행합니다. 이 명령은 이전 `.tapflow-data/` 디렉터리를 옮기거나 iOS 네트워크 필터를 업데이트하는 등 설치에 필요한 마이그레이션을 나열하고 실행합니다([CLI 레퍼런스](/ko/reference/cli#tapflow-migrate)). 데이터 디렉터리가 옮겨졌다면 `TAPFLOW_DATA_DIR`이나 `litestream.yml`의 데이터베이스 경로처럼 예전 경로를 가리키는 설정도 바꾸세요.
 4. 릴레이를 시작한 뒤 에이전트를 시작합니다. PM2에서는 `pm2 start relay`를 실행한 뒤 에이전트를 추가했다면 `pm2 start agent`를 실행합니다. systemd에서는 `sudo systemctl start tapflow-relay`를 실행합니다.
 
 Docker를 사용한다면 볼륨을 백업한 뒤([Docker로 배포](/ko/operate/docker#data-volume)) 버전 태그를 고정했다면 Compose 파일의 태그를 바꾸고 `docker compose pull`과 `docker compose up -d`를 실행하세요. 컨테이너에서는 `tapflow migrate`를 실행하지 않습니다. 릴레이가 시작하면서 데이터베이스를 업데이트합니다. 에이전트도 같은 버전으로 업그레이드하세요.

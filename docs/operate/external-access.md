@@ -7,7 +7,7 @@ description: "Let teammates outside the office open the dashboard through a tunn
 
 Teammates outside the office can open the dashboard through a tunnel, and tools such as the [MCP server](/ai-agents/mcp-server) or a CI runner can reach the relay the same way. The relay host opens the connection outward, so the office network needs no port forwarding and no static IP. Keep the tapflow agents connecting to the relay over the LAN ([Deployment options](/operate/deployment)).
 
-Everyone who comes in through a tunnel signs in, and a tool presents a token, as from another computer on the LAN. With Tailscale this holds only in its default TUN mode ([below](#tailscale-recommended)).
+Everyone who comes in through a tunnel signs in, and a tool presents a token, as from another computer on the LAN. With Tailscale this holds only in its default TUN mode ([below](#tailscale-recommended)) and when `tailscale serve` does not point at the relay's own port ([HTTPS](/operate/https#tailscale)).
 
 Who else can read the traffic depends on the tunnel. Tailscale encrypts it end to end between the teammate's computer and the relay host. With rathole, Caddy decrypts HTTPS on your VPS. In the setup tapflow creates, rathole then carries the traffic to the office unencrypted, so anyone who can see the traffic between the VPS and the office can read it, sign-ins and your app's screens included. If that traffic must not be readable there, use Tailscale.
 
@@ -117,7 +117,7 @@ If you picked rathole in `tapflow init`, check the values in its `tunnel` block.
 
 | Key | Meaning |
 |---|---|
-| `serverAddr` | Where the rathole server listens on the VPS. The port is your choice. |
+| `serverAddr` | The VPS address and port the rathole client connects to. The port is your choice. |
 | `publicUrl` | The address teammates open. tapflow prints it on the `Public :` line. |
 | `ssh` | Optional. With it, tapflow starts the rathole server on the VPS for you. |
 
@@ -127,11 +127,11 @@ Put the tunnel secret in the data directory's `.env` (`~/.tapflow/data/.env` on 
 TAPFLOW_TUNNEL_TOKEN=your-secret-token
 ```
 
-Without `ssh`, tapflow does not sign in to the VPS. Run the rathole server there yourself, with the same configuration tapflow uploads when `ssh` is set: your `serverAddr` in `bind_addr` under `[server]` and your secret in `token`.
+Without `ssh`, tapflow does not sign in to the VPS. Run the rathole server there yourself with this configuration. Under `[server]`, `bind_addr` listens on all of the VPS's interfaces at the port in `serverAddr`; put your secret in `token`.
 
 ```toml
 [server]
-bind_addr = "your-vps.com:2333"
+bind_addr = "0.0.0.0:2333"
 
 [server.services.tapflow-relay]
 token = "your-secret-token"

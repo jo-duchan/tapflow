@@ -53,7 +53,7 @@ docker compose up -d
 
 Compose 파일에서 설정하는 항목은 다음과 같습니다.
 
-- **볼륨.** 릴레이는 데이터베이스(계정, 토큰, 앱, 빌드)와 업로드한 파일, 로그인에 쓰는 서명 키, 선택 사항인 `.env`를 `/app/.tapflow/data`에 저장합니다. `docker compose down`과 `up`이나 이미지 업데이트로 컨테이너를 교체해도 데이터는 `tapflow-data` 볼륨에 남습니다. 이 볼륨이 없으면 `docker compose down`과 `up`을 실행한 뒤 릴레이가 빌드와 계정, 토큰 없이 시작합니다.
+- **볼륨.** 릴레이는 데이터베이스(계정, 토큰, 앱, 빌드)와 업로드한 파일, 로그인에 쓰는 서명 키, 선택 사항인 `.env`를 `/app/.tapflow/data`에 저장합니다. `docker compose down`과 `up`이나 이미지 업데이트로 컨테이너를 교체해도 데이터는 `tapflow-data` 볼륨에 남습니다. 이 볼륨도, `./data` 같은 호스트 디렉터리 마운트도 없으면 `docker compose down`과 `up`을 실행한 뒤 릴레이가 빌드와 계정, 토큰 없이 시작합니다.
 - **`TAPFLOW_RELAY_URL`.** 팀원이 브라우저에 입력하는 릴레이 주소(`relay.url`)이며 여기서는 `http://` 주소입니다. 릴레이는 초대와 비밀번호 재설정처럼 이메일로 보내는 링크에 이 주소를 넣습니다. 이 값이 없으면 링크가 `http://localhost:4000`을 가리킵니다. 받는 사람이 링크를 열면 자기 컴퓨터에 접속합니다. 이 값은 환경 변수로 설정하세요. 볼륨에 넣은 `tapflow.config.json`은 읽지 않습니다.
 - **`TAPFLOW_ADMIN_EMAIL`과 `TAPFLOW_ADMIN_PASSWORD`.** 컨테이너에서는 브라우저로 첫 Admin 계정을 만들 수 없습니다. 대신 Admin이 아직 없으면 릴레이가 시작할 때 이 두 값으로 계정을 만듭니다. 계정을 만든 뒤에는 릴레이가 두 값을 모두 무시하므로 셸에서 `TAPFLOW_ADMIN_PASSWORD`를 unset하거나 두 줄을 모두 삭제해도 됩니다.
 
@@ -69,7 +69,7 @@ docker run --rm -v tapflow-data:/data -v "$PWD":/backup alpine tar czf /backup/t
 docker compose start relay
 ```
 
-각 파일에 들어 있는 내용과 복원 방법은 [백업과 상시 운영](/ko/operate/relay-operations#backup)에서 안내합니다.
+볼륨 대신 `./data` 같은 호스트 디렉터리를 마운트했다면 그 디렉터리를 백업하세요. 각 파일에 들어 있는 내용과 복원 방법은 [백업과 상시 운영](/ko/operate/relay-operations#backup)에서 안내합니다.
 
 ## 에이전트 연결 {#connect-agents}
 
