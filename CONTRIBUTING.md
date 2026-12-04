@@ -207,6 +207,14 @@ pnpm --filter @tapflowio/relay test
 pnpm --filter @tapflowio/cli test
 ```
 
+The relay's coverage floors (the CI `coverage` job):
+
+```sh
+pnpm test:coverage
+```
+
+It runs the whole relay suite under `--coverage` and fails when a floor in `packages/relay/vitest.config.ts` is not met. `pnpm test` does not check them. To see which lines a floor is missing, add `--coverage.reporter=html` and open `packages/relay/coverage/index.html`.
+
 Run the tests for any changed packages before opening a PR. New behavior must be covered by tests written first, passing before the PR is opened.
 
 ### Test principles

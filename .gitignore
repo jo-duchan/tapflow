@@ -37,6 +37,10 @@ tapflow.config.json
 # typescript build cache
 *.tsbuildinfo
 
+# vitest coverage reports. `pnpm test:coverage` prints its table and leaves nothing here; a run with
+# `--coverage.reporter=html`, to read which lines a floor is missing, writes this directory.
+coverage/
+
 # cli pack artifacts
 *.tgz
 
