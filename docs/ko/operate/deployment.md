@@ -57,7 +57,7 @@ tapflow start
    tapflow agent start --relay ws://192.168.x.x:4000 --token tflw_pat_xxxxxxxx
    ```
 
-5. `relay start`는 릴레이만 시작하므로 릴레이 호스트에서도 기기를 실행한다면 그곳에서 `tapflow agent start`로 에이전트를 시작합니다. 에이전트는 `localhost`에 연결하며 이때 토큰이 필요하지 않습니다. `relay.url`이 설정되어 있으면 대신 그 주소에 연결하므로 릴레이 포트에 맞춰 `--relay ws://localhost:4000`을 추가합니다. 릴레이가 HTTPS를 사용하면 `wss://`를 씁니다. 인증서에 `localhost`가 없어도 이렇게 연결됩니다.
+5. `relay start`는 릴레이만 시작하므로 릴레이 호스트에서도 기기를 실행한다면 그곳에서 `tapflow agent start`로 에이전트를 시작합니다. 에이전트는 `tapflow.config.json`의 포트로 `ws://localhost`에 연결하며 이때 토큰이 필요하지 않습니다. `relay.url`이 설정되어 있으면 에이전트는 대신 그 주소에 연결합니다. 이 경우나 릴레이를 `--port`로 시작한 경우에는 릴레이 포트에 맞춰 `--relay ws://localhost:4000`을 추가합니다. 릴레이가 HTTPS를 사용하면 `relay.url`이 없어도 `--relay wss://localhost:4000`을 추가합니다. 인증서에 `localhost`가 없어도 이렇게 연결됩니다.
 
 토큰에 관한 자세한 내용은 [다른 호스트의 릴레이에 연결](/ko/operate/agents#remote-relay-authentication)을 참고하세요.
 

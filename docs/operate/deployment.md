@@ -53,7 +53,7 @@ The relay runs on one always-on host, and an agent runs on each Mac that runs de
    tapflow agent start --relay ws://192.168.x.x:4000 --token tflw_pat_xxxxxxxx
    ```
 
-5. `relay start` starts the relay only, so if the relay host also runs devices, start an agent there with `tapflow agent start`. It connects to `localhost`, where it needs no token. If `relay.url` is set, it connects there instead, so add `--relay ws://localhost:4000` (with your relay's port), or `wss://` when the relay serves HTTPS. That works even though the certificate does not name `localhost`.
+5. `relay start` starts the relay only, so if the relay host also runs devices, start an agent there with `tapflow agent start`. It connects to `ws://localhost` at the port in `tapflow.config.json`, where it needs no token. If `relay.url` is set, it connects there instead. In that case, or if you started the relay with `--port`, add `--relay ws://localhost:4000` with the port the relay runs on. When the relay serves HTTPS, add `--relay wss://localhost:4000` even without `relay.url`. That works even though the certificate does not name `localhost`.
 
 More on tokens is in [Connect to a relay on another host](/operate/agents#remote-relay-authentication).
 
