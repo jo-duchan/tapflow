@@ -48,7 +48,7 @@ Keep the secret out of `tapflow.config.json`: put it in the data directory's `.e
 TAPFLOW_WEBHOOK_SECRET_CI=a-long-random-string
 ```
 
-The relay reads the array when it starts, so restart it after a change. It logs a warning and skips an entry whose `url` it would not send to ([below](#security)), or the whole array if the array itself is malformed. Endpoints registered in the file do not appear in the REST API's list, and the API cannot change them.
+The relay reads the array when it starts, so restart it after a change. It logs a warning and skips an entry whose `url` it refuses ([below](#security)), or the whole array if the array itself is malformed. Endpoints registered in the file do not appear in the REST API's list, and the API cannot change them.
 
 ### With the REST API {#register-via-the-rest-api}
 
@@ -61,7 +61,7 @@ curl -X POST https://your-relay/api/v1/webhooks \
   -d '{"url":"https://ci.internal/hooks/tapflow","secret":"a-long-random-string"}'
 ```
 
-The body takes `url` (required), `secret` and `enabled`. A `url` the relay would not send to is refused with `400`. The response includes the endpoint's `id`, which you use to change or delete it. Listing, changing and deleting endpoints are in the [REST API reference](/reference/api#webhooks). The list never returns the secret.
+The body takes `url` (required), `secret` and `enabled`. The relay answers `400` to a `url` it refuses ([below](#security)). Here it judges a host name by the name alone, so a name that resolves only to refused addresses is still registered, and nothing is delivered to it. The response includes the endpoint's `id`, which you use to change or delete it. Listing, changing and deleting endpoints are in the [REST API reference](/reference/api#webhooks). The list never returns the secret.
 
 ## Payload {#payload}
 
@@ -115,7 +115,7 @@ Sign the raw request body, as it arrived. Parsing the JSON and serialising it ag
 The relay sends webhooks to `http://` and `https://` URLs on your LAN or the internet, except the addresses refused below:
 
 - **Refused**: `localhost` and names under it, the loopback ranges (`127.0.0.0/8`, `::1`), `0.0.0.0/8` and `::`, link-local addresses (`169.254.0.0/16`, which includes the cloud metadata address `169.254.169.254`, and `fe80::/10`), the AWS IPv6 metadata address `fd00:ec2::254`, and the IPv4 addresses above written in IPv6 form. A URL with a username or password in it is refused too: use `secret` to authenticate deliveries.
-- **Checked at each delivery**: the relay looks up the host name every time it sends and connects only to an allowed address, so a name that resolves only to refused addresses gets nothing.
+- **Checked at each delivery**: when it registers an endpoint, from the file or the API, the relay judges a host name by the name alone. It looks up the name every time it sends and connects only to an allowed address, so a name that resolves only to refused addresses is registered but gets nothing.
 - **Allowed**: private LAN addresses (`10.x`, `172.16.x` to `172.31.x`, `192.168.x`), for a CI server on your network. These include the relay host's own LAN address. Anyone who can manage webhooks can therefore make the relay send requests to an address on your LAN ([Access control boundaries](/reference/security#access-control-boundaries)).
 
 <a id="getting-a-build-in"></a>
