@@ -44,7 +44,7 @@ tapflow의 App Center는 Microsoft App Center와 별개입니다.
 빌드 파일의 크기는 운영자가 바꾸지 않았다면 최대 500 MB입니다.
 
 ::: warning iOS `.ipa` 파일은 지원하지 않습니다
-`.ipa`는 실제 기기용으로 빌드한 파일이며 tapflow는 시뮬레이터를 실행합니다. 대신 `.app.zip`, `.tar.gz` 또는 `.tgz`를 업로드합니다. 다른 업로드 오류는 [빌드와 업로드 문제 해결](/ko/troubleshooting/builds#ios-빌드-업로드-오류)을 참고하세요.
+`.ipa`는 실제 기기용으로 빌드한 파일이며 tapflow는 시뮬레이터를 실행합니다. 대신 `.app.zip`, `.tar.gz` 또는 `.tgz`를 업로드합니다. 다른 업로드 오류는 [릴레이가 업로드를 거부함](/ko/troubleshooting/builds#ios-빌드-업로드-오류)을 참고하세요.
 :::
 
 CI 파이프라인에서 모든 빌드를 업로드하려면 [CI에서 빌드 올리기](/ko/operate/ci-distribution)를 참고하세요.
@@ -146,7 +146,7 @@ bundle ID와 그 플랫폼의 빌드가 새 앱으로 이동하고 새 앱은 �
 
 ## 문제 해결 {#troubleshooting}
 
-- 업로드 알림에 iOS 빌드가 거부되었다고 표시되면 [iOS 빌드 업로드 오류](/ko/troubleshooting/builds#ios-빌드-업로드-오류)를 참고하세요.
+- 릴레이가 업로드를 거부하면 [릴레이가 업로드를 거부함](/ko/troubleshooting/builds#ios-빌드-업로드-오류)을 참고하세요.
 - APK가 **Unversioned** 아래에 표시되거나 다른 앱에 속하면 [빌드와 업로드](/ko/troubleshooting/builds)를 참고하세요. 버전만 지정하면 된다면 [빌드를 편집하세요](#edit-a-build).
 
 ## 관련 문서 {#related}

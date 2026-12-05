@@ -82,4 +82,4 @@ tailnet의 `100.x`를 포함한 다른 모든 주소는 LAN 밖의 주소입니�
 ## 관련 문서 {#related}
 
 - [HTTPS](/ko/operate/https): 팀원이 Smooth를 사용하도록 설정하는 방법을 안내합니다.
-- [스트림 지연·끊김](/ko/troubleshooting/streaming#stream-lag): 스트림이 지연되거나 끊길 때의 해결 방법을 안내합니다.
+- [스트림이 지연되거나 버벅임](/ko/troubleshooting/streaming#stream-lag): 스트림이 지연되거나 버벅일 때의 해결 방법을 안내합니다.

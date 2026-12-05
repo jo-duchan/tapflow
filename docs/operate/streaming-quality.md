@@ -74,4 +74,4 @@ The stream also depends on the link between the agent and the relay. Keep them o
 ## Related {#related}
 
 - [HTTPS](/operate/https): moving teammates to Smooth
-- [Stream lag or stuttering](/troubleshooting/streaming#stream-lag): when the stream lags or hitches
+- [The stream lags or stutters](/troubleshooting/streaming#stream-lag): when the stream lags or hitches
