@@ -173,7 +173,38 @@ export type AgentIdentity = {
   agentCapabilities?: string[]
 }
 
-const DEFAULT_IDLE_TIMEOUT_MS = parseInt(process.env['IDLE_TIMEOUT_MS'] ?? String(5 * 60 * 1000))
+/*const DEFAULT_IDLE_TIMEOUT_MS = parseInt(process.env['IDLE_TIMEOUT_MS'] ?? String(5 * 60 * 1000))*/
+const DEFAULT_IDLE_TIMEOUT_FALLBACK_MS = 5 * 60 * 1000
+
+export type TimeoutWarningLogger = {
+  warn: (message: string) => void
+}
+
+export function parseIdleTimeoutMs(
+  rawValue: string | undefined,
+  logger: TimeoutWarningLogger = console,
+): number {
+  if (rawValue === undefined) {
+    return DEFAULT_IDLE_TIMEOUT_FALLBACK_MS
+  }
+
+  const trimmed = rawValue.trim()
+  if (trimmed === '') {
+    return DEFAULT_IDLE_TIMEOUT_FALLBACK_MS
+  }
+
+  const parsed = Number(trimmed)
+  if (Number.isFinite(parsed) && Number.isInteger(parsed) && parsed >= 0) {
+    return parsed
+  }
+
+  logger.warn(
+    `Invalid IDLE_TIMEOUT_MS ("${rawValue}"); expected a non-negative integer in milliseconds, falling back to ${DEFAULT_IDLE_TIMEOUT_FALLBACK_MS}ms`,
+  )
+  return DEFAULT_IDLE_TIMEOUT_FALLBACK_MS
+}
+
+const DEFAULT_IDLE_TIMEOUT_MS = parseIdleTimeoutMs(process.env['IDLE_TIMEOUT_MS'])
 
 /** How many sockets may watch one session. Usually one person watches the agent they instructed; the
  *  rest is headroom. Each iOS watcher costs about 34 Mbit/s of JPEG egress (measured 2026-10-09), so the
