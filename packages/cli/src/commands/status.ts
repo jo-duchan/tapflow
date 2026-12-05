@@ -1,17 +1,24 @@
 import { WebSocket } from 'ws'
 import { config, assertInstallDir } from '@tapflowio/relay'
+import { isLocalhostWss } from '@tapflowio/agent-core/utils'
 import { DIM, BOLD, GREEN, YELLOW, RED, R } from '../lib/print.js'
 
 export async function cmdStatus(opts: { relay?: string }): Promise<void> {
   assertInstallDir()
-  const defaultRelay = config.relay.url ?? `ws://localhost:${config.local.port}`
+  // A relay with a `tls` block answers only over HTTPS, so the default scheme follows it.
+  const scheme = config.tls ? 'wss' : 'ws'
+  const defaultRelay = config.relay.url ?? `${scheme}://localhost:${config.local.port}`
   const relayUrl = (opts.relay ?? defaultRelay).replace(/^http/, 'ws')
 
   console.log(`\n  Connecting to ${relayUrl}…\n`)
   console.log(`  ${DIM}● agent  ◉ in use  ○ idle${R}\n`)
 
   await new Promise<void>((resolve, reject) => {
-    const ws = new WebSocket(relayUrl)
+    // `tapflow start` terminates TLS with a domain certificate that cannot name localhost, so the
+    // agents accept it for a loopback wss URL only (isLocalhostWss). External relays keep full
+    // verification, and keep the plain `new WebSocket(url)` call.
+    const wsOptions = isLocalhostWss(relayUrl) ? { rejectUnauthorized: false } : undefined
+    const ws = wsOptions ? new WebSocket(relayUrl, wsOptions) : new WebSocket(relayUrl)
     const timeout = setTimeout(() => {
       ws.terminate()
       reject(new Error(`Could not connect to relay at ${relayUrl} (5s timeout)`))

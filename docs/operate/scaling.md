@@ -49,7 +49,7 @@ The relay stores one value per Mac each minute and keeps 30 days. When one Mac r
 
 Each agent is named after the Mac's host name, which on a Mac usually ends in `.local`. To rename an agent, change the name under **System Settings → General → Sharing → Local hostname**, then restart the agent. The old name stays in **Mac Resources** until its 30 days of usage expire.
 
-To list the connected agents and their devices, run [`tapflow status`](/reference/cli#tapflow-status) on the relay host, or inside the relay's container if the relay runs in Docker. The command sends no token, and the relay answers it only there: anywhere else it gives up after 5 seconds. If `relay.url` is set, add `--relay ws://localhost:4000`, with your relay's port in place of `4000`. On a relay that serves HTTPS, `tapflow status` cannot connect yet.
+To list the connected agents and their devices, run [`tapflow status`](/reference/cli#tapflow-status) on the relay host, or inside the relay's container if the relay runs in Docker. The command sends no token, and the relay answers it only there: anywhere else it gives up after 5 seconds. If `relay.url` is set, add `--relay ws://localhost:4000`, with your relay's port in place of `4000`. On a relay that serves HTTPS, use `wss://localhost:4000` instead.
 
 ```text
   Connecting to ws://localhost:4000…

@@ -314,10 +314,10 @@ tapflow status
 
 | 옵션 | 기본값 | 설명 |
 |------|--------|------|
-| `--relay <url>` | config의 `relay.url`, 없으면 `ws://localhost:4000` | 릴레이 WebSocket URL. `relay.url`이 다른 주소이면 릴레이 호스트에서 `ws://localhost`로 지정합니다. |
+| `--relay <url>` | config의 `relay.url`, 없으면 `ws://localhost:<local.port>` (기본 4000, config에 `tls` 블록이 있으면 `wss://`) | 릴레이 WebSocket URL. `relay.url`이 다른 주소이면 릴레이 호스트에서 `ws://localhost`로 지정합니다. HTTPS를 사용하는 릴레이라면 `wss://localhost`로 지정합니다. |
 
 ::: info 연결 방식
-`tapflow status`는 릴레이에 WebSocket으로 연결해 정보를 가져옵니다. 5초 안에 응답이 없으면 타임아웃됩니다. 토큰을 보내지 않으므로 릴레이는 릴레이 호스트에서 `localhost`로 연결할 때만 응답합니다. `relay.url`이 설정되어 있다면 릴레이 포트에 맞춰 `--relay ws://localhost:4000`을 추가합니다. HTTPS를 사용하는 릴레이에는 아직 연결할 수 없습니다. 이 명령은 인증서를 검증하는데 인증서에 `localhost`가 없기 때문입니다.
+`tapflow status`는 릴레이에 WebSocket으로 연결해 정보를 가져옵니다. 5초 안에 응답이 없으면 타임아웃됩니다. 토큰을 보내지 않으므로 릴레이는 릴레이 호스트에서 `localhost`로 연결할 때만 응답합니다. `relay.url`이 설정되어 있다면 릴레이 포트에 맞춰 `--relay ws://localhost:4000`을, HTTPS를 사용하는 릴레이라면 `--relay wss://localhost:4000`을 추가합니다. 인증서에는 루프백 주소가 없으므로 루프백 주소(`localhost`, `127.0.0.1`, `[::1]`)로 `wss://` 연결할 때는 릴레이 인증서를 검증하지 않습니다. 다른 주소로 연결할 때는 인증서를 검증합니다.
 :::
 
 출력 예시:

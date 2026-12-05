@@ -59,7 +59,7 @@ tapflow는 Mac 한 대의 기기 수를 고정해 두지 않습니다. 시뮬레
 
 각 에이전트에는 Mac의 호스트 이름이 부여됩니다. Mac의 호스트 이름은 보통 `.local`로 끝납니다. 에이전트 이름을 바꾸려면 **System Settings → General → Sharing → Local hostname**에서 이름을 변경한 뒤 에이전트를 다시 시작합니다. 이전 이름은 30일간의 사용량 기록이 만료될 때까지 **Mac Resources**에 남습니다.
 
-연결된 에이전트와 기기 목록을 보려면 릴레이 호스트에서 [`tapflow status`](/ko/reference/cli#tapflow-status)를 실행합니다. 릴레이를 Docker에서 실행한다면 릴레이 컨테이너 안에서 실행합니다. 이 명령은 토큰 없이 릴레이에 접속하므로 릴레이는 이 위치에서 실행한 명령에만 응답하고 다른 곳에서 실행하면 명령이 5초 뒤 시간 초과로 끝납니다. `relay.url`이 설정되어 있다면 `--relay ws://localhost:4000`을 붙이되 `4000` 자리에 릴레이 포트를 씁니다. HTTPS를 사용하는 릴레이에는 아직 `tapflow status`로 연결할 수 없습니다.
+연결된 에이전트와 기기 목록을 보려면 릴레이 호스트에서 [`tapflow status`](/ko/reference/cli#tapflow-status)를 실행합니다. 릴레이를 Docker에서 실행한다면 릴레이 컨테이너 안에서 실행합니다. 이 명령은 토큰 없이 릴레이에 접속하므로 릴레이는 이 위치에서 실행한 명령에만 응답하고 다른 곳에서 실행하면 명령이 5초 뒤 시간 초과로 끝납니다. `relay.url`이 설정되어 있다면 `--relay ws://localhost:4000`을 붙이되 `4000` 자리에 릴레이 포트를 씁니다. HTTPS를 사용하는 릴레이라면 `wss://localhost:4000`을 씁니다.
 
 ```text
   Connecting to ws://localhost:4000…
