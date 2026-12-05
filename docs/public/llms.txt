@@ -74,13 +74,13 @@
 
 ### Run the team
 
-- [Team, Roles & Tokens](https://www.tapflow.dev/operate/team-and-roles): The dashboard's Settings pages: workspace, apps and flow run video storage, the member list with roles, invitations and password resets (Admin), and personal access tokens for CI and remote agents (Admin, Developer, QA).
-- [Scaling Mac Resources](https://www.tapflow.dev/operate/scaling): Add more Mac hosts to the same relay for a larger device pool. Agent naming, per-Mac device limits, and monitoring via Mac Resources tab.
+- [Team, roles & tokens](https://www.tapflow.dev/operate/team-and-roles): Invite teammates and give each a role, manage members (change role, remove, reset a password), and create personal access tokens for CI, scripts and agents on other hosts, from the dashboard's Settings.
+- [Scaling Mac resources](https://www.tapflow.dev/operate/scaling): Add Macs to run more devices at once, what limits how many devices one Mac runs, watch each Mac's CPU and RAM on the Mac Resources page, and tell agents apart by name.
 
 ### Deliver builds
 
-- [Build Distribution](https://www.tapflow.dev/operate/ci-distribution): Connect your CI pipeline to upload builds automatically. Includes Personal Access Token setup, curl examples, GitHub Actions full example with branch/commit metadata, and build status reference.
-- [Webhooks](https://www.tapflow.dev/operate/webhooks): Register a URL that tapflow POSTs to when someone moves a build to Done or Rejected — the review verdict, not a build completion. Payload shape, signature verification, and when it fires.
+- [Build Distribution](https://www.tapflow.dev/operate/ci-distribution): Upload every build from CI to App Center so teammates can test it in the browser: the runner and API-type token it needs, the upload request and its fields, a commit comment, a GitHub Actions example, and who sets the review status.
+- [Webhooks](https://www.tapflow.dev/operate/webhooks): Have tapflow POST to your URL when a teammate marks a build Done or Rejected in the dashboard: when it sends, registering an endpoint in tapflow.config.json or the REST API, the payload, verifying the signature, and which addresses it reaches.
 
 ## Reference
 

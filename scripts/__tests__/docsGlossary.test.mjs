@@ -72,7 +72,7 @@ const FORBIDDEN = [
  * does not exist.
  */
 const ALLOW = [
-  { text: '**Agent**', files: ['operate/agents.md', 'operate/deployment.md', 'operate/docker.md', 'operate/relay-operations.md', 'troubleshooting/install-and-agents.md', 'operate/team-and-roles.md'], reason: 'token Type label in Settings → Tokens, shown as-is in the dashboard' },
+  { text: '**Agent**', files: ['operate/agents.md', 'operate/deployment.md', 'operate/docker.md', 'operate/relay-operations.md', 'troubleshooting/install-and-agents.md', 'operate/team-and-roles.md', 'operate/scaling.md', 'get-started/teammates.md'], reason: 'token Type label in Settings → Tokens, shown as-is in the dashboard' },
   { text: '**AGENT ALREADY RUNNING**', files: ['troubleshooting/install-and-agents.md', 'operate/agents.md'], reason: 'literal CLI output the reader will see' },
   { text: '에이전트 (Agents)', files: ['reference/api.md'], reason: 'API reference heading glossing the English resource group' },
   { text: '릴레이 (Relay)', files: ['reference/api.md'], reason: 'API reference heading glossing the English resource group' },

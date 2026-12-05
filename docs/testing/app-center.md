@@ -122,7 +122,7 @@ A build's review status tells the team how far the build has been checked. To ch
 The meanings are a convention for your team. tapflow itself acts on two of the statuses:
 
 - **Done** turns off the build's **Start QA** button. To test an approved build again, change its status first.
-- Changing a status to **Done** or **Rejected** calls any [review webhooks](/operate/webhooks) your operator registered. A status set at upload does not call them.
+- Changing a status to **Done** or **Rejected** calls any [review webhooks](/operate/webhooks) registered on the relay. A status set at upload does not call them.
 
 ## Schedule deletion {#schedule-deletion}
 
