@@ -1,9 +1,9 @@
 ---
-title: 웹훅
+title: 리뷰 웹훅
 description: "팀원이 대시보드에서 빌드를 Done 또는 Rejected로 표시하면 등록해 둔 URL로 tapflow가 POST 요청을 보냅니다. 전송 시점, tapflow.config.json이나 REST API로 엔드포인트를 등록하는 방법, 페이로드, 서명 검증, 요청을 보낼 수 있는 주소를 안내합니다."
 ---
 
-# 웹훅 {#webhooks}
+# 리뷰 웹훅 {#webhooks}
 
 <a id="웹훅"></a>
 
@@ -136,6 +136,6 @@ function isFromTapflow(rawBody, signature, secret) {
 
 ## 관련 문서 {#related}
 
-- [빌드 배포](/ko/operate/ci-distribution): CI에서 빌드를 업로드하는 방법을 안내합니다.
+- [CI에서 빌드 올리기](/ko/operate/ci-distribution): 업로드 요청과 GitHub Actions 예제를 안내합니다.
 - [App Center](/ko/testing/app-center#review-status): 팀원이 리뷰 상태를 설정하는 위치를 안내합니다.
 - [REST API](/ko/reference/api#웹훅-webhooks): 엔드포인트 목록 조회, 변경, 삭제 방법을 안내합니다.

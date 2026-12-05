@@ -1,9 +1,9 @@
 ---
-title: Webhooks
+title: Review webhooks
 description: "Have tapflow POST to your URL when a teammate marks a build Done or Rejected in the dashboard: when it sends, registering an endpoint in tapflow.config.json or the REST API, the payload, verifying the signature, and which addresses it reaches."
 ---
 
-# Webhooks {#webhooks}
+# Review webhooks {#webhooks}
 
 tapflow can send a POST to a URL you register when a teammate marks a build **Done** or **Rejected** in the dashboard. Your endpoint can use it to post a Slack message or start the next step of a release, so nobody has to pass the team's verdict on by hand. The request carries the build's ID, platform, app version and new status, and no app file or screen.
 
@@ -122,6 +122,6 @@ The relay sends webhooks to `http://` and `https://` URLs on your LAN or the int
 
 ## Related {#related}
 
-- [Build Distribution](/operate/ci-distribution): uploading builds from CI
+- [Upload from CI](/operate/ci-distribution): the upload request and a GitHub Actions example
 - [App Center](/testing/app-center#review-status): where teammates set the review status
 - [REST API](/reference/api#webhooks): listing, changing and deleting endpoints

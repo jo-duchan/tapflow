@@ -335,7 +335,7 @@ SMTP가 설정되지 않으면 초대 이메일과 비밀번호 재설정 이메
 
 ## 웹훅
 
-빌드 리뷰 상태가 `Done` 또는 `Rejected`로 바뀌면 tapflow가 등록된 URL로 POST합니다. `webhooks` 배열로 엔드포인트를 선언하고, REST API로도 런타임에 더 등록할 수 있습니다. 페이로드·서명 검증·발화 조건은 [웹훅](/ko/operate/webhooks)에서 다룹니다.
+빌드 리뷰 상태가 `Done` 또는 `Rejected`로 바뀌면 tapflow가 등록된 URL로 POST합니다. `webhooks` 배열로 엔드포인트를 선언하고, REST API로도 런타임에 더 등록할 수 있습니다. 페이로드·서명 검증·발화 조건은 [리뷰 웹훅](/ko/operate/webhooks)에서 다룹니다.
 
 | 키 | 설명 |
 |----|------|

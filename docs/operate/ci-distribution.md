@@ -1,9 +1,9 @@
 ---
-title: Build Distribution
+title: Upload from CI
 description: "Upload every build from CI to App Center so teammates can test it in the browser: the runner and API-type token it needs, the upload request and its fields, a commit comment, a GitHub Actions example, and who sets the review status."
 ---
 
-# Build Distribution {#build-distribution}
+# Upload from CI {#build-distribution}
 
 A CI job can upload each new build to the relay, where it appears in [App Center](/testing/app-center). Teammates test it in a browser, with nothing to install, and set its review status. To replay your saved flows on every build as well, see [Run flows in CI](/automation/ci), and to have an AI agent test it, [Exploratory runs](/ai-agents/exploratory-runs).
 
@@ -151,5 +151,5 @@ Teammates test the build from App Center and set its review status from the buil
 ## Related {#related}
 
 - [App Center](/testing/app-center): finding a build, testing it and setting its review status
-- [Webhooks](/operate/webhooks): notifying another system when a build is marked **Done** or **Rejected**
+- [Review webhooks](/operate/webhooks): notifying another system when a build is marked **Done** or **Rejected**
 - [REST API](/reference/api#builds): every field of the builds API

@@ -329,7 +329,7 @@ To send invitation emails, configure `smtp.host`, `smtp.user`, and `smtp.pass`.
 
 ## Webhooks
 
-tapflow POSTs to registered URLs when a build's review status changes to `Done` or `Rejected`. Declare endpoints in the `webhooks` array; the REST API can register more at runtime. The full payload, signature verification, and firing rules are in [Webhooks](/operate/webhooks).
+tapflow POSTs to registered URLs when a build's review status changes to `Done` or `Rejected`. Declare endpoints in the `webhooks` array; the REST API can register more at runtime. The full payload, signature verification, and firing rules are in [Review webhooks](/operate/webhooks).
 
 | Key | Description |
 |-----|-------------|

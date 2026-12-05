@@ -32,7 +32,7 @@ description: "QA 세션에서 빌드에 메모와 이미지를 남깁니다. 댓
 
 ## 설정(운영자) {#setup-operator}
 
-CI에서 빌드를 업로드할 때 브랜치나 커밋을 댓글로 남길 수 있습니다. 빌드 배포의 [커밋 세부 정보를 댓글로 추가](/ko/operate/ci-distribution#_3-post-build-metadata-optional)를 참고하세요. REST API로 게시하는 댓글(CI 포함)의 첨부 파일 크기 제한은 릴레이의 `TAPFLOW_MAX_COMMENT_BYTES`로 정합니다. 이 값과 관계없이 대시보드에서는 5MB를 넘는 파일을 거부합니다.
+CI에서 빌드를 업로드할 때 브랜치나 커밋을 댓글로 남길 수 있습니다. CI에서 빌드 올리기 페이지의 [커밋 세부 정보를 댓글로 추가](/ko/operate/ci-distribution#_3-post-build-metadata-optional)를 참고하세요. REST API로 게시하는 댓글(CI 포함)의 첨부 파일 크기 제한은 릴레이의 `TAPFLOW_MAX_COMMENT_BYTES`로 정합니다. 이 값과 관계없이 대시보드에서는 5MB를 넘는 파일을 거부합니다.
 
 ## 문제 해결 {#troubleshooting}
 
@@ -44,4 +44,4 @@ CI에서 빌드를 업로드할 때 브랜치나 커밋을 댓글로 남길 수 
 
 - [스크린샷과 녹화](/ko/testing/screenshots-and-recordings): 댓글에 첨부할 화면을 캡처하는 방법을 안내합니다.
 - [App Center](/ko/testing/app-center#review-status): 빌드를 확인한 뒤 리뷰 상태를 변경하는 방법을 안내합니다.
-- [빌드 배포](/ko/operate/ci-distribution#_3-빌드-메타데이터-첨부-선택): CI에서 브랜치나 커밋 정보를 빌드 댓글로 남기는 방법을 안내합니다.
+- [CI에서 빌드 올리기](/ko/operate/ci-distribution#_3-빌드-메타데이터-첨부-선택): CI에서 브랜치나 커밋 정보를 빌드 댓글로 남기는 방법을 안내합니다.
