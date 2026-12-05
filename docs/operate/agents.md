@@ -41,7 +41,7 @@ On a Mac, the agent asks macOS for the audio recording permission when it starts
 The agent does not install itself as a service. To keep it running, use a process manager such as PM2 or launchd. It exits with `0` on Ctrl+C and `143` on `SIGTERM`.
 
 ::: tip Wired LAN recommended
-Keep the Mac that runs the devices and the relay host on the same wired LAN. Over Wi-Fi, a Mac's stream can stutter whatever the signal strength ([Stream lag or stuttering](/troubleshooting/streaming#stream-lag)).
+Keep the Mac that runs the devices and the relay host on the same wired LAN. Over Wi-Fi, a Mac's stream can stutter whatever the signal strength ([The stream lags or stutters](/troubleshooting/streaming#stream-lag)).
 :::
 
 ## Connect to a relay on another host {#remote-relay-authentication}
