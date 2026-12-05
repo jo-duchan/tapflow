@@ -87,6 +87,30 @@ describe('cmdAdminInit', () => {
     expect(output.join('\n')).toContain('Already initialized')
   })
 
+  it('localhost 밖에서 초기화한 경우(403) relay의 안내를 출력, Already initialized 아님', async () => {
+    mockInputs('admin@test.com', 'password123')
+    mockFetch(403, { error: 'Initialization is only allowed from localhost. Run `tapflow admin init` on the relay host.' })
+
+    await expect(cmdAdminInit({})).rejects.toThrow('process.exit')
+    expect(exitSpy).toHaveBeenCalledWith(1)
+    const joined = output.join('\n')
+    expect(joined).toContain('Initialization refused')
+    expect(joined).toContain('Initialization is only allowed from localhost')
+    expect(joined).toContain('container')
+    expect(joined).not.toContain('An admin account already exists')
+  })
+
+  it('기타 403 에러도 relay가 보낸 문구를 그대로 출력', async () => {
+    mockInputs('admin@test.com', 'password123')
+    mockFetch(403, { error: 'Initialization window closed' })
+
+    await expect(cmdAdminInit({})).rejects.toThrow('process.exit')
+    const joined = output.join('\n')
+    expect(joined).toContain('Initialization refused')
+    expect(joined).toContain('Initialization window closed')
+    expect(joined).not.toContain('An admin account already exists')
+  })
+
   it('비밀번호 8자 미만 시 clack validate에서 에러 반환', async () => {
     mockInputs('admin@test.com', 'password123')
     mockFetch(201, { ok: true })
