@@ -49,7 +49,7 @@ v0.26.0 이전 버전에서 v0.26.0 이상으로 업그레이드하면 모든 �
 
 팀원이 비밀번호 재설정을 마치면 그 팀원의 개인 액세스 토큰(PAT)이 모두 폐기됩니다. CI의 API 유형 토큰과 에이전트의 **Agent** 유형 토큰도 포함됩니다. 이 토큰을 사용하는 에이전트는 `Unauthorized: this token was revoked or has expired, or its owner was removed`와 함께 연결이 끊기고 계속 재시도하지만 연결되지 않습니다([연결된 뒤 계속 재연결함](/ko/troubleshooting/install-and-agents#agent-keeps-reconnecting)). CI 요청에는 `401 Unauthorized`가 반환됩니다.
 
-로그인한 뒤 기존 토큰이 있던 곳의 토큰을 교체하세요. CI에는 **Settings → Tokens**에서 API 유형 토큰(스코프 `view, builds:write`)을 만들어 CI 시크릿에 넣으세요. 에이전트용으로는 Admin이 **Agent** 유형 토큰(스코프 `agent`)을 만들고 각 에이전트를 다시 시작할 때 `--token`으로 넘깁니다. Viewer는 **Settings → Tokens**를 열 수 없으므로 [`POST /api/v1/tokens`](/ko/reference/api#post-api-v1-tokens)에 `"scope": "view"`를 넣어 토큰을 만듭니다. **Settings → Default**에서 비밀번호를 변경하면 토큰은 유지됩니다.
+로그인한 뒤 기존 토큰이 있던 곳의 토큰을 교체하세요. CI에는 **Settings → Tokens**에서 API 유형 토큰(스코프 `view, builds:write`)을 만들어 CI 시크릿에 넣으세요. 에이전트용으로는 Admin이 **Agent** 유형 토큰(스코프 `agent`)을 만들고 각 에이전트를 다시 시작할 때 `--token`으로 넘깁니다. Viewer는 **Settings → Tokens**를 열 수 없으므로 [`POST /api/v1/tokens`](/ko/reference/api#post-api-v1-tokens)에 `"scope": "view,builds:write"`를 넣어 토큰을 만듭니다. 토큰으로 빌드 목록을 조회하거나 댓글을 달려면 `builds:write`가 필요하며 Viewer 역할이므로 업로드나 빌드 변경은 여전히 할 수 없습니다. **Settings → Default**에서 비밀번호를 변경하면 토큰은 유지됩니다.
 
 ## 두 계정이 대소문자만 다름 {#accounts-differ-in-case}
 
