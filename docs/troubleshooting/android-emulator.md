@@ -18,7 +18,7 @@ avdmanager create avd -n Pixel_8 -k "system-images;android-35;google_apis;arm64-
 
 On an Intel Mac, use `x86_64` in place of `arm64-v8a`. tapflow is not tested with Android on an Intel Mac.
 
-If a stream that was running stops, the agent restarts it by itself. When it cannot, the device shows **Boot failed:** followed by one of these:
+If a running stream closes or ends with an error, the agent restarts it by itself. A stream whose connection stays open but sends no frames is not restarted. When a restart fails, the device shows **Boot failed:** followed by one of these:
 
 - `adb no longer lists the emulator`: adb no longer finds the emulator, usually because it stopped. Open the device again to boot it.
 - `scrcpy failed to restart`: open the device again. If it keeps happening, restart the agent.

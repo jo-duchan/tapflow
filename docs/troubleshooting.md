@@ -76,7 +76,7 @@ Some lines need more than the printed hint, such as `Port 4000` on a Mac that al
 
 ## Read the relay's logs {#viewing-logs}
 
-`tapflow logs` reads the relay's logs only on the relay host. There, it prints the latest 100 lines, and `--lines` sets how many, up to 500:
+`tapflow logs` reads the relay's recent activity log, and only on the relay host. There, it prints the latest 100 lines, and `--lines` sets how many, up to 500. It is not the relay's full output: warnings printed at start, for example, are only in the output of the terminal, service manager or container that runs the relay.
 
 ```sh
 tapflow logs

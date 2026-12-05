@@ -14,7 +14,7 @@ description: "Already initialized를 출력하는 tapflow admin init, 실패하�
 원인은 두 가지이며 명령은 두 경우 모두 같은 메시지를 표시합니다.
 
 - **릴레이에 이미 Admin 계정이 있습니다.** 로그인한 뒤 **Settings → Team**에서 팀원을 초대하세요.
-- **릴레이 호스트에서 명령을 실행하지 않았습니다.** 릴레이는 릴레이 호스트의 `localhost`로 들어온 요청에만 첫 계정을 만들므로 같은 호스트라도 LAN 주소로 보낸 요청은 거부됩니다. 릴레이 호스트에서 `tapflow admin init`을 실행하세요. 릴레이가 Docker에서 실행 중이라면 릴레이 컨테이너 안에서 실행하세요.
+- **릴레이 호스트에서 명령을 실행하지 않았습니다.** 릴레이는 릴레이 호스트의 `localhost`로 들어온 요청에만 첫 계정을 만들므로 같은 호스트라도 LAN 주소로 보낸 요청은 거부됩니다. 릴레이 호스트에서 `tapflow admin init`을 실행하세요. Docker에서 실행하는 릴레이에는 `tapflow` 명령이 없습니다. `TAPFLOW_ADMIN_EMAIL`과 `TAPFLOW_ADMIN_PASSWORD`를 설정하고 컨테이너를 다시 만들면 릴레이가 시작하면서 계정을 만듭니다([릴레이 시작](/ko/operate/docker#start-the-relay)).
 
 ## 로그인에 실패함 {#sign-in-fails}
 
@@ -49,7 +49,7 @@ v0.26.0 이전 버전에서 v0.26.0 이상으로 업그레이드하면 모든 �
 
 팀원이 비밀번호 재설정을 마치면 그 팀원의 개인 액세스 토큰(PAT)이 모두 폐기됩니다. CI의 API 유형 토큰과 에이전트의 **Agent** 유형 토큰도 포함됩니다. 이 토큰을 사용하는 에이전트는 `Unauthorized: this token was revoked or has expired, or its owner was removed`와 함께 연결이 끊기고 계속 재시도하지만 연결되지 않습니다([연결된 뒤 계속 재연결함](/ko/troubleshooting/install-and-agents#agent-keeps-reconnecting)). CI 요청에는 `401 Unauthorized`가 반환됩니다.
 
-로그인한 뒤 기존 토큰이 있던 곳의 토큰을 교체하세요. CI에는 **Settings → Tokens**에서 API 유형 토큰(스코프 `view, builds:write`)을 만들어 CI 시크릿에 넣으세요. 에이전트용으로는 Admin이 **Agent** 유형 토큰(스코프 `agent`)을 만들고 각 에이전트를 다시 시작할 때 `--token`으로 넘깁니다. **Settings → Default**에서 비밀번호를 변경하면 토큰은 유지됩니다.
+로그인한 뒤 기존 토큰이 있던 곳의 토큰을 교체하세요. CI에는 **Settings → Tokens**에서 API 유형 토큰(스코프 `view, builds:write`)을 만들어 CI 시크릿에 넣으세요. 에이전트용으로는 Admin이 **Agent** 유형 토큰(스코프 `agent`)을 만들고 각 에이전트를 다시 시작할 때 `--token`으로 넘깁니다. Viewer는 **Settings → Tokens**를 열 수 없으므로 [`POST /api/v1/tokens`](/ko/reference/api#post-api-v1-tokens)에 `"scope": "view"`를 넣어 토큰을 만듭니다. **Settings → Default**에서 비밀번호를 변경하면 토큰은 유지됩니다.
 
 ## 두 계정이 대소문자만 다름 {#accounts-differ-in-case}
 

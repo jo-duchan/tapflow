@@ -57,12 +57,12 @@ aapt dump badging your-app.apk | grep native-code
 - `app_id` 없이 업로드하면 버전 없이 **Unversioned**로 저장됩니다. 패키지 이름을 읽지 못한 빌드는 모두 같은 앱에 모입니다.
 - `app_id`와 함께 업로드하면 `Android build-tools (aapt) not found on the relay host`와 함께 거부되므로 빌드가 잘못된 앱에 분류되지 않습니다.
 
-확인하려면 릴레이 호스트에서 `tapflow doctor android`를 실행하고 `aapt (build-tools)` 항목을 읽으세요. 문제를 해결하려면 릴레이 호스트에 build-tools를 설치하고 다시 업로드하세요. Mac에서는 `tapflow setup android`로 Android SDK의 나머지 도구와 함께 설치합니다. SDK가 이미 있다면 `sdkmanager`로 build-tools만 추가할 수 있습니다.
+확인하려면 릴레이 호스트에서 `tapflow doctor android`를 실행하고 `aapt (build-tools)` 항목을 읽으세요. Docker에서 실행하지 않는 릴레이라면 릴레이 호스트에 build-tools를 설치하고 다시 업로드하세요. Mac에서는 `tapflow setup android`로 Android SDK의 나머지 도구와 함께 설치합니다. SDK가 이미 있다면 `sdkmanager`로 build-tools만 추가할 수 있습니다.
 
 ```sh
 sdkmanager --sdk_root="$ANDROID_HOME" "build-tools;35.0.0"
 ```
 
-Docker에서 실행되는 릴레이에는 Android SDK가 없으므로 APK의 이름, 버전, 패키지 이름을 읽을 수 없습니다. `app_id`와 함께 업로드하면 거부되고 `app_id` 없이 업로드하면 그 앱에 **Unversioned**로 저장됩니다.
+Docker에서 실행되는 릴레이에는 Android SDK가 없습니다. Docker 호스트에 build-tools를 설치해도 컨테이너에서는 쓸 수 없으므로 릴레이가 APK의 이름, 버전, 패키지 이름을 읽지 못합니다. 이때는 `app_id` 없이 업로드하세요. 빌드는 그 앱에 **Unversioned**로 저장됩니다. `app_id`와 함께 업로드하면 거부됩니다.
 
-build-tools가 설치되어 있는데 `app_id`와 함께 업로드할 때 `Could not read the package name from the APK`와 함께 거부된다면 APK가 손상되었거나 유효한 APK가 아닙니다. 유효한 APK에서 `aapt dump badging your-app.apk`를 실행하면 `package: name=` 항목이 출력됩니다. APK를 다시 빌드하세요.
+build-tools가 설치되어 있는데 `app_id`와 함께 업로드할 때 `Could not read the package name from the APK`와 함께 거부된다면 APK가 손상되었거나 릴레이가 `aapt`를 실행하지 못한 것입니다. 릴레이 호스트에서 `tapflow doctor android`의 `aapt (build-tools)` 항목에 표시된 `aapt`로 `aapt dump badging your-app.apk`를 실행하세요. 유효한 APK라면 `package: name=` 항목이 출력됩니다. 이때는 릴레이가 그 `aapt`를 실행하지 못한 것이므로 릴레이를 실행하는 사용자에게 실행 권한이 있는지 확인하세요. 파일에 대한 오류가 출력되면 APK를 다시 빌드하세요.

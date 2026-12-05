@@ -20,7 +20,7 @@ avdmanager create avd -n Pixel_8 -k "system-images;android-35;google_apis;arm64-
 
 Intel Mac에서는 `arm64-v8a` 대신 `x86_64`를 사용하세요. Intel Mac에서의 Android는 테스트되지 않았습니다.
 
-실행 중이던 스트림이 중지되면 에이전트가 스스로 다시 시작합니다. 다시 시작할 수 없으면 기기에 <strong>Boot failed:</strong>와 함께 다음 메시지 중 하나가 표시됩니다.
+실행 중이던 스트림이 닫히거나 오류로 끝나면 에이전트가 스스로 다시 시작합니다. 연결은 유지된 채 프레임만 오지 않는 스트림은 다시 시작하지 않습니다. 다시 시작에 실패하면 기기에 <strong>Boot failed:</strong>와 함께 다음 메시지 중 하나가 표시됩니다.
 
 - `adb no longer lists the emulator`: adb가 에뮬레이터를 더 이상 찾지 못합니다. 보통 에뮬레이터가 중지되어 발생합니다. 기기를 다시 열어 부팅하세요.
 - `scrcpy failed to restart`: 기기를 다시 여세요. 문제가 계속되면 에이전트를 다시 시작하세요.

@@ -93,11 +93,13 @@ The `adb` line can warn or fail:
   export PATH=$PATH:$ANDROID_HOME/platform-tools
   ```
 
+  On Windows, add the SDK's `platform-tools` directory to your user `Path` in Environment Variables, then open a new terminal.
+
 - `adb not found. Run: tapflow setup android` is a failure: doctor found `adb` neither on `PATH` nor in the Android SDK. Run `tapflow setup android`.
 
 ## `tapflow init` says CONFIG KEPT {#tapflow-init-says-config-kept}
 
-The install already has a `tapflow.config.json`, so `tapflow init` kept it and only created or updated the tapflow section of `AGENTS.md` (and `CLAUDE.md`). To replace the configuration with a new one, run `tapflow init --force`. To change one setting, edit the file.
+The install already has a `tapflow.config.json`, so `tapflow init` kept it and only created or updated the tapflow section of `AGENTS.md`, and created a `CLAUDE.md` that imports it where there was none and the directory belongs to tapflow. If a `CLAUDE.md` already exists without `@AGENTS.md` in it, init leaves it as it is and tells you to add that line. To replace the configuration with a new one, run `tapflow init --force`. To change one setting, edit the file.
 
 ## The relay uses a configuration or database you did not expect {#the-relay-is-using-a-configuration-or-database-you-did-not-expect}
 

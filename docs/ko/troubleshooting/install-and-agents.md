@@ -103,13 +103,15 @@ tapflow boot "iPhone 16 Pro"
   export PATH=$PATH:$ANDROID_HOME/platform-tools
   ```
 
+  Windows에서는 환경 변수의 사용자 `Path`에 SDK의 `platform-tools` 디렉터리를 추가한 뒤 새 터미널을 여세요.
+
 - `adb not found. Run: tapflow setup android`는 실패입니다. doctor가 `PATH`와 Android SDK 모두에서 `adb`를 찾지 못했습니다. `tapflow setup android`를 실행하세요.
 
 ## `tapflow init`이 CONFIG KEPT를 출력함 {#tapflow-init-says-config-kept}
 
 <a id="tapflow-init이-config-kept라고-합니다"></a>
 
-설치 디렉터리에 이미 `tapflow.config.json`이 있어서 `tapflow init`이 파일을 유지하고 `AGENTS.md`와 `CLAUDE.md`의 tapflow 절만 만들거나 업데이트했습니다. 설정을 새로 바꾸려면 `tapflow init --force`를 실행하세요. 설정 하나를 변경하려면 파일을 편집하세요.
+설치 디렉터리에 이미 `tapflow.config.json`이 있어서 `tapflow init`이 파일을 유지하고 `AGENTS.md`의 tapflow 절만 만들거나 업데이트했습니다. tapflow 전용 디렉터리에 `CLAUDE.md`가 없었다면 `AGENTS.md`를 불러오는 `CLAUDE.md`도 만들었습니다. `@AGENTS.md`가 없는 `CLAUDE.md`가 이미 있으면 init은 그 파일을 그대로 두고 그 줄을 추가하라고 안내합니다. 설정을 새로 바꾸려면 `tapflow init --force`를 실행하세요. 설정 하나를 변경하려면 파일을 편집하세요.
 
 ## 릴레이가 예상하지 못한 설정이나 데이터베이스를 사용함 {#the-relay-is-using-a-configuration-or-database-you-did-not-expect}
 

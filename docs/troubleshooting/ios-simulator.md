@@ -36,7 +36,7 @@ killall -9 com.apple.CoreSimulator.CoreSimulatorService
 
 When an Xcode or macOS update removes an old iOS runtime, a simulator can stay in the device list while its data is gone. Booting it then fails with `Unable to boot device because it cannot be located on disk`.
 
-The agent recovers from this when someone opens the device: it erases that simulator and boots it once more. Erasing recreates the simulator's data, so the apps that were installed on it are gone. To recover, the agent erases a simulator only after this error.
+The agent recovers from this when someone opens the device: it erases that simulator and boots it once more. Erasing recreates the simulator's data, so the apps that were installed on it are gone. To recover, the agent erases a simulator only after this error or `data is no longer present`.
 
 If the device still fails to open, delete every simulator whose runtime is gone. This command removes all of them, not only the one that failed:
 

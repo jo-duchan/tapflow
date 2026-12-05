@@ -48,6 +48,8 @@ By default, the resolution cap depends on how the person who starts the session 
 - On the LAN over HTTPS, or on `localhost`: the device's full resolution.
 - From outside the LAN: at most 1000 pixels by default, over HTTPS too.
 
+None of these caps applies when an Android emulator streams through scrcpy, which the agent falls back to.
+
 To lift the cap on the LAN, serve the relay over HTTPS ([HTTPS](/operate/https)). To raise it without HTTPS, set `TAPFLOW_MAX_SIZE_LAN` on the agent; a larger picture costs a plain-HTTP browser more to decode. Which decoder each browser uses (**Smooth** or **Standard**) and every setting are in [Stream quality](/operate/streaming-quality).
 
 ## A session ends by itself or does not start {#session-issues}
@@ -56,7 +58,7 @@ To lift the cap on the LAN, serve the relay over HTTPS ([HTTPS](/operate/https))
 
 Leaving the device screen in the dashboard shuts the device down at once. Closing the tab or losing the connection does not: the device waits 5 minutes for you, then shuts down ([Leave a session](/testing/qa-session#leave-a-session), [Return to a session](/testing/qa-session#return-to-a-session)). A session that stays open never times out, even with no input.
 
-To change the 5 minutes, set `IDLE_TIMEOUT_MS` on the relay host, in milliseconds, and restart the relay. Set it to a number: any other value shuts devices down almost at once.
+To change the 5 minutes, set `IDLE_TIMEOUT_MS` on the relay host in milliseconds, written as plain digits (for example `600000`), and restart the relay. The relay reads only the leading digits, so `1e6` is read as 1 millisecond, and a value that does not start with a digit shuts devices down almost at once.
 
 ### A notice says the session ended or cannot start {#session-notices}
 

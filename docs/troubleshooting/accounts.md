@@ -12,7 +12,7 @@ Fixes for creating the first Admin account, signing in, invitation and password 
 There are two causes, and the command shows the same message for both:
 
 - **An Admin account already exists on the relay.** Sign in, and invite teammates from **Settings → Team**.
-- **The command did not run on the relay host.** The relay creates the first account only for a request to `localhost` on the relay host, so a request to the host's LAN address is refused too. Run `tapflow admin init` on the relay host, or inside the relay's container when the relay runs in Docker.
+- **The command did not run on the relay host.** The relay creates the first account only for a request to `localhost` on the relay host, so a request to the host's LAN address is refused too. Run `tapflow admin init` on the relay host. A relay in Docker has no `tapflow` command: set `TAPFLOW_ADMIN_EMAIL` and `TAPFLOW_ADMIN_PASSWORD` and recreate the container, and the relay creates the account as it starts ([Start the relay](/operate/docker#start-the-relay)).
 
 ## Sign-in fails {#sign-in-fails}
 
@@ -43,7 +43,7 @@ For the same reason, when a member's password changes, their browsers are signed
 
 When a member finishes a password reset, all of their personal access tokens (PATs) are revoked, including API-type tokens in CI and Agent-type tokens on agents. Agents using them disconnect with `Unauthorized: this token was revoked or has expired, or its owner was removed` and keep retrying without success ([It connected, then keeps reconnecting](/troubleshooting/install-and-agents#agent-keeps-reconnecting)). CI requests get `401 Unauthorized`.
 
-After signing in, replace the tokens where the old ones were. For CI, create an API-type token (scope `view, builds:write`) in **Settings → Tokens** and put it in the CI secrets. For agents, an Admin creates an Agent-type token (scope `agent`), and each agent is restarted with it in `--token`. Changing a password in **Settings → Default** keeps the tokens.
+After signing in, replace the tokens where the old ones were. For CI, create an API-type token (scope `view, builds:write`) in **Settings → Tokens** and put it in the CI secrets. For agents, an Admin creates an Agent-type token (scope `agent`), and each agent is restarted with it in `--token`. A Viewer cannot open **Settings → Tokens** and creates a token with [`POST /api/v1/tokens`](/reference/api#post-api-v1-tokens) and `"scope": "view"` instead. Changing a password in **Settings → Default** keeps the tokens.
 
 ## Two accounts differ only in letter case {#accounts-differ-in-case}
 

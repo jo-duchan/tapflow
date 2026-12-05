@@ -51,12 +51,12 @@ The relay reads an APK's name, version and package name with `aapt`, from the An
 - An upload without `app_id` is stored with no version, as **Unversioned**, in the one app that collects builds whose package name could not be read.
 - An upload with `app_id` is refused with `Android build-tools (aapt) not found on the relay host`, so the build cannot be filed under the wrong app.
 
-To check, run `tapflow doctor android` on the relay host and read the `aapt (build-tools)` line. To fix it, install build-tools on the relay host and upload again. On a Mac, `tapflow setup android` installs them with the rest of the Android SDK. With the SDK already there, `sdkmanager` adds only build-tools:
+To check, run `tapflow doctor android` on the relay host and read the `aapt (build-tools)` line. To fix it on a relay that does not run in Docker, install build-tools on the relay host and upload again. On a Mac, `tapflow setup android` installs them with the rest of the Android SDK. With the SDK already there, `sdkmanager` adds only build-tools:
 
 ```sh
 sdkmanager --sdk_root="$ANDROID_HOME" "build-tools;35.0.0"
 ```
 
-A relay in Docker has no Android SDK, so it cannot read an APK's name, version or package name: an upload with `app_id` is refused, and one without it is stored as **Unversioned** in that app.
+A relay in Docker has no Android SDK, and build-tools installed on the Docker host do not reach the container, so it cannot read an APK's name, version or package name. There, upload without `app_id`: the build is stored as **Unversioned** in that app. An upload with `app_id` is refused.
 
-If build-tools is installed and an upload with `app_id` is refused with `Could not read the package name from the APK`, the APK is damaged or not a valid APK. `aapt dump badging your-app.apk` prints a `package: name=` line for a valid one. Build it again.
+If build-tools is installed and an upload with `app_id` is refused with `Could not read the package name from the APK`, either the APK is damaged or the relay cannot run `aapt`. On the relay host, run the `aapt` that the `aapt (build-tools)` line of `tapflow doctor android` names, as `aapt dump badging your-app.apk`. A valid APK prints a `package: name=` line; then the relay could not run that `aapt`, so check that the relay's user can execute it. If it reports an error about the file, build the APK again.
