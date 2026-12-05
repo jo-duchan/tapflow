@@ -312,7 +312,7 @@ If the app is already running, `launchApp` does not restart it: it brings the ap
 tapflow flow run .tapflow/flows/login-smoke.yaml --build 42
 ```
 
-`--build` takes the ID of a build uploaded to the relay ([Build Distribution](/operate/ci-distribution)). A flow with a `launchApp` step needs it. You can pass several files at once.
+`--build` takes the ID of a build uploaded to the relay ([Upload from CI](/operate/ci-distribution)). A flow with a `launchApp` step needs it. You can pass several files at once.
 
 ```sh
 tapflow flow run .tapflow/flows/login.yaml .tapflow/flows/checkout.yaml --build 42

@@ -49,7 +49,7 @@ tapflow에서 이메일을 보낼 수 있으면([설정 파일](/ko/reference/co
 
 | 유형 | 스코프 | 용도 | 만들 수 있는 역할 |
 |---|---|---|---|
-| **API** | `view, builds:write` | CI에서 빌드를 업로드하고 댓글을 달 때([빌드 배포](/ko/operate/ci-distribution)), `tapflow flow run`, [MCP 서버](/ko/ai-agents/mcp-server)에 사용합니다. 로그인한 팀원처럼 기기를 조작할 수도 있습니다. | Admin, Developer, QA |
+| **API** | `view, builds:write` | CI에서 빌드를 업로드하고 댓글을 달 때([CI에서 빌드 올리기](/ko/operate/ci-distribution)), `tapflow flow run`, [MCP 서버](/ko/ai-agents/mcp-server)에 사용합니다. 로그인한 팀원처럼 기기를 조작할 수도 있습니다. | Admin, Developer, QA |
 | **Agent** | `agent` | 릴레이 호스트가 아닌 다른 호스트에서 tapflow 에이전트를 실행할 때 사용합니다([에이전트 설정](/ko/operate/agents#remote-relay-authentication)). | Admin |
 
 토큰은 자기 스코프 안에서 소유자의 현재 역할로 동작합니다. **Agent** 유형 토큰은 소유자가 더 이상 Admin이 아니면 작동을 멈추고 토큰을 사용하는 에이전트의 연결이 해제됩니다. API 유형 토큰의 소유자가 Viewer가 되면 그 토큰으로 빌드를 업로드하거나 플로우 실행을 기록하거나 웹훅을 관리할 수 없습니다.
@@ -73,5 +73,5 @@ tapflow에서 이메일을 보낼 수 있으면([설정 파일](/ko/reference/co
 ## 관련 문서 {#related}
 
 - [팀원 시작 가이드](/ko/get-started/teammates): 초대를 수락하고 빌드를 테스트하는 방법을 안내합니다.
-- [빌드 배포](/ko/operate/ci-distribution): CI에서 API 유형 토큰을 사용하는 방법을 안내합니다.
+- [CI에서 빌드 올리기](/ko/operate/ci-distribution): CI에서 API 유형 토큰을 사용하는 방법을 안내합니다.
 - [에이전트 설정](/ko/operate/agents#remote-relay-authentication): **Agent** 유형 토큰으로 에이전트를 연결하는 방법을 안내합니다.

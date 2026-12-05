@@ -47,7 +47,7 @@ To reconnect CI and agents after a reset, create new tokens, put them in the CI 
 
 | Type | Scope | Use | Who can create it |
 |---|---|---|---|
-| **API** | `view, builds:write` | Uploading builds and adding comments from CI ([Build Distribution](/operate/ci-distribution)), `tapflow flow run`, and the [MCP server](/ai-agents/mcp-server). It can also control devices, as a signed-in teammate can. | Admin, Developer, QA |
+| **API** | `view, builds:write` | Uploading builds and adding comments from CI ([Upload from CI](/operate/ci-distribution)), `tapflow flow run`, and the [MCP server](/ai-agents/mcp-server). It can also control devices, as a signed-in teammate can. | Admin, Developer, QA |
 | **Agent** | `agent` | A tapflow agent on a host other than the relay host ([Agents](/operate/agents#remote-relay-authentication)) | Admin |
 
 A token acts with its owner's current role, within its own scope. An Agent-type token stops working when its owner is no longer an Admin, and disconnects the agents that use it. An API-type token whose owner becomes a Viewer can no longer upload builds, record flow runs or manage webhooks.
@@ -71,5 +71,5 @@ Each member's own profile, Flow Capture and password settings are on the same pa
 ## Related {#related}
 
 - [For teammates](/get-started/teammates): accepting an invite and testing a build
-- [Build Distribution](/operate/ci-distribution): using an API-type token in CI
+- [Upload from CI](/operate/ci-distribution): using an API-type token in CI
 - [Agents](/operate/agents#remote-relay-authentication): connecting an agent with an Agent-type token

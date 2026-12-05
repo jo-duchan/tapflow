@@ -1,9 +1,9 @@
 ---
-title: 빌드 배포
+title: CI에서 빌드 올리기
 description: "CI에서 빌드마다 App Center에 업로드하면 팀원이 브라우저에서 테스트할 수 있습니다. 필요한 러너와 API 유형 토큰, 업로드 요청과 필드, 커밋 댓글, GitHub Actions 예제, 리뷰 상태를 설정하는 역할을 안내합니다."
 ---
 
-# 빌드 배포 {#build-distribution}
+# CI에서 빌드 올리기 {#build-distribution}
 
 <a id="빌드-배포"></a>
 
@@ -165,5 +165,5 @@ jobs:
 ## 관련 문서 {#related}
 
 - [App Center](/ko/testing/app-center): 빌드를 찾아 테스트하고 리뷰 상태를 설정하는 방법을 안내합니다.
-- [웹훅](/ko/operate/webhooks): 빌드가 **Done** 또는 **Rejected**로 표시되면 다른 시스템에 알리는 방법을 안내합니다.
+- [리뷰 웹훅](/ko/operate/webhooks): 빌드가 **Done** 또는 **Rejected**로 표시되면 다른 시스템에 알리는 방법을 안내합니다.
 - [REST API](/ko/reference/api#빌드-builds): 빌드 API의 모든 필드를 안내합니다.

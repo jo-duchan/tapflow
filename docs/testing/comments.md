@@ -32,7 +32,7 @@ Comments belong to the build, not the device, so they work the same for iOS and 
 
 ## Setup (operator) {#setup-operator}
 
-CI can leave the branch or commit as a comment when it uploads a build. See [Add commit details as a comment](/operate/ci-distribution#_3-post-build-metadata-optional) in Build Distribution. `TAPFLOW_MAX_COMMENT_BYTES` sets the relay's attachment limit for comments posted through the REST API, such as from CI. The dashboard refuses files over 5 MB whatever the setting.
+CI can leave the branch or commit as a comment when it uploads a build. See [Add commit details as a comment](/operate/ci-distribution#_3-post-build-metadata-optional) in Upload from CI. `TAPFLOW_MAX_COMMENT_BYTES` sets the relay's attachment limit for comments posted through the REST API, such as from CI. The dashboard refuses files over 5 MB whatever the setting.
 
 ## Troubleshooting {#troubleshooting}
 
@@ -44,4 +44,4 @@ CI can leave the branch or commit as a comment when it uploads a build. See [Add
 
 - [Screenshots & recordings](/testing/screenshots-and-recordings): capturing the screen to attach to a comment
 - [App Center](/testing/app-center#review-status): changing a build's review status once it is checked
-- [Build Distribution](/operate/ci-distribution#_3-post-build-metadata-optional): leaving comments from CI
+- [Upload from CI](/operate/ci-distribution#_3-post-build-metadata-optional): leaving comments from CI

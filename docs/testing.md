@@ -17,7 +17,7 @@ To use the dashboard, you need an account. An Admin on your team invites you, an
 
 ## Pick a build {#pick-a-build}
 
-[App Center](/testing/app-center) lists your team's builds by app and version, and it is the first page you see after signing in. Find the build you want to test and start a session on it with **Start QA**. Builds can arrive from CI ([Build Distribution](/operate/ci-distribution)), and teammates with the QA, Developer or Admin role can also upload them in App Center.
+[App Center](/testing/app-center) lists your team's builds by app and version, and it is the first page you see after signing in. Find the build you want to test and start a session on it with **Start QA**. Builds can arrive from CI ([Upload from CI](/operate/ci-distribution)), and teammates with the QA, Developer or Admin role can also upload them in App Center.
 
 ## Test on a device {#test-on-a-device}
 
