@@ -107,8 +107,8 @@ describe('cmdRelayStart', () => {
     await cmdRelayStart({})
     const call = onSpy.mock.calls.find(([event]) => event === 'SIGINT')
     expect(call).toBeDefined()
-    const handler = call![1] as () => void
-    expect(() => handler()).toThrow('process.exit')
+    const handler = call![1] as () => Promise<void>
+    await expect(handler()).rejects.toThrow('process.exit')
     expect(exitSpy).toHaveBeenCalledWith(0)
   })
 
@@ -231,9 +231,63 @@ describe('cmdRelayStart', () => {
       const onSpy = vi.spyOn(process, 'on')
       await cmdRelayStart({})
       const call = onSpy.mock.calls.find(([event]) => event === 'SIGINT')
-      const handler = call![1] as () => void
-      expect(() => handler()).toThrow('process.exit')
+      const handler = call![1] as () => Promise<void>
+      await expect(handler()).rejects.toThrow('process.exit')
       expect(mockTunnel.stop).toHaveBeenCalled()
+    })
+
+    // #1319: the VPS-side rathole server is killed over an awaited ssh inside stop(); exiting first skipped it.
+    it('SIGINT waits for tunnel.stop() to settle before process.exit', async () => {
+      let finishStop!: () => void
+      mockTunnel.stop.mockReturnValue(new Promise<void>((resolve) => { finishStop = resolve }))
+      const onSpy = vi.spyOn(process, 'on')
+      await cmdRelayStart({})
+      const call = onSpy.mock.calls.find(([event]) => event === 'SIGINT')
+      const handler = call![1] as () => Promise<void>
+      const exiting = handler()
+      await Promise.resolve()
+      expect(mockTunnel.stop).toHaveBeenCalled()
+      expect(exitSpy).not.toHaveBeenCalled()
+      finishStop()
+      await expect(exiting).rejects.toThrow('process.exit')
+      expect(exitSpy).toHaveBeenCalledWith(0)
+    })
+
+    it('a second SIGINT while the tunnel is stopping exits at once with the same code', async () => {
+      mockTunnel.stop.mockReturnValue(new Promise<void>(() => {}))
+      const onSpy = vi.spyOn(process, 'on')
+      await cmdRelayStart({})
+      const handler = onSpy.mock.calls.find(([event]) => event === 'SIGINT')![1] as () => Promise<void>
+      const first = handler()
+      await Promise.resolve()
+      expect(exitSpy).not.toHaveBeenCalled()
+
+      await expect(handler()).rejects.toThrow('process.exit')
+      expect(exitSpy).toHaveBeenCalledExactlyOnceWith(0)
+      expect(mockTunnel.stop).toHaveBeenCalledOnce()
+      void first.catch(() => {})
+    })
+
+    it('SIGINT says the tunnel is stopping', async () => {
+      const onSpy = vi.spyOn(process, 'on')
+      const output: string[] = []
+      vi.spyOn(console, 'log').mockImplementation((...args) => output.push(args.join(' ')))
+      await cmdRelayStart({})
+      output.length = 0
+      const handler = onSpy.mock.calls.find(([event]) => event === 'SIGINT')![1] as () => Promise<void>
+      await expect(handler()).rejects.toThrow('process.exit')
+      expect(output.join('\n')).toContain('Stopping the tunnel…')
+    })
+
+    it('SIGTERM stops the tunnel too, exiting 143', async () => {
+      const onSpy = vi.spyOn(process, 'on')
+      await cmdRelayStart({})
+      const call = onSpy.mock.calls.find(([event]) => event === 'SIGTERM')
+      expect(call).toBeDefined()
+      const handler = call![1] as () => Promise<void>
+      await expect(handler()).rejects.toThrow('process.exit')
+      expect(mockTunnel.stop).toHaveBeenCalled()
+      expect(exitSpy).toHaveBeenCalledWith(143)
     })
 
     it('터널 기동 실패 → relay는 계속 동작', async () => {
