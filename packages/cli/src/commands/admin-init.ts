@@ -65,10 +65,20 @@ export async function cmdAdminInit(opts: InitOptions): Promise<void> {
         errorMsg = data.error
       }
     } catch { /* non-JSON body — ignore */ }
-    if (res.status === 403) {
+    if (res.status === 403 && errorMsg === 'Already initialized') {
       banner('error', 'Already initialized', [
         'An admin account already exists.',
         'Use Settings → Team in the dashboard to manage users.',
+      ])
+    } else if (res.status === 403) {
+      // The relay answers 403 for two different refusals: initialization
+      // from off the relay host, and an admin that already exists. Print
+      // what the relay actually said instead of assuming the second (#1336).
+      banner('error', 'Initialization refused', [
+        errorMsg ?? 'An admin account already exists.',
+        ...(errorMsg?.includes('localhost')
+          ? ['Under Docker, run tapflow admin init inside the container.']
+          : []),
       ])
     } else {
       banner('error', 'Failed to create admin', [errorMsg ?? `HTTP ${res.status}`])
