@@ -181,6 +181,49 @@ describe('runDoctorChecks', () => {
     expect(portCheck?.detail).toBe('Port 4000 is already in use. Run: lsof -ti:4000 | xargs kill')
   })
 
+  it('점유한 주체가 tapflow relay면 kill 힌트 없이 경고로 표시 (#1335)', async () => {
+    vi.spyOn(process, 'platform', 'get').mockReturnValue('linux')
+    mockPortAvailable(false)
+    mockExecSync.mockImplementation(() => { throw new Error('not found') })
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue({
+      ok: true,
+      json: vi.fn().mockResolvedValue({ initialized: false, canInitialize: true }),
+    }))
+
+    const result = await runDoctorChecks()
+    const portCheck = result.common.find((c) => c.label === 'Port 4000')
+    expect(portCheck?.ok).toBe(false)
+    expect(portCheck?.warn).toBe(true)
+    expect(portCheck?.detail).toBe('A tapflow relay is already running on port 4000.')
+  })
+
+  it('점유한 주체가 tapflow가 아니면 여전히 kill 힌트와 함께 실패', async () => {
+    vi.spyOn(process, 'platform', 'get').mockReturnValue('linux')
+    mockPortAvailable(false)
+    mockExecSync.mockImplementation(() => { throw new Error('not found') })
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue({
+      ok: true,
+      json: vi.fn().mockResolvedValue({ hello: 'world' }),
+    }))
+
+    const result = await runDoctorChecks()
+    const portCheck = result.common.find((c) => c.label === 'Port 4000')
+    expect(portCheck?.ok).toBe(false)
+    expect(portCheck?.warn).toBeUndefined()
+    expect(portCheck?.detail).toBe('Port 4000 is already in use. Run: lsof -ti:4000 | xargs kill')
+  })
+
+  it('설정된 포트를 검사: 4000 대신 전달받은 포트 (#1335)', async () => {
+    vi.spyOn(process, 'platform', 'get').mockReturnValue('linux')
+    mockPortAvailable(true)
+    mockExecSync.mockImplementation(() => { throw new Error('not found') })
+
+    const result = await runDoctorChecks(undefined, { port: 4777 })
+    const portCheck = result.common.find((c) => c.label === 'Port 4777')
+    expect(portCheck).toStrictEqual({ label: 'Port 4777', ok: true, detail: undefined })
+    expect(mockCreateServer.mock.results.at(-1)?.value.listen).toHaveBeenCalledWith({ port: 4777, host: '::', ipv6Only: false })
+  })
+
   it('booted 시뮬레이터가 있으면 이름 포함', async () => {
     vi.spyOn(process, 'platform', 'get').mockReturnValue('darwin')
     mockExistsSync.mockImplementation((p) => p === '/Applications/Xcode.app' || p === '/Applications/Xcode.app/Contents/Developer')

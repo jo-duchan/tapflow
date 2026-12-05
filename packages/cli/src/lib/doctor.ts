@@ -32,13 +32,13 @@ export interface DoctorResult {
 }
 
 // platform: 'ios' | 'android' 지정 시 해당 플랫폼만. 없으면 자동(iOS는 macOS에서만, Android은 항상).
-export async function runDoctorChecks(platform?: string, opts: { lean?: boolean } = {}): Promise<DoctorResult> {
+export async function runDoctorChecks(platform?: string, opts: { lean?: boolean; port?: number } = {}): Promise<DoctorResult> {
   const isMac = process.platform === 'darwin'
   const wantIos = platform === 'ios' || (!platform && isMac)
   const wantAndroid = platform === 'android' || !platform
 
   return {
-    common: [checkNodeVersion(), await checkPort(4000)],
+    common: [checkNodeVersion(), await checkPort(opts.port ?? 4000)],
     ios: wantIos ? buildIosChecks(isMac, opts.lean ?? false) : null,
     android: wantAndroid ? [...buildAndroidChecks(resolveAdb()), checkAndroidLeanMode(opts.lean ?? false)] : null,
   }
@@ -555,12 +555,47 @@ function checkNodeVersion(): DoctorCheck {
   }
 }
 
+// The port this install's relay binds — opts.port, which the command fills
+// from config.local.port, so TAPFLOW_PORT from the shell or the data dir's
+// .env counts — not a hard-coded one: a relay on another port is the
+// install's own choice, and a process on 4000 that nobody configured is not
+// this install's business (#1335). The 4000 fallback is the default port, for
+// callers that have not resolved a configuration.
 async function checkPort(port: number): Promise<DoctorCheck> {
-  const ok = await isPortAvailable(port)
+  if (await isPortAvailable(port)) {
+    return { label: `Port ${port}`, ok: true, detail: undefined }
+  }
+  // Held. When a tapflow relay answers on it, that is the usual all-in-one
+  // setup already running — a warning, not a failure, and the kill hint would
+  // kill the running relay.
+  if (await isTapflowRelay(port)) {
+    return {
+      label: `Port ${port}`,
+      ok: false,
+      warn: true,
+      detail: `A tapflow relay is already running on port ${port}.`,
+    }
+  }
   return {
     label: `Port ${port}`,
-    ok,
-    detail: ok ? undefined : `Port ${port} is already in use. Run: lsof -ti:${port} | xargs kill`,
+    ok: false,
+    detail: `Port ${port} is already in use. Run: lsof -ti:${port} | xargs kill`,
+  }
+}
+
+// Whether the thing holding the port is a tapflow relay: every relay answers
+// GET /api/v1/auth/status with { initialized, canInitialize }, and an
+// unrelated process on the port does not.
+async function isTapflowRelay(port: number): Promise<boolean> {
+  try {
+    const res = await fetch(`http://127.0.0.1:${port}/api/v1/auth/status`, {
+      signal: AbortSignal.timeout(2000),
+    })
+    if (!res.ok) return false
+    const data = await res.json() as Record<string, unknown>
+    return 'initialized' in data && 'canInitialize' in data
+  } catch {
+    return false
   }
 }
 

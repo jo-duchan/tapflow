@@ -27,7 +27,7 @@ export async function cmdDoctor(opts: { json?: boolean; platform?: string } = {}
     warn(`Unknown platform: ${opts.platform}. Supported: ios, android`)
     process.exit(1)
   }
-  const result = await runDoctorChecks(opts.platform, { lean: config.agent.lean })
+  const result = await runDoctorChecks(opts.platform, { lean: config.agent.lean, port: config.local.port })
 
   if (opts.json) {
     const ok = !hasFailures(result)
