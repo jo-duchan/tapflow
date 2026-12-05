@@ -335,10 +335,10 @@ tapflow status
 
 | Option | Default | Description |
 |--------|---------|-------------|
-| `--relay <url>` | `relay.url` in config, or `ws://localhost:4000` (`wss://localhost:4000` when the config has a `tls` block) | Relay WebSocket URL. On the relay host, set it to `ws://localhost`, or `wss://localhost` on a relay that serves HTTPS, when `relay.url` names another address. |
+| `--relay <url>` | `relay.url` in config, or `ws://localhost:<local.port>` (4000 by default; `wss://` when the config has a `tls` block) | Relay WebSocket URL. On the relay host, set it to `ws://localhost`, or `wss://localhost` on a relay that serves HTTPS, when `relay.url` names another address. |
 
 ::: info How it connects
-`tapflow status` connects to the relay over WebSocket to fetch information. Times out after 5 seconds if there is no response. It sends no token, so the relay answers it only over `localhost` on the relay host. If `relay.url` is set, add `--relay ws://localhost:4000` with your relay's port, or `--relay wss://localhost:4000` on a relay that serves HTTPS. Over `wss://localhost` it accepts the relay's certificate without checking it, because the certificate does not name `localhost`. It checks the certificate of any other address.
+`tapflow status` connects to the relay over WebSocket to fetch information. Times out after 5 seconds if there is no response. It sends no token, so the relay answers it only over `localhost` on the relay host. If `relay.url` is set, add `--relay ws://localhost:4000` with your relay's port, or `--relay wss://localhost:4000` on a relay that serves HTTPS. Over a loopback `wss://` address (`localhost`, `127.0.0.1` or `[::1]`) it accepts the relay's certificate without checking it, because the certificate does not name a loopback address. It checks the certificate of any other address.
 :::
 
 Example output:
