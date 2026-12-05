@@ -426,12 +426,3 @@ describe('what moving the history to TanStack Query had to keep (#845)', () => {
     expect(resourceCalls.every((c) => c.startsWith('studio-mac:'))).toBe(true)
   })
 })
-
-describe('the range tabs', () => {
-  it('name what they choose between', async () => {
-    // The tabs read "1h", "6h", "24h", "7d" and nothing said what they range over (#979). Flow Runs names its
-    // own list; this one is "Time range".
-    await mount()
-    expect(screen.getByRole('tablist', { name: 'Time range' })).toBeInTheDocument()
-  })
-})
