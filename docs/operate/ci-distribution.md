@@ -1,125 +1,97 @@
-# Build Distribution
+---
+title: Upload from CI
+description: "Upload every build from CI to App Center so teammates can test it in the browser: the runner and API-type token it needs, the upload request and its fields, a commit comment, a GitHub Actions example, and who sets the review status."
+---
 
-Connect your CI pipeline so every build lands in App Center automatically — no manual uploads.
+# Upload from CI {#build-distribution}
 
-## How it works
+A CI job can upload each new build to the relay, where it appears in [App Center](/testing/app-center). Teammates test it in a browser, with nothing to install, and set its review status. To replay your saved flows on every build as well, see [Run flows in CI](/automation/ci), and to have an AI agent test it, [Exploratory runs](/ai-agents/exploratory-runs).
 
-```
-CI pipeline
-  → POST /api/v1/builds (tapflow relay)
-  → Build appears in App Center
-  → Team opens browser, picks a device, and tests
-      PO / PM: does it match the spec?
-      Designer: does it match the design?
-      Backend: is the API wired up correctly?
-      QA: any bugs to report?
-```
+## What you need {#prerequisites}
 
-The CI job uploads the build artifact. From there, anyone on the team can test directly in the browser — no IDE, no device setup needed.
+<a id="how-it-works"></a>
+<a id="any-build-tool"></a>
 
-::: info Manual review
-This guide covers **manual review**: CI delivers the build, and people test it.
+| What | Details |
+|---|---|
+| A runner that reaches the relay | See [below](#how-ci-reaches-the-relay). It needs `curl`, and `jq` to read the build's ID. |
+| An API-type token | Created in **Settings → Tokens** by an Admin, Developer or QA ([step 1](#_1-generate-a-token)). A token whose owner is a Viewer cannot upload. |
+| An iOS build | A simulator build, as `.app.zip` (the `.app` folder from `xcodebuild -sdk iphonesimulator`, zipped) or a cloud simulator build's `.tar.gz` or `.tgz`. An `.ipa` is refused, because it is built for real devices. |
+| An Android build | An `.apk`. |
+| File size | Up to 500 MB, unless the operator changed `TAPFLOW_MAX_BUILD_BYTES`. |
 
-To have CI replay flows, or to let an AI agent drive the device, see [Run flows in CI](/automation/ci) and [Exploratory runs in CI](/ai-agents/exploratory-runs). Both are experimental.
-:::
+Any build tool works, from Xcode and Gradle to React Native, Flutter or a cloud build service, as long as it produces one of these files.
 
-## Any build tool
+### How CI reaches the relay {#how-ci-reaches-the-relay}
 
-tapflow works on the built artifact, not the build tool. A native Xcode or Gradle build, React Native, Flutter, or a cloud build service all produce a build you upload the same way. Once you have an artifact (`.app.zip`, `.tar.gz`/`.tgz`, or `.apk`), the rest of this page is the same.
-
-## Prerequisites
-
-| Requirement | Notes |
-|-------------|-------|
-| tapflow relay | Running and reachable from your CI environment |
-| Personal access token (PAT) | Create an API-type token in **Settings → Tokens** (it carries `builds:write`). Admins, Developers and QA see this page |
-
-## How CI reaches the relay {#how-ci-reaches-the-relay}
-
-Your CI job has to reach the relay's `POST /api/v1/builds`. The relay is meant to stay on the same internal network as the agents ([Deployment options](/operate/deployment)), so the path depends on where CI runs.
+The relay stays on the same LAN as the Macs that run the devices ([Deployment options](/operate/deployment)), so how CI reaches it depends on where the runner is:
 
 | Relay setup | How CI uploads |
-|-----------|----------------|
-| **LAN only (default)** | Cloud runners (GitHub-hosted and the like) cannot reach a LAN relay. Upload from a self-hosted runner on the internal network, using the relay's internal address (`http://192.168.x.x:4000`) |
-| **VPS + rathole tunnel** | Open the relay for [external access](/operate/external-access) and CI can upload from anywhere via the public URL (`https://your-vps.com`) — the smoothest fit for cloud CI |
-| **Tailscale tunnel** | Only tailnet members can connect, so the CI runner has to be on the tailnet |
+|---|---|
+| **LAN only** (default) | A cloud runner, such as a GitHub-hosted one, cannot reach it. Use a self-hosted runner on the same network, with the relay's LAN address (`ws://192.168.x.x:4000`). |
+| **VPS + rathole** | Any runner can upload to the public URL (`wss://your-vps.com`) ([External access](/operate/external-access)). |
+| **Tailscale** | The runner has to join the tailnet. |
 
-::: tip The relay does not go on a cloud host
-Deploying the relay to fly.io, Railway, or similar puts the agent→relay path over the internet and the stream breaks (unsupported). When you need public access, keep the relay on the internal network and expose it through a tunnel. The VPS is the tunnel host, not the relay host.
-:::
+tapflow does not support running the relay itself on a cloud host such as fly.io or Railway. For a public address, keep the relay on the LAN and open it through a tunnel.
 
-## 1. Generate a token
+## 1. Create a token {#_1-generate-a-token}
 
-In the dashboard, go to **Settings → Tokens → New token**. The Tokens page is shown to Admins, Developers and QA; the token belongs to whoever creates it.
+In the dashboard, go to **Settings → Tokens → New token**:
 
-- **Name**: something descriptive, e.g. `GitHub Actions`
-- **Expiration**: 30 days by default. Pick 7, 30, 60 or 90 days, a custom number (1–365), or **No expiration**. For CI, 90 days or less is recommended.
-- **Type**: **API**, which grants `view, builds:write`
+- **Name**: a name you will recognise, such as `GitHub Actions`.
+- **Expiration**: 30 days by default. If you pick **No expiration**, the dialog recommends 90 days or less for CI.
+- **Type**: **API**, which carries the scope `view, builds:write`.
 
-Copy the token — it is shown only once. Store it as a CI secret (e.g. `TAPFLOW_PAT`).
+The token is shown once. Store it as a CI secret, `TAPFLOW_TOKEN`, and the relay's `ws://` or `wss://` address as `TAPFLOW_RELAY_URL`. These are the names [Run flows in CI](/automation/ci) uses too, so one repository can do both. Tokens and expiration are covered in [Team, roles & tokens](/operate/team-and-roles#tokens).
 
-## 2. Upload the build
+## 2. Upload the build {#_2-upload-the-build}
 
-Call `POST /api/v1/builds` after the build artifact is ready.
+Steps 2 and 3 are one Bash script: run them in the same CI step, or pass `BUILD_ID`, `RELAY_HTTP` and the variables below on to the next. Set `GIT_BRANCH`, `GIT_SHA` and `GIT_COMMIT_MSG` from your CI's variables for the branch, commit and commit message.
 
-```sh
-# iOS (.app.zip)
-curl -X POST https://your-relay/api/v1/builds \
-  -H "Authorization: Bearer $TAPFLOW_PAT" \
+After the build, send the file to `POST /api/v1/builds` on the relay's HTTP address, which is the same address with `http` in place of `ws`:
+
+```bash
+set -eo pipefail
+RELAY_HTTP="${TAPFLOW_RELAY_URL/#ws/http}"
+BUILD_ID=$(curl -sSf -X POST "$RELAY_HTTP/api/v1/builds" \
+  -H "Authorization: Bearer $TAPFLOW_TOKEN" \
   -F "file=@MyApp.app.zip" \
-  -F "status=In Progress" \
-  -F "label=$GIT_BRANCH"
-
-# Android (.apk)
-curl -X POST https://your-relay/api/v1/builds \
-  -H "Authorization: Bearer $TAPFLOW_PAT" \
-  -F "file=@MyApp.apk" \
-  -F "status=In Progress" \
-  -F "label=$GIT_BRANCH"
+  --form-string "status=In Progress" \
+  --form-string "label=$GIT_BRANCH" | jq -er '.id')
 ```
 
-`status=In Progress` signals to the team that the build is ready for review.  
-Use `label` to attach context — branch name, ticket number, or a short description. It shows on the build's row in App Center and is found by its search.
+For Android, send `MyApp.apk` in `file`. The response is the new build as JSON, and `jq` takes its numeric ID from `id`. With `set -eo pipefail`, a failed upload stops the script instead of leaving `BUILD_ID` empty.
 
-When the build file's version or build number does not say which build this is — several QA builds of the same version, say — send `version_name` and `build_number` too. They are used instead of the file's values to show and group the build in tapflow; the file itself is not changed. A `label` longer than 100 characters is cut to 100; `version_name` and `build_number` are refused over 100.
+| Field | Description |
+|---|---|
+| `file` | The build file (required). |
+| `status` | The [review status](/testing/app-center#review-status) the build starts with: exactly `Backlog`, `In Progress`, `Done` or `Rejected`. Without it, or with any other value, the build has no status. `In Progress` means ready for review. |
+| `label` | A note shown on the build's row and matched by App Center's search, such as a branch name or ticket number. A longer label is cut to 100 characters. |
+| `version_name`, `build_number` | The version and build number App Center shows and groups the build by, instead of the ones read from the file. Use them when the file's values are the same for several builds, such as QA builds of one version. The file itself is not changed. An upload with either value over 100 characters is refused. |
 
-```sh
-curl -X POST https://your-relay/api/v1/builds \
-  -H "Authorization: Bearer $TAPFLOW_PAT" \
-  -F "file=@MyApp.app.zip" \
-  -F "label=$GIT_BRANCH" \
-  -F "build_number=$CI_PIPELINE_ID"
-```
+Pass text fields with `--form-string` rather than `-F`: `-F` reads a value that starts with `@` or `<` as a file, and a branch name or commit message can start with either. The full list of fields, including `app_id`, is in the [REST API reference](/reference/api#builds). Upload errors are in [Builds & uploads](/troubleshooting/builds).
 
-::: warning iOS builds
-`.ipa` files are not supported. For a simulator build, upload `.app.zip` or `.tar.gz`/`.tgz`. Build `.app.zip` with `xcodebuild -sdk iphonesimulator` and zip the `.app` folder; a `.tar.gz`/`.tgz` is what a cloud simulator build produces.
-:::
+## 3. Add commit details as a comment (optional) {#_3-post-build-metadata-optional}
 
-## 3. Post build metadata (optional)
+To tell reviewers what changed, post the branch, commit and message as a comment on the build, with the `BUILD_ID` from step 2:
 
-Attach commit and branch info as a comment so reviewers know what changed.
-
-```sh
-BUILD_ID=$(curl -sf -X POST https://your-relay/api/v1/builds \
-  -H "Authorization: Bearer $TAPFLOW_PAT" \
-  -F "file=@MyApp.app.zip" \
-  -F "status=In Progress" \
-  -F "label=$GIT_BRANCH" | jq -r '.id')
-
-curl -X POST https://your-relay/api/v1/comments \
-  -H "Authorization: Bearer $TAPFLOW_PAT" \
-  -F "build_id=$BUILD_ID" \
-  -F "body=Branch: $GIT_BRANCH
+```bash
+curl -sSf -X POST "$RELAY_HTTP/api/v1/comments" \
+  -H "Authorization: Bearer $TAPFLOW_TOKEN" \
+  --form-string "build_id=$BUILD_ID" \
+  --form-string "body=Branch: $GIT_BRANCH
 Commit: $GIT_SHA
 $GIT_COMMIT_MSG"
 ```
 
-## GitHub Actions example
+The same API-type token adds the comment.
 
-This example assumes a self-hosted macOS runner that can reach the relay's internal address. If you have opened the relay on a public URL, as with [VPS + rathole](#how-ci-reaches-the-relay), you can switch `runs-on` to a cloud runner such as `macos-latest`.
+## GitHub Actions example {#github-actions-example}
+
+This workflow builds an iOS app on a self-hosted macOS runner that can reach the relay's LAN address, uploads it and adds the commit details. On a pull request, the comment carries the pull request's title in place of a commit message. If the relay has a public URL ([VPS + rathole](#how-ci-reaches-the-relay)), `runs-on` can be a GitHub-hosted runner such as `macos-latest`.
 
 ::: warning Self-hosted runners and pull requests
-A self-hosted runner executes whatever code the workflow checks out, on a Mac inside your network. The `if:` below skips pull requests opened from forks, so only branches in your own repository build there. Keep it, and don't attach self-hosted runners to a public repository that accepts outside pull requests.
+A self-hosted runner runs whatever code the workflow checks out, on a Mac inside your network. The `if:` below skips pull requests from forks, so only branches in your own repository build there. Keep it, and do not attach a self-hosted runner to a public repository that accepts outside pull requests.
 :::
 
 ```yaml
@@ -146,36 +118,38 @@ jobs:
           cd build/Debug && zip -r MyApp.app.zip MyApp.app
 
       - name: Upload to tapflow
+        shell: bash
         env:
-          TAPFLOW_PAT: ${{ secrets.TAPFLOW_PAT }}
+          TAPFLOW_TOKEN: ${{ secrets.TAPFLOW_TOKEN }}
           TAPFLOW_RELAY_URL: ${{ secrets.TAPFLOW_RELAY_URL }}
           BRANCH: ${{ github.head_ref || github.ref_name }}
           COMMIT: ${{ github.sha }}
           COMMIT_MSG: ${{ github.event.head_commit.message || github.event.pull_request.title }}
         run: |
-          BUILD_RESPONSE=$(curl -sf -X POST "$TAPFLOW_RELAY_URL/api/v1/builds" \
-            -H "Authorization: Bearer $TAPFLOW_PAT" \
+          set -eo pipefail
+          RELAY_HTTP="${TAPFLOW_RELAY_URL/#ws/http}"
+          BUILD_ID=$(curl -sSf -X POST "$RELAY_HTTP/api/v1/builds" \
+            -H "Authorization: Bearer $TAPFLOW_TOKEN" \
             -F "file=@build/Debug/MyApp.app.zip" \
-            -F "status=In Progress" \
-            -F "label=$BRANCH")
-
-          BUILD_ID=$(echo "$BUILD_RESPONSE" | jq -r '.id')
+            --form-string "status=In Progress" \
+            --form-string "label=$BRANCH" | jq -er '.id')
 
           COMMENT="Branch: $BRANCH"$'\n'"Commit: $COMMIT"$'\n'"$COMMIT_MSG"
 
-          curl -sf -X POST "$TAPFLOW_RELAY_URL/api/v1/comments" \
-            -H "Authorization: Bearer $TAPFLOW_PAT" \
-            -F "build_id=$BUILD_ID" \
-            -F "body=$COMMENT"
+          curl -sSf -X POST "$RELAY_HTTP/api/v1/comments" \
+            -H "Authorization: Bearer $TAPFLOW_TOKEN" \
+            --form-string "build_id=$BUILD_ID" \
+            --form-string "body=$COMMENT"
 ```
 
-## Build status reference
+If the upload fails, the step fails there and adds no comment.
 
-| Status | Meaning |
-|--------|---------|
-| `Backlog` | Uploaded but not yet ready for review |
-| `In Progress` | Ready — team can start testing |
-| `Done` | Stakeholders approved |
-| `Rejected` | Issues found, needs fixes |
+## After the upload {#build-status-reference}
 
-CI sets `In Progress` on upload. `Done` and `Rejected` are set manually after review.
+Teammates test the build from App Center and set its review status from the build's row there ([Review status](/testing/app-center#review-status)). A token cannot change the status after the upload: only a signed-in teammate with the QA, Developer or Admin role can. Moving a build to **Done** or **Rejected** in the dashboard sends the [webhooks](/operate/webhooks) registered on the relay, so CI or a chat tool can act on the result. A status sent with the upload sends none.
+
+## Related {#related}
+
+- [App Center](/testing/app-center): finding a build, testing it and setting its review status
+- [Review webhooks](/operate/webhooks): notifying another system when a build is marked **Done** or **Rejected**
+- [REST API](/reference/api#builds): every field of the builds API

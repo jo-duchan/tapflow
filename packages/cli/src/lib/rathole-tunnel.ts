@@ -1,5 +1,7 @@
 import { execFileSync, spawn, type ChildProcess } from 'child_process'
+import dns from 'dns/promises'
 import fs from 'fs'
+import net from 'net'
 import os from 'os'
 import path from 'path'
 import { sshExec, scpUpload, type SshConfig } from './ssh.js'
@@ -11,10 +13,28 @@ const REMOTE_BINARY = `${REMOTE_DIR}/rathole`
 const REMOTE_SERVER_TOML = `${REMOTE_DIR}/rathole-server.toml`
 const REMOTE_PID_FILE = '/tmp/tapflow-rathole.pid'
 
-function serverToml(serverAddr: string, token: string): string {
+// Bind every interface, not serverAddr itself: behind 1:1 NAT (EC2, GCP) the public IP is on no local
+// interface, so binding it fails. rathole's client dials only the first address it resolves (v0.5.0), so an
+// IPv6-first host gets [::] and anything else 0.0.0.0, since [::] fails on a VPS with IPv6 disabled.
+// `verbatim` is for Node 22.0, which ignores `order`; either keeps --dns-result-order from reordering the answer.
+async function serverBindAddr(serverAddr: string): Promise<string> {
+  if (!serverAddr) throw new Error('tunnel.serverAddr is required in tapflow.config.json')
+  const match = /^(\[[^\]]+\]|[^:[\]]+):(\d+)$/.exec(serverAddr.trim())
+  const port = match ? Number(match[2]) : NaN
+  if (!Number.isInteger(port) || port < 1 || port > 65535) {
+    throw new Error(`tunnel.serverAddr must be host:port, e.g. your-vps.com:2333 or [2001:db8::1]:2333 (got "${serverAddr}")`)
+  }
+  const host = match![1]!
+  if (host.startsWith('[')) return `[::]:${port}`
+  if (net.isIP(host)) return `0.0.0.0:${port}`
+  const addresses = await dns.lookup(host, { all: true, verbatim: true, order: 'verbatim' }).catch(() => [])
+  return addresses[0]?.family === 6 ? `[::]:${port}` : `0.0.0.0:${port}`
+}
+
+async function serverToml(serverAddr: string, token: string): Promise<string> {
   return [
     '[server]',
-    `bind_addr = "${serverAddr}"`,
+    `bind_addr = "${await serverBindAddr(serverAddr)}"`,
     '',
     '[server.services.tapflow-relay]',
     `token = "${token}"`,
@@ -107,6 +127,8 @@ export class RatholeTunnel implements TunnelPlugin {
     if (!this.sshCfg) return
 
     const ssh = this.sshCfg
+    // Built first so a serverAddr without a port fails before anything is uploaded or killed on the VPS.
+    const toml = await serverToml(this.opts.serverAddr, this.opts.token)
 
     // 원격 디렉토리 생성
     await sshExec(ssh, `mkdir -p ${REMOTE_DIR}`)
@@ -131,7 +153,6 @@ export class RatholeTunnel implements TunnelPlugin {
       : REMOTE_BINARY
 
     // server.toml 생성 → 업로드
-    const toml = serverToml(this.opts.serverAddr, this.opts.token)
     this.serverConfigPath = path.join(os.tmpdir(), `tapflow-rathole-server-${process.pid}.toml`)
     fs.writeFileSync(this.serverConfigPath, toml, 'utf-8')
     await scpUpload(ssh, this.serverConfigPath, REMOTE_SERVER_TOML)

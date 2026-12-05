@@ -349,6 +349,40 @@ jobs:
       # suite with the defaults and no retry.
       - run: pnpm --filter @tapflowio/relay exec vitest run --testTimeout=30000 --hookTimeout=30000 --retry=1
 
+  # **The relay's coverage floors (#262).** `@vitest/coverage-v8` was installed and nothing read it,
+  # so a PR could delete the tests of an auth check and stay green as long as what was left passed.
+  # The floors live in `packages/relay/vitest.config.ts`, beside the measurements they came from.
+  #
+  # **Measured to fail, because a gate that has not been seen to fire is not a gate.** Leaving
+  # `connectionAuth.test.ts` out of the run took `src/lib/connectionAuth.ts` from 100 % to 95.65 % of
+  # its statements and 92 % of its branches, and this command exited 1 naming that file, with the
+  # 1891 tests that were left all green. The relay-wide floors were still met: the other suites reach
+  # most of that file, which is why its own floor is the one that has to notice.
+  #
+  # A job of its own rather than a step in `test`: it runs the relay suite once more, instrumented,
+  # and on its own runner that lengthens no leg. One Node version, because the floors judge which
+  # lines the suite reaches, and the files that have a floor measured the same on 22 and on 24.
+  #
+  # No build, for the reason `test-relay-windows` gives: `sourceFirst` resolves the relay's siblings
+  # to their source.
+  coverage:
+    runs-on: ubuntu-latest
+    # Bounded because the default is 360 minutes and this job holds the required check.
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - uses: ./.github/actions/setup
+        with:
+          node-version-file: .nvmrc
+          build: 'false'
+
+      - run: pnpm test:coverage --testTimeout=30000 --hookTimeout=30000 --retry=1
+
   # **The Swift the job above cannot touch — named for the language, not for today's one suite.**
   #
   # Swift is spread across this repo (`ios-netfilter`, `xctest-runner`, `netprobe`, the helper
@@ -528,7 +562,7 @@ jobs:
   # exactly how the `changeset` job below exempts bot PRs. Without the assertion it has no step
   # that can fail, so it always succeeds. Either omission makes the gate decorative.
   ci:
-    needs: [changes, static, test, test-relay-windows, test-swift, docs]
+    needs: [changes, static, test, test-relay-windows, coverage, test-swift, docs]
     if: always()
     runs-on: ubuntu-latest
     permissions:
@@ -554,12 +588,14 @@ jobs:
           echo "static result:   ${{ needs.static.result }}"
           echo "test result:     ${{ needs.test.result }}"
           echo "test-relay-windows result: ${{ needs['test-relay-windows'].result }}"
+          echo "coverage result: ${{ needs.coverage.result }}"
           echo "test-swift result: ${{ needs['test-swift'].result }}"
           echo "docs result:       ${{ needs.docs.result }} (docs=${{ needs.changes.outputs.docs }})"
           [ "${{ needs.changes.result }}" = "success" ]
           [ "${{ needs.static.result }}" = "success" ]
           [ "${{ needs.test.result }}" = "success" ]
           [ "${{ needs['test-relay-windows'].result }}" = "success" ]
+          [ "${{ needs.coverage.result }}" = "success" ]
           # **A skipped `test-swift` is accepted only when the gate says why.** Loosening this to
           # `success || skipped` would be the hole the paragraph above warns about, one job over: a
           # cancelled runner, a dependency that failed, or a mistyped `if:` all produce `skipped`, and

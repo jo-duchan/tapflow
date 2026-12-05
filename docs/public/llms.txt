@@ -65,22 +65,22 @@
 
 ### Deploy the relay
 
-- [Deployment Options](https://www.tapflow.dev/operate/deployment): Choose where the relay runs: on the same Mac as the agent, on a separate always-on Mac, or in Docker, and how teammates on the same network reach it.
-- [Deploy with Docker](https://www.tapflow.dev/operate/docker): Run the relay from the official Docker image on an always-on LAN box: the Compose file, the required volume, the relay URL for invite links, and creating the first account.
-- [External Access](https://www.tapflow.dev/operate/external-access): Reach the relay from outside the office through an outbound tunnel — Tailscale for tailnet members, or rathole through a VPS you own for a public URL — with optional HTTPS for the Smooth profile.
-- [HTTPS](https://www.tapflow.dev/operate/https): Serve the relay over HTTPS so teammates get the Smooth stream with native resolution and hardware decoding: a certificate from your DNS account, a certificate you already have, or HTTPS through Tailscale or a VPS.
-- [Streaming Quality](https://www.tapflow.dev/operate/streaming-quality): The three streaming profiles (Standard / Smooth / Remote), which one a viewer gets from how it connects, the decoder and resolution behind each, and how to tune the resolution.
-- [Backups & Uptime](https://www.tapflow.dev/operate/relay-operations): Back up the relay's data directory (Litestream for SQLite), and keep the relay running with PM2 on a Mac or systemd on Linux.
+- [Deployment Options](https://www.tapflow.dev/operate/deployment): Choose where the relay runs and which Macs run the devices: one Mac for both, a relay on its own host with an agent on each Mac, or the relay in Docker. Creating the first Admin account, and how teammates on the same network open the dashboard.
+- [Deploy with Docker](https://www.tapflow.dev/operate/docker): Run the relay from the official Docker image on an always-on Linux server or NAS in your office: the Compose file, the data volume, the address for emailed links, the first account, connecting the agents, and image tags.
+- [External Access](https://www.tapflow.dev/operate/external-access): Let teammates outside the office open the dashboard through a tunnel: Tailscale for members of your tailnet, or rathole through a VPS you run for a public URL. Who can read the traffic on each, and how to set them up.
+- [HTTPS](https://www.tapflow.dev/operate/https): Serve the relay over HTTPS so teammates' browsers can decode the stream in hardware and teammates on the LAN get native resolution: a certificate from your DNS account, a certificate you already have, or HTTPS through Tailscale or a VPS.
+- [Stream Quality](https://www.tapflow.dev/operate/streaming-quality): What decides how the device stream looks: the decoder each browser uses (Smooth or Standard), the resolution cap the agent applies by where the connection comes from, and the variables that change the caps.
+- [Backups & Uptime](https://www.tapflow.dev/operate/relay-operations): Back up the relay's data directory so you can restore it on another host or go back after an upgrade (Litestream for the SQLite database), upgrade tapflow, and keep the relay running with PM2 on a Mac or systemd on Linux.
 
 ### Run the team
 
-- [Team, Roles & Tokens](https://www.tapflow.dev/operate/team-and-roles): The dashboard's Settings pages: workspace, apps and flow run video storage, the member list with roles, invitations and password resets (Admin), and personal access tokens for CI and remote agents (Admin, Developer, QA).
-- [Scaling Mac Resources](https://www.tapflow.dev/operate/scaling): Add more Mac hosts to the same relay for a larger device pool. Agent naming, per-Mac device limits, and monitoring via Mac Resources tab.
+- [Team, roles & tokens](https://www.tapflow.dev/operate/team-and-roles): Invite teammates and give each a role, manage members (change role, remove, reset a password), and create personal access tokens for CI, scripts and agents on other hosts, from the dashboard's Settings.
+- [Scaling Mac resources](https://www.tapflow.dev/operate/scaling): Add Macs to run more devices at once, what limits how many devices one Mac runs, watch each Mac's CPU and RAM on the Mac Resources page, and tell agents apart by name.
 
 ### Deliver builds
 
-- [Build Distribution](https://www.tapflow.dev/operate/ci-distribution): Connect your CI pipeline to upload builds automatically. Includes Personal Access Token setup, curl examples, GitHub Actions full example with branch/commit metadata, and build status reference.
-- [Webhooks](https://www.tapflow.dev/operate/webhooks): Register a URL that tapflow POSTs to when someone moves a build to Done or Rejected — the review verdict, not a build completion. Payload shape, signature verification, and when it fires.
+- [Upload from CI](https://www.tapflow.dev/operate/ci-distribution): Upload every build from CI to App Center so teammates can test it in the browser: the runner and API-type token it needs, the upload request and its fields, a commit comment, a GitHub Actions example, and who sets the review status.
+- [Review webhooks](https://www.tapflow.dev/operate/webhooks): Have tapflow POST to your URL when a teammate marks a build Done or Rejected in the dashboard: when it sends, registering an endpoint in tapflow.config.json or the REST API, the payload, verifying the signature, and which addresses it reaches.
 
 ## Reference
 

@@ -47,7 +47,7 @@ A build file can be up to 500 MB, unless your operator changed the limit.
 An `.ipa` is built for real devices, and tapflow runs simulators. Upload a `.app.zip`, `.tar.gz` or `.tgz` instead. For other upload errors, see [Builds & uploads troubleshooting](/troubleshooting/builds#ios-build-upload-errors).
 :::
 
-To upload every build from a CI pipeline instead, see [Build Distribution](/operate/ci-distribution).
+To upload every build from a CI pipeline instead, see [Upload from CI](/operate/ci-distribution).
 
 ### Which app a build joins {#which-app}
 
@@ -122,7 +122,7 @@ A build's review status tells the team how far the build has been checked. To ch
 The meanings are a convention for your team. tapflow itself acts on two of the statuses:
 
 - **Done** turns off the build's **Start QA** button. To test an approved build again, change its status first.
-- Changing a status to **Done** or **Rejected** calls any [review webhooks](/operate/webhooks) your operator registered. A status set at upload does not call them.
+- Changing a status to **Done** or **Rejected** calls any [review webhooks](/operate/webhooks) registered on the relay. A status set at upload does not call them.
 
 ## Schedule deletion {#schedule-deletion}
 
@@ -152,5 +152,5 @@ Until the build is deleted, **Cancel scheduled deletion** in the same menu cance
 ## Related {#related}
 
 - [QA Session](/testing/qa-session): picking a Mac and a device after **Start QA**
-- [Build Distribution](/operate/ci-distribution): uploading builds from CI
-- [Webhooks](/operate/webhooks): notifying another system when a build is marked **Done** or **Rejected**
+- [Upload from CI](/operate/ci-distribution): the upload request and a GitHub Actions example
+- [Review webhooks](/operate/webhooks): notifying another system when a build is marked **Done** or **Rejected**

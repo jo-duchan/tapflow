@@ -1,31 +1,32 @@
-# Webhooks
+---
+title: Review webhooks
+description: "Have tapflow POST to your URL when a teammate marks a build Done or Rejected in the dashboard: when it sends, registering an endpoint in tapflow.config.json or the REST API, the payload, verifying the signature, and which addresses it reaches."
+---
 
-When your team finishes a review and moves a build to `Done` or `Rejected`, tapflow notifies a URL you registered. Wire that signal into a Slack alert or the next deploy step, and review outcomes flow through automatically.
+# Review webhooks {#webhooks}
 
-tapflow doesn't build your app, so what it reports here isn't a build completion — it's the **review verdict a person made**.
+tapflow can send a POST to a URL you register when a teammate marks a build **Done** or **Rejected** in the dashboard. Your endpoint can use it to post a Slack message or start the next step of a release, so nobody has to pass the team's verdict on by hand. The request carries the build's ID, platform, app version and new status, and no app file or screen.
 
-## How it works
+## When it sends {#when-it-fires}
 
-```
-Someone reviews the build in App Center
-  → moves status to Done / Rejected
-  → tapflow POSTs to your registered URL (signed metadata)
-  → your receiver fires a Slack alert · the next CI step
-```
+<a id="how-it-works"></a>
 
-::: info Manual review
-This guide covers **manual review**: CI delivers the build, and people test it.
+A webhook goes out only when someone changes a build's [review status](/testing/app-center#review-status) to **Done** or **Rejected** from the build's row in App Center.
 
-To have CI replay flows, or to let an AI agent drive the device, see [Run flows in CI](/automation/ci) and [Exploratory runs in CI](/ai-agents/exploratory-runs). Both are experimental.
-:::
+- A status sent with the [upload](/operate/ci-distribution#_2-upload-the-build) sends nothing, even **Done** or **Rejected**. A token cannot change the status afterwards, so CI cannot trigger a webhook by itself.
+- Setting the status it already has, or changing it to **Backlog** or **In Progress**, sends nothing.
 
-## Register an endpoint
+For each change that qualifies, the relay makes one attempt to POST to each enabled endpoint, whichever way it was registered, and does not retry. If the connection fails, the receiver responds with an error, or no response arrives within 5 seconds, the relay logs a warning and that event is not sent again. The status change itself still succeeds.
 
-There are two ways to register. Declare endpoints in `tapflow.config.json` if you manage settings as files, or use the REST API to add and remove them at runtime. Endpoints from both sources are delivered together.
+## Register an endpoint {#register-an-endpoint}
 
-### Declare in tapflow.config.json (recommended) {#declare-in-config-json-recommended}
+Register endpoints in `tapflow.config.json`, or add them at runtime with the REST API. There is no screen for webhooks in the dashboard.
 
-Add entries to the `webhooks` array in `tapflow.config.json`. This keeps webhooks in the same file a self-hosted operator already uses for TLS, SMTP, and the rest.
+Give the final URL the relay can reach directly. The relay does not follow redirects, and it does not send to `localhost`: for a receiver on the relay host itself, use the host's LAN address ([below](#security)).
+
+### In tapflow.config.json {#declare-in-config-json-recommended}
+
+Use this when you keep the relay's settings in files. Add entries to the `webhooks` array in the relay host's `tapflow.config.json`:
 
 ```json
 {
@@ -35,51 +36,36 @@ Add entries to the `webhooks` array in `tapflow.config.json`. This keeps webhook
 }
 ```
 
-Secrets never go in `tapflow.config.json`. Point `secretEnv` at an environment variable name and tapflow reads that value as the signing key. Keep the actual secret in `.env`.
+| Key | Description |
+|---|---|
+| `url` | The address that receives the POST (required). |
+| `secretEnv` | The name of the environment variable that holds the signing secret. Optional, but set one ([below](#verifying-the-signature)). When the variable has no value, the relay sends that endpoint's webhooks unsigned. |
+| `enabled` | `false` stops deliveries to this endpoint. `true` by default. |
 
-```
+Keep the secret out of `tapflow.config.json`: put it in the data directory's `.env` (`~/.tapflow/data/.env` on a default install) or the relay's environment.
+
+```ini
 TAPFLOW_WEBHOOK_SECRET_CI=a-long-random-string
 ```
 
-| Field | Description |
-|-------|-------------|
-| `url` | Destination that receives the POST (required) |
-| `secretEnv` | Name of the env var holding the signing secret (optional, strongly recommended) |
-| `enabled` | Whether the endpoint is active (defaults to `true`) |
+The relay reads the array when it starts, so restart it after a change. It logs a warning and skips an entry whose `url` it refuses ([below](#security)), or the whole array if the array itself is malformed. Endpoints registered in the file do not appear in the REST API's list, and the API cannot change them.
 
-Changes to `tapflow.config.json` take effect after a relay restart.
+### With the REST API {#register-via-the-rest-api}
 
-### Register via the REST API
-
-To add one at runtime, use `POST /api/v1/webhooks`. Authentication is the same as build upload — a personal access token (PAT) with the `builds:write` scope. See [Build Distribution](/operate/ci-distribution) for token generation.
+Admins, Developers and QA can register endpoints by sending `POST /api/v1/webhooks` with an API-type token (`view, builds:write`). A Viewer cannot register or list them.
 
 ```sh
 curl -X POST https://your-relay/api/v1/webhooks \
-  -H "Authorization: Bearer $TAPFLOW_PAT" \
+  -H "Authorization: Bearer $TAPFLOW_TOKEN" \
   -H "Content-Type: application/json" \
   -d '{"url":"https://ci.internal/hooks/tapflow","secret":"a-long-random-string"}'
 ```
 
-| Field | Description |
-|-------|-------------|
-| `url` | Destination that receives the POST (required) |
-| `secret` | Key used to sign deliveries (optional, strongly recommended) |
-| `enabled` | Whether the endpoint is active (defaults to `true`) |
+The body takes `url` (required), `secret` and `enabled`. The relay answers `400` to a `url` it refuses ([below](#security)). Here it judges a host name by the name alone, so a name that resolves only to refused addresses is still registered, and nothing is delivered to it. The response includes the endpoint's `id`, which you use to change or delete it. Listing, changing and deleting endpoints are in the [REST API reference](/reference/api#webhooks). The list never returns the secret.
 
-Unlike `tapflow.config.json`, the REST API takes the secret directly in the request body. Register several and every enabled endpoint receives its own POST — connect Slack and an internal CI hook at the same time.
+## Payload {#payload}
 
-The REST management endpoints:
-
-| Method | Path | Description |
-|--------|------|-------------|
-| `POST` | `/api/v1/webhooks` | Register an endpoint |
-| `GET` | `/api/v1/webhooks` | List endpoints (`secret` is never returned) |
-| `PATCH` | `/api/v1/webhooks/:id` | Update `url` · `secret` · `enabled` |
-| `DELETE` | `/api/v1/webhooks/:id` | Delete an endpoint |
-
-## Payload
-
-The delivered body is JSON:
+The body is JSON:
 
 ```json
 {
@@ -95,19 +81,21 @@ The delivered body is JSON:
 ```
 
 | Field | Description |
-|-------|-------------|
-| `event` | Event type. Currently always `build.status_changed` |
-| `build.id` | Build identifier |
-| `build.platform` | `ios` or `android` |
-| `build.appVersion` | App version, or `null` when unknown |
-| `build.status` | `Done` or `Rejected` |
-| `changedAt` | When the status changed (ISO 8601) |
+|---|---|
+| `event` | Always `build.status_changed`. |
+| `build.id` | The build's ID, as a string. |
+| `build.platform` | `ios` or `android`. |
+| `build.appVersion` | The version the build is shown with in App Center, or `null` when it has none. |
+| `build.status` | `Done` or `Rejected`. |
+| `changedAt` | When the status changed, in ISO 8601. |
 
-The body carries build identification only — no app binary or screen data.
+The request is sent with `Content-Type: application/json`.
 
-## Verifying the signature
+## Verify the signature {#verifying-the-signature}
 
-If you set a `secret` at registration, tapflow signs the body with HMAC-SHA256 and sends it in the `X-Tapflow-Signature` header, hex-encoded with a `sha256=` prefix. Re-sign the body with the same secret and compare — a match proves the request came from tapflow and the body wasn't tampered with.
+When the endpoint has a secret, tapflow signs the body with HMAC-SHA256 and sends the signature in the `X-Tapflow-Signature` header, as `sha256=` followed by the hex digest. Without a secret, the header is not sent, and anyone who learns the URL can send your receiver a request that looks like tapflow's.
+
+To check a request, sign the raw body with the same secret and compare:
 
 ```js
 import crypto from 'crypto'
@@ -120,30 +108,20 @@ function isFromTapflow(rawBody, signature, secret) {
 }
 ```
 
-Always verify against the raw, unparsed body — parsing the JSON and re-serializing it changes the bytes and breaks the signature.
+Sign the raw request body, as it arrived. Parsing the JSON and serialising it again can change whitespace or escaping, and then the signature does not match. The signature shows the body came from tapflow unchanged, not that the request is new: a captured request can be sent again. If that matters, drop repeats by `build.id` and `changedAt`.
 
-## When it fires
+## Where webhooks can go {#security}
 
-A webhook is sent **only when** `status_label` changes to `Done` or `Rejected`.
+The relay sends webhooks to `http://` and `https://` URLs on your LAN or the internet, except the addresses refused below:
 
-- A request that leaves the value unchanged — re-setting a `Done` build to `Done` — sends nothing.
-- Changes to `Backlog` or `In Progress`, or updates that touch only other fields, send nothing.
-- Delivery is best-effort. If your receiver is down or fails, the status change itself still succeeds, and each request times out after 5 seconds.
+- **Refused**: `localhost` and names under it, the loopback ranges (`127.0.0.0/8`, `::1`), `0.0.0.0/8` and `::`, link-local addresses (`169.254.0.0/16`, which includes the cloud metadata address `169.254.169.254`, and `fe80::/10`), the AWS IPv6 metadata address `fd00:ec2::254`, and the IPv4 addresses above written in IPv6 form. A URL with a username or password in it is refused too: use `secret` to authenticate deliveries.
+- **Checked at each delivery**: when it registers an endpoint, from the file or the API, the relay judges a host name by the name alone. It looks up the name every time it sends and connects only to an allowed address, so a name that resolves only to refused addresses is registered but gets nothing.
+- **Allowed**: private LAN addresses (`10.x`, `172.16.x` to `172.31.x`, `192.168.x`), for a CI server on your network. These include the relay host's own LAN address. Anyone who can manage webhooks can therefore make the relay send requests to an address on your LAN ([Access control boundaries](/reference/security#access-control-boundaries)).
 
-| Status | Meaning |
-|--------|---------|
-| `Done` | Stakeholders approved |
-| `Rejected` | Issues found, needs fixes |
+<a id="getting-a-build-in"></a>
 
-## Security
+## Related {#related}
 
-- The payload carries metadata only; app binaries are never sent.
-- Webhooks are never sent to loopback (`127.0.0.1`, `localhost` and names under it) or cloud-metadata (`169.254.169.254`) addresses. Registration rejects those URLs, and each delivery checks the addresses the hostname resolves to at that moment and connects only to an allowed one, so a name that points only at them is refused too.
-- Private LAN addresses (`10.x`, `192.168.x`, …) are allowed for self-hosted CI. Anyone who can manage webhooks can therefore have the relay send a request to a LAN address; see [Access control boundaries](/reference/security#access-control-boundaries).
-- Redirects are not followed. If your receiver answers with a redirect, register the URL it redirects to.
-- A URL containing a username or password is rejected. Use `secret` to authenticate deliveries instead.
-- `secret` is optional, but set one — an exposed URL can otherwise receive forged requests.
-
-## Getting a build in
-
-This is an outbound notification tapflow sends. The opposite direction — getting a build *into* tapflow in the first place — is a normal build upload, covered in [Build Distribution](/operate/ci-distribution).
+- [Upload from CI](/operate/ci-distribution): the upload request and a GitHub Actions example
+- [App Center](/testing/app-center#review-status): where teammates set the review status
+- [REST API](/reference/api#webhooks): listing, changing and deleting endpoints

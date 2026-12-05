@@ -64,4 +64,4 @@ macOS's audio recording permission is used for iOS audio, and for keeping the Ma
 ## Related {#related}
 
 - [QA Session](/testing/qa-session#features): what you can do in a session
-- [Streaming Quality](/operate/streaming-quality): the stream profiles and how the video is tuned
+- [Stream quality](/operate/streaming-quality): the stream profiles and how the video is tuned

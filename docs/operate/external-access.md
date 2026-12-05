@@ -1,115 +1,81 @@
 ---
 title: External access
-description: Reach the relay from outside the office through an outbound tunnel — Tailscale for tailnet members, or rathole through a VPS you own for a public URL — with optional HTTPS for the Smooth profile.
+description: "Let teammates outside the office open the dashboard through a tunnel: Tailscale for members of your tailnet, or rathole through a VPS you run for a public URL. Who can read the traffic on each, and how to set them up."
 ---
 
 # External access
 
-Keep the relay and agents on the same internal network at all times. External access works by opening an outbound tunnel from the relay Mac to a public endpoint — browsers connect to the public URL, which forwards traffic back to the relay.
+Teammates outside the office can open the dashboard through a tunnel, and tools such as the [MCP server](/ai-agents/mcp-server) or a CI runner can reach the relay the same way. The relay host opens the connection outward, so the office network needs no port forwarding and no static IP. Keep the tapflow agents connecting to the relay over the LAN ([Deployment options](/operate/deployment)).
 
-The relay requires authentication on every connection that does not come from localhost. Browsers authenticate by signing in; agents authenticate with an `agent`-scope token — the agent side is covered in [Remote relay authentication](/operate/agents#remote-relay-authentication).
+Everyone who comes in through a tunnel signs in, and a tool presents a token, as from another computer on the LAN. With Tailscale this holds only in its default TUN mode ([below](#tailscale-recommended)) and when `tailscale serve` does not point at the relay's own port ([HTTPS](/operate/https#tailscale)).
 
-tapflow supports two tunnel providers:
-
-::: tip tapflow init writes the tunnel config for you
-The `tunnel` blocks shown below can be generated interactively — run `tapflow init` and pick a provider. See [Configuring tapflow](/operate/configure). The sections here cover the resulting config and the provider-side setup.
-:::
+Who else can read the traffic depends on the tunnel. Tailscale encrypts it end to end between the teammate's computer and the relay host. With rathole, Caddy decrypts HTTPS on your VPS. In the setup tapflow creates, rathole then carries the traffic to the office unencrypted, so anyone who can see the traffic between the VPS and the office can read it, sign-ins and your app's screens included. If that traffic must not be readable there, use Tailscale.
 
 | | Tailscale | VPS + rathole |
-|---|-----------|---------------|
-| **Setup** | Install app + sign in | VPS with SSH access required |
-| **Cost** | Free Personal plan for non-commercial use; paid plans for business | VPS running cost |
-| **Who can connect** | Tailscale tailnet members only | Anyone with the URL |
-| **Best for** | Internal teams | External collaborators, public demos |
+|---|---|---|
+| **Who can open the dashboard** | Members of your tailnet | Anyone with the URL, who then signs in |
+| **What you need** | Tailscale on the relay host and on each teammate's computer | A VPS you run, a relay host that is a Mac, and a domain or [sslip.io](https://sslip.io) for HTTPS |
+| **Cost** | Tailscale's plan. Use at work needs a paid plan ([Pricing](https://tailscale.com/pricing)) | The VPS |
+| **HTTPS** | Optional, with `tailscale serve` | Caddy on the VPS |
 
-## Tailscale (recommended)
+`tapflow init` writes the `tunnel` block into `tapflow.config.json` when you pick a tunnel ([Configure tapflow](/operate/configure#_1-pick-a-tunnel)). `tapflow start` and `tapflow relay start` start the tunnel from that block when they start, so restart a running relay after you add or change it. If the tunnel fails to start, they print `Tunnel failed to start:` with the reason, and the relay keeps running on the LAN. The Docker image starts no tunnel ([Deploy with Docker](/operate/docker#tunnel-or-proxy)).
 
-[Tailscale](https://tailscale.com) is a zero-config VPN built on WireGuard. It creates an encrypted overlay network (a "tailnet") across your devices — no VPS, no port forwarding, no static IP required.
+## Tailscale (recommended) {#tailscale-recommended}
 
-```text
-browser (tailnet) ──[WireGuard E2E]──► relay Mac (tailnet)
-                                             ↑
-                                      agent Macs (same internal network)
-```
-
-Traffic never leaves your infrastructure in plaintext. Even when Tailscale's DERP relay is used as a fallback, only encrypted WireGuard packets pass through — Tailscale servers cannot decrypt them.
-
-**Prerequisites**: Install Tailscale on the relay Mac and on every browser machine that needs access.
-
-- [Download Tailscale →](https://tailscale.com/download) — macOS, Windows, Linux, iOS, Android
-- The free Personal plan is for non-commercial use; a team using it for work needs a business plan · [Pricing →](https://tailscale.com/pricing)
-
-1. Install and connect Tailscale on the relay Mac:
-
-```sh
-brew install tailscale   # macOS
-sudo tailscale up
-```
-
-2. Add the `tunnel` section to `tapflow.config.json`:
-
-```json
-{
-  "tunnel": {
-    "provider": "tailscale"
-  }
-}
-```
-
-3. Start. The command depends on your deployment scenario.
-
-If you run the relay and agent on the same Mac:
-
-```sh
-tapflow start
-```
-
-If the relay runs on a dedicated Mac:
-
-```sh
-tapflow relay start
-```
-
-tapflow reads the Tailscale MagicDNS hostname (or tailnet IP) automatically and prints the public URL in the banner. Teammates with Tailscale installed connect to that URL in their browser.
-
-::: tip Custom URL
-Set `"publicUrl": "http://your-hostname.tailnet.ts.net:4000"` in the tunnel config to override the auto-detected URL.
-:::
-
-::: info Agents stay on the internal network
-Tailscale only provides the browser→relay path. Agents (simulator Macs) still connect to the relay's internal IP over your LAN — no change needed there.
-:::
-
-::: warning Run tailscaled with a TUN device
-The relay does not ask connections that reach the relay port over loopback to sign in. In userspace-networking mode (`tailscaled --tun=userspace-networking`, common in containers), Tailscale hands every tailnet connection to the relay from inside the relay's machine, so those visitors skip sign-in. Use the default TUN mode. `tapflow start` and `tapflow relay start` warn when they detect userspace networking.
-:::
-
-### Enable HTTPS for the smoother stream (optional)
-
-The default Tailscale URL is plain HTTP, and tailnet addresses count as external, so teammates get a stream trimmed to 1000 px and decoded in software. Serving the relay over Tailscale's free HTTPS moves them to the Smooth profile; the steps are in [HTTPS through Tailscale](/operate/https#tailscale).
-
-## VPS + rathole
-
-Use this when you need a fully public URL — for external collaborators, anonymous demos, or when Tailscale isn't an option. Traffic is routed through a VPS you own.
+[Tailscale](https://tailscale.com) joins your computers into a private network called a tailnet. You need no server of your own.
 
 ```text
-browser → VPS (public URL) → tunnel → relay Mac (office)
+browser (tailnet) ──[encrypted]──► relay host (tailnet)
                                         ↑
-                                 agent Macs (same internal network)
+                                 Macs that run the devices (LAN)
 ```
 
-tapflow uses [rathole](https://github.com/rapiz1/rathole) — a lightweight reverse tunnel — to open an outbound connection from the relay Mac to your VPS. tapflow manages rathole automatically: it downloads, installs, and starts rathole on the VPS on first run. No manual setup on the VPS is needed.
+1. Install [Tailscale](https://tailscale.com/download) on the relay host and sign in. Each teammate who needs access installs it too and joins the same tailnet.
+2. If you did not pick Tailscale in `tapflow init`, add the `tunnel` block to `tapflow.config.json`:
 
-**Prerequisites**:
-- A VPS with SSH access. Any provider works (1 vCPU + 512 MB RAM is enough). Popular choices: [Hetzner](https://www.hetzner.com), [DigitalOcean](https://www.digitalocean.com), [Vultr](https://www.vultr.com).
-- A domain or [sslip.io](https://sslip.io) for HTTPS (handled by [Caddy](https://caddyserver.com)).
-- `TAPFLOW_TUNNEL_TOKEN` — a secret string you choose. This is shared between the relay Mac and the rathole server to authenticate the tunnel. Pick any random value; keep it private.
+   ```json
+   {
+     "tunnel": {
+       "provider": "tailscale"
+     }
+   }
+   ```
 
-The relay Mac opens an outbound tunnel to the VPS over SSH, so no port forwarding or static IP is required — CGNAT is not a problem.
+3. Start the relay with `tapflow start`, or with `tapflow relay start` on a relay-only host. Restart it if it is already running.
 
-### 1. Set up Caddy for HTTPS on the VPS
+::: warning Run tailscaled in TUN mode
+In userspace-networking mode (`tailscaled --tun=userspace-networking`, common in containers), anyone on the tailnet reaches the dashboard without signing in. Use the default TUN mode, and check it before you give teammates the address. `tapflow start` and `tapflow relay start` warn when they find userspace networking.
+:::
 
-Caddy handles TLS automatically — no certbot needed.
+What teammates use:
+
+- **The address.** The banner's `Public :` line shows it, as `http://<tailnet name>:4000`. Teammates open that address, and tools use `ws://<tailnet name>:4000`. To print a different address, set `publicUrl` in the `tunnel` block.
+- **A relay with HTTPS.** If the relay has a `tls` block, tapflow does not print the tailnet address, because that relay answers only HTTPS. Serve HTTPS through Tailscale instead ([below](#enable-https-for-the-smoother-stream-optional)).
+
+### Enable HTTPS for the smoother stream (optional) {#enable-https-for-the-smoother-stream-optional}
+
+On the default `http://` tailnet address, teammates get a stream capped at 1000 px, which their browser decodes in software. Serve the relay through `tailscale serve` over HTTPS and they get the native resolution, decoded in hardware where their browser supports it. The steps are in [Through Tailscale](/operate/https#tailscale).
+
+## VPS + rathole {#vps-rathole}
+
+Use this for a public URL that anyone can open, such as for collaborators outside the company or a demo, or when Tailscale is not an option. Browsers reach a VPS you run, and the VPS passes the traffic through the tunnel to the relay host in the office.
+
+```text
+browser → VPS (Caddy, HTTPS) → rathole → relay host (office)
+                                              ↑
+                                       Macs that run the devices (LAN)
+```
+
+| Requirement | Notes |
+|---|---|
+| A VPS | Caddy and the rathole server run there. For tapflow to start the rathole server for you, it needs SSH access with a key. |
+| A domain pointing at the VPS | Or `<VPS IP>.sslip.io`, for Caddy's certificate. |
+| `TAPFLOW_TUNNEL_TOKEN` | A random secret you choose. The rathole client and server both use it. |
+| A relay host that is a Mac | On an Apple silicon Mac, install Rosetta 2: tapflow runs the Intel build of the rathole client. |
+
+### 1. Set up Caddy for HTTPS on the VPS {#_1-set-up-caddy-for-https-on-the-vps}
+
+Caddy gets and renews the certificate for the VPS's domain, and passes requests to port `4000`, where the rathole server listens.
 
 ```sh
 sudo apt install -y caddy
@@ -126,13 +92,13 @@ your-vps.com {
 sudo systemctl reload caddy
 ```
 
-::: tip No domain? Use sslip.io
-If you don't own a domain, `<YOUR_VPS_IP>.sslip.io` works as a free HTTPS endpoint — for example `https://1.2.3.4.sslip.io`. Caddy issues a Let's Encrypt certificate automatically.
-:::
+With no domain, use `<VPS IP>.sslip.io` in place of `your-vps.com`, for example `1.2.3.4.sslip.io`.
 
-### 2. Configure tapflow on the relay Mac
+On the VPS firewall, open `443` for Caddy and the port in `serverAddr` below (`2333` in the example). Keep `4000` closed: a direct connection to it would skip HTTPS.
 
-Add the `tunnel` section to `tapflow.config.json`:
+### 2. Configure tapflow on the relay host {#_2-configure-tapflow-on-the-relay-mac}
+
+If you picked rathole in `tapflow init`, check the values in its `tunnel` block. Otherwise add the block to `tapflow.config.json`:
 
 ```json
 {
@@ -149,34 +115,38 @@ Add the `tunnel` section to `tapflow.config.json`:
 }
 ```
 
-Put the tunnel token in the `.env` in the data directory (`~/.tapflow/data/.env` on a default install):
+| Key | Meaning |
+|---|---|
+| `serverAddr` | The VPS address and port the rathole client connects to. The port is your choice. |
+| `publicUrl` | The address teammates open. tapflow prints it on the `Public :` line. |
+| `ssh` | Optional. With it, tapflow starts the rathole server on the VPS for you. |
+
+Put the tunnel secret in the data directory's `.env` (`~/.tapflow/data/.env` on a default install):
 
 ```ini
 TAPFLOW_TUNNEL_TOKEN=your-secret-token
 ```
 
-Then start. If you run the relay and agent on the same Mac:
+Without `ssh`, tapflow does not sign in to the VPS. Run the rathole server there yourself with this configuration. Under `[server]`, `bind_addr` listens on all of the VPS's interfaces at the port in `serverAddr`; put your secret in `token`.
 
-```sh
-tapflow start
+```toml
+[server]
+bind_addr = "0.0.0.0:2333"
+
+[server.services.tapflow-relay]
+token = "your-secret-token"
+bind_addr = "0.0.0.0:4000"
 ```
 
-If the relay runs on a dedicated Mac:
+Then start the relay with `tapflow start`, or with `tapflow relay start` on a relay-only host, and restart it if it is already running. Without the secret, the relay starts with no tunnel and prints a warning. Teammates open the `publicUrl` address, and tools use the same host with `wss://`.
 
-```sh
-tapflow relay start
-```
+What happens on each side:
 
-tapflow connects to the VPS over SSH, downloads and installs rathole automatically on first run, then starts both the VPS-side server and the local tunnel client. The public URL is printed in the banner when the tunnel is ready.
+- **On the VPS:** with `tunnel.ssh` set on the relay host, every start signs in to the VPS with the SSH key and starts the rathole server. The server can keep running after you stop tapflow, until the next start replaces it.
+- **On the relay host:** the rathole client delivers visitors to the relay's tunnel port, not to `4000`. The tunnel port is `4001`, or `4002` when the relay itself runs on `4001`. To use another, set `TAPFLOW_TUNNEL_PORT` or `local.tunnelPort`.
 
-Browsers connect to `https://your-vps.com`; agents still connect to the relay's internal IP (`ws://192.168.x.x:4000`).
+## Related {#related}
 
-On the relay Mac, the tunnel hands visitors to the relay's **tunnel port** (`127.0.0.1:4001`), not to `4000`. The relay counts every connection on that port as remote, even though it comes from the Mac itself, so visitors sign in and tools present a token. If `4001` is taken, set `TAPFLOW_TUNNEL_PORT`; tapflow points the tunnel at whichever port the banner shows.
-
-::: tip VPS firewall
-Open ports `2333/tcp` (rathole) and `443/tcp` (Caddy) on the VPS. Keep port `4000` closed. Caddy reaches it from inside the VPS, and a direct connection would skip TLS.
-:::
-
-::: danger Do not deploy the relay directly to a cloud service
-Deploying the relay to fly.io, Railway, or similar services puts the agent→relay path over the internet. RTT then exceeds the 30fps threshold (33ms/frame), causing persistent frame drops with no way to recover. tapflow does not support this configuration.
-:::
+- [HTTPS](/operate/https): a smoother stream on the LAN or through a tunnel
+- [Deployment options](/operate/deployment): where the relay and the agents run
+- [Configuration](/reference/configuration#tunnel): every `tunnel` key

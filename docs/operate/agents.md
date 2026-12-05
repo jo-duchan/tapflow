@@ -116,7 +116,7 @@ If a device does not show up or does not start, run `tapflow doctor` ([Environme
 
 ## Stream quality {#stream-quality}
 
-The resolution and decoder of the stream are chosen per viewer, from how that viewer reaches the relay. See [Streaming Quality](/operate/streaming-quality).
+The stream's resolution follows the connection of the person who starts the session, and each browser picks its own decoder. See [Stream quality](/operate/streaming-quality).
 
 ## Host display and sleep {#host-display-and-sleep}
 

@@ -1,45 +1,44 @@
 ---
 title: HTTPS
-description: "팀원이 원본 해상도와 하드웨어 디코딩의 Smooth 스트림을 받도록 릴레이를 HTTPS로 제공합니다. DNS 계정으로 인증서를 발급하거나 가진 인증서를 쓰거나 Tailscale이나 VPS를 거쳐 HTTPS를 붙입니다."
+description: "릴레이를 HTTPS로 제공하면 팀원의 브라우저가 스트림을 하드웨어로 디코딩하고 LAN의 팀원은 네이티브 해상도를 받을 수 있습니다. DNS 계정에서 인증서를 발급받거나 기존 인증서를 사용하거나 Tailscale 또는 VPS로 HTTPS를 사용할 수 있습니다."
 ---
 
 # HTTPS
 
-브라우저는 HTTPS 페이지에서만 영상을 하드웨어로 디코딩합니다. 평문 HTTP로 접속한 LAN 팀원은 1280px를 소프트웨어로 디코딩하는 **Standard** 스트림을 받습니다. 릴레이를 HTTPS로 제공하면 원본 해상도를 하드웨어로 디코딩하는 **Smooth**로 바뀝니다. 접속 방식별로 어떤 프로파일이 되는지는 [스트림 품질](/ko/operate/streaming-quality)에 있습니다.
+릴레이를 HTTPS로 제공하면 팀원이 더 부드러운 스트림을 받을 수 있습니다. HTTPS 페이지에서 WebCodecs를 지원하는 브라우저는 WebCodecs로 스트림을 디코딩하고 대시보드에는 **Standard** 대신 **Smooth**가 표시됩니다. 컴퓨터가 지원하면 하드웨어로 디코딩합니다. LAN의 브라우저에서 세션을 시작한 팀원은 1280 px로 제한된 스트림 대신 기기의 네이티브 해상도로 스트림을 받습니다. 자세한 기준은 [스트림 품질](/ko/operate/streaming-quality)을 참고하세요.
 
-HTTPS는 선택입니다. Standard는 설정 없이 동작하고 HTTPS는 나중에 다른 설정을 건드리지 않고 추가할 수 있습니다.
+HTTPS는 선택 사항입니다. Standard는 설정 없이 사용할 수 있으며 HTTPS는 나중에 추가해도 됩니다. 릴레이에 직접 인증서를 설정했다면 다른 컴퓨터의 에이전트를 `wss://` 주소로 다시 시작하세요.
 
-## 방법 고르기 {#pick-a-method}
+## 방식 선택 {#pick-a-method}
 
-| 팀원이 릴레이에 접속하는 방식 | 방법 | 필요한 것 |
+| 팀원의 릴레이 접속 방식 | 방식 | 필요한 것 |
 |---|---|---|
-| 같은 LAN에서 직접 | [DNS 계정으로 인증서 발급](#dns-auto-issue) | Cloudflare나 Vercel에 있는 도메인과 그 API 토큰 |
-| 같은 LAN에서 직접 | [가진 인증서 사용](#import-cert) | 사내 PKI나 와일드카드 인증서 같은 인증서·키 파일 |
-| Tailscale 경유 | [`tailscale serve`](#tailscale) | Tailscale의 무료 HTTPS 인증서 |
-| rathole로 VPS 경유 | VPS의 Caddy | [외부 접속](/ko/operate/external-access#_1-vps에-caddy-설치)의 절차 |
+| 같은 LAN에서 직접 접속 | [DNS 계정에서 발급받은 인증서](#dns-auto-issue) | Cloudflare나 Vercel에서 DNS를 관리하는 도메인과 DNS 공급자의 API 토큰 |
+| 같은 LAN에서 직접 접속 | [기존 인증서](#import-cert) | 인증서와 키 파일(예: 내부 인증 기관에서 발급받은 인증서) |
+| Tailscale로 접속 | [`tailscale serve`](#tailscale) | MagicDNS와 HTTPS 인증서가 활성화된 tailnet |
+| rathole을 사용하는 VPS로 접속 | [VPS의 Caddy](/ko/operate/external-access#_1-set-up-caddy-for-https-on-the-vps) | VPS를 가리키는 도메인 또는 sslip.io. VPS에서 HTTPS를 복호화합니다([외부 접속](/ko/operate/external-access)). |
 
-터널을 쓰면 TLS가 릴레이 앞에서 끝나므로 릴레이는 HTTP 그대로 두고 `tls` 설정도 필요 없습니다.
+터널을 사용하면 릴레이에 `tls` 설정이 필요하지 않습니다.
 
-## DNS 계정으로 인증서 발급 {#dns-auto-issue}
+## DNS 계정에서 발급받은 인증서 {#dns-auto-issue}
 
-릴레이가 DNS-01로 Let's Encrypt 인증서를 받고 스스로 갱신합니다. 도메인의 A 레코드도 이 Mac의 LAN 주소로 맞춰 두므로 팀원은 도메인만 열면 됩니다.
+릴레이는 도메인의 Let's Encrypt 인증서를 발급받고 만료 전에 갱신합니다. 도메인의 A 레코드도 릴레이 호스트의 LAN 주소로 지정하므로 팀원에게는 도메인만 알려 주면 됩니다. LAN 주소가 바뀌면 릴레이가 레코드도 업데이트합니다. 레코드를 그대로 유지해야 한다면 처음 시작하기 전에 `tls.publishAddress`를 `false`로 설정하고 도메인이 릴레이 호스트의 주소를 가리키도록 직접 설정하세요.
 
-1. 릴레이 Mac에서 `tapflow init`을 실행하고 다음을 고릅니다.
+1. 릴레이 호스트에서 `tapflow init`을 실행하고 다음을 선택합니다.
    - **Tunnel provider**: None
    - **Streaming performance**: Smooth
    - **Certificate method**: Cloudflare DNS 또는 Vercel DNS
    - **Domain for tapflow**: 예를 들어 `tap.yourcompany.com`
-2. `init`이 데이터 디렉터리에 토큰용 줄이 든 `.env`를 만듭니다(기본 설치에서는 `~/.tapflow/data/.env`). `TAPFLOW_CLOUDFLARE_TOKEN=`이나 `TAPFLOW_VERCEL_TOKEN=` 뒤에 API 토큰을 붙여 넣으세요. Vercel 팀 도메인이면 `TAPFLOW_VERCEL_TEAM_ID`도 추가합니다.
-3. `tapflow start`로 릴레이를 시작합니다. 릴레이만 두는 Mac이면 `tapflow relay start`를 씁니다. 배너에 `Relay started on https://<domain>:4000`이 나옵니다.
-4. 그 주소를 팀원에게 공유합니다. 인증서가 도메인에 발급되므로 IP 주소나 `localhost`로 열면 인증서 이름 경고가 뜹니다.
+2. `init`은 데이터 디렉터리에 토큰을 입력할 빈 줄이 있는 `.env`를 만듭니다. 기본 설치에서는 파일 경로가 `~/.tapflow/data/.env`입니다. `TAPFLOW_CLOUDFLARE_TOKEN=` 또는 `TAPFLOW_VERCEL_TOKEN=` 뒤에 DNS 공급자 토큰을 붙여 넣습니다. Vercel 팀의 도메인이라면 `TAPFLOW_VERCEL_TEAM_ID`도 추가합니다.
+3. `tapflow start`로 릴레이를 시작합니다. 릴레이 전용 호스트에서는 `tapflow relay start`로 시작합니다. 배너에 `Relay  : https://<domain>:4000`이 표시됩니다.
+4. 팀원에게 이 주소를 알려 줍니다. 인증서는 도메인에만 적용되므로 IP 주소나 `localhost`로 릴레이를 열면 인증서 경고가 표시됩니다.
+5. 이제 릴레이는 HTTPS에만 응답합니다. 다른 컴퓨터의 에이전트는 각각 `--relay`에 `wss://`와 도메인을 넣어 다시 시작합니다. `tapflow relay start`가 이 명령을 출력합니다. 릴레이 호스트에서 `tapflow start`로 시작한 에이전트는 변경할 필요가 없으며 `tapflow agent start`로 시작한 에이전트에는 `--relay wss://localhost:4000`이 필요합니다. 인증서에 `localhost`가 없어도 이렇게 연결됩니다.
 
-이제 원격 에이전트는 `ws://` 대신 `wss://`로 연결합니다. 릴레이가 출력하는 에이전트 연결 명령에는 이미 반영되어 있습니다.
+## 기존 인증서 {#import-cert}
 
-## 가진 인증서 사용 {#import-cert}
+내부 인증 기관에서 발급받았거나 구매한 인증서에 이 방식을 사용하세요. tapflow는 인증서를 갱신하지 않으므로 만료 전에 파일을 교체하고 릴레이를 다시 시작하세요.
 
-사내 PKI나 이미 가진 와일드카드 인증서를 쓸 때 고릅니다. 갱신은 직접 해야 합니다.
-
-1. `tapflow init`에서 **None**, **Smooth**, **Existing certificate**를 고르고 fullchain 인증서와 개인 키 경로를 입력합니다. `tapflow.config.json`에 `tls` 블록을 직접 넣어도 됩니다.
+1. 릴레이 호스트에서 `tapflow init`을 실행하고 **None**, **Smooth**, **Existing certificate**를 선택한 뒤 전체 체인(fullchain) 인증서와 개인 키의 경로를 입력합니다. 또는 `tapflow.config.json`에 `tls` 블록을 직접 추가합니다.
 
    ```json
    {
@@ -51,27 +50,32 @@ HTTPS는 선택입니다. Standard는 설정 없이 동작하고 HTTPS는 나중
    }
    ```
 
-2. 인증서의 이름이 릴레이의 LAN 주소로 해석되게 DNS나 팀원 각자의 머신에 등록합니다.
-3. 릴레이를 시작합니다. 배너에 tapflow가 인증서에서 읽은 이름이 나옵니다. 경고와 함께 `localhost`가 나오면 인증서에 tapflow가 쓸 수 있는 이름이 없는 것입니다. 쓸 수 있는 이름의 조건은 [설정 파일](/ko/reference/configuration#https-secure-context)에 있습니다.
+2. DNS 또는 팀원의 각 컴퓨터에서 인증서의 이름이 릴레이 호스트의 LAN 주소를 가리키는지 확인합니다. 내부 인증 기관을 사용한다면 팀원의 각 컴퓨터가 인증 기관도 신뢰해야 합니다.
+3. 릴레이를 시작합니다. 배너에 `tap.yourcompany.com`처럼 인증서의 첫 번째 호스트 이름이 표시됩니다.
+4. [DNS 계정에서 발급받은 인증서](#dns-auto-issue)를 사용할 때처럼 다른 컴퓨터의 에이전트는 각각 `--relay`에 `wss://`와 인증서가 적용되는 호스트 이름을 넣어 다시 시작합니다. `localhost`는 쓰지 않습니다.
 
-## Tailscale 경유 {#tailscale}
+배너에 `localhost`가 표시된다면 tapflow가 표시할 단일 호스트 이름이 인증서에 없습니다. 예를 들어 인증서에 `*.yourcompany.com`만 있거나 IP 주소만 있을 수 있습니다. 인증서는 사용할 수 있으므로 인증서가 적용되는 이름이나 주소로 릴레이를 열고 팀원에게 그 주소를 알려 주세요.
+
+## Tailscale로 접속 {#tailscale}
 
 <a id="https로-더-부드러운-스트림-켜기-선택"></a>
 
-기본 Tailscale 주소는 평문 HTTP이고 tailnet 주소는 외부 주소로 분류되므로 팀원은 1000px로 줄인 스트림을 소프트웨어로 디코딩해 받습니다. Tailscale의 무료 HTTPS로 종단하면 터널 포트를 거쳐 들어오므로 Smooth 프로파일로 바뀝니다. Tailscale이 `*.ts.net` 인증서를 자동 발급·갱신하므로 도메인이나 DNS 토큰이 필요 없습니다.
+`tailscale serve`는 릴레이 호스트에서 릴레이에 HTTPS를 붙입니다. Tailscale이 `*.ts.net` 인증서를 발급하고 갱신하므로 도메인이나 DNS 토큰이 필요하지 않습니다. 기본 tailnet 주소에서는 팀원이 최대 1000 px의 스트림을 받고 브라우저가 소프트웨어로 디코딩합니다. `tailscale serve`를 사용하면 네이티브 해상도로 받으며 브라우저가 지원하는 경우 하드웨어로 디코딩합니다.
 
-1. Tailscale admin 콘솔의 **DNS** 설정에서 **MagicDNS**와 **HTTPS Certificates**를 켭니다. 머신 이름이 공개 Certificate Transparency 기록에 남는다는 점에 동의해야 합니다.
-2. 릴레이 Mac에서 릴레이의 **터널 포트** 앞에 HTTPS를 둡니다. `TAPFLOW_TUNNEL_PORT`를 정했으면 그 포트이고 아니면 `4001`입니다. 릴레이 자신이 4001을 쓸 때만 기본값이 4002로 비켜섭니다. 아래 명령은 기본값을 쓰므로 시작 배너에 나온 포트가 다르면 `4001`을 그 번호로 바꾸세요.
+릴레이에 `tls` 블록이 없어야 합니다. 먼저 [외부 접속](/ko/operate/external-access#tailscale-recommended)을 따라 Tailscale을 설정하세요.
+
+1. Tailscale 관리 콘솔의 **DNS**에서 **MagicDNS**와 **HTTPS Certificates**를 켭니다. Tailscale은 머신 이름이 공개 Certificate Transparency 로그에 표시되는 데 동의하라고 요청합니다.
+2. `tapflow start` 또는 `tapflow relay start`가 시작할 때 출력한 내용에서 터널 포트를 찾습니다. `TAPFLOW_TUNNEL_PORT`나 `local.tunnelPort`로 따로 지정하지 않았을 때 기본값은 `4001`입니다. 단, 릴레이 자체가 `4001`에서 실행되면 기본값은 `4002`입니다. 릴레이 호스트에서 그 포트를 HTTPS로 제공합니다. `4001`이라면 다음 명령을 실행합니다.
 
    ```sh
    tailscale serve --bg 4001
    ```
 
-   ::: warning tailscale serve는 4000이 아니라 터널 포트로
-   `tailscale serve`는 릴레이 Mac 안에서 릴레이로 연결합니다. `4000` 포트에서는 릴레이가 이 연결을 로컬로 보고 로그인을 요구하지 않습니다. 터널 포트에서는 모든 연결을 원격으로 봅니다. 예전 설정이 `4000`을 serve하고 있다면 `tailscale serve reset`을 실행한 뒤 위 명령을 다시 실행하세요. 예전 설정이 남아 있는 동안 `tapflow start`가 경고합니다.
+   ::: warning 릴레이 포트가 아니라 시작할 때 출력된 터널 포트를 제공하세요
+   릴레이 자체 포트(기본값 `4000`)를 제공하면 tailnet의 누구나 로그인 없이 대시보드에 접속할 수 있습니다. 터널 포트에서는 모든 연결에 로그인을 요청합니다. `tailscale serve reset`은 다른 서비스의 설정을 포함해 호스트의 모든 serve 설정을 지웁니다. 이전 설정에서 릴레이 자체 포트를 제공하고 있다면 `tailscale serve reset`을 실행한 다음 위 명령을 실행하고 다른 서비스도 다시 설정하세요. 이전 설정이 유지되는 동안 `tapflow start`와 `tapflow relay start`가 경고를 출력합니다.
    :::
 
-3. `tapflow.config.json`의 `publicUrl`을 HTTPS 주소로 바꿔 배너와 tapflow가 공유하는 링크를 맞춥니다.
+3. 배너와 tapflow가 보내는 링크에 HTTPS 주소가 사용되도록 `tunnel` 블록의 `publicUrl`을 설정하고 릴레이를 다시 시작합니다.
 
    ```json
    {
@@ -82,17 +86,19 @@ HTTPS는 선택입니다. Standard는 설정 없이 동작하고 HTTPS는 나중
    }
    ```
 
-Tailscale 자체를 설정하는 방법은 [외부 접속](/ko/operate/external-access#tailscale-권장)에 있습니다.
+## 동작 확인 {#check}
 
-## 적용 확인 {#check}
+릴레이 호스트에서 `localhost`로 열면 HTTPS가 없어도 **Smooth**가 표시되므로 다른 컴퓨터에서 확인하세요. HTTPS 주소로 대시보드를 열고 QA 세션을 시작하세요. WebCodecs를 지원하는 브라우저에서는 기기 아래의 프레임 레이트 옆에 **Smooth**가 표시됩니다. **Standard**가 표시된다면 페이지가 여전히 HTTP를 사용하거나 브라우저에서 WebCodecs를 사용할 수 없는 상태입니다. 이 라벨은 해상도가 아니라 브라우저가 스트림을 디코딩하는 방식을 나타냅니다.
 
-HTTPS 주소로 대시보드를 열고 QA Session을 시작합니다. 기기 아래 프레임 속도 옆 표시가 **Smooth**면 적용된 것입니다. **Standard**면 아직 HTTP로 열려 있습니다.
+## 팀원이 접속할 수 없는 경우 {#troubleshooting}
 
-## 팀원이 접속하지 못할 때 {#troubleshooting}
+- **인증서 경고가 표시되는 경우**: 인증서가 적용되는 이름이나 주소로 릴레이를 여세요. DNS 계정에서 발급받은 인증서라면 도메인으로 접속해야 합니다. 기존 인증서를 사용한다면 팀원의 컴퓨터가 인증서를 발급한 인증 기관을 신뢰하는지도 확인하세요.
+- **LAN에서 도메인이 열리지 않는 경우**: 일부 라우터는 사설 주소를 가리키는 공개 도메인을 차단합니다(DNS rebinding protection). 라우터에 예외를 추가하거나 로컬 DNS에서 도메인을 LAN 주소에 매핑하세요.
+- **같은 Wi-Fi의 다른 컴퓨터 어디에도 접속할 수 없는 경우**: 게스트 네트워크에서 흔히 사용하는 클라이언트 격리 기능은 컴퓨터 간 트래픽을 차단합니다. 이 기능이 없는 네트워크나 유선 연결을 사용하세요.
+- **스테이징 인증서로 테스트한 뒤 인증서 경고가 표시되는 경우**: 스테이징 인증서(`TAPFLOW_ACME_STAGING=1`)는 신뢰되지 않습니다. 프로덕션으로 전환한 뒤에도 브라우저에 이전 오류가 계속 표시될 수 있으므로 비공개 창에서 확인하세요.
 
-- **인증서 이름 경고**: IP 주소나 `localhost` 말고 도메인으로 여세요.
-- **LAN에서 도메인이 열리지 않음**: 일부 공유기는 공개 도메인이 사설 주소를 가리키는 응답을 막습니다(DNS 리바인딩 차단). 공유기에 예외를 추가하거나 로컬 DNS에서 도메인을 LAN 주소로 연결하세요.
-- **LAN에서 아무것도 열리지 않음**: Wi-Fi 클라이언트 격리가 켜진 네트워크는 기기 간 통신을 막습니다. 일반 가정이나 사무실 네트워크를 쓰세요.
-- **테스트 뒤 인증서 경고가 남음**: 스테이징 인증서(`TAPFLOW_ACME_STAGING=1`)는 신뢰되지 않습니다. 프로덕션으로 바꾼 뒤에도 브라우저가 이전 오류를 보여 줄 수 있으니 시크릿 창에서 확인하세요.
+## 관련 문서 {#related}
 
-모든 `tls` 키는 [설정 파일](/ko/reference/configuration#https-secure-context)에 있습니다.
+- [스트림 품질](/ko/operate/streaming-quality): 프로필과 해상도 제한을 안내합니다.
+- [외부 접속](/ko/operate/external-access): Tailscale과 VPS + rathole을 안내합니다.
+- [설정 파일](/ko/reference/configuration#https-secure-context): 모든 `tls` 키를 안내합니다.

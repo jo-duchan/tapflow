@@ -47,7 +47,7 @@ tapflow의 App Center는 Microsoft App Center와 별개입니다.
 `.ipa`는 실제 기기용으로 빌드한 파일이며 tapflow는 시뮬레이터를 실행합니다. 대신 `.app.zip`, `.tar.gz` 또는 `.tgz`를 업로드합니다. 다른 업로드 오류는 [빌드와 업로드 문제 해결](/ko/troubleshooting/builds#ios-빌드-업로드-오류)을 참고하세요.
 :::
 
-CI 파이프라인에서 모든 빌드를 업로드하려면 [빌드 배포](/ko/operate/ci-distribution)를 참고하세요.
+CI 파이프라인에서 모든 빌드를 업로드하려면 [CI에서 빌드 올리기](/ko/operate/ci-distribution)를 참고하세요.
 
 ### 빌드가 속할 앱 {#which-app}
 
@@ -122,7 +122,7 @@ bundle ID와 그 플랫폼의 빌드가 새 앱으로 이동하고 새 앱은 �
 이 의미는 팀이 맞춰 쓸 수 있는 관례입니다. tapflow는 두 상태에 따라 다음과 같이 동작합니다.
 
 - **Done**으로 설정하면 빌드의 **Start QA** 버튼이 비활성화됩니다. 승인된 빌드를 다시 테스트하려면 먼저 상태를 변경하세요.
-- 상태를 **Done** 또는 **Rejected**로 변경하면 운영자가 등록한 [리뷰 웹훅](/ko/operate/webhooks)을 호출합니다. 업로드할 때 설정한 상태로는 웹훅을 호출하지 않습니다.
+- 상태를 **Done** 또는 **Rejected**로 변경하면 릴레이에 등록된 [리뷰 웹훅](/ko/operate/webhooks)을 호출합니다. 업로드할 때 설정한 상태로는 웹훅을 호출하지 않습니다.
 
 ## 삭제 예약 {#schedule-deletion}
 
@@ -152,5 +152,5 @@ bundle ID와 그 플랫폼의 빌드가 새 앱으로 이동하고 새 앱은 �
 ## 관련 문서 {#related}
 
 - [QA 세션](/ko/testing/qa-session): **Start QA**를 누른 뒤 Mac과 기기를 선택하는 방법을 안내합니다.
-- [빌드 배포](/ko/operate/ci-distribution): CI에서 빌드를 업로드하는 방법을 안내합니다.
-- [웹훅](/ko/operate/webhooks): 빌드가 **Done** 또는 **Rejected**로 표시될 때 다른 시스템에 알리는 방법을 안내합니다.
+- [CI에서 빌드 올리기](/ko/operate/ci-distribution): 업로드 요청과 GitHub Actions 예제를 안내합니다.
+- [리뷰 웹훅](/ko/operate/webhooks): 빌드가 **Done** 또는 **Rejected**로 표시될 때 다른 시스템에 알리는 방법을 안내합니다.

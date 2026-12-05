@@ -314,7 +314,7 @@ Android 15 이상의 폴더블은 접을 때 "Swipe up to continue" 잠금 화�
 tapflow flow run .tapflow/flows/login-smoke.yaml --build 42
 ```
 
-`--build`에는 릴레이에 업로드한 빌드의 ID를 넘깁니다([빌드 배포](/ko/operate/ci-distribution) 참고). `launchApp` 단계가 있는 플로우에는 빌드 ID가 필요합니다. 여러 파일을 한 번에 넘길 수 있습니다.
+`--build`에는 릴레이에 업로드한 빌드의 ID를 넘깁니다([CI에서 빌드 올리기](/ko/operate/ci-distribution) 참고). `launchApp` 단계가 있는 플로우에는 빌드 ID가 필요합니다. 여러 파일을 한 번에 넘길 수 있습니다.
 
 ```sh
 tapflow flow run .tapflow/flows/login.yaml .tapflow/flows/checkout.yaml --build 42

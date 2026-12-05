@@ -19,7 +19,7 @@ description: "팀이 운영하는 iOS 시뮬레이터나 Android 에뮬레이터
 
 ## 빌드 선택 {#pick-a-build}
 
-로그인하면 가장 먼저 [App Center](/ko/testing/app-center)가 열립니다. App Center에는 팀의 빌드가 앱과 버전별로 나열되어 있습니다. 테스트할 빌드를 찾아 **Start QA**로 세션을 시작합니다. 빌드는 CI에서 올 수 있으며([빌드 배포](/ko/operate/ci-distribution)) 역할이 QA, Developer 또는 Admin인 팀원은 App Center에서 빌드를 업로드할 수도 있습니다.
+로그인하면 가장 먼저 [App Center](/ko/testing/app-center)가 열립니다. App Center에는 팀의 빌드가 앱과 버전별로 나열되어 있습니다. 테스트할 빌드를 찾아 **Start QA**로 세션을 시작합니다. 빌드는 CI에서 올 수 있으며([CI에서 빌드 올리기](/ko/operate/ci-distribution)) 역할이 QA, Developer 또는 Admin인 팀원은 App Center에서 빌드를 업로드할 수도 있습니다.
 
 ## 기기에서 테스트 {#test-on-a-device}
 

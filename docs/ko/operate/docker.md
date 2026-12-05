@@ -1,31 +1,28 @@
 ---
 title: Docker로 배포
-description: 상시 켜 둔 LAN 서버에서 공식 Docker 이미지로 릴레이를 실행합니다. Compose 파일, 필수 볼륨, 초대 링크용 릴레이 URL, 첫 계정 생성을 다룹니다.
+description: "사무실에서 상시 가동하는 Linux 서버나 NAS에 공식 Docker 이미지로 릴레이를 실행합니다. Compose 파일과 데이터 볼륨, 이메일 링크에 쓸 주소, 첫 계정, 에이전트 연결, 이미지 태그를 안내합니다."
 ---
 
 <a id="docker-compose-lan-서버"></a>
 
 # Docker로 배포 {#docker-compose-lan-server}
 
-상시 켜져 있는 LAN 서버에서 Docker로 릴레이를 실행할 수 있습니다. 공식 이미지를 사용하여 깔끔하게 배포할 수 있으며, Node.js를 전역으로 설치할 필요가 없습니다.
+공식 Docker 이미지를 사용하면 상시 가동하는 Linux 서버나 NAS에 Node.js나 tapflow를 설치하지 않고 릴레이를 실행할 수 있습니다. 이미지에는 릴레이와 대시보드만 들어 있으므로 에이전트는 그대로 기기를 실행하는 Mac에서 실행합니다.
 
-```sh
-docker pull tapflow/tapflow:latest
-```
+컨테이너는 사무실에서 기기를 실행하는 Mac과 같은 LAN에 두세요. tapflow는 fly.io나 Railway 같은 클라우드 서비스에서 컨테이너를 실행하는 구성을 지원하지 않습니다([배포 방식 선택](/ko/operate/deployment)).
 
-::: tip Docker Hub 받기 제한에 걸렸다면 GHCR을 쓰세요
-Docker Hub는 로그인하지 않은 받기를 IP당 6시간에 100회로 제한합니다. 멀티 아키텍처 이미지는 아키텍처마다 한 번씩 세므로 실제로는 50회쯤이고, 같은 주소를 쓰는 모두가 그 횟수를 나눠 씁니다. CI 러너나 사무실 네트워크라면 특별한 일을 하지 않아도 닿습니다.
+## 사전 조건 {#prerequisites}
 
-같은 이미지를 GitHub Container Registry에도 올립니다. 공개 이미지에는 이런 제한이 없습니다.
+| 요구 사항 | 설명 |
+|---|---|
+| Docker Compose가 설치된 Linux 서버 또는 NAS | 기기를 실행하는 Mac과 같은 LAN에 있어야 하며 팀원이 테스트할 때 켜져 있어야 합니다. |
+| Docker 호스트의 LAN 주소 | 팀원은 이 주소에서 대시보드를 열고 에이전트도 이 주소에 연결합니다. 아래의 `192.168.x.x` 대신 사용하세요. |
+| 이메일과 비밀번호 | 첫 Admin 계정에 사용합니다. 비밀번호는 최소 8자여야 합니다. |
+| 기기를 실행하는 각 Mac에 설치된 tapflow | 각 Mac에서 에이전트를 실행합니다([에이전트 설정](/ko/operate/agents)). |
 
-```sh
-docker pull ghcr.io/jo-duchan/tapflow:latest
-```
+## 릴레이 시작 {#start-the-relay}
 
-두 저장소는 같은 빌드가 만든 같은 digest를 받습니다. 그래서 `latest`든 버전 태그든 어느 쪽에서 받아도 같은 것입니다. 아래 Compose 파일의 `image:` 줄만 바꾸면 됩니다.
-:::
-
-`docker-compose.yml`을 만듭니다:
+`docker-compose.yml`을 만드세요.
 
 ```yaml
 services:
@@ -33,54 +30,80 @@ services:
     image: tapflow/tapflow:latest
     ports:
       - "4000:4000"
+    environment:
+      - TAPFLOW_RELAY_URL=http://192.168.x.x:4000
+      - TAPFLOW_ADMIN_EMAIL=admin@yourteam.com
+      - TAPFLOW_ADMIN_PASSWORD=${TAPFLOW_ADMIN_PASSWORD:-}
     volumes:
-      - ./data:/app/.tapflow/data
+      - tapflow-data:/app/.tapflow/data
     restart: unless-stopped
+
+volumes:
+  tapflow-data:
+    name: tapflow-data
 ```
 
-컨테이너를 시작합니다:
+`192.168.x.x`를 호스트의 LAN 주소로, `admin@yourteam.com`을 이메일 주소로 바꾸고 셸에서 8자 이상의 비밀번호를 `TAPFLOW_ADMIN_PASSWORD`로 export하세요. 릴레이와 Mac에 설치된 tapflow의 버전을 같게 유지하려면 `latest` 대신 버전 태그를 사용하세요([아래](#get-the-image)). 그런 다음 컨테이너를 시작하세요.
 
 ```sh
 docker compose up -d
 ```
 
-::: warning `publicUrl`을 설정하세요. 비우면 초대 링크가 받는 사람의 컴퓨터를 가리킵니다
-릴레이는 `Host` 헤더로 자기 주소를 추론하지 않습니다. 위조된 헤더가 피싱 링크를 정상 초대 메일로
-내보낼 수 있어서 일부러 그렇게 두었습니다. 설정이 없으면 `http://localhost:4000`으로 떨어집니다. 팀원에게 보낸 초대는
-그 사람의 컴퓨터를 열고 실패합니다.
+`http://192.168.x.x:4000`을 열고 설정한 이메일과 비밀번호로 로그인하세요. 페이지가 열리지 않으면 `docker compose logs relay`를 확인하세요. 새로 설치할 때 비밀번호를 설정하지 않았다면 릴레이는 빠진 변수 이름을 출력하고 종료하며 Docker가 계속 재시작합니다. 로그인했다면 [에이전트를 연결하세요](#connect-agents).
 
-팀이 실제로 입력할 주소를 `TAPFLOW_RELAY_URL`에 설정합니다. 아래 변수들과 같은 `environment:`
-블록입니다.
+Compose 파일에서 설정하는 항목은 다음과 같습니다.
 
-```yaml
-    environment:
-      - TAPFLOW_RELAY_URL=http://<docker-box-ip>:4000
+- **볼륨.** 릴레이는 데이터베이스(계정, 토큰, 앱, 빌드)와 업로드한 파일, 로그인에 쓰는 서명 키, 선택 사항인 `.env`를 `/app/.tapflow/data`에 저장합니다. `docker compose down`과 `up`이나 이미지 업데이트로 컨테이너를 교체해도 데이터는 `tapflow-data` 볼륨에 남습니다. 이 볼륨도, `./data` 같은 호스트 디렉터리 마운트도 없으면 `docker compose down`과 `up`을 실행한 뒤 릴레이가 빌드와 계정, 토큰 없이 시작합니다.
+- **`TAPFLOW_RELAY_URL`.** 팀원이 브라우저에 입력하는 릴레이 주소(`relay.url`)이며 여기서는 `http://` 주소입니다. 릴레이는 초대와 비밀번호 재설정처럼 이메일로 보내는 링크에 이 주소를 넣습니다. 이 값이 없으면 링크가 `http://localhost:4000`을 가리킵니다. 받는 사람이 링크를 열면 자기 컴퓨터에 접속합니다. 이 값은 환경 변수로 설정하세요. 볼륨에 넣은 `tapflow.config.json`은 읽지 않습니다.
+- **`TAPFLOW_ADMIN_EMAIL`과 `TAPFLOW_ADMIN_PASSWORD`.** 컨테이너에서는 브라우저로 첫 Admin 계정을 만들 수 없습니다. 대신 Admin이 아직 없으면 릴레이가 시작할 때 이 두 값으로 계정을 만듭니다. 계정을 만든 뒤에는 릴레이가 두 값을 모두 무시하므로 셸에서 `TAPFLOW_ADMIN_PASSWORD`를 unset하거나 두 줄을 모두 삭제해도 됩니다.
+
+Docker는 컨테이너를 만들 때 환경 변수를 읽습니다. 변수를 바꾼 뒤에는 `docker compose up -d`를 실행하세요. `docker restart`는 이전 값을 유지합니다. 셸을 사용하지 않고 비밀번호를 전달하려면 [설정 파일](/ko/reference/configuration#create-the-first-admin-account-in-a-docker-container-tapflow-admin-email)을 참고하세요.
+
+## 볼륨 백업 {#data-volume}
+
+데이터베이스가 변경되지 않도록 릴레이를 중지하고 볼륨을 압축 파일로 저장한 뒤 릴레이를 다시 시작하세요.
+
+```sh
+docker compose stop relay
+docker run --rm -v tapflow-data:/data -v "$PWD":/backup alpine tar czf /backup/tapflow-data.tgz -C /data .
+docker compose start relay
 ```
 
-설정 파일이 아니라 환경변수인 이유가 있습니다. 릴레이는 `tapflow.config.json`을 설치 디렉터리에서
-읽고, 이미지에서는 `TAPFLOW_HOME`이 그 위치를 `/app`으로 고정합니다. Compose 볼륨이 마운트하는 것은
-`/app/.tapflow/data`이므로 거기 둔 파일은 열리지 않습니다. 이 값은 CORS·CSRF 허용 목록에도 함께 들어갑니다. 프록시 뒤에 두는 배포에는
-그쪽이 필요합니다.
+볼륨 대신 `./data` 같은 호스트 디렉터리를 마운트했다면 그 디렉터리를 백업하세요. 각 파일에 들어 있는 내용과 복원 방법은 [백업과 상시 운영](/ko/operate/relay-operations#backup)에서 안내합니다.
+
+## 에이전트 연결 {#connect-agents}
+
+Admin 계정으로 대시보드의 **Settings → Tokens**를 열고 **Agent** 유형 토큰(스코프 `agent`)을 만드세요. 릴레이는 토큰 소유자가 Admin인 동안에만 이 토큰을 받습니다. 기기를 실행하는 각 Mac에서 Docker 호스트의 주소와 토큰을 지정해 에이전트를 시작하세요.
+
+```sh
+tapflow agent start --relay ws://192.168.x.x:4000 --token tflw_pat_xxxxxxxx
+```
+
+## 이미지와 태그 {#get-the-image}
+
+이미지는 Docker Hub의 `tapflow/tapflow`와 GitHub Container Registry의 `ghcr.io/jo-duchan/tapflow`에서 `linux/amd64`와 `linux/arm64`용으로 제공됩니다. 두 레지스트리에는 같은 빌드가 올라가므로 같은 태그는 어느 쪽에서든 같은 이미지를 가리킵니다. Docker Hub는 IP 주소별로 익명 pull을 제한합니다. CI 러너나 주소 하나를 공유하는 사무실 네트워크가 제한에 걸리면 GHCR에서 pull하세요.
+
+| 태그 | 가리키는 이미지 |
+|---|---|
+| `latest` | 최신 릴리스 |
+| `0.33.0` | 그 릴리스만 |
+| `0.33` | 최신 `0.33.x` 패치이며 새 패치가 나오면 변경됨 |
+| `edge` | main 브랜치 |
+
+릴레이는 에이전트 버전을 확인하지 않으므로 이미지와 Mac에 설치된 tapflow의 버전을 같게 유지하고 함께 업그레이드하세요([업그레이드](/ko/operate/relay-operations#upgrade)).
+
+## 컨테이너와 함께 쓰는 터널이나 프록시 {#tunnel-or-proxy}
+
+이미지는 `tunnel` 설정이 있어도 터널을 시작하지 않습니다. 터널이나 프록시는 컨테이너와 따로 실행하세요.
+
+컨테이너와 네트워크 네임스페이스를 공유하지 않는 터널이나 프록시는 다른 호스트에서 실행하든 Docker 호스트의 공개 포트로 접속하든 컨테이너 밖에서 접속합니다. 그래서 릴레이가 평소처럼 로그인을 요청합니다. 프록시가 `Host` 헤더를 변경한다면 브라우저가 프록시를 통해 여는 주소로 `TAPFLOW_RELAY_URL`을 설정하세요. 이 설정이 없으면 릴레이는 설정 저장처럼 대시보드에서 무언가를 바꾸는 요청을 거부합니다. 에이전트의 `--relay`는 LAN 주소 그대로 두세요.
+
+::: warning 컨테이너 네트워크를 공유하는 사이드카는 로그인을 건너뛸 수 있습니다
+`network_mode: service:relay`를 사용하는 사이드카처럼 컨테이너의 네트워크 네임스페이스를 공유하는 터널이나 프록시는 루프백으로 릴레이에 접속합니다. 릴레이 자체 포트(여기서는 `4000`)로 전달하면 릴레이가 접속자에게 로그인을 요청하지 않으므로 이를 거쳐 들어오는 사람은 누구나 로그인 없이 대시보드에 접속합니다. 같은 Compose 네트워크에 참여하는 것은 네임스페이스를 공유하는 것과 다릅니다. 컨테이너에 `TAPFLOW_TUNNEL_PORT`(예: `4001`)를 설정하고 사이드카가 그 포트로 전달하도록 하세요. 그러면 릴레이는 그 포트의 모든 연결에 로그인을 요청합니다.
 :::
 
-::: warning 브라우저를 열기 전에 첫 계정을 만드세요
-`/setup` 온보딩은 루프백에서 온 요청에만 응답하는데 컨테이너는 브리지 게이트웨이를 거칩니다. 그래서 설정 페이지에는
-폼 대신 호스트에서 `tapflow admin init`을 실행하라는 안내가 나오는데 릴레이 전용 이미지에는 CLI가
-없습니다. `TAPFLOW_ADMIN_EMAIL`과 `TAPFLOW_ADMIN_PASSWORD`를 설정하면 릴레이가 시작하면서
-계정을 만듭니다. 두 변수는 함께 설정해야 합니다. 비밀번호는 8자 이상이고 이미 소유자가 있는 설치에서는
-아무 일도 하지 않습니다. 어느 `.env` 파일을 읽는지까지 자세한 내용은
-[설정](/ko/reference/configuration#create-the-first-admin-account-in-a-docker-container-tapflow-admin-email)에
-있습니다.
-:::
+## 관련 문서 {#related}
 
-::: danger 볼륨(volume)은 필수입니다
-위의 `./data:/app/.tapflow/data` 볼륨 마운트는 반드시 필요합니다. 릴레이는 설치할 때 비밀 키를 하나 만들어 `<dataDir>/jwt-secret`에 쓰고 계속 재사용합니다. 볼륨이 없으면 이 파일이 컨테이너의 쓰기 계층에 놓입니다. `docker restart`는 그 계층이 남으므로 키도 유지되지만 컨테이너를 **다시 만들면** 키를 잃습니다. 이미지 업데이트, `docker compose down && docker compose up -d`, `docker rm`이 모두 여기 해당합니다. 키가 새로 생기면 모든 사용자가 즉시 로그아웃되고 에이전트 연결이 끊어집니다.
-:::
-
-**토폴로지:** 이 컨테이너는 릴레이만 실행합니다. 실제 시뮬레이터를 구동하는 에이전트는 같은 LAN의 Mac에서 실행되어야 하며, `agent` 스코프 토큰을 사용하여 이 Docker 서버로 아웃바운드 연결을 해야 합니다(`tapflow agent start --relay ws://<docker-box-ip>:4000 --token ...`).
-
-**같은 네트워크 네임스페이스의 터널이나 프록시를 앞에 둔다면** `TAPFLOW_TUNNEL_PORT`(또는 `local.tunnelPort`)를 설정하고 그 포트로 연결하세요. 릴레이는 loopback으로 들어온 연결에 로그인을 요구하지 않고, 컨테이너의 네임스페이스를 공유하는 프록시는 그 경로로 연결합니다. 이 이미지에는 `tunnel` 설정을 보고 터널 포트를 여는 것이 없습니다. 그 일을 하는 쪽은 `tapflow start`와 `tapflow relay start`이며 이 이미지는 둘 다 실행하지 않습니다. 포트를 지정하는 것이 곧 여는 방법입니다. 다른 호스트의 프록시는 브리지를 거쳐 오므로 이미 원격으로 취급되며, 따로 설정할 것이 없습니다.
-
-::: danger 릴레이를 클라우드에 직접 배포하지 마세요
-fly.io, Railway 같은 클라우드 서비스에 이 컨테이너를 올리면 에이전트→릴레이 구간이 인터넷을 타게 됩니다. tapflow는 이 구성을 지원하지 않습니다. 이유와 대안은 [외부 접속](/ko/operate/external-access#vps-rathole)에 있습니다.
-:::
+- [배포 방식 선택](/ko/operate/deployment): 릴레이와 에이전트를 실행할 곳을 안내합니다.
+- [설정 파일](/ko/reference/configuration#환경변수-오버라이드): 설정을 덮어쓰는 환경 변수를 안내합니다.
+- [백업과 상시 운영](/ko/operate/relay-operations): 데이터 복원과 업그레이드를 안내합니다.
