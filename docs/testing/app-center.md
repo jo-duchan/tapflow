@@ -44,7 +44,7 @@ Which app the build joins depends on its bundle ID and on the app selected in th
 A build file can be up to 500 MB, unless your operator changed the limit.
 
 ::: warning iOS `.ipa` files are not supported
-An `.ipa` is built for real devices, and tapflow runs simulators. Upload a `.app.zip`, `.tar.gz` or `.tgz` instead. For other upload errors, see [Builds & uploads troubleshooting](/troubleshooting/builds#ios-build-upload-errors).
+An `.ipa` is built for real devices, and tapflow runs simulators. Upload a `.app.zip`, `.tar.gz` or `.tgz` instead. For other upload errors, see [The relay refused the upload](/troubleshooting/builds#ios-build-upload-errors).
 :::
 
 To upload every build from a CI pipeline instead, see [Upload from CI](/operate/ci-distribution).
@@ -146,7 +146,7 @@ Until the build is deleted, **Cancel scheduled deletion** in the same menu cance
 
 ## Troubleshooting {#troubleshooting}
 
-- If the upload notice says an iOS build was refused, see [iOS build upload errors](/troubleshooting/builds#ios-build-upload-errors).
+- If the relay refuses an upload, see [The relay refused the upload](/troubleshooting/builds#ios-build-upload-errors).
 - If an APK appears under **Unversioned** or joins another app, see [Builds & uploads](/troubleshooting/builds). If all it needs is a version, [edit the build](#edit-a-build).
 
 ## Related {#related}

@@ -94,13 +94,13 @@
 
 ## Troubleshooting
 
-- [Troubleshooting](https://www.tapflow.dev/troubleshooting): Fixes for tapflow problems, grouped by area — install and agents, iOS simulator, Android emulator, builds, streaming, and sign-in — and how to read the relay's logs.
-- [Install & Agents](https://www.tapflow.dev/troubleshooting/install-and-agents): An agent that will not start or connect, `tapflow doctor` failures, and a relay that uses a configuration you did not expect.
-- [iOS Simulator](https://www.tapflow.dev/troubleshooting/ios-simulator): `spawn unknown error`, the CoreSimulator service version mismatch, a simulator that cannot be located on disk, and Korean input on iOS 17 and earlier.
-- [Android Emulator](https://www.tapflow.dev/troubleshooting/android-emulator): An emulator stream that does not start, colors that look less saturated than the emulator window, and an emulator that slows down when the Mac is unattended.
-- [Builds & Uploads](https://www.tapflow.dev/troubleshooting/builds): iOS upload errors (.ipa vs .app.zip), INSTALL_FAILED_NO_MATCHING_ABIS on Apple Silicon, and an APK that shows as Unversioned or merges into the wrong app.
-- [Stream & Sessions](https://www.tapflow.dev/troubleshooting/streaming): A stream that lags or stutters — Wi-Fi (AWDL), host load, display sleep, low resolution on a LAN — and a session that ends by itself.
-- [Sign-in & Accounts](https://www.tapflow.dev/troubleshooting/accounts): `tapflow admin init` reporting Already initialized, and an invitation or password reset link that has expired.
+- [Troubleshooting](https://www.tapflow.dev/troubleshooting): Find a tapflow problem by what you see and go to its fix: agents and the Mac, devices, builds, the stream and sessions, and sign-in. Also how to check a Mac with tapflow doctor and read the relay's logs.
+- [Install & Agents](https://www.tapflow.dev/troubleshooting/install-and-agents): An agent that stops at start or will not connect to the relay, tapflow doctor failures and what each line asks you to do, and a relay that uses a configuration or database you did not expect.
+- [iOS Simulator](https://www.tapflow.dev/troubleshooting/ios-simulator): An iOS simulator that fails with spawn unknown error on an Intel Mac, the CoreSimulator service version mismatch after an Xcode update, a simulator that cannot be located on disk, and Korean input that splits on iOS 17 and earlier.
+- [Android Emulator](https://www.tapflow.dev/troubleshooting/android-emulator): An emulator stream that does not start or stops, colors that look less saturated than in the emulator window, and an emulator that slows down when nobody is at the Mac.
+- [Builds & Uploads](https://www.tapflow.dev/troubleshooting/builds): Why the relay refused an upload and what to change, an iOS build that uploads but does not open, an app that fails to install with INSTALL_FAILED_NO_MATCHING_ABIS, and an APK that shows as Unversioned.
+- [Stream & Sessions](https://www.tapflow.dev/troubleshooting/streaming): A stream that lags, stutters or looks blurry (Wi-Fi and AWDL, a busy Mac, display sleep, the resolution cap without HTTPS) and a session that ends by itself or cannot start.
+- [Sign-in & Accounts](https://www.tapflow.dev/troubleshooting/accounts): tapflow admin init reporting Already initialized, a sign-in that fails or is locked, an invitation or password reset link that has expired or is refused, being signed out after an upgrade, tokens that stopped working, and accounts that differ only in letter case.
 
 ## Contributing
 
