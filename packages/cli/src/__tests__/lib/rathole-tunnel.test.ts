@@ -18,6 +18,7 @@ vi.mock('fs', () => ({
   },
 }))
 vi.mock('os', () => ({ default: { tmpdir: () => '/tmp' } }))
+vi.mock('dns/promises', () => ({ default: { lookup: vi.fn() } }))
 vi.mock('../../lib/ssh.js', () => ({
   sshExec: vi.fn(),
   scpUpload: vi.fn(),
@@ -29,6 +30,7 @@ vi.mock('../../lib/download-binary.js', () => ({
 
 import { spawn, execFileSync } from 'child_process'
 import fs from 'fs'
+import dns from 'dns/promises'
 import { sshExec, scpUpload } from '../../lib/ssh.js'
 import { downloadBinary } from '../../lib/download-binary.js'
 import { RatholeTunnel } from '../../lib/rathole-tunnel.js'
@@ -54,6 +56,7 @@ describe('RatholeTunnel', () => {
     vi.mocked(scpUpload).mockResolvedValue(undefined)
     vi.mocked(downloadBinary).mockResolvedValue('/home/user/.tapflow/bin/rathole-darwin-arm64')
     vi.mocked(execFileSync).mockReturnValue('')
+    vi.mocked(dns.lookup).mockResolvedValue([{ address: '203.0.113.7', family: 4 }] as never)
   })
 
   afterEach(() => vi.restoreAllMocks())
@@ -214,6 +217,77 @@ describe('RatholeTunnel', () => {
     await tunnel.setupServer()
     expect(scpUpload).toHaveBeenCalledWith(SSH, expect.any(String), '/tmp/tapflow/rathole-server.toml')
     expect(sshExec).toHaveBeenCalledWith(SSH, expect.stringContaining('rathole'))
+  })
+
+  // On a VPS behind 1:1 NAT (EC2, GCP) the public address is on no local interface, so the server must
+  // bind every interface on serverAddr's port; serverAddr itself stays the client's remote_addr.
+  describe('setupServer() — uploaded server TOML', () => {
+    const uploadedServerToml = async (serverAddr: string) => {
+      const tunnel = new RatholeTunnel({ ...BASE_OPTS, serverAddr, ssh: SSH })
+      await tunnel.setupServer()
+      const call = vi.mocked(fs.writeFileSync).mock.calls.find(([file]) => String(file).includes('tapflow-rathole-server-'))
+      return String(call![1])
+    }
+
+    // A bracketed IPv6 host gets [::]: the client connects over IPv6, which 0.0.0.0 does not accept.
+    it.each([
+      ['a hostname', 'vps.example.com:2333', '0.0.0.0:2333'],
+      ['an IPv4 address', '203.0.113.7:7000', '0.0.0.0:7000'],
+      ['a bracketed IPv6 address', '[2001:db8::1]:2333', '[::]:2333'],
+    ])('binds every interface on the port of %s', async (_label, serverAddr, bindAddr) => {
+      expect(await uploadedServerToml(serverAddr)).toBe([
+        '[server]',
+        `bind_addr = "${bindAddr}"`,
+        '',
+        '[server.services.tapflow-relay]',
+        'token = "secret"',
+        'bind_addr = "0.0.0.0:4000"',
+      ].join('\n'))
+    })
+
+    // rathole's client connects to the first address it resolves and never tries another, so the first one
+    // decides: 0.0.0.0 would refuse an IPv6 connection, and [::] fails where the VPS has IPv6 disabled.
+    it.each([
+      ['only IPv6 addresses', [{ address: '2001:db8::1', family: 6 }], '[::]:2333'],
+      ['IPv6 first, then IPv4', [{ address: '2001:db8::1', family: 6 }, { address: '203.0.113.7', family: 4 }], '[::]:2333'],
+      ['IPv4 first, then IPv6', [{ address: '203.0.113.7', family: 4 }, { address: '2001:db8::1', family: 6 }], '0.0.0.0:2333'],
+      ['no addresses', [], '0.0.0.0:2333'],
+    ])('binds a hostname with %s to %s', async (_label, addresses, bindAddr) => {
+      vi.mocked(dns.lookup).mockResolvedValue(addresses as never)
+      expect(await uploadedServerToml('vps.example.com:2333')).toContain(`[server]\nbind_addr = "${bindAddr}"`)
+      // The resolver's own order, never the process-wide --dns-result-order, which the client does not follow.
+      expect(dns.lookup).toHaveBeenCalledWith('vps.example.com', { all: true, verbatim: true, order: 'verbatim' })
+    })
+
+    it('binds 0.0.0.0 when the hostname does not resolve here', async () => {
+      vi.mocked(dns.lookup).mockRejectedValue(new Error('ENOTFOUND'))
+      expect(await uploadedServerToml('vps.example.com:2333')).toContain('[server]\nbind_addr = "0.0.0.0:2333"')
+    })
+
+    it.each([
+      ['nothing in it', ''],
+      ['no port', 'vps.example.com'],
+      ['an empty port', 'vps.example.com:'],
+      ['an unbracketed IPv6 address', '2001:db8::1'],
+      ['a port out of range', 'vps.example.com:70000'],
+    ])('rejects a serverAddr with %s before uploading anything', async (_label, serverAddr) => {
+      const tunnel = new RatholeTunnel({ ...BASE_OPTS, serverAddr, ssh: SSH })
+      await expect(tunnel.setupServer()).rejects.toThrow(/tunnel\.serverAddr/)
+      expect(sshExec).not.toHaveBeenCalled()
+      expect(scpUpload).not.toHaveBeenCalled()
+    })
+
+    it('keeps serverAddr as the client remote_addr after setting up the server', async () => {
+      const tunnel = new RatholeTunnel({ ...BASE_OPTS, serverAddr: '[2001:db8::1]:2333', ssh: SSH })
+      await tunnel.setupServer()
+      const startPromise = tunnel.start(PORTS)
+      await Promise.resolve()
+      proc.stderr!.emit('data', Buffer.from('[INFO] Tunnel started\n'))
+      await startPromise
+      const writes = vi.mocked(fs.writeFileSync).mock.calls.map(([file, body]) => ({ file: String(file), body: String(body) }))
+      expect(writes.find(({ file }) => file.includes('tapflow-rathole-server-'))!.body).not.toContain('2001:db8::1')
+      expect(writes.find(({ file }) => file.includes('tapflow-rathole-client-'))!.body).toContain('remote_addr = "[2001:db8::1]:2333"')
+    })
   })
 
   // ── stop() ────────────────────────────────────────────
