@@ -3,7 +3,7 @@ import { z } from 'zod'
 import { RelayServer, initDb, config, loadLaunchDefaults, loadedEnvPath, install, configFound, assertInstallDir, createCertProvider, startTlsBackgroundTasks, buildCorsOrigins, proxyWithoutPublicUrlWarning, resolveRelayDisplayHost, resolveTunnelPort, isInitialized } from '@tapflowio/relay'
 import type { TunnelRuntime } from '@tapflowio/relay'
 import { banner, step, warn } from '../lib/print.js'
-import { startConfiguredTunnel, stopTunnelBeforeExit, tunnelRuntimeFor } from '../lib/tunnel-runner.js'
+import { startConfiguredTunnel, tunnelExitHandlers, tunnelRuntimeFor } from '../lib/tunnel-runner.js'
 import { refuseUnlessBindable } from '../lib/port-available.js'
 import type { TunnelPlugin } from '../lib/tunnel.js'
 
@@ -115,9 +115,9 @@ export async function cmdRelayStart(opts: RelayStartOptions): Promise<void> {
   ])
 
   // The tunnel's stop is awaited: rathole kills its VPS-side server over SSH, which an immediate exit would skip (#1319).
-  process.on('SIGINT', async () => {
-    stopTls?.()
-    await stopTunnelBeforeExit(tunnel)
-    process.exit(0)
-  })
+  // A second Ctrl+C while it stops exits at once. SIGTERM (`kill`, a process manager) is handled the same way,
+  // as `tapflow start` does; it used to end the process without stopping the tunnel.
+  const exitAfterTunnelStop = tunnelExitHandlers({ tunnel: () => tunnel, cleanup: () => stopTls?.() })
+  process.on('SIGINT', exitAfterTunnelStop(0))
+  process.on('SIGTERM', exitAfterTunnelStop(143))
 }

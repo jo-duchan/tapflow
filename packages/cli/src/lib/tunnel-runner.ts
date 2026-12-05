@@ -40,6 +40,35 @@ export async function stopTunnelBeforeExit(tunnel: TunnelPlugin | null | undefin
 }
 
 /**
+ * Builds the signal handlers of a command that may own a tunnel: `exitAfterTunnelStop(code)` is what
+ * `process.on('SIGINT' | 'SIGTERM', …)` gets.
+ *
+ * The first signal runs `cleanup` once, prints `Stopping the tunnel…` when a tunnel is up (so the
+ * wait of up to `TUNNEL_STOP_TIMEOUT_MS` after Ctrl+C does not look like a hang), waits for the
+ * tunnel to stop and exits with that signal's code. A second signal while the tunnel is still
+ * stopping exits at once with its own code: `stop()` is not called again and the user is not kept
+ * waiting. Without a tunnel the first signal exits right after `cleanup`, as before.
+ *
+ * `tunnel` is read when the signal arrives, not when the handler is built, so a tunnel that
+ * started after `process.on` is stopped too.
+ */
+export function tunnelExitHandlers(opts: { tunnel: () => TunnelPlugin | null | undefined, cleanup?: () => void, timeoutMs?: number }): (code: number) => () => Promise<void> {
+  let stopping = false
+  return (code: number) => async (): Promise<void> => {
+    if (stopping) {
+      process.exit(code)
+      return
+    }
+    stopping = true
+    opts.cleanup?.()
+    const tunnel = opts.tunnel()
+    if (tunnel) step('Stopping the tunnel…')
+    await stopTunnelBeforeExit(tunnel, opts.timeoutMs)
+    process.exit(code)
+  }
+}
+
+/**
  * Build the configured tunnel, start it, and return its public URL.
  * On startup failure the relay keeps running — returns nulls so callers fall back to local-only.
  */

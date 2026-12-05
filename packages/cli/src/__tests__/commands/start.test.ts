@@ -339,6 +339,45 @@ describe('cmdStart', () => {
       expect(exit).toHaveBeenCalledWith(0)
     })
 
+    it('a second SIGINT while the tunnel is stopping exits at once with the same code', async () => {
+      vi.mocked(config).tunnel = { provider: 'tailscale' }
+      mockTunnel.stop.mockReturnValue(new Promise<void>(() => {}))
+      const onSpy = vi.spyOn(process, 'on')
+      const exit = vi.spyOn(process, 'exit').mockImplementation(() => undefined as never)
+
+      await cmdStart({ platform: 'ios' })
+
+      const call = onSpy.mock.calls.find(([event]) => event === 'SIGINT')
+      const handler = call![1] as () => Promise<void>
+      void handler()
+      await Promise.resolve()
+      expect(exit).not.toHaveBeenCalled()
+
+      await handler()
+      expect(exit).toHaveBeenCalledExactlyOnceWith(0)
+      expect(mockTunnel.stop).toHaveBeenCalledOnce()
+      expect(iosDisconnectSpy).toHaveBeenCalledOnce()
+    })
+
+    it('SIGINT says the tunnel is stopping, and says nothing without a tunnel', async () => {
+      const onSpy = vi.spyOn(process, 'on')
+      vi.spyOn(process, 'exit').mockImplementation(() => undefined as never)
+      const output: string[] = []
+      vi.spyOn(console, 'log').mockImplementation((...args) => output.push(args.join(' ')))
+
+      await cmdStart({ platform: 'ios' })
+      output.length = 0
+      await (onSpy.mock.calls.find(([event]) => event === 'SIGINT')![1] as () => Promise<void>)()
+      expect(output.join('\n')).not.toContain('Stopping the tunnel')
+
+      vi.mocked(config).tunnel = { provider: 'tailscale' }
+      onSpy.mockClear()
+      await cmdStart({ platform: 'ios' })
+      output.length = 0
+      await (onSpy.mock.calls.find(([event]) => event === 'SIGINT')![1] as () => Promise<void>)()
+      expect(output.join('\n')).toContain('Stopping the tunnel…')
+    })
+
     it('SIGTERM stops the agents and the tunnel too, exiting 143', async () => {
       vi.mocked(config).tunnel = { provider: 'tailscale' }
       const onSpy = vi.spyOn(process, 'on')
