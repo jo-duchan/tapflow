@@ -80,7 +80,17 @@ function resolveFromConfig(raw: string, configPath: string): string {
 function sameResolvedPath(a: string, b: string): boolean {
   const normA = path.resolve(a)
   const normB = path.resolve(b)
-  return process.platform === 'win32' ? normA.toLowerCase() === normB.toLowerCase() : normA === normB
+  if (normA === normB) return true
+  if (process.platform !== 'win32' || normA.toLowerCase() !== normB.toLowerCase()) return false
+  // Windows can enable per-directory case sensitivity, so case-only mismatches are equal
+  // only when both resolve to the exact same filesystem entry (device + inode).
+  try {
+    const statA = fs.statSync(normA)
+    const statB = fs.statSync(normB)
+    return statA.ino > 0 && statA.dev === statB.dev && statA.ino === statB.ino
+  } catch {
+    return false
+  }
 }
 
 function realpathOrNull(target: string): string | null {
