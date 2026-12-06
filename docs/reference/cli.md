@@ -487,7 +487,7 @@ Stop the relay first. If something is listening on the relay's port (`local.port
 What it does:
 
 - Renames `.tapflow-data/` to `.tapflow/data/` in one filesystem rename, with no copy and no half-moved state.
-- Points `local.dataDir` in `tapflow.config.json` at the new place when its value is exactly `.tapflow-data`. Any other value is left as it is, including another spelling of the same directory such as `./.tapflow-data`: change that one yourself, or the relay starts on an empty database in the old place.
+- Points `local.dataDir` in `tapflow.config.json` at `.tapflow/data` when it resolves to `.tapflow-data` against the config file's directory (including `./.tapflow-data`, `.tapflow-data/`, or an absolute path). Any path pointing elsewhere is left unchanged, and a reference that cannot be updated warns if it still resolves to the moved directory.
 - Adds `.tapflow/data/` and `.tapflow/artifacts/` to `.gitignore`, creating it only inside a git repository.
 
 Existing installs keep working without it: a `local.dataDir` you set is honored, and an install with no config keeps reading `.tapflow-data/`. If the two paths are on different filesystems, or both already exist, the command stops and prints the manual step. The config is rewritten before the move and put back if the move fails; if it cannot be put back, the command prints the value to set it back to. `--ignore-running-devices` is refused.
