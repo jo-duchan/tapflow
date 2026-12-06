@@ -1,0 +1,33 @@
+{
+  "$comment": "Paths an external (fork) pull request is reviewed for by .github/workflows/external-pr-guard.yml, which reads this file from main. 'block' fails the external-pr-guard status; 'flag' labels the PR sensitive-paths; 'ignore' takes a path out of 'flag' only, never out of 'block'. Globs: '*' within a path segment, '**' across segments, '{a,b}' alternatives.",
+  "block": [
+    "packages/{ios-agent,android-agent,audiotap-helper}/bin/**",
+    "packages/*/*-shipped.json",
+    "packages/ios-agent/ios-netfilter/shipped.json",
+    "**/*.source-sha256"
+  ],
+  "flag": [
+    ".github/**",
+    ".claude/**",
+    ".vscode/**",
+    ".coderabbit.yaml",
+    "lefthook.yml",
+    "**/package.json",
+    "**/.npmrc",
+    "pnpm-workspace.yaml",
+    "pnpm-lock.yaml",
+    ".pnpmfile.cjs",
+    "scripts/**",
+    "packages/cli/bin/**",
+    "packages/**/*.sh",
+    "packages/*/scripts/**",
+    "**/AGENTS.md",
+    "**/CLAUDE.md",
+    "**/Dockerfile",
+    ".dockerignore",
+    "**/.gitattributes"
+  ],
+  "ignore": [
+    "scripts/__tests__/**"
+  ]
+}

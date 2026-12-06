@@ -29,7 +29,7 @@ tapflow sets no fixed number of devices per Mac. Each simulator or emulator take
 - **One boot at a time**: a Mac boots one device at a time, but a teammate's device waits at most a minute: after that it boots even while another device is still booting. A flow run waits and tries again by itself. An AI agent is told that the Mac is busy and to try again in about 30 seconds.
 - **Devices flow runs and AI agents keep running**: the number they can keep running at once on a Mac is half its memory in GB, at least 1 and at most 8, and an Android emulator counts as two. On a 16 GB Mac that is eight iOS simulators, four Android emulators, or a mix such as four simulators and two emulators. This is a cap, not a promise: the CPU and RAM limit above still applies. Change the number with `TAPFLOW_MAX_AUTOMATED_DEVICES` on the relay host. Sessions teammates open are not counted.
 
-Both variables are in [Configuration](/reference/configuration#environment-variable-overrides). When teammates often find every Mac busy, add a Mac.
+Both variables are in [Relay](/reference/configuration#relay-variables). When teammates often find every Mac busy, add a Mac.
 
 ## Watch Mac usage {#monitoring}
 
@@ -49,7 +49,7 @@ The relay stores one value per Mac each minute and keeps 30 days. When one Mac r
 
 Each agent is named after the Mac's host name, which on a Mac usually ends in `.local`. To rename an agent, change the name under **System Settings → General → Sharing → Local hostname**, then restart the agent. The old name stays in **Mac Resources** until its 30 days of usage expire.
 
-To list the connected agents and their devices, run [`tapflow status`](/reference/cli#tapflow-status) on the relay host, or inside the relay's container if the relay runs in Docker. The command sends no token, and the relay answers it only there: anywhere else it gives up after 5 seconds. If `relay.url` is set, add `--relay ws://localhost:4000`, with your relay's port in place of `4000`. On a relay that serves HTTPS, use `wss://localhost:4000` instead.
+To list the connected agents and their devices, run [`tapflow status`](/reference/cli#tapflow-status) on the relay host, which is the only place the relay answers it; the CLI reference says when to pass `--relay`. A relay in Docker cannot answer it. There, **Mac Resources** in the dashboard lists the connected Macs, and the device list in [QA Session](/testing/qa-session#select-device) shows the devices and which are in use.
 
 ```text
   Connecting to ws://localhost:4000…
@@ -69,7 +69,7 @@ To list the connected agents and their devices, run [`tapflow status`](/referenc
   3 agent(s) · 4 device(s) · 0 active session(s)
 ```
 
-A Mac that runs both platforms appears twice, with `(iOS)` or `(Android)` after its name. A device in use is marked `◉` and followed by who is using it.
+A Mac that runs both platforms appears twice, with `(iOS)` or `(Android)` after its name. Every device is listed as idle (`○`), even one in use, and the active session count stays `0`; the device list in QA Session shows which devices are in use.
 
 ## Related {#related}
 

@@ -15,8 +15,11 @@ export function UserAvatar({ name, avatarUrl, size = 28 }: Props) {
   }
 
   const { bg, fg } = avatarColors(name);
+  // The initial is decoration: every call site prints the name beside the avatar, and a name that repeats
+  // its own first letter ("A Ann") is what the account button used to be called.
   return (
     <span
+      aria-hidden="true"
       style={{
         ...style,
         background: bg,

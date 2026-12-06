@@ -5,6 +5,10 @@ updates:
     directory: "/"
     schedule:
       interval: weekly
+    # A release is not taken in its first week. Most malicious publishes (a hijacked maintainer
+    # account, a typo-squat) are caught and yanked within days; security updates ignore this.
+    cooldown:
+      default-days: 7
     open-pull-requests-limit: 5
     groups:
       npm-minor-patch:
@@ -19,9 +23,15 @@ updates:
 
   # GitHub Actions used in workflows
   - package-ecosystem: github-actions
-    directory: "/"
+    # "/" covers `.github/workflows` only; the composite action pins its own actions.
+    directories:
+      - "/"
+      - "/.github/actions/*"
     schedule:
       interval: weekly
+    # Actions are pinned to a commit with the tag beside it; Dependabot updates both together.
+    cooldown:
+      default-days: 7
     open-pull-requests-limit: 5
     groups:
       actions-minor-patch:

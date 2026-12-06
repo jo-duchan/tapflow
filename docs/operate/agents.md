@@ -11,7 +11,7 @@ Before you start it, the machine needs what [Requirements](/operate/requirements
 
 ## Start the agent {#start-the-agent}
 
-When the relay runs on the same Mac, no options are needed. The agent connects to `ws://localhost` on the relay's port: 4000, unless `tapflow.config.json` or `TAPFLOW_PORT` sets another. If `relay.url` is set, the agent connects there instead (see `--relay` below).
+When the relay runs on the same Mac, no options are needed. The agent connects to `ws://localhost` on the relay's port: 4000, unless `tapflow.config.json` or `TAPFLOW_PORT` sets another. If `relay.url` or `TAPFLOW_RELAY_URL` is set, the agent connects there instead. That address must start with `ws://` or `wss://`, or the agent does not start. The `localhost` default is always `ws://`, so for a relay that serves HTTPS pass `--relay wss://localhost:<port>`.
 
 ```sh
 tapflow agent start
@@ -25,16 +25,7 @@ tapflow agent start --relay ws://192.168.x.x:4000 --token tflw_pat_xxxxxxxx
 
 Only a connection to `localhost` on the relay host goes without a token. An agent on the relay's own Mac that connects by the Mac's LAN address, or through a tunnel, needs one too.
 
-| Option | Default | Description |
-|--------|---------|-------------|
-| `--relay` | `relay.url`, else `ws://localhost:<port>` | The relay's address, starting with `ws://` or `wss://`. Without it, the agent uses `relay.url` from `tapflow.config.json` or `TAPFLOW_RELAY_URL`. If that is an `http://` or `https://` address, the agent does not start; pass a `ws://` or `wss://` address with `--relay`. |
-| `--platform` | every available platform | `ios`, `android` or `all`. iOS is available on a Mac, Android wherever `adb` is on `PATH`. |
-| `--device` | all devices | Offer only the device whose name or ID matches exactly. For iOS simulators and Android AVDs. |
-| `--token` | none | An Agent-type token, for any connection other than `localhost` on the relay host. `TAPFLOW_AGENT_TOKEN` works too; the option wins when both are set. |
-
-A machine runs at most one agent per platform. Starting an agent for a platform that already has one stops with **AGENT ALREADY RUNNING**.
-
-Platforms connect one after another. If the first one fails, the command prints a **CONNECTION FAILED** banner for that platform with the reason, and exits with `1`. If one fails after another has connected, the failure is printed as a warning and the connected one keeps running.
+`--platform` and `--device` limit the agent to one platform or one device. Every option and default, and the banners that stop an agent from starting, such as **AGENT ALREADY RUNNING** when the platform already has an agent on this machine, are in the [CLI reference](/reference/cli#tapflow-agent-start).
 
 On a Mac, the agent asks macOS for the audio recording permission when it starts. `TAPFLOW_AUDIO=off` skips it ([Audio](/testing/audio#permission-one-time)).
 
@@ -82,7 +73,7 @@ tapflow devices
 
 The agent offers every simulator and AVD on the machine, or only the one `--device` names. On the dashboard, a Mac's card shows how many of the devices it offers are not running, out of all of them: `2/4 slots` means two of four. How many can run at once depends on the Mac's memory and CPU ([Scaling Mac Resources](/operate/scaling)).
 
-The devices automated runs (flow runs and AI agents) keep running are limited per Mac by default (`TAPFLOW_MAX_AUTOMATED_DEVICES` in [Configuration](/reference/configuration)). The limit does not apply to sessions teammates open.
+The devices automated runs (flow runs and AI agents) keep running are limited per Mac by default (`TAPFLOW_MAX_AUTOMATED_DEVICES` in [Relay](/reference/configuration#relay-variables)). The limit does not apply to sessions teammates open.
 
 When a teammate opens a session on a device, the agent starts it.
 

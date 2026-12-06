@@ -78,6 +78,19 @@ tapflow is built with coding agents, and AI-assisted contributions are welcome. 
 
 **Disclose AI use and follow the PR template.** State that you used a coding agent and start with [`.github/pull_request_template.md`](./.github/pull_request_template.md). Keep the PR description short. Put technical reasoning near the code and release notes in the changeset. The PR description should link to them rather than repeat them.
 
+## Files a pull request from a fork does not change
+
+Prebuilt binaries ship to users exactly as committed, and nobody can review them by reading. A pull request from a fork must not change:
+
+- anything under `packages/ios-agent/bin/`, `packages/android-agent/bin/` or `packages/audiotap-helper/bin/`
+- the records the freshness tests compare against: `packages/*/*-shipped.json`, `packages/ios-agent/ios-netfilter/shipped.json` and `*.source-sha256`
+
+Change the source instead, such as `guest-helper.m` or the uidump Java, and say in the PR that the binary needs a rebuild. If a freshness test covers that binary, it will fail on your PR, and that is expected. A maintainer rebuilds and records the binary after review.
+
+The `external-pr-guard` status fails on a pull request from a fork that changes these files. It also fails when a diff adds bidirectional control characters, or is too large for the check to read. The same status adds the `sensitive-paths` label when a PR changes CI workflows, install or build scripts, agent instructions (`AGENTS.md`, `.claude/`) or similar files. The label does not reject the PR. It tells the reviewer to read those files closely. The full list is in [`.github/sensitive-paths.json`](./.github/sensitive-paths.json).
+
+Workflows pin every third-party action to a full commit SHA, with the release tag in a comment beside it (`uses: actions/checkout@<sha> # v4.4.0`). A tag can be moved to other code after review, but a commit cannot. Dependabot updates the SHA and the comment together. The CI `zizmor` job audits the workflows for unpinned actions, template injection, cache poisoning and over-broad tokens, and fails on any finding of medium severity or higher that is not suppressed beside a written reason. The pre-commit hook runs the same audit when `zizmor` or `uv` is installed.
+
 ## Branches & releases
 
 - `main` is always deployable. Direct commits are not allowed. Start work on a `feature/{topic}` branch → PR → merge.
