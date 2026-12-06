@@ -33,7 +33,7 @@ const liveMain = () => ({
     },
     {
       type: 'required_status_checks',
-      parameters: { strict_required_status_checks_policy: false, do_not_enforce_on_create: false, required_status_checks: [{ context: 'ci' }, { context: 'changeset' }] },
+      parameters: { strict_required_status_checks_policy: false, do_not_enforce_on_create: false, required_status_checks: [{ context: 'ci', integration_id: 15368 }, { context: 'changeset', integration_id: 15368 }] },
     },
   ],
 })
@@ -50,6 +50,11 @@ describe('diff', () => {
     const noCi = liveMain()
     noCi.rules[3].parameters.required_status_checks = [{ context: 'changeset' }]
     expect(diff(expected, noCi).map((p) => p.path)).toEqual(['rules[3]'])
+
+    // Without the app id, any app or token with status write could post a passing `ci`.
+    const anyApp = liveMain()
+    delete anyApp.rules[3].parameters.required_status_checks[0].integration_id
+    expect(diff(expected, anyApp).map((p) => p.path)).toEqual(['rules[3]'])
 
     const gone = liveMain()
     gone.rules = gone.rules.filter((r) => r.type !== 'non_fast_forward')

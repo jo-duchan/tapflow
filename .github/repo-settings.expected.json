@@ -51,12 +51,15 @@
             "type": "required_status_checks",
             "parameters": {
               "do_not_enforce_on_create": false,
-              "required_status_checks": [{ "context": "ci" }, { "context": "changeset" }]
+              "required_status_checks": [
+                { "context": "ci", "integration_id": 15368 },
+                { "context": "changeset", "integration_id": 15368 }
+              ]
             }
           }
         ]
       },
-      "why": "A push after approval needs a fresh one, `ci` (which includes zizmor) gates every merge, and only the Admin role (actor 5) may bypass."
+      "why": "A push after approval needs a fresh one, `ci` (which includes zizmor) gates every merge and counts only when GitHub Actions (app 15368) posts it, and only the Admin role (actor 5) may bypass."
     },
     {
       "name": "protect-docs-production ruleset",
