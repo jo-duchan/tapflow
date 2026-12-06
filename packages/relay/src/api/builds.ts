@@ -2,16 +2,16 @@ import http from 'http'
 import fs from 'fs'
 import zlib from 'zlib'
 import path from 'path'
-import { tmpdir } from 'os'
 import { randomUUID } from 'crypto'
 import { spawnSync } from 'child_process'
 import busboy from 'busboy'
 import { androidSdkCandidates, findOnPath, hostExecutableName } from '@tapflowio/agent-core/utils'
 import { getDb } from '../db.js'
 import { parseBinaryPlist } from '../lib/binaryPlist.js'
+import { machoHasSimulatorSlice } from '../lib/machoPlatform.js'
 import { assertCanWrite, requireAuth, requireBuildAuth } from '../middleware/auth.js'
 import { json, readJson } from '../router.js'
-import { pipeUpload, unlinkSafe, StorageFullError, assertDiskRoom } from '../lib/uploads.js'
+import { pipeUpload, unlinkSafe, StorageFullError } from '../lib/uploads.js'
 import { deliverWebhooks } from '../lib/webhooks.js'
 import { deleteBuildsWithDependents, type BuildFileDirs } from '../lib/buildDeletion.js'
 import { clampLabel, cleanBuildText, overrideOf, withBinary, MAX_BUILD_TEXT } from '../lib/buildVersion.js'
@@ -300,28 +300,6 @@ function nullBundleMessage(aaptFound: boolean): string {
   return 'Could not read the package name from the APK — it may be corrupt or not a valid APK.'
 }
 
-/**
- * Mach-O 바이너리 Buffer에 lipo -info 를 돌려 시뮬레이터 슬라이스 존재를 확인한다.
- * lipo 미설치(Linux relay) 시 null 반환 → 검증 skip.
- */
-function lipoHasSimSlice(binaryBuf: Buffer): boolean | null {
-  // The executable can be 256 MB, written while the upload itself is still on disk. Below the floor the check is
-  // skipped, as it is with no lipo: the install reports a device-only build anyway.
-  try { assertDiskRoom(tmpdir(), binaryBuf.length) } catch { return null }
-  const tmpBin = path.join(tmpdir(), `tapflow-lipo-${randomUUID()}`)
-  fs.writeFileSync(tmpBin, binaryBuf)
-  try {
-    const lipo = spawnSync('lipo', ['-info', tmpBin], { encoding: 'utf8' })
-    if (lipo.status !== 0) return null // lipo 없음 → skip
-    const out = (lipo.stdout as string).toLowerCase()
-    // x86_64 = Intel 시뮬레이터, arm64 = Apple Silicon 시뮬레이터 또는 device
-    // arm64만 있는 경우는 구분 불가 → 통과 허용 (install 단계에서 실패 시 명확한 에러)
-    return out.includes('x86_64') || out.includes('arm64')
-  } finally {
-    try { fs.unlinkSync(tmpBin) } catch { /* ignore */ }
-  }
-}
-
 /** .app.zip / .tar.gz 의 .app 실행 바이너리에 시뮬레이터 슬라이스가 있는지 확인. */
 function hasSimulatorSlice(filePath: string, appDir: string): boolean | null {
   const binaryName = path.basename(appDir, '.app')
@@ -335,7 +313,7 @@ function hasSimulatorSlice(filePath: string, appDir: string): boolean | null {
   }
 
   if (!binaryBuf?.length) return null
-  return lipoHasSimSlice(binaryBuf)
+  return machoHasSimulatorSlice(binaryBuf)
 }
 
 // ── app 자동 생성 / 조회 ──────────────────────────────────────────────────
@@ -722,7 +700,7 @@ export function handleUploadBuild(
         return json(res, 400, { error: 'No .app directory found in the archive. Upload a .app.zip or .tar.gz that contains a .app directory.' })
       }
 
-      // lipo 슬라이스 검증 (macOS only; Linux에서는 null → skip)
+      // Reject a build with no simulator slice, read from the Mach-O header so it runs on every OS (#1338).
       const appDir = findAppDir(savedPath)
       if (appDir) {
         const sliceOk = hasSimulatorSlice(savedPath, appDir)
