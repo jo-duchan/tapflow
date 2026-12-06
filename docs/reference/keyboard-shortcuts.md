@@ -5,7 +5,7 @@ description: "Every keyboard shortcut in the tapflow dashboard: QA Session actio
 
 # Keyboard shortcuts
 
-The dashboard's shortcuts, by where they work. Shortcuts use <kbd>⌘</kbd> (Command); only the clipboard and the sidebar also accept <kbd>Ctrl</kbd>.
+The dashboard's shortcuts, by where they work. <kbd>⌘</kbd> is Command, <kbd>⇧</kbd> Shift and <kbd>⌥</kbd> Option. <kbd>Ctrl</kbd> can replace <kbd>⌘</kbd> only for the clipboard and the sidebar.
 
 ## QA Session {#qa-session}
 
@@ -20,21 +20,21 @@ These do not work while the cursor is in one of the dashboard's text fields, or 
 | <kbd>⌘</kbd> <kbd>⇧</kbd> <kbd>U</kbd> | Press the [Home button](/testing/device-controls#device-buttons) | iOS |
 | <kbd>⌘</kbd> <kbd>⇧</kbd> <kbd>K</kbd> | Show or hide the [software keyboard](/testing/device-controls#software-keyboard) | iOS |
 | <kbd>⌥</kbd> + drag | [Pinch](/testing/device-controls#touch-and-gestures) | iOS, Android |
-| <kbd>⌘</kbd>/<kbd>Ctrl</kbd> <kbd>C</kbd>·<kbd>X</kbd>·<kbd>V</kbd> | [Clipboard](/testing/device-controls#clipboard) copy, cut and paste between the device and your computer | iOS, Android emulators over gRPC |
+| <kbd>⌘</kbd>/<kbd>Ctrl</kbd> <kbd>C</kbd>·<kbd>X</kbd>·<kbd>V</kbd> | [Clipboard](/testing/device-controls#clipboard): <kbd>C</kbd> and <kbd>X</kbd> copy or cut text selected on the device to your computer; <kbd>V</kbd> pastes your computer's clipboard on the device. Only while the device screen has focus ([Typing on the device](#typing-on-the-device)). Copying from the device to your computer also needs HTTPS or `localhost` ([Clipboard](/testing/device-controls#clipboard)). | iOS, Android emulators over gRPC |
 
 ## Typing on the device {#typing-on-the-device}
 
-Click the device's screen, and every other key you press goes to the device, with <kbd>⇧</kbd>, <kbd>Ctrl</kbd> and <kbd>⌘</kbd> held as modifiers. The **Focus** indicator in the info card turns green while this is on. Clicking anywhere outside the device ends it.
+Click the device's screen to give it focus. While it has focus, every key that is not one of the shortcuts above goes to the device, with <kbd>⇧</kbd>, <kbd>Ctrl</kbd> and <kbd>⌘</kbd> held as modifiers, and the **Focus** indicator in the info card turns green. Clicking anywhere outside the device removes the focus.
 
 ## Dashboard {#dashboard}
 
 | Shortcut | Action |
 |---|---|
-| <kbd>⌘</kbd>/<kbd>Ctrl</kbd> <kbd>B</kbd> | Show or hide the sidebar |
+| <kbd>⌘</kbd>/<kbd>Ctrl</kbd> <kbd>B</kbd> | Show or hide the sidebar. Works in text fields too. While the device screen has focus, the device gets the key as well. |
 
 ## Mac Resources charts {#mac-resources-charts}
 
-With a chart focused on the [Mac Resources](/operate/scaling#mac-resources) page:
+These keys work while a chart on the [Mac Resources](/operate/scaling#mac-resources) page has focus. <kbd>Esc</kbd> works without it too.
 
 | Key | Action |
 |---|---|
@@ -45,4 +45,4 @@ With a chart focused on the [Mac Resources](/operate/scaling#mac-resources) page
 ## Related {#related}
 
 - [Device controls](/testing/device-controls): touch, gestures, device buttons and the clipboard in detail
-- [QA Session](/testing/qa-session): everything a session offers
+- [QA Session](/testing/qa-session): what you can do in a session

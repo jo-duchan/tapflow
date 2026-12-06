@@ -21,7 +21,9 @@
 name: External PR guard
 
 on:
-  workflow_run:
+  # `workflow_run` runs main's copy of this file with a token that can write — which is the point
+  # (see the header) and why zizmor flags it. Safe here because nothing below executes PR content.
+  workflow_run: # zizmor: ignore[dangerous-triggers]
     workflows: [CI, Docker Publish]
     types: [requested]
   schedule:
@@ -50,7 +52,7 @@ jobs:
       statuses: write       # the verdict
       checks: read          # look for an impostor check run on the head
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           # A dispatch from another branch would otherwise run that branch's script and list, and
           # overwrite verdicts with older rules. A schedule event carries no repository, hence the fallback.

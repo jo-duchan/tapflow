@@ -1,9 +1,11 @@
 ---
 title: CLI 레퍼런스
-description: "tapflow CLI의 모든 명령과 플래그: doctor, setup, init, admin init, start, relay start, agent start, devices, boot, reset, status, logs, migrate 명령."
+description: "doctor, setup, init, admin init, start, relay start, agent start, devices, boot, reset, status, logs, flow run, flow import, token, migrate 명령까지 tapflow CLI의 모든 명령과 플래그, 기본값, 종료 코드를 안내합니다."
 ---
 
 # CLI 레퍼런스
+
+`tapflow`의 모든 명령과 옵션, 기본값, 종료할 때 출력하는 내용과 종료 코드를 안내합니다. 처음 설치할 때 명령을 실행하는 순서는 [빠른 시작](/ko/get-started/quick-start)을 참고하세요. 모든 명령에 `--help`와 `--version`도 사용할 수 있습니다.
 
 ## 설치
 
@@ -23,15 +25,28 @@ pnpm add -g tapflow
 
 :::
 
-업데이트:
+업데이트하려면 다음 명령을 실행하세요.
 
 ```sh
 npm update -g tapflow
 ```
 
+## 명령이 연결할 릴레이 주소 {#relay-address}
+
+릴레이와 통신하는 명령은 주소를 선택하는 방식이 서로 다릅니다. `--relay`가 항상 우선합니다. `--relay`가 없으면 다음 주소를 사용합니다.
+
+| 명령 | 사용하는 주소 |
+|---|---|
+| `agent start`, `status`, `admin init` | `tapflow.config.json`의 `relay.url`(`TAPFLOW_RELAY_URL`이 덮어씀), 없으면 이 컴퓨터의 `local.port`(기본 4000) |
+| `logs` | 이 컴퓨터의 `local.port`. `relay.url`은 읽지 않습니다. |
+| `flow run` | `ws://localhost:4000`. `relay.url`과 `TAPFLOW_RELAY_URL` 모두 읽지 않습니다. |
+| `token set`, `token status` | `TAPFLOW_RELAY_URL`, 없으면 `ws://localhost:4000`. `relay.url`은 읽지 않습니다. |
+
+설정에 `tls` 섹션이 있으면 `status`는 이 컴퓨터에 `wss://`를 사용합니다. `admin init`과 `logs`는 `ws://` 주소를 `http://`로, `wss://` 주소를 `https://`로 바꿉니다.
+
 ## `tapflow doctor`
 
-환경 문제를 진단합니다. 플랫폼을 생략하면 전체를, `ios` / `android`를 지정하면 해당 플랫폼만 검사합니다.
+이 컴퓨터에서 tapflow를 실행할 수 있는지 확인합니다. 플랫폼을 생략하면 iOS(macOS에서만)와 Android를 검사합니다. 하나만 검사하려면 `ios` 또는 `android`를 지정하세요.
 
 ```sh
 tapflow doctor
@@ -39,31 +54,28 @@ tapflow doctor ios
 tapflow doctor android
 ```
 
-검사 항목은 다음과 같습니다(기기/AVD는 *존재*하기만 하면 됩니다. 부팅은 릴레이가 필요할 때 처리합니다).
-
-- **Common**: Node.js 버전, 포트 4000 사용 가능 여부. 이 Mac에서 릴레이가 4000 포트로 실행 중이면 이 항목이 실패합니다.
-- **iOS** (macOS만): Xcode, `xcrun simctl`, 사용 가능한 시뮬레이터, 네트워크 필터, 네트워크 훅, 네트워크 훅 심볼, Lean mode
-- **Android**: Android SDK, adb, aapt(build-tools), AVD, Lean mode
-
-네트워크 필터는 두 항목으로 나뉩니다. 실패하는 이유가 다르기 때문입니다 — **설치·승인·켜져 있는가**, 그리고 이 맥의 버전들이 이 tapflow가 싣고 온 것과 같은가. 켜져 있는지는 자기 버전이 없는 세 번째 조건입니다. 필터를 꺼도 확장은 활성 상태로 남으므로, 버전은 전부 맞는데 아무것도 필터링하지 않는 상태가 생깁니다.
-
-**버전은 두 개이고, 검사는 뒤처진 쪽을 지목합니다.** `/Applications`의 앱과 그 안의 시스템 확장은 따로 버전을 갖습니다. 앱만 바뀐 릴리즈가 돌아가는 필터를 교체할 이유는 없기 때문입니다. 앱은 에이전트가 직접 실행하는 바이너리라서 그 자체로 중요합니다. 낡은 앱은 이해하지 못하는 요청을 받게 됩니다. 뒤의 것은 앞의 것으로 알 수 없습니다. 확장 교체는 맥을 재시작해야 끝나므로, 디스크의 앱은 최신인데 필터링은 옛 것이 하고 있는 상태가 생깁니다. 둘 다 실패가 아니라 경고입니다. 확장이 없어도 세션은 정상 동작하고 iOS 네트워크 제어만 안 됩니다. [네트워크 제어](/ko/testing/network-control)를 참고하세요.
-
-네트워크 훅은 앱에 오프라인이라고 알리는 주입 라이브러리입니다. tapflow와 함께 오므로 없다면 설치가 손상된 것이고, 재설치가 복구입니다. 따로 표시하는 이유는 없을 때 조용하기 때문입니다. macOS는 존재하지 않는 주입 경로를 아무 말 없이 무시하므로, 앱은 훅 없이 뜨고 네트워크 제어는 계속 앱을 실행하라고 안내합니다. 실행한 앱이 눈앞에서 돌고 있는데도 세션 내내 그렇습니다.
-
-`--json`으로 기계 판독용 출력을 얻을 수 있습니다. 문제가 하나라도 있으면 종료 코드 `1`을 반환합니다. 경고만 있는 항목은 실패로 세지 않습니다.
-
 | 옵션 | 설명 |
-|------|------|
-| `[platform]` | `ios` 또는 `android`. 생략하면 전체 검사 |
-| `--json` | `{ ok, common, ios, android }`를 JSON으로 출력 (ANSI 없음) |
+|--------|-------------|
+| `[platform]` | `ios` 또는 `android`. 생략하면 iOS는 macOS에서만 검사하고 Android는 항상 검사합니다. |
+| `--json` | `{ ok, common, ios, android }`를 색상 없이 JSON으로 출력합니다. 검사하지 않은 플랫폼은 `null`입니다. |
 
-전체 흐름은 [환경 준비](/ko/operate/environment-setup)를 참고하세요.
+검사할 때 시뮬레이터나 AVD가 부팅되어 있을 필요는 없습니다. 세션에서 필요할 때 부팅합니다.
 
+- **공통**: Node.js 버전(22 이상)과 포트 4000의 사용 가능 여부를 검사합니다. `local.port` 값과 관계없이 포트 4000을 검사하며 실행 중인 릴레이를 포함해 포트가 이미 사용 중이면 실패합니다.
+- **iOS**(macOS에서만): Xcode, `xcrun simctl`, 시뮬레이터, 네트워크 필터, 네트워크 훅과 훅의 심볼, Lean 모드를 검사합니다. Xcode가 없거나 선택되지 않았으면 Xcode, 네트워크 필터, 네트워크 훅만 검사합니다. 다른 OS에서 `tapflow doctor ios`를 실행하면 `iOS testing requires macOS.` 경고 하나를 출력합니다.
+- **Android**: Android SDK, adb, aapt(build-tools), AVD, Lean 모드를 검사합니다. SDK가 없으면 실패하고 AVD가 없으면 경고합니다.
+
+네트워크 필터는 [네트워크 제어](/ko/testing/network-control)에서 iOS에 필요한 확장 프로그램입니다. 필터가 없어도 세션은 작동하므로 검사 결과는 경고로 표시합니다. **Network filter** 줄에는 필터가 설치되고 승인되어 켜져 있는지 표시합니다. 설치와 승인이 끝나면 두 번째 줄인 **Network filter version**에서 `/Applications`의 앱과 그 안의 확장 프로그램을 현재 tapflow에 포함된 버전과 비교하고 그중 버전이 뒤처진 쪽을 표시합니다. 교체한 확장 프로그램은 Mac을 재시동할 때까지 이전 버전으로 계속 실행하며 버전 줄에는 재시동을 기다린다고 표시합니다. 필터 설치와 승인, 복구 방법은 [iOS 네트워크 확장](/ko/operate/network-extension)을 참고하세요.
+
+네트워크 훅은 tapflow가 앱을 오프라인으로 전환하려고 주입하는 라이브러리입니다. 훅이 없어도 앱은 오류 없이 시작하지만 tapflow에서 앱을 실행한 뒤에도 네트워크 제어에서 계속 tapflow로 앱을 실행하라고 요청합니다. 훅은 tapflow에 포함되어 있으므로 훅이 없다면 설치가 손상된 것입니다. tapflow를 다시 설치하세요. 훅이 없을 때도 경고합니다.
+
+검사 하나라도 실패하면 `1`로 종료합니다. 경고만 나온 검사는 실패로 처리하지 않습니다. `--json`도 같은 방식으로 종료합니다.
+
+실패한 검사별 해결 방법은 [`tapflow doctor` 검사가 실패함](/ko/troubleshooting/install-and-agents#tapflow-doctor-failures)을 참고하세요. 전체 절차는 [환경 준비](/ko/operate/environment-setup)에서 안내합니다.
 
 ## `tapflow setup`
 
-플랫폼을 실행할 수 있도록 로컬 환경을 설치·구성합니다. 플랫폼을 생략하면 자동 감지하며 `ios` / `android`를 지정할 수도 있습니다.
+이 컴퓨터에 플랫폼별 필수 구성 요소를 설치합니다. 플랫폼을 생략하면 자동으로 감지하며 `ios` 또는 `android`를 지정할 수도 있습니다.
 
 ```sh
 tapflow setup
@@ -73,461 +85,430 @@ tapflow setup android
 
 | 옵션 | 설명 |
 |--------|-------------|
-| `[platform]` | `ios` 또는 `android`. 생략하면 자동 감지 |
+| `[platform]` | `ios` 또는 `android`. 생략하면 macOS에서는 iOS를, `adb`를 찾으면 Android를 설정합니다. macOS 또는 Windows에서 `adb`가 없으면 대화형 터미널에서 Android도 설정할지 묻습니다. |
 
-한 번 실행으로 끝까지 진행하면서 설치 단계마다 동의를 구합니다(대화형 터미널만 해당. 비대화형에서는 아무것도 설치하지 않고 빠진 항목을 알려줍니다). macOS에서는 두 플랫폼 모두 Homebrew가 없으면 먼저 설치하고, Windows의 `setup android`는 Homebrew를 쓰지 않습니다.
+각 항목을 설치하기 전에 묻고 대화형 터미널에서만 설치합니다(stdin과 stdout이 모두 터미널인 경우). 그 밖의 환경에서는 아무것도 설치하지 않고 빠진 항목을 나열합니다. macOS와 Linux에서는 Homebrew가 없으면 먼저 설치하며 Windows에서는 Homebrew를 사용하지 않습니다.
 
-- **iOS**: App Store에서 Xcode 설치를 안내하고 라이선스 동의·초기 설정을 실행하며(sudo 필요) 시뮬레이터 런타임을 내려받습니다.
-- **Android**: JDK를 설치하고 `~/Library/Android/sdk`에 자기완결 SDK(명령행 도구·platform-tools·에뮬레이터·시스템 이미지 — Android Studio GUI 불필요)를 구성한 뒤 폼팩터별 AVD를 생성합니다. Windows에서는 SDK를 `%LOCALAPPDATA%\Android\Sdk`(`ANDROID_HOME`이나 `ANDROID_SDK_ROOT`가 설정되어 있으면 그 위치)에 두고 이미 있는 SDK는 빠진 패키지만 채우며, 마지막에 에뮬레이터의 하드웨어 가속을 쓸 수 있는지 알려줍니다. SDK 패키지를 설치한 실행에서는 `ANDROID_HOME`과 SDK 도구 폴더를 사용자 환경 변수에 추가하며, 사용자 PATH에 있던 `%변수%` 항목은 그대로 둡니다. 쓰기에 실패하면 그렇다고 알리고 직접 설정할 값을 안내합니다. `tapflow-*` AVD가 하나도 없고 직접 만든 AVD만 있으면 준비된 것으로 보고 `tapflow-*` AVD는 만들지 않습니다. `tapflow-*` AVD가 일부만 있으면 빠진 것만 만들지 물어봅니다. Android 에뮬레이터가 Arm 기반 Windows에서는 실행되지 않으므로, 그런 PC에서는 아무것도 내려받지 않고 지원하지 않는다고 알려줍니다.
+- **iOS**: Xcode의 App Store 페이지를 열고 기다린 뒤 Xcode를 선택하고 라이선스에 동의하며 최초 실행을 마칩니다(`sudo`). 이어서 iOS 시뮬레이터 런타임을 다운로드하고 오디오 녹음 권한을 요청하며 네트워크 필터를 설치합니다.
+- **Android(macOS, Linux)**: JDK를 설치하고 `~/Library/Android/sdk`에 SDK를 설치합니다. SDK에는 명령줄 도구, platform-tools, 에뮬레이터, 시스템 이미지가 포함되며 Android Studio는 포함되지 않습니다. 이어서 `tapflow-compact`, `tapflow-phone`, `tapflow-large`, `tapflow-tablet` AVD를 만듭니다. AVD가 하나라도 이미 있으면 만들지 않습니다.
+- **Android(Windows)**: SDK는 `%LOCALAPPDATA%\Android\Sdk`에 설치합니다. `ANDROID_HOME` 또는 `ANDROID_SDK_ROOT`가 설정되어 있으면 그 경로에 설치하며 SDK가 이미 있으면 빠진 패키지만 설치합니다. 사용자 환경에 `ANDROID_HOME`과 SDK 도구 폴더를 추가하고 사용자 PATH의 `%VARIABLE%` 항목은 그대로 둡니다. 환경 변수 쓰기에 실패하면 직접 설정할 내용을 안내합니다. 직접 만든 AVD가 있고 `tapflow-*` AVD는 없으면 AVD를 만들지 않습니다. `tapflow-*` AVD가 있으면 빠진 AVD를 만들지 묻습니다. 마지막으로 에뮬레이터의 하드웨어 가속 여부를 안내합니다. Windows on Arm에서는 에뮬레이터가 실행되지 않는다고 안내하고 아무것도 다운로드하지 않습니다.
 
-모든 단계가 준비되면 종료 코드 `0`, `SETUP INCOMPLETE`를 출력하면 `1`을 반환합니다. `doctor`는 경고만 있는 항목을 통과시키므로 setup 쪽이 더 엄격합니다. setup은 Mac을 쓸 수 있는지가 아니라 요청받은 작업이 끝났는지를 보고합니다.
+네트워크 필터 설치에 동의하면 [`tapflow migrate net-filter`](#tapflow-migrate-net-filter)와 같은 방식으로 설치하며 macOS 승인도 받습니다. 대화형 터미널이 아니면 설치하지 않고 `SETUP INCOMPLETE`로 설정을 마칩니다. 나중에 설치하거나 설치를 거절한 뒤 다시 설치하려면 그 명령을 실행하세요.
 
-macOS에서 `setup ios`는 iOS 네트워크 제어에 필요한 네트워크 필터도 설치하는데, 다른 설치와 마찬가지로 먼저 동의를 구합니다. 이 맥에 승인된 확장이 없으면 macOS가 승인을 물을 때 승인 화면을 열어줄지도 묻습니다. 그 제안을 거절하지 않았다면 승인이 2분 안에 오지 않아도 켜질 때까지 더 기다렸다가 설치를 마칩니다. 설치를 거절했거나 그 기능이 나오기 전에 설정한 맥이라면 [`tapflow migrate net-filter`](#tapflow-migrate-net-filter)로 따로 설치합니다.
+macOS와 Linux에서는 setup이 `ANDROID_HOME`을 설정하고 SDK 도구 폴더를 `PATH`에 추가하므로, `tapflow doctor`를 실행하기 전에 새 터미널을 열거나 `exec $SHELL`을 실행하세요. Windows에서는 새 터미널을 여세요.
 
-설치 마지막에 필터가 돌기 시작했는지를 최대 30초까지 기다리므로 그 단계에서 멈춘 것처럼 보일 수 있습니다. 아무것도 보고하지 않으면 완료로 표시하지 않고 그렇게 말합니다. 자세한 것은 [`migrate net-filter`의 같은 동작](#tapflow-migrate-net-filter)을 보세요.
+모든 단계가 준비되면 `0`으로 종료하고 `SETUP INCOMPLETE`를 출력하면 `1`로 종료합니다. 이 기준은 `doctor`보다 엄격합니다. 설정하도록 요청받았으나 마치지 못한 단계는 `doctor`에서 경고만 하더라도 실패로 셉니다. 감지된 플랫폼이 없으면 경고하고 `0`으로 종료합니다.
 
-setup은 부팅 가능한 기기/AVD를 준비하는 데까지만 하며 실제 부팅은 세션 접속 시 릴레이가 처리합니다. `ANDROID_HOME`/PATH를 등록한 뒤에는 새 터미널을 열거나 `exec $SHELL`을 실행하고 `tapflow doctor`를 돌리세요.
-
-| 옵션 | 설명 |
-|------|------|
-| `[platform]` | `ios` 또는 `android`. 생략하면 자동 감지 |
-
-전체 흐름은 [환경 준비](/ko/operate/environment-setup)를 참고하세요.
-
+전체 절차는 [환경 준비](/ko/operate/environment-setup)를 참고하세요.
 
 ## `tapflow init`
 
-이 머신의 tapflow를 설정합니다. `tapflow.config.json`, 코딩 에이전트가 읽는 `AGENTS.md`와 `CLAUDE.md`, 그리고 인증서에 DNS 업체를 선택하면 자격 증명 `.env`까지 만듭니다. 어느 디렉터리에서 실행해도 됩니다. 설치 디렉터리에 쓰고, 기본값은 `~/.tapflow`이며 `TAPFLOW_HOME`이나 현재 디렉터리의 기존 설치가 있으면 그쪽입니다([명령이 쓰는 설치 디렉터리](/ko/operate/configure#명령이-쓰는-설치-디렉토리)). 디렉터리가 없으면 만듭니다.
+이 컴퓨터의 설치 디렉터리를 설정합니다. `TAPFLOW_HOME`이나 현재 디렉터리에서 달리 지정하지 않으면 `~/.tapflow`를 사용합니다([명령이 사용하는 설치 디렉터리](/ko/operate/configure#which-install-a-command-uses)). `init`은 디렉터리가 없으면 만들고 다음 파일을 작성합니다.
 
-다시 실행하면 설정은 그대로 두고 `AGENTS.md`의 tapflow 섹션만 갱신하므로, 기존 설치도 이 문서를 받을 수 있습니다. 설정을 새로 만들려면 `--force`를 씁니다. 이미 설정이 있는데 `--tunnel`을 주면 오류로 멈춥니다. 설정을 유지하면 그 플래그를 무시하게 되기 때문입니다.
-
-터널 플래그 없이 대화형 터미널에서 실행하면 터널 선택 화면이 표시됩니다. 터널을 고르지 않으면 스트리밍 성능(HTTPS)도 묻습니다. 시뮬레이터나 에뮬레이터가 있는 머신에서는 어떤 터널을 고르든 Lean mode도 묻습니다. 답은 설정 파일의 `tls`와 `agent.lean`에 적힙니다. 비대화형 환경에서 `--tunnel` 없이 실행하면 터널 없는 기본 설정 파일이 생성됩니다.
+- `tapflow.config.json`
+- 코딩 에이전트가 읽는 `AGENTS.md`와 `CLAUDE.md`(아래 조건 참고)
+- `<data directory>/.env`. 인증서에 사용할 DNS 공급자를 선택한 경우에만 작성합니다.
 
 ```sh
 tapflow init
 ```
 
 | 옵션 | 설명 |
-|------|------|
-| `--tunnel <provider>` | 터널 프로바이더: `tailscale` 또는 `rathole` |
-| `--force` | 기존 `tapflow.config.json` 덮어쓰기 |
+|--------|-------------|
+| `--tunnel <provider>` | `tailscale` 또는 `rathole`. 모든 질문을 건너뜁니다. |
+| `--force` | 기존 `tapflow.config.json`을 덮어쓰고 새로 작성합니다. |
 
-Tailscale 예시:
+대화형 터미널에서 `--tunnel` 없이 실행하면 터널을 묻습니다. 터널을 사용하지 않으면 스트리밍 방식(HTTP 또는 HTTPS)을 묻고 HTTPS를 선택하면 인증서의 출처를 묻습니다. macOS이거나 `adb`를 찾은 곳에서는 Lean 모드도 묻습니다. 답변은 `tunnel`, `tls`, `agent.lean`에 저장합니다. 대화형 터미널이 아닌 곳에서 `--tunnel` 없이 실행하면 터널이 없는 설정을 작성합니다. 각 질문은 [tapflow 설정](/ko/operate/configure)에서 설명합니다.
 
-```sh
-tapflow init --tunnel tailscale
-# ✓ CONFIG CREATED
-# Install dir: /Users/you/.tapflow (default)
-# tapflow.config.json created.
-# AGENTS.md created for your coding agent.
-# Tunnel: tailscale
-# → Next: tapflow start
+- `CLAUDE.md`는 설치 디렉터리가 `~/.tapflow`처럼 tapflow 전용이고 파일이 없을 때만 만듭니다. 설치 디렉터리가 홈 디렉터리라면 `AGENTS.md`와 `CLAUDE.md`를 모두 작성하지 않습니다.
+- 다시 실행하면 설정은 유지하고 `AGENTS.md`의 tapflow 섹션을 갱신합니다(`CONFIG KEPT`). `--force`를 사용하면 새 설정을 작성합니다.
+- 이미 설정이 있는 설치 디렉터리에서 `--tunnel`을 사용하면 `CONFIG EXISTS`를 출력하고 `1`로 종료합니다. 설정을 유지하면 플래그가 무시되기 때문입니다. 그 터널로 새 설정을 쓰려면 `--force`를 함께 지정하세요. 알 수 없는 `--tunnel` 값도 `1`로 종료합니다.
+
+새 설치 디렉터리에서 `--tunnel tailscale`을 사용한 출력입니다.
+
+```text
+  ┌───────────────────────────────────────────────────────────────────────┐
+  │  ✓  CONFIG CREATED                                                    │
+  └───────────────────────────────────────────────────────────────────────┘
+     Install dir: /Users/you/.tapflow (default)
+     tapflow.config.json created.
+     Tunnel: tailscale
+     AGENTS.md created for your coding agent.
+     CLAUDE.md created (imports AGENTS.md).
+     Ask your coding agent about tapflow from here: cd /Users/you/.tapflow
+     Next: tapflow start
 ```
 
-터널 없이 기본 설정 생성:
+터널이 없으면 `Tunnel:` 줄을 출력하지 않습니다. `init`이 git 저장소에서 `.gitignore`를 만들거나 업데이트하면 `tapflow.config.json created.` 다음에 그 내용을 알리는 줄이 나옵니다.
 
-```sh
-tapflow init
-# ✓ CONFIG CREATED
-# → Next: tapflow start
-```
-
-다른 디렉터리에 설치를 만들 때:
+다른 위치에 설치 디렉터리를 설정하려면 다음 명령을 실행하세요.
 
 ```sh
 TAPFLOW_HOME=/var/lib/tapflow tapflow init
 ```
 
-
 ## `tapflow admin init`
 
-CLI에서 최초 관리자 계정을 생성합니다. 브라우저를 사용할 수 없는 서버에서 폴백으로 사용합니다.
-
-이 명령어 실행 전에 릴레이가 먼저 구동 중이어야 합니다. 이메일과 비밀번호를 물어보므로 대화형 터미널이 필요하고 터미널이 없으면(CI 등) 종료 코드 `1`로 끝납니다. 릴레이는 같은 머신(localhost)에서 온 요청으로만 첫 계정을 만들기 때문에 `--relay`로 원격 릴레이를 가리키면 `403`을 받습니다. 릴레이가 실행 중인 머신에서 실행하세요.
+브라우저를 사용할 수 없는 릴레이 호스트에서 터미널로 첫 Admin 계정을 만듭니다. 그 밖의 경우에는 대시보드의 `/setup` 페이지에서 만드세요. 대시보드를 처음 실행하면 이 페이지가 열립니다.
 
 ```sh
 tapflow admin init
 ```
 
 | 옵션 | 설명 |
-|------|------|
-| `--relay <url>` | 릴레이 URL (기본값: config의 `relay.url`, 없으면 `http://localhost:4000`) |
+|--------|-------------|
+| `--relay <url>` | 릴레이 URL. 기본값: [`relay.url`, 없으면 이 컴퓨터](#relay-address). |
 
-실행 예시:
+릴레이가 실행 중이어야 합니다. 명령이 이메일과 최소 8자의 비밀번호를 물으므로 대화형 터미널이 필요합니다. CI처럼 대화형 터미널이 없으면 `1`로 종료합니다.
 
-```
-  ? Admin email: admin@yourteam.com
-  ? Password: ********
-  ✓ Admin account created
+릴레이는 자신의 컴퓨터(localhost)에서 보낸 요청에만 첫 계정을 만들므로 릴레이 호스트에서 명령을 실행하세요. 릴레이가 요청을 거부하면 `403`으로 응답하며 다른 컴퓨터에서 요청해 거부한 경우에도 CLI는 `Already initialized`를 출력합니다. 릴레이 호스트의 `relay.url`이 다른 주소를 가리키면 `--relay http://localhost:<port>`를 지정하세요. HTTPS로 서비스하는 릴레이에서는 이 명령으로 계정을 만들 수 없습니다. `relay.url`이 없으면 이 컴퓨터에 일반 HTTP를 보내는데 그 릴레이는 HTTP에 응답하지 않습니다. `--relay https://localhost:<port>`를 지정하면 인증서에 `localhost`가 없어 인증서 검증에 실패합니다. 릴레이의 도메인 주소는 이 컴퓨터가 아니므로 릴레이가 요청을 거부합니다. 대신 릴레이 호스트의 브라우저에서 `https://localhost:<port>/setup`을 열고 인증서 이름 불일치 경고를 확인한 뒤 계속 진행하세요. CLI가 없는 Docker 컨테이너에서는 [Docker 컨테이너에서 첫 Admin 계정 만들기](/ko/reference/configuration#create-the-first-admin-account-in-a-docker-container-tapflow-admin-email)를 참고하세요.
+
+```text
+◇  Admin email
+│  admin@yourteam.com
+│
+◇  Password
+│  ▪▪▪▪▪▪▪▪
+
+  ✓  Creating admin account...
+
+  ┌────────────────────────────────────────┐
+  │  ✓  Admin account created              │
+  └────────────────────────────────────────┘
+     Email: admin@yourteam.com
+
   →  Open http://localhost:4000 to sign in
 ```
 
-비밀번호는 최소 8자 이상이어야 합니다.
-
-::: tip 웹 온보딩
-최초 실행 시 대시보드가 `/setup` 페이지로 자동 이동하며, 브라우저에서 관리자 계정을 생성할 수 있습니다. CLI가 필요 없습니다. 브라우저를 사용할 수 없는 경우에만 `tapflow admin init`을 사용하세요.
-:::
-
+릴레이에 연결할 수 없거나 릴레이가 요청을 거부하면 `1`로 종료하고 프롬프트를 취소하면 `0`으로 종료합니다.
 
 ## `tapflow start`
 
-릴레이와 에이전트를 같은 Mac에서 한 번에 시작합니다. Mac 한 대로 운영할 때 쓰는 명령입니다. 실행할 수 있는 플랫폼이 없으면 릴레이만 시작합니다.
+컴퓨터 한 대에서 릴레이와 에이전트를 함께 시작합니다. 사용할 수 있는 플랫폼이 없으면 릴레이만 시작합니다.
 
 ```sh
 tapflow start
 ```
 
 | 옵션 | 설명 |
-|------|------|
-| `--platform <ios\|android\|all>` | 시작할 플랫폼 (기본값: 자동 감지) |
-| `--device <name>` | 릴레이에 노출할 기기를 한정합니다(기본값: 전체). iOS 시뮬레이터는 이름 또는 UDID, Android 에뮬레이터는 AVD 이름 또는 기기 ID로 지정합니다. 부팅은 대시보드에서 필요할 때 이뤄집니다. |
+|--------|-------------|
+| `--platform <ios\|android\|all>` | 시작할 플랫폼. 기본값: 이 컴퓨터에서 실행할 수 있는 모든 플랫폼. 알 수 없는 값이면 `UNKNOWN PLATFORM`을 출력하고 중단합니다. |
+| `--device <name>` | 이름이나 ID가 정확히 일치하는 기기만 제공합니다. iOS 시뮬레이터의 이름이나 UDID, Android AVD의 이름이나 `avd:<AVD name>`을 지정합니다. 기본값: 모든 기기. 세션에서 필요할 때 기기를 부팅합니다. |
 
-::: info 팀 운영 환경에서는
-릴레이를 서버에 따로 배포한다면 `tapflow relay start`와 `tapflow agent start`를 사용하세요.
+에이전트는 이 컴퓨터의 `local.port`에서 릴레이에 연결합니다. `agent start`와 달리 `start`는 이 컴퓨터에서 다른 에이전트가 이미 실행 중인지 확인하지 않습니다. Ctrl+C를 누르면 `0`으로, `SIGTERM`을 받으면 `143`으로 종료합니다.
+
+::: info 팀 배포
+릴레이가 별도 서버에서 실행 중이라면 대신 `tapflow relay start`와 `tapflow agent start`를 사용하세요.
 :::
-
 
 ## `tapflow relay start`
 
-릴레이 서버만 시작합니다. 서버 배포 시 사용합니다.
+별도 호스트에서 릴레이만 시작합니다.
 
 ```sh
 tapflow relay start
 ```
 
 | 옵션 | 기본값 | 설명 |
-|------|--------|------|
-| `--port <n>` | `local.port` (기본 `4000`) | 리슨 포트 |
-| `--tunnel <provider>` | — | `tailscale` 또는 `rathole`. `tapflow.config.json`에 `tunnel` 섹션이 없으면 오류로 멈춥니다. 실제로 띄우는 터널은 이 값과 관계없이 `tunnel` 섹션이 정합니다. `tunnel` 섹션이 있으면 이 플래그 없이도 터널을 띄웁니다. |
+|--------|---------|-------------|
+| `--port <n>` | `local.port`(기본 4000) | 수신할 포트, 1–65535 |
+| `--tunnel <provider>` | — | 값만 검사하고 터널을 선택하는 데는 사용하지 않습니다. 이 플래그가 있든 없든 `tapflow.config.json`의 `tunnel` 섹션에서 터널을 선택하고 시작합니다. `tunnel` 섹션 없이 `--tunnel`을 지정하거나 `tailscale`, `rathole`이 아닌 값을 지정하면 `TUNNEL CONFIG ERROR`를 출력하고 중단합니다. |
 
-**Tailscale (권장)**
+`tunnel` 섹션이 있으면 릴레이가 시작할 때 터널을 띄웁니다. `TAPFLOW_TUNNEL_TOKEN`이 없으면 `rathole` 터널은 시작하지 않고 릴레이가 경고한 뒤 터널 없이 실행합니다. `tunnel.ssh`를 설정하면 VPS에 rathole 서버가 없을 때 tapflow가 설치하고 릴레이가 시작할 때마다 서버를 재시작합니다.
 
-```sh
-tapflow relay start
-```
+터널이 시작되면 배너에 공개 URL을 출력합니다(`Public :`). 터널이 실패해도 릴레이는 터널 없이 계속 실행합니다.
 
-`tapflow.config.json`:
+시작할 수 없으면(`INVALID CONFIG`, `TUNNEL CONFIG ERROR`, 사용 중인 포트, 불러올 수 없는 인증서) `1`로, Ctrl+C를 누르면 `0`으로 종료합니다.
 
-```json
-{
-  "tunnel": {
-    "provider": "tailscale"
-  }
-}
-```
-
-tapflow가 Tailscale MagicDNS 호스트명을 자동으로 읽어 URL을 구성합니다. `"publicUrl"`을 설정하면 자동 감지 URL을 덮어씁니다.
-
-**VPS + rathole**
-
-`TAPFLOW_TUNNEL_TOKEN`을 데이터 디렉터리의 `.env`(기본값 `~/.tapflow/data/.env`)에 적은 뒤 실행합니다:
-
-```sh
-tapflow relay start
-```
-
-`tapflow.config.json`:
-
-```json
-{
-  "tunnel": {
-    "provider": "rathole",
-    "serverAddr": "your-vps.com:2333",
-    "publicUrl": "https://your-vps.com",
-    "ssh": {
-      "host": "your-vps.com",
-      "user": "ubuntu",
-      "keyPath": "~/.ssh/id_ed25519"
-    }
-  }
-}
-```
-
-`ssh` 섹션을 설정하면 tapflow가 SSH로 VPS에 접속해 rathole 서버를 자동으로 관리합니다 — 첫 실행 시 다운로드·설치·시작까지 처리합니다. `ssh`를 생략하면 VPS에 rathole 서버가 이미 실행 중인 것으로 간주합니다.
-
-터널이 연결되면 배너에 공개 URL이 출력됩니다. 터널 연결에 실패해도 릴레이는 계속 동작합니다 — 터널만 사용 불가 상태가 됩니다.
-
-`tunnel` 키 전체는 [설정 파일](/ko/reference/configuration#터널)에 있습니다. 전체 세팅 방법은 [외부 접속](/ko/operate/external-access)을 참고하세요.
-
+모든 `tunnel` 키와 예제는 [터널](/ko/reference/configuration#터널)에서, 전체 설정 방법은 [외부 접속](/ko/operate/external-access)에서 안내합니다.
 
 ## `tapflow agent start`
 
-에이전트만 시작해 릴레이에 연결합니다. 로컬 릴레이를 띄우지 않습니다.
+에이전트만 시작하고 릴레이에 연결합니다. 릴레이는 시작하지 않습니다.
 
 ```sh
 tapflow agent start --relay ws://192.168.x.x:4000 --token tflw_pat_xxxxxxxx
 ```
 
 | 옵션 | 기본값 | 설명 |
-|------|--------|------|
-| `--relay <url>` | config의 `relay.url`, 없으면 `ws://localhost:4000` | 릴레이 WebSocket URL. `tapflow.config.json`에 `relay.url`이 있으면 생략 가능. |
-| `--platform <ios\|android\|all>` | 자동 감지 | 시작할 플랫폼 |
-| `--device <name>` | 전체 기기 | 릴레이에 노출할 기기를 한정. iOS 시뮬레이터는 이름 또는 UDID, Android 에뮬레이터는 AVD 이름 또는 기기 ID |
-| `--token <pat>` | `TAPFLOW_AGENT_TOKEN` 환경변수 | 원격 릴레이가 요구하는 `agent` 스코프 토큰. [에이전트 설정](/ko/operate/agents#원격-릴레이-인증)을 참고하세요. |
+|--------|---------|-------------|
+| `--relay <url>` | [`relay.url`, 없으면 이 컴퓨터](#relay-address) | `ws://` 또는 `wss://`로 시작하는 릴레이 WebSocket 주소. `relay.url`을 `http://` 또는 `https://`로 작성한 경우를 포함해 다른 스킴을 사용하면 `INVALID CONFIG`를 출력하고 중단합니다. 릴레이가 HTTPS로 서비스하더라도 이 컴퓨터의 기본값은 `ws://`이므로 이런 릴레이에는 `--relay wss://localhost:<port>`를 지정하세요. |
+| `--platform <ios\|android\|all>` | 사용 가능한 모든 플랫폼 | iOS는 macOS에서, Android는 `adb`가 `PATH`에 있는 곳에서 사용할 수 있습니다. 알 수 없는 값이면 `UNKNOWN PLATFORM`을 출력하고 중단합니다. |
+| `--device <name>` | 모든 기기 | 이름이나 ID가 정확히 일치하는 기기만 제공합니다. iOS 시뮬레이터의 이름이나 UDID, Android AVD의 이름이나 `avd:<AVD name>`을 지정합니다. |
+| `--token <pat>` | `TAPFLOW_AGENT_TOKEN` | **Agent** 유형 토큰(스코프 `agent`). 릴레이 호스트의 `localhost`를 통하는 연결이 아니면 필요합니다. 옵션이 환경 변수보다 우선합니다. [다른 호스트의 릴레이에 연결](/ko/operate/agents#원격-릴레이-인증)을 참고하세요. |
 
-`--relay`는 `ws://` 또는 `wss://`로 시작해야 합니다. Mac 한 대에서는 플랫폼마다 에이전트를 하나만 실행할 수 있습니다. 같은 플랫폼의 에이전트가 이미 실행 중이면 `AGENT ALREADY RUNNING`을 출력하고 종료합니다. 실행할 수 있는 플랫폼이 없으면 종료 코드 `1`로 끝납니다.
+에이전트를 실행하는 컴퓨터에서는 플랫폼별로 에이전트 하나를 실행합니다. 다음 경우에는 시작하지 않습니다.
 
+| 배너 | 원인 |
+|---|---|
+| `AGENT ALREADY RUNNING` | 이 컴퓨터에서 같은 플랫폼의 에이전트가 실행 중입니다. |
+| `CLAIM LEFT BY ANOTHER ACCOUNT` | 이 Mac의 다른 macOS 계정이 에이전트 점유 정보를 남겼습니다. |
+| `NO PLATFORM AVAILABLE` | 이 컴퓨터에서 두 플랫폼 모두 실행할 수 없습니다. |
+| `<PLATFORM> CONNECTION FAILED` | 첫 번째 플랫폼이 연결하지 못했습니다. 배너에 이유를 표시합니다. |
+
+각 경우 `1`로 종료합니다. 한 플랫폼이 연결된 뒤 다른 플랫폼이 실패하면 경고만 표시하고 연결된 플랫폼은 계속 실행합니다. 에이전트는 Ctrl+C를 누르면 `0`으로, `SIGTERM`을 받으면 `143`으로 종료합니다. 계속 실행하려면 [에이전트 시작](/ko/operate/agents#start-the-agent)을 참고하세요.
 
 ## `tapflow devices`
 
-사용 가능한 시뮬레이터·에뮬레이터 목록을 표시합니다.
+이 컴퓨터에서 부팅되었거나 사용할 수 있는 시뮬레이터와 에뮬레이터를 나열합니다. 기기가 없어도(`NO DEVICES FOUND`) 항상 `0`으로 종료합니다.
 
 ```sh
 tapflow devices
 ```
 
-
 ## `tapflow boot`
 
-이름 또는 UDID로 시뮬레이터 또는 에뮬레이터를 부팅합니다. iOS 시뮬레이터를 먼저 검색한 뒤 Android 에뮬레이터를 검색합니다.
+이름이나 UDID로 시뮬레이터를 부팅하거나 AVD 이름으로 에뮬레이터를 부팅합니다. Android AVD는 `PATH`의 `emulator`로 찾습니다. macOS에서는 그 전에 iOS 시뮬레이터부터 찾습니다.
 
 ```sh
 # iOS
 tapflow boot "iPhone 16 Pro"
 tapflow boot 822F00B0-D9CF-4B78-8EDD-6322974E4079
 
-# Android (에뮬레이터 이름)
+# Android (AVD name)
 tapflow boot Pixel_8
 ```
 
-Android 에뮬레이터는 백그라운드에서 시작됩니다. `tapflow devices`로 상태를 확인하세요.
+Android AVD는 백그라운드에서 시작합니다. 시작 여부는 `tapflow devices`를 실행해 확인하세요. 기기가 이미 부팅되어 있으면 `0`으로 종료합니다. 일치하는 이름이 없으면 `DEVICE NOT FOUND`를 출력하고 `1`로 종료합니다. 시뮬레이터 부팅에 실패해도 `1`로 종료합니다.
 
+`tapflow boot`는 에이전트 없이 기기를 직접 시작하므로 이때는 에이전트가 [Lean 모드](/ko/reference/configuration#lean-mode-에이전트)를 적용하지 않습니다. Lean 모드가 앞서 비활성화한 Android 앱은 에뮬레이터 안에서 계속 비활성화되어 있습니다.
 
 ## `tapflow reset`
 
-모든 시뮬레이터와 에뮬레이터를 종료합니다.
+이 컴퓨터의 모든 iOS 시뮬레이터와 Android 에뮬레이터를 종료합니다. 팀원이 세션에서 쓰고 있는 기기도 종료합니다.
 
 ```sh
 tapflow reset
 ```
 
-실행 전에 확인 프롬프트가 표시됩니다 (`y/N`). `y`를 입력해야 종료가 진행됩니다.
-
+먼저 확인합니다(`[y/N]`). `y`로 시작하는 답변을 입력하면 계속 진행하고 그 밖의 답변을 입력하면 `Aborted.`를 출력합니다. 항상 `0`으로 종료합니다.
 
 ## `tapflow status`
 
-연결된 에이전트, 기기, 활성 세션을 표시합니다.
+릴레이에 연결된 에이전트와 기기를 나열합니다. 어떤 기기가 사용 중인지는 보여 주지 않습니다. 사용 중인 기기도 유휴 상태로 나열하고 활성 세션 수는 `0`으로 표시합니다. 기기를 사용하는 사람을 확인하려면 대시보드를 여세요.
 
 ```sh
 tapflow status
 ```
 
 | 옵션 | 기본값 | 설명 |
-|------|--------|------|
-| `--relay <url>` | config의 `relay.url`, 없으면 `ws://localhost:<local.port>` (기본 4000, config에 `tls` 블록이 있으면 `wss://`) | 릴레이 WebSocket URL. `relay.url`이 다른 주소이면 릴레이 호스트에서 `ws://localhost`로 지정합니다. HTTPS를 사용하는 릴레이라면 `wss://localhost`로 지정합니다. |
+|--------|---------|-------------|
+| `--relay <url>` | [`relay.url`, 없으면 이 컴퓨터](#relay-address) | 릴레이 WebSocket URL. 릴레이 호스트에서 `relay.url`이 다른 주소를 가리키면 로컬 주소를 지정하세요. HTTP 릴레이에는 `ws://localhost:<port>`를, HTTPS로 서비스하는 릴레이에는 `wss://localhost:<port>`를 씁니다. |
 
-::: info 연결 방식
-`tapflow status`는 릴레이에 WebSocket으로 연결해 정보를 가져옵니다. 5초 안에 응답이 없으면 타임아웃됩니다. 토큰을 보내지 않으므로 릴레이는 릴레이 호스트에서 `localhost`로 연결할 때만 응답합니다. `relay.url`이 설정되어 있다면 릴레이 포트에 맞춰 `--relay ws://localhost:4000`을, HTTPS를 사용하는 릴레이라면 `--relay wss://localhost:4000`을 추가합니다. 인증서에는 루프백 주소가 없으므로 루프백 주소(`localhost`, `127.0.0.1`, `[::1]`)로 `wss://` 연결할 때는 릴레이 인증서를 검증하지 않습니다. 다른 주소로 연결할 때는 인증서를 검증합니다.
-:::
+`tapflow status`는 토큰을 보내지 않으므로 릴레이 호스트의 `localhost`를 통하는 요청에만 릴레이가 응답합니다. Docker의 릴레이는 응답할 수 없습니다. 이미지에 CLI가 없고 컨테이너 밖의 CLI는 다른 컴퓨터로 간주하기 때문입니다. 루프백 `wss://` 주소(`localhost`, `127.0.0.1`, `[::1]`)에서는 릴레이 인증서를 검사하지 않으며 다른 주소에서는 검사합니다. 5초 안에 응답이 없으면 연결을 중단하고 `1`로 종료합니다.
 
-출력 예시:
+```text
+  Connecting to ws://localhost:4000…
 
-```
-  ● mac-mini-office  (iOS)
-      ◉  iPhone 16 Pro   ← qa@company.com
+  ● agent  ◉ in use  ○ idle
+
+  ● mac-mini-office.local  (iOS)
+      ○  iPhone 16 Pro
       ○  iPhone 15
 
-  1 agent(s) · 2 device(s) · 1 active session(s)
+  1 agent(s) · 2 device(s) · 0 active session(s)
 ```
-
 
 ## `tapflow logs`
 
-릴레이가 메모리에 보관하는 최근 로그 항목을 출력합니다(기본값: 최근 100줄). 이 버퍼에 기록되는 이벤트는 많지 않습니다. 릴레이의 전체 로그는 릴레이를 실행한 터미널에 출력됩니다.
-
-릴레이는 자기 호스트에만 이 로그를 보여 주므로 이 명령은 릴레이 호스트에서 실행합니다. 다른 머신에서 원격 릴레이를 가리키면 릴레이가 `403`으로 거절하고 CLI는 릴레이 호스트에서 할 일을 안내합니다. Docker로 운영하면 컨테이너 밖의 CLI도 원격으로 취급되니 `docker compose logs`를 쓰세요.
+릴레이가 메모리에 보관하는 최근 로그 항목을 표시합니다. 일부 이벤트만 이곳에 기록하며 릴레이의 전체 출력은 릴레이를 실행하는 터미널이나 서비스에 있습니다.
 
 ```sh
 tapflow logs
 ```
 
 | 옵션 | 기본값 | 설명 |
-|------|--------|------|
-| `--relay <url>` | `http://localhost:<local.port>` (기본 4000) | 이 머신의 릴레이 URL. 릴레이를 다른 포트로 띄웠을 때 지정합니다. `relay.url` 설정은 읽지 않습니다. |
-| `--lines <n>` | `100` | 표시할 로그 줄 수 (최대 500) |
+|--------|---------|-------------|
+| `--relay <url>` | `http://localhost:<local.port>` | 이 컴퓨터의 릴레이. 릴레이가 다른 포트에서 실행 중이면 설정하세요. `relay.url`은 읽지 않습니다. |
+| `--lines <n>` | `100` | 표시할 항목 수, 최대 500개 |
+
+릴레이는 자신의 호스트에만 이 항목을 표시하므로 릴레이 호스트에서 명령을 실행하세요. HTTPS로 서비스하는 릴레이의 로그는 읽을 수 없습니다. 기본으로 일반 HTTP를 보내는데 그 릴레이는 HTTP에 응답하지 않고, `--relay https://localhost:<port>`를 지정하면 인증서에 `localhost`가 없어 인증서 검증에 실패합니다. 대신 터미널이나 서비스 출력을 읽으세요. 다른 컴퓨터에서 실행하면 `403` 응답을 받고 CLI가 릴레이 호스트에서 대신 실행할 명령을 안내합니다. Docker에서는 컨테이너 밖의 CLI를 다른 컴퓨터로 간주하므로 `docker compose logs relay`를 사용하세요. 릴레이에 연결할 수 없거나 릴레이가 거부하면 `1`로 종료합니다.
 
 ## `tapflow flow run`
 
-저장된 플로우 파일을 LLM 없이 재생합니다. 플로우 작성법은 [플로우 레퍼런스](/ko/automation/flows)를 참고하세요.
+AI 모델 없이 저장한 플로우 파일을 재생합니다. 작성 방법은 [플로우 레퍼런스](/ko/automation/flows)를 참고하세요.
+
+기본으로 실행에 사용하는 기기를 먼저 초기화합니다. iOS에서는 테스트 대상 앱뿐 아니라 기기의 모든 앱에 속한 키체인과 일부 개인정보 보호 권한도 초기화하므로 사람이 사용 중인 기기에서는 `--no-reset`을 지정하세요([초기화 대상](#flow-run-reset)).
 
 ```sh
 tapflow flow run .tapflow/flows/login-smoke.yaml
 ```
 
 | 옵션 | 기본값 | 설명 |
-|------|--------|------|
-| `--relay <url>` | `ws://localhost:4000` | 릴레이 WebSocket URL. `relay.url` 설정을 읽지 않습니다. |
-| `--token <token>` | `TAPFLOW_TOKEN` 환경변수, 그다음 [토큰 파일](/ko/ai-agents/mcp-server#token-file) | 원격 릴레이에 접속할 개인 액세스 토큰(PAT). API 유형 토큰(`view, builds:write`)이 필요합니다. |
-| `--session <id>` | — | 대상 세션 ID(MCP 서버의 `list_devices`로 확인). 같은 이름의 기기가 여럿이라 `--device`로 하나를 고를 수 없을 때 씁니다. |
-| `--device <name>` | — | 대상 기기 이름. 꺼져 있으면 부팅합니다. |
-| `--build <id>` | — | 테스트할 빌드 ID. 실행 전에 설치하고 `launchApp` 단계가 이 빌드를 실행합니다. |
-| `--no-install` | — | `--build`를 설치하지 않고 실행. 이미 설치된 빌드로 다시 실행할 때 씁니다. |
-| `--junit <path>` | — | JUnit XML 리포트를 쓸 경로 |
+|--------|---------|-------------|
+| `--relay <url>` | `ws://localhost:4000` | 릴레이 WebSocket URL. `relay.url`과 `TAPFLOW_RELAY_URL`은 읽지 않습니다. |
+| `--token <token>` | `TAPFLOW_TOKEN`, 다음으로 [토큰 파일](/ko/ai-agents/mcp-server#token-file) | 원격 릴레이의 개인 액세스 토큰(PAT). 실행에는 `view`면 충분합니다. 실행을 기록하고 `--build`가 어떤 앱인지 확인하려면 `builds:write`도 필요하며 API 유형 토큰(스코프 `view, builds:write`)에 포함되어 있습니다. |
+| `--session <id>` | — | 대상 세션 ID(MCP 서버의 `list_devices`에서 확인). 이름이 같은 기기가 여럿 있어 `--device`로 하나를 선택할 수 없을 때 사용하세요. |
+| `--device <name>` | — | 이름으로 지정하는 대상 기기. 종료되어 있으면 부팅합니다. |
+| `--build <id>` | — | 테스트할 빌드. 실행 전에 설치하며 `launchApp` 단계에서 실행합니다. |
+| `--no-install` | — | `--build`를 설치하지 않고 실행합니다. 이미 설치된 빌드에서 다시 실행할 때 사용합니다. |
+| `--junit <path>` | — | JUnit XML 보고서를 작성할 경로 |
 | `--artifacts <dir>` | `.tapflow/artifacts` | 실패 스크린샷을 저장할 디렉터리 |
-| `--timeout <seconds>` | `10` | 셀렉터마다 기다리는 기본 시간(초, 최대 2147483.647) |
-| `--service-tier <tier>` | 에이전트 설정 | 기기가 켜질 때 끌 백그라운드 서비스 범위. `stock`(모두 켬), `lean`, `slim`(거의 모두 끔). iOS 18.5 이상. 아래 설명을 참고하세요. |
-| `--keep <features>` | — | `--service-tier`에서 켜 둘 기능(쉼표로 구분). 예: `push,photos` |
-| `--admission-timeout <seconds>` | `600` | Mac이 바빠서 기다리는 최대 시간(초). 바쁜 경우는 같은 Mac에서 다른 기기가 부팅 중일 때, 메모리가 심각하게 부족할 때, 허용된 자동화 기기를 모두 쓰는 중일 때, CPU·메모리 한도를 넘었을 때입니다. 넘으면 종료 코드 `2`로 멈춥니다. |
-| `--no-record` | — | 이 실행을 릴레이에 기록하지 않음 |
-| `--no-reset` | — | 이전 실행이 기기에 남긴 상태를 그대로 둠. 아래 설명을 참고하세요. |
-| `--include-tags <tags>` | — | 이 태그 중 하나라도 있는 플로우만 실행(쉼표로 구분) |
-| `--exclude-tags <tags>` | — | 이 태그 중 하나라도 있는 플로우는 건너뜀(쉼표로 구분). `--include-tags`보다 우선합니다. |
-| `--parallel <n>` | — | 플로우를 릴레이가 고른 기기 최대 `n`대(1~16)에 나눠 실행합니다. 아래 설명을 참고하세요. |
-| `--platform <platform>` | — | `--build` 없이 `--parallel`로 실행할 때의 플랫폼. `ios` 또는 `android` |
-| `--secret <name>` | — | `inputText: { secret: NAME }` 단계가 입력할 수 있는 환경 변수 이름. 여러 개면 반복합니다. [시크릿](/ko/automation/flows#secrets)을 참고하세요. |
+| `--timeout <seconds>` | `10` | 셀렉터당 기본 대기 시간(초, 최대 2147483.647) |
+| `--service-tier <tier>` | 에이전트 설정 | 기기를 부팅할 때 켜는 백그라운드 서비스. `stock`(모두 켬), `lean`, `slim`(거의 모두 끔) 중 하나입니다. 다른 등급으로 실행 중인 기기는 재시작합니다. iOS 18.5 이상에서 사용하며 Android나 이전 런타임에는 영향을 주지 않습니다. [서비스 등급](#flow-run-service-tier)을 참고하세요. |
+| `--keep <features>` | — | `--service-tier`에서 계속 켜 둘 기능(쉼표로 구분). 예: `push,photos` |
+| `--admission-timeout <seconds>` | `600` | 실행이 기기를 하나 받을 때마다 적용되는 대기 시간. 같은 Mac에서 다른 기기를 부팅 중이거나 Mac의 메모리가 심각하게 부족하거나 Mac에서 허용하는 자동화 기기를 모두 사용 중이거나 CPU 또는 메모리 제한을 초과했을 때의 최대 대기 시간(초). 시간이 지나면 `--parallel`이 아닌 실행은 중단하고 종료 코드 `2`를 반환합니다. `--parallel` 실행에서는 그 기기의 몫만 중단합니다. 그 플로우는 다른 기기가 실행할 수 있고 종료 코드는 플로우 결과에 따라 정해집니다. |
+| `--no-record` | — | 릴레이에 실행을 기록하지 않습니다. |
+| `--no-reset` | — | 실행 전 초기화를 건너뜁니다. 빌드를 설치하면 앱과 그 데이터는 여전히 교체됩니다. 다른 서비스 등급을 지정하면 기기는 여전히 재시작합니다. [기기 초기화](#flow-run-reset)를 참고하세요. |
+| `--include-tags <tags>` | — | 지정한 태그 중 하나 이상이 붙은 플로우만 실행합니다(쉼표로 구분). |
+| `--exclude-tags <tags>` | — | 지정한 태그 중 하나라도 붙은 플로우를 건너뜁니다(쉼표로 구분). `--include-tags`보다 우선합니다. |
+| `--parallel <n>` | — | 릴레이가 선택한 최대 `n`대의 기기(1–16)에 플로우를 나누어 실행합니다. [병렬 실행](#flow-run-parallel)을 참고하세요. |
+| `--platform <platform>` | — | `--build` 없이 `--parallel`로 실행할 때 사용할 플랫폼. `ios` 또는 `android`입니다. |
+| `--secret <name>` | — | `inputText: { secret: NAME }` 단계에서 입력할 수 있는 환경 변수. 변수마다 반복해 지정하세요. [시크릿](/ko/automation/flows#secrets)을 참고하세요. |
 
-`--session`과 `--device`를 모두 생략하면 부팅된 기기가 정확히 하나일 때 그 기기를 씁니다. 부팅된 기기가 없거나 여러 대면 환경 오류로 멈춥니다.
+`--parallel`, `--session`, `--device`가 없으면 부팅된 기기가 정확히 하나일 때 그 기기를 사용합니다. 부팅된 기기가 없거나 둘 이상이면 환경 오류로 중단합니다.
 
-`--service-tier slim`으로 실행하면 기기를 켤 때 백그라운드 서비스를 거의 모두 끕니다. 8GB Mac에서 측정했을 때 부팅 중 CPU가 포화된 시간이 `lean`의 20~49초에서 7~14초로 줄었습니다. 그만큼 같은 Mac의 다른 세션이 덜 느려집니다. 대신 푸시, StoreKit, Wallet, 사진, 연락처, 위젯, Spotlight, 기기 안에서 도는 AI 모델도 꺼지므로 앱에 필요한 기능은 `--keep`으로 지정하세요. 지정할 수 있는 기능은 `push`, `storekit`, `app-store`, `universal-links`, `spotlight`, `siri`, `icloud`, `keychain-sync`, `contacts`, `calendar`, `reminders`, `mail`, `photos`, `health`, `homekit`, `imessage`, `widgets`, `wallet`, `maps`, `weather`, `news`, `game-center`, `find-my`, `screen-time`입니다. 이미 다른 범위로 켜져 있는 기기는 요청한 범위로 다시 켭니다. 옵션을 주지 않으면 사람이 기기를 고를 때처럼 에이전트 설정(`agent.lean`)대로 켭니다.
+### 서비스 등급 {#flow-run-service-tier}
 
-플로우를 실행하기 전에 기기를 리셋합니다. 이전 실행이 남긴 상태에서 시작하지 않게 하기 위해서입니다. iOS에서는 릴레이가 빌드의 앱을 알려줄 수 있으면(`builds:write` 스코프가 있는 토큰) 실행이 설치할 빌드를 먼저 삭제하므로 그 앱의 알림·개인정보 권한도 함께 지워집니다. 플로우가 쓰는 다른 앱과, 릴레이가 알려주지 못한 빌드는 데이터만 지웁니다. iOS에서는 키체인, `simctl privacy`가 다루는 개인정보 권한, 페이스트보드, 시뮬레이션 위치도 리셋합니다. 이 항목들은 기기의 모든 앱에 적용되므로 사람이 쓰는 기기를 지정할 때는 이 점을 감안하세요. `simctl keychain add-root-cert`로 추가한 루트 인증서는 그대로 신뢰됩니다. Android에서는 빌드와 플로우가 쓰는 앱의 데이터를 지우고 gRPC로 스트리밍하는 에뮬레이터(기본값)라면 클립보드도 지웁니다. 실행은 리셋한 항목을 출력하고 에이전트나 릴레이가 리셋을 지원하지 않는 버전이면 경고합니다. 기기를 그대로 두려면 `--no-reset`을 주세요.
+`--service-tier slim`은 백그라운드 서비스를 거의 모두 끄고 기기를 부팅하므로 같은 Mac의 다른 세션이 사용할 CPU를 부팅 과정에서 덜 차지합니다. 푸시, StoreKit, Wallet, 사진, 연락처, 위젯, Spotlight, 기기 내 모델도 끄므로 앱에 필요한 기능은 `--keep`으로 지정하세요. 지정할 수 있는 기능은 `push`, `storekit`, `app-store`, `universal-links`, `spotlight`, `siri`, `icloud`, `keychain-sync`, `contacts`, `calendar`, `reminders`, `mail`, `photos`, `health`, `homekit`, `imessage`, `widgets`, `wallet`, `maps`, `weather`, `news`, `game-center`, `find-my`, `screen-time`입니다. 기기가 다른 등급으로 실행 중이면 요청한 등급으로 재시작합니다. 옵션이 없으면 사람이 기기를 선택할 때와 마찬가지로 에이전트 설정(`agent.lean`)에 따라 부팅합니다.
 
-한 Mac에서는 기기를 한 번에 하나씩 부팅합니다. 부팅 중인 기기는 같은 Mac의 다른 세션을 느리게 만들기 때문입니다. 다른 기기가 부팅 중이면 실행은 세션을 놓고 기다렸다가 다시 시도합니다. 기다리는 동안에는 이유를 출력합니다. 사람이 시작한 부팅은 기다리던 실행보다 먼저 진행됩니다.
+### 기기 초기화 {#flow-run-reset}
 
-`--parallel 3`으로 실행하면 릴레이가 플랫폼에 맞는 기기 3대를 골라 이 실행에 붙입니다. 이전 실행이 켜 둔 기기를 먼저 쓰고 모자라면 꺼진 기기를 부팅합니다. 사람이 쓰는 기기나 사람이 돌아올 수 있는 기기는 고르지 않습니다. 각 기기는 리셋(`--no-reset`이 아니면)과 설치를 마친 뒤 남은 플로우를 하나씩 가져가므로 오래 걸리는 플로우가 다른 기기를 붙잡지 않습니다. 플랫폼은 `--build`의 빌드에서 읽고 빌드가 없으면 `--platform`으로 지정합니다. `--device`, `--session`과는 함께 쓸 수 없습니다. 기기를 부팅하거나 빌드를 설치하지 못한 기기, 그리고 플로우 도중 앱이 아닌 이유로 실패한 기기는 실행에서 빠지고 나머지 기기가 계속합니다. 그 플로우는 다시 실행하지 않습니다. 기기별 출력 줄에는 기기 이름이 붙고 JUnit 리포트에는 기기마다 `<testsuite>`가 생깁니다. 아무 기기도 실행하지 못한 플로우는 오류로 기록되고, 실행은 종료 코드 `2`로 끝납니다. 다른 플로우가 앱 문제로 실패했다면 `1`입니다.
+이전 실행이 남긴 상태에서 시작하지 않도록 플로우를 실행하기 전에 기기를 초기화합니다. iOS에서 릴레이가 실행 중에 설치할 빌드의 앱을 식별할 수 있으면(`builds:write` 스코프가 있는 토큰 사용) 먼저 빌드를 제거하며 알림과 개인정보 보호 권한도 함께 제거합니다. 플로우가 `appId`로 지정한 앱과 `--no-install`로 실행한 빌드(제거하지 않음)는 데이터를 지웁니다. 릴레이가 빌드의 앱을 식별할 수 없으면 플로우가 `appId`로 그 앱을 지정한 경우에만 빌드의 데이터를 지웁니다. iOS에서는 기기의 모든 앱에 적용되는 키체인, `simctl privacy`가 관리하는 개인정보 보호 권한, 페이스트보드, 시뮬레이션 위치도 초기화합니다. 따라서 이 초기화를 감수할 수 있을 때만 사람이 사용 중인 기기를 실행 대상으로 지정하세요. `simctl keychain add-root-cert`로 추가한 루트 인증서는 신뢰 상태를 유지합니다. Android에서는 빌드와 플로우에서 지정한 앱의 데이터를 지우고 기본 방식인 gRPC로 스트리밍하는 에뮬레이터라면 클립보드도 지웁니다. 실행 과정에서 초기화한 내용을 출력하며 에이전트나 릴레이 버전이 초기화를 지원하지 않으면 경고합니다. 기기 상태를 유지하려면 `--no-reset`을 지정하세요.
 
-`--build`를 주면 플로우의 `appId`가 그 빌드의 번들 ID와 다른 플로우는 실행하지 않고 건너뜁니다. 태그 옵션에 걸러진 플로우도 건너뜁니다. 건너뛴 플로우는 실패로 세지 않지만 실행된 플로우가 하나도 없으면 기기를 고르기 전에 종료 코드 `2`로 멈춥니다. 자세한 내용은 [실행할 플로우 고르기](/ko/automation/flows#choosing-flows)를 참고하세요.
+### 부팅 대기 {#flow-run-admission}
 
-종료 코드(`0` 통과, `1` 제품 실패, `2` 환경 문제, `130`/`143` 취소)는 CI가 믿고 쓸 수 있는 계약입니다. 각 코드가 다루는 경우는 [플로우 레퍼런스](/ko/automation/flows#exit-codes)에 있습니다.
+Mac에서는 한 번에 기기 하나를 부팅합니다. 부팅 중인 기기가 같은 Mac의 다른 세션을 느리게 만들기 때문입니다. 다른 기기가 부팅 중이면 `flow run`은 점유한 세션을 해제하고 대기 이유를 출력한 뒤 기다렸다가 다시 시도합니다. 사람이 시작한 부팅은 대기 중인 실행보다 먼저 진행합니다.
 
-토큰을 주면 실행 결과를 릴레이에 기록합니다. 기록은 종료 코드를 바꾸지 않습니다. 자세한 내용은 [실행 기록](/ko/automation/flows#run-records)을 참고하세요.
+### 병렬 실행 {#flow-run-parallel}
+
+`--parallel 3`을 지정하면 릴레이가 그 플랫폼의 기기를 최대 세 대 선택해 실행에 할당합니다. 이전 실행에서 켜 둔 기기를 먼저 선택하고 그다음 기기를 부팅합니다. 사람이 사용 중인 기기나 사용을 마쳤지만 아직 돌아올 수 있는 기기는 선택하지 않습니다. 각 기기를 초기화하고(`--no-reset` 사용 시 제외) 빌드를 설치한 뒤 플로우가 남지 않을 때까지 하나씩 실행하므로 느린 플로우는 그 기기만 지연시킵니다. 플랫폼은 `--build`로 지정한 빌드에서 가져오며 빌드가 없으면 `--platform`에서 가져옵니다. `--parallel`은 `--device`나 `--session`과 함께 사용할 수 없습니다. 부팅이나 설치에 실패한 기기 또는 앱 외부의 이유로 플로우가 실패한 기기는 실행에서 빠지고 다른 기기는 계속 진행합니다. 실패한 플로우는 다시 실행하지 않습니다. 각 기기의 출력 줄 앞에는 기기 이름이 붙으며 JUnit 보고서에는 기기마다 `<testsuite>`가 있습니다. 어떤 기기에서도 실행하지 않은 플로우는 오류로 보고하고 종료 코드 `2`로 실행을 마칩니다. 다른 플로우가 앱에서 실패했다면 `1`로 마칩니다.
+
+### 건너뛴 플로우, 종료 코드, 기록 {#flow-run-results}
+
+`--build`를 지정하면 `appId`가 빌드의 bundle ID와 다른 플로우는 실행하지 않고 건너뜁니다. 태그 옵션으로 걸러진 플로우도 건너뜁니다. 건너뛴 플로우는 실패로 세지 않지만 실행할 플로우가 하나도 없으면 기기를 선택하기 전에 종료 코드 `2`로 중단합니다. [실행할 플로우 고르기](/ko/automation/flows#choosing-flows)를 참고하세요.
+
+종료 코드 `0`은 통과, `1`은 제품 실패, `2`는 환경 또는 사용 문제, `130`과 `143`은 취소를 뜻하며 CI에서 이 규약을 신뢰하고 사용할 수 있습니다. 각 코드의 범위는 [종료 코드](/ko/automation/flows#exit-codes)를 참고하세요.
+
+`builds:write` 스코프가 있고 소유자가 Viewer가 아닌 토큰을 사용하면 `--no-record`를 지정하지 않는 한 릴레이에 실행을 기록합니다. 기록 여부는 종료 코드를 바꾸지 않습니다. [실행 기록](/ko/automation/flows#run-records)을 참고하세요.
 
 ## `tapflow flow import`
 
-Maestro 플로우를 tapflow 플로우로 변환합니다. 아무것도 실행하지 않으므로 릴레이가 필요 없습니다.
+Maestro 플로우를 tapflow 플로우로 변환합니다. 아무것도 실행하지 않으며 릴레이도 필요하지 않습니다.
 
 ```sh
 tapflow flow import --from maestro .maestro/
 ```
 
 | 옵션 | 기본값 | 설명 |
-|------|--------|------|
-| `--from <format>` | — | 변환할 플로우의 형식. 필수이며 지금은 `maestro`만 받습니다. |
-| `--out <dir>` | `.tapflow/flows` | 변환한 플로우를 쓸 디렉터리. 작업 디렉터리 안이면서 `.tapflow/import` 밖이어야 하고, 각 플로우는 입력 기준 상대 경로를 그대로 유지합니다. |
-| `--env <KEY=VALUE>` | — | 원본 플로우의 `${KEY}`에 넣을 값. 여러 개면 반복해서 씁니다. Maestro처럼 플로우 자체의 `env`가 이 값보다 우선합니다. |
-| `--overwrite` | — | 같은 플로우를 이전에 가져오며 쓴 플로우와 보고서를 덮어씀. 이 옵션이 없을 때 출력 파일이 이미 있으면 아무것도 쓰기 전에 멈춥니다. 직접 쓴 플로우처럼 가져오기가 쓰지 않은 플로우는 덮어쓰지 않습니다. 이번에 `gap`이 생긴 플로우는 보고서만 바뀌고, 이전 가져오기가 쓴 플로우는 남아 `flow run`이 계속 실행합니다. |
+|--------|---------|-------------|
+| `--from <format>` | — | 변환할 플로우의 형식. 필수입니다. 현재는 `maestro`만 지원합니다. |
+| `--out <dir>` | `.tapflow/flows` | 변환한 플로우를 작성할 위치. 작업 디렉터리 안이어야 하며 `.tapflow/import` 안은 안 됩니다. 각 플로우는 입력을 기준으로 한 상대 경로를 유지합니다. |
+| `--env <KEY=VALUE>` | — | 원본 플로우의 `${KEY}`에 사용할 값. 값이 여러 개면 반복해 지정하세요. Maestro와 마찬가지로 플로우 자체의 `env`가 우선합니다. |
+| `--overwrite` | — | 같은 플로우를 이전에 가져올 때 작성한 플로우 파일과 보고서를 교체합니다. 이 옵션 없이 출력 파일이 이미 있으면 아무것도 쓰기 전에 가져오기를 중단합니다. 직접 작성한 파일은 교체하지 않습니다. 아래 경고를 참고하세요. |
 
-명령에 적은 `.yaml`·`.yml` 파일 하나가 변환할 플로우 하나이고, 디렉터리를 적으면 그 바로 아래의 이런 파일이 각각 플로우 하나입니다. `config.yaml`은 읽지 않으므로 그 안의 `flows` 패턴이나 태그 필터로 대상이 좁혀지지 않습니다. 플로우 옆에 둔 서브플로우도 가져올 플로우를 직접 지정하지 않으면 따로 변환됩니다. `runFlow`로 부르는 서브플로우는 부르는 플로우 안에 펼쳐 넣습니다. 그 디렉터리의 YAML 파일은 모두 Maestro 플로우로 읽으므로, 저장소 루트가 아니라 플로우가 든 디렉터리를 지정하세요.
+명령줄에 지정한 `.yaml` 또는 `.yml` 파일은 각각 변환할 플로우 하나로 취급합니다. 지정한 디렉터리 바로 아래의 같은 형식 파일도 각각 플로우로 취급합니다. `config.yaml`은 읽지 않으므로 `flows` 패턴과 태그 필터로 가져올 범위를 좁히지 않습니다. 가져올 플로우를 직접 지정하지 않으면 플로우 옆에 둔 서브플로우도 독립된 플로우로 변환합니다. `runFlow` 서브플로우는 호출하는 플로우에 인라인으로 포함합니다. 디렉터리의 모든 YAML 파일을 Maestro 플로우로 읽으므로 저장소 루트가 아니라 플로우가 있는 디렉터리를 지정하세요.
 
-플로우마다 `.tapflow/import/`에 보고서를 하나씩 씁니다. 경로는 플로우 파일의 경로를 따르고 `.yaml` 대신 `.report.json`이 붙습니다. `.tapflow/flows/ios/login.yaml`에 쓴 플로우의 보고서는 `.tapflow/import/ios/login.report.json`, `e2e/login.yaml`에 쓴 플로우의 보고서는 `.tapflow/import/e2e/login.report.json`입니다. 플로우 파일은 보고서에 `gap`이 없을 때만 씁니다. 명령 하나가 빠진 플로우는 그 명령이 하던 검증 없이도 통과할 수 있기 때문입니다. 무엇이 변환되고 보고서에 무엇이 담기는지는 [Maestro 플로우 가져오기](/ko/automation/flows#importing-maestro-flows)를 참고하세요.
+각 플로우의 보고서는 `.tapflow/import/` 아래에 플로우 파일과 같은 경로로 작성하되 `.yaml` 대신 `.report.json` 확장자를 사용합니다. 예를 들어 `.tapflow/flows/ios/login.yaml`로 작성한 플로우의 보고서는 `.tapflow/import/ios/login.report.json`에, `e2e/login.yaml`로 작성한 플로우의 보고서는 `.tapflow/import/e2e/login.report.json`에 작성합니다. 보고서에 변환하지 못한 명령이 없을 때만 플로우 파일을 작성합니다. 명령이 빠진 플로우는 그 명령의 어서션 없이도 통과할 수 있기 때문입니다. 변환 대상과 보고서 내용은 [Maestro 플로우 가져오기](/ko/automation/flows#importing-maestro-flows)를 참고하세요.
+
+::: warning 이전 플로우가 남을 수 있습니다
+`--overwrite`로 다시 가져올 때 변환하지 못한 명령이 생긴 플로우는 보고서만 새로 씁니다. 이전에 가져온 플로우 파일은 그대로 남고 `flow run`은 그 이전 버전을 계속 실행합니다. 다시 가져올 때마다 종료 코드와 보고서를 확인하세요.
+:::
 
 | 종료 코드 | 의미 |
-|-----------|------|
-| `0` | 모든 플로우를 변환함 |
-| `1` | `gap`이 있는 플로우가 하나 이상 있음. 어떤 명령인지는 보고서와 출력에 나옵니다. |
-| `2` | 사용법 오류, 없는 입력, `--overwrite` 없이 이미 있는 출력, 가져오기가 쓰지 않은 플로우나 보고서, 같은 경로에 겹치는 출력, 원본 파일을 덮는 출력, 쓰기 실패. 쓰기에 실패하면 그 전에 쓴 파일은 남습니다. |
+|-----------|---------|
+| `0` | 모든 플로우를 변환했습니다. |
+| `1` | 하나 이상의 플로우에 변환하지 못한 명령이 있습니다. 보고서와 출력에서 명령을 확인할 수 있습니다. |
+| `2` | 사용 오류, 누락된 입력, `--overwrite` 없이 이미 존재하는 출력, 가져오기에서 작성하지 않은 플로우나 보고서, 같은 경로의 출력 두 개, 원본 파일과 같은 경로의 출력 또는 쓰기 실패입니다. 쓰기에 실패하면 그 전에 작성한 파일은 남습니다. |
 
 ## `tapflow token set`
 
-MCP 서버와 `tapflow flow run`이 읽는 [토큰 파일](/ko/ai-agents/mcp-server#token-file)에 토큰을 저장합니다. 저장하기 전에 릴레이에 한 번 물어보고 릴레이가 받지 않는 토큰은 저장하지 않습니다.
+MCP 서버와 `tapflow flow run`이 읽는 [토큰 파일](/ko/ai-agents/mcp-server#token-file)에 토큰을 저장합니다. 먼저 릴레이에 확인하며 릴레이가 받아들이지 않는 토큰은 저장하지 않습니다.
 
 ```sh
 tapflow token set --relay wss://tapflow.example.com
 ```
 
 | 옵션 | 기본값 | 설명 |
-|------|--------|------|
-| `--relay <url>` | `TAPFLOW_RELAY_URL` 환경변수, 그다음 `ws://localhost:4000` | 토큰을 쓸 릴레이. MCP 서버와 `flow run`이 접속하는 주소와 같아야 합니다. `relay.url` 설정은 읽지 않습니다. |
+|--------|---------|-------------|
+| `--relay <url>` | `TAPFLOW_RELAY_URL`, 다음으로 `ws://localhost:4000` | 토큰을 사용할 릴레이. MCP 서버와 `flow run`이 연결하는 주소를 사용하세요. `relay.url`은 읽지 않습니다. |
 
-- 터미널에서 실행하면 입력이 보이지 않는 프롬프트로 토큰을 받습니다. CI처럼 터미널이 없으면 stdin의 첫 줄을 읽습니다(`echo "$TOKEN" | tapflow token set`). 명령 인자로는 받지 않습니다.
-- 토큰에 `view` 스코프가 있는지 확인합니다. 실행 기록에 필요한 `builds:write`는 확인하지 않습니다.
-- 같은 릴레이의 토큰은 바꾸고 다른 릴레이의 토큰은 그대로 둡니다. 파일은 본인만 읽을 수 있게(`600`) 만듭니다.
+- 터미널에서는 입력이 표시되지 않는 프롬프트로 토큰을 묻습니다. CI처럼 stdin에 터미널이 없으면 stdin의 첫 줄을 읽습니다(`echo "$TOKEN" | tapflow token set`). 토큰을 인자로 받지는 않습니다.
+- 토큰에 `view` 스코프가 있는지 확인합니다. 실행을 기록하려면 `builds:write`도 필요하지만 이 스코프는 확인하지 않습니다.
+- 같은 릴레이의 토큰은 교체하고 다른 릴레이의 토큰은 유지합니다. 파일은 본인만 읽고 쓸 수 있도록 만듭니다(`600`).
+- 다음 경우 `1`로 종료합니다. 릴레이 주소가 URL이 아닐 때, 릴레이에 연결할 수 없거나 릴레이가 토큰을 거부할 때, 토큰이 없거나 형식이 잘못되었을 때, 파일을 쓸 수 없을 때입니다.
 
 ## `tapflow token status`
 
-토큰 파일에 토큰이 있는 릴레이를 나열하고 각 토큰이 지금도 통하는지 확인합니다. MCP 서버가 기본으로 접속하는 릴레이(`TAPFLOW_RELAY_URL`, 없으면 `ws://localhost:4000`)에는 `← current`를 붙이고 토큰 자체는 출력하지 않습니다. `flow run`은 `TAPFLOW_RELAY_URL`을 읽지 않고 `--relay`만 따릅니다.
+토큰 파일에 토큰이 저장된 릴레이를 나열하고 각 토큰이 여전히 작동하는지 확인합니다. MCP 서버가 기본으로 연결하는 릴레이(`TAPFLOW_RELAY_URL`, 없으면 `ws://localhost:4000`)에는 `← current`를 표시합니다. 토큰은 출력하지 않습니다. 항상 `0`으로 종료합니다.
 
 ```sh
 tapflow token status
 ```
 
 | 옵션 | 기본값 | 설명 |
-|------|--------|------|
-| `--relay <url>` | `TAPFLOW_RELAY_URL` 환경변수, 그다음 `ws://localhost:4000` | `current`로 표시할 릴레이 |
+|--------|---------|-------------|
+| `--relay <url>` | `TAPFLOW_RELAY_URL`, 다음으로 `ws://localhost:4000` | 현재 릴레이로 표시할 릴레이 |
 
 ## `tapflow migrate`
 
-업그레이드 후 이 설치에 필요한 마이그레이션을 한 번에 실행합니다.
+업그레이드한 뒤 이 설치 디렉터리에 필요한 마이그레이션을 모두 실행합니다.
 
 ```sh
 tapflow migrate
 ```
 
-아래 마이그레이션을 하나씩 확인해서 해당하는 것만 목록으로 보여 줍니다.
+적용할 마이그레이션을 나열합니다.
 
-- `data-dir`: 설치 폴더에 데이터가 든 `.tapflow-data/`가 있을 때.
-- `net-filter`: macOS에서 iOS 네트워크 필터가 설치돼 있는데 지금 tapflow 버전보다 오래됐거나, 설치돼 있는데 동작하지 않을 때. 필터는 선택 기능이라서 설치한 적 없는 맥은 건드리지 않습니다.
+- `data-dir`: 설치 디렉터리에 데이터가 들어 있는 `.tapflow-data/`가 있을 때 적용합니다.
+- `net-filter`: macOS에서 iOS 네트워크 필터가 설치되어 있고 다음 중 하나일 때 적용합니다. 현재 tapflow보다 오래되었을 때, 켜지지 않았을 때, 활성화되지 않았을 때입니다. 필터는 선택 사항이므로 설치한 적 없는 Mac은 그대로 둡니다.
 
-터미널에서는 목록을 보여 주고 한 번 묻습니다. 터미널이 없으면(CI, 프로비저닝 스크립트) 목록을 출력하고 묻지 않고 실행합니다. 각 서브커맨드를 따로 실행할 때와 같습니다. 단, `net-filter` 단계는 macOS 승인 때문에 한 번 더 물을 수 있습니다.
+대화형 터미널에서는 목록을 표시하고 한 번 묻습니다. CI나 프로비저닝 스크립트 등 그 밖의 환경에서는 목록을 출력하고 묻지 않고 실행합니다. `net-filter` 단계에서는 macOS 승인을 묻기 위해 중단할 수 있습니다.
 
-마이그레이션은 순서대로 실행하고 하나가 실패하면 나머지는 실행하지 않고 exit code 1로 끝납니다. 할 일이 없으면 exit 0입니다. `.tapflow-data/`와 `.tapflow/data/`가 둘 다 있으면 `data-dir`은 알리기만 하고 건너뜁니다. 어느 쪽에 데이터가 있는지는 사용자만 알 수 있기 때문입니다. 필터 앱은 지워졌는데 확장이 아직 돌고 있을 때도 `net-filter`를 같은 방식으로 건너뜁니다. 이 상태는 `tapflow doctor ios`가 설명합니다.
+마이그레이션은 순서대로 실행합니다. 하나라도 실패하면 나머지를 중단하고 `1`로 종료합니다. 할 일이 없거나 단계를 취소하면 `0`으로 종료합니다. `.tapflow-data/`와 `.tapflow/data/`가 모두 있으면 어느 쪽에 데이터가 있는지 직접 확인해야 하므로 `data-dir`을 보고하고 건너뜁니다. 필터 앱은 삭제했지만 확장 프로그램이 여전히 실행 중일 때도 같은 방식으로 `net-filter`를 보고하고 건너뜁니다. `tapflow doctor ios`에서 이 상태를 설명합니다.
 
-여기서는 `--ignore-running-devices`를 받지 않습니다. 필요하면 `tapflow migrate net-filter --ignore-running-devices`로 실행하세요.
+여기에서는 `--ignore-running-devices`를 사용할 수 없습니다. 대신 `tapflow migrate net-filter --ignore-running-devices`를 실행하세요.
 
 ## `tapflow migrate data-dir`
 
-구 `.tapflow-data/`를 통합 `.tapflow/data/` 레이아웃으로 옮깁니다. 업그레이드 후 한 번 실행하면 되고, 멱등이라 다시 돌려도 안전합니다.
-
-먼저 릴레이를 멈추세요. 릴레이 포트(`local.port` 또는 `TAPFLOW_PORT`)를 무언가 쓰고 있으면 아무것도 옮기지 않고 거부합니다. 옮기는 동안 릴레이가 돌고 있으면 그 뒤에 올라온 빌드가 다시 `.tapflow-data/`에 쌓이기 때문입니다. `tapflow relay start --port`로 다른 포트에 띄운 릴레이는 감지하지 못하므로 직접 멈춰야 합니다.
+이전 형식의 `.tapflow-data/`를 `.tapflow/data/`로 옮깁니다. 업그레이드한 뒤 한 번 실행하세요. 다시 실행해도 안전합니다.
 
 ```sh
 tapflow migrate data-dir
 ```
 
-하는 일:
+먼저 릴레이를 중지하세요. 릴레이 포트(`local.port` 또는 `TAPFLOW_PORT`)에서 수신 중인 프로세스가 있으면 `STOP THE RELAY FIRST`를 출력하고 아무것도 옮기지 않습니다. 이동 중에 릴레이가 실행되면 이후 업로드를 다시 `.tapflow-data/`에 저장하기 때문입니다. `--port`로 다른 포트에서 시작한 릴레이는 감지하지 못하므로 직접 중지하세요.
 
-- `.tapflow-data/`를 `.tapflow/data/`로 원자적 rename 합니다. 파일시스템 rename 한 번이라 복사도, 절반만 옮겨진 상태도 없습니다.
-- `tapflow.config.json`의 `local.dataDir`이 구 기본값 `.tapflow-data`를 가리키면 다시 써줍니다. 커스텀 경로는 건드리지 않습니다.
-- `.tapflow/data/`와 `.tapflow/artifacts/`를 `.gitignore`에 추가해 옮긴 비밀이 git에 올라가지 않게 합니다.
+명령은 다음 작업을 합니다.
 
-이 명령을 안 돌려도 기존 설치는 그대로 동작합니다. 지정된 `local.dataDir`은 존중되고, config 없는 기본 설치는 `.tapflow-data/`를 계속 읽습니다. 두 경로가 서로 다른 파일시스템에 있거나 둘 다 이미 존재하면, 명령은 추측하지 않고 멈춘 뒤 수동 단계를 안내합니다. config는 옮기기 전에 먼저 고치고 옮기기에 실패하면 되돌립니다. 되돌리지도 못하면 원래대로 적어야 할 값을 출력합니다.
+- 파일을 복사하거나 일부만 옮긴 상태를 남기지 않고 파일시스템의 rename 한 번으로 `.tapflow-data/`를 `.tapflow/data/`로 옮깁니다.
+- `tapflow.config.json`의 `local.dataDir` 값이 정확히 `.tapflow-data`이면 새 위치를 가리키도록 바꿉니다. 다른 값은 그대로 둡니다. 그중 `./.tapflow-data`처럼 예전 디렉터리를 다르게 쓴 값은 직접 고치세요. 그대로 두면 릴레이가 예전 위치에서 빈 데이터베이스로 시작합니다. 다른 디렉터리를 가리키는 값은 고칠 필요가 없습니다.
+- `.gitignore`에 `.tapflow/data/`와 `.tapflow/artifacts/`를 추가합니다. `.gitignore`가 없으면 git 저장소 안에서만 만듭니다.
+
+마이그레이션하지 않아도 기존 설치 디렉터리는 계속 작동합니다. 직접 설정한 `local.dataDir`을 따르며 설정 파일이 없는 설치 디렉터리에서는 계속 `.tapflow-data/`를 읽습니다. 두 경로가 서로 다른 파일시스템에 있거나 이미 둘 다 존재하면 명령을 중단하고 직접 할 작업을 출력합니다. 이동 전에 설정 파일을 다시 작성하고 이동에 실패하면 복원합니다. 복원할 수 없으면 되돌려 설정할 값을 출력합니다. `--ignore-running-devices`는 사용할 수 없습니다.
 
 ## `tapflow migrate net-filter`
 
-tapflow가 iOS 네트워크 필터를 싣기 전에 설정한 맥에 그 필터를 설치합니다. macOS 전용입니다.
+설정을 마친 Mac에 iOS 네트워크 필터를 설치하거나 업데이트합니다. macOS에서만 사용할 수 있으며 다른 OS에서는 `NOTHING TO MIGRATE`를 출력합니다. 새 Mac에서는 `tapflow setup ios`가 필터를 설치합니다. 승인과 복구를 포함한 전체 절차는 [iOS 네트워크 확장](/ko/operate/network-extension)을 참고하세요.
 
 ```sh
 tapflow migrate net-filter
-```
-
-`tapflow setup ios`도 필터를 설치하지만, setup은 맥을 새로 준비할 때 돌리는 명령입니다. 이미 설정을 마친 맥은 setup을 다시 돌릴 이유가 없어서, 확장이 `node_modules`에만 들어오고 맥에는 올라가지 않습니다. 이 명령이 그 자리를 맡고, setup에서 필터 설치를 거절한 경우에도 같습니다.
-
-`@tapflowio/ios-agent`와 함께 온 서명된 확장을 `/Applications`로 복사하고 macOS에 활성화를 요청합니다. 승인은 그 맥 앞에서 **시스템 설정 → 일반 → 로그인 항목 및 확장 프로그램 → 네트워크 확장**에서 합니다. macOS가 명령행 대체를 제공하지 않으므로, 승인을 기다리는 중이면 명령이 그렇게 알려줍니다.
-
-**승인 화면은 설치 전에 묻고 기다리는 동안 엽니다.** 이 맥에 승인된 tapflow 확장(`[activated enabled]`)이 없으면 macOS가 승인을 물을 것이므로 대화형 터미널에서는 설치를 시작하기 전에 승인 화면을 열어줄지 묻습니다. 질문에는 필터를 켤 때 맥에 이미 열려 있던 연결이 끊길 수 있다는 내용도 들어 있습니다. SSH 세션도 여기 포함됩니다. 동의하면 `systemextensionsctl list`에 요청이 `waiting for user`로 나타나는 즉시 화면을 엽니다. 이미 대기 중인 요청에는 macOS가 승인 창을 다시 띄우지 않으므로 다시 실행할 때는 이 화면이 유일한 안내입니다. 기기 확인은 이 질문 뒤에 합니다. 이 질문에서 Ctrl-C나 Esc를 누르면 아무것도 설치하지 않고 멈춥니다.
-
-**승인이 늦어도 같은 실행에서 끝까지 갑니다.** 설치는 승인을 2분까지 기다리고 그 안에 켜지면 그대로 끝납니다. 켜지지 않았으면 명령이 최대 2분 더 기다립니다. 그 안에 켜지면 필터를 켜고 실제로 도는지 확인합니다. 미리 묻지 않았다면 이때 화면을 열지 묻습니다. 이미 승인된 확장을 교체할 때처럼 macOS가 묻지 않을 것으로 보인 경우입니다. 켤 때 macOS가 네트워크 콘텐츠 필터링을 허용할지 물으면 허용하세요.
-
-**화면이 열렸다고 말하지 않습니다.** 창이 떴는지 명령이 알 방법이 없어서 경로를 함께 보여줍니다. 아무것도 뜨지 않으면 그 경로로 직접 가세요.
-
-**명령이 직접 켤 때는 켜기 직전에 기기를 다시 확인합니다.** 더 기다린 2분 동안 누군가 시뮬레이터를 부팅했을 수 있기 때문입니다. 찾으면 필터를 켜지 않고 멈추며 필터가 꺼진 상태라면 그것도 알려줍니다. `--ignore-running-devices`를 줬다면 다시 확인하지 않습니다. 처음 2분 안에 승인되면 확장이 스스로 필터를 켜므로 기기 확인은 설치를 시작할 때의 한 번뿐입니다.
-
-대화형 터미널이 아니면 묻지 않습니다. stdin과 stdout이 모두 터미널이어야 대화형으로 봅니다. 이때와 제안을 거절했을 때는 처음 2분 안에 직접 승인하지 않는 한 승인 대기 상태로 끝납니다. 거절한 제안은 다시 묻지 않습니다. 더 기다린 2분 안에 켜지지 않았을 때도 같습니다. 그러면 승인한 뒤 명령을 다시 실행하라고 안내하고 다시 실행하면 필터가 켜집니다.
-
-**자기가 싣고 온 것보다 새 필터는 교체하지 않고 거부합니다.** `/Applications`의 앱은 맥 전역에 하나인데 각 설치는 자기 의존성 기준으로 판단하므로, 옛 체크아웃이 새 에이전트가 기대는 필터를 덮어쓰는 일을 막습니다.
-
-**기기를 쓰고 있으면 거부합니다.** 필터를 교체하는 동안 맥의 새 연결이 끊기는데, 그 영향을 받는 사람이 명령을 실행한 사람과 같으리라는 보장이 없습니다. 부팅된 시뮬레이터, 붙어 있는 에뮬레이터, `:4000`에서 서비스 중인 릴레이가 모두 여기 해당합니다. 무엇을 찾았는지 알려주고 멈춥니다.
-
-```sh
 tapflow migrate net-filter --ignore-running-devices
 ```
 
-이러면 그래도 교체합니다. 이 옵션은 `net-filter` 것입니다. `tapflow migrate data-dir`은 무시하지 않고 거부합니다.
+`@tapflowio/ios-agent`에 포함된 서명된 확장 프로그램을 `/Applications`에 복사하고 macOS에 활성화를 요청합니다. macOS가 Mac의 **System Settings → General → Login Items & Extensions → Network Extensions**에서 승인을 요청합니다. 명령으로는 승인할 수 없습니다.
 
-**필터를 먼저 껐다가 끝나면 다시 켭니다.** 콘텐츠 필터는 시뮬레이터 것만이 아니라 맥의 모든 새 연결 앞에 있습니다. 필터가 켜져 있는 상태에서 멈추면 macOS는 검사받지 않은 트래픽을 흘려보내는 대신 전부 막습니다. 새 연결은 즉시 `No route to host`로 실패합니다. 필터를 먼저 경로에서 빼면 그 상태가 생기지 않습니다.
+- **설치 전**: 시뮬레이터가 부팅되어 있거나 에뮬레이터가 연결되어 있거나 릴레이가 포트 4000에서 서비스 중이면 설치를 거부합니다(`DEVICES ARE IN USE`). 필터를 켜면 Mac에서 새 연결이 중단되기 때문입니다. `--ignore-running-devices`를 지정하면 설치를 진행합니다. Mac에 설치된 필터가 이 tapflow에 포함된 버전보다 새 버전이면 교체를 거부합니다(`MIGRATION REFUSED`). `/Applications`에는 Mac 전체가 공유하는 복사본이 하나뿐이기 때문입니다.
+- **Mac에 활성화된 tapflow 확장 프로그램이 없는 경우**: 대화형 터미널에서는 macOS가 요청할 때 승인 화면을 열지 먼저 묻습니다. 이 질문에서는 필터를 켜면 SSH를 포함해 열려 있는 연결이 끊길 수 있다고 안내합니다. 질문에서 Ctrl+C 또는 Esc를 누르면 아무것도 설치하지 않고 `0`으로 종료합니다.
+- **승인**: 승인할 때까지 최대 2분을 기다립니다.
+  - 그 안에 승인하면 필터를 켜고 설치를 마칩니다.
+  - 대화형 터미널에서 아직 승인하지 않았다면 앞서 묻지 않은 경우 승인 화면을 열지 묻고 최대 2분 더 기다립니다. 이때 승인하면 기기를 다시 확인하고(`--ignore-running-devices` 사용 시 제외) 필터를 켭니다.
+  - 그 밖의 경우(승인 화면 열기를 거절했거나 대화형 터미널에서 실행하지 않았거나 추가 2분이 지난 경우)에는 `APPROVAL NEEDED`로 마칩니다. 확장 프로그램을 승인하고 명령을 다시 실행하세요.
+- **교체**: 설치된 필터를 교체할 때는 먼저 필터를 끄므로 교체 중에도 Mac에서 새 연결을 사용할 수 있습니다. 명령이 도중에 실패해 필터가 꺼진 상태로 남으면 그 사실을 안내합니다. 이때 Mac의 네트워크는 작동하지만 명령을 다시 실행할 때까지 iOS 네트워크 제어는 작동하지 않습니다. 확장 프로그램을 교체한 뒤에는 보통 재시동해야 작업이 끝납니다(`RESTART TO FINISH`).
+- **확인**: 필터가 실행 중이라고 보고할 때까지 최대 30초를 기다립니다. 아무 보고가 없으면 `INSTALLED, BUT NOTHING IS FILTERING YET`를 출력하고 `1`로 종료합니다. 보통 필터가 아직 시작 중인 상태이며 잠시 뒤 `tapflow doctor ios`에서 확인할 수 있습니다. Mac에서 새 연결이 작동하지 않으면 [필터 교체 중 Mac의 네트워크가 끊긴 경우](/ko/operate/network-extension#network-lost-on-replace)를 참고하세요.
 
-앱을 `/Applications`로 복사하기 **전에** 끕니다. 확장을 활성화하기 전만이 아닙니다. 두 단계 모두 필터를 멈추기 때문입니다. 앱을 복사하면 macOS가 알아서 필터 세션을 다시 시작합니다. 복사가 끝나면 방금 복사한 바이너리로 한 번 더 끕니다. 활성화를 막는 관문은 그쪽입니다.
+| 결과 | 종료 코드 | 할 일 |
+|---|---|---|
+| `NETWORK FILTER INSTALLED`, `ALREADY UP TO DATE` | `0` | 할 일이 없습니다. |
+| `APPROVAL NEEDED` | `0` | 확장 프로그램을 승인한 뒤 명령을 다시 실행해 필터를 켜세요. |
+| `RESTART TO FINISH` | `0` | Mac을 재시동하세요. |
+| `INSTALLED, BUT NOTHING IS FILTERING YET` | `1` | 잠시 뒤 `tapflow doctor ios`를 실행하세요. |
+| `DEVICES ARE IN USE`, `MIGRATION REFUSED`, 실패 | `1` | 배너의 안내를 따르세요. |
 
-명령이 도중에 실패하면 필터가 꺼진 채로 남았는지 알려줍니다. 그 상태에서 맥의 네트워크는 정상이고 iOS 네트워크 제어만 안 됩니다. 명령을 다시 돌리면 켜집니다.
-
-**필터가 실제로 돌기 시작했는지 확인한 뒤에 성공을 말합니다.** 확장을 설치할 때 macOS가 답하는 것은 "거절하지 않았다"이지 "동작한다"가 아닙니다. 설정은 그 뒤에 필터에게 전달되고 아무것도 돌아오지 않습니다. 그래서 최대 30초까지 지켜보다가 필터가 나타나면 바로 끝냅니다. `tapflow setup ios`가 필터를 설치할 때도 같습니다.
-
-나타나지 않으면 그렇게 말하고 **0이 아닌 코드로 종료합니다.** 설정은 켜져 있는데 아무도 답하지 않는 상태이기 때문입니다. 대개는 아직 기동 중이고 잠시 뒤 `tapflow doctor ios`가 정상이라고 답합니다. 맥의 새 연결이 멈췄다면 [문제 해결](/ko/operate/network-extension#network-lost-on-replace)을 보세요. 해법은 `--off`로 필터를 경로에서 빼는 것입니다.
-
-끝나고 `tapflow doctor ios`로 맥이 어떤 상태가 됐는지 확인하세요.
+`APPROVAL NEEDED`와 `RESTART TO FINISH`는 설치가 끝나기 전에 `0`으로 종료합니다. 새 필터가 아직 승인되지 않았거나 재시동할 때까지 이전 버전이 계속 동작합니다. 스크립트에서 `0`을 새 필터가 동작한다는 뜻으로 판단하지 마세요. 작업이 끝나면 `tapflow doctor ios`로 필터 상태를 확인하세요.
 
 ## 관련 문서 {#related}
 
-- [빠른 시작](/ko/get-started/quick-start): 처음 설치할 때 명령을 실행하는 순서
-- [설정 파일](/ko/reference/configuration): 명령이 읽는 설정 파일과 환경 변수
-- [문제 해결](/ko/troubleshooting): `tapflow doctor`나 명령이 실패할 때
+- [빠른 시작](/ko/get-started/quick-start): 처음 설치할 때 명령을 실행하는 순서를 안내합니다.
+- [설정 파일](/ko/reference/configuration): 명령이 읽는 설정 파일과 환경 변수를 안내합니다.
+- [문제 해결](/ko/troubleshooting): 증상을 찾거나 릴레이 로그를 확인하는 방법을 안내합니다.

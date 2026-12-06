@@ -53,9 +53,42 @@ What the Compose file sets:
 
 - **The volume.** The relay keeps its database (accounts, tokens, apps, builds), uploaded files, the key that signs logins and an optional `.env` in `/app/.tapflow/data`. The `tapflow-data` volume keeps them when the container is replaced, for example by `docker compose down` and `up`, or by an image update. With neither a named volume nor a host directory such as `./data` mounted there, the relay starts with no builds, accounts or tokens after `docker compose down` and `up`.
 - **`TAPFLOW_RELAY_URL`.** The relay's own address (`relay.url`), here the `http://` address teammates type in the browser. The relay puts it in the links it emails, such as invitations and password resets. Without it those links point to `http://localhost:4000`, which opens the recipient's own computer. Set it as an environment variable: a `tapflow.config.json` in the volume is not read.
-- **`TAPFLOW_ADMIN_EMAIL` and `TAPFLOW_ADMIN_PASSWORD`.** In a container, the browser cannot create the first Admin account, so the relay creates it from these variables as it starts, on an install with no Admin yet. Once the account exists, the relay ignores both, so you can unset the password in your shell or remove both lines.
+- **`TAPFLOW_ADMIN_EMAIL` and `TAPFLOW_ADMIN_PASSWORD`.** In a container, the browser cannot create the first Admin account, so the relay creates it from these variables as it starts, on an install with no Admin yet. Once the account exists, the relay ignores both, so you can unset the password in your shell or remove both lines. Do not write the password itself into the Compose file, where anyone who can read the file has it.
 
-Docker reads the environment variables when it creates the container. After changing a variable, run `docker compose up -d`, because `docker restart` keeps the old values. To pass the password without your shell, see [Configuration](/reference/configuration#create-the-first-admin-account-in-a-docker-container-tapflow-admin-email).
+Docker reads the environment variables when it creates the container. After changing a variable, run `docker compose up -d`, because `docker restart` keeps the old values. Compose also takes `TAPFLOW_ADMIN_PASSWORD` from a `.env` file beside `docker-compose.yml`. How the relay treats the two variables is in [Configuration](/reference/configuration#create-the-first-admin-account-in-a-docker-container-tapflow-admin-email).
+
+### Keep the password in the relay's own .env {#admin-password-env}
+
+To keep the password out of your shell and the Compose file, put both variables in the `.env` the relay reads from its data volume (`/app/.tapflow/data/.env` in the container).
+
+1. Remove the `TAPFLOW_ADMIN_EMAIL` and `TAPFLOW_ADMIN_PASSWORD` lines from `environment:`, then run `docker compose up -d`. A variable Compose sets, even to an empty value, wins over the file. With neither variable, the relay starts with no account. If an earlier attempt left `TAPFLOW_ADMIN_*` lines in the volume's `.env`, the relay creates that account in this step and ignores the lines you add later; remove them before `docker compose up -d`, without starting the relay:
+
+   ```sh
+   docker compose run --rm relay sed -i '/^TAPFLOW_ADMIN_/d' /app/.tapflow/data/.env
+   ```
+
+2. Add the lines from inside the container, so the file belongs to the container's user (`node`) and only that user can read it. The command sets the file's mode to `600` before anything is written, and appends to a file that already exists, such as one holding SMTP settings. Type the two lines with your own email, and your own password of at least 8 characters between the quotes, then press Ctrl+D:
+
+   ```sh
+   docker compose exec relay sh -c 'umask 077 && touch /app/.tapflow/data/.env && chmod 600 /app/.tapflow/data/.env && echo >> /app/.tapflow/data/.env && cat >> /app/.tapflow/data/.env'
+   ```
+
+   ```ini
+   TAPFLOW_ADMIN_EMAIL=admin@yourteam.com
+   TAPFLOW_ADMIN_PASSWORD=''
+   ```
+
+   Keep the quotes: without them, everything from a `#` on is dropped as a comment. A single quote inside the password ends the value early, so choose a password without one.
+
+3. Run `docker compose restart relay`. The relay reads the file as it starts and creates the account; `docker compose logs relay` shows `Created the first admin account for admin@yourteam.com from the environment.`
+
+The relay skips a file that `node` cannot read, without saying it could not read it. A file other users can read still works, with a warning at every start:
+
+```text
+/app/.tapflow/data/.env is readable by other users (mode 644). Run: chmod 600 /app/.tapflow/data/.env
+```
+
+Once the account exists, the relay ignores both lines, so you can delete them from the file.
 
 ## Back up the volume {#data-volume}
 
