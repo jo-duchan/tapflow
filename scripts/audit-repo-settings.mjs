@@ -74,7 +74,10 @@ export function makeReader(repo, api = gh) {
     if (check.ruleset) {
       const found = api(`repos/${repo}/rulesets`).filter((r) => r.name === check.ruleset)
       if (found.length !== 1) throw new Error(`expected one ruleset named ${check.ruleset}, found ${found.length}`)
-      return api(`repos/${repo}/rulesets/${found[0].id}`)
+      const ruleset = api(`repos/${repo}/rulesets/${found[0].id}`)
+      // GitHub leaves the field out for a caller who cannot administer the repo: unreadable, not drift.
+      if (!('bypass_actors' in ruleset)) throw new Error(`ruleset ${check.ruleset} came back without bypass_actors: needs an admin login`)
+      return ruleset
     }
     return api(check.api.replace('{repo}', repo))
   }

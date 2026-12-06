@@ -64,6 +64,10 @@ describe('diff', () => {
     unattributed.rules[2].parameters.require_extra_approval_for_unattributed_changes = false
     expect(diff(expected, unattributed).map((p) => p.path)).toEqual(['rules[2]'])
 
+    const onCreate = liveMain()
+    onCreate.rules[3].parameters.do_not_enforce_on_create = true
+    expect(diff(expected, onCreate).map((p) => p.path)).toEqual(['rules[3]'])
+
     const off = liveMain()
     off.enforcement = 'evaluate'
     expect(diff(expected, off)).toEqual([{ path: 'enforcement', expected: 'active', actual: 'evaluate' }])
@@ -139,6 +143,12 @@ describe('audit', () => {
     widened.bypass_actors.push({ actor_id: 4, actor_type: 'RepositoryRole', bypass_mode: 'always' })
     const [r] = audit([check('protect-main')], makeReader('o/r', (p) => (p === 'repos/o/r/rulesets/1' ? widened : api(p))))
     expect(r.problems.map((p) => p.path)).toEqual(['bypass_actors'])
+  })
+
+  it('a ruleset read without admin rights is unreadable, not drift', () => {
+    const { bypass_actors: _hidden, ...anonymous } = liveMain()
+    const [r] = audit([check('protect-main')], makeReader('o/r', (p) => (p === 'repos/o/r/rulesets/1' ? anonymous : api(p))))
+    expect(r.error).toMatch(/needs an admin login/)
   })
 
   it('an unreadable setting or a missing ruleset is an error, never a pass', () => {
