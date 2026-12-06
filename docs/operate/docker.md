@@ -61,11 +61,16 @@ Docker reads the environment variables when it creates the container. After chan
 
 To keep the password out of your shell and the Compose file, put both variables in the `.env` the relay reads from its data volume (`/app/.tapflow/data/.env` in the container).
 
-1. Remove the `TAPFLOW_ADMIN_EMAIL` and `TAPFLOW_ADMIN_PASSWORD` lines from `environment:`, then run `docker compose up -d`. A variable Compose sets, even to an empty value, wins over the file. With neither variable, the relay starts with no account.
-2. Add the lines from inside the container, so the file belongs to the container's user (`node`) and only that user can read it. The command appends to a file that already exists, such as one holding SMTP settings, and sets its mode to `600`. Type the two lines with your own email, and your own password of at least 8 characters between the quotes, then press Ctrl+D:
+1. Remove the `TAPFLOW_ADMIN_EMAIL` and `TAPFLOW_ADMIN_PASSWORD` lines from `environment:`, then run `docker compose up -d`. A variable Compose sets, even to an empty value, wins over the file. With neither variable, the relay starts with no account. If an earlier attempt left `TAPFLOW_ADMIN_*` lines in the volume's `.env`, the relay creates that account in this step and ignores the lines you add later; remove them before `docker compose up -d`, without starting the relay:
 
    ```sh
-   docker compose exec relay sh -c 'umask 077 && echo >> /app/.tapflow/data/.env && cat >> /app/.tapflow/data/.env && chmod 600 /app/.tapflow/data/.env'
+   docker compose run --rm relay sed -i '/^TAPFLOW_ADMIN_/d' /app/.tapflow/data/.env
+   ```
+
+2. Add the lines from inside the container, so the file belongs to the container's user (`node`) and only that user can read it. The command sets the file's mode to `600` before anything is written, and appends to a file that already exists, such as one holding SMTP settings. Type the two lines with your own email, and your own password of at least 8 characters between the quotes, then press Ctrl+D:
+
+   ```sh
+   docker compose exec relay sh -c 'umask 077 && touch /app/.tapflow/data/.env && chmod 600 /app/.tapflow/data/.env && echo >> /app/.tapflow/data/.env && cat >> /app/.tapflow/data/.env'
    ```
 
    ```ini

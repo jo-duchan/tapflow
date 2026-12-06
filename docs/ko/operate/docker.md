@@ -63,11 +63,16 @@ Docker는 컨테이너를 만들 때 환경 변수를 읽습니다. 변수를 �
 
 비밀번호를 셸과 Compose 파일에 남기고 싶지 않으면 두 변수를 릴레이가 데이터 볼륨에서 읽는 `.env`(컨테이너 안의 `/app/.tapflow/data/.env`)에 넣으세요.
 
-1. `environment:`에서 `TAPFLOW_ADMIN_EMAIL`과 `TAPFLOW_ADMIN_PASSWORD` 줄을 지우고 `docker compose up -d`를 실행합니다. Compose가 설정한 변수는 빈 값이라도 파일보다 우선합니다. 두 변수가 모두 없으면 릴레이는 계정 없이 시작합니다.
-2. 컨테이너 안에서 줄을 추가하세요. 그래야 파일이 컨테이너 사용자(`node`)의 것이 되고 그 사용자만 읽을 수 있습니다. 이 명령은 SMTP 설정이 들어 있는 파일처럼 이미 있는 파일에는 내용을 덧붙이고 권한을 `600`으로 바꿉니다. 아래 명령을 실행한 뒤 두 줄을 입력하고 Ctrl+D를 누르세요. 이메일은 본인 것으로, 비밀번호는 따옴표 안에 직접 정한 8자 이상의 값으로 쓰세요.
+1. `environment:`에서 `TAPFLOW_ADMIN_EMAIL`과 `TAPFLOW_ADMIN_PASSWORD` 줄을 지우고 `docker compose up -d`를 실행합니다. Compose가 설정한 변수는 빈 값이라도 파일보다 우선합니다. 두 변수가 모두 없으면 릴레이는 계정 없이 시작합니다. 이전 시도에서 볼륨의 `.env`에 `TAPFLOW_ADMIN_*` 줄이 남아 있으면 이 단계에서 그 계정이 만들어지고 나중에 추가한 줄은 무시됩니다. `docker compose up -d` 전에 릴레이를 시작하지 않은 채 지우세요.
 
    ```sh
-   docker compose exec relay sh -c 'umask 077 && echo >> /app/.tapflow/data/.env && cat >> /app/.tapflow/data/.env && chmod 600 /app/.tapflow/data/.env'
+   docker compose run --rm relay sed -i '/^TAPFLOW_ADMIN_/d' /app/.tapflow/data/.env
+   ```
+
+2. 컨테이너 안에서 줄을 추가하세요. 그래야 파일이 컨테이너 사용자(`node`)의 것이 되고 그 사용자만 읽을 수 있습니다. 이 명령은 내용을 쓰기 전에 파일 권한을 `600`으로 바꿉니다. SMTP 설정이 들어 있는 파일처럼 이미 있는 파일에는 내용을 덧붙입니다. 아래 명령을 실행한 뒤 두 줄을 입력하고 Ctrl+D를 누르세요. 이메일은 본인 것으로, 비밀번호는 따옴표 안에 직접 정한 8자 이상의 값으로 쓰세요.
+
+   ```sh
+   docker compose exec relay sh -c 'umask 077 && touch /app/.tapflow/data/.env && chmod 600 /app/.tapflow/data/.env && echo >> /app/.tapflow/data/.env && cat >> /app/.tapflow/data/.env'
    ```
 
    ```ini
