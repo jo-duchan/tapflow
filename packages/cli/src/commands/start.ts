@@ -139,6 +139,9 @@ export async function cmdStart(opts: StartOptions): Promise<void> {
   }
 
   const agents: Array<{ disconnect(): void }> = []
+  // Set by the first signal. A connect still in flight then is not pushed but disconnected when it resolves,
+  // and no further platform is started: the cleanup above has already run, so it would never reach them.
+  let shuttingDown = false
 
   // SIGTERM too (`kill`, a process manager): without it node dies without disconnecting, and every device's UI-tree
   // runner (a detached xcodebuild, about 650 MB each) outlives it. Registered before connecting, and reading `agents`
@@ -148,6 +151,7 @@ export async function cmdStart(opts: StartOptions): Promise<void> {
   const shutdown = tunnelExitHandlers({
     tunnel: () => tunnel,
     cleanup: () => {
+      shuttingDown = true
       stopTls?.()
       agents.forEach((a) => a.disconnect())
     },
@@ -157,14 +161,21 @@ export async function cmdStart(opts: StartOptions): Promise<void> {
 
   // ── 5. Connect each registered platform ──────────────────────────────────
   for (const platform of platformsToRun) {
+    if (shuttingDown) break
     const spinner = createSpinner(`Connecting ${platform} agent…`)
     spinner.start()
     try {
       const agent = await AgentRegistry.connect(platform, relayUrl, { deviceFilter: opts.device, lean: config.agent.lean })
       spinner.stop(true)
+      if (shuttingDown) {
+        agent.disconnect()
+        break
+      }
       agents.push(agent)
     } catch (e) {
       spinner.stop(false)
+      // The signal handler owns the exit code and is waiting for the tunnel; a failed connect must not exit under it.
+      if (shuttingDown) break
       if (agents.length > 0) {
         console.log(`  ⚠  ${platform}: ${(e as Error).message}`)
       } else {

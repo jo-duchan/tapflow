@@ -341,7 +341,8 @@ describe('cmdStart', () => {
 
     it('a second SIGINT while the tunnel is stopping exits at once with the same code', async () => {
       vi.mocked(config).tunnel = { provider: 'tailscale' }
-      mockTunnel.stop.mockReturnValue(new Promise<void>(() => {}))
+      let finishStop!: () => void
+      mockTunnel.stop.mockReturnValue(new Promise<void>((resolve) => { finishStop = resolve }))
       const onSpy = vi.spyOn(process, 'on')
       const exit = vi.spyOn(process, 'exit').mockImplementation(() => undefined as never)
 
@@ -349,7 +350,7 @@ describe('cmdStart', () => {
 
       const call = onSpy.mock.calls.find(([event]) => event === 'SIGINT')
       const handler = call![1] as () => Promise<void>
-      void handler()
+      const first = handler()
       await Promise.resolve()
       expect(exit).not.toHaveBeenCalled()
 
@@ -357,6 +358,32 @@ describe('cmdStart', () => {
       expect(exit).toHaveBeenCalledExactlyOnceWith(0)
       expect(mockTunnel.stop).toHaveBeenCalledOnce()
       expect(iosDisconnectSpy).toHaveBeenCalledOnce()
+      // Let the first handler finish while the exit mock is still installed, so its fallback timer is cleared.
+      finishStop()
+      await first
+    })
+
+    it('an agent that finishes connecting during shutdown is disconnected, and no further platform is started', async () => {
+      vi.mocked(config).tunnel = { provider: 'tailscale' }
+      let finishConnect!: () => void
+      iosConnectSpy.mockReturnValue(new Promise((resolve) => { finishConnect = () => resolve({ disconnect: iosDisconnectSpy }) }))
+      const onSpy = vi.spyOn(process, 'on')
+      const exit = vi.spyOn(process, 'exit').mockImplementation(() => undefined as never)
+
+      const starting = cmdStart({})
+      await vi.waitFor(() => expect(iosConnectSpy).toHaveBeenCalled())
+      const handler = onSpy.mock.calls.find(([event]) => event === 'SIGINT')![1] as () => Promise<void>
+      const exiting = handler()
+      await Promise.resolve()
+      expect(mockTunnel.stop).toHaveBeenCalledOnce()
+      expect(iosDisconnectSpy).not.toHaveBeenCalled()
+
+      finishConnect()
+      await starting
+      await exiting
+      expect(iosDisconnectSpy).toHaveBeenCalledOnce()
+      expect(androidConnectSpy).not.toHaveBeenCalled()
+      expect(exit).toHaveBeenCalledExactlyOnceWith(0)
     })
 
     it('SIGINT says the tunnel is stopping, and says nothing without a tunnel', async () => {

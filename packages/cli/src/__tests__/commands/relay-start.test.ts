@@ -52,6 +52,8 @@ describe('cmdRelayStart', () => {
     output = []
     vi.spyOn(console, 'log').mockImplementation((...args) => output.push(args.join(' ')))
     exitSpy = vi.spyOn(process, 'exit').mockImplementation(() => { throw new Error('process.exit') })
+    // Every cmdRelayStart() registers SIGINT/SIGTERM listeners; stubbed here so none reach the real process.
+    vi.spyOn(process, 'on').mockImplementation(() => process)
     vi.mocked(RelayServer).mockImplementation(function () { return ({
       start: vi.fn().mockResolvedValue(undefined),
     } as never) })
@@ -254,7 +256,8 @@ describe('cmdRelayStart', () => {
     })
 
     it('a second SIGINT while the tunnel is stopping exits at once with the same code', async () => {
-      mockTunnel.stop.mockReturnValue(new Promise<void>(() => {}))
+      let finishStop!: () => void
+      mockTunnel.stop.mockReturnValue(new Promise<void>((resolve) => { finishStop = resolve }))
       const onSpy = vi.spyOn(process, 'on')
       await cmdRelayStart({})
       const handler = onSpy.mock.calls.find(([event]) => event === 'SIGINT')![1] as () => Promise<void>
@@ -265,7 +268,9 @@ describe('cmdRelayStart', () => {
       await expect(handler()).rejects.toThrow('process.exit')
       expect(exitSpy).toHaveBeenCalledExactlyOnceWith(0)
       expect(mockTunnel.stop).toHaveBeenCalledOnce()
-      void first.catch(() => {})
+      // Let the first handler finish while the exit mock is still installed, so its fallback timer is cleared.
+      finishStop()
+      await expect(first).rejects.toThrow('process.exit')
     })
 
     it('SIGINT says the tunnel is stopping', async () => {
