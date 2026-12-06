@@ -49,9 +49,9 @@ jobs:
       # it keeps the literal workspace:* and ships an uninstallable tarball.
       - name: Publish packages
         id: publish
+        # No `GITHUB_TOKEN` here: changesets never reads it (npm auth is OIDC, `id-token: write`),
+        # and any publish lifecycle script a package gains would inherit a write token from it.
         run: pnpm changeset publish --no-git-tag
-        env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
 
       - uses: softprops/action-gh-release@3bb12739c298aeb8a4eeaf626c5b8d85266b0e65 # v2.6.2
         with:

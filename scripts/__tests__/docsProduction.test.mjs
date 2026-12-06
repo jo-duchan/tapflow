@@ -122,11 +122,16 @@ describe('release.yml wiring', () => {
 
   it('keeps the write token out of .git/config until the push that needs it', () => {
     const checkout = yml.slice(yml.indexOf('actions/checkout@'), yml.indexOf('- uses:', yml.indexOf('actions/checkout@')))
-    expect(checkout).toContain('persist-credentials: false')
+    expect(checkout).toMatch(/^\s+persist-credentials: false\s*$/m)
+    // One header in the whole file, so it cannot move to an earlier step and stay green.
+    expect(yml.split('.extraheader').length - 1).toBe(1)
     const step = yml.slice(yml.lastIndexOf('- name:', docsAt))
     const header = step.indexOf('http.https://github.com/.extraheader')
     expect(header).toBeGreaterThan(step.indexOf('if [ "$decision" = move ]'))
     expect(header).toBeLessThan(step.indexOf('git push origin'))
     expect(step).toContain('GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}')
+    // The exact value actions/checkout v4 writes; a format slip cannot be rehearsed before a tag.
+    expect(step).toContain(`"AUTHORIZATION: basic $(printf 'x-access-token:%s' "$GH_TOKEN" | base64 -w0)"`)
+    expect(yml.split('secrets.GITHUB_TOKEN').length - 1).toBe(1)
   })
 })
