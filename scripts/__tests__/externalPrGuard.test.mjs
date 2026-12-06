@@ -233,9 +233,10 @@ describe('scanAddedLines', () => {
   })
 
   it('flags code evaluation in source, and not the same words in prose', () => {
-    for (const l of ['const f = eval(src)', 'return new Function("a", body)', 'vm.runInNewContext(code)']) {
+    for (const l of ['const f = eval(src)', 'return new Function("a", body)', 'vm.runInNewContext(code)', '(0, eval)(s)', 'eval?.(s)', 'Function("return this")()', 'const { runInThisContext } = require("vm")', 'new vm.Script(src)']) {
       expect(scanAddedLines(diff('src/x.ts', l)).evalish, l).toEqual([{ file: 'src/x.ts', line: 11 }])
     }
+    for (const f of ['build.gradle.kts', 'theme/Layout.vue', 'index.html']) expect(scanAddedLines(diff(f, 'eval(x)')).evalish, f).toHaveLength(1)
     expect(scanAddedLines(diff('docs/x.md', 'never call eval(input)')).evalish).toEqual([])
     expect(scanAddedLines(diff('src/x.ts', 'const evaluate = (x) => x')).evalish).toEqual([])
   })
@@ -258,12 +259,29 @@ describe('scanAddedLines', () => {
   })
 
   it('lets listed hosts through, and only them: a wildcard covers subdomains, not look-alikes', () => {
-    const ok = ['http://localhost:4000', 'http://127.0.0.1', 'http://192.168.0.9:4000', 'https://relay.example.com', 'https://www.tapflow.dev/x', 'https://github.com/a/b', 'http://x.invalid']
+    const ok = ['http://localhost:4000', 'http://LOCALHOST', 'http://127.0.0.1', 'http://192.168.0.9:4000', 'http://10.0.0.2', 'https://relay.example.com', 'https://www.tapflow.dev/x', 'http://x.invalid', '`http://localhost:${port}/x`', 'http://example.com.']
     expect(scanAddedLines(diff('src/ok.ts', ...ok), CONFIG).hosts).toEqual([])
-    const bad = ['https://example.com.attacker.io', 'https://www.tapflow.dev.evil.io', 'https://notexample.com', 'https://raw.githubusercontent.com/x', 'http://192.169.0.1']
+    const bad = ['https://example.com.attacker.io', 'https://www.tapflow.dev.evil.io', 'https://notexample.com', 'https://raw.githubusercontent.com/x', 'http://192.169.0.1',
+      // A download from anyone's repository is the shape worth a look, so github.com is not listed.
+      'https://github.com/someone/x/releases/download/v1/a.zip']
     expect(scanAddedLines(diff('src/bad.ts', ...bad), CONFIG).hosts.map((h) => h.host)).toEqual([
-      'example.com.attacker.io', 'www.tapflow.dev.evil.io', 'notexample.com', 'raw.githubusercontent.com', '192.169.0.1',
+      'example.com.attacker.io', 'www.tapflow.dev.evil.io', 'notexample.com', 'raw.githubusercontent.com', '192.169.0.1', 'github.com',
     ])
+  })
+
+  // Each one read as an allowed host before the authority was parsed the way a URL parser does.
+  it('names the host a URL parser would connect to, not an allowed prefix of it', () => {
+    const tricks = [
+      ['https://localhost@evil.io/x', 'evil.io'],
+      ['https://user:pw@evil.io', 'evil.io'],
+      ['https://10.evil.io', '10.evil.io'],
+      ['https://192.168.evil.io', '192.168.evil.io'],
+      ['https://localhost\u0435vil.io', 'localhost\u0435vil.io'],
+      ['https://example.com\u3002evil.io', 'example.com\u3002evil.io'],
+      ['https:\\\\evil.io', 'evil.io'],
+    ]
+    const r = scanAddedLines(diff('src/t.ts', ...tricks.map(([l]) => l)), CONFIG)
+    expect(r.hosts.map((h) => h.host)).toEqual(tricks.map(([, h]) => h))
   })
 
   it('with no allow list, every host is unlisted — the list is what quiets them', () => {

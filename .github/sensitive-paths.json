@@ -46,7 +46,6 @@
     "*.test",
     "tapflow.dev",
     "*.tapflow.dev",
-    "github.com",
     "www.w3.org"
   ]
 }

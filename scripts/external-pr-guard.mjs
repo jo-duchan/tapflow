@@ -53,17 +53,34 @@ const MEDIA = /\.(png|jpe?g|gif|webp|ico|mp4|webm|mov)$/i
 // host outside the allow list appeared in one (#1238, a download URL — worth the look it would get).
 // A new `child_process` import was left out: 4 of 37 fork PRs added one, all legitimate, because
 // driving adb, simctl and xcrun is what this project does.
-const CODE = /\.(?:[cm]?[jt]sx?|swift|kt|java|sh|py|rb|go|rs|[ch]|mm?)$/i
-const EVALISH = /\beval\s*\(|\bnew\s+Function\s*\(|\bvm\.(?:runIn\w*|Script|compileFunction)\b/
+// Anything that runs: Gradle scripts at build time, Vue and HTML on the docs and dashboard builds.
+const CODE = /\.(?:[cm]?[jt]sx?|swift|kts?|gradle|java|sh|py|rb|go|rs|[ch]|mm?|vue|html?)$/i
+// The bare word, so `(0, eval)(s)` and `eval?.(s)` count; `Function(` with or without `new`; the vm
+// entry points by name, since `const { runInNewContext } = vm` never writes `vm.` before them.
+const EVALISH = /\beval\b|\bFunction\s*\(|\b(?:runIn\w*Context|compileFunction)\b|\bvm\.Script\b/
 // 100 base64 characters is 75 bytes, past any hash or key this repository writes inline (an
 // integrity hash is 88); 80 hex digits is past a SHA-256. Test fixtures with inline images do trip it.
 const ENCODED = /[A-Za-z0-9+/]{100,}={0,2}|\b[0-9a-fA-F]{80,}\b/
-const URL_HOST = /\b(?:https?|wss?):\/\/([a-z0-9.-]+)/gi
+// The whole authority, read the way a URL parser reads it: a backslash counts as a slash, and the
+// capture runs to the first delimiter rather than stopping at the first character it does not like.
+// Stopping early is what let `https://localhost@evil.io` and `https://localhostеvil.io` (Cyrillic е)
+// read as an allowed prefix.
+const URL_AUTHORITY = /\b(?:https?|wss?):[\\/]{2}([^\s/\\?#"'`<>()]+)/gi
 
-/** A host pattern from `allowedHosts`: `*` matches any run of host characters, dots included, so
- *  `*.example.com` covers every subdomain but not `example.com` itself. */
+/** The host a URL parser would connect to: userinfo before the last `@`, a port and a trailing dot
+ *  removed. Anything left that is not plain ASCII host characters — a non-ASCII look-alike, a
+ *  full-width dot, a template placeholder — is returned as is, and matches no pattern. */
+export function hostOf(authority) {
+  // Everything after the first `:` is the port, `localhost:${port}` included.
+  return authority.slice(authority.lastIndexOf('@') + 1).split(':')[0].replace(/\.$/, '').toLowerCase()
+}
+
+/** A host pattern from `allowedHosts`. `*` matches any run of host characters, so `*.example.com`
+ *  covers every subdomain but not `example.com` itself — except in a pattern that starts with a
+ *  digit, where it matches digits and dots only: `10.*` must not admit `10.evil.io`. */
 export function hostToRegExp(pattern) {
-  return new RegExp(`^${pattern.split('*').map(escapeRe).join('[a-z0-9.-]*')}$`, 'i')
+  const any = /^\d/.test(pattern) ? '[0-9.]*' : '[a-z0-9.-]*'
+  return new RegExp(`^${pattern.split('*').map(escapeRe).join(any)}$`, 'i')
 }
 
 /** A glob from `.github/sensitive-paths.json` as an anchored RegExp: `*` stays inside a segment,
@@ -131,8 +148,9 @@ export function scanAddedLines(diff, config = {}) {
         if (ENCODED.test(l)) out.encoded.push({ file, line })
         if (file && CODE.test(file)) {
           if (EVALISH.test(l)) out.evalish.push({ file, line })
-          for (const [, host] of l.matchAll(URL_HOST)) {
-            if (!allowed.some((r) => r.test(host))) out.hosts.push({ file, line, host: host.toLowerCase() })
+          for (const [, authority] of l.matchAll(URL_AUTHORITY)) {
+            const host = hostOf(authority)
+            if (!allowed.some((r) => r.test(host))) out.hosts.push({ file, line, host })
           }
         }
         line++
