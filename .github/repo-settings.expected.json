@@ -1,0 +1,81 @@
+{
+  "$comment": [
+    "Repository settings that must not drift. Checked by `pnpm settings:audit` at release (see .claude/commands/release.md).",
+    "Each `expect` is a subset of what the API returns: keys and array items not named here are not compared, and an empty array means the actual one must be empty.",
+    "List only protections that are ON. A setting we leave off is not written here: this file is public, and a list of what is off is a list of gaps.",
+    "Ruleset bypass actors and secret names are left out for the same reason. Change a setting and this file in the same PR."
+  ],
+  "checks": [
+    {
+      "name": "actions must be pinned to a full commit SHA",
+      "api": "repos/{repo}/actions/permissions",
+      "expect": { "enabled": true, "sha_pinning_required": true },
+      "why": "A moved tag cannot change the code a workflow runs (#1355)."
+    },
+    {
+      "name": "workflow token is read-only by default and cannot approve PRs",
+      "api": "repos/{repo}/actions/permissions/workflow",
+      "expect": { "default_workflow_permissions": "read", "can_approve_pull_request_reviews": false },
+      "why": "A job that does not declare permissions gets no write access, and no workflow can satisfy the review rule on its own."
+    },
+    {
+      "name": "fork PRs from first-time contributors wait for approval before CI runs",
+      "api": "repos/{repo}/actions/permissions/fork-pr-contributor-approval",
+      "expect": { "approval_policy": "first_time_contributors" },
+      "why": "The floor. Requiring approval for every outside contributor was considered and declined: a fork run gets no secrets and no write token."
+    },
+    {
+      "name": "protect-main ruleset",
+      "ruleset": "protect-main",
+      "expect": {
+        "enforcement": "active",
+        "conditions": { "ref_name": { "include": ["refs/heads/main"], "exclude": [] } },
+        "rules": [
+          { "type": "deletion" },
+          { "type": "non_fast_forward" },
+          {
+            "type": "pull_request",
+            "parameters": {
+              "required_approving_review_count": 1,
+              "dismiss_stale_reviews_on_push": true,
+              "require_last_push_approval": true
+            }
+          },
+          {
+            "type": "required_status_checks",
+            "parameters": { "required_status_checks": [{ "context": "ci" }, { "context": "changeset" }] }
+          }
+        ]
+      },
+      "why": "A push after approval needs a fresh one, and `ci` (which includes zizmor) gates every merge."
+    },
+    {
+      "name": "protect-docs-production ruleset",
+      "ruleset": "protect-docs-production",
+      "expect": {
+        "enforcement": "active",
+        "conditions": { "ref_name": { "include": ["refs/heads/docs-production"], "exclude": [] } },
+        "rules": [{ "type": "deletion" }]
+      },
+      "why": "docs-production is what tapflow.dev serves."
+    },
+    {
+      "name": "secret scanning, push protection and Dependabot security updates",
+      "api": "repos/{repo}",
+      "expect": {
+        "security_and_analysis": {
+          "secret_scanning": { "status": "enabled" },
+          "secret_scanning_push_protection": { "status": "enabled" },
+          "dependabot_security_updates": { "status": "enabled" }
+        }
+      },
+      "why": "A pushed credential is refused, and a vulnerable dependency gets a PR."
+    },
+    {
+      "name": "private vulnerability reporting",
+      "api": "repos/{repo}/private-vulnerability-reporting",
+      "expect": { "enabled": true },
+      "why": "SECURITY.md sends reporters to it."
+    }
+  ]
+}
