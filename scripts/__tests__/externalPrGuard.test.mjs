@@ -259,7 +259,7 @@ describe('scanAddedLines', () => {
   })
 
   it('lets listed hosts through, and only them: a wildcard covers subdomains, not look-alikes', () => {
-    const ok = ['http://localhost:4000', 'http://LOCALHOST', 'http://127.0.0.1', 'http://192.168.0.9:4000', 'http://10.0.0.2', 'https://relay.example.com', 'https://www.tapflow.dev/x', 'http://x.invalid', '`http://localhost:${port}/x`', 'http://example.com.']
+    const ok = ['http://[::1]:4000', 'if (location.protocol === "https:") x', '`https://${host}/x`', 'fetch("http://localhost:4000/x", { method })', 'http://localhost:4000', 'http://LOCALHOST', 'http://127.0.0.1', 'http://192.168.0.9:4000', 'http://10.0.0.2', 'https://relay.example.com', 'https://www.tapflow.dev/x', 'http://x.invalid', '`http://localhost:${port}/x`', 'http://example.com.']
     expect(scanAddedLines(diff('src/ok.ts', ...ok), CONFIG).hosts).toEqual([])
     const bad = ['https://example.com.attacker.io', 'https://www.tapflow.dev.evil.io', 'https://notexample.com', 'https://raw.githubusercontent.com/x', 'http://192.169.0.1',
       // A download from anyone's repository is the shape worth a look, so github.com is not listed.
@@ -276,9 +276,21 @@ describe('scanAddedLines', () => {
       ['https://user:pw@evil.io', 'evil.io'],
       ['https://10.evil.io', '10.evil.io'],
       ['https://192.168.evil.io', '192.168.evil.io'],
-      ['https://localhost\u0435vil.io', 'localhost\u0435vil.io'],
-      ['https://example.com\u3002evil.io', 'example.com\u3002evil.io'],
+      ['https://localhost\u0435vil.io', 'xn--localhostvil-0ck.io'],
+      ['https://example.com\u3002evil.io', 'example.com.evil.io'],
       ['https:\\\\evil.io', 'evil.io'],
+      // The parser takes any number of slashes, and the host after the last `@` even past a quote.
+      ['fetch("https:evil.io")', 'evil.io'],
+      ['fetch("https:/evil.io")', 'evil.io'],
+      ['"https://localhost\'@evil.io"', 'evil.io'],
+      ['"https://localhost\u00a0@evil.io"', 'evil.io'],
+      ['"https://localhost\t.evil.io"', 'localhost.evil.io'],
+      // Escapes are decoded first: `fetch` gets the string after them.
+      ['"https:\\/\\/evil.io"', 'evil.io'],
+      ['"https://localhost\\x40evil.io"', 'evil.io'],
+      ['"https://localhost\\t.evil.io"', 'localhost.evil.io'],
+      ['HTTPS://EVIL.IO', 'evil.io'],
+      ['`http://evil.io:${port}/x`', 'evil.io'],
     ]
     const r = scanAddedLines(diff('src/t.ts', ...tricks.map(([l]) => l)), CONFIG)
     expect(r.hosts.map((h) => h.host)).toEqual(tricks.map(([, h]) => h))

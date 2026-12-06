@@ -61,18 +61,42 @@ const EVALISH = /\beval\b|\bFunction\s*\(|\b(?:runIn\w*Context|compileFunction)\
 // 100 base64 characters is 75 bytes, past any hash or key this repository writes inline (an
 // integrity hash is 88); 80 hex digits is past a SHA-256. Test fixtures with inline images do trip it.
 const ENCODED = /[A-Za-z0-9+/]{100,}={0,2}|\b[0-9a-fA-F]{80,}\b/
-// The whole authority, read the way a URL parser reads it: a backslash counts as a slash, and the
-// capture runs to the first delimiter rather than stopping at the first character it does not like.
-// Stopping early is what let `https://localhost@evil.io` and `https://localhostеvil.io` (Cyrillic е)
-// read as an allowed prefix.
-const URL_AUTHORITY = /\b(?:https?|wss?):[\\/]{2}([^\s/\\?#"'`<>()]+)/gi
+// Where a URL in an added line connects, decided by the WHATWG parser `fetch` itself uses rather
+// than by a regex imitating it: the parser accepts any number of slashes (`https:evil.io`), takes the
+// host after the last `@` even past a quote (`https://localhost'@evil.io`), and drops tabs. Escapes are
+// decoded first, since the string `fetch` receives is the one after them.
+//
+// A heuristic against casual exfiltration, not a fence: string concatenation, a host from a variable,
+// a protocol-relative `//evil.io` and a scheme-less `curl evil.io` all pass, and no regex tier can
+// close them. What it buys is that a literal URL cannot dress an outside host as an allowed one.
+const SCHEME = /\b(?:https?|wss?):[^ \r\n]*/gi
+const ESCAPES = [[/\\\//g, '/'], [/\\x40|\\u0040|\\u\{40\}/gi, '@'], [/\\t|\t/g, ''], [/\\\\/g, '\\']]
+// A plain or punycoded name, or a bracketed IPv6 literal. A host with anything else in it is a cut
+// that ran past the end of the string literal (`evil.io")`), or a placeholder (`${host}`).
+const HOSTLIKE = /^(?:[a-z0-9.-]+|\[[0-9a-f:.]+\])$/
 
-/** The host a URL parser would connect to: userinfo before the last `@`, a port and a trailing dot
- *  removed. Anything left that is not plain ASCII host characters — a non-ASCII look-alike, a
- *  full-width dot, a template placeholder — is returned as is, and matches no pattern. */
-export function hostOf(authority) {
-  // Everything after the first `:` is the port, `localhost:${port}` included.
-  return authority.slice(authority.lastIndexOf('@') + 1).split(':')[0].replace(/\.$/, '').toLowerCase()
+/** Every host a URL starting in `line` could reach, whichever quote or bracket ends its literal. A
+ *  candidate the parser rejects outright (`http://evil.io:${port}`) falls back to its authority. */
+export function hostsIn(line) {
+  const text = ESCAPES.reduce((t, [re, to]) => t.replace(re, to), line)
+  const hosts = new Set()
+  for (const [candidate] of text.matchAll(SCHEME)) {
+    const cuts = [...candidate.matchAll(/["'`()<>,;]/g)].map((m) => m.index).concat(candidate.length)
+    let parsed = false
+    for (const cut of cuts) {
+      let host
+      try { host = new URL(candidate.slice(0, cut)).hostname } catch { continue }
+      parsed = true
+      if (HOSTLIKE.test(host)) hosts.add(host)
+    }
+    if (!parsed) {
+      const authority = candidate.match(/^[a-z]+:[\\/]*([^/\\?#"'`<>()]*)/i)?.[1] ?? ''
+      const host = authority.slice(authority.lastIndexOf('@') + 1).split(':')[0].toLowerCase()
+      if (HOSTLIKE.test(host)) hosts.add(host)
+    }
+  }
+  // `example.com.` is `example.com`, fully qualified.
+  return [...new Set([...hosts].map((h) => h.replace(/\.$/, '')))]
 }
 
 /** A host pattern from `allowedHosts`. `*` matches any run of host characters, so `*.example.com`
@@ -148,8 +172,7 @@ export function scanAddedLines(diff, config = {}) {
         if (ENCODED.test(l)) out.encoded.push({ file, line })
         if (file && CODE.test(file)) {
           if (EVALISH.test(l)) out.evalish.push({ file, line })
-          for (const [, authority] of l.matchAll(URL_AUTHORITY)) {
-            const host = hostOf(authority)
+          for (const host of hostsIn(l)) {
             if (!allowed.some((r) => r.test(host))) out.hosts.push({ file, line, host })
           }
         }
