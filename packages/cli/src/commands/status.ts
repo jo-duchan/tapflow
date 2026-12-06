@@ -1,4 +1,5 @@
 import { WebSocket } from 'ws'
+import type { SessionInfo } from '@tapflowio/protocol'
 import { config, assertInstallDir } from '@tapflowio/relay'
 import { isLocalhostWss } from '@tapflowio/agent-core/utils'
 import { DIM, BOLD, GREEN, YELLOW, RED, R } from '../lib/print.js'
@@ -34,7 +35,7 @@ export async function cmdStatus(opts: { relay?: string }): Promise<void> {
         clearTimeout(timeout)
         ws.close()
 
-        const sessions: Array<{ agentName: string; platform?: string; devices: Array<{ name: string; status: string; joinedBy?: string }> }> = msg.sessions ?? []
+        const sessions: SessionInfo[] = msg.sessions ?? []
 
         if (sessions.length === 0) {
           console.log(`  ${DIM}No agents connected.${R}\n`)
@@ -47,9 +48,11 @@ export async function cmdStatus(opts: { relay?: string }): Promise<void> {
             const platformSuffix = platformLabel ? `  ${DIM}(${platformLabel})${R}` : ''
             console.log(`  ${BOLD}${GREEN}●${R} ${BOLD}${session.agentName}${R}${platformSuffix}`)
             for (const device of session.devices ?? []) {
-              const occupied = !!device.joinedBy
+              // The relay sends `busy` (a live session holds it) and `holder` (set for an AI client only).
+              // A person's session is busy without a name, so there is nothing to show after the arrow.
+              const occupied = device.busy || !!device.holder
               const dot = occupied ? `${YELLOW}◉${R}` : `${DIM}○${R}`
-              const who = occupied ? `  ${DIM}← ${device.joinedBy}${R}` : ''
+              const who = device.holder ? `  ${DIM}← ${device.holder.user} (${device.holder.kind})${R}` : ''
               console.log(`      ${dot}  ${device.name}${who}`)
               totalDevices++
               if (occupied) activeSessions++
