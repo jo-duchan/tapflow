@@ -310,9 +310,9 @@ tapflow는 시작할 때 인증서에서 팀원에게 알려 줄 주소를 고�
       avatars/
       comments/
       team/             ← 팀 로고
-    recordings/         ← 세션 녹화 (72시간 후 삭제)
+    recordings/         ← 세션 녹화 (72시간 후 만료)
     run-screenshots/    ← 플로우 실행 기록과 함께 보관하는 스크린샷
-    run-videos/         ← 플로우 실행 기록과 함께 보관하는 동영상
+    run-videos/         ← 플로우 실행 영상 (보관 정책에 따라 삭제)
     tls/                ← 인증서와 Let's Encrypt 계정 키 (byo-api-token)
 ```
 

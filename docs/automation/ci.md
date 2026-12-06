@@ -77,7 +77,7 @@ jobs:
 
 The `Run flows` step does three things:
 
-- **Uploads the build.** `tapflow flow run` installs a build that is already on the relay, chosen by its ID, so the step uploads the file through the [builds API](/operate/ci-distribution) first and passes the ID it returns to `--build`. If the upload fails, the step stops before any flow runs.
+- **Uploads the build.** `tapflow flow run` installs a build that is already on the relay, chosen by its ID, so the step first uploads the file with `POST /api/v1/builds` ([Upload from CI](/operate/ci-distribution)) and passes the ID it returns to `--build`. If the upload fails, the step stops before any flow runs.
 - **Replays the flows on a reset device.** Before the first flow, the run resets the device once by default, to clear the app state an earlier run left. On iOS the reset also covers the keychain and privacy permissions of every app on the simulator. [`tapflow flow run`](/reference/cli#tapflow-flow-run) lists what each platform resets. A reset that fails is reported, and the run goes on without it. Without `--relay` the run would connect to `ws://localhost:4000`. It takes the token from `TAPFLOW_TOKEN`.
 - **Ends with an exit code.** `0` means every flow that ran passed, `1` that a flow failed on the app, and `2` an environment problem such as the device, the agent, the relay or a command-line error. The job fails on `1` or `2`. The [exit codes](/automation/flows#exit-codes) are in the Flow reference.
 

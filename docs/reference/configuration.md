@@ -307,9 +307,9 @@ The install directory is laid out as follows. `tapflow init` writes `tapflow.con
       avatars/
       comments/
       team/             ← team logo
-    recordings/         ← session recordings (deleted after 72 hours)
+    recordings/         ← session recordings (expire after 72 hours)
     run-screenshots/    ← screenshots kept with flow run records
-    run-videos/         ← videos kept with flow run records
+    run-videos/         ← flow run videos (deleted by the retention policy)
     tls/                ← certificates and the Let's Encrypt account key (byo-api-token)
 ```
 
