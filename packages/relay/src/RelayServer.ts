@@ -4553,6 +4553,15 @@ export class RelayServer {
     const handled = await this.router.handle(req, res)
     if (handled) return
 
+    // An unmatched /api/ request is a client mistake, not a page. The SPA fallback below answers with the
+    // dashboard's index.html and a 200, so a script calling a misspelled or removed endpoint sees success and
+    // an HTML body instead of a 404 (#1363). A path that exists with another method lands here too: the router
+    // only matches a route by method, so this answers it 404 rather than 405.
+    if (url === '/api' || url.startsWith('/api/')) {
+      json(res, 404, { error: 'Not found' })
+      return
+    }
+
     // SPA static fallback
     await this.serveStatic(req, res)
   }
