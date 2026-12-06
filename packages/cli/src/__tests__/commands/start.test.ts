@@ -365,6 +365,8 @@ describe('cmdStart', () => {
 
     it('an agent that finishes connecting during shutdown is disconnected, and no further platform is started', async () => {
       vi.mocked(config).tunnel = { provider: 'tailscale' }
+      const output: string[] = []
+      vi.spyOn(console, 'log').mockImplementation((...args) => output.push(args.join(' ')))
       let finishConnect!: () => void
       iosConnectSpy.mockReturnValue(new Promise((resolve) => { finishConnect = () => resolve({ disconnect: iosDisconnectSpy }) }))
       const onSpy = vi.spyOn(process, 'on')
@@ -384,6 +386,7 @@ describe('cmdStart', () => {
       expect(iosDisconnectSpy).toHaveBeenCalledOnce()
       expect(androidConnectSpy).not.toHaveBeenCalled()
       expect(exit).toHaveBeenCalledExactlyOnceWith(0)
+      expect(output.join('\n')).not.toContain('TAPFLOW READY')
     })
 
     it('SIGINT says the tunnel is stopping, and says nothing without a tunnel', async () => {

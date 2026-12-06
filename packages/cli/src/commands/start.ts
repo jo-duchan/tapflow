@@ -140,7 +140,7 @@ export async function cmdStart(opts: StartOptions): Promise<void> {
 
   const agents: Array<{ disconnect(): void }> = []
   // Set by the first signal. A connect still in flight then is not pushed but disconnected when it resolves,
-  // and no further platform is started: the cleanup above has already run, so it would never reach them.
+  // no further platform is started, and the ready banner is not printed: the cleanup above has already run.
   let shuttingDown = false
 
   // SIGTERM too (`kill`, a process manager): without it node dies without disconnecting, and every device's UI-tree
@@ -161,7 +161,7 @@ export async function cmdStart(opts: StartOptions): Promise<void> {
 
   // ── 5. Connect each registered platform ──────────────────────────────────
   for (const platform of platformsToRun) {
-    if (shuttingDown) break
+    if (shuttingDown) return
     const spinner = createSpinner(`Connecting ${platform} agent…`)
     spinner.start()
     try {
@@ -169,13 +169,13 @@ export async function cmdStart(opts: StartOptions): Promise<void> {
       spinner.stop(true)
       if (shuttingDown) {
         agent.disconnect()
-        break
+        return
       }
       agents.push(agent)
     } catch (e) {
       spinner.stop(false)
       // The signal handler owns the exit code and is waiting for the tunnel; a failed connect must not exit under it.
-      if (shuttingDown) break
+      if (shuttingDown) return
       if (agents.length > 0) {
         console.log(`  ⚠  ${platform}: ${(e as Error).message}`)
       } else {
