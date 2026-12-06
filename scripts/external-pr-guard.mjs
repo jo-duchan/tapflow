@@ -70,33 +70,60 @@ const ENCODED = /[A-Za-z0-9+/]{100,}={0,2}|\b[0-9a-fA-F]{80,}\b/
 // a protocol-relative `//evil.io` and a scheme-less `curl evil.io` all pass, and no regex tier can
 // close them. What it buys is that a literal URL cannot dress an outside host as an allowed one.
 const SCHEME = /\b(?:https?|wss?):[^ \r\n]*/gi
-const ESCAPES = [[/\\\//g, '/'], [/\\x40|\\u0040|\\u\{40\}/gi, '@'], [/\\t|\t/g, ''], [/\\\\/g, '\\']]
-// A plain or punycoded name, or a bracketed IPv6 literal. A host with anything else in it is a cut
-// that ran past the end of the string literal (`evil.io")`), or a placeholder (`${host}`).
-const HOSTLIKE = /^(?:[a-z0-9.-]+|\[[0-9a-f:.]+\])$/
+// The same, carried across spaces up to an `@` in the authority: the parser percent-encodes a space
+// in userinfo, so `https://localhost @evil.io` goes to evil.io.
+const SCHEME_USERINFO = /\b(?:https?|wss?):[\\/]*[^/\\?#\r\n]*@[^ \r\n]*/gi
+// A plain, punycoded or underscored name, or a bracketed IPv6 literal. A host with anything else in it
+// is a cut that ran past the end of the string literal (`evil.io")`), or a placeholder (`${host}`).
+const HOSTLIKE = /^(?:[a-z0-9._-]+|\[[0-9a-f:.]+\])$/
+// Bounds, because this runs over hostile text and parses once per cut: unbounded, a line of 256k
+// quotes after `https://` took 42 s, and one such PR would time out the job judging every open PR.
+// Past a bound the line is not passed — it reports a host no pattern allows, so the PR is flagged.
+// Within them the worst line measured 1.8 ms, and a diff GitHub will still serve is short enough
+// that the whole scan stays in seconds.
+const MAX_LINE = 8192
+const MAX_CANDIDATES = 16
+const MAX_CUTS = 64
+export const UNREAD = '(unread: too long)'
+
+/** A source line as the string a program would hold: escapes decoded (`\x40`, `\u{0040}`, `\100`,
+ *  `\'`, `\/`), then tab, CR and LF removed, as the URL parser removes them. */
+export function unescape(line) {
+  const decoded = line.replace(/\\(?:x([0-9a-f]{2})|u\{([0-9a-f]{1,6})\}|u([0-9a-f]{4})|U([0-9a-f]{8})|([0-7]{1,3})|(.))/gi,
+    (_, x, ub, u, U, oct, c) => {
+      const hex = x ?? ub ?? u ?? U
+      if (hex !== undefined) return String.fromCodePoint(Math.min(parseInt(hex, 16), 0x10ffff))
+      if (oct !== undefined) return String.fromCodePoint(parseInt(oct, 8))
+      return { n: '\n', r: '\r', t: '\t' }[c] ?? c
+    })
+  return decoded.replace(/[\t\r\n]/g, '')
+}
 
 /** Every host a URL starting in `line` could reach, whichever quote or bracket ends its literal. A
  *  candidate the parser rejects outright (`http://evil.io:${port}`) falls back to its authority. */
 export function hostsIn(line) {
-  const text = ESCAPES.reduce((t, [re, to]) => t.replace(re, to), line)
+  if (line.length > MAX_LINE) return /(?:https?|wss?):/i.test(line) ? [UNREAD] : []
+  const text = unescape(line)
+  const candidates = [...text.matchAll(SCHEME), ...text.matchAll(SCHEME_USERINFO)].map(([c]) => c)
+  if (candidates.length > MAX_CANDIDATES) return [UNREAD]
   const hosts = new Set()
-  for (const [candidate] of text.matchAll(SCHEME)) {
+  for (const candidate of candidates) {
     const cuts = [...candidate.matchAll(/["'`()<>,;]/g)].map((m) => m.index).concat(candidate.length)
+    if (cuts.length > MAX_CUTS) { hosts.add(UNREAD); continue }
     let parsed = false
     for (const cut of cuts) {
       let host
       try { host = new URL(candidate.slice(0, cut)).hostname } catch { continue }
       parsed = true
-      if (HOSTLIKE.test(host)) hosts.add(host)
+      if (HOSTLIKE.test(host)) hosts.add(host.replace(/\.$/, ''))
     }
     if (!parsed) {
       const authority = candidate.match(/^[a-z]+:[\\/]*([^/\\?#"'`<>()]*)/i)?.[1] ?? ''
-      const host = authority.slice(authority.lastIndexOf('@') + 1).split(':')[0].toLowerCase()
+      const host = authority.slice(authority.lastIndexOf('@') + 1).split(':')[0].toLowerCase().replace(/\.$/, '')
       if (HOSTLIKE.test(host)) hosts.add(host)
     }
   }
-  // `example.com.` is `example.com`, fully qualified.
-  return [...new Set([...hosts].map((h) => h.replace(/\.$/, '')))]
+  return [...hosts]
 }
 
 /** A host pattern from `allowedHosts`. `*` matches any run of host characters, so `*.example.com`

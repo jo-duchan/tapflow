@@ -17,6 +17,8 @@ import {
   htmlCode,
   run,
   scanAddedLines,
+  hostsIn,
+  UNREAD,
 } from '../external-pr-guard.mjs'
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..', '..')
@@ -259,7 +261,7 @@ describe('scanAddedLines', () => {
   })
 
   it('lets listed hosts through, and only them: a wildcard covers subdomains, not look-alikes', () => {
-    const ok = ['http://[::1]:4000', 'if (location.protocol === "https:") x', '`https://${host}/x`', 'fetch("http://localhost:4000/x", { method })', 'http://localhost:4000', 'http://LOCALHOST', 'http://127.0.0.1', 'http://192.168.0.9:4000', 'http://10.0.0.2', 'https://relay.example.com', 'https://www.tapflow.dev/x', 'http://x.invalid', '`http://localhost:${port}/x`', 'http://example.com.']
+    const ok = ['http://127.0.0.2:9', '/^https:\\/\\/tapflow\\.dev\\//', 'http://[::1]:4000', 'if (location.protocol === "https:") x', '`https://${host}/x`', 'fetch("http://localhost:4000/x", { method })', 'http://localhost:4000', 'http://LOCALHOST', 'http://127.0.0.1', 'http://192.168.0.9:4000', 'http://10.0.0.2', 'https://relay.example.com', 'https://www.tapflow.dev/x', 'http://x.invalid', '`http://localhost:${port}/x`', 'http://example.com.']
     expect(scanAddedLines(diff('src/ok.ts', ...ok), CONFIG).hosts).toEqual([])
     const bad = ['https://example.com.attacker.io', 'https://www.tapflow.dev.evil.io', 'https://notexample.com', 'https://raw.githubusercontent.com/x', 'http://192.169.0.1',
       // A download from anyone's repository is the shape worth a look, so github.com is not listed.
@@ -290,10 +292,33 @@ describe('scanAddedLines', () => {
       ['"https://localhost\\x40evil.io"', 'evil.io'],
       ['"https://localhost\\t.evil.io"', 'localhost.evil.io'],
       ['HTTPS://EVIL.IO', 'evil.io'],
+      // Every escape a program would decode, not a chosen few.
+      ["fetch('https://localhost\\'@evil.io/x')", 'evil.io'],
+      ['"https://localhost\\n@evil.io"', 'evil.io'],
+      ['"https://localhost\\u{0040}evil.io"', 'evil.io'],
+      ['"https://localhost\\100evil.io"', 'evil.io'],
+      ['"https\\x3a//evil.io"', 'evil.io'],
+      ['"\\x68ttps://evil.io"', 'evil.io'],
+      ['"https://localhost @evil.io"', 'evil.io'],
+      ['fetch("https://a_b.evil.io/x")', 'a_b.evil.io'],
       ['`http://evil.io:${port}/x`', 'evil.io'],
     ]
     const r = scanAddedLines(diff('src/t.ts', ...tricks.map(([l]) => l)), CONFIG)
     expect(r.hosts.map((h) => h.host)).toEqual(tricks.map(([, h]) => h))
+  })
+
+  // Unbounded, one line of quotes after `https://` cost 42 s per 256k and could time out the job that
+  // judges every open PR. Past a bound the line is flagged, never passed.
+  it('bounds the work on hostile lines, and flags what it would not read', () => {
+    const t0 = performance.now()
+    expect(hostsIn(`https://${'"'.repeat(2_000_000)}`)).toEqual([UNREAD])
+    expect(hostsIn(`https://x${'"'.repeat(100)}`)).toEqual([UNREAD])
+    expect(hostsIn('https://x '.repeat(17))).toEqual([UNREAD])
+    expect(performance.now() - t0).toBeLessThan(1000)
+    // Paired: the same shapes under the bounds are read.
+    expect(hostsIn(`https://x${'"'.repeat(10)}`)).toEqual(['x'])
+    expect(hostsIn('https://x '.repeat(3))).toEqual(['x'])
+    expect(scanAddedLines(diff('src/l.ts', `"https://localhost/${'a'.repeat(9000)}"`), CONFIG).hosts.map((h) => h.host)).toEqual([UNREAD])
   })
 
   it('with no allow list, every host is unlisted — the list is what quiets them', () => {
