@@ -173,7 +173,6 @@ export type AgentIdentity = {
   agentCapabilities?: string[]
 }
 
-/*const DEFAULT_IDLE_TIMEOUT_MS = parseInt(process.env['IDLE_TIMEOUT_MS'] ?? String(5 * 60 * 1000))*/
 const DEFAULT_IDLE_TIMEOUT_FALLBACK_MS = 5 * 60 * 1000
 
 export type TimeoutWarningLogger = {

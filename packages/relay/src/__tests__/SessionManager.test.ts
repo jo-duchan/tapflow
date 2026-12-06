@@ -626,6 +626,7 @@ describe('parseIdleTimeoutMs', () => {
     expect(parseIdleTimeoutMs('0', logger)).toBe(0)
     expect(parseIdleTimeoutMs('120000', logger)).toBe(120000)
     expect(parseIdleTimeoutMs(' 60000 ', logger)).toBe(60000)
+    expect(parseIdleTimeoutMs('2147483647', logger)).toBe(2147483647)
     expect(logger.warn).not.toHaveBeenCalled()
   })
 
