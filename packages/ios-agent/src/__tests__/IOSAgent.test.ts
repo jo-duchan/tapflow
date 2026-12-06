@@ -399,7 +399,7 @@ describe('IOSAgent', () => {
         process.env.PATH = fs.mkdtempSync(path.join(os.tmpdir(), 'tapflow-empty-path-'))
         const err = await (new IOSAgent({}, mockSimctl()) as unknown as WithInstallBuild)
           .installBuild('dev-1', archive).catch((e: unknown) => e)
-        expect(String(err)).toMatch(/아카이브 추출 실행 실패 \(unzip: ENOENT\)/)
+        expect(String(err)).toMatch(/archive extraction failed to run \(unzip: ENOENT\)/)
       })
     })
 
@@ -539,7 +539,7 @@ describe('IOSAgent', () => {
       }).catch((e: unknown) => e)
 
       expect((err as Error).message).toMatch(/not damaged/)
-      expect((err as Error).message).not.toMatch(/압축 해제 실패/)
+      expect((err as Error).message).not.toMatch(/Could not extract/)
       expect(simctl.installApp).not.toHaveBeenCalled()
       await relay.close()
     })
@@ -576,7 +576,9 @@ describe('IOSAgent', () => {
       fs.writeFileSync(path.join(src, 'readme.txt'), 'hi')
       const out = path.join(src, 'noapp.tar.gz')
       spawnSync('tar', ['-czf', out, '-C', src, 'readme.txt'])
-      await expect(agent.installBuild('dev-1', out)).rejects.toThrow(/\.app/)
+      await expect(agent.installBuild('dev-1', out)).rejects.toThrow(
+        /No \.app directory found in the archive\. Upload a \.app\.zip or \.tar\.gz that contains a \.app directory\./,
+      )
       expect(simctl.installApp).not.toHaveBeenCalled()
     })
 
@@ -586,7 +588,7 @@ describe('IOSAgent', () => {
       const src = fs.mkdtempSync(path.join(os.tmpdir(), 'tapflow-arch-bad-'))
       const out = path.join(src, 'corrupt.tar.gz')
       fs.writeFileSync(out, Buffer.from('not a real gzip stream'))
-      await expect(agent.installBuild('dev-1', out)).rejects.toThrow(/압축 해제 실패/)
+      await expect(agent.installBuild('dev-1', out)).rejects.toThrow(/Could not extract the \.tar\.gz/)
       expect(simctl.installApp).not.toHaveBeenCalled()
     })
 
