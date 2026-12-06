@@ -295,7 +295,7 @@ It asks first (`[y/N]`). An answer starting with `y` goes ahead; anything else p
 
 ## `tapflow status`
 
-List the agents connected to the relay and their devices. It does not show which devices are in use: every device is listed as idle and the active session count is `0`. To see who is using a device, open the dashboard.
+List the agents connected to the relay and their devices. A device in use is marked `◉` and counted in the active sessions. When an AI agent or a flow run is using it, the line also names the signed-in user and the client, such as `← ann@example.com (mcp)`. A client that connected on the relay host without signing in shows as `local`. A device a teammate is using is marked without a name.
 
 ```sh
 tapflow status
@@ -313,10 +313,11 @@ tapflow status
   ● agent  ◉ in use  ○ idle
 
   ● mac-mini-office.local  (iOS)
-      ○  iPhone 16 Pro
-      ○  iPhone 15
+      ◉  iPhone 16 Pro  ← ann@example.com (mcp)
+      ◉  iPhone 15
+      ○  iPhone 14
 
-  1 agent(s) · 2 device(s) · 0 active session(s)
+  1 agent(s) · 3 device(s) · 2 active session(s)
 ```
 
 

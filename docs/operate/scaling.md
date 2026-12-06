@@ -61,15 +61,15 @@ To list the connected agents and their devices, run [`tapflow status`](/referenc
       ○  iPhone 15
 
   ● mac-mini-lab.local  (iOS)
-      ○  iPhone 14
+      ◉  iPhone 14
 
   ● mac-mini-lab.local  (Android)
       ○  tapflow-phone
 
-  3 agent(s) · 4 device(s) · 0 active session(s)
+  3 agent(s) · 4 device(s) · 1 active session(s)
 ```
 
-A Mac that runs both platforms appears twice, with `(iOS)` or `(Android)` after its name. Every device is listed as idle (`○`), even one in use, and the active session count stays `0`; the device list in QA Session shows which devices are in use.
+A Mac that runs both platforms appears twice, with `(iOS)` or `(Android)` after its name. A device in use is marked `◉`, and when an AI agent or a flow run is using it, the line also names the user and the client ([`tapflow status`](/reference/cli#tapflow-status)).
 
 ## Related {#related}
 

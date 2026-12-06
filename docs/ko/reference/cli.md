@@ -285,7 +285,7 @@ tapflow reset
 
 ## `tapflow status`
 
-릴레이에 연결된 에이전트와 기기를 나열합니다. 어떤 기기가 사용 중인지는 보여 주지 않습니다. 사용 중인 기기도 유휴 상태로 나열하고 활성 세션 수는 `0`으로 표시합니다. 기기를 사용하는 사람을 확인하려면 대시보드를 여세요.
+릴레이에 연결된 에이전트와 기기를 나열합니다. 사용 중인 기기는 `◉`로 표시하고 활성 세션 수에 포함합니다. AI 에이전트나 플로우 실행이 사용 중인 기기에는 `← ann@example.com (mcp)`처럼 로그인한 사용자와 클라이언트를 함께 표시합니다. 릴레이 호스트에서 로그인하지 않고 연결한 클라이언트는 `local`로 표시합니다. 팀원이 사용 중인 기기에는 이름을 표시하지 않습니다.
 
 ```sh
 tapflow status
@@ -303,10 +303,11 @@ tapflow status
   ● agent  ◉ in use  ○ idle
 
   ● mac-mini-office.local  (iOS)
-      ○  iPhone 16 Pro
-      ○  iPhone 15
+      ◉  iPhone 16 Pro  ← ann@example.com (mcp)
+      ◉  iPhone 15
+      ○  iPhone 14
 
-  1 agent(s) · 2 device(s) · 0 active session(s)
+  1 agent(s) · 3 device(s) · 2 active session(s)
 ```
 
 ## `tapflow logs`

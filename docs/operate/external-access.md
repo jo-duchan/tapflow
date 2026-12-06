@@ -142,7 +142,7 @@ Then start the relay with `tapflow start`, or with `tapflow relay start` on a re
 
 What happens on each side:
 
-- **On the VPS:** with `tunnel.ssh` set on the relay host, every start signs in to the VPS with the SSH key and starts the rathole server. The server can keep running after you stop tapflow, until the next start replaces it.
+- **On the VPS:** with `tunnel.ssh` set on the relay host, every start signs in to the VPS with the SSH key and starts the rathole server. When you stop tapflow with Ctrl+C or `SIGTERM`, it prints `Stopping the tunnel…` and stops the server over SSH before it exits. The server keeps running until the next start replaces it if the SSH command fails or takes more than 5 seconds, if you press Ctrl+C again while it stops, or if tapflow exits any other way.
 - **On the relay host:** the rathole client delivers visitors to the relay's tunnel port, not to `4000`. The tunnel port is `4001`, or `4002` when the relay itself runs on `4001`. To use another, set `TAPFLOW_TUNNEL_PORT` or `local.tunnelPort`.
 
 ## Related {#related}
