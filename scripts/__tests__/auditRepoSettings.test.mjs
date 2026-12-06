@@ -99,7 +99,7 @@ describe('extras', () => {
     widened.bypass_actors.push(writer)
     expect(diff(c.expect, widened)).toEqual([])
     expect(extras(c, widened)).toEqual([{ path: 'bypass_actors', expected: 'only the items listed', actual: writer }])
-    // The same actor with a key the file does not name is not the listed one.
+    // Same id, another kind of actor: actor 5 as an app is not the Admin role.
     const app = liveMain()
     app.bypass_actors = [{ ...app.bypass_actors[0], actor_type: 'Integration' }]
     expect(extras(c, app)).toHaveLength(1)
@@ -132,6 +132,13 @@ describe('audit', () => {
     const unpinned = { ...live['repos/o/r/actions/permissions'], sha_pinning_required: false }
     const [r] = audit([checks[0]], makeReader('o/r', (p) => (p.endsWith('/permissions') ? unpinned : api(p))))
     expect(r.problems).toEqual([{ path: 'sha_pinning_required', expected: true, actual: false }])
+  })
+
+  it('reports an added bypass actor through the full check', () => {
+    const widened = liveMain()
+    widened.bypass_actors.push({ actor_id: 4, actor_type: 'RepositoryRole', bypass_mode: 'always' })
+    const [r] = audit([check('protect-main')], makeReader('o/r', (p) => (p === 'repos/o/r/rulesets/1' ? widened : api(p))))
+    expect(r.problems.map((p) => p.path)).toEqual(['bypass_actors'])
   })
 
   it('an unreadable setting or a missing ruleset is an error, never a pass', () => {

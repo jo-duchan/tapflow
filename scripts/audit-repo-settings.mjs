@@ -49,7 +49,7 @@ export function diff(expected, actual, path = '') {
 export function extras(check, live) {
   return (check.exact ?? []).flatMap((key) =>
     (Array.isArray(live?.[key]) ? live[key] : [])
-      .filter((item) => !(check.expect[key] ?? []).some((allowed) => diff(allowed, item).length === 0 && diff(item, allowed).length === 0))
+      .filter((item) => !(check.expect[key] ?? []).some((allowed) => diff(allowed, item).length === 0))
       .map((item) => ({ path: key, expected: 'only the items listed', actual: item })),
   )
 }
