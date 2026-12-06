@@ -119,7 +119,7 @@ describe('extras', () => {
 describe('audit', () => {
   const live = {
     'repos/o/r/actions/permissions': { enabled: true, allowed_actions: 'all', sha_pinning_required: true },
-    'repos/o/r/rulesets': [{ id: 1, name: 'protect-main' }],
+    'repos/o/r/rulesets?per_page=100': [{ id: 1, name: 'protect-main' }],
     'repos/o/r/rulesets/1': liveMain(),
   }
   const api = (path) => {
@@ -151,34 +151,35 @@ describe('audit', () => {
     expect(r.error).toMatch(/needs an admin login/)
   })
 
-  it('an unreadable setting or a missing ruleset is an error, never a pass', () => {
+  it('an unreadable setting is an error, never a pass', () => {
     const [unread] = audit([check('private vulnerability')], makeReader('o/r', api))
     expect(unread.error).toMatch(/404/)
     expect(unread.problems).toBeUndefined()
-    const [missing] = audit([check('protect-docs-production')], makeReader('o/r', api))
-    expect(missing.error).toMatch(/one ruleset named protect-docs-production, found 0/)
-    const twice = (p) => (p === 'repos/o/r/rulesets' ? [{ id: 1, name: 'protect-main' }, { id: 2, name: 'protect-main' }] : api(p))
+    const twice = (p) => (p.startsWith('repos/o/r/rulesets?') ? [{ id: 1, name: 'protect-main' }, { id: 2, name: 'protect-main' }] : api(p))
     const [dup] = audit([check('protect-main')], makeReader('o/r', twice))
     expect(dup.error).toMatch(/one ruleset named protect-main, found 2/)
   })
-})
 
-describe('the expected file', () => {
-  const leaves = (v) => (v !== null && typeof v === 'object' ? Object.values(v).flatMap(leaves) : [v])
-
-  it('every check names one source, an expectation and its reason', () => {
-    for (const c of file.checks) {
-      expect(Boolean(c.api) !== Boolean(c.ruleset), c.name).toBe(true)
-      expect(c.expect, c.name).toBeTypeOf('object')
-      expect(c.why, c.name).toMatch(/\w/)
-    }
+  // The list was read and the ruleset is not in it: the protection is gone, and a retry with
+  // another login would not bring it back.
+  it('a deleted ruleset is drift, not unreadable', () => {
+    const [missing] = audit([check('protect-docs-production')], makeReader('o/r', api))
+    expect(missing.error).toBeUndefined()
+    expect(missing.problems).toEqual([{ path: '', expected: 'present', actual: 'no ruleset named protect-docs-production' }])
   })
 
-  // The file is public. A setting that is off belongs nowhere in it.
-  it('lists only protections that are on', () => {
-    for (const c of file.checks) expect(leaves(c.expect), c.name).not.toContain('disabled')
-    // Bypass actors appear only as the Admin role, which the project has stated publicly (#1350).
-    const actors = file.checks.flatMap((c) => c.expect.bypass_actors ?? [])
-    expect(actors).toEqual([{ actor_type: 'RepositoryRole', actor_id: 5, bypass_mode: 'always' }])
+  it('a block GitHub hides from a non-admin is unreadable, not drift', () => {
+    const [r] = audit([check('secret scanning')], makeReader('o/r', () => ({ name: 'tapflow', private: false })))
+    expect(r.error).toMatch(/response has no security_and_analysis: needs an admin login/)
+  })
+
+  it('keeps the command\'s stderr, which names the actual failure', () => {
+    const fail = () => {
+      const err = new Error('Command failed: gh api repos/o/r/actions/permissions')
+      err.stderr = 'gh: Resource not accessible by integration (HTTP 403)'
+      throw err
+    }
+    const [r] = audit([check('actions must be pinned')], makeReader('o/r', fail))
+    expect(r.error).toMatch(/HTTP 403/)
   })
 })

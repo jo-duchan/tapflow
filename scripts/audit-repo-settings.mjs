@@ -54,6 +54,9 @@ export function extras(check, live) {
   )
 }
 
+/** A read that succeeded and found the protection gone: drift, not an unreadable setting. */
+export class Absent extends Error {}
+
 /** Runs every check through `read(check)`, which returns the live value or throws. */
 export function audit(checks, read) {
   return checks.map((check) => {
@@ -61,25 +64,37 @@ export function audit(checks, read) {
       const live = read(check)
       return { name: check.name, problems: [...diff(check.expect, live), ...extras(check, live)] }
     } catch (err) {
-      return { name: check.name, error: err instanceof Error ? err.message : String(err) }
+      if (err instanceof Absent) return { name: check.name, problems: [{ path: '', expected: 'present', actual: err.message }] }
+      const detail = [err?.stderr, err instanceof Error ? err.message : String(err)].filter(Boolean).join('\n').trim()
+      return { name: check.name, error: detail }
     }
   })
 }
 
 const gh = (path) => JSON.parse(execFileSync('gh', ['api', path], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }))
 
-/** Reads a check's live value. Rulesets are found by name, so a recreated one keeps its check. */
+/**
+ * Reads a check's live value. Rulesets are found by name, so a recreated one keeps its check.
+ *
+ * A top-level key the file expects but the response lacks means the caller could not see it, not
+ * that it changed: GitHub leaves `security_and_analysis` and `bypass_actors` out for anyone who
+ * cannot administer the repository, and calling that drift would send the reader to restore a
+ * setting that never moved.
+ */
 export function makeReader(repo, api = gh) {
+  const fetch = (check) => {
+    if (!check.ruleset) return api(check.api.replace('{repo}', repo))
+    // per_page=100, the API's maximum: the default 30 would hide a ruleset past the first page.
+    const found = api(`repos/${repo}/rulesets?per_page=100`).filter((r) => r.name === check.ruleset)
+    if (found.length === 0) throw new Absent(`no ruleset named ${check.ruleset}`)
+    if (found.length > 1) throw new Error(`expected one ruleset named ${check.ruleset}, found ${found.length}`)
+    return api(`repos/${repo}/rulesets/${found[0].id}`)
+  }
   return (check) => {
-    if (check.ruleset) {
-      const found = api(`repos/${repo}/rulesets`).filter((r) => r.name === check.ruleset)
-      if (found.length !== 1) throw new Error(`expected one ruleset named ${check.ruleset}, found ${found.length}`)
-      const ruleset = api(`repos/${repo}/rulesets/${found[0].id}`)
-      // GitHub leaves the field out for a caller who cannot administer the repo: unreadable, not drift.
-      if (!('bypass_actors' in ruleset)) throw new Error(`ruleset ${check.ruleset} came back without bypass_actors: needs an admin login`)
-      return ruleset
-    }
-    return api(check.api.replace('{repo}', repo))
+    const live = fetch(check)
+    const hidden = Object.keys(check.expect).filter((key) => live === null || typeof live !== 'object' || !(key in live))
+    if (hidden.length) throw new Error(`response has no ${hidden.join(', ')}: needs an admin login`)
+    return live
   }
 }
 
@@ -95,14 +110,14 @@ function main() {
   }
   const results = audit(checks, makeReader(repo))
   for (const r of results) {
-    if (r.error) console.log(`? ${r.name}\n    could not read: ${r.error.split('\n')[0]}`)
+    if (r.error) console.log(`? ${r.name}\n    could not read: ${r.error.split('\n').join('\n    ')}`)
     else if (r.problems.length) {
       console.log(`✗ ${r.name}`)
       for (const p of r.problems) console.log(`    ${p.path || '(value)'}: expected ${JSON.stringify(p.expected)}, got ${JSON.stringify(p.actual)}`)
     } else console.log(`✓ ${r.name}`)
   }
   if (results.some((r) => r.error)) {
-    console.log('\nSome settings could not be read. They need an admin `gh` login on this repository.')
+    console.log('\nSome settings could not be read: the reason is under each ?. Most often it is a `gh` login without admin rights.')
     process.exit(2)
   }
   if (results.some((r) => r.problems.length)) {
