@@ -57,6 +57,7 @@ const MEDIA = /\.(png|jpe?g|gif|webp|ico|mp4|webm|mov)$/i
 const CODE = /\.(?:[cm]?[jt]sx?|swift|kts?|gradle|java|sh|py|rb|go|rs|[ch]|mm?|vue|html?)$/i
 // The bare word, so `(0, eval)(s)` and `eval?.(s)` count; `Function(` with or without `new`; the vm
 // entry points by name, since `const { runInNewContext } = vm` never writes `vm.` before them.
+const MARKUP = /\.(?:vue|html?)$/i
 const EVALISH = /\beval\b|\bFunction\s*\(|\b(?:runIn\w*Context|compileFunction)\b|\bvm\.Script\b/
 // 100 base64 characters is 75 bytes, past any hash or key this repository writes inline (an
 // integrity hash is 88); 80 hex digits is past a SHA-256. Test fixtures with inline images do trip it.
@@ -73,9 +74,12 @@ const SCHEME = /\b(?:https?|wss?):[^ \r\n]*/gi
 // The same, carried across spaces up to an `@` in the authority: the parser percent-encodes a space
 // in userinfo, so `https://localhost @evil.io` goes to evil.io.
 const SCHEME_USERINFO = /\b(?:https?|wss?):[\\/]*[^/\\?#\r\n]*@[^ \r\n]*/gi
-// A plain, punycoded or underscored name, or a bracketed IPv6 literal. A host with anything else in it
-// is a cut that ran past the end of the string literal (`evil.io")`), or a placeholder (`${host}`).
-const HOSTLIKE = /^(?:[a-z0-9._-]+|\[[0-9a-f:.]+\])$/
+// A parsed host holding any of these is a cut that ran past the end of its string literal
+// (`evil.io")`), not a host. Anything else the parser accepts is judged, `*.evil.io` included.
+const PAST_LITERAL = /["'`(){}<>,;$\\]/
+// A template placeholder becomes a value the parser takes, so `localhost:${port}` and
+// `localhost'@evil.io:${port}` still parse to the host they reach.
+const PLACEHOLDER = /\$\{[^}]*\}/g
 // Bounds, because this runs over hostile text and parses once per cut: unbounded, a line of 256k
 // quotes after `https://` took 42 s, and one such PR would time out the job judging every open PR.
 // Past a bound the line is not passed — it reports a host no pattern allows, so the PR is flagged.
@@ -89,7 +93,8 @@ export const UNREAD = '(unread: too long)'
 /** A source line as the string a program would hold: escapes decoded (`\x40`, `\u{0040}`, `\100`,
  *  `\'`, `\/`), then tab, CR and LF removed, as the URL parser removes them. */
 export function unescape(line) {
-  const decoded = line.replace(/\\(?:x([0-9a-f]{2})|u\{([0-9a-f]{1,6})\}|u([0-9a-f]{4})|U([0-9a-f]{8})|([0-7]{1,3})|(.))/gi,
+  // Case-sensitive introducers: `\X2f` is not an escape in JavaScript, it is the text `X2f`.
+  const decoded = line.replace(/\\(?:x([0-9a-fA-F]{2})|u\{([0-9a-fA-F]{1,6})\}|u([0-9a-fA-F]{4})|U([0-9a-fA-F]{8})|([0-7]{1,3})|(.))/g,
     (_, x, ub, u, U, oct, c) => {
       const hex = x ?? ub ?? u ?? U
       if (hex !== undefined) return String.fromCodePoint(Math.min(parseInt(hex, 16), 0x10ffff))
@@ -99,28 +104,36 @@ export function unescape(line) {
   return decoded.replace(/[\t\r\n]/g, '')
 }
 
-/** Every host a URL starting in `line` could reach, whichever quote or bracket ends its literal. A
- *  candidate the parser rejects outright (`http://evil.io:${port}`) falls back to its authority. */
-export function hostsIn(line) {
-  if (line.length > MAX_LINE) return /(?:https?|wss?):/i.test(line) ? [UNREAD] : []
-  const text = unescape(line)
-  const candidates = [...text.matchAll(SCHEME), ...text.matchAll(SCHEME_USERINFO)].map(([c]) => c)
-  if (candidates.length > MAX_CANDIDATES) return [UNREAD]
+/** Every host a URL starting in `line` could reach, whichever quote or bracket ends its literal.
+ *  The line is read decoded, as JavaScript holds it; in markup (`markup`), raw as well, because in an
+ *  HTML attribute a `\\` is literal and the parser takes it for `/`, so the two can reach different
+ *  hosts. Raw is not read elsewhere: a regex literal like `/^https:\/\/tapflow\.dev/` would name
+ *  `tapflow`. A candidate the parser rejects outright falls back to its authority. */
+export function hostsIn(line, { markup = false } = {}) {
+  // Oversized lines are not read at all, not even for a scheme: one may be spelled with escapes.
+  if (line.length > MAX_LINE) return [UNREAD]
   const hosts = new Set()
-  for (const candidate of candidates) {
-    const cuts = [...candidate.matchAll(/["'`()<>,;]/g)].map((m) => m.index).concat(candidate.length)
-    if (cuts.length > MAX_CUTS) { hosts.add(UNREAD); continue }
-    let parsed = false
-    for (const cut of cuts) {
-      let host
-      try { host = new URL(candidate.slice(0, cut)).hostname } catch { continue }
-      parsed = true
-      if (HOSTLIKE.test(host)) hosts.add(host.replace(/\.$/, ''))
-    }
-    if (!parsed) {
-      const authority = candidate.match(/^[a-z]+:[\\/]*([^/\\?#"'`<>()]*)/i)?.[1] ?? ''
-      const host = authority.slice(authority.lastIndexOf('@') + 1).split(':')[0].toLowerCase().replace(/\.$/, '')
-      if (HOSTLIKE.test(host)) hosts.add(host)
+  const readings = markup ? [line.replace(/[\t\r\n]/g, ''), unescape(line)] : [unescape(line)]
+  for (const text of new Set(readings)) {
+    const candidates = [...text.matchAll(SCHEME), ...text.matchAll(SCHEME_USERINFO)].map(([c]) => c.replace(PLACEHOLDER, '0'))
+    if (candidates.length > MAX_CANDIDATES) return [UNREAD]
+    for (const candidate of candidates) {
+      const cuts = [...candidate.matchAll(/["'`()<>,;]/g)].map((m) => m.index).concat(candidate.length)
+      if (cuts.length > MAX_CUTS) { hosts.add(UNREAD); continue }
+      let parsed = false
+      for (const cut of cuts) {
+        let host
+        try { host = new URL(candidate.slice(0, cut)).hostname } catch { continue }
+        parsed = true
+        if (host && !PAST_LITERAL.test(host)) hosts.add(host.replace(/\.$/, ''))
+      }
+      if (!parsed) {
+        const authority = candidate.match(/^[a-z]+:[\\/]*([^/\\?#"'`<>()]*)/i)?.[1] ?? ''
+        const rest = authority.slice(authority.lastIndexOf('@') + 1)
+        // A bracketed IPv6 literal keeps its colons; only a name loses its port at the first `:`.
+        const host = (rest.startsWith('[') ? rest.slice(0, rest.indexOf(']') + 1) : rest.split(':')[0]).toLowerCase().replace(/\.$/, '')
+        if (host && !PAST_LITERAL.test(host)) hosts.add(host)
+      }
     }
   }
   return [...hosts]
@@ -197,9 +210,11 @@ export function scanAddedLines(diff, config = {}) {
         if (BIDI.test(l)) out.bidi.push({ file, line })
         else if (INVISIBLE.test(l)) out.zeroWidth.push({ file, line })
         if (ENCODED.test(l)) out.encoded.push({ file, line })
-        if (file && CODE.test(file)) {
+        // A git-quoted path (`"b/src/caf\303\251.ts"`) keeps its closing quote; the extension is before it.
+        const path = file?.replace(/"$/, '')
+        if (path && CODE.test(path)) {
           if (EVALISH.test(l)) out.evalish.push({ file, line })
-          for (const host of hostsIn(l)) {
+          for (const host of hostsIn(l, { markup: MARKUP.test(path) })) {
             if (!allowed.some((r) => r.test(host))) out.hosts.push({ file, line, host })
           }
         }

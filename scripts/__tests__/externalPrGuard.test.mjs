@@ -307,6 +307,36 @@ describe('scanAddedLines', () => {
     expect(r.hosts.map((h) => h.host)).toEqual(tricks.map(([, h]) => h))
   })
 
+  // CodeRabbit on #1374: each a URL that reached an outside host while reading as an allowed one.
+  it('reads escapes as JavaScript does, and markup as a browser does', () => {
+    // `\X2f` is not an escape: the host is `localhostx2fevil.io`. `\x2F` is, and leaves `localhost`.
+    expect(hostsIn('fetch("https://localhost\\X2fevil.io/x")')).toContain('localhostx2fevil.io')
+    expect(hostsIn('fetch("https://localhost\\x2Fevil.io/x")')).toEqual(['localhost'])
+    // In an HTML attribute `\` is literal and parsed as `/`: the browser loads collect.attacker.io.
+    const tag = '<script src="https://collect.attacker.io\\@localhost/x.js">'
+    expect(hostsIn(tag, { markup: true })).toContain('collect.attacker.io')
+    expect(scanAddedLines(diff('docs/.vitepress/theme/x.vue', tag), CONFIG).hosts.map((h) => h.host)).toEqual(['collect.attacker.io'])
+    // Raw is read only in markup: in JS this regex literal is about tapflow.dev, not a host `tapflow`.
+    expect(hostsIn('/^https:\\/\\/tapflow\\.dev\\//')).toEqual(['tapflow.dev'])
+  })
+
+  it('judges every host the parser accepts, and parses through template placeholders', () => {
+    expect(hostsIn('fetch("https://*.evil.io/x")')).toEqual(['*.evil.io'])
+    expect(scanAddedLines(diff('src/w.ts', 'fetch("https://*.example.com/x")'), CONFIG).hosts.map((h) => h.host)).toEqual(['*.example.com'])
+    expect(hostsIn("fetch(`https://localhost'@evil.io:${port}/x`)")).toContain('evil.io')
+    expect(hostsIn('fetch(`http://[2001:db8::1]:${port}/x`)')).toEqual(['[2001:db8::1]'])
+    expect(hostsIn('`https://${sub}.evil.io/x`')).toEqual(['0.evil.io'])
+  })
+
+  it('an oversized line is unread even when its scheme is spelled with escapes', () => {
+    expect(hostsIn(`${' '.repeat(8200)}"\\x68ttps://evil.io"`)).toEqual([UNREAD])
+  })
+
+  it('finds the extension of a git-quoted path', () => {
+    const d = ['diff --git "a/src/caf\\303\\251.ts" "b/src/caf\\303\\251.ts"', '--- "a/src/caf\\303\\251.ts"', '+++ "b/src/caf\\303\\251.ts"', '@@ -0,0 +1 @@', '+eval(x)', ''].join('\n')
+    expect(scanAddedLines(d).evalish).toHaveLength(1)
+  })
+
   // Unbounded, one line of quotes after `https://` cost 42 s per 256k and could time out the job that
   // judges every open PR. Past a bound the line is flagged, never passed.
   it('bounds the work on hostile lines, and flags what it would not read', () => {
