@@ -4,7 +4,7 @@
 // reports nothing is also what a broken one does.
 import { describe, it, expect } from 'vitest'
 import { readFileSync } from 'fs'
-import { diff, audit, makeReader, EXPECTED } from '../audit-repo-settings.mjs'
+import { diff, extras, audit, makeReader, EXPECTED } from '../audit-repo-settings.mjs'
 
 const file = JSON.parse(readFileSync(EXPECTED, 'utf8'))
 const check = (name) => file.checks.find((c) => c.name.startsWith(name))
@@ -15,6 +15,7 @@ const liveMain = () => ({
   name: 'protect-main',
   target: 'branch',
   enforcement: 'active',
+  bypass_actors: [{ actor_id: 5, actor_type: 'RepositoryRole', bypass_mode: 'always' }],
   conditions: { ref_name: { exclude: [], include: ['refs/heads/main'] } },
   rules: [
     { type: 'deletion' },
@@ -89,6 +90,28 @@ describe('diff', () => {
   })
 })
 
+describe('extras', () => {
+  it('an added bypass actor is drift, though subset matching alone would pass it', () => {
+    const c = check('protect-main')
+    expect(extras(c, liveMain())).toEqual([])
+    const writer = { actor_id: 4, actor_type: 'RepositoryRole', bypass_mode: 'always' }
+    const widened = liveMain()
+    widened.bypass_actors.push(writer)
+    expect(diff(c.expect, widened)).toEqual([])
+    expect(extras(c, widened)).toEqual([{ path: 'bypass_actors', expected: 'only the items listed', actual: writer }])
+    // The same actor with a key the file does not name is not the listed one.
+    const app = liveMain()
+    app.bypass_actors = [{ ...app.bypass_actors[0], actor_type: 'Integration' }]
+    expect(extras(c, app)).toHaveLength(1)
+  })
+
+  it('protect-docs-production allows no bypass actor at all', () => {
+    const c = check('protect-docs-production')
+    expect(diff(c.expect, { ...c.expect, bypass_actors: [] })).toEqual([])
+    expect(diff(c.expect, { ...c.expect, bypass_actors: [liveMain().bypass_actors[0]] }).map((p) => p.path)).toEqual(['bypass_actors'])
+  })
+})
+
 describe('audit', () => {
   const live = {
     'repos/o/r/actions/permissions': { enabled: true, allowed_actions: 'all', sha_pinning_required: true },
@@ -137,6 +160,8 @@ describe('the expected file', () => {
   // The file is public. A setting that is off belongs nowhere in it.
   it('lists only protections that are on', () => {
     for (const c of file.checks) expect(leaves(c.expect), c.name).not.toContain('disabled')
-    expect(JSON.stringify(file.checks)).not.toMatch(/bypass/i)
+    // Bypass actors appear only as the Admin role, which the project has stated publicly (#1350).
+    const actors = file.checks.flatMap((c) => c.expect.bypass_actors ?? [])
+    expect(actors).toEqual([{ actor_type: 'RepositoryRole', actor_id: 5, bypass_mode: 'always' }])
   })
 })

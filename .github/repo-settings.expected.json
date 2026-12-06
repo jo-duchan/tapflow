@@ -3,7 +3,9 @@
     "Repository settings that must not drift. Checked by `pnpm settings:audit` at release (see .claude/commands/release.md).",
     "Each `expect` is a subset of what the API returns: keys and array items not named here are not compared, and an empty array means the actual one must be empty.",
     "List only protections that are ON. A setting we leave off is not written here: this file is public, and a list of what is off is a list of gaps.",
-    "Ruleset bypass actors and secret names are left out for the same reason. Change a setting and this file in the same PR."
+    "Secret names are left out for the same reason. Ruleset bypass actors are named only as \"the Admin role, and nobody else\", which the project has already stated publicly (#1350).",
+    "A key listed in a check's `exact` is compared both ways, so an added item is drift too.",
+    "Change a setting and this file in the same PR."
   ],
   "checks": [
     {
@@ -27,8 +29,10 @@
     {
       "name": "protect-main ruleset",
       "ruleset": "protect-main",
+      "exact": ["bypass_actors"],
       "expect": {
         "target": "branch",
+        "bypass_actors": [{ "actor_type": "RepositoryRole", "actor_id": 5, "bypass_mode": "always" }],
         "enforcement": "active",
         "conditions": { "ref_name": { "include": ["refs/heads/main"], "exclude": [] } },
         "rules": [
@@ -52,13 +56,14 @@
           }
         ]
       },
-      "why": "A push after approval needs a fresh one, and `ci` (which includes zizmor) gates every merge."
+      "why": "A push after approval needs a fresh one, `ci` (which includes zizmor) gates every merge, and only the Admin role (actor 5) may bypass."
     },
     {
       "name": "protect-docs-production ruleset",
       "ruleset": "protect-docs-production",
       "expect": {
         "target": "branch",
+        "bypass_actors": [],
         "enforcement": "active",
         "conditions": { "ref_name": { "include": ["refs/heads/docs-production"], "exclude": [] } },
         "rules": [{ "type": "deletion" }]

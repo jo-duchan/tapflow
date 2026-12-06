@@ -41,11 +41,25 @@ export function diff(expected, actual, path = '') {
   return Object.is(expected, actual) ? [] : [{ path, expected, actual }]
 }
 
+/**
+ * The keys a check lists in `exact` are compared both ways: the live array may hold nothing the
+ * file does not name. Subset alone cannot see an addition, and for bypass actors an addition is
+ * the weakening — one more actor who can skip every rule.
+ */
+export function extras(check, live) {
+  return (check.exact ?? []).flatMap((key) =>
+    (Array.isArray(live?.[key]) ? live[key] : [])
+      .filter((item) => !(check.expect[key] ?? []).some((allowed) => diff(allowed, item).length === 0 && diff(item, allowed).length === 0))
+      .map((item) => ({ path: key, expected: 'only the items listed', actual: item })),
+  )
+}
+
 /** Runs every check through `read(check)`, which returns the live value or throws. */
 export function audit(checks, read) {
   return checks.map((check) => {
     try {
-      return { name: check.name, problems: diff(check.expect, read(check)) }
+      const live = read(check)
+      return { name: check.name, problems: [...diff(check.expect, live), ...extras(check, live)] }
     } catch (err) {
       return { name: check.name, error: err instanceof Error ? err.message : String(err) }
     }
