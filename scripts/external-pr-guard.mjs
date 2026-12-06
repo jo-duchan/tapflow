@@ -64,7 +64,9 @@ export function globToRegExp(glob) {
   }
   // Case-insensitive: on a default (case-insensitive) APFS volume `.Claude/settings.json` *is*
   // `.claude/settings.json`, so a guard that told them apart would wave the hook file through.
-  return new RegExp(`^${re}$`, 'i')
+  // `s` (dotAll): git allows a newline inside a file name, and `.` would stop at it, letting
+  // `bin/touch\nhelper` out of `bin/**`.
+  return new RegExp(`^${re}$`, 'is')
 }
 
 const escapeRe = (s) => s.replace(/[.+^$()|[\]\\]/g, '\\$&')
@@ -211,13 +213,18 @@ export function run({ gh, repo, config, cfg, eventHeadSha, targetUrl, log = () =
     let diffUnavailable = false
     let impostor = false
     if (isFork) {
-      const files = lines(gh(['api', '--paginate', `repos/${repo}/pulls/${number}/files?per_page=100`, '--jq', '.[]']))
-      // The files endpoint stops at 3000. A list shorter than the PR's own count is an unread
-      // remainder, and an unread remainder is where a binary would go.
+      // **Read the commits, not the pull request.** `pulls/N/files` and the PR diff describe whatever
+      // the head is *at the moment of each call*, so a push to a clean head and back between our reads
+      // would hand a clean verdict to the malicious SHA the re-check below still sees. The compare of
+      // two SHAs is immutable, and `pr` was read in one response, so `changed_files` belongs to `sha`.
+      const compare = `repos/${repo}/compare/${pr.base.sha}...${sha}`
+      const files = lines(gh(['api', compare, '--jq', '.files[]']))
+      // Compare lists at most 300 files. A list shorter than the PR's own count is an unread remainder,
+      // and an unread remainder is where a binary would go — so a PR that large fails rather than passes.
       truncated = files.length !== pr.changed_files
       classification = classify(files, config)
       try {
-        unicode = scanAddedLines(gh(['api', `repos/${repo}/pulls/${number}`, '-H', 'Accept: application/vnd.github.diff']))
+        unicode = scanAddedLines(gh(['api', compare, '-H', 'Accept: application/vnd.github.diff']))
       } catch {
         diffUnavailable = true
       }
@@ -235,12 +242,14 @@ export function run({ gh, repo, config, cfg, eventHeadSha, targetUrl, log = () =
       return [`- #${number}: head moved while it was being judged; the next run judges the new head.`]
     }
 
+    // The label is reconciled on every judgment, not only when the status changes: a head that goes
+    // sensitive → clean → back to the same sensitive SHA finds its old status unchanged, while the clean
+    // round removed the label. Label before status, so a run that dies between the two never leaves a
+    // fresh status over a missing label.
+    const labelled = (pr.labels ?? []).some((l) => l.name === LABEL)
+    if (isFork && verdict.label && !labelled) gh(['api', '--method', 'POST', `repos/${repo}/issues/${number}/labels`, '-f', `labels[]=${LABEL}`])
+    if (isFork && !verdict.label && labelled) gh(['api', '--method', 'DELETE', `repos/${repo}/issues/${number}/labels/${LABEL}`])
     if (!unchanged) {
-      const labelled = (pr.labels ?? []).some((l) => l.name === LABEL)
-      // Label before status: a run that dies between the two leaves a label with an old status,
-      // which the next run corrects, rather than a fresh status that makes it skip the label forever.
-      if (isFork && verdict.label && !labelled) gh(['api', '--method', 'POST', `repos/${repo}/issues/${number}/labels`, '-f', `labels[]=${LABEL}`])
-      if (isFork && !verdict.label && labelled) gh(['api', '--method', 'DELETE', `repos/${repo}/issues/${number}/labels/${LABEL}`])
       const args = ['api', '--method', 'POST', `repos/${repo}/statuses/${sha}`,
         '-f', `state=${verdict.state}`, '-f', `context=${CONTEXT}`, '-f', `description=${verdict.description}`]
       if (targetUrl) args.push('-f', `target_url=${targetUrl}`)

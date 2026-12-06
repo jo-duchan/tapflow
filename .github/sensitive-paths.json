@@ -19,6 +19,8 @@
     ".pnpmfile.cjs",
     "scripts/**",
     "packages/cli/bin/**",
+    "packages/**/*.sh",
+    "packages/*/scripts/**",
     "**/AGENTS.md",
     "**/CLAUDE.md",
     "**/Dockerfile",

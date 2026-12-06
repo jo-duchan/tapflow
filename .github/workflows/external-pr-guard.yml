@@ -52,6 +52,9 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
+          # A dispatch from another branch would otherwise run that branch's script and list, and
+          # overwrite verdicts with older rules. A schedule event carries no repository, hence the fallback.
+          ref: ${{ github.event.repository.default_branch || 'main' }}
           persist-credentials: false
 
       # The head SHA reaches the script through the environment, never through `${{ }}` inside `run:`.

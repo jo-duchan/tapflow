@@ -32,6 +32,10 @@ describe('globToRegExp', () => {
     expect(globToRegExp('.github/**').test('.github/workflows/ci.yml')).toBe(true)
   })
 
+  it('lets ** cross a newline inside a file name', () => {
+    expect(globToRegExp('packages/ios-agent/bin/**').test('packages/ios-agent/bin/touch\nhelper')).toBe(true)
+  })
+
   it('matches case-insensitively, because a macOS checkout reads .Claude/ as .claude/', () => {
     expect(globToRegExp('.claude/**').test('.Claude/settings.json')).toBe(true)
     expect(globToRegExp('lefthook.yml').test('LEFTHOOK.yml')).toBe(true)
@@ -73,9 +77,19 @@ describe('classify against the shipped list', () => {
       'packages/ios-agent/ios-netfilter/shipped.json',
       'packages/ios-agent/nethook-shipped.json',
       'packages/cli/bin/postinstall.js',
+      'packages/ios-agent/build-guest-helper.sh',
+      'packages/android-agent/scripts/build-uidump.sh',
+      'packages/ios-agent/ios-netfilter/build.sh',
+      'packages/android-agent/scripts/download-scrcpy-server.mjs',
     ), CONFIG)
     expect(c.block).toHaveLength(6)
-    expect(c.flag).toEqual(['packages/cli/bin/postinstall.js'])
+    expect(c.flag).toEqual([
+      'packages/android-agent/scripts/build-uidump.sh',
+      'packages/android-agent/scripts/download-scrcpy-server.mjs',
+      'packages/cli/bin/postinstall.js',
+      'packages/ios-agent/build-guest-helper.sh',
+      'packages/ios-agent/ios-netfilter/build.sh',
+    ])
   })
 
   it('flags workflow, agent, install and lockfile paths, and leaves ordinary source alone', () => {
@@ -287,7 +301,9 @@ describe('htmlCode', () => {
 })
 
 // A fake `gh` over an in-memory repository. Each call is recorded so a test can count writes.
-function fakeGh({ prs, files = {}, diffs = {}, checkRuns = {}, statuses = {}, headAfterRead = {} }) {
+// `files` and `diffs` are keyed by PR number, and answer for the PR's own head; `bySha` overrides them
+// for a specific head, so a test can give two heads of one PR different contents.
+function fakeGh({ prs, files = {}, diffs = {}, checkRuns = {}, statuses = {}, headAfterRead = {}, bySha = {} }) {
   const calls = []
   const reads = {}
   const gh = (args) => {
@@ -296,14 +312,17 @@ function fakeGh({ prs, files = {}, diffs = {}, checkRuns = {}, statuses = {}, he
     const method = args.includes('--method') ? args[args.indexOf('--method') + 1] : 'GET'
     let m
     if (method === 'GET' && /\/pulls\?state=open/.test(path)) return prs.map((p) => JSON.stringify(p)).join('\n')
-    if (method === 'GET' && (m = path.match(/\/pulls\/(\d+)\/files/))) return (files[m[1]] ?? []).map((f) => JSON.stringify(f)).join('\n')
+    if (method === 'GET' && (m = path.match(/\/compare\/(\w+)\.\.\.(\w+)$/))) {
+      const pr = prs.find((p) => p.head.sha === m[2] || headAfterRead[p.number] === m[2])
+      const own = bySha[m[2]] ?? { files: files[pr?.number], diff: diffs[pr?.number] }
+      if (args.includes('Accept: application/vnd.github.diff')) {
+        if (own.diff instanceof Error) throw own.diff
+        return own.diff ?? ''
+      }
+      return (own.files ?? []).map((f) => JSON.stringify(f)).join('\n')
+    }
     if (method === 'GET' && (m = path.match(/\/pulls\/(\d+)$/))) {
       const pr = prs.find((p) => String(p.number) === m[1])
-      if (args.includes('Accept: application/vnd.github.diff')) {
-        const d = diffs[m[1]]
-        if (d instanceof Error) throw d
-        return d ?? ''
-      }
       reads[m[1]] = (reads[m[1]] ?? 0) + 1
       const head = reads[m[1]] > 1 && headAfterRead[m[1]] ? headAfterRead[m[1]] : pr.head.sha
       return JSON.stringify({ ...pr, head: { ...pr.head, sha: head } })
@@ -318,8 +337,8 @@ function fakeGh({ prs, files = {}, diffs = {}, checkRuns = {}, statuses = {}, he
 }
 
 const REPO = 'owner/repo'
-const fork = (number, sha, extra = {}) => ({ number, head: { sha, repo: { full_name: 'someone/repo' } }, labels: [], changed_files: 1, ...extra })
-const own = (number, sha) => ({ number, head: { sha, repo: { full_name: REPO } }, labels: [], changed_files: 1 })
+const fork = (number, sha, extra = {}) => ({ number, base: { sha: 'base0' }, head: { sha, repo: { full_name: 'someone/repo' } }, labels: [], changed_files: 1, ...extra })
+const own = (number, sha) => ({ number, base: { sha: 'base0' }, head: { sha, repo: { full_name: REPO } }, labels: [], changed_files: 1 })
 const statusWrite = (w) => w.find((a) => a.some((x) => x.includes('/statuses/')))
 const field = (args, name) => args.find((a) => a.startsWith(`${name}=`))?.slice(name.length + 1)
 
@@ -408,6 +427,24 @@ describe('run', () => {
     expect(s[0].some((x) => x.includes('/statuses/mmm'))).toBe(true)
   })
 
+  it('judges the files of the SHA it posts to, not whatever the PR shows at the moment of the read', () => {
+    // The PR's list and diff endpoints would answer for clean head B mid-run; the compare of A does not.
+    const f = fakeGh({ prs: [fork(20, 'aaa')], bySha: { aaa: { files: [{ filename: 'packages/ios-agent/bin/touch-helper' }] }, bbb: { files: [{ filename: 'src/a.ts' }] } } })
+    run(opts(f.gh))
+    expect(f.calls.some((a) => a.some((x) => x === 'repos/owner/repo/compare/base0...aaa'))).toBe(true)
+    expect(f.calls.some((a) => a.some((x) => /\/pulls\/\d+\/files/.test(x)))).toBe(false)
+    expect(field(statusWrite(f.writes()), 'state')).toBe('failure')
+  })
+
+  it('restores a missing label even when its status is already up to date', () => {
+    const same = { context: CONTEXT, state: 'success', description: 'review: 1 sensitive path(s) · cfg:abc1234', creator: { login: 'github-actions[bot]' } }
+    const f = fakeGh({ prs: [fork(21, 'ooo')], files: { 21: [{ filename: '.github/workflows/ci.yml' }] }, statuses: { ooo: [same] } })
+    run(opts(f.gh))
+    const w = f.writes()
+    expect(w).toHaveLength(1)
+    expect(w[0].some((x) => x.includes('/issues/21/labels'))).toBe(true)
+  })
+
   it('returns a summary whose PR-derived text cannot break out of its markup', () => {
     const f = fakeGh({ prs: [fork(19, 'nnn')], files: { 19: [{ filename: '.github/x\n::stop-commands::y' }] } })
     const report = run(opts(f.gh))
@@ -439,6 +476,10 @@ describe('external-pr-guard.yml', () => {
     const runLines = code.split('\n').filter((l) => /^\s+(- )?run: /.test(l))
     expect(runLines.length).toBeGreaterThan(0)
     for (const l of runLines) expect(l).not.toContain('${{')
+  })
+
+  it('checks out the default branch even when dispatched from another one', () => {
+    expect(code).toMatch(/ref: \$\{\{ github\.event\.repository\.default_branch \|\| 'main' \}\}/)
   })
 
   it('does not name its job after the status, which the script treats as an impostor', () => {
