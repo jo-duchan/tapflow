@@ -30,6 +30,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **Invalid or out-of-range `IDLE_TIMEOUT_MS` values no longer cause premature session expiration** (#1337). Non-numeric, negative, or values above `2147483647` ms now log a warning naming `IDLE_TIMEOUT_MS` and fall back to the 5-minute default instead of shutting down devices or clamping `setTimeout` delays to `1` ms.
 - **Ctrl+C stops the rathole server on the VPS too** ([#1319](https://github.com/jo-duchan/tapflow/issues/1319)). `tapflow start` and `tapflow relay start` exited before the tunnel's `stop()` had killed the VPS-side rathole server over SSH, so it stayed listening until the next start killed it by its pidfile. The signal handlers now print `Stopping the tunnel…` and wait for the tunnel to stop (5 seconds at most, so a hung SSH cannot hold the exit) before exiting; a second Ctrl+C exits at once. `tapflow relay start` handles SIGTERM the same way, as `tapflow start` already did.
 - **The sidebar's account menu has a name a screen reader can read** (#979). The account button is a dropdown trigger holding an avatar, a name and an email, so its name was read from them: without a photo it read `A Ann ann@…`, and collapsed to the icon rail only `A`. It now carries **Account menu for Ann**, and the avatar's initial is hidden from the name.
 - Closing the Revoke token or Remove member dialog no longer drops keyboard focus to the page.
