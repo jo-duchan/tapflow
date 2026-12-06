@@ -5,7 +5,7 @@ import path from 'path'
 import { requestAudioPermission, isAudioSupported } from '@tapflowio/ios-agent'
 import '@tapflowio/android-agent'
 import { banner, createSpinner, step, warn } from '../lib/print.js'
-import { startConfiguredTunnel, tunnelRuntimeFor } from '../lib/tunnel-runner.js'
+import { startConfiguredTunnel, tunnelExitHandlers, tunnelRuntimeFor } from '../lib/tunnel-runner.js'
 import { refuseUnlessBindable } from '../lib/port-available.js'
 import type { TunnelPlugin } from '../lib/tunnel.js'
 
@@ -130,35 +130,52 @@ export async function cmdStart(opts: StartOptions): Promise<void> {
       `  Issue an 'agent'-scope token in the dashboard (Settings → Tokens).`,
       'Press Ctrl+C to stop.',
     ])
-    process.on('SIGINT', () => { stopTls?.(); void tunnel?.stop(); process.exit(0) })
-    process.on('SIGTERM', () => { stopTls?.(); void tunnel?.stop(); process.exit(143) })
+    // The tunnel's stop is awaited: rathole kills its VPS-side server over SSH, which an immediate exit would skip (#1319).
+    // A second signal while it stops exits at once.
+    const exitAfterTunnelStop = tunnelExitHandlers({ tunnel: () => tunnel, cleanup: () => stopTls?.() })
+    process.on('SIGINT', exitAfterTunnelStop(0))
+    process.on('SIGTERM', exitAfterTunnelStop(143))
     return
   }
 
   const agents: Array<{ disconnect(): void }> = []
+  // Set by the first signal. A connect still in flight then is not pushed but disconnected when it resolves,
+  // no further platform is started, and the ready banner is not printed: the cleanup above has already run.
+  let shuttingDown = false
 
   // SIGTERM too (`kill`, a process manager): without it node dies without disconnecting, and every device's UI-tree
   // runner (a detached xcodebuild, about 650 MB each) outlives it. Registered before connecting, and reading `agents`
   // when the signal arrives, so a platform already up is stopped while a slower one is still connecting.
-  const shutdown = (code: number) => () => {
-    stopTls?.()
-    agents.forEach((a) => a.disconnect())
-    void tunnel?.stop()
-    process.exit(code)
-  }
+  // The tunnel's stop is awaited too: rathole kills its VPS-side server over SSH, which an immediate exit would skip (#1319).
+  // A second signal while it stops exits at once; the agents are disconnected once, on the first.
+  const shutdown = tunnelExitHandlers({
+    tunnel: () => tunnel,
+    cleanup: () => {
+      shuttingDown = true
+      stopTls?.()
+      agents.forEach((a) => a.disconnect())
+    },
+  })
   process.on('SIGINT', shutdown(0))
   process.on('SIGTERM', shutdown(143))
 
   // ── 5. Connect each registered platform ──────────────────────────────────
   for (const platform of platformsToRun) {
+    if (shuttingDown) return
     const spinner = createSpinner(`Connecting ${platform} agent…`)
     spinner.start()
     try {
       const agent = await AgentRegistry.connect(platform, relayUrl, { deviceFilter: opts.device, lean: config.agent.lean })
       spinner.stop(true)
+      if (shuttingDown) {
+        agent.disconnect()
+        return
+      }
       agents.push(agent)
     } catch (e) {
       spinner.stop(false)
+      // The signal handler owns the exit code and is waiting for the tunnel; a failed connect must not exit under it.
+      if (shuttingDown) return
       if (agents.length > 0) {
         console.log(`  ⚠  ${platform}: ${(e as Error).message}`)
       } else {
