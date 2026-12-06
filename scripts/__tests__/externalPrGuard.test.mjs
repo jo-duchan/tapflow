@@ -32,6 +32,11 @@ describe('globToRegExp', () => {
     expect(globToRegExp('.github/**').test('.github/workflows/ci.yml')).toBe(true)
   })
 
+  it('matches case-insensitively, because a macOS checkout reads .Claude/ as .claude/', () => {
+    expect(globToRegExp('.claude/**').test('.Claude/settings.json')).toBe(true)
+    expect(globToRegExp('lefthook.yml').test('LEFTHOOK.yml')).toBe(true)
+  })
+
   it('treats regex metacharacters in a path literally', () => {
     expect(globToRegExp('pnpm-lock.yaml').test('pnpm-lockxyaml')).toBe(false)
     expect(globToRegExp('pnpm-lock.yaml').test('pnpm-lock.yaml')).toBe(true)
@@ -65,9 +70,11 @@ describe('classify against the shipped list', () => {
       'packages/audiotap-helper/bin/audiotap-helper.app/Contents/MacOS/audiotap-helper',
       'packages/ios-agent/bin/TapflowNetFilter.app/Contents/Info.plist',
       'packages/android-agent/bin/tapflow-uidump.source-sha256',
+      'packages/ios-agent/ios-netfilter/shipped.json',
+      'packages/ios-agent/nethook-shipped.json',
       'packages/cli/bin/postinstall.js',
     ), CONFIG)
-    expect(c.block).toHaveLength(4)
+    expect(c.block).toHaveLength(6)
     expect(c.flag).toEqual(['packages/cli/bin/postinstall.js'])
   })
 
@@ -118,18 +125,18 @@ describe('scanAddedLines', () => {
     '@@ -10,2 +10,3 @@ ctx',
     ' unchanged',
     ...added.map((l) => `+${l}`),
-    '-removed ‮ line',
+    '-removed \u202E line',
     '',
   ].join('\n')
 
   it('finds a bidi control on an added line, with its new-file line number', () => {
-    const r = scanAddedLines(diff('src/a.ts', 'ok', 'const isAdmin = "user‮ ⁦// admin⁩"'))
+    const r = scanAddedLines(diff('src/a.ts', 'ok', 'const isAdmin = "user\u202E \u2066// admin\u2069"'))
     expect(r.bidi).toEqual([{ file: 'src/a.ts', line: 12 }])
     expect(r.zeroWidth).toEqual([])
   })
 
   it('reports zero-width separately from bidi', () => {
-    const r = scanAddedLines(diff('src/b.ts', 'const k = "a​b"'))
+    const r = scanAddedLines(diff('src/b.ts', 'const k = "a\u200Bb"'))
     expect(r.zeroWidth).toEqual([{ file: 'src/b.ts', line: 11 }])
     expect(r.bidi).toEqual([])
   })
@@ -139,8 +146,50 @@ describe('scanAddedLines', () => {
     expect(r).toEqual({ bidi: [], zeroWidth: [] })
   })
 
+  it('reads an added line whose content starts with "++ " as content, not as a file header', () => {
+    const d = [
+      'diff --git a/src/e.ts b/src/e.ts',
+      '--- a/src/e.ts',
+      '+++ b/src/e.ts',
+      '@@ -1,1 +1,3 @@',
+      ' keep',
+      '+++ i; /* \u202E */',
+      '+-- not a header either',
+      'diff --git a/src/f.ts b/src/f.ts',
+      '--- a/src/f.ts',
+      '+++ b/src/f.ts',
+      '@@ -0,0 +1,1 @@',
+      '+x\u2066y',
+      '',
+    ].join('\n')
+    expect(scanAddedLines(d).bidi).toEqual([{ file: 'src/e.ts', line: 2 }, { file: 'src/f.ts', line: 1 }])
+  })
+
+  it('ends a hunk on its counts when it removes lines, so the next file is read with its own name', () => {
+    const d = [
+      'diff --git a/src/h.ts b/src/h.ts',
+      '--- a/src/h.ts',
+      '+++ b/src/h.ts',
+      '@@ -1,2 +0,0 @@',
+      '-gone',
+      '-gone too',
+      'diff --git a/src/i.ts b/src/i.ts',
+      '--- a/src/i.ts',
+      '+++ b/src/i.ts',
+      '@@ -0,0 +1 @@',
+      '+x\u202Ey',
+      '\\ No newline at end of file',
+      '',
+    ].join('\n')
+    expect(scanAddedLines(d).bidi).toEqual([{ file: 'src/i.ts', line: 1 }])
+  })
+
+  it('treats LRM, RLM and ALM as invisible characters to review', () => {
+    expect(scanAddedLines(diff('src/g.ts', 'a\u200Fb')).zeroWidth).toEqual([{ file: 'src/g.ts', line: 11 }])
+  })
+
   it('reads CRLF diffs', () => {
-    const r = scanAddedLines(diff('src/d.ts', 'x‮y').replaceAll('\n', '\r\n'))
+    const r = scanAddedLines(diff('src/d.ts', 'x\u202Ey').replaceAll('\n', '\r\n'))
     expect(r.bidi).toEqual([{ file: 'src/d.ts', line: 11 }])
   })
 })
@@ -173,9 +222,12 @@ describe('decide', () => {
     expect(d.label).toBe(true)
   })
 
-  it('an unreadable diff or zero-width character is flagged, never a quiet success', () => {
-    expect(decide({ ...base, diffUnavailable: true })).toEqual({ state: 'success', description: 'review: diff could not be scanned · cfg:abc1234', label: true })
-    expect(decide({ ...base, unicode: { bidi: [], zeroWidth: [{ file: 'a', line: 1 }] } }).label).toBe(true)
+  it('an unreadable diff fails, since a bidi character could sit in the part nobody read', () => {
+    expect(decide({ ...base, diffUnavailable: true })).toEqual({ state: 'failure', description: 'blocked: diff could not be scanned · cfg:abc1234', label: true })
+  })
+
+  it('an invisible character is flagged, never a quiet success', () => {
+    expect(decide({ ...base, unicode: { bidi: [], zeroWidth: [{ file: 'a', line: 1 }] } })).toEqual({ state: 'success', description: 'review: invisible characters · cfg:abc1234', label: true })
   })
 
   it('keeps every description within the status API limit of 140 characters', () => {
@@ -191,6 +243,12 @@ describe('htmlCode', () => {
     expect(s).not.toContain('</code><b>')
     expect(s.startsWith('<code>')).toBe(true)
     expect(s.endsWith('</code>')).toBe(true)
+  })
+
+  it('leaves no markdown or invisible character to render', () => {
+    const s = htmlCode('[See approval](https://x.y) **b** ![i](https://a/b.png) \u202E~|@_\\')
+    expect(s.slice('<code>'.length, -'</code>'.length)).toMatch(/^[A-Za-z0-9 ./&#;\\-]*$/)
+    expect(s).toContain('\\u202e')
   })
 })
 
@@ -294,10 +352,10 @@ describe('run', () => {
     expect(field(statusWrite(f.writes()), 'state')).toBe('failure')
   })
 
-  it('flags a PR whose diff cannot be fetched instead of passing it', () => {
+  it('fails a PR whose diff cannot be fetched instead of passing it', () => {
     const f = fakeGh({ prs: [fork(14, 'iii')], files: { 14: [{ filename: 'src/a.ts' }] }, diffs: { 14: new Error('HTTP 406: diff too large') } })
     run(opts(f.gh))
-    expect(field(statusWrite(f.writes()), 'description')).toMatch(/^review: diff could not be scanned/)
+    expect(field(statusWrite(f.writes()), 'description')).toMatch(/^blocked: diff could not be scanned/)
   })
 
   it('removes a stale label once the PR is clean, and never touches a same-repo PR\'s labels', () => {

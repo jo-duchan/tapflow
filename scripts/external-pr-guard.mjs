@@ -14,6 +14,11 @@
 // `$GITHUB_ENV`/`$GITHUB_OUTPUT`, or put in a status description; it reaches the summary only through
 // `htmlCode`, and `gh` is called with an argument array, never through a shell.
 //
+// **A maintainer's own rebuild on a fork's branch turns the status red, and that one is expected.** The
+// verdict is about the PR's files, not about who committed them — telling a maintainer's commit from a
+// contributor's would mean trusting the commit's author field, which the fork writes. The status is
+// not a required check, so it does not stop the merge; a ❌ you did not cause is the one to read.
+//
 // The verdict is written to the PR's *current* head, read twice: once to judge and once right before
 // writing. A head that moved in between gets nothing — writing a verdict on a SHA it was not computed
 // for is how a force-push could launder a blocked commit into a ✅.
@@ -27,8 +32,11 @@ export const CONTEXT = 'external-pr-guard'
 export const LABEL = 'sensitive-paths'
 const BOT = 'github-actions[bot]'
 
-const BIDI = /[‪-‮⁦-⁩]/
-const ZERO_WIDTH = /[​-‍⁠﻿]/
+const BIDI = /[\u202A-\u202E\u2066-\u2069]/
+// Invisible but not reordering: zero-width characters, the BOM, and the implicit direction marks
+// (LRM, RLM, ALM). Flagged for a look rather than blocked, because the clipboard sentinel in
+// `agent-core/src/types.ts` uses one on purpose.
+const INVISIBLE = /[\u200B-\u200F\u2060\uFEFF\u061C]/
 
 /** A glob from `.github/sensitive-paths.json` as an anchored RegExp: `*` stays inside a segment,
  *  `**` crosses them (`**\/x` also matches a root-level `x`), `{a,b}` is an alternative. */
@@ -46,7 +54,9 @@ export function globToRegExp(glob) {
       i = end
     } else re += escapeRe(c)
   }
-  return new RegExp(`^${re}$`)
+  // Case-insensitive: on a default (case-insensitive) APFS volume `.Claude/settings.json` *is*
+  // `.claude/settings.json`, so a guard that told them apart would wave the hook file through.
+  return new RegExp(`^${re}$`, 'i')
 }
 
 const escapeRe = (s) => s.replace(/[.+^$()|[\]\\]/g, '\\$&')
@@ -70,22 +80,37 @@ export function classify(files, config) {
   return out
 }
 
-/** Hidden characters on *added* lines of a unified diff, with their line numbers in the new file. */
+/** Hidden characters on *added* lines of a unified diff, with their line numbers in the new file.
+ *
+ *  Inside a hunk the header's line counts decide what a line is, not its first characters: an added
+ *  line whose content is `++ i;` reads `+++ i;`, which a prefix test would take for a file header —
+ *  skipping exactly the line an attacker chose. Headers are recognised only between hunks. */
 export function scanAddedLines(diff) {
   const out = { bidi: [], zeroWidth: [] }
   let file = null
   let line = 0
+  let oldLeft = 0
+  let newLeft = 0
   for (const raw of diff.split('\n')) {
     const l = raw.endsWith('\r') ? raw.slice(0, -1) : raw
+    if (oldLeft > 0 || newLeft > 0) {
+      if (l.startsWith('+')) {
+        if (BIDI.test(l)) out.bidi.push({ file, line })
+        else if (INVISIBLE.test(l)) out.zeroWidth.push({ file, line })
+        line++
+        newLeft--
+      } else if (l.startsWith('-')) oldLeft--
+      else if (l.startsWith('\\')) { /* "\ No newline at end of file" belongs to the line before */ }
+      else { line++; oldLeft--; newLeft-- }
+      continue
+    }
     if (l.startsWith('+++ ')) { file = l.startsWith('+++ b/') ? l.slice(6) : l.slice(4); continue }
-    if (l.startsWith('--- ') || l.startsWith('diff --git ')) continue
-    const hunk = l.match(/^@@ -\d+(?:,\d+)? \+(\d+)(?:,\d+)? @@/)
-    if (hunk) { line = Number(hunk[1]); continue }
-    if (l.startsWith('+')) {
-      if (BIDI.test(l)) out.bidi.push({ file, line })
-      else if (ZERO_WIDTH.test(l)) out.zeroWidth.push({ file, line })
-      line++
-    } else if (l.startsWith(' ')) line++
+    const hunk = l.match(/^@@ -\d+(?:,(\d+))? \+(\d+)(?:,(\d+))? @@/)
+    if (hunk) {
+      oldLeft = hunk[1] === undefined ? 1 : Number(hunk[1])
+      line = Number(hunk[2])
+      newLeft = hunk[3] === undefined ? 1 : Number(hunk[3])
+    }
   }
   return out
 }
@@ -101,6 +126,8 @@ export function decide({ isFork, classification, unicode, truncated, diffUnavail
   if (impostor) blocked.push(`a check named ${CONTEXT} that this guard did not post`)
   if (classification.block.length) blocked.push('prebuilt binary or record changed')
   if (unicode.bidi.length) blocked.push('bidi control characters')
+  // Not a review note: the part of the diff nobody read is where a bidi character would go.
+  if (diffUnavailable) blocked.push('diff could not be scanned')
   if (blocked.length) {
     const more = blocked.length > 1 ? ` (+${blocked.length - 1} more)` : ''
     return { state: 'failure', description: `blocked: ${blocked[0]}${more}${tail}`.slice(0, 140), label: true }
@@ -108,17 +135,24 @@ export function decide({ isFork, classification, unicode, truncated, diffUnavail
 
   const review = []
   if (classification.flag.length) review.push(`${classification.flag.length} sensitive path(s)`)
-  if (unicode.zeroWidth.length) review.push('zero-width characters')
-  if (diffUnavailable) review.push('diff could not be scanned')
+  if (unicode.zeroWidth.length) review.push('invisible characters')
   if (review.length) return { state: 'success', description: `review: ${review.join(', ')}${tail}`.slice(0, 140), label: true }
 
   return { state: 'success', description: `no sensitive paths${tail}`, label: false }
 }
 
-/** Inline code for the job summary that no file name can break out of. */
+/** Inline code for the job summary that no file name can break out of. GitHub parses markdown
+ *  inside `<code>`, so escaping `<` is not enough: everything outside a small safe set becomes a
+ *  numeric entity (no link, emphasis or image can form), and anything beyond ASCII — bidi controls
+ *  and zero-width characters included — is spelled out as `\uXXXX` so it is seen, not rendered. */
 export function htmlCode(s) {
-  const flat = JSON.stringify(String(s)).slice(1, -1)
-  return `<code>${flat.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')}</code>`
+  const spelled = [...String(s)].map((ch) => {
+    const cp = ch.codePointAt(0)
+    if (/[A-Za-z0-9 ./-]/.test(ch)) return ch
+    if (cp < 0x80) return `&#${cp};`
+    return `\\u${cp.toString(16).padStart(4, '0')}`
+  })
+  return `<code>${spelled.join('')}</code>`
 }
 
 const lines = (out) => out.split('\n').filter(Boolean).map((l) => JSON.parse(l))

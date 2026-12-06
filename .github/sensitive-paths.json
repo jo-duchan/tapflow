@@ -3,6 +3,7 @@
   "block": [
     "packages/{ios-agent,android-agent,audiotap-helper}/bin/**",
     "packages/*/*-shipped.json",
+    "packages/ios-agent/ios-netfilter/shipped.json",
     "**/*.source-sha256"
   ],
   "flag": [
