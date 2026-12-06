@@ -10,6 +10,19 @@ pre-commit:
     - name: a11y-lens
       run: pnpm exec a11y-lens check --staged
 
+    # Same audit as the CI `zizmor` job, earlier. Optional locally: without zizmor or uv it says so
+    # and passes, because CI is the gate and a workflow edit is rare enough not to demand a tool.
+    - name: zizmor
+      glob: ".github/**/*.{yml,yaml}"
+      run: |
+        if command -v zizmor >/dev/null 2>&1; then
+          zizmor --offline --min-severity medium .github/
+        elif command -v uvx >/dev/null 2>&1; then
+          uvx zizmor@1.33.1 --offline --min-severity medium .github/
+        else
+          echo "zizmor not installed; the CI zizmor job will check (brew install zizmor)"
+        fi
+
 pre-push:
   jobs:
     - name: no-direct-main-push
