@@ -112,7 +112,7 @@ export interface GuestHelperOptions {
 }
 
 /**
- * The host side of `guest-helper`: one per multi-panel device, resident for the device's life.
+ * The host side of `guest-helper`: one process per device using guest input.
  *
  * Its lifecycle follows TouchHelper's rules — readiness gates writes, a gesture belongs to the process
  * that took its opening frame, deaths are replaced eagerly within a rolling budget — with three
@@ -216,8 +216,10 @@ export class GuestHelper {
 
   /** One finger on the panel whose display UUID is `screen`. Acked on the write, like Indigo: the helper
    *  answers a touch only when it fails, and a drag is too many lines a second to wait on. */
-  touch(screen: string, phase: TouchPhase, x: number, y: number, edge: boolean): boolean {
-    return this.gestureFrame(phase, `touch ${screen} ${phase} ${x} ${y} ${edge ? 1 : 0}`)
+  touch(screen: string, phase: TouchPhase | 'c', x: number, y: number, edge: boolean): boolean {
+    const sent = this.gestureFrame(phase, `touch ${screen} ${phase} ${x} ${y} ${edge ? 1 : 0}`)
+    if (phase !== 'm') logger.debug(`touch phase=${phase} device=${this.udid} queued=${sent}`)
+    return sent
   }
 
   pinch(screen: string, phase: TouchPhase, x1: number, y1: number, x2: number, y2: number): boolean {
@@ -247,7 +249,7 @@ export class GuestHelper {
     return this.command(`keyup ${usagePage} ${usage}`, 0)
   }
 
-  private gestureFrame(phase: TouchPhase, line: string): boolean {
+  private gestureFrame(phase: TouchPhase | 'c', line: string): boolean {
     if (phase === 'd') {
       const sent = this.write(line)
       // Only a delivered down owns the gesture — TouchHelper's `openGesture` explains why recording it
@@ -348,6 +350,7 @@ export class GuestHelper {
       const pid = Number(rest[0])
       if (Number.isInteger(pid) && pid > 0) this.guestPid = pid
     } else if (word === 'ready') {
+      logger.info(`guest input ready for ${this.udid}`)
       this.ready = true
       this.clearReadyDeadline()
       this.settleReadyWaiters(true)
@@ -357,7 +360,11 @@ export class GuestHelper {
         this.options.onAvailable?.()
       }
     } else if (word === 'done') {
-      this.pending.shift()?.resolve(rest[0] === '0')
+      const command = this.pending.shift()
+      if (command) {
+        clearTimeout(command.timer)
+        command.resolve(rest[0] === '0')
+      }
     } else if (word === 'err') {
       // A touch frame the guest refused. Touches are acked on the write, so this only gets logged.
       logger.warn(`guest-helper refused: ${rest.slice(1).join(' ')} (status ${rest[0]})`)

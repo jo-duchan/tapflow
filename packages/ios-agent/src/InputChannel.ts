@@ -8,12 +8,8 @@ export const MIN_CONTACT_MS = 50
 /**
  * Everything IOSAgent sends to a device as input, behind one seam.
  *
- * Two implementations: `TouchHelper` (Indigo, from the host — every single-panel iPhone and iPad) and
- * `FoldableInput` (the in-simulator `guest-helper` — a device with more than one integrated panel, where the
- * Indigo path has no receiver for the cover and drops keys, buttons and rotation). **Which one a device
- * gets is decided in one place** (`IOSAgent.createInputChannel`), so a handler that forgets the
- * distinction still reaches the right path, and a multi-panel device never holds an Indigo channel whose
- * writes would answer success and land nowhere — `input:type`'s ⌘V did exactly that before this seam.
+ * `IOSAgent.createInputChannel` selects Indigo (`TouchHelper`), the in-simulator `GuestInput`,
+ * or Indigo gestures paired with guest keyboard and buttons.
  *
  * The contract is TouchHelper's, documented there: writes return whether they reached a ready channel
  * (synchronously — `IOSAgent.refusalReason` relies on it), `inputState` separates starting from gone,
@@ -21,10 +17,11 @@ export const MIN_CONTACT_MS = 50
  */
 export interface InputChannel {
   start(): void
-  /** Releases this channel. For `FoldableInput` it detaches only: the guest helper outlives a relay
+  /** Releases this channel. For `GuestInput` it detaches only: the guest helper outlives a relay
    *  reconnect and is stopped by the device teardown, not by whoever drops the channel. */
   stop(): void
-  inputState(): 'ready' | 'starting' | 'unavailable'
+  /** A key or button may use a different channel from a gesture. */
+  inputState(kind?: 'standalone'): 'ready' | 'starting' | 'unavailable'
   /** Resolves `true` once a write would reach the device, `false` once this channel is stopped. Unbounded otherwise:
    *  a helper that dies before it is ready is replaced, and the waiter keeps waiting, so the caller sets the limit. */
   whenReady(): Promise<boolean>
@@ -44,9 +41,46 @@ export interface InputChannel {
 
   /** `modifiers`: the USB HID modifier bitmap (0x01 LeftCtrl, 0x02 LeftShift, 0x04 LeftAlt, 0x08 LeftMeta…). */
   sendKey(usage: number, modifiers?: number): boolean
+  /** Paste callers wait for a guest shortcut to play before the clipboard can change again. */
+  sendKeyAndWait?(usage: number, modifiers?: number): Promise<boolean>
   pressButton(usagePage: number, usage: number): boolean
   pressButtonDown(usagePage: number, usage: number): boolean
   pressButtonUp(usagePage: number, usage: number): boolean
   /** 0 = home, 1 = lock. */
   pressLegacyButton(code: number): boolean
+}
+
+/** Device Hub can consume Indigo keys and buttons while Indigo touch events still reach the display. */
+export function withGuestControls(touch: InputChannel, controls: InputChannel): InputChannel {
+  return {
+    start() {
+      touch.start()
+      controls.start()
+    },
+    stop() {
+      touch.stop()
+      controls.stop()
+    },
+    async whenReady() {
+      const [touchReady, controlsReady] = await Promise.all([touch.whenReady(), controls.whenReady()])
+      return touchReady && controlsReady
+    },
+    inputState: (kind) => kind === 'standalone' ? controls.inputState(kind) : touch.inputState(),
+    ownsGesture: () => touch.ownsGesture(),
+    touchStart: (x, y) => touch.touchStart(x, y),
+    touchMove: (x, y) => touch.touchMove(x, y),
+    touchEnd: () => touch.touchEnd(),
+    touchEndAfterMinContact: () => touch.touchEndAfterMinContact(),
+    touchCancel: () => touch.touchCancel(),
+    pinchStart: (x1, y1, x2, y2) => touch.pinchStart(x1, y1, x2, y2),
+    pinchMove: (x1, y1, x2, y2) => touch.pinchMove(x1, y1, x2, y2),
+    pinchEnd: () => touch.pinchEnd(),
+    sendKey: (usage, modifiers) => controls.sendKey(usage, modifiers),
+    sendKeyAndWait: async (usage, modifiers) =>
+      controls.sendKeyAndWait?.(usage, modifiers) ?? controls.sendKey(usage, modifiers),
+    pressButton: (page, usage) => controls.pressButton(page, usage),
+    pressButtonDown: (page, usage) => controls.pressButtonDown(page, usage),
+    pressButtonUp: (page, usage) => controls.pressButtonUp(page, usage),
+    pressLegacyButton: (code) => controls.pressLegacyButton(code),
+  }
 }

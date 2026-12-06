@@ -32,7 +32,7 @@ const READY_MARKER = 'touch-helper ready'
 // observed rather than a tight bound.
 const READY_DEADLINE_MS = 5_000
 
-// Defined beside the interface both input channels implement, so FoldableInput does not reach into this
+// Defined beside the interface both input channels implement, so GuestInput does not reach into this
 // module for it; re-exported because callers and tests have always imported it from here.
 export { MIN_CONTACT_MS }
 

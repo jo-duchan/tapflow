@@ -1,12 +1,12 @@
 // guest-helper — tapflow's one in-simulator process, and the one file its private simulator API lives in.
-// Two jobs: input for a simulator with more than one integrated panel (iPhone Duo, Xcode 27.1), resident;
+// Two jobs: resident input for iOS 27, older Device Hub runtimes, and multi-panel simulators;
 // and `--orientation`, a one-shot read of where any simulator is held (below), for hosts whose devicectl
 // cannot answer. It was `duo-helper` while it did only the first.
 //
 // Runs INSIDE the simulator, started by the agent with `xcrun simctl spawn <udid> <this> --udid <udid>`.
 // On a multi-panel device the host's Indigo path has no live receiver for the cover panel's touches and
-// SimulatorHID drops Indigo keys, buttons and the Purple rotation event, so every input goes through
-// here instead. A single-panel device never starts the resident mode.
+// SimulatorHID drops Indigo keys, buttons and the Purple rotation event. On a single-panel iOS 27
+// device, legacy HID can stop delivering when Device Hub takes over, so use the virtual touchscreen.
 //
 // It registers virtual HID services with the private HID.framework (`HIDVirtualEventService`, loaded with
 // dlopen so this builds against any iOS SDK) and dispatches IOKit HID events on them:
@@ -27,8 +27,8 @@
 // reported with `fatal` and a non-zero exit, and the agent treats the device as unusable.
 //
 // Protocol, one command per line on stdin:
-//   touch <displayUUID> <d|m|u> <x> <y> <edge>   one finger; x/y normalized to the panel's framebuffer;
-//                                                 edge 1 marks a gesture that started at a screen edge
+//   touch <displayUUID> <d|m|u|c> <x> <y> <edge>  one finger; x/y normalized to the panel's framebuffer;
+//                                                 c cancels the touch; edge 1 marks an edge gesture
 //   pinch <displayUUID> <d|m|u> <x1> <y1> <x2> <y2>
 //   hinge <fromDeg> <toDeg> <ms>                  ease-out sweep at 60 Hz, played here, not on the host
 //   orient <portrait|pud|landscape-left|landscape-right>   DeviceHub's own labels
@@ -51,6 +51,7 @@
 #import <objc/message.h>
 #include <dlfcn.h>
 #include <mach/mach_time.h>
+#include <time.h>
 #include <unistd.h>
 
 typedef void *HIDEventRef;
@@ -66,7 +67,7 @@ static HIDEventRef (*mkKeyboard)(CFAllocatorRef, uint64_t, uint32_t, uint32_t, B
 // same values touch-helper uses; a move sent as position alone is ignored. FromEdgeTip is what makes the
 // system treat a swipe as a system gesture (home, app switcher). The system still checks where the touch
 // started, so the flag on a touch far from an edge, or on a tap near one, changes nothing (measured).
-enum { kMaskDown = 0x07, kMaskUp = 0x06, kMaskFromEdgeTip = 0x800 };
+enum { kMaskDown = 0x07, kMaskUp = 0x06, kMaskCancel = 0x83, kMaskFromEdgeTip = 0x800 };
 static const useconds_t kSettleUs = 300 * 1000;   // 3x the measured 100 ms
 
 @interface TFServiceDelegate : NSObject
@@ -107,11 +108,16 @@ static BOOL dispatchEvent(id service, HIDEventRef event) {
 }
 
 static id registerTouchscreen(NSString *displayUUID) {
-    id service = makeService(@{
+    NSMutableDictionary *props = [@{
         @"PrimaryUsagePage": @0x0D, @"PrimaryUsage": @0x04,
         @"DeviceUsagePairs": @[@{ @"DeviceUsagePage": @0x0D, @"DeviceUsage": @0x04 }],
-        @"Built-In": @1, @"DisplayIntegrated": @1, @"displayUUID": displayUUID, @"Transport": @"CoreDevice",
-    });
+        @"Built-In": @1, @"DisplayIntegrated": @1, @"Transport": @"CoreDevice",
+    } mutableCopy];
+    // PurpleMain is the legacy built-in display name. iOS 26 accepts the virtual service's events
+    // with this name or the framebuffer port UUID but drops them before delivery. With no displayUUID
+    // property the integrated digitizer's events reach the built-in display.
+    if (![displayUUID isEqualToString:@"PurpleMain"]) props[@"displayUUID"] = displayUUID;
+    id service = makeService(props);
     if (service) touchscreens[displayUUID] = service;
     return service;
 }
@@ -178,9 +184,9 @@ static BOOL sendRecord(NSData *record) {
 
 // ── Commands ──────────────────────────────────────────────────────────────────────────────────────────
 static BOOL touchFrame(id service, char phase, int fingers, const double *xs, const double *ys, BOOL edge) {
-    if (phase != 'd' && phase != 'm' && phase != 'u') return NO;
-    BOOL down = phase != 'u';
-    uint32_t mask = (down ? kMaskDown : kMaskUp) | (edge ? kMaskFromEdgeTip : 0);
+    if (phase != 'd' && phase != 'm' && phase != 'u' && phase != 'c') return NO;
+    BOOL down = phase == 'd' || phase == 'm';
+    uint32_t mask = (down ? kMaskDown : phase == 'c' ? kMaskCancel : kMaskUp) | (edge ? kMaskFromEdgeTip : 0);
     uint64_t now = mach_absolute_time();
     HIDEventRef hand = mkDigitizer(NULL, now, 2 /* hand */, 0, 1, mask, 0, xs[0], ys[0], 0, 0, 0, down, down, 0);
     if (!hand) return NO;
@@ -202,6 +208,7 @@ static void reply(const char *what, int status, const char *cmd) {
 }
 
 static void handle(char *line) {
+    static uint64_t singleTouchDownAt = 0;
     char cmd[16] = {0};
     if (sscanf(line, "%15s", cmd) != 1) return;
 
@@ -209,11 +216,27 @@ static void handle(char *line) {
         char uuid[64] = {0}, phase = 0; double x = 0, y = 0; int edge = 0;
         if (sscanf(line, "%*s %63s %c %lf %lf %d", uuid, &phase, &x, &y, &edge) != 5) { reply("err", 2, cmd); return; }
         double xs[1] = {x}, ys[1] = {y};
-        if (!touchFrame(touchscreen(@(uuid)), phase, 1, xs, ys, edge != 0)) reply("err", 1, cmd);
+        // A cancel sent without a preceding down can crash backboardd. If cancellation fails,
+        // release the contact with an up so the digitizer is not left pressed.
+        if (phase == 'c' && !singleTouchDownAt) return;
+        // Timed commands can hold the reader while both touch frames queue in the pipe. Keep the
+        // same 50 ms minimum as the host, measured from dispatch, so quick taps still register.
+        if (phase == 'u' && singleTouchDownAt) {
+            const uint64_t minContactNs = 50 * NSEC_PER_MSEC;
+            uint64_t elapsed = clock_gettime_nsec_np(CLOCK_UPTIME_RAW) - singleTouchDownAt;
+            if (elapsed < minContactNs) usleep((useconds_t)((minContactNs - elapsed + 999) / 1000));
+        }
+        id service = touchscreen(@(uuid));
+        BOOL sent = touchFrame(service, phase, 1, xs, ys, edge != 0);
+        if (!sent && phase == 'c') sent = touchFrame(service, 'u', 1, xs, ys, edge != 0);
+        if (phase == 'd') singleTouchDownAt = sent ? clock_gettime_nsec_np(CLOCK_UPTIME_RAW) : 0;
+        if (phase == 'u' || phase == 'c') singleTouchDownAt = 0;
+        if (!sent) reply("err", 1, cmd);
     } else if (!strcmp(cmd, "pinch")) {
         char uuid[64] = {0}, phase = 0; double v[4] = {0};
         if (sscanf(line, "%*s %63s %c %lf %lf %lf %lf", uuid, &phase, &v[0], &v[1], &v[2], &v[3]) != 6) { reply("err", 2, cmd); return; }
         double xs[2] = {v[0], v[2]}, ys[2] = {v[1], v[3]};
+        if (phase == 'd') singleTouchDownAt = 0;
         if (!touchFrame(touchscreen(@(uuid)), phase, 2, xs, ys, NO)) reply("err", 1, cmd);
     } else if (!strcmp(cmd, "hinge")) {
         double from = 0, to = 0, ms = 0;

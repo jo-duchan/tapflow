@@ -14,9 +14,12 @@ status: living
 
 `IOSAgent`: controls iOS simulators via `xcrun simctl`, streams frames using SimulatorKit IOSurface callbacks, and injects touch / keyboard / button events directly via SimDeviceLegacyHIDClient. No WebDriverAgent.
 
-A device with more than one panel — the iPhone Duo, Xcode 27.1 — takes a different input, capture and
-rotation path from every other iPhone, through an in-simulator helper. That is its own section below,
-"Multi-panel devices"; a single-panel device never touches it.
+Input on iOS 27 goes through the in-simulator guest helper. Device Hub can take over legacy HID input
+while the simulator is running, so the agent chooses the guest route before a session starts. The
+iPhone Duo also uses the helper for panel and orientation controls, as described in "Multi-panel devices".
+Under Xcode 27 or later, iOS 26 also uses the guest helper for all input. When the built-in screen reports
+`PurpleMain`, the helper registers the touchscreen without a display UUID so iOS delivers its events.
+On earlier Device Hub runtimes, the guest helper handles keyboard and buttons and Indigo handles touch.
 
 It also takes **one** simulator off the network and puts it back (#607), which on a device with no radio takes three mechanisms rather than one — a host system extension, an injected library, and the status bar. That is its own section at the end of this file, and none of the three is safe to touch alone.
 

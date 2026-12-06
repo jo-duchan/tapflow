@@ -153,11 +153,11 @@ import { ensureHelperApp, launchAudioHelper, isAudioSupported } from '@tapflowio
 import { enumerateSimPids } from './SimProcessTree.js'
 import { MjpegStreamer } from './MjpegStreamer.js'
 import { TouchHelper } from './TouchHelper.js'
-import type { InputChannel } from './InputChannel.js'
-import { FoldableInput } from './FoldableInput.js'
+import { withGuestControls, type InputChannel } from './InputChannel.js'
+import { GuestInput } from './GuestInput.js'
 import { GuestHelper, defaultGuestHelperNative, type GuestHelperNative } from './GuestHelper.js'
 import { PanelState, FOLD_SETTLE_MS, type PanelReading, type Rotation } from './PanelState.js'
-import { PhysicalOrientation, ORIENTATION_DEGREES, turned, type DeviceOrientation } from './PhysicalOrientation.js'
+import { PhysicalOrientation, hostUsesDeviceHub, ORIENTATION_DEGREES, turned, type DeviceOrientation } from './PhysicalOrientation.js'
 import type { GuestOrientation } from './GuestHelper.js'
 import type { IntegratedScreen } from './panels.js'
 import { XCUITreeReader } from './XCUITreeReader.js'
@@ -238,8 +238,10 @@ export interface IOSAgentOptions {
   panelState?: PanelState
   /** Which way a multi-panel device is held (devicectl). Injectable for the same reason. */
   physicalOrientation?: PhysicalOrientation
-  /** How a multi-panel device's in-simulator helper is spawned and found. Injectable for the same reason. */
+  /** How the in-simulator input helper is spawned and found. */
   guestHelperNative?: GuestHelperNative
+  /** Injectable so tests can select the input paths without running Xcode. */
+  hostUsesDeviceHub?: () => Promise<boolean>
   /** How long a fold may take to light its panel before it counts as failed. Injectable so a suite does not
    *  wait the real 10 s on the path where it never does. */
   foldSettleMs?: number
@@ -310,7 +312,7 @@ interface DeviceState {
   /** Seqs held by a `handleDeviceBoot` that has not returned yet. */
   bootsInFlight: Set<number>
   deviceId: string
-  /** The device's input channel — `TouchHelper` or `FoldableInput`, chosen in `createInputChannel` only. */
+  /** The device's input channel — `TouchHelper` or `GuestInput`, chosen in `createInputChannel` only. */
   touchHelper: InputChannel | null
   // Device-booted flag for truthful input acks — set on device:boot, cleared on shutdown; false after a reconnect until the ack path re-verifies once via simctl.
   booted: boolean
@@ -446,6 +448,10 @@ export class IOSAgent implements DeviceAgent, NetworkControlCapability, Posturab
   // nothing else to go on — so the answer must already be here, or an agent restart would hand the Duo an
   // Indigo channel that answers success and lands nowhere.
   private multiPanelDevices = new Set<string>()
+  private guestInputDevices = new Set<string>()
+  private guestControlDevices = new Set<string>()
+  private readonly hostUsesDeviceHub: () => Promise<boolean>
+  private deviceHubHost: boolean | undefined
   // Each device's type, from the connect: re-sending a panel's frame after a fold has no boot to read it from.
   private deviceTypeIds = new Map<string, string>()
   // The guest helper and the panels' display UUIDs are keyed by device and live outside `DeviceState`:
@@ -547,6 +553,7 @@ export class IOSAgent implements DeviceAgent, NetworkControlCapability, Posturab
     this.physical = options.physicalOrientation ?? new PhysicalOrientation(process.env.VITEST
       ? { readOrientation: () => Promise.reject(new Error('no devicectl under vitest')) } : undefined)
     this.guestHelperNative = options.guestHelperNative ?? defaultGuestHelperNative
+    this.hostUsesDeviceHub = options.hostUsesDeviceHub ?? (process.env.VITEST ? async () => false : hostUsesDeviceHub)
     this.foldSettleMs = options.foldSettleMs ?? FOLD_SETTLE_MS
     this.panelPollMs = options.panelPollMs ?? PANEL_POLL_MS
     this.panelIdlePollMs = options.panelIdlePollMs ?? PANEL_IDLE_POLL_MS
@@ -777,6 +784,18 @@ export class IOSAgent implements DeviceAgent, NetworkControlCapability, Posturab
         )
     }
     const multiPanel = allDevices.filter((d) => d.typeId && (this.panelCounts.get(d.typeId) ?? 1) > 1).map((d) => d.id)
+    // Device Hub can take over input after boot. Choose the route before it attaches so a later
+    // attachment cannot silently strand a live session.
+    const versions = allDevices.map((d) => ({ id: d.id, major: Number(d.osVersion?.match(/^iOS (\d+)/)?.[1]) }))
+    const older = versions.filter(({ major }) => major >= 18 && major < 27)
+    if (older.length > 0 && this.deviceHubHost === undefined) {
+      await this.hostUsesDeviceHub().then(
+        (deviceHub) => { this.deviceHubHost = deviceHub },
+        (e: unknown) => logger.warn(`could not identify the Xcode input route: ${firstLine(e)}`),
+      )
+    }
+    this.guestInputDevices = new Set(versions.filter(({ major }) => major >= 27 || (major === 26 && this.deviceHubHost)).map(({ id }) => id))
+    this.guestControlDevices = new Set(this.deviceHubHost ? older.filter(({ major }) => major < 26).map(({ id }) => id) : [])
     const typeIds = allDevices.flatMap((d) => (d.typeId ? [[d.id, d.typeId] as const] : []))
     if (refresh) {
       this.multiPanelDevices = new Set(multiPanel)
@@ -787,16 +806,19 @@ export class IOSAgent implements DeviceAgent, NetworkControlCapability, Posturab
     }
     // **A multi-panel device this Mac cannot drive is not offered.** Its input has no other path, so listing it
     // would let a tester — or an MCP agent's `list_devices` — pick a device that boots and then refuses.
-    let offered = devices
-    if (devices.some((d) => this.multiPanelDevices.has(d.id))) {
+    // A failed probe leaves the route unknown. Offer these devices after the watcher retries, so
+    // a session cannot start on Indigo and stay there after Device Hub is detected.
+    const unknownRoutes = new Set(this.deviceHubHost === undefined ? older.map(({ id }) => id) : [])
+    let offered = devices.filter(({ id }) => !unknownRoutes.has(id) || this.multiPanelDevices.has(id))
+    if (offered.some((d) => this.multiPanelDevices.has(d.id))) {
       const reason = await this.guestHelperNative.unavailableReason().catch((e: unknown) => String(e))
       if (reason) {
-        const left = devices.filter((d) => this.multiPanelDevices.has(d.id))
+        const left = offered.filter((d) => this.multiPanelDevices.has(d.id))
         // Said once per device, not on every re-read.
         const unsaid = left.filter((d) => !this.unofferedSaid.has(d.id))
         if (unsaid.length > 0) logger.warn(`not offering ${unsaid.map((d) => d.name).join(', ')}: ${reason}`)
         for (const d of left) this.unofferedSaid.add(d.id)
-        offered = devices.filter((d) => !this.multiPanelDevices.has(d.id))
+        offered = offered.filter((d) => !this.multiPanelDevices.has(d.id))
       }
     }
     return offered.map((d) => ({
@@ -1480,13 +1502,14 @@ export class IOSAgent implements DeviceAgent, NetworkControlCapability, Posturab
       if (!this.multiPanelDevices.has(deviceId) && !state.loadedChrome && this.physical.last(deviceId) !== 'portrait') {
         await this.enqueueRotation(deviceId, async () => { await this.standUp(deviceId) })
       }
-      // **A multi-panel device is usable only through its helper**, so the boot is not ready until the helper
+      // **A device with guest-only input is usable only through its helper**, so the boot is not ready until the helper
       // is, and a runtime that refuses it fails the boot with the reason. The device is shut down only if this
       // boot brought it up: one that was already running (DeviceHub, another session) is left as it was found.
       //
       // No helper at all is a socket that closed before `sendChromeData` built the channel: the boot carries on
       // as a single-panel one does, and the relay loss that follows retires it — not a refusal to shut down for.
-      const guest = this.multiPanelDevices.has(deviceId) ? this.guests.get(deviceId) : undefined
+      const multiPanel = this.multiPanelDevices.has(deviceId)
+      const guest = multiPanel || this.guestInputDevices.has(deviceId) ? this.guests.get(deviceId) : undefined
       if (guest) {
         let limit: ReturnType<typeof setTimeout> | undefined
         const ready = await Promise.race([
@@ -1506,7 +1529,7 @@ export class IOSAgent implements DeviceAgent, NetworkControlCapability, Posturab
         // turn. The panel poll the turn re-arms would correct it too, but up to its interval later.
         // A newer boot can arrive while the turn waits in the queue: it neither turns for a boot already superseded
         // nor goes on to open a stream over the newer one's.
-        if (runReset) {
+        if (runReset && multiPanel) {
           await this.enqueueRotation(deviceId, async () => {
             if (seq === state.bootSeq) await this.turnHeld(deviceId, undefined, 'portrait', () => seq !== state.bootSeq)
           })
@@ -1515,10 +1538,8 @@ export class IOSAgent implements DeviceAgent, NetworkControlCapability, Posturab
         }
       }
 
-      // **`device:ready` means a client can act on the device**, so a single-panel device's touch helper — started
-      // by `sendChromeData` above — is waited for too, alongside opening the stream (#1114). The multi-panel case
-      // waited above, and fails the boot; this one does not (`TOUCH_READY_WAIT_MS`).
-      const touchReady = this.multiPanelDevices.has(deviceId) ? null : this.awaitTouchReady(state)
+      // Channels with Indigo touch get the shorter readiness wait alongside opening the stream (#1114).
+      const touchReady = guest ? null : this.awaitTouchReady(state)
       const streamWs = await this.openStreamWs(state)
       await touchReady
       if (seq !== state.bootSeq) {
@@ -2121,29 +2142,35 @@ export class IOSAgent implements DeviceAgent, NetworkControlCapability, Posturab
   }
 
   /**
-   * **The one place a device's input path is chosen** (see `InputChannel`). A device with more than one
-   * integrated panel gets `FoldableInput` over its in-simulator helper; every other device gets the Indigo
-   * `TouchHelper` it always had. A multi-panel device is never given a `TouchHelper`: its writes would
-   * answer success and land on a dark panel or nowhere.
+   * Indigo can accept writes that iOS drops when Device Hub owns input. iOS 27, multi-panel
+   * devices, and iOS 26 under Device Hub use the guest for everything. On earlier Device Hub
+   * runtimes the guest supplies controls and Indigo sends touches.
    */
   private createInputChannel(deviceId: string): InputChannel {
-    if (!this.multiPanelDevices.has(deviceId)) return new TouchHelper(deviceId)
-    this.ensureGuest(deviceId)
-    return new FoldableInput({
+    const multiPanel = this.multiPanelDevices.has(deviceId)
+    const guestTouch = multiPanel || this.guestInputDevices.has(deviceId)
+    if (!guestTouch && !this.guestControlDevices.has(deviceId)) return new TouchHelper(deviceId)
+    this.ensureGuest(deviceId, multiPanel, !guestTouch)
+    const guest = new GuestInput({
       guest: () => this.guests.get(deviceId) ?? null,
-      litScreen: () => this.litScreen(deviceId),
+      litScreen: () => multiPanel ? this.litPanel(deviceId)?.uuid ?? null : this.guestScreens.get(deviceId)?.values().next().value?.uuid ?? null,
     })
+    return guestTouch ? guest : withGuestControls(new TouchHelper(deviceId), guest)
   }
 
-  private ensureGuest(deviceId: string): void {
+  private ensureGuest(deviceId: string, multiPanel: boolean, controlsOnly: boolean): void {
     if (this.guests.has(deviceId)) return
     const guest = new GuestHelper(
       deviceId,
       async () => {
+        if (controlsOnly) return []
         const screens = await this.simctl.integratedScreens(deviceId)
+        if (screens.length === 0) throw new Error('No integrated display was reported')
+        if (!multiPanel && screens.length !== 1) throw new Error('Expected one integrated display')
         this.guestScreens.set(deviceId, new Map(screens.map((s) => [s.screenId, s])))
+        logger.debug(`using guest touchscreen input for ${deviceId} on ${screens.map(({ uuid }) => uuid).join(', ')}`)
         const typeId = this.deviceTypeIds.get(deviceId)
-        if (typeId) await this.typePanels.load(typeId)
+        if (multiPanel && typeId) await this.typePanels.load(typeId)
         return screens.map((s) => s.uuid)
       },
       this.guestHelperNative,
@@ -2160,7 +2187,9 @@ export class IOSAgent implements DeviceAgent, NetworkControlCapability, Posturab
       },
     )
     this.guests.set(deviceId, guest)
+    if (controlsOnly) logger.info(`using guest keyboard and buttons with Indigo touch for ${deviceId}`)
     void guest.start()
+    if (!multiPanel) return
     this.startPanelPoll(deviceId)
     // Which panel is lit decides where every touch goes and which panel is captured; until a reading arrives
     // the channel says `starting`. The panels are known once the helper has read them (`whenReady`), and a
@@ -2249,11 +2278,6 @@ export class IOSAgent implements DeviceAgent, NetworkControlCapability, Posturab
       state.sentBasis = basis
       this.sendOn(ws, { type: 'session:chrome', sessionId: state.sessionId, payload: this.forViewer(chrome, rotation, basis) })
     }
-  }
-
-  /** The display UUID of the panel a multi-panel device is showing, or null if not known yet. */
-  private litScreen(deviceId: string): string | null {
-    return this.litPanel(deviceId)?.uuid ?? null
   }
 
   /**
@@ -2508,6 +2532,12 @@ export class IOSAgent implements DeviceAgent, NetworkControlCapability, Posturab
     else this.parkedSentinels.delete(deviceId)
   }
 
+  private async sendPasteChord(channel: InputChannel | null): Promise<boolean> {
+    const usage = KEY_CODE_MAP['KeyV']
+    const modifiers = MODIFIER_BITS['MetaLeft']
+    return channel?.sendKeyAndWait?.(usage, modifiers) ?? channel?.sendKey(usage, modifiers) ?? false
+  }
+
   /** Put `before` back on the pasteboard and wait until it reads back, as `clipboard:read`'s restore does: a queue
    *  released early lets the next clipboard operation read what was typed. Best effort — the text already landed — and
    *  logged without either value. Each read can take simctl's 5 s timeout, so a wedged CoreSimulator can hold the
@@ -2583,7 +2613,7 @@ export class IOSAgent implements DeviceAgent, NetworkControlCapability, Posturab
    * but only for the question readiness answers. That is why ownership is asked separately.
    */
   private refusalReason(helper: InputChannel | null, kind: 'continuation' | 'standalone'): InputErrorReason {
-    const state = helper?.inputState() ?? 'unavailable'
+    const state = helper?.inputState(kind === 'standalone' ? kind : undefined) ?? 'unavailable'
     // No channel at all dominates: the caller must reconnect, and telling it to re-open a gesture
     // would send it round a loop that cannot succeed.
     if (state === 'unavailable') return 'channel-unavailable'
@@ -2991,7 +3021,7 @@ export class IOSAgent implements DeviceAgent, NetworkControlCapability, Posturab
             // answers input:type-done: the text sits on the device pasteboard, nothing was pasted
             // into the app, and the caller moves on. Unlike the copy path in clipboard:read there
             // is no pasteboard deadline here to fail loudly in its place.
-            if (!state.touchHelper?.sendKey(KEY_CODE_MAP['KeyV'], MODIFIER_BITS['MetaLeft'])) {
+            if (!(await this.sendPasteChord(state.touchHelper))) {
               throw new PlatformError('Cannot paste the text — no input channel to the device')
             }
             // The chord is sent, not read: the app reads the pasteboard when it handles it, and restoring
@@ -3075,7 +3105,7 @@ export class IOSAgent implements DeviceAgent, NetworkControlCapability, Posturab
         // when it is ready. A button this device's chrome lacks stays a *success* — the device
         // genuinely has no such button, so an error would be a false failure (#484). That is a
         // decision, and it is why iOS never sends `unsupported` for a button while Android does.
-        let outcome: 'delivered' | InputErrorReason = btnHelper?.inputState() === 'ready'
+        let outcome: 'delivered' | InputErrorReason = btnHelper?.inputState('standalone') === 'ready'
           ? 'delivered'
           : this.refusalReason(btnHelper, 'standalone')
         if (chromeName === 'home') {
@@ -3391,7 +3421,7 @@ export class IOSAgent implements DeviceAgent, NetworkControlCapability, Posturab
           // Same reason as input:type: the deadline above proves the pasteboard took the text,
           // not that the chord reached the device, so a dead channel here would answer
           // clipboard:write-done having pasted nothing.
-          if (!state.touchHelper?.sendKey(KEY_CODE_MAP['KeyV'], MODIFIER_BITS['MetaLeft'])) {
+          if (!(await this.sendPasteChord(state.touchHelper))) {
             throw new PlatformError('Cannot press paste — no input channel to the device')
           }
         }

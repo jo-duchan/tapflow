@@ -2,7 +2,7 @@ import { createLogger } from '@tapflowio/agent-core'
 import { MIN_CONTACT_MS, type InputChannel } from './InputChannel.js'
 import type { GuestHelper } from './GuestHelper.js'
 
-const logger = createLogger('ios-agent:foldable-input')
+const logger = createLogger('ios-agent:guest-input')
 
 /**
  * A gesture that starts within this fraction of any screen edge carries `FromEdgeTip`, which is what makes
@@ -29,7 +29,7 @@ interface Gesture {
   points: number[]
 }
 
-export interface FoldableInputDeps {
+export interface GuestInputDeps {
   /** The device's guest helper, owned by IOSAgent outside `DeviceState`, or null if there is none. */
   guest: () => GuestHelper | null
   /** The display UUID of the panel the device is showing, or null when it is not known yet. */
@@ -38,18 +38,18 @@ export interface FoldableInputDeps {
 }
 
 /**
- * `InputChannel` for a device with more than one integrated panel, through `guest-helper` inside the
- * simulator. Coordinates arrive normalized to the lit panel's framebuffer — the same space TouchHelper
+ * `InputChannel` through `guest-helper` inside the simulator. Coordinates arrive normalized to the
+ * lit display's framebuffer — the same space TouchHelper
  * gets — and go to that panel's virtual touchscreen as they are: measured on the unfolded panel, whose UI
  * is turned inside a portrait buffer, buffer coordinates land where they point.
  */
-export class FoldableInput implements InputChannel {
+export class GuestInput implements InputChannel {
   private gesture: Gesture | null = null
   private touchStartedAt = 0
   private stopped = false
   private heldEnd: { timer: ReturnType<typeof setTimeout>; resolve: (sent: boolean) => void } | null = null
 
-  constructor(private readonly deps: FoldableInputDeps) {}
+  constructor(private readonly deps: GuestInputDeps) {}
 
   start(): void {
     this.stopped = false
@@ -61,12 +61,12 @@ export class FoldableInput implements InputChannel {
     this.gesture = null
   }
 
-  inputState(): 'ready' | 'starting' | 'unavailable' {
+  inputState(kind?: 'standalone'): 'ready' | 'starting' | 'unavailable' {
     if (this.stopped) return 'unavailable'
     const state = this.deps.guest()?.inputState() ?? 'unavailable'
     // Ready to write, but not yet told which panel is lit (the first devicectl reading after a boot or an
     // agent restart): a caller should wait a moment, which is what `starting` tells it.
-    return state === 'ready' && this.deps.litScreen() === null ? 'starting' : state
+    return kind !== 'standalone' && state === 'ready' && this.deps.litScreen() === null ? 'starting' : state
   }
 
   whenReady(): Promise<boolean> {
@@ -99,14 +99,12 @@ export class FoldableInput implements InputChannel {
     return this.deps.guest()?.touch(g.screen, 'u', g.points[0], g.points[1], g.edge) ?? false
   }
 
-  /**
-   * The guest helper has no cancel, so a cancelled touch is lifted with an up now — what an end does, and never left
-   * down (#1115). The end that follows finds no gesture and writes nothing. A held-back up is sent at once instead.
-   */
   touchCancel(): boolean {
-    if (this.heldEnd) { this.releaseHeldEnd(this.touchEnd()); return true }
-    if (this.gesture?.points.length !== 2) return false
-    return this.touchEnd()
+    const g = this.gesture
+    if (g?.points.length !== 2) return false
+    this.releaseHeldEnd(false)
+    this.gesture = null
+    return this.deps.guest()?.touch(g.screen, 'c', g.points[0], g.points[1], g.edge) ?? false
   }
 
   /** TouchHelper's minimum contact, for the same reason (a client sends down and up back to back). */
@@ -146,10 +144,19 @@ export class FoldableInput implements InputChannel {
   }
 
   sendKey(usage: number, modifiers = 0): boolean {
+    return this.fire((guest) => this.sendGuestKey(guest, usage, modifiers), 'key')
+  }
+
+  async sendKeyAndWait(usage: number, modifiers = 0): Promise<boolean> {
+    const guest = this.deps.guest()
+    return !this.stopped && guest?.inputState() === 'ready' && this.sendGuestKey(guest, usage, modifiers)
+  }
+
+  private sendGuestKey(guest: GuestHelper, usage: number, modifiers: number): Promise<boolean> {
     const mods = MODIFIER_USAGES
       .filter((_, bit) => modifiers & (1 << bit))
       .map((u): [number, number] => [KEYBOARD_PAGE, u])
-    return this.fire((g) => g.key(KEYBOARD_PAGE, usage, KEY_HOLD_MS, mods), 'key')
+    return guest.key(KEYBOARD_PAGE, usage, KEY_HOLD_MS, mods)
   }
 
   pressButton(usagePage: number, usage: number): boolean {
@@ -186,7 +193,10 @@ export class FoldableInput implements InputChannel {
   private fire(send: (g: GuestHelper) => Promise<boolean>, what: string): boolean {
     const guest = this.deps.guest()
     if (this.stopped || !guest || guest.inputState() !== 'ready') return false
-    void send(guest).then((ok) => { if (!ok) logger.warn(`guest-helper did not take the ${what}`) })
+    void send(guest).then((ok) => {
+      if (ok) logger.debug(`guest-helper dispatched ${what}`)
+      else logger.warn(`guest-helper did not take the ${what}`)
+    })
     return true
   }
 

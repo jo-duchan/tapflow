@@ -1,8 +1,8 @@
 import { describe, it, expect, vi, afterEach } from 'vitest'
-import { FoldableInput, EDGE_FRACTION } from '../FoldableInput.js'
+import { GuestInput, EDGE_FRACTION } from '../GuestInput.js'
 import type { GuestHelper } from '../GuestHelper.js'
 
-// The parts of GuestHelper FoldableInput uses, as a scripted fake. Its own lifecycle is GuestHelper's tests'.
+// The parts of GuestHelper GuestInput uses, as a scripted fake. Its own lifecycle is GuestHelper's tests'.
 function fakeGuest(state: 'ready' | 'starting' | 'unavailable' = 'ready') {
   let owns = false
   const guest = {
@@ -31,7 +31,7 @@ function fakeGuest(state: 'ready' | 'starting' | 'unavailable' = 'ready') {
 function make(opts: { state?: 'ready' | 'starting' | 'unavailable'; lit?: string | null; minContactMs?: number } = {}) {
   const guest = fakeGuest(opts.state)
   let lit: string | null = opts.lit === undefined ? 'COVER' : opts.lit
-  const input = new FoldableInput({
+  const input = new GuestInput({
     guest: () => guest as unknown as GuestHelper,
     litScreen: () => lit,
     minContactMs: opts.minContactMs ?? 0,
@@ -41,15 +41,13 @@ function make(opts: { state?: 'ready' | 'starting' | 'unavailable'; lit?: string
 
 afterEach(() => vi.useRealTimers())
 
-// The guest helper has no cancel, so a cancelled touch is lifted with an up — never left down (#1115) — and only a
-// single-finger touch: an up sent into an open pinch would lift one of its fingers.
-describe('FoldableInput.touchCancel', () => {
-  it('lifts an open touch with an up, and the end after it sends nothing', async () => {
+describe('GuestInput.touchCancel', () => {
+  it('cancels an open touch and refuses the following end', async () => {
     const { input, guest } = make()
     input.touchStart(0.4, 0.5)
     expect(input.touchCancel()).toBe(true)
     await expect(input.touchEndAfterMinContact()).resolves.toBe(false)
-    expect(guest.touch.mock.calls.map((c) => c[1])).toEqual(['d', 'u'])
+    expect(guest.touch.mock.calls.map((c) => c[1])).toEqual(['d', 'c'])
   })
 
   it('leaves an open pinch alone', () => {
@@ -59,17 +57,17 @@ describe('FoldableInput.touchCancel', () => {
     expect(guest.touch).not.toHaveBeenCalled()
   })
 
-  it('sends a held-back up at once', async () => {
+  it('replaces a held-back up with a cancel', async () => {
     const { input, guest } = make({ minContactMs: 1000 })
     input.touchStart(0.4, 0.5)
     const held = input.touchEndAfterMinContact()
     expect(input.touchCancel()).toBe(true)
-    await expect(held).resolves.toBe(true)
-    expect(guest.touch.mock.calls.map((c) => c[1])).toEqual(['d', 'u'])
+    await expect(held).resolves.toBe(false)
+    expect(guest.touch.mock.calls.map((c) => c[1])).toEqual(['d', 'c'])
   })
 })
 
-describe('FoldableInput touches', () => {
+describe('GuestInput touches', () => {
   it('sends a tap to the lit panel, in buffer coordinates as given', async () => {
     const { input, guest } = make()
     expect(input.touchStart(0.4, 0.5)).toBe(true)
@@ -163,7 +161,7 @@ describe('FoldableInput touches', () => {
   })
 })
 
-describe('FoldableInput keys and buttons', () => {
+describe('GuestInput keys and buttons', () => {
   it('types a key with its modifiers as keyboard-page usages', () => {
     const { input, guest } = make()
     expect(input.sendKey(0x19, 0x08)).toBe(true) // ⌘V
@@ -199,13 +197,13 @@ describe('FoldableInput keys and buttons', () => {
   })
 })
 
-describe('FoldableInput lifecycle', () => {
+describe('GuestInput lifecycle', () => {
   it('passes the guest state through, and is unavailable without a guest', () => {
     const { input, guest } = make({ state: 'starting' })
     expect(input.inputState()).toBe('starting')
     guest.state = 'ready'
     expect(input.inputState()).toBe('ready')
-    const orphan = new FoldableInput({ guest: () => null, litScreen: () => 'COVER', minContactMs: 0 })
+    const orphan = new GuestInput({ guest: () => null, litScreen: () => 'COVER', minContactMs: 0 })
     expect(orphan.inputState()).toBe('unavailable')
     expect(orphan.touchStart(0.5, 0.5)).toBe(false)
   })

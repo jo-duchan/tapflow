@@ -218,6 +218,17 @@ describe('GuestHelper input', () => {
     expect(written(proc)).toEqual(['keydown 12 48\n', 'keyup 12 48\n'])
   })
 
+  it('keeps the guest process after completed keyboard and Home commands pass their deadlines', async () => {
+    vi.useFakeTimers()
+    const { helper, native, proc } = await readyHelper()
+    const key = helper.key(7, 10, 100)
+    const home = helper.key(12, 64, 250)
+    say(proc, 'done 0 key', 'done 0 key')
+    await expect(Promise.all([key, home])).resolves.toEqual([true, true])
+    await vi.advanceTimersByTimeAsync(11_000)
+    expect(native.killPid).not.toHaveBeenCalled()
+  })
+
   it('fails a done-command that never answers, and replaces the wedged helper', async () => {
     vi.useFakeTimers()
     const a = makeProc(); const b = makeProc()

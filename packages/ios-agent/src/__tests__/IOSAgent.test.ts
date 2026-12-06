@@ -2544,7 +2544,7 @@ describe('IOSAgent', () => {
 
   // iPhone Duo (Xcode 27.1): more than one integrated panel. Its input goes through the in-simulator
   // guest-helper, never the Indigo TouchHelper, whose writes answer success there and land nowhere.
-  describe('a multi-panel device', () => {
+  describe('guest input', () => {
     type GuestProc = EventEmitter & {
       pid: number; stdout: EventEmitter; stderr: EventEmitter; kill: ReturnType<typeof vi.fn>
       stdin: EventEmitter & { writable: boolean; write: ReturnType<typeof vi.fn>; end: ReturnType<typeof vi.fn> }
@@ -2635,7 +2635,7 @@ describe('IOSAgent', () => {
         integratedScreens: vi.fn(async () => [
           { screenId: 1, uuid: COVER, deviceName: 'primary', width: 1398, height: 2034, scale: 3, chromeId: 'com.apple.dt.devicekit.chrome.phone15' },
           { screenId: 3, uuid: OPEN, deviceName: 'primary-1', width: 2007, height: 2853, scale: 3, chromeId: 'com.apple.dt.devicekit.chrome.phone14' },
-        ]),
+        ].slice(0, panels)),
       })
       return sw
     }
@@ -2651,10 +2651,19 @@ describe('IOSAgent', () => {
       panels?: number; boot?: boolean; captureHelper?: boolean; chromeLoader?: DeviceChromeLoader
       panelState?: PanelState; physical?: PhysicalOrientation; world?: ReturnType<typeof duoWorld>
       fatal?: string; unavailable?: string; booted?: boolean; pollMs?: number; unanswered?: string[]
-      idlePollMs?: number; quietMs?: number; silent?: boolean; helperBootReadyMs?: number
+      idlePollMs?: number; quietMs?: number; silent?: boolean; helperBootReadyMs?: number; osVersion?: string
+      deviceHub?: boolean; screenUuid?: string
     } = {}) {
       const guest = guestNative({ fatal: opts.fatal, unavailable: opts.unavailable, onCommand: opts.world?.onCommand, unanswered: opts.unanswered, silent: opts.silent })
       const simctl = duoSimctl(opts.panels, opts.booted)
+      if (opts.screenUuid) {
+        const [screen] = await simctl.integratedScreens('dev-1')
+        vi.mocked(simctl.integratedScreens).mockResolvedValue([{ ...screen, uuid: opts.screenUuid }])
+      }
+      if (opts.osVersion) {
+        const [device] = await simctl.listDevices()
+        vi.mocked(simctl.listDevices).mockResolvedValue([{ ...device, osVersion: opts.osVersion }])
+      }
       const browser = new WebSocket(`ws://localhost:${port}`)
       // Everything the viewer receives, from the start: some messages (a re-sent chrome) can land during the boot.
       const received: Array<{ type: string; payload?: unknown }> = []
@@ -2667,6 +2676,7 @@ describe('IOSAgent', () => {
       // `intervalMs` selects the MJPEG fallback; leaving it out takes the capture-helper path a real agent uses.
       const agent = new IOSAgent({
         ...(opts.captureHelper ? {} : { intervalMs: 50 }), guestHelperNative: guest.native,
+        hostUsesDeviceHub: async () => opts.deviceHub ?? false,
         panelState: opts.panelState ?? opts.world?.panelState ?? folded(), foldSettleMs: 500, panelPollMs: opts.pollMs ?? 50,
         ...(opts.idlePollMs ? { panelIdlePollMs: opts.idlePollMs } : {}), ...(opts.quietMs ? { panelQuietMs: opts.quietMs } : {}),
         ...(opts.helperBootReadyMs ? { helperBootReadyMs: opts.helperBootReadyMs } : {}),
@@ -2688,6 +2698,91 @@ describe('IOSAgent', () => {
     }
 
     beforeEach(() => { MockTouchHelper.mockClear() })
+
+    it('uses guest keyboard and Home with Indigo drag on iOS 18.6 under Device Hub', async () => {
+      const { agent, browser, guest } = await bootedDuo({ panels: 1, osVersion: 'iOS 18.6', deviceHub: true })
+      const sessionId = agent.sessionId!
+      try {
+        for (const [type, payload, requestId] of [
+          ['input:key', { code: 'KeyG' }, 'key'],
+          ['input:button', { name: 'home' }, 'home'],
+        ] as const) {
+          const done = waitForType(browser, 'input:done')
+          browser.send(JSON.stringify({ type, payload, requestId, sessionId }))
+          expect((await done).requestId).toBe(requestId)
+        }
+        expect(guest.lines()).toEqual(['key 7 10 100', 'key 12 64 250'])
+        expect(guest.native.spawn.mock.calls[0][1]).toEqual(['--udid', 'dev-1'])
+
+        const drag = waitForType(browser, 'input:done')
+        browser.send(JSON.stringify({ type: 'input:touch:start', sessionId, payload: { x: 0.3, y: 0.5 } }))
+        browser.send(JSON.stringify({ type: 'input:touch:move', sessionId, payload: { x: 0.7, y: 0.5 } }))
+        browser.send(JSON.stringify({ type: 'input:touch:end', requestId: 'drag', sessionId }))
+        expect((await drag).requestId).toBe('drag')
+        const indigo = MockTouchHelper.mock.results[0].value
+        expect(indigo.touchStart).toHaveBeenCalledWith(0.3, 0.5)
+        expect(indigo.touchMove).toHaveBeenCalledWith(0.7, 0.5)
+        expect(indigo.touchEnd).toHaveBeenCalledOnce()
+      } finally {
+        agent.disconnect()
+        browser.close()
+      }
+    })
+
+    it('routes tap, drag, keyboard, and Home to the guest on iOS 26.4 under Device Hub', async () => {
+      const { agent, browser, guest } = await bootedDuo({ panels: 1, osVersion: 'iOS 26.4', deviceHub: true, screenUuid: 'PurpleMain' })
+      const sessionId = agent.sessionId!
+      try {
+        const tapped = waitForType(browser, 'input:done')
+        tap(browser, sessionId, 'tap')
+        expect((await tapped).requestId).toBe('tap')
+
+        const dragged = waitForType(browser, 'input:done')
+        browser.send(JSON.stringify({ type: 'input:touch:start', sessionId, payload: { x: 0.3, y: 0.5 } }))
+        browser.send(JSON.stringify({ type: 'input:touch:move', sessionId, payload: { x: 0.7, y: 0.5 } }))
+        browser.send(JSON.stringify({ type: 'input:touch:end', requestId: 'drag', sessionId }))
+        expect((await dragged).requestId).toBe('drag')
+
+        for (const [type, payload, requestId] of [
+          ['input:key', { code: 'KeyG' }, 'key'],
+          ['input:button', { name: 'home' }, 'home'],
+        ] as const) {
+          const done = waitForType(browser, 'input:done')
+          browser.send(JSON.stringify({ type, payload, requestId, sessionId }))
+          expect((await done).requestId).toBe(requestId)
+        }
+        expect(guest.native.spawn.mock.calls[0][1]).toEqual(['--udid', 'dev-1', '--touchscreen', 'PurpleMain'])
+        expect(guest.lines()).toEqual([
+          'touch PurpleMain d 0.5 0.5 0',
+          'touch PurpleMain u 0.5 0.5 0',
+          'touch PurpleMain d 0.3 0.5 0',
+          'touch PurpleMain m 0.7 0.5 0',
+          'touch PurpleMain u 0.7 0.5 0',
+          'key 7 10 100',
+          'key 12 64 250',
+        ])
+      } finally {
+        agent.disconnect()
+        browser.close()
+      }
+    })
+
+    it('delivers browser taps to the integrated touchscreen on a single-panel iOS 27 simulator', async () => {
+      const { agent, browser, guest } = await bootedDuo({ panels: 1, osVersion: 'iOS 27.2' })
+      try {
+        const done = waitForType(browser, 'input:done')
+        tap(browser, agent.sessionId!, 'rq-ios27-tap')
+        expect((await done).requestId).toBe('rq-ios27-tap')
+        expect(guest.lines()).toEqual([
+          `touch ${COVER} d 0.5 0.5 0`,
+          `touch ${COVER} u 0.5 0.5 0`,
+        ])
+        expect(guest.native.spawn.mock.calls[0][1]).toEqual(['--udid', 'dev-1', '--touchscreen', COVER])
+      } finally {
+        agent.disconnect()
+        browser.close()
+      }
+    })
 
     it('taps the lit panel through guest-helper and never builds an Indigo channel', async () => {
       const { agent, browser, guest } = await bootedDuo()
@@ -2713,6 +2808,26 @@ describe('IOSAgent', () => {
       expect(MockTouchHelper).not.toHaveBeenCalled()
       agent.disconnect()
       browser.close()
+    })
+
+    it('reports a failed guest paste and restores the original clipboard on iOS 26', async () => {
+      const { agent, browser, guest, simctl } = await bootedDuo({
+        panels: 1, osVersion: 'iOS 26.4', deviceHub: true, unanswered: ['key'],
+      })
+      vi.mocked(simctl.getPasteboard).mockResolvedValue('original')
+      try {
+        const answer = Promise.race([waitForType(browser, 'input:type-error'), waitForType(browser, 'input:type-done')])
+        browser.send(JSON.stringify({
+          type: 'input:type', requestId: 'guest-paste', sessionId: agent.sessionId, payload: { text: 'intended' },
+        }))
+        await vi.waitFor(() => expect(guest.lines()).toContain('key 7 25 100 7 227'))
+        guest.procs[0].stdout.emit('data', Buffer.from('done 1 key\n'))
+        expect(await answer).toMatchObject({ type: 'input:type-error', requestId: 'guest-paste' })
+        expect(simctl.setPasteboard).toHaveBeenLastCalledWith('dev-1', 'original')
+      } finally {
+        agent.disconnect()
+        browser.close()
+      }
     })
 
     it('takes the guest-helper path on a session that was never booted by this agent (an agent restart)', async () => {
@@ -3159,16 +3274,23 @@ describe('IOSAgent', () => {
       browser.close()
     })
 
-    it('fails the boot with the reason when the runtime refuses the helper, and shuts down only a device it brought up', async () => {
+    it.each([
+      { panels: 2, osVersion: 'iOS 27.2', deviceHub: true },
+      { panels: 1, osVersion: 'iOS 26.4', deviceHub: true },
+      { panels: 1, osVersion: 'iOS 27.2', deviceHub: true },
+    ])('fails a $panels-panel $osVersion boot when the required helper is refused', async (config) => {
       for (const booted of [false, true]) {
-        const { agent, browser, simctl } = await bootedDuo({ fatal: 'HIDVirtualEventService missing', booted })
-        const err = waitForType(browser, 'device:boot-error')
-        browser.send(JSON.stringify({ type: 'device:boot', requestId: 'rq-duo-fatal', sessionId: agent.sessionId, payload: { deviceId: 'dev-1' } }))
-        expect(String((await err).message)).toContain('HIDVirtualEventService missing')
-        if (booted) expect(simctl.shutdown).not.toHaveBeenCalled()
-        else expect(simctl.shutdown).toHaveBeenCalledWith('dev-1')
-        agent.disconnect()
-        browser.close()
+        const { agent, browser, simctl } = await bootedDuo({ ...config, fatal: 'HIDVirtualEventService missing', booted })
+        try {
+          const answer = Promise.race([waitForType(browser, 'device:boot-error'), waitForType(browser, 'device:ready')])
+          browser.send(JSON.stringify({ type: 'device:boot', requestId: 'rq-duo-fatal', sessionId: agent.sessionId, payload: { deviceId: 'dev-1' } }))
+          expect(await answer).toMatchObject({ type: 'device:boot-error', message: expect.stringContaining('HIDVirtualEventService missing') })
+          if (booted) expect(simctl.shutdown).not.toHaveBeenCalled()
+          else expect(simctl.shutdown).toHaveBeenCalledWith('dev-1')
+        } finally {
+          agent.disconnect()
+          browser.close()
+        }
       }
     })
 
@@ -3236,6 +3358,34 @@ describe('IOSAgent', () => {
       const register = sent.find((m) => (m as { type: string }).type === 'agent:register') as { devices: Array<{ id: string }> }
       expect(register.devices.map((d) => d.id)).toEqual(['dev-2'])
       agent.disconnect()
+    })
+
+    it('offers iOS 26 after a failed host probe recovers, with guest touch from the first boot', async () => {
+      const guest = guestNative()
+      const simctl = duoSimctl(1)
+      const [device] = await simctl.listDevices()
+      vi.mocked(simctl.listDevices).mockResolvedValue([{ ...device, osVersion: 'iOS 26.4' }])
+      const hostUsesDeviceHub = vi.fn<() => Promise<boolean>>()
+        .mockRejectedValueOnce(new Error('Xcode probe timed out'))
+        .mockResolvedValue(true)
+      const agent = new IOSAgent({ intervalMs: 50, guestHelperNative: guest.native, hostUsesDeviceHub, deviceRereadMs: 50 }, simctl)
+      const browser = new WebSocket(`ws://localhost:${port}`)
+      try {
+        await waitForOpen(browser)
+        await agent.connect(`ws://localhost:${port}`)
+        expect(agent.sessionId).toBeNull()
+        await vi.waitFor(() => expect(agent.sessionId).toEqual(expect.any(String)))
+        const sessionId = agent.sessionId!
+        browser.send(JSON.stringify({ type: 'session:start', sessionId }))
+        await waitForType(browser, 'session:joined')
+        const ready = waitForType(browser, 'device:ready')
+        browser.send(JSON.stringify({ type: 'device:boot', requestId: 'probe-recovered', sessionId, payload: { deviceId: device.id } }))
+        await ready
+        expect(guest.native.spawn.mock.calls[0][1]).toEqual(['--udid', device.id, '--touchscreen', COVER])
+      } finally {
+        agent.disconnect()
+        browser.close()
+      }
     })
 
     it('leaves a single-panel device on the Indigo path and starts no helper', async () => {
