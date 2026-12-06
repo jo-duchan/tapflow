@@ -1396,7 +1396,7 @@ Query:
 { "ok": true, "nextSeq": 0 }
 ```
 
-이미 열린 영상을 열면 다음에 보낼 `nextSeq`와 함께 `200`을 반환합니다. `end`로 종료했거나 더 이상 보관하지 않는 영상에는 `409` `Video already ended`를 반환합니다. 실행이 끝난 지 120초가 지났거나 릴레이가 실행을 종료해서 종료된 것으로만 보는 영상(`truncated`, `runner-lost`)은 여기서 `200`을 반환하지만 청크에는 `409`를 반환합니다. 본문이 16 KiB를 초과하면 `413` `Video metadata too large`를, `formatVersion`이 `1`이 아니면 `400` `Unsupported video format version`을 반환합니다.
+이미 열린 영상을 열면 다음에 보낼 `nextSeq`와 함께 `200`을 반환합니다. `end`로 종료했거나 더 이상 보관하지 않는 영상에는 `409` `Video already ended`를 반환합니다. 릴레이가 실행을 종료해서 종료된 것으로만 보는 영상(`runner-lost`)은 여기서 `200`을 반환하지만 청크에는 `409`를 반환합니다. 러너가 실행을 끝낸 지 120초가 지나면(`truncated`) 영상 열기와 청크 전송 모두 `409` `Run already finished`를 반환합니다. 본문이 16 KiB를 초과하면 `413` `Video metadata too large`를, `formatVersion`이 `1`이 아니면 `400` `Unsupported video format version`을 반환합니다.
 
 ### `POST /api/v1/runs/:id/flows/:idx/video/chunks/:seq`
 

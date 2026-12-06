@@ -1392,7 +1392,7 @@ The body is the video's metadata as a JSON object, up to 16 KiB. `formatVersion`
 { "ok": true, "nextSeq": 0 }
 ```
 
-Opening a video that is already open answers `200` with the `nextSeq` to send next. A video ended with `end`, or no longer kept, gets `409` `Video already ended`. A video that counts as ended only because its run finished more than 120 seconds ago or the relay closed the run (`truncated`, `runner-lost`) still answers `200` here, but its chunks get `409`. A body over 16 KiB gets `413` `Video metadata too large`, and a `formatVersion` other than `1` gets `400` `Unsupported video format version`.
+Opening a video that is already open answers `200` with the `nextSeq` to send next. A video ended with `end`, or no longer kept, gets `409` `Video already ended`. A video that counts as ended only because the relay closed its run (`runner-lost`) still answers `200` here, but its chunks get `409`. Once the runner finished the run more than 120 seconds ago (`truncated`), opening the video and sending chunks both get `409` `Run already finished`. A body over 16 KiB gets `413` `Video metadata too large`, and a `formatVersion` other than `1` gets `400` `Unsupported video format version`.
 
 ### `POST /api/v1/runs/:id/flows/:idx/video/chunks/:seq`
 
