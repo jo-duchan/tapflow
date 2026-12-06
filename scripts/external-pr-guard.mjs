@@ -1,7 +1,9 @@
 #!/usr/bin/env node
 // Marks open pull requests from forks that touch paths a reviewer must not skim past, and blocks the
 // few changes an outside contributor should never make: prebuilt binaries and their records, and
-// bidi control characters (Trojan Source). Run by `.github/workflows/external-pr-guard.yml`.
+// bidi control characters (Trojan Source). It also flags, without blocking, code evaluation, long
+// encoded strings and URLs to hosts outside `allowedHosts` on added lines. Run by
+// `.github/workflows/external-pr-guard.yml`.
 //
 // **Why it runs from main and never on the PR's own events.** A `pull_request` run executes the
 // PR's copy of the workflow, so a fork could delete this check in the same PR that needs it, and a
@@ -45,6 +47,24 @@ const INVISIBLE = /[\u200B-\u200F\u2060\uFEFF\u061C\uFE00-\uFE0F\u{E0000}-\u{E00
 // (docs screenshots); anything else that git will not show as text — a UTF-16 `.ts`, a file with a
 // NUL byte in it — is listed for a look, because a bidi character there was never read.
 const MEDIA = /\.(png|jpe?g|gif|webp|ico|mp4|webm|mov)$/i
+
+// Signals in ordinary source that a reviewer should read twice. Measured on 37 past fork PRs and 100
+// of ours (2026-12-06): code evaluation and long encoded strings never appeared in a fork PR, and a
+// host outside the allow list appeared in one (#1238, a download URL — worth the look it would get).
+// A new `child_process` import was left out: 4 of 37 fork PRs added one, all legitimate, because
+// driving adb, simctl and xcrun is what this project does.
+const CODE = /\.(?:[cm]?[jt]sx?|swift|kt|java|sh|py|rb|go|rs|[ch]|mm?)$/i
+const EVALISH = /\beval\s*\(|\bnew\s+Function\s*\(|\bvm\.(?:runIn\w*|Script|compileFunction)\b/
+// 100 base64 characters is 75 bytes, past any hash or key this repository writes inline (an
+// integrity hash is 88); 80 hex digits is past a SHA-256. Test fixtures with inline images do trip it.
+const ENCODED = /[A-Za-z0-9+/]{100,}={0,2}|\b[0-9a-fA-F]{80,}\b/
+const URL_HOST = /\b(?:https?|wss?):\/\/([a-z0-9.-]+)/gi
+
+/** A host pattern from `allowedHosts`: `*` matches any run of host characters, dots included, so
+ *  `*.example.com` covers every subdomain but not `example.com` itself. */
+export function hostToRegExp(pattern) {
+  return new RegExp(`^${pattern.split('*').map(escapeRe).join('[a-z0-9.-]*')}$`, 'i')
+}
 
 /** A glob from `.github/sensitive-paths.json` as an anchored RegExp: `*` stays inside a segment,
  *  `**` crosses them (`**\/x` also matches a root-level `x`), `{a,b}` is an alternative. */
@@ -95,8 +115,9 @@ export function classify(files, config) {
  *  Inside a hunk the header's line counts decide what a line is, not its first characters: an added
  *  line whose content is `++ i;` reads `+++ i;`, which a prefix test would take for a file header —
  *  skipping exactly the line an attacker chose. Headers are recognised only between hunks. */
-export function scanAddedLines(diff) {
-  const out = { bidi: [], zeroWidth: [], binary: [] }
+export function scanAddedLines(diff, config = {}) {
+  const out = { bidi: [], zeroWidth: [], binary: [], evalish: [], encoded: [], hosts: [] }
+  const allowed = (config.allowedHosts ?? []).map(hostToRegExp)
   let file = null
   let line = 0
   let oldLeft = 0
@@ -107,6 +128,13 @@ export function scanAddedLines(diff) {
       if (l.startsWith('+')) {
         if (BIDI.test(l)) out.bidi.push({ file, line })
         else if (INVISIBLE.test(l)) out.zeroWidth.push({ file, line })
+        if (ENCODED.test(l)) out.encoded.push({ file, line })
+        if (file && CODE.test(file)) {
+          if (EVALISH.test(l)) out.evalish.push({ file, line })
+          for (const [, host] of l.matchAll(URL_HOST)) {
+            if (!allowed.some((r) => r.test(host))) out.hosts.push({ file, line, host: host.toLowerCase() })
+          }
+        }
         line++
         newLeft--
       } else if (l.startsWith('-')) oldLeft--
@@ -154,6 +182,9 @@ export function decide({ isFork, classification, unicode, truncated, diffUnavail
   if (classification.flag.length) review.push(`${classification.flag.length} sensitive path(s)`)
   if (unicode.binary?.length) review.push(`${unicode.binary.length} unscanned binary file(s)`)
   if (unicode.zeroWidth.length) review.push('invisible characters')
+  if (unicode.evalish?.length) review.push('code evaluation')
+  if (unicode.encoded?.length) review.push('long encoded string')
+  if (unicode.hosts?.length) review.push(`${new Set(unicode.hosts.map((h) => h.host)).size} unlisted host(s)`)
   if (review.length) return { state: 'success', description: `review: ${review.join(', ')}${tail}`.slice(0, 140), label: true }
 
   return { state: 'success', description: `no sensitive paths${tail}`, label: false }
@@ -208,7 +239,7 @@ export function run({ gh, repo, config, cfg, eventHeadSha, targetUrl, log = () =
     const isFork = !pr.head.repo || pr.head.repo.full_name !== repo
 
     let classification = { block: [], flag: [] }
-    let unicode = { bidi: [], zeroWidth: [], binary: [] }
+    let unicode = { bidi: [], zeroWidth: [], binary: [], evalish: [], encoded: [], hosts: [] }
     let truncated = false
     let diffUnavailable = false
     let impostor = false
@@ -224,7 +255,7 @@ export function run({ gh, repo, config, cfg, eventHeadSha, targetUrl, log = () =
       truncated = files.length !== pr.changed_files
       classification = classify(files, config)
       try {
-        unicode = scanAddedLines(gh(['api', compare, '-H', 'Accept: application/vnd.github.diff']))
+        unicode = scanAddedLines(gh(['api', compare, '-H', 'Accept: application/vnd.github.diff']), config)
       } catch {
         diffUnavailable = true
       }
@@ -263,6 +294,9 @@ export function run({ gh, repo, config, cfg, eventHeadSha, targetUrl, log = () =
     for (const u of unicode.bidi) out.push(`  - bidi: ${htmlCode(`${u.file}:${u.line}`)}`)
     for (const u of unicode.zeroWidth) out.push(`  - invisible: ${htmlCode(`${u.file}:${u.line}`)}`)
     for (const p of unicode.binary) out.push(`  - unscanned binary: ${htmlCode(p)}`)
+    for (const u of unicode.evalish) out.push(`  - code evaluation: ${htmlCode(`${u.file}:${u.line}`)}`)
+    for (const u of unicode.encoded) out.push(`  - long encoded string: ${htmlCode(`${u.file}:${u.line}`)}`)
+    for (const u of unicode.hosts) out.push(`  - unlisted host ${htmlCode(u.host)}: ${htmlCode(`${u.file}:${u.line}`)}`)
     return out
   }
 }
