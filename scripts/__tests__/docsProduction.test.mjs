@@ -119,4 +119,14 @@ describe('release.yml wiring', () => {
     expect(step).toContain('git push origin "$commit:refs/heads/docs-production"')
     expect(step).not.toMatch(/push[^\n]*--force|push[^\n]*\+\$/)
   })
+
+  it('keeps the write token out of .git/config until the push that needs it', () => {
+    const checkout = yml.slice(yml.indexOf('actions/checkout@'), yml.indexOf('- uses:', yml.indexOf('actions/checkout@')))
+    expect(checkout).toContain('persist-credentials: false')
+    const step = yml.slice(yml.lastIndexOf('- name:', docsAt))
+    const header = step.indexOf('http.https://github.com/.extraheader')
+    expect(header).toBeGreaterThan(step.indexOf('if [ "$decision" = move ]'))
+    expect(header).toBeLessThan(step.indexOf('git push origin'))
+    expect(step).toContain('GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}')
+  })
 })

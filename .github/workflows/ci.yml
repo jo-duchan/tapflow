@@ -560,7 +560,9 @@ jobs:
   # **Static analysis of the workflows themselves**: unpinned actions, template injection, cache
   # poisoning, over-broad tokens. Every finding it accepts is suppressed inline beside its reason,
   # so a new one fails here instead of joining a list. `medium` and up: the `low` and informational
-  # findings today are a local composite action and `${{ }}` over our own job results.
+  # findings today use our own composite action, pin npm by version rather than lockfile, and
+  # expand `${{ }}` over values this repository produces (job results, step outputs, env).
+  # None of them carries text from a PR.
   # A fork can edit this job in its own PR like any other; `.github/**` is in
   # `.github/sensitive-paths.json` for that reason.
   zizmor:

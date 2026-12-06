@@ -13,10 +13,13 @@ jobs:
       contents: write
       id-token: write
     steps:
-      # Credentials stay on: the last step pushes `docs-production` with them.
+      # No persisted credentials: install and build run dependency scripts, and a `contents: write`
+      # token in `.git/config` would be readable by every one of them. The single step that pushes
+      # (docs-production, last) authenticates for that push alone.
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
-        with: # zizmor: ignore[artipacked]
+        with:
           fetch-depth: 0
+          persist-credentials: false
 
       - uses: pnpm/action-setup@b906affcce14559ad1aafd4ab0e942779e9f58b1 # v4.3.0
 
@@ -69,6 +72,8 @@ jobs:
       # Hotfix procedure: CONTRIBUTING.md, "Docs follow releases".
       - name: Point docs-production at this release
         if: ${{ !cancelled() && steps.publish.outcome == 'success' }}
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           # The branch is read before the tags, so a run that moves it after this point makes this
           # push a non-fast-forward. No parent only on the first release, when the branch does not
@@ -81,5 +86,9 @@ jobs:
           echo "$decision"
           if [ "$decision" = move ]; then
             commit=$(node scripts/docs-production.mjs --commit "$GITHUB_REF_NAME" $parent)
+            # The fetches above need no token (public repository); only this push does. Same header
+            # `actions/checkout` would have persisted, set here instead of for the whole job.
+            git config --local http.https://github.com/.extraheader \
+              "AUTHORIZATION: basic $(printf 'x-access-token:%s' "$GH_TOKEN" | base64 -w0)"
             git push origin "$commit:refs/heads/docs-production"
           fi
