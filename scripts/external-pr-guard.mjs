@@ -36,7 +36,15 @@ const BIDI = /[\u202A-\u202E\u2066-\u2069]/
 // Invisible but not reordering: zero-width characters, the BOM, and the implicit direction marks
 // (LRM, RLM, ALM). Flagged for a look rather than blocked, because the clipboard sentinel in
 // `agent-core/src/types.ts` uses one on purpose.
-const INVISIBLE = /[\u200B-\u200F\u2060\uFEFF\u061C]/
+// Tag characters (U+E0000–E007F) are included because they spell text that an LLM reads and GitHub
+// does not show, and this repository is worked on by coding agents. Variation selectors too, which
+// ordinary emoji also carry — one more reason this tier only flags.
+const INVISIBLE = /[\u200B-\u200F\u2060\uFEFF\u061C\uFE00-\uFE0F\u{E0000}-\u{E007F}\u{E0100}-\u{E01EF}]/u
+
+// A binary stanza in a diff has no content to scan. Images and video are what legitimate PRs add
+// (docs screenshots); anything else that git will not show as text — a UTF-16 `.ts`, a file with a
+// NUL byte in it — is listed for a look, because a bidi character there was never read.
+const MEDIA = /\.(png|jpe?g|gif|webp|ico|mp4|webm|mov)$/i
 
 /** A glob from `.github/sensitive-paths.json` as an anchored RegExp: `*` stays inside a segment,
  *  `**` crosses them (`**\/x` also matches a root-level `x`), `{a,b}` is an alternative. */
@@ -86,7 +94,7 @@ export function classify(files, config) {
  *  line whose content is `++ i;` reads `+++ i;`, which a prefix test would take for a file header —
  *  skipping exactly the line an attacker chose. Headers are recognised only between hunks. */
 export function scanAddedLines(diff) {
-  const out = { bidi: [], zeroWidth: [] }
+  const out = { bidi: [], zeroWidth: [], binary: [] }
   let file = null
   let line = 0
   let oldLeft = 0
@@ -104,7 +112,11 @@ export function scanAddedLines(diff) {
       else { line++; oldLeft--; newLeft-- }
       continue
     }
+    // A non-ASCII path arrives in git's quoted form (`"b/\342\200\256x"`) and is reported that way:
+    // the verdict is unaffected, only the name in the summary is less readable.
     if (l.startsWith('+++ ')) { file = l.startsWith('+++ b/') ? l.slice(6) : l.slice(4); continue }
+    const binary = l.match(/^Binary files .* and (?:b\/)?(.*) differ$/)
+    if (binary && !MEDIA.test(binary[1])) { out.binary.push(binary[1]); continue }
     const hunk = l.match(/^@@ -\d+(?:,(\d+))? \+(\d+)(?:,(\d+))? @@/)
     if (hunk) {
       oldLeft = hunk[1] === undefined ? 1 : Number(hunk[1])
@@ -135,6 +147,7 @@ export function decide({ isFork, classification, unicode, truncated, diffUnavail
 
   const review = []
   if (classification.flag.length) review.push(`${classification.flag.length} sensitive path(s)`)
+  if (unicode.binary?.length) review.push(`${unicode.binary.length} unscanned binary file(s)`)
   if (unicode.zeroWidth.length) review.push('invisible characters')
   if (review.length) return { state: 'success', description: `review: ${review.join(', ')}${tail}`.slice(0, 140), label: true }
 
@@ -190,7 +203,7 @@ export function run({ gh, repo, config, cfg, eventHeadSha, targetUrl, log = () =
     const isFork = !pr.head.repo || pr.head.repo.full_name !== repo
 
     let classification = { block: [], flag: [] }
-    let unicode = { bidi: [], zeroWidth: [] }
+    let unicode = { bidi: [], zeroWidth: [], binary: [] }
     let truncated = false
     let diffUnavailable = false
     let impostor = false
@@ -236,7 +249,8 @@ export function run({ gh, repo, config, cfg, eventHeadSha, targetUrl, log = () =
     for (const p of classification.block) out.push(`  - block: ${htmlCode(p)}`)
     for (const p of classification.flag) out.push(`  - flag: ${htmlCode(p)}`)
     for (const u of unicode.bidi) out.push(`  - bidi: ${htmlCode(`${u.file}:${u.line}`)}`)
-    for (const u of unicode.zeroWidth) out.push(`  - zero-width: ${htmlCode(`${u.file}:${u.line}`)}`)
+    for (const u of unicode.zeroWidth) out.push(`  - invisible: ${htmlCode(`${u.file}:${u.line}`)}`)
+    for (const p of unicode.binary) out.push(`  - unscanned binary: ${htmlCode(p)}`)
     return out
   }
 }

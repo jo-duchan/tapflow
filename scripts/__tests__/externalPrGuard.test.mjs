@@ -85,6 +85,7 @@ describe('classify against the shipped list', () => {
       'packages/relay/package.json',
       'docs/.npmrc',
       'pnpm-lock.yaml',
+      'packages/relay/.gitattributes',
       'Dockerfile',
       'scripts/check-changeset.mjs',
       'packages/relay/src/RelayServer.ts',
@@ -96,6 +97,7 @@ describe('classify against the shipped list', () => {
       '.github/workflows/ci.yml',
       'Dockerfile',
       'docs/.npmrc',
+      'packages/relay/.gitattributes',
       'packages/relay/package.json',
       'pnpm-lock.yaml',
       'scripts/check-changeset.mjs',
@@ -143,7 +145,7 @@ describe('scanAddedLines', () => {
 
   it('does not report a removed or context line — paired with the added case above', () => {
     const r = scanAddedLines(diff('src/c.ts', 'plain'))
-    expect(r).toEqual({ bidi: [], zeroWidth: [] })
+    expect(r).toEqual({ bidi: [], zeroWidth: [], binary: [] })
   })
 
   it('reads an added line whose content starts with "++ " as content, not as a file header', () => {
@@ -184,6 +186,24 @@ describe('scanAddedLines', () => {
     expect(scanAddedLines(d).bidi).toEqual([{ file: 'src/i.ts', line: 1 }])
   })
 
+  it('lists a file git shows only as "Binary files differ", since its content was never scanned', () => {
+    const d = [
+      'diff --git a/src/u.ts b/src/u.ts',
+      'new file mode 100644',
+      'index 0000000..e69de29',
+      'Binary files /dev/null and b/src/u.ts differ',
+      'diff --git a/docs/public/shot.png b/docs/public/shot.png',
+      'Binary files a/docs/public/shot.png and b/docs/public/shot.png differ',
+      '',
+    ].join('\n')
+    expect(scanAddedLines(d).binary).toEqual(['src/u.ts'])
+  })
+
+  it('treats tag characters and variation selectors outside the BMP as invisible', () => {
+    expect(scanAddedLines(diff('src/t.ts', '// \u{E0049}\u{E0067}')).zeroWidth).toEqual([{ file: 'src/t.ts', line: 11 }])
+    expect(scanAddedLines(diff('src/t.ts', 'x\u{E0100}')).zeroWidth).toHaveLength(1)
+  })
+
   it('treats LRM, RLM and ALM as invisible characters to review', () => {
     expect(scanAddedLines(diff('src/g.ts', 'a\u200Fb')).zeroWidth).toEqual([{ file: 'src/g.ts', line: 11 }])
   })
@@ -195,7 +215,7 @@ describe('scanAddedLines', () => {
 })
 
 describe('decide', () => {
-  const base = { isFork: true, classification: { block: [], flag: [] }, unicode: { bidi: [], zeroWidth: [] }, truncated: false, diffUnavailable: false, impostor: false, cfg: 'abc1234' }
+  const base = { isFork: true, classification: { block: [], flag: [] }, unicode: { bidi: [], zeroWidth: [], binary: [] }, truncated: false, diffUnavailable: false, impostor: false, cfg: 'abc1234' }
 
   it('a same-repo PR gets success, so a missing status means "not scanned yet"', () => {
     expect(decide({ ...base, isFork: false })).toEqual({ state: 'success', description: 'not a fork PR · cfg:abc1234', label: false })
@@ -212,7 +232,7 @@ describe('decide', () => {
 
   it.each([
     ['blocked path', { classification: { block: ['x'], flag: [] } }, 'blocked: prebuilt binary or record changed'],
-    ['bidi', { unicode: { bidi: [{ file: 'a', line: 1 }], zeroWidth: [] } }, 'blocked: bidi control characters'],
+    ['bidi', { unicode: { bidi: [{ file: 'a', line: 1 }], zeroWidth: [], binary: [] } }, 'blocked: bidi control characters'],
     ['truncated list', { truncated: true }, 'blocked: file list incomplete'],
     ['impostor check', { impostor: true }, `blocked: a check named ${CONTEXT} that this guard did not post`],
   ])('fails on a %s', (_, over, reason) => {
@@ -226,8 +246,12 @@ describe('decide', () => {
     expect(decide({ ...base, diffUnavailable: true })).toEqual({ state: 'failure', description: 'blocked: diff could not be scanned · cfg:abc1234', label: true })
   })
 
+  it('a file git would not diff as text is flagged with the count', () => {
+    expect(decide({ ...base, unicode: { ...base.unicode, binary: ['src/u.ts'] } })).toEqual({ state: 'success', description: 'review: 1 unscanned binary file(s) · cfg:abc1234', label: true })
+  })
+
   it('an invisible character is flagged, never a quiet success', () => {
-    expect(decide({ ...base, unicode: { bidi: [], zeroWidth: [{ file: 'a', line: 1 }] } })).toEqual({ state: 'success', description: 'review: invisible characters · cfg:abc1234', label: true })
+    expect(decide({ ...base, unicode: { bidi: [], zeroWidth: [{ file: 'a', line: 1 }], binary: [] } })).toEqual({ state: 'success', description: 'review: invisible characters · cfg:abc1234', label: true })
   })
 
   it('keeps every description within the status API limit of 140 characters', () => {

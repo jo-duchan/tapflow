@@ -22,7 +22,8 @@
     "**/AGENTS.md",
     "**/CLAUDE.md",
     "**/Dockerfile",
-    ".dockerignore"
+    ".dockerignore",
+    "**/.gitattributes"
   ],
   "ignore": [
     "scripts/__tests__/**"
