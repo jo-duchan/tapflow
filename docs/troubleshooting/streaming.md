@@ -1,59 +1,65 @@
 ---
 title: Stream & sessions
-description: A stream that lags or stutters — Wi-Fi (AWDL), host load, display sleep, low resolution on a LAN — and a session that ends by itself.
+description: "A stream that lags, stutters or looks blurry (Wi-Fi and AWDL, a busy Mac, display sleep, the resolution cap without HTTPS) and a session that ends by itself or cannot start."
 ---
 
 # Stream & sessions
 
-Fixes for a stream that stutters or looks blurry, and for a session that ends by itself.
+Fixes for a stream that lags, stutters or looks blurry, and for a session that ends by itself or cannot start.
 
-## Stream lag or stuttering {#stream-lag}
+## The stream lags or stutters {#stream-lag}
 
-Narrow it to one of three causes — the network between agent and relay, the agent Mac's resources, or display sleep.
+Check three things, in this order: the network between the Mac that runs the devices and the relay host, whether that Mac is short of CPU or memory, and whether its display went to sleep.
 
-### Prefer a wired LAN
+### The machines connect over Wi-Fi {#prefer-a-wired-lan}
 
-The agent streams video frames to the relay continuously, so the link between them sets the baseline smoothness. **Wired Ethernet is recommended** for the relay and agent machines. Wi-Fi works, but it adds latency and jitter — and on the relay Mac it can cause the periodic hitching below.
+When the relay and the devices run on separate machines, the stream goes from the Mac that runs the devices to the relay host, and the connection between them sets how smooth it can be. Connect both to the LAN with Ethernet. Wi-Fi works, but it adds delay and jitter, and on a Mac it can cause the regular hitching below.
 
-### Periodic hitching every ~0.5s on Wi-Fi (AWDL)
+### Hitching about twice a second on Wi-Fi (AWDL) {#periodic-hitching-every-0-5s-on-wi-fi-awdl}
 
-If the stream stutters in a steady rhythm (roughly twice a second) over Wi-Fi, the likely cause is **AWDL** (Apple Wireless Direct Link), the interface behind AirDrop, AirPlay, Handoff, and Sidecar. It periodically hops Wi-Fi channels, leaving the data channel for ~90 ms each time, which surfaces as a sawtooth latency spike and a visible hitch.
+If the stream stutters in a steady rhythm, about twice a second, and the Mac that runs the devices or the relay host is a Mac on Wi-Fi, the likely cause is AWDL (Apple Wireless Direct Link), the wireless link behind AirDrop, AirPlay, Handoff and Sidecar. While AWDL is active, the Mac's Wi-Fi leaves its channel for about 90 ms at a time, and each time the stream hitches.
 
-The robust fix is a **wired connection**: over Ethernet the data never rides Wi-Fi, so AWDL is irrelevant.
+A wired connection ends this hitching, because AWDL does not touch Ethernet traffic. If the Mac has to stay on Wi-Fi, turn off what starts AWDL in System Settings. None of this needs an administrator, and you can turn it all back on later:
 
-If you must stay on Wi-Fi, quiet AWDL from System Settings (reversible, no admin needed):
+- **AirDrop**: set to **No One**.
+- **AirPlay Receiver**: off (General → AirDrop & Handoff).
+- **Handoff**: off (same place).
+- **Bluetooth**: off. Bluetooth keyboards, mice and headphones disconnect too.
 
-- **AirDrop** → "No One"
-- **AirPlay Receiver** → off (System Settings → General → AirDrop & Handoff)
-- **Handoff** → off (same pane)
-- **Bluetooth** → off
+To check, ping the router from that Mac every 10 ms, which needs an administrator: `sudo ping -i 0.01` followed by the router's address. With AWDL active, the times rise and fall in a sawtooth. If the sawtooth goes away on a wired connection, AWDL is the likely cause. macOS can wake AWDL again later, so check again if the hitching returns.
 
-AWDL only hops when something triggers it (AirDrop browsing, AirPlay, Handoff, Bluetooth proximity); with those quiet it stays idle.
-
-To confirm, ping the router at a tight interval from the relay Mac and watch for the sawtooth: run `ping -i 0.01 <router-ip>`, and if the sawtooth disappears on a wired connection, AWDL was the cause.
-
-::: tip Advanced: disabling awdl0 directly
-`sudo ifconfig awdl0 down` disables AWDL for the session. It's temporary (reverts on reboot or the next time you use AirDrop) and needs admin, so prefer the toggles above or a wired link.
+::: tip Turning AWDL off directly
+`sudo ifconfig awdl0 down` turns AWDL off until the next restart or the next time AirDrop is used. It needs an administrator, so prefer the settings above or a wired connection.
 :::
 
-### Host CPU / RAM pressure
+### The Mac is short of CPU or memory {#host-cpu-ram-pressure}
 
-The simulator and the H.264 encoder are the heavy consumers; when the agent Mac is starved (especially under memory pressure), capture and encode fall behind.
+When the Mac that runs the devices runs short of CPU or memory, especially memory, the stream falls behind. Open **Mac Resources** in the dashboard's sidebar to see that Mac's CPU and RAM ([Watch Mac usage](/operate/scaling#monitoring)). To lower the load, run fewer devices at once on that Mac, run the relay on another machine, or add a Mac ([Scaling Mac resources](/operate/scaling)).
 
-- Check CPU and RAM for the affected Mac in the **Mac Resources** tab.
-- Run the relay and the agent on **separate Macs** so they don't compete for resources (this also scales agent capacity).
-- Reduce the number of simulators running at once on one Mac.
+### The display went to sleep {#display-sleep}
 
-### Display sleep
+If the stream slows down whenever the Mac's display turns off, check whether the agent runs with `TAPFLOW_ALLOW_DISPLAY_SLEEP` set. Without it, the agent keeps the Mac and its display from going to sleep when idle (`caffeinate -di`) from the time it first connects to the relay until it stops, because a sleeping display slows simulators and emulators down. With it set, the agent keeps only the Mac from sleeping. To keep the display on, start the agent without that variable ([Host display and sleep](/operate/agents#host-display-and-sleep)).
 
-By default the agent keeps the host display awake while a session is active, because a sleeping display parks the GPU and throttles the simulator. If you set `TAPFLOW_ALLOW_DISPLAY_SLEEP=1`, expect the stream to slow whenever the display turns off. See [Agent Setup](/operate/agents#host-display-and-sleep).
+## The stream looks blurry {#blurry-or-low-resolution-stream-on-lan}
 
-### Blurry or low-resolution stream on LAN
+By default, the resolution cap depends on how the person who starts the session connects, and everyone watching that session gets the same stream:
 
-A plain-HTTP LAN connection uses the **Standard** profile, which caps the stream at 1280 px (longest side) so the WASM decoder stays responsive. To stream at the simulator's native resolution, serve the relay over HTTPS — that moves you to the **Smooth** profile (WebCodecs decoding where the browser supports it, in hardware where the computer does, and native resolution on the LAN). See the [certificate method in Configuring tapflow](/operate/configure#_3-certificate-method-when-smooth-is-chosen). You can also raise the cap without HTTPS by setting `TAPFLOW_MAX_SIZE_LAN` on the agent; see [Stream quality](/operate/streaming-quality).
+- On the LAN over plain HTTP: at most 1280 pixels on the longest side.
+- On the LAN over HTTPS, or on `localhost`: the device's full resolution.
+- From outside the LAN: at most 1000 pixels by default, over HTTPS too.
 
-## Session issues
+None of these caps applies when an Android emulator streams through scrcpy, which the agent falls back to.
 
-### Session ends automatically
+To lift the cap on the LAN, serve the relay over HTTPS ([HTTPS](/operate/https)). To raise it without HTTPS, set `TAPFLOW_MAX_SIZE_LAN` on the agent; a larger picture costs a plain-HTTP browser more to decode. Which decoder each browser uses (**Smooth** or **Standard**) and every setting are in [Stream quality](/operate/streaming-quality).
 
-5 minutes after the browser disconnects, the relay asks the agent to shut the device down. While a browser stays connected, nothing times out, even with no input. Change the delay with the relay's `IDLE_TIMEOUT_MS` environment variable (in milliseconds). Until it runs out you can come back to the same session. See [Return to a session](/testing/qa-session#return-to-a-session).
+## A session ends by itself or does not start {#session-issues}
+
+### The device shut down {#session-ends-automatically}
+
+Leaving the device screen in the dashboard shuts the device down at once. Closing the tab or losing the connection does not: the device waits 5 minutes for you, then shuts down ([Leave a session](/testing/qa-session#leave-a-session), [Return to a session](/testing/qa-session#return-to-a-session)). A session that stays open never times out, even with no input.
+
+To change the 5 minutes, set `IDLE_TIMEOUT_MS` on the relay host in milliseconds, written as plain digits (for example `600000`), and restart the relay. The relay reads only the leading number, so `1e6` is read as 1 millisecond, and a value that is not a number at all shuts devices down almost at once.
+
+### A notice says the session ended or cannot start {#session-notices}
+
+When a session cannot start or has ended, the dashboard says why in a notice: the agent disconnected, the device is open in another browser, or the Mac is too busy. Each notice and what to do is in [QA Session troubleshooting](/testing/qa-session#troubleshooting).

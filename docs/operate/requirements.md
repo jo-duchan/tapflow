@@ -12,7 +12,7 @@ tapflow has three parts, and they can run on separate machines or on one: the re
 - Node.js 22 or later.
 - Any OS that runs Node.js, macOS included. The relay does not run devices, so it needs no Xcode, no emulator and no Apple silicon.
 - To read an Android build's app name, version and package name when it is uploaded, the relay host needs `aapt` from the Android SDK build-tools. Without it, an `.apk` uploaded to a specific app is refused, and one uploaded without an app is filed under an unknown app.
-- On a relay host without `lipo` (Linux, for instance), the relay cannot check that an uploaded iOS build includes a simulator build. A build made only for real devices is then accepted and fails when it is installed.
+- The relay checks that an uploaded iOS build has code a simulator can run only on a host with `lipo`, so not on Linux, for instance. Even with `lipo`, a build for current iPhones passes the check. A build made for real devices can therefore upload and then fail when it is opened ([An iOS build uploads but does not open](/troubleshooting/builds#ios-build-does-not-open)).
 
 ## The machine that runs the devices {#agent}
 
