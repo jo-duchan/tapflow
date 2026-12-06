@@ -62,15 +62,15 @@ Docker reads the environment variables when it creates the container. After chan
 To keep the password out of your shell and the Compose file, put both variables in the `.env` the relay reads from its data volume (`/app/.tapflow/data/.env` in the container).
 
 1. Remove the `TAPFLOW_ADMIN_EMAIL` and `TAPFLOW_ADMIN_PASSWORD` lines from `environment:`, then run `docker compose up -d`. A variable Compose sets, even to an empty value, wins over the file. With neither variable, the relay starts with no account.
-2. Add the lines from inside the container, so the file belongs to the container's user (`node`) and only that user can read it. The command appends to a file that already exists, such as one holding SMTP settings, and sets its mode to `600`. Type the two lines, then press Ctrl+D:
+2. Add the lines from inside the container, so the file belongs to the container's user (`node`) and only that user can read it. The command appends to a file that already exists, such as one holding SMTP settings, and sets its mode to `600`. Type the two lines with your own email, and your own password of at least 8 characters between the quotes, then press Ctrl+D:
 
    ```sh
-   docker compose exec relay sh -c 'umask 077 && cat >> /app/.tapflow/data/.env && chmod 600 /app/.tapflow/data/.env'
+   docker compose exec relay sh -c 'umask 077 && echo >> /app/.tapflow/data/.env && cat >> /app/.tapflow/data/.env && chmod 600 /app/.tapflow/data/.env'
    ```
 
    ```ini
    TAPFLOW_ADMIN_EMAIL=admin@yourteam.com
-   TAPFLOW_ADMIN_PASSWORD='your-password'
+   TAPFLOW_ADMIN_PASSWORD=''
    ```
 
    Keep the quotes: without them, everything from a `#` on is dropped as a comment. A single quote inside the password ends the value early, so choose a password without one.
