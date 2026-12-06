@@ -475,7 +475,7 @@ tapflow migrate data-dir
 명령은 다음 작업을 합니다.
 
 - 파일을 복사하거나 일부만 옮긴 상태를 남기지 않고 파일시스템의 rename 한 번으로 `.tapflow-data/`를 `.tapflow/data/`로 옮깁니다.
-- `tapflow.config.json`의 `local.dataDir`이 설정 파일 위치 기준으로 `.tapflow-data`를 가리키면(`./.tapflow-data`, `.tapflow-data/`, 절대 경로 포함) `.tapflow/data`로 바꿉니다. 다른 디렉터리를 가리키는 값은 그대로 두며, 바꿀 수 없는 참조가 옮긴 디렉터리를 여전히 가리키면 경고를 출력합니다.
+- `tapflow.config.json`의 `local.dataDir`이 설정 파일 위치 기준으로 `.tapflow-data`를 가리키면(`./.tapflow-data`, `.tapflow-data/`, 절대 경로, 심볼릭 링크 포함) `.tapflow/data`로 바꿉니다. 다른 디렉터리를 가리키거나 확인할 수 없는 값은 그대로 두며, `TAPFLOW_DATA_DIR`이 여전히 옮긴 디렉터리를 가리키면 경고를 출력합니다.
 - `.gitignore`에 `.tapflow/data/`와 `.tapflow/artifacts/`를 추가합니다. `.gitignore`가 없으면 git 저장소 안에서만 만듭니다.
 
 마이그레이션하지 않아도 기존 설치 디렉터리는 계속 작동합니다. 직접 설정한 `local.dataDir`을 따르며 설정 파일이 없는 설치 디렉터리에서는 계속 `.tapflow-data/`를 읽습니다. 두 경로가 서로 다른 파일시스템에 있거나 이미 둘 다 존재하면 명령을 중단하고 직접 할 작업을 출력합니다. 이동 전에 설정 파일을 다시 작성하고 이동에 실패하면 복원합니다. 복원할 수 없으면 되돌려 설정할 값을 출력합니다. `--ignore-running-devices`는 사용할 수 없습니다.

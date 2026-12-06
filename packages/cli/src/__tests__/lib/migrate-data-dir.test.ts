@@ -114,7 +114,7 @@ describe('migrateDataDir', () => {
     expect(cfg.local.dataDir).toBe(123)
   })
 
-  it('leaves a custom symlink alias in local.dataDir untouched and warns because it resolved to the moved dir', () => {
+  it('repoints a symlink alias in local.dataDir to .tapflow/data because it resolves to the legacy directory', () => {
     const cwd = track(makeCwd())
     const legacy = path.join(cwd, '.tapflow-data')
     fs.mkdirSync(legacy, { recursive: true })
@@ -126,15 +126,31 @@ describe('migrateDataDir', () => {
 
     const result = migrateDataDir(cwd)
 
-    expect(result).toMatchObject({ status: 'migrated', configUpdated: false })
+    expect(result).toMatchObject({ status: 'migrated', configUpdated: true })
     if (result.status !== 'migrated') throw new Error('expected migrated result')
-    expect(result.warnings).toEqual([
-      expect.stringContaining('./custom-alias'),
-    ])
+    expect(result.warnings).toBeUndefined()
     const cfg = JSON.parse(fs.readFileSync(path.join(cwd, 'tapflow.config.json'), 'utf-8')) as {
       local: { dataDir: string }
     }
-    expect(cfg.local.dataDir).toBe('./custom-alias')
+    expect(cfg.local.dataDir).toBe('.tapflow/data')
+  })
+
+  it('leaves an unresolvable path in local.dataDir untouched', () => {
+    const cwd = track(makeCwd())
+    fs.mkdirSync(path.join(cwd, '.tapflow-data'), { recursive: true })
+    fs.writeFileSync(
+      path.join(cwd, 'tapflow.config.json'),
+      JSON.stringify({ local: { dataDir: './does-not-exist' } }, null, 2) + '\n',
+    )
+
+    const result = migrateDataDir(cwd)
+
+    expect(result).toMatchObject({ status: 'migrated', configUpdated: false })
+    if (result.status === 'migrated') expect(result.warnings).toBeUndefined()
+    const cfg = JSON.parse(fs.readFileSync(path.join(cwd, 'tapflow.config.json'), 'utf-8')) as {
+      local: { dataDir: string }
+    }
+    expect(cfg.local.dataDir).toBe('./does-not-exist')
   })
 
   it('warns when TAPFLOW_DATA_DIR resolves to the moved legacy directory', () => {
@@ -169,167 +185,52 @@ describe('migrateDataDir', () => {
     expect(fs.readFileSync(path.join(cwd, 'tapflow.config.json'), 'utf-8')).toBe(original)
   })
 
-  describe('win32 case-only path comparisons', () => {
-    it('leaves a case-only mismatch untouched when statSync shows distinct directories', () => {
-      const platform = Object.getOwnPropertyDescriptor(process, 'platform')!
-      Object.defineProperty(process, 'platform', { value: 'win32' })
-      try {
-        const cwd = track(makeCwd())
-        fs.mkdirSync(path.join(cwd, '.tapflow-data'), { recursive: true })
-        fs.writeFileSync(
-          path.join(cwd, 'tapflow.config.json'),
-          JSON.stringify({ local: { dataDir: '.TAPFLOW-DATA' } }, null, 2) + '\n',
-        )
+  describe('win32 realpathSync.native case-only comparisons', () => {
+    it('leaves distinct case-sensitive targets untouched when realpathSync.native returns distinct casing', () => {
+      const cwd = track(makeCwd())
+      fs.mkdirSync(path.join(cwd, '.tapflow-data'), { recursive: true })
+      fs.writeFileSync(
+        path.join(cwd, 'tapflow.config.json'),
+        JSON.stringify({ local: { dataDir: '.TAPFLOW-DATA' } }, null, 2) + '\n',
+      )
 
-        const realStatSync = fs.statSync
-        const realRealpathSync = fs.realpathSync
-        vi.spyOn(fs, 'statSync').mockImplementation((target, opts) => {
-          const text = String(target)
-          if (text.endsWith('.TAPFLOW-DATA')) {
-            return (opts as { bigint?: boolean } | undefined)?.bigint
-              ? ({ dev: 1n, ino: 202n } as fs.BigIntStats)
-              : ({ dev: 1, ino: 202 } as fs.Stats)
-          }
-          if (text.endsWith('.tapflow-data')) {
-            return (opts as { bigint?: boolean } | undefined)?.bigint
-              ? ({ dev: 1n, ino: 101n } as fs.BigIntStats)
-              : ({ dev: 1, ino: 101 } as fs.Stats)
-          }
-          return realStatSync(target, opts as never) as fs.Stats
-        })
-        vi.spyOn(fs, 'realpathSync').mockImplementation((target, opts) => {
-          const text = String(target)
-          if (text.endsWith('.TAPFLOW-DATA')) return path.resolve(text)
-          return realRealpathSync(target, opts as never)
-        })
+      const realNative = fs.realpathSync.native
+      vi.spyOn(fs.realpathSync, 'native').mockImplementation(((target: fs.PathLike) => {
+        const text = String(target)
+        if (text.endsWith('.TAPFLOW-DATA')) return path.resolve(cwd, '.TAPFLOW-DATA')
+        return realNative(target)
+      }) as typeof fs.realpathSync.native)
 
-        const distinct = migrateDataDir(cwd)
-        expect(distinct).toMatchObject({ status: 'migrated', configUpdated: false })
-        if (distinct.status === 'migrated') expect(distinct.warnings).toBeUndefined()
-        const cfg = JSON.parse(fs.readFileSync(path.join(cwd, 'tapflow.config.json'), 'utf-8')) as {
-          local: { dataDir: string }
-        }
-        expect(cfg.local.dataDir).toBe('.TAPFLOW-DATA')
-      } finally {
-        Object.defineProperty(process, 'platform', platform)
+      const result = migrateDataDir(cwd)
+      expect(result).toMatchObject({ status: 'migrated', configUpdated: false })
+      if (result.status === 'migrated') expect(result.warnings).toBeUndefined()
+      const cfg = JSON.parse(fs.readFileSync(path.join(cwd, 'tapflow.config.json'), 'utf-8')) as {
+        local: { dataDir: string }
       }
+      expect(cfg.local.dataDir).toBe('.TAPFLOW-DATA')
     })
 
-    it('repoints case-only equivalent paths when statSync resolves both to the same dev/ino', () => {
-      const platform = Object.getOwnPropertyDescriptor(process, 'platform')!
-      Object.defineProperty(process, 'platform', { value: 'win32' })
-      try {
-        const cwd = track(makeCwd())
-        fs.mkdirSync(path.join(cwd, '.tapflow-data'), { recursive: true })
-        fs.writeFileSync(
-          path.join(cwd, 'tapflow.config.json'),
-          JSON.stringify({ local: { dataDir: './.TAPFLOW-DATA' } }, null, 2) + '\n',
-        )
+    it('repoints case-only variant when realpathSync.native resolves it to the legacy directory', () => {
+      const cwd = track(makeCwd())
+      fs.mkdirSync(path.join(cwd, '.tapflow-data'), { recursive: true })
+      fs.writeFileSync(
+        path.join(cwd, 'tapflow.config.json'),
+        JSON.stringify({ local: { dataDir: './.TAPFLOW-DATA' } }, null, 2) + '\n',
+      )
 
-        const realStatSync = fs.statSync
-        vi.spyOn(fs, 'statSync').mockImplementation((target, opts) => {
-          const text = String(target)
-          if (text.endsWith('.TAPFLOW-DATA') || text.endsWith('.tapflow-data')) {
-            return (opts as { bigint?: boolean } | undefined)?.bigint
-              ? ({ dev: 7n, ino: 999n } as fs.BigIntStats)
-              : ({ dev: 7, ino: 999 } as fs.Stats)
-          }
-          return realStatSync(target, opts as never) as fs.Stats
-        })
+      const canonicalLegacy = fs.realpathSync.native(path.join(cwd, '.tapflow-data'))
+      const realNative = fs.realpathSync.native
+      vi.spyOn(fs.realpathSync, 'native').mockImplementation(((target: fs.PathLike) => {
+        if (String(target).endsWith('.TAPFLOW-DATA')) return canonicalLegacy
+        return realNative(target)
+      }) as typeof fs.realpathSync.native)
 
-        const result = migrateDataDir(cwd)
-        expect(result).toMatchObject({ status: 'migrated', configUpdated: true })
-        const cfg = JSON.parse(fs.readFileSync(path.join(cwd, 'tapflow.config.json'), 'utf-8')) as {
-          local: { dataDir: string }
-        }
-        expect(cfg.local.dataDir).toBe('.tapflow/data')
-      } finally {
-        Object.defineProperty(process, 'platform', platform)
+      const result = migrateDataDir(cwd)
+      expect(result).toMatchObject({ status: 'migrated', configUpdated: true })
+      const cfg = JSON.parse(fs.readFileSync(path.join(cwd, 'tapflow.config.json'), 'utf-8')) as {
+        local: { dataDir: string }
       }
-    })
-
-    it('does not treat unresolvable case-only paths as equal on win32', () => {
-      const platform = Object.getOwnPropertyDescriptor(process, 'platform')!
-      Object.defineProperty(process, 'platform', { value: 'win32' })
-      try {
-        const cwd = track(makeCwd())
-        fs.mkdirSync(path.join(cwd, '.tapflow-data'), { recursive: true })
-        fs.writeFileSync(
-          path.join(cwd, 'tapflow.config.json'),
-          JSON.stringify({ local: { dataDir: '.TAPFLOW-DATA' } }, null, 2) + '\n',
-        )
-
-        const enoent = () => {
-          const err = new Error('ENOENT') as NodeJS.ErrnoException
-          err.code = 'ENOENT'
-          return err
-        }
-        const realStatSync = fs.statSync
-        const realRealpathSync = fs.realpathSync
-        vi.spyOn(fs, 'statSync').mockImplementation((target, opts) => {
-          if (String(target).endsWith('.TAPFLOW-DATA')) throw enoent()
-          return realStatSync(target, opts as never) as fs.Stats
-        })
-        vi.spyOn(fs, 'realpathSync').mockImplementation((target, opts) => {
-          if (String(target).endsWith('.TAPFLOW-DATA')) throw enoent()
-          return realRealpathSync(target, opts as never)
-        })
-
-        const result = migrateDataDir(cwd)
-        expect(result).toMatchObject({ status: 'migrated', configUpdated: false })
-        if (result.status === 'migrated') expect(result.warnings).toBeUndefined()
-        const cfg = JSON.parse(fs.readFileSync(path.join(cwd, 'tapflow.config.json'), 'utf-8')) as {
-          local: { dataDir: string }
-        }
-        expect(cfg.local.dataDir).toBe('.TAPFLOW-DATA')
-      } finally {
-        Object.defineProperty(process, 'platform', platform)
-      }
-    })
-
-    it('preserves 64-bit inode precision above Number.MAX_SAFE_INTEGER on win32', () => {
-      const platform = Object.getOwnPropertyDescriptor(process, 'platform')!
-      Object.defineProperty(process, 'platform', { value: 'win32' })
-      try {
-        const cwd = track(makeCwd())
-        fs.mkdirSync(path.join(cwd, '.tapflow-data'), { recursive: true })
-        fs.writeFileSync(
-          path.join(cwd, 'tapflow.config.json'),
-          JSON.stringify({ local: { dataDir: '.TAPFLOW-DATA' } }, null, 2) + '\n',
-        )
-
-        const realStatSync = fs.statSync
-        const realRealpathSync = fs.realpathSync
-        vi.spyOn(fs, 'statSync').mockImplementation((target, opts) => {
-          const text = String(target)
-          if (text.endsWith('.TAPFLOW-DATA')) {
-            return (opts as { bigint?: boolean } | undefined)?.bigint
-              ? ({ dev: 1n, ino: 9007199254740993n } as fs.BigIntStats)
-              : ({ dev: 1, ino: 9007199254740993 } as fs.Stats)
-          }
-          if (text.endsWith('.tapflow-data')) {
-            return (opts as { bigint?: boolean } | undefined)?.bigint
-              ? ({ dev: 1n, ino: 9007199254740992n } as fs.BigIntStats)
-              : ({ dev: 1, ino: 9007199254740992 } as fs.Stats)
-          }
-          return realStatSync(target, opts as never) as fs.Stats
-        })
-        vi.spyOn(fs, 'realpathSync').mockImplementation((target, opts) => {
-          const text = String(target)
-          if (text.endsWith('.TAPFLOW-DATA')) return path.resolve(text)
-          return realRealpathSync(target, opts as never)
-        })
-
-        const result = migrateDataDir(cwd)
-        expect(result).toMatchObject({ status: 'migrated', configUpdated: false })
-        if (result.status === 'migrated') expect(result.warnings).toBeUndefined()
-        const cfg = JSON.parse(fs.readFileSync(path.join(cwd, 'tapflow.config.json'), 'utf-8')) as {
-          local: { dataDir: string }
-        }
-        expect(cfg.local.dataDir).toBe('.TAPFLOW-DATA')
-      } finally {
-        Object.defineProperty(process, 'platform', platform)
-      }
+      expect(cfg.local.dataDir).toBe('.tapflow/data')
     })
   })
 

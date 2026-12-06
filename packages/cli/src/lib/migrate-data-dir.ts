@@ -34,13 +34,12 @@ export function migrateDataDir(cwd: string): MigrateDataDirResult {
   // start created an empty `.tapflow-data/` there. Written first, a config that cannot be written stops
   // the command before anything has moved.
   const configPath = path.join(cwd, 'tapflow.config.json')
+  const legacyReal = realpathOrNull(legacy)
   let repointed: { original: string; previousDataDir: string } | null
   let warnings: string[]
   try {
-    const check = repointConfig(configPath, legacy)
-    repointed = check.repointed
-    warnings = collectEnvDataDirWarnings(legacy)
-    if (check.warning) warnings.unshift(check.warning)
+    repointed = repointConfig(configPath, legacyReal)
+    warnings = collectEnvDataDirWarnings(legacyReal)
   } catch (err) {
     return { status: 'config-unwritable', configPath, detail: err instanceof Error ? err.message : String(err) }
   }
@@ -77,105 +76,51 @@ function resolveFromConfig(raw: string, configPath: string): string {
   return path.isAbsolute(raw) ? path.resolve(raw) : path.resolve(path.dirname(configPath), raw)
 }
 
-function sameResolvedPath(a: string, b: string): boolean {
-  const normA = path.resolve(a)
-  const normB = path.resolve(b)
-  if (normA === normB) return true
-  if (process.platform !== 'win32' || normA.toLowerCase() !== normB.toLowerCase()) return false
-  // Windows can enable per-directory case sensitivity, so case-only mismatches are equal
-  // only when both resolve to the exact same filesystem entry (device + inode).
-  try {
-    const statA = fs.statSync(normA, { bigint: true })
-    const statB = fs.statSync(normB, { bigint: true })
-    return statA.ino !== 0n && statA.dev === statB.dev && statA.ino === statB.ino
-  } catch {
-    return false
-  }
-}
-
 function realpathOrNull(target: string): string | null {
   try {
-    return fs.realpathSync(target)
+    return fs.realpathSync.native(target)
   } catch {
     return null
   }
 }
 
-function pointsToLegacyTarget(resolved: string, legacyPath: string): { lexicalOrParent: boolean; samePhysicalTarget: boolean } {
-  const legacyResolved = path.resolve(legacyPath)
-  if (sameResolvedPath(resolved, legacyResolved)) {
-    return { lexicalOrParent: true, samePhysicalTarget: true }
-  }
-
-  // Handle alternate symlinked spellings of the install dir (e.g. /var vs /private/var on macOS)
-  // only when the final path segment still names `.tapflow-data` itself rather than a custom alias.
-  const configuredDirReal = realpathOrNull(path.dirname(resolved))
-  const legacyDirReal = realpathOrNull(path.dirname(legacyResolved))
-  if (
-    configuredDirReal !== null
-    && legacyDirReal !== null
-    && sameResolvedPath(configuredDirReal, legacyDirReal)
-    && sameResolvedPath(path.join(configuredDirReal, path.basename(resolved)), path.join(legacyDirReal, LEGACY_DATA_DIR))
-  ) {
-    return { lexicalOrParent: true, samePhysicalTarget: true }
-  }
-
-  const resolvedReal = realpathOrNull(resolved)
-  const legacyReal = realpathOrNull(legacyResolved)
-  if (resolvedReal !== null && legacyReal !== null && sameResolvedPath(resolvedReal, legacyReal)) {
-    return { lexicalOrParent: false, samePhysicalTarget: true }
-  }
-
-  return { lexicalOrParent: false, samePhysicalTarget: false }
-}
-
-function collectEnvDataDirWarnings(legacyPath: string): string[] {
+function collectEnvDataDirWarnings(legacyReal: string | null): string[] {
   const raw = process.env.TAPFLOW_DATA_DIR?.trim()
-  if (!raw) return []
-  const resolved = path.resolve(raw)
-  const match = pointsToLegacyTarget(resolved, legacyPath)
-  if (!match.samePhysicalTarget) return []
+  if (!raw || legacyReal === null) return []
+  if (realpathOrNull(path.resolve(raw)) !== legacyReal) return []
   return [`TAPFLOW_DATA_DIR (${raw}) still resolves to the moved ${LEGACY_DATA_DIR}/ directory; update or unset it before starting the relay.`]
 }
 
-// Rewrite config.json local.dataDir when it resolves directly to the legacy default (.tapflow-data);
-// values that cannot be resolved or point elsewhere stay untouched, while indirect aliases to the moved dir trigger a warning.
+// Rewrite config.json local.dataDir when its canonical path matches the existing legacy directory
+// (.tapflow-data); values that cannot be resolved or point elsewhere stay untouched.
 // Returns the bytes it replaced, so a failed move can put them back; null when nothing was rewritten.
 // A write that fails throws — the caller stops before anything moves.
 function repointConfig(
   configPath: string,
-  legacyPath: string,
-): { repointed: { original: string; previousDataDir: string } | null; warning?: string } {
+  legacyReal: string | null,
+): { original: string; previousDataDir: string } | null {
+  if (legacyReal === null) return null
   let raw: string
   try {
     raw = fs.readFileSync(configPath, 'utf-8')
   } catch {
-    return { repointed: null }
+    return null
   }
   let cfg: { local?: { dataDir?: unknown } }
   try {
     cfg = JSON.parse(raw)
   } catch {
-    return { repointed: null }
+    return null
   }
   const rawDataDir = cfg.local?.dataDir
-  if (typeof rawDataDir !== 'string' || rawDataDir.trim() === '') return { repointed: null }
+  if (typeof rawDataDir !== 'string' || rawDataDir.trim() === '') return null
 
   const resolved = resolveFromConfig(rawDataDir, configPath)
-  const match = pointsToLegacyTarget(resolved, legacyPath)
-  if (!match.lexicalOrParent) {
-    if (match.samePhysicalTarget) {
-      return {
-        repointed: null,
-        warning: `local.dataDir (${rawDataDir}) in tapflow.config.json resolves to the moved ${LEGACY_DATA_DIR}/ directory; update it to ${UNIFIED_CONFIG_VALUE}.`,
-      }
-    }
-    return { repointed: null }
-  }
+  if (realpathOrNull(resolved) !== legacyReal) return null
 
   cfg.local!.dataDir = UNIFIED_CONFIG_VALUE
   fs.writeFileSync(configPath, JSON.stringify(cfg, null, 2) + '\n', 'utf-8')
-  return { repointed: { original: raw, previousDataDir: rawDataDir } }
+  return { original: raw, previousDataDir: rawDataDir }
 }
 
 function restoreConfig(configPath: string, original: string): boolean {

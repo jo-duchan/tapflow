@@ -2,4 +2,4 @@
 "tapflow": patch
 ---
 
-Resolve `local.dataDir` against `tapflow.config.json` in `tapflow migrate data-dir` so equivalent paths such as `./.tapflow-data`, `.tapflow-data/` and an absolute path are repointed to `.tapflow/data`, and warn if a remaining reference still resolves to the moved directory.
+Resolve `local.dataDir` against `tapflow.config.json` using `fs.realpathSync.native` in `tapflow migrate data-dir` so equivalent spellings (`./.tapflow-data`, `.tapflow-data/`, absolute paths, and symlink aliases) are repointed to `.tapflow/data`, and warn if `TAPFLOW_DATA_DIR` still resolves to the moved directory.
