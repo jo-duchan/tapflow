@@ -30,7 +30,7 @@ A PAT is created in **Settings → Tokens**, which the dashboard shows to Admins
 | `view` | `GET /apps`, `PUT` and `DELETE /device-favourites`, every `GET` under `/runs`, the three [session endpoints](#sessions), files under `/uploads/` (at the relay root, not under `/api/v1/`), device-session WebSockets opened from another machine |
 | `agent` | The WebSocket connection of a tapflow agent on a host other than the relay host, accepted only while the member who created the token is an Admin |
 
-Every other endpoint on this page that needs authentication takes the cookie only. When a request carries both, a valid PAT decides and the cookie is not read: a PAT without the endpoint's scope gets `403` even next to a valid cookie. A PAT that is unknown, revoked or expired counts as no credential, so the request gets `401` unless it also carries a valid cookie.
+Every other endpoint on this page that needs authentication takes the cookie only. When a request carries both, which one counts depends on the scope. On a `builds:write` endpoint a valid PAT decides and the cookie is not read, so a PAT without that scope gets `403` even next to a valid cookie. On a `view` endpoint a valid cookie decides and the PAT is not read. A PAT that is unknown, revoked or expired counts as no credential, so the request gets `401` unless it also carries a valid cookie.
 
 A request that uses the cookie, carries no `Authorization` header and changes something (any method other than `GET`, `HEAD` or `OPTIONS`) is refused with `403` when its `Origin` header names a site the relay does not allow. Scripts that send a PAT are not affected.
 
@@ -498,7 +498,7 @@ How a build is assigned to an app, by whether the relay can read the bundle ID f
 | Bundle ID | `app_id` | The build joins |
 |---|---|---|
 | Read | Not sent | The app that has that bundle ID, or a new app named after the build when none does. |
-| Read | Sent | The `app_id` app, when it has no bundle ID on the build's platform yet and no other app has the build's ID. The ID is then added to the app. Otherwise, or when no app has that `app_id` (one a merge removed, for example), the app that has the bundle ID, as above. |
+| Read | Sent | The `app_id` app, when it has no bundle ID on the build's platform yet, no other app has the build's ID, and it is not the app that collects builds whose bundle ID could not be read. The ID is then added to the app. Otherwise, or when no app has that `app_id` (one a merge removed, for example), the app that has the bundle ID, as above. |
 | Not read | Not sent | One app that collects every build whose bundle ID could not be read. |
 | Not read | Sent | iOS: the `app_id` app, without adding an ID to it. Android: refused with `400`. When no app has that `app_id`: `404`. |
 
@@ -574,7 +574,7 @@ A `limit` outside 1–100 is clamped to that range. An unknown `sort` sorts by `
 }
 ```
 
-Each item has the fields of the upload response plus `completed_at`, `delete_after` and `uploader`. `completed_at` is the time the build was marked `Done`, or `null` when its status is not `Done`. `delete_after` is described under [`GET /api/v1/builds/:id`](#get-api-v1-builds-id). `uploader` is the uploader's display name, or the part of their email before `@` when they have none. It is `null` when no member account is linked to the upload. `total` is the number of builds that match the filters.
+Each item has the fields of the upload response plus `completed_at`, `delete_after` and `uploader`. `completed_at` is the time the build was marked `Done`, or `null` when its status is not `Done`. A build uploaded with `status=Done` also has `completed_at: null` until its status is changed and set to `Done` again. `delete_after` is described under [`GET /api/v1/builds/:id`](#get-api-v1-builds-id). `uploader` is the uploader's display name, or the part of their email before `@` when they have none. It is `null` when no member account is linked to the upload. `total` is the number of builds that match the filters.
 
 ### `GET /api/v1/builds/:id`
 
@@ -1392,7 +1392,7 @@ The body is the video's metadata as a JSON object, up to 16 KiB. `formatVersion`
 { "ok": true, "nextSeq": 0 }
 ```
 
-Opening a video that is already open answers `200` with the `nextSeq` to send next. A video ended with `end` or by the relay, or no longer kept, gets `409` `Video already ended`. A body over 16 KiB gets `413` `Video metadata too large`, and a `formatVersion` other than `1` gets `400` `Unsupported video format version`.
+Opening a video that is already open answers `200` with the `nextSeq` to send next. A video ended with `end`, or no longer kept, gets `409` `Video already ended`. A video that counts as ended only because its run finished more than 120 seconds ago or the relay closed the run (`truncated`, `runner-lost`) still answers `200` here, but its chunks get `409`. A body over 16 KiB gets `413` `Video metadata too large`, and a `formatVersion` other than `1` gets `400` `Unsupported video format version`.
 
 ### `POST /api/v1/runs/:id/flows/:idx/video/chunks/:seq`
 

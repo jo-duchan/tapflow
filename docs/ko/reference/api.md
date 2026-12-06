@@ -30,7 +30,7 @@ description: "/api/v1 아래의 tapflow REST API 전체 레퍼런스입니다. �
 | `view` | `GET /apps`, `PUT` 및 `DELETE /device-favourites`, `/runs` 아래의 모든 `GET`, 세 개의 [세션 엔드포인트](#세션-sessions), `/uploads/` 아래의 파일(`/api/v1/` 아래가 아닌 릴레이 루트), 다른 컴퓨터에서 연 기기 세션 WebSocket |
 | `agent` | 릴레이 호스트가 아닌 다른 호스트에서 실행하는 tapflow 에이전트의 WebSocket 연결. 토큰을 생성한 팀원이 Admin인 동안에만 허용합니다. |
 
-이 페이지에서 인증이 필요한 나머지 엔드포인트는 쿠키만 받습니다. 요청에 둘 다 있으면 유효한 PAT로 판단하고 쿠키는 보지 않습니다. 따라서 엔드포인트의 스코프가 없는 PAT는 유효한 쿠키가 함께 있어도 `403`을 받습니다. 알 수 없거나 폐기되었거나 만료된 PAT는 인증 정보가 없는 것으로 취급하므로 유효한 쿠키도 함께 보내지 않으면 릴레이가 `401`을 반환합니다.
+이 페이지에서 인증이 필요한 나머지 엔드포인트는 쿠키만 받습니다. 요청에 둘 다 있으면 어느 쪽으로 판단할지는 스코프에 따라 다릅니다. `builds:write` 엔드포인트는 유효한 PAT로 판단하고 쿠키는 보지 않으므로 그 스코프가 없는 PAT는 유효한 쿠키가 함께 있어도 `403`을 받습니다. `view` 엔드포인트는 유효한 쿠키로 판단하고 PAT는 보지 않습니다. 알 수 없거나 폐기되었거나 만료된 PAT는 인증 정보가 없는 것으로 취급하므로 유효한 쿠키도 함께 보내지 않으면 릴레이가 `401`을 반환합니다.
 
 쿠키를 사용하고 `Authorization` 헤더 없이 무언가를 변경하는 요청은 `Origin` 헤더가 릴레이에서 허용하지 않는 사이트를 가리키면 `403`으로 거부합니다. `GET`, `HEAD`, `OPTIONS`를 제외한 모든 메서드가 여기에 해당합니다. PAT를 보내는 스크립트에는 영향을 주지 않습니다.
 
@@ -498,7 +498,7 @@ iOS 빌드는 `.app` 폴더를 담은 `.zip`(`.app.zip`)이나 `.tar.gz` 또는 
 | Bundle ID | `app_id` | 빌드가 속할 앱 |
 |---|---|---|
 | 읽음 | 보내지 않음 | 읽은 bundle ID와 같은 ID를 가진 앱에 추가합니다. 그런 앱이 없으면 빌드 이름으로 새 앱을 만듭니다. |
-| 읽음 | 보냄 | `app_id`로 지정한 앱에 빌드 플랫폼의 bundle ID가 아직 없고 다른 앱에도 빌드의 ID가 없으면 그 앱에 추가합니다. 이때 ID도 앱에 추가합니다. 그 외의 경우나 `app_id`가 가리키는 앱이 없으면(병합으로 삭제된 앱 등) 위와 같이 읽은 bundle ID와 같은 ID를 가진 앱에 추가합니다. |
+| 읽음 | 보냄 | `app_id`로 지정한 앱에 빌드 플랫폼의 bundle ID가 아직 없고 다른 앱에도 빌드의 ID가 없으며 그 앱이 bundle ID를 읽지 못한 빌드를 모으는 앱이 아니면 그 앱에 추가합니다. 이때 ID도 앱에 추가합니다. 그 외의 경우나 `app_id`가 가리키는 앱이 없으면(병합으로 삭제된 앱 등) 위와 같이 읽은 bundle ID와 같은 ID를 가진 앱에 추가합니다. |
 | 읽지 못함 | 보내지 않음 | bundle ID를 읽지 못한 모든 빌드를 모으는 하나의 앱에 추가합니다. |
 | 읽지 못함 | 보냄 | iOS는 ID를 추가하지 않고 `app_id`로 지정한 앱에 빌드를 추가합니다. Android는 `400`으로 거부합니다. `app_id`가 가리키는 앱이 없으면 `404`를 반환합니다. |
 
@@ -574,7 +574,7 @@ Query:
 }
 ```
 
-각 항목에는 업로드 응답의 필드와 `completed_at`, `delete_after`, `uploader`가 있습니다. `completed_at`은 빌드를 `Done`으로 표시한 시간이며 상태가 `Done`이 아니면 `null`입니다. `delete_after`는 [`GET /api/v1/builds/:id`](#get-api-v1-builds-id)에서 설명합니다. `uploader`는 업로드한 팀원의 닉네임이며 닉네임이 없으면 이메일의 `@` 앞부분입니다. 업로드에 연결된 팀원 계정이 없으면 `null`입니다. `total`은 필터와 일치하는 빌드 수입니다.
+각 항목에는 업로드 응답의 필드와 `completed_at`, `delete_after`, `uploader`가 있습니다. `completed_at`은 빌드를 `Done`으로 표시한 시간이며 상태가 `Done`이 아니면 `null`입니다. 업로드할 때 `status=Done`으로 보낸 빌드도 상태를 바꿨다가 다시 `Done`으로 설정하기 전까지는 `completed_at`이 `null`입니다. `delete_after`는 [`GET /api/v1/builds/:id`](#get-api-v1-builds-id)에서 설명합니다. `uploader`는 업로드한 팀원의 닉네임이며 닉네임이 없으면 이메일의 `@` 앞부분입니다. 업로드에 연결된 팀원 계정이 없으면 `null`입니다. `total`은 필터와 일치하는 빌드 수입니다.
 
 ### `GET /api/v1/builds/:id`
 
@@ -1396,7 +1396,7 @@ Query:
 { "ok": true, "nextSeq": 0 }
 ```
 
-이미 열린 영상을 열면 다음에 보낼 `nextSeq`와 함께 `200`을 반환합니다. `end`나 릴레이가 종료한 영상 또는 더 이상 보관하지 않는 영상에는 `409` `Video already ended`를 반환합니다. 본문이 16 KiB를 초과하면 `413` `Video metadata too large`를, `formatVersion`이 `1`이 아니면 `400` `Unsupported video format version`을 반환합니다.
+이미 열린 영상을 열면 다음에 보낼 `nextSeq`와 함께 `200`을 반환합니다. `end`로 종료했거나 더 이상 보관하지 않는 영상에는 `409` `Video already ended`를 반환합니다. 실행이 끝난 지 120초가 지났거나 릴레이가 실행을 종료해서 종료된 것으로만 보는 영상(`truncated`, `runner-lost`)은 여기서 `200`을 반환하지만 청크에는 `409`를 반환합니다. 본문이 16 KiB를 초과하면 `413` `Video metadata too large`를, `formatVersion`이 `1`이 아니면 `400` `Unsupported video format version`을 반환합니다.
 
 ### `POST /api/v1/runs/:id/flows/:idx/video/chunks/:seq`
 
