@@ -61,6 +61,9 @@ function run(lines, { stopHookActive = false, cwd } = {}) {
       input: JSON.stringify({ transcript_path: tx, stop_hook_active: stopHookActive, cwd: cwd ?? dir }),
       encoding: 'utf8',
       env: { ...process.env, CLAUDE_PROJECT_DIR: cwd ?? dir },
+      // A hung hook would block the worker for good: the call is synchronous, so vitest's timer cannot
+      // stop it. Killed here, `status` is null and the assertion below fails instead.
+      timeout: 20_000,
     })
     expect(r.status, r.stderr).toBe(0)
     return r.stdout.trim()
@@ -255,7 +258,10 @@ describe('a change it already blocked for is not counted again', () => {
   })
 })
 
-describe('changes made outside the editing tools', () => {
+// Each test here builds a throwaway repository with several commits and runs the hook against it,
+// several git processes per test. Under a full `pnpm test:scripts` run one took 6.6 s and another
+// 7.4 s, over vitest's 5 s default, while passing alone in about 2 s: a time limit, not a defect.
+describe('changes made outside the editing tools', { timeout: 30_000 }, () => {
   // A session that rewrites docs with a script through Bash leaves no Edit/Write record. The
   // 2026-12-06 reference rewrite did almost all of its edits that way, so the transcript-only gate
   // saw next to nothing. git answers instead: uncommitted changes, and this branch's commits made
@@ -279,7 +285,7 @@ describe('changes made outside the editing tools', () => {
     g('commit', '-q', '-m', 'base')
     gitEnv = {}
     g('checkout', '-q', '-b', 'docs/x')
-  })
+  }, 30_000)
   afterEach(() => rmSync(repo, { recursive: true, force: true }))
 
   it('sees an uncommitted KO change no tool call recorded', () => {
