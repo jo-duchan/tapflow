@@ -14,13 +14,13 @@ tapflow는 에이전트에서 브라우저까지의 경로 중 일부를 측정�
 | 지표 | 시작 | 종료 | 측정 가능한 곳 |
 |---|---|---|---|
 | `decode→present` | 브라우저가 WebSocket으로 프레임을 받는 시점 | 브라우저가 프레임을 디코딩하고 그리기 호출을 보낸 시점 | 시작과 종료를 같은 브라우저 시계로 재므로 어디서든 측정할 수 있습니다. |
-| `agent→browser`(패널 라벨은 `glass→glass`) | 에이전트가 이미 인코딩된 프레임을 읽는 시점 | `decode→present`와 같음 | 에이전트, 릴레이, 브라우저가 한 머신(localhost)에서 실행될 때만 측정할 수 있습니다. 그렇지 않으면 양 끝이 서로 다른 시계를 사용하기 때문입니다. |
+| `agent→browser`(패널 라벨은 `glass→glass`) | 에이전트가 이미 인코딩된 프레임을 읽는 시점 | `decode→present`와 같음 | 에이전트와 브라우저가 한 머신에서 실행되고 페이지를 `localhost`로 열었을 때만 측정할 수 있습니다. 그렇지 않으면 양 끝이 서로 다른 시계를 사용하기 때문입니다. |
 
 두 지표 모두 터치를 기기에 전달하는 시간, 앱 렌더링, 화면 캡처와 인코딩, 그리기 호출 후 브라우저에 표시되는 시간은 포함하지 않습니다. `decode→present`는 프레임이 도착한 시점에 시작하므로 네트워크 전송 시간도 포함하지 않습니다.
 
 브라우저는 연결에 따라 디코더를 선택합니다. LAN에서 일반 HTTP를 사용하면 페이지가 보안 컨텍스트가 아니므로 브라우저는 WebAssembly H.264 디코더(tinyh264)를 쓰는 **Standard** 프로필을 사용합니다. HTTPS나 localhost에서는 브라우저가 WebCodecs와 WebGL2를 지원하면 WebCodecs를 쓰는 **Smooth** 프로필을 사용합니다. 하드웨어 디코딩 여부는 브라우저에 따라 다릅니다([스트림 품질](/ko/operate/streaming-quality#profiles)). 이 페이지의 실제 LAN 수치는 WebAssembly 디코더로 측정했습니다.
 
-측정 한 회차마다 패널의 지연 요약에서 p50과 p95를 읽었습니다. 요약은 세션의 최근 프레임을 최대 3,600개까지 다룹니다. 표에 평균이 있으면 회차별 p50의 평균과 회차별 p95의 평균입니다. 측정 조건은 각 표에 나와 있습니다. 브라우저와 macOS 버전, LAN이 유선인지 Wi-Fi인지는 기록하지 않았습니다.
+측정 한 회차마다 패널의 **Log latency summary** 버튼으로 p50과 p95를 읽었습니다. 이 요약은 세션의 최근 프레임을 최대 3,600개까지 다룹니다. 패널에 실시간으로 표시되는 값은 최근 300프레임만 다룹니다. 표에 평균이 있으면 회차별 p50의 평균과 회차별 p95의 평균입니다. 측정 조건은 각 표에 나와 있습니다. 브라우저와 macOS 버전, LAN이 유선인지 Wi-Fi인지는 기록하지 않았습니다.
 
 ## 대역폭
 
@@ -88,7 +88,7 @@ tapflow는 터치부터 업데이트된 화면이 표시될 때까지 걸리는 
 pnpm --filter @tapflowio/dashboard dev
 ```
 
-페이지 URL에 `?perf=1`을 붙여 패널을 연 다음 p50과 p95를 확인합니다. `?perf=1&decoder=wasm`처럼 `decoder=wasm`을 추가하면 localhost 같은 보안 컨텍스트에서도 WebAssembly 디코더를 사용하도록 강제합니다. 추가하지 않으면 브라우저가 자동으로 선택합니다. WebCodecs와 WebGL2를 사용할 수 있는 보안 컨텍스트에서는 WebCodecs를 사용하고 그렇지 않은 경우 WebGL2를 사용할 수 있으면 WebAssembly 디코더를 사용합니다. 다른 값은 무시합니다. iOS에서 JPEG 경로와 비교하려면 에이전트에 `TAPFLOW_IOS_CODEC=jpeg`를 설정하세요.
+페이지 URL에 `?perf=1`을 붙여 패널을 여세요. 표와 비교할 수치는 실시간 값이 아니라 회차가 끝날 때 **Log latency summary**로 읽으세요. `?perf=1&decoder=wasm`처럼 `decoder=wasm`을 추가하면 localhost 같은 보안 컨텍스트에서도 WebAssembly 디코더를 사용하도록 강제합니다. 추가하지 않으면 브라우저가 자동으로 선택합니다. WebCodecs와 WebGL2를 사용할 수 있는 보안 컨텍스트에서는 WebCodecs를 사용하고 그렇지 않은 경우 WebGL2를 사용할 수 있으면 WebAssembly 디코더를 사용합니다. 다른 값은 무시합니다. iOS에서 JPEG 경로와 비교하려면 에이전트에 `TAPFLOW_IOS_CODEC=jpeg`를 설정하세요.
 
 같은 LAN의 다른 Mac에서 측정하려면 릴레이가 있는 Mac에서 개발 서버가 릴레이의 LAN 주소를 가리키고 네트워크 연결을 수신하도록 실행한 다음 다른 Mac에서 엽니다.
 

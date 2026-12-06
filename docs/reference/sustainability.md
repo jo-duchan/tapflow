@@ -23,13 +23,13 @@ Simulators and emulators let a team test many OS versions on one Mac instead of 
 
 When a team replaces its computers, a Mac it no longer uses can become the Mac that runs the devices instead of being retired. How many simulators it can run depends mostly on its memory ([Scaling Mac resources](/operate/scaling)). iOS simulators need an Apple silicon Mac, and Android emulators also run on an Intel Mac, though tapflow is not tested there ([Requirements](/operate/requirements)).
 
-Test devices and that Mac also age differently. The comparison below assumes test devices are replaced after the service lives Apple uses (3 years for an iPhone, 4 for an iPad), while the Mac can stay in service as long as it runs a supported Xcode and the simulator runtimes you test on. Over eight years, replacing the four test devices in the comparison below would emit about 2.3 times the manufacturing carbon of the MacBook Pro measured for the SCI score.
+Test devices and that Mac also age differently. The comparison below assumes test devices are replaced after the service lives Apple uses (3 years for an iPhone, 4 for an iPad), while the Mac can stay in service as long as it runs a supported Xcode and the simulator runtimes you test on. Over eight years, replacing the four test devices in the comparison below would emit about 2.3 times the embodied carbon of the MacBook Pro measured for the SCI score (its manufacturing, transport and end of life).
 
 ## What we measured
 
-The comparison sets four physical test devices (3 iPhone 17 and 1 iPad (A16)) against four simulators on one Mac the team already owns, for 1,000 QA session-hours a year. It assumes that adopting tapflow buys no new Mac, does not bring the Mac's replacement forward, and lets the team buy fewer test devices. A team that keeps using test devices it already owns saves less. Manufacturing carbon is spread over each device's expected service life (3 years for an iPhone, 4 for an iPad and a Mac). The reused Mac adds no manufacturing carbon, so its line is 0. Electricity uses Korea's grid factor of 417.3 gCO₂e/kWh (2023).
+The comparison sets four physical test devices (3 iPhone 17 and 1 iPad (A16)) against four simulators on one Mac the team already owns, for 1,000 hours of QA a year (4 hours a day on 250 days), 30% of it interacting. It assumes that adopting tapflow buys no new Mac, does not bring the Mac's replacement forward, and lets the team buy fewer test devices. A team that keeps using test devices it already owns saves less. Manufacturing carbon is spread over each device's expected service life (3 years for an iPhone, 4 for an iPad and a Mac). The reused Mac adds no manufacturing carbon, so its line is 0. Electricity uses Korea's grid factor of 417.3 gCO₂e/kWh (2023).
 
-The table shows one of the four scenarios below: each extra simulator adds as much power as the first (the most cautious simulator assumption), and the devices charge daily.
+The table shows one of the four scenarios below: all four simulators draw the interaction power at once for all of the interacting time (the most cautious simulator assumption: more power than one person on one simulator would draw), and the devices charge daily.
 
 | kgCO₂e per year | 4 test devices | tapflow |
 |---|---:|---:|
@@ -45,8 +45,8 @@ The inputs are of different kinds:
 
 | Input | Kind |
 |---|---|
-| Added power with a session open and the screen still: −0.02 W, within the spread of the readings (standard deviation 0.14–0.29 W) | Measured |
-| Added power while scrolling continuously: +4.5 W for the chip (CPU, GPU and Neural Engine), about 5.05 W at the wall with the adapter's 89.5% efficiency | Measured, then converted |
+| Added chip power with a session open and the screen still: −0.02 W, within the spread of the readings (standard deviation 0.14–0.29 W) | Measured |
+| Added power while scrolling continuously: +4.5 W for the chip (CPU, GPU and Neural Engine), about 5.05 W at the wall, estimated from the chip power with the adapter's 89.5% efficiency | Measured, then converted |
 | Manufacturing carbon of each device, the Mac's idle power, the adapter's efficiency, grid factor | External data (Apple, Korea's grid statistics) |
 | Interaction 30% of session time, 1,000 session-hours a year, service lives (Apple's figures), each extra simulator adding the same power, daily charging (three times a week in one scenario) | Assumptions |
 | Annual totals, the SCI score, ratios | Calculated |
@@ -58,7 +58,7 @@ The formulas, sources and the comparisons considered and rejected are in [sustai
 ## Limits
 
 - **It draws power.** In all four scenarios, a Mac left on to run simulators uses more electricity than charging the devices it replaces.
-- **Buying a Mac to run the devices adds manufacturing carbon.** The 0 in the comparison holds only for a Mac you already own. If you buy one, its manufacturing carbon equals about 6 months of the four devices' manufacturing carbon for a Mac mini, and about 3.5 years for the 14-inch MacBook Pro. The MacBook Pro's manufacturing carbon is about seven times the Mac mini's, and a laptop also carries a display and a battery.
+- **Buying a Mac to run the devices adds manufacturing carbon.** The 0 in the comparison holds only for a Mac you already own. If you buy one, its embodied carbon (manufacturing, transport and end of life) equals about 6 months of the four devices' manufacturing carbon for a Mac mini, and about 3.5 years for the 14-inch MacBook Pro. The MacBook Pro's embodied carbon is about seven times the Mac mini's, and a laptop also carries a display and a battery.
 - **It does not replace every physical device.** A simulator or emulator runs the OS, not the phone's hardware, so features that depend on that hardware still need a real device.
 - **Old Macs reach a limit.** tapflow drives iOS simulators through APIs of recent Xcode versions, and each Xcode needs a recent macOS. A Mac that cannot run them cannot run iOS simulators with tapflow. The versions tapflow is tested on are in [Requirements](/operate/requirements).
 - **Grid factors vary by region.** The figures above use Korea's grid. Where electricity is produced with lower emissions, both electricity lines shrink and the manufacturing lines stay the same.

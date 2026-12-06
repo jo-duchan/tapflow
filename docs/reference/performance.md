@@ -14,13 +14,13 @@ Two metrics are recorded. Both come from the dashboard's performance panel, whic
 | Metric | Starts | Ends | Where it can be measured |
 |---|---|---|---|
 | `decode→present` | The browser receives the frame over the WebSocket | The browser has decoded the frame and issued the draw call | Anywhere, because both ends are on the viewer's clock |
-| `agent→browser` (the panel labels it `glass→glass`) | The agent reads a frame that is already encoded | Same as `decode→present` | Only when the agent, the relay and the browser run on one machine (localhost), because otherwise the two ends are on different clocks |
+| `agent→browser` (the panel labels it `glass→glass`) | The agent reads a frame that is already encoded | Same as `decode→present` | Only when the agent and the browser run on one machine and the page is opened at `localhost`, because otherwise the two ends are on different clocks |
 
 Neither metric includes the time to send a touch to the device, the app's rendering, screen capture or encoding, or the browser's display after the draw call. `decode→present` also excludes the network transfer, because it starts when the frame has arrived.
 
 The browser picks its decoder from the connection. Over plain HTTP on a LAN, the page is not a secure context, so the browser uses a WebAssembly H.264 decoder (tinyh264), the **Standard** profile. Over HTTPS or on localhost, a browser with WebCodecs and WebGL2 uses WebCodecs, the **Smooth** profile, which may or may not decode in hardware depending on the browser ([Stream quality](/operate/streaming-quality#profiles)). The real-LAN numbers on this page are for the WebAssembly decoder.
 
-Each round of measurement takes p50 and p95 from the panel's latency summary, which covers up to the last 3,600 frames of the session. Where a table gives a mean, it is the mean of the rounds' p50s and the mean of their p95s. The tables give the conditions of each one. Browser and macOS versions, and whether the LAN was wired or Wi-Fi, were not recorded.
+Each round of measurement takes p50 and p95 from the panel's **Log latency summary** button, which covers up to the last 3,600 frames of the session. The numbers the panel shows live cover only the last 300 frames. Where a table gives a mean, it is the mean of the rounds' p50s and the mean of their p95s. The tables give the conditions of each one. Browser and macOS versions, and whether the LAN was wired or Wi-Fi, were not recorded.
 
 ## Bandwidth
 
@@ -82,7 +82,7 @@ The performance panel exists only in the dashboard's development build (Vite, po
 pnpm --filter @tapflowio/dashboard dev
 ```
 
-Append `?perf=1` to the page URL to open the panel, then read p50 and p95 from it. Adding `decoder=wasm`, as in `?perf=1&decoder=wasm`, forces the WebAssembly decoder even in a secure context such as localhost. Without it the browser picks automatically: WebCodecs in a secure context with WebCodecs and WebGL2, otherwise the WebAssembly decoder when WebGL2 is available. Other values are ignored. To compare the JPEG path on iOS, set `TAPFLOW_IOS_CODEC=jpeg` on the agent.
+Append `?perf=1` to the page URL to open the panel. To get numbers comparable with the tables, use **Log latency summary** at the end of a round, not the live numbers. Adding `decoder=wasm`, as in `?perf=1&decoder=wasm`, forces the WebAssembly decoder even in a secure context such as localhost. Without it the browser picks automatically: WebCodecs in a secure context with WebCodecs and WebGL2, otherwise the WebAssembly decoder when WebGL2 is available. Other values are ignored. To compare the JPEG path on iOS, set `TAPFLOW_IOS_CODEC=jpeg` on the agent.
 
 To measure across a LAN, run the development server on the Mac with the relay, pointed at the relay's LAN address and listening on the network, then open it from another Mac:
 
