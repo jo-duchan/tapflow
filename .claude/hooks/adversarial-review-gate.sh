@@ -72,7 +72,9 @@ base=""
 for ref in origin/main main; do
   b=$(git merge-base HEAD "$ref" 2>/dev/null) && { base=$b; break; }
 done
-if [ -n "$base" ] && git -c core.quotepath=off diff --name-only --diff-filter=d "$base" HEAD -- docs 2>/dev/null \
+# From the repository root: a pathspec is relative to the cwd, so a session sitting in `docs/` would
+# otherwise ask about `docs/docs` and pass a changed page with no steps.
+if [ -n "$base" ] && git -C "$top" -c core.quotepath=off diff --name-only --diff-filter=d "$base" HEAD -- docs 2>/dev/null \
     | grep -E '^docs/.*\.md$' | grep -qvxE 'docs/(AGENTS|CLAUDE)\.md'; then
   section=$(awk '/^## write-docs steps[[:space:]]*$/{on=1; next} /^## /{on=0} on' "$record")
   missing=""

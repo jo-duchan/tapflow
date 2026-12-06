@@ -101,6 +101,11 @@ if [ -n "$root" ] && top=$(git -C "$root" rev-parse --show-toplevel 2>/dev/null)
   committed=""
   if [ -n "$since" ] && [ -n "$base" ]; then
     committed=$(git -C "$top" -c core.quotepath=off log "$base..HEAD" --since="$since" --diff-filter=d --name-only --pretty=format: -- docs 2>/dev/null | grep -E '^docs/.*\.md$' || true)
+    # `--diff-filter=d` drops a deletion's own entry, not the earlier commit that modified the page,
+    # so a page changed and then deleted on the branch would still ask for a pass. Keep what exists.
+    committed=$(printf '%s\n' "$committed" | sort -u | while IFS= read -r f; do
+      [ -n "$f" ] && [ -e "$top/$f" ] && printf '%s\n' "$f"
+    done || true)
   fi
   paths=$(printf '%s\n%s\n%s\n' "$paths" "$dirty" "$committed")
 fi

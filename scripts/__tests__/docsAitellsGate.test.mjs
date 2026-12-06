@@ -374,6 +374,15 @@ describe('changes made outside the editing tools', () => {
     expect(JSON.parse(run([STAMP(HOUR_AGO), BLOCK_AT(BLOCK)], { cwd: repo })).reason).toMatch(/for: ko\./)
   })
 
+  it('does not count a page the session changed and then deleted in a later commit', () => {
+    // `--diff-filter=d` drops the deletion entry, not the earlier commit that modified the page.
+    writeFileSync(path.join(repo, 'docs', 'ko', 'a.md'), 'changed\n')
+    g('commit', '-qam', 'ko change')
+    g('rm', '-q', 'docs/ko/a.md')
+    g('commit', '-qm', 'delete ko page')
+    expect(blocked([STAMP(HOUR_AGO)], { cwd: repo })).toBe(false)
+  })
+
   it('does not count non-Markdown under docs/ or Markdown elsewhere', () => {
     mkdirSync(path.join(repo, 'docs', '.vitepress'), { recursive: true })
     writeFileSync(path.join(repo, 'docs', '.vitepress', 'config.ts'), 'x\n')

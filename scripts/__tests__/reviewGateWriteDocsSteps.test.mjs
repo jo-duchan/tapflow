@@ -22,9 +22,9 @@ const KEYS = ['facts', 'outline', 'en-review', 'ko-review', 'ko-meaning', 'flow-
 let repo
 const git = (...args) => execFileSync('git', args, { cwd: repo, encoding: 'utf8' }).trim()
 
-function gate() {
+function gate({ cwd = repo } = {}) {
   const res = spawnSync('bash', [HOOK], {
-    input: JSON.stringify({ hook_event_name: 'PreToolUse', tool_name: 'Bash', cwd: repo, tool_input: { command: CREATE } }),
+    input: JSON.stringify({ hook_event_name: 'PreToolUse', tool_name: 'Bash', cwd, tool_input: { command: CREATE } }),
     env: { ...process.env, CLAUDE_PROJECT_DIR: repo },
     encoding: 'utf8',
   })
@@ -108,6 +108,14 @@ describe('a branch that changes docs pages', () => {
     commitOnBranch('docs/a.md')
     record(`## Notes\n\n${KEYS.map((k) => `- ${k}: done`).join('\n')}\n\n## write-docs steps\n\n- facts: done\n`)
     expect(gate().code).toBe(2)
+  })
+
+  it('is refused from a session whose cwd is a subdirectory', () => {
+    // A pathspec is relative to the cwd, so from `docs/` the query looked at `docs/docs` and a
+    // changed page passed with no steps recorded.
+    commitOnBranch('docs/a.md')
+    record('## Review\n\nfine\n')
+    expect(gate({ cwd: join(repo, 'docs') }).code).toBe(2)
   })
 
   it('still requires the HEAD hash first', () => {
