@@ -13,6 +13,7 @@ const check = (name) => file.checks.find((c) => c.name.startsWith(name))
 const liveMain = () => ({
   id: 16141680,
   name: 'protect-main',
+  target: 'branch',
   enforcement: 'active',
   conditions: { ref_name: { exclude: [], include: ['refs/heads/main'] } },
   rules: [
@@ -24,13 +25,14 @@ const liveMain = () => ({
         required_approving_review_count: 1,
         dismiss_stale_reviews_on_push: true,
         require_last_push_approval: true,
+        require_extra_approval_for_unattributed_changes: true,
         require_code_owner_review: false,
         allowed_merge_methods: ['merge', 'squash', 'rebase'],
       },
     },
     {
       type: 'required_status_checks',
-      parameters: { strict_required_status_checks_policy: false, required_status_checks: [{ context: 'ci' }, { context: 'changeset' }] },
+      parameters: { strict_required_status_checks_policy: false, do_not_enforce_on_create: false, required_status_checks: [{ context: 'ci' }, { context: 'changeset' }] },
     },
   ],
 })
@@ -51,6 +53,15 @@ describe('diff', () => {
     const gone = liveMain()
     gone.rules = gone.rules.filter((r) => r.type !== 'non_fast_forward')
     expect(diff(expected, gone).map((p) => p.path)).toEqual(['rules[1]'])
+
+    // On a tag target the conditions match no branch: main loses every rule while it still reads active.
+    const tagged = liveMain()
+    tagged.target = 'tag'
+    expect(diff(expected, tagged)).toEqual([{ path: 'target', expected: 'branch', actual: 'tag' }])
+
+    const unattributed = liveMain()
+    unattributed.rules[2].parameters.require_extra_approval_for_unattributed_changes = false
+    expect(diff(expected, unattributed).map((p) => p.path)).toEqual(['rules[2]'])
 
     const off = liveMain()
     off.enforcement = 'evaluate'
@@ -106,6 +117,9 @@ describe('audit', () => {
     expect(unread.problems).toBeUndefined()
     const [missing] = audit([check('protect-docs-production')], makeReader('o/r', api))
     expect(missing.error).toMatch(/one ruleset named protect-docs-production, found 0/)
+    const twice = (p) => (p === 'repos/o/r/rulesets' ? [{ id: 1, name: 'protect-main' }, { id: 2, name: 'protect-main' }] : api(p))
+    const [dup] = audit([check('protect-main')], makeReader('o/r', twice))
+    expect(dup.error).toMatch(/one ruleset named protect-main, found 2/)
   })
 })
 

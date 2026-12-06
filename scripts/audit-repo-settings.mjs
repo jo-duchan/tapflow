@@ -68,7 +68,14 @@ export function makeReader(repo, api = gh) {
 
 function main() {
   const { checks } = JSON.parse(readFileSync(EXPECTED, 'utf8'))
-  const repo = execFileSync('gh', ['repo', 'view', '--json', 'nameWithOwner', '--jq', '.nameWithOwner'], { encoding: 'utf8' }).trim()
+  let repo
+  try {
+    repo = execFileSync('gh', ['repo', 'view', '--json', 'nameWithOwner', '--jq', '.nameWithOwner'], { encoding: 'utf8' }).trim()
+  } catch {
+    // Not drift: nothing was read. Exit 1 would send the reader looking for a changed setting.
+    console.log('Could not resolve the repository with `gh repo view`. Is `gh` installed and logged in?')
+    process.exit(2)
+  }
   const results = audit(checks, makeReader(repo))
   for (const r of results) {
     if (r.error) console.log(`? ${r.name}\n    could not read: ${r.error.split('\n')[0]}`)
@@ -87,4 +94,4 @@ function main() {
   }
 }
 
-if (import.meta.url === pathToFileURL(process.argv[1]).href) main()
+if (process.argv[1] && import.meta.url === pathToFileURL(process.argv[1]).href) main()

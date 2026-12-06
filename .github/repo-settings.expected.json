@@ -28,6 +28,7 @@
       "name": "protect-main ruleset",
       "ruleset": "protect-main",
       "expect": {
+        "target": "branch",
         "enforcement": "active",
         "conditions": { "ref_name": { "include": ["refs/heads/main"], "exclude": [] } },
         "rules": [
@@ -38,12 +39,16 @@
             "parameters": {
               "required_approving_review_count": 1,
               "dismiss_stale_reviews_on_push": true,
-              "require_last_push_approval": true
+              "require_last_push_approval": true,
+              "require_extra_approval_for_unattributed_changes": true
             }
           },
           {
             "type": "required_status_checks",
-            "parameters": { "required_status_checks": [{ "context": "ci" }, { "context": "changeset" }] }
+            "parameters": {
+              "do_not_enforce_on_create": false,
+              "required_status_checks": [{ "context": "ci" }, { "context": "changeset" }]
+            }
           }
         ]
       },
@@ -53,6 +58,7 @@
       "name": "protect-docs-production ruleset",
       "ruleset": "protect-docs-production",
       "expect": {
+        "target": "branch",
         "enforcement": "active",
         "conditions": { "ref_name": { "include": ["refs/heads/docs-production"], "exclude": [] } },
         "rules": [{ "type": "deletion" }]
