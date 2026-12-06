@@ -185,8 +185,16 @@ describe('migrateDataDir', () => {
         const realRealpathSync = fs.realpathSync
         vi.spyOn(fs, 'statSync').mockImplementation((target, opts) => {
           const text = String(target)
-          if (text.endsWith('.TAPFLOW-DATA')) return { dev: 1, ino: 202 } as fs.Stats
-          if (text.endsWith('.tapflow-data')) return { dev: 1, ino: 101 } as fs.Stats
+          if (text.endsWith('.TAPFLOW-DATA')) {
+            return (opts as { bigint?: boolean } | undefined)?.bigint
+              ? ({ dev: 1n, ino: 202n } as fs.BigIntStats)
+              : ({ dev: 1, ino: 202 } as fs.Stats)
+          }
+          if (text.endsWith('.tapflow-data')) {
+            return (opts as { bigint?: boolean } | undefined)?.bigint
+              ? ({ dev: 1n, ino: 101n } as fs.BigIntStats)
+              : ({ dev: 1, ino: 101 } as fs.Stats)
+          }
           return realStatSync(target, opts as never) as fs.Stats
         })
         vi.spyOn(fs, 'realpathSync').mockImplementation((target, opts) => {
@@ -222,7 +230,9 @@ describe('migrateDataDir', () => {
         vi.spyOn(fs, 'statSync').mockImplementation((target, opts) => {
           const text = String(target)
           if (text.endsWith('.TAPFLOW-DATA') || text.endsWith('.tapflow-data')) {
-            return { dev: 7, ino: 999 } as fs.Stats
+            return (opts as { bigint?: boolean } | undefined)?.bigint
+              ? ({ dev: 7n, ino: 999n } as fs.BigIntStats)
+              : ({ dev: 7, ino: 999 } as fs.Stats)
           }
           return realStatSync(target, opts as never) as fs.Stats
         })
@@ -262,6 +272,51 @@ describe('migrateDataDir', () => {
         })
         vi.spyOn(fs, 'realpathSync').mockImplementation((target, opts) => {
           if (String(target).endsWith('.TAPFLOW-DATA')) throw enoent()
+          return realRealpathSync(target, opts as never)
+        })
+
+        const result = migrateDataDir(cwd)
+        expect(result).toMatchObject({ status: 'migrated', configUpdated: false })
+        if (result.status === 'migrated') expect(result.warnings).toBeUndefined()
+        const cfg = JSON.parse(fs.readFileSync(path.join(cwd, 'tapflow.config.json'), 'utf-8')) as {
+          local: { dataDir: string }
+        }
+        expect(cfg.local.dataDir).toBe('.TAPFLOW-DATA')
+      } finally {
+        Object.defineProperty(process, 'platform', platform)
+      }
+    })
+
+    it('preserves 64-bit inode precision above Number.MAX_SAFE_INTEGER on win32', () => {
+      const platform = Object.getOwnPropertyDescriptor(process, 'platform')!
+      Object.defineProperty(process, 'platform', { value: 'win32' })
+      try {
+        const cwd = track(makeCwd())
+        fs.mkdirSync(path.join(cwd, '.tapflow-data'), { recursive: true })
+        fs.writeFileSync(
+          path.join(cwd, 'tapflow.config.json'),
+          JSON.stringify({ local: { dataDir: '.TAPFLOW-DATA' } }, null, 2) + '\n',
+        )
+
+        const realStatSync = fs.statSync
+        const realRealpathSync = fs.realpathSync
+        vi.spyOn(fs, 'statSync').mockImplementation((target, opts) => {
+          const text = String(target)
+          if (text.endsWith('.TAPFLOW-DATA')) {
+            return (opts as { bigint?: boolean } | undefined)?.bigint
+              ? ({ dev: 1n, ino: 9007199254740993n } as fs.BigIntStats)
+              : ({ dev: 1, ino: 9007199254740993 } as fs.Stats)
+          }
+          if (text.endsWith('.tapflow-data')) {
+            return (opts as { bigint?: boolean } | undefined)?.bigint
+              ? ({ dev: 1n, ino: 9007199254740992n } as fs.BigIntStats)
+              : ({ dev: 1, ino: 9007199254740992 } as fs.Stats)
+          }
+          return realStatSync(target, opts as never) as fs.Stats
+        })
+        vi.spyOn(fs, 'realpathSync').mockImplementation((target, opts) => {
+          const text = String(target)
+          if (text.endsWith('.TAPFLOW-DATA')) return path.resolve(text)
           return realRealpathSync(target, opts as never)
         })
 

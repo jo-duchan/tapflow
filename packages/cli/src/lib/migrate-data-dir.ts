@@ -85,9 +85,9 @@ function sameResolvedPath(a: string, b: string): boolean {
   // Windows can enable per-directory case sensitivity, so case-only mismatches are equal
   // only when both resolve to the exact same filesystem entry (device + inode).
   try {
-    const statA = fs.statSync(normA)
-    const statB = fs.statSync(normB)
-    return statA.ino > 0 && statA.dev === statB.dev && statA.ino === statB.ino
+    const statA = fs.statSync(normA, { bigint: true })
+    const statB = fs.statSync(normB, { bigint: true })
+    return statA.ino !== 0n && statA.dev === statB.dev && statA.ino === statB.ino
   } catch {
     return false
   }
