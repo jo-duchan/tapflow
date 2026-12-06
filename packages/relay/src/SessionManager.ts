@@ -180,6 +180,8 @@ export type TimeoutWarningLogger = {
   warn: (message: string) => void
 }
 
+const MAX_IDLE_TIMEOUT_MS = 2_147_483_647
+
 export function parseIdleTimeoutMs(
   rawValue: string | undefined,
   logger: TimeoutWarningLogger = console,
@@ -194,12 +196,17 @@ export function parseIdleTimeoutMs(
   }
 
   const parsed = Number(trimmed)
-  if (Number.isFinite(parsed) && Number.isInteger(parsed) && parsed >= 0) {
+  if (
+    Number.isFinite(parsed) &&
+    Number.isInteger(parsed) &&
+    parsed >= 0 &&
+    parsed <= MAX_IDLE_TIMEOUT_MS
+  ) {
     return parsed
   }
 
   logger.warn(
-    `Invalid IDLE_TIMEOUT_MS ("${rawValue}"); expected a non-negative integer in milliseconds, falling back to ${DEFAULT_IDLE_TIMEOUT_FALLBACK_MS}ms`,
+    `Invalid IDLE_TIMEOUT_MS ("${rawValue}"); expected an integer between 0 and ${MAX_IDLE_TIMEOUT_MS} in milliseconds, falling back to ${DEFAULT_IDLE_TIMEOUT_FALLBACK_MS}ms`,
   )
   return DEFAULT_IDLE_TIMEOUT_FALLBACK_MS
 }

@@ -629,8 +629,8 @@ describe('parseIdleTimeoutMs', () => {
     expect(logger.warn).not.toHaveBeenCalled()
   })
 
-  it('logs a warning naming IDLE_TIMEOUT_MS and falls back to default for invalid values', () => {
-    for (const invalid of ['5m', 'five', '-1', '-500', '1.5', 'Infinity', 'NaN']) {
+  it('logs a warning naming IDLE_TIMEOUT_MS and falls back to default for invalid or out-of-range values', () => {
+    for (const invalid of ['5m', 'five', '-1', '-500', '1.5', '2147483648', '3000000000', '2147483647e1', 'Infinity', 'NaN']) {
       const logger = { warn: vi.fn() }
 
       expect(parseIdleTimeoutMs(invalid, logger)).toBe(defaultTimeoutMs)
