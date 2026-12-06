@@ -71,15 +71,15 @@ tapflow는 Mac 한 대의 기기 수를 고정해 두지 않습니다. 시뮬레
       ○  iPhone 15
 
   ● mac-mini-lab.local  (iOS)
-      ○  iPhone 14
+      ◉  iPhone 14
 
   ● mac-mini-lab.local  (Android)
       ○  tapflow-phone
 
-  3 agent(s) · 4 device(s) · 0 active session(s)
+  3 agent(s) · 4 device(s) · 1 active session(s)
 ```
 
-두 플랫폼을 모두 실행하는 Mac은 이름 뒤에 `(iOS)` 또는 `(Android)`가 붙어 두 번 표시됩니다. 사용 중인 기기도 모두 대기 중(`○`)으로 표시되고 활성 세션 수도 `0`으로 남습니다. 어떤 기기가 사용 중인지는 QA 세션의 기기 목록에서 확인하세요.
+두 플랫폼을 모두 실행하는 Mac은 이름 뒤에 `(iOS)` 또는 `(Android)`가 붙어 두 번 표시됩니다. 사용 중인 기기는 `◉`로 표시되며 AI 에이전트나 플로우 실행이 사용 중이면 사용자와 클라이언트도 함께 표시됩니다([`tapflow status`](/ko/reference/cli#tapflow-status)).
 
 ## 관련 문서 {#related}
 
