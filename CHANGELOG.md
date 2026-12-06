@@ -30,6 +30,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **A recording that cannot be read mid-download no longer stops the relay.** If the file is removed by the purge or is unreadable after it was found, that one download ends and the relay keeps running.
 - **The iOS agent's build-extraction errors reach the English dashboard in English.** A missing `unzip` or `tar`, an archive that fails to extract, and an archive with no `.app` directory used to arrive in Korean; they now say what happened, and the `.app` message is the relay's own wording for the same condition (#1339).
 - **Invalid or out-of-range `IDLE_TIMEOUT_MS` values no longer cause premature session expiration** (#1337). Non-numeric, negative, or values above `2147483647` ms now log a warning naming `IDLE_TIMEOUT_MS` and fall back to the 5-minute default instead of shutting down devices or clamping `setTimeout` delays to `1` ms.
 - **Ctrl+C stops the rathole server on the VPS too** ([#1319](https://github.com/jo-duchan/tapflow/issues/1319)). `tapflow start` and `tapflow relay start` exited before the tunnel's `stop()` had killed the VPS-side rathole server over SSH, so it stayed listening until the next start killed it by its pidfile. The signal handlers now print `Stopping the tunnel…` and wait for the tunnel to stop (5 seconds at most, so a hung SSH cannot hold the exit) before exiting; a second Ctrl+C exits at once. `tapflow relay start` handles SIGTERM the same way, as `tapflow start` already did.
