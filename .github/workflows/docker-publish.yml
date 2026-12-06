@@ -9,6 +9,10 @@ on:
       - 'v*.*.*-*'
   pull_request:
 
+# The build job needs only to read the tree; `merge` raises its own to push to GHCR.
+permissions:
+  contents: read
+
 env:
   IMAGE: tapflow/tapflow
 
@@ -35,12 +39,14 @@ jobs:
           platform: ${{ matrix.platform }}
 
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           fetch-depth: 0
+          persist-credentials: false   # builds PR-supplied code; nothing here talks to git afterwards
 
-      - uses: actions/setup-node@v4
-        with:
+      # v4 caches only when `cache:` is set (v5 added caching by default; re-check on that bump).
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with: # zizmor: ignore[cache-poisoning]
           node-version-file: .nvmrc
 
       - name: Warn when Docker Hub credentials are missing
@@ -48,30 +54,36 @@ jobs:
         run: echo "::warning::DOCKERHUB_USERNAME/DOCKERHUB_TOKEN are not set — building the image for validation but skipping push."
 
       - name: Set up Docker Buildx
-        uses: docker/setup-buildx-action@v3
+        uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f # v3.12.0
 
       - name: Log in to Docker Hub
         if: github.event_name != 'pull_request' && env.HAS_DOCKERHUB == 'true'
-        uses: docker/login-action@v3
+        uses: docker/login-action@c94ce9fb468520275223c153574b00df6fe4bcc9 # v3.7.0
         with:
           username: ${{ secrets.DOCKERHUB_USERNAME }}
           password: ${{ secrets.DOCKERHUB_TOKEN }}
 
       - name: Extract metadata (labels) for Docker
         id: meta
-        uses: docker/metadata-action@v5
+        uses: docker/metadata-action@c299e40c65443455700f0fdfc63efafe5b349051 # v5.10.0
         with:
           images: ${{ env.IMAGE }}
 
       - name: Build image (push by digest when publishing)
         id: build
-        uses: docker/build-push-action@v5
+        uses: docker/build-push-action@ca052bb54ab0790a636c9b5f226502c73d547a25 # v5.4.0
         with:
           context: .
           file: ./Dockerfile
           platforms: ${{ matrix.platform }}
           labels: ${{ steps.meta.outputs.labels }}
-          cache-from: type=gha,scope=${{ env.PLATFORM_PAIR }}
+          # **The build cache stays, and the reason is who can write it.** An Actions cache written by
+          # a `pull_request` run is scoped to that PR's ref and is never read by `main` or a tag, so a
+          # fork cannot seed it. Only runs in the default branch's context write what a release reads,
+          # and those all execute main's code — `external-pr-guard` included, which reads PRs through
+          # the API and never checks one out. If a workflow ever runs PR code in main's context, this
+          # cache goes; the native-module compile it saves is several minutes a leg.
+          cache-from: type=gha,scope=${{ env.PLATFORM_PAIR }} # zizmor: ignore[cache-poisoning]
           cache-to: type=gha,mode=max,scope=${{ env.PLATFORM_PAIR }}
           # Publish: push a per-architecture image by digest (merged into a manifest
           # list in the merge job). Otherwise (PR / no credentials): load the
@@ -191,7 +203,7 @@ jobs:
 
       - name: Upload digest
         if: github.event_name != 'pull_request' && env.HAS_DOCKERHUB == 'true'
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: digests-${{ env.PLATFORM_PAIR }}
           path: ${{ runner.temp }}/digests/*
@@ -221,7 +233,7 @@ jobs:
 
       - name: Download digests
         if: env.HAS_DOCKERHUB == 'true'
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
         with:
           path: ${{ runner.temp }}/digests
           pattern: digests-*
@@ -229,11 +241,11 @@ jobs:
 
       - name: Set up Docker Buildx
         if: env.HAS_DOCKERHUB == 'true'
-        uses: docker/setup-buildx-action@v3
+        uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f # v3.12.0
 
       - name: Log in to Docker Hub
         if: env.HAS_DOCKERHUB == 'true'
-        uses: docker/login-action@v3
+        uses: docker/login-action@c94ce9fb468520275223c153574b00df6fe4bcc9 # v3.7.0
         with:
           username: ${{ secrets.DOCKERHUB_USERNAME }}
           password: ${{ secrets.DOCKERHUB_TOKEN }}
@@ -241,7 +253,7 @@ jobs:
       - name: Extract metadata (tags) for Docker
         id: meta
         if: env.HAS_DOCKERHUB == 'true'
-        uses: docker/metadata-action@v5
+        uses: docker/metadata-action@c299e40c65443455700f0fdfc63efafe5b349051 # v5.10.0
         with:
           images: ${{ env.IMAGE }}
           tags: |
@@ -290,7 +302,7 @@ jobs:
 
       - name: Log in to GHCR
         if: env.HAS_DOCKERHUB == 'true'
-        uses: docker/login-action@v3
+        uses: docker/login-action@c94ce9fb468520275223c153574b00df6fe4bcc9 # v3.7.0
         with:
           registry: ghcr.io
           username: ${{ github.actor }}
@@ -372,7 +384,7 @@ jobs:
       # a checkout that looks unused can see what it is for.
       - name: Check out the overview
         if: env.HAS_DOCKERHUB == 'true' && env.HAS_DESCRIPTION_TOKEN == 'true'
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           persist-credentials: false
           sparse-checkout: docker/hub-overview.md
@@ -380,7 +392,7 @@ jobs:
 
       - name: Push the Docker Hub overview
         if: env.HAS_DOCKERHUB == 'true' && env.HAS_DESCRIPTION_TOKEN == 'true'
-        uses: peter-evans/dockerhub-description@v4
+        uses: peter-evans/dockerhub-description@432a30c9e07499fd01da9f8a49f0faf9e0ca5b77 # v4.0.2
         with:
           username: ${{ secrets.DOCKERHUB_USERNAME }}
           password: ${{ secrets.DOCKERHUB_DESCRIPTION_TOKEN }}

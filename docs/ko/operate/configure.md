@@ -82,7 +82,7 @@ tapflow init
 | **Cloudflare DNS** / **Vercel DNS** | tapflow가 DNS 공급자의 API 토큰으로 Let's Encrypt 인증서를 발급하고 갱신합니다. 도메인을 입력하면 릴레이가 A 레코드를 릴레이 호스트의 LAN 주소로 지정하고 최신 상태로 유지합니다. |
 | **Existing certificate** | 내부 인증 기관에서 발급받은 인증서처럼 이미 보유한 인증서와 키의 경로를 입력하세요. 인증서는 직접 갱신해야 합니다. |
 
-DNS 공급자를 선택하면 `init`이 `<data directory>/.env`를 만들고 공급자의 토큰을 넣을 빈 줄을 추가합니다. 토큰 이름은 `TAPFLOW_CLOUDFLARE_TOKEN` 또는 `TAPFLOW_VERCEL_TOKEN`입니다. 그 줄에 토큰을 붙여 넣으세요. Vercel 팀 계정을 사용한다면 `TAPFLOW_VERCEL_TEAM_ID`도 추가하세요. 예전 tapflow가 만든 `.tapflow-data/` 디렉터리가 설치에 남아 있으면 `init`은 `.env`를 만들지 않습니다. 먼저 `tapflow migrate data-dir`를 실행한 뒤 설치 디렉터리의 `.tapflow/data/.env`에 토큰을 추가하세요. HTTPS 모드와 키 전체는 [설정 파일 — HTTPS](/ko/reference/configuration#https-secure-context)를 참고하세요.
+DNS 공급자를 선택하면 `init`이 `<data directory>/.env`를 만들고 공급자의 토큰을 넣을 빈 줄을 추가합니다. 토큰 이름은 `TAPFLOW_CLOUDFLARE_TOKEN` 또는 `TAPFLOW_VERCEL_TOKEN`입니다. 그 줄에 토큰을 붙여 넣으세요. Vercel 팀 계정을 사용한다면 `TAPFLOW_VERCEL_TEAM_ID`도 추가하세요. 예전 tapflow가 만든 `.tapflow-data/` 디렉터리가 설치에 남아 있으면 `init`은 `.env`를 만들지 않습니다. 먼저 `tapflow migrate data-dir`를 실행한 뒤 설치 디렉터리의 `.tapflow/data/.env`에 토큰을 추가하세요. HTTPS 모드와 키 전체는 [HTTPS(보안 컨텍스트)](/ko/reference/configuration#https-secure-context)를 참고하세요.
 
 ## 4. Lean 모드 {#_4-lean-mode}
 
@@ -91,9 +91,9 @@ Lean 모드를 사용하면 이 컴퓨터의 에이전트가 시작하는 시뮬
 | 선택지 | 설명 |
 |--------|---------|
 | **Off** | 기기에서 모든 백그라운드 서비스를 실행합니다. 기본 설정입니다. |
-| **On** | iOS에서는 tapflow가 시뮬레이터를 실행하는 동안 정해진 백그라운드 서비스 목록을 끕니다. 시뮬레이터당 메모리를 약 4분의 1 적게 사용합니다. Android에서는 기본 제공 Google 앱 네 개를 비활성화된 상태로 유지합니다. 에뮬레이터당 메모리를 5분의 1보다 조금 적게 절약합니다(API 34에서 측정). |
+| **On** | iOS 18.5 이상에서는 에이전트가 부팅하는 시뮬레이터의 정해진 백그라운드 서비스 목록을 끕니다. 시뮬레이터당 메모리를 약 4분의 1 적게 사용합니다. Android에서는 기본 제공 Google 앱 네 개를 비활성화된 상태로 유지합니다. 에뮬레이터당 메모리를 5분의 1보다 조금 적게 절약합니다(API 34에서 측정). |
 
-답변은 `tapflow.config.json`의 `agent.lean`에 저장됩니다. 이 값을 변경하거나 `TAPFLOW_LEAN=on` 또는 `TAPFLOW_LEAN=off`로 한 번의 실행에 한해 덮어쓰세요. 꺼지는 항목과 켜진 상태로 유지되는 항목은 [설정 파일 — Lean 모드](/ko/reference/configuration#lean-mode-에이전트)를 참고하세요.
+답변은 `tapflow.config.json`의 `agent.lean`에 저장됩니다. 이 값을 변경하거나 `TAPFLOW_LEAN=on` 또는 `TAPFLOW_LEAN=off`로 한 번의 실행에 한해 덮어쓰세요. 꺼지는 항목과 켜진 상태로 유지되는 항목은 [Lean 모드(에이전트)](/ko/reference/configuration#lean-mode-에이전트)를 참고하세요.
 
 <a id="데이터-디렉토리의-env-—-비밀-보관"></a>
 
@@ -113,7 +113,7 @@ SMTP_PASS=
 - **값의 우선순위**: 셸에 설정한 변수, `.env`, `tapflow.config.json` 순입니다.
 - **권한**: `init`은 파일을 생성한 사람만 읽을 수 있도록 만듭니다(`0600`). 직접 파일을 만들었다면 `chmod 600`을 실행하세요. 다른 사람이 파일에 접근할 수 있으면 모든 `tapflow` 명령이 경고를 출력하지만 파일은 읽습니다.
 - **`TAPFLOW_DATA_DIR`을 설정한 경우**: 명령은 `init`이 만든 데이터 디렉터리가 아니라 그 디렉터리의 `.env`를 읽습니다. 릴레이 시크릿도 그쪽에 넣으세요.
-- **설정할 수 없는 값**: `TAPFLOW_HOME`과 `TAPFLOW_DATA_DIR`은 `.env`의 위치를 결정하므로 이 파일에서 설정할 수 없습니다. 셸에서 설정하거나 데이터 디렉터리를 `tapflow.config.json`에 설정하세요.
+- **설정할 수 없는 값**: `TAPFLOW_HOME`과 `TAPFLOW_DATA_DIR`은 `.env`의 위치를 결정하므로 이 파일에서 설정할 수 없습니다. `IDLE_TIMEOUT_MS`도 릴레이가 이 파일을 읽기 전에 읽으므로 설정할 수 없습니다. 셸이나 서비스 환경에서 설정하세요. 데이터 디렉터리는 `tapflow.config.json`의 `local.dataDir`로도 정할 수 있습니다.
 
 <a id="생성되는-파일"></a>
 

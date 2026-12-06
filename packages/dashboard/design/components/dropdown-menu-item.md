@@ -77,7 +77,9 @@ hover fill only while the mouse is on it. Its focus is the browser's default out
 
 In the collapsed sidebar the trigger is the avatar alone (the photo, or the initial on its color when there is
 none), centered in the 48px rail, and the 224px menu opens from the rail's left edge over the page beside it. Draw
-that frame too, with both avatars. Without a photo the trigger is then named only by the initial (tracked in #979).
+that frame too, with both avatars. The trigger carries its own name in both states, `Account menu for <name>` (the
+display name, or the email when there is none), and the avatar's initial is hidden from it, so the collapsed trigger
+is no longer named only "A".
 
 ## Properties
 
