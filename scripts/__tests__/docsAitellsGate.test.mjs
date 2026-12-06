@@ -38,6 +38,13 @@ const AI_TELLS = record('Skill', { skill: 'ai-tells', args: 'en detect' })
 const AI_TELLS_KO = record('Skill', { skill: 'ai-tells', args: 'ko detect docs/ko/guide/agent.md' })
 /** A transcript line with only a timestamp: the runtime stamps every record, and the gate reads the first. */
 const STAMP = (iso) => JSON.stringify({ type: 'user', timestamp: iso, message: { content: [] } })
+/** An Edit as the runtime records it, in an `assistant` line with the time of the call. */
+const EDIT_AT = (file, iso) => JSON.stringify({ type: 'assistant', timestamp: iso, message: JSON.parse(EDIT(file)).message })
+/** How the runtime records a Stop hook's block: an attachment carrying the hook's message. */
+const BLOCK_AT = (iso, text = 'This session changed docs/ prose without an ai-tells pass for: ko. Run …') =>
+  JSON.stringify({ type: 'attachment', timestamp: iso, attachment: { type: 'hook_blocking_error', hookEvent: 'Stop', blockingError: { blockingError: text, command: 'command hook 3' } } })
+/** A dump of a whole API request: it replays past tool calls and has no timestamp of its own. */
+const REQUEST_BLOB = (file) => JSON.stringify({ type: 'api-request-blob', hash: 'h', message: JSON.parse(EDIT(file)).message })
 
 /**
  * Run the gate over a transcript built from `lines`. Returns its stdout (a JSON verdict, or '').
@@ -205,6 +212,49 @@ describe('each language needs its own pass', () => {
   })
 })
 
+describe('a change it already blocked for is not counted again', () => {
+  // "Stop again and this passes" held for one turn only: the next turn counted the same change and
+  // blocked again. A session 26 days old had edited a KO page on day 3 and was blocked 18 times on
+  // 2026-12-06, in turns that never touched docs. A block the user stopped through is a deliberate
+  // skip of what it covered, so only changes after the latest block count.
+  const T0 = '2026-11-13T07:36:00.000Z'
+  const BLOCKED = '2026-12-06T10:04:40.922Z'
+  const LATER = '2026-12-06T11:00:00.000Z'
+
+  it('passes on later turns once the user stopped through the block', () => {
+    expect(blocked([STAMP(T0), EDIT_AT('/repo/docs/ko/a.md', T0)])).toBe(true)
+    expect(blocked([STAMP(T0), EDIT_AT('/repo/docs/ko/a.md', T0), BLOCK_AT(BLOCKED), STAMP(LATER)])).toBe(false)
+  })
+
+  it('blocks again for a change made after the block', () => {
+    const lines = [STAMP(T0), EDIT_AT('/repo/docs/ko/a.md', T0), BLOCK_AT(BLOCKED), EDIT_AT('/repo/docs/guide/b.md', LATER)]
+    expect(JSON.parse(run(lines)).reason).toMatch(/for: en\./)
+  })
+
+  it('is not moved by another Stop hook\'s block', () => {
+    const other = BLOCK_AT(BLOCKED, 'Blocked: a11y-lens has pending files')
+    expect(blocked([STAMP(T0), EDIT_AT('/repo/docs/ko/a.md', T0), other])).toBe(true)
+  })
+
+  it('still counts an edit whose record has no timestamp', () => {
+    expect(blocked([STAMP(T0), BLOCK_AT(BLOCKED), EDIT('/repo/docs/ko/a.md')])).toBe(true)
+  })
+
+  it('does not let an ai-tells run from before the block cover a change after it', () => {
+    const runAt = (args, iso) => JSON.stringify({ type: 'assistant', timestamp: iso, message: JSON.parse(record('Skill', { skill: 'ai-tells', args })).message })
+    const lines = [STAMP(T0), runAt('en detect', T0), EDIT_AT('/repo/docs/ko/a.md', T0), BLOCK_AT(BLOCKED), EDIT_AT('/repo/docs/guide/b.md', LATER)]
+    expect(JSON.parse(run(lines)).reason).toMatch(/for: en\./)
+    expect(blocked([...lines, runAt('en detect', LATER)])).toBe(false)
+  })
+
+  it('does not count an old edit replayed inside a request dump', () => {
+    // Found replaying the real session: each `api-request-blob` line carries the whole conversation,
+    // so with no timestamp to filter on it brought every pre-block edit back.
+    const lines = [STAMP(T0), EDIT_AT('/repo/docs/ko/a.md', T0), BLOCK_AT(BLOCKED), REQUEST_BLOB('/repo/docs/ko/a.md')]
+    expect(blocked(lines)).toBe(false)
+  })
+})
+
 describe('changes made outside the editing tools', () => {
   // A session that rewrites docs with a script through Bash leaves no Edit/Write record. The
   // 2026-12-06 reference rewrite did almost all of its edits that way, so the transcript-only gate
@@ -306,6 +356,22 @@ describe('changes made outside the editing tools', () => {
     expect(blocked([STAMP(HOUR_AGO)], { cwd: repo })).toBe(false)
     g('commit', '-qam', 'delete ko page')
     expect(blocked([STAMP(HOUR_AGO)], { cwd: repo })).toBe(false)
+  })
+
+  it('does not count a commit or an uncommitted page from before its last block', () => {
+    const f = path.join(repo, 'docs', 'ko', 'a.md')
+    writeFileSync(f, 'committed before the block\n')
+    gitEnv = { GIT_AUTHOR_DATE: HOUR_AGO, GIT_COMMITTER_DATE: HOUR_AGO }
+    g('commit', '-qam', 'ko change')
+    gitEnv = {}
+    writeFileSync(path.join(repo, 'docs', 'b.md'), 'left before the block\n')
+    const before = new Date(Date.now() - 1800_000)
+    utimesSync(path.join(repo, 'docs', 'b.md'), before, before)
+    const BLOCK = new Date(Date.now() - 600_000).toISOString()
+    expect(blocked([STAMP(HOUR_AGO)], { cwd: repo })).toBe(true)
+    expect(blocked([STAMP(HOUR_AGO), BLOCK_AT(BLOCK)], { cwd: repo })).toBe(false)
+    writeFileSync(f, 'changed after the block\n')
+    expect(JSON.parse(run([STAMP(HOUR_AGO), BLOCK_AT(BLOCK)], { cwd: repo })).reason).toMatch(/for: ko\./)
   })
 
   it('does not count non-Markdown under docs/ or Markdown elsewhere', () => {

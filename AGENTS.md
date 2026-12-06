@@ -83,11 +83,13 @@ conversation and the rule is about titles and bodies.
 `docs/` — nested too, so `docs/ko/operate/agents.md` counts — and finishing without `/ai-tells ko
 detect` for a change under `docs/ko/`, or `/ai-tells en detect` for the rest, is blocked by
 `.claude/hooks/docs-aitells-gate.sh`, with `docs-aitells-reminder.sh` nudging at the moment of the
-edit. "Changing" includes edits made through Bash: the gate reads git (pages touched since the session began and not yet
-committed, and this branch's commits since then, pushed or not) as well as the editing tools, because a 2026-12-06 rewrite
+edit. "Changing" includes edits made through Bash: the gate reads git (pages touched since the session began, or since
+it last blocked, and not yet committed, and this branch's commits since then, pushed or not) as well as the editing tools, because a 2026-12-06 rewrite
 did nearly all its edits with scripts and one EN run then passed a KO change. The check is a **lint, not a
 laundry**: it flags AI-writing tells in prose a human wrote, and `rewrite` stays manual and
-docs-only. Stopping a second time passes, so the block is a prompt rather than a wall.
+docs-only. Stopping a second time passes, so the block is a prompt rather than a wall, and a change it
+has blocked for once is not counted again: later turns are judged only on changes, and ai-tells runs, after that
+block. Committing or rebasing those pages afterwards is a new change and asks once more.
 
 **A skipped accessibility check is followed up before the session ends.** The `a11y-lens`
 pre-commit job never blocks on its own infrastructure, so a timeout passes with the same ✔️ as a
