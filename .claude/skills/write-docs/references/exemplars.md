@@ -36,9 +36,9 @@ KO도 같은 기준 페이지의 KO판을 읽고 "지시와 서술"과 "이름"�
 
 ## 아직 아닌 페이지
 
-2026-12-05 기준. 섹션 PR이 머지되면 지운다.
+2026-12-06 기준. 섹션 PR이 머지되면 지운다.
 
 - 시작하기(v0): `get-started/introduction`, `get-started/quick-start`, `get-started/teammates`
 - AI 에이전트 QA 개요(v1): `ai-agents`
-- 레퍼런스: `reference/*`
+- 레퍼런스: `reference/api`, `reference/performance`, `reference/security`, `reference/sustainability`
 - 기여: `contributing`

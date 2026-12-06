@@ -74,7 +74,7 @@ For **Smooth**, choose where the HTTPS certificate comes from.
 | **Cloudflare DNS** / **Vercel DNS** | tapflow issues and renews a Let's Encrypt certificate through your DNS provider's API token. You enter a domain; the relay points its A record at the relay host's LAN address and keeps it up to date. |
 | **Existing certificate** | You give the paths of a certificate and key you already have, such as one from an internal certificate authority, and renew it yourself. |
 
-With a DNS provider, `init` creates `<data directory>/.env` with an empty line for that provider's token, `TAPFLOW_CLOUDFLARE_TOKEN` or `TAPFLOW_VERCEL_TOKEN`. Paste the token there. For a Vercel team account, also add `TAPFLOW_VERCEL_TEAM_ID`. If the install still has a `.tapflow-data/` directory from an older tapflow, `init` creates no `.env`: run `tapflow migrate data-dir` first, then add the token to `.tapflow/data/.env` in the install directory. Every HTTPS mode and key is in [Configuration — HTTPS](/reference/configuration#https-secure-context).
+With a DNS provider, `init` creates `<data directory>/.env` with an empty line for that provider's token, `TAPFLOW_CLOUDFLARE_TOKEN` or `TAPFLOW_VERCEL_TOKEN`. Paste the token there. For a Vercel team account, also add `TAPFLOW_VERCEL_TEAM_ID`. If the install still has a `.tapflow-data/` directory from an older tapflow, `init` creates no `.env`: run `tapflow migrate data-dir` first, then add the token to `.tapflow/data/.env` in the install directory. Every HTTPS mode and key is in [HTTPS (secure context)](/reference/configuration#https-secure-context).
 
 ## 4. Lean mode {#_4-lean-mode}
 
@@ -83,9 +83,9 @@ Lean mode makes the simulators and emulators this machine's agent starts use les
 | Choice | Meaning |
 |--------|---------|
 | **Off** | Devices run every background service. The default. |
-| **On** | On iOS, a fixed list of background services is turned off while tapflow runs the simulator, about a quarter less memory per simulator. On Android, four bundled Google apps are kept disabled, a little under a fifth less memory per emulator (measured on API 34). |
+| **On** | On iOS 18.5 and later, a fixed list of background services is turned off on simulators the agent boots, about a quarter less memory per simulator. On Android, four bundled Google apps are kept disabled, a little under a fifth less memory per emulator (measured on API 34). |
 
-The answer is saved as `agent.lean` in `tapflow.config.json`. Change it there, or override it for one run with `TAPFLOW_LEAN=on` or `TAPFLOW_LEAN=off`. What turns off and what stays on is in [Configuration — Lean mode](/reference/configuration#lean-mode-agent).
+The answer is saved as `agent.lean` in `tapflow.config.json`. Change it there, or override it for one run with `TAPFLOW_LEAN=on` or `TAPFLOW_LEAN=off`. What turns off and what stays on is in [Lean mode (agent)](/reference/configuration#lean-mode-agent).
 
 ## Keep secrets in the data directory's .env {#the-data-directory-s-env-—-holding-secrets}
 
@@ -103,7 +103,7 @@ SMTP_PASS=
 - **Which value wins**: a variable set in the shell, then `.env`, then `tapflow.config.json`.
 - **Permissions**: `init` creates the file readable only by you (`0600`). If you create it yourself, run `chmod 600` on it. If anyone else has access to it, every `tapflow` command warns and reads it anyway.
 - **With `TAPFLOW_DATA_DIR` set**: commands read `.env` from that directory, not from the data directory `init` created, so put the secrets there.
-- **What it cannot set**: `TAPFLOW_HOME` and `TAPFLOW_DATA_DIR`, because they decide where `.env` is. Set them in the shell, or set the data directory in `tapflow.config.json`.
+- **What it cannot set**: `TAPFLOW_HOME` and `TAPFLOW_DATA_DIR`, because they decide where `.env` is, and `IDLE_TIMEOUT_MS`, which the relay reads before it loads the file. Set them in the shell or the service's environment. The data directory can also be set as `local.dataDir` in `tapflow.config.json`.
 
 <a id="what-gets-created"></a>
 
