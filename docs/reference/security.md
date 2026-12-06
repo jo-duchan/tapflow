@@ -1,79 +1,106 @@
 ---
 title: Security & Privacy
-description: "How tapflow keeps builds, device streams and recordings on your network: LAN-first architecture, personal access tokens with scopes, role-based access, TLS, and reporting a vulnerability."
+description: "Where tapflow stores your builds, streams and records, which features send data off the relay host, which connections are encrypted, how tokens and roles limit access, how long data is kept, and how to report a vulnerability."
 ---
 
 # Security & Privacy
 
-tapflow is a self-hosted product. Build files, device streams, session recordings — all data stays inside your infrastructure. This page explains how tapflow protects your data by design.
+tapflow is self-hosted: the relay keeps builds, recordings, comments and run records on a machine you run, and tapflow runs no cloud service of its own. To check tapflow against your security policy, you need to know which features send data off that machine, which connections are encrypted, what tokens and roles allow, and how long each kind of data is kept.
 
-## Data never leaves your network
+## Where your data goes {#data-never-leaves-your-network}
 
-tapflow does not route anything through an external cloud service.
+The relay keeps what it stores in its data directory on the relay host, the machine the relay runs on: any machine that runs Node.js, such as a Mac or a Linux server, or a Docker container. tapflow sends no telemetry and has no account or service outside your network.
 
-| Data | Where it lives | Sent externally |
-|------|----------------|-----------------|
-| Build files (.app.zip / .tar.gz / .apk) | Local storage on the Mac running the relay | ❌ |
-| Device stream (video · touch) | Browser ↔ relay ↔ agent — all internal | ❌ |
-| Session recordings | Stored on the relay's Mac; expire after 72h and are purged automatically | ❌ |
-| Logs | The Mac running the relay and agents | ❌ |
-| Account & team data | SQLite DB on the relay's Mac | ❌ |
+| Data | Where it is |
+|---|---|
+| Builds (`.app.zip`, `.tar.gz`, `.apk`) | The relay host. The Mac that runs the devices downloads a build from the relay to install it. |
+| Device stream | Not stored. Video goes from the agent through the relay to the browser, and touches go the other way. |
+| Session recordings, comments and their images, flow run records | The relay host |
+| Accounts, team settings, tokens | The SQLite database in the relay's [data directory](/reference/configuration#data-directory) |
+| Logs | The relay host and each Mac that runs the devices. The relay keeps its last 500 lines about connections and agents in memory. Everything it prints is kept wherever your service manager or Docker stores output. |
 
-Unlike Appetize or BrowserStack, there is no step where you upload your app binary to an external server. The binary stays on your Mac.
+Data also leaves the relay host whenever a signed-in teammate's browser loads it, for example when someone downloads a session recording. The features below send data elsewhere, and each one does so only after you configure it.
 
-## LAN-first architecture
+| Feature | What leaves, and where to |
+|---|---|
+| [Webhooks](/operate/webhooks) | A build-status event (build ID, platform, app version, review status) to each URL you register, including public services such as Slack |
+| [SMTP](/reference/configuration#smtp) | Invitation and password reset emails, through your mail server |
+| [HTTPS with `byo-api-token`](/reference/configuration#auto-issue-with-your-own-dns-account-byo-api-token) | Certificate requests to Let's Encrypt and record updates to your DNS provider. By default it also publishes the relay's LAN IP address as a public DNS record. |
+| [VPS + rathole](/operate/external-access#vps-rathole) | All traffic between browsers and the relay passes through your VPS. |
 
-tapflow's recommended deployment keeps the agent and relay **on the same LAN**.
+## Network paths {#lan-first-architecture}
+
+Two kinds of connection reach the relay. Neither is encrypted unless you set up TLS (Transport Layer Security): on the relay itself with its [`tls` setting](/reference/configuration#https-secure-context), or, for browsers, on a proxy or tunnel in front of it.
 
 ```text
-browser (anywhere) ──WAN──▶ relay ◀──LAN──▶ agent
-                              │
-                              └── SQLite DB, build files
+browser ──▶ relay ◀── agent (on the Mac that runs the devices)
+              │
+              └── SQLite database, builds, recordings
 ```
 
-The agent ↔ relay leg is LAN-internal traffic. Because the device stream never passes through an external service, your app's UI and behavior are not exposed outside your network.
+- **Browser to relay.** Sign-in cookies and the device stream cross this connection. Turn on TLS on any network you do not fully trust, including a shared office LAN. A proxy or tunnel set up as in [External access](/operate/external-access) can encrypt the browser's side instead. Whether the rest of the way to the relay is encrypted depends on the setup.
+- **Agent to relay.** An agent connects with `ws://`, which is unencrypted, unless the relay serves TLS. An agent on another host signs in with an Agent-type token (scope `agent`) and can connect from any network that reaches the relay, not only your LAN.
 
-To apply TLS to the browser ↔ relay leg (WAN), use a reverse proxy or tunnel in front of the relay. See [External access](/operate/external-access) for details. The relay can also terminate TLS itself through its [`tls` setting](/reference/configuration#https-secure-context).
+With [VPS + rathole](/operate/external-access#vps-rathole), Caddy decrypts browser traffic on the VPS, and in the setup tapflow creates, rathole carries it to the relay host unencrypted. Anyone who can see the traffic between the VPS and the relay host can read it, sign-ins included. If that must not happen, use Tailscale, which encrypts traffic over the tailnet from the teammate's computer to the relay host.
 
-## PAT-based authentication
+A client that connects over loopback, from the relay host itself, can use the device WebSocket without signing in. Two HTTP endpoints work only over loopback, without sign-in: first-account setup (`POST /api/v1/auth/init`) and the relay logs (`GET /api/v1/logs`). From another host they are refused even after sign-in. Every other HTTP endpoint requires sign-in over loopback too, except the few that need none anywhere (see [Authentication](#pat-based-authentication)).
 
-Programmatic access to tapflow is controlled by **personal access tokens (PATs)**.
-
-- Tokens are issued per user. Removing a team member deletes their tokens too.
-- Each token carries a **scope** that limits what it can do:
-  - `builds:write` — upload builds, for CI/CD pipelines (issued from the dashboard under Settings → Tokens)
-  - `view` — read the app list, uploaded files, session screenshots and UI trees. Also required to open a device session over WebSocket from a remote machine.
-  - `agent` — connect an agent on a remote Mac to the relay. Only an Admin can issue one, and it works only while the member who issued it is still an Admin.
-- Dashboard access for team members is governed separately by **roles** (Admin / Developer / QA / Viewer), not by PATs.
-- A call made with a PAT is held to its owner's current role. Viewer is read-only, so a `builds:write` token owned by a Viewer cannot upload builds. The HTTP endpoints that check roles read the role on every request, so a role change applies there right away, for cookies and tokens alike.
-- Open device sessions are covered as well. Removing a member, revoking a token, or changing the role of the Admin who issued an `agent` token makes the relay close the WebSocket connections opened with it at once. A connection whose token or sign-in session expires is closed within 30 seconds.
-
-## Access control boundaries
-
-Here is what tapflow handles and what you manage as the infrastructure operator.
-
-**tapflow provides:**
-- API authentication: build upload and listing, comments and webhooks accept a signed-in session or a `builds:write` PAT; the app list, uploaded files, screenshots and UI trees accept a signed-in session or a `view` PAT. The [REST API reference](/reference/api) lists which endpoints accept a PAT.
-- Device stream (WebSocket) authentication: a remote connection needs a signed-in session or a PAT with the `view` scope, and a remote agent needs an `agent`-scope PAT issued by a current Admin.
-- Relay logs (`GET /api/v1/logs`) are served only to the relay host.
-- Sign-in for every connection that does not reach the relay port over loopback, including tunnel traffic, which arrives on a separate loopback port of its own
-- No outbound data transmission to external services
-
-**You are responsible for:**
-- OS and network security of the Mac running the relay
-- TLS on the WAN leg (reverse proxy or tunnel configuration)
-- Network access control to the relay host (firewall, VPN, etc.)
-- Managing `JWT_SECRET` and other environment variables for the relay
-- Team separation: one relay serves one team, so run a separate relay for each team whose builds and streams must stay apart
-- Who can manage webhooks: webhook destinations may be private LAN addresses by design, so an Admin, Developer or QA member, or a `builds:write` PAT, can have the relay send requests to hosts on your LAN. The request body is a fixed build-status event and the response is not shown to whoever registered it. If that matters on your network, decide who gets those roles accordingly.
-
-::: tip Running on an internal network only
-If the relay is only reachable within your internal LAN, you can operate without WAN-leg TLS. This is appropriate when every team member is on the same network — office Wi-Fi or a shared VPN.
+::: warning A proxy on the relay host
+A reverse proxy or tunnel client on the relay host also connects over loopback. Pointed at the relay port, it makes every client it forwards count as local, so they can use devices without signing in. Point it at the tunnel port, a separate port where every connection counts as remote, as [Proxies and tunnels on the relay host](/reference/configuration#proxies-and-tunnels) describes. A proxy that stays on the relay port must be listed in `TAPFLOW_TRUSTED_PROXIES` and send `X-Forwarded-For`. List only proxies you run: the relay believes `X-Forwarded-For` from any address in that list.
 :::
+
+## Authentication {#pat-based-authentication}
+
+People sign in to the dashboard with an email and password, and scripts use a personal access token (PAT). The relay stores neither in plain text: passwords are salted and hashed with PBKDF2 (SHA-512, 100,000 iterations), and PATs as SHA-256 hashes.
+
+A PAT belongs to one member and acts with that member's current role, within its scopes:
+
+| Scope | Allows |
+|---|---|
+| `view` | Reading apps, uploaded files, session screenshots and UI trees, and flow run records, and setting favourite devices. Also needed to open a device session over WebSocket from another host. |
+| `builds:write` | Listing and uploading builds, posting comments, managing webhooks, and writing flow run records |
+| `agent` | Connecting an agent on another host. Only an Admin can create one, and it works only while that member is still an Admin. |
+
+The dashboard creates two types of token: API-type (`view, builds:write`) and Agent-type (`agent`). Removing a member revokes their tokens, and so does a password reset once the member sets a new password with the link. Changing your own password keeps your tokens. Which credential each endpoint accepts, and the endpoints that need no sign-in anywhere (sign-in status, login, invitation and password reset links), are in the [REST API reference](/reference/api#authentication).
+
+## Who can do what {#access-control-boundaries}
+
+Roles decide what a member can change. The relay reads the role from the database on every request, so a role change applies at once, to cookies and tokens alike.
+
+- **Admin** manages the team, settings and Agent-type tokens, plus everything below.
+- **Developer** and **QA** upload builds, change review status, manage apps and webhooks, and record flow runs.
+- **Viewer** cannot do any of those, but can test builds on devices, post and delete their own comments, upload session recordings, set favourite devices, and create API-type tokens through the [REST API](/reference/api#post-api-v1-tokens). A token owned by a Viewer cannot upload builds, record flow runs or manage webhooks, whatever its scope.
+
+The full list per role is in [Team, roles & tokens](/operate/team-and-roles#roles).
+
+Changes to access also reach open device sessions. Removing a member closes the connections opened with their sign-in or their tokens. Revoking a token closes the connections opened with that token. Demoting an Admin closes the agent connections that use the Agent-type tokens they created. All of these happen at once. A connection whose token or sign-in expires closes within 30 seconds. Connections over loopback carry no credential and are not checked.
+
+Webhook destinations may be private LAN addresses by design, so anyone who can manage webhooks can make the relay send a fixed build-status event to a host on your LAN. The response is not shown to them. Give the Developer and QA roles with that in mind.
+
+One relay serves one team. Run a separate relay for each team whose builds and streams must stay apart.
+
+## What is stored, and for how long {#retention}
+
+The relay deletes some data on a schedule and keeps the rest until someone deletes it. Scheduled deletions run once a day, so data can stay up to a day past the times below.
+
+| Data | Kept until |
+|---|---|
+| Builds | Someone deletes the app, or schedules the build's deletion, which takes effect 7 days later by default (`TAPFLOW_BUILD_TTL_DAYS`). Deleting a build also deletes its recordings, comments and flow run records. |
+| Comments | The comment or its build is deleted. The attached image file stays on disk, and members and tokens with the `view` scope can still download it ([#1370](https://github.com/jo-duchan/tapflow/issues/1370)). |
+| Session recordings | 72 hours after upload. Every signed-in member can download one until then. A download attempt after expiry deletes the file at once. |
+| Flow run records without a build | 7 days after the run started. A run's screenshots go with its record. |
+| Flow run videos | A passed flow's video: 3 days by default. A failed flow's video: until its run is deleted. When videos reach the storage cap or the disk runs low, the relay deletes passed flows' videos first, oldest first, then the others. Admins set the period and the cap in **Settings**. |
+| Flow Capture steps | The device shuts down or restarts, someone else uses it, the person turns capture off or leaves the team, or the relay restarts ([Limits](/testing/flow-capture#limits)). Steps are held in the relay's memory, never on disk. |
+
+::: warning Typed text in Flow Capture
+Captured steps include the text that was typed, secure text fields included, in the relay's memory. Only the person who captured them can read them, from their own signed-in browser, not with a token. In an exported flow, text is written as typed only when it went into a field confirmed as a regular (non-secure) text field. Any other typed text becomes a [secret](/testing/flow-capture#secrets), whose value is not in the file. A regular field can still hold personal data or a code, so read an exported flow before you share it.
+:::
+
+tapflow does not encrypt its database or files itself, and has no backup command. To encrypt them at rest, turn on the relay host's disk encryption, such as FileVault on a Mac. Protecting the relay host is up to you: keep its OS up to date, limit who can reach the relay port with a firewall or VPN, limit who can read the data directory, keep `JWT_SECRET` and the rest of the relay's environment private, and back the directory up with your own tools.
 
 ## Reporting a vulnerability
 
-If you find a security issue in tapflow's code, please report it privately rather than opening a public issue. See [SECURITY.md](https://github.com/jo-duchan/tapflow/blob/main/SECURITY.md) for the full disclosure process.
+If you find a security issue in tapflow's code, report it privately rather than opening a public issue. See [SECURITY.md](https://github.com/jo-duchan/tapflow/blob/main/SECURITY.md) for the disclosure process.
 
 ## Related {#related}
 
