@@ -592,6 +592,19 @@ describe('IOSAgent', () => {
       expect(simctl.installApp).not.toHaveBeenCalled()
     })
 
+    it('installBuild throws a validation error on a corrupt .app.zip', async () => {
+      const simctl = mockSimctl()
+      const agent = new IOSAgent({}, simctl) as unknown as WithInstallBuild
+      const src = fs.mkdtempSync(path.join(os.tmpdir(), 'tapflow-arch-badzip-'))
+      const out = path.join(src, 'corrupt.app.zip')
+      fs.writeFileSync(out, Buffer.from('not a real zip archive'))
+      await expect(agent.installBuild('dev-1', out)).rejects.toThrow(ValidationError)
+      await expect(agent.installBuild('dev-1', out)).rejects.toThrow(
+        /Could not extract the \.app\.zip\. Upload a simulator \.app\.zip\./,
+      )
+      expect(simctl.installApp).not.toHaveBeenCalled()
+    })
+
     it('launchApp refuses when no session is open (interface path)', async () => {
       const simctl = mockSimctl()
       const agent = new IOSAgent({}, simctl)
