@@ -112,11 +112,14 @@ export function scanAddedLines(diff) {
       else { line++; oldLeft--; newLeft-- }
       continue
     }
-    // A non-ASCII path arrives in git's quoted form (`"b/\342\200\256x"`) and is reported that way:
-    // the verdict is unaffected, only the name in the summary is less readable.
+    // A non-ASCII path arrives in git's quoted form (`"b/\342\200\256x"`) and is reported that way;
+    // only the name in the summary is less readable. The quotes are stripped before the media test,
+    // so a screenshot with a Korean name is still recognised as an image.
     if (l.startsWith('+++ ')) { file = l.startsWith('+++ b/') ? l.slice(6) : l.slice(4); continue }
-    const binary = l.match(/^Binary files .* and (?:b\/)?(.*) differ$/)
-    if (binary && !MEDIA.test(binary[1])) { out.binary.push(binary[1]); continue }
+    // Anchored on the `a/` and `b/` sides so a name containing " and " is kept whole. A deletion
+    // (`and /dev/null`) has no new content to hide anything in.
+    const binary = l.match(/^Binary files (?:\/dev\/null|"?a\/.*?) and (?:\/dev\/null|"?b\/(.*?)"?) differ$/)
+    if (binary && binary[1] !== undefined && !MEDIA.test(binary[1])) { out.binary.push(binary[1]); continue }
     const hunk = l.match(/^@@ -\d+(?:,(\d+))? \+(\d+)(?:,(\d+))? @@/)
     if (hunk) {
       oldLeft = hunk[1] === undefined ? 1 : Number(hunk[1])

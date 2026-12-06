@@ -199,6 +199,16 @@ describe('scanAddedLines', () => {
     expect(scanAddedLines(d).binary).toEqual(['src/u.ts'])
   })
 
+  it('skips a deleted binary and a quoted media name, and keeps a name containing " and " whole', () => {
+    const d = [
+      'Binary files a/docs/old.png and /dev/null differ',
+      'Binary files /dev/null and "b/\\354\\212\\244.png" differ',
+      'Binary files a/x and y.bin and b/x and y.bin differ',
+      '',
+    ].join('\n')
+    expect(scanAddedLines(d).binary).toEqual(['x and y.bin'])
+  })
+
   it('treats tag characters and variation selectors outside the BMP as invisible', () => {
     expect(scanAddedLines(diff('src/t.ts', '// \u{E0049}\u{E0067}')).zeroWidth).toEqual([{ file: 'src/t.ts', line: 11 }])
     expect(scanAddedLines(diff('src/t.ts', 'x\u{E0100}')).zeroWidth).toHaveLength(1)
