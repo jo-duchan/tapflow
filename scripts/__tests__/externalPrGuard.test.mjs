@@ -260,9 +260,9 @@ describe('scanAddedLines', () => {
   it('lets listed hosts through, and only them: a wildcard covers subdomains, not look-alikes', () => {
     const ok = ['http://localhost:4000', 'http://127.0.0.1', 'http://192.168.0.9:4000', 'https://relay.example.com', 'https://www.tapflow.dev/x', 'https://github.com/a/b', 'http://x.invalid']
     expect(scanAddedLines(diff('src/ok.ts', ...ok), CONFIG).hosts).toEqual([])
-    const bad = ['https://example.com.attacker.io', 'https://tapflow.dev.evil.io', 'https://notexample.com', 'https://raw.githubusercontent.com/x', 'http://192.169.0.1']
+    const bad = ['https://example.com.attacker.io', 'https://www.tapflow.dev.evil.io', 'https://notexample.com', 'https://raw.githubusercontent.com/x', 'http://192.169.0.1']
     expect(scanAddedLines(diff('src/bad.ts', ...bad), CONFIG).hosts.map((h) => h.host)).toEqual([
-      'example.com.attacker.io', 'tapflow.dev.evil.io', 'notexample.com', 'raw.githubusercontent.com', '192.169.0.1',
+      'example.com.attacker.io', 'www.tapflow.dev.evil.io', 'notexample.com', 'raw.githubusercontent.com', '192.169.0.1',
     ])
   })
 
