@@ -3686,7 +3686,7 @@ export class IOSAgent implements DeviceAgent, NetworkControlCapability, Posturab
     // 실행 자체 실패(tar/unzip 부재=ENOENT 등)는 아카이브 무효와 구분한다.
     if (result.error) {
       const code = (result.error as NodeJS.ErrnoException).code ?? result.error.message
-      throw new Error(`아카이브 추출 실행 실패 (${isTar ? 'tar' : 'unzip'}: ${code})`)
+      throw new Error(`archive extraction failed to run (${isTar ? 'tar' : 'unzip'}: ${code})`)
     }
     if (result.status !== 0) {
       // **The tool's own words go in the message.** This used to name a likely cause and throw the
@@ -3696,8 +3696,8 @@ export class IOSAgent implements DeviceAgent, NetworkControlCapability, Posturab
       const detail = result.stderr.trim().split('\n')[0]?.slice(0, 300)
       throw new ValidationError(
         (isTar
-          ? 'tar.gz 압축 해제 실패 — 시뮬레이터용 .tar.gz(경로 탈출/심볼릭 링크 없는)인지 확인하세요.'
-          : 'zip 압축 해제 실패 — 시뮬레이터용 .app.zip 파일인지 확인하세요.')
+          ? 'tar.gz extraction failed — check that it is a simulator .tar.gz without path escapes or symlinks'
+          : 'zip extraction failed — check that it is a simulator .app.zip')
         + (detail ? ` (${isTar ? 'tar' : 'unzip'}: ${detail})` : ''),
       )
     }
@@ -3705,7 +3705,7 @@ export class IOSAgent implements DeviceAgent, NetworkControlCapability, Posturab
     const entries = fs.readdirSync(outDir)
     const appDir = entries.find(e => e.endsWith('.app') && fs.statSync(path.join(outDir, e)).isDirectory())
     if (!appDir) {
-      throw new ValidationError('.app 디렉토리를 찾을 수 없습니다. iphonesimulator 로 빌드한 .app 을 .app.zip 또는 .tar.gz 로 업로드하세요.')
+      throw new ValidationError('no .app directory found — upload the .app built for iphonesimulator as .app.zip or .tar.gz')
     }
 
     await this.simctl.installApp(udid, path.join(outDir, appDir))

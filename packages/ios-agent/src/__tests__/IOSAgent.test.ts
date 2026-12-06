@@ -399,7 +399,7 @@ describe('IOSAgent', () => {
         process.env.PATH = fs.mkdtempSync(path.join(os.tmpdir(), 'tapflow-empty-path-'))
         const err = await (new IOSAgent({}, mockSimctl()) as unknown as WithInstallBuild)
           .installBuild('dev-1', archive).catch((e: unknown) => e)
-        expect(String(err)).toMatch(/아카이브 추출 실행 실패 \(unzip: ENOENT\)/)
+        expect(String(err)).toMatch(/archive extraction failed to run \(unzip: ENOENT\)/)
       })
     })
 
@@ -539,7 +539,7 @@ describe('IOSAgent', () => {
       }).catch((e: unknown) => e)
 
       expect((err as Error).message).toMatch(/not damaged/)
-      expect((err as Error).message).not.toMatch(/압축 해제 실패/)
+      expect((err as Error).message).not.toMatch(/extraction failed/)
       expect(simctl.installApp).not.toHaveBeenCalled()
       await relay.close()
     })
@@ -576,7 +576,7 @@ describe('IOSAgent', () => {
       fs.writeFileSync(path.join(src, 'readme.txt'), 'hi')
       const out = path.join(src, 'noapp.tar.gz')
       spawnSync('tar', ['-czf', out, '-C', src, 'readme.txt'])
-      await expect(agent.installBuild('dev-1', out)).rejects.toThrow(/\.app/)
+      await expect(agent.installBuild('dev-1', out)).rejects.toThrow(/no \.app directory found/)
       expect(simctl.installApp).not.toHaveBeenCalled()
     })
 
@@ -586,7 +586,17 @@ describe('IOSAgent', () => {
       const src = fs.mkdtempSync(path.join(os.tmpdir(), 'tapflow-arch-bad-'))
       const out = path.join(src, 'corrupt.tar.gz')
       fs.writeFileSync(out, Buffer.from('not a real gzip stream'))
-      await expect(agent.installBuild('dev-1', out)).rejects.toThrow(/압축 해제 실패/)
+      await expect(agent.installBuild('dev-1', out)).rejects.toThrow(/tar\.gz extraction failed/)
+      expect(simctl.installApp).not.toHaveBeenCalled()
+    })
+
+    it('installBuild throws a validation error on a corrupt .app.zip', async () => {
+      const simctl = mockSimctl()
+      const agent = new IOSAgent({}, simctl) as unknown as WithInstallBuild
+      const src = fs.mkdtempSync(path.join(os.tmpdir(), 'tapflow-arch-badzip-'))
+      const out = path.join(src, 'corrupt.app.zip')
+      fs.writeFileSync(out, Buffer.from('not a real zip archive'))
+      await expect(agent.installBuild('dev-1', out)).rejects.toThrow(/zip extraction failed/)
       expect(simctl.installApp).not.toHaveBeenCalled()
     })
 
