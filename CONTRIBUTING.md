@@ -89,6 +89,8 @@ Change the source instead, such as `guest-helper.m` or the uidump Java, and say 
 
 The `external-pr-guard` status fails on a pull request from a fork that changes these files. It also fails when a diff adds bidirectional control characters, or is too large for the check to read. The same status adds the `sensitive-paths` label when a PR changes CI workflows, install or build scripts, agent instructions (`AGENTS.md`, `.claude/`) or similar files. The label does not reject the PR. It tells the reviewer to read those files closely. The full list is in [`.github/sensitive-paths.json`](./.github/sensitive-paths.json).
 
+Workflows pin every third-party action to a full commit SHA, with the release tag in a comment beside it (`uses: actions/checkout@<sha> # v4.4.0`). A tag can be moved to other code after review, but a commit cannot. Dependabot updates the SHA and the comment together. The CI `zizmor` job audits the workflows for unpinned actions, template injection, cache poisoning and over-broad tokens, and fails on any finding of medium severity or higher that is not suppressed beside a written reason. The pre-commit hook runs the same audit when `zizmor` or `uv` is installed.
+
 ## Branches & releases
 
 - `main` is always deployable. Direct commits are not allowed. Start work on a `feature/{topic}` branch → PR → merge.
