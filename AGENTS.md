@@ -79,12 +79,17 @@ only when its Hangul outnumbers its Latin letters**, so an English sentence nami
 passes; #660 shipped one. `gh pr comment` is deliberately out of scope, because a review comment is a
 conversation and the rule is about titles and bodies.
 
-**Docs prose is checked before the session ends.** Editing any Markdown under `docs/` — nested too,
-so `docs/ko/operate/agents.md` counts — and finishing without running
-`/ai-tells detect` is blocked by `.claude/hooks/docs-aitells-gate.sh`, with
-`docs-aitells-reminder.sh` nudging at the moment of the edit. The check is a **lint, not a
+**Docs prose is checked before the session ends, once per language.** Changing any Markdown under
+`docs/` — nested too, so `docs/ko/operate/agents.md` counts — and finishing without `/ai-tells ko
+detect` for a change under `docs/ko/`, or `/ai-tells en detect` for the rest, is blocked by
+`.claude/hooks/docs-aitells-gate.sh`, with `docs-aitells-reminder.sh` nudging at the moment of the
+edit. "Changing" includes edits made through Bash: the gate reads git (pages touched since the session began, or since
+it last blocked, and not yet committed, and this branch's commits since then, pushed or not) as well as the editing tools, because a 2026-12-06 rewrite
+did nearly all its edits with scripts and one EN run then passed a KO change. The check is a **lint, not a
 laundry**: it flags AI-writing tells in prose a human wrote, and `rewrite` stays manual and
-docs-only. Stopping a second time passes, so the block is a prompt rather than a wall.
+docs-only. Stopping a second time passes, so the block is a prompt rather than a wall, and a change it
+has blocked for once is not counted again: later turns are judged only on changes, and ai-tells runs, after that
+block. Committing or rebasing those pages afterwards is a new change and asks once more.
 
 **A skipped accessibility check is followed up before the session ends.** The `a11y-lens`
 pre-commit job never blocks on its own infrastructure, so a timeout passes with the same ✔️ as a
@@ -133,7 +138,7 @@ Four measured shapes, each of which shipped a hole behind a fully green suite.
 
 ### Adversarial Review (required before every code-change PR)
 
-The authoring session inherits its own assumptions, so before creating a PR the diff must be refuted by an **independent context** that has NOT seen the working conversation. Docs-only PRs may skip the review itself, but still write the record (with the skip reason) — the gate always requires it.
+The authoring session inherits its own assumptions, so before creating a PR the diff must be refuted by an **independent context** that has NOT seen the working conversation. Docs-only PRs may skip the review itself, but still write the record (with the skip reason) — the gate always requires it. A branch that changes pages under `docs/` also records each `/write-docs` step in a `## write-docs steps` section, `skipped: <reason>` included: the format is in the skill's `references/review.md`.
 
 - **A blocked hook stops the whole `Bash` command, not the part it objected to.** A `gh pr create`
   written in the same command as the heredoc that built its `--body-file` leaves no body file behind

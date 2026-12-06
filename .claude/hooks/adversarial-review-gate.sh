@@ -53,4 +53,39 @@ if ! grep -qE "(^|[^0-9a-fA-F])$head([^0-9a-fA-F]|$)" "$record"; then
   echo "Blocked: $record does not reference the current HEAD ($head). Either commits were added after the review, or the record contains an abbreviated hash — refresh the review against the current diff and record the full 40-char hash (git rev-parse HEAD), then retry." >&2
   exit 2
 fi
+
+# **A branch that changes user docs also records each /write-docs step.**
+#
+# The write-docs procedure has steps that leave no file behind — the whole-flow check, the KO
+# ai-tells pass — and those are the ones that got skipped: on 2026-12-06 a reference rewrite reached
+# its PR without either, each judged "covered" by a neighbouring step, and only the user noticed.
+# A step with no artifact does not happen (root AGENTS.md); this makes each one an artifact. A step
+# may be skipped, but only by writing `skipped: <reason>` or `n/a: <reason>` against it, so a skip is
+# a decision someone wrote down rather than a silence.
+#
+# Scope: Markdown under `docs/` changed on this branch since it left main; a deleted page has no
+# prose left to check, so deletions alone do not count. `docs/AGENTS.md` and
+# `docs/CLAUDE.md` are the writing rules, not pages a reader opens, so changing only them does not
+# ask for the steps. The keys are read only inside the `## write-docs steps` section, so a line
+# elsewhere in the record that happens to start with `- facts:` does not count.
+base=""
+for ref in origin/main main; do
+  b=$(git merge-base HEAD "$ref" 2>/dev/null) && { base=$b; break; }
+done
+# From the repository root: a pathspec is relative to the cwd, so a session sitting in `docs/` would
+# otherwise ask about `docs/docs` and pass a changed page with no steps.
+if [ -n "$base" ] && git -C "$top" -c core.quotepath=off diff --name-only --diff-filter=d "$base" HEAD -- docs 2>/dev/null \
+    | grep -E '^docs/.*\.md$' | grep -qvxE 'docs/(AGENTS|CLAUDE)\.md'; then
+  section=$(awk '/^## write-docs steps[[:space:]]*$/{on=1; next} /^## /{on=0} on' "$record")
+  missing=""
+  for key in facts outline en-review ko-review ko-meaning flow-en flow-ko ai-tells-en ai-tells-ko render checks; do
+    # A value, and not a bare `skipped:` / `n/a:` with no reason after it.
+    printf '%s\n' "$section" | grep -E "^[-*][[:space:]]+$key:[[:space:]]*[^[:space:]]" \
+      | grep -qvE "^[-*][[:space:]]+$key:[[:space:]]*(skipped|n/a):?[[:space:]]*$" || missing="$missing $key"
+  done
+  if [ -n "$missing" ]; then
+    echo "Blocked: this branch changes docs/ pages, and $record has no value for these /write-docs steps:$missing. Add a '## write-docs steps' section with one line per step, e.g. '- flow-ko: 10 findings, 6 fixed, 4 rejected (reasons below)'. A step you did not run gets 'skipped: <reason>' or 'n/a: <reason>' (for example 'n/a: no KO change'), never silence. Steps: facts, outline, en-review, ko-review, ko-meaning, flow-en, flow-ko, ai-tells-en, ai-tells-ko, render, checks. See .claude/skills/write-docs/references/review.md." >&2
+    exit 2
+  fi
+fi
 exit 0

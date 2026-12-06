@@ -11,7 +11,7 @@
 # **Satisfied inside the session, not only by the files.** Stop fires at the end of every turn, and
 # `--pending` is the same agent call that just failed; if it fails again the files stay, and a gate
 # that looked only at them would block every turn after. So a `--pending` run in this session's
-# transcript passes, the way one `/ai-tells` run passes `docs-aitells-gate.sh` â **but only for what
+# transcript passes, the way an `/ai-tells` run for a language passes `docs-aitells-gate.sh` for that language â **but only for what
 # was recorded before it.** A skip later in the same session writes a newer file and blocks again;
 # a failed `--pending` rewrites nothing, so it does not.
 #
