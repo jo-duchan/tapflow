@@ -17,7 +17,7 @@ case "$fp" in
     jq -n '{
       hookSpecificOutput: {
         hookEventName: "PostToolUse",
-        additionalContext: "You changed prose under docs/. Run /ai-tells detect before finishing. Finishing without running ai-tells at least once this session is blocked at the Stop step."
+        additionalContext: "You changed prose under docs/. Run /ai-tells en detect before finishing (ko for docs/ko/). Finishing without an ai-tells pass for each language you changed is blocked at the Stop step."
       }
     }'
     ;;
@@ -25,7 +25,7 @@ case "$fp" in
     jq -n '{
       hookSpecificOutput: {
         hookEventName: "PostToolUse",
-        additionalContext: "You changed prose under docs/. Docs work (writing, reviewing, translating, applying feedback) follows the /write-docs skill: a fact table with file:line, a grep for the same fact elsewhere, a context-free review, then translation. Run /ai-tells detect before finishing (watch for translationese in KO, em-dash asides, and word order). Finishing without running ai-tells at least once this session is blocked at the Stop step."
+        additionalContext: "You changed prose under docs/. Docs work (writing, reviewing, translating, applying feedback) follows the /write-docs skill: a fact table with file:line, a grep for the same fact elsewhere, a context-free review, then translation. Run /ai-tells ko detect for docs/ko/ and /ai-tells en detect for the rest before finishing (watch for translationese in KO, em-dash asides, and word order). Finishing without an ai-tells pass for each language you changed is blocked at the Stop step, and one language does not cover the other."
       }
     }'
     ;;
