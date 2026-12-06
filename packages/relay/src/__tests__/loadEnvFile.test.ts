@@ -1,4 +1,4 @@
-import { describe, it, expect, beforeEach, afterEach } from 'vitest'
+import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest'
 import fs from 'fs'
 import os from 'os'
 import path from 'path'
@@ -44,5 +44,24 @@ describe('loadDataDirEnv', () => {
     // 디렉터리를 .env 로 만들어 loadEnvFile 가 실패하도록 강제
     fs.mkdirSync(path.join(dir, '.env'))
     expect(() => loadDataDirEnv(dir)).not.toThrow()
+  })
+
+  it('warns when an existing .env cannot be read due to permissions', () => {
+    const envPath = path.join(dir, '.env')
+    fs.writeFileSync(envPath, `${KEY}=from_file\n`, { mode: 0o600 })
+    const loadEnvFile = vi.spyOn(process, 'loadEnvFile').mockImplementation(() => {
+      throw Object.assign(new Error(`EACCES: permission denied, open '${envPath}'`), { code: 'EACCES' })
+    })
+    const warnings: string[] = []
+
+    try {
+      expect(loadDataDirEnv(dir, message => warnings.push(message))).toBeNull()
+      expect(warnings).toHaveLength(1)
+      expect(warnings[0]).toContain(envPath)
+      expect(warnings[0]).toContain('EACCES')
+      expect(warnings[0]).toContain('node user')
+    } finally {
+      loadEnvFile.mockRestore()
+    }
   })
 })

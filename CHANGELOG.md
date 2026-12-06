@@ -30,6 +30,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **An unreadable data-directory `.env` no longer fails silently.** When the relay gets `EACCES` or `EPERM` loading that file, it now warns with its path, the operating-system error, and a reminder that the official Docker image runs as the unprivileged `node` user (#1349).
 - Closing the Revoke token or Remove member dialog no longer drops keyboard focus to the page.
 - **`tapflow status` connects to a relay that serves HTTPS** (#1329). A relay with a `tls` block answers only over HTTPS, so the default `ws://localhost:<port>` failed, and `wss://localhost:<port>` failed too because the socket verified a certificate that cannot name localhost. On a loopback `wss://` URL it now accepts that certificate as the agents already do, and it defaults to `wss://localhost:<port>` when the config has a `tls` block. A remote relay keeps full certificate verification.
 - **The rathole server tapflow starts on your VPS listens on all of its interfaces.** With `tunnel.ssh` set, the uploaded server configuration bound the `serverAddr` address itself, which fails on a VPS behind 1:1 NAT such as AWS EC2 or GCP, where the public IP is on no local interface. It now binds `0.0.0.0` on the port in `serverAddr`, as the manual setup already does (`[::]` when `serverAddr` is a bracketed IPv6 address or a hostname that resolves to IPv6 first), and a `serverAddr` without a port stops before tapflow touches the VPS (#1325).

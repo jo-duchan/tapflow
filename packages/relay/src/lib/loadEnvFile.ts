@@ -20,7 +20,12 @@ export function loadDataDirEnv(dataDir: string, warn: (m: string) => void = (m) 
     }
     process.loadEnvFile(envPath)
     return envPath
-  } catch {
+  } catch (error) {
+    const code = error instanceof Error && 'code' in error ? String(error.code) : ''
+    if (code === 'EACCES' || code === 'EPERM') {
+      const message = error instanceof Error ? error.message : String(error)
+      warn(`Could not read ${envPath}: ${message}. In the official Docker image the relay runs as the unprivileged node user; check the file ownership and permissions.`)
+    }
     // 손상된 파일은 무시 — 자격 증명이 없으면 cert 발급 시점에 명확히 실패한다.
     return null
   }
