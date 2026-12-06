@@ -73,6 +73,8 @@ describe('diff', () => {
   it('compares scalars strictly: "true" is not true', () => {
     expect(diff({ sha_pinning_required: true }, { sha_pinning_required: 'true' })).toHaveLength(1)
     expect(diff({ n: 1 }, { n: 0 })).toHaveLength(1)
+    // 1 == true loosely: a looser comparison would let a number stand in for a flag.
+    expect(diff({ enabled: true }, { enabled: 1 })).toHaveLength(1)
   })
 })
 
