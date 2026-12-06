@@ -13,7 +13,7 @@ tapflow 에이전트는 보통 Mac에서 시뮬레이터와 에뮬레이터를 �
 
 ## 에이전트 시작 {#start-the-agent}
 
-릴레이가 같은 Mac에서 실행 중이면 옵션이 필요하지 않습니다. 에이전트는 릴레이 포트의 `ws://localhost`에 연결합니다. 포트는 기본으로 4000이며 `tapflow.config.json` 또는 `TAPFLOW_PORT`로 다른 포트를 설정할 수 있습니다. `relay.url`이 설정되어 있으면 대신 그 주소에 연결합니다(아래 `--relay` 참고).
+릴레이가 같은 Mac에서 실행 중이면 옵션이 필요하지 않습니다. 에이전트는 릴레이 포트의 `ws://localhost`에 연결합니다. 포트는 기본으로 4000이며 `tapflow.config.json` 또는 `TAPFLOW_PORT`로 다른 포트를 설정할 수 있습니다. `relay.url`이나 `TAPFLOW_RELAY_URL`이 설정되어 있으면 대신 그 주소에 연결합니다. 이 주소는 `ws://` 또는 `wss://`로 시작해야 합니다. 다른 스킴이면 에이전트가 시작되지 않습니다. `localhost` 기본값은 항상 `ws://`이므로 HTTPS로 서비스하는 릴레이에는 `--relay wss://localhost:<port>`를 넘기세요.
 
 ```sh
 tapflow agent start
@@ -27,16 +27,7 @@ tapflow agent start --relay ws://192.168.x.x:4000 --token tflw_pat_xxxxxxxx
 
 릴레이 호스트의 `localhost`에 연결할 때만 토큰이 필요하지 않습니다. 릴레이가 실행되는 Mac에서 에이전트를 실행하더라도 Mac의 LAN 주소나 터널로 연결하면 토큰이 필요합니다.
 
-| 옵션 | 기본값 | 설명 |
-|--------|---------|-------------|
-| `--relay` | `relay.url`, 없으면 `ws://localhost:<port>` | 릴레이 주소입니다. `ws://` 또는 `wss://`로 시작합니다. 이 옵션이 없으면 에이전트는 `tapflow.config.json` 또는 `TAPFLOW_RELAY_URL`의 `relay.url`을 사용합니다. 주소가 `http://` 또는 `https://`이면 에이전트가 시작되지 않으므로 `--relay`로 `ws://` 또는 `wss://` 주소를 넘기세요. |
-| `--platform` | 사용 가능한 모든 플랫폼 | `ios`, `android`, `all` 중 하나입니다. iOS는 Mac에서, Android는 `PATH`에 `adb`가 있는 모든 환경에서 사용할 수 있습니다. |
-| `--device` | 모든 기기 | 이름이나 ID가 정확히 일치하는 기기만 제공하려면 지정하세요. iOS 시뮬레이터와 Android AVD에 사용할 수 있습니다. |
-| `--token` | 없음 | 릴레이 호스트의 `localhost`가 아닌 주소로 연결할 때 사용하는 **Agent** 유형 토큰입니다. `TAPFLOW_AGENT_TOKEN`도 사용할 수 있으며 둘 다 설정하면 옵션이 우선합니다. |
-
-한 머신에서는 플랫폼마다 에이전트를 최대 하나만 실행할 수 있습니다. 이미 에이전트가 실행 중인 플랫폼에서 에이전트를 시작하면 **AGENT ALREADY RUNNING**을 출력하고 중지합니다.
-
-플랫폼은 차례로 연결됩니다. 첫 플랫폼의 연결이 실패하면 명령이 해당 플랫폼의 **CONNECTION FAILED** 배너와 원인을 출력하고 `1`로 종료됩니다. 다른 플랫폼이 연결된 뒤에 연결이 실패하면 실패 내용을 경고로 출력하고 연결된 플랫폼은 계속 실행됩니다.
+`--platform`과 `--device`로 플랫폼이나 기기를 하나로 제한할 수 있습니다. 모든 옵션과 기본값, 그리고 에이전트를 시작하지 못하게 하는 배너는 [CLI 레퍼런스](/ko/reference/cli#tapflow-agent-start)에 있습니다. 예를 들어 이 머신에 그 플랫폼의 에이전트가 이미 있으면 **AGENT ALREADY RUNNING**이 나옵니다.
 
 Mac에서는 에이전트가 시작할 때 macOS에 오디오 녹음 권한을 요청합니다. `TAPFLOW_AUDIO=off`로 설정하면 권한 요청을 건너뜁니다([오디오](/ko/testing/audio#permission-one-time)).
 
@@ -94,7 +85,7 @@ tapflow devices
 
 에이전트는 머신의 모든 시뮬레이터와 AVD를 제공하거나 `--device`로 지정한 기기만 제공합니다. 대시보드의 Mac 카드에는 제공하는 전체 기기 중 실행 중이 아닌 기기 수가 표시됩니다. `2/4 slots`는 네 대 중 두 대가 실행 중이 아니라는 뜻입니다. 동시에 실행할 수 있는 기기 수는 Mac의 메모리와 CPU에 따라 다릅니다([Mac 리소스 확장](/ko/operate/scaling)).
 
-자동화 실행(플로우 실행과 AI 에이전트)이 계속 실행하는 기기 수는 기본으로 Mac마다 제한됩니다([설정 파일](/ko/reference/configuration)의 `TAPFLOW_MAX_AUTOMATED_DEVICES`). 팀원이 여는 세션에는 이 제한이 적용되지 않습니다.
+자동화 실행(플로우 실행과 AI 에이전트)이 계속 실행하는 기기 수는 기본으로 Mac마다 제한됩니다([릴레이](/ko/reference/configuration#relay-variables)의 `TAPFLOW_MAX_AUTOMATED_DEVICES`). 팀원이 여는 세션에는 이 제한이 적용되지 않습니다.
 
 팀원이 기기에서 세션을 열면 에이전트가 기기를 시작합니다.
 
