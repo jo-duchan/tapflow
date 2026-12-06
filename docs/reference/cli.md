@@ -359,7 +359,7 @@ tapflow flow run .tapflow/flows/login-smoke.yaml
 | `--timeout <seconds>` | `10` | Default wait per selector (seconds, at most 2147483.647) |
 | `--service-tier <tier>` | the agent's setting | Background services the device boots with: `stock` (all on), `lean`, or `slim` (almost all off). A device running on another tier is restarted. iOS 18.5 and later; no effect on Android or on older runtimes. See [Service tiers](#flow-run-service-tier). |
 | `--keep <features>` | — | Features to keep on under `--service-tier` (comma-separated), such as `push,photos` |
-| `--admission-timeout <seconds>` | `600` | Longest wait for each device the run takes, while another device boots on the same Mac, the Mac is critically short of memory, every automation device the Mac allows is in use, or it is over its CPU or memory limit (seconds). Past it, the run stops with exit code `2`. |
+| `--admission-timeout <seconds>` | `600` | Longest wait for each device the run takes, while another device boots on the same Mac, the Mac is critically short of memory, every automation device the Mac allows is in use, or it is over its CPU or memory limit (seconds). Past it, the run stops with exit code `2`; in a `--parallel` run, only that device's share stops, and the other devices can still run its flows. |
 | `--no-record` | — | Do not record this run on the relay |
 | `--no-reset` | — | Skip the reset before the run. Installing the build still replaces the app and its data, and a different service tier still restarts the device. See [Device reset](#flow-run-reset). |
 | `--include-tags <tags>` | — | Run only flows tagged with at least one of these (comma-separated) |
@@ -376,7 +376,7 @@ Without `--parallel`, `--session` or `--device`, it uses the booted device when 
 
 ### Device reset {#flow-run-reset}
 
-Before the flows run, the device is reset so a run does not start from the state an earlier run left. On iOS, the build the run installs is uninstalled first when the relay can say which app it is (a token with `builds:write`), which also removes its notification and privacy permissions. Other apps the flows name, the build when the relay cannot say which app it is, and the build under `--no-install` (which is not uninstalled) have their data cleared. On iOS the keychain, the privacy permissions `simctl privacy` manages, the pasteboard and the simulated location are reset too, for every app on the device, so point a run at a device a person is using only if that is acceptable. Root certificates added with `simctl keychain add-root-cert` stay trusted. On Android the reset clears the data of the build and the apps the flows name, and the clipboard of an emulator streaming over gRPC (the default). The run prints what it reset, and warns when the agent or relay version cannot reset. Pass `--no-reset` to keep the device as it is.
+Before the flows run, the device is reset so a run does not start from the state an earlier run left. On iOS, the build the run installs is uninstalled first when the relay can say which app it is (a token with `builds:write`), which also removes its notification and privacy permissions. The apps the flows name in `appId`, and the build under `--no-install` (which is not uninstalled), have their data cleared. When the relay cannot say which app the build is, the build is cleared only if a flow names it in `appId`. On iOS the keychain, the privacy permissions `simctl privacy` manages, the pasteboard and the simulated location are reset too, for every app on the device, so point a run at a device a person is using only if that is acceptable. Root certificates added with `simctl keychain add-root-cert` stay trusted. On Android the reset clears the data of the build and the apps the flows name, and the clipboard of an emulator streaming over gRPC (the default). The run prints what it reset, and warns when the agent or relay version cannot reset. Pass `--no-reset` to keep the device as it is.
 
 ### Waiting for a boot {#flow-run-admission}
 
@@ -484,7 +484,7 @@ Stop the relay first. If something is listening on the relay's port (`local.port
 What it does:
 
 - Renames `.tapflow-data/` to `.tapflow/data/` in one filesystem rename, with no copy and no half-moved state.
-- Points `local.dataDir` in `tapflow.config.json` at the new place when it still names `.tapflow-data`. A custom path is left as it is.
+- Points `local.dataDir` in `tapflow.config.json` at the new place when its value is exactly `.tapflow-data`. Any other value is left as it is, including another spelling of the same directory such as `./.tapflow-data`: change that one yourself, or the relay starts on an empty database in the old place.
 - Adds `.tapflow/data/` and `.tapflow/artifacts/` to `.gitignore`, creating it only inside a git repository.
 
 Existing installs keep working without it: a `local.dataDir` you set is honored, and an install with no config keeps reading `.tapflow-data/`. If the two paths are on different filesystems, or both already exist, the command stops and prints the manual step. The config is rewritten before the move and put back if the move fails; if it cannot be put back, the command prints the value to set it back to. `--ignore-running-devices` is refused.

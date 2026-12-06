@@ -49,7 +49,7 @@ The relay stores one value per Mac each minute and keeps 30 days. When one Mac r
 
 Each agent is named after the Mac's host name, which on a Mac usually ends in `.local`. To rename an agent, change the name under **System Settings → General → Sharing → Local hostname**, then restart the agent. The old name stays in **Mac Resources** until its 30 days of usage expire.
 
-To list the connected agents and their devices, run [`tapflow status`](/reference/cli#tapflow-status) on the relay host, which is the only place the relay answers it; the CLI reference says when to pass `--relay`. A relay in Docker cannot answer it, so use **Mac Resources** in the dashboard there.
+To list the connected agents and their devices, run [`tapflow status`](/reference/cli#tapflow-status) on the relay host, which is the only place the relay answers it; the CLI reference says when to pass `--relay`. A relay in Docker cannot answer it. There, **Mac Resources** in the dashboard lists the connected Macs, and the device list in [QA Session](/testing/qa-session#select-device) shows the devices and which are in use.
 
 ```text
   Connecting to ws://localhost:4000…
@@ -69,7 +69,7 @@ To list the connected agents and their devices, run [`tapflow status`](/referenc
   3 agent(s) · 4 device(s) · 0 active session(s)
 ```
 
-A Mac that runs both platforms appears twice, with `(iOS)` or `(Android)` after its name. Every device is listed as idle (`○`), even one in use; the dashboard shows which devices are in use.
+A Mac that runs both platforms appears twice, with `(iOS)` or `(Android)` after its name. Every device is listed as idle (`○`), even one in use, and the active session count stays `0`; the device list in QA Session shows which devices are in use.
 
 ## Related {#related}
 

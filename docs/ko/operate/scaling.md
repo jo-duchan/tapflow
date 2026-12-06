@@ -59,7 +59,7 @@ tapflow는 Mac 한 대의 기기 수를 고정해 두지 않습니다. 시뮬레
 
 각 에이전트에는 Mac의 호스트 이름이 부여됩니다. Mac의 호스트 이름은 보통 `.local`로 끝납니다. 에이전트 이름을 바꾸려면 **System Settings → General → Sharing → Local hostname**에서 이름을 변경한 뒤 에이전트를 다시 시작합니다. 이전 이름은 30일간의 사용량 기록이 만료될 때까지 **Mac Resources**에 남습니다.
 
-연결된 에이전트와 기기 목록을 보려면 릴레이 호스트에서 [`tapflow status`](/ko/reference/cli#tapflow-status)를 실행하세요. 릴레이는 릴레이 호스트에서 실행한 이 명령에만 응답합니다. `--relay`를 언제 지정하는지는 CLI 레퍼런스에 있습니다. Docker에서 실행하는 릴레이는 이 명령에 응답할 수 없으므로 대시보드의 **Mac Resources**를 보세요.
+연결된 에이전트와 기기 목록을 보려면 릴레이 호스트에서 [`tapflow status`](/ko/reference/cli#tapflow-status)를 실행하세요. 릴레이는 릴레이 호스트에서 실행한 이 명령에만 응답합니다. `--relay`를 언제 지정하는지는 CLI 레퍼런스에 있습니다. Docker에서 실행하는 릴레이는 이 명령에 응답할 수 없습니다. 이때는 대시보드의 **Mac Resources**에서 연결된 Mac을, [QA 세션](/ko/testing/qa-session#select-device)의 기기 목록에서 기기와 사용 중인 기기를 확인하세요.
 
 ```text
   Connecting to ws://localhost:4000…
@@ -79,7 +79,7 @@ tapflow는 Mac 한 대의 기기 수를 고정해 두지 않습니다. 시뮬레
   3 agent(s) · 4 device(s) · 0 active session(s)
 ```
 
-두 플랫폼을 모두 실행하는 Mac은 이름 뒤에 `(iOS)` 또는 `(Android)`가 붙어 두 번 표시됩니다. 사용 중인 기기도 모두 대기 중(`○`)으로 표시됩니다. 어떤 기기가 사용 중인지는 대시보드에서 확인하세요.
+두 플랫폼을 모두 실행하는 Mac은 이름 뒤에 `(iOS)` 또는 `(Android)`가 붙어 두 번 표시됩니다. 사용 중인 기기도 모두 대기 중(`○`)으로 표시되고 활성 세션 수도 `0`으로 남습니다. 어떤 기기가 사용 중인지는 QA 세션의 기기 목록에서 확인하세요.
 
 ## 관련 문서 {#related}
 
