@@ -28,7 +28,7 @@ tapflow doctor android
 
 Each line is marked **✓** (ready), **⚠** (needs attention) or **✗** (failed). Only a **✗** makes the command exit with code `1`; warnings alone exit `0`.
 
-- A missing simulator or AVD is a warning, and doctor does not need a device to be running.
+- No simulator, or no AVD while the Android emulator is installed, is a warning, and doctor does not need a device to be running.
 - Without Xcode, or with Xcode not selected as the developer directory, the iOS section checks only Xcode, the network filter and the network hook.
 - The Android SDK counts as found only when it has `cmdline-tools/latest`, which `tapflow setup android` installs.
 - The port check always looks at 4000, whatever port your configuration sets. If a relay is already running on 4000, that line fails and the command exits with `1`. Run doctor with the relay stopped.

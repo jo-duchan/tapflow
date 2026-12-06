@@ -43,7 +43,7 @@ Mac에서는 에이전트가 시작할 때 macOS에 오디오 녹음 권한을 �
 에이전트는 자신을 서비스로 설치하지 않습니다. 계속 실행하려면 PM2나 launchd 같은 프로세스 관리자를 사용하세요. Ctrl+C를 누르면 `0`, `SIGTERM`을 받으면 `143`으로 종료됩니다.
 
 ::: tip 유선 LAN 권장
-기기를 실행하는 Mac과 릴레이 호스트를 같은 유선 LAN에 연결하세요. Wi-Fi에서는 신호 강도와 관계없이 Mac의 스트림이 버벅일 수 있습니다([스트림 지연 또는 끊김](/ko/troubleshooting/streaming#stream-lag)).
+기기를 실행하는 Mac과 릴레이 호스트를 같은 유선 LAN에 연결하세요. Wi-Fi에서는 신호 강도와 관계없이 Mac의 스트림이 버벅일 수 있습니다([스트림이 지연되거나 버벅임](/ko/troubleshooting/streaming#stream-lag)).
 :::
 
 <a id="원격-릴레이-인증"></a>

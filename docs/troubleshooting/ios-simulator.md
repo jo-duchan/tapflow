@@ -1,86 +1,58 @@
 ---
 title: iOS simulator
-description: "`spawn unknown error`, the CoreSimulator service version mismatch, a simulator that cannot be located on disk, and Korean input on iOS 17 and earlier."
+description: "An iOS simulator that fails with spawn unknown error on an Intel Mac, the CoreSimulator service version mismatch after an Xcode update, a simulator that cannot be located on disk, and Korean input that splits on iOS 17 and earlier."
 ---
 
 # iOS simulator
 
-Fixes for an iOS simulator that will not open or boot, and for broken Korean input.
+Fixes for an iOS simulator that will not open or boot, and for Korean input that splits into letters.
 
-## Opening a build fails with `spawn unknown error` {#spawn-unknown-error}
+## Opening a device fails with `spawn unknown error` {#spawn-unknown-error}
 
-Check the Mac's architecture:
+Opening an iOS device fails with `spawn unknown error` (Node reports it as `Unknown system error -86`) when macOS refuses to start the programs the iOS agent uses to drive the simulator. They are built for Apple Silicon only, so this happens on an Intel Mac. Check the Mac in a terminal:
 
 ```bash
-uname -m                       # arm64 = Apple Silicon, x86_64 = Intel or Rosetta
-sysctl -n sysctl.proc_translated   # 1 = this shell runs under Rosetta
+uname -m
+sysctl -n sysctl.proc_translated
 ```
 
-If `sysctl` prints `1`, the Mac is Apple Silicon and the shell is running under Rosetta: open a Terminal that
-is not set to "Open using Rosetta", check that `node -p process.arch` prints `arm64`, and start the agent from
-there.
+- `uname -m` prints `x86_64` and `sysctl` prints `0`, nothing or an error: this is an Intel Mac, and the iOS agent cannot run on it. Run the agent on an Apple Silicon Mac. The relay and the dashboard can stay where they are. Intel support is tracked in [#464](https://github.com/jo-duchan/tapflow/issues/464) and is not scheduled. See also [Requirements](/operate/requirements#ios).
+- `uname -m` prints `arm64`: this is an Apple Silicon Mac.
+- `sysctl` prints `1`: this is an Apple Silicon Mac, and the terminal runs under Rosetta, which is why `uname -m` printed `x86_64`.
 
-If `uname -m` reports `x86_64` and `sysctl` prints `0` or nothing, this is an **Intel Mac and the agent does not support it**. The native helper
-binaries are built for arm64 only, so macOS refuses to exec them (`EBADARCH`), which Node surfaces as
-`Unknown system error -86` and the dashboard shows as `spawn unknown error`.
+On an Apple Silicon Mac, the Intel limit does not explain the error. [Open an issue](https://github.com/jo-duchan/tapflow/issues) with the agent's output.
 
-There is no workaround on the agent side today. Run the agent on an Apple Silicon Mac — the relay and
-the dashboard have no such constraint, so only the machine driving the simulators has to change.
+## CoreSimulator service version mismatch {#ios-simulator-service-version-mismatch}
 
-Intel support is possible and tracked in
-[#464](https://github.com/jo-duchan/tapflow/issues/464); it needs a universal build and verification on
-hardware the maintainers do not have, so it is not scheduled. See
-[Requirements](/operate/requirements#ios).
+After an Xcode update, the simulator service from the previous Xcode can still be running. Simulator commands then fail with `Service version (X) does not match expected service version (Y)` or `CoreSimulator.framework was changed`.
 
-If `uname -m` says `arm64`, this is a different problem — a helper that is missing or not executable
-produces the same message. Check that the agent package installed completely.
-
-## iOS Simulator service version mismatch {#ios-simulator-service-version-mismatch}
-
-After updating Xcode, you may see a macOS alert:
-
-> "Loaded CoreSimulatorService is no longer valid for this process … Service version (X) does not match expected service version (Y)."
-
-tapflow automatically detects this and restarts the service. If the automatic recovery fails (the alert still appears after retrying), run this command manually:
+The agent restarts the service and runs the failed command once more. If that also fails, the device shows **Boot failed:** with a message that starts with `CoreSimulatorService version mismatch`. Stop the service yourself, as the macOS account that runs the agent, then open the device again. This stops that account's simulator service, so every simulator the agent runs, teammates' sessions included, can stop too:
 
 ```sh
 killall -9 com.apple.CoreSimulator.CoreSimulatorService
 ```
 
-`launchd` will restart the service immediately. Then re-run `tapflow start`.
+## The simulator "cannot be located on disk" {#simulator-data-missing}
 
-::: details Why this happens
-Xcode ships a newer `CoreSimulator.framework` but the old `CoreSimulatorService` daemon is still running from the previous session. After the first `xcrun simctl` call notices the version mismatch, tapflow force-kills the daemon so launchd can restart it with the new version. If the daemon is stuck and does not die on the first attempt, the manual `killall -9` above is needed.
-:::
+When an Xcode or macOS update removes an old iOS runtime, a simulator can stay in the device list while its data is gone. Booting it then fails with `Unable to boot device because it cannot be located on disk`.
 
-## iOS Simulator fails to boot — "cannot be located on disk" {#simulator-data-missing}
+The agent recovers from this when someone opens the device: it erases that simulator and boots it once more. Erasing recreates the simulator's data, so the apps that were installed on it are gone. To recover, the agent erases a simulator only after this error or `data is no longer present`.
 
-When an Xcode or macOS update prunes an old runtime, a simulator can linger in the device list while its data directory is gone from disk. `simctl list` still reports it as available, but booting fails:
-
-> Unable to boot device because it cannot be located on disk. The device's data is no longer present …
-
-tapflow recovers from this automatically — when you open the device in the dashboard, the agent erases the broken simulator to regenerate its data and retries the boot once. A healthy simulator is never erased.
-
-If the automatic recovery does not clear it, remove the stale devices manually. This deletes simulators whose runtime is gone:
+If the device still fails to open, delete every simulator whose runtime is gone. This command removes all of them, not only the one that failed:
 
 ```sh
 xcrun simctl delete unavailable
 ```
 
-If one specific simulator still fails, delete it by UDID and let Xcode recreate a fresh one:
+If one simulator still fails, delete it by its UDID and create a new one in Xcode. Replace the UDID below with the one `tapflow devices` shows:
 
 ```sh
 xcrun simctl delete 822F00B0-D9CF-4B78-8EDD-6322974E4079
 ```
 
-## iOS 17 and earlier — Korean text splits into individual characters
+## Korean input splits into letters on iOS 17 and earlier {#ios-17-and-earlier-—-korean-text-splits-into-individual-characters}
 
-On iOS 17 and earlier simulators, Korean input does not combine into syllables — characters appear separated (e.g., "안녕" → "ㅇㅏㄴㄴㅕㅇ").
-
-This is a bug in the iOS Simulator's IME, not in tapflow. It also reproduces in system apps like Messages.
-
-**Upgrade to an iOS 18+ Simulator Runtime.**  
-Install it from Xcode → Settings → Platforms.
+On iOS 17 and earlier simulators, Korean letters do not combine into syllables: "안녕" comes out as "ㅇㅏㄴㄴㅕㅇ". This is a bug in the simulator's own keyboard input on those iOS versions, not in tapflow, and it happens in system apps such as Messages too. Use a simulator on iOS 18 or later, installed from Xcode → Settings → Components.
 
 ::: details References
 - [React Native #41494](https://github.com/facebook/react-native/issues/41494)

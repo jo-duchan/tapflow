@@ -80,10 +80,11 @@ There is no state axis: the panel is not interactive.
   title (`Revoke`, `Restart`), never `OK` or `Yes`.
 - Focus starts on Cancel, so Enter right after it opens does not confirm.
 - **Open it from an `AlertDialogTrigger`, or return focus yourself.** As with Dialog, Radix puts focus back only on
-  a trigger. The build row's deletion dialog, opened from its ⋯ menu, passes `onCloseAutoFocus` to the ⋯. Revoke token, Remove member and Restart
-  this device do neither, so focus drops to the page when they close. Delete app has a trigger, but confirming
-  disables it (`Deleting…`) before focus comes back, so focus drops there too; Cancel and Escape return it. All
-  four are tracked in #979.
+  a trigger. The build row's deletion dialog, opened from its ⋯ menu, passes `onCloseAutoFocus` to the ⋯. Revoke token and
+  Remove member pass it too: Cancel and Escape return focus to the row's button, and confirming, which takes the row
+  away, sends it to New token or Invite member. Restart this device does neither, so focus drops to the page when it
+  closes. Delete app has a trigger, but confirming disables it (`Deleting…`) before focus comes back, so focus drops
+  there too; Cancel and Escape return it. Those two are tracked in #979.
 
 ## Figma
 
