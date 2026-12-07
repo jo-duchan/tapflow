@@ -80,7 +80,7 @@ export function handleUploadRecording(
         const db = getDb()
         db.prepare(`
           INSERT INTO recordings (filename, session_id, build_id, uploader_id, file_size, mime, expires_at)
-          VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+          VALUES (?, ?, ?, ?, ?, ?, ?)
         `).run(filename, sessionId, buildId, auth.userId, stat.size, mime, expiresAt())
         res.writeHead(200, { 'Content-Type': 'application/json' })
         res.end(JSON.stringify({ url: `/api/v1/recordings/${filename}` }))
