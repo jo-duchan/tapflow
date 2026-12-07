@@ -84,7 +84,7 @@ tapflow start
 3. 릴레이 호스트에서 `localhost`로 대시보드를 열었다면 릴레이 호스트의 LAN 주소
 4. 그 밖의 경우에는 대시보드를 연 주소
 
-이메일로 보내는 초대는 1번과 2번만 쓰며 둘 다 없으면 `localhost`를 가리킵니다.
+릴레이가 HTTPS를 사용하고 터널과 `relay.url`이 모두 없으면 3번에 따라 LAN 주소가 쓰이는데 인증서는 이 주소에 맞지 않습니다. 링크를 만들기 전에 인증서의 도메인으로 대시보드를 열거나 `relay.url`을 설정하세요. 이메일로 보내는 초대는 터널 주소나 `relay.url`만 쓰며 `relay.url`이 `localhost`여도 그대로 씁니다. 둘 다 없으면 `localhost`를 가리킵니다.
 
 LAN 주소를 직접 찾으려면 릴레이 호스트에서 확인하세요. Mac에서는 **System Settings → Network**에서 확인할 수 있습니다.
 

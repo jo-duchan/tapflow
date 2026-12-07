@@ -50,7 +50,7 @@ Setup cannot install Xcode itself. When it gets there, press Enter to open the A
 - **Audio recording permission**: needed to send the device's sound to the browser. Click **Allow**.
 - **System extension approval**: the network filter used for iOS network control is a system extension, and macOS asks you to approve it. Without the approval setup ends with `SETUP INCOMPLETE` and names what is left. Everything except network control works without it.
 
-When setup finishes, run `tapflow doctor` to confirm. See [Environment setup](/operate/environment-setup) for what each step does.
+When setup finishes, run `tapflow doctor` to confirm. If setup tells you to open a new terminal, do that first. See [Environment setup](/operate/environment-setup) for what each step does.
 
 ## 3. Configure tapflow (optional) {#_3-configure-tapflow-optional}
 
@@ -70,7 +70,7 @@ On the same Mac, run:
 tapflow start
 ```
 
-It prints the install, config and data paths first, then a banner like the one below once the relay and the agents are ready. The `ios` agent always starts, and the `android` agent starts too when the Android tools (adb) are installed.
+It prints the install, config and data paths first, then a banner like the one below once the relay and the agents are ready. The `ios` agent starts first and needs Xcode, and the `android` agent starts too when the Android tools (adb) are installed. If you set up Android only, run `tapflow start --platform android`: without Xcode the `ios` agent fails, and `start` ends before the `android` agent connects.
 
 ```text
   →  Relay started on http://localhost:4000
@@ -158,7 +158,9 @@ The part before `/invite` (for example `http://192.168.0.10:4000`) is also the d
 3. This Mac's LAN address, when you opened the dashboard on this Mac at `localhost`.
 4. Otherwise, the address you opened the dashboard at.
 
-The emailed invitation uses only the first two. With neither set, its link points at `localhost`, which your teammate cannot open, so send them the link from the dialog instead.
+If you chose HTTPS in step 3, the certificate covers your domain, not this Mac's LAN address. Open the dashboard at your domain before you click **Generate invite link**, or set `relay.url` to it, so the link uses the domain.
+
+The emailed invitation uses only the tunnel address or `relay.url`, even when `relay.url` is `localhost`. With neither set, or with a `localhost` `relay.url`, its link points at `localhost`, which your teammate cannot open, so send them the link from the dialog instead.
 
 A teammate outside your network needs a tunnel to reach the relay; see [External access](/operate/external-access). What each role may do, and managing members, is in [Team, roles & tokens](/operate/team-and-roles).
 

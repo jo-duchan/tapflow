@@ -54,7 +54,7 @@ tapflow setup
 - **오디오 녹음 권한**: 기기의 소리를 브라우저로 보내는 데 필요합니다. **Allow**를 클릭하세요.
 - **시스템 확장 승인**: iOS 네트워크 제어에 사용하는 네트워크 필터는 시스템 확장이므로 macOS에서 승인을 요청합니다. 승인하지 않으면 설정이 `SETUP INCOMPLETE`로 끝나고 남은 작업을 표시합니다. 승인하지 않아도 네트워크 제어를 제외한 모든 기능은 작동합니다.
 
-설정이 끝나면 `tapflow doctor`를 실행해 확인하세요. 각 단계에서 하는 일은 [환경 준비](/ko/operate/environment-setup)를 참고하세요.
+설정이 끝나면 `tapflow doctor`를 실행해 확인하세요. 새 터미널을 열라는 안내가 나오면 먼저 새 터미널을 여세요. 각 단계에서 하는 일은 [환경 준비](/ko/operate/environment-setup)를 참고하세요.
 
 <a id="_3-tapflow-설정-선택"></a>
 
@@ -78,7 +78,7 @@ tapflow init
 tapflow start
 ```
 
-먼저 설치, 설정, 데이터 경로를 출력하고 릴레이와 에이전트가 준비되면 아래와 같은 배너를 표시합니다. `ios` 에이전트는 항상 시작하며 Android 도구(adb)가 설치되어 있으면 `android` 에이전트도 시작합니다.
+먼저 설치, 설정, 데이터 경로를 출력하고 릴레이와 에이전트가 준비되면 아래와 같은 배너를 표시합니다. `ios` 에이전트가 먼저 시작하며 Xcode가 필요합니다. Android 도구(adb)가 설치되어 있으면 `android` 에이전트도 시작합니다. Android만 설정했다면 `tapflow start --platform android`를 실행하세요. Xcode가 없으면 `ios` 에이전트가 실패하고 `android` 에이전트가 연결되기 전에 `start`가 종료됩니다.
 
 ```text
   →  Relay started on http://localhost:4000
@@ -167,7 +167,9 @@ tapflow는 파일에서 bundle ID, 버전, 빌드 번호를 읽어 빌드를 해
 3. 이 Mac에서 `localhost`로 대시보드를 연 경우 이 Mac의 LAN 주소.
 4. 그 밖의 경우 대시보드를 연 주소.
 
-초대 이메일에는 처음 두 주소만 사용합니다. 둘 다 설정하지 않으면 링크가 `localhost`를 가리키므로 팀원이 열 수 없습니다. 이때는 대화상자의 링크를 보내세요.
+3단계에서 HTTPS를 선택했다면 인증서는 도메인용이므로 이 Mac의 LAN 주소에는 맞지 않습니다. **Generate invite link**를 클릭하기 전에 도메인 주소로 대시보드를 열거나 `relay.url`을 도메인으로 설정해 링크가 도메인을 쓰게 하세요.
+
+초대 이메일에는 터널 주소나 `relay.url`만 사용하며 `relay.url`이 `localhost`여도 그대로 씁니다. 둘 다 설정하지 않았거나 `relay.url`이 `localhost`이면 링크가 `localhost`를 가리키므로 팀원이 열 수 없습니다. 이때는 대화상자의 링크를 보내세요.
 
 네트워크 밖에 있는 팀원이 릴레이에 접속하려면 터널이 필요합니다. [외부 접속](/ko/operate/external-access)을 참고하세요. 각 역할이 할 수 있는 일과 팀원 관리 방법은 [팀·역할·토큰](/ko/operate/team-and-roles)을 참고하세요.
 
