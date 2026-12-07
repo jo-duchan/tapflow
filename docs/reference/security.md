@@ -86,7 +86,7 @@ The relay deletes some data on a schedule and keeps the rest until someone delet
 | Data | Kept until |
 |---|---|
 | Builds | Someone deletes the app, or schedules the build's deletion, which takes effect 7 days later by default (`TAPFLOW_BUILD_TTL_DAYS`). Deleting a build also deletes its recordings, comments and flow run records. |
-| Comments | The comment or its build is deleted. The attached image file stays on disk, and members and tokens with the `view` scope can still download it ([#1370](https://github.com/jo-duchan/tapflow/issues/1370)). |
+| Comments | The comment or its build is deleted, and its attached image file is removed from disk with it, so its `/uploads/` URL stops answering ([#1370](https://github.com/jo-duchan/tapflow/issues/1370)). |
 | Session recordings | 72 hours after upload. Every signed-in member can download one until then. A download attempt after expiry deletes the file at once. |
 | Flow run records without a build | 7 days after the run started. A run's screenshots go with its record. |
 | Flow run videos | A passed flow's video: 3 days by default. A failed flow's video: until its run is deleted. When videos reach the storage cap or the disk runs low, the relay deletes passed flows' videos first, oldest first, then the others. Admins set the period and the cap in **Settings**. |

@@ -813,7 +813,7 @@ Delete a comment.
 
 **Response `204`** (no body)
 
-Only the comment's author or an Admin can delete it. Anyone else gets `403`. An unknown comment gets `404`. The attachment's file stays on disk under `/uploads/`.
+Only the comment's author or an Admin can delete it. Anyone else gets `403`. An unknown comment gets `404`. The attachment's file is removed from disk too, so its `/uploads/` URL stops answering.
 
 ## Team
 

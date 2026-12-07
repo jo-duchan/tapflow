@@ -186,6 +186,14 @@ export function handleDeleteComment(
     return json(res, 403, { error: 'Forbidden' })
   }
 
+  // The row takes its attachment rows with it (ON DELETE CASCADE), but not the file they point at: it
+  // would stay on disk and stay downloadable at its /uploads URL (#1370). Read the paths first, delete
+  // the row, then the files, as `deleteBuildsWithDependents` does.
+  const attachments = db
+    .prepare('SELECT file_path FROM comment_attachments WHERE comment_id = ?')
+    .all(params.id) as { file_path: string }[]
+
   db.prepare('DELETE FROM comments WHERE id = ?').run(params.id)
+  for (const attachment of attachments) unlinkSafe(attachment.file_path, 'comment attachment')
   json(res, 204, null)
 }
