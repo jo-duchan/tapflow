@@ -59,7 +59,7 @@ happened to show. Each cites where it holds.
 
 iOS build format: `.app.zip` **or** `.tar.gz`/`.tgz` (EAS `eas build` simulator artifacts). `.ipa` uploads return 400. `.tar.gz` is stored natively (no re-zip) so the `.app`'s exec bits / symlinks survive to install time; `tar` extraction happens on the macOS agent.
 - Auto-extracts `CFBundleIdentifier`, `CFBundleShortVersionString`, `CFBundleVersion`, `CFBundleDisplayName`/`CFBundleName` from the top-level `*.app/Info.plist` (zip: `unzip -p`; tar: `tar -xzOf`).
-- Validates simulator slices via `lipo -info`. **Skipped in Linux environments (lipo not available) — errors surface at install time instead**.
+- Validates simulator slices by reading `LC_BUILD_VERSION`'s platform from the executable's Mach-O header (`lib/machoPlatform.ts`, #1338), so it runs on every OS, Linux and Docker included. A CPU check cannot do it: a device slice and an Apple Silicon simulator slice are both arm64. A file it cannot read, or a slice without `LC_BUILD_VERSION` (a deployment target below iOS 12, even from a current Xcode), skips the check and the install reports the problem instead.
 - `.tar.gz` uploads are validated before storage (`validateTarGz`): rejects path traversal (`..`/absolute), symlink/hardlink entries, corrupt gzip, and gzip bombs (`TAPFLOW_MAX_UNPACKED_BYTES`, default upload cap ×4). `tar` resolves PAX/GNU long names so header parsing can't be bypassed.
 
 ## HOW

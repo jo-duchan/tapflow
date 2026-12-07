@@ -59,6 +59,9 @@ export async function runDataDirMigration(): Promise<StepResult> {
     case 'migrated': {
       const lines = ['Moved .tapflow-data/ → .tapflow/data/.']
       if (result.configUpdated) lines.push('Repointed local.dataDir in tapflow.config.json.')
+      for (const message of result.warnings ?? []) {
+        lines.push(`Warning: ${message}`)
+      }
       if (result.gitignoreUpdated) lines.push('Added the runtime paths to .gitignore.')
       lines.push('Start tapflow as usual: tapflow start')
       banner('success', 'DATA DIRECTORY MIGRATED', lines)
@@ -104,13 +107,13 @@ export async function runDataDirMigration(): Promise<StepResult> {
 // The one state a failed move can leave worse than it found: the config already rewritten and not put
 // back. Said with the exact line to restore, because the relay would otherwise start on an empty
 // .tapflow/data/ while the data sits untouched in .tapflow-data/.
-function configNotRestored(result: { configRestored: boolean; configPath: string }): string[] {
+function configNotRestored(result: { configRestored: boolean; configPath: string; previousDataDir?: string }): string[] {
   if (result.configRestored) return []
   return [
     '',
     `${result.configPath} was already changed and could not be put back: it now names`,
     '.tapflow/data while the data is still in .tapflow-data. Set local.dataDir back to',
-    '".tapflow-data" in that file before starting the relay.',
+    `${JSON.stringify(result.previousDataDir ?? '.tapflow-data')} in that file before starting the relay.`,
   ]
 }
 
