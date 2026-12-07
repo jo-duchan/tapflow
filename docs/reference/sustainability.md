@@ -48,7 +48,7 @@ The inputs are of different kinds:
 | Added chip power with a session open and the screen still: −0.02 W, within the spread of the readings (standard deviation 0.14–0.29 W) | Measured |
 | Added power while scrolling continuously: +4.5 W for the chip (CPU, GPU and Neural Engine), about 5.05 W at the wall, estimated from the chip power with the adapter's 89.5% efficiency | Measured, then converted |
 | Manufacturing carbon of each device, the Mac's idle power, the adapter's efficiency, grid factor | External data (Apple, Korea's grid statistics) |
-| Interaction 30% of session time, 1,000 session-hours a year, service lives (Apple's figures), each extra simulator adding the same power, daily charging (three times a week in one scenario) | Assumptions |
+| Interaction 30% of the time, 1,000 hours of QA a year, service lives (Apple's figures), each extra simulator adding the same power, daily charging (three times a week in one scenario) | Assumptions |
 | Annual totals, the SCI score, ratios | Calculated |
 
 Power was measured on 2026-08-03 with tapflow v0.18.0, on a 14-inch MacBook Pro (M2 Pro, 32 GB) running one iOS simulator, the relay, the agent and the browser. The browser decoded the stream on the same Mac and the scrolling never paused, so this is a heavy case rather than typical use. Android was not measured, and the encoder's power was not measured separately.

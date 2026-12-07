@@ -88,7 +88,7 @@ tapflow는 터치부터 업데이트된 화면이 표시될 때까지 걸리는 
 pnpm --filter @tapflowio/dashboard dev
 ```
 
-페이지 URL에 `?perf=1`을 붙여 패널을 여세요. 표와 비교할 수치는 실시간 값이 아니라 회차가 끝날 때 **Log latency summary**로 읽으세요. `?perf=1&decoder=wasm`처럼 `decoder=wasm`을 추가하면 localhost 같은 보안 컨텍스트에서도 WebAssembly 디코더를 사용하도록 강제합니다. 추가하지 않으면 브라우저가 자동으로 선택합니다. WebCodecs와 WebGL2를 사용할 수 있는 보안 컨텍스트에서는 WebCodecs를 사용하고 그렇지 않은 경우 WebGL2를 사용할 수 있으면 WebAssembly 디코더를 사용합니다. 다른 값은 무시합니다. iOS에서 JPEG 경로와 비교하려면 에이전트에 `TAPFLOW_IOS_CODEC=jpeg`를 설정하세요.
+페이지 URL에 `?perf=1`을 붙여 패널을 여세요. 표와 비교할 수치를 얻으려면 회차마다 Ctrl+Shift+P로 패널을 숨겼다가 다시 열어 프레임 버퍼를 비운 뒤 시작하세요. 회차가 끝나면 **Log latency summary**를 누르고 브라우저 콘솔의 `[latency]` 항목을 읽으세요. 패널에 실시간으로 표시되는 값은 표의 수치와 다릅니다. `?perf=1&decoder=wasm`처럼 `decoder=wasm`을 추가하면 localhost 같은 보안 컨텍스트에서도 WebAssembly 디코더를 사용하도록 강제합니다. 추가하지 않으면 브라우저가 자동으로 선택합니다. WebCodecs와 WebGL2를 사용할 수 있는 보안 컨텍스트에서는 WebCodecs를 사용하고 그렇지 않은 경우 WebGL2를 사용할 수 있으면 WebAssembly 디코더를 사용합니다. 다른 값은 무시합니다. iOS에서 JPEG 경로와 비교하려면 에이전트에 `TAPFLOW_IOS_CODEC=jpeg`를 설정하세요.
 
 같은 LAN의 다른 Mac에서 측정하려면 릴레이가 있는 Mac에서 개발 서버가 릴레이의 LAN 주소를 가리키고 네트워크 연결을 수신하도록 실행한 다음 다른 Mac에서 엽니다.
 

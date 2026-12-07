@@ -82,7 +82,7 @@ The performance panel exists only in the dashboard's development build (Vite, po
 pnpm --filter @tapflowio/dashboard dev
 ```
 
-Append `?perf=1` to the page URL to open the panel. To get numbers comparable with the tables, use **Log latency summary** at the end of a round, not the live numbers. Adding `decoder=wasm`, as in `?perf=1&decoder=wasm`, forces the WebAssembly decoder even in a secure context such as localhost. Without it the browser picks automatically: WebCodecs in a secure context with WebCodecs and WebGL2, otherwise the WebAssembly decoder when WebGL2 is available. Other values are ignored. To compare the JPEG path on iOS, set `TAPFLOW_IOS_CODEC=jpeg` on the agent.
+Append `?perf=1` to the page URL to open the panel. To get numbers comparable with the tables, start each round with a fresh panel (hide and show it with Ctrl+Shift+P, which empties its frame buffer), then click **Log latency summary** at the end of the round and read the `[latency]` entry in the browser console. The live numbers in the panel are not the ones in the tables. Adding `decoder=wasm`, as in `?perf=1&decoder=wasm`, forces the WebAssembly decoder even in a secure context such as localhost. Without it the browser picks automatically: WebCodecs in a secure context with WebCodecs and WebGL2, otherwise the WebAssembly decoder when WebGL2 is available. Other values are ignored. To compare the JPEG path on iOS, set `TAPFLOW_IOS_CODEC=jpeg` on the agent.
 
 To measure across a LAN, run the development server on the Mac with the relay, pointed at the relay's LAN address and listening on the network, then open it from another Mac:
 
