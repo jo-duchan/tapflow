@@ -19,7 +19,7 @@ The relay answers a refused upload with an error message. The dashboard shows it
 | `Android emulator installs require an .apk.` | You uploaded an `.aab`. Build an `.apk`. |
 | `Only .app.zip / .tar.gz (iOS) or .apk (Android) files allowed` | The file name does not end in `.zip`, `.tar.gz`, `.tgz` or `.apk`. |
 | `No .app directory found in the archive.` | The `.app` folder must be at the top of the archive: unzipping it must produce `MyApp.app`, not a folder that contains it. |
-| `This build contains device-only slices.` | The app has no code a simulator can run, such as a build for older 32-bit devices only. Build with `-sdk iphonesimulator`. |
+| `This build contains device-only slices.` | The app was built for real devices, not for a simulator. Build with `-sdk iphonesimulator`. |
 | `Corrupt or invalid .tar.gz archive.`, or one that starts with `Archive` | The `.tar.gz` is damaged, holds links or paths that leave the archive, or unpacks to more than the relay allows. Create it again from the `.app` folder, without links. If it is too large unpacked, ask the operator about the limit. |
 | `File exceeds the upload size limit` | The file is over the limit, 500 MB unless the operator set `TAPFLOW_MAX_BUILD_BYTES`. Upload a smaller build, or ask the operator to raise the limit. |
 | `Not enough free disk space for this upload` | The relay host does not have room for this file. Free up space there, for example by deleting old builds. |
@@ -30,7 +30,7 @@ The relay answers a refused upload with an error message. The dashboard shows it
 
 ## An iOS build uploads but does not open {#ios-build-does-not-open}
 
-The relay's upload check catches only builds with no code a simulator can run. The check looks only at the CPU architecture, and a build for current iPhones has the same one as a simulator build (`arm64`), so the check cannot tell the two apart: the build uploads, and opening it on a simulator fails. A relay host without `lipo` (Linux, or Docker) skips this check. If a build uploads but will not open on a simulator, check that it was built with `-sdk iphonesimulator`.
+The relay's upload check reads the platform each slice of the app's executable was built for, and refuses the build when none of them is for the simulator. It cannot read the platform of a build with a deployment target below iOS 12, or of a file it does not recognize as an app, so it lets such a build through: the build uploads, and opening it on a simulator may fail. If a build uploads but will not open on a simulator, check that it was built with `-sdk iphonesimulator`.
 
 ## The app fails to install: `INSTALL_FAILED_NO_MATCHING_ABIS` {#install-failed-no-matching-abis-—-apk-not-compatible-with-apple-silicon-emulator}
 

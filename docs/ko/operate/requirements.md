@@ -14,7 +14,7 @@ tapflow는 세 부분으로 구성됩니다. 세 부분을 한 머신에서 실�
 - Node.js 22 이상이 필요합니다.
 - macOS를 포함해 Node.js를 실행할 수 있는 모든 OS를 사용할 수 있습니다. 릴레이는 기기를 실행하지 않으므로 Xcode, 에뮬레이터, Apple silicon이 필요하지 않습니다.
 - Android 빌드를 업로드할 때 앱 이름, 버전, 패키지 이름을 읽으려면 릴레이 호스트에 Android SDK build-tools의 `aapt`가 필요합니다. `aapt`가 없으면 특정 앱에 업로드한 `.apk`는 거부되고 앱을 지정하지 않고 업로드한 파일은 알 수 없는 앱으로 분류됩니다.
-- 업로드한 iOS 빌드에 시뮬레이터가 실행할 수 있는 코드가 있는지는 `lipo`가 있는 릴레이 호스트에서만 확인합니다. 예를 들어 Linux에서는 확인하지 않습니다. `lipo`가 있어도 최신 iPhone용 빌드는 이 확인을 통과합니다. 그래서 실제 기기용 빌드가 업로드된 뒤 열 때 실패할 수 있습니다([iOS 빌드가 업로드되지만 열리지 않음](/ko/troubleshooting/builds#ios-build-does-not-open)).
+- 업로드한 iOS 빌드에 시뮬레이터용으로 빌드된 코드가 있는지는 Linux와 Docker를 포함한 모든 릴레이 호스트에서 확인합니다. 릴레이가 앱 실행 파일에서 각 슬라이스의 빌드 대상 플랫폼을 읽으므로 실제 기기용 빌드는 업로드할 때 거부됩니다. 배포 대상(deployment target)이 iOS 12 미만인 빌드처럼 플랫폼을 읽을 수 없는 빌드는 확인하지 않으므로 업로드된 뒤 열 때 실패할 수 있습니다([iOS 빌드가 업로드되지만 열리지 않음](/ko/troubleshooting/builds#ios-build-does-not-open)).
 
 <a id="에이전트"></a>
 
