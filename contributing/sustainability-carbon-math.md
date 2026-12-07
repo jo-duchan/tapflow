@@ -186,8 +186,10 @@ single year while the device lasts three would inflate the hardware side, so pro
 is divided by expected lifespan: iPhone 3 years, iPad and Mac 4 years (Apple's own LCA
 assumptions).
 
-**Session load assumption.** 1,000 session-hours per year (4 h/day × 250 days), of which
-30% is active interaction — 300 hours at the measured increment.
+**Session load assumption.** 1,000 hours of QA per year (4 h/day × 250 days), of which
+30% is active interaction — 300 hours at the measured increment. These are hours of QA on the
+Mac, not SCI session-hours (one person on one simulator): the ×4 scenario below has all four
+simulators at the increment for those 300 hours.
 
 | | 4 physical devices | tapflow (Mac already owned) |
 |---|---:|---:|

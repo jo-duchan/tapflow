@@ -210,8 +210,6 @@ export function parseIdleTimeoutMs(
   return DEFAULT_IDLE_TIMEOUT_FALLBACK_MS
 }
 
-const DEFAULT_IDLE_TIMEOUT_MS = parseIdleTimeoutMs(process.env['IDLE_TIMEOUT_MS'])
-
 /** How many sockets may watch one session. Usually one person watches the agent they instructed; the
  *  rest is headroom. Each iOS watcher costs about 34 Mbit/s of JPEG egress (measured 2026-10-09), so the
  *  cap is what bounds a session's fan-out. */
@@ -263,7 +261,7 @@ export class SessionManager {
   private readonly onWatchersEvicted: WatchersEvicted
 
   constructor(options: { idleTimeoutMs?: number; onWatchersEvicted?: WatchersEvicted } = {}) {
-    this.idleTimeoutMs = options.idleTimeoutMs ?? DEFAULT_IDLE_TIMEOUT_MS
+    this.idleTimeoutMs = options.idleTimeoutMs ?? parseIdleTimeoutMs(process.env['IDLE_TIMEOUT_MS'])
     this.onWatchersEvicted = options.onWatchersEvicted ?? (() => {})
   }
 

@@ -1,8 +1,8 @@
 # tapflow
 
-> tapflow is an open-source, self-hosted tool that lets your entire team — PO, PM, designers, backend engineers, and QA — run iOS simulators and Android emulators directly in the browser. No IDE, no device setup, no data leaving your network.
+> tapflow is an open-source, self-hosted tool that lets your entire team — PO, PM, designers, backend engineers, and QA — run iOS simulators and Android emulators directly in the browser. No IDE, no device setup, no cloud service.
 >
-> It is a self-hosted, open-source alternative to cloud testing services like Appetize and BrowserStack App Live. Unlike those services, tapflow runs on Macs your team already owns, so your app binaries and test data never leave your network.
+> It is a self-hosted, open-source alternative to cloud testing services like Appetize and BrowserStack App Live. Unlike those services, tapflow runs on Macs your team already owns, so your app builds and test data stay on machines you run.
 >
 > Architecture: a Mac Agent connects outbound to a Relay server; team members open the dashboard in any browser and interact with the simulator in real time. The Relay also exposes a REST API and an MCP server for LLM-based automation.
 >
@@ -88,9 +88,9 @@
 - [Configuration](https://www.tapflow.dev/reference/configuration): Every tapflow.config.json key and the environment variables the relay, the commands and the agent read (JWT_SECRET, TAPFLOW_PORT, TAPFLOW_DATA_DIR, SMTP_*, streaming, Lean mode, etc.), which ones cannot come from the data directory's .env, and the first Admin account in a Docker container.
 - [REST API](https://www.tapflow.dev/reference/api): Full REST API reference — authentication and PAT scopes, roles, field formats and errors, then Auth, Invitations, Password reset, Apps, Builds, Webhooks, Comments, Team, Tokens, Profile, Settings, Recordings, Runs, Flow run videos, Agents, Device settings, Sessions, Flow Capture, Relay, Logs. Base path: /api/v1/.
 - [Keyboard shortcuts](https://www.tapflow.dev/reference/keyboard-shortcuts): Every dashboard shortcut: QA Session actions (deep link, screenshot, recording, rotate, Home, software keyboard, pinch, clipboard), typing on the device, the sidebar, and the Mac Resources charts.
-- [Security & Privacy](https://www.tapflow.dev/reference/security): How tapflow keeps data on-prem — build files, device streams, and session recordings never leave your network. LAN-first architecture, PAT-based authentication with scopes, and TLS via reverse proxy.
-- [Performance & Latency](https://www.tapflow.dev/reference/performance): What tapflow streaming actually measures — bandwidth, decode latency on the WASM (tinyh264) path over a real LAN, the glass-to-glass estimate against the ~100 ms direct-manipulation budget, known limitations, and how to reproduce the numbers.
-- [Sustainability](https://www.tapflow.dev/reference/sustainability): Why reusing Macs a team already owns lowers the hardware footprint of mobile QA — embodied carbon, the SCI standard, what we measured, and the limits of the claim.
+- [Security & Privacy](https://www.tapflow.dev/reference/security): Where tapflow stores your builds, streams and records, which features send data off the relay host, which connections are encrypted, how tokens and roles limit access, how long data is kept, and how to report a vulnerability.
+- [Performance & Latency](https://www.tapflow.dev/reference/performance): What tapflow's streaming measurements cover and under which conditions: the two latency metrics, bandwidth, decode latency over a real LAN, what has not been measured, known limitations, and how to reproduce the numbers.
+- [Sustainability](https://www.tapflow.dev/reference/sustainability): How running QA on Macs a team already owns avoids manufacturing new hardware: the self-certified SCI score and what it counts, the annual comparison with physical test devices, which inputs were measured or assumed, and the limits of the claim.
 
 ## Troubleshooting
 

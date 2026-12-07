@@ -51,7 +51,7 @@ Timestamp strings come in two formats. Each example below shows the one its fiel
 
 A few fields are numbers of milliseconds since the Unix epoch instead, and their notes say so.
 
-In the request and response shapes, `integer` is a whole number, and `number` may have a fraction. In a request, `required` and `optional` say which fields to send. In a response example, unless the note under it says otherwise, every field shown is present and not `null`. Sizes are in binary units: 1 MiB is 1,048,576 bytes, and a field whose name ends in `_mb` counts MiB.
+In the request and response shapes, `integer` is a whole number, and `number` may have a fraction. In a request, `required` and `optional` say which fields to send. In a response example, unless the note under it says otherwise, every field shown is present and not `null`. Sizes are in binary units: 1 MB is 1,048,576 bytes, and a field whose name ends in `_mb` counts these MB.
 
 ## Error responses
 
@@ -65,7 +65,7 @@ Errors return JSON in the form `{ "error": "..." }`. The exceptions answer in pl
 | `404` | The resource does not exist | `{ "error": "Build not found" }` |
 | `409` | Not possible in the current state | `{ "error": "Device is not booted" }` |
 | `410` | A link or token that expired, was used or does not exist, or a flow run video the relay no longer keeps | `{ "error": "Invitation expired or not found" }` |
-| `413` | The body is too large: a JSON body over 1 MiB, or an upload over a limit the endpoint documents as `413`. Some uploads over their limit get `400` instead, as their notes say | `{ "error": "Body too large" }` |
+| `413` | The body is too large: a JSON body over 1 MB, or an upload over a limit the endpoint documents as `413`. Some uploads over their limit get `400` instead, as their notes say | `{ "error": "Body too large" }` |
 | `415` | The file is not the image type the endpoint takes | `{ "error": "A thumbnail is a JPEG" }` |
 | `416` | A `Range` request for a flow run video is outside the file. The response has a `Content-Range: bytes */<size>` header | (no body) |
 | `429` | Too many failed sign-ins, with a `Retry-After` header. Only `POST /auth/login` returns it | `{ "error": "Too many attempts. Try again later." }` |
@@ -236,7 +236,7 @@ Fields:
   password      string  required (min 8 chars)
   display_name  string  optional
 File:
-  avatar        file    optional (PNG or JPEG, max 2 MiB)
+  avatar        file    optional (PNG or JPEG, max 2 MB)
 ```
 
 **Response `200`**
@@ -247,7 +247,7 @@ File:
 
 The account gets the role and email from the invitation, and the invitation is marked as used. Without `display_name`, the display name is the part of the email before `@`, or `User` for an invitation without an email. An avatar in another format is ignored without an error.
 
-An invitation never changes an existing account: when the invitation's email already has one, the request returns `409 { "error": "This email already has an account. Sign in instead." }`. An expired, used or unknown token returns `410`. An avatar over 2 MiB returns `400 { "error": "Max 2MB for avatar" }`. More than 8 fields, a field over 16 KiB or more than one file returns `413 { "error": "Body too large" }`.
+An invitation never changes an existing account: when the invitation's email already has one, the request returns `409 { "error": "This email already has an account. Sign in instead." }`. An expired, used or unknown token returns `410`. An avatar over 2 MB returns `400 { "error": "Max 2MB for avatar" }`. More than 8 fields, a field over 16 KB or more than one file returns `413 { "error": "Body too large" }`.
 
 ## Password reset
 
@@ -481,7 +481,7 @@ File:
   file          file     required (any field name is accepted)
 ```
 
-An iOS build is a `.zip` holding a `.app` folder (`.app.zip`), or a `.tar.gz` / `.tgz` simulator build. An Android build is an `.apk`. The relay reads the platform from the file type, not from `platform`. The file is at most 500 MiB by default (`TAPFLOW_MAX_BUILD_BYTES` changes it).
+An iOS build is a `.zip` holding a `.app` folder (`.app.zip`), or a `.tar.gz` / `.tgz` simulator build. An Android build is an `.apk`. The relay reads the platform from the file type, not from `platform`. The file is at most 500 MB by default (`TAPFLOW_MAX_BUILD_BYTES` changes it).
 
 ::: warning iOS builds
 `.ipa` files are not supported. Upload `.app.zip`, or the `.tar.gz` / `.tgz` a cloud simulator build produces. Build `.app.zip` with `xcodebuild -sdk iphonesimulator` and zip the `.app` folder.
@@ -781,7 +781,7 @@ Fields:
   build_id  integer  required
   body      string   optional (required when no image is attached)
 File:
-  attachment  image  optional (PNG, JPEG or WebP; 5 MiB by default)
+  attachment  image  optional (PNG, JPEG or WebP; 5 MB by default)
 ```
 
 Every role can post, Viewer included. A comment needs a non-blank `body`, an image, or both. The relay keeps an attachment only if its part's `Content-Type` is PNG, JPEG or WebP and its bytes are a whole file of that kind. Any other attachment is dropped: the comment is saved without it when it has a `body`, and refused with `400` when it does not. An image over the size limit refuses the whole comment. Only the first file part is kept as the attachment.
@@ -801,7 +801,7 @@ Every role can post, Viewer included. A comment needs a non-blank `body`, an ima
 
 Errors:
 
-- `400` when `build_id` is missing, when there is neither a `body` nor a kept image (a comment whose only content was a dropped attachment included), and when the image is over the limit (5 MiB by default, `TAPFLOW_MAX_COMMENT_BYTES`).
+- `400` when `build_id` is missing, when there is neither a `body` nor a kept image (a comment whose only content was a dropped attachment included), and when the image is over the limit (5 MB by default, `TAPFLOW_MAX_COMMENT_BYTES`).
 - `404` for an unknown build.
 - `507` when the relay host's disk is too full to store the image.
 
@@ -966,7 +966,7 @@ Content-Type: multipart/form-data
 Fields:
   display_name  string  optional
 File:
-  avatar        image   optional (PNG or JPEG, at most 2 MiB)
+  avatar        image   optional (PNG or JPEG, at most 2 MB)
 ```
 
 `display_name` is trimmed, and a blank one removes the display name. An avatar of another type is ignored.
@@ -977,7 +977,7 @@ File:
 { "ok": true }
 ```
 
-Returns `400` when neither field is sent or the avatar is over 2 MiB, and `507` when the relay host's disk is too full to store the avatar.
+Returns `400` when neither field is sent or the avatar is over 2 MB, and `507` when the relay host's disk is too full to store the avatar.
 
 ### `PATCH /api/v1/me/preferences`
 
@@ -1035,9 +1035,9 @@ Content-Type: multipart/form-data
 Fields:
   team_name                  string   optional
   video_pass_retention_days  integer  optional (0–365; days passed flows' videos are kept)
-  video_storage_cap_mb       integer  optional (100–10485760; storage for videos in MiB)
+  video_storage_cap_mb       integer  optional (100–10485760; storage for videos in MB)
 File:
-  logo                       image    optional (PNG or JPEG, at most 2 MiB)
+  logo                       image    optional (PNG or JPEG, at most 2 MB)
 ```
 
 `team_name` is trimmed, and a blank one is ignored. A logo of another type is ignored.
@@ -1048,7 +1048,7 @@ File:
 { "ok": true }
 ```
 
-Returns `400` when a `video_*` field is not a whole number in its range or the logo is over 2 MiB, and `507` when the relay host's disk is too full to store the logo.
+Returns `400` when a `video_*` field is not a whole number in its range or the logo is over 2 MB, and `507` when the relay host's disk is too full to store the logo.
 
 ## Recordings
 
@@ -1078,7 +1078,7 @@ The relay takes one file per request. A recording can be listed and downloaded f
 Errors:
 
 - `400` (plain text) when there is no file.
-- `413` when the file is over the limit, 2 GiB by default (`TAPFLOW_MAX_RECORDING_BYTES`).
+- `413` when the file is over the limit, 2 GB by default (`TAPFLOW_MAX_RECORDING_BYTES`).
 - `507` when the relay host's disk is too full to store the file.
 
 ### `GET /api/v1/recordings`
@@ -1132,7 +1132,7 @@ Only the user who created a run can write to it. A run created with a PAT takes 
 - `403` `Only the run that created this record may write to it` for a credential the rule above does not allow.
 - `409` `Run already finished` once the runner has sent `finish`. A run the relay closed (`finishedBy: "relay"`) still takes run writes, `finish` included.
 
-JSON bodies are capped at 1 MiB, and a body that is not a JSON object gets `400`. The video `open` and `end` bodies are capped at 16 KiB instead.
+JSON bodies are capped at 1 MB, and a body that is not a JSON object gets `400`. The video `open` and `end` bodies are capped at 16 KB instead.
 
 A run with a build is deleted with that build. A run created without one is deleted by the relay's daily cleanup once 7 days have passed since it was created.
 
@@ -1255,7 +1255,7 @@ The body is the image bytes as they are. The relay tells PNG from JPEG by the fi
 { "ok": true }
 ```
 
-A flow not reported yet gets `404` `Report the flow before its screenshot`, and a skipped flow gets `409` `A skipped flow has no screenshot`. A body over 5 MiB gets `413`, a body that is not a PNG or JPEG gets `415`, and a full relay disk gets `507`. For `413`, `415` and `507`, the relay records the reason on the flow as `screenshotNote`, unless the flow already has a screenshot.
+A flow not reported yet gets `404` `Report the flow before its screenshot`, and a skipped flow gets `409` `A skipped flow has no screenshot`. A body over 5 MB gets `413`, a body that is not a PNG or JPEG gets `415`, and a full relay disk gets `507`. For `413`, `415` and `507`, the relay records the reason on the flow as `screenshotNote`, unless the flow already has a screenshot.
 
 ### `POST /api/v1/runs/:id/finish`
 
@@ -1374,7 +1374,7 @@ Writes follow the same rules as the [run endpoints](#runs), with two differences
 The relay removes videos in two cases. Both apply only to videos that have ended, on runs that have finished:
 
 - A passed flow's video is removed once it is older than the retention window (default 3 days).
-- When storage is full, the relay removes videos to make room: passed flows' videos first, oldest first, then the others, oldest first. Storage is full when the videos would pass the storage cap (default 20480 MiB), or when the relay host's free disk space would drop below 1 GiB or 10% of the disk, whichever is larger.
+- When storage is full, the relay removes videos to make room: passed flows' videos first, oldest first, then the others, oldest first. Storage is full when the videos would pass the storage cap (default 20480 MB, that is 20 GB), or when the relay host's free disk space would drop below 1 GB or 10% of the disk, whichever is larger.
 
 The retention window and the storage cap are [team settings](#settings). The disk floor is fixed.
 
@@ -1384,7 +1384,7 @@ Open a flow's video.
 
 **Auth:** cookie or PAT (`builds:write`) · **Role:** Admin, Developer or QA
 
-The body is the video's metadata as a JSON object, up to 16 KiB. `formatVersion` must be `1`. The rest is the runner's, stored as given.
+The body is the video's metadata as a JSON object, up to 16 KB. `formatVersion` must be `1`. The rest is the runner's, stored as given.
 
 **Response `201`**
 
@@ -1392,7 +1392,7 @@ The body is the video's metadata as a JSON object, up to 16 KiB. `formatVersion`
 { "ok": true, "nextSeq": 0 }
 ```
 
-Opening a video that is already open answers `200` with the `nextSeq` to send next. A video ended with `end`, or no longer kept, gets `409` `Video already ended`. A video that counts as ended only because the relay closed its run (`runner-lost`) still answers `200` here, but its chunks get `409`. Once the runner finished the run more than 120 seconds ago (`truncated`), opening the video and sending chunks both get `409` `Run already finished`. A body over 16 KiB gets `413` `Video metadata too large`, and a `formatVersion` other than `1` gets `400` `Unsupported video format version`.
+Opening a video that is already open answers `200` with the `nextSeq` to send next. A video ended with `end`, or no longer kept, gets `409` `Video already ended`. A video that counts as ended only because the relay closed its run (`runner-lost`) still answers `200` here, but its chunks get `409`. Once the runner finished the run more than 120 seconds ago (`truncated`), opening the video and sending chunks both get `409` `Run already finished`. A body over 16 KB gets `413` `Video metadata too large`, and a `formatVersion` other than `1` gets `400` `Unsupported video format version`.
 
 ### `POST /api/v1/runs/:id/flows/:idx/video/chunks/:seq`
 
@@ -1400,7 +1400,7 @@ Send chunk `seq`, from 0 to 10000.
 
 **Auth:** cookie or PAT (`builds:write`) · **Role:** Admin, Developer or QA
 
-The body is the chunk's bytes as they are, from 1 byte up to 8 MiB.
+The body is the chunk's bytes as they are, from 1 byte up to 8 MB.
 
 ```
 Headers:
@@ -1422,8 +1422,8 @@ These three errors carry a `reason`:
 
 | Status | `reason` | When | Ends the video |
 |---|---|---|---|
-| `413` | `chunk-too-large` | The chunk is over 8 MiB | No |
-| `413` | `size-limit` | The chunk would take the flow's video past 100 MiB | Yes |
+| `413` | `chunk-too-large` | The chunk is over 8 MB | No |
+| `413` | `size-limit` | The chunk would take the flow's video past 100 MB | Yes |
 | `507` | `storage-full` | The relay could not make room for the chunk | Yes |
 
 ### `POST /api/v1/runs/:id/flows/:idx/video/end`
@@ -1444,7 +1444,7 @@ Body (JSON):
 { "ok": true }
 ```
 
-A flow with no open video gets `404` `No video for this flow`. Any other `reason` gets `400` `Unknown end reason`. A body over 16 KiB gets `413`.
+A flow with no open video gets `404` `No video for this flow`. Any other `reason` gets `400` `Unknown end reason`. A body over 16 KB gets `413`.
 
 ### `GET /api/v1/runs/:id/flows/:idx/video/index`
 
@@ -1643,7 +1643,7 @@ For elements read from `ui-tree`, check whether a touch reaches each one, and ge
 
 ```
 Body (JSON):
-  targets  array  required  (1 to 64 targets, body at most 64 KiB) Elements as ui-tree returned them: [{ role, label, frame, identifier?, rawRole? }]
+  targets  array  required  (1 to 64 targets, body at most 64 KB) Elements as ui-tree returned them: [{ role, label, frame, identifier?, rawRole? }]
 ```
 
 ```json
@@ -1671,7 +1671,7 @@ One result per target, in order:
 - **Android:** both are in the same space as `ui-tree` frames, the screen as Android draws it.
 - **iOS:** `point` is in the space a touch is sent in, the device's portrait screen. `frame` is in the same space as `ui-tree` frames, the app's interface as drawn. When `interfaceTurn` is not `0`, the two are in different spaces, so send `point` as it is and do not compare it with `frame`.
 
-The timeout is 15 seconds plus 0.3 seconds per target. A malformed body or a `targets` list that is empty gets `400`, and a body over 64 KiB gets `413`. When the session's agent is an older version without this endpoint, the answer is `200` with every target `unknown` instead of `502`, even when that agent is offline. When an agent answers for a different number of elements, every target is `unknown`.
+The timeout is 15 seconds plus 0.3 seconds per target. A malformed body or a `targets` list that is empty gets `400`, and a body over 64 KB gets `413`. When the session's agent is an older version without this endpoint, the answer is `200` with every target `unknown` instead of `502`, even when that agent is offline. When an agent answers for a different number of elements, every target is `unknown`.
 
 ## Flow Capture
 
@@ -1721,7 +1721,7 @@ Keep a picture of the screen as an input began, for an input already captured. T
 
 **Auth:** cookie
 
-The body is a JPEG of at most 16 KiB.
+The body is a JPEG of at most 16 KB.
 
 **Response `201`**
 
@@ -1736,7 +1736,7 @@ When the picture is not kept, the response is `200` with `{ "kept": false, "reas
 - `typed`: the input began within 2 seconds after typing (a character key, typed text, or a touch on the on-screen keyboard), unless the field reads taken during that typing all say the field is not a password field.
 - `full`: the relay has no room left for pictures. Over a capture's own limit, its oldest pictures are dropped first.
 
-Other errors: `404` when no steps are captured for you on this session, `409` when no captured input has that `requestId` yet or a keyboard or field read it waits on is still out (send it again shortly), `413` for a body over 16 KiB, and `415` for one that is not a JPEG.
+Other errors: `404` when no steps are captured for you on this session, `409` when no captured input has that `requestId` yet or a keyboard or field read it waits on is still out (send it again shortly), `413` for a body over 16 KB, and `415` for one that is not a JPEG.
 
 ### `GET /api/v1/sessions/:sessionId/capture/snapshot/thumbnails/:requestId`
 

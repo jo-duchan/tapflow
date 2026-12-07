@@ -580,9 +580,8 @@ export class RelayServer {
     // itself may take up to 10s before it errors out.
     this.uiTreeTimeoutMs = options.uiTreeTimeoutMs ?? 15_000
     this.corsAllowed = new Set(options.corsOrigins ?? [])
-    // Constructor option first, then env. It cannot be env-only: `IDLE_TIMEOUT_MS` is read at module
-    // load, which is why no test can set it, and the tests that need a different window here run in
-    // the same process as the default.
+    // Constructor option first, then env. The tests that need a different window here run in the
+    // same process as the default, so they pass the option rather than changing the env.
     // Validated, not just parsed, and blank treated as unset rather than as a number. Three ways
     // this silently switches the feature off if read naively: `parseInt('15s')` is 15 — and the
     // documented default reads "15000 (15 s)", so that is the typo the docs invite; a non-numeric

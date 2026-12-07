@@ -59,6 +59,8 @@ Three variables cannot come from `.env`. Set them in the shell or the service's 
 
 ### Relay {#relay-variables}
 
+Byte sizes in these tables are binary: 1 MB is 1,048,576 bytes, and 1 GB is 1,024 MB.
+
 | Variable | Config key | Default | Description |
 |----------|------------|---------|-------------|
 | `TAPFLOW_PORT` | `local.port` | `4000` | Server port |
@@ -66,15 +68,15 @@ Three variables cannot come from `.env`. Set them in the shell or the service's 
 | `JWT_SECRET` | — | generated on first start | Secret key that signs login sessions. When unset, the relay generates one and keeps it in the data directory (`jwt-secret`). A value you set must be at least 32 characters; a shorter one, an empty `JWT_SECRET=` line included, stops every `tapflow` command. When to set it is in [JWT_SECRET](/operate/configure#jwt-secret). |
 | `TAPFLOW_TRUSTED_PROXIES` | — | empty | Comma-separated IPs of trusted reverse proxies (e.g. `127.0.0.1,::1`). Set it when the relay runs behind a same-host reverse proxy, so it reads the real client IP from `X-Forwarded-For` instead of the proxy's address. Empty turns forwarded-header parsing off. |
 | `TAPFLOW_BUILD_TTL_DAYS` | — | `7` | Days a build is kept after its deletion is scheduled, before its files and record are purged. Deletion is scheduled by hand; marking a build **Done** does not delete it. |
-| `TAPFLOW_MAX_BUILD_BYTES` | — | `524288000` (500 MiB) | Maximum build upload size (bytes). |
+| `TAPFLOW_MAX_BUILD_BYTES` | — | `524288000` (500 MB) | Maximum build upload size (bytes). |
 | `TAPFLOW_MAX_UNPACKED_BYTES` | — | 4× the upload limit | Maximum unpacked size of an iOS `.tar.gz` build (bytes). |
-| `TAPFLOW_MAX_COMMENT_BYTES` | — | `5242880` (5 MiB) | Maximum size of a comment's image attachment (bytes). |
-| `TAPFLOW_MAX_RECORDING_BYTES` | — | `2147483648` (2 GiB) | Maximum size of a session recording file (bytes). A recording whose file is larger is not kept. The dashboard records a session into one file, roughly 1 GB an hour. |
-| `TAPFLOW_MIN_FREE_DISK_BYTES` | — | `1073741824` (1 GiB) | Minimum free space an upload must leave on the disk (bytes). A build, recording, comment attachment, profile or team image, or flow run screenshot that would take the disk below this is refused with `507`, and what was written is removed. By default the database is on the same disk, so uploads that filled it would stop sign-in and writes too. `0` turns the check off. |
+| `TAPFLOW_MAX_COMMENT_BYTES` | — | `5242880` (5 MB) | Maximum size of a comment's image attachment (bytes). |
+| `TAPFLOW_MAX_RECORDING_BYTES` | — | `2147483648` (2 GB) | Maximum size of a session recording file (bytes). A recording whose file is larger is not kept. The dashboard records a session into one file, roughly 1 GB an hour. |
+| `TAPFLOW_MIN_FREE_DISK_BYTES` | — | `1073741824` (1 GB) | Minimum free space an upload must leave on the disk (bytes). A build, recording, comment attachment, profile or team image, or flow run screenshot that would take the disk below this is refused with `507`, and what was written is removed. By default the database is on the same disk, so uploads that filled it would stop sign-in and writes too. `0` turns the check off. |
 | `IDLE_TIMEOUT_MS` | — | `300000` (5 min) | Milliseconds a session waits for its browser to reconnect after the tab closes or the connection drops, before the device shuts down. Leaving the device screen in the dashboard ends the session at once. Set it in the shell or the service's environment, not in `.env`, as plain digits ([The device shut down](/troubleshooting/streaming#session-ends-automatically)). |
 | `TAPFLOW_RESOURCE_THRESHOLD_PERCENT` | — | `80` | Limit for both CPU use and memory use on a Mac that runs the devices. Above it, new session joins are refused, with one exception each. **CPU**: joins are let in while a device is booting on that Mac, because booting raises CPU use for a while. **Memory**: a person joining a device tapflow has already brought up is let in, so a tester whose connection drops can get back to their device. AI agents are not. |
 | `TAPFLOW_MAX_AUTOMATED_DEVICES` | — | half the Mac's memory in GB, 1 to 8, once an agent on that Mac has reported it | How many devices flow runs and AI agents may keep running on one Mac. An Android emulator counts as two. When a run needs a new one past this, the relay shuts down the longest-running device that automation started and nobody is using; if every one is in use, the run waits. While the Mac's memory is critically short, each run turned away for it also shuts down one such idle device. Devices a person started are never counted or shut down. |
-| `TAPFLOW_WS_BACKPRESSURE_BYTES` | — | `1048576` (1 MiB) | Buffered bytes past which a socket's video frames are dropped. The relay applies it to each browser socket, and the agent to its own stream socket. |
+| `TAPFLOW_WS_BACKPRESSURE_BYTES` | — | `1048576` (1 MB) | Buffered bytes past which a socket's video frames are dropped. The relay applies it to each browser socket, and the agent to its own stream socket. |
 | `TAPFLOW_AGENT_GRACE_MS` | — | `15000` (15 s) | Milliseconds a session stays alive after its agent's connection drops, waiting for the agent to reconnect. Meanwhile the open tab says it is waiting, and the device is not offered to anyone else. `0` ends the session the moment the agent's socket closes. An empty value uses the default; a non-numeric or negative one uses it and logs a warning at startup. |
 | `TAPFLOW_CLOUDFLARE_TOKEN` | — | empty | Cloudflare API token for certificates when `tls.dnsProvider` is `cloudflare`. |
 | `TAPFLOW_VERCEL_TOKEN` | — | empty | Vercel API token for certificates when `tls.dnsProvider` is `vercel`. |
