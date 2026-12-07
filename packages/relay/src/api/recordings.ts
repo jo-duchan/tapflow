@@ -1,5 +1,6 @@
 import http from 'http'
 import fs from 'fs'
+import { pipeline } from 'stream'
 import { pipeUpload, unlinkSafe, StorageFullError } from '../lib/uploads.js'
 import path from 'path'
 import { randomUUID } from 'crypto'
@@ -170,7 +171,8 @@ export function handleDownloadRecording(
     'Content-Length': stat.size,
     'Content-Disposition': `attachment; filename="${filename}"`,
   })
-  fs.createReadStream(filePath).pipe(res)
+  // .pipe() does not pass a read error on: a file purged or unreadable after the stat would crash the relay.
+  pipeline(fs.createReadStream(filePath), res, () => {})
 }
 
 export function purgeExpiredRecordings(recordingsDir: string): void {
