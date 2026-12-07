@@ -13,7 +13,7 @@ export const PLATFORM_IOS = 2
 export const PLATFORM_IOSSIMULATOR = 7
 
 type Thin = {
-  /** `LC_BUILD_VERSION`'s platform; omitted, the slice carries `LC_VERSION_MIN_IPHONEOS` instead, as pre-Xcode 10. */
+  /** `LC_BUILD_VERSION`'s platform; omitted, the slice carries `LC_VERSION_MIN_IPHONEOS`, as below iOS 12. */
   platform?: number
   cpu?: 'arm64' | 'x86_64'
   /** Build a 32-bit header (MH_MAGIC) instead of a 64-bit one. */

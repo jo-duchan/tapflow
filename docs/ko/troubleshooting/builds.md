@@ -32,7 +32,7 @@ description: "릴레이가 업로드를 거부한 이유와 변경할 사항, �
 
 ## iOS 빌드가 업로드되지만 열리지 않음 {#ios-build-does-not-open}
 
-릴레이의 업로드 검사는 앱 실행 파일에서 빌드 대상 플랫폼을 읽고 시뮬레이터용 코드가 없는 빌드를 거부합니다. Xcode 10 이전에 만든 빌드나 앱으로 인식할 수 없는 파일에서는 플랫폼을 읽을 수 없어 검사하지 않고 통과시킵니다. 이런 빌드는 업로드되지만 시뮬레이터에서 열리지 않습니다. 빌드가 업로드되지만 시뮬레이터에서 열리지 않으면 `-sdk iphonesimulator`로 빌드했는지 확인하세요.
+릴레이의 업로드 검사는 앱 실행 파일에서 각 슬라이스의 빌드 대상 플랫폼을 읽고 시뮬레이터용 슬라이스가 하나도 없으면 빌드를 거부합니다. 배포 대상(deployment target)이 iOS 12 미만인 빌드나 앱으로 인식할 수 없는 파일은 플랫폼을 읽을 수 없어 검사하지 않고 통과시킵니다. 이런 빌드는 업로드되지만 시뮬레이터에서 열리지 않을 수 있습니다. 빌드가 업로드되지만 시뮬레이터에서 열리지 않으면 `-sdk iphonesimulator`로 빌드했는지 확인하세요.
 
 ## 앱이 설치되지 않음(`INSTALL_FAILED_NO_MATCHING_ABIS`) {#install-failed-no-matching-abis-—-apk-not-compatible-with-apple-silicon-emulator}
 

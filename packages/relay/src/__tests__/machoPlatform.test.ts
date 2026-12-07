@@ -25,7 +25,7 @@ describe('machoHasSimulatorSlice', () => {
       expect(machoHasSimulatorSlice(thinMacho({ platform: PLATFORM_IOS, bits32: true }))).toBe(false)
     })
 
-    it('cannot tell a build without LC_BUILD_VERSION (pre-Xcode 10), so it does not reject it', () => {
+    it('cannot tell a build without LC_BUILD_VERSION (deployment target below iOS 12), so it does not reject it', () => {
       expect(machoHasSimulatorSlice(thinMacho({}))).toBeNull()
     })
   })

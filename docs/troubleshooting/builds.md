@@ -30,7 +30,7 @@ The relay answers a refused upload with an error message. The dashboard shows it
 
 ## An iOS build uploads but does not open {#ios-build-does-not-open}
 
-The relay's upload check reads the platform the build was made for from the app's executable, and refuses a build with no code for the simulator. It cannot read the platform from a build made before Xcode 10, or from a file it does not recognize as an app, so it lets such a build through: the build uploads, and opening it on a simulator fails. If a build uploads but will not open on a simulator, check that it was built with `-sdk iphonesimulator`.
+The relay's upload check reads the platform each slice of the app's executable was built for, and refuses the build when none of them is for the simulator. It cannot read the platform of a build with a deployment target below iOS 12, or of a file it does not recognize as an app, so it lets such a build through: the build uploads, and opening it on a simulator may fail. If a build uploads but will not open on a simulator, check that it was built with `-sdk iphonesimulator`.
 
 ## The app fails to install: `INSTALL_FAILED_NO_MATCHING_ABIS` {#install-failed-no-matching-abis-—-apk-not-compatible-with-apple-silicon-emulator}
 

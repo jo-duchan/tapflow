@@ -2,9 +2,12 @@
  * Tells an iOS simulator build from a device build by reading the Mach-O header of its executable (#1338).
  *
  * Checking the CPU type cannot do this: an Apple Silicon simulator slice and a device slice are both arm64. What
- * separates them is the platform field of the `LC_BUILD_VERSION` load command, which the linker writes into every
- * slice â€” PLATFORM_IOSSIMULATOR (7) for a simulator build, PLATFORM_IOS (2) for a device build. Reading it here
- * also means the check needs no `lipo`, so it runs on Linux and Docker relays, where it used to be skipped.
+ * separates them is the platform field of the `LC_BUILD_VERSION` load command: PLATFORM_IOSSIMULATOR (7) for a
+ * simulator build, PLATFORM_IOS (2) for a device build. The linker writes it for a deployment target of iOS 12 or
+ * later; below that, even a current Xcode writes LC_VERSION_MIN_IPHONEOS instead, which names no platform.
+ *
+ * Reading the platform also means the check needs no `lipo`, so it runs on Linux and Docker relays, where it used
+ * to be skipped.
  *
  * The input is an upload, so it is hostile: every offset is checked against the buffer before it is read, and
  * anything that does not parse makes the slice unknown rather than throwing.
@@ -37,8 +40,9 @@ function u32(buf: Buffer, at: number, littleEndian: boolean): number {
 }
 
 /**
- * The platform of one thin Mach-O slice, read from `LC_BUILD_VERSION`. A slice without that command (built before
- * Xcode 10, which wrote LC_VERSION_MIN_* instead) is unknown rather than a device build.
+ * The platform of one thin Mach-O slice, read from `LC_BUILD_VERSION`. A slice without that command (a deployment
+ * target below iOS 12, for which the linker writes LC_VERSION_MIN_IPHONEOS instead) is unknown rather than a device
+ * build.
  */
 function sliceKind(slice: Buffer): SliceKind {
   // Apple's targets are all little-endian, so a byte-swapped header (MH_CIGAM) is not a build the relay can run.
@@ -85,8 +89,8 @@ function fatSlices(buf: Buffer, is64: boolean): Buffer[] | null {
 
 /**
  * Whether the executable has a slice built for the iOS simulator: true if any slice is one, false if every slice
- * is known to be built for something else (a device), and null when that cannot be told â€” not a Mach-O, truncated,
- * or a slice with no `LC_BUILD_VERSION`. Null skips the check, as a missing `lipo` used to.
+ * is known to be built for something else (a device), and null when that cannot be told (not a Mach-O, truncated,
+ * or a slice with no `LC_BUILD_VERSION`). Null skips the check, as a missing `lipo` used to.
  */
 export function machoHasSimulatorSlice(binary: Buffer): boolean | null {
   const magic = u32(binary, 0, false)
