@@ -238,6 +238,9 @@ export async function restore(translated, page, src = repoSources) {
     if (own.some((l) => l.trim())) { keptText.set(b, own.join('\n')); kept.push(b) }
   })
   const content = kept.map((b) => keptText.get(b) ?? slice(n, b))
+  // A kept anchor-only block (one EN gained) is in `kept` but is not content: a copied anchor just before it belongs
+  // before the content block after it, so two KO anchors split only by a new one still agree on their place.
+  const contentAt = (i) => { while (i < kept.length && isAnchorBlock(n, kept[i])) i++; return i }
   let place = before
   // Position k is a guess at the same block: same block count and EN headings in the same order. It is wrong when
   // EN reordered paragraphs inside a section, so wherever the translation carries an anchor (copied below), that
@@ -270,7 +273,7 @@ export async function restore(translated, page, src = repoSources) {
       // translation (two anchors swapped, or a block whose anchors EN split apart). Picking one would move an anchor
       // silently, and apply cannot see it because the ids and the count still match, so stop and say where.
       const marks = [...idsIn(slice(o, b)), ...(parallel ? (enBefore.get(kk) ?? []) : [])].filter((id) => copied.has(id))
-      const spots = [...new Set(marks.map((id) => copied.get(id)))]
+      const spots = [...new Set(marks.map((id) => contentAt(copied.get(id))))]
       if (spots.length > 1) throw new Error(`${page}: the translation puts the anchors of the <a id> block at KO line ${b.start + 1} (${marks.join(', ')}) in different places; place them by hand`)
       if (spots.length) { place.set(spots[0], [...(place.get(spots[0]) ?? []), slice(o, b)]); return }
       if (sameShape) { place.set(kk, [...(place.get(kk) ?? []), slice(o, b)]); return }

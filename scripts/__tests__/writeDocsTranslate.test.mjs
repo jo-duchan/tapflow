@@ -14,6 +14,7 @@
 // dropped (the own-id case). The reorder case: the copied-anchor position ignored when the shape held. The mixed
 // block case: an anchor block kept whole when one of its ids is new.
 // The two conflict cases: the agreement check removed (each then returns a page with a moved anchor).
+// The split-by-a-new-anchor case: copied positions compared without contentAt.
 import { describe, it, expect, vi } from 'vitest'
 import { readFileSync, readdirSync, statSync } from 'node:fs'
 import { join, relative } from 'node:path'
@@ -136,6 +137,15 @@ describe('restore, an existing page', () => {
     await expect(restore(translated, 'zz/w', mem({ en: enNow, enHead, koHead }))).rejects.toThrow(/in different places/)
   })
 
+  it('keeps two KO anchors together when a new EN anchor sits between their copies', async () => {
+    const enHead = { 'zz/u': '# U\n\n## S\n\n<a id="x"></a>\n<a id="y"></a>\n\nA.\n' }
+    const enNow = { 'zz/u': '# U\n\n## S\n\nZ.\n\n<a id="x"></a>\n\n<a id="new"></a>\n\n<a id="y"></a>\n\nA.\n' }
+    const koHead = { 'zz/u': '# U\n\n## 에스 {#s}\n\n<a id="_x"></a>\n<a id="_y"></a>\n\n가.\n' }
+    const translated = '# U\n\n## 에스 {#s}\n\n제트.\n\n<a id="x"></a>\n\n<a id="new"></a>\n\n<a id="y"></a>\n\n가.\n'
+    expect(await restore(translated, 'zz/u', mem({ en: enNow, enHead, koHead }))).toBe(
+      '# U\n\n## 에스 {#s}\n\n제트.\n\n<a id="new"></a>\n\n<a id="_x"></a>\n<a id="_y"></a>\n\n가.\n')
+  })
+
   it('stops when the anchors of one KO block end up in different places', async () => {
     const enHead = { 'zz/v': '# V\n\n## S\n\n<a id="x"></a>\n<a id="y"></a>\n\nA.\n\nB.\n' }
     const enNow = { 'zz/v': '# V\n\n## S\n\n<a id="y"></a>\n\nA.\n\n<a id="x"></a>\n\nB.\n' }
@@ -150,7 +160,7 @@ describe('restore, an existing page', () => {
     const koHead = { 'zz/x': '# X\n\n## 에스 {#s}\n\n가.\n\n<a id="_k"></a>\n\n나.\n' }
     const translated = '# X\n\n## 에스 {#s}\n\n가.\n\n가2.\n\n<a id="old"></a>\n<a id="new"></a>\n\n나.\n'
     expect(await restore(translated, 'zz/x', mem({ en: enNow, enHead, koHead }))).toBe(
-      '# X\n\n## 에스 {#s}\n\n가.\n\n가2.\n\n<a id="_k"></a>\n\n<a id="new"></a>\n\n나.\n')
+      '# X\n\n## 에스 {#s}\n\n가.\n\n가2.\n\n<a id="new"></a>\n\n<a id="_k"></a>\n\n나.\n')
   })
 
   it('keeps a moved-anchors block EN gained, and leaves blank lines inside code alone on a new page', async () => {
