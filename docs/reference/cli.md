@@ -88,7 +88,7 @@ tapflow setup android
 |--------|-------------|
 | `[platform]` | `ios` or `android`. Omitted: iOS on macOS, Android when `adb` is found. On macOS or Windows without `adb`, an interactive terminal is asked whether to set up Android too. |
 
-Setup asks before each install, and only in an interactive terminal (stdin and stdout both terminals). Anywhere else it installs nothing and lists what is missing. On macOS and Linux it installs Homebrew first when it is missing; on Windows it does not use Homebrew.
+Setup asks before installing Homebrew, the JDK, an iOS simulator runtime and the network filter, before the Xcode steps that need sudo, before requesting audio permission, and before creating Android emulators, and installs only in an interactive terminal (stdin and stdout both terminals). The Android SDK tools and packages are installed without asking, and their licenses accepted. Anywhere else it installs nothing and lists what is missing. On macOS and Linux it installs Homebrew first when it is missing; on Windows it does not use Homebrew.
 
 - **iOS**: opens the App Store page for Xcode and waits, then selects Xcode, accepts the license and runs its first launch (`sudo`), downloads an iOS simulator runtime, asks for the audio recording permission, and installs the network filter.
 - **Android on macOS and Linux**: installs a JDK, installs an SDK at `~/Library/Android/sdk` (command-line tools, platform-tools, the emulator and a system image, without Android Studio), and creates the AVDs `tapflow-compact`, `tapflow-phone`, `tapflow-large` and `tapflow-tablet`. When any AVD already exists, it creates none.

@@ -82,6 +82,9 @@ tapflow start
 1. 터널의 공개 주소가 있으면 그 주소
 2. `relay.url`(`TAPFLOW_RELAY_URL`)이 `localhost`가 아닌 주소로 설정되어 있으면 그 주소
 3. 릴레이 호스트에서 `localhost`로 대시보드를 열었다면 릴레이 호스트의 LAN 주소
+4. 그 밖의 경우에는 대시보드를 연 주소
+
+이메일로 보내는 초대는 1번과 2번만 쓰며 둘 다 없으면 `localhost`를 가리킵니다.
 
 LAN 주소를 직접 찾으려면 릴레이 호스트에서 확인하세요. Mac에서는 **System Settings → Network**에서 확인할 수 있습니다.
 

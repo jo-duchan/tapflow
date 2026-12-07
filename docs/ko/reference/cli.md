@@ -87,7 +87,7 @@ tapflow setup android
 |--------|-------------|
 | `[platform]` | `ios` 또는 `android`. 생략하면 macOS에서는 iOS를, `adb`를 찾으면 Android를 설정합니다. macOS 또는 Windows에서 `adb`가 없으면 대화형 터미널에서 Android도 설정할지 묻습니다. |
 
-각 항목을 설치하기 전에 묻고 대화형 터미널에서만 설치합니다(stdin과 stdout이 모두 터미널인 경우). 그 밖의 환경에서는 아무것도 설치하지 않고 빠진 항목을 나열합니다. macOS와 Linux에서는 Homebrew가 없으면 먼저 설치하며 Windows에서는 Homebrew를 사용하지 않습니다.
+Homebrew, JDK, iOS 시뮬레이터 런타임, 네트워크 필터를 설치하기 전, sudo가 필요한 Xcode 단계와 오디오 권한 요청 전, Android 에뮬레이터를 만들기 전에 묻고 대화형 터미널에서만 설치합니다(stdin과 stdout이 모두 터미널인 경우). Android SDK 도구와 패키지는 묻지 않고 설치하며 라이선스에도 자동으로 동의합니다. 그 밖의 환경에서는 아무것도 설치하지 않고 빠진 항목을 나열합니다. macOS와 Linux에서는 Homebrew가 없으면 먼저 설치하며 Windows에서는 Homebrew를 사용하지 않습니다.
 
 - **iOS**: Xcode의 App Store 페이지를 열고 기다린 뒤 Xcode를 선택하고 라이선스에 동의하며 최초 실행을 마칩니다(`sudo`). 이어서 iOS 시뮬레이터 런타임을 다운로드하고 오디오 녹음 권한을 요청하며 네트워크 필터를 설치합니다.
 - **Android(macOS, Linux)**: JDK를 설치하고 `~/Library/Android/sdk`에 SDK를 설치합니다. SDK에는 명령줄 도구, platform-tools, 에뮬레이터, 시스템 이미지가 포함되며 Android Studio는 포함되지 않습니다. 이어서 `tapflow-compact`, `tapflow-phone`, `tapflow-large`, `tapflow-tablet` AVD를 만듭니다. AVD가 하나라도 이미 있으면 만들지 않습니다.

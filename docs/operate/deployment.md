@@ -76,6 +76,9 @@ Teammates open `http://<relay LAN address>:4000` in a browser, with nothing to i
 1. The tunnel's public address, when there is one.
 2. `relay.url` (`TAPFLOW_RELAY_URL`), when it is set to an address other than `localhost`.
 3. The relay host's LAN address, when you opened the dashboard at `localhost` on the relay host.
+4. Otherwise, the address you opened the dashboard at.
+
+An invitation sent by email uses only the first two, and points at `localhost` when neither is set.
 
 To find the LAN address yourself, look on the relay host, in **System Settings → Network** on a Mac.
 
