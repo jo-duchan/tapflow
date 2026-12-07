@@ -30,6 +30,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **Cancelling or dismissing the "Restart this device?" dialog returns keyboard focus to the restart button** (#979). Focus used to drop to the page, so a keyboard user had to tab back from the top.
 - **A recording that cannot be read mid-download no longer stops the relay.** If the file is removed by the purge or is unreadable after it was found, that one download ends and the relay keeps running.
 - **An iOS build made for real devices is refused at upload, on every relay** (#1338). The check asked `lipo` for the build's CPU type, and a device build is `arm64` like a simulator build on an Apple Silicon Mac, so it passed and failed only when someone tried to open it. The relay now reads the platform each slice of the app's executable was built for, and rejects the build with the existing "device-only slices" message when every slice is one it can read and none is for the simulator. The check no longer needs `lipo`, so it also runs on Linux and in Docker, where it was skipped. A build whose platform it cannot read, such as one with a deployment target below iOS 12, is still let through.
 - **A request with a malformed or non-object JSON body now receives `400 {"error":"Invalid JSON"}` on relay routes using `readJson`** (#1362). Unparseable bodies or valid JSON values that are not objects (`null`, arrays, or primitives) read via `readJson` raise `InvalidJsonError`, which `Router.handle` answers with `400` without logging a 500 handler error trace.
