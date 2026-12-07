@@ -266,8 +266,13 @@ export async function restore(translated, page, src = repoSources) {
     o.blocks.forEach((b, i) => {
       if (oSpecial.has(i)) return
       if (!isAnchorBlock(o, b)) { kk++; return }
-      const twin = idsIn(slice(o, b)).find((id) => copied.has(id)) ?? (parallel ? (enBefore.get(kk) ?? []).find((id) => copied.has(id)) : undefined)
-      if (twin !== undefined) { place.set(copied.get(twin), [...(place.get(copied.get(twin)) ?? []), slice(o, b)]); return }
+      // Every marker must agree: KO's own ids and the EN counterparts may sit at different places in the
+      // translation (two anchors swapped, or a block whose anchors EN split apart). Picking one would move an anchor
+      // silently, and apply cannot see it because the ids and the count still match, so stop and say where.
+      const marks = [...idsIn(slice(o, b)), ...(parallel ? (enBefore.get(kk) ?? []) : [])].filter((id) => copied.has(id))
+      const spots = [...new Set(marks.map((id) => copied.get(id)))]
+      if (spots.length > 1) throw new Error(`${page}: the translation puts the anchors of the <a id> block at KO line ${b.start + 1} (${marks.join(', ')}) in different places; place them by hand`)
+      if (spots.length) { place.set(spots[0], [...(place.get(spots[0]) ?? []), slice(o, b)]); return }
       if (sameShape) { place.set(kk, [...(place.get(kk) ?? []), slice(o, b)]); return }
       const j = o.headings.findIndex((h) => h.line >= b.end)
       const at = j === -1 ? -1 : enNow.findIndex((e) => e.id === enOld[j].id)
