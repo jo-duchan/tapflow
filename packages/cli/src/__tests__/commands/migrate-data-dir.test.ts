@@ -175,7 +175,7 @@ describe('cmdMigrateDataDir', () => {
     }
     expect(cfg.local.dataDir).toBe('.tapflow/data')
     expect(output.join('\n')).toContain('Repointed local.dataDir in tapflow.config.json.')
-    expect(warnSpy).toHaveBeenCalledWith(expect.stringContaining('TAPFLOW_DATA_DIR'))
-    expect(output.join('\n')).toContain('TAPFLOW_DATA_DIR')
+    expect(warnSpy).not.toHaveBeenCalled()
+    expect(output.join('\n')).toContain('Warning: TAPFLOW_DATA_DIR')
   })
 })

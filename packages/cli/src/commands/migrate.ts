@@ -60,7 +60,6 @@ export async function runDataDirMigration(): Promise<StepResult> {
       const lines = ['Moved .tapflow-data/ → .tapflow/data/.']
       if (result.configUpdated) lines.push('Repointed local.dataDir in tapflow.config.json.')
       for (const message of result.warnings ?? []) {
-        warn(message)
         lines.push(`Warning: ${message}`)
       }
       if (result.gitignoreUpdated) lines.push('Added the runtime paths to .gitignore.')
