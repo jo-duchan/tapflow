@@ -78,7 +78,7 @@ tapflow init
 tapflow start
 ```
 
-먼저 설치, 설정, 데이터 경로를 출력하고 릴레이와 에이전트가 준비되면 아래와 같은 배너를 표시합니다. `ios` 에이전트가 먼저 시작하며 Xcode가 필요합니다. Android 도구(adb)가 설치되어 있으면 `android` 에이전트도 시작합니다. Android만 설정했다면 `tapflow start --platform android`를 실행하세요. Xcode가 없으면 `ios` 에이전트가 실패하고 `android` 에이전트가 연결되기 전에 `start`가 종료됩니다.
+먼저 설치, 설정, 데이터 경로를 출력하고 릴레이와 에이전트가 준비되면 아래와 같은 배너를 표시합니다. `ios` 에이전트가 먼저 시작하며 Xcode가 필요합니다. `adb`가 `PATH`에 있으면 `android` 에이전트도 시작합니다. Android만 설정했다면 `tapflow start --platform android`를 실행하세요. Xcode가 없으면 `ios` 에이전트가 실패하고 `android` 에이전트가 연결되기 전에 `start`가 종료됩니다.
 
 ```text
   →  Relay started on http://localhost:4000
@@ -167,9 +167,9 @@ tapflow는 파일에서 bundle ID, 버전, 빌드 번호를 읽어 빌드를 해
 3. 이 Mac에서 `localhost`로 대시보드를 연 경우 이 Mac의 LAN 주소.
 4. 그 밖의 경우 대시보드를 연 주소.
 
-3단계에서 HTTPS를 선택했다면 인증서는 도메인용이므로 이 Mac의 LAN 주소에는 맞지 않습니다. **Generate invite link**를 클릭하기 전에 도메인 주소로 대시보드를 열거나 `relay.url`을 도메인으로 설정해 링크가 도메인을 쓰게 하세요.
+3단계에서 HTTPS를 선택했다면 링크가 도메인을 써야 합니다. 인증서는 도메인용이라 보통 이 Mac의 LAN 주소에는 맞지 않습니다. **Generate invite link**를 클릭하기 전에 `relay.url`을 포트를 포함한 도메인으로 설정하고(예: `wss://tapflow.example.com:4000`, [설정 파일](/ko/reference/configuration) 참고) `tapflow start`를 다시 시작하세요.
 
-초대 이메일에는 터널 주소나 `relay.url`만 사용하며 `relay.url`이 `localhost`여도 그대로 씁니다. 둘 다 설정하지 않았거나 `relay.url`이 `localhost`이면 링크가 `localhost`를 가리키므로 팀원이 열 수 없습니다. 이때는 대화상자의 링크를 보내세요.
+초대 이메일에는 터널 주소를 쓰고 터널이 없으면 `relay.url`을 설정된 그대로 씁니다. `localhost`여도 마찬가지입니다. 둘 다 없으면 `localhost`를 씁니다. `localhost` 링크는 팀원이 열 수 없으므로 이때는 대화상자의 링크를 보내세요.
 
 네트워크 밖에 있는 팀원이 릴레이에 접속하려면 터널이 필요합니다. [외부 접속](/ko/operate/external-access)을 참고하세요. 각 역할이 할 수 있는 일과 팀원 관리 방법은 [팀·역할·토큰](/ko/operate/team-and-roles)을 참고하세요.
 

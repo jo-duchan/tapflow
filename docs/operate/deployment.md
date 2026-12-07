@@ -78,7 +78,7 @@ Teammates open `http://<relay LAN address>:4000` in a browser, with nothing to i
 3. The relay host's LAN address, when you opened the dashboard at `localhost` on the relay host.
 4. Otherwise, the address you opened the dashboard at.
 
-When the relay serves HTTPS with no tunnel and no `relay.url`, case 3 gives the LAN address, which the certificate does not cover: open the dashboard at the certificate's domain before creating the link, or set `relay.url`. An invitation sent by email uses only the tunnel's address or `relay.url`, even a `localhost` one, and points at `localhost` when neither is set.
+When the relay serves HTTPS with no tunnel, and `relay.url` is unset or `localhost`, case 3 gives the LAN address, which a certificate for a domain name usually does not cover. Open the dashboard at the certificate's domain before creating the link, or set `relay.url` to that domain and restart the relay. An invitation sent by email uses the tunnel's address, or with no tunnel, `relay.url` as it is set, even `localhost`, and `localhost` when neither is set.
 
 To find the LAN address yourself, look on the relay host, in **System Settings → Network** on a Mac.
 

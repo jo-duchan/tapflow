@@ -70,7 +70,7 @@ On the same Mac, run:
 tapflow start
 ```
 
-It prints the install, config and data paths first, then a banner like the one below once the relay and the agents are ready. The `ios` agent starts first and needs Xcode, and the `android` agent starts too when the Android tools (adb) are installed. If you set up Android only, run `tapflow start --platform android`: without Xcode the `ios` agent fails, and `start` ends before the `android` agent connects.
+It prints the install, config and data paths first, then a banner like the one below once the relay and the agents are ready. The `ios` agent starts first and needs Xcode, and the `android` agent starts too when `adb` is on `PATH`. If you set up Android only, run `tapflow start --platform android`: without Xcode the `ios` agent fails, and `start` ends before the `android` agent connects.
 
 ```text
   →  Relay started on http://localhost:4000
@@ -158,9 +158,9 @@ The part before `/invite` (for example `http://192.168.0.10:4000`) is also the d
 3. This Mac's LAN address, when you opened the dashboard on this Mac at `localhost`.
 4. Otherwise, the address you opened the dashboard at.
 
-If you chose HTTPS in step 3, the certificate covers your domain, not this Mac's LAN address. Open the dashboard at your domain before you click **Generate invite link**, or set `relay.url` to it, so the link uses the domain.
+If you chose HTTPS in step 3, the link must use your domain, because the certificate is for the domain and usually does not cover this Mac's LAN address. Set `relay.url` to the domain with its port (for example `wss://tapflow.example.com:4000`, see [Configuration](/reference/configuration)) and restart `tapflow start` before you click **Generate invite link**.
 
-The emailed invitation uses only the tunnel address or `relay.url`, even when `relay.url` is `localhost`. With neither set, or with a `localhost` `relay.url`, its link points at `localhost`, which your teammate cannot open, so send them the link from the dialog instead.
+The emailed invitation uses the tunnel address, or with no tunnel, `relay.url` as it is set, even `localhost`. With neither, it uses `localhost`. A `localhost` link does not open for your teammate, so send them the link from the dialog instead.
 
 A teammate outside your network needs a tunnel to reach the relay; see [External access](/operate/external-access). What each role may do, and managing members, is in [Team, roles & tokens](/operate/team-and-roles).
 
