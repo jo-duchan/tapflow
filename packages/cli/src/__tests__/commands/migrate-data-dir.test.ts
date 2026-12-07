@@ -156,4 +156,26 @@ describe('cmdMigrateDataDir', () => {
       expect(output.join('\n')).toContain('NOTHING TO MIGRATE')
     })
   })
+
+  it('repoints ./.tapflow-data in config and prints a warning when TAPFLOW_DATA_DIR still resolves to it', async () => {
+    const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    const legacy = path.join(install, '.tapflow-data')
+    fs.mkdirSync(legacy, { recursive: true })
+    fs.writeFileSync(path.join(legacy, 'tapflow.db'), 'DB')
+    fs.writeFileSync(
+      path.join(install, 'tapflow.config.json'),
+      JSON.stringify({ local: { dataDir: './.tapflow-data' } }, null, 2) + '\n',
+    )
+    vi.stubEnv('TAPFLOW_DATA_DIR', legacy)
+
+    await cmdMigrateDataDir()
+
+    const cfg = JSON.parse(fs.readFileSync(path.join(install, 'tapflow.config.json'), 'utf-8')) as {
+      local: { dataDir: string }
+    }
+    expect(cfg.local.dataDir).toBe('.tapflow/data')
+    expect(output.join('\n')).toContain('Repointed local.dataDir in tapflow.config.json.')
+    expect(warnSpy).not.toHaveBeenCalled()
+    expect(output.join('\n')).toContain('Warning: TAPFLOW_DATA_DIR')
+  })
 })

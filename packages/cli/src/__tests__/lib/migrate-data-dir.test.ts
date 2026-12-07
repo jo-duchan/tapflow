@@ -17,6 +17,7 @@ describe('migrateDataDir', () => {
   }
 
   afterEach(() => {
+    vi.unstubAllEnvs()
     vi.restoreAllMocks()
     for (const d of cwds.splice(0)) fs.rmSync(d, { recursive: true, force: true })
   })
@@ -64,10 +65,234 @@ describe('migrateDataDir', () => {
     const result = migrateDataDir(cwd)
 
     expect(result).toMatchObject({ status: 'migrated', configUpdated: false })
+    if (result.status === 'migrated') expect(result.warnings).toBeUndefined()
     const cfg = JSON.parse(fs.readFileSync(path.join(cwd, 'tapflow.config.json'), 'utf-8')) as {
       local: { dataDir: string; port?: number }
     }
     expect(cfg.local.dataDir).toBe('/var/lib/custom')
+  })
+
+  it.each([
+    ['./.tapflow-data', () => './.tapflow-data'],
+    ['.tapflow-data/', () => '.tapflow-data/'],
+    ['absolute path', (cwd: string) => path.join(cwd, '.tapflow-data')],
+    ['absolute path with trailing separator', (cwd: string) => path.join(cwd, '.tapflow-data') + path.sep],
+  ])('repoints local.dataDir written as %s to .tapflow/data (#1354)', (_label, valueFor) => {
+    const cwd = track(makeCwd())
+    fs.mkdirSync(path.join(cwd, '.tapflow-data'), { recursive: true })
+    fs.writeFileSync(
+      path.join(cwd, 'tapflow.config.json'),
+      JSON.stringify({ local: { port: 4000, dataDir: valueFor(cwd) }, relay: { url: '' } }, null, 2) + '\n',
+    )
+
+    const result = migrateDataDir(cwd)
+
+    expect(result).toMatchObject({ status: 'migrated', configUpdated: true })
+    if (result.status === 'migrated') expect(result.warnings).toBeUndefined()
+    const cfg = JSON.parse(fs.readFileSync(path.join(cwd, 'tapflow.config.json'), 'utf-8')) as {
+      local: { dataDir: string; port?: number }
+    }
+    expect(cfg.local.dataDir).toBe('.tapflow/data')
+    expect(cfg.local.port).toBe(4000)
+  })
+
+  it('leaves non-string or blank local.dataDir untouched without a false warning', () => {
+    const cwd = track(makeCwd())
+    fs.mkdirSync(path.join(cwd, '.tapflow-data'), { recursive: true })
+    fs.writeFileSync(
+      path.join(cwd, 'tapflow.config.json'),
+      JSON.stringify({ local: { dataDir: 123 } }, null, 2) + '\n',
+    )
+
+    const result = migrateDataDir(cwd)
+
+    expect(result).toMatchObject({ status: 'migrated', configUpdated: false })
+    if (result.status === 'migrated') expect(result.warnings).toBeUndefined()
+    const cfg = JSON.parse(fs.readFileSync(path.join(cwd, 'tapflow.config.json'), 'utf-8')) as {
+      local: { dataDir: unknown }
+    }
+    expect(cfg.local.dataDir).toBe(123)
+  })
+
+  it('repoints a symlink alias in local.dataDir to .tapflow/data because it resolves to the legacy directory', () => {
+    const cwd = track(makeCwd())
+    const legacy = path.join(cwd, '.tapflow-data')
+    fs.mkdirSync(legacy, { recursive: true })
+    fs.symlinkSync(legacy, path.join(cwd, 'custom-alias'), process.platform === 'win32' ? 'junction' : 'dir')
+    fs.writeFileSync(
+      path.join(cwd, 'tapflow.config.json'),
+      JSON.stringify({ local: { dataDir: './custom-alias' } }, null, 2) + '\n',
+    )
+
+    const result = migrateDataDir(cwd)
+
+    expect(result).toMatchObject({ status: 'migrated', configUpdated: true })
+    if (result.status !== 'migrated') throw new Error('expected migrated result')
+    expect(result.warnings).toBeUndefined()
+    const cfg = JSON.parse(fs.readFileSync(path.join(cwd, 'tapflow.config.json'), 'utf-8')) as {
+      local: { dataDir: string }
+    }
+    expect(cfg.local.dataDir).toBe('.tapflow/data')
+  })
+
+  it('leaves local.dataDir and TAPFLOW_DATA_DIR untouched when .tapflow-data is a relative symlink and they name its target', () => {
+    const cwd = track(makeCwd())
+    const actual = path.join(cwd, 'actual-data')
+    const legacy = path.join(cwd, '.tapflow-data')
+    fs.mkdirSync(actual, { recursive: true })
+    fs.writeFileSync(path.join(actual, 'tapflow.db'), 'ACTUAL')
+    try {
+      fs.symlinkSync('actual-data', legacy, 'dir')
+    } catch (err) {
+      if (process.platform === 'win32' && (err as NodeJS.ErrnoException).code === 'EPERM') {
+        fs.symlinkSync(actual, legacy, 'junction')
+      } else {
+        throw err
+      }
+    }
+    fs.writeFileSync(
+      path.join(cwd, 'tapflow.config.json'),
+      JSON.stringify({ local: { dataDir: './actual-data' } }, null, 2) + '\n',
+    )
+    vi.stubEnv('TAPFLOW_DATA_DIR', path.join(cwd, 'actual-data'))
+
+    const result = migrateDataDir(cwd)
+
+    expect(result).toMatchObject({ status: 'migrated', configUpdated: false })
+    if (result.status !== 'migrated') throw new Error('expected migrated result')
+    expect(result.warnings).toBeUndefined()
+    const cfg = JSON.parse(fs.readFileSync(path.join(cwd, 'tapflow.config.json'), 'utf-8')) as {
+      local: { dataDir: string }
+    }
+    expect(cfg.local.dataDir).toBe('./actual-data')
+    expect(fs.readFileSync(path.join(actual, 'tapflow.db'), 'utf-8')).toBe('ACTUAL')
+  })
+
+  it('repoints local.dataDir when .tapflow-data is a symlink and local.dataDir names the symlink itself', () => {
+    const cwd = track(makeCwd())
+    const actual = path.join(cwd, 'actual-data')
+    const legacy = path.join(cwd, '.tapflow-data')
+    fs.mkdirSync(actual, { recursive: true })
+    try {
+      fs.symlinkSync('actual-data', legacy, 'dir')
+    } catch (err) {
+      if (process.platform === 'win32' && (err as NodeJS.ErrnoException).code === 'EPERM') {
+        fs.symlinkSync(actual, legacy, 'junction')
+      } else {
+        throw err
+      }
+    }
+    fs.writeFileSync(
+      path.join(cwd, 'tapflow.config.json'),
+      JSON.stringify({ local: { dataDir: './.tapflow-data' } }, null, 2) + '\n',
+    )
+
+    const result = migrateDataDir(cwd)
+
+    expect(result).toMatchObject({ status: 'migrated', configUpdated: true })
+    const cfg = JSON.parse(fs.readFileSync(path.join(cwd, 'tapflow.config.json'), 'utf-8')) as {
+      local: { dataDir: string }
+    }
+    expect(cfg.local.dataDir).toBe('.tapflow/data')
+  })
+
+  it('leaves an unresolvable path in local.dataDir untouched', () => {
+    const cwd = track(makeCwd())
+    fs.mkdirSync(path.join(cwd, '.tapflow-data'), { recursive: true })
+    fs.writeFileSync(
+      path.join(cwd, 'tapflow.config.json'),
+      JSON.stringify({ local: { dataDir: './does-not-exist' } }, null, 2) + '\n',
+    )
+
+    const result = migrateDataDir(cwd)
+
+    expect(result).toMatchObject({ status: 'migrated', configUpdated: false })
+    if (result.status === 'migrated') expect(result.warnings).toBeUndefined()
+    const cfg = JSON.parse(fs.readFileSync(path.join(cwd, 'tapflow.config.json'), 'utf-8')) as {
+      local: { dataDir: string }
+    }
+    expect(cfg.local.dataDir).toBe('./does-not-exist')
+  })
+
+  it('warns when TAPFLOW_DATA_DIR resolves to the moved legacy directory', () => {
+    const cwd = track(makeCwd())
+    const legacy = path.join(cwd, '.tapflow-data')
+    fs.mkdirSync(legacy, { recursive: true })
+    vi.stubEnv('TAPFLOW_DATA_DIR', legacy)
+
+    const result = migrateDataDir(cwd)
+
+    expect(result).toMatchObject({ status: 'migrated', configUpdated: false })
+    if (result.status !== 'migrated') throw new Error('expected migrated result')
+    expect(result.warnings).toEqual([
+      expect.stringContaining('TAPFLOW_DATA_DIR'),
+    ])
+  })
+
+  it('restores alternate local.dataDir spelling when the move fails', () => {
+    const cwd = track(makeCwd())
+    const original = JSON.stringify({ local: { port: 4000, dataDir: './.tapflow-data' } }, null, 2) + '\n'
+    fs.mkdirSync(path.join(cwd, '.tapflow-data'), { recursive: true })
+    fs.writeFileSync(path.join(cwd, 'tapflow.config.json'), original)
+    vi.spyOn(fs, 'renameSync').mockImplementation(() => {
+      const e = new Error('rename failed: EPERM') as NodeJS.ErrnoException
+      e.code = 'EPERM'
+      throw e
+    })
+
+    const result = migrateDataDir(cwd)
+
+    expect(result).toMatchObject({ status: 'rename-failed', configRestored: true })
+    expect(fs.readFileSync(path.join(cwd, 'tapflow.config.json'), 'utf-8')).toBe(original)
+  })
+
+  describe('win32 realpathSync.native case-only comparisons', () => {
+    it('leaves distinct case-sensitive targets untouched when realpathSync.native returns distinct casing', () => {
+      const cwd = track(makeCwd())
+      fs.mkdirSync(path.join(cwd, '.tapflow-data'), { recursive: true })
+      fs.writeFileSync(
+        path.join(cwd, 'tapflow.config.json'),
+        JSON.stringify({ local: { dataDir: '.TAPFLOW-DATA' } }, null, 2) + '\n',
+      )
+
+      const realNative = fs.realpathSync.native
+      vi.spyOn(fs.realpathSync, 'native').mockImplementation(((target: fs.PathLike) => {
+        const text = String(target)
+        if (text.endsWith('.TAPFLOW-DATA')) return path.resolve(cwd, '.TAPFLOW-DATA')
+        return realNative(target)
+      }) as typeof fs.realpathSync.native)
+
+      const result = migrateDataDir(cwd)
+      expect(result).toMatchObject({ status: 'migrated', configUpdated: false })
+      if (result.status === 'migrated') expect(result.warnings).toBeUndefined()
+      const cfg = JSON.parse(fs.readFileSync(path.join(cwd, 'tapflow.config.json'), 'utf-8')) as {
+        local: { dataDir: string }
+      }
+      expect(cfg.local.dataDir).toBe('.TAPFLOW-DATA')
+    })
+
+    it('repoints case-only variant when realpathSync.native resolves it to the legacy directory', () => {
+      const cwd = track(makeCwd())
+      fs.mkdirSync(path.join(cwd, '.tapflow-data'), { recursive: true })
+      fs.writeFileSync(
+        path.join(cwd, 'tapflow.config.json'),
+        JSON.stringify({ local: { dataDir: './.TAPFLOW-DATA' } }, null, 2) + '\n',
+      )
+
+      const canonicalLegacy = fs.realpathSync.native(path.join(cwd, '.tapflow-data'))
+      const realNative = fs.realpathSync.native
+      vi.spyOn(fs.realpathSync, 'native').mockImplementation(((target: fs.PathLike) => {
+        if (String(target).endsWith('.TAPFLOW-DATA')) return canonicalLegacy
+        return realNative(target)
+      }) as typeof fs.realpathSync.native)
+
+      const result = migrateDataDir(cwd)
+      expect(result).toMatchObject({ status: 'migrated', configUpdated: true })
+      const cfg = JSON.parse(fs.readFileSync(path.join(cwd, 'tapflow.config.json'), 'utf-8')) as {
+        local: { dataDir: string }
+      }
+      expect(cfg.local.dataDir).toBe('.tapflow/data')
+    })
   })
 
   it('이동 시 기존 .gitignore에 런타임 경로 추가(secrets 보호)', () => {
