@@ -1,97 +1,114 @@
 ---
 title: 성능과 지연
-description: "tapflow 스트리밍의 측정값: 대역폭, 실제 LAN에서 WASM 경로의 디코드 지연, glass-to-glass 추정치, 알려진 한계, 수치를 재현하는 방법."
+description: "tapflow 스트리밍 측정의 범위와 조건을 안내합니다. 두 가지 지연 지표, 대역폭, 실제 LAN의 디코딩 지연, 측정하지 않은 항목, 알려진 제한 사항, 측정값 재현 방법을 다룹니다."
 ---
 
 # 성능과 지연
 
-이 페이지는 tapflow 스트리밍을 **실제로 측정한 기록**입니다. 같은 측정을 직접 돌려보려면 아래 [직접 재현하기](#reproduce)를 참고하세요.
+tapflow는 에이전트에서 브라우저까지의 경로 중 일부를 측정했습니다. 스트림이 쓴 대역폭과, 프레임이 도착한 뒤 브라우저가 처리하는 데 걸린 시간입니다. 각 수치에는 측정 조건을 함께 적었습니다. LAN 자체의 전송 지연과, 터치부터 브라우저에 바뀐 화면이 나타날 때까지 걸리는 시간은 측정하지 않았습니다. 같은 측정을 직접 하려면 [재현 방법](#reproduce)을 참고하세요.
 
-::: tip 한 줄 요약
-대역폭은 병목이 아니고(가정용 Wi-Fi의 한 자릿수 %만 사용), 디코드 지연은 LAN 실측 기준 한 자릿수~수십 ms입니다. 손가락에서 화면까지의 전체 체감(glass-to-glass)은 여기에 네트워크 왕복이 더해지며, 그 합은 사람이 "직접 조작한다"고 느끼는 한계로 알려진 ~100 ms<sup><a href="#ref-nielsen">1</a></sup> 예산 안에 들어가는 것으로 **추정**됩니다.
-:::
+## 측정 항목과 방법 {#측정-환경과-방법}
 
-## 측정 환경과 방법
+두 지표를 기록했습니다. 두 지표 모두 대시보드의 성능 패널에서 가져왔으며 성능 패널은 개발 빌드에만 있습니다.
 
-tapflow는 코덱을 클라이언트마다 협상합니다. 실제 팀이 가장 많이 쓰는 경로는 **LAN(HTTP)** 이며, 이 경로는 보안 컨텍스트가 아니므로 브라우저가 **WASM(tinyh264) 소프트웨어 디코더**를 사용합니다. 따라서 이 페이지의 기준 수치는 이 WASM 경로입니다. HTTPS(보안 컨텍스트)에서는 하드웨어 가속 **WebCodecs**가 쓰여 더 빠르지만, 인증서 설정이 필요해 현재는 선택적 경로입니다.
+| 지표 | 시작 | 종료 | 측정 가능한 곳 |
+|---|---|---|---|
+| `decode→present` | 브라우저가 WebSocket으로 프레임을 받는 시점 | 브라우저가 프레임을 디코딩하고 그리기 호출을 보낸 시점 | 시작과 종료를 같은 브라우저 시계로 재므로 어디서든 측정할 수 있습니다. |
+| `agent→browser`(패널 라벨은 `glass→glass`) | 에이전트가 이미 인코딩된 프레임을 읽는 시점 | `decode→present`와 같음 | 에이전트와 브라우저가 한 머신에서 실행되고 페이지를 `localhost`로 열었을 때만 측정할 수 있습니다. 그렇지 않으면 양 끝이 서로 다른 시계를 사용하기 때문입니다. |
 
-두 가지 지표를 구분해서 봅니다.
+두 지표 모두 터치를 기기에 전달하는 시간, 앱 렌더링, 화면 캡처와 인코딩, 그리기 호출 후 브라우저에 표시되는 시간은 포함하지 않습니다. `decode→present`는 프레임이 도착한 시점에 시작하므로 네트워크 전송 시간도 포함하지 않습니다.
 
-| 지표 | 정의 | 유효 범위 |
-|------|------|-----------|
-| **decode→present** | 뷰어가 프레임을 받아 디코드해 화면에 그리기까지 | 모든 환경에서 유효 (한 머신 안의 시간 차) |
-| **glass-to-glass** | 화면이 캡처된 순간부터 뷰어에 표시되기까지 | **단일 클럭(localhost)에서만 유효** |
+브라우저는 연결에 따라 디코더를 선택합니다. LAN에서 일반 HTTP를 사용하면 페이지가 보안 컨텍스트가 아니므로 브라우저는 WebAssembly H.264 디코더(tinyh264)를 쓰는 **Standard** 프로필을 사용합니다. HTTPS나 localhost에서는 브라우저가 WebCodecs와 WebGL2를 지원하면 WebCodecs를 쓰는 **Smooth** 프로필을 사용합니다. 하드웨어 디코딩 여부는 브라우저에 따라 다릅니다([스트림 품질](/ko/operate/streaming-quality#profiles)). 이 페이지의 실제 LAN 수치는 WebAssembly 디코더로 측정했습니다.
 
-`glass-to-glass`는 캡처 시각(에이전트 머신)과 표시 시각(뷰어 머신)의 뺄셈이라, 두 머신의 시계가 다른 LAN 환경에서는 직접 측정할 수 없습니다. 그래서 LAN에서는 어느 환경에서나 유효한 `decode→present`를 측정하고, 전체 체감은 [추정 섹션](#estimate)에서 다룹니다.
+측정 한 회차마다 패널의 **Log latency summary** 버튼으로 p50과 p95를 읽었습니다. 이 요약은 세션의 최근 프레임을 최대 3,600개까지 다룹니다. 패널에 실시간으로 표시되는 값은 최근 300프레임만 다룹니다. 표에 평균이 있으면 회차별 p50의 평균과 회차별 p95의 평균입니다. 측정 조건은 각 표에 나와 있습니다. 브라우저와 macOS 버전, LAN이 유선인지 Wi-Fi인지는 기록하지 않았습니다.
 
 ## 대역폭
 
-H.264 스트림은 대역폭을 거의 쓰지 않습니다. 정지 화면은 거의 무시할 수준이고, 스크롤처럼 화면 전체가 바뀌는 최악의 경우에만 잠깐 올라갑니다.
+아래는 2026-06-02에 iOS 시뮬레이터에서 H.264 스트림을 네이티브 해상도, 초당 30프레임으로 측정한 값입니다. 그 뒤 대역폭을 줄이는 변경 세 가지가 들어왔습니다.
 
-| 시나리오 | 프레임당 | 대역폭 | JPEG 대비 |
-|----------|----------|--------|-----------|
-| 정지 | ~1.8 KB | ~14 KB/s | ~140× 절감 |
-| 스크롤 | ~90–110 KB | ~2.6 MB/s | ~5× 절감 |
+- 목표 비트레이트 8 Mbps
+- 화면이 바뀌지 않으면 초당 한 프레임만 전송(iOS)
+- LAN과 외부 연결에서 해상도 축소
 
-스크롤 피크 ~2.6 MB/s는 약 21 Mbps입니다. IEEE 802.11ac(Wi-Fi 5)의 단일 링크 처리량 규격이 **≥500 Mbps**<sup><a href="#ref-80211ac">2</a></sup>이고 기가비트 이더넷이 1 Gbps인 것을 감안하면, 가정용 Wi-Fi 한 대의 대역폭 중 한 자릿수 %만 사용합니다. **대역폭은 병목이 아닙니다.** 이 수치는 iOS H.264 인코더에 기본 8 Mbps 비트레이트 상한(`TAPFLOW_IOS_H264_BITRATE`)이 생기기 전에 잰 값입니다.
+| 상황 | 프레임당 | 초당 | 품질 0.8의 JPEG와 비교 |
+|---|---|---|---|
+| 정지 화면 | ~1.8 KB | — | — |
+| 스크롤 | ~90–110 KB | ~2.6 MB/s (~21 Mbps) | JPEG의 약 1/5 |
 
-## 디코드 지연
+지금 기본 설정에서는 정지된 iOS 화면이 초당 30프레임이 아니라 초당 작은 프레임 하나만 보냅니다.
 
-LAN 실측입니다. 에이전트(빌드 머신)와 뷰어를 **서로 다른 Mac**에 두고 같은 LAN으로 연결한 뒤, 뷰어 쪽 WASM(tinyh264) 디코더의 `decode→present`를 4회 반복 측정한 평균입니다.
+8 Mbps 목표는 스크롤 중 측정된 약 21 Mbps 때문에 생겼습니다. 그 측정에서 릴레이는 스크롤 중 초당 1~11프레임을 버렸고 이후 테스트에서 약 20 Mbps의 순간적인 트래픽이 LAN을 포화시킨 것이 원인으로 확인됐습니다. 목표는 인코더가 맞추려는 평균값이지 엄격한 상한이 아니므로 짧은 순간에는 넘을 수 있습니다. 목표 비트레이트는 `TAPFLOW_IOS_H264_BITRATE`(에뮬레이터는 `TAPFLOW_ANDROID_H264_BITRATE`)로 바꿀 수 있습니다.
 
-| 시나리오 | p50 | p95 |
-|----------|-----|-----|
-| 정지 | 11.3 ms | 43.9 ms |
+## 디코딩 지연 {#디코드-지연}
+
+2026-06-07에 실제 LAN에서 `decode→present`를 측정했습니다. MacBook에서 릴레이, 에이전트, iOS 시뮬레이터를 실행하고 같은 LAN의 Mac mini에서 WebAssembly 디코더로 뷰어를 열었습니다. 각 값은 약 950프레임씩 네 차례 측정한 결과의 평균입니다.
+
+| 상황 | p50 | p95 |
+|---|---|---|
+| 정지 화면 | 11.3 ms | 43.9 ms |
 | 스크롤 | 16.6 ms | 49.9 ms |
 
-참고로, 네트워크 영향을 제거한 **localhost 단일 클럭**에서는 전체 `glass-to-glass`까지 측정할 수 있는데, WASM 경로가 정지 9.6 ms / 스크롤 16 ms로 localhost JPEG(직접 조작에 가장 가까운 기준선)와 동급이었습니다. 즉 디코드 자체는 네트워크가 0에 수렴할 때 한 자릿수~십수 ms가 하한입니다.
+측정 당시 스트림은 네이티브 해상도를 사용했습니다. 현재 LAN의 일반 HTTP 연결은 기본으로 긴 변을 1280픽셀로 설정하므로 디코딩할 데이터가 줄어듭니다. 이 설정은 같은 방법으로 측정하지 않았습니다.
 
-## 체감 지연 추정 {#estimate}
+Mac 한 대에서 localhost로 측정한 `decode→present`의 p50은 정지 화면에서 8.7 ms, 스크롤 중 14.3 ms였습니다(2026-06-02, WebAssembly 디코더). 같은 Mac에서 시뮬레이터와 인코더도 실행했으므로 디코더만 실행하면 시간이 덜 걸릴 수 있습니다.
 
-::: warning 추정치입니다 (측정값 아님)
-아래는 측정된 `decode→present`에 공개된 네트워크 지연 규격을 더한 **구성요소 합산 추정**입니다. LAN의 `glass-to-glass`는 위에서 설명한 두 클럭 문제로 직접 측정할 수 없어, 단정하지 않습니다.
-:::
+## 터치부터 화면 표시까지의 지연 {#estimate}
 
-손가락에서 화면까지의 전체 지연은 대략 다음으로 구성됩니다.
+tapflow는 터치부터 업데이트된 화면이 표시될 때까지 걸리는 전체 시간을 측정하지 않았습니다. 전체 시간은 다음 단계로 나뉩니다.
 
-- **디코드** (LAN 실측): p50 11–17 ms, p95 ~44–50 ms
-- **네트워크 왕복**: 유선 LAN <1 ms, Wi-Fi 6는 한 자릿수 ms 범위 — OFDMA 비포화 조건에서 중앙값이 5 ms 미만으로 보고됩니다<sup><a href="#ref-80211ax">3</a></sup>
-- **캡처·인코드** (에이전트 측, localhost 실측): 에이전트→릴레이 ~1 ms, 그 위에 캡처 주기(iOS 30fps 폴링은 0–33 ms)
+| 단계 | 측정 여부 |
+|---|---|
+| 터치가 브라우저에서 릴레이를 거쳐 기기로 전달됩니다. | 아니요 |
+| 앱이 변경 사항을 렌더링합니다. | 아니요(앱에 따라 다름) |
+| 에이전트가 화면을 캡처합니다. | 측정하지 않았습니다. iOS는 초당 30회 캡처하므로 이 주기라면 변경 후 다음 캡처까지 최대 약 33 ms를 기다립니다. |
+| 에이전트가 프레임을 인코딩합니다. | 아니요 |
+| 프레임이 에이전트에서 릴레이를 거쳐 브라우저로 전달됩니다. | localhost에서만 디코딩과 함께 측정했습니다. `agent→browser`의 p50은 정지 화면에서 약 10 ms, 스크롤 중 약 16 ms였습니다(2026-06-02, WebAssembly 디코더). |
+| 브라우저가 프레임을 디코딩하고 그리기 호출을 보냅니다. | 예. [디코딩 지연](#디코드-지연)을 참고하세요. |
+| 브라우저가 프레임을 화면에 표시합니다. | 아니요 |
 
-이 합을 **사람이 "직접 조작한다"고 느끼는 한계 ~100 ms**<sup><a href="#ref-nielsen">1</a></sup>와 비교하면, tapflow가 통제하는 디코드·전송 몫은 그 예산의 일부만 차지합니다. 같은 부류인 원격 인터랙티브 스트리밍(클라우드 게이밍)의 품질 연구들도 대체로 ~100 ms 부근을 쾌적함의 한계로 봅니다<sup><a href="#ref-cloudgaming">4</a></sup>.
+한 단계에서 느린 프레임이 다른 단계에서는 빠를 수 있으므로 각 단계의 값을 더해도 전체 구간의 p50이나 p95를 구할 수 없습니다. 참고로 사람은 응답 시간이 약 100 ms일 때 객체를 직접 조작한다고 느끼며<sup><a href="#ref-nielsen">1</a></sup>, 클라우드 게임 연구에서는 약 100 ms를 넘으면 경험의 질이 떨어진다고 보고합니다<sup><a href="#ref-cloudgaming">2</a></sup>. tapflow는 이보다 낮은 지연을 보장하지 않습니다.
 
-정확한 값은 환경마다 다릅니다. 가장 정직한 방법은 **운영 중인 LAN에서 직접 `ping`을 재서** 위의 네트워크 항목에 넣어보는 것입니다.
+## 제한 사항 {#known-limitations}
 
-## 알려진 한계
+<a id="알려진-한계"></a>
 
-- LAN의 `glass-to-glass`는 에이전트와 뷰어가 서로 다른 시계를 쓰기 때문에 직접 측정할 수 없습니다. 위 체감 수치는 추정입니다.
-- 스크롤 **p95가 ~50 ms**까지 오릅니다. 정지 화면보다 움직임이 큰 순간에는 예산이 빠듯해질 수 있습니다. 측정상 이 꼬리는 디코더가 아니라 부하·전송에서 옵니다.
-- HTTPS(WebCodecs) 경로의 LAN 실측은 아직 없습니다. localhost 대용치(정지 3.9 ms / 스크롤 3.4 ms `glass-to-glass`)만 있습니다.
-- 약 5%의 구형 브라우저(WebGL2 미지원)는 JPEG로 폴백합니다. 대역폭은 늘지만 동작합니다.
-- 해상도 다운스케일은 화질을 일부 조정해 대역폭과 디코드 부하를 줄입니다. 기본값은 연결 방식에 따라 다릅니다. localhost와 LAN HTTPS는 원본, LAN HTTP는 긴 변 1280px, 외부 연결은 1000px입니다([`TAPFLOW_MAX_SIZE`](/ko/reference/configuration#스트리밍-튜닝-에이전트)).
-- Android 에뮬레이터는 소프트웨어 H.264 인코더에 묶여 프레임 생산이 제한됩니다. 호스트 인코드 경로로 완화하며, 실제 단말은 하드웨어 인코더를 씁니다.
+- **스크롤 중 `decode→present`의 p95는 LAN에서 약 50 ms로, localhost(약 25 ms)의 두 배입니다.** 원인은 확인하지 못했습니다. tinyh264와 FFmpeg 두 WebAssembly 디코더 모두 LAN에서 p95가 비슷하게 높아 특정 디코더 구현이 원인일 가능성은 낮습니다. 다만 LAN 측정에서는 뷰어가 다른 Mac이었고 단계별로 나눠 재지 않았습니다.
+- **HTTPS 경로(WebCodecs)는 실제 LAN에서 측정하지 않았습니다.** localhost에서 측정한 `agent→browser`의 p50은 정지 화면에서 3.9 ms, 스크롤 중 3.4 ms였습니다(2026-06-02).
+- **WebCodecs는 하드웨어 디코딩을 보장하지 않습니다.** tapflow는 브라우저가 디코딩 방식을 선택하도록 둡니다.
+- **WebGL2가 없는 브라우저에서는 iOS 기기만 JPEG 스트림으로 표시합니다.** 위 측정에서 스크롤 중 JPEG는 대역폭을 약 5배 더 사용했습니다. Android에는 JPEG 스트림이 없으므로 이런 브라우저에서는 Android 기기를 표시할 수 없습니다.
+- **해상도를 낮추면** 일부 세부 표현이 줄어드는 대신 대역폭과 디코딩 작업이 줄어듭니다. 기본값은 연결에 따라 다르며 [해상도](/ko/operate/streaming-quality#resolution)에 나와 있습니다. 예를 들어 LAN HTTP에서는 긴 변이 1280픽셀이고 LAN 밖의 주소에서는 1000픽셀입니다.
+- **Android 에뮬레이터**는 기본으로 gRPC로 캡처하고 Mac의 하드웨어 인코더로 인코딩합니다. 실제 기기에도 사용하는 scrcpy 대체 방식은 기기에서 소프트웨어 인코더를 실행하며 초당 최대 30프레임을 처리합니다.
+- **Wi-Fi를 쓰는 Mac에서 릴레이를 실행하면** macOS가 AirDrop 같은 기능에 Wi-Fi 무선을 쓰는 동안(AWDL, Apple Wireless Direct Link) 릴레이가 멈출 수 있습니다. 측정한 사례에서는 초당 약 두 번, 최대 약 90 ms씩 멈췄습니다. 유선으로 연결하면 피할 수 있습니다.
 
-## 직접 재현하기 {#reproduce}
+## 재현 방법 {#reproduce}
 
-성능 계측은 개발 빌드(Vite `:3001`)에서만 켜지며, URL 쿼리로 디코더를 강제하고 `?perf=1` 패널에서 p50/p95를 읽습니다.
+성능 패널은 대시보드 개발 빌드(Vite, 포트 `3001`)에만 있으며 릴레이가 포트 `4000`에서 제공하는 대시보드에는 없습니다. tapflow 저장소를 복제하고 의존성을 설치해야 합니다. 릴레이와 에이전트가 이미 실행 중인 상태에서 개발 서버를 시작하세요.
 
 ```sh
 pnpm --filter @tapflowio/dashboard dev
 ```
 
-브라우저에서 `?perf=1`을 붙이면 패널이 열립니다. `?decoder=wasm`을 함께 붙이면 localhost처럼 보안 컨텍스트인 환경에서도 WASM 디코더를 씁니다. 붙이지 않으면 자동으로 고릅니다. 보안 컨텍스트이고 WebCodecs와 WebGL2를 쓸 수 있으면 WebCodecs를, 그렇지 않고 WebGL2가 있으면 WASM을 씁니다. 다른 값은 무시됩니다. JPEG 경로는 에이전트에 `TAPFLOW_IOS_CODEC=jpeg`를 설정해 비교합니다. 크로스 머신 LAN 측정은 같은 LAN의 다른 Mac에서 뷰어를 띄워 진행합니다.
+페이지 URL에 `?perf=1`을 붙여 패널을 여세요. 표와 비교할 수치를 얻으려면 회차마다 Ctrl+Shift+P로 패널을 숨겼다가 다시 열어 프레임 버퍼를 비운 뒤 시작하세요. 회차가 끝나면 **Log latency summary**를 누르고 브라우저 콘솔의 `[latency]` 항목을 읽으세요. 패널에 실시간으로 표시되는 값은 표의 수치와 다릅니다. `?perf=1&decoder=wasm`처럼 `decoder=wasm`을 추가하면 localhost 같은 보안 컨텍스트에서도 WebAssembly 디코더를 사용하도록 강제합니다. 추가하지 않으면 브라우저가 자동으로 선택합니다. WebCodecs와 WebGL2를 사용할 수 있는 보안 컨텍스트에서는 WebCodecs를 사용하고 그렇지 않은 경우 WebGL2를 사용할 수 있으면 WebAssembly 디코더를 사용합니다. 다른 값은 무시합니다. iOS에서 JPEG 경로와 비교하려면 에이전트에 `TAPFLOW_IOS_CODEC=jpeg`를 설정하세요.
 
-전체 파이프라인 분석, 디코더 선정 과정, 누적된 측정 로그와 결정 기록은 엔지니어링 로그에 그대로 남아 있습니다 — [streaming-latency-log.md](https://github.com/jo-duchan/tapflow/blob/main/contributing/streaming-latency-log.md).
+같은 LAN의 다른 Mac에서 측정하려면 릴레이가 있는 Mac에서 개발 서버가 릴레이의 LAN 주소를 가리키고 네트워크 연결을 수신하도록 실행한 다음 다른 Mac에서 엽니다.
+
+```sh
+VITE_RELAY_URL=ws://192.168.1.10:4000 pnpm --filter @tapflowio/dashboard dev --host
+```
+
+`192.168.1.10`을 릴레이 호스트의 LAN 주소로 바꾸세요. `VITE_RELAY_URL`이 없으면 다른 Mac의 브라우저가 그 Mac의 `localhost`에 연결합니다. 릴레이 호스트에서 포트 `3001`과 `4000`이 열려 있어야 합니다. 이때 스트림은 현재 LAN 기본값인 1280픽셀을 사용합니다. 네이티브 해상도를 사용한 위 표와 비교하려면 `TAPFLOW_MAX_SIZE=0`으로 에이전트를 시작하세요. 이 설정은 해상도만 맞춥니다. 목표 비트레이트와 정지 화면의 프레임 전송 빈도는 그 뒤로 바뀌었습니다.
+
+패널의 다른 지표는 [measurement.md](https://github.com/jo-duchan/tapflow/blob/main/contributing/measurement.md)에 설명되어 있습니다. 디코더 비교와 그 결과에 따른 결정을 포함한 전체 측정 기록은 [streaming-latency-log.md](https://github.com/jo-duchan/tapflow/blob/main/contributing/streaming-latency-log.md)에 있습니다.
 
 ## 참고 자료
 
-1. <a name="ref-nielsen"></a> Jakob Nielsen, "Response Time Limits"(Nielsen Norman Group). 0.1초(100 ms)는 사용자가 UI 객체를 직접 조작한다고 느끼는 한계로, 즉각 반응의 환상을 만든다. <https://www.nngroup.com/articles/response-times-3-important-limits/>
-2. <a name="ref-80211ac"></a> IEEE 802.11ac-2013. 단일 링크 ≥500 Mbps, 다중 스테이션 ≥1.1 Gbps. <https://en.wikipedia.org/wiki/IEEE_802.11ac-2013>
-3. <a name="ref-80211ax"></a> "Experimental Evaluation of IEEE 802.11ax — Low Latency and High Reliability with Wi-Fi 6?"(IEEE) 및 "A First Look at Wi-Fi 6 in Action"(ACM). OFDMA가 비포화 조건에서 중앙값 지연을 ~5 ms에서 1 ms 미만으로 낮춘다. <https://ieeexplore.ieee.org/document/10001475/>
-4. <a name="ref-cloudgaming"></a> 클라우드 게이밍의 체감 품질(QoE) 연구는 100 ms를 넘으면 품질이 저하되기 시작하는 것으로 본다(Jarschel et al., 2011). G. Illahi et al., "Cloud Gaming With Foveated Graphics"(arXiv:1809.05823) §4.3.2에서 인용. <https://arxiv.org/abs/1809.05823>
+<a id="ref-80211ac"></a><a id="ref-80211ax"></a>
+
+1. <a name="ref-nielsen"></a> Jakob Nielsen, "Response Time Limits" (Nielsen Norman Group). 사용자가 UI의 객체를 직접 조작한다고 느끼는 응답 시간의 한계는 약 0.1초입니다. <https://www.nngroup.com/articles/response-times-3-important-limits/>
+2. <a name="ref-cloudgaming"></a> Jarschel 외(2011), G. Illahi 외, "Cloud Gaming With Foveated Graphics" (arXiv:1809.05823), §4.3.2에서 인용. 지연이 100 ms를 넘으면 플레이어의 체감 품질(QoE)이 떨어지기 시작합니다. <https://arxiv.org/abs/1809.05823>
 
 ## 관련 문서 {#related}
 
-- [스트림 품질](/ko/operate/streaming-quality): 스트림 프로필과 Smooth로 바꾸는 방법
-- [Mac 리소스 확장](/ko/operate/scaling): Mac 한 대가 돌릴 수 있는 기기 수
-- [지속가능성](/ko/reference/sustainability): Mac을 재사용할 때 하드웨어 측면
+- [스트림 품질](/ko/operate/streaming-quality): 스트림 프로필, 배포 구성별로 쓰이는 프로필, 해상도를 안내합니다.
+- [Mac 리소스 확장](/ko/operate/scaling): Mac 한 대에서 실행할 수 있는 기기 수를 안내합니다.
+- [지속가능성](/ko/reference/sustainability): 이미 보유한 Mac을 재사용할 때와 물리 테스트 기기를 쓸 때의 탄소 배출량을 비교합니다.

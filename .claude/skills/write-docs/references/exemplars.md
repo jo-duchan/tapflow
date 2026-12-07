@@ -40,5 +40,4 @@ KO도 같은 기준 페이지의 KO판을 읽고 "지시와 서술"과 "이름"�
 
 - 시작하기(v0): `get-started/introduction`, `get-started/quick-start`, `get-started/teammates`
 - AI 에이전트 QA 개요(v1): `ai-agents`
-- 레퍼런스: `reference/performance`, `reference/security`, `reference/sustainability`
 - 기여: `contributing`
