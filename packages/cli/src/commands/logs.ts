@@ -1,5 +1,6 @@
 import { config, assertInstallDir } from '@tapflowio/relay'
 import { DIM, RED, R } from '../lib/print.js'
+import { localRelayBase, relayFetch } from '../lib/relayFetch.js'
 
 function isLoopbackUrl(base: string): boolean {
   try {
@@ -14,12 +15,12 @@ export async function cmdLogs(opts: { relay?: string; lines?: number }): Promise
   assertInstallDir()
   // The relay serves its log buffer to its own host only, so the default is this machine's relay —
   // not `relay.url`, which on an agent-only Mac names a remote relay that would always answer 403.
-  const localRelay = `http://localhost:${config.local.port}`
+  const localRelay = localRelayBase()
   const base = (opts.relay ?? localRelay).replace(/^ws/, 'http')
   const lines = opts.lines ?? 100
   const url = `${base}/api/v1/logs?lines=${lines}`
 
-  const res = await fetch(url).catch(() => null)
+  const res = await relayFetch(url).catch(() => null)
 
   if (!res) {
     // An install that names a remote relay and runs none here: before this release the command read
