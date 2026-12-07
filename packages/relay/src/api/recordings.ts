@@ -33,14 +33,14 @@ export function handleUploadRecording(
 
   const u = new URL(req.url ?? '/', 'http://x')
   const sessionId = u.searchParams.get('sessionId') ?? null
-  // Validate buildId before anything is written: a non-integer is a bad request, and an unknown id
-  // must not reach the INSERT — the foreign key would fail there, answering 500 and leaving the
-  // file on disk with no row naming it.
+  // Validate buildId before anything is written: a non-integer or a negative one is a bad request,
+  // and an unknown id must not reach the INSERT — the foreign key would fail there, answering 500
+  // and leaving the file on disk with no row naming it. 0 is a valid id and continues to the lookup.
   const buildIdParam = u.searchParams.get('buildId')
   let buildId: number | null = null
   if (buildIdParam) {
     const parsed = Number(buildIdParam)
-    if (!Number.isInteger(parsed)) return json(res, 400, { error: 'Invalid buildId' })
+    if (!Number.isInteger(parsed) || parsed < 0) return json(res, 400, { error: 'Invalid buildId' })
     buildId = parsed
     const build = getDb().prepare('SELECT id FROM builds WHERE id = ?').get(buildId) as { id: number } | undefined
     if (!build) return json(res, 404, { error: 'Build not found' })
@@ -80,7 +80,7 @@ export function handleUploadRecording(
         const db = getDb()
         db.prepare(`
           INSERT INTO recordings (filename, session_id, build_id, uploader_id, file_size, mime, expires_at)
-          VALUES (?, ?, ?, ?, ?, ?, ?)
+          VALUES (?, ?, ?, ?, ?, ?, ?, ?)
         `).run(filename, sessionId, buildId, auth.userId, stat.size, mime, expiresAt())
         res.writeHead(200, { 'Content-Type': 'application/json' })
         res.end(JSON.stringify({ url: `/api/v1/recordings/${filename}` }))
