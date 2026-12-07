@@ -42,7 +42,7 @@ Commands that talk to a relay do not all pick its address the same way. `--relay
 | `flow run` | `ws://localhost:4000`. Neither `relay.url` nor `TAPFLOW_RELAY_URL` is read. |
 | `token set`, `token status` | `TAPFLOW_RELAY_URL`, else `ws://localhost:4000`. `relay.url` is not read. |
 
-`status` uses `wss://` for this machine when the config has a `tls` section. `admin init` and `logs` turn a `ws://` address into `http://` and `wss://` into `https://`. For this machine they use `https://localhost:<port>` when the config has a `tls` section, and `http://localhost:<port>` otherwise.
+`status` uses `wss://` for this machine when the config has a `tls` section. `admin init` and `logs` turn a `ws://` address into `http://` and `wss://` into `https://`. When they fall back to this machine (`logs` always does; `admin init` only without `relay.url`), the address is `https://localhost:<port>` if the config has a `tls` section and `http://localhost:<port>` otherwise.
 
 ## `tapflow doctor`
 
@@ -164,7 +164,7 @@ tapflow admin init
 
 The relay must be running. The command asks for an email and a password of at least 8 characters, so it needs an interactive terminal; without one (in CI, for example) it exits with `1`.
 
-The relay creates the first account only for a request from its own machine (localhost), so run the command on the relay host. A relay that refuses the request answers `403`, and the CLI then prints `Already initialized` even when the refusal was because the request came from another machine. On a relay host whose `relay.url` names another address, pass `--relay http://localhost:<port>`. On a relay that serves HTTPS (a `tls` section in the config), the default address is `https://localhost:<port>`, and over a loopback address (`localhost`, `127.0.0.1` or `[::1]`) the command does not check the relay's certificate; any other address is checked. Do not use the relay's own domain from this machine: it is not this machine, so the relay refuses it. In a Docker container, which has no CLI, use [Create the first Admin account in a Docker container](/reference/configuration#create-the-first-admin-account-in-a-docker-container-tapflow-admin-email).
+The relay creates the first account only for a request from its own machine (localhost), so run the command on the relay host. A relay that refuses the request answers `403`, and the CLI then prints `Already initialized` even when the refusal was because the request came from another machine. On a relay host whose `relay.url` names another address, pass `--relay https://localhost:<port>` when the config has a `tls` section (the relay serves HTTPS only), and `--relay http://localhost:<port>` otherwise. The default address is `https://localhost:<port>` for a relay with a `tls` section, but only when `relay.url` is empty: a `relay.url` is always used as it is. Over a loopback address (`localhost`, `127.0.0.1` or `[::1]`) the command does not check the relay's certificate; any other address is checked. Do not use the relay's own domain from this machine: it is not this machine, so the relay refuses it. In a Docker container, which has no CLI, use [Create the first Admin account in a Docker container](/reference/configuration#create-the-first-admin-account-in-a-docker-container-tapflow-admin-email).
 
 ```text
 ◇  Admin email

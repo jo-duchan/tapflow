@@ -42,7 +42,7 @@ npm update -g tapflow
 | `flow run` | `ws://localhost:4000`. `relay.url`과 `TAPFLOW_RELAY_URL` 모두 읽지 않습니다. |
 | `token set`, `token status` | `TAPFLOW_RELAY_URL`, 없으면 `ws://localhost:4000`. `relay.url`은 읽지 않습니다. |
 
-설정에 `tls` 섹션이 있으면 `status`는 이 컴퓨터에 `wss://`를 사용합니다. `admin init`과 `logs`는 `ws://` 주소를 `http://`로, `wss://` 주소를 `https://`로 바꿉니다.
+설정에 `tls` 섹션이 있으면 `status`는 이 컴퓨터에 `wss://`를 사용합니다. `admin init`과 `logs`는 `ws://` 주소를 `http://`로, `wss://` 주소를 `https://`로 바꿉니다. 이 컴퓨터를 사용할 때(`logs`는 항상, `admin init`은 `relay.url`이 없을 때) 설정에 `tls` 섹션이 있으면 `https://localhost:<port>`, 없으면 `http://localhost:<port>`를 사용합니다.
 
 ## `tapflow doctor`
 
@@ -161,7 +161,7 @@ tapflow admin init
 
 릴레이가 실행 중이어야 합니다. 명령이 이메일과 최소 8자의 비밀번호를 물으므로 대화형 터미널이 필요합니다. CI처럼 대화형 터미널이 없으면 `1`로 종료합니다.
 
-릴레이는 자신의 컴퓨터(localhost)에서 보낸 요청에만 첫 계정을 만들므로 릴레이 호스트에서 명령을 실행하세요. 릴레이가 요청을 거부하면 `403`으로 응답하며 다른 컴퓨터에서 요청해 거부한 경우에도 CLI는 `Already initialized`를 출력합니다. 릴레이 호스트의 `relay.url`이 다른 주소를 가리키면 `--relay http://localhost:<port>`를 지정하세요. HTTPS로 서비스하는 릴레이에서는 이 명령으로 계정을 만들 수 없습니다. `relay.url`이 없으면 이 컴퓨터에 일반 HTTP를 보내는데 그 릴레이는 HTTP에 응답하지 않습니다. `--relay https://localhost:<port>`를 지정하면 인증서에 `localhost`가 없어 인증서 검증에 실패합니다. 릴레이의 도메인 주소는 이 컴퓨터가 아니므로 릴레이가 요청을 거부합니다. 대신 릴레이 호스트의 브라우저에서 `https://localhost:<port>/setup`을 열고 인증서 이름 불일치 경고를 확인한 뒤 계속 진행하세요. CLI가 없는 Docker 컨테이너에서는 [Docker 컨테이너에서 첫 Admin 계정 만들기](/ko/reference/configuration#create-the-first-admin-account-in-a-docker-container-tapflow-admin-email)를 참고하세요.
+릴레이는 자신의 컴퓨터(localhost)에서 보낸 요청에만 첫 계정을 만들므로 릴레이 호스트에서 명령을 실행하세요. 릴레이가 요청을 거부하면 `403`으로 응답하며 다른 컴퓨터에서 요청해 거부한 경우에도 CLI는 `Already initialized`를 출력합니다. 릴레이 호스트의 `relay.url`이 다른 주소를 가리키면 설정에 `tls` 섹션이 있을 때(릴레이가 HTTPS로만 서비스함) `--relay https://localhost:<port>`를, 없으면 `--relay http://localhost:<port>`를 지정하세요. `tls` 섹션이 있는 릴레이의 기본 주소는 `https://localhost:<port>`이지만 `relay.url`이 비어 있을 때만 적용되며, `relay.url`이 있으면 그 값을 그대로 사용합니다. 루프백 주소(`localhost`, `127.0.0.1`, `[::1]`)에서는 릴레이의 인증서를 검증하지 않고, 그 밖의 주소는 검증합니다. 릴레이의 도메인 주소는 이 컴퓨터가 아니므로 릴레이가 요청을 거부합니다. CLI가 없는 Docker 컨테이너에서는 [Docker 컨테이너에서 첫 Admin 계정 만들기](/ko/reference/configuration#create-the-first-admin-account-in-a-docker-container-tapflow-admin-email)를 참고하세요.
 
 ```text
 ◇  Admin email
@@ -320,10 +320,10 @@ tapflow logs
 
 | 옵션 | 기본값 | 설명 |
 |--------|---------|-------------|
-| `--relay <url>` | `http://localhost:<local.port>` | 이 컴퓨터의 릴레이. 릴레이가 다른 포트에서 실행 중이면 설정하세요. `relay.url`은 읽지 않습니다. |
+| `--relay <url>` | `http://localhost:<local.port>`, 설정에 `tls` 섹션이 있으면 `https://localhost:<local.port>` | 이 컴퓨터의 릴레이. 릴레이가 다른 포트에서 실행 중이면 설정하세요. `relay.url`은 읽지 않습니다. |
 | `--lines <n>` | `100` | 표시할 항목 수, 최대 500개 |
 
-릴레이는 자신의 호스트에만 이 항목을 표시하므로 릴레이 호스트에서 명령을 실행하세요. HTTPS로 서비스하는 릴레이의 로그는 읽을 수 없습니다. 기본으로 일반 HTTP를 보내는데 그 릴레이는 HTTP에 응답하지 않고, `--relay https://localhost:<port>`를 지정하면 인증서에 `localhost`가 없어 인증서 검증에 실패합니다. 대신 터미널이나 서비스 출력을 읽으세요. 다른 컴퓨터에서 실행하면 `403` 응답을 받고 CLI가 릴레이 호스트에서 대신 실행할 명령을 안내합니다. Docker에서는 컨테이너 밖의 CLI를 다른 컴퓨터로 간주하므로 `docker compose logs relay`를 사용하세요. 릴레이에 연결할 수 없거나 릴레이가 거부하면 `1`로 종료합니다.
+릴레이는 자신의 호스트에만 이 항목을 표시하므로 릴레이 호스트에서 명령을 실행하세요. HTTPS로 서비스하는 릴레이에는 `https://localhost:<port>`로 연결하며, 루프백 주소(`localhost`, `127.0.0.1`, `[::1]`)에서는 릴레이의 인증서를 검증하지 않고 그 밖의 주소는 검증합니다. 다른 컴퓨터에서 실행하면 `403` 응답을 받고 CLI가 릴레이 호스트에서 대신 실행할 명령을 안내합니다. Docker에서는 컨테이너 밖의 CLI를 다른 컴퓨터로 간주하므로 `docker compose logs relay`를 사용하세요. 릴레이에 연결할 수 없거나 릴레이가 거부하면 `1`로 종료합니다.
 
 ## `tapflow flow run`
 
