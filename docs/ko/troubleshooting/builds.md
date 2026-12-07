@@ -21,7 +21,7 @@ description: "릴레이가 업로드를 거부한 이유와 변경할 사항, �
 | `Android emulator installs require an .apk.` | `.aab`를 업로드했습니다. `.apk`를 빌드하세요. |
 | `Only .app.zip / .tar.gz (iOS) or .apk (Android) files allowed` | 파일 이름이 `.zip`, `.tar.gz`, `.tgz` 또는 `.apk`로 끝나지 않습니다. |
 | `No .app directory found in the archive.` | `.app` 폴더는 압축 파일의 최상위에 있어야 합니다. 압축을 풀었을 때 `MyApp.app`을 포함한 폴더가 아니라 `MyApp.app`이 나와야 합니다. |
-| `This build contains device-only slices.` | 앱에 시뮬레이터에서 실행할 수 있는 코드가 없습니다. 예를 들어 이전 32비트 기기용으로만 빌드된 경우입니다. `-sdk iphonesimulator`로 빌드하세요. |
+| `This build contains device-only slices.` | 앱이 시뮬레이터가 아닌 실제 기기용으로 빌드되었습니다. `-sdk iphonesimulator`로 빌드하세요. |
 | `Corrupt or invalid .tar.gz archive.` 또는 `Archive`로 시작하는 메시지 | `.tar.gz`가 손상되었거나 링크 또는 압축 파일 밖으로 나가는 경로가 들어 있거나 압축을 풀었을 때 릴레이의 허용 크기를 넘습니다. `.app` 폴더에서 링크 없이 다시 만드세요. 압축을 푼 크기가 너무 크다면 운영자에게 제한을 문의하세요. |
 | `File exceeds the upload size limit` | 파일이 크기 제한을 넘었습니다. 운영자가 `TAPFLOW_MAX_BUILD_BYTES`를 설정하지 않았다면 제한은 500 MB입니다. 더 작은 빌드를 업로드하거나 운영자에게 제한을 높여 달라고 요청하세요. |
 | `Not enough free disk space for this upload` | 릴레이 호스트에 파일을 저장할 공간이 없습니다. 예를 들어 오래된 빌드를 삭제해 릴레이 호스트의 공간을 확보하세요. |
@@ -32,7 +32,7 @@ description: "릴레이가 업로드를 거부한 이유와 변경할 사항, �
 
 ## iOS 빌드가 업로드되지만 열리지 않음 {#ios-build-does-not-open}
 
-릴레이의 업로드 검사는 시뮬레이터에서 실행할 코드가 없는 빌드만 찾아냅니다. 검사는 CPU 아키텍처만 보는데 최신 iPhone용 빌드와 시뮬레이터 빌드는 아키텍처(`arm64`)가 같아 둘을 구분하지 못합니다. 따라서 빌드는 업로드되지만 시뮬레이터에서 열리지 않습니다. `lipo`가 없는 릴레이 호스트(Linux 또는 Docker)에서는 이 검사를 건너뜁니다. 빌드가 업로드되지만 시뮬레이터에서 열리지 않으면 `-sdk iphonesimulator`로 빌드했는지 확인하세요.
+릴레이의 업로드 검사는 앱 실행 파일에서 각 슬라이스의 빌드 대상 플랫폼을 읽고 시뮬레이터용 슬라이스가 하나도 없으면 빌드를 거부합니다. 배포 대상(deployment target)이 iOS 12 미만인 빌드나 앱으로 인식할 수 없는 파일은 플랫폼을 읽을 수 없어 검사하지 않고 통과시킵니다. 이런 빌드는 업로드되지만 시뮬레이터에서 열리지 않을 수 있습니다. 빌드가 업로드되지만 시뮬레이터에서 열리지 않으면 `-sdk iphonesimulator`로 빌드했는지 확인하세요.
 
 ## 앱이 설치되지 않음(`INSTALL_FAILED_NO_MATCHING_ABIS`) {#install-failed-no-matching-abis-—-apk-not-compatible-with-apple-silicon-emulator}
 

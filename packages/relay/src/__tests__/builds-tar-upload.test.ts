@@ -9,6 +9,8 @@ import { makePasswordHash } from '../api/auth'
 import { signJwt } from '../middleware/auth'
 import { makeAppTarGz, writeRawTarGz } from './helpers/tarFixture'
 import { assertArchiveTools } from './helpers/archivePrereqs'
+import { makeAppZip } from './helpers/zipFixture'
+import { fatMacho, thinMacho, PLATFORM_IOS, PLATFORM_IOSSIMULATOR } from './helpers/machoFixture'
 
 const XML_PLIST = `<?xml version="1.0" encoding="UTF-8"?>
 <plist version="1.0"><dict>
@@ -196,25 +198,32 @@ describe('POST /api/v1/builds — .tar.gz (EAS simulator) ingest', () => {
     expect(leftover()).toEqual([])
   })
 
-  // #13 — Linux relay parity: lipo unavailable → slice check skipped, upload still succeeds.
-  // Real Linux has no lipo (spawnSync → ENOENT, status=null); here we shadow lipo with a
-  // failing shim (status≠0). Both hit the same `status !== 0 → null → skip` branch.
-  it('stores + extracts metadata when lipo is unavailable (Linux parity)', async () => {
-    const shimDir = fs.mkdtempSync(path.join(os.tmpdir(), 'tapflow-nolipo-'))
-    fs.writeFileSync(path.join(shimDir, 'lipo'), '#!/bin/sh\nexit 1\n', { mode: 0o755 })
-    const origPath = process.env.PATH
-    // shim 을 PATH 앞에 두어 실제 lipo 보다 먼저 잡히게 (tar/unzip/plutil 은 origPath 로 계속 resolve).
-    process.env.PATH = `${shimDir}:${origPath}`
-    try {
-      const tarPath = makeAppTarGz(fixtureDir, 'NoLipoApp', XML_PLIST)
-      const r = await postTar(port, 'T13', 'NoLipoApp.tar.gz', fs.readFileSync(tarPath), cookie)
-      expect(r.status).toBe(201)
-      expect(r.body.bundle_id).toBe('com.example.eas')
-      expect(r.body.version_name).toBe('2.1.0')
-    } finally {
-      process.env.PATH = origPath
-      fs.rmSync(shimDir, { recursive: true, force: true })
-    }
+  // #13 — the simulator-slice check reads the Mach-O platform in Node, so it runs with no lipo on any OS (#1338).
+  // A device build is arm64 just like an Apple Silicon simulator build; only LC_BUILD_VERSION tells them apart.
+  it('rejects a device-only build before storing it', async () => {
+    const device = fatMacho([thinMacho({ platform: PLATFORM_IOS })])
+    const tarPath = makeAppTarGz(fixtureDir, 'DeviceApp', XML_PLIST, '.tar.gz', device)
+    const r = await postTar(port, 'T13', 'DeviceApp.tar.gz', fs.readFileSync(tarPath), cookie)
+    expect(r.status).toBe(400)
+    expect(r.body.error).toMatch(/device-only slices/)
+    expect(leftover()).toEqual([])
+  })
+
+  it('stores a build that has a simulator slice', async () => {
+    const sim = fatMacho([thinMacho({ platform: PLATFORM_IOS }), thinMacho({ platform: PLATFORM_IOSSIMULATOR })])
+    const tarPath = makeAppTarGz(fixtureDir, 'SimApp', XML_PLIST, '.tar.gz', sim)
+    const r = await postTar(port, 'T13b', 'SimApp.tar.gz', fs.readFileSync(tarPath), cookie)
+    expect(r.status).toBe(201)
+    expect(r.body.bundle_id).toBe('com.example.eas')
+  })
+
+  // The .app.zip path pulls the executable out with `unzip -p` and runs the same check.
+  it('rejects a device-only .app.zip too', async () => {
+    const zipPath = makeAppZip(fixtureDir, 'DeviceZip', XML_PLIST, thinMacho({ platform: PLATFORM_IOS }))
+    const r = await postTar(port, 'T13c', 'DeviceZip.app.zip', fs.readFileSync(zipPath), cookie)
+    expect(r.status).toBe(400)
+    expect(r.body.error).toMatch(/device-only slices/)
+    expect(leftover()).toEqual([])
   })
 
   // CodeRabbit #362 (critical): a large .app whose `tar -tzf`/`-tzvf` listing exceeds Node's
