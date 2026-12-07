@@ -38,8 +38,8 @@ export function migrateDataDir(cwd: string): MigrateDataDirResult {
   let repointed: { original: string; previousDataDir: string } | null
   let warnings: string[]
   try {
-    repointed = repointConfig(configPath, legacyReal)
-    warnings = collectEnvDataDirWarnings(legacyReal)
+    repointed = repointConfig(configPath, legacy, legacyReal)
+    warnings = collectEnvDataDirWarnings(legacy, legacyReal)
   } catch (err) {
     return { status: 'config-unwritable', configPath, detail: err instanceof Error ? err.message : String(err) }
   }
@@ -84,19 +84,39 @@ function realpathOrNull(target: string): string | null {
   }
 }
 
-function collectEnvDataDirWarnings(legacyReal: string | null): string[] {
+// True when candidate refers to the legacy entry that migrateDataDir will actually move.
+// If .tapflow-data itself is a symlink, only match paths naming the symlink (not its target,
+// which stays in place when the symlink is renamed).
+function namesLegacyEntry(candidate: string, legacy: string, legacyReal: string | null): boolean {
+  if (legacyReal === null) return false
+  let legacyIsLink = false
+  try {
+    legacyIsLink = fs.lstatSync(legacy).isSymbolicLink()
+  } catch {
+    return false
+  }
+  if (legacyIsLink) {
+    return (
+      realpathOrNull(path.dirname(candidate)) === realpathOrNull(path.dirname(legacy)) &&
+      path.basename(candidate) === LEGACY_DATA_DIR
+    )
+  }
+  return realpathOrNull(candidate) === legacyReal
+}
+
+function collectEnvDataDirWarnings(legacy: string, legacyReal: string | null): string[] {
   const raw = process.env.TAPFLOW_DATA_DIR?.trim()
-  if (!raw || legacyReal === null) return []
-  if (realpathOrNull(path.resolve(raw)) !== legacyReal) return []
+  if (!raw || !namesLegacyEntry(path.resolve(raw), legacy, legacyReal)) return []
   return [`TAPFLOW_DATA_DIR (${raw}) still resolves to the moved ${LEGACY_DATA_DIR}/ directory; update or unset it before starting the relay.`]
 }
 
-// Rewrite config.json local.dataDir when its canonical path matches the existing legacy directory
-// (.tapflow-data); values that cannot be resolved or point elsewhere stay untouched.
+// Rewrite config.json local.dataDir when it resolves to the moved legacy entry (.tapflow-data);
+// values that cannot be resolved, point elsewhere, or point at a symlinked legacy dir's target stay untouched.
 // Returns the bytes it replaced, so a failed move can put them back; null when nothing was rewritten.
 // A write that fails throws — the caller stops before anything moves.
 function repointConfig(
   configPath: string,
+  legacy: string,
   legacyReal: string | null,
 ): { original: string; previousDataDir: string } | null {
   if (legacyReal === null) return null
@@ -116,7 +136,7 @@ function repointConfig(
   if (typeof rawDataDir !== 'string' || rawDataDir.trim() === '') return null
 
   const resolved = resolveFromConfig(rawDataDir, configPath)
-  if (realpathOrNull(resolved) !== legacyReal) return null
+  if (!namesLegacyEntry(resolved, legacy, legacyReal)) return null
 
   cfg.local!.dataDir = UNIFIED_CONFIG_VALUE
   fs.writeFileSync(configPath, JSON.stringify(cfg, null, 2) + '\n', 'utf-8')
