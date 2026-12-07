@@ -69,8 +69,8 @@ tapflow start
 
 새 릴레이에는 계정이 없습니다. 릴레이 호스트의 브라우저에서 `http://localhost:4000`(포트가 `4000`이 아니면 릴레이 포트)을 열거나 터미널에서 `tapflow admin init`을 실행해 첫 Admin 계정을 만드세요. 다른 컴퓨터의 브라우저에서는 첫 계정을 만들 수 없습니다.
 
-- **`tls` 블록으로 인증서를 설정한 릴레이**는 HTTPS 요청에만 응답합니다. 인증서에 `localhost`가 아니라 도메인이 들어 있으므로 `https://localhost:4000`을 열면 경고가 나옵니다. 경고를 수락하세요. `tapflow admin init`은 인증서를 검증하므로 인증서에 없는 이름인 `localhost`로 연결하면 실패합니다. 그래서 브라우저가 없는 호스트에서는 인증서를 추가하기 전에 계정을 만드세요.
-- <strong>`tapflow admin init`</strong>은 이메일과 비밀번호를 입력받으므로 프로비저닝 스크립트에서 실행할 수 없습니다. `relay.url`이 설정되어 있거나 릴레이가 다른 포트를 사용하면 `--relay http://localhost:<port>`를 추가하세요.
+- **`tls` 블록으로 인증서를 설정한 릴레이**는 HTTPS 요청에만 응답합니다. 인증서에 `localhost`가 아니라 도메인이 들어 있으므로 `https://localhost:4000`을 열면 경고가 나옵니다. 경고를 수락하세요. 브라우저가 없는 호스트에서는 `tapflow admin init`을 쓰세요. 루프백 주소로 연결할 때는 인증서를 검증하지 않으므로 인증서를 추가하기 전이든 후든 실행할 수 있습니다.
+- <strong>`tapflow admin init`</strong>은 이메일과 비밀번호를 입력받으므로 프로비저닝 스크립트에서 실행할 수 없습니다. `relay.url`이 설정되어 있거나 릴레이가 다른 포트를 사용하면 `--relay http://localhost:<port>`를 추가하세요. `tls` 블록이 있는 릴레이라면 `--relay https://localhost:<port>`를 추가하세요.
 - **Docker**에서는 대신 환경 변수로 계정을 만듭니다([Docker로 배포](/ko/operate/docker#start-the-relay)).
 
 ## 같은 네트워크의 팀원 {#internal-access-same-network}
