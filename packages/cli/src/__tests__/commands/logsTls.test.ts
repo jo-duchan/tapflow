@@ -72,8 +72,16 @@ describe('tapflow logs against an HTTPS relay on this host', () => {
     expect(output.join('\n')).toContain('relay started over https')
   })
 
-  it('keeps certificate verification for any other host', async () => {
-    // 127.0.0.2 is not named by the certificate and is not the loopback name the exception covers
-    await expect(relayFetch(`https://tap.example.com:${port}/api/v1/logs`)).rejects.toThrow()
+  // `0.0.0.0` reaches this test server without DNS, yet it is not one of the loopback names the exception covers
+  // (`localhost`, `127.0.0.1`, `[::1]`), so the certificate must still be checked and refused.
+  it.skipIf(process.platform === 'win32')('keeps certificate verification for any other address', async () => {
+    const error = await relayFetch(`https://0.0.0.0:${port}/api/v1/logs`).then(() => null, (err: Error & { cause?: { code?: string } }) => err)
+    expect(error).not.toBeNull()
+    expect(error!.cause?.code ?? (error as { code?: string }).code).toMatch(/CERT|SELF_SIGNED|UNABLE_TO_VERIFY/)
+  })
+
+  it('accepts the certificate on 127.0.0.1 too', async () => {
+    const res = await relayFetch(`https://127.0.0.1:${port}/api/v1/logs`)
+    expect(res.status).toBe(200)
   })
 })
