@@ -15,6 +15,7 @@ model: claude-opus-5
 - 대기 중인 changeset: `.changeset/*.md`
 - **누락된 changeset 감사**: `pnpm changeset:audit` — 마지막 태그 이후 머지 중 배포 소스를 바꿨는데 changeset이 없는 것을 나열한다. PR 게이트(CI `changeset` job)는 새 PR만 막으므로 **이미 머지된 것은 여기서만 잡힌다.** v0.17.0 준비 때 이 누락(#410~#413)을 수작업으로 발견한 것이 이 감사를 만든 계기다. 나오면 릴리즈 전에 백필하되, **백필 changeset 본문에 `Backfills: #413`을 한 줄로 넣는다** — 감사는 머지 단위로 판정하므로 그 줄이 없으면 원래 머지를 사이클 내내 계속 지목한다
 - `.changeset/config.json`의 `fixed` / `ignore` 그룹 재확인
+- **레포 보안 설정 감사**: `pnpm settings:audit` — ruleset, fork 승인, action SHA 고정, secret scanning 등이 `.github/repo-settings.expected.json`과 같은지 본다. 설정은 클릭 한 번으로 되돌아가고 아무것도 알려 주지 않아서, 릴리스마다 여기서 확인한다. CI에 두지 않은 건 읽는 데 관리자 토큰이 필요해서다. `✗`(다름)가 나오면 설정을 되돌리거나, 의도한 변경이면 기대값 파일을 고치는 PR을 먼저 낸다. `?`(읽기 실패, exit 2)는 통과가 아니다: 관리자 권한 `gh` 로그인으로 다시 돌린다
 
 ## 2. bump 레벨 추천 → 사용자 합의
 

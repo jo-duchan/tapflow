@@ -285,7 +285,7 @@ tapflow reset
 
 ## `tapflow status`
 
-릴레이에 연결된 에이전트와 기기를 나열합니다. 어떤 기기가 사용 중인지는 보여 주지 않습니다. 사용 중인 기기도 유휴 상태로 나열하고 활성 세션 수는 `0`으로 표시합니다. 기기를 사용하는 사람을 확인하려면 대시보드를 여세요.
+릴레이에 연결된 에이전트와 기기를 나열합니다. 사용 중인 기기는 `◉`로 표시하고 활성 세션 수에 포함합니다. AI 에이전트나 플로우 실행이 사용 중인 기기에는 `← ann@example.com (mcp)`처럼 로그인한 사용자와 클라이언트를 함께 표시합니다. 릴레이 호스트에서 로그인하지 않고 연결한 클라이언트는 `local`로 표시합니다. 팀원이 사용 중인 기기에는 이름을 표시하지 않습니다.
 
 ```sh
 tapflow status
@@ -303,10 +303,11 @@ tapflow status
   ● agent  ◉ in use  ○ idle
 
   ● mac-mini-office.local  (iOS)
-      ○  iPhone 16 Pro
-      ○  iPhone 15
+      ◉  iPhone 16 Pro  ← ann@example.com (mcp)
+      ◉  iPhone 15
+      ○  iPhone 14
 
-  1 agent(s) · 2 device(s) · 0 active session(s)
+  1 agent(s) · 3 device(s) · 2 active session(s)
 ```
 
 ## `tapflow logs`
@@ -325,6 +326,8 @@ tapflow logs
 릴레이는 자신의 호스트에만 이 항목을 표시하므로 릴레이 호스트에서 명령을 실행하세요. HTTPS로 서비스하는 릴레이의 로그는 읽을 수 없습니다. 기본으로 일반 HTTP를 보내는데 그 릴레이는 HTTP에 응답하지 않고, `--relay https://localhost:<port>`를 지정하면 인증서에 `localhost`가 없어 인증서 검증에 실패합니다. 대신 터미널이나 서비스 출력을 읽으세요. 다른 컴퓨터에서 실행하면 `403` 응답을 받고 CLI가 릴레이 호스트에서 대신 실행할 명령을 안내합니다. Docker에서는 컨테이너 밖의 CLI를 다른 컴퓨터로 간주하므로 `docker compose logs relay`를 사용하세요. 릴레이에 연결할 수 없거나 릴레이가 거부하면 `1`로 종료합니다.
 
 ## `tapflow flow run`
+
+<Badge type="warning" text="실험적" />
 
 AI 모델 없이 저장한 플로우 파일을 재생합니다. 작성 방법은 [플로우 레퍼런스](/ko/automation/flows)를 참고하세요.
 

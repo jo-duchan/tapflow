@@ -295,7 +295,7 @@ It asks first (`[y/N]`). An answer starting with `y` goes ahead; anything else p
 
 ## `tapflow status`
 
-List the agents connected to the relay and their devices. It does not show which devices are in use: every device is listed as idle and the active session count is `0`. To see who is using a device, open the dashboard.
+List the agents connected to the relay and their devices. A device in use is marked `◉` and counted in the active sessions. When an AI agent or a flow run is using it, the line also names the signed-in user and the client, such as `← ann@example.com (mcp)`. A client that connected on the relay host without signing in shows as `local`. A device a teammate is using is marked without a name.
 
 ```sh
 tapflow status
@@ -313,10 +313,11 @@ tapflow status
   ● agent  ◉ in use  ○ idle
 
   ● mac-mini-office.local  (iOS)
-      ○  iPhone 16 Pro
-      ○  iPhone 15
+      ◉  iPhone 16 Pro  ← ann@example.com (mcp)
+      ◉  iPhone 15
+      ○  iPhone 14
 
-  1 agent(s) · 2 device(s) · 0 active session(s)
+  1 agent(s) · 3 device(s) · 2 active session(s)
 ```
 
 
@@ -337,6 +338,8 @@ tapflow logs
 The relay shows these entries only to its own host, so run the command there. It cannot read a relay that serves HTTPS: by default it sends plain HTTP, which that relay does not answer, and `--relay https://localhost:<port>` fails the certificate check, because the certificate does not name `localhost`. Read the terminal or service output instead. From another machine it gets `403`, and the CLI says what to run on the relay host instead. Under Docker, a CLI outside the container counts as another machine; use `docker compose logs relay`. Exits with `1` when the relay cannot be reached or refuses.
 
 ## `tapflow flow run`
+
+<Badge type="warning" text="Experimental" />
 
 Replay saved flow files with no AI model. How to write them is in the [Flow Reference](/automation/flows).
 

@@ -407,7 +407,8 @@ interface PointerControl {
 }
 
 // Video backend per device: emulators (serial `emulator-*`) default to the gRPC host-encode path
-// (bypasses the guest SW H.264 encoder); real devices use scrcpy (their SoC has a HW encoder).
+// (bypasses the guest SW H.264 encoder); real devices use scrcpy, which ScrcpySession pins to the device's
+// software encoder (OMX.google.h264.encoder), not its hardware one.
 // `TAPFLOW_ANDROID_BACKEND=scrcpy|grpc` overrides either way.
 export function pickAndroidBackend(serial: string, env: NodeJS.ProcessEnv = process.env): 'grpc' | 'scrcpy' {
   if (env.TAPFLOW_ANDROID_BACKEND === 'scrcpy') return 'scrcpy'

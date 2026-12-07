@@ -150,7 +150,7 @@ bind_addr = "0.0.0.0:4000"
 
 VPS와 릴레이 호스트에서는 다음과 같이 동작합니다.
 
-- **VPS:** 릴레이 호스트에 `tunnel.ssh`가 설정되어 있으면 tapflow는 시작할 때마다 SSH 키로 VPS에 로그인해 rathole 서버를 시작합니다. tapflow를 중지한 뒤에도 서버는 계속 실행될 수 있으며 다음에 시작할 때 교체됩니다.
+- **VPS:** 릴레이 호스트에 `tunnel.ssh`가 설정되어 있으면 tapflow는 시작할 때마다 SSH 키로 VPS에 로그인해 rathole 서버를 시작합니다. Ctrl+C나 `SIGTERM`으로 tapflow를 중지하면 `Stopping the tunnel…`을 출력하고 SSH로 서버 중지를 시도하며 최대 5초 기다린 뒤 종료합니다. SSH 연결이 실패하거나 중지하는 동안 Ctrl+C를 다시 누르거나 tapflow가 다른 방식으로 종료되면 서버가 계속 실행될 수 있습니다. 이 서버는 다음에 시작할 때 교체됩니다.
 - **릴레이 호스트:** rathole 클라이언트는 들어온 연결을 `4000`이 아닌 릴레이의 터널 포트로 전달합니다. 터널 포트의 기본값은 `4001`이며 릴레이 자체가 `4001`에서 실행되면 `4002`입니다. 다른 포트를 사용하려면 `TAPFLOW_TUNNEL_PORT` 또는 `local.tunnelPort`를 설정하세요.
 
 ## 관련 문서 {#related}

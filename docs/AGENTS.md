@@ -102,6 +102,9 @@ iOS/Android 양쪽을 지원하는 기능을 설명할 때 특정 플랫폼 도�
 | long press | 길게 누르기 | long press, hold | 롱프레스, 롱 프레스, 롱탭 |
 | toolbar (the bar beside the device screen) | 툴바 | toolbar | 도구 모음 |
 | password | 비밀번호 | password | 암호(macOS 화면 문구를 그대로 옮길 때만 예외) |
+| the picture of the screen a captured step began on (Flow Capture, `thumbnails`) | 팀원 페이지는 사진, 레퍼런스(REST API)는 썸네일 | photo (teammate pages), thumbnail (reference) | 그림 |
+| revoke a token (PAT, invitation link) | 폐기, 폐기하다 | revoke | 토큰에 쓰는 "취소"(삭제 예약 취소, 실행 취소와 헷갈린다) |
+| reset a device before a run (`tapflow flow run`, `capture_flow`) | (기기) 초기화 | reset | 리셋, 재설정(비밀번호 재설정과 헷갈린다) |
 | a build's review status | 리뷰 상태 | review status | 검토 상태 |
 | bundle ID | bundle ID | bundle ID | 번들 ID |
 | deep link | 딥 링크 | deep link | KO 산문의 "딥링크" (UI 라벨 **Deeplink**(툴팁), **Open a deeplink**(접근성 이름), **Deeplink URL**은 그대로) |

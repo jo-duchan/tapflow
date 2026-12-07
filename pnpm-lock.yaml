@@ -173,6 +173,9 @@ importers:
         specifier: ^4.6.7
         version: 4.6.7
     devDependencies:
+      '@tapflowio/protocol':
+        specifier: workspace:*
+        version: link:../protocol
       '@types/node':
         specifier: ^22.20.7
         version: 22.20.7

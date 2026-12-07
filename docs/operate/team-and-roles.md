@@ -34,7 +34,7 @@ When tapflow can send email (SMTP is set up in [Configuration](/reference/config
 The **Members** list in **Settings → Team** shows each member's nickname, email, role and join date. Only an Admin sees this page.
 
 - **Change a role**: pick another role in the member's row. The new role applies at once, without the member signing in again.
-- **Remove**: deletes the account. The member is signed out everywhere, and their open device sessions and the agents connected with their tokens are disconnected. You cannot remove yourself.
+- **Remove**: deletes the account. The member is signed out everywhere, every token they own is revoked, and their open device sessions and the agents connected with their tokens are disconnected. You cannot remove yourself.
 - **Reset pwd**: creates a password reset link and shows it in a dialog to copy and send. When SMTP is set up, the member also gets it by email. The link works once, for 2 hours, and creating a new one turns off the earlier one. When the member uses it, their tokens are revoked, CI and agents included, as described below.
 
 Nothing changes for the member until they use the reset link. When they set a new password with it, they are signed out everywhere and every PAT they own is revoked, including those in CI and on agents. The same happens when an Admin resets their own password with a link. Changing a password in **Settings → Default** keeps the tokens.
@@ -49,6 +49,8 @@ To reconnect CI and agents after a reset, create new tokens, put them in the CI 
 |---|---|---|---|
 | **API** | `view, builds:write` | Uploading builds and adding comments from CI ([Upload from CI](/operate/ci-distribution)), `tapflow flow run`, and the [MCP server](/ai-agents/mcp-server). It can also control devices, as a signed-in teammate can. | Admin, Developer, QA |
 | **Agent** | `agent` | A tapflow agent on a host other than the relay host ([Agents](/operate/agents#remote-relay-authentication)) | Admin |
+
+A Viewer does not see the page, but can still create an API-type token through the [REST API](/reference/api#post-api-v1-tokens).
 
 A token acts with its owner's current role, within its own scope. An Agent-type token stops working when its owner is no longer an Admin, and disconnects the agents that use it. An API-type token whose owner becomes a Viewer can no longer upload builds, record flow runs or manage webhooks.
 

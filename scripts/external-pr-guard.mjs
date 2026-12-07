@@ -1,7 +1,9 @@
 #!/usr/bin/env node
 // Marks open pull requests from forks that touch paths a reviewer must not skim past, and blocks the
 // few changes an outside contributor should never make: prebuilt binaries and their records, and
-// bidi control characters (Trojan Source). Run by `.github/workflows/external-pr-guard.yml`.
+// bidi control characters (Trojan Source). It also flags, without blocking, code evaluation, long
+// encoded strings and URLs to hosts outside `allowedHosts` on added lines. Run by
+// `.github/workflows/external-pr-guard.yml`.
 //
 // **Why it runs from main and never on the PR's own events.** A `pull_request` run executes the
 // PR's copy of the workflow, so a fork could delete this check in the same PR that needs it, and a
@@ -45,6 +47,105 @@ const INVISIBLE = /[\u200B-\u200F\u2060\uFEFF\u061C\uFE00-\uFE0F\u{E0000}-\u{E00
 // (docs screenshots); anything else that git will not show as text — a UTF-16 `.ts`, a file with a
 // NUL byte in it — is listed for a look, because a bidi character there was never read.
 const MEDIA = /\.(png|jpe?g|gif|webp|ico|mp4|webm|mov)$/i
+
+// Signals in ordinary source that a reviewer should read twice. Measured on 37 past fork PRs and 100
+// of ours (2026-12-06): code evaluation and long encoded strings never appeared in a fork PR, and a
+// host outside the allow list appeared in one (#1238, a download URL — worth the look it would get).
+// A new `child_process` import was left out: 4 of 37 fork PRs added one, all legitimate, because
+// driving adb, simctl and xcrun is what this project does.
+// Anything that runs: Gradle scripts at build time, Vue and HTML on the docs and dashboard builds.
+const CODE = /\.(?:[cm]?[jt]sx?|swift|kts?|gradle|java|sh|py|rb|go|rs|[ch]|mm?|vue|html?)$/i
+// The bare word, so `(0, eval)(s)` and `eval?.(s)` count; `Function(` with or without `new`; the vm
+// entry points by name, since `const { runInNewContext } = vm` never writes `vm.` before them.
+const MARKUP = /\.(?:vue|html?)$/i
+const EVALISH = /\beval\b|\bFunction\s*\(|\b(?:runIn\w*Context|compileFunction)\b|\bvm\.Script\b/
+// 100 base64 characters is 75 bytes, past any hash or key this repository writes inline (an
+// integrity hash is 88); 80 hex digits is past a SHA-256. Test fixtures with inline images do trip it.
+const ENCODED = /[A-Za-z0-9+/]{100,}={0,2}|\b[0-9a-fA-F]{80,}\b/
+// Where a URL in an added line connects, decided by the WHATWG parser `fetch` itself uses rather
+// than by a regex imitating it: the parser accepts any number of slashes (`https:evil.io`), takes the
+// host after the last `@` even past a quote (`https://localhost'@evil.io`), and drops tabs. Escapes are
+// decoded first, since the string `fetch` receives is the one after them.
+//
+// A heuristic against casual exfiltration, not a fence: string concatenation, a host from a variable,
+// a protocol-relative `//evil.io` and a scheme-less `curl evil.io` all pass, and no regex tier can
+// close them. What it buys is that a literal URL cannot dress an outside host as an allowed one.
+const SCHEME = /\b(?:https?|wss?):[^ \r\n]*/gi
+// The same, carried across spaces up to an `@` in the authority: the parser percent-encodes a space
+// in userinfo, so `https://localhost @evil.io` goes to evil.io.
+const SCHEME_USERINFO = /\b(?:https?|wss?):[\\/]*[^/\\?#\r\n]*@[^ \r\n]*/gi
+// A parsed host holding any of these is a cut that ran past the end of its string literal
+// (`evil.io")`), not a host. Anything else the parser accepts is judged, `*.evil.io` included.
+const PAST_LITERAL = /["'`(){}<>,;$\\]/
+// A template placeholder becomes a value the parser takes, so `localhost:${port}` and
+// `localhost'@evil.io:${port}` still parse to the host they reach.
+const PLACEHOLDER = /\$\{[^}]*\}/g
+// Bounds, because this runs over hostile text and parses once per cut: unbounded, a line of 256k
+// quotes after `https://` took 42 s, and one such PR would time out the job judging every open PR.
+// Past a bound the line is not passed — it reports a host no pattern allows, so the PR is flagged.
+// Within them the worst line measured 1.8 ms, and a diff GitHub will still serve is short enough
+// that the whole scan stays in seconds.
+const MAX_LINE = 8192
+const MAX_CANDIDATES = 16
+const MAX_CUTS = 64
+export const UNREAD = '(unread: too long)'
+
+/** A source line as the string a program would hold: escapes decoded (`\x40`, `\u{0040}`, `\100`,
+ *  `\'`, `\/`), then tab, CR and LF removed, as the URL parser removes them. */
+export function unescape(line) {
+  // Case-sensitive introducers: `\X2f` is not an escape in JavaScript, it is the text `X2f`.
+  const decoded = line.replace(/\\(?:x([0-9a-fA-F]{2})|u\{([0-9a-fA-F]{1,6})\}|u([0-9a-fA-F]{4})|U([0-9a-fA-F]{8})|([0-7]{1,3})|(.))/g,
+    (_, x, ub, u, U, oct, c) => {
+      const hex = x ?? ub ?? u ?? U
+      if (hex !== undefined) return String.fromCodePoint(Math.min(parseInt(hex, 16), 0x10ffff))
+      if (oct !== undefined) return String.fromCodePoint(parseInt(oct, 8))
+      return { n: '\n', r: '\r', t: '\t' }[c] ?? c
+    })
+  return decoded.replace(/[\t\r\n]/g, '')
+}
+
+/** Every host a URL starting in `line` could reach, whichever quote or bracket ends its literal.
+ *  The line is read decoded, as JavaScript holds it; in markup (`markup`), raw as well, because in an
+ *  HTML attribute a `\\` is literal and the parser takes it for `/`, so the two can reach different
+ *  hosts. Raw is not read elsewhere: a regex literal like `/^https:\/\/tapflow\.dev/` would name
+ *  `tapflow`. A candidate the parser rejects outright falls back to its authority. */
+export function hostsIn(line, { markup = false } = {}) {
+  // Oversized lines are not read at all, not even for a scheme: one may be spelled with escapes.
+  if (line.length > MAX_LINE) return [UNREAD]
+  const hosts = new Set()
+  const readings = markup ? [line.replace(/[\t\r\n]/g, ''), unescape(line)] : [unescape(line)]
+  for (const text of new Set(readings)) {
+    const candidates = [...text.matchAll(SCHEME), ...text.matchAll(SCHEME_USERINFO)].map(([c]) => c.replace(PLACEHOLDER, '0'))
+    if (candidates.length > MAX_CANDIDATES) return [UNREAD]
+    for (const candidate of candidates) {
+      const cuts = [...candidate.matchAll(/["'`()<>,;]/g)].map((m) => m.index).concat(candidate.length)
+      if (cuts.length > MAX_CUTS) { hosts.add(UNREAD); continue }
+      let parsed = false
+      for (const cut of cuts) {
+        let host
+        try { host = new URL(candidate.slice(0, cut)).hostname } catch { continue }
+        parsed = true
+        if (host && !PAST_LITERAL.test(host)) hosts.add(host.replace(/\.$/, ''))
+      }
+      if (!parsed) {
+        const authority = candidate.match(/^[a-z]+:[\\/]*([^/\\?#"'`<>()]*)/i)?.[1] ?? ''
+        const rest = authority.slice(authority.lastIndexOf('@') + 1)
+        // A bracketed IPv6 literal keeps its colons; only a name loses its port at the first `:`.
+        const host = (rest.startsWith('[') ? rest.slice(0, rest.indexOf(']') + 1) : rest.split(':')[0]).toLowerCase().replace(/\.$/, '')
+        if (host && !PAST_LITERAL.test(host)) hosts.add(host)
+      }
+    }
+  }
+  return [...hosts]
+}
+
+/** A host pattern from `allowedHosts`. `*` matches any run of host characters, so `*.example.com`
+ *  covers every subdomain but not `example.com` itself — except in a pattern that starts with a
+ *  digit, where it matches digits and dots only: `10.*` must not admit `10.evil.io`. */
+export function hostToRegExp(pattern) {
+  const any = /^\d/.test(pattern) ? '[0-9.]*' : '[a-z0-9.-]*'
+  return new RegExp(`^${pattern.split('*').map(escapeRe).join(any)}$`, 'i')
+}
 
 /** A glob from `.github/sensitive-paths.json` as an anchored RegExp: `*` stays inside a segment,
  *  `**` crosses them (`**\/x` also matches a root-level `x`), `{a,b}` is an alternative. */
@@ -95,8 +196,9 @@ export function classify(files, config) {
  *  Inside a hunk the header's line counts decide what a line is, not its first characters: an added
  *  line whose content is `++ i;` reads `+++ i;`, which a prefix test would take for a file header —
  *  skipping exactly the line an attacker chose. Headers are recognised only between hunks. */
-export function scanAddedLines(diff) {
-  const out = { bidi: [], zeroWidth: [], binary: [] }
+export function scanAddedLines(diff, config = {}) {
+  const out = { bidi: [], zeroWidth: [], binary: [], evalish: [], encoded: [], hosts: [] }
+  const allowed = (config.allowedHosts ?? []).map(hostToRegExp)
   let file = null
   let line = 0
   let oldLeft = 0
@@ -107,6 +209,15 @@ export function scanAddedLines(diff) {
       if (l.startsWith('+')) {
         if (BIDI.test(l)) out.bidi.push({ file, line })
         else if (INVISIBLE.test(l)) out.zeroWidth.push({ file, line })
+        if (ENCODED.test(l)) out.encoded.push({ file, line })
+        // A git-quoted path (`"b/src/caf\303\251.ts"`) keeps its closing quote; the extension is before it.
+        const path = file?.replace(/"$/, '')
+        if (path && CODE.test(path)) {
+          if (EVALISH.test(l)) out.evalish.push({ file, line })
+          for (const host of hostsIn(l, { markup: MARKUP.test(path) })) {
+            if (!allowed.some((r) => r.test(host))) out.hosts.push({ file, line, host })
+          }
+        }
         line++
         newLeft--
       } else if (l.startsWith('-')) oldLeft--
@@ -154,6 +265,9 @@ export function decide({ isFork, classification, unicode, truncated, diffUnavail
   if (classification.flag.length) review.push(`${classification.flag.length} sensitive path(s)`)
   if (unicode.binary?.length) review.push(`${unicode.binary.length} unscanned binary file(s)`)
   if (unicode.zeroWidth.length) review.push('invisible characters')
+  if (unicode.evalish?.length) review.push('code evaluation')
+  if (unicode.encoded?.length) review.push('long encoded string')
+  if (unicode.hosts?.length) review.push(`${new Set(unicode.hosts.map((h) => h.host)).size} unlisted host(s)`)
   if (review.length) return { state: 'success', description: `review: ${review.join(', ')}${tail}`.slice(0, 140), label: true }
 
   return { state: 'success', description: `no sensitive paths${tail}`, label: false }
@@ -208,7 +322,7 @@ export function run({ gh, repo, config, cfg, eventHeadSha, targetUrl, log = () =
     const isFork = !pr.head.repo || pr.head.repo.full_name !== repo
 
     let classification = { block: [], flag: [] }
-    let unicode = { bidi: [], zeroWidth: [], binary: [] }
+    let unicode = { bidi: [], zeroWidth: [], binary: [], evalish: [], encoded: [], hosts: [] }
     let truncated = false
     let diffUnavailable = false
     let impostor = false
@@ -224,7 +338,7 @@ export function run({ gh, repo, config, cfg, eventHeadSha, targetUrl, log = () =
       truncated = files.length !== pr.changed_files
       classification = classify(files, config)
       try {
-        unicode = scanAddedLines(gh(['api', compare, '-H', 'Accept: application/vnd.github.diff']))
+        unicode = scanAddedLines(gh(['api', compare, '-H', 'Accept: application/vnd.github.diff']), config)
       } catch {
         diffUnavailable = true
       }
@@ -263,6 +377,9 @@ export function run({ gh, repo, config, cfg, eventHeadSha, targetUrl, log = () =
     for (const u of unicode.bidi) out.push(`  - bidi: ${htmlCode(`${u.file}:${u.line}`)}`)
     for (const u of unicode.zeroWidth) out.push(`  - invisible: ${htmlCode(`${u.file}:${u.line}`)}`)
     for (const p of unicode.binary) out.push(`  - unscanned binary: ${htmlCode(p)}`)
+    for (const u of unicode.evalish) out.push(`  - code evaluation: ${htmlCode(`${u.file}:${u.line}`)}`)
+    for (const u of unicode.encoded) out.push(`  - long encoded string: ${htmlCode(`${u.file}:${u.line}`)}`)
+    for (const u of unicode.hosts) out.push(`  - unlisted host ${htmlCode(u.host)}: ${htmlCode(`${u.file}:${u.line}`)}`)
     return out
   }
 }

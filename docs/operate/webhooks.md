@@ -116,7 +116,7 @@ The relay sends webhooks to `http://` and `https://` URLs on your LAN or the int
 
 - **Refused**: `localhost` and names under it, the loopback ranges (`127.0.0.0/8`, `::1`), `0.0.0.0/8` and `::`, link-local addresses (`169.254.0.0/16`, which includes the cloud metadata address `169.254.169.254`, and `fe80::/10`), the AWS IPv6 metadata address `fd00:ec2::254`, and the IPv4 addresses above written in IPv6 form. A URL with a username or password in it is refused too: use `secret` to authenticate deliveries.
 - **Checked at each delivery**: when it registers an endpoint, from the file or the API, the relay judges a host name by the name alone. It looks up the name every time it sends and connects only to an allowed address, so a name that resolves only to refused addresses is registered but gets nothing.
-- **Allowed**: private LAN addresses (`10.x`, `172.16.x` to `172.31.x`, `192.168.x`), for a CI server on your network. These include the relay host's own LAN address. Anyone who can manage webhooks can therefore make the relay send requests to an address on your LAN ([Access control boundaries](/reference/security#access-control-boundaries)).
+- **Allowed**: private LAN addresses (`10.x`, `172.16.x` to `172.31.x`, `192.168.x`), for a CI server on your network. These include the relay host's own LAN address. Anyone who can manage webhooks can therefore make the relay send requests to an address on your LAN ([Who can do what](/reference/security#access-control-boundaries)).
 
 <a id="getting-a-build-in"></a>
 

@@ -639,4 +639,17 @@ describe('parseIdleTimeoutMs', () => {
       expect(logger.warn).toHaveBeenCalledWith(expect.stringContaining('IDLE_TIMEOUT_MS'))
     }
   })
+
+  it('reads IDLE_TIMEOUT_MS when a SessionManager is built, not when the module is imported (#1348)', () => {
+    // config.ts loads the data directory's .env after the relay's modules are imported, so a value set now is
+    // what a .env entry looks like to this module.
+    vi.stubEnv('IDLE_TIMEOUT_MS', '120000')
+    try {
+      const idleTimeoutMs = (sm: SessionManager) => (sm as unknown as { idleTimeoutMs: number }).idleTimeoutMs
+      expect(idleTimeoutMs(new SessionManager())).toBe(120000)
+      expect(idleTimeoutMs(new SessionManager({ idleTimeoutMs: 5000 }))).toBe(5000)
+    } finally {
+      vi.unstubAllEnvs()
+    }
+  })
 })

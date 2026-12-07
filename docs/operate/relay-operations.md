@@ -17,7 +17,7 @@ Back the directory up before an OS upgrade, a tapflow upgrade or a move to anoth
 |---|---|
 | `tapflow.db`, `tapflow.db-wal`, `tapflow.db-shm` | The SQLite database: accounts, tokens, apps, builds, sessions, comments, flow runs and settings. Keep the three files together. |
 | `uploads/` | Uploaded builds, comment images, profile pictures and the team logo. |
-| `recordings/` | Session recordings. Each one is removed 72 hours after it is uploaded. |
+| `recordings/` | Session recordings. Each one expires 72 hours after it is uploaded. The relay deletes the file in its next daily cleanup, or at once when someone tries to download it after it expired. |
 | `run-screenshots/` | Screenshots in flow run records: the screen a flow failed on, and a passed flow's last screen. |
 | `run-videos/` | Flow run videos. They are large and deleted by the retention policy, so backing them up is optional. |
 | `tls/` | With a [certificate from your DNS account](/operate/https#dns-auto-issue): the Let's Encrypt account and the certificate. Without it, the relay gets a new certificate at the next start. An [existing certificate](/operate/https#import-cert) is not here. |
