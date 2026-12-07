@@ -51,7 +51,7 @@ Viewer는 빌드, 앱, 웹훅, 실행 기록을 변경할 수 없습니다. View
 
 몇몇 필드는 Unix epoch 기준 밀리초를 숫자로 표시하며 필드 설명에 명시합니다.
 
-요청과 응답의 구조에서 `integer`는 정수이며 `number`는 소수를 포함할 수 있습니다. 요청 명세의 `필수`는 반드시 보내야 하는 필드이고 `선택`은 생략할 수 있는 필드입니다. 응답 예제에서는 아래 설명에 달리 명시하지 않는 한 표시된 모든 필드가 존재하며 `null`이 아닙니다. 크기는 이진 단위입니다. 1 MiB는 1,048,576바이트이며 이름이 `_mb`로 끝나는 필드는 MiB 단위입니다.
+요청과 응답의 구조에서 `integer`는 정수이며 `number`는 소수를 포함할 수 있습니다. 요청 명세의 `필수`는 반드시 보내야 하는 필드이고 `선택`은 생략할 수 있는 필드입니다. 응답 예제에서는 아래 설명에 달리 명시하지 않는 한 표시된 모든 필드가 존재하며 `null`이 아닙니다. 크기는 이진 단위입니다. 1 MB는 1,048,576바이트이며 이름이 `_mb`로 끝나는 필드도 이 MB 단위입니다.
 
 ## 오류 응답 {#에러-응답}
 
@@ -65,7 +65,7 @@ Viewer는 빌드, 앱, 웹훅, 실행 기록을 변경할 수 없습니다. View
 | `404` | 리소스가 없습니다 | `{ "error": "Build not found" }` |
 | `409` | 현재 상태에서는 작업할 수 없습니다 | `{ "error": "Device is not booted" }` |
 | `410` | 링크나 토큰이 만료되었거나 이미 사용되었거나 존재하지 않거나, 릴레이가 플로우 실행 영상을 더 이상 보관하지 않습니다 | `{ "error": "Invitation expired or not found" }` |
-| `413` | 본문이 너무 큽니다. JSON 본문이 1 MiB를 초과했거나 업로드 크기가 엔드포인트에서 `413`으로 명시한 제한을 초과했습니다. 제한을 초과한 업로드 중에는 설명에 명시한 대로 `400`을 받는 경우도 있습니다 | `{ "error": "Body too large" }` |
+| `413` | 본문이 너무 큽니다. JSON 본문이 1 MB를 초과했거나 업로드 크기가 엔드포인트에서 `413`으로 명시한 제한을 초과했습니다. 제한을 초과한 업로드 중에는 설명에 명시한 대로 `400`을 받는 경우도 있습니다 | `{ "error": "Body too large" }` |
 | `415` | 파일이 엔드포인트에서 받는 이미지 유형이 아닙니다 | `{ "error": "A thumbnail is a JPEG" }` |
 | `416` | 플로우 실행 영상의 `Range` 요청 범위가 파일을 벗어납니다. 응답에 `Content-Range: bytes */<size>` 헤더가 있습니다 | (본문 없음) |
 | `429` | 로그인 실패 횟수가 너무 많습니다. `Retry-After` 헤더가 있습니다. `POST /auth/login`만 반환합니다 | `{ "error": "Too many attempts. Try again later." }` |
@@ -236,7 +236,7 @@ Fields:
   password      string  필수 (8자 이상)
   display_name  string  선택
 File:
-  avatar        file    선택 (PNG 또는 JPEG, 최대 2 MiB)
+  avatar        file    선택 (PNG 또는 JPEG, 최대 2 MB)
 ```
 
 **응답 `200`**
@@ -247,7 +247,7 @@ File:
 
 계정에는 초대에 적힌 역할과 이메일이 부여되고 초대는 사용된 것으로 표시됩니다. `display_name`이 없으면 이메일의 `@` 앞부분을 닉네임으로 사용하며 이메일이 없는 초대에서는 `User`를 사용합니다. 다른 형식의 아바타는 오류 없이 무시합니다.
 
-초대로 기존 계정을 변경할 수는 없습니다. 초대의 이메일로 이미 계정이 있으면 `409 { "error": "This email already has an account. Sign in instead." }`를 반환합니다. 만료되었거나 사용되었거나 알 수 없는 토큰에는 `410`을 반환합니다. 2 MiB를 초과하는 아바타에는 `400 { "error": "Max 2MB for avatar" }`을 반환합니다. 필드가 8개를 초과하거나 필드 크기가 16 KiB를 초과하거나 파일이 두 개 이상이면 `413 { "error": "Body too large" }`를 반환합니다.
+초대로 기존 계정을 변경할 수는 없습니다. 초대의 이메일로 이미 계정이 있으면 `409 { "error": "This email already has an account. Sign in instead." }`를 반환합니다. 만료되었거나 사용되었거나 알 수 없는 토큰에는 `410`을 반환합니다. 2 MB를 초과하는 아바타에는 `400 { "error": "Max 2MB for avatar" }`을 반환합니다. 필드가 8개를 초과하거나 필드 크기가 16 KB를 초과하거나 파일이 두 개 이상이면 `413 { "error": "Body too large" }`를 반환합니다.
 
 ## 비밀번호 재설정
 
@@ -481,7 +481,7 @@ File:
   file          file     필수 (필드 이름 무관)
 ```
 
-iOS 빌드는 `.app` 폴더를 담은 `.zip`(`.app.zip`)이나 `.tar.gz` 또는 `.tgz` 시뮬레이터 빌드입니다. Android 빌드는 `.apk`입니다. 릴레이는 `platform`이 아닌 파일 형식에서 플랫폼을 읽습니다. 파일 크기는 기본값으로 최대 500 MiB이며 `TAPFLOW_MAX_BUILD_BYTES`로 바꿀 수 있습니다.
+iOS 빌드는 `.app` 폴더를 담은 `.zip`(`.app.zip`)이나 `.tar.gz` 또는 `.tgz` 시뮬레이터 빌드입니다. Android 빌드는 `.apk`입니다. 릴레이는 `platform`이 아닌 파일 형식에서 플랫폼을 읽습니다. 파일 크기는 기본값으로 최대 500 MB이며 `TAPFLOW_MAX_BUILD_BYTES`로 바꿀 수 있습니다.
 
 ::: warning iOS 빌드
 `.ipa` 파일은 지원하지 않습니다. `.app.zip`이나 클라우드 시뮬레이터 빌드에서 생성한 `.tar.gz` 또는 `.tgz`를 업로드하세요. `xcodebuild -sdk iphonesimulator`로 빌드하고 `.app` 폴더를 압축해 `.app.zip`을 만드세요.
@@ -781,7 +781,7 @@ Fields:
   build_id  integer  필수
   body      string   선택 (이미지 첨부가 없으면 필수)
 File:
-  attachment  image  선택 (PNG, JPEG 또는 WebP; 기본 5 MiB)
+  attachment  image  선택 (PNG, JPEG 또는 WebP; 기본 5 MB)
 ```
 
 Viewer를 포함해 모든 역할이 댓글을 작성할 수 있습니다. 댓글에는 공백이 아닌 `body`나 이미지 중 하나 또는 둘 다 필요합니다. 릴레이는 첨부 파일 파트의 `Content-Type`이 PNG, JPEG, WebP 중 하나이고 바이트가 그 형식의 완전한 파일일 때만 첨부 파일을 보관합니다. 다른 첨부 파일은 버립니다. `body`가 있으면 첨부 파일 없이 댓글을 저장하고 없으면 `400`으로 거부합니다. 이미지가 크기 제한을 초과하면 댓글 전체를 거부합니다. 첫 번째 파일 파트만 첨부 파일로 보관합니다.
@@ -801,7 +801,7 @@ Viewer를 포함해 모든 역할이 댓글을 작성할 수 있습니다. 댓�
 
 오류는 다음과 같습니다.
 
-- `build_id`가 없거나 `body`와 보관한 이미지가 모두 없거나 이미지가 제한을 초과하면 `400`을 반환합니다. 댓글의 유일한 내용이 버려진 첨부 파일인 경우도 포함합니다. 이미지 크기 제한의 기본값은 5 MiB이며 `TAPFLOW_MAX_COMMENT_BYTES`로 바꿀 수 있습니다.
+- `build_id`가 없거나 `body`와 보관한 이미지가 모두 없거나 이미지가 제한을 초과하면 `400`을 반환합니다. 댓글의 유일한 내용이 버려진 첨부 파일인 경우도 포함합니다. 이미지 크기 제한의 기본값은 5 MB이며 `TAPFLOW_MAX_COMMENT_BYTES`로 바꿀 수 있습니다.
 - 알 수 없는 빌드에는 `404`를 반환합니다.
 - 릴레이 호스트의 디스크가 너무 차서 이미지를 저장할 수 없으면 `507`을 반환합니다.
 
@@ -968,7 +968,7 @@ Content-Type: multipart/form-data
 Fields:
   display_name  string  선택
 File:
-  avatar        image   선택 (PNG 또는 JPEG, 최대 2 MiB)
+  avatar        image   선택 (PNG 또는 JPEG, 최대 2 MB)
 ```
 
 `display_name`의 앞뒤 공백은 제거하며 비어 있으면 닉네임을 삭제합니다. 다른 형식의 아바타는 무시합니다.
@@ -979,7 +979,7 @@ File:
 { "ok": true }
 ```
 
-`display_name`과 `avatar` 중 어느 것도 보내지 않았거나 아바타가 2 MiB를 초과하면 `400`을 반환합니다. 릴레이 호스트의 디스크가 너무 차서 아바타를 저장할 수 없으면 `507`을 반환합니다.
+`display_name`과 `avatar` 중 어느 것도 보내지 않았거나 아바타가 2 MB를 초과하면 `400`을 반환합니다. 릴레이 호스트의 디스크가 너무 차서 아바타를 저장할 수 없으면 `507`을 반환합니다.
 
 ### `PATCH /api/v1/me/preferences`
 
@@ -1039,9 +1039,9 @@ Content-Type: multipart/form-data
 Fields:
   team_name                  string   선택
   video_pass_retention_days  integer  선택 (0–365; 통과한 플로우의 영상 보관 일수)
-  video_storage_cap_mb       integer  선택 (100–10485760; 영상 저장 용량, MiB)
+  video_storage_cap_mb       integer  선택 (100–10485760; 영상 저장 용량, MB)
 File:
-  logo                       image    선택 (PNG 또는 JPEG, 최대 2 MiB)
+  logo                       image    선택 (PNG 또는 JPEG, 최대 2 MB)
 ```
 
 `team_name`의 앞뒤 공백은 제거하며 비어 있으면 무시합니다. 다른 형식의 로고도 무시합니다.
@@ -1052,7 +1052,7 @@ File:
 { "ok": true }
 ```
 
-`video_*` 필드가 범위 안의 정수가 아니거나 로고가 2 MiB를 초과하면 `400`을 반환합니다. 릴레이 호스트의 디스크가 너무 차서 로고를 저장할 수 없으면 `507`을 반환합니다.
+`video_*` 필드가 범위 안의 정수가 아니거나 로고가 2 MB를 초과하면 `400`을 반환합니다. 릴레이 호스트의 디스크가 너무 차서 로고를 저장할 수 없으면 `507`을 반환합니다.
 
 ## 녹화 {#녹화-recordings}
 
@@ -1082,7 +1082,7 @@ File:
 오류는 다음과 같습니다.
 
 - 파일이 없으면 `400`을 일반 텍스트로 반환합니다.
-- 파일이 제한을 초과하면 `413`을 반환합니다. 기본값은 2 GiB이며 `TAPFLOW_MAX_RECORDING_BYTES`로 바꿀 수 있습니다.
+- 파일이 제한을 초과하면 `413`을 반환합니다. 기본값은 2 GB이며 `TAPFLOW_MAX_RECORDING_BYTES`로 바꿀 수 있습니다.
 - 릴레이 호스트의 디스크가 너무 차서 파일을 저장할 수 없으면 `507`을 반환합니다.
 
 ### `GET /api/v1/recordings`
@@ -1136,7 +1136,7 @@ Query:
 - 위 규칙에서 허용하지 않는 인증 정보에는 `403` `Only the run that created this record may write to it`을 반환합니다.
 - 러너가 `finish`를 보낸 뒤에는 `409` `Run already finished`를 반환합니다. 릴레이가 종료한 실행(`finishedBy: "relay"`)에는 `finish`를 포함해 계속 쓸 수 있습니다.
 
-JSON 본문의 크기는 최대 1 MiB이며 JSON 객체가 아닌 본문에는 `400`을 반환합니다. 영상의 `open`과 `end` 본문은 대신 최대 16 KiB입니다.
+JSON 본문의 크기는 최대 1 MB이며 JSON 객체가 아닌 본문에는 `400`을 반환합니다. 영상의 `open`과 `end` 본문은 대신 최대 16 KB입니다.
 
 빌드가 있는 실행은 빌드를 삭제할 때 함께 삭제합니다. 빌드 없이 생성한 실행은 생성 후 7일이 지나면 릴레이가 매일 정리할 때 삭제합니다.
 
@@ -1259,7 +1259,7 @@ Each step (JSON):
 { "ok": true }
 ```
 
-아직 결과를 보고하지 않은 플로우에는 `404` `Report the flow before its screenshot`을, 건너뛴 플로우에는 `409` `A skipped flow has no screenshot`을 반환합니다. 본문이 5 MiB를 초과하면 `413`을, PNG나 JPEG가 아니면 `415`를, 릴레이 디스크가 가득 찼으면 `507`을 반환합니다. `413`, `415`, `507`의 경우 플로우에 이미 스크린샷이 있지 않다면 릴레이가 이유를 `screenshotNote`로 기록합니다.
+아직 결과를 보고하지 않은 플로우에는 `404` `Report the flow before its screenshot`을, 건너뛴 플로우에는 `409` `A skipped flow has no screenshot`을 반환합니다. 본문이 5 MB를 초과하면 `413`을, PNG나 JPEG가 아니면 `415`를, 릴레이 디스크가 가득 찼으면 `507`을 반환합니다. `413`, `415`, `507`의 경우 플로우에 이미 스크린샷이 있지 않다면 릴레이가 이유를 `screenshotNote`로 기록합니다.
 
 ### `POST /api/v1/runs/:id/finish`
 
@@ -1378,7 +1378,7 @@ Query:
 릴레이는 다음 두 경우에 영상을 삭제합니다. 두 경우 모두 종료된 실행에서 끝난 영상에만 적용합니다.
 
 - 통과한 플로우의 영상이 보관 기간보다 오래되면 삭제합니다. 기본 보관 기간은 3일입니다.
-- 저장 공간이 가득 차면 공간을 확보하도록 영상을 삭제합니다. 통과한 플로우의 영상을 오래된 순서로 먼저 삭제하고 나머지 영상도 오래된 순서로 삭제합니다. 청크를 저장하면 영상의 총용량이 저장 공간 상한을 넘거나 릴레이 호스트의 디스크 여유 공간이 1 GiB와 디스크 용량의 10% 중 더 큰 값보다 작아질 때 저장 공간이 가득 찬 것으로 봅니다. 저장 공간 상한의 기본값은 20480 MiB입니다.
+- 저장 공간이 가득 차면 공간을 확보하도록 영상을 삭제합니다. 통과한 플로우의 영상을 오래된 순서로 먼저 삭제하고 나머지 영상도 오래된 순서로 삭제합니다. 청크를 저장하면 영상의 총용량이 저장 공간 상한을 넘거나 릴레이 호스트의 디스크 여유 공간이 1 GB와 디스크 용량의 10% 중 더 큰 값보다 작아질 때 저장 공간이 가득 찬 것으로 봅니다. 저장 공간 상한의 기본값은 20480 MB(20 GB)입니다.
 
 보관 기간과 저장 공간 상한은 [팀 설정](#settings)에서 정합니다. 디스크 여유 공간 하한은 고정되어 있습니다.
 
@@ -1388,7 +1388,7 @@ Query:
 
 **인증:** 쿠키 또는 PAT(`builds:write`) · **역할:** Admin, Developer, QA
 
-본문은 영상 메타데이터를 담은 JSON 객체이며 최대 16 KiB입니다. `formatVersion`은 `1`이어야 합니다. 나머지는 러너의 메타데이터로 받은 그대로 저장합니다.
+본문은 영상 메타데이터를 담은 JSON 객체이며 최대 16 KB입니다. `formatVersion`은 `1`이어야 합니다. 나머지는 러너의 메타데이터로 받은 그대로 저장합니다.
 
 **응답 `201`**
 
@@ -1396,7 +1396,7 @@ Query:
 { "ok": true, "nextSeq": 0 }
 ```
 
-이미 열린 영상을 열면 다음에 보낼 `nextSeq`와 함께 `200`을 반환합니다. `end`로 종료했거나 더 이상 보관하지 않는 영상에는 `409` `Video already ended`를 반환합니다. 릴레이가 실행을 종료해서 종료된 것으로만 보는 영상(`runner-lost`)은 여기서 `200`을 반환하지만 청크에는 `409`를 반환합니다. 러너가 실행을 끝낸 지 120초가 지나면(`truncated`) 영상 열기와 청크 전송 모두 `409` `Run already finished`를 반환합니다. 본문이 16 KiB를 초과하면 `413` `Video metadata too large`를, `formatVersion`이 `1`이 아니면 `400` `Unsupported video format version`을 반환합니다.
+이미 열린 영상을 열면 다음에 보낼 `nextSeq`와 함께 `200`을 반환합니다. `end`로 종료했거나 더 이상 보관하지 않는 영상에는 `409` `Video already ended`를 반환합니다. 릴레이가 실행을 종료해서 종료된 것으로만 보는 영상(`runner-lost`)은 여기서 `200`을 반환하지만 청크에는 `409`를 반환합니다. 러너가 실행을 끝낸 지 120초가 지나면(`truncated`) 영상 열기와 청크 전송 모두 `409` `Run already finished`를 반환합니다. 본문이 16 KB를 초과하면 `413` `Video metadata too large`를, `formatVersion`이 `1`이 아니면 `400` `Unsupported video format version`을 반환합니다.
 
 ### `POST /api/v1/runs/:id/flows/:idx/video/chunks/:seq`
 
@@ -1404,7 +1404,7 @@ Query:
 
 **인증:** 쿠키 또는 PAT(`builds:write`) · **역할:** Admin, Developer, QA
 
-본문은 청크의 바이트 그대로이며 크기는 1바이트부터 최대 8 MiB입니다.
+본문은 청크의 바이트 그대로이며 크기는 1바이트부터 최대 8 MB입니다.
 
 ```
 Headers:
@@ -1426,8 +1426,8 @@ Headers:
 
 | 상태 | `reason` | 발생 조건 | 영상 종료 여부 |
 |---|---|---|---|
-| `413` | `chunk-too-large` | 청크가 8 MiB를 초과합니다 | 아니요 |
-| `413` | `size-limit` | 청크를 추가하면 플로우의 영상이 100 MiB를 초과합니다 | 예 |
+| `413` | `chunk-too-large` | 청크가 8 MB를 초과합니다 | 아니요 |
+| `413` | `size-limit` | 청크를 추가하면 플로우의 영상이 100 MB를 초과합니다 | 예 |
 | `507` | `storage-full` | 릴레이가 청크를 저장할 공간을 확보하지 못했습니다 | 예 |
 
 ### `POST /api/v1/runs/:id/flows/:idx/video/end`
@@ -1448,7 +1448,7 @@ Body (JSON):
 { "ok": true }
 ```
 
-열린 영상이 없는 플로우에는 `404` `No video for this flow`를 반환합니다. 다른 `reason`에는 `400` `Unknown end reason`을 반환합니다. 본문이 16 KiB를 초과하면 `413`을 반환합니다.
+열린 영상이 없는 플로우에는 `404` `No video for this flow`를 반환합니다. 다른 `reason`에는 `400` `Unknown end reason`을 반환합니다. 본문이 16 KB를 초과하면 `413`을 반환합니다.
 
 ### `GET /api/v1/runs/:id/flows/:idx/video/index`
 
@@ -1647,7 +1647,7 @@ Query:
 
 ```
 Body (JSON):
-  targets  array  필수  (대상 1~64개, 본문 최대 64 KiB) ui-tree가 반환한 그대로의 요소: [{ role, label, frame, identifier?, rawRole? }]
+  targets  array  필수  (대상 1~64개, 본문 최대 64 KB) ui-tree가 반환한 그대로의 요소: [{ role, label, frame, identifier?, rawRole? }]
 ```
 
 ```json
@@ -1675,7 +1675,7 @@ Body (JSON):
 - **Android:** 둘 다 `ui-tree` 프레임과 같은 좌표계인 Android가 그린 화면을 사용합니다.
 - **iOS:** `point`는 터치를 보내는 좌표계인 기기의 세로 화면을 사용합니다. `frame`은 `ui-tree` 프레임과 같은 좌표계인 앱이 그린 인터페이스를 사용합니다. `interfaceTurn`이 `0`이 아니면 두 값의 좌표계가 다르므로 `point`를 그대로 보내고 `frame`과 비교하지 마세요.
 
-제한 시간은 15초에 대상마다 0.3초를 더한 값입니다. 본문 형식이 잘못되었거나 `targets` 목록이 비어 있으면 `400`을, 본문이 64 KiB를 초과하면 `413`을 반환합니다. 세션의 에이전트가 이 엔드포인트가 없는 이전 버전이면 에이전트가 오프라인이어도 `502` 대신 모든 대상이 `unknown`인 `200` 응답을 반환합니다. 에이전트가 요청과 다른 수의 요소에 응답하면 모든 대상이 `unknown`입니다.
+제한 시간은 15초에 대상마다 0.3초를 더한 값입니다. 본문 형식이 잘못되었거나 `targets` 목록이 비어 있으면 `400`을, 본문이 64 KB를 초과하면 `413`을 반환합니다. 세션의 에이전트가 이 엔드포인트가 없는 이전 버전이면 에이전트가 오프라인이어도 `502` 대신 모든 대상이 `unknown`인 `200` 응답을 반환합니다. 에이전트가 요청과 다른 수의 요소에 응답하면 모든 대상이 `unknown`입니다.
 
 ## Flow Capture
 
@@ -1725,7 +1725,7 @@ Body (JSON):
 
 **인증:** 쿠키
 
-본문은 최대 16 KiB의 JPEG입니다.
+본문은 최대 16 KB의 JPEG입니다.
 
 **응답 `201`**
 
@@ -1740,7 +1740,7 @@ Body (JSON):
 - `typed`: 타이핑 후 2초 안에 단계가 시작되었습니다. 타이핑에는 문자 키, 입력한 텍스트, 화면 키보드 터치가 포함됩니다. 단, 타이핑 중 읽은 필드 정보가 모두 비밀번호 필드가 아니라고 표시하면 제외합니다.
 - `full`: 릴레이에 썸네일을 보관할 공간이 남지 않았습니다. 캡처 자체의 제한을 초과하면 가장 오래된 썸네일부터 버립니다.
 
-그 밖의 오류는 다음과 같습니다. 이 세션에서 현재 계정에 캡처된 단계가 없으면 `404`를 반환합니다. `requestId`가 일치하는 캡처된 단계가 아직 없거나 기다리는 키보드 또는 필드 읽기가 아직 끝나지 않았으면 `409`를 반환하므로 잠시 후 다시 보내세요. 본문이 16 KiB를 초과하면 `413`을, JPEG가 아니면 `415`를 반환합니다.
+그 밖의 오류는 다음과 같습니다. 이 세션에서 현재 계정에 캡처된 단계가 없으면 `404`를 반환합니다. `requestId`가 일치하는 캡처된 단계가 아직 없거나 기다리는 키보드 또는 필드 읽기가 아직 끝나지 않았으면 `409`를 반환하므로 잠시 후 다시 보내세요. 본문이 16 KB를 초과하면 `413`을, JPEG가 아니면 `415`를 반환합니다.
 
 ### `GET /api/v1/sessions/:sessionId/capture/snapshot/thumbnails/:requestId`
 
