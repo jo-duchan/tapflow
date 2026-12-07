@@ -109,6 +109,24 @@ describe('recording upload buildId validation (#1368)', () => {
     expect(recordingRows()).toBe(before)
   })
 
+  it('negative buildId → 400, no file kept and no row', async () => {
+    const before = recordingRows()
+    const r = await upload('?buildId=-1')
+    expect(r.status).toBe(400)
+    expect(r.body.error).toBe('Invalid buildId')
+    expect(onDisk()).toEqual([])
+    expect(recordingRows()).toBe(before)
+  })
+
+  it('buildId 0 continues to the lookup → 404 (no build with id 0)', async () => {
+    const before = recordingRows()
+    const r = await upload('?buildId=0')
+    expect(r.status).toBe(404)
+    expect(r.body.error).toBe('Build not found')
+    expect(onDisk()).toEqual([])
+    expect(recordingRows()).toBe(before)
+  })
+
   it('unknown integer buildId → 404, no file kept and no row', async () => {
     const before = recordingRows()
     const r = await upload('?buildId=999999')
