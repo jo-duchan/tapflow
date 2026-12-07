@@ -1,5 +1,6 @@
 import { execSync, spawnSync } from 'node:child_process'
 import { accessSync, constants, existsSync, readdirSync, readFileSync } from 'node:fs'
+import { get as httpsGet } from 'node:https'
 import { createServer } from 'node:net'
 import { join, win32 } from 'node:path'
 import { LeanStore } from '@tapflowio/ios-agent'
@@ -583,20 +584,64 @@ async function checkPort(port: number): Promise<DoctorCheck> {
   }
 }
 
+// How long the relay probe below may take, over HTTP and again over HTTPS.
+const RELAY_PROBE_TIMEOUT_MS = 2_000
+
 // Whether the thing holding the port is a tapflow relay: every relay answers
 // GET /api/v1/auth/status with { initialized, canInitialize }, and an
 // unrelated process on the port does not.
+//
+// The probe never follows a redirect: a process on the port that redirects to
+// a relay elsewhere would otherwise be read as that relay, and `doctor` would
+// report a running relay that is not the one holding the port. With
+// `redirect: 'manual'` the redirect itself is the answer, and it is not a
+// relay's.
+//
+// A relay with a `tls` block answers only over HTTPS, so when plain HTTP does
+// not identify a relay the probe retries once over HTTPS, accepting the
+// certificate for that loopback request only — the exception `tapflow status`
+// makes since #1331, because the relay's certificate may not cover 127.0.0.1
+// and a loopback request never leaves the machine.
 async function isTapflowRelay(port: number): Promise<boolean> {
   try {
     const res = await fetch(`http://127.0.0.1:${port}/api/v1/auth/status`, {
-      signal: AbortSignal.timeout(2000),
+      signal: AbortSignal.timeout(RELAY_PROBE_TIMEOUT_MS),
+      redirect: 'manual',
     })
-    if (!res.ok) return false
-    const data = await res.json() as Record<string, unknown>
-    return 'initialized' in data && 'canInitialize' in data
+    if (res.ok && isRelayStatusBody(await res.json())) return true
   } catch {
-    return false
+    // Nothing readable over plain HTTP — a TLS relay is exactly that; the HTTPS retry reads it.
   }
+  return isHttpsRelay(port)
+}
+
+// The answer every relay gives on /api/v1/auth/status, and an unrelated
+// process on the port does not.
+function isRelayStatusBody(data: unknown): boolean {
+  return typeof data === 'object' && data !== null && 'initialized' in data && 'canInitialize' in data
+}
+
+// The HTTPS retry of the probe above, for a relay with a `tls` block. `fetch`
+// takes no per-request `rejectUnauthorized` and `undici` is not a dependency
+// here, so this goes through `node:https` directly — with the certificate
+// accepted for this loopback request only, never for a remote one.
+function isHttpsRelay(port: number): Promise<boolean> {
+  return new Promise((resolve) => {
+    const req = httpsGet(`https://127.0.0.1:${port}/api/v1/auth/status`, {
+      rejectUnauthorized: false,
+      signal: AbortSignal.timeout(RELAY_PROBE_TIMEOUT_MS),
+    }, (res) => {
+      const ok = (res.statusCode ?? 0) >= 200 && (res.statusCode ?? 0) < 300
+      const body: Buffer[] = []
+      res.on('data', (chunk: Buffer) => body.push(chunk))
+      res.on('end', () => {
+        let data: unknown = null
+        try { data = JSON.parse(Buffer.concat(body).toString('utf8')) } catch { /* not JSON: not a relay */ }
+        resolve(ok && isRelayStatusBody(data))
+      })
+    })
+    req.on('error', () => resolve(false))
+  })
 }
 
 function isPortAvailable(port: number): Promise<boolean> {

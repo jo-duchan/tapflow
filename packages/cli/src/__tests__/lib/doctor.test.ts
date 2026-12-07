@@ -12,6 +12,8 @@ import { execSync, spawnSync } from 'node:child_process'
 import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs'
 import type { Stats } from 'node:fs'
 import { createServer } from 'node:net'
+import type { AddressInfo } from 'node:net'
+import { createServer as createHttpsServer, type Server as HttpsServer } from 'node:https'
 import { homedir } from 'node:os'
 import { join, win32 } from 'node:path'
 import { runDoctorChecks } from '../../lib/doctor.js'
@@ -25,6 +27,58 @@ const mockSpawnSync = vi.mocked(spawnSync)
 const mockCreateServer = vi.mocked(createServer)
 const sdkmanagerLinux = join(homedir(), 'Android', 'Sdk', 'cmdline-tools', 'latest', 'bin', 'sdkmanager')
 const emulatorLinux = join(homedir(), 'Android', 'Sdk', 'emulator', 'emulator')
+
+// A throwaway self-signed certificate for the TLS-relay test below: it names
+// relay.example.com and deliberately not 127.0.0.1, so only the probe's
+// loopback-only exception can accept it.
+const TLS_KEY = `-----BEGIN PRIVATE KEY-----
+MIIEvwIBADANBgkqhkiG9w0BAQEFAASCBKkwggSlAgEAAoIBAQChQXROOptcGJcR
+O6HRPnGob5uhf1RnchKo8rDizsmPznwpdEI0i8nGJMtjqizPC7/6U+GSfnboVP+8
+lzR6/jYfaO9pgv+1N8ayGjehT9MKlWwUuc5tlA9iZHAAN7PA7eX/PqEDWaUbWGlP
+5pUWJZcnYjdvd4bfJVfMc9RpzFkBoWqhxeE9neeDcCz8MdgqWtxJ5WOOEoTMzVQp
+f7Cn/wNh14TYkpphD8m90NuTY+WfLtM373WAQzMSEgx9zJImislhINj5651Nfjtk
+g3P7TgfeSdHsA55ZJWhkttcXOI8uoWXoE6njJkPdUuAVhcto5+8f/CQDGuSP4Ego
+kQNpsYHlAgMBAAECggEAJzhgBRngiQsLDRwznIyjQLwafnJVcU6PpstWRefVItau
+ILf/1T9tnTV8SXqNqPL657PooISFP7dStwgQsdxsBgIz/rXnoygUeeOCBchANGoI
+zlat1D2Ha18x1X+2xtUl1EmjiEjQrUC45n/W4XrVk3TiNkh8Q4BV5SqD7pKO0GQS
+9SX7A0rms/4iiyjHLLZWlRF8F/MZf6889Fy1qGJ3nKTQT1exArXVNW69nr7y0V9E
++anIDR9xvxpw6sqNwPWYrSgaQO7r4T3TSMJn0/N/wHf/V8N9NouYaZIG7Ok3XdK2
+C3EN72niQjPXCtcNbgm9r2P8iQK9reZyrPNBTBLwwQKBgQDVAxNuXqdH4przuFvG
+0ua9tOi9qeZLfPGW56u9HU/kyxXOzRdpjWpJBQduPVFdRIZs/D/KqAlnR6PtLnkY
+1AoqYHa4YjAkTdE+vQVfHZ24kaT3zCao8XexCDpXW293ho1flG079PigVqgS8LO9
+FuW6LrepBualXvY4b2DHNZsTpQKBgQDBzHhtenAubXxz7Nft7azQ9Yyo4zvvlO5A
+MlS5UzN9cLbxfHZvZ2nW5ejYNPVm5BgM25BrEvNzAfXUOTDxc07wmhDU3OsEyFHr
+an7rVPTjhaWIm/09lInfvBI8IMFmJLr5upeYdHynT5gfgthW2yVzs18maB8+pZJR
+Wy31aWBhQQKBgQCPk6kvRaGfdIBZMrS5yUI6MIyH+tL9otP8kV9S80T8xF6Iq/jR
+7r3rRfaCOdZz9VJed5BP+v+Lm+BEaIS7VYEcmzSqh5RHhCQ8E5BhUkcTNyho1jRg
+v5GbxB3+7+SsPgdgm10dgrtq574WNiQQmjRyUDb/OWWRpfZ0h65F2D4U+QKBgQCn
+XkX3DpHJluavWzFUmznvsNDMnoqJq45jRNRkxRUn1Ws5fOrv5VjDrgT8jCgPtxeK
+Kyk7P7+eaGf843OAYrwfEH9Oxof1tmcBMBTyeomP4UEHjOgVAa5c2hjJcuRzqW8M
+83euw5NQD25qcF8UC+j5VkTrb2rkeKu3tU4ortv8wQKBgQDIJbBHQ2GHO0bDqGG6
+eGcP/nnhyuW8X1NI3y+i8gggJ/9pDkVeN80EudblDlMKrmbgE9H3Wbrmzgfw4UNT
+vMJUn7yzJDQYn6kZxnJGK6Jgx/JhMh1SQF3gGvuifMlQe1IA0MJOBXgzQ8ba/I6O
+6zQvUxpzr9IqBJ6yFPnx9LK0Zw==
+-----END PRIVATE KEY-----`
+const TLS_CERT = `-----BEGIN CERTIFICATE-----
+MIIDNzCCAh+gAwIBAgIUe3WboKu52FXrRzxjxv1b0TEivccwDQYJKoZIhvcNAQEL
+BQAwHDEaMBgGA1UEAwwRcmVsYXkuZXhhbXBsZS5jb20wHhcNMjYxMjA3MTU0ODI3
+WhcNMzYxMjA0MTU0ODI3WjAcMRowGAYDVQQDDBFyZWxheS5leGFtcGxlLmNvbTCC
+ASIwDQYJKoZIhvcNAQEBBQADggEPADCCAQoCggEBAKFBdE46m1wYlxE7odE+cahv
+m6F/VGdyEqjysOLOyY/OfCl0QjSLycYky2OqLM8Lv/pT4ZJ+duhU/7yXNHr+Nh9o
+72mC/7U3xrIaN6FP0wqVbBS5zm2UD2JkcAA3s8Dt5f8+oQNZpRtYaU/mlRYllydi
+N293ht8lV8xz1GnMWQGhaqHF4T2d54NwLPwx2Cpa3EnlY44ShMzNVCl/sKf/A2HX
+hNiSmmEPyb3Q25Nj5Z8u0zfvdYBDMxISDH3MkiaKyWEg2PnrnU1+O2SDc/tOB95J
+0ewDnlklaGS21xc4jy6hZegTqeMmQ91S4BWFy2jn7x/8JAMa5I/gSCiRA2mxgeUC
+AwEAAaNxMG8wHQYDVR0OBBYEFIFXSPZ8RRKIZLdkmjbZZT+mJ+/lMB8GA1UdIwQY
+MBaAFIFXSPZ8RRKIZLdkmjbZZT+mJ+/lMA8GA1UdEwEB/wQFMAMBAf8wHAYDVR0R
+BBUwE4IRcmVsYXkuZXhhbXBsZS5jb20wDQYJKoZIhvcNAQELBQADggEBAJAfGyts
+Ql7qGpZFX+CO2e1RcyEWCaaqVg5yeK6/uNWVS3KzJmHkV9+ZW0d79jzEpQ3ynDsH
+a02JjHbc8G+u9rbk9DHg8G6XnKsv23ygHVuxq8eI0JhmO72JAsbojAi5cjnWu+74
+wR54WQStvJzWyw26/v5yDwCicrW1kzwbjalxBjIrFQuYg50Qw+QQdYkYg3YqQ9u9
+igUsUlNgzC4QcWPXxQwiTlV9RM3GgrKuLiRxI/C3G3QrkHbB0fmze6g5V4Fzf1G+
+xsOocSJ5OuuLq1N8xhW/+jkjByJpmUpMJfBBuSNnvmCXvDjq61OmYZc4u3suIjGb
+XDSSn/RuHuzqAr4=
+-----END CERTIFICATE-----`
 
 const simctlBooted = JSON.stringify({
   devices: {
@@ -222,6 +276,63 @@ describe('runDoctorChecks', () => {
     const portCheck = result.common.find((c) => c.label === 'Port 4777')
     expect(portCheck).toStrictEqual({ label: 'Port 4777', ok: true, detail: undefined })
     expect(mockCreateServer.mock.results.at(-1)?.value.listen).toHaveBeenCalledWith({ port: 4777, host: '::', ipv6Only: false })
+  })
+
+  it('TLS relay가 포트를 점유하면 kill 힌트 없이 경고로 표시 (#1343)', async () => {
+    vi.spyOn(process, 'platform', 'get').mockReturnValue('linux')
+    mockPortAvailable(false)
+    mockExecSync.mockImplementation(() => { throw new Error('not found') })
+
+    // A relay with a `tls` block answers only over HTTPS, and its certificate
+    // does not name 127.0.0.1 (CN=relay.example.com), so plain HTTP gets
+    // nothing — `fetch` rejects and the probe has to retry over HTTPS.
+    const requested: string[] = []
+    const server: HttpsServer = createHttpsServer({ key: TLS_KEY, cert: TLS_CERT }, (req, res) => {
+      requested.push(req.url ?? '')
+      res.writeHead(200, { 'content-type': 'application/json' })
+      res.end(JSON.stringify({ initialized: false, canInitialize: true }))
+    })
+    await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', () => resolve()))
+    const port = (server.address() as AddressInfo).port
+    vi.stubGlobal('fetch', vi.fn().mockRejectedValue(new TypeError('fetch failed')))
+
+    try {
+      const result = await runDoctorChecks(undefined, { port })
+      const portCheck = result.common.find((c) => c.label === `Port ${port}`)
+      expect(portCheck?.ok).toBe(false)
+      expect(portCheck?.warn).toBe(true)
+      expect(portCheck?.detail).toBe(`A tapflow relay is already running on port ${port}.`)
+      expect(requested).toEqual(['/api/v1/auth/status'])
+    } finally {
+      server.closeAllConnections()
+      await new Promise<void>((resolve) => server.close(() => resolve()))
+    }
+  })
+
+  it('redirect 응답을 relay로 착각하지 않고 kill 힌트 유지 (#1343)', async () => {
+    vi.spyOn(process, 'platform', 'get').mockReturnValue('linux')
+    mockPortAvailable(false)
+    mockExecSync.mockImplementation(() => { throw new Error('not found') })
+
+    // A process on the port redirecting to a relay elsewhere must not read as
+    // that relay: the probe never follows redirects (`redirect: 'manual'`),
+    // so the redirect itself is the answer, and it is not a relay's.
+    const fetchMock = vi.fn().mockResolvedValue({
+      ok: false,
+      status: 302,
+      json: vi.fn().mockResolvedValue({ initialized: false, canInitialize: true }),
+    })
+    vi.stubGlobal('fetch', fetchMock)
+
+    const result = await runDoctorChecks()
+    const portCheck = result.common.find((c) => c.label === 'Port 4000')
+    expect(portCheck?.ok).toBe(false)
+    expect(portCheck?.warn).toBeUndefined()
+    expect(portCheck?.detail).toBe('Port 4000 is already in use. Run: lsof -ti:4000 | xargs kill')
+    expect(fetchMock).toHaveBeenCalledWith(
+      'http://127.0.0.1:4000/api/v1/auth/status',
+      expect.objectContaining({ redirect: 'manual' }),
+    )
   })
 
   it('booted 시뮬레이터가 있으면 이름 포함', async () => {
