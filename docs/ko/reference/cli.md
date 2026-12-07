@@ -327,6 +327,8 @@ tapflow logs
 
 ## `tapflow flow run`
 
+<Badge type="warning" text="실험적" />
+
 AI 모델 없이 저장한 플로우 파일을 재생합니다. 작성 방법은 [플로우 레퍼런스](/ko/automation/flows)를 참고하세요.
 
 기본으로 실행에 사용하는 기기를 먼저 초기화합니다. iOS에서는 테스트 대상 앱뿐 아니라 기기의 모든 앱에 속한 키체인과 일부 개인정보 보호 권한도 초기화하므로 사람이 사용 중인 기기에서는 `--no-reset`을 지정하세요([초기화 대상](#flow-run-reset)).

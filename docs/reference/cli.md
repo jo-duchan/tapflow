@@ -339,6 +339,8 @@ The relay shows these entries only to its own host, so run the command there. It
 
 ## `tapflow flow run`
 
+<Badge type="warning" text="Experimental" />
+
 Replay saved flow files with no AI model. How to write them is in the [Flow Reference](/automation/flows).
 
 By default the run first resets the device it uses. On iOS that reset covers the keychain and some privacy permissions of every app on the device, not only yours, so on a device a person is using pass `--no-reset` ([what is reset](#flow-run-reset)).

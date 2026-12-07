@@ -1,97 +1,108 @@
 ---
 title: Performance & Latency
-description: "What tapflow streaming measures: bandwidth, decode latency on the WASM path over a real LAN, the glass-to-glass estimate, known limitations, and how to reproduce the numbers."
+description: "What tapflow's streaming measurements cover and under which conditions: the two latency metrics, bandwidth, decode latency over a real LAN, what has not been measured, known limitations, and how to reproduce the numbers."
 ---
 
 # Performance & Latency
 
-This page is a record of how tapflow streaming **actually measures**. To run the same measurements yourself, see [Reproduce it](#reproduce) below.
-
-::: tip In one line
-Bandwidth is not a bottleneck (it uses a single-digit percentage of a home Wi-Fi link), and decode latency on a real LAN is single-digit to a few tens of milliseconds. Glass-to-glass — finger to screen — adds a network round trip on top, and that sum is **estimated** to fit within the ~100 ms budget known as the limit where people feel they are "directly manipulating" objects<sup><a href="#ref-nielsen">1</a></sup>.
-:::
+tapflow's streaming measurements cover parts of the path from the agent to the browser: how much bandwidth the stream used, and how long the browser took to handle a frame once it arrived. Each number comes with the conditions it was taken under. The network's own delay on a LAN, and the time from a touch to the changed screen in the browser, have not been measured. To take the same measurements yourself, see [Reproduce it](#reproduce).
 
 ## What we measured, and how
 
-tapflow negotiates the codec per client. The path most teams actually use is **LAN (HTTP)**, which is not a secure context, so the browser uses the **WASM (tinyh264) software decoder**. The baseline numbers on this page are therefore that WASM path. On HTTPS (a secure context), hardware-accelerated **WebCodecs** is used and is faster, but it needs a certificate setup, so it is an optional path for now.
+Two metrics are recorded. Both come from the dashboard's performance panel, which only the development build has.
 
-We track two distinct metrics.
+| Metric | Starts | Ends | Where it can be measured |
+|---|---|---|---|
+| `decode→present` | The browser receives the frame over the WebSocket | The browser has decoded the frame and issued the draw call | Anywhere, because both ends are on the viewer's clock |
+| `agent→browser` (the panel labels it `glass→glass`) | The agent reads a frame that is already encoded | Same as `decode→present` | Only when the agent and the browser run on one machine and the page is opened at `localhost`, because otherwise the two ends are on different clocks |
 
-| Metric | Definition | Valid where |
-|--------|------------|-------------|
-| **decode→present** | from the viewer receiving a frame, to decoding and drawing it on screen | valid everywhere (a delta within one machine) |
-| **glass-to-glass** | from the moment the screen is captured, to it being shown in the viewer | **valid only on a single clock (localhost)** |
+Neither metric includes the time to send a touch to the device, the app's rendering, screen capture or encoding, or the browser's display after the draw call. `decode→present` also excludes the network transfer, because it starts when the frame has arrived.
 
-`glass-to-glass` is a subtraction between the capture time (agent machine) and the present time (viewer machine), so it cannot be measured directly on a LAN where the two machines run different clocks. On a LAN we therefore measure `decode→present` (valid in any environment) and treat the full perceived latency as an [estimate](#estimate).
+The browser picks its decoder from the connection. Over plain HTTP on a LAN, the page is not a secure context, so the browser uses a WebAssembly H.264 decoder (tinyh264), the **Standard** profile. Over HTTPS or on localhost, a browser with WebCodecs and WebGL2 uses WebCodecs, the **Smooth** profile, which may or may not decode in hardware depending on the browser ([Stream quality](/operate/streaming-quality#profiles)). The real-LAN numbers on this page are for the WebAssembly decoder.
+
+Each round of measurement takes p50 and p95 from the panel's **Log latency summary** button, which covers up to the last 3,600 frames of the session. The numbers the panel shows live cover only the last 300 frames. Where a table gives a mean, it is the mean of the rounds' p50s and the mean of their p95s. The tables give the conditions of each one. Browser and macOS versions, and whether the LAN was wired or Wi-Fi, were not recorded.
 
 ## Bandwidth
 
-The H.264 stream barely uses any bandwidth. A still screen is negligible, and it only spikes briefly in the worst case where the whole screen changes, such as scrolling.
+The H.264 stream was measured on 2026-06-02 on an iOS simulator at native resolution, at 30 frames per second. This was before three later changes that each lower bandwidth: the 8 Mbps target bitrate, sending only one frame per second while the screen does not change (iOS), and downscaling on LAN and external connections.
 
-| Scenario | Per frame | Bandwidth | vs JPEG |
-|----------|-----------|-----------|---------|
-| Still | ~1.8 KB | ~14 KB/s | ~140× less |
-| Scroll | ~90–110 KB | ~2.6 MB/s | ~5× less |
+| Scenario | Per frame | Per second | Compared with JPEG at quality 0.8 |
+|---|---|---|---|
+| Still screen | ~1.8 KB | — | — |
+| Scrolling | ~90–110 KB | ~2.6 MB/s (~21 Mbps) | ~5× less |
 
-The scroll peak of ~2.6 MB/s is about 21 Mbps. Given that IEEE 802.11ac (Wi-Fi 5) specifies a single-link throughput of **≥500 Mbps**<sup><a href="#ref-80211ac">2</a></sup> and gigabit Ethernet is 1 Gbps, this uses only a single-digit percentage of one home Wi-Fi link. **Bandwidth is not a bottleneck.** These figures were measured before the iOS H.264 encoder got its default 8 Mbps bitrate cap (`TAPFLOW_IOS_H264_BITRATE`).
+With the current defaults, a still iOS screen sends one small frame per second instead of 30.
+
+The ~21 Mbps while scrolling is the reason the 8 Mbps target exists. In that measurement the relay dropped 1–11 frames a second while scrolling, and a later test traced the drops to bursts of about 20 Mbps filling the LAN. The target is an average the encoder aims for (`TAPFLOW_IOS_H264_BITRATE`, and `TAPFLOW_ANDROID_H264_BITRATE` for emulators), not a hard limit, so short bursts can still go above it.
 
 ## Decode latency
 
-A real-LAN measurement. The agent (build machine) and the viewer sit on **two different Macs** connected over the same LAN, and this is the mean of four repeated runs of the viewer-side WASM (tinyh264) decoder's `decode→present`.
+This is `decode→present` over a real LAN, measured on 2026-06-07. A MacBook ran the relay, the agent and an iOS simulator, and a Mac mini on the same LAN opened the viewer with the WebAssembly decoder. Each value is the mean of four rounds of about 950 frames each.
 
 | Scenario | p50 | p95 |
-|----------|-----|-----|
-| Still | 11.3 ms | 43.9 ms |
-| Scroll | 16.6 ms | 49.9 ms |
+|---|---|---|
+| Still screen | 11.3 ms | 43.9 ms |
+| Scrolling | 16.6 ms | 49.9 ms |
 
-For reference, on **localhost (single clock)** — with the network factored out — the full `glass-to-glass` can be measured, and there the WASM path was 9.6 ms still / 16 ms scroll, on par with localhost JPEG (the closest baseline to direct manipulation). In other words, decode itself floors at single-digit to low-double-digit milliseconds as the network approaches zero.
+The stream was at native resolution. Plain HTTP on a LAN now defaults to 1280 pixels on the longest side, which leaves less to decode, and has not been measured with this method.
 
-## End-to-end estimate {#estimate}
+On one Mac over localhost, `decode→present` was 8.7 ms still and 14.3 ms scrolling at p50 (2026-06-02, WebAssembly decoder). That Mac also ran the simulator and the encoder, so the decoder alone may take less time.
 
-::: warning This is an estimate (not a measurement)
-The following is a **component sum** — the measured `decode→present` plus published network-latency specs. The LAN `glass-to-glass` cannot be measured directly because of the two-clock problem described above, so we do not assert it.
-:::
+## Touch-to-screen latency {#estimate}
 
-The full finger-to-screen latency is composed roughly of:
+tapflow has not measured the full time from a touch to the updated screen. It is made of these stages:
 
-- **Decode** (measured on LAN): p50 11–17 ms, p95 ~44–50 ms
-- **Network round trip**: wired LAN <1 ms; Wi-Fi 6 is in the single-digit ms range — OFDMA is reported to bring the median below 5 ms in non-saturation conditions<sup><a href="#ref-80211ax">3</a></sup>
-- **Capture & encode** (agent side, measured on localhost): agent→relay ~1 ms, plus the capture cadence (iOS 30fps polling is 0–33 ms)
+| Stage | Measured? |
+|---|---|
+| The touch travels from the browser through the relay to the device | No |
+| The app renders the change | No (depends on the app) |
+| The agent captures the screen | Not measured. iOS captures 30 times per second, so at that cadence a change waits up to about 33 ms for the next capture. |
+| The agent encodes the frame | No |
+| The frame travels from the agent through the relay to the browser | Only on localhost, together with decoding: `agent→browser` was about 10 ms still and 16 ms scrolling at p50 (2026-06-02, WebAssembly decoder) |
+| The browser decodes the frame and issues the draw call | Yes, see [Decode latency](#decode-latency) |
+| The browser shows the frame on screen | No |
 
-Comparing that sum against the **~100 ms limit where people feel they are "directly manipulating" objects**<sup><a href="#ref-nielsen">1</a></sup>, the share tapflow controls — decode and transport — takes up only part of that budget. Quality studies on the same class of remote interactive streaming (cloud gaming) likewise place the comfort limit around ~100 ms<sup><a href="#ref-cloudgaming">4</a></sup>.
+Adding the stage values does not give an end-to-end p50 or p95, because a slow frame in one stage need not be slow in the others. For a reference point, about 100 ms is the response time at which people feel they are manipulating an object directly<sup><a href="#ref-nielsen">1</a></sup>, and cloud gaming studies report that experience degrades beyond about 100 ms<sup><a href="#ref-cloudgaming">2</a></sup>. tapflow does not guarantee a latency below that.
 
-The exact value varies by environment. The most honest approach is to **run `ping` on your operating LAN** and plug it into the network term above.
+## Limits {#known-limitations}
 
-## Known limitations
-
-- LAN `glass-to-glass` cannot be measured directly because the agent and viewer run different clocks. The perceived numbers above are estimates.
-- Scroll **p95 climbs to ~50 ms**. In moments of heavy motion, more so than on a still screen, the budget can get tight. Measurements show this tail comes from load and transport, not the decoder.
-- There is no real-LAN measurement of the HTTPS (WebCodecs) path yet — only a localhost proxy (3.9 ms still / 3.4 ms scroll `glass-to-glass`).
-- About 5% of older browsers (no WebGL2) fall back to JPEG. Bandwidth rises, but it works.
-- Resolution downscaling trades some fidelity for lower bandwidth and decode load. The default depends on the connection: native on localhost and LAN HTTPS, 1280px on the longest side for LAN HTTP, 1000px for an external connection ([`TAPFLOW_MAX_SIZE`](/reference/configuration#streaming-tuning-agent)).
-- Android emulators are bound by a software H.264 encoder, which limits frame production. A host-encode path mitigates this, and real devices use a hardware encoder.
+- **While scrolling, `decode→present` p95 is about 50 ms on a LAN**, against about 25 ms on localhost. Two WebAssembly decoders, tinyh264 and FFmpeg, gave the same tail on the LAN, so a particular decoder implementation is unlikely to be the cause. The viewer was also a different Mac, and the stages have not been measured separately.
+- **The HTTPS path (WebCodecs) has no real-LAN measurement.** On localhost its `agent→browser` time was 3.9 ms still and 3.4 ms scrolling at p50 (2026-06-02).
+- **WebCodecs does not guarantee hardware decoding.** tapflow leaves the choice to the browser.
+- **A browser without WebGL2 falls back to JPEG on iOS only.** JPEG used about 5 times more bandwidth while scrolling in the measurement above. Android has no JPEG stream, so such a browser cannot show an Android device.
+- **Downscaling** trades some detail for less bandwidth and decoding. The default depends on the connection, as [Resolution](/operate/streaming-quality#resolution) lists: for example 1280 pixels on the longest side for LAN HTTP, and 1000 pixels for an address outside the LAN.
+- **Android emulators** are captured over gRPC and encoded with the Mac's hardware encoder by default. The scrcpy fallback, also used for real devices, runs a software encoder on the device, at up to 30 frames per second.
+- **A relay on a Mac using Wi-Fi** can stall while macOS uses the Wi-Fi radio for AirDrop and similar features (AWDL). In the case measured, it stalled for up to about 90 ms, about twice a second. A wired connection avoids it.
 
 ## Reproduce it {#reproduce}
 
-Performance instrumentation is on only in the dev build (Vite `:3001`); you force a decoder via a URL query and read p50/p95 from the `?perf=1` panel.
+The performance panel exists only in the dashboard's development build (Vite, port `3001`), not in the dashboard the relay serves on port `4000`. You need a clone of the tapflow repository with its dependencies installed. With the relay and an agent already running, start the development server:
 
 ```sh
 pnpm --filter @tapflowio/dashboard dev
 ```
 
-In the browser, append `?perf=1` to open the panel. Adding `?decoder=wasm` forces the WASM decoder even in a secure context such as localhost; without it the automatic pick is used: WebCodecs when the page is a secure context with WebCodecs and WebGL2, otherwise WASM when WebGL2 is available. Other values are ignored. To compare the JPEG path, set `TAPFLOW_IOS_CODEC=jpeg` on the agent. For a cross-machine LAN measurement, open the viewer on another Mac on the same LAN.
+Append `?perf=1` to the page URL to open the panel. To get numbers comparable with the tables, start each round with a fresh panel (hide and show it with Ctrl+Shift+P, which empties its frame buffer), then click **Log latency summary** at the end of the round and read the `[latency]` entry in the browser console. The live numbers in the panel are not the ones in the tables. Adding `decoder=wasm`, as in `?perf=1&decoder=wasm`, forces the WebAssembly decoder even in a secure context such as localhost. Without it the browser picks automatically: WebCodecs in a secure context with WebCodecs and WebGL2, otherwise the WebAssembly decoder when WebGL2 is available. Other values are ignored. To compare the JPEG path on iOS, set `TAPFLOW_IOS_CODEC=jpeg` on the agent.
 
-The full pipeline analysis, decoder selection process, and the accumulated measurement log and decision record remain in the engineering log as-is — [streaming-latency-log.md](https://github.com/jo-duchan/tapflow/blob/main/contributing/streaming-latency-log.md).
+To measure across a LAN, run the development server on the Mac with the relay, pointed at the relay's LAN address and listening on the network, then open it from another Mac:
+
+```sh
+VITE_RELAY_URL=ws://192.168.1.10:4000 pnpm --filter @tapflowio/dashboard dev --host
+```
+
+Replace `192.168.1.10` with the relay host's LAN address. Without `VITE_RELAY_URL`, the browser on the other Mac connects to its own `localhost`. Ports `3001` and `4000` must be open on the relay host. The stream then uses today's LAN default of 1280 pixels. To compare with the table above, which used native resolution, start the agent with `TAPFLOW_MAX_SIZE=0`. That matches the resolution only: the bitrate target and the still-screen frame rate have changed since.
+
+The panel's other metrics are described in [measurement.md](https://github.com/jo-duchan/tapflow/blob/main/contributing/measurement.md). The full measurement log, including the decoder comparison and the decisions it led to, is in [streaming-latency-log.md](https://github.com/jo-duchan/tapflow/blob/main/contributing/streaming-latency-log.md).
 
 ## References
 
-1. <a name="ref-nielsen"></a> Jakob Nielsen, "Response Time Limits" (Nielsen Norman Group). 0.1 s (100 ms) is the limit at which users feel they are directly manipulating UI objects, creating the illusion of an instantaneous response. <https://www.nngroup.com/articles/response-times-3-important-limits/>
-2. <a name="ref-80211ac"></a> IEEE 802.11ac-2013. Single-link ≥500 Mbps, multi-station ≥1.1 Gbps. <https://en.wikipedia.org/wiki/IEEE_802.11ac-2013>
-3. <a name="ref-80211ax"></a> "Experimental Evaluation of IEEE 802.11ax — Low Latency and High Reliability with Wi-Fi 6?" (IEEE) and "A First Look at Wi-Fi 6 in Action" (ACM). OFDMA lowers the median latency from ~5 ms to under 1 ms in non-saturation conditions. <https://ieeexplore.ieee.org/document/10001475/>
-4. <a name="ref-cloudgaming"></a> Quality-of-experience research on cloud gaming finds that player QoE begins to degrade beyond a 100 ms latency threshold (Jarschel et al., 2011), as cited in G. Illahi et al., "Cloud Gaming With Foveated Graphics" (arXiv:1809.05823) §4.3.2. <https://arxiv.org/abs/1809.05823>
+<a id="ref-80211ac"></a><a id="ref-80211ax"></a>
+
+1. <a name="ref-nielsen"></a> Jakob Nielsen, "Response Time Limits" (Nielsen Norman Group). 0.1 seconds is about the limit for users to feel that they are directly manipulating objects in the UI. <https://www.nngroup.com/articles/response-times-3-important-limits/>
+2. <a name="ref-cloudgaming"></a> Jarschel et al. (2011), as cited in G. Illahi et al., "Cloud Gaming With Foveated Graphics" (arXiv:1809.05823), §4.3.2: player quality of experience begins to degrade beyond 100 ms of latency. <https://arxiv.org/abs/1809.05823>
 
 ## Related {#related}
 
-- [Stream quality](/operate/streaming-quality): the stream profiles and how to switch to Smooth
+- [Stream quality](/operate/streaming-quality): the stream profiles, which one each deployment gets, and resolution
 - [Scaling Mac resources](/operate/scaling): how many devices one Mac can run
 - [Sustainability](/reference/sustainability): the hardware side of reusing Macs
