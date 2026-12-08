@@ -113,7 +113,7 @@ Opened from another computer, the page shows no form and tells you to run `tapfl
 :::
 
 ::: tip A server without a browser
-Run `tapflow admin init` in a terminal; it asks for an email and a password and creates the admin account. The relay must be running first. It cannot create the account on a relay that serves HTTPS, so on such a server run it before you set up HTTPS. The Docker image has no CLI: set `TAPFLOW_ADMIN_EMAIL` and `TAPFLOW_ADMIN_PASSWORD` on the container instead, and the relay creates the account as it starts. See [Configuration](/reference/configuration#create-the-first-admin-account-in-a-docker-container-tapflow-admin-email).
+Run `tapflow admin init` in a terminal; it asks for an email and a password and creates the admin account. The relay must be running first. If `relay.url` is set, add `--relay http://localhost:4000` so the request comes from this machine. It cannot create the account on a relay that serves HTTPS, so on such a server run it before you set up HTTPS. The Docker image has no CLI: set `TAPFLOW_ADMIN_EMAIL` and `TAPFLOW_ADMIN_PASSWORD` on the container instead, and the relay creates the account as it starts. See [Configuration](/reference/configuration#create-the-first-admin-account-in-a-docker-container-tapflow-admin-email).
 :::
 
 <a id="_4-add-your-first-app"></a>
