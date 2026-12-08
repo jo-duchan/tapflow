@@ -1,6 +1,7 @@
 import http from 'http'
 import fs from 'fs'
 import path from 'path'
+import { randomUUID } from 'crypto'
 import busboy from 'busboy'
 import { getDb } from '../db.js'
 import { currentRole, requireAuth, requireBuildAuth } from '../middleware/auth.js'
@@ -87,7 +88,9 @@ export function handleCreateComment(
     // row and nothing to remove it.
     if (attachmentPath) { stream.resume(); return }
     const ext = { 'image/png': '.png', 'image/jpeg': '.jpg', 'image/webp': '.webp' }[info.mimeType]!
-    const fileName = `${Date.now()}${ext}`
+    // `Date.now()` collided for two uploads of the same type in the same millisecond, and since deleting a
+    // comment now removes its file, one deletion could take the other comment's image with it.
+    const fileName = `${randomUUID()}${ext}`
     attachmentPath = path.join(uploadsDir, 'comments', fileName)
     attachmentMime = info.mimeType
     fs.mkdirSync(path.dirname(attachmentPath), { recursive: true })
