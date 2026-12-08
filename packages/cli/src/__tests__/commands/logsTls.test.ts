@@ -62,6 +62,20 @@ describe('tapflow logs against an HTTPS relay on this host', () => {
     expect(localRelayBase()).toBe(`http://localhost:${port}`)
   })
 
+  // The 403 hint names the command to run on the relay host, so it must use the scheme that relay
+  // answers. Mutation: a hard-coded `http://localhost` in the hint turns this red.
+  it('403 hint names https://localhost when the config has tls', async () => {
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue(new Response(JSON.stringify({ error: 'nope' }), { status: 403 })))
+    try {
+      await expect(cmdLogs({ relay: 'http://remote:4000' })).rejects.toThrow('process.exit')
+    } finally {
+      vi.unstubAllGlobals()
+    }
+    const joined = output.join('\n')
+    expect(joined).toContain(`--relay https://localhost:${port}`)
+    expect(joined).not.toContain('--relay http://localhost:')
+  })
+
   it('reads the logs with no --relay', async () => {
     await cmdLogs({})
     expect(output.join('\n')).toContain('relay started over https')

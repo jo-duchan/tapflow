@@ -40,7 +40,7 @@ export async function cmdLogs(opts: { relay?: string; lines?: number }): Promise
         '  If it runs in Docker, read its logs with `docker compose logs` on this host.\n' +
         '  Otherwise read its output where it runs (terminal, journalctl).\n'
       : `\n  ${RED}✗${R}  Relay at ${base} only serves logs to its own host.\n` +
-        `  On the relay host run \`tapflow logs --relay http://localhost:${config.local.port}\`,\n` +
+        `  On the relay host run \`tapflow logs --relay ${localRelay}\`,\n` +
         '  or read its output there (terminal, journalctl, `docker compose logs`).\n'
     console.error(message)
     process.exit(1)
