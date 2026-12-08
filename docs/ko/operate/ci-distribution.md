@@ -7,7 +7,7 @@ description: "CI에서 빌드마다 App Center에 업로드하면 팀원이 브�
 
 <a id="빌드-배포"></a>
 
-CI 작업에서 새 빌드마다 릴레이에 업로드하면 [App Center](/ko/testing/app-center)에 표시됩니다. 팀원은 별도 설치 없이 브라우저에서 빌드를 테스트하고 리뷰 상태를 설정합니다. 저장한 플로우도 빌드마다 재생하려면 [CI에서 플로우 실행](/ko/automation/ci)을, AI 에이전트에게 테스트를 맡기려면 [CI에서 탐색적 실행](/ko/ai-agents/exploratory-runs)을 참고하세요.
+CI 작업에서 새 빌드마다 릴레이에 업로드하면 [App Center](/ko/testing/app-center)에 표시됩니다. 팀원은 브라우저에서 빌드를 테스트하고 리뷰 상태를 설정합니다. 저장한 플로우도 빌드마다 재생하려면 [CI에서 플로우 실행](/ko/automation/ci)을, AI 에이전트에게 테스트를 맡기려면 [CI에서 탐색적 실행](/ko/ai-agents/exploratory-runs)을 참고하세요.
 
 ## 필요한 것 {#prerequisites}
 

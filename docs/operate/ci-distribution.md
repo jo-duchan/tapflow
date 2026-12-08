@@ -5,7 +5,7 @@ description: "Upload every build from CI to App Center so teammates can test it 
 
 # Upload from CI {#build-distribution}
 
-A CI job can upload each new build to the relay, where it appears in [App Center](/testing/app-center). Teammates test it in a browser, with nothing to install, and set its review status. To replay your saved flows on every build as well, see [Run flows in CI](/automation/ci), and to have an AI agent test it, [Exploratory runs](/ai-agents/exploratory-runs).
+A CI job can upload each new build to the relay, where it appears in [App Center](/testing/app-center). Teammates test it in a browser and set its review status. To replay your saved flows on every build as well, see [Run flows in CI](/automation/ci), and to have an AI agent test it, [Exploratory runs](/ai-agents/exploratory-runs).
 
 ## What you need {#prerequisites}
 

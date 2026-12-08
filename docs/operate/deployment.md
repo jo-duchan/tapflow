@@ -74,8 +74,11 @@ A new relay has no accounts. Create the first Admin account on the relay host, i
 Teammates open `http://<relay LAN address>:4000` in a browser, with nothing to install, or the `https://` address on the banner when the relay serves HTTPS. The banner does not print that address, but an invite link created under **Settings → Team** starts with the first of these that applies ([Quick Start](/get-started/quick-start#invite-a-teammate)):
 
 1. The tunnel's public address, when there is one.
-2. `relay.url` (`TAPFLOW_RELAY_URL`), when it is set to an address other than `localhost`.
+2. `relay.url` (`TAPFLOW_RELAY_URL`), when it is set to an address other than a loopback one (`localhost`, `127.x`, `::1`).
 3. The relay host's LAN address, when you opened the dashboard at `localhost` on the relay host.
+4. Otherwise, the address you opened the dashboard at.
+
+When the relay serves HTTPS with no tunnel, and `relay.url` is unset or a loopback address, a link created from a dashboard opened at `localhost` gets the LAN address (case 3), which a certificate for a domain name usually does not cover. Open the dashboard at the certificate's domain instead, and the link uses that domain (case 4), or set `relay.url` to the domain and restart the relay. An invitation sent by email uses the tunnel's address, or with no tunnel, the address in `relay.url`, even a loopback one (`ws://` and `wss://` become `http://` and `https://`), and `localhost` when neither is set. When the relay serves HTTPS, a tunnel address that starts with `http://`, such as one detected from Tailscale, is not used, so the email falls back to `relay.url` or `localhost`.
 
 To find the LAN address yourself, look on the relay host, in **System Settings → Network** on a Mac.
 
