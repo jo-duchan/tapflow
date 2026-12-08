@@ -96,7 +96,29 @@ describe('cmdAdminInit', () => {
     const joined = output.join('\n')
     expect(joined).toContain('Initialization refused')
     expect(joined).toContain('Initialization is only allowed from localhost')
-    expect(joined).toContain('container')
+    // The Docker image ships only the relay, without the CLI (Dockerfile:65), so the old
+    // "inside the container" hint could not be followed — point at the env vars instead.
+    expect(joined).not.toContain('inside the container')
+    expect(joined).toContain('TAPFLOW_ADMIN_EMAIL')
+    expect(joined).not.toContain('An admin account already exists')
+  })
+
+  it('JSON 본문 없는 403은 이미 관리자가 있다고 단정하지 않음', async () => {
+    mockInputs('admin@test.com', 'password123')
+    // A proxy in front of the relay answers 403 with an HTML page, so there is no
+    // `error` to print — the fallback must not claim an admin already exists.
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue({
+      ok: false,
+      status: 403,
+      headers: { get: () => 'text/html' },
+      json: vi.fn(),
+    }))
+
+    await expect(cmdAdminInit({})).rejects.toThrow('process.exit')
+    expect(exitSpy).toHaveBeenCalledWith(1)
+    const joined = output.join('\n')
+    expect(joined).toContain('Initialization refused')
+    expect(joined).toContain('The relay refused initialization (HTTP 403).')
     expect(joined).not.toContain('An admin account already exists')
   })
 
