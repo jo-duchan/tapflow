@@ -753,9 +753,10 @@ export function SimulatorToolbar({
         <AlertDialog open={confirmingReboot} onOpenChange={setConfirmingReboot}>
           <AlertDialogContent
             onCloseAutoFocus={(e) => {
-              // Always prevent Radix's own restore: after Restart the button is gone and Radix would
-              // focus `body` on a timer that runs after `DeviceViewer` has restored focus. Cancel and
-              // Escape leave the toolbar mounted, so put the tester back on the button they pressed.
+              // The toolbar is still mounted when the dialog closes, Restart included: `onReboot` only
+              // sends the shutdown, and the toolbar unmounts later on `device:booting`. So focus goes
+              // back to the button. `isConnected` covers a toolbar that has already unmounted, where
+              // Radix's own restore would put focus on `body` after the viewer has moved it.
               e.preventDefault();
               if (rebootButtonEl.current?.isConnected) rebootButtonEl.current.focus();
             }}

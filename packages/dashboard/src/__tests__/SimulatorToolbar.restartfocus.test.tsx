@@ -18,7 +18,9 @@ function toolbar() {
   )
 }
 
-// Stands in for DeviceViewer: Restart drops the toolbar and focus goes to a control that is still there.
+// Simulates the toolbar unmounting while the dialog closes, which the real Restart does not do (the
+// toolbar goes later, on `device:booting`). It covers the `isConnected` branch: focus goes to a control
+// that is still there.
 function RestartUnmounts() {
   const [mounted, setMounted] = useState(true)
   const status = useRef<HTMLButtonElement>(null)
@@ -66,7 +68,7 @@ describe('SimulatorToolbar restart dialog focus', () => {
     expect(document.activeElement).toBe(button)
   })
 
-  it('leaves focus where the viewer put it when Restart removes the toolbar', async () => {
+  it('leaves focus where the viewer put it when the toolbar unmounts as the dialog closes (simulated)', async () => {
     const user = userEvent.setup()
     render(<RestartUnmounts />)
     await user.click(screen.getByRole('button', { name: 'Restart the device' }))
