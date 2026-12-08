@@ -55,7 +55,7 @@ In the request and response shapes, `integer` is a whole number, and `number` ma
 
 ## Error responses
 
-Errors return JSON in the form `{ "error": "..." }`. The exceptions answer in plain text: a recording download's errors, a recording upload's `400` and `500`, and the `403` and `404` of files under `/uploads/`. A `416` has no body. Three errors from a flow run video upload add a `reason` field ([`POST .../video/chunks/:seq`](#post-api-v1-runs-id-flows-idx-video-chunks-seq)).
+Errors return JSON in the form `{ "error": "..." }`. The exceptions answer in plain text: a recording download's errors, a recording upload's `400` for a missing file and its `500` when the upload cannot be read or written, and the `403` and `404` of files under `/uploads/`. A `416` has no body. Three errors from a flow run video upload add a `reason` field ([`POST .../video/chunks/:seq`](#post-api-v1-runs-id-flows-idx-video-chunks-seq)).
 
 | Status | Meaning | Example |
 |--------|---------|---------|
@@ -1062,7 +1062,7 @@ Upload a screen recording.
 Content-Type: multipart/form-data
 Query:
   sessionId  string   optional
-  buildId    integer  optional
+  buildId    integer  optional  (non-negative)
 File:
   file       file     required (any field name, sent with a file name, a video such as WebM or MP4)
 ```
@@ -1077,9 +1077,11 @@ The relay takes one file per request. A recording can be listed and downloaded f
 
 Errors:
 
+- `400` when `buildId` is not a non-negative integer (`-1` or `1.5`), and `404` when no build has that id. Both come before the relay stores anything. An empty `buildId=` is treated as if it were left out.
 - `400` (plain text) when there is no file.
 - `413` when the file is over the limit, 2 GB by default (`TAPFLOW_MAX_RECORDING_BYTES`).
 - `507` when the relay host's disk is too full to store the file.
+- `500` (plain text) when the relay cannot read or store the upload.
 
 ### `GET /api/v1/recordings`
 

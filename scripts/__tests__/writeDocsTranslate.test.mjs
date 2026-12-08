@@ -9,7 +9,12 @@
 // Mutations run by hand before commit, each red: block pieces trimmed of their trailing blank lines (the
 // identity case and the existing-page case); the new-page id pins dropped (both new-page cases); anchor
 // blocks judged by token type instead of source lines (the existing-page case — `<a id="x"></a>` alone on a
-// line is a paragraph to markdown-it).
+// line is a paragraph to markdown-it). For the three anchor cases from Get started: judging a translation anchor
+// new by "KO never had its id" (the first two red), placing by the EN twin dropped (the twin case), placing by KO's own id
+// dropped (the own-id case). The reorder case: the copied-anchor position ignored when the shape held. The mixed
+// block case: an anchor block kept whole when one of its ids is new.
+// The two conflict cases: the agreement check removed (each then returns a page with a moved anchor).
+// The split-by-a-new-anchor case: copied positions compared without contentAt.
 import { describe, it, expect, vi } from 'vitest'
 import { readFileSync, readdirSync, statSync } from 'node:fs'
 import { join, relative } from 'node:path'
@@ -91,6 +96,71 @@ describe('restore, an existing page', () => {
     const translated = '# G\n\n## 소개\n\n하나.\n\n둘.\n\n<a id="new-one"></a>\n\n## 설정\n\n본문.\n'
     expect(await restore(translated, 'zz/g', mem({ en: enNow, enHead, koHead }))).toBe(
       '# G\n\n## 소개\n\n하나.\n\n둘.\n\n<a id="new-one"></a>\n\n<a id="old"></a>\n\n## 설정\n\n본문.\n')
+  })
+
+  // Get started (2026-12): the translator sees only EN, so it copied EN's legacy ids where KO has its own. Both
+  // runs stopped on "anchors differ", and the anchors then went before the next heading instead of their paragraph.
+  const enQ = '# Q\n\n## Sign in\n\nOne.\n\n<a id="_2-sign-in"></a>\n\nTwo.\n\n## Next\n\nN.\n'
+  const koQ = '# Q\n\n## 로그인 {#sign-in}\n\n하나.\n\n<a id="_2-로그인"></a>\n\n둘.\n\n## 다음 {#next}\n\n엔.\n'
+
+  it('drops an EN anchor the translator copied when KO has its own there', async () => {
+    const translated = koQ.replace('_2-로그인', '_2-sign-in')
+    expect(await restore(translated, 'zz/q', mem({ en: { 'zz/q': enQ }, koHead: { 'zz/q': koQ } }))).toBe(koQ)
+  })
+
+  it('puts a KO anchor where the translator copied its EN twin when EN gained a paragraph', async () => {
+    const enNow = { 'zz/q': enQ.replace('One.', 'Zero.\n\nOne.') }
+    const translated = koQ.replace('하나.', '영.\n\n하나.').replace('_2-로그인', '_2-sign-in')
+    expect(await restore(translated, 'zz/q', mem({ en: enNow, enHead: { 'zz/q': enQ }, koHead: { 'zz/q': koQ } }))).toBe(
+      koQ.replace('하나.', '영.\n\n하나.'))
+  })
+
+  it('puts a KO anchor where the translation carries its own id when EN gained a paragraph', async () => {
+    const enNow = { 'zz/q': enQ.replace('One.', 'Zero.\n\nOne.') }
+    const translated = koQ.replace('하나.', '영.\n\n하나.')
+    expect(await restore(translated, 'zz/q', mem({ en: enNow, enHead: { 'zz/q': enQ }, koHead: { 'zz/q': koQ } }))).toBe(translated)
+  })
+
+  it('follows the copied EN anchor when EN reorders paragraphs inside a section', async () => {
+    const enHead = { 'zz/o': '# O\n\n## S\n\nA.\n\n<a id="e"></a>\n\nB.\n\nC.\n\n## N\n\nN.\n' }
+    const enNow = { 'zz/o': '# O\n\n## S\n\nA.\n\nC.\n\n<a id="e"></a>\n\nB.\n\n## N\n\nN.\n' }
+    const koHead = { 'zz/o': '# O\n\n## 에스 {#s}\n\n가.\n\n<a id="_k"></a>\n\n나.\n\n다.\n\n## 엔 {#n}\n\n엔.\n' }
+    const translated = '# O\n\n## 에스 {#s}\n\n가.\n\n다.\n\n<a id="e"></a>\n\n나.\n\n## 엔 {#n}\n\n엔.\n'
+    expect(await restore(translated, 'zz/o', mem({ en: enNow, enHead, koHead }))).toBe(translated.replace('"e"', '"_k"'))
+  })
+
+  it('stops when KO and EN anchors swapped places', async () => {
+    const enHead = { 'zz/w': '# W\n\n## S\n\n<a id="a"></a>\n\nA.\n\n<a id="b"></a>\n\nB.\n' }
+    const enNow = { 'zz/w': '# W\n\n## S\n\nZ.\n\n<a id="a"></a>\n\nA.\n\n<a id="b"></a>\n\nB.\n' }
+    const koHead = { 'zz/w': '# W\n\n## 에스 {#s}\n\n<a id="b"></a>\n\n가.\n\n<a id="a"></a>\n\n나.\n' }
+    const translated = '# W\n\n## 에스 {#s}\n\n제트.\n\n<a id="a"></a>\n\n가.\n\n<a id="b"></a>\n\n나.\n'
+    await expect(restore(translated, 'zz/w', mem({ en: enNow, enHead, koHead }))).rejects.toThrow(/in different places/)
+  })
+
+  it('keeps two KO anchors together when a new EN anchor sits between their copies', async () => {
+    const enHead = { 'zz/u': '# U\n\n## S\n\n<a id="x"></a>\n<a id="y"></a>\n\nA.\n' }
+    const enNow = { 'zz/u': '# U\n\n## S\n\nZ.\n\n<a id="x"></a>\n\n<a id="new"></a>\n\n<a id="y"></a>\n\nA.\n' }
+    const koHead = { 'zz/u': '# U\n\n## 에스 {#s}\n\n<a id="_x"></a>\n<a id="_y"></a>\n\n가.\n' }
+    const translated = '# U\n\n## 에스 {#s}\n\n제트.\n\n<a id="x"></a>\n\n<a id="new"></a>\n\n<a id="y"></a>\n\n가.\n'
+    expect(await restore(translated, 'zz/u', mem({ en: enNow, enHead, koHead }))).toBe(
+      '# U\n\n## 에스 {#s}\n\n제트.\n\n<a id="new"></a>\n\n<a id="_x"></a>\n<a id="_y"></a>\n\n가.\n')
+  })
+
+  it('stops when the anchors of one KO block end up in different places', async () => {
+    const enHead = { 'zz/v': '# V\n\n## S\n\n<a id="x"></a>\n<a id="y"></a>\n\nA.\n\nB.\n' }
+    const enNow = { 'zz/v': '# V\n\n## S\n\n<a id="y"></a>\n\nA.\n\n<a id="x"></a>\n\nB.\n' }
+    const koHead = { 'zz/v': '# V\n\n## 에스 {#s}\n\n<a id="x"></a>\n<a id="y"></a>\n\n가.\n\n나.\n' }
+    const translated = '# V\n\n## 에스 {#s}\n\n<a id="y"></a>\n\n가.\n\n<a id="x"></a>\n\n나.\n'
+    await expect(restore(translated, 'zz/v', mem({ en: enNow, enHead, koHead }))).rejects.toThrow(/in different places/)
+  })
+
+  it('keeps only the new id of an anchor block EN extended under a legacy anchor', async () => {
+    const enHead = { 'zz/x': '# X\n\n## S\n\nA.\n\n<a id="old"></a>\n\nB.\n' }
+    const enNow = { 'zz/x': '# X\n\n## S\n\nA.\n\nA2.\n\n<a id="old"></a>\n<a id="new"></a>\n\nB.\n' }
+    const koHead = { 'zz/x': '# X\n\n## 에스 {#s}\n\n가.\n\n<a id="_k"></a>\n\n나.\n' }
+    const translated = '# X\n\n## 에스 {#s}\n\n가.\n\n가2.\n\n<a id="old"></a>\n<a id="new"></a>\n\n나.\n'
+    expect(await restore(translated, 'zz/x', mem({ en: enNow, enHead, koHead }))).toBe(
+      '# X\n\n## 에스 {#s}\n\n가.\n\n가2.\n\n<a id="new"></a>\n\n<a id="_k"></a>\n\n나.\n')
   })
 
   it('keeps a moved-anchors block EN gained, and leaves blank lines inside code alone on a new page', async () => {

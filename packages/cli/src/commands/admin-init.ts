@@ -65,10 +65,23 @@ export async function cmdAdminInit(opts: InitOptions): Promise<void> {
         errorMsg = data.error
       }
     } catch { /* non-JSON body — ignore */ }
-    if (res.status === 403) {
+    if (res.status === 403 && errorMsg === 'Already initialized') {
       banner('error', 'Already initialized', [
         'An admin account already exists.',
         'Use Settings → Team in the dashboard to manage users.',
+      ])
+    } else if (res.status === 403) {
+      // The relay answers 403 for two different refusals: initialization
+      // from off the relay host, and an admin that already exists. Print
+      // what the relay actually said instead of assuming the second (#1336).
+      // The Docker image ships only the relay, without the CLI (Dockerfile:65),
+      // so a containerised relay cannot run this command at all — the hint
+      // points at the environment variables the relay reads instead, and a
+      // 403 with no JSON body (a proxy, say) no longer reads as an admin
+      // that already exists.
+      banner('error', 'Initialization refused', [
+        errorMsg ?? 'The relay refused initialization (HTTP 403).',
+        'In Docker, set TAPFLOW_ADMIN_EMAIL and TAPFLOW_ADMIN_PASSWORD to create the first admin account.',
       ])
     } else {
       banner('error', 'Failed to create admin', [errorMsg ?? `HTTP ${res.status}`])
