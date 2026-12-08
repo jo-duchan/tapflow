@@ -17,7 +17,7 @@ The AI agent sends what it reads through the MCP server, such as screenshots, UI
 
 ## Test and watch {#test-and-watch}
 
-Once the MCP server is set up, ask the AI agent to test a screen or a scenario, for example "Test the sign-in screen on iOS." The AI agent picks a free device from the device list that teammates use in a [QA Session](/testing/qa-session) and installs a build of your app. It then tests the app by reading the screen and tapping, swiping and typing.
+Once the MCP server is set up, ask the AI agent to test a screen or a scenario, for example "Test the sign-in screen on iOS." The AI agent is instructed to pick a free device from the device list that teammates use in a [QA Session](/testing/qa-session), install a build of your app, and then test the app by reading the screen and tapping, swiping and typing.
 
 When the AI agent connects to a device, it is instructed to give you a link to watch the device live. If you do not get one, ask the AI agent for it. The page the link opens is view-only and cannot control the device. A teammate signed in to the dashboard can open the same link if its address opens in their browser too ([Watch the device an AI agent drives](/ai-agents/mcp-server#watch-the-device)).
 
@@ -27,9 +27,9 @@ While the AI agent holds a device, teammates see it in the device list as **AI a
 
 <a id="test-and-save"></a>
 
-The AI agent records the steps of a flow only after it opens a capture, and steps it ran before that cannot be added later. So ask for the flow before the steps you want in it, most simply together with the test, as in "Test sign-in and save it as a flow." The AI agent then saves the test it ran as a flow with [AI Agent Flow Capture](/ai-agents/agent-flow-capture). A flow is a UI test written in tapflow's YAML format, which tapflow replays step by step. The [Flow reference](/automation/flows) describes the format.
+The AI agent records the steps of a flow only after it opens a capture, and steps it ran before that cannot be added later. So ask for the flow before the steps you want in it, most simply together with the test, as in "Test sign-in and save it as a flow." The AI agent can then save the test it ran as a flow with [AI Agent Flow Capture](/ai-agents/agent-flow-capture), if the replay below passes. A flow is a UI test written in tapflow's YAML format, which tapflow replays step by step. The [Flow reference](/automation/flows) describes the format.
 
-Before tapflow returns the flow to the AI agent, it resets the device and replays the flow from the start, and it returns the flow only if that replay passes. The replay runs only the steps recorded during the test. Where the AI agent set an expectation, an element that must be on screen after a step, the replay checks that the element is there. Without an expectation, the replay does not check how a step changed the screen ([What the replay checks](/ai-agents/agent-flow-capture#what-the-replay-checks)).
+Before tapflow returns the flow to the AI agent, it resets the device and replays the flow from the start, and it returns the flow only if that replay passes. With an older tapflow agent, the reset clears only the app's data. The flow holds the steps recorded during the test, plus the steps tapflow adds at the start so that it begins from a known state, such as clearing the app's data and launching the app. Where the AI agent set an expectation, an element that must be on screen after a step, the replay checks that the element is there. Without an expectation, the replay does not check how a step changed the screen ([What the replay checks](/ai-agents/agent-flow-capture#what-the-replay-checks)).
 
 ## Run in CI {#ci}
 
