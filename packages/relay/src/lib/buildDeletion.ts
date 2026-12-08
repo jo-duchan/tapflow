@@ -68,7 +68,11 @@ export function deleteBuildsWithDependents(
     alsoInTransaction()
   })()
 
-  for (const { file_path } of commentAttachments) unlinkSafe(file_path, 'comment attachment')
+  for (const { file_path } of commentAttachments) {
+    // Under this install's uploads directory, like the build files above: the stored path is the one
+    // the row was written with, and the data directory can move.
+    unlinkSafe(path.join(dirs.uploadsDir, 'comments', path.basename(file_path)), 'comment attachment')
+  }
   for (const { filename } of recordings) unlinkSafe(path.join(dirs.recordingsDir, filename), 'recording')
   for (const { screenshot_file } of screenshots) unlinkSafe(path.join(dirs.runScreenshotsDir, screenshot_file), 'run screenshot')
   for (const { file } of videos) unlinkSafe(path.join(dirs.runVideosDir, file), 'run video')

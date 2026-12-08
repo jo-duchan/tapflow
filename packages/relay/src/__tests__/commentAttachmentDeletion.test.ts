@@ -82,8 +82,8 @@ describe('a comment image is deleted with its comment or build (#1370)', () => {
     db.prepare(`INSERT INTO apps (name, platform) VALUES ('Coffee', 'ios')`).run()
     buildId = String(db.prepare(`
       INSERT INTO builds (app_id, version_name, build_number, bundle_id, file_path)
-      VALUES (1, '1.0.0', '1', 'com.example.coffee', '/tmp/x.zip')
-    `).run().lastInsertRowid)
+      VALUES (1, '1.0.0', '1', 'com.example.coffee', ?)
+    `).run(path.join(tmpDir, 'build.zip')).lastInsertRowid)
     cookie = `tapflow_token=${signJwt({ userId: 1, email: 'admin@example.com', role: 'Admin' })}`
   })
 

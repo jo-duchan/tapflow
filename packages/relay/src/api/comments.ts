@@ -169,7 +169,8 @@ export function handleCreateComment(
 export function handleDeleteComment(
   req: http.IncomingMessage,
   res: http.ServerResponse,
-  params: Record<string, string>
+  params: Record<string, string>,
+  uploadsDir: string
 ): void {
   const auth = requireAuth(req, res)
   if (!auth) return
@@ -194,6 +195,10 @@ export function handleDeleteComment(
     .all(params.id) as { file_path: string }[]
 
   db.prepare('DELETE FROM comments WHERE id = ?').run(params.id)
-  for (const attachment of attachments) unlinkSafe(attachment.file_path, 'comment attachment')
+  for (const attachment of attachments) {
+    // Resolved under this install's uploads directory, not the stored path: the data directory can move,
+    // and then the absolute path a row was written with points at a file that is no longer there.
+    unlinkSafe(path.join(uploadsDir, 'comments', path.basename(attachment.file_path)), 'comment attachment')
+  }
   json(res, 204, null)
 }
