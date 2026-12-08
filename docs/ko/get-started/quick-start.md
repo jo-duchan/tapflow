@@ -108,7 +108,7 @@ tapflow start
 
 tapflow에는 기본 계정이 없습니다. 첫 계정에는 Admin 역할이 부여되며 이 Mac의 브라우저에서 계정을 만듭니다.
 
-1. 3단계에서 HTTPS를 선택하지 않았다면 이 Mac의 브라우저에서 `http://localhost:4000`을 엽니다. HTTPS를 선택했다면 `https://localhost:4000`을 엽니다. 인증서가 `localhost`가 아니라 도메인용이므로 브라우저가 경고를 표시합니다. 이 Mac에서는 경고를 무시하고 진행하거나 `tapflow admin init`으로 계정을 만들 수 있습니다(아래 참고). 아직 계정이 없으므로 **Set up tapflow** 페이지(`/setup`)가 열립니다.
+1. 3단계에서 HTTPS를 선택하지 않았다면 이 Mac의 브라우저에서 `http://localhost:4000`을 엽니다. HTTPS를 선택했다면 `https://localhost:4000`을 엽니다. 인증서가 `localhost`가 아니라 도메인용이므로 브라우저가 경고를 표시합니다. 이 Mac에서는 경고를 무시하고 진행할 수 있습니다. 아직 계정이 없으므로 **Set up tapflow** 페이지(`/setup`)가 열립니다.
 2. **Admin email**, **Password**(최소 8자), **Confirm password**를 입력합니다.
 3. **Create admin account**를 클릭합니다. 로그인 페이지로 이동합니다.
 
@@ -122,7 +122,7 @@ tapflow에는 기본 계정이 없습니다. 첫 계정에는 Admin 역할이 �
 :::
 
 ::: tip 브라우저가 없는 서버
-터미널에서 `tapflow admin init`을 실행하세요. 이메일과 비밀번호를 입력하면 Admin 계정이 만들어집니다. 먼저 릴레이를 실행해야 합니다. Docker 이미지에는 CLI가 없으므로 대신 컨테이너에 `TAPFLOW_ADMIN_EMAIL`과 `TAPFLOW_ADMIN_PASSWORD`를 설정하세요. 릴레이가 시작하면서 계정을 만듭니다. [설정 파일](/ko/reference/configuration#create-the-first-admin-account-in-a-docker-container-tapflow-admin-email)을 참고하세요.
+터미널에서 `tapflow admin init`을 실행하세요. 이메일과 비밀번호를 입력하면 Admin 계정이 만들어집니다. 먼저 릴레이를 실행해야 합니다. HTTPS를 사용하는 릴레이에서는 이 명령으로 계정을 만들 수 없으므로 HTTPS를 설정하기 전에 실행하세요. Docker 이미지에는 CLI가 없으므로 대신 컨테이너에 `TAPFLOW_ADMIN_EMAIL`과 `TAPFLOW_ADMIN_PASSWORD`를 설정하세요. 릴레이가 시작하면서 계정을 만듭니다. [설정 파일](/ko/reference/configuration#create-the-first-admin-account-in-a-docker-container-tapflow-admin-email)을 참고하세요.
 :::
 
 <a id="_4-첫-번째-앱-추가"></a>
@@ -163,13 +163,13 @@ tapflow는 파일에서 bundle ID, 버전, 빌드 번호를 읽어 빌드를 해
 `/invite` 앞부분(예: `http://192.168.0.10:4000`)은 팀원이 이후에도 사용할 대시보드 주소입니다. 대화상자의 링크에는 다음 중 위에서부터 처음 해당하는 주소를 사용합니다.
 
 1. `tapflow init`으로 터널을 설정한 경우 배너의 `Public :` 줄에 있는 터널 주소.
-2. 설정 파일의 `relay.url`. 단, `localhost`인 경우는 제외합니다.
+2. 설정 파일의 `relay.url`. 단, `localhost` 같은 루프백 주소는 제외합니다.
 3. 이 Mac에서 `localhost`로 대시보드를 연 경우 이 Mac의 LAN 주소.
 4. 그 밖의 경우 대시보드를 연 주소.
 
 3단계에서 HTTPS를 선택했다면 링크가 도메인을 써야 합니다. 인증서는 도메인용이라 보통 이 Mac의 LAN 주소에는 맞지 않습니다. **Generate invite link**를 클릭하기 전에 `relay.url`을 포트를 포함한 도메인으로 설정하고(예: `wss://tapflow.example.com:4000`, [설정 파일](/ko/reference/configuration) 참고) `tapflow start`를 다시 시작하세요.
 
-초대 이메일에는 터널 주소를 쓰고 터널이 없으면 `relay.url`을 설정된 그대로 씁니다. `localhost`여도 마찬가지입니다. 둘 다 없으면 `localhost`를 씁니다. `localhost` 링크는 팀원이 열 수 없으므로 이때는 대화상자의 링크를 보내세요.
+초대 이메일의 링크는 대화상자의 링크와 주소가 다를 수 있습니다([배포 옵션](/ko/operate/deployment#internal-access-same-network) 참고). 이메일 링크가 `localhost`를 가리키면 팀원이 열 수 없으므로 대화상자의 링크를 보내세요.
 
 네트워크 밖에 있는 팀원이 릴레이에 접속하려면 터널이 필요합니다. [외부 접속](/ko/operate/external-access)을 참고하세요. 각 역할이 할 수 있는 일과 팀원 관리 방법은 [팀·역할·토큰](/ko/operate/team-and-roles)을 참고하세요.
 

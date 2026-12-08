@@ -80,11 +80,11 @@ tapflow start
 팀원은 별도 설치 없이 브라우저에서 `http://<relay LAN address>:4000`을 엽니다. 릴레이가 HTTPS를 사용하면 배너의 `https://` 주소를 엽니다. 배너에는 이 주소가 출력되지 않지만 **Settings → Team**에서 만든 초대 링크의 주소는 아래 순서로 정해지며 위에서부터 처음 해당하는 주소를 씁니다([빠른 시작](/ko/get-started/quick-start#invite-a-teammate)).
 
 1. 터널의 공개 주소가 있으면 그 주소
-2. `relay.url`(`TAPFLOW_RELAY_URL`)이 `localhost`가 아닌 주소로 설정되어 있으면 그 주소
+2. `relay.url`(`TAPFLOW_RELAY_URL`)이 루프백 주소(`localhost`, `127.x`, `::1`)가 아닌 주소로 설정되어 있으면 그 주소
 3. 릴레이 호스트에서 `localhost`로 대시보드를 열었다면 릴레이 호스트의 LAN 주소
 4. 그 밖의 경우에는 대시보드를 연 주소
 
-릴레이가 HTTPS를 사용하고 터널이 없으며 `relay.url`이 없거나 `localhost`이면 3번에 따라 LAN 주소가 쓰입니다. 도메인 이름용 인증서는 보통 이 주소에 맞지 않습니다. 링크를 만들기 전에 인증서의 도메인으로 대시보드를 열거나 `relay.url`을 그 도메인으로 설정하고 릴레이를 다시 시작하세요. 이메일로 보내는 초대는 터널 주소를 쓰고 터널이 없으면 `relay.url`을 설정된 그대로(`localhost`여도) 씁니다. 둘 다 없으면 `localhost`를 씁니다.
+릴레이가 HTTPS를 사용하고 터널이 없으며 `relay.url`이 없거나 루프백 주소이면 3번에 따라 LAN 주소가 쓰입니다. 도메인 이름용 인증서는 보통 이 주소에 맞지 않습니다. 링크를 만들기 전에 인증서의 도메인으로 대시보드를 열거나 `relay.url`을 그 도메인으로 설정하고 릴레이를 다시 시작하세요. 이메일로 보내는 초대는 터널 주소를 쓰고 터널이 없으면 `relay.url`을 설정된 그대로(루프백 주소여도) 씁니다. 둘 다 없으면 `localhost`를 씁니다. 릴레이가 HTTPS를 사용하면 Tailscale에서 감지한 주소처럼 `http://`로 시작하는 터널 주소는 쓰지 않으므로 이메일은 `relay.url`이나 `localhost`를 씁니다.
 
 LAN 주소를 직접 찾으려면 릴레이 호스트에서 확인하세요. Mac에서는 **System Settings → Network**에서 확인할 수 있습니다.
 

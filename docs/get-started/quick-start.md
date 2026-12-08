@@ -99,7 +99,7 @@ Use `tapflow relay start` and `tapflow agent start`. See [Deployment options](/o
 
 tapflow has no default account. The first account gets the Admin role, and you create it in a browser on this Mac.
 
-1. On this Mac, open `http://localhost:4000` in a browser. If you chose HTTPS in step 3, open `https://localhost:4000` instead: the browser warns because the certificate is for your domain, not `localhost`. On this Mac you can continue past the warning, or create the account with `tapflow admin init` (see below). With no accounts yet, you land on the **Set up tapflow** page (`/setup`).
+1. On this Mac, open `http://localhost:4000` in a browser. If you chose HTTPS in step 3, open `https://localhost:4000` instead: the browser warns because the certificate is for your domain, not `localhost`. On this Mac you can continue past the warning. With no accounts yet, you land on the **Set up tapflow** page (`/setup`).
 2. Enter **Admin email**, **Password** (at least 8 characters) and **Confirm password**.
 3. Click **Create admin account**. You are taken to the sign-in page.
 
@@ -113,7 +113,7 @@ Opened from another computer, the page shows no form and tells you to run `tapfl
 :::
 
 ::: tip A server without a browser
-Run `tapflow admin init` in a terminal; it asks for an email and a password and creates the admin account. The relay must be running first. The Docker image has no CLI: set `TAPFLOW_ADMIN_EMAIL` and `TAPFLOW_ADMIN_PASSWORD` on the container instead, and the relay creates the account as it starts. See [Configuration](/reference/configuration#create-the-first-admin-account-in-a-docker-container-tapflow-admin-email).
+Run `tapflow admin init` in a terminal; it asks for an email and a password and creates the admin account. The relay must be running first. It cannot create the account on a relay that serves HTTPS, so on such a server run it before you set up HTTPS. The Docker image has no CLI: set `TAPFLOW_ADMIN_EMAIL` and `TAPFLOW_ADMIN_PASSWORD` on the container instead, and the relay creates the account as it starts. See [Configuration](/reference/configuration#create-the-first-admin-account-in-a-docker-container-tapflow-admin-email).
 :::
 
 <a id="_4-add-your-first-app"></a>
@@ -154,13 +154,13 @@ With one invite link, a teammate can sign up and test in their browser. Teammate
 The part before `/invite` (for example `http://192.168.0.10:4000`) is also the dashboard address your teammate uses from then on. The link in the dialog takes it from the first of these that applies:
 
 1. The tunnel address on the banner's `Public :` line, when you set up a tunnel with `tapflow init`.
-2. `relay.url` in the configuration file, unless it is `localhost`.
+2. `relay.url` in the configuration file, unless it is a loopback address such as `localhost`.
 3. This Mac's LAN address, when you opened the dashboard on this Mac at `localhost`.
 4. Otherwise, the address you opened the dashboard at.
 
 If you chose HTTPS in step 3, the link must use your domain, because the certificate is for the domain and usually does not cover this Mac's LAN address. Set `relay.url` to the domain with its port (for example `wss://tapflow.example.com:4000`, see [Configuration](/reference/configuration)) and restart `tapflow start` before you click **Generate invite link**.
 
-The emailed invitation uses the tunnel address, or with no tunnel, `relay.url` as it is set, even `localhost`. With neither, it uses `localhost`. A `localhost` link does not open for your teammate, so send them the link from the dialog instead.
+The emailed invitation can use a different address from the dialog's (see [Deployment options](/operate/deployment#internal-access-same-network)). If its link points at `localhost`, your teammate cannot open it, so send them the link from the dialog instead.
 
 A teammate outside your network needs a tunnel to reach the relay; see [External access](/operate/external-access). What each role may do, and managing members, is in [Team, roles & tokens](/operate/team-and-roles).
 
