@@ -1077,7 +1077,7 @@ The relay takes one file per request. A recording can be listed and downloaded f
 
 Errors:
 
-- `400` when `buildId` is not a non-negative integer (`-1` or `1.5`), and `404` when no build has that id. Both come before the relay stores anything.
+- `400` when `buildId` is not a non-negative integer (`-1` or `1.5`), and `404` when no build has that id. Both come before the relay stores anything. An empty `buildId=` is treated as if it were left out.
 - `400` (plain text) when there is no file.
 - `413` when the file is over the limit, 2 GB by default (`TAPFLOW_MAX_RECORDING_BYTES`).
 - `507` when the relay host's disk is too full to store the file.
