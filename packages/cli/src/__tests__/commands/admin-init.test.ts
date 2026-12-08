@@ -87,6 +87,52 @@ describe('cmdAdminInit', () => {
     expect(output.join('\n')).toContain('Already initialized')
   })
 
+  it('localhost 밖에서 초기화한 경우(403) relay의 안내를 출력, Already initialized 아님', async () => {
+    mockInputs('admin@test.com', 'password123')
+    mockFetch(403, { error: 'Initialization is only allowed from localhost. Run `tapflow admin init` on the relay host.' })
+
+    await expect(cmdAdminInit({})).rejects.toThrow('process.exit')
+    expect(exitSpy).toHaveBeenCalledWith(1)
+    const joined = output.join('\n')
+    expect(joined).toContain('Initialization refused')
+    expect(joined).toContain('Initialization is only allowed from localhost')
+    // The Docker image ships only the relay, without the CLI (Dockerfile:65), so the old
+    // "inside the container" hint could not be followed — point at the env vars instead.
+    expect(joined).not.toContain('inside the container')
+    expect(joined).toContain('TAPFLOW_ADMIN_EMAIL')
+    expect(joined).not.toContain('An admin account already exists')
+  })
+
+  it('JSON 본문 없는 403은 이미 관리자가 있다고 단정하지 않음', async () => {
+    mockInputs('admin@test.com', 'password123')
+    // A proxy in front of the relay answers 403 with an HTML page, so there is no
+    // `error` to print — the fallback must not claim an admin already exists.
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue({
+      ok: false,
+      status: 403,
+      headers: { get: () => 'text/html' },
+      json: vi.fn(),
+    }))
+
+    await expect(cmdAdminInit({})).rejects.toThrow('process.exit')
+    expect(exitSpy).toHaveBeenCalledWith(1)
+    const joined = output.join('\n')
+    expect(joined).toContain('Initialization refused')
+    expect(joined).toContain('The relay refused initialization (HTTP 403).')
+    expect(joined).not.toContain('An admin account already exists')
+  })
+
+  it('기타 403 에러도 relay가 보낸 문구를 그대로 출력', async () => {
+    mockInputs('admin@test.com', 'password123')
+    mockFetch(403, { error: 'Initialization window closed' })
+
+    await expect(cmdAdminInit({})).rejects.toThrow('process.exit')
+    const joined = output.join('\n')
+    expect(joined).toContain('Initialization refused')
+    expect(joined).toContain('Initialization window closed')
+    expect(joined).not.toContain('An admin account already exists')
+  })
+
   it('비밀번호 8자 미만 시 clack validate에서 에러 반환', async () => {
     mockInputs('admin@test.com', 'password123')
     mockFetch(201, { ok: true })
