@@ -4,8 +4,9 @@ import os from 'os'
 import path from 'path'
 import type { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js'
 import { fromFramePoint, toFramePoint, type InterfaceTurn } from '@tapflowio/protocol/screen'
+import type { CapturePhase } from '@tapflowio/protocol'
 import { createHash } from 'crypto'
-import { EnvironmentStepError, isEligible, missingSecret, missingSecretMessage, parseFlow, reachTargetOf, refusedFlow, runFlow, unavailableButton, unavailableButtonMessage, viewportOf, type FlowDriver, type FlowResult, type EngineOptions } from '@tapflowio/flow-runner'
+import { EnvironmentStepError, activityLabel, isEligible, missingSecret, missingSecretMessage, parseFlow, reachTargetOf, refusedFlow, runFlow, unavailableButton, unavailableButtonMessage, viewportOf, type FlowDriver, type FlowResult, type EngineOptions } from '@tapflowio/flow-runner'
 import { agentFlow, agentSteps, type AgentStep } from '@tapflowio/flow-runner/browser'
 import { SessionEndedError, SessionLeftError, type TapflowClient } from './client.js'
 import { AgentCaptureRecorder, KEEP_AFTER_RELEASE_MS, recordingDriver } from './capture.js'
@@ -46,6 +47,10 @@ const ELEMENT_WAIT_S = 5
  * through `type_text`, which reads the field first and keeps a password out of the file (CodeRabbit, #1248).
  */
 const CAPTURE_KEYS = new Set(['Enter', 'Return', 'Backspace', 'Delete', 'Escape', 'Tab', 'ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight', 'Home', 'End', 'PageUp', 'PageDown'])
+/** The largest YAML a Verify's end carries to watchers, in UTF-16 units: the relay's own cap (`CAPTURE_YAML_MAX` in
+ *  protocol's validate entry, which this package does not import). Past it the end says `yamlOmitted` instead. */
+const CAPTURE_YAML_MAX = 256 * 1024
+
 /** The first row a Verify shows its watchers: the reset it starts with. */
 const VERIFY_RESET_LABEL = 'Verify: reset the device'
 
@@ -185,6 +190,16 @@ export function makeFlowDriver(client: TapflowClient, sessionId: string, buildId
 
 /** The platform of the agent holding `sessionId`, or undefined when the listing does not say — then nothing is
  *  checked against the platform, as before. */
+/** What to call a session's device on another session's watch page; the session id when the relay cannot say. */
+async function deviceNameOf(client: TapflowClient, sessionId: string): Promise<string> {
+  try {
+    const agents = await client.listDevices()
+    return agents.flatMap((a) => a.devices).find((d) => d.sessionId === sessionId)?.name ?? sessionId
+  } catch {
+    return sessionId
+  }
+}
+
 async function platformOf(client: TapflowClient, sessionId: string): Promise<string | undefined> {
   try {
     const agents = await client.listDevices()
@@ -783,6 +798,16 @@ export function registerTools(server: McpServer, client: TapflowClient): void {
       // beside this one (CodeRabbit, #1248). Nothing the agent does meanwhile is recorded, nor anything the Verify sends.
       c.verifying = true
       verifyingOn = sessionId
+      // Watchers are told where the Verify is once it is past every refusal (#1400): on the session it replays on, and
+      // on the capture's when that is another, since that is the page the person was given. Every start gets an end,
+      // here or in `finally`; one lost with the socket is closed by the page itself.
+      let tell: ((phase: CapturePhase) => void) | undefined
+      let ended = false
+      const end = (outcome: Omit<Extract<CapturePhase, { kind: 'verify-end' }>, 'kind' | 'attempt' | 'on'>, attempt: number) => {
+        ended = true
+        tell?.({ kind: 'verify-end', attempt, ...outcome })
+      }
+      let attempt = c.attempts + 1
       try {
         const platform = await platformOf(client, sessionId)
         if (c.platform !== undefined && platform !== undefined && platform !== c.platform) {
@@ -808,13 +833,24 @@ export function registerTools(server: McpServer, client: TapflowClient): void {
         if (c.buildId === undefined && made.flow.steps.some((st) => st.type === 'launchApp')) {
           return err('capture_flow: the flow launches the app, and no build was launched while capturing — launch it with launch_app first, so Verify knows which')
         }
+        // Numbered as the result will be. A reset that fails is not a try in the result's count, so the next start shows
+        // the same number again: what the agent is told and what its watchers see stay the same.
+        attempt = c.attempts + 1
+        const on = sessionId === c.sessionId ? undefined : await deviceNameOf(client, sessionId)
+        const captureSession = c.sessionId
+        tell = (phase) => {
+          client.capturePhase(sessionId, phase)
+          if (on !== undefined) client.capturePhase(captureSession, { ...phase, on })
+        }
+        tell({ kind: 'verify-start', attempt, name })
         // Named before it starts, so its watchers see the reset's clear-state under the Verify rather than under whatever
-        // the agent did last (#1400). Where the Verify ends is not marked: a label only opens a group.
+        // the agent did last. An older relay drops the phases, and this label is then the Verify's only mark.
         client.activity(sessionId, VERIFY_RESET_LABEL)
         const reset = await client.runReset(sessionId, appId ? [appId] : [])
         // A reset that left something (Android's `pm clear` timing out reports `app-data` failed) may leave a sign-in a
         // replay passes on: not a start a CI run gets (CodeRabbit, #1248).
         if (reset?.failed.length) {
+          end({ result: 'failed', stage: 'reset', reason: `the device's reset failed for ${reset.failed.join(', ')}` }, attempt)
           return err(`capture_flow: the device's reset failed for ${reset.failed.join(', ')}, so the flow was not verified — try again, or reboot the device`)
         }
         if (reset === undefined && appId) await client.clearState(sessionId, appId)
@@ -826,9 +862,16 @@ export function registerTools(server: McpServer, client: TapflowClient): void {
         )
         const resetNote = reset ? {} : { resetNote: appId ? 'The device\'s agent cannot reset it as a run does: only the app\'s data was cleared.' : 'The device\'s agent cannot reset it as a run does, and nothing was reset.' }
         if (result.status === 'passed') {
+          const yaml = made.flow.yaml
+          end({ result: 'passed', ...(yaml.length <= CAPTURE_YAML_MAX ? { yaml } : { yamlOmitted: 'too-large' as const }) }, attempt)
           return ok(JSON.stringify({ verified: true, attempt: c.attempts, ...resetNote, notes: made.flow.notes, yaml: made.flow.yaml }))
         }
         const failed = result.steps.find((s) => s.status === 'failed')
+        const failedStep = failed ? made.flow.steps[failed.index] : undefined
+        // The step as watchers already saw it named, never `failed.name` or the message, which can carry what was typed.
+        end(failed && failedStep
+          ? { result: 'failed', stage: 'step', step: failed.index + 1, reason: activityLabel(failedStep) + (result.failureKind === 'environment' ? ' (the device or session, not the app)' : '') }
+          : { result: 'failed', stage: 'error', reason: 'the replay stopped before a step failed' }, attempt)
         const k = failed ? made.flow.origins[failed.index] : null
         if (k) c.failedBefore.add(k)
         return ok(JSON.stringify({
@@ -841,6 +884,8 @@ export function registerTools(server: McpServer, client: TapflowClient): void {
       } catch (e) {
         return err(`capture_flow failed: ${(e as Error).message}`)
       } finally {
+        // The error's own text stays out: it can name a selector or a value a watcher is not shown.
+        if (!ended) end({ result: 'failed', stage: 'error', reason: 'Verify stopped with an error' }, attempt)
         c.take()
         c.verifying = false
         verifyingOn = undefined

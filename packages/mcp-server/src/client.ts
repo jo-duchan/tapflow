@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto'
 import type {
   BootRefusalReason, BrowserToRelay, CaptureObservation, ChromePayload, DeviceSummary, RunResetReport, PosturesPayload, InputErrorReason, LaunchApplied, LaunchOptions, ReachResult, ReachTarget, SessionTerminatedReason, UIElement,
+  CapturePhase,
 } from '@tapflowio/protocol'
 import { AdmissionRefusedError, DeviceLacksError, EnvironmentStepError, TransientQueryError, markEnvironmentFailure, authHeader, fetchWithToken, fixedToken, lookupBuild, reachRequest, readReachResults, tokenRefusal, keyModifierBits, holdStill, MAX_HOLD_MS, type BuildLookup, type KeyModifier, type TokenSource } from '@tapflowio/flow-runner'
 
@@ -1695,6 +1696,11 @@ export class TapflowClient {
     const cut = [...label.trim()].slice(0, 200).join('')
     if (!cut) return
     try { this.send({ type: 'session:activity', sessionId, label: cut }) } catch { /* not connected: nothing to tell */ }
+  }
+
+  /** Tells the session's watchers where a capture's Verify is (#1400). Fire and forget, as `activity`. */
+  capturePhase(sessionId: string, phase: CapturePhase): void {
+    try { this.send({ type: 'session:capture-phase', sessionId, phase }) } catch { /* not connected: nothing to tell */ }
   }
 
   /** Run records `tapflow flow run` left on the relay, newest first (B3). Read-only. */

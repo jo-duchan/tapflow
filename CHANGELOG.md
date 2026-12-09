@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- **The session watch page sets an AI agent's Verify apart, and offers the flow it saved.** While an agent captures a flow, its own actions fold into a **Test** row and each `capture_flow` replay becomes a **Verify · try N · name** row with its result. A passing Verify offers the YAML to copy or download for as long as the page stays open; nothing is stored. A failed one names the step it stopped at and offers no YAML. A Verify that never reported an end, because the agent left or disconnected, is shown as ended without a result. Everyone watching the session sees the YAML, which holds typed text and opened URLs as they are; a secret appears in it only by name. Needs the relay and MCP server from this release; with an older one the page shows the actions as before.
+
 ### Changed
 
 - **The session watch page names the steps of an AI agent's Verify.** When an agent saves a flow with `capture_flow`, the watch page lists the replay under a `Verify: reset the device` row and then each flow step's name, such as `step 3: tapOn(id="login")`, as it already did for `run_flow`. Before, the reset and the replay showed as bare rows after the agent's own actions, and read as the agent doing everything again. Typed text shows only as a character count, and a value typed as a secret as `inputText (secret)`.

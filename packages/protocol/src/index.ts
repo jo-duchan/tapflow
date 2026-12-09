@@ -1720,6 +1720,45 @@ export interface WatchAction {
   action: WatchActionKind
 }
 
+/**
+ * Where an MCP Flow Capture's Verify is, for the watchers of a session it concerns (#1400): the one it replays on, and
+ * the capture's own when that is another (`on` then names the device it ran on). There is no Test start: a watcher
+ * opens the page after `connect_device` answers, so the agent's own actions are read as "outside a Verify" instead.
+ *
+ * **A passing Verify carries its YAML, and that is the one exception to what watchers are otherwise never shown.**
+ * The flow file holds a plain `inputText` as typed and an `openUrl`'s whole URL; a typed secret is a name only, and a
+ * step whose text holds one is left out of the flow. Watchers are the team the file is written for. A failure's
+ * `reason` stays value-free: it is built from the step's watch label, never from the step's own name.
+ *
+ * Not answered and not stored: an older relay drops it as an unknown type, and a watcher sees only what comes after it
+ * joins. Nothing guarantees an end follows a start (a dropped socket, a killed process): a viewer closes an open
+ * Verify itself when the holder leaves or the next one starts.
+ */
+export type CapturePhase =
+  | { kind: 'verify-start'; attempt: number; name: string; on?: string }
+  | {
+    kind: 'verify-end'
+    attempt: number
+    on?: string
+    result: 'passed' | 'failed'
+    /** Failed only: where. `reset` before any step ran, `step` at `step` (the flow's numbering), `error` otherwise. */
+    stage?: 'reset' | 'step' | 'error'
+    step?: number
+    reason?: string
+    /** Passed only. Absent with `yamlOmitted` when the file was larger than a frame may carry. */
+    yaml?: string
+    yamlOmitted?: 'too-large'
+  }
+
+/** A capture phase as the relay passes it on to a watcher. */
+export interface WatchCapturePhase {
+  type: 'watch:capture-phase'
+  sessionId: string
+  /** The relay's clock, ms since the epoch. */
+  at: number
+  phase: CapturePhase
+}
+
 /** Messages the relay originates and no agent sends. */
 /**
  * A person's boot the relay is holding until another boot on the same Mac has settled, or until the Mac's critical
@@ -1791,6 +1830,7 @@ export type RelayToBrowser =
   | WatchHolderLeft
   | WatchEnded
   | WatchAction
+  | WatchCapturePhase
   | CaptureObserveDone
   | CaptureObserveError
   | CaptureObservation
@@ -2454,6 +2494,17 @@ export interface SessionActivity {
   label: string
 }
 
+/**
+ * An MCP holder's capture phase, for the watchers of `sessionId` (see `CapturePhase`). Unanswered, like
+ * `session:activity`; the relay passes it on only from a holder that joined as `mcp`, so a dashboard cannot show a
+ * Verify that never replayed as passed.
+ */
+export interface SessionCapturePhase {
+  type: 'session:capture-phase'
+  sessionId: string
+  phase: CapturePhase
+}
+
 /** Stop watching. Unanswered: there is no waiter, and closing the socket does the same. */
 export interface WatchStop {
   type: 'watch:stop'
@@ -2806,4 +2857,5 @@ export type BrowserToRelay =
   | WatchStart
   | WatchStop
   | SessionActivity
+  | SessionCapturePhase
 

@@ -220,3 +220,125 @@ describe('the watch page', () => {
     expect(screen.getByTestId('watched-device')).toBeTruthy()
   })
 })
+
+// #1400: an MCP capture's Verify is its own row, set apart from what the agent did itself, with its result and, when it
+// passed, its YAML for as long as the page is open.
+describe('the watch page\'s capture phases', () => {
+  const action = (a: Record<string, unknown>) =>
+    deliver({ type: 'watch:action', sessionId: 'sess-a', at: 1_700_000_000_000, action: a } as BrowserInbound)
+  const phase = (p: Record<string, unknown>) =>
+    deliver({ type: 'watch:capture-phase', sessionId: 'sess-a', at: 1_700_000_000_000, phase: p } as BrowserInbound)
+  const YAML = 'name: login\nsteps:\n  - launchApp\n'
+
+  async function passedVerify() {
+    renderAt('/automation/sessions/sess-a')
+    await deliver({ type: 'watch:started', sessionId: 'sess-a' })
+    await action({ kind: 'tap', x: 0.5, y: 0.5 })
+    await phase({ kind: 'verify-start', attempt: 1, name: 'Log in' })
+    await action({ kind: 'label', label: 'Verify: reset the device' })
+    await action({ kind: 'clear-state' })
+    await action({ kind: 'label', label: 'step 1: launchApp' })
+    await action({ kind: 'launch' })
+    await phase({ kind: 'verify-end', attempt: 1, result: 'passed', yaml: YAML })
+  }
+
+  it('shows the page as before while no Verify has been seen', async () => {
+    renderAt('/automation/sessions/sess-a')
+    await deliver({ type: 'watch:started', sessionId: 'sess-a' })
+    await action({ kind: 'tap', x: 0.5, y: 0.5 })
+    expect(screen.queryByRole('button', { name: /^Test/ })).toBeNull()
+    expect(screen.getByText('Tap at 50%, 50%')).toBeTruthy()
+  })
+
+  it('folds the agent\'s own actions into Test, and puts the Verify\'s steps and result under it', async () => {
+    await passedVerify()
+    const test = screen.getByRole('button', { name: /^Test/ })
+    // A Verify came after it, so the Test is closed and the result is what shows.
+    expect(test.getAttribute('aria-expanded')).toBe('false')
+    expect(screen.queryByText('Tap at 50%, 50%')).toBeNull()
+    const verify = screen.getByRole('button', { name: /Verify · try 1 · Log in.*Passed/ })
+    expect(verify.getAttribute('aria-expanded')).toBe('true')
+    const inside = within(document.getElementById(verify.getAttribute('aria-controls')!)!)
+    expect(inside.getByRole('button', { name: 'Verify: reset the device' })).toBeTruthy()
+    expect(inside.getByText('Cleared the app\'s data')).toBeTruthy()
+    expect(inside.getByText('log-in.yaml')).toBeTruthy()
+    expect(inside.getByText('Available while this page is open.')).toBeTruthy()
+    // Opening the Test again shows what the agent did.
+    await act(async () => { test.click() })
+    expect(screen.getByText('Tap at 50%, 50%')).toBeTruthy()
+  })
+
+  it('downloads the YAML it was given, as it was given', async () => {
+    await passedVerify()
+    const blobs: Blob[] = []
+    const create = vi.spyOn(URL, 'createObjectURL').mockImplementation((b) => { blobs.push(b as Blob); return 'blob:x' })
+    const revoke = vi.spyOn(URL, 'revokeObjectURL').mockImplementation(() => {})
+    const click = vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(() => {})
+    await act(async () => { screen.getByRole('button', { name: 'Download' }).click() })
+    expect(await blobs[0]!.text()).toBe(YAML)
+    expect((click.mock.contexts[0] as HTMLAnchorElement).download).toBe('log-in.yaml')
+    create.mockRestore(); revoke.mockRestore(); click.mockRestore()
+  })
+
+  it('selects the YAML for a manual copy where the page has no clipboard', async () => {
+    await passedVerify()
+    const had = Object.getOwnPropertyDescriptor(navigator, 'clipboard')
+    Object.defineProperty(navigator, 'clipboard', { value: undefined, configurable: true })
+    try {
+      await act(async () => { screen.getByRole('button', { name: 'Copy YAML' }).click() })
+      const area = screen.getByRole('textbox', { name: 'log-in.yaml contents' }) as HTMLTextAreaElement
+      expect(area.value).toBe(YAML)
+      expect(document.activeElement).toBe(area)
+      expect(screen.getByText(/cannot reach the clipboard/)).toBeTruthy()
+    } finally {
+      if (had) Object.defineProperty(navigator, 'clipboard', had)
+      else delete (navigator as { clipboard?: unknown }).clipboard
+    }
+  })
+
+  it('says where a failed Verify stopped, and offers no YAML', async () => {
+    renderAt('/automation/sessions/sess-a')
+    await deliver({ type: 'watch:started', sessionId: 'sess-a' })
+    await phase({ kind: 'verify-start', attempt: 2, name: 'Log in' })
+    await action({ kind: 'label', label: 'step 3: tapOn(id="email")' })
+    await phase({ kind: 'verify-end', attempt: 2, result: 'failed', stage: 'step', step: 3, reason: 'tapOn(id="email")' })
+    expect(screen.getByRole('button', { name: /Verify · try 2 · Log in.*Failed at step 3/ })).toBeTruthy()
+    expect(screen.getByText('Step 3: tapOn(id="email")')).toBeTruthy()
+    expect(screen.getByText(/No YAML/)).toBeTruthy()
+    expect(screen.queryByRole('button', { name: 'Download' })).toBeNull()
+    // What the agent does after it is the agent's again, not the Verify's last step's.
+    await action({ kind: 'tap', x: 0.2, y: 0.2 })
+    const verify = screen.getByRole('button', { name: /Verify · try 2/ })
+    const inside = document.getElementById(verify.getAttribute('aria-controls')!)!
+    expect(within(inside).queryByText('Tap at 20%, 20%')).toBeNull()
+    expect(screen.getByRole('button', { name: /^Test/ }).getAttribute('aria-expanded')).toBe('true')
+  })
+
+  it('ends a Verify whose holder left without an end, rather than leaving it running', async () => {
+    renderAt('/automation/sessions/sess-a')
+    await deliver({ type: 'watch:started', sessionId: 'sess-a' })
+    await phase({ kind: 'verify-start', attempt: 1, name: 'Log in' })
+    expect(screen.getByRole('button', { name: /Verify · try 1 · Log in.*Running/ })).toBeTruthy()
+    await deliver({ type: 'watch:holder-left', sessionId: 'sess-a' })
+    expect(screen.getByRole('button', { name: /Verify · try 1 · Log in.*Ended without a result/ })).toBeTruthy()
+    // Its end, if it comes after all, finds nothing open and stands on its own.
+    await phase({ kind: 'verify-start', attempt: 2, name: 'Log in' })
+    await phase({ kind: 'verify-end', attempt: 2, result: 'passed', yaml: YAML })
+    expect(screen.getByRole('button', { name: /Verify · try 2 · Log in.*Passed/ })).toBeTruthy()
+  })
+
+  it('names the device a Verify ran on when it was not this one', async () => {
+    renderAt('/automation/sessions/sess-a')
+    await deliver({ type: 'watch:started', sessionId: 'sess-a' })
+    await phase({ kind: 'verify-start', attempt: 1, name: 'Log in', on: 'Pixel 9' })
+    await phase({ kind: 'verify-end', attempt: 1, result: 'passed', yaml: YAML, on: 'Pixel 9' })
+    expect(screen.getByRole('button', { name: /Passed on Pixel 9/ })).toBeTruthy()
+    expect(screen.getByRole('button', { name: 'Download' })).toBeTruthy()
+  })
+
+  it('keeps a passed Verify\'s YAML when a hundred actions have come after it', async () => {
+    await passedVerify()
+    for (let i = 0; i < 120; i++) await action({ kind: 'tap', x: 0.1, y: 0.1 })
+    expect(screen.getByRole('button', { name: 'Download' })).toBeTruthy()
+  })
+})

@@ -1789,6 +1789,16 @@ export class RelayServer {
         if (session && label && this.ownsSession(ws, session)) this.tellWatchersAction(session.id, { kind: 'label', label })
         break
       }
+      case 'session:capture-phase': {
+        // An MCP Verify's start and end (#1400), for watchers only, and stored nowhere. Only from a holder that joined
+        // as `mcp`: a passed end offers a YAML as replayed, and a dashboard or flow-runner holder never replays one.
+        // Like a label, its content is the sender's word; the YAML is logged nowhere.
+        const session = this.sessions.get(msg.sessionId)
+        if (session && session.holderKind === 'mcp' && this.ownsSession(ws, session)) {
+          this.tellWatchers(session.id, { type: 'watch:capture-phase', sessionId: session.id, at: Date.now(), phase: msg.phase })
+        }
+        break
+      }
       case 'watch:start':      this.handleWatchStart(ws, msg); break
       // Unanswered, like `session:leave`: nobody waits on it, and closing the socket does the same.
       case 'watch:stop': {

@@ -75,6 +75,14 @@ before** it saw focused, each tree read, a `run_flow` as one block of the agent'
   with a launch), or a build whose bundle id the relay cannot give. `viewport` is the capture's screen, read when it
   opened, not the Verify device's. Its inputs are marked `verifying`, so none is recorded or paired. A failed step is told in the agent's own
   numbers (`AgentFlow.origins`) and noted as failed before, so leaving it out is written into the file as such.
+- **A Verify is bracketed for the watch page by `session:capture-phase`** (#1400): a start, then an end with the result
+  and, on a pass, the YAML. **That YAML is the one exception to the watch feed carrying no typed value or URL** (it holds both as typed), decided
+  2026-12-10: secrets are already only a name (`inputText: { secret: NAME }`), and the file the person downloads will be read by everyone with access to
+  the repository it goes into. The relay passes it to watchers and stores nothing, so it lasts as long as the page. The
+  failure's reason is never the thrown error's text or a step's `name`, only `activityLabel` — those can carry values.
+  The end is sent from `finally`, but a dropped socket still loses it, so the dashboard closes an open Verify itself.
+  A Verify on another session is told to both, the capture's own with `on`. A reset that failed is not counted as a
+  try, so the next start shows the same number: `attempt` keeps the tool's meaning.
 - **The two tools are listed in every session**, not added once a capture opens: `tools/list_changed` is off by default
   in Codex and unreliable in Cursor (their docs and issue trackers, 2026-11-26), so a capture there would have had nothing to call. They cost
   1,533 bytes of the budget `guide.test.ts` holds.

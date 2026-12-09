@@ -119,8 +119,8 @@ describe('both clients declare what they do with every browser-inbound message',
         // `device:boot-waiting` (L2, the relay holding a person's boot behind another on the same Mac). 40 with the lease
         // pair (S5). 42 with the keyboard-set pair (#1135), 44 with the run-reset pair (#1139). 45 adds
         // `app:log` for the QA log viewer, 46 `app:log:run`, its watch's run boundaries. 49 with MCP Flow Capture's
-        // observation (L6a): `capture:observe-done`, `-error` and `capture:observation`.
-        expect(table.size).toBe(49)
+        // observation (L6a): `capture:observe-done`, `-error` and `capture:observation`. 50 with `watch:capture-phase` (#1400).
+        expect(table.size).toBe(50)
       })
 
       it('every entry is exactly one of settles / does / ignored', () => {

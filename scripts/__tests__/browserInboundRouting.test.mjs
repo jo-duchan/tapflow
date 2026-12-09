@@ -390,6 +390,8 @@ describe('browser-inbound routing matches the protocol union', () => {
       'watch:stop': 'sessionId',
       // A2: a flow step's name for watchers; unanswered, so an older relay drops it with nothing waiting.
       'session:activity': 'label sessionId',
+      // #1400: an MCP capture's Verify start and end, for watchers; unanswered, so an older relay drops it.
+      'session:capture-phase': 'phase sessionId',
     },
     RelayToAgent: {
       // #1085: what the relay accepts beyond every relay's messages; absent from an older one.
@@ -438,6 +440,8 @@ describe('browser-inbound routing matches the protocol union', () => {
       'watch:ended': 'reason sessionId',
       // A2: what the holder did, built by the relay — never a forwarded input frame.
       'watch:action': 'action at sessionId',
+      // #1400: an MCP holder's Verify start and end, passed on as the holder sent it.
+      'watch:capture-phase': 'at phase sessionId',
       // L6a: the relay answers an MCP holder's `capture:observe` itself, and passes back what the agent observed for
       // a touch that holder sent.
       'capture:observe-done': 'observing requestId sessionId',
