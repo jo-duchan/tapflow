@@ -72,9 +72,9 @@ const FORBIDDEN = [
  * does not exist.
  */
 const ALLOW = [
-  { text: '**Agent**', files: ['operate/agents.md', 'operate/deployment.md', 'operate/docker.md', 'operate/relay-operations.md', 'troubleshooting/install-and-agents.md', 'troubleshooting/accounts.md', 'operate/team-and-roles.md', 'operate/scaling.md', 'get-started/teammates.md', 'reference/cli.md', 'reference/configuration.md', 'reference/api.md', 'reference/security.md'], reason: 'token Type label in Settings → Tokens, shown as-is in the dashboard' },
+  { text: '**Agent**', files: ['operate/agents.md', 'operate/deployment.md', 'operate/docker.md', 'operate/relay-operations.md', 'troubleshooting/install-and-agents.md', 'troubleshooting/accounts.md', 'operate/team-and-roles.md', 'operate/scaling.md', 'get-started/teammates.md', 'reference/cli.md', 'reference/configuration.md', 'reference/api.md', 'reference/security.md', 'ai-agents.md'], reason: 'token Type label in Settings → Tokens, shown as-is in the dashboard' },
   { text: 'AGENT ALREADY RUNNING', files: ['troubleshooting/install-and-agents.md', 'troubleshooting.md', 'operate/agents.md'], reason: 'literal CLI output the reader will see, in bold or as a heading' },
-  { text: '**AI agent is driving it**', files: ['ai-agents/mcp-server.md', 'testing/qa-session.md'], reason: 'QA session device-card label, shown as-is in the dashboard' },
+  { text: '**AI agent is driving it**', files: ['ai-agents.md', 'ai-agents/mcp-server.md', 'testing/qa-session.md'], reason: 'QA session device-card label, shown as-is in the dashboard' },
   { text: '코딩 에이전트', files: ['get-started/quick-start.md', 'operate/configure.md', 'reference/cli.md', 'reference/configuration.md'], reason: '`tapflow init` writes AGENTS.md for a coding tool reading the install directory, not for an AI agent driving a device' },
   { text: '**Agent activity**', files: ['ai-agents/mcp-server.md'], reason: 'AI session watch page panel title, shown as-is in the dashboard' },
   { text: '디바이스 팜', files: ['reference/sustainability.md'], reason: 'industry term (device farm); "기기 팜" is not a phrase anyone searches for' },

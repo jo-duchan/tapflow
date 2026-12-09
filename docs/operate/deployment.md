@@ -65,8 +65,8 @@ The official image contains the relay only, with no CLI and no agent. The agents
 
 A new relay has no accounts. Create the first Admin account on the relay host, in a browser at `http://localhost:4000` (with your relay's port, if not `4000`) or with `tapflow admin init` in a terminal. A browser on another computer cannot create it.
 
-- **A relay with a `tls` block** answers only HTTPS. Open `https://localhost:4000` and accept the certificate warning, which appears because the certificate names your domain, not `localhost`. On a host with no browser, create the account before you add the certificate: `tapflow admin init` checks the certificate, and it does not name `localhost`.
-- **`tapflow admin init`** asks for an email and a password, so it cannot run from a provisioning script. If `relay.url` is set, or the relay uses another port, add `--relay http://localhost:<port>`.
+- **A relay with a `tls` block** answers only HTTPS. Open `https://localhost:4000` and accept the certificate warning, which appears because the certificate names your domain, not `localhost`. On a host with no browser, `tapflow admin init` works before or after you add the certificate, because it does not check the certificate over a loopback address.
+- **`tapflow admin init`** asks for an email and a password, so it cannot run from a provisioning script. If `relay.url` is set, or the relay uses another port, add `--relay https://localhost:<port>` for a relay with a `tls` block, and `--relay http://localhost:<port>` otherwise.
 - **In Docker**, environment variables create the account instead ([Deploy with Docker](/operate/docker#start-the-relay)).
 
 ## Teammates on the same network {#internal-access-same-network}
