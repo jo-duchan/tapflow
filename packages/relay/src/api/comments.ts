@@ -6,7 +6,7 @@ import busboy from 'busboy'
 import { getDb } from '../db.js'
 import { currentRole, requireAuth, requireBuildAuth } from '../middleware/auth.js'
 import { json } from '../router.js'
-import { pipeUpload, unlinkSafe, StorageFullError } from '../lib/uploads.js'
+import { pipeUpload, unlinkSafe, storedAttachmentName, StorageFullError } from '../lib/uploads.js'
 import { isWholeImage } from '../lib/imageCheck.js'
 
 export function handleListComments(req: http.IncomingMessage, res: http.ServerResponse): void {
@@ -45,7 +45,7 @@ export function handleListComments(req: http.IncomingMessage, res: http.ServerRe
       ...c,
       attachments: (attachMap.get(c.id) ?? []).map((a) => ({
         id: a.id,
-        file_path: `/uploads/comments/${path.basename(a.file_path)}`,
+        file_path: `/uploads/comments/${storedAttachmentName(a.file_path)}`,
         mime: a.mime,
       })),
     }))
@@ -201,7 +201,7 @@ export function handleDeleteComment(
   for (const attachment of attachments) {
     // Resolved under this install's uploads directory, not the stored path: the data directory can move,
     // and then the absolute path a row was written with points at a file that is no longer there.
-    unlinkSafe(path.join(uploadsDir, 'comments', path.basename(attachment.file_path)), 'comment attachment')
+    unlinkSafe(path.join(uploadsDir, 'comments', storedAttachmentName(attachment.file_path)), 'comment attachment')
   }
   json(res, 204, null)
 }
@@ -216,8 +216,8 @@ export function handleDeleteComment(
  * second `tapflow start` reaches this before failing to bind its port. Files written in the last hour are left alone.
  * Run at startup, before this relay serves a request; run videos insert the row first and are swept on the daily tick.
  *
- * Matched by basename: a row keeps the absolute path it was written with, and a data dir that moved (a Docker
- * volume) changes the prefix. The delete paths unlink by basename for the same reason.
+ * Matched by file name (`storedAttachmentName`), as the delete paths and the list URL are: a row's path prefix may
+ * be another machine's.
  */
 const ORPHAN_MIN_AGE_MS = 60 * 60 * 1000
 
@@ -234,8 +234,7 @@ export function sweepOrphanCommentAttachments(uploadsDir: string, now: () => num
   }
   const live = new Set(
     (getDb().prepare('SELECT file_path FROM comment_attachments').all() as { file_path: string }[])
-      // win32 splits on both separators: a row written by a relay on Windows and restored elsewhere keeps `C:\…\x.png`.
-      .map((r) => path.win32.basename(r.file_path))
+      .map((r) => storedAttachmentName(r.file_path))
   )
   for (const name of names) {
     if (live.has(name)) continue
