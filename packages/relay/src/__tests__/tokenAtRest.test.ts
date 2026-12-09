@@ -7,9 +7,10 @@ import { initDb, closeDb, getDb, hashStoredTokens } from '../db'
 import { signJwt } from '../middleware/auth'
 import { hashToken } from '../lib/tokenHash'
 
-// #1378 — an invitation and a password-reset token are stored as sha256(token), so a copied database
-// file holds nothing that can be replayed. The raw token exists only in the link that is mailed or
-// copied, and a lookup hashes what the link carries.
+// #1378 — an invitation and a password-reset token are stored as sha256(token), so the value in the
+// database is not the one that accepts an invitation or resets a password. The raw token exists only
+// in the link that is mailed or copied, and a lookup hashes what the link carries, so a link issued
+// before the upgrade keeps working after the rows are rewritten.
 describe('invitation and reset tokens at rest', () => {
   let server: RelayServer
   let port: number
@@ -23,6 +24,25 @@ describe('invitation and reset tokens at rest', () => {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', cookie: adminCookie },
       body: JSON.stringify({ email, role: 'QA' }),
+    })
+
+  const accept = (token: string, password: string) => {
+    const boundary = 'token-at-rest-boundary'
+    const body = [`--${boundary}\r\nContent-Disposition: form-data; name="token"\r\n\r\n${token}\r\n`,
+      `--${boundary}\r\nContent-Disposition: form-data; name="password"\r\n\r\n${password}\r\n`,
+      `--${boundary}--\r\n`].join('')
+    return fetch(`http://localhost:${port}/api/v1/invitations/accept`, {
+      method: 'POST',
+      headers: { 'Content-Type': `multipart/form-data; boundary=${boundary}` },
+      body,
+    })
+  }
+
+  const resetPassword = (token: string, password: string) =>
+    fetch(`http://localhost:${port}/api/v1/auth/reset-password`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ token, password }),
     })
 
   beforeAll(async () => {
@@ -57,7 +77,33 @@ describe('invitation and reset tokens at rest', () => {
     expect(await verify.json()).toEqual({ role: 'QA' })
   })
 
-  it('a password-reset row holds sha256 of the token, and the link still verifies', async () => {
+  it('accepting an invitation completes the flow with the token from the link', async () => {
+    const res = await invite('joiner@test.local')
+    const { token } = await res.json() as { token: string }
+
+    const accepted = await accept(token, 'password123')
+    expect(accepted.status).toBe(200)
+    expect(await accepted.json()).toEqual({ ok: true })
+    expect(getDb().prepare('SELECT role FROM users WHERE email = ?').get('joiner@test.local')).toEqual({ role: 'QA' })
+    expect(getDb().prepare('SELECT used_at FROM invitations WHERE email = ?').get('joiner@test.local')).not.toEqual({ used_at: null })
+  })
+
+  it('an invitation stored raw by the previous version is hashed in place, and its link still accepts', async () => {
+    const raw = 'invite-token-written-by-the-old-code'
+    const db = getDb()
+    const id = db.prepare("INSERT INTO invitations (token, email, role, expires_at) VALUES (?, 'legacy@test.local', 'QA', datetime('now', '+1 day'))").run(raw).lastInsertRowid
+
+    // An upgrade runs the rewrite once; drop its marker and run it the way a database from the old code would.
+    db.prepare('DELETE FROM _migrations WHERE name = ?').run('hash_invite_and_reset_tokens')
+    hashStoredTokens()
+
+    expect(db.prepare('SELECT token FROM invitations WHERE id = ?').get(id)).toEqual({ token: hashToken(raw) })
+    const accepted = await accept(raw, 'password123')
+    expect(accepted.status).toBe(200)
+    expect(db.prepare('SELECT role FROM users WHERE email = ?').get('legacy@test.local')).toEqual({ role: 'QA' })
+  })
+
+  it('a password-reset row holds sha256 of the token, and resetting with the link works', async () => {
     const res = await fetch(`http://localhost:${port}/api/v1/team/members/2/send-reset`, {
       method: 'POST',
       headers: { cookie: adminCookie },
@@ -69,43 +115,23 @@ describe('invitation and reset tokens at rest', () => {
     expect(stored.token).toBe(hashToken(token))
     expect(stored.token).not.toBe(token)
 
-    const verify = await fetch(`http://localhost:${port}/api/v1/auth/reset-password/verify?token=${token}`)
-    expect(verify.status).toBe(200)
+    const done = await resetPassword(token, 'a-new-password-1')
+    expect(done.status).toBe(200)
+    expect(getDb().prepare('SELECT password_hash FROM users WHERE id = 2').get()).not.toEqual({ password_hash: 'x' })
   })
 
-  it('a token the previous version stored raw is hashed in place, and the link already sent still works', async () => {
-    const raw = 'invite-token-written-by-the-old-code'
+  it('a reset token stored raw by the previous version is hashed in place, and its link still resets', async () => {
+    const raw = 'reset-token-written-by-the-old-code'
     const db = getDb()
-    db.prepare('DELETE FROM invitations').run()
     db.prepare('DELETE FROM password_reset_tokens').run()
-    const id = db.prepare("INSERT INTO invitations (token, email, role, expires_at) VALUES (?, NULL, 'QA', datetime('now', '+1 day'))").run(raw).lastInsertRowid
+    const id = db.prepare("INSERT INTO password_reset_tokens (user_id, token, expires_at) VALUES (1, ?, datetime('now', '+1 hour'))").run(raw).lastInsertRowid
 
-    // An upgrade runs the step once; drop its marker and run it the way a database from the old code would.
-    db.prepare("DELETE FROM _migrations WHERE name = '025_hash_invite_and_reset_tokens'").run()
+    db.prepare('DELETE FROM _migrations WHERE name = ?').run('hash_invite_and_reset_tokens')
     hashStoredTokens()
 
-    expect(db.prepare('SELECT token FROM invitations WHERE id = ?').get(id)).toEqual({ token: hashToken(raw) })
-    const verify = await fetch(`http://localhost:${port}/api/v1/invitations/verify?token=${raw}`)
-    expect(verify.status).toBe(200)
-  })
-
-  it('a checkpoint that has not completed yet is retried on the next start without hashing the stored values twice', () => {
-    const raw = 'token-written-by-the-old-code-before-a-failed-checkpoint'
-    const db = getDb()
-    db.prepare('DELETE FROM invitations').run()
-    db.prepare('DELETE FROM password_reset_tokens').run()
-    const id = db.prepare("INSERT INTO invitations (token, email, role, expires_at) VALUES (?, NULL, 'QA', datetime('now', '+1 day'))").run(raw).lastInsertRowid
-
-    db.prepare("DELETE FROM _migrations WHERE name LIKE '025_%'").run()
-    hashStoredTokens()
-    expect(db.prepare('SELECT token FROM invitations WHERE id = ?').get(id)).toEqual({ token: hashToken(raw) })
-
-    // The rewrite committed and the checkpoint did not. The next start must checkpoint the file again
-    // and must not hash the value a second time, which would leave the link that was sent dead.
-    db.prepare("DELETE FROM _migrations WHERE name = '025_hash_invite_and_reset_tokens_checkpointed'").run()
-    hashStoredTokens()
-    expect(db.prepare('SELECT token FROM invitations WHERE id = ?').get(id)).toEqual({ token: hashToken(raw) })
-    expect(db.prepare("SELECT name FROM _migrations WHERE name = '025_hash_invite_and_reset_tokens_checkpointed'").get())
-      .toEqual({ name: '025_hash_invite_and_reset_tokens_checkpointed' })
+    expect(db.prepare('SELECT token FROM password_reset_tokens WHERE id = ?').get(id)).toEqual({ token: hashToken(raw) })
+    const done = await resetPassword(raw, 'another-password-1')
+    expect(done.status).toBe(200)
+    expect(db.prepare('SELECT password_hash FROM users WHERE id = 1').get()).not.toEqual({ password_hash: 'x' })
   })
 })

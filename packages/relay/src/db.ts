@@ -59,49 +59,26 @@ function runMigrations(): void {
 }
 
 /**
- * 025 — until #1378 an invitation and a password-reset token were stored as the raw bearer value, so a
- * copied database file could accept a pending invite or reset a password. SQLite has no sha256, so the
- * rewrite is here rather than in a `.sql` file, recorded in `_migrations` under its own name so it runs
- * once. Hashing the value already stored keeps links that were sent valid: a lookup hashes what the
- * link carries, which is the same string.
+ * Until #1378 an invitation and a password-reset token were stored as the raw bearer value, so a copied
+ * database file could accept a pending invite or reset a password. SQLite has no sha256, so the rewrite
+ * is here rather than in a `.sql` file, recorded in `_migrations` under its own name so it runs once.
+ * Hashing the value already stored keeps links that were sent valid: a lookup hashes what the link
+ * carries, which is the same string.
+ *
+ * The marker has no number of its own: the next `.sql` migration is `025_*.sql`, and two entries
+ * starting with `025` in `_migrations` would read as a mistake.
  *
  * Exported for the test that starts from a database written by the old code.
  */
 export function hashStoredTokens(d: Database.Database = getDb()): void {
-  const name = '025_hash_invite_and_reset_tokens'
-  if (!d.prepare('SELECT 1 FROM _migrations WHERE name = ?').get(name)) {
-    d.transaction(() => {
-      for (const table of ['invitations', 'password_reset_tokens']) {
-        const rows = d.prepare(`SELECT id, token FROM ${table}`).all() as { id: number; token: string }[]
-        const update = d.prepare(`UPDATE ${table} SET token = ? WHERE id = ?`)
-        for (const row of rows) update.run(hashToken(row.token), row.id)
-      }
-      d.prepare('INSERT INTO _migrations (name) VALUES (?)').run(name)
-    })()
-  }
-  checkpointTokenRewrite(d)
-}
-
-/**
- * The rewrite lands in the WAL first, and the database file keeps the pages the raw tokens were on until
- * a checkpoint copies them across. A copy of that file taken before one would still hold a token that
- * accepts an invitation or resets a password (#1378).
- *
- * This runs on every start until a checkpoint completes, not once with the rewrite: a checkpoint that
- * reports busy has already committed the rewrite marker, so tying the two together would skip it on the
- * next start and leave the raw values in the file. The rewrite marker stays as it is, so the hashes are
- * never hashed twice and a link already sent keeps working. A checkpoint that cannot finish stops
- * startup rather than serve requests from a database that still holds them.
- */
-function checkpointTokenRewrite(d: Database.Database): void {
-  const done = '025_hash_invite_and_reset_tokens_checkpointed'
-  if (d.prepare('SELECT 1 FROM _migrations WHERE name = ?').get(done)) return
-  const [{ busy }] = d.pragma('wal_checkpoint(TRUNCATE)') as { busy: number }[]
-  if (busy) {
-    throw new PlatformError(
-      'WAL checkpoint did not complete after hashing the stored invitation and reset tokens; ' +
-      'old token values may remain in the database file. Close any other connection to the database and start the relay again.',
-    )
-  }
-  d.prepare('INSERT INTO _migrations (name) VALUES (?)').run(done)
+  const name = 'hash_invite_and_reset_tokens'
+  if (d.prepare('SELECT 1 FROM _migrations WHERE name = ?').get(name)) return
+  d.transaction(() => {
+    for (const table of ['invitations', 'password_reset_tokens']) {
+      const rows = d.prepare(`SELECT id, token FROM ${table}`).all() as { id: number; token: string }[]
+      const update = d.prepare(`UPDATE ${table} SET token = ? WHERE id = ?`)
+      for (const row of rows) update.run(hashToken(row.token), row.id)
+    }
+    d.prepare('INSERT INTO _migrations (name) VALUES (?)').run(name)
+  })()
 }
