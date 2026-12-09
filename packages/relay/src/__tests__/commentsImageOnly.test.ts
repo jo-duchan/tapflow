@@ -84,7 +84,7 @@ describe('POST /api/v1/comments: text, an image, or both', () => {
     getDb().prepare('DELETE FROM comment_attachments').run()
     getDb().prepare('DELETE FROM comments').run()
     uploadsDir = fs.mkdtempSync(path.join(os.tmpdir(), 'tapflow-comments-image-uploads-'))
-    server = new RelayServer({ port: 0, uploadsDir })
+    server = new RelayServer({ port: 0, listenHost: '127.0.0.1', uploadsDir })
     await server.start()
     port = (server.address() as { port: number }).port
   })

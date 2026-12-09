@@ -59,7 +59,7 @@ describe('session watchers', () => {
 
   beforeEach(async () => {
     senders.length = 0
-    server = new RelayServer({ port: 0, agentGraceMs: GRACE })
+    server = new RelayServer({ port: 0, listenHost: '127.0.0.1', agentGraceMs: GRACE })
     await server.start()
     port = (server.address() as { port: number }).port
   })
@@ -68,7 +68,7 @@ describe('session watchers', () => {
   /** `name` must differ between agents in one test: the same name re-registering is a restart, and the
    *  relay rebinds the first agent's session to it. */
   async function registerAgent(name = 'mac', capabilities?: string[]) {
-    const agent = new WebSocket(`ws://localhost:${port}`)
+    const agent = new WebSocket(`ws://127.0.0.1:${port}`)
     await waitForOpen(agent)
     agent.send(JSON.stringify({
       type: 'agent:register', platform: 'ios', agentName: name, ...(capabilities ? { capabilities } : {}),
@@ -76,7 +76,7 @@ describe('session watchers', () => {
     }))
     const reply = await waitForType<AgentRegistered>(agent, 'agent:registered')
     const sessionId = reply.registeredSessions[0]!.sessionId
-    const stream = new WebSocket(`ws://localhost:${port}`)
+    const stream = new WebSocket(`ws://127.0.0.1:${port}`)
     await waitForOpen(stream)
     stream.send(JSON.stringify({ type: 'stream:register', sessionId }))
     await waitForType(stream, 'stream:registered')
@@ -88,7 +88,7 @@ describe('session watchers', () => {
   /** `userId` signs a cookie — the credential that may watch. Without one this is a loopback socket with
    *  no credential, which is what a local MCP server is. */
   async function socket(client?: string, userId?: number) {
-    const url = new URL(`ws://localhost:${port}`)
+    const url = new URL(`ws://127.0.0.1:${port}`)
     if (client) url.searchParams.set('client', client)
     const headers = userId === undefined
       ? undefined
@@ -593,7 +593,7 @@ describe('session watchers', () => {
         .run(1, 'watch', hashPat(raw), 'view')
       const remote = vi.spyOn(server as unknown as { remoteAddressOf: () => string }, 'remoteAddressOf')
         .mockReturnValue('192.168.0.99')
-      const ws = new WebSocket(`ws://localhost:${port}`, { headers: { authorization: `Bearer ${raw}` } })
+      const ws = new WebSocket(`ws://127.0.0.1:${port}`, { headers: { authorization: `Bearer ${raw}` } })
       await waitForOpen(ws)
       remote.mockRestore()
       expect(await watch(ws, sessionId)).toBeNull()

@@ -41,7 +41,7 @@ describe('request body limits on unauthenticated routes', () => {
   beforeAll(async () => {
     tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'tapflow-body-limits-'))
     initDb(path.join(tmpDir, 'test.db'))
-    server = new RelayServer({ port: 0 })
+    server = new RelayServer({ port: 0, listenHost: '127.0.0.1' })
     await server.start()
     port = (server.address() as { port: number }).port
   })

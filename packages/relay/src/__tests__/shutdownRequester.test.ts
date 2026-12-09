@@ -28,7 +28,7 @@ describe('device:shutdown answers reach whoever asked', () => {
   })
 
   async function start(options: { agentGraceMs?: number } = {}) {
-    server = new RelayServer({ port: 0, ...options })
+    server = new RelayServer({ port: 0, listenHost: '127.0.0.1', ...options })
     await server.start()
     port = (server.address() as { port: number }).port
   }
@@ -37,7 +37,7 @@ describe('device:shutdown answers reach whoever asked', () => {
   afterEach(async () => { await server.stop() })
 
   async function registerAgent(devices = ['devA']) {
-    const agent = new WebSocket(`ws://localhost:${port}`)
+    const agent = new WebSocket(`ws://127.0.0.1:${port}`)
     await waitForOpen(agent)
     agent.send(JSON.stringify({
       type: 'agent:register', platform: 'ios', agentName: 'shutdownRequester-1',
@@ -49,7 +49,7 @@ describe('device:shutdown answers reach whoever asked', () => {
   }
 
   async function socket() {
-    const ws = new WebSocket(`ws://localhost:${port}`)
+    const ws = new WebSocket(`ws://127.0.0.1:${port}`)
     await waitForOpen(ws)
     return ws
   }

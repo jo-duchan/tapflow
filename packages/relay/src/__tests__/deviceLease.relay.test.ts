@@ -33,13 +33,13 @@ describe('the relay leases a device to an automation client', () => {
   })
 
   async function start(): Promise<void> {
-    server = new RelayServer({ port: 0 })
+    server = new RelayServer({ port: 0, listenHost: '127.0.0.1' })
     await server.start()
     port = (server.address() as { port: number }).port
   }
 
   async function open(client?: string): Promise<WebSocket> {
-    const ws = new WebSocket(`ws://localhost:${port}${client ? `?client=${client}` : ''}`)
+    const ws = new WebSocket(`ws://127.0.0.1:${port}${client ? `?client=${client}` : ''}`)
     sockets.push(ws)
     await waitForOpen(ws)
     return ws

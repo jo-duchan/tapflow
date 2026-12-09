@@ -63,7 +63,7 @@ describe('flow run videos', () => {
     const file = path.join(uploadsDir, 'builds', 'coffee.zip')
     fs.writeFileSync(file, 'zip')
     buildId = Number(db.prepare(`INSERT INTO builds (app_id, version_name, build_number, bundle_id, file_path) VALUES (1, '1.0', '1', 'com.example.coffee', ?)`).run(file).lastInsertRowid)
-    server = new RelayServer({ port: 0, uploadsDir })
+    server = new RelayServer({ port: 0, listenHost: '127.0.0.1', uploadsDir })
     await server.start()
     port = (server.address() as { port: number }).port
   })
@@ -276,7 +276,7 @@ describe('flow run videos', () => {
     const id = await finishedVideo('failed', 10)
     getDb().prepare('UPDATE flow_run_videos SET reserved_bytes = 5000').run()
     await server.stop()
-    server = new RelayServer({ port: 0, uploadsDir })
+    server = new RelayServer({ port: 0, listenHost: '127.0.0.1', uploadsDir })
     await server.start()
     port = (server.address() as { port: number }).port
     expect((await call('GET', '/api/v1/settings', adminCookie())).body.video_usage_bytes).toBe(10)

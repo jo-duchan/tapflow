@@ -1,5 +1,98 @@
 # @tapflowio/relay
 
+## 0.34.0
+
+### Minor Changes
+
+- d0e49ea: Stream active app logs to the QA session viewer on supported agents.
+
+### Patch Changes
+
+- 870f43e: The dashboard calls an MCP client an "AI agent" instead of a "coding agent", as the docs now do.
+- 6b18b4a: MCP Flow Capture on Android names an agent's coordinate tap by what it hit. An AI client's tap is down and up back to back, so its up always beat the agent's read of what the down hit and the observation was always dropped. The relay now marks a machine holder's touch end (`RelayedTouchEnd.machine`), and an Android agent observing touches holds that tap's up in the emulator's touch queue until the read answers, at most 250 ms after the down. A person's tap, a drag or a fling is never held. Needs the relay and the Android agent from this release.
+- 77ef20a: An unmatched `/api/` request now answers `404 {"error":"Not found"}` instead of `200` with the dashboard's `index.html`, so a script calling a misspelled or removed endpoint no longer reads the page as success.
+- dca3f92: The QA session's app log viewer keeps about the newest 50,000 lines instead of 64 KiB (fewer when lines are very long: the held lines are also capped at about 16 million characters), and mounts only the rows in view (#1233). The rows are their own chunk, loaded on launch; if it fails to load, the box says so instead of taking the page down. Scrolled up, the line being read stays put while lines are appended and the oldest dropped; Copy takes every held line, through the copy command on a page with no clipboard API.
+- a86e16f: The QA session's app log follows the app, not the Launch button. The relay asks an agent naming `app-log-watch` to watch the installed app (`app:logs:watch` / `app:logs:unwatch`) for a person holding the device, never for an MCP client or a flow run. The agent keeps the watch across boots and installs and streams the app however it is opened: iOS by its executable's path (one `log stream` outlives each run and a reinstall), Android by its uid with each line's pid. It marks each run with `app:log:run` (`started`, `running` for an app already up, `exited`). The viewer keeps one log for the session with a separator line per run; only an install and a clear state empty it. Agents and relays without the feature keep the per-launch stream.
+- 14a2bff: Backfills: #1197
+
+  Depend on `ws` 8.23.0, which fixes a memory exhaustion by a peer that floods Ping frames and stops reading.
+
+- 5d611f4: Flow Capture draws an Android emulator's touches on Match, Edit and Verify, and does not name a tap by a label that is only an icon font's glyph.
+- beae76d: A UI tree carries the aspect of the space its frames are fractions of (`aspect` on `ui:tree:response` and the `/ui-tree` body), and Flow Capture reads a list's frame by it, so a list in landscape or on an iPad is told the way it scrolls.
+- cd2a99f: Flow Capture marks a step whose screen Match did not compare because you went on with Continue anyway when most of it was different: Edit shows it as **fragile** and says its screen was not compared. `CapturedStep` gains an optional `notCompared`.
+- 64689a0: Flow Capture can put back a tap it left out before Match (one that only stopped a moving list, or the first of a retried pair): **Put back** under its tile in Range, or **Put back and match again** where Match stopped. **Leave out** takes it out again.
+- 956bc93: Flow Capture's default range leaves out the steps taken on the Google feed beside an Android home screen while finding the app, not only those on the home screen (#1194).
+- dc06fad: Flow Capture's default range leaves out the tap on the app's icon even when the person moved faster than the keyboard reads and none placed that tap, as long as the step before it was on the home screen and the app reports the next touch as its first (#1224).
+- af1c655: Flow Capture's Range strip can be used from the keyboard: Tab past the two handles into the steps, move between them with the arrow keys, **Home** and **End**, and each step shows what hovering over it shows. The **Put back** / **Leave out** buttons come after the strip in tab order.
+- 54fb477: Flow Capture's Match reads a rotate step's orientation once the device's chrome shows the turn, instead of the orientation from before it, and a turn left upside down is said to be left out for that reason.
+- a046185: <!-- changelog: internal — no user-reachable path: an expectation the dashboard's Flow Capture offers is always a label (and id) selector, which the old check already read; the bare text and role it reads now never reach it. -->
+
+  The dashboard's Flow Capture keeps a secret out of an expected element's selector by the same rule as MCP Flow Capture (flow-runner `selectorHoldsSecret`), reading every string of the selector.
+
+- 31f10ca: Flow Capture keeps a picture of more steps, and says why a step has none. On iOS, a step taken while the app under test is not in front (the home screen or another app) keeps its picture, as a screen recording would, and so does the app's first touch while it is still starting when the keyboard is down right after it. A Range tile with no picture shows an icon, and hovering over it says why; an install's tile shows a download icon. `CaptureSnapshot` gains an optional `thumbnailRefusals`.
+- eb484d9: Flow Capture knows where each recorded touch went down on Android (`capture:landed`, #1214): the app, the home screen, a system surface, a prompt the app raised, or another app. The default range keeps a permission prompt answered before a trip home and a sheet another app showed as the app opened, and still skips the Google feed. iOS reports it too, in this release.
+- fb94022: A comment's image file is deleted from disk when the comment is deleted or its build is deleted, so its `/uploads/` URL stops answering (#1370).
+- 4de1872: The relay deletes comment images that no comment refers to and that are more than an hour old when it starts, so images left behind by comments deleted before #1370 are removed after upgrading.
+- 364de8a: The sidebar's account menu has an accessible name, and the avatar's initial no longer joins it.
+- 4b7fe7e: Restore focus after closing the Open Deeplink dialog in iOS and Android sessions, whether it opened from the toolbar or Cmd+K.
+- 8e8202f: Honour `IDLE_TIMEOUT_MS` set in the data directory's `.env`. The relay read it when `SessionManager` was imported, before `.env` was loaded, so only a value exported in the shell took effect (#1348).
+- e37b583: Validate `IDLE_TIMEOUT_MS` as an integer between 0 and 2147483647 ms, warning and falling back to the 5-minute default on invalid or out-of-range values (#1337).
+- 9a514f4: A comment can be an image with no text (#1306). `POST /api/v1/comments` takes a body, an image attachment, or both, and stores an empty `body` for an image alone; it still refuses a request with neither, including one whose only file is not a whole PNG, JPEG or WebP image, whatever type it claims (its structure is checked, not its pixels: an image's signature followed by bytes that do not keep the format's structure, or an image cut short, is refused); such a file is not kept with a comment that has text either. A refused comment no longer leaves its uploaded image on disk, and a request with two images keeps the first instead of leaving it there. The dashboard draws an image-only comment without an empty line above it, and says why when the relay refuses a comment, or is out of disk space, instead of asking to try again.
+- db4d891: The iOS upload check reads each slice's platform from the executable's Mach-O header instead of asking `lipo` for its CPU type, so a device build is refused when the relay can read its platform, and the check runs on Linux and Docker relays too.
+- f5ff022: The session watch page and Flow Capture draw a pinch with its two fingers, a swipe over its own length and a long press held for its duration. `watch:action` gains optional fingers, durations and point space: a relay from before this sends none, and a dashboard from before this ignores them.
+- 0cf0505: Report malformed shutdown payloads to the caller when the envelope is valid, echoing a supplied request ID and omitting it when absent.
+- 02c27e2: Flow Capture (the dashboard's) no longer writes a value typed as a secret into a step's name. A tap, long press or pinch named by an element whose text holds a password or a value made a secret in Edit is written by its point and marked fragile (`secret-name`), a `scroll { until }` to such an element as the swipe it was, and a step with no such form is left out (`holds-secret`). flow-runner keeps each named touch's unnamed form on `CapturedStep.unnamed` and exports `withoutSecretNames`; the dashboard applies it to what Edit shows, verifies and exports, builds its secret list with `secretPieces`, and leaves out of Export any `expect` anchor Verify saw holding one (Verify's engine hides only the secrets the flow types, not a removed step's). A step said by its point keeps Match's look of its effect, and typed text a secret's value left out can still be made a secret. Both captures (this and MCP's) now read only strings that can hold typed text: a key code, a button, an orientation, a bundle id, a role or a scroll's direction is never matched, so a one-character secret no longer takes those steps with it.
+- b06df9c: An MCP client can turn on record-time touch observation for the device it holds, without a boot, and get back what the agent observed for each touch it sent (`capture:observe`, `capture:observation`). The relay forwards the request to an agent naming `capture-observe`, keeps observation on across that client's own boots and the agent coming back, turns it off when the client goes, and keeps none of what was observed. MCP Flow Capture (`connect_device` with `capture: true`) uses it, in this release.
+
+  <!-- changelog: internal — nothing in this release sends `capture:observe`; the MCP capture tools that use it come in a later PR of L6a, with their own changelog entry. -->
+
+- 50570cb: The lockfile takes `node-forge` 1.4.4 (GHSA-w73w-hhm4-q25p). The Docker image, built from the lockfile, ships it with this release; fresh npm installs already resolve it.
+- 6e32a03: A recording that cannot be read while it downloads (removed by the purge, or unreadable) now ends that one download instead of stopping the relay.
+- 39b6a21: A recording upload with an unknown buildId no longer returns 500 and leaves the file on disk: a non-integer buildId is refused with 400 and an unknown id with 404, before anything is written.
+- 5ca72da: The relay's static and upload paths no longer ask the filesystem synchronously. Serving an asset used `fs.existsSync` — once for the file, and twice more when the precompressed siblings were probed — so every request held the event loop still for the length of those calls while other requests waited. The same answers now come from an asynchronous stat.
+- 9b93708: A relay without `plutil` (the Docker image, Linux) reads an iOS build's binary `Info.plist` itself, so the build keeps its bundle ID, version and name (#1257).
+- f0b2e32: Return HTTP `400 {"error":"Invalid JSON"}` from `Router.handle` when `readJson` receives malformed or non-object JSON instead of throwing an unhandled `SyntaxError` or type error as `500` (#1362).
+- 8af4de8: A recording no longer expires hours early on a relay host ahead of UTC, or late on one behind it. The download route read the stored expiry as the host's local time; it now reads it as the UTC time it was written as.
+- ff3fc41: Team invitations and role changes check the caller's Admin role again once the request body has arrived, so a demoted or removed Admin who held the body back can no longer create an invitation or change a role (#1251).
+- 7e31a23: <!-- changelog: internal — a listen address option used only by tests; the relay still binds dual-stack by default -->
+
+  `RelayServer` takes an optional `listenHost`. Tests bind 127.0.0.1 so another local process cannot take their connections.
+
+- 7d2a7d0: Cancelling or dismissing the "Restart this device?" dialog returns keyboard focus to the restart button instead of dropping it on the page.
+- ad8b4df: `tapflow flow run` asks the device for JPEG screenshots, which the Android agent now makes with macOS `sips`, so a large screen's screenshot stays under the relay's 5 MB limit. A flow whose screenshot was still not kept says why on the Flow Runs page; the relay records it as `screenshotNote`.
+- b1f532e: A flow's video records each touch the runner sends, and the Flow Runs player draws them over the picture on the video's own clock.
+- fbf8e04: Keep keyboard focus after the Revoke token and Remove member dialogs close: Cancel and Escape return it to the row's button, and confirming moves it to New token or Invite member.
+- 043b1e4: Give each Team member's role selector an accessible name that includes their email, so blank or duplicate display names remain distinguishable.
+- e1a519f: Taps, swipes and pinches look the same wherever the dashboard draws them, white in a QA Session and blue in Flow Capture and on the AI session watch page: a disc where the pointer is, a press, and a swipe drawn as a line from where it started to the finger.
+- 0bc4a07: Touch marks stay visible on a white screen: each has a light border and a thin shadow, and a swipe's moving dot slightly blurs the screen beneath it.
+- 395443c: The session watch page no longer shows a Back to App Center button when the watch ends or is refused: a watch is opened from an agent's link or a running flow run, so the browser's back and the side menu are the way out.
+- b21f873: Windows hosts can find an Android SDK (#1100). `tapflow doctor`, `devices`, `reset` and `boot`, the
+  Android agent's registration and SDK lookup, and the relay's `aapt` lookup now probe `adb.exe`, `emulator.exe`,
+  `aapt.exe` and `sdkmanager.bat`, check `%LOCALAPPDATA%\Android\Sdk`, and search PATH without `which`. The agent's
+  one-per-machine claim uses a named pipe on Windows.
+
+  macOS and Linux behaviour is unchanged. Windows remains community-supported and is not verified by the maintainers.
+
+  agent-core exports the shared helpers from `@tapflowio/agent-core/utils`: `hostExecutableName`, `findOnPath`
+  and `androidSdkCandidates`.
+
+- b21f873: `pnpm build` on Windows can finish. The dashboard's copy into the relay's `public/` directory, the relay's copy of its SQL migrations, and the MCP server's executable bit on `tapflow-mcp` run through a small Node helper, because npm and pnpm execute package scripts with `cmd.exe`, which has no `rm`, `cp`, `mkdir` or `chmod`. Linux and macOS behaviour is unchanged.
+- Updated dependencies [6b18b4a]
+- Updated dependencies [a86e16f]
+- Updated dependencies [14a2bff]
+- Updated dependencies [beae76d]
+- Updated dependencies [31f10ca]
+- Updated dependencies [cf26fe5]
+- Updated dependencies [eb484d9]
+- Updated dependencies [d0e49ea]
+- Updated dependencies [f5ff022]
+- Updated dependencies [0cf0505]
+- Updated dependencies [b06df9c]
+- Updated dependencies [ad8b4df]
+- Updated dependencies [b21f873]
+  - @tapflowio/protocol@0.34.0
+  - @tapflowio/agent-core@0.34.0
+
 ## 0.33.0
 
 ### Minor Changes

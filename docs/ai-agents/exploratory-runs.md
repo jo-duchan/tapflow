@@ -68,7 +68,7 @@ Change the check in the prompt to your own scenario ([Write the prompt](#write-t
 
 A passing step reflects only the AI agent's judgment. tapflow does not check which tools the AI agent called or what it read, and the job's log keeps only its final answer. A problem with the device, the relay or the session also ends as a fail, so read the reason before treating a fail as an app bug.
 
-The MCP server's guidance asks the AI agent to cover more than one check and to save flows, so a run can take longer than the prompt suggests. The prompt above asks for one check and no flow, which the AI agent may still not follow exactly. To cap the step's time, set `timeout-minutes` on it. To limit Claude Code's API costs, pass `--max-budget-usd` to `claude`. If a run stops before the AI agent disconnects, the relay releases the device when the MCP server's connection closes.
+The MCP server's guidance asks the AI agent to cover more than one check, so a run can take longer than the prompt suggests. It asks the AI agent to save a flow only when the prompt asks for one. The prompt above asks for one check and no flow, which the AI agent may still not follow exactly. To cap the step's time, set `timeout-minutes` on it. To limit Claude Code's API costs, pass `--max-budget-usd` to `claude`. If a run stops before the AI agent disconnects, the relay releases the device when the MCP server's connection closes.
 
 ## Write the prompt {#write-the-prompt}
 

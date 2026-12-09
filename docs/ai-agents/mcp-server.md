@@ -180,7 +180,7 @@ A teammate can watch if they are signed in to the dashboard and their browser ca
 
 - Each tap or swipe is also drawn on the device in blue as it arrives. A swipe draws a line from where it started to where it lifted.
 - Typed text shows only as a count of characters. An opened URL and a pressed character key are listed without their value.
-- When a flow runs through `run_flow` or `tapflow flow run`, each step is a row with the actions taken in it underneath. Steps start open and can be collapsed.
+- When a flow runs through `run_flow` or `tapflow flow run`, or `capture_flow` replays a captured flow to verify it, each step is a row with the actions taken in it underneath. Steps start open and can be collapsed.
 - The log keeps the latest 100 entries and is not stored, so it starts when you open the page.
 
 If the AI agent's connection drops, the page keeps the last frame and waits for it to come back. It also waits when the AI agent's client was closed without `disconnect_device`. The watch ends when the AI agent releases the device (`disconnect_device`) or someone else, a teammate or another AI agent, starts using the device. The last frame and the log then stay until you close the page.

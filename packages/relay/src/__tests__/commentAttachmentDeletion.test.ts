@@ -12,7 +12,8 @@ import { pngImage } from './imageFixtures'
 
 // A comment's image used to stay on disk when the comment or its build went, and stayed downloadable at
 // its /uploads URL by anyone with the link (#1370). Mutations: drop the unlink in handleDeleteComment (the
-// first case fails); drop it in deleteBuildsWithDependents (the second case fails).
+// first case fails); drop it in deleteBuildsWithDependents (the second case fails). POSIX basename instead of
+// `storedAttachmentName` at any of the three sites fails its Windows-row case.
 
 function request(
   port: number,
@@ -94,7 +95,7 @@ describe('a comment image is deleted with its comment or build (#1370)', () => {
 
   beforeEach(async () => {
     uploadsDir = fs.mkdtempSync(path.join(os.tmpdir(), 'tapflow-comment-attachment-uploads-'))
-    server = new RelayServer({ port: 0, uploadsDir })
+    server = new RelayServer({ port: 0, listenHost: '127.0.0.1', uploadsDir })
     await server.start()
     port = (server.address() as { port: number }).port
   })
@@ -137,5 +138,47 @@ describe('a comment image is deleted with its comment or build (#1370)', () => {
 
     expect(fs.existsSync(file)).toBe(false)
     expect(getDb().prepare('SELECT COUNT(*) AS n FROM comment_attachments').get()).toEqual({ n: 0 })
+  })
+
+  // A row written by a relay on Windows, restored on macOS or Linux: POSIX basename returns the whole path.
+  describe('with a row written by a relay on Windows', () => {
+    let file: string
+    let winBuildId: string
+
+    beforeEach(() => {
+      file = path.join(uploadsDir, 'comments', 'windows.png')
+      fs.mkdirSync(path.dirname(file), { recursive: true })
+      fs.writeFileSync(file, pngImage(0x42))
+      const db = getDb()
+      // Its own build: the case above deletes the shared one.
+      winBuildId = String(db.prepare(`
+        INSERT INTO builds (app_id, version_name, build_number, bundle_id, file_path)
+        VALUES (1, '1.0.1', '2', 'com.example.coffee', ?)
+      `).run(path.join(tmpDir, 'windows-build.zip')).lastInsertRowid)
+      const id = db.prepare(`INSERT INTO comments (build_id, author_id, body) VALUES (?, 1, 'from windows')`).run(winBuildId).lastInsertRowid
+      db.prepare('INSERT INTO comment_attachments (comment_id, file_path, mime, size) VALUES (?, ?, ?, ?)')
+        .run(id, 'C:\\tapflow\\data\\uploads\\comments\\windows.png', 'image/png', fs.statSync(file).size)
+    })
+
+    it('lists the image at its own URL', async () => {
+      const listed = await request(port, 'GET', `/api/v1/comments?build_id=${winBuildId}`, cookie)
+      const comments = JSON.parse(listed.text) as { attachments: { file_path: string }[] }[]
+      expect(comments.at(-1)?.attachments[0]?.file_path).toBe('/uploads/comments/windows.png')
+    })
+
+    it('removes the file when the comment is deleted', async () => {
+      expect((await request(port, 'DELETE', `/api/v1/comments/${commentId()}`, cookie)).status).toBe(204)
+      expect(fs.existsSync(file)).toBe(false)
+    })
+
+    it('removes the file when the build is deleted', () => {
+      deleteBuildsWithDependents([Number(winBuildId)], {
+        uploadsDir,
+        recordingsDir: path.join(tmpDir, 'recordings'),
+        runScreenshotsDir: path.join(tmpDir, 'screenshots'),
+        runVideosDir: path.join(tmpDir, 'videos'),
+      })
+      expect(fs.existsSync(file)).toBe(false)
+    })
   })
 })

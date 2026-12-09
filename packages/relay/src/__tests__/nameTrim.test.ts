@@ -42,7 +42,7 @@ describe('names are stored trimmed', () => {
     getDb().prepare('INSERT INTO users (email, display_name, role, password_hash) VALUES (?, ?, ?, ?)')
       .run('jo@example.com', 'Jo', 'Admin', makePasswordHash('password123'))
     cookie = `tapflow_token=${signJwt({ userId: 1, email: 'jo@example.com', role: 'Admin' })}`
-    server = new RelayServer({ port: 0, uploadsDir: path.join(tmpDir, 'uploads') })
+    server = new RelayServer({ port: 0, listenHost: '127.0.0.1', uploadsDir: path.join(tmpDir, 'uploads') })
     await server.start()
     port = (server.address() as { port: number }).port
   })

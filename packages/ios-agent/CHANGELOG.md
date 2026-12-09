@@ -1,5 +1,49 @@
 # @tapflowio/ios-agent
 
+## 0.34.0
+
+### Patch Changes
+
+- a86e16f: The QA session's app log follows the app, not the Launch button. The relay asks an agent naming `app-log-watch` to watch the installed app (`app:logs:watch` / `app:logs:unwatch`) for a person holding the device, never for an MCP client or a flow run. The agent keeps the watch across boots and installs and streams the app however it is opened: iOS by its executable's path (one `log stream` outlives each run and a reinstall), Android by its uid with each line's pid. It marks each run with `app:log:run` (`started`, `running` for an app already up, `exited`). The viewer keeps one log for the session with a separator line per run; only an install and a clear state empty it. Agents and relays without the feature keep the per-launch stream.
+- 14a2bff: Backfills: #1197
+
+  Depend on `ws` 8.23.0, which fixes a memory exhaustion by a peer that floods Ping frames and stops reading.
+
+- beae76d: A UI tree carries the aspect of the space its frames are fractions of (`aspect` on `ui:tree:response` and the `/ui-tree` body), and Flow Capture reads a list's frame by it, so a list in landscape or on an iPad is told the way it scrolls.
+- cf26fe5: Flow Capture knows where each recorded touch went down on iOS too (`capture:landed`, #1214), read from UIKit's dispatch log in the simulator's system log, with nothing injected: the app, the home screen, a system surface (status bar, Notification Center, Control Center, a banner), a prompt the app raised, Spotlight or another app. A device already running when the session began is read too. The default range now lets a landing outrank the reads, so another app's sheet that iOS reads as "not the app" stays when the app follows it.
+- d0e49ea: Stream active app logs to the QA session viewer on supported agents.
+- 6912cb1: The four build-extraction errors from `installBuild` reach the English dashboard in English: a missing extractor, a failing `unzip` or `tar`, and an archive with no `.app` directory. The `.app` wording is the relay's own, and the tool's first stderr line is still appended (#1339).
+- 4903ac1: <!-- changelog: internal — fixes the iOS app log stream added in this unreleased cycle (#1132); the Unreleased "App logs are visible" entry already describes the feature as it now behaves -->
+
+  The iOS app log no longer starts with `log stream`'s own header ("Filtering the log data using …" and the column title), and a launch first ends any app log stream an earlier agent left running in that simulator, which otherwise ran until the simulator shut down (#1235).
+
+- 6d8010b: The first touch in an iOS app process is paired with the app's report of it even when the report is late (#1296). The first touch installs the observer's hooks and runs the screen's first hit test, and on a loaded iOS 27.0 simulator the app wrote its report 762 ms after the touch, past the 500 ms the agent waited. The agent now waits up to 1.5 s. Nothing waits on it: the input is answered first. Reports are now paired by when the touch happened (`UITouch.timestamp`) rather than when the app received it, which for a first touch came after the down of a second tap 150 ms behind it, so two quick taps at the same spot each keep their own report.
+- 8c99d56: <!-- changelog: internal — no user-reachable path: the watch's teardown always clears the device's reports (stopTouches) and the next watch is set before reports are written; the drain only crossed tests sharing a spied AppObserver. -->
+
+  The iOS agent's touch-report waits stop reading once the device's watch has ended, instead of reading once more after a disconnect or shutdown.
+
+- d683890: MCP Flow Capture follow-ups from a real agent session. The testing guide now has agents make new flows by capturing them and keep a captured flow on `capture_flow`'s own replay from a reset; YAML is edited only to repair a flow or add what a capture cannot record, and an edited flow is kept after two passing `run_flow` replays. `list_captured_steps` offers only the expectations a step brought and counts the ones already on screen (`alreadyShown`), or all of them, warned, when it brought nothing new. `connect_device` with `capture: false` ends the open capture, so an edited flow can be replayed with `run_flow`. While capturing, `type_text` also answers the field it typed into (`into`, `secure`), never the text. On iOS, a tree read while the app is still starting says to read again instead of asking whether the app is running.
+- b06df9c: An MCP client can turn on record-time touch observation for the device it holds, without a boot, and get back what the agent observed for each touch it sent (`capture:observe`, `capture:observation`). The relay forwards the request to an agent naming `capture-observe`, keeps observation on across that client's own boots and the agent coming back, turns it off when the client goes, and keeps none of what was observed. MCP Flow Capture (`connect_device` with `capture: true`) uses it, in this release.
+
+  <!-- changelog: internal — nothing in this release sends `capture:observe`; the MCP capture tools that use it come in a later PR of L6a, with their own changelog entry. -->
+
+- Updated dependencies [6b18b4a]
+- Updated dependencies [a86e16f]
+- Updated dependencies [14a2bff]
+- Updated dependencies [beae76d]
+- Updated dependencies [31f10ca]
+- Updated dependencies [cf26fe5]
+- Updated dependencies [eb484d9]
+- Updated dependencies [d0e49ea]
+- Updated dependencies [f5ff022]
+- Updated dependencies [0cf0505]
+- Updated dependencies [b06df9c]
+- Updated dependencies [ad8b4df]
+- Updated dependencies [b21f873]
+  - @tapflowio/protocol@0.34.0
+  - @tapflowio/agent-core@0.34.0
+  - @tapflowio/audiotap-helper@0.3.19
+
 ## 0.33.0
 
 ### Minor Changes

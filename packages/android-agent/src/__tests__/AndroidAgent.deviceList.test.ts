@@ -42,7 +42,7 @@ describe('AndroidAgent device list re-read (#1085)', () => {
     fs.rmSync(tmpDir, { recursive: true })
   })
   beforeEach(async () => {
-    relay = new RelayServer({ port: 0 })
+    relay = new RelayServer({ port: 0, listenHost: '127.0.0.1' })
     await relay.start()
     port = (relay.address() as { port: number }).port
   })
@@ -53,7 +53,7 @@ describe('AndroidAgent device list re-read (#1085)', () => {
   })
 
   async function listed(): Promise<DeviceSummary[]> {
-    const ws = new WebSocket(`ws://localhost:${port}`)
+    const ws = new WebSocket(`ws://127.0.0.1:${port}`)
     await waitForOpen(ws)
     ws.send(JSON.stringify({ type: 'agents:list' }))
     const reply = await waitForType<AgentsListed>(ws, 'agents:listed')
@@ -68,7 +68,7 @@ describe('AndroidAgent device list re-read (#1085)', () => {
       avdFormFactor: (name) => (name.includes('Tablet') ? 'tablet' : 'phone'),
       avdOsVersion: (name) => VERSIONS[name],
     }, adb)
-    await agent.connect(`ws://localhost:${port}`)
+    await agent.connect(`ws://127.0.0.1:${port}`)
   }
 
   it('registers an emulator that is not running with the version its image carries', async () => {

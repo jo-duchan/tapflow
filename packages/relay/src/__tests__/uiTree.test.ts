@@ -50,7 +50,7 @@ function httpGet(
 ): Promise<{ status: number; headers: http.IncomingHttpHeaders; body: Buffer }> {
   return new Promise((resolve, reject) => {
     const req = http.request(
-      { hostname: 'localhost', port, path: urlPath, method: 'GET', headers },
+      { hostname: '127.0.0.1', port, path: urlPath, method: 'GET', headers },
       (res) => {
         const chunks: Buffer[] = []
         res.on('data', (c: Buffer) => chunks.push(c))
@@ -82,7 +82,7 @@ describe('GET /api/v1/sessions/:sessionId/ui-tree', () => {
   })
 
   beforeEach(async () => {
-    server = new RelayServer({ port: 0, uiTreeTimeoutMs: 300 })
+    server = new RelayServer({ port: 0, listenHost: '127.0.0.1', uiTreeTimeoutMs: 300 })
     await server.start()
     port = (server.address() as { port: number }).port
   })
@@ -92,7 +92,7 @@ describe('GET /api/v1/sessions/:sessionId/ui-tree', () => {
   })
 
   async function setupAgent(devices = [{ id: 'dev-1', name: 'iPhone', platform: 'ios', status: 'booted' }]) {
-    const agent = new WebSocket(`ws://localhost:${port}`)
+    const agent = new WebSocket(`ws://127.0.0.1:${port}`)
     await waitForOpen(agent)
     agent.send(JSON.stringify({ type: 'agent:register', platform: 'ios', agentName: 'uiTree-1', devices }))
     // Through the shared recorder, not a raw `once`: the recorder queues the frame either way, and
@@ -287,7 +287,7 @@ describe('GET /api/v1/sessions/:sessionId/ui-tree', () => {
   it('TC9: a browser socket cannot spoof ui:tree:response (agent-only message → 1008 close)', async () => {
     const { agent, sessionId } = await setupAgent()
 
-    const browser = new WebSocket(`ws://localhost:${port}`)
+    const browser = new WebSocket(`ws://127.0.0.1:${port}`)
     await waitForOpen(browser)
     browser.send(JSON.stringify({ type: 'session:start', sessionId }))
     await waitForType(browser, 'session:joined')

@@ -65,7 +65,7 @@ AI 에이전트는 기록한 단계 중 플로우에 넣을 단계를 선택합�
 
 ### 4. 검증 {#verify}
 
-`capture_flow`는 선택한 단계로 플로우를 만들고 검증합니다. `tapflow flow run`과 같은 방식으로 기기를 초기화한 뒤([Flow Capture의 초기화](/ko/testing/flow-capture#range)) CI와 같은 엔진으로 플로우를 재생합니다. 재생이 통과하면 AI 에이전트가 YAML을 받습니다. 재생이 실패하면 AI 에이전트가 실패한 단계의 번호와 원인을 받습니다.
+`capture_flow`는 선택한 단계로 플로우를 만들고 검증합니다. `tapflow flow run`과 같은 방식으로 기기를 초기화한 뒤([Flow Capture의 초기화](/ko/testing/flow-capture#range)) CI와 같은 엔진으로 플로우를 재생합니다. 재생이 통과하면 AI 에이전트가 YAML을 받습니다. 재생이 실패하면 AI 에이전트가 실패한 단계의 번호와 원인을 받습니다. 재생하는 기기의 [지켜보기 페이지](/ko/ai-agents/mcp-server#watch-the-device)에는 초기화와 재생의 각 단계가 시작되는 대로 표시됩니다.
 
 [네트워크 제어](/ko/testing/network-control)로 기기를 오프라인 상태로 만들었다면 초기화할 때 다시 온라인 상태로 바꿉니다. iOS에서는 키보드도 첫 번째 언어로 되돌립니다. 기기를 실행하는 tapflow 에이전트가 전체 초기화를 지원하지 않는 이전 버전이면 tapflow는 재생 전에 앱 데이터만 지우고 `capture_flow` 결과에 앱 데이터만 지웠다고 표시합니다. 전체 초기화를 사용하려면 tapflow 에이전트를 업데이트하세요.
 

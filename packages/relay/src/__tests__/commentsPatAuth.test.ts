@@ -76,7 +76,7 @@ describe('POST /api/v1/comments auth', () => {
 
   beforeEach(async () => {
     uploadsDir = fs.mkdtempSync(path.join(os.tmpdir(), 'tapflow-comments-uploads-'))
-    server = new RelayServer({ port: 0, uploadsDir })
+    server = new RelayServer({ port: 0, listenHost: '127.0.0.1', uploadsDir })
     await server.start()
     port = (server.address() as { port: number }).port
   })

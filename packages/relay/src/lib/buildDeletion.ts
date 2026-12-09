@@ -1,6 +1,6 @@
 import path from 'path'
 import { getDb } from '../db.js'
-import { unlinkSafe } from './uploads.js'
+import { unlinkSafe, storedAttachmentName } from './uploads.js'
 import { resolveBuildFile } from './buildFiles.js'
 
 /** Where a build's dependents keep their files. All three are this install's, not the stored paths'. */
@@ -71,7 +71,7 @@ export function deleteBuildsWithDependents(
   for (const { file_path } of commentAttachments) {
     // Under this install's uploads directory, like the build files above: the stored path is the one
     // the row was written with, and the data directory can move.
-    unlinkSafe(path.join(dirs.uploadsDir, 'comments', path.basename(file_path)), 'comment attachment')
+    unlinkSafe(path.join(dirs.uploadsDir, 'comments', storedAttachmentName(file_path)), 'comment attachment')
   }
   for (const { filename } of recordings) unlinkSafe(path.join(dirs.recordingsDir, filename), 'recording')
   for (const { screenshot_file } of screenshots) unlinkSafe(path.join(dirs.runScreenshotsDir, screenshot_file), 'run screenshot')

@@ -1,5 +1,53 @@
 # @tapflowio/mcp-server
 
+## 0.34.0
+
+### Minor Changes
+
+- 7c2671d: MCP Flow Capture (L6a): `connect_device` takes `capture: true`, and two new tools turn what the agent did on the device into a flow. `list_captured_steps` numbers the captured steps, says how each is named (the agent's element, what the touch was seen to hit, the tree, or a fragile point) and what each may expect; `capture_flow` builds a flow from the agent's choices only, resets the device as a CI run does (`device:run-reset`), replays it, and returns the YAML only when the replay passes. Text typed while capturing is a secret unless the field was read as not secure, and is never echoed back. flow-runner's `agentFlow` reports each written step's origin and writes `viewport` for a flow that touches a point; `firstPointStep` and `viewportOf` are exported.
+
+### Patch Changes
+
+- a86e16f: The QA session's app log follows the app, not the Launch button. The relay asks an agent naming `app-log-watch` to watch the installed app (`app:logs:watch` / `app:logs:unwatch`) for a person holding the device, never for an MCP client or a flow run. The agent keeps the watch across boots and installs and streams the app however it is opened: iOS by its executable's path (one `log stream` outlives each run and a reinstall), Android by its uid with each line's pid. It marks each run with `app:log:run` (`started`, `running` for an app already up, `exited`). The viewer keeps one log for the session with a separator line per run; only an install and a clear state empty it. Agents and relays without the feature keep the per-launch stream.
+- 14a2bff: Backfills: #1197
+
+  Depend on `ws` 8.23.0, which fixes a memory exhaustion by a peer that floods Ping frames and stops reading.
+
+- d683890: MCP Flow Capture follow-ups from a real agent session. The testing guide now has agents make new flows by capturing them and keep a captured flow on `capture_flow`'s own replay from a reset; YAML is edited only to repair a flow or add what a capture cannot record, and an edited flow is kept after two passing `run_flow` replays. `list_captured_steps` offers only the expectations a step brought and counts the ones already on screen (`alreadyShown`), or all of them, warned, when it brought nothing new. `connect_device` with `capture: false` ends the open capture, so an edited flow can be replayed with `run_flow`. While capturing, `type_text` also answers the field it typed into (`into`, `secure`), never the text. On iOS, a tree read while the app is still starting says to read again instead of asking whether the app is running.
+- b06df9c: An MCP client can turn on record-time touch observation for the device it holds, without a boot, and get back what the agent observed for each touch it sent (`capture:observe`, `capture:observation`). The relay forwards the request to an agent naming `capture-observe`, keeps observation on across that client's own boots and the agent coming back, turns it off when the client goes, and keeps none of what was observed. MCP Flow Capture (`connect_device` with `capture: true`) uses it, in this release.
+
+  <!-- changelog: internal — nothing in this release sends `capture:observe`; the MCP capture tools that use it come in a later PR of L6a, with their own changelog entry. -->
+
+- b5980b6: The testing guide asks an AI agent to capture a flow only when the person asks for one, because `capture_flow` resets the device (on iOS, the keychain and permissions of every app on a shared simulator). This is guidance; the server does not enforce it.
+- b6015e1: The MCP server reconnects to the relay on the next tool call after the connection closes, instead of answering every tool with "Not connected to relay" until the MCP client restarts it. A tool aimed at a device session held before the close says to call `connect_device` again, since the relay ends those sessions when the connection closes.
+- 4217e4e: Include the network error and session recovery advice when a screenshot request cannot connect to the relay. Preserve the original error as its cause and keep caller cancellation unchanged.
+- ad8b4df: `tapflow flow run` asks the device for JPEG screenshots, which the Android agent now makes with macOS `sips`, so a large screen's screenshot stays under the relay's 5 MB limit. A flow whose screenshot was still not kept says why on the Flow Runs page; the relay records it as `screenshotNote`.
+- b21f873: `pnpm build` on Windows can finish. The dashboard's copy into the relay's `public/` directory, the relay's copy of its SQL migrations, and the MCP server's executable bit on `tapflow-mcp` run through a small Node helper, because npm and pnpm execute package scripts with `cmd.exe`, which has no `rm`, `cp`, `mkdir` or `chmod`. Linux and macOS behaviour is unchanged.
+- Updated dependencies [6b18b4a]
+- Updated dependencies [a86e16f]
+- Updated dependencies [14a2bff]
+- Updated dependencies [5d611f4]
+- Updated dependencies [beae76d]
+- Updated dependencies [cd2a99f]
+- Updated dependencies [956bc93]
+- Updated dependencies [dc06fad]
+- Updated dependencies [54fb477]
+- Updated dependencies [31f10ca]
+- Updated dependencies [cf26fe5]
+- Updated dependencies [eb484d9]
+- Updated dependencies [d0e49ea]
+- Updated dependencies [f5ff022]
+- Updated dependencies [fcdbba0]
+- Updated dependencies [0cf0505]
+- Updated dependencies [02c27e2]
+- Updated dependencies [e7ba642]
+- Updated dependencies [b06df9c]
+- Updated dependencies [7c2671d]
+- Updated dependencies [ad8b4df]
+- Updated dependencies [b1f532e]
+  - @tapflowio/protocol@0.34.0
+  - @tapflowio/flow-runner@0.34.0
+
 ## 0.33.0
 
 ### Minor Changes

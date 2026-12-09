@@ -58,10 +58,10 @@ describe('device prefs and favourites (#1085)', () => {
 
   beforeEach(async () => {
     getDb().exec('DELETE FROM device_prefs; DELETE FROM device_favourites')
-    server = new RelayServer({ port: 0 })
+    server = new RelayServer({ port: 0, listenHost: '127.0.0.1' })
     await server.start()
     port = (server.address() as { port: number }).port
-    agent = new WebSocket(`ws://localhost:${port}`)
+    agent = new WebSocket(`ws://127.0.0.1:${port}`)
     await waitForOpen(agent)
     agent.send(JSON.stringify({
       type: 'agent:register', agentId: 'mac-1', agentName: 'the-mac', platform: 'ios', capabilities: [],
@@ -85,7 +85,7 @@ describe('device prefs and favourites (#1085)', () => {
   /** The listing as `role` sees it, with credentials on the socket as the dashboard's are. No credentials at all is a
    *  local socket with no account, such as an MCP client on the relay's own Mac. */
   async function listed(role?: Role): Promise<Record<string, DeviceSummary>> {
-    const ws = new WebSocket(`ws://localhost:${port}`, role ? { headers: { Cookie: cookie(role) } } : {})
+    const ws = new WebSocket(`ws://127.0.0.1:${port}`, role ? { headers: { Cookie: cookie(role) } } : {})
     await waitForOpen(ws)
     ws.send(JSON.stringify({ type: 'agents:list' }))
     const reply = await waitForType<AgentsListed>(ws, 'agents:listed')

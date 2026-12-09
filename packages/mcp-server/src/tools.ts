@@ -5,7 +5,7 @@ import path from 'path'
 import type { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js'
 import { fromFramePoint, toFramePoint, type InterfaceTurn } from '@tapflowio/protocol/screen'
 import { createHash } from 'crypto'
-import { EnvironmentStepError, isEligible, missingSecret, missingSecretMessage, parseFlow, reachTargetOf, refusedFlow, runFlow, unavailableButton, unavailableButtonMessage, viewportOf, type FlowDriver, type FlowResult } from '@tapflowio/flow-runner'
+import { EnvironmentStepError, isEligible, missingSecret, missingSecretMessage, parseFlow, reachTargetOf, refusedFlow, runFlow, unavailableButton, unavailableButtonMessage, viewportOf, type FlowDriver, type FlowResult, type EngineOptions } from '@tapflowio/flow-runner'
 import { agentFlow, agentSteps, type AgentStep } from '@tapflowio/flow-runner/browser'
 import { SessionEndedError, SessionLeftError, type TapflowClient } from './client.js'
 import { AgentCaptureRecorder, KEEP_AFTER_RELEASE_MS, recordingDriver } from './capture.js'
@@ -46,6 +46,9 @@ const ELEMENT_WAIT_S = 5
  * through `type_text`, which reads the field first and keeps a password out of the file (CodeRabbit, #1248).
  */
 const CAPTURE_KEYS = new Set(['Enter', 'Return', 'Backspace', 'Delete', 'Escape', 'Tab', 'ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight', 'Home', 'End', 'PageUp', 'PageDown'])
+/** The first row a Verify shows its watchers: the reset it starts with. */
+const VERIFY_RESET_LABEL = 'Verify: reset the device'
+
 const CAPTURE_KEY_REFUSAL = 'while a capture is open, only keys that type no character are pressed; type text with type_text, so the capture can tell a password from plain text'
 
 function toEnvironmentError(e: unknown): unknown {
@@ -272,6 +275,10 @@ export function registerTools(server: McpServer, client: TapflowClient): void {
   }
   /** Whether a capture is open on this session, recording or in its own Verify: what keeps typed text out of results. */
   const captured = (sessionId: string): boolean => currentCapture()?.sessionId === sessionId
+  /** Each step of a replay as it starts, for whoever watches the session it runs on (A2): `run_flow`'s and a Verify's,
+   *  named alike and without anything it types (`activityLabel`), so a Verify is not read as the agent acting again. */
+  const stepsToWatchers = (sessionId: string): NonNullable<EngineOptions['onStep']> =>
+    (mark) => { if (mark.phase === 'start' && mark.label) client.activity(sessionId, `step ${mark.index + 1}: ${mark.label}`) }
   /** The capture recording this session's actions now: open, on this session, and not in its own Verify. */
   const recording = (sessionId: string): AgentCaptureRecorder | null => {
     const c = currentCapture()
@@ -673,9 +680,8 @@ export function registerTools(server: McpServer, client: TapflowClient): void {
         const driver = rec ? recordingDriver(base, rec) : base
         // The block's time is its start: a tree it reads is after it, not the screen after the step before it.
         const blockAt = Date.now()
-        // Each step as it starts, for whoever watches this session (A2); named without anything it types.
         const result = await runFlow(parsed, driver, {
-          onStep: (mark) => { if (mark.phase === 'start' && mark.label) client.activity(sessionId, `step ${mark.index + 1}: ${mark.label}`) },
+          onStep: stepsToWatchers(sessionId),
           ...(platform !== undefined ? { platform } : {}),
         })
         if (rec) {
@@ -802,6 +808,9 @@ export function registerTools(server: McpServer, client: TapflowClient): void {
         if (c.buildId === undefined && made.flow.steps.some((st) => st.type === 'launchApp')) {
           return err('capture_flow: the flow launches the app, and no build was launched while capturing — launch it with launch_app first, so Verify knows which')
         }
+        // Named before it starts, so its watchers see the reset's clear-state under the Verify rather than under whatever
+        // the agent did last (#1400). Where the Verify ends is not marked: a label only opens a group.
+        client.activity(sessionId, VERIFY_RESET_LABEL)
         const reset = await client.runReset(sessionId, appId ? [appId] : [])
         // A reset that left something (Android's `pm clear` timing out reports `app-data` failed) may leave a sign-in a
         // replay passes on: not a start a CI run gets (CodeRabbit, #1248).
@@ -813,7 +822,7 @@ export function registerTools(server: McpServer, client: TapflowClient): void {
         const result = await runFlow(
           { name, ...(appId ? { appId } : {}), ...(made.flow.viewport ? { viewport: made.flow.viewport } : {}), steps: made.flow.steps },
           makeFlowDriver(client, sessionId, c.buildId),
-          { secrets: made.flow.secrets, ...(platform !== undefined ? { platform } : {}) },
+          { secrets: made.flow.secrets, onStep: stepsToWatchers(sessionId), ...(platform !== undefined ? { platform } : {}) },
         )
         const resetNote = reset ? {} : { resetNote: appId ? 'The device\'s agent cannot reset it as a run does: only the app\'s data was cleared.' : 'The device\'s agent cannot reset it as a run does, and nothing was reset.' }
         if (result.status === 'passed') {

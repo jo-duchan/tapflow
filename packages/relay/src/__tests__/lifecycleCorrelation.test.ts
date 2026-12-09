@@ -31,7 +31,7 @@ describe('lifecycle correlation (device:boot / device:shutdown)', () => {
   })
 
   beforeEach(async () => {
-    server = new RelayServer({ port: 0 })
+    server = new RelayServer({ port: 0, listenHost: '127.0.0.1' })
     await server.start()
     port = (server.address() as { port: number }).port
   })
@@ -39,7 +39,7 @@ describe('lifecycle correlation (device:boot / device:shutdown)', () => {
   afterEach(async () => { await server.stop() })
 
   async function registerAgent(status: 'booted' | 'shutdown' = 'shutdown') {
-    const agent = new WebSocket(`ws://localhost:${port}`)
+    const agent = new WebSocket(`ws://127.0.0.1:${port}`)
     await waitForOpen(agent)
     agent.send(JSON.stringify({
       type: 'agent:register', platform: 'ios', agentName: 'lifecycleCorrelation-1',
@@ -50,7 +50,7 @@ describe('lifecycle correlation (device:boot / device:shutdown)', () => {
   }
 
   async function joinAs(sessionId: string) {
-    const browser = new WebSocket(`ws://localhost:${port}`)
+    const browser = new WebSocket(`ws://127.0.0.1:${port}`)
     await waitForOpen(browser)
     browser.send(JSON.stringify({ type: 'session:start', sessionId }))
     await waitForType(browser, 'session:joined')
@@ -68,7 +68,7 @@ describe('lifecycle correlation (device:boot / device:shutdown)', () => {
 
   it('echoes the correlator on the boot-error it originates for an unknown session', async () => {
     const { agent } = await registerAgent()
-    const browser = new WebSocket(`ws://localhost:${port}`)
+    const browser = new WebSocket(`ws://127.0.0.1:${port}`)
     await waitForOpen(browser)
 
     browser.send(JSON.stringify({
@@ -129,7 +129,7 @@ describe('lifecycle correlation (device:boot / device:shutdown)', () => {
     [undefined, false],
   ] as const)('tags a boot by a %s holder automation=%s', async (clientKind, expected) => {
     const { agent, sessionId } = await registerAgent()
-    const holder = new WebSocket(`ws://localhost:${port}`)
+    const holder = new WebSocket(`ws://127.0.0.1:${port}`)
     await waitForOpen(holder)
     holder.send(JSON.stringify({ type: 'session:start', sessionId, ...(clientKind ? { clientKind } : {}) }))
     await waitForType(holder, 'session:joined')
@@ -263,7 +263,7 @@ describe('lifecycle correlation (device:boot / device:shutdown)', () => {
     agent.send(JSON.stringify({ type: 'device:ready', sessionId, payload: { deviceId: 'devA' } }))
     await barrier(agent)
 
-    const browser = new WebSocket(`ws://localhost:${port}`)
+    const browser = new WebSocket(`ws://127.0.0.1:${port}`)
     await waitForOpen(browser)
     browser.send(JSON.stringify({ type: 'session:start', sessionId }))
     await waitForType(browser, 'session:joined')
