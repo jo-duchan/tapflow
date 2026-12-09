@@ -42,6 +42,8 @@ import {
 } from '@/components/session-resume/SessionResumeNotices';
 
 /** Why this viewer stopped — a superset of the relay's termination reasons; see `DeviceViewer`'s prop. */
+const OVERLOADED_REASON = 'This Mac is currently overloaded. Try again later.';
+
 type ViewerStoppedReason = SessionTerminatedReason | 'busy-elsewhere' | 'mac-overloaded';
 
 // Keyed by the reason so a new one cannot be added without deciding what the user is told. A
@@ -572,58 +574,59 @@ function QASessionPage() {
                     // Mac the relay lets in.
                     const health = getResourceHealth(res, isStale)
                     const isOverloaded = s.admission.overloaded
+                    const overloadedId = `mac-overloaded-${s.agentName ?? 'unknown'}`.replace(/\s+/g, '-')
                     return (
                       <TooltipProvider key={s.agentName}>
                         <Tooltip>
+                          {/* An overloaded Mac keeps its button enabled and says `aria-disabled`: a `disabled` button takes
+                              no focus and shows no tooltip, so the reason needed a focusable `span` with no role or name.
+                              The reason is also an always-present description, since the tooltip's own
+                              `aria-describedby` exists only while it is open and it never opens on touch. */}
                           <TooltipTrigger asChild>
-                            <span
-                              tabIndex={isOverloaded ? 0 : undefined}
-                              className={isOverloaded ? 'cursor-not-allowed' : undefined}
+                            <button
+                              aria-disabled={isOverloaded || undefined}
+                              aria-describedby={isOverloaded ? overloadedId : undefined}
+                              onClick={isOverloaded ? undefined : () => setSelectedAgent(s.agentName ?? null)}
+                              className={cn(
+                                'flex flex-col gap-3 rounded-lg border p-3 text-left transition-colors min-h-[100px] w-full',
+                                isOverloaded ? 'cursor-not-allowed' : 'hover:bg-accent',
+                              )}
                             >
-                              <button
-                                disabled={isOverloaded}
-                                aria-disabled={isOverloaded}
-                                onClick={() => setSelectedAgent(s.agentName ?? null)}
-                                className={cn(
-                                  'flex flex-col gap-3 rounded-lg border p-3 text-left transition-colors min-h-[100px] w-full',
-                                  isOverloaded ? 'pointer-events-none' : 'hover:bg-accent',
-                                )}
-                              >
-                                <div className="flex items-start justify-between gap-2">
-                                  <div className="flex items-center gap-2 min-w-0">
-                                    <ResourceHealthDot health={health} />
-                                    <span className="text-sm font-medium leading-tight truncate">
-                                      {s.agentName ?? 'Unknown'}
-                                    </span>
-                                  </div>
-                                  {isStale ? (
-                                    <span className="shrink-0 text-[10px] font-medium text-amber-500">Stale</span>
-                                  ) : s.admission.booting && (
-                                    <span className="shrink-0 text-[10px] font-medium text-muted-foreground">Starting a device</span>
-                                  )}
+                              <div className="flex items-start justify-between gap-2">
+                                <div className="flex items-center gap-2 min-w-0">
+                                  <ResourceHealthDot health={health} />
+                                  <span className="text-sm font-medium leading-tight truncate">
+                                    {s.agentName ?? 'Unknown'}
+                                  </span>
                                 </div>
-                                <div className="flex items-center gap-1.5 text-xs text-muted-foreground">
-                                  <span>{deviceCount} device{deviceCount !== 1 ? 's' : ''}</span>
-                                  {res && (
-                                    <>
-                                      <span>·</span>
-                                      <span>{res.slotsAvailable}/{res.slotsTotal} slots</span>
-                                    </>
-                                  )}
-                                </div>
-                                {res && !isStale && (
-                                  <div className="flex flex-col gap-1.5 w-full">
-                                    <ResourceBar label="CPU" percent={cpuPercent} colorClass="bg-blue-400" />
-                                    <ResourceBar label="RAM" percent={memPercent} colorClass="bg-violet-400" />
-                                  </div>
+                                {isStale ? (
+                                  <span className="shrink-0 text-[10px] font-medium text-amber-500">Stale</span>
+                                ) : s.admission.booting && (
+                                  <span className="shrink-0 text-[10px] font-medium text-muted-foreground">Starting a device</span>
                                 )}
-                              </button>
-                            </span>
+                              </div>
+                              <div className="flex items-center gap-1.5 text-xs text-muted-foreground">
+                                <span>{deviceCount} device{deviceCount !== 1 ? 's' : ''}</span>
+                                {res && (
+                                  <>
+                                    <span>·</span>
+                                    <span>{res.slotsAvailable}/{res.slotsTotal} slots</span>
+                                  </>
+                                )}
+                              </div>
+                              {res && !isStale && (
+                                <div className="flex flex-col gap-1.5 w-full">
+                                  <ResourceBar label="CPU" percent={cpuPercent} colorClass="bg-blue-400" />
+                                  <ResourceBar label="RAM" percent={memPercent} colorClass="bg-violet-400" />
+                                </div>
+                              )}
+                            </button>
                           </TooltipTrigger>
                           {isOverloaded && (
-                            <TooltipContent>This Mac is currently overloaded. Try again later.</TooltipContent>
+                            <TooltipContent>{OVERLOADED_REASON}</TooltipContent>
                           )}
                         </Tooltip>
+                        {isOverloaded && <span id={overloadedId} className="sr-only">{OVERLOADED_REASON}</span>}
                       </TooltipProvider>
                     )
                   })}
