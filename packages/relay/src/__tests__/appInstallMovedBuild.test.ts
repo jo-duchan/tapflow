@@ -26,7 +26,7 @@ describe('app:install for a build whose data directory moved', () => {
     tmpDir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'tapflow-moved-build-')))
     uploadsDir = path.join(tmpDir, 'new-install', 'uploads')
     initDb(path.join(tmpDir, 'test.db'))
-    server = new RelayServer({ port: 0, uploadsDir })
+    server = new RelayServer({ port: 0, listenHost: '127.0.0.1', uploadsDir })
     await server.start()
     port = (server.address() as { port: number }).port
   })

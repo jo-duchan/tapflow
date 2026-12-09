@@ -85,7 +85,7 @@ describe('Flow Capture through the relay', () => {
   beforeEach(async () => {
     seq++
     getDb().prepare('UPDATE users SET flow_capture = 1').run()
-    server = new RelayServer({ port: 0, tunnelPort: 0, idleTimeoutMs: IDLE, agentGraceMs: 5_000 })
+    server = new RelayServer({ port: 0, listenHost: '127.0.0.1', tunnelPort: 0, idleTimeoutMs: IDLE, agentGraceMs: 5_000 })
     await server.start()
     relayPort = (server.address() as net.AddressInfo).port
     tunnelPort = (server.tunnelAddress() as net.AddressInfo).port

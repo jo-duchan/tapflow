@@ -82,7 +82,7 @@ describe('RelayServer — an upload that ends early', () => {
   afterEach(async () => { await server?.stop(); server = null; uncaught.length = 0 })
 
   it.each(ROUTES)('$method $path survives an upload that ends inside a file part, and keeps serving', async (route) => {
-    server = new RelayServer({ port: 0, uploadsDir: path.join(tmpDir, 'uploads') })
+    server = new RelayServer({ port: 0, listenHost: '127.0.0.1', uploadsDir: path.join(tmpDir, 'uploads') })
     await server.start()
     const port = (server.address() as { port: number }).port
 

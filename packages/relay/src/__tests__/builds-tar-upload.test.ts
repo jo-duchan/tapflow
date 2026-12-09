@@ -81,7 +81,7 @@ describe('POST /api/v1/builds — .tar.gz (EAS simulator) ingest', () => {
 
   beforeEach(async () => {
     uploadsDir = fs.mkdtempSync(path.join(os.tmpdir(), 'tapflow-targz-up-'))
-    server = new RelayServer({ port: 0, uploadsDir })
+    server = new RelayServer({ port: 0, listenHost: '127.0.0.1', uploadsDir })
     await server.start()
     port = (server.address() as { port: number }).port
   })

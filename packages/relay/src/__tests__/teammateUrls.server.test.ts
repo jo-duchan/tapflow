@@ -62,7 +62,7 @@ function mailedHref(): string {
 }
 
 async function withServer(tunnel: TunnelRuntime | undefined, run: (port: number) => Promise<void>) {
-  const server = new RelayServer({ port: 0, ...(tunnel !== undefined ? { tunnel } : {}) })
+  const server = new RelayServer({ port: 0, listenHost: '127.0.0.1', ...(tunnel !== undefined ? { tunnel } : {}) })
   await server.start()
   try {
     await run((server.address() as { port: number }).port)

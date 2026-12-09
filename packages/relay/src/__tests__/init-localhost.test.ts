@@ -59,7 +59,7 @@ describe('POST /api/v1/auth/init — localhost-only gate', () => {
     let port: number
 
     beforeEach(async () => {
-      server = new RelayServer({ port: 0 })
+      server = new RelayServer({ port: 0, listenHost: '127.0.0.1' })
       await server.start()
       port = (server.address() as { port: number }).port
     })
@@ -105,7 +105,7 @@ describe('POST /api/v1/auth/init — localhost-only gate', () => {
     let port: number
 
     beforeEach(async () => {
-      server = new RelayServer({ port: 0, trustedProxies: ['127.0.0.1'] })
+      server = new RelayServer({ port: 0, listenHost: '127.0.0.1', trustedProxies: ['127.0.0.1'] })
       await server.start()
       port = (server.address() as { port: number }).port
     })
@@ -150,7 +150,7 @@ describe('POST /api/v1/auth/init — localhost-only gate', () => {
     ]
     for (const c of cases) {
       it(c.name, async () => {
-        const server = new RelayServer({ port: 0, trustedProxies: c.trustedProxies })
+        const server = new RelayServer({ port: 0, listenHost: '127.0.0.1', trustedProxies: c.trustedProxies })
         await server.start()
         try {
           const port = (server.address() as { port: number }).port
@@ -165,7 +165,7 @@ describe('POST /api/v1/auth/init — localhost-only gate', () => {
     }
 
     it('says no once an admin exists, whoever asks', async () => {
-      const server = new RelayServer({ port: 0 })
+      const server = new RelayServer({ port: 0, listenHost: '127.0.0.1' })
       await server.start()
       try {
         const port = (server.address() as { port: number }).port

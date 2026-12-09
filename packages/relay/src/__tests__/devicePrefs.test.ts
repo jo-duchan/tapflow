@@ -58,7 +58,7 @@ describe('device prefs and favourites (#1085)', () => {
 
   beforeEach(async () => {
     getDb().exec('DELETE FROM device_prefs; DELETE FROM device_favourites')
-    server = new RelayServer({ port: 0 })
+    server = new RelayServer({ port: 0, listenHost: '127.0.0.1' })
     await server.start()
     port = (server.address() as { port: number }).port
     agent = new WebSocket(`ws://localhost:${port}`)

@@ -45,7 +45,7 @@ describe('RelayServer', () => {
   })
 
   beforeEach(async () => {
-    server = new RelayServer({ port: 0 })
+    server = new RelayServer({ port: 0, listenHost: '127.0.0.1' })
     await server.start()
     port = (server.address() as { port: number }).port
   })
@@ -302,7 +302,7 @@ describe('RelayServer', () => {
     // Its own server with a near-zero hold: the session now outlives its agent's socket while the
     // relay waits for that agent to come back, and the default window is far longer than any test
     // should sit through. The notice itself is unchanged — only when it arrives.
-    const shortServer = new RelayServer({ port: 0, agentGraceMs: 20 })
+    const shortServer = new RelayServer({ port: 0, listenHost: '127.0.0.1', agentGraceMs: 20 })
     try {
       await shortServer.start()
       const shortPort = (shortServer.address() as { port: number }).port
@@ -707,7 +707,7 @@ describe('RelayServer', () => {
 
   it('wsBackpressureBytes: 0 → binary frames are never forwarded to browser', async () => {
     // Use a fresh server with threshold=0 so bufferedAmount(0) >= threshold(0) is always true
-    const strictServer = new RelayServer({ port: 0, wsBackpressureBytes: 0 })
+    const strictServer = new RelayServer({ port: 0, listenHost: '127.0.0.1', wsBackpressureBytes: 0 })
     await strictServer.start()
     const strictPort = (strictServer.address() as { port: number }).port
 
@@ -965,7 +965,7 @@ describe('RelayServer', () => {
   })
 
   it('browser disconnect starts idle timer — agent receives device:shutdown after timeout', async () => {
-    const shortServer = new RelayServer({ port: 0, idleTimeoutMs: 20 })
+    const shortServer = new RelayServer({ port: 0, listenHost: '127.0.0.1', idleTimeoutMs: 20 })
     try {
       await shortServer.start()
       const shortPort = (shortServer.address() as { port: number }).port
@@ -995,7 +995,7 @@ describe('RelayServer', () => {
   })
 
   it('browser reconnect before timeout cancels shutdown', async () => {
-    const shortServer = new RelayServer({ port: 0, idleTimeoutMs: 200 })
+    const shortServer = new RelayServer({ port: 0, listenHost: '127.0.0.1', idleTimeoutMs: 200 })
     try {
       await shortServer.start()
       const shortPort = (shortServer.address() as { port: number }).port
@@ -1040,7 +1040,7 @@ describe('RelayServer', () => {
   })
 
   it('idle timeout after agent already disconnected — no error thrown', async () => {
-    const shortServer = new RelayServer({ port: 0, idleTimeoutMs: 20 })
+    const shortServer = new RelayServer({ port: 0, listenHost: '127.0.0.1', idleTimeoutMs: 20 })
     try {
       await shortServer.start()
       const shortPort = (shortServer.address() as { port: number }).port
@@ -1626,7 +1626,7 @@ describe('RelayServer', () => {
     let stopServer: RelayServer
 
     beforeEach(async () => {
-      stopServer = new RelayServer({ port: 0 })
+      stopServer = new RelayServer({ port: 0, listenHost: '127.0.0.1' })
       await stopServer.start()
     })
 

@@ -40,7 +40,7 @@ describe('GET /api/v1/auth/status', () => {
   })
 
   beforeEach(async () => {
-    server = new RelayServer({ port: 0 })
+    server = new RelayServer({ port: 0, listenHost: '127.0.0.1' })
     await server.start()
     port = (server.address() as { port: number }).port
     // 각 테스트 시작 전 users 테이블 초기화

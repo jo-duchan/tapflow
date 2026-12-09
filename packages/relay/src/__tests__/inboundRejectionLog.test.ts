@@ -34,7 +34,7 @@ describe('the rejection log is throttled per socket', () => {
   let warn: ReturnType<typeof vi.spyOn>
 
   beforeEach(async () => {
-    server = new RelayServer({ port: 0 })
+    server = new RelayServer({ port: 0, listenHost: '127.0.0.1' })
     await server.start()
     port = (server.address() as { port: number }).port
     warn = vi.spyOn(console, 'warn').mockImplementation(() => {})

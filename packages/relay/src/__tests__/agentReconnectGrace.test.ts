@@ -37,7 +37,7 @@ describe('a session outlives its agent socket long enough to be reclaimed (#426)
   })
 
   beforeEach(async () => {
-    server = new RelayServer({ port: 0, agentGraceMs: GRACE })
+    server = new RelayServer({ port: 0, listenHost: '127.0.0.1', agentGraceMs: GRACE })
     await server.start()
     port = (server.address() as { port: number }).port
   })
@@ -357,7 +357,7 @@ describe('a session outlives its agent socket long enough to be reclaimed (#426)
     // `stop()` terminates every socket, and each close would arm a fresh hold — after the clearing
     // that was meant to prevent exactly this. The timer then outlives the server and fires against
     // a `SessionManager` nobody owns any more.
-    const own = new RelayServer({ port: 0, agentGraceMs: 60_000 })
+    const own = new RelayServer({ port: 0, listenHost: '127.0.0.1', agentGraceMs: 60_000 })
     await own.start()
     const ownPort = (own.address() as { port: number }).port
     const agent = new WebSocket(`ws://localhost:${ownPort}`)
@@ -388,7 +388,7 @@ describe('a session outlives its agent socket long enough to be reclaimed (#426)
       try {
         // The window is private and has no observable short of waiting one out, which is the whole
         // problem with these values — a broken one expires before anything can watch for it.
-        const ms = (new RelayServer({ port: 0 }) as unknown as { agentGraceMs: number }).agentGraceMs
+        const ms = (new RelayServer({ port: 0, listenHost: '127.0.0.1' }) as unknown as { agentGraceMs: number }).agentGraceMs
         const warned = warn.mock.calls.map((c) => c.join(' ')).join('\n')
         return { ms, warned }
       } finally {

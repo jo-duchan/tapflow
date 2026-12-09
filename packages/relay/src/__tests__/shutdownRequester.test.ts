@@ -28,7 +28,7 @@ describe('device:shutdown answers reach whoever asked', () => {
   })
 
   async function start(options: { agentGraceMs?: number } = {}) {
-    server = new RelayServer({ port: 0, ...options })
+    server = new RelayServer({ port: 0, listenHost: '127.0.0.1', ...options })
     await server.start()
     port = (server.address() as { port: number }).port
   }

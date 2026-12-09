@@ -38,7 +38,7 @@ describe('app command failures reach the caller (#445)', () => {
 
   beforeEach(async () => {
     // Defaults for an app of its own, so every other test here launches an app with none.
-    server = new RelayServer({ port: 0, launchDefaults: new Map([['com.example.defaults', DEFAULTS]]) })
+    server = new RelayServer({ port: 0, listenHost: '127.0.0.1', launchDefaults: new Map([['com.example.defaults', DEFAULTS]]) })
     await server.start()
     port = (server.address() as { port: number }).port
   })

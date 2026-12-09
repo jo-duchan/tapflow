@@ -83,7 +83,7 @@ describe('flow run records', () => {
     buildId = Number(db.prepare(`
       INSERT INTO builds (app_id, version_name, build_number, bundle_id, file_path) VALUES (1, '1.0.0', '7', 'com.example.coffee', ?)
     `).run(file).lastInsertRowid)
-    server = new RelayServer({ port: 0, uploadsDir })
+    server = new RelayServer({ port: 0, listenHost: '127.0.0.1', uploadsDir })
     await server.start()
     port = (server.address() as { port: number }).port
   })
@@ -777,7 +777,7 @@ describe('flow run records', () => {
 
     // The daily tick: restarting runs it at start.
     await server.stop()
-    server = new RelayServer({ port: 0, uploadsDir })
+    server = new RelayServer({ port: 0, listenHost: '127.0.0.1', uploadsDir })
     await server.start()
     port = (server.address() as { port: number }).port
 

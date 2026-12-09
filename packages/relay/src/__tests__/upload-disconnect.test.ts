@@ -43,7 +43,7 @@ describe('the upload path and a client that leaves during the stat', () => {
     uploadsDir = path.join(root, 'uploads')
     fs.mkdirSync(path.join(uploadsDir, 'builds'), { recursive: true })
     fs.writeFileSync(path.join(uploadsDir, 'builds', 'app.zip'), 'ZIP_BYTES')
-    server = new RelayServer({ port: 0, uploadsDir })
+    server = new RelayServer({ port: 0, listenHost: '127.0.0.1', uploadsDir })
     await server.start()
     port = (server.address() as { port: number }).port
   })

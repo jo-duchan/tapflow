@@ -42,7 +42,7 @@ describe('AndroidAgent device list re-read (#1085)', () => {
     fs.rmSync(tmpDir, { recursive: true })
   })
   beforeEach(async () => {
-    relay = new RelayServer({ port: 0 })
+    relay = new RelayServer({ port: 0, listenHost: '127.0.0.1' })
     await relay.start()
     port = (relay.address() as { port: number }).port
   })

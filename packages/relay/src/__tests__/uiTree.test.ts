@@ -82,7 +82,7 @@ describe('GET /api/v1/sessions/:sessionId/ui-tree', () => {
   })
 
   beforeEach(async () => {
-    server = new RelayServer({ port: 0, uiTreeTimeoutMs: 300 })
+    server = new RelayServer({ port: 0, listenHost: '127.0.0.1', uiTreeTimeoutMs: 300 })
     await server.start()
     port = (server.address() as { port: number }).port
   })

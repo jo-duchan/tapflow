@@ -272,7 +272,7 @@ describe('IOSAgent', () => {
   })
 
   beforeEach(async () => {
-    relay = new RelayServer({ port: 0 })
+    relay = new RelayServer({ port: 0, listenHost: '127.0.0.1' })
     await relay.start()
     port = (relay.address() as { port: number }).port
   })
@@ -3736,7 +3736,7 @@ describe('IOSAgent', () => {
       // Drop the relay and bring it back on the same port so the agent's own reconnect runs.
       browser.close()
       await relay.stop()
-      relay = new RelayServer({ port })
+      relay = new RelayServer({ port, listenHost: '127.0.0.1' })
       await relay.start()
       const rejoined = new WebSocket(`ws://localhost:${port}`)
       await waitForOpen(rejoined)

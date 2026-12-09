@@ -31,7 +31,7 @@ describe('the relay routes boots through the per-Mac boot gate', () => {
   })
 
   async function start(opts: Partial<ConstructorParameters<typeof RelayServer>[0]> = {}): Promise<void> {
-    server = new RelayServer({ port: 0, ...opts })
+    server = new RelayServer({ port: 0, listenHost: '127.0.0.1', ...opts })
     await server.start()
     port = (server.address() as { port: number }).port
   }

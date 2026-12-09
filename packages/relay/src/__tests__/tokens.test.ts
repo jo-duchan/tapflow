@@ -34,7 +34,7 @@ describe('POST /api/v1/tokens — scope', () => {
     const db = getDb()
     db.prepare("INSERT INTO users (id, email, display_name, role, password_hash) VALUES (1, 'admin@test.local', 'Admin', 'Admin', 'x')").run()
     db.prepare("INSERT INTO users (id, email, display_name, role, password_hash) VALUES (2, 'QA@test.local', 'QA', 'QA', 'x')").run()
-    server = new RelayServer({ port: 0 })
+    server = new RelayServer({ port: 0, listenHost: '127.0.0.1' })
     await server.start()
     port = (server.address() as { port: number }).port
   })

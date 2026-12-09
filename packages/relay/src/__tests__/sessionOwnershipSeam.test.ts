@@ -40,7 +40,7 @@ describe('session ownership seam', () => {
   })
 
   beforeEach(async () => {
-    server = new RelayServer({ port: 0 })
+    server = new RelayServer({ port: 0, listenHost: '127.0.0.1' })
     await server.start()
     port = (server.address() as { port: number }).port
   })
@@ -199,7 +199,7 @@ describe('session ownership seam', () => {
     // the relay, and never got an idle timer — a booted device with nobody watching and nothing to stop
     // it. The relay is built with a 50ms idle timeout here so the timer's effect is observable.
     await server.stop()
-    server = new RelayServer({ port: 0, idleTimeoutMs: 50 })
+    server = new RelayServer({ port: 0, listenHost: '127.0.0.1', idleTimeoutMs: 50 })
     await server.start()
     port = (server.address() as { port: number }).port
 
@@ -261,7 +261,7 @@ describe('session ownership seam', () => {
     // **Asserted on `session.idleTimer`, not on the absence of a shutdown.** A test that waits out the
     // timeout and finds nothing passes when nothing happens, which is its definition: it cannot tell a
     // working guard from a relay that has stopped answering. The field is a positive statement.
-    const own = new RelayServer({ port: 0, idleTimeoutMs: 50 })
+    const own = new RelayServer({ port: 0, listenHost: '127.0.0.1', idleTimeoutMs: 50 })
     await own.start()
     const ownPort = (own.address() as { port: number }).port
 
@@ -683,7 +683,7 @@ describe('session ownership seam', () => {
     // `stream`-role one sending `session:start`. Order matters: `stream:register` first is what makes the
     // socket stream-role, and a socket that joined first would be closed with 1008 for registering.
     await server.stop()
-    server = new RelayServer({ port: 0, idleTimeoutMs: 50 })
+    server = new RelayServer({ port: 0, listenHost: '127.0.0.1', idleTimeoutMs: 50 })
     await server.start()
     port = (server.address() as { port: number }).port
 
@@ -929,7 +929,7 @@ describe('session ownership seam', () => {
     //
     // Reaching in past `private` is deliberate: there is no wire that produces this state, which is the
     // point. A test that could only drive it through a connection would be a test of the seeding instead.
-    const relay = new RelayServer({ port: 0 })
+    const relay = new RelayServer({ port: 0, listenHost: '127.0.0.1' })
     const reach = relay as unknown as {
       ownerRecord(ws: object): { key: string; user: string; minted: boolean }
       ownerOf(ws: object): string
@@ -1036,7 +1036,7 @@ describe('session ownership seam', () => {
     // and this test would assert nothing. Trusting the loopback proxy is what lets `x-forwarded-for` make
     // the connection look remote, which is the state a real PAT client is in.
     await server.stop()
-    server = new RelayServer({ port: 0, trustedProxies: ['127.0.0.1', '::1'] })
+    server = new RelayServer({ port: 0, listenHost: '127.0.0.1', trustedProxies: ['127.0.0.1', '::1'] })
     await server.start()
     port = (server.address() as { port: number }).port
 
@@ -1191,7 +1191,7 @@ describe('session ownership seam', () => {
     // implement #542 is to answer inside a shared helper, and this is the caller that has nobody to
     // answer.
     await server.stop()
-    server = new RelayServer({ port: 0, idleTimeoutMs: 50 })
+    server = new RelayServer({ port: 0, listenHost: '127.0.0.1', idleTimeoutMs: 50 })
     await server.start()
     port = (server.address() as { port: number }).port
 

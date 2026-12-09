@@ -94,7 +94,7 @@ describe('a comment image is deleted with its comment or build (#1370)', () => {
 
   beforeEach(async () => {
     uploadsDir = fs.mkdtempSync(path.join(os.tmpdir(), 'tapflow-comment-attachment-uploads-'))
-    server = new RelayServer({ port: 0, uploadsDir })
+    server = new RelayServer({ port: 0, listenHost: '127.0.0.1', uploadsDir })
     await server.start()
     port = (server.address() as { port: number }).port
   })

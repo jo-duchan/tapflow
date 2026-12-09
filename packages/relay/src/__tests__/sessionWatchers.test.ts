@@ -59,7 +59,7 @@ describe('session watchers', () => {
 
   beforeEach(async () => {
     senders.length = 0
-    server = new RelayServer({ port: 0, agentGraceMs: GRACE })
+    server = new RelayServer({ port: 0, listenHost: '127.0.0.1', agentGraceMs: GRACE })
     await server.start()
     port = (server.address() as { port: number }).port
   })

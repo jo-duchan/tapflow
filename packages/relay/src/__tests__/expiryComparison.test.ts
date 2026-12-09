@@ -49,7 +49,7 @@ describe('ISO expiry timestamps are compared as times, not text', () => {
     db.prepare('DELETE FROM invitations').run()
     db.prepare('DELETE FROM users').run()
     db.prepare("INSERT INTO users (id, email, role, password_hash) VALUES (1, 'a@test.local', 'Admin', 'x')").run()
-    server = new RelayServer({ port: 0 })
+    server = new RelayServer({ port: 0, listenHost: '127.0.0.1' })
     await server.start()
     port = (server.address() as net.AddressInfo).port
   })

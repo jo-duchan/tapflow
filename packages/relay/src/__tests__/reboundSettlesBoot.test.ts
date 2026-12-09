@@ -35,7 +35,7 @@ describe('a rebind settles only the boots its old agent was supposed to answer (
   })
 
   beforeEach(async () => {
-    server = new RelayServer({ port: 0 })
+    server = new RelayServer({ port: 0, listenHost: '127.0.0.1' })
     await server.start()
     port = (server.address() as { port: number }).port
   })
@@ -81,7 +81,7 @@ describe('a rebind settles only the boots its old agent was supposed to answer (
   /** A server whose boot horizon is milliseconds, so expiry is observable without waiting out 180s. */
   async function restartWithShortBootTtl() {
     await server.stop()
-    server = new RelayServer({ port: 0, pendingBootTtlMs: 60 })
+    server = new RelayServer({ port: 0, listenHost: '127.0.0.1', pendingBootTtlMs: 60 })
     await server.start()
     port = (server.address() as { port: number }).port
   }
@@ -331,7 +331,7 @@ describe('a rebind settles only the boots its old agent was supposed to answer (
 
   it('drops tracked boots when their agent socket is evicted, after telling the browser', async () => {
     await server.stop()
-    server = new RelayServer({ port: 0, agentGraceMs: 50 })
+    server = new RelayServer({ port: 0, listenHost: '127.0.0.1', agentGraceMs: 50 })
     await server.start()
     port = (server.address() as { port: number }).port
 

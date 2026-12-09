@@ -50,7 +50,7 @@ describe('RelayServer — WebSocket heartbeat (#313)', () => {
     let server: RelayServer
 
     beforeEach(async () => {
-      server = new RelayServer({ port: 0 })
+      server = new RelayServer({ port: 0, listenHost: '127.0.0.1' })
       await server.start()
     })
 
@@ -137,7 +137,7 @@ describe('RelayServer — WebSocket heartbeat (#313)', () => {
     let port: number
 
     beforeEach(async () => {
-      server = new RelayServer({ port: 0 })
+      server = new RelayServer({ port: 0, listenHost: '127.0.0.1' })
       await server.start()
       port = (server.address() as { port: number }).port
     })
@@ -200,7 +200,7 @@ describe('RelayServer — WebSocket heartbeat (#313)', () => {
 
   describe('lifecycle', () => {
     it('stop() clears the heartbeat timer', async () => {
-      const server = new RelayServer({ port: 0 })
+      const server = new RelayServer({ port: 0, listenHost: '127.0.0.1' })
       await server.start()
       expect(internals(server).heartbeatTimer).not.toBeNull() // started by start()
       await server.stop()
@@ -221,7 +221,7 @@ describe('RelayServer — WebSocket heartbeat (#313)', () => {
     }
     const diag = (s: RelayServer) => s as unknown as Diag
 
-    beforeEach(async () => { server = new RelayServer({ port: 0 }); await server.start() })
+    beforeEach(async () => { server = new RelayServer({ port: 0, listenHost: '127.0.0.1' }); await server.start() })
     afterEach(async () => { await server.stop(); vi.useRealTimers() })
 
     it('logs an agent it terminates by name, with how long since its last pong', () => {
@@ -320,7 +320,7 @@ describe('RelayServer — WebSocket heartbeat (#313)', () => {
       await server.stop()
       await closed
       expect(buf.some((l) => l.includes('agent socket closed'))).toBe(false)
-      server = new RelayServer({ port: 0 }); await server.start()
+      server = new RelayServer({ port: 0, listenHost: '127.0.0.1' }); await server.start()
     })
   })
 })

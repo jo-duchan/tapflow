@@ -64,7 +64,7 @@ describe('GET /api/v1/sessions/:sessionId/screenshot', () => {
   })
 
   beforeEach(async () => {
-    server = new RelayServer({ port: 0, screenshotTimeoutMs: 300 })
+    server = new RelayServer({ port: 0, listenHost: '127.0.0.1', screenshotTimeoutMs: 300 })
     await server.start()
     port = (server.address() as { port: number }).port
   })
