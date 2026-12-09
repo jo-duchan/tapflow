@@ -46,6 +46,14 @@ describe('applyPhase', () => {
     expect(v[1]!.end).toBeUndefined()
   })
 
+  it('gives a late end to the Verify the page closed, not a second nameless row', () => {
+    let v: WatchedVerify[] = applyPhase([], { kind: 'verify-start', attempt: 1, name: 'Log in' }, 0, 0)
+    v = interrupt(v, 1, 0)
+    v = applyPhase(v, { kind: 'verify-end', attempt: 1, result: 'passed', yaml: 'y' }, 2, 0)
+    expect(v).toHaveLength(1)
+    expect(v[0]).toMatchObject({ name: 'Log in', end: { kind: 'result', id: 2 } })
+  })
+
   it('leaves a closed list alone when interrupted', () => {
     const v = applyPhase(applyPhase([], { kind: 'verify-start', attempt: 1, name: 'x' }, 0, 0), { kind: 'verify-end', attempt: 1, result: 'passed' }, 1, 0)
     expect(interrupt(v, 2, 0)).toBe(v)

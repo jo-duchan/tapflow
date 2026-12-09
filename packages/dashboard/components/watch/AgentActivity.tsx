@@ -38,13 +38,14 @@ export function AgentActivity({ actions, verifies = [], driver, live }: {
   const [phaseOpen, setPhaseOpen] = useState<Record<string, boolean>>({})
   const follow = useFollowBottom<HTMLDivElement>([actions, verifies])
   const cut = segments(actions, verifies)
-  const steps = (gs: Group[]) => gs.map((g) => g.label === null
+  // `mayRun` is false inside a Verify that has ended: its last step is over even while it is still the latest one.
+  const steps = (gs: Group[], mayRun = true) => gs.map((g) => g.label === null
     ? g.actions.map((a) => <li key={a.id}><ActionLine {...a} /></li>)
     : (
       <li key={g.id}>
         <Step
           group={g}
-          running={live && g.id === latest}
+          running={mayRun && live && g.id === latest}
           open={opened[g.id] ?? true}
           onToggle={() => setOpened((prev) => ({ ...prev, [g.id]: !(prev[g.id] ?? true) }))}
         />
@@ -55,7 +56,7 @@ export function AgentActivity({ actions, verifies = [], driver, live }: {
     const open = phaseOpen[seg.key] ?? fallback
     const toggle = () => setPhaseOpen((prev) => ({ ...prev, [seg.key]: !(prev[seg.key] ?? fallback) }))
     // `group` takes the hook's newest-first order; a segment's actions are oldest first.
-    const inner = steps(group([...seg.actions].reverse()))
+    const inner = steps(group([...seg.actions].reverse()), seg.kind === 'test' || seg.verify.end === undefined)
     if (seg.kind === 'test') {
       return (
         <li key={seg.key}>
@@ -176,15 +177,17 @@ function VerifyResult({ verify: v }: { verify: WatchedVerify }): ReactNode {
 function YamlFile({ name, yaml }: { name: string; yaml: string }) {
   const file = yamlFileName(name)
   const [copied, setCopied] = useState<boolean | null>(null)
+  // Counts the copies that fell back, so a second click selects the YAML again after the selection was lost.
+  const [fallbacks, setFallbacks] = useState(0)
   const area = useRef<HTMLTextAreaElement>(null)
   useEffect(() => {
-    if (copied !== false) return
+    if (fallbacks === 0) return
     area.current?.focus()
     area.current?.select()
-  }, [copied])
+  }, [fallbacks])
   const copy = () => {
     const write = navigator.clipboard ? navigator.clipboard.writeText(yaml) : Promise.reject(new Error('no clipboard'))
-    void write.then(() => setCopied(true), () => setCopied(false))
+    void write.then(() => setCopied(true), () => { setCopied(false); setFallbacks((n) => n + 1) })
   }
   const download = () => {
     const url = URL.createObjectURL(new Blob([yaml], { type: 'application/yaml' }))

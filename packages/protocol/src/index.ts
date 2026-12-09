@@ -2496,8 +2496,9 @@ export interface SessionActivity {
 
 /**
  * An MCP holder's capture phase, for the watchers of `sessionId` (see `CapturePhase`). Unanswered, like
- * `session:activity`; the relay passes it on only from a holder that joined as `mcp`, so a dashboard cannot show a
- * Verify that never replayed as passed.
+ * `session:activity`; the relay passes it on only from a holder that joined as `mcp`. That keeps a
+ * dashboard or flow-runner holder's socket from sending one, not a client that claims `mcp`: such a client already
+ * drives the device, so it is a filter for cooperating clients, not authentication.
  */
 export interface SessionCapturePhase {
   type: 'session:capture-phase'

@@ -29,7 +29,10 @@ export function applyPhase(list: WatchedVerify[], phase: CapturePhase, id: numbe
       attempt: phase.attempt, name: phase.name, ...(phase.on !== undefined ? { on: phase.on } : {}), start: { id, at },
     }]
   }
-  const open = list.findLastIndex((v) => v.end === undefined && v.attempt === phase.attempt)
+  // An end that comes after the page gave up on its Verify (the agent was away, then came back and finished) is still
+  // that Verify's: its result replaces "ended without a result" rather than standing as a second, nameless row.
+  let open = list.findLastIndex((v) => v.end === undefined && v.attempt === phase.attempt)
+  if (open === -1) open = list.findLastIndex((v) => v.end?.kind === 'interrupted' && v.attempt === phase.attempt)
   if (open === -1) {
     return [...list, { attempt: phase.attempt, name: '', ...(phase.on !== undefined ? { on: phase.on } : {}), end: { id, at, kind: 'result', phase } }]
   }
@@ -59,8 +62,11 @@ export function segments(actions: WatchedAction[], verifies: WatchedVerify[]): S
   const inside = (v: WatchedVerify, id: number) => v.start !== undefined && id > v.start.id && (v.end === undefined || id < v.end.id)
   const out: Segment[] = []
   let pending: WatchedAction[] = []
+  // A Test is keyed by the Verify before it, which never changes, so the latest Test keeps its row (and the focus and
+  // open state in it) when a Verify arrives after it.
+  let after: WatchedVerify | undefined
   const flushTest = (before: WatchedVerify | undefined) => {
-    if (pending.length > 0) out.push({ kind: 'test', key: before ? `test-${keyOf(before)}` : 'test-latest', actions: pending, beforeVerify: before !== undefined })
+    if (pending.length > 0) out.push({ kind: 'test', key: after ? `test-after-${keyOf(after)}` : 'test-first', actions: pending, beforeVerify: before !== undefined })
     pending = []
   }
   let next = 0
@@ -71,6 +77,7 @@ export function segments(actions: WatchedAction[], verifies: WatchedVerify[]): S
       flushTest(v)
       const own = oldestFirst.filter((x) => inside(v, x.id))
       out.push({ kind: 'verify', key: keyOf(v), verify: v, actions: own })
+      after = v
       next++
     }
     if (!sorted.some((v) => inside(v, a.id))) pending.push(a)
@@ -79,6 +86,7 @@ export function segments(actions: WatchedAction[], verifies: WatchedVerify[]): S
     const v = sorted[next]!
     flushTest(v)
     out.push({ kind: 'verify', key: keyOf(v), verify: v, actions: oldestFirst.filter((x) => inside(v, x.id)) })
+    after = v
     next++
   }
   flushTest(undefined)

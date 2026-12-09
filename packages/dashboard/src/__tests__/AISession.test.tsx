@@ -290,6 +290,11 @@ describe('the watch page\'s capture phases', () => {
       expect(area.value).toBe(YAML)
       expect(document.activeElement).toBe(area)
       expect(screen.getByText(/cannot reach the clipboard/)).toBeTruthy()
+      // Clicked again after the selection was lost, it selects the YAML again.
+      const copyButton = screen.getByRole('button', { name: 'Copy YAML' })
+      copyButton.focus()
+      await act(async () => { copyButton.click() })
+      expect(document.activeElement).toBe(area)
     } finally {
       if (had) Object.defineProperty(navigator, 'clipboard', had)
       else delete (navigator as { clipboard?: unknown }).clipboard
@@ -312,6 +317,31 @@ describe('the watch page\'s capture phases', () => {
     const inside = document.getElementById(verify.getAttribute('aria-controls')!)!
     expect(within(inside).queryByText('Tap at 20%, 20%')).toBeNull()
     expect(screen.getByRole('button', { name: /^Test/ }).getAttribute('aria-expanded')).toBe('true')
+  })
+
+  it('shows no step of a finished Verify as still running', async () => {
+    renderAt('/automation/sessions/sess-a')
+    await deliver({ type: 'watch:started', sessionId: 'sess-a' })
+    await phase({ kind: 'verify-start', attempt: 1, name: 'Log in' })
+    await action({ kind: 'label', label: 'step 1: launchApp' })
+    await action({ kind: 'launch' })
+    const spins = () => screen.getByRole('button', { name: 'step 1: launchApp' }).querySelector('.motion-safe\\:animate-spin')
+    expect(spins()).not.toBeNull()
+    await phase({ kind: 'verify-end', attempt: 1, result: 'failed', stage: 'step', step: 1, reason: 'launchApp' })
+    expect(spins()).toBeNull()
+  })
+
+  it('keeps focus on the latest Test when another Verify starts after it', async () => {
+    renderAt('/automation/sessions/sess-a')
+    await deliver({ type: 'watch:started', sessionId: 'sess-a' })
+    await phase({ kind: 'verify-start', attempt: 1, name: 'Log in' })
+    await phase({ kind: 'verify-end', attempt: 1, result: 'failed', stage: 'error', reason: 'x' })
+    await action({ kind: 'tap', x: 0.2, y: 0.2 })
+    const test = screen.getByRole('button', { name: /^Test/ })
+    test.focus()
+    await phase({ kind: 'verify-start', attempt: 2, name: 'Log in' })
+    expect(document.activeElement).toBe(test)
+    expect(test.isConnected).toBe(true)
   })
 
   it('ends a Verify whose holder left without an end, rather than leaving it running', async () => {
