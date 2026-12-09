@@ -65,7 +65,7 @@ For each step, `list_captured_steps` offers the elements that appeared after the
 
 ### 4. Verify {#verify}
 
-`capture_flow` makes the flow from the chosen steps and verifies it. It resets the device the same way as `tapflow flow run` ([Flow Capture's reset](/testing/flow-capture#range)), then replays the flow on the same engine as CI. If the replay passes, the AI agent gets the YAML. If the replay fails, the AI agent gets the number of the failed step and the reason.
+`capture_flow` makes the flow from the chosen steps and verifies it. It resets the device the same way as `tapflow flow run` ([Flow Capture's reset](/testing/flow-capture#range)), then replays the flow on the same engine as CI. If the replay passes, the AI agent gets the YAML. If the replay fails, the AI agent gets the number of the failed step and the reason. The [watch page](/ai-agents/mcp-server#watch-the-device) of the device the replay runs on lists the reset and then each step of the replay as it starts.
 
 The reset also brings a device back online if [network control](/testing/network-control) took it offline. On iOS, it also sets the keyboard back to its first language. If the tapflow agent that runs the device is too old for the full reset, tapflow clears only the app's data before the replay, and the result of `capture_flow` notes that only the app's data was cleared. Update the tapflow agent to get the full reset.
 
