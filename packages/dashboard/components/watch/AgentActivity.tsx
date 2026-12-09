@@ -204,16 +204,18 @@ function YamlFile({ name, yaml }: { name: string; yaml: string }) {
       <div className="flex min-w-0 items-center gap-2.5">
         <FileCode aria-hidden="true" className="size-4 shrink-0 text-muted-foreground" />
         <span className="min-w-0 truncate font-mono" title={file}>{file}</span>
-        <div className="ml-auto flex shrink-0 gap-2">
-          <Button size="nav" variant="secondary" className="whitespace-nowrap" onClick={copy}>
-            <Copy aria-hidden="true" className="size-4" />Copy YAML
-          </Button>
-          <Button size="nav" variant="secondary" className="whitespace-nowrap" onClick={download}>
-            <Download aria-hidden="true" className="size-4" />Download
-          </Button>
-        </div>
       </div>
       <p className="text-xs text-muted-foreground">Available while this page is open.</p>
+      {/* Below the note rather than beside the name: a narrow panel then never squeezes the two, and the note is read
+          before the buttons. Outline, because a secondary fill is the card's own grey and the buttons vanished into it. */}
+      <div className="mt-1 flex gap-2">
+        <Button size="nav" variant="outline" onClick={copy}>
+          <Copy aria-hidden="true" className="size-4" />Copy YAML
+        </Button>
+        <Button size="nav" variant="outline" onClick={download}>
+          <Download aria-hidden="true" className="size-4" />Download
+        </Button>
+      </div>
       <p role="status" className="text-xs text-muted-foreground">
         {copied === true ? 'Copied.' : copied === false ? 'This page cannot reach the clipboard. The YAML is selected below: copy it with ⌘C or Ctrl+C.' : ''}
       </p>
