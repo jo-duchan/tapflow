@@ -113,7 +113,8 @@ import crypto from 'crypto'
 import { WebSocket, WebSocketServer } from 'ws'
 import { RelayServer, initDb, closeDb, getDb } from '@tapflowio/relay'
 import type { AppLogWatchDeps } from '../AppLogWatch.js'
-import { IOSAgent, leanSupported, streamRestartPlan } from '../IOSAgent'
+import { APP_READY_WAIT_MS } from '../pasteConfirm.js'
+import { IOSAgent, leanSupported, streamRestartPlan, type IOSAgentOptions } from '../IOSAgent'
 import type { DeviceChromeLoader, ChromeData } from '../DeviceChromeLoader'
 import { ScreenCaptureStreamer } from '../ScreenCaptureStreamer'
 import { AudioCaptureStreamer } from '../AudioCaptureStreamer'
@@ -126,7 +127,7 @@ import type { ServiceTier } from '@tapflowio/protocol'
 import { LEAN_LABELS } from '../leanLabels'
 import { TouchHelper } from '../TouchHelper'
 import { XCUITreeReader } from '../XCUITreeReader'
-import { AppObserver, type AppTouch, type AppTouchReport } from '../AppObserver'
+import { AppObserver, type AppTouch, type AppTouchReport, type ObserverRead } from '../AppObserver'
 import { AppAccessibility } from '../AppAccessibility'
 import { DispatchLog } from '../DispatchLog'
 import { PassThrough } from 'stream'
@@ -3414,10 +3415,10 @@ describe('IOSAgent', () => {
   describe('input acks when the helper process has died (#482)', () => {
     beforeEach(() => { MockTouchHelper.mockClear() })
 
-    async function bootedSession(simctl = mockSimctl(true)) {
+    async function bootedSession(simctl = mockSimctl(true), options: IOSAgentOptions = {}) {
       const browser = new WebSocket(`ws://127.0.0.1:${port}`)
       await waitForOpen(browser)
-      const agent = new IOSAgent({ intervalMs: 50 }, simctl)
+      const agent = new IOSAgent({ intervalMs: 50, ...options }, simctl)
       await agent.connect(`ws://127.0.0.1:${port}`)
       browser.send(JSON.stringify({ type: 'session:start', sessionId: agent.sessionId }))
       await waitForType(browser, 'session:joined')
@@ -3880,6 +3881,96 @@ describe('IOSAgent', () => {
 
       agent.disconnect()
       browser.close()
+    })
+
+    // #1398: on iOS 27 the app's first paste was refused while the agent answered done. With an app launched, the
+    // field is read before and after the chord.
+    describe('confirming the paste (#1398)', () => {
+      const FRAME = { x: 0, y: 0, width: 100, height: 30 }
+      const answer = (value: string): ObserverRead => ({ kind: 'answer', keyboard: null, field: { identifier: 'email', placeholder: '', frame: FRAME, value } })
+      /** A clock that a sleep moves, so a deadline is run out without spending it. */
+      const fakeTiming = () => { const c = { t: 0 }; return { c, timing: { now: () => c.t, sleep: async (ms: number) => { c.t += ms } } } }
+      async function launchedSession(read: (t: number) => ObserverRead) {
+        const { c, timing } = fakeTiming()
+        const s = await bootedSession(mockSimctl(true), { pasteTiming: timing })
+        const inner = s.agent as unknown as { lastBundleIds: Map<string, string>; appObserver: AppObserver }
+        inner.lastBundleIds.set('dev-1', 'dev.tapflow.sample')
+        const reads = vi.spyOn(inner.appObserver, 'read').mockImplementation(async () => read(c.t))
+        return { ...s, c, reads }
+      }
+
+      it('answers done once the field shows the paste', async () => {
+        let pastedAt: number | null = null
+        const { browser, agent, th, c } = await launchedSession((t) => answer(pastedAt !== null && t > pastedAt ? 'hunter2' : ''))
+        th.sendKey.mockImplementation(() => { pastedAt = c.t; return true })
+        const done = waitForType(browser, 'input:type-done')
+        browser.send(JSON.stringify({ type: 'input:type', requestId: 'rq-cf1', sessionId: agent.sessionId, payload: { text: 'hunter2' } }))
+        expect((await done).requestId).toBe('rq-cf1')
+        expect(th.sendKey).toHaveBeenCalledTimes(1)
+        agent.disconnect()
+        browser.close()
+      })
+
+      it('answers could-not-confirm when the field does not change, sends the chord once, and puts the pasteboard back', async () => {
+        const { browser, agent, th } = await launchedSession(() => answer('before'))
+        pasteboard = 'hello'
+        const errored = waitForType(browser, 'input:type-error')
+        browser.send(JSON.stringify({ type: 'input:type', requestId: 'rq-cf2', sessionId: agent.sessionId, payload: { text: 'hunter2' } }))
+        const e = await errored
+        expect(e.requestId).toBe('rq-cf2')
+        expect(e.message).toContain('could not confirm')
+        expect(JSON.stringify(e)).not.toContain('hunter2')
+        expect(th.sendKey).toHaveBeenCalledTimes(1)
+        expect(pasteboard).toBe('hello')
+        agent.disconnect()
+        browser.close()
+      })
+
+      it('waits for an app that does not answer only until it has given up on it once', async () => {
+        const { browser, agent, th, c, reads } = await launchedSession(() => ({ kind: 'silent' }))
+        const errored = waitForType(browser, 'input:type-error')
+        browser.send(JSON.stringify({ type: 'input:type', requestId: 'rq-cf3', sessionId: agent.sessionId, payload: { text: 'a' } }))
+        expect((await errored).message).toContain('the app did not answer')
+        expect(c.t).toBeGreaterThanOrEqual(APP_READY_WAIT_MS)
+        const firstReads = reads.mock.calls.length
+        expect(firstReads).toBeGreaterThan(1)
+
+        const before = c.t
+        const done = waitForType(browser, 'input:type-done')
+        browser.send(JSON.stringify({ type: 'input:type', requestId: 'rq-cf4', sessionId: agent.sessionId, payload: { text: 'b' } }))
+        await done
+        expect(c.t - before).toBeLessThan(APP_READY_WAIT_MS)
+        expect(reads.mock.calls.length - firstReads).toBe(1)
+        expect(th.sendKey).toHaveBeenCalledTimes(2)
+        agent.disconnect()
+        browser.close()
+      })
+
+      it('waits again once the app has answered since giving up', async () => {
+        let mode: 'silent' | 'answer' | 'busy' = 'silent'
+        let busyUntil = 0
+        let pastes = 0
+        // The field holds one character per paste, so each paste shows.
+        const { browser, agent, c, th } = await launchedSession((t) => (
+          mode === 'answer' || (mode === 'busy' && t >= busyUntil) ? answer('x'.repeat(pastes)) : { kind: 'silent' }))
+        th.sendKey.mockImplementation(() => { pastes++; return true })
+        const errored = waitForType(browser, 'input:type-error')
+        browser.send(JSON.stringify({ type: 'input:type', requestId: 'rq-cf5', sessionId: agent.sessionId, payload: { text: 'a' } }))
+        await errored
+
+        // Any read the app answers (a Capture field or keyboard read) shows it is observed after all.
+        mode = 'answer'
+        await (agent as unknown as { observerRead: (d: string) => Promise<ObserverRead> }).observerRead('dev-1')
+
+        mode = 'busy'
+        busyUntil = c.t + 1_000
+        const done = waitForType(browser, 'input:type-done')
+        browser.send(JSON.stringify({ type: 'input:type', requestId: 'rq-cf7', sessionId: agent.sessionId, payload: { text: 'b' } }))
+        await done
+        expect(c.t).toBeGreaterThanOrEqual(busyUntil)
+        agent.disconnect()
+        browser.close()
+      })
     })
   })
 
