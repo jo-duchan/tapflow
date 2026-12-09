@@ -129,7 +129,7 @@ import type { BuildFileDirs } from './lib/buildDeletion.js'
 import { handleListApps, handleCreateApp, handleUpdateApp, handleDeleteApp, handleMergeApp, handleSplitApp } from './api/apps.js'
 import { handleDeviceFavourite, handlePutDevicePrefs, withDevicePrefs } from './api/devicePrefs.js'
 import { handleListWebhooks, handleCreateWebhook, handleUpdateWebhook, handleDeleteWebhook } from './api/webhooks.js'
-import { handleListComments, handleCreateComment, handleDeleteComment } from './api/comments.js'
+import { handleListComments, handleCreateComment, handleDeleteComment, sweepOrphanCommentAttachments } from './api/comments.js'
 import { handleListMembers, handleInvite, handleUpdateMember, handleDeleteMember } from './api/team.js'
 import { handleListTokens, handleCreateToken, handleRevokeToken } from './api/tokens.js'
 import { handleGetSettings, handleUpdateSettings } from './api/settings.js'
@@ -843,6 +843,8 @@ export class RelayServer {
     }
     // Before the first purge or write: no write in flight survived the last process.
     releaseStaleVideoReservations()
+    // Here and never on the daily tick: a comment's file is written before its row (see the function).
+    sweepOrphanCommentAttachments(this.uploadsDir)
     purgeBuildsAndRuns()
     this.purgeBuildsTimer = setInterval(purgeBuildsAndRuns, 24 * 60 * 60 * 1000)
     this.purgeBuildsTimer.unref()

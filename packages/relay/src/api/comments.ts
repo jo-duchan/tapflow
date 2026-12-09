@@ -205,3 +205,33 @@ export function handleDeleteComment(
   }
   json(res, 204, null)
 }
+
+/**
+ * Deletes files in `uploads/comments/` that no attachment row names: images of comments deleted before #1370,
+ * and a write that a crash cut off before its row. `/uploads/` serves any file that exists, so these stayed
+ * downloadable by URL, and the older names were millisecond timestamps.
+ *
+ * **At startup only, before the relay serves a request.** An upload writes its file before it inserts its row
+ * (`handleCreateComment`), so a sweep while requests are served would delete an image mid-upload. Run videos can
+ * be swept on the daily tick because they insert the row first.
+ *
+ * Matched by basename: a row keeps the absolute path it was written with, and a data dir that moved (a Docker
+ * volume) changes the prefix. The delete paths unlink by basename for the same reason.
+ */
+export function sweepOrphanCommentAttachments(uploadsDir: string): void {
+  const dir = path.join(uploadsDir, 'comments')
+  let names: string[]
+  try {
+    names = fs.readdirSync(dir)
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code !== 'ENOENT') {
+      console.warn('[tapflow] could not read comment attachments to sweep', (err as Error).message)
+    }
+    return
+  }
+  const live = new Set(
+    (getDb().prepare('SELECT file_path FROM comment_attachments').all() as { file_path: string }[])
+      .map((r) => path.basename(r.file_path))
+  )
+  for (const name of names) if (!live.has(name)) unlinkSafe(path.join(dir, name), 'orphaned comment attachment')
+}
