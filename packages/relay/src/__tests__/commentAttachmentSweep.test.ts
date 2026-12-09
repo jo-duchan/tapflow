@@ -99,12 +99,12 @@ describe('a relay start removes comment images no comment refers to', () => {
   })
 
   it('leaves files outside comments/ alone', async () => {
-    const avatar = place('avatar.png', { dir: path.join(uploadsDir, 'avatars') })
-    place('orphan.png')
+    // Anything under uploads/ outside comments/ belongs to another feature, and no comment row names it.
+    const build = place('app.zip', { dir: uploadsDir })
 
     await start()
 
-    expect(fs.existsSync(avatar)).toBe(true)
+    expect(fs.existsSync(build)).toBe(true)
   })
 
   it('starts when there is no comments directory', async () => {
