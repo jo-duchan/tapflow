@@ -1,5 +1,65 @@
 # @tapflowio/android-agent
 
+## 0.34.0
+
+### Patch Changes
+
+- fe0dc39: <!-- changelog: internal — AdbWrapper takes its clock as a constructor parameter for its tests; no behaviour change -->
+
+  AdbWrapper counts the UI dump's time budget on a clock it is given, the real one by default.
+
+- 49b7ad8: Android deep links are quoted for the device shell, so a `&`, `;` or space in the URL reaches the app whole (#1307).
+- 1573f7c: The Android agent's log says why a UI tree read failed: the reason a read through the field server fell back, which request the field server left unanswered before it was restarted, and the error of a read that failed outright. The relay answers a failed read with a 502 and keeps no reason, so a stalled Flow Capture Match could not be explained from either log.
+- 6b18b4a: MCP Flow Capture on Android names an agent's coordinate tap by what it hit. An AI client's tap is down and up back to back, so its up always beat the agent's read of what the down hit and the observation was always dropped. The relay now marks a machine holder's touch end (`RelayedTouchEnd.machine`), and an Android agent observing touches holds that tap's up in the emulator's touch queue until the read answers, at most 250 ms after the down. A person's tap, a drag or a fling is never held. Needs the relay and the Android agent from this release.
+- 062b4ce: A screenshot the device could not produce is refused with an explicit error, instead of being written out as a broken image. A device with several displays writes a warning ahead of the PNG, and when it writes the warning with no picture behind it, the bytes are not an image at all.
+- 4c5a6d8: <!-- changelog: internal — screenshot warning strip moved into AdbWrapper; no observable change -->
+
+  The leading warning a multi-display device writes ahead of the PNG is now cut where the bytes are read, in `AdbWrapper.screenshot`, instead of in the MCP `screenshot:request` handler. Every consumer of a screenshot already went through that handler, so no user-visible behaviour changes.
+
+- a86e16f: The QA session's app log follows the app, not the Launch button. The relay asks an agent naming `app-log-watch` to watch the installed app (`app:logs:watch` / `app:logs:unwatch`) for a person holding the device, never for an MCP client or a flow run. The agent keeps the watch across boots and installs and streams the app however it is opened: iOS by its executable's path (one `log stream` outlives each run and a reinstall), Android by its uid with each line's pid. It marks each run with `app:log:run` (`started`, `running` for an app already up, `exited`). The viewer keeps one log for the session with a separator line per run; only an install and a clear state empty it. Agents and relays without the feature keep the per-launch stream.
+- <!-- changelog: internal — #1380 changed one code comment in AndroidAgent.ts (scrcpy pins the software encoder); nothing a user can observe -->
+
+  Backfills: #1380
+
+- 14a2bff: Backfills: #1197
+
+  Depend on `ws` 8.23.0, which fixes a memory exhaustion by a peer that floods Ping frames and stops reading.
+
+- beae76d: A UI tree carries the aspect of the space its frames are fractions of (`aspect` on `ui:tree:response` and the `/ui-tree` body), and Flow Capture reads a list's frame by it, so a list in landscape or on an iPad is told the way it scrolls.
+- eb484d9: Flow Capture knows where each recorded touch went down on Android (`capture:landed`, #1214): the app, the home screen, a system surface, a prompt the app raised, or another app. The default range keeps a permission prompt answered before a trip home and a sheet another app showed as the app opened, and still skips the Google feed. iOS reports it too, in this release.
+- d0e49ea: Stream active app logs to the QA session viewer on supported agents.
+- b06df9c: An MCP client can turn on record-time touch observation for the device it holds, without a boot, and get back what the agent observed for each touch it sent (`capture:observe`, `capture:observation`). The relay forwards the request to an agent naming `capture-observe`, keeps observation on across that client's own boots and the agent coming back, turns it off when the client goes, and keeps none of what was observed. MCP Flow Capture (`connect_device` with `capture: true`) uses it, in this release.
+
+  <!-- changelog: internal — nothing in this release sends `capture:observe`; the MCP capture tools that use it come in a later PR of L6a, with their own changelog entry. -->
+
+- ad8b4df: `tapflow flow run` asks the device for JPEG screenshots, which the Android agent now makes with macOS `sips`, so a large screen's screenshot stays under the relay's 5 MB limit. A flow whose screenshot was still not kept says why on the Flow Runs page; the relay records it as `screenshotNote`.
+- b21f873: Windows hosts can find an Android SDK (#1100). `tapflow doctor`, `devices`, `reset` and `boot`, the
+  Android agent's registration and SDK lookup, and the relay's `aapt` lookup now probe `adb.exe`, `emulator.exe`,
+  `aapt.exe` and `sdkmanager.bat`, check `%LOCALAPPDATA%\Android\Sdk`, and search PATH without `which`. The agent's
+  one-per-machine claim uses a named pipe on Windows.
+
+  macOS and Linux behaviour is unchanged. Windows remains community-supported and is not verified by the maintainers.
+
+  agent-core exports the shared helpers from `@tapflowio/agent-core/utils`: `hostExecutableName`, `findOnPath`
+  and `androidSdkCandidates`.
+
+- Updated dependencies [6b18b4a]
+- Updated dependencies [a86e16f]
+- Updated dependencies [14a2bff]
+- Updated dependencies [beae76d]
+- Updated dependencies [31f10ca]
+- Updated dependencies [cf26fe5]
+- Updated dependencies [eb484d9]
+- Updated dependencies [d0e49ea]
+- Updated dependencies [f5ff022]
+- Updated dependencies [0cf0505]
+- Updated dependencies [b06df9c]
+- Updated dependencies [ad8b4df]
+- Updated dependencies [b21f873]
+  - @tapflowio/protocol@0.34.0
+  - @tapflowio/agent-core@0.34.0
+  - @tapflowio/audiotap-helper@0.3.19
+
 ## 0.33.0
 
 ### Minor Changes

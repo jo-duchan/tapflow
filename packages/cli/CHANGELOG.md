@@ -1,5 +1,114 @@
 # tapflow
 
+## 0.34.0
+
+### Minor Changes
+
+- fcdbba0: `tapflow flow import --from maestro` converts Maestro flows into tapflow flows (#1094). Every flow gets a report in `.tapflow/import/` that lists each converted step, each removed command and each gap, with its file, line and source text, in a format that names no source tool. A flow is written only when its report has no gap. `runFlow` subflows and fixed-count `repeat`s are inlined, `${NAME}` is filled from the flow's `env` or `--env`, and typed `${NAME}` becomes a secret. `@tapflowio/flow-runner` exports `convertMaestroFlow`, `isMaestroFlowFile`, `isEnvName`, the report types and `flowToYaml`.
+- 1209272: `tapflow setup android` now works on Windows without Android Studio. It reuses a JDK 17+ or installs
+  Temurin 21 (winget, or the checksummed zip from Adoptium), installs Google's command-line tools
+  (checksummed against the repository manifest), adds only the SDK packages that are missing (retrying a dropped download up to three times), creates the
+  same `tapflow-*` AVDs as on macOS, and reports what `emulator -accel-check` says. As on macOS, it asks
+  before each download and install and runs only in an interactive terminal. It needs no administrator
+  rights and changes no Windows features. The Android Emulator does not run on Windows on Arm, so on such a
+  PC setup says so and downloads nothing.
+
+### Patch Changes
+
+- 321acd0: `tapflow admin init` prints the relay's own 403 message. Every 403 from `POST /api/v1/auth/init` read as an admin account already existing, so a relay refusing initialization from another host told the operator an admin existed when none did, and threw away the relay's own instruction. Only the relay's exact `Already initialized` answer keeps that banner; every other 403 prints what the relay said, a 403 without a JSON body (a proxy, say) reads `The relay refused initialization (HTTP 403).`, and the Docker hint points at `TAPFLOW_ADMIN_EMAIL` and `TAPFLOW_ADMIN_PASSWORD`, which the containerised relay reads to create the first admin — the Docker image ships only the relay, without the CLI, so the earlier advice to run the command inside the container could not be followed.
+- 14a2bff: Backfills: #1197
+
+  Depend on `ws` 8.23.0, which fixes a memory exhaustion by a peer that floods Ping frames and stops reading.
+
+- 1258f85: Drop the matching-version reinstall suggestion when `/Applications/TapflowNetFilter.app` is gone while the network extension is still running, keeping only the extension removal steps (#1315).
+- b573c00: `tapflow logs` and `tapflow admin init` reach a relay that serves HTTPS (a `tls` section in the config) from its own host: the default address is `https://localhost:<port>`. Over a loopback address (`localhost`, `127.0.0.1` or `[::1]`) the relay's certificate is not checked, as `tapflow status` already does; any other address keeps full certificate verification.
+- 79ab74c: Resolve `local.dataDir` against `tapflow.config.json` using `fs.realpathSync.native` in `tapflow migrate data-dir` so equivalent spellings (`./.tapflow-data`, `.tapflow-data/`, absolute paths, and symlink aliases) are repointed to `.tapflow/data`, and warn if `TAPFLOW_DATA_DIR` still resolves to the moved directory.
+- a83cd1f: The rathole server configuration uploaded with `tunnel.ssh` binds `0.0.0.0` (`[::]` for a bracketed IPv6 host, or a hostname whose first address is IPv6 where tapflow runs, since the rathole client connects to the first address only) on the port in `tunnel.serverAddr` instead of `serverAddr` itself, so the server starts on a VPS behind 1:1 NAT (AWS EC2, GCP) (#1325). The port is read from `host:port`, `a.b.c.d:port` or `[ipv6]:port`; a `serverAddr` without one fails before anything is uploaded to the VPS.
+- ad8b4df: `tapflow flow run` asks the device for JPEG screenshots, which the Android agent now makes with macOS `sips`, so a large screen's screenshot stays under the relay's 5 MB limit. A flow whose screenshot was still not kept says why on the Flow Runs page; the relay records it as `screenshotNote`.
+- b1f532e: A flow's video records each touch the runner sends, and the Flow Runs player draws them over the picture on the video's own clock.
+- 879d34c: `tapflow status` connects to a relay that serves HTTPS. When `tapflow.config.json` has a `tls` block it now defaults to `wss://localhost:<port>` and accepts that relay's certificate on a loopback address, the way the agents already do (`isLocalhostWss`), so it lists agents on a TLS relay run on the relay host. A remote relay keeps full certificate verification.
+- f6aa1c8: `tapflow status` marks a device as in use when the relay reports it busy, and names an AI client holding it. It read a field the relay never sends, so every device showed as idle.
+- dfe66d3: Ctrl+C and SIGTERM wait for the tunnel to stop (5 s at most) before `tapflow start` and `tapflow relay start` exit, so the VPS-side rathole server is killed too; a second signal exits at once.
+- b21f873: Windows hosts can find an Android SDK (#1100). `tapflow doctor`, `devices`, `reset` and `boot`, the
+  Android agent's registration and SDK lookup, and the relay's `aapt` lookup now probe `adb.exe`, `emulator.exe`,
+  `aapt.exe` and `sdkmanager.bat`, check `%LOCALAPPDATA%\Android\Sdk`, and search PATH without `which`. The agent's
+  one-per-machine claim uses a named pipe on Windows.
+
+  macOS and Linux behaviour is unchanged. Windows remains community-supported and is not verified by the maintainers.
+
+  agent-core exports the shared helpers from `@tapflowio/agent-core/utils`: `hostExecutableName`, `findOnPath`
+  and `androidSdkCandidates`.
+
+- Updated dependencies [fe0dc39]
+- Updated dependencies [870f43e]
+- Updated dependencies [49b7ad8]
+- Updated dependencies [1573f7c]
+- Updated dependencies [6b18b4a]
+- Updated dependencies [062b4ce]
+- Updated dependencies [4c5a6d8]
+- Updated dependencies [77ef20a]
+- Updated dependencies [dca3f92]
+- Updated dependencies [a86e16f]
+- Updated dependencies
+- Updated dependencies [14a2bff]
+- Updated dependencies [5d611f4]
+- Updated dependencies [beae76d]
+- Updated dependencies [cd2a99f]
+- Updated dependencies [64689a0]
+- Updated dependencies [956bc93]
+- Updated dependencies [dc06fad]
+- Updated dependencies [af1c655]
+- Updated dependencies [54fb477]
+- Updated dependencies [a046185]
+- Updated dependencies [31f10ca]
+- Updated dependencies [cf26fe5]
+- Updated dependencies [eb484d9]
+- Updated dependencies [fb94022]
+- Updated dependencies [4de1872]
+- Updated dependencies [364de8a]
+- Updated dependencies [4b7fe7e]
+- Updated dependencies [d0e49ea]
+- Updated dependencies [8e8202f]
+- Updated dependencies [e37b583]
+- Updated dependencies [9a514f4]
+- Updated dependencies [6912cb1]
+- Updated dependencies [4903ac1]
+- Updated dependencies [6d8010b]
+- Updated dependencies [8c99d56]
+- Updated dependencies [db4d891]
+- Updated dependencies [d683890]
+- Updated dependencies [f5ff022]
+- Updated dependencies [fcdbba0]
+- Updated dependencies [0cf0505]
+- Updated dependencies [02c27e2]
+- Updated dependencies [e7ba642]
+- Updated dependencies [b06df9c]
+- Updated dependencies [7c2671d]
+- Updated dependencies [50570cb]
+- Updated dependencies [6e32a03]
+- Updated dependencies [39b6a21]
+- Updated dependencies [5ca72da]
+- Updated dependencies [9b93708]
+- Updated dependencies [f0b2e32]
+- Updated dependencies [8af4de8]
+- Updated dependencies [ff3fc41]
+- Updated dependencies [7e31a23]
+- Updated dependencies [7d2a7d0]
+- Updated dependencies [ad8b4df]
+- Updated dependencies [b1f532e]
+- Updated dependencies [fbf8e04]
+- Updated dependencies [043b1e4]
+- Updated dependencies [e1a519f]
+- Updated dependencies [0bc4a07]
+- Updated dependencies [395443c]
+- Updated dependencies [b21f873]
+- Updated dependencies [b21f873]
+  - @tapflowio/android-agent@0.34.0
+  - @tapflowio/relay@0.34.0
+  - @tapflowio/ios-agent@0.34.0
+  - @tapflowio/agent-core@0.34.0
+  - @tapflowio/flow-runner@0.34.0
+
 ## 0.33.0
 
 ### Minor Changes
