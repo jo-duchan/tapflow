@@ -1,5 +1,42 @@
 # @tapflowio/agent-core
 
+## 0.34.0
+
+### Patch Changes
+
+- a86e16f: The QA session's app log follows the app, not the Launch button. The relay asks an agent naming `app-log-watch` to watch the installed app (`app:logs:watch` / `app:logs:unwatch`) for a person holding the device, never for an MCP client or a flow run. The agent keeps the watch across boots and installs and streams the app however it is opened: iOS by its executable's path (one `log stream` outlives each run and a reinstall), Android by its uid with each line's pid. It marks each run with `app:log:run` (`started`, `running` for an app already up, `exited`). The viewer keeps one log for the session with a separator line per run; only an install and a clear state empty it. Agents and relays without the feature keep the per-launch stream.
+- 14a2bff: Backfills: #1197
+
+  Depend on `ws` 8.23.0, which fixes a memory exhaustion by a peer that floods Ping frames and stops reading.
+
+- d0e49ea: Stream active app logs to the QA session viewer on supported agents.
+- b06df9c: An MCP client can turn on record-time touch observation for the device it holds, without a boot, and get back what the agent observed for each touch it sent (`capture:observe`, `capture:observation`). The relay forwards the request to an agent naming `capture-observe`, keeps observation on across that client's own boots and the agent coming back, turns it off when the client goes, and keeps none of what was observed. MCP Flow Capture (`connect_device` with `capture: true`) uses it, in this release.
+
+  <!-- changelog: internal — nothing in this release sends `capture:observe`; the MCP capture tools that use it come in a later PR of L6a, with their own changelog entry. -->
+
+- b21f873: Windows hosts can find an Android SDK (#1100). `tapflow doctor`, `devices`, `reset` and `boot`, the
+  Android agent's registration and SDK lookup, and the relay's `aapt` lookup now probe `adb.exe`, `emulator.exe`,
+  `aapt.exe` and `sdkmanager.bat`, check `%LOCALAPPDATA%\Android\Sdk`, and search PATH without `which`. The agent's
+  one-per-machine claim uses a named pipe on Windows.
+
+  macOS and Linux behaviour is unchanged. Windows remains community-supported and is not verified by the maintainers.
+
+  agent-core exports the shared helpers from `@tapflowio/agent-core/utils`: `hostExecutableName`, `findOnPath`
+  and `androidSdkCandidates`.
+
+- Updated dependencies [6b18b4a]
+- Updated dependencies [a86e16f]
+- Updated dependencies [beae76d]
+- Updated dependencies [31f10ca]
+- Updated dependencies [cf26fe5]
+- Updated dependencies [eb484d9]
+- Updated dependencies [d0e49ea]
+- Updated dependencies [f5ff022]
+- Updated dependencies [0cf0505]
+- Updated dependencies [b06df9c]
+- Updated dependencies [ad8b4df]
+  - @tapflowio/protocol@0.34.0
+
 ## 0.33.0
 
 ### Minor Changes

@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.34.0] - 2026-12-09
+
 ### Added
 
 - **Maestro flows can be converted into tapflow flows.** `tapflow flow import --from maestro .maestro/` writes each Maestro flow to `.tapflow/flows`, with `runFlow` subflows and fixed-count `repeat`s inlined and `${NAME}` values filled in. Typed text that is a whole `${NAME}` becomes a secret, so a password typed that way is never written down; text written out in the flow is converted as it is. Every flow gets a report in `.tapflow/import/` that lists what converted, what was left out because tapflow already does it, and every gap, such as `takeScreenshot`, a conditional `runFlow` or an `optional` tap, with its file and line. A flow with a gap is not written at all, so a converted flow never passes without an assertion it lost. Selectors are converted to match no more than Maestro's did: text matches the whole label exactly, and `index` and negative assertions that could pass falsely are gaps. Nothing runs during the import and no relay is needed.
@@ -1301,7 +1303,8 @@ found out by waiting.
 
 - Automatic `tapflow.config.json` creation as a side effect of `tapflow start` / `tapflow relay start`.
 
-[Unreleased]: https://github.com/jo-duchan/tapflow/compare/v0.33.0...HEAD
+[Unreleased]: https://github.com/jo-duchan/tapflow/compare/v0.34.0...HEAD
+[0.34.0]: https://github.com/jo-duchan/tapflow/compare/v0.33.0...v0.34.0
 [0.33.0]: https://github.com/jo-duchan/tapflow/compare/v0.32.0...v0.33.0
 [0.32.0]: https://github.com/jo-duchan/tapflow/compare/v0.31.0...v0.32.0
 [0.31.0]: https://github.com/jo-duchan/tapflow/compare/v0.30.0...v0.31.0
