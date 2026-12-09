@@ -112,18 +112,24 @@ pasteboard service, and granting one would hide the prompt the app shows real us
 
 So `pasteAndConfirm` (`pasteConfirm.ts`) reads the field through the app observer before and after the chord. **The
 check is what makes typing correct; the wait only makes it succeed more often:**
-- **Before the chord**, a silent app is waited for, up to `APP_READY_WAIT_MS`. With the wait, the first type landed
-  5 of 5 when the app answered within it. An app whose observer never answered is not waited for again until it answers
-  or is launched again (`pasteGaveUp`), or every type into an app started before the observer was named would spend it.
+- **Before the chord**, a silent app is waited for, up to `APP_READY_WAIT_MS` (4 s; the app answered after 1.0-3.5 s,
+  once 11.8 s). With the wait, the first type landed 5 of 5 when the app answered within it. An app that answered
+  nothing, before the chord or after it, is not waited for again until it answers or is launched again
+  (`pasteGaveUp`), or every type into an app started before the observer was named would spend the wait. One that
+  answered while its paste was watched is observed, and stays waited for.
 - **After the chord**, a readable field must change within `PASTE_CONFIRM_MS`, or the input fails with "could not
-  confirm". When the app was silent before the chord, the text is looked for instead, since there is no value to compare.
-  An app silent through both windows fails too (twice in twelve trials the app stayed busy that long and the field was
-  empty). A secure field, no focus, or an app not in front is left unchecked and answers done, as before.
+  confirm". When the app was silent before the chord, the text is looked for instead, since there is no value to compare,
+  and that can be wrong both ways: a field that reformats what is typed reads as not landed, and one that already held
+  the text reads as landed. An app silent through both windows fails too (twice in twelve trials the app stayed busy that
+  long and the field was empty). A secure field, no focus, or an app not in front is left unchecked and answers done.
 - **The chord is sent once.** A paste handled late still lands (2.6 s after the chord, measured), so a second chord
   could type the text twice. What to do after "could not confirm" is the caller's: the MCP server's instructions say to
   read before repeating.
-- **The budget is the clients'.** mcp-server and flow-runner wait 15 s for a type; the two windows plus the reads and
-  the pasteboard restore stay inside it.
+- **The budget is the clients'.** mcp-server and flow-runner wait 15 s for a type. Each window can overrun by one read,
+  and a silent read costs its 1.5 s deadline plus a `launchctl` check, so the two windows take about 9-11 s at worst,
+  plus the pasteboard calls. On a loaded host a client can time out first and report its own timeout.
+- **An unconfirmed type travels as `input:type-error` with no reason**, which flow-runner reads as a refusal
+  (`channel-unavailable`). See the follow-up for what a capture's replay does with it.
 
 A paste that lands needs no settle time before the restore: the app has read the pasteboard. `PASTE_SETTLE_MS` (the section above) is
 for the unchecked cases.

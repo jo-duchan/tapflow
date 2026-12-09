@@ -3946,6 +3946,27 @@ describe('IOSAgent', () => {
         browser.close()
       })
 
+      // Review of #1398: the wait ran out, the app then answered while the paste was watched. It is observed, so a busy
+      // app on the next type is waited for again rather than answered done unread.
+      it('keeps waiting for an app that answered while its paste was watched', async () => {
+        let busyUntil = 0
+        let typed = ''
+        const { browser, agent, th, c } = await launchedSession((t) => (t < busyUntil ? { kind: 'silent' } : answer(typed)))
+        th.sendKey.mockImplementation(() => { typed += 'a'; return true })
+        busyUntil = APP_READY_WAIT_MS + 1_000
+        let done = waitForType(browser, 'input:type-done')
+        browser.send(JSON.stringify({ type: 'input:type', requestId: 'rq-cf8', sessionId: agent.sessionId, payload: { text: 'a' } }))
+        await done
+
+        busyUntil = c.t + 1_000
+        done = waitForType(browser, 'input:type-done')
+        browser.send(JSON.stringify({ type: 'input:type', requestId: 'rq-cf9', sessionId: agent.sessionId, payload: { text: 'a' } }))
+        await done
+        expect(c.t).toBeGreaterThanOrEqual(busyUntil)
+        agent.disconnect()
+        browser.close()
+      })
+
       it('waits again once the app has answered since giving up', async () => {
         let mode: 'silent' | 'answer' | 'busy' = 'silent'
         let busyUntil = 0

@@ -2554,7 +2554,9 @@ export class IOSAgent implements DeviceAgent, NetworkControlCapability, Posturab
       { read: () => this.observerRead(deviceId), paste, ...this.pasteTiming },
       { waitForApp: this.pasteGaveUp.get(deviceId) !== bundle, settleMs: PASTE_SETTLE_MS, text },
     )
-    if (result.gaveUpWaiting) this.pasteGaveUp.set(deviceId, bundle)
+    // Only an app that answered nothing, before the chord or after it: one that answered while the paste was watched is
+    // observed, and not waiting for it next time would answer done unread if it is busy again.
+    if (result.outcome === 'unanswered') this.pasteGaveUp.set(deviceId, bundle)
     return result.outcome
   }
 

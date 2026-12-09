@@ -6,10 +6,13 @@ import { fieldOf, type ObserverRead } from './AppObserver.js'
  * launch): the first focus on a field keeps the app's main thread busy for 1-12 s while its keyboard scene comes up,
  * and a ⌘V sent then is handled so late that the paste's authentication has expired (`pasted` logs
  * `AuthenticationMessageTooOld`) — the app's first paste is refused with `Operation not authorized` while the agent had
- * answered done, 6 of 6 trials. Waiting for the app to answer first landed it 5 of 5. Bounded by what the clients allow
- * a type (15 s in mcp-server and flow-runner) with the confirmation and the pasteboard restore after it.
+ * answered done, 6 of 6 trials. Waiting for the app to answer first landed it 5 of 5; the app answered after 1.0-3.5 s
+ * (once 11.8 s, which no wait inside the clients' budget covers). Each window can overrun by one read, and a silent read
+ * costs its 1.5 s deadline plus a `launchctl` check (~0.35 s, up to 2 s), so this wait and `PASTE_CONFIRM_MS` take about
+ * 9-11 s at worst; with the pasteboard calls around them that stays under the 15 s mcp-server and flow-runner allow a
+ * type, though not by much on a loaded host, where a client may time out first and report its own timeout.
  */
-export const APP_READY_WAIT_MS = 5_000
+export const APP_READY_WAIT_MS = 4_000
 /** How long after the chord the field's value is watched for the paste. It landed 0.1-1.8 s after the chord when the app
  *  had answered (iOS 27.0, measured), and 2.6 s once on an app that had not. */
 export const PASTE_CONFIRM_MS = 3_000
@@ -91,7 +94,8 @@ export async function pasteAndConfirm(deps: PasteDeps, opts: PasteOptions): Prom
   let answered = false
   for (;;) {
     const now = pasteTargetOf(await deps.read())
-    if (now.kind === 'value' || now.kind === 'unchecked') answered = true
+    // An app that left the front answered too: nothing can be read, so it is unchecked, as without a wait.
+    if (now.kind !== 'silent') answered = true
     if (now.kind === 'value') {
       readable = true
       // With no value from before the chord, a changed field cannot be told; the text in it can. An app that reformats

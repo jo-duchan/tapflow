@@ -13,7 +13,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
-- **Typing on an iOS 27 simulator no longer reports text that never arrived.** The first `type_text`, or a flow's first `inputText`, after an app launched answered done while the field stayed empty. The app was still bringing up its keyboard when the paste arrived, and iOS refused the paste because it came too late. The iOS agent now waits up to 5 s for a busy app before typing and then checks the field. When the text does not show up, typing fails with "could not confirm" so the step or the AI agent does not go on as if it had typed. A password field cannot be read, so it is typed without this check.
+- **Typing on an iOS 27 simulator no longer reports text that never arrived.** The first `type_text`, or a flow's first `inputText`, after an app launched answered done while the field stayed empty. The app was still bringing up its keyboard when the paste arrived, and iOS refused the paste because it came too late. The iOS agent now waits up to 4 s for a busy app before typing and then checks the field. When the text does not show up, typing fails with "could not confirm" so the step or the AI agent does not go on as if it had typed. A password field cannot be read, so it is typed without this check.
 
 ## [0.34.0] - 2026-12-09
 

@@ -60,6 +60,12 @@ describe('pasteAndConfirm', () => {
     expect(r).toEqual({ outcome: 'unanswered', gaveUpWaiting: true })
   })
 
+  it('after giving up, leaves an app that left the front unchecked, not unanswered', async () => {
+    const h = harness((t, p) => (p === null ? silent : away))
+    const r = await pasteAndConfirm(h.deps, opts)
+    expect(r).toEqual({ outcome: 'unchecked', gaveUpWaiting: true })
+  })
+
   it('after giving up, leaves a secure field the app answers for unchecked', async () => {
     const h = harness((t, p) => (p === null ? silent : secure))
     const r = await pasteAndConfirm(h.deps, opts)
