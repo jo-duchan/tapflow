@@ -48,7 +48,7 @@ describe('a rebind settles only the boots its old agent was supposed to answer (
   type Device = { id: string; name: string; platform: string; status: string }
 
   async function register(devices: Device[], agentId = 'mac-1') {
-    const agent = new WebSocket(`ws://localhost:${port}`)
+    const agent = new WebSocket(`ws://127.0.0.1:${port}`)
     await waitForOpen(agent)
     agent.send(JSON.stringify({
       type: 'agent:register',
@@ -61,7 +61,7 @@ describe('a rebind settles only the boots its old agent was supposed to answer (
   }
 
   async function join(sessionId: string) {
-    const browser = new WebSocket(`ws://localhost:${port}`)
+    const browser = new WebSocket(`ws://127.0.0.1:${port}`)
     await waitForOpen(browser)
     browser.send(JSON.stringify({ type: 'session:start', sessionId }))
     await waitForType<SessionJoined>(browser, 'session:joined')

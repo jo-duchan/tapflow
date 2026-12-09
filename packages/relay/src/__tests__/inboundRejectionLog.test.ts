@@ -50,7 +50,7 @@ describe('the rejection log is throttled per socket', () => {
 
   /** A socket that has sent `n` malformed frames and waited for the relay to have handled them. */
   async function spam(n: number): Promise<WebSocket> {
-    const ws = new WebSocket(`ws://localhost:${port}`)
+    const ws = new WebSocket(`ws://127.0.0.1:${port}`)
     await waitForOpen(ws)
     for (let i = 0; i < n; i++) {
       ws.send(JSON.stringify({ type: 'session:start', sessionId: 7 }))

@@ -49,7 +49,7 @@ describe('app log routing', () => {
 
   it('delivers text to the holder and refuses a different agent claiming that session', async () => {
     const open = async () => {
-      const socket = new WebSocket(`ws://localhost:${port}`)
+      const socket = new WebSocket(`ws://127.0.0.1:${port}`)
       await waitForOpen(socket)
       return socket
     }
@@ -100,7 +100,7 @@ describe('app log routing', () => {
 
   describe('app log watch', () => {
     const open = async () => {
-      const socket = new WebSocket(`ws://localhost:${port}`)
+      const socket = new WebSocket(`ws://127.0.0.1:${port}`)
       await waitForOpen(socket)
       return socket
     }

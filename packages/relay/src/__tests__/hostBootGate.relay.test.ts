@@ -37,7 +37,7 @@ describe('the relay routes boots through the per-Mac boot gate', () => {
   }
 
   async function open(): Promise<WebSocket> {
-    const ws = new WebSocket(`ws://localhost:${port}`)
+    const ws = new WebSocket(`ws://127.0.0.1:${port}`)
     sockets.push(ws)
     await waitForOpen(ws)
     return ws

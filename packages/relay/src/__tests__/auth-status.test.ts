@@ -10,7 +10,7 @@ import { makePasswordHash } from '../api/auth'
 function httpGet(port: number, urlPath: string): Promise<{ status: number; body: unknown }> {
   return new Promise((resolve, reject) => {
     const req = http.request(
-      { hostname: 'localhost', port, path: urlPath, method: 'GET' },
+      { hostname: '127.0.0.1', port, path: urlPath, method: 'GET' },
       (res) => {
         const chunks: Buffer[] = []
         res.on('data', (c: Buffer) => chunks.push(c))

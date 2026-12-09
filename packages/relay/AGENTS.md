@@ -442,10 +442,11 @@ JWT 시크릿은 `getJwtSecret()`으로 **처음 쓸 때** 만든다. `RelayServ
 - Do not introduce designs that require more than a t3.small instance (cost principle).
 - Do not modify files in `public/` directly — they are dashboard build output.
 - Do not parse or deserialize binary frames as JSON — if `isBinary === true`, forward immediately.
-- Do not start a `RelayServer` in a test without `listenHost: '127.0.0.1'`. The default binds dual-stack, and on macOS
-  another local process can still bind 127.0.0.1 on that port and take the test's connections. That showed up as
-  stray 404s and `not found` bodies in rolesMatrix and teamAccounts, only on machines with other local servers running,
-  never in CI (`relayListenHost.test.ts`).
+- Do not start a `RelayServer` in a test without `listenHost: '127.0.0.1'`, or dial it as `localhost`: dial
+  `127.0.0.1`. On macOS another local process can bind 127.0.0.1 on a port the relay holds dual-stack, and one bound
+  to `::` takes the `::1` that `localhost` tries first. Either takes the test's connections, which showed up as stray
+  404s and `not found` bodies in rolesMatrix and teamAccounts on a Mac running other local servers. Only the relay and
+  the test both on 127.0.0.1 makes the other bind fail (`relayListenHost.test.ts`).
 
 ---
 

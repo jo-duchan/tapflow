@@ -302,13 +302,13 @@ describe('AndroidAgent', () => {
     it('sends agent:register with platform:android', async () => {
       const adb = mockAdb()
       const agent = new AndroidAgent({}, adb)
-      const relayWs = new WebSocket(`ws://localhost:${port}`)
+      const relayWs = new WebSocket(`ws://127.0.0.1:${port}`)
       await waitForOpen(relayWs)
 
       const registerPromise = waitForType(relayWs, 'agent:register')
         .catch(() => null) // relay processes it internally — listen via agents:list instead
 
-      await agent.connect(`ws://localhost:${port}`)
+      await agent.connect(`ws://127.0.0.1:${port}`)
       relayWs.send(JSON.stringify({ type: 'agents:list' }))
       const listed = await waitForType(relayWs, 'agents:listed')
       const sessions = listed['sessions'] as Array<{ agentName: string; devices: unknown[] }>
@@ -327,9 +327,9 @@ describe('AndroidAgent', () => {
     it('registers each AVD with the form factor its config gives', async () => {
       const avdFormFactor = vi.fn((name: string) => (name === 'Pixel_8_API_34' ? 'tablet' as const : undefined))
       const agent = new AndroidAgent({ avdFormFactor }, mockAdb())
-      const relayWs = new WebSocket(`ws://localhost:${port}`)
+      const relayWs = new WebSocket(`ws://127.0.0.1:${port}`)
       await waitForOpen(relayWs)
-      await agent.connect(`ws://localhost:${port}`)
+      await agent.connect(`ws://127.0.0.1:${port}`)
       relayWs.send(JSON.stringify({ type: 'agents:list' }))
       const listed = await waitForType(relayWs, 'agents:listed')
       const sessions = listed['sessions'] as Array<{ devices: Array<{ formFactor?: string }> }>
@@ -342,7 +342,7 @@ describe('AndroidAgent', () => {
     it('registers one session per device', async () => {
       const adb = mockAdb()
       const agent = new AndroidAgent({}, adb)
-      await agent.connect(`ws://localhost:${port}`)
+      await agent.connect(`ws://127.0.0.1:${port}`)
       expect(agent.sessionId).toBeTruthy()
       agent.disconnect()
     })
@@ -351,7 +351,7 @@ describe('AndroidAgent', () => {
       const adb = mockAdb()
       const sleepBlocker = { acquire: vi.fn(), release: vi.fn() }
       const agent = new AndroidAgent({ sleepBlocker }, adb)
-      await agent.connect(`ws://localhost:${port}`)
+      await agent.connect(`ws://127.0.0.1:${port}`)
       expect(sleepBlocker.acquire).toHaveBeenCalled()
       expect(sleepBlocker.release).not.toHaveBeenCalled()
       agent.disconnect()
@@ -379,7 +379,7 @@ describe('AndroidAgent', () => {
     it('takes one sample at a time', async () => {
       const agent = new AndroidAgent({}, mockAdb())
       const { internals, releases, reports } = holdSamples(agent)
-      await agent.connect(`ws://localhost:${port}`) // its own report is the one in flight
+      await agent.connect(`ws://127.0.0.1:${port}`) // its own report is the one in flight
       await vi.waitFor(() => expect(releases).toHaveLength(1))
       await internals.reportResources()
       expect(releases).toHaveLength(1)
@@ -391,7 +391,7 @@ describe('AndroidAgent', () => {
     it('sends nothing for a sample that lands after its socket closed, and sends one that lands while open', async () => {
       const stale = new AndroidAgent({}, mockAdb())
       const held = holdSamples(stale)
-      await stale.connect(`ws://localhost:${port}`)
+      await stale.connect(`ws://127.0.0.1:${port}`)
       await vi.waitFor(() => expect(held.releases).toHaveLength(1))
       stale.disconnect()
       held.releases[0]()
@@ -400,7 +400,7 @@ describe('AndroidAgent', () => {
 
       const live = new AndroidAgent({}, mockAdb())
       const open = holdSamples(live)
-      await live.connect(`ws://localhost:${port}`)
+      await live.connect(`ws://127.0.0.1:${port}`)
       await vi.waitFor(() => expect(open.releases).toHaveLength(1))
       open.releases[0]()
       await vi.waitFor(() => expect(open.reports()).toBe(1))
@@ -412,9 +412,9 @@ describe('AndroidAgent', () => {
     it('sends device:booting then device:ready', async () => {
       const adb = mockAdb(false)
       const agent = new AndroidAgent({}, adb)
-      await agent.connect(`ws://localhost:${port}`)
+      await agent.connect(`ws://127.0.0.1:${port}`)
 
-      const browser = new WebSocket(`ws://localhost:${port}`)
+      const browser = new WebSocket(`ws://127.0.0.1:${port}`)
       await waitForOpen(browser)
 
       browser.send(JSON.stringify({ type: 'session:start', sessionId: agent.sessionId }))
@@ -443,9 +443,9 @@ describe('AndroidAgent', () => {
       { booted: true, cold: false },
     ])('reports cold=$cold on device:ready when the emulator was booted=$booted', async ({ booted, cold }) => {
       const agent = new AndroidAgent({}, mockAdb(booted))
-      await agent.connect(`ws://localhost:${port}`)
+      await agent.connect(`ws://127.0.0.1:${port}`)
 
-      const browser = new WebSocket(`ws://localhost:${port}`)
+      const browser = new WebSocket(`ws://127.0.0.1:${port}`)
       await waitForOpen(browser)
       browser.send(JSON.stringify({ type: 'session:start', sessionId: agent.sessionId }))
       await waitForType(browser, 'session:joined')
@@ -487,8 +487,8 @@ describe('AndroidAgent', () => {
           return ''
         })
         const agent = new AndroidAgent({}, adb)
-        await agent.connect(`ws://localhost:${port}`)
-        const browser = new WebSocket(`ws://localhost:${port}`)
+        await agent.connect(`ws://127.0.0.1:${port}`)
+        const browser = new WebSocket(`ws://127.0.0.1:${port}`)
         await waitForOpen(browser)
         browser.send(JSON.stringify({ type: 'session:start', sessionId: agent.sessionId }))
         await waitForType(browser, 'session:joined')
@@ -507,8 +507,8 @@ describe('AndroidAgent', () => {
         const agent = new AndroidAgent({}, adb)
         // The wiring itself: this suite streams over scrcpy, which stands an emulator up whatever the boot asked.
         const prepare = vi.spyOn(agent as unknown as { prepareBody(s: unknown, serial: string, upright: boolean): Promise<void> }, 'prepareBody')
-        await agent.connect(`ws://localhost:${port}`)
-        const browser = new WebSocket(`ws://localhost:${port}`)
+        await agent.connect(`ws://127.0.0.1:${port}`)
+        const browser = new WebSocket(`ws://127.0.0.1:${port}`)
         await waitForOpen(browser)
         browser.send(JSON.stringify({ type: 'session:start', sessionId: agent.sessionId }))
         await waitForType(browser, 'session:joined')
@@ -549,8 +549,8 @@ describe('AndroidAgent', () => {
           return ''
         })
         const agent = new AndroidAgent({ runResetCmdTimeoutMs: 50 }, adb)
-        await agent.connect(`ws://localhost:${port}`)
-        const browser = new WebSocket(`ws://localhost:${port}`)
+        await agent.connect(`ws://127.0.0.1:${port}`)
+        const browser = new WebSocket(`ws://127.0.0.1:${port}`)
         await waitForOpen(browser)
         browser.send(JSON.stringify({ type: 'session:start', sessionId: agent.sessionId }))
         await waitForType(browser, 'session:joined')
@@ -582,8 +582,8 @@ describe('AndroidAgent', () => {
           return ''
         })
         const agent = new AndroidAgent({ runResetCmdTimeoutMs: 2_000 }, adb)
-        await agent.connect(`ws://localhost:${port}`)
-        const browser = new WebSocket(`ws://localhost:${port}`)
+        await agent.connect(`ws://127.0.0.1:${port}`)
+        const browser = new WebSocket(`ws://127.0.0.1:${port}`)
         await waitForOpen(browser)
         browser.send(JSON.stringify({ type: 'session:start', sessionId: agent.sessionId }))
         await waitForType(browser, 'session:joined')
@@ -618,8 +618,8 @@ describe('AndroidAgent', () => {
         const order: string[] = []
         vi.spyOn(adb, 'openUrl').mockImplementation(async () => { order.push('open-url') })
         const agent = new AndroidAgent({ runResetCmdTimeoutMs: 500 }, adb)
-        await agent.connect(`ws://localhost:${port}`)
-        const browser = new WebSocket(`ws://localhost:${port}`)
+        await agent.connect(`ws://127.0.0.1:${port}`)
+        const browser = new WebSocket(`ws://127.0.0.1:${port}`)
         await waitForOpen(browser)
         browser.send(JSON.stringify({ type: 'session:start', sessionId: agent.sessionId }))
         await waitForType(browser, 'session:joined')
@@ -676,8 +676,8 @@ describe('AndroidAgent', () => {
 
     async function boot(adb: AdbWrapper, lean: boolean) {
       agent = new AndroidAgent({ lean }, adb)
-      await agent.connect(`ws://localhost:${port}`)
-      browser = new WebSocket(`ws://localhost:${port}`)
+      await agent.connect(`ws://127.0.0.1:${port}`)
+      browser = new WebSocket(`ws://127.0.0.1:${port}`)
       await waitForOpen(browser)
       browser.send(JSON.stringify({ type: 'session:start', sessionId: agent.sessionId }))
       await waitForType(browser, 'session:joined')
@@ -766,8 +766,8 @@ describe('AndroidAgent', () => {
 
     async function session(a: AdbWrapper) {
       agent = new AndroidAgent({}, a)
-      await agent.connect(`ws://localhost:${port}`)
-      browser = new WebSocket(`ws://localhost:${port}`)
+      await agent.connect(`ws://127.0.0.1:${port}`)
+      browser = new WebSocket(`ws://127.0.0.1:${port}`)
       await waitForOpen(browser)
       browser.send(JSON.stringify({ type: 'session:start', sessionId: agent.sessionId }))
       await waitForType(browser, 'session:joined')
@@ -1401,7 +1401,7 @@ describe('AndroidAgent', () => {
       }
 
       async function boot(agent: AndroidAgent, resetMode?: 'app-only' | 'full-erase') {
-        const browser = new WebSocket(`ws://localhost:${port}`)
+        const browser = new WebSocket(`ws://127.0.0.1:${port}`)
         await waitForOpen(browser)
         browser.send(JSON.stringify({ type: 'session:start', sessionId: agent.sessionId }))
         await waitForType(browser, 'session:joined')
@@ -1428,7 +1428,7 @@ describe('AndroidAgent', () => {
 
       it('launches with wipeData when the toggle was armed', async () => {
         const agent = new AndroidAgent({}, mockAdb(false))
-        await agent.connect(`ws://localhost:${port}`)
+        await agent.connect(`ws://127.0.0.1:${port}`)
         const browser = await boot(agent, 'full-erase')
         await waitForType(browser, 'device:ready')
 
@@ -1441,7 +1441,7 @@ describe('AndroidAgent', () => {
       // boot, which is the worse of the two failures — it erases devices nobody asked it to.
       it('does not wipe an ordinary boot', async () => {
         const agent = new AndroidAgent({}, mockAdb(false))
-        await agent.connect(`ws://localhost:${port}`)
+        await agent.connect(`ws://127.0.0.1:${port}`)
         const browser = await boot(agent)
         await waitForType(browser, 'device:ready')
 
@@ -1452,7 +1452,7 @@ describe('AndroidAgent', () => {
 
       it('passes app-only through as no wipe', async () => {
         const agent = new AndroidAgent({}, mockAdb(false))
-        await agent.connect(`ws://localhost:${port}`)
+        await agent.connect(`ws://127.0.0.1:${port}`)
         const browser = await boot(agent, 'app-only')
         await waitForType(browser, 'device:ready')
 
@@ -1466,7 +1466,7 @@ describe('AndroidAgent', () => {
         const adb = mockAdb(true)
         const shutdown = vi.spyOn(adb, 'shutdown').mockResolvedValue(undefined)
         const agent = new AndroidAgent({}, adb)
-        await agent.connect(`ws://localhost:${port}`)
+        await agent.connect(`ws://127.0.0.1:${port}`)
         const browser = await boot(agent, 'full-erase')
         const ready = await waitForType(browser, 'device:ready')
 
@@ -1486,7 +1486,7 @@ describe('AndroidAgent', () => {
         const adb = mockAdb(true)
         const shutdown = vi.spyOn(adb, 'shutdown').mockResolvedValue(undefined)
         const agent = new AndroidAgent({}, adb)
-        await agent.connect(`ws://localhost:${port}`)
+        await agent.connect(`ws://127.0.0.1:${port}`)
         const browser = await boot(agent)
         await waitForType(browser, 'device:ready')
 
@@ -1504,7 +1504,7 @@ describe('AndroidAgent', () => {
         const adb = mockAdb(true)
         vi.spyOn(adb, 'shutdown').mockResolvedValue(undefined)
         const agent = new AndroidAgent({}, adb)
-        await agent.connect(`ws://localhost:${port}`)
+        await agent.connect(`ws://127.0.0.1:${port}`)
 
         const l = launcherOf(agent)
         const order: string[] = []
@@ -1529,7 +1529,7 @@ describe('AndroidAgent', () => {
         const adb = mockAdb(false)          // no serial: adb reports nothing booted
         const shutdown = vi.spyOn(adb, 'shutdown').mockResolvedValue(undefined)
         const agent = new AndroidAgent({}, adb)
-        await agent.connect(`ws://localhost:${port}`)
+        await agent.connect(`ws://127.0.0.1:${port}`)
         const browser = await boot(agent, 'full-erase')
         await waitForType(browser, 'device:ready')
 
@@ -1544,7 +1544,7 @@ describe('AndroidAgent', () => {
         const adb = mockAdb(false)
         const shutdown = vi.spyOn(adb, 'shutdown').mockResolvedValue(undefined)
         const agent = new AndroidAgent({}, adb)
-        await agent.connect(`ws://localhost:${port}`)
+        await agent.connect(`ws://127.0.0.1:${port}`)
         const browser = await boot(agent, 'full-erase')
         await waitForType(browser, 'device:ready')
 
@@ -1561,7 +1561,7 @@ describe('AndroidAgent', () => {
       it('fails the boot when it cannot tell whether an emulator is running', async () => {
         vi.mocked(probeEmulator).mockReturnValue({ state: 'unknown' })
         const agent = new AndroidAgent({}, mockAdb(false))
-        await agent.connect(`ws://localhost:${port}`)
+        await agent.connect(`ws://127.0.0.1:${port}`)
         const browser = await boot(agent, 'full-erase')
         const err = await waitForType(browser, 'device:boot-error')
 
@@ -1576,7 +1576,7 @@ describe('AndroidAgent', () => {
       it('does not consult the probe on an ordinary boot', async () => {
         vi.mocked(probeEmulator).mockReturnValue({ state: 'unknown' })
         const agent = new AndroidAgent({}, mockAdb(false))
-        await agent.connect(`ws://localhost:${port}`)
+        await agent.connect(`ws://127.0.0.1:${port}`)
         const browser = await boot(agent)
         await waitForType(browser, 'device:ready')
 
@@ -1594,7 +1594,7 @@ describe('AndroidAgent', () => {
         const adb = mockAdb(true)
         vi.spyOn(adb, 'shutdown').mockResolvedValue(undefined)
         const agent = new AndroidAgent({}, adb)
-        await agent.connect(`ws://localhost:${port}`)
+        await agent.connect(`ws://127.0.0.1:${port}`)
         launcherOf(agent).waitForExit.mockRejectedValue(new Error('still running after 30s'))
 
         const browser = await boot(agent, 'full-erase')
@@ -1628,8 +1628,8 @@ describe('AndroidAgent', () => {
 
     async function joinedAgent(adb: AdbWrapper) {
       const agent = new AndroidAgent({}, adb)
-      await agent.connect(`ws://localhost:${port}`)
-      const browser = new WebSocket(`ws://localhost:${port}`)
+      await agent.connect(`ws://127.0.0.1:${port}`)
+      const browser = new WebSocket(`ws://127.0.0.1:${port}`)
       await waitForOpen(browser)
       browser.send(JSON.stringify({ type: 'session:start', sessionId: agent.sessionId }))
       await waitForType(browser, 'session:joined')
@@ -1793,8 +1793,8 @@ describe('AndroidAgent', () => {
       // whole default 5s test budget — one attempt landing in it stops every later one, since
       // `_scheduleReconnect` runs only from `connect()`'s `.catch`. It passed locally and timed out on CI.
       const agent = new AndroidAgent({ reconnectDelays: [20], handshakeTimeoutMs: 1_000 }, adb)
-      await agent.connect(`ws://localhost:${port}`)
-      const browser = new WebSocket(`ws://localhost:${port}`)
+      await agent.connect(`ws://127.0.0.1:${port}`)
+      const browser = new WebSocket(`ws://127.0.0.1:${port}`)
       await waitForOpen(browser)
       const sessionId = agent.sessionId
       browser.send(JSON.stringify({ type: 'session:start', sessionId }))
@@ -1816,7 +1816,7 @@ describe('AndroidAgent', () => {
       await relay.stop()
       relay = new RelayServer({ port, listenHost: '127.0.0.1' })
       await relay.start()
-      const rejoined = new WebSocket(`ws://localhost:${port}`)
+      const rejoined = new WebSocket(`ws://127.0.0.1:${port}`)
       await waitForOpen(rejoined)
       let joined = null
       for (let i = 0; i < 60 && joined === null; i++) {
@@ -2069,8 +2069,8 @@ describe('AndroidAgent', () => {
     describe('lifecycle replies echo the boot/shutdown correlator', () => {
       async function joined(adb: AdbWrapper) {
         const agent = new AndroidAgent({}, adb)
-        await agent.connect(`ws://localhost:${port}`)
-        const browser = new WebSocket(`ws://localhost:${port}`)
+        await agent.connect(`ws://127.0.0.1:${port}`)
+        const browser = new WebSocket(`ws://127.0.0.1:${port}`)
         await waitForOpen(browser)
         browser.send(JSON.stringify({ type: 'session:start', sessionId: agent.sessionId }))
         await waitForType(browser, 'session:joined')
@@ -2145,9 +2145,9 @@ describe('AndroidAgent', () => {
     it('sends session:chrome with buttons (no framePng)', async () => {
       const adb = mockAdb(false)
       const agent = new AndroidAgent({}, adb)
-      await agent.connect(`ws://localhost:${port}`)
+      await agent.connect(`ws://127.0.0.1:${port}`)
 
-      const browser = new WebSocket(`ws://localhost:${port}`)
+      const browser = new WebSocket(`ws://127.0.0.1:${port}`)
       await waitForOpen(browser)
 
       browser.send(JSON.stringify({ type: 'session:start', sessionId: agent.sessionId }))
@@ -2175,9 +2175,9 @@ describe('AndroidAgent', () => {
     it('second boot request cancels first via bootSeq', async () => {
       const adb = mockAdb(false)
       const agent = new AndroidAgent({}, adb)
-      await agent.connect(`ws://localhost:${port}`)
+      await agent.connect(`ws://127.0.0.1:${port}`)
 
-      const browser = new WebSocket(`ws://localhost:${port}`)
+      const browser = new WebSocket(`ws://127.0.0.1:${port}`)
       await waitForOpen(browser)
       browser.send(JSON.stringify({ type: 'session:start', sessionId: agent.sessionId }))
       await waitForType(browser, 'session:joined')
@@ -2199,9 +2199,9 @@ describe('AndroidAgent', () => {
     it('sends app:install-error for .app.zip (iOS build)', async () => {
       const adb = mockAdb(true)
       const agent = new AndroidAgent({}, adb)
-      await agent.connect(`ws://localhost:${port}`)
+      await agent.connect(`ws://127.0.0.1:${port}`)
 
-      const browser = new WebSocket(`ws://localhost:${port}`)
+      const browser = new WebSocket(`ws://127.0.0.1:${port}`)
       await waitForOpen(browser)
       browser.send(JSON.stringify({ type: 'session:start', sessionId: agent.sessionId }))
       await waitForType(browser, 'session:joined')
@@ -2215,7 +2215,7 @@ describe('AndroidAgent', () => {
       await waitForType(browser, 'device:ready')
 
       // relay resolves build from DB — simulate agent receiving the install message directly
-      const agentWs = new WebSocket(`ws://localhost:${port}`)
+      const agentWs = new WebSocket(`ws://127.0.0.1:${port}`)
       await waitForOpen(agentWs)
       // We can't easily test relay→agent path without a DB entry; test the response routing
       // by checking that .app.zip guard works at agent level via the relay message handler
@@ -2242,9 +2242,9 @@ describe('AndroidAgent', () => {
     it('refuses an iOS build by the name the relay reports, not the path it would download to', async () => {
       const adb = mockAdb(true)
       const agent = new AndroidAgent({}, adb)
-      await agent.connect(`ws://localhost:${port}`)
+      await agent.connect(`ws://127.0.0.1:${port}`)
 
-      const browser = new WebSocket(`ws://localhost:${port}`)
+      const browser = new WebSocket(`ws://127.0.0.1:${port}`)
       await waitForOpen(browser)
       browser.send(JSON.stringify({ type: 'session:start', sessionId: agent.sessionId }))
       await waitForType(browser, 'session:joined')
@@ -2272,9 +2272,9 @@ describe('AndroidAgent', () => {
     it('installs from the path when it has no relay url to fetch from', async () => {
       const adb = mockAdb(true)
       const agent = new AndroidAgent({}, adb)
-      await agent.connect(`ws://localhost:${port}`)
+      await agent.connect(`ws://127.0.0.1:${port}`)
 
-      const browser = new WebSocket(`ws://localhost:${port}`)
+      const browser = new WebSocket(`ws://127.0.0.1:${port}`)
       await waitForOpen(browser)
       browser.send(JSON.stringify({ type: 'session:start', sessionId: agent.sessionId }))
       await waitForType(browser, 'session:joined')
@@ -2313,8 +2313,8 @@ describe('AndroidAgent', () => {
       vi.spyOn(adb, 'hasSystemUpdates').mockResolvedValue(true)
       const rollback = vi.spyOn(adb, 'uninstallSystemUpdates').mockResolvedValue(undefined)
       const agent = new AndroidAgent({}, adb)
-      await agent.connect(`ws://localhost:${port}`)
-      const browser = new WebSocket(`ws://localhost:${port}`)
+      await agent.connect(`ws://127.0.0.1:${port}`)
+      const browser = new WebSocket(`ws://127.0.0.1:${port}`)
       await waitForOpen(browser)
       browser.send(JSON.stringify({ type: 'session:start', sessionId: agent.sessionId }))
       await waitForType(browser, 'session:joined')
@@ -2349,8 +2349,8 @@ describe('AndroidAgent', () => {
       vi.spyOn(adb, 'hasSystemUpdates').mockResolvedValue(true)
       const rollback = vi.spyOn(adb, 'uninstallSystemUpdates').mockResolvedValue(undefined)
       const agent = new AndroidAgent({}, adb)
-      await agent.connect(`ws://localhost:${port}`)
-      const browser = new WebSocket(`ws://localhost:${port}`)
+      await agent.connect(`ws://127.0.0.1:${port}`)
+      const browser = new WebSocket(`ws://127.0.0.1:${port}`)
       await waitForOpen(browser)
       browser.send(JSON.stringify({ type: 'session:start', sessionId: agent.sessionId }))
       await waitForType(browser, 'session:joined')
@@ -2385,10 +2385,10 @@ describe('AndroidAgent', () => {
     it('rejects second browser joining the same session', async () => {
       const adb = mockAdb()
       const agent = new AndroidAgent({}, adb)
-      await agent.connect(`ws://localhost:${port}`)
+      await agent.connect(`ws://127.0.0.1:${port}`)
 
-      const b1 = new WebSocket(`ws://localhost:${port}`)
-      const b2 = new WebSocket(`ws://localhost:${port}`)
+      const b1 = new WebSocket(`ws://127.0.0.1:${port}`)
+      const b2 = new WebSocket(`ws://127.0.0.1:${port}`)
       await Promise.all([waitForOpen(b1), waitForOpen(b2)])
 
       b1.send(JSON.stringify({ type: 'session:start', sessionId: agent.sessionId }))
@@ -2429,9 +2429,9 @@ describe('AndroidAgent', () => {
       scrcpyStreamController = null
 
       agent = new AndroidAgent({}, mockAdb(true))
-      await agent.connect(`ws://localhost:${port}`)
+      await agent.connect(`ws://127.0.0.1:${port}`)
 
-      browser = new WebSocket(`ws://localhost:${port}`)
+      browser = new WebSocket(`ws://127.0.0.1:${port}`)
       await waitForOpen(browser)
       browser.send(JSON.stringify({ type: 'session:start', sessionId: agent.sessionId }))
       await waitForType(browser, 'session:joined')
@@ -2676,7 +2676,7 @@ describe('AndroidAgent', () => {
   describe('reconnect', () => {
     it('disconnect() sets _stopping and cancels pending reconnect timer', async () => {
       const agent = new AndroidAgent({}, mockAdb())
-      await agent.connect(`ws://localhost:${port}`)
+      await agent.connect(`ws://127.0.0.1:${port}`)
 
       internals(agent)._reconnectTimer = setTimeout(() => {}, 10000)
 
@@ -2688,7 +2688,7 @@ describe('AndroidAgent', () => {
 
     it('_scheduleReconnect() is no-op when _stopping is true', async () => {
       const agent = new AndroidAgent({}, mockAdb())
-      await agent.connect(`ws://localhost:${port}`)
+      await agent.connect(`ws://127.0.0.1:${port}`)
 
       internals(agent)._stopping = true
       internals(agent)._scheduleReconnect()
@@ -2704,7 +2704,7 @@ describe('AndroidAgent', () => {
     it('logs the close code and ping age when the relay connection drops', async () => {
       const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
       const agent = new AndroidAgent({ reconnectDelays: [60_000] }, mockAdb())
-      await agent.connect(`ws://localhost:${port}`)
+      await agent.connect(`ws://127.0.0.1:${port}`)
       internals(agent).ws!.terminate()
       await vi.waitFor(() => {
         const lines = warn.mock.calls.map((c) => String(c[0]))
@@ -2718,7 +2718,7 @@ describe('AndroidAgent', () => {
     it('reports the relay ping and socket error of the socket that closed, not an earlier one', async () => {
       const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
       const agent = new AndroidAgent({ reconnectDelays: [0] }, mockAdb())
-      await agent.connect(`ws://localhost:${port}`)
+      await agent.connect(`ws://127.0.0.1:${port}`)
       const first = internals(agent).ws!
       first.emit('ping', Buffer.alloc(0))
       first.emit('error', Object.assign(new Error('reset'), { code: 'ECONNRESET' }))
@@ -2738,7 +2738,7 @@ describe('AndroidAgent', () => {
 
     it('reconnects automatically when connection drops and relay is available', async () => {
       const agent = new AndroidAgent({ reconnectDelays: [0] }, mockAdb())
-      await agent.connect(`ws://localhost:${port}`)
+      await agent.connect(`ws://127.0.0.1:${port}`)
 
       const oldWs = internals(agent).ws!
       oldWs.terminate()
@@ -2777,9 +2777,9 @@ describe('AndroidAgent', () => {
 
       adb = mockAdb(true)
       agent = new AndroidAgent({}, adb)
-      await agent.connect(`ws://localhost:${port}`)
+      await agent.connect(`ws://127.0.0.1:${port}`)
 
-      browser = new WebSocket(`ws://localhost:${port}`)
+      browser = new WebSocket(`ws://127.0.0.1:${port}`)
       await waitForOpen(browser)
       browser.send(JSON.stringify({ type: 'session:start', sessionId: agent.sessionId }))
       await waitForType(browser, 'session:joined')
@@ -4671,7 +4671,7 @@ describe('AndroidAgent', () => {
     }
 
     async function bootDevice(): Promise<void> {
-      browser = new WebSocket(`ws://localhost:${port}`)
+      browser = new WebSocket(`ws://127.0.0.1:${port}`)
       await waitForOpen(browser)
       browser.send(JSON.stringify({ type: 'session:start', sessionId: agent.sessionId }))
       await waitForType(browser, 'session:joined')
@@ -4695,7 +4695,7 @@ describe('AndroidAgent', () => {
       adb = mockAdb(true)
       vi.spyOn(adb, 'getScreenSize').mockResolvedValue({ width: 1080, height: 2400 })
       agent = new AndroidAgent({}, adb)
-      await agent.connect(`ws://localhost:${port}`)
+      await agent.connect(`ws://127.0.0.1:${port}`)
     })
 
     afterEach(async () => {
@@ -4783,7 +4783,7 @@ describe('AndroidAgent', () => {
         grpcClipboardText = 'left by the last run'
         grpcClipboardApplyDelayMs = 150
         try {
-          browser = new WebSocket(`ws://localhost:${port}`)
+          browser = new WebSocket(`ws://127.0.0.1:${port}`)
           await waitForOpen(browser)
           browser.send(JSON.stringify({ type: 'session:start', sessionId: agent.sessionId }))
           await waitForType(browser, 'session:joined')
@@ -4800,7 +4800,7 @@ describe('AndroidAgent', () => {
 
       // Same gate as iOS: the viewer only enables the bridge when this arrives.
       it('advertises the clipboard capability all the way to the viewer', async () => {
-        browser = new WebSocket(`ws://localhost:${port}`)
+        browser = new WebSocket(`ws://127.0.0.1:${port}`)
         await waitForOpen(browser)
         browser.send(JSON.stringify({ type: 'session:start', sessionId: agent.sessionId }))
         const joined = await waitForType<SessionJoined>(browser, 'session:joined')
@@ -4811,7 +4811,7 @@ describe('AndroidAgent', () => {
       // `-wipe-data` launch flag have to arrive together. Advertising it without the flag puts a
       // control on screen that erases nothing and then disarms, which reads as "done".
       it('advertises the full-reset capability all the way to the viewer', async () => {
-        browser = new WebSocket(`ws://localhost:${port}`)
+        browser = new WebSocket(`ws://127.0.0.1:${port}`)
         await waitForOpen(browser)
         browser.send(JSON.stringify({ type: 'session:start', sessionId: agent.sessionId }))
         const joined = await waitForType<SessionJoined>(browser, 'session:joined')
@@ -4822,7 +4822,7 @@ describe('AndroidAgent', () => {
       // before the handler exists puts a control on screen that does nothing — the failure #447
       // exists to document, two tests above in this same file.
       it('advertises the network-control capability all the way to the viewer', async () => {
-        browser = new WebSocket(`ws://localhost:${port}`)
+        browser = new WebSocket(`ws://127.0.0.1:${port}`)
         await waitForOpen(browser)
         browser.send(JSON.stringify({ type: 'session:start', sessionId: agent.sessionId }))
         const joined = await waitForType<SessionJoined>(browser, 'session:joined')
@@ -5319,7 +5319,7 @@ describe('connect — error paths', () => {
   async function startServer(onConnection: (ws: WebSocket) => void): Promise<void> {
     server = new WebSocketServer({ port: 0 })
     await new Promise<void>((r) => server.once('listening', r))
-    url = `ws://localhost:${(server.address() as { port: number }).port}`
+    url = `ws://127.0.0.1:${(server.address() as { port: number }).port}`
     server.on('connection', (ws) => onConnection(ws as unknown as WebSocket))
   }
 

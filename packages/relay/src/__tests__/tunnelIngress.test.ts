@@ -277,7 +277,7 @@ describe('RelayServer tunnel listener', () => {
     const relayPort = (server.address() as net.AddressInfo).port
     const tunnelPort = (server.tunnelAddress() as net.AddressInfo).port
     await server.stop()
-    expect(await canListen(relayPort, '::')).toBe(true)
+    expect(await canListen(relayPort, '127.0.0.1')).toBe(true)
     expect(await canListen(tunnelPort, '127.0.0.1')).toBe(true)
   })
 
@@ -303,7 +303,7 @@ describe('RelayServer tunnel listener', () => {
     const server = new RelayServer({ port: relayPort, listenHost: '127.0.0.1', tunnelPort: taken })
     try {
       await expect(server.start()).rejects.toThrow(new RegExp(`${taken}.*TAPFLOW_TUNNEL_PORT`))
-      expect(await canListen(relayPort, '::')).toBe(true)
+      expect(await canListen(relayPort, '127.0.0.1')).toBe(true)
     } finally {
       await new Promise<void>((resolve) => holder.close(() => resolve()))
     }

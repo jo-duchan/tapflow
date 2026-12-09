@@ -48,7 +48,7 @@ describe('session ownership seam', () => {
   afterEach(async () => { await server.stop() })
 
   async function registerAgent(name: string, devices = 1, capabilities?: string[]) {
-    const agent = new WebSocket(`ws://localhost:${port}`)
+    const agent = new WebSocket(`ws://127.0.0.1:${port}`)
     await waitForOpen(agent)
     agent.send(JSON.stringify({
       type: 'agent:register', platform: 'ios', agentName: name,
@@ -65,7 +65,7 @@ describe('session ownership seam', () => {
    *  a third-party client does, and the relay mints one per connection — so two anonymous sockets are two
    *  owners, which is exactly today's behaviour. */
   async function browserSocket(client?: string, userId?: number) {
-    const url = new URL(`ws://localhost:${port}`)
+    const url = new URL(`ws://127.0.0.1:${port}`)
     if (client) url.searchParams.set('client', client)
     // A cookie is the only way to give a connection a *principal* here — every socket in this file is
     // otherwise a localhost connection with no auth, so all of them are `anon` and any rule keyed on the
@@ -265,7 +265,7 @@ describe('session ownership seam', () => {
     await own.start()
     const ownPort = (own.address() as { port: number }).port
 
-    const agent = new WebSocket(`ws://localhost:${ownPort}`)
+    const agent = new WebSocket(`ws://127.0.0.1:${ownPort}`)
     await waitForOpen(agent)
     agent.send(JSON.stringify({
       type: 'agent:register', platform: 'ios', agentName: 'seam-stopping',
@@ -277,7 +277,7 @@ describe('session ownership seam', () => {
     const reg = await waitForType<AgentRegistered>(agent, 'agent:registered')
     const ids = reg.registeredSessions.map((s) => s.sessionId)
 
-    const browser = new WebSocket(`ws://localhost:${ownPort}`)
+    const browser = new WebSocket(`ws://127.0.0.1:${ownPort}`)
     await waitForOpen(browser)
     for (const id of ids) {
       browser.send(JSON.stringify({ type: 'session:start', sessionId: id }))
@@ -616,7 +616,7 @@ describe('session ownership seam', () => {
       expect(maps[name]!.has(sessionId), `${name} has no entry, so clearing it proves nothing`).toBe(true)
     }
 
-    const replacement = new WebSocket(`ws://localhost:${port}`)
+    const replacement = new WebSocket(`ws://127.0.0.1:${port}`)
     await waitForOpen(replacement)
     replacement.send(JSON.stringify({
       type: 'agent:register', platform: 'ios', agentName: 'seam-evict',
@@ -661,7 +661,7 @@ describe('session ownership seam', () => {
 
     // A different name, so the rebind block finds no socket for this identity and nothing is rebound —
     // the device is then picked up by the relist loop instead.
-    const other = new WebSocket(`ws://localhost:${port}`)
+    const other = new WebSocket(`ws://127.0.0.1:${port}`)
     await waitForOpen(other)
     other.send(JSON.stringify({
       type: 'agent:register', platform: 'ios', agentName: 'seam-relist-b',

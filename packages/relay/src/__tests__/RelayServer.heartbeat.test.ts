@@ -147,7 +147,7 @@ describe('RelayServer — WebSocket heartbeat (#313)', () => {
     })
 
     it('terminates a dead agent socket and evicts its sessions (terminate → existing close cleanup)', async () => {
-      const agent = new WebSocket(`ws://localhost:${port}`)
+      const agent = new WebSocket(`ws://127.0.0.1:${port}`)
       await waitForOpen(agent)
       agent.send(JSON.stringify({ type: 'agent:register', platform: 'ios', agentName: 'DeadMac', devices: [{ id: 'devA', name: 'iPhone A', platform: 'ios', status: 'shutdown' }] }))
       await waitForMessage(agent) // agent:registered
@@ -161,7 +161,7 @@ describe('RelayServer — WebSocket heartbeat (#313)', () => {
 
       await closed // terminate() fired the close handler
 
-      const observer = new WebSocket(`ws://localhost:${port}`)
+      const observer = new WebSocket(`ws://127.0.0.1:${port}`)
       await waitForOpen(observer)
       await vi.waitFor(async () => {
         observer.send(JSON.stringify({ type: 'agents:list' }))
@@ -172,7 +172,7 @@ describe('RelayServer — WebSocket heartbeat (#313)', () => {
     })
 
     it('keeps a live agent connected across heartbeats (real auto-pong)', async () => {
-      const agent = new WebSocket(`ws://localhost:${port}`)
+      const agent = new WebSocket(`ws://127.0.0.1:${port}`)
       await waitForOpen(agent)
       agent.send(JSON.stringify({ type: 'agent:register', platform: 'ios', agentName: 'LiveMac', devices: [{ id: 'devA', name: 'iPhone A', platform: 'ios', status: 'shutdown' }] }))
       await waitForMessage(agent)
@@ -187,7 +187,7 @@ describe('RelayServer — WebSocket heartbeat (#313)', () => {
       expect(closedUnexpectedly).toBe(false)
       expect(agent.readyState).toBe(WebSocket.OPEN)
 
-      const observer = new WebSocket(`ws://localhost:${port}`)
+      const observer = new WebSocket(`ws://127.0.0.1:${port}`)
       await waitForOpen(observer)
       observer.send(JSON.stringify({ type: 'agents:list' }))
       const listed = await waitForMessage<AgentsListed>(observer)
@@ -268,7 +268,7 @@ describe('RelayServer — WebSocket heartbeat (#313)', () => {
 
     const port = () => (server.address() as { port: number }).port
     const register = async (name: string) => {
-      const ws = new WebSocket(`ws://localhost:${port()}`)
+      const ws = new WebSocket(`ws://127.0.0.1:${port()}`)
       await waitForOpen(ws)
       ws.send(JSON.stringify({ type: 'agent:register', platform: 'ios', agentName: name, devices: [{ id: 'devA', name: 'iPhone A', platform: 'ios', status: 'shutdown' }] }))
       await waitForMessage(ws) // agent:registered
@@ -305,7 +305,7 @@ describe('RelayServer — WebSocket heartbeat (#313)', () => {
     })
 
     it('logs an agent socket closing, with its name and close code', async () => {
-      const ws = new WebSocket(`ws://localhost:${(server.address() as { port: number }).port}`)
+      const ws = new WebSocket(`ws://127.0.0.1:${(server.address() as { port: number }).port}`)
       await waitForOpen(ws)
       ws.send(JSON.stringify({ type: 'agent:register', platform: 'ios', agentName: 'mac-mini', devices: [{ id: 'devA', name: 'iPhone A', platform: 'ios', status: 'shutdown' }] }))
       await waitForMessage(ws) // agent:registered
