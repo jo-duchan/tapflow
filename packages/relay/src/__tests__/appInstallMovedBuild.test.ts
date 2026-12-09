@@ -26,7 +26,7 @@ describe('app:install for a build whose data directory moved', () => {
     tmpDir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'tapflow-moved-build-')))
     uploadsDir = path.join(tmpDir, 'new-install', 'uploads')
     initDb(path.join(tmpDir, 'test.db'))
-    server = new RelayServer({ port: 0, uploadsDir })
+    server = new RelayServer({ port: 0, listenHost: '127.0.0.1', uploadsDir })
     await server.start()
     port = (server.address() as { port: number }).port
   })
@@ -50,14 +50,14 @@ describe('app:install for a build whose data directory moved', () => {
       VALUES (?, '1.0.0', '1', 'com.example.moved', ?)
     `).run(app.id, path.join(tmpDir, 'old-install', 'uploads', 'builds', name)).lastInsertRowid)
 
-    const agent = new WebSocket(`ws://localhost:${port}`)
+    const agent = new WebSocket(`ws://127.0.0.1:${port}`)
     await waitForOpen(agent)
     agent.send(JSON.stringify({
       type: 'agent:register', platform: 'ios', agentName: 'moved-build',
       devices: [{ id: 'dev-1', name: 'iPhone', platform: 'ios', status: 'booted' }],
     }))
     const sessionId = (await waitForType<AgentRegistered>(agent, 'agent:registered')).registeredSessions[0]!.sessionId
-    const browser = new WebSocket(`ws://localhost:${port}`)
+    const browser = new WebSocket(`ws://127.0.0.1:${port}`)
     await waitForOpen(browser)
     browser.send(JSON.stringify({ type: 'session:start', sessionId }))
     await waitForType(browser, 'session:joined')

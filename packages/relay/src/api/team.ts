@@ -26,6 +26,9 @@ export async function handleInvite(req: http.IncomingMessage, res: http.ServerRe
   if (!auth) return
 
   const body = await readJson<{ email?: string; role?: string }>(req)
+  // Checked again once the body is in: a request can hold its body back while the caller is demoted or
+  // removed, and the invitation would still be written. Nothing awaits between this check and the INSERT.
+  if (!requireRole(req, res, ['Admin'])) return
   const email = body.email ? normalizeEmail(body.email) : ''
   // Inviting a member would only produce a link that is refused on accept.
   if (email && isMemberEmail(email)) return json(res, 409, { error: 'Already a member' })
@@ -66,6 +69,9 @@ export async function handleUpdateMember(
   if (!auth) return
 
   const body = await readJson<{ role?: string }>(req)
+  // Checked again once the body is in, as in handleInvite: a demoted Admin must not restore their own role
+  // or change another's. Nothing awaits between this check and the UPDATE.
+  if (!requireRole(req, res, ['Admin'])) return
   if (!body.role || !['Admin', 'Developer', 'QA', 'Viewer'].includes(body.role)) {
     return json(res, 400, { error: 'Valid role required' })
   }

@@ -128,16 +128,24 @@ function correlatorOf(sf) {
   return out
 }
 
-  const proto = read('packages/protocol/src/index.ts')
-  const validatePath = 'packages/protocol/src/validate/index.ts'
-  const validateSrc = read(validatePath)
-  const sf = sourceOf(validatePath, validateSrc)
+const proto = read('packages/protocol/src/index.ts')
+const validatePath = 'packages/protocol/src/validate/index.ts'
+const validateSrc = read(validatePath)
+const sf = sourceOf(validatePath, validateSrc)
 
-  const types = correlatedRequestTypes(proto)
-  const bodies = correlatorOf(sf)
-  const unaddressed = unaddressedTypes(proto, types)
-  /** The requests a malformed payload can be answered for: they name the session the answer goes to. */
-  const addressed = types.filter((t) => !unaddressed.includes(t))
+const types = correlatedRequestTypes(proto)
+const bodies = correlatorOf(sf)
+const unaddressed = unaddressedTypes(proto, types)
+/** The requests a malformed payload can be answered for: they name the session the answer goes to. */
+const addressed = types.filter((t) => !unaddressed.includes(t))
+// Lifecycle shutdowns can receive a refusal without a caller-minted ID.
+const optionallyCorrelated = ['device:shutdown']
+const answerableRequests = [...addressed, ...optionallyCorrelated]
+
+describe('the correlated request set, derived from the protocol', () => {
+  it('keeps lifecycle shutdown correlation optional', () => {
+    expect(bodies.get('device:shutdown')?.init).toBe('requestId.optional()')
+  })
 
   it('the requests with no session are the listed ones', () => {
     expect(unaddressed.sort()).toEqual([...UNADDRESSED].sort())
@@ -179,34 +187,35 @@ function correlatorOf(sf) {
       ).toBe(false)
     })
   }
+})
 
-  // ── the three lists that must not drift apart ─────────────────────────────────────────────────
-  //
-  // A correlated browser request is refused at the door when its payload is wrong, and refusing it
-  // without answering turns a diagnosis into a caller waiting out its deadline — which for the acked
-  // inputs is worse than it sounds, since `awaitInputAck` reports silence from a never-acked session
-  // as **success** (#457). So three lists have to agree, and only one of them is derived:
-  //
-  //   1. the correlated request set, from the protocol (above)
-  //   2. `ANSWERABLE` in `protocol/src/validate/index.ts`, which decides what gets a second parse
-  //   3. `refuseMalformed` in the relay, which decides which reply each one gets
-  //
-  // Nothing else compares them: a request missing from (2) is refused with `bad-shape` and dropped, and
-  // one missing from (3) falls to a `default` that answers `input:error` — a reply whose waiter does
-  // not exist for a non-input request.
+// ── the three lists that must not drift apart ─────────────────────────────────────────────────
+//
+// A correlated browser request is refused at the door when its payload is wrong, and refusing it
+// without answering turns a diagnosis into a caller waiting out its deadline — which for the acked
+// inputs is worse than it sounds, since `awaitInputAck` reports silence from a never-acked session
+// as **success** (#457). So three lists have to agree, and only one of them is derived:
+//
+//   1. the required request set from the protocol plus optional lifecycle shutdown
+//   2. `ANSWERABLE` in `protocol/src/validate/index.ts`, which decides what gets a second parse
+//   3. `refuseMalformed` in the relay, which decides which reply each one gets
+//
+// Nothing else compares them: a request missing from (2) is refused with `bad-shape` and dropped, and
+// one missing from (3) falls to a `default` that answers `input:error` — a reply whose waiter does
+// not exist for a non-input request.
 
-  /** The literal keys of the `ANSWERABLE` map. */
-  function answerableTypes(src) {
-    const body = src.match(/const ANSWERABLE = \{([\s\S]*?)\n\} as const/)
-    expect(body, 'ANSWERABLE is gone from protocol/src/validate').not.toBeNull()
-    return new Set([...body[1].matchAll(/^\s*'([^']+)':/gm)].map((m) => m[1]))
-  }
+/** The literal keys of the `ANSWERABLE` map. */
+function answerableTypes(src) {
+  const body = src.match(/const ANSWERABLE = \{([\s\S]*?)\n\} as const/)
+  expect(body, 'ANSWERABLE is gone from protocol/src/validate').not.toBeNull()
+  return new Set([...body[1].matchAll(/^\s*'([^']+)':/gm)].map((m) => m[1]))
+}
 
 /**
  * Which reply each answerable request must be refused with.
  *
  * **Listed, where the keys above are derived, and the asymmetry is the point.** The set of answerable
- * requests is a fact about the protocol and derives from it; *which reply answers which request* is a
+ * requests follows required correlation plus the explicit lifecycle exception; *which reply answers which request* is a
  * fact about consumers' waiters and derives from nothing — `mcp-server` and `flow-runner` key on the
  * pair each request declares, and the naming is not uniform enough to compute (`open-url` answers
  * `open-url:error`, not `open-url-error`; both clipboard requests answer one `clipboard:error`; the
@@ -214,21 +223,23 @@ function correlatorOf(sf) {
  * wrong reply, and the two assertions below need both.
  */
 const EXPECTED_REPLY = {
-  'device:boot': 'device:boot-error',
-  'app:install': 'app:install-error',
-  'app:launch': 'app:launch-error',
-  'app:clear-state': 'app:clear-state-error',
-  'device:keyboard-set': 'device:keyboard-set-error',
-  'device:run-reset': 'device:run-reset-error',
-  'open-url': 'open-url:error',
-  'input:type': 'input:type-error',
-  'clipboard:read': 'clipboard:error',
-  'clipboard:write': 'clipboard:error',
-  'network:set': 'network:error',
-  'input:touch:end': 'input:error',
-  'input:pinch:end': 'input:error',
-  'input:key': 'input:error',
-  'input:button': 'input:error',
+'device:boot': 'device:boot-error',
+'device:shutdown': 'device:shutdown-error',
+'app:install': 'app:install-error',
+'app:launch': 'app:launch-error',
+'app:clear-state': 'app:clear-state-error',
+'device:keyboard-set': 'device:keyboard-set-error',
+'device:run-reset': 'device:run-reset-error',
+'capture:observe': 'capture:observe-error',
+'open-url': 'open-url:error',
+'input:type': 'input:type-error',
+'clipboard:read': 'clipboard:error',
+'clipboard:write': 'clipboard:error',
+'network:set': 'network:error',
+'input:touch:end': 'input:error',
+'input:pinch:end': 'input:error',
+'input:key': 'input:error',
+'input:button': 'input:error',
 }
 
 describe('every correlated browser request is gated at the relay door', () => {
@@ -262,8 +273,8 @@ describe('every correlated browser request is gated at the relay door', () => {
 
   it('every correlated request can be answered when its payload is refused', () => {
     const answerable = answerableTypes(validateSrc)
-    expect([...addressed].filter((t) => !answerable.has(t)).sort()).toEqual([])
-    expect([...answerable].filter((t) => !addressed.includes(t)).sort()).toEqual([])
+    expect([...answerableRequests].filter((t) => !answerable.has(t)).sort()).toEqual([])
+    expect([...answerable].filter((t) => !answerableRequests.includes(t)).sort()).toEqual([])
   })
 
   it('each request is refused with the reply its own waiter reads', () => {
@@ -271,7 +282,7 @@ describe('every correlated browser request is gated at the relay door', () => {
     // The `default` arm covers whatever has no case of its own; it must be the input reply, since that
     // is the only one shared by more than one request without being named.
     expect(replies.get('*'), 'refuseMalformed has no default arm').toBe('input:error')
-    for (const type of addressed) {
+    for (const type of answerableRequests) {
       expect(replies.get(type) ?? replies.get('*'), `${type} is refused with the wrong reply`)
         .toBe(EXPECTED_REPLY[type])
     }
@@ -281,8 +292,8 @@ describe('every correlated browser request is gated at the relay door', () => {
   })
 
   it('the reply table covers exactly the correlated set', () => {
-    expect([...addressed].filter((t) => !(t in EXPECTED_REPLY)).sort()).toEqual([])
-    expect(Object.keys(EXPECTED_REPLY).filter((t) => !addressed.includes(t)).sort()).toEqual([])
+    expect([...answerableRequests].filter((t) => !(t in EXPECTED_REPLY)).sort()).toEqual([])
+    expect(Object.keys(EXPECTED_REPLY).filter((t) => !answerableRequests.includes(t)).sort()).toEqual([])
   })
 
   it('the shared constants carry the non-empty half', () => {

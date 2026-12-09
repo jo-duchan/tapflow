@@ -33,7 +33,7 @@ describe('agent:devices (#1085)', () => {
   })
 
   beforeEach(async () => {
-    server = new RelayServer({ port: 0 })
+    server = new RelayServer({ port: 0, listenHost: '127.0.0.1' })
     await server.start()
     port = (server.address() as { port: number }).port
   })
@@ -44,7 +44,7 @@ describe('agent:devices (#1085)', () => {
   const DEV_B: DeviceReport = { id: 'devB', name: 'iPhone B', platform: 'ios', status: 'shutdown', osVersion: 'iOS 18.6' }
 
   async function open(userId?: number) {
-    const ws = new WebSocket(`ws://localhost:${port}`, userId
+    const ws = new WebSocket(`ws://127.0.0.1:${port}`, userId
       ? { headers: { Cookie: `tapflow_token=${signJwt({ userId, email: `u${userId}@example.com`, role: 'QA' })}` } }
       : {})
     await waitForOpen(ws)
@@ -78,7 +78,7 @@ describe('agent:devices (#1085)', () => {
 
   it('tells the agent it may send updates', async () => {
     const { reply } = await register([DEV_A])
-    expect(reply.features).toEqual(['device-updates'])
+    expect(reply.features).toEqual(['device-updates', 'touch-landings', 'app-logs', 'app-log-watch'])
   })
 
   // The case the feature exists for: a Mac with nothing on it yet. No session holds the agent's identity, so the

@@ -228,6 +228,8 @@ describe('XCUITreeReader', () => {
     const read = await reader.readWithTurn('udid-A', 'com.app')
     expect(read.interfaceTurn).toBe(270)
     expect(read.elements.length).toBeGreaterThan(0)
+    // #1196: the aspect of the window the frames were divided by goes out with them.
+    expect(read.aspect).toBeGreaterThan(0)
     expect(await reader.read('udid-A', 'com.app')).toEqual(read.elements)
   })
 
@@ -235,7 +237,7 @@ describe('XCUITreeReader', () => {
     const reader = new XCUITreeReader(setup())
     fetchMock.mockImplementation(async (url: string) =>
       url.includes('/tree') ? ({ ok: true, text: async () => 'TAPFLOW_INTERFACE_ORIENTATION 0\nNo matches found for Application' } as Response) : healthy(url))
-    await expect(reader.readWithTurn('udid-A', 'com.app')).rejects.toThrow(/unexpected response/)
+    await expect(reader.readWithTurn('udid-A', 'com.app')).rejects.toThrow(/not readable yet/)
   })
 
   it('rejects a garbage body instead of returning an empty tree', async () => {
@@ -243,7 +245,7 @@ describe('XCUITreeReader', () => {
       url.includes('/health') ? healthy(url) : ({ ok: true, text: async () => '<html>error</html>' } as Response),
     )
     const reader = new XCUITreeReader(setup())
-    await expect(reader.read('udid-A', 'com.app')).rejects.toThrow(/unexpected response/)
+    await expect(reader.read('udid-A', 'com.app')).rejects.toThrow(/not readable yet/)
     reader.stop()
   })
 

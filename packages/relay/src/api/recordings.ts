@@ -1,5 +1,6 @@
 import http from 'http'
 import fs from 'fs'
+import { pipeline } from 'stream'
 import { pipeUpload, unlinkSafe, StorageFullError } from '../lib/uploads.js'
 import path from 'path'
 import { randomUUID } from 'crypto'
@@ -33,7 +34,18 @@ export function handleUploadRecording(
 
   const u = new URL(req.url ?? '/', 'http://x')
   const sessionId = u.searchParams.get('sessionId') ?? null
-  const buildId = u.searchParams.get('buildId') ? Number(u.searchParams.get('buildId')) : null
+  // Validate buildId before anything is written: a non-integer or a negative one is a bad request,
+  // and an unknown id must not reach the INSERT — the foreign key would fail there, answering 500
+  // and leaving the file on disk with no row naming it. 0 is a valid id and continues to the lookup.
+  const buildIdParam = u.searchParams.get('buildId')
+  let buildId: number | null = null
+  if (buildIdParam) {
+    const parsed = Number(buildIdParam)
+    if (!Number.isInteger(parsed) || parsed < 0) return json(res, 400, { error: 'Invalid buildId' })
+    buildId = parsed
+    const build = getDb().prepare('SELECT id FROM builds WHERE id = ?').get(buildId) as { id: number } | undefined
+    if (!build) return json(res, 404, { error: 'Build not found' })
+  }
 
   fs.mkdirSync(recordingsDir, { recursive: true })
 
@@ -76,6 +88,9 @@ export function handleUploadRecording(
       })
       .catch((err: unknown) => {
         if (err instanceof StorageFullError) return json(res, 507, { error: err.message })
+        // The file is on disk but the row is not (e.g. the build was deleted after the check
+        // above): remove it, as the oversize path does, so a failed upload leaves nothing behind.
+        unlinkSafe(filePath, 'failed recording upload')
         res.writeHead(500); res.end('Write failed')
       })
   })
@@ -150,7 +165,9 @@ export function handleDownloadRecording(
 
   if (!row) { res.writeHead(404); res.end('Not found'); return }
 
-  if (new Date(row.expires_at).getTime() < Date.now()) {
+  // `expires_at` is UTC in SQLite's `YYYY-MM-DD HH:MM:SS` form. `new Date` would read that as the host's
+  // local time, and expire a recording hours early east of UTC, and late west of it.
+  if (Date.parse(`${row.expires_at.replace(' ', 'T')}Z`) < Date.now()) {
     db.prepare(`DELETE FROM recordings WHERE filename = ?`).run(filename)
     fs.unlink(path.join(recordingsDir, filename), () => {})
     res.writeHead(404); res.end('Expired'); return
@@ -168,7 +185,8 @@ export function handleDownloadRecording(
     'Content-Length': stat.size,
     'Content-Disposition': `attachment; filename="${filename}"`,
   })
-  fs.createReadStream(filePath).pipe(res)
+  // .pipe() does not pass a read error on: a file purged or unreadable after the stat would crash the relay.
+  pipeline(fs.createReadStream(filePath), res, () => {})
 }
 
 export function purgeExpiredRecordings(recordingsDir: string): void {

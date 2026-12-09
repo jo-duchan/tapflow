@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
-import { SessionManager } from '../SessionManager'
+import { SessionManager, parseIdleTimeoutMs } from '../SessionManager'
 import type { WebSocket } from 'ws'
 
 // `readyState` matters: `list()` leaves out sessions whose agent socket is closed, because those
@@ -606,5 +606,50 @@ describe('SessionManager', () => {
       expect(sm.list('asker', () => true, IDLE_MAC)).toHaveLength(1)
       expect(sm.list('asker', () => true, IDLE_MAC)[0]!.devices[0]!.sessionId).toBe(id)
     })
+  })
+})
+describe('parseIdleTimeoutMs', () => {
+  const defaultTimeoutMs = 5 * 60 * 1000
+
+  it('returns the default timeout without warning when unset or blank', () => {
+    const logger = { warn: vi.fn() }
+
+    expect(parseIdleTimeoutMs(undefined, logger)).toBe(defaultTimeoutMs)
+    expect(parseIdleTimeoutMs('', logger)).toBe(defaultTimeoutMs)
+    expect(parseIdleTimeoutMs('   ', logger)).toBe(defaultTimeoutMs)
+    expect(logger.warn).not.toHaveBeenCalled()
+  })
+
+  it('parses valid non-negative integer strings without warning', () => {
+    const logger = { warn: vi.fn() }
+
+    expect(parseIdleTimeoutMs('0', logger)).toBe(0)
+    expect(parseIdleTimeoutMs('120000', logger)).toBe(120000)
+    expect(parseIdleTimeoutMs(' 60000 ', logger)).toBe(60000)
+    expect(parseIdleTimeoutMs('2147483647', logger)).toBe(2147483647)
+    expect(logger.warn).not.toHaveBeenCalled()
+  })
+
+  it('logs a warning naming IDLE_TIMEOUT_MS and falls back to default for invalid or out-of-range values', () => {
+    for (const invalid of ['5m', 'five', '-1', '-500', '1.5', '2147483648', '3000000000', '2147483647e1', 'Infinity', 'NaN']) {
+      const logger = { warn: vi.fn() }
+
+      expect(parseIdleTimeoutMs(invalid, logger)).toBe(defaultTimeoutMs)
+      expect(logger.warn).toHaveBeenCalledTimes(1)
+      expect(logger.warn).toHaveBeenCalledWith(expect.stringContaining('IDLE_TIMEOUT_MS'))
+    }
+  })
+
+  it('reads IDLE_TIMEOUT_MS when a SessionManager is built, not when the module is imported (#1348)', () => {
+    // config.ts loads the data directory's .env after the relay's modules are imported, so a value set now is
+    // what a .env entry looks like to this module.
+    vi.stubEnv('IDLE_TIMEOUT_MS', '120000')
+    try {
+      const idleTimeoutMs = (sm: SessionManager) => (sm as unknown as { idleTimeoutMs: number }).idleTimeoutMs
+      expect(idleTimeoutMs(new SessionManager())).toBe(120000)
+      expect(idleTimeoutMs(new SessionManager({ idleTimeoutMs: 5000 }))).toBe(5000)
+    } finally {
+      vi.unstubAllEnvs()
+    }
   })
 })

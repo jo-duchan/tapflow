@@ -1,45 +1,52 @@
 ---
 title: Backups & uptime
-description: Back up the relay's data directory (Litestream for SQLite), and keep the relay running with PM2 on a Mac or systemd on Linux.
+description: "Back up the relay's data directory so you can restore it on another host or go back after an upgrade (Litestream for the SQLite database), upgrade tapflow, and keep the relay running with PM2 on a Mac or systemd on Linux."
 ---
 
 # Backups & uptime
 
-Back up the relay's data, and have the relay come back on its own after a reboot or a crash.
+The relay keeps every account, token, build and run record in one data directory. Back it up, and you can restore the relay on another host or go back after an upgrade. To have the relay start again on its own after a reboot or a crash, run it under PM2 on a Mac or systemd on Linux.
 
-## Backup
+## Backup {#backup}
 
-The relay keeps its durable state under the resolved data directory — `~/.tapflow/data/` on a default install, or `<install>/.tapflow/data/` for one that lives in its own folder from an earlier version. `tapflow start` and `tapflow relay start` print the directory they resolved; `TAPFLOW_DATA_DIR` overrides `local.dataDir`. Back that directory up before OS upgrades, relay migration, or any long-running team pilot.
+The data directory is `~/.tapflow/data` on a default install. If an earlier version of tapflow made the install inside another directory, such as an app repository, the data directory is `<install>/.tapflow/data` ([Which install a command uses](/operate/configure#which-install-a-command-uses)), and `TAPFLOW_DATA_DIR` or `local.dataDir` moves it elsewhere. To be sure, read the `Data  →` line that `tapflow start` and `tapflow relay start` print. In Docker it is the volume ([Deploy with Docker](/operate/docker#data-volume)).
 
-If you are upgrading from a version that stored state in `.tapflow-data/`, nothing breaks: a pinned `local.dataDir` is honored and a config-less install keeps reading the existing `.tapflow-data/`. Stop the relay and run `tapflow migrate data-dir` once to adopt the unified layout: it atomically renames `.tapflow-data/` → `.tapflow/data/` (no copy, no data loss), repoints `local.dataDir` when it pinned the old default, and updates `.gitignore`.
+Back the directory up before an OS upgrade, a tapflow upgrade or a move to another host. Either stop the relay and copy the whole directory, or replicate the database with Litestream while the relay runs ([below](#recommended-litestream-for-sqlite)) and back up the other files separately.
 
-The paths below are inside that data directory — the one on the `Data →` line `tapflow start` prints.
-
-Important paths:
-
-| Path | Why it matters |
-|------|----------------|
-| `tapflow.db` | SQLite database for accounts, apps, builds, sessions, comments, tokens, and settings. |
-| `tapflow.db-wal` / `tapflow.db-shm` | SQLite WAL sidecar files. Include them in filesystem snapshots, or use Litestream so changes are captured safely. |
-| `uploads/` | Uploaded build artifacts served by the relay. |
-| `recordings/` | Session recordings uploaded through the relay. |
+| Path in the data directory | Contents |
+|---|---|
+| `tapflow.db`, `tapflow.db-wal`, `tapflow.db-shm` | The SQLite database: accounts, tokens, apps, builds, sessions, comments, flow runs and settings. Keep the three files together. |
+| `uploads/` | Uploaded builds, comment images, profile pictures and the team logo. |
+| `recordings/` | Session recordings. Each one expires 72 hours after it is uploaded. The relay deletes the file in its next daily cleanup, or at once when someone tries to download it after it expired. |
 | `run-screenshots/` | Screenshots in flow run records: the screen a flow failed on, and a passed flow's last screen. |
-| `run-videos/` | Flow run videos. They are large and deleted by the retention policy, so backing them up is optional. Restore without them and the relay marks each missing video as no longer kept on its next start. |
-| `.env` and `jwt-secret` | Relay secrets. Keep them private and restore them with the data directory so existing sessions and integrations keep working. |
+| `run-videos/` | Flow run videos. They are large and deleted by the retention policy, so backing them up is optional. |
+| `tls/` | With a [certificate from your DNS account](/operate/https#dns-auto-issue): the Let's Encrypt account and the certificate. Without it, the relay gets a new certificate at the next start. An [existing certificate](/operate/https#import-cert) is not here. |
+| `.env` | Secrets you added, such as a DNS provider's token, the SMTP password, the tunnel secret or webhook secrets. |
+| `jwt-secret` | The key that signs dashboard logins, when `JWT_SECRET` is not set. Without it, everyone signs in again. Agent-type tokens (scope `agent`) and API-type tokens (`view, builds:write`) keep working. |
 
-### Recommended: Litestream for SQLite
+Back up these outside the data directory too:
 
-[Litestream](https://litestream.io/) is an external process; tapflow does not bundle, install, or supervise it. Litestream streams SQLite WAL changes to object storage such as AWS S3, Cloudflare R2, Backblaze B2, or any S3-compatible endpoint. It does not require tapflow schema changes or a separate database server.
+- `tapflow.config.json` in the install directory (`~/.tapflow` by default), which holds the port, the tunnel, HTTPS and the other settings.
+- Secrets you keep elsewhere, such as `/etc/tapflow/relay.env` in the [systemd setup](#systemd-linux-relay-server).
+- The certificate and key files of an [existing certificate](/operate/https#import-cert).
 
-Install Litestream on the relay host:
+### Restore {#restore}
+
+Restore the database and the files from the same backup, then start the relay. When they come from different times, the relay deletes recordings and run videos the database has no record of, and marks run videos whose file is missing as no longer kept. If you restore without `run-videos/`, every video is marked as no longer kept.
+
+### Recommended: Litestream for SQLite {#recommended-litestream-for-sqlite}
+
+[Litestream](https://litestream.io/) copies each change to the SQLite database to object storage, such as AWS S3, Cloudflare R2, Backblaze B2 or any S3-compatible service, while the relay runs. Install and run it yourself: tapflow does not include or supervise it. It covers the database only, so back up the other files with your usual file backup.
+
+Install Litestream on the relay host. On a Mac:
 
 ```sh
 brew install litestream
 ```
 
-On Linux, install the Litestream release binary for your architecture from the official releases page.
+On Linux, install the release binary for your architecture from Litestream's releases page.
 
-Create `litestream.yml` next to your tapflow config, with an absolute database path — Litestream resolves a relative one against its own working directory, which is not necessarily the install:
+Create `litestream.yml` with the absolute path of the database:
 
 ```yaml
 dbs:
@@ -51,88 +58,101 @@ dbs:
         endpoint: YOUR_S3_ENDPOINT
 ```
 
-Set the credentials required by your storage provider, then run Litestream alongside the relay:
+Set the credentials your storage provider needs, as Litestream's documentation describes, then run Litestream alongside the relay:
 
 ```sh
 litestream replicate -config litestream.yml
 ```
 
-If you use PM2, keep the relay and Litestream as separate processes so each can restart independently:
+To restore on a new host:
 
-```sh
-pm2 start tapflow --name relay -- relay start
-pm2 start litestream --name relay-backup -- replicate -config litestream.yml
-pm2 save
-```
+1. Work out the data directory: `~/.tapflow/data` by default, or the path in `TAPFLOW_DATA_DIR` or `local.dataDir` if you moved it ([Backup](#backup)). Do not start tapflow on the new host to find it: the first start creates a new, empty database there.
+2. Restore the database into it:
 
-Restore the database before starting tapflow on a new host:
+   ```sh
+   DATA_DIR=/Users/you/.tapflow/data
+   litestream restore -config litestream.yml "$DATA_DIR/tapflow.db"
+   ```
 
-```sh
-DATA_DIR=/Users/you/.tapflow/data   # ~/.tapflow/data, $TAPFLOW_HOME/data, or your TAPFLOW_DATA_DIR
-litestream restore -config litestream.yml -if-replica-exists "$DATA_DIR/tapflow.db"
-```
+3. Check that `tapflow.db` is now in the data directory.
+4. Restore the other files into the same directory from your latest file backup, leaving out `tapflow.db`, `tapflow.db-wal` and `tapflow.db-shm`, which would overwrite the database you just restored. Litestream restores the newest database, so run videos added after that file backup are marked as no longer kept ([Restore](#restore)).
+5. Start the relay.
 
-Work the directory out from those rules rather than by starting tapflow to see what it prints: the first start creates an empty `tapflow.db`, and `litestream restore` will not overwrite a database that already exists.
+## Upgrade {#upgrade}
 
-Then restore `uploads/`, `recordings/`, `run-screenshots/`, `.env`, and `jwt-secret` inside that same data directory from your file backup. Litestream protects the SQLite database only; build files, recordings, and secrets still need a normal filesystem or object-storage backup.
+On the first start after an upgrade, the relay updates its database to the new version. tapflow cannot undo that, and an older version is not made to work with the updated database. Back up the data directory first: to go back, restore that backup, not a newer Litestream copy.
 
-## PM2 (keeping the relay Mac always on)
+With tapflow installed from npm:
 
-Handles automatic restart on crash, restart on server reboot, and log management — run this on the relay Mac.
+1. Stop the relay and the agents: Ctrl+C, `pm2 stop relay` and `pm2 stop agent` under PM2, or `sudo systemctl stop tapflow-relay` under systemd.
+2. Install the new version on the relay host and on every computer that runs an agent: `npm update -g tapflow`. The relay does not check which version an agent runs, so upgrade all of them together.
+3. On each of those hosts, run `tapflow migrate`. It lists the migrations that install still needs, such as moving an older `.tapflow-data/` directory or updating the iOS network filter, and runs them ([CLI reference](/reference/cli#tapflow-migrate)). If it moves the data directory, also update settings that point at the old path, such as `TAPFLOW_DATA_DIR` or the database path in `litestream.yml`. Under [systemd](#systemd-linux-relay-server), run it as the service user, which can write to `/var/lib/tapflow`: `sudo -u tapflow env TAPFLOW_HOME=/var/lib/tapflow tapflow migrate`.
+4. Start the relay, then the agents: `pm2 start relay` and then `pm2 start agent`, if you added one, under PM2, or `sudo systemctl start tapflow-relay` under systemd.
+
+With Docker, back up the volume ([Deploy with Docker](/operate/docker#data-volume)), then change the image tag in the Compose file if you pinned a version, and run `docker compose pull` and `docker compose up -d`. You do not run `tapflow migrate` in the container: the relay updates its database as it starts. Upgrade the agents to the same version.
+
+## PM2 on a Mac {#pm2-keeping-the-relay-mac-always-on}
+
+[PM2](https://pm2.keymetrics.io/) restarts the relay after a crash and after the Mac restarts, and keeps its logs.
+
+Run the commands below from your home directory to use the default install in `~/.tapflow`, or set `TAPFLOW_HOME` to another install directory. PM2 runs tapflow in the directory you start it from, and a directory with its own `tapflow.config.json` would become the install instead ([Which install a command uses](/operate/configure#which-install-a-command-uses)). On the relay host:
 
 ```sh
 npm install -g pm2 tapflow
-```
-
-With `JWT_SECRET` in the data directory's `.env` (`~/.tapflow/data/.env` on a default install), or left unset to auto-generate, start:
-
-```sh
 pm2 start tapflow --name relay -- relay start
 pm2 save
 pm2 startup
 ```
 
-To update tapflow:
+`pm2 startup` prints a command that registers PM2 to start with the Mac. Run that command too.
+
+`relay start` starts the relay only. If the same Mac runs devices, add an agent as its own process, from the same directory:
 
 ```sh
-npm update -g tapflow
-pm2 restart relay
+pm2 start tapflow --name agent -- agent start
+pm2 save
 ```
 
-::: tip Next step
-Once the relay is running, open `http://localhost:4000` in a browser — the dashboard redirects to the setup page automatically. For headless servers, use `tapflow admin init` instead. It asks for an email and a password, so run it from a terminal rather than from a provisioning script. For your first build upload and team invitations, see [Quick Start](/get-started/quick-start#upload-your-build).
-:::
+To run Litestream under PM2 as well, keep it a separate process, so each restarts on its own:
 
-## systemd (Linux relay server)
+```sh
+pm2 start litestream --name relay-backup -- replicate -config litestream.yml
+pm2 save
+```
 
-Use systemd when the relay runs on a Linux host and you want it to start at boot, restart after crashes, and write logs to journald. Install tapflow globally first:
+To upgrade, follow [Upgrade](#upgrade).
+
+## systemd on Linux {#systemd-linux-relay-server}
+
+systemd starts the relay at boot, restarts it after a crash and writes its logs to journald. Install tapflow globally first:
 
 ```sh
 npm install -g tapflow
 ```
 
-Create a dedicated user and data directory:
+Create a dedicated user with its home at `/var/lib/tapflow`. The unit below sets `TAPFLOW_HOME` to the same path, which makes it the install directory:
 
 ```sh
 sudo useradd --system --create-home --home-dir /var/lib/tapflow --shell /usr/sbin/nologin tapflow
-sudo mkdir -p /etc/tapflow /var/lib/tapflow/.tapflow/data
-sudo chown -R tapflow:tapflow /var/lib/tapflow
+sudo mkdir -p /etc/tapflow
 ```
 
-Put relay secrets in `/etc/tapflow/relay.env`. The existing [JWT_SECRET](/operate/configure#jwt-secret) section also describes the `.env` convention that the relay reads directly from its data directory:
+Put the relay's environment, including its secrets, in `/etc/tapflow/relay.env`:
 
 ```ini
-TAPFLOW_DATA_DIR=/var/lib/tapflow/.tapflow/data
 JWT_SECRET=YOUR_JWT_SECRET
 ```
 
-`TAPFLOW_HOME` alone would put the data in `/var/lib/tapflow/data`. `TAPFLOW_DATA_DIR` is named here anyway, so this unit matches a server set up before the install directory existed and keeps its data where it already is. To use the shorter layout on a fresh server, drop the line and change `/var/lib/tapflow/.tapflow/data` in the `mkdir` above to `/var/lib/tapflow/data`. As long as a `.tapflow/data` folder exists, even an empty one, the relay treats it as existing data and keeps using it.
-
-Generate `JWT_SECRET` with `openssl rand -hex 32`, then keep `/etc/tapflow/relay.env` readable only by root:
+Generate `JWT_SECRET` with `openssl rand -hex 32` ([JWT_SECRET](/operate/configure#jwt-secret)), then make the file readable only by root:
 
 ```sh
 sudo chmod 600 /etc/tapflow/relay.env
 ```
+
+Where the data goes depends on the server:
+
+- **A new server**: the relay keeps its data in `/var/lib/tapflow/data` and creates it on the first start. Do not create `/var/lib/tapflow/.tapflow/data`: inside the install directory, the relay uses that directory whenever it exists, even empty.
+- **A server set up with an older version of tapflow**, which keeps its data in `/var/lib/tapflow/.tapflow/data`: add `TAPFLOW_DATA_DIR=/var/lib/tapflow/.tapflow/data` to `relay.env`, so the data stays where it is.
 
 Create `/etc/systemd/system/tapflow-relay.service`:
 
@@ -162,45 +182,33 @@ ReadWritePaths=/var/lib/tapflow
 WantedBy=multi-user.target
 ```
 
-The hardening directives keep the filesystem read-only except for
-`/var/lib/tapflow`, which contains the `TAPFLOW_DATA_DIR` set above. The relay
-writes nowhere else, so nothing further needs opening — but if you move
-`TAPFLOW_DATA_DIR`, add its new path to `ReadWritePaths` too.
+What the unit's settings mean:
 
-With one exception: `ProtectHome=true` makes `/home`, `/root` and `/run/user`
-unreachable outright, and `ReadWritePaths` cannot open a path back up inside
-them. A data directory in any of those is invisible to the service no matter
-what you list. Keep it elsewhere, or switch to `ProtectHome=read-only`. This is
-also why the `tapflow` user is given a home in `/var/lib/tapflow` above rather
-than under `/home`.
+- **Read-only filesystem.** The hardening directives make the filesystem read-only except for `/var/lib/tapflow`, which holds the data directory. If you move the data directory with `TAPFLOW_DATA_DIR`, add the new path to `ReadWritePaths` too.
+- **`ProtectHome=true`.** It hides `/home`, `/root` and `/run/user` from the service, and `ReadWritePaths` cannot open a path inside them again. Keep the data directory outside them, or use `ProtectHome=read-only`.
+- **`TAPFLOW_HOME`.** It makes `/var/lib/tapflow` the install directory, so put `tapflow.config.json` there to change the port or other settings. Set the same variable in your shell when you run `tapflow` commands by hand. Without it, they use the default install in your home directory.
 
-Place `tapflow.config.json` in `/var/lib/tapflow` if you need to customize the port or other settings, because `TAPFLOW_HOME` above makes that the install directory. Set the same variable in your own shell before running `tapflow` commands by hand, or they will read the default install in your home directory instead of the service's.
-
-Run a smoke test before enabling the service, so a problem arrives as a message
-you can read instead of a unit that restarts every five seconds. `systemd-run`
-applies the same sandbox the unit will, which a plain `sudo -u tapflow` would
-not — the directives above are what most often turn out to be the problem:
+Before you enable the service, start the relay once inside the same sandbox, so a failure shows its message here instead of a restart loop. Use `systemd-run`, not `sudo -u tapflow`, which skips the sandbox. The command below matches the unit above; if you changed the unit's paths or protection settings, change them here too:
 
 ```sh
-sudo systemd-run --pty --unit=tapflow-smoke   --property=User=tapflow --property=Group=tapflow   --property=WorkingDirectory=/var/lib/tapflow   --property=Environment=TAPFLOW_HOME=/var/lib/tapflow   --property=EnvironmentFile=/etc/tapflow/relay.env   --property=NoNewPrivileges=true   --property=ProtectSystem=strict   --property=ProtectHome=true   --property=PrivateTmp=true   --property=ReadWritePaths=/var/lib/tapflow   /usr/bin/env tapflow relay start
+sudo systemd-run --pty --unit=tapflow-smoke \
+  --property=User=tapflow --property=Group=tapflow \
+  --property=WorkingDirectory=/var/lib/tapflow \
+  --property=Environment=TAPFLOW_HOME=/var/lib/tapflow \
+  --property=EnvironmentFile=/etc/tapflow/relay.env \
+  --property=NoNewPrivileges=true --property=ProtectSystem=strict \
+  --property=ProtectHome=true --property=PrivateTmp=true \
+  --property=ReadWritePaths=/var/lib/tapflow \
+  /usr/bin/env tapflow relay start
 ```
 
-In another shell, confirm the relay answers. Give it the URL rather than relying
-on the default: `tapflow status` reads *your* configuration to find the relay,
-not the service's, so a port set in `/var/lib/tapflow/tapflow.config.json` is
-one this shell does not know about.
-
-Copy the address the command above printed on startup — `Relay : …`. `--relay`
-accepts it as-is and switches the scheme itself, so a TLS deployment needs no
-edit:
+In another shell, check that the relay answers: request `/api/v1/auth/status` at the address on the `Relay  :` line that the command above printed. On the default plain-HTTP setup:
 
 ```sh
-tapflow status --relay http://localhost:4000   # whatever `Relay :` said
+curl http://localhost:4000/api/v1/auth/status
 ```
 
-Stop the foreground relay with Ctrl-C once the status check passes.
-
-Enable and start the service:
+A JSON reply means the relay is up. On a new server it is `{"initialized":false,"canInitialize":true}`: no Admin yet. Stop the test relay with Ctrl+C, then enable and start the service:
 
 ```sh
 sudo systemctl daemon-reload
@@ -208,15 +216,18 @@ sudo systemctl enable --now tapflow-relay
 sudo systemctl status tapflow-relay
 ```
 
-View logs with:
+On a new server, create the first Admin account on this host with `tapflow admin init` ([Create the first Admin account](/operate/deployment#first-account)).
+
+View the logs with:
 
 ```sh
 journalctl -u tapflow-relay -f
 ```
 
-After updating the global package, restart the service:
+To upgrade, follow [Upgrade](#upgrade).
 
-```sh
-npm update -g tapflow
-sudo systemctl restart tapflow-relay
-```
+## Related {#related}
+
+- [Deployment options](/operate/deployment): where the relay and the agents run
+- [Configure tapflow](/operate/configure#what-lives-where): what lives in the install and data directories
+- [CLI reference](/reference/cli): `tapflow migrate` and `tapflow admin init`

@@ -1,6 +1,6 @@
 {
   "name": "tapflow",
-  "version": "0.33.0",
+  "version": "0.34.0",
   "description": "Self-hosted iOS/Android simulator streaming for the whole team",
   "keywords": [
     "ios",
@@ -54,18 +54,19 @@
     "postinstall": "node bin/postinstall.js"
   },
   "dependencies": {
-    "@clack/prompts": "^1.8.1",
+    "@clack/prompts": "^1.9.0",
     "@tapflowio/agent-core": "workspace:*",
     "@tapflowio/android-agent": "workspace:*",
     "@tapflowio/flow-runner": "workspace:*",
     "@tapflowio/ios-agent": "workspace:*",
     "@tapflowio/relay": "workspace:*",
     "cac": "^6.7.14",
-    "ws": "^8.22.2",
+    "ws": "^8.23.1",
     "zod": "^4.6.7"
   },
   "devDependencies": {
-    "@types/node": "^22.20.5",
+    "@tapflowio/protocol": "workspace:*",
+    "@types/node": "^22.20.7",
     "@types/ws": "^8.18.2",
     "tsx": "^4.23.15",
     "typescript": "^5.0.0",

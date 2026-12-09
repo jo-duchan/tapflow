@@ -112,6 +112,7 @@ vi.mock('../SimProcessTree', () => ({
 import crypto from 'crypto'
 import { WebSocket, WebSocketServer } from 'ws'
 import { RelayServer, initDb, closeDb, getDb } from '@tapflowio/relay'
+import type { AppLogWatchDeps } from '../AppLogWatch.js'
 import { IOSAgent, leanSupported, streamRestartPlan } from '../IOSAgent'
 import type { DeviceChromeLoader, ChromeData } from '../DeviceChromeLoader'
 import { ScreenCaptureStreamer } from '../ScreenCaptureStreamer'
@@ -127,11 +128,13 @@ import { TouchHelper } from '../TouchHelper'
 import { XCUITreeReader } from '../XCUITreeReader'
 import { AppObserver, type AppTouch, type AppTouchReport } from '../AppObserver'
 import { AppAccessibility } from '../AppAccessibility'
+import { DispatchLog } from '../DispatchLog'
+import { PassThrough } from 'stream'
 import { PanelState } from '../PanelState'
 import { PhysicalOrientation, type DeviceOrientation } from '../PhysicalOrientation'
 import type { GuestHelperNative } from '../GuestHelper'
 import { EventEmitter } from 'events'
-import { barrier, waitForOpen, waitForType, waitForTypeOrNull } from '@tapflowio/test-utils'
+import { barrier, waitForMessage, waitForOpen, waitForType, waitForTypeOrNull } from '@tapflowio/test-utils'
 import type { SessionJoined } from '@tapflowio/protocol'
 const MockTouchHelper = vi.mocked(TouchHelper)
 const MockAudioStreamer = vi.mocked(AudioCaptureStreamer)
@@ -205,7 +208,8 @@ function mockSimctl(booted: boolean | 'unknown' = false): SimctlWrapper {
     // Absent until L5 added the first `open-url` tests — which is why the handler had none.
     openUrl: vi.fn().mockResolvedValue(undefined),
     installApp: vi.fn().mockResolvedValue(undefined),
-    launchApp: vi.fn().mockResolvedValue(undefined),
+    launchApp: vi.fn().mockResolvedValue(null),
+    getAppExecutablePath: vi.fn().mockResolvedValue('/sim/Example.app/Example'),
     screenshot: vi.fn().mockResolvedValue(Buffer.from('png')),
     syncKeyboardsFromLanguages: vi.fn().mockResolvedValue(undefined),
     resetKeyboardLanguage: vi.fn().mockResolvedValue(undefined),
@@ -268,7 +272,7 @@ describe('IOSAgent', () => {
   })
 
   beforeEach(async () => {
-    relay = new RelayServer({ port: 0 })
+    relay = new RelayServer({ port: 0, listenHost: '127.0.0.1' })
     await relay.start()
     port = (relay.address() as { port: number }).port
   })
@@ -395,7 +399,7 @@ describe('IOSAgent', () => {
         process.env.PATH = fs.mkdtempSync(path.join(os.tmpdir(), 'tapflow-empty-path-'))
         const err = await (new IOSAgent({}, mockSimctl()) as unknown as WithInstallBuild)
           .installBuild('dev-1', archive).catch((e: unknown) => e)
-        expect(String(err)).toMatch(/아카이브 추출 실행 실패 \(unzip: ENOENT\)/)
+        expect(String(err)).toMatch(/archive extraction failed to run \(unzip: ENOENT\)/)
       })
     })
 
@@ -535,7 +539,7 @@ describe('IOSAgent', () => {
       }).catch((e: unknown) => e)
 
       expect((err as Error).message).toMatch(/not damaged/)
-      expect((err as Error).message).not.toMatch(/압축 해제 실패/)
+      expect((err as Error).message).not.toMatch(/Could not extract/)
       expect(simctl.installApp).not.toHaveBeenCalled()
       await relay.close()
     })
@@ -572,7 +576,9 @@ describe('IOSAgent', () => {
       fs.writeFileSync(path.join(src, 'readme.txt'), 'hi')
       const out = path.join(src, 'noapp.tar.gz')
       spawnSync('tar', ['-czf', out, '-C', src, 'readme.txt'])
-      await expect(agent.installBuild('dev-1', out)).rejects.toThrow(/\.app/)
+      await expect(agent.installBuild('dev-1', out)).rejects.toThrow(
+        /No \.app directory found in the archive\. Upload a \.app\.zip or \.tar\.gz that contains a \.app directory\./,
+      )
       expect(simctl.installApp).not.toHaveBeenCalled()
     })
 
@@ -582,7 +588,20 @@ describe('IOSAgent', () => {
       const src = fs.mkdtempSync(path.join(os.tmpdir(), 'tapflow-arch-bad-'))
       const out = path.join(src, 'corrupt.tar.gz')
       fs.writeFileSync(out, Buffer.from('not a real gzip stream'))
-      await expect(agent.installBuild('dev-1', out)).rejects.toThrow(/압축 해제 실패/)
+      await expect(agent.installBuild('dev-1', out)).rejects.toThrow(/Could not extract the \.tar\.gz/)
+      expect(simctl.installApp).not.toHaveBeenCalled()
+    })
+
+    it('installBuild throws a validation error on a corrupt .app.zip', async () => {
+      const simctl = mockSimctl()
+      const agent = new IOSAgent({}, simctl) as unknown as WithInstallBuild
+      const src = fs.mkdtempSync(path.join(os.tmpdir(), 'tapflow-arch-badzip-'))
+      const out = path.join(src, 'corrupt.app.zip')
+      fs.writeFileSync(out, Buffer.from('not a real zip archive'))
+      await expect(agent.installBuild('dev-1', out)).rejects.toThrow(ValidationError)
+      await expect(agent.installBuild('dev-1', out)).rejects.toThrow(
+        /Could not extract the \.app\.zip\. Upload a simulator \.app\.zip\./,
+      )
       expect(simctl.installApp).not.toHaveBeenCalled()
     })
 
@@ -603,7 +622,7 @@ describe('IOSAgent', () => {
     it('acquires on connect and releases on disconnect', async () => {
       const sleepBlocker = { acquire: vi.fn(), release: vi.fn() }
       const agent = new IOSAgent({ sleepBlocker }, mockSimctl())
-      await agent.connect(`ws://localhost:${port}`)
+      await agent.connect(`ws://127.0.0.1:${port}`)
       expect(sleepBlocker.acquire).toHaveBeenCalled()
       expect(sleepBlocker.release).not.toHaveBeenCalled()
       agent.disconnect()
@@ -616,10 +635,10 @@ describe('IOSAgent', () => {
 
     // A reconnect clears+re-registers deviceStates with touchHelper=null while the sim stays booted (IOSAgent _scheduleReconnect → initDeviceStates); input must self-heal without a fresh device:boot. These tests drive that null-helper-on-booted-sim state directly — skipping device:boot is intentional, since booting would create the helper and bypass the lazy path under test.
     async function joinBootlessSession() {
-      const browser = new WebSocket(`ws://localhost:${port}`)
+      const browser = new WebSocket(`ws://127.0.0.1:${port}`)
       await waitForOpen(browser)
       const agent = new IOSAgent({ intervalMs: 50 }, mockSimctl(true)) // sim booted, session has touchHelper=null (no device:boot)
-      await agent.connect(`ws://localhost:${port}`)
+      await agent.connect(`ws://127.0.0.1:${port}`)
       browser.send(JSON.stringify({ type: 'session:start', sessionId: agent.sessionId }))
       await waitForType(browser, 'session:joined')
       MockTouchHelper.mockClear()
@@ -699,12 +718,12 @@ describe('IOSAgent', () => {
     beforeEach(() => { MockTouchHelper.mockClear() })
 
     it('asks the helper to cancel the touch, and sends no ack', async () => {
-      const browser = new WebSocket(`ws://localhost:${port}`)
+      const browser = new WebSocket(`ws://127.0.0.1:${port}`)
       await waitForOpen(browser)
       const seen: string[] = []
       browser.on('message', (d, binary) => { if (!binary) seen.push((JSON.parse(String(d)) as { type: string }).type) })
       const agent = new IOSAgent({ intervalMs: 50 }, mockSimctl(true))
-      await agent.connect(`ws://localhost:${port}`)
+      await agent.connect(`ws://127.0.0.1:${port}`)
       browser.send(JSON.stringify({ type: 'session:start', sessionId: agent.sessionId }))
       await waitForType(browser, 'session:joined')
       browser.send(JSON.stringify({ type: 'device:boot', requestId: 'rq-cancel', sessionId: agent.sessionId, payload: { deviceId: 'dev-1' } }))
@@ -728,12 +747,12 @@ describe('IOSAgent', () => {
     afterEach(() => { touchGate.ready = () => Promise.resolve(true) })
 
     async function boot(options: { touchReadyWaitMs?: number } = {}) {
-      const browser = new WebSocket(`ws://localhost:${port}`)
+      const browser = new WebSocket(`ws://127.0.0.1:${port}`)
       await waitForOpen(browser)
       const seen: string[] = []
       browser.on('message', (d, binary) => { if (!binary) seen.push((JSON.parse(String(d)) as { type: string }).type) })
       const agent = new IOSAgent({ intervalMs: 50, ...options }, mockSimctl(true))
-      await agent.connect(`ws://localhost:${port}`)
+      await agent.connect(`ws://127.0.0.1:${port}`)
       browser.send(JSON.stringify({ type: 'session:start', sessionId: agent.sessionId }))
       await waitForType(browser, 'session:joined')
       browser.send(JSON.stringify({ type: 'device:boot', requestId: 'rq-touch', sessionId: agent.sessionId, payload: { deviceId: 'dev-1' } }))
@@ -789,11 +808,11 @@ describe('IOSAgent', () => {
 
     it.each([[false, 270], [true, undefined]] as const)('multi-panel %s → interfaceTurn %s', async (multiPanel, expected) => {
       vi.spyOn(XCUITreeReader.prototype, 'warm').mockImplementation(() => {})
-      vi.spyOn(XCUITreeReader.prototype, 'readWithTurn').mockResolvedValue({ elements: [], interfaceTurn: 270 })
-      const browser = new WebSocket(`ws://localhost:${port}`)
+      vi.spyOn(XCUITreeReader.prototype, 'readWithTurn').mockResolvedValue({ elements: [], interfaceTurn: 270, aspect: 2.17 })
+      const browser = new WebSocket(`ws://127.0.0.1:${port}`)
       await waitForOpen(browser)
       const agent = new IOSAgent({ intervalMs: 50 }, mockSimctl(true))
-      await agent.connect(`ws://localhost:${port}`)
+      await agent.connect(`ws://127.0.0.1:${port}`)
       browser.send(JSON.stringify({ type: 'session:start', sessionId: agent.sessionId, clientKind: 'flow-runner' }))
       await waitForType(browser, 'session:joined')
       browser.send(JSON.stringify({ type: 'device:boot', requestId: 'rq-tree', sessionId: agent.sessionId, payload: { deviceId: 'dev-1' } }))
@@ -807,7 +826,7 @@ describe('IOSAgent', () => {
       }
       internals.lastBundleIds.set('dev-1', 'com.app')
       if (multiPanel) internals.multiPanelDevices.add('dev-1')
-      const sent: Array<{ type: string; interfaceTurn?: number }> = []
+      const sent: Array<{ type: string; interfaceTurn?: number; aspect?: number }> = []
       const real = internals.sendMsg.bind(agent)
       internals.sendMsg = (msg) => { sent.push(msg); real(msg as never) }
       internals.handleRelayMessage({ type: 'ui:tree:request', sessionId: agent.sessionId!, requestId: 'rq-t' })
@@ -815,6 +834,8 @@ describe('IOSAgent', () => {
       const reply = sent.find((m) => m.type === 'ui:tree:response')!
       expect(reply.interfaceTurn).toBe(expected)
       if (expected === undefined) expect(reply).not.toHaveProperty('interfaceTurn')
+      // The aspect is the tree's own space, right on a multi-panel device too, where the turn is not (#1196).
+      expect(reply.aspect).toBe(2.17)
 
       agent.disconnect()
       browser.close()
@@ -827,15 +848,17 @@ describe('IOSAgent', () => {
 
     type Internals = {
       lastBundleIds: Map<string, string>
+      touchWatch: Map<string, unknown>
+      observeChains: Map<string, Promise<void>>
       handleRelayMessage(msg: { type: string; sessionId: string; requestId?: string }): void
       sendMsg(msg: { type: string }): void
     }
-    async function bootedAgent(simctl: SimctlWrapper = mockSimctl(true), boot = true) {
+    async function bootedAgent(simctl: SimctlWrapper = mockSimctl(true), boot = true, options: Partial<ConstructorParameters<typeof IOSAgent>[0]> = {}) {
       vi.spyOn(XCUITreeReader.prototype, 'warm').mockImplementation(() => {})
-      const browser = new WebSocket(`ws://localhost:${port}`)
+      const browser = new WebSocket(`ws://127.0.0.1:${port}`)
       await waitForOpen(browser)
-      const agent = new IOSAgent({ intervalMs: 50 }, simctl)
-      await agent.connect(`ws://localhost:${port}`)
+      const agent = new IOSAgent({ intervalMs: 50, ...options }, simctl)
+      await agent.connect(`ws://127.0.0.1:${port}`)
       browser.send(JSON.stringify({ type: 'session:start', sessionId: agent.sessionId, clientKind: 'dashboard' }))
       await waitForType(browser, 'session:joined')
       const internals = agent as unknown as Internals
@@ -1009,6 +1032,560 @@ describe('IOSAgent', () => {
       browser.close()
     })
 
+    // A paired touch waits up to 3 s for its verdict, reading the app's reports as it goes. An agent that disconnected in
+    // that wait read once more after it, and drained reports meant for whoever watched the device next — which is how
+    // the next test here lost its report on a loaded CI runner (main, ff03922d). The wait's sleep is held, so the watch
+    // ends inside it whatever the runner's speed, and the loop's next step is awaited rather than given time (CodeRabbit,
+    // #1247).
+    const heldSleeps = () => {
+      const pending: Array<() => void> = []
+      return { pending, touchPollSleep: () => new Promise<void>((r) => { pending.push(r) }) }
+    }
+    const wake = async (pending: Array<() => void>) => {
+      for (const r of pending.splice(0)) r()
+      // The loop's step after its sleep is a check and a call, in the microtasks this lets run.
+      await new Promise((r) => setImmediate(r))
+      await new Promise((r) => setImmediate(r))
+    }
+
+    it('reads no touch reports after its watch ended, though a verdict was still awaited', async () => {
+      const watch = vi.spyOn(AppObserver.prototype, 'watchTouches').mockResolvedValue()
+      const reports = [{ seq: 1, at: Date.now(), bundle: 'com.app', observation: { point: { x: 0.41, y: 0.52 }, moving: false } }]
+      const take = vi.spyOn(AppObserver.prototype, 'takeTouches').mockImplementation(async () => reports.splice(0).map((r) => ({ ...r, at: Date.now() })))
+      const sleeps = heldSleeps()
+      const { agent, browser, internals, sent } = await bootedAgent(mockSimctl(true), false, { touchPollSleep: sleeps.touchPollSleep })
+      internals.handleRelayMessage({ type: 'device:boot', sessionId: agent.sessionId!, requestId: 'rq-r', payload: { deviceId: 'dev-1', observed: true, touchObservations: true } } as never)
+      await vi.waitFor(() => expect(sent.some((m) => m.type === 'device:ready')).toBe(true), { timeout: 3000 })
+      internals.lastBundleIds.set('dev-1', 'com.app')
+      internals.handleRelayMessage({ type: 'input:touch:start', sessionId: agent.sessionId!, payload: { x: 0.4, y: 0.5 } } as never)
+      internals.handleRelayMessage({ type: 'input:touch:end', sessionId: agent.sessionId!, requestId: 'g1' } as never)
+      await vi.waitFor(() => expect(sent.find((m) => m.type === 'capture:touched')).toBeDefined(), { timeout: 2000 })
+      // Paired at the first read, so this sleep is the verdict's wait.
+      await vi.waitFor(() => expect(sleeps.pending.length).toBeGreaterThan(0), { timeout: 2000 })
+      agent.disconnect()
+      const after = take.mock.calls.length
+      await wake(sleeps.pending)
+      expect(take.mock.calls.length).toBe(after)
+      watch.mockRestore(); take.mockRestore()
+      browser.close()
+    })
+
+    // The first touch in an app process is reported late: 762 ms after the down on iOS 27.0, past the 500 ms the pairing
+    // used to wait (#1296). Here the reads a second after the lift still find nothing, and the report comes after them.
+    // Mutation: the wait back at 500 ms — the pairing gives up at that read and the touch is never named.
+    it('still pairs a touch report that comes a second after the lift', async () => {
+      const watch = vi.spyOn(AppObserver.prototype, 'watchTouches').mockResolvedValue()
+      const queued: AppTouchReport[] = []
+      const take = vi.spyOn(AppObserver.prototype, 'takeTouches').mockImplementation(async () => queued.splice(0))
+      const sleeps = heldSleeps()
+      let ahead = 0
+      const { agent, browser, internals, sent } = await bootedAgent(mockSimctl(true), false, {
+        touchPollSleep: sleeps.touchPollSleep, touchClock: () => Date.now() + ahead,
+      })
+      internals.handleRelayMessage({ type: 'device:boot', sessionId: agent.sessionId!, requestId: 'rq-l', payload: { deviceId: 'dev-1', observed: true, touchObservations: true } } as never)
+      await vi.waitFor(() => expect(sent.some((m) => m.type === 'device:ready')).toBe(true), { timeout: 3000 })
+      internals.lastBundleIds.set('dev-1', 'com.app')
+      const down = Date.now()
+      internals.handleRelayMessage({ type: 'input:touch:start', sessionId: agent.sessionId!, payload: { x: 0.4, y: 0.5 } } as never)
+      internals.handleRelayMessage({ type: 'input:touch:end', sessionId: agent.sessionId!, requestId: 'late' } as never)
+      await vi.waitFor(() => expect(sleeps.pending.length).toBeGreaterThan(0), { timeout: 2000 })
+      ahead = 1_000
+      await wake(sleeps.pending)
+      // Read again at a second, found nothing, and still waiting.
+      await vi.waitFor(() => expect(sleeps.pending.length).toBeGreaterThan(0), { timeout: 2000 })
+      queued.push({ seq: 1, at: down + 238, bundle: 'com.app', observation: { point: { x: 0.41, y: 0.52 }, moving: false, element: { label: 'Submit', traits: 1 } } } as AppTouchReport)
+      await wake(sleeps.pending)
+      await vi.waitFor(() => expect(sent.find((m) => m.type === 'capture:touched')).toMatchObject({ requestId: 'late', observation: { element: { label: 'Submit' } } }), { timeout: 2000 })
+      agent.disconnect()
+      await wake(sleeps.pending)
+      watch.mockRestore(); take.mockRestore()
+      browser.close()
+    })
+
+    // A pinch's down is read before it is written too: noted after, a report the app got during the write would not
+    // count the pinch as begun. Mutation: read the clock after `pinchStart` — the noted down is the later reading.
+    it('notes a pinch\'s down as read before it is written', async () => {
+      const watch = vi.spyOn(AppObserver.prototype, 'watchTouches').mockResolvedValue()
+      let ahead = 0
+      const { agent, browser, internals, sent } = await bootedAgent(mockSimctl(true), false, { touchClock: () => Date.now() + ahead })
+      internals.handleRelayMessage({ type: 'device:boot', sessionId: agent.sessionId!, requestId: 'rq-p', payload: { deviceId: 'dev-1', observed: true, touchObservations: true } } as never)
+      await vi.waitFor(() => expect(sent.some((m) => m.type === 'device:ready')).toBe(true), { timeout: 3000 })
+      const helper = MockTouchHelper.mock.results.at(-1)!.value as { pinchStart: { mockImplementationOnce: (f: () => boolean) => void } }
+      helper.pinchStart.mockImplementationOnce(() => { ahead += 1_000; return true })
+      const before = Date.now()
+      internals.handleRelayMessage({ type: 'input:pinch:start', sessionId: agent.sessionId!, payload: { f0: { x: 0.3, y: 0.5 }, f1: { x: 0.6, y: 0.5 } } } as never)
+      const down = (internals.touchWatch.get('dev-1') as { starts: Array<{ down: number }> }).starts.at(-1)!.down
+      expect(down - before).toBeLessThan(500)
+      agent.disconnect()
+      watch.mockRestore()
+      browser.close()
+    })
+
+    // An app whose main thread stalled got the first tap's touch past the skew, after a second tap at the same spot went
+    // down (CodeRabbit, #1312). Its `down` agrees with the first tap's, so it is the first's: timed by `at` instead, it is
+    // nearer the second. Mutation: fall back to `at` for any `down` that old — the second tap is named `Open`.
+    it('pairs a report the app got after a long stall by its touch time when that time is a tap\'s', async () => {
+      const watch = vi.spyOn(AppObserver.prototype, 'watchTouches').mockResolvedValue()
+      const queued: AppTouchReport[] = []
+      const take = vi.spyOn(AppObserver.prototype, 'takeTouches').mockImplementation(async () => queued.splice(0))
+      const sleeps = heldSleeps()
+      let ahead = 0
+      const { agent, browser, internals, sent } = await bootedAgent(mockSimctl(true), false, {
+        touchPollSleep: sleeps.touchPollSleep, touchClock: () => Date.now() + ahead,
+      })
+      internals.handleRelayMessage({ type: 'device:boot', sessionId: agent.sessionId!, requestId: 'rq-st', payload: { deviceId: 'dev-1', observed: true, touchObservations: true } } as never)
+      await vi.waitFor(() => expect(sent.some((m) => m.type === 'device:ready')).toBe(true), { timeout: 3000 })
+      internals.lastBundleIds.set('dev-1', 'com.app')
+      const starts = () => (internals.touchWatch.get('dev-1') as { starts: Array<{ down: number }> }).starts
+      internals.handleRelayMessage({ type: 'input:touch:start', sessionId: agent.sessionId!, payload: { x: 0.4, y: 0.5 } } as never)
+      internals.handleRelayMessage({ type: 'input:touch:end', sessionId: agent.sessionId!, requestId: 'first' } as never)
+      await vi.waitFor(() => expect(sleeps.pending.length).toBe(1), { timeout: 2000 })
+      const firstDown = starts().at(-1)!.down
+      // A second on: inside the first tap's wait.
+      ahead = 1_000
+      internals.handleRelayMessage({ type: 'input:touch:start', sessionId: agent.sessionId!, payload: { x: 0.4, y: 0.5 } } as never)
+      internals.handleRelayMessage({ type: 'input:touch:end', sessionId: agent.sessionId!, requestId: 'second' } as never)
+      await vi.waitFor(() => expect(sleeps.pending.length).toBe(2), { timeout: 2000 })
+      const secondDown = starts().at(-1)!.down
+      expect(secondDown - firstDown).toBeGreaterThanOrEqual(1_000)
+      // Touched 2 ms after the first down, got 1.6 s later, 0.6 s after the second down.
+      queued.push({ seq: 1, at: firstDown + 1_600, down: firstDown + 2, bundle: 'com.app', observation: { point: { x: 0.41, y: 0.5 }, moving: false, element: { label: 'Open', traits: 1 } } } as AppTouchReport)
+      const touched = () => (sent.filter((m) => m.type === 'capture:touched') as unknown as Array<{ requestId: string; observation: { element?: { label?: string } } }>)
+        .map((m) => [m.requestId, m.observation.element?.label])
+      await vi.waitFor(async () => { await wake(sleeps.pending); expect(touched()).toEqual([['first', 'Open']]) }, { timeout: 2000 })
+      agent.disconnect()
+      await wake(sleeps.pending)
+      watch.mockRestore(); take.mockRestore()
+      browser.close()
+    })
+
+    // The agent descheduled between writing a down and noting it: the app got the touch before the note would read the
+    // clock (CodeRabbit, #1312). The down is noted as read before the write, so the report is the gesture's own.
+    // Mutation: read the clock after the write — the report counts as from before the gesture and nothing is named.
+    it('pairs a report the app got before the agent resumed from writing the down', async () => {
+      const watch = vi.spyOn(AppObserver.prototype, 'watchTouches').mockResolvedValue()
+      const queued: AppTouchReport[] = []
+      const take = vi.spyOn(AppObserver.prototype, 'takeTouches').mockImplementation(async () => queued.splice(0))
+      const sleeps = heldSleeps()
+      let ahead = 0
+      const { agent, browser, internals, sent } = await bootedAgent(mockSimctl(true), false, {
+        touchPollSleep: sleeps.touchPollSleep, touchClock: () => Date.now() + ahead,
+      })
+      internals.handleRelayMessage({ type: 'device:boot', sessionId: agent.sessionId!, requestId: 'rq-ds', payload: { deviceId: 'dev-1', observed: true, touchObservations: true } } as never)
+      await vi.waitFor(() => expect(sent.some((m) => m.type === 'device:ready')).toBe(true), { timeout: 3000 })
+      internals.lastBundleIds.set('dev-1', 'com.app')
+      const helper = MockTouchHelper.mock.results.at(-1)!.value as { touchStart: { mockImplementationOnce: (f: () => boolean) => void } }
+      // The write takes 10 ms of the agent's time.
+      helper.touchStart.mockImplementationOnce(() => { ahead += 10; return true })
+      const before = Date.now() + ahead
+      internals.handleRelayMessage({ type: 'input:touch:start', sessionId: agent.sessionId!, payload: { x: 0.4, y: 0.5 } } as never)
+      internals.handleRelayMessage({ type: 'input:touch:end', sessionId: agent.sessionId!, requestId: 'tap' } as never)
+      await vi.waitFor(() => expect(sleeps.pending.length).toBe(1), { timeout: 2000 })
+      // Got by the app 2 ms into the write.
+      queued.push({ seq: 1, at: before + 2, down: before + 1, bundle: 'com.app', observation: { point: { x: 0.41, y: 0.5 }, moving: false, element: { label: 'Open', traits: 1 } } } as AppTouchReport)
+      await vi.waitFor(async () => {
+        await wake(sleeps.pending)
+        expect(sent.find((m) => m.type === 'capture:touched')).toMatchObject({ requestId: 'tap', observation: { element: { label: 'Open' } } })
+      }, { timeout: 2000 })
+      agent.disconnect()
+      await wake(sleeps.pending)
+      watch.mockRestore(); take.mockRestore()
+      browser.close()
+    })
+
+    // Without `down` (an app process started with an older observer), `at` cannot tell a first touch's late report from
+    // the second tap's own: CodeRabbit's sequence on #1312, `Open` from the first received after the second went down,
+    // then `Confirm`. `Open` is dropped, never the second's; it settles both taps, so `Confirm` after it is not doubted
+    // in turn and goes to the second, the one nearer it. Mutations: drop the ambiguity rule — the second tap is named
+    // `Open`; drop the settling — nothing is named (and a burst of taps there would name nothing).
+    it('names neither tap with a report timed only by when the app got it that either could own', async () => {
+      const watch = vi.spyOn(AppObserver.prototype, 'watchTouches').mockResolvedValue()
+      const queued: AppTouchReport[] = []
+      const take = vi.spyOn(AppObserver.prototype, 'takeTouches').mockImplementation(async () => queued.splice(0))
+      const sleeps = heldSleeps()
+      const { agent, browser, internals, sent } = await bootedAgent(mockSimctl(true), false, { touchPollSleep: sleeps.touchPollSleep })
+      internals.handleRelayMessage({ type: 'device:boot', sessionId: agent.sessionId!, requestId: 'rq-n', payload: { deviceId: 'dev-1', observed: true, touchObservations: true } } as never)
+      await vi.waitFor(() => expect(sent.some((m) => m.type === 'device:ready')).toBe(true), { timeout: 3000 })
+      internals.lastBundleIds.set('dev-1', 'com.app')
+      internals.handleRelayMessage({ type: 'input:touch:start', sessionId: agent.sessionId!, payload: { x: 0.4, y: 0.5 } } as never)
+      internals.handleRelayMessage({ type: 'input:touch:end', sessionId: agent.sessionId!, requestId: 'first' } as never)
+      await vi.waitFor(() => expect(sleeps.pending.length).toBe(1), { timeout: 2000 })
+      await new Promise((r) => setTimeout(r, 5))
+      internals.handleRelayMessage({ type: 'input:touch:start', sessionId: agent.sessionId!, payload: { x: 0.4, y: 0.5 } } as never)
+      internals.handleRelayMessage({ type: 'input:touch:end', sessionId: agent.sessionId!, requestId: 'second' } as never)
+      await vi.waitFor(() => expect(sleeps.pending.length).toBe(2), { timeout: 2000 })
+      const secondDown = (internals.touchWatch.get('dev-1') as { starts: Array<{ down: number }> }).starts.at(-1)!.down
+      const report = (seq: number, at: number, label: string) =>
+        ({ seq, at, bundle: 'com.app', observation: { point: { x: 0.41, y: 0.5 }, moving: false, element: { label, traits: 1 } } }) as AppTouchReport
+      queued.push(report(1, secondDown + 5, 'Open'), report(2, secondDown + 10, 'Confirm'))
+      // Each wait polls several times over what it has.
+      await vi.waitFor(async () => {
+        await wake(sleeps.pending)
+        const touched = sent.filter((m) => m.type === 'capture:touched') as unknown as Array<{ requestId: string; observation: { element?: { label?: string } } }>
+        expect(touched.map((m) => [m.requestId, m.observation.element?.label])).toEqual([['second', 'Confirm']])
+      }, { timeout: 2000 })
+      // And `Open` is gone, not waiting for either.
+      for (let k = 0; k < 3; k++) await wake(sleeps.pending)
+      expect(sent.filter((m) => m.type === 'capture:touched')).toHaveLength(1)
+      agent.disconnect()
+      await wake(sleeps.pending)
+      watch.mockRestore(); take.mockRestore()
+      browser.close()
+    })
+
+    // Three quick taps at one point, no `down`, the first two reports each received past the next tap's down. Each
+    // doubtful report settles all its gestures but the newest, whose own report may still come: the second's does,
+    // and is doubted in turn, so only the third is named, by its own (re-review of #1312). Mutation: settle the newest
+    // too — the third tap is named `Second`.
+    it('leaves the newest tap open when a doubtful report is dropped, so a later report is not given to the next tap', async () => {
+      const watch = vi.spyOn(AppObserver.prototype, 'watchTouches').mockResolvedValue()
+      const queued: AppTouchReport[] = []
+      const take = vi.spyOn(AppObserver.prototype, 'takeTouches').mockImplementation(async () => queued.splice(0))
+      const sleeps = heldSleeps()
+      const { agent, browser, internals, sent } = await bootedAgent(mockSimctl(true), false, { touchPollSleep: sleeps.touchPollSleep })
+      internals.handleRelayMessage({ type: 'device:boot', sessionId: agent.sessionId!, requestId: 'rq-n', payload: { deviceId: 'dev-1', observed: true, touchObservations: true } } as never)
+      await vi.waitFor(() => expect(sent.some((m) => m.type === 'device:ready')).toBe(true), { timeout: 3000 })
+      internals.lastBundleIds.set('dev-1', 'com.app')
+      const downs: number[] = []
+      for (const id of ['first', 'second', 'third']) {
+        if (downs.length) await new Promise((r) => setTimeout(r, 5))
+        internals.handleRelayMessage({ type: 'input:touch:start', sessionId: agent.sessionId!, payload: { x: 0.4, y: 0.5 } } as never)
+        internals.handleRelayMessage({ type: 'input:touch:end', sessionId: agent.sessionId!, requestId: id } as never)
+        downs.push((internals.touchWatch.get('dev-1') as { starts: Array<{ down: number }> }).starts.at(-1)!.down)
+      }
+      expect(downs[2]! - downs[0]!).toBeGreaterThan(5)
+      const report = (seq: number, at: number, label: string) =>
+        ({ seq, at, bundle: 'com.app', observation: { point: { x: 0.41, y: 0.5 }, moving: false, element: { label, traits: 1 } } }) as AppTouchReport
+      const touched = () => (sent.filter((m) => m.type === 'capture:touched') as unknown as Array<{ requestId: string; observation: { element?: { label?: string } } }>)
+        .map((m) => [m.requestId, m.observation.element?.label])
+      // The first's after the second went down, the second's after the third went down, the third's last.
+      queued.push(report(1, downs[1]! + 1, 'First'), report(2, downs[2]! + 1, 'Second'), report(3, downs[2]! + 3, 'Third'))
+      await vi.waitFor(async () => { await wake(sleeps.pending); expect(touched()).toEqual([['third', 'Third']]) }, { timeout: 2000 })
+      for (let k = 0; k < 3; k++) await wake(sleeps.pending)
+      expect(touched()).toEqual([['third', 'Third']])
+      agent.disconnect()
+      await wake(sleeps.pending)
+      watch.mockRestore(); take.mockRestore()
+      browser.close()
+    })
+
+    // The control: the same two taps, the first one's report in before the second went down. Paired by `at`, the first
+    // takes it, and the second's report then has one unpaired gesture behind it, not two. Mutation: count a gesture
+    // already paired as a rival — the second tap is named nothing.
+    it('names both of two quick taps by when the app got them, once the first was paired', async () => {
+      const watch = vi.spyOn(AppObserver.prototype, 'watchTouches').mockResolvedValue()
+      const queued: AppTouchReport[] = []
+      const take = vi.spyOn(AppObserver.prototype, 'takeTouches').mockImplementation(async () => queued.splice(0))
+      const sleeps = heldSleeps()
+      const { agent, browser, internals, sent } = await bootedAgent(mockSimctl(true), false, { touchPollSleep: sleeps.touchPollSleep })
+      internals.handleRelayMessage({ type: 'device:boot', sessionId: agent.sessionId!, requestId: 'rq-n', payload: { deviceId: 'dev-1', observed: true, touchObservations: true } } as never)
+      await vi.waitFor(() => expect(sent.some((m) => m.type === 'device:ready')).toBe(true), { timeout: 3000 })
+      internals.lastBundleIds.set('dev-1', 'com.app')
+      const starts = () => (internals.touchWatch.get('dev-1') as { starts: Array<{ down: number }> }).starts
+      const report = (seq: number, at: number, label: string) =>
+        ({ seq, at, bundle: 'com.app', observation: { point: { x: 0.41, y: 0.5 }, moving: false, element: { label, traits: 1 } } }) as AppTouchReport
+      const touched = () => Object.fromEntries((sent.filter((m) => m.type === 'capture:touched') as unknown as Array<{ requestId: string; observation: { element?: { label?: string } } }>)
+        .map((m) => [m.requestId, m.observation.element?.label]))
+      internals.handleRelayMessage({ type: 'input:touch:start', sessionId: agent.sessionId!, payload: { x: 0.4, y: 0.5 } } as never)
+      internals.handleRelayMessage({ type: 'input:touch:end', sessionId: agent.sessionId!, requestId: 'first' } as never)
+      await vi.waitFor(() => expect(sleeps.pending.length).toBe(1), { timeout: 2000 })
+      queued.push(report(1, starts().at(-1)!.down + 3, 'Open'))
+      await wake(sleeps.pending)
+      await vi.waitFor(() => expect(touched()).toEqual({ first: 'Open' }), { timeout: 2000 })
+      await new Promise((r) => setTimeout(r, 5))
+      internals.handleRelayMessage({ type: 'input:touch:start', sessionId: agent.sessionId!, payload: { x: 0.4, y: 0.5 } } as never)
+      internals.handleRelayMessage({ type: 'input:touch:end', sessionId: agent.sessionId!, requestId: 'second' } as never)
+      await vi.waitFor(() => expect(sleeps.pending.length).toBeGreaterThan(0), { timeout: 2000 })
+      queued.push(report(2, starts().at(-1)!.down + 3, 'Confirm'))
+      // The first tap's verdict wait sleeps beside the second's pairing wait: wake both until it is paired.
+      await vi.waitFor(async () => { await wake(sleeps.pending); expect(touched()).toEqual({ first: 'Open', second: 'Confirm' }) }, { timeout: 2000 })
+      agent.disconnect()
+      await wake(sleeps.pending)
+      watch.mockRestore(); take.mockRestore()
+      browser.close()
+    })
+
+    // The case `at` cannot decide (CodeRabbit, #1312): the first tap's report reaches the app after the second tap went
+    // down, so by `at` it is nearer the second tap and would name it. The touch's own time (`down`) says whose it is.
+    // Mutation: time reports by `at` — the second tap is named `Open` and the first nothing, or the two trade.
+    it('pairs each of two quick taps at one point with its own report by when the touch happened', async () => {
+      const watch = vi.spyOn(AppObserver.prototype, 'watchTouches').mockResolvedValue()
+      const queued: AppTouchReport[] = []
+      const take = vi.spyOn(AppObserver.prototype, 'takeTouches').mockImplementation(async () => queued.splice(0))
+      const sleeps = heldSleeps()
+      const { agent, browser, internals, sent } = await bootedAgent(mockSimctl(true), false, { touchPollSleep: sleeps.touchPollSleep })
+      internals.handleRelayMessage({ type: 'device:boot', sessionId: agent.sessionId!, requestId: 'rq-o', payload: { deviceId: 'dev-1', observed: true, touchObservations: true } } as never)
+      await vi.waitFor(() => expect(sent.some((m) => m.type === 'device:ready')).toBe(true), { timeout: 3000 })
+      internals.lastBundleIds.set('dev-1', 'com.app')
+      const starts = () => (internals.touchWatch.get('dev-1') as { starts: Array<{ down: number }> }).starts
+      internals.handleRelayMessage({ type: 'input:touch:start', sessionId: agent.sessionId!, payload: { x: 0.4, y: 0.5 } } as never)
+      internals.handleRelayMessage({ type: 'input:touch:end', sessionId: agent.sessionId!, requestId: 'first' } as never)
+      await vi.waitFor(() => expect(sleeps.pending.length).toBe(1), { timeout: 2000 })
+      const firstDown = starts().at(-1)!.down
+      await new Promise((r) => setTimeout(r, 20))
+      internals.handleRelayMessage({ type: 'input:touch:start', sessionId: agent.sessionId!, payload: { x: 0.4, y: 0.5 } } as never)
+      internals.handleRelayMessage({ type: 'input:touch:end', sessionId: agent.sessionId!, requestId: 'second' } as never)
+      await vi.waitFor(() => expect(sleeps.pending.length).toBe(2), { timeout: 2000 })
+      const secondDown = starts().at(-1)!.down
+      expect(secondDown).toBeGreaterThan(firstDown + 10)
+      const report = (seq: number, down: number, at: number, label: string) =>
+        ({ seq, at, down, bundle: 'com.app', observation: { point: { x: 0.41, y: 0.5 }, moving: false, element: { label, traits: 1 } } }) as AppTouchReport
+      // Both arrive at once, the first received just after the second tap went down.
+      queued.push(report(1, firstDown + 1, secondDown + 2, 'Open'), report(2, secondDown + 1, secondDown + 4, 'Confirm'))
+      await wake(sleeps.pending)
+      await vi.waitFor(() => expect(sent.filter((m) => m.type === 'capture:touched')).toHaveLength(2), { timeout: 2000 })
+      const touched = sent.filter((m) => m.type === 'capture:touched') as unknown as Array<{ requestId: string; observation: { element?: { label?: string } } }>
+      expect(Object.fromEntries(touched.map((m) => [m.requestId, m.observation.element?.label]))).toEqual({ first: 'Open', second: 'Confirm' })
+      agent.disconnect()
+      await wake(sleeps.pending)
+      watch.mockRestore(); take.mockRestore()
+      browser.close()
+    })
+
+    // The same two taps, the first one's report seen first by the second tap's wait, alone: the nearest-owner check is
+    // then the only thing that leaves it (review of #1312). Mutation: drop that check — the second tap is named `Open`.
+    // Timing only that check by `at` passes, and is no gap: by `at` the second tap's own start is nearer still.
+    it('leaves a late first report to the first tap when the wait of the second sees it first', async () => {
+      const watch = vi.spyOn(AppObserver.prototype, 'watchTouches').mockResolvedValue()
+      const queued: AppTouchReport[] = []
+      const take = vi.spyOn(AppObserver.prototype, 'takeTouches').mockImplementation(async () => queued.splice(0))
+      const sleeps = heldSleeps()
+      const { agent, browser, internals, sent } = await bootedAgent(mockSimctl(true), false, { touchPollSleep: sleeps.touchPollSleep })
+      internals.handleRelayMessage({ type: 'device:boot', sessionId: agent.sessionId!, requestId: 'rq-o', payload: { deviceId: 'dev-1', observed: true, touchObservations: true } } as never)
+      await vi.waitFor(() => expect(sent.some((m) => m.type === 'device:ready')).toBe(true), { timeout: 3000 })
+      internals.lastBundleIds.set('dev-1', 'com.app')
+      const starts = () => (internals.touchWatch.get('dev-1') as { starts: Array<{ down: number }> }).starts
+      internals.handleRelayMessage({ type: 'input:touch:start', sessionId: agent.sessionId!, payload: { x: 0.4, y: 0.5 } } as never)
+      internals.handleRelayMessage({ type: 'input:touch:end', sessionId: agent.sessionId!, requestId: 'first' } as never)
+      await vi.waitFor(() => expect(sleeps.pending.length).toBe(1), { timeout: 2000 })
+      const [wakeFirst] = sleeps.pending.splice(0)
+      const firstDown = starts().at(-1)!.down
+      await new Promise((r) => setTimeout(r, 20))
+      internals.handleRelayMessage({ type: 'input:touch:start', sessionId: agent.sessionId!, payload: { x: 0.4, y: 0.5 } } as never)
+      internals.handleRelayMessage({ type: 'input:touch:end', sessionId: agent.sessionId!, requestId: 'second' } as never)
+      await vi.waitFor(() => expect(sleeps.pending.length).toBe(1), { timeout: 2000 })
+      const secondDown = starts().at(-1)!.down
+      expect(secondDown).toBeGreaterThan(firstDown + 10)
+      const report = (seq: number, down: number, at: number, label: string) =>
+        ({ seq, at, down, bundle: 'com.app', observation: { point: { x: 0.41, y: 0.5 }, moving: false, element: { label, traits: 1 } } }) as AppTouchReport
+      const touched = () => Object.fromEntries((sent.filter((m) => m.type === 'capture:touched') as unknown as Array<{ requestId: string; observation: { element?: { label?: string } } }>)
+        .map((m) => [m.requestId, m.observation.element?.label]))
+      // Received just after the second tap went down, nearer it by `at`.
+      queued.push(report(1, firstDown + 1, secondDown + 2, 'Open'))
+      await wake(sleeps.pending)
+      expect(touched()).toEqual({})
+      wakeFirst!()
+      await vi.waitFor(() => expect(touched()).toEqual({ first: 'Open' }), { timeout: 2000 })
+      queued.push(report(2, secondDown + 1, secondDown + 4, 'Confirm'))
+      await wake(sleeps.pending)
+      await vi.waitFor(() => expect(touched()).toEqual({ first: 'Open', second: 'Confirm' }), { timeout: 2000 })
+      agent.disconnect()
+      await wake(sleeps.pending)
+      watch.mockRestore(); take.mockRestore()
+      browser.close()
+    })
+
+    // A report the app got before the second tap began is the first tap's, though by its touch time it is nearer the
+    // second (CodeRabbit, #1312): the second neither takes it nor keeps it from the first. The second tap's wait polls
+    // first. Mutations: let a gesture take a report received before it began — the second is named `Open`; let it count
+    // as the first's rival — nobody is named.
+    it('leaves a report the app got before a tap began to the tap before it', async () => {
+      const watch = vi.spyOn(AppObserver.prototype, 'watchTouches').mockResolvedValue()
+      const queued: AppTouchReport[] = []
+      const take = vi.spyOn(AppObserver.prototype, 'takeTouches').mockImplementation(async () => queued.splice(0))
+      const sleeps = heldSleeps()
+      const { agent, browser, internals, sent } = await bootedAgent(mockSimctl(true), false, { touchPollSleep: sleeps.touchPollSleep })
+      internals.handleRelayMessage({ type: 'device:boot', sessionId: agent.sessionId!, requestId: 'rq-o', payload: { deviceId: 'dev-1', observed: true, touchObservations: true } } as never)
+      await vi.waitFor(() => expect(sent.some((m) => m.type === 'device:ready')).toBe(true), { timeout: 3000 })
+      internals.lastBundleIds.set('dev-1', 'com.app')
+      const starts = () => (internals.touchWatch.get('dev-1') as { starts: Array<{ down: number }> }).starts
+      internals.handleRelayMessage({ type: 'input:touch:start', sessionId: agent.sessionId!, payload: { x: 0.4, y: 0.5 } } as never)
+      internals.handleRelayMessage({ type: 'input:touch:end', sessionId: agent.sessionId!, requestId: 'first' } as never)
+      await vi.waitFor(() => expect(sleeps.pending.length).toBe(1), { timeout: 2000 })
+      const [wakeFirst] = sleeps.pending.splice(0)
+      const firstDown = starts().at(-1)!.down
+      await new Promise((r) => setTimeout(r, 30))
+      internals.handleRelayMessage({ type: 'input:touch:start', sessionId: agent.sessionId!, payload: { x: 0.4, y: 0.5 } } as never)
+      internals.handleRelayMessage({ type: 'input:touch:end', sessionId: agent.sessionId!, requestId: 'second' } as never)
+      await vi.waitFor(() => expect(sleeps.pending.length).toBe(1), { timeout: 2000 })
+      const secondDown = starts().at(-1)!.down
+      expect(secondDown).toBeGreaterThan(firstDown + 20)
+      const touched = () => Object.fromEntries((sent.filter((m) => m.type === 'capture:touched') as unknown as Array<{ requestId: string; observation: { element?: { label?: string } } }>)
+        .map((m) => [m.requestId, m.observation.element?.label]))
+      // Touched 8 ms before the second tap's down, received 7 ms before it.
+      queued.push({ seq: 1, at: secondDown - 7, down: secondDown - 8, bundle: 'com.app', observation: { point: { x: 0.41, y: 0.5 }, moving: false, element: { label: 'Open', traits: 1 } } } as AppTouchReport)
+      await wake(sleeps.pending)
+      expect(touched()).toEqual({})
+      wakeFirst!()
+      await vi.waitFor(() => expect(touched()).toEqual({ first: 'Open' }), { timeout: 2000 })
+      agent.disconnect()
+      await wake(sleeps.pending)
+      watch.mockRestore(); take.mockRestore()
+      browser.close()
+    })
+
+    // A `down` that is not shortly before its `at` is a clock the observer misread: the report is paired by `at`, as an
+    // older observer's is, rather than left unpaired. Mutation: trust any `down` — no `capture:touched`.
+    it('pairs a report by when the app got it when its touch time is not plausible', async () => {
+      const watch = vi.spyOn(AppObserver.prototype, 'watchTouches').mockResolvedValue()
+      const queued: AppTouchReport[] = []
+      const take = vi.spyOn(AppObserver.prototype, 'takeTouches').mockImplementation(async () => queued.splice(0))
+      const sleeps = heldSleeps()
+      const { agent, browser, internals, sent } = await bootedAgent(mockSimctl(true), false, { touchPollSleep: sleeps.touchPollSleep })
+      internals.handleRelayMessage({ type: 'device:boot', sessionId: agent.sessionId!, requestId: 'rq-o', payload: { deviceId: 'dev-1', observed: true, touchObservations: true } } as never)
+      await vi.waitFor(() => expect(sent.some((m) => m.type === 'device:ready')).toBe(true), { timeout: 3000 })
+      internals.lastBundleIds.set('dev-1', 'com.app')
+      internals.handleRelayMessage({ type: 'input:touch:start', sessionId: agent.sessionId!, payload: { x: 0.4, y: 0.5 } } as never)
+      internals.handleRelayMessage({ type: 'input:touch:end', sessionId: agent.sessionId!, requestId: 'only' } as never)
+      await vi.waitFor(() => expect(sleeps.pending.length).toBe(1), { timeout: 2000 })
+      const down = (internals.touchWatch.get('dev-1') as { starts: Array<{ down: number }> }).starts.at(-1)!.down
+      queued.push({ seq: 1, at: down + 5, down: down - 3_600_000, bundle: 'com.app', observation: { point: { x: 0.4, y: 0.5 }, moving: false, element: { label: 'Go', traits: 1 } } } as AppTouchReport)
+      await wake(sleeps.pending)
+      await vi.waitFor(() => expect(sent.filter((m) => m.type === 'capture:touched')).toHaveLength(1), { timeout: 2000 })
+      agent.disconnect()
+      await wake(sleeps.pending)
+      watch.mockRestore(); take.mockRestore()
+      browser.close()
+    })
+
+    // The pairing's own wait, before any report came: it polls up to `TOUCH_REPORT_WAIT_MS`, and a disconnect in that
+    // wait ends it too.
+    it('stops waiting for a touch report once its watch ended', async () => {
+      const watch = vi.spyOn(AppObserver.prototype, 'watchTouches').mockResolvedValue()
+      const take = vi.spyOn(AppObserver.prototype, 'takeTouches').mockResolvedValue([])
+      const sleeps = heldSleeps()
+      const { agent, browser, internals, sent } = await bootedAgent(mockSimctl(true), false, { touchPollSleep: sleeps.touchPollSleep })
+      internals.handleRelayMessage({ type: 'device:boot', sessionId: agent.sessionId!, requestId: 'rq-p', payload: { deviceId: 'dev-1', observed: true, touchObservations: true } } as never)
+      await vi.waitFor(() => expect(sent.some((m) => m.type === 'device:ready')).toBe(true), { timeout: 3000 })
+      internals.lastBundleIds.set('dev-1', 'com.app')
+      internals.handleRelayMessage({ type: 'input:touch:start', sessionId: agent.sessionId!, payload: { x: 0.4, y: 0.5 } } as never)
+      internals.handleRelayMessage({ type: 'input:touch:end', sessionId: agent.sessionId!, requestId: 'g2' } as never)
+      // Read once, found nothing, asleep before the next read.
+      await vi.waitFor(() => expect(sleeps.pending.length).toBeGreaterThan(0), { timeout: 2000 })
+      agent.disconnect()
+      const after = take.mock.calls.length
+      await wake(sleeps.pending)
+      expect(take.mock.calls.length).toBe(after)
+      watch.mockRestore(); take.mockRestore()
+      browser.close()
+    })
+
+    // MCP Flow Capture (L6a): a device picked up running gets no boot, so `capture:observe` arms it then; the app
+    // reports touches from the flag on. Arming again keeps the watch (a gesture in flight keeps its report); off puts
+    // app accessibility back and stops the reports.
+    it('arms observation on a running device with capture:observe, without a boot, and disarms it', async () => {
+      const watch = vi.spyOn(AppObserver.prototype, 'watchTouches').mockResolvedValue()
+      const enable = vi.spyOn(AppAccessibility.prototype, 'enable').mockResolvedValue()
+      const restore = vi.spyOn(AppAccessibility.prototype, 'restore').mockResolvedValue()
+      const now = Date.now()
+      const reports = [{ seq: 1, at: now, bundle: 'com.app', observation: { point: { x: 0.41, y: 0.52 }, moving: false, element: { label: 'Login', traits: 1 } } }]
+      const take = vi.spyOn(AppObserver.prototype, 'takeTouches').mockImplementation(async () => reports.splice(0).map((r) => ({ ...r, at: Date.now() })))
+      const { agent, browser, internals, sent } = await bootedAgent(mockSimctl(true), false)
+      // Booted for nobody recorded: nothing observed.
+      internals.handleRelayMessage({ type: 'device:boot', sessionId: agent.sessionId!, requestId: 'rq-b', payload: { deviceId: 'dev-1', touchObservations: true } } as never)
+      await vi.waitFor(() => expect(sent.some((m) => m.type === 'device:ready')).toBe(true), { timeout: 3000 })
+      expect(watch).toHaveBeenLastCalledWith('dev-1', false)
+      const readies = sent.filter((m) => m.type === 'device:ready').length
+      internals.handleRelayMessage({ type: 'capture:observe', sessionId: agent.sessionId!, requestId: 'o1', payload: { on: true } } as never)
+      await vi.waitFor(() => expect(watch).toHaveBeenLastCalledWith('dev-1', true), { timeout: 2000 })
+      expect(enable).toHaveBeenCalledWith('dev-1')
+      // Not a boot: no second ready.
+      expect(sent.filter((m) => m.type === 'device:ready')).toHaveLength(readies)
+      internals.lastBundleIds.set('dev-1', 'com.app')
+      const before = internals.touchWatch.get('dev-1')
+      internals.handleRelayMessage({ type: 'capture:observe', sessionId: agent.sessionId!, requestId: 'o2', payload: { on: true } } as never)
+      await vi.waitFor(() => expect(enable).toHaveBeenCalledTimes(2), { timeout: 2000 })
+      expect(internals.touchWatch.get('dev-1')).toBe(before)
+      internals.handleRelayMessage({ type: 'input:touch:start', sessionId: agent.sessionId!, payload: { x: 0.4, y: 0.5 } } as never)
+      internals.handleRelayMessage({ type: 'input:touch:end', sessionId: agent.sessionId!, requestId: 'g1' } as never)
+      await vi.waitFor(() => expect(sent.find((m) => m.type === 'capture:touched')).toMatchObject({ requestId: 'g1', observation: { element: { label: 'Login' } } }), { timeout: 2000 })
+      internals.handleRelayMessage({ type: 'capture:observe', sessionId: agent.sessionId!, requestId: 'o3', payload: { on: false } } as never)
+      await vi.waitFor(() => expect(watch).toHaveBeenLastCalledWith('dev-1', false), { timeout: 2000 })
+      expect(restore).toHaveBeenCalledWith('dev-1')
+      expect(internals.touchWatch.has('dev-1')).toBe(false)
+      watch.mockRestore(); take.mockRestore(); enable.mockRestore(); restore.mockRestore()
+      agent.disconnect()
+      browser.close()
+    })
+
+    // Pre-PR review of L6a: an `off` right after an `on` must win, though the `on`'s app accessibility write is slower.
+    it('applies capture:observe in arrival order, so an off right after an on leaves it off', async () => {
+      const watch = vi.spyOn(AppObserver.prototype, 'watchTouches').mockResolvedValue()
+      const enable = vi.spyOn(AppAccessibility.prototype, 'enable').mockImplementation(() => new Promise((r) => setTimeout(r, 80)))
+      const restore = vi.spyOn(AppAccessibility.prototype, 'restore').mockResolvedValue()
+      const { agent, browser, internals, sent } = await bootedAgent(mockSimctl(true), false)
+      internals.handleRelayMessage({ type: 'device:boot', sessionId: agent.sessionId!, requestId: 'rq-b', payload: { deviceId: 'dev-1', touchObservations: true } } as never)
+      await vi.waitFor(() => expect(sent.some((m) => m.type === 'device:ready')).toBe(true), { timeout: 3000 })
+      internals.handleRelayMessage({ type: 'capture:observe', sessionId: agent.sessionId!, requestId: 'o1', payload: { on: true } } as never)
+      internals.handleRelayMessage({ type: 'capture:observe', sessionId: agent.sessionId!, requestId: 'o2', payload: { on: false } } as never)
+      await vi.waitFor(() => expect(restore).toHaveBeenCalled(), { timeout: 2000 })
+      await vi.waitFor(() => expect(watch).toHaveBeenLastCalledWith('dev-1', false), { timeout: 2000 })
+      await new Promise((r) => setTimeout(r, 150))
+      expect(watch).toHaveBeenLastCalledWith('dev-1', false)
+      expect(internals.touchWatch.has('dev-1')).toBe(false)
+      watch.mockRestore(); enable.mockRestore(); restore.mockRestore()
+      agent.disconnect()
+      browser.close()
+    })
+
+    // CodeRabbit, #1243: a capture:observe queued behind another runs after a newer boot has set the device. It must
+    // not turn app accessibility on with no restore to come.
+    it('sets nothing for a capture:observe that a newer boot overtook while it waited its turn', async () => {
+      const watch = vi.spyOn(AppObserver.prototype, 'watchTouches').mockResolvedValue()
+      // o1's write is held until the newer boot is ready, so o2 can only start after it (CodeRabbit, #1243: no timers).
+      let release!: () => void
+      const held = new Promise<void>((r) => { release = r })
+      const enable = vi.spyOn(AppAccessibility.prototype, 'enable').mockImplementationOnce(() => held).mockResolvedValue()
+      const restore = vi.spyOn(AppAccessibility.prototype, 'restore').mockResolvedValue()
+      const { agent, browser, internals, sent } = await bootedAgent(mockSimctl(true), false)
+      internals.handleRelayMessage({ type: 'device:boot', sessionId: agent.sessionId!, requestId: 'rq-b', payload: { deviceId: 'dev-1', touchObservations: true } } as never)
+      await vi.waitFor(() => expect(sent.some((m) => m.type === 'device:ready')).toBe(true), { timeout: 3000 })
+      internals.handleRelayMessage({ type: 'capture:observe', sessionId: agent.sessionId!, requestId: 'o1', payload: { on: true } } as never)
+      internals.handleRelayMessage({ type: 'capture:observe', sessionId: agent.sessionId!, requestId: 'o2', payload: { on: true } } as never)
+      await vi.waitFor(() => expect(enable).toHaveBeenCalledTimes(1), { timeout: 2000 })
+      internals.handleRelayMessage({ type: 'device:boot', sessionId: agent.sessionId!, requestId: 'rq-c', payload: { deviceId: 'dev-1', touchObservations: true } } as never)
+      await vi.waitFor(() => expect(sent.filter((m) => m.type === 'device:ready')).toHaveLength(2), { timeout: 3000 })
+      release()
+      await vi.waitFor(() => expect(internals.observeChains.has('dev-1')).toBe(false), { timeout: 2000 })
+      // o1 was already writing when the boot came; o2 had not started, and starts nothing.
+      expect(enable).toHaveBeenCalledTimes(1)
+      watch.mockRestore(); enable.mockRestore(); restore.mockRestore()
+      agent.disconnect()
+      browser.close()
+    })
+
+    // CodeRabbit, #1243: the touch flag is the device's. A capture:observe that went stale while it wrote must not stop
+    // the reports a newer boot's watch turned on for itself.
+    it('leaves a newer boot\'s touch reports on when a capture:observe goes stale mid-write', async () => {
+      // o1's touch-flag write is held until the newer boot is ready (CodeRabbit, #1243: no timers).
+      let slow = false
+      let release!: () => void
+      const held = new Promise<void>((r) => { release = r })
+      const watch = vi.spyOn(AppObserver.prototype, 'watchTouches').mockImplementation(() => (slow ? (slow = false, held) : Promise.resolve()))
+      const stop = vi.spyOn(AppObserver.prototype, 'stopTouches').mockResolvedValue()
+      const enable = vi.spyOn(AppAccessibility.prototype, 'enable').mockResolvedValue()
+      const restore = vi.spyOn(AppAccessibility.prototype, 'restore').mockResolvedValue()
+      const { agent, browser, internals, sent } = await bootedAgent(mockSimctl(true), false)
+      internals.handleRelayMessage({ type: 'device:boot', sessionId: agent.sessionId!, requestId: 'rq-b', payload: { deviceId: 'dev-1', touchObservations: true } } as never)
+      await vi.waitFor(() => expect(sent.some((m) => m.type === 'device:ready')).toBe(true), { timeout: 3000 })
+      slow = true
+      internals.handleRelayMessage({ type: 'capture:observe', sessionId: agent.sessionId!, requestId: 'o1', payload: { on: true } } as never)
+      await vi.waitFor(() => expect(watch).toHaveBeenLastCalledWith('dev-1', true), { timeout: 2000 })
+      stop.mockClear()
+      internals.handleRelayMessage({ type: 'device:boot', sessionId: agent.sessionId!, requestId: 'rq-c', payload: { deviceId: 'dev-1', observed: true, touchObservations: true } } as never)
+      await vi.waitFor(() => expect(sent.filter((m) => m.type === 'device:ready')).toHaveLength(2), { timeout: 3000 })
+      const newer = internals.touchWatch.get('dev-1')
+      expect(newer).toBeDefined()
+      release()
+      await vi.waitFor(() => expect(internals.observeChains.has('dev-1')).toBe(false), { timeout: 2000 })
+      expect(internals.touchWatch.get('dev-1')).toBe(newer)
+      expect(internals.touchWatch.has('dev-1')).toBe(true)
+      expect(stop.mock.calls.filter(([id]) => id === 'dev-1').length).toBe(0)
+      watch.mockRestore(); stop.mockRestore(); enable.mockRestore(); restore.mockRestore()
+      agent.disconnect()
+      browser.close()
+    })
+
     // Correctness review: two pairings in flight lost a report to the list one replaced under the other; and of two
     // reports at one spot the first, not the nearest in time, was taken.
     it('pairs overlapping gestures each with its own report, the nearest in time at the same spot', async () => {
@@ -1022,12 +1599,13 @@ describe('IOSAgent', () => {
       const report = (seq: number, at: number, moving: boolean): AppTouch => ({ seq, at, bundle: 'com.app', observation: { point: { x: 0.4, y: 0.5 }, moving } })
       // The first gesture finds nothing at first and keeps asking; both reports arrive while it does, each at its own
       // gesture's moment, so whichever pairing runs first takes its own.
-      const t1 = Date.now()
       internals.handleRelayMessage({ type: 'input:touch:start', sessionId: agent.sessionId!, payload: { x: 0.4, y: 0.5 } } as never)
+      const t1 = Date.now()
       internals.handleRelayMessage({ type: 'input:touch:end', sessionId: agent.sessionId!, requestId: 'g1' } as never)
       await new Promise((r) => setTimeout(r, 200))
-      const t2 = Date.now()
       internals.handleRelayMessage({ type: 'input:touch:start', sessionId: agent.sessionId!, payload: { x: 0.4, y: 0.5 } } as never)
+      // After the down: the app gets a touch after it happens, and a report from before a gesture began is not its own.
+      const t2 = Date.now()
       // The first gesture's report first: taking the first report at the point would give it to the second gesture.
       queue.push([report(1, t1, false), report(2, t2, true)])
       internals.handleRelayMessage({ type: 'input:touch:end', sessionId: agent.sessionId!, requestId: 'g2' } as never)
@@ -1049,13 +1627,14 @@ describe('IOSAgent', () => {
       await vi.waitFor(() => expect(sent.some((m) => m.type === 'device:ready')).toBe(true), { timeout: 3000 })
       internals.lastBundleIds.set('dev-1', 'com.app')
       const down = (seq: number, at: number, tapCount: number): AppTouch => ({ seq, at, bundle: 'com.app', observation: { point: { x: 0.4, y: 0.5 }, moving: false, tapCount } })
-      const t1 = Date.now()
       internals.handleRelayMessage({ type: 'input:touch:start', sessionId: agent.sessionId!, payload: { x: 0.4, y: 0.5 } } as never)
+      const t1 = Date.now()
       queue.push([down(1, t1, 1)])
       internals.handleRelayMessage({ type: 'input:touch:end', sessionId: agent.sessionId!, requestId: 'g1' } as never)
       await new Promise((r) => setTimeout(r, 150))
-      const t2 = Date.now()
       internals.handleRelayMessage({ type: 'input:touch:start', sessionId: agent.sessionId!, payload: { x: 0.4, y: 0.5 } } as never)
+      // After the down: the app gets a touch after it happens, and a report from before a gesture began is not its own.
+      const t2 = Date.now()
       queue.push([down(2, t2, 2)])
       internals.handleRelayMessage({ type: 'input:touch:end', sessionId: agent.sessionId!, requestId: 'g2' } as never)
       await vi.waitFor(() => expect(sent.filter((m) => m.type === 'capture:touched')).toHaveLength(2), { timeout: 2000 })
@@ -1098,8 +1677,9 @@ describe('IOSAgent', () => {
       internals.handleRelayMessage({ type: 'input:touch:end', sessionId: agent.sessionId!, requestId: 'g1' } as never)
       await vi.waitFor(() => expect(calls).toBe(1))
       await boot(2)
-      const t2 = Date.now()
       internals.handleRelayMessage({ type: 'input:touch:start', sessionId: agent.sessionId!, payload: { x: 0.4, y: 0.5 } } as never)
+      // After the down: the app gets a touch after it happens, and a report from before a gesture began is not its own.
+      const t2 = Date.now()
       internals.handleRelayMessage({ type: 'input:touch:end', sessionId: agent.sessionId!, requestId: 'g2' } as never)
       // The first gesture's take comes back now, with the report of the second.
       release([{ seq: 1, at: t2, bundle: 'com.app', observation: { point: { x: 0.4, y: 0.5 }, moving: false } }])
@@ -1132,13 +1712,14 @@ describe('IOSAgent', () => {
         internals.lastBundleIds.set('dev-1', 'com.app')
       }
       await boot(1)
-      t1 = Date.now()
       internals.handleRelayMessage({ type: 'input:touch:start', sessionId: agent.sessionId!, payload: { x: 0.9, y: 0.9 } } as never)
+      t1 = Date.now()
       internals.handleRelayMessage({ type: 'input:touch:end', sessionId: agent.sessionId!, requestId: 'g1' } as never)
       await vi.waitFor(() => expect(calls).toBe(2), { timeout: 2000 })
       await boot(2)
-      const t2 = Date.now()
       internals.handleRelayMessage({ type: 'input:touch:start', sessionId: agent.sessionId!, payload: { x: 0.4, y: 0.5 } } as never)
+      // After the down: the app gets a touch after it happens, and a report from before a gesture began is not its own.
+      const t2 = Date.now()
       internals.handleRelayMessage({ type: 'input:touch:end', sessionId: agent.sessionId!, requestId: 'g2' } as never)
       release([{ seq: 1, at: t2, bundle: 'com.app', observation: { point: { x: 0.4, y: 0.5 }, moving: true } }])
       await vi.waitFor(() => expect(sent.filter((m) => m.type === 'capture:touched').map((m) => m['requestId'])).toEqual(['g1', 'g2']), { timeout: 2000 })
@@ -1173,8 +1754,9 @@ describe('IOSAgent', () => {
       await vi.waitFor(() => expect(calls).toBe(1))
       await new Promise((r) => setTimeout(r, 20))
       await boot(2)
-      const t2 = Date.now()
       internals.handleRelayMessage({ type: 'input:touch:start', sessionId: agent.sessionId!, payload: { x: 0.4, y: 0.5 } } as never)
+      // After the down: the app gets a touch after it happens, and a report from before a gesture began is not its own.
+      const t2 = Date.now()
       internals.handleRelayMessage({ type: 'input:touch:end', sessionId: agent.sessionId!, requestId: 'g2' } as never)
       // g1's report, from before the re-boot, comes back first; g2's own a little later.
       release([{ seq: 1, at: t1, bundle: 'com.app', observation: { point: { x: 0.4, y: 0.5 }, moving: true } }])
@@ -1195,8 +1777,8 @@ describe('IOSAgent', () => {
       internals.handleRelayMessage({ type: 'device:boot', sessionId: agent.sessionId!, requestId: 'rq-r', payload: { deviceId: 'dev-1', observed: true, touchObservations: true } } as never)
       await vi.waitFor(() => expect(sent.some((m) => m.type === 'device:ready')).toBe(true), { timeout: 3000 })
       internals.lastBundleIds.set('dev-1', 'com.app')
-      const t = Date.now()
       internals.handleRelayMessage({ type: 'input:touch:start', sessionId: agent.sessionId!, payload: { x: 0.4, y: 0.5 } } as never)
+      const t = Date.now()
       queue.push([{ seq: 7, at: t, bundle: 'com.app', observation: { point: { x: 0.4, y: 0.5 }, moving: false } }], [{ seq: 7, at: t, bundle: 'com.app', end: true }])
       internals.handleRelayMessage({ type: 'input:touch:end', sessionId: agent.sessionId!, requestId: 'g1' } as never)
       await vi.waitFor(() => expect(queue).toHaveLength(0), { timeout: 2000 })
@@ -1225,7 +1807,9 @@ describe('IOSAgent', () => {
 
     it('sends no touch reports for a boot that is not recorded, or on a relay that did not ask for them', async () => {
       const watch = vi.spyOn(AppObserver.prototype, 'watchTouches').mockResolvedValue()
-      const take = vi.spyOn(AppObserver.prototype, 'takeTouches').mockResolvedValue([{ seq: 1, at: Date.now(), bundle: 'com.app', observation: { point: { x: 0.4, y: 0.5 }, moving: false } }])
+      // Stamped when taken, after the touch: one from before it would be refused by its time, and this test would pass for that
+      // reason instead of the one it is about.
+      const take = vi.spyOn(AppObserver.prototype, 'takeTouches').mockImplementation(async () => [{ seq: 1, at: Date.now(), bundle: 'com.app', observation: { point: { x: 0.4, y: 0.5 }, moving: false } }])
       const { agent, browser, internals, sent } = await bootedAgent(mockSimctl(true), false)
       for (const [i, payload] of [{ observed: true }, { touchObservations: true }].entries()) {
         internals.handleRelayMessage({ type: 'device:boot', sessionId: agent.sessionId!, requestId: `rq-${i}`, payload: { deviceId: 'dev-1', ...payload } } as never)
@@ -1239,6 +1823,311 @@ describe('IOSAgent', () => {
       expect(take).not.toHaveBeenCalled()
       watch.mockRestore(); take.mockRestore()
       agent.disconnect()
+      browser.close()
+    })
+
+    // #1214: where each recorded touch landed, read from UIKit's dispatch log. The stream is a real `DispatchLog` over a
+    // fake process; a line's bundle is the name of the `.app` its executable sits in.
+    function dispatchStreams() {
+      const procs: Array<EventEmitter & { stdout: PassThrough; kill: ReturnType<typeof vi.fn> }> = []
+      const factory = vi.fn((udid: string) => new DispatchLog(udid, {
+        spawn: () => {
+          const p = Object.assign(new EventEmitter(), { stdout: new PassThrough(), kill: vi.fn(() => true) })
+          procs.push(p)
+          return p as never
+        },
+        bundleOf: async (image) => image.split('/').at(-2)!.replace(/\.app$/, ''),
+        findOrphans: async () => [],
+        killPid: () => {},
+        now: () => Date.now(),
+      }))
+      const stamp = (ms: number) => new Date(ms).toISOString().replace('T', ' ').replace('Z', '000+0000')
+      const emit = (at: number, bundle: string, window: string) => procs.at(-1)!.stdout.write(JSON.stringify({
+        timestamp: stamp(at), processID: 1, processImagePath: `/rt/${bundle}.app/Exe`,
+        eventMessage: `Sending UIEvent type: 0; subtype: 0; to window: <${window}: 0x1>; contextId: 0x2`,
+      }) + '\n')
+      return { factory, procs, emit }
+    }
+    const landed = (sent: Array<{ type: string; [k: string]: unknown }>) =>
+      sent.filter((m) => m.type === 'capture:landed').map((m) => [m['requestId'], m['landed']])
+
+    it('sends where each recorded touch landed, read from the dispatch log, for a relay that takes it', async () => {
+      vi.spyOn(AppObserver.prototype, 'watchTouches').mockResolvedValue()
+      vi.spyOn(AppObserver.prototype, 'takeTouches').mockResolvedValue([])
+      const d = dispatchStreams()
+      const { agent, browser, internals, sent } = await bootedAgent(mockSimctl(true), false, { dispatchLog: d.factory })
+      internals.handleRelayMessage({ type: 'device:boot', sessionId: agent.sessionId!, requestId: 'rq-r', payload: { deviceId: 'dev-1', observed: true, touchObservations: true } } as never)
+      await vi.waitFor(() => expect(sent.some((m) => m.type === 'device:ready')).toBe(true), { timeout: 3000 })
+      await vi.waitFor(() => expect(d.procs).toHaveLength(1))
+      expect(d.factory).toHaveBeenCalledWith('dev-1')
+      internals.lastBundleIds.set('dev-1', 'com.app')
+      const gesture = async (id: string, bundle: string, window: string) => {
+        internals.handleRelayMessage({ type: 'input:touch:start', sessionId: agent.sessionId!, payload: { x: 0.4, y: 0.5 } } as never)
+        d.emit(Date.now() + 5, bundle, window)
+        await new Promise((r) => setTimeout(r, 20))
+        internals.handleRelayMessage({ type: 'input:touch:end', sessionId: agent.sessionId!, requestId: id } as never)
+        await new Promise((r) => setTimeout(r, 120))
+      }
+      await gesture('g1', 'com.apple.springboard', 'SBHomeScreenWindow')
+      await gesture('g2', 'com.app', 'UIWindow')
+      await gesture('g3', 'com.apple.springboard', 'SBControlCenterWindow')
+      await gesture('g4', 'com.apple.Spotlight', 'SPUISecureWindow')
+      await gesture('g5', 'com.apple.springboard', 'SBSomethingNewWindow')
+      await vi.waitFor(() => expect(landed(sent)).toHaveLength(4), { timeout: 2000 })
+      await new Promise((r) => setTimeout(r, 100))
+      expect(landed(sent)).toEqual([
+        ['g1', { on: 'home' }], ['g2', { on: 'app' }], ['g3', { on: 'system' }], ['g4', { on: 'other', id: 'com.apple.Spotlight' }],
+      ])
+      vi.restoreAllMocks()
+      agent.disconnect()
+      browser.close()
+    })
+
+    it('places an alert over an app that is in front as the app\'s prompt, and one over the home screen as a system surface', async () => {
+      vi.spyOn(AppObserver.prototype, 'watchTouches').mockResolvedValue()
+      vi.spyOn(AppObserver.prototype, 'takeTouches').mockResolvedValue([])
+      const away = vi.spyOn(AppObserver.prototype, 'isAway').mockResolvedValueOnce(false).mockResolvedValueOnce(true).mockRejectedValueOnce(new Error('no launchctl'))
+      const d = dispatchStreams()
+      const { agent, browser, internals, sent } = await bootedAgent(mockSimctl(true), false, { dispatchLog: d.factory })
+      internals.handleRelayMessage({ type: 'device:boot', sessionId: agent.sessionId!, requestId: 'rq-r', payload: { deviceId: 'dev-1', observed: true, touchObservations: true } } as never)
+      await vi.waitFor(() => expect(d.procs).toHaveLength(1), { timeout: 3000 })
+      internals.lastBundleIds.set('dev-1', 'com.app')
+      for (const id of ['a1', 'a2', 'a3']) {
+        internals.handleRelayMessage({ type: 'input:touch:start', sessionId: agent.sessionId!, payload: { x: 0.5, y: 0.6 } } as never)
+        d.emit(Date.now() + 5, 'com.apple.springboard', 'SBAlertItemWindow')
+        await new Promise((r) => setTimeout(r, 20))
+        internals.handleRelayMessage({ type: 'input:touch:end', sessionId: agent.sessionId!, requestId: id } as never)
+        await vi.waitFor(() => expect(landed(sent).map(([r]) => r)).toContain(id), { timeout: 2000 })
+        await new Promise((r) => setTimeout(r, 80))
+      }
+      // A check that failed keeps the alert: doubt does not move a prompt out of the recording.
+      expect(landed(sent)).toEqual([['a1', { on: 'alert' }], ['a2', { on: 'system' }], ['a3', { on: 'alert' }]])
+      expect(away).toHaveBeenCalledWith('dev-1', 'com.app', expect.any(Number))
+      vi.restoreAllMocks()
+      agent.disconnect()
+      browser.close()
+    })
+
+    it('places no touch after one whose events may still be arriving: its lift would be taken for this touch', async () => {
+      vi.spyOn(AppObserver.prototype, 'watchTouches').mockResolvedValue()
+      vi.spyOn(AppObserver.prototype, 'takeTouches').mockResolvedValue([])
+      const d = dispatchStreams()
+      const { agent, browser, internals, sent } = await bootedAgent(mockSimctl(true), false, { dispatchLog: d.factory })
+      internals.handleRelayMessage({ type: 'device:boot', sessionId: agent.sessionId!, requestId: 'rq-r', payload: { deviceId: 'dev-1', observed: true, touchObservations: true } } as never)
+      await vi.waitFor(() => expect(d.procs).toHaveLength(1), { timeout: 3000 })
+      internals.lastBundleIds.set('dev-1', 'com.app')
+      // A swipe on the home screen whose log trails it by 400 ms, then an app tap 50 ms after its lift.
+      const t0 = Date.now()
+      internals.handleRelayMessage({ type: 'input:touch:start', sessionId: agent.sessionId!, payload: { x: 0.8, y: 0.5 } } as never)
+      internals.handleRelayMessage({ type: 'input:touch:end', sessionId: agent.sessionId!, requestId: 's1' } as never)
+      await new Promise((r) => setTimeout(r, 50))
+      internals.handleRelayMessage({ type: 'input:touch:start', sessionId: agent.sessionId!, payload: { x: 0.5, y: 0.5 } } as never)
+      internals.handleRelayMessage({ type: 'input:touch:end', sessionId: agent.sessionId!, requestId: 't2' } as never)
+      d.emit(t0 + 400, 'com.apple.springboard', 'SBHomeScreenWindow')
+      d.emit(t0 + 420, 'com.apple.springboard', 'SBHomeScreenWindow')
+      d.emit(t0 + 460, 'com.app', 'UIWindow')
+      // Even the swipe's first event is stamped after the tap went down: neither can be told apart, so neither is placed.
+      await new Promise((r) => setTimeout(r, 2300))
+      expect(landed(sent)).toEqual([])
+      // The same two gestures with the log 10 ms behind: both are.
+      const t1 = Date.now()
+      internals.handleRelayMessage({ type: 'input:touch:start', sessionId: agent.sessionId!, payload: { x: 0.8, y: 0.5 } } as never)
+      d.emit(t1 + 10, 'com.apple.springboard', 'SBHomeScreenWindow')
+      await new Promise((r) => setTimeout(r, 30))
+      internals.handleRelayMessage({ type: 'input:touch:end', sessionId: agent.sessionId!, requestId: 's3' } as never)
+      d.emit(Date.now() + 10, 'com.apple.springboard', 'SBHomeScreenWindow')
+      await new Promise((r) => setTimeout(r, 150))
+      internals.handleRelayMessage({ type: 'input:touch:start', sessionId: agent.sessionId!, payload: { x: 0.5, y: 0.5 } } as never)
+      d.emit(Date.now() + 10, 'com.app', 'UIWindow')
+      internals.handleRelayMessage({ type: 'input:touch:end', sessionId: agent.sessionId!, requestId: 't4' } as never)
+      await vi.waitFor(() => expect(landed(sent)).toEqual([['s3', { on: 'home' }], ['t4', { on: 'app' }]]), { timeout: 2500 })
+      vi.restoreAllMocks()
+      agent.disconnect()
+      browser.close()
+    })
+
+    // CodeRabbit on #1236: an alert still waiting on its away check must not replace the home landing after it, which a
+    // SpringBoard field's keys then take.
+    it('gives SpringBoard\'s keyboard the landing before it in time, whichever gesture finished placing first', async () => {
+      vi.spyOn(AppObserver.prototype, 'watchTouches').mockResolvedValue()
+      vi.spyOn(AppObserver.prototype, 'takeTouches').mockResolvedValue([])
+      vi.spyOn(AppObserver.prototype, 'isAway')
+        .mockImplementationOnce(() => new Promise((r) => setTimeout(() => r(false), 500)))
+        .mockResolvedValue(true)
+      const d = dispatchStreams()
+      const { agent, browser, internals, sent } = await bootedAgent(mockSimctl(true), false, { dispatchLog: d.factory })
+      internals.handleRelayMessage({ type: 'device:boot', sessionId: agent.sessionId!, requestId: 'rq-r', payload: { deviceId: 'dev-1', observed: true, touchObservations: true } } as never)
+      await vi.waitFor(() => expect(d.procs).toHaveLength(1), { timeout: 3000 })
+      internals.lastBundleIds.set('dev-1', 'com.app')
+      const gesture = async (id: string, window: string) => {
+        internals.handleRelayMessage({ type: 'input:touch:start', sessionId: agent.sessionId!, payload: { x: 0.5, y: 0.5 } } as never)
+        d.emit(Date.now() + 2, 'com.apple.springboard', window)
+        await new Promise((r) => setTimeout(r, 15))
+        internals.handleRelayMessage({ type: 'input:touch:end', sessionId: agent.sessionId!, requestId: id } as never)
+        await new Promise((r) => setTimeout(r, 150))
+      }
+      await gesture('k1', 'SBAlertItemWindow')
+      await gesture('k2', 'SBHomeScreenWindow')
+      await vi.waitFor(() => expect(landed(sent).map(([r]) => r)).toContain('k1'), { timeout: 2000 })
+      await gesture('k3', 'UIRemoteKeyboardWindow')
+      await vi.waitFor(() => expect(landed(sent)).toHaveLength(3), { timeout: 2000 })
+      expect(landed(sent)).toEqual([['k2', { on: 'home' }], ['k1', { on: 'alert' }], ['k3', { on: 'home' }]])
+      vi.restoreAllMocks()
+      agent.disconnect()
+      browser.close()
+    })
+
+    it('gives SpringBoard\'s keyboard no landing made after it', async () => {
+      vi.spyOn(AppObserver.prototype, 'watchTouches').mockResolvedValue()
+      vi.spyOn(AppObserver.prototype, 'takeTouches').mockResolvedValue([])
+      // The key's away check is slow; the home touch after it is placed meanwhile.
+      vi.spyOn(AppObserver.prototype, 'isAway').mockImplementationOnce(() => new Promise((r) => setTimeout(() => r(true), 500)))
+      const d = dispatchStreams()
+      const { agent, browser, internals, sent } = await bootedAgent(mockSimctl(true), false, { dispatchLog: d.factory })
+      internals.handleRelayMessage({ type: 'device:boot', sessionId: agent.sessionId!, requestId: 'rq-r', payload: { deviceId: 'dev-1', observed: true, touchObservations: true } } as never)
+      await vi.waitFor(() => expect(d.procs).toHaveLength(1), { timeout: 3000 })
+      internals.lastBundleIds.set('dev-1', 'com.app')
+      for (const [id, window] of [['f1', 'UIRemoteKeyboardWindow'], ['f2', 'SBHomeScreenWindow']] as const) {
+        internals.handleRelayMessage({ type: 'input:touch:start', sessionId: agent.sessionId!, payload: { x: 0.5, y: 0.5 } } as never)
+        d.emit(Date.now() + 2, 'com.apple.springboard', window)
+        await new Promise((r) => setTimeout(r, 15))
+        internals.handleRelayMessage({ type: 'input:touch:end', sessionId: agent.sessionId!, requestId: id } as never)
+        await new Promise((r) => setTimeout(r, 150))
+      }
+      await new Promise((r) => setTimeout(r, 600))
+      expect(landed(sent)).toEqual([['f2', { on: 'home' }]])
+      vi.restoreAllMocks()
+      agent.disconnect()
+      browser.close()
+    })
+
+    it('does not give a touch the events of a pinch after it', async () => {
+      vi.spyOn(AppObserver.prototype, 'watchTouches').mockResolvedValue()
+      vi.spyOn(AppObserver.prototype, 'takeTouches').mockResolvedValue([])
+      const d = dispatchStreams()
+      const { agent, browser, internals, sent } = await bootedAgent(mockSimctl(true), false, { dispatchLog: d.factory })
+      internals.handleRelayMessage({ type: 'device:boot', sessionId: agent.sessionId!, requestId: 'rq-r', payload: { deviceId: 'dev-1', observed: true, touchObservations: true } } as never)
+      await vi.waitFor(() => expect(d.procs).toHaveLength(1), { timeout: 3000 })
+      internals.lastBundleIds.set('dev-1', 'com.app')
+      // A touch whose own event never came (before the stream attached, say), then a pinch in the app.
+      internals.handleRelayMessage({ type: 'input:touch:start', sessionId: agent.sessionId!, payload: { x: 0.3, y: 0.4 } } as never)
+      internals.handleRelayMessage({ type: 'input:touch:end', sessionId: agent.sessionId!, requestId: 'g1' } as never)
+      await new Promise((r) => setTimeout(r, 30))
+      internals.handleRelayMessage({ type: 'input:pinch:start', sessionId: agent.sessionId!, payload: { f0: { x: 0.4, y: 0.4 }, f1: { x: 0.6, y: 0.6 } } } as never)
+      d.emit(Date.now() + 5, 'com.app', 'UIWindow')
+      internals.handleRelayMessage({ type: 'input:pinch:end', sessionId: agent.sessionId!, requestId: 'p1' } as never)
+      await new Promise((r) => setTimeout(r, 2200))
+      expect(landed(sent)).toEqual([])
+      vi.restoreAllMocks()
+      agent.disconnect()
+      browser.close()
+    })
+
+    it('says once when a stream that speaks places nothing, a window it does not know included, and not for a key it skips on purpose', async () => {
+      vi.spyOn(AppObserver.prototype, 'watchTouches').mockResolvedValue()
+      vi.spyOn(AppObserver.prototype, 'takeTouches').mockResolvedValue([])
+      vi.spyOn(AppObserver.prototype, 'isAway').mockResolvedValue(false)
+      const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+      const d = dispatchStreams()
+      const { agent, browser, internals, sent } = await bootedAgent(mockSimctl(true), false, { dispatchLog: d.factory })
+      internals.handleRelayMessage({ type: 'device:boot', sessionId: agent.sessionId!, requestId: 'rq-r', payload: { deviceId: 'dev-1', observed: true, touchObservations: true } } as never)
+      await vi.waitFor(() => expect(d.procs).toHaveLength(1), { timeout: 3000 })
+      internals.lastBundleIds.set('dev-1', 'com.app')
+      const warned = () => warn.mock.calls.filter((c) => c.some((a) => String(a).includes('placed none of the last'))).length
+      const gestures = async (n: number, window: string) => {
+        for (let k = 0; k < n; k++) {
+          internals.handleRelayMessage({ type: 'input:touch:start', sessionId: agent.sessionId!, payload: { x: 0.5, y: 0.5 } } as never)
+          d.emit(Date.now() + 2, 'com.apple.springboard', window)
+          await new Promise((r) => setTimeout(r, 15))
+          internals.handleRelayMessage({ type: 'input:touch:end', sessionId: agent.sessionId!, requestId: `${window}-${k}` } as never)
+          await new Promise((r) => setTimeout(r, 60))
+        }
+      }
+      // SpringBoard's keyboard with the app in front places nothing, on purpose: no warning however many.
+      await gestures(12, 'UIRemoteKeyboardWindow')
+      expect(warned()).toBe(0)
+      // A window it does not know: what a renamed one looks like.
+      await gestures(12, 'SBRenamedHomeWindow')
+      await vi.waitFor(() => expect(warned()).toBe(1), { timeout: 2000 })
+      expect(landed(sent)).toEqual([])
+      vi.restoreAllMocks()
+      agent.disconnect()
+      browser.close()
+    })
+
+    it('places every touch of a quick burst while the log trails, not only the last eight', async () => {
+      vi.spyOn(AppObserver.prototype, 'watchTouches').mockResolvedValue()
+      vi.spyOn(AppObserver.prototype, 'takeTouches').mockResolvedValue([])
+      const d = dispatchStreams()
+      const { agent, browser, internals, sent } = await bootedAgent(mockSimctl(true), false, { dispatchLog: d.factory })
+      internals.handleRelayMessage({ type: 'device:boot', sessionId: agent.sessionId!, requestId: 'rq-r', payload: { deviceId: 'dev-1', observed: true, touchObservations: true } } as never)
+      await vi.waitFor(() => expect(d.procs).toHaveLength(1), { timeout: 3000 })
+      internals.lastBundleIds.set('dev-1', 'com.app')
+      // Twelve taps 120 ms apart; each one's line is stamped 5 ms after its down but delivered only after the burst.
+      const downs: number[] = []
+      for (let k = 0; k < 12; k++) {
+        internals.handleRelayMessage({ type: 'input:touch:start', sessionId: agent.sessionId!, payload: { x: 0.5, y: 0.5 } } as never)
+        downs.push(Date.now())
+        await new Promise((r) => setTimeout(r, 20))
+        internals.handleRelayMessage({ type: 'input:touch:end', sessionId: agent.sessionId!, requestId: `b${k}` } as never)
+        await new Promise((r) => setTimeout(r, 100))
+      }
+      for (const t of downs) d.emit(t + 5, 'com.app', 'UIWindow')
+      await vi.waitFor(() => expect(landed(sent)).toHaveLength(12), { timeout: 3000 })
+      vi.restoreAllMocks()
+      agent.disconnect()
+      browser.close()
+    })
+
+    it('reads the dispatch log only for a recorded boot on a relay that takes landings, and stops it with the watch', async () => {
+      vi.spyOn(AppObserver.prototype, 'watchTouches').mockResolvedValue()
+      vi.spyOn(AppObserver.prototype, 'stopTouches').mockResolvedValue()
+      const d = dispatchStreams()
+      const { agent, browser, internals, sent } = await bootedAgent(mockSimctl(true), false, { dispatchLog: d.factory })
+      const boot = async (n: number, payload: Record<string, boolean>) => {
+        internals.handleRelayMessage({ type: 'device:boot', sessionId: agent.sessionId!, requestId: `rq-${n}`, payload: { deviceId: 'dev-1', ...payload } } as never)
+        await vi.waitFor(() => expect(sent.filter((m) => m.type === 'device:ready')).toHaveLength(n), { timeout: 3000 })
+      }
+      await boot(1, { observed: true })
+      expect(d.factory).not.toHaveBeenCalled()
+      await boot(2, { observed: true, touchObservations: true })
+      await vi.waitFor(() => expect(d.procs).toHaveLength(1))
+      expect(d.procs[0]!.kill).not.toHaveBeenCalled()
+      // Picked up again: the first stream stops, a second reads.
+      await boot(3, { observed: true, touchObservations: true })
+      await vi.waitFor(() => expect(d.procs).toHaveLength(2))
+      expect(d.procs[0]!.kill).toHaveBeenCalledWith('SIGTERM')
+      expect(d.procs[1]!.kill).not.toHaveBeenCalled()
+      // A boot nobody records ends it.
+      await boot(4, {})
+      expect(d.procs[1]!.kill).toHaveBeenCalledWith('SIGTERM')
+      await boot(5, { observed: true, touchObservations: true })
+      await vi.waitFor(() => expect(d.procs).toHaveLength(3))
+      const internal = agent as unknown as { cleanupDeviceState(s: unknown): void; deviceStates: Map<string, unknown>; relayFeatures: string[] }
+      internal.cleanupDeviceState(internal.deviceStates.get(agent.sessionId!))
+      expect(d.procs[2]!.kill).toHaveBeenCalledWith('SIGTERM')
+      // A relay from before #1214: nothing is read.
+      internal.relayFeatures = internal.relayFeatures.filter((f) => f !== 'touch-landings')
+      await boot(6, { observed: true, touchObservations: true })
+      await new Promise((r) => setTimeout(r, 50))
+      expect(d.procs).toHaveLength(3)
+      vi.restoreAllMocks()
+      agent.disconnect()
+      browser.close()
+    })
+
+    it('stops the dispatch log when the agent disconnects', async () => {
+      vi.spyOn(AppObserver.prototype, 'watchTouches').mockResolvedValue()
+      vi.spyOn(AppObserver.prototype, 'stopTouches').mockResolvedValue()
+      const d = dispatchStreams()
+      const { agent, browser, internals, sent } = await bootedAgent(mockSimctl(true), false, { dispatchLog: d.factory })
+      internals.handleRelayMessage({ type: 'device:boot', sessionId: agent.sessionId!, requestId: 'rq-r', payload: { deviceId: 'dev-1', observed: true, touchObservations: true } } as never)
+      await vi.waitFor(() => expect(sent.some((m) => m.type === 'device:ready')).toBe(true), { timeout: 3000 })
+      await vi.waitFor(() => expect(d.procs).toHaveLength(1))
+      expect(d.procs[0]!.kill).not.toHaveBeenCalled()
+      agent.disconnect()
+      expect(d.procs[0]!.kill).toHaveBeenCalledWith('SIGTERM')
+      vi.restoreAllMocks()
       browser.close()
     })
 
@@ -1341,7 +2230,7 @@ describe('IOSAgent', () => {
       const marked = vi.spyOn(AppAccessibility.prototype, 'markedDevices').mockReturnValue(['dev-1', 'dev-2'])
       const restore = vi.spyOn(AppAccessibility.prototype, 'restore').mockResolvedValue()
       const agent = new IOSAgent({ intervalMs: 50 }, simctl)
-      await agent.connect(`ws://localhost:${port}`)
+      await agent.connect(`ws://127.0.0.1:${port}`)
       await vi.waitFor(() => expect(restore).toHaveBeenCalledWith('dev-1'))
       expect(restore).not.toHaveBeenCalledWith('dev-2')
       marked.mockRestore(); restore.mockRestore()
@@ -1629,10 +2518,10 @@ describe('IOSAgent', () => {
 
     it.each([['flow-runner', 1], ['dashboard', 0]] as const)('warms on a boot by a %s holder: %i call(s)', async (clientKind, calls) => {
       const warm = vi.spyOn(XCUITreeReader.prototype, 'warm').mockImplementation(() => {})
-      const browser = new WebSocket(`ws://localhost:${port}`)
+      const browser = new WebSocket(`ws://127.0.0.1:${port}`)
       await waitForOpen(browser)
       const agent = new IOSAgent({ intervalMs: 50 }, mockSimctl(true))
-      await agent.connect(`ws://localhost:${port}`)
+      await agent.connect(`ws://127.0.0.1:${port}`)
       browser.send(JSON.stringify({ type: 'session:start', sessionId: agent.sessionId, clientKind }))
       await waitForType(browser, 'session:joined')
       browser.send(JSON.stringify({ type: 'device:boot', requestId: 'rq-warm', sessionId: agent.sessionId, payload: { deviceId: 'dev-1' } }))
@@ -1650,10 +2539,10 @@ describe('IOSAgent', () => {
     it('stops the device\'s runner before an erase boot shuts the device down', async () => {
       const stopIfDevice = vi.spyOn(XCUITreeReader.prototype, 'stopIfDevice')
       const simctl = mockSimctl(true)
-      const browser = new WebSocket(`ws://localhost:${port}`)
+      const browser = new WebSocket(`ws://127.0.0.1:${port}`)
       await waitForOpen(browser)
       const agent = new IOSAgent({ intervalMs: 50 }, simctl)
-      await agent.connect(`ws://localhost:${port}`)
+      await agent.connect(`ws://127.0.0.1:${port}`)
       browser.send(JSON.stringify({ type: 'session:start', sessionId: agent.sessionId }))
       await waitForType(browser, 'session:joined')
       browser.send(JSON.stringify({ type: 'device:boot', requestId: 'rq-erase', sessionId: agent.sessionId, payload: { deviceId: 'dev-1', resetMode: 'full-erase' } }))
@@ -1781,7 +2670,7 @@ describe('IOSAgent', () => {
     } = {}) {
       const guest = guestNative({ fatal: opts.fatal, unavailable: opts.unavailable, onCommand: opts.world?.onCommand, unanswered: opts.unanswered, silent: opts.silent })
       const simctl = duoSimctl(opts.panels, opts.booted)
-      const browser = new WebSocket(`ws://localhost:${port}`)
+      const browser = new WebSocket(`ws://127.0.0.1:${port}`)
       // Everything the viewer receives, from the start: some messages (a re-sent chrome) can land during the boot.
       const received: Array<{ type: string; payload?: unknown }> = []
       browser.on('message', (d, isBinary) => {
@@ -1799,7 +2688,7 @@ describe('IOSAgent', () => {
         physicalOrientation: opts.physical ?? opts.world?.physical ?? heldAs(() => 'portrait'),
         ...(opts.chromeLoader ? { chromeLoader: opts.chromeLoader } : {}),
       }, simctl)
-      await agent.connect(`ws://localhost:${port}`)
+      await agent.connect(`ws://127.0.0.1:${port}`)
       browser.send(JSON.stringify({ type: 'session:start', sessionId: agent.sessionId }))
       await waitForType(browser, 'session:joined')
       if (opts.boot !== false && !opts.fatal && !opts.unavailable) {
@@ -1908,7 +2797,7 @@ describe('IOSAgent', () => {
       }) } as unknown as DeviceChromeLoader
       const guest = guestNative()
       const simctl = duoSimctl()
-      const browser = new WebSocket(`ws://localhost:${port}`)
+      const browser = new WebSocket(`ws://127.0.0.1:${port}`)
       const chromes: string[] = []
       browser.on('message', (d, isBinary) => {
         if (isBinary) return
@@ -1916,7 +2805,7 @@ describe('IOSAgent', () => {
       })
       await waitForOpen(browser)
       const agent = new IOSAgent({ intervalMs: 50, guestHelperNative: guest.native, panelState: folded(), chromeLoader }, simctl)
-      await agent.connect(`ws://localhost:${port}`)
+      await agent.connect(`ws://127.0.0.1:${port}`)
       browser.send(JSON.stringify({ type: 'session:start', sessionId: agent.sessionId }))
       await waitForType(browser, 'session:joined')
       browser.send(JSON.stringify({ type: 'device:boot', requestId: 'rq-duo-race', sessionId: agent.sessionId, payload: { deviceId: 'dev-1' } }))
@@ -1949,8 +2838,8 @@ describe('IOSAgent', () => {
     // the product family alone (the Duo is an iPhone).
     it('registers a multi-panel device as foldable', async () => {
       const agent = new IOSAgent({ guestHelperNative: guestNative().native }, duoSimctl())
-      await agent.connect(`ws://localhost:${port}`)
-      const browser = new WebSocket(`ws://localhost:${port}`)
+      await agent.connect(`ws://127.0.0.1:${port}`)
+      const browser = new WebSocket(`ws://127.0.0.1:${port}`)
       await waitForOpen(browser)
       browser.send(JSON.stringify({ type: 'agents:list' }))
       const listed = await waitForType(browser, 'agents:listed')
@@ -2358,7 +3247,7 @@ describe('IOSAgent', () => {
       const internal = agent as unknown as { sendOn(ws: unknown, m: unknown): void }
       const orig = internal.sendOn.bind(agent)
       internal.sendOn = (ws, m) => { sent.push(m); orig(ws, m) }
-      await agent.connect(`ws://localhost:${port}`)
+      await agent.connect(`ws://127.0.0.1:${port}`)
       const register = sent.find((m) => (m as { type: string }).type === 'agent:register') as { devices: Array<{ id: string }> }
       expect(register.devices.map((d) => d.id)).toEqual(['dev-2'])
       agent.disconnect()
@@ -2381,10 +3270,10 @@ describe('IOSAgent', () => {
     beforeEach(() => { MockTouchHelper.mockClear() })
 
     it('acks input:done after a tap on a booted session', async () => {
-      const browser = new WebSocket(`ws://localhost:${port}`)
+      const browser = new WebSocket(`ws://127.0.0.1:${port}`)
       await waitForOpen(browser)
       const agent = new IOSAgent({ intervalMs: 50 }, mockSimctl(true))
-      await agent.connect(`ws://localhost:${port}`)
+      await agent.connect(`ws://127.0.0.1:${port}`)
       browser.send(JSON.stringify({ type: 'session:start', sessionId: agent.sessionId }))
       await waitForType(browser, 'session:joined')
       browser.send(JSON.stringify({ type: 'device:boot', requestId: 'rq-fix-1', sessionId: agent.sessionId, payload: { deviceId: 'dev-1' } }))
@@ -2406,11 +3295,11 @@ describe('IOSAgent', () => {
     })
 
     it('acks input:error after the device is shut down (booted then shutdown)', async () => {
-      const browser = new WebSocket(`ws://localhost:${port}`)
+      const browser = new WebSocket(`ws://127.0.0.1:${port}`)
       await waitForOpen(browser)
       const simctl = mockSimctl(true)
       const agent = new IOSAgent({ intervalMs: 50 }, simctl)
-      await agent.connect(`ws://localhost:${port}`)
+      await agent.connect(`ws://127.0.0.1:${port}`)
       browser.send(JSON.stringify({ type: 'session:start', sessionId: agent.sessionId }))
       await waitForType(browser, 'session:joined')
       // Boot first (per the device:boot guideline → booted flag true, TouchHelper set up).
@@ -2452,10 +3341,10 @@ describe('IOSAgent', () => {
     // down, so a round trip would risk testing the relay's fallback instead of this branch.
     describe('terminal inputs for a session whose state is gone (#489)', () => {
       async function connectedAgent() {
-        const browser = new WebSocket(`ws://localhost:${port}`)
+        const browser = new WebSocket(`ws://127.0.0.1:${port}`)
         await waitForOpen(browser)
         const agent = new IOSAgent({ intervalMs: 50 }, mockSimctl(true))
-        await agent.connect(`ws://localhost:${port}`)
+        await agent.connect(`ws://127.0.0.1:${port}`)
         browser.send(JSON.stringify({ type: 'session:start', sessionId: agent.sessionId }))
         await waitForType(browser, 'session:joined')
         return { agent, browser }
@@ -2526,10 +3415,10 @@ describe('IOSAgent', () => {
     beforeEach(() => { MockTouchHelper.mockClear() })
 
     async function bootedSession(simctl = mockSimctl(true)) {
-      const browser = new WebSocket(`ws://localhost:${port}`)
+      const browser = new WebSocket(`ws://127.0.0.1:${port}`)
       await waitForOpen(browser)
       const agent = new IOSAgent({ intervalMs: 50 }, simctl)
-      await agent.connect(`ws://localhost:${port}`)
+      await agent.connect(`ws://127.0.0.1:${port}`)
       browser.send(JSON.stringify({ type: 'session:start', sessionId: agent.sessionId }))
       await waitForType(browser, 'session:joined')
       browser.send(JSON.stringify({ type: 'device:boot', requestId: 'rq-fix-3', sessionId: agent.sessionId, payload: { deviceId: 'dev-1' } }))
@@ -2784,10 +3673,10 @@ describe('IOSAgent', () => {
       ;(simctl.boot as ReturnType<typeof vi.fn>).mockImplementation(
         () => new Promise<void>((resolve) => { releaseBoot = () => resolve() }),
       )
-      const browser = new WebSocket(`ws://localhost:${port}`)
+      const browser = new WebSocket(`ws://127.0.0.1:${port}`)
       await waitForOpen(browser)
       const agent = new IOSAgent({ intervalMs: 50 }, simctl)
-      await agent.connect(`ws://localhost:${port}`)
+      await agent.connect(`ws://127.0.0.1:${port}`)
       browser.send(JSON.stringify({ type: 'session:start', sessionId: agent.sessionId }))
       await waitForType(browser, 'session:joined')
 
@@ -2826,7 +3715,7 @@ describe('IOSAgent', () => {
       ;(simctl.boot as ReturnType<typeof vi.fn>).mockImplementation(
         () => new Promise<void>((resolve) => { releaseBoot = () => resolve() }),
       )
-      const browser = new WebSocket(`ws://localhost:${port}`)
+      const browser = new WebSocket(`ws://127.0.0.1:${port}`)
       await waitForOpen(browser)
       // A one-second handshake, not the 10s default and not the 200ms a first attempt at this flake
       // used. 10s is longer than the whole budget below, so a single attempt landing in it stops every
@@ -2834,7 +3723,7 @@ describe('IOSAgent', () => {
       // other way: on a loaded runner the register round trip can miss it, and then *every* attempt
       // fails for a reason the agent could not avoid. Neither reproduces locally.
       const agent = new IOSAgent({ intervalMs: 50, reconnectDelays: [20], handshakeTimeoutMs: 1_000 }, simctl)
-      await agent.connect(`ws://localhost:${port}`)
+      await agent.connect(`ws://127.0.0.1:${port}`)
       browser.send(JSON.stringify({ type: 'session:start', sessionId: agent.sessionId }))
       await waitForType(browser, 'session:joined')
 
@@ -2847,9 +3736,9 @@ describe('IOSAgent', () => {
       // Drop the relay and bring it back on the same port so the agent's own reconnect runs.
       browser.close()
       await relay.stop()
-      relay = new RelayServer({ port })
+      relay = new RelayServer({ port, listenHost: '127.0.0.1' })
       await relay.start()
-      const rejoined = new WebSocket(`ws://localhost:${port}`)
+      const rejoined = new WebSocket(`ws://127.0.0.1:${port}`)
       await waitForOpen(rejoined)
       // A join only succeeds once the agent has re-registered, so this is the barrier that says
       // the socket is live again — and therefore that `!this.ws` no longer guards anything.
@@ -2998,11 +3887,11 @@ describe('IOSAgent', () => {
     beforeEach(() => { MockTouchHelper.mockClear() })
 
     async function setupPinchSession() {
-      const browser = new WebSocket(`ws://localhost:${port}`)
+      const browser = new WebSocket(`ws://127.0.0.1:${port}`)
       await waitForOpen(browser)
 
       const agent = new IOSAgent({ intervalMs: 50 }, mockSimctl(true))
-      await agent.connect(`ws://localhost:${port}`)
+      await agent.connect(`ws://127.0.0.1:${port}`)
 
       browser.send(JSON.stringify({ type: 'session:start', sessionId: agent.sessionId }))
       await waitForType(browser, 'session:joined')
@@ -3021,10 +3910,10 @@ describe('IOSAgent', () => {
 
     it('input:type sets the pasteboard then pastes with Cmd+V', async () => {
       const simctl = mockSimctl(true)
-      const browser = new WebSocket(`ws://localhost:${port}`)
+      const browser = new WebSocket(`ws://127.0.0.1:${port}`)
       await waitForOpen(browser)
       const agent = new IOSAgent({ intervalMs: 50 }, simctl)
-      await agent.connect(`ws://localhost:${port}`)
+      await agent.connect(`ws://127.0.0.1:${port}`)
       browser.send(JSON.stringify({ type: 'session:start', sessionId: agent.sessionId }))
       await waitForType(browser, 'session:joined')
       browser.send(JSON.stringify({ type: 'device:boot', requestId: 'rq-fix-7', sessionId: agent.sessionId, payload: { deviceId: 'dev-1' } }))
@@ -3052,10 +3941,10 @@ describe('IOSAgent', () => {
 
     it('input:type hides the software keyboard first when it is visible', async () => {
       const simctl = mockSimctl(true)
-      const browser = new WebSocket(`ws://localhost:${port}`)
+      const browser = new WebSocket(`ws://127.0.0.1:${port}`)
       await waitForOpen(browser)
       const agent = new IOSAgent({ intervalMs: 50 }, simctl)
-      await agent.connect(`ws://localhost:${port}`)
+      await agent.connect(`ws://127.0.0.1:${port}`)
       browser.send(JSON.stringify({ type: 'session:start', sessionId: agent.sessionId }))
       await waitForType(browser, 'session:joined')
       browser.send(JSON.stringify({ type: 'device:boot', requestId: 'rq-fix-8', sessionId: agent.sessionId, payload: { deviceId: 'dev-1' } }))
@@ -3135,9 +4024,9 @@ describe('IOSAgent', () => {
     it('sends device:booting then device:ready for a shutdown device', async () => {
       const simctl = mockSimctl(false)
       const agent = new IOSAgent({ intervalMs: 50 }, simctl)
-      await agent.connect(`ws://localhost:${port}`)
+      await agent.connect(`ws://127.0.0.1:${port}`)
 
-      const browser = new WebSocket(`ws://localhost:${port}`)
+      const browser = new WebSocket(`ws://127.0.0.1:${port}`)
       await waitForOpen(browser)
       browser.send(JSON.stringify({ type: 'session:start', sessionId: agent.sessionId }))
       await waitForType(browser, 'session:joined')
@@ -3167,9 +4056,9 @@ describe('IOSAgent', () => {
       { status: true, resetMode: 'app-only', cold: false },
     ] as const)('reports cold=$cold on device:ready for booted=$status, resetMode=$resetMode', async ({ status, resetMode, cold }) => {
       const agent = new IOSAgent({ intervalMs: 50 }, mockSimctl(status))
-      await agent.connect(`ws://localhost:${port}`)
+      await agent.connect(`ws://127.0.0.1:${port}`)
 
-      const browser = new WebSocket(`ws://localhost:${port}`)
+      const browser = new WebSocket(`ws://127.0.0.1:${port}`)
       await waitForOpen(browser)
       browser.send(JSON.stringify({ type: 'session:start', sessionId: agent.sessionId }))
       await waitForType(browser, 'session:joined')
@@ -3211,9 +4100,9 @@ describe('IOSAgent', () => {
         }),
       )
       const agent = new IOSAgent({ intervalMs: 50 }, simctl)
-      await agent.connect(`ws://localhost:${port}`)
+      await agent.connect(`ws://127.0.0.1:${port}`)
 
-      const browser = new WebSocket(`ws://localhost:${port}`)
+      const browser = new WebSocket(`ws://127.0.0.1:${port}`)
       await waitForOpen(browser)
       browser.send(JSON.stringify({ type: 'session:start', sessionId: agent.sessionId }))
       await waitForType(browser, 'session:joined')
@@ -3269,8 +4158,8 @@ describe('IOSAgent', () => {
       const simctl = mockSimctl(false)
       const wait = holdingWait(simctl, 1)
       const agent = new IOSAgent({ intervalMs: 50 }, simctl)
-      await agent.connect(`ws://localhost:${port}`)
-      const browser = new WebSocket(`ws://localhost:${port}`)
+      await agent.connect(`ws://127.0.0.1:${port}`)
+      const browser = new WebSocket(`ws://127.0.0.1:${port}`)
       await waitForOpen(browser)
       browser.send(JSON.stringify({ type: 'session:start', sessionId: agent.sessionId }))
       await waitForType(browser, 'session:joined')
@@ -3301,8 +4190,8 @@ describe('IOSAgent', () => {
       const simctl = mockSimctl(false)
       const wait = holdingWait(simctl, 2)
       const agent = new IOSAgent({ intervalMs: 50 }, simctl)
-      await agent.connect(`ws://localhost:${port}`)
-      const browser = new WebSocket(`ws://localhost:${port}`)
+      await agent.connect(`ws://127.0.0.1:${port}`)
+      const browser = new WebSocket(`ws://127.0.0.1:${port}`)
       await waitForOpen(browser)
       browser.send(JSON.stringify({ type: 'session:start', sessionId: agent.sessionId }))
       await waitForType(browser, 'session:joined')
@@ -3344,8 +4233,8 @@ describe('IOSAgent', () => {
       // #489 recorded on the input path rather than claimed.
       const simctl = mockSimctl(false)
       const agent = new IOSAgent({ intervalMs: 50 }, simctl)
-      await agent.connect(`ws://localhost:${port}`)
-      const browser = new WebSocket(`ws://localhost:${port}`)
+      await agent.connect(`ws://127.0.0.1:${port}`)
+      const browser = new WebSocket(`ws://127.0.0.1:${port}`)
       await waitForOpen(browser)
       const sessionId = agent.sessionId
       browser.send(JSON.stringify({ type: 'session:start', sessionId }))
@@ -3400,8 +4289,8 @@ describe('IOSAgent', () => {
       const simctl = mockSimctl(false)
       const wait = holdingWait(simctl, 1)
       const agent = new IOSAgent({ intervalMs: 50 }, simctl)
-      await agent.connect(`ws://localhost:${port}`)
-      const browser = new WebSocket(`ws://localhost:${port}`)
+      await agent.connect(`ws://127.0.0.1:${port}`)
+      const browser = new WebSocket(`ws://127.0.0.1:${port}`)
       await waitForOpen(browser)
       browser.send(JSON.stringify({ type: 'session:start', sessionId: agent.sessionId }))
       await waitForType(browser, 'session:joined')
@@ -3434,8 +4323,8 @@ describe('IOSAgent', () => {
       // claimed it emptied itself, which is the kind of invariant worth an assertion rather than a claim.
       const simctl = mockSimctl(false)
       const agent = new IOSAgent({ intervalMs: 50 }, simctl)
-      await agent.connect(`ws://localhost:${port}`)
-      const browser = new WebSocket(`ws://localhost:${port}`)
+      await agent.connect(`ws://127.0.0.1:${port}`)
+      const browser = new WebSocket(`ws://127.0.0.1:${port}`)
       await waitForOpen(browser)
       browser.send(JSON.stringify({ type: 'session:start', sessionId: agent.sessionId }))
       await waitForType(browser, 'session:joined')
@@ -3468,8 +4357,8 @@ describe('IOSAgent', () => {
       const simctl = mockSimctl(false)
       const wait = holdingWait(simctl, 1)
       const agent = new IOSAgent({ intervalMs: 50 }, simctl)
-      await agent.connect(`ws://localhost:${port}`)
-      const browser = new WebSocket(`ws://localhost:${port}`)
+      await agent.connect(`ws://127.0.0.1:${port}`)
+      const browser = new WebSocket(`ws://127.0.0.1:${port}`)
       await waitForOpen(browser)
       browser.send(JSON.stringify({ type: 'session:start', sessionId: agent.sessionId }))
       await waitForType(browser, 'session:joined')
@@ -3519,9 +4408,9 @@ describe('IOSAgent', () => {
         new PlatformError('Device dev-1 did not finish booting within 90000ms (last seen: unknown)'),
       )
       const agent = new IOSAgent({ intervalMs: 50 }, simctl)
-      await agent.connect(`ws://localhost:${port}`)
+      await agent.connect(`ws://127.0.0.1:${port}`)
 
-      const browser = new WebSocket(`ws://localhost:${port}`)
+      const browser = new WebSocket(`ws://127.0.0.1:${port}`)
       await waitForOpen(browser)
       browser.send(JSON.stringify({ type: 'session:start', sessionId: agent.sessionId }))
       await waitForType(browser, 'session:joined')
@@ -3546,9 +4435,9 @@ describe('IOSAgent', () => {
         new Error('Command failed: xcrun simctl boot 1A2B-3C4D\nUnable to boot device in current state: Shutting Down'),
       )
       const agent = new IOSAgent({ intervalMs: 50 }, simctl)
-      await agent.connect(`ws://localhost:${port}`)
+      await agent.connect(`ws://127.0.0.1:${port}`)
 
-      const browser = new WebSocket(`ws://localhost:${port}`)
+      const browser = new WebSocket(`ws://127.0.0.1:${port}`)
       await waitForOpen(browser)
       browser.send(JSON.stringify({ type: 'session:start', sessionId: agent.sessionId }))
       await waitForType(browser, 'session:joined')
@@ -3581,9 +4470,9 @@ describe('IOSAgent', () => {
         }),
       )
       const agent = new IOSAgent({ intervalMs: 50 }, simctl)
-      await agent.connect(`ws://localhost:${port}`)
+      await agent.connect(`ws://127.0.0.1:${port}`)
 
-      const browser = new WebSocket(`ws://localhost:${port}`)
+      const browser = new WebSocket(`ws://127.0.0.1:${port}`)
       await waitForOpen(browser)
       browser.send(JSON.stringify({ type: 'session:start', sessionId: agent.sessionId }))
       await waitForType(browser, 'session:joined')
@@ -3615,9 +4504,9 @@ describe('IOSAgent', () => {
       // whole boot fails with `Boot failed: Command failed: xcrun simctl erase`.
       const simctl = mockSimctl(true)
       const agent = new IOSAgent({ intervalMs: 50 }, simctl)
-      await agent.connect(`ws://localhost:${port}`)
+      await agent.connect(`ws://127.0.0.1:${port}`)
 
-      const browser = new WebSocket(`ws://localhost:${port}`)
+      const browser = new WebSocket(`ws://127.0.0.1:${port}`)
       await waitForOpen(browser)
       browser.send(JSON.stringify({ type: 'session:start', sessionId: agent.sessionId }))
       await waitForType(browser, 'session:joined')
@@ -3651,8 +4540,8 @@ describe('IOSAgent', () => {
     describe('lifecycle replies echo the boot/shutdown correlator', () => {
       async function joined(simctl: SimctlWrapper) {
         const agent = new IOSAgent({ intervalMs: 50 }, simctl)
-        await agent.connect(`ws://localhost:${port}`)
-        const browser = new WebSocket(`ws://localhost:${port}`)
+        await agent.connect(`ws://127.0.0.1:${port}`)
+        const browser = new WebSocket(`ws://127.0.0.1:${port}`)
         await waitForOpen(browser)
         browser.send(JSON.stringify({ type: 'session:start', sessionId: agent.sessionId }))
         await waitForType(browser, 'session:joined')
@@ -3828,8 +4717,8 @@ describe('IOSAgent', () => {
           .mockImplementationOnce(() => new Promise<ChromeData>((r) => { releaseFirst = r }))
           .mockImplementation(async () => chromeOf('NEW'))
         const agent = new IOSAgent({ intervalMs: 50, chromeLoader: { load } as unknown as DeviceChromeLoader }, mockSimctl(false))
-        await agent.connect(`ws://localhost:${port}`)
-        const browser = new WebSocket(`ws://localhost:${port}`)
+        await agent.connect(`ws://127.0.0.1:${port}`)
+        const browser = new WebSocket(`ws://127.0.0.1:${port}`)
         await waitForOpen(browser)
         browser.send(JSON.stringify({ type: 'session:start', sessionId: agent.sessionId }))
         await waitForType(browser, 'session:joined')
@@ -3888,15 +4777,31 @@ describe('IOSAgent', () => {
       const deliver = (agent: IOSAgent, msg: Record<string, unknown>) =>
         (agent as unknown as WithHandler).handleRelayMessage(msg)
 
-      async function bootedAgent() {
+      async function bootedAgent(options: Partial<ConstructorParameters<typeof IOSAgent>[0]> = {}) {
         const simctl = mockSimctl(false)
-        const agent = new IOSAgent({ intervalMs: 50 }, simctl)
-        await agent.connect(`ws://localhost:${port}`)
-        const browser = new WebSocket(`ws://localhost:${port}`)
+        const agent = new IOSAgent({ intervalMs: 50, ...options }, simctl)
+        // Session admission reads the agent's latest resource sample. Keep this device-boot fixture
+        // independent of the machine running Vitest; the resource gate has its own relay tests.
+        const resources = (agent as unknown as {
+          resources: {
+            getMemoryUsage(): Promise<{ memUsedMB: number; memTotalMB: number }>
+            getMemoryPressure(): Promise<undefined>
+            getCpuPercent(): number
+          }
+        }).resources
+        vi.spyOn(resources, 'getMemoryUsage').mockResolvedValue({ memUsedMB: 1, memTotalMB: 1024 })
+        vi.spyOn(resources, 'getMemoryPressure').mockResolvedValue(undefined)
+        vi.spyOn(resources, 'getCpuPercent').mockReturnValue(0)
+        await agent.connect(`ws://127.0.0.1:${port}`)
+        const browser = new WebSocket(`ws://127.0.0.1:${port}`)
         await waitForOpen(browser)
-        const ready = waitForType(browser, 'device:ready')
+        const joinedReply = waitForMessage(browser)
         browser.send(JSON.stringify({ type: 'session:start', sessionId: agent.sessionId }))
-        await waitForType(browser, 'session:joined')
+        const joined = await joinedReply
+        if (joined.type !== 'session:joined') {
+          throw new Error(`session:start was refused: ${String(joined['message'] ?? joined.type)}`)
+        }
+        const ready = waitForType(browser, 'device:ready')
         browser.send(JSON.stringify({
           type: 'device:boot', requestId: 'rq-fix-11', sessionId: agent.sessionId, payload: { deviceId: 'dev-1' },
         }))
@@ -3911,11 +4816,11 @@ describe('IOSAgent', () => {
       it('the DeviceAgent path picks the booted device, not the first registered one', async () => {
         const simctl = mockSimctlTwoDevices()
         const agent = new IOSAgent({ intervalMs: 50 }, simctl)
-        await agent.connect(`ws://localhost:${port}`)
+        await agent.connect(`ws://127.0.0.1:${port}`)
         const sessions = [...(agent as unknown as { deviceStates: Map<string, { deviceId: string }> }).deviceStates.entries()]
         const second = sessions.find(([, v]) => v.deviceId === 'dev-2')!
 
-        const browser = new WebSocket(`ws://localhost:${port}`)
+        const browser = new WebSocket(`ws://127.0.0.1:${port}`)
         await waitForOpen(browser)
         const ready = waitForType(browser, 'device:ready')
         browser.send(JSON.stringify({ type: 'session:start', sessionId: second[0] }))
@@ -3936,7 +4841,7 @@ describe('IOSAgent', () => {
       it('a session drives its own device, not the first registered one', async () => {
         const simctl = mockSimctlTwoDevices()
         const agent = new IOSAgent({ intervalMs: 50 }, simctl)
-        await agent.connect(`ws://localhost:${port}`)
+        await agent.connect(`ws://127.0.0.1:${port}`)
         const sessions = [...(agent as unknown as { deviceStates: Map<string, { deviceId: string }> }).deviceStates.entries()]
         const second = sessions.find(([, v]) => v.deviceId === 'dev-2')!
 
@@ -4068,6 +4973,195 @@ describe('IOSAgent', () => {
       })
 
       // #1047. The wire handler calls simctl itself rather than `DeviceAgent.launchApp`, so the frame is what is tested.
+      it('log stream setup failure does not turn a successful app launch into an error', async () => {
+        const { simctl, agent, browser } = await bootedAgent()
+        vi.mocked(simctl.launchApp).mockResolvedValueOnce(456)
+        vi.mocked(simctl.getAppExecutablePath).mockRejectedValueOnce(new Error('app image unavailable'))
+
+        const done = waitForType(browser, 'app:launch-done')
+        deliver(agent, {
+          type: 'app:launch',
+          requestId: 'rq-log-setup',
+          sessionId: agent.sessionId,
+          payload: { bundleId: 'com.example.app' },
+        })
+
+        expect((await done).requestId).toBe('rq-log-setup')
+        await vi.waitFor(() => expect(simctl.getAppExecutablePath).toHaveBeenCalledWith('dev-1', 'com.example.app'))
+        agent.disconnect(); browser.close()
+      })
+
+      // #1235: a stream an earlier agent left in the simulator is ended before this launch's own starts.
+      it("launch sweeps the device's orphaned app log streams before spawning its own", async () => {
+        const order: string[] = []
+        const appLogStreamDeps = {
+          findOrphans: vi.fn(async (udid: string) => { order.push(`find ${udid}`); return [41, 42] }),
+          killPid: vi.fn((pid: number) => { order.push(`kill ${pid}`) }),
+          spawn: vi.fn(() => { order.push('spawn'); throw new Error('not spawned under test') }) as unknown as typeof import('child_process').spawn,
+        }
+        const { simctl, agent, browser } = await bootedAgent({ appLogStreamDeps })
+        vi.mocked(simctl.launchApp).mockResolvedValueOnce(456)
+
+        const done = waitForType(browser, 'app:launch-done')
+        deliver(agent, { type: 'app:launch', requestId: 'rq-sweep', sessionId: agent.sessionId, payload: { bundleId: 'com.example.app' } })
+        expect((await done).requestId).toBe('rq-sweep')
+        await vi.waitFor(() => expect(order).toContain('spawn'))
+
+        expect(order).toEqual(['find dev-1', 'kill 41', 'kill 42', 'spawn'])
+        agent.disconnect(); browser.close()
+      })
+
+      // The sweep cannot tell a newer launch's live stream from an orphan, so a superseded launch must not sweep.
+      it('a launch superseded while resolving its app image sweeps nothing', async () => {
+        const order: string[] = []
+        const appLogStreamDeps = {
+          findOrphans: vi.fn(async () => { order.push('find'); return [77] }),
+          killPid: vi.fn((pid: number) => { order.push(`kill ${pid}`) }),
+          spawn: vi.fn(() => { order.push('spawn'); throw new Error('not spawned under test') }) as unknown as typeof import('child_process').spawn,
+        }
+        const { simctl, agent, browser } = await bootedAgent({ appLogStreamDeps })
+        vi.mocked(simctl.launchApp).mockResolvedValue(456)
+        let releaseA: ((path: string) => void) | undefined
+        vi.mocked(simctl.getAppExecutablePath)
+          .mockImplementationOnce(() => new Promise<string>((r) => { releaseA = r }))
+          .mockResolvedValueOnce('/sim/Example.app/Example')
+
+        deliver(agent, { type: 'app:launch', requestId: 'rq-A', sessionId: agent.sessionId, payload: { bundleId: 'com.example.app' } })
+        await vi.waitFor(() => expect(releaseA).toBeDefined())
+        deliver(agent, { type: 'app:launch', requestId: 'rq-B', sessionId: agent.sessionId, payload: { bundleId: 'com.example.app' } })
+        await vi.waitFor(() => expect(order).toContain('spawn'))
+        releaseA!('/sim/Example.app/Example')
+        // Launch A's continuation touches nothing but these mocks, so it settles within microtasks, all of which run
+        // before a macrotask: this is its completion, not a deadline.
+        await new Promise((r) => setImmediate(r))
+
+        expect(order).toEqual(['find', 'kill 77', 'spawn'])
+        agent.disconnect(); browser.close()
+      })
+
+      describe('app log watch', () => {
+        function watchDeps() {
+          const children: Array<EventEmitter & { stdout: EventEmitter & { setEncoding(): void; pause(): void; resume(): void }; kill: ReturnType<typeof vi.fn>; exitCode: null; killed: boolean }> = []
+          const deps: AppLogWatchDeps = {
+            spawn: vi.fn(() => {
+              const stdout = Object.assign(new EventEmitter(), { setEncoding: vi.fn(), pause: vi.fn(), resume: vi.fn() })
+              const child = Object.assign(new EventEmitter(), { stdout, kill: vi.fn(), exitCode: null, killed: false })
+              children.push(child)
+              return child
+            }) as unknown as AppLogWatchDeps['spawn'],
+            findOrphans: vi.fn(async () => []),
+            killPid: vi.fn(),
+            findRunning: vi.fn(async () => null),
+            isAlive: () => true,
+          }
+          return { deps, children }
+        }
+        const outbound = (agent: IOSAgent) => {
+          const sent: Array<Record<string, unknown>> = []
+          const internals = agent as unknown as { sendMsg(msg: Record<string, unknown>): void }
+          const real = internals.sendMsg.bind(agent)
+          internals.sendMsg = (msg) => { sent.push(msg); real(msg) }
+          return sent
+        }
+        const ENTRY = '2026-11-24 20:37:04.080 Df Example[4521:6b70cf] hello\n'
+
+        it('streams a watched app and marks its runs, under the watch, with no Launch', async () => {
+          const { deps, children } = watchDeps()
+          const { simctl, agent, browser } = await bootedAgent({ appLogWatchDeps: deps })
+          const sent = outbound(agent)
+          deliver(agent, { type: 'app:logs:watch', sessionId: agent.sessionId, watchId: 'w-1', bundleId: 'com.example.app' })
+          await vi.waitFor(() => expect(children).toHaveLength(1))
+          expect(simctl.getAppExecutablePath).toHaveBeenCalledWith('dev-1', 'com.example.app')
+          children[0]!.stdout.emit('data', ENTRY)
+          expect(sent.filter((m) => m['type'] === 'app:log:run' || m['type'] === 'app:log')).toEqual([
+            { type: 'app:log:run', sessionId: agent.sessionId, watchId: 'w-1', event: 'started', pid: 4521 },
+            { type: 'app:log', sessionId: agent.sessionId, watchId: 'w-1', text: ENTRY },
+          ])
+          // The same watch again (a warm ready's resend) changes nothing.
+          deliver(agent, { type: 'app:logs:watch', sessionId: agent.sessionId, watchId: 'w-1', bundleId: 'com.example.app' })
+          await new Promise((r) => setImmediate(r))
+          expect(children).toHaveLength(1)
+          deliver(agent, { type: 'app:logs:unwatch', sessionId: agent.sessionId, watchId: 'w-1' })
+          expect(children[0]!.kill).toHaveBeenCalledWith('SIGTERM')
+          agent.disconnect(); browser.close()
+        })
+
+        it('starts no per-launch stream for a watched app', async () => {
+          const { deps } = watchDeps()
+          const streamSpawn = vi.fn(() => { throw new Error('no per-launch stream') })
+          const { simctl, agent, browser } = await bootedAgent({
+            appLogWatchDeps: deps,
+            appLogStreamDeps: { spawn: streamSpawn as unknown as AppLogWatchDeps['spawn'], findOrphans: vi.fn(async () => []), killPid: vi.fn() },
+          })
+          vi.mocked(simctl.launchApp).mockResolvedValueOnce(456)
+          deliver(agent, { type: 'app:logs:watch', sessionId: agent.sessionId, watchId: 'w-1', bundleId: 'com.example.app' })
+          const done = waitForType(browser, 'app:launch-done')
+          deliver(agent, { type: 'app:launch', requestId: 'rq-w', sessionId: agent.sessionId, payload: { bundleId: 'com.example.app' } })
+          await done
+          await new Promise((r) => setImmediate(r))
+          expect(streamSpawn).not.toHaveBeenCalled()
+          expect(deps.spawn).toHaveBeenCalledTimes(1)
+          agent.disconnect(); browser.close()
+        })
+
+        it('after an install keeps a stream on the same path, and replaces one whose container moved', async () => {
+          const { deps, children } = watchDeps()
+          const { simctl, agent, browser } = await bootedAgent({ appLogWatchDeps: deps })
+          deliver(agent, { type: 'app:logs:watch', sessionId: agent.sessionId, watchId: 'w-1', bundleId: 'com.example.app' })
+          await vi.waitFor(() => expect(children).toHaveLength(1))
+          const install = async (requestId: string) => {
+            const done = waitForType(browser, 'app:install-done')
+            deliver(agent, { type: 'app:install', requestId, sessionId: agent.sessionId, payload: { filePath: '/tmp/x.app', bundleId: 'com.example.app' } })
+            await done
+            await new Promise((r) => setImmediate(r))
+          }
+          await install('rq-same')
+          expect(children).toHaveLength(1)
+          vi.mocked(simctl.getAppExecutablePath).mockResolvedValue('/sim/Moved/Example.app/Example')
+          await install('rq-moved')
+          await vi.waitFor(() => expect(children).toHaveLength(2))
+          expect(children[0]!.kill).toHaveBeenCalledWith('SIGTERM')
+          agent.disconnect(); browser.close()
+        })
+
+        it('asks for the path again when the read for a new watch fails, as a first install\'s watch can', async () => {
+          const { deps, children } = watchDeps()
+          const { simctl, agent, browser } = await bootedAgent({ appLogWatchDeps: deps, appLogWatchRefreshRetryMs: 1 })
+          vi.mocked(simctl.getAppExecutablePath).mockRejectedValueOnce(new Error('simctl get_app_container failed'))
+          deliver(agent, { type: 'app:logs:watch', sessionId: agent.sessionId, watchId: 'w-1', bundleId: 'com.example.app' })
+          await vi.waitFor(() => expect(children).toHaveLength(1))
+          agent.disconnect(); browser.close()
+        })
+
+        it('asks for the moved path again when the read after an install fails', async () => {
+          const { deps, children } = watchDeps()
+          const { simctl, agent, browser } = await bootedAgent({ appLogWatchDeps: deps, appLogWatchRefreshRetryMs: 1 })
+          deliver(agent, { type: 'app:logs:watch', sessionId: agent.sessionId, watchId: 'w-1', bundleId: 'com.example.app' })
+          await vi.waitFor(() => expect(children).toHaveLength(1))
+          vi.mocked(simctl.getAppExecutablePath)
+            .mockRejectedValueOnce(new Error('simctl get_app_container failed'))
+            .mockResolvedValue('/sim/Moved/Example.app/Example')
+          const done = waitForType(browser, 'app:install-done')
+          deliver(agent, { type: 'app:install', requestId: 'rq-flaky', sessionId: agent.sessionId, payload: { filePath: '/tmp/x.app', bundleId: 'com.example.app' } })
+          await done
+          await vi.waitFor(() => expect(children).toHaveLength(2))
+          agent.disconnect(); browser.close()
+        })
+
+        it('keeps the watch across a boot: the stream goes down with it and comes back at ready', async () => {
+          const { deps, children } = watchDeps()
+          const { agent, browser } = await bootedAgent({ appLogWatchDeps: deps })
+          deliver(agent, { type: 'app:logs:watch', sessionId: agent.sessionId, watchId: 'w-1', bundleId: 'com.example.app' })
+          await vi.waitFor(() => expect(children).toHaveLength(1))
+          const ready = waitForType(browser, 'device:ready')
+          browser.send(JSON.stringify({ type: 'device:boot', requestId: 'rq-again', sessionId: agent.sessionId, payload: { deviceId: 'dev-1' } }))
+          await ready
+          expect(children[0]!.kill).toHaveBeenCalledWith('SIGTERM')
+          await vi.waitFor(() => expect(children).toHaveLength(2))
+          agent.disconnect(); browser.close()
+        })
+      })
+
       it('launch passes arguments and env through and reports their names, never their values', async () => {
         const { simctl, agent, browser } = await bootedAgent()
 
@@ -4231,9 +5325,9 @@ describe('IOSAgent', () => {
       // lands here, so a guard that only recognises 'booted' would fail the boot outright.
       const simctl = mockSimctl('unknown')
       const agent = new IOSAgent({ intervalMs: 50 }, simctl)
-      await agent.connect(`ws://localhost:${port}`)
+      await agent.connect(`ws://127.0.0.1:${port}`)
 
-      const browser = new WebSocket(`ws://localhost:${port}`)
+      const browser = new WebSocket(`ws://127.0.0.1:${port}`)
       await waitForOpen(browser)
       browser.send(JSON.stringify({ type: 'session:start', sessionId: agent.sessionId }))
       await waitForType(browser, 'session:joined')
@@ -4258,9 +5352,9 @@ describe('IOSAgent', () => {
       // would go unnoticed.
       const simctl = mockSimctl(false)
       const agent = new IOSAgent({ intervalMs: 50 }, simctl)
-      await agent.connect(`ws://localhost:${port}`)
+      await agent.connect(`ws://127.0.0.1:${port}`)
 
-      const browser = new WebSocket(`ws://localhost:${port}`)
+      const browser = new WebSocket(`ws://127.0.0.1:${port}`)
       await waitForOpen(browser)
       browser.send(JSON.stringify({ type: 'session:start', sessionId: agent.sessionId }))
       await waitForType(browser, 'session:joined')
@@ -4286,9 +5380,9 @@ describe('IOSAgent', () => {
       const simctl = mockSimctl(true)
       ;(simctl.erase as ReturnType<typeof vi.fn>).mockRejectedValue(new Error('erase exploded'))
       const agent = new IOSAgent({ intervalMs: 50 }, simctl)
-      await agent.connect(`ws://localhost:${port}`)
+      await agent.connect(`ws://127.0.0.1:${port}`)
 
-      const browser = new WebSocket(`ws://localhost:${port}`)
+      const browser = new WebSocket(`ws://127.0.0.1:${port}`)
       await waitForOpen(browser)
       browser.send(JSON.stringify({ type: 'session:start', sessionId: agent.sessionId }))
       await waitForType(browser, 'session:joined')
@@ -4320,9 +5414,9 @@ describe('IOSAgent', () => {
       const simctl = mockSimctl('unknown')
       ;(simctl.erase as ReturnType<typeof vi.fn>).mockRejectedValue(new Error('erase exploded'))
       const agent = new IOSAgent({ intervalMs: 50 }, simctl)
-      await agent.connect(`ws://localhost:${port}`)
+      await agent.connect(`ws://127.0.0.1:${port}`)
 
-      const browser = new WebSocket(`ws://localhost:${port}`)
+      const browser = new WebSocket(`ws://127.0.0.1:${port}`)
       await waitForOpen(browser)
       browser.send(JSON.stringify({ type: 'session:start', sessionId: agent.sessionId }))
       await waitForType(browser, 'session:joined')
@@ -4345,9 +5439,9 @@ describe('IOSAgent', () => {
     it('calls erase then boot when resetMode=full-erase', async () => {
       const simctl = mockSimctl(false)
       const agent = new IOSAgent({ intervalMs: 50 }, simctl)
-      await agent.connect(`ws://localhost:${port}`)
+      await agent.connect(`ws://127.0.0.1:${port}`)
 
-      const browser = new WebSocket(`ws://localhost:${port}`)
+      const browser = new WebSocket(`ws://127.0.0.1:${port}`)
       await waitForOpen(browser)
       browser.send(JSON.stringify({ type: 'session:start', sessionId: agent.sessionId }))
       await waitForType(browser, 'session:joined')
@@ -4374,9 +5468,9 @@ describe('IOSAgent', () => {
     it('does not call erase when resetMode is omitted', async () => {
       const simctl = mockSimctl(false)
       const agent = new IOSAgent({ intervalMs: 50 }, simctl)
-      await agent.connect(`ws://localhost:${port}`)
+      await agent.connect(`ws://127.0.0.1:${port}`)
 
-      const browser = new WebSocket(`ws://localhost:${port}`)
+      const browser = new WebSocket(`ws://127.0.0.1:${port}`)
       await waitForOpen(browser)
       browser.send(JSON.stringify({ type: 'session:start', sessionId: agent.sessionId }))
       await waitForType(browser, 'session:joined')
@@ -4406,9 +5500,9 @@ describe('IOSAgent', () => {
       // up is one no-op subprocess.
       const simctl = mockSimctl(true)
       const agent = new IOSAgent({ intervalMs: 50 }, simctl)
-      await agent.connect(`ws://localhost:${port}`)
+      await agent.connect(`ws://127.0.0.1:${port}`)
 
-      const browser = new WebSocket(`ws://localhost:${port}`)
+      const browser = new WebSocket(`ws://127.0.0.1:${port}`)
       await waitForOpen(browser)
       browser.send(JSON.stringify({ type: 'session:start', sessionId: agent.sessionId }))
       await waitForType(browser, 'session:joined')
@@ -4434,9 +5528,9 @@ describe('IOSAgent', () => {
         }
       })
       const agent = new IOSAgent({ intervalMs: 50 }, simctl)
-      await agent.connect(`ws://localhost:${port}`)
+      await agent.connect(`ws://127.0.0.1:${port}`)
 
-      const browser = new WebSocket(`ws://localhost:${port}`)
+      const browser = new WebSocket(`ws://127.0.0.1:${port}`)
       await waitForOpen(browser)
       browser.send(JSON.stringify({ type: 'session:start', sessionId: agent.sessionId }))
       await waitForType(browser, 'session:joined')
@@ -4460,9 +5554,9 @@ describe('IOSAgent', () => {
       const simctl = mockSimctl(false)
       ;(simctl.boot as ReturnType<typeof vi.fn>).mockRejectedValue(new Error('operation timed out'))
       const agent = new IOSAgent({ intervalMs: 50 }, simctl)
-      await agent.connect(`ws://localhost:${port}`)
+      await agent.connect(`ws://127.0.0.1:${port}`)
 
-      const browser = new WebSocket(`ws://localhost:${port}`)
+      const browser = new WebSocket(`ws://127.0.0.1:${port}`)
       await waitForOpen(browser)
       browser.send(JSON.stringify({ type: 'session:start', sessionId: agent.sessionId }))
       await waitForType(browser, 'session:joined')
@@ -4482,9 +5576,9 @@ describe('IOSAgent', () => {
       const simctl = mockSimctl(false)
       ;(simctl.boot as ReturnType<typeof vi.fn>).mockRejectedValue(new Error('cannot be located on disk'))
       const agent = new IOSAgent({ intervalMs: 50 }, simctl)
-      await agent.connect(`ws://localhost:${port}`)
+      await agent.connect(`ws://127.0.0.1:${port}`)
 
-      const browser = new WebSocket(`ws://localhost:${port}`)
+      const browser = new WebSocket(`ws://127.0.0.1:${port}`)
       await waitForOpen(browser)
       browser.send(JSON.stringify({ type: 'session:start', sessionId: agent.sessionId }))
       await waitForType(browser, 'session:joined')
@@ -4505,7 +5599,7 @@ describe('IOSAgent', () => {
   describe('network control (#607)', () => {
     /** Boot dev-1 and return the browser socket the replies land on. */
     async function bootedSession(agent: IOSAgent): Promise<WebSocket> {
-      const browser = new WebSocket(`ws://localhost:${port}`)
+      const browser = new WebSocket(`ws://127.0.0.1:${port}`)
       await waitForOpen(browser)
       browser.send(JSON.stringify({ type: 'session:start', sessionId: agent.sessionId }))
       await waitForType(browser, 'session:joined')
@@ -4576,7 +5670,7 @@ describe('IOSAgent', () => {
       const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'tapflow-agent-net-'))
       const network = workingNetwork(dir)
       const agent = new IOSAgent({ intervalMs: 50, network }, mockSimctl(false))
-      await agent.connect(`ws://localhost:${port}`)
+      await agent.connect(`ws://127.0.0.1:${port}`)
       const browser = await bootedSession(agent)
 
       fs.writeFileSync(path.join(dir, 'tapflow-nethook-dev-1.json'), JSON.stringify({ installed: true }))
@@ -4633,7 +5727,7 @@ describe('IOSAgent', () => {
       // exists. The state itself is `filter-unavailable` here because the container app is not
       // installed on a test machine, which the class reports rather than pretends about.
       const agent = new IOSAgent({ intervalMs: 50 }, mockSimctl(false))
-      await agent.connect(`ws://localhost:${port}`)
+      await agent.connect(`ws://127.0.0.1:${port}`)
       const browser = await bootedSession(agent)
 
       browser.send(JSON.stringify({ type: 'network:set', requestId: 'rq-net-1', sessionId: agent.sessionId, payload: { offline: true } }))
@@ -4669,7 +5763,7 @@ describe('IOSAgent', () => {
       //
       // Mutation: dropping the `isBooted` fallback from `deviceFor` fails here.
       const agent = new IOSAgent({ intervalMs: 50 }, mockSimctl(true))
-      await agent.connect(`ws://localhost:${port}`)
+      await agent.connect(`ws://127.0.0.1:${port}`)
       const browser = await bootedSession(agent)
 
       for (const state of internals(agent).deviceStates.values()) state.booted = false
@@ -4691,7 +5785,7 @@ describe('IOSAgent', () => {
       //
       // Mutation: dropping the `listDevices` fallback from `soleLiveDeviceId` fails here.
       const agent = new IOSAgent({ intervalMs: 50 }, mockSimctl(true))
-      await agent.connect(`ws://localhost:${port}`)
+      await agent.connect(`ws://127.0.0.1:${port}`)
       const browser = await bootedSession(agent)
 
       for (const state of internals(agent).deviceStates.values()) state.booted = false
@@ -4706,7 +5800,7 @@ describe('IOSAgent', () => {
       // The other half, and it is what keeps the fallback from becoming "pick something". A cache
       // that says nothing and a simctl that says nothing is genuinely nothing.
       const agent = new IOSAgent({ intervalMs: 50 }, mockSimctl(false))
-      await agent.connect(`ws://localhost:${port}`)
+      await agent.connect(`ws://127.0.0.1:${port}`)
 
       await expect(agent.networkState()).rejects.toThrow(/no booted device/i)
 
@@ -4722,7 +5816,7 @@ describe('IOSAgent', () => {
       //
       // Mutation: dropping the `booted` check in `deviceFor` fails here.
       const agent = new IOSAgent({ intervalMs: 50 }, mockSimctl(false))
-      await agent.connect(`ws://localhost:${port}`)
+      await agent.connect(`ws://127.0.0.1:${port}`)
       const browser = await bootedSession(agent)
 
       browser.send(JSON.stringify({ type: 'device:shutdown', requestId: 'rq-net-s', sessionId: agent.sessionId, payload: { deviceId: 'dev-1' } }))
@@ -4749,7 +5843,7 @@ describe('IOSAgent', () => {
       //
       // Mutation: reverting `screenshot` to the synchronous resolver fails here.
       const agent = new IOSAgent({ intervalMs: 50 }, mockSimctl(true))
-      await agent.connect(`ws://localhost:${port}`)
+      await agent.connect(`ws://127.0.0.1:${port}`)
       for (const state of internals(agent).deviceStates.values()) state.booted = false
 
       await expect(agent.screenshot()).resolves.toBeInstanceOf(Buffer)
@@ -4760,7 +5854,7 @@ describe('IOSAgent', () => {
     it('still refuses when simctl agrees the device is down', async () => {
       // The control. Without it the test above passes on a resolver that stopped checking anything.
       const agent = new IOSAgent({ intervalMs: 50 }, mockSimctl(false))
-      await agent.connect(`ws://localhost:${port}`)
+      await agent.connect(`ws://127.0.0.1:${port}`)
 
       await expect(agent.screenshot()).rejects.toThrow(/no booted device/i)
 
@@ -4784,9 +5878,9 @@ describe('IOSAgent', () => {
         { id: 'dev-2', name: 'iPhone 16', platform: 'ios', status: 'booted', osVersion: 'iOS 18.3' },
       ])
       const agent = new IOSAgent({ intervalMs: 50 }, simctl)
-      await agent.connect(`ws://localhost:${port}`)
+      await agent.connect(`ws://127.0.0.1:${port}`)
 
-      const browser = new WebSocket(`ws://localhost:${port}`)
+      const browser = new WebSocket(`ws://127.0.0.1:${port}`)
       await waitForOpen(browser)
       browser.send(JSON.stringify({ type: 'session:start', sessionId: agent.sessionId }))
       await waitForType(browser, 'session:joined')
@@ -4816,8 +5910,8 @@ describe('IOSAgent', () => {
         { id: 'dev-2', name: 'iPhone 16', platform: 'ios', status: 'booted', osVersion: 'iOS 18.3' },
       ])
       const agent = new IOSAgent({ intervalMs: 50 }, simctl)
-      await agent.connect(`ws://localhost:${port}`)
-      const browser = new WebSocket(`ws://localhost:${port}`)
+      await agent.connect(`ws://127.0.0.1:${port}`)
+      const browser = new WebSocket(`ws://127.0.0.1:${port}`)
       await waitForOpen(browser)
       browser.send(JSON.stringify({ type: 'session:start', sessionId: agent.sessionId }))
       await waitForType(browser, 'session:joined')
@@ -4854,7 +5948,7 @@ describe('IOSAgent', () => {
         { id: 'dev-2', name: 'iPhone 16', platform: 'ios', status: 'booted', osVersion: 'iOS 18.3' },
       ])
       const agent = new IOSAgent({ intervalMs: 50 }, simctl)
-      await agent.connect(`ws://localhost:${port}`)
+      await agent.connect(`ws://127.0.0.1:${port}`)
 
       const states = [...internals(agent).deviceStates.values()]
       expect(states.length, 'both devices should be registered').toBe(2)
@@ -4872,9 +5966,9 @@ describe('IOSAgent', () => {
   describe('agent:register', () => {
     it('includes osVersion in register payload', async () => {
       const agent = new IOSAgent({}, mockSimctl())
-      await agent.connect(`ws://localhost:${port}`)
+      await agent.connect(`ws://127.0.0.1:${port}`)
 
-      const browser = new WebSocket(`ws://localhost:${port}`)
+      const browser = new WebSocket(`ws://127.0.0.1:${port}`)
       await waitForOpen(browser)
 
       const agentsListedPromise = waitForType(browser, 'agents:listed')
@@ -4893,8 +5987,8 @@ describe('IOSAgent', () => {
     // is what dropped `typeId` from the wire.
     it('includes the form factor its device type maps to', async () => {
       const agent = new IOSAgent({}, mockSimctl())
-      await agent.connect(`ws://localhost:${port}`)
-      const browser = new WebSocket(`ws://localhost:${port}`)
+      await agent.connect(`ws://127.0.0.1:${port}`)
+      const browser = new WebSocket(`ws://127.0.0.1:${port}`)
       await waitForOpen(browser)
       browser.send(JSON.stringify({ type: 'agents:list' }))
       const listed = await waitForType(browser, 'agents:listed')
@@ -4911,8 +6005,8 @@ describe('IOSAgent', () => {
       const simctl = mockSimctl()
       ;(simctl.formFactorsByType as ReturnType<typeof vi.fn>).mockRejectedValue(new Error('service wedged'))
       const agent = new IOSAgent({}, simctl)
-      await agent.connect(`ws://localhost:${port}`)
-      const browser = new WebSocket(`ws://localhost:${port}`)
+      await agent.connect(`ws://127.0.0.1:${port}`)
+      const browser = new WebSocket(`ws://127.0.0.1:${port}`)
       await waitForOpen(browser)
       browser.send(JSON.stringify({ type: 'agents:list' }))
       const listed = await waitForType(browser, 'agents:listed')
@@ -4935,10 +6029,10 @@ describe('IOSAgent', () => {
         .mockResolvedValueOnce(new Map([['type-iphone-15', 'phone']]))
         .mockRejectedValueOnce(new Error('service slow after sleep'))
       const agent = new IOSAgent({}, simctl)
-      await agent.connect(`ws://localhost:${port}`)
+      await agent.connect(`ws://127.0.0.1:${port}`)
       agent.disconnect()
-      await agent.connect(`ws://localhost:${port}`)
-      const browser = new WebSocket(`ws://localhost:${port}`)
+      await agent.connect(`ws://127.0.0.1:${port}`)
+      const browser = new WebSocket(`ws://127.0.0.1:${port}`)
       await waitForOpen(browser)
       browser.send(JSON.stringify({ type: 'agents:list' }))
       const listed = await waitForType(browser, 'agents:listed')
@@ -4950,9 +6044,9 @@ describe('IOSAgent', () => {
 
     it('agents:listed includes sessionId per device', async () => {
       const agent = new IOSAgent({}, mockSimctl())
-      await agent.connect(`ws://localhost:${port}`)
+      await agent.connect(`ws://127.0.0.1:${port}`)
 
-      const browser = new WebSocket(`ws://localhost:${port}`)
+      const browser = new WebSocket(`ws://127.0.0.1:${port}`)
       await waitForOpen(browser)
       browser.send(JSON.stringify({ type: 'agents:list' }))
       const listed = await waitForType(browser, 'agents:listed')
@@ -4974,9 +6068,9 @@ describe('IOSAgent', () => {
         ]),
       } as unknown as SimctlWrapper
       const agent = new IOSAgent({ deviceFilter: 'iPhone 16' }, simctl)
-      await agent.connect(`ws://localhost:${port}`)
+      await agent.connect(`ws://127.0.0.1:${port}`)
 
-      const browser = new WebSocket(`ws://localhost:${port}`)
+      const browser = new WebSocket(`ws://127.0.0.1:${port}`)
       await waitForOpen(browser)
       browser.send(JSON.stringify({ type: 'agents:list' }))
       const listed = await waitForType(browser, 'agents:listed')
@@ -4996,18 +6090,18 @@ describe('IOSAgent', () => {
   describe('relay connection', () => {
     it('connects to relay and receives a sessionId', async () => {
       const agent = new IOSAgent({}, mockSimctl())
-      await agent.connect(`ws://localhost:${port}`)
+      await agent.connect(`ws://127.0.0.1:${port}`)
       expect(agent.sessionId).toBeDefined()
       agent.disconnect()
     })
 
     it('forwards binary frame to browser via stream WS after connecting', async () => {
-      const browser = new WebSocket(`ws://localhost:${port}`)
+      const browser = new WebSocket(`ws://127.0.0.1:${port}`)
       browser.binaryType = 'nodebuffer'
       await waitForOpen(browser)
 
       const agent = new IOSAgent({ intervalMs: 50 }, mockSimctl(true))
-      await agent.connect(`ws://localhost:${port}`)
+      await agent.connect(`ws://127.0.0.1:${port}`)
 
       browser.send(JSON.stringify({ type: 'session:start', sessionId: agent.sessionId }))
       await waitForType(browser, 'session:joined')
@@ -5038,10 +6132,10 @@ describe('IOSAgent', () => {
     beforeEach(() => { MockTouchHelper.mockClear() })
 
     async function setupSession() {
-      const browser = new WebSocket(`ws://localhost:${port}`)
+      const browser = new WebSocket(`ws://127.0.0.1:${port}`)
       await waitForOpen(browser)
       const agent = new IOSAgent({ intervalMs: 50 }, mockSimctl(true))
-      await agent.connect(`ws://localhost:${port}`)
+      await agent.connect(`ws://127.0.0.1:${port}`)
       browser.send(JSON.stringify({ type: 'session:start', sessionId: agent.sessionId }))
       await waitForType(browser, 'session:joined')
       browser.send(JSON.stringify({ type: 'device:boot', requestId: 'rq-fix-24', sessionId: agent.sessionId, payload: { deviceId: 'dev-1' } }))
@@ -5101,10 +6195,10 @@ describe('IOSAgent', () => {
     beforeEach(() => { MockTouchHelper.mockClear() })
 
     async function setupSession(sim = mockSimctl(true)) {
-      const browser = new WebSocket(`ws://localhost:${port}`)
+      const browser = new WebSocket(`ws://127.0.0.1:${port}`)
       await waitForOpen(browser)
       const agent = new IOSAgent({ intervalMs: 50 }, sim)
-      await agent.connect(`ws://localhost:${port}`)
+      await agent.connect(`ws://127.0.0.1:${port}`)
       browser.send(JSON.stringify({ type: 'session:start', sessionId: agent.sessionId }))
       await waitForType(browser, 'session:joined')
       browser.send(JSON.stringify({ type: 'device:boot', requestId: 'rq-fix-25', sessionId: agent.sessionId, payload: { deviceId: 'dev-1' } }))
@@ -5206,10 +6300,10 @@ describe('IOSAgent', () => {
     // A frame to re-send: under vitest the real loader finds no chrome, and a session with no frame gets no turn.
     const frameLoader = () => ({ load: vi.fn(async () => ({ framePng: 'f', compositeWidth: 100, compositeHeight: 200, buttons: [] })) }) as unknown as DeviceChromeLoader
     async function setupSession(sim = mockSimctl(true)) {
-      const browser = new WebSocket(`ws://localhost:${port}`)
+      const browser = new WebSocket(`ws://127.0.0.1:${port}`)
       await waitForOpen(browser)
       const agent = new IOSAgent({ intervalMs: 50, chromeLoader: frameLoader() }, sim)
-      await agent.connect(`ws://localhost:${port}`)
+      await agent.connect(`ws://127.0.0.1:${port}`)
       browser.send(JSON.stringify({ type: 'session:start', sessionId: agent.sessionId }))
       await waitForType(browser, 'session:joined')
       browser.send(JSON.stringify({ type: 'device:boot', requestId: 'rq-910', sessionId: agent.sessionId, payload: { deviceId: 'dev-1' } }))
@@ -5380,11 +6474,11 @@ describe('IOSAgent', () => {
     // device is stood up for it. Mutation: drop the frameless stand-up.
     it('stands the device up for a session that has no frame to carry the turn', async () => {
       const sim = mockSimctl(true)
-      const browser = new WebSocket(`ws://localhost:${port}`)
+      const browser = new WebSocket(`ws://127.0.0.1:${port}`)
       await waitForOpen(browser)
       // No chrome loader injected: under vitest the real one finds no frame.
       const agent = new IOSAgent({ intervalMs: 50 }, sim)
-      await agent.connect(`ws://localhost:${port}`)
+      await agent.connect(`ws://127.0.0.1:${port}`)
       browser.send(JSON.stringify({ type: 'session:start', sessionId: agent.sessionId }))
       await waitForType(browser, 'session:joined')
       browser.send(JSON.stringify({ type: 'device:boot', requestId: 'rq-910-nf1', sessionId: agent.sessionId, payload: { deviceId: 'dev-1' } }))
@@ -5403,11 +6497,11 @@ describe('IOSAgent', () => {
     it('reports and turns from what devicectl reads, where it can', async () => {
       let held = 'landscapeRight'
       const sim = mockSimctl(true)
-      const browser = new WebSocket(`ws://localhost:${port}`)
+      const browser = new WebSocket(`ws://127.0.0.1:${port}`)
       await waitForOpen(browser)
       const turns = chromeTurns(browser)
       const agent = new IOSAgent({ intervalMs: 50, chromeLoader: frameLoader(), physicalOrientation: new PhysicalOrientation({ readOrientation: async () => ({ result: { deviceOrientation: held } }) }) }, sim)
-      await agent.connect(`ws://localhost:${port}`)
+      await agent.connect(`ws://127.0.0.1:${port}`)
       browser.send(JSON.stringify({ type: 'session:start', sessionId: agent.sessionId }))
       await waitForType(browser, 'session:joined')
       browser.send(JSON.stringify({ type: 'device:boot', requestId: 'rq-910-read', sessionId: agent.sessionId, payload: { deviceId: 'dev-1' } }))
@@ -5441,7 +6535,7 @@ describe('IOSAgent', () => {
   describe('reconnect', () => {
     it('disconnect() sets _stopping and cancels pending reconnect timer', async () => {
       const agent = new IOSAgent({}, mockSimctl())
-      await agent.connect(`ws://localhost:${port}`)
+      await agent.connect(`ws://127.0.0.1:${port}`)
 
       internals(agent)._reconnectTimer = setTimeout(() => {}, 10000)
 
@@ -5453,7 +6547,7 @@ describe('IOSAgent', () => {
 
     it('_scheduleReconnect() is no-op when _stopping is true', async () => {
       const agent = new IOSAgent({}, mockSimctl())
-      await agent.connect(`ws://localhost:${port}`)
+      await agent.connect(`ws://127.0.0.1:${port}`)
 
       internals(agent)._stopping = true
       internals(agent)._scheduleReconnect()
@@ -5469,7 +6563,7 @@ describe('IOSAgent', () => {
     it('logs the close code and ping age when the relay connection drops', async () => {
       const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
       const agent = new IOSAgent({ reconnectDelays: [60_000] }, mockSimctl())
-      await agent.connect(`ws://localhost:${port}`)
+      await agent.connect(`ws://127.0.0.1:${port}`)
       internals(agent).ws!.terminate()
       await vi.waitFor(() => {
         const lines = warn.mock.calls.map((c) => String(c[0]))
@@ -5483,7 +6577,7 @@ describe('IOSAgent', () => {
     it('reports the relay ping and socket error of the socket that closed, not an earlier one', async () => {
       const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
       const agent = new IOSAgent({ reconnectDelays: [0] }, mockSimctl())
-      await agent.connect(`ws://localhost:${port}`)
+      await agent.connect(`ws://127.0.0.1:${port}`)
       const first = internals(agent).ws!
       first.emit('ping', Buffer.alloc(0))
       first.emit('error', Object.assign(new Error('reset'), { code: 'ECONNRESET' }))
@@ -5506,7 +6600,7 @@ describe('IOSAgent', () => {
     it('bounds simctl list only on a reconnect attempt', async () => {
       const simctl = mockSimctl()
       const agent = new IOSAgent({ reconnectDelays: [0] }, simctl)
-      await agent.connect(`ws://localhost:${port}`)
+      await agent.connect(`ws://127.0.0.1:${port}`)
       expect(vi.mocked(simctl.listDevices).mock.calls[0]).toEqual([undefined])
       const first = internals(agent).ws!
       first.terminate()
@@ -5520,7 +6614,7 @@ describe('IOSAgent', () => {
 
     it('reconnects automatically when connection drops and relay is available', async () => {
       const agent = new IOSAgent({ reconnectDelays: [0] }, mockSimctl())
-      await agent.connect(`ws://localhost:${port}`)
+      await agent.connect(`ws://127.0.0.1:${port}`)
 
       const oldWs = internals(agent).ws!
       oldWs.terminate()
@@ -5552,8 +6646,8 @@ describe('IOSAgent', () => {
     async function bootAndGetCodec(bootPayload: Record<string, unknown>): Promise<string> {
       MockCapture.mockClear()
       const agent = new IOSAgent({}, mockSimctl(true)) // no intervalMs → ScreenCaptureStreamer
-      await agent.connect(`ws://localhost:${port}`)
-      const browser = new WebSocket(`ws://localhost:${port}`)
+      await agent.connect(`ws://127.0.0.1:${port}`)
+      const browser = new WebSocket(`ws://127.0.0.1:${port}`)
       await waitForOpen(browser)
       browser.send(JSON.stringify({ type: 'session:start', sessionId: agent.sessionId }))
       await waitForType(browser, 'session:joined')
@@ -5726,10 +6820,10 @@ describe('IOSAgent', () => {
     afterEach(() => { delete process.env.TAPFLOW_AUDIO })
 
     async function bootSession(): Promise<{ agent: IOSAgent; browser: WebSocket }> {
-      const browser = new WebSocket(`ws://localhost:${port}`)
+      const browser = new WebSocket(`ws://127.0.0.1:${port}`)
       await waitForOpen(browser)
       const agent = new IOSAgent({ intervalMs: 50 }, mockSimctl(true))
-      await agent.connect(`ws://localhost:${port}`)
+      await agent.connect(`ws://127.0.0.1:${port}`)
       browser.send(JSON.stringify({ type: 'session:start', sessionId: agent.sessionId }))
       await waitForType(browser, 'session:joined')
       browser.send(JSON.stringify({ type: 'device:boot', requestId: 'rq-fix-28', sessionId: agent.sessionId, payload: { deviceId: 'dev-1' } }))
@@ -5880,7 +6974,7 @@ describe('IOSAgent', () => {
     it('sends nothing for a sample that lands after its socket closed', async () => {
       const agent = new IOSAgent({ intervalMs: 50 }, mockSimctl())
       const { releases, reports } = holdSamples(agent)
-      await agent.connect(`ws://localhost:${port}`)
+      await agent.connect(`ws://127.0.0.1:${port}`)
       await vi.waitFor(() => expect(releases).toHaveLength(1))
       agent.disconnect()
       releases[0]()
@@ -5891,7 +6985,7 @@ describe('IOSAgent', () => {
     it('sends a sample that lands while its socket is open', async () => {
       const agent = new IOSAgent({ intervalMs: 50 }, mockSimctl())
       const { releases, reports } = holdSamples(agent)
-      await agent.connect(`ws://localhost:${port}`)
+      await agent.connect(`ws://127.0.0.1:${port}`)
       await vi.waitFor(() => expect(releases).toHaveLength(1))
       releases[0]()
       await vi.waitFor(() => expect(reports()).toBe(1))
@@ -5901,7 +6995,7 @@ describe('IOSAgent', () => {
     it('takes one sample at a time, and the next once it lands', async () => {
       const agent = new IOSAgent({ intervalMs: 50 }, mockSimctl())
       const { internals, releases, reports } = holdSamples(agent)
-      await agent.connect(`ws://localhost:${port}`) // its own report is the one in flight
+      await agent.connect(`ws://127.0.0.1:${port}`) // its own report is the one in flight
       await vi.waitFor(() => expect(releases).toHaveLength(1))
       await internals.reportResources()
       expect(releases).toHaveLength(1)
@@ -5917,10 +7011,10 @@ describe('IOSAgent', () => {
     it('reports on a new socket while the old socket\'s sample is still out, and leaves the new one in charge', async () => {
       const agent = new IOSAgent({ intervalMs: 50 }, mockSimctl())
       const { internals, releases, reports } = holdSamples(agent)
-      await agent.connect(`ws://localhost:${port}`)
+      await agent.connect(`ws://127.0.0.1:${port}`)
       await vi.waitFor(() => expect(releases).toHaveLength(1))
       agent.disconnect()
-      await agent.connect(`ws://localhost:${port}`)
+      await agent.connect(`ws://127.0.0.1:${port}`)
       // The reconnect's own report starts at once: the old socket's sample is not the new socket's.
       await vi.waitFor(() => expect(releases).toHaveLength(2))
       // The old sample landing must not clear the flag the new one holds.
@@ -5940,10 +7034,10 @@ describe('IOSAgent', () => {
     beforeEach(() => { MockTouchHelper.mockClear() })
 
     async function bootWith(simctl: SimctlWrapper): Promise<{ agent: IOSAgent; browser: WebSocket }> {
-      const browser = new WebSocket(`ws://localhost:${port}`)
+      const browser = new WebSocket(`ws://127.0.0.1:${port}`)
       await waitForOpen(browser)
       const agent = new IOSAgent({ intervalMs: 50 }, simctl)
-      await agent.connect(`ws://localhost:${port}`)
+      await agent.connect(`ws://127.0.0.1:${port}`)
       browser.send(JSON.stringify({ type: 'session:start', sessionId: agent.sessionId }))
       await waitForType(browser, 'session:joined')
       browser.send(JSON.stringify({ type: 'device:boot', requestId: 'rq-fix-29', sessionId: agent.sessionId, payload: { deviceId: 'dev-1' } }))
@@ -5955,10 +7049,10 @@ describe('IOSAgent', () => {
     // paste silently degrade to device-only and nothing else in the suite would notice.
     // Asserted end to end (agent → relay → browser), which is the path the dashboard reads.
     it('advertises the clipboard capability all the way to the viewer', async () => {
-      const browser = new WebSocket(`ws://localhost:${port}`)
+      const browser = new WebSocket(`ws://127.0.0.1:${port}`)
       await waitForOpen(browser)
       const agent = new IOSAgent({ intervalMs: 50 }, mockSimctl(true))
-      await agent.connect(`ws://localhost:${port}`)
+      await agent.connect(`ws://127.0.0.1:${port}`)
       browser.send(JSON.stringify({ type: 'session:start', sessionId: agent.sessionId }))
       const joined = await waitForType<SessionJoined>(browser, 'session:joined')
       expect(joined.capabilities).toContain('clipboard')
@@ -5971,10 +7065,10 @@ describe('IOSAgent', () => {
     // Full reset, so dropping `'full-reset'` from it removes the control with nothing else in any
     // suite to notice — the relay and dashboard tests all use hand-written capability fixtures.
     it('advertises the full-reset capability all the way to the viewer', async () => {
-      const browser = new WebSocket(`ws://localhost:${port}`)
+      const browser = new WebSocket(`ws://127.0.0.1:${port}`)
       await waitForOpen(browser)
       const agent = new IOSAgent({ intervalMs: 50 }, mockSimctl(true))
-      await agent.connect(`ws://localhost:${port}`)
+      await agent.connect(`ws://127.0.0.1:${port}`)
       browser.send(JSON.stringify({ type: 'session:start', sessionId: agent.sessionId }))
       const joined = await waitForType<SessionJoined>(browser, 'session:joined')
       expect(joined.capabilities).toContain('full-reset')
@@ -6486,10 +7580,10 @@ describe('IOSAgent', () => {
     it('a plain read works on a boot-less session', async () => {
       const simctl = mockSimctl(true)
       ;(simctl.getPasteboard as ReturnType<typeof vi.fn>).mockResolvedValue('attached without boot')
-      const browser = new WebSocket(`ws://localhost:${port}`)
+      const browser = new WebSocket(`ws://127.0.0.1:${port}`)
       await waitForOpen(browser)
       const agent = new IOSAgent({ intervalMs: 50 }, simctl)
-      await agent.connect(`ws://localhost:${port}`)
+      await agent.connect(`ws://127.0.0.1:${port}`)
       browser.send(JSON.stringify({ type: 'session:start', sessionId: agent.sessionId }))
       await waitForType(browser, 'session:joined')
 
@@ -6552,9 +7646,9 @@ describe('IOSAgent', () => {
 
     async function boot(simctl: SimctlWrapper, lean: boolean, payload: Record<string, unknown> = {}, afterConnect = () => {}) {
       const agent = new IOSAgent({ intervalMs: 50, lean, leanStore: store }, simctl)
-      await agent.connect(`ws://localhost:${port}`)
+      await agent.connect(`ws://127.0.0.1:${port}`)
       afterConnect()
-      const browser = new WebSocket(`ws://localhost:${port}`)
+      const browser = new WebSocket(`ws://127.0.0.1:${port}`)
       await waitForOpen(browser)
       browser.send(JSON.stringify({ type: 'session:start', sessionId: agent.sessionId }))
       await waitForType(browser, 'session:joined')
@@ -6598,8 +7692,8 @@ describe('IOSAgent', () => {
       const simctl = simctlOn('booted')
       ;(simctl.erase as ReturnType<typeof vi.fn>).mockImplementation(async () => { order.push('erase'); throw new Error('disk full') })
       const agent = new IOSAgent({ intervalMs: 50, lean: true, leanStore: store }, simctl)
-      await agent.connect(`ws://localhost:${port}`)
-      const browser = new WebSocket(`ws://localhost:${port}`)
+      await agent.connect(`ws://127.0.0.1:${port}`)
+      const browser = new WebSocket(`ws://127.0.0.1:${port}`)
       await waitForOpen(browser)
       browser.send(JSON.stringify({ type: 'session:start', sessionId: agent.sessionId }))
       await waitForType(browser, 'session:joined')
@@ -6721,9 +7815,9 @@ describe('IOSAgent', () => {
       it('reports each device\'s tier when it registers', async () => {
         store.setTier('dev-1', SLIM, labelsFor(SLIM))
         const agent = new IOSAgent({ intervalMs: 50, lean: true, leanStore: store }, simctlOn('booted'))
-        const listed = new WebSocket(`ws://localhost:${port}`)
+        const listed = new WebSocket(`ws://127.0.0.1:${port}`)
         await waitForOpen(listed)
-        await agent.connect(`ws://localhost:${port}`)
+        await agent.connect(`ws://127.0.0.1:${port}`)
         listed.send(JSON.stringify({ type: 'agents:list' }))
         const msg = await waitForType(listed, 'agents:listed')
         const devices = (msg['sessions'] as Array<{ devices: Array<{ serviceTier?: unknown }> }>)[0]!.devices
@@ -6736,7 +7830,7 @@ describe('IOSAgent', () => {
       it('puts back a shut-down device an earlier run left lean', async () => {
         store.setTier('dev-1', { name: 'lean', keep: [] }, LEAN_LABELS)
         const agent = new IOSAgent({ intervalMs: 50, lean: true, leanStore: store }, simctlOn('shutdown'))
-        await agent.connect(`ws://localhost:${port}`)
+        await agent.connect(`ws://127.0.0.1:${port}`)
         expect(store.isApplied('dev-1')).toBe(false)
         agent.disconnect()
       })
@@ -6746,7 +7840,7 @@ describe('IOSAgent', () => {
         store.setTier('dev-1', { name: 'lean', keep: [] }, LEAN_LABELS)
         store.setTier('gone-1', { name: 'lean', keep: [] }, LEAN_LABELS)
         const agent = new IOSAgent({ intervalMs: 50, lean: true, leanStore: store }, simctlOn('booted'))
-        await agent.connect(`ws://localhost:${port}`)
+        await agent.connect(`ws://127.0.0.1:${port}`)
         expect(store.isApplied('dev-1')).toBe(true)
         expect(store.isApplied('gone-1')).toBe(true)
         agent.disconnect()
@@ -6776,8 +7870,8 @@ describe('IOSAgent', () => {
 
     async function bootWith(simctl: SimctlWrapper, payload: Record<string, unknown>) {
       const agent = new IOSAgent({ intervalMs: 50 }, simctl)
-      await agent.connect(`ws://localhost:${port}`)
-      const browser = new WebSocket(`ws://localhost:${port}`)
+      await agent.connect(`ws://127.0.0.1:${port}`)
+      const browser = new WebSocket(`ws://127.0.0.1:${port}`)
       await waitForOpen(browser)
       browser.send(JSON.stringify({ type: 'session:start', sessionId: agent.sessionId }))
       await waitForType(browser, 'session:joined')

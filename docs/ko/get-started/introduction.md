@@ -1,98 +1,93 @@
 ---
 title: 소개
-description: tapflow는 Appetize, BrowserStack App Live를 대체하는 오픈소스 셀프호스팅 도구입니다. 운영자가 Mac 한 대를 준비하면 팀원은 브라우저만으로 iOS 시뮬레이터와 Android 에뮬레이터에서 앱을 테스트합니다. 릴레이, 에이전트, 대시보드, App Center 같은 핵심 개념도 설명합니다.
+description: tapflow는 Appetize와 BrowserStack App Live를 대체할 수 있는 오픈소스 자체 호스팅 도구입니다. 운영자가 Mac 한 대를 설정하면 팀원은 클라우드 테스트 서비스에 빌드를 올리지 않고 브라우저에서 iOS 시뮬레이터와 Android 에뮬레이터로 앱을 테스트할 수 있습니다. tapflow를 사용하는 세 가지 방법과 릴레이, 에이전트, 대시보드, 빌드, MCP 서버, 플로우, 세션도 설명합니다.
 ---
 
 # 소개
 
-**tapflow**를 사용하면 팀 누구나 iOS 시뮬레이터와 Android 에뮬레이터를 브라우저에서 직접 실행할 수 있습니다. 별도 도구 설치도, 기기 관리도, 외부 클라우드도 필요하지 않습니다.
+tapflow는 팀원 누구나 브라우저에서 iOS와 Android 앱을 테스트할 수 있는 오픈소스 도구입니다. 팀에서 이미 사용하는 Mac에서 시뮬레이터와 에뮬레이터를 실행하므로 앱 빌드를 클라우드 테스트 서비스에 올리지 않습니다.
+
+<a id="testing-paths"></a>
+
+tapflow로 테스트하는 방법은 세 가지이며 어느 방법부터 시작해도 됩니다.
+
+- [수동 QA](/ko/testing): 팀원이 브라우저에서 기기를 조작합니다.
+- [AI 에이전트 QA](/ko/ai-agents): AI 에이전트가 MCP로 기기를 조작합니다.
+- [자동화 QA](/ko/automation): 저장한 플로우를 AI 모델 없이 재생합니다.
+
+AI 에이전트 QA와 자동화 QA 페이지 대부분에는 실험적 배지가 붙어 있습니다. 수동 QA 페이지에는 붙어 있지 않습니다.
 
 <VideoPlayer src="/media/tapflow-demo.mp4" poster="/demo-thumbnail.png" />
 
-## 왜 tapflow인가요?
-
-| 솔루션 | 문제점 |
-|--------|--------|
-| Appetize / BrowserStack | 비용이 비싸고, 앱 데이터가 외부 네트워크로 유출됨 |
-| 실제 기기 | 구매 비용, 분실·파손 위험, 관리 오버헤드 |
-| Xcode / Android Studio 직접 사용 | 각 팀원이 Mac + Xcode 또는 Android Studio 설정 필요 |
-| tapflow | 이미 보유한 인프라 활용, 데이터 온-프레미스 유지 |
-
-요약하면, tapflow는 Appetize, BrowserStack App Live 같은 클라우드 테스트 서비스를 대체하는 오픈소스 셀프호스팅 도구입니다. 브라우저 기반 모바일 QA는 그대로 제공하되, 빌드와 테스트 데이터는 이미 보유한 인프라 안에 남습니다.
+## tapflow를 사용하는 이유 {#왜-tapflow인가요}
+| 방법 | 문제점 |
+|----------|---------|
+| Appetize / BrowserStack | 유료 클라우드 서비스이며 앱 빌드를 서비스에 올려야 합니다 |
+| 실제 기기 | 구매 비용과 분실 위험, 관리 부담이 있습니다 |
+| 로컬에서 시뮬레이터와 에뮬레이터 실행 | 팀원마다 플랫폼별 개발 환경이 필요합니다. iOS에는 Mac의 Xcode가, Android에는 Android SDK가 필요합니다 |
 
 ## 운영자와 팀원 {#who-does-what}
 
-tapflow를 쓰는 사람은 두 부류입니다. 설치는 운영자 한 명이 하고 나머지 팀원은 아무것도 설치하지 않습니다.
+tapflow는 두 부류의 사람이 사용합니다. 운영자 한 명이 설치하고 운영하며 나머지 팀원에게는 브라우저만 있으면 됩니다. 팀에서 Tailscale로 tapflow에 접속하는 경우에는 팀원 각자의 컴퓨터에도 Tailscale이 필요합니다.
 
-| 누구 | 하는 일 | 시작할 페이지 |
+| 구분 | 하는 일 | 시작하기 |
 |---|---|---|
-| 운영자 | Mac에 tapflow를 설치해 실행합니다. 관리자 계정을 만들고 빌드를 올린 뒤 팀원을 초대합니다. | [빠른 시작](/ko/get-started/quick-start) |
-| 팀원 (PO, PM, 디자이너, 백엔드 개발자, QA) | 운영자에게 받은 주소를 브라우저로 열고 로그인해 빌드를 테스트합니다. | [팀원 시작 가이드](/ko/get-started/teammates) |
+| 운영자 | 릴레이와 기기를 실행하는 Mac을 설정하고 첫 Admin 계정을 만듭니다. 이후 Admin이 팀원을 초대합니다. | [빠른 시작](/ko/get-started/quick-start) |
+| 팀원(PO, PM, 디자이너, 백엔드 엔지니어, QA) | 초대 링크를 열어 가입하고 브라우저에서 빌드를 테스트합니다. 빌드는 CI 또는 QA, Developer, Admin 역할의 팀원이 올립니다. | [팀원 시작 가이드](/ko/get-started/teammates) |
 
-## 핵심 개념
+## 핵심 개념 {#핵심-개념}
+- **릴레이**는 브라우저와 에이전트 사이에 있는 tapflow 서버입니다. 대시보드를 제공하고 계정과 업로드한 빌드를 저장하며 기기 화면과 입력을 전달합니다. 팀은 기기를 실행하는 Mac과 같은 LAN에 있는 Mac, Linux 서버 또는 Docker에서 릴레이 하나를 운영합니다.
+- **에이전트**는 iOS 시뮬레이터와 Android 에뮬레이터를 실행하고 화면을 릴레이에 보내는 tapflow 프로세스입니다. 보통 Mac에서 실행합니다. Android만 사용한다면 Windows에서도 실행할 수 있으며 Windows는 커뮤니티에서 지원합니다([시스템 요구사항](/ko/operate/requirements#windows) 참고).
+  ::: aside
+  "에이전트"는 항상 tapflow 에이전트를 뜻합니다. Claude Code처럼 MCP로 기기를 조작하는 AI 도구는 "AI 에이전트"라고 부릅니다.
+  :::
+- **대시보드**는 브라우저에서 여는 tapflow 화면입니다. 릴레이가 대시보드를 제공하므로 별도로 배포할 필요가 없습니다.
+- **빌드**는 테스트할 앱 파일입니다. 시뮬레이터나 에뮬레이터용으로 빌드해야 하며 iOS는 `.app.zip` 또는 `.tar.gz`/`.tgz`, Android는 `.apk`를 사용합니다. 실제 기기용 `.ipa`는 사용할 수 없습니다. 빌드는 **App Center**에 올립니다. App Center는 대시보드의 빌드 목록입니다.
+  ::: aside
+  tapflow의 App Center는 Microsoft App Center와 관련이 없습니다.
+  :::
+- **MCP 서버**는 AI 에이전트가 tapflow의 기기를 조작할 때 쓰는 프로그램입니다. 패키지 이름은 `@tapflowio/mcp-server`입니다. [AI 에이전트 QA](/ko/ai-agents)를 참고하세요.
+- **플로우**는 탭, 입력, 화면에 있어야 하는 요소처럼 단계를 순서대로 나열한 YAML 파일입니다. AI 모델 없이 재생합니다. 수동 QA나 AI 에이전트로 플로우를 저장하거나 직접 작성할 수 있습니다. [자동화 QA](/ko/automation)를 참고하세요.
+- **세션**은 한 사람이나 AI 에이전트 또는 플로우 실행이 기기를 한 번 사용하는 단위입니다. 한 세션이 기기를 점유하는 동안에는 다른 세션에서 그 기기를 쓸 수 없습니다. 수동 QA에서 기기를 조작하는 브라우저 화면을 QA 세션이라고 부릅니다.
 
-- **릴레이** — 대시보드와 에이전트를 잇는 서버입니다. 대시보드 화면을 제공하고 계정과 업로드된 빌드를 저장합니다. 기기 화면과 입력도 브라우저와 에이전트 사이에서 전달합니다. 팀에 하나만 실행합니다.
-- **에이전트** — Mac에서 iOS 시뮬레이터와 Android 에뮬레이터를 띄우고 그 화면을 릴레이로 보내는 tapflow 프로세스입니다. 이 문서에서 "에이전트"는 늘 tapflow 에이전트를 뜻합니다. Claude Code 같은 도구는 "코딩 에이전트"라고 씁니다.
-- **대시보드** — 브라우저로 여는 tapflow 화면입니다. 릴레이가 직접 제공하므로 따로 배포하지 않습니다.
-- **App Center** — 대시보드 안의 빌드 목록 화면입니다. Microsoft App Center와는 관계가 없습니다. 빌드는 앱별로 모이고 앱은 bundle ID로 구분합니다. 한 앱이 iOS와 Android에서 서로 다른 bundle ID를 가질 수 있습니다.
-- **빌드** — 테스트할 앱 파일입니다. iOS는 시뮬레이터용 `.app.zip` 또는 `.tar.gz`/`.tgz`, Android는 `.apk`를 올립니다.
-- **QA 세션** — App Center에서 빌드를 고른 뒤 Mac과 기기를 정해 기기 화면을 브라우저에서 조작하는 화면입니다.
-- **역할** — 계정마다 붙는 권한입니다. Admin, Developer, QA, Viewer 네 가지가 있습니다. 자세한 내용은 [팀·역할·토큰](/ko/operate/team-and-roles)을 참고하세요.
-
-## 동작 원리
-
-가장 단순한 구성은 Mac 한 대입니다. `tapflow start`를 실행하면 릴레이와 에이전트가 같은 Mac에서 함께 뜨고 팀원은 그 Mac의 주소를 브라우저로 엽니다.
+## 동작 원리 {#동작-원리}
+가장 간단한 구성은 Mac 한 대를 사용하는 것입니다. `tapflow start`로 Mac에서 릴레이와 에이전트를 함께 실행하고 팀원은 브라우저에서 Mac의 주소를 엽니다.
 
 ```mermaid
 flowchart LR
-    B["팀원 브라우저"]
+    B["브라우저 (팀)"]
     subgraph M["Mac 한 대 (tapflow start)"]
         R["릴레이"]
-        A["에이전트<br/>iOS 시뮬레이터 · Android 에뮬레이터"]
+        A["에이전트<br/>iOS 시뮬레이터<br/>Android 에뮬레이터"]
     end
 
     B <-->|HTTP · WebSocket| R
     R <--> A
 ```
 
-팀이 커지면 릴레이를 별도 호스트에서 실행하고 에이전트 Mac을 여러 대 연결합니다.
+팀이 커지면 같은 LAN의 별도 호스트에서 릴레이를 실행하고 기기를 실행할 Mac을 더 연결할 수 있습니다. tapflow는 클라우드 서비스에서 릴레이를 실행하는 구성을 지원하지 않습니다. 각 에이전트가 릴레이에 먼저 연결하므로 기기를 실행하는 Mac에는 인바운드 방화벽 규칙이 필요하지 않습니다.
 
 ```mermaid
 flowchart TD
     B["브라우저 (팀)"]
-    R["릴레이 호스트<br/>같은 LAN의 Mac 또는 Linux"]
-    A1["에이전트 Mac 1<br/>iOS · Android"]
-    A2["에이전트 Mac 2<br/>iOS · Android"]
-    More["에이전트 Mac N<br/>iOS · Android"]
+    R["릴레이 호스트<br/>Mac, Linux 또는 Docker<br/>같은 LAN"]
+    A1["기기를 실행하는 Mac 1<br/>iOS · Android"]
+    A2["기기를 실행하는 Mac 2<br/>iOS · Android"]
+    More["기기를 실행하는 Mac N<br/>iOS · Android"]
 
-    B <-->|WebSocket| R
-    R <-->|WebSocket outbound| A1
-    R <-->|WebSocket outbound| A2
-    R -.->|WebSocket outbound| More
+    B <-->|HTTP · WebSocket| R
+    A1 -->|연결 시작| R
+    A2 -->|연결 시작| R
+    More -.->|연결 시작| R
 ```
 
-1. 에이전트가 릴레이에 아웃바운드로 연결합니다. 에이전트 Mac에는 인바운드 방화벽 규칙이 필요 없습니다.
-2. 팀원은 브라우저에서 대시보드를 열고 App Center에서 빌드를 골라 QA 세션을 시작합니다.
-3. 클릭과 키 입력은 실시간으로 기기에 전달되고 기기 화면은 브라우저로 스트리밍됩니다.
+팀원은 브라우저에서 대시보드를 열고 App Center에서 빌드를 골라 QA 세션을 시작합니다. 클릭과 키 입력은 릴레이를 거쳐 기기에 전달되고 기기 화면은 브라우저로 스트리밍됩니다.
 
-::: info 플랫폼별 스트리밍 방식
-- **iOS** 시뮬레이터: H.264 스트리밍 (~30fps; 구형 브라우저는 JPEG 폴백)
-- **Android** 에뮬레이터: H.264 스트리밍 (~30fps)
-
-두 방식의 화질·지연감이 다를 수 있습니다. 해상도와 디코더는 각 시청자의 연결에 따라 자동으로 조정됩니다. 자세한 내용은 [스트림 품질](/ko/operate/streaming-quality)을 참고하세요.
+::: info 브라우저 지원
+화면은 H.264 동영상 스트림으로 전달됩니다. 브라우저가 H.264를 디코딩하지 못하면 iOS 시뮬레이터는 대신 JPEG 스트림으로 표시하지만 Android 에뮬레이터는 표시할 수 없습니다. 보통 WebGL2가 없는 브라우저에서 이런 문제가 발생합니다. [스트림 품질](/ko/operate/streaming-quality)을 참고하세요.
 :::
-
-## tapflow를 쓰는 세 가지 방식 {#testing-paths}
-
-tapflow는 세 가지 방식으로 쓸 수 있으며 어느 방식에서 시작해도 됩니다. 세 방식 모두 같은 기기와 세션 위에서 동작합니다.
-
-- **수동 QA**: CI나 운영자가 빌드를 올리면 팀원이 브라우저에서 직접 테스트합니다. 가장 성숙한 경로이며 시작하기와 앱 테스트 섹션에서 다룹니다.
-- **AI 에이전트**(실험적): [MCP 서버](/ko/automation/mcp-server)로 코딩 에이전트가 시뮬레이터나 에뮬레이터를 조작합니다.
-- **자동화**(실험적): [플로우 러너](/ko/automation/flows)가 YAML 플로우를 LLM 호출 없이 재생합니다. 주로 CI에서 씁니다.
-
-각 방식은 따로 써도 되고 수동 테스트는 나머지 둘에 의존하지 않습니다.
 
 ## 다음 단계 {#next-steps}
 
-- [빠른 시작](/ko/get-started/quick-start): 운영자라면 Mac에 tapflow를 설치하고 첫 빌드를 기기에서 탭해 보는 데까지 따라 합니다.
-- [팀원 시작 가이드](/ko/get-started/teammates): 팀에서 tapflow 주소나 초대 링크를 받았다면 여기서 시작합니다.
+- [빠른 시작](/ko/get-started/quick-start): 운영자로서 Mac에 tapflow를 설치하고 빌드 화면을 처음 탭하기까지의 과정을 안내합니다.
+- [팀원 시작 가이드](/ko/get-started/teammates): 팀원에게 tapflow 주소나 초대 링크를 받았다면 이 가이드부터 보세요.

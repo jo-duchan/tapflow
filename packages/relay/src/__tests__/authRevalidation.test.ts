@@ -73,11 +73,19 @@ function closedWithin(ws: WebSocket, ms = 2000): Promise<{ code: number; reason:
   })
 }
 
+/** The close code and reason, whenever it arrives. */
+function closeOf(ws: WebSocket): Promise<{ code: number; reason: string }> {
+  return new Promise((resolve) => ws.once('close', (code: number, reason: Buffer) => resolve({ code, reason: reason.toString() })))
+}
+
 /**
  * Still open, proven by a round trip on that socket rather than by waiting: the relay answers
  * `agents:list` on any role, and a close it had already sent would arrive first on the same connection.
  */
 function stillOpen(ws: WebSocket): Promise<boolean> {
+  // A socket already closed gets no `close` event to race, and a send on it is dropped silently, so
+  // without this the answer would be the test timeout instead of `false`.
+  if (ws.readyState !== WebSocket.OPEN) return Promise.resolve(false)
   return Promise.race([
     barrier(ws).then(() => true),
     new Promise<boolean>((resolve) => ws.once('close', () => resolve(false))),
@@ -110,7 +118,7 @@ describe('open sockets are re-validated', () => {
     for (const [id, role] of [[1, 'Admin'], [2, 'Admin'], [3, 'Admin'], [4, 'Developer']] as const) {
       db.prepare("INSERT INTO users (id, email, display_name, role, password_hash) VALUES (?, ?, 'U', ?, 'x')").run(id, `u${id}@test.local`, role)
     }
-    server = new RelayServer({ port: 0, tunnelPort: 0, agentGraceMs: 60_000 })
+    server = new RelayServer({ port: 0, listenHost: '127.0.0.1', tunnelPort: 0, agentGraceMs: 60_000 })
     await server.start()
     relayPort = (server.address() as net.AddressInfo).port
     tunnelPort = (server.tunnelAddress() as net.AddressInfo).port
@@ -324,15 +332,16 @@ describe('open sockets are re-validated', () => {
     const onRevoked = await remote({ authorization: `Bearer ${revoked.raw}` })
     const onKept = await remote({ authorization: `Bearer ${kept.raw}` })
     const session = await remote({ cookie: cookieFor(2) })
-    const revokedClosed = closedWithin(onRevoked)
-    const keptClosed = closedWithin(onKept, 500)
-    const sessionClosed = closedWithin(session, 500)
+    // The close is awaited outright, with the test timeout as the backstop: a 2 s window read a
+    // late close on a loaded Windows runner as "never closed" (#1277). The other two are proven
+    // open by a round trip after it, so nothing here decides by the clock.
+    const revokedClosed = closeOf(onRevoked)
     getDb().close()
     try {
       (server as unknown as { onAuthChanged: (a: object) => void }).onAuthChanged({ userId: 2, scope: 'token', patId: revoked.id })
       expect(await revokedClosed).toEqual({ code: 1008, reason: WS_ACCESS_CHANGED_REASON })
-      expect(await keptClosed).toBeNull()
-      expect(await sessionClosed).toBeNull()
+      expect(await stillOpen(onKept)).toBe(true)
+      expect(await stillOpen(session)).toBe(true)
     } finally {
       openDb()
     }
@@ -397,7 +406,7 @@ describe('open sockets are re-validated', () => {
     const expired = seedToken(4, 'agent')
     getDb().prepare('UPDATE personal_access_tokens SET expires_at = ? WHERE id = ?').run(new Date(Date.now() - 60_000).toISOString(), expired.id)
     const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
-    const second = new RelayServer({ port: 0 })
+    const second = new RelayServer({ port: 0, listenHost: '127.0.0.1' })
     try {
       await second.start()
       expect(warn.mock.calls.flat().join(' ')).toMatch(/1 agent token\(s\) belong to a member who is no longer an Admin/)

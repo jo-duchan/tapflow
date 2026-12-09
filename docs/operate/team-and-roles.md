@@ -1,52 +1,77 @@
 ---
 title: Team, roles & tokens
-description: "The dashboard's Settings pages: workspace, apps and flow run video storage, the member list with roles, invitations and password resets (Admin), and personal access tokens for CI and remote agents (Admin, Developer, QA)."
+description: "Invite teammates and give each a role, manage members (change role, remove, reset a password), and create personal access tokens for CI, scripts and agents on other hosts, from the dashboard's Settings."
 ---
 
-# Team, roles & tokens
+# Team, roles & tokens {#team-roles-tokens}
 
-The dashboard's **Settings** has three sub-pages accessible from the left nav.
+An Admin invites teammates and gives each a role in **Settings → Team**. The role decides what a teammate can change. In **Settings → Tokens**, Admins, Developers and QA create personal access tokens (PATs) for CI and scripts, and Admins also create the tokens that tapflow agents on other hosts connect with. Both pages are under **Settings** in the sidebar, which shows each member only the pages their role can open.
 
-## Default
+## Roles {#roles}
 
-The page every member opens first. Its profile settings (nickname, avatar, password) are the same for everyone and are described in [For teammates](/get-started/teammates#profile). Three more sections appear by role:
+Every account has one of four roles, and only an Admin can change it.
 
-- **Workspace** — the team name and logo. Visible to Admins only.
-- **Flow run videos** — how long passed flows' videos are kept and how much storage videos may use, with what is in use now. Visible to Admins only. See [Flow Runs](/automation/runs#recording).
-- **Apps** — rename or delete apps, or [merge and split](/testing/app-center#merge-apps) apps. Visible to Admins, Developers and QA, hidden from Viewers.
-
-## Team
-
-Visible to **Admin** only.
-
-- **Members list** — all accounts with email, role, and join date.
-- **Invite member** — send an email invite or generate a copy-paste link. Invites expire after 7 days.
-- **Change role** — reassign any member's role (Admin / Developer / QA / Viewer).
-- **Remove member** — permanently deletes the account. The member is signed out everywhere at once, and their open device sessions and any agents connected with their tokens are disconnected. You cannot remove yourself.
-- **Reset pwd** — create a password reset link for a member. The link appears in a dialog to copy and share, and is also emailed when SMTP is configured. It works once, for 2 hours, and making a new one turns off the earlier one. The reset signs the member out everywhere and revokes all of their personal access tokens, CI and agent tokens included, so agents using those tokens disconnect until new tokens are issued. This matters most when an Admin resets their own account, because agent tokens belong to Admins. A password change in **Settings** keeps tokens.
-
-<a id="_3-invite-your-team"></a>
+| Role | What it can do |
+|---|---|
+| **Viewer** | Find and test builds in a [QA Session](/testing/qa-session), and comment. Cannot upload builds, change review status, manage apps, record flow runs, or list or register webhooks. |
+| **QA**, **Developer** | Everything a Viewer can, plus upload builds, change a build's review status, schedule build deletion, add, edit and delete apps, record flow runs, manage [webhooks](/operate/webhooks) and create API-type tokens (scope `view, builds:write`). The two roles have the same permissions. |
+| **Admin** | Everything QA and Developer can, plus the Admin-only tasks: inviting members, changing roles, removing other members, resetting passwords, workspace settings, Agent-type tokens (scope `agent`) and [renaming and hiding devices](/testing/qa-session#organize-devices). |
 
 ## Invite teammates {#invite-teammates}
 
-Once signed in as Admin, go to **Settings → Team** and create invite links:
+<a id="_3-invite-your-team"></a>
 
-1. Click **Invite member**.
-2. Enter the team member's email and select a role. The role defaults to **QA**.
-   - **Admin** — can do everything except remove their own account. Inviting members, changing roles, removing members, resetting passwords, workspace settings, issuing **Agent** tokens, and [renaming and hiding devices](/testing/qa-session#organize-devices) in the QA session device list are Admin-only.
-   - **Developer**, **QA** — can add, edit and delete apps, upload builds, change a build's status, schedule build deletion, manage webhooks and create their own API tokens in **Settings → Tokens**. The two roles have the same permissions.
-   - **Viewer** — read-only. Can view builds, test them on a simulator or emulator in a QA Session, and comment. Cannot change builds or apps, and can neither see nor change webhooks.
+1. In **Settings → Team**, click **Invite member**.
+2. Enter the teammate's email and pick a role. **QA** is selected by default.
+3. Click **Generate invite link**. The link appears in the dialog, and is copied to your clipboard when the browser allows it. Send it to the teammate.
 
-   Commenting and starting sessions are open to every signed-in member, whatever their role. A role change applies right away to the API endpoints that check roles, without the member signing in again.
-3. Click **Generate invite link**. The link appears in the dialog, and is also copied to your clipboard when the browser allows it. If SMTP is configured, the member also receives an invite email with a link to set their password. An email that already belongs to a member is refused, and the dialog says so under the email field.
+An email already in use by a member is refused, with a message under the email field. An invite link works once and expires after 7 days. The address the link in the dialog starts with depends on how the relay is reached ([Deployment options](/operate/deployment#internal-access-same-network)). A relay in Docker cannot tell its LAN address, so without a tunnel or `relay.url` that link starts with the address in your browser's address bar.
 
-When you opened the dashboard at `localhost` on the relay host, the invite link carries the relay host's LAN address. A relay inside a Docker container cannot know its LAN address, so the link uses the address in your browser's address bar. When a tunnel or `relay.url` is configured, the link uses that address. If SMTP isn't configured, copy the link shown in the dialog and share it directly; see [Configuration](/reference/configuration) to set up SMTP. What an invited teammate does next is in [For teammates](/get-started/teammates).
+When tapflow can send email (SMTP is set up in [Configuration](/reference/configuration)), the teammate also gets the link by email. The emailed link starts with the tunnel's public address or `relay.url`, and without either it starts with `localhost`, which works only on the relay host. If you send invites by email, set up a tunnel or `relay.url`.
 
-## Tokens
+## Manage members {#team}
 
-Personal access tokens (PATs) for CI/CD scripts and API access. The sidebar shows this page to **Admin**, **Developer** and **QA**; each member sees and revokes only their own tokens. The **Agent** type is offered to Admins only.
+The **Members** list in **Settings → Team** shows each member's nickname, email, role and join date. Only an Admin sees this page.
 
-- **New token** — enter a name, an **Expiration**, and a Type. Choose 7, 30, 60 or 90 days, a custom number (1–365 days), or **No expiration**; the default is 30 days. A token with no expiration stays valid until you revoke it, so keep CI tokens to 90 days or less. The list marks these tokens **No expiration** so you can find and clean them up. **API** is for CI uploads and API access (scope `view, builds:write`); **Agent** connects remote Mac agents. The token is shown once — copy it immediately.
-- **Revoke** — instantly invalidates the token.
+- **Change a role**: pick another role in the member's row. The new role applies at once, without the member signing in again.
+- **Remove**: deletes the account. The member is signed out everywhere, every token they own is revoked, and their open device sessions and the agents connected with their tokens are disconnected. You cannot remove yourself.
+- **Reset pwd**: creates a password reset link and shows it in a dialog to copy and send. When SMTP is set up, the member also gets it by email. The link works once, for 2 hours, and creating a new one turns off the earlier one. When the member uses it, their tokens are revoked, CI and agents included, as described below.
 
-Use PATs with the `Authorization: Bearer tflw_pat_<token>` header to upload builds from CI. See [Upload from CI](/operate/ci-distribution).
+Nothing changes for the member until they use the reset link. When they set a new password with it, they are signed out everywhere and every PAT they own is revoked, including those in CI and on agents. The same happens when an Admin resets their own password with a link. Changing a password in **Settings → Default** keeps the tokens.
+
+To reconnect CI and agents after a reset, create new tokens, put them in the CI secrets, and restart each agent with its new token. The Agent-type tokens have to come from an Admin.
+
+## Tokens {#tokens}
+
+**Settings → Tokens** lists your own tokens. Admins, Developers and QA see the page. Admins cannot see or revoke another member's tokens. To revoke all of them, see [Manage members](#team).
+
+| Type | Scope | Use | Who can create it |
+|---|---|---|---|
+| **API** | `view, builds:write` | Uploading builds and adding comments from CI ([Upload from CI](/operate/ci-distribution)), `tapflow flow run`, and the [MCP server](/ai-agents/mcp-server). It can also control devices, as a signed-in teammate can. | Admin, Developer, QA |
+| **Agent** | `agent` | A tapflow agent on a host other than the relay host ([Agents](/operate/agents#remote-relay-authentication)) | Admin |
+
+A Viewer does not see the page, but can still create an API-type token through the [REST API](/reference/api#post-api-v1-tokens).
+
+A token acts with its owner's current role, within its own scope. An Agent-type token stops working when its owner is no longer an Admin, and disconnects the agents that use it. An API-type token whose owner becomes a Viewer can no longer upload builds, record flow runs or manage webhooks.
+
+To create one, click **New token** and enter a **Name**, an **Expiration** and a **Type**. Pick 7, 30, 60 or 90 days, **Custom…** (1 to 365 days) or **No expiration**. The default is 30 days. If you pick **No expiration**, the dialog recommends 90 days or less for CI, and the list marks the token **No expiration**.
+
+The token is shown once, so copy it before you close the dialog. For an Agent-type token, the dialog also shows a `tapflow agent start` command for this relay.
+
+**Revoke** invalidates a token at once and closes the connections opened with it. An expired token stays in the list, marked **Expired**.
+
+## Other settings {#default}
+
+**Settings → Default** also holds settings for the whole team:
+
+- **Workspace**: the team name and logo. Admin only.
+- **Flow run videos**: how long passed flows' videos are kept and how much storage they may use. Admin only ([Flow Runs](/automation/runs#recording)).
+- **Apps**: rename or delete apps, or [merge and split them](/testing/app-center#merge-apps). Admin, Developer and QA, once there is an app.
+
+Each member's own profile, Flow Capture and password settings are on the same page ([For teammates](/get-started/teammates#profile)).
+
+## Related {#related}
+
+- [For teammates](/get-started/teammates): accepting an invite and testing a build
+- [Upload from CI](/operate/ci-distribution): using an API-type token in CI
+- [Agents](/operate/agents#remote-relay-authentication): connecting an agent with an Agent-type token

@@ -1,5 +1,54 @@
 # @tapflowio/flow-runner
 
+## 0.34.0
+
+### Minor Changes
+
+- fcdbba0: `tapflow flow import --from maestro` converts Maestro flows into tapflow flows (#1094). Every flow gets a report in `.tapflow/import/` that lists each converted step, each removed command and each gap, with its file, line and source text, in a format that names no source tool. A flow is written only when its report has no gap. `runFlow` subflows and fixed-count `repeat`s are inlined, `${NAME}` is filled from the flow's `env` or `--env`, and typed `${NAME}` becomes a secret. `@tapflowio/flow-runner` exports `convertMaestroFlow`, `isMaestroFlowFile`, `isEnvName`, the report types and `flowToYaml`.
+- 7c2671d: MCP Flow Capture (L6a): `connect_device` takes `capture: true`, and two new tools turn what the agent did on the device into a flow. `list_captured_steps` numbers the captured steps, says how each is named (the agent's element, what the touch was seen to hit, the tree, or a fragile point) and what each may expect; `capture_flow` builds a flow from the agent's choices only, resets the device as a CI run does (`device:run-reset`), replays it, and returns the YAML only when the replay passes. Text typed while capturing is a secret unless the field was read as not secure, and is never echoed back. flow-runner's `agentFlow` reports each written step's origin and writes `viewport` for a flow that touches a point; `firstPointStep` and `viewportOf` are exported.
+
+### Patch Changes
+
+- a86e16f: The QA session's app log follows the app, not the Launch button. The relay asks an agent naming `app-log-watch` to watch the installed app (`app:logs:watch` / `app:logs:unwatch`) for a person holding the device, never for an MCP client or a flow run. The agent keeps the watch across boots and installs and streams the app however it is opened: iOS by its executable's path (one `log stream` outlives each run and a reinstall), Android by its uid with each line's pid. It marks each run with `app:log:run` (`started`, `running` for an app already up, `exited`). The viewer keeps one log for the session with a separator line per run; only an install and a clear state empty it. Agents and relays without the feature keep the per-launch stream.
+- 14a2bff: Backfills: #1197
+
+  Depend on `ws` 8.23.0, which fixes a memory exhaustion by a peer that floods Ping frames and stops reading.
+
+- 5d611f4: Flow Capture draws an Android emulator's touches on Match, Edit and Verify, and does not name a tap by a label that is only an icon font's glyph.
+- beae76d: A UI tree carries the aspect of the space its frames are fractions of (`aspect` on `ui:tree:response` and the `/ui-tree` body), and Flow Capture reads a list's frame by it, so a list in landscape or on an iPad is told the way it scrolls.
+- cd2a99f: Flow Capture marks a step whose screen Match did not compare because you went on with Continue anyway when most of it was different: Edit shows it as **fragile** and says its screen was not compared. `CapturedStep` gains an optional `notCompared`.
+- 956bc93: Flow Capture's default range leaves out the steps taken on the Google feed beside an Android home screen while finding the app, not only those on the home screen (#1194).
+- dc06fad: Flow Capture's default range leaves out the tap on the app's icon even when the person moved faster than the keyboard reads and none placed that tap, as long as the step before it was on the home screen and the app reports the next touch as its first (#1224).
+- 54fb477: Flow Capture's Match reads a rotate step's orientation once the device's chrome shows the turn, instead of the orientation from before it, and a turn left upside down is said to be left out for that reason.
+- cf26fe5: Flow Capture knows where each recorded touch went down on iOS too (`capture:landed`, #1214), read from UIKit's dispatch log in the simulator's system log, with nothing injected: the app, the home screen, a system surface (status bar, Notification Center, Control Center, a banner), a prompt the app raised, Spotlight or another app. A device already running when the session began is read too. The default range now lets a landing outrank the reads, so another app's sheet that iOS reads as "not the app" stays when the app follows it.
+- eb484d9: Flow Capture knows where each recorded touch went down on Android (`capture:landed`, #1214): the app, the home screen, a system surface, a prompt the app raised, or another app. The default range keeps a permission prompt answered before a trip home and a sheet another app showed as the app opened, and still skips the Google feed. iOS reports it too, in this release.
+- 02c27e2: Flow Capture (the dashboard's) no longer writes a value typed as a secret into a step's name. A tap, long press or pinch named by an element whose text holds a password or a value made a secret in Edit is written by its point and marked fragile (`secret-name`), a `scroll { until }` to such an element as the swipe it was, and a step with no such form is left out (`holds-secret`). flow-runner keeps each named touch's unnamed form on `CapturedStep.unnamed` and exports `withoutSecretNames`; the dashboard applies it to what Edit shows, verifies and exports, builds its secret list with `secretPieces`, and leaves out of Export any `expect` anchor Verify saw holding one (Verify's engine hides only the secrets the flow types, not a removed step's). A step said by its point keeps Match's look of its effect, and typed text a secret's value left out can still be made a secret. Both captures (this and MCP's) now read only strings that can hold typed text: a key code, a button, an orientation, a bundle id, a role or a scroll's direction is never matched, so a one-character secret no longer takes those steps with it.
+- e7ba642: `capture/agent.ts`: an AI agent's capture (the MCP server's record of its taps, swipes, typing and `run_flow`s, with the trees it read) turned into a flow without a Match replay, and the agent's judgement of it — a range, steps left out, expectations from those offered, secrets' names — applied with a comment in the YAML saying what was left out. `flowToYaml` takes that comment. The MCP server's `capture_flow` uses it, in this release.
+
+  <!-- changelog: internal — nothing in this release calls agentSteps or agentFlow; the MCP capture tools that do come in a later PR of L6a, with their own changelog entry. -->
+
+- b06df9c: An MCP client can turn on record-time touch observation for the device it holds, without a boot, and get back what the agent observed for each touch it sent (`capture:observe`, `capture:observation`). The relay forwards the request to an agent naming `capture-observe`, keeps observation on across that client's own boots and the agent coming back, turns it off when the client goes, and keeps none of what was observed. MCP Flow Capture (`connect_device` with `capture: true`) uses it, in this release.
+
+  <!-- changelog: internal — nothing in this release sends `capture:observe`; the MCP capture tools that use it come in a later PR of L6a, with their own changelog entry. -->
+
+- ad8b4df: `tapflow flow run` asks the device for JPEG screenshots, which the Android agent now makes with macOS `sips`, so a large screen's screenshot stays under the relay's 5 MB limit. A flow whose screenshot was still not kept says why on the Flow Runs page; the relay records it as `screenshotNote`.
+- b1f532e: A flow's video records each touch the runner sends, and the Flow Runs player draws them over the picture on the video's own clock.
+- Updated dependencies [6b18b4a]
+- Updated dependencies [a86e16f]
+- Updated dependencies [14a2bff]
+- Updated dependencies [beae76d]
+- Updated dependencies [31f10ca]
+- Updated dependencies [cf26fe5]
+- Updated dependencies [eb484d9]
+- Updated dependencies [d0e49ea]
+- Updated dependencies [f5ff022]
+- Updated dependencies [0cf0505]
+- Updated dependencies [b06df9c]
+- Updated dependencies [ad8b4df]
+- Updated dependencies [b21f873]
+  - @tapflowio/protocol@0.34.0
+  - @tapflowio/agent-core@0.34.0
+
 ## 0.33.0
 
 ### Minor Changes

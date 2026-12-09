@@ -114,11 +114,22 @@ export function CommentPanel({ buildId }: Props) {
     form.append('build_id', String(buildId))
     form.append('body', body)
     if (file) form.append('attachment', file)
+    let refusal = ''
     // `finally`, because a fetch that throws (the relay restarting, the network gone) would otherwise leave Post
     // disabled until the panel remounts. What was written stays in the field either way, to try again.
     try {
       const res = await fetch('/api/v1/comments', { method: 'POST', credentials: 'include', body: form })
-      if (!res.ok) throw new Error(String(res.status))
+      if (!res.ok) {
+        // A refusal (4xx) comes back the same however often it is sent, and so does a relay out of disk space (507)
+        // until someone frees it: both are reported with the relay's reason rather than as something to try again
+        // (#1306). A signed-out session's reason is a protocol word, so it is said plainly. Anything else may pass on a
+        // second try.
+        const final = res.status < 500 || res.status === 507
+        const said = final ? ((await res.json().catch(() => null)) as { error?: unknown } | null)?.error : undefined
+        if (res.status === 401) refusal = 'sign in again to post it'
+        else if (typeof said === 'string' && said) refusal = said
+        throw new Error(String(res.status))
+      }
       setBody(''); setFile(null); setFileError(''); load()
       // The field is empty now, so Post becomes disabled and would drop a keyboard user's focus on <body>; the
       // field is where the next comment starts. Only from the composer, though: someone who clicked into the
@@ -126,7 +137,7 @@ export function CommentPanel({ buildId }: Props) {
       const active = document.activeElement
       if (active === document.body || formRef.current?.contains(active)) bodyRef.current?.focus()
     } catch {
-      toast.error('Could not post the comment. Try again.')
+      toast.error(refusal ? `Could not post the comment: ${refusal}` : 'Could not post the comment. Try again.')
     } finally {
       setSubmitting(false)
     }
@@ -186,7 +197,8 @@ export function CommentPanel({ buildId }: Props) {
                               <Link2 className="h-3 w-3" aria-hidden="true" />
                             </Button>
                           </div>
-                          <p className="text-sm leading-relaxed whitespace-pre-wrap mt-1">{c.body}</p>
+                          {/* A comment may be an image alone (#1306): no empty paragraph above it. */}
+                          {c.body && <p className="text-sm leading-relaxed whitespace-pre-wrap mt-1">{c.body}</p>}
                           {c.attachments.map((a) => {
                             // The stored name, not the word "attachment": the image is the link's only
                             // content and therefore its whole accessible name, so several attachments on

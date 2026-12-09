@@ -34,7 +34,7 @@ interface Body {
   serviceTier: unknown
   deviceReset: unknown
   build: unknown
-  flows: { name: string; status: string; hasScreenshot?: boolean; steps?: object[]; skipReason?: string; device?: unknown }[]
+  flows: { name: string; status: string; hasScreenshot?: boolean; screenshotNote?: string | null; steps?: object[]; skipReason?: string; device?: unknown }[]
   watchSessionId: string | null
   watchSessionIds: string[]
   items: { id: string; flowsSkipped?: number }[]
@@ -83,7 +83,7 @@ describe('flow run records', () => {
     buildId = Number(db.prepare(`
       INSERT INTO builds (app_id, version_name, build_number, bundle_id, file_path) VALUES (1, '1.0.0', '7', 'com.example.coffee', ?)
     `).run(file).lastInsertRowid)
-    server = new RelayServer({ port: 0, uploadsDir })
+    server = new RelayServer({ port: 0, listenHost: '127.0.0.1', uploadsDir })
     await server.start()
     port = (server.address() as { port: number }).port
   })
@@ -111,7 +111,7 @@ describe('flow run records', () => {
 
   /** The runner's socket, as `RelayClient` opens it. Loopback, so the relay keys it `anon:<client>`. */
   async function runnerSocket(client = 'runner-1') {
-    const ws = new WebSocket(`ws://localhost:${port}/?client=${client}`, { headers: bearer(PAT_CI) })
+    const ws = new WebSocket(`ws://127.0.0.1:${port}/?client=${client}`, { headers: bearer(PAT_CI) })
     await waitForOpen(ws)
     return ws
   }
@@ -541,6 +541,53 @@ describe('flow run records', () => {
     expect((await call('POST', `/api/v1/runs/${id}/flows/0/screenshot`, bearer(PAT_CI), PNG)).status).toBe(200)
   })
 
+  // Why a flow has no screenshot is written where the relay refuses it, so the page can say so whatever the runner's
+  // version, and a stored screenshot clears it. Mutations: skip a refusal's note, keep the note after a store, or let
+  // a refusal overwrite a screenshot an earlier try kept.
+  it('says why a flow has no screenshot, and stops saying it once one is stored', async () => {
+    const note = async (id: string) => (await call('GET', `/api/v1/runs/${id}`, cookie())).body.flows[0].screenshotNote
+    const id = await create()
+    await call('POST', `/api/v1/runs/${id}/flows/0`, bearer(PAT_CI), passed)
+    expect(await note(id)).toBeNull()
+    await call('POST', `/api/v1/runs/${id}/flows/0/screenshot`, bearer(PAT_CI), Buffer.concat([PNG, Buffer.alloc(5 * 1024 * 1024)]))
+    expect(await note(id)).toBe('too-large')
+    await call('POST', `/api/v1/runs/${id}/flows/0/screenshot`, bearer(PAT_CI), Buffer.from('[Warning] Multiple displays'))
+    expect(await note(id)).toBe('not-image')
+    // A retried report does not clear a refusal the upload left.
+    await call('POST', `/api/v1/runs/${id}/flows/0`, bearer(PAT_CI), passed)
+    expect(await note(id)).toBe('not-image')
+    process.env.TAPFLOW_MIN_FREE_DISK_BYTES = String(Number.MAX_SAFE_INTEGER)
+    try {
+      await call('POST', `/api/v1/runs/${id}/flows/0/screenshot`, bearer(PAT_CI), PNG)
+    } finally {
+      delete process.env.TAPFLOW_MIN_FREE_DISK_BYTES
+    }
+    expect(await note(id)).toBe('storage-full')
+    expect((await call('POST', `/api/v1/runs/${id}/flows/0/screenshot`, bearer(PAT_CI), PNG)).status).toBe(200)
+    expect(await note(id)).toBeNull()
+    // A later refusal does not hide the screenshot already kept.
+    await call('POST', `/api/v1/runs/${id}/flows/0/screenshot`, bearer(PAT_CI), Buffer.from('<script>'))
+    const flow = (await call('GET', `/api/v1/runs/${id}`, cookie())).body.flows[0]
+    expect([flow.hasScreenshot, flow.screenshotNote]).toEqual([true, null])
+  })
+
+  // The runner tried and got nothing: said from its report, only while no screenshot is stored. Mutations: ignore the
+  // field, or say it over a stored screenshot.
+  it('says a screenshot was not taken when the runner reports it missed one', async () => {
+    const id = await create()
+    await call('POST', `/api/v1/runs/${id}/flows/0`, bearer(PAT_CI), { ...passed, screenshotMissed: true })
+    expect((await call('GET', `/api/v1/runs/${id}`, cookie())).body.flows[0].screenshotNote).toBe('not-taken')
+    await call('POST', `/api/v1/runs/${id}/flows/0/screenshot`, bearer(PAT_CI), PNG)
+    await call('POST', `/api/v1/runs/${id}/flows/0`, bearer(PAT_CI), { ...passed, screenshotMissed: true })
+    const flow = (await call('GET', `/api/v1/runs/${id}`, cookie())).body.flows[0]
+    expect([flow.hasScreenshot, flow.screenshotNote]).toEqual([true, null])
+    // A skipped flow never ran: nothing was tried, whatever a report says. Mutation: drop the skip check.
+    const id2 = await create()
+    await call('POST', `/api/v1/runs/${id2}/flows/0`, bearer(PAT_CI), { status: 'skipped', skipReason: 'tag-filter', durationMs: 0, steps: [], screenshotMissed: true })
+    const skippedNote = (getDb().prepare('SELECT screenshot_note FROM flow_run_flows f JOIN flow_runs r ON r.seq = f.run_seq WHERE r.id = ?').get(id2) as { screenshot_note: string | null }).screenshot_note
+    expect(skippedNote).toBeNull()
+  })
+
   // ── liveness ──────────────────────────────────────────────────────────────
 
   it('aborts a running run when its runner socket closes, and not while one is still open', async () => {
@@ -585,7 +632,7 @@ describe('flow run records', () => {
   })
 
   it('offers the session the runner holds now to watch, and nothing once the run is over', async () => {
-    const agent = new WebSocket(`ws://localhost:${port}`)
+    const agent = new WebSocket(`ws://127.0.0.1:${port}`)
     await waitForOpen(agent)
     agent.send(JSON.stringify({
       type: 'agent:register', platform: 'ios', agentName: 'mac',
@@ -607,7 +654,7 @@ describe('flow run records', () => {
 
   // A parallel run: one runner, a socket per device, every one of them under the run's client id.
   it('offers every session the runner\'s sockets hold to watch', async () => {
-    const agent = new WebSocket(`ws://localhost:${port}`)
+    const agent = new WebSocket(`ws://127.0.0.1:${port}`)
     await waitForOpen(agent)
     agent.send(JSON.stringify({
       type: 'agent:register', platform: 'ios', agentName: 'mac',
@@ -730,7 +777,7 @@ describe('flow run records', () => {
 
     // The daily tick: restarting runs it at start.
     await server.stop()
-    server = new RelayServer({ port: 0, uploadsDir })
+    server = new RelayServer({ port: 0, listenHost: '127.0.0.1', uploadsDir })
     await server.start()
     port = (server.address() as { port: number }).port
 

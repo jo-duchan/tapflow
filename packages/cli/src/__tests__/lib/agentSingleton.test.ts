@@ -55,13 +55,16 @@ describe('the agent slot', () => {
     expect((await claimAgentSlot('probe', dir)).held, 'refused while alive').toBe(false)
     child.kill('SIGKILL')
     await new Promise((r) => child.once('exit', r))
-    expect(existsSync(claimPath('probe', dir)), 'the corpse is still on disk').toBe(true)
+    // A Unix socket file outlives its owner; a Windows named pipe goes with it, so there is no corpse to see
+    // there — only the reacquisition below, which holds on both.
+    if (process.platform !== 'win32') expect(existsSync(claimPath('probe', dir)), 'the corpse is still on disk').toBe(true)
     const claim = await claimAgentSlot('probe', dir)
     expect(claim.held, 'a dead owner still held the slot').toBe(true)
     if (claim.held) released.push(claim.release)
   })
 
-  it('takes over a path left by something that is not a socket at all', async () => {
+  // Unix only: on Windows the claim is a named pipe (`\\.\pipe\…`), where no plain file can be written.
+  it.skipIf(process.platform === 'win32')('takes over a path left by something that is not a socket at all', async () => {
     // A plain file at the path answers `connect` with an error the same way a corpse does. Treating
     // that as "held" would wedge the platform until someone found the file.
     writeFileSync(claimPath('junk', dir), 'not a socket')
@@ -107,5 +110,27 @@ describe('the agent slot', () => {
       claimAgentSlot('busy', dir), claimAgentSlot('busy', dir), claimAgentSlot('busy', dir),
     ])
     expect(results.map((r) => r.held)).toEqual([false, false, false])
+  })
+})
+
+// The claim on Windows is a named pipe: Node binds IPC servers there only under `\\.\pipe\`.
+// Path shape only — binding one needs a Windows host.
+describe('claimPath on Windows', () => {
+  it('names a machine-wide pipe for the default location', () => {
+    expect(claimPath('android', undefined, 'win32')).toBe('\\\\.\\pipe\\tapflow-agent-android')
+  })
+
+  it('gives a non-default directory its own pipe, so test runs do not share the real claim', () => {
+    const a = claimPath('android', 'C:\\temp\\a', 'win32')
+    const b = claimPath('android', 'C:\\temp\\b', 'win32')
+    expect(a).toMatch(/^\\\\\.\\pipe\\tapflow-agent-android-[0-9a-f]{12}$/)
+    expect(a).not.toBe(b)
+  })
+
+  it('keeps the socket file everywhere else', () => {
+    // Built with join so the expectation follows the host's separators, as claimPath does — on a
+    // native-Windows test run join('/tmp', …) yields backslashes, and a literal string would not match.
+    expect(claimPath('android', '/tmp', 'darwin')).toBe(join('/tmp', 'tapflow-agent-android.sock'))
+    expect(claimPath('ios', '/tmp', 'linux')).toBe(join('/tmp', 'tapflow-agent-ios.sock'))
   })
 })

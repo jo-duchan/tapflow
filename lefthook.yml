@@ -10,6 +10,23 @@ pre-commit:
     - name: a11y-lens
       run: pnpm exec a11y-lens check --staged
 
+    # Same audit as the CI `zizmor` job, earlier. Optional locally: without zizmor or uv it says so
+    # and passes, because CI is the gate and a workflow edit is rare enough not to demand a tool.
+    - name: zizmor
+      # `**/` needs at least one directory here, so `.github/dependabot.yml` needs its own pattern.
+      glob:
+        - ".github/*.{yml,yaml}"
+        - ".github/**/*.{yml,yaml}"
+      # The CI version first, so a newer local zizmor cannot block a commit CI accepts.
+      run: |
+        if command -v uvx >/dev/null 2>&1; then
+          uvx zizmor@1.33.1 --offline --min-severity medium .github/
+        elif command -v zizmor >/dev/null 2>&1; then
+          zizmor --offline --min-severity medium .github/
+        else
+          echo "zizmor not installed; the CI zizmor job will check (brew install zizmor)"
+        fi
+
 pre-push:
   jobs:
     - name: no-direct-main-push

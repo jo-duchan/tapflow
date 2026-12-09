@@ -2,14 +2,16 @@ import http from 'http'
 import fs from 'fs'
 import zlib from 'zlib'
 import path from 'path'
-import { tmpdir } from 'os'
 import { randomUUID } from 'crypto'
 import { spawnSync } from 'child_process'
 import busboy from 'busboy'
+import { androidSdkCandidates, findOnPath, hostExecutableName } from '@tapflowio/agent-core/utils'
 import { getDb } from '../db.js'
+import { parseBinaryPlist } from '../lib/binaryPlist.js'
+import { machoHasSimulatorSlice } from '../lib/machoPlatform.js'
 import { assertCanWrite, requireAuth, requireBuildAuth } from '../middleware/auth.js'
 import { json, readJson } from '../router.js'
-import { pipeUpload, unlinkSafe, StorageFullError, assertDiskRoom } from '../lib/uploads.js'
+import { pipeUpload, unlinkSafe, StorageFullError } from '../lib/uploads.js'
 import { deliverWebhooks } from '../lib/webhooks.js'
 import { deleteBuildsWithDependents, type BuildFileDirs } from '../lib/buildDeletion.js'
 import { clampLabel, cleanBuildText, overrideOf, withBinary, MAX_BUILD_TEXT } from '../lib/buildVersion.js'
@@ -43,11 +45,25 @@ function stripArchiveExt(filename: string): string {
 
 // ── zip / plist helpers ────────────────────────────────────────────────────
 
+const XML_ENTITIES = new Map([['amp', '&'], ['lt', '<'], ['gt', '>'], ['quot', '"'], ['apos', "'"]])
+
+/** An app named "R&D" is written `R&amp;D`; read it back as the binary parser does, so both hosts agree. */
+function decodeXmlEntities(text: string): string {
+  return text.replace(/&(#x[0-9a-fA-F]+|#[0-9]+|[a-z]+);/g, (whole, name: string) => {
+    if (name[0] !== '#') return XML_ENTITIES.get(name) ?? whole
+    const code = name[1] === 'x' ? parseInt(name.slice(2), 16) : parseInt(name.slice(1), 10)
+    return code <= 0x10ffff ? String.fromCodePoint(code) : whole
+  })
+}
+
+// Matches a key at any depth, and a later match wins. A nested dict repeating a top-level CFBundle* key
+// after it would therefore override it here but not in the binary parser, which reads the top level
+// only. No Xcode template nests one (the usual nested keys are CFBundleURLName and CFBundleTypeName).
 function parseXmlPlist(xml: string): Record<string, string> {
   const result: Record<string, string> = {}
   const re = /<key>([^<]+)<\/key>\s*<string>([^<]*)<\/string>/g
   let m: RegExpExecArray | null
-  while ((m = re.exec(xml)) !== null) result[m[1]] = m[2]
+  while ((m = re.exec(xml)) !== null) result[decodeXmlEntities(m[1])] = decodeXmlEntities(m[2])
   return result
 }
 
@@ -58,18 +74,38 @@ type AppInfo = {
   appName: string | null
 }
 
+/**
+ * The parser checks every offset itself and its tests corrupt every byte to hold that. This catch is the
+ * second line, not the first: an upload whose plist slipped past both is stored without metadata
+ * instead of failing the request.
+ */
+function parseBinaryPlistSafely(plistBuf: Buffer): Record<string, string> | null {
+  try {
+    return parseBinaryPlist(plistBuf)
+  } catch {
+    return null
+  }
+}
+
+/** A binary plist converted to XML by `plutil`, or null where it is missing (Docker, Linux) or fails. */
+function plutilToXml(plistBuf: Buffer): string | null {
+  const plutil = spawnSync('plutil', ['-convert', 'xml1', '-o', '-', '-'], {
+    input: plistBuf,
+    encoding: 'utf8',
+  })
+  return plutil.status === 0 ? plutil.stdout : null
+}
+
 /** Info.plist Buffer(xml 또는 bplist)에서 CFBundle* 를 파싱한다. 아카이브 종류와 무관. */
-function parseInfoPlist(plistBuf: Buffer): AppInfo {
+export function parseInfoPlist(plistBuf: Buffer, toXml: (buf: Buffer) => string | null = plutilToXml): AppInfo {
   let parsed: Record<string, string>
 
   if (plistBuf.subarray(0, 6).toString() === 'bplist') {
-    // binary plist — plutil 시도 (macOS only; 없으면 빈 결과)
-    const plutil = spawnSync('plutil', ['-convert', 'xml1', '-o', '-', '-'], {
-      input: plistBuf,
-      encoding: 'utf8',
-    })
-    if (plutil.status !== 0) return { bundleId: null, versionName: null, buildNumber: null, appName: null }
-    parsed = parseXmlPlist(plutil.stdout as string)
+    // plutil first, so a relay on macOS reads exactly what it always has; the parser covers hosts without it (#1257).
+    const xml = toXml(plistBuf)
+    const fromBinary = xml === null ? parseBinaryPlistSafely(plistBuf) : parseXmlPlist(xml)
+    if (fromBinary === null) return { bundleId: null, versionName: null, buildNumber: null, appName: null }
+    parsed = fromBinary
   } else {
     parsed = parseXmlPlist(plistBuf.toString('utf8'))
   }
@@ -159,12 +195,9 @@ export function extractAppInfo(filePath: string): AppInfo | null {
 
 /** Resolve aapt from the SDK build-tools (any version). Candidate list mirrors `tapflow doctor` so the two agree; falls back to PATH. */
 export function findAapt(): string | null {
-  const candidates = [
-    process.env['ANDROID_HOME'],
-    process.env['ANDROID_SDK_ROOT'],
-    `${process.env['HOME']}/Library/Android/sdk`, // macOS
-    `${process.env['HOME']}/Android/Sdk`,          // Linux
-  ].filter(Boolean) as string[]
+  // ANDROID_HOME, ANDROID_SDK_ROOT, then the host default (%LOCALAPPDATA%\Android\Sdk on Windows, #1100).
+  const candidates = androidSdkCandidates()
+  const aaptName = hostExecutableName('aapt')
 
   for (const androidHome of candidates) {
     const buildToolsDir = path.join(androidHome, 'build-tools')
@@ -177,12 +210,14 @@ export function findAapt(): string | null {
         return bm - am || bi - ai || bp - ap
       })
     for (const v of versions) {
-      const aapt = path.join(buildToolsDir, v, 'aapt')
+      const aapt = path.join(buildToolsDir, v, aaptName)
       if (fs.existsSync(aapt)) return aapt
     }
   }
 
   // PATH fallback — relay 프로세스가 ANDROID_HOME을 상속받지 못한 경우
+  // Windows has no `which`.
+  if (process.platform === 'win32') return findOnPath('aapt')
   const which = spawnSync('which', ['aapt'], { encoding: 'utf8' })
   if (which.status === 0) return (which.stdout as string).trim()
 
@@ -265,28 +300,6 @@ function nullBundleMessage(aaptFound: boolean): string {
   return 'Could not read the package name from the APK — it may be corrupt or not a valid APK.'
 }
 
-/**
- * Mach-O 바이너리 Buffer에 lipo -info 를 돌려 시뮬레이터 슬라이스 존재를 확인한다.
- * lipo 미설치(Linux relay) 시 null 반환 → 검증 skip.
- */
-function lipoHasSimSlice(binaryBuf: Buffer): boolean | null {
-  // The executable can be 256 MB, written while the upload itself is still on disk. Below the floor the check is
-  // skipped, as it is with no lipo: the install reports a device-only build anyway.
-  try { assertDiskRoom(tmpdir(), binaryBuf.length) } catch { return null }
-  const tmpBin = path.join(tmpdir(), `tapflow-lipo-${randomUUID()}`)
-  fs.writeFileSync(tmpBin, binaryBuf)
-  try {
-    const lipo = spawnSync('lipo', ['-info', tmpBin], { encoding: 'utf8' })
-    if (lipo.status !== 0) return null // lipo 없음 → skip
-    const out = (lipo.stdout as string).toLowerCase()
-    // x86_64 = Intel 시뮬레이터, arm64 = Apple Silicon 시뮬레이터 또는 device
-    // arm64만 있는 경우는 구분 불가 → 통과 허용 (install 단계에서 실패 시 명확한 에러)
-    return out.includes('x86_64') || out.includes('arm64')
-  } finally {
-    try { fs.unlinkSync(tmpBin) } catch { /* ignore */ }
-  }
-}
-
 /** .app.zip / .tar.gz 의 .app 실행 바이너리에 시뮬레이터 슬라이스가 있는지 확인. */
 function hasSimulatorSlice(filePath: string, appDir: string): boolean | null {
   const binaryName = path.basename(appDir, '.app')
@@ -300,7 +313,7 @@ function hasSimulatorSlice(filePath: string, appDir: string): boolean | null {
   }
 
   if (!binaryBuf?.length) return null
-  return lipoHasSimSlice(binaryBuf)
+  return machoHasSimulatorSlice(binaryBuf)
 }
 
 // ── app 자동 생성 / 조회 ──────────────────────────────────────────────────
@@ -687,7 +700,7 @@ export function handleUploadBuild(
         return json(res, 400, { error: 'No .app directory found in the archive. Upload a .app.zip or .tar.gz that contains a .app directory.' })
       }
 
-      // lipo 슬라이스 검증 (macOS only; Linux에서는 null → skip)
+      // Reject a build with no simulator slice, read from the Mach-O header so it runs on every OS (#1338).
       const appDir = findAppDir(savedPath)
       if (appDir) {
         const sliceOk = hasSimulatorSlice(savedPath, appDir)

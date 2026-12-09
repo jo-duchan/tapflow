@@ -23,10 +23,14 @@ const CLI = path.join(
 const bash = (command, timestamp = new Date().toISOString()) =>
   JSON.stringify({ timestamp, message: { content: [{ type: 'tool_use', name: 'Bash', input: { command } }] } })
 
-let dir, repo, tx
+/** The transcript's opening line, which the gate reads as the session's start. */
+const opening = (timestamp) => JSON.stringify({ type: 'user', timestamp, message: { content: 'hi' } })
 
-function runGate(lines, { stopHookActive = false, projectDir = repo } = {}) {
-  writeFileSync(tx, lines.join('\n') + '\n')
+// Stamped before the CLI writes its record in beforeAll, so by default the record is this session's.
+let dir, repo, tx, sessionStart
+
+function runGate(lines, { stopHookActive = false, projectDir = repo, start = sessionStart } = {}) {
+  writeFileSync(tx, [...(start ? [opening(start)] : []), ...lines].join('\n') + '\n')
   const r = spawnSync('bash', [HOOK], {
     input: JSON.stringify({ transcript_path: tx, stop_hook_active: stopHookActive }),
     encoding: 'utf8',
@@ -63,6 +67,7 @@ beforeAll(() => {
   mkdirSync(path.join(repo, 'src'))
   writeFileSync(path.join(repo, 'src/A.tsx'), 'export const A = () => <button>Go</button>\n')
   git('add', 'src/A.tsx')
+  sessionStart = new Date(Date.now() - 1000).toISOString()
   const r = spawnSync(process.execPath, [CLI, 'check', '--staged'], {
     cwd: repo,
     encoding: 'utf8',
@@ -103,26 +108,24 @@ describe('a skipped check the session has not followed up', () => {
     expect(blocked([bash('pnpm exec a11y-lens check --pending', '2000-01-01T00:00:00.000Z')])).toBe(true)
   })
 
-  it('is satisfied by the forms a session actually runs it in', () => {
-    for (const command of [
-      'cd /repo && pnpm exec a11y-lens check --pending',
-      'npx a11y-lens check --pending; echo done',
-      'node node_modules/@a11y-lens/cli/bin/a11y-lens.mjs check --pending',
-      'node_modules/.bin/a11y-lens check --pending 2>&1 | tail -5',
-    ]) {
-      expect(blocked([bash(command)]), command).toBe(false)
-    }
+  // One case per form, not a loop in one test: each form spawns the hook, and four spawns in one
+  // test overran vitest's 5 s budget under the full parallel suite (#1288) while taking 0.46 s alone.
+  it.each([
+    'cd /repo && pnpm exec a11y-lens check --pending',
+    'npx a11y-lens check --pending; echo done',
+    'node node_modules/@a11y-lens/cli/bin/a11y-lens.mjs check --pending',
+    'node_modules/.bin/a11y-lens check --pending 2>&1 | tail -5',
+  ])('is satisfied by the form a session actually runs it in: %s', (command) => {
+    expect(blocked([bash(command)])).toBe(false)
   })
 
-  it('is not satisfied by a command that only mentions it', () => {
-    // Each of these would pass the gate with every recorded file still unreviewed.
-    for (const command of [
-      "echo 'run a11y-lens check --pending later'",
-      'grep -n "a11y-lens check --pending" AGENTS.md',
-      'git commit -m "document a11y-lens check --pending"',
-    ]) {
-      expect(blocked([bash(command)]), command).toBe(true)
-    }
+  // Each of these would pass the gate with every recorded file still unreviewed.
+  it.each([
+    "echo 'run a11y-lens check --pending later'",
+    'grep -n "a11y-lens check --pending" AGENTS.md',
+    'git commit -m "document a11y-lens check --pending"',
+  ])('is not satisfied by a command that only mentions it: %s', (command) => {
+    expect(blocked([bash(command)])).toBe(true)
   })
 
   it('is not satisfied by a different a11y-lens command', () => {
@@ -137,6 +140,25 @@ describe('a skipped check the session has not followed up', () => {
       env: { ...process.env, CLAUDE_PROJECT_DIR: repo },
     })
     expect(JSON.parse(r.stdout).decision).toBe('block')
+  })
+
+  it('still blocks when the transcript carries no timestamp to start from', () => {
+    expect(blocked([JSON.stringify({ type: 'summary' })], { start: null })).toBe(true)
+  })
+
+  it('still blocks when the start timestamp is one it cannot read', () => {
+    // BSD `touch -d` rejects an offset; GNU reads it as a time before the record. Both must block.
+    expect(blocked([bash('git status')], { start: '2000-01-01T00:00:00.000+09:00' })).toBe(true)
+    expect(blocked([bash('git status')], { start: 'not a time' })).toBe(true)
+  })
+})
+
+describe('a record left by an earlier session', () => {
+  // The same record as above; only the session's start moves past it. Paired with the blocking
+  // cases there, so a gate that never blocks cannot pass this one.
+  it('does not block a session that started after it was written', () => {
+    expect(pendingCount()).toBe(1)
+    expect(blocked([bash('git status')], { start: new Date(Date.now() + 1000).toISOString() })).toBe(false)
   })
 })
 

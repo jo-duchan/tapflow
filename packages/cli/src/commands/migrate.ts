@@ -59,6 +59,9 @@ export async function runDataDirMigration(): Promise<StepResult> {
     case 'migrated': {
       const lines = ['Moved .tapflow-data/ → .tapflow/data/.']
       if (result.configUpdated) lines.push('Repointed local.dataDir in tapflow.config.json.')
+      for (const message of result.warnings ?? []) {
+        lines.push(`Warning: ${message}`)
+      }
       if (result.gitignoreUpdated) lines.push('Added the runtime paths to .gitignore.')
       lines.push('Start tapflow as usual: tapflow start')
       banner('success', 'DATA DIRECTORY MIGRATED', lines)
@@ -104,13 +107,13 @@ export async function runDataDirMigration(): Promise<StepResult> {
 // The one state a failed move can leave worse than it found: the config already rewritten and not put
 // back. Said with the exact line to restore, because the relay would otherwise start on an empty
 // .tapflow/data/ while the data sits untouched in .tapflow-data/.
-function configNotRestored(result: { configRestored: boolean; configPath: string }): string[] {
+function configNotRestored(result: { configRestored: boolean; configPath: string; previousDataDir?: string }): string[] {
   if (result.configRestored) return []
   return [
     '',
     `${result.configPath} was already changed and could not be put back: it now names`,
     '.tapflow/data while the data is still in .tapflow-data. Set local.dataDir back to',
-    '".tapflow-data" in that file before starting the relay.',
+    `${JSON.stringify(result.previousDataDir ?? '.tapflow-data')} in that file before starting the relay.`,
   ]
 }
 
@@ -247,7 +250,7 @@ export async function runNetFilterMigration(opts: { ignoreRunningDevices?: boole
         'cannot tell whether this Mac was set up by a newer tapflow than this one. Installing over it',
         'would replace a working filter somebody else depends on.',
         '',
-        'Either reinstall from the tapflow whose version matches, or clear the extension and start over:',
+        'Every tapflow version refuses while the extension runs; clear it, then install again:',
       ])
       // **Outside the banner, because the banner wraps at 72 columns** and the first step carries a path
       // into the package that is longer than that. Wrapped, it is two lines nobody can paste.

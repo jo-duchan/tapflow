@@ -92,6 +92,22 @@ describe('asking the app', () => {
     expect(existsSync(join(dir, 'request'))).toBe(false)
   })
 
+  // CodeRabbit on #1236: a touch's landing asks how the app was when the touch was delivered, not when the answer comes.
+  it('says the app was away at a time only if its background marker was there by then', async () => {
+    const { observer, dir } = setup()
+    await observer.prepare(UDID)
+    writeFileSync(join(dir, 'background'), 'com.app')
+    utimesSync(join(dir, 'background'), new Date(10_000), new Date(10_000))
+    expect(await observer.isAway(UDID, 'com.app', 10_500)).toBe(true)
+    // Home pressed after the touch: the marker is newer than it, so the app was still in front then.
+    expect(await observer.isAway(UDID, 'com.app', 9_500)).toBe(false)
+    expect(await observer.isAway(UDID, 'com.app')).toBe(true)
+    expect(await observer.isAway(UDID, 'com.other', 10_500)).toBe(false)
+    const gone = setup({ running: false })
+    await gone.observer.prepare(UDID)
+    expect(await gone.observer.isAway(UDID, 'com.app', 10_500)).toBe(true)
+  })
+
   it('reads no answer as away when the app has no process, and as unknown when it has one', async () => {
     const gone = setup({ running: false })
     await gone.observer.prepare(UDID)
@@ -285,6 +301,19 @@ describe('the app\'s touch reports', () => {
     const [t] = await observer.takeTouches(UDID) as AppTouch[]
     expect(t!.observation.element!.label).toHaveLength(256)
     expect(t!.observation.element!.identifier).toHaveLength(256)
+  })
+
+  // When the touch happened (#1296), read when the observer says it: zero is a touch that carried no time.
+  it('reads the time the touch happened, when the report has one', async () => {
+    const { observer, dir } = setup()
+    await observer.prepare(UDID)
+    const write = (seq: number, extra: Record<string, unknown>) => writeFileSync(join(dir, `touch-${seq}.json`), JSON.stringify({ seq, at: 2000, bundle: 'com.app', point: { x: 0.5, y: 0.4 }, moving: false, ...extra }))
+    write(1, { down: 1762.5 })
+    write(2, { down: 0 })
+    write(3, {})
+    write(4, { down: 'soon' })
+    const touches = await observer.takeTouches(UDID) as AppTouch[]
+    expect(touches.map((t) => t.down)).toEqual([1762.5, undefined, undefined, undefined])
   })
 
   it('reads each report once, oldest first, and keeps only what the protocol carries', async () => {

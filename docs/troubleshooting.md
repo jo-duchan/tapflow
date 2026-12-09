@@ -1,101 +1,135 @@
 ---
 title: Troubleshooting
-description: Find a tapflow problem by its symptom, check the Mac with tapflow doctor, and read the relay's logs. Fixes are grouped by area — install and agents, iOS simulator, Android emulator, builds, streaming, and sign-in.
+description: "Find a tapflow problem by what you see and go to its fix: agents and the Mac, devices, builds, the stream and sessions, and sign-in. Also how to check a Mac with tapflow doctor and read the relay's logs."
 ---
 
 # Troubleshooting
 
-Find the symptom below, or start with `tapflow doctor` on the Mac where it happens.
+Find what you see below and go to its fix. When nothing below matches, run [`tapflow doctor`](#start-with-doctor) on the machine that runs the devices, and read the [relay's logs](#viewing-logs) on the relay host.
+
+## Find your symptom {#symptoms}
+
+### Agents and the Mac {#symptoms-agents}
+
+| What you see | Where to go |
+|---|---|
+| `tapflow agent start` stops with **AGENT ALREADY RUNNING**, **CLAIM LEFT BY ANOTHER ACCOUNT** or **NO PLATFORM AVAILABLE** | [The agent stops when it starts](/troubleshooting/install-and-agents#agent-connection-issues) |
+| An agent does not appear in the dashboard, or prints **CONNECTION FAILED** | [The agent cannot connect to the relay](/troubleshooting/install-and-agents#agent-cannot-connect-to-the-relay) |
+| An agent keeps logging `reconnecting in …` | [It connected, then keeps reconnecting](/troubleshooting/install-and-agents#agent-keeps-reconnecting) |
+| A `tapflow doctor` line fails | [`tapflow doctor` failures](/troubleshooting/install-and-agents#tapflow-doctor-failures) |
+| `tapflow init` says **CONFIG KEPT** | [`tapflow init` says CONFIG KEPT](/troubleshooting/install-and-agents#tapflow-init-says-config-kept) |
+| The relay uses a configuration or database you did not expect | [The relay uses a configuration or database you did not expect](/troubleshooting/install-and-agents#the-relay-is-using-a-configuration-or-database-you-did-not-expect) |
+| The Mac lost its network while the iOS network extension was being installed or replaced | [The Mac lost its network while the filter was being replaced](/operate/network-extension#network-lost-on-replace) |
+
+### Devices {#symptoms-devices}
+
+| What you see | Where to go |
+|---|---|
+| Opening an iOS device fails with `spawn unknown error` | [Opening a device fails with `spawn unknown error`](/troubleshooting/ios-simulator#spawn-unknown-error) |
+| An iOS simulator does not boot after an Xcode or macOS update | [CoreSimulator service version mismatch](/troubleshooting/ios-simulator#ios-simulator-service-version-mismatch), [The simulator "cannot be located on disk"](/troubleshooting/ios-simulator#simulator-data-missing) |
+| Korean input splits into letters on an iOS simulator | [Korean input splits into letters on iOS 17 and earlier](/troubleshooting/ios-simulator#ios-17-and-earlier-—-korean-text-splits-into-individual-characters) |
+| An Android emulator's stream does not start or stops | [The stream does not start or stops](/troubleshooting/android-emulator#stream-does-not-start-or-encoder-crashes) |
+| An Android emulator's colors look less saturated than in its own window | [Colors look less saturated than in the emulator window](/troubleshooting/android-emulator#colors-look-different-from-the-emulator-less-saturated) |
+| An emulator slows down when nobody is at the Mac | [The emulator slows down when nobody is at the Mac](/troubleshooting/android-emulator#emulator-is-slow-when-the-mac-is-unattended) |
+| A device will not go offline | [Network Control troubleshooting](/testing/network-control#troubleshooting) |
+
+### Builds {#symptoms-builds}
+
+| What you see | Where to go |
+|---|---|
+| The relay refuses an upload | [The relay refused the upload](/troubleshooting/builds#ios-build-upload-errors) |
+| An iOS build uploads but does not open on a simulator | [An iOS build uploads but does not open](/troubleshooting/builds#ios-build-does-not-open) |
+| An Android build shows **Install failed: INSTALL_FAILED_NO_MATCHING_ABIS** | [The app fails to install](/troubleshooting/builds#install-failed-no-matching-abis-—-apk-not-compatible-with-apple-silicon-emulator) |
+| An APK shows as **Unversioned** | [An APK shows as Unversioned](/troubleshooting/builds#an-apk-upload-shows-as-unversioned-or-merges-into-the-wrong-app) |
+
+### Stream and sessions {#symptoms-stream}
+
+| What you see | Where to go |
+|---|---|
+| The stream lags or stutters | [The stream lags or stutters](/troubleshooting/streaming#stream-lag) |
+| The stream looks blurry | [The stream looks blurry](/troubleshooting/streaming#blurry-or-low-resolution-stream-on-lan) |
+| A device shuts down by itself, or a notice says the session ended or cannot start | [A session ends by itself or does not start](/troubleshooting/streaming#session-issues) |
+
+### Sign-in and tokens {#symptoms-sign-in}
+
+| What you see | Where to go |
+|---|---|
+| `tapflow admin init` says **Already initialized** | [`tapflow admin init` says Already initialized](/troubleshooting/accounts#tapflow-admin-init-fails-already-initialized) |
+| Sign-in fails with **Invalid email or password** | [Sign-in fails](/troubleshooting/accounts#sign-in-fails) |
+| An invitation link says **Invitation expired** | [An invitation link has expired](/troubleshooting/accounts#invitation-link-expired) |
+| A password reset link says **Link expired** | [A password reset link has expired](/troubleshooting/accounts#password-reset-link-expired) |
+| An invitation says the email is already a member | [The invitation says the email is already a member](/troubleshooting/accounts#invite-already-a-member) |
+| Everyone was signed out after an upgrade | [Everyone was signed out after upgrading](/troubleshooting/accounts#signed-out-after-upgrading) |
+| Tokens stopped working after a password reset | [Tokens stopped working after a password reset](/troubleshooting/accounts#tokens-revoked-by-reset) |
+| The relay's log warns that accounts differ only in letter case | [Two accounts differ only in letter case](/troubleshooting/accounts#accounts-differ-in-case) |
 
 ## Start with `tapflow doctor` {#start-with-doctor}
 
-On the agent Mac, `tapflow doctor` checks Node.js, the port, Xcode and the simulator, the Android SDK and an AVD, and prints what to fix for each failure. Pass `ios` or `android` to check one platform. The checks are listed in the [CLI reference](/reference/cli#tapflow-doctor), and each failure is explained under [`tapflow doctor` failures](/troubleshooting/install-and-agents#tapflow-doctor-failures).
+`tapflow doctor` checks what a machine needs to run devices, for each platform, and prints what to do for each line that fails or warns. Add `ios` or `android` to check one platform.
 
 ```sh
 tapflow doctor
 tapflow doctor ios
 ```
 
-## Find your symptom {#symptoms}
+Some lines need more than the printed hint, such as `Port 4000` on a Mac that also runs the relay ([`tapflow doctor` failures](/troubleshooting/install-and-agents#tapflow-doctor-failures)). Every check is listed in the [CLI reference](/reference/cli#tapflow-doctor).
 
-| Symptom | See |
-|---|---|
-| An agent does not appear in the dashboard, or cannot connect | [Agent cannot connect to the relay](/troubleshooting/install-and-agents#agent-cannot-connect-to-the-relay) |
-| `tapflow agent start` says an agent is already running | [It says an agent is already running](/troubleshooting/install-and-agents#agent-already-running) |
-| The relay reads a configuration or database you did not expect | [Unexpected configuration or database](/troubleshooting/install-and-agents#the-relay-is-using-a-configuration-or-database-you-did-not-expect) |
-| Opening an iOS build fails with `spawn unknown error` | [iOS simulator](/troubleshooting/ios-simulator#spawn-unknown-error) |
-| The iOS simulator does not boot | [Service version mismatch](/troubleshooting/ios-simulator#ios-simulator-service-version-mismatch), [cannot be located on disk](/troubleshooting/ios-simulator#simulator-data-missing) |
-| The Android stream does not start | [Android emulator](/troubleshooting/android-emulator#stream-does-not-start-or-encoder-crashes) |
-| An upload fails with `400` | [Builds & uploads](/troubleshooting/builds#_400-error-on-upload) |
-| An APK does not install on an Apple Silicon Mac (`INSTALL_FAILED_NO_MATCHING_ABIS`) | [Builds & uploads](/troubleshooting/builds#install-failed-no-matching-abis-—-apk-not-compatible-with-apple-silicon-emulator) |
-| The stream lags, stutters or looks blurry | [Stream & sessions](/troubleshooting/streaming#stream-lag) |
-| A session ends by itself | [Session ends automatically](/troubleshooting/streaming#session-ends-automatically) |
-| A device will not go offline | [Network control](/testing/network-control#troubleshooting) |
-| An invitation or password reset link does not work | [Sign-in & accounts](/troubleshooting/accounts) |
-| Everyone was signed out after an upgrade | [Signed out after upgrading](/troubleshooting/accounts#signed-out-after-upgrading) |
+## Read the relay's logs {#viewing-logs}
 
-## View the relay's logs {#viewing-logs}
-
-On the relay host, inspect its activity with the commands below. The relay does not show its logs to other machines.
+`tapflow logs` reads the relay's recent activity log, and only on the relay host. There, it prints the latest 100 lines, and `--lines` sets how many, up to 500. It is not the relay's full output: warnings printed at start, for example, are only in the output of the terminal, service manager or container that runs the relay.
 
 ```sh
 tapflow logs
 tapflow logs --lines 200
 ```
 
-Running under Docker, a CLI outside the container counts as remote; use `docker compose logs` instead.
+When the relay runs in Docker, run `docker compose logs relay` on the Docker host instead.
 
-## Moved sections {#moved-sections}
-
-Sections that used to be on this page now live on these pages.
-
-- [Install & agents](/troubleshooting/install-and-agents)
-  - <a id="agent-connection-issues" data-moved-to="/troubleshooting/install-and-agents#agent-connection-issues"></a>[Agent connection issues](/troubleshooting/install-and-agents#agent-connection-issues)
-  - <a id="agent-already-running" data-moved-to="/troubleshooting/install-and-agents#agent-already-running"></a>[It says an agent is already running](/troubleshooting/install-and-agents#agent-already-running)
-  - <a id="agent-cannot-connect-to-the-relay" data-moved-to="/troubleshooting/install-and-agents#agent-cannot-connect-to-the-relay"></a>[Agent cannot connect to the relay](/troubleshooting/install-and-agents#agent-cannot-connect-to-the-relay)
-  - <a id="tapflow-doctor-failures" data-moved-to="/troubleshooting/install-and-agents#tapflow-doctor-failures"></a>[`tapflow doctor` failures](/troubleshooting/install-and-agents#tapflow-doctor-failures)
-  - <a id="all-ios-checks-fail" data-moved-to="/troubleshooting/install-and-agents#all-ios-checks-fail"></a>[All iOS checks fail](/troubleshooting/install-and-agents#all-ios-checks-fail)
-  - <a id="xcode-not-found-—-xcode-is-not-installed" data-moved-to="/troubleshooting/install-and-agents#xcode-not-found-—-xcode-is-not-installed"></a>[`Xcode not found` — Xcode is not installed](/troubleshooting/install-and-agents#xcode-not-found-—-xcode-is-not-installed)
-  - <a id="xcode-not-found-—-xcode-is-installed-but-xcode-select-is-not-configured" data-moved-to="/troubleshooting/install-and-agents#xcode-not-found-—-xcode-is-installed-but-xcode-select-is-not-configured"></a>[`Xcode not found` — Xcode is installed but `xcode-select` is not configured](/troubleshooting/install-and-agents#xcode-not-found-—-xcode-is-installed-but-xcode-select-is-not-configured)
-  - <a id="no-simulator-is-running" data-moved-to="/troubleshooting/install-and-agents#no-simulator-is-running"></a>[No simulator is running](/troubleshooting/install-and-agents#no-simulator-is-running)
-  - <a id="adb-not-found" data-moved-to="/troubleshooting/install-and-agents#adb-not-found"></a>[`adb not found`](/troubleshooting/install-and-agents#adb-not-found)
-  - <a id="tapflow-init-says-config-kept" data-moved-to="/troubleshooting/install-and-agents#tapflow-init-says-config-kept"></a>[`tapflow init` says `CONFIG KEPT`](/troubleshooting/install-and-agents#tapflow-init-says-config-kept)
-  - <a id="the-relay-is-using-a-configuration-or-database-you-did-not-expect" data-moved-to="/troubleshooting/install-and-agents#the-relay-is-using-a-configuration-or-database-you-did-not-expect"></a>[The relay is using a configuration or database you did not expect](/troubleshooting/install-and-agents#the-relay-is-using-a-configuration-or-database-you-did-not-expect)
-- [iOS simulator](/troubleshooting/ios-simulator)
-  - <a id="spawn-unknown-error" data-moved-to="/troubleshooting/ios-simulator#spawn-unknown-error"></a>[Opening a build fails with `spawn unknown error`](/troubleshooting/ios-simulator#spawn-unknown-error)
-  - <a id="ios-simulator-service-version-mismatch" data-moved-to="/troubleshooting/ios-simulator#ios-simulator-service-version-mismatch"></a>[iOS Simulator service version mismatch](/troubleshooting/ios-simulator#ios-simulator-service-version-mismatch)
-  - <a id="simulator-data-missing" data-moved-to="/troubleshooting/ios-simulator#simulator-data-missing"></a>[iOS Simulator fails to boot — "cannot be located on disk"](/troubleshooting/ios-simulator#simulator-data-missing)
-  - <a id="ios-17-and-earlier-—-korean-text-splits-into-individual-characters" data-moved-to="/troubleshooting/ios-simulator#ios-17-and-earlier-—-korean-text-splits-into-individual-characters"></a>[iOS 17 and earlier — Korean text splits into individual characters](/troubleshooting/ios-simulator#ios-17-and-earlier-—-korean-text-splits-into-individual-characters)
-- [Builds & uploads](/troubleshooting/builds)
-  - <a id="ios-build-upload-errors" data-moved-to="/troubleshooting/builds#ios-build-upload-errors"></a>[iOS build upload errors](/troubleshooting/builds#ios-build-upload-errors)
-  - <a id="_400-error-on-upload" data-moved-to="/troubleshooting/builds#_400-error-on-upload"></a>[`400` error on upload](/troubleshooting/builds#_400-error-on-upload)
-  - <a id="install-failed-no-matching-abis-—-apk-not-compatible-with-apple-silicon-emulator" data-moved-to="/troubleshooting/builds#install-failed-no-matching-abis-—-apk-not-compatible-with-apple-silicon-emulator"></a>[`INSTALL_FAILED_NO_MATCHING_ABIS` — APK not compatible with Apple Silicon emulator](/troubleshooting/builds#install-failed-no-matching-abis-—-apk-not-compatible-with-apple-silicon-emulator)
-  - <a id="an-apk-upload-shows-as-unversioned-or-merges-into-the-wrong-app" data-moved-to="/troubleshooting/builds#an-apk-upload-shows-as-unversioned-or-merges-into-the-wrong-app"></a>[An APK upload shows as 'Unversioned' or merges into the wrong app](/troubleshooting/builds#an-apk-upload-shows-as-unversioned-or-merges-into-the-wrong-app)
-- [Android emulator](/troubleshooting/android-emulator)
-  - <a id="android-emulator-issues" data-moved-to="/troubleshooting/android-emulator"></a>[Android emulator issues](/troubleshooting/android-emulator)
-  - <a id="stream-does-not-start-or-encoder-crashes" data-moved-to="/troubleshooting/android-emulator#stream-does-not-start-or-encoder-crashes"></a>[Stream does not start or encoder crashes](/troubleshooting/android-emulator#stream-does-not-start-or-encoder-crashes)
-  - <a id="colors-look-different-from-the-emulator-less-saturated" data-moved-to="/troubleshooting/android-emulator#colors-look-different-from-the-emulator-less-saturated"></a>[Colors look different from the emulator (less saturated)](/troubleshooting/android-emulator#colors-look-different-from-the-emulator-less-saturated)
-  - <a id="emulator-is-slow-when-the-mac-is-unattended" data-moved-to="/troubleshooting/android-emulator#emulator-is-slow-when-the-mac-is-unattended"></a>[Emulator is slow when the Mac is unattended](/troubleshooting/android-emulator#emulator-is-slow-when-the-mac-is-unattended)
-- [iOS network extension](/operate/network-extension)
-  - <a id="network-not-set-up" data-moved-to="/operate/network-extension#network-not-set-up"></a>[iOS: the network extension is not installed](/operate/network-extension#network-not-set-up)
-  - <a id="_1-install-it" data-moved-to="/operate/network-extension#_1-install-it"></a>[1. Install it](/operate/network-extension#_1-install-it)
-  - <a id="_2-approve-it" data-moved-to="/operate/network-extension#_2-approve-it"></a>[2. Approve it](/operate/network-extension#_2-approve-it)
-  - <a id="_3-when-a-restart-is-needed" data-moved-to="/operate/network-extension#_3-when-a-restart-is-needed"></a>[3. When a restart is needed](/operate/network-extension#_3-when-a-restart-is-needed)
-  - <a id="checking-what-the-mac-has" data-moved-to="/operate/network-extension#checking-what-the-mac-has"></a>[Checking what the Mac has](/operate/network-extension#checking-what-the-mac-has)
-  - <a id="if-it-still-does-not-work" data-moved-to="/operate/network-extension#if-it-still-does-not-work"></a>[If it still does not work](/operate/network-extension#if-it-still-does-not-work)
-  - <a id="network-lost-on-replace" data-moved-to="/operate/network-extension#network-lost-on-replace"></a>[iOS: the Mac lost its network while the filter was being replaced](/operate/network-extension#network-lost-on-replace)
-  - <a id="network-stopped" data-moved-to="/operate/network-extension#network-stopped"></a>[iOS: a device that was offline came back on the network by itself](/operate/network-extension#network-stopped)
-- [Stream & sessions](/troubleshooting/streaming)
-  - <a id="session-issues" data-moved-to="/troubleshooting/streaming#session-issues"></a>[Session issues](/troubleshooting/streaming#session-issues)
-  - <a id="session-ends-automatically" data-moved-to="/troubleshooting/streaming#session-ends-automatically"></a>[Session ends automatically](/troubleshooting/streaming#session-ends-automatically)
-  - <a id="stream-lag" data-moved-to="/troubleshooting/streaming#stream-lag"></a>[Stream lag or stuttering](/troubleshooting/streaming#stream-lag)
-  - <a id="prefer-a-wired-lan" data-moved-to="/troubleshooting/streaming#prefer-a-wired-lan"></a>[Prefer a wired LAN](/troubleshooting/streaming#prefer-a-wired-lan)
-  - <a id="periodic-hitching-every-0-5s-on-wi-fi-awdl" data-moved-to="/troubleshooting/streaming#periodic-hitching-every-0-5s-on-wi-fi-awdl"></a>[Periodic hitching every ~0.5s on Wi-Fi (AWDL)](/troubleshooting/streaming#periodic-hitching-every-0-5s-on-wi-fi-awdl)
-  - <a id="host-cpu-ram-pressure" data-moved-to="/troubleshooting/streaming#host-cpu-ram-pressure"></a>[Host CPU / RAM pressure](/troubleshooting/streaming#host-cpu-ram-pressure)
-  - <a id="display-sleep" data-moved-to="/troubleshooting/streaming#display-sleep"></a>[Display sleep](/troubleshooting/streaming#display-sleep)
-  - <a id="blurry-or-low-resolution-stream-on-lan" data-moved-to="/troubleshooting/streaming#blurry-or-low-resolution-stream-on-lan"></a>[Blurry or low-resolution stream on LAN](/troubleshooting/streaming#blurry-or-low-resolution-stream-on-lan)
-- [Sign-in & accounts](/troubleshooting/accounts)
-  - <a id="auth-issues" data-moved-to="/troubleshooting/accounts"></a>[Auth issues](/troubleshooting/accounts)
-  - <a id="tapflow-admin-init-fails-already-initialized" data-moved-to="/troubleshooting/accounts#tapflow-admin-init-fails-already-initialized"></a>[`tapflow admin init` fails (`Already initialized`)](/troubleshooting/accounts#tapflow-admin-init-fails-already-initialized)
-  - <a id="invitation-link-expired" data-moved-to="/troubleshooting/accounts#invitation-link-expired"></a>[Invitation link expired](/troubleshooting/accounts#invitation-link-expired)
-  - <a id="password-reset-link-expired" data-moved-to="/troubleshooting/accounts#password-reset-link-expired"></a>[Password reset link expired](/troubleshooting/accounts#password-reset-link-expired)
+<!-- Old ids of sections that moved to other pages. Not shown; a visit to one is sent on to its
+     data-moved-to (theme/MovedAnchors.vue), and docsMoves checks every target exists. -->
+<div class="moved-anchors" hidden>
+<a id="moved-sections"></a>
+<a id="agent-connection-issues" data-moved-to="/troubleshooting/install-and-agents#agent-connection-issues"></a>
+<a id="agent-already-running" data-moved-to="/troubleshooting/install-and-agents#agent-already-running"></a>
+<a id="agent-cannot-connect-to-the-relay" data-moved-to="/troubleshooting/install-and-agents#agent-cannot-connect-to-the-relay"></a>
+<a id="tapflow-doctor-failures" data-moved-to="/troubleshooting/install-and-agents#tapflow-doctor-failures"></a>
+<a id="all-ios-checks-fail" data-moved-to="/troubleshooting/install-and-agents#all-ios-checks-fail"></a>
+<a id="xcode-not-found-—-xcode-is-not-installed" data-moved-to="/troubleshooting/install-and-agents#xcode-not-found-—-xcode-is-not-installed"></a>
+<a id="xcode-not-found-—-xcode-is-installed-but-xcode-select-is-not-configured" data-moved-to="/troubleshooting/install-and-agents#xcode-not-found-—-xcode-is-installed-but-xcode-select-is-not-configured"></a>
+<a id="no-simulator-is-running" data-moved-to="/troubleshooting/install-and-agents#no-simulator-is-running"></a>
+<a id="adb-not-found" data-moved-to="/troubleshooting/install-and-agents#adb-not-found"></a>
+<a id="tapflow-init-says-config-kept" data-moved-to="/troubleshooting/install-and-agents#tapflow-init-says-config-kept"></a>
+<a id="the-relay-is-using-a-configuration-or-database-you-did-not-expect" data-moved-to="/troubleshooting/install-and-agents#the-relay-is-using-a-configuration-or-database-you-did-not-expect"></a>
+<a id="spawn-unknown-error" data-moved-to="/troubleshooting/ios-simulator#spawn-unknown-error"></a>
+<a id="ios-simulator-service-version-mismatch" data-moved-to="/troubleshooting/ios-simulator#ios-simulator-service-version-mismatch"></a>
+<a id="simulator-data-missing" data-moved-to="/troubleshooting/ios-simulator#simulator-data-missing"></a>
+<a id="ios-17-and-earlier-—-korean-text-splits-into-individual-characters" data-moved-to="/troubleshooting/ios-simulator#ios-17-and-earlier-—-korean-text-splits-into-individual-characters"></a>
+<a id="ios-build-upload-errors" data-moved-to="/troubleshooting/builds#ios-build-upload-errors"></a>
+<a id="_400-error-on-upload" data-moved-to="/troubleshooting/builds#_400-error-on-upload"></a>
+<a id="install-failed-no-matching-abis-—-apk-not-compatible-with-apple-silicon-emulator" data-moved-to="/troubleshooting/builds#install-failed-no-matching-abis-—-apk-not-compatible-with-apple-silicon-emulator"></a>
+<a id="an-apk-upload-shows-as-unversioned-or-merges-into-the-wrong-app" data-moved-to="/troubleshooting/builds#an-apk-upload-shows-as-unversioned-or-merges-into-the-wrong-app"></a>
+<a id="android-emulator-issues" data-moved-to="/troubleshooting/android-emulator"></a>
+<a id="stream-does-not-start-or-encoder-crashes" data-moved-to="/troubleshooting/android-emulator#stream-does-not-start-or-encoder-crashes"></a>
+<a id="colors-look-different-from-the-emulator-less-saturated" data-moved-to="/troubleshooting/android-emulator#colors-look-different-from-the-emulator-less-saturated"></a>
+<a id="emulator-is-slow-when-the-mac-is-unattended" data-moved-to="/troubleshooting/android-emulator#emulator-is-slow-when-the-mac-is-unattended"></a>
+<a id="network-not-set-up" data-moved-to="/operate/network-extension#network-not-set-up"></a>
+<a id="_1-install-it" data-moved-to="/operate/network-extension#_1-install-it"></a>
+<a id="_2-approve-it" data-moved-to="/operate/network-extension#_2-approve-it"></a>
+<a id="_3-when-a-restart-is-needed" data-moved-to="/operate/network-extension#_3-when-a-restart-is-needed"></a>
+<a id="checking-what-the-mac-has" data-moved-to="/operate/network-extension#checking-what-the-mac-has"></a>
+<a id="if-it-still-does-not-work" data-moved-to="/operate/network-extension#if-it-still-does-not-work"></a>
+<a id="network-lost-on-replace" data-moved-to="/operate/network-extension#network-lost-on-replace"></a>
+<a id="network-stopped" data-moved-to="/operate/network-extension#network-stopped"></a>
+<a id="session-issues" data-moved-to="/troubleshooting/streaming#session-issues"></a>
+<a id="session-ends-automatically" data-moved-to="/troubleshooting/streaming#session-ends-automatically"></a>
+<a id="stream-lag" data-moved-to="/troubleshooting/streaming#stream-lag"></a>
+<a id="prefer-a-wired-lan" data-moved-to="/troubleshooting/streaming#prefer-a-wired-lan"></a>
+<a id="periodic-hitching-every-0-5s-on-wi-fi-awdl" data-moved-to="/troubleshooting/streaming#periodic-hitching-every-0-5s-on-wi-fi-awdl"></a>
+<a id="host-cpu-ram-pressure" data-moved-to="/troubleshooting/streaming#host-cpu-ram-pressure"></a>
+<a id="display-sleep" data-moved-to="/troubleshooting/streaming#display-sleep"></a>
+<a id="blurry-or-low-resolution-stream-on-lan" data-moved-to="/troubleshooting/streaming#blurry-or-low-resolution-stream-on-lan"></a>
+<a id="auth-issues" data-moved-to="/troubleshooting/accounts"></a>
+<a id="tapflow-admin-init-fails-already-initialized" data-moved-to="/troubleshooting/accounts#tapflow-admin-init-fails-already-initialized"></a>
+<a id="invitation-link-expired" data-moved-to="/troubleshooting/accounts#invitation-link-expired"></a>
+<a id="password-reset-link-expired" data-moved-to="/troubleshooting/accounts#password-reset-link-expired"></a>
+</div>

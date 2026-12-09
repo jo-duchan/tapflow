@@ -85,7 +85,9 @@ describe('the fallback reaches a verdict, not just exit 0', () => {
     }
   })
 
-  it('a node that fails is not a verdict', () => {
+  // One case per status × hook rather than nested loops in one test: each case spawns a hook, and
+  // ten spawns in a single test overran vitest's 5 s budget under the full suite (#1277).
+  it.each([1, 127].flatMap((status) => READS_A_COMMAND.map((hook) => [status, hook])))('a node that fails is not a verdict: exit %i, %s', (status, hook) => {
     // **Only status 2 is this gate's answer.** Before, node's exit status was the hook's: a missing
     // binary made the hook exit 127 and an import error made it exit 1, so every matching command in
     // the session reported a hook error while blocking nothing — the opposite of the fail-open
@@ -96,18 +98,14 @@ describe('the fallback reaches a verdict, not just exit 0', () => {
     // long before node is reached.
     const bin = fs.mkdtempSync(path.join(tmpdir(), 'fakenode-'))
     try {
-      for (const status of [1, 127]) {
-        fs.writeFileSync(path.join(bin, 'node'), `#!/bin/sh\nexit ${status}\n`, { mode: 0o755 })
-        for (const hook of READS_A_COMMAND) {
-          const r = spawnSync('bash', [path.join(HOOKS, hook)], {
-            input: JSON.stringify({ tool_input: { command: 'gh api --method PUT repos/o/r/pulls/1/merge' }, cwd: REPO }),
-            encoding: 'utf8',
-            cwd: REPO,
-            env: { ...process.env, PATH: `${bin}:${process.env.PATH}` },
-          })
-          expect(r.status, `${hook} with node exiting ${status}`).toBe(0)
-        }
-      }
+      fs.writeFileSync(path.join(bin, 'node'), `#!/bin/sh\nexit ${status}\n`, { mode: 0o755 })
+      const r = spawnSync('bash', [path.join(HOOKS, hook)], {
+        input: JSON.stringify({ tool_input: { command: 'gh api --method PUT repos/o/r/pulls/1/merge' }, cwd: REPO }),
+        encoding: 'utf8',
+        cwd: REPO,
+        env: { ...process.env, PATH: `${bin}:${process.env.PATH}` },
+      })
+      expect(r.status).toBe(0)
     } finally { fs.rmSync(bin, { recursive: true, force: true }) }
   })
 

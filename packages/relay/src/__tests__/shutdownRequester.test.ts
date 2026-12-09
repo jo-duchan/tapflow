@@ -28,7 +28,7 @@ describe('device:shutdown answers reach whoever asked', () => {
   })
 
   async function start(options: { agentGraceMs?: number } = {}) {
-    server = new RelayServer({ port: 0, ...options })
+    server = new RelayServer({ port: 0, listenHost: '127.0.0.1', ...options })
     await server.start()
     port = (server.address() as { port: number }).port
   }
@@ -37,7 +37,7 @@ describe('device:shutdown answers reach whoever asked', () => {
   afterEach(async () => { await server.stop() })
 
   async function registerAgent(devices = ['devA']) {
-    const agent = new WebSocket(`ws://localhost:${port}`)
+    const agent = new WebSocket(`ws://127.0.0.1:${port}`)
     await waitForOpen(agent)
     agent.send(JSON.stringify({
       type: 'agent:register', platform: 'ios', agentName: 'shutdownRequester-1',
@@ -49,7 +49,7 @@ describe('device:shutdown answers reach whoever asked', () => {
   }
 
   async function socket() {
-    const ws = new WebSocket(`ws://localhost:${port}`)
+    const ws = new WebSocket(`ws://127.0.0.1:${port}`)
     await waitForOpen(ws)
     return ws
   }
@@ -253,5 +253,81 @@ describe('device:shutdown answers reach whoever asked', () => {
     expect((await done).requestId).toBe('rq-gone')
 
     agent.close(); holder.close()
+  })
+
+  async function barrier(ws: WebSocket): Promise<void> {
+    const listed = waitForType(ws, 'agents:listed')
+    ws.send(JSON.stringify({ type: 'agents:list' }))
+    await listed
+  }
+
+  it.each([{ label: 'no ID', requestId: undefined }, { label: 'supplied ID', requestId: 'rq-malformed' }])('refuses malformed shutdowns ($label) without delivering them', async ({ requestId }) => {
+    const { agent, sessionId } = await registerAgent()
+    // The holder is a *separate* socket from the caller, so a refusal forwarded to the holder as well
+    // as to the caller is visible. Both are unidentified loopback sockets, the same principal (#455).
+    const holder = await joinAs(sessionId)
+    const caller = await socket()
+    const forwarded: string[] = []
+    agent.on('message', (raw) => {
+      const frame = JSON.parse(raw.toString()) as { type: string }
+      if (frame.type === 'device:shutdown') forwarded.push(frame.type)
+    })
+    try {
+      for (const payload of [{}, { deviceId: 7 }, null, undefined]) {
+        caller.send(JSON.stringify({
+          type: 'device:shutdown', sessionId,
+          ...(requestId === undefined ? {} : { requestId }),
+          ...(payload === undefined ? {} : { payload }),
+        }))
+        await barrier(caller)
+        expect(await waitForTypeOrNull<DeviceShutdownError>(caller, 'device:shutdown-error', 0)).toEqual({
+          type: 'device:shutdown-error', sessionId, message: 'malformed device:shutdown payload',
+          ...(requestId === undefined ? {} : { requestId }),
+        })
+        expect(await waitForTypeOrNull<DeviceShutdownError>(caller, 'device:shutdown-error', 0)).toBeNull()
+        await barrier(holder)
+        expect(await waitForTypeOrNull<DeviceShutdownError>(holder, 'device:shutdown-error', 0)).toBeNull()
+        await barrier(agent)
+        expect(forwarded).toHaveLength(0)
+      }
+
+      const delivered = waitForType<DeviceShutdown>(agent, 'device:shutdown')
+      caller.send(JSON.stringify({ type: 'device:shutdown', sessionId, requestId: 'rq-valid-after-refusal', payload: { deviceId: 'devA' } }))
+      expect((await delivered).requestId).toBe('rq-valid-after-refusal')
+      const completed = waitForType<DeviceShutdownDone>(caller, 'device:shutdown-done')
+      agent.send(JSON.stringify({ type: 'device:shutdown-done', sessionId, requestId: 'rq-valid-after-refusal', payload: { deviceId: 'devA' } }))
+      expect((await completed).requestId).toBe('rq-valid-after-refusal')
+      expect(forwarded).toHaveLength(1)
+    } finally {
+      agent.close(); holder.close(); caller.close()
+    }
+  })
+
+  it.each(['', null, 7])('drops malformed shutdown envelopes with invalid requestId %p', async (requestId) => {
+    const { agent, sessionId } = await registerAgent()
+    const caller = await socket()
+    const replies: string[] = []
+    const forwarded: string[] = []
+    caller.on('message', (raw) => {
+      const frame = JSON.parse(raw.toString()) as { type: string }
+      if (['error', 'device:shutdown-error', 'device:shutdown-done'].includes(frame.type)) replies.push(frame.type)
+    })
+    agent.on('message', (raw) => {
+      const frame = JSON.parse(raw.toString()) as { type: string }
+      if (frame.type === 'device:shutdown') forwarded.push(frame.type)
+    })
+    try {
+      caller.send(JSON.stringify({ type: 'device:shutdown', sessionId, requestId, payload: {} }))
+      await barrier(caller)
+      await barrier(agent)
+      expect(replies).toHaveLength(0)
+      expect(forwarded).toHaveLength(0)
+
+      const delivered = waitForType<DeviceShutdown>(agent, 'device:shutdown')
+      caller.send(JSON.stringify({ type: 'device:shutdown', sessionId, requestId: 'rq-after-invalid', payload: { deviceId: 'devA' } }))
+      expect((await delivered).requestId).toBe('rq-after-invalid')
+    } finally {
+      agent.close(); caller.close()
+    }
   })
 })

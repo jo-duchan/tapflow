@@ -1,6 +1,7 @@
 import { describe, it, expect, vi } from 'vitest'
+import { execFileSync } from 'child_process'
 import { PlatformError, ValidationError } from '@tapflowio/agent-core'
-import { AdbWrapper } from '../AdbWrapper'
+import { AdbWrapper, DumpNoXmlError } from '../AdbWrapper'
 import type { AdbRunner } from '../adb'
 
 function mockRunner(responses: {
@@ -270,6 +271,132 @@ describe('AdbWrapper', () => {
     })
   })
 
+  describe('getAppUid', () => {
+    it('reads the exact package UID and ignores similarly named packages', async () => {
+      const runner = mockRunner()
+      ;(runner.exec as ReturnType<typeof vi.fn>).mockResolvedValueOnce(
+        'package:com.example.application uid:10002\npackage:com.example.app uid:10123\n'
+      )
+      const wrapper = new AdbWrapper(runner)
+      await expect(wrapper.getAppUid('emulator-5554', 'com.example.app')).resolves.toBe(10123)
+      expect(runner.exec).toHaveBeenCalledWith(
+        '-s', 'emulator-5554', 'shell', 'cmd', 'package', 'list', 'packages', '-U', 'com.example.app'
+      )
+
+      ;(runner.exec as ReturnType<typeof vi.fn>).mockResolvedValueOnce('package:com.example.application uid:10002\n')
+      await expect(wrapper.getAppUid('emulator-5554', 'com.example.app')).resolves.toBeNull()
+    })
+
+    it('bounds the package UID lookup when the runner supports a command timeout', async () => {
+      const runner = mockRunner()
+      runner.execBounded = vi.fn().mockResolvedValue('package:com.example.app uid:10123\n')
+      const wrapper = new AdbWrapper(runner)
+
+      await expect(wrapper.getAppUid('emulator-5554', 'com.example.app', 900)).resolves.toBe(10123)
+      expect(runner.execBounded).toHaveBeenCalledWith(
+        900,
+        '-s', 'emulator-5554', 'shell', 'cmd', 'package', 'list', 'packages', '-U', 'com.example.app'
+      )
+    })
+
+    it('resolves the UID for the current user when multiple are returned', async () => {
+      const runner = mockRunner()
+      ;(runner.exec as ReturnType<typeof vi.fn>)
+        .mockResolvedValueOnce('package:com.example.app uid:10123,1010123\n') // First call: package list
+        .mockResolvedValueOnce('10\n') // Second call: get-current-user
+      const wrapper = new AdbWrapper(runner)
+
+      await expect(wrapper.getAppUid('emulator-5554', 'com.example.app')).resolves.toBe(1010123)
+    })
+
+    // Falling back to the first uid would stream another user's copy of the app.
+    it.each([
+      ['the current user is not in the list', '11\n'],
+      ['the current user cannot be read', 'Error: unknown command\n'],
+    ])('returns null when %s', async (_case, currentUser) => {
+      const runner = mockRunner()
+      ;(runner.exec as ReturnType<typeof vi.fn>)
+        .mockResolvedValueOnce('package:com.example.app uid:10123,1010123\n')
+        .mockResolvedValueOnce(currentUser)
+      const wrapper = new AdbWrapper(runner)
+
+      await expect(wrapper.getAppUid('emulator-5554', 'com.example.app')).resolves.toBeNull()
+    })
+  })
+
+  describe('getPackagesForUid', () => {
+    it('returns the package names assigned to the UID', async () => {
+      const runner = mockRunner()
+      ;(runner.exec as ReturnType<typeof vi.fn>).mockResolvedValueOnce(
+        'package:com.example.app\npackage:com.example.helper\n'
+      )
+      const wrapper = new AdbWrapper(runner)
+
+      await expect(wrapper.getPackagesForUid('emulator-5554', 10123)).resolves.toEqual([
+        'com.example.app', 'com.example.helper'
+      ])
+      expect(runner.exec).toHaveBeenCalledWith(
+        '-s', 'emulator-5554', 'shell', 'cmd', 'package', 'list', 'packages', '--uid', '10123'
+      )
+    })
+
+    it('bounds the package lookup when the runner supports a command timeout', async () => {
+      const runner = mockRunner()
+      runner.execBounded = vi.fn().mockResolvedValue('package:com.example.app\n')
+      const wrapper = new AdbWrapper(runner)
+
+      await expect(wrapper.getPackagesForUid('emulator-5554', 10123, 900)).resolves.toEqual(['com.example.app'])
+      expect(runner.execBounded).toHaveBeenCalledWith(
+        900,
+        '-s', 'emulator-5554', 'shell', 'cmd', 'package', 'list', 'packages', '--uid', '10123'
+      )
+    })
+  })
+
+  describe('processesForUid', () => {
+    it('names each of the uid\'s processes, and reads ps\'s exit 1 with only its header as none', async () => {
+      const runner = mockRunner()
+      ;(runner.exec as ReturnType<typeof vi.fn>).mockResolvedValueOnce('  PID NAME                       \n 5344 com.example.app\n 5350 com.example.app:remote\n')
+      const wrapper = new AdbWrapper(runner)
+      await expect(wrapper.processesForUid('emulator-5554', 10193)).resolves.toEqual([
+        { pid: 5344, name: 'com.example.app' }, { pid: 5350, name: 'com.example.app:remote' },
+      ])
+      expect(runner.exec).toHaveBeenCalledWith('-s', 'emulator-5554', 'shell', 'ps', '-A', '-o', 'PID,NAME', '-u', '10193')
+      ;(runner.exec as ReturnType<typeof vi.fn>).mockRejectedValueOnce(Object.assign(new Error('exit 1'), { stdout: '  PID NAME                       \n' }))
+      await expect(wrapper.processesForUid('emulator-5554', 10193)).resolves.toEqual([])
+      ;(runner.exec as ReturnType<typeof vi.fn>).mockRejectedValueOnce(Object.assign(new Error('device offline'), { stdout: '' }))
+      await expect(wrapper.processesForUid('emulator-5554', 10193)).rejects.toThrow('device offline')
+    })
+  })
+
+  describe('hasAppProcessForUid', () => {
+    it('detects any process using the app UID and rejects a header-only result', async () => {
+      const runner = mockRunner()
+      ;(runner.exec as ReturnType<typeof vi.fn>).mockResolvedValueOnce('PID\n123\n456\n')
+      const wrapper = new AdbWrapper(runner)
+
+      await expect(wrapper.hasAppProcessForUid('emulator-5554', 10123)).resolves.toBe(true)
+      expect(runner.exec).toHaveBeenCalledWith(
+        '-s', 'emulator-5554', 'shell', 'ps', '-A', '-o', 'PID', '-u', '10123'
+      )
+
+      ;(runner.exec as ReturnType<typeof vi.fn>).mockResolvedValueOnce('PID\n')
+      await expect(wrapper.hasAppProcessForUid('emulator-5554', 10123)).resolves.toBe(false)
+    })
+
+    it('bounds the process lookup when the runner supports a command timeout', async () => {
+      const runner = mockRunner()
+      runner.execBounded = vi.fn().mockResolvedValue('PID\n123\n')
+      const wrapper = new AdbWrapper(runner)
+
+      await expect(wrapper.hasAppProcessForUid('emulator-5554', 10123, 900)).resolves.toBe(true)
+      expect(runner.execBounded).toHaveBeenCalledWith(
+        900,
+        '-s', 'emulator-5554', 'shell', 'ps', '-A', '-o', 'PID', '-u', '10123'
+      )
+    })
+  })
+
   describe('launchApp', () => {
     const PKG = 'com.example.app'
     const START_FIELDS = ['-a', 'android.intent.action.MAIN', '-c', 'android.intent.category.LAUNCHER', '-f', '0x10200000']
@@ -317,9 +444,11 @@ describe('AdbWrapper', () => {
         if (args.includes('am')) throw killed
         return ''
       })
-      await new AdbWrapper(runner).launchApp('emulator-5554', PKG)
-      const bounds = vi.mocked(runner.execBounded).mock.calls.map((c) => [c[0], c.includes('am') ? 'am' : 'resolve'])
-      expect(bounds).toEqual([[5_000, 'resolve'], [12_000, 'am']])
+      const onStart = vi.fn()
+      await new AdbWrapper(runner).launchApp('emulator-5554', PKG, undefined, false, onStart)
+      const bounds = vi.mocked(runner.execBounded).mock.calls.map((c) => [c[0], c.includes('am') ? 'am' : c.includes('date') ? 'date' : 'resolve'])
+      expect(bounds).toEqual([[5_000, 'resolve'], [2_000, 'date'], [12_000, 'am']])
+      expect(onStart).toHaveBeenCalledWith(undefined)
       expect(ran(runner, 'monkey')).toHaveLength(0)
     })
 
@@ -538,6 +667,54 @@ describe('AdbWrapper', () => {
     })
   })
 
+  // #1118. On a device with several displays, `screencap -p` writes a warning ahead of the PNG, so the bytes
+  // are not an image. Every consumer reads them here, so the warning is cut here: the platform-neutral
+  // `DeviceAgent.screenshot()` and the relay's screenshot endpoint included, not only the MCP reply.
+  describe('screenshot', () => {
+    const PNG_SIG = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a])
+    const WARNING = Buffer.from(
+      '[Warning] Multiple displays were found, but no display id was specified! ' +
+      'Defaulting to the first display found, however this default is not guaranteed to be ' +
+      'consistent across captures. A display id should be specified.\n',
+    )
+
+    it('answers the PNG alone, with the warning a multi-display device wrote ahead of it cut', async () => {
+      const png = Buffer.concat([PNG_SIG, Buffer.from([1, 2, 3])])
+      const execBinary = vi.fn(async () => Buffer.concat([WARNING, png]))
+      const adb = new AdbWrapper({ exec: vi.fn(), execBinary, listAvds: vi.fn(async () => []) } as AdbRunner)
+
+      const shot = await adb.screenshot('emulator-5554')
+
+      expect(shot.equals(png)).toBe(true)
+    })
+
+    it('answers a clean PNG unchanged', async () => {
+      const png = Buffer.concat([PNG_SIG, Buffer.from([1, 2, 3])])
+      const execBinary = vi.fn(async () => png)
+      const adb = new AdbWrapper({ exec: vi.fn(), execBinary, listAvds: vi.fn(async () => []) } as AdbRunner)
+
+      const shot = await adb.screenshot('emulator-5554')
+
+      expect(shot.equals(png)).toBe(true)
+    })
+
+    // The other half of #1118: the warning is cut, but a device that wrote the warning and no picture behind it
+    // leaves bytes that are not an image. Every consumer — the MCP reply, the relay's screenshot endpoint, the
+    // flow runner's failure artifact — would write them out as one, and the file would be broken.
+    it('refuses bytes that hold no image instead of handing them out as a broken one', async () => {
+      const execBinary = vi.fn(async () => WARNING)
+      const adb = new AdbWrapper({ exec: vi.fn(), execBinary, listAvds: vi.fn(async () => []) } as AdbRunner)
+
+      const failure = await adb.screenshot('emulator-5554').then(() => null, (e: unknown) => e as Error)
+
+      expect(failure).toBeInstanceOf(PlatformError)
+      expect(failure?.message).toMatch(/no image/)
+      // The reason travels with it: what the device actually said, and how much of it there was.
+      expect(failure?.message).toMatch(/Multiple displays were found/)
+      expect(failure?.message).toMatch(new RegExp(`${WARNING.length} bytes`))
+    })
+  })
+
   describe('serial map', () => {
     it('setSerial / getSerial / clearSerial work correctly', () => {
       const wrapper = new AdbWrapper(mockRunner())
@@ -555,8 +732,37 @@ describe('AdbWrapper', () => {
       await wrapper.openUrl('emulator-5554', 'myapp://home')
       expect(runner.exec).toHaveBeenCalledWith(
         '-s', 'emulator-5554', 'shell', 'am', 'start',
-        '-a', 'android.intent.action.VIEW', '-d', 'myapp://home',
+        '-a', 'android.intent.action.VIEW', '-d', "'myapp://home'",
       )
+    })
+
+    // #1307: unquoted, the device shell read `&` as "run in background" and the intent got `myapp://search?a=1`.
+    it('quotes the url for the device shell so `&`, spaces and quotes reach am start whole', async () => {
+      const runner = mockRunner()
+      const wrapper = new AdbWrapper(runner)
+      await wrapper.openUrl('emulator-5554', "myapp://search?a=1&b=2 it's ok")
+      expect(runner.exec).toHaveBeenCalledWith(
+        '-s', 'emulator-5554', 'shell', 'am', 'start',
+        '-a', 'android.intent.action.VIEW', '-d', `'myapp://search?a=1&b=2 it'\\''s ok'`,
+      )
+    })
+
+    // What `am` receives, not what was passed: adb joins everything after `shell` with spaces and the device shell
+    // splits it again (#1307). A POSIX sh stands in for the device's mksh, which quotes the same way, and `printf`
+    // stands in for `am`, one argument per line. Mutation: pass `url` unquoted — `&` backgrounds the rest, the
+    // space splits it, `$(…)` runs.
+    it.each([
+      'myapp://search?a=1&b=2',
+      'myapp://item/a b',
+      "myapp://q?name=O'Brien;x|y",
+      'myapp://p?v=$(id)`id`$HOME',
+    ])('hands %s to the device unchanged', async (url) => {
+      const runner = mockRunner()
+      await new AdbWrapper(runner).openUrl('emulator-5554', url)
+      const args = vi.mocked(runner.exec).mock.calls[0]
+      const deviceLine = args.slice(args.indexOf('shell') + 1).join(' ').replace(/^am /, "printf '%s\\n' ")
+      const argv = execFileSync('/bin/sh', ['-c', deviceLine], { encoding: 'utf8', timeout: 5_000 }).split('\n').slice(0, -1)
+      expect(argv).toEqual(['start', '-a', 'android.intent.action.VIEW', '-d', url])
     })
   })
 
@@ -963,9 +1169,11 @@ describe('AdbWrapper', () => {
     })
 
     // With uiautomator dump after it, both must fit the relay's 15 s tree deadline.
+    // A clock that stands still: what the server spent comes off the dump's cap in whole seconds, rounded up, so on the
+    // real clock a runner slow enough to take 1 ms there made it 9 (CI, PR #1220).
     it('gives the jar a shorter cap than the dump it falls back to', async () => {
       const runner = dumper({ tree: '', stock: XML })
-      await new AdbWrapper(runner).dumpUiHierarchy('emulator-5554', 10)
+      await new AdbWrapper(runner, () => 1_000_000).dumpUiHierarchy('emulator-5554', 10)
       expect(ran(runner, 'app_process')[0]).toContain('4')
       expect(ran(runner, 'uiautomator')[0]).toContain('10')
     })
@@ -978,7 +1186,7 @@ describe('AdbWrapper', () => {
 
     it('runs uiautomator dump under the device-side timeout command', async () => {
       const runner = dumper({ tree: UNSUPPORTED, stock: XML })
-      await new AdbWrapper(runner).dumpUiHierarchy('emulator-5554')
+      await new AdbWrapper(runner, () => 1_000_000).dumpUiHierarchy('emulator-5554')
       expect(ran(runner, 'uiautomator')[0]).toEqual([
         '-s', 'emulator-5554', 'exec-out',
         'timeout', '10', 'uiautomator', 'dump', '/dev/tty',
@@ -999,6 +1207,17 @@ describe('AdbWrapper', () => {
       const cut = `<?xml version='1.0'?>\n<hierarchy rotation="0"><node `
       const runner = dumper({ tree: cut, stock: cut })
       await expect(new AdbWrapper(runner).dumpUiHierarchy('emulator-5554')).rejects.toThrow(PlatformError)
+    })
+
+    // The cut-off output can be on-screen text: the caller's message keeps it, the log's does not (CodeRabbit, #1242).
+    it('keeps what a cut-off dump printed out of the error\'s text for a log', async () => {
+      const cut = `<?xml version='1.0'?>\n<hierarchy rotation="0"><node text="Jane Doe" `
+      const runner = dumper({ tree: cut, stock: cut })
+      const e = await new AdbWrapper(runner).dumpUiHierarchy('emulator-5554').catch((x: unknown) => x)
+      expect(e).toBeInstanceOf(DumpNoXmlError)
+      expect((e as DumpNoXmlError).message).toContain('Jane Doe')
+      expect((e as DumpNoXmlError).logged).not.toContain('Jane Doe')
+      expect((e as DumpNoXmlError).logged).toContain('produced no XML')
     })
   })
 

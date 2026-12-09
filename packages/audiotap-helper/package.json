@@ -1,6 +1,6 @@
 {
   "name": "@tapflowio/audiotap-helper",
-  "version": "0.3.18",
+  "version": "0.3.19",
   "description": "Shared macOS Core Audio process-tap helper for tapflow — iOS simulator audio capture and Android emulator host-mute",
   "keywords": [
     "tapflow",
@@ -54,7 +54,7 @@
     "@tapflowio/agent-core": "workspace:*"
   },
   "devDependencies": {
-    "@types/node": "^22.20.5",
+    "@types/node": "^22.20.7",
     "typescript": "^5.0.0",
     "vitest": "^4.1.12"
   }

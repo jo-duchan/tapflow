@@ -7,13 +7,16 @@ import { spawnSync } from 'child_process'
  * 유효한 EAS 스타일 시뮬레이터 .tar.gz 를 만든다 (루트에 <appName>.app/).
  * 실제 tar 로 압축해 실전 아카이브 구조를 재현한다.
  */
-export function makeAppTarGz(tmpDir: string, appName: string, plistXml: string, ext = '.tar.gz'): string {
+/** `binary` is the app's executable; the default is a bare Mach-O magic, which the simulator-slice check cannot read and so skips. */
+export function makeAppTarGz(
+  tmpDir: string, appName: string, plistXml: string, ext = '.tar.gz', binary: Buffer = Buffer.from([0xcf, 0xfa, 0xed, 0xfe]),
+): string {
   const appDir = path.join(tmpDir, `${appName}.app`)
   fs.mkdirSync(path.join(appDir, 'Frameworks', 'Foo.framework'), { recursive: true })
   fs.writeFileSync(path.join(appDir, 'Info.plist'), plistXml)
   // 프레임워크 내부에도 Info.plist 를 심어 최상위 선택 규칙을 검증한다.
   fs.writeFileSync(path.join(appDir, 'Frameworks', 'Foo.framework', 'Info.plist'), '<plist><dict/></plist>')
-  fs.writeFileSync(path.join(appDir, appName), Buffer.from([0xcf, 0xfa, 0xed, 0xfe]))
+  fs.writeFileSync(path.join(appDir, appName), binary)
   const out = path.join(tmpDir, `${appName}${ext}`)
   const created = spawnSync('tar', ['-czf', out, '-C', tmpDir, `${appName}.app`])
   if (created.error || created.status !== 0) {

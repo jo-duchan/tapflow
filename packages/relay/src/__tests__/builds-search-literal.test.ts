@@ -47,7 +47,7 @@ describe('GET /api/v1/builds?q= matches the text literally', () => {
     const insert = db.prepare(`INSERT INTO builds (app_id, version_name, build_number, bundle_id, file_path) VALUES (1, ?, '1', 'com.example.coffee', ?)`)
     for (const v of ['1.2.0', '1.0.5', '1_0', '50%', 'a\\b', 'Beta-1']) insert.run(v, `/tmp/${v}.zip`)
     uploadsDir = fs.mkdtempSync(path.join(os.tmpdir(), 'tapflow-search-up-'))
-    server = new RelayServer({ port: 0, uploadsDir })
+    server = new RelayServer({ port: 0, listenHost: '127.0.0.1', uploadsDir })
     await server.start()
     port = (server.address() as { port: number }).port
   })

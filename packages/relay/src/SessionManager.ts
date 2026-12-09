@@ -3,7 +3,7 @@ import { WebSocket } from 'ws'
 import type { DeviceStatus } from '@tapflowio/agent-core'
 import type { AgentResources, SessionInfo } from './types.js'
 import type { BooterClass } from './admission/HostBootGate.js'
-import type { AiClientKind, ChromePayload, DeviceSummary, MacAdmission, ServiceTier, ClientKind, DeviceDetails, DeviceReport, FormFactor, Point, PosturesPayload, WatchEndReason } from '@tapflowio/protocol'
+import type { AiClientKind, ChromePayload, DeviceSummary, MacAdmission, ServiceTier, ClientKind, DeviceDetails, DeviceReport, FormFactor, Point, PointSpace, PosturesPayload, WatchEndReason } from '@tapflowio/protocol'
 
 export interface Session {
   id: string
@@ -44,7 +44,9 @@ export interface Session {
   holderStream: boolean
   /** Where the holder's current touch began and last was, so its end can be told to watchers as a tap or a swipe
    *  (A2). Kept whether or not anyone watches: a watcher can arrive mid-gesture. Cleared at the end and with the holder. */
-  gesture: { start: Point; last: Point } | null
+  gesture: { start: Point; last: Point; at: number; space?: PointSpace } | null
+  /** The same for a pinch's two fingers, so its end can be told with them (#1203's follow-up). Cleared with `gesture`. */
+  pinch: { start: [Point, Point]; last: [Point, Point]; at: number; space?: PointSpace } | null
   /** A `input:touch:cancel` reached an agent that cancels, so the end following it completed nothing to tell. */
   touchCancelled: boolean
   streamSocket: WebSocket | null
@@ -80,6 +82,16 @@ export interface Session {
   lastPersonUser?: string
   /** A different person took the device and its keyboard has not been reset yet: sent with their next boot. */
   keyboardResetOwed?: boolean
+  /**
+   * MCP Flow Capture (L6a): the MCP holder that armed record-time observation with `capture:observe`, keyed by its
+   * owner key, and the touches it has sent since (`input:touch:end`/`input:pinch:end` requestIds, newest last), whose
+   * observations go back to it and to nobody else. Kept by the relay, never stored elsewhere; cleared when that holder
+   * goes (`RelayServer.disarmObserve`).
+   */
+  observe?: { owner: string; sent: string[] }
+  /** The boot last sent to the agent: the `observed` it carried, and the last `capture:observe` an MCP holder's
+   *  arming sent the agent since (`said`). Read and cleared by that boot's own `device:ready` (its `requestId`). */
+  bootArmed?: { requestId: string; sent: boolean; said?: boolean }
   /** Who cold-booted the device this session drives, and when — kept after the holder leaves, since that is when
    *  it matters: it is what the per-Mac automation cap counts and shuts down (`admission/capacity.ts`). Set when
    *  the relay forwards a cold boot, undone if that boot fails or turns out warm, cleared on `shutdown-done`.
@@ -161,7 +173,42 @@ export type AgentIdentity = {
   agentCapabilities?: string[]
 }
 
-const DEFAULT_IDLE_TIMEOUT_MS = parseInt(process.env['IDLE_TIMEOUT_MS'] ?? String(5 * 60 * 1000))
+const DEFAULT_IDLE_TIMEOUT_FALLBACK_MS = 5 * 60 * 1000
+
+export type TimeoutWarningLogger = {
+  warn: (message: string) => void
+}
+
+const MAX_IDLE_TIMEOUT_MS = 2_147_483_647
+
+export function parseIdleTimeoutMs(
+  rawValue: string | undefined,
+  logger: TimeoutWarningLogger = console,
+): number {
+  if (rawValue === undefined) {
+    return DEFAULT_IDLE_TIMEOUT_FALLBACK_MS
+  }
+
+  const trimmed = rawValue.trim()
+  if (trimmed === '') {
+    return DEFAULT_IDLE_TIMEOUT_FALLBACK_MS
+  }
+
+  const parsed = Number(trimmed)
+  if (
+    Number.isFinite(parsed) &&
+    Number.isInteger(parsed) &&
+    parsed >= 0 &&
+    parsed <= MAX_IDLE_TIMEOUT_MS
+  ) {
+    return parsed
+  }
+
+  logger.warn(
+    `Invalid IDLE_TIMEOUT_MS ("${rawValue}"); expected an integer between 0 and ${MAX_IDLE_TIMEOUT_MS} in milliseconds, falling back to ${DEFAULT_IDLE_TIMEOUT_FALLBACK_MS}ms`,
+  )
+  return DEFAULT_IDLE_TIMEOUT_FALLBACK_MS
+}
 
 /** How many sockets may watch one session. Usually one person watches the agent they instructed; the
  *  rest is headroom. Each iOS watcher costs about 34 Mbit/s of JPEG egress (measured 2026-10-09), so the
@@ -214,7 +261,7 @@ export class SessionManager {
   private readonly onWatchersEvicted: WatchersEvicted
 
   constructor(options: { idleTimeoutMs?: number; onWatchersEvicted?: WatchersEvicted } = {}) {
-    this.idleTimeoutMs = options.idleTimeoutMs ?? DEFAULT_IDLE_TIMEOUT_MS
+    this.idleTimeoutMs = options.idleTimeoutMs ?? parseIdleTimeoutMs(process.env['IDLE_TIMEOUT_MS'])
     this.onWatchersEvicted = options.onWatchersEvicted ?? (() => {})
   }
 
@@ -287,6 +334,7 @@ export class SessionManager {
         holderLabel: null,
         holderStream: true,
         gesture: null,
+        pinch: null,
         touchCancelled: false,
         streamSocket: null,
         deviceId: d.id,
@@ -431,6 +479,7 @@ export class SessionManager {
     session.holderStream = holder.stream !== false
     // A touch the previous holder began is not this one's to end.
     session.gesture = null
+    session.pinch = null
     session.touchCancelled = false
     // A person taking the device ends the wait, and if it was not theirs, the one waiting is told who. An AI client
     // only borrows it: the wait is kept and comes back when the client leaves.
@@ -492,6 +541,7 @@ export class SessionManager {
     session.holderName = null
     session.holderStream = true
     session.gesture = null
+    session.pinch = null
     session.touchCancelled = false
     if (session.idleTimer) { clearTimeout(session.idleTimer); session.idleTimer = null }
     if (onTimeout) {

@@ -1634,6 +1634,8 @@ describe('net filter — how to remove it', () => {
     const [check] = await netFilterChecks()
     expect(check.detail).toMatch(/gone from \/Applications/)
     expect(check.detail).not.toMatch(REFUSED_UNDER_SIP)
+    expect(check.detail).not.toMatch(/version matches/)
+    expect(check.detail).toMatch(/Every tapflow version refuses while the extension runs/)
     expect(check.detail).toContain(removalSteps().join('; '))
   })
 
@@ -1646,6 +1648,8 @@ describe('net filter — how to remove it', () => {
       const step = (await runSetupIos()).find((r) => r.label === 'Network filter')
       expect(step?.detail).toMatch(/^Left alone/)
       expect(step?.detail).not.toMatch(REFUSED_UNDER_SIP)
+      expect(step?.detail).not.toMatch(/version matches/)
+      expect(step?.detail).toMatch(/Every tapflow version refuses while the extension runs/)
       expect(step?.detail).toContain(removalSteps().join('; '))
     })
   })

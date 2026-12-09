@@ -38,14 +38,19 @@ The dashboard runs on `http://localhost:3001` (Vite dev server) and the relay AP
 
 ```text
 packages/
-  agent-core/     ← shared DeviceAgent interface
-  ios-agent/      ← IOSAgent (macOS)
-  android-agent/  ← AndroidAgent (macOS)
-  relay/          ← relay server + REST API + SQLite
-  dashboard/      ← React SPA (served by relay)
-  cli/            ← tapflow CLI
-docs/             ← documentation site (VitePress)
-playground/       ← local integration test environment
+  agent-core/       ← DeviceAgent interface and AgentRegistry, shared by the agents
+  protocol/         ← WebSocket message types between browser, relay and agents
+  relay/            ← relay server, REST API and SQLite
+  dashboard/        ← React dashboard, built into the relay (not published)
+  cli/              ← the tapflow CLI
+  ios-agent/        ← iOS simulator agent
+  android-agent/    ← Android emulator agent
+  audiotap-helper/  ← macOS audio helper (iOS sound capture, Android host mute)
+  mcp-server/       ← MCP server for AI agents
+  flow-runner/      ← replays YAML flows
+  test-utils/       ← helpers shared by tests (not published)
+docs/               ← documentation site (VitePress)
+playground/         ← local integration test environment
 ```
 
 ## The two READMEs are one document
@@ -62,6 +67,8 @@ Issues are not assigned in advance. Open a draft PR or post your findings on the
 
 Check the labels before you start. `requires: macOS` means the change must be tested on a real simulator or emulator, which requires a Mac with Xcode or the Android SDK. A `good first issue` without that label only requires Node.js and pnpm.
 
+Issues labeled `maintainers` need a design decision or touch work in progress, so maintainers handle them. To find something to work on, look at `good first issue` and `help wanted`.
+
 ## AI-assisted contributions
 
 tapflow is built with coding agents, and AI-assisted contributions are welcome. We hold all contributions to the same standard, regardless of how the code was written.
@@ -75,6 +82,19 @@ tapflow is built with coding agents, and AI-assisted contributions are welcome. 
 **You are responsible for your PR.** Using a coding agent doesn't change that. Answer review questions yourself, in your own words, and be prepared to explain your changes.
 
 **Disclose AI use and follow the PR template.** State that you used a coding agent and start with [`.github/pull_request_template.md`](./.github/pull_request_template.md). Keep the PR description short. Put technical reasoning near the code and release notes in the changeset. The PR description should link to them rather than repeat them.
+
+## Files a pull request from a fork does not change
+
+Prebuilt binaries ship to users exactly as committed, and nobody can review them by reading. A pull request from a fork must not change:
+
+- anything under `packages/ios-agent/bin/`, `packages/android-agent/bin/` or `packages/audiotap-helper/bin/`
+- the records the freshness tests compare against: `packages/*/*-shipped.json`, `packages/ios-agent/ios-netfilter/shipped.json` and `*.source-sha256`
+
+Change the source instead, such as `guest-helper.m` or the uidump Java, and say in the PR that the binary needs a rebuild. If a freshness test covers that binary, it will fail on your PR, and that is expected. A maintainer rebuilds and records the binary after review.
+
+The `external-pr-guard` status fails on a pull request from a fork that changes these files. It also fails when a diff adds bidirectional control characters, or is too large for the check to read. The same status adds the `sensitive-paths` label when a PR changes CI workflows, install or build scripts, agent instructions (`AGENTS.md`, `.claude/`) or similar files. It also adds the label when added source code evaluates code (`eval`, `new Function`), carries a long encoded string, or links to a host outside the `allowedHosts` list. The label does not reject the PR. It tells the reviewer to read those files closely. The full list is in [`.github/sensitive-paths.json`](./.github/sensitive-paths.json).
+
+Workflows pin every third-party action to a full commit SHA, with the release tag in a comment beside it (`uses: actions/checkout@<sha> # v4.4.0`). A tag can be moved to other code after review, but a commit cannot. Dependabot updates the SHA and the comment together. The CI `zizmor` job audits the workflows for unpinned actions, template injection, cache poisoning and over-broad tokens, and fails on any finding of medium severity or higher that is not suppressed beside a written reason. The pre-commit hook runs the same audit when `zizmor` or `uv` is installed.
 
 ## Branches & releases
 
@@ -205,6 +225,14 @@ pnpm --filter @tapflowio/relay test
 pnpm --filter @tapflowio/cli test
 ```
 
+The relay's coverage floors (the CI `coverage` job):
+
+```sh
+pnpm test:coverage
+```
+
+It runs the whole relay suite under `--coverage` and fails when a floor in `packages/relay/vitest.config.ts` is not met. `pnpm test` does not check them. To see which lines a floor is missing, add `--coverage.reporter=html` and open `packages/relay/coverage/index.html`.
+
 Run the tests for any changed packages before opening a PR. New behavior must be covered by tests written first, passing before the PR is opened.
 
 ### Test principles
@@ -234,7 +262,7 @@ Platform-specific implementation notes for contributors:
 ```
 
 - type: `feat` · `fix` · `test` · `refactor` · `docs` · `chore` · `perf`
-- scope: the changed package name (`agent-core` · `ios-agent` · `android-agent` · `relay` · `dashboard` · `cli` · `playground`)
+- scope: the changed package name (`agent-core` · `protocol` · `ios-agent` · `android-agent` · `audiotap-helper` · `relay` · `dashboard` · `cli` · `mcp-server` · `flow-runner` · `test-utils` · `playground`)
 
 ## Language
 

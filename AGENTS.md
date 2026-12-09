@@ -25,8 +25,8 @@ Remove friction. Anyone on the team can open a browser and test the app on a rea
 and resource management. It is a concept, not a package. A team can start from any of the three:
 
 - **Manual QA**: CI uploads a build → the team tests in the browser. The most mature path.
-- **AI agents via MCP** (experimental): an LLM agent drives a device through `@tapflowio/mcp-server`.
-- **Automation** (experimental): the flow runner replays YAML flows deterministically, mainly in CI.
+- **AI Agent QA** (experimental): an LLM agent drives a device through `@tapflowio/mcp-server`.
+- **Automation QA** (experimental): the flow runner replays YAML flows deterministically, mainly in CI.
 
 Don't design for a single entry point. Every change keeps the hard line in [VISION.md](./VISION.md):
 replay calls no model, tapflow saves agent or model output as a flow only after a deterministic replay passes, and
@@ -58,7 +58,7 @@ For the product direction and philosophy behind these — start anywhere, replay
   - **A push to `docs-production` is a production deploy of tapflow.dev.** Confirm before every one.
     The only manual push is a docs hotfix: a commit already on `main`, cherry-picked, with its diff
     checked for pages about unreleased features — procedure in CONTRIBUTING, "Docs follow releases".
-  - **Avoid breaking changes.** If unavoidable, report to the user and get approval before proceeding. Breaking change scope: public API / interface signature changes, DB schema changes, WebSocket message protocol changes, CLI command / flag changes.
+  - **Avoid breaking changes.** If unavoidable, report to the user and get approval before proceeding. Breaking change scope: public API / interface signature changes, DB schema changes, WebSocket message protocol changes, CLI command / flag changes, the flow file format, and MCP tool names, arguments and response fields (including what a field means, such as its unit or coordinate space). Experimental features are in scope too: the docs let them change in a minor release, but each such change still needs this approval and a CHANGELOG entry.
 
 ---
 
@@ -79,18 +79,25 @@ only when its Hangul outnumbers its Latin letters**, so an English sentence nami
 passes; #660 shipped one. `gh pr comment` is deliberately out of scope, because a review comment is a
 conversation and the rule is about titles and bodies.
 
-**Docs prose is checked before the session ends.** Editing any Markdown under `docs/` — nested too,
-so `docs/ko/operate/agents.md` counts — and finishing without running
-`/ai-tells detect` is blocked by `.claude/hooks/docs-aitells-gate.sh`, with
-`docs-aitells-reminder.sh` nudging at the moment of the edit. The check is a **lint, not a
+**Docs prose is checked before the session ends, once per language.** Changing any Markdown under
+`docs/` — nested too, so `docs/ko/operate/agents.md` counts — and finishing without `/ai-tells ko
+detect` for a change under `docs/ko/`, or `/ai-tells en detect` for the rest, is blocked by
+`.claude/hooks/docs-aitells-gate.sh`, with `docs-aitells-reminder.sh` nudging at the moment of the
+edit. "Changing" includes edits made through Bash: the gate reads git (pages touched since the session began, or since
+it last blocked, and not yet committed, and this branch's commits since then, pushed or not) as well as the editing tools, because a 2026-12-06 rewrite
+did nearly all its edits with scripts and one EN run then passed a KO change. The check is a **lint, not a
 laundry**: it flags AI-writing tells in prose a human wrote, and `rewrite` stays manual and
-docs-only. Stopping a second time passes, so the block is a prompt rather than a wall.
+docs-only. Stopping a second time passes, so the block is a prompt rather than a wall, and a change it
+has blocked for once is not counted again: later turns are judged only on changes, and ai-tells runs, after that
+block. Committing or rebasing those pages afterwards is a new change and asks once more.
 
 **A skipped accessibility check is followed up before the session ends.** The `a11y-lens`
 pre-commit job never blocks on its own infrastructure, so a timeout passes with the same ✔️ as a
 clean run (#827). a11y-lens records the files it could not review, and
-`.claude/hooks/a11y-lens-pending-gate.sh` blocks finishing while any are recorded, until
-`pnpm exec a11y-lens check --pending` has run in the session after the latest one was recorded.
+`.claude/hooks/a11y-lens-pending-gate.sh` blocks finishing while any written since the session's
+first transcript line remain, until `pnpm exec a11y-lens check --pending` has run in the session after
+the latest one was recorded. Records written before the session started do not block it; one written
+meanwhile by a concurrent session in another worktree still does.
 Stopping a second time passes.
 
 When starting a **new** task that requires code changes (not when continuing work on an existing branch):
@@ -131,7 +138,7 @@ Four measured shapes, each of which shipped a hole behind a fully green suite.
 
 ### Adversarial Review (required before every code-change PR)
 
-The authoring session inherits its own assumptions, so before creating a PR the diff must be refuted by an **independent context** that has NOT seen the working conversation. Docs-only PRs may skip the review itself, but still write the record (with the skip reason) — the gate always requires it.
+The authoring session inherits its own assumptions, so before creating a PR the diff must be refuted by an **independent context** that has NOT seen the working conversation. Docs-only PRs may skip the review itself, but still write the record (with the skip reason) — the gate always requires it. A branch that changes pages under `docs/` also records each `/write-docs` step in a `## write-docs steps` section, `skipped: <reason>` included: the format is in the skill's `references/review.md`.
 
 - **A blocked hook stops the whole `Bash` command, not the part it objected to.** A `gh pr create`
   written in the same command as the heredoc that built its `--body-file` leaves no body file behind
@@ -225,6 +232,16 @@ reviews: fewer issues that close within the hour, or the same rate with a longer
 And the parent keeps a checklist. Asked whether #607 was finished, nobody could answer — the feature's
 remaining surface existed only as unlinked rows in a tracker sorted by date.
 
+#### An issue we will do ourselves carries `maintainers`
+
+Label an issue `maintainers` when it needs a design decision, spans two or more packages or the
+protocol, sits in an area under active development (Flow Capture, as of 0.33), or is security work.
+Outside contributors read the labels, not the reasoning, so without it they offer to take exactly these:
+#1196 drew an offer that had to be turned down because its data source was an open design question.
+The issue still gets filed. Keeping it in `.work/` instead would break the parent's checklist and the
+rule above. Conversely, an issue that meets none of these and that a newcomer can finish gets
+`good first issue` or `help wanted`, so the decline has somewhere to point. No issue carries both.
+
 ### Design Principles (SOLID — priority subset)
 
 - **OCP**: New platforms and features are added without modifying existing code — platforms register via `AgentRegistry.register()` only; relay and dashboard code stay unchanged.
@@ -306,6 +323,13 @@ ps aux | grep vitest | grep -v grep
 pkill -f "vitest"
 ```
 Zombie worker processes accumulate silently from `pnpm test` loops and consume memory. Kill them before starting new test runs.
+
+**Code that reads the time takes its clock as a parameter, and its tests pass one.** A `now: () => number` (and a
+`sleep` where it waits), defaulting to the real one, as `FocusedServer`, `CaptureStore`, `admission` and `AdbWrapper`
+do. A test then never spies on the global `Date.now` (it leaks into every other caller until restored) and never waits
+in real time. Both shapes cost a CI cycle or more: #1220's `AdbWrapper` tests counted the dump's budget on the real
+clock, so a runner that spent 1 ms got `timeout 9` instead of `10` — green locally, red on CI — and #1221's rotate
+waits spent 8 real seconds per test until the clock was injected, after which the six ran in 7 ms.
 
 ### Dev Server Hygiene
 Same rule, different processes. **Anything you start with `pnpm dev` you stop before the session ends:**

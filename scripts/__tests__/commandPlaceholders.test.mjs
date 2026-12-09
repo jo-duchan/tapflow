@@ -1,4 +1,4 @@
-// No `.claude/commands/*.md` body holds a dollar sign followed by a digit.
+// No `.claude/commands/*.md` body, and no `.claude/skills/*/SKILL.md`, holds a dollar sign followed by a digit.
 //
 // Claude Code reads such a pair in a command as a positional argument and replaces it before the
 // session sees the text: `$0` is the first argument, `$1` the second. `/release 0.28.1` turned the
@@ -17,6 +17,8 @@ import { readdirSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
 
 const COMMANDS = join(import.meta.dirname, '..', '..', '.claude', 'commands')
+// A skill's SKILL.md takes the same `$0`/`$1` substitution. Only that file: a skill's scripts are run, not read as the prompt.
+const SKILLS = join(import.meta.dirname, '..', '..', '.claude', 'skills')
 
 /** `line: text` for each line of `text` holding a dollar sign followed by a digit. */
 function positionals(text) {
@@ -35,6 +37,13 @@ describe('command bodies', () => {
     const files = readdirSync(COMMANDS, { recursive: true }).filter((f) => f.endsWith('.md'))
     expect(files).toContain('release.md')
     const found = files.flatMap((f) => positionals(readFileSync(join(COMMANDS, f), 'utf8')).map((l) => `${f}:${l}`))
+    expect(found).toEqual([])
+  })
+
+  it('and no skill prompt does either', () => {
+    const files = readdirSync(SKILLS, { recursive: true }).filter((f) => f.endsWith('SKILL.md'))
+    expect(files).toContain(join('write-docs', 'SKILL.md'))
+    const found = files.flatMap((f) => positionals(readFileSync(join(SKILLS, f), 'utf8')).map((l) => `${f}:${l}`))
     expect(found).toEqual([])
   })
 })

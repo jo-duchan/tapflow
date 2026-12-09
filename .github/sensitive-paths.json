@@ -1,0 +1,52 @@
+{
+  "$comment": "Paths an external (fork) pull request is reviewed for by .github/workflows/external-pr-guard.yml, which reads this file from main. 'block' fails the external-pr-guard status; 'flag' labels the PR sensitive-paths; 'ignore' takes a path out of 'flag' only, never out of 'block'. Globs: '*' within a path segment, '**' across segments, '{a,b}' alternatives. 'allowedHosts': hosts a URL in an added line of source may name without flagging the PR; '*' matches any run of host characters, so '*.example.com' covers subdomains only. Reserved and private names, and our own.",
+  "block": [
+    "packages/{ios-agent,android-agent,audiotap-helper}/bin/**",
+    "packages/*/*-shipped.json",
+    "packages/ios-agent/ios-netfilter/shipped.json",
+    "**/*.source-sha256"
+  ],
+  "flag": [
+    ".github/**",
+    ".claude/**",
+    ".vscode/**",
+    ".coderabbit.yaml",
+    "lefthook.yml",
+    "**/package.json",
+    "**/.npmrc",
+    "pnpm-workspace.yaml",
+    "pnpm-lock.yaml",
+    ".pnpmfile.cjs",
+    "scripts/**",
+    "packages/cli/bin/**",
+    "packages/**/*.sh",
+    "packages/*/scripts/**",
+    "**/AGENTS.md",
+    "**/CLAUDE.md",
+    "**/Dockerfile",
+    ".dockerignore",
+    "**/.gitattributes"
+  ],
+  "ignore": [
+    "scripts/__tests__/**"
+  ],
+  "allowedHosts": [
+    "localhost",
+    "*.localhost",
+    "127.*",
+    "[::1]",
+    "0.0.0.0",
+    "10.*",
+    "192.168.*",
+    "example.com",
+    "*.example.com",
+    "example.org",
+    "example.net",
+    "*.example",
+    "*.invalid",
+    "*.test",
+    "tapflow.dev",
+    "*.tapflow.dev",
+    "www.w3.org"
+  ]
+}

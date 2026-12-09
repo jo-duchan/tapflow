@@ -8,10 +8,11 @@ import type { CaptureEntry, CapturedMessage } from '@tapflowio/protocol/capture'
 import {
   askedValues, segment, defaultRange, rangeWarnings, stepsBeforeRange, matchStep, reachQuestions, toFlowSteps, flowSteps, flowToYaml, rawStepLabel, capturedStepLabel,
   recordedTarget, recordedSelector, scrollDirectionOf, replayStep, noResponseTaps, leaveOut, retryCandidates, dropRetried, madeMidTransition,
+  withoutSecretNames,
   type MatchContext, type RawStep, type CapturedStep,
 } from '../capture/index.js'
 import type { Step } from '../schema.js'
-import type { TouchObservation } from '@tapflowio/protocol'
+import type { TouchLanding, TouchObservation } from '@tapflowio/protocol'
 import { parseFlow } from '../schema.js'
 import { matchSelector } from '../selector.js'
 
@@ -61,6 +62,13 @@ class Rec {
     const end = [...this.entries].reverse().find((e) => e.kind === 'input' && e.msg.type === 'input:touch:end')
     const requestId = end && end.kind === 'input' && 'requestId' in end.msg ? end.msg.requestId! : ''
     this.entries.push({ at: this.t + 10, kind: 'touched', requestId, touched: { point: { x: 0, y: 0 }, ...touched } })
+    return this
+  }
+  /** Where the agent saw the last touch go down (#1214), keyed by its end as the relay keeps it. */
+  landed(on: TouchLanding['on'], id?: string): this {
+    const end = [...this.entries].reverse().find((e) => e.kind === 'input' && e.msg.type === 'input:touch:end')
+    const requestId = end && end.kind === 'input' && 'requestId' in end.msg ? end.msg.requestId! : ''
+    this.entries.push({ at: this.t + 5, kind: 'landed', requestId, landed: id ? { on, id } : { on } })
     return this
   }
 }
@@ -888,6 +896,92 @@ describe('defaultRange', () => {
       expect(defaultRange(steps)).toEqual({ start: 2, end: 4 })
     })
 
+    // #1224, measured on iOS 26.5 (Food Truck): home-screen pages turned faster than the reads, so no read placed the
+    // icon's tap — the one before it was asked before the last swipe ended, the next answered just after the tap lifted.
+    // The app's first report after it still says which tap opened it, as long as the step before was home.
+    it('leaves out the icon\'s tap no read placed, after a step read as home, when the app reports the next touch as its first', () => {
+      const r = new Rec().install()
+      read(r, IOS_HOME).touch([[0.3, 0.68], [0.88, 0.68]])
+      // Asked after the swipe ended and before the tap began, answered 18 ms after the tap lifted: it places neither the
+      // tap nor anything after it, but says the swipe stayed on the home screen.
+      const asked = r.t
+      r.wait(60).touch([[0.19, 0.48]])
+      r.entries.push({ at: r.t + 18, kind: 'keyboard', requestedAt: asked, keyboard: IOS_HOME, settled: false })
+      read(r.wait(100), { shown: null }).touch([[0.42, 0.84], [0.42, 0.5]]).touched({ moving: false, seq: 1 })
+      read(r, APP).touch([[0.3, 0.42]]).touched({ moving: false, seq: 2 })
+      const steps = r.steps()
+      expect(steps.map((s) => s.kind)).toEqual(['install', 'swipe', 'tap', 'swipe', 'tap'])
+      expect(steps.map((s) => s.onHome)).toEqual([undefined, true, true, false, false])
+      expect(defaultRange(steps)).toEqual({ start: 3, end: 5 })
+      expect(rangeWarnings(steps, defaultRange(steps))).toEqual([])
+    })
+
+    // Pre-PR review: a permission alert the app raised as it started, its Allow tapped before any read placed it, then the
+    // app's first touch. The step before is the icon's tap, which left home: Allow is kept.
+    it('keeps an unplaced tap right after the icon\'s, which left home, though the app reports the next touch as its first', () => {
+      const r = new Rec().install()
+      read(r, IOS_HOME).touch([[0.62, 0.38]])
+      // The app coming up: the next read can say nothing of home.
+      read(r, { shown: null }).touch([[0.5, 0.62]])
+      read(r.wait(100), APP).touch([[0.42, 0.84]]).touched({ moving: false, seq: 1 })
+      const steps = r.steps()
+      expect(steps.map((s) => s.onHome)).toEqual([undefined, true, undefined, false])
+      expect(defaultRange(steps).start).toBe(2)
+    })
+
+    // CodeRabbit on #1225: the read that says the step before stayed home must be one asked before this step began. A
+    // read asked after a later trip home (icon, Allow, the app's first touch, Home) would vouch for the icon's tap.
+    it('does not take a read asked after the next step began as the step before staying home', () => {
+      const r = new Rec().install()
+      read(r, IOS_HOME).touch([[0.62, 0.38]])
+      r.wait(60).touch([[0.5, 0.62]])
+      r.wait(100).touch([[0.42, 0.84]]).touched({ moving: false, seq: 1 })
+      read(r.wait(400), IOS_HOME)
+      const steps = r.steps()
+      expect(steps[2]!.onHome).toBeUndefined()
+      expect(defaultRange(steps).start).toBe(2)
+    })
+
+    // CodeRabbit on #1225, second pass: an app takes a moment to come up, so the read right after the icon's tap still
+    // says home. A tap is never vouched for as having stayed home: it may be the one that opened the app. Costs a folder
+    // opened by a tap, whose icon tap is left unknown as before this rule (the range warns and the person moves it).
+    it('does not take a tap as having stayed home, though the read right after it says home', () => {
+      const r = new Rec().install()
+      read(r, IOS_HOME).touch([[0.62, 0.38]])
+      // Asked right after the icon's tap, answered while the app was still coming up.
+      r.entries.push({ at: r.t + 180, kind: 'keyboard', requestedAt: r.t + 10, keyboard: IOS_HOME, settled: false })
+      r.wait(60).touch([[0.5, 0.62]])
+      r.wait(100).touch([[0.42, 0.84]]).touched({ moving: false, seq: 1 })
+      const steps = r.steps()
+      expect(steps[1]!.onHome).toBe(true)
+      expect(steps[2]!.onHome).toBeUndefined()
+      expect(defaultRange(steps).start).toBe(2)
+    })
+
+    // The same recording, one fact changed each: either is enough to leave the tap unknown, as before.
+    const iconRun = (before: KeyboardState, firstSeq: number) => {
+      const r = new Rec().install()
+      read(r, before).touch([[0.3, 0.68], [0.88, 0.68]])
+      const asked = r.t
+      r.wait(60).touch([[0.19, 0.48]])
+      r.entries.push({ at: r.t + 18, kind: 'keyboard', requestedAt: asked, keyboard: before, settled: false })
+      read(r.wait(100), { shown: null }).touch([[0.42, 0.84], [0.42, 0.5]]).touched({ moving: false, seq: firstSeq })
+      read(r, APP).touch([[0.3, 0.42]]).touched({ moving: false, seq: firstSeq + 1 })
+      return r.steps()
+    }
+
+    it('leaves a tap no read placed unknown when the step before it was not read as home either', () => {
+      const steps = iconRun({ shown: null }, 1)
+      expect(steps[2]!.onHome).toBeUndefined()
+      expect(defaultRange(steps).start).toBe(1)
+    })
+
+    it('leaves a tap no read placed unknown when the app\'s next report is not its first', () => {
+      const steps = iconRun(IOS_HOME, 2)
+      expect(steps.map((s) => s.onHome)).toEqual([undefined, true, undefined, false, false])
+      expect(defaultRange(steps).start).toBe(2)
+    })
+
     // A touch no app reported between them (a permission alert's Allow, SpringBoard's) leaves the first unknown.
     it('does not take a tap for the icon\'s when another unreported touch comes before the app\'s first', () => {
       const r = new Rec().install()
@@ -950,6 +1044,84 @@ describe('defaultRange', () => {
       const steps = r.steps()
       expect(steps.map((s) => (s.kind === 'button' ? s.name : s.kind))).toEqual(['install', 'home', 'volume_up', 'tap'])
       expect(defaultRange(steps)).toEqual({ start: 2, end: 4 })
+    })
+
+    // #1194, measured on Android 16 (Pixel 9): a swipe right opens the Google feed, which is another package and reads as
+    // not home, so the swipe onto it is not placed (home before, not after) and the one back is off the home screen. The
+    // drawer's swipe and the icon's tap followed, and all of it was kept in the flow.
+    it('leaves out a screen beside the home screen when the home screen comes after it', () => {
+      const r = new Rec().install()
+      read(r, HOME).touch([[0.5, 0.8], [0.5, 0.3]])
+      read(r, HOME).touch([[0.2, 0.5], [0.9, 0.5]])
+      read(r, APP).touch([[0.9, 0.5], [0.2, 0.5]])
+      read(r, HOME).touch([[0.5, 0.9], [0.5, 0.2]])
+      read(r, HOME).touch([[0.3, 0.4]])
+      read(r, APP).touch([[0.5, 0.4]]).touched({ moving: false, seq: 1 })
+      read(r, APP).touch([[0.5, 0.6]]).touched({ moving: false, seq: 2 })
+      const steps = r.steps()
+      expect(steps.map((s) => s.onHome)).toEqual([undefined, true, undefined, false, true, true, false, false])
+      expect(defaultRange(steps)).toEqual({ start: 6, end: 8 })
+    })
+
+    // A permission dialog the app opens is another package too, and reads the same as the search screen: what follows it
+    // decides. Its Allow comes after the icon's tap, so it stays.
+    it('keeps a tap off the home screen after the icon\'s tap, such as a permission dialog\'s Allow', () => {
+      const r = new Rec().install()
+      // The read after the icon's tap still says home while the app comes up, then the dialog is in front.
+      read(r, HOME).touch([[0.3, 0.4]])
+      read(read(r, HOME), APP).touch([[0.5, 0.7]])
+      read(r, APP).touch([[0.5, 0.4]]).touched({ moving: false, seq: 1 })
+      const steps = r.steps()
+      expect(steps.map((s) => s.onHome)).toEqual([undefined, true, false, false])
+      expect(defaultRange(steps)).toEqual({ start: 2, end: 4 })
+    })
+
+    // Without a touch the app reported there is no point it was surely in front by, and a visit home later is the
+    // person's own (the case above, 'not a visit to it later').
+    it('does not look past a screen beside the home screen when the app reported no touch', () => {
+      const r = new Rec().install()
+      read(r, HOME).touch([[0.2, 0.5], [0.9, 0.5]])
+      read(read(r, HOME), APP).touch([[0.9, 0.5], [0.2, 0.5]])
+      read(r, HOME).touch([[0.3, 0.4]])
+      read(read(r, HOME), APP).touch([[0.5, 0.4]])
+      const steps = r.steps()
+      expect(steps.map((s) => s.onHome)).toEqual([undefined, true, false, true, false])
+      expect(defaultRange(steps)).toEqual({ start: 2, end: 5 })
+    })
+
+    // Adversarial review: a report from before the clean start is another run of the app, not where this one began.
+    it('looks for the app\'s first touch after the clean start', () => {
+      const r = new Rec().launch()
+      read(r, APP).touch([[0.5, 0.4]]).touched({ moving: false, seq: 1 })
+      r.msg({ type: 'app:clear-state', sessionId: 's', requestId: r.id(), payload: { bundleId: 'b' } }, true)
+      read(r, HOME).touch([[0.2, 0.5], [0.9, 0.5]])
+      read(r, APP).touch([[0.9, 0.5], [0.2, 0.5]])
+      read(r, HOME).touch([[0.3, 0.4]])
+      read(r, APP).touch([[0.5, 0.4]]).touched({ moving: false, seq: 1 })
+      const steps = r.steps()
+      expect(steps.map((s) => s.kind)).toEqual(['launch', 'tap', 'clearState', 'swipe', 'swipe', 'tap', 'tap'])
+      expect(defaultRange(steps)).toEqual({ start: 6, end: 7 })
+    })
+
+    // Adversarial review: the app took a touch whose report was not paired (seq 1 missing), so a step before the first
+    // paired one may be in the app — the skip stays where the reads put it.
+    it('does not look past a step when the app\'s first paired touch is not its first', () => {
+      const r = new Rec().install()
+      read(r, HOME).touch([[0.2, 0.5], [0.9, 0.5]])
+      read(read(r, HOME), APP).touch([[0.9, 0.5], [0.2, 0.5]])
+      read(r, HOME).touch([[0.3, 0.4]])
+      read(read(r, HOME), APP).touch([[0.5, 0.4]]).touched({ moving: false, seq: 2 })
+      const steps = r.steps()
+      expect(steps.map((s) => s.onHome)).toEqual([undefined, true, false, true, false])
+      expect(defaultRange(steps)).toEqual({ start: 2, end: 5 })
+    })
+
+    it('does not look past a step that does not find the app', () => {
+      const typed = new Rec().install()
+      read(typed, APP).msg({ type: 'open-url', sessionId: 's', requestId: typed.id(), payload: { url: 'app://x' } }, true)
+      read(typed, HOME).touch([[0.3, 0.4]])
+      read(typed, APP).touch([[0.5, 0.4]]).touched({ moving: false, seq: 1 })
+      expect(defaultRange(typed.steps())).toEqual({ start: 1, end: 4 })
     })
 
     it('keeps a Launch in charge when there is one', () => {
@@ -1113,7 +1285,9 @@ describe('matchStep', () => {
     r.msg({ type: 'input:rotate', sessionId: 's', payload: { orientation: 'portrait' } })
     const [turn, upright] = r.steps()
     expect(matchStep(turn!, ctxOf([], { orientationAfter: 'landscape' })).step).toEqual({ type: 'setOrientation', orientation: 'landscape' })
-    expect(matchStep(turn!, ctxOf([], { orientationAfter: 'upside-down' })).skipped).toBe('orientation-unknown')
+    // Upside down was reported, but a flow cannot turn a device there; no report at all is another reason to leave it out.
+    expect(matchStep(turn!, ctxOf([], { orientationAfter: 'upside-down' })).skipped).toBe('orientation-upside-down')
+    expect(matchStep(turn!, ctxOf([])).skipped).toBe('orientation-unknown')
     expect(matchStep(upright!, ctxOf([])).step).toEqual({ type: 'setOrientation', orientation: 'portrait' })
   })
 
@@ -1200,6 +1374,15 @@ describe('toFlowSteps', () => {
     expect(flow.steps[0]!.step).toMatchObject({ type: 'scroll', direction: 'down' })
   })
 
+  // #1178: Match's trace that the swipe's screen was not compared goes with the scroll it becomes.
+  it('keeps a swipe\'s not-compared trace on the scroll it becomes', () => {
+    const [swipe, tap] = new Rec().touch([[0.5, 0.8], [0.5, 0.3]]).touch([[0.5, 0.55]]).steps()
+    const table = el({ role: 'list', frame: { x: 0, y: 0.1, width: 1, height: 0.9 } })
+    const flow = toFlowSteps([{ ...matchStep(swipe!, ctxOf([table, ...list(8)])), notCompared: true }, matchStep(tap!, ctxOf([table, item30]))])
+    expect(flow.steps[0]).toMatchObject({ step: { type: 'scroll' }, notCompared: true })
+    expect(flow.steps[1]!.notCompared).toBeUndefined()
+  })
+
   // Review: the view a touch begins on takes the scroll, so a fling that ends in the tab bar is still one.
   it('takes a swipe begun in a list and ended below it for a scroll', () => {
     const [swipe, tap] = new Rec().touch([[0.5, 0.6], [0.5, 0.1]]).touch([[0.5, 0.55]]).steps()
@@ -1270,6 +1453,30 @@ describe('toFlowSteps', () => {
       const del = el({ role: 'button', label: 'Delete', frame: { x: 0.8, y: 0.1, width: 0.2, height: 0.8 } })
       const flow = toFlowSteps([matchStep(swipe!, ctxOf([table, ...row(0)])), matchStep(tap!, ctxOf([table, ...row(-0.2), del]))])
       expect(flow.steps.map((s) => s.step?.type)).toEqual(['swipe', 'tapOn'])
+    })
+
+    // #1196: a frame is fractions of the tree's space, so its shape needs that space's aspect. A list 0.3 wide and 0.5
+    // tall is taller than wide on a phone held upright (×2) and wider than tall in landscape (×0.45).
+    describe('by its frame, in the tree\'s own aspect', () => {
+      const one = el({ role: 'list', frame: { x: 0.35, y: 0.25, width: 0.3, height: 0.5 } })
+      const card = (n: number) => el({ role: 'cell', label: `Card ${n}`, frame: { x: 0.37, y: 0.3, width: 0.26, height: 0.4 } })
+      const flowOf = (from: [number, number], to: [number, number], aspect?: number) => {
+        const [swipe, tap] = new Rec().touch([from, to]).touch([[0.5, 0.5]]).steps()
+        const extra = aspect === undefined ? {} : { screenAspect: aspect }
+        return toFlowSteps([matchStep(swipe!, ctxOf([one, card(1)], extra)), matchStep(tap!, ctxOf([one, card(2)], extra))])
+      }
+
+      it('is sideways in landscape: a sideways swipe in it is a scroll, a vertical one stays a swipe', () => {
+        expect(flowOf([0.6, 0.5], [0.4, 0.5], 0.45).steps[0]!.step).toMatchObject({ type: 'scroll', direction: 'right' })
+        expect(flowOf([0.5, 0.65], [0.5, 0.35], 0.45).steps[0]!.step?.type).toBe('swipe')
+      })
+
+      it('is vertical held upright, and with no aspect, as a phone held upright', () => {
+        for (const aspect of [2.2, undefined]) {
+          expect(flowOf([0.5, 0.65], [0.5, 0.35], aspect).steps[0]!.step).toMatchObject({ type: 'scroll', direction: 'down' })
+          expect(flowOf([0.6, 0.5], [0.4, 0.5], aspect).steps[0]!.step?.type).toBe('swipe')
+        }
+      })
     })
 
     it('is vertical for items stacked, though the frame is wide: a sideways swipe on a short list\'s row stays a swipe', () => {
@@ -1419,6 +1626,48 @@ describe('toFlowSteps', () => {
       { type: 'inputSecret', name: 'PASSWORD' }, { type: 'inputSecret', name: 'PASSWORD_2' }, { type: 'inputSecret', name: 'SECRET' },
     ])
     expect(flow.secrets).toEqual({ PASSWORD: 'one', PASSWORD_2: 'two', SECRET: 'three' })
+  })
+})
+
+describe('withoutSecretNames: a name holding a secret, said without it (#1248\'s follow-up)', () => {
+  const copy = el({ label: 'Copy tok-123', frame: { x: 0.3, y: 0.55, width: 0.4, height: 0.1 } })
+  const list = (n: number) => Array.from({ length: n }, (_, i) => el({ role: 'cell', label: `Item ${i}`, frame: { x: 0, y: i * 0.1, width: 1, height: 0.1 } }))
+  const item30 = el({ role: 'cell', label: 'Item 30', frame: { x: 0, y: 0.5, width: 1, height: 0.1 } })
+  const scrolledTo30 = [...list(8).map((e) => ({ ...e, frame: { ...e.frame, y: e.frame.y - 0.3 } })).filter((e) => e.frame.y >= 0), item30]
+
+  it('taps the point a tap named by a secret was made at, marked', () => {
+    const [tap] = new Rec().touch([[0.45, 0.6]]).steps()
+    const m = matchStep(tap!, ctxOf([copy]))
+    expect(m.step).toEqual({ type: 'tapOn', selector: { text: 'Copy tok-123' } })
+    expect(withoutSecretNames(m, ['tok-123'])).toMatchObject({ step: { type: 'tapPoint', at: [0.45, 0.6] }, fragile: 'secret-name' })
+  })
+
+  it('keeps a reason it was fragile already', () => {
+    const [tap] = new Rec().touch([[0.45, 0.6]]).steps()
+    const m = { ...matchStep(tap!, ctxOf([copy])), fragile: 'mid-transition' as const }
+    expect(withoutSecretNames(m, ['tok-123'])).toMatchObject({ step: { type: 'tapPoint' }, fragile: 'mid-transition' })
+  })
+
+  it('long-presses by its point too', () => {
+    const [hold] = new Rec().touch([[0.45, 0.6]], { holdMs: 1200 }).steps()
+    expect(withoutSecretNames(matchStep(hold!, ctxOf([copy])), ['tok-123'])).toMatchObject({ step: { type: 'longPressPoint', at: [0.45, 0.6] }, fragile: 'secret-name' })
+  })
+
+  it('replays a scroll to a secret\'s element as the swipe it was', () => {
+    const [swipe, tap] = new Rec().touch([[0.5, 0.7], [0.5, 0.4]]).touch([[0.5, 0.55]]).steps()
+    const flow = toFlowSteps([matchStep(swipe!, ctxOf(list(8))), matchStep(tap!, ctxOf(scrolledTo30))])
+    expect(flow.steps[0]!.step).toMatchObject({ type: 'scroll', until: { text: 'Item 30' } })
+    const out = flow.steps.map((s) => withoutSecretNames(s, ['m 30']))
+    expect(out.map((s) => [s.step?.type, s.fragile, s.auto])).toEqual([['swipe', 'secret-name', undefined], ['tapPoint', 'secret-name', undefined]])
+  })
+
+  it('leaves out a step with no unnamed form, and keeps every other step the same object', () => {
+    const check: CapturedStep = { raw: new Rec().touch([[0.45, 0.6]]).steps()[0]!, step: { type: 'assertVisible', selector: { label: 'Hi tok-123' } } }
+    expect(withoutSecretNames(check, ['tok-123'])).toMatchObject({ step: null, skipped: 'holds-secret' })
+    const [tap] = new Rec().touch([[0.45, 0.6]]).steps()
+    const m = matchStep(tap!, ctxOf([copy]))
+    expect(withoutSecretNames(m, ['other'])).toBe(m)
+    expect(withoutSecretNames(m, [])).toBe(m)
   })
 })
 
@@ -1784,6 +2033,11 @@ describe('touch reports', () => {
       expect(recordedSelector(obs({ element: { label: 'hunter2', traits: 0, input: true } }))).toBeNull()
       expect(recordedSelector(obs({ element: { label: 'Order#1215', traits: 1 } }))).toEqual({ label: 'Order#1215', exact: true, role: 'button' })
       expect(recordedSelector(obs({ element: { label: 'Truck', traits: 0 } }))).toEqual({ label: 'Truck', exact: true })
+      // An icon font's glyph selects the tab but reads as a box in the flow: by the id alone, or not named.
+      expect(recordedSelector(obs({ element: { label: '\uE88A', traits: 1 } }))).toBeNull()
+      // A resource id rows share, whose label is a glyph: by the id alone the search stops at the first row, so none.
+      expect(recordedSelector(obs({ element: { identifier: 'com.app:id/tab', label: '\uE88A', traits: 1 } }))).toBeNull()
+      expect(recordedSelector(obs({ element: { identifier: 'tab.home', label: '\uE88A', traits: 1 } }))).toEqual({ id: 'tab.home' })
       // The user's session ff5d3d3c: a row is a button and a text of one label; the selector finds the row alone.
       const row = [el({ role: 'button', label: 'Order#1212' }), el({ role: 'text', label: 'Order#1212' })]
       expect(matchSelector(row, recordedSelector(obs({ element: { label: 'Order#1212', traits: 1 } }))!)).toEqual([row[0]])
@@ -1799,5 +2053,151 @@ describe('touch reports', () => {
     const [up, slanted] = new Rec().touch([[0.5, 0.8], [0.5, 0.5], [0.5, 0.3]]).wait(300).touch([[0.2, 0.8], [0.4, 0.6], [0.6, 0.4]]).steps()
     expect(scrollDirectionOf(up!, {})).toBe('down')
     expect(scrollDirectionOf(slanted!, {})).toBeNull()
+  })
+})
+
+// #1214: the agent says where each touch went down. A landing settles its step; a step without one is judged as before.
+describe('the default range by where touches landed', () => {
+  const read = (r: Rec, keyboard: KeyboardState) => {
+    r.entries.push({ at: r.t + 20, kind: 'keyboard', requestedAt: r.t, keyboard, settled: false })
+    return r.wait(100)
+  }
+  const HOME: KeyboardState = { shown: false, onHome: true }
+  const APP: KeyboardState = { shown: false, onHome: false }
+  const FEED = 'com.google.android.googlequicksearchbox'
+
+  // The issue's recording: the app opened from its icon showed a permission dialog, the person allowed it, went home,
+  // and opened the app again before touching it. The reads alone left the Allow out with the trip home.
+  it('keeps a prompt the app raised, and the trip home after it', () => {
+    const r = new Rec().install()
+    read(r, HOME).touch([[0.3, 0.4]]).landed('home')
+    read(r, APP).touch([[0.5, 0.7]]).landed('alert', 'com.google.android.permissioncontroller')
+    read(r, HOME).touch([[0.5, 0.95], [0.5, 0.4]]).landed('app')
+    read(r, HOME).touch([[0.3, 0.4]]).landed('home')
+    read(r, APP).touch([[0.5, 0.4]]).touched({ moving: false, seq: 1 }).landed('app')
+    const steps = r.steps()
+    expect(defaultRange(steps)).toEqual({ start: 2, end: 6 })
+    // The same recording with no landings is what the issue reported: the Allow is left out.
+    const bare = new Rec().install()
+    read(bare, HOME).touch([[0.3, 0.4]])
+    read(bare, APP).touch([[0.5, 0.7]])
+    read(bare, HOME).touch([[0.5, 0.95], [0.5, 0.4]])
+    read(bare, HOME).touch([[0.3, 0.4]])
+    read(bare, APP).touch([[0.5, 0.4]]).touched({ moving: false, seq: 1 })
+    expect(defaultRange(bare.steps()).start).toBeGreaterThan(2)
+  })
+
+  it('places a step by its landing over the reads', () => {
+    const r = new Rec().install()
+    read(r, APP).touch([[0.3, 0.4]]).landed('home')
+    read(r, HOME).touch([[0.5, 0.4]]).landed('app')
+    read(r, HOME).touch([[0.5, 0.6]]).landed('alert', 'com.apple.springboard')
+    read(r, APP).touch([[0.5, 0.2]]).landed('other', 'com.apple.Spotlight')
+    const steps = r.steps()
+    expect(steps.map((s) => s.onHome)).toEqual([undefined, true, false, false, true])
+  })
+
+  // Neither the home screen nor the app: the reads say, so Match does not count the shade or another app as a step in
+  // the app (`stepsBeforeRange`), and a range starting there still warns.
+  it('leaves a system surface and another app to the reads', () => {
+    const r = new Rec().install()
+    read(r, HOME).touch([[0.5, 0.01], [0.5, 0.5]]).landed('system', 'com.android.systemui')
+    read(r, HOME).touch([[0.9, 0.5], [0.2, 0.5]]).landed('other', FEED)
+    const steps = r.steps()
+    expect(steps.map((s) => s.onHome)).toEqual([undefined, true, true])
+    const off = new Rec().install()
+    read(off, { shown: null }).touch([[0.5, 0.5]]).landed('other', 'com.google.android.gms')
+    const offSteps = off.steps()
+    expect(offSteps[1]!.onHome).toBeUndefined()
+    expect(stepsBeforeRange(offSteps, { start: 2, end: 2 })).toEqual([])
+    expect(rangeWarnings(offSteps, { start: 1, end: 2 })).toEqual(['no-launch-at-start'])
+  })
+
+  // #1194 by landings: the swipe onto the feed starts on the launcher, the swipe back on the feed, then home and the icon.
+  it('skips the feed when the home screen comes after it', () => {
+    const r = new Rec().install()
+    read(r, HOME).touch([[0.2, 0.5], [0.9, 0.5]]).landed('home')
+    read(r, APP).touch([[0.9, 0.5], [0.2, 0.5]]).landed('other', FEED)
+    read(r, HOME).touch([[0.5, 0.9], [0.5, 0.2]]).landed('home')
+    read(r, HOME).touch([[0.3, 0.4]]).landed('home')
+    read(r, APP).touch([[0.5, 0.4]]).landed('app')
+    expect(defaultRange(r.steps())).toEqual({ start: 5, end: 6 })
+  })
+
+  // Design review: a sheet the app raised as it opened (a sign-in, a purchase) is another app's window, with the app
+  // after it, not the home screen: it stays.
+  it('keeps another app\'s sheet when the app comes after it', () => {
+    const r = new Rec().install()
+    read(r, HOME).touch([[0.3, 0.4]]).landed('home')
+    read(r, APP).touch([[0.5, 0.8]]).landed('other', 'com.google.android.gms')
+    read(r, APP).touch([[0.5, 0.4]]).landed('app')
+    expect(defaultRange(r.steps())).toEqual({ start: 2, end: 4 })
+  })
+
+  // iOS reads say the home screen for any app off the screen, a sheet another process shows over the app included: the
+  // landing outranks them (#1214, PR b), and the sheet with the app after it stays, with or without the app's report.
+  it('keeps another app\'s sheet the reads place on the home screen, when the app comes after it', () => {
+    for (const reported of [false, true]) {
+      const r = new Rec().install()
+      read(r, HOME).touch([[0.3, 0.4]]).landed('home')
+      read(r, HOME).touch([[0.5, 0.8]]).landed('other', 'com.apple.AuthKitUIService')
+      const app = read(r, APP).touch([[0.5, 0.4]]).landed('app')
+      if (reported) app.touched({ moving: false, seq: 1 })
+      const steps = r.steps()
+      expect(defaultRange(steps)).toEqual({ start: 2, end: 4 })
+      // As on Android, where the reads place the sheet in the app: the range starts in the app, no launch is missing.
+      expect(rangeWarnings(steps, defaultRange(steps))).toEqual([])
+      // A range ending on the sheet replays no step in the app: the app after it is not what it starts in.
+      expect(rangeWarnings(steps, { start: 2, end: 3 })).toEqual(['no-launch-at-start'])
+      // Nor does one whose app step after the sheet is left out: the replay does not send it (CodeRabbit on #1236).
+      const dropped = steps.map((s, i) => (i === 3 ? { ...s, dropped: 'stopped-scroll' as const } : s))
+      expect(rangeWarnings(dropped, { start: 2, end: 4 })).toEqual(['no-launch-at-start'])
+    }
+  })
+
+  it('looks past a left-out step after the sheet for the app step the replay does send', () => {
+    const r = new Rec().install()
+    read(r, HOME).touch([[0.3, 0.4]]).landed('home')
+    read(r, HOME).touch([[0.5, 0.8]]).landed('other', 'com.apple.AuthKitUIService')
+    read(r, APP).touch([[0.5, 0.4]]).landed('app')
+    read(r, APP).touch([[0.5, 0.6]]).landed('app')
+    const steps = r.steps().map((s, i) => (i === 3 ? { ...s, dropped: 'stopped-scroll' as const } : s))
+    expect(rangeWarnings(steps, { start: 2, end: 5 })).toEqual([])
+  })
+
+  it('skips another app the reads place on the home screen when the home screen comes after it', () => {
+    for (const reported of [false, true]) {
+      const r = new Rec().install()
+      read(r, HOME).touch([[0.3, 0.4]]).landed('home')
+      read(r, HOME).touch([[0.5, 0.8]]).landed('other', 'com.apple.Maps')
+      read(r, HOME).touch([[0.3, 0.4]]).landed('home')
+      const app = read(r, APP).touch([[0.5, 0.4]]).landed('app')
+      if (reported) app.touched({ moving: false, seq: 1 })
+      expect(defaultRange(r.steps())).toEqual({ start: 4, end: 5 })
+    }
+  })
+
+  // Design review: a banner, Control Center or the shade before the app opened is skipped as the home screen is.
+  it('skips a system surface before the app', () => {
+    const r = new Rec().install()
+    read(r, HOME).touch([[0.5, 0.01], [0.5, 0.5]]).landed('system', 'com.android.systemui')
+    read(r, APP).touch([[0.5, 0.1]]).landed('system', 'com.android.systemui')
+    read(r, APP).touch([[0.5, 0.4]]).landed('app')
+    expect(defaultRange(r.steps())).toEqual({ start: 3, end: 4 })
+  })
+
+  it('stops at a touch it cannot place, as before', () => {
+    const r = new Rec().install()
+    read(r, HOME).touch([[0.3, 0.4]]).landed('home')
+    read(r, { shown: null }).touch([[0.5, 0.8]])
+    read(r, APP).touch([[0.5, 0.4]]).landed('app')
+    expect(defaultRange(r.steps())).toEqual({ start: 2, end: 4 })
+  })
+
+  it('keeps the first landing of a gesture', () => {
+    const r = new Rec().install()
+    read(r, HOME).touch([[0.3, 0.4]]).landed('home').landed('app')
+    const step = r.steps()[1]!
+    expect('landed' in step ? step.landed : undefined).toEqual({ on: 'home' })
   })
 })

@@ -31,7 +31,7 @@ describe('a session survives its agent restarting (#426)', () => {
   })
 
   beforeEach(async () => {
-    server = new RelayServer({ port: 0 })
+    server = new RelayServer({ port: 0, listenHost: '127.0.0.1' })
     await server.start()
     port = (server.address() as { port: number }).port
   })
@@ -46,7 +46,7 @@ describe('a session survives its agent restarting (#426)', () => {
   /** One agent process. `agentId` is the machine identity, so a second call with the same one is
    *  indistinguishable from a restart — which is the point. */
   async function register(devices: Device[], capabilities: string[] = ['clipboard']) {
-    const agent = new WebSocket(`ws://localhost:${port}`)
+    const agent = new WebSocket(`ws://127.0.0.1:${port}`)
     await waitForOpen(agent)
     agent.send(JSON.stringify({
       type: 'agent:register',
@@ -61,7 +61,7 @@ describe('a session survives its agent restarting (#426)', () => {
   /** `joined` is handed back because `session:joined` is consumed here — it is the only message
    *  carrying what the relay has stored about the agent, and a later wait would find it gone. */
   async function join(sessionId: string) {
-    const browser = new WebSocket(`ws://localhost:${port}`)
+    const browser = new WebSocket(`ws://127.0.0.1:${port}`)
     await waitForOpen(browser)
     browser.send(JSON.stringify({ type: 'session:start', sessionId }))
     const joined = await waitForType<SessionJoined>(browser, 'session:joined')
@@ -309,14 +309,14 @@ describe('a session survives its agent restarting (#426)', () => {
     }))
     await barrier(first.agent)
 
-    const refused = new WebSocket(`ws://localhost:${port}`)
+    const refused = new WebSocket(`ws://127.0.0.1:${port}`)
     await waitForOpen(refused)
     refused.send(JSON.stringify({ type: 'session:start', sessionId }))
     expect((await waitForType<GenericError>(refused, 'error')).message).toBe('Agent resources exhausted')
     refused.close()
 
     const second = await register([DEV_A])
-    const browser = new WebSocket(`ws://localhost:${port}`)
+    const browser = new WebSocket(`ws://127.0.0.1:${port}`)
     await waitForOpen(browser)
     browser.send(JSON.stringify({ type: 'session:start', sessionId }))
 

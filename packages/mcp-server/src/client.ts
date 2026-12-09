@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto'
 import type {
-  BootRefusalReason, BrowserToRelay, ChromePayload, DeviceSummary, PosturesPayload, InputErrorReason, LaunchApplied, LaunchOptions, ReachResult, ReachTarget, SessionTerminatedReason, UIElement,
+  BootRefusalReason, BrowserToRelay, CaptureObservation, ChromePayload, DeviceSummary, RunResetReport, PosturesPayload, InputErrorReason, LaunchApplied, LaunchOptions, ReachResult, ReachTarget, SessionTerminatedReason, UIElement,
 } from '@tapflowio/protocol'
 import { AdmissionRefusedError, DeviceLacksError, EnvironmentStepError, TransientQueryError, markEnvironmentFailure, authHeader, fetchWithToken, fixedToken, lookupBuild, reachRequest, readReachResults, tokenRefusal, keyModifierBits, holdStill, MAX_HOLD_MS, type BuildLookup, type KeyModifier, type TokenSource } from '@tapflowio/flow-runner'
 
@@ -70,6 +70,8 @@ export interface RunFlowInfo {
   device?: { name: string | null; platform: string | null } | null
   steps?: unknown[]
   hasScreenshot?: boolean
+  /** Why a flow has no screenshot: `too-large`, `not-image`, `storage-full` (the relay refused it) or `not-taken`. */
+  screenshotNote?: string | null
 }
 
 export interface RunDetailInfo extends Omit<RunInfo, 'flows'> {
@@ -345,6 +347,9 @@ const BOOT_DEADLINE_MS = 180_000
  */
 const INSTALL_DEADLINE_MS = 120_000
 
+/** A run reset's wait: the agent's own budget (60 s) and a reinstall's longest step, as the dashboard's dialog waits. */
+const RUN_RESET_DEADLINE_MS = 150_000
+
 const delay = (ms: number) => new Promise<void>((r) => setTimeout(r, ms))
 
 /**
@@ -399,6 +404,8 @@ export function reasonAdvice(reason: string | undefined): string {
 export class TapflowClient {
   private ws: WebSocket | null = null
   private lastClose: { code: number; reason: string } | null = null
+  /** Why the last reconnect after a close failed, named by a tool that then finds no socket; cleared on connect. */
+  private reconnectFailure: string | null = null
   /** One identity per process, so a reconnect re-joins its own sessions instead of contending with the
    *  socket it replaces. Minted here rather than supplied: nothing outside this process shares it. */
   private readonly clientId = randomUUID()
@@ -472,8 +479,9 @@ export class TapflowClient {
   private reconnecting: Promise<void> | null = null
   /** Sessions joined on this socket. */
   private readonly held = new Set<string>()
-  /** Sessions held on a socket a reconnect replaced: the relay released them when that socket closed. */
-  private readonly released = new Set<string>()
+  /** Sessions held on a socket a reconnect replaced, each with how that reconnect came about: the relay released
+   *  them when that socket closed. */
+  private readonly released = new Map<string, string>()
   /** Leaves per session, so an input still sending (a swipe's hold) can tell that its session was left mid-way. */
   private readonly leaves = new Map<string, number>()
   /** Where a swipe this client opened has its finger now, so a leave can lift it instead of leaving it down. Each
@@ -481,27 +489,54 @@ export class TapflowClient {
    *  record of a newer swipe on the same session (CodeRabbit on #1190). */
   private readonly openTouches = new Map<string, { x: number; y: number }>()
 
+  /** How long an opening handshake may take. Without it a relay host that accepts the connection and never answers
+   *  (asleep, a dropped route) would hold the tool call that reconnects for as long as the OS keeps the socket. */
+  private readonly handshakeTimeoutMs: number
+
   constructor(
     private readonly relayUrl: string,
     token: string | TokenSource,
+    opts: { handshakeTimeoutMs?: number } = {},
   ) {
+    this.handshakeTimeoutMs = opts.handshakeTimeoutMs ?? 10_000
     this.tokens = typeof token === 'string' ? fixedToken(token, relayUrl) : token
   }
 
   /**
-   * After the relay closed this socket for its credential (1008 — a revoked or expired token is closed within the
-   * heartbeat), re-read the token and reconnect once **if it changed**. Checked on the next tool call rather than at
-   * the close, because a rotation is "the relay closes, then the person writes the file": at close time the file
-   * still holds the old one. The relay releases a browser-role socket's sessions at once — there is no reconnect
-   * grace for them — so they are not re-joined silently; a tool on one says to call connect_device again.
+   * After the relay closed this socket — it restarted, crashed or slept, the network dropped, the heartbeat ended it,
+   * or it revoked the token — reconnect once, on the next tool call (#1213). Not in the background: a tool call is
+   * the only thing that needs the socket, and the relay releases a browser-role socket's sessions as it closes — there
+   * is no reconnect grace for them — so an early socket would restore nothing. They are not re-joined silently
+   * either; a tool on one says to call connect_device again.
+   *
+   * A credential close (1008) reconnects only once the token changed, re-read here rather than at the close: a
+   * rotation is "the relay closes, then the person writes the file", so at close time the file still holds the old
+   * one, and the old one would only be refused again. A close this client asked for (`disconnect()`) is not
+   * recorded, so it is not undone here.
+   *
+   * The call that failed on the close is not re-sent by anyone: its input may already have reached the device.
    */
-  async reconnectIfRotated(): Promise<void> {
-    if (this.ws || this.lastClose?.code !== 1008) return
+  async reconnectIfClosed(): Promise<void> {
+    const close = this.lastClose
+    if (this.ws || !close) return
     this.reconnecting ??= (async () => {
+      // Re-read for every close, not only a credential one: a token written while the connection was down is the one
+      // the relay will accept.
       this.tokens.refresh()
-      if (this.tokens.token === this.connectedWith) return
-      await this.connect()
-      for (const id of this.held) this.released.add(id)
+      let how: string
+      if (close.code === 1008) {
+        if (this.tokens.token === this.connectedWith) return
+        how = 'with the new token'
+      } else {
+        how = `after the connection closed (relay closed ${close.code}${close.reason ? `: ${close.reason}` : ''})`
+      }
+      try {
+        await this.connect()
+      } catch (e) {
+        this.reconnectFailure = (e as Error).message || (e as { code?: string }).code || String(e)
+        throw e
+      }
+      for (const id of this.held) this.released.set(id, how)
       this.held.clear()
     })().finally(() => { this.reconnecting = null })
     await this.reconnecting
@@ -524,9 +559,10 @@ export class TapflowClient {
 
   /** Why a session this client held is not held any more, when a reconnect is the reason. */
   releasedByReconnect(sessionId: string): string | undefined {
-    return this.released.has(sessionId)
-      ? `reconnected to the relay with the new token, and the relay released session ${sessionId} when the old connection closed — call connect_device again`
-      : undefined
+    const how = this.released.get(sessionId)
+    return how === undefined
+      ? undefined
+      : `reconnected to the relay ${how}, and session ${sessionId} went with the old connection: the relay releases a closed connection's sessions — call connect_device again`
   }
 
   connect(): Promise<void> {
@@ -535,7 +571,9 @@ export class TapflowClient {
       // unless the token has `view`. REST needs the token everywhere, loopback included.
       const auth = authHeader(this.tokens)
       const headers = auth.Authorization ? auth : undefined
-      this.connectedWith = this.tokens.token
+      // Recorded once the socket opens: a try that never reached the relay says nothing about the token, so a 1008
+      // close followed by a failed reconnect with the new token tries it again (CodeRabbit on #1222).
+      const token = this.tokens.token
       // One identity for the process, so a reconnect re-joins its own sessions rather than contending
       // with the socket it is replacing. The relay mints one per connection when this is absent, which is
       // the same behaviour a socket had before ownership moved off it.
@@ -544,10 +582,12 @@ export class TapflowClient {
       // remotely it is paired with the token's user (see `ownerKeyFor` in the relay).
       const url = new URL(this.relayUrl)
       url.searchParams.set('client', this.clientId)
-      const ws = new WebSocket(url.toString(), { headers })
+      const ws = new WebSocket(url.toString(), { headers, handshakeTimeout: this.handshakeTimeoutMs })
       ws.once('open', () => {
         this.ws = ws
+        this.connectedWith = token
         this.lastClose = null
+        this.reconnectFailure = null
         resolve()
       })
       ws.once('error', reject)
@@ -654,8 +694,7 @@ export class TapflowClient {
    * try to fix by booting a device it believes is off. The note is what turns it into a cause — the binding
    * is gone because the agent reconnected — and names the tool that repairs it.
    */
-  private failed(sessionId: string, message: string): Error {
-    const note = this.sessionNote(sessionId)
+  private failed(sessionId: string, message: string, note = this.sessionNote(sessionId)): Error {
     return new Error(note ? `${message} — ${note}` : message)
   }
 
@@ -774,6 +813,9 @@ export class TapflowClient {
     // already been told "timed out" with no cause. A `waiters.length > 0` guard here would drop exactly that
     // one, which is why a test holds its absence.
     if (msg['type'] === 'error' && typeof msg['sessionId'] !== 'string') this.noteAddressSkew()
+    if (msg['type'] === 'capture:observation' && typeof msg['sessionId'] === 'string' && typeof msg['requestId'] === 'string') {
+      for (const listener of this.observationListeners) listener(msg as unknown as CaptureObservation)
+    }
     if (msg['type'] === 'input:done') {
       const sid = msg['sessionId']
       const id = msg['requestId']
@@ -796,12 +838,79 @@ export class TapflowClient {
       throw new Error(`Not connected to relay${this.closeDetail()}`)
     }
     this.ws.send(JSON.stringify(msg))
+    for (const listener of this.sendListeners) listener(msg)
+  }
+
+  private readonly sendListeners = new Set<(msg: BrowserToRelay) => void>()
+  private readonly observationListeners = new Set<(msg: CaptureObservation) => void>()
+
+  /**
+   * Told of every message as it leaves, after it left: how MCP Flow Capture (L6a) learns the `requestId` of a touch an
+   * element tap or its own Verify sent, which `tap` and the engine keep inside. A listener must not throw or send.
+   */
+  onSend(listener: (msg: BrowserToRelay) => void): () => void {
+    this.sendListeners.add(listener)
+    return () => { this.sendListeners.delete(listener) }
+  }
+
+  /** Told of each `capture:observation` the relay passes on: what the agent saw of a touch this client sent. */
+  onObservation(listener: (msg: CaptureObservation) => void): () => void {
+    this.observationListeners.add(listener)
+    return () => { this.observationListeners.delete(listener) }
+  }
+
+  /**
+   * Turn record-time touch observation on or off for the session's device (`capture:observe`, L6a). Resolves whether
+   * the device's agent takes it; `false` too for a relay that predates it, which would drop the request unanswered.
+   */
+  async observe(sessionId: string, on: boolean): Promise<boolean> {
+    if (!(await this.relayFeatures()).includes('capture-observe')) return false
+    const requestId = randomUUID()
+    this.send({ type: 'capture:observe', sessionId, requestId, payload: { on } })
+    const msg = await this.waitFor(
+      (m) => (m['type'] === 'capture:observe-done' || m['type'] === 'capture:observe-error') && m['requestId'] === requestId,
+      5_000,
+      sessionId,
+    )
+    if (msg['type'] === 'capture:observe-error') throw this.failed(sessionId, (msg['message'] as string) ?? 'Observation was refused')
+    return msg['observing'] === true
+  }
+
+  /**
+   * Reset the session's device as `tapflow flow run` resets one before a run (#1139): `apps` as freshly installed, then
+   * the device-wide items, the network and the turn. `undefined` when the agent does not take it.
+   */
+  async runReset(sessionId: string, apps: string[]): Promise<RunResetReport | undefined> {
+    const requestId = randomUUID()
+    this.send({ type: 'device:run-reset', sessionId, requestId, payload: { apps } })
+    const msg = await this.waitFor(
+      (m) => (m['type'] === 'device:run-reset-done' || m['type'] === 'device:run-reset-error') && m['requestId'] === requestId,
+      RUN_RESET_DEADLINE_MS,
+      sessionId,
+    )
+    if (msg['type'] === 'device:run-reset-done') return msg['report'] as RunResetReport
+    if (msg['reason'] === 'unsupported') return undefined
+    throw this.failed(sessionId, (msg['message'] as string) ?? 'The device could not be reset')
+  }
+
+  /** True once the socket open now has closed or been replaced: a gesture that waits between frames must not send the
+   *  rest of them on a socket another tool call reconnected meanwhile (#1213), where its session is not held. */
+  private socketWatch(): () => boolean {
+    const ws = this.ws
+    return () => this.ws !== ws || ws?.readyState !== WebSocket.OPEN
+  }
+
+  private droppedDuring(sessionId: string, gesture: string): Error {
+    return this.failed(sessionId,
+      `Could not confirm the input reached the device: the relay connection dropped during the ${gesture}${this.closeDetail()}. ` +
+        'Do not repeat the input — part of it may have landed. Check the device state (screenshot or ui_tree) before deciding what to do next.')
   }
 
   private closeDetail(): string {
     const c = this.lastClose
     if (!c) return ''
-    return c.reason ? ` (relay closed ${c.code}: ${c.reason})` : ` (relay closed ${c.code})`
+    const failed = this.reconnectFailure ? `; reconnecting failed: ${this.reconnectFailure}` : ''
+    return c.reason ? ` (relay closed ${c.code}: ${c.reason}${failed})` : ` (relay closed ${c.code}${failed})`
   }
 
   private waitFor(
@@ -1165,9 +1274,7 @@ export class TapflowClient {
     const stop = (): Error => {
       if (left()) return leftError(sessionId)
       release()
-      return this.failed(sessionId,
-      `Could not confirm the input reached the device: the relay connection dropped during the swipe${this.closeDetail()}. ` +
-        'Do not repeat the input — part of it may have landed. Check the device state (screenshot or ui_tree) before deciding what to do next.')
+      return this.droppedDuring(sessionId, 'swipe')
     }
     const at = (point: { x: number; y: number }) => {
       if (left() || lost()) throw stop()
@@ -1253,8 +1360,10 @@ export class TapflowClient {
       throw this.failed(sessionId, `long press duration must be a positive finite number no greater than ${MAX_GESTURE_MS}ms`)
     }
     const payload = { x, y }
+    const lost = this.socketWatch()
     this.send({ type: 'input:touch:start', sessionId, payload })
     await delay(durationMs)
+    if (lost()) throw this.droppedDuring(sessionId, 'long press')
     const requestId = randomUUID()
     this.send({ type: 'input:touch:end', sessionId, requestId, payload })
     await this.awaitInputAck(sessionId, requestId, durationMs)
@@ -1280,9 +1389,11 @@ export class TapflowClient {
       f0: { x: start[0][0] + (end[0][0] - start[0][0]) * t, y: start[0][1] + (end[0][1] - start[0][1]) * t },
       f1: { x: start[1][0] + (end[1][0] - start[1][0]) * t, y: start[1][1] + (end[1][1] - start[1][1]) * t },
     })
+    const lost = this.socketWatch()
     this.send({ type: 'input:pinch:start', sessionId, payload: at(0) })
     for (let i = 1; i <= STEPS; i++) {
       await delay(interval)
+      if (lost()) throw this.droppedDuring(sessionId, 'pinch')
       this.send({ type: 'input:pinch:move', sessionId, payload: at(i / STEPS) })
     }
     const requestId = randomUUID()
@@ -1449,7 +1560,33 @@ export class TapflowClient {
     const httpBase = this.relayUrl.replace(/^wss?/, (p) => (p === 'wss' ? 'https' : 'http'))
     const url = new URL(`/api/v1/sessions/${sessionId}/screenshot`, httpBase)
     if (format === 'jpeg') url.searchParams.set('format', 'jpeg')
-    const res = await fetchWithToken(this.tokens, url.toString(), { ...(signal ? { signal } : {}) })
+    let res: Response
+    try {
+      res = await fetchWithToken(this.tokens, url.toString(), { ...(signal ? { signal } : {}) })
+    } catch (e) {
+      if (signal?.aborted) throw e
+      const cause = e instanceof Error && e.cause instanceof Error ? e.cause : e
+      // Node can aggregate failed addresses into an error with no message but a useful code.
+      const code = cause instanceof Error && 'code' in cause && typeof cause.code === 'string' ? cause.code : undefined
+      const detail = cause instanceof Error ? cause.message || code || String(e) : String(cause)
+      const closeDetail = this.closeDetail()
+      const session = this.lifecycle.get(sessionId)
+      const held = this.held.has(sessionId)
+      // The relay releases the session on close, even if the client cannot reconnect yet.
+      let rejoin: string | undefined
+      if (!session?.terminated) {
+        rejoin = this.releasedByReconnect(sessionId)
+        if (rejoin === undefined && this.lastClose && held) {
+          rejoin = 'the relay released this session when its connection closed; call connect_device again'
+        }
+      }
+      // Leaving a session keeps its lifecycle entry, including any old boot or away advice.
+      if (rejoin || session?.terminated || (held && session?.needsReboot)) {
+        throw new EnvironmentStepError(this.failed(sessionId, `Screenshot request failed: ${detail}${closeDetail}`, rejoin).message, { cause: e })
+      }
+      const message = `Screenshot request failed: ${detail}${closeDetail}`
+      throw new TransientQueryError(held ? this.failed(sessionId, message).message : message, { cause: e })
+    }
     if (!res.ok) {
       // Read text first — res.json() consumes the body, so a later res.text()
       // fallback can never run after a failed JSON parse.
@@ -1498,7 +1635,7 @@ export class TapflowClient {
   }
 
   /** The tree with the app's interface turn beside it, when the agent sent one (`UiTreeResponse.interfaceTurn`). */
-  async queryUITreeWithTurn(sessionId: string, signal?: AbortSignal): Promise<{ elements: UIElement[]; interfaceTurn?: InterfaceTurn }> {
+  async queryUITreeWithTurn(sessionId: string, signal?: AbortSignal): Promise<{ elements: UIElement[]; interfaceTurn?: InterfaceTurn; aspect?: number }> {
     const httpBase = this.relayUrl.replace(/^wss?/, (p) => (p === 'wss' ? 'https' : 'http'))
     const url = new URL(`/api/v1/sessions/${sessionId}/ui-tree`, httpBase)
     let res: Response
@@ -1541,7 +1678,13 @@ export class TapflowClient {
       throw new EnvironmentStepError(`UI tree query failed: ${cause.message}`, { cause })
     }
     const interfaceTurn = interfaceTurnOf((body as { interfaceTurn?: unknown }).interfaceTurn)
-    return interfaceTurn === undefined ? { elements: body.elements } : { elements: body.elements, interfaceTurn }
+    // The screen's height ÷ width the tree was read on (#1210), for Flow Capture's scroll rule.
+    const aspect = (body as { aspect?: unknown }).aspect
+    return {
+      elements: body.elements,
+      ...(interfaceTurn !== undefined ? { interfaceTurn } : {}),
+      ...(typeof aspect === 'number' && Number.isFinite(aspect) && aspect > 0 ? { aspect } : {}),
+    }
   }
 
   /**
@@ -1601,6 +1744,7 @@ export class TapflowClient {
           ...('device' in f ? { device: device ? { name: device.name ?? null, platform: device.platform ?? null } : null } : {}),
           ...('steps' in f ? { steps: f['steps'] as unknown[] } : {}),
           ...('hasScreenshot' in f ? { hasScreenshot: f['hasScreenshot'] as boolean } : {}),
+          ...('screenshotNote' in f ? { screenshotNote: f['screenshotNote'] as string | null } : {}),
         }
       }),
     }

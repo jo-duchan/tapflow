@@ -21,7 +21,7 @@ function post(port: number, urlPath: string, body: unknown, cookie = true): Prom
   return new Promise((resolve, reject) => {
     const headers: Record<string, string | number> = { 'Content-Type': 'application/json', 'Content-Length': data.length }
     if (cookie) headers['Cookie'] = `tapflow_token=${signJwt({ userId: 1, email: 'test@example.com', role: 'Admin' })}`
-    const req = http.request({ hostname: 'localhost', port, path: urlPath, method: 'POST', headers }, (res) => {
+    const req = http.request({ hostname: '127.0.0.1', port, path: urlPath, method: 'POST', headers }, (res) => {
       const chunks: Buffer[] = []
       res.on('data', (c: Buffer) => chunks.push(c))
       res.on('end', () => resolve({ status: res.statusCode!, body: JSON.parse(Buffer.concat(chunks).toString() || '{}') }))
@@ -43,14 +43,14 @@ describe('POST /api/v1/sessions/:sessionId/reach', () => {
   })
   afterAll(() => { closeDb(); fs.rmSync(tmpDir, { recursive: true }) })
   beforeEach(async () => {
-    server = new RelayServer({ port: 0, uiTreeTimeoutMs: 300 })
+    server = new RelayServer({ port: 0, listenHost: '127.0.0.1', uiTreeTimeoutMs: 300 })
     await server.start()
     port = (server.address() as { port: number }).port
   })
   afterEach(async () => { await server.stop() })
 
   async function agentWith(capabilities: string[], name = 'reach-1') {
-    const agent = new WebSocket(`ws://localhost:${port}`)
+    const agent = new WebSocket(`ws://127.0.0.1:${port}`)
     await waitForOpen(agent)
     agent.send(JSON.stringify({
       type: 'agent:register', platform: 'ios', agentName: name, capabilities,

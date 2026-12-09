@@ -605,8 +605,8 @@ export function installNetFilter(opts: InstallOptions = {}): InstallOutcome {
   // here can tell.
   //
   // Refusing costs a repair that would usually have been fine. Guessing costs a working install,
-  // silently, for whoever set it up — and `doctor` already answers this state with the same two
-  // remedies rather than offering to reinstall.
+  // silently, for whoever set it up — and `doctor` answers this state with the steps to clear the
+  // extension rather than offering to reinstall, since this refusal holds for every version (#1315).
   if (installedHost === null && activatedExt !== null) {
     return { status: 'refused-host-unknown', activated: activatedExt }
   }

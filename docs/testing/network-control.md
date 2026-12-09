@@ -1,118 +1,94 @@
 ---
 title: Network control
-description: "Take the QA Session device offline and back online to check offline banners and retries; iOS needs a one-time network extension on the agent Mac."
+description: "Take the QA Session device offline and back online to check offline banners and retries; iOS needs a one-time network extension on the Mac that runs the device."
 ---
 # Network control
 
-<Badge type="info" text="iOS" /> <Badge type="info" text="Android" />
+You can take the device in a [QA Session](/testing/qa-session) offline and bring it back online from the browser, to check offline banners, retries and anything else that appears only with no connection. Only that device goes offline. Other devices on the same Mac, and the Mac's own network, keep working.
 
-
-Pressing the network control button in the toolbar takes the simulator or emulator offline, and pressing it again brings it back online. Offline banners, retry handling and anything else that only appears with no connection can be checked from the browser.
-
-The button works per simulator or emulator. Other devices running on the same agent Mac, and the agent Mac's own network, are unaffected.
-
-**A request it cannot carry out is refused.** Telling the app it is offline without actually blocking its traffic would leave every request succeeding behind a screen that says otherwise, and offline behaviour checked in that state has not been checked at all. So tapflow applies all of it or none of it, and the button says why.
+**If tapflow cannot block the device's new connections, it does not take the device offline at all.** An app told it is offline while its requests still go through would show an offline screen over working requests, and nothing checked in that state would tell you how the app behaves offline. So tapflow refuses, and the button's tooltip says why. What still goes through while a device is offline is listed [below](#what-is-cut-and-what-is-not).
 
 ## How to use {#how-to-use}
 
-1. In a [QA Session](/testing/qa-session), press **Take device offline** in the toolbar.
-2. Send a new request from the app — open a screen or pull to refresh — and check the offline behaviour.
-3. Press **Bring device online** to restore the network.
+On iOS, this needs a network extension the operator installs once on the Mac ([Setup](#setup-operator)).
 
-## What is cut, and what is not
+1. On iOS, open the app with **Launch app**. tapflow tells the app it is offline, and closes the app's open connections, only in an app it launched.
+2. In a [QA Session](/testing/qa-session), press **Take device offline** in the toolbar.
+3. Make the app send a new request to a server, for example by opening a screen or pulling to refresh, and check how it behaves offline.
+4. Press **Bring device online** to restore the network.
 
-Taking a device offline blocks every connection it **opens from then on**, except over the agent Mac's own loopback. Connections that were already open are cut as well, but only inside the app tapflow launched.
+When you finish, press **Bring device online**. On iOS, leaving the session also brings the device back online. On Android it does not: the emulator stays offline until it next starts in a session, a restart included, or until a flow is replayed on it.
 
-On iOS, the network filter on the Mac judges new connections only — a connection it has already allowed cannot be taken back. So already-open sockets are cut from inside the app instead, which works only in the app tapflow launched. Anything else keeps using the connections it already has: the simulator's browser, or an app you did not launch through tapflow.
+## What is cut, and what is not {#what-is-cut-and-what-is-not}
 
-In practice it looks like this: a screen that was already downloading when you pressed the button carries on for a moment, while a screen opened at that same moment fails right away. Both are normal.
+While the device is offline, the new connections it tries to open fail. On iOS, three kinds still go through: connections to the Mac's own loopback address ([Localhost is not cut](#localhost-is-not-cut)), DNS lookups over UDP (port 53), and the rare connection the Mac cannot tie to the simulator.
 
-**Check with a new request.** Open a screen or pull to refresh so the app sends something new. Judging by watching a request that was already in flight finish makes it look as though offline did not take.
+Connections that were already open when you pressed the button are handled differently on each platform.
 
-## Localhost is not cut
+- **iOS**: tapflow closes them only inside the app it launched. Other apps, such as the simulator's Safari, keep the connections they already have and can go on using them.
+- **Android**: the emulator is switched to airplane mode, which cuts them for the whole device.
 
-A dev server such as Metro reaches the device over the agent Mac's loopback, so it stays connected while the device is offline. You can watch offline behaviour with a debug build still attached.
+So check offline behaviour with a request made after you pressed the button. A request that was already in flight may still finish, which makes it look as though the device is still online.
+
+## Localhost is not cut {#localhost-is-not-cut}
+
+<Badge type="info" text="iOS only" />
+
+On iOS, an app in the simulator can still reach a dev server on the Mac's loopback address, such as Metro, while the device is offline. You can check offline behaviour with a debug build still attached.
 
 ## Platform support {#platform-support}
 
 | | iOS | Android |
 |---|---|---|
-| How the device goes offline | The tapflow network extension on the agent Mac blocks the simulator's new connections | The emulator's airplane mode is switched on |
-| Setup | Install the network extension once on the agent Mac (below) | None |
+| How the device goes offline | The tapflow network extension on the Mac blocks the simulator's new connections | The emulator is switched to airplane mode |
+| Setup | The operator installs the network extension once on the Mac ([below](#setup-operator)) | None |
 
 ## Limits {#limits}
 
-::: warning A hybrid app's WebView draws no offline banner
-Screens running inside a WebView are not reached by the offline notification, so no banner appears. This is a known limitation.
+::: warning A WebView is not told it is offline on iOS
+On iOS, screens inside a WebView are not told the device is offline, so a banner that waits for that notice does not appear. Connections the WebView already had open are not cut either, because tapflow cuts open connections only inside the app it launched, and a WebView's network runs in separate processes. Connections the WebView opens after that fail like any other.
 
-**Connections a WebView already had open are not cut either.** Cutting open sockets works only inside the app tapflow launched, and a WebView's networking runs in separate processes that it does not reach. Connections the WebView opens after that fail like any other request.
-
-Confirm offline behaviour on those screens by a **new request** failing, rather than by a banner.
+Check those screens by making a **new request** fail, not by looking for a banner.
 :::
 
-::: tip Error codes differ from a real device
-The error an app sees is not the one a real device in airplane mode gives. Observed on an iOS simulator: `URLSession` reports `NSURLErrorNetworkConnectionLost` (`-1005`) rather than `NSURLErrorNotConnectedToInternet` (`-1009`), a low-level socket `connect()` fails with `EBADF`, and Safari shows an unknown error. These are examples, not a fixed list: if your app branches on the error code, handle `-1005` and `-1009` both, and treat any other failure as offline too.
+::: tip Error codes can differ from a real device
+The error an app sees can differ from the one a real device in airplane mode gives. On an iOS simulator, `URLSession` has been seen to report `NSURLErrorNetworkConnectionLost` (`-1005`) rather than `NSURLErrorNotConnectedToInternet` (`-1009`), and a low-level socket `connect()` to fail with `EBADF`. These are examples, not a full list. If your app shows something different for a specific error code, check that behaviour in airplane mode on a real device as well.
 :::
 
 ## Setup (operator) {#setup-operator}
 
-### iOS needs the network extension
+### iOS needs the network extension {#ios-needs-the-network-extension}
 
-Network control on an iOS simulator requires the tapflow network extension to be installed once **on the agent Mac**. It installs on the Mac, not in the simulator: a simulator has no radio to switch off and shares the Mac's network.
-
-The extension comes with tapflow. The install and approval steps are in [iOS network extension](/operate/network-extension#network-not-set-up); both happen on the agent Mac, and approving it needs an administrator password.
-
-### What you are trusting
-
-This extension is handed **every connection the simulator opens, before the traffic leaves the Mac**, and decides whether it goes through. It is the largest trust tapflow asks for, so here it is plainly.
-
-- **What it sees** — that a connection attributed to a simulator exists, and where it is going. It does not read contents.
-- **What leaves the Mac** — nothing. Every decision is made on the Mac, and the state file the extension writes is local.
-- **Who signs it** — tapflow's Developer ID, notarized by Apple.
-
-**What a signature proves, and what it does not.** These two commands confirm the app is tapflow's and has not been tampered with since:
-
-```sh
-codesign -dv --verbose=4 /Applications/TapflowNetFilter.app
-spctl -a -vv /Applications/TapflowNetFilter.app
-```
-
-What they do **not** prove is that this binary was built from the Swift committed to the repository. The app is built on a maintainer's Mac and committed, and the signing key deliberately does not live in CI, because otherwise anyone who can push a tag could sign a network filter. The price of that choice is a build nobody can reproduce. To check the source-to-binary link yourself, read the sources and build it: that needs a paid Apple Developer account.
-
-**Switching it off and removing it are different things.** System Settings → General → Login Items & Extensions → Network Extensions turns it off and leaves it installed. To remove it, first stop tapflow on this Mac (`tapflow start`, `tapflow agent start`) — a running iOS agent switches the filter back on. Then switch the filter off and delete the app:
-
-```sh
-/Applications/TapflowNetFilter.app/Contents/MacOS/TapflowNetFilter --off
-rm -rf /Applications/TapflowNetFilter.app
-```
-
-Last, click the ⋯ button beside TapflowNetFilter on that same screen, choose **Delete Extension**, and restart the Mac. It stays in that list after the app is gone, so it can still be deleted there. The removal finishes at the restart; until then `systemextensionsctl list` shows it as `terminated waiting to uninstall on reboot`. The filter goes off first because deleting one that is on can block the Mac's new connections.
-
-`systemextensionsctl uninstall` is not an option. macOS refuses it on any Mac with System Integrity Protection (SIP) on.
-
-Deleting `/Applications/TapflowNetFilter.app` on its own does not remove it. macOS keeps running an extension whose container app is gone, and `tapflow doctor ios` reports that state separately.
+On iOS, network control needs the tapflow network extension, installed once on the Mac that runs the simulators. It goes on the Mac, not in the simulator, because a simulator shares the Mac's network and has no radio of its own to switch off. The extension comes with tapflow. Installing and approving it, what it can see on the Mac, and how to remove it are in [iOS network extension](/operate/network-extension).
 
 ## Troubleshooting {#troubleshooting}
 
-### When the button says why
+### When the button says why {#when-the-button-says-why}
 
-A device that cannot be taken off the network draws the button in the failure colour along with what to do about it.
+When tapflow cannot change the device's network, the button's name changes, and hovering over the button shows the reason. A name that starts with **Retry:** means pressing again can help. A name that ends with **— unavailable** means pressing again gives the same answer.
 
-| What the button says | What to do |
+| What the tooltip says | What to do |
 |---|---|
-| Launch an app | Launch an app through tapflow. Traffic can already be cut; telling the app needs it running under tapflow |
-| Restart the device | Restart the device. Nothing was set up for it on this boot |
-| It could not be confirmed — try again | Press it again. This appears while a device is booting, or when the connection to it drops briefly |
-| tapflow could not read the network state — try again | Press it again. The button shows neither on nor off because tapflow has not read this device yet, which happens on Android while it boots or when the connection to it drops |
-| The device did not change when asked | Press it again. If it keeps happening, that device will not take the setting — use another one |
-| tapflow cannot tell this app it is off the network | Pressing again gives the same answer. Try launching a different app, and check the `Network hook` lines of `tapflow doctor ios` on the agent Mac |
-| This Mac is not set up for it | See [iOS needs the network extension](#ios-needs-the-network-extension) above. It is an install step on the agent Mac |
+| **Launch an app through tapflow so it is told too.** | Open the app with **Launch app**. The device's traffic is already cut, but the app is told it is offline only when tapflow launched it |
+| **Restart the device so tapflow can set it up.** | [Restart the device](/testing/device-controls#restart). Network control was not set up when this device booted |
+| **tapflow could not confirm the change — try again.** | Press the button again. This happens while a device is booting, or when the connection to it drops for a moment |
+| **tapflow could not read the network state — try again.** | Press the button again. tapflow has not read this Android device's network state yet, which happens while it boots or when the connection to it drops |
+| **The device did not change when tapflow asked — try again, or use another device.** | Press the button again. If it keeps happening, use another device |
+| **tapflow cannot tell this app it is off the network.** | Pressing again gives the same answer. Try another app, and ask your operator to check the `Network hook` lines of `tapflow doctor ios` on the Mac |
+| **This Mac is not set up to take devices off the network — see the network control guide.** | Ask your operator to install the network extension ([Setup](#setup-operator)) |
+| **It went back on the network on its own.** | Check again from the start. See the notice below |
 
-**Pressing again is only worth it where it says to try again.** The rest answer the same way however many times they are pressed.
+If the device does not answer within 8 seconds, the notice **The device did not answer. Its network state is unchanged as far as tapflow can tell.** appears. Press the button again.
 
-If a notice tells you the device went back on the network on its own while you were checking, the offline behaviour you have checked so far needs checking again. [Troubleshooting](/operate/network-extension#network-stopped) covers the cause and what to do.
+If the notice **The device went back on the network before you took it off. Anything checked while it was offline needs checking again.** appears, the device came back online by itself while you were checking, so check again from the start. [A device that was offline came back on the network by itself](/operate/network-extension#network-stopped) covers the cause.
 
 ## Related {#related}
 
-- [QA Session](/testing/qa-session): everything a session offers
-- [iOS network extension](/operate/network-extension): installing, approving and troubleshooting the extension
+- [QA Session](/testing/qa-session#features): what you can do in a session
+- [iOS network extension](/operate/network-extension): installing, approving, removing and troubleshooting the extension
+
+<!-- Old ids of sections that moved to another page. Not shown; a visit to one of these ids is sent on to
+     data-moved-to (theme/MovedAnchors.vue). docsMoves checks that every target exists. -->
+<div class="moved-anchors" hidden>
+<a id="what-you-are-trusting" data-moved-to="/operate/network-extension#what-you-are-trusting"></a>
+</div>

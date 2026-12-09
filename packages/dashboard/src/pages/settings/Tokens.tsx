@@ -77,6 +77,9 @@ export function TokenSettings() {
   const [agentWsBase, setAgentWsBase] = useState('')
   const [agentUrlWarning, setAgentUrlWarning] = useState<AgentUrlWarningReason>()
   const [revokeTarget, setRevokeTarget] = useState<number | null>(null)
+  // The revoke dialog opens from state, so where focus goes on close is remembered here: the row's button,
+  // or New token once the revoke is taking that row away.
+  const revokeReturnRef = useRef<HTMLButtonElement | null>(null)
   const tokenLabelId = useId()
   const commandLabelId = useId()
   const tokenWarningId = useId()
@@ -305,7 +308,7 @@ export function TokenSettings() {
                     ) : <Badge variant="outline">No expiration</Badge>}
                   </TableCell>
                   <TableCell>
-                    <Button variant="destructive" size="icon" className="h-7 w-7" aria-label="Revoke token" onClick={() => setRevokeTarget(t.id)}>
+                    <Button variant="destructive" size="icon" className="h-7 w-7" aria-label="Revoke token" onClick={(e) => { revokeReturnRef.current = e.currentTarget; setRevokeTarget(t.id) }}>
                       <Trash2 className="h-4 w-4" />
                     </Button>
                   </TableCell>
@@ -317,7 +320,13 @@ export function TokenSettings() {
       </Card>
 
       <AlertDialog open={revokeTarget !== null} onOpenChange={(o) => { if (!o) setRevokeTarget(null) }}>
-        <AlertDialogContent>
+        <AlertDialogContent
+          onCloseAutoFocus={(e) => {
+            e.preventDefault()
+            const target = revokeReturnRef.current
+            ;(target?.isConnected ? target : createButtonRef.current)?.focus()
+          }}
+        >
           <AlertDialogHeader>
             <AlertDialogTitle>Revoke token?</AlertDialogTitle>
             <AlertDialogDescription>
@@ -331,7 +340,10 @@ export function TokenSettings() {
               onClick={async () => {
                 if (revokeTarget === null) return
                 const ok = await handleRevoke(revokeTarget)
-                if (ok) setRevokeTarget(null)
+                if (!ok) return
+                // The row is still drawn until the list is read again, so its button cannot be the target.
+                revokeReturnRef.current = createButtonRef.current
+                setRevokeTarget(null)
               }}
             >
               Revoke
