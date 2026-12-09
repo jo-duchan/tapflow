@@ -88,4 +88,24 @@ describe('invitation and reset tokens at rest', () => {
     const verify = await fetch(`http://localhost:${port}/api/v1/invitations/verify?token=${raw}`)
     expect(verify.status).toBe(200)
   })
+
+  it('a checkpoint that has not completed yet is retried on the next start without hashing the stored values twice', () => {
+    const raw = 'token-written-by-the-old-code-before-a-failed-checkpoint'
+    const db = getDb()
+    db.prepare('DELETE FROM invitations').run()
+    db.prepare('DELETE FROM password_reset_tokens').run()
+    const id = db.prepare("INSERT INTO invitations (token, email, role, expires_at) VALUES (?, NULL, 'QA', datetime('now', '+1 day'))").run(raw).lastInsertRowid
+
+    db.prepare("DELETE FROM _migrations WHERE name LIKE '025_%'").run()
+    hashStoredTokens()
+    expect(db.prepare('SELECT token FROM invitations WHERE id = ?').get(id)).toEqual({ token: hashToken(raw) })
+
+    // The rewrite committed and the checkpoint did not. The next start must checkpoint the file again
+    // and must not hash the value a second time, which would leave the link that was sent dead.
+    db.prepare("DELETE FROM _migrations WHERE name = '025_hash_invite_and_reset_tokens_checkpointed'").run()
+    hashStoredTokens()
+    expect(db.prepare('SELECT token FROM invitations WHERE id = ?').get(id)).toEqual({ token: hashToken(raw) })
+    expect(db.prepare("SELECT name FROM _migrations WHERE name = '025_hash_invite_and_reset_tokens_checkpointed'").get())
+      .toEqual({ name: '025_hash_invite_and_reset_tokens_checkpointed' })
+  })
 })
