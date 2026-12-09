@@ -460,8 +460,12 @@ export function registerTools(server: McpServer, client: TapflowClient): void {
           if (verifyingOn !== undefined) {
             return err(`connect_device: a capture is being verified on ${verifyingOn} — wait for capture_flow to answer, then open a new one`)
           }
-          // A new capture drops the one before, whatever device it was on: it holds what was typed.
+          // A new capture drops the one before, whatever device it was on: it holds what was typed. On another device its
+          // observation is turned off too, or that device's watchers would go on being told a capture is open there
+          // (#1400); one that expired was let go, and the relay disarmed it as the holder left.
+          const before = capture
           capture = null
+          if (before && before.sessionId !== sessionId) await client.observe(before.sessionId, false).catch(() => false)
           listen()
           clearTimeout(dropTimer)
           const platform = await platformOf(client, sessionId)
@@ -497,6 +501,10 @@ export function registerTools(server: McpServer, client: TapflowClient): void {
         if (currentCapture()?.sessionId === sessionId) {
           capture!.hold()
           clearTimeout(dropTimer)
+          // The relay disarmed observation as this holder left or its socket dropped: arm it again, so a touch is named by
+          // what it hit and the device's watchers are told a capture is open (#1400). The same holder arming twice is no
+          // change there.
+          if (capture!.observing) await client.observe(sessionId, true).catch(() => false)
         }
         return ok(JSON.stringify({ connected: true, sessionId, watchUrl }))
       } catch (e) {

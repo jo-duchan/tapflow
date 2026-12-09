@@ -166,6 +166,32 @@ describe('MCP Flow Capture', () => {
 
   // CodeRabbit on #1258: an edited flow that types is replayed with run_flow, which refuses to type while a capture is
   // open, so the agent needs a way to end one; omitting `capture` still keeps it.
+  it('turns observation off on the device a new capture on another device replaces', async () => {
+    const h = harness()
+    await h.call('connect_device', { sessionId: 's1', capture: true })
+    await h.call('connect_device', { sessionId: 's2', capture: true })
+    expect(h.client.observe.mock.calls).toEqual([['s1', true], ['s1', false], ['s2', true]])
+    // Opened again on the same device, it stays armed.
+    await h.call('connect_device', { sessionId: 's2', capture: true })
+    expect(h.client.observe.mock.calls.at(-1)).toEqual(['s2', true])
+    expect(h.client.observe).toHaveBeenCalledTimes(4)
+  })
+
+  it('arms observation again when the agent comes back to the capture\'s device', async () => {
+    const h = harness()
+    await h.call('connect_device', { sessionId: 's1', capture: true })
+    await h.call('disconnect_device', { sessionId: 's1' })
+    await h.call('connect_device', { sessionId: 's1' })
+    expect(h.client.observe.mock.calls).toEqual([['s1', true], ['s1', true]])
+  })
+
+  it('does not arm observation on return when the device could not observe', async () => {
+    const h = harness({ observe: async () => false })
+    await h.call('connect_device', { sessionId: 's1', capture: true })
+    await h.call('connect_device', { sessionId: 's1' })
+    expect(h.client.observe).toHaveBeenCalledTimes(1)
+  })
+
   it('ends the open capture on capture: false, so run_flow types again, and keeps it when capture is omitted', async () => {
     const h = harness()
     await h.call('connect_device', { sessionId: 's1', capture: true })

@@ -15,6 +15,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - **The session watch page names the steps of an AI agent's Verify.** When an agent saves a flow with `capture_flow`, the watch page lists the replay under a `Verify: reset the device` row and then each flow step's name, such as `step 3: tapOn(id="login")`, as it already did for `run_flow`. Before, the reset and the replay showed as bare rows after the agent's own actions, and read as the agent doing everything again. Typed text shows only as a character count, and a value typed as a secret as `inputText (secret)`.
 
+### Fixed
+
+- **An AI agent that reconnects to the device it is capturing on gets its taps named again.** After the MCP server's connection to the relay dropped and the agent called `connect_device` on that device again, a tap by coordinates was named only from the screen read before it, because observing what a touch hit stayed off. It is turned back on now. Opening a capture on another device also turns it off on the first one.
+
 ## [0.34.0] - 2026-12-09
 
 ### Added
