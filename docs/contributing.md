@@ -11,9 +11,8 @@ Contributions are welcome. The full guide is [`CONTRIBUTING.md`](https://github.
 
 Look for issues labeled `good first issue` or `help wanted`. The labels also tell you what you need:
 
-- **No `requires: macOS`**: a `good first issue` without it needs only Node.js and pnpm.
-- **`requires: macOS`**: the change has to be tested on a real simulator or emulator, so you need a Mac with Xcode or the Android SDK. A pull request that was not tested there is closed, even if the code looks right. Without that environment, you can still post what you found in the code or logs on the issue.
-- **`maintainers`**: the issue needs a design decision or involves work already in progress, and maintainers handle it.
+- `requires: macOS`: the change has to be tested on a real simulator or emulator, so you need a Mac with Xcode or the Android SDK. A pull request that was not tested there is closed, even if the code looks right. Without that environment, you can still post what you found in the code or logs on the issue. A `good first issue` without this label needs only Node.js and pnpm.
+- `maintainers`: the issue needs a design decision or involves work already in progress, and maintainers handle it.
 
 Issues are not assigned in advance, and a comment saying you plan to work on one does not reserve it. To claim one, open a draft pull request or post what you found on the issue. See [Claiming an issue](https://github.com/jo-duchan/tapflow/blob/main/CONTRIBUTING.md#claiming-an-issue).
 

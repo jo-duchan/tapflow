@@ -11,9 +11,8 @@ description: 전체 기여 가이드의 위치, 검증할 수 있는 이슈를 �
 
 `good first issue` 또는 `help wanted` 라벨이 붙은 이슈를 찾아보세요. 라벨을 보면 무엇이 필요한지도 알 수 있습니다.
 
-- **`requires: macOS` 없음**: 이 라벨이 없는 `good first issue`는 Node.js와 pnpm만 있으면 됩니다.
-- **`requires: macOS`**: 실제 시뮬레이터나 에뮬레이터에서 테스트해야 하므로 Xcode 또는 Android SDK가 설치된 Mac이 필요합니다. 그 환경에서 테스트하지 않은 PR은 코드가 올바르게 보여도 닫힙니다. 환경이 없다면 코드나 로그에서 발견한 내용을 이슈에 남길 수 있습니다.
-- **`maintainers`**: 설계 결정이 필요하거나 이미 진행 중인 작업과 관련된 이슈라 메인테이너가 처리합니다.
+- `requires: macOS`: 실제 시뮬레이터나 에뮬레이터에서 테스트해야 하므로 Xcode 또는 Android SDK가 설치된 Mac이 필요합니다. 그 환경에서 테스트하지 않은 PR은 코드가 올바르게 보여도 닫힙니다. 환경이 없다면 코드나 로그에서 발견한 내용을 이슈에 남길 수 있습니다. 이 라벨이 없는 `good first issue`는 Node.js와 pnpm만 있으면 됩니다.
+- `maintainers`: 설계 결정이 필요하거나 이미 진행 중인 작업과 관련된 이슈라 메인테이너가 처리합니다.
 
 이슈는 미리 할당하지 않으며 작업하겠다는 댓글을 남겨도 이슈를 맡은 것으로 간주하지 않습니다. 이슈를 맡으려면 draft PR을 열거나 이슈에 발견한 내용을 남기세요. [이슈 맡기](https://github.com/jo-duchan/tapflow/blob/main/CONTRIBUTING.md#claiming-an-issue)를 참고하세요.
 
