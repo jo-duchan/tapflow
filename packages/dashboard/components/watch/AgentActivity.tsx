@@ -207,12 +207,12 @@ function YamlFile({ name, yaml }: { name: string; yaml: string }) {
       </div>
       <p className="text-xs text-muted-foreground">Available while this page is open.</p>
       {/* Below the note rather than beside the name: a narrow panel then never squeezes the two, and the note is read
-          before the buttons. Outline, because a secondary fill is the card's own grey and the buttons vanished into it. */}
+          before the buttons. Outline, because a secondary fill is the card's own grey and the buttons vanished into it; one width, so the pair reads as a set. */}
       <div className="mt-1 flex gap-2">
-        <Button size="nav" variant="outline" onClick={copy}>
+        <Button size="nav" variant="outline" className="w-[120px]" onClick={copy}>
           <Copy aria-hidden="true" className="size-4" />Copy YAML
         </Button>
-        <Button size="nav" variant="outline" onClick={download}>
+        <Button size="nav" variant="outline" className="w-[120px]" onClick={download}>
           <Download aria-hidden="true" className="size-4" />Download
         </Button>
       </div>
