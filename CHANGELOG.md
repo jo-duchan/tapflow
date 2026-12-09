@@ -30,6 +30,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **A deleted comment's image is deleted with it.** Deleting a comment, or a build that has comments on it, removed the rows and left the image on disk, and `/uploads/` serves any file that exists to a member or a `view` token with the URL, so a screenshot deleted on purpose stayed downloadable. Both delete paths now remove the file (#1370). Images of comments deleted before this release are not removed: they stay in the relay's `uploads/comments/` directory and `/uploads/` still serves them, so delete any you need gone by hand.
 - **Cancelling or dismissing the "Restart this device?" dialog returns keyboard focus to the restart button** (#979). Focus used to drop to the page, so a keyboard user had to tab back from the top.
 - **A recording upload with an unknown buildId no longer returns 500 and leaves the file on disk** (#1368). The upload validated nothing before writing, so an unknown id failed the insert on the builds foreign key and the file stayed with no row naming it, and a non-numeric id was stored as NULL. A non-integer buildId is now refused with 400 and an unknown id with 404 `{"error": "Build not found"}`, before anything is written; a failure after the write also removes the file.
 - **A recording that cannot be read mid-download no longer stops the relay.** If the file is removed by the purge or is unreadable after it was found, that one download ends and the relay keeps running.

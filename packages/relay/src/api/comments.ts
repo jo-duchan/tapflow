@@ -1,6 +1,7 @@
 import http from 'http'
 import fs from 'fs'
 import path from 'path'
+import { randomUUID } from 'crypto'
 import busboy from 'busboy'
 import { getDb } from '../db.js'
 import { currentRole, requireAuth, requireBuildAuth } from '../middleware/auth.js'
@@ -87,7 +88,9 @@ export function handleCreateComment(
     // row and nothing to remove it.
     if (attachmentPath) { stream.resume(); return }
     const ext = { 'image/png': '.png', 'image/jpeg': '.jpg', 'image/webp': '.webp' }[info.mimeType]!
-    const fileName = `${Date.now()}${ext}`
+    // `Date.now()` collided for two uploads of the same type in the same millisecond, and since deleting a
+    // comment now removes its file, one deletion could take the other comment's image with it.
+    const fileName = `${randomUUID()}${ext}`
     attachmentPath = path.join(uploadsDir, 'comments', fileName)
     attachmentMime = info.mimeType
     fs.mkdirSync(path.dirname(attachmentPath), { recursive: true })
@@ -169,7 +172,8 @@ export function handleCreateComment(
 export function handleDeleteComment(
   req: http.IncomingMessage,
   res: http.ServerResponse,
-  params: Record<string, string>
+  params: Record<string, string>,
+  uploadsDir: string
 ): void {
   const auth = requireAuth(req, res)
   if (!auth) return
@@ -186,6 +190,18 @@ export function handleDeleteComment(
     return json(res, 403, { error: 'Forbidden' })
   }
 
+  // The row takes its attachment rows with it (ON DELETE CASCADE), but not the file they point at: it
+  // would stay on disk and stay downloadable at its /uploads URL (#1370). Read the paths first, delete
+  // the row, then the files, as `deleteBuildsWithDependents` does.
+  const attachments = db
+    .prepare('SELECT file_path FROM comment_attachments WHERE comment_id = ?')
+    .all(params.id) as { file_path: string }[]
+
   db.prepare('DELETE FROM comments WHERE id = ?').run(params.id)
+  for (const attachment of attachments) {
+    // Resolved under this install's uploads directory, not the stored path: the data directory can move,
+    // and then the absolute path a row was written with points at a file that is no longer there.
+    unlinkSafe(path.join(uploadsDir, 'comments', path.basename(attachment.file_path)), 'comment attachment')
+  }
   json(res, 204, null)
 }

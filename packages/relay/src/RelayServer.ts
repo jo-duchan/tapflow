@@ -704,7 +704,7 @@ export class RelayServer {
     // comments
     this.router.get('/api/v1/comments', handleListComments)
     this.router.post('/api/v1/comments', (req, res) => handleCreateComment(req, res, u))
-    this.router.delete('/api/v1/comments/:id', handleDeleteComment)
+    this.router.delete('/api/v1/comments/:id', (req, res, params) => handleDeleteComment(req, res, params, u))
 
     // team
     this.router.get('/api/v1/team/members', handleListMembers)
