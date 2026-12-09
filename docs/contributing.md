@@ -1,21 +1,44 @@
+---
+title: Contributing
+description: Where the full contributing guide lives, how to pick an issue you can verify, the packages in the monorepo, and how to report a bug, request a feature or report a security vulnerability.
+---
+
 # Contributing
 
-Contributions are welcome. See [`CONTRIBUTING.md`](https://github.com/jo-duchan/tapflow/blob/main/CONTRIBUTING.md) in the repository for the full contributing guide — development setup, branch strategy, test principles, versioning, and commit conventions.
+Contributions are welcome. The full guide is [`CONTRIBUTING.md`](https://github.com/jo-duchan/tapflow/blob/main/CONTRIBUTING.md) in the repository. It covers development setup, claiming an issue, AI-assisted contributions, branches and releases, tests and commit messages, among other topics.
 
-## Project structure
+## Pick an issue {#pick-an-issue}
 
-```
+Look for issues labeled `good first issue` or `help wanted`. The labels also tell you what you need:
+
+- `requires: macOS`: the change has to be tested on a real simulator or emulator, so you need a Mac with Xcode or the Android SDK. A pull request that was not tested there is closed, even if the code looks right. Without that environment, you can still post what you found in the code or logs on the issue. A `good first issue` without this label needs only Node.js and pnpm.
+- `maintainers`: the issue needs a design decision or involves work already in progress, and maintainers handle it.
+
+Issues are not assigned in advance, and a comment saying you plan to work on one does not reserve it. To claim one, open a draft pull request or post what you found on the issue. See [Claiming an issue](https://github.com/jo-duchan/tapflow/blob/main/CONTRIBUTING.md#claiming-an-issue).
+
+## Project structure {#project-structure}
+
+```text
 packages/
-  agent-core/     ← shared DeviceAgent interface
-  ios-agent/      ← IOSAgent (macOS)
-  android-agent/  ← AndroidAgent (macOS)
-  relay/          ← relay server + REST API + SQLite
-  dashboard/      ← React SPA (served by relay)
-  cli/            ← tapflow CLI
-docs/             ← this documentation site (VitePress)
-playground/       ← local integration test environment
+  agent-core/       ← DeviceAgent interface and AgentRegistry, shared by the agents
+  protocol/         ← WebSocket message types between browser, relay and agents
+  relay/            ← relay server, REST API and SQLite
+  dashboard/        ← React dashboard, built into the relay (not published)
+  cli/              ← the tapflow CLI
+  ios-agent/        ← iOS simulator agent
+  android-agent/    ← Android emulator agent
+  audiotap-helper/  ← macOS audio helper (iOS sound capture, Android host mute)
+  mcp-server/       ← MCP server for AI agents
+  flow-runner/      ← replays YAML flows
+  test-utils/       ← helpers shared by tests (not published)
+docs/               ← this documentation site (VitePress)
+playground/         ← local integration test environment
 ```
 
-## Reporting bugs
+## Report a bug, request a feature {#reporting-bugs}
 
-Use the [Bug Report](https://github.com/jo-duchan/tapflow/issues/new?template=bug_report.yml) issue template. Include steps to reproduce, expected vs. actual behavior, and your environment (tapflow version, Node.js version, and Xcode version for iOS issues).
+Report a bug with the [Bug Report](https://github.com/jo-duchan/tapflow/issues/new?template=bug_report.yml) issue template. Include the steps to reproduce, the expected and actual behavior, and the environment details the template asks for.
+
+Propose a feature with the [Feature Request](https://github.com/jo-duchan/tapflow/issues/new?template=feature_request.yml) template. tapflow is self-hosted, and a proposal that routes app data or streams through an outside service is not accepted.
+
+Do not report a security vulnerability in a public issue. Report it privately, as [`SECURITY.md`](https://github.com/jo-duchan/tapflow/blob/main/SECURITY.md) describes.
