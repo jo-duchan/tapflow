@@ -265,6 +265,7 @@ describe('MCP Flow Capture', () => {
     const { body } = await h.json('capture_flow', { sessionId: 's1', name: 'l', secrets: [{ step: 4, name: 'APP_PASSWORD' }] })
     expect(body['verified']).toBe(true)
     expect(h.client.activity.mock.calls).toEqual([
+      ['s1', 'Verify: reset the device'],
       ['s1', 'step 1: clearState'],
       ['s1', 'step 2: launchApp'],
       ['s1', 'step 3: tapOn(id="login")'],
@@ -272,18 +273,23 @@ describe('MCP Flow Capture', () => {
       ['s1', 'step 5: inputText (secret)'],
     ])
     expect(JSON.stringify(h.client.activity.mock.calls)).not.toMatch(/qa@example\.com|hunter2/)
+    // The reset is named before it is sent, so what it clears is shown under the Verify.
+    expect(h.client.activity.mock.invocationCallOrder[0]).toBeLessThan(h.client.runReset.mock.invocationCallOrder[0]!)
   })
 
-  it('names the steps of a failed Verify up to the one that failed, and none of a Verify that never ran', async () => {
+  it('names the steps of a failed Verify up to the one that failed, and nothing of one refused before its reset', async () => {
     const h = harness()
     await h.call('connect_device', { sessionId: 's1', capture: true })
     // No build launched while capturing: refused before any reset.
     await h.call('tap', { sessionId: 's1', element: { id: 'login' } })
     expect((await h.call('capture_flow', { sessionId: 's1', name: 'l' })).isError).toBe(true)
+    expect(h.client.activity).not.toHaveBeenCalled()
+    // A reset that failed was still sent, so it is named, and no step follows it.
     await h.call('launch_app', { sessionId: 's1', buildId: 7 })
     h.client.runReset.mockResolvedValueOnce({ done: [], failed: ['app-data'] } as never)
     expect((await h.call('capture_flow', { sessionId: 's1', name: 'l' })).isError).toBe(true)
-    expect(h.client.activity).not.toHaveBeenCalled()
+    expect(h.client.activity.mock.calls.map((c) => c[1])).toEqual(['Verify: reset the device'])
+    h.client.activity.mockClear()
 
     await h.call('tap', { sessionId: 's1', element: { id: 'login' } })
     await h.call('tap', { sessionId: 's1', element: { id: 'forms' } })
@@ -291,7 +297,7 @@ describe('MCP Flow Capture', () => {
     h.client.tap.mockImplementationOnce(async () => { throw new Error('Input failed (malformed)') })
     const { body } = await h.json('capture_flow', { sessionId: 's1', name: 'l', from: 2 })
     expect(body['verified']).toBe(false)
-    expect(h.client.activity.mock.calls.map((c) => c[1])).toEqual(['step 1: clearState', 'step 2: launchApp', 'step 3: tapOn(id="login")'])
+    expect(h.client.activity.mock.calls.map((c) => c[1])).toEqual(['Verify: reset the device', 'step 1: clearState', 'step 2: launchApp', 'step 3: tapOn(id="login")'])
   })
 
   it('names a Verify\'s steps on the session it runs on, not the capture\'s', async () => {

@@ -46,6 +46,9 @@ const ELEMENT_WAIT_S = 5
  * through `type_text`, which reads the field first and keeps a password out of the file (CodeRabbit, #1248).
  */
 const CAPTURE_KEYS = new Set(['Enter', 'Return', 'Backspace', 'Delete', 'Escape', 'Tab', 'ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight', 'Home', 'End', 'PageUp', 'PageDown'])
+/** The first row a Verify shows its watchers: the reset it starts with. */
+const VERIFY_RESET_LABEL = 'Verify: reset the device'
+
 const CAPTURE_KEY_REFUSAL = 'while a capture is open, only keys that type no character are pressed; type text with type_text, so the capture can tell a password from plain text'
 
 function toEnvironmentError(e: unknown): unknown {
@@ -805,6 +808,9 @@ export function registerTools(server: McpServer, client: TapflowClient): void {
         if (c.buildId === undefined && made.flow.steps.some((st) => st.type === 'launchApp')) {
           return err('capture_flow: the flow launches the app, and no build was launched while capturing — launch it with launch_app first, so Verify knows which')
         }
+        // Named before it starts, so its watchers see the reset's clear-state under the Verify rather than under whatever
+        // the agent did last (#1400). Where the Verify ends is not marked: a label only opens a group.
+        client.activity(sessionId, VERIFY_RESET_LABEL)
         const reset = await client.runReset(sessionId, appId ? [appId] : [])
         // A reset that left something (Android's `pm clear` timing out reports `app-data` failed) may leave a sign-in a
         // replay passes on: not a start a CI run gets (CodeRabbit, #1248).
