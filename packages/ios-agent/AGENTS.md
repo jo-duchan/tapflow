@@ -129,7 +129,8 @@ check is what makes typing correct; the wait only makes it succeed more often:**
   and a silent read costs its 1.5 s deadline plus a `launchctl` check, so the two windows take about 9-11 s at worst,
   plus the pasteboard calls. On a loaded host a client can time out first and report its own timeout.
 - **An unconfirmed type travels as `input:type-error` with no reason**, which flow-runner reads as a refusal
-  (`channel-unavailable`). See the follow-up for what a capture's replay does with it.
+  (`channel-unavailable`). A capture's replay then sends a key-recorded step's keys, which types the text twice if the
+  paste lands late, and an MCP capture records the step as refused. Not fixed here.
 
 A paste that lands needs no settle time before the restore: the app has read the pasteboard. `PASTE_SETTLE_MS` (the section above) is
 for the unchecked cases.
