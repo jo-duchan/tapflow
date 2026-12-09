@@ -23,8 +23,10 @@ interface Group { id: number; at: number; label: string | null; actions: { id: n
  *
  * `live` is false once the watch is over: the log stays to be read, and no step is shown as still running.
  */
-export function AgentActivity({ actions, verifies = [], driver, live }: {
+export function AgentActivity({ actions, verifies = [], captured = false, driver, live }: {
   actions: WatchedAction[]
+  /** The holder has had a Flow Capture open: its actions are Test before any Verify too. */
+  captured?: boolean
   /** An MCP capture's Verifies (#1400). With any, the log is cut into the agent's own actions (Test) and each Verify. */
   verifies?: WatchedVerify[]
   driver: string
@@ -37,7 +39,7 @@ export function AgentActivity({ actions, verifies = [], driver, live }: {
   // Verify's result is what shows; one someone toggled stays as they left it.
   const [phaseOpen, setPhaseOpen] = useState<Record<string, boolean>>({})
   const follow = useFollowBottom<HTMLDivElement>([actions, verifies])
-  const cut = segments(actions, verifies)
+  const cut = segments(actions, verifies, captured)
   // `mayRun` is false inside a Verify that has ended: its last step is over even while it is still the latest one.
   const steps = (gs: Group[], mayRun = true) => gs.map((g) => g.label === null
     ? g.actions.map((a) => <li key={a.id}><ActionLine {...a} /></li>)
@@ -203,10 +205,10 @@ function YamlFile({ name, yaml }: { name: string; yaml: string }) {
         <FileCode aria-hidden="true" className="size-4 shrink-0 text-muted-foreground" />
         <span className="min-w-0 truncate font-mono" title={file}>{file}</span>
         <div className="ml-auto flex shrink-0 gap-2">
-          <Button size="sm" variant="outline" className="whitespace-nowrap" onClick={copy}>
+          <Button size="nav" variant="secondary" className="whitespace-nowrap" onClick={copy}>
             <Copy aria-hidden="true" className="size-4" />Copy YAML
           </Button>
-          <Button size="sm" variant="outline" className="whitespace-nowrap" onClick={download}>
+          <Button size="nav" variant="secondary" className="whitespace-nowrap" onClick={download}>
             <Download aria-hidden="true" className="size-4" />Download
           </Button>
         </div>

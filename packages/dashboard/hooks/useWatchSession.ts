@@ -41,6 +41,9 @@ export function useWatchSession(sessionId: string) {
   const [touch, setTouch] = useState<MachineTouch | null>(null)
   /** An MCP capture's Verifies (#1400), outside the 100-action cap: a passing one's YAML stays while the page is open. */
   const [verifies, setVerifies] = useState<WatchedVerify[]>([])
+  /** The holder has had a Flow Capture open while this page watched: its actions are Test from the first one. Kept once
+   *  set, so a capture that closes does not take apart the rows it made. */
+  const [captured, setCaptured] = useState(false)
   const nextId = useRef(0)
 
   const handleMessage = useCallback((msg: BrowserInbound) => {
@@ -56,7 +59,7 @@ export function useWatchSession(sessionId: string) {
       return
     }
     if ('sessionId' in msg && msg.sessionId !== undefined && msg.sessionId !== sessionId) return
-    if (msg.type === 'watch:started') setPhase({ kind: 'watching' })
+    if (msg.type === 'watch:started') { setPhase({ kind: 'watching' }); if (msg.capturing) setCaptured(true) }
     else if (msg.type === 'watch:refused') setPhase({ kind: 'refused', reason: msg.reason })
     else if (msg.type === 'watch:ended') { setPhase({ kind: 'ended', reason: msg.reason }); interruptOpen() }
     else if (msg.type === 'watch:holder-left') { setHolderLeft(true); interruptOpen() }
@@ -74,6 +77,7 @@ export function useWatchSession(sessionId: string) {
       // On this page's clock, not the relay's `at`: the motion is played from when the page learned of it.
       if (isMark(msg.action)) setTouch(touchOfAction(entry.id, msg.action, performance.now()))
     }
+    else if (msg.type === 'watch:capturing') { if (msg.capturing) setCaptured(true) }
     else if (msg.type === 'watch:capture-phase') {
       const id = nextId.current++
       setVerifies((prev) => applyPhase(prev, msg.phase, id, msg.at))
@@ -109,5 +113,5 @@ export function useWatchSession(sessionId: string) {
     return () => clearInterval(id)
   }, [connected, send, sessionId])
 
-  return { phase, device, chrome, postures, deviceReady, holderLeft, agentAway, connected, binaryFrameHandlerRef, actions, verifies, touch }
+  return { phase, device, chrome, postures, deviceReady, holderLeft, agentAway, connected, binaryFrameHandlerRef, actions, verifies, captured, touch }
 }

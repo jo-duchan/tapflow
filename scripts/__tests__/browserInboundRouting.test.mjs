@@ -434,7 +434,7 @@ describe('browser-inbound routing matches the protocol union', () => {
       'session:agent-away': 'sessionId',
       'session:rebound': 'capabilities sessionId',
       error: 'message reason sessionId',
-      'watch:started': 'sessionId',
+      'watch:started': 'capturing? sessionId',
       'watch:refused': 'message reason sessionId',
       'watch:holder-left': 'sessionId',
       'watch:ended': 'reason sessionId',
@@ -442,6 +442,8 @@ describe('browser-inbound routing matches the protocol union', () => {
       'watch:action': 'action at sessionId',
       // #1400: an MCP holder's Verify start and end, passed on as the holder sent it.
       'watch:capture-phase': 'at phase sessionId',
+      // #1400: whether the MCP holder has a capture open, as it changes.
+      'watch:capturing': 'capturing sessionId',
       // L6a: the relay answers an MCP holder's `capture:observe` itself, and passes back what the agent observed for
       // a touch that holder sent.
       'capture:observe-done': 'observing requestId sessionId',

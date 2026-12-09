@@ -69,8 +69,9 @@ describe('inbound disposition', () => {
     // 32 by the next count, 36 with the four `watch:*` replies, 37 with `watch:action` (A2), and 38 with
     // `device:boot-waiting` (L2). 40 with the lease pair (S5), which the dashboard never asks for. 42 with the
     // keyboard-set pair (#1135), 44 with the run-reset pair (#1139). 45 adds `app:log`, 46 `app:log:run`. 49 with
-    // MCP Flow Capture's observation (L6a), which only an MCP holder is ever sent. 50 with `watch:capture-phase` (#1400).
-    expect(table_entries.size).toBe(50)
+    // MCP Flow Capture's observation (L6a), which only an MCP holder is ever sent. 50 with `watch:capture-phase` (#1400), 51 with
+    // `watch:capturing`.
+    expect(table_entries.size).toBe(51)
   })
 
   it('every entry is exactly one of at / ignored', () => {

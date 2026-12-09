@@ -417,6 +417,42 @@ describe('session watchers', () => {
       expect(w.actions()).toEqual([{ kind: 'label', label: 'step 1: launchApp' }])
     })
 
+    // The page sets the holder's actions apart as Test from the first one only if it knows a capture is open, and a
+    // person opens the watch link after connect_device opened it: so the relay says so at the start, and on each change.
+    it('says a capture is open when the watch starts, and when it opens or closes', async () => {
+      const observe = async (mcp: WebSocket, sessionId: string, on: boolean) => {
+        mcp.send(JSON.stringify({ type: 'capture:observe', sessionId, requestId: `o-${on}`, payload: { on } }))
+        await waitForType(mcp, 'capture:observe-done')
+      }
+      const { sessionId } = await registerAgent('mac', ['capture-observe'])
+      const mcp = await socket('mcp1')
+      await join(mcp, sessionId, 'mcp')
+      await observe(mcp, sessionId, true)
+      const late = await socket(undefined, 1)
+      late.send(JSON.stringify({ type: 'watch:start', sessionId }))
+      expect(await waitForType(late, 'watch:started')).toMatchObject({ capturing: true })
+      const told = waitForType(late, 'watch:capturing')
+      await observe(mcp, sessionId, false)
+      expect(await told).toMatchObject({ capturing: false })
+
+      const w = await watched(['capture-observe'])
+      const opened = waitForType(w.viewer, 'watch:capturing')
+      await observe(w.mcp, w.sessionId, true)
+      expect(await opened).toMatchObject({ sessionId: w.sessionId, capturing: true })
+      // Armed again by the same holder is no change, and says nothing.
+      await observe(w.mcp, w.sessionId, true)
+      await w.settled()
+      expect(w.raw.filter((r) => r.includes('"watch:capturing"'))).toHaveLength(1)
+    })
+
+    it('does not say a capture is open for an agent that cannot observe one', async () => {
+      const w = await watched()
+      w.mcp.send(JSON.stringify({ type: 'capture:observe', sessionId: w.sessionId, requestId: 'o', payload: { on: true } }))
+      await waitForType(w.mcp, 'capture:observe-done')
+      await w.settled()
+      expect(w.raw.some((r) => r.includes('"watch:capturing"'))).toBe(false)
+    })
+
     it('drops a YAML over the cap and keeps the end that carried it', async () => {
       const w = await watched()
       w.send({ type: 'session:capture-phase', phase: { kind: 'verify-end', attempt: 2, result: 'passed', yaml: 'x'.repeat(CAPTURE_YAML_MAX + 1) } })

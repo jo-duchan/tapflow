@@ -10,8 +10,12 @@ const kinds = (v: WatchedVerify[], a: WatchedAction[]) =>
   segments(a, v)!.map((s) => `${s.kind}:${s.actions.map((x) => x.id).join(',')}`)
 
 describe('segments', () => {
-  it('is null with no Verify, so the page draws as before', () => {
+  it('is null with no Verify and no capture, so the page draws as before', () => {
     expect(segments(acts(0, 1), [])).toBeNull()
+  })
+
+  it('is one Test while a capture has been open and no Verify has run', () => {
+    expect(segments(acts(0, 1), [], true)).toEqual([{ kind: 'test', key: 'test-first', actions: acts(0, 1).reverse(), beforeVerify: false }])
   })
 
   it('opens a new Test for what the agent does after a Verify', () => {

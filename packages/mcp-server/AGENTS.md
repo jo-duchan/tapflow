@@ -81,7 +81,9 @@ before** it saw focused, each tree read, a `run_flow` as one block of the agent'
   the repository it goes into. The relay passes it to watchers and stores nothing, so it lasts as long as the page. The
   failure's reason is never the thrown error's text or a step's `name`, which can carry values: it is `activityLabel`, the reset's failed item names, or a fixed phrase.
   The end is sent from `finally`, but a dropped socket still loses it, so the dashboard closes an open Verify itself.
-  A Verify on another session is told to both, the capture's own with `on`. A reset that failed is not counted as a
+  A Verify on another session is told to both, the capture's own with `on`. Whether a capture is open is told to watchers by
+  the relay, not by this server, from its own `session.observe` (`watch:capturing`): a person opens the watch link after
+  `connect_device` returned it, so anything this server said then would have reached nobody. A reset that failed is not counted as a
   try, so the next start shows the same number: `attempt` keeps the tool's meaning.
 - **The two tools are listed in every session**, not added once a capture opens: `tools/list_changed` is off by default
   in Codex and unreliable in Cursor (their docs and issue trackers, 2026-11-26), so a capture there would have had nothing to call. They cost

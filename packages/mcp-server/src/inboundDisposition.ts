@@ -134,6 +134,7 @@ export const INBOUND_DISPOSITION = {
   'watch:ended': { ignored: 'Sent only to a watching socket; this client never watches.' },
   'watch:action': { ignored: 'Sent only to a watching socket; this client never watches.' },
   'watch:capture-phase': { ignored: 'Sent only to a watching socket; this client never watches.' },
+  'watch:capturing': { ignored: 'Sent only to a watching socket; this client never watches.' },
   'capture:observe-done': { settles: 'observe' },
   'capture:observe-error': { settles: 'observe' },
   'capture:observation': {

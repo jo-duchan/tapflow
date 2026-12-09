@@ -191,8 +191,9 @@ describe('protocol message interfaces', () => {
     // session's holder. 106 adds the app log watch: `AppLogsWatch`, `AppLogsUnwatch` (relay → agent) and `AppLogRun`, a
     // run boundary in a watch's stream. 110 with MCP Flow Capture's observation (L6a): `CaptureObserve` (browser →
     // relay → agent), and the relay's `CaptureObserveDone`, `CaptureObserveError` and `CaptureObservation`. 112 with an MCP capture's Verify
-    // phases (#1400): `SessionCapturePhase` (holder → relay) and `WatchCapturePhase` (relay → watchers).
-    expect(messages.size).toBe(112)
+    // phases (#1400): `SessionCapturePhase` (holder → relay) and `WatchCapturePhase` (relay → watchers). 113 with
+    // `WatchCapturing`, whether a capture is open.
+    expect(messages.size).toBe(113)
     // `InputKey` predates L1 and has always been named; it must be in here too.
     expect(messages.has('InputKey')).toBe(true)
   })

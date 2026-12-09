@@ -50,14 +50,15 @@ export type Segment =
   | { kind: 'verify'; key: string; verify: WatchedVerify; actions: WatchedAction[] }
 
 /**
- * The log cut into Test and Verify stretches, oldest first. `null` when no Verify is known: the page then shows the
- * actions as it always has, which is also what a session with no capture, or an older MCP server, gets.
+ * The log cut into Test and Verify stretches, oldest first. `null` when no capture is known (`captured` false and no
+ * Verify): the page then shows the actions as it always has, which is also what a session with no capture gets. An
+ * older relay sends no `captured`, so its page groups from the first Verify.
  *
  * An action belongs to the Verify whose start and end it falls between; any other is the agent's own. A Verify seen
  * only by its end holds no actions, since where it began is not known.
  */
-export function segments(actions: WatchedAction[], verifies: WatchedVerify[]): Segment[] | null {
-  if (verifies.length === 0) return null
+export function segments(actions: WatchedAction[], verifies: WatchedVerify[], captured = false): Segment[] | null {
+  if (verifies.length === 0 && !captured) return null
   const oldestFirst = [...actions].reverse()
   const inside = (v: WatchedVerify, id: number) => v.start !== undefined && id > v.start.id && (v.end === undefined || id < v.end.id)
   const out: Segment[] = []

@@ -250,6 +250,26 @@ describe('the watch page\'s capture phases', () => {
     expect(screen.getByText('Tap at 50%, 50%')).toBeTruthy()
   })
 
+  it('sets the agent\'s actions apart as Test from the first one while a capture is open', async () => {
+    renderAt('/automation/sessions/sess-a')
+    await deliver({ type: 'watch:started', sessionId: 'sess-a', capturing: true })
+    await action({ kind: 'tap', x: 0.5, y: 0.5 })
+    const test = screen.getByRole('button', { name: /^Test/ })
+    expect(test.getAttribute('aria-expanded')).toBe('true')
+    expect(within(document.getElementById(test.getAttribute('aria-controls')!)!).getByText('Tap at 50%, 50%')).toBeTruthy()
+  })
+
+  it('starts the Test when a capture opens mid-watch, and keeps it when the capture closes', async () => {
+    renderAt('/automation/sessions/sess-a')
+    await deliver({ type: 'watch:started', sessionId: 'sess-a', capturing: false })
+    await action({ kind: 'tap', x: 0.5, y: 0.5 })
+    expect(screen.queryByRole('button', { name: /^Test/ })).toBeNull()
+    await deliver({ type: 'watch:capturing', sessionId: 'sess-a', capturing: true })
+    expect(screen.getByRole('button', { name: /^Test/ })).toBeTruthy()
+    await deliver({ type: 'watch:capturing', sessionId: 'sess-a', capturing: false })
+    expect(screen.getByRole('button', { name: /^Test/ })).toBeTruthy()
+  })
+
   it('folds the agent\'s own actions into Test, and puts the Verify\'s steps and result under it', async () => {
     await passedVerify()
     const test = screen.getByRole('button', { name: /^Test/ })

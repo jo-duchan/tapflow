@@ -1656,6 +1656,10 @@ export type WatchRefusal =
 export interface WatchStarted {
   type: 'watch:started'
   sessionId: string
+  /** The MCP holder has a Flow Capture open (#1400), so the page can set its actions apart as Test from the first one.
+   *  Absent from an older relay, and false for an agent that cannot observe a capture's touches. Changes after this
+   *  arrive as `watch:capturing`. */
+  capturing?: boolean
 }
 
 export interface WatchRefused extends SessionScoped {
@@ -1750,6 +1754,13 @@ export type CapturePhase =
     yamlOmitted?: 'too-large'
   }
 
+/** The MCP holder opened or closed a Flow Capture (#1400), told to the session's watchers as it changes. */
+export interface WatchCapturing {
+  type: 'watch:capturing'
+  sessionId: string
+  capturing: boolean
+}
+
 /** A capture phase as the relay passes it on to a watcher. */
 export interface WatchCapturePhase {
   type: 'watch:capture-phase'
@@ -1831,6 +1842,7 @@ export type RelayToBrowser =
   | WatchEnded
   | WatchAction
   | WatchCapturePhase
+  | WatchCapturing
   | CaptureObserveDone
   | CaptureObserveError
   | CaptureObservation

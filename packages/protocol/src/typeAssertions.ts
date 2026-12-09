@@ -27,7 +27,7 @@ import type {
   CaptureObserve, CaptureObserveDone, CaptureObserveError, CaptureObservation,
   NetworkRequestState,
   InputPosture, DevicePostures,
-  WatchStart, WatchStop, WatchStarted, WatchRefused, WatchHolderLeft, WatchEnded, WatchAction, SessionActivity, WatchCapturePhase, SessionCapturePhase,
+  WatchStart, WatchStop, WatchStarted, WatchRefused, WatchHolderLeft, WatchEnded, WatchAction, SessionActivity, WatchCapturePhase, WatchCapturing, SessionCapturePhase,
 } from './index.js'
 
 // ── must NOT compile ─────────────────────────────────────────────────────────
@@ -258,6 +258,7 @@ export const _WatchEnded: WatchEnded['type'] = 'watch:ended'
 export const _WatchAction: WatchAction['type'] = 'watch:action'
 export const _SessionActivity: SessionActivity['type'] = 'session:activity'
 export const _WatchCapturePhase: WatchCapturePhase['type'] = 'watch:capture-phase'
+export const _WatchCapturing: WatchCapturing['type'] = 'watch:capturing'
 export const _SessionCapturePhase: SessionCapturePhase['type'] = 'session:capture-phase'
 
 // ── membership: what a browser may send, and what an agent produces, do not overlap ──────────────
