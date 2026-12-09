@@ -70,12 +70,27 @@ function runMigrations(): void {
 export function hashStoredTokens(d: Database.Database = getDb()): void {
   const name = '025_hash_invite_and_reset_tokens'
   if (d.prepare('SELECT 1 FROM _migrations WHERE name = ?').get(name)) return
+  let rewritten = 0
   d.transaction(() => {
     for (const table of ['invitations', 'password_reset_tokens']) {
       const rows = d.prepare(`SELECT id, token FROM ${table}`).all() as { id: number; token: string }[]
       const update = d.prepare(`UPDATE ${table} SET token = ? WHERE id = ?`)
       for (const row of rows) update.run(hashToken(row.token), row.id)
+      rewritten += rows.length
     }
     d.prepare('INSERT INTO _migrations (name) VALUES (?)').run(name)
   })()
+  if (rewritten === 0) return
+
+  // The rewrite lands in the WAL first, and the database file keeps the pages the raw tokens were on
+  // until a checkpoint copies them across. A copy of that file taken before one would still hold a
+  // token that accepts an invitation or resets a password, so the checkpoint is part of this step and
+  // a checkpoint that could not finish stops startup rather than leave them there (#1378).
+  const [{ busy }] = d.pragma('wal_checkpoint(TRUNCATE)') as { busy: number }[]
+  if (busy) {
+    throw new PlatformError(
+      'WAL checkpoint did not complete after hashing the stored invitation and reset tokens; ' +
+      'old token values may remain in the database file. Close any other connection to the database and start the relay again.',
+    )
+  }
 }
