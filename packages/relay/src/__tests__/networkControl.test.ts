@@ -32,7 +32,7 @@ describe('network control relay routing (#607)', () => {
   })
 
   beforeEach(async () => {
-    server = new RelayServer({ port: 0 })
+    server = new RelayServer({ port: 0, listenHost: '127.0.0.1' })
     await server.start()
     port = (server.address() as { port: number }).port
   })
@@ -40,7 +40,7 @@ describe('network control relay routing (#607)', () => {
   afterEach(async () => { await server.stop() })
 
   async function setup(capabilities: string[] = ['network-control']) {
-    const agent = new WebSocket(`ws://localhost:${port}`)
+    const agent = new WebSocket(`ws://127.0.0.1:${port}`)
     await waitForOpen(agent)
     agent.send(JSON.stringify({
       type: 'agent:register', platform: 'ios', agentName: 'net-1', capabilities,
@@ -49,7 +49,7 @@ describe('network control relay routing (#607)', () => {
     const reply = await waitForType<AgentRegistered>(agent, 'agent:registered')
     const sessionId = reply.registeredSessions[0]!.sessionId
 
-    const browser = new WebSocket(`ws://localhost:${port}`)
+    const browser = new WebSocket(`ws://127.0.0.1:${port}`)
     await waitForOpen(browser)
     browser.send(JSON.stringify({ type: 'session:start', sessionId }))
     await waitForType(browser, 'session:joined')
@@ -92,14 +92,14 @@ describe('network control relay routing (#607)', () => {
   // a capability it does not know must reach a viewer that does, or an older relay would hide a
   // feature a newer agent and dashboard both have.
   it('passes a capability it does not know through to the viewer', async () => {
-    const agent = new WebSocket(`ws://localhost:${port}`)
+    const agent = new WebSocket(`ws://127.0.0.1:${port}`)
     await waitForOpen(agent)
     agent.send(JSON.stringify({
       type: 'agent:register', platform: 'ios', agentName: 'net-future', capabilities: ['network-control', 'future-capability'],
       devices: [{ id: 'dev-1', name: 'iPhone', platform: 'ios', status: 'booted' }],
     }))
     const reply = await waitForType<AgentRegistered>(agent, 'agent:registered')
-    const browser = new WebSocket(`ws://localhost:${port}`)
+    const browser = new WebSocket(`ws://127.0.0.1:${port}`)
     await waitForOpen(browser)
     browser.send(JSON.stringify({ type: 'session:start', sessionId: reply.registeredSessions[0]!.sessionId }))
     const joined = await waitForType<SessionJoined>(browser, 'session:joined')
@@ -154,7 +154,7 @@ describe('network control relay routing (#607)', () => {
   it('refuses a network:set from a client that does not hold the session', async () => {
     const { agent, browser, sessionId } = await setup()
 
-    const intruder = new WebSocket(`ws://localhost:${port}?client=someone-else`)
+    const intruder = new WebSocket(`ws://127.0.0.1:${port}?client=someone-else`)
     await waitForOpen(intruder)
     intruder.send(JSON.stringify(setMsg(sessionId, 'rq-3', true)))
 
@@ -178,7 +178,7 @@ describe('network control relay routing (#607)', () => {
   it('another agent cannot push network:state into someone else\'s session', async () => {
     const { agent, browser, sessionId } = await setup()
 
-    const rogue = new WebSocket(`ws://localhost:${port}`)
+    const rogue = new WebSocket(`ws://127.0.0.1:${port}`)
     await waitForOpen(rogue)
     rogue.send(JSON.stringify({
       type: 'agent:register', platform: 'ios', agentName: 'net-2',
@@ -265,7 +265,7 @@ describe('network control relay routing (#607)', () => {
     const { agent, browser, sessionId } = await setup(['clipboard', 'network-control'])
     browser.close()
 
-    const b2 = new WebSocket(`ws://localhost:${port}`)
+    const b2 = new WebSocket(`ws://127.0.0.1:${port}`)
     await waitForOpen(b2)
     b2.send(JSON.stringify({ type: 'session:start', sessionId }))
     const joined = await waitForType<SessionJoined>(b2, 'session:joined')
@@ -279,7 +279,7 @@ describe('network control relay routing (#607)', () => {
     const { agent, browser, sessionId } = await setup(['clipboard'])
     browser.close()
 
-    const b2 = new WebSocket(`ws://localhost:${port}`)
+    const b2 = new WebSocket(`ws://127.0.0.1:${port}`)
     await waitForOpen(b2)
     b2.send(JSON.stringify({ type: 'session:start', sessionId }))
     const joined = await waitForType<SessionJoined>(b2, 'session:joined')

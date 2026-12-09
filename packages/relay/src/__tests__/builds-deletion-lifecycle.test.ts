@@ -180,7 +180,7 @@ describe('builds deletion lifecycle: HTTP endpoints', () => {
   beforeEach(async () => {
     buildId = insertAppAndBuild('/tmp/http.zip')
     uploadsDir = fs.mkdtempSync(path.join(os.tmpdir(), 'tapflow-da-up-'))
-    server = new RelayServer({ port: 0, uploadsDir })
+    server = new RelayServer({ port: 0, listenHost: '127.0.0.1', uploadsDir })
     await server.start()
     port = (server.address() as { port: number }).port
   })

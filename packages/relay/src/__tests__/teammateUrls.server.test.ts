@@ -62,7 +62,7 @@ function mailedHref(): string {
 }
 
 async function withServer(tunnel: TunnelRuntime | undefined, run: (port: number) => Promise<void>) {
-  const server = new RelayServer({ port: 0, ...(tunnel !== undefined ? { tunnel } : {}) })
+  const server = new RelayServer({ port: 0, listenHost: '127.0.0.1', ...(tunnel !== undefined ? { tunnel } : {}) })
   await server.start()
   try {
     await run((server.address() as { port: number }).port)
@@ -205,7 +205,7 @@ describe('teammate-facing URLs from the relay', () => {
       agentUrlWarning?: 'container-without-relay-url'
     }
     const hostInfo = async (port: number): Promise<HostInfo> => {
-      const res = await fetch(`http://localhost:${port}/api/v1/relay/host`, { headers: { cookie: cookie() } })
+      const res = await fetch(`http://127.0.0.1:${port}/api/v1/relay/host`, { headers: { cookie: cookie() } })
       expect(res.status).toBe(200)
       return await res.json() as HostInfo
     }

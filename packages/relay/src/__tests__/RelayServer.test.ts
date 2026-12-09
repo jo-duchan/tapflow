@@ -45,7 +45,7 @@ describe('RelayServer', () => {
   })
 
   beforeEach(async () => {
-    server = new RelayServer({ port: 0 })
+    server = new RelayServer({ port: 0, listenHost: '127.0.0.1' })
     await server.start()
     port = (server.address() as { port: number }).port
   })
@@ -55,7 +55,7 @@ describe('RelayServer', () => {
   })
 
   it('accepts WebSocket connections', async () => {
-    const ws = new WebSocket(`ws://localhost:${port}`)
+    const ws = new WebSocket(`ws://127.0.0.1:${port}`)
     await waitForOpen(ws)
     expect(ws.readyState).toBe(WebSocket.OPEN)
     ws.close()
@@ -63,7 +63,7 @@ describe('RelayServer', () => {
 
   it('registers an agent with devices and returns registeredSessions', async () => {
     const devices = [{ id: 'devA', name: 'iPhone A', platform: 'ios', status: 'shutdown' }]
-    const ws = new WebSocket(`ws://localhost:${port}`)
+    const ws = new WebSocket(`ws://127.0.0.1:${port}`)
     await waitForOpen(ws)
     ws.send(JSON.stringify({ type: 'agent:register', platform: 'ios', agentName: 'RelayServer-1', devices }))
     const msg = await waitForMessage<AgentRegistered>(ws)
@@ -79,7 +79,7 @@ describe('RelayServer', () => {
       { id: 'devA', name: 'iPhone A', platform: 'ios', status: 'shutdown' },
       { id: 'devB', name: 'iPhone B', platform: 'ios', status: 'shutdown' },
     ]
-    const ws = new WebSocket(`ws://localhost:${port}`)
+    const ws = new WebSocket(`ws://127.0.0.1:${port}`)
     await waitForOpen(ws)
     ws.send(JSON.stringify({ type: 'agent:register', platform: 'ios', agentName: 'RelayServer-1', devices }))
     const msg = await waitForMessage<AgentRegistered>(ws)
@@ -92,14 +92,14 @@ describe('RelayServer', () => {
   it('re-register from the same agent (hostname+platform) evicts the stale socket — one card, not a duplicate', async () => {
     const devices = [{ id: 'devA', name: 'iPhone A', platform: 'ios', status: 'shutdown' }]
 
-    const agent1 = new WebSocket(`ws://localhost:${port}`)
+    const agent1 = new WebSocket(`ws://127.0.0.1:${port}`)
     await waitForOpen(agent1)
     agent1.send(JSON.stringify({ type: 'agent:register', agentId: 'uuid-1', agentName: 'MyMac', platform: 'ios', devices }))
     await waitForType<AgentRegistered>(agent1, 'agent:registered')
     const agent1Closed = new Promise<void>((resolve) => agent1.on('close', () => resolve()))
 
     // Unclean reconnect: a fresh socket from the same Mac before the old socket's close fires.
-    const agent2 = new WebSocket(`ws://localhost:${port}`)
+    const agent2 = new WebSocket(`ws://127.0.0.1:${port}`)
     await waitForOpen(agent2)
     agent2.send(JSON.stringify({ type: 'agent:register', agentId: 'uuid-1', agentName: 'MyMac', platform: 'ios', devices }))
     await waitForType<AgentRegistered>(agent2, 'agent:registered')
@@ -107,7 +107,7 @@ describe('RelayServer', () => {
     // The relay terminates the stale socket.
     await agent1Closed
 
-    const browser = new WebSocket(`ws://localhost:${port}`)
+    const browser = new WebSocket(`ws://127.0.0.1:${port}`)
     await waitForOpen(browser)
     browser.send(JSON.stringify({ type: 'agents:list' }))
     const listed = await waitForType<AgentsListed>(browser, 'agents:listed')
@@ -118,17 +118,17 @@ describe('RelayServer', () => {
   })
 
   it('keeps iOS and Android agents on the same Mac as separate cards', async () => {
-    const iosAgent = new WebSocket(`ws://localhost:${port}`)
+    const iosAgent = new WebSocket(`ws://127.0.0.1:${port}`)
     await waitForOpen(iosAgent)
     iosAgent.send(JSON.stringify({ type: 'agent:register', agentId: 'uuid-mac', agentName: 'MyMac', platform: 'ios', devices: [{ id: 'i1', name: 'iPhone', platform: 'ios', status: 'shutdown' }] }))
     await waitForType<AgentRegistered>(iosAgent, 'agent:registered')
 
-    const androidAgent = new WebSocket(`ws://localhost:${port}`)
+    const androidAgent = new WebSocket(`ws://127.0.0.1:${port}`)
     await waitForOpen(androidAgent)
     androidAgent.send(JSON.stringify({ type: 'agent:register', agentId: 'uuid-mac', agentName: 'MyMac', platform: 'android', devices: [{ id: 'a1', name: 'Pixel', platform: 'android', status: 'shutdown' }] }))
     await waitForType<AgentRegistered>(androidAgent, 'agent:registered')
 
-    const browser = new WebSocket(`ws://localhost:${port}`)
+    const browser = new WebSocket(`ws://127.0.0.1:${port}`)
     await waitForOpen(browser)
     browser.send(JSON.stringify({ type: 'agents:list' }))
     const listed = await waitForType<AgentsListed>(browser, 'agents:listed')
@@ -142,17 +142,17 @@ describe('RelayServer', () => {
   it('does not evict a different Mac that shares a hostname (distinct machine ids → two cards)', async () => {
     const devices = [{ id: 'devA', name: 'iPhone A', platform: 'ios', status: 'shutdown' }]
 
-    const macA = new WebSocket(`ws://localhost:${port}`)
+    const macA = new WebSocket(`ws://127.0.0.1:${port}`)
     await waitForOpen(macA)
     macA.send(JSON.stringify({ type: 'agent:register', agentId: 'uuid-A', agentName: 'DupName', platform: 'ios', devices }))
     await waitForType<AgentRegistered>(macA, 'agent:registered')
 
-    const macB = new WebSocket(`ws://localhost:${port}`)
+    const macB = new WebSocket(`ws://127.0.0.1:${port}`)
     await waitForOpen(macB)
     macB.send(JSON.stringify({ type: 'agent:register', agentId: 'uuid-B', agentName: 'DupName', platform: 'ios', devices }))
     await waitForType<AgentRegistered>(macB, 'agent:registered')
 
-    const browser = new WebSocket(`ws://localhost:${port}`)
+    const browser = new WebSocket(`ws://127.0.0.1:${port}`)
     await waitForOpen(browser)
     browser.send(JSON.stringify({ type: 'agents:list' }))
     const listed = await waitForType<AgentsListed>(browser, 'agents:listed')
@@ -165,13 +165,13 @@ describe('RelayServer', () => {
 
   it('allows a browser to join a device session', async () => {
     const devices = [{ id: 'devA', name: 'iPhone A', platform: 'ios', status: 'shutdown' }]
-    const agent = new WebSocket(`ws://localhost:${port}`)
+    const agent = new WebSocket(`ws://127.0.0.1:${port}`)
     await waitForOpen(agent)
     agent.send(JSON.stringify({ type: 'agent:register', platform: 'ios', agentName: 'RelayServer-2', devices }))
     const { registeredSessions } = await waitForMessage<AgentRegistered>(agent)
     const sessionId = registeredSessions[0]!.sessionId
 
-    const browser = new WebSocket(`ws://localhost:${port}`)
+    const browser = new WebSocket(`ws://127.0.0.1:${port}`)
     await waitForOpen(browser)
     browser.send(JSON.stringify({ type: 'session:start', sessionId }))
     const msg = await waitForMessage(browser)
@@ -198,7 +198,7 @@ describe('RelayServer', () => {
     // Forced with a spy rather than left unpinned. A mutation confirmed the gap: replacing this exit's address
     // with a literal passed all 619 relay tests, and an address no test can hold is one that will drift.
     const devices = [{ id: 'devA', name: 'iPhone A', platform: 'ios', status: 'shutdown' }]
-    const agent = new WebSocket(`ws://localhost:${port}`)
+    const agent = new WebSocket(`ws://127.0.0.1:${port}`)
     await waitForOpen(agent)
     agent.send(JSON.stringify({ type: 'agent:register', platform: 'ios', agentName: 'RelayServer-3', devices }))
     const { registeredSessions } = await waitForMessage<AgentRegistered>(agent)
@@ -207,7 +207,7 @@ describe('RelayServer', () => {
     const sessions = (server as unknown as { sessions: { join(id: string, ws: WebSocket): void } }).sessions
     const join = vi.spyOn(sessions, 'join').mockImplementation(() => { throw new Error('unforeseen') })
     try {
-      const browser = new WebSocket(`ws://localhost:${port}`)
+      const browser = new WebSocket(`ws://127.0.0.1:${port}`)
       await waitForOpen(browser)
       browser.send(JSON.stringify({ type: 'session:start', sessionId }))
       const msg = await waitForMessage(browser)
@@ -224,7 +224,7 @@ describe('RelayServer', () => {
   })
 
   it('returns error when joining a non-existent session', async () => {
-    const browser = new WebSocket(`ws://localhost:${port}`)
+    const browser = new WebSocket(`ws://127.0.0.1:${port}`)
     await waitForOpen(browser)
     browser.send(JSON.stringify({ type: 'session:start', sessionId: 'bad-id' }))
     const msg = await waitForMessage(browser)
@@ -239,18 +239,18 @@ describe('RelayServer', () => {
 
   it('returns error when a second browser tries to join a busy session', async () => {
     const devices = [{ id: 'devA', name: 'iPhone A', platform: 'ios', status: 'shutdown' }]
-    const agent = new WebSocket(`ws://localhost:${port}`)
+    const agent = new WebSocket(`ws://127.0.0.1:${port}`)
     await waitForOpen(agent)
     agent.send(JSON.stringify({ type: 'agent:register', platform: 'ios', agentName: 'RelayServer-4', devices }))
     const { registeredSessions } = await waitForMessage<AgentRegistered>(agent)
     const sessionId = registeredSessions[0]!.sessionId
 
-    const browser1 = new WebSocket(`ws://localhost:${port}`)
+    const browser1 = new WebSocket(`ws://127.0.0.1:${port}`)
     await waitForOpen(browser1)
     browser1.send(JSON.stringify({ type: 'session:start', sessionId }))
     await waitForMessage(browser1) // session:joined
 
-    const browser2 = new WebSocket(`ws://localhost:${port}`)
+    const browser2 = new WebSocket(`ws://127.0.0.1:${port}`)
     await waitForOpen(browser2)
     browser2.send(JSON.stringify({ type: 'session:start', sessionId }))
     const msg = await waitForMessage(browser2)
@@ -274,20 +274,20 @@ describe('RelayServer', () => {
       { id: 'devA', name: 'iPhone A', platform: 'ios', status: 'shutdown' },
       { id: 'devB', name: 'iPhone B', platform: 'ios', status: 'shutdown' },
     ]
-    const agent = new WebSocket(`ws://localhost:${port}`)
+    const agent = new WebSocket(`ws://127.0.0.1:${port}`)
     await waitForOpen(agent)
     agent.send(JSON.stringify({ type: 'agent:register', platform: 'ios', agentName: 'RelayServer-5', devices }))
     const { registeredSessions } = await waitForMessage<AgentRegistered>(agent)
     const sessionA = registeredSessions.find((s) => s.deviceId === 'devA')!.sessionId
     const sessionB = registeredSessions.find((s) => s.deviceId === 'devB')!.sessionId
 
-    const browserA = new WebSocket(`ws://localhost:${port}`)
+    const browserA = new WebSocket(`ws://127.0.0.1:${port}`)
     await waitForOpen(browserA)
     browserA.send(JSON.stringify({ type: 'session:start', sessionId: sessionA }))
     const msgA = await waitForMessage(browserA)
     expect(msgA.type).toBe('session:joined')
 
-    const browserB = new WebSocket(`ws://localhost:${port}`)
+    const browserB = new WebSocket(`ws://127.0.0.1:${port}`)
     await waitForOpen(browserB)
     browserB.send(JSON.stringify({ type: 'session:start', sessionId: sessionB }))
     const msgB = await waitForMessage(browserB)
@@ -302,18 +302,18 @@ describe('RelayServer', () => {
     // Its own server with a near-zero hold: the session now outlives its agent's socket while the
     // relay waits for that agent to come back, and the default window is far longer than any test
     // should sit through. The notice itself is unchanged — only when it arrives.
-    const shortServer = new RelayServer({ port: 0, agentGraceMs: 20 })
+    const shortServer = new RelayServer({ port: 0, listenHost: '127.0.0.1', agentGraceMs: 20 })
     try {
       await shortServer.start()
       const shortPort = (shortServer.address() as { port: number }).port
       const devices = [{ id: 'devA', name: 'iPhone A', platform: 'ios', status: 'shutdown' }]
-      const agent = new WebSocket(`ws://localhost:${shortPort}`)
+      const agent = new WebSocket(`ws://127.0.0.1:${shortPort}`)
       await waitForOpen(agent)
       agent.send(JSON.stringify({ type: 'agent:register', platform: 'ios', agentName: 'RelayServer-6', devices }))
       const { registeredSessions } = await waitForMessage<AgentRegistered>(agent)
       const sessionId = registeredSessions[0]!.sessionId
 
-      const browser = new WebSocket(`ws://localhost:${shortPort}`)
+      const browser = new WebSocket(`ws://127.0.0.1:${shortPort}`)
       await waitForOpen(browser)
       browser.send(JSON.stringify({ type: 'session:start', sessionId }))
       await waitForType<SessionJoined>(browser, 'session:joined')
@@ -335,7 +335,7 @@ describe('RelayServer', () => {
 
   it('handles an agent disconnect with no viewer attached', async () => {
     const devices = [{ id: 'devSolo', name: 'iPhone Solo', platform: 'ios', status: 'shutdown' }]
-    const agent = new WebSocket(`ws://localhost:${port}`)
+    const agent = new WebSocket(`ws://127.0.0.1:${port}`)
     await waitForOpen(agent)
     agent.send(JSON.stringify({ type: 'agent:register', platform: 'ios', agentName: 'RelayServer-7', devices }))
     await waitForMessage(agent)
@@ -351,7 +351,7 @@ describe('RelayServer', () => {
     // rather than throw — proven by it still answering, and by the device no longer being offered.
     // Not the same as the session being gone: it is held for a returning agent (#426) and merely
     // left out of the list, since nobody can pick it while its agent is away.
-    const probe = new WebSocket(`ws://localhost:${port}`)
+    const probe = new WebSocket(`ws://127.0.0.1:${port}`)
     await waitForOpen(probe)
     probe.send(JSON.stringify({ type: 'agents:list' }))
     const listed = await waitForType<AgentsListed>(probe, 'agents:listed')
@@ -364,13 +364,13 @@ describe('RelayServer', () => {
 
   it('routes input:touch:start from browser to agent', async () => {
     const devices = [{ id: 'devA', name: 'iPhone A', platform: 'ios', status: 'shutdown' }]
-    const agent = new WebSocket(`ws://localhost:${port}`)
+    const agent = new WebSocket(`ws://127.0.0.1:${port}`)
     await waitForOpen(agent)
     agent.send(JSON.stringify({ type: 'agent:register', platform: 'ios', agentName: 'RelayServer-8', devices }))
     const { registeredSessions } = await waitForMessage<AgentRegistered>(agent)
     const sessionId = registeredSessions[0]!.sessionId
 
-    const browser = new WebSocket(`ws://localhost:${port}`)
+    const browser = new WebSocket(`ws://127.0.0.1:${port}`)
     await waitForOpen(browser)
     browser.send(JSON.stringify({ type: 'session:start', sessionId }))
     await waitForMessage(browser)
@@ -392,13 +392,13 @@ describe('RelayServer', () => {
   // Mutation: forward `{ type, sessionId }` for input:rotate.
   it('routes input:rotate to the agent with its target', async () => {
     const devices = [{ id: 'devA', name: 'iPhone A', platform: 'ios', status: 'shutdown' }]
-    const agent = new WebSocket(`ws://localhost:${port}`)
+    const agent = new WebSocket(`ws://127.0.0.1:${port}`)
     await waitForOpen(agent)
     agent.send(JSON.stringify({ type: 'agent:register', platform: 'ios', agentName: 'RelayServer-910', devices }))
     const { registeredSessions } = await waitForMessage<AgentRegistered>(agent)
     const sessionId = registeredSessions[0]!.sessionId
 
-    const browser = new WebSocket(`ws://localhost:${port}`)
+    const browser = new WebSocket(`ws://127.0.0.1:${port}`)
     await waitForOpen(browser)
     browser.send(JSON.stringify({ type: 'session:start', sessionId }))
     await waitForMessage(browser)
@@ -418,14 +418,14 @@ describe('RelayServer', () => {
       { id: 'devA', name: 'iPhone A', platform: 'ios', status: 'shutdown' },
       { id: 'devB', name: 'iPhone B', platform: 'ios', status: 'shutdown' },
     ]
-    const agent = new WebSocket(`ws://localhost:${port}`)
+    const agent = new WebSocket(`ws://127.0.0.1:${port}`)
     await waitForOpen(agent)
     agent.send(JSON.stringify({ type: 'agent:register', platform: 'ios', agentName: 'RelayServer-9', devices }))
     const { registeredSessions } = await waitForMessage<AgentRegistered>(agent)
     const sessionA = registeredSessions.find((s) => s.deviceId === 'devA')!.sessionId
     const sessionB = registeredSessions.find((s) => s.deviceId === 'devB')!.sessionId
 
-    const browserA = new WebSocket(`ws://localhost:${port}`)
+    const browserA = new WebSocket(`ws://127.0.0.1:${port}`)
     await waitForOpen(browserA)
     browserA.send(JSON.stringify({ type: 'session:start', sessionId: sessionA }))
     await waitForMessage(browserA)
@@ -437,7 +437,7 @@ describe('RelayServer', () => {
     expect(touch.sessionId).toBe(sessionA)  // carries sessionA, not sessionB
 
     // A touch for sessionB should also route correctly when browser B joins
-    const browserB = new WebSocket(`ws://localhost:${port}`)
+    const browserB = new WebSocket(`ws://127.0.0.1:${port}`)
     await waitForOpen(browserB)
     browserB.send(JSON.stringify({ type: 'session:start', sessionId: sessionB }))
     await waitForMessage(browserB)
@@ -454,13 +454,13 @@ describe('RelayServer', () => {
 
   it('routes device:boot from browser to agent', async () => {
     const devices = [{ id: 'devA', name: 'iPhone A', platform: 'ios', status: 'shutdown' }]
-    const agent = new WebSocket(`ws://localhost:${port}`)
+    const agent = new WebSocket(`ws://127.0.0.1:${port}`)
     await waitForOpen(agent)
     agent.send(JSON.stringify({ type: 'agent:register', platform: 'ios', agentName: 'RelayServer-10', devices }))
     const { registeredSessions } = await waitForMessage<AgentRegistered>(agent)
     const sessionId = registeredSessions[0]!.sessionId
 
-    const browser = new WebSocket(`ws://localhost:${port}`)
+    const browser = new WebSocket(`ws://127.0.0.1:${port}`)
     await waitForOpen(browser)
     browser.send(JSON.stringify({ type: 'session:start', sessionId }))
     await waitForMessage(browser)
@@ -477,13 +477,13 @@ describe('RelayServer', () => {
 
   it('routes device:booting and device:ready from agent to browser', async () => {
     const devices = [{ id: 'devA', name: 'iPhone A', platform: 'ios', status: 'shutdown' }]
-    const agent = new WebSocket(`ws://localhost:${port}`)
+    const agent = new WebSocket(`ws://127.0.0.1:${port}`)
     await waitForOpen(agent)
     agent.send(JSON.stringify({ type: 'agent:register', platform: 'ios', agentName: 'RelayServer-11', devices }))
     const { registeredSessions } = await waitForMessage<AgentRegistered>(agent)
     const sessionId = registeredSessions[0]!.sessionId
 
-    const browser = new WebSocket(`ws://localhost:${port}`)
+    const browser = new WebSocket(`ws://127.0.0.1:${port}`)
     await waitForOpen(browser)
     browser.send(JSON.stringify({ type: 'session:start', sessionId }))
     await waitForMessage(browser)
@@ -505,20 +505,20 @@ describe('RelayServer', () => {
 
   it('registers a stream socket and forwards binary frames to browser', async () => {
     const devices = [{ id: 'devA', name: 'iPhone A', platform: 'ios', status: 'shutdown' }]
-    const agent = new WebSocket(`ws://localhost:${port}`)
+    const agent = new WebSocket(`ws://127.0.0.1:${port}`)
     await waitForOpen(agent)
     agent.send(JSON.stringify({ type: 'agent:register', platform: 'ios', agentName: 'RelayServer-12', devices }))
     const { registeredSessions } = await waitForMessage<AgentRegistered>(agent)
     const sessionId = registeredSessions[0]!.sessionId
 
-    const browser = new WebSocket(`ws://localhost:${port}`)
+    const browser = new WebSocket(`ws://127.0.0.1:${port}`)
     browser.binaryType = 'nodebuffer'
     await waitForOpen(browser)
     browser.send(JSON.stringify({ type: 'session:start', sessionId }))
     await waitForMessage(browser) // session:joined
 
     // Stream WS connects and registers
-    const streamWs = new WebSocket(`ws://localhost:${port}`)
+    const streamWs = new WebSocket(`ws://127.0.0.1:${port}`)
     await waitForOpen(streamWs)
     streamWs.send(JSON.stringify({ type: 'stream:register', sessionId }))
     const ack = await waitForMessage(streamWs)
@@ -540,19 +540,19 @@ describe('RelayServer', () => {
 
   it('relay patches relayedAt in TFFE envelope frames and forwards to browser', async () => {
     const devices = [{ id: 'devA', name: 'iPhone A', platform: 'ios', status: 'shutdown' }]
-    const agent = new WebSocket(`ws://localhost:${port}`)
+    const agent = new WebSocket(`ws://127.0.0.1:${port}`)
     await waitForOpen(agent)
     agent.send(JSON.stringify({ type: 'agent:register', platform: 'ios', agentName: 'RelayServer-13', devices }))
     const { registeredSessions } = await waitForMessage<AgentRegistered>(agent)
     const sessionId = registeredSessions[0]!.sessionId
 
-    const browser = new WebSocket(`ws://localhost:${port}`)
+    const browser = new WebSocket(`ws://127.0.0.1:${port}`)
     browser.binaryType = 'nodebuffer'
     await waitForOpen(browser)
     browser.send(JSON.stringify({ type: 'session:start', sessionId }))
     await waitForMessage(browser) // session:joined
 
-    const streamWs = new WebSocket(`ws://localhost:${port}`)
+    const streamWs = new WebSocket(`ws://127.0.0.1:${port}`)
     await waitForOpen(streamWs)
     streamWs.send(JSON.stringify({ type: 'stream:register', sessionId }))
     await waitForMessage(streamWs) // stream:registered
@@ -582,19 +582,19 @@ describe('RelayServer', () => {
 
   it('relay forwards CODEC_AUDIO frames to browser (audio routing, relayedAt patched)', async () => {
     const devices = [{ id: 'devA', name: 'iPhone A', platform: 'ios', status: 'shutdown' }]
-    const agent = new WebSocket(`ws://localhost:${port}`)
+    const agent = new WebSocket(`ws://127.0.0.1:${port}`)
     await waitForOpen(agent)
     agent.send(JSON.stringify({ type: 'agent:register', platform: 'ios', agentName: 'RelayServer-14', devices }))
     const { registeredSessions } = await waitForMessage<AgentRegistered>(agent)
     const sessionId = registeredSessions[0]!.sessionId
 
-    const browser = new WebSocket(`ws://localhost:${port}`)
+    const browser = new WebSocket(`ws://127.0.0.1:${port}`)
     browser.binaryType = 'nodebuffer'
     await waitForOpen(browser)
     browser.send(JSON.stringify({ type: 'session:start', sessionId }))
     await waitForMessage(browser) // session:joined
 
-    const streamWs = new WebSocket(`ws://localhost:${port}`)
+    const streamWs = new WebSocket(`ws://127.0.0.1:${port}`)
     await waitForOpen(streamWs)
     streamWs.send(JSON.stringify({ type: 'stream:register', sessionId }))
     await waitForMessage(streamWs) // stream:registered
@@ -624,19 +624,19 @@ describe('RelayServer', () => {
 
   it('relay forwards plain (non-envelope) binary frames unchanged', async () => {
     const devices = [{ id: 'devA', name: 'iPhone A', platform: 'ios', status: 'shutdown' }]
-    const agent = new WebSocket(`ws://localhost:${port}`)
+    const agent = new WebSocket(`ws://127.0.0.1:${port}`)
     await waitForOpen(agent)
     agent.send(JSON.stringify({ type: 'agent:register', platform: 'ios', agentName: 'RelayServer-15', devices }))
     const { registeredSessions } = await waitForMessage<AgentRegistered>(agent)
     const sessionId = registeredSessions[0]!.sessionId
 
-    const browser = new WebSocket(`ws://localhost:${port}`)
+    const browser = new WebSocket(`ws://127.0.0.1:${port}`)
     browser.binaryType = 'nodebuffer'
     await waitForOpen(browser)
     browser.send(JSON.stringify({ type: 'session:start', sessionId }))
     await waitForMessage(browser) // session:joined
 
-    const streamWs = new WebSocket(`ws://localhost:${port}`)
+    const streamWs = new WebSocket(`ws://127.0.0.1:${port}`)
     await waitForOpen(streamWs)
     streamWs.send(JSON.stringify({ type: 'stream:register', sessionId }))
     await waitForMessage(streamWs) // stream:registered
@@ -659,27 +659,27 @@ describe('RelayServer', () => {
       { id: 'devA', name: 'iPhone A', platform: 'ios', status: 'shutdown' },
       { id: 'devB', name: 'iPhone B', platform: 'ios', status: 'shutdown' },
     ]
-    const agent = new WebSocket(`ws://localhost:${port}`)
+    const agent = new WebSocket(`ws://127.0.0.1:${port}`)
     await waitForOpen(agent)
     agent.send(JSON.stringify({ type: 'agent:register', platform: 'ios', agentName: 'RelayServer-16', devices }))
     const { registeredSessions } = await waitForMessage<AgentRegistered>(agent)
     const sessionA = registeredSessions.find((s) => s.deviceId === 'devA')!.sessionId
     const sessionB = registeredSessions.find((s) => s.deviceId === 'devB')!.sessionId
 
-    const browserA = new WebSocket(`ws://localhost:${port}`)
+    const browserA = new WebSocket(`ws://127.0.0.1:${port}`)
     browserA.binaryType = 'nodebuffer'
     await waitForOpen(browserA)
     browserA.send(JSON.stringify({ type: 'session:start', sessionId: sessionA }))
     await waitForMessage(browserA)
 
-    const browserB = new WebSocket(`ws://localhost:${port}`)
+    const browserB = new WebSocket(`ws://127.0.0.1:${port}`)
     browserB.binaryType = 'nodebuffer'
     await waitForOpen(browserB)
     browserB.send(JSON.stringify({ type: 'session:start', sessionId: sessionB }))
     await waitForMessage(browserB)
 
     // Stream WS for devA
-    const streamA = new WebSocket(`ws://localhost:${port}`)
+    const streamA = new WebSocket(`ws://127.0.0.1:${port}`)
     await waitForOpen(streamA)
     streamA.send(JSON.stringify({ type: 'stream:register', sessionId: sessionA }))
     await waitForMessage(streamA) // stream:registered
@@ -707,25 +707,25 @@ describe('RelayServer', () => {
 
   it('wsBackpressureBytes: 0 → binary frames are never forwarded to browser', async () => {
     // Use a fresh server with threshold=0 so bufferedAmount(0) >= threshold(0) is always true
-    const strictServer = new RelayServer({ port: 0, wsBackpressureBytes: 0 })
+    const strictServer = new RelayServer({ port: 0, listenHost: '127.0.0.1', wsBackpressureBytes: 0 })
     await strictServer.start()
     const strictPort = (strictServer.address() as { port: number }).port
 
     try {
       const devices = [{ id: 'devA', name: 'iPhone A', platform: 'ios', status: 'shutdown' }]
-      const agent = new WebSocket(`ws://localhost:${strictPort}`)
+      const agent = new WebSocket(`ws://127.0.0.1:${strictPort}`)
       await waitForOpen(agent)
       agent.send(JSON.stringify({ type: 'agent:register', platform: 'ios', agentName: 'RelayServer-17', devices }))
       const { registeredSessions } = await waitForMessage<AgentRegistered>(agent)
       const sessionId = registeredSessions[0]!.sessionId
 
-      const browser = new WebSocket(`ws://localhost:${strictPort}`)
+      const browser = new WebSocket(`ws://127.0.0.1:${strictPort}`)
       browser.binaryType = 'nodebuffer'
       await waitForOpen(browser)
       browser.send(JSON.stringify({ type: 'session:start', sessionId }))
       await waitForMessage(browser) // session:joined
 
-      const streamWs = new WebSocket(`ws://localhost:${strictPort}`)
+      const streamWs = new WebSocket(`ws://127.0.0.1:${strictPort}`)
       await waitForOpen(streamWs)
       streamWs.send(JSON.stringify({ type: 'stream:register', sessionId }))
       await waitForMessage(streamWs) // stream:registered
@@ -753,12 +753,12 @@ describe('RelayServer', () => {
       { id: 'devA', name: 'iPhone A', platform: 'ios', status: 'shutdown' },
       { id: 'devB', name: 'iPhone B', platform: 'ios', status: 'shutdown' },
     ]
-    const agent = new WebSocket(`ws://localhost:${port}`)
+    const agent = new WebSocket(`ws://127.0.0.1:${port}`)
     await waitForOpen(agent)
     agent.send(JSON.stringify({ type: 'agent:register', platform: 'ios', agentName: 'MyMac', devices }))
     await waitForMessage(agent)
 
-    const browser = new WebSocket(`ws://localhost:${port}`)
+    const browser = new WebSocket(`ws://127.0.0.1:${port}`)
     await waitForOpen(browser)
     browser.send(JSON.stringify({ type: 'agents:list' }))
     const msg = await waitForMessage<AgentsListed>(browser)
@@ -777,18 +777,18 @@ describe('RelayServer', () => {
 
   it('agents:listed shows busy=true after browser joins a device session', async () => {
     const devices = [{ id: 'devA', name: 'iPhone A', platform: 'ios', status: 'shutdown' }]
-    const agent = new WebSocket(`ws://localhost:${port}`)
+    const agent = new WebSocket(`ws://127.0.0.1:${port}`)
     await waitForOpen(agent)
     agent.send(JSON.stringify({ type: 'agent:register', platform: 'ios', agentName: 'RelayServer-18', devices }))
     const { registeredSessions } = await waitForMessage<AgentRegistered>(agent)
     const sessionId = registeredSessions[0]!.sessionId
 
-    const browser = new WebSocket(`ws://localhost:${port}`)
+    const browser = new WebSocket(`ws://127.0.0.1:${port}`)
     await waitForOpen(browser)
     browser.send(JSON.stringify({ type: 'session:start', sessionId }))
     await waitForMessage(browser) // session:joined
 
-    const observer = new WebSocket(`ws://localhost:${port}`)
+    const observer = new WebSocket(`ws://127.0.0.1:${port}`)
     await waitForOpen(observer)
     observer.send(JSON.stringify({ type: 'agents:list' }))
     const listed = await waitForMessage<AgentsListed>(observer)
@@ -804,13 +804,13 @@ describe('RelayServer', () => {
       { id: 'devA', name: 'A', platform: 'ios', status: 'shutdown' },
       { id: 'devB', name: 'B', platform: 'ios', status: 'shutdown' },
     ]
-    const agent = new WebSocket(`ws://localhost:${port}`)
+    const agent = new WebSocket(`ws://127.0.0.1:${port}`)
     await waitForOpen(agent)
     agent.send(JSON.stringify({ type: 'agent:register', platform: 'ios', agentName: 'RelayServer-19', devices }))
     await waitForMessage(agent)
     agent.close()
 
-    const observer = new WebSocket(`ws://localhost:${port}`)
+    const observer = new WebSocket(`ws://127.0.0.1:${port}`)
     await waitForOpen(observer)
     await vi.waitFor(async () => {
       observer.send(JSON.stringify({ type: 'agents:list' }))
@@ -821,7 +821,7 @@ describe('RelayServer', () => {
   })
 
   it('agent:resources is reflected in agents:listed', async () => {
-    const agent = new WebSocket(`ws://localhost:${port}`)
+    const agent = new WebSocket(`ws://127.0.0.1:${port}`)
     await waitForOpen(agent)
     agent.send(JSON.stringify({ type: 'agent:register', platform: 'ios', agentName: 'Mac1', devices: [{ id: 'd1', name: 'iPhone', platform: 'ios', status: 'shutdown' }] }))
     await waitForMessage(agent)
@@ -831,7 +831,7 @@ describe('RelayServer', () => {
       resources: { cpuPercent: 25, memUsedMB: 4096, memTotalMB: 16384, slotsAvailable: 2, slotsTotal: 3, reportedAt: 1000 },
     }))
 
-    const observer = new WebSocket(`ws://localhost:${port}`)
+    const observer = new WebSocket(`ws://127.0.0.1:${port}`)
     await waitForOpen(observer)
     await vi.waitFor(async () => {
       observer.send(JSON.stringify({ type: 'agents:list' }))
@@ -845,7 +845,7 @@ describe('RelayServer', () => {
   })
 
   it('agent resources are cleared after agent disconnects', async () => {
-    const agent = new WebSocket(`ws://localhost:${port}`)
+    const agent = new WebSocket(`ws://127.0.0.1:${port}`)
     await waitForOpen(agent)
     agent.send(JSON.stringify({ type: 'agent:register', platform: 'ios', agentName: 'Mac1', devices: [{ id: 'd1', name: 'iPhone', platform: 'ios', status: 'shutdown' }] }))
     await waitForMessage(agent)
@@ -855,7 +855,7 @@ describe('RelayServer', () => {
     }))
     agent.close()
 
-    const observer = new WebSocket(`ws://localhost:${port}`)
+    const observer = new WebSocket(`ws://127.0.0.1:${port}`)
     await waitForOpen(observer)
     await vi.waitFor(async () => {
       observer.send(JSON.stringify({ type: 'agents:list' }))
@@ -868,7 +868,7 @@ describe('RelayServer', () => {
 
   describe('mock-agent — 다중 agent 등록·자원 보고', () => {
     it('두 mock agent가 독립적으로 등록되어 agents:listed에 각각 표시됨', async () => {
-      const agentA = new WebSocket(`ws://localhost:${port}`)
+      const agentA = new WebSocket(`ws://127.0.0.1:${port}`)
       await waitForOpen(agentA)
       agentA.send(JSON.stringify({
         type: 'agent:register', platform: 'ios',
@@ -880,7 +880,7 @@ describe('RelayServer', () => {
       }))
       await waitForMessage(agentA)
 
-      const agentB = new WebSocket(`ws://localhost:${port}`)
+      const agentB = new WebSocket(`ws://127.0.0.1:${port}`)
       await waitForOpen(agentB)
       agentB.send(JSON.stringify({
         type: 'agent:register', platform: 'ios',
@@ -889,7 +889,7 @@ describe('RelayServer', () => {
       }))
       await waitForMessage(agentB)
 
-      const observer = new WebSocket(`ws://localhost:${port}`)
+      const observer = new WebSocket(`ws://127.0.0.1:${port}`)
       await waitForOpen(observer)
       observer.send(JSON.stringify({ type: 'agents:list' }))
       const listed = await waitForMessage<AgentsListed>(observer)
@@ -907,19 +907,19 @@ describe('RelayServer', () => {
     })
 
     it('각 agent의 resources가 agents:listed에 독립적으로 반영됨', async () => {
-      const agentA = new WebSocket(`ws://localhost:${port}`)
+      const agentA = new WebSocket(`ws://127.0.0.1:${port}`)
       await waitForOpen(agentA)
       agentA.send(JSON.stringify({ type: 'agent:register', platform: 'ios', agentName: 'Mac-A', devices: [{ id: 'a1', name: 'iPhone', platform: 'ios', status: 'shutdown' }] }))
       await waitForMessage(agentA)
       agentA.send(JSON.stringify({ type: 'agent:resources', resources: { cpuPercent: 30, memUsedMB: 4000, memTotalMB: 16000, slotsAvailable: 1, slotsTotal: 1, reportedAt: 1000 } }))
 
-      const agentB = new WebSocket(`ws://localhost:${port}`)
+      const agentB = new WebSocket(`ws://127.0.0.1:${port}`)
       await waitForOpen(agentB)
       agentB.send(JSON.stringify({ type: 'agent:register', platform: 'ios', agentName: 'Mac-B', devices: [{ id: 'b1', name: 'iPhone', platform: 'ios', status: 'shutdown' }] }))
       await waitForMessage(agentB)
       agentB.send(JSON.stringify({ type: 'agent:resources', resources: { cpuPercent: 70, memUsedMB: 12000, memTotalMB: 16000, slotsAvailable: 1, slotsTotal: 1, reportedAt: 1000 } }))
 
-      const observer = new WebSocket(`ws://localhost:${port}`)
+      const observer = new WebSocket(`ws://127.0.0.1:${port}`)
       await waitForOpen(observer)
       await vi.waitFor(async () => {
         observer.send(JSON.stringify({ type: 'agents:list' }))
@@ -937,19 +937,19 @@ describe('RelayServer', () => {
     })
 
     it('한 agent 종료 시 해당 agent 세션만 제거됨', async () => {
-      const agentA = new WebSocket(`ws://localhost:${port}`)
+      const agentA = new WebSocket(`ws://127.0.0.1:${port}`)
       await waitForOpen(agentA)
       agentA.send(JSON.stringify({ type: 'agent:register', platform: 'ios', agentName: 'Mac-A', devices: [{ id: 'a1', name: 'iPhone', platform: 'ios', status: 'shutdown' }] }))
       await waitForMessage(agentA)
 
-      const agentB = new WebSocket(`ws://localhost:${port}`)
+      const agentB = new WebSocket(`ws://127.0.0.1:${port}`)
       await waitForOpen(agentB)
       agentB.send(JSON.stringify({ type: 'agent:register', platform: 'ios', agentName: 'Mac-B', devices: [{ id: 'b1', name: 'iPhone', platform: 'ios', status: 'shutdown' }] }))
       await waitForMessage(agentB)
 
       agentA.close()
 
-      const observer = new WebSocket(`ws://localhost:${port}`)
+      const observer = new WebSocket(`ws://127.0.0.1:${port}`)
       await waitForOpen(observer)
       await vi.waitFor(async () => {
         observer.send(JSON.stringify({ type: 'agents:list' }))
@@ -965,18 +965,18 @@ describe('RelayServer', () => {
   })
 
   it('browser disconnect starts idle timer — agent receives device:shutdown after timeout', async () => {
-    const shortServer = new RelayServer({ port: 0, idleTimeoutMs: 20 })
+    const shortServer = new RelayServer({ port: 0, listenHost: '127.0.0.1', idleTimeoutMs: 20 })
     try {
       await shortServer.start()
       const shortPort = (shortServer.address() as { port: number }).port
 
-      const agent = new WebSocket(`ws://localhost:${shortPort}`)
+      const agent = new WebSocket(`ws://127.0.0.1:${shortPort}`)
       await waitForOpen(agent)
       agent.send(JSON.stringify({ type: 'agent:register', platform: 'ios', agentName: 'RelayServer-20', devices: [{ id: 'devA', name: 'A', platform: 'ios', status: 'shutdown' }] }))
       const { registeredSessions } = await waitForMessage<AgentRegistered>(agent)
       const sessionId = registeredSessions[0]!.sessionId
 
-      const browser = new WebSocket(`ws://localhost:${shortPort}`)
+      const browser = new WebSocket(`ws://127.0.0.1:${shortPort}`)
       await waitForOpen(browser)
       browser.send(JSON.stringify({ type: 'session:start', sessionId }))
       await waitForMessage(browser) // session:joined
@@ -995,18 +995,18 @@ describe('RelayServer', () => {
   })
 
   it('browser reconnect before timeout cancels shutdown', async () => {
-    const shortServer = new RelayServer({ port: 0, idleTimeoutMs: 200 })
+    const shortServer = new RelayServer({ port: 0, listenHost: '127.0.0.1', idleTimeoutMs: 200 })
     try {
       await shortServer.start()
       const shortPort = (shortServer.address() as { port: number }).port
 
-      const agent = new WebSocket(`ws://localhost:${shortPort}`)
+      const agent = new WebSocket(`ws://127.0.0.1:${shortPort}`)
       await waitForOpen(agent)
       agent.send(JSON.stringify({ type: 'agent:register', platform: 'ios', agentName: 'RelayServer-21', devices: [{ id: 'devA', name: 'A', platform: 'ios', status: 'shutdown' }] }))
       const { registeredSessions } = await waitForMessage<AgentRegistered>(agent)
       const sessionId = registeredSessions[0]!.sessionId
 
-      const browser = new WebSocket(`ws://localhost:${shortPort}`)
+      const browser = new WebSocket(`ws://127.0.0.1:${shortPort}`)
       await waitForOpen(browser)
       browser.send(JSON.stringify({ type: 'session:start', sessionId }))
       await waitForMessage(browser)
@@ -1015,7 +1015,7 @@ describe('RelayServer', () => {
       // yield to event loop so relay receives close event and sets idle timer
       await new Promise<void>((r) => setImmediate(r))
 
-      const browser2 = new WebSocket(`ws://localhost:${shortPort}`)
+      const browser2 = new WebSocket(`ws://127.0.0.1:${shortPort}`)
       await waitForOpen(browser2)
       browser2.send(JSON.stringify({ type: 'session:start', sessionId }))
       await waitForMessage(browser2) // session:joined — relay cancels idle timer
@@ -1040,18 +1040,18 @@ describe('RelayServer', () => {
   })
 
   it('idle timeout after agent already disconnected — no error thrown', async () => {
-    const shortServer = new RelayServer({ port: 0, idleTimeoutMs: 20 })
+    const shortServer = new RelayServer({ port: 0, listenHost: '127.0.0.1', idleTimeoutMs: 20 })
     try {
       await shortServer.start()
       const shortPort = (shortServer.address() as { port: number }).port
 
-      const agent = new WebSocket(`ws://localhost:${shortPort}`)
+      const agent = new WebSocket(`ws://127.0.0.1:${shortPort}`)
       await waitForOpen(agent)
       agent.send(JSON.stringify({ type: 'agent:register', platform: 'ios', agentName: 'RelayServer-22', devices: [{ id: 'devA', name: 'A', platform: 'ios', status: 'shutdown' }] }))
       const { registeredSessions } = await waitForMessage<AgentRegistered>(agent)
       const sessionId = registeredSessions[0]!.sessionId
 
-      const browser = new WebSocket(`ws://localhost:${shortPort}`)
+      const browser = new WebSocket(`ws://127.0.0.1:${shortPort}`)
       await waitForOpen(browser)
       browser.send(JSON.stringify({ type: 'session:start', sessionId }))
       await waitForMessage(browser)
@@ -1068,13 +1068,13 @@ describe('RelayServer', () => {
 
   it('replays device:ready on reconnect when device is already booted', async () => {
     const devices = [{ id: 'devA', name: 'iPhone A', platform: 'ios', status: 'shutdown' }]
-    const agent = new WebSocket(`ws://localhost:${port}`)
+    const agent = new WebSocket(`ws://127.0.0.1:${port}`)
     await waitForOpen(agent)
     agent.send(JSON.stringify({ type: 'agent:register', platform: 'ios', agentName: 'RelayServer-23', devices }))
     const { registeredSessions } = await waitForMessage<AgentRegistered>(agent)
     const sessionId = registeredSessions[0]!.sessionId
 
-    const browser = new WebSocket(`ws://localhost:${port}`)
+    const browser = new WebSocket(`ws://127.0.0.1:${port}`)
     await waitForOpen(browser)
     browser.send(JSON.stringify({ type: 'session:start', sessionId }))
     await waitForMessage(browser) // session:joined
@@ -1086,7 +1086,7 @@ describe('RelayServer', () => {
     browser.close()
     // Poll until relay has cleared browser from session (busy=false)
     // so the replay logic correctly re-sends device:ready to browser2
-    const tmpObs = new WebSocket(`ws://localhost:${port}`)
+    const tmpObs = new WebSocket(`ws://127.0.0.1:${port}`)
     await waitForOpen(tmpObs)
     await vi.waitFor(async () => {
       tmpObs.send(JSON.stringify({ type: 'agents:list' }))
@@ -1096,7 +1096,7 @@ describe('RelayServer', () => {
     tmpObs.close()
 
     // Browser reconnects — set up both listeners before sending to avoid race
-    const browser2 = new WebSocket(`ws://localhost:${port}`)
+    const browser2 = new WebSocket(`ws://127.0.0.1:${port}`)
     await waitForOpen(browser2)
     const joinedPromise = waitForType<SessionJoined>(browser2, 'session:joined')
     const readyPromise = waitForType<DeviceReady>(browser2, 'device:ready')
@@ -1110,13 +1110,13 @@ describe('RelayServer', () => {
 
   it('routes open-url from browser to agent', async () => {
     const devices = [{ id: 'devA', name: 'iPhone A', platform: 'ios', status: 'booted' }]
-    const agent = new WebSocket(`ws://localhost:${port}`)
+    const agent = new WebSocket(`ws://127.0.0.1:${port}`)
     await waitForOpen(agent)
     agent.send(JSON.stringify({ type: 'agent:register', platform: 'ios', agentName: 'RelayServer-24', devices }))
     const { registeredSessions } = await waitForMessage<AgentRegistered>(agent)
     const sessionId = registeredSessions[0]!.sessionId
 
-    const browser = new WebSocket(`ws://localhost:${port}`)
+    const browser = new WebSocket(`ws://127.0.0.1:${port}`)
     await waitForOpen(browser)
     browser.send(JSON.stringify({ type: 'session:start', sessionId }))
     await waitForMessage(browser)
@@ -1141,7 +1141,7 @@ describe('RelayServer', () => {
   // about: a session for an already-running simulator looked ready before the agent touched it.
   it('requests an IDR from the agent when a browser joins a streaming session', async () => {
     const devices = [{ id: 'devA', name: 'iPhone A', platform: 'ios', status: 'booted' }]
-    const agent = new WebSocket(`ws://localhost:${port}`)
+    const agent = new WebSocket(`ws://127.0.0.1:${port}`)
     await waitForOpen(agent)
     agent.send(JSON.stringify({ type: 'agent:register', platform: 'ios', agentName: 'RelayServer-25', devices }))
     const { registeredSessions } = await waitForMessage<AgentRegistered>(agent)
@@ -1155,7 +1155,7 @@ describe('RelayServer', () => {
     await listed
 
     const idrPromise = waitForType<StreamRequestIdr>(agent, 'stream:request-idr')
-    const browser = new WebSocket(`ws://localhost:${port}`)
+    const browser = new WebSocket(`ws://127.0.0.1:${port}`)
     await waitForOpen(browser)
     browser.send(JSON.stringify({ type: 'session:start', sessionId }))
     const idr = await idrPromise
@@ -1167,13 +1167,13 @@ describe('RelayServer', () => {
 
   it('routes open-url:done from agent to browser', async () => {
     const devices = [{ id: 'devA', name: 'iPhone A', platform: 'ios', status: 'booted' }]
-    const agent = new WebSocket(`ws://localhost:${port}`)
+    const agent = new WebSocket(`ws://127.0.0.1:${port}`)
     await waitForOpen(agent)
     agent.send(JSON.stringify({ type: 'agent:register', platform: 'ios', agentName: 'RelayServer-26', devices }))
     const { registeredSessions } = await waitForMessage<AgentRegistered>(agent)
     const sessionId = registeredSessions[0]!.sessionId
 
-    const browser = new WebSocket(`ws://localhost:${port}`)
+    const browser = new WebSocket(`ws://127.0.0.1:${port}`)
     await waitForOpen(browser)
     browser.send(JSON.stringify({ type: 'session:start', sessionId }))
     await waitForMessage(browser)
@@ -1189,13 +1189,13 @@ describe('RelayServer', () => {
 
   it('routes open-url:error from agent to browser', async () => {
     const devices = [{ id: 'devA', name: 'iPhone A', platform: 'ios', status: 'booted' }]
-    const agent = new WebSocket(`ws://localhost:${port}`)
+    const agent = new WebSocket(`ws://127.0.0.1:${port}`)
     await waitForOpen(agent)
     agent.send(JSON.stringify({ type: 'agent:register', platform: 'ios', agentName: 'RelayServer-27', devices }))
     const { registeredSessions } = await waitForMessage<AgentRegistered>(agent)
     const sessionId = registeredSessions[0]!.sessionId
 
-    const browser = new WebSocket(`ws://localhost:${port}`)
+    const browser = new WebSocket(`ws://127.0.0.1:${port}`)
     await waitForOpen(browser)
     browser.send(JSON.stringify({ type: 'session:start', sessionId }))
     await waitForMessage(browser)
@@ -1211,7 +1211,7 @@ describe('RelayServer', () => {
   })
 
   it('returns open-url:error to browser when session does not exist', async () => {
-    const browser = new WebSocket(`ws://localhost:${port}`)
+    const browser = new WebSocket(`ws://127.0.0.1:${port}`)
     await waitForOpen(browser)
 
     const msgPromise = waitForMessage(browser)
@@ -1233,13 +1233,13 @@ describe('RelayServer', () => {
     // id-less request, but an agent predating the field would execute it and reply uncorrelated, and
     // nothing downstream could attribute that reply. So the request does not travel.
     const devices = [{ id: 'devA', name: 'iPhone A', platform: 'ios', status: 'booted' }]
-    const agent = new WebSocket(`ws://localhost:${port}`)
+    const agent = new WebSocket(`ws://127.0.0.1:${port}`)
     await waitForOpen(agent)
     agent.send(JSON.stringify({ type: 'agent:register', platform: 'ios', agentName: 'RelayServer-28', devices }))
     const { registeredSessions } = await waitForMessage<AgentRegistered>(agent)
     const sessionId = registeredSessions[0]!.sessionId
 
-    const browser = new WebSocket(`ws://localhost:${port}`)
+    const browser = new WebSocket(`ws://127.0.0.1:${port}`)
     await waitForOpen(browser)
     browser.send(JSON.stringify({ type: 'session:start', sessionId }))
     await waitForMessage(browser)
@@ -1268,7 +1268,7 @@ describe('RelayServer', () => {
     // frame that violates its own declaration — `JSON.stringify` drops the key and every correlating
     // consumer discards it, turning "agent offline" into a caller waiting out its full deadline. Both
     // agents drop the same input; this keeps the relay's policy identical rather than opposite.
-    const browser = new WebSocket(`ws://localhost:${port}`)
+    const browser = new WebSocket(`ws://127.0.0.1:${port}`)
     await waitForOpen(browser)
 
     browser.send(JSON.stringify({ type: 'open-url', sessionId: 'nonexistent-session', payload: { url: 'myapp://home' } }))
@@ -1280,13 +1280,13 @@ describe('RelayServer', () => {
 
   it('returns open-url:error to browser when agent socket is closed', async () => {
     const devices = [{ id: 'devA', name: 'iPhone A', platform: 'ios', status: 'booted' }]
-    const agent = new WebSocket(`ws://localhost:${port}`)
+    const agent = new WebSocket(`ws://127.0.0.1:${port}`)
     await waitForOpen(agent)
     agent.send(JSON.stringify({ type: 'agent:register', platform: 'ios', agentName: 'RelayServer-29', devices }))
     const { registeredSessions } = await waitForMessage<AgentRegistered>(agent)
     const sessionId = registeredSessions[0]!.sessionId
 
-    const browser = new WebSocket(`ws://localhost:${port}`)
+    const browser = new WebSocket(`ws://127.0.0.1:${port}`)
     await waitForOpen(browser)
     browser.send(JSON.stringify({ type: 'session:start', sessionId }))
     await waitForMessage(browser)
@@ -1307,7 +1307,7 @@ describe('RelayServer', () => {
   describe('resource-based session rejection', () => {
     async function setupAgentWithSession(p: number) {
       const devices = [{ id: 'devA', name: 'iPhone A', platform: 'ios', status: 'shutdown' }]
-      const agent = new WebSocket(`ws://localhost:${p}`)
+      const agent = new WebSocket(`ws://127.0.0.1:${p}`)
       await waitForOpen(agent)
       agent.send(JSON.stringify({ type: 'agent:register', platform: 'ios', agentName: 'RelayServer-30', devices }))
       const { registeredSessions } = await waitForMessage<AgentRegistered>(agent)
@@ -1320,7 +1320,7 @@ describe('RelayServer', () => {
       agent.send(JSON.stringify({ type: 'agent:resources', resources: { cpuPercent: 85, memUsedMB: 4000, memTotalMB: 16000, slotsAvailable: 2, slotsTotal: 4, reportedAt: Date.now() } }))
       await new Promise((r) => setTimeout(r, 50))
 
-      const browser = new WebSocket(`ws://localhost:${port}`)
+      const browser = new WebSocket(`ws://127.0.0.1:${port}`)
       await waitForOpen(browser)
       browser.send(JSON.stringify({ type: 'session:start', sessionId }))
       const msg = await waitForMessage(browser)
@@ -1337,7 +1337,7 @@ describe('RelayServer', () => {
       agent.send(JSON.stringify({ type: 'agent:resources', resources: { cpuPercent: 20, memUsedMB: 15000, memTotalMB: 16000, slotsAvailable: 2, slotsTotal: 4, reportedAt: Date.now() } }))
       await new Promise((r) => setTimeout(r, 50))
 
-      const browser = new WebSocket(`ws://localhost:${port}`)
+      const browser = new WebSocket(`ws://127.0.0.1:${port}`)
       await waitForOpen(browser)
       browser.send(JSON.stringify({ type: 'session:start', sessionId }))
       const msg = await waitForMessage(browser)
@@ -1354,7 +1354,7 @@ describe('RelayServer', () => {
       agent.send(JSON.stringify({ type: 'agent:resources', resources: { cpuPercent: 50, memUsedMB: 6000, memTotalMB: 16000, slotsAvailable: 2, slotsTotal: 4, reportedAt: Date.now() } }))
       await new Promise((r) => setTimeout(r, 50))
 
-      const browser = new WebSocket(`ws://localhost:${port}`)
+      const browser = new WebSocket(`ws://127.0.0.1:${port}`)
       await waitForOpen(browser)
       browser.send(JSON.stringify({ type: 'session:start', sessionId }))
       const msg = await waitForMessage(browser)
@@ -1369,7 +1369,7 @@ describe('RelayServer', () => {
       agent.send(JSON.stringify({ type: 'agent:resources', resources: { cpuPercent: 80, memUsedMB: 4000, memTotalMB: 16000, slotsAvailable: 2, slotsTotal: 4, reportedAt: Date.now() } }))
       await new Promise((r) => setTimeout(r, 50))
 
-      const browser = new WebSocket(`ws://localhost:${port}`)
+      const browser = new WebSocket(`ws://127.0.0.1:${port}`)
       await waitForOpen(browser)
       browser.send(JSON.stringify({ type: 'session:start', sessionId }))
       const msg = await waitForMessage(browser)
@@ -1381,7 +1381,7 @@ describe('RelayServer', () => {
 
     async function setupBootedSession(p: number) {
       const { agent, sessionId } = await setupAgentWithSession(p)
-      const first = new WebSocket(`ws://localhost:${p}`)
+      const first = new WebSocket(`ws://127.0.0.1:${p}`)
       await waitForOpen(first)
       first.send(JSON.stringify({ type: 'session:start', sessionId }))
       expect((await waitForMessage(first)).type).toBe('session:joined')
@@ -1391,7 +1391,7 @@ describe('RelayServer', () => {
     }
 
     async function rejoin(p: number, sessionId: string, clientKind?: string) {
-      const ws = new WebSocket(`ws://localhost:${p}`)
+      const ws = new WebSocket(`ws://127.0.0.1:${p}`)
       await waitForOpen(ws)
       ws.send(JSON.stringify({ type: 'session:start', sessionId, ...(clientKind ? { clientKind } : {}) }))
       return { ws, msg: await waitForMessage(ws) }
@@ -1433,7 +1433,7 @@ describe('RelayServer', () => {
       // A simulator booted before the agent registered (#440), or one that died outside tapflow, says `booted`
       // with nothing streaming; the viewer's next device:boot would be a full boot.
       const devices = [{ id: 'devA', name: 'iPhone A', platform: 'ios', status: 'booted' }]
-      const agent = new WebSocket(`ws://localhost:${port}`)
+      const agent = new WebSocket(`ws://127.0.0.1:${port}`)
       await waitForOpen(agent)
       agent.send(JSON.stringify({ type: 'agent:register', platform: 'ios', agentName: 'RelayServer-30d', devices }))
       const { registeredSessions } = await waitForMessage<AgentRegistered>(agent)
@@ -1467,7 +1467,7 @@ describe('RelayServer', () => {
     it('allows session:start (fail-open) when no resource data reported yet', async () => {
       const { agent, sessionId } = await setupAgentWithSession(port)
 
-      const browser = new WebSocket(`ws://localhost:${port}`)
+      const browser = new WebSocket(`ws://127.0.0.1:${port}`)
       await waitForOpen(browser)
       browser.send(JSON.stringify({ type: 'session:start', sessionId }))
       const msg = await waitForMessage(browser)
@@ -1488,13 +1488,13 @@ describe('RelayServer', () => {
     })
 
     it('/uploads/ without auth returns 401', async () => {
-      const res = await fetch(`http://localhost:${port}/uploads/file.zip`)
+      const res = await fetch(`http://127.0.0.1:${port}/uploads/file.zip`)
       expect(res.status).toBe(401)
     })
 
     it('browser socket sending agent:register is disconnected (role gating)', async () => {
       // Establish browser role by sending a browser-type message first
-      const ws = new WebSocket(`ws://localhost:${port}`)
+      const ws = new WebSocket(`ws://127.0.0.1:${port}`)
       await waitForOpen(ws)
       ws.send(JSON.stringify({ type: 'session:start', sessionId: 'nonexistent' }))
       await waitForMessage(ws) // error: Session not found — browser role assigned
@@ -1511,14 +1511,14 @@ describe('RelayServer', () => {
     // CodeRabbit #272 ① — browser 소켓이 stream:register로 세션의 streamSocket을 탈취하지 못한다
     it('browser socket sending stream:register is disconnected (stream hijack guard)', async () => {
       // 정당한 agent + 세션을 만들어 탈취 대상 sessionId를 확보
-      const agent = new WebSocket(`ws://localhost:${port}`)
+      const agent = new WebSocket(`ws://127.0.0.1:${port}`)
       await waitForOpen(agent)
       agent.send(JSON.stringify({ type: 'agent:register', platform: 'ios', agentName: 'RelayServer-32', devices: [{ id: 'devA', name: 'iPhone A', platform: 'ios', status: 'shutdown' }] }))
       const { registeredSessions } = await waitForMessage<AgentRegistered>(agent)
       const sessionId = registeredSessions[0]!.sessionId
 
       // browser 역할을 확정시킨 뒤 stream:register 시도
-      const ws = new WebSocket(`ws://localhost:${port}`)
+      const ws = new WebSocket(`ws://127.0.0.1:${port}`)
       await waitForOpen(ws)
       ws.send(JSON.stringify({ type: 'session:start', sessionId: 'nonexistent' }))
       await waitForMessage(ws) // error → browser role assigned
@@ -1552,7 +1552,7 @@ describe('RelayServer', () => {
     }
 
     const agentWs = (token?: string) =>
-      new WebSocket(`ws://localhost:${port}`, token ? { headers: { authorization: `Bearer ${token}` } } : undefined)
+      new WebSocket(`ws://127.0.0.1:${port}`, token ? { headers: { authorization: `Bearer ${token}` } } : undefined)
 
     const waitForClose = (ws: WebSocket) =>
       new Promise<{ code: number; reason: string }>((resolve) =>
@@ -1626,7 +1626,7 @@ describe('RelayServer', () => {
     let stopServer: RelayServer
 
     beforeEach(async () => {
-      stopServer = new RelayServer({ port: 0 })
+      stopServer = new RelayServer({ port: 0, listenHost: '127.0.0.1' })
       await stopServer.start()
     })
 

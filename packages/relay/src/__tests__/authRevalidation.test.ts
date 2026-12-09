@@ -118,7 +118,7 @@ describe('open sockets are re-validated', () => {
     for (const [id, role] of [[1, 'Admin'], [2, 'Admin'], [3, 'Admin'], [4, 'Developer']] as const) {
       db.prepare("INSERT INTO users (id, email, display_name, role, password_hash) VALUES (?, ?, 'U', ?, 'x')").run(id, `u${id}@test.local`, role)
     }
-    server = new RelayServer({ port: 0, tunnelPort: 0, agentGraceMs: 60_000 })
+    server = new RelayServer({ port: 0, listenHost: '127.0.0.1', tunnelPort: 0, agentGraceMs: 60_000 })
     await server.start()
     relayPort = (server.address() as net.AddressInfo).port
     tunnelPort = (server.tunnelAddress() as net.AddressInfo).port
@@ -406,7 +406,7 @@ describe('open sockets are re-validated', () => {
     const expired = seedToken(4, 'agent')
     getDb().prepare('UPDATE personal_access_tokens SET expires_at = ? WHERE id = ?').run(new Date(Date.now() - 60_000).toISOString(), expired.id)
     const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
-    const second = new RelayServer({ port: 0 })
+    const second = new RelayServer({ port: 0, listenHost: '127.0.0.1' })
     try {
       await second.start()
       expect(warn.mock.calls.flat().join(' ')).toMatch(/1 agent token\(s\) belong to a member who is no longer an Admin/)

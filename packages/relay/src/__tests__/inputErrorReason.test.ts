@@ -31,7 +31,7 @@ describe('input:error from the relay carries a reason (#492)', () => {
   })
 
   beforeEach(async () => {
-    server = new RelayServer({ port: 0 })
+    server = new RelayServer({ port: 0, listenHost: '127.0.0.1' })
     await server.start()
     port = (server.address() as { port: number }).port
   })
@@ -41,7 +41,7 @@ describe('input:error from the relay carries a reason (#492)', () => {
   })
 
   async function joinedSession() {
-    const agent = new WebSocket(`ws://localhost:${port}`)
+    const agent = new WebSocket(`ws://127.0.0.1:${port}`)
     await waitForOpen(agent)
     agent.send(JSON.stringify({
       type: 'agent:register', platform: 'ios', agentName: 'inputErrorReason-1',
@@ -50,7 +50,7 @@ describe('input:error from the relay carries a reason (#492)', () => {
     const reply = await waitForType<AgentRegistered>(agent, 'agent:registered')
     const sessionId = reply.registeredSessions[0]!.sessionId
 
-    const browser = new WebSocket(`ws://localhost:${port}`)
+    const browser = new WebSocket(`ws://127.0.0.1:${port}`)
     await waitForOpen(browser)
     browser.send(JSON.stringify({ type: 'session:start', sessionId }))
     await waitForType(browser, 'session:joined')
@@ -95,7 +95,7 @@ describe('input:error from the relay carries a reason (#492)', () => {
   // id, which says nothing about any agent's health — and `device:boot` already answered this pair
   // with these two strings before this change.
   it('says the session is not found, rather than blaming an agent, for an unknown session', async () => {
-    const browser = new WebSocket(`ws://localhost:${port}`)
+    const browser = new WebSocket(`ws://127.0.0.1:${port}`)
     await waitForOpen(browser)
 
     browser.send(JSON.stringify({
@@ -140,14 +140,14 @@ describe('input:error from the relay carries a reason (#492)', () => {
 
   /** Opens a second browser socket that has **not** joined `sessionId`. */
   async function outsider() {
-    const ws = new WebSocket(`ws://localhost:${port}`)
+    const ws = new WebSocket(`ws://127.0.0.1:${port}`)
     await waitForOpen(ws)
     return ws
   }
 
   /** A joined browser, a live agent, and the session they share. */
   async function live() {
-    const agent = new WebSocket(`ws://localhost:${port}`)
+    const agent = new WebSocket(`ws://127.0.0.1:${port}`)
     await waitForOpen(agent)
     agent.send(JSON.stringify({
       type: 'agent:register', platform: 'ios', agentName: 'inputErrorReason-1',
@@ -155,7 +155,7 @@ describe('input:error from the relay carries a reason (#492)', () => {
     }))
     const reg = await waitForType<AgentRegistered>(agent, 'agent:registered')
     const sessionId = reg.registeredSessions[0]!.sessionId
-    const browser = new WebSocket(`ws://localhost:${port}`)
+    const browser = new WebSocket(`ws://127.0.0.1:${port}`)
     await waitForOpen(browser)
     browser.send(JSON.stringify({ type: 'session:start', sessionId }))
     await waitForType(browser, 'session:joined')

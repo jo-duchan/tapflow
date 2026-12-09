@@ -82,7 +82,7 @@ describe('build version overrides and labels (#1084)', () => {
   beforeEach(async () => {
     getDb().exec('DELETE FROM builds; DELETE FROM app_bundle_ids; DELETE FROM apps')
     uploadsDir = fs.mkdtempSync(path.join(os.tmpdir(), 'tapflow-override-up-'))
-    server = new RelayServer({ port: 0, uploadsDir })
+    server = new RelayServer({ port: 0, listenHost: '127.0.0.1', uploadsDir })
     await server.start()
     port = (server.address() as { port: number }).port
   })

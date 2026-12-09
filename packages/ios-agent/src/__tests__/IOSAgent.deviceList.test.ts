@@ -48,7 +48,7 @@ describe('IOSAgent device list re-read (#1085)', () => {
     fs.rmSync(tmpDir, { recursive: true })
   })
   beforeEach(async () => {
-    relay = new RelayServer({ port: 0 })
+    relay = new RelayServer({ port: 0, listenHost: '127.0.0.1' })
     await relay.start()
     port = (relay.address() as { port: number }).port
   })
@@ -59,7 +59,7 @@ describe('IOSAgent device list re-read (#1085)', () => {
   })
 
   async function listed(): Promise<DeviceSummary[]> {
-    const ws = new WebSocket(`ws://localhost:${port}`)
+    const ws = new WebSocket(`ws://127.0.0.1:${port}`)
     await waitForOpen(ws)
     ws.send(JSON.stringify({ type: 'agents:list' }))
     const reply = await waitForType<AgentsListed>(ws, 'agents:listed')
@@ -70,7 +70,7 @@ describe('IOSAgent device list re-read (#1085)', () => {
 
   async function connect(simctl: SimctlWrapper, deviceFilter?: string) {
     agent = new IOSAgent({ deviceRereadMs: 40, guestHelperNative: guestReady, ...(deviceFilter ? { deviceFilter } : {}) }, simctl)
-    await agent.connect(`ws://localhost:${port}`)
+    await agent.connect(`ws://127.0.0.1:${port}`)
   }
 
   it('lists a simulator added on the Mac, and can serve its session', async () => {

@@ -35,7 +35,7 @@ describe('app:install with keepIfInstalled', () => {
   const rid = () => `rq-${++seq}`
 
   async function connect(): Promise<WebSocket> {
-    const ws = new WebSocket(`ws://localhost:${port}`)
+    const ws = new WebSocket(`ws://127.0.0.1:${port}`)
     open.push(ws)
     await waitForOpen(ws)
     return ws
@@ -87,7 +87,7 @@ describe('app:install with keepIfInstalled', () => {
     fs.mkdirSync(path.join(uploadsDir, 'builds'), { recursive: true })
     initDb(path.join(tmpDir, 'test.db'))
     // A short agent grace, so the disconnect case does not wait out the default.
-    server = new RelayServer({ port: 0, uploadsDir, agentGraceMs: 2_000 })
+    server = new RelayServer({ port: 0, listenHost: '127.0.0.1', uploadsDir, agentGraceMs: 2_000 })
     await server.start()
     port = (server.address() as { port: number }).port
 

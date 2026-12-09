@@ -96,7 +96,7 @@ describe('GET /api/v1/build-download', () => {
   })
 
   beforeEach(async () => {
-    server = new RelayServer({ port: 0, uploadsDir: tmpDir })
+    server = new RelayServer({ port: 0, listenHost: '127.0.0.1', uploadsDir: tmpDir })
     await server.start()
     port = (server.address() as { port: number }).port
   })
@@ -204,7 +204,7 @@ describe('the relay warns once about an agent that cannot download', () => {
   let restore: () => void
 
   beforeEach(() => {
-    server = new RelayServer({ port: 0, uploadsDir: tmpDirForWarn })
+    server = new RelayServer({ port: 0, listenHost: '127.0.0.1', uploadsDir: tmpDirForWarn })
     warned = []
     const original = console.warn
     console.warn = (...args: unknown[]) => { warned.push(args.map(String).join(' ')) }

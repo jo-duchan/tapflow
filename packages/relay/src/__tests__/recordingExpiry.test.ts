@@ -59,7 +59,7 @@ describe('a recording download against expires_at', () => {
     fs.mkdirSync(uploadsDir, { recursive: true })
     recordingsDir = path.join(tmpDir, 'recordings')
     fs.mkdirSync(recordingsDir, { recursive: true })
-    server = new RelayServer({ port: 0, uploadsDir })
+    server = new RelayServer({ port: 0, listenHost: '127.0.0.1', uploadsDir })
     await server.start()
     port = (server.address() as net.AddressInfo).port
   })
