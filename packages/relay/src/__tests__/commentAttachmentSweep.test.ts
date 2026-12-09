@@ -8,7 +8,7 @@ import { makePasswordHash } from '../api/auth'
 
 // Images of comments deleted before #1370 stayed in uploads/comments/ with no row, and /uploads/ served them.
 // The relay removes them when it starts. Mutations: drop the call in RelayServer.start() (the first case fails);
-// match rows by full path instead of basename (the moved-data-dir case fails); drop the age check (the recent-file
+// match rows by full path instead of basename (the moved-data-dir case fails); use POSIX basename (the Windows case fails); drop the age check (the recent-file
 // case fails); sweep uploads/ instead of uploads/comments/ (the other-directory case fails).
 
 describe('a relay start removes comment images no comment refers to', () => {
@@ -83,6 +83,16 @@ describe('a relay start removes comment images no comment refers to', () => {
     // A row keeps the absolute path it was written with; a moved data dir (a Docker volume) changes the prefix.
     const kept = place('moved.png')
     attach(path.join('/old/data/uploads/comments', 'moved.png'))
+
+    await start()
+
+    expect(fs.existsSync(kept)).toBe(true)
+  })
+
+  it('keeps an image whose row was written by a relay on Windows', async () => {
+    // A Windows backup restored on macOS or Linux: POSIX basename would return the whole string.
+    const kept = place('windows.png')
+    attach('C:\\data\\uploads\\comments\\windows.png')
 
     await start()
 

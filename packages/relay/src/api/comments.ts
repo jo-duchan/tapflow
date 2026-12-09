@@ -234,7 +234,8 @@ export function sweepOrphanCommentAttachments(uploadsDir: string, now: () => num
   }
   const live = new Set(
     (getDb().prepare('SELECT file_path FROM comment_attachments').all() as { file_path: string }[])
-      .map((r) => path.basename(r.file_path))
+      // win32 splits on both separators: a row written by a relay on Windows and restored elsewhere keeps `C:\…\x.png`.
+      .map((r) => path.win32.basename(r.file_path))
   )
   for (const name of names) {
     if (live.has(name)) continue
