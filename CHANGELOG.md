@@ -30,6 +30,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **The Team page shows why removing a member or changing a role failed** (#1327). Both actions ignored the relay's response and reloaded the list, so a refusal such as `Cannot remove yourself` (400) or a server error looked like nothing had happened. The page now shows the relay's message in a toast, or the HTTP status when the response has no message, and still reloads the list.
 - **Cancelling or dismissing the "Restart this device?" dialog returns keyboard focus to the restart button** (#979). Focus used to drop to the page, so a keyboard user had to tab back from the top.
 - **A recording upload with an unknown buildId no longer returns 500 and leaves the file on disk** (#1368). The upload validated nothing before writing, so an unknown id failed the insert on the builds foreign key and the file stayed with no row naming it, and a non-numeric id was stored as NULL. A non-integer buildId is now refused with 400 and an unknown id with 404 `{"error": "Build not found"}`, before anything is written; a failure after the write also removes the file.
 - **A recording that cannot be read mid-download no longer stops the relay.** If the file is removed by the purge or is unreadable after it was found, that one download ends and the relay keeps running.
