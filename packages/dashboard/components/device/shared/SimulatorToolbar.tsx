@@ -8,7 +8,7 @@ import {
 } from '@/components/ui/alert-dialog';
 import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from '@/components/ui/tooltip';
 import { cn } from '@/lib/utils';
-import { useId, useState } from 'react';
+import { useId, useRef, useState } from 'react';
 import type { MouseEventHandler, MutableRefObject, ReactNode } from 'react';
 import type { NetworkUnavailableReason } from '@tapflowio/protocol';
 import { Kbd, KbdGroup } from '@/components/ui/kbd';
@@ -377,6 +377,8 @@ export function SimulatorToolbar({
   // wrapped by a `TooltipTrigger asChild` — two libraries cloning the same child and both wanting to
   // own its ref and its handlers. `BuildRow` drives its dialog the same way.
   const [confirmingReboot, setConfirmingReboot] = useState(false);
+  // The dialog has no trigger of its own (see above), so Radix has nothing to hand focus back to.
+  const rebootButtonEl = useRef<HTMLButtonElement | null>(null);
   if (!joined) return null;
 
   return (
@@ -542,7 +544,10 @@ export function SimulatorToolbar({
             <Tooltip>
               <TooltipTrigger asChild>
                 <Button
-                  ref={reboot.buttonRef}
+                  ref={(el) => {
+                    rebootButtonEl.current = el;
+                    if (reboot.buttonRef) reboot.buttonRef.current = el;
+                  }}
                   variant="ghost"
                   size="icon"
                   className="h-8 w-8"
@@ -746,7 +751,16 @@ export function SimulatorToolbar({
           it in that group's accessibility subtree while it is open. */}
       {reboot && (
         <AlertDialog open={confirmingReboot} onOpenChange={setConfirmingReboot}>
-          <AlertDialogContent>
+          <AlertDialogContent
+            onCloseAutoFocus={(e) => {
+              // The toolbar is still mounted when the dialog closes, Restart included: `onReboot` only
+              // sends the shutdown, and the toolbar unmounts later on `device:booting`. So focus goes
+              // back to the button. `isConnected` covers a toolbar that has already unmounted, where
+              // Radix's own restore would put focus on `body` after the viewer has moved it.
+              e.preventDefault();
+              if (rebootButtonEl.current?.isConnected) rebootButtonEl.current.focus();
+            }}
+          >
             <AlertDialogHeader>
               <AlertDialogTitle>Restart this device?</AlertDialogTitle>
               {/* Says what is lost rather than that something is. A tester who has spent ten minutes

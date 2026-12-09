@@ -2,6 +2,7 @@ import { text, password, isCancel, cancel } from '@clack/prompts'
 import { config, assertInstallDir } from '@tapflowio/relay'
 import { createSpinner, banner, step } from '../lib/print.js'
 import { isInteractive } from '../lib/interactive.js'
+import { localRelayBase, relayFetch } from '../lib/relayFetch.js'
 
 export interface InitOptions {
   relay?: string
@@ -20,7 +21,7 @@ export async function cmdAdminInit(opts: InitOptions): Promise<void> {
     ])
     process.exit(1)
   }
-  const defaultRelay = config.relay.url ?? `http://localhost:${config.local.port}`
+  const defaultRelay = config.relay.url ?? localRelayBase()
   const baseUrl = (opts.relay ?? defaultRelay).replace(/^wss:\/\//, 'https://').replace(/^ws:\/\//, 'http://')
 
   const email = await text({
@@ -41,7 +42,7 @@ export async function cmdAdminInit(opts: InitOptions): Promise<void> {
 
   let res: Response | null = null
   try {
-    res = await fetch(`${baseUrl}/api/v1/auth/init`, {
+    res = await relayFetch(`${baseUrl}/api/v1/auth/init`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ email: email.trim(), password: pw }),
