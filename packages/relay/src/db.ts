@@ -2,6 +2,7 @@ import Database from 'better-sqlite3'
 import fs from 'fs'
 import path from 'path'
 import { PlatformError } from '@tapflowio/agent-core'
+import { hashToken } from './lib/tokenHash.js'
 
 let db: Database.Database | null = null
 
@@ -53,4 +54,28 @@ function runMigrations(): void {
       d.prepare('INSERT INTO _migrations (name) VALUES (?)').run(file)
     })()
   }
+
+  hashStoredTokens(d)
+}
+
+/**
+ * 025 — until #1378 an invitation and a password-reset token were stored as the raw bearer value, so a
+ * copied database file could accept a pending invite or reset a password. SQLite has no sha256, so the
+ * rewrite is here rather than in a `.sql` file, recorded in `_migrations` under its own name so it runs
+ * once. Hashing the value already stored keeps links that were sent valid: a lookup hashes what the
+ * link carries, which is the same string.
+ *
+ * Exported for the test that starts from a database written by the old code.
+ */
+export function hashStoredTokens(d: Database.Database = getDb()): void {
+  const name = '025_hash_invite_and_reset_tokens'
+  if (d.prepare('SELECT 1 FROM _migrations WHERE name = ?').get(name)) return
+  d.transaction(() => {
+    for (const table of ['invitations', 'password_reset_tokens']) {
+      const rows = d.prepare(`SELECT id, token FROM ${table}`).all() as { id: number; token: string }[]
+      const update = d.prepare(`UPDATE ${table} SET token = ? WHERE id = ?`)
+      for (const row of rows) update.run(hashToken(row.token), row.id)
+    }
+    d.prepare('INSERT INTO _migrations (name) VALUES (?)').run(name)
+  })()
 }
