@@ -8,7 +8,8 @@ import { makePasswordHash } from '../api/auth'
 
 // Images of comments deleted before #1370 stayed in uploads/comments/ with no row, and /uploads/ served them.
 // The relay removes them when it starts. Mutations: drop the call in RelayServer.start() (the first case fails);
-// match rows by full path instead of basename (the moved-data-dir case fails).
+// match rows by full path instead of basename (the moved-data-dir case fails); drop the age check (the recent-file
+// case fails); sweep uploads/ instead of uploads/comments/ (the other-directory case fails).
 
 describe('a relay start removes comment images no comment refers to', () => {
   let tmpDir: string
@@ -17,10 +18,15 @@ describe('a relay start removes comment images no comment refers to', () => {
   let commentId: number
 
   const commentsDir = (): string => path.join(uploadsDir, 'comments')
-  const place = (name: string): string => {
-    fs.mkdirSync(commentsDir(), { recursive: true })
-    const file = path.join(commentsDir(), name)
+  // Written two hours ago unless `recent`: a file younger than an hour may be one still being uploaded.
+  const place = (name: string, { dir = commentsDir(), recent = false } = {}): string => {
+    fs.mkdirSync(dir, { recursive: true })
+    const file = path.join(dir, name)
     fs.writeFileSync(file, 'image')
+    if (!recent) {
+      const twoHoursAgo = new Date(Date.now() - 2 * 60 * 60 * 1000)
+      fs.utimesSync(file, twoHoursAgo, twoHoursAgo)
+    }
     return file
   }
   const attach = (filePath: string): void => {
@@ -81,6 +87,24 @@ describe('a relay start removes comment images no comment refers to', () => {
     await start()
 
     expect(fs.existsSync(kept)).toBe(true)
+  })
+
+  it('keeps an unreferenced image written in the last hour', async () => {
+    // Another relay on the same data dir may be mid-upload: its file is on disk, its row not yet written.
+    const uploading = place('uploading.png', { recent: true })
+
+    await start()
+
+    expect(fs.existsSync(uploading)).toBe(true)
+  })
+
+  it('leaves files outside comments/ alone', async () => {
+    const avatar = place('avatar.png', { dir: path.join(uploadsDir, 'avatars') })
+    place('orphan.png')
+
+    await start()
+
+    expect(fs.existsSync(avatar)).toBe(true)
   })
 
   it('starts when there is no comments directory', async () => {
