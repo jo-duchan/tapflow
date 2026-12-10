@@ -225,6 +225,8 @@ export class AdbWrapper {
     const result = new Map<string, string>()
     // Whether an emulator may be running that the map leaves out: adb could not list, one was listed in another state
     // than `device` (offline, still starting), or its AVD name could not be read.
+    // Known limit: adb can keep a crashed emulator's `offline` line until its server restarts, and until then every
+    // re-read on that Mac is unsure, so its off AVDs read `unknown` and the relay keeps what it had (as before #1410).
     let unsure = false
     try {
       const output = await run('devices')
