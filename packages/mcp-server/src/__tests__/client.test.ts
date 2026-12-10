@@ -788,6 +788,18 @@ describe('TapflowClient', () => {
       })
     }
 
+    // CodeRabbit on #1413: the text left before the connection went, so it may have landed — the unconfirmed prefix,
+    // which `run_flow` and a capture read, as `awaitInputAck` reports the other inputs.
+    it('reports typing whose answer the dropped connection took as unconfirmed', async () => {
+      const ws = relay.lastClient()
+      ws.on('message', (data) => {
+        if ((JSON.parse(String(data)) as Record<string, unknown>)['type'] === 'input:type') ws.close()
+      })
+      const err = await client.typeText('sess-1', 'hello').then(() => new Error('resolved'), (e: unknown) => e as Error)
+      expect(err.message.startsWith(`${UNCONFIRMED_INPUT_PREFIX}: the relay connection dropped before the answer arrived`)).toBe(true)
+      expect(err.message).toContain(REASON_ADVICE.unconfirmed)
+    })
+
     it('sends input:type and resolves on input:type-done', async () => {
       answerType((m) => ({ type: 'input:type-done', sessionId: 'sess-1', requestId: m['requestId'] }))
       await expect(client.typeText('sess-1', 'hello')).resolves.toBeUndefined()

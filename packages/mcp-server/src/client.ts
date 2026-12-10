@@ -1350,13 +1350,28 @@ export class TapflowClient {
   async typeText(sessionId: string, text: string): Promise<void> {
     const requestId = randomUUID()
     this.send({ type: 'input:type', sessionId, requestId, payload: { text } })
-    const msg = await this.waitFor(
-      (m) =>
-        (m['type'] === 'input:type-done' || m['type'] === 'input:type-error') &&
-        m['sessionId'] === sessionId && m['requestId'] === requestId,
-      15_000,
-      sessionId,
-    )
+    let msg: Record<string, unknown>
+    try {
+      msg = await this.waitFor(
+        (m) =>
+          (m['type'] === 'input:type-done' || m['type'] === 'input:type-error') &&
+          m['sessionId'] === sessionId && m['requestId'] === requestId,
+        15_000,
+        sessionId,
+      )
+    } catch (e) {
+      // The text left before the answer was lost, so it may have landed: unconfirmed, as `awaitInputAck` says of the
+      // other inputs, so `run_flow` and a capture read it the way they read the agent's own `unconfirmed` (CodeRabbit,
+      // #1413). Rebuilt as `awaitInputAck` rebuilds it, the note first when there is one.
+      if (e instanceof RequestTimeoutError || e instanceof RelayClosedError) {
+        const note = this.sessionNote(sessionId)
+        const cause = e instanceof RelayClosedError
+          ? (note ? `${note}; ` : '') + `the relay connection dropped before the answer arrived${e.closeDetail}`
+          : (note ?? 'the typing went unanswered for 15 s')
+        throw new Error(`${UNCONFIRMED_INPUT_PREFIX}: ${cause}. ${REASON_ADVICE.unconfirmed}`, { cause: e })
+      }
+      throw e
+    }
     if (msg['type'] === 'input:type-error') {
       // The reason is read here for the same purpose as on `input:error`: the prose is the producer's and
       // says what happened, the reason is the contract and says what to do. Agents mostly send none — their
