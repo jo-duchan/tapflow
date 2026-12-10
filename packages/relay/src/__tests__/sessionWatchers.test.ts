@@ -11,7 +11,9 @@ import { barrier, waitForOpen, waitForType, waitForTypeOrNull } from '@tapflowio
 import type {
   AgentRegistered, AgentsListed, DeviceShutdownError, GenericError, InputError, SessionJoined,
   WatchAction, WatchEnded, WatchRefused,
+  WatchCapturePhase,
 } from '@tapflowio/protocol'
+import { CAPTURE_YAML_MAX } from '@tapflowio/protocol/validate'
 
 // Every keyframe-aware sender the relay makes, and every socket each one ever wrote to. The relay's own
 // import is wrapped rather than replaced, so frames still flow exactly as in production.
@@ -234,10 +236,10 @@ describe('session watchers', () => {
 
   // ── A2: what the holder does, told to its watchers ──────────────────────────────────────────────────
   /** A watched MCP session, and every frame its watcher receives, raw. */
-  async function watched(capabilities?: string[]) {
+  async function watched(capabilities?: string[], kind: 'mcp' | 'flow-runner' = 'mcp') {
     const { sessionId, agent, fromAgent } = await registerAgent('mac', capabilities)
     const mcp = await socket('mcp1')
-    await join(mcp, sessionId, 'mcp')
+    await join(mcp, sessionId, kind)
     const viewer = await socket(undefined, 1)
     await watch(viewer, sessionId)
     const raw: string[] = []
@@ -385,6 +387,86 @@ describe('session watchers', () => {
     await barrier(other)
     await w.settled()
     expect(w.actions()).toEqual([{ kind: 'label', label: 'step 3: tapOn("Sign in")' }])
+  })
+
+  // #1400: a Verify's start and end reach watchers as sent, and only from an MCP holder of the session.
+  describe('capture phases', () => {
+    const phases = (raw: string[]) => raw.map((r) => JSON.parse(r) as { type: string })
+      .filter((m): m is WatchCapturePhase => m.type === 'watch:capture-phase').map((m) => m.phase)
+
+    it('passes an MCP holder\'s Verify start and end on, YAML included, and nobody else\'s', async () => {
+      const w = await watched()
+      w.send({ type: 'session:capture-phase', phase: { kind: 'verify-start', attempt: 1, name: 'login' } })
+      w.send({ type: 'session:capture-phase', phase: { kind: 'verify-end', attempt: 1, result: 'passed', yaml: 'name: login\n' } })
+      const other = await socket('mcp2')
+      other.send(JSON.stringify({ type: 'session:capture-phase', sessionId: w.sessionId, phase: { kind: 'verify-end', attempt: 9, result: 'passed', yaml: 'forged' } }))
+      await barrier(other)
+      await w.settled()
+      expect(phases(w.raw)).toEqual([
+        { kind: 'verify-start', attempt: 1, name: 'login' },
+        { kind: 'verify-end', attempt: 1, result: 'passed', yaml: 'name: login\n' },
+      ])
+    })
+
+    it('passes nothing on from a holder that did not join as mcp', async () => {
+      const w = await watched(undefined, 'flow-runner')
+      w.send({ type: 'session:capture-phase', phase: { kind: 'verify-end', attempt: 1, result: 'passed', yaml: 'name: x\n' } })
+      w.send({ type: 'session:activity', label: 'step 1: launchApp' })
+      await w.settled()
+      expect(phases(w.raw)).toEqual([])
+      expect(w.actions()).toEqual([{ kind: 'label', label: 'step 1: launchApp' }])
+    })
+
+    // The page sets the holder's actions apart as Test from the first one only if it knows a capture is open, and a
+    // person opens the watch link after connect_device opened it: so the relay says so at the start, and on each change.
+    it('says a capture is open when the watch starts, and when it opens or closes', async () => {
+      const observe = async (mcp: WebSocket, sessionId: string, on: boolean) => {
+        mcp.send(JSON.stringify({ type: 'capture:observe', sessionId, requestId: `o-${on}`, payload: { on } }))
+        await waitForType(mcp, 'capture:observe-done')
+      }
+      const { sessionId } = await registerAgent('mac', ['capture-observe'])
+      const mcp = await socket('mcp1')
+      await join(mcp, sessionId, 'mcp')
+      await observe(mcp, sessionId, true)
+      const late = await socket(undefined, 1)
+      late.send(JSON.stringify({ type: 'watch:start', sessionId }))
+      expect(await waitForType(late, 'watch:started')).toMatchObject({ capturing: true })
+      const told = waitForType(late, 'watch:capturing')
+      await observe(mcp, sessionId, false)
+      expect(await told).toMatchObject({ capturing: false })
+
+      const w = await watched(['capture-observe'])
+      const opened = waitForType(w.viewer, 'watch:capturing')
+      await observe(w.mcp, w.sessionId, true)
+      expect(await opened).toMatchObject({ sessionId: w.sessionId, capturing: true })
+      // Armed again by the same holder is no change, and says nothing.
+      await observe(w.mcp, w.sessionId, true)
+      await w.settled()
+      expect(w.raw.filter((r) => r.includes('"watch:capturing"'))).toHaveLength(1)
+    })
+
+    it('does not say a capture is open for an agent that cannot observe one', async () => {
+      const w = await watched()
+      w.mcp.send(JSON.stringify({ type: 'capture:observe', sessionId: w.sessionId, requestId: 'o', payload: { on: true } }))
+      await waitForType(w.mcp, 'capture:observe-done')
+      await w.settled()
+      expect(w.raw.some((r) => r.includes('"watch:capturing"'))).toBe(false)
+    })
+
+    it('drops a YAML over the cap and keeps the end that carried it', async () => {
+      const w = await watched()
+      w.send({ type: 'session:capture-phase', phase: { kind: 'verify-end', attempt: 2, result: 'passed', yaml: 'x'.repeat(CAPTURE_YAML_MAX + 1) } })
+      await w.settled()
+      expect(phases(w.raw)).toEqual([{ kind: 'verify-end', attempt: 2, result: 'passed' }])
+    })
+
+    it('measures the cap in UTF-16 units, as the sender does', async () => {
+      const w = await watched()
+      // Half as many code points as the cap, one unit over it.
+      w.send({ type: 'session:capture-phase', phase: { kind: 'verify-end', attempt: 2, result: 'passed', yaml: '😀'.repeat(CAPTURE_YAML_MAX / 2) + 'x' } })
+      await w.settled()
+      expect(phases(w.raw)).toEqual([{ kind: 'verify-end', attempt: 2, result: 'passed' }])
+    })
   })
 
   it('tells a watcher nothing about an input the relay did not pass on', async () => {

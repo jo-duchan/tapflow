@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto'
 import type {
   BootRefusalReason, BrowserToRelay, CaptureObservation, ChromePayload, DeviceSummary, RunResetReport, PosturesPayload, InputErrorReason, LaunchApplied, LaunchOptions, ReachResult, ReachTarget, SessionTerminatedReason, UIElement,
+  CapturePhase,
 } from '@tapflowio/protocol'
 import { AdmissionRefusedError, DeviceLacksError, EnvironmentStepError, TransientQueryError, markEnvironmentFailure, authHeader, fetchWithToken, fixedToken, lookupBuild, reachRequest, readReachResults, tokenRefusal, keyModifierBits, holdStill, MAX_HOLD_MS, type BuildLookup, type KeyModifier, type TokenSource } from '@tapflowio/flow-runner'
 
@@ -1695,6 +1696,18 @@ export class TapflowClient {
     const cut = [...label.trim()].slice(0, 200).join('')
     if (!cut) return
     try { this.send({ type: 'session:activity', sessionId, label: cut }) } catch { /* not connected: nothing to tell */ }
+  }
+
+  /** Tells the session's watchers where a capture's Verify is (#1400). Fire and forget, as `activity`. */
+  capturePhase(sessionId: string, phase: CapturePhase): void {
+    // Cut to the relay's bounds, which drops the whole frame past them: a step label can quote a 600-character text,
+    // and a lost end would leave the Verify running on every watcher's page.
+    const cut = (s: string, n: number) => [...s].slice(0, n).join('')
+    const on = phase.on !== undefined ? { on: cut(phase.on, 200) } : {}
+    const p: CapturePhase = phase.kind === 'verify-start'
+      ? { ...phase, ...on, name: cut(phase.name, 200) }
+      : { ...phase, ...on, ...(phase.reason !== undefined ? { reason: cut(phase.reason, 500) } : {}) }
+    try { this.send({ type: 'session:capture-phase', sessionId, phase: p }) } catch { /* not connected: nothing to tell */ }
   }
 
   /** Run records `tapflow flow run` left on the relay, newest first (B3). Read-only. */
