@@ -167,6 +167,14 @@ describe('TapflowClient', () => {
       expect(await client.connectDevice('sess-1')).toEqual({ watchUrl: 'https://relay.example.test/automation/sessions/sess-1' })
     })
 
+    it('holds a joined session only while its socket is open (CodeRabbit, #1411)', async () => {
+      setTimeout(() => relay.send({ type: 'session:joined', sessionId: 'sess-1', capabilities: [] }), 10)
+      await client.connectDevice('sess-1')
+      expect(client.holds('sess-1')).toBe(true)
+      ;(client as unknown as { ws: { close: () => void } }).ws.close()
+      await vi.waitFor(() => expect(client.holds('sess-1')).toBe(false))
+    })
+
     it('passes on whether the relay says the device is streaming', async () => {
       setTimeout(() => relay.send({ type: 'session:joined', sessionId: 'sess-1', capabilities: [], streaming: false }), 10)
       expect((await client.connectDevice('sess-1')).streaming).toBe(false)

@@ -238,7 +238,9 @@ async function startRunningScreen(
   // The listing leaves out a session whose agent is away, and the relay refuses a boot there with `agent offline`.
   if (device === undefined) return WATCH_WAITS_AWAY
   if (device.status !== 'booted') return WATCH_WAITS
-  // Asked again after the listing's await: a capture_flow may have started its Verify on this device meanwhile.
+  // Asked again after the listing's await, synchronously before the boot is sent: a disconnect_device or a capture_flow
+  // may have run meanwhile.
+  if (!client.holds(sessionId)) throw new Error(`the session ${sessionId} was left while its device was being listed`)
   if (!mayBoot()) return WATCH_WAITS_CAPTURE
   const boot = client.bootDevice(sessionId, device.id)
   // A Verify that starts on this device while the boot runs waits for it before its reset (capture_flow).
@@ -512,7 +514,8 @@ export function registerTools(server: McpServer, client: TapflowClient): void {
         const back = open === undefined && currentCapture()?.sessionId === sessionId
         const watchNote = streaming !== false ? undefined
           : back || verifyingOn === sessionId ? WATCH_WAITS_CAPTURE
-          : await startRunningScreen(client, sessionId, () => verifyingOn !== sessionId, startingScreen)
+          // A new capture is refused below while any Verify runs, and a boot for it would restart the device for nothing.
+          : await startRunningScreen(client, sessionId, () => verifyingOn !== sessionId && !(open && verifyingOn !== undefined), startingScreen)
         const watch = watchNote ? { watchNote } : {}
         if (open) {
           // On any device: a recorder replacing the one being verified would let a second capture_flow reset and replay

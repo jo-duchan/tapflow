@@ -1042,17 +1042,18 @@ export class TapflowClient {
     this.settleSessionWaiters(sessionId, () => leftError(sessionId))
   }
 
+  /** Whether this client holds the session now: joined, not left, and on a socket still open. `held` is emptied only
+   *  at the next reconnect, so a closed socket is asked about directly. */
+  holds(sessionId: string): boolean {
+    return this.held.has(sessionId) && this.ws?.readyState === WebSocket.OPEN
+  }
+
   // Correlated by `requestId` when the reply carries one, and by `sessionId` + type when it does not.
   // The fallback is not compatibility slack, it is the contract: `device:ready` and `device:boot-error`
   // have producers that answer no request at all — the relay replays a cached ready to a re-joining
   // viewer, and an Android stream that dies mid-session reports it as a boot error. A strict match
   // would be the wrong shape for those, and dropping them is not free either: this waiter is the only
   // thing between `boot_device` and its full deadline. See 「Lifecycle correlation」 in protocol/AGENTS.md.
-  /** Whether this client holds the session now: joined, and not left or lost with the socket since. */
-  holds(sessionId: string): boolean {
-    return this.held.has(sessionId)
-  }
-
   async bootDevice(sessionId: string, deviceId: string): Promise<void> {
     const requestId = randomUUID()
     this.send({ type: 'device:boot', sessionId, requestId, payload: { deviceId } })

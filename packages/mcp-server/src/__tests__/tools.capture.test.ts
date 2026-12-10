@@ -823,6 +823,32 @@ describe('connect_device and the device\'s screen', () => {
     await verifying
   })
 
+  it('fails the connect when the session was left while the listing was read (CodeRabbit, #1411)', async () => {
+    const h = harness()
+    joined(h, false)
+    h.client.listDevices.mockResolvedValue(listed('booted') as never)
+    h.client.holds.mockReturnValue(false)
+    expect((await h.call('connect_device', { sessionId: 's1' })).isError).toBe(true)
+    expect(h.client.bootDevice).not.toHaveBeenCalled()
+  })
+
+  it('does not boot for a capture refused because a Verify runs elsewhere (CodeRabbit, #1411)', async () => {
+    const h = harness()
+    await h.call('connect_device', { sessionId: 's1', capture: true })
+    await h.call('launch_app', { sessionId: 's1', buildId: 7 })
+    await h.call('tap', { sessionId: 's1', element: { id: 'login' } })
+    let answer!: () => void
+    h.client.lookupBuild.mockImplementationOnce(() => new Promise((r) => { answer = () => r({ kind: 'found', bundleId: 'com.app', platform: 'ios' }) }) as never)
+    const verifying = h.call('capture_flow', { sessionId: 's1', name: 'l' })
+    await vi.waitFor(() => expect(answer).toBeDefined())
+    joined(h, false)
+    h.client.listDevices.mockResolvedValue([{ platform: 'ios', devices: [{ sessionId: 's2', id: 'dev-2', status: 'booted' }] }] as never)
+    expect((await h.call('connect_device', { sessionId: 's2', capture: true })).isError).toBe(true)
+    expect(h.client.bootDevice).not.toHaveBeenCalled()
+    answer()
+    await verifying
+  })
+
   it('makes a Verify wait for a boot that is starting its device\'s screen', async () => {
     const h = harness()
     await h.call('connect_device', { sessionId: 's1', capture: true })
