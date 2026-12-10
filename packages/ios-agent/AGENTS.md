@@ -135,7 +135,7 @@ check is what makes typing correct; the wait only makes it succeed more often:**
   it flow-runner read "could not confirm" as a refusal (`channel-unavailable`), and a capture's replay sent a
   key-recorded step's keys on top of a paste that may still land. Now it is flow-runner's `InputUnconfirmedError`
   (no key fallback; the environment's failure, as a lost ack is) and the MCP server's "Could not confirm the input
-  reached the device" (a capture lists it as not confirmed).
+  reached the device" (a capture counts it among the inputs it could not confirm).
 
 A paste that lands needs no settle time before the restore: the app has read the pasteboard. `PASTE_SETTLE_MS` (the section above) is
 for the unchecked cases.

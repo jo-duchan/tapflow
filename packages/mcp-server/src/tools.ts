@@ -1196,7 +1196,7 @@ export function registerTools(server: McpServer, client: TapflowClient): void {
           const at = Date.now()
           // Kept when the ack fails too: the text may have reached the field, and a secret not kept is one a later
           // name holding it would write (CodeRabbit, #1248).
-          // One the agent could not confirm is listed as such, as a tap's is (#1398): it may land late, or not at all.
+          // One the agent could not confirm is counted among the capture's unconfirmed inputs (#1398): it may land late, or not at all.
           const typed = { kind: 'type' as const, at, text, ...(field !== undefined ? { field } : {}) }
           try {
             await client.typeText(sessionId, text)

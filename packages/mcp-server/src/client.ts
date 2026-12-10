@@ -1380,7 +1380,7 @@ export class TapflowClient {
       // requests it can refuse: the only reason that promises nothing reached the device, delivered as a
       // string the caller would have had to branch on (#492). The iOS agent sends `unconfirmed` for a paste it
       // could not see land (#1398), which reads as the ack that never came: the same prefix, so `tools.ts`
-      // classifies it as the environment's and a capture lists it as possibly not landed.
+      // classifies it as the environment's and a capture counts it among the inputs it could not confirm.
       const reason = msg['reason'] as string | undefined
       const prose = (msg['message'] as string) ?? 'Type text failed'
       const { key, unknown } = resolveReason(reason)
