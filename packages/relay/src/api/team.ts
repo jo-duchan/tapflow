@@ -96,13 +96,15 @@ export function handleDeleteMember(
   const auth = requireRole(req, res, ['Admin'])
   if (!auth) return
 
-  if (String(auth.userId) === params.id) {
-    return json(res, 400, { error: 'Cannot remove yourself' })
-  }
+  // Parsed once and used by both checks: comparing the raw segment while removing by `Number()` let
+  // `0x1` or `01` past the self check and remove the caller.
+  const id = Number(params.id)
+  if (!Number.isSafeInteger(id)) return json(res, 404, { error: 'Member not found' })
+  if (id === auth.userId) return json(res, 400, { error: 'Cannot remove yourself' })
 
   // Their builds, recordings and comments stay (#1327); see lib/removedMember.ts.
-  if (!removeMember(getDb(), Number(params.id))) return json(res, 404, { error: 'Member not found' })
+  if (!removeMember(getDb(), id)) return json(res, 404, { error: 'Member not found' })
   // Their cookie and PATs (cascaded) stop working on HTTP at once; this closes their open sockets too.
-  onAuthChanged({ userId: Number(params.id) })
+  onAuthChanged({ userId: id })
   json(res, 204, null)
 }

@@ -1,11 +1,13 @@
-import { describe, it, expect, beforeAll, afterAll, beforeEach } from 'vitest'
+import { describe, it, expect, beforeAll, afterAll, beforeEach, vi } from 'vitest'
 import fs from 'fs'
+import http from 'http'
 import os from 'os'
 import path from 'path'
 import { RelayServer } from '../RelayServer'
 import { initDb, closeDb, getDb } from '../db'
 import { signJwt } from '../middleware/auth'
 import { makePasswordHash } from '../lib/adminAccount'
+import { handleDeleteMember } from '../api/team'
 
 // #1327 — removing a member who uploaded a build or a recording, or wrote a comment, failed on the foreign
 // keys and the member stayed. Builds and recordings keep their rows with no uploader; comments move to the one
@@ -22,7 +24,7 @@ describe('removing a member who owns content', () => {
   // A session is bound to its user's password hash (`pwv`), so the cookie is signed after each test's users exist.
   let admin: { cookie: string }
   const url = (p: string) => `http://127.0.0.1:${port}${p}`
-  const remove = (id: number) => fetch(url(`/api/v1/team/members/${id}`), { method: 'DELETE', headers: admin })
+  const remove = (id: number | string) => fetch(url(`/api/v1/team/members/${id}`), { method: 'DELETE', headers: admin })
   const placeholders = () => getDb().prepare('SELECT id, email, display_name, role, password_hash FROM users WHERE placeholder = 1').all() as
     { id: number; email: string; display_name: string; role: string; password_hash: string | null }[]
 
@@ -206,6 +208,47 @@ describe('removing a member who owns content', () => {
   it('removing yourself and an unknown id are refused as before', async () => {
     expect((await remove(ADMIN)).status).toBe(400)
     expect((await remove(999)).status).toBe(404)
+    expect((await remove('abc')).status).toBe(404)
+  })
+
+  it('removing yourself is refused however the id is written', async () => {
+    // Number('0x1') and Number('01') are 1; the self check used to compare the raw text.
+    for (const spelled of ['0x1', '01', '1.0']) expect((await remove(spelled)).status).toBe(400)
+    expect(getDb().prepare('SELECT id FROM users WHERE id = ?').get(ADMIN)).toEqual({ id: ADMIN })
+  })
+
+  describe('what runs after the database', () => {
+    // The relay closes the member's sockets and seals their capture in the callback, so it must run only once the
+    // removal has committed — a failed one would otherwise sign out a member who is still on the team.
+    let side: http.Server
+    let sidePort: number
+    const changed = vi.fn()
+    beforeAll(async () => {
+      side = http.createServer((req, res) => {
+        try {
+          handleDeleteMember(req, res, { id: (req.url ?? '').split('/').pop() ?? '' }, changed)
+        } catch {
+          res.writeHead(500).end()
+        }
+      })
+      await new Promise<void>((resolve) => side.listen(0, '127.0.0.1', resolve))
+      sidePort = (side.address() as { port: number }).port
+    })
+    afterAll(async () => { await new Promise((resolve) => side.close(resolve)) })
+    beforeEach(() => { changed.mockClear() })
+    const removeVia = (id: number) => fetch(`http://127.0.0.1:${sidePort}/${id}`, { method: 'DELETE', headers: admin })
+
+    it('a removal that fails does not report an auth change', async () => {
+      getDb().prepare(`CREATE TRIGGER refuse_user_delete BEFORE DELETE ON users WHEN OLD.id = ${MEMBER}
+        BEGIN SELECT RAISE(ABORT, 'refused by test'); END`).run()
+      expect((await removeVia(MEMBER)).status).toBe(500)
+      expect(changed).not.toHaveBeenCalled()
+    })
+
+    it('a removal that commits reports the member it removed', async () => {
+      expect((await removeVia(MEMBER)).status).toBe(204)
+      expect(changed).toHaveBeenCalledWith({ userId: MEMBER })
+    })
   })
 
   it('the placeholder column refuses anything but 0 and 1', () => {

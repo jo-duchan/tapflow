@@ -730,21 +730,30 @@ export function handleUploadBuild(
     const filePath = savedPath
     // Routing can add an ID and widen the app's platform before the build row goes in; one transaction, so a failed
     // insert leaves no ID behind on an app that never got the build.
-    const outcome = db.transaction(() => {
-      const route = routeUploadToApp(db, {
-        appId: fields.app_id ? Number(fields.app_id) : null,
-        bundleId, appName, platform,
-        isAndroidArtifact: !isIos, // from the uploaded file kind, not the caller-supplied platform field
-      })
-      if (route.kind !== 'ok') return route
-      const result = db.prepare(`
-        INSERT INTO builds (app_id, version_name, build_number, version_name_override, build_number_override,
-                            bundle_id, status_label, file_path, label, version_label, uploader_id, platform)
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-      `).run(route.appId, versionName, buildNumber, overrideOf(versionInput, versionName), overrideOf(buildInput, buildNumber),
-        bundleId, status, filePath, label, label, auth.userId, platform)
-      return { kind: 'inserted' as const, buildId: result.lastInsertRowid }
-    })()
+    // This listener is async, so a throw here is an unhandled rejection and the CLI exits the relay on one. The
+    // insert can throw: uploader_id is a FK, and an Admin may remove the uploader while a long upload is still
+    // arriving, which #1327 made possible for anyone who has uploaded before. Same answer as comments.ts.
+    let outcome
+    try {
+      outcome = db.transaction(() => {
+        const route = routeUploadToApp(db, {
+          appId: fields.app_id ? Number(fields.app_id) : null,
+          bundleId, appName, platform,
+          isAndroidArtifact: !isIos, // from the uploaded file kind, not the caller-supplied platform field
+        })
+        if (route.kind !== 'ok') return route
+        const result = db.prepare(`
+          INSERT INTO builds (app_id, version_name, build_number, version_name_override, build_number_override,
+                              bundle_id, status_label, file_path, label, version_label, uploader_id, platform)
+          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        `).run(route.appId, versionName, buildNumber, overrideOf(versionInput, versionName), overrideOf(buildInput, buildNumber),
+          bundleId, status, filePath, label, label, auth.userId, platform)
+        return { kind: 'inserted' as const, buildId: result.lastInsertRowid }
+      })()
+    } catch {
+      unlinkSafe(savedPath, 'failed build insert')
+      return json(res, 500, { error: 'Could not save the build' })
+    }
     if (outcome.kind === 'app-not-found') {
       unlinkSafe(savedPath, 'app not found')
       return json(res, 404, { error: 'App not found' })

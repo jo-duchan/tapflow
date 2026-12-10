@@ -11,7 +11,7 @@ import type Database from 'better-sqlite3'
  * and they could then delete them. The random suffix keeps a person from holding it before the row exists.
  *
  * It is not a member: `password_hash` is NULL, which is what keeps it from signing in, and the team routes
- * that act on a member by id (list, role, remove, reset link) leave it out — a reset link is the only way it
+ * that list members or act on one by an id from the request (list; role, remove, reset link) leave it out — a reset link is the only way it
  * could be given a password.
  */
 export function removedMemberId(db: Database.Database): number {
