@@ -426,3 +426,10 @@ describe('what moving the history to TanStack Query had to keep (#845)', () => {
     expect(resourceCalls.every((c) => c.startsWith('studio-mac:'))).toBe(true)
   })
 })
+
+describe('the range tabs', () => {
+  it('are named Time range', async () => {
+    await mount()
+    expect(screen.getByRole('tablist', { name: 'Time range' })).toBeInTheDocument()
+  })
+})
