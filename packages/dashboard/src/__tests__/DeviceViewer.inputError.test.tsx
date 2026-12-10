@@ -178,13 +178,20 @@ describe('DeviceViewer — input:error (#485)', () => {
   })
 
   // A newer agent against this build. Silence would be the dangerous direction — the reason exists
-  // because something went wrong, and a build that cannot name it still must not imply "fine".
-  it('treats a reason it does not know as channel-unavailable, under one id', () => {
+  // because something went wrong, and a build that cannot name it still must not imply "fine". Nor
+  // "rejoin" (#1398): all it knows is that the input may or may not have landed.
+  it('treats a reason it does not know as unconfirmed, under one id', () => {
     mounted()
     inputError('some-future-reason')
     inputError('another-future-reason')
-    expect(toastError.mock.calls[0]![0]).toBe(INPUT_ERROR_NOTICE['channel-unavailable']!.title)
+    expect(toastError.mock.calls[0]![0]).toBe(INPUT_ERROR_NOTICE.unconfirmed!.title)
     expect(new Set(opts().map((o) => o.id)).size).toBe(1)
+  })
+
+  it('treats an empty reason as absent', () => {
+    mounted()
+    inputError('')
+    expect(toastError.mock.calls[0]![0]).toBe(INPUT_ERROR_NOTICE['channel-unavailable']!.title)
   })
 
   // Normalising an unknown reason is right for the tester and lossy for everyone else: without a
@@ -213,7 +220,8 @@ describe('DeviceViewer — input:error (#485)', () => {
   it('does not read a prototype key as a notice', () => {
     mounted()
     inputError('toString')
-    expect(toastError.mock.calls[0]![0]).toBe(INPUT_ERROR_NOTICE['channel-unavailable']!.title)
+    // An unknown reason like any other, not a function read off the prototype.
+    expect(toastError.mock.calls[0]![0]).toBe(INPUT_ERROR_NOTICE.unconfirmed!.title)
   })
 
   it('ignores an input:error for another session', () => {

@@ -105,7 +105,9 @@ export type RawStep = StepBase & (
   /** A key that types no character — Enter, Tab, Backspace, an arrow — or a chord. */
   | { kind: 'key'; code: string; modifiers: number }
   | { kind: 'paste'; text: string }
-  /** `input:type`: an MCP client's typing. The dashboard types key by key. */
+  /** `input:type` in a person's recording. The dashboard types key by key, and the relay records neither an MCP holder
+   *  nor the Flow Capture dialog's own replays (paused), so only a third-party client declaring itself a dashboard
+   *  reaches this. */
   | { kind: 'type'; text: string }
   /** `heldMs` when it came as a down and an up, the way iOS's bezel sends every press. */
   | { kind: 'button'; name: string; heldMs?: number }

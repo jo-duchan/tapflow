@@ -2,7 +2,7 @@ import { describe, it, expect, vi } from 'vitest'
 import type { UIElement } from '@tapflowio/agent-core'
 import { runFlow, type FlowDriver } from '../engine.js'
 import { parseFlow } from '../schema.js'
-import { InputRefusedError, SessionEndedError } from '../sessionErrors.js'
+import { InputRefusedError, InputUnconfirmedError, SessionEndedError } from '../sessionErrors.js'
 import { PlatformError } from '@tapflowio/agent-core/errors'
 import { DeviceLacksError, EnvironmentStepError, markEnvironmentFailure, TransientQueryError } from '../errors.js'
 import type { PinchFingers } from '../engine.js'
@@ -2053,6 +2053,14 @@ describe('points and secrets', () => {
     vi.mocked(driver.inputText).mockRejectedValueOnce(new SessionEndedError('session s1 ended: the device was shut down', 'unknown'))
     const result = await runFlow(flowOf('steps:\n  - inputText: { secret: PASSWORD }\n'), driver, { ...OPTS, secrets: { PASSWORD: 'hunter2' } })
     expect(result.failureMessage).toBe('inputText(secret PASSWORD): typing the secret PASSWORD failed: session s1 ended: the device was shut down')
+  })
+
+  // #1398: the agent's prose stays out (an older agent's could quote the text), the uncertainty does not.
+  it('says a secret it could not confirm may have landed, without the agent\'s words', async () => {
+    const driver = fakeDriver([[]])
+    vi.mocked(driver.inputText).mockRejectedValueOnce(new InputUnconfirmedError('type text was not confirmed: hunter2 — it may have reached the device'))
+    const result = await runFlow(flowOf('steps:\n  - inputText: { secret: PASSWORD }\n'), driver, { ...OPTS, secrets: { PASSWORD: 'hunter2' } })
+    expect(result.failureMessage).toBe('inputText(secret PASSWORD): typing the secret PASSWORD failed (not confirmed; it may still have landed)')
   })
 
   it('refuses it with no secrets at all, as run_flow runs', async () => {

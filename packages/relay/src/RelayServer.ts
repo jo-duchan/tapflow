@@ -2069,6 +2069,9 @@ export class RelayServer {
       case 'keyboard:toggled': {
         const session = this.sessions.get(msg.sessionId)
         if (session && (msg.type === 'input:done' || msg.type === 'input:error' || msg.type === 'input:type-done' || msg.type === 'input:type-error')) {
+          // Any error is recorded as refused, whatever its `reason`. An `unconfirmed` one (or one this relay does not
+          // know) may have landed and would be no ack instead, but none reaches a recording today: the iOS agent
+          // sends it on `input:type-error` only, and no in-repo client the relay records sends `input:type` (#1398's follow-up).
           this.captures.recordAck(session.id, captureHolder(session), msg.requestId, msg.type.endsWith('-done') || msg.type === 'input:done')
         }
         // A failed install counts too: iOS removes the old app first, so the screen it leaves is the home screen.

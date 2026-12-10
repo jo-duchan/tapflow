@@ -68,6 +68,9 @@ export const ENVIRONMENTAL_INPUT_REASONS: ReadonlySet<InputErrorReason> = new Se
   'channel-starting',
   'dispatch-failed',
   'not-session-owner',
+  // Never carried by an `InputRefusedError` today (`SessionChannel` throws `InputUnconfirmedError` for it, also
+  // environmental); here so a path that does is not read as the product's failure.
+  'unconfirmed',
 ])
 
 /**

@@ -6,8 +6,8 @@ import { matchSelector } from './selector.js'
 import { suggestSelectors, type SelectorSuggestion } from './suggest.js'
 import { DeviceLacksError, EnvironmentStepError, isEnvironmentStepFailure, markEnvironmentFailure, TransientQueryError } from './errors.js'
 import {
-  InputRefusedError, RelayClosedError, RelayUnavailableError, RequestTimeoutError, SessionEndedError, SessionLeftError,
-  SessionUnavailableError,
+  InputRefusedError, InputUnconfirmedError, RelayClosedError, RelayUnavailableError, RequestTimeoutError, SessionEndedError,
+  SessionLeftError, SessionUnavailableError,
 } from './sessionErrors.js'
 
 /** Failures the session channel builds from what the relay said, which never quote what was typed. */
@@ -1092,7 +1092,9 @@ async function executeStep(
         // A driver's failure may quote what it typed (adb's did, in argv): said again here with the name only, and
         // classified as the original was. What the relay said about the session is kept: those messages are built by
         // the channel and carry no text. An agent's refusal is not, since an older agent's could quote it.
+        // Unconfirmed: by name only, since its message carries the agent's prose.
         const cause = e instanceof InputRefusedError ? ` (${e.reason})`
+          : e instanceof InputUnconfirmedError ? ' (not confirmed; it may still have landed)'
           : SESSION_FAILURES.some((C) => e instanceof C) ? `: ${(e as Error).message}` : ''
         const failure = new Error(`typing the secret ${step.name} failed${cause}`)
         throw isEnvironmentStepFailure(e) ? markEnvironmentFailure(failure) : failure

@@ -3829,6 +3829,8 @@ describe('IOSAgent', () => {
       const e = await errored
       expect(pasteboard).toBe('hello')
       expect(JSON.stringify(e)).not.toContain('hunter2')
+      // Nothing was pasted: no reason, which clients read as nothing delivered (their key fallback is for this).
+      expect(e.reason).toBeUndefined()
       agent.disconnect()
       browser.close()
     })
@@ -3872,6 +3874,7 @@ describe('IOSAgent', () => {
       browser.send(JSON.stringify({ type: 'input:type', requestId: 'rq-in22', sessionId: agent.sessionId, payload: { text: 'hello' } }))
       const e = await errored
       expect(e.message).toContain('no input channel')
+      expect(e.reason).toBeUndefined()
       // All three `input:type-*` producers here took a literal in the mutation round with nothing failing.
       // The client tests that echo it echo it correctly, so a predicate that stopped checking matched either
       // way — which is what makes an assertion at the producer the only real one.
@@ -3919,6 +3922,8 @@ describe('IOSAgent', () => {
         const e = await errored
         expect(e.requestId).toBe('rq-cf2')
         expect(e.message).toContain('could not confirm')
+        // A client must not type it again another way while it may still land (a replay's recorded keys).
+        expect(e.reason).toBe('unconfirmed')
         expect(JSON.stringify(e)).not.toContain('hunter2')
         expect(th.sendKey).toHaveBeenCalledTimes(1)
         expect(pasteboard).toBe('hello')
@@ -3930,7 +3935,9 @@ describe('IOSAgent', () => {
         const { browser, agent, th, c, reads } = await launchedSession(() => ({ kind: 'silent' }))
         const errored = waitForType(browser, 'input:type-error')
         browser.send(JSON.stringify({ type: 'input:type', requestId: 'rq-cf3', sessionId: agent.sessionId, payload: { text: 'a' } }))
-        expect((await errored).message).toContain('the app did not answer')
+        const first = await errored
+        expect(first.message).toContain('the app did not answer')
+        expect(first.reason).toBe('unconfirmed')
         expect(c.t).toBeGreaterThanOrEqual(APP_READY_WAIT_MS)
         const firstReads = reads.mock.calls.length
         expect(firstReads).toBeGreaterThan(1)

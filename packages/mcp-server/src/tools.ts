@@ -8,7 +8,7 @@ import type { CapturePhase } from '@tapflowio/protocol'
 import { createHash } from 'crypto'
 import { EnvironmentStepError, activityLabel, isEligible, missingSecret, missingSecretMessage, parseFlow, reachTargetOf, refusedFlow, runFlow, unavailableButton, unavailableButtonMessage, viewportOf, type FlowDriver, type FlowResult, type EngineOptions } from '@tapflowio/flow-runner'
 import { agentFlow, agentSteps, type AgentStep } from '@tapflowio/flow-runner/browser'
-import { SessionEndedError, SessionLeftError, type TapflowClient } from './client.js'
+import { SessionEndedError, SessionLeftError, UNCONFIRMED_INPUT_PREFIX, type TapflowClient } from './client.js'
 import { AgentCaptureRecorder, KEEP_AFTER_RELEASE_MS, recordingDriver } from './capture.js'
 import { TESTING_GUIDE } from './guide.js'
 import { compactLaunchOptions, launchOptionsProblem, type LaunchApplied } from '@tapflowio/protocol/launch'
@@ -35,10 +35,12 @@ const SESSION_NOTE_MARKERS = [
   'the agent reconnected and cleared its device binding',
 ]
 
-// TapflowClient rebuilds timeout/disconnect input failures as prose instead of
-// a typed error, so they carry no class to branch on — but the prefix is the
-// contract this package's own tests hold (see client.test.ts), not free prose.
-const UNCONFIRMED_INPUT_PREFIX = 'Could not confirm the input reached the device'
+// TapflowClient rebuilds timeout/disconnect input failures, and an agent's
+// `unconfirmed` answer or a reason this build does not know, as prose instead of
+// a typed error, so they carry no class to branch on — but the prefix
+// (`UNCONFIRMED_INPUT_PREFIX`, from the client that writes it) is the contract
+// this package's own tests hold (see client.test.ts), not free prose. No
+// `unconfirmed` in the reason set or regex below: the prefix is checked first.
 /** How long a tap on an element waits for it, in seconds: a screen the agent just read, so shorter than a flow's 10 s. */
 const ELEMENT_WAIT_S = 5
 /**
@@ -1194,7 +1196,16 @@ export function registerTools(server: McpServer, client: TapflowClient): void {
           const at = Date.now()
           // Kept when the ack fails too: the text may have reached the field, and a secret not kept is one a later
           // name holding it would write (CodeRabbit, #1248).
-          try { await client.typeText(sessionId, text) } finally { rec.add({ kind: 'type', at, text, ...(field !== undefined ? { field } : {}) }) }
+          // One the agent could not confirm is listed as such, as a tap's is (#1398): it may land late, or not at all.
+          const typed = { kind: 'type' as const, at, text, ...(field !== undefined ? { field } : {}) }
+          try {
+            await client.typeText(sessionId, text)
+          } catch (e) {
+            if ((e as Error).message.startsWith(UNCONFIRMED_INPUT_PREFIX)) rec.addUnconfirmed(typed, [])
+            else rec.add(typed)
+            throw e
+          }
+          rec.add(typed)
           // Not echoed: what is typed while capturing may be a password, and a result stays in the model's context. The
           // field it went into is, so typing can be checked without the value: its id, `(no id)` for a focused field with
           // none, `null` when the read found no focused field, and nothing when the read failed.

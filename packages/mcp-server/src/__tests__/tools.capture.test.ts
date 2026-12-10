@@ -594,6 +594,20 @@ describe('MCP Flow Capture', () => {
     expect(res.content[0]!.text).not.toContain('tok-4826')
   })
 
+  // #1398: the agent answered it could not see the text arrive. Listed as possibly not landed, as a tap's lost ack is;
+  // a type the device refused outright is not.
+  it('lists typing it could not confirm as not confirmed, and a refused one as nothing of the kind', async () => {
+    const h = harness()
+    await h.call('connect_device', { sessionId: 's1', capture: true })
+    h.show([field({ secure: false })])
+    h.client.typeText.mockRejectedValueOnce(new Error('No booted device'))
+    expect((await h.call('type_text', { sessionId: 's1', text: 'a' })).isError).toBe(true)
+    expect((await h.json('list_captured_steps')).res.content[0]!.text).not.toMatch(/not confirmed/)
+    h.client.typeText.mockRejectedValueOnce(new Error('Could not confirm the input reached the device: the agent answered: x.'))
+    expect((await h.call('type_text', { sessionId: 's1', text: 'b' })).isError).toBe(true)
+    expect((await h.json('list_captured_steps')).res.content[0]!.text).toMatch(/1 input was not confirmed/)
+  })
+
   it('opens no capture that a Verify started while it was opening (CodeRabbit, #1248)', async () => {
     const h = harness()
     let observed!: () => void

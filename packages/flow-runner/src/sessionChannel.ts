@@ -62,10 +62,14 @@ interface SessionLifecycle {
  * behaviour this file did not have.
  *
  * That comment said absence **and a member this build does not know** both read as
- * `channel-unavailable`, the conservative reading protocol/AGENTS.md makes the contract. The code
+ * `channel-unavailable`, the conservative reading protocol/AGENTS.md made the contract then. The code
  * tested `typeof === 'string'` and passed anything else straight through, so a reason added to the
  * union after this build shipped reached the step's message verbatim and any caller branching on it
  * got a value it could not act on. `mcp-server` had it right — `Object.hasOwn(REASON_ADVICE, …)`.
+ *
+ * Since #1398 the two are apart: absent is `channel-unavailable` (an agent predating the field, or a failure it
+ * gives no reason for, where nothing was delivered), and a reason this build does not know is `unconfirmed` — a newer
+ * producer said something this build cannot name, so the input may have landed and must not be sent again.
  *
  * `Record<InputErrorReason, true>` rather than a `string[]`, for the reason stated on the twin above:
  * the array form degrades silently when the union grows, and this makes that a compile error here.
@@ -79,10 +83,18 @@ const INPUT_ERROR_REASONS: Record<InputErrorReason, true> = {
   malformed: true,
   'no-gesture': true,
   'not-session-owner': true,
+  unconfirmed: true,
 }
 
+/** Present means a non-empty string, in every consumer alike (protocol's rule): `null` or `''` is absent. */
 function asInputErrorReason(v: unknown): InputErrorReason {
-  return typeof v === 'string' && Object.hasOwn(INPUT_ERROR_REASONS, v) ? (v as InputErrorReason) : 'channel-unavailable'
+  if (typeof v !== 'string' || v === '') return 'channel-unavailable'
+  return Object.hasOwn(INPUT_ERROR_REASONS, v) ? (v as InputErrorReason) : 'unconfirmed'
+}
+
+/** Names a reason this build does not know, so a log says the agent is newer than the runner. */
+function unknownReasonNote(v: unknown): string {
+  return typeof v === 'string' && v !== '' && !Object.hasOwn(INPUT_ERROR_REASONS, v) ? ` (unrecognised reason "${v}")` : ''
 }
 
 /** What arrives **from** the relay. Deliberately still loose, and that is a deferral rather than a decision —
@@ -708,7 +720,14 @@ export abstract class SessionChannel {
     )
     if (msg['type'] === 'input:type-error') {
       const reason = asInputErrorReason(msg['reason'])
-      throw new InputRefusedError(reason, this.failed(sessionId, `type text was refused by the device (${reason}): ${(msg['message'] as string) ?? 'no detail'}`))
+      const detail = `${(msg['message'] as string) ?? 'no detail'}${unknownReasonNote(msg['reason'])}`
+      // Not a refusal: the text may still land (#1398), so a capture replay must not type it again as keys, which it
+      // does for an `InputRefusedError`.
+      if (reason === 'unconfirmed') {
+        const failure = this.failed(sessionId, `type text was not confirmed: ${detail} — it may have reached the device, so do not repeat it blindly`)
+        throw new InputUnconfirmedError(failure.message, { cause: failure })
+      }
+      throw new InputRefusedError(reason, this.failed(sessionId, `type text was refused by the device (${reason}): ${detail}`))
     }
   }
 
@@ -938,10 +957,15 @@ export abstract class SessionChannel {
     // client reads inbound as `Record<string, unknown>` on purpose (see `RelayMsg` above), so the declaration
     // obliges producers and buys this call site nothing. What can still arrive without one is an agent
     // outside this repo that predates the field — the population the required declaration exists to correct
-    // and cannot retroactively fix. Absent, or a member this build does not know, both read as
-    // `channel-unavailable`, which is the conservative one (protocol/AGENTS.md).
+    // and cannot retroactively fix. Absent reads as `channel-unavailable`; a member this build does not know as
+    // `unconfirmed` (protocol/AGENTS.md), which no in-repo agent sends on `input:error` today.
     const reason = asInputErrorReason(msg['reason'])
-    throw new InputRefusedError(reason, this.failed(sessionId, `${what} was refused by the device (${reason}): ${(msg['message'] as string) ?? 'no detail'}`))
+    const detail = `${(msg['message'] as string) ?? 'no detail'}${unknownReasonNote(msg['reason'])}`
+    if (reason === 'unconfirmed') {
+      const failure = this.failed(sessionId, `${what} was not confirmed: ${detail} — it may have reached the device, so do not repeat it blindly`)
+      throw new InputUnconfirmedError(failure.message, { cause: failure })
+    }
+    throw new InputRefusedError(reason, this.failed(sessionId, `${what} was refused by the device (${reason}): ${detail}`))
   }
 
   async openUrl(sessionId: string, url: string): Promise<void> {
