@@ -4332,7 +4332,11 @@ export class RelayServer {
     return new Promise<void>((resolve) => {
       const timer = setTimeout(() => {
         this.pendingUITrees.delete(requestId)
-        json(res, 504, { error: 'UI tree query timed out — the agent may not support ui:tree:request (update the agent), or the screen never went idle' })
+        // Read again, never "update the agent" (#1399): every agent has answered `ui:tree:request` since #133
+        // (2026-07). What runs past this deadline is an iOS tree runner still starting (3 s cold, 8-9 s right after a
+        // boot, longer on a loaded Mac, far longer on its first build; it waits up to 90 s after that), alone or with
+        // an app that never settles. A ready reader on an unsettled screen answers inside it, with an error (502).
+        json(res, 504, { error: `UI tree query got no answer within ${this.uiTreeTimeoutMs / 1000} s. Right after a boot or a launch the agent's tree reader can still be starting, and an app that never settles delays it too, so read again in a few seconds.` })
         resolve()
       }, this.uiTreeTimeoutMs)
 
