@@ -20,7 +20,7 @@ describe('invitation and reset tokens at rest', () => {
   let adminCookie: string
 
   const invite = (email: string) =>
-    fetch(`http://localhost:${port}/api/v1/team/invite`, {
+    fetch(`http://127.0.0.1:${port}/api/v1/team/invite`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', cookie: adminCookie },
       body: JSON.stringify({ email, role: 'QA' }),
@@ -31,7 +31,7 @@ describe('invitation and reset tokens at rest', () => {
     const body = [`--${boundary}\r\nContent-Disposition: form-data; name="token"\r\n\r\n${token}\r\n`,
       `--${boundary}\r\nContent-Disposition: form-data; name="password"\r\n\r\n${password}\r\n`,
       `--${boundary}--\r\n`].join('')
-    return fetch(`http://localhost:${port}/api/v1/invitations/accept`, {
+    return fetch(`http://127.0.0.1:${port}/api/v1/invitations/accept`, {
       method: 'POST',
       headers: { 'Content-Type': `multipart/form-data; boundary=${boundary}` },
       body,
@@ -39,7 +39,7 @@ describe('invitation and reset tokens at rest', () => {
   }
 
   const resetPassword = (token: string, password: string) =>
-    fetch(`http://localhost:${port}/api/v1/auth/reset-password`, {
+    fetch(`http://127.0.0.1:${port}/api/v1/auth/reset-password`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ token, password }),
@@ -52,7 +52,7 @@ describe('invitation and reset tokens at rest', () => {
     db.prepare("INSERT INTO users (id, email, display_name, role, password_hash) VALUES (1, 'admin@test.local', 'Admin', 'Admin', 'x')").run()
     db.prepare("INSERT INTO users (id, email, display_name, role, password_hash) VALUES (2, 'member@test.local', 'Member', 'QA', 'x')").run()
     adminCookie = `tapflow_token=${signJwt({ userId: 1, email: 'admin@test.local', role: 'Admin' })}`
-    server = new RelayServer({ port: 0 })
+    server = new RelayServer({ port: 0, listenHost: '127.0.0.1' })
     await server.start()
     port = (server.address() as { port: number }).port
   })
@@ -72,7 +72,7 @@ describe('invitation and reset tokens at rest', () => {
     expect(stored.token).toBe(hashToken(token))
     expect(stored.token).not.toBe(token)
 
-    const verify = await fetch(`http://localhost:${port}/api/v1/invitations/verify?token=${token}`)
+    const verify = await fetch(`http://127.0.0.1:${port}/api/v1/invitations/verify?token=${token}`)
     expect(verify.status).toBe(200)
     expect(await verify.json()).toEqual({ role: 'QA' })
   })
@@ -104,7 +104,7 @@ describe('invitation and reset tokens at rest', () => {
   })
 
   it('a password-reset row holds sha256 of the token, and resetting with the link works', async () => {
-    const res = await fetch(`http://localhost:${port}/api/v1/team/members/2/send-reset`, {
+    const res = await fetch(`http://127.0.0.1:${port}/api/v1/team/members/2/send-reset`, {
       method: 'POST',
       headers: { cookie: adminCookie },
     })
