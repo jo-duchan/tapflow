@@ -70,8 +70,8 @@ export function assertArchiveTools(tools: readonly ArchiveTool[] = ['unzip', 'ta
     `Missing required archive tools for relay tests: ${failures.join('; ')}. ` +
       `Production extraction shells to 'unzip -l'/'unzip -p' and 'tar -tzf'/'tar -xzOf' ` +
       `(packages/relay/src/api/builds.ts), so the suite cannot pass without them. ` +
-      `On Windows, install Git for Windows (https://git-scm.com/download/win) and ensure its ` +
-      `usr/bin ('C:\\Program Files\\Git\\usr\\bin' or '%LocalAppData%\\Programs\\Git\\usr\\bin') is on PATH for unzip; ` +
+      `On Windows, run 'choco install unzip' (Git for Windows shipped unzip in its usr/bin until 2.56.1.windows.2; ` +
+      `an older one's 'C:\\Program Files\\Git\\usr\\bin' on PATH also works); ` +
       `tar.exe ships with Windows in C:\\Windows\\System32. On macOS, run 'brew install unzip gnu-tar'; ` +
       `on Debian/Ubuntu, run 'sudo apt-get install unzip tar'.`,
   )

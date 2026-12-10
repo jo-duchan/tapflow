@@ -255,9 +255,12 @@ jobs:
           node-version-file: .nvmrc
           cache: pnpm
 
-      # Git for Windows ships unzip.exe under usr/bin, but that directory is not
-      # on PATH for native processes. Append (never prepend) so the in-box
-      # C:\Windows\System32\tar.exe keeps precedence over Git's tar.
+      # Git for Windows shipped unzip.exe under usr/bin until 2.56.1.windows.2,
+      # which the windows-2025 image 20261207.335 brought in without it
+      # (actions/runner-images#15504); an older Git still has it there, off PATH
+      # for native processes. Append (never prepend) so the in-box
+      # C:\Windows\System32\tar.exe keeps precedence over Git's tar. With no
+      # Git copy, unzip comes from Chocolatey, which the image carries.
       - name: Make unzip and tar resolvable to native processes
         shell: pwsh
         run: |
@@ -282,6 +285,15 @@ jobs:
               }
             }
           }
+          if (-not (Get-Command unzip -ErrorAction SilentlyContinue)) {
+            choco install unzip --yes --no-progress --limit-output
+            $chocoBin = Join-Path $env:ProgramData 'chocolatey\bin'
+            if (Test-Path (Join-Path $chocoBin 'unzip.exe')) {
+              $env:PATH = "$env:PATH;$chocoBin"
+              "PATH=$env:PATH" | Add-Content -Path $env:GITHUB_ENV -Encoding utf8
+              Write-Host "Installed unzip from Chocolatey: $chocoBin"
+            }
+          }
 
           # Fail with the actionable error before invoking either executable: with
           # `$ErrorActionPreference = 'Stop'`, calling a missing tool would throw
@@ -291,8 +303,8 @@ jobs:
           if (-not (Get-Command tar -ErrorAction SilentlyContinue)) { $missing += 'tar' }
           if ($missing.Count -gt 0) {
             Write-Error ("Missing required archive tools: $($missing -join ', '). " +
-              "On windows-latest, unzip.exe comes from Git for Windows ('C:\Program Files\Git\usr\bin' " +
-              "or '%LocalAppData%\Programs\Git\usr\bin' for user installs); " +
+              "unzip.exe comes from Git for Windows before 2.56.1.windows.2 ('C:\Program Files\Git\usr\bin' " +
+              "or '%LocalAppData%\Programs\Git\usr\bin' for user installs), else from Chocolatey ('choco install unzip'); " +
               "ensure that directory is on PATH. tar.exe ships with Windows in 'C:\Windows\System32'; " +
               "ensure System32 is on PATH. See CONTRIBUTING prerequisites.")
             exit 1
