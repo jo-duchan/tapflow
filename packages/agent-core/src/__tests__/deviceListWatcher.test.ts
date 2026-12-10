@@ -47,10 +47,27 @@ describe('DeviceListWatcher (#1085)', () => {
   })
 
   // The relay tracks these itself; a read in between must not look like news.
-  it('ignores status and service tier', async () => {
-    const { watcher, sent } = setup([A], [{ ...A, status: 'booted', serviceTier: 'unsupported' }])
+  it('ignores service tier', async () => {
+    const { watcher, sent } = setup([A], [{ ...A, serviceTier: 'unsupported' }])
     await watcher.tick()
     expect(sent).toEqual([])
+    watcher.stop()
+  })
+
+  it('sends a status that changed outside tapflow, each way (#1410)', async () => {
+    const up = { ...A, status: 'booted' }
+    const { watcher, sent } = setup([A], [up], [up], [{ ...A, status: 'unknown' }], [up])
+    for (let i = 0; i < 4; i++) await watcher.tick()
+    expect(sent.map((l) => l[0]!.status)).toEqual(['booted', 'unknown', 'booted'])
+    watcher.stop()
+  })
+
+  it('sends the list again unchanged after resendReads reads, so a status the relay dropped is offered again (#1410)', async () => {
+    const sent: DeviceReport[][] = []
+    const watcher = new DeviceListWatcher({ read: () => Promise.resolve([A]), send: (d) => sent.push(d), intervalMs: 60_000, resendReads: 3 })
+    watcher.start([A])
+    for (let i = 0; i < 7; i++) await watcher.tick()
+    expect(sent).toEqual([[A], [A]])
     watcher.stop()
   })
 

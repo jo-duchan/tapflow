@@ -101,16 +101,62 @@ describe('agent:devices (#1085)', () => {
 
   it('keeps the session of a listed device, refreshing its name but not what the relay tracks itself', async () => {
     const { agent, sessionOf } = await register([{ ...DEV_A, status: 'booted', serviceTier: { name: 'lean', keep: [] } }])
-    const applied = await update(agent, [{ id: 'devA', name: 'iPhone A renamed', platform: 'ios', status: 'shutdown' }])
+    const applied = await update(agent, [{ id: 'devA', name: 'iPhone A renamed', platform: 'ios', status: 'booted' }])
     expect(applied).toMatchObject({ added: [], removed: [] })
 
     const [device] = await listedDevices()
     expect(device).toMatchObject({
-      sessionId: sessionOf.get('devA'), name: 'iPhone A renamed',
-      // Tracked from device:ready and shutdowns, and read by the lease: a list read must not move them.
-      status: 'booted', serviceTier: { name: 'lean', keep: [] },
+      sessionId: sessionOf.get('devA'), name: 'iPhone A renamed', status: 'booted',
+      // Tracked from device:ready and shutdowns: a list read must not move it.
+      serviceTier: { name: 'lean', keep: [] },
       // An emulator shut down outside tapflow reports no version. It has not changed.
       osVersion: 'iOS 26.5',
+    })
+  })
+
+  // #1410: a device started or quit outside tapflow. The status is taken only while the relay tracks nothing itself.
+  describe('a listed status', () => {
+    const session = (id: string) => (server as unknown as { sessions: SessionManager }).sessions.get(id)!
+    const statusAfter = async (registered: string, listed: string, before?: (s: ReturnType<typeof session>) => void) => {
+      const { agent, sessionOf } = await register([{ ...DEV_A, status: registered, serviceTier: { name: 'lean', keep: [] } }])
+      const s = session(sessionOf.get('devA')!)
+      before?.(s)
+      await update(agent, [{ ...DEV_A, status: listed }])
+      return { s, status: (await listedDevices())[0]!.status }
+    }
+
+    it('is taken for a device quit outside tapflow, which forgets its last boot and tier', async () => {
+      const { s, status } = await statusAfter('booted', 'shutdown', (x) => {
+        x.lastBoot = { booterClass: 'automated', at: 1 } as never
+      })
+      expect(status).toBe('shutdown')
+      expect(s.lastBoot).toBeUndefined()
+      expect(s.deviceServiceTier).toBeUndefined()
+    })
+
+    it('is taken for a device started outside tapflow', async () => {
+      expect((await statusAfter('shutdown', 'booted')).status).toBe('booted')
+    })
+
+    it('is not taken while a boot is pending', async () => {
+      expect((await statusAfter('booted', 'shutdown', (x) => { x.lastBootPending = {} as never })).status).toBe('booted')
+    })
+
+    it('is not taken while the device streams', async () => {
+      expect((await statusAfter('booted', 'shutdown', (x) => { x.readySent = true })).status).toBe('booted')
+    })
+
+    it('is not taken while an eviction is within its grace, and is after it', async () => {
+      expect((await statusAfter('shutdown', 'booted', (x) => { x.evictingAt = Date.now() })).status).toBe('shutdown')
+      await server.stop()
+      server = new RelayServer({ port: 0, listenHost: '127.0.0.1' })
+      await server.start()
+      port = (server.address() as { port: number }).port
+      expect((await statusAfter('shutdown', 'booted', (x) => { x.evictingAt = 1 })).status).toBe('booted')
+    })
+
+    it('is not taken when it is unknown', async () => {
+      expect((await statusAfter('booted', 'unknown')).status).toBe('booted')
     })
   })
 

@@ -63,6 +63,29 @@ describe('AdbWrapper', () => {
     })
   })
 
+  // #1410: the relay takes a re-read's status, so one that could not place every emulator must not say `shutdown`.
+  describe('peekDevices when it cannot place every emulator', () => {
+    const avds = ['Pixel_8_API_34', 'Pixel_9']
+    it('says unknown for the AVDs it found off when an emulator\'s name could not be read', async () => {
+      const runner = mockRunner({ avds, devices: 'List of devices attached\nemulator-5554\tdevice\n' })
+      const peeked = await new AdbWrapper(runner).peekDevices()
+      expect(peeked.map((d) => d.status)).toEqual(['unknown', 'unknown'])
+    })
+    it('says unknown when an emulator is listed offline', async () => {
+      const runner = mockRunner({ avds, avdName: 'Pixel_8_API_34', devices: 'List of devices attached\nemulator-5554\tdevice\nemulator-5556\toffline\n' })
+      expect((await new AdbWrapper(runner).peekDevices()).map((d) => d.status)).toEqual(['booted', 'unknown'])
+    })
+    it('says unknown when adb cannot list', async () => {
+      const runner = mockRunner({ avds })
+      ;(runner.exec as ReturnType<typeof vi.fn>).mockRejectedValue(new Error('adb server not running'))
+      expect((await new AdbWrapper(runner).peekDevices()).map((d) => d.status)).toEqual(['unknown', 'unknown'])
+    })
+    it('still says shutdown to a boot\'s listDevices', async () => {
+      const runner = mockRunner({ avds, devices: 'List of devices attached\nemulator-5554\tdevice\n' })
+      expect((await new AdbWrapper(runner).listDevices()).map((d) => d.status)).toEqual(['shutdown', 'shutdown'])
+    })
+  })
+
   // A re-read runs one at a time, so a call stuck on a wedged emulator must be killed, not waited on.
   it('bounds every adb call of a re-read', async () => {
     const runner = mockRunner({

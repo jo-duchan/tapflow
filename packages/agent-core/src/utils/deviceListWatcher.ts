@@ -4,6 +4,9 @@ import type { DeviceReport } from '@tapflowio/protocol'
  *  0.11–0.23 s and about 0.1 s of CPU, so this is about 0.3% of a core. */
 export const DEVICE_REREAD_MS = 30_000
 
+/** Reads after which the list is sent again unchanged (#1410): about 5 minutes at the default interval. */
+export const DEVICE_RESEND_READS = 10
+
 export interface DeviceListWatcherOptions {
   /** The list this agent would offer now — filtered and described exactly as at registration. Throwing means "not
    *  known this time", never "no devices". */
@@ -12,6 +15,7 @@ export interface DeviceListWatcherOptions {
   send: (devices: DeviceReport[]) => void
   onReadError?: (e: unknown) => void
   intervalMs?: number
+  resendReads?: number
 }
 
 /**
@@ -20,8 +24,10 @@ export interface DeviceListWatcherOptions {
  * `'device-updates'`, with the list the register carried as the baseline.
  *
  * What counts as a change is narrower than "different", and each exclusion is a value the relay keeps for itself:
- * - `status` is not compared. The relay tracks boots from `device:ready` and shutdowns.
- * - `serviceTier` is not compared, for the same reason.
+ * - `serviceTier` is not compared. The relay tracks it from `device:ready` and shutdowns.
+ * - `status` is (#1410): a device started or quit outside tapflow changes nothing else. The relay applies it only to a
+ *   device it is not booting, streaming or evicting, so it may drop one; the list is therefore also sent again every
+ *   `resendReads` reads with no change, or a status dropped once would stay wrong until something else changed.
  * - A version going from a value to none is not a change. An Android emulator that is not running reports none, and
  *   its version has not changed.
  *
@@ -37,14 +43,19 @@ export class DeviceListWatcher {
   /** Bumped by `start` and `stop`, so a read that outlives either is dropped instead of sent on a newer connection. */
   private generation = 0
   private readonly intervalMs: number
+  private readonly resendReads: number
+  /** Reads since the list was last sent. */
+  private unsent = 0
 
   constructor(private readonly options: DeviceListWatcherOptions) {
     this.intervalMs = options.intervalMs ?? DEVICE_REREAD_MS
+    this.resendReads = options.resendReads ?? DEVICE_RESEND_READS
   }
 
   start(baseline: DeviceReport[]): void {
     this.stop()
     this.sent = baseline
+    this.unsent = 0
     this.timer = setInterval(() => { void this.tick() }, this.intervalMs)
     this.timer.unref?.()
   }
@@ -90,7 +101,8 @@ export class DeviceListWatcher {
       next.push(prev)
     }
 
-    if (!changed(this.sent, next)) return
+    if (!changed(this.sent, next) && ++this.unsent < this.resendReads) return
+    this.unsent = 0
     // The baseline keeps a version the read no longer carries, so its absence stays a non-change next time too.
     const before = new Map(this.sent.map((d) => [d.id, d]))
     this.sent = next.map((d) => (d.osVersion === undefined && before.get(d.id)?.osVersion !== undefined
@@ -106,7 +118,7 @@ function changed(sent: DeviceReport[], next: DeviceReport[]): boolean {
   return next.some((d) => {
     const prev = before.get(d.id)
     if (!prev) return true
-    if (prev.name !== d.name || prev.formFactor !== d.formFactor) return true
+    if (prev.name !== d.name || prev.formFactor !== d.formFactor || prev.status !== d.status) return true
     return d.osVersion !== undefined && d.osVersion !== prev.osVersion
   })
 }

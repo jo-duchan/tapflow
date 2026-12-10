@@ -226,14 +226,14 @@ const RUNNING_BOOT_DEADLINE_MS = 30_000
  * running device and skips boot_device (as the guide used to say) never sends one, so its watchers wait on a screen
  * that will not come. A boot of a running device restarts its stream and helpers and starts nothing (IOSAgent's
  * `cold` check, AndroidAgent's `launched`), and the relay charges it to nobody (`settleLastBoot`). An off device is
- * left off: booting one spends the Mac's memory, which stays the agent's call. As far as the relay knows, that is: its
- * status is a snapshot from the agent's register, so a device quit outside tapflow since then reads as running, and this
- * boot starts it, charged as warm (as an explicit boot_device on it is). Returns what to tell the agent, if anything.
+ * left off: booting one spends the Mac's memory, which stays the agent's call. As far as the relay knows, that is: it
+ * learns of a device started or quit outside tapflow from the agent's next device list, up to about 30 s later (#1410),
+ * and until then this boot may start a device that was just quit. Returns what to tell the agent, if anything.
  */
 async function startRunningScreen(
   client: TapflowClient, sessionId: string, mayBoot: () => boolean, starting: Map<string, Promise<unknown>>,
 ): Promise<string | undefined> {
-  // A device started outside tapflow since the agent registered reads as off here, and the agent is told to boot it.
+  // A device started outside tapflow in the last ~30 s still reads as off here, and the agent is told to boot it.
   let listed: Awaited<ReturnType<TapflowClient['listDevices']>>
   try {
     listed = await client.listDevices()
