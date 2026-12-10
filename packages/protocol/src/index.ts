@@ -890,15 +890,21 @@ export type SessionTerminatedReason = 'agent-disconnected'
  * | `unsupported` | never retry; this agent does not implement it |
  * | `malformed` | fix the call; never retry |
  * | `no-gesture` | **open a new gesture** — retrying this frame can never land |
+ * | `unconfirmed` | read the state before repeating; it may still land |
  *
  * `channel-starting` is the one that had no name. On iOS the input helper needs a measured
  * 186–247ms after spawn before an injected frame reaches the device, and `device:ready` can arrive
  * inside that window — so a caller that taps as soon as a boot returns was being told the channel
  * was gone when it was merely coming up.
  *
- * **A consumer that meets a reason it does not know must treat it as `channel-unavailable`** — the
- * conservative reading. The field is optional precisely so an older agent can omit it, so absence
- * means "unknown", never "fine".
+ * **A consumer that meets a reason it does not know must treat it as `unconfirmed`; an absent one, as
+ * `channel-unavailable`.** An unknown reason comes from a producer newer than the consumer, so all the consumer knows is
+ * that something it cannot name happened and the input may have landed: not repeating it and reading first is right
+ * whatever the new reason means. Reading it as `channel-unavailable`, as this rule did until #1398, sent every new
+ * reason's older consumers a specific action ("reconnect") that was wrong for most of them, so each new member
+ * worsened every released client. Absence still means "unknown", never "fine": it is an agent predating the field, or
+ * an agent failure with no reason to give (a rejected pasteboard write), where nothing was delivered — the reading the
+ * clients' fallbacks (a replay's recorded keys) were built for.
  *
  * A string literal union rather than an enum, per this package's HOW NOT: it must erase under
  * `import type` so it never lands in the dashboard's bundle.
@@ -934,6 +940,13 @@ export type InputErrorReason =
    * whose advice can say so.
    */
   | 'not-session-owner'
+  /**
+   * The input was sent and the agent could not confirm it took effect, so it **may still land**: iOS typing, whose
+   * paste an app busy bringing up its keyboard handles seconds late (#1398). The move is to read the state before
+   * repeating it, never to repeat it blindly and never to send it another way (a replay's recorded keys), or it lands
+   * twice. It is also how a consumer reads a reason it does not know — see the rule above.
+   */
+  | 'unconfirmed'
 
 // ── relay → browser ──────────────────────────────────────────────────────────
 //
@@ -1921,11 +1934,12 @@ export interface InputTypeError extends SessionScoped {
   message: string
   requestId: string
   /**
-   * Optional because the agents' own failures carry none — they answer with prose from a rejected `adb` or
+   * Optional because most of the agents' own failures carry none — they answer with prose from a rejected `adb` or
    * pasteboard write. The **relay** sets it, and without this field one of the five requests it can refuse
    * had no machine-readable answer at all: `not-session-owner`'s whole value is the promise that nothing
    * reached the device, and a consumer that can only read `message` cannot act on it. Branching on prose is
-   * the thing #492 legislated against.
+   * the thing #492 legislated against. The iOS agent sets `unconfirmed` when it typed and could not see the text
+   * arrive (#1398): a consumer that read that as a refusal typed it again another way, and the late paste landed too.
    */
   reason?: InputErrorReason
 }

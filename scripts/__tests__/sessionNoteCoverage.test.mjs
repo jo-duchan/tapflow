@@ -283,8 +283,14 @@ describe('a session-scoped failure carries what the client knows about the sessi
       it.runIf(ownsWaiters)('the input-ack wrapper reads the record', () => {
         const lines = src.split('\n')
         // Every place that builds one, not the first: the first used to be the wrapper by position alone, and a
-        // helper written above it (#1222's `droppedDuring`) became the only one judged. Comments are not messages.
-        const sites = lines.flatMap((l, i) => (/(Could not confirm|was not confirmed)/.test(l) && !/^\s*(\*|\/\/)/.test(l) ? [i] : []))
+        // helper written above it (#1222's `droppedDuring`) became the only one judged. Comments are not messages, and
+        // neither is the module constant naming the prefix (#1398's follow-up); a message built from that constant is.
+        // Any use of the constant counts, not only `${…}` in a template: `PREFIX + ': …'` builds one just the same.
+        const sites = lines.flatMap((l, i) => (
+          /(Could not confirm|was not confirmed|\bUNCONFIRMED_INPUT_PREFIX\b)/.test(l)
+          && !/^\s*(\/\*\*?|\*|\/\/)/.test(l)
+          && !/^\s*import\b/.test(l)
+          && !/^\s*(export\s+)?const\s+UNCONFIRMED_INPUT_PREFIX\s*=/.test(l) ? [i] : []))
         expect(sites.length, `${path} no longer builds an unconfirmed-input message`).toBeGreaterThan(0)
         for (const at of sites) {
           const fn = enclosingFn(lines, at)

@@ -37,7 +37,9 @@ describe('input:error reason — one contract, two producers', () => {
       ['channel-starting', 'channel-unavailable', 'dispatch-failed', 'malformed', 'no-gesture', 'not-booted',
        // L5c. The relay is its only producer — an agent cannot know which socket asked — and it is the one
        // member whose advice can promise nothing reached the device, because the refusal happens at the door.
-       'not-session-owner', 'unsupported'],
+       'not-session-owner',
+       // #1398. iOS typing that could not see its paste land; also how a consumer reads a reason it does not know.
+       'unconfirmed', 'unsupported'],
     )
   })
 

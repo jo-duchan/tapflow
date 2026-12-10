@@ -2,7 +2,7 @@ import { DeviceLacksError } from '@tapflowio/flow-runner'
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 import type { IncomingMessage } from 'node:http'
 import { WebSocketServer, WebSocket } from 'ws'
-import { TapflowClient, REASON_ADVICE, SessionEndedError, SessionLeftError, reasonAdvice } from '../client.js'
+import { TapflowClient, REASON_ADVICE, SessionEndedError, SessionLeftError, reasonAdvice, UNCONFIRMED_INPUT_PREFIX } from '../client.js'
 import { makeFlowDriver } from '../tools.js'
 import { EnvironmentStepError, TransientQueryError, isEnvironmentStepFailure } from '@tapflowio/flow-runner'
 
@@ -788,6 +788,18 @@ describe('TapflowClient', () => {
       })
     }
 
+    // CodeRabbit on #1413: the text left before the connection went, so it may have landed — the unconfirmed prefix,
+    // which `run_flow` and a capture read, as `awaitInputAck` reports the other inputs.
+    it('reports typing whose answer the dropped connection took as unconfirmed', async () => {
+      const ws = relay.lastClient()
+      ws.on('message', (data) => {
+        if ((JSON.parse(String(data)) as Record<string, unknown>)['type'] === 'input:type') ws.close()
+      })
+      const err = await client.typeText('sess-1', 'hello').then(() => new Error('resolved'), (e: unknown) => e as Error)
+      expect(err.message.startsWith(`${UNCONFIRMED_INPUT_PREFIX}: the relay connection dropped before the answer arrived`)).toBe(true)
+      expect(err.message).toContain(REASON_ADVICE.unconfirmed)
+    })
+
     it('sends input:type and resolves on input:type-done', async () => {
       answerType((m) => ({ type: 'input:type-done', sessionId: 'sess-1', requestId: m['requestId'] }))
       await expect(client.typeText('sess-1', 'hello')).resolves.toBeUndefined()
@@ -816,6 +828,18 @@ describe('TapflowClient', () => {
     it('throws on input:type-error', async () => {
       answerType((m) => ({ type: 'input:type-error', sessionId: 'sess-1', requestId: m['requestId'], message: 'No booted device' }))
       await expect(client.typeText('sess-1', 'x')).rejects.toThrow('No booted device')
+    })
+
+    // #1398: `tools.ts` reads the prefix — an environment failure in `run_flow`, "may not have landed" in a capture.
+    it.each([
+      ['unconfirmed', ''],
+      ['invented-in-a-later-release', ' with a reason this build does not know ("invented-in-a-later-release")'],
+    ])('reports a type that came back %s as unconfirmed, by the prefix', async (reason, said) => {
+      answerType((m) => ({ type: 'input:type-error', sessionId: 'sess-1', requestId: m['requestId'], reason, message: 'could not confirm the text reached the field' }))
+      const e = await client.typeText('sess-1', 'x').then(() => new Error('resolved'), (err: unknown) => err as Error)
+      expect(e.message.startsWith(`${UNCONFIRMED_INPUT_PREFIX}: the agent answered${said}: could not confirm the text reached the field.`)).toBe(true)
+      expect(e.message).toContain(REASON_ADVICE.unconfirmed)
+      expect(e.message).not.toMatch(/reconnect/i)
     })
   })
 
@@ -1856,11 +1880,15 @@ describe('REASON_ADVICE', () => {
     expect(new Set(values).size).toBe(values.length)
   })
 
-  // Absence means an agent older than the field, and an unfamiliar value means one newer than this
-  // build. Both resolve to `channel-unavailable` — the protocol's conservative reading — rather than to
-  // silence, which would be the dangerous direction.
-  it.each([undefined, 'some-future-reason', 'toString'])('resolves %s to the channel-unavailable advice', (r) => {
+  // Absence means an agent older than the field: `channel-unavailable`. An unfamiliar value means one newer than this
+  // build, which said something this one cannot name — `unconfirmed`, never silence (#1398): until then it was told to
+  // reconnect, the wrong move for most reasons a later release adds. `toString` guards the `hasOwn`.
+  it.each([undefined, ''])('resolves %j to the channel-unavailable advice', (r) => {
     expect(reasonAdvice(r)).toBe(REASON_ADVICE['channel-unavailable'])
+  })
+
+  it.each(['some-future-reason', 'toString'])('resolves %s to the unconfirmed advice', (r) => {
+    expect(reasonAdvice(r)).toBe(REASON_ADVICE.unconfirmed)
   })
 
   it('resolves a known reason to its own advice', () => {
@@ -1883,8 +1911,14 @@ describe('REASON_ADVICE', () => {
     ['malformed', /bug/i],
     ['not-booted', /boot_device/],
     ['channel-unavailable', /reconnect/i],
+    ['unconfirmed', /before sending it again/i],
   ] as const)('points %s in the right direction', (reason, expected) => {
     expect(REASON_ADVICE[reason]).toMatch(expected)
+  })
+
+  // What every unknown reason reads as: it must hold whatever a later reason means, so it never says reconnect.
+  it('does not send an unconfirmed input to a reconnect', () => {
+    expect(REASON_ADVICE.unconfirmed).not.toMatch(/reconnect/i)
   })
 
   // And the two that must not be confusable: one says send it again, the other says never.

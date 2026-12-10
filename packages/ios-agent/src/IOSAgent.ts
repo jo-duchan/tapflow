@@ -34,6 +34,9 @@ const PASTE_SETTLE_MS = 100
  *  repeating. Neither carries the text: it can be a secret. */
 const PASTE_NOT_LANDED = `could not confirm the text reached the field: its value had not changed ${PASTE_CONFIRM_MS / 1000} s after the paste. It may still land, so read the field before typing again`
 const PASTE_UNANSWERED = `could not confirm the text reached the field: the app did not answer while the paste was watched. It may still land, so read the field before typing again`
+/** A paste sent and not seen to land: answered with `reason: 'unconfirmed'`, which tells a client not to type it again
+ *  another way (a capture replay's recorded keys) while the paste may still arrive. */
+class PasteUnconfirmedError extends PlatformError {}
 
 /** The run reset's pasteboard step, the wait for the clipboard queue included; one step's bound like the others. */
 const RUN_RESET_PASTEBOARD_TIMEOUT_MS = 10_000
@@ -107,6 +110,8 @@ const INPUT_ERROR_MESSAGES: Record<InputErrorReason, string> = {
   // The relay is the only producer of this one — an agent has no way to know which socket asked. Present
   // because the map is exhaustive, which is what makes a new reason a decision rather than an omission.
   'not-session-owner': 'this input was addressed to a session the sender does not hold',
+  // Sent only on `input:type-error`, whose wording is the paste's own (`PASTE_NOT_LANDED`); here for exhaustiveness.
+  unconfirmed: 'the input was sent and could not be confirmed; it may still land',
 }
 
 import {
@@ -3058,8 +3063,8 @@ export class IOSAgent implements DeviceAgent, NetworkControlCapability, Posturab
             // into the app, and the caller moves on. Unlike the copy path in clipboard:read there
             // is no pasteboard deadline here to fail loudly in its place.
             const outcome = await this.pasteChecked(state, text)
-            if (outcome === 'not-landed') throw new PlatformError(PASTE_NOT_LANDED)
-            if (outcome === 'unanswered') throw new PlatformError(PASTE_UNANSWERED)
+            if (outcome === 'not-landed') throw new PasteUnconfirmedError(PASTE_NOT_LANDED)
+            if (outcome === 'unanswered') throw new PasteUnconfirmedError(PASTE_UNANSWERED)
           } finally {
             await this.restorePasteboard(state.deviceId, before)
           }
@@ -3073,7 +3078,10 @@ export class IOSAgent implements DeviceAgent, NetworkControlCapability, Posturab
           .catch((e: unknown) => {
             const message = e instanceof Error ? e.message : String(e)
             logger.error('input:type (pbcopy+paste) failed:', e)
-            this.sendMsg({ type: 'input:type-error', sessionId, requestId, message })
+            this.sendMsg({
+              type: 'input:type-error', sessionId, requestId, message,
+              ...(e instanceof PasteUnconfirmedError ? { reason: 'unconfirmed' satisfies InputErrorReason } : {}),
+            })
           })
         break
       }

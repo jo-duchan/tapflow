@@ -462,11 +462,11 @@ export function DeviceViewer({ sessionId, deviceId, formFactor, platform = 'ios'
       if (agentAway || captureOpen) return;
       const { key, notice } = resolveInputError(msg.reason);
       // A reason this build does not know about is normalised away, and without this line it would
-      // vanish with it: the tester correctly sees the conservative copy, but nobody can tell the
+      // vanish with it: the tester correctly sees the `unconfirmed` copy, but nobody can tell the
       // dashboard is behind its agents. That is the situation the growth of this union guarantees, so
       // it needs a trace. Absence is *not* logged — a pre-#490 agent omits the field on every input,
-      // and that case is documented rather than surprising.
-      if (msg.reason !== undefined && msg.reason !== key) {
+      // and that case is documented rather than surprising; an empty reason counts as absent.
+      if (msg.reason && msg.reason !== key) {
         console.debug(`[tapflow] unrecognised input:error reason "${msg.reason}", treated as ${key}`);
       }
       if (notice) {

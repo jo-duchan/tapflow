@@ -33,7 +33,9 @@ export class RelayClosedError extends PlatformError {}
  */
 export class RequestTimeoutError extends PlatformError {}
 
-/** A request could not be confirmed because the relay connection went away or the input ack expired. */
+/** A request could not be confirmed: the relay connection went away, the input ack expired, or the agent answered
+ *  `unconfirmed` or a reason this build does not know (#1398). It may have landed, so it is never sent again another
+ *  way (a capture replay's recorded keys). */
 export class InputUnconfirmedError extends PlatformError {}
 
 /** A relay request could not be sent because the client is not connected. */
@@ -68,6 +70,9 @@ export const ENVIRONMENTAL_INPUT_REASONS: ReadonlySet<InputErrorReason> = new Se
   'channel-starting',
   'dispatch-failed',
   'not-session-owner',
+  // Never carried by an `InputRefusedError` today (`SessionChannel` throws `InputUnconfirmedError` for it, also
+  // environmental); here so a path that does is not read as the product's failure.
+  'unconfirmed',
 ])
 
 /**

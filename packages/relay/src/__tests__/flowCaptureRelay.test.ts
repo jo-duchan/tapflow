@@ -557,9 +557,21 @@ describe('Flow Capture through the relay', () => {
     await join(tab)
     tab.send(JSON.stringify({ type: 'input:key', sessionId, requestId: 'k1', payload: { code: 'KeyA', modifiers: 0 } }))
     const key = await waitForType<{ type: string; requestId: string }>(agent, 'input:key')
-    agent.send(JSON.stringify({ type: 'input:error', sessionId, requestId: key.requestId, reason: 'failed', message: 'no' }))
+    agent.send(JSON.stringify({ type: 'input:error', sessionId, requestId: key.requestId, reason: 'dispatch-failed', message: 'no' }))
     await waitForType(tab, 'input:error')
     expect((await snapshot(1))!.entries.at(-1)).toMatchObject({ kind: 'ack', requestId: 'k1', ok: false })
+  })
+
+  // #1398's follow-up: an input the agent could not confirm, or a reason this relay does not know (a newer agent), may
+  // have landed. Recorded as refused, Match and Verify would skip it; with no ack its outcome stays unknown and it replays.
+  it.each(['unconfirmed', 'invented-in-a-later-release'])('records no ack for an input that came back %s', async (reason) => {
+    const tab = await browser(1)
+    await join(tab)
+    tab.send(JSON.stringify({ type: 'input:key', sessionId, requestId: 'k2', payload: { code: 'KeyA', modifiers: 0 } }))
+    const key = await waitForType<{ type: string; requestId: string }>(agent, 'input:key')
+    agent.send(JSON.stringify({ type: 'input:error', sessionId, requestId: key.requestId, reason, message: 'no' }))
+    await waitForType(tab, 'input:error')
+    expect((await snapshot(1))!.entries.filter((e) => e.kind === 'ack')).toEqual([])
   })
 
   it('reads back only with the owner\'s cookie: not another person\'s, not the owner\'s own PAT', async () => {

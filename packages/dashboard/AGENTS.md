@@ -524,8 +524,9 @@ observed rather than stored is the point** — there is no clear edge to get wro
 
 Copy lives here rather than in the agents because `message` on the wire is free prose each agent owns
 and cannot be localised; `reason` is the contract. `message` rides along as the description, where its
-diagnostic detail (`unknown key code: KeyFoo`) belongs. Absent or unrecognised reasons resolve to
-`channel-unavailable` — absence means *unknown*, never *fine*.
+diagnostic detail (`unknown key code: KeyFoo`) belongs. An absent reason resolves to `channel-unavailable` —
+absence means *unknown*, never *fine* — and an unrecognised one to `unconfirmed` (#1398): a newer agent said
+something this build cannot name, so the copy says the input may or may not have landed rather than "rejoin".
 
 Suppressed entirely while the agent is away. An absent agent cannot send this, so in that state the
 *relay* answers every terminal input itself (`agent offline`, `channel-unavailable` since #492); a

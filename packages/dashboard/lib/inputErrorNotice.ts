@@ -93,6 +93,14 @@ export const INPUT_ERROR_NOTICE: Record<InputErrorReason, InputErrorNotice | nul
     title: 'This session is no longer yours',
     action: 'Go back and open the device again — another tester may have taken it. Nothing you just did reached the device.',
   },
+  // Reached today by every reason this build does not know (`resolveInputError`): a newer agent said something this
+  // dashboard cannot name, so all it can say is that the input may or may not have landed. No in-repo agent sends
+  // `unconfirmed` on `input:error`, the only reply this viewer reads (the iOS agent sends it on `input:type-error`).
+  // Generic on purpose, since it stands for reasons not written yet: look before repeating, never "try again".
+  unconfirmed: {
+    title: 'Not sure that input reached the device',
+    action: 'Check the screen before doing it again — it may already have happened.',
+  },
 }
 
 /**
@@ -103,11 +111,13 @@ export const INPUT_ERROR_NOTICE: Record<InputErrorReason, InputErrorNotice | nul
  * dashboard — and typing it as the union would describe that case as impossible while it is exactly
  * the case being handled.
  *
- * Absence and unfamiliarity both resolve to `channel-unavailable`: absence means *unknown*, never
- * *fine* (an agent older than #490 omits the field), and the protocol's rule for a reason a consumer
- * does not recognise is the same conservative reading. Every in-repo producer now sends one — the
- * relay was the last that did not (#492) — so absence today means an older agent, nothing else. Resolving the *key* as well as the copy is what keeps two different unknown
- * reasons from stacking two identical toasts.
+ * Absence resolves to `channel-unavailable`: absence means *unknown*, never *fine* (an agent older than #490 omits
+ * the field). Every in-repo producer now sends one — the relay was the last that did not (#492) — so absence today
+ * means an older agent, nothing else. A reason this build does not recognise resolves to `unconfirmed`, the
+ * protocol's rule since #1398: a newer agent said something this dashboard cannot name, and "rejoin the session",
+ * which it read as until then, is the wrong advice for most reasons a later release adds. Present means a non-empty
+ * string. Resolving the *key* as well as the copy is what keeps two different unknown reasons from stacking two
+ * identical toasts.
  *
  * `Object.hasOwn`, not `in` — `'toString' in INPUT_ERROR_NOTICE` is true, and a reason of `toString`
  * would otherwise return a function as the notice.
@@ -116,8 +126,8 @@ export function resolveInputError(
   reason: string | undefined,
 ): { key: InputErrorReason; notice: InputErrorNotice | null } {
   const key: InputErrorReason =
-    reason !== undefined && Object.hasOwn(INPUT_ERROR_NOTICE, reason)
-      ? (reason as InputErrorReason)
-      : 'channel-unavailable'
+    reason === undefined || reason === '' ? 'channel-unavailable'
+      : Object.hasOwn(INPUT_ERROR_NOTICE, reason) ? (reason as InputErrorReason)
+        : 'unconfirmed'
   return { key, notice: INPUT_ERROR_NOTICE[key] }
 }

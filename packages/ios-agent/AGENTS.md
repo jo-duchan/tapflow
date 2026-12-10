@@ -130,9 +130,12 @@ check is what makes typing correct; the wait only makes it succeed more often:**
 - **The budget is the clients'.** mcp-server and flow-runner wait 15 s for a type. Each window can overrun by one read,
   and a silent read costs its 1.5 s deadline plus a `launchctl` check, so the two windows take about 9-11 s at worst,
   plus the pasteboard calls. On a loaded host a client can time out first and report its own timeout.
-- **An unconfirmed type travels as `input:type-error` with no reason**, which flow-runner reads as a refusal
-  (`channel-unavailable`). A capture's replay then sends a key-recorded step's keys, which types the text twice if the
-  paste lands late, and an MCP capture records the step as refused. Not fixed here.
+- **An unconfirmed type carries `reason: 'unconfirmed'`** (`PasteUnconfirmedError`), and only it: every other type
+  failure (a rejected pasteboard write, a dropped chord) still has none, which clients read as nothing delivered. Without
+  it flow-runner read "could not confirm" as a refusal (`channel-unavailable`), and a capture's replay sent a
+  key-recorded step's keys on top of a paste that may still land. Now it is flow-runner's `InputUnconfirmedError`
+  (no key fallback; the environment's failure, as a lost ack is) and the MCP server's "Could not confirm the input
+  reached the device" (a capture counts it among the inputs it could not confirm).
 
 A paste that lands needs no settle time before the restore: the app has read the pasteboard. `PASTE_SETTLE_MS` (the section above) is
 for the unchecked cases.

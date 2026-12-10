@@ -263,6 +263,19 @@ function captureHolder(session: Session): Holder {
   return { kind: session.holderKind, user: session.ownerUser }
 }
 
+/** Every reason this build knows: exhaustive, so a new one is a compile error here rather than an unknown one. */
+const INPUT_ERROR_REASONS: Record<InputErrorReason, true> = {
+  'not-booted': true, 'channel-unavailable': true, 'channel-starting': true, 'dispatch-failed': true,
+  unsupported: true, malformed: true, 'no-gesture': true, 'not-session-owner': true, unconfirmed: true,
+}
+
+/** An input error that says the input may have reached the device: `unconfirmed`, or a present reason this build does
+ *  not know, which protocol's rule reads as `unconfirmed`. Present means a non-empty string; absent is a refusal. */
+function mayHaveLanded(reason: unknown): boolean {
+  if (typeof reason !== 'string' || reason === '') return false
+  return reason === 'unconfirmed' || !Object.hasOwn(INPUT_ERROR_REASONS, reason)
+}
+
 /** One line per rejecting socket per second, at most. See `RelayServer.logInboundRejection`. */
 const REJECT_LOG_INTERVAL_MS = 1_000
 
@@ -2068,7 +2081,11 @@ export class RelayServer {
       case 'input:error':
       case 'keyboard:toggled': {
         const session = this.sessions.get(msg.sessionId)
-        if (session && (msg.type === 'input:done' || msg.type === 'input:error' || msg.type === 'input:type-done' || msg.type === 'input:type-error')) {
+        // An error is a refusal unless it says the input may have landed: `unconfirmed`, or a reason this relay does not
+        // know, which protocol's rule reads the same way (a newer agent). That one records no ack, so its outcome stays
+        // unknown and Match replays it rather than skipping it as refused (#1398's follow-up).
+        if (session && (msg.type === 'input:done' || msg.type === 'input:error' || msg.type === 'input:type-done' || msg.type === 'input:type-error')
+          && !(msg.type.endsWith('error') && mayHaveLanded(raw['reason']))) {
           this.captures.recordAck(session.id, captureHolder(session), msg.requestId, msg.type.endsWith('-done') || msg.type === 'input:done')
         }
         // A failed install counts too: iOS removes the old app first, so the screen it leaves is the home screen.
