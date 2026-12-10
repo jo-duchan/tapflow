@@ -240,13 +240,15 @@ async function startRunningScreen(
     if (!client.holds(sessionId)) throw e
     return WATCH_WAITS
   }
+  // Asked again after the listing's await, before any answer: a disconnect_device may have run meanwhile, and a session
+  // left is no connection, with or without a note.
+  if (!client.holds(sessionId)) throw new Error(`the session ${sessionId} was left while its device was being listed`)
   const device = listed.flatMap((a) => a.devices).find((d) => d.sessionId === sessionId)
   // The listing leaves out a session whose agent is away, and the relay refuses a boot there with `agent offline`.
   if (device === undefined) return WATCH_WAITS_AWAY
   if (device.status !== 'booted') return WATCH_WAITS
-  // Asked again after the listing's await, synchronously before the boot is sent: a disconnect_device or a capture_flow
-  // may have run meanwhile.
-  if (!client.holds(sessionId)) throw new Error(`the session ${sessionId} was left while its device was being listed`)
+  // Asked again after the listing's await, synchronously before the boot is sent: a capture may have opened on this
+  // device, or a Verify started, meanwhile.
   if (!mayBoot()) return WATCH_WAITS_CAPTURE
   // One boot per device at a time: a second connect_device waits on the first's rather than superseding it, so a Verify
   // that waits for the boot in the map (capture_flow, before its reset) waits for the only one the agent is running.
@@ -525,7 +527,9 @@ export function registerTools(server: McpServer, client: TapflowClient): void {
         const watchNote = streaming !== false ? undefined
           : back || verifyingOn === sessionId ? WATCH_WAITS_CAPTURE
           // A new capture is refused below while any Verify runs, and a boot for it would restart the device for nothing.
-          : await startRunningScreen(client, sessionId, () => verifyingOn !== sessionId && !(open && verifyingOn !== undefined), startingScreen)
+          // An ordinary rejoin asks `back` again: an overlapping capture-opening call may have published its recorder here.
+          : await startRunningScreen(client, sessionId, () => verifyingOn !== sessionId && !(open && verifyingOn !== undefined)
+            && !(open === undefined && currentCapture()?.sessionId === sessionId), startingScreen)
         const watch = watchNote ? { watchNote } : {}
         if (open) {
           // On any device: a recorder replacing the one being verified would let a second capture_flow reset and replay

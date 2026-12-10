@@ -873,6 +873,28 @@ describe('connect_device and the device\'s screen', () => {
     expect(h.client.bootDevice).toHaveBeenCalledTimes(1)
   })
 
+  it('fails the connect when the session was left during a listing that shows the device off (CodeRabbit, #1411)', async () => {
+    const h = harness()
+    joined(h, false)
+    h.client.listDevices.mockResolvedValue(listed('shutdown') as never)
+    h.client.holds.mockReturnValue(false)
+    expect((await h.call('connect_device', { sessionId: 's1' })).isError).toBe(true)
+  })
+
+  it('does not boot on a rejoin when a capture opened on the device during the listing (CodeRabbit, #1411)', async () => {
+    const h = harness()
+    joined(h, false)
+    let answer!: (v: unknown) => void
+    h.client.listDevices.mockImplementationOnce(() => new Promise((r) => { answer = r }) as never)
+    const rejoin = h.json('connect_device', { sessionId: 's1' })
+    await vi.waitFor(() => expect(answer).toBeDefined())
+    joined(h, true)
+    await h.call('connect_device', { sessionId: 's1', capture: true })
+    answer(listed('booted'))
+    expect((await rejoin).body['watchNote']).toBeDefined()
+    expect(h.client.bootDevice).not.toHaveBeenCalled()
+  })
+
   it('makes a Verify wait for a boot that is starting its device\'s screen', async () => {
     const h = harness()
     await h.call('connect_device', { sessionId: 's1', capture: true })
