@@ -450,9 +450,9 @@ export class IOSAgent implements DeviceAgent, NetworkControlCapability, Posturab
    *  and every type into it would otherwise wait the whole `APP_READY_WAIT_MS`. Cleared by a launch, an install, an
    *  answer, or the device going. */
   private readonly pasteGaveUp = new Map<string, string>()
-  /** How many reads the observer has answered on each device, so a paste can tell an answer to another read made while
-   *  it ran. Only compared, never reset: a count that grows across apps still says something answered. */
-  private readonly observerAnswers = new Map<string, number>()
+  /** How many times each device's `pasteGaveUp` was cleared (an answer, a launch, an install, the device going), so a
+   *  paste still running when one happened does not set the marker again after it. Only compared, never reset. */
+  private readonly pasteGaveUpResets = new Map<string, number>()
   /** Each device's keyboard sync from its last boot, so a reset waits for the keyboards it reads (#1134). */
   private keyboardSyncs = new Map<string, Promise<void>>()
   /** Sessions whose keyboard reset arrived before their device was up; the boot does it once the sync is done. */
@@ -1661,11 +1661,7 @@ export class IOSAgent implements DeviceAgent, NetworkControlCapability, Posturab
     if (!bundle && this.installing.has(deviceId)) return Promise.resolve({ kind: 'away' })
     const read = this.appObserver.read(deviceId, bundle ?? '')
     if (bundle) {
-      void read.then((r) => {
-        if (r.kind !== 'answer') return
-        this.observerAnswers.set(deviceId, (this.observerAnswers.get(deviceId) ?? 0) + 1)
-        if (this.pasteGaveUp.get(deviceId) === bundle) this.pasteGaveUp.delete(deviceId)
-      }, () => undefined)
+      void read.then((r) => { if (r.kind === 'answer') this.resetPasteGaveUp(deviceId) }, () => undefined)
     }
     return read
   }
@@ -1996,7 +1992,7 @@ export class IOSAgent implements DeviceAgent, NetworkControlCapability, Posturab
     state.streamWs?.close()
     state.streamWs = null
     this.lastBundleIds.delete(deviceId)
-    this.pasteGaveUp.delete(deviceId)
+    this.resetPasteGaveUp(deviceId)
     this.keyboardSyncs.delete(deviceId)
     // Each device has its own tree runner; stop this one's, never another device's.
     this.uiTreeReader.stopIfDevice(deviceId)
@@ -2557,17 +2553,23 @@ export class IOSAgent implements DeviceAgent, NetworkControlCapability, Posturab
       await this.pasteTiming.sleep(PASTE_SETTLE_MS)
       return 'unchecked'
     }
-    const answersBefore = this.observerAnswers.get(deviceId) ?? 0
+    const resetsBefore = this.pasteGaveUpResets.get(deviceId) ?? 0
     const result = await pasteAndConfirm(
       { read: () => this.observerRead(deviceId), paste, ...this.pasteTiming },
       { waitForApp: this.pasteGaveUp.get(deviceId) !== bundle, settleMs: PASTE_SETTLE_MS, text },
     )
     // Only an app that answered nothing, before the chord or after it: one that answered at any point is observed, and
     // not waiting for it next time would answer done unread if it is busy again. That includes an answer to another
-    // read (a Capture field read) made while this paste ran, which found no marker yet to clear.
+    // read (a Capture field read) made while this paste ran, which found no marker yet to clear; a launch or install
+    // meanwhile likewise started over, and is not undone by this older paste.
     if (result.outcome === 'unanswered' && result.gaveUpWaiting
-      && (this.observerAnswers.get(deviceId) ?? 0) === answersBefore) this.pasteGaveUp.set(deviceId, bundle)
+      && (this.pasteGaveUpResets.get(deviceId) ?? 0) === resetsBefore) this.pasteGaveUp.set(deviceId, bundle)
     return result.outcome
+  }
+
+  private resetPasteGaveUp(deviceId: string): void {
+    this.pasteGaveUpResets.set(deviceId, (this.pasteGaveUpResets.get(deviceId) ?? 0) + 1)
+    this.pasteGaveUp.delete(deviceId)
   }
 
   /** Put `before` back on the pasteboard and wait until it reads back, as `clipboard:read`'s restore does: a queue
@@ -2754,7 +2756,7 @@ export class IOSAgent implements DeviceAgent, NetworkControlCapability, Posturab
             // AGENTS.md): without this, every tree and field read on it would answer that no app was launched.
             if (bundleId) {
               this.lastBundleIds.set(installState.deviceId, bundleId)
-              this.pasteGaveUp.delete(installState.deviceId)
+              this.resetPasteGaveUp(installState.deviceId)
               // Named for the observer now, not at Launch, for the same reason: an app opened from its icon is observed
               // only if it was named before it started.
               await this.observeApp(installState.deviceId, bundleId)
@@ -2808,7 +2810,7 @@ export class IOSAgent implements DeviceAgent, NetworkControlCapability, Posturab
             this.network.markLaunched(launchState.deviceId, pid)
             // Track the foreground app so ui:tree:request can query it via XCUITest.
             this.lastBundleIds.set(launchState.deviceId, bundleId)
-            this.pasteGaveUp.delete(launchState.deviceId)
+            this.resetPasteGaveUp(launchState.deviceId)
             if (
               this.relayFeatures.includes('app-logs') &&
               // A watched app's output comes from the watch, whichever way the app was opened.

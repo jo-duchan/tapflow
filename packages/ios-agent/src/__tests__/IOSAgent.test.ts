@@ -4017,6 +4017,40 @@ describe('IOSAgent', () => {
         browser.close()
       })
 
+      // CodeRabbit on #1405: a launch while the paste ran cleared the marker first, and the older paste set it again.
+      it('does not give up on an app launched while its paste ran', async () => {
+        let mode: 'silent' | 'busy' = 'silent'
+        let busyUntil = 0
+        let pastes = 0
+        let launched: Promise<void> | null = null
+        const { browser, agent, c, th, reads } = await launchedSession(() => ({ kind: 'silent' }))
+        reads.mockImplementation(async () => {
+          if (launched) { await launched; launched = null }
+          return mode === 'busy' && c.t >= busyUntil ? answer('x'.repeat(pastes)) : { kind: 'silent' }
+        })
+        th.sendKey.mockImplementation(() => {
+          pastes++
+          if (pastes === 1) {
+            ;(agent as unknown as { handleRelayMessage: (m: Record<string, unknown>) => void }).handleRelayMessage(
+              { type: 'app:launch', requestId: 'rq-cf14', sessionId: agent.sessionId, payload: { bundleId: 'dev.tapflow.sample' } })
+            launched = new Promise((r) => setTimeout(r, 50))
+          }
+          return true
+        })
+        const errored = waitForType(browser, 'input:type-error')
+        browser.send(JSON.stringify({ type: 'input:type', requestId: 'rq-cf15', sessionId: agent.sessionId, payload: { text: 'a' } }))
+        await errored
+
+        mode = 'busy'
+        busyUntil = c.t + 1_000
+        const done = waitForType(browser, 'input:type-done')
+        browser.send(JSON.stringify({ type: 'input:type', requestId: 'rq-cf16', sessionId: agent.sessionId, payload: { text: 'b' } }))
+        await done
+        expect(c.t).toBeGreaterThanOrEqual(busyUntil)
+        agent.disconnect()
+        browser.close()
+      })
+
       it('waits again once the app has answered since giving up', async () => {
         let mode: 'silent' | 'answer' | 'busy' = 'silent'
         let busyUntil = 0
