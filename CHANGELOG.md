@@ -17,6 +17,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- The Mac Resources history tabs now have the accessible name "Time range".
 - **A member who uploaded a build or a recording, or wrote a comment, can be removed** (#1327). The removal failed on the database's references to them and the member stayed. Their builds and recordings now stay without an uploader name, and their comments stay, images included, shown as written by Removed member.
 - **The Team page shows why removing a member or changing a role failed** (#1327). Both actions ignored the relay's response and reloaded the list, so a refusal such as `Cannot remove yourself` (400) or a server error looked like nothing had happened. The page now shows the relay's message in a toast, or the HTTP status when the response has no message, and still reloads the list.
 - **Typing on an iOS 27 simulator no longer reports text that never arrived.** The first `type_text`, or a flow's first `inputText`, after an app launched answered done while the field stayed empty. The app was still bringing up its keyboard when the paste arrived, and iOS refused the paste because it came too late. The iOS agent now waits up to 4 s for a busy app before typing and then checks the field. When the text does not show up, typing fails with "could not confirm" so the step or the AI agent does not go on as if it had typed. A password field cannot be read, so it is typed without this check.
