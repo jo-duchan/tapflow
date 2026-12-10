@@ -211,8 +211,12 @@ async function platformOf(client: TapflowClient, sessionId: string): Promise<str
 
 /** What `connect_device` says when the device's screen is not streaming and it did not start it. */
 const WATCH_WAITS = 'The watch page shows the device only once it is booted: call boot_device, even on a device that is already running.'
+/** Where connect_device chose not to boot: telling the agent to would only move the boot one call later. */
+const WATCH_WAITS_CAPTURE = 'The watch page shows this device once it is booted again; it was not booted now, so as not to restart it under an open capture or a Verify.'
+const WATCH_WAITS_AWAY = 'The device\'s agent is not connected, so its screen cannot start: call boot_device once the agent is back.'
 /** Short of the 3 minutes boot_device waits: a booted device answers in seconds, and a tool call held longer may be cut
- *  off by the MCP host with the session already joined. A boot still running goes on, and a later boot_device takes it over. */
+ *  off by the MCP host with the session already joined. A boot still running goes on, and a later boot_device takes it over.
+ *  Its late ready matches no waiter, so a `needsReboot` from a rebind stays set until that boot_device answers. */
 const RUNNING_BOOT_DEADLINE_MS = 30_000
 
 /**
@@ -220,15 +224,18 @@ const RUNNING_BOOT_DEADLINE_MS = 30_000
  * running device and skips boot_device (as the guide used to say) never sends one, so its watchers wait on a screen
  * that will not come. A boot of a running device restarts its stream and helpers and starts nothing (IOSAgent's
  * `cold` check, AndroidAgent's `launched`), and the relay charges it to nobody (`settleLastBoot`). An off device is
- * left off: booting one spends the Mac's memory, which stays the agent's call. Returns what to tell the agent, if anything.
+ * left off: booting one spends the Mac's memory, which stays the agent's call. As far as the relay knows, that is: its
+ * status is a snapshot from the agent's register, so a device quit outside tapflow since then reads as running, and this
+ * boot starts it, charged as warm (as an explicit boot_device on it is). Returns what to tell the agent, if anything.
  */
 async function startRunningScreen(client: TapflowClient, sessionId: string): Promise<string | undefined> {
-  // The relay's status is a snapshot from the agent's register, so a device started outside tapflow since then reads as
-  // off here, and the agent is told to boot it.
-  const device = await client.listDevices()
-    .then((agents) => agents.flatMap((a) => a.devices).find((d) => d.sessionId === sessionId))
-    .catch(() => undefined)
-  if (device?.status !== 'booted') return WATCH_WAITS
+  // A device started outside tapflow since the agent registered reads as off here, and the agent is told to boot it.
+  const listed = await client.listDevices().catch(() => null)
+  if (listed === null) return WATCH_WAITS
+  const device = listed.flatMap((a) => a.devices).find((d) => d.sessionId === sessionId)
+  // The listing leaves out a session whose agent is away, and the relay refuses a boot there with `agent offline`.
+  if (device === undefined) return WATCH_WAITS_AWAY
+  if (device.status !== 'booted') return WATCH_WAITS
   try {
     await client.bootDevice(sessionId, device.id, RUNNING_BOOT_DEADLINE_MS)
     return undefined
@@ -483,10 +490,11 @@ export function registerTools(server: McpServer, client: TapflowClient): void {
       try {
         const { watchUrl, streaming } = await client.connectDevice(sessionId)
         // Before the capture's observation and chrome below: a boot clears the chrome and re-arms observation. Not on a
-        // return to an open capture's device, where a boot would reset what it is recording, nor beside a Verify.
+        // return to an open capture's device, where a boot restarts the observer and helpers mid-recording, nor on the
+        // device a Verify is replaying on.
         const back = open === undefined && currentCapture()?.sessionId === sessionId
         const watchNote = streaming !== false ? undefined
-          : back || verifyingOn !== undefined ? WATCH_WAITS
+          : back || verifyingOn === sessionId ? WATCH_WAITS_CAPTURE
           : await startRunningScreen(client, sessionId)
         const watch = watchNote ? { watchNote } : {}
         if (open) {

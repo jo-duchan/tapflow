@@ -744,6 +744,38 @@ describe('connect_device and the device\'s screen', () => {
     h.client.listDevices.mockResolvedValue(listed('booted') as never)
     const { body } = await h.json('connect_device', { sessionId: 's1' })
     expect(h.client.bootDevice).not.toHaveBeenCalled()
+    // Not told to boot it either: that would only move the boot one call later.
     expect(body['watchNote']).toBeDefined()
+    expect(body['watchNote']).not.toMatch(/call boot_device/)
+  })
+
+  it('does not boot the device a Verify replays on, and boots another meanwhile', async () => {
+    const h = harness()
+    await h.call('connect_device', { sessionId: 's1', capture: true })
+    await h.call('launch_app', { sessionId: 's1', buildId: 7 })
+    await h.call('tap', { sessionId: 's1', element: { id: 'login' } })
+    let answer!: () => void
+    h.client.lookupBuild.mockImplementationOnce(() => new Promise((r) => { answer = () => r({ kind: 'found', bundleId: 'com.app', platform: 'ios' }) }) as never)
+    const verifying = h.call('capture_flow', { sessionId: 's2', name: 'l' })
+    await vi.waitFor(() => expect(answer).toBeDefined())
+    joined(h, false)
+    h.client.listDevices.mockResolvedValue([{ platform: 'ios', devices: ['s1', 's2', 's3'].map((id) => ({ sessionId: id, id: `dev-${id}`, status: 'booted' })) }] as never)
+    await h.json('connect_device', { sessionId: 's2' })
+    expect(h.client.bootDevice).not.toHaveBeenCalled()
+    await h.json('connect_device', { sessionId: 's3' })
+    expect(h.client.bootDevice).toHaveBeenCalledWith('s3', 'dev-s3', 30_000)
+    answer()
+    await verifying
+  })
+
+  it('boots nothing it cannot find, and says why the watch page waits', async () => {
+    const h = harness()
+    joined(h, false)
+    h.client.listDevices.mockRejectedValue(new Error('Request timed out'))
+    expect((await h.json('connect_device', { sessionId: 's1' })).body['watchNote']).toMatch(/call boot_device/)
+    // A session whose agent is away is left out of the listing, and the relay would refuse a boot there.
+    h.client.listDevices.mockResolvedValue([{ platform: 'ios', devices: [] }] as never)
+    expect((await h.json('connect_device', { sessionId: 's1' })).body['watchNote']).toMatch(/agent is not connected/)
+    expect(h.client.bootDevice).not.toHaveBeenCalled()
   })
 })
