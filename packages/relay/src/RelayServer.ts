@@ -1946,6 +1946,10 @@ export class RelayServer {
         this.gateEvent({ kind: 'boot-error', sessionId: msg.sessionId, requestId: msg.requestId })
         const session = this.sessions.get(msg.sessionId)
         if (session) this.undoLastBoot(session, msg.requestId)
+        // An uncorrelated one is a stream that died mid-session and could not be restarted (Android, #426): the stream
+        // is gone, and left raised this would keep the relay from taking a listed status for the device (#1410). A
+        // correlated one is left alone: it may answer a boot that a newer, ready one replaced.
+        if (session && msg.requestId === undefined) this.sessions.setReadySent(session.id, false)
         if (session?.browserSocket?.readyState === WebSocket.OPEN) {
           // `reason` is the relay's word that the Mac is busy, and clients wait out any frame carrying one. An agent's
           // boot failure is a failure, so a `reason` an agent put on it does not reach them.
@@ -2967,12 +2971,13 @@ export class RelayServer {
    *
    * A quit device forgets what the relay knew of it, as `device:shutdown-done` does: its last boot (kept, a device that
    * automation booted, quit outside tapflow and then started by a person would read as automation's and be leased), an
-   * eviction that never answered, its tier, and the install (the device may be erased before it is started again).
-   * Also when the status already reads `shutdown`, since an eviction writes that before the device has gone.
+   * eviction that never answered, its tier, the install (the device may be erased before it is started again), and a
+   * person's idle countdown, which has nothing left to shut down. Also when the status already reads `shutdown`: an
+   * eviction and `device:booting` both write that before the device has gone, and a warm boot that failed leaves it.
    */
   private applyListedStatus(s: Session, listed: string, now: number): void {
     if (listed !== 'booted' && listed !== 'shutdown') return
-    if (listed === s.deviceStatus && !(listed === 'shutdown' && s.evictingAt !== undefined)) return
+    if (listed === 'booted' && s.deviceStatus === 'booted') return
     if (s.lastBootPending !== undefined || s.readySent) return
     if (s.evictingAt !== undefined && now - s.evictingAt < this.evictionGraceMs) return
     this.sessions.updateDeviceStatus(s.id, listed)
@@ -2982,6 +2987,7 @@ export class RelayServer {
       s.evictingAt = undefined
       this.sessions.setDeviceServiceTier(s.id, undefined)
       this.forgetInstall(s, 'The device shut down')
+      this.sessions.settleShutdown(s.id)
     }
   }
 

@@ -4,4 +4,4 @@
 "@tapflowio/relay": patch
 ---
 
-The relay takes a device's status from the agent's device list while it is not tracking that device itself, so a simulator or emulator started or quit outside tapflow is seen within about 30 s (#1410). The device list watcher sends a status change and resends the list every 5 minutes. An Android re-read that cannot place every emulator reports the ones it found off as `unknown`.
+The relay takes a device's status from the agent's device list while it is not tracking that device itself, so a simulator or emulator started or quit outside tapflow is seen within about 30 s (#1410), except on Android while a re-read cannot place every emulator. The device list watcher sends a status change and resends the list every 5 minutes. An Android re-read that cannot place every emulator reports the ones it found off as `unknown`.

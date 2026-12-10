@@ -227,8 +227,9 @@ const RUNNING_BOOT_DEADLINE_MS = 30_000
  * that will not come. A boot of a running device restarts its stream and helpers and starts nothing (IOSAgent's
  * `cold` check, AndroidAgent's `launched`), and the relay charges it to nobody (`settleLastBoot`). An off device is
  * left off: booting one spends the Mac's memory, which stays the agent's call. As far as the relay knows, that is: it
- * learns of a device started or quit outside tapflow from the agent's next device list, up to about 30 s later (#1410),
- * and until then this boot may start a device that was just quit. Returns what to tell the agent, if anything.
+ * learns of a device started or quit outside tapflow from the agent's next device list, up to about 30 s later (#1410;
+ * longer on Android while a re-read cannot place every emulator), and until then this boot may start a device that was
+ * just quit. Returns what to tell the agent, if anything.
  */
 async function startRunningScreen(
   client: TapflowClient, sessionId: string, mayBoot: () => boolean, starting: Map<string, Promise<unknown>>,

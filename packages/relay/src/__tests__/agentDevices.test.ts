@@ -165,6 +165,36 @@ describe('agent:devices (#1085)', () => {
       expect(s.lastBoot).toBeUndefined()
     })
 
+    it('cleans up a device already reading shutdown, as after a warm boot that failed (CodeRabbit, #1415)', async () => {
+      const { s } = await statusAfter('booted', 'shutdown', (x) => {
+        x.deviceStatus = 'shutdown'
+        x.lastBoot = { booterClass: 'automated', at: 1 } as never
+      })
+      expect(s.lastBoot).toBeUndefined()
+    })
+
+    it('ends a person\'s idle countdown on a device quit outside tapflow (CodeRabbit, #1415)', async () => {
+      const { s } = await statusAfter('booted', 'shutdown', (x) => {
+        x.idleTimer = setTimeout(() => {}, 60_000)
+        x.waitingOwner = 'someone' as never
+      })
+      expect(s.idleTimer).toBeNull()
+      expect(s.waitingOwner).toBeUndefined()
+    })
+
+    it('takes a listed status after a stream that could not be restarted, but not after a correlated boot error (CodeRabbit, #1415)', async () => {
+      const { agent, sessionOf } = await register([{ ...DEV_A, status: 'booted' }])
+      const s = session(sessionOf.get('devA')!)
+      s.readySent = true
+      agent.send(JSON.stringify({ type: 'device:boot-error', sessionId: s.id, requestId: 'r1', message: 'x' }))
+      await update(agent, [{ ...DEV_A, status: 'shutdown' }])
+      expect(s.readySent).toBe(true)
+      agent.send(JSON.stringify({ type: 'device:boot-error', sessionId: s.id, message: 'stream died' }))
+      await update(agent, [{ ...DEV_A, status: 'shutdown' }])
+      expect(s.readySent).toBe(false)
+      expect((await listedDevices())[0]!.status).toBe('shutdown')
+    })
+
     it('forgets the install of a device quit outside tapflow', async () => {
       const { s } = await statusAfter('booted', 'shutdown', (x) => { x.installed = { buildId: 7 } as never })
       expect(s.installed).toBeUndefined()
