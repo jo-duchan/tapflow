@@ -83,7 +83,7 @@ describe('flow run records', () => {
     buildId = Number(db.prepare(`
       INSERT INTO builds (app_id, version_name, build_number, bundle_id, file_path) VALUES (1, '1.0.0', '7', 'com.example.coffee', ?)
     `).run(file).lastInsertRowid)
-    server = new RelayServer({ port: 0, uploadsDir })
+    server = new RelayServer({ port: 0, listenHost: '127.0.0.1', uploadsDir })
     await server.start()
     port = (server.address() as { port: number }).port
   })
@@ -111,7 +111,7 @@ describe('flow run records', () => {
 
   /** The runner's socket, as `RelayClient` opens it. Loopback, so the relay keys it `anon:<client>`. */
   async function runnerSocket(client = 'runner-1') {
-    const ws = new WebSocket(`ws://localhost:${port}/?client=${client}`, { headers: bearer(PAT_CI) })
+    const ws = new WebSocket(`ws://127.0.0.1:${port}/?client=${client}`, { headers: bearer(PAT_CI) })
     await waitForOpen(ws)
     return ws
   }
@@ -632,7 +632,7 @@ describe('flow run records', () => {
   })
 
   it('offers the session the runner holds now to watch, and nothing once the run is over', async () => {
-    const agent = new WebSocket(`ws://localhost:${port}`)
+    const agent = new WebSocket(`ws://127.0.0.1:${port}`)
     await waitForOpen(agent)
     agent.send(JSON.stringify({
       type: 'agent:register', platform: 'ios', agentName: 'mac',
@@ -654,7 +654,7 @@ describe('flow run records', () => {
 
   // A parallel run: one runner, a socket per device, every one of them under the run's client id.
   it('offers every session the runner\'s sockets hold to watch', async () => {
-    const agent = new WebSocket(`ws://localhost:${port}`)
+    const agent = new WebSocket(`ws://127.0.0.1:${port}`)
     await waitForOpen(agent)
     agent.send(JSON.stringify({
       type: 'agent:register', platform: 'ios', agentName: 'mac',
@@ -777,7 +777,7 @@ describe('flow run records', () => {
 
     // The daily tick: restarting runs it at start.
     await server.stop()
-    server = new RelayServer({ port: 0, uploadsDir })
+    server = new RelayServer({ port: 0, listenHost: '127.0.0.1', uploadsDir })
     await server.start()
     port = (server.address() as { port: number }).port
 

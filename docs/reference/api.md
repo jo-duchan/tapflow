@@ -399,7 +399,7 @@ Delete an app and all its builds, with their comments, recordings and run record
 { "ok": true }
 ```
 
-The build files, recordings, run screenshots and run videos are removed from disk. Files attached to comments stay on disk. Returns `404 { "error": "App not found" }` when the app does not exist.
+The build files, recordings, run screenshots, run videos and the images attached to its comments are removed from disk. Returns `404 { "error": "App not found" }` when the app does not exist.
 
 ### `POST /api/v1/apps/:id/merge`
 
@@ -813,7 +813,7 @@ Delete a comment.
 
 **Response `204`** (no body)
 
-Only the comment's author or an Admin can delete it. Anyone else gets `403`. An unknown comment gets `404`. The attachment's file stays on disk under `/uploads/`.
+Only the comment's author or an Admin can delete it. Anyone else gets `403`. An unknown comment gets `404`. The attachment's file is removed from disk too, so its `/uploads/` URL stops answering.
 
 ## Team
 

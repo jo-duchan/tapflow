@@ -30,6 +30,10 @@ export const APP_LOG_WATCH_REFRESH_RETRY_MS = 1_000
  * pbcopy` takes ~145 ms, which is what protects it today. This is a margin that does not lean on simctl being slow.
  */
 const PASTE_SETTLE_MS = 100
+/** Both say "could not confirm", which the MCP server's instructions tell an AI agent to meet by reading before
+ *  repeating. Neither carries the text: it can be a secret. */
+const PASTE_NOT_LANDED = `could not confirm the text reached the field: its value had not changed ${PASTE_CONFIRM_MS / 1000} s after the paste. It may still land, so read the field before typing again`
+const PASTE_UNANSWERED = `could not confirm the text reached the field: the app did not answer while the paste was watched. It may still land, so read the field before typing again`
 
 /** The run reset's pasteboard step, the wait for the clipboard queue included; one step's bound like the others. */
 const RUN_RESET_PASTEBOARD_TIMEOUT_MS = 10_000
@@ -161,6 +165,7 @@ import { PhysicalOrientation, ORIENTATION_DEGREES, turned, type DeviceOrientatio
 import type { GuestOrientation } from './GuestHelper.js'
 import type { IntegratedScreen } from './panels.js'
 import { XCUITreeReader } from './XCUITreeReader.js'
+import { pasteAndConfirm, PASTE_CONFIRM_MS, type PasteResult } from './pasteConfirm.js'
 import { AppObserver, fieldOf, keyboardOf, type AppTouch, type AppTouchEnd, type AppTouchReport, type ObserverRead } from './AppObserver.js'
 import { AppAccessibility } from './AppAccessibility.js'
 import { DispatchLog } from './DispatchLog.js'
@@ -221,6 +226,9 @@ export interface IOSAgentOptions {
    *  `touchPollSleep`, so a test can move a wait past a deadline without spending it. The dispatch log's landing still
    *  reads `Date.now`: a test that offsets this clock does not also place landings. */
   touchClock?: () => number
+  /** The clock and sleep a paste waits on for the app and for the field to change (#1398). Injectable so a test can run
+   *  a wait out without spending it. */
+  pasteTiming?: { now: () => number; sleep: (ms: number) => Promise<void> }
   /** How a launched app's log stream is spawned, and its orphans found (#1235). Under vitest the default spawns nothing. */
   appLogStreamDeps?: AppLogStreamDeps
   /** How a watched app's log stream is spawned and its runs read (`app:logs:watch`). Under vitest the default spawns
@@ -437,6 +445,14 @@ export class IOSAgent implements DeviceAgent, NetworkControlCapability, Posturab
   // queries by bundleId; kept outside DeviceState so it survives a relay reconnect
   // (which clears deviceStates) while the app keeps running in the simulator.
   private lastBundleIds = new Map<string, string>()
+  /** An app a paste waited for in vain and the observer has not answered for since (deviceId → bundleId): its next
+   *  pastes do not wait. An app launched before the observer was named, or with no library injected, never answers,
+   *  and every type into it would otherwise wait the whole `APP_READY_WAIT_MS`. Cleared by a launch, an install, an
+   *  answer, or the device going. */
+  private readonly pasteGaveUp = new Map<string, string>()
+  /** How many times each device's `pasteGaveUp` was cleared (an answer, a launch, an install, the device going), so a
+   *  paste still running when one happened does not set the marker again after it. Only compared, never reset. */
+  private readonly pasteGaveUpResets = new Map<string, number>()
   /** Each device's keyboard sync from its last boot, so a reset waits for the keyboards it reads (#1134). */
   private keyboardSyncs = new Map<string, Promise<void>>()
   /** Sessions whose keyboard reset arrived before their device was up; the boot does it once the sync is done. */
@@ -490,6 +506,7 @@ export class IOSAgent implements DeviceAgent, NetworkControlCapability, Posturab
   private readonly dispatchLog: (udid: string) => DispatchLog | null
   private readonly touchPollSleep: (ms: number) => Promise<void>
   private readonly touchClock: () => number
+  private readonly pasteTiming: { now: () => number; sleep: (ms: number) => Promise<void> }
   private readonly appLogStreamDeps: AppLogStreamDeps
   private readonly appLogWatchDeps: AppLogWatchDeps
   private readonly appLogWatchRefreshRetryMs: number
@@ -570,6 +587,7 @@ export class IOSAgent implements DeviceAgent, NetworkControlCapability, Posturab
     this.dispatchLog = options.dispatchLog ?? (process.env.VITEST ? () => null : (udid) => new DispatchLog(udid))
     this.touchPollSleep = options.touchPollSleep ?? ((ms) => new Promise((r) => setTimeout(r, ms)))
     this.touchClock = options.touchClock ?? Date.now
+    this.pasteTiming = options.pasteTiming ?? { now: Date.now, sleep: (ms) => new Promise((r) => setTimeout(r, ms)) }
     this.appLogStreamDeps = options.appLogStreamDeps ?? (process.env.VITEST ? inertAppLogStreamDeps : defaultAppLogStreamDeps)
     this.appLogWatchDeps = options.appLogWatchDeps ?? (process.env.VITEST ? inertAppLogWatchDeps : defaultAppLogWatchDeps)
     this.appLogWatchRefreshRetryMs = options.appLogWatchRefreshRetryMs ?? APP_LOG_WATCH_REFRESH_RETRY_MS
@@ -1641,7 +1659,11 @@ export class IOSAgent implements DeviceAgent, NetworkControlCapability, Posturab
   private observerRead(deviceId: string): Promise<ObserverRead> {
     const bundle = this.lastBundleIds.get(deviceId)
     if (!bundle && this.installing.has(deviceId)) return Promise.resolve({ kind: 'away' })
-    return this.appObserver.read(deviceId, bundle ?? '')
+    const read = this.appObserver.read(deviceId, bundle ?? '')
+    if (bundle) {
+      void read.then((r) => { if (r.kind === 'answer') this.resetPasteGaveUp(deviceId) }, () => undefined)
+    }
+    return read
   }
 
   /**
@@ -1970,6 +1992,7 @@ export class IOSAgent implements DeviceAgent, NetworkControlCapability, Posturab
     state.streamWs?.close()
     state.streamWs = null
     this.lastBundleIds.delete(deviceId)
+    this.resetPasteGaveUp(deviceId)
     this.keyboardSyncs.delete(deviceId)
     // Each device has its own tree runner; stop this one's, never another device's.
     this.uiTreeReader.stopIfDevice(deviceId)
@@ -2508,6 +2531,47 @@ export class IOSAgent implements DeviceAgent, NetworkControlCapability, Posturab
     else this.parkedSentinels.delete(deviceId)
   }
 
+  /**
+   * Send ⌘V and say whether the text reached the field (#1398). With no app known, the chord is sent and the settle
+   * time waited, as before: there is nothing to ask. Otherwise `pasteAndConfirm` waits for a busy app to answer, then
+   * watches a readable field for the paste. The restore that follows is safe once the field changed — the app has read
+   * the pasteboard. Where nothing could be checked (a secure field, an app not in front or not answering) the chord is
+   * sent, not read: the app reads the pasteboard when it handles it, and restoring sooner pastes the old contents
+   * instead. Measured against host load, not against an app whose main thread is stalled past the wait plus the
+   * restore's own pbcopy: there it would paste `before`.
+   */
+  private async pasteChecked(state: DeviceState, text: string): Promise<PasteResult['outcome']> {
+    const deviceId = state.deviceId
+    const paste = (): void => {
+      if (!state.touchHelper?.sendKey(KEY_CODE_MAP['KeyV'], MODIFIER_BITS['MetaLeft'])) {
+        throw new PlatformError('Cannot paste the text — no input channel to the device')
+      }
+    }
+    const bundle = this.lastBundleIds.get(deviceId)
+    if (!bundle) {
+      paste()
+      await this.pasteTiming.sleep(PASTE_SETTLE_MS)
+      return 'unchecked'
+    }
+    const resetsBefore = this.pasteGaveUpResets.get(deviceId) ?? 0
+    const result = await pasteAndConfirm(
+      { read: () => this.observerRead(deviceId), paste, ...this.pasteTiming },
+      { waitForApp: this.pasteGaveUp.get(deviceId) !== bundle, settleMs: PASTE_SETTLE_MS, text },
+    )
+    // Only an app that answered nothing, before the chord or after it: one that answered at any point is observed, and
+    // not waiting for it next time would answer done unread if it is busy again. That includes an answer to another
+    // read (a Capture field read) made while this paste ran, which found no marker yet to clear; a launch or install
+    // meanwhile likewise started over, and is not undone by this older paste.
+    if (result.outcome === 'unanswered' && result.gaveUpWaiting
+      && (this.pasteGaveUpResets.get(deviceId) ?? 0) === resetsBefore) this.pasteGaveUp.set(deviceId, bundle)
+    return result.outcome
+  }
+
+  private resetPasteGaveUp(deviceId: string): void {
+    this.pasteGaveUpResets.set(deviceId, (this.pasteGaveUpResets.get(deviceId) ?? 0) + 1)
+    this.pasteGaveUp.delete(deviceId)
+  }
+
   /** Put `before` back on the pasteboard and wait until it reads back, as `clipboard:read`'s restore does: a queue
    *  released early lets the next clipboard operation read what was typed. Best effort — the text already landed — and
    *  logged without either value. Each read can take simctl's 5 s timeout, so a wedged CoreSimulator can hold the
@@ -2692,6 +2756,7 @@ export class IOSAgent implements DeviceAgent, NetworkControlCapability, Posturab
             // AGENTS.md): without this, every tree and field read on it would answer that no app was launched.
             if (bundleId) {
               this.lastBundleIds.set(installState.deviceId, bundleId)
+              this.resetPasteGaveUp(installState.deviceId)
               // Named for the observer now, not at Launch, for the same reason: an app opened from its icon is observed
               // only if it was named before it started.
               await this.observeApp(installState.deviceId, bundleId)
@@ -2745,6 +2810,7 @@ export class IOSAgent implements DeviceAgent, NetworkControlCapability, Posturab
             this.network.markLaunched(launchState.deviceId, pid)
             // Track the foreground app so ui:tree:request can query it via XCUITest.
             this.lastBundleIds.set(launchState.deviceId, bundleId)
+            this.resetPasteGaveUp(launchState.deviceId)
             if (
               this.relayFeatures.includes('app-logs') &&
               // A watched app's output comes from the watch, whichever way the app was opened.
@@ -2991,13 +3057,9 @@ export class IOSAgent implements DeviceAgent, NetworkControlCapability, Posturab
             // answers input:type-done: the text sits on the device pasteboard, nothing was pasted
             // into the app, and the caller moves on. Unlike the copy path in clipboard:read there
             // is no pasteboard deadline here to fail loudly in its place.
-            if (!state.touchHelper?.sendKey(KEY_CODE_MAP['KeyV'], MODIFIER_BITS['MetaLeft'])) {
-              throw new PlatformError('Cannot paste the text — no input channel to the device')
-            }
-            // The chord is sent, not read: the app reads the pasteboard when it handles it, and restoring
-            // sooner pastes the old contents instead. Measured against host load, not against an app whose main
-            // thread is stalled past the wait plus the restore's own pbcopy: there it would paste `before`.
-            await new Promise((r) => setTimeout(r, PASTE_SETTLE_MS))
+            const outcome = await this.pasteChecked(state, text)
+            if (outcome === 'not-landed') throw new PlatformError(PASTE_NOT_LANDED)
+            if (outcome === 'unanswered') throw new PlatformError(PASTE_UNANSWERED)
           } finally {
             await this.restorePasteboard(state.deviceId, before)
           }

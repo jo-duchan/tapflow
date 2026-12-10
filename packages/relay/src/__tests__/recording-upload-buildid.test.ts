@@ -82,7 +82,7 @@ describe('recording upload buildId validation (#1368)', () => {
   beforeEach(async () => {
     uploadsDir = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'tapflow-uploads-')), 'uploads')
     fs.mkdirSync(uploadsDir)
-    server = new RelayServer({ port: 0, uploadsDir })
+    server = new RelayServer({ port: 0, listenHost: '127.0.0.1', uploadsDir })
     await server.start()
     port = (server.address() as { port: number }).port
   })

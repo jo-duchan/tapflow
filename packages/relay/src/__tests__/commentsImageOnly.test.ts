@@ -1,4 +1,4 @@
-import { describe, it, expect, beforeAll, afterAll, beforeEach, afterEach } from 'vitest'
+import { describe, it, expect, beforeAll, afterAll, beforeEach, afterEach, vi } from 'vitest'
 import http from 'http'
 import fs from 'fs'
 import os from 'os'
@@ -84,7 +84,7 @@ describe('POST /api/v1/comments: text, an image, or both', () => {
     getDb().prepare('DELETE FROM comment_attachments').run()
     getDb().prepare('DELETE FROM comments').run()
     uploadsDir = fs.mkdtempSync(path.join(os.tmpdir(), 'tapflow-comments-image-uploads-'))
-    server = new RelayServer({ port: 0, uploadsDir })
+    server = new RelayServer({ port: 0, listenHost: '127.0.0.1', uploadsDir })
     await server.start()
     port = (server.address() as { port: number }).port
   })
@@ -118,6 +118,21 @@ describe('POST /api/v1/comments: text, an image, or both', () => {
     const r = await post(port, [{ name: 'build_id', data: buildId }, { name: 'body', data: '  looks off  ' }], cookie)
     expect(r.status).toBe(201)
     expect(r.body.body).toBe('looks off')
+  })
+
+  // Two uploads of the same type in the same millisecond shared a filename, so once deleting a comment removes its
+  // file, deleting one comment could take the other's image with it (#1370 review).
+  it('gives two images uploaded in the same millisecond different files', async () => {
+    const spy = vi.spyOn(Date, 'now').mockReturnValue(1767225600000)
+    try {
+      const first = await post(port, [{ name: 'build_id', data: buildId }, png()], cookie)
+      const second = await post(port, [{ name: 'build_id', data: buildId }, png()], cookie)
+      expect(first.status).toBe(201)
+      expect(second.status).toBe(201)
+      expect(leftover()).toHaveLength(2)
+    } finally {
+      spy.mockRestore()
+    }
   })
 
   it.each([

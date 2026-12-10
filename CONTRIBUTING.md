@@ -38,14 +38,19 @@ The dashboard runs on `http://localhost:3001` (Vite dev server) and the relay AP
 
 ```text
 packages/
-  agent-core/     ← shared DeviceAgent interface
-  ios-agent/      ← IOSAgent (macOS)
-  android-agent/  ← AndroidAgent (macOS)
-  relay/          ← relay server + REST API + SQLite
-  dashboard/      ← React SPA (served by relay)
-  cli/            ← tapflow CLI
-docs/             ← documentation site (VitePress)
-playground/       ← local integration test environment
+  agent-core/       ← DeviceAgent interface and AgentRegistry, shared by the agents
+  protocol/         ← WebSocket message types between browser, relay and agents
+  relay/            ← relay server, REST API and SQLite
+  dashboard/        ← React dashboard, built into the relay (not published)
+  cli/              ← the tapflow CLI
+  ios-agent/        ← iOS simulator agent
+  android-agent/    ← Android emulator agent
+  audiotap-helper/  ← macOS audio helper (iOS sound capture, Android host mute)
+  mcp-server/       ← MCP server for AI agents
+  flow-runner/      ← replays YAML flows
+  test-utils/       ← helpers shared by tests (not published)
+docs/               ← documentation site (VitePress)
+playground/         ← local integration test environment
 ```
 
 ## The two READMEs are one document
@@ -257,7 +262,7 @@ Platform-specific implementation notes for contributors:
 ```
 
 - type: `feat` · `fix` · `test` · `refactor` · `docs` · `chore` · `perf`
-- scope: the changed package name (`agent-core` · `ios-agent` · `android-agent` · `relay` · `dashboard` · `cli` · `playground`)
+- scope: the changed package name (`agent-core` · `protocol` · `ios-agent` · `android-agent` · `audiotap-helper` · `relay` · `dashboard` · `cli` · `mcp-server` · `flow-runner` · `test-utils` · `playground`)
 
 ## Language
 

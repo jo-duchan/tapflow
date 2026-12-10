@@ -22,13 +22,13 @@ When something refuses or is unsure:
 - An input reported as "could not confirm" may still have landed. Read the tree before repeating it, or it may happen twice.
 - A failure caused by the device, the session or the relay is an environment problem, not an app bug. Report it as blocked.
 
-Flows: capture a verified path (connect_device with capture: true, then capture_flow, which returns it once a replay from a reset passes). Edit YAML only to repair a flow or add what capture cannot record, and keep it only if run_flow passes it twice. run_flow resets nothing beyond the flow's own clearState.
+Flows, if asked: capture a verified path (connect_device with capture: true, then capture_flow, which returns it once a replay from a reset passes). Edit YAML only to repair a flow or add what capture cannot record, and keep it only if run_flow passes it twice. run_flow resets nothing beyond the flow's own clearState.
 
 Report only what you ran and observed. A case you did not run is untested, not passed.`
 
 export const TESTING_GUIDE = `# Testing a mobile screen with tapflow
 
-Goal: find real defects in the requested feature, prove each with evidence, and leave a replayable flow. Report only what you observed.
+Goal: find real defects in the requested feature and prove each with evidence. Leave a replayable flow only when the person asks for one. Report only what you observed.
 
 ## 1. Before tapping
 - Map the screen from query_ui_tree: its inputs, buttons and text. Plan the cases below, then run them.
@@ -78,7 +78,8 @@ Rotation, dark mode, font size, locale and RTL, network loss or throttling, push
 - Device, session, relay, a build not installed, missing test data: that is "blocked", not a bug.
 - Without a spec, judge by the app's own consistency and platform conventions, and say so. Design opinions are suggestions, not defects.
 
-## 5. Turn the verified path into a flow
+## 5. Turn the verified path into a flow, when asked
+- Only if the person asked for a flow. capture_flow resets the device, and on iOS that clears the keychain and permissions of every app on it, including apps other people use.
 - Capture it: connect_device with capture: true before you walk the path, launch_app, do it with tap and type_text, then list_captured_steps and capture_flow. Choose the range, leave out stray steps, and expect what a step brought (each step lists only that; when it brought nothing new, all are listed warned "before", and they prove nothing). Name each password with capture_flow secrets. capture_flow resets the device as CI does and returns the YAML only after it replays passing: keep it as returned. If it refuses or a step fails, leave that step out or capture the path again; never write the flow instead. A password typed there stays a secret; type_text answers only the field and the length.
 - One flow per scenario: the happy path, and one per important negative case.
 - Edit YAML only to repair a flow (a failed CI run) or to add what a capture cannot record: assertNotVisible for what should be gone (spinner, error), a timeout for a slow step. Selectors: id, then exact label, then { role, index }; never coordinates. Wait with assertVisible, never a pause. End the capture first (connect_device with capture: false), then replay an edited flow twice with run_flow and keep it only if both pass; run_flow takes no secrets, so capture a flow that types one again rather than edit it. If it fails, fix the selector or the wait, or report the instability. Never loosen an assertion to make it pass.

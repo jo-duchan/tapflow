@@ -104,4 +104,4 @@
 
 ## Contributing
 
-- [Contributing Guide](https://www.tapflow.dev/contributing): The monorepo's package layout, where each platform's agent lives, and how to report a bug. The full contributing guide is CONTRIBUTING.md in the repository.
+- [Contributing Guide](https://www.tapflow.dev/contributing): Where the full contributing guide lives (CONTRIBUTING.md in the repository), how to pick an issue you can verify, the monorepo's packages, and how to report a bug, request a feature or report a security vulnerability.

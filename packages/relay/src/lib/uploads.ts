@@ -36,6 +36,15 @@ export function assertDiskRoom(dir: string, bytes = 0): void {
 
 // 업로드 정리: 파일을 삭제하되 이미 없으면(ENOENT) 조용히 넘기고, 그 외 에러만 경고한다.
 // builds/comments 업로드 핸들러가 거부·만료된 파일을 정리할 때 공유한다.
+/**
+ * The file name in a stored comment attachment path. A row keeps the absolute path it was written with, so the
+ * prefix may be another machine's: a moved data dir, or a relay on Windows restored on macOS or Linux, where POSIX
+ * `basename` would return `C:\\…\\x.png` whole. `win32` splits on both separators.
+ */
+export function storedAttachmentName(storedPath: string): string {
+  return path.win32.basename(storedPath)
+}
+
 export function unlinkSafe(filePath: string, label: string): void {
   try {
     fs.unlinkSync(filePath)
