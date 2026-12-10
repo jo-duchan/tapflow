@@ -948,7 +948,8 @@ export class TapflowClient {
   }
 
   /** @returns where a person can watch this session in the dashboard — see `watchUrlFor`. */
-  async connectDevice(sessionId: string): Promise<{ watchUrl: string }> {
+  /** `streaming` is the relay's word on whether the device's screen is streaming now: absent from an older relay. */
+  async connectDevice(sessionId: string): Promise<{ watchUrl: string; streaming?: boolean }> {
     // Nothing here reads the stream (binary is dropped on arrival; screenshots are REST), so the relay sends none.
     this.send({ type: 'session:start', sessionId, clientKind: 'mcp', stream: false })
     const msg = await this.waitFor(
@@ -992,7 +993,8 @@ export class TapflowClient {
       const detail = reason ? `${prose} (${reason})` : prose
       throw new Error(ended ? `${detail} — the relay ended this session (${ended})` : detail)
     }
-    return { watchUrl: this.watchUrlFor(sessionId, msg['watchUrl']) }
+    const streaming = msg['streaming']
+    return { watchUrl: this.watchUrlFor(sessionId, msg['watchUrl']), ...(typeof streaming === 'boolean' ? { streaming } : {}) }
   }
 
   /**
@@ -1046,7 +1048,7 @@ export class TapflowClient {
   // viewer, and an Android stream that dies mid-session reports it as a boot error. A strict match
   // would be the wrong shape for those, and dropping them is not free either: this waiter is the only
   // thing between `boot_device` and its full deadline. See 「Lifecycle correlation」 in protocol/AGENTS.md.
-  async bootDevice(sessionId: string, deviceId: string): Promise<void> {
+  async bootDevice(sessionId: string, deviceId: string, deadlineMs = BOOT_DEADLINE_MS): Promise<void> {
     const requestId = randomUUID()
     this.send({ type: 'device:boot', sessionId, requestId, payload: { deviceId } })
     const msg = await this.waitFor(
@@ -1054,7 +1056,7 @@ export class TapflowClient {
         (m['type'] === 'device:ready' || m['type'] === 'device:boot-error') &&
         m['sessionId'] === sessionId &&
         correlatesWith(m, requestId),
-      BOOT_DEADLINE_MS,
+      deadlineMs,
       sessionId,
     )
     // A stranded boot arrives here as the relay's correlated `device:boot-error` (#885), after the

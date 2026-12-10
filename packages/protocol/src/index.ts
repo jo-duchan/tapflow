@@ -1524,6 +1524,11 @@ export interface SessionJoined {
    *  the link from the address it dialled, which the person running it can open. Never sent for a
    *  person's session. */
   watchUrl?: string
+  /** Whether the device's screen is streaming now, for a holder that declared an AI `clientKind` (#1402). An MCP
+   *  client that joins a running device and never boots it starts no stream, so its watchers wait on a screen that
+   *  will not come: `false` is what lets it boot a device it finds running. The relay's replayed `device:ready`
+   *  cannot say this to it, since that carries no `sessionId`. Absent from an older relay, and for a person. */
+  streaming?: boolean
 }
 
 export interface SessionTerminated {

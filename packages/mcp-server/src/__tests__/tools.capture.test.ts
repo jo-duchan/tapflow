@@ -31,6 +31,7 @@ function harness(opts: { observe?: () => Promise<boolean>; platform?: string } =
     onObservation: (l: (m: CaptureObservation) => void) => { observations.add(l); return () => observations.delete(l) },
     connectDevice: vi.fn(async () => ({ watchUrl: 'http://relay/watch' })),
     disconnectDevice: vi.fn(),
+    bootDevice: vi.fn(async (_s: string, _d: string, _ms?: number) => {}),
     observe: vi.fn(opts.observe ?? (async () => true)),
     listDevices: vi.fn(async () => [{ platform: opts.platform ?? 'ios', devices: [{ sessionId: 's1', name: 'iPhone A' }, { sessionId: 's2', name: 'iPhone B' }] }]),
     queryUITreeWithTurn: vi.fn(async () => ({ elements: screen })),
@@ -679,5 +680,70 @@ describe('AgentCaptureRecorder', () => {
     expect(rec.expired).toBe(true)
     rec.hold()
     expect(rec.expired).toBe(false)
+  })
+})
+
+
+// #1402: an agent that joins a running device and skips boot_device starts no stream, so its watchers wait on a screen
+// that never comes. connect_device boots a running device whose screen is not streaming, and only that one.
+describe('connect_device and the device\'s screen', () => {
+  const listed = (status: string) => [{ platform: 'ios', devices: [{ sessionId: 's1', id: 'dev-1', name: 'iPhone A', status }] }]
+  const joined = (h: ReturnType<typeof harness>, streaming: boolean | undefined) =>
+    h.client.connectDevice.mockResolvedValue({ watchUrl: 'http://relay/watch', ...(streaming === undefined ? {} : { streaming }) } as never)
+
+  it('boots a running device whose screen is not streaming, briefly, and says nothing more', async () => {
+    const h = harness()
+    joined(h, false)
+    h.client.listDevices.mockResolvedValue(listed('booted') as never)
+    const { body } = await h.json('connect_device', { sessionId: 's1' })
+    expect(h.client.bootDevice).toHaveBeenCalledWith('s1', 'dev-1', 30_000)
+    expect(body['watchNote']).toBeUndefined()
+  })
+
+  it('leaves a streaming device, an off one and an older relay\'s alone', async () => {
+    for (const [streaming, status] of [[true, 'booted'], [false, 'shutdown'], [undefined, 'booted']] as const) {
+      const h = harness()
+      joined(h, streaming)
+      h.client.listDevices.mockResolvedValue(listed(status) as never)
+      const { body } = await h.json('connect_device', { sessionId: 's1' })
+      expect(h.client.bootDevice).not.toHaveBeenCalled()
+      // An off device is the agent's to boot, and it is told why the watch page waits.
+      expect(body['watchNote'] !== undefined).toBe(streaming === false)
+    }
+  })
+
+  it('answers connected with a note when the boot is refused or runs out', async () => {
+    const h = harness()
+    joined(h, false)
+    h.client.listDevices.mockResolvedValue(listed('booted') as never)
+    h.client.bootDevice.mockRejectedValue(new Error('boot refused (memory-pressure): busy'))
+    const { res, body } = await h.json('connect_device', { sessionId: 's1' })
+    expect(res.isError).toBeFalsy()
+    expect(body['connected']).toBe(true)
+    expect(body['watchNote']).toMatch(/call boot_device.*boot refused/)
+  })
+
+  it('boots before a new capture arms observation and reads the screen it is made on', async () => {
+    const h = harness()
+    joined(h, false)
+    h.client.listDevices.mockResolvedValue(listed('booted') as never)
+    const order: string[] = []
+    h.client.bootDevice.mockImplementation(async () => { order.push('boot') })
+    h.client.observe.mockImplementation(async () => { order.push('observe'); return true })
+    h.client.chrome.mockImplementation(async () => { order.push('chrome'); return null })
+    await h.json('connect_device', { sessionId: 's1', capture: true })
+    expect(order).toEqual(['boot', 'observe', 'chrome'])
+  })
+
+  it('does not boot the device of the capture it comes back to', async () => {
+    const h = harness()
+    await h.json('connect_device', { sessionId: 's1', capture: true })
+    h.client.disconnectDevice('s1')
+    await h.call('disconnect_device', { sessionId: 's1' })
+    joined(h, false)
+    h.client.listDevices.mockResolvedValue(listed('booted') as never)
+    const { body } = await h.json('connect_device', { sessionId: 's1' })
+    expect(h.client.bootDevice).not.toHaveBeenCalled()
+    expect(body['watchNote']).toBeDefined()
   })
 })

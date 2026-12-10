@@ -209,6 +209,34 @@ async function platformOf(client: TapflowClient, sessionId: string): Promise<str
   }
 }
 
+/** What `connect_device` says when the device's screen is not streaming and it did not start it. */
+const WATCH_WAITS = 'The watch page shows the device only once it is booted: call boot_device, even on a device that is already running.'
+/** Short of the 3 minutes boot_device waits: a booted device answers in seconds, and a tool call held longer may be cut
+ *  off by the MCP host with the session already joined. A boot still running goes on, and a later boot_device takes it over. */
+const RUNNING_BOOT_DEADLINE_MS = 30_000
+
+/**
+ * Starts the screen of a device the agent found running (#1402). The stream starts on a boot, and an agent that joins a
+ * running device and skips boot_device (as the guide used to say) never sends one, so its watchers wait on a screen
+ * that will not come. A boot of a running device restarts its stream and helpers and starts nothing (IOSAgent's
+ * `cold` check, AndroidAgent's `launched`), and the relay charges it to nobody (`settleLastBoot`). An off device is
+ * left off: booting one spends the Mac's memory, which stays the agent's call. Returns what to tell the agent, if anything.
+ */
+async function startRunningScreen(client: TapflowClient, sessionId: string): Promise<string | undefined> {
+  // The relay's status is a snapshot from the agent's register, so a device started outside tapflow since then reads as
+  // off here, and the agent is told to boot it.
+  const device = await client.listDevices()
+    .then((agents) => agents.flatMap((a) => a.devices).find((d) => d.sessionId === sessionId))
+    .catch(() => undefined)
+  if (device?.status !== 'booted') return WATCH_WAITS
+  try {
+    await client.bootDevice(sessionId, device.id, RUNNING_BOOT_DEADLINE_MS)
+    return undefined
+  } catch (e) {
+    return `${WATCH_WAITS} Starting its screen did not finish: ${(e as Error).message}`
+  }
+}
+
 /**
  * What a buffer actually is, from its magic bytes, or `null` for anything else.
  *
@@ -453,7 +481,14 @@ export function registerTools(server: McpServer, client: TapflowClient): void {
     },
     async ({ sessionId, capture: open }) => {
       try {
-        const { watchUrl } = await client.connectDevice(sessionId)
+        const { watchUrl, streaming } = await client.connectDevice(sessionId)
+        // Before the capture's observation and chrome below: a boot clears the chrome and re-arms observation. Not on a
+        // return to an open capture's device, where a boot would reset what it is recording, nor beside a Verify.
+        const back = open === undefined && currentCapture()?.sessionId === sessionId
+        const watchNote = streaming !== false ? undefined
+          : back || verifyingOn !== undefined ? WATCH_WAITS
+          : await startRunningScreen(client, sessionId)
+        const watch = watchNote ? { watchNote } : {}
         if (open) {
           // On any device: a recorder replacing the one being verified would let a second capture_flow reset and replay
           // beside it (CodeRabbit, #1248).
@@ -483,7 +518,7 @@ export function registerTools(server: McpServer, client: TapflowClient): void {
           const note = observing
             ? 'Touches by coordinates are named by what they hit; on iOS, only in an app started after this (launch_app with arguments, or a fresh install).'
             : `This device's touches cannot be observed${why ? ` (${why})` : ' (an older relay or agent)'}: a tap by coordinates is named by the tree you read before it, or kept as a point.`
-          return ok(JSON.stringify({ connected: true, sessionId, watchUrl, capture: { open: true, observing, note } }))
+          return ok(JSON.stringify({ connected: true, sessionId, watchUrl, ...watch, capture: { open: true, observing, note } }))
         }
         // `capture: false` ends the open capture: what it held (typed text included) goes, and run_flow types again — an
         // edited flow is replayed this way (CodeRabbit, #1258). Never while a Verify of it runs.
@@ -495,7 +530,7 @@ export function registerTools(server: McpServer, client: TapflowClient): void {
             clearTimeout(dropTimer)
             await client.observe(c.sessionId, false).catch(() => false)
           }
-          return ok(JSON.stringify({ connected: true, sessionId, watchUrl, capture: { open: false, ended: c !== null } }))
+          return ok(JSON.stringify({ connected: true, sessionId, watchUrl, ...watch, capture: { open: false, ended: c !== null } }))
         }
         // Back on the capture's device: it is held again, so the hour after a release starts over at the next.
         if (currentCapture()?.sessionId === sessionId) {
@@ -506,7 +541,7 @@ export function registerTools(server: McpServer, client: TapflowClient): void {
           // change there.
           if (capture!.observing) await client.observe(sessionId, true).catch(() => false)
         }
-        return ok(JSON.stringify({ connected: true, sessionId, watchUrl }))
+        return ok(JSON.stringify({ connected: true, sessionId, watchUrl, ...watch }))
       } catch (e) {
         return err(`connect_device failed: ${(e as Error).message}`)
       }
