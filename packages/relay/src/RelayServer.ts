@@ -1789,6 +1789,16 @@ export class RelayServer {
         if (session && label && this.ownsSession(ws, session)) this.tellWatchersAction(session.id, { kind: 'label', label })
         break
       }
+      case 'session:capture-phase': {
+        // An MCP Verify's start and end (#1400), for watchers only, and stored nowhere. Only from a holder that joined
+        // as `mcp`: a passed end offers a YAML as replayed, and a dashboard or flow-runner holder never replays one.
+        // Like a label, its content is the sender's word; the YAML is logged nowhere.
+        const session = this.sessions.get(msg.sessionId)
+        if (session && session.holderKind === 'mcp' && this.ownsSession(ws, session)) {
+          this.tellWatchers(session.id, { type: 'watch:capture-phase', sessionId: session.id, at: Date.now(), phase: msg.phase })
+        }
+        break
+      }
       case 'watch:start':      this.handleWatchStart(ws, msg); break
       // Unanswered, like `session:leave`: nobody waits on it, and closing the socket does the same.
       case 'watch:stop': {
@@ -2299,7 +2309,7 @@ export class RelayServer {
         // An `off` from the holder is kept even while its agent is away: the agent coming back must not be armed again
         // for a capture its client ended (pre-PR review).
         const held = this.sessions.get(msg.sessionId)
-        if (!target.ok && !msg.payload.on && held?.observe && this.ownsSession(ws, held)) held.observe = undefined
+        if (!target.ok && !msg.payload.on && held?.observe && this.ownsSession(ws, held)) this.setObserve(held, undefined)
         if (!target.ok || target.session.holderKind !== 'mcp' || target.session.owner === null) {
           this.sendTo(ws, {
             type: 'capture:observe-error', sessionId: msg.sessionId, requestId: msg.requestId,
@@ -2314,9 +2324,9 @@ export class RelayServer {
           // Armed again by the same holder keeps the touches it sent: their observations may still be on the way. Not
           // armed for an agent that cannot take it: its boots would then observe after `observing: false` said they
           // would not, and nothing would turn it off (pre-PR review).
-          if (session.observe?.owner !== owner) session.observe = { owner, sent: [] }
+          if (session.observe?.owner !== owner) this.setObserve(session, { owner, sent: [] })
         } else {
-          session.observe = undefined
+          this.setObserve(session, undefined)
         }
         if (observing) {
           session.agentSocket.send(JSON.stringify(msg))
@@ -3382,7 +3392,7 @@ export class RelayServer {
     if (this.sessions.addWatcher(session.id, ws, session.owner) === 'full') {
       return refuse('watchers-full', 'This session already has as many watchers as it allows.')
     }
-    this.sendTo(ws, { type: 'watch:started', sessionId: session.id })
+    this.sendTo(ws, { type: 'watch:started', sessionId: session.id, capturing: session.observe !== undefined })
     // The same replay a re-joining viewer gets, for the same reason: a watch can begin mid-session.
     if (session.agentSocket.readyState !== WebSocket.OPEN) {
       this.sendTo(ws, { type: 'session:agent-away', sessionId: session.id })
@@ -4387,11 +4397,22 @@ export class RelayServer {
     this.sendTo(session.browserSocket, { type: 'capture:observation', sessionId: session.id, requestId, ...what })
   }
 
+  /** Arms or disarms observation, and tells the session's watchers when that opens or closes a capture (#1400): their
+   *  page sets the holder's actions apart as Test only while one is open. Nothing is kept for them; a watch that starts
+   *  later reads `session.observe` in `watch:started`. */
+  private setObserve(session: Session, observe: Session['observe']): void {
+    const was = session.observe !== undefined
+    session.observe = observe
+    if (was !== (observe !== undefined)) {
+      this.tellWatchers(session.id, { type: 'watch:capturing', sessionId: session.id, capturing: observe !== undefined })
+    }
+  }
+
   /** The armed MCP holder is gone (it left, its socket closed, someone else joined, the session went): observation is
    *  turned off on the device, since app accessibility stays on otherwise, and nothing more is passed on (L6a). */
   private disarmObserve(session: Session): void {
     if (!session.observe) return
-    session.observe = undefined
+    this.setObserve(session, undefined)
     if (hasCapability(session.agentCapabilities, 'capture-observe') && session.agentSocket.readyState === WebSocket.OPEN) {
       this.sendTo(session.agentSocket, { type: 'capture:observe', sessionId: session.id, requestId: randomUUID(), payload: { on: false } })
       if (session.bootArmed) session.bootArmed.said = false
