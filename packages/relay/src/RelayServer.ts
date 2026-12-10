@@ -2958,6 +2958,34 @@ export class RelayServer {
   }
 
   /**
+   * A listed status, for a device started or quit outside tapflow (#1410): otherwise `deviceStatus` stays what the
+   * register said, so a quit device's boot was charged warm and a started one was offered to a lease. Taken only while
+   * the relay is not tracking the device itself — no boot it is waiting on, no stream, no eviction within its grace —
+   * since a read taken just before one of those would undo it. A dropped status is not lost: the agent sends the list
+   * again every few minutes (`DeviceListWatcher`). `unknown` (iOS booting or shutting down, an Android read that
+   * could not place every emulator) is never taken.
+   *
+   * A quit device forgets what the relay knew of it, as `device:shutdown-done` does: its last boot (kept, a device that
+   * automation booted, quit outside tapflow and then started by a person would read as automation's and be leased), an
+   * eviction that never answered, its tier, and the install (the device may be erased before it is started again).
+   * Also when the status already reads `shutdown`, since an eviction writes that before the device has gone.
+   */
+  private applyListedStatus(s: Session, listed: string, now: number): void {
+    if (listed !== 'booted' && listed !== 'shutdown') return
+    if (listed === s.deviceStatus && !(listed === 'shutdown' && s.evictingAt !== undefined)) return
+    if (s.lastBootPending !== undefined || s.readySent) return
+    if (s.evictingAt !== undefined && now - s.evictingAt < this.evictionGraceMs) return
+    this.sessions.updateDeviceStatus(s.id, listed)
+    if (listed === 'shutdown') {
+      s.lastBoot = undefined
+      s.lastBootExpired = undefined
+      s.evictingAt = undefined
+      this.sessions.setDeviceServiceTier(s.id, undefined)
+      this.forgetInstall(s, 'The device shut down')
+    }
+  }
+
+  /**
    * A registered agent's device list, sent when it changed (#1085). Diffed against this socket's sessions: a new
    * device gets a session, a listed one has its name, form factor and version refreshed, and one that left is removed
    * — unless someone is on it, in which case it is kept and marked, and the heartbeat removes it once nobody is
@@ -2967,31 +2995,6 @@ export class RelayServer {
    * The answer goes out before anything else can be sent on this socket, so the agent has the new session's state
    * before any boot for it arrives: no `await` belongs in here.
    */
-  /**
-   * A listed status, for a device started or quit outside tapflow (#1410): otherwise `deviceStatus` stays what the
-   * register said, so a quit device's boot was charged warm and a started one was offered to a lease. Taken only while
-   * the relay is not tracking the device itself — no boot it is waiting on, no stream, no eviction within its grace —
-   * since a read taken just before one of those would undo it. A dropped status is not lost: the agent sends the list
-   * again every few minutes (`DeviceListWatcher`). `unknown` (iOS booting or shutting down, an Android read that
-   * could not place every emulator) is never taken.
-   *
-   * A quit device forgets what the relay knew of its last boot, as `device:shutdown-done` does: kept, a device that
-   * automation booted, quit outside tapflow and then started by a person would read as automation's and be leased.
-   */
-  private applyListedStatus(s: Session, listed: string, now: number): void {
-    if (listed !== 'booted' && listed !== 'shutdown') return
-    if (listed === s.deviceStatus) return
-    if (s.lastBootPending !== undefined || s.readySent) return
-    if (s.evictingAt !== undefined && now - s.evictingAt < this.evictionGraceMs) return
-    this.sessions.updateDeviceStatus(s.id, listed)
-    if (listed === 'shutdown') {
-      s.lastBoot = undefined
-      s.lastBootExpired = undefined
-      s.evictingAt = undefined
-      this.sessions.setDeviceServiceTier(s.id, undefined)
-    }
-  }
-
   private handleAgentDevices(ws: WebSocket, msg: Inbound<'agent:devices'>): void {
     const agent = this.agentIdentities.get(ws)
     if (!agent) {

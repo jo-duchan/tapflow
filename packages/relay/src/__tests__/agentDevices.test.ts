@@ -155,6 +155,21 @@ describe('agent:devices (#1085)', () => {
       expect((await statusAfter('shutdown', 'booted', (x) => { x.evictingAt = 1 })).status).toBe('booted')
     })
 
+    it('settles an eviction that never answered once the list says the device is off', async () => {
+      const { s } = await statusAfter('booted', 'shutdown', (x) => {
+        x.deviceStatus = 'shutdown'
+        x.evictingAt = 1
+        x.lastBoot = { booterClass: 'automated', at: 1 } as never
+      })
+      expect(s.evictingAt).toBeUndefined()
+      expect(s.lastBoot).toBeUndefined()
+    })
+
+    it('forgets the install of a device quit outside tapflow', async () => {
+      const { s } = await statusAfter('booted', 'shutdown', (x) => { x.installed = { buildId: 7 } as never })
+      expect(s.installed).toBeUndefined()
+    })
+
     it('is not taken when it is unknown', async () => {
       expect((await statusAfter('booted', 'unknown')).status).toBe('booted')
     })
