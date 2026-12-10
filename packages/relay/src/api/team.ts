@@ -10,6 +10,7 @@ import { normalizeEmail } from '../lib/email.js'
 import { isMemberEmail } from './invitations.js'
 import { buildInviteBaseUrl, forTeammates, resolvePublicBaseUrl, type TunnelRuntime } from '../lib/publicUrl.js'
 import { hashToken } from '../lib/tokenHash.js'
+import { removeMember } from '../lib/removedMember.js'
 
 export function handleListMembers(req: http.IncomingMessage, res: http.ServerResponse): void {
   const auth = requireRole(req, res, ['Admin'])
@@ -17,7 +18,7 @@ export function handleListMembers(req: http.IncomingMessage, res: http.ServerRes
 
   const db = getDb()
   const members = db.prepare(
-    'SELECT id, email, display_name, role, joined_at FROM users ORDER BY joined_at ASC'
+    'SELECT id, email, display_name, role, joined_at FROM users WHERE placeholder = 0 ORDER BY joined_at ASC'
   ).all()
   json(res, 200, members)
 }
@@ -79,7 +80,7 @@ export async function handleUpdateMember(
   }
 
   const db = getDb()
-  const result = db.prepare('UPDATE users SET role = ? WHERE id = ?').run(body.role, params.id)
+  const result = db.prepare('UPDATE users SET role = ? WHERE id = ? AND placeholder = 0').run(body.role, params.id)
   if (result.changes === 0) return json(res, 404, { error: 'Member not found' })
   // A demoted Admin's agent tokens stop working now, including on sockets already open.
   onAuthChanged({ userId: Number(params.id) })
@@ -99,9 +100,8 @@ export function handleDeleteMember(
     return json(res, 400, { error: 'Cannot remove yourself' })
   }
 
-  const db = getDb()
-  const result = db.prepare('DELETE FROM users WHERE id = ?').run(params.id)
-  if (result.changes === 0) return json(res, 404, { error: 'Member not found' })
+  // Their builds, recordings and comments stay (#1327); see lib/removedMember.ts.
+  if (!removeMember(getDb(), Number(params.id))) return json(res, 404, { error: 'Member not found' })
   // Their cookie and PATs (cascaded) stop working on HTTP at once; this closes their open sockets too.
   onAuthChanged({ userId: Number(params.id) })
   json(res, 204, null)
