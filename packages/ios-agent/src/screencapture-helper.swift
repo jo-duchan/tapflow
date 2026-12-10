@@ -605,9 +605,12 @@ guard let device = resolveDevice(udid: targetUDID) else {
 // surface still reads, so a helper that never asked sent the last picture at full rate for as long as it ran (measured
 // 75 s, about 3.3 MB/s of JPEG, iOS 26.4), and the agent, the relay and every viewer took it for a live stream (#1410).
 // So the helper asks before its first frame and once a second after, and exits when the answer is no: the stream ends,
-// the agent's restart finds the device down, and a viewer's picture stops and is marked stalled.
+// the agent's restart finds the device down, and a viewer's picture stops and is marked stalled. A state it cannot read
+// counts as booted: a runtime that stopped answering KVC here would otherwise end every healthy stream for good, where
+// reading it as up only brings back the frozen picture this check exists to end.
 func deviceIsBooted() -> Bool {
-    (device.value(forKey: "state") as? NSNumber)?.uintValue == 3
+    guard let state = device.value(forKey: "state") as? NSNumber else { return true }
+    return state.uintValue == 3
 }
 guard deviceIsBooted() else {
     fputs("error: device \(targetUDID) is not booted\n", stderr)

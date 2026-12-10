@@ -2708,10 +2708,12 @@ export class IOSAgent implements DeviceAgent, NetworkControlCapability, Posturab
     } catch { return undefined }
   }
 
-  /** A device simctl reports shut down under its stream: what runs against the device stops as on tapflow's own
-   *  shutdown, and the stream socket is closed, which the relay takes as the stream gone. The list is sent at the next
-   *  read, since a `shutdown` listed while the socket was open was dropped. The session is kept, and the next boot
-   *  starts everything again as any boot does. */
+  /** A device simctl reports shut down under its stream: the session's teardown in `handleDeviceShutdown` runs, and the
+   *  stream socket is closed, which the relay takes as the stream gone. The list is sent at the next read, since a
+   *  `shutdown` listed while the socket was open was dropped. Not done, because the device is already down: restoring
+   *  app accessibility (written inside the device; the next boot's marker check puts it back), reverting Lean mode and
+   *  forgetting ownership, which follow a shutdown tapflow made. The session is kept, and the next boot starts
+   *  everything again as any boot does. */
   private endStreamOfQuitDevice(state: DeviceState, streamWs: WebSocket): void {
     const deviceId = state.deviceId
     logger.info(`simulator ${deviceId} was shut down outside tapflow — ending its screen stream`)
@@ -2721,6 +2723,10 @@ export class IOSAgent implements DeviceAgent, NetworkControlCapability, Posturab
     state.touchHelper?.stop()
     state.touchHelper = null
     this.stopGuest(deviceId)
+    this.lastBundleIds.delete(deviceId)
+    this.resetPasteGaveUp(deviceId)
+    this.keyboardSyncs.delete(deviceId)
+    this.uiTreeReader.stopIfDevice(deviceId)
     this.stopAppLogStream(state)
     this.stopAppLogWatcher(state)
     if (this.endTouchWatch(deviceId)) void this.appObserver.stopTouches(deviceId).catch(() => {})

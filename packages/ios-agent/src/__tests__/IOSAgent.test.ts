@@ -4923,6 +4923,7 @@ describe('IOSAgent', () => {
         const state = internals(agent).deviceStates.get(agent.sessionId!) as unknown as { streamWs: WebSocket | null; booted: boolean }
         const streamWs = state.streamWs
         expect(streamWs).not.toBeNull()
+        const stopIfDevice = vi.spyOn(XCUITreeReader.prototype, 'stopIfDevice')
         vi.mocked(simctl.listDevices).mockResolvedValue([
           { id: 'dev-1', name: 'iPhone 15', platform: 'ios', status: 'shutdown', osVersion: 'iOS 18.3', typeId: 'type-iphone-15' },
         ])
@@ -4932,11 +4933,40 @@ describe('IOSAgent', () => {
         // What runs against the device stops as on tapflow's own shutdown, and the list goes at the next read.
         await vi.waitFor(() => expect(MockTouchHelper.mock.results.length).toBeGreaterThan(0))
         expect(MockTouchHelper.mock.results.at(-1)!.value.stop).toHaveBeenCalled()
-        const watcher = (agent as unknown as { deviceWatcher: { unsent: number; resendReads: number } }).deviceWatcher
-        expect(watcher.unsent).toBe(watcher.resendReads - 1)
+        expect(stopIfDevice).toHaveBeenCalledWith('dev-1')
+        stopIfDevice.mockRestore()
+        const watcher = (agent as unknown as { deviceWatcher: { reads: number; forceFrom: number } }).deviceWatcher
+        expect(watcher.forceFrom).toBe(watcher.reads + 1)
         const atEnd = vi.mocked(simctl.screenshot).mock.calls.length
         await new Promise((r) => setTimeout(r, 600))
         expect(vi.mocked(simctl.screenshot).mock.calls.length, 'no restart after the stream ended').toBe(atEnd)
+        agent.disconnect(); browser.close()
+      })
+
+      it('leaves a boot that came in while simctl was being read alone, whatever the read says', async () => {
+        const simctl = mockSimctl(true)
+        vi.mocked(simctl.screenshot).mockRejectedValue(new Error('device io not ready'))
+        const { agent, browser } = await joined(simctl)
+        const ready = waitForType(browser, 'device:ready')
+        browser.send(JSON.stringify({ type: 'device:boot', sessionId: agent.sessionId, requestId: 'b', payload: { deviceId: 'dev-1' } }))
+        await ready
+        const state = internals(agent).deviceStates.get(agent.sessionId!) as unknown as { streamWs: WebSocket | null; booted: boolean }
+        const booted = await simctl.listDevices()
+        let release: ((d: typeof booted) => void) | null = null
+        vi.mocked(simctl.listDevices).mockImplementationOnce(() => new Promise((r) => { release = r }))
+        await vi.waitFor(() => expect(release).not.toBeNull())
+        const helpersBefore = MockTouchHelper.mock.results.length
+        const again = waitForType(browser, 'device:ready')
+        browser.send(JSON.stringify({ type: 'device:boot', sessionId: agent.sessionId, requestId: 'b2', payload: { deviceId: 'dev-1' } }))
+        await again
+        await vi.waitFor(() => expect(MockTouchHelper.mock.results.length).toBeGreaterThan(helpersBefore))
+        const streamWs = state.streamWs
+        release!(booted.map((d) => ({ ...d, status: 'shutdown' })))
+        await new Promise((r) => setTimeout(r, 300))
+        expect(state.streamWs).toBe(streamWs)
+        expect(streamWs?.readyState).toBe(WebSocket.OPEN)
+        expect(state.booted).toBe(true)
+        expect(MockTouchHelper.mock.results.at(-1)!.value.stop).not.toHaveBeenCalled()
         agent.disconnect(); browser.close()
       })
 

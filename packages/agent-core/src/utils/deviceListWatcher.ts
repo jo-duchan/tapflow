@@ -46,6 +46,9 @@ export class DeviceListWatcher {
   private readonly resendReads: number
   /** Reads since the list was last sent. */
   private unsent = 0
+  /** Reads started, and the first one `sendNext` asked to send. */
+  private reads = 0
+  private forceFrom = Infinity
 
   constructor(private readonly options: DeviceListWatcherOptions) {
     this.intervalMs = options.intervalMs ?? DEVICE_REREAD_MS
@@ -56,6 +59,7 @@ export class DeviceListWatcher {
     this.stop()
     this.sent = baseline
     this.unsent = 0
+    this.forceFrom = Infinity
     this.timer = setInterval(() => { void this.tick() }, this.intervalMs)
     this.timer.unref?.()
   }
@@ -70,9 +74,10 @@ export class DeviceListWatcher {
 
   /** Sends the next read whether or not it changed. For an agent that just did something the relay drops a listed
    *  status before (ending a device's stream), so the status it dropped is offered again within one read rather than
-   *  `resendReads` reads. */
+   *  `resendReads` reads. A read already under way does not count: it may have begun before the agent acted, and its
+   *  send could reach the relay ahead of what the agent did. */
   sendNext(): void {
-    this.unsent = this.resendReads - 1
+    this.forceFrom = this.reads + 1
   }
 
   /** One read. Public so a test can drive it without waiting out the interval. */
@@ -80,6 +85,7 @@ export class DeviceListWatcher {
     // One read at a time: a `simctl list` stuck on a wedged CoreSimulator must not stack another behind it.
     if (this.reading || this.timer === null) return
     const generation = this.generation
+    const seq = ++this.reads
     this.reading = true
     let read: DeviceReport[]
     try {
@@ -108,8 +114,10 @@ export class DeviceListWatcher {
       next.push(prev)
     }
 
-    if (!changed(this.sent, next) && ++this.unsent < this.resendReads) return
+    const forced = seq >= this.forceFrom
+    if (!forced && !changed(this.sent, next) && ++this.unsent < this.resendReads) return
     this.unsent = 0
+    if (forced) this.forceFrom = Infinity
     // The baseline keeps a version the read no longer carries, so its absence stays a non-change next time too.
     const before = new Map(this.sent.map((d) => [d.id, d]))
     this.sent = next.map((d) => (d.osVersion === undefined && before.get(d.id)?.osVersion !== undefined
