@@ -716,6 +716,25 @@ describe('session watchers', () => {
       }
     })
 
+    // #1402: an MCP client that joins a running device and never boots it starts no stream, and its watchers wait on a
+    // screen that will not come. Mutations: send `true`, drop the `agentAway` half, send it to a person.
+    it('tells an AI holder whether the device is streaming, and a person nothing', async () => {
+      const { sessionId, agent } = await registerAgent()
+      const first = await socket('mcp1')
+      expect((await join(first, sessionId, 'mcp')).streaming).toBe(false)
+      agent.send(JSON.stringify({ type: 'device:ready', sessionId, payload: { deviceId: 'dev0' } }))
+      await waitForType(first, 'device:ready')
+      expect((await join(first, sessionId, 'mcp')).streaming).toBe(true)
+      const other = await registerAgent('other-mac')
+      other.agent.send(JSON.stringify({ type: 'device:ready', sessionId: other.sessionId, payload: { deviceId: 'dev0' } }))
+      await barrier(other.agent)
+      expect((await join(await socket('tab', 2), other.sessionId, 'dashboard')).streaming).toBeUndefined()
+      // The agent went away: the flag still stands until a rebind, and the stream does not.
+      agent.close()
+      await waitForType(first, 'session:agent-away')
+      expect((await join(first, sessionId, 'mcp')).streaming).toBe(false)
+    })
+
     // The invite rule: localhost is not an address a teammate can open, so the relay says nothing and the
     // client builds the link from the address it dialled. Mutation: drop the `forTeammates` gate.
     it('leaves the link out when it knows no address a teammate can open', async () => {

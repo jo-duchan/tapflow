@@ -150,7 +150,7 @@ tapflow 문서에서 수식어 없이 "에이전트"라고 쓰면 tapflow 에이
 get_testing_guide  → 테스트 범위와 보고 방법 읽기 (테스트 전 한 번)
 list_devices       → 사용 가능한 기기와 sessionId 가져오기
 connect_device     → 기기에 연결, 지켜보기 링크 받기
-boot_device        → 기기를 부팅하고 준비될 때까지 대기 (이미 부팅되었다면 건너뜀)
+boot_device        → 기기를 부팅하고 준비될 때까지 대기 (꺼져 있을 때만)
 install_app        → 빌드 설치 (buildId는 list_builds에서)
 launch_app         → 앱 실행
 query_ui_tree      → 화면 읽기 (시각적인 내용에만 screenshot 사용)
@@ -159,7 +159,7 @@ query_ui_tree      → 결과 확인 → 반복
 disconnect_device  → 기기 연결 해제 (다른 사람이 쓸 수 있게)
 ```
 
-`list_devices`가 기기 상태를 이미 `"status": "booted"`로 반환하면 `boot_device`를 건너뛰도록 안내받습니다. 테스트를 플로우로 저장하려면 AI 에이전트가 먼저 `connect_device`에 `capture: true`를 전달해 캡처를 엽니다. 그런 다음 테스트를 진행하고 `disconnect_device` 전에 `list_captured_steps`와 `capture_flow`를 호출합니다. [AI 에이전트 Flow Capture](/ko/ai-agents/agent-flow-capture)를 참고하세요.
+AI 에이전트는 기기가 꺼져 있을 때만 `boot_device`를 호출하도록 안내받습니다. 기기가 이미 켜져 있으면 `connect_device`가 지켜보기 링크에 보일 화면을 직접 켭니다. 켜지 못하면 결과의 `watchNote`가 할 일을 알려 줍니다. 대개는 `boot_device` 호출입니다. 이 동작에는 이번 릴리스의 릴레이와 MCP 서버가 필요합니다. 이전 릴레이에서는 `connect_device`가 둘 다 하지 않으므로 지켜보기 페이지에 화면이 나오게 하려면 켜진 기기에도 `boot_device`를 호출해야 합니다. 테스트를 플로우로 저장하려면 AI 에이전트가 먼저 `connect_device`에 `capture: true`를 전달해 캡처를 엽니다. 그런 다음 테스트를 진행하고 `disconnect_device` 전에 `list_captured_steps`와 `capture_flow`를 호출합니다. [AI 에이전트 Flow Capture](/ko/ai-agents/agent-flow-capture)를 참고하세요.
 
 AI 에이전트가 기기에 연결해 있는 동안 팀원이 QA 세션의 기기 목록을 열면 그 기기가 사용 중으로 표시되고 이유로 **AI agent is driving it**이 나타납니다. AI 에이전트가 `disconnect_device`로 기기 연결을 해제하면 다른 사람이 사용할 수 있습니다.
 

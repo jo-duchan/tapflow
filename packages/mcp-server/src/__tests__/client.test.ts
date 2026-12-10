@@ -167,6 +167,28 @@ describe('TapflowClient', () => {
       expect(await client.connectDevice('sess-1')).toEqual({ watchUrl: 'https://relay.example.test/automation/sessions/sess-1' })
     })
 
+    it('holds a joined session only while its socket is open (CodeRabbit, #1411)', async () => {
+      setTimeout(() => relay.send({ type: 'session:joined', sessionId: 'sess-1', capabilities: [] }), 10)
+      await client.connectDevice('sess-1')
+      expect(client.holds('sess-1')).toBe(true)
+      ;(client as unknown as { ws: { close: () => void } }).ws.close()
+      await vi.waitFor(() => expect(client.holds('sess-1')).toBe(false))
+    })
+
+    it('does not hold a session the relay ended, and says why (CodeRabbit, #1411)', async () => {
+      setTimeout(() => relay.send({ type: 'session:joined', sessionId: 'sess-1', capabilities: [] }), 10)
+      await client.connectDevice('sess-1')
+      relay.send({ type: 'session:terminated', sessionId: 'sess-1', reason: 'agent-disconnected' })
+      await vi.waitFor(() => expect(client.holds('sess-1')).toBe(false))
+      expect(client.notHeld('sess-1')).toBeInstanceOf(SessionEndedError)
+      expect(client.notHeld('sess-1').message).toContain('agent-disconnected')
+    })
+
+    it('passes on whether the relay says the device is streaming', async () => {
+      setTimeout(() => relay.send({ type: 'session:joined', sessionId: 'sess-1', capabilities: [], streaming: false }), 10)
+      expect((await client.connectDevice('sess-1')).streaming).toBe(false)
+    })
+
     // The relay sends a link only when it knows an address teammates can open. Without one, the address this
     // client dialled is one the person running it can open — and an older relay sends nothing either.
     it('builds the watch link from the relay address it dialled when the relay gives none', async () => {

@@ -3299,7 +3299,9 @@ export class RelayServer {
     // deliberately instead of inferring anything from a timeout.
     this.sendTo(ws, {
       type: 'session:joined', sessionId: msg.sessionId, capabilities: session.agentCapabilities ?? [],
-      ...(isAiClientKind(msg.clientKind) ? this.watchUrlField(msg.sessionId) : {}),
+      // `readySent` is the stream's own readiness (#440), and an agent that went away took its stream with it even
+      // while that flag waits for the rebind to lower it.
+      ...(isAiClientKind(msg.clientKind) ? { ...this.watchUrlField(msg.sessionId), streaming: session.readySent && !agentAway } : {}),
     })
     // Who holds it decides whether the app is watched at all (`syncAppLogWatch`).
     this.syncAppLogWatch(session)
