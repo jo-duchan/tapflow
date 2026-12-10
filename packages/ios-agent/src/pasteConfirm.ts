@@ -58,8 +58,8 @@ export interface PasteOptions {
 
 export interface PasteResult {
   /** `landed`: the field shows the paste. `unchecked`: nothing could show it, so it was not checked. `not-landed`: the
-   *  field was readable and did not show it. `unanswered`: the app was waited for and never answered, before the chord
-   *  or after it. */
+   *  field was readable and did not show it. `unanswered`: the paste was watched and the app answered nothing after the
+   *  chord (and, when `gaveUpWaiting`, nothing before it either). */
   outcome: 'landed' | 'unchecked' | 'not-landed' | 'unanswered'
   /** The app never answered before the chord, after waiting for it. */
   gaveUpWaiting: boolean
@@ -73,13 +73,12 @@ export interface PasteResult {
 export async function pasteAndConfirm(deps: PasteDeps, opts: PasteOptions): Promise<PasteResult> {
   const started = deps.now()
   let target = pasteTargetOf(await deps.read())
-  let waited = false
   while (opts.waitForApp && target.kind === 'silent' && deps.now() - started < APP_READY_WAIT_MS) {
-    waited = true
     await deps.sleep(READY_POLL_MS)
     target = pasteTargetOf(await deps.read())
   }
-  const gaveUpWaiting = waited && target.kind === 'silent'
+  // Not whether the loop ran: a first read queued behind others can itself outlast the wait.
+  const gaveUpWaiting = opts.waitForApp && target.kind === 'silent'
   deps.paste()
   // Watched: a field read before the chord, or an app that was waited for and stayed silent. The second is the case the
   // wait exists for, an app busy past it (measured once at 8 s, iOS 27.0), and answering done there unread was #1398
@@ -104,9 +103,12 @@ export async function pasteAndConfirm(deps: PasteDeps, opts: PasteOptions): Prom
     }
     if (deps.now() >= until) {
       // Silent the whole way is reported, not passed as done: measured twice in twelve trials on iOS 27.0, the app
-      // stayed busy past both windows and the field was empty. An app that never answers because nothing observes it
-      // (one started before the observer was named) is reported once, then not waited for (`waitForApp`).
-      const outcome = readable ? 'not-landed' : answered || !gaveUpWaiting ? 'unchecked' : 'unanswered'
+      // stayed busy past both windows and the field was empty. That holds for an app that answered before the chord
+      // too. An app that never answers because nothing observes it (one started before the observer was named) is
+      // reported once, then not waited for (`waitForApp`).
+      // A field that already held exactly the text shows nothing when a select-all paste replaces it with itself (a
+      // capture replay's `replace` step), so unchanged there is not evidence the paste failed.
+      const outcome = readable ? (before === opts.text ? 'unchecked' : 'not-landed') : answered ? 'unchecked' : 'unanswered'
       return { outcome, gaveUpWaiting }
     }
     await deps.sleep(CONFIRM_POLL_MS)

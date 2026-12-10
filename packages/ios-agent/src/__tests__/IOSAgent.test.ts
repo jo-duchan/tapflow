@@ -3967,6 +3967,29 @@ describe('IOSAgent', () => {
         browser.close()
       })
 
+      // CodeRabbit on #1405: an app that answered before the chord and went silent after it is reported, and, being
+      // observed, is still waited for on the next type.
+      it('reports an app silent after the chord it answered before, and keeps waiting for it', async () => {
+        let pasted = false
+        let busyUntil = Infinity
+        let typed = ''
+        const { browser, agent, th, c } = await launchedSession((t) => (pasted && t < busyUntil ? { kind: 'silent' } : answer(typed)))
+        th.sendKey.mockImplementation(() => { pasted = true; return true })
+        const errored = waitForType(browser, 'input:type-error')
+        browser.send(JSON.stringify({ type: 'input:type', requestId: 'rq-cf10', sessionId: agent.sessionId, payload: { text: 'a' } }))
+        expect((await errored).message).toContain('the app did not answer')
+
+        busyUntil = c.t + 1_000
+        th.sendKey.mockImplementation(() => { typed += 'b'; return true })
+        const silentNow = busyUntil
+        const done = waitForType(browser, 'input:type-done')
+        browser.send(JSON.stringify({ type: 'input:type', requestId: 'rq-cf11', sessionId: agent.sessionId, payload: { text: 'b' } }))
+        await done
+        expect(c.t).toBeGreaterThanOrEqual(silentNow)
+        agent.disconnect()
+        browser.close()
+      })
+
       it('waits again once the app has answered since giving up', async () => {
         let mode: 'silent' | 'answer' | 'busy' = 'silent'
         let busyUntil = 0

@@ -33,7 +33,7 @@ const PASTE_SETTLE_MS = 100
 /** Both say "could not confirm", which the MCP server's instructions tell an AI agent to meet by reading before
  *  repeating. Neither carries the text: it can be a secret. */
 const PASTE_NOT_LANDED = `could not confirm the text reached the field: its value had not changed ${PASTE_CONFIRM_MS / 1000} s after the paste. It may still land, so read the field before typing again`
-const PASTE_UNANSWERED = `could not confirm the text reached the field: the app did not answer for ${(APP_READY_WAIT_MS + PASTE_CONFIRM_MS) / 1000} s around the paste. It may still land, so read the field before typing again`
+const PASTE_UNANSWERED = `could not confirm the text reached the field: the app did not answer while the paste was watched. It may still land, so read the field before typing again`
 
 /** The run reset's pasteboard step, the wait for the clipboard queue included; one step's bound like the others. */
 const RUN_RESET_PASTEBOARD_TIMEOUT_MS = 10_000
@@ -165,7 +165,7 @@ import { PhysicalOrientation, ORIENTATION_DEGREES, turned, type DeviceOrientatio
 import type { GuestOrientation } from './GuestHelper.js'
 import type { IntegratedScreen } from './panels.js'
 import { XCUITreeReader } from './XCUITreeReader.js'
-import { APP_READY_WAIT_MS, pasteAndConfirm, PASTE_CONFIRM_MS, type PasteResult } from './pasteConfirm.js'
+import { pasteAndConfirm, PASTE_CONFIRM_MS, type PasteResult } from './pasteConfirm.js'
 import { AppObserver, fieldOf, keyboardOf, type AppTouch, type AppTouchEnd, type AppTouchReport, type ObserverRead } from './AppObserver.js'
 import { AppAccessibility } from './AppAccessibility.js'
 import { DispatchLog } from './DispatchLog.js'
@@ -2554,9 +2554,9 @@ export class IOSAgent implements DeviceAgent, NetworkControlCapability, Posturab
       { read: () => this.observerRead(deviceId), paste, ...this.pasteTiming },
       { waitForApp: this.pasteGaveUp.get(deviceId) !== bundle, settleMs: PASTE_SETTLE_MS, text },
     )
-    // Only an app that answered nothing, before the chord or after it: one that answered while the paste was watched is
-    // observed, and not waiting for it next time would answer done unread if it is busy again.
-    if (result.outcome === 'unanswered') this.pasteGaveUp.set(deviceId, bundle)
+    // Only an app that answered nothing, before the chord or after it: one that answered at any point is observed, and
+    // not waiting for it next time would answer done unread if it is busy again.
+    if (result.outcome === 'unanswered' && result.gaveUpWaiting) this.pasteGaveUp.set(deviceId, bundle)
     return result.outcome
   }
 

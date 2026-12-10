@@ -118,6 +118,33 @@ describe('pasteAndConfirm', () => {
     expect(h.t).toBeGreaterThanOrEqual(PASTE_CONFIRM_MS)
   })
 
+  // CodeRabbit on #1405: a first read queued behind others can take the whole wait, so the loop never runs.
+  it('counts a first read that outlasts the wait as having waited', async () => {
+    const h = harness(() => silent)
+    h.deps.read = (orig => async () => { const r = await orig(); if (h.reads === 1) await h.deps.sleep(APP_READY_WAIT_MS); return r })(h.deps.read)
+    const r = await pasteAndConfirm(h.deps, opts)
+    expect(r).toEqual({ outcome: 'unanswered', gaveUpWaiting: true })
+  })
+
+  it('reports an app that answered before the chord and nothing after it as unanswered', async () => {
+    const h = harness((t, p) => (p === null ? field('') : silent))
+    const r = await pasteAndConfirm(h.deps, opts)
+    expect(r).toEqual({ outcome: 'unanswered', gaveUpWaiting: false })
+  })
+
+  // A capture replay's `replace` step selects all and pastes: over a field already holding the text, nothing changes.
+  it('leaves a field that already held exactly the text unchecked when it does not change', async () => {
+    const h = harness(() => field('qa@x.test'))
+    const r = await pasteAndConfirm(h.deps, opts)
+    expect(r).toEqual({ outcome: 'unchecked', gaveUpWaiting: false })
+  })
+
+  it('still reports landed when a field that held the text gets it again', async () => {
+    const h = harness((t, p) => field(p === null ? 'qa@x.test' : 'qa@x.testqa@x.test'))
+    const r = await pasteAndConfirm(h.deps, opts)
+    expect(r.outcome).toBe('landed')
+  })
+
   it('keeps watching through reads the app does not answer after the chord', async () => {
     const h = harness((t, p) => (p === null ? field('') : t < p + 1_000 ? silent : field('typed')))
     const r = await pasteAndConfirm(h.deps, opts)
