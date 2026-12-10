@@ -1042,10 +1042,23 @@ export class TapflowClient {
     this.settleSessionWaiters(sessionId, () => leftError(sessionId))
   }
 
-  /** Whether this client holds the session now: joined, not left, and on a socket still open. `held` is emptied only
-   *  at the next reconnect, so a closed socket is asked about directly. */
+  /** Whether this client holds the session now: joined, not left, not ended by the relay, and on a socket still open.
+   *  Neither `held` nor a termination is cleared until the next reconnect or join, so both are asked about directly. */
   holds(sessionId: string): boolean {
-    return this.held.has(sessionId) && this.ws?.readyState === WebSocket.OPEN
+    return this.held.has(sessionId) && this.lifecycle.get(sessionId)?.terminated === undefined
+      && this.ws?.readyState === WebSocket.OPEN
+  }
+
+  /** Why `holds` is false, as the error to fail with: the relay's own reason when it ended the session. */
+  notHeld(sessionId: string): Error {
+    const terminated = this.lifecycle.get(sessionId)?.terminated
+    if (terminated) {
+      return new SessionEndedError(
+        `The relay ended session ${sessionId} (${terminated}). Call list_devices to see which sessions are live.`,
+        terminated,
+      )
+    }
+    return this.failed(sessionId, `This client no longer holds session ${sessionId}: call connect_device again.`)
   }
 
   // Correlated by `requestId` when the reply carries one, and by `sessionId` + type when it does not.

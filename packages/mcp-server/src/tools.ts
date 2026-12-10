@@ -240,9 +240,9 @@ async function startRunningScreen(
     if (!client.holds(sessionId)) throw e
     return WATCH_WAITS
   }
-  // Asked again after the listing's await, before any answer: a disconnect_device may have run meanwhile, and a session
-  // left is no connection, with or without a note.
-  if (!client.holds(sessionId)) throw new Error(`the session ${sessionId} was left while its device was being listed`)
+  // Asked again after the listing's await, before any answer: a disconnect_device or the relay's session:terminated may
+  // have come meanwhile, and a session left or ended is no connection, with or without a note.
+  if (!client.holds(sessionId)) throw client.notHeld(sessionId)
   const device = listed.flatMap((a) => a.devices).find((d) => d.sessionId === sessionId)
   // The listing leaves out a session whose agent is away, and the relay refuses a boot there with `agent offline`.
   if (device === undefined) return WATCH_WAITS_AWAY

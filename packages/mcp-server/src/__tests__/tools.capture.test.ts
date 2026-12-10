@@ -33,6 +33,7 @@ function harness(opts: { observe?: () => Promise<boolean>; platform?: string } =
     disconnectDevice: vi.fn(),
     bootDevice: vi.fn(async (_s: string, _d: string) => {}),
     holds: vi.fn((_s: string) => true),
+    notHeld: vi.fn((s: string) => new Error(`not held: ${s}`)),
     observe: vi.fn(opts.observe ?? (async () => true)),
     listDevices: vi.fn(async () => [{ platform: opts.platform ?? 'ios', devices: [{ sessionId: 's1', name: 'iPhone A' }, { sessionId: 's2', name: 'iPhone B' }] }]),
     queryUITreeWithTurn: vi.fn(async () => ({ elements: screen })),
@@ -879,6 +880,17 @@ describe('connect_device and the device\'s screen', () => {
     h.client.listDevices.mockResolvedValue(listed('shutdown') as never)
     h.client.holds.mockReturnValue(false)
     expect((await h.call('connect_device', { sessionId: 's1' })).isError).toBe(true)
+  })
+
+  it('fails the connect with the relay\'s reason when it ended the session during the listing (CodeRabbit, #1411)', async () => {
+    const h = harness()
+    joined(h, false)
+    h.client.listDevices.mockResolvedValue([] as never)
+    h.client.holds.mockReturnValue(false)
+    h.client.notHeld.mockReturnValue(new Error('The relay ended session s1 (agent-disconnected).'))
+    const r = await h.call('connect_device', { sessionId: 's1' })
+    expect(r.isError).toBe(true)
+    expect(JSON.stringify(r.content)).toContain('agent-disconnected')
   })
 
   it('does not boot on a rejoin when a capture opened on the device during the listing (CodeRabbit, #1411)', async () => {

@@ -175,6 +175,15 @@ describe('TapflowClient', () => {
       await vi.waitFor(() => expect(client.holds('sess-1')).toBe(false))
     })
 
+    it('does not hold a session the relay ended, and says why (CodeRabbit, #1411)', async () => {
+      setTimeout(() => relay.send({ type: 'session:joined', sessionId: 'sess-1', capabilities: [] }), 10)
+      await client.connectDevice('sess-1')
+      relay.send({ type: 'session:terminated', sessionId: 'sess-1', reason: 'agent-disconnected' })
+      await vi.waitFor(() => expect(client.holds('sess-1')).toBe(false))
+      expect(client.notHeld('sess-1')).toBeInstanceOf(SessionEndedError)
+      expect(client.notHeld('sess-1').message).toContain('agent-disconnected')
+    })
+
     it('passes on whether the relay says the device is streaming', async () => {
       setTimeout(() => relay.send({ type: 'session:joined', sessionId: 'sess-1', capabilities: [], streaming: false }), 10)
       expect((await client.connectDevice('sess-1')).streaming).toBe(false)
