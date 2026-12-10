@@ -130,7 +130,7 @@ export async function handleSendMemberReset(
   if (!auth) return
 
   const db = getDb()
-  const member = db.prepare('SELECT id FROM users WHERE id = ?').get(params.id) as { id: number } | undefined
+  const member = db.prepare('SELECT id FROM users WHERE id = ? AND placeholder = 0').get(params.id) as { id: number } | undefined
   if (!member) return json(res, 404, { error: 'Member not found' })
 
   const issued = await issuePasswordReset(member.id, tunnel)

@@ -56,6 +56,11 @@ happened to show. Each cites where it holds.
    the case 020 warns about, not a precedent. A view references nothing and is dropped and recreated when its table
    gains a column. Dropping a column is a decision of its own. A column nothing reads: `builds.label` (the upload
    still writes it).
+6. **One `users` row is not a person**: `placeholder = 1` (migration 025, at most one by a partial unique index) is
+   the author a removed member's comments move to (#1327), since `comments.author_id` is NOT NULL and `comments`
+   cannot be rebuilt (rule 5). A team route that lists members, or acts on one by an id taken from the request, adds
+   `placeholder = 0`; an id from a session cannot name the row, since it has no password. Find the row itself only by
+   the flag, never by its address. Rules and reasons: `lib/removedMember.ts`.
 
 iOS build format: `.app.zip` **or** `.tar.gz`/`.tgz` (EAS `eas build` simulator artifacts). `.ipa` uploads return 400. `.tar.gz` is stored natively (no re-zip) so the `.app`'s exec bits / symlinks survive to install time; `tar` extraction happens on the macOS agent.
 - Auto-extracts `CFBundleIdentifier`, `CFBundleShortVersionString`, `CFBundleVersion`, `CFBundleDisplayName`/`CFBundleName` from the top-level `*.app/Info.plist` (zip: `unzip -p`; tar: `tar -xzOf`).
