@@ -159,7 +159,8 @@ export function handleCreateComment(
       `).get(commentId)
 
       json(res, 201, comment)
-    } catch {
+    } catch (err) {
+      console.warn('[tapflow] comment insert failed', (err as Error).message)
       if (attachmentPath) unlinkSafe(attachmentPath, 'failed comment attachment')
       if (!res.headersSent) json(res, 500, { error: 'Could not save the comment' })
     }
