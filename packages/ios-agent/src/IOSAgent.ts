@@ -1239,8 +1239,22 @@ export class IOSAgent implements DeviceAgent, NetworkControlCapability, Posturab
             logger.error(`screen stream for ${state.deviceId} could not restart: ${e instanceof Error ? e.message : String(e)}`)
           }
         }
-        if (next.delayMs === 0) restart()
-        else setTimeout(restart, next.delayMs).unref()
+        const schedule = (): void => {
+          if (next.delayMs === 0) restart()
+          else setTimeout(restart, next.delayMs).unref()
+        }
+        // A run that ended before its first frame may be a simulator quit outside tapflow, which no restart brings
+        // back. Ending the stream closes its socket, and the relay takes that as the stream gone (`clearStreamSocket`),
+        // which is what lets its device list's `shutdown` through (#1410). Only on simctl's own word: a read that
+        // fails, or a status still changing, keeps restarting.
+        if (delivered) schedule()
+        else {
+          void this.listedStatus(state.deviceId).then((status) => {
+            if (this._stopping || state.streamReader !== reader || streamWs.readyState !== WebSocket.OPEN) return
+            if (status === 'shutdown') this.endStreamOfQuitDevice(state, streamWs)
+            else schedule()
+          })
+        }
       }
     }
 
@@ -2685,6 +2699,38 @@ export class IOSAgent implements DeviceAgent, NetworkControlCapability, Posturab
       reason === null
         ? { type: 'input:done', sessionId: state.sessionId, requestId }
         : { type: 'input:error', sessionId: state.sessionId, requestId, message: INPUT_ERROR_MESSAGES[reason], reason })
+  }
+
+  /** The device's status as simctl lists it, or `undefined` when the read fails or does not list it. */
+  private async listedStatus(deviceId: string): Promise<string | undefined> {
+    try {
+      return (await this.simctl.listDevices()).find((d) => d.id === deviceId)?.status
+    } catch { return undefined }
+  }
+
+  /** A device simctl reports shut down under its stream: what runs against the device stops as on tapflow's own
+   *  shutdown, and the stream socket is closed, which the relay takes as the stream gone. The list is sent at the next
+   *  read, since a `shutdown` listed while the socket was open was dropped. The session is kept, and the next boot
+   *  starts everything again as any boot does. */
+  private endStreamOfQuitDevice(state: DeviceState, streamWs: WebSocket): void {
+    const deviceId = state.deviceId
+    logger.info(`simulator ${deviceId} was shut down outside tapflow — ending its screen stream`)
+    state.streamReader = null
+    state.captureStreamer = null
+    this.stopAudioCapture(state)
+    state.touchHelper?.stop()
+    state.touchHelper = null
+    this.stopGuest(deviceId)
+    this.stopAppLogStream(state)
+    this.stopAppLogWatcher(state)
+    if (this.endTouchWatch(deviceId)) void this.appObserver.stopTouches(deviceId).catch(() => {})
+    void this.network.forget(deviceId).catch((e: unknown) => {
+      logger.warn('could not clear the network rule for a device shut down outside tapflow:', (e as Error).message)
+    })
+    state.booted = false
+    streamWs.close()
+    if (state.streamWs === streamWs) state.streamWs = null
+    this.deviceWatcher.sendNext()
   }
 
   private async isBooted(deviceId: string): Promise<boolean> {
@@ -4156,8 +4202,10 @@ function runExtractor(cmd: string, args: string[]): Promise<{ error?: Error; sta
 /**
  * When to restart a screen stream that just ended. Only a run that delivered a frame resets the count — not
  * how long it lasted: the helper retries `device.io` and its ports for up to ~10s before it gives up, so a
- * duration rule would call every first-boot failure healthy. A simulator shut down from outside makes the
- * helper exit at once, which without this was a restart loop at full speed.
+ * duration rule would call every first-boot failure healthy. A helper started on a device that is down exits at
+ * once, which without this was a restart loop at full speed. One running when its device shuts down exits within a
+ * second (it asks CoreSimulator; before #1410 it never did and sent the last picture for good), and `pump` asks simctl
+ * after the frame-less restart that follows and ends the stream of a device listed as shut down.
  */
 export function streamRestartPlan(previousFailures: number, deliveredFrame: boolean): { failures: number; delayMs: number } {
   if (deliveredFrame) return { failures: 0, delayMs: 0 }

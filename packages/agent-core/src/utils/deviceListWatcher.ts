@@ -68,6 +68,13 @@ export class DeviceListWatcher {
     // wedged `simctl` would gain another read per reconnect. Its result is dropped by the generation check.
   }
 
+  /** Sends the next read whether or not it changed. For an agent that just did something the relay drops a listed
+   *  status before (ending a device's stream), so the status it dropped is offered again within one read rather than
+   *  `resendReads` reads. */
+  sendNext(): void {
+    this.unsent = this.resendReads - 1
+  }
+
   /** One read. Public so a test can drive it without waiting out the interval. */
   async tick(): Promise<void> {
     // One read at a time: a `simctl list` stuck on a wedged CoreSimulator must not stack another behind it.

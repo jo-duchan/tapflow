@@ -244,7 +244,10 @@ announced `'device-updates'` on `agent:registered`. `handleAgentDevices` diffs i
   #1410): no boot pending, no stream, no eviction within its grace, and only `booted` or `shutdown`. Otherwise a
   device started or quit outside tapflow kept the status it registered with, so a quit one's boot was charged warm and
   one started by hand could be leased and reset. A listed `shutdown` clears what `device:shutdown-done` does. The agent
-  sends a status change and resends its list every 10 reads, so a status dropped here is offered again.
+  sends a status change and resends its list every 10 reads, so a status dropped here is offered again. An agent whose
+  device went down under a stream has to say so, or the relay keeps counting it as streaming: Android reports the dead stream with an
+  uncorrelated `device:boot-error`, iOS closes the socket once simctl lists the simulator shut down (its capture helper
+  exits when the device does; before, it sent the last picture for good and nothing ended).
 - **A device that left is removed only if nobody holds it.** One in use is marked `deviceGone`, left out of the
   listing and the lease, and removed by the heartbeat (`sweepGoneDevices`) once `goneAndVacant`: an idle shutdown
   sends `device:shutdown` and keeps the session, so no single place sees a session stop being held. Removal goes

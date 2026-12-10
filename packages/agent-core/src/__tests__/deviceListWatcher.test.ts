@@ -71,6 +71,21 @@ describe('DeviceListWatcher (#1085)', () => {
     watcher.stop()
   })
 
+  it('sends the next read unchanged after sendNext, then waits resendReads again', async () => {
+    const sent: DeviceReport[][] = []
+    const watcher = new DeviceListWatcher({ read: () => Promise.resolve([A]), send: (d) => sent.push(d), intervalMs: 60_000, resendReads: 3 })
+    watcher.start([A])
+    await watcher.tick()
+    expect(sent).toEqual([])
+    watcher.sendNext()
+    await watcher.tick()
+    expect(sent).toEqual([[A]])
+    await watcher.tick()
+    await watcher.tick()
+    expect(sent, 'the count starts over after the send').toEqual([[A]])
+    watcher.stop()
+  })
+
   // An Android emulator that is not running reports no version.
   it('does not treat a version going missing as a change, then or later', async () => {
     const noVersion = { ...A, osVersion: undefined }

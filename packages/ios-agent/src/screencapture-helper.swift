@@ -601,6 +601,19 @@ guard let device = resolveDevice(udid: targetUDID) else {
     exit(1)
 }
 
+// CoreSimulator state 3 == booted. The framebuffer surface outlives the device: once a simulator is shut down the
+// surface still reads, so a helper that never asked sent the last picture at full rate for as long as it ran (measured
+// 75 s, about 3.3 MB/s of JPEG, iOS 26.4), and the agent, the relay and every viewer took it for a live stream (#1410).
+// So the helper asks before its first frame and once a second after, and exits when the answer is no: the stream ends,
+// the agent's restart finds the device down, and a viewer's picture stops and is marked stalled.
+func deviceIsBooted() -> Bool {
+    (device.value(forKey: "state") as? NSNumber)?.uintValue == 3
+}
+guard deviceIsBooted() else {
+    fputs("error: device \(targetUDID) is not booted\n", stderr)
+    exit(1)
+}
+
 // Retry acquiring device.io — it may not be available immediately when multiple
 // simulators are booting simultaneously (e.g. iOS 17.x + iOS 18+ co-boot)
 var io: NSObject?
@@ -778,6 +791,10 @@ let timer = DispatchSource.makeTimerSource(queue: captureQueue)
 timer.schedule(deadline: .now(), repeating: 1.0 / fps)
 timer.setEventHandler {
     if latestSurface == nil || DispatchTime.now().uptimeNanoseconds - lastSurfaceWalkNs >= 1_000_000_000 {
+        guard deviceIsBooted() else {
+            fputs("info: device \(targetUDID) is no longer booted — ending the stream\n", stderr)
+            exit(0)
+        }
         updateLatestSurface()
     }
     // Taken after the walk: a walk that meets an unseen seed stamps its arrival now, and an earlier `nowNs` would make

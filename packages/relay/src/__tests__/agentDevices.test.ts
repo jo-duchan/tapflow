@@ -1,4 +1,4 @@
-import { describe, it, expect, beforeAll, afterAll, beforeEach, afterEach } from 'vitest'
+import { describe, it, expect, beforeAll, afterAll, beforeEach, afterEach, vi } from 'vitest'
 import fs from 'fs'
 import os from 'os'
 import path from 'path'
@@ -192,6 +192,22 @@ describe('agent:devices (#1085)', () => {
       agent.send(JSON.stringify({ type: 'device:boot-error', sessionId: s.id, message: 'stream died' }))
       await update(agent, [{ ...DEV_A, status: 'shutdown' }])
       expect(s.readySent).toBe(false)
+      expect((await listedDevices())[0]!.status).toBe('shutdown')
+    })
+
+    // The iOS agent ends the stream of a simulator simctl lists as shut down by closing its socket (CodeRabbit, #1415).
+    it('takes a listed status once the stream socket closes', async () => {
+      const { agent, sessionOf } = await register([{ ...DEV_A, status: 'booted' }])
+      const s = session(sessionOf.get('devA')!)
+      const stream = await open()
+      stream.send(JSON.stringify({ type: 'stream:register', sessionId: s.id }))
+      await vi.waitFor(() => expect(s.streamSocket).not.toBeNull())
+      s.readySent = true
+      await update(agent, [{ ...DEV_A, status: 'shutdown' }])
+      expect((await listedDevices())[0]!.status).toBe('booted')
+      stream.close()
+      await vi.waitFor(() => expect(s.readySent).toBe(false))
+      await update(agent, [{ ...DEV_A, status: 'shutdown' }])
       expect((await listedDevices())[0]!.status).toBe('shutdown')
     })
 
