@@ -1,6 +1,11 @@
 import { describe, it, expect, vi, beforeEach, afterEach, type MockInstance } from 'vitest'
 
-vi.mock('@tapflowio/relay', () => ({ config: { agent: { lean: true } } }))
+const mockConfig = vi.hoisted(() => ({
+  agent: { lean: true },
+  local: undefined as { port: number } | undefined,
+  tls: undefined as Record<string, unknown> | undefined,
+}))
+vi.mock('@tapflowio/relay', () => ({ config: mockConfig }))
 vi.mock('../../lib/doctor.js', () => ({
   runDoctorChecks: vi.fn(),
 }))
@@ -183,5 +188,23 @@ describe('cmdDoctor', () => {
         detail: expect.stringContaining('setup android'),
       })
     })
+  })
+
+  it('forwards configured local.port and tls to runDoctorChecks', async () => {
+    mockConfig.local = { port: 4321 }
+    mockConfig.tls = { cert: '/tmp/cert.pem' }
+    mockRunDoctorChecks.mockResolvedValue({
+      common: [{ label: 'Node v22.0.0', ok: true }],
+      ios: null,
+      android: null,
+    })
+
+    try {
+      await cmdDoctor()
+      expect(mockRunDoctorChecks).toHaveBeenCalledWith(undefined, { lean: true, port: 4321, tls: true })
+    } finally {
+      mockConfig.local = undefined
+      mockConfig.tls = undefined
+    }
   })
 })

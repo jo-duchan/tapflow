@@ -1,5 +1,6 @@
 import { execSync, spawnSync } from 'node:child_process'
 import { accessSync, constants, existsSync, readdirSync, readFileSync } from 'node:fs'
+import https from 'node:https'
 import { createServer } from 'node:net'
 import { join, win32 } from 'node:path'
 import { LeanStore } from '@tapflowio/ios-agent'
@@ -32,13 +33,17 @@ export interface DoctorResult {
 }
 
 // platform: 'ios' | 'android' 지정 시 해당 플랫폼만. 없으면 자동(iOS는 macOS에서만, Android은 항상).
-export async function runDoctorChecks(platform?: string, opts: { lean?: boolean } = {}): Promise<DoctorResult> {
+export async function runDoctorChecks(
+  platform?: string,
+  opts: { lean?: boolean; port?: number; tls?: boolean } = {},
+): Promise<DoctorResult> {
   const isMac = process.platform === 'darwin'
   const wantIos = platform === 'ios' || (!platform && isMac)
   const wantAndroid = platform === 'android' || !platform
+  const port = opts.port ?? 4000
 
   return {
-    common: [checkNodeVersion(), await checkPort(4000)],
+    common: [checkNodeVersion(), await checkPort(port, opts.tls ?? false)],
     ios: wantIos ? buildIosChecks(isMac, opts.lean ?? false) : null,
     android: wantAndroid ? [...buildAndroidChecks(resolveAdb()), checkAndroidLeanMode(opts.lean ?? false)] : null,
   }
@@ -555,12 +560,58 @@ function checkNodeVersion(): DoctorCheck {
   }
 }
 
-async function checkPort(port: number): Promise<DoctorCheck> {
+async function checkPort(port: number, tls = false): Promise<DoctorCheck> {
   const ok = await isPortAvailable(port)
+  if (ok) {
+    return { label: `Port ${port}`, ok: true, detail: undefined }
+  }
+  if (await isTapflowRelayRunning(port, tls)) {
+    return { label: `Port ${port} (tapflow relay running)`, ok: true, detail: undefined }
+  }
   return {
     label: `Port ${port}`,
-    ok,
-    detail: ok ? undefined : `Port ${port} is already in use. Run: lsof -ti:${port} | xargs kill`,
+    ok: false,
+    detail: `Port ${port} is already in use. Run: lsof -ti:${port} | xargs kill`,
+  }
+}
+
+async function isTapflowRelayRunning(port: number, tls: boolean): Promise<boolean> {
+  const path = '/api/v1/auth/status'
+  try {
+    let body: unknown
+    if (tls) {
+      body = await new Promise<unknown>((resolve, reject) => {
+        const req = https.get(
+          { host: 'localhost', port, path, rejectUnauthorized: false, timeout: 2_000 },
+          (res) => {
+            if (!res.statusCode || res.statusCode < 200 || res.statusCode >= 300) {
+              res.resume()
+              resolve(null)
+              return
+            }
+            const chunks: Buffer[] = []
+            res.on('data', (c: Buffer) => chunks.push(c))
+            res.on('error', reject)
+            res.on('end', () => {
+              try {
+                resolve(JSON.parse(Buffer.concat(chunks).toString('utf8')))
+              } catch {
+                resolve(null)
+              }
+            })
+          },
+        )
+        req.on('timeout', () => req.destroy(new Error('timeout')))
+        req.on('error', reject)
+      })
+    } else {
+      const res = await fetch(`http://localhost:${port}${path}`, { signal: AbortSignal.timeout(2_000) })
+      if (!res.ok) return false
+      body = await res.json()
+    }
+    return typeof body === 'object' && body !== null && typeof (body as { initialized?: unknown }).initialized === 'boolean'
+  } catch {
+    return false
   }
 }
 

@@ -181,6 +181,43 @@ describe('runDoctorChecks', () => {
     expect(portCheck?.detail).toBe('Port 4000 is already in use. Run: lsof -ti:4000 | xargs kill')
   })
 
+  it('checks the configured port instead of hardcoded 4000', async () => {
+    vi.spyOn(process, 'platform', 'get').mockReturnValue('linux')
+    mockPortAvailable(true)
+    mockExecSync.mockImplementation(() => { throw new Error('not found') })
+
+    const result = await runDoctorChecks(undefined, { port: 4100 })
+    const portCheck = result.common.find((c) => c.label === 'Port 4100')
+    expect(portCheck).toStrictEqual({ label: 'Port 4100', ok: true, detail: undefined })
+    expect(mockCreateServer.mock.results[0]?.value.listen).toHaveBeenCalledWith({ port: 4100, host: '::', ipv6Only: false })
+  })
+
+  it('reports ok without kill hint when a tapflow relay is running on the configured port', async () => {
+    vi.spyOn(process, 'platform', 'get').mockReturnValue('linux')
+    mockPortAvailable(false)
+    mockExecSync.mockImplementation(() => { throw new Error('not found') })
+    const fetchSpy = vi.spyOn(globalThis, 'fetch').mockResolvedValue(
+      new Response(JSON.stringify({ initialized: true, canInitialize: false }), { status: 200 }),
+    )
+
+    const result = await runDoctorChecks(undefined, { port: 4100 })
+    const portCheck = result.common.find((c) => c.label.startsWith('Port 4100'))
+    expect(fetchSpy).toHaveBeenCalledWith('http://localhost:4100/api/v1/auth/status', expect.objectContaining({ signal: expect.any(AbortSignal) }))
+    expect(portCheck).toStrictEqual({ label: 'Port 4100 (tapflow relay running)', ok: true, detail: undefined })
+  })
+
+  it('still fails with kill hint when an unrelated process holds the configured port', async () => {
+    vi.spyOn(process, 'platform', 'get').mockReturnValue('linux')
+    mockPortAvailable(false)
+    mockExecSync.mockImplementation(() => { throw new Error('not found') })
+    vi.spyOn(globalThis, 'fetch').mockResolvedValue(new Response('not found', { status: 404 }))
+
+    const result = await runDoctorChecks(undefined, { port: 4100 })
+    const portCheck = result.common.find((c) => c.label === 'Port 4100')
+    expect(portCheck?.ok).toBe(false)
+    expect(portCheck?.detail).toBe('Port 4100 is already in use. Run: lsof -ti:4100 | xargs kill')
+  })
+
   it('booted 시뮬레이터가 있으면 이름 포함', async () => {
     vi.spyOn(process, 'platform', 'get').mockReturnValue('darwin')
     mockExistsSync.mockImplementation((p) => p === '/Applications/Xcode.app' || p === '/Applications/Xcode.app/Contents/Developer')
