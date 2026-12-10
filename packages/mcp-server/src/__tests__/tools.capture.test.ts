@@ -849,6 +849,30 @@ describe('connect_device and the device\'s screen', () => {
     await verifying
   })
 
+  it('fails the connect when the listing was lost with the session (CodeRabbit, #1411)', async () => {
+    const h = harness()
+    joined(h, false)
+    h.client.listDevices.mockRejectedValue(new Error('WebSocket closed'))
+    h.client.holds.mockReturnValue(false)
+    expect((await h.call('connect_device', { sessionId: 's1' })).isError).toBe(true)
+  })
+
+  it('sends one boot when two connects start the same device\'s screen (CodeRabbit, #1411)', async () => {
+    const h = harness()
+    joined(h, false)
+    h.client.listDevices.mockResolvedValue(listed('booted') as never)
+    let booted!: () => void
+    h.client.bootDevice.mockImplementation(() => new Promise<void>((r) => { booted = r }))
+    const first = h.json('connect_device', { sessionId: 's1' })
+    await vi.waitFor(() => expect(booted).toBeDefined())
+    const second = h.json('connect_device', { sessionId: 's1' })
+    await new Promise((r) => setTimeout(r, 5))
+    booted()
+    expect((await first).body['watchNote']).toBeUndefined()
+    expect((await second).body['watchNote']).toBeUndefined()
+    expect(h.client.bootDevice).toHaveBeenCalledTimes(1)
+  })
+
   it('makes a Verify wait for a boot that is starting its device\'s screen', async () => {
     const h = harness()
     await h.call('connect_device', { sessionId: 's1', capture: true })

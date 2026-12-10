@@ -232,8 +232,14 @@ async function startRunningScreen(
   client: TapflowClient, sessionId: string, mayBoot: () => boolean, starting: Map<string, Promise<unknown>>,
 ): Promise<string | undefined> {
   // A device started outside tapflow since the agent registered reads as off here, and the agent is told to boot it.
-  const listed = await client.listDevices().catch(() => null)
-  if (listed === null) return WATCH_WAITS
+  let listed: Awaited<ReturnType<TapflowClient['listDevices']>>
+  try {
+    listed = await client.listDevices()
+  } catch (e) {
+    // A listing lost with the socket took the session with it.
+    if (!client.holds(sessionId)) throw e
+    return WATCH_WAITS
+  }
   const device = listed.flatMap((a) => a.devices).find((d) => d.sessionId === sessionId)
   // The listing leaves out a session whose agent is away, and the relay refuses a boot there with `agent offline`.
   if (device === undefined) return WATCH_WAITS_AWAY
@@ -242,11 +248,15 @@ async function startRunningScreen(
   // may have run meanwhile.
   if (!client.holds(sessionId)) throw new Error(`the session ${sessionId} was left while its device was being listed`)
   if (!mayBoot()) return WATCH_WAITS_CAPTURE
-  const boot = client.bootDevice(sessionId, device.id)
-  // A Verify that starts on this device while the boot runs waits for it before its reset (capture_flow).
-  const settled = boot.then(() => undefined, () => undefined)
-  starting.set(sessionId, settled)
-  void settled.then(() => { if (starting.get(sessionId) === settled) starting.delete(sessionId) })
+  // One boot per device at a time: a second connect_device waits on the first's rather than superseding it, so a Verify
+  // that waits for the boot in the map (capture_flow, before its reset) waits for the only one the agent is running.
+  let boot = starting.get(sessionId)
+  if (boot === undefined) {
+    const sent = client.bootDevice(sessionId, device.id)
+    boot = sent
+    starting.set(sessionId, sent)
+    void sent.then(() => undefined, () => undefined).then(() => { if (starting.get(sessionId) === sent) starting.delete(sessionId) })
+  }
   let timer: NodeJS.Timeout | undefined
   const out = new Promise<'out'>((resolve) => { timer = setTimeout(() => resolve('out'), RUNNING_BOOT_DEADLINE_MS) })
   try {
@@ -918,7 +928,7 @@ export function registerTools(server: McpServer, client: TapflowClient): void {
         // the agent did last. An older relay drops the phases, and this label is then the Verify's only mark.
         client.activity(sessionId, VERIFY_RESET_LABEL)
         // A boot connect_device sent to start this device's screen would abandon a reset sent under it.
-        await startingScreen.get(sessionId)
+        await startingScreen.get(sessionId)?.catch(() => undefined)
         const reset = await client.runReset(sessionId, appId ? [appId] : [])
         // A reset that left something (Android's `pm clear` timing out reports `app-data` failed) may leave a sign-in a
         // replay passes on: not a start a CI run gets (CodeRabbit, #1248).
