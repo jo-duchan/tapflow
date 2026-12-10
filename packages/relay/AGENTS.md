@@ -238,8 +238,13 @@ announced `'device-updates'` on `agent:registered`. `handleAgentDevices` diffs i
   off its other sessions — an agent that registered with no devices has none to read, and its first device would
   otherwise come out with no agent name, no capabilities, and no way for the next restart to rebind it.
 - **A listed device is refreshed by `refreshDevice`, not `agentFields`.** Name, form factor, and a version the list
-  still carries. `deviceStatus` and `deviceServiceTier` come from `device:ready` and shutdowns and the lease reads
-  them, so a list read in between must not move them. `REFRESHED_FIELDS` is held against `deviceFields` by a test.
+  still carries. `deviceServiceTier` comes from `device:ready` and shutdowns, so a list read in between must not move
+  it. `REFRESHED_FIELDS` is held against `deviceFields` by a test.
+- **Its status is taken from the list only while the relay is not tracking the device itself** (`applyListedStatus`,
+  #1410): no boot pending, no stream, no eviction within its grace, and only `booted` or `shutdown`. Otherwise a
+  device started or quit outside tapflow kept the status it registered with, so a quit one's boot was charged warm and
+  one started by hand could be leased and reset. A listed `shutdown` clears what `device:shutdown-done` does. The agent
+  sends a status change and resends its list every 10 reads, so a status dropped here is offered again.
 - **A device that left is removed only if nobody holds it.** One in use is marked `deviceGone`, left out of the
   listing and the lease, and removed by the heartbeat (`sweepGoneDevices`) once `goneAndVacant`: an idle shutdown
   sends `device:shutdown` and keeps the session, so no single place sees a session stop being held. Removal goes
@@ -249,8 +254,8 @@ announced `'device-updates'` on `agent:registered`. `handleAgentDevices` diffs i
   holder, keep the session from being swept.
 - **Only the socket that registered last takes a list** (`latestAgentSocket`). A re-register evicts the sockets it
   finds through their sessions, so one that registered with no devices lingers until the heartbeat.
-- The two-reads-in-a-row rule for a missing device lives in the agent (`DeviceListWatcher`): the agent sends only on
-  change, so the relay never hears the second absence.
+- The two-reads-in-a-row rule for a missing device lives in the agent (`DeviceListWatcher`): the agent sends on
+  change (and a resend carries the device as last sent), so the relay never hears the second absence.
 
 Device prefs and favourites (`api/devicePrefs.ts`, migration 021) are laid over `agents:listed` by
 `withDevicePrefs`, keyed by `SessionInfo.agentKey` (`agentId ?? agentName`) and the device id. **Nothing is removed
