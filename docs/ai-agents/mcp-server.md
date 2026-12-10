@@ -155,7 +155,7 @@ query_ui_tree      → check the result → repeat
 disconnect_device  → release the device for others
 ```
 
-The guidance tells the AI agent to call `boot_device` only when the device is off. If the device is already running, `connect_device` starts its screen for the watch link. If it cannot, its result has a `watchNote` that asks the AI agent to call `boot_device`. To save the test as a flow, the AI agent opens a capture first, with `connect_device` and `capture: true`, then runs the test, and ends with `list_captured_steps` and `capture_flow` before `disconnect_device`. See [AI Agent Flow Capture](/ai-agents/agent-flow-capture).
+The guidance tells the AI agent to call `boot_device` only when the device is off. If the device is already running, `connect_device` starts its screen for the watch link. If it cannot, its result has a `watchNote` that says what to do, usually to call `boot_device`. This needs the relay and MCP server from this release. With an older relay, `connect_device` does neither, and the AI agent has to call `boot_device` on a running device too for the watch page to show it. To save the test as a flow, the AI agent opens a capture first, with `connect_device` and `capture: true`, then runs the test, and ends with `list_captured_steps` and `capture_flow` before `disconnect_device`. See [AI Agent Flow Capture](/ai-agents/agent-flow-capture).
 
 While the AI agent is connected, a teammate who opens the QA Session's device list sees the device as in use, with **AI agent is driving it** as the reason. Once the AI agent releases the device with `disconnect_device`, others can use it.
 

@@ -429,7 +429,7 @@ describe('browser-inbound routing matches the protocol union', () => {
       'device:leased': 'deviceId deviceName platform requestId sessionId source',
       'device:lease-refused': 'message reason requestId retryable',
       // `watchUrl` only for a holder that declared an AI client kind, and absent from an older relay.
-      'session:joined': 'capabilities sessionId watchUrl?',
+      'session:joined': 'capabilities sessionId streaming? watchUrl?',
       'session:terminated': 'reason sessionId',
       'session:agent-away': 'sessionId',
       'session:rebound': 'capabilities sessionId',

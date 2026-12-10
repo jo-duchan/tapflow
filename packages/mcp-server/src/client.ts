@@ -1048,7 +1048,12 @@ export class TapflowClient {
   // viewer, and an Android stream that dies mid-session reports it as a boot error. A strict match
   // would be the wrong shape for those, and dropping them is not free either: this waiter is the only
   // thing between `boot_device` and its full deadline. See 「Lifecycle correlation」 in protocol/AGENTS.md.
-  async bootDevice(sessionId: string, deviceId: string, deadlineMs = BOOT_DEADLINE_MS): Promise<void> {
+  /** Whether this client holds the session now: joined, and not left or lost with the socket since. */
+  holds(sessionId: string): boolean {
+    return this.held.has(sessionId)
+  }
+
+  async bootDevice(sessionId: string, deviceId: string): Promise<void> {
     const requestId = randomUUID()
     this.send({ type: 'device:boot', sessionId, requestId, payload: { deviceId } })
     const msg = await this.waitFor(
@@ -1056,7 +1061,7 @@ export class TapflowClient {
         (m['type'] === 'device:ready' || m['type'] === 'device:boot-error') &&
         m['sessionId'] === sessionId &&
         correlatesWith(m, requestId),
-      deadlineMs,
+      BOOT_DEADLINE_MS,
       sessionId,
     )
     // A stranded boot arrives here as the relay's correlated `device:boot-error` (#885), after the

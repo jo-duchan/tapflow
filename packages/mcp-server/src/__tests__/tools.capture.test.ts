@@ -31,7 +31,8 @@ function harness(opts: { observe?: () => Promise<boolean>; platform?: string } =
     onObservation: (l: (m: CaptureObservation) => void) => { observations.add(l); return () => observations.delete(l) },
     connectDevice: vi.fn(async () => ({ watchUrl: 'http://relay/watch' })),
     disconnectDevice: vi.fn(),
-    bootDevice: vi.fn(async (_s: string, _d: string, _ms?: number) => {}),
+    bootDevice: vi.fn(async (_s: string, _d: string) => {}),
+    holds: vi.fn((_s: string) => true),
     observe: vi.fn(opts.observe ?? (async () => true)),
     listDevices: vi.fn(async () => [{ platform: opts.platform ?? 'ios', devices: [{ sessionId: 's1', name: 'iPhone A' }, { sessionId: 's2', name: 'iPhone B' }] }]),
     queryUITreeWithTurn: vi.fn(async () => ({ elements: screen })),
@@ -696,7 +697,7 @@ describe('connect_device and the device\'s screen', () => {
     joined(h, false)
     h.client.listDevices.mockResolvedValue(listed('booted') as never)
     const { body } = await h.json('connect_device', { sessionId: 's1' })
-    expect(h.client.bootDevice).toHaveBeenCalledWith('s1', 'dev-1', 30_000)
+    expect(h.client.bootDevice).toHaveBeenCalledWith('s1', 'dev-1')
     expect(body['watchNote']).toBeUndefined()
   })
 
@@ -763,9 +764,83 @@ describe('connect_device and the device\'s screen', () => {
     await h.json('connect_device', { sessionId: 's2' })
     expect(h.client.bootDevice).not.toHaveBeenCalled()
     await h.json('connect_device', { sessionId: 's3' })
-    expect(h.client.bootDevice).toHaveBeenCalledWith('s3', 'dev-s3', 30_000)
+    expect(h.client.bootDevice).toHaveBeenCalledWith('s3', 'dev-s3')
     answer()
     await verifying
+  })
+
+  it('stops waiting for the boot after 30 s, and still connects', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    try {
+      const h = harness()
+      joined(h, false)
+      h.client.listDevices.mockResolvedValue(listed('booted') as never)
+      h.client.bootDevice.mockImplementation(() => new Promise(() => {}))
+      const res = h.json('connect_device', { sessionId: 's1' })
+      await vi.waitFor(() => expect(h.client.bootDevice).toHaveBeenCalled())
+      await vi.advanceTimersByTimeAsync(29_000)
+      let done = false
+      void res.then(() => { done = true })
+      await Promise.resolve()
+      expect(done).toBe(false)
+      await vi.advanceTimersByTimeAsync(1_000)
+      const { body } = await res
+      expect(body['connected']).toBe(true)
+      expect(body['watchNote']).toMatch(/taking longer than 30 s/)
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('fails the connect when the session went while the boot ran (CodeRabbit, #1411)', async () => {
+    const h = harness()
+    joined(h, false)
+    h.client.listDevices.mockResolvedValue(listed('booted') as never)
+    h.client.bootDevice.mockRejectedValue(new Error('This client left session s1 while the request was in flight.'))
+    h.client.holds.mockReturnValue(false)
+    const res = await h.call('connect_device', { sessionId: 's1' })
+    expect(res.isError).toBe(true)
+  })
+
+  it('does not boot a device whose Verify started while the listing was read (CodeRabbit, #1411)', async () => {
+    const h = harness()
+    await h.call('connect_device', { sessionId: 's1', capture: true })
+    await h.call('launch_app', { sessionId: 's1', buildId: 7 })
+    await h.call('tap', { sessionId: 's1', element: { id: 'login' } })
+    joined(h, false)
+    let list!: () => void
+    h.client.listDevices.mockImplementationOnce(() => new Promise((r) => { list = () => r(listed('booted').map((a) => ({ ...a, devices: [{ ...a.devices[0]!, sessionId: 's2', id: 'dev-2' }] }))) }) as never)
+    const connecting = h.json('connect_device', { sessionId: 's2' })
+    await vi.waitFor(() => expect(list).toBeDefined())
+    let answer!: () => void
+    h.client.lookupBuild.mockImplementationOnce(() => new Promise((r) => { answer = () => r({ kind: 'found', bundleId: 'com.app', platform: 'ios' }) }) as never)
+    const verifying = h.call('capture_flow', { sessionId: 's2', name: 'l' })
+    await vi.waitFor(() => expect(answer).toBeDefined())
+    list()
+    expect((await connecting).body['watchNote']).toBeDefined()
+    expect(h.client.bootDevice).not.toHaveBeenCalled()
+    answer()
+    await verifying
+  })
+
+  it('makes a Verify wait for a boot that is starting its device\'s screen', async () => {
+    const h = harness()
+    await h.call('connect_device', { sessionId: 's1', capture: true })
+    await h.call('launch_app', { sessionId: 's1', buildId: 7 })
+    await h.call('tap', { sessionId: 's1', element: { id: 'login' } })
+    joined(h, false)
+    h.client.listDevices.mockResolvedValue([{ platform: 'ios', devices: [{ sessionId: 's2', id: 'dev-2', status: 'booted' }] }] as never)
+    let booted!: () => void
+    h.client.bootDevice.mockImplementation(() => new Promise<void>((r) => { booted = r }))
+    const connecting = h.json('connect_device', { sessionId: 's2' })
+    await vi.waitFor(() => expect(booted).toBeDefined())
+    const verifying = h.call('capture_flow', { sessionId: 's2', name: 'l' })
+    await new Promise((r) => setTimeout(r, 5))
+    expect(h.client.runReset).not.toHaveBeenCalled()
+    booted()
+    await connecting
+    expect(JSON.parse((await verifying).content[0]!.text!)['verified']).toBe(true)
+    expect(h.client.runReset).toHaveBeenCalledTimes(1)
   })
 
   it('boots nothing it cannot find, and says why the watch page waits', async () => {

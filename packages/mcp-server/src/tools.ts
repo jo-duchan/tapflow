@@ -214,9 +214,9 @@ const WATCH_WAITS = 'The watch page shows the device only once it is booted: cal
 /** Where connect_device chose not to boot: telling the agent to would only move the boot one call later. */
 const WATCH_WAITS_CAPTURE = 'The watch page shows this device once it is booted again; it was not booted now, so as not to restart it under an open capture or a Verify.'
 const WATCH_WAITS_AWAY = 'The device\'s agent is not connected, so its screen cannot start: call boot_device once the agent is back.'
-/** Short of the 3 minutes boot_device waits: a booted device answers in seconds, and a tool call held longer may be cut
- *  off by the MCP host with the session already joined. A boot still running goes on, and a later boot_device takes it over.
- *  Its late ready matches no waiter, so a `needsReboot` from a rebind stays set until that boot_device answers. */
+/** How long connect_device waits for that boot: a booted device answers in seconds, and a tool call held longer may be
+ *  cut off by the MCP host with the session already joined. Only this call stops waiting: the boot's own waiter keeps
+ *  boot_device's deadline, so a late answer still lands where it belongs, and a later boot_device takes the boot over. */
 const RUNNING_BOOT_DEADLINE_MS = 30_000
 
 /**
@@ -228,7 +228,9 @@ const RUNNING_BOOT_DEADLINE_MS = 30_000
  * status is a snapshot from the agent's register, so a device quit outside tapflow since then reads as running, and this
  * boot starts it, charged as warm (as an explicit boot_device on it is). Returns what to tell the agent, if anything.
  */
-async function startRunningScreen(client: TapflowClient, sessionId: string): Promise<string | undefined> {
+async function startRunningScreen(
+  client: TapflowClient, sessionId: string, mayBoot: () => boolean, starting: Map<string, Promise<unknown>>,
+): Promise<string | undefined> {
   // A device started outside tapflow since the agent registered reads as off here, and the agent is told to boot it.
   const listed = await client.listDevices().catch(() => null)
   if (listed === null) return WATCH_WAITS
@@ -236,11 +238,24 @@ async function startRunningScreen(client: TapflowClient, sessionId: string): Pro
   // The listing leaves out a session whose agent is away, and the relay refuses a boot there with `agent offline`.
   if (device === undefined) return WATCH_WAITS_AWAY
   if (device.status !== 'booted') return WATCH_WAITS
+  // Asked again after the listing's await: a capture_flow may have started its Verify on this device meanwhile.
+  if (!mayBoot()) return WATCH_WAITS_CAPTURE
+  const boot = client.bootDevice(sessionId, device.id)
+  // A Verify that starts on this device while the boot runs waits for it before its reset (capture_flow).
+  const settled = boot.then(() => undefined, () => undefined)
+  starting.set(sessionId, settled)
+  void settled.then(() => { if (starting.get(sessionId) === settled) starting.delete(sessionId) })
+  let timer: NodeJS.Timeout | undefined
+  const out = new Promise<'out'>((resolve) => { timer = setTimeout(() => resolve('out'), RUNNING_BOOT_DEADLINE_MS) })
   try {
-    await client.bootDevice(sessionId, device.id, RUNNING_BOOT_DEADLINE_MS)
+    if (await Promise.race([boot, out]) === 'out') return `${WATCH_WAITS} Starting its screen is taking longer than ${RUNNING_BOOT_DEADLINE_MS / 1000} s.`
     return undefined
   } catch (e) {
+    // A session this client no longer holds is not a connection with a note: it is no connection.
+    if (e instanceof SessionEndedError || !client.holds(sessionId)) throw e
     return `${WATCH_WAITS} Starting its screen did not finish: ${(e as Error).message}`
+  } finally {
+    clearTimeout(timer)
   }
 }
 
@@ -310,6 +325,8 @@ export function registerTools(server: McpServer, client: TapflowClient): void {
   /** The device a Verify is resetting and replaying on, which can be another than the capture's (same platform). Held by
    *  the tools rather than the recorder: a recorder replaced mid-Verify would carry no trace of it (CodeRabbit, #1248). */
   let verifyingOn: string | undefined
+  /** Boots connect_device sent to start a running device's screen, until they answer (#1402). */
+  const startingScreen = new Map<string, Promise<unknown>>()
   // Listened to from the first capture on: a server nobody captures with pays nothing per message.
   let listening = false
   const listen = () => {
@@ -495,7 +512,7 @@ export function registerTools(server: McpServer, client: TapflowClient): void {
         const back = open === undefined && currentCapture()?.sessionId === sessionId
         const watchNote = streaming !== false ? undefined
           : back || verifyingOn === sessionId ? WATCH_WAITS_CAPTURE
-          : await startRunningScreen(client, sessionId)
+          : await startRunningScreen(client, sessionId, () => verifyingOn !== sessionId, startingScreen)
         const watch = watchNote ? { watchNote } : {}
         if (open) {
           // On any device: a recorder replacing the one being verified would let a second capture_flow reset and replay
@@ -897,6 +914,8 @@ export function registerTools(server: McpServer, client: TapflowClient): void {
         // Named before it starts, so its watchers see the reset's clear-state under the Verify rather than under whatever
         // the agent did last. An older relay drops the phases, and this label is then the Verify's only mark.
         client.activity(sessionId, VERIFY_RESET_LABEL)
+        // A boot connect_device sent to start this device's screen would abandon a reset sent under it.
+        await startingScreen.get(sessionId)
         const reset = await client.runReset(sessionId, appId ? [appId] : [])
         // A reset that left something (Android's `pm clear` timing out reports `app-data` failed) may leave a sign-in a
         // replay passes on: not a start a CI run gets (CodeRabbit, #1248).
