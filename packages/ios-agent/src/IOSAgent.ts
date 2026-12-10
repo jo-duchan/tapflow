@@ -450,6 +450,9 @@ export class IOSAgent implements DeviceAgent, NetworkControlCapability, Posturab
    *  and every type into it would otherwise wait the whole `APP_READY_WAIT_MS`. Cleared by a launch, an install, an
    *  answer, or the device going. */
   private readonly pasteGaveUp = new Map<string, string>()
+  /** How many reads the observer has answered on each device, so a paste can tell an answer to another read made while
+   *  it ran. Only compared, never reset: a count that grows across apps still says something answered. */
+  private readonly observerAnswers = new Map<string, number>()
   /** Each device's keyboard sync from its last boot, so a reset waits for the keyboards it reads (#1134). */
   private keyboardSyncs = new Map<string, Promise<void>>()
   /** Sessions whose keyboard reset arrived before their device was up; the boot does it once the sync is done. */
@@ -1658,7 +1661,11 @@ export class IOSAgent implements DeviceAgent, NetworkControlCapability, Posturab
     if (!bundle && this.installing.has(deviceId)) return Promise.resolve({ kind: 'away' })
     const read = this.appObserver.read(deviceId, bundle ?? '')
     if (bundle) {
-      void read.then((r) => { if (r.kind === 'answer' && this.pasteGaveUp.get(deviceId) === bundle) this.pasteGaveUp.delete(deviceId) }, () => undefined)
+      void read.then((r) => {
+        if (r.kind !== 'answer') return
+        this.observerAnswers.set(deviceId, (this.observerAnswers.get(deviceId) ?? 0) + 1)
+        if (this.pasteGaveUp.get(deviceId) === bundle) this.pasteGaveUp.delete(deviceId)
+      }, () => undefined)
     }
     return read
   }
@@ -2550,13 +2557,16 @@ export class IOSAgent implements DeviceAgent, NetworkControlCapability, Posturab
       await this.pasteTiming.sleep(PASTE_SETTLE_MS)
       return 'unchecked'
     }
+    const answersBefore = this.observerAnswers.get(deviceId) ?? 0
     const result = await pasteAndConfirm(
       { read: () => this.observerRead(deviceId), paste, ...this.pasteTiming },
       { waitForApp: this.pasteGaveUp.get(deviceId) !== bundle, settleMs: PASTE_SETTLE_MS, text },
     )
     // Only an app that answered nothing, before the chord or after it: one that answered at any point is observed, and
-    // not waiting for it next time would answer done unread if it is busy again.
-    if (result.outcome === 'unanswered' && result.gaveUpWaiting) this.pasteGaveUp.set(deviceId, bundle)
+    // not waiting for it next time would answer done unread if it is busy again. That includes an answer to another
+    // read (a Capture field read) made while this paste ran, which found no marker yet to clear.
+    if (result.outcome === 'unanswered' && result.gaveUpWaiting
+      && (this.observerAnswers.get(deviceId) ?? 0) === answersBefore) this.pasteGaveUp.set(deviceId, bundle)
     return result.outcome
   }
 

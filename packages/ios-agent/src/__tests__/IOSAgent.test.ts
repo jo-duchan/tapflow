@@ -3990,6 +3990,33 @@ describe('IOSAgent', () => {
         browser.close()
       })
 
+      // CodeRabbit on #1405: an answer to another read while the paste ran found no marker to clear yet.
+      it('does not give up on an app that answered another read while its paste ran', async () => {
+        let mode: 'silent' | 'answer' | 'busy' = 'silent'
+        let busyUntil = 0
+        let pastes = 0
+        const { browser, agent, c, th } = await launchedSession((t) => (
+          mode === 'answer' || (mode === 'busy' && t >= busyUntil) ? answer('x'.repeat(pastes)) : { kind: 'silent' }))
+        const observerRead = (agent as unknown as { observerRead: (d: string) => Promise<ObserverRead> }).observerRead.bind(agent)
+        th.sendKey.mockImplementation(() => {
+          pastes++
+          if (pastes === 1) { mode = 'answer'; void observerRead('dev-1'); mode = 'silent' }
+          return true
+        })
+        const errored = waitForType(browser, 'input:type-error')
+        browser.send(JSON.stringify({ type: 'input:type', requestId: 'rq-cf12', sessionId: agent.sessionId, payload: { text: 'a' } }))
+        await errored
+
+        mode = 'busy'
+        busyUntil = c.t + 1_000
+        const done = waitForType(browser, 'input:type-done')
+        browser.send(JSON.stringify({ type: 'input:type', requestId: 'rq-cf13', sessionId: agent.sessionId, payload: { text: 'b' } }))
+        await done
+        expect(c.t).toBeGreaterThanOrEqual(busyUntil)
+        agent.disconnect()
+        browser.close()
+      })
+
       it('waits again once the app has answered since giving up', async () => {
         let mode: 'silent' | 'answer' | 'busy' = 'silent'
         let busyUntil = 0
