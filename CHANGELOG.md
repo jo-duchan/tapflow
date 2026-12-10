@@ -17,6 +17,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **Typing on an iOS 27 simulator no longer reports text that never arrived.** The first `type_text`, or a flow's first `inputText`, after an app launched answered done while the field stayed empty. The app was still bringing up its keyboard when the paste arrived, and iOS refused the paste because it came too late. The iOS agent now waits up to 4 s for a busy app before typing and then checks the field. When the text does not show up, typing fails with "could not confirm" so the step or the AI agent does not go on as if it had typed. A password field cannot be read, so it is typed without this check.
 - **An AI agent that reconnects to the device it is capturing on gets its taps named again.** After the MCP server's connection to the relay dropped and the agent called `connect_device` on that device again, a tap by coordinates was named only from the screen read before it, because observing what a touch hit stayed off. It is turned back on now. Opening a capture on another device also turns it off on the first one.
 
 ## [0.34.0] - 2026-12-09

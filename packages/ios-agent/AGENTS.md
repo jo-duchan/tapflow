@@ -99,6 +99,44 @@ heavy layout) would paste the restored contents and the input would still answer
 guard, so a write that fails after the device took it is put back too, and a sentinel a `clipboard:read` gave up
 restoring is not put back.
 
+### Typing checks the field, because iOS 27 refuses a late paste (#1398)
+
+On iOS 27 the first `input:type` after an app launched answered done with the field empty, 6 of 6 cold trials (Mac
+mini, Xcode 27.1, iOS 27.0). Diagnosed on the device, in order: restoring the pasteboard was not it (the field stayed
+empty with the restore off and the text still on the pasteboard), and a lost first key was not it (a key sent first
+changed nothing). `pasted`'s log names the cause: the app's first focus on a field keeps its main thread busy for
+1-12 s while its keyboard scene comes up, the chord is handled that late, and the app's first paste needs a fresh
+authentication — `AuthMessageAuthentic` then `AuthenticationMessageTooOld`, "Operation not authorized". Every later
+paste in that process passes without the check, which is why the second type always landed. `simctl privacy` has no
+pasteboard service, and granting one would hide the prompt the app shows real users anyway.
+
+So `pasteAndConfirm` (`pasteConfirm.ts`) reads the field through the app observer before and after the chord. **The
+check is what makes typing correct; the wait only makes it succeed more often:**
+- **Before the chord**, a silent app is waited for, up to `APP_READY_WAIT_MS` (4 s; the app answered after 1.0-3.5 s,
+  once 11.8 s). With the wait, the first type landed 5 of 5 when the app answered within it. An app that answered
+  nothing, before the chord or after it, is not waited for again until it answers or is launched again
+  (`pasteGaveUp`), or every type into an app started before the observer was named would spend the wait. One that
+  answered while its paste was watched is observed, and stays waited for.
+- **After the chord**, a readable field must change within `PASTE_CONFIRM_MS`, or the input fails with "could not
+  confirm". When the app was silent before the chord, the text is looked for instead, since there is no value to compare,
+  and that can be wrong both ways: a field that reformats what is typed reads as not landed, and one that already held
+  the text reads as landed. An app silent after the chord fails too, whether or not it answered before it (twice in
+  twelve trials the app stayed busy that long and the field was empty). A field that already held exactly the text is
+  left unchecked when it does not change: a capture replay's `replace` selects all and pastes, so a paste that landed
+  changes nothing there. A secure field, no focus, or an app not in front is left unchecked and answers done.
+- **The chord is sent once.** A paste handled late still lands (2.6 s after the chord, measured), so a second chord
+  could type the text twice. What to do after "could not confirm" is the caller's: the MCP server's instructions say to
+  read before repeating.
+- **The budget is the clients'.** mcp-server and flow-runner wait 15 s for a type. Each window can overrun by one read,
+  and a silent read costs its 1.5 s deadline plus a `launchctl` check, so the two windows take about 9-11 s at worst,
+  plus the pasteboard calls. On a loaded host a client can time out first and report its own timeout.
+- **An unconfirmed type travels as `input:type-error` with no reason**, which flow-runner reads as a refusal
+  (`channel-unavailable`). A capture's replay then sends a key-recorded step's keys, which types the text twice if the
+  paste lands late, and an MCP capture records the step as refused. Not fixed here.
+
+A paste that lands needs no settle time before the restore: the app has read the pasteboard. `PASTE_SETTLE_MS` (the section above) is
+for the unchecked cases.
+
 ### The keyboard language a device was left in (#1134)
 
 A device keeps the keyboard language a tester switched to — Caps Lock switches it on a device with two keyboards —
