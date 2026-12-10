@@ -750,7 +750,9 @@ export function handleUploadBuild(
           bundleId, status, filePath, label, label, auth.userId, platform)
         return { kind: 'inserted' as const, buildId: result.lastInsertRowid }
       })()
-    } catch {
+    } catch (err) {
+      // Logged: the catch also takes a routing or SQLite failure, which the 500 alone would hide.
+      console.warn('[tapflow] build insert failed', (err as Error).message)
       unlinkSafe(savedPath, 'failed build insert')
       return json(res, 500, { error: 'Could not save the build' })
     }
