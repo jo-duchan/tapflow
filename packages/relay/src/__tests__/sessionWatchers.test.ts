@@ -459,6 +459,14 @@ describe('session watchers', () => {
       await w.settled()
       expect(phases(w.raw)).toEqual([{ kind: 'verify-end', attempt: 2, result: 'passed' }])
     })
+
+    it('measures the cap in UTF-16 units, as the sender does', async () => {
+      const w = await watched()
+      // Half as many code points as the cap, one unit over it.
+      w.send({ type: 'session:capture-phase', phase: { kind: 'verify-end', attempt: 2, result: 'passed', yaml: '😀'.repeat(CAPTURE_YAML_MAX / 2) + 'x' } })
+      await w.settled()
+      expect(phases(w.raw)).toEqual([{ kind: 'verify-end', attempt: 2, result: 'passed' }])
+    })
   })
 
   it('tells a watcher nothing about an input the relay did not pass on', async () => {

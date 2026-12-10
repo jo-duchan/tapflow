@@ -294,10 +294,13 @@ describe('the watch page\'s capture phases', () => {
     const create = vi.spyOn(URL, 'createObjectURL').mockImplementation((b) => { blobs.push(b as Blob); return 'blob:x' })
     const revoke = vi.spyOn(URL, 'revokeObjectURL').mockImplementation(() => {})
     const click = vi.spyOn(HTMLAnchorElement.prototype, 'click').mockImplementation(() => {})
-    await act(async () => { screen.getByRole('button', { name: 'Download' }).click() })
-    expect(await blobs[0]!.text()).toBe(YAML)
-    expect((click.mock.contexts[0] as HTMLAnchorElement).download).toBe('log-in.yaml')
-    create.mockRestore(); revoke.mockRestore(); click.mockRestore()
+    try {
+      await act(async () => { screen.getByRole('button', { name: 'Download' }).click() })
+      expect(await blobs[0]!.text()).toBe(YAML)
+      expect((click.mock.contexts[0] as HTMLAnchorElement).download).toBe('log-in.yaml')
+    } finally {
+      create.mockRestore(); revoke.mockRestore(); click.mockRestore()
+    }
   })
 
   it('selects the YAML for a manual copy where the page has no clipboard', async () => {
@@ -371,10 +374,22 @@ describe('the watch page\'s capture phases', () => {
     expect(screen.getByRole('button', { name: /Verify · try 1 · Log in.*Running/ })).toBeTruthy()
     await deliver({ type: 'watch:holder-left', sessionId: 'sess-a' })
     expect(screen.getByRole('button', { name: /Verify · try 1 · Log in.*Ended without a result/ })).toBeTruthy()
-    // Its end, if it comes after all, finds nothing open and stands on its own.
+    // A later Verify is a row of its own. (A late end for attempt 1 would replace that row's "Ended without a result".)
     await phase({ kind: 'verify-start', attempt: 2, name: 'Log in' })
     await phase({ kind: 'verify-end', attempt: 2, result: 'passed', yaml: YAML })
     expect(screen.getByRole('button', { name: /Verify · try 2 · Log in.*Passed/ })).toBeTruthy()
+  })
+
+  it('ends a Verify left open across a reconnect, and keeps the Test after it out of that Verify', async () => {
+    renderAt('/automation/sessions/sess-a')
+    await deliver({ type: 'watch:started', sessionId: 'sess-a' })
+    await phase({ kind: 'verify-start', attempt: 1, name: 'Log in' })
+    await reconnect()
+    await deliver({ type: 'watch:started', sessionId: 'sess-a' })
+    expect(screen.getByRole('button', { name: /Verify · try 1 · Log in.*Ended without a result/ })).toBeTruthy()
+    expect(screen.queryByRole('button', { name: /Running/ })).toBeNull()
+    await action({ kind: 'tap', x: 0.5, y: 0.5 })
+    expect(screen.getByRole('button', { name: /^Test/ })).toBeTruthy()
   })
 
   it('names the device a Verify ran on when it was not this one', async () => {

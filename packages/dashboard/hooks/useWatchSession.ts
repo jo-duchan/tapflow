@@ -59,7 +59,8 @@ export function useWatchSession(sessionId: string) {
       return
     }
     if ('sessionId' in msg && msg.sessionId !== undefined && msg.sessionId !== sessionId) return
-    if (msg.type === 'watch:started') { setPhase({ kind: 'watching' }); if (msg.capturing) setCaptured(true) }
+    // A renewed watch after a drop: the relay keeps no phases, so an end sent while this page was away never comes.
+    if (msg.type === 'watch:started') { setPhase({ kind: 'watching' }); if (msg.capturing) setCaptured(true); interruptOpen() }
     else if (msg.type === 'watch:refused') setPhase({ kind: 'refused', reason: msg.reason })
     else if (msg.type === 'watch:ended') { setPhase({ kind: 'ended', reason: msg.reason }); interruptOpen() }
     else if (msg.type === 'watch:holder-left') { setHolderLeft(true); interruptOpen() }

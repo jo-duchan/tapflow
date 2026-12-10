@@ -182,7 +182,8 @@ const BROWSER_INBOUND = {
         stage: z.enum(['reset', 'step', 'error']).optional(),
         step: z.number().int().positive().optional(),
         reason: z.string().max(500).optional(),
-        yaml: z.string().max(CAPTURE_YAML_MAX).optional().catch(undefined),
+        // `.length`, as the sender measures it: zod's `.max()` counts code points, so astral characters would pass double.
+        yaml: z.string().refine((y) => y.length <= CAPTURE_YAML_MAX).optional().catch(undefined),
         yamlOmitted: z.literal('too-large').optional(),
       }),
     ]),

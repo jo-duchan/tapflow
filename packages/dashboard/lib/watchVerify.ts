@@ -31,6 +31,9 @@ export function applyPhase(list: WatchedVerify[], phase: CapturePhase, id: numbe
   }
   // An end that comes after the page gave up on its Verify (the agent was away, then came back and finished) is still
   // that Verify's: its result replaces "ended without a result" rather than standing as a second, nameless row.
+  // Matched by `attempt`, which a reset failure does not advance: a page that missed one Verify's end and the next's
+  // start would put the second's result on the first's row. Both are a retry of one capture, so the row reads the
+  // same; an id to tell them apart would be a protocol field for a gap of two lost messages (CodeRabbit, #1403).
   let open = list.findLastIndex((v) => v.end === undefined && v.attempt === phase.attempt)
   if (open === -1) open = list.findLastIndex((v) => v.end?.kind === 'interrupted' && v.attempt === phase.attempt)
   if (open === -1) {
