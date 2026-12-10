@@ -10,6 +10,7 @@ import { WebSocket } from 'ws'
 import { RelayServer } from '../RelayServer'
 import { initDb, closeDb, getDb } from '../db'
 import { hashPat, passwordVersion, signJwt } from '../middleware/auth'
+import { hashToken } from '../lib/tokenHash'
 import { makePasswordHash } from '../lib/adminAccount'
 import { getJwtSecret } from '../lib/config'
 import { WS_AGENT_OWNER_REASON, WS_REJECT_REASON, WS_SCOPE_REASON, WS_TOKEN_GONE_REASON, WS_ACCESS_CHANGED_REASON } from '../lib/connectionAuth'
@@ -232,13 +233,13 @@ describe('open sockets are re-validated', () => {
     const before = getDb().prepare('SELECT role, password_hash, display_name FROM users WHERE id = 2').get()
     const invite = crypto.randomBytes(16).toString('hex')
     // Differently capitalized, as a second invitation made before the address was a member could be.
-    getDb().prepare("INSERT INTO invitations (token, email, role, expires_at) VALUES (?, 'U2@Test.local', 'QA', datetime('now', '+1 day'))").run(invite)
+    getDb().prepare("INSERT INTO invitations (token, email, role, expires_at) VALUES (?, 'U2@Test.local', 'QA', datetime('now', '+1 day'))").run(hashToken(invite))
     const boundary = 'revalidate-boundary'
     const r = await request(relayPort, 'POST', '/api/v1/invitations/accept', {}, multipart(boundary, { token: invite, password: 'password123' }), `multipart/form-data; boundary=${boundary}`)
     expect(r.status).toBe(409)
     expect(r.headers['set-cookie']).toBeUndefined()
     expect(getDb().prepare('SELECT role, password_hash, display_name FROM users WHERE id = 2').get()).toEqual(before)
-    expect(getDb().prepare('SELECT used_at FROM invitations WHERE token = ?').get(invite)).toEqual({ used_at: null })
+    expect(getDb().prepare('SELECT used_at FROM invitations WHERE token = ?').get(hashToken(invite))).toEqual({ used_at: null })
     expect(await stillOpen(agent)).toBe(true)
   })
 

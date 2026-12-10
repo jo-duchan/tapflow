@@ -9,6 +9,7 @@ import { config } from '../lib/config.js'
 import { normalizeEmail } from '../lib/email.js'
 import { isMemberEmail } from './invitations.js'
 import { buildInviteBaseUrl, forTeammates, resolvePublicBaseUrl, type TunnelRuntime } from '../lib/publicUrl.js'
+import { hashToken } from '../lib/tokenHash.js'
 
 export function handleListMembers(req: http.IncomingMessage, res: http.ServerResponse): void {
   const auth = requireRole(req, res, ['Admin'])
@@ -40,8 +41,9 @@ export async function handleInvite(req: http.IncomingMessage, res: http.ServerRe
   const expiresAt = new Date(Date.now() + 7 * 24 * 3600 * 1000).toISOString()
 
   const db = getDb()
+  // The row holds sha256(token), not the token: the link below is the only place the raw value exists (#1378).
   db.prepare('INSERT INTO invitations (token, email, role, expires_at) VALUES (?, ?, ?, ?)')
-    .run(token, email || null, role, expiresAt)
+    .run(hashToken(token), email || null, role, expiresAt)
 
   // The dashboard copies the same link the mail carries (#788). It gets null when the only address is
   // the mail's localhost fallback or a loopback relay.url, and builds from the browser's origin instead.

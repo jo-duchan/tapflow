@@ -8,6 +8,7 @@ import { sessionCookie } from '../middleware/auth.js'
 import { normalizeEmail, EMAIL_KEY_SQL, SYNTHETIC_EMAIL_DOMAIN } from '../lib/email.js'
 import { makePasswordHash } from './auth.js'
 import { json } from '../router.js'
+import { hashToken } from '../lib/tokenHash.js'
 
 // token, password, display_name — with room for a client that sends one more.
 const ACCEPT_FIELDS = 8
@@ -21,7 +22,7 @@ export function handleVerify(req: http.IncomingMessage, res: http.ServerResponse
   const inv = db.prepare(`
     SELECT role FROM invitations
     WHERE token = ? AND used_at IS NULL AND datetime(expires_at) > datetime('now')
-  `).get(token) as { role: string } | undefined
+  `).get(hashToken(token)) as { role: string } | undefined
 
   if (!inv) return json(res, 410, { error: 'Invitation expired or not found' })
   json(res, 200, { role: inv.role })
@@ -79,7 +80,7 @@ export function handleAccept(
     const inv = db.prepare(`
       SELECT id, email, role FROM invitations
       WHERE token = ? AND used_at IS NULL AND datetime(expires_at) > datetime('now')
-    `).get(token) as { id: number; email: string | null; role: string } | undefined
+    `).get(hashToken(token)) as { id: number; email: string | null; role: string } | undefined
 
     if (!inv) return json(res, 410, { error: 'Invitation expired or not found' })
 
