@@ -1,6 +1,6 @@
 {
   "name": "@tapflowio/flow-runner",
-  "version": "0.33.0",
+  "version": "0.34.0",
   "description": "Deterministic YAML flow runner for tapflow — replay UI test flows against simulators/emulators with zero LLM calls",
   "keywords": [
     "tapflow",
@@ -57,11 +57,11 @@
   "dependencies": {
     "@tapflowio/agent-core": "workspace:*",
     "@tapflowio/protocol": "workspace:*",
-    "ws": "^8.23.0",
+    "ws": "^8.23.1",
     "yaml": "^2.9.1"
   },
   "devDependencies": {
-    "@types/node": "^22.20.5",
+    "@types/node": "^22.20.7",
     "@types/ws": "^8.18.2",
     "typescript": "^5.0.0",
     "vitest": "^4.1.12"

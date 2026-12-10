@@ -11,25 +11,41 @@
 name: Announce linked PR
 
 on:
-  # **`pull_request_target`, and the checkout is deliberately absent.**
+  # **On a timer, not on the pull request's own events.**
   #
-  # Every contributor PR here comes from a fork, and a fork's `pull_request` run gets a read-only
-  # token — it cannot comment, which is the whole job. `pull_request_target` runs with the base
-  # repository's permissions instead. That is only safe while no PR code is fetched or executed, so
-  # nothing below checks anything out: it reads the event payload and calls the API.
+  # It used to run on `pull_request_target`, because every contributor PR here comes from a fork and
+  # a fork's `pull_request` run gets a read-only token that cannot comment. That trigger runs with
+  # the base repository's write token for anyone who opens a PR, and it was safe only while nothing
+  # below fetched PR code — a condition every future edit had to keep. On 2026-12-02 GitHub began
+  # blocking it by default on public repositories unless a repository Actions policy allows it, and
+  # every run since ended in `startup_failure`.
   #
-  # `edited` is here because the closing keyword is often added after opening. It also fires on a
-  # title change, which is why the idempotency marker below is not optional.
-  pull_request_target:
-    types: [opened, reopened, edited]
+  # Allowing it in the policy was the other option. It was turned down because a policy is repo
+  # state outside version control: nothing in this file would say the workflow depends on it, and
+  # the next tightening would stop it as silently as this one did. A schedule runs only what is on
+  # `main` and needs no policy. It can stop silently too: GitHub disables a public repository's
+  # schedules after 60 days with no activity, which a repository this active does not reach.
+  #
+  # **The cost is latency, and it is small for this reader.** The comment exists for the *next*
+  # contributor who opens the issue (see the top of this file), so it has to be there by then, not
+  # within seconds. Walking every open PR also catches a closing keyword added after the PR was
+  # opened, which the event trigger needed `edited` for.
+  schedule:
+    - cron: '17 * * * *'   # hourly; off the hour, because runs at :00 queue the longest
 
-  # **The event-driven half cannot reach a pull request that is already open.** A
-  # `pull_request_target` workflow only takes effect once it is on the default branch, and it fires
-  # on events rather than on state — so every issue that already had a PR against it when this landed
-  # stays silent until that PR happens to be edited. Three of them were in exactly that position on
-  # the day this was written. Running it by hand walks the open list through the same code, which
-  # matters more than the convenience: a backfill written separately would be a second implementation
-  # of the marker, and the two would disagree the first time one changed.
+  # **The schedule is not the only trigger, because it has already failed once.** After this file
+  # moved to `schedule`, GitHub created no scheduled run for about 29 hours (2026-12-03 to -04),
+  # with the workflow `active` and the cron valid, while other repositories' schedules ran. Disabling
+  # and re-enabling it brought no run back. Community reports since August 2026 describe the same
+  # gap, with no fix from GitHub. A maintainer's always-on machine therefore dispatches this
+  # workflow every 30 minutes, through the `workflow_dispatch` path below. That machine sits
+  # outside version control, which is the cost #1304 turned the repository policy down for. It is
+  # accepted here because it is a backup: with it down, the schedule still runs, and with the
+  # schedule down, the dispatch still runs. Both run the same code, and the marker below keeps
+  # the comment to one per issue when they overlap.
+  #
+  # A run on demand walks the same list through the same code. Not a second implementation of the
+  # marker, which would disagree with this one the first time either changed.
   workflow_dispatch:
 
 permissions:
@@ -38,11 +54,9 @@ permissions:
   pull-requests: read
 
 concurrency:
-  # Two `edited` events in quick succession would otherwise both find no marker and both comment.
-  # **One group for every run, not one per pull request.** A manual backfill and an `edited` event
-  # for the same PR would otherwise sit in different groups, run together, both find no marker and
-  # both comment — the duplicate the marker exists to prevent. Serialising event runs against each
-  # other is the price, and it is small: each run is short, and nothing is cancelled.
+  # **One group for every run.** A manual run and a scheduled one overlapping would both find no
+  # marker on the same issue and both comment, the duplicate the marker exists to prevent. A running
+  # run is never cancelled; a pending one may be replaced by a newer one, which walks the same list.
   group: announce-linked-pr
   cancel-in-progress: false
 
@@ -50,10 +64,9 @@ jobs:
   announce:
     runs-on: ubuntu-latest
     steps:
-      - name: Comment on every issue this PR closes
+      - name: Comment on every issue an open PR closes
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          PR: ${{ github.event.pull_request.number }}
           REPO: ${{ github.repository }}
         run: |
           set -euo pipefail
@@ -122,9 +135,8 @@ jobs:
               return 0
             fi
 
-            # The marker is the whole idempotency story: `edited` fires on a title change, a reopen
-            # fires again on a PR that was already announced, and the manual run walks every open PR
-            # whether or not it has been seen.
+            # The marker is the whole idempotency story: every run walks every open PR, whether or
+            # not an earlier run already announced it.
             marker="<!-- linked-pr: $pr -->"
 
             for issue in $issues; do
@@ -153,19 +165,20 @@ jobs:
             done
           }
 
-          # One pull request on an event; every open one when a human asks.
-          if [ -n "${PR:-}" ]; then
-            targets=$PR
-          else
-            # **`--repo` is not optional here.** Nothing is checked out, so `gh` has no git remote to
-            # infer the repository from and the command fails outright. Every other call in this job
-            # names the repository in its path, which is why this one stood out only once it was
-            # written — and a local dry run cannot catch it, because a local run has a checkout.
-            targets=$(gh pr list --repo "$REPO" --state open --limit 200 --json number --jq '.[].number')
-            if [ -z "$targets" ]; then
-              echo "no open pull requests — nothing to announce."
-              exit 0
-            fi
+          # **`--repo` is not optional here.** Nothing is checked out, so `gh` has no git remote to
+          # infer the repository from and the command fails outright. Every other call in this job
+          # names the repository in its path, which is why this one stood out only once it was
+          # written — and a local dry run cannot catch it, because a local run has a checkout.
+          # **A truncated list is a stop here too.** The newest come first, so a cut would drop the
+          # oldest PRs from every run, for good. One past the cap is how a full list is told apart.
+          targets=$(gh pr list --repo "$REPO" --state open --limit 201 --json number --jq '.[].number')
+          if [ "$(wc -l <<<"$targets")" -gt 200 ]; then
+            echo "more than 200 open pull requests — refusing to announce from a truncated list"
+            exit 1
+          fi
+          if [ -z "$targets" ]; then
+            echo "no open pull requests — nothing to announce."
+            exit 0
           fi
 
           for pr_number in $targets; do

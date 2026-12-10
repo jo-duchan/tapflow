@@ -1,48 +1,50 @@
+---
+title: 시스템 요구사항
+description: "릴레이 호스트, 기기를 실행하는 머신, 팀원의 브라우저에 필요한 환경을 안내합니다. Node.js 22, iOS용 Apple silicon Mac과 Xcode, Android용 Android SDK(Mac 또는 Windows PC)와 tapflow를 테스트한 macOS 및 Xcode 버전을 다룹니다."
+---
+
 # 시스템 요구사항
 
-## 릴레이 서버
+tapflow는 세 부분으로 구성됩니다. 세 부분을 한 머신에서 실행해도 되고 각각 다른 머신에서 실행해도 됩니다. 대시보드를 제공하는 tapflow 서버인 릴레이, 기기를 실행하는 머신(Mac 또는 Android만 쓰는 Windows PC)의 tapflow 에이전트, 팀원이 대시보드를 여는 브라우저입니다.
 
-- Node.js ≥ 22
-- macOS 또는 모든 서버 OS (릴레이는 트래픽 라우팅만 담당)
-- RAM 512MB, vCPU 1개로 충분
+<a id="릴레이-서버"></a>
 
-## 에이전트
+## 릴레이 {#relay-server}
 
-에이전트는 macOS에서 실행됩니다. iOS와 Android를 한 Mac에서 함께 실행할 수 있습니다.
+- Node.js 22 이상이 필요합니다.
+- macOS를 포함해 Node.js를 실행할 수 있는 모든 OS를 사용할 수 있습니다. 릴레이는 기기를 실행하지 않으므로 Xcode, 에뮬레이터, Apple silicon이 필요하지 않습니다.
+- Android 빌드를 업로드할 때 앱 이름, 버전, 패키지 이름을 읽으려면 릴레이 호스트에 Android SDK build-tools의 `aapt`가 필요합니다. `aapt`가 없으면 특정 앱에 업로드한 `.apk`는 거부되고 앱을 지정하지 않고 업로드한 파일은 알 수 없는 앱으로 분류됩니다.
+- 업로드한 iOS 빌드에 시뮬레이터용으로 빌드된 코드가 있는지는 Linux와 Docker를 포함한 모든 릴레이 호스트에서 확인합니다. 릴레이가 앱 실행 파일에서 각 슬라이스의 빌드 대상 플랫폼을 읽으므로 실제 기기용 빌드는 업로드할 때 거부됩니다. 배포 대상(deployment target)이 iOS 12 미만인 빌드처럼 플랫폼을 읽을 수 없는 빌드는 확인하지 않으므로 업로드된 뒤 열 때 실패할 수 있습니다([iOS 빌드가 업로드되지만 열리지 않음](/ko/troubleshooting/builds#ios-build-does-not-open)).
 
-- **Apple Silicon**(M 시리즈) macOS
-- Node.js ≥ 22
+<a id="에이전트"></a>
 
-::: warning Intel Mac은 지원하지 않습니다
-에이전트가 함께 배포하는 네이티브 헬퍼 바이너리가 arm64 전용이라 Intel(x86_64) Mac에서는 실행되지
-않습니다. 빌드를 열면 `spawn unknown error`라는 모호한 오류가 납니다.
+## 기기를 실행하는 머신 {#agent}
 
-tapflow가 개발과 검증에 사용해온 환경이 Apple Silicon입니다. Intel 지원은 가능하고
-[#464](https://github.com/jo-duchan/tapflow/issues/464)에서 다루고 있지만 아직 예정에 없습니다.
-유니버설 빌드가 필요하고, 메인테이너가 갖고 있지 않은 하드웨어에서 검증해야 합니다.
+tapflow 에이전트는 시뮬레이터와 에뮬레이터를 시작하고 릴레이로 스트리밍합니다. 어느 머신이든 Node.js 22 이상이 필요합니다. Mac에서는 iOS와 Android를 함께 실행할 수 있고 Windows PC에서는 Android만 실행합니다.
 
-릴레이에는 이 제약이 없습니다. **에이전트**를 실행하는 머신만 Apple Silicon이어야 합니다.
-:::
+### iOS(Mac) {#ios}
 
-### iOS
+- Apple silicon Mac이 필요합니다. 에이전트의 iOS 보조 프로그램은 arm64용으로만 빌드되므로 Intel Mac에서는 tapflow로 iOS 시뮬레이터를 실행할 수 없습니다. Intel 지원은 [#464](https://github.com/jo-duchan/tapflow/issues/464)에서 추적하고 있으며 일정은 정해지지 않았습니다.
+- Xcode와 iOS 시뮬레이터 런타임을 설치해야 합니다.
+- tapflow는 macOS 26과 27에서 Xcode 26과 27로 테스트합니다. 에이전트는 버전을 확인하지 않지만 다른 버전은 테스트하지 않으므로 새 버전이 나오면 tapflow가 지원할 때까지 테스트한 버전을 계속 사용하세요.
 
-- macOS 26 (26.x) 또는 27 (27.x)
-- iOS Simulator Runtime이 설치된 Xcode 26 (26.x) 또는 27 (27.x)
+### Android(Mac) {#android}
 
-::: tip 새 버전 지원
-새로운 메이저 버전(예: Xcode 28)이 출시되면 버전 지원을 최우선으로 작업합니다. 지원이 추가되기 전까지는 위 검증된 버전을 사용해 주세요.
-:::
+- tapflow는 Apple silicon Mac에서 테스트합니다. Intel Mac에서 Android 실행은 테스트하지 않았습니다.
+- Android SDK와 `adb`, `emulator` 도구가 필요합니다. tapflow는 `ANDROID_HOME`, `ANDROID_SDK_ROOT`, `~/Library/Android/sdk`와 `PATH`에서 SDK를 찾습니다.
+- Android Virtual Device(AVD)가 필요합니다. `tapflow setup android`는 android-35 `google_apis` 이미지로 AVD를 만듭니다. Apple silicon에서는 `arm64-v8a` 이미지를 사용합니다.
 
-### Android
+### Windows(Android 전용) {#windows}
 
-- Android SDK (`adb`가 `$PATH`에 있거나 `ANDROID_HOME` 설정)
-- `google_apis/arm64-v8a` 시스템 이미지 (android-35)를 사용하는 에뮬레이터
+Android 에뮬레이터만 사용한다면 Windows에서도 에이전트를 실행할 수 있습니다. Windows는 커뮤니티에서 지원하며 tapflow 메인테이너는 Windows에서 테스트하지 않습니다.
 
-## 대시보드
+- x64 PC가 필요합니다. Android Emulator는 Windows on Arm에서 실행되지 않으므로 `tapflow setup android`는 이 환경에서 Android를 설정하지 않습니다.
+- `tapflow setup android`는 JDK, Android SDK, AVD를 설치하고 하드웨어 가속을 확인합니다. AVD는 `x86_64` 시스템 이미지를 사용합니다.
+- `tapflow doctor`는 `ANDROID_HOME`, `ANDROID_SDK_ROOT`, `%LOCALAPPDATA%\Android\Sdk`에서 SDK를 찾습니다.
+- Mac에서 Android 스트림에 사용하는 인코더는 Windows에서 실행되지 않으므로 에이전트는 Windows에서 대체 경로로 스트리밍합니다. Windows에서 에뮬레이터를 시작하고 스트리밍하는 과정은 검증되지 않았습니다.
 
-- 최신 브라우저 (Chrome, Firefox, Safari, Edge)
-- 별도 확장 프로그램 불필요
+<a id="대시보드"></a>
 
-::: tip Tailscale 터널 사용 시
-대시보드에 접근하는 모든 기기에 Tailscale을 설치해야 합니다. → [Tailscale 설정](/ko/operate/external-access#tailscale-권장)
-:::
+## 브라우저 {#dashboard}
+
+팀원은 일반적으로 사용하는 브라우저의 최신 버전이 필요합니다. 사무실 밖에서 접속하도록 [Tailscale](/ko/operate/external-access#tailscale-권장)을 설정하면 팀원 각자의 컴퓨터에도 Tailscale이 필요합니다.

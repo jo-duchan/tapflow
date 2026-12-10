@@ -1,0 +1,95 @@
+{
+  "$comment": [
+    "Repository settings that must not drift. Checked by `pnpm settings:audit` at release (see .claude/commands/release.md).",
+    "Each `expect` is a subset of what the API returns: keys and array items not named here are not compared, and an empty array means the actual one must be empty.",
+    "List only protections that are ON. A setting we leave off is not written here: this file is public, and a list of what is off is a list of gaps.",
+    "Secret names are left out for the same reason. Ruleset bypass actors are named only as \"the Admin role, and nobody else\", which the project has already stated publicly (#1350).",
+    "A key listed in a check's `exact` is compared both ways, so an added item is drift too.",
+    "Change a setting and this file in the same PR."
+  ],
+  "checks": [
+    {
+      "name": "actions must be pinned to a full commit SHA",
+      "api": "repos/{repo}/actions/permissions",
+      "expect": { "enabled": true, "sha_pinning_required": true },
+      "why": "A moved tag cannot change the code a workflow runs (#1355)."
+    },
+    {
+      "name": "workflow token is read-only by default and cannot approve PRs",
+      "api": "repos/{repo}/actions/permissions/workflow",
+      "expect": { "default_workflow_permissions": "read", "can_approve_pull_request_reviews": false },
+      "why": "A job that does not declare permissions gets no write access, and no workflow can satisfy the review rule on its own."
+    },
+    {
+      "name": "fork PRs from first-time contributors wait for approval before CI runs",
+      "api": "repos/{repo}/actions/permissions/fork-pr-contributor-approval",
+      "expect": { "approval_policy": "first_time_contributors" },
+      "why": "The floor. Requiring approval for every outside contributor was considered and declined: a fork run gets no secrets and no write token."
+    },
+    {
+      "name": "protect-main ruleset",
+      "ruleset": "protect-main",
+      "exact": ["bypass_actors"],
+      "expect": {
+        "target": "branch",
+        "bypass_actors": [{ "actor_type": "RepositoryRole", "actor_id": 5, "bypass_mode": "always" }],
+        "enforcement": "active",
+        "conditions": { "ref_name": { "include": ["refs/heads/main"], "exclude": [] } },
+        "rules": [
+          { "type": "deletion" },
+          { "type": "non_fast_forward" },
+          {
+            "type": "pull_request",
+            "parameters": {
+              "required_approving_review_count": 1,
+              "dismiss_stale_reviews_on_push": true,
+              "require_last_push_approval": true,
+              "require_extra_approval_for_unattributed_changes": true
+            }
+          },
+          {
+            "type": "required_status_checks",
+            "parameters": {
+              "do_not_enforce_on_create": false,
+              "required_status_checks": [
+                { "context": "ci", "integration_id": 15368 },
+                { "context": "changeset", "integration_id": 15368 }
+              ]
+            }
+          }
+        ]
+      },
+      "why": "A push after approval needs a fresh one, `ci` (which includes zizmor) gates every merge and counts only when GitHub Actions (app 15368) posts it, and only the Admin role (actor 5) may bypass."
+    },
+    {
+      "name": "protect-docs-production ruleset",
+      "ruleset": "protect-docs-production",
+      "expect": {
+        "target": "branch",
+        "bypass_actors": [],
+        "enforcement": "active",
+        "conditions": { "ref_name": { "include": ["refs/heads/docs-production"], "exclude": [] } },
+        "rules": [{ "type": "deletion" }]
+      },
+      "why": "docs-production is what tapflow.dev serves."
+    },
+    {
+      "name": "secret scanning, push protection and Dependabot security updates",
+      "api": "repos/{repo}",
+      "expect": {
+        "security_and_analysis": {
+          "secret_scanning": { "status": "enabled" },
+          "secret_scanning_push_protection": { "status": "enabled" },
+          "dependabot_security_updates": { "status": "enabled" }
+        }
+      },
+      "why": "A pushed credential is refused, and a vulnerable dependency gets a PR."
+    },
+    {
+      "name": "private vulnerability reporting",
+      "api": "repos/{repo}/private-vulnerability-reporting",
+      "expect": { "enabled": true },
+      "why": "SECURITY.md sends reporters to it."
+    }
+  ]
+}

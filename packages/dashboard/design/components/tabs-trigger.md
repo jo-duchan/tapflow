@@ -91,5 +91,7 @@ The Flow Runs list sits 36px high beside 32px controls (`h-8`); the heights are 
 
 ## Figma
 
-Component set **TabsTrigger** (`1:2599`) on the `Navigation` page of tapflow-design-system — `state` × 4. The names
-match this spec. The list is not in the set; draw it from the anatomy above.
+Component set **TabsTrigger** (`1:2599`) on the `Navigation` page of tapflow-design-system — `variant` × `state`,
+8 variants, with an `Icon` slot behind `Show icon`. The names match this spec. The list is its own set in the same spec
+frame: **TabsList** (`139:110`), `variant` segmented | line, with a `Triggers` slot. Fill it with triggers of the same
+variant.

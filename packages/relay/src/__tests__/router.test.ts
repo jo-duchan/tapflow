@@ -1,7 +1,7 @@
 import { describe, it, expect, vi } from 'vitest'
 import { EventEmitter } from 'events'
 import type http from 'http'
-import { Router, json, readJson, BodyTooLargeError, MAX_JSON_BODY_BYTES } from '../router.js'
+import { Router, json, readJson, BodyTooLargeError, InvalidJsonError, MAX_JSON_BODY_BYTES } from '../router.js'
 
 // --- 헬퍼 ---
 
@@ -209,6 +209,70 @@ describe('Router — an oversized JSON body', () => {
     expect(JSON.parse(res._written[0]!.body)).toEqual({ error: 'Body too large' })
     expect(after).not.toHaveBeenCalled()
     expect(errorSpy).not.toHaveBeenCalled()
+    errorSpy.mockRestore()
+  })
+})
+
+describe('Router — a malformed JSON body', () => {
+  it('answers 400 Invalid JSON without logging a handler error when readJson fails to parse', async () => {
+    const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => {})
+    const router = new Router()
+    const after = vi.fn()
+    router.post('/login', async (req, res) => {
+      await readJson(req)
+      after()
+      json(res, 200, { ok: true })
+    })
+    const res = makeRes()
+    const handled = await router.handle(makeReq('POST', '/login', '{bad'), res)
+    expect(handled).toBe(true)
+    expect(res._written[0]?.status).toBe(400)
+    expect(JSON.parse(res._written[0]!.body)).toEqual({ error: 'Invalid JSON' })
+    expect(after).not.toHaveBeenCalled()
+    expect(errorSpy).not.toHaveBeenCalled()
+    errorSpy.mockRestore()
+  })
+
+  it('throws InvalidJsonError (an instance of SyntaxError) from readJson on invalid JSON', async () => {
+    await expect(readJson(makeReq('POST', '/', '{bad'))).rejects.toBeInstanceOf(InvalidJsonError)
+  })
+
+  it.each(['null', '[]', '5'])('throws InvalidJsonError from readJson when JSON body is %s rather than an object', async (raw) => {
+    await expect(readJson(makeReq('POST', '/', raw))).rejects.toBeInstanceOf(InvalidJsonError)
+  })
+
+  it.each(['null', '[]', '5'])('answers 400 Invalid JSON without logging when JSON body is %s rather than an object', async (raw) => {
+    const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => {})
+    const router = new Router()
+    const after = vi.fn()
+    router.post('/login', async (req, res) => {
+      await readJson(req)
+      after()
+      json(res, 200, { ok: true })
+    })
+    const res = makeRes()
+    const handled = await router.handle(makeReq('POST', '/login', raw), res)
+    expect(handled).toBe(true)
+    expect(res._written[0]?.status).toBe(400)
+    expect(JSON.parse(res._written[0]!.body)).toEqual({ error: 'Invalid JSON' })
+    expect(after).not.toHaveBeenCalled()
+    expect(errorSpy).not.toHaveBeenCalled()
+    errorSpy.mockRestore()
+  })
+
+  it('still answers 500 when a handler throws a non-request SyntaxError internally', async () => {
+    const errorSpy = vi.spyOn(console, 'error').mockImplementation(() => {})
+    const router = new Router()
+    router.post('/internal', async (req, res) => {
+      await readJson(req)
+      JSON.parse('{corrupt-stored-json')
+      json(res, 200, { ok: true })
+    })
+    const res = makeRes()
+    await router.handle(makeReq('POST', '/internal', '{}'), res)
+    expect(res._written[0]?.status).toBe(500)
+    expect(JSON.parse(res._written[0]!.body)).toEqual({ error: 'Internal server error' })
+    expect(errorSpy).toHaveBeenCalled()
     errorSpy.mockRestore()
   })
 })

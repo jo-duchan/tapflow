@@ -1,6 +1,6 @@
 import { describe, it, expect, vi } from 'vitest'
 import type { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js'
-import type { BrowserToRelay, CaptureObservation, UIElement } from '@tapflowio/protocol'
+import type { BrowserToRelay, CaptureObservation, CapturePhase, UIElement } from '@tapflowio/protocol'
 import { registerTools } from '../tools.js'
 import type { TapflowClient } from '../client.js'
 import { AgentCaptureRecorder, KEEP_AFTER_RELEASE_MS } from '../capture.js'
@@ -31,8 +31,11 @@ function harness(opts: { observe?: () => Promise<boolean>; platform?: string } =
     onObservation: (l: (m: CaptureObservation) => void) => { observations.add(l); return () => observations.delete(l) },
     connectDevice: vi.fn(async () => ({ watchUrl: 'http://relay/watch' })),
     disconnectDevice: vi.fn(),
+    bootDevice: vi.fn(async (_s: string, _d: string) => {}),
+    holds: vi.fn((_s: string) => true),
+    notHeld: vi.fn((s: string) => new Error(`not held: ${s}`)),
     observe: vi.fn(opts.observe ?? (async () => true)),
-    listDevices: vi.fn(async () => [{ platform: opts.platform ?? 'ios', devices: [{ sessionId: 's1' }, { sessionId: 's2' }] }]),
+    listDevices: vi.fn(async () => [{ platform: opts.platform ?? 'ios', devices: [{ sessionId: 's1', name: 'iPhone A' }, { sessionId: 's2', name: 'iPhone B' }] }]),
     queryUITreeWithTurn: vi.fn(async () => ({ elements: screen })),
     queryUITree: vi.fn(async () => screen),
     reach: vi.fn(async (_s: string, targets: unknown[]) => targets.map(() => ({ state: 'unknown', reason: 'test' }))),
@@ -52,6 +55,7 @@ function harness(opts: { observe?: () => Promise<boolean>; platform?: string } =
     reconnectIfClosed: vi.fn(async () => {}),
     releasedByReconnect: vi.fn(() => undefined),
     activity: vi.fn(),
+    capturePhase: vi.fn(),
   }
   const handlers = new Map<string, Handler>()
   const server = { registerTool: (name: string, _config: unknown, handler: Handler) => { handlers.set(name, handler) } }
@@ -165,6 +169,32 @@ describe('MCP Flow Capture', () => {
 
   // CodeRabbit on #1258: an edited flow that types is replayed with run_flow, which refuses to type while a capture is
   // open, so the agent needs a way to end one; omitting `capture` still keeps it.
+  it('turns observation off on the device a new capture on another device replaces', async () => {
+    const h = harness()
+    await h.call('connect_device', { sessionId: 's1', capture: true })
+    await h.call('connect_device', { sessionId: 's2', capture: true })
+    expect(h.client.observe.mock.calls).toEqual([['s1', true], ['s1', false], ['s2', true]])
+    // Opened again on the same device, it stays armed.
+    await h.call('connect_device', { sessionId: 's2', capture: true })
+    expect(h.client.observe.mock.calls.at(-1)).toEqual(['s2', true])
+    expect(h.client.observe).toHaveBeenCalledTimes(4)
+  })
+
+  it('arms observation again when the agent comes back to the capture\'s device', async () => {
+    const h = harness()
+    await h.call('connect_device', { sessionId: 's1', capture: true })
+    await h.call('disconnect_device', { sessionId: 's1' })
+    await h.call('connect_device', { sessionId: 's1' })
+    expect(h.client.observe.mock.calls).toEqual([['s1', true], ['s1', true]])
+  })
+
+  it('does not arm observation on return when the device could not observe', async () => {
+    const h = harness({ observe: async () => false })
+    await h.call('connect_device', { sessionId: 's1', capture: true })
+    await h.call('connect_device', { sessionId: 's1' })
+    expect(h.client.observe).toHaveBeenCalledTimes(1)
+  })
+
   it('ends the open capture on capture: false, so run_flow types again, and keeps it when capture is omitted', async () => {
     const h = harness()
     await h.call('connect_device', { sessionId: 's1', capture: true })
@@ -246,6 +276,151 @@ describe('MCP Flow Capture', () => {
     const { body: passed } = await h.json('capture_flow', { sessionId: 's1', name: 'l', drop: [3] })
     expect(passed).toMatchObject({ verified: true, attempt: 2 })
     expect(passed['yaml']).toContain('dropped-after-verify-failure): #3')
+  })
+
+  // #1400: a Verify names each step to the session's watchers as run_flow does, so the replay is not read as the agent
+  // doing everything again.
+  it('names each step of a Verify to its watchers, without what is typed', async () => {
+    const h = harness()
+    await h.call('connect_device', { sessionId: 's1', capture: true })
+    await h.call('launch_app', { sessionId: 's1', buildId: 7 })
+    await h.call('tap', { sessionId: 's1', element: { id: 'login' } })
+    h.show([LOGIN, field({ identifier: 'email', secure: false })])
+    await h.call('type_text', { sessionId: 's1', text: 'qa@example.com' })
+    h.show([LOGIN, field({ identifier: 'password', secure: true })])
+    await h.call('type_text', { sessionId: 's1', text: 'hunter2' })
+    // Nothing the agent did is named: only a replay's steps are.
+    expect(h.client.activity).not.toHaveBeenCalled()
+
+    const { body } = await h.json('capture_flow', { sessionId: 's1', name: 'l', secrets: [{ step: 4, name: 'APP_PASSWORD' }] })
+    expect(body['verified']).toBe(true)
+    expect(h.client.activity.mock.calls).toEqual([
+      ['s1', 'Verify: reset the device'],
+      ['s1', 'step 1: clearState'],
+      ['s1', 'step 2: launchApp'],
+      ['s1', 'step 3: tapOn(id="login")'],
+      ['s1', 'step 4: inputText (14 chars)'],
+      ['s1', 'step 5: inputText (secret)'],
+    ])
+    expect(JSON.stringify(h.client.activity.mock.calls)).not.toMatch(/qa@example\.com|hunter2/)
+    // The reset is named before it is sent, so what it clears is shown under the Verify.
+    expect(h.client.activity.mock.invocationCallOrder[0]).toBeLessThan(h.client.runReset.mock.invocationCallOrder[0]!)
+  })
+
+  it('names the steps of a failed Verify up to the one that failed, and nothing of one refused before its reset', async () => {
+    const h = harness()
+    await h.call('connect_device', { sessionId: 's1', capture: true })
+    // No build launched while capturing: refused before any reset.
+    await h.call('tap', { sessionId: 's1', element: { id: 'login' } })
+    expect((await h.call('capture_flow', { sessionId: 's1', name: 'l' })).isError).toBe(true)
+    expect(h.client.activity).not.toHaveBeenCalled()
+    // A reset that failed was still sent, so it is named, and no step follows it.
+    await h.call('launch_app', { sessionId: 's1', buildId: 7 })
+    h.client.runReset.mockResolvedValueOnce({ done: [], failed: ['app-data'] } as never)
+    expect((await h.call('capture_flow', { sessionId: 's1', name: 'l' })).isError).toBe(true)
+    expect(h.client.activity.mock.calls.map((c) => c[1])).toEqual(['Verify: reset the device'])
+    h.client.activity.mockClear()
+
+    await h.call('tap', { sessionId: 's1', element: { id: 'login' } })
+    await h.call('tap', { sessionId: 's1', element: { id: 'forms' } })
+    // On the replay, the device refuses the first tap: the step after it never starts.
+    h.client.tap.mockImplementationOnce(async () => { throw new Error('Input failed (malformed)') })
+    const { body } = await h.json('capture_flow', { sessionId: 's1', name: 'l', from: 2 })
+    expect(body['verified']).toBe(false)
+    expect(h.client.activity.mock.calls.map((c) => c[1])).toEqual(['Verify: reset the device', 'step 1: clearState', 'step 2: launchApp', 'step 3: tapOn(id="login")'])
+  })
+
+  it('names a Verify\'s steps on the session it runs on, not the capture\'s', async () => {
+    const h = harness()
+    await h.call('connect_device', { sessionId: 's1', capture: true })
+    await h.call('launch_app', { sessionId: 's1', buildId: 7 })
+    await h.call('tap', { sessionId: 's1', element: { id: 'login' } })
+    expect((await h.json('capture_flow', { sessionId: 's2', name: 'l' })).body['verified']).toBe(true)
+    expect(h.client.activity.mock.calls.length).toBeGreaterThan(0)
+    expect(h.client.activity.mock.calls.every((c) => c[0] === 's2')).toBe(true)
+  })
+
+  // #1400 PR2: a Verify's start and end, so a watch page can tell it from the agent's own actions and offer its YAML.
+  describe('Verify phases on the watch page', () => {
+    const phases = (h: ReturnType<typeof harness>) => h.client.capturePhase.mock.calls as unknown as Array<[string, CapturePhase]>
+
+    it('opens a Verify before its reset and closes it with the YAML the agent gets', async () => {
+      const h = harness()
+      await h.call('connect_device', { sessionId: 's1', capture: true })
+      await h.call('launch_app', { sessionId: 's1', buildId: 7 })
+      await h.call('tap', { sessionId: 's1', element: { id: 'login' } })
+      expect(h.client.capturePhase).not.toHaveBeenCalled()
+      const { body } = await h.json('capture_flow', { sessionId: 's1', name: 'login' })
+      expect(body['verified']).toBe(true)
+      expect(phases(h)).toEqual([
+        ['s1', { kind: 'verify-start', attempt: 1, name: 'login' }],
+        ['s1', { kind: 'verify-end', attempt: 1, result: 'passed', yaml: body['yaml'] }],
+      ])
+      // Opened before the reset is named or sent, so the reset's row falls inside it.
+      expect(h.client.capturePhase.mock.invocationCallOrder[0]).toBeLessThan(h.client.activity.mock.invocationCallOrder[0]!)
+      expect(h.client.capturePhase.mock.invocationCallOrder[0]).toBeLessThan(h.client.runReset.mock.invocationCallOrder[0]!)
+    })
+
+    it('says nothing of a Verify refused before its reset, and closes one whose reset failed', async () => {
+      const h = harness()
+      await h.call('connect_device', { sessionId: 's1', capture: true })
+      await h.call('tap', { sessionId: 's1', element: { id: 'login' } })
+      expect((await h.call('capture_flow', { sessionId: 's1', name: 'l' })).isError).toBe(true)
+      expect(h.client.capturePhase).not.toHaveBeenCalled()
+      await h.call('launch_app', { sessionId: 's1', buildId: 7 })
+      h.client.runReset.mockResolvedValueOnce({ done: [], failed: ['app-data'] } as never)
+      expect((await h.call('capture_flow', { sessionId: 's1', name: 'l' })).isError).toBe(true)
+      expect(phases(h)).toEqual([
+        ['s1', { kind: 'verify-start', attempt: 1, name: 'l' }],
+        ['s1', { kind: 'verify-end', attempt: 1, result: 'failed', stage: 'reset', reason: 'the device\'s reset failed for app-data' }],
+      ])
+      // A failed reset is not a try in the result's count, so the next Verify carries the same number.
+      h.client.capturePhase.mockClear()
+      await h.json('capture_flow', { sessionId: 's1', name: 'l' })
+      expect(phases(h)[0]).toEqual(['s1', { kind: 'verify-start', attempt: 1, name: 'l' }])
+    })
+
+    it('names the failed step by its watch label, never what was typed into it', async () => {
+      const h = harness()
+      await h.call('connect_device', { sessionId: 's1', capture: true })
+      await h.call('launch_app', { sessionId: 's1', buildId: 7 })
+      await h.call('tap', { sessionId: 's1', element: { id: 'login' } })
+      h.show([LOGIN, field({ identifier: 'email', secure: false })])
+      await h.call('type_text', { sessionId: 's1', text: 'qa@example.com' })
+      h.client.typeText.mockImplementationOnce(async () => { throw new Error('could not type qa@example.com') })
+      const { body } = await h.json('capture_flow', { sessionId: 's1', name: 'l' })
+      expect(body['verified']).toBe(false)
+      expect(phases(h)[1]).toEqual(['s1', { kind: 'verify-end', attempt: 1, result: 'failed', stage: 'step', step: 4, reason: 'inputText (14 chars)' }])
+      expect(JSON.stringify(phases(h))).not.toContain('qa@example.com')
+    })
+
+    it('closes a Verify that threw, without the error\'s text', async () => {
+      const h = harness()
+      await h.call('connect_device', { sessionId: 's1', capture: true })
+      await h.call('launch_app', { sessionId: 's1', buildId: 7 })
+      await h.call('tap', { sessionId: 's1', element: { id: 'login' } })
+      h.client.runReset.mockRejectedValueOnce(new Error('socket closed while typing qa@example.com'))
+      expect((await h.call('capture_flow', { sessionId: 's1', name: 'l' })).isError).toBe(true)
+      expect(phases(h)).toEqual([
+        ['s1', { kind: 'verify-start', attempt: 1, name: 'l' }],
+        ['s1', { kind: 'verify-end', attempt: 1, result: 'failed', stage: 'error', reason: 'Verify stopped with an error' }],
+      ])
+    })
+
+    it('tells the capture\'s page too when the Verify runs on another device, naming it', async () => {
+      const h = harness()
+      await h.call('connect_device', { sessionId: 's1', capture: true })
+      await h.call('launch_app', { sessionId: 's1', buildId: 7 })
+      await h.call('tap', { sessionId: 's1', element: { id: 'login' } })
+      const { body } = await h.json('capture_flow', { sessionId: 's2', name: 'l' })
+      expect(body['verified']).toBe(true)
+      expect(phases(h)).toEqual([
+        ['s2', { kind: 'verify-start', attempt: 1, name: 'l' }],
+        ['s1', { kind: 'verify-start', attempt: 1, name: 'l', on: 'iPhone B' }],
+        ['s2', { kind: 'verify-end', attempt: 1, result: 'passed', yaml: body['yaml'] }],
+        ['s1', { kind: 'verify-end', attempt: 1, result: 'passed', yaml: body['yaml'], on: 'iPhone B' }],
+      ])
+    })
   })
 
   it('refuses a run_flow that types while capturing, and keeps one that passed as the agent\'s block', async () => {
@@ -507,5 +682,259 @@ describe('AgentCaptureRecorder', () => {
     expect(rec.expired).toBe(true)
     rec.hold()
     expect(rec.expired).toBe(false)
+  })
+})
+
+
+// #1402: an agent that joins a running device and skips boot_device starts no stream, so its watchers wait on a screen
+// that never comes. connect_device boots a running device whose screen is not streaming, and only that one.
+describe('connect_device and the device\'s screen', () => {
+  const listed = (status: string) => [{ platform: 'ios', devices: [{ sessionId: 's1', id: 'dev-1', name: 'iPhone A', status }] }]
+  const joined = (h: ReturnType<typeof harness>, streaming: boolean | undefined) =>
+    h.client.connectDevice.mockResolvedValue({ watchUrl: 'http://relay/watch', ...(streaming === undefined ? {} : { streaming }) } as never)
+
+  it('boots a running device whose screen is not streaming, briefly, and says nothing more', async () => {
+    const h = harness()
+    joined(h, false)
+    h.client.listDevices.mockResolvedValue(listed('booted') as never)
+    const { body } = await h.json('connect_device', { sessionId: 's1' })
+    expect(h.client.bootDevice).toHaveBeenCalledWith('s1', 'dev-1')
+    expect(body['watchNote']).toBeUndefined()
+  })
+
+  it('leaves a streaming device, an off one and an older relay\'s alone', async () => {
+    for (const [streaming, status] of [[true, 'booted'], [false, 'shutdown'], [undefined, 'booted']] as const) {
+      const h = harness()
+      joined(h, streaming)
+      h.client.listDevices.mockResolvedValue(listed(status) as never)
+      const { body } = await h.json('connect_device', { sessionId: 's1' })
+      expect(h.client.bootDevice).not.toHaveBeenCalled()
+      // An off device is the agent's to boot, and it is told why the watch page waits.
+      expect(body['watchNote'] !== undefined).toBe(streaming === false)
+    }
+  })
+
+  it('answers connected with a note when the boot is refused or runs out', async () => {
+    const h = harness()
+    joined(h, false)
+    h.client.listDevices.mockResolvedValue(listed('booted') as never)
+    h.client.bootDevice.mockRejectedValue(new Error('boot refused (memory-pressure): busy'))
+    const { res, body } = await h.json('connect_device', { sessionId: 's1' })
+    expect(res.isError).toBeFalsy()
+    expect(body['connected']).toBe(true)
+    expect(body['watchNote']).toMatch(/call boot_device.*boot refused/)
+  })
+
+  it('boots before a new capture arms observation and reads the screen it is made on', async () => {
+    const h = harness()
+    joined(h, false)
+    h.client.listDevices.mockResolvedValue(listed('booted') as never)
+    const order: string[] = []
+    h.client.bootDevice.mockImplementation(async () => { order.push('boot') })
+    h.client.observe.mockImplementation(async () => { order.push('observe'); return true })
+    h.client.chrome.mockImplementation(async () => { order.push('chrome'); return null })
+    await h.json('connect_device', { sessionId: 's1', capture: true })
+    expect(order).toEqual(['boot', 'observe', 'chrome'])
+  })
+
+  it('does not boot the device of the capture it comes back to', async () => {
+    const h = harness()
+    await h.json('connect_device', { sessionId: 's1', capture: true })
+    h.client.disconnectDevice('s1')
+    await h.call('disconnect_device', { sessionId: 's1' })
+    joined(h, false)
+    h.client.listDevices.mockResolvedValue(listed('booted') as never)
+    const { body } = await h.json('connect_device', { sessionId: 's1' })
+    expect(h.client.bootDevice).not.toHaveBeenCalled()
+    // Not told to boot it either: that would only move the boot one call later.
+    expect(body['watchNote']).toBeDefined()
+    expect(body['watchNote']).not.toMatch(/call boot_device/)
+  })
+
+  it('does not boot the device a Verify replays on, and boots another meanwhile', async () => {
+    const h = harness()
+    await h.call('connect_device', { sessionId: 's1', capture: true })
+    await h.call('launch_app', { sessionId: 's1', buildId: 7 })
+    await h.call('tap', { sessionId: 's1', element: { id: 'login' } })
+    let answer!: () => void
+    h.client.lookupBuild.mockImplementationOnce(() => new Promise((r) => { answer = () => r({ kind: 'found', bundleId: 'com.app', platform: 'ios' }) }) as never)
+    const verifying = h.call('capture_flow', { sessionId: 's2', name: 'l' })
+    await vi.waitFor(() => expect(answer).toBeDefined())
+    joined(h, false)
+    h.client.listDevices.mockResolvedValue([{ platform: 'ios', devices: ['s1', 's2', 's3'].map((id) => ({ sessionId: id, id: `dev-${id}`, status: 'booted' })) }] as never)
+    await h.json('connect_device', { sessionId: 's2' })
+    expect(h.client.bootDevice).not.toHaveBeenCalled()
+    await h.json('connect_device', { sessionId: 's3' })
+    expect(h.client.bootDevice).toHaveBeenCalledWith('s3', 'dev-s3')
+    answer()
+    await verifying
+  })
+
+  it('stops waiting for the boot after 30 s, and still connects', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    try {
+      const h = harness()
+      joined(h, false)
+      h.client.listDevices.mockResolvedValue(listed('booted') as never)
+      h.client.bootDevice.mockImplementation(() => new Promise(() => {}))
+      const res = h.json('connect_device', { sessionId: 's1' })
+      await vi.waitFor(() => expect(h.client.bootDevice).toHaveBeenCalled())
+      await vi.advanceTimersByTimeAsync(29_000)
+      let done = false
+      void res.then(() => { done = true })
+      await Promise.resolve()
+      expect(done).toBe(false)
+      await vi.advanceTimersByTimeAsync(1_000)
+      const { body } = await res
+      expect(body['connected']).toBe(true)
+      expect(body['watchNote']).toMatch(/taking longer than 30 s/)
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('fails the connect when the session went while the boot ran (CodeRabbit, #1411)', async () => {
+    const h = harness()
+    joined(h, false)
+    h.client.listDevices.mockResolvedValue(listed('booted') as never)
+    h.client.bootDevice.mockRejectedValue(new Error('This client left session s1 while the request was in flight.'))
+    h.client.holds.mockReturnValue(false)
+    const res = await h.call('connect_device', { sessionId: 's1' })
+    expect(res.isError).toBe(true)
+  })
+
+  it('does not boot a device whose Verify started while the listing was read (CodeRabbit, #1411)', async () => {
+    const h = harness()
+    await h.call('connect_device', { sessionId: 's1', capture: true })
+    await h.call('launch_app', { sessionId: 's1', buildId: 7 })
+    await h.call('tap', { sessionId: 's1', element: { id: 'login' } })
+    joined(h, false)
+    let list!: () => void
+    h.client.listDevices.mockImplementationOnce(() => new Promise((r) => { list = () => r(listed('booted').map((a) => ({ ...a, devices: [{ ...a.devices[0]!, sessionId: 's2', id: 'dev-2' }] }))) }) as never)
+    const connecting = h.json('connect_device', { sessionId: 's2' })
+    await vi.waitFor(() => expect(list).toBeDefined())
+    let answer!: () => void
+    h.client.lookupBuild.mockImplementationOnce(() => new Promise((r) => { answer = () => r({ kind: 'found', bundleId: 'com.app', platform: 'ios' }) }) as never)
+    const verifying = h.call('capture_flow', { sessionId: 's2', name: 'l' })
+    await vi.waitFor(() => expect(answer).toBeDefined())
+    list()
+    expect((await connecting).body['watchNote']).toBeDefined()
+    expect(h.client.bootDevice).not.toHaveBeenCalled()
+    answer()
+    await verifying
+  })
+
+  it('fails the connect when the session was left while the listing was read (CodeRabbit, #1411)', async () => {
+    const h = harness()
+    joined(h, false)
+    h.client.listDevices.mockResolvedValue(listed('booted') as never)
+    h.client.holds.mockReturnValue(false)
+    expect((await h.call('connect_device', { sessionId: 's1' })).isError).toBe(true)
+    expect(h.client.bootDevice).not.toHaveBeenCalled()
+  })
+
+  it('does not boot for a capture refused because a Verify runs elsewhere (CodeRabbit, #1411)', async () => {
+    const h = harness()
+    await h.call('connect_device', { sessionId: 's1', capture: true })
+    await h.call('launch_app', { sessionId: 's1', buildId: 7 })
+    await h.call('tap', { sessionId: 's1', element: { id: 'login' } })
+    let answer!: () => void
+    h.client.lookupBuild.mockImplementationOnce(() => new Promise((r) => { answer = () => r({ kind: 'found', bundleId: 'com.app', platform: 'ios' }) }) as never)
+    const verifying = h.call('capture_flow', { sessionId: 's1', name: 'l' })
+    await vi.waitFor(() => expect(answer).toBeDefined())
+    joined(h, false)
+    h.client.listDevices.mockResolvedValue([{ platform: 'ios', devices: [{ sessionId: 's2', id: 'dev-2', status: 'booted' }] }] as never)
+    expect((await h.call('connect_device', { sessionId: 's2', capture: true })).isError).toBe(true)
+    expect(h.client.bootDevice).not.toHaveBeenCalled()
+    answer()
+    await verifying
+  })
+
+  it('fails the connect when the listing was lost with the session (CodeRabbit, #1411)', async () => {
+    const h = harness()
+    joined(h, false)
+    h.client.listDevices.mockRejectedValue(new Error('WebSocket closed'))
+    h.client.holds.mockReturnValue(false)
+    expect((await h.call('connect_device', { sessionId: 's1' })).isError).toBe(true)
+  })
+
+  it('sends one boot when two connects start the same device\'s screen (CodeRabbit, #1411)', async () => {
+    const h = harness()
+    joined(h, false)
+    h.client.listDevices.mockResolvedValue(listed('booted') as never)
+    let booted!: () => void
+    h.client.bootDevice.mockImplementation(() => new Promise<void>((r) => { booted = r }))
+    const first = h.json('connect_device', { sessionId: 's1' })
+    await vi.waitFor(() => expect(booted).toBeDefined())
+    const second = h.json('connect_device', { sessionId: 's1' })
+    await new Promise((r) => setTimeout(r, 5))
+    booted()
+    expect((await first).body['watchNote']).toBeUndefined()
+    expect((await second).body['watchNote']).toBeUndefined()
+    expect(h.client.bootDevice).toHaveBeenCalledTimes(1)
+  })
+
+  it('fails the connect when the session was left during a listing that shows the device off (CodeRabbit, #1411)', async () => {
+    const h = harness()
+    joined(h, false)
+    h.client.listDevices.mockResolvedValue(listed('shutdown') as never)
+    h.client.holds.mockReturnValue(false)
+    expect((await h.call('connect_device', { sessionId: 's1' })).isError).toBe(true)
+  })
+
+  it('fails the connect with the relay\'s reason when it ended the session during the listing (CodeRabbit, #1411)', async () => {
+    const h = harness()
+    joined(h, false)
+    h.client.listDevices.mockResolvedValue([] as never)
+    h.client.holds.mockReturnValue(false)
+    h.client.notHeld.mockReturnValue(new Error('The relay ended session s1 (agent-disconnected).'))
+    const r = await h.call('connect_device', { sessionId: 's1' })
+    expect(r.isError).toBe(true)
+    expect(JSON.stringify(r.content)).toContain('agent-disconnected')
+  })
+
+  it('does not boot on a rejoin when a capture opened on the device during the listing (CodeRabbit, #1411)', async () => {
+    const h = harness()
+    joined(h, false)
+    let answer!: (v: unknown) => void
+    h.client.listDevices.mockImplementationOnce(() => new Promise((r) => { answer = r }) as never)
+    const rejoin = h.json('connect_device', { sessionId: 's1' })
+    await vi.waitFor(() => expect(answer).toBeDefined())
+    joined(h, true)
+    await h.call('connect_device', { sessionId: 's1', capture: true })
+    answer(listed('booted'))
+    expect((await rejoin).body['watchNote']).toBeDefined()
+    expect(h.client.bootDevice).not.toHaveBeenCalled()
+  })
+
+  it('makes a Verify wait for a boot that is starting its device\'s screen', async () => {
+    const h = harness()
+    await h.call('connect_device', { sessionId: 's1', capture: true })
+    await h.call('launch_app', { sessionId: 's1', buildId: 7 })
+    await h.call('tap', { sessionId: 's1', element: { id: 'login' } })
+    joined(h, false)
+    h.client.listDevices.mockResolvedValue([{ platform: 'ios', devices: [{ sessionId: 's2', id: 'dev-2', status: 'booted' }] }] as never)
+    let booted!: () => void
+    h.client.bootDevice.mockImplementation(() => new Promise<void>((r) => { booted = r }))
+    const connecting = h.json('connect_device', { sessionId: 's2' })
+    await vi.waitFor(() => expect(booted).toBeDefined())
+    const verifying = h.call('capture_flow', { sessionId: 's2', name: 'l' })
+    await new Promise((r) => setTimeout(r, 5))
+    expect(h.client.runReset).not.toHaveBeenCalled()
+    booted()
+    await connecting
+    expect(JSON.parse((await verifying).content[0]!.text!)['verified']).toBe(true)
+    expect(h.client.runReset).toHaveBeenCalledTimes(1)
+  })
+
+  it('boots nothing it cannot find, and says why the watch page waits', async () => {
+    const h = harness()
+    joined(h, false)
+    h.client.listDevices.mockRejectedValue(new Error('Request timed out'))
+    expect((await h.json('connect_device', { sessionId: 's1' })).body['watchNote']).toMatch(/call boot_device/)
+    // A session whose agent is away is left out of the listing, and the relay would refuse a boot there.
+    h.client.listDevices.mockResolvedValue([{ platform: 'ios', devices: [] }] as never)
+    expect((await h.json('connect_device', { sessionId: 's1' })).body['watchNote']).toMatch(/agent is not connected/)
+    expect(h.client.bootDevice).not.toHaveBeenCalled()
   })
 })

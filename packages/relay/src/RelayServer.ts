@@ -129,7 +129,7 @@ import type { BuildFileDirs } from './lib/buildDeletion.js'
 import { handleListApps, handleCreateApp, handleUpdateApp, handleDeleteApp, handleMergeApp, handleSplitApp } from './api/apps.js'
 import { handleDeviceFavourite, handlePutDevicePrefs, withDevicePrefs } from './api/devicePrefs.js'
 import { handleListWebhooks, handleCreateWebhook, handleUpdateWebhook, handleDeleteWebhook } from './api/webhooks.js'
-import { handleListComments, handleCreateComment, handleDeleteComment } from './api/comments.js'
+import { handleListComments, handleCreateComment, handleDeleteComment, sweepOrphanCommentAttachments } from './api/comments.js'
 import { handleListMembers, handleInvite, handleUpdateMember, handleDeleteMember } from './api/team.js'
 import { handleListTokens, handleCreateToken, handleRevokeToken } from './api/tokens.js'
 import { handleGetSettings, handleUpdateSettings } from './api/settings.js'
@@ -141,6 +141,26 @@ import { handleListAgents, handleGetAgentResources } from './api/agents.js'
 import { handleDropSnapshot, handleGetSnapshot, handleGetThumbnail, handlePause, handlePutThumbnail, handleTakeSnapshot, handleUpdatePreferences } from './api/captures.js'
 import { CaptureStore, FIELD_READ_TIMEOUT_MS, type FieldRead, type Holder } from './capture/CaptureStore.js'
 import { FlowCapturePreference } from './capture/preference.js'
+
+/**
+ * `fs.existsSync` with the same answer, asked asynchronously.
+ *
+ * The static and upload paths used the synchronous call, once for the file and twice more when
+ * the precompressed siblings were probed. Every request paid for it, and the cost is the event
+ * loop standing still for the length of the call — the one thing a server serving a dashboard
+ * must not do while other requests are in flight.
+ *
+ * A path that cannot be stat-ed is "not there", not an error: the file is simply not on disk,
+ * and the caller answers that with a 404.
+ */
+async function fileExists(filePath: string): Promise<boolean> {
+  try {
+    await fs.promises.stat(filePath)
+    return true
+  } catch {
+    return false
+  }
+}
 
 const MIME_TYPES: Record<string, string> = {
   '.html': 'text/html',
@@ -549,7 +569,7 @@ export class RelayServer {
     errorType: PendingErrorType
   }>()
 
-  constructor(private readonly options: { port: number; publicDir?: string; uploadsDir?: string; idleTimeoutMs?: number; wsBackpressureBytes?: number; screenshotTimeoutMs?: number; uiTreeTimeoutMs?: number; trustedProxies?: string[]; corsOrigins?: string[]; tls?: { cert: string; key: string }; agentGraceMs?: number; pendingBootTtlMs?: number; bootGate?: Partial<GateTiming>; evictionGraceMs?: number; tunnel?: TunnelRuntime; tunnelPort?: number; launchDefaults?: LaunchDefaults }) {
+  constructor(private readonly options: { port: number; listenHost?: string; publicDir?: string; uploadsDir?: string; idleTimeoutMs?: number; wsBackpressureBytes?: number; screenshotTimeoutMs?: number; uiTreeTimeoutMs?: number; trustedProxies?: string[]; corsOrigins?: string[]; tls?: { cert: string; key: string }; agentGraceMs?: number; pendingBootTtlMs?: number; bootGate?: Partial<GateTiming>; evictionGraceMs?: number; tunnel?: TunnelRuntime; tunnelPort?: number; launchDefaults?: LaunchDefaults }) {
     // 0 on both sides is two ephemeral ports, which is what the tests ask for.
     if (options.tunnelPort !== undefined && options.tunnelPort !== 0 && options.tunnelPort === options.port) {
       throw new Error(`The tunnel port (${options.tunnelPort}) must differ from the relay port. Set TAPFLOW_TUNNEL_PORT to another port.`)
@@ -560,9 +580,8 @@ export class RelayServer {
     // itself may take up to 10s before it errors out.
     this.uiTreeTimeoutMs = options.uiTreeTimeoutMs ?? 15_000
     this.corsAllowed = new Set(options.corsOrigins ?? [])
-    // Constructor option first, then env. It cannot be env-only: `IDLE_TIMEOUT_MS` is read at module
-    // load, which is why no test can set it, and the tests that need a different window here run in
-    // the same process as the default.
+    // Constructor option first, then env. The tests that need a different window here run in the
+    // same process as the default, so they pass the option rather than changing the env.
     // Validated, not just parsed, and blank treated as unset rather than as a number. Three ways
     // this silently switches the feature off if read naively: `parseInt('15s')` is 15 — and the
     // documented default reads "15000 (15 s)", so that is the typo the docs invite; a non-numeric
@@ -685,7 +704,7 @@ export class RelayServer {
     // comments
     this.router.get('/api/v1/comments', handleListComments)
     this.router.post('/api/v1/comments', (req, res) => handleCreateComment(req, res, u))
-    this.router.delete('/api/v1/comments/:id', handleDeleteComment)
+    this.router.delete('/api/v1/comments/:id', (req, res, params) => handleDeleteComment(req, res, params, u))
 
     // team
     this.router.get('/api/v1/team/members', handleListMembers)
@@ -824,6 +843,8 @@ export class RelayServer {
     }
     // Before the first purge or write: no write in flight survived the last process.
     releaseStaleVideoReservations()
+    // Here and never on the daily tick: a comment's file is written before its row (see the function).
+    sweepOrphanCommentAttachments(this.uploadsDir)
     purgeBuildsAndRuns()
     this.purgeBuildsTimer = setInterval(purgeBuildsAndRuns, 24 * 60 * 60 * 1000)
     this.purgeBuildsTimer.unref()
@@ -855,7 +876,14 @@ export class RelayServer {
       })
       // Bind dual-stack (IPv4 + IPv6). A bare listen(port) binds IPv6-only on some
       // macOS/node setups, so LAN agents connecting over IPv4 (ws://<ipv4>:port) time out.
-      this.httpServer.listen({ port: this.options.port, host: '::', ipv6Only: false }, () => resolve())
+      // `listenHost` is for tests: on macOS another process may still bind 127.0.0.1 on a port held
+      // dual-stack, and then takes every connection to 127.0.0.1 (a stray 404 from someone else's server).
+      // A relay bound to 127.0.0.1 itself makes that second bind fail with EADDRINUSE.
+      const { listenHost } = this.options
+      this.httpServer.listen(
+        listenHost ? { port: this.options.port, host: listenHost } : { port: this.options.port, host: '::', ipv6Only: false },
+        () => resolve(),
+      )
     }).then(() => this.listenTunnel())
   }
 
@@ -1761,6 +1789,16 @@ export class RelayServer {
         if (session && label && this.ownsSession(ws, session)) this.tellWatchersAction(session.id, { kind: 'label', label })
         break
       }
+      case 'session:capture-phase': {
+        // An MCP Verify's start and end (#1400), for watchers only, and stored nowhere. Only from a holder that joined
+        // as `mcp`: a passed end offers a YAML as replayed, and a dashboard or flow-runner holder never replays one.
+        // Like a label, its content is the sender's word; the YAML is logged nowhere.
+        const session = this.sessions.get(msg.sessionId)
+        if (session && session.holderKind === 'mcp' && this.ownsSession(ws, session)) {
+          this.tellWatchers(session.id, { type: 'watch:capture-phase', sessionId: session.id, at: Date.now(), phase: msg.phase })
+        }
+        break
+      }
       case 'watch:start':      this.handleWatchStart(ws, msg); break
       // Unanswered, like `session:leave`: nobody waits on it, and closing the socket does the same.
       case 'watch:stop': {
@@ -2271,7 +2309,7 @@ export class RelayServer {
         // An `off` from the holder is kept even while its agent is away: the agent coming back must not be armed again
         // for a capture its client ended (pre-PR review).
         const held = this.sessions.get(msg.sessionId)
-        if (!target.ok && !msg.payload.on && held?.observe && this.ownsSession(ws, held)) held.observe = undefined
+        if (!target.ok && !msg.payload.on && held?.observe && this.ownsSession(ws, held)) this.setObserve(held, undefined)
         if (!target.ok || target.session.holderKind !== 'mcp' || target.session.owner === null) {
           this.sendTo(ws, {
             type: 'capture:observe-error', sessionId: msg.sessionId, requestId: msg.requestId,
@@ -2286,9 +2324,9 @@ export class RelayServer {
           // Armed again by the same holder keeps the touches it sent: their observations may still be on the way. Not
           // armed for an agent that cannot take it: its boots would then observe after `observing: false` said they
           // would not, and nothing would turn it off (pre-PR review).
-          if (session.observe?.owner !== owner) session.observe = { owner, sent: [] }
+          if (session.observe?.owner !== owner) this.setObserve(session, { owner, sent: [] })
         } else {
-          session.observe = undefined
+          this.setObserve(session, undefined)
         }
         if (observing) {
           session.agentSocket.send(JSON.stringify(msg))
@@ -3261,7 +3299,9 @@ export class RelayServer {
     // deliberately instead of inferring anything from a timeout.
     this.sendTo(ws, {
       type: 'session:joined', sessionId: msg.sessionId, capabilities: session.agentCapabilities ?? [],
-      ...(isAiClientKind(msg.clientKind) ? this.watchUrlField(msg.sessionId) : {}),
+      // `readySent` is the stream's own readiness (#440), and an agent that went away took its stream with it even
+      // while that flag waits for the rebind to lower it.
+      ...(isAiClientKind(msg.clientKind) ? { ...this.watchUrlField(msg.sessionId), streaming: session.readySent && !agentAway } : {}),
     })
     // Who holds it decides whether the app is watched at all (`syncAppLogWatch`).
     this.syncAppLogWatch(session)
@@ -3354,7 +3394,7 @@ export class RelayServer {
     if (this.sessions.addWatcher(session.id, ws, session.owner) === 'full') {
       return refuse('watchers-full', 'This session already has as many watchers as it allows.')
     }
-    this.sendTo(ws, { type: 'watch:started', sessionId: session.id })
+    this.sendTo(ws, { type: 'watch:started', sessionId: session.id, capturing: session.observe !== undefined })
     // The same replay a re-joining viewer gets, for the same reason: a watch can begin mid-session.
     if (session.agentSocket.readyState !== WebSocket.OPEN) {
       this.sendTo(ws, { type: 'session:agent-away', sessionId: session.id })
@@ -4359,11 +4399,22 @@ export class RelayServer {
     this.sendTo(session.browserSocket, { type: 'capture:observation', sessionId: session.id, requestId, ...what })
   }
 
+  /** Arms or disarms observation, and tells the session's watchers when that opens or closes a capture (#1400): their
+   *  page sets the holder's actions apart as Test only while one is open. Nothing is kept for them; a watch that starts
+   *  later reads `session.observe` in `watch:started`. */
+  private setObserve(session: Session, observe: Session['observe']): void {
+    const was = session.observe !== undefined
+    session.observe = observe
+    if (was !== (observe !== undefined)) {
+      this.tellWatchers(session.id, { type: 'watch:capturing', sessionId: session.id, capturing: observe !== undefined })
+    }
+  }
+
   /** The armed MCP holder is gone (it left, its socket closed, someone else joined, the session went): observation is
    *  turned off on the device, since app accessibility stays on otherwise, and nothing more is passed on (L6a). */
   private disarmObserve(session: Session): void {
     if (!session.observe) return
-    session.observe = undefined
+    this.setObserve(session, undefined)
     if (hasCapability(session.agentCapabilities, 'capture-observe') && session.agentSocket.readyState === WebSocket.OPEN) {
       this.sendTo(session.agentSocket, { type: 'capture:observe', sessionId: session.id, requestId: randomUUID(), payload: { on: false } })
       if (session.bootArmed) session.bootArmed.said = false
@@ -4525,7 +4576,7 @@ export class RelayServer {
         if (!res.headersSent) json(res, 500, { error: 'Internal server error' })
         return
       }
-      this.serveUpload(req, res)
+      await this.serveUpload(req, res)
       return
     }
 
@@ -4533,8 +4584,17 @@ export class RelayServer {
     const handled = await this.router.handle(req, res)
     if (handled) return
 
+    // An unmatched /api/ request is a client mistake, not a page. The SPA fallback below answers with the
+    // dashboard's index.html and a 200, so a script calling a misspelled or removed endpoint sees success and
+    // an HTML body instead of a 404 (#1363). A path that exists with another method lands here too: the router
+    // only matches a route by method, so this answers it 404 rather than 405.
+    if (url === '/api' || url.startsWith('/api/')) {
+      json(res, 404, { error: 'Not found' })
+      return
+    }
+
     // SPA static fallback
-    this.serveStatic(req, res)
+    await this.serveStatic(req, res)
   }
 
   /**
@@ -4585,16 +4645,23 @@ export class RelayServer {
     rs.pipe(res)
   }
 
-  private serveUpload(req: http.IncomingMessage, res: http.ServerResponse): void {
+  private async serveUpload(req: http.IncomingMessage, res: http.ServerResponse): Promise<void> {
     const urlPath = (req.url ?? '/').split('?')[0]
     const filePath = path.join(this.uploadsDir, urlPath.replace('/uploads/', ''))
     const resolved = path.resolve(filePath)
     if (!resolved.startsWith(path.resolve(this.uploadsDir) + path.sep)) {
       res.writeHead(403); res.end('Forbidden'); return
     }
-    if (!fs.existsSync(filePath)) {
+    if (!await fileExists(filePath)) {
       res.writeHead(404); res.end('Not found'); return
     }
+    // **The client may already be gone.** The `res.on('close', ...)` listener below is what keeps
+    // the read stream from holding its descriptor open when the connection goes — but a connection
+    // that closed *during* the `await` above has already fired its `close` event, so a listener
+    // registered afterwards never runs. The read stream is then the only thing left holding the
+    // file, which is exactly what that listener exists to prevent. The response is gone either
+    // way, so there is nothing left to stream to: stop before the stream is opened.
+    if (res.destroyed) return
     const contentType = MIME_TYPES[path.extname(filePath)] ?? 'application/octet-stream'
     res.writeHead(200, { 'Content-Type': contentType })
     // Same leak as `handleBuildDownload` above, and the same one line closes it.
@@ -4604,7 +4671,7 @@ export class RelayServer {
     rs.pipe(res)
   }
 
-  private serveStatic(req: http.IncomingMessage, res: http.ServerResponse): void {
+  private async serveStatic(req: http.IncomingMessage, res: http.ServerResponse): Promise<void> {
     const urlPath = (req.url ?? '/').split('?')[0]
     let filePath = path.join(this.publicDir, urlPath === '/' ? '/index.html' : urlPath)
 
@@ -4619,17 +4686,20 @@ export class RelayServer {
     }
 
     // Next.js static export: try exact path, then path/index.html (trailingSlash)
-    if (!fs.existsSync(filePath)) {
+    let exists = await fileExists(filePath)
+    if (!exists) {
       const withIndex = path.join(filePath, 'index.html')
-      if (fs.existsSync(withIndex)) {
+      if (await fileExists(withIndex)) {
         filePath = withIndex
+        exists = true
       } else {
         // SPA fallback → index.html
         filePath = path.join(this.publicDir, 'index.html')
+        exists = await fileExists(filePath)
       }
     }
 
-    if (!fs.existsSync(filePath)) {
+    if (!exists) {
       res.writeHead(404); res.end('Not found'); return
     }
 
@@ -4683,8 +4753,20 @@ export class RelayServer {
     // to make cheaper. Set it always, and ask the filesystem only about codings that could be served.
     headers['Vary'] = 'Accept-Encoding'
 
-    const hasBr = brQ > 0 && fs.existsSync(filePath + '.br')
-    const hasGz = gzQ > 0 && fs.existsSync(filePath + '.gz')
+    // Both siblings are asked at once: they are independent filesystem calls, and one round trip
+    // is cheaper than two in sequence on the path that serves every asset.
+    const [hasBr, hasGz] = await Promise.all([
+      brQ > 0 ? fileExists(filePath + '.br') : false,
+      gzQ > 0 ? fileExists(filePath + '.gz') : false,
+    ])
+
+    // **The client may already be gone.** The last `await` above is the last point at which the
+    // connection can go quiet, and a connection that closed during it has already fired its
+    // `close` event. The `res.on('close', ...)` listener registered further down would therefore
+    // never run, and the read stream would be the only thing left holding the file — which is
+    // exactly what that listener exists to prevent. The response is gone either way, so there is
+    // nothing left to stream to: stop before the stream is opened.
+    if (res.destroyed) return
 
     let servePath = filePath
     if (brQ > 0 && hasBr && (gzQ <= 0 || !hasGz || brQ >= gzQ)) {

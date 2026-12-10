@@ -4,8 +4,9 @@ import os from 'os'
 import path from 'path'
 import type { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js'
 import { fromFramePoint, toFramePoint, type InterfaceTurn } from '@tapflowio/protocol/screen'
+import type { CapturePhase } from '@tapflowio/protocol'
 import { createHash } from 'crypto'
-import { EnvironmentStepError, isEligible, missingSecret, missingSecretMessage, parseFlow, reachTargetOf, refusedFlow, runFlow, unavailableButton, unavailableButtonMessage, viewportOf, type FlowDriver, type FlowResult } from '@tapflowio/flow-runner'
+import { EnvironmentStepError, activityLabel, isEligible, missingSecret, missingSecretMessage, parseFlow, reachTargetOf, refusedFlow, runFlow, unavailableButton, unavailableButtonMessage, viewportOf, type FlowDriver, type FlowResult, type EngineOptions } from '@tapflowio/flow-runner'
 import { agentFlow, agentSteps, type AgentStep } from '@tapflowio/flow-runner/browser'
 import { SessionEndedError, SessionLeftError, type TapflowClient } from './client.js'
 import { AgentCaptureRecorder, KEEP_AFTER_RELEASE_MS, recordingDriver } from './capture.js'
@@ -46,6 +47,13 @@ const ELEMENT_WAIT_S = 5
  * through `type_text`, which reads the field first and keeps a password out of the file (CodeRabbit, #1248).
  */
 const CAPTURE_KEYS = new Set(['Enter', 'Return', 'Backspace', 'Delete', 'Escape', 'Tab', 'ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight', 'Home', 'End', 'PageUp', 'PageDown'])
+/** The largest YAML a Verify's end carries to watchers, in UTF-16 units: the relay's own cap (`CAPTURE_YAML_MAX` in
+ *  protocol's validate entry, which this package does not import). Past it the end says `yamlOmitted` instead. */
+const CAPTURE_YAML_MAX = 256 * 1024
+
+/** The first row a Verify shows its watchers: the reset it starts with. */
+const VERIFY_RESET_LABEL = 'Verify: reset the device'
+
 const CAPTURE_KEY_REFUSAL = 'while a capture is open, only keys that type no character are pressed; type text with type_text, so the capture can tell a password from plain text'
 
 function toEnvironmentError(e: unknown): unknown {
@@ -182,12 +190,86 @@ export function makeFlowDriver(client: TapflowClient, sessionId: string, buildId
 
 /** The platform of the agent holding `sessionId`, or undefined when the listing does not say — then nothing is
  *  checked against the platform, as before. */
+/** What to call a session's device on another session's watch page; the session id when the relay cannot say. */
+async function deviceNameOf(client: TapflowClient, sessionId: string): Promise<string> {
+  try {
+    const agents = await client.listDevices()
+    return agents.flatMap((a) => a.devices).find((d) => d.sessionId === sessionId)?.name ?? sessionId
+  } catch {
+    return sessionId
+  }
+}
+
 async function platformOf(client: TapflowClient, sessionId: string): Promise<string | undefined> {
   try {
     const agents = await client.listDevices()
     return agents.find((a) => a.devices.some((d) => d.sessionId === sessionId))?.platform
   } catch {
     return undefined
+  }
+}
+
+/** What `connect_device` says when the device's screen is not streaming and it did not start it. */
+const WATCH_WAITS = 'The watch page shows the device only once it is booted: call boot_device, even on a device that is already running.'
+/** Where connect_device chose not to boot: telling the agent to would only move the boot one call later. */
+const WATCH_WAITS_CAPTURE = 'The watch page shows this device once it is booted again; it was not booted now, so as not to restart it under an open capture or a Verify.'
+const WATCH_WAITS_AWAY = 'The device\'s agent is not connected, so its screen cannot start: call boot_device once the agent is back.'
+/** How long connect_device waits for that boot: a booted device answers in seconds, and a tool call held longer may be
+ *  cut off by the MCP host with the session already joined. Only this call stops waiting: the boot's own waiter keeps
+ *  boot_device's deadline, so a late answer still lands where it belongs, and a later boot_device takes the boot over. */
+const RUNNING_BOOT_DEADLINE_MS = 30_000
+
+/**
+ * Starts the screen of a device the agent found running (#1402). The stream starts on a boot, and an agent that joins a
+ * running device and skips boot_device (as the guide used to say) never sends one, so its watchers wait on a screen
+ * that will not come. A boot of a running device restarts its stream and helpers and starts nothing (IOSAgent's
+ * `cold` check, AndroidAgent's `launched`), and the relay charges it to nobody (`settleLastBoot`). An off device is
+ * left off: booting one spends the Mac's memory, which stays the agent's call. As far as the relay knows, that is: its
+ * status is a snapshot from the agent's register, so a device quit outside tapflow since then reads as running, and this
+ * boot starts it, charged as warm (as an explicit boot_device on it is). Returns what to tell the agent, if anything.
+ */
+async function startRunningScreen(
+  client: TapflowClient, sessionId: string, mayBoot: () => boolean, starting: Map<string, Promise<unknown>>,
+): Promise<string | undefined> {
+  // A device started outside tapflow since the agent registered reads as off here, and the agent is told to boot it.
+  let listed: Awaited<ReturnType<TapflowClient['listDevices']>>
+  try {
+    listed = await client.listDevices()
+  } catch (e) {
+    // A listing lost with the socket took the session with it.
+    if (!client.holds(sessionId)) throw e
+    return WATCH_WAITS
+  }
+  // Asked again after the listing's await, before any answer: a disconnect_device or the relay's session:terminated may
+  // have come meanwhile, and a session left or ended is no connection, with or without a note.
+  if (!client.holds(sessionId)) throw client.notHeld(sessionId)
+  const device = listed.flatMap((a) => a.devices).find((d) => d.sessionId === sessionId)
+  // The listing leaves out a session whose agent is away, and the relay refuses a boot there with `agent offline`.
+  if (device === undefined) return WATCH_WAITS_AWAY
+  if (device.status !== 'booted') return WATCH_WAITS
+  // Asked again after the listing's await, synchronously before the boot is sent: a capture may have opened on this
+  // device, or a Verify started, meanwhile.
+  if (!mayBoot()) return WATCH_WAITS_CAPTURE
+  // One boot per device at a time: a second connect_device waits on the first's rather than superseding it, so a Verify
+  // that waits for the boot in the map (capture_flow, before its reset) waits for the only one the agent is running.
+  let boot = starting.get(sessionId)
+  if (boot === undefined) {
+    const sent = client.bootDevice(sessionId, device.id)
+    boot = sent
+    starting.set(sessionId, sent)
+    void sent.then(() => undefined, () => undefined).then(() => { if (starting.get(sessionId) === sent) starting.delete(sessionId) })
+  }
+  let timer: NodeJS.Timeout | undefined
+  const out = new Promise<'out'>((resolve) => { timer = setTimeout(() => resolve('out'), RUNNING_BOOT_DEADLINE_MS) })
+  try {
+    if (await Promise.race([boot, out]) === 'out') return `${WATCH_WAITS} Starting its screen is taking longer than ${RUNNING_BOOT_DEADLINE_MS / 1000} s.`
+    return undefined
+  } catch (e) {
+    // A session this client no longer holds is not a connection with a note: it is no connection.
+    if (e instanceof SessionEndedError || !client.holds(sessionId)) throw e
+    return `${WATCH_WAITS} Starting its screen did not finish: ${(e as Error).message}`
+  } finally {
+    clearTimeout(timer)
   }
 }
 
@@ -257,6 +339,8 @@ export function registerTools(server: McpServer, client: TapflowClient): void {
   /** The device a Verify is resetting and replaying on, which can be another than the capture's (same platform). Held by
    *  the tools rather than the recorder: a recorder replaced mid-Verify would carry no trace of it (CodeRabbit, #1248). */
   let verifyingOn: string | undefined
+  /** Boots connect_device sent to start a running device's screen, until they answer (#1402). */
+  const startingScreen = new Map<string, Promise<unknown>>()
   // Listened to from the first capture on: a server nobody captures with pays nothing per message.
   let listening = false
   const listen = () => {
@@ -272,6 +356,10 @@ export function registerTools(server: McpServer, client: TapflowClient): void {
   }
   /** Whether a capture is open on this session, recording or in its own Verify: what keeps typed text out of results. */
   const captured = (sessionId: string): boolean => currentCapture()?.sessionId === sessionId
+  /** Each step of a replay as it starts, for whoever watches the session it runs on (A2): `run_flow`'s and a Verify's,
+   *  named alike and without anything it types (`activityLabel`), so a Verify is not read as the agent acting again. */
+  const stepsToWatchers = (sessionId: string): NonNullable<EngineOptions['onStep']> =>
+    (mark) => { if (mark.phase === 'start' && mark.label) client.activity(sessionId, `step ${mark.index + 1}: ${mark.label}`) }
   /** The capture recording this session's actions now: open, on this session, and not in its own Verify. */
   const recording = (sessionId: string): AgentCaptureRecorder | null => {
     const c = currentCapture()
@@ -431,15 +519,30 @@ export function registerTools(server: McpServer, client: TapflowClient): void {
     },
     async ({ sessionId, capture: open }) => {
       try {
-        const { watchUrl } = await client.connectDevice(sessionId)
+        const { watchUrl, streaming } = await client.connectDevice(sessionId)
+        // Before the capture's observation and chrome below: a boot clears the chrome and re-arms observation. Not on a
+        // return to an open capture's device, where a boot restarts the observer and helpers mid-recording, nor on the
+        // device a Verify is replaying on.
+        const back = open === undefined && currentCapture()?.sessionId === sessionId
+        const watchNote = streaming !== false ? undefined
+          : back || verifyingOn === sessionId ? WATCH_WAITS_CAPTURE
+          // A new capture is refused below while any Verify runs, and a boot for it would restart the device for nothing.
+          // An ordinary rejoin asks `back` again: an overlapping capture-opening call may have published its recorder here.
+          : await startRunningScreen(client, sessionId, () => verifyingOn !== sessionId && !(open && verifyingOn !== undefined)
+            && !(open === undefined && currentCapture()?.sessionId === sessionId), startingScreen)
+        const watch = watchNote ? { watchNote } : {}
         if (open) {
           // On any device: a recorder replacing the one being verified would let a second capture_flow reset and replay
           // beside it (CodeRabbit, #1248).
           if (verifyingOn !== undefined) {
             return err(`connect_device: a capture is being verified on ${verifyingOn} — wait for capture_flow to answer, then open a new one`)
           }
-          // A new capture drops the one before, whatever device it was on: it holds what was typed.
+          // A new capture drops the one before, whatever device it was on: it holds what was typed. On another device its
+          // observation is turned off too, or that device's watchers would go on being told a capture is open there
+          // (#1400); one that expired was let go, and the relay disarmed it as the holder left.
+          const before = capture
           capture = null
+          if (before && before.sessionId !== sessionId) await client.observe(before.sessionId, false).catch(() => false)
           listen()
           clearTimeout(dropTimer)
           const platform = await platformOf(client, sessionId)
@@ -457,7 +560,7 @@ export function registerTools(server: McpServer, client: TapflowClient): void {
           const note = observing
             ? 'Touches by coordinates are named by what they hit; on iOS, only in an app started after this (launch_app with arguments, or a fresh install).'
             : `This device's touches cannot be observed${why ? ` (${why})` : ' (an older relay or agent)'}: a tap by coordinates is named by the tree you read before it, or kept as a point.`
-          return ok(JSON.stringify({ connected: true, sessionId, watchUrl, capture: { open: true, observing, note } }))
+          return ok(JSON.stringify({ connected: true, sessionId, watchUrl, ...watch, capture: { open: true, observing, note } }))
         }
         // `capture: false` ends the open capture: what it held (typed text included) goes, and run_flow types again — an
         // edited flow is replayed this way (CodeRabbit, #1258). Never while a Verify of it runs.
@@ -469,14 +572,18 @@ export function registerTools(server: McpServer, client: TapflowClient): void {
             clearTimeout(dropTimer)
             await client.observe(c.sessionId, false).catch(() => false)
           }
-          return ok(JSON.stringify({ connected: true, sessionId, watchUrl, capture: { open: false, ended: c !== null } }))
+          return ok(JSON.stringify({ connected: true, sessionId, watchUrl, ...watch, capture: { open: false, ended: c !== null } }))
         }
         // Back on the capture's device: it is held again, so the hour after a release starts over at the next.
         if (currentCapture()?.sessionId === sessionId) {
           capture!.hold()
           clearTimeout(dropTimer)
+          // The relay disarmed observation as this holder left or its socket dropped: arm it again, so a touch is named by
+          // what it hit and the device's watchers are told a capture is open (#1400). The same holder arming twice is no
+          // change there.
+          if (capture!.observing) await client.observe(sessionId, true).catch(() => false)
         }
-        return ok(JSON.stringify({ connected: true, sessionId, watchUrl }))
+        return ok(JSON.stringify({ connected: true, sessionId, watchUrl, ...watch }))
       } catch (e) {
         return err(`connect_device failed: ${(e as Error).message}`)
       }
@@ -673,9 +780,8 @@ export function registerTools(server: McpServer, client: TapflowClient): void {
         const driver = rec ? recordingDriver(base, rec) : base
         // The block's time is its start: a tree it reads is after it, not the screen after the step before it.
         const blockAt = Date.now()
-        // Each step as it starts, for whoever watches this session (A2); named without anything it types.
         const result = await runFlow(parsed, driver, {
-          onStep: (mark) => { if (mark.phase === 'start' && mark.label) client.activity(sessionId, `step ${mark.index + 1}: ${mark.label}`) },
+          onStep: stepsToWatchers(sessionId),
           ...(platform !== undefined ? { platform } : {}),
         })
         if (rec) {
@@ -777,6 +883,16 @@ export function registerTools(server: McpServer, client: TapflowClient): void {
       // beside this one (CodeRabbit, #1248). Nothing the agent does meanwhile is recorded, nor anything the Verify sends.
       c.verifying = true
       verifyingOn = sessionId
+      // Watchers are told where the Verify is once it is past every refusal (#1400): on the session it replays on, and
+      // on the capture's when that is another, since that is the page the person was given. Every start gets an end,
+      // here or in `finally`; one lost with the socket is closed by the page itself.
+      let tell: ((phase: CapturePhase) => void) | undefined
+      let ended = false
+      const end = (outcome: Omit<Extract<CapturePhase, { kind: 'verify-end' }>, 'kind' | 'attempt' | 'on'>, attempt: number) => {
+        ended = true
+        tell?.({ kind: 'verify-end', attempt, ...outcome })
+      }
+      let attempt = c.attempts + 1
       try {
         const platform = await platformOf(client, sessionId)
         if (c.platform !== undefined && platform !== undefined && platform !== c.platform) {
@@ -802,10 +918,26 @@ export function registerTools(server: McpServer, client: TapflowClient): void {
         if (c.buildId === undefined && made.flow.steps.some((st) => st.type === 'launchApp')) {
           return err('capture_flow: the flow launches the app, and no build was launched while capturing — launch it with launch_app first, so Verify knows which')
         }
+        // Numbered as the result will be. A reset that fails is not a try in the result's count, so the next start shows
+        // the same number again: what the agent is told and what its watchers see stay the same.
+        attempt = c.attempts + 1
+        const on = sessionId === c.sessionId ? undefined : await deviceNameOf(client, sessionId)
+        const captureSession = c.sessionId
+        tell = (phase) => {
+          client.capturePhase(sessionId, phase)
+          if (on !== undefined) client.capturePhase(captureSession, { ...phase, on })
+        }
+        tell({ kind: 'verify-start', attempt, name })
+        // Named before it starts, so its watchers see the reset's clear-state under the Verify rather than under whatever
+        // the agent did last. An older relay drops the phases, and this label is then the Verify's only mark.
+        client.activity(sessionId, VERIFY_RESET_LABEL)
+        // A boot connect_device sent to start this device's screen would abandon a reset sent under it.
+        await startingScreen.get(sessionId)?.catch(() => undefined)
         const reset = await client.runReset(sessionId, appId ? [appId] : [])
         // A reset that left something (Android's `pm clear` timing out reports `app-data` failed) may leave a sign-in a
         // replay passes on: not a start a CI run gets (CodeRabbit, #1248).
         if (reset?.failed.length) {
+          end({ result: 'failed', stage: 'reset', reason: `the device's reset failed for ${reset.failed.join(', ')}` }, attempt)
           return err(`capture_flow: the device's reset failed for ${reset.failed.join(', ')}, so the flow was not verified — try again, or reboot the device`)
         }
         if (reset === undefined && appId) await client.clearState(sessionId, appId)
@@ -813,13 +945,20 @@ export function registerTools(server: McpServer, client: TapflowClient): void {
         const result = await runFlow(
           { name, ...(appId ? { appId } : {}), ...(made.flow.viewport ? { viewport: made.flow.viewport } : {}), steps: made.flow.steps },
           makeFlowDriver(client, sessionId, c.buildId),
-          { secrets: made.flow.secrets, ...(platform !== undefined ? { platform } : {}) },
+          { secrets: made.flow.secrets, onStep: stepsToWatchers(sessionId), ...(platform !== undefined ? { platform } : {}) },
         )
         const resetNote = reset ? {} : { resetNote: appId ? 'The device\'s agent cannot reset it as a run does: only the app\'s data was cleared.' : 'The device\'s agent cannot reset it as a run does, and nothing was reset.' }
         if (result.status === 'passed') {
+          const yaml = made.flow.yaml
+          end({ result: 'passed', ...(yaml.length <= CAPTURE_YAML_MAX ? { yaml } : { yamlOmitted: 'too-large' as const }) }, attempt)
           return ok(JSON.stringify({ verified: true, attempt: c.attempts, ...resetNote, notes: made.flow.notes, yaml: made.flow.yaml }))
         }
         const failed = result.steps.find((s) => s.status === 'failed')
+        const failedStep = failed ? made.flow.steps[failed.index] : undefined
+        // The step as watchers already saw it named, never `failed.name` or the message, which can carry what was typed.
+        end(failed && failedStep
+          ? { result: 'failed', stage: 'step', step: failed.index + 1, reason: activityLabel(failedStep) + (result.failureKind === 'environment' ? ' (the device or session, not the app)' : '') }
+          : { result: 'failed', stage: 'error', reason: 'the replay stopped before a step failed' }, attempt)
         const k = failed ? made.flow.origins[failed.index] : null
         if (k) c.failedBefore.add(k)
         return ok(JSON.stringify({
@@ -832,6 +971,8 @@ export function registerTools(server: McpServer, client: TapflowClient): void {
       } catch (e) {
         return err(`capture_flow failed: ${(e as Error).message}`)
       } finally {
+        // The error's own text stays out: it can name a selector or a value a watcher is not shown.
+        if (!ended) end({ result: 'failed', stage: 'error', reason: 'Verify stopped with an error' }, attempt)
         c.take()
         c.verifying = false
         verifyingOn = undefined

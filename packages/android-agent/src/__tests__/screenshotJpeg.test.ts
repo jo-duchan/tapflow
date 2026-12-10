@@ -2,7 +2,7 @@ import { describe, it, expect } from 'vitest'
 import { existsSync, promises as fs } from 'fs'
 import path from 'path'
 import { deflateSync } from 'zlib'
-import { toJpeg, withoutLeadingText, type RunFile } from '../screenshotJpeg.js'
+import { isPng, toJpeg, withoutLeadingText, type RunFile } from '../screenshotJpeg.js'
 
 const PNG_SIG = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a])
 
@@ -30,6 +30,18 @@ describe('withoutLeadingText', () => {
     expect(withoutLeadingText(shot)).toBe(shot)
     const text = Buffer.from('no image here')
     expect(withoutLeadingText(text)).toBe(text)
+  })
+})
+
+describe('isPng', () => {
+  // The reader's own question: are these bytes an image?
+  it('tells an image from text that holds none', () => {
+    const shot = png()
+    expect(isPng(shot)).toBe(true)
+    // The PNG is there, but not at the front: the text is still ahead of it.
+    expect(isPng(Buffer.concat([Buffer.from('[Warning] …\n'), shot]))).toBe(false)
+    expect(isPng(Buffer.from('no image here'))).toBe(false)
+    expect(isPng(Buffer.alloc(0))).toBe(false)
   })
 })
 

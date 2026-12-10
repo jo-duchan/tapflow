@@ -1,6 +1,6 @@
 // `protect-main` requires a status check named `ci`. A matrix job cannot carry that name — it
-// reports per-leg contexts (`test (22)`, `test (24)`) and never a plain `ci` — so the matrix lives
-// in `test` and a `ci` job aggregates it.
+// reports per-leg contexts (`test (22, scripts)`, `test (24, dashboard)`) and never a plain `ci` —
+// so the matrix lives in `test` and a `ci` job aggregates it.
 //
 // That trade has a cost worth guarding. Before it, adding a job to ci.yml meant registering the new
 // context on the ruleset by hand, and forgetting was visible: the check simply was not required.
@@ -54,6 +54,24 @@ describe('every CI job is behind the required `ci` aggregate', () => {
       (j) => j !== 'ci' && !SEPARATELY_REQUIRED.includes(j) && !needs.includes(j),
     )
     expect(uncovered).toEqual([])
+  })
+
+  it('`ci` asserts the result of every job it needs, not only lists it', () => {
+    // `needs` alone makes `ci` wait for a job, not fail with it: under `if: always()` a red job in
+    // `needs` with no assertion leaves `ci` green. The case above checks the list; this one checks
+    // that each entry has a line of its own that is exactly `[ "${{ needs.J.result }}" = "success" ]`,
+    // in the dot or the index form. Anchored and scoped to the `ci` job, because a loose match was
+    // satisfied by `… ] || true`, by a comment, and by the same text in the `changeset` job below.
+    // The two path-gated jobs assert through a conditional instead; the two cases below own them.
+    const start = CI.indexOf('\n  ci:')
+    const block = CI.slice(start, CI.indexOf('\n  changeset:', start))
+    const PATH_GATED = ['test-swift', 'docs']
+    const unasserted = ciNeeds(CI).filter((j) => {
+      if (PATH_GATED.includes(j)) return false
+      const ref = `\\$\\{\\{ needs(?:\\.${j}|\\['${j}'\\])\\.result \\}\\}`
+      return !new RegExp(`^ *\\[ "${ref}" = "success" \\]$`, 'm').test(block)
+    })
+    expect(unasserted).toEqual([])
   })
 
   it('`ci` runs even when what it gates failed, and asserts the result', () => {

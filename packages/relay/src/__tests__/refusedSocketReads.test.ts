@@ -48,7 +48,7 @@ describe('a refused WebSocket', () => {
     tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'tapflow-refused-reads-'))
     initDb(path.join(tmpDir, 'test.db'))
     // The tunnel port: nothing arriving there counts as local, so a socket with no credential is refused.
-    server = new RelayServer({ port: 0, tunnelPort: 0 })
+    server = new RelayServer({ port: 0, listenHost: '127.0.0.1', tunnelPort: 0 })
     await server.start()
     tunnelPort = (server.tunnelAddress() as net.AddressInfo).port
   })

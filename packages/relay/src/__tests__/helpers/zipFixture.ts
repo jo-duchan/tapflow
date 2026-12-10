@@ -92,13 +92,14 @@ export function writeZipFixture(zipPath: string, entries: readonly ZipFixtureEnt
   return zipPath
 }
 
-export function makeAppZip(tmpDir: string, appName: string, plistXml: string): string {
+/** `binary` is the app's executable; the default is a bare Mach-O magic, which the simulator-slice check cannot read and so skips. */
+export function makeAppZip(tmpDir: string, appName: string, plistXml: string, binary: Buffer = Buffer.from([0xcf, 0xfa, 0xed, 0xfe])): string {
   const zipPath = path.join(tmpDir, `${appName}.app.zip`)
   return writeZipFixture(zipPath, [
     // This explicit, apparently empty directory entry is load-bearing: production
     // findAppDirInZip relies on unzip -l output containing a line ending in .app/.
     { name: `${appName}.app/` },
     { name: `${appName}.app/Info.plist`, data: plistXml },
-    { name: `${appName}.app/${appName}`, data: Buffer.from([0xcf, 0xfa, 0xed, 0xfe]) },
+    { name: `${appName}.app/${appName}`, data: binary },
   ])
 }

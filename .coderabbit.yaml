@@ -18,3 +18,19 @@ reviews:
     - "!docs/.vitepress/theme/tapflow-*.json"
     - "!internal/**"
     - "!docs/public/**"
+    # Records of past harness evaluations: what was measured then, not text to keep current.
+    - "!.claude/skills/write-docs/evals/results/**"
+  path_instructions:
+    - path: "docs/**/*.md"
+      instructions: |
+        Review as an editor for the page's reader, not as a rule checker. The standard is docs/AGENTS.md ("문서 작성 원칙").
+        Report only what changes what a reader does or relies on:
+        - a claim that the source contradicts or does not support (cite the file:line under packages/; if you cannot, say the claim is unverified rather than asserting it is wrong),
+        - a missing condition, limit or platform difference that would lead a reader to the wrong action,
+        - a guarantee stated where the product only instructs or tries (an AI agent following its guidance is not a guarantee),
+        - a broken link or anchor, or EN and KO pages that state different facts.
+        Do not report: wording or tone preferences, sentence length, a caveat that would not change what the reader does, an edge case that the page leaves to a reference page on purpose, or a rewrite of a correct sentence. Each added sentence costs the reader attention, so suggest the smallest change, and do not ask for every exception to be listed.
+        For docs/ko/**, judge the Korean as Korean written from scratch. Do not ask it to follow English sentence structure; ask only that facts, conditions and strengths (must, can, only, by default) match the English page.
+    - path: ".claude/skills/write-docs/**"
+      instructions: |
+        Contributor tooling for writing docs. Check that rules, cases (cases.md), briefs and scripts agree with each other and with docs/AGENTS.md, and that scripts and tests behave as their comments say. Do not review the Korean prose in these files for style.

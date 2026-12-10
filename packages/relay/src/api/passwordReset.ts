@@ -10,6 +10,7 @@ import type { AuthChange } from '../lib/connectionAuth.js'
 import { config, type TapflowConfig } from '../lib/config.js'
 import { buildInviteBaseUrl, forTeammates, resolvePublicBaseUrl, type TunnelRuntime } from '../lib/publicUrl.js'
 import { SYNTHETIC_EMAIL_DOMAIN } from '../lib/email.js'
+import { hashToken } from '../lib/tokenHash.js'
 
 const logger = createLogger('relay:password-reset')
 const INSECURE_RESET_LINK_WARNING =
@@ -49,7 +50,8 @@ export async function issuePasswordReset(
 
   db.transaction(() => {
     db.prepare("UPDATE password_reset_tokens SET used_at = datetime('now') WHERE user_id = ? AND used_at IS NULL").run(userId)
-    db.prepare('INSERT INTO password_reset_tokens (user_id, token, expires_at) VALUES (?, ?, ?)').run(userId, token, expiresAt)
+    // sha256(token), as for an invitation: the row must not be a bearer value (#1378).
+    db.prepare('INSERT INTO password_reset_tokens (user_id, token, expires_at) VALUES (?, ?, ?)').run(userId, hashToken(token), expiresAt)
   })()
 
   // A member invited without an email has a made-up `@tapflow.local` address. An SMTP server may well
@@ -77,7 +79,7 @@ export function handleVerifyReset(req: http.IncomingMessage, res: http.ServerRes
   const row = db.prepare(`
     SELECT id FROM password_reset_tokens
     WHERE token = ? AND used_at IS NULL AND datetime(expires_at) > datetime('now')
-  `).get(token) as { id: number } | undefined
+  `).get(hashToken(token)) as { id: number } | undefined
 
   if (!row) return json(res, 410, { error: 'Token expired or not found' })
   json(res, 200, { ok: true })
@@ -96,7 +98,7 @@ export async function handleDoReset(
   const row = db.prepare(`
     SELECT id, user_id FROM password_reset_tokens
     WHERE token = ? AND used_at IS NULL AND datetime(expires_at) > datetime('now')
-  `).get(body.token) as { id: number; user_id: number } | undefined
+  `).get(hashToken(body.token)) as { id: number; user_id: number } | undefined
 
   if (!row) return json(res, 410, { error: 'Token expired or not found' })
 
@@ -128,7 +130,7 @@ export async function handleSendMemberReset(
   if (!auth) return
 
   const db = getDb()
-  const member = db.prepare('SELECT id FROM users WHERE id = ?').get(params.id) as { id: number } | undefined
+  const member = db.prepare('SELECT id FROM users WHERE id = ? AND placeholder = 0').get(params.id) as { id: number } | undefined
   if (!member) return json(res, 404, { error: 'Member not found' })
 
   const issued = await issuePasswordReset(member.id, tunnel)

@@ -13,16 +13,24 @@ jobs:
       contents: write
       id-token: write
     steps:
-      - uses: actions/checkout@v4
+      # No persisted credentials: install and build run dependency scripts, and a `contents: write`
+      # token in `.git/config` would be readable by every one of them. The single step that pushes
+      # (docs-production, last) authenticates for that push alone.
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           fetch-depth: 0
+          persist-credentials: false
 
-      - uses: pnpm/action-setup@v4
+      - uses: pnpm/action-setup@fc06bc1257f339d1d5d8b3a19a8cae5388b55320 # v5.0.0
 
-      - uses: actions/setup-node@v4
-        with:
+      # v4 caches only when `cache:` is set (v5 added caching by default; re-check on that bump).
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with: # zizmor: ignore[cache-poisoning]
           node-version-file: .nvmrc   # single source for "what we run"; the floor lives in engines
-          cache: pnpm
+          # No `cache: pnpm`. This job publishes to npm with provenance, and a dependency store
+          # restored from the Actions cache is one that some earlier run wrote — so a poisoned
+          # entry would ship inside a signed release. A cold install costs about a minute per
+          # release; the cache saved nothing worth that.
           registry-url: https://registry.npmjs.org
 
       # Pin npm: npm@12.0.0 broke provenance signing under trusted publishing
@@ -41,11 +49,11 @@ jobs:
       # it keeps the literal workspace:* and ships an uninstallable tarball.
       - name: Publish packages
         id: publish
+        # No `GITHUB_TOKEN` here: changesets never reads it (npm auth is OIDC, `id-token: write`),
+        # and any publish lifecycle script a package gains would inherit a write token from it.
         run: pnpm changeset publish --no-git-tag
-        env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
 
-      - uses: softprops/action-gh-release@v2
+      - uses: softprops/action-gh-release@3bb12739c298aeb8a4eeaf626c5b8d85266b0e65 # v2.6.2
         with:
           generate_release_notes: true
           # Tags with a prerelease identifier (e.g. v0.8.0-next.1) are marked as
@@ -64,6 +72,8 @@ jobs:
       # Hotfix procedure: CONTRIBUTING.md, "Docs follow releases".
       - name: Point docs-production at this release
         if: ${{ !cancelled() && steps.publish.outcome == 'success' }}
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           # The branch is read before the tags, so a run that moves it after this point makes this
           # push a non-fast-forward. No parent only on the first release, when the branch does not
@@ -76,5 +86,9 @@ jobs:
           echo "$decision"
           if [ "$decision" = move ]; then
             commit=$(node scripts/docs-production.mjs --commit "$GITHUB_REF_NAME" $parent)
+            # The fetches above need no token (public repository); only this push does. Same header
+            # `actions/checkout` would have persisted, set here instead of for the whole job.
+            git config --local http.https://github.com/.extraheader \
+              "AUTHORIZATION: basic $(printf 'x-access-token:%s' "$GH_TOKEN" | base64 -w0)"
             git push origin "$commit:refs/heads/docs-production"
           fi

@@ -99,6 +99,44 @@ heavy layout) would paste the restored contents and the input would still answer
 guard, so a write that fails after the device took it is put back too, and a sentinel a `clipboard:read` gave up
 restoring is not put back.
 
+### Typing checks the field, because iOS 27 refuses a late paste (#1398)
+
+On iOS 27 the first `input:type` after an app launched answered done with the field empty, 6 of 6 cold trials (Mac
+mini, Xcode 27.1, iOS 27.0). Diagnosed on the device, in order: restoring the pasteboard was not it (the field stayed
+empty with the restore off and the text still on the pasteboard), and a lost first key was not it (a key sent first
+changed nothing). `pasted`'s log names the cause: the app's first focus on a field keeps its main thread busy for
+1-12 s while its keyboard scene comes up, the chord is handled that late, and the app's first paste needs a fresh
+authentication — `AuthMessageAuthentic` then `AuthenticationMessageTooOld`, "Operation not authorized". Every later
+paste in that process passes without the check, which is why the second type always landed. `simctl privacy` has no
+pasteboard service, and granting one would hide the prompt the app shows real users anyway.
+
+So `pasteAndConfirm` (`pasteConfirm.ts`) reads the field through the app observer before and after the chord. **The
+check is what makes typing correct; the wait only makes it succeed more often:**
+- **Before the chord**, a silent app is waited for, up to `APP_READY_WAIT_MS` (4 s; the app answered after 1.0-3.5 s,
+  once 11.8 s). With the wait, the first type landed 5 of 5 when the app answered within it. An app that answered
+  nothing, before the chord or after it, is not waited for again until it answers or is launched again
+  (`pasteGaveUp`), or every type into an app started before the observer was named would spend the wait. One that
+  answered while its paste was watched is observed, and stays waited for.
+- **After the chord**, a readable field must change within `PASTE_CONFIRM_MS`, or the input fails with "could not
+  confirm". When the app was silent before the chord, the text is looked for instead, since there is no value to compare,
+  and that can be wrong both ways: a field that reformats what is typed reads as not landed, and one that already held
+  the text reads as landed. An app silent after the chord fails too, whether or not it answered before it (twice in
+  twelve trials the app stayed busy that long and the field was empty). A field that already held exactly the text is
+  left unchecked when it does not change: a capture replay's `replace` selects all and pastes, so a paste that landed
+  changes nothing there. A secure field, no focus, or an app not in front is left unchecked and answers done.
+- **The chord is sent once.** A paste handled late still lands (2.6 s after the chord, measured), so a second chord
+  could type the text twice. What to do after "could not confirm" is the caller's: the MCP server's instructions say to
+  read before repeating.
+- **The budget is the clients'.** mcp-server and flow-runner wait 15 s for a type. Each window can overrun by one read,
+  and a silent read costs its 1.5 s deadline plus a `launchctl` check, so the two windows take about 9-11 s at worst,
+  plus the pasteboard calls. On a loaded host a client can time out first and report its own timeout.
+- **An unconfirmed type travels as `input:type-error` with no reason**, which flow-runner reads as a refusal
+  (`channel-unavailable`). A capture's replay then sends a key-recorded step's keys, which types the text twice if the
+  paste lands late, and an MCP capture records the step as refused. Not fixed here.
+
+A paste that lands needs no settle time before the restore: the app has read the pasteboard. `PASTE_SETTLE_MS` (the section above) is
+for the unchecked cases.
+
 ### The keyboard language a device was left in (#1134)
 
 A device keeps the keyboard language a tester switched to — Caps Lock switches it on a device with two keyboards —
@@ -465,6 +503,21 @@ observer answers in the runner's own shapes, so `toKeyboardState` and `toFocused
   accessibility element and nearest button it hit (identifier, label — never a text input's — traits, frame), or only
   the surface for the keyboard, a web view or Flutter. The agent pairs each with the gesture it delivered (point and
   time, both on this Mac) and sends `capture:touched`, only to a relay that asked (`touchObservations` on the boot, or its `capture:observe`).
+  **The time is when the touch happened (`down`), not when the app got it (`at`).** `down` is `UITouch.timestamp` (the
+  HID event's) carried onto the realtime clock; it lands within 5 ms of the agent's own down (MacBook iOS 26.5 and Mac
+  mini iOS 27.0, #1296). `at` is 2–25 ms later for most touches, but **a process's first touch reached the app 67–203 ms
+  late** on a loaded iOS 27.0, after the down of a second tap 150 ms behind it at the same spot. By `at` that report is
+  the second tap's, so a report goes only to the gesture whose down is nearest its `down` — among gestures begun before
+  the app got it, since one begun after cannot have caused it; the agent notes its down just before writing it, so it is
+  never after the app's — and the agent waits up to
+  1.5 s after the lift for it (`TOUCH_REPORT_WAIT_MS`). A `down` more than 1.5 s before `at` is trusted only if it
+  agrees (within 30 ms) with a gesture's: an app stalled that long, not a clock misread. **A report with no usable `down`** (an app process started with
+  an older observer keeps it until relaunched) is paired by `at`, unless two gestures at its point began before it with
+  neither yet paired: `at` cannot tell the first's late report from the second's own, so it is dropped and every gesture
+  but the newest (whose own report may still come) counts as settled — left open, they would make every later report
+  at that point doubtful, and a burst of taps would name nothing.
+  Reports are judged in the order the app got them, and one with a single possible gesture claims it first. The verdict
+  below still matches by `at`, which names the touch.
   **Cost, measured on Food Truck (iOS 26.5):** the hit test is the cost — 10–30 ms the first time on a screen, 3–5 ms
   after — so one is run 0.7 s after a touch lifts and after the app becomes active, when nothing moves (a touch cancels
   it), and the touch-down's own costs under 5.5 ms; the file is written off the main queue. Frame-count comparisons over

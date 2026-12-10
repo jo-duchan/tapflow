@@ -3,7 +3,7 @@
 // One folder, so the videos are easy to find, to size up, and to move somewhere else later if the
 // repository outgrows them. **Only the location is enforced.** Size (about 2 MB a clip), silence,
 // 5–15 s, one action per clip and a poster image are recommendations in
-// `.claude/commands/write-docs.md` §6: the intro and setup videos run long by nature, and a check
+// `.claude/skills/write-docs/references/pages.md` "미디어": the intro and setup videos run long by nature, and a check
 // that had to exempt both would be a list of exceptions rather than a rule.
 //
 // Images are not covered. `docs/public/demo-thumbnail.png` stays at the root on purpose:

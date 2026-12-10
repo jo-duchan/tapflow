@@ -133,11 +133,6 @@ const agent = (agentName: string, resources?: AgentResources): SessionInfo => ({
   agentName, platform: 'ios', capabilities: [], admission: { booting: false, overloaded: false, memoryRefuses: [] }, devices: [], resources,
 })
 
-it('names the resource history tabs Time range', async () => {
-  await mount()
-  expect(screen.getByRole('tablist', { name: 'Time range' })).toBeInTheDocument()
-})
-
 describe('the history refreshes without the chart going blank', () => {
   it('polls on the cadence chosen for each range', () => {
     // The relay writes a row a minute, so polling faster re-fetches identical data; the long ranges
@@ -429,5 +424,12 @@ describe('what moving the history to TanStack Query had to keep (#845)', () => {
     await flush()
     expect(screen.getByRole('heading', { level: 2, name: 'studio-mac' })).toBeInTheDocument()
     expect(resourceCalls.every((c) => c.startsWith('studio-mac:'))).toBe(true)
+  })
+})
+
+describe('the range tabs', () => {
+  it('are named Time range', async () => {
+    await mount()
+    expect(screen.getByRole('tablist', { name: 'Time range' })).toBeInTheDocument()
   })
 })

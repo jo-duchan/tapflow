@@ -11,6 +11,7 @@ import type { LaunchOptions, ReachResult, ReachTarget } from '@tapflowio/protoco
 import { hasLaunchOptions } from '@tapflowio/protocol/launch'
 import { androidLaunchExtras, shellQuote } from './launchExtras.js'
 import { parseKeyguard } from './postures.js'
+import { isPng, withoutLeadingText } from './screenshotJpeg.js'
 
 const logger = createLogger('android-agent:adb-wrapper')
 
@@ -667,7 +668,9 @@ export class AdbWrapper {
 
   async openUrl(serial: string, url: string): Promise<void> {
     // Bounded on the host like the launch (`hostBound`): a cut call whose intent went out still opened the link.
-    const args = ['-s', serial, 'shell', 'am', 'start', '-a', 'android.intent.action.VIEW', '-d', url]
+    // `adb shell` joins its arguments and the device shell parses them again, so the URL is quoted for that shell:
+    // an unquoted `&` backgrounds the command and cuts the URL (#1307).
+    const args = ['-s', serial, 'shell', 'am', 'start', '-a', 'android.intent.action.VIEW', '-d', shellQuote(url)]
     try {
       await (this.runner.execBounded?.(hostBound(AM_START_WAIT_SEC), ...args) ?? this.runner.exec(...args))
     } catch (e) {
@@ -675,8 +678,26 @@ export class AdbWrapper {
     }
   }
 
+  /**
+   * The screen as a PNG.
+   *
+   * On a device with several displays, `screencap -p` writes a warning ahead of the PNG (#1118), so the
+   * bytes are not an image. The warning is cut here, where the bytes are read, so that every consumer gets
+   * a PNG — the MCP reply, the relay's screenshot endpoint and the platform-neutral `DeviceAgent.screenshot()`
+   * alike. Bytes with no picture behind the warning are refused: they are not an image, and handing them out
+   * would leave every consumer with a broken one. Which display was captured is still the device's choice;
+   * pinning it is a separate change (#1118).
+   */
   async screenshot(serial: string): Promise<Buffer> {
-    return this.runner.execBinary('-s', serial, 'exec-out', 'screencap', '-p')
+    const shot = await this.runner.execBinary('-s', serial, 'exec-out', 'screencap', '-p')
+    const png = withoutLeadingText(shot)
+    if (!isPng(png)) {
+      const said = png.subarray(0, 160).toString('utf8').replace(/\s+/g, ' ').trim()
+      throw new PlatformError(
+        `screencap returned no image on ${serial}: ${png.length} bytes, no PNG signature${said ? ` — "${said}"` : ''}`,
+      )
+    }
+    return png
   }
 
   /**

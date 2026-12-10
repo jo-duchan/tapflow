@@ -868,8 +868,9 @@ async function settleMatch(driver: FlowDriver, sel: Selector, tree: UIElement[],
 }
 
 /**
- * Whether one of `matches` is fully in view: the device reaches it at its centre. `true` where the device cannot judge,
- * since a frame in from the screen's edge is then all there is to go on — which is how it stopped before reach.
+ * Whether one of `matches` is in view: the device reaches it at its centre. That is not the whole of it in view: one
+ * cut off at an edge, whose centre is still on screen and uncovered, is reached too. `true` where the device cannot
+ * judge, since a frame in from the screen's edge is then all there is to go on — which is how it stopped before reach.
  */
 async function inView(driver: FlowDriver, matches: UIElement[]): Promise<boolean> {
   if (!driver.reach) return true
@@ -897,7 +898,9 @@ function scrolledShape(tree: UIElement[]): string {
  * Drag the way `scroll` swipes until an element matching `sel` is on screen. How far a fling goes differs from run to
  * run (its length depends on its speed and the platform), so a flow that means "the row is now in view" says that
  * rather than a number of swipes; and the search steps are drags, held still before the lift, so none carries the
- * list past the element between two reads. Reads before the first swipe, so an element already in view costs none. At the
+ * list past the element between two reads. Reads before the first swipe, so an element already in view costs none. Along
+ * the way a match is taken once it is clear of the edge the list scrolls in from and the device reaches it at its
+ * centre, so one cut off at the other edge is taken too. At the
  * end of the list — three gestures that moved nothing (`progress`) — a match on screen is taken, cut or not, where the
  * device reaches it at its centre; none, or a covered one, fails as the product's, as does the selector's timeout.
  *

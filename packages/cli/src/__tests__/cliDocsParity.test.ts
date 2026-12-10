@@ -143,7 +143,9 @@ function parity(cli: CAC, markdown: string): { undocumented: string[]; nonexiste
 }
 
 describe.each(Object.entries(DOCS))('docs/%s cli.md matches the registered CLI', (_locale, file) => {
-  const markdown = readFileSync(file, 'utf8')
+  // A Windows checkout with core.autocrlf=true has CRLF here, and the `^…$` line patterns below
+  // would miss every line that ends in `\r`. Normalized so the test reads the same text on any host.
+  const markdown = readFileSync(file, 'utf8').replace(/\r\n/g, '\n')
 
   it('documents every command and flag, and nothing the CLI lacks', () => {
     const cli = createCli()
@@ -152,11 +154,11 @@ describe.each(Object.entries(DOCS))('docs/%s cli.md matches the registered CLI',
     // 18 and 27 since `token set` / `token status` (2026-10-14): one command, so its shared `--relay` counts once;
     // 29 since `flow run --include-tags` / `--exclude-tags` (2026-10-23); 30 since `flow run --admission-timeout`, 32 since
     // `--service-tier` / `--keep` (2026-10-23); 33 since `flow run --no-reset` (2026-10-24); 35 since `--parallel` / `--platform` (2026-10-25);
-    // 36 since `flow run --secret` (2026-11-08).
+    // 36 since `flow run --secret` (2026-11-08); 19 and 40 since `flow import` and its `--from` / `--out` / `--env` / `--overwrite`.
     const code = codeSurface(cli)
-    expect(code.invocations.size).toBe(18)
-    expect([...code.flags.values()].reduce((n, s) => n + s.size, 0)).toBe(36)
-    expect(docSurface(markdown).invocations.size).toBe(18)
+    expect(code.invocations.size).toBe(19)
+    expect([...code.flags.values()].reduce((n, s) => n + s.size, 0)).toBe(40)
+    expect(docSurface(markdown).invocations.size).toBe(19)
 
     expect(parity(cli, markdown)).toEqual({ undocumented: [], nonexistent: [] })
   })

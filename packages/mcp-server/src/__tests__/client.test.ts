@@ -112,6 +112,19 @@ describe('TapflowClient', () => {
     await relay.close()
   })
 
+  // #1400: the relay drops a phase past its bounds whole, and a lost end leaves the Verify running on every watch page.
+  describe('capturePhase', () => {
+    it('cuts a name, a device and a reason to the relay\'s bounds rather than losing the frame', async () => {
+      client.capturePhase('sess-1', { kind: 'verify-start', attempt: 1, name: 'n'.repeat(300), on: 'd'.repeat(300) })
+      const start = await waitForMessage(relay, 'session:capture-phase')
+      expect(start['phase']).toMatchObject({ kind: 'verify-start', name: 'n'.repeat(200), on: 'd'.repeat(200) })
+      client.capturePhase('sess-1', { kind: 'verify-end', attempt: 1, result: 'failed', stage: 'step', step: 2, reason: '가'.repeat(600) })
+      await settle(relay, client)
+      const end = relay.sentMessages().filter((m) => m['type'] === 'session:capture-phase').at(-1)!
+      expect(end['phase']).toMatchObject({ kind: 'verify-end', step: 2, reason: '가'.repeat(500) })
+    })
+  })
+
   describe('listDevices', () => {
     it('sends agents:list and returns sessions from agents:listed', async () => {
       const sessions = [{ agentName: 'MyMac', devices: [{ id: 'dev-1', name: 'iPhone', sessionId: 'sess-1', platform: 'ios', status: 'shutdown', busy: false }] }]
@@ -152,6 +165,28 @@ describe('TapflowClient', () => {
         watchUrl: 'https://relay.example.test/automation/sessions/sess-1',
       }), 10)
       expect(await client.connectDevice('sess-1')).toEqual({ watchUrl: 'https://relay.example.test/automation/sessions/sess-1' })
+    })
+
+    it('holds a joined session only while its socket is open (CodeRabbit, #1411)', async () => {
+      setTimeout(() => relay.send({ type: 'session:joined', sessionId: 'sess-1', capabilities: [] }), 10)
+      await client.connectDevice('sess-1')
+      expect(client.holds('sess-1')).toBe(true)
+      ;(client as unknown as { ws: { close: () => void } }).ws.close()
+      await vi.waitFor(() => expect(client.holds('sess-1')).toBe(false))
+    })
+
+    it('does not hold a session the relay ended, and says why (CodeRabbit, #1411)', async () => {
+      setTimeout(() => relay.send({ type: 'session:joined', sessionId: 'sess-1', capabilities: [] }), 10)
+      await client.connectDevice('sess-1')
+      relay.send({ type: 'session:terminated', sessionId: 'sess-1', reason: 'agent-disconnected' })
+      await vi.waitFor(() => expect(client.holds('sess-1')).toBe(false))
+      expect(client.notHeld('sess-1')).toBeInstanceOf(SessionEndedError)
+      expect(client.notHeld('sess-1').message).toContain('agent-disconnected')
+    })
+
+    it('passes on whether the relay says the device is streaming', async () => {
+      setTimeout(() => relay.send({ type: 'session:joined', sessionId: 'sess-1', capabilities: [], streaming: false }), 10)
+      expect((await client.connectDevice('sess-1')).streaming).toBe(false)
     })
 
     // The relay sends a link only when it knows an address teammates can open. Without one, the address this

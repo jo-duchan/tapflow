@@ -1,69 +1,62 @@
 ---
 title: Builds & uploads
-description: iOS upload errors (.ipa vs .app.zip), INSTALL_FAILED_NO_MATCHING_ABIS on Apple Silicon, and an APK that shows as Unversioned or merges into the wrong app.
+description: "Why the relay refused an upload and what to change, an iOS build that uploads but does not open, an app that fails to install with INSTALL_FAILED_NO_MATCHING_ABIS, and an APK that shows as Unversioned."
 ---
 
 # Builds & uploads
 
-Fixes for a build upload that fails, or an uploaded build that lands on the wrong app.
+Fixes for a build upload the relay refuses, a build that uploads but does not install, and an APK that shows as **Unversioned**. How to upload from CI is in [Upload from CI](/operate/ci-distribution).
 
-## iOS build upload errors
+## The relay refused the upload {#ios-build-upload-errors}
 
-### `400` error on upload
+<a id="_400-error-on-upload"></a>
 
-| Cause | Fix |
-|-------|-----|
-| `.ipa` file uploaded | `.ipa` is for real devices. Build with `xcodebuild -sdk iphonesimulator` and zip the `.app` folder. |
-| `.app` not at the zip root | Extracting the zip must produce `MyApp.app` directly — not inside a subfolder. |
-| Device-only slices | Confirm it is a simulator build. `lipo -info MyApp.app/MyApp` must include `x86_64` or `arm64` (simulator). |
+The relay answers a refused upload with an error message. The dashboard shows it in a notice. In CI, `curl -sSf` fails without printing the response body. To see the message, use `--fail-with-body` (curl 7.76 or later) in place of `-f`, or run the request once without `-f` while you diagnose. Without `-f`, `curl` exits with `0` even when the upload is refused. Find the message below.
 
-## `INSTALL_FAILED_NO_MATCHING_ABIS` — APK not compatible with Apple Silicon emulator
+| Message | What to do |
+|---|---|
+| `iOS simulator builds must be in .app.zip or .tar.gz format.` | You uploaded an `.ipa`, which is built for real devices. Build for the simulator with `xcodebuild -sdk iphonesimulator`, then zip the `.app` folder. A simulator build's `.tar.gz` from a cloud build service works too. |
+| `Android emulator installs require an .apk.` | You uploaded an `.aab`. Build an `.apk`. |
+| `Only .app.zip / .tar.gz (iOS) or .apk (Android) files allowed` | The file name does not end in `.zip`, `.tar.gz`, `.tgz` or `.apk`. |
+| `No .app directory found in the archive.` | The `.app` folder must be at the top of the archive: unzipping it must produce `MyApp.app`, not a folder that contains it. |
+| `This build contains device-only slices.` | The app was built for real devices, not for a simulator. Build with `-sdk iphonesimulator`. |
+| `Corrupt or invalid .tar.gz archive.`, or one that starts with `Archive` | The `.tar.gz` is damaged, holds links or paths that leave the archive, or unpacks to more than the relay allows. Create it again from the `.app` folder, without links. If it is too large unpacked, ask the operator about the limit. |
+| `File exceeds the upload size limit` | The file is over the limit, 500 MB unless the operator set `TAPFLOW_MAX_BUILD_BYTES`. Upload a smaller build, or ask the operator to raise the limit. |
+| `Not enough free disk space for this upload` | The relay host does not have room for this file. Free up space there, for example by deleting old builds. |
+| `version_name and build_number are at most 100 characters` | Shorten the values you send in those fields. |
+| `Unauthorized` (401) | The token is missing, wrong, expired or revoked. Check that the CI step passes the token. If the token expired, or its owner reset their password ([Tokens stopped working after a password reset](/troubleshooting/accounts#tokens-revoked-by-reset)), create a new API-type token ([Create a token](/operate/ci-distribution#_1-generate-a-token)) and replace the CI secret. |
+| `Insufficient scope` (403) | The token is not an API-type token. Create one with the type **API** (scope `view, builds:write`). |
+| `Viewers have read-only access` (403) | The token's owner, or the signed-in member, is a Viewer. Uploading needs the QA, Developer or Admin role. |
 
-```
-INSTALL_FAILED_NO_MATCHING_ABIS: Failed to extract native libraries, res=-113
-```
+## An iOS build uploads but does not open {#ios-build-does-not-open}
 
-Apple Silicon Macs (M1/M2/M3) run Android Emulator in a native ARM64 environment. An APK must include the `arm64-v8a` ABI to run on it.
+The relay's upload check reads the platform each slice of the app's executable was built for, and refuses the build when none of them is for the simulator. It cannot read the platform of a build with a deployment target below iOS 12, or of a file it does not recognize as an app, so it lets such a build through: the build uploads, and opening it on a simulator may fail. If a build uploads but will not open on a simulator, check that it was built with `-sdk iphonesimulator`.
 
-Check which ABIs your APK supports:
+## The app fails to install: `INSTALL_FAILED_NO_MATCHING_ABIS` {#install-failed-no-matching-abis-—-apk-not-compatible-with-apple-silicon-emulator}
+
+When an app fails to install, the device shows **Install failed:** followed by the reason from the emulator or simulator. On Android, `INSTALL_FAILED_NO_MATCHING_ABIS` means the APK's native code is not built for any ABI the emulator supports. An emulator on an Apple Silicon Mac runs an `arm64-v8a` image, so an APK with native code needs `arm64-v8a` among its ABIs (application binary interfaces).
+
+To see which ABIs an APK carries, run `aapt` from the Android build-tools:
 
 ```sh
 aapt dump badging your-app.apk | grep native-code
 ```
 
-| Result | Compatible |
-|--------|-----------|
-| `native-code: 'arm64-v8a'` | ✅ |
-| `native-code: 'armeabi-v7a' 'arm64-v8a'` | ✅ |
-| `native-code: 'armeabi-v7a' 'x86'` | ❌ |
-| `native-code: 'x86' 'x86_64'` | ❌ |
+If there is no `native-code` line, the APK has no native code, and the ABI is not the cause. If the line lists ABIs but not `arm64-v8a`, add `arm64-v8a` to the ABI filters or splits in the app's build and build the APK again.
 
-If `arm64-v8a` is missing, the app was built targeting 32-bit ARM or Intel emulators only. Ask your development team to add `arm64-v8a` to the ABI split configuration.
+## An APK shows as Unversioned {#an-apk-upload-shows-as-unversioned-or-merges-into-the-wrong-app}
 
-::: details ABI reference
+The relay reads an APK's name, version and package name with `aapt`, from the Android build-tools on the relay host. Without build-tools it cannot read them:
 
-| ABI | Architecture | Apple Silicon Emulator |
-|-----|-------------|----------------------|
-| `arm64-v8a` | 64-bit ARM | ✅ Required |
-| `armeabi-v7a` | 32-bit ARM | ❌ |
-| `x86_64` | 64-bit Intel | ❌ |
-| `x86` | 32-bit Intel | ❌ |
+- An upload without `app_id` is stored with no version, as **Unversioned**, in the one app that collects builds whose package name could not be read.
+- An upload with `app_id` is refused with `Android build-tools (aapt) not found on the relay host`, so the build cannot be filed under the wrong app.
 
-:::
-
-## An APK upload shows as 'Unversioned' or merges into the wrong app
-
-The relay reads an APK's app name, version, and package name with `aapt` from the Android build-tools. Without build-tools it can't read them, so the build is stored with no version or package name.
-
-- An upload that specifies an `app_id` is rejected with `400` in this case, so an unidentifiable build can't be filed under the app you named.
-- `tapflow doctor` flags this as a warning on the Android `aapt (build-tools)` check.
-
-Install build-tools on the machine that runs the relay to fix it.
+To check, run `tapflow doctor android` on the relay host and read the `aapt (build-tools)` line. To fix it on a relay that does not run in Docker, install build-tools on the relay host and upload again. On a Mac, `tapflow setup android` installs them with the rest of the Android SDK. With the SDK already there, `sdkmanager` adds only build-tools:
 
 ```sh
-tapflow setup android
+sdkmanager --sdk_root="$ANDROID_HOME" "build-tools;35.0.0"
 ```
 
-If you've already run `tapflow setup`, run it again to add build-tools. To install by hand, use `sdkmanager --sdk_root="$ANDROID_HOME" "build-tools;35.0.0"`.
+A relay in Docker has no Android SDK, and build-tools installed on the Docker host do not reach the container, so it cannot read an APK's name, version or package name. There, upload without `app_id`: the build is stored as **Unversioned** in that app. An upload with `app_id` is refused.
 
-If build-tools is already installed and a targeted upload still returns `400`, the APK itself is likely corrupt or not a valid package — rebuild or re-export it. `aapt dump badging your-app.apk` should print a `package: name=...` line for a valid APK.
+If build-tools is installed and an upload with `app_id` is refused with `Could not read the package name from the APK`, either the APK is damaged or the relay cannot run `aapt`. On the relay host, run the `aapt` that the `aapt (build-tools)` line of `tapflow doctor android` names, as `aapt dump badging your-app.apk`. A valid APK prints a `package: name=` line; then the relay could not run that `aapt`, so check that the relay's user can execute it. If it reports an error about the file, build the APK again.

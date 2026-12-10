@@ -98,5 +98,7 @@ Call-site counts are a snapshot (2026-10-20).
 ## Figma
 
 Component set **TableRow** (`1:2461`) on the `Data display` page of tapflow-design-system — `type` × `state`, 6
-variants. The names match this spec. The table container is not in the set; draw the rows on it, as the spec frame
-does.
+variants. The names match this spec. A row's cells are its `Cells` slot, so a row takes as many columns as its table
+has: fill it with **TableHead** (`118:16`, a `Label` property) in a header row and **TableCell** (`118:19`, a `Content`
+slot) in a body row. Both sit in the same spec frame. The table container is not a component; draw the rows on it, as
+the spec frame does.

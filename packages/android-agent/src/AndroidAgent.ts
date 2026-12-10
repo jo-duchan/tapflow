@@ -53,7 +53,7 @@ import {
 } from '@tapflowio/agent-core/utils'
 import { execFile } from 'child_process'
 import { AdbWrapper, DumpNoXmlError } from './AdbWrapper.js'
-import { toJpeg, withoutLeadingText } from './screenshotJpeg.js'
+import { toJpeg } from './screenshotJpeg.js'
 import { AppLogStream, APP_LOG_SOCKET_BUFFER_LIMIT } from './AppLogStream.js'
 import { spawn } from 'child_process'
 import { AppLogWatch, type AppLogWatchDeps } from './AppLogWatch.js'
@@ -407,7 +407,8 @@ interface PointerControl {
 }
 
 // Video backend per device: emulators (serial `emulator-*`) default to the gRPC host-encode path
-// (bypasses the guest SW H.264 encoder); real devices use scrcpy (their SoC has a HW encoder).
+// (bypasses the guest SW H.264 encoder); real devices use scrcpy, which ScrcpySession pins to the device's
+// software encoder (OMX.google.h264.encoder), not its hardware one.
 // `TAPFLOW_ANDROID_BACKEND=scrcpy|grpc` overrides either way.
 export function pickAndroidBackend(serial: string, env: NodeJS.ProcessEnv = process.env): 'grpc' | 'scrcpy' {
   if (env.TAPFLOW_ANDROID_BACKEND === 'scrcpy') return 'scrcpy'
@@ -3708,8 +3709,7 @@ export class AndroidAgent implements DeviceAgent, NetworkControlCapability {
           break
         }
         this.adb.screenshot(serial)
-          .then(async (shot) => {
-            const png = withoutLeadingText(shot)
+          .then(async (png) => {
             // `screencap -p` writes PNG and takes no format; JPEG is converted here, and when that cannot be done the
             // PNG goes out labelled as what it is.
             const jpeg = format === 'jpeg' ? await toJpeg(png) : null

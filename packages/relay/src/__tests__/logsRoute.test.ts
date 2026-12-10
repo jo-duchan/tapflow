@@ -47,7 +47,7 @@ describe('GET /api/v1/logs', () => {
   afterEach(async () => { await server.stop() })
 
   const start = async (options: { trustedProxies?: string[] } = {}) => {
-    server = new RelayServer({ port: 0, ...options })
+    server = new RelayServer({ port: 0, listenHost: '127.0.0.1', ...options })
     await server.start()
     port = (server.address() as net.AddressInfo).port
     for (let i = 0; i < 600; i++) server.pushLog(`line ${i}`)

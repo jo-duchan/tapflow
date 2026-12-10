@@ -1,0 +1,68 @@
+# Mark open pull requests from forks that touch sensitive paths, and block the changes an outside
+# contributor should never make. The paths live in `.github/sensitive-paths.json`; what is judged and
+# why is in `scripts/external-pr-guard.mjs`.
+#
+# **Never `pull_request` or `pull_request_target`.** A `pull_request` run executes the PR's own copy
+# of the workflow, so a fork could delete this check in the PR that needs it — and a non-required job
+# that disappears shows nothing at all. `pull_request_target` is blocked by default on public
+# repositories since 2026-12-02 and is the trigger behind most pwn requests. Every trigger below runs
+# main's files, and the PR is read only as data through the API: never checked out, never installed,
+# never run. Keep it that way — this job holds a token that writes statuses and labels.
+#
+# **Three triggers, because each one can fail alone.**
+# - `workflow_run` on CI and Docker Publish being *requested* is the fast path: a verdict within
+#   seconds of a push. A fork can rename those workflows in its own copy and skip it, and a
+#   first-time contributor's runs may wait for approval, so it is not the only path.
+# - `schedule` re-judges every open PR hourly, which catches both cases above. GitHub has skipped this
+#   repository's schedules for a day before (see `announce-linked-pr.yml`).
+# - `workflow_dispatch`, for a run on demand.
+# Every open PR gets a status, same-repo ones included, so a PR with no `external-pr-guard` status
+# has not been judged yet — that absence is the signal when both automatic paths are down.
+name: External PR guard
+
+on:
+  # `workflow_run` runs main's copy of this file with a token that can write — which is the point
+  # (see the header) and why zizmor flags it. Safe here because nothing below executes PR content.
+  workflow_run: # zizmor: ignore[dangerous-triggers]
+    workflows: [CI, Docker Publish]
+    types: [requested]
+  schedule:
+    - cron: '41 * * * *'   # hourly; off the hour, and off announce-linked-pr's :17
+  workflow_dispatch:
+
+permissions: {}
+
+concurrency:
+  # One run per head at a time; CI and Docker Publish request one each for the same push. The scheduled
+  # and manual runs share a group of their own. A pending run may be replaced by a newer one, which
+  # judges the same PRs; a running one is never cancelled.
+  group: external-pr-guard-${{ github.event.workflow_run.head_sha || 'all' }}
+  cancel-in-progress: false
+
+jobs:
+  scan:
+    # Not named `external-pr-guard`: a check run with that name on a PR's head is treated as an
+    # impostor, because only a fork's own workflow would put one there.
+    name: Scan open pull requests
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read        # main's script and list
+      pull-requests: write  # read PRs and their files; add and remove the label
+      statuses: write       # the verdict
+      checks: read          # look for an impostor check run on the head
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          # A dispatch from another branch would otherwise run that branch's script and list, and
+          # overwrite verdicts with older rules. A schedule event carries no repository, hence the fallback.
+          ref: ${{ github.event.repository.default_branch || 'main' }}
+          persist-credentials: false
+
+      # The head SHA reaches the script through the environment, never through `${{ }}` inside `run:`.
+      # Nothing else from the event is passed on: the script looks the PR up itself.
+      - name: Judge open pull requests
+        run: node scripts/external-pr-guard.mjs
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GUARD_EVENT_HEAD_SHA: ${{ github.event.workflow_run.head_sha }}

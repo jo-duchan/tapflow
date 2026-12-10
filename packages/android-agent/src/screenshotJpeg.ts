@@ -16,6 +16,11 @@ export function withoutLeadingText(buf: Buffer): Buffer {
   return at > 0 ? buf.subarray(at) : buf
 }
 
+/** Whether the bytes are an image: they begin with the PNG signature. */
+export function isPng(buf: Buffer): boolean {
+  return buf.subarray(0, PNG_SIGNATURE.length).equals(PNG_SIGNATURE)
+}
+
 /** How long a conversion may take: a run's last-screen capture has 5 s in all, and screencap comes first. */
 const SIPS_TIMEOUT_MS = 3000
 /** JPEG quality: a screenshot read as evidence, not compared to a pixel. A 1260×2736 map: 5.4 MB → 1.3 MB. */

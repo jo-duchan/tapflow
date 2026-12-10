@@ -6,6 +6,14 @@ on:
   pull_request:
     branches: [main]
 
+# **A new push to a PR cancels the run it replaces.** Nobody reads the result of a commit that has
+# already been superseded, and its jobs hold runners the next run is queued behind. Grouped by PR
+# number, so two PRs never cancel each other; on `main` the group is the commit and nothing is
+# cancelled, because every merge's run is the record of that merge.
+concurrency:
+  group: ci-${{ github.event.pull_request.number || github.sha }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
 jobs:
   # **What `test-swift` and `docs` read, decided once so two places cannot disagree about it.**
   #
@@ -28,7 +36,7 @@ jobs:
       netfilter: ${{ steps.filter.outputs.netfilter }}
       docs: ${{ steps.filter.outputs.docs }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           fetch-depth: 0
           persist-credentials: false
@@ -95,20 +103,58 @@ jobs:
           echo "netfilter=$changed" | tee -a "$GITHUB_OUTPUT"
           echo "docs=$docs" | tee -a "$GITHUB_OUTPUT"
 
+  # **Lint and typecheck once, not once per Node version.** Neither reads the runtime: eslint and
+  # `tsc` check the same sources against the same `@types/node` whichever Node runs them. In the
+  # single `test` job this used to sit in, the three legs each spent about two minutes on it, in
+  # series with the build and every suite.
+  static:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/setup
+        with:
+          node-version-file: .nvmrc
+          build: 'false'
+      - run: pnpm lint
+      - run: pnpm typecheck
+
   # 22 is the floor `engines.node` declares; 24 is what Docker and the release job run. Testing
   # both is what keeps the floor honest — `>=20.12.0` was declared for a year and never exercised
   # on 20.12, which is how it drifted below what undici already required.
+  #
+  # 26 is the newest LTS, which nothing here pins and a self-hoster can install today. Its leg finds a
+  # break on the next line before a user's install does, and it gates the merge like the other two:
+  # a leg allowed to fail would be a signal nobody reads.
+  #
+  # **Split by suite as well as by Node, because one job ran them in series on four vCPUs.** Measured
+  # on the single job this replaces (~9 min a leg): the scripts suite took 83 s before any package
+  # suite could start, and then the dashboard (203 s) shared the runner with android, ios and mcp,
+  # each starving the others. `cli` (21 s) also waited for the dashboard, because `pnpm -r` runs the
+  # graph in chunks. Each suite on its own runner removes both: the longest leg is now one suite plus
+  # the build, not the sum.
+  #
+  # The root `pnpm test` still runs all of them in order; only CI splits it. A package added to the
+  # workspace lands in `packages` without touching this file, because that leg excludes the dashboard
+  # rather than listing the rest.
   test:
     strategy:
       # Without this, a failure on 22 cancels 24 and hides whether the break is version-specific.
       fail-fast: false
       matrix:
-        node: [22, 24]
+        node: [22, 24, 26]
+        suite: [scripts, dashboard, packages]
+    name: test (${{ matrix.node }}, ${{ matrix.suite }})
     runs-on: ubuntu-latest
+    timeout-minutes: 30
     permissions:
       contents: read
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           # `scripts/__tests__/prodReach.test.mjs` pins the changeset gate against six real merges,
           # so it needs their blobs. The default shallow clone does not have them, and `git show`
@@ -117,30 +163,20 @@ jobs:
           fetch-depth: 0
           persist-credentials: false   # runs PR-supplied code; needs no token afterwards
 
-      - uses: pnpm/action-setup@v4
-
-      - uses: actions/setup-node@v4
+      - uses: ./.github/actions/setup
         with:
           node-version: ${{ matrix.node }}
-          cache: pnpm
 
-      - run: pnpm install --frozen-lockfile
+      - if: matrix.suite == 'scripts'
+        run: pnpm test:scripts
 
-      - run: pnpm lint
+      - if: matrix.suite == 'dashboard'
+        run: pnpm --filter @tapflowio/dashboard test
 
-      - run: pnpm typecheck
-
-      # protocol first — dashboard and relay resolve its types from dist/, absent in a clean checkout
-      - run: pnpm --filter @tapflowio/protocol build
-      - run: pnpm --filter @tapflowio/agent-core build
-      - run: pnpm --filter @tapflowio/audiotap-helper build
-      # The dashboard's Flow Capture dialog imports flow-runner from its dist (#1125).
-      - run: pnpm --filter @tapflowio/flow-runner build
-      - run: pnpm --filter @tapflowio/dashboard build
-      - run: pnpm --filter @tapflowio/relay --filter @tapflowio/ios-agent --filter @tapflowio/android-agent build
-      - run: pnpm --filter tapflow --filter @tapflowio/mcp-server build
-
-      - run: pnpm test
+      # `--no-sort`: every package is already built, so a suite has nothing to wait for, and the
+      # topological chunks only hold a short suite behind a long one.
+      - if: matrix.suite == 'packages'
+        run: pnpm -r --no-sort --filter '!@tapflowio/dashboard' test --if-present
 
       # **The injected library's decisions, mutated.** Several of those cases assert that something is
       # *not* loopback, *not* blocking, *not* activated, and a test asserting absence passes when
@@ -149,7 +185,7 @@ jobs:
       #
       # Only on one leg of the matrix: the mutations judge C, and nothing about them varies with the
       # Node version.
-      - if: matrix.node == 24
+      - if: matrix.node == 24 && matrix.suite == 'packages'
         run: packages/ios-agent/mutate-nethook.sh
 
       # **Two guard cases that only root can build, run where root is available.**
@@ -174,7 +210,7 @@ jobs:
       # Last in the job: it runs as root and leaves root-owned cache under `node_modules`, which
       # nothing after it has to read. Only on one leg — this is about filesystem ownership, not Node.
       - name: The state-file guard cases that only root can build
-        if: matrix.node == 24
+        if: matrix.node == 24 && matrix.suite == 'packages'
         run: |
           set -euo pipefail
           sudo -E env "PATH=$PATH" pnpm --filter @tapflowio/ios-agent exec \
@@ -208,20 +244,24 @@ jobs:
     permissions:
       contents: read
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           persist-credentials: false
 
-      - uses: pnpm/action-setup@v4
+      - uses: pnpm/action-setup@fc06bc1257f339d1d5d8b3a19a8cae5388b55320 # v5.0.0
 
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
           node-version-file: .nvmrc
           cache: pnpm
 
-      # Git for Windows ships unzip.exe under usr/bin, but that directory is not
-      # on PATH for native processes. Append (never prepend) so the in-box
-      # C:\Windows\System32\tar.exe keeps precedence over Git's tar.
+      # Git for Windows shipped unzip.exe under usr/bin, off PATH for native
+      # processes. The windows-2025-vs2026 image 20261207.335 (windows-latest) has
+      # none: its Git 2.56.1.windows.2 appears to have dropped it
+      # (actions/runner-images#15504). Append (never prepend) so the in-box
+      # C:\Windows\System32\tar.exe keeps precedence over Git's tar. With no
+      # Git copy, unzip comes from Chocolatey, which the image carries, pinned so a
+      # new community package version does not run in this required check unread.
       - name: Make unzip and tar resolvable to native processes
         shell: pwsh
         run: |
@@ -246,6 +286,15 @@ jobs:
               }
             }
           }
+          if (-not (Get-Command unzip -ErrorAction SilentlyContinue)) {
+            choco install unzip --version 6.0.0.20250209 --yes --no-progress --limit-output
+            $chocoBin = Join-Path $env:ProgramData 'chocolatey\bin'
+            if (Test-Path (Join-Path $chocoBin 'unzip.exe')) {
+              $env:PATH = "$env:PATH;$chocoBin"
+              "PATH=$env:PATH" | Add-Content -Path $env:GITHUB_ENV -Encoding utf8
+              Write-Host "Installed unzip from Chocolatey: $chocoBin"
+            }
+          }
 
           # Fail with the actionable error before invoking either executable: with
           # `$ErrorActionPreference = 'Stop'`, calling a missing tool would throw
@@ -255,8 +304,8 @@ jobs:
           if (-not (Get-Command tar -ErrorAction SilentlyContinue)) { $missing += 'tar' }
           if ($missing.Count -gt 0) {
             Write-Error ("Missing required archive tools: $($missing -join ', '). " +
-              "On windows-latest, unzip.exe comes from Git for Windows ('C:\Program Files\Git\usr\bin' " +
-              "or '%LocalAppData%\Programs\Git\usr\bin' for user installs); " +
+              "unzip.exe comes from an older Git for Windows ('C:\Program Files\Git\usr\bin' " +
+              "or '%LocalAppData%\Programs\Git\usr\bin' for user installs), else from Chocolatey ('choco install unzip'); " +
               "ensure that directory is on PATH. tar.exe ships with Windows in 'C:\Windows\System32'; " +
               "ensure System32 is on PATH. See CONTRIBUTING prerequisites.")
             exit 1
@@ -312,6 +361,40 @@ jobs:
       # retry is best effort. Windows only: the Linux `test` job still runs the
       # suite with the defaults and no retry.
       - run: pnpm --filter @tapflowio/relay exec vitest run --testTimeout=30000 --hookTimeout=30000 --retry=1
+
+  # **The relay's coverage floors (#262).** `@vitest/coverage-v8` was installed and nothing read it,
+  # so a PR could delete the tests of an auth check and stay green as long as what was left passed.
+  # The floors live in `packages/relay/vitest.config.ts`, beside the measurements they came from.
+  #
+  # **Measured to fail, because a gate that has not been seen to fire is not a gate.** Leaving
+  # `connectionAuth.test.ts` out of the run took `src/lib/connectionAuth.ts` from 100 % to 95.65 % of
+  # its statements and 92 % of its branches, and this command exited 1 naming that file, with the
+  # 1891 tests that were left all green. The relay-wide floors were still met: the other suites reach
+  # most of that file, which is why its own floor is the one that has to notice.
+  #
+  # A job of its own rather than a step in `test`: it runs the relay suite once more, instrumented,
+  # and on its own runner that lengthens no leg. One Node version, because the floors judge which
+  # lines the suite reaches, and the files that have a floor measured the same on 22 and on 24.
+  #
+  # No build, for the reason `test-relay-windows` gives: `sourceFirst` resolves the relay's siblings
+  # to their source.
+  coverage:
+    runs-on: ubuntu-latest
+    # Bounded because the default is 360 minutes and this job holds the required check.
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+
+      - uses: ./.github/actions/setup
+        with:
+          node-version-file: .nvmrc
+          build: 'false'
+
+      - run: pnpm test:coverage --testTimeout=30000 --hookTimeout=30000 --retry=1
 
   # **The Swift the job above cannot touch — named for the language, not for today's one suite.**
   #
@@ -391,7 +474,7 @@ jobs:
     permissions:
       contents: read
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           persist-credentials: false
 
@@ -450,8 +533,8 @@ jobs:
   # **The docs build, so a dead link blocks the PR that introduces it.** Until this job only Vercel
   # built the docs, and its failure never reached a required check. VitePress's dead-link check fails
   # the build on a link to a page that does not exist; it does not look at `#fragments`, which
-  # `scripts/__tests__/docsAnchors.test.mjs` covers inside `test` — on every PR, so it also covers
-  # the docs URLs compiled into `packages/`, which a PR can break without touching `docs/`.
+  # `scripts/__tests__/docsAnchors.test.mjs` covers in `test`'s scripts leg — on every PR, so it also
+  # covers the docs URLs compiled into `packages/`, which a PR can break without touching `docs/`.
   #
   # **Gated on `changes.outputs.docs`, and cheap when it runs.** Only the docs package is installed
   # (`--filter`): the site depends on no workspace package, so nothing else needs building. Measured
@@ -466,13 +549,13 @@ jobs:
     permissions:
       contents: read
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           persist-credentials: false
 
-      - uses: pnpm/action-setup@v4
+      - uses: pnpm/action-setup@fc06bc1257f339d1d5d8b3a19a8cae5388b55320 # v5.0.0
 
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
           node-version-file: .nvmrc
           cache: pnpm
@@ -482,16 +565,40 @@ jobs:
       - run: pnpm docs:build
 
   # `protect-main` requires the status check named `ci`. A matrix reports per-leg contexts
-  # (`test (22)`, `test (24)`) and never one called `ci`, so the matrix lives in `test` and this
-  # job carries the required name. Changing the matrix stays a code change — the ruleset, which
-  # is repo state outside version control and invisible to review, never has to move with it.
+  # (`test (22, scripts)`, `test (24, dashboard)`) and never one called `ci`, so the matrix lives
+  # in `test` and this job carries the required name. Changing the matrix stays a code change —
+  # the ruleset, which is repo state outside version control and invisible to review, never has to
+  # move with it.
   #
+  # **Static analysis of the workflows themselves**: unpinned actions, template injection, cache
+  # poisoning, over-broad tokens. Every finding it accepts is suppressed inline beside its reason,
+  # so a new one fails here instead of joining a list. `medium` and up: the `low` and informational
+  # findings today use our own composite action, pin npm by version rather than lockfile, and
+  # expand `${{ }}` over values this repository produces (job results, step outputs, env).
+  # None of them carries text from a PR.
+  # A fork can edit this job in its own PR like any other; `.github/**` is in
+  # `.github/sensitive-paths.json` for that reason.
+  zizmor:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - uses: zizmorcore/zizmor-action@1b4550e929643b8b26a62303c6bd64814271a4f1 # v0.9.2
+        with:
+          version: 1.33.1
+          min-severity: medium
+          advanced-security: false   # no SARIF upload, so no `security-events: write`
+
   # Both `if: always()` and the explicit assertion are load bearing. Without `always()` this job
   # is SKIPPED when `test` fails, and a skipped required check counts as passing here — that is
   # exactly how the `changeset` job below exempts bot PRs. Without the assertion it has no step
   # that can fail, so it always succeeds. Either omission makes the gate decorative.
   ci:
-    needs: [changes, test, test-relay-windows, test-swift, docs]
+    needs: [changes, static, test, test-relay-windows, coverage, test-swift, docs, zizmor]
     if: always()
     runs-on: ubuntu-latest
     permissions:
@@ -514,13 +621,19 @@ jobs:
       # a dependency failure, or a mistyped `if:` — every one of which must block.
       - run: |
           echo "changes result:  ${{ needs.changes.result }} (netfilter=${{ needs.changes.outputs.netfilter }})"
+          echo "static result:   ${{ needs.static.result }}"
           echo "test result:     ${{ needs.test.result }}"
           echo "test-relay-windows result: ${{ needs['test-relay-windows'].result }}"
+          echo "coverage result: ${{ needs.coverage.result }}"
           echo "test-swift result: ${{ needs['test-swift'].result }}"
           echo "docs result:       ${{ needs.docs.result }} (docs=${{ needs.changes.outputs.docs }})"
+          echo "zizmor result:     ${{ needs.zizmor.result }}"
           [ "${{ needs.changes.result }}" = "success" ]
+          [ "${{ needs.static.result }}" = "success" ]
           [ "${{ needs.test.result }}" = "success" ]
           [ "${{ needs['test-relay-windows'].result }}" = "success" ]
+          [ "${{ needs.coverage.result }}" = "success" ]
+          [ "${{ needs.zizmor.result }}" = "success" ]
           # **A skipped `test-swift` is accepted only when the gate says why.** Loosening this to
           # `success || skipped` would be the hole the paragraph above warns about, one job over: a
           # cancelled runner, a dependency that failed, or a mistyped `if:` all produce `skipped`, and
@@ -553,14 +666,14 @@ jobs:
       !endsWith(github.event.pull_request.user.login, '[bot]')
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
           fetch-depth: 0            # the check diffs against the merge base
           persist-credentials: false   # this job runs PR-supplied code; it needs no token
 
       # Not the matrix — this job runs one script and has nothing version-specific to prove.
       # `.nvmrc` rather than a literal so "what we run" has a single source.
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
           node-version-file: .nvmrc
 

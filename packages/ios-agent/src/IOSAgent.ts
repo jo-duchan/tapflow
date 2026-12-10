@@ -30,6 +30,10 @@ export const APP_LOG_WATCH_REFRESH_RETRY_MS = 1_000
  * pbcopy` takes ~145 ms, which is what protects it today. This is a margin that does not lean on simctl being slow.
  */
 const PASTE_SETTLE_MS = 100
+/** Both say "could not confirm", which the MCP server's instructions tell an AI agent to meet by reading before
+ *  repeating. Neither carries the text: it can be a secret. */
+const PASTE_NOT_LANDED = `could not confirm the text reached the field: its value had not changed ${PASTE_CONFIRM_MS / 1000} s after the paste. It may still land, so read the field before typing again`
+const PASTE_UNANSWERED = `could not confirm the text reached the field: the app did not answer while the paste was watched. It may still land, so read the field before typing again`
 
 /** The run reset's pasteboard step, the wait for the clipboard queue included; one step's bound like the others. */
 const RUN_RESET_PASTEBOARD_TIMEOUT_MS = 10_000
@@ -41,9 +45,15 @@ const RUN_RESET_PASTEBOARD_TIMEOUT_MS = 10_000
 // actually took is per device and per app, and `network:state.available` carries that — the split the
 // protocol documents. Added last, after the handler and the boot-time arming, because the string on
 // its own is what puts a control on screen.
-// Pairing the app's touch-down reports with the gestures sent (record-time observation). The report lands within a frame
-// of the touch (one turn of the app's main queue, measured); a tap's end comes 80 ms or more after its start.
-const TOUCH_REPORT_WAIT_MS = 500
+// Pairing the app's touch-down reports with the gestures sent (record-time observation). Waited for from the touch's end,
+// which comes 80 ms or more after its start. A report usually lands within a frame of the touch (one turn of the app's
+// main queue, measured), but **the first touch in an app process is late**: it installs the observer's hooks and runs the
+// screen's first hit test, and on iOS 27.0 (Mac mini, load 12–14) the app wrote it 762 ms after the down, 4 of 4 (#1296).
+// At 500 ms that report was always missed and the step lost its observed name. 1.5 s, measured from the lift, is the
+// same span as `TOUCH_REPORT_SKEW_MS`, which is measured from the down. Nothing waits on it: the input is acked before, and a
+// late observation is applied where it arrives. Its cost is reads every `TOUCH_REPORT_POLL_MS` for a touch that never
+// gets a report (one outside the app).
+const TOUCH_REPORT_WAIT_MS = 1_500
 // The app's verdict (`acted`) is written a second after the lift (app-observer.m `TFO_ACT_GRACE_MS`), later on a busy
 // main queue: past this it is not waited for, and the gesture keeps the report it already has.
 const TOUCH_END_WAIT_MS = 3_000
@@ -56,6 +66,9 @@ const TOUCH_REPORT_POLL_MS = 50
 const TOUCH_REPORT_KEEP_MS = 5_000
 const TOUCH_REPORT_SKEW_MS = 1_500
 const TOUCH_REPORT_NEAR = 0.03
+// How near a report's `down` is to a gesture's own to be that gesture's, whatever the app's delay: within 5 ms measured,
+// so a misread clock that falls this near an old gesture by chance is rare (it then goes unpaired, not misnamed).
+const TOUCH_DOWN_AGREE_MS = 30
 // A recorded device whose dispatch log, once it has spoken, places none of this many gestures in a row has likely met an
 // iOS that words the line differently: said once, since landings then simply stop, which is what they were before.
 const LANDING_SILENT_WARN = 10
@@ -64,8 +77,9 @@ const TOUCH_STARTS_KEEP = 32
 /** A device whose touches are watched while a person is recorded (record-time observation). */
 interface TouchWatch {
   since: number
-  /** The gestures sent there, newest last: a touch's and a pinch's down, and its up once sent. */
-  starts: Array<{ x: number; y: number } & GestureSpan>
+  /** The gestures sent there, newest last: a touch's and a pinch's down, and its up once sent; `paired` once a report
+   * was paired with it. */
+  starts: Array<{ x: number; y: number; paired?: boolean } & GestureSpan>
   /** The app's touch-down reports not yet paired with a gesture, and its verdicts by touch. */
   reports: AppTouch[]
   ends: Map<string, AppTouchEnd>
@@ -151,6 +165,7 @@ import { PhysicalOrientation, ORIENTATION_DEGREES, turned, type DeviceOrientatio
 import type { GuestOrientation } from './GuestHelper.js'
 import type { IntegratedScreen } from './panels.js'
 import { XCUITreeReader } from './XCUITreeReader.js'
+import { pasteAndConfirm, PASTE_CONFIRM_MS, type PasteResult } from './pasteConfirm.js'
 import { AppObserver, fieldOf, keyboardOf, type AppTouch, type AppTouchEnd, type AppTouchReport, type ObserverRead } from './AppObserver.js'
 import { AppAccessibility } from './AppAccessibility.js'
 import { DispatchLog } from './DispatchLog.js'
@@ -207,6 +222,13 @@ export interface IOSAgentOptions {
   /** How the touch-report waits sleep between reads (every `TOUCH_REPORT_POLL_MS`). Injectable so a test can hold a wait
    *  and end the watch inside it, rather than guess at real time. */
   touchPollSleep?: (ms: number) => Promise<void>
+  /** The clock the touch-report pairing waits on, and the one a gesture's down and up are noted by. Injectable with
+   *  `touchPollSleep`, so a test can move a wait past a deadline without spending it. The dispatch log's landing still
+   *  reads `Date.now`: a test that offsets this clock does not also place landings. */
+  touchClock?: () => number
+  /** The clock and sleep a paste waits on for the app and for the field to change (#1398). Injectable so a test can run
+   *  a wait out without spending it. */
+  pasteTiming?: { now: () => number; sleep: (ms: number) => Promise<void> }
   /** How a launched app's log stream is spawned, and its orphans found (#1235). Under vitest the default spawns nothing. */
   appLogStreamDeps?: AppLogStreamDeps
   /** How a watched app's log stream is spawned and its runs read (`app:logs:watch`). Under vitest the default spawns
@@ -423,6 +445,14 @@ export class IOSAgent implements DeviceAgent, NetworkControlCapability, Posturab
   // queries by bundleId; kept outside DeviceState so it survives a relay reconnect
   // (which clears deviceStates) while the app keeps running in the simulator.
   private lastBundleIds = new Map<string, string>()
+  /** An app a paste waited for in vain and the observer has not answered for since (deviceId → bundleId): its next
+   *  pastes do not wait. An app launched before the observer was named, or with no library injected, never answers,
+   *  and every type into it would otherwise wait the whole `APP_READY_WAIT_MS`. Cleared by a launch, an install, an
+   *  answer, or the device going. */
+  private readonly pasteGaveUp = new Map<string, string>()
+  /** How many times each device's `pasteGaveUp` was cleared (an answer, a launch, an install, the device going), so a
+   *  paste still running when one happened does not set the marker again after it. Only compared, never reset. */
+  private readonly pasteGaveUpResets = new Map<string, number>()
   /** Each device's keyboard sync from its last boot, so a reset waits for the keyboards it reads (#1134). */
   private keyboardSyncs = new Map<string, Promise<void>>()
   /** Sessions whose keyboard reset arrived before their device was up; the boot does it once the sync is done. */
@@ -475,6 +505,8 @@ export class IOSAgent implements DeviceAgent, NetworkControlCapability, Posturab
   /** Where each recorded touch landed is read from UIKit's dispatch log, one stream per device; null reads nothing. */
   private readonly dispatchLog: (udid: string) => DispatchLog | null
   private readonly touchPollSleep: (ms: number) => Promise<void>
+  private readonly touchClock: () => number
+  private readonly pasteTiming: { now: () => number; sleep: (ms: number) => Promise<void> }
   private readonly appLogStreamDeps: AppLogStreamDeps
   private readonly appLogWatchDeps: AppLogWatchDeps
   private readonly appLogWatchRefreshRetryMs: number
@@ -554,6 +586,8 @@ export class IOSAgent implements DeviceAgent, NetworkControlCapability, Posturab
     )
     this.dispatchLog = options.dispatchLog ?? (process.env.VITEST ? () => null : (udid) => new DispatchLog(udid))
     this.touchPollSleep = options.touchPollSleep ?? ((ms) => new Promise((r) => setTimeout(r, ms)))
+    this.touchClock = options.touchClock ?? Date.now
+    this.pasteTiming = options.pasteTiming ?? { now: Date.now, sleep: (ms) => new Promise((r) => setTimeout(r, ms)) }
     this.appLogStreamDeps = options.appLogStreamDeps ?? (process.env.VITEST ? inertAppLogStreamDeps : defaultAppLogStreamDeps)
     this.appLogWatchDeps = options.appLogWatchDeps ?? (process.env.VITEST ? inertAppLogWatchDeps : defaultAppLogWatchDeps)
     this.appLogWatchRefreshRetryMs = options.appLogWatchRefreshRetryMs ?? APP_LOG_WATCH_REFRESH_RETRY_MS
@@ -1625,7 +1659,11 @@ export class IOSAgent implements DeviceAgent, NetworkControlCapability, Posturab
   private observerRead(deviceId: string): Promise<ObserverRead> {
     const bundle = this.lastBundleIds.get(deviceId)
     if (!bundle && this.installing.has(deviceId)) return Promise.resolve({ kind: 'away' })
-    return this.appObserver.read(deviceId, bundle ?? '')
+    const read = this.appObserver.read(deviceId, bundle ?? '')
+    if (bundle) {
+      void read.then((r) => { if (r.kind === 'answer') this.resetPasteGaveUp(deviceId) }, () => undefined)
+    }
+    return read
   }
 
   /**
@@ -1635,11 +1673,11 @@ export class IOSAgent implements DeviceAgent, NetworkControlCapability, Posturab
    * writes its report on the next turn of its main queue. A gesture with no report gets nothing, and Capture judges it
    * as before.
    */
-  private async reportTouch(sessionId: string, deviceId: string, requestId: string, start: { x: number; y: number; at: number }): Promise<void> {
+  private async reportTouch(sessionId: string, deviceId: string, requestId: string, start: { x: number; y: number; at: number; span?: { paired?: boolean } }): Promise<void> {
     const watch = this.touchWatch.get(deviceId)
     if (!watch) return
     const bundle = this.lastBundleIds.get(deviceId)
-    const until = Date.now() + TOUCH_REPORT_WAIT_MS
+    const until = this.touchClock() + TOUCH_REPORT_WAIT_MS
     for (;;) {
       // Taken before it is added: a concurrent pairing replaces nothing under it (the list is changed in place only).
       const taken = await this.appObserver.takeTouches(deviceId).catch(() => [] as AppTouchReport[])
@@ -1650,23 +1688,64 @@ export class IOSAgent implements DeviceAgent, NetworkControlCapability, Posturab
       // A report is kept while it is recent, or as old as this gesture: a long press's ends past the keep window.
       for (let k = watch.reports.length - 1; k >= 0; k--) {
         const r = watch.reports[k]!
-        const stale = Date.now() - r.at >= TOUCH_REPORT_KEEP_MS && r.at < start.at - TOUCH_REPORT_SKEW_MS
+        const stale = this.touchClock() - r.at >= TOUCH_REPORT_KEEP_MS && r.at < start.at - TOUCH_REPORT_SKEW_MS
         if (stale || (bundle && r.bundle !== bundle)) watch.reports.splice(k, 1)
       }
-      // The report nearest in time among those at the point: two quick taps at one spot must not trade reports.
+      // The report nearest in time among those at the point: two quick taps at one spot must not trade reports. Timed by
+      // when the touch happened (`down`), not when the app got it (`at`): a process's first touch reaches the app
+      // hundreds of milliseconds late (#1296), past the down of a quick second tap at the same spot. A report goes only to
+      // the gesture whose down is nearest that time, so with `down` this wait, long enough to overlap the next tap, never
+      // takes the next tap's report, and the next tap never takes this one's. A report with no `down` (an app process
+      // started with an older observer) is timed by `at`, and so is one whose `down` is after its `at`, or long before it and
+      // no gesture's (a clock the observer misread): trusted, it would leave the report unpaired rather than paired by `at`.
+      const near = (r: AppTouch, p: { x: number; y: number }) =>
+        Math.abs(r.observation.point.x - p.x) < TOUCH_REPORT_NEAR && Math.abs(r.observation.point.y - p.y) < TOUCH_REPORT_NEAR
+      // A misread clock is told from a late delivery by whether `down` is a gesture's (CodeRabbit, #1312): an app stalled
+      // past the skew still got a `down` that agrees with the one the agent noted, which a misread does not.
+      const timed = (r: AppTouch): r is AppTouch & { down: number } => r.down !== undefined && r.at - r.down >= 0
+        && (r.at - r.down < TOUCH_REPORT_SKEW_MS || watch.starts.some((s) => near(r, s) && Math.abs(r.down! - s.down) < TOUCH_DOWN_AGREE_MS))
+      const when = (r: AppTouch) => timed(r) ? r.down : r.at
       let i = -1
+      // A gesture that began after the app got a report did not cause it (CodeRabbit, #1312): it neither takes the report
+      // nor keeps it from the gesture that did. A start is noted as its down is written to the helper, so a report the
+      // gesture caused always reaches the app after it (1.1–204 ms, measured).
+      const began = (down: number, r: AppTouch) => down <= r.at
+      // Timed by `at` alone, a report two unpaired gestures at its point began before is ambiguous: a first touch's report
+      // received after the second tap's down is nearer the second by `at` (CodeRabbit, #1312). It goes to neither — an
+      // unnamed step falls back to the tree or its point, a misnamed one is a wrong flow. One whose gesture before was
+      // already paired, or alone at its point, still pairs by `at`.
+      // Dropped once, and its rivals settled with it: left unpaired, they would make every later report at that point
+      // ambiguous too, and a burst of taps there would name nothing (review of #1312).
+      // Judged oldest first, as received: a report with one possible gesture claims it, so a later report in the same take
+      // is not doubted over a gesture whose own report is already in hand.
+      const claimed = new Set<object>()
+      const rivals = (r: AppTouch) => watch.starts.filter((s) => !s.paired && !claimed.has(s) && began(s.down, r) && r.at - s.down < TOUCH_REPORT_SKEW_MS && near(r, s))
+      for (const r of watch.reports.filter((r) => !timed(r)).sort((p, q) => p.at - q.at)) {
+        const those = rivals(r)
+        if (those.length === 1) claimed.add(those[0]!)
+        if (those.length < 2) continue
+        // All but the newest: its own report may still be on its way, past a later tap's down, and settled it would leave
+        // that report to the later tap (re-review of #1312).
+        const newest = those.reduce((a, b) => (b.down > a.down ? b : a))
+        for (const s of those) if (s !== newest) s.paired = true
+        watch.reports.splice(watch.reports.indexOf(r), 1)
+      }
       watch.reports.forEach((r, k) => {
-        if (Math.abs(r.observation.point.x - start.x) >= TOUCH_REPORT_NEAR || Math.abs(r.observation.point.y - start.y) >= TOUCH_REPORT_NEAR) return
-        const d = Math.abs(r.at - start.at)
-        if (d < TOUCH_REPORT_SKEW_MS && (i < 0 || d < Math.abs(watch.reports[i]!.at - start.at))) i = k
+        if (!near(r, start) || !began(start.at, r)) return
+        const d = Math.abs(when(r) - start.at)
+        if (d >= TOUCH_REPORT_SKEW_MS) return
+        // Strictly nearer: this gesture's own start is at `d` exactly, so it never excludes itself.
+        if (watch.starts.some((s) => began(s.down, r) && near(r, s) && Math.abs(when(r) - s.down) < d)) return
+        if (i < 0 || d < Math.abs(when(watch.reports[i]!) - start.at)) i = k
       })
       if (i >= 0) {
+        if (start.span) start.span.paired = true
         const [report] = watch.reports.splice(i, 1)
         this.sendMsg({ type: 'capture:touched', sessionId, requestId, observation: { ...report!.observation, seq: report!.seq } })
         await this.reportTouchEnd(sessionId, deviceId, requestId, report!)
         return
       }
-      if (Date.now() >= until || this.touchWatch.get(deviceId) !== watch) return
+      if (this.touchClock() >= until || this.touchWatch.get(deviceId) !== watch) return
       await this.touchPollSleep(TOUCH_REPORT_POLL_MS)
       if (this.touchWatch.get(deviceId) !== watch) return
     }
@@ -1724,10 +1803,10 @@ export class IOSAgent implements DeviceAgent, NetworkControlCapability, Posturab
    * A recorded gesture's down, in the timeline its report and its landing are paired by. Kept well past what a landing
    * waits for: a tap every 100 ms for `MAX_DISPATCH_LAG_MS` is 30, and one dropped from here is never placed.
    */
-  private noteDown(deviceId: string, x: number, y: number): void {
+  private noteDown(deviceId: string, x: number, y: number, down: number): void {
     const watch = this.touchWatch.get(deviceId)
     if (!watch) return
-    watch.starts.push({ x, y, down: Date.now() })
+    watch.starts.push({ x, y, down })
     if (watch.starts.length > TOUCH_STARTS_KEEP) watch.starts.shift()
   }
 
@@ -1913,6 +1992,7 @@ export class IOSAgent implements DeviceAgent, NetworkControlCapability, Posturab
     state.streamWs?.close()
     state.streamWs = null
     this.lastBundleIds.delete(deviceId)
+    this.resetPasteGaveUp(deviceId)
     this.keyboardSyncs.delete(deviceId)
     // Each device has its own tree runner; stop this one's, never another device's.
     this.uiTreeReader.stopIfDevice(deviceId)
@@ -2451,6 +2531,47 @@ export class IOSAgent implements DeviceAgent, NetworkControlCapability, Posturab
     else this.parkedSentinels.delete(deviceId)
   }
 
+  /**
+   * Send ⌘V and say whether the text reached the field (#1398). With no app known, the chord is sent and the settle
+   * time waited, as before: there is nothing to ask. Otherwise `pasteAndConfirm` waits for a busy app to answer, then
+   * watches a readable field for the paste. The restore that follows is safe once the field changed — the app has read
+   * the pasteboard. Where nothing could be checked (a secure field, an app not in front or not answering) the chord is
+   * sent, not read: the app reads the pasteboard when it handles it, and restoring sooner pastes the old contents
+   * instead. Measured against host load, not against an app whose main thread is stalled past the wait plus the
+   * restore's own pbcopy: there it would paste `before`.
+   */
+  private async pasteChecked(state: DeviceState, text: string): Promise<PasteResult['outcome']> {
+    const deviceId = state.deviceId
+    const paste = (): void => {
+      if (!state.touchHelper?.sendKey(KEY_CODE_MAP['KeyV'], MODIFIER_BITS['MetaLeft'])) {
+        throw new PlatformError('Cannot paste the text — no input channel to the device')
+      }
+    }
+    const bundle = this.lastBundleIds.get(deviceId)
+    if (!bundle) {
+      paste()
+      await this.pasteTiming.sleep(PASTE_SETTLE_MS)
+      return 'unchecked'
+    }
+    const resetsBefore = this.pasteGaveUpResets.get(deviceId) ?? 0
+    const result = await pasteAndConfirm(
+      { read: () => this.observerRead(deviceId), paste, ...this.pasteTiming },
+      { waitForApp: this.pasteGaveUp.get(deviceId) !== bundle, settleMs: PASTE_SETTLE_MS, text },
+    )
+    // Only an app that answered nothing, before the chord or after it: one that answered at any point is observed, and
+    // not waiting for it next time would answer done unread if it is busy again. That includes an answer to another
+    // read (a Capture field read) made while this paste ran, which found no marker yet to clear; a launch or install
+    // meanwhile likewise started over, and is not undone by this older paste.
+    if (result.outcome === 'unanswered' && result.gaveUpWaiting
+      && (this.pasteGaveUpResets.get(deviceId) ?? 0) === resetsBefore) this.pasteGaveUp.set(deviceId, bundle)
+    return result.outcome
+  }
+
+  private resetPasteGaveUp(deviceId: string): void {
+    this.pasteGaveUpResets.set(deviceId, (this.pasteGaveUpResets.get(deviceId) ?? 0) + 1)
+    this.pasteGaveUp.delete(deviceId)
+  }
+
   /** Put `before` back on the pasteboard and wait until it reads back, as `clipboard:read`'s restore does: a queue
    *  released early lets the next clipboard operation read what was typed. Best effort — the text already landed — and
    *  logged without either value. Each read can take simctl's 5 s timeout, so a wedged CoreSimulator can hold the
@@ -2635,6 +2756,7 @@ export class IOSAgent implements DeviceAgent, NetworkControlCapability, Posturab
             // AGENTS.md): without this, every tree and field read on it would answer that no app was launched.
             if (bundleId) {
               this.lastBundleIds.set(installState.deviceId, bundleId)
+              this.resetPasteGaveUp(installState.deviceId)
               // Named for the observer now, not at Launch, for the same reason: an app opened from its icon is observed
               // only if it was named before it started.
               await this.observeApp(installState.deviceId, bundleId)
@@ -2688,6 +2810,7 @@ export class IOSAgent implements DeviceAgent, NetworkControlCapability, Posturab
             this.network.markLaunched(launchState.deviceId, pid)
             // Track the foreground app so ui:tree:request can query it via XCUITest.
             this.lastBundleIds.set(launchState.deviceId, bundleId)
+            this.resetPasteGaveUp(launchState.deviceId)
             if (
               this.relayFeatures.includes('app-logs') &&
               // A watched app's output comes from the watch, whichever way the app was opened.
@@ -2763,8 +2886,11 @@ export class IOSAgent implements DeviceAgent, NetworkControlCapability, Posturab
         if (!state) break
         this.ensureTouchHelper(state)
         const { x, y } = msg.payload as { x: number; y: number }
+        // Read before the down is written (CodeRabbit, #1312): the agent descheduled after it, the app could get the touch
+        // before a later reading, and the pairing would refuse the gesture's own report as one from before it began.
+        const down = this.touchClock()
         state.touchHelper?.touchStart(x, y)
-        this.noteDown(state.deviceId, x, y)
+        this.noteDown(state.deviceId, x, y, down)
         break
       }
       case 'input:touch:move': {
@@ -2791,8 +2917,8 @@ export class IOSAgent implements DeviceAgent, NetworkControlCapability, Posturab
         // The gesture ending is the one that started last.
         const start = this.touchWatch.get(state.deviceId)?.starts.at(-1)
         if (start) {
-          start.up ??= Date.now()
-          void this.reportTouch(msg.sessionId, state.deviceId, requestId, { x: start.x, y: start.y, at: start.down })
+          start.up ??= this.touchClock()
+          void this.reportTouch(msg.sessionId, state.deviceId, requestId, { x: start.x, y: start.y, at: start.down, span: start })
           void this.landTouch(msg.sessionId, state.deviceId, requestId, start).catch((e: unknown) => {
             logger.warn('could not place a touch:', (e as Error).message)
           })
@@ -2809,9 +2935,10 @@ export class IOSAgent implements DeviceAgent, NetworkControlCapability, Posturab
         if (!state) break
         this.ensureTouchHelper(state)
         const { f0, f1 } = msg.payload as { f0: { x: number; y: number }; f1: { x: number; y: number } }
+        const down = this.touchClock()
         state.touchHelper?.pinchStart(f0.x, f0.y, f1.x, f1.y)
         // In the timeline though a pinch is not placed: its events must not be taken for the gesture before it.
-        this.noteDown(state.deviceId, f0.x, f0.y)
+        this.noteDown(state.deviceId, f0.x, f0.y, down)
         break
       }
       case 'input:pinch:move': {
@@ -2829,7 +2956,7 @@ export class IOSAgent implements DeviceAgent, NetworkControlCapability, Posturab
         const pinchHelper = state.touchHelper
         void this.ackInput(state, pinchHelper?.pinchEnd() ? 'delivered' : this.refusalReason(pinchHelper, 'continuation'), requestId)
         const pinch = this.touchWatch.get(state.deviceId)?.starts.at(-1)
-        if (pinch) pinch.up ??= Date.now()
+        if (pinch) pinch.up ??= this.touchClock()
         break
       }
       case 'input:rotate': {
@@ -2930,13 +3057,9 @@ export class IOSAgent implements DeviceAgent, NetworkControlCapability, Posturab
             // answers input:type-done: the text sits on the device pasteboard, nothing was pasted
             // into the app, and the caller moves on. Unlike the copy path in clipboard:read there
             // is no pasteboard deadline here to fail loudly in its place.
-            if (!state.touchHelper?.sendKey(KEY_CODE_MAP['KeyV'], MODIFIER_BITS['MetaLeft'])) {
-              throw new PlatformError('Cannot paste the text — no input channel to the device')
-            }
-            // The chord is sent, not read: the app reads the pasteboard when it handles it, and restoring
-            // sooner pastes the old contents instead. Measured against host load, not against an app whose main
-            // thread is stalled past the wait plus the restore's own pbcopy: there it would paste `before`.
-            await new Promise((r) => setTimeout(r, PASTE_SETTLE_MS))
+            const outcome = await this.pasteChecked(state, text)
+            if (outcome === 'not-landed') throw new PlatformError(PASTE_NOT_LANDED)
+            if (outcome === 'unanswered') throw new PlatformError(PASTE_UNANSWERED)
           } finally {
             await this.restorePasteboard(state.deviceId, before)
           }
@@ -3625,7 +3748,7 @@ export class IOSAgent implements DeviceAgent, NetworkControlCapability, Posturab
     // 실행 자체 실패(tar/unzip 부재=ENOENT 등)는 아카이브 무효와 구분한다.
     if (result.error) {
       const code = (result.error as NodeJS.ErrnoException).code ?? result.error.message
-      throw new Error(`아카이브 추출 실행 실패 (${isTar ? 'tar' : 'unzip'}: ${code})`)
+      throw new Error(`archive extraction failed to run (${isTar ? 'tar' : 'unzip'}: ${code})`)
     }
     if (result.status !== 0) {
       // **The tool's own words go in the message.** This used to name a likely cause and throw the
@@ -3635,8 +3758,8 @@ export class IOSAgent implements DeviceAgent, NetworkControlCapability, Posturab
       const detail = result.stderr.trim().split('\n')[0]?.slice(0, 300)
       throw new ValidationError(
         (isTar
-          ? 'tar.gz 압축 해제 실패 — 시뮬레이터용 .tar.gz(경로 탈출/심볼릭 링크 없는)인지 확인하세요.'
-          : 'zip 압축 해제 실패 — 시뮬레이터용 .app.zip 파일인지 확인하세요.')
+          ? 'Could not extract the .tar.gz. Upload a simulator .tar.gz with no path escapes or symlinks.'
+          : 'Could not extract the .app.zip. Upload a simulator .app.zip.')
         + (detail ? ` (${isTar ? 'tar' : 'unzip'}: ${detail})` : ''),
       )
     }
@@ -3644,7 +3767,7 @@ export class IOSAgent implements DeviceAgent, NetworkControlCapability, Posturab
     const entries = fs.readdirSync(outDir)
     const appDir = entries.find(e => e.endsWith('.app') && fs.statSync(path.join(outDir, e)).isDirectory())
     if (!appDir) {
-      throw new ValidationError('.app 디렉토리를 찾을 수 없습니다. iphonesimulator 로 빌드한 .app 을 .app.zip 또는 .tar.gz 로 업로드하세요.')
+      throw new ValidationError('No .app directory found in the archive. Upload a .app.zip or .tar.gz that contains a .app directory.')
     }
 
     await this.simctl.installApp(udid, path.join(outDir, appDir))

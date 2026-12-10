@@ -56,10 +56,15 @@ happened to show. Each cites where it holds.
    the case 020 warns about, not a precedent. A view references nothing and is dropped and recreated when its table
    gains a column. Dropping a column is a decision of its own. A column nothing reads: `builds.label` (the upload
    still writes it).
+6. **One `users` row is not a person**: `placeholder = 1` (migration 025, at most one by a partial unique index) is
+   the author a removed member's comments move to (#1327), since `comments.author_id` is NOT NULL and `comments`
+   cannot be rebuilt (rule 5). A team route that lists members, or acts on one by an id taken from the request, adds
+   `placeholder = 0`; an id from a session cannot name the row, since it has no password. Find the row itself only by
+   the flag, never by its address. Rules and reasons: `lib/removedMember.ts`.
 
 iOS build format: `.app.zip` **or** `.tar.gz`/`.tgz` (EAS `eas build` simulator artifacts). `.ipa` uploads return 400. `.tar.gz` is stored natively (no re-zip) so the `.app`'s exec bits / symlinks survive to install time; `tar` extraction happens on the macOS agent.
 - Auto-extracts `CFBundleIdentifier`, `CFBundleShortVersionString`, `CFBundleVersion`, `CFBundleDisplayName`/`CFBundleName` from the top-level `*.app/Info.plist` (zip: `unzip -p`; tar: `tar -xzOf`).
-- Validates simulator slices via `lipo -info`. **Skipped in Linux environments (lipo not available) — errors surface at install time instead**.
+- Validates simulator slices by reading `LC_BUILD_VERSION`'s platform from the executable's Mach-O header (`lib/machoPlatform.ts`, #1338), so it runs on every OS, Linux and Docker included. A CPU check cannot do it: a device slice and an Apple Silicon simulator slice are both arm64. A file it cannot read, or a slice without `LC_BUILD_VERSION` (a deployment target below iOS 12, even from a current Xcode), skips the check and the install reports the problem instead.
 - `.tar.gz` uploads are validated before storage (`validateTarGz`): rejects path traversal (`..`/absolute), symlink/hardlink entries, corrupt gzip, and gzip bombs (`TAPFLOW_MAX_UNPACKED_BYTES`, default upload cap ×4). `tar` resolves PAX/GNU long names so header parsing can't be bypassed.
 
 ## HOW
@@ -442,6 +447,11 @@ JWT 시크릿은 `getJwtSecret()`으로 **처음 쓸 때** 만든다. `RelayServ
 - Do not introduce designs that require more than a t3.small instance (cost principle).
 - Do not modify files in `public/` directly — they are dashboard build output.
 - Do not parse or deserialize binary frames as JSON — if `isBinary === true`, forward immediately.
+- Do not start a `RelayServer` in a test without `listenHost: '127.0.0.1'`, or dial it as `localhost`: dial
+  `127.0.0.1`. On macOS another local process can bind 127.0.0.1 on a port the relay holds dual-stack, and one bound
+  to `::` takes the `::1` that `localhost` tries first. Either takes the test's connections, which showed up as stray
+  404s and `not found` bodies in rolesMatrix and teamAccounts on a Mac running other local servers. Only the relay and
+  the test both on 127.0.0.1 makes the other bind fail (`relayListenHost.test.ts`).
 
 ---
 

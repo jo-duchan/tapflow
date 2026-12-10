@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto'
 import type {
   BootRefusalReason, BrowserToRelay, CaptureObservation, ChromePayload, DeviceSummary, RunResetReport, PosturesPayload, InputErrorReason, LaunchApplied, LaunchOptions, ReachResult, ReachTarget, SessionTerminatedReason, UIElement,
+  CapturePhase,
 } from '@tapflowio/protocol'
 import { AdmissionRefusedError, DeviceLacksError, EnvironmentStepError, TransientQueryError, markEnvironmentFailure, authHeader, fetchWithToken, fixedToken, lookupBuild, reachRequest, readReachResults, tokenRefusal, keyModifierBits, holdStill, MAX_HOLD_MS, type BuildLookup, type KeyModifier, type TokenSource } from '@tapflowio/flow-runner'
 
@@ -947,7 +948,8 @@ export class TapflowClient {
   }
 
   /** @returns where a person can watch this session in the dashboard — see `watchUrlFor`. */
-  async connectDevice(sessionId: string): Promise<{ watchUrl: string }> {
+  /** `streaming` is the relay's word on whether the device's screen is streaming now: absent from an older relay. */
+  async connectDevice(sessionId: string): Promise<{ watchUrl: string; streaming?: boolean }> {
     // Nothing here reads the stream (binary is dropped on arrival; screenshots are REST), so the relay sends none.
     this.send({ type: 'session:start', sessionId, clientKind: 'mcp', stream: false })
     const msg = await this.waitFor(
@@ -991,7 +993,8 @@ export class TapflowClient {
       const detail = reason ? `${prose} (${reason})` : prose
       throw new Error(ended ? `${detail} — the relay ended this session (${ended})` : detail)
     }
-    return { watchUrl: this.watchUrlFor(sessionId, msg['watchUrl']) }
+    const streaming = msg['streaming']
+    return { watchUrl: this.watchUrlFor(sessionId, msg['watchUrl']), ...(typeof streaming === 'boolean' ? { streaming } : {}) }
   }
 
   /**
@@ -1037,6 +1040,25 @@ export class TapflowClient {
     this.held.delete(sessionId)
     this.released.delete(sessionId)
     this.settleSessionWaiters(sessionId, () => leftError(sessionId))
+  }
+
+  /** Whether this client holds the session now: joined, not left, not ended by the relay, and on a socket still open.
+   *  Neither `held` nor a termination is cleared until the next reconnect or join, so both are asked about directly. */
+  holds(sessionId: string): boolean {
+    return this.held.has(sessionId) && this.lifecycle.get(sessionId)?.terminated === undefined
+      && this.ws?.readyState === WebSocket.OPEN
+  }
+
+  /** Why `holds` is false, as the error to fail with: the relay's own reason when it ended the session. */
+  notHeld(sessionId: string): Error {
+    const terminated = this.lifecycle.get(sessionId)?.terminated
+    if (terminated) {
+      return new SessionEndedError(
+        `The relay ended session ${sessionId} (${terminated}). Call list_devices to see which sessions are live.`,
+        terminated,
+      )
+    }
+    return this.failed(sessionId, `This client no longer holds session ${sessionId}: call connect_device again.`)
   }
 
   // Correlated by `requestId` when the reply carries one, and by `sessionId` + type when it does not.
@@ -1695,6 +1717,18 @@ export class TapflowClient {
     const cut = [...label.trim()].slice(0, 200).join('')
     if (!cut) return
     try { this.send({ type: 'session:activity', sessionId, label: cut }) } catch { /* not connected: nothing to tell */ }
+  }
+
+  /** Tells the session's watchers where a capture's Verify is (#1400). Fire and forget, as `activity`. */
+  capturePhase(sessionId: string, phase: CapturePhase): void {
+    // Cut to the relay's bounds, which drops the whole frame past them: a step label can quote a 600-character text,
+    // and a lost end would leave the Verify running on every watcher's page.
+    const cut = (s: string, n: number) => [...s].slice(0, n).join('')
+    const on = phase.on !== undefined ? { on: cut(phase.on, 200) } : {}
+    const p: CapturePhase = phase.kind === 'verify-start'
+      ? { ...phase, ...on, name: cut(phase.name, 200) }
+      : { ...phase, ...on, ...(phase.reason !== undefined ? { reason: cut(phase.reason, 500) } : {}) }
+    try { this.send({ type: 'session:capture-phase', sessionId, phase: p }) } catch { /* not connected: nothing to tell */ }
   }
 
   /** Run records `tapflow flow run` left on the relay, newest first (B3). Read-only. */

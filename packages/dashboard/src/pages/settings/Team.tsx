@@ -100,6 +100,8 @@ export function TeamSettings() {
   const inviteWarningId = useId()
   const inviteMountedRef = useRef(true)
   const [pendingDeleteId, setPendingDeleteId] = useState<number | null>(null)
+  // As above: the row's Remove button, or Invite member once removal is confirmed and the row is leaving.
+  const removeReturnRef = useRef<HTMLButtonElement | null>(null)
 
   useEffect(() => {
     inviteMountedRef.current = true
@@ -176,13 +178,25 @@ export function TeamSettings() {
     }
   }
 
+  // The relay answers a refusal with `{ error }` (400 "Cannot remove yourself", 404, ...); a body that is
+  // not JSON, such as a proxy's 502 page, falls back to the status code.
+  async function failureMessage(res: Response, fallback: string): Promise<string> {
+    const body = await res.json().catch(() => null) as { error?: unknown } | null
+    return typeof body?.error === 'string' && body.error ? body.error : `${fallback} (HTTP ${res.status})`
+  }
+
   async function handleRoleChange(id: number, role: string) {
-    await fetch(`/api/v1/team/members/${id}`, {
-      method: 'PATCH',
-      credentials: 'include',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ role }),
-    })
+    try {
+      const res = await fetch(`/api/v1/team/members/${id}`, {
+        method: 'PATCH',
+        credentials: 'include',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ role }),
+      })
+      if (!res.ok) toast.error(await failureMessage(res, 'Failed to change role'))
+    } catch {
+      toast.error('Failed to change role')
+    }
     load()
   }
 
@@ -210,7 +224,12 @@ export function TeamSettings() {
   }
 
   async function handleDelete(id: number) {
-    await fetch(`/api/v1/team/members/${id}`, { method: 'DELETE', credentials: 'include' })
+    try {
+      const res = await fetch(`/api/v1/team/members/${id}`, { method: 'DELETE', credentials: 'include' })
+      if (!res.ok) toast.error(await failureMessage(res, 'Failed to remove member'))
+    } catch {
+      toast.error('Failed to remove member')
+    }
     setPendingDeleteId(null)
     load()
   }
@@ -218,7 +237,13 @@ export function TeamSettings() {
   return (
     <div className="flex flex-col gap-6 max-w-[900px] mx-auto w-full p-6">
       <AlertDialog open={pendingDeleteId !== null} onOpenChange={(open) => { if (!open) setPendingDeleteId(null) }}>
-        <AlertDialogContent>
+        <AlertDialogContent
+          onCloseAutoFocus={(e) => {
+            e.preventDefault()
+            const target = removeReturnRef.current
+            ;(target?.isConnected ? target : inviteButtonRef.current)?.focus()
+          }}
+        >
           <AlertDialogHeader>
             <AlertDialogTitle>Remove this member?</AlertDialogTitle>
             <AlertDialogDescription>
@@ -229,7 +254,12 @@ export function TeamSettings() {
             <AlertDialogCancel>Cancel</AlertDialogCancel>
             <AlertDialogAction
               className="bg-destructive/10 text-destructive hover:bg-destructive/20 border-0"
-              onClick={() => pendingDeleteId !== null && handleDelete(pendingDeleteId)}
+              onClick={() => {
+                if (pendingDeleteId === null) return
+                // The dialog closes now, before the row leaves, so its button cannot be the target.
+                removeReturnRef.current = inviteButtonRef.current
+                void handleDelete(pendingDeleteId)
+              }}
             >
               Remove
             </AlertDialogAction>
@@ -362,7 +392,7 @@ export function TeamSettings() {
                       <Button variant="secondary" size="nav" onClick={(e) => { resetReturnRef.current = e.currentTarget; void handleSendReset(m) }}>
                         Reset pwd
                       </Button>
-                      <Button variant="destructive" size="nav" onClick={() => setPendingDeleteId(m.id)}>
+                      <Button variant="destructive" size="nav" onClick={(e) => { removeReturnRef.current = e.currentTarget; setPendingDeleteId(m.id) }}>
                         Remove
                       </Button>
                     </div>

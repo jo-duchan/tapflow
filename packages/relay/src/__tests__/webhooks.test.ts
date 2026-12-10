@@ -260,7 +260,7 @@ describe('webhooks CRUD', () => {
 
   beforeEach(async () => {
     uploadsDir = fs.mkdtempSync(path.join(os.tmpdir(), 'tapflow-wh-up-'))
-    server = new RelayServer({ port: 0, uploadsDir })
+    server = new RelayServer({ port: 0, listenHost: '127.0.0.1', uploadsDir })
     await server.start()
     port = (server.address() as { port: number }).port
   })
@@ -344,7 +344,7 @@ describe('webhook firing on build status transition', () => {
   beforeEach(async () => {
     buildId = insertAppAndBuild()
     uploadsDir = fs.mkdtempSync(path.join(os.tmpdir(), 'tapflow-wh-fireup-'))
-    server = new RelayServer({ port: 0, uploadsDir })
+    server = new RelayServer({ port: 0, listenHost: '127.0.0.1', uploadsDir })
     await server.start()
     port = (server.address() as { port: number }).port
     receiver = makeReceiver()

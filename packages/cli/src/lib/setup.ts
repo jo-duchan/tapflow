@@ -14,6 +14,7 @@ import { step } from './print.js'
 import { terminalApprovalDeps } from './approval-prompt.js'
 import { isInteractive } from './interactive.js'
 import { findXcodeApp, selectedXcodeApp, DEFAULT_XCODE_APP } from './xcode.js'
+import { runSetupAndroidWindows, realWindowsDeps } from './setup-android-windows.js'
 
 // SetupStepResult = DoctorCheck + optional state (found/created/repaired); ok is untouched so doctor is unaffected.
 export type SetupStepState = 'found' | 'created' | 'repaired'
@@ -80,6 +81,9 @@ function hasIosDevice(): boolean {
 }
 
 export async function runSetupAndroid(): Promise<SetupStepResult[]> {
+  // Windows has no Homebrew: winget/Temurin zip, Google's cmdline-tools zip, then the same SDK
+  // packages and AVD set as below (setup-android-windows.ts). macOS and Linux are unchanged.
+  if (process.platform === 'win32') return runSetupAndroidWindows(realWindowsDeps())
   const results: SetupStepResult[] = []
   const brew = await checkAndFixHomebrew()
   results.push(brew)
@@ -269,7 +273,7 @@ async function setUpNetFilter(): Promise<SetupStepResult> {
         label: 'Network filter',
         ok: false,
         warn: true,
-        detail: `Left alone — extension ${outcome.activated} is running but /Applications/TapflowNetFilter.app is gone, so tapflow cannot tell whether this Mac's filter is newer than this one. Reinstall from the tapflow whose version matches, or clear it: ${removalSteps().join('; ')}.`,
+        detail: `Left alone — extension ${outcome.activated} is running but /Applications/TapflowNetFilter.app is gone, so tapflow cannot tell whether this Mac's filter is newer than this one. Every tapflow version refuses while the extension runs; clear it, then install again: ${removalSteps().join('; ')}.`,
       }
     case 'refused-downgrade':
       // Not a failure of this machine: it is set up for a newer tapflow than this one.

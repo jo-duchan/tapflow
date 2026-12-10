@@ -3,6 +3,7 @@ import { describe, it, expect, vi, beforeEach, afterEach, type MockInstance } fr
 vi.mock('ws')
 
 import { WebSocket } from 'ws'
+import type { SessionInfo } from '@tapflowio/protocol'
 import { cmdStatus } from '../../commands/status.js'
 
 type WsEventMap = {
@@ -25,6 +26,23 @@ function createMockWs(behavior: (handlers: WsEventMap) => void) {
   })
   return instance
 }
+
+// The shape `SessionManager.list()` emits: `busy` on every device, `holder` only for a live AI client,
+// and no `joinedBy`. Typed as the protocol's SessionInfo so the fixture cannot drift from the relay.
+const idle = { id: 'u3', name: 'iPhone 14', platform: 'ios', status: 'booted', sessionId: 's3', busy: false }
+const realSessions: SessionInfo[] = [{
+  agentName: 'mac-mini-office',
+  platform: 'ios',
+  capabilities: [],
+  admission: { booting: false, overloaded: false, memoryRefuses: [] },
+  devices: [
+    { id: 'u1', name: 'iPhone 16 Pro', platform: 'ios', status: 'booted', sessionId: 's1', busy: true },
+    { id: 'u2', name: 'iPhone 15', platform: 'ios', status: 'booted', sessionId: 's2', busy: true, holder: { kind: 'mcp', user: 'qa@company.com' } },
+    idle,
+    // A device waiting for a person who dropped: nobody is on it now.
+    { ...idle, id: 'u4', name: 'iPad Air', sessionId: 's4', waiting: { user: 'qa@company.com', name: 'qa', remainingMs: 5000 } },
+  ],
+}]
 
 describe('cmdStatus', () => {
   let output: string[]
@@ -68,7 +86,7 @@ describe('cmdStatus', () => {
         sessions: [{
           agentName: 'mac-mini-office',
           devices: [
-            { name: 'iPhone 16 Pro', status: 'available', joinedBy: 'qa@company.com' },
+            { name: 'iPhone 16 Pro', status: 'available' },
             { name: 'iPhone 15', status: 'available' },
           ],
         }],
@@ -90,7 +108,7 @@ describe('cmdStatus', () => {
         sessions: [{
           agentName: 'mac-mini',
           devices: [
-            { name: 'iPhone 16 Pro', status: 'available', joinedBy: 'qa@company.com' },
+            { name: 'iPhone 16 Pro', status: 'available', busy: true },
             { name: 'iPhone 15', status: 'available' },
           ],
         }],
@@ -102,6 +120,23 @@ describe('cmdStatus', () => {
     expect(joined).toContain('1 agent(s)')
     expect(joined).toContain('2 device(s)')
     expect(joined).toContain('1 active session(s)')
+  })
+
+  it('relay가 실제로 보내는 busy/holder로 사용 중 표시', async () => {
+    createMockWs((h) => {
+      h.open()
+      h.message(Buffer.from(JSON.stringify({ type: 'agents:listed', sessions: realSessions })))
+    })
+
+    await cmdStatus({})
+    const lines = output.join('\n').split('\n')
+    const row = (name: string) => lines.find((l) => l.includes(name)) ?? ''
+    expect(row('iPhone 16 Pro')).toContain('◉')
+    expect(row('iPhone 15')).toContain('◉')
+    expect(row('iPhone 15')).toContain('← qa@company.com (mcp)')
+    expect(row('iPhone 14')).toContain('○')
+    expect(row('iPad Air')).toContain('○')
+    expect(output.join('\n')).toContain('2 active session(s)')
   })
 
   it('연결 오류 시 exit(1)', async () => {
