@@ -385,7 +385,7 @@ export const REASON_ADVICE: Record<InputErrorReason, string> = {
   // leaves partial delivery open, which is why none of them says "retry" without a hedge.
   'not-session-owner': 'You do not hold this session, so the input was refused and nothing reached the device. Call connect_device for it first, then send the input again — the accompanying message says whether the session is idle or held by someone else. If the join is refused it is in use; pick another device.',
   // Also every reason this build does not know (`resolveReason`): a newer agent said something this one cannot name.
-  unconfirmed: 'It may still land. Check the device state (screenshot or ui_tree) before sending it again, or it may happen twice.',
+  unconfirmed: 'Check the device state (screenshot or ui_tree) before sending it again: it may already have happened, or happen late, and sending it twice may do it twice.',
 }
 
 /** How a failure this client could not confirm begins. `tools.ts` classifies a message by it (an environment failure,

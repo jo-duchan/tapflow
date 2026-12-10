@@ -1201,7 +1201,7 @@ export function registerTools(server: McpServer, client: TapflowClient): void {
           try {
             await client.typeText(sessionId, text)
           } catch (e) {
-            if ((e as Error).message.startsWith(UNCONFIRMED_INPUT_PREFIX)) rec.addUnconfirmed(typed, [])
+            if (e instanceof Error && e.message.startsWith(UNCONFIRMED_INPUT_PREFIX)) rec.addUnconfirmed(typed, [])
             else rec.add(typed)
             throw e
           }

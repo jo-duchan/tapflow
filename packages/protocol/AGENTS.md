@@ -619,8 +619,10 @@ happened and the input may have landed. `channel-unavailable` told it something 
 reconnect — which is wrong for most reasons a later release adds, so adding one worsened every released
 client (rule 2 below) and needed its own exception each time. `unconfirmed` is right whatever the new
 reason means: do not repeat it, read the state first, and count it as the environment's failure. The
-clients released before #1398's follow-up still read an unknown reason the old way; that skew was
-accepted once, for `unconfirmed` itself.
+relay follows it too: an error that may have landed records no ack in a capture. The clients released
+before #1398's follow-up still read an unknown reason the old way, and they will read every reason added
+later that way as well, so rule 2 judges a new reason against both readings until those clients are gone.
+For `unconfirmed` itself that skew was accepted (an older MCP server adds the reconnect advice).
 
 There is deliberately **no shared message table**. One would be a runtime value, and this entry point
 must erase under `import type` (see HOW NOT) — so each agent owns its own wording. A static check in
@@ -646,7 +648,8 @@ So a change to what an existing wire value *means* is made like this:
    online — what the `false` it replaced already drew — while `'unknown'` would have drawn *offline*.
    Consumers' `default` branches help only where they exist; that one was a ternary. **A new
    `InputErrorReason` is judged against `unconfirmed`**, which is what every consumer since #1398's
-   follow-up renders for a reason it does not know (see *`input:error` carries a reason*).
+   follow-up renders for a reason it does not know, **and against `channel-unavailable`**, which is what
+   the consumers released before it render (see *`input:error` carries a reason*).
 3. **If neither works, gate on a capability marker.** `capabilities` is an open `string[]` that the relay
    forwards verbatim to the viewer on `session:joined`, `session:rebound` and the device listing, so an
    agent can announce "I mean the new thing" with no schema change, and a viewer can fall back when the
