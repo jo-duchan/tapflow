@@ -104,6 +104,7 @@ describe('invitation and reset tokens at rest', () => {
   })
 
   it('a password-reset row holds sha256 of the token, and resetting with the link works', async () => {
+    const before = getDb().prepare('SELECT password_hash FROM users WHERE id = 2').get()
     const res = await fetch(`http://127.0.0.1:${port}/api/v1/team/members/2/send-reset`, {
       method: 'POST',
       headers: { cookie: adminCookie },
@@ -111,20 +112,23 @@ describe('invitation and reset tokens at rest', () => {
     expect(res.status).toBe(200)
     const { token } = await res.json() as { token: string }
 
-    const stored = getDb().prepare('SELECT token FROM password_reset_tokens WHERE user_id = 2').get() as { token: string }
+    const stored = getDb().prepare('SELECT token FROM password_reset_tokens WHERE user_id = 2 ORDER BY id DESC LIMIT 1').get() as { token: string }
     expect(stored.token).toBe(hashToken(token))
     expect(stored.token).not.toBe(token)
 
     const done = await resetPassword(token, 'a-new-password-1')
     expect(done.status).toBe(200)
-    expect(getDb().prepare('SELECT password_hash FROM users WHERE id = 2').get()).not.toEqual({ password_hash: 'x' })
+    expect(getDb().prepare('SELECT password_hash FROM users WHERE id = 2').get()).not.toEqual(before)
   })
 
   it('a reset token stored raw by the previous version is hashed in place, and its link still resets', async () => {
     const raw = 'reset-token-written-by-the-old-code'
     const db = getDb()
     db.prepare('DELETE FROM password_reset_tokens').run()
-    const id = db.prepare("INSERT INTO password_reset_tokens (user_id, token, expires_at) VALUES (1, ?, datetime('now', '+1 hour'))").run(raw).lastInsertRowid
+    // The member, not the Admin: a session is bound to its user's password (`pwv`), so resetting user 1 would
+    // turn `adminCookie` away from any test that runs after this one.
+    const before = db.prepare('SELECT password_hash FROM users WHERE id = 2').get()
+    const id = db.prepare("INSERT INTO password_reset_tokens (user_id, token, expires_at) VALUES (2, ?, datetime('now', '+1 hour'))").run(raw).lastInsertRowid
 
     db.prepare('DELETE FROM _migrations WHERE name = ?').run('hash_invite_and_reset_tokens')
     hashStoredTokens()
@@ -132,6 +136,6 @@ describe('invitation and reset tokens at rest', () => {
     expect(db.prepare('SELECT token FROM password_reset_tokens WHERE id = ?').get(id)).toEqual({ token: hashToken(raw) })
     const done = await resetPassword(raw, 'another-password-1')
     expect(done.status).toBe(200)
-    expect(db.prepare('SELECT password_hash FROM users WHERE id = 1').get()).not.toEqual({ password_hash: 'x' })
+    expect(db.prepare('SELECT password_hash FROM users WHERE id = 2').get()).not.toEqual(before)
   })
 })
