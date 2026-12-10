@@ -38,7 +38,7 @@ describe('app command failures reach the caller (#445)', () => {
 
   beforeEach(async () => {
     // Defaults for an app of its own, so every other test here launches an app with none.
-    server = new RelayServer({ port: 0, launchDefaults: new Map([['com.example.defaults', DEFAULTS]]) })
+    server = new RelayServer({ port: 0, listenHost: '127.0.0.1', launchDefaults: new Map([['com.example.defaults', DEFAULTS]]) })
     await server.start()
     port = (server.address() as { port: number }).port
   })
@@ -48,7 +48,7 @@ describe('app command failures reach the caller (#445)', () => {
   })
 
   async function connectAgentAndBrowser(capabilities?: string[]) {
-    const agent = new WebSocket(`ws://localhost:${port}`)
+    const agent = new WebSocket(`ws://127.0.0.1:${port}`)
     await waitForOpen(agent)
     agent.send(JSON.stringify({
       type: 'agent:register', platform: 'ios', agentName: 'appCommandErrors-1',
@@ -58,7 +58,7 @@ describe('app command failures reach the caller (#445)', () => {
     const reply = await waitForType<AgentRegistered>(agent, 'agent:registered')
     const sessionId = reply.registeredSessions[0]!.sessionId
 
-    const browser = new WebSocket(`ws://localhost:${port}`)
+    const browser = new WebSocket(`ws://127.0.0.1:${port}`)
     await waitForOpen(browser)
     browser.send(JSON.stringify({ type: 'session:start', sessionId }))
     await waitForType(browser, 'session:joined')
@@ -170,7 +170,7 @@ describe('app command failures reach the caller (#445)', () => {
     const listed = waitForType(browser, 'agents:listed')
     browser.send(JSON.stringify({ type: 'agents:list' }))
     await listed
-    const nextHolder = new WebSocket(`ws://localhost:${port}`)
+    const nextHolder = new WebSocket(`ws://127.0.0.1:${port}`)
     await waitForOpen(nextHolder)
     const nextJoined = waitForType(nextHolder, 'session:joined')
     nextHolder.send(JSON.stringify({ type: 'session:start', sessionId }))
@@ -492,7 +492,7 @@ describe('app command failures reach the caller (#445)', () => {
   })
 
   it('advertises launch options to clients', async () => {
-    const browser = new WebSocket(`ws://localhost:${port}`)
+    const browser = new WebSocket(`ws://127.0.0.1:${port}`)
     await waitForOpen(browser)
     const listed = waitForType(browser, 'agents:listed')
     browser.send(JSON.stringify({ type: 'agents:list' }))

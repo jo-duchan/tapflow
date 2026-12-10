@@ -174,14 +174,15 @@ Claude Code and VS Code add the server instructions to the AI agent's context, a
 
 When the AI agent starts testing, it is instructed to give you a link to watch the device it drives, live. If you do not get one, ask it for the `watchUrl`.
 
-A teammate can watch if they are signed in to the dashboard and their browser can open the link's address ([How the link address is chosen](#watch-link-address)). Up to four watch pages (browser tabs) can be open on one device at a time. The dashboard has no list of watch pages, so the link is the only way in. Watching is read-only, with no sound.
+A teammate can watch if they are signed in to the dashboard and their browser can open the link's address ([How the link address is chosen](#watch-link-address)). Up to four watch pages (browser tabs) can be open on one device at a time. The dashboard has no list of watch pages, so the link is the only way in. Watching is read-only, with no sound. Everyone watching sees a verified flow's YAML, which holds typed text and opened URLs as they are. A secret appears in it only by name ([Secrets](/ai-agents/agent-flow-capture#secrets)).
 
 **Agent activity** beside the device lists what the AI agent does, in the order it happens:
 
 - Each tap or swipe is also drawn on the device in blue as it arrives. A swipe draws a line from where it started to where it lifted.
 - Typed text shows only as a count of characters. An opened URL and a pressed character key are listed without their value.
-- When a flow runs through `run_flow` or `tapflow flow run`, each step is a row with the actions taken in it underneath. Steps start open and can be collapsed.
-- The log keeps the latest 100 entries and is not stored, so it starts when you open the page.
+- When a flow runs through `run_flow` or `tapflow flow run`, or `capture_flow` replays a captured flow to verify it, each step is a row with the actions taken in it underneath. Steps start open and can be collapsed.
+- While the AI agent captures a flow, its own actions are grouped in **Test** rows, and each `capture_flow` replay is a **Verify · try N** row with the flow's name and the result. When the replay passes, the row offers the flow's YAML with **Copy YAML** and **Download**, unless the YAML is too large to send. When it fails, the row names the step it stopped at, or says the reset failed, and offers no YAML. A Test row closes when a Verify follows it. If the device's tapflow agent is older than 0.34, Test rows start at the first replay.
+- The log keeps the latest 100 entries and is not stored, so it starts when you open the page. A Verify row's result and YAML stay until you close the page.
 
 If the AI agent's connection drops, the page keeps the last frame and waits for it to come back. It also waits when the AI agent's client was closed without `disconnect_device`. The watch ends when the AI agent releases the device (`disconnect_device`) or someone else, a teammate or another AI agent, starts using the device. The last frame and the log then stay until you close the page.
 

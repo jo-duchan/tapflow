@@ -3,6 +3,7 @@ import type { WatchEndReason, WatchRefusal } from '@tapflowio/protocol'
 import { useRelay } from '@/hooks/useRelay'
 import { CODEC_AUDIO, HEADER_SIZE, parseEnvelopeHeader, type BinaryFrameHandler } from '@/lib/envelope'
 import { MAX_ACTIONS, isMark, touchOfAction, type WatchedAction } from '@/lib/watchActions'
+import { applyPhase, interrupt, type WatchedVerify } from '@/lib/watchVerify'
 import type { MachineTouch } from '@/lib/touchMarks'
 import type { BrowserInbound, ChromePayload, DeviceSummary, PosturesPayload } from '@/lib/types'
 
@@ -38,9 +39,16 @@ export function useWatchSession(sessionId: string) {
   /** What the holder did since this page started watching (A2), newest first; and its latest touch, to draw. */
   const [actions, setActions] = useState<WatchedAction[]>([])
   const [touch, setTouch] = useState<MachineTouch | null>(null)
+  /** An MCP capture's Verifies (#1400), outside the 100-action cap: a passing one's YAML stays while the page is open. */
+  const [verifies, setVerifies] = useState<WatchedVerify[]>([])
+  /** The holder has had a Flow Capture open while this page watched: its actions are Test from the first one. Kept once
+   *  set, so a capture that closes does not take apart the rows it made. */
+  const [captured, setCaptured] = useState(false)
   const nextId = useRef(0)
 
   const handleMessage = useCallback((msg: BrowserInbound) => {
+    // A Verify nothing will end now: the holder's end may have been lost with its socket, or never sent.
+    const interruptOpen = () => { const id = nextId.current++; setVerifies((prev) => interrupt(prev, id, Date.now())) }
     // The relay's `device:ready` replay carries no `sessionId`; everything else names one.
     if (msg.type === 'agents:listed') {
       const found = msg.sessions.flatMap((s) => s.devices).find((d) => d.sessionId === sessionId)
@@ -51,11 +59,12 @@ export function useWatchSession(sessionId: string) {
       return
     }
     if ('sessionId' in msg && msg.sessionId !== undefined && msg.sessionId !== sessionId) return
-    if (msg.type === 'watch:started') setPhase({ kind: 'watching' })
+    // A renewed watch after a drop: the relay keeps no phases, so an end sent while this page was away never comes.
+    if (msg.type === 'watch:started') { setPhase({ kind: 'watching' }); if (msg.capturing) setCaptured(true); interruptOpen() }
     else if (msg.type === 'watch:refused') setPhase({ kind: 'refused', reason: msg.reason })
-    else if (msg.type === 'watch:ended') setPhase({ kind: 'ended', reason: msg.reason })
-    else if (msg.type === 'watch:holder-left') setHolderLeft(true)
-    else if (msg.type === 'session:agent-away') setAgentAway(true)
+    else if (msg.type === 'watch:ended') { setPhase({ kind: 'ended', reason: msg.reason }); interruptOpen() }
+    else if (msg.type === 'watch:holder-left') { setHolderLeft(true); interruptOpen() }
+    else if (msg.type === 'session:agent-away') { setAgentAway(true); interruptOpen() }
     else if (msg.type === 'session:rebound') { setAgentAway(false); setDeviceReady(false) }
     // Neither of these says the holder is back: a foldable re-sends its chrome on a screen change, and the
     // device stays booted while the holder is away. Only the listing does — see `agents:listed` above.
@@ -68,6 +77,11 @@ export function useWatchSession(sessionId: string) {
       setActions((prev) => [entry, ...prev].slice(0, MAX_ACTIONS))
       // On this page's clock, not the relay's `at`: the motion is played from when the page learned of it.
       if (isMark(msg.action)) setTouch(touchOfAction(entry.id, msg.action, performance.now()))
+    }
+    else if (msg.type === 'watch:capturing') { if (msg.capturing) setCaptured(true) }
+    else if (msg.type === 'watch:capture-phase') {
+      const id = nextId.current++
+      setVerifies((prev) => applyPhase(prev, msg.phase, id, msg.at))
     }
   }, [sessionId])
 
@@ -100,5 +114,5 @@ export function useWatchSession(sessionId: string) {
     return () => clearInterval(id)
   }, [connected, send, sessionId])
 
-  return { phase, device, chrome, postures, deviceReady, holderLeft, agentAway, connected, binaryFrameHandlerRef, actions, touch }
+  return { phase, device, chrome, postures, deviceReady, holderLeft, agentAway, connected, binaryFrameHandlerRef, actions, verifies, captured, touch }
 }

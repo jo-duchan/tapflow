@@ -54,7 +54,7 @@ describe('a removed member', () => {
     fs.writeFileSync(path.join(uploadsDir, 'avatars', 'a.png'), 'png')
     recordingsDir = path.join(tmpDir, 'recordings')
     fs.mkdirSync(recordingsDir, { recursive: true })
-    server = new RelayServer({ port: 0, uploadsDir })
+    server = new RelayServer({ port: 0, listenHost: '127.0.0.1', uploadsDir })
     await server.start()
     port = (server.address() as net.AddressInfo).port
   })

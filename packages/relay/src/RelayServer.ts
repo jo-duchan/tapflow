@@ -129,7 +129,7 @@ import type { BuildFileDirs } from './lib/buildDeletion.js'
 import { handleListApps, handleCreateApp, handleUpdateApp, handleDeleteApp, handleMergeApp, handleSplitApp } from './api/apps.js'
 import { handleDeviceFavourite, handlePutDevicePrefs, withDevicePrefs } from './api/devicePrefs.js'
 import { handleListWebhooks, handleCreateWebhook, handleUpdateWebhook, handleDeleteWebhook } from './api/webhooks.js'
-import { handleListComments, handleCreateComment, handleDeleteComment } from './api/comments.js'
+import { handleListComments, handleCreateComment, handleDeleteComment, sweepOrphanCommentAttachments } from './api/comments.js'
 import { handleListMembers, handleInvite, handleUpdateMember, handleDeleteMember } from './api/team.js'
 import { handleListTokens, handleCreateToken, handleRevokeToken } from './api/tokens.js'
 import { handleGetSettings, handleUpdateSettings } from './api/settings.js'
@@ -569,7 +569,7 @@ export class RelayServer {
     errorType: PendingErrorType
   }>()
 
-  constructor(private readonly options: { port: number; publicDir?: string; uploadsDir?: string; idleTimeoutMs?: number; wsBackpressureBytes?: number; screenshotTimeoutMs?: number; uiTreeTimeoutMs?: number; trustedProxies?: string[]; corsOrigins?: string[]; tls?: { cert: string; key: string }; agentGraceMs?: number; pendingBootTtlMs?: number; bootGate?: Partial<GateTiming>; evictionGraceMs?: number; tunnel?: TunnelRuntime; tunnelPort?: number; launchDefaults?: LaunchDefaults }) {
+  constructor(private readonly options: { port: number; listenHost?: string; publicDir?: string; uploadsDir?: string; idleTimeoutMs?: number; wsBackpressureBytes?: number; screenshotTimeoutMs?: number; uiTreeTimeoutMs?: number; trustedProxies?: string[]; corsOrigins?: string[]; tls?: { cert: string; key: string }; agentGraceMs?: number; pendingBootTtlMs?: number; bootGate?: Partial<GateTiming>; evictionGraceMs?: number; tunnel?: TunnelRuntime; tunnelPort?: number; launchDefaults?: LaunchDefaults }) {
     // 0 on both sides is two ephemeral ports, which is what the tests ask for.
     if (options.tunnelPort !== undefined && options.tunnelPort !== 0 && options.tunnelPort === options.port) {
       throw new Error(`The tunnel port (${options.tunnelPort}) must differ from the relay port. Set TAPFLOW_TUNNEL_PORT to another port.`)
@@ -704,7 +704,7 @@ export class RelayServer {
     // comments
     this.router.get('/api/v1/comments', handleListComments)
     this.router.post('/api/v1/comments', (req, res) => handleCreateComment(req, res, u))
-    this.router.delete('/api/v1/comments/:id', handleDeleteComment)
+    this.router.delete('/api/v1/comments/:id', (req, res, params) => handleDeleteComment(req, res, params, u))
 
     // team
     this.router.get('/api/v1/team/members', handleListMembers)
@@ -843,6 +843,8 @@ export class RelayServer {
     }
     // Before the first purge or write: no write in flight survived the last process.
     releaseStaleVideoReservations()
+    // Here and never on the daily tick: a comment's file is written before its row (see the function).
+    sweepOrphanCommentAttachments(this.uploadsDir)
     purgeBuildsAndRuns()
     this.purgeBuildsTimer = setInterval(purgeBuildsAndRuns, 24 * 60 * 60 * 1000)
     this.purgeBuildsTimer.unref()
@@ -874,7 +876,14 @@ export class RelayServer {
       })
       // Bind dual-stack (IPv4 + IPv6). A bare listen(port) binds IPv6-only on some
       // macOS/node setups, so LAN agents connecting over IPv4 (ws://<ipv4>:port) time out.
-      this.httpServer.listen({ port: this.options.port, host: '::', ipv6Only: false }, () => resolve())
+      // `listenHost` is for tests: on macOS another process may still bind 127.0.0.1 on a port held
+      // dual-stack, and then takes every connection to 127.0.0.1 (a stray 404 from someone else's server).
+      // A relay bound to 127.0.0.1 itself makes that second bind fail with EADDRINUSE.
+      const { listenHost } = this.options
+      this.httpServer.listen(
+        listenHost ? { port: this.options.port, host: listenHost } : { port: this.options.port, host: '::', ipv6Only: false },
+        () => resolve(),
+      )
     }).then(() => this.listenTunnel())
   }
 
@@ -1780,6 +1789,16 @@ export class RelayServer {
         if (session && label && this.ownsSession(ws, session)) this.tellWatchersAction(session.id, { kind: 'label', label })
         break
       }
+      case 'session:capture-phase': {
+        // An MCP Verify's start and end (#1400), for watchers only, and stored nowhere. Only from a holder that joined
+        // as `mcp`: a passed end offers a YAML as replayed, and a dashboard or flow-runner holder never replays one.
+        // Like a label, its content is the sender's word; the YAML is logged nowhere.
+        const session = this.sessions.get(msg.sessionId)
+        if (session && session.holderKind === 'mcp' && this.ownsSession(ws, session)) {
+          this.tellWatchers(session.id, { type: 'watch:capture-phase', sessionId: session.id, at: Date.now(), phase: msg.phase })
+        }
+        break
+      }
       case 'watch:start':      this.handleWatchStart(ws, msg); break
       // Unanswered, like `session:leave`: nobody waits on it, and closing the socket does the same.
       case 'watch:stop': {
@@ -2290,7 +2309,7 @@ export class RelayServer {
         // An `off` from the holder is kept even while its agent is away: the agent coming back must not be armed again
         // for a capture its client ended (pre-PR review).
         const held = this.sessions.get(msg.sessionId)
-        if (!target.ok && !msg.payload.on && held?.observe && this.ownsSession(ws, held)) held.observe = undefined
+        if (!target.ok && !msg.payload.on && held?.observe && this.ownsSession(ws, held)) this.setObserve(held, undefined)
         if (!target.ok || target.session.holderKind !== 'mcp' || target.session.owner === null) {
           this.sendTo(ws, {
             type: 'capture:observe-error', sessionId: msg.sessionId, requestId: msg.requestId,
@@ -2305,9 +2324,9 @@ export class RelayServer {
           // Armed again by the same holder keeps the touches it sent: their observations may still be on the way. Not
           // armed for an agent that cannot take it: its boots would then observe after `observing: false` said they
           // would not, and nothing would turn it off (pre-PR review).
-          if (session.observe?.owner !== owner) session.observe = { owner, sent: [] }
+          if (session.observe?.owner !== owner) this.setObserve(session, { owner, sent: [] })
         } else {
-          session.observe = undefined
+          this.setObserve(session, undefined)
         }
         if (observing) {
           session.agentSocket.send(JSON.stringify(msg))
@@ -3373,7 +3392,7 @@ export class RelayServer {
     if (this.sessions.addWatcher(session.id, ws, session.owner) === 'full') {
       return refuse('watchers-full', 'This session already has as many watchers as it allows.')
     }
-    this.sendTo(ws, { type: 'watch:started', sessionId: session.id })
+    this.sendTo(ws, { type: 'watch:started', sessionId: session.id, capturing: session.observe !== undefined })
     // The same replay a re-joining viewer gets, for the same reason: a watch can begin mid-session.
     if (session.agentSocket.readyState !== WebSocket.OPEN) {
       this.sendTo(ws, { type: 'session:agent-away', sessionId: session.id })
@@ -4378,11 +4397,22 @@ export class RelayServer {
     this.sendTo(session.browserSocket, { type: 'capture:observation', sessionId: session.id, requestId, ...what })
   }
 
+  /** Arms or disarms observation, and tells the session's watchers when that opens or closes a capture (#1400): their
+   *  page sets the holder's actions apart as Test only while one is open. Nothing is kept for them; a watch that starts
+   *  later reads `session.observe` in `watch:started`. */
+  private setObserve(session: Session, observe: Session['observe']): void {
+    const was = session.observe !== undefined
+    session.observe = observe
+    if (was !== (observe !== undefined)) {
+      this.tellWatchers(session.id, { type: 'watch:capturing', sessionId: session.id, capturing: observe !== undefined })
+    }
+  }
+
   /** The armed MCP holder is gone (it left, its socket closed, someone else joined, the session went): observation is
    *  turned off on the device, since app accessibility stays on otherwise, and nothing more is passed on (L6a). */
   private disarmObserve(session: Session): void {
     if (!session.observe) return
-    session.observe = undefined
+    this.setObserve(session, undefined)
     if (hasCapability(session.agentCapabilities, 'capture-observe') && session.agentSocket.readyState === WebSocket.OPEN) {
       this.sendTo(session.agentSocket, { type: 'capture:observe', sessionId: session.id, requestId: randomUUID(), payload: { on: false } })
       if (session.bootArmed) session.bootArmed.said = false
