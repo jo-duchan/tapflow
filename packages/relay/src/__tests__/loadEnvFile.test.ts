@@ -1,4 +1,4 @@
-import { describe, it, expect, beforeEach, afterEach } from 'vitest'
+import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest'
 import fs from 'fs'
 import os from 'os'
 import path from 'path'
@@ -19,6 +19,7 @@ describe('loadDataDirEnv', () => {
     fs.rmSync(dir, { recursive: true, force: true })
     delete process.env[KEY]
     delete process.env[AMBIENT_KEY]
+    vi.restoreAllMocks()
   })
 
   it('.env 가 있으면 미설정 변수를 채우고 경로를 반환한다', () => {
@@ -44,5 +45,25 @@ describe('loadDataDirEnv', () => {
     // 디렉터리를 .env 로 만들어 loadEnvFile 가 실패하도록 강제
     fs.mkdirSync(path.join(dir, '.env'))
     expect(() => loadDataDirEnv(dir)).not.toThrow()
+  })
+
+  it('logs a warning naming path, error, and node user when .env cannot be read (EACCES)', () => {
+    const envPath = path.join(dir, '.env')
+    fs.writeFileSync(envPath, `${KEY}=secret\n`)
+    vi.spyOn(process, 'loadEnvFile').mockImplementation(() => {
+      const err = new Error(`EACCES: permission denied, open '${envPath}'`) as NodeJS.ErrnoException
+      err.code = 'EACCES'
+      throw err
+    })
+    const warn = vi.fn()
+
+    expect(loadDataDirEnv(dir, warn)).toBeNull()
+    const unreadableCall = warn.mock.calls
+      .map(([m]) => String(m))
+      .find((m) => m.includes('Cannot read'))
+    expect(unreadableCall).toBeDefined()
+    expect(unreadableCall).toContain(envPath)
+    expect(unreadableCall).toContain('EACCES')
+    expect(unreadableCall).toContain('node')
   })
 })

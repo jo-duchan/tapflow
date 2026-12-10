@@ -20,7 +20,14 @@ export function loadDataDirEnv(dataDir: string, warn: (m: string) => void = (m) 
     }
     process.loadEnvFile(envPath)
     return envPath
-  } catch {
+  } catch (err) {
+    const code = (err as NodeJS.ErrnoException | null)?.code
+    if (code === 'EACCES' || code === 'EPERM') {
+      const detail = err instanceof Error ? err.message : String(err)
+      warn(
+        `Cannot read ${envPath} (${detail}). Note that the relay runs as the node user — ensure ${envPath} is readable by node.`,
+      )
+    }
     // 손상된 파일은 무시 — 자격 증명이 없으면 cert 발급 시점에 명확히 실패한다.
     return null
   }
