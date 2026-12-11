@@ -19,6 +19,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **A flow can tap a link in an iOS web view** (#1420). A web link is two elements on iOS, a link and its text, with the same label and frame. Before a tap, tapflow asks the device where a touch on the element lands, and it looked the element up again by its label alone, so it found both and could not tell which one was meant. The step then failed after its timeout with `was not where the screen was read (2 near it)`, in `tapflow flow run`, `run_flow` and Flow Capture's Verify. The iOS agent now also matches the kind of element the flow names.
 - **An iOS agent on a Mac with a watchOS or tvOS simulator listed the device types again every 30 s.** Those simulators' types have no form factor, so each re-read of the device list ran `simctl list devicetypes` once more. The agent now asks about each type once.
 
 - **Full reset could wipe an Android emulator started as `emulator @Name` while it was still running.** tapflow looked for the emulator's process by its `-avd` argument, and an emulator started with the `@Name` shorthand has none, so it read as stopped. Both forms are recognised now.

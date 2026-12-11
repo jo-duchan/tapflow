@@ -142,7 +142,7 @@ final class TreeServer {
     /**
      * Where a touch meant for `target` lands (#1125), judged by XCTest, not by the frame's centre, which a tab bar or a
      * scrim can cover: measured, a SwiftUI row under the tab bar is hittable at (0.10, 0.885) while its centre is the
-     * Hard tab's button. The element is found again by identifier, else label, and the candidate whose frame — clipped
+     * Hard tab's button. The element is found again by identifier, else label, narrowed to the type it was read as, and the candidate whose frame — clipped
      * to the window and normalized as the tree's are (`xcuiTree.ts`) — is nearest the one the client read.
      *
      * The point is `hitPointCoordinate.screenPoint` over the portrait screen: measured on a landscape app, that point is
@@ -155,12 +155,18 @@ final class TreeServer {
         guard window.width > 0, window.height > 0 else { return ["state": "unknown", "reason": "no window"] }
         let f = target["frame"] as? [String: Double] ?? [:]
         let want = CGRect(x: f["x"] ?? 0, y: f["y"] ?? 0, width: f["width"] ?? 0, height: f["height"] ?? 0)
-        let all = app.descendants(matching: .any)
-        let query: XCUIElementQuery
-        if let id = target["identifier"] as? String, !id.isEmpty {
-            query = all.matching(identifier: id)
-        } else {
-            query = all.matching(NSPredicate(format: "label == %@", target["label"] as? String ?? ""))
+        let find = { (all: XCUIElementQuery) -> XCUIElementQuery in
+            if let id = target["identifier"] as? String, !id.isEmpty { return all.matching(identifier: id) }
+            return all.matching(NSPredicate(format: "label == %@", target["label"] as? String ?? ""))
+        }
+        // A web link is two elements with one label and one frame, a Link and its StaticText (#1420): found by label
+        // alone they tie at distance 0 and the answer is always `missing`. The type the client read separates them.
+        // Only for a name in the table, and back to every type when that finds nothing, so a type XCTest reports under
+        // another name than the tree's debugDescription answers as it did before.
+        var query = find(app.descendants(matching: .any))
+        if let raw = target["rawRole"] as? String, let type = Self.elementTypes[raw] {
+            let typed = find(app.descendants(matching: type))
+            if typed.count > 0 { query = typed }
         }
         let count = query.count
         var best: (element: XCUIElement, frame: CGRect, distance: Double)?
@@ -210,6 +216,16 @@ final class TreeServer {
         guard x2 > x1, y2 > y1 else { return nil }
         return CGRect(x: x1, y: y1, width: x2 - x1, height: y2 - y1)
     }
+
+    /// The tree's type names (`xcuiTree.ts`, read from debugDescription) that `reach` narrows by. Partial on purpose:
+    /// a name not here is looked up across every type, as before.
+    private static let elementTypes: [String: XCUIElement.ElementType] = [
+        "Button": .button, "Key": .key, "Link": .link, "StaticText": .staticText, "Image": .image, "Icon": .icon,
+        "Cell": .cell, "Switch": .switch, "Toggle": .toggle, "CheckBox": .checkBox, "Slider": .slider,
+        "TextField": .textField, "SecureTextField": .secureTextField, "SearchField": .searchField, "TextView": .textView,
+        "TabBar": .tabBar, "TabGroup": .tabGroup, "Table": .table, "CollectionView": .collectionView,
+        "ScrollView": .scrollView, "NavigationBar": .navigationBar, "WebView": .webView, "Other": .other,
+    ]
 
     private static let textInputTypes: [XCUIElement.ElementType] = [.textField, .secureTextField, .searchField, .textView]
 
