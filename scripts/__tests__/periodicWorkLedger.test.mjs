@@ -42,6 +42,7 @@ export function constValue(text, name) {
   return m[1].split('*').map((f) => Number(f.trim().replaceAll('_', ''))).reduce((a, b) => a * b, 1)
 }
 
+const escape = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
 const terms = (spawns) => Object.entries(spawns ?? {}).filter(([, n]) => n > 0)
 /** To the hundredth, so a 7 s interval's budget need not be written to sixteen places, and the order terms are added in
  *  cannot make two equal sums differ. */
@@ -78,11 +79,14 @@ export function problems(files, ledger, readFile = (p) => readFileSync(join(REPO
       continue
     }
     // The constant's value is only the interval if the timer uses it: a literal at the call would pass with the
-    // constant untouched. `via` names what the call uses instead when it takes the constant as a default.
+    // constant untouched. `via` names what the call uses instead when it takes the constant as a default. Each must be
+    // the whole expression, not part of one: `RESOURCE_REPORT_INTERVAL_MS / 5` contains the name and runs five times
+    // as often as the budget says.
     for (const w of marked.get(e.id) ?? []) {
+      const whole = (name) => new RegExp(`,\\s*${escape(name)}\\s*\\)`).test(w.after)
       const uses = e.interval.via
-        ? w.after.includes(e.interval.via.call) && w.text.includes(e.interval.via.default)
-        : w.after.includes(e.interval.const)
+        ? whole(e.interval.via.call) && new RegExp(`=\\s*${escape(e.interval.via.default)}\\s*;?\\s*(?:\\n|$)`).test(w.text)
+        : whole(e.interval.const)
       if (!uses) out.push(`${w.file}:${w.line + 1}: the "${e.id}" timer does not use ${e.interval.const}, the interval the budget is counted at`)
     }
     if (!e.countTest) out.push(`always-on "${e.id}" starts processes and names no countTest`)
@@ -165,6 +169,15 @@ describe('periodic work ledger (contributing/periodic-work.json)', () => {
       const [rf, rt] = [...files].find(([f, t]) => f.endsWith('IOSAgent.ts') && t.includes('// periodic: resources'))
       const broken = new Map(files).set(rf, rt.replace('reportResources() }, RESOURCE_REPORT_INTERVAL_MS)', 'reportResources() }, 1000)'))
       expect(problems(broken, ledger).join('\n')).toMatch(/"resources" timer does not use RESOURCE_REPORT_INTERVAL_MS/)
+      const divided = new Map(files).set(rf, rt.replace('reportResources() }, RESOURCE_REPORT_INTERVAL_MS)', 'reportResources() }, RESOURCE_REPORT_INTERVAL_MS / 5)'))
+      expect(problems(divided, ledger).join('\n')).toMatch(/"resources" timer does not use RESOURCE_REPORT_INTERVAL_MS/)
+    })
+
+    it('a timer that takes its constant as a default, and changes it on the way', () => {
+      const atCall = new Map(files).set(file, text.replace('}, this.intervalMs)', '}, this.intervalMs / 5)'))
+      expect(problems(atCall, ledger).join('\n')).toMatch(/"device-list" timer does not use DEVICE_REREAD_MS/)
+      const atDefault = new Map(files).set(file, text.replace('= options.intervalMs ?? DEVICE_REREAD_MS', '= (options.intervalMs ?? DEVICE_REREAD_MS) / 5'))
+      expect(problems(atDefault, ledger).join('\n')).toMatch(/"device-list" timer does not use DEVICE_REREAD_MS/)
     })
 
     it('an always-on task with no count, or a count test that does not read the ledger', () => {

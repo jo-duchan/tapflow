@@ -267,6 +267,7 @@ export class AppLogWatch {
         // Held, in order, until the socket takes more: the pipe waits with it.
         this.child?.stdout?.pause()
         if (!this.retryTimer) {
+          // periodic: applog-drain
           this.retryTimer = setTimeout(() => {
             this.retryTimer = null
             this.flush()

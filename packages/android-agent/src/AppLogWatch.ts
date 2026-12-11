@@ -291,6 +291,7 @@ export class AppLogWatch {
       if (!this.send(this.items[0]!)) {
         this.child?.stdout?.pause()
         if (!this.retryTimer) {
+          // periodic: applog-drain
           this.retryTimer = setTimeout(() => {
             this.retryTimer = null
             this.flush()
