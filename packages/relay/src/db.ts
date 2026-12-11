@@ -3,6 +3,7 @@ import fs from 'fs'
 import path from 'path'
 import { PlatformError } from '@tapflowio/agent-core'
 import { hashToken } from './lib/tokenHash.js'
+import { ensureDataDir } from './lib/dataDir.js'
 
 let db: Database.Database | null = null
 
@@ -22,7 +23,7 @@ export function closeDb(): void {
 }
 
 export function initDb(dbPath: string): void {
-  fs.mkdirSync(path.dirname(dbPath), { recursive: true })
+  ensureDataDir(path.dirname(dbPath))
   db = new Database(dbPath)
   db.pragma('journal_mode = WAL')
   db.pragma('foreign_keys = ON')

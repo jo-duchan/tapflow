@@ -6,7 +6,7 @@ import { createLogger } from '@tapflowio/agent-core'
 import { parseTrustedProxies } from './clientAddress.js'
 import { dnsProviders } from './cert/dnsRegistry.js'
 import { loadDataDirEnv } from './loadEnvFile.js'
-import { resolveInstallDir, resolveDefaultDataDir, LEGACY_DATA_DIR, UNIFIED_DATA_DIR, type InstallDir } from './dataDir.js'
+import { ensureDataDir, resolveInstallDir, resolveDefaultDataDir, LEGACY_DATA_DIR, UNIFIED_DATA_DIR, type InstallDir } from './dataDir.js'
 import { validateWebhookUrl } from './webhookUrl.js'
 import { launchOptionsProblem, type LaunchOptions } from '@tapflowio/protocol/launch'
 
@@ -416,7 +416,7 @@ export function loadOrCreatePersistedSecret(dataDir: string): string {
     // not yet created
   }
   const secret = crypto.randomBytes(48).toString('base64url')
-  fs.mkdirSync(dataDir, { recursive: true })
+  ensureDataDir(dataDir)
   fs.writeFileSync(secretPath, secret, { mode: 0o600 })
   try {
     fs.chmodSync(secretPath, 0o600)

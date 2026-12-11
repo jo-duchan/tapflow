@@ -1,8 +1,10 @@
-import { describe, it, expect, afterEach } from 'vitest'
+import { describe, it, expect, afterEach, vi } from 'vitest'
 import fs from 'fs'
 import os from 'os'
 import path from 'path'
-import { resolveDefaultDataDir } from '../lib/dataDir.js'
+import { ensureDataDir, holdsInstallData, resolveDefaultDataDir } from '../lib/dataDir.js'
+import { initDb, closeDb } from '../db.js'
+import { loadOrCreatePersistedSecret } from '../lib/config.js'
 
 // Real temp dirs — verify the read-only resolution never moves or creates anything.
 function makeCwd(): string {
@@ -52,5 +54,48 @@ describe('resolveDefaultDataDir (read-only)', () => {
     fs.mkdirSync(path.join(cwd, '.tapflow', 'data'), { recursive: true })
     const result = resolveDefaultDataDir(cwd)
     expect(result).toEqual({ dataDir: path.join(cwd, '.tapflow', 'data'), usingLegacy: false, existing: true })
+  })
+})
+
+// #1415 committed a relay's db and jwt-secret from a data dir inside the repository.
+describe('ensureDataDir', () => {
+  it('creates a missing dir with a .gitignore of everything', () => {
+    const dir = path.join(makeCwd(), 'data')
+    ensureDataDir(dir)
+    expect(fs.readFileSync(path.join(dir, '.gitignore'), 'utf-8')).toBe('*\n')
+  })
+
+  it('leaves a dir that exists alone, since it may be tracked on purpose', () => {
+    const dir = makeCwd()
+    ensureDataDir(dir)
+    expect(fs.existsSync(path.join(dir, '.gitignore'))).toBe(false)
+  })
+
+  it('still creates the dir when the .gitignore cannot be written', () => {
+    const dir = path.join(makeCwd(), 'data')
+    const write = vi.spyOn(fs, 'writeFileSync').mockImplementation(() => { throw new Error('EROFS') })
+    try {
+      expect(() => ensureDataDir(dir)).not.toThrow()
+    } finally {
+      write.mockRestore()
+    }
+    expect(fs.existsSync(dir)).toBe(true)
+  })
+
+  it('is what the relay creates its data dir with, whichever of the db and the secret comes first', () => {
+    const forDb = path.join(makeCwd(), 'data')
+    initDb(path.join(forDb, 'tapflow.db'))
+    closeDb()
+    expect(fs.existsSync(path.join(forDb, '.gitignore'))).toBe(true)
+    const forSecret = path.join(makeCwd(), 'data')
+    loadOrCreatePersistedSecret(forSecret)
+    expect(fs.existsSync(path.join(forSecret, '.gitignore'))).toBe(true)
+  })
+
+  it('does not count its .gitignore as install data', () => {
+    const dir = makeCwd()
+    fs.writeFileSync(path.join(dir, '.gitignore'), '*\n')
+    fs.writeFileSync(path.join(dir, 'jwt-secret'), 'x')
+    expect(holdsInstallData(dir)).toBe(false)
   })
 })
