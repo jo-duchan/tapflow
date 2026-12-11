@@ -85,6 +85,9 @@ describe('Edit, the checks tapflow added', () => {
     expect(screen.getByRole('tab', { name: 'After this tap' })).toHaveAttribute('aria-selected', 'true')
     expect(screen.getByRole('button', { name: 'Expect “Online”' })).toHaveClass('z-10')
     expect(screen.getByRole('button', { name: 'Expect “Delivered”' })).not.toHaveClass('z-10')
+    // Focus moving on to another element ends the showing: no ring passing under the dim (live check of #1419).
+    fireEvent.focus(screen.getByRole('button', { name: 'Expect “Delivered”' }))
+    expect(screen.getByRole('button', { name: 'Expect “Online”' })).not.toHaveClass('z-10')
   })
 
   it('says nothing is checked only when nothing is: a tap that changed nothing, unless the person expects something', () => {

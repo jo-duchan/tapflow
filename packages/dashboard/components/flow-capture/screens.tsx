@@ -848,7 +848,8 @@ export function EditScreen({ state, dispatch, flow, renameCheck, onVerify, onBac
                   <TabsContent value="after" className="mt-0">
                     <AfterPicture step={selected + 1} after={after} before={steps[selected]?.tree} secrets={secrets} shown={shown}
                       expected={state.expected[selected] ?? []}
-                      onAdd={(selector) => { dispatch({ type: 'add-expected', index: selected, selector }); setShown(selector); focusOnRow('last-chip') }} />
+                      onAdd={(selector) => { dispatch({ type: 'add-expected', index: selected, selector }); setShown(selector); focusOnRow('last-chip') }}
+                      onUnshow={() => setShown(null)} />
                   </TabsContent>
                 )}
               </Tabs>
@@ -1174,7 +1175,7 @@ function pickable(tree: readonly UIElement[]): Array<{ e: UIElement; i: number }
  * The screen a tap left, with what is on it laid over as buttons: clicking one offers it as what the tap should bring,
  * or says why not (1b-3c). An element `shown` is drawn alone, the rest dimmed.
  */
-function AfterPicture({ step, after, before, secrets, shown, expected, onAdd }: {
+function AfterPicture({ step, after, before, secrets, shown, expected, onAdd, onUnshow }: {
   step: number
   after: AfterTouch
   before: UIElement[] | undefined
@@ -1182,6 +1183,8 @@ function AfterPicture({ step, after, before, secrets, shown, expected, onAdd }: 
   shown: Selector | null
   expected: Selector[]
   onAdd: (selector: Selector) => void
+  /** Focus reached an element other than the one shown: the screen is for picking again, not dimmed under it. */
+  onUnshow: () => void
 }) {
   const [picked, setPicked] = useState<number | null>(null)
   const hintId = useId()
@@ -1206,6 +1209,8 @@ function AfterPicture({ step, after, before, secrets, shown, expected, onAdd }: 
             className={cn('absolute rounded-sm hover:bg-blue-500/10 hover:outline hover:outline-2 hover:outline-blue-500 focus-visible:outline focus-visible:outline-2 focus-visible:outline-blue-500',
               picked === i && 'outline outline-2 outline-blue-500', lit?.has(e) && 'z-10 outline outline-2 outline-offset-2 outline-blue-500 shadow-[0_0_0_9999px_rgba(255,255,255,0.55)]')}
             style={{ left: pct(e.frame.x), top: pct(e.frame.y), width: pct(e.frame.width), height: pct(e.frame.height) }}
+            // Tab moved through the dimmed elements with the shown one still lit, its ring passing under the dim.
+            onFocus={() => { if (lit && !lit.has(e)) onUnshow() }}
             onClick={() => setPicked(i)} />
         ))}
       </div>
