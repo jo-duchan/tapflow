@@ -156,4 +156,16 @@ describe('avdsInQemuCommandLines', () => {
     ].join('\n')
     expect(avdsInQemuCommandLines(out)).toEqual(new Set(['Pixel_8', 'Pixel']))
   })
+
+  // Measured: `emulator @Pixel_9_tapflow` runs qemu with `@Pixel_9_tapflow` and no `-avd`.
+  it('takes the @Name form an emulator started as `emulator @Name` runs with', () => {
+    expect(avdsInQemuCommandLines('7 /sdk/emulator/qemu/darwin-aarch64/qemu-system-aarch64 -netdelay none @Pixel_9 -port 5554\n'))
+      .toEqual(new Set(['Pixel_9']))
+  })
+
+  it('cannot tell when a qemu line names no AVD, rather than leaving that emulator out', () => {
+    expect(avdsInQemuCommandLines('7 /sdk/emulator/qemu/darwin-aarch64/qemu-system-aarch64 -netdelay none\n')).toBeNull()
+    // procps `pgrep -l` prints the process name only.
+    expect(avdsInQemuCommandLines('7 qemu-system-aar\n')).toBeNull()
+  })
 })

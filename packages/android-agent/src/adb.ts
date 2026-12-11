@@ -38,16 +38,22 @@ export interface AdbRunner {
 }
 
 /**
- * The AVD names in `pgrep -lf qemu-system` output: each line's whole `-avd` argument (`Pixel` is not `Pixel_8`, the
+ * The AVD names in `pgrep -lf qemu-system` output: each line's whole AVD argument (`Pixel` is not `Pixel_8`, the
  * boundary `probeEmulator` keeps for the same reason). Lines without `qemu-system` are dropped, so the `emulator`
  * launcher that started one is not counted on its own.
+ *
+ * Two forms, both measured: tapflow and Android Studio pass `-avd Name`, and `emulator @Name` reaches qemu as `@Name`
+ * unchanged. **A qemu line naming neither makes the answer null**, "cannot tell": the AVD it runs could be any, and
+ * leaving it out would report a running emulator as off. A `pgrep -l` that prints only process names (procps on Linux)
+ * lands here too, rather than reading as nothing running.
  */
-export function avdsInQemuCommandLines(output: string): Set<string> {
+export function avdsInQemuCommandLines(output: string): Set<string> | null {
   const avds = new Set<string>()
   for (const line of output.split('\n')) {
     if (!line.includes('qemu-system')) continue
-    const m = /(?:^|\s)-avd\s+(\S+)/.exec(line)
-    if (m?.[1]) avds.add(m[1])
+    const m = /(?:^|\s)(?:-avd\s+|@)(\S+)/.exec(line)
+    if (!m?.[1]) return null
+    avds.add(m[1])
   }
   return avds
 }
