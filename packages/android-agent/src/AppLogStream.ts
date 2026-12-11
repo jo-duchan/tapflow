@@ -76,6 +76,7 @@ export class AppLogStream {
 
     const isTargetAlive = options.isTargetAlive
     if (isTargetAlive) {
+      // periodic: android-applog-target
       this.targetCheckTimer = setInterval(() => {
         void this.checkTarget(isTargetAlive, onError)
       }, options.targetCheckIntervalMs ?? APP_LOG_TARGET_CHECK_INTERVAL_MS)
@@ -136,6 +137,7 @@ export class AppLogStream {
         // Keep the child pipe paused until the WebSocket accepts more data.
         this.process.stdout?.pause()
         if (!this.drainTimer) {
+          // periodic: applog-drain
           this.drainTimer = setInterval(() => this.flush(), 20)
           this.drainTimer.unref()
         }

@@ -64,6 +64,7 @@ export function createLoopStallWatch(opts: LoopStallWatchOptions): { start(): vo
   const wallNow = opts.wallNow ?? (() => Date.now())
   const cpuMicros = opts.cpuMicros ?? (() => { const u = process.cpuUsage(); return u.user + u.system })
   const majorFaults = opts.majorFaults ?? (() => process.resourceUsage().majorPageFault)
+  // periodic: loop-stall-watch
   const set = opts.setInterval ?? ((fn, ms) => setInterval(fn, ms))
   const clear = opts.clearInterval ?? ((t) => clearInterval(t))
 

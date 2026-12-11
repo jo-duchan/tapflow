@@ -19,6 +19,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **An iOS agent on a Mac with a watchOS or tvOS simulator listed the device types again every 30 s.** Those simulators' types have no form factor, so each re-read of the device list ran `simctl list devicetypes` once more. The agent now asks about each type once.
+
 - **Full reset could wipe an Android emulator started as `emulator @Name` while it was still running.** tapflow looked for the emulator's process by its `-avd` argument, and an emulator started with the `@Name` shorthand has none, so it read as stopped. Both forms are recognised now.
 
 - **A data directory the relay creates comes with a `.gitignore`, so its database and generated `jwt-secret` are not committed** when the directory is inside a git repository, for example when `TAPFLOW_HOME` or `TAPFLOW_DATA_DIR` points into one for the first time. The file ignores everything in the directory. The relay writes it only when it creates the directory, and a directory that cannot take the file still works. An existing data directory is unchanged, including one an earlier version made inside an app repository: add that directory to the repository's `.gitignore`.

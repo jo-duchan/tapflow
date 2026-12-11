@@ -116,6 +116,7 @@ const INPUT_ERROR_MESSAGES: Record<InputErrorReason, string> = {
 
 import {
   createResourceSampler,
+  RESOURCE_REPORT_INTERVAL_MS,
   registerStreamWs,
   disableNagle,
   createKeyframeAwareSender,
@@ -527,6 +528,10 @@ export class IOSAgent implements DeviceAgent, NetworkControlCapability, Posturab
    *  lookup fails this is still right — and the relay overwrites device fields on every register, so
    *  falling back to nothing would blank a form factor it already had until the next reconnect. */
   private formFactors = new Map<string, FormFactor>()
+  /** Device types the form-factor lookup has answered for, whether or not it gave them one. A watchOS or tvOS
+   *  simulator's type never gets a form factor, so asking by "has no answer" asked `simctl list devicetypes` again on
+   *  every re-read, every 30 s, for as long as one was on the Mac. */
+  private formFactorsAsked = new Set<string>()
   /** Device type → integrated panels, from every lookup that answered. See `offerDevices` for why it only grows. */
   private panelCounts = new Map<string, number>()
   /** Multi-panel devices already reported as not offered, so a re-read does not say it again every 30 s. */
@@ -716,7 +721,8 @@ export class IOSAgent implements DeviceAgent, NetworkControlCapability, Posturab
             } catch { /* ignore malformed */ }
           })
           void this.reportResources()
-          this.resourcesTimer = setInterval(() => { void this.reportResources() }, 5000)
+          // periodic: resources
+          this.resourcesTimer = setInterval(() => { void this.reportResources() }, RESOURCE_REPORT_INTERVAL_MS)
           // Only a relay that said it takes `agent:devices`: an older one would drop each with a log line, and
           // the sessions it never made would leave nothing for the list to be about.
           if (Array.isArray(msg.features) && msg.features.includes('device-updates')) this.deviceWatcher.start(offered)
@@ -778,9 +784,12 @@ export class IOSAgent implements DeviceAgent, NetworkControlCapability, Posturab
     // An answer the lookup cannot give costs the field, not the register: a viewer draws a device with
     // no form factor as a phone, which is what it did before there was one. A reconnect falls back to
     // the last answer rather than to none (see `formFactors`).
-    if (refresh || allDevices.some((d) => d.typeId && !this.formFactors.has(d.typeId))) {
+    if (refresh || allDevices.some((d) => d.typeId && !this.formFactorsAsked.has(d.typeId))) {
       await this.simctl.formFactorsByType().then(
-        (map) => { this.formFactors = map },
+        (map) => {
+          this.formFactors = map
+          this.formFactorsAsked = new Set([...map.keys(), ...allDevices.flatMap((d) => (d.typeId ? [d.typeId] : []))])
+        },
         (e: unknown) => {
           logger.warn(`device types unavailable, registering with the last known form factors: ${e instanceof Error ? e.message : String(e)}`)
         },
@@ -943,6 +952,7 @@ export class IOSAgent implements DeviceAgent, NetworkControlCapability, Posturab
       ? `relay disconnected (${describeRelayLoss(loss)}) — reconnecting in ${delay / 1000}s (attempt ${this._reconnectAttempt})`
       : `reconnecting in ${delay / 1000}s (attempt ${this._reconnectAttempt})`)
 
+    // periodic: relay-reconnect
     this._reconnectTimer = setTimeout(() => {
       this._reconnectTimer = null
       if (this._stopping || !this.relayUrl) return
@@ -1185,6 +1195,7 @@ export class IOSAgent implements DeviceAgent, NetworkControlCapability, Posturab
     // Opt-in JPEG baseline measurement (TAPFLOW_STREAM_METRICS=1): logs throughput
     // every 5s so the iOS JPEG bandwidth/drop baseline can be compared against H.264.
     const metrics = process.env.TAPFLOW_STREAM_METRICS === '1' ? createThroughputSampler() : null
+    // periodic: stream-metrics
     const metricsTimer = metrics
       ? setInterval(() => {
           const s = metrics.sample()
@@ -1241,6 +1252,7 @@ export class IOSAgent implements DeviceAgent, NetworkControlCapability, Posturab
         }
         const schedule = (): void => {
           if (next.delayMs === 0) restart()
+          // periodic: ios-stream-restart
           else setTimeout(restart, next.delayMs).unref()
         }
         // A run that ended before its first frame may be a simulator quit outside tapflow, which no restart brings
@@ -2311,6 +2323,7 @@ export class IOSAgent implements DeviceAgent, NetworkControlCapability, Posturab
 
   private schedulePanelPoll(deviceId: string): void {
     const quiet = Date.now() - (this.panelActivity.get(deviceId) ?? 0) >= this.panelQuietMs
+    // periodic: ios-panel-poll
     const timer = setTimeout(() => {
       this.followPanel(deviceId)
       // Stopped while it ran (`stopGuest`) is stopped for good.
@@ -4100,6 +4113,7 @@ export class IOSAgent implements DeviceAgent, NetworkControlCapability, Posturab
         // Started after the launch, so the first poll never races the launch's own pid set. One poll at a
         // time: `ps` is bounded by its timeout, and a slow one is not stacked by the next tick.
         let polling = false
+        // periodic: ios-audio-poll
         state.audioPoll = setInterval(() => {
           if (polling) return
           polling = true

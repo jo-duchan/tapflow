@@ -60,6 +60,7 @@ export class DeviceListWatcher {
     this.sent = baseline
     this.unsent = 0
     this.forceFrom = Infinity
+    // periodic: device-list
     this.timer = setInterval(() => { void this.tick() }, this.intervalMs)
     this.timer.unref?.()
   }
