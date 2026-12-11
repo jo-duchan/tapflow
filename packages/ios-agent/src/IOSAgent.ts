@@ -2704,7 +2704,8 @@ export class IOSAgent implements DeviceAgent, NetworkControlCapability, Posturab
   /** The device's status as simctl lists it, or `undefined` when the read fails or does not list it. */
   private async listedStatus(deviceId: string): Promise<string | undefined> {
     try {
-      return (await this.simctl.listDevices()).find((d) => d.id === deviceId)?.status
+      // Bounded: a `simctl list` that hangs would otherwise leave the stream neither restarted nor ended.
+      return (await this.simctl.listDevices(RECONNECT_LIST_TIMEOUT_MS)).find((d) => d.id === deviceId)?.status
     } catch { return undefined }
   }
 

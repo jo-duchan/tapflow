@@ -241,7 +241,8 @@ announced `'device-updates'` on `agent:registered`. `handleAgentDevices` diffs i
   still carries. `deviceServiceTier` comes from `device:ready` and shutdowns, so a list read in between must not move
   it. `REFRESHED_FIELDS` is held against `deviceFields` by a test.
 - **Its status is taken from the list only while the relay is not tracking the device itself** (`applyListedStatus`,
-  #1410): no boot pending, no stream, no eviction within its grace, and only `booted` or `shutdown`. Otherwise a
+  #1410): no boot pending, no ready stream (`readySent`; a stream socket registered before `device:ready` does not
+  count), no eviction within its grace, and only `booted` or `shutdown`. Otherwise a
   device started or quit outside tapflow kept the status it registered with, so a quit one's boot was charged warm and
   one started by hand could be leased and reset. A listed `shutdown` clears what `device:shutdown-done` does. The agent
   sends a status change and resends its list every 10 reads, so a status dropped here is offered again. An agent whose
