@@ -1008,7 +1008,7 @@ function EditRow({
               <TooltipProvider delayDuration={300}>
                 <Tooltip>
                   <TooltipTrigger asChild>
-                    <button type="button" className="grid size-4 place-items-center rounded-full hover:text-foreground" aria-label={checksWatched ? copy.checksAbout : copy.checksUnwatched}>
+                    <button type="button" className="focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring grid size-4 place-items-center rounded-full hover:text-foreground" aria-label={checksWatched ? copy.checksAbout : copy.checksUnwatched}>
                       <Info aria-hidden className="size-3.5" />
                     </button>
                   </TooltipTrigger>
@@ -1020,10 +1020,10 @@ function EditRow({
           {expected.map((sel, n) => (
             // Kept in the list, struck out, rather than hidden: Keep as text brings it back, and removal is by its place.
             <span key={JSON.stringify(sel)} className={cn('inline-flex h-6 items-center rounded-full border border-transparent bg-secondary text-xs text-secondary-foreground', sameSelector(sel, shown) && 'border-blue-500', leftOut(sel) && 'text-muted-foreground line-through')}>
-              <button type="button" data-expected-chip className="h-full rounded-l-full pl-2 pr-1" aria-label={leftOut(sel) ? copy.expectedLeftOutLabel(sel.label ?? sel.id ?? '') : copy.showExpected(sel.label ?? sel.id ?? '')} onClick={() => onShowExpected(sel)}>
+              <button type="button" data-expected-chip className="focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring h-full rounded-l-full pl-2 pr-1" aria-label={leftOut(sel) ? copy.expectedLeftOutLabel(sel.label ?? sel.id ?? '') : copy.showExpected(sel.label ?? sel.id ?? '')} onClick={() => onShowExpected(sel)}>
                 {copy.expectedChip(sel.label ?? sel.id ?? '')}
               </button>
-              <button type="button" className="grid size-5 place-items-center rounded-full text-muted-foreground hover:bg-foreground/10" aria-label={copy.removeExpected(sel.label ?? sel.id ?? '')} onClick={() => onRemoveExpected(n)}>×</button>
+              <button type="button" className="focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring grid size-5 place-items-center rounded-full text-muted-foreground hover:bg-foreground/10" aria-label={copy.removeExpected(sel.label ?? sel.id ?? '')} onClick={() => onRemoveExpected(n)}>×</button>
             </span>
           ))}
           {/* tapflow's in the machine blue of the touch marks (`lib/touchMarks/draw.ts`), as a person's are grey: who added it
@@ -1037,7 +1037,7 @@ function EditRow({
                   c.kind === 'appear' && sameSelector(checkSelector(c.anchor), shown) && 'ring-2 ring-machine-solid')}>
                 {c.kind === 'appear'
                   ? (
-                    <button type="button" className="inline-flex h-full items-center gap-1 rounded-l-full pl-2 pr-1" aria-label={copy.showCheck(label)} onClick={() => onShowCheck(c.anchor)}>
+                    <button type="button" className="focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring inline-flex h-full items-center gap-1 rounded-l-full pl-2 pr-1" aria-label={copy.showCheck(label)} onClick={() => onShowCheck(c.anchor)}>
                       <Sparkles aria-hidden className="size-[13px] shrink-0 text-machine-solid" />{copy.checkChip(c.kind, label)}
                     </button>
                   )
@@ -1048,13 +1048,13 @@ function EditRow({
                       <span className="sr-only">{copy.addedByTapflow}</span>
                     </span>
                   )}
-                <button type="button" data-check-remove className="grid size-5 place-items-center rounded-full text-muted-foreground hover:bg-foreground/10" aria-label={copy.removeCheck(c.kind, label)} onClick={() => onRemoveCheck(c, n)}>×</button>
+                <button type="button" data-check-remove className="focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring grid size-5 place-items-center rounded-full text-muted-foreground hover:bg-foreground/10" aria-label={copy.removeCheck(c.kind, label)} onClick={() => onRemoveCheck(c, n)}>×</button>
               </span>
             )
           })}
-          <button type="button" data-add-expected className="h-6 rounded-full border border-dashed px-2 text-xs text-muted-foreground hover:text-foreground" aria-label={copy.addExpectedLabel} onClick={onAddExpected}>{copy.addExpected}</button>
+          <button type="button" data-add-expected className="focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring h-6 rounded-full border border-dashed px-2 text-xs text-muted-foreground hover:text-foreground" aria-label={copy.addExpectedLabel} onClick={onAddExpected}>{copy.addExpected}</button>
           {checksDropped > 0 && (
-            <button type="button" data-restore-checks className="inline-flex h-6 items-center gap-1 rounded-full px-1.5 text-xs text-muted-foreground hover:text-foreground" aria-label={copy.restoreChecks(checksDropped)} title={copy.restoreChecks(checksDropped)} onClick={onRestoreChecks}>
+            <button type="button" data-restore-checks className="focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring inline-flex h-6 items-center gap-1 rounded-full px-1.5 text-xs text-muted-foreground hover:text-foreground" aria-label={copy.restoreChecks(checksDropped)} title={copy.restoreChecks(checksDropped)} onClick={onRestoreChecks}>
               <RotateCcw aria-hidden className="size-3" />{checksDropped}
             </button>
           )}
