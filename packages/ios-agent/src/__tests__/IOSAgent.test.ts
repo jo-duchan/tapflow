@@ -1510,45 +1510,114 @@ describe('IOSAgent', () => {
     })
 
     // #1297: on iOS 27 a tree runner started while a capture observed the device could not read the app once the capture
-    // ended and the app was reinstalled (5/5 on the Mac mini). An `off` recycles the runner, after app accessibility is
-    // back, so the next one starts unobserved; an `on` keeps the runner it has.
-    it('recycles the tree runner when a capture ends, after app accessibility is restored, and not when one starts', async () => {
-      const watch = vi.spyOn(AppObserver.prototype, 'watchTouches').mockResolvedValue()
-      const enable = vi.spyOn(AppAccessibility.prototype, 'enable').mockResolvedValue()
-      let restored = false
-      const restore = vi.spyOn(AppAccessibility.prototype, 'restore').mockImplementation(() => new Promise((r) => setTimeout(() => { restored = true; r() }, 60)))
-      let restoredAtRecycle: boolean | undefined
-      const recycle = vi.spyOn(XCUITreeReader.prototype, 'recycle').mockImplementation(() => { restoredAtRecycle = restored })
-      const { agent, browser, internals, sent } = await bootedAgent(mockSimctl(true), false)
-      internals.handleRelayMessage({ type: 'device:boot', sessionId: agent.sessionId!, requestId: 'rq-b', payload: { deviceId: 'dev-1', touchObservations: true } } as never)
-      await vi.waitFor(() => expect(sent.some((m) => m.type === 'device:ready')).toBe(true), { timeout: 3000 })
-      internals.handleRelayMessage({ type: 'capture:observe', sessionId: agent.sessionId!, requestId: 'o1', payload: { on: true } } as never)
-      await vi.waitFor(() => expect(enable).toHaveBeenCalledWith('dev-1'), { timeout: 2000 })
-      await vi.waitFor(() => expect(internals.observeChains.has('dev-1')).toBe(false), { timeout: 2000 })
-      expect(recycle).not.toHaveBeenCalled()
-      // The boot restored too: what counts is the off's own restore.
-      restored = false
-      internals.handleRelayMessage({ type: 'capture:observe', sessionId: agent.sessionId!, requestId: 'o2', payload: { on: false } } as never)
-      await vi.waitFor(() => expect(recycle).toHaveBeenCalledWith('dev-1'), { timeout: 2000 })
-      expect(recycle).toHaveBeenCalledTimes(1)
-      expect(restoredAtRecycle).toBe(true)
-      watch.mockRestore(); enable.mockRestore(); restore.mockRestore(); recycle.mockRestore()
-      agent.disconnect()
-      browser.close()
+    // ended and the app was reinstalled or its data cleared (5/5 on the Mac mini). The capture's end marks the runner; the
+    // next reinstall or data clear replaces it and waits for the new one first. A plain launch keeps it (it still read).
+    describe('a tree runner left from a capture', () => {
+      const setup = async () => {
+        const watch = vi.spyOn(AppObserver.prototype, 'watchTouches').mockResolvedValue()
+        const enable = vi.spyOn(AppAccessibility.prototype, 'enable').mockResolvedValue()
+        const restore = vi.spyOn(AppAccessibility.prototype, 'restore').mockResolvedValue()
+        const order: string[] = []
+        const recycle = vi.spyOn(XCUITreeReader.prototype, 'recycle').mockImplementation(async () => { order.push('recycle') })
+        const simctl = mockSimctl(true)
+        const clear = vi.spyOn(simctl, 'clearAppData').mockImplementation(async () => { order.push('clear') })
+        const booted = await bootedAgent(simctl, false)
+        ;(booted.agent as unknown as { installBuild: () => Promise<void> }).installBuild = async () => { order.push('install') }
+        const send = (type: string, requestId: string, payload: unknown) =>
+          booted.internals.handleRelayMessage({ type, sessionId: booted.agent.sessionId!, requestId, payload } as never)
+        const boot = async (observed: boolean, n: number) => {
+          send('device:boot', `rq-b${n}`, { deviceId: 'dev-1', touchObservations: true, ...(observed ? { observed: true } : {}) })
+          await vi.waitFor(() => expect(booted.sent.filter((m) => m.type === 'device:ready')).toHaveLength(n), { timeout: 3000 })
+        }
+        const settled = () => vi.waitFor(() => expect(booted.internals.observeChains.has('dev-1')).toBe(false), { timeout: 2000 })
+        const install = async (id: string) => {
+          send('app:install', id, { filePath: '/b.zip', bundleId: 'com.app' })
+          await vi.waitFor(() => expect(booted.sent.some((m) => m.requestId === id && m.type === 'app:install-done')).toBe(true), { timeout: 2000 })
+        }
+        const done = () => {
+          watch.mockRestore(); enable.mockRestore(); restore.mockRestore(); recycle.mockRestore(); clear.mockRestore()
+          booted.agent.disconnect()
+          booted.browser.close()
+        }
+        return { ...booted, send, boot, settled, install, order, recycle, restore, done }
+      }
+
+      it('is replaced before the next install once the capture ends, and only then', async () => {
+        const t = await setup()
+        await t.boot(false, 1)
+        t.send('capture:observe', 'o1', { on: true }); await t.settled()
+        await t.install('i0')
+        expect(t.order).toEqual(['install'])
+        t.send('capture:observe', 'o2', { on: false }); await t.settled()
+        expect(t.recycle).not.toHaveBeenCalled()
+        await t.install('i1')
+        await t.install('i2')
+        expect(t.order).toEqual(['install', 'recycle', 'install', 'install'])
+        t.done()
+      })
+
+      it('is replaced before a data clear too', async () => {
+        const t = await setup()
+        await t.boot(true, 1)
+        t.send('capture:observe', 'o1', { on: false }); await t.settled()
+        t.send('app:clear-state', 'c1', { bundleId: 'com.app' })
+        await vi.waitFor(() => expect(t.sent.some((m) => m.type === 'app:clear-state-done')).toBe(true), { timeout: 2000 })
+        expect(t.order).toEqual(['recycle', 'clear'])
+        t.done()
+      })
+
+      it('waits for a capture end the install arrived behind, though the relay acknowledged it first', async () => {
+        const t = await setup()
+        await t.boot(true, 1)
+        let release!: () => void
+        t.restore.mockImplementationOnce(() => new Promise<void>((r) => { release = r }))
+        t.send('capture:observe', 'o1', { on: false })
+        t.send('app:install', 'i1', { filePath: '/b.zip', bundleId: 'com.app' })
+        await new Promise((r) => setTimeout(r, 50))
+        expect(t.order).toEqual([])
+        release()
+        await vi.waitFor(() => expect(t.sent.some((m) => m.type === 'app:install-done')).toBe(true), { timeout: 2000 })
+        expect(t.order).toEqual(['recycle', 'install'])
+        t.done()
+      })
+
+      it('is not marked by an off for a device that was not observed (the relay sends one after every boot)', async () => {
+        const t = await setup()
+        await t.boot(false, 1)
+        t.send('capture:observe', 'o1', { on: false }); await t.settled()
+        await t.install('i1')
+        expect(t.order).toEqual(['install'])
+        t.done()
+      })
+
+      it('is unmarked by a capture starting again, and by a boot', async () => {
+        const t = await setup()
+        await t.boot(true, 1)
+        t.send('capture:observe', 'o1', { on: false }); await t.settled()
+        t.send('capture:observe', 'o2', { on: true }); await t.settled()
+        await t.install('i1')
+        expect(t.order).toEqual(['install'])
+        t.send('capture:observe', 'o3', { on: false }); await t.settled()
+        await t.boot(false, 2)
+        await t.install('i2')
+        expect(t.order).toEqual(['install', 'install'])
+        t.done()
+      })
     })
 
-    // #1297: an `off` a newer boot overtook while it wrote recycles nothing: that boot set the device, and its runner too.
-    it('does not recycle the tree runner for a capture end a newer boot overtook', async () => {
+    // #1297: an `off` a newer boot overtook while it wrote marks nothing: that boot set the device, and its runner too.
+    it('does not mark the tree runner for a capture end a newer boot overtook', async () => {
       const watch = vi.spyOn(AppObserver.prototype, 'watchTouches').mockResolvedValue()
       const enable = vi.spyOn(AppAccessibility.prototype, 'enable').mockResolvedValue()
       let release!: () => void
       const held = new Promise<void>((r) => { release = r })
       const restore = vi.spyOn(AppAccessibility.prototype, 'restore').mockResolvedValue()
-      const recycle = vi.spyOn(XCUITreeReader.prototype, 'recycle').mockImplementation(() => {})
+      const recycle = vi.spyOn(XCUITreeReader.prototype, 'recycle').mockResolvedValue()
       const { agent, browser, internals, sent } = await bootedAgent(mockSimctl(true), false)
-      internals.handleRelayMessage({ type: 'device:boot', sessionId: agent.sessionId!, requestId: 'rq-b', payload: { deviceId: 'dev-1', touchObservations: true } } as never)
+      ;(agent as unknown as { installBuild: () => Promise<void> }).installBuild = async () => {}
+      internals.handleRelayMessage({ type: 'device:boot', sessionId: agent.sessionId!, requestId: 'rq-b', payload: { deviceId: 'dev-1', touchObservations: true, observed: true } } as never)
       await vi.waitFor(() => expect(sent.some((m) => m.type === 'device:ready')).toBe(true), { timeout: 3000 })
-      // Held after the boot, whose own restore has run: the off's write is the one that waits.
+      // Held after the boot, whose own write has run: the off's write is the one that waits.
       const before = restore.mock.calls.length
       restore.mockImplementationOnce(() => held)
       internals.handleRelayMessage({ type: 'capture:observe', sessionId: agent.sessionId!, requestId: 'o1', payload: { on: false } } as never)
@@ -1557,6 +1626,8 @@ describe('IOSAgent', () => {
       await vi.waitFor(() => expect(sent.filter((m) => m.type === 'device:ready')).toHaveLength(2), { timeout: 3000 })
       release()
       await vi.waitFor(() => expect(internals.observeChains.has('dev-1')).toBe(false), { timeout: 2000 })
+      internals.handleRelayMessage({ type: 'app:install', sessionId: agent.sessionId!, requestId: 'i1', payload: { filePath: '/b.zip', bundleId: 'com.app' } } as never)
+      await vi.waitFor(() => expect(sent.some((m) => m.type === 'app:install-done')).toBe(true), { timeout: 2000 })
       expect(recycle).not.toHaveBeenCalled()
       watch.mockRestore(); enable.mockRestore(); restore.mockRestore(); recycle.mockRestore()
       agent.disconnect()

@@ -519,54 +519,64 @@ describe('XCUITreeReader', () => {
   })
 
   // #1297: on iOS 27 a runner started while MCP Flow Capture observed the device could not read the app once the capture
-  // ended and the app was reinstalled. The agent recycles it when a capture ends: the next read starts a fresh one.
+  // ended and the app was reinstalled. The agent replaces it before that reinstall, and waits for the new one.
   describe('recycle', () => {
-    it('stops the device\'s runner, and the next read starts a new one', async () => {
+    it('replaces the device\'s runner and resolves once the new one answers', async () => {
       const native = setup()
       const reader = new XCUITreeReader(native)
       await reader.read('udid-A', 'com.app')
-      reader.recycle('udid-A')
+      await reader.recycle('udid-A')
       expect(native.terminateRunner).toHaveBeenCalledWith('udid-A')
+      expect(native.spawn).toHaveBeenCalledTimes(2)
+      // The next read uses the new one: no third start.
       await reader.read('udid-A', 'com.app')
       expect(native.spawn).toHaveBeenCalledTimes(2)
       reader.stop()
     })
 
-    it('starts a warmed device\'s runner again at once, and keeps it kept', async () => {
+    it('keeps a kept device kept, and lets any other\'s replacement go once idle', async () => {
       const native = setup()
       const reader = new XCUITreeReader(native, 30)
       reader.warm('udid-A')
       await reader.read('udid-A', 'com.app')
-      reader.recycle('udid-A')
-      await vi.waitFor(() => expect(native.spawn).toHaveBeenCalledTimes(2))
-      // Kept: no idle release of the new one.
+      await reader.read('udid-B', 'com.app')
+      await reader.recycle('udid-A')
+      await reader.recycle('udid-B')
+      expect(native.spawn).toHaveBeenCalledTimes(4)
+      await vi.waitFor(() => expect(vi.mocked(native.terminateRunner).mock.calls.filter((c: unknown[]) => c[0] === 'udid-B')).toHaveLength(2), { timeout: 1000 })
       await new Promise((r) => setTimeout(r, 90))
-      expect(native.terminateRunner).toHaveBeenCalledTimes(1)
+      expect(vi.mocked(native.terminateRunner).mock.calls.filter((c: unknown[]) => c[0] === 'udid-A')).toHaveLength(1)
       reader.stop()
     })
 
-    it('leaves another device\'s runner, and does nothing for a device with none', async () => {
+    it('leaves another device\'s runner alone', async () => {
       const native = setup()
       const reader = new XCUITreeReader(native)
+      await reader.read('udid-A', 'com.app')
       await reader.read('udid-B', 'com.app')
-      reader.recycle('udid-A')
-      expect(native.terminateRunner).not.toHaveBeenCalled()
+      await reader.recycle('udid-A')
+      expect(native.terminateRunner).not.toHaveBeenCalledWith('udid-B')
       await reader.read('udid-B', 'com.app')
-      expect(native.spawn).toHaveBeenCalledTimes(1)
+      expect(native.spawn).toHaveBeenCalledTimes(3)
       reader.stop()
     })
 
-    it('cancels a launch still being built, so it does not spawn the runner it began', async () => {
+    // The read that began the cancelled launch fails as one a shutdown cancels does (`stopIfDevice`); its caller reads
+    // again. What matters is that the cancelled launch spawns nothing and one new runner serves the device.
+    it('cancels a launch still being built, and starts one new runner', async () => {
       let finishBuild!: () => void
       const build = vi.fn(() => new Promise<void>((r) => { finishBuild = r }))
       const native = setup({ builtStamp: vi.fn(() => undefined), build })
       const reader = new XCUITreeReader(native)
-      const read = reader.read('udid-A', 'com.app').catch((e: unknown) => e)
+      const read = reader.read('udid-A', 'com.app').then(() => 'read', (e: unknown) => (e as Error).message)
       await vi.waitFor(() => expect(build).toHaveBeenCalled())
-      reader.recycle('udid-A')
+      const recycled = reader.recycle('udid-A')
       finishBuild()
-      await read
-      expect(native.spawn).not.toHaveBeenCalled()
+      await recycled
+      expect(await read).toMatch(/cancelled/)
+      expect(native.spawn).toHaveBeenCalledTimes(1)
+      await reader.read('udid-A', 'com.app')
+      expect(native.spawn).toHaveBeenCalledTimes(1)
       reader.stop()
     })
   })

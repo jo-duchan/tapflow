@@ -508,6 +508,12 @@ export class IOSAgent implements DeviceAgent, NetworkControlCapability, Posturab
   private readonly touchWatch = new Map<string, TouchWatch>()
   /** `capture:observe` changes per device, run in order (L6a). */
   private readonly observeChains = new Map<string, Promise<void>>()
+  // Devices observed now (record-time observation on, by a boot or by `capture:observe`), and those whose observation has
+  // since ended: their tree runner may have started while observed, and is replaced before the next reinstall or data
+  // clear, which such a runner could not read past on iOS 27 (#1297). An `off` for a device not observed marks nothing:
+  // the relay sends one after every boot it did not arm.
+  private readonly observedNow = new Set<string>()
+  private readonly runnerFromCapture = new Set<string>()
   /** Where each recorded touch landed is read from UIKit's dispatch log, one stream per device; null reads nothing. */
   private readonly dispatchLog: (udid: string) => DispatchLog | null
   private readonly touchPollSleep: (ms: number) => Promise<void>
@@ -1506,6 +1512,10 @@ export class IOSAgent implements DeviceAgent, NetworkControlCapability, Posturab
       if (!(await this.applyObservation(deviceId, observed, touchObservations, () => seq !== state.bootSeq))) {
         this.abandonBoot(state, seq, sessionId, requestId); return
       }
+      // A boot's runner is a new one (the shutdown stopped the last): nothing left from a capture to replace.
+      this.runnerFromCapture.delete(deviceId)
+      if (observed) this.observedNow.add(deviceId)
+      else this.observedNow.delete(deviceId)
       // **Where it is held, before the first frame says so** (#910). The orientation is the device's, shared with
       // DeviceHub and every viewer, so it is read and reported as it is, and a reload or a second viewer joins it
       // there rather than turning it under the first. It is stood up only when there is nothing to report — no
@@ -2814,7 +2824,8 @@ export class IOSAgent implements DeviceAgent, NetworkControlCapability, Posturab
           installingHere.set(bundleId, (installingHere.get(bundleId) ?? 0) + 1)
           this.installing.set(installState.deviceId, installingHere)
         }
-        this.installBuild(installState.deviceId, filePath, bundleId, { buildTicket, buildName, buildBytes })
+        const install = () => this.installBuild(installState.deviceId, filePath, bundleId, { buildTicket, buildName, buildBytes })
+        ;(this.reinstallWaits(installState.deviceId) ? this.runnerForReinstall(installState.deviceId).then(install) : install())
           .finally(() => {
             if (!bundleId) return
             const left = (installingHere.get(bundleId) ?? 1) - 1
@@ -3311,7 +3322,8 @@ export class IOSAgent implements DeviceAgent, NetworkControlCapability, Posturab
           respond({ type: 'app:clear-state-error', message: !state ? 'No booted device' : 'bundleId missing' })
           break
         }
-        this.simctl.clearAppData(state.deviceId, bundleId)
+        const clear = () => this.simctl.clearAppData(state.deviceId, bundleId)
+        ;(this.reinstallWaits(state.deviceId) ? this.runnerForReinstall(state.deviceId).then(clear) : clear())
           .then(() => respond({ type: 'app:clear-state-done' }))
           .catch((e: unknown) => {
             const message = e instanceof Error ? e.message : String(e)
@@ -3593,12 +3605,22 @@ export class IOSAgent implements DeviceAgent, NetworkControlCapability, Posturab
         const deviceId = state.deviceId
         // One at a time per device, in arrival order: an `off` right after an `on` must not finish first and leave the
         // later-finishing `on` to turn it all back on (each writes app accessibility, up to 5 s; pre-PR review).
+        let wasObserved = false
         const next = (this.observeChains.get(deviceId) ?? Promise.resolve())
+          .then(() => { wasObserved = this.observedNow.has(deviceId) })
           .then(() => this.applyObservation(deviceId, on, true, () => seq !== state.bootSeq, true))
-          // A capture's end recycles the tree runner (#1297): one started while observed could not read the app once
-          // it was reinstalled after the capture (iOS 27). After app accessibility is back, so the next one starts
-          // unobserved; not when stale, since the newer boot set the device and its runner.
-          .then((applied) => { if (applied && !on) this.uiTreeReader.recycle(deviceId) })
+          // A capture's end marks the tree runner for replacing before the next reinstall or data clear (#1297); a
+          // capture starting again unmarks it. Not when stale: the newer boot set the device and its runner.
+          .then((applied) => {
+            if (!applied) return
+            if (on) {
+              this.observedNow.add(deviceId)
+              this.runnerFromCapture.delete(deviceId)
+            } else {
+              this.observedNow.delete(deviceId)
+              if (wasObserved) this.runnerFromCapture.add(deviceId)
+            }
+          })
           .then(() => undefined, (e: unknown) => logger.warn('could not change touch observation:', (e as Error).message))
         this.observeChains.set(deviceId, next)
         void next.finally(() => { if (this.observeChains.get(deviceId) === next) this.observeChains.delete(deviceId) })
@@ -3688,6 +3710,28 @@ export class IOSAgent implements DeviceAgent, NetworkControlCapability, Posturab
    * a newer boot moved `bootSeq`, or the session's device state was replaced — and a stale reset is an error, never a
    * `-done` with what happened to run before it: the dialog would take a partial report for a reset device.
    */
+  /**
+   * Before a reinstall or a data clear of an app on `deviceId`: a tree runner that served a capture now ended is
+   * replaced, and this resolves once the new one answers (#1297). On iOS 27 such a runner could not read the app past
+   * that reinstall (5/5 "not readable yet"); a plain relaunch it still read, so a launch does not come here. Paid here,
+   * inside an install's or a reset's long deadline, rather than at the capture's end, where a flow's 10 s steps right
+   * after could not wait out a new runner's start (10–21 s measured). The device's capture changes are awaited first:
+   * the relay acknowledges one before this agent has applied it (design review).
+   */
+  /** Whether `runnerForReinstall` has anything to wait for: otherwise an install starts at once, as it always did. */
+  private reinstallWaits(deviceId: string): boolean {
+    return this.runnerFromCapture.has(deviceId) || this.observeChains.has(deviceId)
+  }
+
+  private async runnerForReinstall(deviceId: string): Promise<void> {
+    await this.observeChains.get(deviceId)?.catch(() => undefined)
+    if (!this.runnerFromCapture.delete(deviceId)) return
+    await this.uiTreeReader.recycle(deviceId).catch((e: unknown) => {
+      // Best-effort: the reinstall goes ahead, and a read that cannot reach the app says so as it always has.
+      logger.warn('could not replace the tree runner left from a capture:', (e as Error).message)
+    })
+  }
+
   private async runResetHeld(sessionId: string, apps: string[]): Promise<DeviceRunResetReplyBody> {
     const state = this.deviceStates.get(sessionId)
     const deviceId = state ? await this.deviceFor(sessionId) : undefined
@@ -3696,6 +3740,7 @@ export class IOSAgent implements DeviceAgent, NetworkControlCapability, Posturab
     if (state.bootsInFlight.size > 0) return { type: 'device:run-reset-error', message: 'The device is still booting' }
     const seq = state.bootSeq
     const isStale = () => seq !== state.bootSeq || this.deviceStates.get(sessionId) !== state
+    await this.runnerForReinstall(deviceId)
     return this.replayPrep(deviceId, async (): Promise<DeviceRunResetReplyBody> => {
       try {
         const report = await this.resetForRun(deviceId, { uninstall: [], clear: [] }, isStale, { sessionId, reinstall: apps })
