@@ -11,7 +11,7 @@ vi.mock('child_process', () => ({ execFile: vi.fn() }))
 // the execFile failure it names, rather than on whichever failure this host happens to produce.
 vi.mock('../sdk', () => ({ getAdbPath: () => process.env['ADB_PATH'], getEmulatorPath: () => '/fake/emulator' }))
 
-import { defaultRunner } from '../adb'
+import { defaultRunner, avdsInQemuCommandLines } from '../adb'
 
 type ExecFileCallback = (error: Error | null, result: { stdout: string | Buffer }) => void
 
@@ -109,5 +109,63 @@ describe('defaultRunner', () => {
 
     expect(warnings(warn)).toHaveLength(2)
     warn.mockRestore()
+  })
+})
+
+// #1410 follow-up: which AVDs a running emulator holds, read on every device-list re-read.
+describe('runningAvds', () => {
+  beforeEach(() => { vi.mocked(execFile).mockReset() })
+
+  function failWith(code: unknown) {
+    return (_file: unknown, _args: unknown, _options: unknown, cb: (e: Error | null, r?: unknown) => void) => {
+      cb(Object.assign(new Error('pgrep failed'), { code }))
+      return {} as ReturnType<typeof execFile>
+    }
+  }
+
+  it('reads the AVDs from pgrep, bounded by the timeout it is given', async () => {
+    vi.mocked(execFile).mockImplementation(answer(
+      '4242 /sdk/emulator/qemu/darwin-aarch64/qemu-system-aarch64 -netdelay none -avd Pixel_8 -port 5554\n',
+    ) as never)
+    expect(await defaultRunner.runningAvds!(10_000)).toEqual(new Set(['Pixel_8']))
+    expect(lastCall()[0]).toBe('pgrep')
+    expect(lastCall()[1]).toEqual(['-lf', 'qemu-system'])
+    expect(lastCall()[2]).toEqual({ timeout: 10_000 })
+  })
+
+  it('reads exit 1 as no emulator running', async () => {
+    vi.mocked(execFile).mockImplementation(failWith(1) as never)
+    expect(await defaultRunner.runningAvds!(10_000)).toEqual(new Set())
+  })
+
+  it('reads any other failure as cannot tell, never as none running', async () => {
+    for (const code of [2, 3, 'ENOENT', null]) {
+      vi.mocked(execFile).mockImplementation(failWith(code) as never)
+      expect(await defaultRunner.runningAvds!(10_000), String(code)).toBeNull()
+    }
+  })
+})
+
+describe('avdsInQemuCommandLines', () => {
+  it('takes the whole -avd argument, from qemu lines only', () => {
+    const out = [
+      '100 /sdk/emulator/qemu/darwin-aarch64/qemu-system-aarch64-headless -avd Pixel_8 -port 5556',
+      '101 /sdk/emulator/emulator -avd Launcher_Only',
+      '102 /sdk/emulator/qemu/darwin-aarch64/qemu-system-aarch64 -netdelay none -avd Pixel',
+      '',
+    ].join('\n')
+    expect(avdsInQemuCommandLines(out)).toEqual(new Set(['Pixel_8', 'Pixel']))
+  })
+
+  // Measured: `emulator @Pixel_9_tapflow` runs qemu with `@Pixel_9_tapflow` and no `-avd`.
+  it('takes the @Name form an emulator started as `emulator @Name` runs with', () => {
+    expect(avdsInQemuCommandLines('7 /sdk/emulator/qemu/darwin-aarch64/qemu-system-aarch64 -netdelay none @Pixel_9 -port 5554\n'))
+      .toEqual(new Set(['Pixel_9']))
+  })
+
+  it('cannot tell when a qemu line names no AVD, rather than leaving that emulator out', () => {
+    expect(avdsInQemuCommandLines('7 /sdk/emulator/qemu/darwin-aarch64/qemu-system-aarch64 -netdelay none\n')).toBeNull()
+    // procps `pgrep -l` prints the process name only.
+    expect(avdsInQemuCommandLines('7 qemu-system-aar\n')).toBeNull()
   })
 })

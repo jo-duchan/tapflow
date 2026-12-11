@@ -225,6 +225,22 @@ config is read once per connection (`avdInfo`): its form factor, and its version
 (`osVersionFromConfig`), so an emulator that is not running is grouped by version too. A running emulator's
 `getprop` answer wins.
 
+**An AVD adb did not place is `shutdown` only when no emulator process holds it** (#1410). The relay takes a re-read's
+status, and a `shutdown` for a running emulator would let a lease take it and reset it. adb alone cannot rule that
+out: it can keep a crashed emulator's `offline` line until its server restarts, and it does not list an emulator
+started outside tapflow until that one is up. So each re-read runs one `pgrep -lf qemu-system` (`runningAvds`,
+bounded, asynchronous) and reads each line's whole AVD argument, `-avd Name` or `@Name` (`emulator @Name` reaches qemu
+in that form, measured): an AVD no process holds is `shutdown`, one a process holds is `unknown`. Only exit 1 means
+none is running, and a qemu line naming no AVD makes the whole answer "cannot tell". **The process read comes after
+the adb read**: an emulator adb listed was running when adb read, so a later process read finds it. **All of this holds
+only while the processes can be read.** When they cannot, the adb-only rule from before applies: `unknown` for the off
+AVDs while adb is unsure, otherwise `shutdown`, including for an emulator started outside tapflow that adb does not
+list yet. `probeEmulator`, which Full reset
+and the audio tap ask, takes the `@Name` form too: without it an emulator started that way read as gone. When the processes cannot be read, a read that could not
+place every emulator says `unknown` for the AVDs it found off, as before. Measured on a MacBook (2026-12-11): the
+`pgrep` takes 10–20 ms with 789 processes, and with a crashed emulator's `offline` line left behind the relay listed
+the AVD `shutdown` at the next read.
+
 App logs use `adb logcat --uid=... -v raw` after a successful app launch, so a process that reuses the launched PID
 cannot leak another app's logs. Capture is skipped when another installed package shares that UID. The launch reply is
 sent before UID and process discovery; those lookups use bounded ADB calls and stop after five seconds. Once capture

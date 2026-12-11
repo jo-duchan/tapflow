@@ -182,17 +182,25 @@ export class AdbWrapper {
       this.runner.listAvds(),
       this.getBootedAvdMap(run),
     ])
-    // The relay takes a re-read's status as the device's (#1410), so a read that could not place every emulator says
-    // `unknown` for the ones it found off rather than `shutdown`: one of them may be the emulator it could not name,
-    // running, and a `shutdown` there would offer someone's device to a lease.
-    return this.describe(avdNames, booted, run, unsure)
+    // **After** adb, not beside it: an emulator adb listed was running when adb read, so a process read taken later
+    // finds it unless it has since exited. Taken first, one that started in between reads as off (CodeRabbit on #1418).
+    const running = await (this.runner.runningAvds?.(PEEK_CALL_TIMEOUT_MS) ?? Promise.resolve(null))
+    // The relay takes a re-read's status as the device's (#1410), so an AVD adb did not place is `shutdown` only when
+    // no emulator process holds it. Asked on every read, not only when adb is unsure: an emulator started outside
+    // tapflow is running before adb lists it, and a `shutdown` there would send a lease to start it a second time.
+    // When the processes could not be read, a read that could not place every emulator says `unknown` for the AVDs it
+    // found off, as it did before: one may be the emulator it could not name, running, and a `shutdown` there would
+    // offer someone's device to a lease.
+    const offStatus = (avdName: string): 'shutdown' | 'unknown' =>
+      running ? (running.has(avdName) ? 'unknown' : 'shutdown') : unsure ? 'unknown' : 'shutdown'
+    return this.describe(avdNames, booted, run, offStatus)
   }
 
   private async describe(
     avdNames: string[],
     bootedMap: Map<string, string>,
     run: (...args: string[]) => Promise<string> = (...args) => this.runner.exec(...args),
-    unsure = false,
+    offStatus: (avdName: string) => 'shutdown' | 'unknown' = () => 'shutdown',
   ): Promise<Device[]> {
     const serialOf = new Map([...bootedMap].map(([serial, avdName]) => [avdName, serial]))
     const devices: Device[] = []
@@ -211,7 +219,7 @@ export class AdbWrapper {
         id: avdId,
         name: avdName,
         platform: 'android',
-        status: isBooted ? 'booted' : unsure ? 'unknown' : 'shutdown',
+        status: isBooted ? 'booted' : offStatus(avdName),
         osVersion,
       })
     }
@@ -225,8 +233,8 @@ export class AdbWrapper {
     const result = new Map<string, string>()
     // Whether an emulator may be running that the map leaves out: adb could not list, one was listed in another state
     // than `device` (offline, still starting), or its AVD name could not be read.
-    // Known limit: adb can keep a crashed emulator's `offline` line until its server restarts, and until then every
-    // re-read on that Mac is unsure, so its off AVDs read `unknown` and the relay keeps what it had (as before #1410).
+    // adb can keep a crashed emulator's `offline` line until its server restarts; `peekDevices` asks the emulator
+    // processes, so that line leaves only the AVDs it cannot rule out `unknown`.
     let unsure = false
     try {
       const output = await run('devices')
