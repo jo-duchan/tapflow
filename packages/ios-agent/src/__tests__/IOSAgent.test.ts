@@ -1687,6 +1687,50 @@ describe('IOSAgent', () => {
         t.done()
       })
 
+      // CodeRabbit (#1425): a boot overtaken in its last write (the touch watch's) must not clear a mark a newer boot
+      // left standing: the overtaken boot is abandoned before it touches the marks.
+      it('keeps the mark a boot overtaken in its last write would have cleared', async () => {
+        const t = await setup()
+        await t.boot(true, 1)
+        t.send('capture:observe', 'o1', { on: false }); await t.settled()
+        const devices = await t.simctl.listDevices()
+        vi.mocked(t.simctl.listDevices).mockResolvedValue(devices.map((d) => ({ ...d, status: 'shutdown' as const })))
+        let release!: () => void
+        t.watch.mockImplementationOnce(() => new Promise<void>((r) => { release = r }))
+        t.send('device:boot', 'rq-b2', { deviceId: 'dev-1', touchObservations: true })
+        await vi.waitFor(() => expect(release).toBeDefined(), { timeout: 3000 })
+        vi.mocked(t.simctl.listDevices).mockResolvedValue(devices)
+        await t.boot(false, 2)
+        release()
+        await new Promise((r) => setTimeout(r, 50))
+        await t.install('i1')
+        expect(t.order).toEqual(['recycle', 'install'])
+        t.done()
+      })
+
+      // CodeRabbit (#1425): a clear refused past its budget still finishes its preparation, which takes the mark and starts
+      // the replacement; an install after it waits for that replacement rather than finding no mark and going ahead.
+      it('makes a later install wait for a replacement an abandoned clear started', async () => {
+        const t = await setup({ runnerReplaceWaitMs: { reinstall: 2000, clear: 40, clearBudget: 60 } })
+        let finishRecycle!: () => void
+        t.recycle.mockImplementation(() => { t.order.push('recycle'); return new Promise<void>((r) => { finishRecycle = r }) })
+        await t.boot(true, 1)
+        let release!: () => void
+        t.restore.mockImplementationOnce(() => new Promise<void>((r) => { release = r }))
+        t.send('capture:observe', 'o1', { on: false })
+        t.send('app:clear-state', 'c1', { bundleId: 'com.app' })
+        await vi.waitFor(() => expect(t.sent.some((m) => m.type === 'app:clear-state-error')).toBe(true), { timeout: 2000 })
+        release(); await t.settled()
+        await vi.waitFor(() => expect(t.order).toEqual(['recycle']), { timeout: 2000 })
+        t.send('app:install', 'i1', { filePath: '/b.zip', bundleId: 'com.app' })
+        await new Promise((r) => setTimeout(r, 100))
+        expect(t.order).toEqual(['recycle'])
+        finishRecycle()
+        await vi.waitFor(() => expect(t.sent.some((m) => m.requestId === 'i1' && m.type === 'app:install-done')).toBe(true), { timeout: 2000 })
+        expect(t.order).toEqual(['recycle', 'install'])
+        t.done()
+      })
+
       // CodeRabbit (#1425): a clear its clients stopped waiting for (30 s) is refused, not run late.
       it('refuses a data clear whose preparation outlasted its budget', async () => {
         const t = await setup({ runnerReplaceWaitMs: { reinstall: 40, clear: 40, clearBudget: 60 } })

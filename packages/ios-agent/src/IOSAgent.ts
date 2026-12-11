@@ -531,6 +531,9 @@ export class IOSAgent implements DeviceAgent, NetworkControlCapability, Posturab
   // so a disarm that found nothing armed cannot make the next install wait.
   private readonly observedNow = new Set<string>()
   private readonly runnerFromCapture = new Set<string>()
+  // A replacement started and not yet answered, per device: a request that comes after it waits for it too, though the
+  // mark that started it is gone (an abandoned clear's preparation may have taken it; CodeRabbit, #1425).
+  private readonly runnerReplacing = new Map<string, Promise<void>>()
   private readonly runnerReplaceWaitMs: { reinstall: number; clear: number; clearBudget?: number }
   /** Where each recorded touch landed is read from UIKit's dispatch log, one stream per device; null reads nothing. */
   private readonly dispatchLog: (udid: string) => DispatchLog | null
@@ -1534,7 +1537,9 @@ export class IOSAgent implements DeviceAgent, NetworkControlCapability, Posturab
       // a person Flow Capture records or an MCP client that armed it, put back for anyone else (`applyObservation`).
       // Decided at the boot for a person: one who turns capturing on mid-session, or a boot inside a replay's pause, is
       // observed from their next boot (design review). An MCP client arms a running device with `capture:observe`.
-      if (!(await this.applyObservation(deviceId, observed, touchObservations, () => seq !== state.bootSeq))) {
+      // `applyObservation` can answer true for a boot overtaken in its last write (the touch watch's): the boot count
+      // decides, before the marks below, which a newer boot may already have set (CodeRabbit, #1425).
+      if (!(await this.applyObservation(deviceId, observed, touchObservations, () => seq !== state.bootSeq)) || seq !== state.bootSeq) {
         this.abandonBoot(state, seq, sessionId, requestId); return
       }
       // A cold boot's runner is a new one (the shutdown or erase stopped the last): nothing left from a capture to replace.
@@ -3739,7 +3744,7 @@ export class IOSAgent implements DeviceAgent, NetworkControlCapability, Posturab
 
   /** Whether `runnerForReinstall` has anything to wait for: otherwise an install starts at once, as it always did. */
   private reinstallWaits(deviceId: string): boolean {
-    return this.runnerFromCapture.has(deviceId) || this.observeChains.has(deviceId)
+    return this.runnerFromCapture.has(deviceId) || this.observeChains.has(deviceId) || this.runnerReplacing.has(deviceId)
   }
 
   /**
@@ -3758,11 +3763,16 @@ export class IOSAgent implements DeviceAgent, NetworkControlCapability, Posturab
     // Stale: the mark stays for what comes after (a warm boot keeps the runner, a cold one clears the mark itself), and
     // the caller does not do its work: it belongs to a device life that has ended (CodeRabbit, #1425).
     if (isStale()) return false
-    if (!this.runnerFromCapture.delete(deviceId)) return true
-    const replaced = this.uiTreeReader.recycle(deviceId).catch((e: unknown) => {
-      // Best-effort: the reinstall goes ahead, and a read that cannot reach the app says so as it always has.
-      logger.warn('could not replace the tree runner left from a capture:', (e as Error).message)
-    })
+    let replaced = this.runnerReplacing.get(deviceId)
+    if (this.runnerFromCapture.delete(deviceId)) {
+      const started: Promise<void> = this.uiTreeReader.recycle(deviceId).catch((e: unknown) => {
+        // Best-effort: the reinstall goes ahead, and a read that cannot reach the app says so as it always has.
+        logger.warn('could not replace the tree runner left from a capture:', (e as Error).message)
+      }).finally(() => { if (this.runnerReplacing.get(deviceId) === started) this.runnerReplacing.delete(deviceId) })
+      this.runnerReplacing.set(deviceId, started)
+      replaced = started
+    }
+    if (!replaced) return true
     let timer: ReturnType<typeof setTimeout> | undefined
     await Promise.race([replaced, new Promise<void>((r) => { timer = setTimeout(r, waitMs) })])
     clearTimeout(timer)
