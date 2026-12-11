@@ -46,8 +46,9 @@ For the product direction and philosophy behind these — start anywhere, replay
 
 - **Evidence-based**: verify a root cause with code, logs, or tests before fixing — no guess-driven changes.
   A behavior you saw and could not explain or reproduce is written down rather than dropped: maintainers keep
-  an anomaly log in `.work/` (conventions: [.work/CLAUDE.md](./.work/CLAUDE.md), "anomalies/"), and check it
-  first when something unexplained shows up again.
+  an anomaly log in `.work/` (conventions: [.work/CLAUDE.md](./.work/CLAUDE.md), "anomalies/"). Check it first
+  when something unexplained shows up, and before E2E or repro work, so an open record's collectors are running before
+  the behavior can recur.
 - **Minimal changes**: stay within the requested scope; follow the file's existing conventions. Scope
   is decided by [what a reviewer has to hold in their head](#an-adjacent-defect-is-fixed-here-unless-it-needs-its-own-decision),
   not by which file a line sits in.
