@@ -549,6 +549,14 @@ describe('XCUITreeReader', () => {
       reader.stop()
     })
 
+    it('starts nothing for a device whose runner was already let go', async () => {
+      const native = setup()
+      const reader = new XCUITreeReader(native)
+      await reader.recycle('udid-A')
+      expect(native.spawn).not.toHaveBeenCalled()
+      reader.stop()
+    })
+
     it('leaves another device\'s runner alone', async () => {
       const native = setup()
       const reader = new XCUITreeReader(native)

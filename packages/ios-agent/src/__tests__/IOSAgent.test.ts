@@ -1513,7 +1513,7 @@ describe('IOSAgent', () => {
     // ended and the app was reinstalled or its data cleared (5/5 on the Mac mini). The capture's end marks the runner; the
     // next reinstall or data clear replaces it and waits for the new one first. A plain launch keeps it (it still read).
     describe('a tree runner left from a capture', () => {
-      const setup = async () => {
+      const setup = async (options: Partial<ConstructorParameters<typeof IOSAgent>[0]> = {}) => {
         const watch = vi.spyOn(AppObserver.prototype, 'watchTouches').mockResolvedValue()
         const enable = vi.spyOn(AppAccessibility.prototype, 'enable').mockResolvedValue()
         const restore = vi.spyOn(AppAccessibility.prototype, 'restore').mockResolvedValue()
@@ -1521,7 +1521,7 @@ describe('IOSAgent', () => {
         const recycle = vi.spyOn(XCUITreeReader.prototype, 'recycle').mockImplementation(async () => { order.push('recycle') })
         const simctl = mockSimctl(true)
         const clear = vi.spyOn(simctl, 'clearAppData').mockImplementation(async () => { order.push('clear') })
-        const booted = await bootedAgent(simctl, false)
+        const booted = await bootedAgent(simctl, false, options)
         ;(booted.agent as unknown as { installBuild: () => Promise<void> }).installBuild = async () => { order.push('install') }
         const send = (type: string, requestId: string, payload: unknown) =>
           booted.internals.handleRelayMessage({ type, sessionId: booted.agent.sessionId!, requestId, payload } as never)
@@ -1539,7 +1539,7 @@ describe('IOSAgent', () => {
           booted.agent.disconnect()
           booted.browser.close()
         }
-        return { ...booted, send, boot, settled, install, order, recycle, restore, done }
+        return { ...booted, simctl, send, boot, settled, install, order, recycle, restore, done }
       }
 
       it('is replaced before the next install once the capture ends, and only then', async () => {
@@ -1590,17 +1590,76 @@ describe('IOSAgent', () => {
         t.done()
       })
 
-      it('is unmarked by a capture starting again, and by a boot', async () => {
+      it('is unmarked by a capture starting again', async () => {
         const t = await setup()
         await t.boot(true, 1)
         t.send('capture:observe', 'o1', { on: false }); await t.settled()
         t.send('capture:observe', 'o2', { on: true }); await t.settled()
         await t.install('i1')
         expect(t.order).toEqual(['install'])
-        t.send('capture:observe', 'o3', { on: false }); await t.settled()
+        t.done()
+      })
+
+      // Pre-PR review: a boot of a device already running keeps its runner (only an erase or a retier stops it).
+      it('stays marked through a boot of the running device, and is unmarked by a boot that starts it', async () => {
+        const t = await setup()
+        await t.boot(true, 1)
+        t.send('capture:observe', 'o1', { on: false }); await t.settled()
         await t.boot(false, 2)
+        await t.install('i1')
+        expect(t.order).toEqual(['recycle', 'install'])
+        t.send('capture:observe', 'o2', { on: true }); await t.settled()
+        t.send('capture:observe', 'o3', { on: false }); await t.settled()
+        const devices = await t.simctl.listDevices()
+        vi.mocked(t.simctl.listDevices).mockResolvedValue(devices.map((d) => ({ ...d, status: 'shutdown' as const })))
+        await t.boot(false, 3)
         await t.install('i2')
-        expect(t.order).toEqual(['install', 'install'])
+        expect(t.order).toEqual(['recycle', 'install', 'install'])
+        t.done()
+      })
+
+      it('is replaced before the reset a boot of the running device runs', async () => {
+        const t = await setup()
+        await t.boot(true, 1)
+        t.send('capture:observe', 'o1', { on: false }); await t.settled()
+        // The reset's first call stands for the reset: the rest of it is the run-reset tests' business.
+        ;(t.simctl as unknown as { waitForBootStatus: () => Promise<void> }).waitForBootStatus = async () => { t.order.push('reset') }
+        t.send('device:boot', 'rq-b2', { deviceId: 'dev-1', touchObservations: true, runReset: { uninstall: [], clear: ['com.app'] } })
+        await vi.waitFor(() => expect(t.order).toContain('reset'), { timeout: 3000 })
+        expect(t.order.slice(0, 2)).toEqual(['recycle', 'reset'])
+        t.done()
+      })
+
+      // Pre-PR review: a shutdown or a boot while the install waited on the capture change starts no runner (it would
+      // power a shut-down simulator back up), and leaves the mark for what comes next.
+      it('replaces nothing when the device was booted again while the install waited, and keeps the mark', async () => {
+        const t = await setup()
+        await t.boot(true, 1)
+        t.send('capture:observe', 'o1', { on: false }); await t.settled()
+        let release!: () => void
+        t.restore.mockImplementationOnce(() => new Promise<void>((r) => { release = r }))
+        t.send('capture:observe', 'o2', { on: false })
+        t.send('app:install', 'i1', { filePath: '/b.zip', bundleId: 'com.app' })
+        // The boot moves the device's boot count at once; released after it, the install finds itself stale.
+        t.send('device:boot', 'rq-b2', { deviceId: 'dev-1', touchObservations: true })
+        await new Promise((r) => setTimeout(r, 20))
+        release()
+        await vi.waitFor(() => expect(t.sent.filter((m) => m.type === 'device:ready')).toHaveLength(2), { timeout: 3000 })
+        await vi.waitFor(() => expect(t.sent.some((m) => m.requestId === 'i1' && m.type === 'app:install-done')).toBe(true), { timeout: 2000 })
+        expect(t.order).toEqual(['install'])
+        await t.install('i2')
+        expect(t.order).toEqual(['install', 'recycle', 'install'])
+        t.done()
+      })
+
+      it('goes ahead past its cap while the new runner is still starting', async () => {
+        const t = await setup({ runnerReplaceWaitMs: { reinstall: 40, clear: 40 } })
+        t.recycle.mockImplementation(() => { t.order.push('recycle'); return new Promise<void>(() => {}) })
+        await t.boot(true, 1)
+        t.send('capture:observe', 'o1', { on: false }); await t.settled()
+        t.send('app:clear-state', 'c1', { bundleId: 'com.app' })
+        await vi.waitFor(() => expect(t.sent.some((m) => m.type === 'app:clear-state-done')).toBe(true), { timeout: 2000 })
+        expect(t.order).toEqual(['recycle', 'clear'])
         t.done()
       })
     })
