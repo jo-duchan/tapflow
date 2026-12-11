@@ -1,7 +1,7 @@
 import { describe, it, expect } from 'vitest'
 import { parseFlow, type CapturedFlow, type CapturedStep, type FlowResult, type RawStep } from '@tapflowio/flow-runner/browser'
 import { askedReady, canGoTo, initialState, reachedStep, reduce, stepIndex, withAsked, type CaptureState } from '@/lib/flowCapture/machine'
-import { editedCapture, exportedFlow, fileNameOf, flowOf, moveEdge, withEffects, yamlOf } from '@/lib/flowCapture/flow'
+import { editChecks, editedCapture, exportedFlow, fileNameOf, flowOf, moveEdge, withEffects, yamlOf } from '@/lib/flowCapture/flow'
 import { markOf, mirrorMark, touchOfMark } from '@/lib/flowCapture/marks'
 import type { ChromePayload } from '@tapflowio/protocol'
 
@@ -406,5 +406,80 @@ describe('the touches drawn', () => {
     const swipe = { kind: 'swipe' as const, from: { x: 0, y: 0 }, to: { x: 1, y: 1 }, durationMs: 250 }
     expect(touchOfMark(7, swipe, 1000)).toEqual({ id: 7, at: 1000, ...swipe })
     expect(touchOfMark(8, { kind: 'tap', point: { x: 0.2, y: 0.3 } }, 5)).toEqual({ id: 8, at: 5, kind: 'tap', point: { x: 0.2, y: 0.3 } })
+  })
+})
+
+// #1148: a check tapflow added from what a touch changed, taken out in Edit by the person (a status that changes by
+// itself), is not written; the others are, and Verify still has the last word on what is.
+describe('checks the person took out in Edit', () => {
+  const tapSend = { type: 'tapOn', selector: { text: 'Send' } } as const
+  const tapBack = { type: 'tapOn', selector: { text: 'Back' } } as const
+  const delivered = { text: 'Delivered', role: 'text' }
+  const online = { id: 'presence', text: 'Online' }
+  const send = { text: 'Send', role: 'button' }
+  const sendSaw = { appear: [delivered, online], gone: [send] }
+  const backSaw = { appear: [online] }
+  const stateWith = (extra: Partial<CaptureState> = {}, verifySaw: [unknown, unknown] = [sendSaw, backSaw]) => {
+    const captured = { launchAdded: false, secrets: {}, steps: [{ raw: {}, step: tapSend, observed: sendSaw }, { raw: {}, step: tapBack, observed: backSaw }] }
+    const result = { name: 'f', status: 'passed', durationMs: 1, steps: verifySaw.map((observed, index) => ({ index, name: `s${index}`, status: 'passed', durationMs: 1, observed })) }
+    return { ...initialState, phase: 'export', captured, name: 'f', verify: { status: 'passed', done: 2, live: [], result }, ...extra } as unknown as CaptureState
+  }
+  const drop = (state: CaptureState, index: number, kind: 'appear' | 'gone', anchor: object) =>
+    reduce(state, { type: 'drop-check', index, kind, anchor } as never)
+  // The person drops in Edit, then verifies: the result goes with the edit, so it is put back here as a new Verify.
+  const verifiedAgain = (edited: CaptureState, from: CaptureState = stateWith()) => ({ ...edited, verify: from.verify })
+
+  it('leaves out of the file a check taken out, and keeps the rest of that touch\'s', () => {
+    const out = exportedFlow(verifiedAgain(drop(stateWith(), 0, 'appear', online)), null)
+    expect(out?.steps).toEqual([{ ...tapSend, expect: { appear: [delivered], gone: [send] } }, { ...tapBack, expect: backSaw }])
+  })
+
+  it('takes it out of that touch only, the same element after another touch stays', () => {
+    const out = exportedFlow(verifiedAgain(drop(stateWith(), 0, 'appear', online)), null)
+    expect(out?.steps[1]).toEqual({ ...tapBack, expect: { appear: [online] } })
+  })
+
+  it('writes no expect on a touch whose checks were all taken out', () => {
+    let state = stateWith()
+    for (const [kind, a] of [['appear', delivered], ['appear', online], ['gone', send]] as const) state = drop(state, 0, kind, a)
+    expect(exportedFlow(verifiedAgain(state), null)?.steps[0]).toEqual(tapSend)
+  })
+
+  it('takes out only on the side it was dropped from: an appear dropped leaves a gone of the same element', () => {
+    const out = exportedFlow(verifiedAgain(drop(stateWith(), 0, 'appear', send)), null)
+    expect(out?.steps[0]).toEqual({ ...tapSend, expect: sendSaw })
+  })
+
+  it('writes them again once restored', () => {
+    const restored = reduce(drop(stateWith(), 0, 'appear', online), { type: 'restore-checks', index: 0 } as never)
+    expect(exportedFlow(verifiedAgain(restored), null)?.steps[0]).toEqual({ ...tapSend, expect: sendSaw })
+  })
+
+  it('is an edit: it drops the verification, and a new replay forgets it', () => {
+    const dropped = drop(stateWith(), 0, 'appear', online)
+    expect(dropped.verify).toBeNull()
+    expect(dropped.droppedChecks).toEqual({ 0: [expect.any(String)] })
+    expect(reduce(dropped, { type: 'match-started', total: 2 }).droppedChecks).toEqual({})
+  })
+
+  it('still writes only what Verify saw too', () => {
+    const verifySawLess = stateWith({}, [{ appear: [delivered] }, backSaw])
+    const out = exportedFlow(verifiedAgain(drop(verifySawLess, 0, 'gone', send), verifySawLess), null)
+    expect(out?.steps[0]).toEqual({ ...tapSend, expect: { appear: [delivered] } })
+  })
+
+  it('offers in Edit what Match saw, less what was taken out and what holds a secret', () => {
+    const state = drop(stateWith(), 0, 'appear', online)
+    expect(editChecks(state, 0)).toEqual({ watched: true, dropped: 1, checks: [{ kind: 'appear', anchor: delivered }, { kind: 'gone', anchor: send }] })
+    const secret = { ...stateWith(), captured: { ...stateWith().captured!, secrets: { CODE: 'Delivered' } } } as CaptureState
+    expect(editChecks(secret, 0).checks).toEqual([{ kind: 'appear', anchor: online }, { kind: 'gone', anchor: send }])
+  })
+
+  it('says a touch Match did not watch, and one that changed nothing, apart', () => {
+    const base = stateWith()
+    const steps = base.captured!.steps
+    const unwatched = { ...base, captured: { ...base.captured!, steps: [{ ...steps[0]!, observed: undefined }, { ...steps[1]!, observed: null }] } } as CaptureState
+    expect(editChecks(unwatched, 0)).toEqual({ watched: false, dropped: 0, checks: [] })
+    expect(editChecks(unwatched, 1)).toEqual({ watched: true, dropped: 0, checks: [] })
   })
 })

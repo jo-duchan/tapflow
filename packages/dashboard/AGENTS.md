@@ -16,6 +16,7 @@ Before any design or frontend work, read **[DESIGN.md](./DESIGN.md)** and follow
 For a component that has a spec in [`design/components/`](./design/components/), read it as well — DESIGN.md's component list links each one and marks the rest `pending`.
 Changing a `cva` axis of a component with a spec means updating that spec in the same change; `scripts/__tests__/designSpecMatchesCva.test.mjs` fails until you do. A `pending` component has nothing to update.
 Before any work in the Figma files — the library or the product screens, by hand or through the Figma MCP — read **[design/figma.md](./design/figma.md)**: how the two files are organised, the order a library change goes in, and the Plugin API behaviour that has broken screens before.
+Code and Figma each change first sometimes, and each list says what the other side still owes. A change to a screen, a component or a token adds a line to **[design/sync/to-figma.md](./design/sync/to-figma.md)** in the same PR. A PR that brings in an open line of **[design/sync/to-code.md](./design/sync/to-code.md)** checks it off there. Lines are checked off, never deleted.
 
 ## WHAT
 

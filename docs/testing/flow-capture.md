@@ -110,6 +110,8 @@ A typing step into a secure text field keeps only a secret's name. Check the oth
 
 **Add expectations.** A recording keeps your taps, but not the result you looked at after each one. Without an expectation, Verify does not check what a step changed ([What the replay checks](#what-the-replay-checks)). To add one, select a tap step and switch to **After this tap**, which shows the screen right after the tap. Click an element on it, such as a total or a count, and choose **Add**. The element appears under **Expected** on the card and goes into the file as an `assertVisible` step right after the tap, matching its whole label (`exact: true`). An input field, the on-screen keyboard, an element without text, and text that holds a secret's value cannot be added. An element that was already on screen before the tap, or a time or date, can be added with a warning. Click a chip to see its element on the screen, or × to remove it.
 
+**Checks tapflow adds.** Beside the elements you expect, a selected tap shows in blue what it changed when Match replayed it: an element that appeared, such as `"Delivered"`, or one that went away, drawn as an outline and marked `gone`. The ones Verify also sees go into the file as the tap's expected effect ([Export](#export)). If one is text that changes by itself, such as an "Online" status, remove it with ×, or a later run can fail at that step. The button with a count after **+ Add** puts the removed checks back. If Match could not read the screen after a tap, the tap shows no checks here, and Verify adds its own to the file; remove one from the YAML if it changes by itself. A tap with no checks and nothing expected shows **Nothing is checked after this tap**.
+
 **Show YAML** previews the flow. **Verify and export** moves on.
 
 ### 6. Verify: check the flow {#verify}
@@ -117,6 +119,7 @@ A typing step into a secure text field keeps only a secret's name. Check the oth
 Verify runs the edited flow from the start on the same device, after the same reset, on the same engine as `tapflow flow run` in CI. Each step shows as passed or failed, with how long it took. Open a step to see the expected effect a later run will check.
 
 - A touch that changed nothing on the screen opens with **Nothing on the screen changed after this touch**. If it should have changed something, an overlay you cannot see may be covering the element.
+- A touch that changed the screen but has no check in the file shows **A run does not check what this touch changes**. Match did not see the same change, you removed its checks in Edit, or each check would have shown a secret's value.
 - A step where the device could not judge where the touch landed also opens, with the reason ([Where a touch lands](/automation/flows#where-a-touch-lands)).
 - If the flow passes, click **Continue**.
 - If a step fails, it opens to show why. When a tap found nothing, Verify also suggests selectors that would have found the element on that screen. Click **Back to Edit** to fix the flow, or **Export anyway** to export it as it is.
@@ -132,7 +135,7 @@ Export shows the file name (`flows/<name>.yaml`) and the YAML.
 What the file contains:
 
 - The flow starts by clearing the app's data (`clearState`) and launching it (`launchApp`), and runs only against builds of this app (its bundle ID or package name). If the range started with the device sideways, a `setOrientation: landscape` step follows the launch. If the build's bundle ID could not be read, Range shows a warning, and the flow neither clears the app's data nor is tied to one app. Verify then did not start from cleared app data either, so a later run can fail where Verify passed.
-- After a Verify, each tap and long press that changed the screen in Match and Verify carries an expected effect (`expect`), built from what it changed except text that changes by itself, such as a time or a count. Later runs fail when a tap no longer changes the screen that way ([Expected effects](/automation/flows#expected-effects)). Editing a step drops the Verify result, so verify again to have them written.
+- After a Verify, each tap and long press that changed the screen in Match and Verify carries an expected effect (`expect`), built from what it changed. Text that tapflow can tell changes by itself, such as a time or a count, is left out. Other text, a status for example, can get in, so look over the checks in Edit. Later runs fail when a tap no longer changes the screen that way ([Expected effects](/automation/flows#expected-effects)). Checks you removed in Edit are left out ([Edit](#edit)). Editing a step drops the Verify result, so verify again to have them written.
 - A character you cannot see is written as an escape in double quotes, such as an icon font's glyph as `"\U000F01F0"` or a zero-width space as `"\u200B"`. The flow reads it back as the same character. A zero-width joiner or non-joiner inside text, as in an emoji or a Persian word, is part of the text and stays as it is.
 
 **Done** closes the dialog, and a flow you did not export is lost. Closing the dialog does not clear your captured steps, so you can open it again and export another flow.

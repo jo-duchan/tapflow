@@ -1,6 +1,6 @@
 import { useEffect, useReducer, useRef, useState, type MutableRefObject, type RefObject } from 'react'
 import { useQuery } from '@tanstack/react-query'
-import { isSecretName, type CapturedStep, type RawStep } from '@tapflowio/flow-runner/browser'
+import { isSecretName, type CapturedStep, type RawStep, type StepExpect } from '@tapflowio/flow-runner/browser'
 import type { CaptureSnapshot } from '@tapflowio/protocol/capture'
 import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from '@/components/ui/dialog'
 import { Stepper } from '@/components/ui/stepper'
@@ -125,6 +125,12 @@ function noPictureWhy(snapshot: CaptureSnapshot, step: RawStep): string | null {
   if (key && snapshot.thumbnails.includes(key)) return null
   const refused = key ? snapshot.thumbnailRefusals?.[key] : undefined
   return refused ? copy.noPicture[refused] : copy.noPicture.none
+}
+
+/** What the file will check after each step, once Verify has a result (#1148): Export's flow, by the run's steps. */
+function verifiedChecks(state: CaptureState, appId: string | null): Array<StepExpect | undefined> | undefined {
+  if (!state.verify?.result) return undefined
+  return exportedFlow(state, appId)?.steps.map((s) => ('expect' in s ? s.expect : undefined))
 }
 
 function initFrom(snapshot: CaptureSnapshot): CaptureState {
@@ -298,7 +304,7 @@ function CaptureSession({ tap, session, snapshot, bundleId, setBusy, close }: {
           />
         )}
         {state.phase === 'verifying' && (
-          <VerifyScreen state={state} tap={tap} touch={touch} total={flow?.steps.length ?? 0} onExport={() => dispatch({ type: 'to-export' })} onBack={() => dispatch({ type: 'go-to', step: 2 })} primaryRef={fallback} />
+          <VerifyScreen state={state} tap={tap} touch={touch} total={flow?.steps.length ?? 0} written={verifiedChecks(state, bundleId)} onExport={() => dispatch({ type: 'to-export' })} onBack={() => dispatch({ type: 'go-to', step: 2 })} primaryRef={fallback} />
         )}
         {state.phase === 'export' && flow && <ExportScreen flow={exportedFlow(state, bundleId) ?? flow} bundleId={bundleId} onDone={close} doneRef={fallback} />}
       </div>

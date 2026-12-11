@@ -1,6 +1,6 @@
 import {
   askedValues, defaultRange, leaveOut, noResponseTaps, stepsBeforeRange, toFlowSteps, type CapturedFlow, type CapturedStep, type DropReason, type FlowResult, type RawStep, type ScreenRect, type Selector, type StepExpect,
-  type StepRange,
+  type StepRange, type EffectAnchor,
 } from '@tapflowio/flow-runner/browser'
 import type { AfterTouch } from './runner'
 import type { HeldResetReport } from './channel'
@@ -33,6 +33,12 @@ export interface MatchProgress {
   total: number
 }
 
+/** Which side of a touch's effect a check is on: what it brings, or what it takes away. */
+export type CheckKind = 'appear' | 'gone'
+
+/** A check as `droppedChecks` holds it: its side and the anchor as written, compared the way `agreedEffect` compares. */
+export const checkKey = (kind: CheckKind, anchor: EffectAnchor): string => `${kind}:${JSON.stringify(anchor)}`
+
 export interface CaptureState {
   phase: Phase
   steps: RawStep[]
@@ -60,6 +66,9 @@ export interface CaptureState {
   /** What the person expects each touch to bring (1b-3c), by index into `captured.steps`: written as an `assertVisible`
    *  right after it. */
   expected: Record<number, Selector[]>
+  /** Checks tapflow added from what a touch changed in Match that the person took out (#1148), by index into
+   *  `captured.steps`: `checkKey`s. Left out of the file at export, after Verify agreed on the rest. */
+  droppedChecks?: Record<number, string[]>
   /** `live`: the steps the run has reached, as they start and end, for showing it while it runs; `result` replaces it. */
   verify: { status: 'running' | 'passed' | 'failed'; done: number; live: LiveStep[]; result?: FlowResult } | null
   /** Why the dialog stopped, said in the dialog. */
@@ -155,6 +164,8 @@ export type CaptureEvent =
   | { type: 'step-observed'; index: number; observed: StepExpect | null }
   | { type: 'add-expected'; index: number; selector: Selector }
   | { type: 'remove-expected'; index: number; n: number }
+  | { type: 'drop-check'; index: number; kind: CheckKind; anchor: EffectAnchor }
+  | { type: 'restore-checks'; index: number }
   | { type: 'make-secret'; index: number }
   | { type: 'keep-as-text'; index: number }
   /** The stepper: go to a step already reached (`canGoTo`). */
@@ -168,7 +179,7 @@ export type CaptureEvent =
 
 export const initialState: CaptureState = {
   phase: 'loading', steps: [], putBack: {}, range: { start: 0, end: 0 }, name: '', tags: '', progress: { done: 0, total: 0 },
-  matched: [], screenshots: [], captured: null, removed: [], renamed: {}, made: {}, after: {}, expected: {}, verify: null, error: null,
+  matched: [], screenshots: [], captured: null, removed: [], renamed: {}, made: {}, after: {}, expected: {}, droppedChecks: {}, verify: null, error: null,
   matchedRange: null, reached: 0, asked: {}, insertedTail: 0, kept: [],
 }
 
@@ -177,7 +188,7 @@ export const initialState: CaptureState = {
  * the same steps in the next. Renamed secrets carry over: they are keyed by the name the capture gave the secret.
  */
 const replayed = {
-  matched: [], screenshots: [], captured: null, removed: [], made: {}, after: {}, expected: {}, verify: null, error: null, matchedRange: null, reached: 1, reset: undefined,
+  matched: [], screenshots: [], captured: null, removed: [], made: {}, after: {}, expected: {}, droppedChecks: {}, verify: null, error: null, matchedRange: null, reached: 1, reset: undefined,
   diverged: undefined, moved: undefined, insertedTail: 0, review: undefined, reviewed: undefined,
 }
 
@@ -295,6 +306,17 @@ export function reduce(state: CaptureState, event: CaptureEvent): CaptureState {
     case 'remove-expected': {
       const list = (state.expected[event.index] ?? []).filter((_, n) => n !== event.n)
       return { ...state, ...edited(state), expected: { ...state.expected, [event.index]: list } }
+    }
+    case 'drop-check': {
+      const list = state.droppedChecks?.[event.index] ?? []
+      const key = checkKey(event.kind, event.anchor)
+      if (list.includes(key)) return state
+      return { ...state, ...edited(state), droppedChecks: { ...state.droppedChecks, [event.index]: [...list, key] } }
+    }
+    case 'restore-checks': {
+      if (!state.droppedChecks?.[event.index]?.length) return state
+      const { [event.index]: _restored, ...rest } = state.droppedChecks
+      return { ...state, ...edited(state), droppedChecks: rest }
     }
     case 'make-secret': {
       const step = state.captured?.steps[event.index]?.step
