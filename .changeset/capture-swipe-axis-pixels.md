@@ -3,4 +3,4 @@
 '@tapflowio/relay': patch
 ---
 
-Flow Capture judges whether a recorded swipe is straight enough to become `scroll { until }` in pixels, using the screen's aspect, so the same angle (within about 27°) applies on either axis and in either orientation (#1218). Judged in fractions of the screen, a vertical swipe on an upright phone had to be within about 13° and a horizontal one passed at about 47°, the other way round on a sideways screen.
+Flow Capture no longer requires a recorded swipe to be nearly straight before turning it into `scroll { until }` (#1218). The slant was measured in fractions of the screen, so the limit was about 13° for a vertical swipe on an upright phone and about 47° for a horizontal one, the other way round on a sideways screen, and a scroll made with a mouse often stayed a swipe. Its direction is now the axis it moved further along in pixels, using the screen's aspect; whether it was a scroll is still decided by what the screen did.

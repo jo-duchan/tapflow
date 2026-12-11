@@ -478,32 +478,34 @@ export function recordedSelector(touched: TouchObservation | undefined): Selecto
 }
 
 /** The way a swipe scrolls, as `scroll` says it, on the screen as the app draws it; `null` for one `scroll` could not
- *  make (slanted, or off the middle). `screenAspect` is that screen's, from the read the swipe began on. */
+ *  make (off the middle, or as far across as along). `screenAspect` is that screen's, from the read the swipe began on.
+ *  It says nothing of whether the swipe scrolled: that is the screen's to show (`toFlowSteps`). */
 export function scrollDirectionOf(raw: RawStep, ctx: Pick<MatchContext, 'interfaceTurn' | 'frameTurn' | 'screenAspect'>): ScrollDirection | null {
   if (raw.kind !== 'swipe') return null
   return scrollDirection(toScreen(raw.from, raw.space, ctx), toScreen(raw.to, raw.space, ctx), ctx.screenAspect)
 }
 
-/** Axis-parallel, and across the middle of the screen where `scroll` makes its own swipe. */
-// Twice as far along the axis as across it, in pixels: within ~27° of straight, on either axis and in either
-// orientation. A swipe made with a mouse leans (iOS E2E: 0.44 up and 0.19 across, about 11° on an iPhone), and at 4:1 it
-// stayed a swipe, whose distance does not replay, and the tap after it failed. Judged in fractions of the screen, as it
-// was until #1218, the one ratio meant ~13° for a vertical swipe on a phone held upright and ~47° for a horizontal one.
-const AXIS_RATIO = 2
-
-/** `aspect` is the screen's height ÷ width (`UiTreeResponse.aspect`); a phone held upright when it is not known, as
- *  `listAxis` assumes. The middle stays in fractions: `scroll` crosses the screen there in fractions too. */
+/**
+ * The way a swipe goes, along the axis it moved further on in pixels (`aspect` is the screen's height ÷ width,
+ * `UiTreeResponse.aspect`; a phone held upright when it is not known, as `listAxis` assumes), and only across the middle
+ * of the screen, where `scroll` makes its own swipe. How far it leans is not judged here (#1218): whether it was a scroll
+ * at all is `toFlowSteps`' to say, from what the screen did — content that travelled along one axis only (`progress`),
+ * or the axis of the list it began in. A scroll view locks to its axis, so a scroll made with a leaning mouse moves its
+ * content straight; a map dragged on a slant moves it on a slant, and stays a swipe. Judged by the finger's slant, as
+ * it was until #1218 (2:1 in fractions of the screen), a vertical scroll on an upright phone had to be within ~13°.
+ * The middle stays in fractions: `scroll` crosses the screen there in fractions too.
+ */
 function scrollDirection(from: Point, to: Point, aspect = 2): ScrollDirection | null {
   const dx = to[0] - from[0]
   // In widths, so both axes are in one unit.
   const dy = (to[1] - from[1]) * aspect
-  if (Math.abs(dy) > Math.abs(dx) * AXIS_RATIO) {
+  if (Math.abs(dy) > Math.abs(dx)) {
     const x = (from[0] + to[0]) / 2
     if (Math.abs(x - 0.5) > 0.3) return null
     // The finger moving up brings what is further down onto the screen.
     return dy < 0 ? 'down' : 'up'
   }
-  if (Math.abs(dx) > Math.abs(dy) * AXIS_RATIO) {
+  if (Math.abs(dx) > Math.abs(dy)) {
     const y = (from[1] + to[1]) / 2
     if (Math.abs(y - 0.5) > 0.2) return null
     return dx < 0 ? 'right' : 'left'

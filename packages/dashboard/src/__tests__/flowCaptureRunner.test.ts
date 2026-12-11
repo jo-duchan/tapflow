@@ -1562,10 +1562,11 @@ describe('matchRange with the app\'s touch reports', () => {
     expect(compare.mock.calls.map((c) => c[0])).toContain(swipeUp)
   })
 
-  // CodeRabbit on #1167: a slanted swipe gives the search no direction, so the tap after it may go to its point.
-  it('compares a slanted swipe before a named tap', async () => {
+  // CodeRabbit on #1167: a swipe `scroll` cannot make gives the search no direction, so the tap after it may go to its
+  // point. Since #1218 a slanted one has a direction, its longer axis; one up the screen's edge has none.
+  it('compares a swipe `scroll` cannot make before a named tap', async () => {
     screen.elements = []
-    const slanted = { ...swipeUp, from: [0.2, 0.8], to: [0.8, 0.3] } as unknown as RawStep
+    const slanted = { ...swipeUp, from: [0.05, 0.8], to: [0.15, 0.3] } as unknown as RawStep
     const { compare, h } = compareHooks()
     const lease = new PauseLease(ctap)
     await matchRange(ctap, channel, lease, [launchStep, tapStep, tapStep, slanted, named], { start: 0, end: 5 }, null, h)
@@ -1573,10 +1574,11 @@ describe('matchRange with the app\'s touch reports', () => {
     expect(compare.mock.calls.map((c) => c[0])).toEqual([tapStep, slanted, named])
   })
 
-  // #1218: on a sideways screen (an Android one: an iOS app drawn turned replays its taps at their points), a swipe is
-  // judged straight in pixels. 0.4 down the screen and 0.16 across leans ~42°, and 0.4 across and 0.32 down ~20°.
+  // #1218: on a sideways screen (an Android one: an iOS app drawn turned replays its taps at their points), the axis is
+  // the one the swipe moved further along in pixels, and the middle `scroll` swipes across is judged on it. 0.2 across
+  // and 0.25 up, low on the screen, goes across in pixels and below the middle; in fractions it went up, through it.
   it.each([
-    { name: 'compares a swipe that leans ~42° off vertical', from: [0.42, 0.7], to: [0.58, 0.3], compared: true },
+    { name: 'compares a swipe that goes across below the middle', from: [0.4, 0.875], to: [0.6, 0.625], compared: true },
     { name: 'takes a swipe ~20° off horizontal as a scroll, and does not compare it', from: [0.7, 0.66], to: [0.3, 0.34], compared: false },
   ])('on a sideways screen, $name', async ({ from, to, compared: isCompared }) => {
     screen.elements = []
