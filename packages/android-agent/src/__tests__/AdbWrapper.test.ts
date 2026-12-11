@@ -11,6 +11,8 @@ function mockRunner(responses: {
   osVersion?: string
   screenSize?: string
   uiDump?: string
+  /** The AVDs an emulator process holds; null when that cannot be told; absent for a runner without the method. */
+  running?: string[] | null
 } = {}): AdbRunner {
   return {
     exec: vi.fn(async (...args: string[]) => {
@@ -33,6 +35,9 @@ function mockRunner(responses: {
     }),
     execBinary: vi.fn().mockResolvedValue(Buffer.from('PNG')),
     listAvds: vi.fn().mockResolvedValue(responses.avds ?? []),
+    ...(responses.running === undefined ? {} : {
+      runningAvds: vi.fn().mockResolvedValue(responses.running === null ? null : new Set(responses.running)),
+    }),
   }
 }
 
@@ -79,6 +84,35 @@ describe('AdbWrapper', () => {
       const runner = mockRunner({ avds })
       ;(runner.exec as ReturnType<typeof vi.fn>).mockRejectedValue(new Error('adb server not running'))
       expect((await new AdbWrapper(runner).peekDevices()).map((d) => d.status)).toEqual(['unknown', 'unknown'])
+    })
+    // With the emulator processes read, adb's doubt no longer reaches an AVD no process holds.
+    const statuses = async (r: Parameters<typeof mockRunner>[0]) => (await new AdbWrapper(mockRunner({ avds, ...r })).peekDevices()).map((d) => d.status)
+    const OFFLINE = 'List of devices attached\nemulator-5554\tdevice\nemulator-5556\toffline\n'
+    it('says shutdown for an AVD no emulator process holds, despite an offline line', async () => {
+      expect(await statuses({ avdName: 'Pixel_8_API_34', devices: OFFLINE, running: ['Pixel_8_API_34'] })).toEqual(['booted', 'shutdown'])
+    })
+    it('says unknown for an AVD a process holds that adb did not place', async () => {
+      expect(await statuses({ avdName: 'Pixel_8_API_34', devices: OFFLINE, running: ['Pixel_8_API_34', 'Pixel_9'] })).toEqual(['booted', 'unknown'])
+    })
+    it('says shutdown for every AVD when adb cannot list and no emulator runs', async () => {
+      const runner = mockRunner({ avds, running: [] })
+      ;(runner.exec as ReturnType<typeof vi.fn>).mockRejectedValue(new Error('adb server not running'))
+      expect((await new AdbWrapper(runner).peekDevices()).map((d) => d.status)).toEqual(['shutdown', 'shutdown'])
+    })
+    it('says unknown for a running AVD whose name adb could not read, and shutdown for the rest', async () => {
+      expect(await statuses({ devices: 'List of devices attached\nemulator-5554\tdevice\n', running: ['Pixel_8_API_34'] })).toEqual(['unknown', 'shutdown'])
+    })
+    it('falls back to adb\'s doubt when the processes cannot be read', async () => {
+      expect(await statuses({ avdName: 'Pixel_8_API_34', devices: OFFLINE, running: null })).toEqual(['booted', 'unknown'])
+      expect(await statuses({ avdName: 'Pixel_8_API_34', devices: 'List of devices attached\nemulator-5554\tdevice\n', running: null })).toEqual(['booted', 'shutdown'])
+    })
+    it('says unknown for an emulator started outside tapflow that adb does not list yet', async () => {
+      expect(await statuses({ devices: 'List of devices attached\n', running: ['Pixel_9'] })).toEqual(['shutdown', 'unknown'])
+    })
+    it('asks the processes with the re-read\'s bound', async () => {
+      const runner = mockRunner({ avds, running: [] })
+      await new AdbWrapper(runner).peekDevices()
+      expect(runner.runningAvds).toHaveBeenCalledWith(10_000)
     })
     it('still says shutdown to a boot\'s listDevices', async () => {
       const runner = mockRunner({ avds, devices: 'List of devices attached\nemulator-5554\tdevice\n' })
