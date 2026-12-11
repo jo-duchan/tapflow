@@ -193,6 +193,15 @@ export const copy = {
   expectedLeftOut: 'Struck out: it shows a secret’s value, so the flow leaves it out.',
   expectedLeftOutLabel: (label: string) => `Show “${label}” on the screen after this tap — left out of the flow, it shows a secret’s value`,
   expectedCount: (n: number) => `${n} expected`,
+  // #1148: the checks tapflow added from what a tap changed in Match, in the same row as what the person expects.
+  checkChip: (kind: 'appear' | 'gone', label: string) => (kind === 'appear' ? `“${label}”` : `“${label}” gone`),
+  showCheck: (label: string) => `Show “${label}” on the screen after this tap, added by tapflow`,
+  checkGoneTitle: (label: string) => `“${label}” is gone after this tap, added by tapflow`,
+  removeCheck: (kind: 'appear' | 'gone', label: string) => `Remove the check that “${label}” ${kind === 'appear' ? 'shows' : 'is gone'}`,
+  restoreChecks: (n: number) => `Restore ${n} removed check${n === 1 ? '' : 's'}`,
+  checksAbout: 'Blue: added by tapflow from what this tap changed. Remove any that change by themselves, like a status. Verify keeps only what it sees too.',
+  checksUnwatched: 'Match could not read the screen after this tap, so Verify adds its checks.',
+  nothingChecked: 'Nothing is checked after this tap.',
   expectTitle: (label: string) => `Expect “${label}” after this tap`,
   expectMatches: (n: number) => `Matches ${n} ${n === 1 ? 'element' : 'elements'} here`,
   expectAdd: 'Add',
@@ -226,6 +235,7 @@ export const copy = {
   touchChangedNothing: 'Nothing on the screen changed after this touch, so a run cannot check that it lands. If it should have changed something, something may be covering what it touches.',
   /** What a run looks for after this touch, written into the flow (#1125). */
   touchEffect: (line: string) => `A run checks that ${line} after this touch.`,
+  touchNotChecked: 'A run does not check what this touch changes.',
   /** A touch the device could not judge (#1125): it went to the element's centre, which something may cover. */
   uncheckedTouch: (note: string | undefined) =>
     `Not checked to land on its element${note ? ` (${note})` : ''}, so it touched the centre, which something on screen may cover.`,
