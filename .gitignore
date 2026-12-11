@@ -57,6 +57,8 @@ coverage/
 **/.tapflow/data/
 **/.tapflow/artifacts/
 .tapflow-data/
+# The playground relay's data dir (`pnpm dev`): its db and generated jwt-secret. #1415 committed both by mistake.
+playground/data/
 
 # playground test builds
 playground/test-builds/

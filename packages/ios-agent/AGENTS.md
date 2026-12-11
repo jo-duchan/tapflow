@@ -224,6 +224,18 @@ call reads a plist it cannot open as one panel, and asking again could drop a Du
 connect still re-reads every type, as before. `agent:devices-applied` is the one relay message with no `sessionId`,
 so it is handled before the filter that drops those.
 
+**A simulator quit outside tapflow ends its screen stream** (#1410). **The framebuffer surface outlives the device**:
+a capture helper that never asked went on sending the last picture after the shutdown (measured 75 s and counting,
+about 3.3 MB/s of JPEG, iOS 26.4), so the agent, the relay and every viewer took a dead device for a live one, and the
+relay ignored the list's `shutdown` because the device was streaming. So the helper reads its SimDevice's `state`
+before its first frame and once a second after, and exits when it is not booted. `pump` restarts it, the restart
+exits before a frame, and after a run with no frame `pump` asks simctl: a device listed `shutdown` has its stream
+ended, what runs against it stopped as on tapflow's own shutdown, its socket closed — which the relay takes as the
+stream gone — and the list sent at the next read (`DeviceListWatcher.sendNext`), since the `shutdown` listed while the
+socket was open was dropped. A failed read or a status still changing (`Shutting Down` reads `unknown`) keeps
+restarting. Measured end to end: the helper exits within a second of `simctl shutdown`, the stream ends when simctl
+lists the device down (about 4 s), and the relay lists it `shutdown` at the next read.
+
 App logs use a `simctl spawn ... log stream --level debug` child after a successful app launch, scoped by the launched
 host PID and installed app executable path so a recycled PID from another app cannot match. The `DeviceState` owns it;
 a generation check prevents a launch that finishes after install, boot, shutdown or disconnect from reviving it. The

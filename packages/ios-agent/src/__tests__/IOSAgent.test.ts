@@ -4878,7 +4878,8 @@ describe('IOSAgent', () => {
       // A helper that ends without a frame used to be restarted at once, forever: a simulator shut down
       // from outside makes it exit immediately, and every round reloads CoreSimulator at full speed.
       it('backs off restarting a screen stream that keeps ending without a frame', async () => {
-        const simctl = mockSimctl(false)
+        // Listed booted: a device simctl lists as shut down ends its stream instead (below).
+        const simctl = mockSimctl(true)
         vi.mocked(simctl.screenshot).mockRejectedValue(new Error('device io not ready'))
         const { agent, browser } = await joined(simctl)
         const ready = waitForType(browser, 'device:ready')
@@ -4897,7 +4898,7 @@ describe('IOSAgent', () => {
       // The delayed restart re-checks before it runs: a disconnect (or shutdown, or new boot) while it waits
       // must not bring a stream back for a session that is gone.
       it('drops a pending stream restart when the agent disconnects meanwhile', async () => {
-        const simctl = mockSimctl(false)
+        const simctl = mockSimctl(true)
         vi.mocked(simctl.screenshot).mockRejectedValue(new Error('device io not ready'))
         const { agent, browser } = await joined(simctl)
         const ready = waitForType(browser, 'device:ready')
@@ -4908,6 +4909,100 @@ describe('IOSAgent', () => {
         const atDisconnect = vi.mocked(simctl.screenshot).mock.calls.length
         await new Promise((r) => setTimeout(r, 700))
         expect(vi.mocked(simctl.screenshot).mock.calls.length).toBe(atDisconnect)
+      })
+
+      // #1410: a simulator quit outside tapflow ends its helper at once, and restarting it forever kept the stream
+      // socket open, so the relay went on announcing a stream and ignored its device list's `shutdown`.
+      it('ends the screen stream of a simulator simctl lists as shut down, closing its socket', async () => {
+        const simctl = mockSimctl(true)
+        vi.mocked(simctl.screenshot).mockRejectedValue(new Error('device io not ready'))
+        const { agent, browser } = await joined(simctl)
+        const ready = waitForType(browser, 'device:ready')
+        browser.send(JSON.stringify({ type: 'device:boot', sessionId: agent.sessionId, requestId: 'b', payload: { deviceId: 'dev-1' } }))
+        await ready
+        const state = internals(agent).deviceStates.get(agent.sessionId!) as unknown as { streamWs: WebSocket | null; booted: boolean }
+        const streamWs = state.streamWs
+        expect(streamWs).not.toBeNull()
+        const stopIfDevice = vi.spyOn(XCUITreeReader.prototype, 'stopIfDevice')
+        vi.mocked(simctl.listDevices).mockResolvedValue([
+          { id: 'dev-1', name: 'iPhone 15', platform: 'ios', status: 'shutdown', osVersion: 'iOS 18.3', typeId: 'type-iphone-15' },
+        ])
+        await vi.waitFor(() => expect(streamWs!.readyState).toBe(WebSocket.CLOSED))
+        expect(state.streamWs).toBeNull()
+        expect(state.booted).toBe(false)
+        // What runs against the device stops as on tapflow's own shutdown, and the list goes at the next read.
+        await vi.waitFor(() => expect(MockTouchHelper.mock.results.length).toBeGreaterThan(0))
+        expect(MockTouchHelper.mock.results.at(-1)!.value.stop).toHaveBeenCalled()
+        expect(stopIfDevice).toHaveBeenCalledWith('dev-1')
+        expect(vi.mocked(simctl.listDevices).mock.calls.at(-1)?.[0], 'the read is bounded').toBeGreaterThan(0)
+        stopIfDevice.mockRestore()
+        const watcher = (agent as unknown as { deviceWatcher: { reads: number; forceFrom: number } }).deviceWatcher
+        expect(watcher.forceFrom).toBe(watcher.reads + 1)
+        const atEnd = vi.mocked(simctl.screenshot).mock.calls.length
+        await new Promise((r) => setTimeout(r, 600))
+        expect(vi.mocked(simctl.screenshot).mock.calls.length, 'no restart after the stream ended').toBe(atEnd)
+        agent.disconnect(); browser.close()
+      })
+
+      it('leaves a boot that came in while simctl was being read alone, whatever the read says', async () => {
+        const simctl = mockSimctl(true)
+        vi.mocked(simctl.screenshot).mockRejectedValue(new Error('device io not ready'))
+        const { agent, browser } = await joined(simctl)
+        const ready = waitForType(browser, 'device:ready')
+        browser.send(JSON.stringify({ type: 'device:boot', sessionId: agent.sessionId, requestId: 'b', payload: { deviceId: 'dev-1' } }))
+        await ready
+        const state = internals(agent).deviceStates.get(agent.sessionId!) as unknown as { streamWs: WebSocket | null; booted: boolean }
+        const booted = await simctl.listDevices()
+        let release: ((d: typeof booted) => void) | null = null
+        vi.mocked(simctl.listDevices).mockImplementationOnce(() => new Promise((r) => { release = r }))
+        await vi.waitFor(() => expect(release).not.toBeNull())
+        const helpersBefore = MockTouchHelper.mock.results.length
+        const again = waitForType(browser, 'device:ready')
+        browser.send(JSON.stringify({ type: 'device:boot', sessionId: agent.sessionId, requestId: 'b2', payload: { deviceId: 'dev-1' } }))
+        await again
+        await vi.waitFor(() => expect(MockTouchHelper.mock.results.length).toBeGreaterThan(helpersBefore))
+        const streamWs = state.streamWs
+        release!(booted.map((d) => ({ ...d, status: 'shutdown' })))
+        await new Promise((r) => setTimeout(r, 300))
+        expect(state.streamWs).toBe(streamWs)
+        expect(streamWs?.readyState).toBe(WebSocket.OPEN)
+        expect(state.booted).toBe(true)
+        expect(MockTouchHelper.mock.results.at(-1)!.value.stop).not.toHaveBeenCalled()
+        agent.disconnect(); browser.close()
+      })
+
+      it('keeps restarting while simctl lists the device as changing state', async () => {
+        const simctl = mockSimctl(true)
+        vi.mocked(simctl.screenshot).mockRejectedValue(new Error('device io not ready'))
+        const { agent, browser } = await joined(simctl)
+        const ready = waitForType(browser, 'device:ready')
+        browser.send(JSON.stringify({ type: 'device:boot', sessionId: agent.sessionId, requestId: 'b', payload: { deviceId: 'dev-1' } }))
+        await ready
+        const state = internals(agent).deviceStates.get(agent.sessionId!) as unknown as { streamWs: WebSocket | null }
+        vi.mocked(simctl.listDevices).mockResolvedValue([
+          { id: 'dev-1', name: 'iPhone 15', platform: 'ios', status: 'unknown', osVersion: 'iOS 18.3', typeId: 'type-iphone-15' },
+        ])
+        const before = vi.mocked(simctl.screenshot).mock.calls.length
+        await new Promise((r) => setTimeout(r, 800))
+        expect(vi.mocked(simctl.screenshot).mock.calls.length - before).toBeGreaterThanOrEqual(2)
+        expect(state.streamWs?.readyState).toBe(WebSocket.OPEN)
+        agent.disconnect(); browser.close()
+      })
+
+      it('keeps restarting when simctl cannot be read, since a failed read says nothing about the device', async () => {
+        const simctl = mockSimctl(true)
+        vi.mocked(simctl.screenshot).mockRejectedValue(new Error('device io not ready'))
+        const { agent, browser } = await joined(simctl)
+        const ready = waitForType(browser, 'device:ready')
+        browser.send(JSON.stringify({ type: 'device:boot', sessionId: agent.sessionId, requestId: 'b', payload: { deviceId: 'dev-1' } }))
+        await ready
+        const state = internals(agent).deviceStates.get(agent.sessionId!) as unknown as { streamWs: WebSocket | null }
+        vi.mocked(simctl.listDevices).mockRejectedValue(new Error('CoreSimulator busy'))
+        const before = vi.mocked(simctl.screenshot).mock.calls.length
+        await new Promise((r) => setTimeout(r, 800))
+        expect(vi.mocked(simctl.screenshot).mock.calls.length - before).toBeGreaterThanOrEqual(2)
+        expect(state.streamWs?.readyState).toBe(WebSocket.OPEN)
+        agent.disconnect(); browser.close()
       })
 
       // The chrome load is awaited now, and a newer boot can land during it. The stale load must neither be

@@ -1,4 +1,4 @@
-import { describe, it, expect, beforeAll, afterAll, beforeEach, afterEach } from 'vitest'
+import { describe, it, expect, beforeAll, afterAll, beforeEach, afterEach, vi } from 'vitest'
 import fs from 'fs'
 import os from 'os'
 import path from 'path'
@@ -101,16 +101,123 @@ describe('agent:devices (#1085)', () => {
 
   it('keeps the session of a listed device, refreshing its name but not what the relay tracks itself', async () => {
     const { agent, sessionOf } = await register([{ ...DEV_A, status: 'booted', serviceTier: { name: 'lean', keep: [] } }])
-    const applied = await update(agent, [{ id: 'devA', name: 'iPhone A renamed', platform: 'ios', status: 'shutdown' }])
+    const applied = await update(agent, [{ id: 'devA', name: 'iPhone A renamed', platform: 'ios', status: 'booted' }])
     expect(applied).toMatchObject({ added: [], removed: [] })
 
     const [device] = await listedDevices()
     expect(device).toMatchObject({
-      sessionId: sessionOf.get('devA'), name: 'iPhone A renamed',
-      // Tracked from device:ready and shutdowns, and read by the lease: a list read must not move them.
-      status: 'booted', serviceTier: { name: 'lean', keep: [] },
+      sessionId: sessionOf.get('devA'), name: 'iPhone A renamed', status: 'booted',
+      // Tracked from device:ready and shutdowns: a list read must not move it.
+      serviceTier: { name: 'lean', keep: [] },
       // An emulator shut down outside tapflow reports no version. It has not changed.
       osVersion: 'iOS 26.5',
+    })
+  })
+
+  // #1410: a device started or quit outside tapflow. The status is taken only while the relay tracks nothing itself.
+  describe('a listed status', () => {
+    const session = (id: string) => (server as unknown as { sessions: SessionManager }).sessions.get(id)!
+    const statusAfter = async (registered: string, listed: string, before?: (s: ReturnType<typeof session>) => void) => {
+      const { agent, sessionOf } = await register([{ ...DEV_A, status: registered, serviceTier: { name: 'lean', keep: [] } }])
+      const s = session(sessionOf.get('devA')!)
+      before?.(s)
+      await update(agent, [{ ...DEV_A, status: listed }])
+      return { s, status: (await listedDevices())[0]!.status }
+    }
+
+    it('is taken for a device quit outside tapflow, which forgets its last boot and tier', async () => {
+      const { s, status } = await statusAfter('booted', 'shutdown', (x) => {
+        x.lastBoot = { booterClass: 'automated', at: 1 } as never
+      })
+      expect(status).toBe('shutdown')
+      expect(s.lastBoot).toBeUndefined()
+      expect(s.deviceServiceTier).toBeUndefined()
+    })
+
+    it('is taken for a device started outside tapflow', async () => {
+      expect((await statusAfter('shutdown', 'booted')).status).toBe('booted')
+    })
+
+    it('is not taken while a boot is pending', async () => {
+      expect((await statusAfter('booted', 'shutdown', (x) => { x.lastBootPending = {} as never })).status).toBe('booted')
+    })
+
+    it('is not taken while the device streams', async () => {
+      expect((await statusAfter('booted', 'shutdown', (x) => { x.readySent = true })).status).toBe('booted')
+    })
+
+    it('is not taken while an eviction is within its grace, and is after it', async () => {
+      expect((await statusAfter('shutdown', 'booted', (x) => { x.evictingAt = Date.now() })).status).toBe('shutdown')
+      await server.stop()
+      server = new RelayServer({ port: 0, listenHost: '127.0.0.1' })
+      await server.start()
+      port = (server.address() as { port: number }).port
+      expect((await statusAfter('shutdown', 'booted', (x) => { x.evictingAt = 1 })).status).toBe('booted')
+    })
+
+    it('settles an eviction that never answered once the list says the device is off', async () => {
+      const { s } = await statusAfter('booted', 'shutdown', (x) => {
+        x.deviceStatus = 'shutdown'
+        x.evictingAt = 1
+        x.lastBoot = { booterClass: 'automated', at: 1 } as never
+      })
+      expect(s.evictingAt).toBeUndefined()
+      expect(s.lastBoot).toBeUndefined()
+    })
+
+    it('cleans up a device already reading shutdown, as after a warm boot that failed (CodeRabbit, #1415)', async () => {
+      const { s } = await statusAfter('booted', 'shutdown', (x) => {
+        x.deviceStatus = 'shutdown'
+        x.lastBoot = { booterClass: 'automated', at: 1 } as never
+      })
+      expect(s.lastBoot).toBeUndefined()
+    })
+
+    it('ends a person\'s idle countdown on a device quit outside tapflow (CodeRabbit, #1415)', async () => {
+      const { s } = await statusAfter('booted', 'shutdown', (x) => {
+        x.idleTimer = setTimeout(() => {}, 60_000)
+        x.waitingOwner = 'someone' as never
+      })
+      expect(s.idleTimer).toBeNull()
+      expect(s.waitingOwner).toBeUndefined()
+    })
+
+    it('takes a listed status after a stream that could not be restarted, but not after a correlated boot error (CodeRabbit, #1415)', async () => {
+      const { agent, sessionOf } = await register([{ ...DEV_A, status: 'booted' }])
+      const s = session(sessionOf.get('devA')!)
+      s.readySent = true
+      agent.send(JSON.stringify({ type: 'device:boot-error', sessionId: s.id, requestId: 'r1', message: 'x' }))
+      await update(agent, [{ ...DEV_A, status: 'shutdown' }])
+      expect(s.readySent).toBe(true)
+      agent.send(JSON.stringify({ type: 'device:boot-error', sessionId: s.id, message: 'stream died' }))
+      await update(agent, [{ ...DEV_A, status: 'shutdown' }])
+      expect(s.readySent).toBe(false)
+      expect((await listedDevices())[0]!.status).toBe('shutdown')
+    })
+
+    // The iOS agent ends the stream of a simulator simctl lists as shut down by closing its socket (CodeRabbit, #1415).
+    it('takes a listed status once the stream socket closes', async () => {
+      const { agent, sessionOf } = await register([{ ...DEV_A, status: 'booted' }])
+      const s = session(sessionOf.get('devA')!)
+      const stream = await open()
+      stream.send(JSON.stringify({ type: 'stream:register', sessionId: s.id }))
+      await vi.waitFor(() => expect(s.streamSocket).not.toBeNull())
+      s.readySent = true
+      await update(agent, [{ ...DEV_A, status: 'shutdown' }])
+      expect((await listedDevices())[0]!.status).toBe('booted')
+      stream.close()
+      await vi.waitFor(() => expect(s.readySent).toBe(false))
+      await update(agent, [{ ...DEV_A, status: 'shutdown' }])
+      expect((await listedDevices())[0]!.status).toBe('shutdown')
+    })
+
+    it('forgets the install of a device quit outside tapflow', async () => {
+      const { s } = await statusAfter('booted', 'shutdown', (x) => { x.installed = { buildId: 7 } as never })
+      expect(s.installed).toBeUndefined()
+    })
+
+    it('is not taken when it is unknown', async () => {
+      expect((await statusAfter('booted', 'unknown')).status).toBe('booted')
     })
   })
 

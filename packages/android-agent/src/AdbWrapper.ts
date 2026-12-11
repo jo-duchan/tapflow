@@ -148,7 +148,7 @@ export class AdbWrapper {
   async listDevices(): Promise<Device[]> {
     const [avdNames, bootedMap] = await Promise.all([
       this.runner.listAvds(),
-      this.getBootedAvdMap(),
+      this.getBootedAvdMap().then((r) => r.booted),
     ])
 
     // Sync serial map. An emulator started outside tapflow takes a serial another had, launcher and all, and reaches
@@ -178,17 +178,21 @@ export class AdbWrapper {
     // Bounded, unlike the boot path: the watcher runs one read at a time, so a read stuck on a wedged emulator's
     // console or an offline device's shell would otherwise stop every later re-read for the life of the agent.
     const run = (...args: string[]) => this.runner.execBounded?.(PEEK_CALL_TIMEOUT_MS, ...args) ?? this.runner.exec(...args)
-    const [avdNames, bootedMap] = await Promise.all([
+    const [avdNames, { booted, unsure }] = await Promise.all([
       this.runner.listAvds(),
       this.getBootedAvdMap(run),
     ])
-    return this.describe(avdNames, bootedMap, run)
+    // The relay takes a re-read's status as the device's (#1410), so a read that could not place every emulator says
+    // `unknown` for the ones it found off rather than `shutdown`: one of them may be the emulator it could not name,
+    // running, and a `shutdown` there would offer someone's device to a lease.
+    return this.describe(avdNames, booted, run, unsure)
   }
 
   private async describe(
     avdNames: string[],
     bootedMap: Map<string, string>,
     run: (...args: string[]) => Promise<string> = (...args) => this.runner.exec(...args),
+    unsure = false,
   ): Promise<Device[]> {
     const serialOf = new Map([...bootedMap].map(([serial, avdName]) => [avdName, serial]))
     const devices: Device[] = []
@@ -207,7 +211,7 @@ export class AdbWrapper {
         id: avdId,
         name: avdName,
         platform: 'android',
-        status: isBooted ? 'booted' : 'shutdown',
+        status: isBooted ? 'booted' : unsure ? 'unknown' : 'shutdown',
         osVersion,
       })
     }
@@ -217,15 +221,23 @@ export class AdbWrapper {
 
   private async getBootedAvdMap(
     run: (...args: string[]) => Promise<string> = (...args) => this.runner.exec(...args),
-  ): Promise<Map<string, string>> {
+  ): Promise<{ booted: Map<string, string>; unsure: boolean }> {
     const result = new Map<string, string>()
+    // Whether an emulator may be running that the map leaves out: adb could not list, one was listed in another state
+    // than `device` (offline, still starting), or its AVD name could not be read.
+    // Known limit: adb can keep a crashed emulator's `offline` line until its server restarts, and until then every
+    // re-read on that Mac is unsure, so its off AVDs read `unknown` and the relay keeps what it had (as before #1410).
+    let unsure = false
     try {
       const output = await run('devices')
-      const serials = output
+      const listed = output
         .split('\n')
         .slice(1)
         .map((l) => l.split('\t'))
-        .filter(([serial, state]) => serial?.startsWith('emulator-') && state?.trim() === 'device')
+        .filter(([serial]) => serial?.startsWith('emulator-'))
+      if (listed.some(([, state]) => state?.trim() !== 'device')) unsure = true
+      const serials = listed
+        .filter(([, state]) => state?.trim() === 'device')
         .map(([serial]) => serial.trim())
 
       await Promise.all(
@@ -234,10 +246,11 @@ export class AdbWrapper {
             .then((o) => o.split('\n')[0].trim())
             .catch(() => null)
           if (avdName) result.set(serial, avdName)
+          else unsure = true
         }),
       )
-    } catch { /* adb server not running */ }
-    return result
+    } catch { unsure = true /* adb server not running */ }
+    return { booted: result, unsure }
   }
 
   async getScreenSize(serial: string): Promise<{ width: number; height: number }> {

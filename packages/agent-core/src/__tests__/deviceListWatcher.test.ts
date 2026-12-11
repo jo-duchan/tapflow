@@ -47,10 +47,61 @@ describe('DeviceListWatcher (#1085)', () => {
   })
 
   // The relay tracks these itself; a read in between must not look like news.
-  it('ignores status and service tier', async () => {
-    const { watcher, sent } = setup([A], [{ ...A, status: 'booted', serviceTier: 'unsupported' }])
+  it('ignores service tier', async () => {
+    const { watcher, sent } = setup([A], [{ ...A, serviceTier: 'unsupported' }])
     await watcher.tick()
     expect(sent).toEqual([])
+    watcher.stop()
+  })
+
+  it('sends a status that changed outside tapflow, each way (#1410)', async () => {
+    const up = { ...A, status: 'booted' }
+    const { watcher, sent } = setup([A], [up], [up], [{ ...A, status: 'unknown' }], [up])
+    for (let i = 0; i < 4; i++) await watcher.tick()
+    expect(sent.map((l) => l[0]!.status)).toEqual(['booted', 'unknown', 'booted'])
+    watcher.stop()
+  })
+
+  it('sends the list again unchanged after resendReads reads, so a status the relay dropped is offered again (#1410)', async () => {
+    const sent: DeviceReport[][] = []
+    const watcher = new DeviceListWatcher({ read: () => Promise.resolve([A]), send: (d) => sent.push(d), intervalMs: 60_000, resendReads: 3 })
+    watcher.start([A])
+    for (let i = 0; i < 7; i++) await watcher.tick()
+    expect(sent).toEqual([[A], [A]])
+    watcher.stop()
+  })
+
+  it('sends the next read unchanged after sendNext, then waits resendReads again', async () => {
+    const sent: DeviceReport[][] = []
+    const watcher = new DeviceListWatcher({ read: () => Promise.resolve([A]), send: (d) => sent.push(d), intervalMs: 60_000, resendReads: 3 })
+    watcher.start([A])
+    await watcher.tick()
+    expect(sent).toEqual([])
+    watcher.sendNext()
+    await watcher.tick()
+    expect(sent).toEqual([[A]])
+    await watcher.tick()
+    await watcher.tick()
+    expect(sent, 'the count starts over after the send').toEqual([[A]])
+    watcher.stop()
+  })
+
+  it('does not let a read already under way at sendNext stand in for the next one', async () => {
+    const sent: DeviceReport[][] = []
+    let release!: (d: DeviceReport[]) => void
+    const reads: Array<() => Promise<DeviceReport[]>> = [
+      () => new Promise((r) => { release = r }),
+      () => Promise.resolve([A]),
+    ]
+    const watcher = new DeviceListWatcher({ read: () => reads.shift()!(), send: (d) => sent.push(d), intervalMs: 60_000, resendReads: 3 })
+    watcher.start([A])
+    const pending = watcher.tick()
+    watcher.sendNext()
+    release([A])
+    await pending
+    expect(sent, 'the read begun before sendNext').toEqual([])
+    await watcher.tick()
+    expect(sent).toEqual([[A]])
     watcher.stop()
   })
 

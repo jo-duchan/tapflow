@@ -1946,6 +1946,10 @@ export class RelayServer {
         this.gateEvent({ kind: 'boot-error', sessionId: msg.sessionId, requestId: msg.requestId })
         const session = this.sessions.get(msg.sessionId)
         if (session) this.undoLastBoot(session, msg.requestId)
+        // An uncorrelated one is a stream that died mid-session and could not be restarted (Android, #426): the stream
+        // is gone, and left raised this would keep the relay from taking a listed status for the device (#1410). A
+        // correlated one is left alone: it may answer a boot that a newer, ready one replaced.
+        if (session && msg.requestId === undefined) this.sessions.setReadySent(session.id, false)
         if (session?.browserSocket?.readyState === WebSocket.OPEN) {
           // `reason` is the relay's word that the Mac is busy, and clients wait out any frame carrying one. An agent's
           // boot failure is a failure, so a `reason` an agent put on it does not reach them.
@@ -2958,6 +2962,36 @@ export class RelayServer {
   }
 
   /**
+   * A listed status, for a device started or quit outside tapflow (#1410): otherwise `deviceStatus` stays what the
+   * register said, so a quit device's boot was charged warm and a started one was offered to a lease. Taken only while
+   * the relay is not tracking the device itself — no boot it is waiting on, no stream, no eviction within its grace —
+   * since a read taken just before one of those would undo it. A dropped status is not lost: the agent sends the list
+   * again every few minutes (`DeviceListWatcher`). `unknown` (iOS booting or shutting down, an Android read that
+   * could not place every emulator) is never taken.
+   *
+   * A quit device forgets what the relay knew of it, as `device:shutdown-done` does: its last boot (kept, a device that
+   * automation booted, quit outside tapflow and then started by a person would read as automation's and be leased), an
+   * eviction that never answered, its tier, the install (the device may be erased before it is started again), and a
+   * person's idle countdown, which has nothing left to shut down. Also when the status already reads `shutdown`: an
+   * eviction and `device:booting` both write that before the device has gone, and a warm boot that failed leaves it.
+   */
+  private applyListedStatus(s: Session, listed: string, now: number): void {
+    if (listed !== 'booted' && listed !== 'shutdown') return
+    if (listed === 'booted' && s.deviceStatus === 'booted') return
+    if (s.lastBootPending !== undefined || s.readySent) return
+    if (s.evictingAt !== undefined && now - s.evictingAt < this.evictionGraceMs) return
+    this.sessions.updateDeviceStatus(s.id, listed)
+    if (listed === 'shutdown') {
+      s.lastBoot = undefined
+      s.lastBootExpired = undefined
+      s.evictingAt = undefined
+      this.sessions.setDeviceServiceTier(s.id, undefined)
+      this.forgetInstall(s, 'The device shut down')
+      this.sessions.settleShutdown(s.id)
+    }
+  }
+
+  /**
    * A registered agent's device list, sent when it changed (#1085). Diffed against this socket's sessions: a new
    * device gets a session, a listed one has its name, form factor and version refreshed, and one that left is removed
    * — unless someone is on it, in which case it is kept and marked, and the heartbeat removes it once nobody is
@@ -2982,10 +3016,12 @@ export class RelayServer {
     const current = this.sessions.getAllByAgentSocket(ws)
     const removed: Array<{ deviceId: string; sessionId: string }> = []
     let kept = 0
+    const now = Date.now()
     for (const s of current) {
       const report = devices.get(s.deviceId)
       if (report) {
         this.sessions.refreshDevice(s.id, report)
+        this.applyListedStatus(s, report.status, now)
         continue
       }
       s.deviceGone = true
