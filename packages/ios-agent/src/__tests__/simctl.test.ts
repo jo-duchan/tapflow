@@ -43,6 +43,8 @@ describe('defaultRunner — CoreSimulatorService 자동 복구', () => {
     const result = await defaultRunner.exec('list', 'devices')
     expect(result).toBe('ok')
     expect(execFileMock.mock.calls.some((c: unknown[]) => (c as [string])[0] === 'killall')).toBe(true)
+    const killall = execFileMock.mock.calls.find((c: unknown[]) => (c as [string])[0] === 'killall')!
+    expect((killall[2] as { timeout?: number }).timeout, 'killall is bounded').toBeGreaterThan(0)
   })
 
   it('버전 불일치가 아닌 에러는 즉시 throw한다', async () => {

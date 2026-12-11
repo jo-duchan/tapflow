@@ -4934,7 +4934,7 @@ describe('IOSAgent', () => {
         await vi.waitFor(() => expect(MockTouchHelper.mock.results.length).toBeGreaterThan(0))
         expect(MockTouchHelper.mock.results.at(-1)!.value.stop).toHaveBeenCalled()
         expect(stopIfDevice).toHaveBeenCalledWith('dev-1')
-        expect(vi.mocked(simctl.listDevices).mock.calls.at(-1)?.[0], 'the read is bounded').toEqual(expect.any(Number))
+        expect(vi.mocked(simctl.listDevices).mock.calls.at(-1)?.[0], 'the read is bounded').toBeGreaterThan(0)
         stopIfDevice.mockRestore()
         const watcher = (agent as unknown as { deviceWatcher: { reads: number; forceFrom: number } }).deviceWatcher
         expect(watcher.forceFrom).toBe(watcher.reads + 1)
