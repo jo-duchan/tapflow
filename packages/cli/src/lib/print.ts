@@ -61,6 +61,7 @@ export function createSpinner(msg: string) {
   return {
     start() {
       process.stdout.write(`\n  ${SPINNER_FRAMES[0]}  ${msg}`)
+      // periodic: cli-spinner
       id = setInterval(() => {
         frame = (frame + 1) % SPINNER_FRAMES.length
         process.stdout.write(`\r  ${SPINNER_FRAMES[frame]}  ${msg}`)

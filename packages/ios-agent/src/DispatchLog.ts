@@ -156,6 +156,7 @@ export class DispatchLog {
     this.proc = proc
     this.buf = ''
     if (!this.pruner) {
+      // periodic: ios-dispatch-prune
       this.pruner = setInterval(() => this.prune(), PRUNE_EVERY_MS)
       this.pruner.unref?.()
     }

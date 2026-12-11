@@ -221,7 +221,9 @@ For a relay that announced `'device-updates'`, `DeviceListWatcher` (agent-core) 
 `--device` filter, form factors and the multi-panel exclusion cannot differ between them. **A re-read only adds to
 what it knows about device types**: it asks `integratedPanelCounts` only about a type it has not seen, because that
 call reads a plist it cannot open as one panel, and asking again could drop a Duo in use onto the Indigo path. A
-connect still re-reads every type, as before. `agent:devices-applied` is the one relay message with no `sessionId`,
+connect still re-reads every type, as before. The form-factor lookup is likewise asked only about a type it has not
+asked about, answered or not: a watchOS or tvOS type never gets a form factor, and asking by "has none" looked the
+types up again on every read. `agent:devices-applied` is the one relay message with no `sessionId`,
 so it is handled before the filter that drops those.
 
 **A simulator quit outside tapflow ends its screen stream** (#1410). **The framebuffer surface outlives the device**:
@@ -248,6 +250,7 @@ only to a relay advertising `'app-logs'`.
 - Do not expose iOS-specific methods as public API if they are not in the `DeviceAgent` interface.
 - Do not reintroduce SCStream/ScreenCaptureKit — geometry coordinate mismatches cause double-frame issues.
 - Do not stream JPEG frames over WebRTC DataChannel — the channel silently closes on large messages (~236KB+; details in "WebSocket Binary streaming — transport choice" below).
+- Do not add a timer, a poll or a recursive `setTimeout` loop, or another process to one that exists, without its entry in [periodic-work.json](../../contributing/periodic-work.json): a marker, what one run starts, and for an always-on one the budget line. A test holds the file to the code: [periodic-work.md](../../contributing/periodic-work.md).
 - Do not run a child process synchronously on a timer or a poll (`execFileSync`, `spawnSync`). The audio poll and the resource report each did, and a drag stuttered at their interval: [agent-event-loop-blocking.md](../../contributing/agent-event-loop-blocking.md).
 
 ---

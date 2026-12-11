@@ -27,6 +27,7 @@ The sole contract that platform implementations (ios-agent, android-agent) depen
 - Do not put platform-specific types (xcrun responses, ADB output, etc.) in this package.
 - Do not add platform-specific methods to the `DeviceAgent` interface.
 - Runtime dependencies are allowed only in shared implementation utils (`src/utils/`). Interface and registry code must have zero dependencies.
+- Do not add a timer, a poll or a recursive `setTimeout` loop, or another process to one that exists, without its entry in [periodic-work.json](../../contributing/periodic-work.json): a marker, what one run starts, and for an always-on one the budget line. A test holds the file to the code: [periodic-work.md](../../contributing/periodic-work.md).
 - Do not run a child process synchronously (`spawnSync`, `execFileSync`) in anything an agent calls repeatedly. It stops the loop that forwards every frame and touch: [agent-event-loop-blocking.md](../../contributing/agent-event-loop-blocking.md).
 
 ## Directory Structure

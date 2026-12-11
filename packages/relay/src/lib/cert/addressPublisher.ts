@@ -103,6 +103,7 @@ export function startAddressPublisher(tls: AddressPublisherTls, opts: AddressPub
   }
 
   void tick()
+  // periodic: relay-address-publisher
   const timer = setInterval(() => void tick(), opts.intervalMs ?? DEFAULT_INTERVAL_MS)
   timer.unref?.()
   return () => clearInterval(timer)

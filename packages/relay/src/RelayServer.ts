@@ -837,6 +837,7 @@ export class RelayServer {
     this.warnDuplicateEmails()
     this.warnUnmatchedLaunchDefaults()
     purgeExpiredRecordings(this.recordingsDir)
+    // periodic: relay-purge
     this.purgeRecordingsTimer = setInterval(() => purgeExpiredRecordings(this.recordingsDir), 24 * 60 * 60 * 1000)
     this.purgeRecordingsTimer.unref()
 
@@ -844,6 +845,7 @@ export class RelayServer {
       getDb().prepare(`DELETE FROM agent_resources WHERE recorded_at < strftime('%Y-%m-%dT%H:%M:%fZ', 'now', '-30 days')`).run()
     }
     purgeOldResources()
+    // periodic: relay-purge
     this.purgeOldResourcesTimer = setInterval(purgeOldResources, 24 * 60 * 60 * 1000)
     this.purgeOldResourcesTimer.unref()
 
@@ -859,13 +861,16 @@ export class RelayServer {
     // Here and never on the daily tick: a comment's file is written before its row (see the function).
     sweepOrphanCommentAttachments(this.uploadsDir)
     purgeBuildsAndRuns()
+    // periodic: relay-purge
     this.purgeBuildsTimer = setInterval(purgeBuildsAndRuns, 24 * 60 * 60 * 1000)
     this.purgeBuildsTimer.unref()
 
+    // periodic: relay-flush-resources
     this.flushResourcesTimer = setInterval(() => this.flushResourceBuffers(), 60_000)
     this.flushResourcesTimer.unref()
 
     this.lastSweepAt = Date.now()
+    // periodic: relay-heartbeat
     this.heartbeatTimer = setInterval(() => { this.noteLateSweep(); this.runHeartbeat() }, HEARTBEAT_MS)
     this.heartbeatTimer.unref()
     this.releaseStallWatch ??= acquireLoopStallWatch()

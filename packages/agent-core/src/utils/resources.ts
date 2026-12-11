@@ -7,6 +7,10 @@ import type { MemoryPressure } from '@tapflowio/protocol'
 // as a hitch in a drag every 5 s: contributing/agent-event-loop-blocking.md. Asynchronous, and by absolute path,
 // which is where most of the dev-only cost was. A read that fails or times out is no reading.
 const SPAWN_TIMEOUT_MS = 1_000
+
+/** How often each agent sends `agent:resources`. Each sample starts two processes (`vm_stat`, `sysctl`), and this is
+ *  the largest always-on cost an agent has: contributing/periodic-work.md. */
+export const RESOURCE_REPORT_INTERVAL_MS = 5_000
 const VM_STAT = '/usr/bin/vm_stat'
 const SYSCTL = '/usr/sbin/sysctl'
 
