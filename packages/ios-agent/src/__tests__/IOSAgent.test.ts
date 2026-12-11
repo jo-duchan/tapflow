@@ -2500,6 +2500,23 @@ describe('IOSAgent', () => {
         return { simctl, calls }
       }
 
+      // #1297: a run reset reinstalls in place, so a tree runner left from a capture is replaced before it, as before an
+      // install. Marked here directly: the capture's end that marks it is covered with app:install.
+      it('replaces a tree runner left from a capture before it reinstalls', async () => {
+        const { simctl, calls } = heldResetSimctl()
+        const recycle = vi.spyOn(XCUITreeReader.prototype, 'recycle').mockImplementation(async () => { calls.push('recycle') })
+        const { agent, browser, internals, sent } = await bootedAgent(simctl)
+        ;(agent as unknown as { runnerFromCapture: Set<string> }).runnerFromCapture.add('dev-1')
+        calls.length = 0
+        internals.handleRelayMessage({ type: 'device:run-reset', sessionId: agent.sessionId!, requestId: 'rq-rc', payload: { apps: ['com.app'] } } as never)
+        await vi.waitFor(() => expect(sent.find((m) => m.requestId === 'rq-rc')).toBeDefined(), { timeout: 3000 })
+        expect(calls.indexOf('recycle')).toBeGreaterThanOrEqual(0)
+        expect(calls.indexOf('recycle')).toBeLessThan(calls.indexOf('reinstall:com.app'))
+        recycle.mockRestore()
+        agent.disconnect()
+        browser.close()
+      })
+
       it('reinstalls the app in place, resets the device, stands it up, and reports each item', async () => {
         const { simctl, calls } = heldResetSimctl()
         const { agent, browser, internals, sent } = await bootedAgent(simctl)
