@@ -1476,6 +1476,19 @@ describe('matchRange with the app\'s touch reports', () => {
     expect(compare.mock.calls.map((c) => c[0])).toEqual([tapStep])
   })
 
+  // #1218: the way to search is the swipe's in pixels too. On a sideways screen 0.4 across and 0.32 down leans ~20°:
+  // in fractions it read as slanted, and the off-screen element was tapped at its point with no search.
+  it('scrolls the way a leaning swipe on a sideways screen went', async () => {
+    screen.elements = []
+    screen.aspect = 0.45
+    ran.answers = [{ status: 'failed', failureKind: 'product' }]
+    const leaning = { ...swipeUp, from: [0.7, 0.66], to: [0.3, 0.34] } as unknown as RawStep
+    const lease = new PauseLease(ctap)
+    await matchRange(ctap, channel, lease, [launchStep, tapStep, tapStep, leaning, named], { start: 0, end: 5 }, null, compareHooks().h)
+    await lease.stop()
+    expect(flowsAsSteps()).toEqual([['scroll right', 'tapOn'], ['scroll left', 'tapOn']])
+  })
+
   // P4: Android reports touches too, and in body mode a sideways device's points are the frame's; scrolled in the frame's
   // own directions, the search went across the list.
   it('scrolls the way an Android swipe went on the screen, not in the frame it was sent in', async () => {
@@ -1558,6 +1571,22 @@ describe('matchRange with the app\'s touch reports', () => {
     await matchRange(ctap, channel, lease, [launchStep, tapStep, tapStep, slanted, named], { start: 0, end: 5 }, null, h)
     await lease.stop()
     expect(compare.mock.calls.map((c) => c[0])).toEqual([tapStep, slanted, named])
+  })
+
+  // #1218: on a sideways screen (an Android one: an iOS app drawn turned replays its taps at their points), a swipe is
+  // judged straight in pixels. 0.4 down the screen and 0.16 across leans ~42°, and 0.4 across and 0.32 down ~20°.
+  it.each([
+    { name: 'compares a swipe that leans ~42° off vertical', from: [0.42, 0.7], to: [0.58, 0.3], compared: true },
+    { name: 'takes a swipe ~20° off horizontal as a scroll, and does not compare it', from: [0.7, 0.66], to: [0.3, 0.34], compared: false },
+  ])('on a sideways screen, $name', async ({ from, to, compared: isCompared }) => {
+    screen.elements = []
+    screen.aspect = 0.45
+    const swipe = { ...swipeUp, from, to } as unknown as RawStep
+    const { compare, h } = compareHooks()
+    const lease = new PauseLease(ctap)
+    await matchRange(ctap, channel, lease, [launchStep, tapStep, tapStep, swipe, named], { start: 0, end: 5 }, null, h)
+    await lease.stop()
+    expect(compare.mock.calls.map((c) => c[0]).includes(swipe)).toBe(isCompared)
   })
 
   // CodeRabbit on #1167: an iOS tree keeps rows a list scrolled past, and `tapOn` alone failed such a row as off screen.

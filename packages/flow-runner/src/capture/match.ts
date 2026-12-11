@@ -478,20 +478,25 @@ export function recordedSelector(touched: TouchObservation | undefined): Selecto
 }
 
 /** The way a swipe scrolls, as `scroll` says it, on the screen as the app draws it; `null` for one `scroll` could not
- *  make (slanted, or off the middle). */
-export function scrollDirectionOf(raw: RawStep, ctx: Pick<MatchContext, 'interfaceTurn' | 'frameTurn'>): ScrollDirection | null {
+ *  make (slanted, or off the middle). `screenAspect` is that screen's, from the read the swipe began on. */
+export function scrollDirectionOf(raw: RawStep, ctx: Pick<MatchContext, 'interfaceTurn' | 'frameTurn' | 'screenAspect'>): ScrollDirection | null {
   if (raw.kind !== 'swipe') return null
-  return scrollDirection(toScreen(raw.from, raw.space, ctx), toScreen(raw.to, raw.space, ctx))
+  return scrollDirection(toScreen(raw.from, raw.space, ctx), toScreen(raw.to, raw.space, ctx), ctx.screenAspect)
 }
 
 /** Axis-parallel, and across the middle of the screen where `scroll` makes its own swipe. */
-// Twice as far along the axis as across it: within ~26° of straight. A swipe made with a mouse leans (iOS E2E: 0.44 up
-// and 0.19 across), and at 4:1 it stayed a swipe, whose distance does not replay, and the tap after it failed.
+// Twice as far along the axis as across it, in pixels: within ~27° of straight, on either axis and in either
+// orientation. A swipe made with a mouse leans (iOS E2E: 0.44 up and 0.19 across, about 11° on an iPhone), and at 4:1 it
+// stayed a swipe, whose distance does not replay, and the tap after it failed. Judged in fractions of the screen, as it
+// was until #1218, the one ratio meant ~13° for a vertical swipe on a phone held upright and ~47° for a horizontal one.
 const AXIS_RATIO = 2
 
-function scrollDirection(from: Point, to: Point): ScrollDirection | null {
+/** `aspect` is the screen's height ÷ width (`UiTreeResponse.aspect`); a phone held upright when it is not known, as
+ *  `listAxis` assumes. The middle stays in fractions: `scroll` crosses the screen there in fractions too. */
+function scrollDirection(from: Point, to: Point, aspect = 2): ScrollDirection | null {
   const dx = to[0] - from[0]
-  const dy = to[1] - from[1]
+  // In widths, so both axes are in one unit.
+  const dy = (to[1] - from[1]) * aspect
   if (Math.abs(dy) > Math.abs(dx) * AXIS_RATIO) {
     const x = (from[0] + to[0]) / 2
     if (Math.abs(x - 0.5) > 0.3) return null
@@ -660,7 +665,7 @@ export function toFlowSteps(matched: readonly CapturedStep[]): CapturedFlow {
     const swipe = steps[i]!
     const next = steps.slice(i + 1).find((s) => s.step !== null)
     if (swipe.step?.type !== 'swipe' || next?.step?.type !== 'tapOn' || !swipe.tree) continue
-    const direction = scrollDirection(swipe.step.from, swipe.step.to)
+    const direction = scrollDirection(swipe.step.from, swipe.step.to, swipe.screenAspect)
     const hidden = new Set(swipe.notInView ?? [])
     const inView = matchSelector(swipe.tree, next.step.selector).some((e) => !hidden.has(swipe.tree!.indexOf(e)))
     if (!direction || inView) continue

@@ -1553,6 +1553,13 @@ describe('toFlowSteps', () => {
     expect(flow.steps[0]!.step).toEqual({ type: 'scroll', direction: 'down', until: { text: 'Item 30' } })
   })
 
+  // #1218: a sideways screen's swipe 0.4 down and 0.16 across leans ~42°, and is not a scroll the engine could make.
+  it('keeps a swipe that leans on a sideways screen, judged in pixels', () => {
+    const [swipe, tap] = new Rec().touch([[0.42, 0.7], [0.58, 0.3]]).touch([[0.5, 0.55]]).steps()
+    const flow = toFlowSteps([matchStep(swipe!, ctxOf(list(8), { screenAspect: 0.45 })), matchStep(tap!, ctxOf(scrolledTo30))])
+    expect(flow.steps[0]!.step?.type).toBe('swipe')
+  })
+
   // #1125, iOS E2E: Row 13 was in the tree under the tab bar when the swipe began, so the swipe stayed a swipe, replayed
   // shorter, and the tap on Row 13 landed on the tab.
   describe('an element on the screen the swipe began from, but not in view', () => {
@@ -2049,8 +2056,29 @@ describe('touch reports', () => {
     })
   })
 
+  // #1218: straight is judged in pixels, the same angle on either axis and in either orientation (`screenAspect`,
+  // height ÷ width). In fractions a ratio of 2 was ~13° for a vertical swipe on an upright phone and ~47° for a
+  // horizontal one, and the other way round on a sideways screen.
+  it('judges a swipe straight in pixels, by the screen\'s aspect', () => {
+    const swipe = (from: [number, number], to: [number, number]) => new Rec().touch([from, to]).steps()[0]!
+    // Upright iPhone: 0.4 across and 0.155 down leans ~40°.
+    expect(scrollDirectionOf(swipe([0.3, 0.578], [0.7, 0.422]), { screenAspect: 2.17 })).toBeNull()
+    // Sideways: 0.4 across and 0.32 down leans ~20°; 0.4 down and 0.16 across ~42°.
+    expect(scrollDirectionOf(swipe([0.7, 0.66], [0.3, 0.34]), { screenAspect: 0.45 })).toBe('right')
+    expect(scrollDirectionOf(swipe([0.42, 0.7], [0.58, 0.3]), { screenAspect: 0.45 })).toBeNull()
+    // Upside down the angle is the same and the way reverses.
+    expect(scrollDirectionOf(swipe([0.7, 0.66], [0.3, 0.34]), { screenAspect: 0.45, interfaceTurn: 180 })).toBe('left')
+    // An iPad (1.44), just inside and just outside 2:1 in pixels, on both axes.
+    const dy = (px: number) => px / 1.44 / 2
+    expect(scrollDirectionOf(swipe([0.45, 0.5 + dy(0.21)], [0.55, 0.5 - dy(0.21)]), { screenAspect: 1.44 })).toBe('down')
+    expect(scrollDirectionOf(swipe([0.45, 0.5 + dy(0.19)], [0.55, 0.5 - dy(0.19)]), { screenAspect: 1.44 })).toBeNull()
+    expect(scrollDirectionOf(swipe([0.605, 0.5 - dy(0.1)], [0.395, 0.5 + dy(0.1)]), { screenAspect: 1.44 })).toBe('right')
+    expect(scrollDirectionOf(swipe([0.595, 0.5 - dy(0.1)], [0.405, 0.5 + dy(0.1)]), { screenAspect: 1.44 })).toBeNull()
+  })
+
+  // The slanted one leans 45° in pixels on an upright phone; 0.4 across and 0.4 up would sit on the 2:1 line (#1218).
   it('says which way a swipe scrolls, as `scroll` does', () => {
-    const [up, slanted] = new Rec().touch([[0.5, 0.8], [0.5, 0.5], [0.5, 0.3]]).wait(300).touch([[0.2, 0.8], [0.4, 0.6], [0.6, 0.4]]).steps()
+    const [up, slanted] = new Rec().touch([[0.5, 0.8], [0.5, 0.5], [0.5, 0.3]]).wait(300).touch([[0.2, 0.7], [0.4, 0.6], [0.6, 0.5]]).steps()
     expect(scrollDirectionOf(up!, {})).toBe('down')
     expect(scrollDirectionOf(slanted!, {})).toBeNull()
   })
