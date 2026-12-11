@@ -1,7 +1,8 @@
 import { describe, it, expect, vi } from 'vitest'
 import { PlatformError } from '@tapflowio/agent-core'
+import type { UIElement } from '@tapflowio/protocol'
 import { RelayDriver } from '../RelayDriver.js'
-import { SocketFlowDriver } from '../SocketFlowDriver.js'
+import { SocketFlowDriver, reachTargetOf } from '../SocketFlowDriver.js'
 import { runFlow } from '../engine.js'
 import { parseFlow } from '../schema.js'
 import { EnvironmentStepError, isEnvironmentStepFailure, TransientQueryError } from '../errors.js'
@@ -290,5 +291,17 @@ describe('RelayDriver — points turned by the app\'s interface turn', () => {
     const driver = driverWith({ setOrientation: vi.fn(async () => {}), chrome: vi.fn(async () => ANDROID_CHROME), queryUITreeWithTurn })
     await driver.setOrientation('landscape', 1000)
     expect(queryUITreeWithTurn).toHaveBeenCalledTimes(1)
+  })
+})
+
+// The iOS runner narrows its lookup to the type the tree read (#1420). Dropped here, a web link's Link and StaticText
+// tie again and every tap on one fails as `missing`, with nothing else to say the field went.
+describe('reachTargetOf', () => {
+  const frame = { x: 0.1, y: 0.4, width: 0.2, height: 0.03 }
+  it('carries the type the element was read as', () => {
+    expect(reachTargetOf({ role: 'other', rawRole: 'Link', label: 'Docs', frame } as UIElement)).toEqual({ role: 'other', rawRole: 'Link', label: 'Docs', frame })
+  })
+  it('sends no type when the tree had none', () => {
+    expect(reachTargetOf({ role: 'button', label: 'OK', frame } as UIElement)).not.toHaveProperty('rawRole')
   })
 })

@@ -142,8 +142,9 @@ final class TreeServer {
     /**
      * Where a touch meant for `target` lands (#1125), judged by XCTest, not by the frame's centre, which a tab bar or a
      * scrim can cover: measured, a SwiftUI row under the tab bar is hittable at (0.10, 0.885) while its centre is the
-     * Hard tab's button. The element is found again by identifier, else label, narrowed to the type it was read as, and the candidate whose frame — clipped
-     * to the window and normalized as the tree's are (`xcuiTree.ts`) — is nearest the one the client read.
+     * Hard tab's button. The element is found again by identifier, else label, narrowed to the type it was read as,
+     * and the candidate whose frame — clipped to the window and normalized as the tree's are (`xcuiTree.ts`) — is
+     * nearest the one the client read.
      *
      * The point is `hitPointCoordinate.screenPoint` over the portrait screen: measured on a landscape app, that point is
      * in the portrait screen's space, not the window's, which is the space a touch is sent in — so a client never turns
@@ -163,12 +164,15 @@ final class TreeServer {
         // alone they tie at distance 0 and the answer is always `missing`. The type the client read separates them.
         // Only for a name in the table, and back to every type when that finds nothing, so a type XCTest reports under
         // another name than the tree's debugDescription answers as it did before.
+        // `count` resolves the query each time it is read, so the typed one is counted once and kept.
         var query = find(app.descendants(matching: .any))
+        var count = -1
         if let raw = target["rawRole"] as? String, let type = Self.elementTypes[raw] {
             let typed = find(app.descendants(matching: type))
-            if typed.count > 0 { query = typed }
+            let n = typed.count
+            if n > 0 { query = typed; count = n }
         }
-        let count = query.count
+        if count < 0 { count = query.count }
         var best: (element: XCUIElement, frame: CGRect, distance: Double)?
         var runnerUp = Double.infinity
         var onScreen = 0
