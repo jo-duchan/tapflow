@@ -178,11 +178,13 @@ export class AdbWrapper {
     // Bounded, unlike the boot path: the watcher runs one read at a time, so a read stuck on a wedged emulator's
     // console or an offline device's shell would otherwise stop every later re-read for the life of the agent.
     const run = (...args: string[]) => this.runner.execBounded?.(PEEK_CALL_TIMEOUT_MS, ...args) ?? this.runner.exec(...args)
-    const [avdNames, { booted, unsure }, running] = await Promise.all([
+    const [avdNames, { booted, unsure }] = await Promise.all([
       this.runner.listAvds(),
       this.getBootedAvdMap(run),
-      this.runner.runningAvds?.(PEEK_CALL_TIMEOUT_MS) ?? Promise.resolve(null),
     ])
+    // **After** adb, not beside it: an emulator adb listed was running when adb read, so a process read taken later
+    // finds it unless it has since exited. Taken first, one that started in between reads as off (CodeRabbit on #1418).
+    const running = await (this.runner.runningAvds?.(PEEK_CALL_TIMEOUT_MS) ?? Promise.resolve(null))
     // The relay takes a re-read's status as the device's (#1410), so an AVD adb did not place is `shutdown` only when
     // no emulator process holds it. Asked on every read, not only when adb is unsure: an emulator started outside
     // tapflow is running before adb lists it, and a `shutdown` there would send a lease to start it a second time.

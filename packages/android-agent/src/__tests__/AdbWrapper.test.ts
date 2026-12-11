@@ -109,6 +109,20 @@ describe('AdbWrapper', () => {
     it('says unknown for an emulator started outside tapflow that adb does not list yet', async () => {
       expect(await statuses({ devices: 'List of devices attached\n', running: ['Pixel_9'] })).toEqual(['shutdown', 'unknown'])
     })
+    it('reads the processes after adb, so an emulator adb saw was already running when they are read', async () => {
+      const order: string[] = []
+      const runner = mockRunner({ avds, devices: OFFLINE, avdName: 'Pixel_8_API_34', running: [] })
+      const exec = runner.exec as ReturnType<typeof vi.fn>
+      const inner = exec.getMockImplementation() as (...args: string[]) => Promise<string>
+      exec.mockImplementation(async (...args: string[]) => {
+        const out = await inner(...args)
+        if (args[0] === 'devices') order.push('adb devices')
+        return out
+      })
+      ;(runner.runningAvds as ReturnType<typeof vi.fn>).mockImplementation(async () => { order.push('processes'); return new Set() })
+      await new AdbWrapper(runner).peekDevices()
+      expect(order).toEqual(['adb devices', 'processes'])
+    })
     it('asks the processes with the re-read\'s bound', async () => {
       const runner = mockRunner({ avds, running: [] })
       await new AdbWrapper(runner).peekDevices()
