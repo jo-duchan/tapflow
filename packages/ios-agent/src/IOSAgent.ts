@@ -3595,6 +3595,10 @@ export class IOSAgent implements DeviceAgent, NetworkControlCapability, Posturab
         // later-finishing `on` to turn it all back on (each writes app accessibility, up to 5 s; pre-PR review).
         const next = (this.observeChains.get(deviceId) ?? Promise.resolve())
           .then(() => this.applyObservation(deviceId, on, true, () => seq !== state.bootSeq, true))
+          // A capture's end recycles the tree runner (#1297): one started while observed could not read the app once
+          // it was reinstalled after the capture (iOS 27). After app accessibility is back, so the next one starts
+          // unobserved; not when stale, since the newer boot set the device and its runner.
+          .then((applied) => { if (applied && !on) this.uiTreeReader.recycle(deviceId) })
           .then(() => undefined, (e: unknown) => logger.warn('could not change touch observation:', (e as Error).message))
         this.observeChains.set(deviceId, next)
         void next.finally(() => { if (this.observeChains.get(deviceId) === next) this.observeChains.delete(deviceId) })

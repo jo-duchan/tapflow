@@ -518,6 +518,59 @@ describe('XCUITreeReader', () => {
     })
   })
 
+  // #1297: on iOS 27 a runner started while MCP Flow Capture observed the device could not read the app once the capture
+  // ended and the app was reinstalled. The agent recycles it when a capture ends: the next read starts a fresh one.
+  describe('recycle', () => {
+    it('stops the device\'s runner, and the next read starts a new one', async () => {
+      const native = setup()
+      const reader = new XCUITreeReader(native)
+      await reader.read('udid-A', 'com.app')
+      reader.recycle('udid-A')
+      expect(native.terminateRunner).toHaveBeenCalledWith('udid-A')
+      await reader.read('udid-A', 'com.app')
+      expect(native.spawn).toHaveBeenCalledTimes(2)
+      reader.stop()
+    })
+
+    it('starts a warmed device\'s runner again at once, and keeps it kept', async () => {
+      const native = setup()
+      const reader = new XCUITreeReader(native, 30)
+      reader.warm('udid-A')
+      await reader.read('udid-A', 'com.app')
+      reader.recycle('udid-A')
+      await vi.waitFor(() => expect(native.spawn).toHaveBeenCalledTimes(2))
+      // Kept: no idle release of the new one.
+      await new Promise((r) => setTimeout(r, 90))
+      expect(native.terminateRunner).toHaveBeenCalledTimes(1)
+      reader.stop()
+    })
+
+    it('leaves another device\'s runner, and does nothing for a device with none', async () => {
+      const native = setup()
+      const reader = new XCUITreeReader(native)
+      await reader.read('udid-B', 'com.app')
+      reader.recycle('udid-A')
+      expect(native.terminateRunner).not.toHaveBeenCalled()
+      await reader.read('udid-B', 'com.app')
+      expect(native.spawn).toHaveBeenCalledTimes(1)
+      reader.stop()
+    })
+
+    it('cancels a launch still being built, so it does not spawn the runner it began', async () => {
+      let finishBuild!: () => void
+      const build = vi.fn(() => new Promise<void>((r) => { finishBuild = r }))
+      const native = setup({ builtStamp: vi.fn(() => undefined), build })
+      const reader = new XCUITreeReader(native)
+      const read = reader.read('udid-A', 'com.app').catch((e: unknown) => e)
+      await vi.waitFor(() => expect(build).toHaveBeenCalled())
+      reader.recycle('udid-A')
+      finishBuild()
+      await read
+      expect(native.spawn).not.toHaveBeenCalled()
+      reader.stop()
+    })
+  })
+
   describe('warm', () => {
     it('starts the runner before any read, and a read during the warm-up joins it', async () => {
       const native = setup()

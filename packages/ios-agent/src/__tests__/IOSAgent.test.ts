@@ -1509,6 +1509,60 @@ describe('IOSAgent', () => {
       browser.close()
     })
 
+    // #1297: on iOS 27 a tree runner started while a capture observed the device could not read the app once the capture
+    // ended and the app was reinstalled (5/5 on the Mac mini). An `off` recycles the runner, after app accessibility is
+    // back, so the next one starts unobserved; an `on` keeps the runner it has.
+    it('recycles the tree runner when a capture ends, after app accessibility is restored, and not when one starts', async () => {
+      const watch = vi.spyOn(AppObserver.prototype, 'watchTouches').mockResolvedValue()
+      const enable = vi.spyOn(AppAccessibility.prototype, 'enable').mockResolvedValue()
+      let restored = false
+      const restore = vi.spyOn(AppAccessibility.prototype, 'restore').mockImplementation(() => new Promise((r) => setTimeout(() => { restored = true; r() }, 60)))
+      let restoredAtRecycle: boolean | undefined
+      const recycle = vi.spyOn(XCUITreeReader.prototype, 'recycle').mockImplementation(() => { restoredAtRecycle = restored })
+      const { agent, browser, internals, sent } = await bootedAgent(mockSimctl(true), false)
+      internals.handleRelayMessage({ type: 'device:boot', sessionId: agent.sessionId!, requestId: 'rq-b', payload: { deviceId: 'dev-1', touchObservations: true } } as never)
+      await vi.waitFor(() => expect(sent.some((m) => m.type === 'device:ready')).toBe(true), { timeout: 3000 })
+      internals.handleRelayMessage({ type: 'capture:observe', sessionId: agent.sessionId!, requestId: 'o1', payload: { on: true } } as never)
+      await vi.waitFor(() => expect(enable).toHaveBeenCalledWith('dev-1'), { timeout: 2000 })
+      await vi.waitFor(() => expect(internals.observeChains.has('dev-1')).toBe(false), { timeout: 2000 })
+      expect(recycle).not.toHaveBeenCalled()
+      // The boot restored too: what counts is the off's own restore.
+      restored = false
+      internals.handleRelayMessage({ type: 'capture:observe', sessionId: agent.sessionId!, requestId: 'o2', payload: { on: false } } as never)
+      await vi.waitFor(() => expect(recycle).toHaveBeenCalledWith('dev-1'), { timeout: 2000 })
+      expect(recycle).toHaveBeenCalledTimes(1)
+      expect(restoredAtRecycle).toBe(true)
+      watch.mockRestore(); enable.mockRestore(); restore.mockRestore(); recycle.mockRestore()
+      agent.disconnect()
+      browser.close()
+    })
+
+    // #1297: an `off` a newer boot overtook while it wrote recycles nothing: that boot set the device, and its runner too.
+    it('does not recycle the tree runner for a capture end a newer boot overtook', async () => {
+      const watch = vi.spyOn(AppObserver.prototype, 'watchTouches').mockResolvedValue()
+      const enable = vi.spyOn(AppAccessibility.prototype, 'enable').mockResolvedValue()
+      let release!: () => void
+      const held = new Promise<void>((r) => { release = r })
+      const restore = vi.spyOn(AppAccessibility.prototype, 'restore').mockResolvedValue()
+      const recycle = vi.spyOn(XCUITreeReader.prototype, 'recycle').mockImplementation(() => {})
+      const { agent, browser, internals, sent } = await bootedAgent(mockSimctl(true), false)
+      internals.handleRelayMessage({ type: 'device:boot', sessionId: agent.sessionId!, requestId: 'rq-b', payload: { deviceId: 'dev-1', touchObservations: true } } as never)
+      await vi.waitFor(() => expect(sent.some((m) => m.type === 'device:ready')).toBe(true), { timeout: 3000 })
+      // Held after the boot, whose own restore has run: the off's write is the one that waits.
+      const before = restore.mock.calls.length
+      restore.mockImplementationOnce(() => held)
+      internals.handleRelayMessage({ type: 'capture:observe', sessionId: agent.sessionId!, requestId: 'o1', payload: { on: false } } as never)
+      await vi.waitFor(() => expect(restore).toHaveBeenCalledTimes(before + 1), { timeout: 2000 })
+      internals.handleRelayMessage({ type: 'device:boot', sessionId: agent.sessionId!, requestId: 'rq-c', payload: { deviceId: 'dev-1', touchObservations: true } } as never)
+      await vi.waitFor(() => expect(sent.filter((m) => m.type === 'device:ready')).toHaveLength(2), { timeout: 3000 })
+      release()
+      await vi.waitFor(() => expect(internals.observeChains.has('dev-1')).toBe(false), { timeout: 2000 })
+      expect(recycle).not.toHaveBeenCalled()
+      watch.mockRestore(); enable.mockRestore(); restore.mockRestore(); recycle.mockRestore()
+      agent.disconnect()
+      browser.close()
+    })
+
     // Pre-PR review of L6a: an `off` right after an `on` must win, though the `on`'s app accessibility write is slower.
     it('applies capture:observe in arrival order, so an off right after an on leaves it off', async () => {
       const watch = vi.spyOn(AppObserver.prototype, 'watchTouches').mockResolvedValue()

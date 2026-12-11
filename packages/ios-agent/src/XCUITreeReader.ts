@@ -487,6 +487,27 @@ export class XCUITreeReader {
     this.killHandle(handle)
   }
 
+  /**
+   * Stop this device's runner, or the launch starting one, and keep everything else the reader holds for the device: a
+   * runner an automation client warmed is started again at once, any other on the next read (#1297).
+   *
+   * For a runner that must not outlive the state it started in. Measured on iOS 27.0 (Mac mini, Xcode 27.1): a runner
+   * started while MCP Flow Capture observed the device could not read the app once the capture ended and the app was
+   * reinstalled or its data cleared (5/5 "not readable yet"); a plain relaunch it read, and a new runner read all of it.
+   * Why XCTest loses it there is not known. iOS 26.5 did not show it.
+   */
+  recycle(udid: string): void {
+    this.bumpGeneration(udid)
+    clearTimeout(this.idle.get(udid))
+    this.idle.delete(udid)
+    const handle = this.runners.get(udid)
+    if (handle) {
+      this.runners.delete(udid)
+      this.killHandle(handle)
+    }
+    if (this.kept.has(udid)) this.warm(udid)
+  }
+
   private killHandle(handle: RunnerHandle): void {
     const { proc, udid } = handle
     const pid = proc.pid

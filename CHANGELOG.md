@@ -19,6 +19,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **On iOS 27, the UI tree reads the app again after an AI agent's Flow Capture ends.** A tree reader started while a capture was on could not read the app once the capture ended and the app was reinstalled or its data cleared, so a `run_flow` with `clearState` right after a capture failed with "the screen of … is not readable yet" (#1297). The iOS agent now restarts the reader when a capture ends; the first tree read after that can take as long as the reader takes to start, as after a boot.
 - **An iOS agent on a Mac with a watchOS or tvOS simulator listed the device types again every 30 s.** Those simulators' types have no form factor, so each re-read of the device list ran `simctl list devicetypes` once more. The agent now asks about each type once.
 
 - **Full reset could wipe an Android emulator started as `emulator @Name` while it was still running.** tapflow looked for the emulator's process by its `-avd` argument, and an emulator started with the `@Name` shorthand has none, so it read as stopped. Both forms are recognised now.
