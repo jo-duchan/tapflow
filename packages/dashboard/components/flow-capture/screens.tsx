@@ -868,7 +868,7 @@ export function EditScreen({ state, dispatch, flow, renameCheck, onVerify, onBac
                 {...(() => { const c = editChecks(state, i); return { checks: c.checks, checksDropped: c.dropped, checksWatched: c.watched } })()}
                 onShowCheck={(anchor) => { setShowYaml(false); setView('after'); setShown(checkSelector(anchor)) }}
                 onRemoveCheck={(c, n) => { dispatch({ type: 'drop-check', index: i, kind: c.kind, anchor: c.anchor }); setShown(null); focusCheck(n) }}
-                onRestoreChecks={() => dispatch({ type: 'restore-checks', index: i })}
+                onRestoreChecks={() => { dispatch({ type: 'restore-checks', index: i }); focusCheck(0) }}
                 renamedTo={secretBase(madeSecret(s, state.made[i])) !== null ? state.renamed[secretBase(madeSecret(s, state.made[i]))!] : undefined}
                 onRename={(from, to) => dispatch({ type: 'rename-secret', from, to })} renameCheck={renameCheck}
                 onMakeSecret={() => dispatch({ type: 'make-secret', index: i })} onKeepAsText={() => dispatch({ type: 'keep-as-text', index: i })} />
@@ -1033,7 +1033,7 @@ function EditRow({
             return (
               <span key={`${c.kind}:${JSON.stringify(c.anchor)}`}
                 className={cn('inline-flex h-6 items-center rounded-full border text-xs text-blue-800 dark:text-blue-200',
-                  c.kind === 'appear' ? 'border-transparent bg-blue-50 dark:bg-blue-500/15' : 'border-blue-300 bg-background dark:border-blue-500/50',
+                  c.kind === 'appear' ? 'border-transparent bg-blue-50 dark:bg-blue-500/15' : 'border-blue-500 bg-background dark:border-blue-400',
                   c.kind === 'appear' && sameSelector(checkSelector(c.anchor), shown) && 'ring-2 ring-blue-600')}>
                 {c.kind === 'appear'
                   ? (
@@ -1045,6 +1045,7 @@ function EditRow({
                   : (
                     <span className="inline-flex items-center gap-1 pl-2 pr-1" title={copy.checkGoneTitle(label)}>
                       <Sparkles aria-hidden className="size-[13px] shrink-0 text-blue-500" />{copy.checkChip(c.kind, label)}
+                      <span className="sr-only">{copy.addedByTapflow}</span>
                     </span>
                   )}
                 <button type="button" data-check-remove className="grid size-5 place-items-center rounded-full text-muted-foreground hover:bg-foreground/10" aria-label={copy.removeCheck(c.kind, label)} onClick={() => onRemoveCheck(c, n)}>×</button>

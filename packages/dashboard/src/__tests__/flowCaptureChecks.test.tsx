@@ -50,6 +50,8 @@ describe('Edit, the checks tapflow added', () => {
     expect(r.getByRole('button', { name: 'Show “Delivered” on the screen after this tap, added by tapflow' })).toBeInTheDocument()
     expect(r.getByRole('button', { name: 'Show “Online” on the screen after this tap, added by tapflow' })).toBeInTheDocument()
     expect(r.getByText('“Send” gone')).toBeInTheDocument()
+    // Who added a gone check is said in text, not only in a hover title (review of #1148).
+    expect(r.getByText('“Send” gone').textContent).toContain('added by tapflow')
     expect(r.getByRole('button', { name: 'Remove the check that “Send” is gone' })).toBeInTheDocument()
     expect(r.getByRole('button', { name: /^Blue: added by tapflow/ })).toBeInTheDocument()
   })
@@ -63,6 +65,8 @@ describe('Edit, the checks tapflow added', () => {
     await waitFor(() => expect(document.activeElement).toBe(within(row(1)).getByRole('button', { name: 'Remove the check that “Send” is gone' })))
     fireEvent.click(within(row(1)).getByRole('button', { name: 'Restore 1 removed check' }))
     expect(within(row(1)).getByText('“Online”')).toBeInTheDocument()
+    // Restore goes with the click: focus lands on the first check, not the page (review of #1148).
+    await waitFor(() => expect(document.activeElement).toBe(within(row(1)).getAllByRole('button', { name: /^Remove the check/ })[0]))
     expect(within(row(1)).queryByRole('button', { name: /^Restore/ })).toBeNull()
   })
 

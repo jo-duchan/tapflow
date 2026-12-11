@@ -196,6 +196,7 @@ export const copy = {
   // #1148: the checks tapflow added from what a tap changed in Match, in the same row as what the person expects.
   checkChip: (kind: 'appear' | 'gone', label: string) => (kind === 'appear' ? `“${label}”` : `“${label}” gone`),
   showCheck: (label: string) => `Show “${label}” on the screen after this tap, added by tapflow`,
+  addedByTapflow: ', added by tapflow',
   checkGoneTitle: (label: string) => `“${label}” is gone after this tap, added by tapflow`,
   removeCheck: (kind: 'appear' | 'gone', label: string) => `Remove the check that “${label}” ${kind === 'appear' ? 'shows' : 'is gone'}`,
   restoreChecks: (n: number) => `Restore ${n} removed check${n === 1 ? '' : 's'}`,
