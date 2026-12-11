@@ -338,7 +338,7 @@ waits spent 8 real seconds per test until the clock was injected, after which th
 ### A timer or poll goes in the periodic-work ledger
 
 Each repeating task came in as "it only runs every few seconds", and nothing showed what they cost together. Every
-`setInterval`, poll and recursive `setTimeout` loop in a Node package carries `// periodic: <id>` and an entry in
+`setInterval`, unbounded poll and recursive `setTimeout` loop in a Node package carries `// periodic: <id>` and an entry in
 [contributing/periodic-work.json](./contributing/periodic-work.json), and an always-on one that starts processes
 moves the budget at its top. `scripts/__tests__/periodicWorkLedger.test.mjs` holds the file to the code; what it
 cannot see is in [contributing/periodic-work.md](./contributing/periodic-work.md).

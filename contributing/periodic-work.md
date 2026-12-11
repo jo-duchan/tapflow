@@ -14,7 +14,7 @@ related: [agent-event-loop-blocking, measurement]
 
 Every repeating task an agent runs came in the same way: it only runs every few seconds, so it is cheap. Each
 claim was usually true on its own. None of those changes had to look at the total, and nothing showed it. On
-2026-12-11 there were 17 `setInterval` calls in the agents alone, and adding one more `pgrep` to the 30 s device-list
+2026-12-11 there were 18 `setInterval` calls in the agents alone (agent-core 2, iOS 9, Android 7), and adding one more `pgrep` to the 30 s device-list
 read (#1410) raised the question nobody could answer: how much does all of it cost together?
 
 So the tasks are listed in one file, [`periodic-work.json`](./periodic-work.json), with what one run starts, and a
@@ -51,6 +51,10 @@ This is a floor, not a fence ([test-and-guard-coverage.md](./test-and-guard-cove
 - **Per-device and per-session work is listed, not budgeted.** It grows with what people are doing. The iOS panel
   poll (two `devicectl` reads every 2 s on a multi-panel device in use) is the largest of these and the next
   candidate for a count test.
+- **An entry's id and scope are its author's word.** A new timer marked with an existing id, or an always-on one
+  written as `conditional`, is not budgeted. Review is what catches that; the diff shows the marker.
+- **The resource report's count is taken from the sampler**, not from `reportResources` itself, which needs a connected
+  agent. Today it calls the two reads and nothing else; a third would pass the count test.
 - **`null` means not counted.** It is written that way on purpose rather than guessed.
 
 ## Adding or changing one

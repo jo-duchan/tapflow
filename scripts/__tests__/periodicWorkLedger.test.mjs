@@ -22,7 +22,7 @@ const EXCLUDED_PACKAGES = new Set(['dashboard'])
 
 const MARKER = /^\s*\/\/ periodic: ([a-z0-9-]+)\s*$/
 /** A call, not `typeof setInterval` or `clearInterval(`. */
-const INTERVAL_CALL = /(?<![\w.])setInterval\(/
+const INTERVAL_CALL = /(?<![\w.])(?:(?:globalThis|global|timers)\.)?setInterval\s*\(/
 
 export function scannedFiles() {
   const files = new Map()
@@ -43,7 +43,9 @@ export function constValue(text, name) {
 }
 
 const terms = (spawns) => Object.entries(spawns ?? {}).filter(([, n]) => n > 0)
-const dropZeros = (o) => Object.fromEntries(Object.entries(o).filter(([, n]) => Math.abs(n) > 1e-9))
+/** To the hundredth, so a 7 s interval's budget need not be written to sixteen places, and the order terms are added in
+ *  cannot make two equal sums differ. */
+const dropZeros = (o) => Object.fromEntries(Object.entries(o).map(([k, n]) => [k, Math.round(n * 100) / 100]).filter(([, n]) => n !== 0))
 
 /** Every way the code and the ledger disagree, as sentences. Pure, so the self-check below can break each input. */
 export function problems(files, ledger, readFile = (p) => readFileSync(join(REPO, p), 'utf8')) {
@@ -53,7 +55,7 @@ export function problems(files, ledger, readFile = (p) => readFileSync(join(REPO
     const lines = text.split('\n')
     lines.forEach((line, i) => {
       const m = MARKER.exec(line)
-      if (m) marked.set(m[1], [...(marked.get(m[1]) ?? []), `${file}:${i + 1}`])
+      if (m) marked.set(m[1], [...(marked.get(m[1]) ?? []), { file, line: i, after: lines.slice(i + 1, i + 3).join('\n'), text }])
       if (!INTERVAL_CALL.test(line) || line.trim().startsWith('//') || line.trim().startsWith('*')) return
       // The marker sits on one of the two lines above: `const t = x\n  ? setInterval(` takes it above the `const`.
       if (![lines[i - 1], lines[i - 2]].some((l) => l !== undefined && MARKER.test(l))) {
@@ -62,7 +64,7 @@ export function problems(files, ledger, readFile = (p) => readFileSync(join(REPO
     })
   }
   const ids = new Set(ledger.entries.map((e) => e.id))
-  for (const [id, where] of marked) if (!ids.has(id)) out.push(`marker "${id}" (${where.join(', ')}) has no entry in ${LEDGER_PATH}`)
+  for (const [id, where] of marked) if (!ids.has(id)) out.push(`marker "${id}" (${where.map((w) => `${w.file}:${w.line + 1}`).join(', ')}) has no entry in ${LEDGER_PATH}`)
   for (const id of ids) if (!marked.has(id)) out.push(`${LEDGER_PATH} lists "${id}", which no "// periodic:" marker names`)
 
   const computed = {}
@@ -74,6 +76,14 @@ export function problems(files, ledger, readFile = (p) => readFileSync(join(REPO
     if (intervalMs === null || !(intervalMs > 0)) {
       out.push(`always-on "${e.id}" starts processes, so its interval must name a constant the check can read (const NAME = <number>)`)
       continue
+    }
+    // The constant's value is only the interval if the timer uses it: a literal at the call would pass with the
+    // constant untouched. `via` names what the call uses instead when it takes the constant as a default.
+    for (const w of marked.get(e.id) ?? []) {
+      const uses = e.interval.via
+        ? w.after.includes(e.interval.via.call) && w.text.includes(e.interval.via.default)
+        : w.after.includes(e.interval.const)
+      if (!uses) out.push(`${w.file}:${w.line + 1}: the "${e.id}" timer does not use ${e.interval.const}, the interval the budget is counted at`)
     }
     if (!e.countTest) out.push(`always-on "${e.id}" starts processes and names no countTest`)
     else {
@@ -149,6 +159,12 @@ describe('periodic work ledger (contributing/periodic-work.json)', () => {
         return p.endsWith('resources.ts') ? t.replace('RESOURCE_REPORT_INTERVAL_MS = 5_000', 'RESOURCE_REPORT_INTERVAL_MS = 1_000') : t
       }
       expect(problems(files, ledger, read).join('\n')).toMatch(/always-on processes per minute/)
+    })
+
+    it('an always-on timer that stops using its constant', () => {
+      const [rf, rt] = [...files].find(([f, t]) => f.endsWith('IOSAgent.ts') && t.includes('// periodic: resources'))
+      const broken = new Map(files).set(rf, rt.replace('reportResources() }, RESOURCE_REPORT_INTERVAL_MS)', 'reportResources() }, 1000)'))
+      expect(problems(broken, ledger).join('\n')).toMatch(/"resources" timer does not use RESOURCE_REPORT_INTERVAL_MS/)
     })
 
     it('an always-on task with no count, or a count test that does not read the ledger', () => {

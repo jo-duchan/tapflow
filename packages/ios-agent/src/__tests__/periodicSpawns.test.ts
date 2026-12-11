@@ -26,12 +26,21 @@ const device = (id: string, typeId: string): Device => ({ id, name: id, platform
 
 function counting(devices: Device[]) {
   const calls: string[][] = []
+  // simctl's own JSON, so the real `listDevices` runs and anything it starts is counted.
+  const listing = JSON.stringify({ devices: { 'com.apple.CoreSimulator.SimRuntime.iOS-26-5': devices.map((d) => ({
+    udid: d.id, name: d.name, state: 'Shutdown', isAvailable: true, deviceTypeIdentifier: d.typeId,
+  })) } })
   const runner: SimctlRunner = {
-    exec: vi.fn(async (...args: string[]) => { calls.push(['simctl', ...args]); return '' }),
+    exec: vi.fn(async (...args: string[]) => {
+      calls.push(['simctl', ...args])
+      if (args[0] === 'list' && args[1] === 'devices') return listing
+      return ''
+    }),
     execBinary: vi.fn(async (...args: string[]) => { calls.push(['simctl', ...args]); return Buffer.from('') }),
     execWithOpts: vi.fn(async (_o: unknown, ...args: string[]) => {
       calls.push(['simctl', ...args])
       if (args[1] === 'devicetypes') return JSON.stringify({ devicetypes: TYPES })
+      if (args[1] === 'devices') return listing
       return ''
     }),
   }
@@ -40,7 +49,6 @@ function counting(devices: Device[]) {
     return p.startsWith('/types/duo') ? { capabilities: { displays: [{ displayType: 'integrated' }, { displayType: 'integrated' }] } } : {}
   })
   const simctl = new SimctlWrapper(runner, plist)
-  vi.spyOn(simctl, 'listDevices').mockImplementation(async () => { calls.push(['simctl', 'list', 'devices', '--json']); return devices })
   // The guest helper's check runs `xcrun --find devicectl` each time it is asked.
   const guest = { unavailableReason: vi.fn(async () => { calls.push(['xcrun', '--find', 'devicectl']); return null }) } as unknown as GuestHelperNative
   return { simctl, guest, calls }
