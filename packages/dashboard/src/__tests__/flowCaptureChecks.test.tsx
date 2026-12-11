@@ -122,4 +122,17 @@ describe('Edit, the checks tapflow added', () => {
     expect(within(row(1)).getByRole('button', { name: 'Remove the check that “Notifications” (on) shows' })).toBeInTheDocument()
     expect(within(row(1)).getByRole('button', { name: 'Remove the check that “Wi-Fi” (not selected) is gone' })).toBeInTheDocument()
   })
+
+  // CodeRabbit on #1419: a check requiring a switch on shows that switch, not its twin that is off.
+  it('shows only the element in the state a check requires', () => {
+    const on = el('Alerts', { role: 'switch', checked: true, frame: { x: 0.1, y: 0.3, width: 0.3, height: 0.05 } })
+    const off = el('Alerts', { role: 'switch', checked: false, frame: { x: 0.1, y: 0.5, width: 0.3, height: 0.05 } })
+    const state = reduce({ ...editOf({ appear: [{ text: 'Alerts', role: 'switch', checked: true }] }) }, { type: 'step-after', index: 1, after: { tree: [on, off], screenshot: 'blob:after' } })
+    render(<Harness from={state} />)
+    pick(1)
+    fireEvent.click(within(row(1)).getByRole('button', { name: 'Show “Alerts” (on) on the screen after this tap, added by tapflow' }))
+    const [first, second] = screen.getAllByRole('button', { name: 'Expect “Alerts”' })
+    expect(first).toHaveClass('z-10')
+    expect(second).not.toHaveClass('z-10')
+  })
 })

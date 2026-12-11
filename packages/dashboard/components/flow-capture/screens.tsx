@@ -779,7 +779,7 @@ export function EditScreen({ state, dispatch, flow, renameCheck, onVerify, onBac
   // Which moment the picture shows for a tap (1b-3c): where it lands, or the screen it left. Choosing another step goes
   // back to where it lands — no mode to leave.
   const [view, setView] = useState<'at' | 'after'>('at')
-  const [shown, setShown] = useState<Selector | null>(null)
+  const [shown, setShown] = useState<Shown | null>(null)
   const select = (i: number) => {
     if (i === selected) return
     setSelected(i)
@@ -921,7 +921,7 @@ function EditRow({
   /** What the person expects this tap to bring (1b-3c), shown on the selected tap only; the rest say how many. */
   expected: Selector[]
   canExpect: boolean
-  shown: Selector | null
+  shown: Shown | null
   onAddExpected: () => void
   leftOut: (selector: Selector) => boolean
   onShowExpected: (selector: Selector) => void
@@ -1157,9 +1157,16 @@ const byPosition = (step: CapturedStep): boolean =>
 
 const sameSelector = (a: Selector, b: Selector | null): boolean => b !== null && JSON.stringify(a) === JSON.stringify(b)
 
+/** What a chip shows on the screen the tap left: a selector, and for a check the state it requires, which a selector
+ *  cannot say — a switch that must be on is not its twin that is off (CodeRabbit on #1419). */
+type Shown = Selector & { checked?: boolean; selected?: boolean }
+
 /** How a check's element is found on the screen the tap left, to show it there: by its id, or its whole label. */
-const checkSelector = (a: EditCheck['anchor']): Selector =>
-  a.id !== undefined ? { id: a.id } : { label: a.text ?? '', exact: true, ...(a.role !== undefined ? { role: a.role } : {}) }
+const checkSelector = (a: EditCheck['anchor']): Shown => ({
+  ...(a.id !== undefined ? { id: a.id } : { label: a.text ?? '', exact: true as const, ...(a.role !== undefined ? { role: a.role } : {}) }),
+  ...(a.checked !== undefined ? { checked: a.checked } : {}),
+  ...(a.selected !== undefined ? { selected: a.selected } : {}),
+})
 
 /** What can be picked: named, on the screen, and smaller than half of it (a container is not what a person means). */
 function pickable(tree: readonly UIElement[]): Array<{ e: UIElement; i: number }> {
@@ -1180,7 +1187,7 @@ function AfterPicture({ step, after, before, secrets, shown, expected, onAdd, on
   after: AfterTouch
   before: UIElement[] | undefined
   secrets: string[]
-  shown: Selector | null
+  shown: Shown | null
   expected: Selector[]
   onAdd: (selector: Selector) => void
   /** Focus reached an element other than the one shown: the screen is for picking again, not dimmed under it. */
@@ -1189,7 +1196,10 @@ function AfterPicture({ step, after, before, secrets, shown, expected, onAdd, on
   const [picked, setPicked] = useState<number | null>(null)
   const hintId = useId()
   const pct = (n: number) => `${n * 100}%`
-  const lit = shown ? new Set(matchSelector(after.tree, shown)) : null
+  const lit = shown
+    ? new Set(matchSelector(after.tree, shown).filter((e) => (shown.checked === undefined || (e.checked === true) === shown.checked)
+      && (shown.selected === undefined || (e.selected === true) === shown.selected)))
+    : null
   const element = picked !== null ? after.tree[picked] : undefined
   const verdict = element ? expectedFor(element, { secrets, ...(before ? { before } : {}) }) : null
   const already = verdict && 'selector' in verdict && expected.some((s) => sameSelector(s, verdict.selector))
