@@ -1539,7 +1539,7 @@ describe('IOSAgent', () => {
           booted.agent.disconnect()
           booted.browser.close()
         }
-        return { ...booted, simctl, send, boot, settled, install, order, recycle, restore, done }
+        return { ...booted, simctl, send, boot, settled, install, order, recycle, restore, watch, done }
       }
 
       it('is replaced before the next install once the capture ends, and only then', async () => {
@@ -1660,6 +1660,24 @@ describe('IOSAgent', () => {
         t.restore.mockImplementationOnce(() => new Promise<void>((r) => { release = r }))
         t.send('capture:observe', 'o1', { on: false })
         await vi.waitFor(() => expect(t.restore).toHaveBeenCalled(), { timeout: 2000 })
+        const devices = await t.simctl.listDevices()
+        vi.mocked(t.simctl.listDevices).mockResolvedValue(devices.map((d) => ({ ...d, status: 'shutdown' as const })))
+        await t.boot(false, 2)
+        release(); await t.settled()
+        await t.install('i1')
+        expect(t.order).toEqual(['install'])
+        t.done()
+      })
+
+      // CodeRabbit (#1425): an off overtaken in its last write (the touch watch's) still reads as applied; the boot count
+      // decides, or it would mark the new runner a cold boot just started.
+      it('is not marked by an off a cold boot overtook in its last write', async () => {
+        const t = await setup()
+        await t.boot(true, 1)
+        let release!: () => void
+        t.watch.mockImplementationOnce(() => new Promise<void>((r) => { release = r }))
+        t.send('capture:observe', 'o1', { on: false })
+        await vi.waitFor(() => expect(release).toBeDefined(), { timeout: 2000 })
         const devices = await t.simctl.listDevices()
         vi.mocked(t.simctl.listDevices).mockResolvedValue(devices.map((d) => ({ ...d, status: 'shutdown' as const })))
         await t.boot(false, 2)
