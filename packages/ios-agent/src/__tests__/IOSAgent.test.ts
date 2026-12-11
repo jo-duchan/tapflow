@@ -1631,8 +1631,9 @@ describe('IOSAgent', () => {
       })
 
       // Pre-PR review: a shutdown or a boot while the install waited on the capture change starts no runner (it would
-      // power a shut-down simulator back up), and leaves the mark for what comes next.
-      it('replaces nothing when the device was booted again while the install waited, and keeps the mark', async () => {
+      // power a shut-down simulator back up), and leaves the mark for what comes next. CodeRabbit (#1425): the install
+      // itself is refused, since it belongs to a device life that has ended.
+      it('refuses an install the device was booted again under while it waited, and keeps the mark', async () => {
         const t = await setup()
         await t.boot(true, 1)
         t.send('capture:observe', 'o1', { on: false }); await t.settled()
@@ -1645,10 +1646,41 @@ describe('IOSAgent', () => {
         await new Promise((r) => setTimeout(r, 20))
         release()
         await vi.waitFor(() => expect(t.sent.filter((m) => m.type === 'device:ready')).toHaveLength(2), { timeout: 3000 })
-        await vi.waitFor(() => expect(t.sent.some((m) => m.requestId === 'i1' && m.type === 'app:install-done')).toBe(true), { timeout: 2000 })
-        expect(t.order).toEqual(['install'])
+        await vi.waitFor(() => expect(t.sent.some((m) => m.requestId === 'i1' && m.type === 'app:install-error')).toBe(true), { timeout: 2000 })
+        expect(t.order).toEqual([])
         await t.install('i2')
-        expect(t.order).toEqual(['install', 'recycle', 'install'])
+        expect(t.order).toEqual(['recycle', 'install'])
+        t.done()
+      })
+
+      it('is not marked when a cold boot overtakes the capture end', async () => {
+        const t = await setup()
+        await t.boot(true, 1)
+        let release!: () => void
+        t.restore.mockImplementationOnce(() => new Promise<void>((r) => { release = r }))
+        t.send('capture:observe', 'o1', { on: false })
+        await vi.waitFor(() => expect(t.restore).toHaveBeenCalled(), { timeout: 2000 })
+        const devices = await t.simctl.listDevices()
+        vi.mocked(t.simctl.listDevices).mockResolvedValue(devices.map((d) => ({ ...d, status: 'shutdown' as const })))
+        await t.boot(false, 2)
+        release(); await t.settled()
+        await t.install('i1')
+        expect(t.order).toEqual(['install'])
+        t.done()
+      })
+
+      // CodeRabbit (#1425): a clear its clients stopped waiting for (30 s) is refused, not run late.
+      it('refuses a data clear whose preparation outlasted its budget', async () => {
+        const t = await setup({ runnerReplaceWaitMs: { reinstall: 40, clear: 40, clearBudget: 60 } })
+        await t.boot(true, 1)
+        let release!: () => void
+        t.restore.mockImplementationOnce(() => new Promise<void>((r) => { release = r }))
+        t.send('capture:observe', 'o1', { on: false })
+        t.send('app:clear-state', 'c1', { bundleId: 'com.app' })
+        await vi.waitFor(() => expect(t.sent.find((m) => m.type === 'app:clear-state-error')).toMatchObject({ message: expect.stringMatching(/too long/) }), { timeout: 2000 })
+        release(); await t.settled()
+        await new Promise((r) => setTimeout(r, 50))
+        expect(t.order).not.toContain('clear')
         t.done()
       })
 
@@ -1664,8 +1696,9 @@ describe('IOSAgent', () => {
       })
     })
 
-    // #1297: an `off` a newer boot overtook while it wrote marks nothing: that boot set the device, and its runner too.
-    it('does not mark the tree runner for a capture end a newer boot overtook', async () => {
+    // #1297: an `off` a newer boot overtook while it wrote marks nothing itself. A warm boot that leaves observation off
+    // keeps the runner, so it marks it instead (CodeRabbit, #1425); a cold one starts a new runner and marks nothing.
+    it('leaves the mark for a capture end a newer boot overtook to that boot: a warm one marks, a cold one does not', async () => {
       const watch = vi.spyOn(AppObserver.prototype, 'watchTouches').mockResolvedValue()
       const enable = vi.spyOn(AppAccessibility.prototype, 'enable').mockResolvedValue()
       let release!: () => void
@@ -1687,7 +1720,8 @@ describe('IOSAgent', () => {
       await vi.waitFor(() => expect(internals.observeChains.has('dev-1')).toBe(false), { timeout: 2000 })
       internals.handleRelayMessage({ type: 'app:install', sessionId: agent.sessionId!, requestId: 'i1', payload: { filePath: '/b.zip', bundleId: 'com.app' } } as never)
       await vi.waitFor(() => expect(sent.some((m) => m.type === 'app:install-done')).toBe(true), { timeout: 2000 })
-      expect(recycle).not.toHaveBeenCalled()
+      // The overtaking boot was warm (the device was running): it marked the runner it kept.
+      expect(recycle).toHaveBeenCalledTimes(1)
       watch.mockRestore(); enable.mockRestore(); restore.mockRestore(); recycle.mockRestore()
       agent.disconnect()
       browser.close()
@@ -2571,6 +2605,29 @@ describe('IOSAgent', () => {
         await vi.waitFor(() => expect(sent.find((m) => m.requestId === 'rq-rc')).toBeDefined(), { timeout: 3000 })
         expect(calls.indexOf('recycle')).toBeGreaterThanOrEqual(0)
         expect(calls.indexOf('recycle')).toBeLessThan(calls.indexOf('reinstall:com.app'))
+        recycle.mockRestore()
+        agent.disconnect()
+        browser.close()
+      })
+
+      // CodeRabbit (#1425): the replacement waits inside the replay queue, so a keyboard set for the next replay, sent
+      // while it waits, runs after this reset rather than before it (which the reset's own keyboard step would undo).
+      it('keeps its place in the replay queue while the runner is replaced', async () => {
+        const { simctl, calls } = heldResetSimctl()
+        let release!: () => void
+        const recycle = vi.spyOn(XCUITreeReader.prototype, 'recycle').mockImplementation(() => new Promise<void>((r) => { calls.push('recycle'); release = r }))
+        vi.mocked(simctl.setKeyboardLanguage).mockImplementation(async () => { calls.push('keyboard-set'); return true })
+        const { agent, browser, internals, sent } = await bootedAgent(simctl)
+        ;(agent as unknown as { runnerFromCapture: Set<string> }).runnerFromCapture.add('dev-1')
+        calls.length = 0
+        internals.handleRelayMessage({ type: 'device:run-reset', sessionId: agent.sessionId!, requestId: 'rq-q1', payload: { apps: ['com.app'] } } as never)
+        await vi.waitFor(() => expect(calls).toContain('recycle'), { timeout: 2000 })
+        internals.handleRelayMessage({ type: 'device:keyboard-set', sessionId: agent.sessionId!, requestId: 'rq-q2', payload: { keyboard: 'ko_KR@sw=Korean;hw=Automatic' } } as never)
+        await new Promise((r) => setTimeout(r, 50))
+        expect(calls).not.toContain('keyboard-set')
+        release()
+        await vi.waitFor(() => expect(sent.find((m) => m.requestId === 'rq-q2')).toBeDefined(), { timeout: 3000 })
+        expect(calls.indexOf('keyboard-set')).toBeGreaterThan(calls.indexOf('reinstall:com.app'))
         recycle.mockRestore()
         agent.disconnect()
         browser.close()

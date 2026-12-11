@@ -45,6 +45,9 @@ const RUN_RESET_PASTEBOARD_TIMEOUT_MS = 10_000
 // 30 s in all, so it waits less and leaves the rest of the start to the steps after it.
 const REINSTALL_RUNNER_WAIT_MS = 30_000
 const CLEAR_RUNNER_WAIT_MS = 15_000
+// A data clear's whole preparation, the capture changes it waits behind included: past it, the clear is refused rather
+// than run after its client gave up at 30 s and maybe started a run the late clear would wipe (CodeRabbit, #1425).
+const CLEAR_PREP_BUDGET_MS = 25_000
 
 // Typed so a typo cannot ship silently — the viewer gates the whole clipboard bridge on this.
 // `full-reset` is honoured in `handleDeviceBoot`, which shuts a running device down before
@@ -235,7 +238,7 @@ export interface IOSAgentOptions {
   touchPollSleep?: (ms: number) => Promise<void>
   /** How long a reinstall and a data clear wait for a tree runner left from a capture to be replaced (#1297), in that
    *  order. Injectable so a test can reach the cap without spending it. */
-  runnerReplaceWaitMs?: { reinstall: number; clear: number }
+  runnerReplaceWaitMs?: { reinstall: number; clear: number; clearBudget?: number }
   /** The clock the touch-report pairing waits on, and the one a gesture's down and up are noted by. Injectable with
    *  `touchPollSleep`, so a test can move a wait past a deadline without spending it. The dispatch log's landing still
    *  reads `Date.now`: a test that offsets this clock does not also place landings. */
@@ -528,7 +531,7 @@ export class IOSAgent implements DeviceAgent, NetworkControlCapability, Posturab
   // so a disarm that found nothing armed cannot make the next install wait.
   private readonly observedNow = new Set<string>()
   private readonly runnerFromCapture = new Set<string>()
-  private readonly runnerReplaceWaitMs: { reinstall: number; clear: number }
+  private readonly runnerReplaceWaitMs: { reinstall: number; clear: number; clearBudget?: number }
   /** Where each recorded touch landed is read from UIKit's dispatch log, one stream per device; null reads nothing. */
   private readonly dispatchLog: (udid: string) => DispatchLog | null
   private readonly touchPollSleep: (ms: number) => Promise<void>
@@ -1507,6 +1510,9 @@ export class IOSAgent implements DeviceAgent, NetworkControlCapability, Posturab
       // ready. Clearing an app now and installing it after leaves a clean container.
       // A boot of a device already running keeps its tree runner (only an erase or a retier stops it), so a runner left
       // from a capture is replaced before this reset reinstalls under it (#1297, pre-PR review).
+      // A warm boot that leaves observation off ends a capture as an `off` would — and may have overtaken that `off`,
+      // which then marks nothing (CodeRabbit, #1425): marked here, before this boot's reset reinstalls.
+      if (!cold && !observed && this.observedNow.has(deviceId)) this.runnerFromCapture.add(deviceId)
       if (runReset && !cold) await this.runnerForReinstall(deviceId, () => seq !== state.bootSeq, this.runnerReplaceWaitMs.reinstall)
       const runResetReport = runReset ? await this.resetForRun(deviceId, runReset, () => seq !== state.bootSeq) : undefined
       if (seq !== state.bootSeq) { this.abandonBoot(state, seq, sessionId, requestId); return }
@@ -2845,7 +2851,12 @@ export class IOSAgent implements DeviceAgent, NetworkControlCapability, Posturab
           this.installing.set(installState.deviceId, installingHere)
         }
         const install = () => this.installBuild(installState.deviceId, filePath, bundleId, { buildTicket, buildName, buildBytes })
-        ;(this.reinstallWaits(installState.deviceId) ? this.runnerForReinstall(installState.deviceId, staleFor(installState), this.runnerReplaceWaitMs.reinstall).then(install) : install())
+        ;(this.reinstallWaits(installState.deviceId)
+          ? this.runnerForReinstall(installState.deviceId, staleFor(installState), this.runnerReplaceWaitMs.reinstall).then((fresh) => {
+            if (!fresh) throw new Error('The device was shut down or booted again while the install waited')
+            return install()
+          })
+          : install())
           .finally(() => {
             if (!bundleId) return
             const left = (installingHere.get(bundleId) ?? 1) - 1
@@ -3343,7 +3354,7 @@ export class IOSAgent implements DeviceAgent, NetworkControlCapability, Posturab
           break
         }
         const clear = () => this.simctl.clearAppData(state.deviceId, bundleId)
-        ;(this.reinstallWaits(state.deviceId) ? this.runnerForReinstall(state.deviceId, staleFor(state), this.runnerReplaceWaitMs.clear).then(clear) : clear())
+        ;(this.reinstallWaits(state.deviceId) ? this.clearAfterRunner(state, clear) : clear())
           .then(() => respond({ type: 'app:clear-state-done' }))
           .catch((e: unknown) => {
             const message = e instanceof Error ? e.message : String(e)
@@ -3632,7 +3643,8 @@ export class IOSAgent implements DeviceAgent, NetworkControlCapability, Posturab
           // A capture's end marks the tree runner for replacing before the next reinstall or data clear (#1297); a
           // capture starting again unmarks it. Not when stale: the newer boot set the device and its runner.
           .then((applied) => {
-            if (!applied) return
+            // `applied` can be true for an off overtaken in its last write (the touch watch's): checked here too.
+            if (!applied || seq !== state.bootSeq) return
             if (on) {
               this.observedNow.add(deviceId)
               this.runnerFromCapture.delete(deviceId)
@@ -3739,11 +3751,14 @@ export class IOSAgent implements DeviceAgent, NetworkControlCapability, Posturab
    * past it the work goes ahead with the new runner still starting, which reads a reinstalled app as any new one does.
    * The device's capture changes are awaited first: the relay acknowledges one before this agent has applied it. A
    * device shut down or booted again meanwhile is left alone: starting a runner would power a shut-down one back up.
+   * Resolves `false` then, and the caller refuses its work rather than doing it to the newer device life.
    */
-  private async runnerForReinstall(deviceId: string, isStale: () => boolean, waitMs: number): Promise<void> {
+  private async runnerForReinstall(deviceId: string, isStale: () => boolean, waitMs: number): Promise<boolean> {
     await this.observeChains.get(deviceId)?.catch(() => undefined)
-    // Stale: the mark stays for what comes after (a warm boot keeps the runner, a cold one clears the mark itself).
-    if (isStale() || !this.runnerFromCapture.delete(deviceId)) return
+    // Stale: the mark stays for what comes after (a warm boot keeps the runner, a cold one clears the mark itself), and
+    // the caller does not do its work: it belongs to a device life that has ended (CodeRabbit, #1425).
+    if (isStale()) return false
+    if (!this.runnerFromCapture.delete(deviceId)) return true
     const replaced = this.uiTreeReader.recycle(deviceId).catch((e: unknown) => {
       // Best-effort: the reinstall goes ahead, and a read that cannot reach the app says so as it always has.
       logger.warn('could not replace the tree runner left from a capture:', (e as Error).message)
@@ -3751,6 +3766,18 @@ export class IOSAgent implements DeviceAgent, NetworkControlCapability, Posturab
     let timer: ReturnType<typeof setTimeout> | undefined
     await Promise.race([replaced, new Promise<void>((r) => { timer = setTimeout(r, waitMs) })])
     clearTimeout(timer)
+    return !isStale()
+  }
+
+  /** A data clear behind `runnerForReinstall`, inside a budget its clients still wait for: past it, refused, not run late. */
+  private async clearAfterRunner(state: DeviceState, clear: () => Promise<void>): Promise<void> {
+    let timer: ReturnType<typeof setTimeout> | undefined
+    const late = new Promise<'late'>((r) => { timer = setTimeout(() => r('late'), this.runnerReplaceWaitMs.clearBudget ?? CLEAR_PREP_BUDGET_MS) })
+    const fresh = await Promise.race([this.runnerForReinstall(state.deviceId, staleFor(state), this.runnerReplaceWaitMs.clear), late])
+    clearTimeout(timer)
+    if (fresh === 'late') throw new Error('The device took too long to finish its capture change; the data was not cleared')
+    if (!fresh) throw new Error('The device was shut down or booted again while the clear waited')
+    await clear()
   }
 
   /**
@@ -3766,8 +3793,11 @@ export class IOSAgent implements DeviceAgent, NetworkControlCapability, Posturab
     if (state.bootsInFlight.size > 0) return { type: 'device:run-reset-error', message: 'The device is still booting' }
     const seq = state.bootSeq
     const isStale = () => seq !== state.bootSeq || this.deviceStates.get(sessionId) !== state
-    await this.runnerForReinstall(deviceId, isStale, this.runnerReplaceWaitMs.reinstall)
+    // Inside the replay queue, not before it: a keyboard set for a later replay must not get ahead of this reset.
     return this.replayPrep(deviceId, async (): Promise<DeviceRunResetReplyBody> => {
+      if (!(await this.runnerForReinstall(deviceId, isStale, this.runnerReplaceWaitMs.reinstall))) {
+        return { type: 'device:run-reset-error', message: 'The device was shut down or restarted during the reset' }
+      }
       try {
         const report = await this.resetForRun(deviceId, { uninstall: [], clear: [] }, isStale, { sessionId, reinstall: apps })
         if (isStale()) return { type: 'device:run-reset-error', message: 'The device was shut down or restarted during the reset' }
