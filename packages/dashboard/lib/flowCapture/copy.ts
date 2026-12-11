@@ -194,11 +194,16 @@ export const copy = {
   expectedLeftOutLabel: (label: string) => `Show “${label}” on the screen after this tap — left out of the flow, it shows a secret’s value`,
   expectedCount: (n: number) => `${n} expected`,
   // #1148: the checks tapflow added from what a tap changed in Match, in the same row as what the person expects.
-  checkChip: (kind: 'appear' | 'gone', label: string) => (kind === 'appear' ? `“${label}”` : `“${label}” gone`),
-  showCheck: (label: string) => `Show “${label}” on the screen after this tap, added by tapflow`,
+  /** A check's element by its text or id, with the state it must be in, worded as a run's report words it (`describeAnchor`). */
+  checkName: (a: { id?: string; text?: string; checked?: boolean; selected?: boolean }) => {
+    const states = [...(a.checked === undefined ? [] : [a.checked ? 'on' : 'off']), ...(a.selected === undefined ? [] : [a.selected ? 'selected' : 'not selected'])]
+    return `“${a.text ?? a.id ?? ''}”${states.length ? ` (${states.join(', ')})` : ''}`
+  },
+  checkChip: (kind: 'appear' | 'gone', name: string) => (kind === 'appear' ? name : `${name} gone`),
+  showCheck: (name: string) => `Show ${name} on the screen after this tap, added by tapflow`,
   addedByTapflow: ', added by tapflow',
-  checkGoneTitle: (label: string) => `“${label}” is gone after this tap, added by tapflow`,
-  removeCheck: (kind: 'appear' | 'gone', label: string) => `Remove the check that “${label}” ${kind === 'appear' ? 'shows' : 'is gone'}`,
+  checkGoneTitle: (name: string) => `${name} is gone after this tap, added by tapflow`,
+  removeCheck: (kind: 'appear' | 'gone', name: string) => `Remove the check that ${name} ${kind === 'appear' ? 'shows' : 'is gone'}`,
   restoreChecks: (n: number) => `Restore ${n} removed check${n === 1 ? '' : 's'}`,
   checksAbout: 'Blue: added by tapflow from what this tap changed. Remove any that change by themselves, like a status. Verify keeps only what it sees too.',
   checksUnwatched: 'Match could not read the screen after this tap, so Verify adds its checks.',

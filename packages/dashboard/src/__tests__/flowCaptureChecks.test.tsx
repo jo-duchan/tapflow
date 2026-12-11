@@ -110,4 +110,13 @@ describe('Edit, the checks tapflow added', () => {
     expect(within(row(1)).queryByText('“Delivered”')).toBeNull()
     expect(within(row(1)).getByText('“Online”')).toBeInTheDocument()
   })
+
+  // CodeRabbit on #1419: a check can require a state (a switch on); the chip and its names say it, as a run's report does.
+  it('names the state a check requires', () => {
+    render(<Harness from={editOf({ appear: [{ text: 'Notifications', role: 'switch', checked: true }], gone: [{ text: 'Wi-Fi', selected: false }] })} />)
+    pick(1)
+    expect(within(row(1)).getByText('“Notifications” (on)')).toBeInTheDocument()
+    expect(within(row(1)).getByRole('button', { name: 'Remove the check that “Notifications” (on) shows' })).toBeInTheDocument()
+    expect(within(row(1)).getByRole('button', { name: 'Remove the check that “Wi-Fi” (not selected) is gone' })).toBeInTheDocument()
+  })
 })

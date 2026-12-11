@@ -54,6 +54,9 @@ All color values are defined as CSS variables in `src/index.css`. Tailwind refer
 | `--warning-foreground` | `31 85% 25%` | `48 65% 78%` | The notice's title. Its body stays `--foreground` |
 | `--warning-border` | `48 97% 77%` (~`#fde68a`) | `31 50% 30%` | The notice's border |
 | `--warning-solid` | `40 91% 57%` (~`#f3b23b`) | `43 96% 60%` | A line or mark that needs attention: the outline on a picture that differs |
+| `--machine` | `214 100% 97%` | `215 33% 16%` | Fill of something tapflow added rather than the person: Flow Capture's checks in Edit. The touch marks' machine tone |
+| `--machine-foreground` | `226 71% 40%` | `213 97% 87%` | Text on `--machine` |
+| `--machine-solid` | `217 91% 60%` | `213 94% 68%` | Icon or outline of it; 3:1 against the canvas in both themes |
 
 > **Dark mode `--destructive`**: lightness is raised from `47%` to `62%`. Both the `/10` background opacity and the text color need L ≥ 60% to stay visible on dark surfaces.
 

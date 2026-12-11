@@ -1029,22 +1029,22 @@ function EditRow({
           {/* tapflow's in the machine blue of the touch marks (`lib/touchMarks/draw.ts`), as a person's are grey: who added it
               is the one difference a person acts on. A gone one is an outline, as nothing is there. */}
           {checks.map((c, n) => {
-            const label = c.anchor.text ?? c.anchor.id ?? ''
+            const label = copy.checkName(c.anchor)
             return (
               <span key={`${c.kind}:${JSON.stringify(c.anchor)}`}
-                className={cn('inline-flex h-6 items-center rounded-full border text-xs text-blue-800 dark:text-blue-200',
-                  c.kind === 'appear' ? 'border-transparent bg-blue-50 dark:bg-blue-500/15' : 'border-blue-500 bg-background dark:border-blue-400',
-                  c.kind === 'appear' && sameSelector(checkSelector(c.anchor), shown) && 'ring-2 ring-blue-600')}>
+                className={cn('inline-flex h-6 items-center rounded-full border text-xs text-machine-foreground',
+                  c.kind === 'appear' ? 'border-transparent bg-machine' : 'border-machine-solid bg-background',
+                  c.kind === 'appear' && sameSelector(checkSelector(c.anchor), shown) && 'ring-2 ring-machine-solid')}>
                 {c.kind === 'appear'
                   ? (
                     <button type="button" className="inline-flex h-full items-center gap-1 rounded-l-full pl-2 pr-1" aria-label={copy.showCheck(label)} onClick={() => onShowCheck(c.anchor)}>
-                      <Sparkles aria-hidden className="size-[13px] shrink-0 text-blue-500" />{copy.checkChip(c.kind, label)}
+                      <Sparkles aria-hidden className="size-[13px] shrink-0 text-machine-solid" />{copy.checkChip(c.kind, label)}
                     </button>
                   )
                   // Not on the screen the tap left, so there is nothing to show.
                   : (
                     <span className="inline-flex items-center gap-1 pl-2 pr-1" title={copy.checkGoneTitle(label)}>
-                      <Sparkles aria-hidden className="size-[13px] shrink-0 text-blue-500" />{copy.checkChip(c.kind, label)}
+                      <Sparkles aria-hidden className="size-[13px] shrink-0 text-machine-solid" />{copy.checkChip(c.kind, label)}
                       <span className="sr-only">{copy.addedByTapflow}</span>
                     </span>
                   )}
@@ -1059,7 +1059,7 @@ function EditRow({
             </button>
           )}
           {expected.some(leftOut) && <p className="basis-full text-xs text-muted-foreground">{copy.expectedLeftOut}</p>}
-          {checksWatched && checks.length === 0 && !expected.some((sel) => !leftOut(sel)) && <p className="basis-full text-xs text-amber-700 dark:text-amber-400">{copy.nothingChecked}</p>}
+          {checksWatched && checks.length === 0 && !expected.some((sel) => !leftOut(sel)) && <p className="flex basis-full items-center gap-1.5 text-xs"><span aria-hidden className="size-1.5 shrink-0 rounded-full bg-warning-solid" />{copy.nothingChecked}</p>}
         </div>
       )}
       {(secretName || typed) && (
