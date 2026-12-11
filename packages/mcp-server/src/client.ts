@@ -347,6 +347,12 @@ const BOOT_DEADLINE_MS = 180_000
  * how a guard stops being written.
  */
 const INSTALL_DEADLINE_MS = 120_000
+/**
+ * How long `launch_app` waits for the agent. The same as flow-runner's (`sessionChannel.ts`): on iOS 27 the first
+ * `simctl launch` after a boot alone took 8.6–12.0 s (3/3, Mac mini), and with the agent's own work on top a 15 s wait
+ * refused launches that went on to succeed (seen 3 times in an afternoon of MCP Flow Capture runs).
+ */
+const LAUNCH_DEADLINE_MS = 30_000
 
 /** A run reset's wait: the agent's own budget (60 s) and a reinstall's longest step, as the dashboard's dialog waits. */
 const RUN_RESET_DEADLINE_MS = 150_000
@@ -1595,7 +1601,7 @@ export class TapflowClient {
       (m) =>
         (m['type'] === 'app:launch-done' || m['type'] === 'app:launch-error') &&
         m['requestId'] === requestId,
-      15_000,
+      LAUNCH_DEADLINE_MS,
       sessionId,
     )
     if (msg['type'] === 'app:launch-error') {
