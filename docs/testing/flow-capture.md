@@ -119,7 +119,7 @@ A typing step into a secure text field keeps only a secret's name. Check the oth
 Verify runs the edited flow from the start on the same device, after the same reset, on the same engine as `tapflow flow run` in CI. Each step shows as passed or failed, with how long it took. Open a step to see the expected effect a later run will check.
 
 - A touch that changed nothing on the screen opens with **Nothing on the screen changed after this touch**. If it should have changed something, an overlay you cannot see may be covering the element.
-- A touch that changed the screen but has no check in the file shows **A run does not check what this touch changes**. Match did not see the same change, or you removed its checks in Edit.
+- A touch that changed the screen but has no check in the file shows **A run does not check what this touch changes**. Match did not see the same change, you removed its checks in Edit, or each check would have shown a secret's value.
 - A step where the device could not judge where the touch landed also opens, with the reason ([Where a touch lands](/automation/flows#where-a-touch-lands)).
 - If the flow passes, click **Continue**.
 - If a step fails, it opens to show why. When a tap found nothing, Verify also suggests selectors that would have found the element on that screen. Click **Back to Edit** to fix the flow, or **Export anyway** to export it as it is.

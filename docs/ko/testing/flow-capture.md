@@ -119,7 +119,7 @@ Edit에는 플로우의 단계가 나열됩니다. 단계를 선택하면 사진
 Verify는 같은 기기를 같은 방식으로 초기화한 뒤 편집한 플로우를 처음부터 실행합니다. CI의 `tapflow flow run`과 같은 엔진입니다. 각 단계에는 통과 또는 실패 여부와 소요 시간이 표시됩니다. 단계를 열면 이후 실행에서 확인할 터치 뒤 화면 확인 내용을 볼 수 있습니다.
 
 - 터치 뒤 화면이 바뀌지 않은 단계는 **Nothing on the screen changed after this touch**와 함께 펼쳐집니다. 화면이 바뀌어야 했다면 보이지 않는 오버레이가 요소를 가리고 있을 수 있습니다.
-- 화면을 바꿨지만 파일에 기록될 확인이 없는 터치에는 **A run does not check what this touch changes**가 표시됩니다. Match에서 같은 변화를 보지 못했거나 Edit에서 그 확인을 모두 제거한 경우입니다.
+- 화면을 바꿨지만 파일에 기록될 확인이 없는 터치에는 **A run does not check what this touch changes**가 표시됩니다. Match에서 같은 변화를 보지 못했거나, Edit에서 그 확인을 모두 제거했거나, 확인마다 시크릿 값이 들어 있던 경우입니다.
 - 터치가 어느 요소에 닿았는지 기기가 판단하지 못한 단계도 이유와 함께 펼쳐집니다([탭이 닿는 곳](/ko/automation/flows#where-a-touch-lands)).
 - 플로우를 통과했다면 **Continue**를 클릭하세요.
 - 실패한 단계는 이유와 함께 펼쳐집니다. 탭할 대상을 찾지 못한 경우 Verify에서는 그 화면에서 요소를 찾을 수 있었을 셀렉터도 제안합니다. **Back to Edit**를 클릭해 플로우를 수정하거나 **Export anyway**를 클릭해 그대로 내보내세요.
