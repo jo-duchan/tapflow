@@ -28,7 +28,8 @@ const TOL = 0.01
 
 const identity = (e: UIElement): string => JSON.stringify([e.role, e.identifier ?? '', e.label])
 
-interface Shift { dx: number; dy: number }
+/** How far a group of the same identity moved, and how many elements it holds. */
+interface Shift { dx: number; dy: number; n: number }
 
 /**
  * Elements of the same identity in both reads, paired up: a shift when there are as many of them in both and every
@@ -62,7 +63,7 @@ function compare(before: UIElement[], after: UIElement[]): { shifts: Shift[]; ch
     const dx = b[0]!.frame.x - a[0]!.frame.x
     const dy = b[0]!.frame.y - a[0]!.frame.y
     const together = a.every((e, i) => Math.abs(b[i]!.frame.x - e.frame.x - dx) < TOL && Math.abs(b[i]!.frame.y - e.frame.y - dy) < TOL)
-    if (together) shifts.push({ dx, dy })
+    if (together) shifts.push({ dx, dy, n: a.length })
     else changed.push(...a.map((e) => e.frame), ...b.map((e) => e.frame))
   }
   for (const [k, next] of now) if (!was.has(k)) changed.push(...next.map((e) => e.frame))
@@ -91,16 +92,21 @@ export function progress(before: UIElement[], after: UIElement[], axis: Axis, si
   return 'ambiguous'
 }
 
+/** Whether the content moved on a slant, across and along at once, as no one-axis scroll moves it: more of what travelled
+ *  went both ways than one. Counted by element, so a collapsing header's title sliding up and over while ten rows
+ *  scroll straight is not it (review of #1218). */
+export function movedOnSlant(before: UIElement[], after: UIElement[]): boolean {
+  const { shifts } = compare(before, after)
+  const moved = (s: Shift) => Math.abs(s.dx) >= TOL || Math.abs(s.dy) >= TOL
+  const slanted = (s: Shift) => Math.abs(s.dx) >= TOL && Math.abs(s.dy) >= TOL
+  const count = (keep: (s: Shift) => boolean) => shifts.filter(keep).reduce((n, s) => n + s.n, 0)
+  return count(slanted) > count((s) => moved(s) && !slanted(s))
+}
+
 /**
  * What changed between two reads with no gesture between them: the frames, or undefined when anything travelled (the
  * screen is still settling, and what moved there is the last gesture, not a clock).
  */
-/** Whether something on the screen moved both across and down at once: content panned on a slant, which no one-axis
- *  scroll makes. */
-export function movedOnSlant(before: UIElement[], after: UIElement[]): boolean {
-  return compare(before, after).shifts.some((s) => Math.abs(s.dx) >= TOL && Math.abs(s.dy) >= TOL)
-}
-
 export function selfChange(before: UIElement[], after: UIElement[]): Frame[] | undefined {
   const { shifts, changed } = compare(before, after)
   return shifts.some((s) => Math.abs(s.dx) >= TOL || Math.abs(s.dy) >= TOL) ? undefined : changed

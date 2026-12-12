@@ -1572,6 +1572,21 @@ describe('toFlowSteps', () => {
       expect(flow.steps.map((s) => s.step?.type)).toEqual(['swipe', 'tapOn'])
     })
 
+    // Re-review of #1218: a collapsing header's title slides up and over while the rows scroll straight. One element on a
+    // slant is not the content panned on one.
+    it('takes a scroll for one, though a collapsing title moved on a slant', () => {
+      const [swipe, tap] = new Rec().touch([[0.5, 0.8], [0.5, 0.4]]).touch([[0.5, 0.75]]).steps()
+      const table = el({ role: 'list', frame: { x: 0, y: 0, width: 1, height: 1 } })
+      const items = (first: number, top: number) => Array.from({ length: 12 }, (_, i) => el({ role: 'cell', label: `Item ${first + i}`, frame: { x: 0, y: top + i * 0.1, width: 1, height: 0.1 } }))
+        .filter((e) => e.frame.y < 1 && e.frame.y + e.frame.height > 0)
+      const title = (x: number, y: number) => el({ role: 'text', label: 'Profile', frame: { x, y, width: 0.3, height: 0.05 } })
+      const flow = toFlowSteps([
+        matchStep(swipe!, ctxOf([table, title(0.08, 0.2), ...items(0, 0.3)])),
+        matchStep(tap!, ctxOf([table, title(0.18, 0.04), ...items(4, -0.1)])),
+      ])
+      expect(flow.steps[0]!.step).toMatchObject({ type: 'scroll', direction: 'down' })
+    })
+
     // Review of #1218: a majority read where the old rule fell to the frame had to be a clear one. A row of four filter
     // chips over three cards outnumbers the cards' column by one, and the list was read as sideways.
     it('is read by its frame where neither way holds a clear majority: chips over a column of cards', () => {
@@ -1582,6 +1597,19 @@ describe('toFlowSteps', () => {
       const flow = toFlowSteps([
         matchStep(swipe!, ctxOf([feed, ...chips, card(1, 0.2), card(2, 0.42), card(3, 0.64)])),
         matchStep(tap!, ctxOf([feed, card(2, 0.12), card(3, 0.34), card(4, 0.56), card(5, 0.78)])),
+      ])
+      expect(flow.steps[0]!.step).toMatchObject({ type: 'scroll', direction: 'down' })
+    })
+
+    // Re-review of #1218: the same chips over a longer column of cards, held sideways, where the frame says sideways.
+    it('is vertical for a column of cards under a row of chips, held sideways', () => {
+      const [swipe, tap] = new Rec().touch([[0.5, 0.8], [0.55, 0.35]]).touch([[0.5, 0.6]]).steps()
+      const feed = el({ role: 'list', frame: { x: 0, y: 0.066, width: 1, height: 0.934 } })
+      const chips = ['All', 'New', 'Hot', 'Top'].map((label, i) => el({ role: 'button', label, frame: { x: 0.03 + i * 0.12, y: 0.08, width: 0.1, height: 0.05 } }))
+      const cards = (first: number, top: number) => Array.from({ length: 6 }, (_, i) => el({ role: 'button', label: `Card ${first + i}`, frame: { x: 0.03, y: top + i * 0.14, width: 0.94, height: 0.12 } }))
+      const flow = toFlowSteps([
+        matchStep(swipe!, ctxOf([feed, ...chips, ...cards(0, 0.15)], { screenAspect: 0.46 })),
+        matchStep(tap!, ctxOf([feed, ...cards(3, 0.15)], { screenAspect: 0.46 })),
       ])
       expect(flow.steps[0]!.step).toMatchObject({ type: 'scroll', direction: 'down' })
     })
