@@ -124,9 +124,10 @@ export function parseInfoPlist(plistBuf: Buffer, toXml: (buf: Buffer) => string 
 const ARCHIVE_READ_MAXBUFFER = 256 * 1024 * 1024 // 256 MB
 
 /** The `.app` folder name is read from the archive and handed to `tar`/`unzip` as an argument after the archive path.
- *  A name starting with `-` is read there as an option: GNU tar runs `--checkpoint-action=exec=…`, and Info-ZIP
- *  unzip takes `-x`/`-d` after the archive. `--` closes that for tar; unzip has no `--`, so both finders refuse
- *  such a name too, and no real build is named that way. */
+ *  A name starting with `-` is read there as an option, and two of them run a program: macOS bsdtar's
+ *  `--use-compress-program` and GNU tar's `--checkpoint-action=exec=…` (BusyBox tar has neither). Info-ZIP unzip
+ *  also takes `-x`/`-d` after the archive. `--` closes that for tar; unzip has no `--`, so both finders refuse such
+ *  a name too, and no real build is named that way. */
 function isOptionLike(name: string): boolean {
   return name.startsWith('-')
 }

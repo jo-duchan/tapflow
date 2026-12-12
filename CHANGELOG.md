@@ -42,7 +42,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Security
 
-- **An uploaded iOS build can no longer run commands on a Linux relay** ([GHSA-342w-jf2x-p984](https://github.com/jo-duchan/tapflow/security/advisories/GHSA-342w-jf2x-p984)). The relay reads a `.tar.gz` build's `Info.plist` by passing the `.app` folder's name to `tar`, and GNU `tar` read a name starting with `-` as an option, which can run a command. Anyone allowed to upload builds (Admin, Developer, QA, or a `builds:write` token) could do this. Only a relay on Linux with GNU `tar` was affected: macOS and the official Docker image use a `tar` without that option. The relay now rejects a `.tar.gz` or `.app.zip` whose `.app` folder name starts with `-`, and passes names to `tar` after `--`. Thanks to @qedix for the report.
+- **An uploaded iOS build can no longer run commands on a Linux relay** ([GHSA-342w-jf2x-p984](https://github.com/jo-duchan/tapflow/security/advisories/GHSA-342w-jf2x-p984)). The relay reads a `.tar.gz` build's `Info.plist` by passing the `.app` folder's name to `tar`, and `tar` read a name starting with `-` as an option, which can run a command. Anyone allowed to upload builds (Admin, Developer or QA, or such a user's `builds:write` token) could do this. A relay on macOS or on Linux with GNU `tar` was affected. The official Docker image was not: its BusyBox `tar` has no option that runs a program. The relay now rejects a `.tar.gz` or `.app.zip` whose `.app` folder name starts with `-`, and passes names to `tar` after `--`. Thanks to @qedix for the report.
 
 ## [0.34.0] - 2026-12-09
 

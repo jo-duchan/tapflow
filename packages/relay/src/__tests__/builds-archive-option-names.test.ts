@@ -83,8 +83,9 @@ describe('archive helpers and a .app folder whose name starts with "-"', () => {
     expect(findAppDir(make(dir))).toBe('My-App.app')
   })
 
-  // The output alone cannot show this on macOS: bsdtar fails the bare name and the `./` retry then reads it, while
-  // GNU tar has already acted on the bare name as an option. So the argv is what is checked.
+  // The output alone does not show this: without `--` the bare name fails as an unknown option and the `./` retry
+  // still reads the entry, so the read succeeds either way. A name that is a real option is acted on first, which
+  // is the flaw. So the argv is what is checked.
   it('readTarEntry passes the entry after "--", on every attempt', () => {
     const tar = dashTar(dir)
     vi.mocked(spawnSync).mockClear()
