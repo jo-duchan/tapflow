@@ -250,7 +250,7 @@ A `list_devices` response can also carry values set in the dashboard: `displayNa
 |------|-------------|
 | `list_builds` | List the apps and builds on the relay (where the `buildId` for `install_app` and `launch_app` comes from) |
 | `install_app` | Install a build. Waits up to 2 minutes |
-| `launch_app` | Launch an installed app. Waits up to 15 seconds. Returning does not mean the first screen is up (iOS: the process started; Android: a first frame, which can be a splash), so the AI agent should read the tree next. `arguments` and `env` (iOS only) pass [launch arguments](/automation/flows#launch-arguments). The result's `applied` names the keys the app received, [launch defaults](/reference/configuration#launch-defaults) included |
+| `launch_app` | Launch an installed app. Waits up to 30 seconds. Returning does not mean the first screen is up (iOS: the process started; Android: a first frame, which can be a splash), so the AI agent should read the tree next. `arguments` and `env` (iOS only) pass [launch arguments](/automation/flows#launch-arguments). The result's `applied` names the keys the app received, [launch defaults](/reference/configuration#launch-defaults) included |
 
 ### Flows and runs {#tools-flows}
 

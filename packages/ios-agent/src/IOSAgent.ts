@@ -2180,7 +2180,8 @@ export class IOSAgent implements DeviceAgent, NetworkControlCapability, Posturab
     let timer: ReturnType<typeof setTimeout> | undefined
     const queued = this.clipboardQueue(deviceId, async () => {
       if (abandoned || stop()) throw new PlatformError('the clipboard was busy for the whole reset')
-      await this.simctl.setPasteboard(deviceId, '')
+      // Its tries while the pasteboard service starts stop too, once the step has given up.
+      await this.simctl.setPasteboard(deviceId, '', () => !abandoned && !stop())
     })
     const late = new Promise<never>((_, reject) => {
       timer = setTimeout(() => { abandoned = true; reject(new PlatformError('pasteboard clear timed out')) }, RUN_RESET_PASTEBOARD_TIMEOUT_MS)
