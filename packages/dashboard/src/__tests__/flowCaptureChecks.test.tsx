@@ -40,6 +40,8 @@ function Harness({ from }: { from: CaptureState }) {
   return <EditScreen state={state} dispatch={dispatch} flow={null} renameCheck={() => ({})} onVerify={vi.fn()} onBackToRange={vi.fn()} verifyRef={{ current: null }} />
 }
 const row = (n: number) => screen.getAllByRole('listitem')[n]!
+// The rings a chip's element is drawn with, by position ("left,top"): drawn on their own layer, over the picture.
+const rings = () => [...document.querySelectorAll<HTMLElement>('[data-lit-rings] > [data-lit]')].map((r) => `${r.style.left},${r.style.top}`)
 const pick = (n: number) => fireEvent.click(within(row(n)).getAllByRole('button')[0]!)
 
 describe('Edit, the checks tapflow added', () => {
@@ -85,11 +87,10 @@ describe('Edit, the checks tapflow added', () => {
     pick(1)
     fireEvent.click(within(row(1)).getByRole('button', { name: 'Show “Online” on the screen after this tap, added by tapflow' }))
     expect(screen.getByRole('tab', { name: 'After this tap' })).toHaveAttribute('aria-selected', 'true')
-    expect(screen.getByRole('button', { name: 'Expect “Online”' })).toHaveClass('z-10')
-    expect(screen.getByRole('button', { name: 'Expect “Delivered”' })).not.toHaveClass('z-10')
+    expect(rings()).toEqual(['30%,8%'])
     // Focus moving on to another element ends the showing: no ring passing under the dim (live check of #1419).
     fireEvent.focus(screen.getByRole('button', { name: 'Expect “Delivered”' }))
-    expect(screen.getByRole('button', { name: 'Expect “Online”' })).not.toHaveClass('z-10')
+    expect(rings()).toEqual([])
   })
 
   it('says nothing is checked only when nothing is: a tap that changed nothing, unless the person expects something', () => {
@@ -133,15 +134,13 @@ describe('Edit, the checks tapflow added', () => {
     render(<Harness from={state} />)
     pick(1)
     fireEvent.click(within(row(1)).getByRole('button', { name: 'Show “Alerts” (on) on the screen after this tap, added by tapflow' }))
-    const [first, second] = screen.getAllByRole('button', { name: 'Expect “Alerts”' })
-    expect(first).toHaveClass('z-10')
-    expect(second).not.toHaveClass('z-10')
+    expect(rings()).toEqual(['10%,30%'])
   })
 
   // Bundle ③ (B3): a gone check was on the screen before the tap, so it is shown there; the chip says it is pressed.
   describe('a gone check, on the screen before the tap', () => {
     const goneChip = () => within(row(1)).getByRole('button', { name: /^Show “Send” on the screen before this tap/ })
-    const lit = () => document.querySelectorAll('[aria-hidden] > .outline-\\[3px\\]')
+    const lit = () => document.querySelectorAll<HTMLElement>('[data-lit-rings] > [data-lit]')
 
     it('opens At this tap and shows the element there, and hides it when pressed again', () => {
       render(<Harness from={editOf(sendSaw)} />)
@@ -209,23 +208,91 @@ describe('Edit, the checks tapflow added', () => {
     })
   })
 
-  // Bundle ③ (D2): the shown element read as focus, all in one blue. Hover, focus and picking use the system's ring; the
-  // shown element the same ring, thicker, with the rest dimmed; a pressed chip the system's ring too. No blue anywhere.
-  it('draws hover, focus, picking and the shown element in the system\'s ring, never blue', () => {
+  // Bundle ③ (D2): the shown element read as focus, all in one blue. Every ring on the picture is now the focus ring's
+  // colour and width (2px); the shown element is set apart by the dim. A pressed chip takes the system's ring. No blue.
+  it('draws hover, focus, picking and the shown element in the system\'s 2px ring, never blue', () => {
+    render(<Harness from={editOf(sendSaw)} />)
+    pick(1)
+    fireEvent.mouseDown(screen.getByRole('tab', { name: 'After this tap' }))
+    const other = () => screen.getByRole('button', { name: 'Expect “Delivered”' })
+    expect(other().className).toMatch(/hover:outline-2 hover:outline-ring hover:outline-offset-2/)
+    expect(other().className).toMatch(/focus-visible:outline-2 focus-visible:outline-ring/)
+    fireEvent.click(within(row(1)).getByRole('button', { name: /^Show “Online” on the screen after this tap/ }))
+    const ring = document.querySelector<HTMLElement>('[data-lit-rings] > [data-lit]')!
+    // An outline, so the gap between element and ring stays empty rather than a white band over the app.
+    expect(ring.className).toMatch(/outline-2 outline-ring outline-offset-2/)
+    expect(ring.className).not.toMatch(/outline-\[3px\]|ring-offset-background/)
+    // While an element is shown no other one takes a hover ring: it would be a second, dimmed ring beside it.
+    expect(other().className).not.toMatch(/hover:outline/)
+    expect(other().className).toMatch(/focus-visible:outline-2/)
+    const chip = within(row(1)).getByRole('button', { name: /^Show “Online”/ }).parentElement!
+    expect(chip.className).toMatch(/ring-2 ring-ring/)
+    for (const e of [ring, other(), chip]) expect(e.className).not.toMatch(/blue|machine-solid/)
+  })
+
+  // Live check of bundle ③: a ring at the screen's edge was cut off with the picture.
+  it('draws the shown element\'s ring outside the layer that clips the dim', () => {
     render(<Harness from={editOf(sendSaw)} />)
     pick(1)
     fireEvent.click(within(row(1)).getByRole('button', { name: /^Show “Online” on the screen after this tap/ }))
-    const shown = screen.getByRole('button', { name: 'Expect “Online”' })
-    const other = screen.getByRole('button', { name: 'Expect “Delivered”' })
-    // An outline on the picture, so the gap between element and ring stays empty rather than a white band over the app.
-    expect(shown.className).toMatch(/outline-\[3px\] outline-ring outline-offset-2/)
-    expect(other.className).toMatch(/hover:outline-2 hover:outline-ring hover:outline-offset-2/)
-    expect(other.className).toMatch(/focus-visible:outline-2 focus-visible:outline-ring/)
-    expect(shown.className).not.toMatch(/ring-offset-background/)
-    // Nor does hovering the shown element thin its outline to the hover one.
-    expect(shown.className).not.toMatch(/hover:outline-2/)
-    const chip = within(row(1)).getByRole('button', { name: /^Show “Online”/ }).parentElement!
-    expect(chip.className).toMatch(/ring-2 ring-ring/)
-    for (const e of [shown, other, chip]) expect(e.className).not.toMatch(/blue|machine-solid/)
+    const layer = document.querySelector<HTMLElement>('[data-lit-rings]')!
+    for (let at: HTMLElement | null = layer; at && at !== document.body; at = at.parentElement) expect(at.className).not.toMatch(/overflow-hidden/)
+    const dim = document.querySelector<HTMLElement>('[class*="shadow-[0_0_0_9999px"]')!
+    expect(dim.parentElement!.className).toMatch(/overflow-hidden/)
+  })
+
+  // Live check of bundle ③: a check on a large area with no label (a zoom surface) pressed its chip and drew nothing.
+  it('shows an element no one can pick, and says so when the screen after the tap does not hold it', () => {
+    const zoom = el('', { identifier: 'zoom', frame: { x: 0.05, y: 0.2, width: 0.9, height: 0.7 } })
+    const state = reduce(editOf({ appear: [{ id: 'zoom' }, { id: 'gone-already' }] }), { type: 'step-after', index: 1, after: { tree: [zoom], screenshot: 'blob:after' } })
+    render(<Harness from={state} />)
+    pick(1)
+    fireEvent.click(within(row(1)).getByRole('button', { name: /^Show “zoom”/ }))
+    expect(rings()).toEqual(['5%,20%'])
+    expect(screen.queryByText('Not found on this screen.')).toBeNull()
+    fireEvent.click(within(row(1)).getByRole('button', { name: /^Show “gone-already”/ }))
+    expect(rings()).toEqual([])
+    expect(screen.getByText('Not found on this screen.')).toBeInTheDocument()
+  })
+
+  // Live check of bundle ③: the shown element and a picked one were ringed at once.
+  describe('one thing on the picture at a time', () => {
+    const offer = () => screen.queryByRole('group', { name: /^Expect “Delivered”/ })
+    const showOnline = () => fireEvent.click(within(row(1)).getByRole('button', { name: /^Show “Online” on the screen after this tap/ }))
+
+    it('picking an element ends the showing, and showing one takes the offer away', () => {
+      render(<Harness from={editOf(sendSaw)} />)
+      pick(1)
+      showOnline()
+      fireEvent.click(screen.getByRole('button', { name: 'Expect “Delivered”' }))
+      expect(rings()).toEqual([])
+      expect(offer()).not.toBeNull()
+      showOnline()
+      expect(offer()).toBeNull()
+      expect(rings()).toEqual(['30%,8%'])
+    })
+
+    it('a press outside the pictures takes both away, but not a press on a chip, which hides by its own click', () => {
+      render(<Harness from={editOf(sendSaw)} />)
+      pick(1)
+      fireEvent.mouseDown(screen.getByRole('tab', { name: 'After this tap' }))
+      fireEvent.click(screen.getByRole('button', { name: 'Expect “Delivered”' }))
+      fireEvent.pointerDown(document.body)
+      expect(offer()).toBeNull()
+      showOnline()
+      fireEvent.pointerDown(document.body)
+      expect(rings()).toEqual([])
+      // The shown chip pressed again: its press is not a press outside, and its click hides.
+      showOnline()
+      const chip = within(row(1)).getByRole('button', { name: /^Show “Online” on the screen after this tap/ })
+      fireEvent.pointerDown(chip)
+      expect(rings()).toEqual(['30%,8%'])
+      fireEvent.click(chip)
+      expect(rings()).toEqual([])
+      // A press on the picture itself keeps what is shown.
+      showOnline()
+      fireEvent.pointerDown(screen.getByRole('img', { name: /^The screen after/ }))
+      expect(rings()).toEqual(['30%,8%'])
+    })
   })
 })

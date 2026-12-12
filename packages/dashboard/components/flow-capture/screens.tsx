@@ -787,6 +787,19 @@ export function EditScreen({ state, dispatch, flow, renameCheck, onVerify, onBac
     setShown(null)
   }
   const after = expectable(steps[selected], state.after[selected])
+  // A press outside the pictures and the chips ends the showing, as one outside the offer takes it away. A chip is left
+  // out: pressing the shown one again hides it, and a press that hid it first would have the click show it again.
+  const pictures = useRef<HTMLDivElement>(null)
+  useEffect(() => {
+    if (!shown) return
+    const away = (ev: PointerEvent) => {
+      const at = ev.target as Element
+      if (pictures.current?.contains(at) || at.closest?.('[data-show-chip]')) return
+      setShown(null)
+    }
+    document.addEventListener('pointerdown', away)
+    return () => document.removeEventListener('pointerdown', away)
+  }, [shown])
   // A chip shows its element on one of the two pictures; pressed again, it hides it.
   const showOn = (where: 'at' | 'after', sel: Shown) => {
     setShowYaml(false)
@@ -839,7 +852,7 @@ export function EditScreen({ state, dispatch, flow, renameCheck, onVerify, onBac
               // Tabs to the picture's left edge rather than centred: a picture's width follows the device and its turn, so
               // a centred switch sits nowhere in particular. Every step has them, After off where there is nothing after,
               // so the picture keeps one size from step to step (`--picture-tap`, the room the tabs and hint take).
-              <Tabs value={after ? view : 'at'} onValueChange={(v) => { setView(v as 'at' | 'after'); setShown(null) }}
+              <Tabs ref={pictures} value={after ? view : 'at'} onValueChange={(v) => { setView(v as 'at' | 'after'); setShown(null) }}
                 className="flex max-h-full flex-col items-start gap-4 [--picture-tap:calc(var(--picture-max,60vh)-5rem)]">
                 <TabsList variant="line" aria-label={copy.momentLabel}>
                   <TabsTrigger value="at">{copy.atThisTap}</TabsTrigger>
@@ -1035,7 +1048,7 @@ function EditRow({
           {expected.map((sel, n) => (
             // Kept in the list, struck out, rather than hidden: Keep as text brings it back, and removal is by its place.
             <span key={JSON.stringify(sel)} className={cn('inline-flex h-6 items-center rounded-full border border-transparent bg-secondary text-xs text-secondary-foreground', view === 'after' && sameSelector(sel, shown) && PRESSED, leftOut(sel) && 'text-muted-foreground line-through')}>
-              <button type="button" data-expected-chip className="focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring h-full rounded-l-full pl-2 pr-1" aria-pressed={view === 'after' && sameSelector(sel, shown)} aria-label={leftOut(sel) ? copy.expectedLeftOutLabel(sel.label ?? sel.id ?? '') : copy.showExpected(sel.label ?? sel.id ?? '')} onClick={() => onShowExpected(sel)}>
+              <button type="button" data-expected-chip data-show-chip className="focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring h-full rounded-l-full pl-2 pr-1" aria-pressed={view === 'after' && sameSelector(sel, shown)} aria-label={leftOut(sel) ? copy.expectedLeftOutLabel(sel.label ?? sel.id ?? '') : copy.showExpected(sel.label ?? sel.id ?? '')} onClick={() => onShowExpected(sel)}>
                 {copy.expectedChip(sel.label ?? sel.id ?? '')}
               </button>
               <button type="button" className="focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring grid size-5 place-items-center rounded-full text-muted-foreground hover:bg-foreground/10" aria-label={copy.removeExpected(sel.label ?? sel.id ?? '')} onClick={() => onRemoveExpected(n)}>×</button>
@@ -1055,7 +1068,7 @@ function EditRow({
                   pressed && PRESSED)}>
                 {/* A gone one was on the screen before the tap: it is shown there (bundle ③). */}
                 <button type="button" className="focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring inline-flex h-full items-center gap-1 rounded-l-full pl-2 pr-1"
-                  aria-pressed={pressed} aria-label={c.kind === 'gone' ? copy.showGoneCheck(label) : copy.showCheck(label)} onClick={() => onShowCheck(c.anchor, c.kind)}>
+                  data-show-chip aria-pressed={pressed} aria-label={c.kind === 'gone' ? copy.showGoneCheck(label) : copy.showCheck(label)} onClick={() => onShowCheck(c.anchor, c.kind)}>
                   <Sparkles aria-hidden className="size-[13px] shrink-0 text-machine-solid" />{copy.checkChip(c.kind, label)}
                 </button>
                 <button type="button" data-check-remove className="focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring grid size-5 place-items-center rounded-full text-muted-foreground hover:bg-foreground/10" aria-label={copy.removeCheck(c.kind, label)} onClick={() => onRemoveCheck(c, n)}>×</button>
@@ -1155,30 +1168,40 @@ function StepPicture({ src, step, fill = false, lit }: {
     <div className={cn('relative max-h-full rounded-lg border', fill ? 'self-center' : 'self-start')}>
       <img src={src} alt={capturedStepLabel(step)} onLoad={(e) => setUpright(e.currentTarget.naturalHeight >= e.currentTarget.naturalWidth)}
         className={cn('block w-auto max-w-full rounded-md', filled ? 'h-[var(--picture-max,60vh)] bg-muted' : fill ? 'h-auto max-h-[var(--picture-max,60vh)]' : 'max-h-[var(--picture-tap,var(--picture-max,60vh))]')} />
-      {lit && lit.length > 0 && (
-        // Clipped to the picture, unlike the touch mark: the dim around the shown element stops at the screen's edge.
-        <div aria-hidden className="pointer-events-none absolute inset-0 overflow-hidden rounded-md">
-          {lit.map((e, i) => (
-            <div key={i} className={cn('absolute rounded-sm', LIT)}
-              style={{ left: `${e.frame.x * 100}%`, top: `${e.frame.y * 100}%`, width: `${e.frame.width * 100}%`, height: `${e.frame.height * 100}%` }} />
-          ))}
-        </div>
-      )}
+      {lit && <LitLayer elements={lit} />}
       {mark && <TouchMarksLayer tone="machine" still={mark} place={(x, y) => ({ left: x, top: y })} />}
     </div>
   )
 }
 
-/** The element a chip shows on a picture: the design system's ring colour, thicker, with the rest of the screen dimmed — the
- *  dim is what sets it apart from hover and focus, which share the ring (bundle ③, D2). Not blue: blue is what tapflow added,
- *  amber a difference Match found, red an error.
+/** Every ring on a picture — hover, focus, the picked element, the element a chip shows — is the focus ring's colour and
+ *  width (bundle ③, D2). Not blue: blue is what tapflow added, amber a difference Match found, red an error. The shown
+ *  element is set apart by the dim around it, not by a thicker ring.
  *
  *  An outline, not Tailwind's `ring`: on a picture the gap between element and ring must stay empty, and `ring` paints its
  *  offset with a colour over a solid ring beneath it, so a transparent offset turns into a thick solid ring instead. */
-const LIT = 'z-10 outline outline-[3px] outline-ring outline-offset-2 shadow-[0_0_0_9999px_hsl(var(--background)/0.55)]'
-/** Hover, focus and the picked element on a picture: the focus ring's colour and width, its gap empty (see `LIT`). */
-const ON_PICTURE = 'outline outline-2 outline-ring outline-offset-2'
-const HOVER_FOCUS = 'hover:outline hover:outline-2 hover:outline-ring hover:outline-offset-2 focus-visible:outline focus-visible:outline-2 focus-visible:outline-ring focus-visible:outline-offset-2'
+const RING = 'outline outline-2 outline-ring outline-offset-2'
+const HOVER = 'hover:outline hover:outline-2 hover:outline-ring hover:outline-offset-2'
+const FOCUS = 'focus-visible:outline focus-visible:outline-2 focus-visible:outline-ring focus-visible:outline-offset-2'
+const DIM = 'shadow-[0_0_0_9999px_hsl(var(--background)/0.55)]'
+
+/** What a chip shows on a picture: the rest of the screen dimmed, clipped to it, and each element's ring on a layer above
+ *  that is not clipped, so an element at the screen's edge keeps its whole ring. The element need not be one a person can
+ *  pick: a check can name a large area with no label (a zoom surface). */
+function LitLayer({ elements }: { elements: readonly UIElement[] }) {
+  if (elements.length === 0) return null
+  const place = (e: UIElement) => ({ left: `${e.frame.x * 100}%`, top: `${e.frame.y * 100}%`, width: `${e.frame.width * 100}%`, height: `${e.frame.height * 100}%` })
+  return (
+    <>
+      <div aria-hidden className="pointer-events-none absolute inset-0 overflow-hidden rounded-[inherit]">
+        {elements.map((e, i) => <div key={i} className={cn('absolute rounded-sm', DIM)} style={place(e)} />)}
+      </div>
+      <div aria-hidden data-lit-rings className="pointer-events-none absolute inset-0 z-10">
+        {elements.map((e, i) => <div key={i} data-lit className={cn('absolute rounded-sm', RING)} style={place(e)} />)}
+      </div>
+    </>
+  )
+}
 /** A chip whose element is shown: pressed, in the system's ring. */
 const PRESSED = 'ring-2 ring-ring ring-offset-2 ring-offset-background'
 
@@ -1241,11 +1264,25 @@ function AfterPicture({ step, after, before, secrets, shown, expected, onAdd, on
   const [picked, setPicked] = useState<number | null>(null)
   const hintId = useId()
   const pct = (n: number) => `${n * 100}%`
-  const lit = shown ? new Set(shownOn(after.tree, after.interfaceTurn, shown)) : null
+  const lit = shown ? shownOn(after.tree, after.interfaceTurn, shown) : null
   const element = picked !== null ? after.tree[picked] : undefined
   const verdict = element ? expectedFor(element, { secrets, ...(before ? { before } : {}) }) : null
   const already = verdict && 'selector' in verdict && expected.some((s) => sameSelector(s, verdict.selector))
   const root = useRef<HTMLDivElement>(null)
+  // One thing on the picture at a time: a chip showing its element takes the offer away, as picking ends the showing.
+  // Adjusted while rendering, not in an effect, so the offer never paints beside the newly shown element.
+  const [seen, setSeen] = useState(shown)
+  if (seen !== shown) {
+    setSeen(shown)
+    if (shown) setPicked(null)
+  }
+  // A press outside the picture and its offer takes the offer away, as Escape does.
+  useEffect(() => {
+    if (picked === null) return
+    const away = (ev: PointerEvent) => { if (!root.current?.contains(ev.target as Node)) setPicked(null) }
+    document.addEventListener('pointerdown', away)
+    return () => document.removeEventListener('pointerdown', away)
+  }, [picked])
   // Escape takes the offer away and leaves focus on the element it was about, never on the page.
   const dismiss = () => {
     root.current?.querySelector<HTMLButtonElement>(`[data-pick="${picked}"]`)?.focus()
@@ -1254,19 +1291,22 @@ function AfterPicture({ step, after, before, secrets, shown, expected, onAdd, on
   return (
     <div ref={root} className="relative self-start" data-escape-local={picked !== null ? '' : undefined}
       onKeyDown={(ev) => { if (ev.key === 'Escape' && picked !== null) dismiss() }}>
-      <div className="relative overflow-hidden rounded-lg border">
-        <img src={after.screenshot} alt={copy.afterAlt(step)} className="block max-h-[var(--picture-tap,var(--picture-max,60vh))] w-auto max-w-full" />
+      {/* Not clipped, as the picture at the tap is not: a ring at the screen's edge is drawn past it. LitLayer clips the dim. */}
+      <div className="relative rounded-lg border">
+        <img src={after.screenshot} alt={copy.afterAlt(step)} className="block max-h-[var(--picture-tap,var(--picture-max,60vh))] w-auto max-w-full rounded-md" />
         {pickable(after.tree).map(({ e, i }) => (
           <button key={i} type="button" data-pick={i} aria-label={copy.pickElement(e.label)} aria-describedby={hintId}
-            // The shown element takes LIT alone: a hover variant would win over its 3px outline and thin it under the mouse.
-            className={cn('absolute rounded-sm', lit?.has(e) ? LIT : cn(HOVER_FOCUS, picked === i && ON_PICTURE))}
+            // No hover ring while an element is shown: it would be a second ring, dimmed, beside the shown one.
+            className={cn('absolute rounded-sm', !lit && HOVER, FOCUS, picked === i && RING)}
             style={{ left: pct(e.frame.x), top: pct(e.frame.y), width: pct(e.frame.width), height: pct(e.frame.height) }}
             // Tab moved through the dimmed elements with the shown one still lit, its ring passing under the dim.
-            onFocus={() => { if (lit && !lit.has(e)) onUnshow() }}
-            onClick={() => setPicked(i)} />
+            onFocus={() => { if (lit && !lit.includes(e)) onUnshow() }}
+            onClick={() => { setPicked(i); if (lit) onUnshow() }} />
         ))}
+        {lit && <LitLayer elements={lit} />}
       </div>
       <p id={hintId} className="mt-2 text-xs text-muted-foreground">{copy.afterLead(step)} {copy.afterHint}</p>
+      {lit?.length === 0 && <p className="mt-1 text-xs text-muted-foreground">{copy.shownNotFound}</p>}
       {element && verdict && (
         <div role="group" aria-label={copy.expectTitle(element.label)} className="absolute left-1 z-20 w-80 max-w-[calc(100%-0.5rem)] rounded-lg border bg-popover p-3 text-popover-foreground shadow-lg"
           style={{ top: pct(Math.min(element.frame.y + element.frame.height, 0.8)) }}>

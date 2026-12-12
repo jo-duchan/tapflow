@@ -28,6 +28,8 @@ const edit: CaptureState = reduce(
   { type: 'step-after', index: 1, after: afterScreen },
 )
 const total = { id: 'cart.total', label: 'Total ₩32,000', exact: true as const }
+// The rings a shown element is drawn with, by position ("left,top"): drawn on their own layer, over the picture.
+const rings = () => [...document.querySelectorAll<HTMLElement>('[data-lit-rings] > [data-lit]')].map((r) => `${r.style.left},${r.style.top}`)
 
 describe('what the flow gets', () => {
   it('writes an expected element as an exact assertVisible right after its tap, and drops the last verification', () => {
@@ -131,10 +133,10 @@ describe('Edit, a tap and the screen it left', () => {
     fireEvent.click(within(row(1)).getByRole('button', { name: 'Show “Total ₩32,000” on the screen after this tap' }))
     pick(1)
     expect(screen.getByRole('tab', { name: 'After this tap' })).toHaveAttribute('aria-selected', 'true')
-    expect(screen.getByRole('button', { name: 'Expect “Total ₩32,000”' })).toHaveClass('z-10')
+    expect(rings()).toEqual(['10%,40%'])
     fireEvent.mouseDown(screen.getByRole('tab', { name: 'At this tap' }))
     fireEvent.mouseDown(screen.getByRole('tab', { name: 'After this tap' }))
-    expect(screen.getByRole('button', { name: 'Expect “Total ₩32,000”' })).not.toHaveClass('z-10')
+    expect(rings()).toEqual([])
   })
 
   it('uses line tabs, whose press moves the label and not the underline', () => {
@@ -162,10 +164,9 @@ describe('Edit, a tap and the screen it left', () => {
     fireEvent.click(within(row(1)).getByRole('button', { name: 'Show “Total ₩32,000” on the screen after this tap' }))
     expect(screen.getByRole('tab', { name: 'After this tap' })).toHaveAttribute('aria-selected', 'true')
     // Design review: + Add leaves the element shown, so the whole screen can be picked from again.
-    expect(screen.getByRole('button', { name: 'Expect “Order complete”' })).not.toHaveClass('z-10')
-    expect(screen.getByRole('button', { name: 'Expect “Total ₩32,000”' })).toHaveClass('z-10')
+    expect(rings()).toEqual(['10%,40%'])
     fireEvent.click(within(row(1)).getByRole('button', { name: 'Add what this tap should bring' }))
-    expect(screen.getByRole('button', { name: 'Expect “Total ₩32,000”' })).not.toHaveClass('z-10')
+    expect(rings()).toEqual([])
   })
 
   // Review of 1b-3c: the control pressed goes away; focus must not fall to the page.
