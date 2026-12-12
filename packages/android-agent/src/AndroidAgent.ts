@@ -4151,10 +4151,15 @@ export class AndroidAgent implements DeviceAgent, NetworkControlCapability {
       const CLIP: Record<string, string> = { KeyC: 'KEYCODE_COPY', KeyV: 'KEYCODE_PASTE', KeyX: 'KEYCODE_CUT' }
       if ((mods & 0x06) === 0 && Object.hasOwn(CLIP, code)) return this.dispatchKey(() => this.adb.sendKeyEvent(serial, CLIP[code]))
       // Any other chord is held as asked, Alt included (#1126): it used to be refused, or Alt dropped and the bare
-      // character typed. Never the raw character: Ctrl+S typing "s" is the lie this answer exists to avoid.
-      return this.pressTogether(serial, [...held, keycode])
+      // character typed. Never the raw character: Ctrl+S typing "s" is the lie this answer exists to avoid. A keypad
+      // digit or point is held as the digit or period: with Num Lock off its own key code is a caret key, and
+      // Ctrl+NUMPAD_DOT would delete the next word.
+      const chordKey = code === 'NumpadDecimal' ? '56' : code.startsWith('Numpad') ? String(7 + Number(code.slice(6))) : keycode
+      return this.pressTogether(serial, [...held, chordKey])
     }
-    if (held.length === 0) return this.dispatchKey(() => this.adb.sendKeyEvent(serial, keycode))
+    // Shift+Space is a space, pressed bare on every version: Gboard takes the held combination as its language switch
+    // (the Caps Lock path above relies on exactly that), so a capital typed with Shift still down would change language.
+    if (held.length === 0 || (mods === 0x02 && code === 'Space')) return this.dispatchKey(() => this.adb.sendKeyEvent(serial, keycode))
     let pressed = false
     const outcome = await this.dispatchKey(async () => {
       pressed = await this.adb.sendKeyCombination(serial, [...held, keycode])

@@ -3728,15 +3728,16 @@ describe('AndroidAgent', () => {
         expect(keyEvSpy).not.toHaveBeenCalled()
       })
 
-      // A modifier changes only what a caret key means. Shift+Space is still a space, so where the
-      // device cannot hold Shift it is pressed bare, as it always was — not dropped with an error.
-      it('presses a non-caret key bare where the device cannot hold a modifier (Shift+Space)', async () => {
-        vi.spyOn(adb, 'sendKeyCombination').mockResolvedValue(false)
+      // Shift+Space is a space. Held together, Gboard switches language on Android 13+ (the Caps Lock path relies on it),
+      // so it is pressed bare on every version and the combination is never tried.
+      it('presses Shift+Space as a bare space, never as the language-switching combination', async () => {
+        const combo = vi.spyOn(adb, 'sendKeyCombination').mockResolvedValue(true)
         const keyEvSpy = vi.spyOn(adb, 'sendKeyEvent')
         const acked = waitForType(browser, 'input:done')
         inject({ type: 'input:key', requestId: 'rq-in6h', payload: { code: 'Space', modifiers: 0x02 } })
         expect((await acked).requestId).toBe('rq-in6h')
         expect(keyEvSpy).toHaveBeenCalledWith('emulator-5554', '62')
+        expect(combo).not.toHaveBeenCalled()
       })
 
       // Cmd+Enter was always the bare Enter that submits a field; Ctrl+Enter may not be.
@@ -4245,7 +4246,8 @@ describe('AndroidAgent', () => {
         ['Ctrl+1', 'Digit1', 0x01, ['113', '8']],
         ['Ctrl+/', 'Slash', 0x01, ['113', '76']],
         ['right Ctrl+S', 'KeyS', 0x10, ['113', '47']],
-        ['Ctrl+Numpad1', 'Numpad1', 0x01, ['113', '145']],
+        ['Ctrl+Numpad1 (as Ctrl+1: Num Lock is off)', 'Numpad1', 0x01, ['113', '8']],
+        ['Cmd+NumpadDecimal (as Ctrl+period, not Ctrl+Delete)', 'NumpadDecimal', 0x08, ['113', '56']],
       ] as const)('holds %s as asked, and types no character', async (_name, code, modifiers, keys) => {
         const combo = vi.spyOn(adb, 'sendKeyCombination').mockResolvedValue(true)
         const sendInput = vi.spyOn(adb, 'sendInput')

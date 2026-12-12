@@ -1,6 +1,7 @@
 import type { ChromePayload } from '@tapflowio/protocol'
 import { buttonAvailability } from '@tapflowio/protocol/buttons'
 import type { Flow } from './schema.js'
+import { DeviceLacksError } from './errors.js'
 import { InputRefusedError } from './sessionErrors.js'
 
 /** A `pressButton` the device cannot press. `byDevice` when it took the device's own chrome to know. */
@@ -52,6 +53,9 @@ export const SELECT_ALL_REFUSED = 'this device cannot select what a field holds,
 /** Whether a select-all was refused because the device cannot press it: `unsupported` from an agent before #1126,
  *  `device-lacks` from one after, either as the refusal itself or as the `DeviceLacksError` a driver made of it. */
 export function selectAllRefused(e: unknown): boolean {
+  // The MCP server's driver makes `device-lacks` a DeviceLacksError over the client's plain error, with no refusal to
+  // unwrap. Only the select-all press reaches here, so any DeviceLacksError is that press refused.
+  if (e instanceof DeviceLacksError) return true
   const refusal = e instanceof Error && !(e instanceof InputRefusedError) && e.cause instanceof InputRefusedError ? e.cause : e
   return refusal instanceof InputRefusedError && (refusal.reason === 'unsupported' || refusal.reason === 'device-lacks')
 }

@@ -372,6 +372,17 @@ describe('run_flow — a button the device lacks', () => {
     expect((client as unknown as { pressButton: ReturnType<typeof vi.fn> }).pressButton).not.toHaveBeenCalled()
   })
 
+  // #1126: the MCP driver makes `device-lacks` a DeviceLacksError over a plain error; the step still says why replace
+  // cannot run, as the CLI does, rather than naming a key the flow never wrote.
+  it('fails inputText with replace as select-all refused where the device cannot hold Ctrl+A', async () => {
+    const client = fakeClient([])
+    onPlatform(client, 'android')
+    vi.mocked(client.pressKey).mockRejectedValue(new Error('Input was refused (device-lacks) — this device cannot press that key or combination'))
+    const res = await runFlowHandler(client)({ sessionId: 's1', flow: 'steps:\n  - inputText: { text: "x", replace: true }\n' })
+    expect(JSON.parse(text(res))).toMatchObject({ status: 'failed', failureKind: 'environment', failureMessage: expect.stringMatching(/cannot select what a field holds/) })
+    expect(client.typeText).not.toHaveBeenCalled()
+  })
+
   it('runs unchecked when the listing does not name the session\'s platform', async () => {
     const client = fakeClient([])
     ;(client as unknown as { pressButton: () => Promise<void> }).pressButton = vi.fn(async () => {})
