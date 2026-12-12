@@ -1670,6 +1670,18 @@ describe('matchRange with the app\'s touch reports', () => {
     expect(onAfter.mock.calls.map((c) => c[0])).toEqual([2, 3])
   })
 
+  // #1218's E2E: a label search matched in part stopped on "Row 20" for "Row 2". Match searches by what the export's
+  // `scroll { until }` writes (`exactUntil`), so Match and Verify stop on the same screen.
+  it('searches for an element on the screen by its exact label, as the exported scroll does', async () => {
+    screen.elements = [orders]
+    ran.answers = [{ status: 'failed', failureKind: 'product' }]
+    const lease = new PauseLease(ctap)
+    await matchRange(ctap, channel, lease, [launchStep, tapStep, tapStep, swipeUp, named], { start: 0, end: 5 }, null, compareHooks().h)
+    await lease.stop()
+    const search = ran.flows[1]!.steps[0] as { type: string; until?: unknown }
+    expect(search).toMatchObject({ type: 'scroll', until: { label: 'New Orders', exact: true } })
+  })
+
   // Review of P2b: the engine takes no signal, and a scroll search ran on for up to 30 s after Stop.
   it('stops the engine at its next touch when Stop is pressed during a named tap', async () => {
     screen.elements = [orders]

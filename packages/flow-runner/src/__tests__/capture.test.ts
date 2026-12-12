@@ -1350,7 +1350,7 @@ describe('toFlowSteps', () => {
     const [swipe, tap] = new Rec().touch([[0.5, 0.8], [0.5, 0.3]]).touch([[0.5, 0.55]]).steps()
     const flow = toFlowSteps([matchStep(swipe!, ctxOf(list(8))), matchStep(tap!, ctxOf(scrolledTo30))])
     expect(flow.steps.map((s) => s.step)).toEqual([
-      { type: 'scroll', direction: 'down', until: { text: 'Item 30' } },
+      { type: 'scroll', direction: 'down', until: { label: 'Item 30', exact: true } },
       { type: 'tapOn', selector: { text: 'Item 30' } },
     ])
     expect(flow.steps[0]!.auto).toBe(true)
@@ -1684,6 +1684,19 @@ describe('toFlowSteps', () => {
     expect(flow.steps.map((s) => s.step?.type)).toEqual(['swipe', 'tapOn'])
   })
 
+  // Design review of the exact search: rows whose labels contain the tapped one's ("Item 30" for "Item 3") made the
+  // element read as already there, so the swipe was kept and replayed at a length nothing reproduces.
+  it('does not take a label that contains the tapped one as the element already in view', () => {
+    // A fling past a whole screen: nothing in common, so the swipe counts as a scroll by beginning inside the list.
+    const page = el({ role: 'list', frame: { x: 0, y: 0, width: 1, height: 1 } })
+    const rows = (from: number) => Array.from({ length: 6 }, (_, i) => el({ role: 'cell', label: `Item ${from + i}`, frame: { x: 0, y: 0.1 + i * 0.1, width: 1, height: 0.1 } }))
+    // The tap's screen holds no label containing "Item 3", so its name stays the plain text.
+    const [swipe, tap] = new Rec().touch([[0.5, 0.3], [0.5, 0.8]]).touch([[0.5, 0.35]]).steps()
+    const flow = toFlowSteps([matchStep(swipe!, ctxOf([page, ...rows(30)])), matchStep(tap!, ctxOf([page, ...rows(1)]))])
+    expect(flow.steps[1]!.step).toEqual({ type: 'tapOn', selector: { text: 'Item 3' } })
+    expect(flow.steps[0]!.step).toEqual({ type: 'scroll', direction: 'up', until: { label: 'Item 3', exact: true } })
+  })
+
   it('keeps a swipe whose tapped element was on screen already: a pager, not a scroll', () => {
     const cont = el({ label: 'Continue', frame: { x: 0.3, y: 0.85, width: 0.4, height: 0.08 } })
     const [swipe, tap] = new Rec().touch([[0.8, 0.5], [0.2, 0.5]]).touch([[0.5, 0.89]]).steps()
@@ -1695,7 +1708,7 @@ describe('toFlowSteps', () => {
   it('takes a swipe that leans, as one made with a mouse does, as the scroll it was', () => {
     const [swipe, tap] = new Rec().touch([[0.225, 0.724], [0.41, 0.286]]).touch([[0.5, 0.55]]).steps()
     const flow = toFlowSteps([matchStep(swipe!, ctxOf(list(8))), matchStep(tap!, ctxOf(scrolledTo30))])
-    expect(flow.steps[0]!.step).toEqual({ type: 'scroll', direction: 'down', until: { text: 'Item 30' } })
+    expect(flow.steps[0]!.step).toEqual({ type: 'scroll', direction: 'down', until: { label: 'Item 30', exact: true } })
   })
 
   // #1218: on a sideways screen a swipe 0.2 across and 0.3 up went further across in pixels. Across a vertical list it
@@ -1726,7 +1739,7 @@ describe('toFlowSteps', () => {
         { state: 'reachable' as const, point: [0.5, 0.95] as [number, number], atCentre: true, frame: bar.frame },
       ]
       const flow = toFlowSteps([matchStep(swipe!, ctxOf([...list(3), under, bar], { reach })), matchStep(tap!, ctxOf([row13]))])
-      expect(flow.steps[0]!.step).toEqual({ type: 'scroll', direction: 'down', until: { text: 'Row 13' } })
+      expect(flow.steps[0]!.step).toEqual({ type: 'scroll', direction: 'down', until: { label: 'Row 13', exact: true } })
     })
 
     it('stays a swipe where the device cannot judge, as the tree alone said before', () => {
@@ -1740,7 +1753,7 @@ describe('toFlowSteps', () => {
       const [swipe, tap] = steps()
       const cut = el({ role: 'cell', label: 'Row 13', frame: { x: 0, y: 0.97, width: 1, height: 0.06 } })
       const flow = toFlowSteps([matchStep(swipe!, ctxOf([...list(3), cut])), matchStep(tap!, ctxOf([row13]))])
-      expect(flow.steps[0]!.step).toEqual({ type: 'scroll', direction: 'down', until: { text: 'Row 13' } })
+      expect(flow.steps[0]!.step).toEqual({ type: 'scroll', direction: 'down', until: { label: 'Row 13', exact: true } })
     })
   })
 
@@ -1809,7 +1822,7 @@ describe('withoutSecretNames: a name holding a secret, said without it (#1248\'s
   it('replays a scroll to a secret\'s element as the swipe it was', () => {
     const [swipe, tap] = new Rec().touch([[0.5, 0.7], [0.5, 0.4]]).touch([[0.5, 0.55]]).steps()
     const flow = toFlowSteps([matchStep(swipe!, ctxOf(list(8))), matchStep(tap!, ctxOf(scrolledTo30))])
-    expect(flow.steps[0]!.step).toMatchObject({ type: 'scroll', until: { text: 'Item 30' } })
+    expect(flow.steps[0]!.step).toMatchObject({ type: 'scroll', until: { label: 'Item 30', exact: true } })
     const out = flow.steps.map((s) => withoutSecretNames(s, ['m 30']))
     expect(out.map((s) => [s.step?.type, s.fragile, s.auto])).toEqual([['swipe', 'secret-name', undefined], ['tapPoint', 'secret-name', undefined]])
   })
@@ -2053,7 +2066,7 @@ describe('touch reports', () => {
     it('turns a swipe before a left-out tap into a scroll to the tap after it', () => {
       const swipe: CapturedStep = { raw: new Rec().touch([[0.5, 0.8], [0.5, 0.5], [0.5, 0.2]]).steps()[0]!, step: { type: 'swipe', from: [0.5, 0.8], to: [0.5, 0.2], durationMs: 300 }, tree: before }
       const out = toFlowSteps(leaveOut([swipe, { raw: tapRaw({ acted: false }), step: tapOn('Title'), tree: after }, { raw: tapRaw({ acted: true }), step: tapOn('Row 9'), tree: after }], [1]))
-      expect(out.steps[0]!.step).toEqual({ type: 'scroll', direction: 'down', until: { label: 'Row 9' } })
+      expect(out.steps[0]!.step).toEqual({ type: 'scroll', direction: 'down', until: { label: 'Row 9', exact: true } })
     })
     it('leaves them out before the flow is made, so a swipe for one alone stays a swipe', () => {
       // The row was not on the screen the swipe started from: the swipe brought it, so it is a scroll to the row.

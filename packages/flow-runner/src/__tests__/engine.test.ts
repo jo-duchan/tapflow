@@ -184,6 +184,8 @@ describe('runFlow — naming what a touch went to', () => {
   it('names a tab button by its label and role where its icon shares its label and id', async () => {
     const result = await runFlow(flowOf('steps:\n  - tapOn: { id: list.bullet, role: button }\n'), fakeDriver([[tab, icon]]), { ...OPTS, nameTouches: true })
     expect(result.steps[0]!.named).toEqual({ label: 'List', role: 'button' })
+    // And what a scroll to it searches by, exact on the same screen.
+    expect(result.steps[0]!.namedUntil).toEqual({ label: 'List', role: 'button', exact: true })
   })
 
   it('names nothing unless asked, and nothing for a point', async () => {
@@ -1092,6 +1094,19 @@ describe('runFlow', () => {
   describe('scroll until an element is on screen', () => {
     const row = (label: string, y: number) => el({ label, role: 'cell', frame: { x: 0, y, width: 1, height: 0.05 } })
     const swipes = (driver: ReturnType<typeof fakeDriver>) => driver.calls.filter((c) => c[0] === 'swipe')
+
+    // #1218's E2E: a label matched in part stopped the search on Row 20 and the tap after it matched Row 20 and Row 21.
+    it('stops an exact label search only where that label is, past one that contains it', async () => {
+      const screens = [[row('Row 1', 0.3)], [row('Row 20', 0.3), row('Row 21', 0.4)], [row('Row 2', 0.3)]]
+      const exact = listDriver(screens)
+      const result = await runFlow(flowOf('steps:\n  - scroll: { until: { label: "Row 2", exact: true } }\n'), exact, OPTS)
+      expect(result.status).toBe('passed')
+      expect(swipes(exact)).toHaveLength(2)
+      // The bare text it replaces stopped one screen early: what Flow Capture wrote before.
+      const bare = listDriver(screens)
+      await runFlow(flowOf('steps:\n  - scroll: { until: "Row 2" }\n'), bare, OPTS)
+      expect(swipes(bare)).toHaveLength(1)
+    })
 
     it('sends no swipe when the element is already on screen', async () => {
       const driver = fakeDriver([[row('Row 16', 0.5)]])

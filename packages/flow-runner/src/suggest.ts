@@ -26,7 +26,7 @@ const MAX_NAME = 200
 const SHORT = 4
 const MIN_EDIT_RATIO = 0.7
 
-type Form = { text?: string; id?: string; label?: string; role?: string; index?: number }
+type Form = { text?: string; id?: string; label?: string; exact?: true; role?: string; index?: number }
 
 export function suggestSelectors(tree: UIElement[], sel: Selector): SelectorSuggestion[] {
   const wanted = { text: sel.text, id: sel.id, label: sel.label }
@@ -74,16 +74,20 @@ function firstVerifiedForm(tree: UIElement[], target: UIElement, sel: Selector):
   const named = target.role !== 'input' && target.secure !== true && visible(target.label) && target.label.length <= MAX_NAME
   const id = target.identifier && target.identifier.length <= MAX_NAME ? target.identifier : undefined
 
-  const byLabel: Form[] = named
-    ? [...(timeout === undefined ? [{ text: target.label }] : []), { label: target.label }, { label: target.label, role: target.role }]
-    : []
+  // A label that another one on this screen contains ("Row 2" in "Row 20", "Save" in "Save draft") is named exactly: a
+  // bare text or `{ label }` falls back to a partial match where the exact one is missing, and taps the other element
+  // instead of failing. Otherwise the plain forms, which read as the screen does.
+  const contained = named && tree.some((e) => e !== target && e.label !== target.label && visible(e.label) && e.label.includes(target.label))
+  const byLabel: Form[] = !named ? [] : contained
+    ? [{ label: target.label, exact: true }, { label: target.label, exact: true, role: target.role }]
+    : [...(timeout === undefined ? [{ text: target.label }] : []), { label: target.label }, { label: target.label, role: target.role }]
   // A placeholder is offered where an input's label is not: the label can be what was typed into the field,
   // the placeholder never is. Bare text only, so it resolves through the same placeholder fallback.
   const placeholder = target.placeholder && target.placeholder.length <= MAX_NAME ? target.placeholder : undefined
   const byPlaceholder: Form[] = placeholder && timeout === undefined ? [{ text: placeholder }] : []
   const byId: Form[] = id ? [{ id }, { id, role: target.role }] : []
   const byIndex: Form[] = [
-    ...(named ? [indexed(tree, target, { label: target.label, role: target.role })] : []),
+    ...(named ? [indexed(tree, target, { label: target.label, ...(contained ? { exact: true as const } : {}), role: target.role })] : []),
     ...(id ? [indexed(tree, target, { id, role: target.role })] : []),
   ].filter((f): f is Form => f !== null)
 
@@ -108,6 +112,7 @@ function emit(form: Form, timeout: number | undefined): string {
   const parts = [
     form.id !== undefined ? `id: ${JSON.stringify(form.id)}` : null,
     form.label !== undefined ? `label: ${JSON.stringify(form.label)}` : null,
+    form.exact ? 'exact: true' : null,
     form.role !== undefined ? `role: ${JSON.stringify(form.role)}` : null,
     form.index !== undefined ? `index: ${form.index}` : null,
     timeout !== undefined ? `timeout: ${timeout}` : null,
@@ -181,4 +186,29 @@ function editDistance(a: string[], b: string[]): number {
     prev = cur
   }
   return prev[b.length]!
+}
+
+/**
+ * The form a `scroll { until }` searches by: the selector made exact, when on `tree` (the screen its tap found the
+ * element on) the exact form finds the same elements as the selector. A search stops at the first screen the selector
+ * matches, and a bare text or `{ label }` matches in part: `until "Row 2"` stopped on Row 20, and the tap after it
+ * matched Row 20 and Row 21 (#1218's E2E). Kept as it is when the exact form would find something else — a bare text
+ * that is an input's placeholder or an identifier, or an agent's selector meant to match in part — since the scroll must
+ * find what the tap does. A selector with an id or an index, or already exact, is not changed.
+ */
+export function exactUntil(selector: Selector, tree: readonly UIElement[]): Selector {
+  const exact = exactShape(selector)
+  if (!exact) return selector
+  const was = matchSelector([...tree], selector)
+  const now = matchSelector([...tree], exact)
+  return was.length > 0 && was.length === now.length && was.every((e) => now.includes(e)) ? exact : selector
+}
+
+/** The exact form of a label selector, or `null` for one that has none to take (an id, an index, already exact). */
+export function exactShape(selector: Selector): Selector | null {
+  if (selector.exact || selector.id !== undefined || selector.index !== undefined) return null
+  const wait = selector.timeoutMs !== undefined ? { timeoutMs: selector.timeoutMs } : {}
+  if (selector.text !== undefined) return { label: selector.text, exact: true, ...wait }
+  if (selector.label !== undefined) return { ...selector, exact: true }
+  return null
 }
