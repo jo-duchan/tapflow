@@ -874,7 +874,7 @@ export function EditScreen({ state, dispatch, flow, renameCheck, onVerify, onBac
                 typedText={madeSecret(s, state.made[i]).step?.type === 'inputText'} made={state.made[i] !== undefined} selected={selected === i}
                 onSelect={() => select(i)} onRemove={() => remove(i, position)}
                 onPutBack={s.skipped === 'no-response' && state.reviewed ? () => dispatch({ type: 'put-back', step: state.steps.indexOf(s.raw) }) : undefined}
-                expected={state.expected[i] ?? []} leftOut={(sel) => holdsSecret(sel, secrets)} canExpect={selected === i && after !== null} shown={shown} view={view}
+                expected={state.expected[i] ?? []} leftOut={(sel) => holdsSecret(sel, secrets)} canExpect={selected === i && after !== null} shown={shown}
                 onAddExpected={() => { setShowYaml(false); setView('after'); setShown(null) }} onShowExpected={(sel) => showOn('after', sel)}
                 onRemoveExpected={(n) => { dispatch({ type: 'remove-expected', index: i, n }); setShown(null); focusOnRow('add') }}
                 {...(() => { const c = editChecks(state, i); return { checks: c.checks, checksDropped: c.dropped, checksWatched: c.watched } })()}
@@ -915,7 +915,7 @@ const secretBase = (step: CapturedRow): string | null => (step.step?.type === 'i
 
 function EditRow({
   index, step, typedText, made, selected, onSelect, onRemove, onPutBack, renamedTo, onRename, renameCheck, onMakeSecret, onKeepAsText,
-  expected, leftOut, canExpect, shown, view, onAddExpected, onShowExpected, onRemoveExpected,
+  expected, leftOut, canExpect, shown, onAddExpected, onShowExpected, onRemoveExpected,
   checks, checksDropped, checksWatched, onShowCheck, onRemoveCheck, onRestoreChecks,
 }: {
   index: number
@@ -933,9 +933,8 @@ function EditRow({
   /** What the person expects this tap to bring (1b-3c), shown on the selected tap only; the rest say how many. */
   expected: Selector[]
   canExpect: boolean
-  /** What a chip shows, and on which picture: a chip is pressed while its element is shown. */
+  /** What a chip shows, on its picture (a tab change hides it): a chip is pressed while its element is shown. */
   shown: Shown | null
-  view: 'at' | 'after'
   onAddExpected: () => void
   leftOut: (selector: Selector) => boolean
   onShowExpected: (selector: Selector) => void
@@ -1034,8 +1033,8 @@ function EditRow({
           </span>
           {expected.map((sel, n) => (
             // Kept in the list, struck out, rather than hidden: Keep as text brings it back, and removal is by its place.
-            <span key={JSON.stringify(sel)} className={cn('inline-flex h-6 items-center rounded-full border border-transparent bg-secondary text-xs text-secondary-foreground', view === 'after' && sameSelector(sel, shown) && PRESSED, leftOut(sel) && 'text-muted-foreground line-through')}>
-              <button type="button" data-expected-chip className="focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring h-full rounded-l-full pl-2 pr-1" aria-pressed={view === 'after' && sameSelector(sel, shown)} aria-label={leftOut(sel) ? copy.expectedLeftOutLabel(sel.label ?? sel.id ?? '') : copy.showExpected(sel.label ?? sel.id ?? '')} onClick={() => onShowExpected(sel)}>
+            <span key={JSON.stringify(sel)} className={cn('inline-flex h-6 items-center rounded-full border border-transparent bg-secondary text-xs text-secondary-foreground', sameSelector(sel, shown) && PRESSED, leftOut(sel) && 'text-muted-foreground line-through')}>
+              <button type="button" data-expected-chip className="focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring h-full rounded-l-full pl-2 pr-1" aria-pressed={sameSelector(sel, shown)} aria-label={leftOut(sel) ? copy.expectedLeftOutLabel(sel.label ?? sel.id ?? '') : copy.showExpected(sel.label ?? sel.id ?? '')} onClick={() => onShowExpected(sel)}>
                 {copy.expectedChip(sel.label ?? sel.id ?? '')}
               </button>
               <button type="button" className="focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring grid size-5 place-items-center rounded-full text-muted-foreground hover:bg-foreground/10" aria-label={copy.removeExpected(sel.label ?? sel.id ?? '')} onClick={() => onRemoveExpected(n)}>×</button>
@@ -1045,7 +1044,7 @@ function EditRow({
               is the one difference a person acts on. A gone one is an outline, as nothing is there. */}
           {checks.map((c, n) => {
             const label = copy.checkName(c.anchor)
-            const pressed = view === (c.kind === 'gone' ? 'at' : 'after') && sameSelector(checkSelector(c.anchor), shown)
+            const pressed = sameSelector(checkSelector(c.anchor), shown)
             return (
               <span key={`${c.kind}:${JSON.stringify(c.anchor)}`}
                 className={cn('inline-flex h-6 items-center rounded-full border text-xs text-machine-foreground',
