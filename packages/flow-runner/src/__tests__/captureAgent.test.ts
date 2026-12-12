@@ -23,6 +23,54 @@ describe('agentSteps', () => {
     expect(s!.mismatch).toBeUndefined()
   })
 
+  // iOS 27 SwiftUI gives a tab button its SF Symbol's name as an id on some launches only; its image always has it.
+  describe('an id an image in the tree carries too', () => {
+    const tabFrame = { x: 0.1, y: 0.9, width: 0.2, height: 0.06 }
+    const listTab = el('List', { identifier: 'list.bullet', frame: tabFrame })
+    const listIcon = el('List', { role: 'image', identifier: 'list.bullet', frame: { x: 0.17, y: 0.91, width: 0.06, height: 0.03 } })
+    const composeTab = el('Compose', { identifier: 'square.and.pencil', frame: { ...tabFrame, x: 0.5 } })
+    const tabs = [listTab, listIcon, composeTab]
+    const tapWith = (selector: Record<string, unknown>, elements: UIElement[] = tabs) =>
+      agentSteps(capture([tapAt(10, [0.2, 0.93], { selector })], [{ at: 5, elements }]))[0]!
+
+    it('names the tap by the label that selects the same element alone', () => {
+      expect(tapWith({ id: 'list.bullet', role: 'button' })).toMatchObject({
+        step: { type: 'tapOn', selector: { label: 'List', role: 'button' } }, origin: 'agent',
+      })
+    })
+
+    it('keeps the selector\'s timeout', () => {
+      expect(tapWith({ id: 'list.bullet', role: 'button', timeoutMs: 3000 }).step).toEqual({
+        type: 'tapOn', selector: { label: 'List', role: 'button', timeoutMs: 3000 },
+      })
+    })
+
+    it('keeps the id when no image carries it', () => {
+      expect(tapWith({ id: 'list.bullet', role: 'button' }, [listTab, composeTab]).step)
+        .toEqual({ type: 'tapOn', selector: { id: 'list.bullet', role: 'button' } })
+    })
+
+    it('keeps the id when the image is what was tapped', () => {
+      expect(tapWith({ id: 'list.bullet', role: 'image' }).step).toEqual({ type: 'tapOn', selector: { id: 'list.bullet', role: 'image' } })
+    })
+
+    it('keeps the id when no label selects the button alone', () => {
+      const twin = el('List', { identifier: 'list.twin', frame: { ...tabFrame, y: 0.1 } })
+      expect(tapWith({ id: 'list.bullet', role: 'button' }, [...tabs, twin]).step)
+        .toEqual({ type: 'tapOn', selector: { id: 'list.bullet', role: 'button' } })
+    })
+
+    it('keeps the id when the label holds a typed secret', () => {
+      const secretTab = el('hunter2', { identifier: 'key.fill', frame: tabFrame })
+      const secretIcon = el('hunter2', { role: 'image', identifier: 'key.fill', frame: listIcon.frame })
+      const [, s] = agentSteps(capture([
+        { kind: 'type', at: 1, text: 'hunter2', field: { secure: true } },
+        tapAt(10, [0.2, 0.93], { selector: { id: 'key.fill', role: 'button' } }),
+      ], [{ at: 5, elements: [secretTab, secretIcon] }]))
+      expect(s!.step).toEqual({ type: 'tapOn', selector: { id: 'key.fill', role: 'button' } })
+    })
+  })
+
   it('keeps the agent\'s selector when the touch was seen to hit another element, and says so', () => {
     const [s] = agentSteps(capture([tapAt(10, [0.25, 0.82], {
       selector: { id: 'login' }, observed: { point: { x: 0.25, y: 0.82 }, moving: false, element: { identifier: 'forms', traits: 1 } },

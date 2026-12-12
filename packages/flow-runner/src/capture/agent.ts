@@ -8,6 +8,7 @@ import { mentionsSecret, secretPieces, selectorHoldsSecret, stepHoldsSecret } fr
 import { centre, hitTest, recordedSelector, target, toFlowSteps, flowSteps, type CapturedStep, type FragileReason } from './match.js'
 import { LONG_PRESS_MS, type Point, type RawStep } from './segment.js'
 import { flowToYaml } from './yaml.js'
+import { selectorFor } from '../suggest.js'
 
 /**
  * MCP Flow Capture (L6a): what an AI agent did on a device while its capture was open, as the MCP server recorded it —
@@ -111,10 +112,27 @@ function onlyMatch(tree: readonly UIElement[], selector: Selector): UIElement | 
 }
 
 /**
+ * The agent's selector, or the label form of the same element when its id is a name iOS gives to an image too. SwiftUI
+ * gives a tab or toolbar button its SF Symbol's name as an id on some launches and none on others (iOS 27.0, measured on a
+ * TabView: `Button 'List'` with and without `list.bullet`, its `Image` always with it), so a flow saying `{ id: list.bullet,
+ * role: button }` fails on the next launch while the button is still there. An image in the same tree carrying the id is
+ * the sign; the label form is taken only when it selects that same element alone in the tree read before the tap.
+ */
+function steadierThanSymbolId(tree: readonly UIElement[], selector: Selector): Selector {
+  if (selector.id === undefined) return selector
+  const asked = onlyMatch(tree, selector)
+  if (!asked || asked.role === 'image') return selector
+  if (!tree.some((e) => e !== asked && e.role === 'image' && e.identifier === selector.id)) return selector
+  const byLabel = selectorFor([...tree], asked)
+  return byLabel && byLabel.id === undefined ? { ...byLabel, ...(selector.timeoutMs !== undefined ? { timeoutMs: selector.timeoutMs } : {}) } : selector
+}
+
+/**
  * The capture as steps, each named by what was known when it was done:
  *
- * - **An element tap** is the agent's selector. Where its observation names another element in the tree read before it
- *   (an overlay the agent did not see), the agent's is still used and the other is kept as `mismatch`.
+ * - **An element tap** is the agent's selector, by its label where its id is an image's too (`steadierThanSymbolId`).
+ *   Where its observation names another element in the tree read before it (an overlay the agent did not see), the
+ *   agent's is still used and the other is kept as `mismatch`.
  * - **A point tap** is named by the observation when the tree read before it finds that element alone and its centre is
  *   that element; else by the tree read before it, as Manual's Match names a point (`target`); else it stays a point,
  *   `fragile`.
@@ -161,7 +179,9 @@ export function agentSteps(capture: AgentCapture): AgentStep[] {
           return s ?? undefined
         }
         const seen = recordedSelector(a.observed)
-        const mine = usable(a.selector)
+        // A label holding a typed secret keeps the id it would have replaced.
+        const steady = a.selector && before ? steadierThanSymbolId(before.elements, a.selector) : a.selector
+        const mine = usable(steady && !leaks(steady) ? steady : a.selector)
         const observed = usable(seen)
         const base = { raw: raw(a.at), ...common, ...(a.landed ? { landed: a.landed } : {}),
           ...(a.observed?.acted === false ? { noResponse: true as const } : {}), ...(hid.any ? { withheld: true as const } : {}) }
