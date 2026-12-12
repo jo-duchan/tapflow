@@ -1183,7 +1183,6 @@ function StepPicture({ src, step, fill = false, lit }: {
 const RING = 'outline outline-2 outline-ring outline-offset-2'
 const HOVER = 'hover:outline hover:outline-2 hover:outline-ring hover:outline-offset-2'
 const FOCUS = 'focus-visible:outline focus-visible:outline-2 focus-visible:outline-ring focus-visible:outline-offset-2'
-const DIM = 'shadow-[0_0_0_9999px_hsl(var(--background)/0.55)]'
 
 /** What a chip shows on a picture: the rest of the screen dimmed, clipped to it, and each element's ring on a layer above
  *  that is not clipped, so an element at the screen's edge keeps its whole ring. The element need not be one a person can
@@ -1193,9 +1192,12 @@ function LitLayer({ elements }: { elements: readonly UIElement[] }) {
   const place = (e: UIElement) => ({ left: `${e.frame.x * 100}%`, top: `${e.frame.y * 100}%`, width: `${e.frame.width * 100}%`, height: `${e.frame.height * 100}%` })
   return (
     <>
-      <div aria-hidden className="pointer-events-none absolute inset-0 overflow-hidden rounded-[inherit]">
-        {elements.map((e, i) => <div key={i} className={cn('absolute rounded-sm', DIM)} style={place(e)} />)}
-      </div>
+      {/* One dim with a hole per element, not a shadow per element: with two matches, each shadow covered the other one.
+          Holes wound against the outline, so overlapping ones stay open under the default fill rule. */}
+      <svg aria-hidden data-lit-dim viewBox="0 0 1 1" preserveAspectRatio="none" className="pointer-events-none absolute inset-0 h-full w-full overflow-hidden rounded-[inherit]">
+        <path style={{ fill: 'hsl(var(--background) / 0.55)' }}
+          d={`M0 0H1V1H0Z ${elements.map(({ frame: f }) => `M${f.x} ${f.y}v${f.height}h${f.width}v${-f.height}Z`).join(' ')}`} />
+      </svg>
       <div aria-hidden data-lit-rings className="pointer-events-none absolute inset-0 z-10">
         {elements.map((e, i) => <div key={i} data-lit className={cn('absolute rounded-sm', RING)} style={place(e)} />)}
       </div>
@@ -1297,7 +1299,7 @@ function AfterPicture({ step, after, before, secrets, shown, expected, onAdd, on
         {pickable(after.tree).map(({ e, i }) => (
           <button key={i} type="button" data-pick={i} aria-label={copy.pickElement(e.label)} aria-describedby={hintId}
             // No hover ring while an element is shown: it would be a second ring, dimmed, beside the shown one.
-            className={cn('absolute rounded-sm', !lit && HOVER, FOCUS, picked === i && RING)}
+            className={cn('absolute rounded-sm', !lit?.length && HOVER, FOCUS, picked === i && RING)}
             style={{ left: pct(e.frame.x), top: pct(e.frame.y), width: pct(e.frame.width), height: pct(e.frame.height) }}
             // Tab moved through the dimmed elements with the shown one still lit, its ring passing under the dim.
             onFocus={() => { if (lit && !lit.includes(e)) onUnshow() }}

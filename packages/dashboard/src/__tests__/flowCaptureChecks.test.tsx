@@ -237,8 +237,8 @@ describe('Edit, the checks tapflow added', () => {
     fireEvent.click(within(row(1)).getByRole('button', { name: /^Show “Online” on the screen after this tap/ }))
     const layer = document.querySelector<HTMLElement>('[data-lit-rings]')!
     for (let at: HTMLElement | null = layer; at && at !== document.body; at = at.parentElement) expect(at.className).not.toMatch(/overflow-hidden/)
-    const dim = document.querySelector<HTMLElement>('[class*="shadow-[0_0_0_9999px"]')!
-    expect(dim.parentElement!.className).toMatch(/overflow-hidden/)
+    const dim = document.querySelector<SVGElement>('[data-lit-dim]')!
+    expect(dim.getAttribute('class')).toMatch(/overflow-hidden/)
   })
 
   // Live check of bundle ③: a check on a large area with no label (a zoom surface) pressed its chip and drew nothing.
@@ -253,6 +253,27 @@ describe('Edit, the checks tapflow added', () => {
     fireEvent.click(within(row(1)).getByRole('button', { name: /^Show “gone-already”/ }))
     expect(rings()).toEqual([])
     expect(screen.getByText('Not found on this screen.')).toBeInTheDocument()
+  })
+
+  // Review of bundle ③: nothing drawn for an element not found, so the others keep their hover ring.
+  it('keeps the hover ring when the element shown is not on the screen', () => {
+    render(<Harness from={editOf({ appear: [{ id: 'missing' }] })} />)
+    pick(1)
+    fireEvent.click(within(row(1)).getByRole('button', { name: /^Show “missing”/ }))
+    expect(screen.getByRole('button', { name: 'Expect “Delivered”' }).className).toMatch(/hover:outline-2/)
+  })
+
+  // Review of bundle ③: two matches each dimmed the other with its own shadow. One dim, one hole per element.
+  it('dims once around several shown elements, a hole for each', () => {
+    const twin = (y: number) => el('Delete', { role: 'button', frame: { x: 0.1, y, width: 0.3, height: 0.05 } })
+    const state = reduce(editOf({ appear: [{ text: 'Delete', role: 'button' }] }), { type: 'step-after', index: 1, after: { tree: [twin(0.3), twin(0.6)], screenshot: 'blob:after' } })
+    render(<Harness from={state} />)
+    pick(1)
+    fireEvent.click(within(row(1)).getByRole('button', { name: /^Show “Delete”/ }))
+    expect(rings()).toEqual(['10%,30%', '10%,60%'])
+    const dims = document.querySelectorAll('[data-lit-dim] path')
+    expect(dims).toHaveLength(1)
+    expect(dims[0]!.getAttribute('d')!.match(/M/g)).toHaveLength(3)
   })
 
   // Live check of bundle ③: the shown element and a picked one were ringed at once.
