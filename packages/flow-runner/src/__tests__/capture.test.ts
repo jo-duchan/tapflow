@@ -2386,3 +2386,29 @@ describe('the default range by where touches landed', () => {
     expect('landed' in step ? step.landed : undefined).toEqual({ on: 'home' })
   })
 })
+
+// Edit shows a check that a touch took away ("gone") on the screen the touch was made on (bundle ③): the step keeps that
+// screen's tree, a long press's too, and the app's turn, since a turned iOS app's tree is not the picture's.
+describe('the screen a touch was made on', () => {
+  const save = el({ role: 'button', label: 'Save', frame: { x: 0.3, y: 0.5, width: 0.4, height: 0.08 } })
+
+  it('keeps the tree and the turn on a tap', () => {
+    const [tap] = new Rec().touch([[0.5, 0.54]]).steps()
+    const m = matchStep(tap!, ctxOf([save], { interfaceTurn: 90 }))
+    expect(m.tree).toContain(save)
+    expect(m.interfaceTurn).toBe(90)
+  })
+
+  it('keeps them on a long press, named or by its point', () => {
+    const [hold] = new Rec().touch([[0.5, 0.54]], { holdMs: 900 }).steps()
+    const named = matchStep(hold!, ctxOf([save], { interfaceTurn: 0 }))
+    expect(named.step?.type).toBe('longPressOn')
+    expect(named.tree).toContain(save)
+    expect(named.interfaceTurn).toBe(0)
+    const [miss] = new Rec().touch([[0.05, 0.05]], { holdMs: 900 }).steps()
+    const point = matchStep(miss!, ctxOf([save]))
+    expect(point.step?.type).toBe('longPressPoint')
+    expect(point.tree).toContain(save)
+    expect(point.interfaceTurn).toBeUndefined()
+  })
+})

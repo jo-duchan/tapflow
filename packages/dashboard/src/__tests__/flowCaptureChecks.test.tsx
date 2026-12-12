@@ -13,6 +13,8 @@ afterEach(cleanup)
 const raw = (kind: string): RawStep => ({ at: 0, endAt: 0, outcome: 'landed', messages: [], kind, point: [0.5, 0.5] }) as unknown as RawStep
 const el = (label: string, over: Partial<UIElement> = {}): UIElement => ({ role: 'text', label, frame: { x: 0.1, y: 0.2, width: 0.5, height: 0.05 }, enabled: true, ...over })
 const delivered = { text: 'Delivered', role: 'text' }
+// The screen the tap was made on: Send is there, and goes with the tap.
+const beforeScreen = [el('Send', { role: 'button', frame: { x: 0.7, y: 0.9, width: 0.2, height: 0.05 } }), el('Hi there', { frame: { x: 0.1, y: 0.3, width: 0.3, height: 0.05 } })]
 const online = { id: 'presence', text: 'Online' }
 const send = { text: 'Send', role: 'button' }
 const flowWith = (observed: StepExpect | null | undefined, secrets: Record<string, string> = {}): CapturedFlow => ({
@@ -20,7 +22,7 @@ const flowWith = (observed: StepExpect | null | undefined, secrets: Record<strin
   secrets,
   steps: [
     { raw: raw('launch'), step: { type: 'launchApp' } } as CapturedStep,
-    { raw: raw('tap'), step: { type: 'tapOn', selector: { text: 'Send' } }, ...(observed === undefined ? {} : { observed }) } as CapturedStep,
+    { raw: raw('tap'), step: { type: 'tapOn', selector: { text: 'Send' } }, tree: beforeScreen, ...(observed === undefined ? {} : { observed }) } as CapturedStep,
   ],
 })
 const afterScreen = {
@@ -50,8 +52,8 @@ describe('Edit, the checks tapflow added', () => {
     expect(r.getByRole('button', { name: 'Show “Delivered” on the screen after this tap, added by tapflow' })).toBeInTheDocument()
     expect(r.getByRole('button', { name: 'Show “Online” on the screen after this tap, added by tapflow' })).toBeInTheDocument()
     expect(r.getByText('“Send” gone')).toBeInTheDocument()
-    // Who added a gone check is said in text, not only in a hover title (review of #1148).
-    expect(r.getByText('“Send” gone').textContent).toContain('added by tapflow')
+    // Who added a gone check is said in its name, not only in a hover title (review of #1148).
+    expect(r.getByRole('button', { name: 'Show “Send” on the screen before this tap, where it still was, added by tapflow' })).toBeInTheDocument()
     expect(r.getByRole('button', { name: 'Remove the check that “Send” is gone' })).toBeInTheDocument()
     expect(r.getByRole('button', { name: /^Blue: added by tapflow/ })).toBeInTheDocument()
   })
@@ -134,5 +136,74 @@ describe('Edit, the checks tapflow added', () => {
     const [first, second] = screen.getAllByRole('button', { name: 'Expect “Alerts”' })
     expect(first).toHaveClass('z-10')
     expect(second).not.toHaveClass('z-10')
+  })
+
+  // Bundle ③ (B3): a gone check was on the screen before the tap, so it is shown there; the chip says it is pressed.
+  describe('a gone check, on the screen before the tap', () => {
+    const goneChip = () => within(row(1)).getByRole('button', { name: /^Show “Send” on the screen before this tap/ })
+    const lit = () => document.querySelectorAll('[aria-hidden] > .ring-\\[3px\\]')
+
+    it('opens At this tap and shows the element there, and hides it when pressed again', () => {
+      render(<Harness from={editOf(sendSaw)} />)
+      pick(1)
+      fireEvent.click(goneChip())
+      expect(screen.getByRole('tab', { name: 'At this tap' })).toHaveAttribute('aria-selected', 'true')
+      expect(goneChip()).toHaveAttribute('aria-pressed', 'true')
+      expect(lit()).toHaveLength(1)
+      expect((lit()[0] as HTMLElement).style.left).toBe('70%')
+      fireEvent.click(goneChip())
+      expect(goneChip()).toHaveAttribute('aria-pressed', 'false')
+      expect(lit()).toHaveLength(0)
+    })
+
+    it('says it is not found when the screen before the tap does not hold it', () => {
+      const gone = reduce(editOf({ gone: [{ text: 'Cancel', role: 'button' }] }), { type: 'step-after', index: 1, after: afterScreen })
+      render(<Harness from={gone} />)
+      pick(1)
+      fireEvent.click(within(row(1)).getByRole('button', { name: /^Show “Cancel” on the screen before this tap/ }))
+      expect(lit()).toHaveLength(0)
+      expect(screen.getByText('Not found on this screen.')).toBeInTheDocument()
+    })
+
+    it('shows nothing on a turned app, whose tree is not the picture\'s', () => {
+      const flow = flowWith(sendSaw)
+      flow.steps[1] = { ...flow.steps[1]!, interfaceTurn: 90 } as CapturedStep
+      const turned = reduce({ ...initialState, phase: 'edit', captured: flow, name: 'Chat', reached: 2, screenshots: ['blob:0', 'blob:1'] }, { type: 'step-after', index: 1, after: afterScreen })
+      render(<Harness from={turned} />)
+      pick(1)
+      fireEvent.click(goneChip())
+      expect(lit()).toHaveLength(0)
+      expect(screen.getByText('Not found on this screen.')).toBeInTheDocument()
+    })
+
+    it('presses only the chip shown, on its own picture: an appear chip after, a gone chip at', () => {
+      render(<Harness from={editOf(sendSaw)} />)
+      pick(1)
+      const online = () => within(row(1)).getByRole('button', { name: /^Show “Online” on the screen after this tap/ })
+      fireEvent.click(online())
+      expect(online()).toHaveAttribute('aria-pressed', 'true')
+      expect(goneChip()).toHaveAttribute('aria-pressed', 'false')
+      fireEvent.click(goneChip())
+      expect(online()).toHaveAttribute('aria-pressed', 'false')
+      // Changing the tab hides what is shown.
+      fireEvent.mouseDown(screen.getByRole('tab', { name: 'After this tap' }))
+      expect(goneChip()).toHaveAttribute('aria-pressed', 'false')
+    })
+  })
+
+  // Bundle ③ (D2): the shown element read as focus, all in one blue. Hover, focus and picking use the system's ring; the
+  // shown element the same ring, thicker, with the rest dimmed; a pressed chip the system's ring too. No blue anywhere.
+  it('draws hover, focus, picking and the shown element in the system\'s ring, never blue', () => {
+    render(<Harness from={editOf(sendSaw)} />)
+    pick(1)
+    fireEvent.click(within(row(1)).getByRole('button', { name: /^Show “Online” on the screen after this tap/ }))
+    const shown = screen.getByRole('button', { name: 'Expect “Online”' })
+    const other = screen.getByRole('button', { name: 'Expect “Delivered”' })
+    expect(shown.className).toMatch(/ring-\[3px\] ring-ring/)
+    expect(other.className).toMatch(/hover:ring-2 hover:ring-ring/)
+    expect(other.className).toMatch(/focus-visible:ring-2 focus-visible:ring-ring/)
+    const chip = within(row(1)).getByRole('button', { name: /^Show “Online”/ }).parentElement!
+    expect(chip.className).toMatch(/ring-2 ring-ring/)
+    for (const e of [shown, other, chip]) expect(e.className).not.toMatch(/blue|machine-solid/)
   })
 })
