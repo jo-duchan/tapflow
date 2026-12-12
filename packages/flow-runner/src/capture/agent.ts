@@ -121,8 +121,9 @@ function onlyMatch(tree: readonly UIElement[], selector: Selector): UIElement | 
 function steadierThanSymbolId(tree: readonly UIElement[], selector: Selector): Selector {
   if (selector.id === undefined) return selector
   const asked = onlyMatch(tree, selector)
-  if (!asked || asked.role === 'image') return selector
+  if (!asked) return selector
   if (!tree.some((e) => e !== asked && e.role === 'image' && e.identifier === selector.id)) return selector
+  // With no label that selects it alone, `selectorFor` falls back to the id, which is what the agent already wrote.
   const byLabel = selectorFor([...tree], asked)
   return byLabel && byLabel.id === undefined ? { ...byLabel, ...(selector.timeoutMs !== undefined ? { timeoutMs: selector.timeoutMs } : {}) } : selector
 }
