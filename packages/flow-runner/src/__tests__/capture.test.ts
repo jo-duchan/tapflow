@@ -1605,6 +1605,40 @@ describe('toFlowSteps', () => {
       expect(flow.steps[0]!.step).toMatchObject({ type: 'scroll', direction: 'down' })
     })
 
+    // CodeRabbit on #1429: a group's pairs move together within a hundredth of each other, so one jittering a little past
+    // it does not make the rest slanted: each pair is judged by its own move.
+    it('takes a scroll for one, though the first of a group of unlabelled rows jittered sideways', () => {
+      const [swipe, tap] = new Rec().touch([[0.5, 0.8], [0.5, 0.4]]).touch([[0.5, 0.75]]).steps()
+      const table = el({ role: 'list', frame: { x: 0, y: 0, width: 1, height: 1 } })
+      const cells = (top: number, jitter: (i: number) => number) => Array.from({ length: 7 }, (_, i) =>
+        el({ role: 'cell', frame: { x: jitter(i), y: top + i * 0.1, width: 1, height: 0.1 } }))
+      const target = el({ role: 'button', label: 'Sign out', frame: { x: 0.1, y: 0.72, width: 0.8, height: 0.06 } })
+      const flow = toFlowSteps([
+        matchStep(swipe!, ctxOf([table, ...cells(0.3, () => 0)])),
+        matchStep(tap!, ctxOf([table, ...cells(-0.1, (i) => (i === 0 ? 0.012 : 0.004)), target])),
+      ])
+      expect(flow.steps[0]!.step).toMatchObject({ type: 'scroll', direction: 'down' })
+    })
+
+    // The other way round: unlabelled tiles are one group too, and six of them panned on a slant outnumber two labels that
+    // went straight up, however the group is weighed.
+    it('keeps a swipe where a group of unlabelled tiles moved on a slant past two that went straight', () => {
+      const [swipe, tap] = new Rec().touch([[0.5, 0.8], [0.45, 0.4]]).touch([[0.5, 0.75]]).steps()
+      const sheet = el({ role: 'list', frame: { x: 0, y: 0, width: 1, height: 1 } })
+      const tiles = (dx: number, dy: number) => Array.from({ length: 6 }, (_, k) =>
+        el({ role: 'image', frame: { x: 0.1 + (k % 3) * 0.3 + dx, y: 0.3 + Math.floor(k / 3) * 0.2 + dy, width: 0.2, height: 0.15 } }))
+      const labels = (dy: number) => [
+        el({ role: 'text', label: 'North', frame: { x: 0.02, y: 0.4 + dy, width: 0.06, height: 0.03 } }),
+        el({ role: 'text', label: 'South', frame: { x: 0.02, y: 0.6 + dy, width: 0.06, height: 0.03 } }),
+      ]
+      const target = el({ role: 'button', label: 'Here', frame: { x: 0.4, y: 0.72, width: 0.2, height: 0.06 } })
+      const flow = toFlowSteps([
+        matchStep(swipe!, ctxOf([sheet, ...tiles(0, 0), ...labels(0)])),
+        matchStep(tap!, ctxOf([sheet, ...tiles(-0.05, -0.2), ...labels(-0.2), target])),
+      ])
+      expect(flow.steps.map((s) => s.step?.type)).toEqual(['swipe', 'tapOn'])
+    })
+
     // Review of #1218: a majority read where the old rule fell to the frame had to be a clear one. A row of four filter
     // chips over three cards outnumbers the cards' column by one, and the list was read as sideways.
     it('is read by its frame where neither way holds a clear majority: chips over a column of cards', () => {
