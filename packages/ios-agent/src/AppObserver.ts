@@ -2,6 +2,7 @@ import { randomBytes } from 'node:crypto'
 import { chmod, lstat, mkdir, readFile, readdir, rename, rm, unlink, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import type { FieldReadReason, FocusedField, KeyboardState, ObservedElement, TouchObservation } from '@tapflowio/protocol'
+import { fromFramePoint } from '@tapflowio/protocol/screen'
 import { toFocusedField, toKeyboardState } from './XCUITreeReader.js'
 
 /**
@@ -297,6 +298,8 @@ function touchOf(body: Record<string, unknown> | undefined): AppTouch | undefine
   const observation: TouchObservation = { point: { x: point['x'], y: point['y'] }, moving: body['moving'] === true }
   const tapCount = body['tapCount']
   if (typeof tapCount === 'number' && Number.isInteger(tapCount) && tapCount > 0) observation.tapCount = tapCount
+  const turn = turnOf(observation.point, body['windowPoint'])
+  if (turn !== undefined) observation.interfaceTurn = turn
   const surface = body['surface']
   if (surface === 'keyboard' || surface === 'web' || surface === 'flutter') {
     observation.surface = surface
@@ -307,6 +310,24 @@ function touchOf(body: Record<string, unknown> | undefined): AppTouch | undefine
     if (button) observation.button = button
   }
   return { seq: body['seq'], at: body['at'], ...(num(body['down']) && body['down'] > 0 ? { down: body['down'] } : {}), bundle: body['bundle'], observation }
+}
+
+// Two points a hundredth and a half apart are one: both are the same touch, normalised by bounds in whole points.
+const TURN_TOLERANCE = 0.015
+
+/**
+ * The app's turn at a touch (#1428): the one quarter turn that carries the touch in the portrait framebuffer (`point`)
+ * to the same touch in the app's window (`windowPoint`), as `UiTreeResponse.interfaceTurn` says it. None when no turn
+ * does, as for a window that does not fill the screen, or more than one does, as near the middle of the screen.
+ */
+function turnOf(point: { x: number; y: number }, inWindow: unknown): TouchObservation['interfaceTurn'] {
+  const w = inWindow as Record<string, unknown> | undefined
+  if (typeof w !== 'object' || w === null || !num(w['x']) || !num(w['y'])) return undefined
+  const fits = ([0, 90, 180, 270] as const).filter((t) => {
+    const [x, y] = fromFramePoint(t, [point.x, point.y])
+    return Math.abs(x - (w['x'] as number)) < TURN_TOLERANCE && Math.abs(y - (w['y'] as number)) < TURN_TOLERANCE
+  })
+  return fits.length === 1 ? fits[0] : undefined
 }
 
 function touchEndOf(body: Record<string, unknown> | undefined): AppTouchEnd | undefined {

@@ -2220,6 +2220,14 @@ export interface TouchObservation {
   /** Where the touch landed when it was not on the app's own views: the soft keyboard, a web view, Flutter. Nothing
    *  else is said about such a touch. */
   surface?: 'keyboard' | 'web' | 'flutter'
+  /**
+   * How the app's interface was turned when the touch went down: the clockwise turn that stands it up in the portrait
+   * framebuffer, as `UiTreeResponse.interfaceTurn` says it, read off this touch in the app's window against `point`.
+   * What places a recorded point in the app the person saw, whatever the device is held at when it is replayed (#1428).
+   * Absent when the two do not say one turn (a touch near the middle of the screen, a window not filling the screen),
+   * on Android, and from an older agent.
+   */
+  interfaceTurn?: 0 | 90 | 180 | 270
   /** The accessibility element at the point, and its nearest container marked a button (a grid cell over its
    *  subtitle). Absent when the app built none there (app accessibility off, a touch mid-scroll). */
   element?: ObservedElement

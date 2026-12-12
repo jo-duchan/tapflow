@@ -458,6 +458,7 @@ const AGENT_CONSUMED = {
       tapCount: z.number().int().positive().optional().catch(undefined),
       acted: z.boolean().optional().catch(undefined),
       seq: z.number().int().positive().optional().catch(undefined),
+      interfaceTurn: z.union([z.literal(0), z.literal(90), z.literal(180), z.literal(270)]).optional().catch(undefined),
     }),
   }),
   // A landing the relay cannot read is none: Capture judges that touch as before (#1214).

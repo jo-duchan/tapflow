@@ -144,6 +144,7 @@ export const copy = {
     'keyboard-unknown': 'tapflow could not tell whether this touched a key on the on-screen keyboard or the app. Remove it if it was a key.',
     'mid-transition': 'Tapped while the screen was still changing from the tap before it, so it may now land on the new screen. Remove it if it was a stray second tap.',
     'secret-name': 'This step named text you made a secret, so the flow replays it by position instead.',
+    turned: 'The app was turned another way here than when you recorded, so this may land on something else. Check it, or remove it.',
   } satisfies Record<FragileReason, string>,
   skipReasons: {
     refused: 'The device refused this input.',

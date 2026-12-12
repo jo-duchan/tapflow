@@ -316,6 +316,27 @@ describe('the app\'s touch reports', () => {
     expect(touches.map((t) => t.down)).toEqual([1762.5, undefined, undefined, undefined])
   })
 
+  // #1428: the app's turn at the touch, from the same touch in the framebuffer and in the app's window. The List tab of an
+  // iPhone held with its notch left (interface 270): framebuffer (0.11, 0.39), window (0.39, 0.89). A touch on a web view
+  // says it too, where nothing else is said.
+  it('reads the app\'s turn off the touch, only where the two points say one', async () => {
+    const { observer, dir } = setup()
+    await observer.prepare(UDID)
+    const write = (seq: number, point: { x: number; y: number }, extra: Record<string, unknown>) =>
+      writeFileSync(join(dir, `touch-${seq}.json`), JSON.stringify({ seq, at: 1000 + seq, bundle: 'com.app', point, moving: false, ...extra }))
+    write(1, { x: 0.11, y: 0.39 }, { windowPoint: { x: 0.39, y: 0.89 } })
+    write(2, { x: 0.11, y: 0.39 }, { windowPoint: { x: 0.61, y: 0.11 } })
+    write(3, { x: 0.2, y: 0.7 }, { windowPoint: { x: 0.2, y: 0.7 } })
+    write(4, { x: 0.11, y: 0.39 }, { windowPoint: { x: 0.39, y: 0.89 }, surface: 'web' })
+    // The middle of the screen is the middle in every turn, and a window narrower than the screen is no turn at all.
+    write(5, { x: 0.5, y: 0.5 }, { windowPoint: { x: 0.5, y: 0.5 } })
+    write(6, { x: 0.11, y: 0.39 }, { windowPoint: { x: 0.7, y: 0.89 } })
+    write(7, { x: 0.11, y: 0.39 }, {})
+    write(8, { x: 0.11, y: 0.39 }, { windowPoint: { x: '0.39', y: 0.89 } })
+    const touches = await observer.takeTouches(UDID) as AppTouch[]
+    expect(touches.map((t) => t.observation.interfaceTurn)).toEqual([270, 90, 0, 270, undefined, undefined, undefined, undefined])
+  })
+
   it('reads each report once, oldest first, and keeps only what the protocol carries', async () => {
     const { observer, dir } = setup()
     await observer.prepare(UDID)
