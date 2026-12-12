@@ -31,6 +31,14 @@ describe('rangeStartTurn', () => {
     expect(rangeStartTurn([step('launch', { chrome: ios(270) }), rotate('counterclockwise'), rotate('counterclockwise'), tap(ios(90))], { start: 0, end: 4 })).toBe(270)
   })
 
+  // Android's chrome follows a turn by up to 3.6 s, and a person can touch sooner.
+  it('reads a touch still showing the turn before the last one sent as late', () => {
+    const android = (bodyRotation: number) => ({ buttons: [], streamType: 'h264', bodyRotation, streamRotation: 0 })
+    expect(rangeStartTurn([step('launch', { chrome: android(0) }), rotate('clockwise', { chrome: android(0) }), tap(android(0))], { start: 0, end: 3 })).toBe(0)
+    // Turned and turned back: the touch shows the first turn's chrome, which is where the device is again.
+    expect(rangeStartTurn([step('launch', { chrome: ios(0) }), rotate('clockwise', { chrome: ios(0) }), rotate('counterclockwise', { chrome: ios(90) }), tap(ios(0))], { start: 0, end: 4 })).toBe(0)
+  })
+
   it('takes back only the turns the replay sends', () => {
     const steps = [step('launch', { chrome: ios(0) }), rotate('clockwise', { outcome: 'refused' }), tap(ios(0))]
     expect(rangeStartTurn(steps, { start: 0, end: 3 })).toBe(0)

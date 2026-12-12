@@ -269,6 +269,12 @@ export const RETRY_LOOK_AGAIN_MS = 1_500
  */
 export const LOOK_AGAIN = { forMs: 3_000, everyMs: 150 }
 
+/** The step as recorded, not as `replaced` carried it: Edit and its review find a step in the recording by identity
+ *  (`reviewTaps`, put-back), and putting it back puts back what the person did. */
+function asTheRecording(step: CapturedStep, recorded: RawStep): CapturedStep {
+  return step.raw === recorded ? step : { ...step, raw: recorded }
+}
+
 const TYPING = new Set<RawStep['kind']>(['text', 'type', 'paste', 'key'])
 /** Steps placed by a recorded point, which a turn can carry somewhere else. */
 const TURNED_POINTS = new Set<RawStep['kind']>(['tap', 'longPress', 'swipe', 'holdDrag', 'pinch'])
@@ -474,10 +480,13 @@ export async function matchRange(
     }
     return true
   }
+  // The app's turn before the range's first turn, if it said one: past that turn it is another turn's (review).
+  const firstTurn = steps.slice(range.start, range.end).findIndex((s) => s.kind === 'rotate' && s.outcome !== 'refused')
+  const startAppTurn = appTurns.slice(range.start, firstTurn < 0 ? range.end : range.start + firstTurn).find((t) => t !== undefined)
   const heldNow = heldUnknown ? undefined : heldTurn(await chromeNow(channel, tap))
   let restored = false
   if (startTurn !== undefined && (heldNow === 0 || heldNow === 90 || heldNow === 180 || heldNow === 270)) {
-    const quarters = turnsBetween(heldNow, startTurn, appTurns.slice(range.start, range.end).find((t) => t !== undefined))
+    const quarters = turnsBetween(heldNow, startTurn, startAppTurn)
     if (startTurn === 180 && quarters.length === 2) lastQuarter = quarters.pop()
     restored = await turnBy(quarters)
     if (!restored) lastQuarter = undefined
@@ -499,6 +508,7 @@ export async function matchRange(
       if (clock.now() >= until) break
       previous = now.interfaceTurn
       await clock.sleep(ROTATE_POLL_MS)
+      hooks.signal.throwIfAborted()
       now = ((await read(hooks.signal).catch(() => null)) as T | null) ?? now
     }
     return now
@@ -565,7 +575,10 @@ export async function matchRange(
   // replay its first steps on a screen laid out the other way (design review of #1139). After the clear and launch the
   // range may open with, so the flow does not read as starting without a launch and get a second one.
   // Upside down is no orientation a flow can name: its run starts upright.
-  let turnPending = startTurn !== undefined && restored ? startTurn === 90 || startTurn === 270 : orientation === 'landscape'
+  // An app that does not turn upside down was drawn in the landscape it came through, and the run must start there too.
+  let turnPending = startTurn !== undefined && restored
+    ? startTurn === 90 || startTurn === 270 || (startTurn === 180 && (startAppTurn === 90 || startAppTurn === 270))
+    : orientation === 'landscape'
   // The step after a turn the replay put in, or after an install it left out, begins on a screen the recording did not:
   // not compared.
   let unlike = false
@@ -670,7 +683,7 @@ export async function matchRange(
       // Past a keyboard toggle, which has no step: the review looks past it too (`noResponseTaps`; CodeRabbit, #1176).
       const next = slice.slice(offset + 1).find((s) => !s.dropped && s.kind !== 'keyboardToggle')
       if (next && (TYPING.has(next.kind) || next.kind === 'keyboardKey')) return false
-      const step = matchStep(raw, { tree: before?.elements ?? [], postures: tap.postures().postures, platform: tap.platform })
+      const step = asTheRecording(matchStep(raw, { tree: before?.elements ?? [], postures: tap.postures().postures, platform: tap.platform }), asRecorded)
       matched.push(step)
       hooks.onStep(step)
       // The tap before it is still the one the next step may press again (`retriedTap`): nothing was sent between.
@@ -898,7 +911,7 @@ export async function matchRange(
       const o = turned ? chromeOrientation(turned) : undefined
       if (o) ctx.orientationAfter = o
     }
-    const matchedStep = matchStep(raw, ctx)
+    const matchedStep = asTheRecording(matchStep(raw, ctx), asRecorded)
     // What it did when it was recorded is not known: kept, and marked for the person to judge in Edit.
     const marked: CapturedStep = midTransition && actedWhenRecorded !== true && !matchedStep.fragile
       ? { ...matchedStep, fragile: 'mid-transition' }

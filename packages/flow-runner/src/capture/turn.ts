@@ -40,15 +40,22 @@ const sentRotate = (s: RawStep): s is Extract<RawStep, { kind: 'rotate' }> => s.
 export function rangeStartTurn(steps: readonly RawStep[], range: StepRange): InterfaceTurn | undefined {
   const first = chromeTurn(steps[range.start]?.chrome)
   let quarters = 0
+  // The last turn sent before the touch: its chrome, read before it turned anything, and the quarter it turned.
+  let last: { at: number | undefined; quarter: number } | undefined
   for (let i = range.start; i < range.end; i++) {
     const s = steps[i]!
     if (sentRotate(s)) {
       if (!s.to || !('direction' in s.to)) return first
-      quarters += s.to.direction === 'clockwise' ? 1 : -1
+      const quarter = s.to.direction === 'clockwise' ? 1 : -1
+      quarters += quarter
+      last = { at: chromeTurn(s.chrome), quarter }
       continue
     }
     if (!TOUCHES.has(s.kind)) continue
-    const at = chromeTurn(s.chrome)
+    let at = chromeTurn(s.chrome)
+    // Touched before the chrome showed that turn (Android re-sends it up to 3.6 s later): every sent turn moves the
+    // device a quarter, so a touch still reading what the device held before it is reading late (review).
+    if (last?.at !== undefined && at === last.at) at = last.at + last.quarter * 90
     return at === undefined ? first : asTurn(at - quarters * 90)
   }
   return first

@@ -15,6 +15,8 @@ const screen: { elements: unknown[]; interfaceTurn?: number; aspect?: number } =
 const replay = { refuse: false }
 // What each step was matched with: one test reads the device's reach answers off it.
 const matchedWith: unknown[] = []
+// The steps as they were sent to the device: one suite reads the points a turn carried.
+const sent: RawStep[] = []
 // Settle reads and replays in the order they happened: one test needs reads it does not log above.
 const seq: string[] = []
 // The options the engine was last run with, the flows it was given, and what it answers next (else a pass).
@@ -30,6 +32,7 @@ vi.mock('@tapflowio/flow-runner/browser', async (importOriginal) => ({
     if (replay.refuse) throw new Error('channel-unavailable')
     log.push(`replay ${raw.kind}`)
     seq.push(`replay ${raw.kind}`)
+    sent.push(raw)
   },
   matchStep: (raw: RawStep, ctx: unknown) => { matchedWith.push(ctx); return { raw, step: null } },
   // The engine as far as the keyboard is concerned: a tap, then typing and a key, through the driver it was given.
@@ -111,6 +114,7 @@ beforeEach(() => {
   keyboardAnswers = ['done']
   resetAnswer = { done: ['keychain'], failed: [] }
   matchedWith.length = 0
+  sent.length = 0
   reachAnswer = 'occluded'
   ran.flows = []
   ran.answers = []
@@ -1699,8 +1703,19 @@ describe('matchRange: held as the range began', () => {
     await lease.stop()
     return { out, h }
   }
-  const sentPoint = (s: CapturedStep) => (s.raw as Extract<RawStep, { kind: 'tap' }>).point.map((n) => +n.toFixed(4))
+  const sentPoint = () => (sent.at(-1) as Extract<RawStep, { kind: 'tap' }>).point.map((n) => +n.toFixed(4))
   beforeEach(() => { device.held = 0; device.app = []; clock.t = 0 })
+
+  it('stops waiting for the app when the person stops', async () => {
+    screen.interfaceTurn = 270
+    device.app = [270]
+    const stop = new AbortController()
+    const h = { ...hooks(), clock: { ...clock, sleep: async (ms: number) => { clock.t += ms; if (log.includes('replay launch')) stop.abort() } }, signal: stop.signal }
+    const lease = new PauseLease(tap)
+    await expect(matchRange(tap, turning, lease, [launchAt(90), listTab(90)], { start: 0, end: 2 }, null, h)).rejects.toThrow()
+    await lease.stop()
+    expect(log.filter((l) => l === 'read')).toHaveLength(0)
+  })
 
   it('turns the device a quarter at a time to where the range began, rather than to a landscape', async () => {
     screen.interfaceTurn = 90
@@ -1726,18 +1741,28 @@ describe('matchRange: held as the range began', () => {
 
   it('turns to upside down through the landscape the app was at, the last quarter once the app is up', async () => {
     screen.interfaceTurn = 270
-    await run([launchAt(180), listTab(270, 180)])
+    const { h } = await run([launchAt(180), listTab(270, 180)])
     expect(log.filter((l) => /^(rotate|orientation|replay)/.test(l))).toEqual(['rotate counterclockwise', 'replay launch', 'rotate counterclockwise', 'replay tap'])
+    // A flow cannot name upside down: it starts in the landscape the app was drawn in.
+    expect(h.onStep.mock.calls.map(([st, , inserted]) => [st.raw.kind, inserted ?? false])).toContainEqual(['rotate', true])
+  })
+
+  // The app's turn past the range's first turn is another turn's, not the one it came through to upside down.
+  it('turns to upside down the default way when the app said no turn before the range turned', async () => {
+    const quiet = { ...(listTab(180) as object), touched: { point: { x: 0.11, y: 0.39 }, moving: false } } as unknown as RawStep
+    const turn = { ...base, kind: 'rotate', to: { direction: 'clockwise' }, chrome: ios(180), messages: [{ at: 0, msg: { type: 'input:rotate', sessionId: 's1', payload: { direction: 'clockwise' } } }] } as unknown as RawStep
+    await run([launchAt(180), quiet, turn, listTab(270)])
+    expect(log.find((l) => l.startsWith('rotate'))).toBe('rotate clockwise')
   })
 
   it('waits for the app to draw itself turned before it touches it', async () => {
     screen.interfaceTurn = 270
     device.app = [270, 90]
-    const { out } = await run([launchAt(90), listTab(90)])
+    await run([launchAt(90), listTab(90)])
     expect(log.filter((l) => l === 'read')).toHaveLength(2)
     expect(matchedWith.at(-1)).toMatchObject({ interfaceTurn: 90 })
     // At the person's turn: the point as recorded.
-    expect(sentPoint(out.at(-1)!)).toEqual([0.11, 0.39])
+    expect(sentPoint()).toEqual([0.11, 0.39])
   })
 
   // After a turn the range itself replays, the same: the tree read as it turns is as still as the one after.
@@ -1762,16 +1787,19 @@ describe('matchRange: held as the range began', () => {
   it('carries the point to the same place in the app where the app stays turned the other way', async () => {
     screen.interfaceTurn = 90
     device.app = [90]
-    const { out } = await run([launchAt(270), listTab(270)])
-    expect(sentPoint(out.at(-1)!)).toEqual([0.89, 0.61])
+    const steps = [launchAt(270), listTab(270)]
+    const { out } = await run(steps)
+    expect(sentPoint()).toEqual([0.89, 0.61])
     expect(out.at(-1)!.fragile).toBeUndefined()
+    // Edit finds the step in the recording by identity, and puts back what the person did.
+    expect(out.at(-1)!.raw).toBe(steps[1])
   })
 
   it('marks a point the app drew upright where the person had it sideways', async () => {
     screen.interfaceTurn = 0
     device.app = [0]
     const { out } = await run([launchAt(270), listTab(270)])
-    expect(sentPoint(out.at(-1)!)).toEqual([0.11, 0.39])
+    expect(sentPoint()).toEqual([0.11, 0.39])
     expect(out.at(-1)!.fragile).toBe('turned')
   })
 
