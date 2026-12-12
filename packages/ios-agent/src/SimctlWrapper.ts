@@ -36,27 +36,29 @@ function langToKeyboard(lang: string): string {
 }
 
 
-// A hung pasteboard call must not strand the caller: the read path holds a sentinel on the
-// device until it finishes, so "never returns" would leave the device clipboard destroyed.
 const logger = createLogger('ios-agent:simctl')
 
+// A hung pasteboard call must not strand the caller: the read path holds a sentinel on the
+// device until it finishes, so "never returns" would leave the device clipboard destroyed.
 const CLIPBOARD_CMD_TIMEOUT_MS = 5_000
 // The device's pasteboard daemon (`pasted`) starts on demand, and simctl gives up on it after about 1 s with
 // `NSPOSIXErrorDomain, code=60`. Started cold it took 0.6–2.0 s on iOS 27 (Mac mini, 2026-12-12), and Flow Capture's Verify
 // refused 7 of 10 such starts in its reset. The call that timed out has started it, so the next one reaches it; two more
-// cover the slowest start measured. Only that answer is tried again: our own timeout has already spent its 5 s.
+// cover the slowest start measured. Only that answer is tried again: our own timeout has already spent its 5 s. The match
+// also takes the same code nested as an underlying error, which costs at most two more bounded calls.
 const PASTEBOARD_TRIES = 3
 
 function isPasteboardStarting(e: unknown): boolean {
   return /domain=NSPOSIXErrorDomain, code=60\b/.test(e instanceof Error ? e.message : String(e))
 }
 
-async function withPasteboardStart<T>(call: () => Promise<T>): Promise<T> {
+/** `goOn`: asked before each further try, so a caller that has given up does not write after it. */
+async function withPasteboardStart<T>(call: () => Promise<T>, goOn: () => boolean = () => true): Promise<T> {
   for (let tried = 1; ; tried++) {
     try {
       return await call()
     } catch (e) {
-      if (tried >= PASTEBOARD_TRIES || !isPasteboardStarting(e)) throw e
+      if (tried >= PASTEBOARD_TRIES || !isPasteboardStarting(e) || !goOn()) throw e
       logger.info(`the device pasteboard was still starting; trying again (${tried + 1} of ${PASTEBOARD_TRIES})`)
     }
   }
@@ -512,12 +514,13 @@ export class SimctlWrapper {
     await this.runner.exec('openurl', deviceId, url)
   }
 
-  async setPasteboard(deviceId: string, text: string): Promise<void> {
+  /** `goOn`: whether to try again after the pasteboard service was still starting (see `PASTEBOARD_TRIES`). */
+  async setPasteboard(deviceId: string, text: string, goOn?: () => boolean): Promise<void> {
     try {
       await withPasteboardStart(() => this.runner.execWithOpts(
         { input: text, timeoutMs: CLIPBOARD_CMD_TIMEOUT_MS },
         'pbcopy', deviceId,
-      ))
+      ), goOn)
     } catch (e) {
       // This reaches a user-facing toast, and the raw text is multi-line and echoes the argv.
       throw new PlatformError(`Could not write the device clipboard: ${firstLine(e)}`)

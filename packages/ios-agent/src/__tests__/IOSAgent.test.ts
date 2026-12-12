@@ -8506,7 +8506,10 @@ describe('IOSAgent', () => {
       // Bounded by what is left of the reset's budget, never unbounded.
       const [, timeoutMs] = vi.mocked(simctl.resetKeyboardLanguage).mock.calls[0]!
       expect(timeoutMs).toBeGreaterThan(0)
-      expect(simctl.setPasteboard).toHaveBeenCalledWith('dev-1', '')
+      expect(simctl.setPasteboard).toHaveBeenCalledWith('dev-1', '', expect.any(Function))
+      // Its tries while the pasteboard service starts go on only while the step has not given up.
+      const goOn = vi.mocked(simctl.setPasteboard).mock.calls.at(-1)![2] as () => boolean
+      expect(goOn()).toBe(true)
       expect((ready['payload'] as Record<string, unknown>)['runReset']).toEqual({
         done: ['app-uninstall', 'app-files', 'keychain', 'privacy-services', 'pasteboard', 'location'], failed: [],
       })

@@ -1149,12 +1149,27 @@ describe('SimctlWrapper', () => {
 
       // Our own timeout has already spent 5 s, and any other error is not a daemon starting: neither is tried again.
       it('tries once for any other failure', async () => {
-        for (const e of [new Error('simctl pbcopy timed out'), new Error('An error was encountered processing the command (domain=NSPOSIXErrorDomain, code=2):')]) {
+        for (const e of [
+          new Error('simctl pbcopy timed out'),
+          new Error('An error was encountered processing the command (domain=NSPOSIXErrorDomain, code=2):'),
+          new Error('An error was encountered processing the command (domain=NSPOSIXErrorDomain, code=600):'),
+          new Error('An error was encountered processing the command (domain=com.apple.CoreSimulator.SimError, code=60):'),
+        ]) {
           const runner = mockRunner()
           vi.mocked(runner.execWithOpts).mockRejectedValue(e)
           await expect(new SimctlWrapper(runner).setPasteboard('dev-1', 'x')).rejects.toThrow(/Could not write the device clipboard/)
           expect(runner.execWithOpts).toHaveBeenCalledTimes(1)
         }
+      })
+
+      // The run reset's clear races its own deadline; once that has passed, a late try would empty what the run copied.
+      it('stops trying when the caller says so', async () => {
+        const runner = mockRunner()
+        vi.mocked(runner.execWithOpts).mockRejectedValue(coldStart())
+        let goOn = true
+        vi.mocked(runner.execWithOpts).mockImplementationOnce(async () => { goOn = false; throw coldStart() })
+        await expect(new SimctlWrapper(runner).setPasteboard('dev-1', '', () => goOn)).rejects.toThrow(/code=60/)
+        expect(runner.execWithOpts).toHaveBeenCalledTimes(1)
       })
 
       it('does not read again past the size ceiling', async () => {
