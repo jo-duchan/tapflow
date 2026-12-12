@@ -24,6 +24,7 @@ const ENVIRONMENTAL_REASONS = new Set([
   'channel-starting',
   'dispatch-failed',
   'not-session-owner',
+  'device-lacks',
 ])
 
 // Session lifecycle notes TapflowClient.failed() appends when the relay has
@@ -73,7 +74,7 @@ function toEnvironmentError(e: unknown): unknown {
   if (message.startsWith(UNCONFIRMED_INPUT_PREFIX)) {
     return new EnvironmentStepError(message, { cause: e })
   }
-  const reason = /\((not-booted|channel-unavailable|channel-starting|dispatch-failed|not-session-owner|unsupported|malformed|no-gesture)\)/.exec(message)?.[1]
+  const reason = /\((not-booted|channel-unavailable|channel-starting|dispatch-failed|not-session-owner|device-lacks|unsupported|malformed|no-gesture)\)/.exec(message)?.[1]
   if (reason !== undefined) {
     // Environmental reasons retype without changing a word the operator reads;
     // product reasons (unsupported, malformed, no-gesture) pass through.

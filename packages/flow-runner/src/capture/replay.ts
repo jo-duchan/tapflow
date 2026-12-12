@@ -1,6 +1,6 @@
 import type { ReplayInput, SessionChannel } from '../sessionChannel.js'
 import { InputRefusedError } from '../sessionErrors.js'
-import { IME_ACTION, SELECT_ALL, SELECT_ALL_REFUSED } from '../platformCheck.js'
+import { IME_ACTION, SELECT_ALL, SELECT_ALL_REFUSED, selectAllRefused } from '../platformCheck.js'
 import type { ChromePayload, UIElement } from '@tapflowio/protocol'
 import { chromeOrientation } from '@tapflowio/protocol/screen'
 import type { RawStep } from './segment.js'
@@ -60,7 +60,7 @@ export async function replayStep(channel: ReplayChannel, sessionId: string, raw:
         try {
           await untilAborted(channel.pressKey(sessionId, SELECT_ALL.code, [...SELECT_ALL.modifiers]), signal)
         } catch (e) {
-          throw e instanceof InputRefusedError && e.reason === 'unsupported' ? new Error(SELECT_ALL_REFUSED, { cause: e }) : e
+          throw selectAllRefused(e) ? new Error(SELECT_ALL_REFUSED, { cause: e }) : e
         }
       }
       try {

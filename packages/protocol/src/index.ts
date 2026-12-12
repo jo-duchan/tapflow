@@ -887,10 +887,11 @@ export type SessionTerminatedReason = 'agent-disconnected'
  * | `channel-unavailable` | reconnect or rebind; do not blindly retry |
  * | `channel-starting` | **retry shortly** — the channel exists and is coming up |
  * | `dispatch-failed` | may retry once |
- * | `unsupported` | never retry; this agent does not implement it |
+ * | `unsupported` | never retry; this agent does not implement it (for a key: a name not on `KEY_NAMES`) |
  * | `malformed` | fix the call; never retry |
  * | `no-gesture` | **open a new gesture** — retrying this frame can never land |
  * | `unconfirmed` | read the state before repeating; it may still land |
+ * | `device-lacks` | never retry here; run it on another device — this one cannot press it, and nothing was sent |
  *
  * `channel-starting` is the one that had no name. On iOS the input helper needs a measured
  * 186–247ms after spawn before an injected frame reaches the device, and `device:ready` can arrive
@@ -947,6 +948,15 @@ export type InputErrorReason =
    * twice. It is also how a consumer reads a reason it does not know — see the rule above.
    */
   | 'unconfirmed'
+  /**
+   * The device cannot press this key, or hold these keys together: a name on the shared list (`KEY_NAMES`,
+   * `@tapflowio/protocol/keys`) that this device or its OS version has no way to send — a key combination on Android
+   * below 13, which has no `input keycombination` (#1126). Nothing was sent, so nothing landed. Distinct from
+   * `unsupported`, which is a key name tapflow does not know: the move there is to fix the request, here to run it on
+   * another device (or without the combination). The environment's, and the device is not at fault: a flow runner keeps
+   * it for the next flow.
+   */
+  | 'device-lacks'
 
 // ── relay → browser ──────────────────────────────────────────────────────────
 //

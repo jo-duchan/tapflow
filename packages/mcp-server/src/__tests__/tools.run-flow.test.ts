@@ -380,6 +380,19 @@ describe('run_flow — a button the device lacks', () => {
   })
 })
 
+// #1126: the device cannot press it (Android below 13), which is the environment's; a key name it does not know is not.
+describe('makeFlowDriver — a key the device cannot press', () => {
+  it('is the environment\'s, while a key refused as unsupported stays the product\'s', async () => {
+    const client = fakeClient([])
+    ;(client as unknown as Record<string, unknown>).pressKey = vi.fn(async (_s: string, code: string) => {
+      throw new Error(code === 'KeyS' ? 'Input was refused (device-lacks) — no key combinations here' : 'Input was refused (unsupported) — unknown key')
+    })
+    const driver = makeFlowDriver(client, 's1', undefined)
+    expect(isEnvironmentStepFailure(await driver.pressKey('KeyS', ['ctrl']).catch((e: unknown) => e))).toBe(true)
+    expect(isEnvironmentStepFailure(await driver.pressKey('KeyQx').catch((e: unknown) => e))).toBe(false)
+  })
+})
+
 describe('makeFlowDriver — a pinch refused as unsupported', () => {
   it('is the environment\'s, while any other unsupported refusal stays the product\'s', async () => {
     const client = fakeClient([])

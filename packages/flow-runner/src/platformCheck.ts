@@ -1,6 +1,7 @@
 import type { ChromePayload } from '@tapflowio/protocol'
 import { buttonAvailability } from '@tapflowio/protocol/buttons'
 import type { Flow } from './schema.js'
+import { InputRefusedError } from './sessionErrors.js'
 
 /** A `pressButton` the device cannot press. `byDevice` when it took the device's own chrome to know. */
 export interface UnavailableButton {
@@ -47,6 +48,13 @@ export const SELECT_ALL = { code: 'KeyA', modifiers: ['meta'] } as const
 
 export const SELECT_ALL_REFUSED = 'this device cannot select what a field holds, so "inputText" with "replace" cannot run on it — '
   + 'Android needs version 13 or later and an up-to-date tapflow agent; otherwise type into an empty field without "replace"'
+
+/** Whether a select-all was refused because the device cannot press it: `unsupported` from an agent before #1126,
+ *  `device-lacks` from one after, either as the refusal itself or as the `DeviceLacksError` a driver made of it. */
+export function selectAllRefused(e: unknown): boolean {
+  const refusal = e instanceof Error && !(e instanceof InputRefusedError) && e.cause instanceof InputRefusedError ? e.cause : e
+  return refusal instanceof InputRefusedError && (refusal.reason === 'unsupported' || refusal.reason === 'device-lacks')
+}
 
 /** The key code a flow's `imeAction` step presses: tapflow's name for the field's own action (protocol `InputKey`). */
 export const IME_ACTION = 'ImeAction'

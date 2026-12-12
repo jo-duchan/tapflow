@@ -5,7 +5,7 @@ import { RelayDriver } from '../RelayDriver.js'
 import { SocketFlowDriver, reachTargetOf } from '../SocketFlowDriver.js'
 import { runFlow } from '../engine.js'
 import { parseFlow } from '../schema.js'
-import { EnvironmentStepError, isEnvironmentStepFailure, TransientQueryError } from '../errors.js'
+import { DeviceLacksError, EnvironmentStepError, isEnvironmentStepFailure, TransientQueryError } from '../errors.js'
 import {
   InputRefusedError,
   InputUnconfirmedError,
@@ -159,6 +159,19 @@ describe('RelayDriver failure-kind mapping (#543)', () => {
     const err = await driver.queryUITree().catch((e: unknown) => e)
     expect(err).toBe(original)
     expect(isEnvironmentStepFailure(err)).toBe(false)
+  })
+})
+
+// #1126: a key this device cannot press is the environment's and the device is not at fault, as a posture on one that
+// does not fold; a name tapflow does not know stays the request's.
+describe('RelayDriver — a key the device cannot press', () => {
+  it('is a DeviceLacksError, and a key refused as unsupported stays the product\'s', async () => {
+    const lacks = driverWith({ pressKey: vi.fn(async () => { throw new InputRefusedError('device-lacks', new PlatformError('pressKey was refused by the device (device-lacks): no')) }) })
+    const err = await lacks.pressKey('KeyS', ['ctrl']).catch((e: unknown) => e)
+    expect(err).toBeInstanceOf(DeviceLacksError)
+    expect(isEnvironmentStepFailure(err)).toBe(true)
+    const unknown = driverWith({ pressKey: vi.fn(async () => { throw new InputRefusedError('unsupported', new PlatformError('pressKey was refused by the device (unsupported): KeyQx')) }) })
+    expect(isEnvironmentStepFailure(await unknown.pressKey('KeyQx').catch((e: unknown) => e))).toBe(false)
   })
 })
 

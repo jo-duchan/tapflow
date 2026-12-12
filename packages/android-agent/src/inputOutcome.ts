@@ -43,6 +43,9 @@ export type InputOutcome =
   | 'failed'
   /** The device is not booted. */
   | 'not-booted'
+  /** A key tapflow knows (`KEY_NAMES`) that this device cannot press, or cannot hold with the modifiers asked for: a
+   *  key combination below Android 13 (#1126). Nothing was sent. */
+  | 'device-lacks'
   /** This agent holds no state for the session the message names. */
   | 'no-session'
 
@@ -56,6 +59,7 @@ const MESSAGES: Record<Exclude<InputOutcome, 'delivered'>, string> = {
   'no-session': 'no active session for this device on this agent',
   malformed: 'the input message was missing what it needs to be dispatched',
   'no-gesture': 'no gesture was in progress to complete',
+  'device-lacks': 'this device cannot press that key or combination (key combinations need Android 13 or later)',
 }
 
 export function outcomeMessage(outcome: Exclude<InputOutcome, 'delivered'>): string {
@@ -90,5 +94,6 @@ export function wireReason(outcome: Exclude<InputOutcome, 'delivered'>): InputEr
     case 'unsupported': return 'unsupported'
     case 'malformed': return 'malformed'
     case 'no-gesture': return 'no-gesture'
+    case 'device-lacks': return 'device-lacks'
   }
 }
