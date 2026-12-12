@@ -347,6 +347,7 @@ describe('MCP Flow Capture', () => {
     expect(h.client.clearState).toHaveBeenCalledTimes(4)
   })
 
+  // Two Verifies, the passing one with a replay of its names: each replay waits out a launch's settle (about 1 s).
   it('says which of the agent\'s steps a failed Verify stopped on, and notes it when that step is left out', async () => {
     const h = harness()
     await h.call('connect_device', { sessionId: 's1', capture: true })
@@ -362,7 +363,7 @@ describe('MCP Flow Capture', () => {
     const { body: passed } = await h.json('capture_flow', { sessionId: 's1', name: 'l', drop: [3] })
     expect(passed).toMatchObject({ verified: true, attempt: 2 })
     expect(passed['yaml']).toContain('dropped-after-verify-failure): #3')
-  })
+  }, 15_000)
 
   // #1400: a Verify names each step to the session's watchers as run_flow does, so the replay is not read as the agent
   // doing everything again.
@@ -454,6 +455,8 @@ describe('MCP Flow Capture', () => {
       expect(h.client.capturePhase.mock.invocationCallOrder[0]).toBeLessThan(h.client.runReset.mock.invocationCallOrder[0]!)
     })
 
+    // Three Verifies, the passing one with a replay of its names: each replay waits out a launch's settle (about 1 s),
+    // which ran this past vitest's 5 s on CI's Node 26.
     it('says nothing of a Verify refused before its reset, and closes one whose reset failed', async () => {
       const h = harness()
       await h.call('connect_device', { sessionId: 's1', capture: true })
@@ -471,7 +474,7 @@ describe('MCP Flow Capture', () => {
       h.client.capturePhase.mockClear()
       await h.json('capture_flow', { sessionId: 's1', name: 'l' })
       expect(phases(h)[0]).toEqual(['s1', { kind: 'verify-start', attempt: 1, name: 'l' }])
-    })
+    }, 15_000)
 
     it('names the failed step by its watch label, never what was typed into it', async () => {
       const h = harness()
