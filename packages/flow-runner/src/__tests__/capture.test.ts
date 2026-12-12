@@ -1587,6 +1587,24 @@ describe('toFlowSteps', () => {
       expect(flow.steps[0]!.step).toMatchObject({ type: 'scroll', direction: 'down' })
     })
 
+    // Counted by element, not by group: unlabelled cells are one group of the same identity, however many rows they are,
+    // and two things sliding on a slant over them (a title, an avatar) are two.
+    it('takes a scroll for one, though two things slid on a slant over a group of unlabelled rows', () => {
+      const [swipe, tap] = new Rec().touch([[0.5, 0.8], [0.5, 0.4]]).touch([[0.5, 0.75]]).steps()
+      const table = el({ role: 'list', frame: { x: 0, y: 0, width: 1, height: 1 } })
+      const cells = (top: number) => Array.from({ length: 7 }, (_, i) => el({ role: 'cell', frame: { x: 0, y: top + i * 0.1, width: 1, height: 0.1 } }))
+      const header = (x: number, y: number) => [
+        el({ role: 'text', label: 'Profile', frame: { x, y, width: 0.3, height: 0.05 } }),
+        el({ role: 'image', label: 'Avatar', frame: { x: x + 0.3, y, width: 0.1, height: 0.05 } }),
+      ]
+      const target = el({ role: 'button', label: 'Sign out', frame: { x: 0.1, y: 0.72, width: 0.8, height: 0.06 } })
+      const flow = toFlowSteps([
+        matchStep(swipe!, ctxOf([table, ...header(0.08, 0.2), ...cells(0.3)])),
+        matchStep(tap!, ctxOf([table, ...header(0.18, 0.04), ...cells(-0.1), target])),
+      ])
+      expect(flow.steps[0]!.step).toMatchObject({ type: 'scroll', direction: 'down' })
+    })
+
     // Review of #1218: a majority read where the old rule fell to the frame had to be a clear one. A row of four filter
     // chips over three cards outnumbers the cards' column by one, and the list was read as sideways.
     it('is read by its frame where neither way holds a clear majority: chips over a column of cards', () => {
