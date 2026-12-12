@@ -114,6 +114,21 @@ describe('tap — an element', () => {
       expect(c.tap).not.toHaveBeenCalled()
     })
 
+    it('waits the tool\'s 5 s for an element that never comes, not the engine\'s 10', async () => {
+      const c = client(reached, [])
+      const res = await tapTool(c)({ sessionId: 's1', element: { text: 'Row 13' } })
+      expect(res.isError).toBe(true)
+      expect(JSON.parse(text(res)).message).toContain('within 5s')
+    }, 15_000)
+
+    it('is in the tool\'s schema, so a client can send it', () => {
+      let schema: Record<string, unknown> | undefined
+      const server = { registerTool: (name: string, config: { inputSchema: Record<string, unknown> }) => { if (name === 'tap') schema = config.inputSchema } }
+      registerTools(server as unknown as McpServer, client(reached))
+      const element = schema!['element'] as { unwrap: () => { shape: Record<string, unknown> } }
+      expect(Object.keys(element.unwrap().shape)).toContain('text')
+    })
+
     it('refuses an empty text, as a flow refuses an empty selector', async () => {
       const c = client(reached)
       const res = await tapTool(c)({ sessionId: 's1', element: { text: '' } })
