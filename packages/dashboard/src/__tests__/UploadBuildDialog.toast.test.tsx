@@ -6,11 +6,47 @@ import { UploadBuildDialog } from '@/components/UploadBuildDialog'
 
 vi.mock('sonner', () => ({
   toast: {
+    loading: vi.fn(() => 'upload-toast-1'),
     success: vi.fn(),
+    info: vi.fn(),
     error: vi.fn(),
-    promise: vi.fn((p: Promise<unknown>) => { p.catch(() => {}); return p }),
   },
 }))
+
+type Listener = (event: unknown) => void
+
+class FakeEventTarget {
+  private listeners = new Map<string, Listener[]>()
+  addEventListener(type: string, fn: Listener): void {
+    const list = this.listeners.get(type) ?? []
+    list.push(fn)
+    this.listeners.set(type, list)
+  }
+  emit(type: string, event: unknown = {}): void {
+    for (const fn of this.listeners.get(type) ?? []) fn(event)
+  }
+}
+
+class FakeXMLHttpRequest extends FakeEventTarget {
+  static instances: FakeXMLHttpRequest[] = []
+  readonly upload = new FakeEventTarget()
+  withCredentials = false
+  status = 0
+  responseText = ''
+  aborted = false
+
+  constructor() {
+    super()
+    FakeXMLHttpRequest.instances.push(this)
+  }
+
+  open(): void {}
+  send(): void {}
+  abort(): void {
+    this.aborted = true
+    this.emit('abort')
+  }
+}
 
 function makeFile(name = 'app.apk') {
   return new File(['content'], name, { type: 'application/octet-stream' })
@@ -22,53 +58,148 @@ async function openAndAttachFile(file: File) {
   await userEvent.upload(input, file)
 }
 
-describe('UploadBuildDialog — toast.promise feedback', () => {
-  beforeEach(() => vi.clearAllMocks())
+type LoadingOptions = {
+  id?: string | number
+  description?: string
+  dismissible?: boolean
+  action?: { label: string; onClick: (event: { preventDefault: () => void }) => void }
+}
+
+describe('UploadBuildDialog — upload progress and cancel feedback', () => {
+  beforeEach(() => {
+    vi.clearAllMocks()
+    FakeXMLHttpRequest.instances = []
+    vi.stubGlobal('XMLHttpRequest', FakeXMLHttpRequest)
+  })
   afterEach(() => vi.unstubAllGlobals())
 
-  it('TC19: 업로드 시작 시 toast.promise 호출', async () => {
-    vi.stubGlobal('fetch', vi.fn().mockResolvedValue({ ok: true }))
-    render(<UploadBuildDialog onSuccess={vi.fn()} canWrite />)
+  it('closes the dialog immediately, streams progress + processing updates, and resolves with success toast', async () => {
+    const onSuccess = vi.fn()
+    render(<UploadBuildDialog onSuccess={onSuccess} canWrite />)
     await openAndAttachFile(makeFile())
     await userEvent.click(screen.getByRole('button', { name: /^upload$/i }))
-    await waitFor(() => expect(toast.promise).toHaveBeenCalled())
-  })
 
-  it('TC19: 업로드 시작과 동시에 다이얼로그가 닫힘', async () => {
-    vi.stubGlobal('fetch', vi.fn().mockResolvedValue({ ok: true }))
-    render(<UploadBuildDialog onSuccess={vi.fn()} canWrite />)
-    await openAndAttachFile(makeFile())
-    await userEvent.click(screen.getByRole('button', { name: /^upload$/i }))
-    await waitFor(() => expect(toast.promise).toHaveBeenCalled())
     expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
-  })
-
-  it('TC20: 서버 에러(res.ok=false)는 toast.promise의 promise가 reject됨', async () => {
-    vi.stubGlobal(
-      'fetch',
-      vi.fn().mockResolvedValue({
-        ok: false,
-        json: () => Promise.resolve({ error: 'Unsupported file format' }),
+    expect(toast.loading).toHaveBeenCalledWith(
+      'Uploading build…',
+      expect.objectContaining({
+        description: '0%',
+        dismissible: false,
+        action: expect.objectContaining({ label: 'Cancel' }),
       }),
     )
+
+    const xhr = FakeXMLHttpRequest.instances[0]!
+    const total = 200 * 1024 * 1024
+    xhr.upload.emit('progress', { lengthComputable: true, loaded: total / 2, total })
+    expect(toast.loading).toHaveBeenCalledWith(
+      'Uploading build…',
+      expect.objectContaining({
+        id: 'upload-toast-1',
+        description: '50% (100.0 MB / 200.0 MB)',
+        dismissible: false,
+      }),
+    )
+
+    xhr.upload.emit('progress', { lengthComputable: true, loaded: total, total })
+    expect(toast.loading).toHaveBeenCalledWith(
+      'Uploading build…',
+      expect.objectContaining({
+        id: 'upload-toast-1',
+        description: 'Processing build…',
+      }),
+    )
+
+    xhr.status = 201
+    xhr.emit('load')
+
+    await waitFor(() => {
+      expect(onSuccess).toHaveBeenCalledOnce()
+      expect(toast.success).toHaveBeenCalledWith('Build uploaded', {
+        id: 'upload-toast-1',
+        description: undefined,
+        action: undefined,
+        dismissible: true,
+      })
+    })
+  })
+
+  it('aborts the in-flight upload and shows an info toast when Cancel is clicked', async () => {
+    const onSuccess = vi.fn()
+    render(<UploadBuildDialog onSuccess={onSuccess} canWrite />)
+    await openAndAttachFile(makeFile())
+    await userEvent.click(screen.getByRole('button', { name: /^upload$/i }))
+
+    const xhr = FakeXMLHttpRequest.instances[0]!
+    const loadingOpts = (toast.loading as ReturnType<typeof vi.fn>).mock.calls[0]![1] as LoadingOptions
+    const preventDefault = vi.fn()
+    loadingOpts.action!.onClick({ preventDefault })
+
+    expect(preventDefault).toHaveBeenCalledOnce()
+    expect(xhr.aborted).toBe(true)
+
+    await waitFor(() => {
+      expect(toast.info).toHaveBeenCalledWith('Upload cancelled', {
+        id: 'upload-toast-1',
+        description: undefined,
+        action: undefined,
+        dismissible: true,
+      })
+    })
+    expect(onSuccess).not.toHaveBeenCalled()
+    expect(toast.error).not.toHaveBeenCalled()
+  })
+
+  it('shows the server error message in place when the relay rejects the upload', async () => {
+    const onSuccess = vi.fn()
+    render(<UploadBuildDialog onSuccess={onSuccess} canWrite />)
+    await openAndAttachFile(makeFile())
+    await userEvent.click(screen.getByRole('button', { name: /^upload$/i }))
+
+    const xhr = FakeXMLHttpRequest.instances[0]!
+    xhr.status = 400
+    xhr.responseText = JSON.stringify({ error: 'Unsupported file format' })
+    xhr.emit('load')
+
+    await waitFor(() => {
+      expect(toast.error).toHaveBeenCalledWith('Unsupported file format', {
+        id: 'upload-toast-1',
+        description: undefined,
+        action: undefined,
+        dismissible: true,
+      })
+    })
+    expect(onSuccess).not.toHaveBeenCalled()
+  })
+
+  it('shows a fallback error toast on network failure', async () => {
     render(<UploadBuildDialog onSuccess={vi.fn()} canWrite />)
     await openAndAttachFile(makeFile())
     await userEvent.click(screen.getByRole('button', { name: /^upload$/i }))
-    await waitFor(() => expect(toast.promise).toHaveBeenCalled())
-    const promiseArg = (toast.promise as ReturnType<typeof vi.fn>).mock.calls[0][0] as Promise<unknown>
-    const errMsg = await promiseArg.catch((e: Error) => e.message)
-    expect(errMsg).toBe('Unsupported file format')
+
+    FakeXMLHttpRequest.instances[0]!.emit('error')
+
+    await waitFor(() => {
+      expect(toast.error).toHaveBeenCalledWith('Failed to upload build', {
+        id: 'upload-toast-1',
+        description: undefined,
+        action: undefined,
+        dismissible: true,
+      })
+    })
   })
 })
 
 // Mutation: drop the `!canWrite` branch → the dialog opens and the toast is never raised.
 describe('UploadBuildDialog — Viewer', () => {
-  beforeEach(() => vi.clearAllMocks())
+  beforeEach(() => {
+    vi.clearAllMocks()
+    FakeXMLHttpRequest.instances = []
+    vi.stubGlobal('XMLHttpRequest', FakeXMLHttpRequest)
+  })
   afterEach(() => vi.unstubAllGlobals())
 
   it('shows a toast on click, opens no dialog and sends nothing', async () => {
-    const fetchMock = vi.fn()
-    vi.stubGlobal('fetch', fetchMock)
     render(<UploadBuildDialog onSuccess={vi.fn()} canWrite={false} />)
     const button = screen.getByRole('button', { name: /upload build/i })
     expect(button).not.toBeDisabled()
@@ -76,6 +207,6 @@ describe('UploadBuildDialog — Viewer', () => {
     expect(toast.error).toHaveBeenCalledWith("Viewers can't upload builds. Ask an Admin for QA or Developer access.")
     expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
     expect(document.querySelector('input[type="file"]')).toBeNull()
-    expect(fetchMock).not.toHaveBeenCalled()
+    expect(FakeXMLHttpRequest.instances).toHaveLength(0)
   })
 })

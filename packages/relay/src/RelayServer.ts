@@ -143,20 +143,19 @@ import { CaptureStore, FIELD_READ_TIMEOUT_MS, type FieldRead, type Holder } from
 import { FlowCapturePreference } from './capture/preference.js'
 
 /**
- * `fs.existsSync` with the same answer, asked asynchronously.
+ * Async regular-file check for the static and upload paths.
  *
- * The static and upload paths used the synchronous call, once for the file and twice more when
- * the precompressed siblings were probed. Every request paid for it, and the cost is the event
- * loop standing still for the length of the call — the one thing a server serving a dashboard
- * must not do while other requests are in flight.
+ * These paths previously used `fs.existsSync` — once for the file and twice more when
+ * precompressed siblings were probed — blocking the event loop while other requests waited.
  *
- * A path that cannot be stat-ed is "not there", not an error: the file is simply not on disk,
- * and the caller answers that with a 404.
+ * Only regular files (`stats.isFile()`) count as servable: a directory path (e.g. `/assets/`
+ * or `/uploads/builds`) would otherwise pass the check, write HTTP 200, and fail `EISDIR`
+ * when `createReadStream` opens it — skipping `serveStatic`'s `<dir>/index.html` and SPA
+ * fallback and destroying `serveUpload`'s socket instead of returning 404.
  */
 async function fileExists(filePath: string): Promise<boolean> {
   try {
-    await fs.promises.stat(filePath)
-    return true
+    return (await fs.promises.stat(filePath)).isFile()
   } catch {
     return false
   }
@@ -4747,7 +4746,7 @@ export class RelayServer {
       res.writeHead(404); res.end('Not found'); return
     }
 
-    // Next.js static export: try exact path, then path/index.html (trailingSlash)
+    // Try exact file, then <path>/index.html, then SPA fallback → index.html
     let exists = await fileExists(filePath)
     if (!exists) {
       const withIndex = path.join(filePath, 'index.html')
@@ -4768,12 +4767,13 @@ export class RelayServer {
     const contentType = MIME_TYPES[path.extname(filePath)] ?? 'text/html'
     const headers: Record<string, string> = { 'Content-Type': contentType }
 
+    // HTML entry points (including SPA fallbacks for missing or directory paths under /assets/)
+    // must revalidate on every load so updates are picked up immediately.
     // Content-hashed build assets never change → cache them forever.
-    // HTML entry points must revalidate on every load so updates are picked up immediately.
-    if (urlPath.startsWith('/assets/')) {
-      headers['Cache-Control'] = 'public, max-age=31536000, immutable'
-    } else if (filePath.endsWith('index.html')) {
+    if (filePath.endsWith('index.html')) {
       headers['Cache-Control'] = 'no-cache'
+    } else if (urlPath.startsWith('/assets/')) {
+      headers['Cache-Control'] = 'public, max-age=31536000, immutable'
     }
 
     // Serve precompressed siblings (.br or .gz) when accepted (precompressed → no runtime CPU on the stream path).

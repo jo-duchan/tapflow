@@ -41,7 +41,7 @@ tokens.
   alternates. The wrapper makes the toaster inherit it; sonner's own default is the system font (#1022).
 - **Description** (optional) — 13px regular under the title, **in the same color as the title** on the colored
   types.
-- **No close button, no action button.** Nothing in the dashboard passes one.
+- **No close button.** Only the build-upload `loading` toast passes an action button (`Cancel`, to abort an in-flight upload); no other toast passes one.
 - **Place** — bottom-right, 24px from both edges. Over every page, above dialogs.
 
 ## Properties
@@ -58,8 +58,8 @@ Light / dark values. The colored rows are sonner's `richColors` palette.
 | `info` | `#f0f8ff` / `#000d1f` | `#0973dc` / `#5896f3` | `#dde7fd` / `#19233e` | 1 |
 | `loading` | `--popover` (`#ffffff` / `#1c1c1c`) | `--popover-foreground` (`#171717` / `#fafafa`) | `--border` (`#ebebeb` / `#2e2e2e`) | 1 |
 
-Call-site counts are a snapshot (2026-10-21): each `toast.<type>()` written in code, plus the one `toast.promise()`
-(Upload build), which shows `loading` and then turns into a `success` or an `error` toast in place.
+Call-site counts are a snapshot (2026-10-21): each `toast.<type>()` written in code, plus the build-upload
+`loading` toast (`UploadBuildDialog`), which updates in place with upload progress and a `Cancel` action, then turns into a `success`, `info` (cancelled), or `error` toast.
 
 - Text on its fill, light / dark: success 4.26 / 12.30, error 4.35 / 9.34, warning 3.08 / 11.12, info 4.35 / 6.56,
   loading 17.93 / 16.33. The light colored types are under the 4.5:1 that 13px text needs; that is left to the
