@@ -328,6 +328,7 @@ export class AdbWrapper {
   // pm clear prints "Failed" with exit code 0 (e.g. unknown package), so the
   // output must be checked — a silent no-op would break flow-runner clearState.
   async clearAppData(serial: string, packageName: string): Promise<void> {
+    requirePackageName(packageName)
     const out = await this.runner.exec('-s', serial, 'shell', 'pm', 'clear', packageName)
     if (!out.includes('Success')) {
       throw new PlatformError(`pm clear failed for ${packageName}: ${out.trim() || 'unknown error'}`)
@@ -337,8 +338,11 @@ export class AdbWrapper {
   /** `clearAppData` for an app that may not be installed: nothing installed is nothing to clear. `pm path` prints
    *  `package:<path>` for an installed package, and exits 1 with no output for one that is not. **Only that is "not
    *  installed"**: an offline device or a PackageManager not yet serving fails too, and reading those as nothing to
-   *  clear would report a reset that never happened. */
+   *  clear would report a reset that never happened. A name that cannot be a package is not installed either, and
+   *  returns before it reaches the device shell: a run reset lets through ids such as `com.example.my-app`, which
+   *  `pm path` used to answer as not installed. */
   async clearAppDataIfInstalled(serial: string, packageName: string): Promise<void> {
+    if (!PACKAGE_NAME.test(packageName)) return
     let path: string
     try {
       path = await this.runner.exec('-s', serial, 'shell', 'pm', 'path', packageName)
@@ -461,6 +465,7 @@ export class AdbWrapper {
     defaultsOnly = false,
     onStart?: (deviceTime: string | undefined) => void
   ): Promise<LaunchOptions | undefined> {
+    requirePackageName(packageName)
     // Resolved once and reused by whichever launch follows, so a default that falls back costs no second resolve.
     let resolved: { component: string | undefined } | undefined
     if (hasLaunchOptions(options)) {
@@ -484,6 +489,7 @@ export class AdbWrapper {
   }
 
   async getAppUid(serial: string, packageName: string, timeoutMs = 2_000): Promise<number | null> {
+    requirePackageName(packageName)
     const args = ['-s', serial, 'shell', 'cmd', 'package', 'list', 'packages', '-U', packageName]
     const output = this.runner.execBounded
       ? await this.runner.execBounded(timeoutMs, ...args)
@@ -1244,6 +1250,17 @@ function deliverableDefaults(packageName: string, options: LaunchOptions, compon
 /** What the jar's `Focused read` prints: device pixels, in the display's space. */
 /** An Android package name: nothing a device shell would read as more than one word. */
 const PACKAGE_NAME = /^[A-Za-z][A-Za-z0-9_]*(\.[A-Za-z0-9_]+)+$/
+
+/** For a package name that reaches `adb shell` from outside the device: `app:clear-state` (a flow's `clearState`,
+ *  MCP), or an uploaded APK's manifest, through its launch, the app log watch a launch starts, and the data clear
+ *  before its install. adb joins what follows `shell` with spaces and the device shell parses the line again,
+ *  so `com.x; touch f` ran `touch f` as `shell`. Refused rather than quoted: no real package needs quoting, and a
+ *  ValidationError says what was wrong where a quoted name would only fail later as "unknown package". Names this
+ *  wrapper reads back from the device (Lean mode's `pm list`) do not pass through here, and `android` would not pass. */
+function requirePackageName(name: string): void {
+  if (!PACKAGE_NAME.test(name)) throw new ValidationError(`Not an Android package name: ${JSON.stringify(name)}`)
+}
+
 const FRAMESTATS_TIMEOUT_MS = 3_000
 const REHOLD_AFTER_MS = 3_000
 
