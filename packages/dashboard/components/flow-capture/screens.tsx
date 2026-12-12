@@ -1169,10 +1169,16 @@ function StepPicture({ src, step, fill = false, lit }: {
   )
 }
 
-/** The element a chip shows on a picture: the design system's ring, thicker, with the rest of the screen dimmed — the dim
- *  is what sets it apart from hover and focus, which share the ring (bundle ③, D2). Not blue: blue is what tapflow added,
- *  amber a difference Match found, red an error. */
-const LIT = 'z-10 ring-[3px] ring-ring ring-offset-2 ring-offset-background shadow-[0_0_0_9999px_hsl(var(--background)/0.55)]'
+/** The element a chip shows on a picture: the design system's ring colour, thicker, with the rest of the screen dimmed — the
+ *  dim is what sets it apart from hover and focus, which share the ring (bundle ③, D2). Not blue: blue is what tapflow added,
+ *  amber a difference Match found, red an error.
+ *
+ *  An outline, not Tailwind's `ring`: on a picture the gap between element and ring must stay empty, and `ring` paints its
+ *  offset with a colour over a solid ring beneath it, so a transparent offset turns into a thick solid ring instead. */
+const LIT = 'z-10 outline outline-[3px] outline-ring outline-offset-2 shadow-[0_0_0_9999px_hsl(var(--background)/0.55)]'
+/** Hover, focus and the picked element on a picture: the focus ring's colour and width, its gap empty (see `LIT`). */
+const ON_PICTURE = 'outline outline-2 outline-ring outline-offset-2'
+const HOVER_FOCUS = 'hover:outline hover:outline-2 hover:outline-ring hover:outline-offset-2 focus-visible:outline focus-visible:outline-2 focus-visible:outline-ring focus-visible:outline-offset-2'
 /** A chip whose element is shown: pressed, in the system's ring. */
 const PRESSED = 'ring-2 ring-ring ring-offset-2 ring-offset-background'
 
@@ -1252,8 +1258,8 @@ function AfterPicture({ step, after, before, secrets, shown, expected, onAdd, on
         <img src={after.screenshot} alt={copy.afterAlt(step)} className="block max-h-[var(--picture-tap,var(--picture-max,60vh))] w-auto max-w-full" />
         {pickable(after.tree).map(({ e, i }) => (
           <button key={i} type="button" data-pick={i} aria-label={copy.pickElement(e.label)} aria-describedby={hintId}
-            className={cn('absolute rounded-sm focus-visible:outline-none hover:ring-2 hover:ring-ring hover:ring-offset-2 hover:ring-offset-background focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:ring-offset-background',
-              picked === i && 'ring-2 ring-ring ring-offset-2 ring-offset-background', lit?.has(e) && LIT)}
+            // The shown element takes LIT alone: a hover variant would win over its 3px outline and thin it under the mouse.
+            className={cn('absolute rounded-sm', lit?.has(e) ? LIT : cn(HOVER_FOCUS, picked === i && ON_PICTURE))}
             style={{ left: pct(e.frame.x), top: pct(e.frame.y), width: pct(e.frame.width), height: pct(e.frame.height) }}
             // Tab moved through the dimmed elements with the shown one still lit, its ring passing under the dim.
             onFocus={() => { if (lit && !lit.has(e)) onUnshow() }}

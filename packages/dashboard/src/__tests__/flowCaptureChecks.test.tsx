@@ -141,7 +141,7 @@ describe('Edit, the checks tapflow added', () => {
   // Bundle ③ (B3): a gone check was on the screen before the tap, so it is shown there; the chip says it is pressed.
   describe('a gone check, on the screen before the tap', () => {
     const goneChip = () => within(row(1)).getByRole('button', { name: /^Show “Send” on the screen before this tap/ })
-    const lit = () => document.querySelectorAll('[aria-hidden] > .ring-\\[3px\\]')
+    const lit = () => document.querySelectorAll('[aria-hidden] > .outline-\\[3px\\]')
 
     it('opens At this tap and shows the element there, and hides it when pressed again', () => {
       render(<Harness from={editOf(sendSaw)} />)
@@ -217,9 +217,13 @@ describe('Edit, the checks tapflow added', () => {
     fireEvent.click(within(row(1)).getByRole('button', { name: /^Show “Online” on the screen after this tap/ }))
     const shown = screen.getByRole('button', { name: 'Expect “Online”' })
     const other = screen.getByRole('button', { name: 'Expect “Delivered”' })
-    expect(shown.className).toMatch(/ring-\[3px\] ring-ring/)
-    expect(other.className).toMatch(/hover:ring-2 hover:ring-ring/)
-    expect(other.className).toMatch(/focus-visible:ring-2 focus-visible:ring-ring/)
+    // An outline on the picture, so the gap between element and ring stays empty rather than a white band over the app.
+    expect(shown.className).toMatch(/outline-\[3px\] outline-ring outline-offset-2/)
+    expect(other.className).toMatch(/hover:outline-2 hover:outline-ring hover:outline-offset-2/)
+    expect(other.className).toMatch(/focus-visible:outline-2 focus-visible:outline-ring/)
+    expect(shown.className).not.toMatch(/ring-offset-background/)
+    // Nor does hovering the shown element thin its outline to the hover one.
+    expect(shown.className).not.toMatch(/hover:outline-2/)
     const chip = within(row(1)).getByRole('button', { name: /^Show “Online”/ }).parentElement!
     expect(chip.className).toMatch(/ring-2 ring-ring/)
     for (const e of [shown, other, chip]) expect(e.className).not.toMatch(/blue|machine-solid/)
