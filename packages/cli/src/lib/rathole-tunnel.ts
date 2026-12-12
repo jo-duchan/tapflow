@@ -5,7 +5,7 @@ import net from 'net'
 import os from 'os'
 import path from 'path'
 import { sshExec, scpUpload, type SshConfig } from './ssh.js'
-import { downloadBinary } from './download-binary.js'
+import { downloadBinary, resolveRatholeTarget } from './download-binary.js'
 import type { TunnelPlugin, TunnelPorts, TunnelStartResult } from './tunnel.js'
 
 const REMOTE_DIR = '/tmp/tapflow'
@@ -142,8 +142,8 @@ export class RatholeTunnel implements TunnelPlugin {
       () => false
     )
     if (!hasRathole) {
-      const vpsArch = await sshExec(ssh, 'uname -m').catch(() => 'x86_64')
-      const linuxBinary = await downloadBinary('linux', vpsArch.trim())
+      const vpsArch = (await sshExec(ssh, 'uname -m').catch(() => '')).trim() || 'x86_64'
+      const linuxBinary = await downloadBinary('linux', vpsArch)
       await scpUpload(ssh, linuxBinary, REMOTE_BINARY)
       await sshExec(ssh, `chmod +x ${REMOTE_BINARY}`)
     }
@@ -166,7 +166,8 @@ export class RatholeTunnel implements TunnelPlugin {
     if (!this.opts.token) throw new Error('TAPFLOW_TUNNEL_TOKEN is required for tunnel mode')
     if (!this.opts.serverAddr) throw new Error('tunnel.serverAddr is required in tapflow.config.json')
 
-    const darwinBinary = await downloadBinary('darwin', process.arch)
+    const target = resolveRatholeTarget(process.platform, process.arch)
+    const clientBinary = await downloadBinary(target.platform, target.arch)
 
     stopOrphanedClients()
     const toml = clientToml(this.opts.serverAddr, this.opts.token, tunnelPort)
@@ -175,27 +176,40 @@ export class RatholeTunnel implements TunnelPlugin {
     fs.writeFileSync(this.clientConfigPath, toml, 'utf-8')
 
     return new Promise((resolve, reject) => {
-      this.proc = spawn(darwinBinary, ['--client', this.clientConfigPath!], { stdio: ['ignore', 'ignore', 'pipe'] })
+      this.proc = spawn(clientBinary, ['--client', this.clientConfigPath!], { stdio: ['ignore', 'ignore', 'pipe'] })
       let resolved = false
 
-      this.proc.stderr?.on('data', (chunk: Buffer) => {
-        const line = chunk.toString()
-        if (!resolved && (line.includes('established') || line.includes('Tunnel') || line.includes('Connected') || line.includes('INFO'))) {
-          resolved = true
-          resolve({ publicUrl: this.opts.publicUrl })
-        }
-      })
-
       // stderr에 아무것도 안 나와도 프로세스가 살아있으면 연결된 것으로 간주
-      setTimeout(() => {
+      const readyTimer = setTimeout(() => {
         if (!resolved && this.proc && !this.proc.killed) {
           resolved = true
           resolve({ publicUrl: this.opts.publicUrl })
         }
       }, 3000)
 
+      this.proc.stderr?.on('data', (chunk: Buffer) => {
+        const line = chunk.toString()
+        if (!resolved && (line.includes('established') || line.includes('Tunnel') || line.includes('Connected') || line.includes('INFO'))) {
+          resolved = true
+          clearTimeout(readyTimer)
+          resolve({ publicUrl: this.opts.publicUrl })
+        }
+      })
+
+      this.proc.on('error', (err) => {
+        clearTimeout(readyTimer)
+        if (!resolved) {
+          resolved = true
+          reject(new Error(`Failed to start rathole: ${err.message}`))
+        }
+      })
+
       this.proc.on('exit', (code) => {
-        if (!resolved) reject(new Error(`rathole process exited with code ${code}`))
+        clearTimeout(readyTimer)
+        if (!resolved) {
+          resolved = true
+          reject(new Error(`rathole process exited with code ${code}`))
+        }
       })
     })
   }

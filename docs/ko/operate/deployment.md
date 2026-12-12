@@ -21,7 +21,7 @@ description: "릴레이를 실행할 곳과 기기를 실행할 Mac을 선택합
 | [별도 릴레이](#team-separate-relay-server) | 여러 Mac에서 기기를 실행하거나 상시 가동하는 Mac 또는 Linux 호스트에 릴레이를 두려고 할 때 | `tapflow relay start`를 실행한 뒤 각 Mac에서 `tapflow agent start` 실행 |
 | [Docker로 실행](#relay-in-docker) | Linux 서버나 NAS의 컨테이너에 릴레이를 두려고 할 때 | `docker compose up -d` |
 
-구성을 선택할 때 두 가지 제한 사항을 살펴보세요. 사무실 밖 팀원을 위해 rathole 터널을 쓰려면 릴레이 호스트가 Mac이어야 합니다([외부 접속](/ko/operate/external-access)). Docker 이미지는 터널이나 프록시를 시작하지 않으므로 터널이나 프록시는 컨테이너와 따로 실행해야 합니다([Docker로 배포](/ko/operate/docker#tunnel-or-proxy)). 어떤 구성이든 릴레이를 [HTTPS](/ko/operate/https)로 제공하면 팀원이 더 부드러운 스트림을 받습니다.
+Docker를 선택할 때는 Docker 이미지가 터널이나 프록시를 시작하지 않으므로 터널이나 프록시는 컨테이너와 따로 실행해야 합니다([Docker로 배포](/ko/operate/docker#tunnel-or-proxy)). 어떤 구성이든 릴레이를 [HTTPS](/ko/operate/https)로 제공하면 팀원이 더 부드러운 스트림을 받습니다.
 
 ## Mac 한 대 {#local-single-mac}
 
