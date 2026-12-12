@@ -4279,7 +4279,17 @@ describe('AndroidAgent', () => {
         expect(combo).not.toHaveBeenCalled()
       })
 
-      it.each([['Numpad1', '145'], ['ShiftLeft', '59'], ['MetaRight', '118'], ['NumpadEnter', '160']])('presses %s, a key it used to refuse', async (code, keycode) => {
+      // Android's Num Lock is off, so the keypad digits' own key codes move the caret (Numpad7 went Home on API 34).
+      it.each([['Numpad7', '7'], ['Numpad0', '0'], ['NumpadDecimal', '.']])('types %s as %s, as a Mac and iOS do', async (code, char) => {
+        const sendInput = vi.spyOn(adb, 'sendInput')
+        const sendKeyEvent = vi.spyOn(adb, 'sendKeyEvent')
+        inject({ type: 'input:key', requestId: 'rq-pad', payload: { code, modifiers: 0x02 } })
+        await waitForType(browser, 'input:done')
+        expect(sendInput).toHaveBeenCalledWith('emulator-5554', 'text', char)
+        expect(sendKeyEvent).not.toHaveBeenCalled()
+      })
+
+      it.each([['NumpadAdd', '157'], ['ShiftLeft', '59'], ['MetaRight', '118'], ['NumpadEnter', '160']])('presses %s, a key it used to refuse', async (code, keycode) => {
         const sendKeyEvent = vi.spyOn(adb, 'sendKeyEvent')
         inject({ type: 'input:key', requestId: 'rq-key', payload: { code, modifiers: 0 } })
         await waitForType(browser, 'input:done')

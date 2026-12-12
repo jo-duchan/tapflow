@@ -208,8 +208,11 @@ const PUNCTUATION: Readonly<Record<string, [string, string]>> = {
   Minus: ['-', '_'], Equal: ['=', '+'], BracketLeft: ['[', '{'], BracketRight: [']', '}'], Backslash: ['\\', '|'],
   Semicolon: [';', ':'], Quote: ["'", '"'], Comma: [',', '<'], Period: ['.', '>'], Slash: ['/', '?'], Backquote: ['`', '~'],
 }
-/** A key that types a character: typed as one, and held with a chord as its key code. */
-const isCharacterKey = (code: string): boolean => /^(Key[A-Z]|Digit[0-9])$/.test(code) || Object.hasOwn(PUNCTUATION, code)
+/** A key that types a character: typed as one, and held with a chord as its key code. The keypad's digits and point
+ *  are among them: Android's Num Lock is off, so their key codes move the caret (Numpad7 is Home, measured on API 34)
+ *  where a Mac and iOS type the digit. */
+const isCharacterKey = (code: string): boolean =>
+  /^(Key[A-Z]|Digit[0-9]|Numpad[0-9]|NumpadDecimal)$/.test(code) || Object.hasOwn(PUNCTUATION, code)
 /** Keys Shift does not change, pressed bare where the device cannot hold Shift (below Android 13). */
 const SHIFT_KEEPS_MEANING: ReadonlySet<string> = new Set(['Space', 'Enter', 'Backspace', 'Delete', 'Escape'])
 // A keyboard set up with more languages than this is not turned all the way round; the read comes back to where it
@@ -4176,6 +4179,9 @@ export class AndroidAgent implements DeviceAgent, NetworkControlCapability {
     if (code.startsWith('Key')) {
       const letter = code.slice(3)
       char = shift ? letter.toUpperCase() : letter.toLowerCase()
+    } else if (code.startsWith('Numpad')) {
+      // A keypad key types the same with Shift or without it.
+      char = code === 'NumpadDecimal' ? '.' : code.slice(6)
     } else if (code.startsWith('Digit')) {
       const digit = code.slice(5)
       const shiftDigits: Record<string, string> = {
