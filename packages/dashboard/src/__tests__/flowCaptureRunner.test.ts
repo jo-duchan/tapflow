@@ -1180,6 +1180,26 @@ describe('matchRange with the app\'s touch reports', () => {
     expect((h.onStep.mock.calls.at(-1) as unknown as [{ step: unknown }])[0].step).toMatchObject({ type: 'tapOn' })
   })
 
+  // CodeRabbit on #1433: a screen read again once it came late may show the app turned since the search; the step is
+  // asked about and matched at that turn, not at the one read before the search.
+  it('matches a named tap the search missed at the turn the late screen shows', async () => {
+    screen.elements = [orders]
+    ran.answers = [{ status: 'failed', failureKind: 'product' }]
+    let lateShown = false
+    const compare = vi.fn(async (s: RawStep) => {
+      if (s !== named) return null
+      if (!lateShown) { lateShown = true; return { diff: 0.2, nowUrl: 'blob:x', masks: [], areas: [], mostly: false, cells: NO_CELLS } }
+      screen.interfaceTurn = 90
+      return null
+    })
+    const h = { ...hooks(), compare, onDiverged: vi.fn(async () => {}), lookAgain: { forMs: 200, everyMs: 10 } }
+    const lease = new PauseLease(ctap)
+    await matchRange(ctap, channel, lease, [launchStep, tapStep, tapStep, named], { start: 0, end: 4 }, null, h)
+    await lease.stop()
+    expect(lateShown).toBe(true)
+    expect(matchedWith.at(-1)).toMatchObject({ interfaceTurn: 90 })
+  })
+
   // Part (d): a doubled tap's second touch is recorded on the screen before the first acted; the replay waits for that
   // screen, so they never match. Match does what the recording's touch did instead of stopping.
   describe('a tap made while the screen was still changing', () => {
@@ -1793,6 +1813,8 @@ describe('matchRange: held as the range began', () => {
     await lease.stop()
     expect(lateShown).toBe(true)
     expect(sentPoint()).toEqual([0.11, 0.39])
+    // And the step is matched at the turn the point was carried to.
+    expect(matchedWith.at(-1)).toMatchObject({ interfaceTurn: 270 })
   })
 
   it('waits for the app to draw itself turned before it touches it', async () => {

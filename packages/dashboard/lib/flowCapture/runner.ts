@@ -843,15 +843,17 @@ export async function matchRange(
     const after = SHOWN_AFTER.has(raw.kind) && !(raw.kind === 'text' && (raw.fieldRead === 'secure' || raw.askValue))
     let shot = after ? null : await shoot()
     const chrome = await chromeNow(channel, tap)
-    const turns = {
+    // Read off `before` each time: a screen read again once it came late may show the app turned since, and the point
+    // carried with it (CodeRabbit on #1433).
+    const turnsNow = () => ({
       ...(before?.interfaceTurn !== undefined ? { interfaceTurn: before.interfaceTurn } : {}),
       ...(frameTurnOf(chrome) !== undefined ? { frameTurn: frameTurnOf(chrome) } : {}),
-    }
+    })
     // Asked of the screen the step is about to act on, which is the one it is matched against (#1125). A device that
     // cannot answer leaves the step to the tree's frames, as before reach; the next read reports a session that ended.
     // A tap the app named is placed by the engine on its element, not at the recorded point.
     const ask = async (on: UIElement[]) => {
-      const qs = reachQuestions(raw, { tree: on, ...turns })
+      const qs = reachQuestions(raw, { tree: on, ...turnsNow() })
       const answers = qs.length > 0 ? await channel.reach(sessionId, qs.map(reachTargetOf), hooks.signal).catch(() => undefined) : undefined
       return { questions: qs, reach: answers }
     }
@@ -895,7 +897,7 @@ export async function matchRange(
     })
     const ctx: MatchContext = {
       tree: before?.elements ?? [],
-      ...turns,
+      ...turnsNow(),
       // From the read the tree came in, so the two cannot be of different screens (#1196).
       ...(before?.aspect !== undefined ? { screenAspect: before.aspect } : {}),
       ...(reach ? { reach } : {}),
