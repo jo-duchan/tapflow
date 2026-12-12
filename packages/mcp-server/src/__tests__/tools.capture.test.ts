@@ -77,7 +77,7 @@ function harness(opts: { observe?: () => Promise<boolean>; platform?: string } =
 type Listed = { steps: Array<{ n: number; step: Record<string, unknown>; origin: string; expect?: Array<{ candidate: number; selector: Record<string, unknown> }> }>; notes?: string[] }
 
 describe('MCP Flow Capture', () => {
-  it('records element taps by the element the agent named, named as Manual names it, and returns the flow once it replays from a reset', async () => {
+  it('records element taps as the agent named them, and returns the flow once it replays from a reset', async () => {
     const h = harness()
     // The app: Log in leads to Welcome, and a reset brings Log in back.
     const tap = h.client.tap.getMockImplementation()!
@@ -98,7 +98,7 @@ describe('MCP Flow Capture', () => {
     expect(steps.map((s) => [s.n, s.step, s.origin])).toEqual([
       [1, { type: 'launchApp' }, 'agent'],
       // The wait the tool added to find the element is not written.
-      [2, { type: 'tapOn', selector: { text: 'Log in' } }, 'agent'],
+      [2, { type: 'tapOn', selector: { id: 'login' } }, 'agent'],
     ])
     const welcome = steps[1]!.expect!.find((c) => c.selector['label'] === 'Welcome back')!
 
@@ -123,7 +123,7 @@ describe('MCP Flow Capture', () => {
     await h.call('tap', { sessionId: 's1', x: 90, y: 10, screenshotWidth: 100, screenshotHeight: 200 })
     const steps = ((await h.json('list_captured_steps')).body as unknown as Listed).steps
     expect(steps.map((s) => [s.step, s.origin])).toEqual([
-      [{ type: 'tapOn', selector: { text: 'Forms' } }, 'observed'],
+      [{ type: 'tapOn', selector: { id: 'forms' } }, 'observed'],
       [{ type: 'tapPoint', at: [0.9, 0.05] }, 'coordinate'],
     ])
   })
@@ -258,7 +258,48 @@ describe('MCP Flow Capture', () => {
     expect(body['verified']).toBe(true)
     expect(res.content[0]!.text).not.toContain('hunter2')
     expect(body['yaml']).toContain('secret: APP_PASSWORD')
-    expect(h.client.typeText.mock.calls.map((c) => c[1])).toEqual(['hunter2', 'Duck'])
+    // Typed in Verify only: once, then again where the replay of the names (`{ id: login }` became "Log in") runs.
+    expect(h.client.typeText.mock.calls.map((c) => c[1])).toEqual(['hunter2', 'Duck', 'hunter2', 'Duck'])
+  })
+
+  // A tap is named as a person's capture names it, from the reset device's screen and not the agent's session, where a
+  // label held state ("Cart (3)"); the name is kept only once a replay of it from a reset passed too.
+  it('names a tap by the label the reset device shows, after a replay of that name passed', async () => {
+    const h = harness()
+    const cart = (label: string): UIElement => ({ role: 'button', label, identifier: 'cart', enabled: true, frame: { x: 0.1, y: 0.8, width: 0.3, height: 0.05 } })
+    h.show([cart('Cart (3)')])
+    h.client.runReset.mockImplementation(async () => { h.show([cart('Cart')]); return { done: ['app-reinstall'], failed: [] } })
+    await h.call('connect_device', { sessionId: 's1', capture: true })
+    await h.call('launch_app', { sessionId: 's1', buildId: 7 })
+    await h.call('tap', { sessionId: 's1', element: { id: 'cart' } })
+    // Listed as the agent tapped it: the name comes with Verify.
+    const listed = ((await h.json('list_captured_steps')).body as unknown as Listed).steps
+    expect(listed.at(-1)!.step).toEqual({ type: 'tapOn', selector: { id: 'cart' } })
+    const { body } = await h.json('capture_flow', { sessionId: 's1', name: 'cart' })
+    expect(body['verified']).toBe(true)
+    expect(String(body['yaml'])).toMatch(/- tapOn: Cart\n/)
+    expect(String(body['yaml'])).not.toContain('Cart (3)')
+    expect(h.client.runReset).toHaveBeenCalledTimes(2)
+    expect(body['notes']).not.toContainEqual(expect.stringContaining('Kept the selectors'))
+  })
+
+  it('keeps the selectors the agent tapped with when the replay of the names fails, and says so', async () => {
+    const h = harness()
+    await h.call('connect_device', { sessionId: 's1', capture: true })
+    await h.call('launch_app', { sessionId: 's1', buildId: 7 })
+    await h.call('tap', { sessionId: 's1', element: { id: 'login' } })
+    const tap = h.client.tap.getMockImplementation()!
+    // The Verify's tap lands; the replay of the names is refused at it.
+    h.client.tap.mockImplementationOnce(tap).mockImplementationOnce(async () => { throw new Error('Input failed (malformed)') })
+    const { body } = await h.json('capture_flow', { sessionId: 's1', name: 'l' })
+    expect(body).toMatchObject({ verified: true, attempt: 1 })
+    expect(String(body['yaml'])).toContain('id: login')
+    expect(body['notes']).toContainEqual(expect.stringContaining('Kept the selectors you tapped with'))
+    expect(body['notes']).toContainEqual(expect.stringContaining('at step 3'))
+    // Not the agent's to fix: nothing is noted as failed before.
+    const { body: list } = await h.json('list_captured_steps')
+    expect(JSON.stringify(list['notes'] ?? [])).not.toContain('Failed in an earlier Verify')
+    expect(h.client.capturePhase.mock.calls.filter((c) => (c[1] as { kind: string }).kind === 'verify-end')).toHaveLength(1)
   })
 
   it('says which of the agent\'s steps a failed Verify stopped on, and notes it when that step is left out', async () => {
@@ -301,6 +342,13 @@ describe('MCP Flow Capture', () => {
       ['s1', 'step 3: tapOn(id="login")'],
       ['s1', 'step 4: inputText (14 chars)'],
       ['s1', 'step 5: inputText (secret)'],
+      // The tap named as a person's capture names it, replayed from a reset before the flow keeps that name.
+      ['s1', 'Verify: reset the device, to replay the names'],
+      ['s1', 'step 1: clearState'],
+      ['s1', 'step 2: launchApp'],
+      ['s1', 'step 3: tapOn("Log in")'],
+      ['s1', 'step 4: inputText (14 chars)'],
+      ['s1', 'step 5: inputText (secret)'],
     ])
     expect(JSON.stringify(h.client.activity.mock.calls)).not.toMatch(/qa@example\.com|hunter2/)
     // The reset is named before it is sent, so what it clears is shown under the Verify.
@@ -327,7 +375,7 @@ describe('MCP Flow Capture', () => {
     h.client.tap.mockImplementationOnce(async () => { throw new Error('Input failed (malformed)') })
     const { body } = await h.json('capture_flow', { sessionId: 's1', name: 'l', from: 2 })
     expect(body['verified']).toBe(false)
-    expect(h.client.activity.mock.calls.map((c) => c[1])).toEqual(['Verify: reset the device', 'step 1: clearState', 'step 2: launchApp', 'step 3: tapOn("Log in")'])
+    expect(h.client.activity.mock.calls.map((c) => c[1])).toEqual(['Verify: reset the device', 'step 1: clearState', 'step 2: launchApp', 'step 3: tapOn(id="login")'])
   })
 
   it('names a Verify\'s steps on the session it runs on, not the capture\'s', async () => {
@@ -519,7 +567,7 @@ describe('MCP Flow Capture', () => {
     })
     expect((await h.call('tap', { sessionId: 's1', element: { id: 'login' } })).isError).toBe(true)
     const { body } = await h.json('list_captured_steps')
-    expect((body as unknown as Listed).steps.map((st) => st.step)).toEqual([{ type: 'tapOn', selector: { text: 'Log in' } }])
+    expect((body as unknown as Listed).steps.map((st) => st.step)).toEqual([{ type: 'tapOn', selector: { id: 'login' } }])
     expect(body['notes']).toContainEqual(expect.stringContaining('1 input was not confirmed'))
   })
 
@@ -542,7 +590,8 @@ describe('MCP Flow Capture', () => {
     expect(second.content[0]!.text).toContain('already running')
     answer()
     expect(JSON.parse((await first).content[0]!.text!)['verified']).toBe(true)
-    expect(h.client.runReset).toHaveBeenCalledTimes(2)
+    // The refused one, the Verify, and the replay of its names.
+    expect(h.client.runReset).toHaveBeenCalledTimes(3)
   })
 
   it('keeps its Verify alone and typed text unechoed while that Verify runs', async () => {
@@ -938,7 +987,8 @@ describe('connect_device and the device\'s screen', () => {
     booted()
     await connecting
     expect(JSON.parse((await verifying).content[0]!.text!)['verified']).toBe(true)
-    expect(h.client.runReset).toHaveBeenCalledTimes(1)
+    // The Verify and the replay of its names, both after the boot.
+    expect(h.client.runReset).toHaveBeenCalledTimes(2)
   })
 
   it('boots nothing it cannot find, and says why the watch page waits', async () => {

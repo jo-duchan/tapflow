@@ -8,7 +8,6 @@ import { mentionsSecret, secretPieces, selectorHoldsSecret, stepHoldsSecret } fr
 import { centre, hitTest, recordedSelector, target, toFlowSteps, flowSteps, type CapturedStep, type FragileReason } from './match.js'
 import { LONG_PRESS_MS, type Point, type RawStep } from './segment.js'
 import { flowToYaml } from './yaml.js'
-import { selectorFor } from '../suggest.js'
 
 /**
  * MCP Flow Capture (L6a): what an AI agent did on a device while its capture was open, as the MCP server recorded it —
@@ -112,27 +111,13 @@ function onlyMatch(tree: readonly UIElement[], selector: Selector): UIElement | 
 }
 
 /**
- * The name Manual's capture gives the element `selector` finds alone in the tree read before the tap (`selectorFor`,
- * as `target` names a touch), so one element is written the same way whichever capture recorded it. The agent chose the
- * element; how it is named is the flow's, not the agent's. An agent's own form was kept until 2026-12: on iOS 27 SwiftUI
- * gives a tab button its SF Symbol's name as an id on some launches and none on others, its icon always having it, and
- * an agent's `{ id: list.bullet, role: button }` failed on a later launch where Manual had written the label. No wait is
- * carried over: the MCP server records the selector without one, and a bare-text form could not hold it. Kept as the
- * agent wrote it when no tree, or no single element, says which element it was, or when no form selects it alone.
- */
-function asManualNames(tree: readonly UIElement[], selector: Selector): Selector {
-  const element = onlyMatch(tree, selector)
-  return (element && selectorFor([...tree], element)) ?? selector
-}
-
-/**
  * The capture as steps, each named by what was known when it was done:
  *
- * - **An element tap** is the element the agent's selector found, named as Manual names it (`asManualNames`). Where its
- *   observation names another element in the tree read before it (an overlay the agent did not see), the agent's
- *   element is still used and the other is kept as `mismatch`.
- * - **A point tap** is named by the observation (that element, named as Manual names it) when the tree read before it
- *   finds that element alone and its centre is that element; else by the tree read before it, as Manual's Match names a point (`target`); else it stays a point,
+ * - **An element tap** is the agent's selector, named again by Verify as Manual names it (`namedByVerify`). Where its
+ *   observation names another element in the tree read before it (an overlay the agent did not see), the agent's is
+ *   still used and the other is kept as `mismatch`.
+ * - **A point tap** is named by the observation when the tree read before it finds that element alone and its centre is
+ *   that element; else by the tree read before it, as Manual's Match names a point (`target`); else it stays a point,
  *   `fragile`.
  * - **Typed text** is written into the flow only into a field the read before it saw focused and `secure: false`;
  *   anything else is a secret (fail-closed: no read, nothing focused, `secure` absent).
@@ -145,7 +130,7 @@ export function agentSteps(capture: AgentCapture): AgentStep[] {
   const actions = [...capture.actions].sort((a, b) => a.at - b.at)
   // What was typed as a secret: an element showing it is never offered to expect, or named by it, or the value would be
   // written. Each piece between a Tab or a Return too, since those may have typed into two fields (CodeRabbit, #1244).
-  const secrets = secretPieces(actions.flatMap((a) => (a.kind === 'type' && !writable(a) ? [a.text] : [])))
+  const secrets = typedSecrets(actions)
   const leaks = (s: Selector): boolean => selectorHoldsSecret(s, secrets)
   for (const [i, a] of actions.entries()) {
     const nextAt = actions[i + 1]?.at ?? Infinity
@@ -177,13 +162,7 @@ export function agentSteps(capture: AgentCapture): AgentStep[] {
           return s ?? undefined
         }
         const seen = recordedSelector(a.observed)
-        // Named as Manual names it, unless that name holds a typed secret where the agent's did not.
-        const renamed = (s: Selector | null | undefined): Selector | null | undefined => {
-          if (!s || !before) return s
-          const manual = asManualNames(before.elements, s)
-          return leaks(manual) ? s : manual
-        }
-        const mine = usable(renamed(a.selector))
+        const mine = usable(a.selector)
         const observed = usable(seen)
         const base = { raw: raw(a.at), ...common, ...(a.landed ? { landed: a.landed } : {}),
           ...(a.observed?.acted === false ? { noResponse: true as const } : {}), ...(hid.any ? { withheld: true as const } : {}) }
@@ -197,7 +176,7 @@ export function agentSteps(capture: AgentCapture): AgentStep[] {
         if (observed) {
           const e = before && onlyMatch(before.elements, observed)
           if (!before || (e && hitTest(before.elements, centre(e)) === e)) {
-            out.push({ ...base, step: said(renamed(observed)!), origin: 'observed' })
+            out.push({ ...base, step: said(observed), origin: 'observed' })
             break
           }
         }
@@ -278,11 +257,59 @@ export interface AgentFlow {
   secrets: Record<string, string>
   /** What a person reviewing the file should know; also the comment's body. */
   notes: string[]
+  /** The YAML's comment, header line and `notes`, for writing the file again (`namedByVerify`). */
+  comment: string
   /** For each of `steps`, the number of the listed step it came from (an expectation, its step's); `null` for one the
    *  export added (the app's clear-state and launch). How a Verify's failed step is told to the agent in its numbers. */
   origins: Array<number | null>
   /** Written only when a step touches a point. */
   viewport?: Viewport
+}
+
+/** What was typed as a secret in the whole capture, and each piece of it between a Tab or a Return. */
+function typedSecrets(actions: readonly AgentAction[]): string[] {
+  return secretPieces(actions.flatMap((a) => (a.kind === 'type' && !writable(a) ? [a.text] : [])))
+}
+
+/**
+ * The flow a passed Verify ran (`runFlow` with `nameTouches`), with each tap and long press named as Manual's capture
+ * names a person's: by `selectorFor`, on the screen the step found its element in on the reset device — the screen
+ * Manual's Match names from, where a label holds no state the agent's session had built up ("Cart (3)"). A
+ * `scroll { until }` made from a tap's selector (`toFlowSteps`) takes the tap's new name. A step the agent wrote itself
+ * (`run_flow`, `agent-step`) keeps what it wrote, and a name holding anything typed as a secret anywhere in the capture is
+ * not used. The names were not what Verify replayed: `scroll { until }` and a label's partial match stop at the first
+ * screen they fit, which a name chosen on one screen cannot vouch for, so the caller replays the renamed flow before it
+ * keeps it (`renamed > 0`).
+ */
+export function namedByVerify(
+  capture: AgentCapture, flow: AgentFlow, ran: readonly { index: number; status: string; named?: Selector }[],
+  doc: { name: string; appId?: string },
+): { flow: AgentFlow; renamed: number } {
+  const listed = agentSteps(capture)
+  const secrets = typedSecrets(capture.actions)
+  const steps = [...flow.steps]
+  let renamed = 0
+  const same = (a: Selector, b: Selector) => JSON.stringify(a) === JSON.stringify(b)
+  for (const r of ran) {
+    const step = steps[r.index]
+    if (r.status !== 'passed' || !r.named || !step || (step.type !== 'tapOn' && step.type !== 'longPressOn')) continue
+    const k = flow.origins[r.index]
+    if (k == null || listed[k - 1]?.origin === 'agent-step') continue
+    if (selectorHoldsSecret(r.named, secrets) || same(r.named, step.selector)) continue
+    const was = step.selector
+    steps[r.index] = { ...step, selector: r.named }
+    renamed++
+    // The scroll that brought it into view, past the expectations put in after that scroll.
+    for (let j = r.index - 1; j >= 0; j--) {
+      const before = steps[j]!
+      if (before.type === 'assertVisible') continue
+      if (before.type === 'scroll' && before.until && same(before.until, was)) steps[j] = { ...before, until: r.named }
+      break
+    }
+  }
+  if (renamed === 0) return { flow, renamed }
+  const out = { name: doc.name, ...(doc.appId ? { appId: doc.appId } : {}), ...(flow.viewport ? { viewport: flow.viewport } : {}), steps }
+  return { flow: { ...flow, steps, yaml: flowToYaml(out, { comment: flow.comment }) }, renamed }
 }
 
 /** Steps that do something, beyond starting the app. */
@@ -388,5 +415,5 @@ export function agentFlow(steps: readonly AgentStep[], j: AgentJudgement, opts: 
   // The screen the points were made on, only where a step touches one: a selector finds its element on any screen.
   const viewport = opts.viewport && firstPointStep({ steps: flowStepsOut }) >= 0 ? { viewport: opts.viewport } : {}
   const yaml = flowToYaml({ name: j.name, ...(opts.appId ? { appId: opts.appId } : {}), ...viewport, steps: flowStepsOut }, { comment: header.join('\n') })
-  return { ok: true, flow: { steps: flowStepsOut, yaml, secrets, notes, origins, ...viewport } }
+  return { ok: true, flow: { steps: flowStepsOut, yaml, secrets, notes, comment: header.join('\n'), origins, ...viewport } }
 }

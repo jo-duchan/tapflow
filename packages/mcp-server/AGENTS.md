@@ -52,7 +52,7 @@ Connects to the relay over WebSocket + REST (`TapflowClient`), registers MCP too
 ### MCP Flow Capture (L6a): this server keeps the record, the relay keeps none
 
 `connect_device` with `capture: true` opens a capture (`src/capture.ts`, one per process): from then on the tools record
-what the agent did on that session — an element tap with the selector it named (the engine's wait left out; flow-runner writes that element as Manual names it), a tap or
+what the agent did on that session — an element tap with the selector it named (the engine's wait left out), a tap or
 swipe by pixels carried into the app's space by the latest tree's turn, typed text with the field a tree read **just
 before** it saw focused, each tree read, a `run_flow` as one block of the agent's steps, keys, buttons and launches.
 `list_captured_steps` and `capture_flow` hand that to flow-runner's `agentSteps` and `agentFlow`; nothing is named here. `list_captured_steps` offers a step only the expectations it brought: one already on screen before it is left out and counted (`alreadyShown`), since `capture_flow` would not count it and a real agent met a dozen per step. A captured flow is kept on `capture_flow`'s own replay from a reset, as a person's capture is on its Verify; the guide's replay-twice rule is for YAML an agent edited, and new flows are captured, not written.
@@ -70,6 +70,12 @@ before** it saw focused, each tree read, a `run_flow` as one block of the agent'
   memory only, go into Verify alone, and the capture is dropped an hour after its device is let go, when another opens,
   on `connect_device` with `capture: false` (how an agent ends it to replay an edited flow, which `run_flow` refuses
   to type in while a capture is open), or with the process.
+- **A Verify that passed names the taps, and replays the names before it keeps them.** It runs with `nameTouches`, and
+  flow-runner's `namedByVerify` writes each tap as Manual's capture names a person's, from the reset device's screen. When
+  a name changed, the device is reset again and the renamed flow replayed, inside the same try (one `verify-end`, no
+  extra attempt); if that fails, the flow keeps the selectors the agent tapped with and a note says so, and nothing goes
+  into `failedBefore`, since the agent cannot fix it. `list_captured_steps` shows the agent's selectors: the names come
+  with Verify. So a passed capture whose names changed costs a second reset and replay.
 - **Verify is `device:run-reset`, then the flow, on the session given** — the capture's or another of its
   platform. It refuses rather than verify what it cannot reset: no build launched while capturing (every flow begins
   with a launch), or a build whose bundle id the relay cannot give. `viewport` is the capture's screen, read when it

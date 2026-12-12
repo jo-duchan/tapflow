@@ -1,6 +1,6 @@
 import { describe, it, expect } from 'vitest'
 import type { UIElement } from '@tapflowio/agent-core'
-import { agentSteps, agentFlow, type AgentAction, type AgentCapture } from '../capture/index.js'
+import { agentSteps, agentFlow, namedByVerify, type AgentAction, type AgentCapture } from '../capture/index.js'
 import { parseFlow } from '../schema.js'
 
 // MCP Flow Capture (L6a): an agent's steps named without a Match replay, judged by the agent, written with what was left out.
@@ -17,59 +17,17 @@ const tapAt = (at: number, point: [number, number], more: Partial<Extract<AgentA
   ({ kind: 'tap', at, point, ...more })
 
 describe('agentSteps', () => {
-  // One element is written the same way whichever capture recorded it: the agent chose it, Manual's rule names it.
-  it('names the element the agent\'s selector found as Manual names it', () => {
+  it('names an element tap by the agent\'s selector', () => {
     const [s] = agentSteps(capture([tapAt(10, [0.25, 0.82], { selector: { id: 'login' } })], [{ at: 5, elements: home }]))
-    expect(s).toMatchObject({ step: { type: 'tapOn', selector: { text: 'Login' } }, origin: 'agent' })
+    expect(s).toMatchObject({ step: { type: 'tapOn', selector: { id: 'login' } }, origin: 'agent' })
     expect(s!.mismatch).toBeUndefined()
-  })
-
-  it('keeps the agent\'s selector with no tree before the tap, or none where it finds one element', () => {
-    const [none] = agentSteps(capture([tapAt(10, [0.25, 0.82], { selector: { id: 'login' } })]))
-    expect(none!.step).toEqual({ type: 'tapOn', selector: { id: 'login' } })
-    const twice = [login, { ...login, frame: { ...login.frame, y: 0.5 } }]
-    const [two] = agentSteps(capture([tapAt(10, [0.25, 0.82], { selector: { id: 'login' } })], [{ at: 5, elements: twice }]))
-    expect(two!.step).toEqual({ type: 'tapOn', selector: { id: 'login' } })
-  })
-
-  // iOS 27 SwiftUI gives a tab button its SF Symbol's name as an id on some launches only; its image always has it.
-  describe('a tab button whose id is its icon\'s too', () => {
-    const tabFrame = { x: 0.1, y: 0.9, width: 0.2, height: 0.06 }
-    const listTab = el('List', { identifier: 'list.bullet', frame: tabFrame })
-    const listIcon = el('List', { role: 'image', identifier: 'list.bullet', frame: { x: 0.17, y: 0.91, width: 0.06, height: 0.03 } })
-    const composeTab = el('Compose', { identifier: 'square.and.pencil', frame: { ...tabFrame, x: 0.5 } })
-    const tabs = [listTab, listIcon, composeTab]
-    const tapWith = (selector: Record<string, unknown>, elements: UIElement[] = tabs) =>
-      agentSteps(capture([tapAt(10, [0.2, 0.93], { selector })], [{ at: 5, elements }]))[0]!
-
-    it('names the tap by the label that selects the same element alone', () => {
-      expect(tapWith({ id: 'list.bullet', role: 'button' })).toMatchObject({
-        step: { type: 'tapOn', selector: { label: 'List', role: 'button' } }, origin: 'agent',
-      })
-    })
-
-    it('keeps the id when no label selects the button alone', () => {
-      const twin = el('List', { identifier: 'list.twin', frame: { ...tabFrame, y: 0.1 } })
-      expect(tapWith({ id: 'list.bullet', role: 'button' }, [...tabs, twin]).step)
-        .toEqual({ type: 'tapOn', selector: { id: 'list.bullet', role: 'button' } })
-    })
-
-    it('keeps the id when the label holds a typed secret', () => {
-      const secretTab = el('hunter2', { identifier: 'key.fill', frame: tabFrame })
-      const secretIcon = el('hunter2', { role: 'image', identifier: 'key.fill', frame: listIcon.frame })
-      const [, s] = agentSteps(capture([
-        { kind: 'type', at: 1, text: 'hunter2', field: { secure: true } },
-        tapAt(10, [0.2, 0.93], { selector: { id: 'key.fill', role: 'button' } }),
-      ], [{ at: 5, elements: [secretTab, secretIcon] }]))
-      expect(s!.step).toEqual({ type: 'tapOn', selector: { id: 'key.fill', role: 'button' } })
-    })
   })
 
   it('keeps the agent\'s selector when the touch was seen to hit another element, and says so', () => {
     const [s] = agentSteps(capture([tapAt(10, [0.25, 0.82], {
       selector: { id: 'login' }, observed: { point: { x: 0.25, y: 0.82 }, moving: false, element: { identifier: 'forms', traits: 1 } },
     })], [{ at: 5, elements: home }]))
-    expect(s).toMatchObject({ step: { type: 'tapOn', selector: { text: 'Login' } }, mismatch: { id: 'forms' } })
+    expect(s).toMatchObject({ step: { type: 'tapOn', selector: { id: 'login' } }, mismatch: { id: 'forms' } })
   })
 
   it('names a point by what the touch was seen to hit, then by the tree before it, then keeps the point', () => {
@@ -80,7 +38,7 @@ describe('agentSteps', () => {
       tapAt(30, [0.9, 0.05]),
     ], [{ at: 5, elements: home }, { at: 15, elements: home }, { at: 25, elements: home }]))
     expect(steps.map((s) => [s.origin, s.step])).toEqual([
-      ['observed', { type: 'tapOn', selector: { text: 'Forms' } }],
+      ['observed', { type: 'tapOn', selector: { id: 'forms' } }],
       ['tree', { type: 'tapOn', selector: { text: 'Login' } }],
       ['coordinate', { type: 'tapPoint', at: [0.9, 0.05] }],
     ])
@@ -145,9 +103,7 @@ describe('agentSteps', () => {
     const typed: AgentAction = { kind: 'type', at: 1, text: 'tok-123', field: { secure: true } }
     const [, byTree] = agentSteps(capture([typed, tapAt(10, [0.25, 0.52], { selector: { id: 'copy-tok-123' } })],
       [{ at: 5, elements: [copy] }]))
-    // The agent's id held it; Manual's name for the same element does not, so nothing was passed over.
-    expect(byTree).toMatchObject({ step: { type: 'tapOn', selector: { text: 'Copy' } }, origin: 'agent' })
-    expect(byTree!.withheld).toBeUndefined()
+    expect(byTree).toMatchObject({ step: { type: 'tapOn', selector: { text: 'Copy' } }, origin: 'tree', withheld: true })
     const [, point] = agentSteps(capture([typed, tapAt(10, [0.25, 0.52], { selector: { label: 'Copy tok-123', exact: true } })],
       [{ at: 5, elements: [bare] }]))
     expect(point).toMatchObject({ step: { type: 'tapPoint', at: [0.25, 0.52] }, origin: 'coordinate', fragile: 'no-selector', withheld: true })
@@ -255,7 +211,7 @@ describe('agentFlow', () => {
     if (!r.ok) throw new Error(JSON.stringify(r.refusals))
     expect(r.flow.steps).toEqual([
       { type: 'clearState' }, { type: 'launchApp' },
-      { type: 'tapOn', selector: { text: 'Login' } },
+      { type: 'tapOn', selector: { id: 'login' } },
       { type: 'assertVisible', selector: { label: 'Welcome back', exact: true } },
       { type: 'inputSecret', name: 'APP_PASSWORD' },
       { type: 'pressButton', name: 'home' },
@@ -336,7 +292,7 @@ describe('agentFlow', () => {
     ], [{ at: 5, elements: [list, row('row-1', 0.2), row('row-2', 0.3)] }, { at: 15, elements: [list, row('row-29', 0.3), row('row-30', 0.4)] }]))
     const r = agentFlow(swiped, { name: 'l' })
     if (!r.ok) throw new Error('refused')
-    expect(r.flow.steps).toContainEqual({ type: 'scroll', direction: 'down', until: { text: 'row-30' } })
+    expect(r.flow.steps).toContainEqual({ type: 'scroll', direction: 'down', until: { id: 'row-30' } })
   })
 
   it('refuses a secret name already holding another value, and lets two steps of one value share it', () => {
@@ -365,9 +321,9 @@ describe('agentFlow', () => {
     const r = agentFlow(swiped, { name: 'l', expect: [{ step: 2, candidate: k }] })
     if (!r.ok) throw new Error('refused')
     expect(r.flow.steps.slice(-3)).toEqual([
-      { type: 'scroll', direction: 'down', until: { text: 'row-30' } },
+      { type: 'scroll', direction: 'down', until: { id: 'row-30' } },
       { type: 'assertVisible', selector: { id: 'row-29', label: 'row-29', exact: true } },
-      { type: 'tapOn', selector: { text: 'row-30' } },
+      { type: 'tapOn', selector: { id: 'row-30' } },
     ])
     expect(r.flow.notes.some((n) => n.startsWith('Fragile'))).toBe(false)
   })
@@ -379,5 +335,68 @@ describe('agentFlow', () => {
     const r = agentFlow(block, { name: 'l', to: 2 })
     if (!r.ok) throw new Error('refused')
     expect(r.flow.notes).toContain('Written by the agent (run_flow), not observed: 1 block')
+  })
+})
+
+// A passed Verify names each tap as Manual's capture names a person's, on the reset device's screen (`nameTouches`).
+describe('namedByVerify', () => {
+  const passed = (index: number, named?: Record<string, unknown>) => ({ index, status: 'passed', ...(named ? { named } : {}) })
+  const made = (c: AgentCapture, judged: Parameters<typeof agentFlow>[1] = { name: 'l' }) => {
+    const r = agentFlow(agentSteps(c), judged, { appId: 'com.app' })
+    if (!r.ok) throw new Error(JSON.stringify(r.refusals))
+    return r.flow
+  }
+
+  it('writes each tap by the name Verify gave it, in the steps and the YAML with its comment', () => {
+    const c = capture([{ kind: 'launch', at: 1 }, tapAt(10, [0.25, 0.82], { selector: { id: 'login' } })], [{ at: 5, elements: home }])
+    const flow = made(c)
+    const { flow: out, renamed } = namedByVerify(c, flow, [passed(0), passed(1), passed(2, { text: 'Login' })], { name: 'l', appId: 'com.app' })
+    expect(renamed).toBe(1)
+    expect(out.steps[2]).toEqual({ type: 'tapOn', selector: { text: 'Login' } })
+    expect(parseFlow(out.yaml, 'x.yaml').steps).toEqual(out.steps)
+    expect(out.yaml.split('\n')[0]).toBe(flow.yaml.split('\n')[0])
+    expect(out.origins).toEqual(flow.origins)
+  })
+
+  it('renames the scroll that brought the tap into view, past an expectation between them', () => {
+    const list = el('', { role: 'list', frame: { x: 0, y: 0.1, width: 1, height: 0.8 } })
+    const row = (id: string, y: number) => el(id.replace('row-', 'Row '), { identifier: id, frame: { x: 0, y, width: 1, height: 0.08 } })
+    const c = capture([
+      { kind: 'launch', at: 1 },
+      { kind: 'swipe', at: 10, from: [0.5, 0.7], to: [0.5, 0.3], durationMs: 300 },
+      tapAt(20, [0.5, 0.44], { selector: { id: 'row-30' } }),
+    ], [{ at: 5, elements: [list, row('row-1', 0.2), row('row-2', 0.3)] }, { at: 15, elements: [list, row('row-29', 0.3), row('row-30', 0.4)] }])
+    const flow = made(c)
+    const tap = flow.steps.findIndex((st) => st.type === 'tapOn')
+    // An expectation put in between, as a swipe's would be.
+    const steps = [...flow.steps.slice(0, tap), { type: 'assertVisible' as const, selector: { text: 'Row 29' } }, ...flow.steps.slice(tap)]
+    const between = { ...flow, steps, origins: [...flow.origins.slice(0, tap), flow.origins[tap - 1]!, ...flow.origins.slice(tap)] }
+    const { flow: out } = namedByVerify(c, between, [passed(tap + 1, { text: 'Row 30' })], { name: 'l', appId: 'com.app' })
+    expect(out.steps[tap - 1]).toEqual({ type: 'scroll', direction: 'down', until: { text: 'Row 30' } })
+    expect(out.steps[tap + 1]).toEqual({ type: 'tapOn', selector: { text: 'Row 30' } })
+  })
+
+  it('keeps what the agent wrote in a run_flow, a name holding a typed secret, and a step that did not pass', () => {
+    const c = capture([
+      { kind: 'flow', at: 1, block: 1, passed: 2, source: { hash: 'h' }, steps: [{ type: 'launchApp' }, { type: 'tapOn', selector: { id: 'login' } }] },
+      { kind: 'type', at: 2, text: 'tok-123', field: { secure: true } },
+      tapAt(10, [0.25, 0.82], { selector: { id: 'copy' } }),
+      tapAt(20, [0.25, 0.82], { selector: { id: 'forms' } }),
+    ], [{ at: 5, elements: home }, { at: 15, elements: home }])
+    const flow = made(c, { name: 'l', secrets: [{ step: 3, name: 'TOKEN' }] })
+    const at = (sel: string) => flow.steps.findIndex((st) => st.type === 'tapOn' && st.selector.id === sel)
+    const { renamed } = namedByVerify(c, flow, [
+      passed(at('login'), { text: 'Login' }),
+      passed(at('copy'), { text: 'Copy tok-123' }),
+      { index: at('forms'), status: 'failed', named: { text: 'Forms' } },
+    ], { name: 'l' })
+    expect(renamed).toBe(0)
+  })
+
+  it('changes nothing when every name is the one already written', () => {
+    const c = capture([{ kind: 'launch', at: 1 }, tapAt(10, [0.25, 0.82], { selector: { text: 'Login' } })], [{ at: 5, elements: home }])
+    const flow = made(c)
+    const r = namedByVerify(c, flow, [passed(2, { text: 'Login' })], { name: 'l' })
+    expect(r).toEqual({ flow, renamed: 0 })
   })
 })
