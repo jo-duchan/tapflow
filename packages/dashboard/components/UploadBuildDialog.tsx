@@ -1,4 +1,4 @@
-import { useId, useRef, useState, type FormEvent } from 'react'
+import { useId, useRef, useState, type FormEvent, type MouseEvent } from 'react'
 import { Button } from '@/components/ui/button'
 import {
   Dialog,
@@ -20,6 +20,7 @@ import { toast } from 'sonner'
 import { ChevronRight, Upload } from 'lucide-react'
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from '@/components/ui/collapsible'
 import { cn } from '@/lib/utils'
+import { UploadCancelledError, formatUploadBytes, uploadBuild } from '@/lib/uploadBuild'
 
 /** The relay's bound on each text field (`MAX_BUILD_TEXT`), so this dialog cannot send what it refuses. The dialog
  *  closes on submit and the answer arrives as a toast; holding a large upload's dialog open for a 400 is not worth it. */
@@ -54,24 +55,83 @@ export function UploadBuildDialog({ onSuccess, appId, canWrite }: Props) {
     if (version.trim()) form.append('version_name', version.trim())
     if (buildNumber.trim()) form.append('build_number', buildNumber.trim())
 
-    const uploadPromise = fetch('/api/v1/builds', {
-      method: 'POST',
-      credentials: 'include',
-      body: form,
-    }).then(async (res) => {
-      if (!res.ok) {
-        const body = await res.json().catch(() => ({})) as { error?: string }
-        throw new Error(body.error ?? 'Upload failed. Check the file format.')
-      }
-      onSuccess()
+    // Keep the loading toast non-dismissible by swipe while bytes are in flight so a slow
+    // upload (up to 500 MB) cannot silently disappear, and offer an explicit Cancel action
+    // that aborts the XHR (`event.preventDefault()` keeps the toast mounted so it transitions
+    // in place to "Upload cancelled").
+    let settled = false
+    let lastDescription = '0%'
+    let abortUpload = () => {}
+    const cancelAction = {
+      label: 'Cancel',
+      onClick: (event: MouseEvent<HTMLButtonElement>) => {
+        event.preventDefault()
+        abortUpload()
+      },
+    }
+    const toastId = toast.loading('Uploading build…', {
+      description: lastDescription,
+      dismissible: false,
+      action: cancelAction,
     })
 
-    toast.promise(uploadPromise, {
-      loading: 'Uploading build…',
-      success: 'Build uploaded',
-      error: (err: unknown) =>
-        err instanceof Error ? err.message : 'Failed to upload build',
+    const updateToast = (description: string) => {
+      if (settled || description === lastDescription) return
+      lastDescription = description
+      toast.loading('Uploading build…', {
+        id: toastId,
+        description,
+        dismissible: false,
+        action: cancelAction,
+      })
+    }
+
+    const upload = uploadBuild(form, {
+      onProgress: ({ loaded, total, percent }) => {
+        if (percent !== null) {
+          updateToast(
+            percent >= 100
+              ? 'Processing build…'
+              : `${percent}% (${formatUploadBytes(loaded)} / ${formatUploadBytes(total)})`,
+          )
+        } else if (loaded > 0) {
+          updateToast(`${formatUploadBytes(loaded)} uploaded`)
+        }
+      },
+      onProcessing: () => updateToast('Processing build…'),
     })
+    abortUpload = upload.abort
+
+    void upload.promise.then(
+      () => {
+        settled = true
+        onSuccess()
+        toast.success('Build uploaded', {
+          id: toastId,
+          description: undefined,
+          action: undefined,
+          dismissible: true,
+        })
+      },
+      (err: unknown) => {
+        settled = true
+        if (err instanceof UploadCancelledError) {
+          toast.info('Upload cancelled', {
+            id: toastId,
+            description: undefined,
+            action: undefined,
+            dismissible: true,
+          })
+          return
+        }
+        toast.error(err instanceof Error ? err.message : 'Failed to upload build', {
+          id: toastId,
+          description: undefined,
+          action: undefined,
+          dismissible: true,
+        })
+      },
+    )
 
     setOpen(false)
   }
