@@ -57,15 +57,20 @@ export function UploadBuildDialog({ onSuccess, appId, canWrite }: Props) {
 
     // Keep the loading toast non-dismissible by swipe while bytes are in flight so a slow
     // upload (up to 500 MB) cannot silently disappear, and offer an explicit Cancel action
-    // that aborts the XHR (`event.preventDefault()` keeps the toast mounted so it transitions
-    // in place to "Upload cancelled").
+    // while bytes are still transferring (`event.preventDefault()` keeps the toast mounted so
+    // it transitions in place to "Upload cancelled"). Once the body finishes uploading and
+    // server-side processing starts, remove Cancel so the user waits for the relay's result
+    // instead of falsely cancelling a build that may still be saved.
     let settled = false
+    let processing = false
     let lastDescription = '0%'
+    let lastCanCancel = true
     let abortUpload = () => {}
     const cancelAction = {
       label: 'Cancel',
       onClick: (event: MouseEvent<HTMLButtonElement>) => {
         event.preventDefault()
+        if (settled || processing) return
         abortUpload()
       },
     }
@@ -75,30 +80,37 @@ export function UploadBuildDialog({ onSuccess, appId, canWrite }: Props) {
       action: cancelAction,
     })
 
-    const updateToast = (description: string) => {
-      if (settled || description === lastDescription) return
+    const updateToast = (description: string, canCancel: boolean) => {
+      if (settled || (description === lastDescription && canCancel === lastCanCancel)) return
       lastDescription = description
+      lastCanCancel = canCancel
       toast.loading('Uploading build…', {
         id: toastId,
         description,
         dismissible: false,
-        action: cancelAction,
+        action: canCancel ? cancelAction : undefined,
       })
+    }
+
+    const enterProcessing = () => {
+      processing = true
+      updateToast('Processing build…', false)
     }
 
     const upload = uploadBuild(form, {
       onProgress: ({ loaded, total, percent }) => {
+        if (processing) return
         if (percent !== null) {
-          updateToast(
-            percent >= 100
-              ? 'Processing build…'
-              : `${percent}% (${formatUploadBytes(loaded)} / ${formatUploadBytes(total)})`,
-          )
+          if (percent >= 100) {
+            enterProcessing()
+          } else {
+            updateToast(`${percent}% (${formatUploadBytes(loaded)} / ${formatUploadBytes(total)})`, true)
+          }
         } else if (loaded > 0) {
-          updateToast(`${formatUploadBytes(loaded)} uploaded`)
+          updateToast(`${formatUploadBytes(loaded)} uploaded`, true)
         }
       },
-      onProcessing: () => updateToast('Processing build…'),
+      onProcessing: enterProcessing,
     })
     abortUpload = upload.abort
 

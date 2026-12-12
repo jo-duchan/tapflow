@@ -84,12 +84,18 @@ describe('uploadBuild', () => {
     expect(xhr.sentBody).toBe(form)
 
     xhr.upload.emit('progress', { lengthComputable: true, loaded: 50, total: 200 })
+    xhr.upload.emit('progress', { lengthComputable: true, loaded: 199, total: 200 })
     xhr.upload.emit('progress', { lengthComputable: false, loaded: 75, total: 0 })
     xhr.upload.emit('load')
 
     expect(onProgress).toHaveBeenNthCalledWith(1, { loaded: 50, total: 200, percent: 25 })
-    expect(onProgress).toHaveBeenNthCalledWith(2, { loaded: 75, total: 0, percent: null })
+    expect(onProgress).toHaveBeenNthCalledWith(2, { loaded: 199, total: 200, percent: 99 })
+    expect(onProgress).toHaveBeenNthCalledWith(3, { loaded: 75, total: 0, percent: null })
     expect(onProcessing).toHaveBeenCalledOnce()
+
+    // Abort after the upload body has finished transferring is ignored so the relay result is awaited.
+    handle.abort()
+    expect(xhr.abortCount).toBe(0)
 
     xhr.status = 201
     xhr.emit('load')
@@ -98,7 +104,7 @@ describe('uploadBuild', () => {
     // Late events and abort after settle are ignored.
     xhr.upload.emit('progress', { lengthComputable: true, loaded: 200, total: 200 })
     handle.abort()
-    expect(onProgress).toHaveBeenCalledTimes(2)
+    expect(onProgress).toHaveBeenCalledTimes(3)
     expect(xhr.abortCount).toBe(0)
   })
 

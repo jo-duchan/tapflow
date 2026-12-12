@@ -44,24 +44,28 @@ function parseErrorMessage(responseText: string): string | null {
  *
  * Uses `XMLHttpRequest` rather than `fetch`: `fetch` does not expose upload progress events,
  * so a slow upload up to the 500 MB limit looks frozen and invites retry storms. `xhr.abort()`
- * closes the request stream cleanly so the relay cleans up any partial file on disk.
+ * aborts the request while bytes are still being transmitted.
  */
 export function uploadBuild(form: FormData, callbacks?: UploadBuildCallbacks): UploadBuildHandle {
   const xhr = new XMLHttpRequest()
   let settled = false
+  let uploadFinished = false
 
   const promise = new Promise<void>((resolve, reject) => {
     xhr.upload.addEventListener('progress', (event) => {
-      if (settled) return
+      if (settled || uploadFinished) return
       const percent =
         event.lengthComputable && event.total > 0
-          ? Math.min(100, Math.round((event.loaded / event.total) * 100))
+          ? event.loaded >= event.total
+            ? 100
+            : Math.min(99, Math.round((event.loaded / event.total) * 100))
           : null
       callbacks?.onProgress?.({ loaded: event.loaded, total: event.total, percent })
     })
 
     xhr.upload.addEventListener('load', () => {
       if (settled) return
+      uploadFinished = true
       callbacks?.onProcessing?.()
     })
 
@@ -96,7 +100,9 @@ export function uploadBuild(form: FormData, callbacks?: UploadBuildCallbacks): U
   return {
     promise,
     abort: () => {
-      if (!settled) xhr.abort()
+      // Once the browser finishes transmitting the request body, the relay can still validate
+      // and persist the build; keep waiting for the relay's result instead of falsely cancelling.
+      if (!settled && !uploadFinished) xhr.abort()
     },
   }
 }

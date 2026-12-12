@@ -98,6 +98,7 @@ describe('UploadBuildDialog — upload progress and cancel feedback', () => {
         id: 'upload-toast-1',
         description: '50% (100.0 MB / 200.0 MB)',
         dismissible: false,
+        action: expect.objectContaining({ label: 'Cancel' }),
       }),
     )
 
@@ -107,9 +108,55 @@ describe('UploadBuildDialog — upload progress and cancel feedback', () => {
       expect.objectContaining({
         id: 'upload-toast-1',
         description: 'Processing build…',
+        dismissible: false,
+        action: undefined,
       }),
     )
 
+    xhr.status = 201
+    xhr.emit('load')
+
+    await waitFor(() => {
+      expect(onSuccess).toHaveBeenCalledOnce()
+      expect(toast.success).toHaveBeenCalledWith('Build uploaded', {
+        id: 'upload-toast-1',
+        description: undefined,
+        action: undefined,
+        dismissible: true,
+      })
+    })
+  })
+
+  it('removes the Cancel action once onProcessing starts and waits for the relay result', async () => {
+    const onSuccess = vi.fn()
+    render(<UploadBuildDialog onSuccess={onSuccess} canWrite />)
+    await openAndAttachFile(makeFile())
+    await userEvent.click(screen.getByRole('button', { name: /^upload$/i }))
+
+    const xhr = FakeXMLHttpRequest.instances[0]!
+    const initialLoadingOpts = (toast.loading as ReturnType<typeof vi.fn>).mock.calls[0]![1] as LoadingOptions
+
+    // Transfer finishes (no 100% progress event needed) and relay begins validating/saving.
+    xhr.upload.emit('load')
+
+    const lastCall = (toast.loading as ReturnType<typeof vi.fn>).mock.calls.at(-1)!
+    expect(lastCall).toEqual([
+      'Uploading build…',
+      {
+        id: 'upload-toast-1',
+        description: 'Processing build…',
+        dismissible: false,
+        action: undefined,
+      },
+    ])
+
+    // Even if a stale Cancel handler fires after processing starts, do not abort or report cancellation.
+    const preventDefault = vi.fn()
+    initialLoadingOpts.action!.onClick({ preventDefault })
+    expect(xhr.aborted).toBe(false)
+    expect(toast.info).not.toHaveBeenCalled()
+
+    // Relay finishes saving the build: onSuccess refreshes AppCenter and success toast appears.
     xhr.status = 201
     xhr.emit('load')
 
