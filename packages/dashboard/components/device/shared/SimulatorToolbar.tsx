@@ -87,6 +87,8 @@ interface SimulatorToolbarProps {
   onCaptureFlow?: () => void;
   /** Where focus returns when the Capture flow dialog closes. Its own prop: an object holding a ref reads as a ref. */
   captureButtonRef?: MutableRefObject<HTMLButtonElement | null>;
+  /** Toolbar root, used as a fallback focus target when the app log box closes and Launch is absent or disabled (#1234). */
+  toolbarRef?: MutableRefObject<HTMLDivElement | null>;
 }
 
 export interface NetworkControl {
@@ -364,6 +366,7 @@ export function SimulatorToolbar({
   reboot,
   onCaptureFlow,
   captureButtonRef,
+  toolbarRef,
 }: SimulatorToolbarProps) {
   // Per instance, not a literal: this component takes all its state through props and is rendered per
   // device viewer, so two toolbars on screen would point both buttons' `aria-describedby` at the first
@@ -399,7 +402,7 @@ export function SimulatorToolbar({
         * agent's capability list happened to be in.
         *
         */}
-      <div className="flex flex-col items-center gap-0.5 rounded-2xl border bg-background/90 backdrop-blur-sm px-1.5 py-2.5 shrink-0 mt-3">
+      <div ref={toolbarRef} className="flex flex-col items-center gap-0.5 rounded-2xl border bg-background/90 backdrop-blur-sm px-1.5 py-2.5 shrink-0 mt-3">
         {/*
           * **`role="group"` and not only a line, because the grouping is the feature.**
           *

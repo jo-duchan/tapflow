@@ -1,11 +1,13 @@
 import { describe, it, expect, vi, beforeAll, beforeEach, afterEach } from 'vitest'
 import { act, render, screen } from '@testing-library/react'
-import type { BrowserInbound } from '@/lib/types'
+import type { AndroidChrome, BrowserInbound } from '@/lib/types'
+import type { CaptureTap } from '@/lib/flowCapture/tap'
 import { fakeAppLogLayout } from './appLogLayout'
 import { loadAppLogRows } from '@/components/device/shared/appLogRowsChunk'
 
 const send = vi.fn()
 let deliver: ((message: BrowserInbound) => void) | null = null
+let captureTap: CaptureTap | null = null
 
 vi.mock('@/hooks/useRelay', () => ({
   useRelay: (onMessage: (message: BrowserInbound) => void) => {
@@ -20,6 +22,12 @@ vi.mock('@/hooks/useAudioPlayback', () => ({ useAudioPlayback: () => ({ pushFram
 vi.mock('@/lib/decoders/pickDecoder', async (importOriginal) => ({
   ...(await importOriginal<typeof import('@/lib/decoders/pickDecoder')>()),
   canDecodeH264: () => false,
+}))
+vi.mock('@/components/flow-capture/FlowCaptureDialog', () => ({
+  default: ({ tap }: { tap: CaptureTap }) => {
+    captureTap = tap
+    return null
+  },
 }))
 
 const { DeviceViewer } = await import('@/components/DeviceViewer')
@@ -40,6 +48,13 @@ const CHROME = {
   buttons: [],
 }
 
+const ANDROID_CHROME: AndroidChrome = {
+  streamType: 'h264',
+  buttons: [{ name: 'home', accessibilityTitle: 'Home', keyCode: 3 }],
+  screenWidth: 1080,
+  screenHeight: 2400,
+}
+
 describe('DeviceViewer app log feed', () => {
   // The log's rows are a lazy chunk; loaded up front so a test can read them in the same frame.
   beforeAll(() => loadAppLogRows())
@@ -47,6 +62,7 @@ describe('DeviceViewer app log feed', () => {
     // Reset, not cleared: a test that has the relay take each send must not leave it doing so for the next.
     send.mockReset()
     deliver = null
+    captureTap = null
     frames = []
     layout = fakeAppLogLayout()
     vi.stubGlobal('requestAnimationFrame', (callback: FrameRequestCallback) => {
@@ -258,6 +274,212 @@ describe('DeviceViewer app log feed', () => {
       run('running', 300)
       flushFrames()
       expect(rows()).toEqual(['── App started (pid 100) ──', 'before', '── Device restarted ──', '── App running (pid 300) ──'])
+    })
+  })
+
+  describe('focus when the log box closes under it (#1234)', () => {
+    function openCaptureTap(): Promise<CaptureTap> {
+      act(() => { screen.getByRole('button', { name: 'Capture flow' }).click() })
+      return vi.waitFor(() => {
+        expect(captureTap).not.toBeNull()
+        return captureTap!
+      })
+    }
+
+    it.each([
+      ['the App logs toggle', () => screen.getByRole('button', { name: 'App logs' })],
+      ['the Copy button', () => screen.getByRole('button', { name: 'Copy' })],
+      ['the scrollable log body', () => output()!],
+    ])('moves focus from %s to Launch app when the launch fails', (_label, focusTarget) => {
+      installed()
+      const requestId = launch()
+      act(() => {
+        deliver!({ type: 'app:log', sessionId: 'mine', launchId: requestId, text: 'starting…\n' })
+      })
+      flushFrames()
+
+      const el = focusTarget()
+      act(() => { el.focus() })
+      expect(el).toHaveFocus()
+
+      act(() => {
+        deliver!({ type: 'app:launch-error', sessionId: 'mine', requestId, message: 'not installed' })
+      })
+
+      expect(screen.queryByRole('region', { name: 'App logs' })).toBeNull()
+      expect(screen.getByRole('button', { name: 'Launch app' })).toHaveFocus()
+    })
+
+    it('moves focus to Launch app on launch failure in AndroidViewer too', () => {
+      render(<DeviceViewer sessionId="mine" deviceId="dev-1" platform="android" buildId={7} />)
+      act(() => { deliver!({ type: 'session:joined', sessionId: 'mine', capabilities: ['app-logs'] }) })
+      act(() => { deliver!({ type: 'device:ready', sessionId: 'mine', payload: { deviceId: 'dev-1' } }) })
+      act(() => {
+        deliver!({ type: 'app:install-done', sessionId: 'mine', requestId: sent('app:install').requestId })
+        deliver!({ type: 'session:chrome', sessionId: 'mine', payload: ANDROID_CHROME })
+      })
+      const requestId = launch()
+      act(() => { output()!.focus() })
+      expect(output()).toHaveFocus()
+
+      act(() => {
+        deliver!({ type: 'app:launch-error', sessionId: 'mine', requestId, message: 'crashed' })
+      })
+
+      expect(screen.queryByRole('region', { name: 'App logs' })).toBeNull()
+      expect(screen.getByRole('button', { name: 'Launch app' })).toHaveFocus()
+    })
+
+    it.each([
+      ['a re-join', { type: 'session:joined', sessionId: 'mine', capabilities: ['app-logs'] }],
+      ['the session ending', { type: 'session:terminated', sessionId: 'mine', reason: 'agent-disconnected' }],
+    ] as const)('moves focus to Launch app when %s closes the log box', (_case, message) => {
+      const launchId = launched()
+      act(() => { deliver!({ type: 'app:log', sessionId: 'mine', launchId, text: 'running\n' }) })
+      flushFrames()
+
+      const toggle = screen.getByRole('button', { name: 'App logs' })
+      act(() => { toggle.focus() })
+      expect(toggle).toHaveFocus()
+
+      act(() => { deliver!(message as BrowserInbound) })
+
+      expect(screen.queryByRole('region', { name: 'App logs' })).toBeNull()
+      expect(screen.getByRole('button', { name: 'Launch app' })).toHaveFocus()
+    })
+
+    it.each([
+      ['a replay app:launch', { type: 'app:launch', sessionId: 'mine', requestId: 'replay-launch', buildId: 7 }],
+      ['a replay app:clear-state', { type: 'app:clear-state', sessionId: 'mine', requestId: 'replay-clear', payload: { bundleId: 'com.example.app' } }],
+    ] as const)('moves focus to Launch app when %s closes the log box', async (_case, replayMessage) => {
+      send.mockReturnValue(true)
+      render(<DeviceViewer sessionId="mine" deviceId="dev-1" buildId={7} capturingSteps />)
+      act(() => { deliver!({ type: 'session:joined', sessionId: 'mine', capabilities: ['app-logs'] }) })
+      act(() => { deliver!({ type: 'device:ready', sessionId: 'mine', payload: { deviceId: 'dev-1' } }) })
+      act(() => {
+        deliver!({ type: 'app:install-done', sessionId: 'mine', requestId: sent('app:install').requestId })
+        deliver!({ type: 'session:chrome', sessionId: 'mine', payload: CHROME })
+      })
+      const tap = await openCaptureTap()
+      const launchId = launch()
+      act(() => { deliver!({ type: 'app:launch-done', sessionId: 'mine', requestId: launchId }) })
+      act(() => { deliver!({ type: 'app:log', sessionId: 'mine', launchId, text: 'running\n' }) })
+      flushFrames()
+
+      act(() => { output()!.focus() })
+      expect(output()).toHaveFocus()
+
+      act(() => { tap.send(replayMessage) })
+
+      expect(screen.queryByRole('region', { name: 'App logs' })).toBeNull()
+      expect(screen.getByRole('button', { name: 'Launch app' })).toHaveFocus()
+    })
+
+    it('falls back to the first enabled toolbar control when Launch is disabled as the box closes', () => {
+      installed()
+      launch()
+      // Launch is still in flight (disabled) while focus sits inside the log box; a re-join clears the log
+      // without clearing `launching`, so focus falls back to the toolbar's next enabled control (Home).
+      expect(screen.getByRole('button', { name: 'Launch app' })).toBeDisabled()
+      act(() => { output()!.focus() })
+      expect(output()).toHaveFocus()
+
+      act(() => { deliver!({ type: 'session:joined', sessionId: 'mine', capabilities: ['app-logs'] }) })
+
+      expect(screen.queryByRole('region', { name: 'App logs' })).toBeNull()
+      expect(screen.getByRole('button', { name: 'Home' })).toHaveFocus()
+    })
+
+    it('falls back to the first enabled toolbar control when Launch is not mounted', () => {
+      // No buildId: Launch app is not rendered, while a watched app still opens the log box.
+      render(<DeviceViewer sessionId="mine" deviceId="dev-1" />)
+      act(() => { deliver!({ type: 'session:joined', sessionId: 'mine', capabilities: ['app-logs', 'app-log-watch'] }) })
+      act(() => { deliver!({ type: 'device:ready', sessionId: 'mine', payload: { deviceId: 'dev-1' } }) })
+      act(() => { deliver!({ type: 'session:chrome', sessionId: 'mine', payload: CHROME }) })
+      act(() => { deliver!({ type: 'app:log:run', sessionId: 'mine', watchId: 'w', event: 'started', pid: 42 }) })
+      flushFrames()
+
+      expect(screen.queryByRole('button', { name: 'Launch app' })).toBeNull()
+      act(() => { output()!.focus() })
+      expect(output()).toHaveFocus()
+
+      act(() => { deliver!({ type: 'session:terminated', sessionId: 'mine', reason: 'agent-disconnected' }) })
+
+      expect(screen.queryByRole('region', { name: 'App logs' })).toBeNull()
+      expect(screen.getByRole('button', { name: 'Home' })).toHaveFocus()
+    })
+
+    it('does not steal focus from another control when the log box closes on launch error', () => {
+      installed()
+      const requestId = launch()
+      const rotate = screen.getByRole('button', { name: 'Rotate the device' })
+      // Focus visits the log box first and then moves away, so a stale focus record would also be caught.
+      act(() => {
+        output()!.focus()
+        rotate.focus()
+      })
+      expect(rotate).toHaveFocus()
+
+      act(() => {
+        deliver!({ type: 'app:launch-error', sessionId: 'mine', requestId, message: 'not installed' })
+      })
+
+      expect(screen.queryByRole('region', { name: 'App logs' })).toBeNull()
+      expect(rotate).toHaveFocus()
+    })
+
+    it('does not steal focus from outside the log box on re-join, termination, or replay clear', async () => {
+      send.mockReturnValue(true)
+      render(<DeviceViewer sessionId="mine" deviceId="dev-1" buildId={7} capturingSteps />)
+      act(() => { deliver!({ type: 'session:joined', sessionId: 'mine', capabilities: ['app-logs'] }) })
+      act(() => { deliver!({ type: 'device:ready', sessionId: 'mine', payload: { deviceId: 'dev-1' } }) })
+      act(() => {
+        deliver!({ type: 'app:install-done', sessionId: 'mine', requestId: sent('app:install').requestId })
+        deliver!({ type: 'session:chrome', sessionId: 'mine', payload: CHROME })
+      })
+      const tap = await openCaptureTap()
+      const rotate = screen.getByRole('button', { name: 'Rotate the device' })
+
+      const triggers: Array<() => void> = [
+        () => deliver!({ type: 'session:joined', sessionId: 'mine', capabilities: ['app-logs'] }),
+        () => deliver!({ type: 'session:terminated', sessionId: 'mine', reason: 'agent-disconnected' }),
+        () => tap.send({ type: 'app:launch', sessionId: 'mine', requestId: 'replay-1', buildId: 7 }),
+        () => tap.send({ type: 'app:clear-state', sessionId: 'mine', requestId: 'replay-2', payload: { bundleId: 'com.example.app' } }),
+      ]
+      for (const trigger of triggers) {
+        const launchId = launch()
+        act(() => { deliver!({ type: 'app:launch-done', sessionId: 'mine', requestId: launchId }) })
+        // Focus was inside the log box first, then moved elsewhere — proves moving out clears the record.
+        act(() => {
+          output()!.focus()
+          rotate.focus()
+        })
+        expect(rotate).toHaveFocus()
+
+        act(trigger)
+
+        expect(screen.queryByRole('region', { name: 'App logs' })).toBeNull()
+        expect(rotate).toHaveFocus()
+      }
+    })
+
+    it('does not reclaim focus after the user blurred out of the log box before it closed', async () => {
+      installed()
+      const requestId = launch()
+      const box = output()!
+      act(() => { box.focus() })
+      expect(box).toHaveFocus()
+      act(() => { box.blur() })
+      // Wait for the focusout microtask (Safari/Firefox click on a non-focusing button outside the box).
+      await act(async () => { await Promise.resolve() })
+      expect(document.body).toHaveFocus()
+
+      act(() => {
+        deliver!({ type: 'app:launch-error', sessionId: 'mine', requestId, message: 'not installed' })
+      })
+
+      expect(screen.queryByRole('region', { name: 'App logs' })).toBeNull()
+      expect(document.body).toHaveFocus()
     })
   })
 })

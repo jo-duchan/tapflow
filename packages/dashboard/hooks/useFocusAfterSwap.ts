@@ -64,7 +64,9 @@ const FOCUSABLE = [
  *   a set record already means focus is in the region or was dropped to `body`. It stays for a path
  *   that focuses something without `focusin`, which would otherwise have that focus taken from it.
  */
-export function useFocusAfterSwap<T extends HTMLElement>(view: string, fallback?: RefObject<HTMLElement | null>) {
+export type FocusFallback = RefObject<HTMLElement | null> | (() => HTMLElement | null)
+
+export function useFocusAfterSwap<T extends HTMLElement>(view: string, fallback?: FocusFallback) {
   const ref = useRef<T>(null)
   const lastFocused = useRef<Element | null>(null)
   const shownView = useRef(view)
@@ -100,7 +102,8 @@ export function useFocusAfterSwap<T extends HTMLElement>(view: string, fallback?
     lastFocused.current = null
     if (!swapped) return
     if (document.activeElement !== document.body) return
-    ;(ref.current?.querySelector<HTMLElement>(FOCUSABLE) ?? fallback?.current)?.focus()
+    const target = typeof fallback === 'function' ? fallback() : fallback?.current
+    ;(ref.current?.querySelector<HTMLElement>(FOCUSABLE) ?? target)?.focus()
   })
 
   return { ref, onFocus }

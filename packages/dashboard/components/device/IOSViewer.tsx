@@ -115,6 +115,15 @@ export function IOSViewer({
   const { recordState, recordCanvasRef, setComposeFrame, startClientRecording, stopClientRecording } = useClientRecording({ sessionId, buildId, onRecordingUploaded });
 
   const { open: deepLinkOpen, setOpen: setDeepLinkOpen, openFrom: openDeepLinkFrom, restoreFocus: restoreDeepLinkFocus } = useDeepLinkDialog();
+  const launchButtonRef = useRef<HTMLButtonElement | null>(null);
+  const toolbarRef = useRef<HTMLDivElement | null>(null);
+  // When the app log box closes under focus (#1234), return focus to Launch when it is mounted and
+  // enabled, otherwise to the first enabled toolbar control so focus never falls to `<body>`.
+  const appLogReturnFocus = useCallback((): HTMLElement | null => {
+    const launch = launchButtonRef.current;
+    if (launch?.isConnected && !launch.disabled) return launch;
+    return toolbarRef.current?.querySelector<HTMLElement>('button:not([disabled])') ?? null;
+  }, []);
   const [isLandscape, setIsLandscape] = useState(false);
   // A turn shown ahead of the device's own report, and how long to wait for that report.
   const [pendingTurn, setPendingTurn] = useState<{ target: Turn; deadline: number } | null>(null);
@@ -617,7 +626,7 @@ export function IOSViewer({
   const launchSlot = installed && buildId ? (
     <Tooltip>
       <TooltipTrigger asChild>
-        <Button variant="ghost" size="icon" className="h-8 w-8" disabled={launching}
+        <Button ref={launchButtonRef} variant="ghost" size="icon" className="h-8 w-8" disabled={launching}
           aria-label="Launch app"
           onClick={launchApp}
         >
@@ -663,6 +672,7 @@ export function IOSViewer({
         reboot={{ pending: rebootPending, onReboot, buttonRef: restartButtonRef }}
         onCaptureFlow={onCaptureFlow}
         captureButtonRef={captureButtonRef}
+        toolbarRef={toolbarRef}
       />
 
       <div className="flex items-start gap-8">
@@ -690,6 +700,7 @@ export function IOSViewer({
           joined={joined} fps={fps}
           appLogFeed={appLogFeed}
           appLogsSupported={appLogsSupported}
+          appLogReturnFocus={appLogReturnFocus}
           connected={connected}
           deviceReady={deviceReady} bootError={bootError} bootWaiting={bootWaiting} servicesOff={servicesOff}
           installing={installing} installError={installError}
