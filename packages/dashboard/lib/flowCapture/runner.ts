@@ -1,5 +1,6 @@
 import {
-  defaultRange, dropRetried, EffectWatch, focusTap, retryCandidates, matchStep, rangeStartKeyboard, rangeStartOrientation, reachQuestions, reachTargetOf, recordedSelector,
+  defaultRange, dropRetried, EffectWatch, focusTap, retryCandidates, matchStep, rangeStartKeyboard, rangeStartOrientation, rangeStartTurn, reachQuestions, reachTargetOf, recordedSelector,
+  recordedTurns, replaced, sameScreenShape, turnsBetween, type Direction,
   recordedTarget, replayStep, runFlow, scrollDirectionOf, segment, selectorFor, SocketFlowDriver, statusBarRect,
   diffAreas, SCREEN_DIFF_THRESHOLD, withoutAreas, type ScreenCells,
   toFlowSteps, waitForStableScreen, madeMidTransition, type CapturedStep, type Flow, type FlowResult, type KeyModifier, type MatchContext,
@@ -179,6 +180,8 @@ async function chromeNow(channel: DashboardSessionChannel, tap: CaptureTap): Pro
  *  pass, as two rotates in a row do (review). */
 export const ROTATE_SETTLE_MS = 8_000
 const ROTATE_POLL_MS = 200
+/** How long Match waits, after the device turned, for the app to draw itself turned before it touches it (#1428). */
+export const APP_TURN_WAIT_MS = 2_000
 
 /** The time a wait is counted on, given so a test can run an 8 s wait without spending it (AGENTS.md "Test Hygiene"). */
 export interface Clock {
@@ -267,6 +270,8 @@ export const RETRY_LOOK_AGAIN_MS = 1_500
 export const LOOK_AGAIN = { forMs: 3_000, everyMs: 150 }
 
 const TYPING = new Set<RawStep['kind']>(['text', 'type', 'paste', 'key'])
+/** Steps placed by a recorded point, which a turn can carry somewhere else. */
+const TURNED_POINTS = new Set<RawStep['kind']>(['tap', 'longPress', 'swipe', 'holdDrag', 'pinch'])
 /** Steps whose picture is the screen they left: what typing or a keyboard's action did is the point of looking, and the
  *  screen before it shows a field still empty. A tap keeps the screen before, which shows what it is about to touch. */
 const SHOWN_AFTER = new Set<RawStep['kind']>([...TYPING, 'imeAction'])
@@ -452,10 +457,52 @@ export async function matchRange(
   const alignment = new KeyboardAlignment(channel, sessionId, keyboard)
   await alignment.align()
   const orientation = rangeStartOrientation(steps, range)
-  if (orientation) await channel.setOrientation(sessionId, orientation, 10_000)
+  // Held exactly as the range began, not only the same way (#1428): a recorded iOS point is in the portrait framebuffer,
+  // and `toScreen` reads it at the turn the replay's tree says. Recorded with the notch to one side and replayed with it to
+  // the other, every point was 180° across. A quarter turn at a time, each seen in the chrome, from where the reset left
+  // it; where that is not known, or a turn is not seen, the way it was held as before.
+  const appTurns = recordedTurns(steps)
+  const startTurn = rangeStartTurn(steps, range)
+  // An app that does not turn upside down stays in the landscape it came through, and only an app that is running does:
+  // the last quarter to upside down waits until the app is up and turned to the person's landscape (design review).
+  let lastQuarter: Direction | undefined
+  const turnBy = async (quarters: readonly Direction[]): Promise<boolean> => {
+    for (const direction of quarters) {
+      const from = heldTurn(await chromeNow(channel, tap))
+      await channel.replayInputs(sessionId, [{ at: 0, msg: { type: 'input:rotate', sessionId, payload: { direction } } }], hooks.signal)
+      if (!(await chromeAfterTurn(channel, tap, from, { direction }, hooks.signal, clock))) { heldUnknown = true; return false }
+    }
+    return true
+  }
+  const heldNow = heldUnknown ? undefined : heldTurn(await chromeNow(channel, tap))
+  let restored = false
+  if (startTurn !== undefined && (heldNow === 0 || heldNow === 90 || heldNow === 180 || heldNow === 270)) {
+    const quarters = turnsBetween(heldNow, startTurn, appTurns.slice(range.start, range.end).find((t) => t !== undefined))
+    if (startTurn === 180 && quarters.length === 2) lastQuarter = quarters.pop()
+    restored = await turnBy(quarters)
+    if (!restored) lastQuarter = undefined
+  }
+  if (!restored && orientation) await channel.setOrientation(sessionId, orientation, 10_000)
+  // Turned since the last touch: the next one waits for the app to draw itself turned, as the person did (#1428).
+  let turnedSince = restored
   if (slice[0]?.kind !== 'launch') await channel.launchApp(sessionId, tap.buildId)
 
   const read = (signal: AbortSignal) => channel.queryUITreeWithTurn(sessionId, signal)
+  // Read again until the app's turn is `want`, or, not knowing it, until two reads agree, for up to `APP_TURN_WAIT_MS`.
+  // A tree that says no turn (Android, a multi-panel iPhone) has nothing to wait for.
+  const appTurned = async <T extends { interfaceTurn?: InterfaceTurn }>(first: T, want: InterfaceTurn | undefined): Promise<T> => {
+    if (first.interfaceTurn === undefined) return first
+    const until = clock.now() + APP_TURN_WAIT_MS
+    let now = first
+    let previous: InterfaceTurn | undefined
+    while (want !== undefined ? now.interfaceTurn !== want : now.interfaceTurn !== previous) {
+      if (clock.now() >= until) break
+      previous = now.interfaceTurn
+      await clock.sleep(ROTATE_POLL_MS)
+      now = ((await read(hooks.signal).catch(() => null)) as T | null) ?? now
+    }
+    return now
+  }
   // The engine Verify runs, for the taps the app named: found and tapped as `flow run` would.
   const driver = new AligningDriver(channel, sessionId, tap.buildId, alignment, hooks.onTouch, hooks.signal)
   // Whether the element was tapped, and whether a search ran — taken as having moved the screen away from the read
@@ -517,7 +564,8 @@ export async function matchRange(
   // The turn goes into the flow too: the reset, Verify and a run all start upright, so a range held sideways would
   // replay its first steps on a screen laid out the other way (design review of #1139). After the clear and launch the
   // range may open with, so the flow does not read as starting without a launch and get a second one.
-  let turnPending = orientation === 'landscape'
+  // Upside down is no orientation a flow can name: its run starts upright.
+  let turnPending = startTurn !== undefined && restored ? startTurn === 90 || startTurn === 270 : orientation === 'landscape'
   // The step after a turn the replay put in, or after an install it left out, begins on a screen the recording did not:
   // not compared.
   let unlike = false
@@ -525,8 +573,9 @@ export async function matchRange(
   // it did nothing (`tapDidNothing`). Once per tap.
   // `closed`: its watch, kept when a tap left unsent came between, whose own iteration closed nothing (CodeRabbit, #1176).
   let lastTap: { raw: RawStep; step: CapturedStep; named?: NamedTap; shot: Uint8Array; closed?: typeof watching } | undefined
-  for (const [offset, raw] of slice.entries()) {
+  for (const [offset, asRecorded] of slice.entries()) {
     hooks.signal.throwIfAborted()
+    let raw = asRecorded
     let skipCompare = unlike
     unlike = false
     if (turnPending && !STARTS_A_FLOW.has(raw.kind)) {
@@ -551,6 +600,23 @@ export async function matchRange(
     // touch is waiting for the screen it left. After the reset the app is not running, and that read went unanswered
     // until its 15 s deadline, every Match (measured, Sample SwiftUI on iOS 26.5).
     let before = raw.kind === 'launch' && !watching ? undefined : await waitForStableScreen(read, { timeoutMs: SETTLE_TIMEOUT_MS })
+    // The person touched once the app had turned, and so does the replay: a tree read as the device turned can still be the
+    // app the old way, and is as still as the new one (a landscape is laid out alike at either side).
+    const recordedTurn = appTurns[range.start + offset]
+    if (turnedSince && before && raw.kind !== 'launch') {
+      turnedSince = false
+      // Before the last quarter to upside down, the app turned to the landscape it came through: the person's.
+      before = await appTurned(before, recordedTurn)
+      if (lastQuarter) {
+        const quarter = lastQuarter
+        lastQuarter = undefined
+        if (await turnBy([quarter])) before = await appTurned((await waitForStableScreen(read, { timeoutMs: SETTLE_TIMEOUT_MS })) ?? before, recordedTurn)
+      }
+    }
+    // Still turned another way than the person's (an app that does not follow the device): the step's points carried to
+    // the same place in the app, so it touches and is matched on what the person touched. Every use below takes it.
+    raw = replaced(raw, recordedTurn, before?.interfaceTurn)
+    const turnedAway = recordedTurn !== undefined && before?.interfaceTurn !== undefined && !sameScreenShape(recordedTurn, before.interfaceTurn)
     await closeWatch(before)
     const closedAtTop = lastClosed
     // Typing into a field the person focused before the range began: tapped first, and the tap goes into the flow.
@@ -828,6 +894,7 @@ export async function matchRange(
       const turned = await chromeAfterTurn(channel, tap, heldTurn(chrome), turnAskedFor(raw), hooks.signal, clock)
       // Never shown in time: where it landed is unknown, as after a reset not yet seen upright (CodeRabbit on #1221).
       if (!turned) { heldUnknown = true; turnLeftOut = true }
+      else turnedSince = true
       const o = turned ? chromeOrientation(turned) : undefined
       if (o) ctx.orientationAfter = o
     }
@@ -835,6 +902,9 @@ export async function matchRange(
     // What it did when it was recorded is not known: kept, and marked for the person to judge in Edit.
     const marked: CapturedStep = midTransition && actedWhenRecorded !== true && !matchedStep.fragile
       ? { ...matchedStep, fragile: 'mid-transition' }
+      // Upright where the person had it sideways, or the other way: laid out again, no point in one is the same element
+      // in the other, and only the person can say which they meant.
+      : turnedAway && TURNED_POINTS.has(raw.kind) && !matchedStep.fragile ? { ...matchedStep, fragile: 'turned' }
       : matchedStep
     const step: CapturedStep = notCompared ? { ...marked, notCompared: true } : marked
     matched.push(step)

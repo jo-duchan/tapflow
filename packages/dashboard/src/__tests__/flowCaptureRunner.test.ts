@@ -1661,6 +1661,130 @@ describe('matchRange with the app\'s touch reports', () => {
   })
 })
 
+// #1428: recorded with the notch to one side and replayed with it to the other, every iOS point was 180° across. Match
+// turns the device to exactly where the range began, waits for the app to draw itself turned before touching it, as the
+// person did, and where the app still is not, carries the point to the same place in the app.
+describe('matchRange: held as the range began', () => {
+  const ios = (streamRotation: number) => ({ framePng: '', streamRotation, buttons: [] }) as never
+  const device = { held: 0, app: [] as number[] }
+  const clock = { t: 0, now: () => clock.t, sleep: async (ms: number) => { clock.t += ms } }
+  // The List tab, touched with the app at 270 (notch left): framebuffer (0.11, 0.39).
+  const listTab = (turn: number, chrome = turn) => ({
+    ...tapStep, point: [0.11, 0.39], chrome: ios(chrome),
+    messages: [{ at: 0, msg: { type: 'input:touch:start', sessionId: 's1', payload: { x: 0.11, y: 0.39 } } }],
+    touched: { point: { x: 0.11, y: 0.39 }, moving: false, interfaceTurn: turn },
+  }) as unknown as RawStep
+  const launchAt = (turn: number) => ({ ...launchStep, chrome: ios(turn) }) as unknown as RawStep
+  const turning = {
+    ...channel,
+    chrome: async () => ios(device.held),
+    replayInputs: async (_s: string, msgs: Array<{ msg: { type: string; payload: { direction: string } } }>) => {
+      for (const { msg } of msgs) {
+        if (msg.type !== 'input:rotate') continue
+        log.push(`rotate ${msg.payload.direction}`)
+        device.held = (device.held + (msg.payload.direction === 'clockwise' ? 90 : 270)) % 360
+      }
+    },
+    // The app's turn as each read after the first finds it: the last one stays.
+    queryUITreeWithTurn: async () => {
+      log.push('read')
+      const turn = device.app.length > 1 ? device.app.shift()! : device.app[0]
+      return { elements: [], ...(turn !== undefined ? { interfaceTurn: turn } : {}) }
+    },
+  } as unknown as Channel
+  const run = async (steps: RawStep[]) => {
+    const h = { ...hooks(), clock }
+    const lease = new PauseLease(tap)
+    const out = await matchRange(tap, turning, lease, steps, { start: 0, end: steps.length }, null, h)
+    await lease.stop()
+    return { out, h }
+  }
+  const sentPoint = (s: CapturedStep) => (s.raw as Extract<RawStep, { kind: 'tap' }>).point.map((n) => +n.toFixed(4))
+  beforeEach(() => { device.held = 0; device.app = []; clock.t = 0 })
+
+  it('turns the device a quarter at a time to where the range began, rather than to a landscape', async () => {
+    screen.interfaceTurn = 90
+    await run([launchAt(90), listTab(90)])
+    expect(log.filter((l) => /^(rotate|orientation|launch|replay launch)/.test(l))).toEqual(['rotate clockwise', 'replay launch'])
+    log.length = 0
+    device.held = 0
+    screen.interfaceTurn = 270
+    await run([launchAt(270), listTab(270)])
+    expect(log.filter((l) => /^(rotate|orientation)/.test(l))).toEqual(['rotate counterclockwise'])
+  })
+
+  // The first step's chrome lags the turn before it; the person touched once it had turned.
+  it('reads where the range began off its first touch, less the turns replayed before it', async () => {
+    const turn = { ...base, kind: 'rotate', to: { direction: 'clockwise' }, messages: [{ at: 0, msg: { type: 'input:rotate', sessionId: 's1', payload: { direction: 'clockwise' } } }] } as unknown as RawStep
+    screen.interfaceTurn = 0
+    device.app = [90]
+    await run([launchAt(0), turn, listTab(90)])
+    // Started upright: nothing to turn first, and the recorded turn is replayed as it was.
+    expect(log.filter((l) => /^(rotate|orientation)/.test(l))).toEqual([])
+    expect(log).toContain('replay rotate')
+  })
+
+  it('turns to upside down through the landscape the app was at, the last quarter once the app is up', async () => {
+    screen.interfaceTurn = 270
+    await run([launchAt(180), listTab(270, 180)])
+    expect(log.filter((l) => /^(rotate|orientation|replay)/.test(l))).toEqual(['rotate counterclockwise', 'replay launch', 'rotate counterclockwise', 'replay tap'])
+  })
+
+  it('waits for the app to draw itself turned before it touches it', async () => {
+    screen.interfaceTurn = 270
+    device.app = [270, 90]
+    const { out } = await run([launchAt(90), listTab(90)])
+    expect(log.filter((l) => l === 'read')).toHaveLength(2)
+    expect(matchedWith.at(-1)).toMatchObject({ interfaceTurn: 90 })
+    // At the person's turn: the point as recorded.
+    expect(sentPoint(out.at(-1)!)).toEqual([0.11, 0.39])
+  })
+
+  // After a turn the range itself replays, the same: the tree read as it turns is as still as the one after.
+  it('waits after a turn in the range too', async () => {
+    const turn = { ...base, kind: 'rotate', to: { direction: 'clockwise' }, messages: [{ at: 0, msg: { type: 'input:rotate', sessionId: 's1', payload: { direction: 'clockwise' } } }] } as unknown as RawStep
+    let replayed = false
+    const chromeSpy = vi.spyOn(turning, 'chrome').mockImplementation(async () => ios(replayed ? 90 : 0))
+    const replaySpy = vi.spyOn(turning, 'replayInputs')
+    screen.interfaceTurn = 0
+    device.app = [0, 90]
+    const steps = [launchAt(0), turn, listTab(90)]
+    const h = { ...hooks(), clock }
+    const lease = new PauseLease(tap)
+    const original = log.push.bind(log)
+    const pushSpy = vi.spyOn(log, 'push').mockImplementation((...items: string[]) => { if (items.includes('replay rotate')) replayed = true; return original(...items) })
+    await matchRange(tap, turning, lease, steps, { start: 0, end: 3 }, null, h)
+    await lease.stop()
+    pushSpy.mockRestore(); chromeSpy.mockRestore(); replaySpy.mockRestore()
+    expect(matchedWith.at(-1)).toMatchObject({ interfaceTurn: 90 })
+  })
+
+  it('carries the point to the same place in the app where the app stays turned the other way', async () => {
+    screen.interfaceTurn = 90
+    device.app = [90]
+    const { out } = await run([launchAt(270), listTab(270)])
+    expect(sentPoint(out.at(-1)!)).toEqual([0.89, 0.61])
+    expect(out.at(-1)!.fragile).toBeUndefined()
+  })
+
+  it('marks a point the app drew upright where the person had it sideways', async () => {
+    screen.interfaceTurn = 0
+    device.app = [0]
+    const { out } = await run([launchAt(270), listTab(270)])
+    expect(sentPoint(out.at(-1)!)).toEqual([0.11, 0.39])
+    expect(out.at(-1)!.fragile).toBe('turned')
+  })
+
+  // Not known where the reset left it: turned the way it was held, as before.
+  it('turns the way it was held when the reset has not shown the device upright', async () => {
+    resetAnswer = { done: ['orientation'], failed: [] }
+    device.held = 270
+    screen.interfaceTurn = 90
+    await run([launchAt(90), listTab(90)])
+    expect(log.filter((l) => /^(rotate|orientation)/.test(l))).toEqual(['orientation landscape'])
+  })
+})
+
 // CodeRabbit on #1174: a picture that cannot be had is not a look-alike, or a look again would take it for a match.
 describe('compareWithRecording', () => {
   it('rejects when the screen cannot be read, rather than saying it looks alike', async () => {

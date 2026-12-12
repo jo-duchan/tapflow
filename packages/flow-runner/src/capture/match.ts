@@ -77,6 +77,9 @@ export type FragileReason =
   /** A touch made while the screen the tap before it brought was still coming (`madeMidTransition`), whose effect the
    *  app did not report: replayed, but it may now land on that screen and do what the person's did not. */
   | 'mid-transition'
+  /** The app was drawn upright where the person had it sideways, or the other way round (#1428): laid out again, so the
+   *  recorded point is not the same element. An app that does not turn with the device. */
+  | 'turned'
   /** Its name held a value typed as a secret, so it is said by its point, or as the swipe it was (`withoutSecretNames`). */
   | 'secret-name'
 
