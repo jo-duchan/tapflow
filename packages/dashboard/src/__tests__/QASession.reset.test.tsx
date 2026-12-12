@@ -257,7 +257,7 @@ describe('QASession — the Mac card follows the relay\'s admission reading', ()
 
   it('lets a person pick a Mac at 97 % CPU while a device is starting there, and says so', async () => {
     const card = await macCard({ booting: true, overloaded: false, memoryRefuses: [] })
-    expect(card.disabled).toBe(false)
+    expect(card.getAttribute('aria-disabled')).toBeNull()
     expect(screen.getByText('Starting a device')).toBeTruthy()
   })
 
@@ -307,7 +307,7 @@ describe('QASession — the Mac card follows the relay\'s admission reading', ()
 
   it('blocks the Mac the relay would refuse', async () => {
     const card = await macCard({ booting: false, overloaded: true, memoryRefuses: ['dev-a', 'dev-b'] })
-    expect(card.disabled).toBe(true)
+    expect(card.getAttribute('aria-disabled')).toBe('true')
   })
 })
 

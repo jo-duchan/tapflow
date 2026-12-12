@@ -12,8 +12,7 @@ own: content
 
 `components/ui/tooltip.tsx` wraps Radix Tooltip and has no `cva`. `content` below is what the call site puts
 inside, not a prop. A tooltip names or explains the control under it, and should never be
-the only place something is said: every trigger but one carries its own `aria-label` or description. The
-exception is the overloaded Mac card, whose reason exists only in its tooltip (see Usage; tracked in #979).
+the only place something is said: every trigger carries its own `aria-label` or description.
 
 ## Anatomy
 
@@ -96,8 +95,8 @@ tooltip with no delay. Moving the pointer onto the tooltip keeps it open.
 - **A disabled button shows no tooltip.** A `disabled` element gets no pointer events, so `Launch app` never shows
   `Launching…` or `Installing…`, though the code writes them. A busy control that must explain itself uses
   `aria-disabled` and stays enabled, as the toolbar's posture, restart, recording, network and software keyboard
-  buttons do. An overloaded Mac card instead wraps its disabled button in a focusable `span`: the tooltip opens, but
-  that stop has no role and no name, and the reason exists only in the tooltip (tracked in #979).
+  buttons do. The overloaded Mac card does the same: its button takes `aria-disabled`, ignores the click, and points
+  `aria-describedby` at a screen-reader-only copy of the reason.
 
 ## Figma
 
