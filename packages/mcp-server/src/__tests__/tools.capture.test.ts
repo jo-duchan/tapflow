@@ -283,6 +283,21 @@ describe('MCP Flow Capture', () => {
     expect(body['notes']).not.toContainEqual(expect.stringContaining('Kept the selectors'))
   })
 
+  // A tap by `text` is the name Manual's capture gives, so Verify renames nothing and replays once.
+  it('replays once when the agent tapped by text, the name a person\'s capture gives', async () => {
+    const h = harness()
+    await h.call('connect_device', { sessionId: 's1', capture: true })
+    await h.call('launch_app', { sessionId: 's1', buildId: 7 })
+    await h.call('tap', { sessionId: 's1', element: { text: 'Log in' } })
+    const listed = ((await h.json('list_captured_steps')).body as unknown as Listed).steps
+    expect(listed.at(-1)!.step).toEqual({ type: 'tapOn', selector: { text: 'Log in' } })
+    const { body } = await h.json('capture_flow', { sessionId: 's1', name: 'l' })
+    expect(body['verified']).toBe(true)
+    expect(String(body['yaml'])).toMatch(/- tapOn: Log in\n/)
+    expect(h.client.runReset).toHaveBeenCalledTimes(1)
+    expect(h.client.activity.mock.calls.map((c) => c[1])).not.toContain('Verify: reset the device, to replay the names')
+  })
+
   it('keeps the selectors the agent tapped with when the replay of the names fails, and says so', async () => {
     const h = harness()
     await h.call('connect_device', { sessionId: 's1', capture: true })

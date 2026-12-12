@@ -1076,11 +1076,12 @@ export function registerTools(server: McpServer, client: TapflowClient): void {
       inputSchema: {
         sessionId: z.string().describe('Session ID from list_devices'),
         element: z.object({
+          text: z.string().optional(),
           id: z.string().optional(),
           label: z.string().optional(),
           role: z.string().optional(),
           index: z.number().int().optional(),
-        }).optional().describe('identifier, else label; role or index picks one of several'),
+        }).optional().describe('text first (alone, as a flow writes it), else id or label; role or index picks one'),
         x: z.number().optional().describe('Pixel x in the screenshot'),
         y: z.number().optional().describe('Pixel y, 0 = top'),
         screenshotWidth: z.number().int().optional().describe('From the screenshot tool'),
@@ -1121,12 +1122,21 @@ export function registerTools(server: McpServer, client: TapflowClient): void {
    * element, taps where the device reaches it, fails naming what covers it, and says when the device could not judge.
    * The frame centre the agent would have computed is what a tab bar or a scrim covers.
    */
-  async function tapElement(sessionId: string, element: { id?: string; label?: string; role?: string; index?: number }, holdMs: number | undefined): Promise<ToolResult> {
-    const selector = { ...element, timeout: ELEMENT_WAIT_S }
+  async function tapElement(sessionId: string, element: { text?: string; id?: string; label?: string; role?: string; index?: number }, holdMs: number | undefined): Promise<ToolResult> {
+    const { text, ...keys } = element
+    // `text` is a flow's bare string — what Manual's capture writes first (`selectorFor`), so a capture that tapped by it
+    // keeps its name and Verify replays once (#1431). A flow can write it only as a bare string, which holds nothing else.
+    if (text !== undefined && Object.values(keys).some((v) => v !== undefined)) {
+      return err('tap: element.text stands alone, as a flow writes it; use id or label with role or index instead')
+    }
+    const selector = text !== undefined ? text : { ...keys, timeout: ELEMENT_WAIT_S }
     const step = holdMs === undefined ? { tapOn: selector } : { longPressOn: { on: selector, durationMs: holdMs } }
     try {
       // JSON is YAML, and the parser `run_flow` uses is what says an element names nothing.
       const flow = parseFlow(JSON.stringify({ steps: [step] }), 'tap')
+      // A bare string carries no wait in a flow file, so the tool's is put on the parsed selector, as `timeout` would.
+      const first = flow.steps[0]
+      if (text !== undefined && first && (first.type === 'tapOn' || first.type === 'longPressOn')) first.selector.timeoutMs = ELEMENT_WAIT_S * 1000
       const rec = recording(sessionId)
       const touch: Parameters<typeof recordingDriver>[2] = {}
       const result = await runFlow(flow, rec ? recordingDriver(makeFlowDriver(client, sessionId), rec, touch) : makeFlowDriver(client, sessionId), {})
