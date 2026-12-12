@@ -357,7 +357,7 @@ const OPPOSITE: Record<ScrollDirection, ScrollDirection> = { up: 'down', down: '
  * tree's frames are not the touch's), the element cannot be named alone, or it is off the screen with no swipe before
  * it to say which way it lies.
  */
-function namedTap(raw: RawStep, tree: UIElement[], previous: RawStep | undefined, turns: Pick<MatchContext, 'interfaceTurn' | 'frameTurn'>): NamedTap | undefined {
+function namedTap(raw: RawStep, tree: UIElement[], previous: RawStep | undefined, turns: Pick<MatchContext, 'interfaceTurn' | 'frameTurn' | 'screenAspect'>): NamedTap | undefined {
   if (raw.kind !== 'tap' || raw.dropped || raw.outcome === 'refused' || turns.interfaceTurn) return undefined
   const direction = (previous ? scrollDirectionOf(previous, turns) : null) ?? undefined
   // An iOS tree keeps rows a list has scrolled past: one whose centre is off the screen is searched for, as one the
@@ -393,11 +393,13 @@ function previousSent(slice: RawStep[], offset: number): RawStep | undefined {
 
 /** Whether `slice[offset]` is a swipe whose next sent step is a tap the app named: that tap is found by its element,
  *  so how far this swipe carried the list is not compared — a fling's length differs between any two runs. */
-function swipeBeforeNamedTap(slice: RawStep[], offset: number, frameTurn?: 0 | 90 | 180 | 270): boolean {
-  // One `scroll` cannot make (slanted, off the middle) leaves a tap whose element is not on the screen to its point
+function swipeBeforeNamedTap(slice: RawStep[], offset: number, frameTurn?: 0 | 90 | 180 | 270, screenAspect?: number): boolean {
+  // One `scroll` cannot make (off the middle, or as far across as along) leaves a tap whose element is not on the screen to its point
   // (`namedTap`), with no search to stand in for the picture.
   // On the screen, as `namedTap` reads it: an Android body mode swipe is in the frame's space (`frameTurnOf`).
-  if (slice[offset]?.kind !== 'swipe' || scrollDirectionOf(slice[offset]!, frameTurn !== undefined ? { frameTurn } : {}) === null) return false
+  if (slice[offset]?.kind !== 'swipe' || scrollDirectionOf(slice[offset]!, {
+    ...(frameTurn !== undefined ? { frameTurn } : {}), ...(screenAspect !== undefined ? { screenAspect } : {}),
+  }) === null) return false
   for (let i = offset + 1; i < slice.length; i++) {
     const s = slice[i]!
     if (s.dropped) continue
@@ -573,7 +575,10 @@ export async function matchRange(
     const namedTurns = async (b: NonNullable<typeof before>) => {
       const previous = previousSent(slice, offset)
       const frameTurn = previous?.kind === 'swipe' && previous.space === 'frame' ? frameTurnOf(await chromeNow(channel, tap)) : undefined
-      return { ...(b.interfaceTurn !== undefined ? { interfaceTurn: b.interfaceTurn } : {}), ...(frameTurn !== undefined ? { frameTurn } : {}) }
+      // The tap's read stands for the swipe's screen: `previousSent` is the step just before, and a turn between them
+      // would be that step, not a swipe (#1218).
+      return { ...(b.interfaceTurn !== undefined ? { interfaceTurn: b.interfaceTurn } : {}), ...(frameTurn !== undefined ? { frameTurn } : {}),
+        ...(b.aspect !== undefined ? { screenAspect: b.aspect } : {}) }
     }
     let named = before ? namedTap(raw, before.elements, previousSent(slice, offset), await namedTurns(before)) : undefined
     // After the focus tap and its settle: a typed step's picture was taken at its first key, with the field focused.
@@ -732,7 +737,7 @@ export async function matchRange(
     }
     // A turned app replays its taps at their points (`namedTap`), so the swipe before one is compared as any other.
     const swipeTurn = raw.kind === 'swipe' && raw.space === 'frame' ? frameTurnOf(await chromeNow(channel, tap)) : undefined
-    if (compared(raw) && !skipCompare && !named && (!!before?.interfaceTurn || !swipeBeforeNamedTap(slice, offset, swipeTurn))) await compareNow()
+    if (compared(raw) && !skipCompare && !named && (!!before?.interfaceTurn || !swipeBeforeNamedTap(slice, offset, swipeTurn, before?.aspect))) await compareNow()
     // Read while the screen was late, the tree may not hold what the person tapped (an alert's OK under a spinner): read
     // again, and named from that, the tap goes to its element rather than to a point on a screen that has moved.
     if (midTransition && await leftUnsent()) continue
