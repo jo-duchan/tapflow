@@ -18,9 +18,12 @@ import { useFocusAfterSwap } from '@/hooks/useFocusAfterSwap'
 type Content =
   | 'a' | 'aPortal' | 'b' | 'bFirstOnly' | 'keep' | 'keepPlusOther' | 'empty' | 'skippy'
 
-function Harness({ view, content, withFallback = false }: { view: string; content: Content; withFallback?: boolean }) {
+function Harness({ view, content, withFallback = false, fallbackFn = false }: { view: string; content: Content; withFallback?: boolean; fallbackFn?: boolean }) {
   const fallback = useRef<HTMLInputElement>(null)
-  const region = useFocusAfterSwap<HTMLDivElement>(view, withFallback ? fallback : undefined)
+  const region = useFocusAfterSwap<HTMLDivElement>(
+    view,
+    fallbackFn ? () => fallback.current : withFallback ? fallback : undefined,
+  )
   return (
     <>
       <button>outside</button>
@@ -172,6 +175,15 @@ describe('useFocusAfterSwap', () => {
     button('a1').focus()
 
     rerender(<Harness view="two" content="empty" withFallback />)
+
+    expect(screen.getByRole('textbox', { name: 'fallback' })).toHaveFocus()
+  })
+
+  it('resolves a function fallback when the new view has nothing to press', () => {
+    const { rerender } = render(<Harness view="one" content="a" fallbackFn />)
+    button('a1').focus()
+
+    rerender(<Harness view="two" content="empty" fallbackFn />)
 
     expect(screen.getByRole('textbox', { name: 'fallback' })).toHaveFocus()
   })
