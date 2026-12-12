@@ -176,6 +176,24 @@ describe('Edit, the checks tapflow added', () => {
       expect(screen.getByText('Not found on this screen.')).toBeInTheDocument()
     })
 
+    // Live check of bundle ③: a status label with an id whose text the tap changed left both chips pressed.
+    it('presses one chip of an element whose text the tap changed, the one whose picture is showing', () => {
+      const status = el('tapped:tab', { identifier: 'status', frame: { x: 0.3, y: 0.05, width: 0.4, height: 0.03 } })
+      const flow = flowWith({ appear: [{ id: 'status', text: 'tapped:fab' }], gone: [{ id: 'status', text: 'tapped:tab' }] })
+      flow.steps[1] = { ...flow.steps[1]!, tree: [status] } as CapturedStep
+      const after = { tree: [{ ...status, label: 'tapped:fab' }], screenshot: 'blob:after' }
+      render(<Harness from={reduce({ ...initialState, phase: 'edit', captured: flow, name: 'Chat', reached: 2, screenshots: ['blob:0', 'blob:1'] }, { type: 'step-after', index: 1, after })} />)
+      pick(1)
+      const gone = () => within(row(1)).getByRole('button', { name: /^Show “tapped:tab” on the screen before this tap/ })
+      const appear = () => within(row(1)).getByRole('button', { name: /^Show “tapped:fab” on the screen after this tap/ })
+      fireEvent.click(gone())
+      expect(gone()).toHaveAttribute('aria-pressed', 'true')
+      expect(appear()).toHaveAttribute('aria-pressed', 'false')
+      fireEvent.click(appear())
+      expect(appear()).toHaveAttribute('aria-pressed', 'true')
+      expect(gone()).toHaveAttribute('aria-pressed', 'false')
+    })
+
     it('presses only the chip shown, on its own picture: an appear chip after, a gone chip at', () => {
       render(<Harness from={editOf(sendSaw)} />)
       pick(1)
