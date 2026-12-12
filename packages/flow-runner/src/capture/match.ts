@@ -610,7 +610,8 @@ function innermostList(tree: readonly UIElement[], point: Point): UIElement | un
 
 /**
  * The way a list scrolls, which the tree does not say: the way its items are laid out — stacked (one column) is
- * vertical, side by side (one row) horizontal. A grid, or a list with one item, by its frame's shape in pixels: frames are
+ * vertical, side by side (one row) horizontal, by which holds more of them: a button floating over a list, off its
+ * column, does not make it a grid (#1218). A grid, or a list with one item, by its frame's shape in pixels: frames are
  * in parts of the tree's space, whose height ÷ width the agent sends with the tree (`aspect`, #1196) — about 2 on a phone
  * held upright, which is assumed when it did not say, 0.45 on one turned, 1.44 on an iPad.
  */
@@ -630,14 +631,18 @@ function listAxis(tree: readonly UIElement[], list: UIElement, aspect = 2): 'x' 
   const at = tree.indexOf(list)
   const candidates = tree.filter((e, i) => e !== list && e.role !== 'list' && !(i < at && inside(f, e.frame))
     && within(e.frame) && e.frame.width >= 0.02 && e.frame.height >= 0.02)
-  const centres = candidates.filter((e) => !candidates.some((o) => o !== e && inside(e.frame, o.frame)))
+  // Two in one frame hold each other, and dropping both lost every row of an iOS list, which carries each as its cell and
+  // the button inside it (#1218): the first of them stays.
+  const centres = candidates.filter((e, i) => !candidates.some((o, j) => o !== e && inside(e.frame, o.frame)
+    && (j < i || !inside(o.frame, e.frame))))
     .map((e) => [e.frame.x + e.frame.width / 2, e.frame.y + e.frame.height / 2] as const)
-  const spread = (vs: number[]) => Math.max(...vs) - Math.min(...vs)
   if (centres.length >= 2) {
-    const sx = spread(centres.map((c) => c[0]))
-    const sy = spread(centres.map((c) => c[1]))
-    if (sx < 0.02 && sy >= 0.02) return 'y'
-    if (sy < 0.02 && sx >= 0.02) return 'x'
+    // The most centres in one column, and in one row.
+    const most = (k: 0 | 1) => Math.max(...centres.map((c) => centres.filter((o) => Math.abs(o[k] - c[k]) < 0.01).length))
+    const column = most(0)
+    const row = most(1)
+    if (column > row) return 'y'
+    if (row > column) return 'x'
   }
   return f.height * aspect >= f.width ? 'y' : 'x'
 }

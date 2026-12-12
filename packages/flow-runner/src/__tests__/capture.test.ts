@@ -1521,6 +1521,41 @@ describe('toFlowSteps', () => {
       expect(flow.steps.map((s) => s.step?.type)).toEqual(['swipe', 'tapOn'])
     })
 
+    // #1218, iOS 26.4 held sideways: a list filling the screen is wider than tall, so read by its frame it scrolled
+    // sideways and a vertical scroll in it stayed a swipe. Its rows say otherwise once they are counted.
+    describe('a full-screen list on a screen turned sideways', () => {
+      const aspect = 0.46
+      const table = el({ role: 'list', identifier: 'list.table', frame: { x: 0, y: 0.066, width: 1, height: 0.934 } })
+      // iOS lists each row twice, as its cell and as the button inside it, in one frame.
+      const rows = (first: number, top: number) => Array.from({ length: 8 }, (_, i) => {
+        const frame = { x: 0, y: top + i * 0.133, width: 1, height: 0.133 }
+        return [el({ role: 'cell', frame: { ...frame } }), el({ role: 'button', label: `Row ${first + i}`, identifier: `list.row.${first + i}`, frame: { ...frame } })]
+      }).flat().filter((e) => e.frame.y < 1)
+      const flowOf = (floating: UIElement[]) => {
+        const [swipe, tap] = new Rec().touch([[0.5, 0.8], [0.62, 0.3]]).touch([[0.15, 0.75]]).steps()
+        return toFlowSteps([
+          matchStep(swipe!, ctxOf([table, ...rows(0, 0.066), ...floating], { screenAspect: aspect })),
+          matchStep(tap!, ctxOf([table, ...rows(6, -0.07), ...floating], { screenAspect: aspect })),
+        ])
+      }
+
+      it('is vertical by its rows, though cell and button share a frame', () => {
+        expect(flowOf([]).steps[0]!.step).toMatchObject({ type: 'scroll', direction: 'down' })
+      })
+
+      // What else the tree held: a dimming overlay over the bottom rows, a label and a button floating over the list, the
+      // tab bar. Most of the items stand in one column; the one off it no longer sends the list to its frame.
+      it('is vertical by most of its items, past a button floating off their column', () => {
+        const floating = [
+          el({ role: 'image', label: 'AdditionalDimmingOverlay', frame: { x: 0, y: 0.684, width: 1, height: 0.316 } }),
+          el({ role: 'text', label: 'Decor', identifier: 'list.decor', frame: { x: 0.445, y: 0.318, width: 0.11, height: 0.113 } }),
+          el({ role: 'button', label: 'Add', identifier: 'list.fab', frame: { x: 0.846, y: 0.654, width: 0.066, height: 0.142 } }),
+          el({ role: 'tab', label: 'Tab Bar', frame: { x: 0, y: 0.837, width: 1, height: 0.163 } }),
+        ]
+        expect(flowOf(floating).steps[0]!.step).toMatchObject({ type: 'scroll', direction: 'down' })
+      })
+    })
+
     it('is vertical for one item in a frame wider than tall in parts of the screen but taller in pixels', () => {
       const [swipe, tap] = new Rec().touch([[0.5, 0.6], [0.5, 0.3]]).touch([[0.5, 0.55]]).steps()
       const box = el({ role: 'list', frame: { x: 0, y: 0.2, width: 1, height: 0.6 } })
