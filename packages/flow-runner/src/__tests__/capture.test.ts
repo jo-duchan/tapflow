@@ -1687,11 +1687,13 @@ describe('toFlowSteps', () => {
   // Design review of the exact search: rows whose labels contain the tapped one's ("Item 30" for "Item 3") made the
   // element read as already there, so the swipe was kept and replayed at a length nothing reproduces.
   it('does not take a label that contains the tapped one as the element already in view', () => {
-    const high = Array.from({ length: 6 }, (_, i) => el({ role: 'cell', label: `Item ${30 + i}`, frame: { x: 0, y: 0.1 + i * 0.1, width: 1, height: 0.1 } }))
-    const item3 = el({ role: 'cell', label: 'Item 3', frame: { x: 0, y: 0.1, width: 1, height: 0.1 } })
-    const down = [item3, ...high.map((e) => ({ ...e, frame: { ...e.frame, y: e.frame.y + 0.3 } })).filter((e) => e.frame.y <= 0.9)]
-    const [swipe, tap] = new Rec().touch([[0.5, 0.3], [0.5, 0.6]]).touch([[0.5, 0.15]]).steps()
-    const flow = toFlowSteps([matchStep(swipe!, ctxOf(high)), matchStep(tap!, ctxOf(down))])
+    // A fling past a whole screen: nothing in common, so the swipe counts as a scroll by beginning inside the list.
+    const page = el({ role: 'list', frame: { x: 0, y: 0, width: 1, height: 1 } })
+    const rows = (from: number) => Array.from({ length: 6 }, (_, i) => el({ role: 'cell', label: `Item ${from + i}`, frame: { x: 0, y: 0.1 + i * 0.1, width: 1, height: 0.1 } }))
+    // The tap's screen holds no label containing "Item 3", so its name stays the plain text.
+    const [swipe, tap] = new Rec().touch([[0.5, 0.3], [0.5, 0.8]]).touch([[0.5, 0.35]]).steps()
+    const flow = toFlowSteps([matchStep(swipe!, ctxOf([page, ...rows(30)])), matchStep(tap!, ctxOf([page, ...rows(1)]))])
+    expect(flow.steps[1]!.step).toEqual({ type: 'tapOn', selector: { text: 'Item 3' } })
     expect(flow.steps[0]!.step).toEqual({ type: 'scroll', direction: 'up', until: { label: 'Item 3', exact: true } })
   })
 
