@@ -302,6 +302,34 @@ describe('MCP Flow Capture', () => {
     expect(h.client.capturePhase.mock.calls.filter((c) => (c[1] as { kind: string }).kind === 'verify-end')).toHaveLength(1)
   })
 
+  // The reset before the replay of the names, as the Verify's own: one that failed leaves the agent's selectors, and an
+  // agent too old for the full reset clears the app's data instead.
+  it('keeps the agent\'s selectors when the reset before the replay of the names fails', async () => {
+    const h = harness()
+    await h.call('connect_device', { sessionId: 's1', capture: true })
+    await h.call('launch_app', { sessionId: 's1', buildId: 7 })
+    await h.call('tap', { sessionId: 's1', element: { id: 'login' } })
+    h.client.runReset.mockResolvedValueOnce({ done: ['app-reinstall'], failed: [] }).mockResolvedValueOnce({ done: [], failed: ['app-data'] } as never)
+    const { body } = await h.json('capture_flow', { sessionId: 's1', name: 'l' })
+    expect(body['verified']).toBe(true)
+    expect(String(body['yaml'])).toContain('id: login')
+    expect(body['notes']).toContainEqual(expect.stringContaining('reset failed for app-data before the flow named'))
+    expect(h.client.tap).toHaveBeenCalledTimes(2)
+  })
+
+  it('clears the app\'s data before the replay of the names on an agent too old for the full reset', async () => {
+    const h = harness()
+    await h.call('connect_device', { sessionId: 's1', capture: true })
+    await h.call('launch_app', { sessionId: 's1', buildId: 7 })
+    await h.call('tap', { sessionId: 's1', element: { id: 'login' } })
+    h.client.runReset.mockResolvedValue(undefined as never)
+    const { body } = await h.json('capture_flow', { sessionId: 's1', name: 'l' })
+    expect(body['verified']).toBe(true)
+    expect(String(body['yaml'])).toMatch(/- tapOn: Log in\n/)
+    // Before each replay in place of its reset, and each replay's own first step, `clearState`.
+    expect(h.client.clearState).toHaveBeenCalledTimes(4)
+  })
+
   it('says which of the agent\'s steps a failed Verify stopped on, and notes it when that step is left out', async () => {
     const h = harness()
     await h.call('connect_device', { sessionId: 's1', capture: true })
