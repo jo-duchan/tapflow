@@ -509,7 +509,10 @@ export async function matchRange(
       previous = now.interfaceTurn
       await clock.sleep(ROTATE_POLL_MS)
       hooks.signal.throwIfAborted()
-      now = ((await read(hooks.signal).catch(() => null)) as T | null) ?? now
+      const again = (await read(hooks.signal).catch(() => null)) as T | null
+      // A read that failed agrees with nothing: two reads that came back must (CodeRabbit on #1433).
+      if (!again) previous = undefined
+      now = again ?? now
     }
     return now
   }
@@ -616,20 +619,26 @@ export async function matchRange(
     // The person touched once the app had turned, and so does the replay: a tree read as the device turned can still be the
     // app the old way, and is as still as the new one (a landscape is laid out alike at either side).
     const recordedTurn = appTurns[range.start + offset]
-    if (turnedSince && before && raw.kind !== 'launch') {
+    if (turnedSince && (before || lastQuarter) && raw.kind !== 'launch') {
       turnedSince = false
       // Before the last quarter to upside down, the app turned to the landscape it came through: the person's.
-      before = await appTurned(before, recordedTurn)
+      if (before) before = await appTurned(before, recordedTurn)
+      // Sent with no tree too: it reads the chrome, and a recorded turn replayed before it would start from the wrong
+      // turn (CodeRabbit on #1433).
       if (lastQuarter) {
         const quarter = lastQuarter
         lastQuarter = undefined
-        if (await turnBy([quarter])) before = await appTurned((await waitForStableScreen(read, { timeoutMs: SETTLE_TIMEOUT_MS })) ?? before, recordedTurn)
+        if (await turnBy([quarter])) {
+          const again = await waitForStableScreen(read, { timeoutMs: SETTLE_TIMEOUT_MS })
+          if (again) before = await appTurned(again, recordedTurn)
+        }
       }
     }
     // Still turned another way than the person's (an app that does not follow the device): the step's points carried to
     // the same place in the app, so it touches and is matched on what the person touched. Every use below takes it.
     raw = replaced(raw, recordedTurn, before?.interfaceTurn)
-    const turnedAway = recordedTurn !== undefined && before?.interfaceTurn !== undefined && !sameScreenShape(recordedTurn, before.interfaceTurn)
+    const turnedAwayIn = (turn: InterfaceTurn | undefined): boolean => recordedTurn !== undefined && turn !== undefined && !sameScreenShape(recordedTurn, turn)
+    let turnedAway = turnedAwayIn(before?.interfaceTurn)
     await closeWatch(before)
     const closedAtTop = lastClosed
     // Typing into a field the person focused before the range began: tapped first, and the tap goes into the flow.
@@ -696,6 +705,9 @@ export async function matchRange(
     const rereadLate = async (): Promise<void> => {
       cameLate = false
       before = (await waitForStableScreen(read, { timeoutMs: SETTLE_TIMEOUT_MS })) ?? before
+      // The app may have turned meanwhile: the point is carried from the recording again (CodeRabbit on #1433).
+      raw = replaced(asRecorded, recordedTurn, before?.interfaceTurn)
+      turnedAway = turnedAwayIn(before?.interfaceTurn)
       if (closedAtTop && !focus) {
         watching = closedAtTop
         await closeWatch(before)
@@ -852,7 +864,7 @@ export async function matchRange(
       const { tapped, scrolled } = await runNamed(named)
       if (tapped) {
         // Not reachable marked today (a named tap is not compared), carried for the rule that each step built here is.
-        const step: CapturedStep = { raw, step: { type: 'tapOn', selector: named.selector }, tree: before!.elements, ...(notCompared ? { notCompared: true as const } : {}) }
+        const step = asTheRecording({ raw, step: { type: 'tapOn', selector: named.selector }, tree: before!.elements, ...(notCompared ? { notCompared: true as const } : {}) }, asRecorded)
         matched.push(step)
         // What it did is read against the screen it was tapped on, which a scroll before it has moved from `before`.
         if (!scrolled) watching = { step, index: matched.length - 1, before: before!.elements, touched: named.target! }

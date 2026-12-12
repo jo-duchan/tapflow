@@ -10,7 +10,7 @@ import type { Carried } from '@/lib/flowCapture/remembered'
 const NO_CELLS: ScreenCells = { share: 1, cells: new Uint8Array([1]), gridWidth: 1, gridHeight: 1 }
 const log: string[] = []
 // What the screen reads as before each step: one test puts a field on it.
-const screen: { elements: unknown[]; interfaceTurn?: number; aspect?: number } = { elements: [] }
+const screen: { elements: unknown[]; interfaceTurn?: number; aspect?: number; missing?: number } = { elements: [] }
 // One test has the device refuse what is replayed.
 const replay = { refuse: false }
 // What each step was matched with: one test reads the device's reach answers off it.
@@ -26,6 +26,7 @@ vi.mock('@tapflowio/flow-runner/browser', async (importOriginal) => ({
   rangeStartOrientation: () => 'landscape',
   waitForStableScreen: async () => {
     seq.push('settle')
+    if (screen.missing) { screen.missing--; return undefined }
     return { elements: screen.elements, ...(screen.interfaceTurn !== undefined ? { interfaceTurn: screen.interfaceTurn } : {}), ...(screen.aspect !== undefined ? { aspect: screen.aspect } : {}) }
   },
   replayStep: async (_c: unknown, _s: string, raw: RawStep) => {
@@ -109,6 +110,7 @@ beforeEach(() => {
   screen.elements = []
   screen.interfaceTurn = undefined
   screen.aspect = undefined
+  screen.missing = 0
   replay.refuse = false
   pauseOk = true
   keyboardAnswers = ['done']
@@ -1693,6 +1695,7 @@ describe('matchRange: held as the range began', () => {
     queryUITreeWithTurn: async () => {
       log.push('read')
       const turn = device.app.length > 1 ? device.app.shift()! : device.app[0]
+      if (turn === -1) throw new Error('relay 504')
       return { elements: [], ...(turn !== undefined ? { interfaceTurn: turn } : {}) }
     },
   } as unknown as Channel
@@ -1733,7 +1736,8 @@ describe('matchRange: held as the range began', () => {
     const turn = { ...base, kind: 'rotate', to: { direction: 'clockwise' }, messages: [{ at: 0, msg: { type: 'input:rotate', sessionId: 's1', payload: { direction: 'clockwise' } } }] } as unknown as RawStep
     screen.interfaceTurn = 0
     device.app = [90]
-    await run([launchAt(0), turn, listTab(90)])
+    // The launch's chrome is stale: the start is read off the touch, not off it.
+    await run([launchAt(270), turn, listTab(90)])
     // Started upright: nothing to turn first, and the recorded turn is replayed as it was.
     expect(log.filter((l) => /^(rotate|orientation)/.test(l))).toEqual([])
     expect(log).toContain('replay rotate')
@@ -1753,6 +1757,42 @@ describe('matchRange: held as the range began', () => {
     const turn = { ...base, kind: 'rotate', to: { direction: 'clockwise' }, chrome: ios(180), messages: [{ at: 0, msg: { type: 'input:rotate', sessionId: 's1', payload: { direction: 'clockwise' } } }] } as unknown as RawStep
     await run([launchAt(180), quiet, turn, listTab(270)])
     expect(log.find((l) => l.startsWith('rotate'))).toBe('rotate clockwise')
+  })
+
+  // CodeRabbit on #1433: with no turn recorded, two reads that agree end the wait, and a read that failed is not one.
+  it('does not take a read that failed for one that agrees', async () => {
+    const unsaid = { ...(listTab(90) as object), touched: { point: { x: 0.11, y: 0.39 }, moving: false } } as unknown as RawStep
+    screen.interfaceTurn = 270
+    device.app = [-1, 90, 90]
+    await run([launchAt(90), unsaid])
+    expect(matchedWith.at(-1)).toMatchObject({ interfaceTurn: 90 })
+  })
+
+  // CodeRabbit on #1433: the last quarter to upside down is sent before a recorded turn, tree or none.
+  it('sends the last quarter before a recorded turn when no tree came', async () => {
+    const turn = { ...base, kind: 'rotate', to: { direction: 'counterclockwise' }, chrome: ios(180), messages: [{ at: 0, msg: { type: 'input:rotate', sessionId: 's1', payload: { direction: 'counterclockwise' } } }] } as unknown as RawStep
+    screen.missing = 1
+    await run([launchAt(180), turn, listTab(90)])
+    expect(log.filter((l) => /^(rotate|replay)/.test(l)).slice(0, 4)).toEqual(['rotate clockwise', 'replay launch', 'rotate clockwise', 'replay rotate'])
+  })
+
+  // CodeRabbit on #1433: a screen read again once it came late may show the app turned since; the point follows it.
+  it('carries the point again from the recording when the screen read late shows another turn', async () => {
+    screen.interfaceTurn = 90
+    device.app = [90]
+    let lateShown = false
+    const compare = vi.fn(async () => {
+      if (sent.length < 2) return null
+      if (!lateShown) { lateShown = true; return { diff: 0.2, nowUrl: 'blob:late', masks: [], areas: [], mostly: false, cells: NO_CELLS } }
+      screen.interfaceTurn = 270
+      return null
+    })
+    const h = { ...hooks(), clock, compare, onDiverged: vi.fn(async () => {}), lookAgain: { forMs: 200, everyMs: 10 } }
+    const lease = new PauseLease(tap)
+    await matchRange(tap, turning, lease, [launchAt(270), listTab(270), listTab(270)], { start: 0, end: 3 }, null, h)
+    await lease.stop()
+    expect(lateShown).toBe(true)
+    expect(sentPoint()).toEqual([0.11, 0.39])
   })
 
   it('waits for the app to draw itself turned before it touches it', async () => {

@@ -35,6 +35,8 @@ describe('rangeStartTurn', () => {
   it('reads a touch still showing the turn before the last one sent as late', () => {
     const android = (bodyRotation: number) => ({ buttons: [], streamType: 'h264', bodyRotation, streamRotation: 0 })
     expect(rangeStartTurn([step('launch', { chrome: android(0) }), rotate('clockwise', { chrome: android(0) }), tap(android(0))], { start: 0, end: 3 })).toBe(0)
+    // Two turns before the chrome showed either.
+    expect(rangeStartTurn([step('launch', { chrome: android(0) }), rotate('clockwise', { chrome: android(0) }), rotate('clockwise', { chrome: android(0) }), tap(android(0))], { start: 0, end: 4 })).toBe(0)
     // Turned and turned back: the touch shows the first turn's chrome, which is where the device is again.
     expect(rangeStartTurn([step('launch', { chrome: ios(0) }), rotate('clockwise', { chrome: ios(0) }), rotate('counterclockwise', { chrome: ios(90) }), tap(ios(0))], { start: 0, end: 4 })).toBe(0)
   })

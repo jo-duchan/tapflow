@@ -40,22 +40,25 @@ const sentRotate = (s: RawStep): s is Extract<RawStep, { kind: 'rotate' }> => s.
 export function rangeStartTurn(steps: readonly RawStep[], range: StepRange): InterfaceTurn | undefined {
   const first = chromeTurn(steps[range.start]?.chrome)
   let quarters = 0
-  // The last turn sent before the touch: its chrome, read before it turned anything, and the quarter it turned.
-  let last: { at: number | undefined; quarter: number } | undefined
+  // The turns sent before the touch: each one's chrome, read before it turned anything, and the quarter it turned.
+  const sent: Array<{ at: number | undefined; quarter: number }> = []
   for (let i = range.start; i < range.end; i++) {
     const s = steps[i]!
     if (sentRotate(s)) {
       if (!s.to || !('direction' in s.to)) return first
       const quarter = s.to.direction === 'clockwise' ? 1 : -1
       quarters += quarter
-      last = { at: chromeTurn(s.chrome), quarter }
+      sent.push({ at: chromeTurn(s.chrome), quarter })
       continue
     }
     if (!TOUCHES.has(s.kind)) continue
     let at = chromeTurn(s.chrome)
-    // Touched before the chrome showed that turn (Android re-sends it up to 3.6 s later): every sent turn moves the
-    // device a quarter, so a touch still reading what the device held before it is reading late (review).
-    if (last?.at !== undefined && at === last.at) at = last.at + last.quarter * 90
+    // Touched before the chrome showed the last turns (Android re-sends it up to 3.6 s later): every sent turn moves the
+    // device a quarter, so a touch still reading what the device held before a turn is reading late, by every turn back
+    // to the first whose own chrome read the same (review; CodeRabbit on #1433: two turns, one late chrome).
+    let missed = 0
+    for (let k = sent.length - 1; k >= 0 && at !== undefined && sent[k]!.at === at; k--) missed += sent[k]!.quarter
+    if (at !== undefined) at += missed * 90
     return at === undefined ? first : asTurn(at - quarters * 90)
   }
   return first
