@@ -1556,6 +1556,36 @@ describe('toFlowSteps', () => {
       })
     })
 
+    // Review of #1218: with no slant limit, a pan on a slant across a sheet scrollable both ways read as down, through
+    // the list it began in, and `scroll` would never have reached the column to the right.
+    it('keeps a swipe that moved the content on a slant as a swipe', () => {
+      const [swipe, tap] = new Rec().touch([[0.65, 0.6], [0.35, 0.35]]).touch([[0.8, 0.85]]).steps()
+      const sheet = el({ role: 'list', frame: { x: 0, y: 0, width: 1, height: 1 } })
+      const grid = (dx: number, dy: number) => Array.from({ length: 12 * 6 }, (_, k) => {
+        const r = Math.floor(k / 6), c = k % 6
+        return el({ role: 'cell', label: `R${r}C${c}`, frame: { x: c * 0.25 + dx, y: r * 0.1 + dy, width: 0.25, height: 0.1 } })
+      }).filter((e) => e.frame.x < 1 && e.frame.y < 1 && e.frame.x + e.frame.width > 0 && e.frame.y + e.frame.height > 0)
+      const flow = toFlowSteps([
+        matchStep(swipe!, ctxOf([sheet, ...grid(0, 0)], { screenAspect: 2.17 })),
+        matchStep(tap!, ctxOf([sheet, ...grid(-0.25, -0.2)], { screenAspect: 2.17 })),
+      ])
+      expect(flow.steps.map((s) => s.step?.type)).toEqual(['swipe', 'tapOn'])
+    })
+
+    // Review of #1218: a majority read where the old rule fell to the frame had to be a clear one. A row of four filter
+    // chips over three cards outnumbers the cards' column by one, and the list was read as sideways.
+    it('is read by its frame where neither way holds a clear majority: chips over a column of cards', () => {
+      const [swipe, tap] = new Rec().touch([[0.5, 0.75], [0.5, 0.45]]).touch([[0.5, 0.7]]).steps()
+      const feed = el({ role: 'list', frame: { x: 0, y: 0.1, width: 1, height: 0.8 } })
+      const chips = ['All', 'New', 'Hot', 'Top'].map((label, i) => el({ role: 'button', label, frame: { x: 0.03 + i * 0.24, y: 0.12, width: 0.2, height: 0.04 } }))
+      const card = (n: number, y: number) => el({ role: 'button', label: `Card ${n}`, frame: { x: 0.03, y, width: 0.94, height: 0.2 } })
+      const flow = toFlowSteps([
+        matchStep(swipe!, ctxOf([feed, ...chips, card(1, 0.2), card(2, 0.42), card(3, 0.64)])),
+        matchStep(tap!, ctxOf([feed, card(2, 0.12), card(3, 0.34), card(4, 0.56), card(5, 0.78)])),
+      ])
+      expect(flow.steps[0]!.step).toMatchObject({ type: 'scroll', direction: 'down' })
+    })
+
     it('is vertical for one item in a frame wider than tall in parts of the screen but taller in pixels', () => {
       const [swipe, tap] = new Rec().touch([[0.5, 0.6], [0.5, 0.3]]).touch([[0.5, 0.55]]).steps()
       const box = el({ role: 'list', frame: { x: 0, y: 0.2, width: 1, height: 0.6 } })

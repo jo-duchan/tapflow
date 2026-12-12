@@ -394,7 +394,7 @@ function previousSent(slice: RawStep[], offset: number): RawStep | undefined {
 /** Whether `slice[offset]` is a swipe whose next sent step is a tap the app named: that tap is found by its element,
  *  so how far this swipe carried the list is not compared — a fling's length differs between any two runs. */
 function swipeBeforeNamedTap(slice: RawStep[], offset: number, frameTurn?: 0 | 90 | 180 | 270, screenAspect?: number): boolean {
-  // One `scroll` cannot make (slanted, off the middle) leaves a tap whose element is not on the screen to its point
+  // One `scroll` cannot make (off the middle, or as far across as along) leaves a tap whose element is not on the screen to its point
   // (`namedTap`), with no search to stand in for the picture.
   // On the screen, as `namedTap` reads it: an Android body mode swipe is in the frame's space (`frameTurnOf`).
   if (slice[offset]?.kind !== 'swipe' || scrollDirectionOf(slice[offset]!, {

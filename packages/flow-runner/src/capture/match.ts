@@ -2,7 +2,7 @@ import type { DevicePosture, ObservedElement, PointSpace, ReachResult, TouchObse
 import type { InterfaceTurn } from '@tapflowio/protocol/screen'
 import type { ScrollDirection, Selector, Step } from '../schema.js'
 import type { StepExpect } from '../effect.js'
-import { progress } from '../scrollProgress.js'
+import { movedOnSlant, progress } from '../scrollProgress.js'
 import { matchSelector } from '../selector.js'
 import { visible } from '../unseen.js'
 import { selectorFor } from '../suggest.js'
@@ -610,8 +610,8 @@ function innermostList(tree: readonly UIElement[], point: Point): UIElement | un
 
 /**
  * The way a list scrolls, which the tree does not say: the way its items are laid out — stacked (one column) is
- * vertical, side by side (one row) horizontal, by which holds more of them: a button floating over a list, off its
- * column, does not make it a grid (#1218). A grid, or a list with one item, by its frame's shape in pixels: frames are
+ * vertical, side by side (one row) horizontal, by which holds clearly more of them: a button floating over a list, off
+ * its column, does not make it a grid (#1218). A grid, or a list with one item, by its frame's shape in pixels: frames are
  * in parts of the tree's space, whose height ÷ width the agent sends with the tree (`aspect`, #1196) — about 2 on a phone
  * held upright, which is assumed when it did not say, 0.45 on one turned, 1.44 on an iPad.
  */
@@ -637,12 +637,13 @@ function listAxis(tree: readonly UIElement[], list: UIElement, aspect = 2): 'x' 
     && (j < i || !inside(o.frame, e.frame))))
     .map((e) => [e.frame.x + e.frame.width / 2, e.frame.y + e.frame.height / 2] as const)
   if (centres.length >= 2) {
-    // The most centres in one column, and in one row.
+    // The most centres in one column, and in one row. Only a clear majority, twice the other: a row of four chips over
+    // three cards, or a vertical list of carousels three cards wide, is the frame's to say (review of #1218).
     const most = (k: 0 | 1) => Math.max(...centres.map((c) => centres.filter((o) => Math.abs(o[k] - c[k]) < 0.01).length))
     const column = most(0)
     const row = most(1)
-    if (column > row) return 'y'
-    if (row > column) return 'x'
+    if (column >= 2 * row) return 'y'
+    if (row >= 2 * column) return 'x'
   }
   return f.height * aspect >= f.width ? 'y' : 'x'
 }
@@ -660,7 +661,7 @@ function insideList(before: readonly UIElement[], after: readonly UIElement[] | 
  * - **A swipe that scrolled a tapped element into view becomes `scroll { until }`** — what the swipe was for, since its
  *   distance does not replay (a fling's length depends on its release). Only when the element was not wholly in view on
  *   the screen the swipe started from (absent, or there but in `notInView`: an iOS tree carries the rows under a tab
- *   bar, #1125), and the swipe could be the engine's own (straight, across the middle): a pager swiped to a page whose
+ *   bar, #1125), and the swipe could be the engine's own (across the middle): a pager swiped to a page whose
  *   button every page has must stay a swipe and a tap.
  * - **A flow begins with a launch**: one is added when the range has none (`launchAdded`).
  * - **Each secret gets a name**: `PASSWORD` for a field that says it hides its text, `SECRET` for one that could not
@@ -688,6 +689,9 @@ export function toFlowSteps(matched: readonly CapturedStep[]): CapturedFlow {
     // engine's swipe across the middle of the screen would make on another row, or none: it stays a swipe.
     const list = innermostList(swipe.tree, swipe.step.from)
     if (list && listAxis(swipe.tree, list, swipe.screenAspect) !== axis) continue
+    // Content that went on a slant was panned both ways (a sheet scrolling both ways, a drag on a screen that is one
+    // scroll view): `scroll` searches along one axis and would not reach what came in from the side (review of #1218).
+    if (next.tree && movedOnSlant(swipe.tree, next.tree)) continue
     const moved = !!next.tree && progress(swipe.tree, next.tree, axis, sign, []) === 'moved'
     if (!moved && !insideList(swipe.tree, next.tree, swipe.step.from)) continue
     // A trace Match left on the swipe goes with it (#1178): the scroll is the same gesture, still not compared.

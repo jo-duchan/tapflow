@@ -95,6 +95,12 @@ export function progress(before: UIElement[], after: UIElement[], axis: Axis, si
  * What changed between two reads with no gesture between them: the frames, or undefined when anything travelled (the
  * screen is still settling, and what moved there is the last gesture, not a clock).
  */
+/** Whether something on the screen moved both across and down at once: content panned on a slant, which no one-axis
+ *  scroll makes. */
+export function movedOnSlant(before: UIElement[], after: UIElement[]): boolean {
+  return compare(before, after).shifts.some((s) => Math.abs(s.dx) >= TOL && Math.abs(s.dy) >= TOL)
+}
+
 export function selfChange(before: UIElement[], after: UIElement[]): Frame[] | undefined {
   const { shifts, changed } = compare(before, after)
   return shifts.some((s) => Math.abs(s.dx) >= TOL || Math.abs(s.dy) >= TOL) ? undefined : changed
