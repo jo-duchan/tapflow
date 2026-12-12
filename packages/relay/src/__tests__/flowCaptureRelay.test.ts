@@ -386,14 +386,14 @@ describe('Flow Capture through the relay', () => {
     })
 
     // P2a: the app's verdict arrives as a second report for the gesture; a field the relay cannot read is dropped alone.
-    it('keeps the verdict, tap count and seq, and drops a field it cannot read rather than the report', async () => {
+    it('keeps the verdict, tap count, seq and the app\'s turn, and drops a field it cannot read rather than the report', async () => {
       const alice = await browser(1)
       await join(alice)
       await tap(alice, 'r1')
-      agent.send(JSON.stringify({ type: 'capture:touched', sessionId, requestId: 'r1', observation: { ...observation, tapCount: 2, acted: true, seq: 1 } }))
-      agent.send(JSON.stringify({ type: 'capture:touched', sessionId, requestId: 'r1', observation: { ...observation, tapCount: 0, acted: 'yes', seq: 0 } }))
+      agent.send(JSON.stringify({ type: 'capture:touched', sessionId, requestId: 'r1', observation: { ...observation, tapCount: 2, acted: true, seq: 1, interfaceTurn: 270 } }))
+      agent.send(JSON.stringify({ type: 'capture:touched', sessionId, requestId: 'r1', observation: { ...observation, tapCount: 0, acted: 'yes', seq: 0, interfaceTurn: 45 } }))
       await expect.poll(async () => (await snapshot(1))!.entries.filter((e) => e.kind === 'touched').map((e) => (e as { touched: unknown }).touched))
-        .toEqual([{ ...observation, tapCount: 2, acted: true, seq: 1 }, observation])
+        .toEqual([{ ...observation, tapCount: 2, acted: true, seq: 1, interfaceTurn: 270 }, observation])
     })
 
     // #1214: where a touch went down, from the session's own agent, for a gesture the capture recorded.
