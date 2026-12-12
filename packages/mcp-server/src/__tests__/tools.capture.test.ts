@@ -77,7 +77,7 @@ function harness(opts: { observe?: () => Promise<boolean>; platform?: string } =
 type Listed = { steps: Array<{ n: number; step: Record<string, unknown>; origin: string; expect?: Array<{ candidate: number; selector: Record<string, unknown> }> }>; notes?: string[] }
 
 describe('MCP Flow Capture', () => {
-  it('records element taps as the agent named them, and returns the flow once it replays from a reset', async () => {
+  it('records element taps by the element the agent named, named as Manual names it, and returns the flow once it replays from a reset', async () => {
     const h = harness()
     // The app: Log in leads to Welcome, and a reset brings Log in back.
     const tap = h.client.tap.getMockImplementation()!
@@ -98,7 +98,7 @@ describe('MCP Flow Capture', () => {
     expect(steps.map((s) => [s.n, s.step, s.origin])).toEqual([
       [1, { type: 'launchApp' }, 'agent'],
       // The wait the tool added to find the element is not written.
-      [2, { type: 'tapOn', selector: { id: 'login' } }, 'agent'],
+      [2, { type: 'tapOn', selector: { text: 'Log in' } }, 'agent'],
     ])
     const welcome = steps[1]!.expect!.find((c) => c.selector['label'] === 'Welcome back')!
 
@@ -123,7 +123,7 @@ describe('MCP Flow Capture', () => {
     await h.call('tap', { sessionId: 's1', x: 90, y: 10, screenshotWidth: 100, screenshotHeight: 200 })
     const steps = ((await h.json('list_captured_steps')).body as unknown as Listed).steps
     expect(steps.map((s) => [s.step, s.origin])).toEqual([
-      [{ type: 'tapOn', selector: { id: 'forms' } }, 'observed'],
+      [{ type: 'tapOn', selector: { text: 'Forms' } }, 'observed'],
       [{ type: 'tapPoint', at: [0.9, 0.05] }, 'coordinate'],
     ])
   })
@@ -327,7 +327,7 @@ describe('MCP Flow Capture', () => {
     h.client.tap.mockImplementationOnce(async () => { throw new Error('Input failed (malformed)') })
     const { body } = await h.json('capture_flow', { sessionId: 's1', name: 'l', from: 2 })
     expect(body['verified']).toBe(false)
-    expect(h.client.activity.mock.calls.map((c) => c[1])).toEqual(['Verify: reset the device', 'step 1: clearState', 'step 2: launchApp', 'step 3: tapOn(id="login")'])
+    expect(h.client.activity.mock.calls.map((c) => c[1])).toEqual(['Verify: reset the device', 'step 1: clearState', 'step 2: launchApp', 'step 3: tapOn("Log in")'])
   })
 
   it('names a Verify\'s steps on the session it runs on, not the capture\'s', async () => {
@@ -519,7 +519,7 @@ describe('MCP Flow Capture', () => {
     })
     expect((await h.call('tap', { sessionId: 's1', element: { id: 'login' } })).isError).toBe(true)
     const { body } = await h.json('list_captured_steps')
-    expect((body as unknown as Listed).steps.map((st) => st.step)).toEqual([{ type: 'tapOn', selector: { id: 'login' } }])
+    expect((body as unknown as Listed).steps.map((st) => st.step)).toEqual([{ type: 'tapOn', selector: { text: 'Log in' } }])
     expect(body['notes']).toContainEqual(expect.stringContaining('1 input was not confirmed'))
   })
 

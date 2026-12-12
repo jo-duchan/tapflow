@@ -112,31 +112,27 @@ function onlyMatch(tree: readonly UIElement[], selector: Selector): UIElement | 
 }
 
 /**
- * The agent's selector, or the label form of the same element when its id is a name iOS gives to an image too. SwiftUI
- * gives a tab button its SF Symbol's name as an id on some launches and none on others (iOS 27.0, measured on a
- * TabView: `Button 'List'` with and without `list.bullet`, its `Image` always with it), so a flow saying `{ id: list.bullet,
- * role: button }` fails on the next launch while the button is still there. An image in the same tree carrying the id is
- * the sign; the label form is taken only when it selects that same element alone in the tree read before the tap.
+ * The name Manual's capture gives the element `selector` finds alone in the tree read before the tap (`selectorFor`,
+ * as `target` names a touch), so one element is written the same way whichever capture recorded it. The agent chose the
+ * element; how it is named is the flow's, not the agent's. An agent's own form was kept until 2026-12: on iOS 27 SwiftUI
+ * gives a tab button its SF Symbol's name as an id on some launches and none on others, its icon always having it, and
+ * an agent's `{ id: list.bullet, role: button }` failed on a later launch where Manual had written the label. No wait is
+ * carried over: the MCP server records the selector without one, and a bare-text form could not hold it. Kept as the
+ * agent wrote it when no tree, or no single element, says which element it was, or when no form selects it alone.
  */
-function steadierThanSymbolId(tree: readonly UIElement[], selector: Selector): Selector {
-  if (selector.id === undefined) return selector
-  const asked = onlyMatch(tree, selector)
-  if (!asked) return selector
-  if (!tree.some((e) => e !== asked && e.role === 'image' && e.identifier === selector.id)) return selector
-  // With no label that selects it alone, `selectorFor` falls back to the id, which is what the agent already wrote.
-  const byLabel = selectorFor([...tree], asked)
-  // No wait carried over: the MCP server records the selector without one, and a bare-text form could not hold it.
-  return byLabel && byLabel.id === undefined ? byLabel : selector
+function asManualNames(tree: readonly UIElement[], selector: Selector): Selector {
+  const element = onlyMatch(tree, selector)
+  return (element && selectorFor([...tree], element)) ?? selector
 }
 
 /**
  * The capture as steps, each named by what was known when it was done:
  *
- * - **An element tap** is the agent's selector, by its label where its id is an image's too (`steadierThanSymbolId`).
- *   Where its observation names another element in the tree read before it (an overlay the agent did not see), the
- *   agent's is still used and the other is kept as `mismatch`.
- * - **A point tap** is named by the observation when the tree read before it finds that element alone and its centre is
- *   that element; else by the tree read before it, as Manual's Match names a point (`target`); else it stays a point,
+ * - **An element tap** is the element the agent's selector found, named as Manual names it (`asManualNames`). Where its
+ *   observation names another element in the tree read before it (an overlay the agent did not see), the agent's
+ *   element is still used and the other is kept as `mismatch`.
+ * - **A point tap** is named by the observation (that element, named as Manual names it) when the tree read before it
+ *   finds that element alone and its centre is that element; else by the tree read before it, as Manual's Match names a point (`target`); else it stays a point,
  *   `fragile`.
  * - **Typed text** is written into the flow only into a field the read before it saw focused and `secure: false`;
  *   anything else is a secret (fail-closed: no read, nothing focused, `secure` absent).
@@ -181,9 +177,13 @@ export function agentSteps(capture: AgentCapture): AgentStep[] {
           return s ?? undefined
         }
         const seen = recordedSelector(a.observed)
-        // A label holding a typed secret keeps the id it would have replaced.
-        const steady = a.selector && before ? steadierThanSymbolId(before.elements, a.selector) : a.selector
-        const mine = usable(steady && !leaks(steady) ? steady : a.selector)
+        // Named as Manual names it, unless that name holds a typed secret where the agent's did not.
+        const renamed = (s: Selector | null | undefined): Selector | null | undefined => {
+          if (!s || !before) return s
+          const manual = asManualNames(before.elements, s)
+          return leaks(manual) ? s : manual
+        }
+        const mine = usable(renamed(a.selector))
         const observed = usable(seen)
         const base = { raw: raw(a.at), ...common, ...(a.landed ? { landed: a.landed } : {}),
           ...(a.observed?.acted === false ? { noResponse: true as const } : {}), ...(hid.any ? { withheld: true as const } : {}) }
@@ -197,7 +197,7 @@ export function agentSteps(capture: AgentCapture): AgentStep[] {
         if (observed) {
           const e = before && onlyMatch(before.elements, observed)
           if (!before || (e && hitTest(before.elements, centre(e)) === e)) {
-            out.push({ ...base, step: said(observed), origin: 'observed' })
+            out.push({ ...base, step: said(renamed(observed)!), origin: 'observed' })
             break
           }
         }

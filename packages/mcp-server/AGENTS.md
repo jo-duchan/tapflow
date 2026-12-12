@@ -52,7 +52,7 @@ Connects to the relay over WebSocket + REST (`TapflowClient`), registers MCP too
 ### MCP Flow Capture (L6a): this server keeps the record, the relay keeps none
 
 `connect_device` with `capture: true` opens a capture (`src/capture.ts`, one per process): from then on the tools record
-what the agent did on that session — an element tap with the selector it named (the engine's wait left out), a tap or
+what the agent did on that session — an element tap with the selector it named (the engine's wait left out; flow-runner writes that element as Manual names it), a tap or
 swipe by pixels carried into the app's space by the latest tree's turn, typed text with the field a tree read **just
 before** it saw focused, each tree read, a `run_flow` as one block of the agent's steps, keys, buttons and launches.
 `list_captured_steps` and `capture_flow` hand that to flow-runner's `agentSteps` and `agentFlow`; nothing is named here. `list_captured_steps` offers a step only the expectations it brought: one already on screen before it is left out and counted (`alreadyShown`), since `capture_flow` would not count it and a real agent met a dozen per step. A captured flow is kept on `capture_flow`'s own replay from a reset, as a person's capture is on its Verify; the guide's replay-twice rule is for YAML an agent edited, and new flows are captured, not written.
