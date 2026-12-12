@@ -3,17 +3,22 @@ import fs from 'fs'
 import os from 'os'
 import path from 'path'
 import http from 'http'
+import net from 'net'
 import { RelayServer } from '../RelayServer'
-import { initDb, closeDb } from '../db'
+import { initDb, closeDb, getDb } from '../db'
+import { signJwt } from '../middleware/auth'
 
 // The static and upload paths asked the filesystem with `fs.existsSync` — once for the file, and
 // twice more when the precompressed siblings were probed. Every request paid for it, and the cost
 // is the event loop standing still for the length of the call, while other requests wait.
 //
-// The assertion here is about `fs.existsSync` specifically. It is not a claim that the static path
-// makes no synchronous filesystem call of any kind — `fs.statSync` and the rest are not spied on.
+// Both `fs.existsSync` and `fs.statSync` are spied on so neither synchronous stat call can return
+// to `serveStatic` or `serveUpload`. Directories are also tested on both paths: `fs.promises.stat`
+// resolves for a directory, so `fileExists` must check `isFile()` or `createReadStream` fails with
+// `EISDIR` after headers are sent.
 //
-// **Mutation:** putting an `fs.existsSync` back on the static path must fail this test.
+// **Mutation:** putting an `fs.existsSync` or `fs.statSync` back on either path, or dropping
+// `.isFile()` from `fileExists`, must fail this suite.
 
 function httpGet(
   port: number,
@@ -31,7 +36,46 @@ function httpGet(
   })
 }
 
-describe('the static path makes no synchronous fs.existsSync call', () => {
+function rawGet(
+  port: number,
+  target: string,
+  headers: Record<string, string> = {},
+): Promise<{ status: number; body: string }> {
+  return new Promise((resolve, reject) => {
+    const socket = net.connect(port, '127.0.0.1', () => {
+      const extra = Object.entries(headers).map(([k, v]) => `${k}: ${v}\r\n`).join('')
+      socket.write(`GET ${target} HTTP/1.1\r\nHost: 127.0.0.1\r\n${extra}Connection: close\r\n\r\n`)
+    })
+    const chunks: Buffer[] = []
+    socket.on('data', (c) => chunks.push(c))
+    socket.on('end', () => {
+      const raw = Buffer.concat(chunks).toString()
+      const status = Number(/^HTTP\/1\.1 (\d{3})/.exec(raw)?.[1] ?? 0)
+      const split = raw.indexOf('\r\n\r\n')
+      const body = split >= 0 ? raw.slice(split + 4) : ''
+      resolve({ status, body })
+    })
+    socket.on('error', reject)
+  })
+}
+
+/** Every synchronous `existsSync` or `statSync` call made while a request is in flight. */
+function trackSyncFs(): { calls: string[] } {
+  const calls: string[] = []
+  const realExists = fs.existsSync
+  vi.spyOn(fs, 'existsSync').mockImplementation((p: fs.PathLike) => {
+    calls.push(String(p))
+    return realExists(p)
+  })
+  const realStatSync = fs.statSync
+  vi.spyOn(fs, 'statSync').mockImplementation(((...args: Parameters<typeof fs.statSync>) => {
+    calls.push(String(args[0]))
+    return realStatSync(...args)
+  }) as typeof fs.statSync)
+  return { calls }
+}
+
+describe('the static path makes no synchronous stat calls', () => {
   let server: RelayServer
   let port: number
   let pub: string
@@ -50,9 +94,11 @@ describe('the static path makes no synchronous fs.existsSync call', () => {
   beforeEach(async () => {
     pub = fs.mkdtempSync(path.join(os.tmpdir(), 'tapflow-relay-asyncstat-pub-'))
     fs.mkdirSync(path.join(pub, 'assets'))
+    fs.mkdirSync(path.join(pub, 'sub'))
     fs.writeFileSync(path.join(pub, 'assets', 'app.js'), 'RAW_JS')
     fs.writeFileSync(path.join(pub, 'assets', 'app.js.br'), 'BR_BYTES')
     fs.writeFileSync(path.join(pub, 'assets', 'plain.js'), 'PLAIN')
+    fs.writeFileSync(path.join(pub, 'sub', 'index.html'), 'SUB_INDEX_HTML')
     fs.writeFileSync(path.join(pub, 'index.html'), 'INDEX_HTML')
     server = new RelayServer({ port: 0, listenHost: '127.0.0.1', publicDir: pub })
     await server.start()
@@ -64,17 +110,6 @@ describe('the static path makes no synchronous fs.existsSync call', () => {
     fs.rmSync(pub, { recursive: true })
     vi.restoreAllMocks()
   })
-
-  /** Every synchronous filesystem call made while the request was in flight. */
-  function trackSyncFs(): { calls: string[] } {
-    const calls: string[] = []
-    const real = fs.existsSync
-    vi.spyOn(fs, 'existsSync').mockImplementation((p: fs.PathLike) => {
-      calls.push(String(p))
-      return real(p)
-    })
-    return { calls }
-  }
 
   it('serves an asset without a synchronous fs.existsSync call', async () => {
     const sync = trackSyncFs()
@@ -108,14 +143,37 @@ describe('the static path makes no synchronous fs.existsSync call', () => {
     expect(sync.calls.filter((p) => p.startsWith(pub))).toEqual([])
   })
 
-  it('falls back to index.html for a missing asset without a synchronous fs.existsSync call', async () => {
+  it('falls back to index.html for a missing asset without a synchronous stat call', async () => {
     // A path under /assets/ that is not on disk falls back to the SPA's index.html, the same as
-    // any other unknown route — the asset path is not a 404 on its own.
+    // any other unknown route — and the HTML fallback must revalidate, not be cached immutable.
     const sync = trackSyncFs()
     const res = await httpGet(port, '/assets/nope.js', { 'Accept-Encoding': 'identity' })
 
     expect(res.status).toBe(200)
     expect(res.body).toBe('INDEX_HTML')
+    expect(res.headers['cache-control']).toBe('no-cache')
+    expect(sync.calls.filter((p) => p.startsWith(pub))).toEqual([])
+  })
+
+  it.each(['/assets', '/assets/'])('falls back to root index.html when %s names an existing directory', async (reqPath) => {
+    // Mutation: dropping `.isFile()` from `fileExists` makes `serveStatic` treat the directory as
+    // a regular file, write 200, and fail `EISDIR` on `createReadStream` (resetting the connection).
+    const sync = trackSyncFs()
+    const res = await httpGet(port, reqPath, { 'Accept-Encoding': 'identity' })
+
+    expect(res.status).toBe(200)
+    expect(res.body).toBe('INDEX_HTML')
+    expect(res.headers['cache-control']).toBe('no-cache')
+    expect(sync.calls.filter((p) => p.startsWith(pub))).toEqual([])
+  })
+
+  it.each(['/sub', '/sub/'])('serves nested index.html when %s names a directory that has one', async (reqPath) => {
+    const sync = trackSyncFs()
+    const res = await httpGet(port, reqPath, { 'Accept-Encoding': 'identity' })
+
+    expect(res.status).toBe(200)
+    expect(res.body).toBe('SUB_INDEX_HTML')
+    expect(res.headers['cache-control']).toBe('no-cache')
     expect(sync.calls.filter((p) => p.startsWith(pub))).toEqual([])
   })
 
@@ -190,5 +248,94 @@ describe('the static path makes no synchronous fs.existsSync call', () => {
 
     expect(res.status).toBe(404)
     expect(sync.calls.filter((p) => p.startsWith(pub))).toEqual([])
+  })
+
+  it('answers 404 for an existing directory when no index.html exists', async () => {
+    fs.rmSync(path.join(pub, 'index.html'))
+    const sync = trackSyncFs()
+    const res = await httpGet(port, '/assets', { 'Accept-Encoding': 'identity' })
+
+    expect(res.status).toBe(404)
+    expect(sync.calls.filter((p) => p.startsWith(pub))).toEqual([])
+  })
+})
+
+describe('serveUpload uses async stat with 404, directory rejection, and traversal containment', () => {
+  const SECRET = 'OUTSIDE_UPLOADS_DIR'
+  let server: RelayServer
+  let port: number
+  let dbDir: string
+  let root: string
+  let uploadsDir: string
+  let cookie: string
+
+  beforeAll(() => {
+    dbDir = fs.mkdtempSync(path.join(os.tmpdir(), 'tapflow-relay-asyncupload-db-'))
+    initDb(path.join(dbDir, 'test.db'))
+    getDb().prepare("INSERT INTO users (id, email, display_name, role, password_hash) VALUES (1, 'u1@test.local', 'U', 'Admin', 'x')").run()
+    cookie = `tapflow_token=${signJwt({ userId: 1, email: 'u1@test.local', role: 'Admin' })}`
+  })
+
+  afterAll(() => {
+    closeDb()
+    fs.rmSync(dbDir, { recursive: true })
+  })
+
+  beforeEach(async () => {
+    root = fs.mkdtempSync(path.join(os.tmpdir(), 'tapflow-relay-asyncupload-'))
+    uploadsDir = path.join(root, 'uploads')
+    fs.mkdirSync(path.join(uploadsDir, 'builds'), { recursive: true })
+    fs.writeFileSync(path.join(uploadsDir, 'builds', 'app.zip'), 'ZIP_BYTES')
+    fs.writeFileSync(path.join(root, 'secret.txt'), SECRET)
+    fs.mkdirSync(path.join(root, 'uploads-evil'))
+    fs.writeFileSync(path.join(root, 'uploads-evil', 'secret.txt'), SECRET)
+    server = new RelayServer({ port: 0, listenHost: '127.0.0.1', uploadsDir })
+    await server.start()
+    port = (server.address() as { port: number }).port
+  })
+
+  afterEach(async () => {
+    await server.stop()
+    fs.rmSync(root, { recursive: true, force: true })
+    vi.restoreAllMocks()
+  })
+
+  it('serves an uploaded file without synchronous stat calls', async () => {
+    const sync = trackSyncFs()
+    const res = await httpGet(port, '/uploads/builds/app.zip', { Cookie: cookie })
+
+    expect(res.status).toBe(200)
+    expect(res.body).toBe('ZIP_BYTES')
+    expect(sync.calls.filter((p) => p.startsWith(root))).toEqual([])
+  })
+
+  it('returns 404 for a missing uploaded file without synchronous stat calls', async () => {
+    const sync = trackSyncFs()
+    const res = await httpGet(port, '/uploads/builds/missing.zip', { Cookie: cookie })
+
+    expect(res.status).toBe(404)
+    expect(sync.calls.filter((p) => p.startsWith(root))).toEqual([])
+  })
+
+  it.each(['/uploads/builds', '/uploads/builds/'])('returns 404 for existing upload directory %s', async (reqPath) => {
+    // Mutation: dropping `.isFile()` from `fileExists` writes 200 and aborts the socket on `EISDIR`.
+    const sync = trackSyncFs()
+    const res = await httpGet(port, reqPath, { Cookie: cookie })
+
+    expect(res.status).toBe(404)
+    expect(sync.calls.filter((p) => p.startsWith(root))).toEqual([])
+  })
+
+  it.each([
+    ['above uploadsDir', '/uploads/../secret.txt'],
+    ['nested climb above uploadsDir', '/uploads/builds/../../secret.txt'],
+    ['sibling directory sharing uploadsDir prefix', '/uploads/../uploads-evil/secret.txt'],
+  ])('refuses authenticated traversal %s with 403 and no synchronous stat calls', async (_label, target) => {
+    const sync = trackSyncFs()
+    const res = await rawGet(port, target, { Cookie: cookie })
+
+    expect(res.status).toBe(403)
+    expect(res.body).not.toContain(SECRET)
+    expect(sync.calls.filter((p) => p.startsWith(root))).toEqual([])
   })
 })

@@ -9,12 +9,32 @@ function fileInput() {
   return input
 }
 
-describe('UploadBuildDialog file and status accessibility', () => {
-  let fetchMock: ReturnType<typeof vi.fn>
+class FakeUploadXhr {
+  static forms: FormData[] = []
+  readonly upload = { addEventListener: () => {} }
+  private loadListeners: Array<() => void> = []
+  withCredentials = false
+  status = 201
+  responseText = ''
 
+  addEventListener(type: string, fn: () => void): void {
+    if (type === 'load') this.loadListeners.push(fn)
+  }
+
+  open(): void {}
+
+  send(body: FormData): void {
+    FakeUploadXhr.forms.push(body)
+    for (const fn of this.loadListeners) fn()
+  }
+
+  abort(): void {}
+}
+
+describe('UploadBuildDialog file and status accessibility', () => {
   beforeEach(() => {
-    fetchMock = vi.fn().mockResolvedValue(new Response(null, { status: 201 }))
-    vi.stubGlobal('fetch', fetchMock)
+    FakeUploadXhr.forms = []
+    vi.stubGlobal('XMLHttpRequest', FakeUploadXhr)
   })
 
   afterEach(() => {
@@ -61,7 +81,7 @@ describe('UploadBuildDialog file and status accessibility', () => {
     await user.keyboard('{Enter}')
 
     await waitFor(() => expect(onSuccess).toHaveBeenCalledOnce())
-    const form = fetchMock.mock.calls[0]![1].body as FormData
+    const form = FakeUploadXhr.forms[0]!
     expect(form.get('file')).toBe(file)
     expect(form.get('app_id')).toBe('7')
   })
@@ -78,7 +98,7 @@ describe('UploadBuildDialog file and status accessibility', () => {
     await user.click(screen.getByRole('button', { name: 'Upload' }))
 
     await waitFor(() => expect(onSuccess).toHaveBeenCalledOnce())
-    const form = fetchMock.mock.calls[0]![1].body as FormData
+    const form = FakeUploadXhr.forms[0]!
     expect(form.get('status')).toBe('Backlog')
     expect(form.get('file')).toBe(file)
   })
@@ -102,7 +122,7 @@ describe('UploadBuildDialog file and status accessibility', () => {
 
       await user.click(screen.getByRole('button', { name: 'Upload' }))
       await waitFor(() => expect(onSuccess).toHaveBeenCalledOnce())
-      const form = fetchMock.mock.calls[0]![1].body as FormData
+      const form = FakeUploadXhr.forms[0]!
       expect(form.get('file')).toBe(file)
     },
   )
@@ -128,7 +148,7 @@ describe('UploadBuildDialog file and status accessibility', () => {
     await user.click(screen.getByRole('button', { name: 'Upload' }))
 
     await waitFor(() => expect(onSuccess).toHaveBeenCalledOnce())
-    const form = fetchMock.mock.calls[0]![1].body as FormData
+    const form = FakeUploadXhr.forms[0]!
     expect(form.get('file')).toBe(file)
   })
 })

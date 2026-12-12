@@ -4,26 +4,49 @@ import userEvent from '@testing-library/user-event'
 import { UploadBuildDialog } from '@/components/UploadBuildDialog'
 
 vi.mock('sonner', () => ({
-  toast: { success: vi.fn(), error: vi.fn(), promise: vi.fn((p: Promise<unknown>) => { p.catch(() => {}); return p }) },
+  toast: { loading: vi.fn(() => 'id-1'), success: vi.fn(), info: vi.fn(), error: vi.fn() },
 }))
 
 // #1084: a label, and a version and build number that override the build file's, sent with the upload.
+
+type Listener = () => void
+
+class FakeUploadXhr {
+  static forms: FormData[] = []
+  readonly upload = { addEventListener: () => {} }
+  private loadListeners: Listener[] = []
+  withCredentials = false
+  status = 201
+  responseText = ''
+
+  addEventListener(type: string, fn: Listener): void {
+    if (type === 'load') this.loadListeners.push(fn)
+  }
+
+  open(): void {}
+
+  send(body: FormData): void {
+    FakeUploadXhr.forms.push(body)
+    for (const fn of this.loadListeners) fn()
+  }
+
+  abort(): void {}
+}
 
 async function open() {
   await userEvent.click(screen.getByRole('button', { name: /upload build/i }))
   await userEvent.upload(document.querySelector('input[type="file"]') as HTMLInputElement, new File(['x'], 'app.apk'))
 }
 
-function sentFields(fetchMock: ReturnType<typeof vi.fn>): Record<string, string> {
-  const form = (fetchMock.mock.calls[0]![1] as RequestInit).body as FormData
+function sentFields(): Record<string, string> {
+  const form = FakeUploadXhr.forms[0]!
   return Object.fromEntries([...form.entries()].filter(([k]) => k !== 'file').map(([k, v]) => [k, String(v)]))
 }
 
 describe('UploadBuildDialog — label and version override', () => {
-  let fetchMock: ReturnType<typeof vi.fn>
   beforeEach(() => {
-    fetchMock = vi.fn().mockResolvedValue({ ok: true })
-    vi.stubGlobal('fetch', fetchMock)
+    FakeUploadXhr.forms = []
+    vi.stubGlobal('XMLHttpRequest', FakeUploadXhr)
   })
   afterEach(() => vi.unstubAllGlobals())
 
@@ -38,17 +61,17 @@ describe('UploadBuildDialog — label and version override', () => {
     expect(toggle).toHaveAttribute('aria-expanded', 'true')
     await userEvent.type(screen.getByLabelText('Version'), '2.0.0')
     await userEvent.click(screen.getByRole('button', { name: /^upload$/i }))
-    await waitFor(() => expect(fetchMock).toHaveBeenCalled())
+    await waitFor(() => expect(FakeUploadXhr.forms).toHaveLength(1))
     // The build number was left empty, so the file's is used: it is not sent at all.
-    expect(sentFields(fetchMock)).toEqual({ label: 'staging', version_name: '2.0.0' })
+    expect(sentFields()).toEqual({ label: 'staging', version_name: '2.0.0' })
   })
 
   it('sends none of them when nothing was filled in', async () => {
     render(<UploadBuildDialog onSuccess={vi.fn()} canWrite />)
     await open()
     await userEvent.click(screen.getByRole('button', { name: /^upload$/i }))
-    await waitFor(() => expect(fetchMock).toHaveBeenCalled())
-    expect(sentFields(fetchMock)).toEqual({})
+    await waitFor(() => expect(FakeUploadXhr.forms).toHaveLength(1))
+    expect(sentFields()).toEqual({})
   })
 
   it('starts empty and folded each time it opens', async () => {
