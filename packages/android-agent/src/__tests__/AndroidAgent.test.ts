@@ -4248,6 +4248,8 @@ describe('AndroidAgent', () => {
         ['right Ctrl+S', 'KeyS', 0x10, ['113', '47']],
         ['Ctrl+Numpad1 (as Ctrl+1: Num Lock is off)', 'Numpad1', 0x01, ['113', '8']],
         ['Cmd+NumpadDecimal (as Ctrl+period, not Ctrl+Delete)', 'NumpadDecimal', 0x08, ['113', '56']],
+        // A key mapped since #1126 holds Meta as Ctrl; only the keys that always dropped it (Cmd+Enter) still do.
+        ['Cmd+NumpadAdd (Meta held as Ctrl, not dropped)', 'NumpadAdd', 0x08, ['113', '157']],
       ] as const)('holds %s as asked, and types no character', async (_name, code, modifiers, keys) => {
         const combo = vi.spyOn(adb, 'sendKeyCombination').mockResolvedValue(true)
         const sendInput = vi.spyOn(adb, 'sendInput')

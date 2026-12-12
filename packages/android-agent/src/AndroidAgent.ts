@@ -213,6 +213,12 @@ const PUNCTUATION: Readonly<Record<string, [string, string]>> = {
  *  where a Mac and iOS type the digit. */
 const isCharacterKey = (code: string): boolean =>
   /^(Key[A-Z]|Digit[0-9]|Numpad[0-9]|NumpadDecimal)$/.test(code) || Object.hasOwn(PUNCTUATION, code)
+/** The keys that pressed with Meta dropped before #1126 (Cmd+Enter is the bare Enter that submits a field), and still
+ *  do. A key mapped since holds Meta as Ctrl, so a combination is pressed as asked or refused, never sent short. */
+const META_DROPPED: ReadonlySet<string> = new Set([
+  'Backspace', 'Enter', 'Tab', 'Space', 'Escape', 'Delete',
+  'F1', 'F2', 'F3', 'F4', 'F5', 'F6', 'F7', 'F8', 'F9', 'F10', 'F11', 'F12',
+])
 /** Keys Shift does not change, pressed bare where the device cannot hold Shift (below Android 13). */
 const SHIFT_KEEPS_MEANING: ReadonlySet<string> = new Set(['Space', 'Enter', 'Backspace', 'Delete', 'Escape'])
 // A keyboard set up with more languages than this is not turned all the way round; the read comes back to where it
@@ -4137,10 +4143,10 @@ export class AndroidAgent implements DeviceAgent, NetworkControlCapability {
     // Only on a caret key does a modifier change what the key means (#416): Shift+Arrow selects, where the bare arrow
     // moves. On a caret key Meta is held as Ctrl, as for the letter chords below: Android gives Meta+Arrow no editing
     // meaning (measured, API 36), and on a Mac viewer Cmd is the only way to reach word-wise movement — macOS takes
-    // Ctrl+Arrow for Spaces, and the viewer keeps Option for pinch. On any other key that is no character, Meta is
-    // dropped, as it always was, so Cmd+Enter stays the bare Enter that submits a field.
+    // Ctrl+Arrow for Spaces, and the viewer keeps Option for pinch. On the keys that always dropped Meta it is dropped
+    // still (`META_DROPPED`), so Cmd+Enter stays the bare Enter that submits a field; every other key holds it as Ctrl.
     const moves = /^(Arrow|Home$|End$|Page)/.test(code)
-    const metaAsCtrl = moves || character
+    const metaAsCtrl = moves || character || !META_DROPPED.has(code)
     const HELD: Array<[number, string]> = [[metaAsCtrl ? 0x01 | 0x08 : 0x01, KEY_CTRL_LEFT], [0x02, KEY_SHIFT_LEFT], [0x04, KEY_ALT_LEFT]]
     const held = HELD.filter(([bits]) => mods & bits).map(([, key]) => key)
     if (character) {
