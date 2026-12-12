@@ -3,7 +3,7 @@ import type { ChromePayload, LaunchApplied, LaunchOptions, ReachResult } from '@
 import { EXPECTING_STEPS, type Flow, type KeyModifier, type Selector, type Step, type ScrollDirection, type Viewport } from './schema.js'
 import { describeAnchor, effectPending, EffectWatch, judgeEffect, type StepExpect } from './effect.js'
 import { matchSelector } from './selector.js'
-import { selectorFor, suggestSelectors, type SelectorSuggestion } from './suggest.js'
+import { exactUntil, selectorFor, suggestSelectors, type SelectorSuggestion } from './suggest.js'
 import { DeviceLacksError, EnvironmentStepError, isEnvironmentStepFailure, markEnvironmentFailure, TransientQueryError } from './errors.js'
 import {
   InputRefusedError, InputUnconfirmedError, RelayClosedError, RelayUnavailableError, RequestTimeoutError, SessionEndedError,
@@ -132,6 +132,8 @@ export interface StepResult {
   /** With `nameTouches`, on a passed `tapOn` or `longPressOn`: the element it touched, named as Flow Capture names one on
    *  the screen the step found it in. Absent when no form selects that element alone there. */
   named?: Selector
+  /** With `named`: what a `scroll { until }` before this step searches by, `exactUntil` of the name on the same screen. */
+  namedUntil?: Selector
   /** With `observeEffects`, on a touch step: what the touch was seen to do, `null` when nothing that may be an anchor
    *  changed. Absent when the screen could not be read around it. */
   observed?: StepExpect | null
@@ -1300,7 +1302,9 @@ export async function runFlow(flow: Flow, driver: FlowDriver, options: EngineOpt
       const name = step.type === 'launchApp' && applied ? describeLaunch(step.options, applied) : started
       const named = options.nameTouches && (step.type === 'tapOn' || step.type === 'longPressOn') && report.screen && report.touched
         ? selectorFor(report.screen, report.touched) : null
-      steps.push({ index, name, status: 'passed', durationMs: Date.now() - stepStart, ...touched(), ...(named ? { named } : {}) })
+      const namedUntil = named && report.screen ? exactUntil(named, report.screen) : undefined
+      steps.push({ index, name, status: 'passed', durationMs: Date.now() - stepStart, ...touched(),
+        ...(named ? { named } : {}), ...(namedUntil ? { namedUntil } : {}) })
       options.onStep?.({ index, name, phase: 'end', status: 'passed' })
     } catch (e) {
       const name = started

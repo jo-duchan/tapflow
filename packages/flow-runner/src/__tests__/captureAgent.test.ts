@@ -376,6 +376,25 @@ describe('namedByVerify', () => {
     expect(out.steps[tap + 1]).toEqual({ type: 'tapOn', selector: { text: 'Row 30' } })
   })
 
+  // The scroll `toFlowSteps` made exact is found by the exact shape of the tap's old selector, and takes the exact search
+  // the engine worked out on the reset screen (`namedUntil`).
+  it('renames a scroll made exact, by the exact search Verify gave', () => {
+    const list = el('', { role: 'list', frame: { x: 0, y: 0.1, width: 1, height: 0.8 } })
+    const row = (label: string, y: number) => el(label, { role: 'cell', frame: { x: 0, y, width: 1, height: 0.08 } })
+    const c = capture([
+      { kind: 'launch', at: 1 },
+      { kind: 'swipe', at: 10, from: [0.5, 0.7], to: [0.5, 0.3], durationMs: 300 },
+      tapAt(20, [0.5, 0.44], { selector: { label: 'Row 30', role: 'cell' } }),
+    ], [{ at: 5, elements: [list, row('Row 1', 0.2), row('Row 2', 0.3)] }, { at: 15, elements: [list, row('Row 29', 0.3), row('Row 30', 0.4)] }])
+    const flow = made(c)
+    const tap = flow.steps.findIndex((st) => st.type === 'tapOn')
+    expect(flow.steps[tap - 1]).toEqual({ type: 'scroll', direction: 'down', until: { label: 'Row 30', role: 'cell', exact: true } })
+    const ran = [{ index: tap, status: 'passed', named: { text: 'Row 30' }, namedUntil: { label: 'Row 30', exact: true as const } }]
+    const { flow: out } = namedByVerify(c, flow, ran, { name: 'l', appId: 'com.app' })
+    expect(out.steps[tap - 1]).toEqual({ type: 'scroll', direction: 'down', until: { label: 'Row 30', exact: true } })
+    expect(out.steps[tap]).toEqual({ type: 'tapOn', selector: { text: 'Row 30' } })
+  })
+
   it('keeps what the agent wrote in a run_flow, a name holding a typed secret, and a step that did not pass', () => {
     const c = capture([
       { kind: 'flow', at: 1, block: 1, passed: 2, source: { hash: 'h' }, steps: [{ type: 'launchApp' }, { type: 'tapOn', selector: { id: 'login' } }] },

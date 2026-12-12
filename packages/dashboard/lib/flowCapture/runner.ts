@@ -1,7 +1,7 @@
 import {
   defaultRange, dropRetried, EffectWatch, focusTap, retryCandidates, matchStep, rangeStartKeyboard, rangeStartOrientation, rangeStartTurn, reachQuestions, reachTargetOf, recordedSelector,
   recordedTurns, replaced, sameScreenShape, turnsBetween, type Direction,
-  recordedTarget, replayStep, runFlow, scrollDirectionOf, segment, selectorFor, SocketFlowDriver, statusBarRect,
+  recordedTarget, replayStep, runFlow, scrollDirectionOf, segment, selectorFor, exactUntil, SocketFlowDriver, statusBarRect,
   diffAreas, SCREEN_DIFF_THRESHOLD, withoutAreas, type ScreenCells,
   toFlowSteps, waitForStableScreen, madeMidTransition, type CapturedStep, type Flow, type FlowResult, type KeyModifier, type MatchContext,
   type PinchFingers, type RawStep, type ScreenRect, type ScrollDirection, type Selector, type Step, type StepExpect, type StepRange,
@@ -359,7 +359,7 @@ export const compared = (raw: RawStep): boolean => !raw.dropped && (COMPARED.has
  * engine's own `tapOn` — and, when the screen does not show it, after `scroll { until }` the way the swipes before it
  * went. `target` is the element on the screen now, or `null` when it has to be scrolled to.
  */
-interface NamedTap { selector: Selector; target: UIElement | null; direction?: ScrollDirection }
+interface NamedTap { selector: Selector; target: UIElement | null; direction?: ScrollDirection; until: Selector }
 
 const OPPOSITE: Record<ScrollDirection, ScrollDirection> = { up: 'down', down: 'up', left: 'right', right: 'left' }
 
@@ -376,10 +376,12 @@ function namedTap(raw: RawStep, tree: UIElement[], previous: RawStep | undefined
   const target = recordedTarget(tree, raw.touched)
   if (target && onScreen(target)) {
     const selector = selectorFor(tree, target)
-    return selector ? { selector, target, ...(direction ? { direction } : {}) } : undefined
+    // The search for it is by what the export's `scroll { until }` writes (`exactUntil`), so Match and Verify stop alike.
+    return selector ? { selector, target, until: exactUntil(selector, tree), ...(direction ? { direction } : {}) } : undefined
   }
+  // A report's name is exact already where it is a label (`recordedSelector`).
   const selector = recordedSelector(raw.touched)
-  return selector && direction ? { selector, target: null, direction } : undefined
+  return selector && direction ? { selector, target: null, until: selector, direction } : undefined
 }
 
 const onScreen = (e: UIElement): boolean => {
@@ -541,7 +543,7 @@ export async function matchRange(
     // direction is right; where it does not, the swipe and the tap are exported as they are. Verify runs that flow
     // before Export either way, so a wrong direction fails visibly there.
     for (const direction of [named.direction!, OPPOSITE[named.direction!]]) {
-      if (await attempt([{ type: 'scroll', direction, until: named.selector }, tapIt])) return { tapped: true, scrolled: true }
+      if (await attempt([{ type: 'scroll', direction, until: named.until }, tapIt])) return { tapped: true, scrolled: true }
     }
     return { tapped: false, scrolled: true }
   }
