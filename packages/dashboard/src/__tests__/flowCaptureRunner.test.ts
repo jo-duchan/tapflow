@@ -1074,6 +1074,21 @@ describe('matchRange: a tap that did nothing on the replay', () => {
     expect(r.watched.filter((i) => i === 3)).toHaveLength(2)
   })
 
+  // CodeRabbit on #1433: the screen read after the second press may show the app turned since; the step's point follows.
+  it('carries the step after it to the turn the screen read after the second press shows', async () => {
+    vi.stubGlobal('URL', Object.assign(URL, { createObjectURL: () => 'blob:x', revokeObjectURL: () => {} }))
+    const upright = { ...back, messages: [], touched: { point: { x: 0.1, y: 0.09 }, moving: false, interfaceTurn: 0 } } as unknown as RawStep
+    screen.interfaceTurn = 0
+    let asked = 0
+    const compare = vi.fn(async (raw: RawStep) => (raw === upright && asked++ === 0 ? { diff: 0.2, nowUrl: 'blob:now', masks: [], areas: [], mostly: false, cells: NO_CELLS } : null))
+    const tapDidNothing = vi.fn(async () => { screen.interfaceTurn = 180; return true })
+    const lease = new PauseLease(ctap)
+    await matchRange(ctap, shooting, lease, [launchStep, tapStep, menuItem, upright], { start: 0, end: 4 }, null, { ...hooks(), compare, onDiverged: vi.fn(async () => {}), tapDidNothing })
+    await lease.stop()
+    expect(tapDidNothing).toHaveBeenCalled()
+    expect((sent.at(-1) as Extract<RawStep, { kind: 'tap' }>).point.map((n) => +n.toFixed(4))).toEqual([0.9, 0.91])
+  })
+
   // Review of P2c's second press: never where Match's own watch saw the first press act, never across another step,
   // and a named tap on its element again or not at all.
   it('does not press again a tap whose effect the tree showed, or one with a step between', async () => {
@@ -1564,6 +1579,19 @@ describe('matchRange with the app\'s touch reports', () => {
     expect(seq.slice(last - 3, last + 1)).toEqual(['shot', 'settle', 'shot', 'replay tap'])
   })
 
+  // CodeRabbit on #1433: the screen the search left may show the app turned since; the point it falls back to follows.
+  it('carries the point it falls back to the turn the screen the search left shows', async () => {
+    const upright = { ...(named as object), messages: [], touched: { ...(named as unknown as { touched: object }).touched, interfaceTurn: 0 } } as unknown as RawStep
+    screen.elements = []
+    screen.interfaceTurn = 0
+    ran.beforeRun = () => { screen.interfaceTurn = 180 }
+    ran.answers = [{ status: 'failed', failureKind: 'product' }, { status: 'failed', failureKind: 'product' }]
+    const lease = new PauseLease(ctap)
+    await matchRange(ctap, channel, lease, [launchStep, tapStep, tapStep, swipeUp, upright], { start: 0, end: 5 }, null, compareHooks().h)
+    await lease.stop()
+    expect((sent.at(-1) as Extract<RawStep, { kind: 'tap' }>).point.map((n) => +n.toFixed(4))).toEqual([0.7, 0.67])
+  })
+
   // Review of P2b: the fallback matched against the screen read before the search and asked the device nothing.
   it('asks the device about the point it falls back to, on the screen the search left', async () => {
     screen.elements = [{ role: 'button', label: 'Row 2', enabled: true, frame: { x: 0, y: 0.2, width: 1, height: 0.06 } }]
@@ -1749,6 +1777,16 @@ describe('matchRange: held as the range began', () => {
     screen.interfaceTurn = 270
     await run([launchAt(270), listTab(270)])
     expect(log.filter((l) => /^(rotate|orientation)/.test(l))).toEqual(['rotate counterclockwise'])
+  })
+
+  // CodeRabbit on #1433: an app that turns upside down is a quarter short of it until the last quarter is sent.
+  it('waits for the turn a quarter short of upside down before sending the last quarter', async () => {
+    screen.interfaceTurn = 90
+    device.app = [90]
+    await run([launchAt(180), listTab(180, 180)])
+    const second = log.lastIndexOf('rotate clockwise')
+    expect(log.indexOf('rotate clockwise')).toBeLessThan(second)
+    expect(log.slice(log.indexOf('replay launch'), second).filter((l) => l === 'read')).toHaveLength(0)
   })
 
   // The first step's chrome lags the turn before it; the person touched once it had turned.

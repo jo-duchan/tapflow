@@ -621,8 +621,10 @@ export async function matchRange(
     const recordedTurn = appTurns[range.start + offset]
     if (turnedSince && (before || lastQuarter) && raw.kind !== 'launch') {
       turnedSince = false
-      // Before the last quarter to upside down, the app turned to the landscape it came through: the person's.
-      if (before) before = await appTurned(before, recordedTurn)
+      // Before the last quarter to upside down the device is a quarter short of it, and an app that follows it is there
+      // too (CodeRabbit on #1433); one that does not turn upside down is in that landscape already, the person's.
+      const short = lastQuarter && recordedTurn === 180 ? (lastQuarter === 'clockwise' ? 90 : 270) : recordedTurn
+      if (before) before = await appTurned(before, short)
       // Sent with no tree too: it reads the chrome, and a recorded turn replayed before it would start from the wrong
       // turn (CodeRabbit on #1433).
       if (lastQuarter) {
@@ -639,6 +641,13 @@ export async function matchRange(
     raw = replaced(raw, recordedTurn, before?.interfaceTurn)
     const turnedAwayIn = (turn: InterfaceTurn | undefined): boolean => recordedTurn !== undefined && turn !== undefined && !sameScreenShape(recordedTurn, turn)
     let turnedAway = turnedAwayIn(before?.interfaceTurn)
+    // Every read of the screen after this one takes the point with it: the app may have turned since, and the point is
+    // carried from the recording to the turn it now shows (CodeRabbit on #1433, three reads that each missed it).
+    const readAgain = async (): Promise<void> => {
+      before = (await waitForStableScreen(read, { timeoutMs: SETTLE_TIMEOUT_MS })) ?? before
+      raw = replaced(asRecorded, recordedTurn, before?.interfaceTurn)
+      turnedAway = turnedAwayIn(before?.interfaceTurn)
+    }
     await closeWatch(before)
     const closedAtTop = lastClosed
     // Typing into a field the person focused before the range began: tapped first, and the tap goes into the flow.
@@ -704,10 +713,7 @@ export async function matchRange(
     // tap should bring are the alert. Not past a focus tap, which acted on the screen since.
     const rereadLate = async (): Promise<void> => {
       cameLate = false
-      before = (await waitForStableScreen(read, { timeoutMs: SETTLE_TIMEOUT_MS })) ?? before
-      // The app may have turned meanwhile: the point is carried from the recording again (CodeRabbit on #1433).
-      raw = replaced(asRecorded, recordedTurn, before?.interfaceTurn)
-      turnedAway = turnedAwayIn(before?.interfaceTurn)
+      await readAgain()
       if (closedAtTop && !focus) {
         watching = closedAtTop
         await closeWatch(before)
@@ -780,7 +786,7 @@ export async function matchRange(
       }
       if (retry === 'pressed' && prevTap) {
         URL.revokeObjectURL(differs.nowUrl)
-        before = (await waitForStableScreen(read, { timeoutMs: SETTLE_TIMEOUT_MS })) ?? before
+        await readAgain()
         // What the tap did is what the second press did: watched again, so Edit's "after this tap" and the expectations
         // a flow gets are the screen it made. The current step is still replayed as it was chosen before (named or not).
         const reopen = lastClosed?.step === prevTap.step ? lastClosed : prevTap.closed
@@ -879,7 +885,7 @@ export async function matchRange(
       // screen the search left, read again, and asked of the device as any other tap is.
       // A read that fails keeps the screen from before the search: an older tree is still a tree to match against.
       if (scrolled) {
-        before = (await waitForStableScreen(read, { timeoutMs: SETTLE_TIMEOUT_MS })) ?? before
+        await readAgain()
         shot = await shoot()
       }
       if (!skipCompare) await compareNow()
