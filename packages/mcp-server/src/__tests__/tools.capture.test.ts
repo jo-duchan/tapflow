@@ -317,6 +317,23 @@ describe('MCP Flow Capture', () => {
     expect(h.client.tap).toHaveBeenCalledTimes(2)
   })
 
+  // CodeRabbit (#1431): the flow already passed; a reset that throws before the replay of its names does not lose it.
+  it('keeps the verified flow when the reset before the replay of the names throws', async () => {
+    const h = harness()
+    await h.call('connect_device', { sessionId: 's1', capture: true })
+    await h.call('launch_app', { sessionId: 's1', buildId: 7 })
+    await h.call('tap', { sessionId: 's1', element: { id: 'login' } })
+    h.client.runReset.mockResolvedValueOnce({ done: ['app-reinstall'], failed: [] })
+      .mockRejectedValueOnce(new Error('device:run-reset-error: secret-ish detail'))
+    const { res, body } = await h.json('capture_flow', { sessionId: 's1', name: 'l' })
+    expect(res.isError).toBeFalsy()
+    expect(body['verified']).toBe(true)
+    expect(String(body['yaml'])).toContain('id: login')
+    expect(body['notes']).toContainEqual(expect.stringContaining('could not be reset and the flow replayed'))
+    expect(res.content[0]!.text).not.toContain('secret-ish')
+    expect(h.client.capturePhase.mock.calls.filter((c) => (c[1] as { kind: string }).kind === 'verify-end')).toHaveLength(1)
+  })
+
   it('clears the app\'s data before the replay of the names on an agent too old for the full reset', async () => {
     const h = harness()
     await h.call('connect_device', { sessionId: 's1', capture: true })

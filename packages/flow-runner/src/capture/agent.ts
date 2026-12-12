@@ -276,7 +276,7 @@ function typedSecrets(actions: readonly AgentAction[]): string[] {
  * names a person's: by `selectorFor`, on the screen the step found its element in on the reset device — the screen
  * Manual's Match names from, where a label holds no state the agent's session had built up ("Cart (3)"). A
  * `scroll { until }` made from a tap's selector (`toFlowSteps`) takes the tap's new name. A step the agent wrote itself
- * (`run_flow`, `agent-step`) keeps what it wrote, and a name holding anything typed as a secret anywhere in the capture is
+ * (`run_flow`, `agent-step`) keeps what it wrote, a scroll included, and a name holding anything typed as a secret anywhere in the capture is
  * not used. The names were not what Verify replayed: `scroll { until }` and a label's partial match stop at the first
  * screen they fit, which a name chosen on one screen cannot vouch for, so the caller replays the renamed flow before it
  * keeps it (`renamed > 0`).
@@ -303,7 +303,9 @@ export function namedByVerify(
     for (let j = r.index - 1; j >= 0; j--) {
       const before = steps[j]!
       if (before.type === 'assertVisible') continue
-      if (before.type === 'scroll' && before.until && same(before.until, was)) steps[j] = { ...before, until: r.named }
+      const mine = flow.origins[j]
+      const wrote = mine != null && listed[mine - 1]?.origin === 'agent-step'
+      if (before.type === 'scroll' && before.until && !wrote && same(before.until, was)) steps[j] = { ...before, until: r.named }
       break
     }
   }

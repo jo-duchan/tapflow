@@ -393,6 +393,22 @@ describe('namedByVerify', () => {
     expect(renamed).toBe(0)
   })
 
+  // CodeRabbit (#1431): a scroll the agent wrote in a run_flow is the agent's, even right before a captured tap it matches.
+  it('keeps a scroll the agent wrote in a run_flow when the tap after it is renamed', () => {
+    const c = capture([
+      { kind: 'flow', at: 1, block: 1, passed: 2, source: { hash: 'h' },
+        steps: [{ type: 'launchApp' }, { type: 'scroll', direction: 'down', until: { id: 'login' } }] },
+      tapAt(10, [0.25, 0.82], { selector: { id: 'login' } }),
+    ], [{ at: 5, elements: home }])
+    const flow = made(c)
+    const tap = flow.steps.findIndex((st) => st.type === 'tapOn')
+    expect(flow.steps[tap - 1]).toEqual({ type: 'scroll', direction: 'down', until: { id: 'login' } })
+    const { flow: out, renamed } = namedByVerify(c, flow, [passed(tap, { text: 'Login' })], { name: 'l', appId: 'com.app' })
+    expect(renamed).toBe(1)
+    expect(out.steps[tap]).toEqual({ type: 'tapOn', selector: { text: 'Login' } })
+    expect(out.steps[tap - 1]).toEqual({ type: 'scroll', direction: 'down', until: { id: 'login' } })
+  })
+
   it('changes nothing when every name is the one already written', () => {
     const c = capture([{ kind: 'launch', at: 1 }, tapAt(10, [0.25, 0.82], { selector: { text: 'Login' } })], [{ at: 5, elements: home }])
     const flow = made(c)

@@ -962,22 +962,29 @@ export function registerTools(server: McpServer, client: TapflowClient): void {
           let namesNote: string | undefined
           const named = namedByVerify(c, made.flow, result.steps, { name, ...(appId ? { appId } : {}) })
           if (named.renamed > 0) {
-            client.activity(sessionId, VERIFY_NAMES_LABEL)
-            const again = await client.runReset(sessionId, appId ? [appId] : [])
-            if (again?.failed.length) {
-              namesNote = `Kept the selectors you tapped with: the device's reset failed for ${again.failed.join(', ')} before the flow named as a person's capture names it could be replayed`
-            } else {
-              if (again === undefined && appId) await client.clearState(sessionId, appId)
-              const second = await runFlow(
-                { name, ...(appId ? { appId } : {}), ...(named.flow.viewport ? { viewport: named.flow.viewport } : {}), steps: named.flow.steps },
-                makeFlowDriver(client, sessionId, c.buildId),
-                { secrets: named.flow.secrets, onStep: stepsToWatchers(sessionId), ...(platform !== undefined ? { platform } : {}) },
-              )
-              if (second.status === 'passed') kept = named.flow
-              else {
-                const at = second.steps.find((st) => st.status === 'failed')
-                namesNote = `Kept the selectors you tapped with: the flow named as a person's capture names it (label first) did not pass a replay${at ? ` at step ${at.index + 1}` : ''}`
+            // A reset that throws (`device:run-reset-error`) or a replay that does is not the flow failing: it passed.
+            // The note is fixed text, since the error's own can name a selector or a value.
+            try {
+              client.activity(sessionId, VERIFY_NAMES_LABEL)
+              const again = await client.runReset(sessionId, appId ? [appId] : [])
+              if (again?.failed.length) {
+                namesNote = `Kept the selectors you tapped with: the device's reset failed for ${again.failed.join(', ')} before the flow named as a person's capture names it could be replayed`
+              } else {
+                if (again === undefined && appId) await client.clearState(sessionId, appId)
+                const second = await runFlow(
+                  { name, ...(appId ? { appId } : {}), ...(named.flow.viewport ? { viewport: named.flow.viewport } : {}), steps: named.flow.steps },
+                  makeFlowDriver(client, sessionId, c.buildId),
+                  { secrets: named.flow.secrets, onStep: stepsToWatchers(sessionId), ...(platform !== undefined ? { platform } : {}) },
+                )
+                if (second.status === 'passed') kept = named.flow
+                else {
+                  const at = second.steps.find((st) => st.status === 'failed')
+                  namesNote = `Kept the selectors you tapped with: the flow named as a person's capture names it (label first) did not pass a replay${at ? ` at step ${at.index + 1}` : ''}`
+                }
               }
+            } catch {
+              kept = made.flow
+              namesNote = 'Kept the selectors you tapped with: the device could not be reset and the flow replayed with the names a person\'s capture would give'
             }
           }
           const yaml = kept.yaml
