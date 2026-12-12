@@ -1779,22 +1779,6 @@ export class AndroidAgent implements DeviceAgent, NetworkControlCapability {
   // device must not interleave — each would read the other's marker instead of the real
   // clipboard. Keyed by device, not session: several sessions (and MCP) can address one device.
   private readonly clipboardQueue = createKeyedSerialQueue()
-  // Device-scoped, not operation-scoped. Several sessions (and MCP) can address one emulator, so
-  // an operation that fails before parking anything may still be answering while ANOTHER holds a
-  // marker down. The viewer decides from this whether pressing the plain chord is safe, and that
-  // chord travels as `input:key` — outside this queue — so the answer has to describe the device
-  // rather than the caller. Mirrors the iOS agent.
-  private readonly parkedSentinels = new Map<string, number>()
-
-  private markSentinel(deviceId: string, delta: 1 | -1): void {
-    const n = (this.parkedSentinels.get(deviceId) ?? 0) + delta
-    if (n > 0) this.parkedSentinels.set(deviceId, n)
-    else this.parkedSentinels.delete(deviceId)
-  }
-
-  private sentinelParked(deviceId: string): boolean {
-    return (this.parkedSentinels.get(deviceId) ?? 0) > 0
-  }
 
   // Fire-and-forget a pointer call: gRPC methods are async (swallow rejection), scrcpy sync (no-op).
   private fire(r: void | Promise<void>): void {
@@ -3836,25 +3820,36 @@ export class AndroidAgent implements DeviceAgent, NetworkControlCapability {
         const sessionId = msg.sessionId
         const state = this.deviceStates.get(sessionId!)
         const serial = state ? this.adb.getSerial(state.deviceId) : undefined
-        // Every caller of `fail` gave up before parking anything itself, but another operation
-        // on the same device may still hold a marker — and the chord the viewer would press in
-        // response does not go through the queue. So report the device, not the caller.
         const fail = (message: string, unsupported = false) =>
           this.sendMsg({
             type: 'clipboard:error', sessionId, requestId, message,
-            payload: {
-              unsupported,
-              sentinelParked: state ? this.sentinelParked(state.deviceId) : false,
-            } satisfies ClipboardErrorPayload,
+            payload: { unsupported } satisfies ClipboardErrorPayload,
           })
         // Distinguish the three ways this can be unavailable — they need different fixes.
         if (!state || !serial) { fail('No booted device'); break }
+        const pressKey = (kind: 'copy' | 'cut') =>
+          bounded(
+            this.adb.sendKeyEvent(serial, kind === 'cut' ? 'KEYCODE_CUT' : 'KEYCODE_COPY'),
+            ADB_KEYEVENT_TIMEOUT_MS, 'copy keyevent',
+          )
         if (!state.grpcClient) {
-          // `unsupported` means this backend has no clipboard channel at all, so it can never
-          // park a sentinel — which makes it the one error where the viewer may safely press
-          // the plain chord. Without that the shortcut would silently do nothing here, which
-          // is worse than the behaviour that predates this feature.
-          fail('Clipboard needs the emulator gRPC backend — this device pastes on-device only', true)
+          // `unsupported` means this backend has no clipboard channel at all. For a read that
+          // asked to press copy/cut, press it right here inside the per-device queue so the
+          // shortcut still works on-device without the viewer sending an unqueued `input:key`
+          // (#421). Writes stay on the viewer's `unsupported` paste fallback so headless callers
+          // (e.g. flow-runner) never paste stale device clipboard contents on error.
+          const unsupportedMsg = 'Clipboard needs the emulator gRPC backend — this device pastes on-device only'
+          const press = msg.type === 'clipboard:read'
+            ? ((msg.payload ?? {}) as { press?: 'copy' | 'cut' }).press
+            : undefined
+          if (press) {
+            void this.clipboardQueue(state.deviceId, async () => {
+              await pressKey(press).catch(() => {})
+              fail(unsupportedMsg, true)
+            })
+            break
+          }
+          fail(unsupportedMsg, true)
           break
         }
         const client = state.grpcClient
@@ -3887,14 +3882,20 @@ export class AndroidAgent implements DeviceAgent, NetworkControlCapability {
             // guessing wrong hands back the PREVIOUS clipboard with no error. The sentinel also
             // covers re-copying identical text, where a plain value-change watch never fires.
             // Read the original first. If we cannot, do NOT continue: parking a sentinel we are
-            // unable to undo would destroy whatever the user had on the device clipboard.
-            const raw = await client.getClipboard()
+            // unable to undo would destroy whatever the user had on the device clipboard. Press
+            // the plain chord right here — inside the per-device queue, so no concurrent
+            // operation can park a sentinel or restore over the copy (#421) — and report the
+            // read failure.
+            let raw: string
+            try {
+              raw = await client.getClipboard()
+            } catch (e) {
+              await pressKey(press).catch(() => {})
+              throw e
+            }
             const before = isSentinel(raw) ? '' : raw
             const sentinel = `${SENTINEL_PREFIX}${randomUUID()}`
             let copied: string | null = null
-            // Counted before the call: setClipboard only schedules, so a rejection can still
-            // leave the marker applied — everything from here to the restore counts as parked.
-            this.markSentinel(state.deviceId, 1)
             try {
               // Inside the try: setClipboard only schedules the change, so a rejection can
               // still leave it applied — the restore below has to run either way.
@@ -3907,9 +3908,7 @@ export class AndroidAgent implements DeviceAgent, NetworkControlCapability {
                 if (Date.now() >= applied) throw new PlatformError('The device clipboard did not respond')
                 await new Promise((r) => setTimeout(r, CLIPBOARD_POLL_MS))
               }
-              await bounded(
-                this.adb.sendKeyEvent(serial, press === 'cut' ? 'KEYCODE_CUT' : 'KEYCODE_COPY'),
-                ADB_KEYEVENT_TIMEOUT_MS, 'copy keyevent')
+              await pressKey(press)
               const deadline = Date.now() + CLIPBOARD_COPY_DEADLINE_MS
               do {
                 const now = await client.getClipboard()
@@ -3928,10 +3927,7 @@ export class AndroidAgent implements DeviceAgent, NetworkControlCapability {
               // after `finally` had restored, putting that window inside the round trip.
               respond({
                 type: 'clipboard:error', message: e instanceof Error ? e.message : String(e),
-                // setClipboard only schedules, so a rejection can still leave the marker applied.
-                payload: {
-                  unsupported: false, sentinelParked: this.sentinelParked(state.deviceId),
-                } satisfies ClipboardErrorPayload,
+                payload: { unsupported: false } satisfies ClipboardErrorPayload,
               })
             } finally {
               // Restore only if nothing was copied; otherwise this would clobber the capture.
@@ -3946,10 +3942,10 @@ export class AndroidAgent implements DeviceAgent, NetworkControlCapability {
                   await new Promise((r) => setTimeout(r, CLIPBOARD_POLL_MS))
                 }
               }
-              this.markSentinel(state.deviceId, -1)
             }
           }
-          // `read` answers for itself; this only catches what the press-less branch can throw.
+          // `read` answers for itself once the sentinel is in play; this catches what can throw
+          // before that (press-less read, or the failed read of the original after its fallback press).
           this.clipboardQueue(state.deviceId, read).catch(onError)
         } else {
           const { text, pasteAfter } = (msg.payload ?? {}) as { text?: string; pasteAfter?: boolean }
