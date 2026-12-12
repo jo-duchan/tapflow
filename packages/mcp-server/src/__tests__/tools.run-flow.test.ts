@@ -2,7 +2,7 @@ import { describe, it, expect, vi } from 'vitest'
 import type { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js'
 import { makeFlowDriver, registerTools } from '../tools.js'
 import { SessionEndedError, SessionLeftError, type TapflowClient } from '../client.js'
-import { EnvironmentStepError, isEnvironmentStepFailure, parseFlow, runFlow, TransientQueryError } from '@tapflowio/flow-runner'
+import { DeviceLacksError, EnvironmentStepError, isEnvironmentStepFailure, parseFlow, runFlow, TransientQueryError } from '@tapflowio/flow-runner'
 
 type ToolResult = { content: unknown[]; isError?: boolean }
 type Handler = (args: Record<string, unknown>) => Promise<ToolResult>
@@ -372,11 +372,37 @@ describe('run_flow — a button the device lacks', () => {
     expect((client as unknown as { pressButton: ReturnType<typeof vi.fn> }).pressButton).not.toHaveBeenCalled()
   })
 
+  // #1126: the MCP driver makes `device-lacks` a DeviceLacksError over a plain error; the step still says why replace
+  // cannot run, as the CLI does, rather than naming a key the flow never wrote.
+  it('fails inputText with replace as select-all refused where the device cannot hold Ctrl+A', async () => {
+    const client = fakeClient([])
+    onPlatform(client, 'android')
+    vi.mocked(client.pressKey).mockRejectedValue(new Error('Input was refused (device-lacks) — this device cannot press that key or combination'))
+    const res = await runFlowHandler(client)({ sessionId: 's1', flow: 'steps:\n  - inputText: { text: "x", replace: true }\n' })
+    expect(JSON.parse(text(res))).toMatchObject({ status: 'failed', failureKind: 'environment', failureMessage: expect.stringMatching(/cannot select what a field holds/) })
+    expect(client.typeText).not.toHaveBeenCalled()
+  })
+
   it('runs unchecked when the listing does not name the session\'s platform', async () => {
     const client = fakeClient([])
     ;(client as unknown as { pressButton: () => Promise<void> }).pressButton = vi.fn(async () => {})
     const res = await runFlowHandler(client)({ sessionId: 's1', flow: 'steps:\n  - pressButton: back\n' })
     expect(JSON.parse(text(res))).toMatchObject({ status: 'passed' })
+  })
+})
+
+// #1126: the device cannot press it (Android below 13), which is the environment's; a key name it does not know is not.
+describe('makeFlowDriver — a key the device cannot press', () => {
+  it('is the environment\'s, while a key refused as unsupported stays the product\'s', async () => {
+    const client = fakeClient([])
+    ;(client as unknown as Record<string, unknown>).pressKey = vi.fn(async (_s: string, code: string) => {
+      throw new Error(code === 'KeyS' ? 'Input was refused (device-lacks) — no key combinations here' : 'Input was refused (unsupported) — unknown key')
+    })
+    const driver = makeFlowDriver(client, 's1', undefined)
+    const lacks = await driver.pressKey('KeyS', ['ctrl']).catch((e: unknown) => e)
+    expect(lacks).toBeInstanceOf(DeviceLacksError)
+    expect(isEnvironmentStepFailure(lacks)).toBe(true)
+    expect(isEnvironmentStepFailure(await driver.pressKey('KeyQx').catch((e: unknown) => e))).toBe(false)
   })
 })
 

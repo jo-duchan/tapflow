@@ -267,6 +267,8 @@ function captureHolder(session: Session): Holder {
 const INPUT_ERROR_REASONS: Record<InputErrorReason, true> = {
   'not-booted': true, 'channel-unavailable': true, 'channel-starting': true, 'dispatch-failed': true,
   unsupported: true, malformed: true, 'no-gesture': true, 'not-session-owner': true, unconfirmed: true,
+  // Nothing was sent (#1126), so it never may have landed: an ack is recorded and Match leaves the input out.
+  'device-lacks': true,
 }
 
 /** An input error that says the input may have reached the device: `unconfirmed`, or a present reason this build does

@@ -15,7 +15,7 @@ const SESSION_FAILURES = [
   SessionEndedError, SessionLeftError, SessionUnavailableError, RelayClosedError, RelayUnavailableError, RequestTimeoutError,
 ]
 import { buttonAvailability } from '@tapflowio/protocol/buttons'
-import { IME_ACTION, SELECT_ALL, SELECT_ALL_REFUSED, unavailableButton, unavailableButtonMessage } from './platformCheck.js'
+import { IME_ACTION, SELECT_ALL, SELECT_ALL_REFUSED, selectAllRefused, unavailableButton, unavailableButtonMessage } from './platformCheck.js'
 import { changedTwice, progress, selfChange, type Progress } from './scrollProgress.js'
 
 /** Two fingers, each `[x, y]` normalized 0-1. */
@@ -1191,7 +1191,9 @@ async function selectAll(driver: FlowDriver): Promise<void> {
   try {
     await driver.pressKey(SELECT_ALL.code, [...SELECT_ALL.modifiers])
   } catch (e) {
-    if (e instanceof InputRefusedError && e.reason === 'unsupported') throw markEnvironmentFailure(new Error(SELECT_ALL_REFUSED))
+    // `unsupported` from an agent before #1126, `device-lacks` from one after: Android below 13 either way, and the device
+    // is not at fault, so a run keeps it for the next flow.
+    if (selectAllRefused(e)) throw new DeviceLacksError(SELECT_ALL_REFUSED, { cause: e })
     throw e
   }
 }

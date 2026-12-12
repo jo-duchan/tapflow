@@ -73,6 +73,9 @@ export const ENVIRONMENTAL_INPUT_REASONS: ReadonlySet<InputErrorReason> = new Se
   // Never carried by an `InputRefusedError` today (`SessionChannel` throws `InputUnconfirmedError` for it, also
   // environmental); here so a path that does is not read as the product's failure.
   'unconfirmed',
+  // The device cannot press it (#1126): the environment's, and `SocketFlowDriver` makes it a `DeviceLacksError` so a
+  // run keeps the device.
+  'device-lacks',
 ])
 
 /**

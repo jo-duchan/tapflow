@@ -42,7 +42,7 @@ export type SessionDevice = Pick<SessionChannel,
    *  touch is then unchecked, as on an agent that cannot judge. */
   reach?(sessionId: string, targets: ReachTarget[], signal?: AbortSignal): Promise<ReachResult[]>
 }
-import { EnvironmentStepError, markEnvironmentFailure } from './errors.js'
+import { DeviceLacksError, EnvironmentStepError, markEnvironmentFailure } from './errors.js'
 
 // Relay, agent or session level, as opposed to a product failure the flow is
 // testing for. SessionLeftError joins the set: a client that walked away from
@@ -125,6 +125,8 @@ export class SocketFlowDriver implements FlowDriver {
     try {
       return await fn()
     } catch (e) {
+      // A key this device cannot press (#1126), as a posture on one that does not fold: the device is not at fault.
+      if (e instanceof InputRefusedError && e.reason === 'device-lacks') throw new DeviceLacksError(e.message, { cause: e })
       if (isEnvironmentFailure(e)) throw markEnvironmentFailure(e as Error)
       throw e
     }

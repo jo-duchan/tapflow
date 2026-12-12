@@ -6,7 +6,7 @@ import type { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js'
 import { fromFramePoint, toFramePoint, type InterfaceTurn } from '@tapflowio/protocol/screen'
 import type { CapturePhase } from '@tapflowio/protocol'
 import { createHash } from 'crypto'
-import { EnvironmentStepError, activityLabel, isEligible, missingSecret, missingSecretMessage, parseFlow, reachTargetOf, refusedFlow, runFlow, unavailableButton, unavailableButtonMessage, viewportOf, type FlowDriver, type FlowResult, type EngineOptions } from '@tapflowio/flow-runner'
+import { DeviceLacksError, EnvironmentStepError, activityLabel, isEligible, missingSecret, missingSecretMessage, parseFlow, reachTargetOf, refusedFlow, runFlow, unavailableButton, unavailableButtonMessage, viewportOf, type FlowDriver, type FlowResult, type EngineOptions } from '@tapflowio/flow-runner'
 import { agentFlow, agentSteps, namedByVerify, type AgentStep } from '@tapflowio/flow-runner/browser'
 import { SessionEndedError, SessionLeftError, UNCONFIRMED_INPUT_PREFIX, type TapflowClient } from './client.js'
 import { AgentCaptureRecorder, KEEP_AFTER_RELEASE_MS, recordingDriver } from './capture.js'
@@ -24,6 +24,7 @@ const ENVIRONMENTAL_REASONS = new Set([
   'channel-starting',
   'dispatch-failed',
   'not-session-owner',
+  'device-lacks',
 ])
 
 // Session lifecycle notes TapflowClient.failed() appends when the relay has
@@ -73,8 +74,10 @@ function toEnvironmentError(e: unknown): unknown {
   if (message.startsWith(UNCONFIRMED_INPUT_PREFIX)) {
     return new EnvironmentStepError(message, { cause: e })
   }
-  const reason = /\((not-booted|channel-unavailable|channel-starting|dispatch-failed|not-session-owner|unsupported|malformed|no-gesture)\)/.exec(message)?.[1]
+  const reason = /\((not-booted|channel-unavailable|channel-starting|dispatch-failed|not-session-owner|device-lacks|unsupported|malformed|no-gesture)\)/.exec(message)?.[1]
   if (reason !== undefined) {
+    // The device cannot press it (#1126): the same class flow-runner's driver throws, so the result says so.
+    if (reason === 'device-lacks') return new DeviceLacksError(message, { cause: e })
     // Environmental reasons retype without changing a word the operator reads;
     // product reasons (unsupported, malformed, no-gesture) pass through.
     if (ENVIRONMENTAL_REASONS.has(reason)) {

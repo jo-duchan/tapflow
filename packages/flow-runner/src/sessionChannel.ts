@@ -84,6 +84,7 @@ const INPUT_ERROR_REASONS: Record<InputErrorReason, true> = {
   'no-gesture': true,
   'not-session-owner': true,
   unconfirmed: true,
+  'device-lacks': true,
 }
 
 /** Present means a non-empty string, in every consumer alike (protocol's rule): `null` or `''` is absent. */

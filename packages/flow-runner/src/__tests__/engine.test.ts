@@ -1916,12 +1916,18 @@ describe('runFlow — a button the device lacks', () => {
       expect(driver.calls).toEqual([['pressKey', 'KeyA'], ['inputText', '안녕']])
     })
 
-    it('fails the step as the environment\'s, typing nothing, when the device cannot select', async () => {
+    // An agent before #1126 refuses as `unsupported`, one after as `device-lacks` (as the refusal, or as the
+    // `DeviceLacksError` a driver made of it): either way the device cannot, and a run keeps it for the next flow.
+    it.each([
+      ['unsupported', () => new InputRefusedError('unsupported', new PlatformError('not supported'))],
+      ['device-lacks', () => new InputRefusedError('device-lacks', new PlatformError('cannot'))],
+      ['a driver\'s DeviceLacksError', () => new DeviceLacksError('cannot', { cause: new InputRefusedError('device-lacks', new PlatformError('cannot')) })],
+    ] as const)('fails the step as the environment\'s, typing nothing, when the device cannot select (%s)', async (_name, refusal) => {
       for (const flow of [replaceFlow, 'steps:\n  - inputText: { secret: PASSWORD, replace: true }\n']) {
         const driver = fakeDriver([[]])
-        vi.mocked(driver.pressKey).mockRejectedValue(new InputRefusedError('unsupported', new PlatformError('not supported')))
+        vi.mocked(driver.pressKey).mockRejectedValue(refusal())
         const result = await runFlow(flowOf(flow), driver, { ...OPTS, platform: 'android', secrets: { PASSWORD: 'pw' } })
-        expect(result).toMatchObject({ status: 'failed', failureKind: 'environment' })
+        expect(result).toMatchObject({ status: 'failed', failureKind: 'environment', deviceLacks: true })
         expect(result.failureMessage).toMatch(/cannot select what a field holds/)
         expect(result).not.toHaveProperty('failedBeforeRun')
         expect(driver.inputText).not.toHaveBeenCalled()

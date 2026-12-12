@@ -8,7 +8,7 @@ import { segment, replayStep, replaySteps, rangeStartOrientation, focusTap, type
 class MemoryChannel extends SessionChannel {
   readonly sent: Array<{ t: number; msg: BrowserToRelay }> = []
   ack: 'done' | 'error' | null = 'done'
-  ackReason: 'dispatch-failed' | 'unsupported' = 'dispatch-failed'
+  ackReason: 'dispatch-failed' | 'unsupported' | 'device-lacks' = 'dispatch-failed'
   typeAck: 'done' | 'error' | null = 'done'
   /** An agent's own type failure carries no reason (a refusal: nothing typed); the iOS agent's unconfirmed paste does. */
   typeReason: string | undefined = undefined
@@ -216,12 +216,12 @@ describe('replayStep', () => {
   })
 
   // #1135: a device that cannot select would take the text after what the field holds; the flow's step fails there too.
-  it('stops at a select-all the device cannot press, typing nothing', async () => {
+  it.each(['unsupported', 'device-lacks'] as const)('stops at a select-all the device cannot press, typing nothing (%s)', async (reason) => {
     const [typed] = segment(recorded([[0, { type: 'input:key', requestId: 'a', payload: { code: 'KeyA', modifiers: 0 } }]]))
     const read = { ...typed!, kind: 'text', text: '안녕', replace: true } as RawStep
     const ch = new MemoryChannel()
     ch.ack = 'error'
-    ch.ackReason = 'unsupported'
+    ch.ackReason = reason
     await expect(replayStep(ch, 's', read)).rejects.toThrow(/cannot select what a field holds/)
     expect(ch.sent.map((s) => s.msg.type)).toEqual(['input:key'])
   })
