@@ -123,6 +123,14 @@ export function parseInfoPlist(plistBuf: Buffer, toXml: (buf: Buffer) => string 
 // 넉넉히 잡는다. 초과 시엔 각 호출부가 fail-closed(거절)로 처리한다.
 const ARCHIVE_READ_MAXBUFFER = 256 * 1024 * 1024 // 256 MB
 
+/** The `.app` folder name is read from the archive and handed to `tar`/`unzip` as an argument after the archive path.
+ *  A name starting with `-` is read there as an option: GNU tar runs `--checkpoint-action=exec=…`, and Info-ZIP
+ *  unzip takes `-x`/`-d` after the archive. `--` closes that for tar; unzip has no `--`, so both finders refuse
+ *  such a name too, and no real build is named that way. */
+function isOptionLike(name: string): boolean {
+  return name.startsWith('-')
+}
+
 /** zip 내 루트 수준 *.app 디렉토리 이름을 찾는다. 없으면 null. */
 function findAppDirInZip(zipPath: string): string | null {
   const list = spawnSync('unzip', ['-l', zipPath], { encoding: 'utf8', maxBuffer: ARCHIVE_READ_MAXBUFFER })
@@ -134,7 +142,7 @@ function findAppDirInZip(zipPath: string): string | null {
   if (!m) return null
   // 루트 레벨만 (슬래시 미포함)
   const candidate = m[1]
-  return candidate.includes('/') ? null : candidate
+  return candidate.includes('/') || isOptionLike(candidate) ? null : candidate
 }
 
 /** .app.zip에서 앱 메타데이터를 추출한다. 구조 오류 시 null. */
@@ -159,14 +167,14 @@ function findAppDirInTar(tarPath: string): string | null {
   // 최상위 "Foo.app/..." 만 — 프레임워크 내부 중첩 .app/Info.plist 오탐 방지.
   const re = /^(?:\.\/)?([^/]+\.app)\//m
   const m = re.exec(list.stdout as string)
-  return m ? m[1] : null
+  return m && !isOptionLike(m[1]) ? m[1] : null
 }
 
-/** tar.gz 안 특정 엔트리를 stdout Buffer 로 읽는다. 실패 시 null. */
-function readTarEntry(tarPath: string, entry: string): Buffer | null {
+/** tar.gz 안 특정 엔트리를 stdout Buffer 로 읽는다. 실패 시 null. Exported for tests. */
+export function readTarEntry(tarPath: string, entry: string): Buffer | null {
   // 아카이브가 "./Foo.app/..." 형태일 수 있어 두 후보를 시도한다.
   for (const name of [entry, `./${entry}`]) {
-    const r = spawnSync('tar', ['-xzOf', tarPath, name], { maxBuffer: ARCHIVE_READ_MAXBUFFER })
+    const r = spawnSync('tar', ['-xzOf', tarPath, '--', name], { maxBuffer: ARCHIVE_READ_MAXBUFFER })
     if (r.status === 0 && r.stdout && (r.stdout as Buffer).length) return r.stdout as Buffer
   }
   return null
@@ -185,7 +193,8 @@ export function extractAppTarInfo(tarPath: string): AppInfo | null {
 
 // ── archive-agnostic dispatch ───────────────────────────────────────────────
 
-function findAppDir(filePath: string): string | null {
+/** Exported for tests. */
+export function findAppDir(filePath: string): string | null {
   return buildFileKind(filePath) === 'ios-tar' ? findAppDirInTar(filePath) : findAppDirInZip(filePath)
 }
 
@@ -558,6 +567,9 @@ export async function validateTarGz(tarPath: string): Promise<string | null> {
     const name = raw.replace(/^\.\//, '')
     if (name.startsWith('/') || name.split('/').some((seg) => seg === '..')) {
       return 'Archive contains an unsafe path (absolute or ".." escape) and was rejected.'
+    }
+    if (isOptionLike(name)) {
+      return 'Archive contains a top-level entry whose name starts with "-" and was rejected.'
     }
   }
 
