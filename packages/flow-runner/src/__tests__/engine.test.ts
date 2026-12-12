@@ -191,6 +191,10 @@ describe('runFlow — naming what a touch went to', () => {
     expect(off.steps[0]!.named).toBeUndefined()
     const point = await runFlow(flowOf('steps:\n  - tapOn: [0.5, 0.5]\n'), fakeDriver([[tab]]), { ...OPTS, nameTouches: true })
     expect(point.steps[0]!.named).toBeUndefined()
+    // Only a tap and a long press are named: Flow Capture names no other step by its element.
+    const pinch = await runFlow(flowOf('steps:\n  - pinch: { on: { id: list.bullet, role: button }, scale: 2 }\n'), fakeDriver([[tab, icon]]), { ...OPTS, nameTouches: true })
+    expect(pinch.steps[0]!.status).toBe('passed')
+    expect(pinch.steps[0]!.named).toBeUndefined()
   })
 })
 
