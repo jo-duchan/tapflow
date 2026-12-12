@@ -3848,6 +3848,16 @@ describe('IOSAgent', () => {
       browser.close()
     })
 
+    // #1126: a code off the key list is not looked up the prototype chain, where `constructor` found a function.
+    it('carries reason unsupported for a code that is only a prototype member', async () => {
+      const { browser, agent } = await bootedSession()
+      const errored = waitForType(browser, 'input:error')
+      browser.send(JSON.stringify({ type: 'input:key', requestId: 'rq-proto', sessionId: agent.sessionId, payload: { code: 'constructor', modifiers: 0 } }))
+      expect((await errored)['reason']).toBe('unsupported')
+      agent.disconnect()
+      browser.close()
+    })
+
     it('carries reason unsupported for an unknown key code, keeping the code in the prose', async () => {
       const { browser, agent } = await bootedSession()
 

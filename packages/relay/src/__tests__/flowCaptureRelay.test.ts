@@ -552,12 +552,13 @@ describe('Flow Capture through the relay', () => {
     expect(await untilGone(1)).toBeNull()
   })
 
-  it('records a refused input as refused', async () => {
+  // #1126: `device-lacks` sends nothing, so it is a refusal Match leaves out, not an input that may have landed.
+  it.each(['dispatch-failed', 'device-lacks'])('records an input refused %s as refused', async (reason) => {
     const tab = await browser(1)
     await join(tab)
     tab.send(JSON.stringify({ type: 'input:key', sessionId, requestId: 'k1', payload: { code: 'KeyA', modifiers: 0 } }))
     const key = await waitForType<{ type: string; requestId: string }>(agent, 'input:key')
-    agent.send(JSON.stringify({ type: 'input:error', sessionId, requestId: key.requestId, reason: 'dispatch-failed', message: 'no' }))
+    agent.send(JSON.stringify({ type: 'input:error', sessionId, requestId: key.requestId, reason, message: 'no' }))
     await waitForType(tab, 'input:error')
     expect((await snapshot(1))!.entries.at(-1)).toMatchObject({ kind: 'ack', requestId: 'k1', ok: false })
   })

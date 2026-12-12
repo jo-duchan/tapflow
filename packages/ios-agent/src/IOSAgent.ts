@@ -120,6 +120,8 @@ const INPUT_ERROR_MESSAGES: Record<InputErrorReason, string> = {
   'not-session-owner': 'this input was addressed to a session the sender does not hold',
   // Sent only on `input:type-error`, whose wording is the paste's own (`PASTE_NOT_LANDED`); here for exhaustiveness.
   unconfirmed: 'the input was sent and could not be confirmed; it may still land',
+  // Android's (#1126): iOS presses every key on the shared list, with any modifiers. Here for exhaustiveness.
+  'device-lacks': 'this device cannot press that key or combination',
 }
 
 import {
@@ -3207,7 +3209,9 @@ export class IOSAgent implements DeviceAgent, NetworkControlCapability, Posturab
         this.ensureTouchHelper(state)
         const { code, modifiers } = msg.payload as { code: string; modifiers?: number }
         // `ImeAction` is no key: a field's own action (Done, Next, Search), which iOS's keyboard sends as Return (#1135).
-        const usage = KEY_CODE_MAP[code === 'ImeAction' ? 'Enter' : code]
+        // `Object.hasOwn`: `code` comes off the wire, and `constructor` would otherwise find a function up the chain.
+        const name = code === 'ImeAction' ? 'Enter' : code
+        const usage = Object.hasOwn(KEY_CODE_MAP, name) ? KEY_CODE_MAP[name] : undefined
         if (usage === undefined) {
           // Prose preserved (it names the code), reason added: `unsupported` tells a caller never to
           // retry, which the message alone could not.

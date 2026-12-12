@@ -50,6 +50,13 @@
       "import": "./dist/buttons/index.js",
       "default": "./dist/buttons/index.js"
     },
+    "./keys": {
+      "types": "./dist/keys/index.d.ts",
+      "source": "./src/keys/index.ts",
+      "tsx": "./src/keys/index.ts",
+      "import": "./dist/keys/index.js",
+      "default": "./dist/keys/index.js"
+    },
     "./screen": {
       "types": "./dist/screen/index.d.ts",
       "source": "./src/screen/index.ts",
