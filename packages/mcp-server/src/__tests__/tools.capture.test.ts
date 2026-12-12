@@ -258,9 +258,96 @@ describe('MCP Flow Capture', () => {
     expect(body['verified']).toBe(true)
     expect(res.content[0]!.text).not.toContain('hunter2')
     expect(body['yaml']).toContain('secret: APP_PASSWORD')
-    expect(h.client.typeText.mock.calls.map((c) => c[1])).toEqual(['hunter2', 'Duck'])
+    // Typed in Verify only: once, then again where the replay of the names (`{ id: login }` became "Log in") runs.
+    expect(h.client.typeText.mock.calls.map((c) => c[1])).toEqual(['hunter2', 'Duck', 'hunter2', 'Duck'])
   })
 
+  // A tap is named as a person's capture names it, from the reset device's screen and not the agent's session, where a
+  // label held state ("Cart (3)"); the name is kept only once a replay of it from a reset passed too.
+  it('names a tap by the label the reset device shows, after a replay of that name passed', async () => {
+    const h = harness()
+    const cart = (label: string): UIElement => ({ role: 'button', label, identifier: 'cart', enabled: true, frame: { x: 0.1, y: 0.8, width: 0.3, height: 0.05 } })
+    h.show([cart('Cart (3)')])
+    h.client.runReset.mockImplementation(async () => { h.show([cart('Cart')]); return { done: ['app-reinstall'], failed: [] } })
+    await h.call('connect_device', { sessionId: 's1', capture: true })
+    await h.call('launch_app', { sessionId: 's1', buildId: 7 })
+    await h.call('tap', { sessionId: 's1', element: { id: 'cart' } })
+    // Listed as the agent tapped it: the name comes with Verify.
+    const listed = ((await h.json('list_captured_steps')).body as unknown as Listed).steps
+    expect(listed.at(-1)!.step).toEqual({ type: 'tapOn', selector: { id: 'cart' } })
+    const { body } = await h.json('capture_flow', { sessionId: 's1', name: 'cart' })
+    expect(body['verified']).toBe(true)
+    expect(String(body['yaml'])).toMatch(/- tapOn: Cart\n/)
+    expect(String(body['yaml'])).not.toContain('Cart (3)')
+    expect(h.client.runReset).toHaveBeenCalledTimes(2)
+    expect(body['notes']).not.toContainEqual(expect.stringContaining('Kept the selectors'))
+  })
+
+  it('keeps the selectors the agent tapped with when the replay of the names fails, and says so', async () => {
+    const h = harness()
+    await h.call('connect_device', { sessionId: 's1', capture: true })
+    await h.call('launch_app', { sessionId: 's1', buildId: 7 })
+    await h.call('tap', { sessionId: 's1', element: { id: 'login' } })
+    const tap = h.client.tap.getMockImplementation()!
+    // The Verify's tap lands; the replay of the names is refused at it.
+    h.client.tap.mockImplementationOnce(tap).mockImplementationOnce(async () => { throw new Error('Input failed (malformed)') })
+    const { body } = await h.json('capture_flow', { sessionId: 's1', name: 'l' })
+    expect(body).toMatchObject({ verified: true, attempt: 1 })
+    expect(String(body['yaml'])).toContain('id: login')
+    expect(body['notes']).toContainEqual(expect.stringContaining('Kept the selectors you tapped with'))
+    expect(body['notes']).toContainEqual(expect.stringContaining('at step 3'))
+    // Not the agent's to fix: nothing is noted as failed before.
+    const { body: list } = await h.json('list_captured_steps')
+    expect(JSON.stringify(list['notes'] ?? [])).not.toContain('Failed in an earlier Verify')
+    expect(h.client.capturePhase.mock.calls.filter((c) => (c[1] as { kind: string }).kind === 'verify-end')).toHaveLength(1)
+  })
+
+  // The reset before the replay of the names, as the Verify's own: one that failed leaves the agent's selectors, and an
+  // agent too old for the full reset clears the app's data instead.
+  it('keeps the agent\'s selectors when the reset before the replay of the names fails', async () => {
+    const h = harness()
+    await h.call('connect_device', { sessionId: 's1', capture: true })
+    await h.call('launch_app', { sessionId: 's1', buildId: 7 })
+    await h.call('tap', { sessionId: 's1', element: { id: 'login' } })
+    h.client.runReset.mockResolvedValueOnce({ done: ['app-reinstall'], failed: [] }).mockResolvedValueOnce({ done: [], failed: ['app-data'] } as never)
+    const { body } = await h.json('capture_flow', { sessionId: 's1', name: 'l' })
+    expect(body['verified']).toBe(true)
+    expect(String(body['yaml'])).toContain('id: login')
+    expect(body['notes']).toContainEqual(expect.stringContaining('reset failed for app-data before the flow named'))
+    expect(h.client.tap).toHaveBeenCalledTimes(2)
+  })
+
+  // CodeRabbit (#1431): the flow already passed; a reset that throws before the replay of its names does not lose it.
+  it('keeps the verified flow when the reset before the replay of the names throws', async () => {
+    const h = harness()
+    await h.call('connect_device', { sessionId: 's1', capture: true })
+    await h.call('launch_app', { sessionId: 's1', buildId: 7 })
+    await h.call('tap', { sessionId: 's1', element: { id: 'login' } })
+    h.client.runReset.mockResolvedValueOnce({ done: ['app-reinstall'], failed: [] })
+      .mockRejectedValueOnce(new Error('device:run-reset-error: secret-ish detail'))
+    const { res, body } = await h.json('capture_flow', { sessionId: 's1', name: 'l' })
+    expect(res.isError).toBeFalsy()
+    expect(body['verified']).toBe(true)
+    expect(String(body['yaml'])).toContain('id: login')
+    expect(body['notes']).toContainEqual(expect.stringContaining('could not be reset and the flow replayed'))
+    expect(res.content[0]!.text).not.toContain('secret-ish')
+    expect(h.client.capturePhase.mock.calls.filter((c) => (c[1] as { kind: string }).kind === 'verify-end')).toHaveLength(1)
+  })
+
+  it('clears the app\'s data before the replay of the names on an agent too old for the full reset', async () => {
+    const h = harness()
+    await h.call('connect_device', { sessionId: 's1', capture: true })
+    await h.call('launch_app', { sessionId: 's1', buildId: 7 })
+    await h.call('tap', { sessionId: 's1', element: { id: 'login' } })
+    h.client.runReset.mockResolvedValue(undefined as never)
+    const { body } = await h.json('capture_flow', { sessionId: 's1', name: 'l' })
+    expect(body['verified']).toBe(true)
+    expect(String(body['yaml'])).toMatch(/- tapOn: Log in\n/)
+    // Before each replay in place of its reset, and each replay's own first step, `clearState`.
+    expect(h.client.clearState).toHaveBeenCalledTimes(4)
+  })
+
+  // Two Verifies, the passing one with a replay of its names: each replay waits out a launch's settle (about 1 s).
   it('says which of the agent\'s steps a failed Verify stopped on, and notes it when that step is left out', async () => {
     const h = harness()
     await h.call('connect_device', { sessionId: 's1', capture: true })
@@ -276,7 +363,7 @@ describe('MCP Flow Capture', () => {
     const { body: passed } = await h.json('capture_flow', { sessionId: 's1', name: 'l', drop: [3] })
     expect(passed).toMatchObject({ verified: true, attempt: 2 })
     expect(passed['yaml']).toContain('dropped-after-verify-failure): #3')
-  })
+  }, 15_000)
 
   // #1400: a Verify names each step to the session's watchers as run_flow does, so the replay is not read as the agent
   // doing everything again.
@@ -299,6 +386,13 @@ describe('MCP Flow Capture', () => {
       ['s1', 'step 1: clearState'],
       ['s1', 'step 2: launchApp'],
       ['s1', 'step 3: tapOn(id="login")'],
+      ['s1', 'step 4: inputText (14 chars)'],
+      ['s1', 'step 5: inputText (secret)'],
+      // The tap named as a person's capture names it, replayed from a reset before the flow keeps that name.
+      ['s1', 'Verify: reset the device, to replay the names'],
+      ['s1', 'step 1: clearState'],
+      ['s1', 'step 2: launchApp'],
+      ['s1', 'step 3: tapOn("Log in")'],
       ['s1', 'step 4: inputText (14 chars)'],
       ['s1', 'step 5: inputText (secret)'],
     ])
@@ -361,6 +455,8 @@ describe('MCP Flow Capture', () => {
       expect(h.client.capturePhase.mock.invocationCallOrder[0]).toBeLessThan(h.client.runReset.mock.invocationCallOrder[0]!)
     })
 
+    // Three Verifies, the passing one with a replay of its names: each replay waits out a launch's settle (about 1 s),
+    // which ran this past vitest's 5 s on CI's Node 26.
     it('says nothing of a Verify refused before its reset, and closes one whose reset failed', async () => {
       const h = harness()
       await h.call('connect_device', { sessionId: 's1', capture: true })
@@ -378,7 +474,7 @@ describe('MCP Flow Capture', () => {
       h.client.capturePhase.mockClear()
       await h.json('capture_flow', { sessionId: 's1', name: 'l' })
       expect(phases(h)[0]).toEqual(['s1', { kind: 'verify-start', attempt: 1, name: 'l' }])
-    })
+    }, 15_000)
 
     it('names the failed step by its watch label, never what was typed into it', async () => {
       const h = harness()
@@ -542,7 +638,8 @@ describe('MCP Flow Capture', () => {
     expect(second.content[0]!.text).toContain('already running')
     answer()
     expect(JSON.parse((await first).content[0]!.text!)['verified']).toBe(true)
-    expect(h.client.runReset).toHaveBeenCalledTimes(2)
+    // The refused one, the Verify, and the replay of its names.
+    expect(h.client.runReset).toHaveBeenCalledTimes(3)
   })
 
   it('keeps its Verify alone and typed text unechoed while that Verify runs', async () => {
@@ -938,7 +1035,8 @@ describe('connect_device and the device\'s screen', () => {
     booted()
     await connecting
     expect(JSON.parse((await verifying).content[0]!.text!)['verified']).toBe(true)
-    expect(h.client.runReset).toHaveBeenCalledTimes(1)
+    // The Verify and the replay of its names, both after the boot.
+    expect(h.client.runReset).toHaveBeenCalledTimes(2)
   })
 
   it('boots nothing it cannot find, and says why the watch page waits', async () => {

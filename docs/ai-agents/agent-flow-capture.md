@@ -65,7 +65,7 @@ For each step, `list_captured_steps` offers the elements that appeared after the
 
 ### 4. Verify {#verify}
 
-`capture_flow` makes the flow from the chosen steps and verifies it. It resets the device the same way as `tapflow flow run` ([Flow Capture's reset](/testing/flow-capture#range)), then replays the flow on the same engine as CI. If the replay passes, the AI agent gets the YAML. If the replay fails, the AI agent gets the number of the failed step and the reason. The [watch page](/ai-agents/mcp-server#watch-the-device) of the device the replay runs on lists the reset and then each step of the replay as it starts, under a Verify row with the result. A passing Verify row also offers the YAML to copy or download while the page is open. If the replay runs on another device, the capture device's watch page shows the Verify row and its result too, without the steps.
+`capture_flow` makes the flow from the chosen steps and verifies it. It resets the device the same way as `tapflow flow run` ([Flow Capture's reset](/testing/flow-capture#range)), then replays the flow on the same engine as CI. If the replay passes, the AI agent gets the YAML. The YAML gives each tapped element a selector the same way as [Flow Capture](/testing/flow-capture) in the dashboard, on the screen of the reset device. That selector usually differs from the one the AI agent tapped with. When it does, tapflow resets the device and replays the flow once more with the new selectors before it returns the YAML. If that second replay fails, the YAML keeps the AI agent's selectors and the result notes that it kept them. Steps of a `run_flow` that the AI agent ran keep the selectors it wrote. If the first replay fails, the AI agent gets the number of the failed step and the reason. The [watch page](/ai-agents/mcp-server#watch-the-device) of the device the replay runs on lists the reset and then each step of the replay as it starts, under a Verify row with the result. A passing Verify row also offers the YAML to copy or download while the page is open. If the replay runs on another device, the capture device's watch page shows the Verify row and its result too, without the steps.
 
 The reset also brings a device back online if [network control](/testing/network-control) took it offline. On iOS, it also sets the keyboard back to its first language. If the tapflow agent that runs the device is too old for the full reset, tapflow clears only the app's data before the replay, and the result of `capture_flow` notes that only the app's data was cleared. Update the tapflow agent to get the full reset.
 
@@ -104,8 +104,7 @@ steps:
       id: password
   - inputText:
       secret: APP_PASSWORD
-  - tapOn:
-      id: sign_in
+  - tapOn: Sign in
   - assertVisible:
       label: Welcome back
       exact: true

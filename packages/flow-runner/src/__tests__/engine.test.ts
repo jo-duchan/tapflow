@@ -168,6 +168,36 @@ describe('runFlow — what a touch is expected to bring', () => {
 })
 
 // #1125: a point is a fraction of the screen, and on a screen of another size the layout under it differs.
+// MCP Flow Capture's Verify names an agent's taps as Manual's capture names a person's, on the reset device's screen.
+describe('runFlow — naming what a touch went to', () => {
+  const tab = el({ label: 'List', identifier: 'list.bullet', frame: { x: 0.1, y: 0.9, width: 0.2, height: 0.06 } })
+  const icon = el({ role: 'image', label: 'List', identifier: 'list.bullet', frame: { x: 0.17, y: 0.91, width: 0.06, height: 0.03 } })
+
+  it('names a tap and a long press by the form Flow Capture would write, on the screen the step found it in', async () => {
+    const login = el({ label: 'Log in', identifier: 'login' })
+    const result = await runFlow(flowOf('steps:\n  - tapOn: { id: login }\n  - longPressOn: { on: { id: login }, durationMs: 800 }\n'),
+      fakeDriver([[login]]), { ...OPTS, nameTouches: true })
+    expect(result.steps.map((st) => st.named)).toEqual([{ text: 'Log in' }, { text: 'Log in' }])
+  })
+
+  // iOS 27 SwiftUI: a tab button carries its SF Symbol's name as an id on some launches only; its icon always does.
+  it('names a tab button by its label and role where its icon shares its label and id', async () => {
+    const result = await runFlow(flowOf('steps:\n  - tapOn: { id: list.bullet, role: button }\n'), fakeDriver([[tab, icon]]), { ...OPTS, nameTouches: true })
+    expect(result.steps[0]!.named).toEqual({ label: 'List', role: 'button' })
+  })
+
+  it('names nothing unless asked, and nothing for a point', async () => {
+    const off = await runFlow(flowOf('steps:\n  - tapOn: { id: list.bullet, role: button }\n'), fakeDriver([[tab, icon]]), OPTS)
+    expect(off.steps[0]!.named).toBeUndefined()
+    const point = await runFlow(flowOf('steps:\n  - tapOn: [0.5, 0.5]\n'), fakeDriver([[tab]]), { ...OPTS, nameTouches: true })
+    expect(point.steps[0]!.named).toBeUndefined()
+    // Only a tap and a long press are named: Flow Capture names no other step by its element.
+    const pinch = await runFlow(flowOf('steps:\n  - pinch: { on: { id: list.bullet, role: button }, scale: 2 }\n'), fakeDriver([[tab, icon]]), { ...OPTS, nameTouches: true })
+    expect(pinch.steps[0]!.status).toBe('passed')
+    expect(pinch.steps[0]!.named).toBeUndefined()
+  })
+})
+
 describe('runFlow — the screen a flow\'s points were made on', () => {
   const iphone = (logicalWidth: number, logicalHeight: number) => ({ ...iosChrome(), logicalWidth, logicalHeight })
   const pointed = 'viewport: { width: 402, height: 874 }\nsteps:\n  - launchApp\n  - tapOn: [0.5, 0.5]\n'
