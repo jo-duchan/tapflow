@@ -113,7 +113,7 @@ function onlyMatch(tree: readonly UIElement[], selector: Selector): UIElement | 
 
 /**
  * The agent's selector, or the label form of the same element when its id is a name iOS gives to an image too. SwiftUI
- * gives a tab or toolbar button its SF Symbol's name as an id on some launches and none on others (iOS 27.0, measured on a
+ * gives a tab button its SF Symbol's name as an id on some launches and none on others (iOS 27.0, measured on a
  * TabView: `Button 'List'` with and without `list.bullet`, its `Image` always with it), so a flow saying `{ id: list.bullet,
  * role: button }` fails on the next launch while the button is still there. An image in the same tree carrying the id is
  * the sign; the label form is taken only when it selects that same element alone in the tree read before the tap.
@@ -125,7 +125,8 @@ function steadierThanSymbolId(tree: readonly UIElement[], selector: Selector): S
   if (!tree.some((e) => e !== asked && e.role === 'image' && e.identifier === selector.id)) return selector
   // With no label that selects it alone, `selectorFor` falls back to the id, which is what the agent already wrote.
   const byLabel = selectorFor([...tree], asked)
-  return byLabel && byLabel.id === undefined ? { ...byLabel, ...(selector.timeoutMs !== undefined ? { timeoutMs: selector.timeoutMs } : {}) } : selector
+  // No wait carried over: the MCP server records the selector without one, and a bare-text form could not hold it.
+  return byLabel && byLabel.id === undefined ? byLabel : selector
 }
 
 /**

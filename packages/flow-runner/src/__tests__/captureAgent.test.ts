@@ -39,12 +39,6 @@ describe('agentSteps', () => {
       })
     })
 
-    it('keeps the selector\'s timeout', () => {
-      expect(tapWith({ id: 'list.bullet', role: 'button', timeoutMs: 3000 }).step).toEqual({
-        type: 'tapOn', selector: { label: 'List', role: 'button', timeoutMs: 3000 },
-      })
-    })
-
     it('keeps the id when no image carries it', () => {
       expect(tapWith({ id: 'list.bullet', role: 'button' }, [listTab, composeTab]).step)
         .toEqual({ type: 'tapOn', selector: { id: 'list.bullet', role: 'button' } })
