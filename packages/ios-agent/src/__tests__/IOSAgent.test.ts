@@ -2713,6 +2713,34 @@ describe('IOSAgent', () => {
         browser.close()
       })
 
+      // CodeRabbit (#1427): the clear's tries while the pasteboard service starts go on only while the step has not given
+      // up — a later write could empty what the run has copied since — and while the reset has not stopped.
+      it('stops the clear\'s tries once the device was booted again, or the step gave up', async () => {
+        const { simctl } = heldResetSimctl()
+        const { agent, browser, internals, sent } = await bootedAgent(simctl)
+        let goOn: (() => boolean) | undefined
+        vi.mocked(simctl.setPasteboard).mockImplementation((_id, _text, g) => { goOn = g; return new Promise<void>(() => {}) })
+        vi.spyOn(console, 'warn').mockImplementation(() => {})
+        vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'], shouldAdvanceTime: true })
+        try {
+          internals.handleRelayMessage({ type: 'device:run-reset', sessionId: agent.sessionId!, requestId: 'rq-pb', payload: { apps: [] } } as never)
+          await vi.waitFor(() => expect(goOn).toBeDefined(), { timeout: 3000 })
+          expect(goOn!()).toBe(true)
+          const state = [...(agent as unknown as { deviceStates: Map<string, { bootSeq: number }> }).deviceStates.values()][0]!
+          state.bootSeq++
+          expect(goOn!()).toBe(false)
+          state.bootSeq--
+          expect(goOn!()).toBe(true)
+          await vi.advanceTimersByTimeAsync(10_000)
+          expect(goOn!()).toBe(false)
+          await vi.waitFor(() => expect(sent.find((m) => m.requestId === 'rq-pb')).toMatchObject({ report: { failed: ['pasteboard'] } }), { timeout: 3000 })
+        } finally {
+          vi.useRealTimers()
+        }
+        agent.disconnect()
+        browser.close()
+      })
+
       // Going online runs the filter's host, which a Mac without it answers `filter-unavailable`: an online device is
       // left alone, and one taken offline is brought back and the viewer told.
       it('brings back only a device taken offline, and tells the session', async () => {
