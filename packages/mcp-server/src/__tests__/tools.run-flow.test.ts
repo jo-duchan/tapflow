@@ -2,7 +2,7 @@ import { describe, it, expect, vi } from 'vitest'
 import type { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js'
 import { makeFlowDriver, registerTools } from '../tools.js'
 import { SessionEndedError, SessionLeftError, type TapflowClient } from '../client.js'
-import { EnvironmentStepError, isEnvironmentStepFailure, parseFlow, runFlow, TransientQueryError } from '@tapflowio/flow-runner'
+import { DeviceLacksError, EnvironmentStepError, isEnvironmentStepFailure, parseFlow, runFlow, TransientQueryError } from '@tapflowio/flow-runner'
 
 type ToolResult = { content: unknown[]; isError?: boolean }
 type Handler = (args: Record<string, unknown>) => Promise<ToolResult>
@@ -388,7 +388,9 @@ describe('makeFlowDriver — a key the device cannot press', () => {
       throw new Error(code === 'KeyS' ? 'Input was refused (device-lacks) — no key combinations here' : 'Input was refused (unsupported) — unknown key')
     })
     const driver = makeFlowDriver(client, 's1', undefined)
-    expect(isEnvironmentStepFailure(await driver.pressKey('KeyS', ['ctrl']).catch((e: unknown) => e))).toBe(true)
+    const lacks = await driver.pressKey('KeyS', ['ctrl']).catch((e: unknown) => e)
+    expect(lacks).toBeInstanceOf(DeviceLacksError)
+    expect(isEnvironmentStepFailure(lacks)).toBe(true)
     expect(isEnvironmentStepFailure(await driver.pressKey('KeyQx').catch((e: unknown) => e))).toBe(false)
   })
 })

@@ -7,6 +7,7 @@ import { runFlow } from '../engine.js'
 import { parseFlow } from '../schema.js'
 import { DeviceLacksError, EnvironmentStepError, isEnvironmentStepFailure, TransientQueryError } from '../errors.js'
 import {
+  ENVIRONMENTAL_INPUT_REASONS,
   InputRefusedError,
   InputUnconfirmedError,
   type RelayClient,
@@ -172,6 +173,13 @@ describe('RelayDriver — a key the device cannot press', () => {
     expect(isEnvironmentStepFailure(err)).toBe(true)
     const unknown = driverWith({ pressKey: vi.fn(async () => { throw new InputRefusedError('unsupported', new PlatformError('pressKey was refused by the device (unsupported): KeyQx')) }) })
     expect(isEnvironmentStepFailure(await unknown.pressKey('KeyQx').catch((e: unknown) => e))).toBe(false)
+  })
+
+  // The driver turns `device-lacks` into a DeviceLacksError before it reads this set, so nothing in this package
+  // depends on the entry: the set is exported, and a consumer that classifies a raw refusal by it reads the same.
+  it('names device-lacks among the exported environmental reasons, and not unsupported', () => {
+    expect(ENVIRONMENTAL_INPUT_REASONS.has('device-lacks')).toBe(true)
+    expect(ENVIRONMENTAL_INPUT_REASONS.has('unsupported')).toBe(false)
   })
 })
 
