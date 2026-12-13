@@ -169,6 +169,7 @@ describe('a field that refuses paste', () => {
     expect(pasteTargetOf(refusing({ paste: false }))).toEqual({ kind: 'value', value: '' })
     expect(pasteTargetOf(refusing({ paste: true, pasteboardHasText: true }))).toEqual({ kind: 'value', value: '' })
     expect(pasteTargetOf(refusing({ paste: 0, pasteboardHasText: 1 }))).toEqual({ kind: 'value', value: '' })
+    expect(pasteTargetOf(refusing({ paste: false, pasteboardHasText: 1 }))).toEqual({ kind: 'value', value: '' })
   })
 
   it('does not send the chord, and spends no confirm window', async () => {
