@@ -26,19 +26,20 @@ import { UploadCancelledError, formatUploadBytes, uploadBuild } from '@/lib/uplo
  *  closes on submit and the answer arrives as a toast; holding a large upload's dialog open for a 400 is not worth it. */
 const MAX = 100
 const UPLOAD_TOAST_TITLE = 'Uploading build…'
+let nextUploadToastId = 0
 
 /**
  * Move keyboard focus to the containing Sonner toast (`tabIndex={0}`) before removing this
  * upload toast's `Cancel` action button so unmounting the focused button does not drop focus
- * onto `document.body`. Leaves focus untouched when anything else is focused.
+ * onto `document.body`. Scoped to `actionMarker` so concurrent uploads never move focus off
+ * another upload's still-mounted `Cancel` button or any unrelated control.
  */
-function moveFocusOffRemovedToastAction() {
+function moveFocusOffRemovedToastAction(actionMarker: string) {
   if (typeof document === 'undefined') return
   const active = document.activeElement
   if (!(active instanceof HTMLElement) || !active.matches('button[data-action]')) return
-  const toastEl = active.closest<HTMLElement>('[data-sonner-toast]')
-  if (!toastEl || toastEl.querySelector('[data-title]')?.textContent !== UPLOAD_TOAST_TITLE) return
-  toastEl.focus({ preventScroll: true })
+  if (!active.classList.contains(actionMarker)) return
+  active.closest<HTMLElement>('[data-sonner-toast]')?.focus({ preventScroll: true })
 }
 
 type Props = { onSuccess: () => void; appId?: number | null; canWrite: boolean }
@@ -81,6 +82,7 @@ export function UploadBuildDialog({ onSuccess, appId, canWrite }: Props) {
     let lastDescription = '0%'
     let lastCanCancel = true
     let abortUpload = () => {}
+    const actionMarker = `upload-build-cancel-${++nextUploadToastId}`
     const cancelAction = {
       label: 'Cancel',
       onClick: (event: MouseEvent<HTMLButtonElement>) => {
@@ -93,11 +95,12 @@ export function UploadBuildDialog({ onSuccess, appId, canWrite }: Props) {
       description: lastDescription,
       dismissible: false,
       action: cancelAction,
+      classNames: { actionButton: actionMarker },
     })
 
     const updateToast = (description: string, canCancel: boolean) => {
       if (settled || (description === lastDescription && canCancel === lastCanCancel)) return
-      if (lastCanCancel && !canCancel) moveFocusOffRemovedToastAction()
+      if (lastCanCancel && !canCancel) moveFocusOffRemovedToastAction(actionMarker)
       lastDescription = description
       lastCanCancel = canCancel
       toast.loading(UPLOAD_TOAST_TITLE, {
@@ -133,7 +136,7 @@ export function UploadBuildDialog({ onSuccess, appId, canWrite }: Props) {
     const settleToast = () => {
       settled = true
       if (lastCanCancel) {
-        moveFocusOffRemovedToastAction()
+        moveFocusOffRemovedToastAction(actionMarker)
         lastCanCancel = false
       }
     }
