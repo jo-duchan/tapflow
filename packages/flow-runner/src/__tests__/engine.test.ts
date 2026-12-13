@@ -2135,12 +2135,15 @@ describe('a field that refuses pasted text', () => {
     expect(driver.calls).toEqual([['pressKey', 'Digit0'], ['pressKey', 'Digit4'], ['pressKey', 'Digit2'], ['pressKey', 'Digit9']])
   })
 
-  it('selects what the field holds once, before the keys', async () => {
+  // Pre-PR E2E (iOS 26.5): keys after ⌘A appended, `991234` and `91234`, with the step passed.
+  it('fails a replace at once, as the product\'s, without typing keys', async () => {
     const driver = fakeDriver([[]])
     vi.mocked(driver.inputText).mockRejectedValueOnce(refused())
     const result = await runFlow(flowOf('steps:\n  - inputText: { text: "12", replace: true }\n'), driver, OPTS)
-    expect(result.status).toBe('passed')
-    expect(driver.calls.filter(([op]) => op === 'pressKey').map(([, code]) => code)).toEqual(['KeyA', 'Digit1', 'Digit2'])
+    expect(result.status).toBe('failed')
+    expect(result.failureKind).toBe('product')
+    expect(result.failureMessage).toContain('cannot be replaced one key at a time')
+    expect(driver.calls.filter(([op]) => op === 'pressKey').map(([, code]) => code)).toEqual(['KeyA'])
   })
 
   // A letter comes out as the device's input method makes it (#1134), so it is not typed as a key.

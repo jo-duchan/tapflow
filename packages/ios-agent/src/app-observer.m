@@ -185,9 +185,12 @@ static NSDictionary *tfo_field(id window, NSDictionary *keyboard) {
   // prompt. Both for a secure field too: neither says anything about its value.
   SEL canPerform = sel_registerName("canPerformAction:withSender:");
   if ([r respondsToSelector:canPerform]) {
-    out[@"paste"] = @(((BOOL (*)(id, SEL, SEL, id))objc_msgSend)(r, canPerform, sel_registerName("paste:"), nil));
+    // The pasteboard first: if it changes between the two reads, an empty one read first can only make a no that is
+    // not a refusal, never the other way round.
     id board = tfo_send((id)NSClassFromString(@"UIPasteboard"), "generalPasteboard");
-    if (board) out[@"pasteboardHasText"] = @(tfo_bool(board, "hasStrings"));
+    BOOL hasText = board != nil && tfo_bool(board, "hasStrings");
+    out[@"paste"] = @(((BOOL (*)(id, SEL, SEL, id))objc_msgSend)(r, canPerform, sel_registerName("paste:"), nil));
+    if (board) out[@"pasteboardHasText"] = @(hasText);
   }
   if (secure) { out[@"reason"] = @"secure"; return out; }
   NSString *value = tfo_send(r, "text");

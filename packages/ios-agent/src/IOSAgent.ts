@@ -3199,7 +3199,9 @@ export class IOSAgent implements DeviceAgent, NetworkControlCapability, Posturab
           .then(() => this.sendMsg({ type: 'input:type-done', sessionId, requestId }))
           .catch((e: unknown) => {
             const message = e instanceof Error ? e.message : String(e)
-            logger.error('input:type (pbcopy+paste) failed:', e)
+            // A field that refuses paste is the app's behaviour, routine for a one-time-code field: no stack for it.
+            if (e instanceof PasteRefusedError) logger.info(`input:type: ${message}`)
+            else logger.error('input:type (pbcopy+paste) failed:', e)
             this.sendMsg({
               type: 'input:type-error', sessionId, requestId, message,
               ...(e instanceof PasteUnconfirmedError ? { reason: 'unconfirmed' satisfies InputErrorReason } : {}),

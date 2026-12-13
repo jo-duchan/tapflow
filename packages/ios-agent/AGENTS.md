@@ -123,7 +123,8 @@ check is what makes typing correct; the wait only makes it succeed more often:**
   the text reads as landed. An app silent after the chord fails too, whether or not it answered before it (twice in
   twelve trials the app stayed busy that long and the field was empty). A field that already held exactly the text is
   left unchecked when it does not change: a capture replay's `replace` selects all and pastes, so a paste that landed
-  changes nothing there. A secure field, no focus, or an app not in front is left unchecked and answers done.
+  changes nothing there. A secure field, no focus, or an app not in front is left unchecked and answers done, unless the field refuses paste
+  (below).
 - **A field that refuses paste gets no chord** (F8). One whose `canPerformAction(paste:)` is false drops the ⌘V
   (measured on iOS 26.5 with the UIKit sample's Code and No menu fields: the field stayed empty, and before this the
   type failed as unconfirmed, "it may still land", or passed unread). The observer answers `paste` and

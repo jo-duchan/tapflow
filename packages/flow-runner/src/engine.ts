@@ -1090,7 +1090,7 @@ async function executeStep(
       // Selected first, so the text takes the field's place: pasting over a selection replaces it, and a Backspace is
       // not needed — one in an empty chip or code field deletes a chip or moves focus back (#1135).
       if (step.replace) await selectAll(driver)
-      return typeOrKeys(driver, step.text, false)
+      return typeOrKeys(driver, step.text, false, step.replace === true)
     case 'inputSecret': {
       const value = secretValue(secrets, step.name)
       // Checked before the run; this is for a caller that ran a flow without going through `runFlow`'s check.
@@ -1098,7 +1098,7 @@ async function executeStep(
       // Outside the guard below: the select-all names no text, and its refusal says what the device lacks.
       if (step.replace) await selectAll(driver)
       try {
-        return await typeOrKeys(driver, value, true)
+        return await typeOrKeys(driver, value, true, step.replace === true)
       } catch (e) {
         // A driver's failure may quote what it typed (adb's did, in argv): said again here with the name only, and
         // classified as the original was. What the relay said about the session is kept: those messages are built by
@@ -1188,9 +1188,11 @@ export function refusedFlow(flow: Flow, index: number, message: string, options:
   }
 }
 
-/** Select what the focused field holds, so the text typed next replaces it (`SELECT_ALL`). */
 /** Said when a field refuses paste and the text holds a character that is not a digit. Product: the app refuses it. */
 export const FIELD_REFUSED_NOT_DIGITS = 'the focused field refuses pasted text, and only digits are typed one key at a time'
+
+/** Said when a field refuses paste and the step replaces what it holds: keys cannot be trusted to replace it. */
+export const FIELD_REFUSED_REPLACE = 'the focused field refuses pasted text, and what it holds cannot be replaced one key at a time'
 
 /** A failure of typing into a field that refuses paste whose message carries no character typed: a secret's says it. */
 class FieldRefusedTypingError extends Error {}
@@ -1203,12 +1205,15 @@ class FieldRefusedTypingError extends Error {}
  * part way leaves the digits before it typed. For a secret, no key code reaches the message: a session failure names its
  * request (`pressKey Digit7 failed: ...`), and that is one character of it.
  */
-async function typeOrKeys(driver: FlowDriver, text: string, secret: boolean): Promise<void> {
+async function typeOrKeys(driver: FlowDriver, text: string, secret: boolean, replace: boolean): Promise<void> {
   try {
     await driver.inputText(text)
     return
   } catch (e) {
     if (!(e instanceof InputRefusedError && e.reason === 'field-refused')) throw e
+    // Not over a selection: keys after ⌘A appended to what the field held (`991234` on the UIKit sample's No menu field,
+    // which drops ⌘A too, and `91234` on its Code field, iOS 26.5), and the step passed. Failed until the field can be read.
+    if (replace) throw new FieldRefusedTypingError(FIELD_REFUSED_REPLACE, { cause: e })
     if (!/^[0-9]+$/.test(text)) {
       throw new FieldRefusedTypingError(secret ? FIELD_REFUSED_NOT_DIGITS : `${FIELD_REFUSED_NOT_DIGITS}: this text has other characters`, { cause: e })
     }
@@ -1224,6 +1229,7 @@ async function typeOrKeys(driver: FlowDriver, text: string, secret: boolean): Pr
   }
 }
 
+/** Select what the focused field holds, so the text typed next replaces it (`SELECT_ALL`). */
 async function selectAll(driver: FlowDriver): Promise<void> {
   try {
     await driver.pressKey(SELECT_ALL.code, [...SELECT_ALL.modifiers])

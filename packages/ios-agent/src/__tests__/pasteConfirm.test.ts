@@ -187,6 +187,14 @@ describe('a field that refuses paste', () => {
     expect(h.pastes).toBe(0)
   })
 
+  // Pre-PR review: an app busy past the wait answers after the chord; left unchecked, that was a done with nothing typed.
+  it('reports a refusal first seen after the chord as refused, not unchecked', async () => {
+    const h = harness((t, p) => (p === null ? silent : refusing({ paste: false, pasteboardHasText: true })))
+    const r = await pasteAndConfirm(h.deps, opts)
+    expect(r).toEqual({ outcome: 'refused', gaveUpWaiting: true })
+    expect(h.pastes).toBe(1)
+  })
+
   it('sends the chord as before when the pasteboard is not seen yet', async () => {
     const h = harness((t, p) => refusing({ paste: false, pasteboardHasText: false, value: p !== null ? '1234' : '' }))
     const r = await pasteAndConfirm(h.deps, opts)

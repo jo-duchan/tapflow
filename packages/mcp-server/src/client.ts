@@ -396,7 +396,7 @@ export const REASON_ADVICE: Record<InputErrorReason, string> = {
   'device-lacks': 'This device cannot press that key or key combination, and nothing was sent. Do not retry it here: do without the combination, or use another device (Android 13 or later holds key combinations).',
   // F8: iOS types by pasting, and this field refuses paste, so the chord was not sent. A capture's press_key takes only
   // edit and navigation keys (CAPTURE_KEYS), so keys are offered outside one only.
-  'field-refused': 'The focused field refuses pasted text, and nothing was typed. Outside a Flow Capture, type it one key at a time with press_key (Digit0-Digit9, KeyA-KeyZ). During a capture there is no other way to type into this field: report it.',
+  'field-refused': 'The focused field refuses pasted text, and nothing was typed. Outside a Flow Capture, type its digits one key at a time with press_key (Digit0-Digit9). KeyA-KeyZ type lowercase letters only, and as the device keyboard layout makes them; other characters cannot be typed this way. During a capture there is no other way to type into this field: report it.',
 }
 
 /** How a failure this client could not confirm begins. `tools.ts` classifies a message by it (an environment failure,

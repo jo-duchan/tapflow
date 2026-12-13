@@ -892,6 +892,7 @@ export type SessionTerminatedReason = 'agent-disconnected'
  * | `no-gesture` | **open a new gesture** — retrying this frame can never land |
  * | `unconfirmed` | read the state before repeating; it may still land |
  * | `device-lacks` | never retry here; run it on another device — this one cannot press it, and nothing was sent |
+ * | `field-refused` | do not repeat it the same way; type it another way (one key at a time) — nothing was sent |
  *
  * `channel-starting` is the one that had no name. On iOS the input helper needs a measured
  * 186–247ms after spawn before an injected frame reaches the device, and `device:ready` can arrive
@@ -961,8 +962,9 @@ export type InputErrorReason =
    * The focused field refuses this input, and **nothing was sent**: iOS types by pasting, and a field that refuses
    * paste (an OTP field whose `canPerformAction(paste:)` is false) drops the chord, so the agent does not send it. Unlike
    * `unconfirmed`, it did not land and will not: the move is to type it another way (one key at a time), not to read
-   * first. The app's behaviour, not the environment's. A consumer that predates it reads it as `unconfirmed` (the rule
-   * above): the older advice, never a wrong double typing.
+   * first. The app's behaviour, not the environment's. A consumer that
+   * reads an unknown reason as `unconfirmed` (the rule above) advises reading first; one released before that rule (0.34.0
+   * and earlier) reads it as `channel-unavailable` and advises reconnecting. Neither types it twice.
    */
   | 'field-refused'
 

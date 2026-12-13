@@ -110,6 +110,9 @@ export async function pasteAndConfirm(deps: PasteDeps, opts: PasteOptions): Prom
   let answered = false
   for (;;) {
     const now = pasteTargetOf(await deps.read())
+    // A refusal first seen after the chord (an app busy past the wait, then answering): the field dropped it, so it is
+    // reported as one, not left unchecked and answered done with nothing typed.
+    if (now.kind === 'refused') return { outcome: 'refused', gaveUpWaiting }
     // An app that left the front answered too: nothing can be read, so it is unchecked, as without a wait.
     if (now.kind !== 'silent') answered = true
     if (now.kind === 'value') {
