@@ -395,7 +395,7 @@ cd packages/ios-agent && swiftc src/touch-helper.swift -o bin/touch-helper
 screencapture-helper <fps> <udid|booted> [jpeg|h264] [--panel <w>x<h>]
 ```
 
-Reads the `com.apple.framebuffer.display` port directly via SimulatorKit IOSurface callbacks. `fps` must be 1–240 (the send interval is 1/fps less 1 ms). The 3rd arg picks the codec (default `jpeg`); `h264` uses VideoToolbox (`VTCompressionSession`, baseline, B-frames off, periodic IDR, BT.709).
+Reads the `com.apple.framebuffer.display` port directly via SimulatorKit IOSurface callbacks. `fps` must be above 0 and at most 240 (the send interval is 1/fps less 1 ms). The 3rd arg picks the codec (default `jpeg`); `h264` uses VideoToolbox (`VTCompressionSession`, baseline, B-frames off, periodic IDR, BT.709).
 
 Output framing (length-prefixed):
 - **jpeg**: `[4-byte BE len][JPEG bytes] ...`
@@ -706,8 +706,8 @@ keep-alive, does the once-a-second surface walk and boot check, and sends anythi
 **Why** (#195): with the timer alone, a change on a still screen — a tap's response — waited 0–33 ms for the next
 tick, mean ~15 ms. Measured with `scripts/ios-tap-to-frame.mjs` (procedure in
 [`contributing/measurement.md`](../../contributing/measurement.md#tap-to-frame-ios)), sending from the callback took
-~9 ms off a tap's answer (back button −9.2, a row −8.6; block intervals 4.5–13.9 and 4.0–13.6 ms, ~103 samples each,
-iOS 26.5), not the full 15 ms: the simulator sometimes draws a change with no frame callback and calls back on the next
+7–9 ms off a tap's answer (back button −9.2, a row −7.4; block intervals 4.6–13.9 and 2.9–12.2 ms, ~103 samples
+each, iOS 26.5), not the full 15 ms: the simulator sometimes draws a change with no frame callback and calls back on the next
 draw. The hardware encoder's own 14–23 ms at native size is now the larger share.
 Cost, measured the same night as three AB pairs of 60 s each with metrics off: helper CPU while scrolling 5.4–8.5%
 before and 6.0–9.0% after (paired differences −2.0 to +0.5 points, inside the noise), 0.3–0.6% on a still screen

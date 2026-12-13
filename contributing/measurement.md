@@ -120,7 +120,7 @@ node scripts/ios-tap-to-frame.mjs --udid <udid> --a /tmp/helper-a --b /tmp/helpe
 Coordinates are fractions of the screen (portrait). Taps go through `packages/ios-agent/bin/touch-helper`, which is
 built, not committed: run the iOS agent once, or compile it (ios-agent AGENTS.md → "touch-helper interface"). Responses
 over 300 ms are left out of the summary and counted as `outliers`; `skipped` and `belowFloor` say how many asks the
-still-screen checks below refused or let through. What each part is for:
+still-screen checks below refused or let through. `--from results.json` summarises a saved run again. What each part is for:
 
 - **A measurement-only simulator, with nothing else streaming it.** Two helpers on one screen both register its
   callbacks. A still screen: Settings → General is one, Settings' root is not (its account icon animates, and an
@@ -135,8 +135,10 @@ still-screen checks below refused or let through. What each part is for:
   keep-alive never answers for the app and the stimulus is not locked to one point of the tick. One gap is not
   enough: a lone draw that starts an animation follows a gap too, and a first run that took it for still timed
   frames already being encoded at the tap — a quarter of its back-button samples answered in under 12 ms (one in
-  0.3 ms), where the encoder alone takes 14. An ask after any frame since the screen was judged still is skipped,
-  and a response under 12 ms is counted as `belowFloor`, which should read 0.
+  0.3 ms), where the encoder alone takes 14. An ask after any frame since the screen was judged still is skipped.
+  A draw that began just before the ask is still in the encoder then, so that check misses it: a response under half
+  its kind's median (and never under 12 ms) is left out and counted as `belowFloor`. One row tap read 14 ms where
+  every other read 115 ms or more.
 - **The probe reads the helper's stdout continuously**: an unread pipe blocks the helper's writer, and that block
   would read as latency.
 - **Judge the mean difference by its bootstrap interval, n ≥ 100 a kind and arm.** The interval resamples whole
@@ -145,8 +147,9 @@ still-screen checks below refused or let through. What each part is for:
   and a p90 of the sum does not move by the wait's p90.
 
 Measured 2026-12-14 (MacBook, Xcode 26.6, iPhone 17 Pro, iOS 26.5, native size, #195; 16 blocks, ~103 samples a kind
-and arm, `belowFloor` 0), timer-only helper against sending from the frame callback: the back button's answer
-60.3 → 51.1 ms (−9.2 ms, block interval 4.5–13.9), the row tap's 138.9 → 130.4 ms (−8.6 ms, 4.0–13.6); every
+and arm, one row-tap response under its kind's floor left out), timer-only helper against sending from the frame
+callback: the back button's answer 60.3 → 51.1 ms (−9.2 ms, block interval 4.6–13.9), the row tap's 138.9 → 131.5 ms
+(−7.4 ms, 2.9–12.2); every
 callback block of the back button ran faster than every timer block but the first. The saving is not the whole
 ~15 ms the timer's wait averaged: the simulator sometimes draws a change without a frame callback and calls back on
 the next draw (~10 ms later). What remains is mostly the hardware encoder, which takes 14–23 ms (p50 ~22 ms) to return

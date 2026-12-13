@@ -46,7 +46,7 @@ do {
     }
 }
 guard positional.count == 2 || positional.count == 3,
-      let fps = Double(positional[0]), fps >= 1, fps <= 240  // the rate limiter's interval is 1/fps less 1 ms
+      let fps = Double(positional[0]), fps > 0, fps <= 240  // the send interval, 1/fps less 1 ms, must stay positive
 else {
     fputs("usage: screencapture-helper <fps> <udid> [jpeg|h264] [--panel <w>x<h>]\n", stderr)
     exit(1)
@@ -302,7 +302,14 @@ var pendingForceKeyFrame = false
 let h264Timescale = Int32(max(1, Int(fps)))
 
 let h264OutputCallback: VTCompressionOutputCallback = { _, _, status, _, sampleBuffer in
-    guard status == noErr, let sample = sampleBuffer, CMSampleBufferDataIsReady(sample) else { return }
+    guard status == noErr, let sample = sampleBuffer, CMSampleBufferDataIsReady(sample) else {
+        // A frame that failed after the encoder accepted it may have been the keyframe a viewer asked for: ask again
+        // (review finding). Not on a frame dropped with noErr: the encoder keeps its references whole, and a keyframe
+        // for every real-time drop would add load exactly when it is short. Runs on VT's thread; the flag is
+        // captureQueue's.
+        if status != noErr { captureQueue.async { pendingForceKeyFrame = true } }
+        return
+    }
 
     // A sync sample (IDR) has no kCMSampleAttachmentKey_NotSync = true attachment.
     var keyframe = true

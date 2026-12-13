@@ -7,13 +7,14 @@
 //   node scripts/ios-tap-to-frame.mjs --udid <udid> --a <helper binary> [--b <helper binary>] \
 //     [--stimulus appearance|tap] [--tap x,y --tap2 x,y] [--blocks 8] [--per-block 20] \
 //     [--codec h264|jpeg] [--fps 30] [--metrics] [--out results.json] [--log-dir dir]
+//   node scripts/ios-tap-to-frame.mjs --from results.json     # summarise a saved run again
 //
 // Two binaries are run in ABBA blocks, each block on a fresh helper, so host load that drifts during a run
 // lands on both. Use a measurement-only simulator, with no `pnpm dev` streaming it: two helpers on one screen
 // both register its callbacks.
 
 import { spawn, execFile } from 'node:child_process'
-import { createWriteStream, mkdirSync, writeFileSync } from 'node:fs'
+import { createWriteStream, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { loadavg } from 'node:os'
 import { join } from 'node:path'
 import { createHash } from 'node:crypto'
@@ -38,9 +39,11 @@ function parseArgs(argv) {
     else if (k === '--fps') opts.fps = Number(v())
     else if (k === '--metrics') opts.metrics = true
     else if (k === '--out') opts.out = v()
+    else if (k === '--from') opts.from = v()
     else if (k === '--log-dir') opts.logDir = v()
     else throw new Error(`unknown argument ${k}`)
   }
+  if (opts.from) return opts
   if (!opts.udid || !opts.a) throw new Error('--udid and --a are required')
   if (opts.stimulus === 'tap' && (!opts.tap || !opts.tap2)) throw new Error('--stimulus tap needs --tap and --tap2')
   return opts
@@ -240,8 +243,41 @@ const OUTLIER_MS = 300
 // The hardware encoder took 14-23 ms to return a native-size frame (iOS 26.5); below this nothing is a response.
 const ENCODER_FLOOR_MS = 12
 
+function summarize(all, opts) {
+  // A response far quicker than its kind's usual one was under way before the ask: a draw that began just before it is
+  // still in the encoder when the "moved" check looks, so that check cannot see it. One such row-tap sample read
+  // 14 ms where every other read 115 ms or more. Judged per kind, at half the kind's median, and counted.
+  const median = (xs) => { const t = [...xs].sort((a, b) => a - b); return t[Math.floor(t.length / 2)] ?? 0 }
+  const floorOf = {}
+  for (const kind of [0, 1]) {
+    const ms = all.filter((s) => s.kind === kind && s.ms !== undefined && s.ms <= OUTLIER_MS).map((s) => s.ms)
+    floorOf[kind] = Math.max(ENCODER_FLOOR_MS, median(ms) / 2)
+  }
+  const ok = (s) => s.ms !== undefined && s.ms <= OUTLIER_MS && s.ms >= floorOf[s.kind]
+  const kept = (arm, kind) => all.filter((s) => s.arm === arm && s.kind === kind && ok(s)).map((s) => s.ms)
+  const blocksOf = (arm, kind) => [...new Set(all.filter((s) => s.arm === arm).map((s) => s.block))]
+    .map((b) => all.filter((s) => s.arm === arm && s.kind === kind && s.block === b && ok(s)).map((s) => s.ms))
+    .filter((xs) => xs.length > 0)
+  const skipped = {}
+  for (const s of all) if (s.skipped) skipped[s.skipped] = (skipped[s.skipped] ?? 0) + 1
+  const belowFloor = all.filter((s) => s.ms !== undefined && s.ms < floorOf[s.kind]).length
+  const summary = { opts: { ...opts }, kinds: {}, floorMs: floorOf, outliers: all.filter((s) => s.ms > OUTLIER_MS).length, skipped, belowFloor }
+  for (const kind of [0, 1]) {
+    const k = {}
+    for (const arm of new Set(all.map((s) => s.arm))) k[arm] = stats(kept(arm, kind))
+    if (opts.b && blocksOf('A', kind).length && blocksOf('B', kind).length) k.aMinusB = bootstrapDiff(blocksOf('A', kind), blocksOf('B', kind))
+    summary.kinds[kind] = k
+  }
+  return summary
+}
+
 async function main() {
   const opts = parseArgs(process.argv.slice(2))
+  if (opts.from) {
+    const saved = JSON.parse(readFileSync(opts.from, 'utf8'))
+    process.stdout.write(`${JSON.stringify(summarize(saved.samples, saved.summary.opts), null, 2)}\n`)
+    return
+  }
   if (opts.logDir) mkdirSync(opts.logDir, { recursive: true })
   const touch = opts.stimulus === 'tap' ? await startTouchHelper(opts.udid) : null
   const arms = opts.b ? ['A', 'B', 'B', 'A'] : ['A']
@@ -262,23 +298,7 @@ async function main() {
   } finally {
     touch?.proc.kill()
   }
-  const kept = (arm, kind) => all
-    .filter((s) => s.arm === arm && s.kind === kind && s.ms !== undefined && s.ms <= OUTLIER_MS).map((s) => s.ms)
-  const blocksOf = (arm, kind) => [...new Set(all.filter((s) => s.arm === arm).map((s) => s.block))]
-    .map((b) => all.filter((s) => s.arm === arm && s.kind === kind && s.block === b && s.ms !== undefined && s.ms <= OUTLIER_MS).map((s) => s.ms))
-    .filter((xs) => xs.length > 0)
-  const skipped = {}
-  for (const s of all) if (s.skipped) skipped[s.skipped] = (skipped[s.skipped] ?? 0) + 1
-  // A response faster than the encoder can produce one was under way before the stimulus; with the checks above there
-  // should be none, and a count here says the still-screen judgment let one through.
-  const belowFloor = all.filter((s) => s.ms !== undefined && s.ms < ENCODER_FLOOR_MS).length
-  const summary = { opts: { ...opts }, kinds: {}, outliers: all.filter((s) => s.ms > OUTLIER_MS).length, skipped, belowFloor }
-  for (const kind of [0, 1]) {
-    const k = {}
-    for (const arm of new Set(all.map((s) => s.arm))) k[arm] = stats(kept(arm, kind))
-    if (opts.b && blocksOf('A', kind).length && blocksOf('B', kind).length) k.aMinusB = bootstrapDiff(blocksOf('A', kind), blocksOf('B', kind))
-    summary.kinds[kind] = k
-  }
+  const summary = summarize(all, opts)
   process.stdout.write(`${JSON.stringify(summary, null, 2)}\n`)
   if (opts.out) writeFileSync(opts.out, JSON.stringify({ summary, samples: all }, null, 2))
 }
