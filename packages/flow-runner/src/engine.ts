@@ -1090,7 +1090,7 @@ async function executeStep(
       // Selected first, so the text takes the field's place: pasting over a selection replaces it, and a Backspace is
       // not needed — one in an empty chip or code field deletes a chip or moves focus back (#1135).
       if (step.replace) await selectAll(driver)
-      return driver.inputText(step.text)
+      return typeOrKeys(driver, step.text, false)
     case 'inputSecret': {
       const value = secretValue(secrets, step.name)
       // Checked before the run; this is for a caller that ran a flow without going through `runFlow`'s check.
@@ -1098,7 +1098,7 @@ async function executeStep(
       // Outside the guard below: the select-all names no text, and its refusal says what the device lacks.
       if (step.replace) await selectAll(driver)
       try {
-        return await driver.inputText(value)
+        return await typeOrKeys(driver, value, true)
       } catch (e) {
         // A driver's failure may quote what it typed (adb's did, in argv): said again here with the name only, and
         // classified as the original was. What the relay said about the session is kept: those messages are built by
@@ -1106,7 +1106,9 @@ async function executeStep(
         // Unconfirmed: by name only, since its message carries the agent's prose.
         const cause = e instanceof InputRefusedError ? ` (${e.reason})`
           : e instanceof InputUnconfirmedError ? ' (not confirmed; it may still have landed)'
-          : SESSION_FAILURES.some((C) => e instanceof C) ? `: ${(e as Error).message}` : ''
+          : SESSION_FAILURES.some((C) => e instanceof C) ? `: ${(e as Error).message}`
+          // Built without a character of the value, so it is said (`typeOrKeys`).
+          : e instanceof FieldRefusedTypingError ? `: ${e.message}` : ''
         const failure = new Error(`typing the secret ${step.name} failed${cause}`)
         throw isEnvironmentStepFailure(e) ? markEnvironmentFailure(failure) : failure
       }
@@ -1187,6 +1189,41 @@ export function refusedFlow(flow: Flow, index: number, message: string, options:
 }
 
 /** Select what the focused field holds, so the text typed next replaces it (`SELECT_ALL`). */
+/** Said when a field refuses paste and the text holds a character that is not a digit. Product: the app refuses it. */
+export const FIELD_REFUSED_NOT_DIGITS = 'the focused field refuses pasted text, and only digits are typed one key at a time'
+
+/** A failure of typing into a field that refuses paste whose message carries no character typed: a secret's says it. */
+class FieldRefusedTypingError extends Error {}
+
+/**
+ * Type `text`, and when the field refuses paste (`field-refused`: iOS did not send its chord, so nothing landed), type it
+ * again as keys, one per character (F8). Only digits: a key is a physical position, and a letter comes out as the
+ * device's input method and layout make it (a Korean one typed `a ㅁ a ㅁ`, #1134), while a digit comes out as itself
+ * under both a Korean and an English layout. Not confirmed afterwards; a later step checks the field. A key that fails
+ * part way leaves the digits before it typed. For a secret, no key code reaches the message: a session failure names its
+ * request (`pressKey Digit7 failed: ...`), and that is one character of it.
+ */
+async function typeOrKeys(driver: FlowDriver, text: string, secret: boolean): Promise<void> {
+  try {
+    await driver.inputText(text)
+    return
+  } catch (e) {
+    if (!(e instanceof InputRefusedError && e.reason === 'field-refused')) throw e
+    if (!/^[0-9]+$/.test(text)) {
+      throw new FieldRefusedTypingError(secret ? FIELD_REFUSED_NOT_DIGITS : `${FIELD_REFUSED_NOT_DIGITS}: this text has other characters`, { cause: e })
+    }
+  }
+  for (const digit of text) {
+    try {
+      await driver.pressKey(`Digit${digit}`)
+    } catch (e) {
+      if (!secret) throw e
+      const failure = new FieldRefusedTypingError('the focused field refuses pasted text, and typing it one key at a time failed')
+      throw isEnvironmentStepFailure(e) ? markEnvironmentFailure(failure) : failure
+    }
+  }
+}
+
 async function selectAll(driver: FlowDriver): Promise<void> {
   try {
     await driver.pressKey(SELECT_ALL.code, [...SELECT_ALL.modifiers])

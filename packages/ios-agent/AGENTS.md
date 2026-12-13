@@ -124,6 +124,20 @@ check is what makes typing correct; the wait only makes it succeed more often:**
   twelve trials the app stayed busy that long and the field was empty). A field that already held exactly the text is
   left unchecked when it does not change: a capture replay's `replace` selects all and pastes, so a paste that landed
   changes nothing there. A secure field, no focus, or an app not in front is left unchecked and answers done.
+- **A field that refuses paste gets no chord** (F8). One whose `canPerformAction(paste:)` is false drops the ⌘V
+  (measured on iOS 26.5 with the UIKit sample's Code and No menu fields: the field stayed empty, and before this the
+  type failed as unconfirmed, "it may still land", or passed unread). The observer answers `paste` and
+  `pasteboardHasText` for a UIKit text field, secure ones included, and a read before the chord with `paste: false` and
+  `pasteboardHasText: true` is answered `reason: 'field-refused'` (`PasteRefusedError`) without sending it. Both are
+  needed: UIKit also says no to paste with nothing on the pasteboard, which is the agent's text not yet seen by the app,
+  and an observer older than the fields sends neither. Decided from an answer only, never from silence. flow-runner then
+  types a text of digits one key at a time. Asked on every field read, not only a paste's: the request is two lines,
+  and a third would go unanswered by the observer in a device booted before it (the dylib is injected at boot).
+- **The observer finds the focused field even when it refuses every action.** It asks UIKit for the first responder by
+  sending an action to nil, and UIKit passes over a responder that says no to the action, so a field that refuses all
+  of them (React Native's `contextMenuHidden`) was missed for its superview: the read named no field and a type into it
+  answered done with the field empty. When that finds no text field, the key window's views are searched for the first
+  responder (`isFirstResponder`, up to 5,000 views).
 - **The chord is sent once.** A paste handled late still lands (2.6 s after the chord, measured), so a second chord
   could type the text twice. What to do after "could not confirm" is the caller's: the MCP server's instructions say to
   read before repeating.

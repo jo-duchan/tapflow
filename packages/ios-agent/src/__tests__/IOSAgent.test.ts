@@ -4289,6 +4289,27 @@ describe('IOSAgent', () => {
         browser.close()
       })
 
+      // F8: a field that refuses paste drops the chord. It is not sent, and the answer says nothing landed.
+      it('answers field-refused without sending the chord when the field refuses paste, and puts the pasteboard back', async () => {
+        const { browser, agent, th } = await launchedSession(() => ({
+          kind: 'answer', keyboard: null,
+          field: { identifier: 'code', placeholder: '', frame: FRAME, value: '', paste: false, pasteboardHasText: true },
+        }))
+        pasteboard = 'hello'
+        const errored = waitForType(browser, 'input:type-error')
+        browser.send(JSON.stringify({ type: 'input:type', requestId: 'rq-cf9', sessionId: agent.sessionId, payload: { text: '1234' } }))
+        const e = await errored
+        expect(e.requestId).toBe('rq-cf9')
+        expect(e.reason).toBe('field-refused')
+        expect(e.message).toContain('refuses pasted text')
+        expect(e.message).not.toContain('may still land')
+        expect(JSON.stringify(e)).not.toContain('1234')
+        expect(th.sendKey).not.toHaveBeenCalled()
+        expect(pasteboard).toBe('hello')
+        agent.disconnect()
+        browser.close()
+      })
+
       it('waits for an app that does not answer only until it has given up on it once', async () => {
         const { browser, agent, th, c, reads } = await launchedSession(() => ({ kind: 'silent' }))
         const errored = waitForType(browser, 'input:type-error')

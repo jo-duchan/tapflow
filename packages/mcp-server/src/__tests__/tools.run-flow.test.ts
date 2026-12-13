@@ -383,6 +383,17 @@ describe('run_flow — a button the device lacks', () => {
     expect(client.typeText).not.toHaveBeenCalled()
   })
 
+  // F8: the client's refusal is prose; the driver makes it flow-runner's class, so the engine types the digits as keys
+  // under run_flow as it does under `tapflow run` (the design review found it did not).
+  it('types digits as keys when the field refuses pasted text', async () => {
+    const client = fakeClient([])
+    onPlatform(client, 'ios')
+    vi.mocked(client.typeText).mockRejectedValue(new Error('the focused field refuses pasted text, so nothing was typed (field-refused) — The focused field refuses pasted text'))
+    const res = await runFlowHandler(client)({ sessionId: 's1', flow: 'steps:\n  - inputText: "042"\n' })
+    expect(JSON.parse(text(res))).toMatchObject({ status: 'passed' })
+    expect(vi.mocked(client.pressKey).mock.calls.map((c) => c[1])).toEqual(['Digit0', 'Digit4', 'Digit2'])
+  })
+
   it('runs unchecked when the listing does not name the session\'s platform', async () => {
     const client = fakeClient([])
     ;(client as unknown as { pressButton: () => Promise<void> }).pressButton = vi.fn(async () => {})

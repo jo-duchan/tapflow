@@ -94,6 +94,25 @@ static id tfo_first_responder(void) {
   return g_responder;
 }
 
+// A text class of UIKit's own (SwiftUI's and React Native's fields are subclasses).
+static BOOL tfo_is_text(id r) {
+  return [r isKindOfClass:NSClassFromString(@"UITextField")] || [r isKindOfClass:NSClassFromString(@"UITextView")];
+}
+
+// The view under `view` that is first responder, depth first, within `budget` views. The responder chain above asks each
+// responder whether it can perform the action, so a field that answers no to every action (React Native's
+// `contextMenuHidden`, measured with the sample's "No menu" field on iOS 26.5) is passed over for its superview: the read
+// named no field and typing into it answered done unread, with the field empty.
+static id tfo_find_first_responder(id view, int *budget) {
+  if (view == nil || (*budget)-- <= 0) return nil;
+  if (tfo_bool(view, "isFirstResponder")) return view;
+  for (id sub in tfo_send(view, "subviews")) {
+    id found = tfo_find_first_responder(sub, budget);
+    if (found) return found;
+  }
+  return nil;
+}
+
 static BOOL tfo_active(void) { return tfo_int(tfo_app(), "applicationState") == 0; }  // UIApplicationStateActive
 
 // ── the answer, in the runner's shapes ───────────────────────────────────────
@@ -137,9 +156,13 @@ static NSDictionary *tfo_keyboard(id window) {
 static NSDictionary *tfo_field(id window, NSDictionary *keyboard) {
   if (!tfo_active()) return @{ @"reason": @"secure", @"keyboard": keyboard };
   id r = tfo_first_responder();
+  if (!tfo_is_text(r)) {
+    int budget = 5000;
+    id found = tfo_find_first_responder(window, &budget);
+    if (tfo_is_text(found)) r = found;
+  }
   if (r == nil) return @{ @"reason": @"no-focus", @"keyboard": keyboard };
-  BOOL text = [r isKindOfClass:NSClassFromString(@"UITextField")] || [r isKindOfClass:NSClassFromString(@"UITextView")];
-  if (!text) return @{ @"reason": @"secure", @"keyboard": keyboard };
+  if (!tfo_is_text(r)) return @{ @"reason": @"secure", @"keyboard": keyboard };
   BOOL secure = tfo_bool(r, "isSecureTextEntry");
   NSString *ident = tfo_send(r, "accessibilityIdentifier");
   NSString *placeholder = [r isKindOfClass:NSClassFromString(@"UITextField")] ? tfo_send(r, "placeholder") : nil;
@@ -156,6 +179,16 @@ static NSDictionary *tfo_field(id window, NSDictionary *keyboard) {
     @"type": secure ? @"secure" : @"text",
     @"keyboard": keyboard,
   } mutableCopy];
+  // Whether a ⌘V would paste (F8): a field that refuses `paste:` drops the agent's chord, measured on iOS 26.5 with the
+  // sample's "Code" and "No menu" fields. UIKit also answers no with nothing on the pasteboard, so whether it holds text
+  // rides along, and only a no with text on it is a refusal. `hasStrings` is a detection call: it raises no paste
+  // prompt. Both for a secure field too: neither says anything about its value.
+  SEL canPerform = sel_registerName("canPerformAction:withSender:");
+  if ([r respondsToSelector:canPerform]) {
+    out[@"paste"] = @(((BOOL (*)(id, SEL, SEL, id))objc_msgSend)(r, canPerform, sel_registerName("paste:"), nil));
+    id board = tfo_send((id)NSClassFromString(@"UIPasteboard"), "generalPasteboard");
+    if (board) out[@"pasteboardHasText"] = @(tfo_bool(board, "hasStrings"));
+  }
   if (secure) { out[@"reason"] = @"secure"; return out; }
   NSString *value = tfo_send(r, "text");
   out[@"value"] = [value isKindOfClass:NSString.class] ? value : @"";

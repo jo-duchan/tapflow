@@ -37,6 +37,13 @@ pnpm --filter @tapflowio/playground measure-tree \
 choice. `--dump` prints each screen's tree, which is how a miss in the tree is told apart from a miss in the
 matching.
 
+## Fields that refuse paste (UIKit only)
+
+The UIKit target's Form tab has two more fields than the others. **Code** refuses `paste:` only, as an OTP field often
+does. **No menu** refuses every edit-menu action, as React Native's `contextMenuHidden` does. iOS types by pasting, so
+typing into either is refused before the paste is sent, and a flow's digits are typed one key at a time instead. They
+are UIKit only because the case is iOS's own: Android types without the pasteboard, and SwiftUI has no modifier for it.
+
 ## The Gestures tab
 
 The tab the flow input steps are checked on, outside the tree measurement (`expected/` does not list it). A short

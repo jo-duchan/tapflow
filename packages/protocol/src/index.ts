@@ -957,6 +957,14 @@ export type InputErrorReason =
    * it for the next flow.
    */
   | 'device-lacks'
+  /**
+   * The focused field refuses this input, and **nothing was sent**: iOS types by pasting, and a field that refuses
+   * paste (an OTP field whose `canPerformAction(paste:)` is false) drops the chord, so the agent does not send it. Unlike
+   * `unconfirmed`, it did not land and will not: the move is to type it another way (one key at a time), not to read
+   * first. The app's behaviour, not the environment's. A consumer that predates it reads it as `unconfirmed` (the rule
+   * above): the older advice, never a wrong double typing.
+   */
+  | 'field-refused'
 
 // ── relay → browser ──────────────────────────────────────────────────────────
 //
