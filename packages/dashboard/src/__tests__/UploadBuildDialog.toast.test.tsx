@@ -260,13 +260,14 @@ describe('UploadBuildDialog — upload progress and cancel feedback', () => {
     })
   })
 
-  it('moves focus to the toast item when Cancel has focus and processing removes it', async () => {
+  it('returns focus to the Upload build button when Cancel has focus and processing removes it', async () => {
     render(
       <>
         <UploadBuildDialog onSuccess={vi.fn()} canWrite />
         <ol data-sonner-toaster="true" />
       </>,
     )
+    const uploadBuildBtn = screen.getByRole('button', { name: /upload build/i })
     await openAndAttachFile(makeFile())
     await userEvent.click(screen.getByRole('button', { name: /^upload$/i }))
 
@@ -288,16 +289,21 @@ describe('UploadBuildDialog — upload progress and cancel feedback', () => {
     FakeXMLHttpRequest.instances[0]!.upload.emit('load')
 
     expect(cancelBtn.isConnected).toBe(false)
-    expect(document.activeElement).toBe(toastEl)
+    expect(document.activeElement).toBe(uploadBuildBtn)
+
+    // Auto-dismissing the settled toast later leaves focus undisturbed on the trigger button.
+    toastEl.remove()
+    expect(document.activeElement).toBe(uploadBuildBtn)
   })
 
-  it('moves focus to the toast item when Cancel has focus and the upload settles before processing', async () => {
+  it('returns focus to the Upload build button when Cancel has focus and the upload fails', async () => {
     render(
       <>
         <UploadBuildDialog onSuccess={vi.fn()} canWrite />
         <ol data-sonner-toaster="true" />
       </>,
     )
+    const uploadBuildBtn = screen.getByRole('button', { name: /upload build/i })
     await openAndAttachFile(makeFile())
     await userEvent.click(screen.getByRole('button', { name: /^upload$/i }))
 
@@ -318,11 +324,52 @@ describe('UploadBuildDialog — upload progress and cancel feedback', () => {
 
     await waitFor(() => {
       expect(cancelBtn.isConnected).toBe(false)
-      expect(document.activeElement).toBe(toastEl)
+      expect(document.activeElement).toBe(uploadBuildBtn)
     })
+
+    // Auto-dismissing the error toast later does not drop focus onto document.body.
+    toastEl.remove()
+    expect(document.activeElement).toBe(uploadBuildBtn)
   })
 
-  it('keeps focus on upload A Cancel when concurrent uploads with identical titles enter processing or error', async () => {
+  it('returns focus to the Upload build button when Cancel has focus and the upload is cancelled', async () => {
+    render(
+      <>
+        <UploadBuildDialog onSuccess={vi.fn()} canWrite />
+        <ol data-sonner-toaster="true" />
+      </>,
+    )
+    const uploadBuildBtn = screen.getByRole('button', { name: /upload build/i })
+    await openAndAttachFile(makeFile())
+    await userEvent.click(screen.getByRole('button', { name: /^upload$/i }))
+
+    const initialOpts = (toast.loading as ReturnType<typeof vi.fn>).mock.calls[0]![1] as LoadingOptions
+    const actionClass = initialOpts.classNames?.actionButton
+    expect(actionClass).toBeTruthy()
+
+    const toaster = document.querySelector<HTMLElement>('[data-sonner-toaster]')!
+    const { toastEl, actionBtn: cancelBtn } = appendToastDom(toaster, 'Uploading build…', 'Cancel', actionClass)
+    cancelBtn.focus()
+    expect(document.activeElement).toBe(cancelBtn)
+
+    vi.mocked(toast.info).mockImplementationOnce((_title, opts) => {
+      if ((opts as LoadingOptions | undefined)?.action === undefined) cancelBtn.remove()
+      return 'upload-toast-1'
+    })
+
+    initialOpts.action!.onClick({ preventDefault: vi.fn() })
+
+    await waitFor(() => {
+      expect(cancelBtn.isConnected).toBe(false)
+      expect(document.activeElement).toBe(uploadBuildBtn)
+    })
+
+    // Auto-dismissing the cancelled info toast later does not drop focus onto document.body.
+    toastEl.remove()
+    expect(document.activeElement).toBe(uploadBuildBtn)
+  })
+
+  it('keeps focus on upload A Cancel when concurrent uploads with identical titles enter processing, error, or cancel', async () => {
     let nextToastId = 0
     vi.mocked(toast.loading).mockImplementation((_title, opts) => (opts as LoadingOptions | undefined)?.id ?? `upload-toast-${++nextToastId}`)
 
@@ -332,6 +379,7 @@ describe('UploadBuildDialog — upload progress and cancel feedback', () => {
         <ol data-sonner-toaster="true" />
       </>,
     )
+    const uploadBuildBtn = screen.getByRole('button', { name: /upload build/i })
 
     await openAndAttachFile(makeFile('first.apk'))
     await userEvent.click(screen.getByRole('button', { name: /^upload$/i }))
@@ -339,18 +387,26 @@ describe('UploadBuildDialog — upload progress and cancel feedback', () => {
     await userEvent.click(screen.getByRole('button', { name: /^upload$/i }))
     await openAndAttachFile(makeFile('third.apk'))
     await userEvent.click(screen.getByRole('button', { name: /^upload$/i }))
+    await openAndAttachFile(makeFile('fourth.apk'))
+    await userEvent.click(screen.getByRole('button', { name: /^upload$/i }))
 
     const loadingCalls = (toast.loading as ReturnType<typeof vi.fn>).mock.calls
-    const markerA = (loadingCalls[0]![1] as LoadingOptions).classNames?.actionButton
-    const markerB = (loadingCalls[1]![1] as LoadingOptions).classNames?.actionButton
-    const markerC = (loadingCalls[2]![1] as LoadingOptions).classNames?.actionButton
+    const optsA = loadingCalls[0]![1] as LoadingOptions
+    const optsB = loadingCalls[1]![1] as LoadingOptions
+    const optsC = loadingCalls[2]![1] as LoadingOptions
+    const optsD = loadingCalls[3]![1] as LoadingOptions
+    const markerA = optsA.classNames?.actionButton
+    const markerB = optsB.classNames?.actionButton
+    const markerC = optsC.classNames?.actionButton
+    const markerD = optsD.classNames?.actionButton
     expect(markerA).toBeTruthy()
-    expect(new Set([markerA, markerB, markerC]).size).toBe(3)
+    expect(new Set([markerA, markerB, markerC, markerD]).size).toBe(4)
 
     const toaster = document.querySelector<HTMLElement>('[data-sonner-toaster]')!
-    const { toastEl: toastA, actionBtn: cancelA } = appendToastDom(toaster, 'Uploading build…', 'Cancel', markerA)
+    const { actionBtn: cancelA } = appendToastDom(toaster, 'Uploading build…', 'Cancel', markerA)
     const { actionBtn: cancelB } = appendToastDom(toaster, 'Uploading build…', 'Cancel', markerB)
     const { actionBtn: cancelC } = appendToastDom(toaster, 'Uploading build…', 'Cancel', markerC)
+    const { actionBtn: cancelD } = appendToastDom(toaster, 'Uploading build…', 'Cancel', markerD)
 
     cancelA.focus()
     expect(document.activeElement).toBe(cancelA)
@@ -376,21 +432,34 @@ describe('UploadBuildDialog — upload progress and cancel feedback', () => {
     await waitFor(() => expect(cancelC.isConnected).toBe(false))
     expect(document.activeElement).toBe(cancelA)
 
-    // When Upload A itself enters processing, focus moves cleanly to Upload A's toast item.
-    vi.mocked(toast.loading).mockImplementationOnce((_title, opts) => {
-      const loadingOpts = opts as LoadingOptions | undefined
-      if (loadingOpts?.action === undefined && loadingOpts?.id === 'upload-toast-1') cancelA.remove()
-      return loadingOpts?.id ?? 'upload-toast-1'
+    // Upload D is cancelled while Upload A's Cancel has focus: D must not steal focus off A.
+    vi.mocked(toast.info).mockImplementationOnce((_title, opts) => {
+      const infoOpts = opts as LoadingOptions | undefined
+      if (infoOpts?.action === undefined && infoOpts?.id === 'upload-toast-4') cancelD.remove()
+      return infoOpts?.id ?? 'upload-toast-4'
     })
-    FakeXMLHttpRequest.instances[0]!.upload.emit('load')
-    expect(cancelA.isConnected).toBe(false)
-    expect(document.activeElement).toBe(toastA)
+    optsD.action!.onClick({ preventDefault: vi.fn() })
+    await waitFor(() => expect(cancelD.isConnected).toBe(false))
+    expect(document.activeElement).toBe(cancelA)
+
+    // When Upload A itself fails, focus returns cleanly to the Upload build trigger button.
+    vi.mocked(toast.error).mockImplementationOnce((_title, opts) => {
+      const errorOpts = opts as LoadingOptions | undefined
+      if (errorOpts?.action === undefined && errorOpts?.id === 'upload-toast-1') cancelA.remove()
+      return errorOpts?.id ?? 'upload-toast-1'
+    })
+    FakeXMLHttpRequest.instances[0]!.emit('error')
+    await waitFor(() => {
+      expect(cancelA.isConnected).toBe(false)
+      expect(document.activeElement).toBe(uploadBuildBtn)
+    })
   })
 
-  it('leaves focus untouched when another element or another toast action holds focus', async () => {
+  it('leaves focus untouched when another element or another toast action holds focus on processing, failure, or cancel', async () => {
     render(
       <>
         <UploadBuildDialog onSuccess={vi.fn()} canWrite />
+        <button type="button">Other control</button>
         <ol data-sonner-toaster="true">
           <li data-sonner-toast="" tabIndex={0}>
             <div data-title="">Something else</div>
@@ -399,7 +468,7 @@ describe('UploadBuildDialog — upload progress and cancel feedback', () => {
         </ol>
       </>,
     )
-    await openAndAttachFile(makeFile())
+    await openAndAttachFile(makeFile('first.apk'))
     await userEvent.click(screen.getByRole('button', { name: /^upload$/i }))
 
     const otherAction = screen.getByRole('button', { name: 'Undo' })
@@ -407,8 +476,31 @@ describe('UploadBuildDialog — upload progress and cancel feedback', () => {
     expect(document.activeElement).toBe(otherAction)
 
     FakeXMLHttpRequest.instances[0]!.upload.emit('load')
-
     expect(document.activeElement).toBe(otherAction)
+
+    // Failure while another page control holds focus must not steal focus either.
+    await openAndAttachFile(makeFile('second.apk'))
+    await userEvent.click(screen.getByRole('button', { name: /^upload$/i }))
+
+    const otherControl = screen.getByRole('button', { name: 'Other control' })
+    otherControl.focus()
+    expect(document.activeElement).toBe(otherControl)
+
+    FakeXMLHttpRequest.instances[1]!.emit('error')
+    await waitFor(() => expect(toast.error).toHaveBeenCalled())
+    expect(document.activeElement).toBe(otherControl)
+
+    // Cancellation while another page control holds focus must not steal focus either.
+    await openAndAttachFile(makeFile('third.apk'))
+    await userEvent.click(screen.getByRole('button', { name: /^upload$/i }))
+    const thirdOpts = (toast.loading as ReturnType<typeof vi.fn>).mock.calls.at(-1)![1] as LoadingOptions
+
+    otherControl.focus()
+    expect(document.activeElement).toBe(otherControl)
+
+    thirdOpts.action!.onClick({ preventDefault: vi.fn() })
+    await waitFor(() => expect(toast.info).toHaveBeenCalled())
+    expect(document.activeElement).toBe(otherControl)
   })
 })
 

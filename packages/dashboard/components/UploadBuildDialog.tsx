@@ -29,17 +29,23 @@ const UPLOAD_TOAST_TITLE = 'Uploading build…'
 let nextUploadToastId = 0
 
 /**
- * Move keyboard focus to the containing Sonner toast (`tabIndex={0}`) before removing this
- * upload toast's `Cancel` action button so unmounting the focused button does not drop focus
- * onto `document.body`. Scoped to `actionMarker` so concurrent uploads never move focus off
- * another upload's still-mounted `Cancel` button or any unrelated control.
+ * Return keyboard focus to the "Upload build" trigger button before removing this upload
+ * toast's `Cancel` action button so unmounting the focused button does not drop focus onto
+ * `document.body` (and does not leave focus on an auto-dismissing toast). Scoped to
+ * `actionMarker` so concurrent uploads never move focus off another upload's still-mounted
+ * `Cancel` button or any unrelated control.
  */
-function moveFocusOffRemovedToastAction(actionMarker: string) {
+function moveFocusOffRemovedToastAction(
+  actionMarker: string,
+  trigger: HTMLButtonElement | null,
+) {
   if (typeof document === 'undefined') return
   const active = document.activeElement
   if (!(active instanceof HTMLElement) || !active.matches('button[data-action]')) return
   if (!active.classList.contains(actionMarker)) return
-  active.closest<HTMLElement>('[data-sonner-toast]')?.focus({ preventScroll: true })
+  if (trigger?.isConnected && !trigger.disabled) {
+    trigger.focus({ preventScroll: true })
+  }
 }
 
 type Props = { onSuccess: () => void; appId?: number | null; canWrite: boolean }
@@ -54,6 +60,7 @@ export function UploadBuildDialog({ onSuccess, appId, canWrite }: Props) {
   const [version, setVersion] = useState('')
   const [buildNumber, setBuildNumber] = useState('')
   const inputRef = useRef<HTMLInputElement>(null)
+  const triggerRef = useRef<HTMLButtonElement>(null)
   const fileId = useId()
   const statusId = useId()
   const fileNameCharacters = Array.from(file?.name ?? '')
@@ -100,7 +107,7 @@ export function UploadBuildDialog({ onSuccess, appId, canWrite }: Props) {
 
     const updateToast = (description: string, canCancel: boolean) => {
       if (settled || (description === lastDescription && canCancel === lastCanCancel)) return
-      if (lastCanCancel && !canCancel) moveFocusOffRemovedToastAction(actionMarker)
+      if (lastCanCancel && !canCancel) moveFocusOffRemovedToastAction(actionMarker, triggerRef.current)
       lastDescription = description
       lastCanCancel = canCancel
       toast.loading(UPLOAD_TOAST_TITLE, {
@@ -136,7 +143,7 @@ export function UploadBuildDialog({ onSuccess, appId, canWrite }: Props) {
     const settleToast = () => {
       settled = true
       if (lastCanCancel) {
-        moveFocusOffRemovedToastAction(actionMarker)
+        moveFocusOffRemovedToastAction(actionMarker, triggerRef.current)
         lastCanCancel = false
       }
     }
@@ -188,7 +195,7 @@ export function UploadBuildDialog({ onSuccess, appId, canWrite }: Props) {
   // Viewer keeps a focusable, named button whose press explains the refusal — see AddAppDialog.
   if (!canWrite) {
     return (
-      <Button size="sm" onClick={() => toast.error("Viewers can't upload builds. Ask an Admin for QA or Developer access.")}>
+      <Button ref={triggerRef} size="sm" onClick={() => toast.error("Viewers can't upload builds. Ask an Admin for QA or Developer access.")}>
         <Upload className="mr-2 h-4 w-4" />Upload build
       </Button>
     )
@@ -197,7 +204,7 @@ export function UploadBuildDialog({ onSuccess, appId, canWrite }: Props) {
   return (
     <Dialog open={open} onOpenChange={handleOpenChange}>
       <DialogTrigger asChild>
-        <Button size="sm"><Upload className="mr-2 h-4 w-4" />Upload build</Button>
+        <Button ref={triggerRef} size="sm"><Upload className="mr-2 h-4 w-4" />Upload build</Button>
       </DialogTrigger>
       <DialogContent size="md">
         <DialogHeader>
