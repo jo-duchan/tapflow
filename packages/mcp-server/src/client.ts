@@ -392,6 +392,8 @@ export const REASON_ADVICE: Record<InputErrorReason, string> = {
   'not-session-owner': 'You do not hold this session, so the input was refused and nothing reached the device. Call connect_device for it first, then send the input again — the accompanying message says whether the session is idle or held by someone else. If the join is refused it is in use; pick another device.',
   // Also every reason this build does not know (`resolveReason`): a newer agent said something this one cannot name.
   unconfirmed: 'Check the device state (screenshot or ui_tree) before sending it again: it may already have happened, or happen late, and sending it twice may do it twice.',
+  // Nothing was sent (#1126): an Android device below 13 cannot hold keys together.
+  'device-lacks': 'This device cannot press that key or key combination, and nothing was sent. Do not retry it here: do without the combination, or use another device (Android 13 or later holds key combinations).',
 }
 
 /** How a failure this client could not confirm begins. `tools.ts` classifies a message by it (an environment failure,

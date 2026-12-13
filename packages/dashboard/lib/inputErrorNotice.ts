@@ -101,6 +101,11 @@ export const INPUT_ERROR_NOTICE: Record<InputErrorReason, InputErrorNotice | nul
     title: 'Not sure that input reached the device',
     action: 'Check the screen before doing it again — it may already have happened.',
   },
+  // Android below 13 cannot hold keys together (#1126): nothing was sent, and the same keys never will be on this device.
+  'device-lacks': {
+    title: "This device can't press that key or combination",
+    action: 'Everything else still works. Key combinations need Android 13 or later.',
+  },
 }
 
 /**
