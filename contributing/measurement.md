@@ -117,7 +117,10 @@ node scripts/ios-tap-to-frame.mjs --udid <udid> --a /tmp/helper-a --b /tmp/helpe
   --stimulus tap --tap <x,y> --tap2 <x,y> --blocks 16 --per-block 26 --metrics --out results.json
 ```
 
-Coordinates are fractions of the screen (portrait). What each part is for:
+Coordinates are fractions of the screen (portrait). Taps go through `packages/ios-agent/bin/touch-helper`, which is
+built, not committed: run the iOS agent once, or compile it (ios-agent AGENTS.md → "touch-helper interface"). Responses
+over 300 ms are left out of the summary and counted as `outliers`; `skipped` and `belowFloor` say how many asks the
+still-screen checks below refused or let through. What each part is for:
 
 - **A measurement-only simulator, with nothing else streaming it.** Two helpers on one screen both register its
   callbacks. A still screen: Settings → General is one, Settings' root is not (its account icon animates, and an
@@ -128,19 +131,26 @@ Coordinates are fractions of the screen (portrait). What each part is for:
 - **ABBA blocks, a fresh helper per block.** Host load drifted 3 to 74 in one afternoon; alternating lands it on both
   arms. A fresh helper also redraws the phase between the simulator's draws and the 30 fps timer, which is fixed for
   a helper's life.
-- **Each stimulus 200–700 ms after an H.264 keep-alive, plus 0–33 ms of jitter**, so a keep-alive never answers
-  for the app and the stimulus is not locked to one point of the tick.
+- **Each stimulus 200–700 ms after the second of two keep-alives in a row, plus 0–33 ms of jitter**, so a
+  keep-alive never answers for the app and the stimulus is not locked to one point of the tick. One gap is not
+  enough: a lone draw that starts an animation follows a gap too, and a first run that took it for still timed
+  frames already being encoded at the tap — a quarter of its back-button samples answered in under 12 ms (one in
+  0.3 ms), where the encoder alone takes 14. An ask after any frame since the screen was judged still is skipped,
+  and a response under 12 ms is counted as `belowFloor`, which should read 0.
 - **The probe reads the helper's stdout continuously**: an unread pipe blocks the helper's writer, and that block
   would read as latency.
-- **Judge the mean difference by its bootstrap interval, n ≥ 100 a kind and arm.** Not p90: the response is the app's
-  time plus the capture wait, and a p90 of the sum does not move by the wait's p90.
+- **Judge the mean difference by its bootstrap interval, n ≥ 100 a kind and arm.** The interval resamples whole
+  blocks: a helper's phase is fixed for its life, so its samples are not independent, and resampling them one by one
+  gave a narrower interval than the blocks support. Not p90: the response is the app's time plus the capture wait,
+  and a p90 of the sum does not move by the wait's p90.
 
-Measured 2026-12-13 (MacBook, Xcode 26.6, iPhone 17 Pro, iOS 26.5, native size, #195), timer-only helper against
-sending from the frame callback: the back button's answer 35.9 → 29.3 ms (−6.6 ms, 95% interval 1.2–12.3), the row
-tap's no measurable difference (interval −16 to +6 ms); the new helper's spread was narrower on both. Two reasons the saving is not the ~15 ms the timer's
-wait averaged: the simulator sometimes draws a change without a frame callback and calls back on the next draw
-(~10 ms later, when the timer may already have caught it), and the hardware encoder takes 14–23 ms (p50 ~22 ms) to
-return a frame at native size, which is now the larger share and is not touched by when the encode starts.
+Measured 2026-12-14 (MacBook, Xcode 26.6, iPhone 17 Pro, iOS 26.5, native size, #195; 16 blocks, ~103 samples a kind
+and arm, `belowFloor` 0), timer-only helper against sending from the frame callback: the back button's answer
+60.3 → 51.1 ms (−9.2 ms, block interval 4.5–13.9), the row tap's 138.9 → 130.4 ms (−8.6 ms, 4.0–13.6); every
+callback block of the back button ran faster than every timer block but the first. The saving is not the whole
+~15 ms the timer's wait averaged: the simulator sometimes draws a change without a frame callback and calls back on
+the next draw (~10 ms later). What remains is mostly the hardware encoder, which takes 14–23 ms (p50 ~22 ms) to return
+a frame at native size whenever the encode starts.
 
 ---
 

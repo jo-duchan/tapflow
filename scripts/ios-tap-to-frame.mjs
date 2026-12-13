@@ -106,6 +106,7 @@ async function stopHelper(h) {
   const exited = new Promise((r) => h.proc.once('exit', r))
   h.proc.kill('SIGTERM')
   await Promise.race([exited, sleep(2000)])
+  if (h.proc.exitCode === null && h.proc.signalCode === null) h.proc.kill('SIGKILL')
   h.log?.end()
 }
 
@@ -144,8 +145,10 @@ async function stimulate(opts, touch, i) {
 }
 
 // Waits for a still screen and returns when the next stimulus may go: H.264 sends nothing on a still screen but
-// a keep-alive every second, so a frame after a gap of 500 ms or more is one, and asking 200-700 ms after it
-// keeps the response clear of the next. JPEG repeats its last frame every 100 ms, so there any frame that
+// a keep-alive every second, so two gaps of 900 ms or more in a row are two keep-alives, and asking 200-700 ms after
+// the last keeps the response clear of the next. One gap is not enough: a lone draw that starts an animation follows
+// a gap too, and a first run that took it for still counted frames already being encoded at the tap (0.3 ms after
+// it, where the encoder alone takes 14 ms). The caller also drops a sample when any frame arrives before the ask. JPEG repeats its last frame every 100 ms, so there any frame that
 // matches the one before it marks the screen still. The 0-33 ms jitter keeps the ask off the 30 fps tick grid,
 // where a fixed delay after a keep-alive would hold the wait at one phase instead of spreading it over a tick.
 async function waitStill(reader, codec, deadlineMs) {
@@ -156,11 +159,11 @@ async function waitStill(reader, codec, deadlineMs) {
     const n = f.length
     if (codec === 'jpeg') {
       if (n >= 4 && f[n - 1].hash === f[n - 2].hash && f[n - 2].hash === f[n - 3].hash) {
-        return nowMs() + rand(0, 33)
+        return { at: nowMs() + rand(0, 33), n }
       }
-    } else if (n >= 2 && f[n - 1].t - f[n - 2].t >= 500) {
+    } else if (n >= 3 && f[n - 1].t - f[n - 2].t >= 900 && f[n - 2].t - f[n - 3].t >= 900) {
       const at = f[n - 1].t + rand(200, 700) + rand(0, 33)
-      if (at > nowMs()) return at
+      if (at > nowMs()) return { at, n }
     }
     await sleep(5)
   }
@@ -186,10 +189,13 @@ async function runBlock(arm, bin, opts, touch, blockNo, counter) {
     while (h.reader.frames.length === 0 && nowMs() - t < 10000) await sleep(10)
     if (h.reader.frames.length === 0) throw new Error(`${arm}: no frame from ${bin} within 10 s`)
     while (samples.length < opts.perBlock) {
-      const at = await waitStill(h.reader, opts.codec, 15000)
-      if (at === null) { samples.push({ arm, block: blockNo, skipped: 'screen never still' }); continue }
-      await sleep(at - nowMs())
+      const still = await waitStill(h.reader, opts.codec, 15000)
+      if (still === null) { samples.push({ arm, block: blockNo, skipped: 'screen never still' }); continue }
+      await sleep(still.at - nowMs())
       const from = h.reader.frames.length
+      // A frame since the screen was judged still means it moved: asking now would time a draw already under way.
+      // A JPEG repeat is the still screen itself and does not count.
+      if (opts.codec !== 'jpeg' && from > still.n) { samples.push({ arm, block: blockNo, skipped: 'moved before the ask' }); continue }
       // Stimuli alternate (dark/light, or the first and second tap point), and the app can answer the two at
       // different times: a switch measured answered one way ~15 ms after the down and the other ~140 ms. So each
       // kind is summarised on its own, and the kind whose answer comes first shows the capture wait cleanest.
@@ -218,15 +224,21 @@ function stats(xs) {
   return { n, mean, sd, p50: q(0.5), p90: q(0.9), min: s[0], max: s[n - 1] }
 }
 
-// 95% bootstrap interval of mean(A) − mean(B): resample each arm with replacement.
+// 95% bootstrap interval of mean(A) − mean(B), resampling whole blocks: the phase between the simulator's draws and
+// the helper's timer is fixed for a helper's life, so samples in one block are not independent, and resampling them
+// one by one gives an interval narrower than the data supports. Takes each arm as an array of blocks (arrays of ms).
 function bootstrapDiff(a, b, rounds = 5000) {
+  const flat = (bs) => bs.flat()
   const mean = (xs) => xs.reduce((x, y) => x + y, 0) / xs.length
-  const pick = (xs) => Array.from(xs, () => xs[Math.floor(Math.random() * xs.length)])
-  const d = Array.from({ length: rounds }, () => mean(pick(a)) - mean(pick(b))).sort((x, y) => x - y)
-  return { diff: mean(a) - mean(b), lo: d[Math.floor(0.025 * rounds)], hi: d[Math.floor(0.975 * rounds)] }
+  const pick = (bs) => Array.from(bs, () => bs[Math.floor(Math.random() * bs.length)])
+  const d = Array.from({ length: rounds }, () => mean(flat(pick(a))) - mean(flat(pick(b)))).sort((x, y) => x - y)
+  return { diff: mean(flat(a)) - mean(flat(b)), lo: d[Math.floor(0.025 * rounds)], hi: d[Math.floor(0.975 * rounds)], blocks: [a.length, b.length] }
 }
 
+// Responses later than this are left out of the summary and counted (`outliers`): a host stall, not the capture wait.
 const OUTLIER_MS = 300
+// The hardware encoder took 14-23 ms to return a native-size frame (iOS 26.5); below this nothing is a response.
+const ENCODER_FLOOR_MS = 12
 
 async function main() {
   const opts = parseArgs(process.argv.slice(2))
@@ -252,11 +264,19 @@ async function main() {
   }
   const kept = (arm, kind) => all
     .filter((s) => s.arm === arm && s.kind === kind && s.ms !== undefined && s.ms <= OUTLIER_MS).map((s) => s.ms)
-  const summary = { opts: { ...opts }, kinds: {}, outliers: all.filter((s) => s.ms > OUTLIER_MS).length, skipped: all.filter((s) => s.skipped).length }
+  const blocksOf = (arm, kind) => [...new Set(all.filter((s) => s.arm === arm).map((s) => s.block))]
+    .map((b) => all.filter((s) => s.arm === arm && s.kind === kind && s.block === b && s.ms !== undefined && s.ms <= OUTLIER_MS).map((s) => s.ms))
+    .filter((xs) => xs.length > 0)
+  const skipped = {}
+  for (const s of all) if (s.skipped) skipped[s.skipped] = (skipped[s.skipped] ?? 0) + 1
+  // A response faster than the encoder can produce one was under way before the stimulus; with the checks above there
+  // should be none, and a count here says the still-screen judgment let one through.
+  const belowFloor = all.filter((s) => s.ms !== undefined && s.ms < ENCODER_FLOOR_MS).length
+  const summary = { opts: { ...opts }, kinds: {}, outliers: all.filter((s) => s.ms > OUTLIER_MS).length, skipped, belowFloor }
   for (const kind of [0, 1]) {
     const k = {}
     for (const arm of new Set(all.map((s) => s.arm))) k[arm] = stats(kept(arm, kind))
-    if (opts.b && kept('A', kind).length && kept('B', kind).length) k.aMinusB = bootstrapDiff(kept('A', kind), kept('B', kind))
+    if (opts.b && blocksOf('A', kind).length && blocksOf('B', kind).length) k.aMinusB = bootstrapDiff(blocksOf('A', kind), blocksOf('B', kind))
     summary.kinds[kind] = k
   }
   process.stdout.write(`${JSON.stringify(summary, null, 2)}\n`)

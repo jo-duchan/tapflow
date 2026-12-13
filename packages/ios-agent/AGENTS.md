@@ -24,7 +24,7 @@ It also takes **one** simulator off the network and puts it back (#607), which o
 
 - Assume macOS only. Throw a clear error on non-macOS environments.
 - Wrap all xcrun/simctl calls in dedicated functions so they can be swapped with mocks in tests.
-- Capture frames via SimulatorKit IOSurface and stream H.264 (default) or JPEG frames as WebSocket binary messages (≤30 fps).
+- Capture frames via SimulatorKit IOSurface and stream H.264 (default) or JPEG frames as WebSocket binary messages (capped near the stream fps: ~31 at the default 30).
 - `connect` only registers devices with the relay — it never boots one. Booting is on-demand via `device:boot` (dashboard / MCP). The `deviceFilter` option (CLI `--device`) narrows which devices are exposed to the relay (parity with android-agent), not a boot target.
 - **`device:ready` means the device is up, not that the boot was accepted.** `simctl boot` returns on
   *initiation* and the device reaches `Booted` seconds later — measured 7.6s on an iPhone 17 Pro / iOS 26.5 —
@@ -395,7 +395,7 @@ cd packages/ios-agent && swiftc src/touch-helper.swift -o bin/touch-helper
 screencapture-helper <fps> <udid|booted> [jpeg|h264] [--panel <w>x<h>]
 ```
 
-Reads the `com.apple.framebuffer.display` port directly via SimulatorKit IOSurface callbacks. The 3rd arg picks the codec (default `jpeg`); `h264` uses VideoToolbox (`VTCompressionSession`, baseline, B-frames off, periodic IDR, BT.709).
+Reads the `com.apple.framebuffer.display` port directly via SimulatorKit IOSurface callbacks. `fps` must be 1–240 (the send interval is 1/fps less 1 ms). The 3rd arg picks the codec (default `jpeg`); `h264` uses VideoToolbox (`VTCompressionSession`, baseline, B-frames off, periodic IDR, BT.709).
 
 Output framing (length-prefixed):
 - **jpeg**: `[4-byte BE len][JPEG bytes] ...`
@@ -706,13 +706,14 @@ keep-alive, does the once-a-second surface walk and boot check, and sends anythi
 **Why** (#195): with the timer alone, a change on a still screen — a tap's response — waited 0–33 ms for the next
 tick, mean ~15 ms. Measured with `scripts/ios-tap-to-frame.mjs` (procedure in
 [`contributing/measurement.md`](../../contributing/measurement.md#tap-to-frame-ios)), sending from the callback took
-6.6 ms off a back-button answer (95% interval 1.2–12.3 ms, n=104 each, iOS 26.5) and narrowed the spread, not the full
-15 ms: the simulator sometimes draws a change with no frame callback and calls back on the next draw, and the hardware
-encoder's own 14–23 ms at native size is now the larger share.
-Cost, same afternoon, 60 s ABAB ×3 with metrics off: helper CPU while scrolling 5.4–8.5% before and 6.0–9.0% after
-(paired differences −2.0 to +0.5 points, inside the noise), 0.3–0.6% on a still screen either way; 30.0 → 30.8 fps
-under continuous motion, the ~31 cap below, with ~3% more bandwidth. Tear-guard retries 8.0% → 9.3% of frames,
-`exhausted` 0 in both: a copy right after a draw races less, one at the interval's end a little more.
+~9 ms off a tap's answer (back button −9.2, a row −8.6; block intervals 4.5–13.9 and 4.0–13.6 ms, ~103 samples each,
+iOS 26.5), not the full 15 ms: the simulator sometimes draws a change with no frame callback and calls back on the next
+draw. The hardware encoder's own 14–23 ms at native size is now the larger share.
+Cost, measured the same night as three AB pairs of 60 s each with metrics off: helper CPU while scrolling 5.4–8.5%
+before and 6.0–9.0% after (paired differences −2.0 to +0.5 points, inside the noise), 0.3–0.6% on a still screen
+either way; 30.0 → 30.8 fps under continuous motion, the ~31 cap below, with ~3% more bandwidth. Tear-guard retries,
+from the tap-to-frame runs' metrics (6000–8100 frames an arm, two runs), 6.0–8.0% of frames before and 6.8–9.3% after,
+`exhausted` 0 in all: a copy right after a draw races less (6 in 2794), one at the interval's end a little more.
 
 Rules that hold it together, each from the design review or a measurement:
 

@@ -46,7 +46,7 @@ do {
     }
 }
 guard positional.count == 2 || positional.count == 3,
-      let fps = Double(positional[0]), fps > 0
+      let fps = Double(positional[0]), fps >= 1, fps <= 240  // the rate limiter's interval is 1/fps less 1 ms
 else {
     fputs("usage: screencapture-helper <fps> <udid> [jpeg|h264] [--panel <w>x<h>]\n", stderr)
     exit(1)
@@ -286,8 +286,8 @@ var srcCopyBuffer: CVPixelBuffer? // reused tear-free snapshot of the live frame
 var srcCopyW = 0, srcCopyH = 0
 var tearRetries = 0               // copies that raced a sim write (seed changed) and were retried
 var tearExhausted = 0             // copies still racing after the retry budget (best-effort frame)
-// The generation the last snapshot holds. A retry copies a draw newer than the seed the timer read (~40% of frames
-// during a scroll), so capture-wait marks this one as sent, not the timer's: marking the older one let that draw's
+// The generation the last snapshot holds. A retry copies a draw newer than the seed read before the copy (~40% of frames
+// during a scroll), so capture-wait marks this one as sent, not the earlier one: marking the older one let that draw's
 // callback open a wait for a frame already sent, which the next change was then charged with (review finding).
 var lastCopiedSeed: UInt32 = 0
 // False when the last copy ran out of retries: its seed was read after the copy, so the pixels may be older than it, and
@@ -602,6 +602,7 @@ func encodeH264(_ surface: IOSurface) -> Bool {
     h264FrameIndex += 1
     // Force an IDR on the first frame, or on demand (relay IDR-on-drop recovery).
     var frameProps: CFDictionary?
+    let hadInitialIDR = didForceInitialIDR
     if !didForceInitialIDR || pendingForceKeyFrame {
         frameProps = [kVTEncodeFrameOptionKey_ForceKeyFrame: true] as CFDictionary
         didForceInitialIDR = true
@@ -611,6 +612,12 @@ func encodeH264(_ surface: IOSurface) -> Bool {
         session, imageBuffer: frameBuffer, presentationTimeStamp: pts,
         duration: CMTime(value: 1, timescale: h264Timescale),
         frameProperties: frameProps, sourceFrameRefcon: nil, infoFlagsOut: nil)
+    // A keyframe asked for and not encoded is still owed: the retry would otherwise go out as a P-frame, and a viewer
+    // that asked for it waits for the periodic IDR (review finding).
+    if status != noErr && frameProps != nil {
+        pendingForceKeyFrame = true
+        didForceInitialIDR = hadInitialIDR
+    }
     return status == noErr
 }
 
@@ -830,7 +837,8 @@ let trySend: (Trigger) -> Void = { trigger in
     lastSeed = lastCopyCoherent ? lastCopiedSeed : 0
     lastSentNs = nowNs
     let immediate = trigger == .frame
-    recordCaptureWait(changed, nowNs, lastCopyCoherent ? lastCopiedSeed : seed, immediate: immediate)
+    // An incoherent copy's frame is sent again (lastSeed = 0 above), and that send is the one capture-wait times.
+    if lastCopyCoherent { recordCaptureWait(changed, nowNs, lastCopiedSeed, immediate: immediate) }
     if logTearStats {
         if immediate {
             immediateFrames += 1
