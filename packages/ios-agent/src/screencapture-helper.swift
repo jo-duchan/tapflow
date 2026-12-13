@@ -733,9 +733,12 @@ func recordCaptureWait(_ changed: Bool, _ nowNs: UInt64, _ seed: UInt32) {
     // change already sent, which the next changed frame would then be charged with.
     lastObservedSeed = seed
     firstUnsentArrivalNs = 0
-    if captureWaitN >= 150 {
+    // Counting unobserved frames toward the window keeps the line coming on a runtime whose callbacks never land
+    // before an encode, where n alone would never reach 150 and the line would go quiet.
+    if captureWaitN + captureWaitUnobserved >= 150 {
+        let avg = captureWaitN > 0 ? captureWaitSumMs / Double(captureWaitN) : 0
         fputs(String(format: "info: capture-wait avg=%.1fms max=%.1fms n=%d unobserved=%d\n",
-                     captureWaitSumMs / Double(captureWaitN), captureWaitMax, captureWaitN, captureWaitUnobserved), stderr)
+                     avg, captureWaitMax, captureWaitN, captureWaitUnobserved), stderr)
         captureWaitSumMs = 0; captureWaitMax = 0; captureWaitN = 0; captureWaitUnobserved = 0
     }
 }
@@ -816,7 +819,11 @@ timer.setEventHandler {
             fputs("info: device \(targetUDID) is no longer booted — ending the stream\n", stderr)
             exit(0)
         }
+        let pendingBeforeWalk = firstUnsentArrivalNs
         updateLatestSurface()
+        // A change this walk is first to see is about to be encoded, so the stamp it just took would time a wait of
+        // microseconds. Unstamped, capture-wait counts that frame as unobserved, which is what it was (review finding).
+        if pendingBeforeWalk == 0 { firstUnsentArrivalNs = 0 }
     }
     // Taken after the walk: a walk that meets an unseen seed stamps its arrival now, and an earlier `nowNs` would make
     // capture-wait's unsigned subtraction negative, which traps (review finding).
