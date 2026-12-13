@@ -286,6 +286,10 @@ var srcCopyBuffer: CVPixelBuffer? // reused tear-free snapshot of the live frame
 var srcCopyW = 0, srcCopyH = 0
 var tearRetries = 0               // copies that raced a sim write (seed changed) and were retried
 var tearExhausted = 0             // copies still racing after the retry budget (best-effort frame)
+// The generation the last snapshot holds. A retry copies a draw newer than the seed the timer read (~40% of frames
+// during a scroll), so capture-wait marks this one as sent, not the timer's: marking the older one let that draw's
+// callback open a wait for a frame already sent, which the next change was then charged with (review finding).
+var lastCopiedSeed: UInt32 = 0
 let logTearStats = ProcessInfo.processInfo.environment["TAPFLOW_STREAM_METRICS"] == "1"
 var h264FrameIndex: Int64 = 0
 var didForceInitialIDR = false
@@ -523,10 +527,10 @@ func copySurfaceStable(_ surface: IOSurface) -> CVPixelBuffer? {
         for attempt in 0...3 {
             let seed0 = IOSurfaceGetSeed(surface)
             guard gpu.copy(surface, into: dst) else { copied = false; break }
-            if IOSurfaceGetSeed(surface) == seed0 { return dst }  // no write during the copy → coherent
+            if IOSurfaceGetSeed(surface) == seed0 { lastCopiedSeed = seed0; return dst }  // no write during the copy → coherent
             if attempt < 3 { tearRetries += 1 } else { tearExhausted += 1 }
         }
-        if copied { return dst }  // best-effort, as below
+        if copied { lastCopiedSeed = IOSurfaceGetSeed(surface); return dst }  // best-effort, as below
         if gpuFailuresLogged.insert(gpu.lastFailure).inserted {
             fputs("info: GPU copy not used (\(gpu.lastFailure)) — copying on the CPU\n", stderr)
         }
@@ -546,9 +550,10 @@ func copySurfaceStable(_ surface: IOSurface) -> CVPixelBuffer? {
             memcpy(dstBase + row * dstStride, srcBase + row * srcStride, rowBytes)
         }
         IOSurfaceUnlock(surface, .readOnly, nil)
-        if IOSurfaceGetSeed(surface) == seed0 { return dst }  // no write during the copy → coherent
+        if IOSurfaceGetSeed(surface) == seed0 { lastCopiedSeed = seed0; return dst }  // no write during the copy → coherent
         if attempt < 3 { tearRetries += 1 } else { tearExhausted += 1 }  // racing; retry or give up
     }
+    lastCopiedSeed = IOSurfaceGetSeed(surface)  // a torn frame holds part of the newest draw
     return dst  // best-effort: a (possibly torn) frame beats a frozen stream
 }
 
@@ -841,8 +846,9 @@ timer.setEventHandler {
         let changed = seed != lastSeed
         lastSeed = seed
         lastSentNs = nowNs
+        lastCopiedSeed = seed  // what capture-wait marks as sent if the encode returns before its copy
         encodeH264(surf)  // firstFrameSent is set in the compression output callback
-        recordCaptureWait(changed, nowNs, seed)
+        recordCaptureWait(changed, nowNs, lastCopiedSeed)
         // tear-guard stats (TAPFLOW_STREAM_METRICS=1): retries climb during scroll, flat when static.
         if logTearStats && h264FrameIndex % 150 == 0 {
             fputs("info: tear-guard retries=\(tearRetries) exhausted=\(tearExhausted) frames=\(h264FrameIndex)\n", stderr)
@@ -854,12 +860,13 @@ timer.setEventHandler {
         let elapsedMs = Double(nowNs - lastSentNs) / 1_000_000
         if seed == lastSeed && elapsedMs < 100 { return }
         let changed = seed != lastSeed
+        lastCopiedSeed = seed
         guard let jpeg = encodeJPEG(surf) else { return }
         lastSeed = seed
         lastSentNs = nowNs
         firstFrameSent = true
         writeFrame(jpeg)
-        recordCaptureWait(changed, nowNs, seed)
+        recordCaptureWait(changed, nowNs, lastCopiedSeed)
     }
 }
 timer.resume()
