@@ -379,6 +379,47 @@ describe('XCUITreeReader', () => {
       reader.stop()
     })
 
+    it('throws PlatformError when a live Application carries a positive frame but has no Window', async () => {
+      // Unlabeled framed Application with no Window produces { elements: [], aspect: 2 } from the parser's
+      // largest-frame fallback; the reader must require a positive-size Window separately from `aspect`.
+      const appLine = 'Application, 0x1, {{0.0, 0.0}, {400.0, 800.0}}, pid: 73331'
+      respondWith([
+        `Attributes: ${appLine}`,
+        'Element subtree:',
+        ` →${appLine}`,
+        'Path to element:',
+        ` →${appLine}`,
+        'Query chain:',
+        " →Find: Application 'com.app.windowless'",
+        '  Output: {',
+        `    ${appLine}`,
+        '  }',
+      ].join('\n'))
+      const reader = new XCUITreeReader(setup())
+      await expect(reader.read('udid-A', 'com.app.windowless')).rejects.toThrow(/not readable yet/)
+      reader.stop()
+    })
+
+    it('throws PlatformError when a framed live Application only has a zero-size Window', async () => {
+      const appLine = 'Application, 0x1, {{0.0, 0.0}, {400.0, 800.0}}, pid: 73331'
+      respondWith([
+        `Attributes: ${appLine}`,
+        'Element subtree:',
+        ` →${appLine}`,
+        '    Window (Main), 0x2, {{0.0, 0.0}, {0.0, 0.0}}',
+        'Path to element:',
+        ` →${appLine}`,
+        'Query chain:',
+        " →Find: Application 'com.app.zero-window'",
+        '  Output: {',
+        `    ${appLine}`,
+        '  }',
+      ].join('\n'))
+      const reader = new XCUITreeReader(setup())
+      await expect(reader.read('udid-A', 'com.app.zero-window')).rejects.toThrow(PlatformError)
+      reader.stop()
+    })
+
     it('throws PlatformError when Query chain Output is empty', async () => {
       respondWith(treeFor('com.app.missing', { pid: 73331, outputLines: [] }))
       const reader = new XCUITreeReader(setup())
@@ -447,6 +488,46 @@ describe('XCUITreeReader', () => {
         '    Window (Main), 0x2, {{0.0, 0.0}, {100.0, 200.0}}',
         'Query chain:',
         " →Find: Application 'com.app'",
+        '  Output: {',
+        "    Application, 0x1, pid: 42, label: 'App'",
+        '  }',
+      ].join('\n')],
+      ['truncated right after Find: Application', [
+        "Attributes: Application, 0x1, pid: 10, label: 'App'",
+        'Element subtree:',
+        " →Application, 0x1, pid: 10, label: 'App'",
+        '    Window (Main), 0x2, {{0.0, 0.0}, {100.0, 200.0}}',
+        'Query chain:',
+        " →Find: Application 'com.app'",
+      ].join('\n')],
+      ['malformed unclosed inline Output', [
+        "Attributes: Application, 0x1, pid: 10, label: 'App'",
+        'Element subtree:',
+        " →Application, 0x1, pid: 10, label: 'App'",
+        '    Window (Main), 0x2, {{0.0, 0.0}, {100.0, 200.0}}',
+        'Query chain:',
+        " →Find: Application 'com.app'",
+        '  Output: { Application, 0x1, pid: 10',
+      ].join('\n')],
+      ['inline non-Application Output', [
+        "Attributes: Application, 0x1, pid: 10, label: 'App'",
+        'Element subtree:',
+        " →Application, 0x1, pid: 10, label: 'App'",
+        '    Window (Main), 0x2, {{0.0, 0.0}, {100.0, 200.0}}',
+        'Query chain:',
+        " →Find: Application 'com.app'",
+        '  Output: { Window (Main), 0x2, {{0.0, 0.0}, {100.0, 200.0}} }',
+      ].join('\n')],
+      ['multiline non-Application Output', [
+        "Attributes: Application, 0x1, pid: 10, label: 'App'",
+        'Element subtree:',
+        " →Application, 0x1, pid: 10, label: 'App'",
+        '    Window (Main), 0x2, {{0.0, 0.0}, {100.0, 200.0}}',
+        'Query chain:',
+        " →Find: Application 'com.app'",
+        '  Output: {',
+        '    Window (Main), 0x2, {{0.0, 0.0}, {100.0, 200.0}}',
+        '  }',
       ].join('\n')],
     ])('throws PlatformError for malformed response: %s', async (_, body) => {
       respondWith(body)

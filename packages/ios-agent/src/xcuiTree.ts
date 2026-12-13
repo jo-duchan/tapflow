@@ -161,10 +161,10 @@ export type TreeBodyRejection =
  * split off) describes a running instance of `bundleId`, not garbage, a stopped/not-found app (`pid: 0` or empty
  * `Output: {}`), a truncated response, or a different app's tree (#432).
  *
- * Returns `null` when the header, root `Application` pid, and `Query chain:` all check out, or the reason it failed.
- * Callers also verify a usable screen frame basis (`aspect !== undefined` from `parseTreeTextWithAspect`) so a
- * genuinely empty screen (a visible `Window` with no accessible controls) returns `[]`, while a starting or
- * backgrounded process with no window is still rejected.
+ * Returns `null` when the header, root `Application` pid, and `Query chain:` (including a complete `Output:` with a
+ * recognized live `Application`) all check out, or the reason it failed. Callers also check `hasPositiveWindow` from
+ * `parseTreeTextWithAspect` so a genuinely empty screen (a visible `Window` with no accessible controls) returns `[]`,
+ * while a starting or backgrounded process with no window is still rejected even if another node carries a frame.
  */
 export function validateTreeBody(body: string, bundleId: string): TreeBodyRejection | null {
   const lines = body.split(/\r?\n/)
@@ -207,38 +207,45 @@ export function validateTreeBody(body: string, bundleId: string): TreeBodyReject
   const actualBundleId = queryMatch[1]!
   if (actualBundleId !== bundleId) return { kind: 'wrong-app', actualBundleId }
 
-  // If `Output: { ... }` follows `Find:`, verify it did not resolve to an empty set or a `pid: 0` stub.
+  // Require a complete `Output: { ... }` following `Find:` with a recognized live `Application` (`pid > 0`),
+  // rejecting truncated responses, malformed inline `Output:`, non-Application outputs, and `pid: 0` / empty sets.
+  let outputIdx = -1
   for (let i = findIdx + 1; i < lines.length; i++) {
-    const trimmed = lines[i]!.trim()
-    if (!trimmed) continue
-    const inlineOutput = /^Output:\s*\{(.*)\}$/.exec(trimmed)
-    if (inlineOutput) {
-      const inner = inlineOutput[1]!.trim()
-      if (!inner) return { kind: 'not-running' }
-      const outPid = OUTPUT_APP_PID_RE.exec(inner)
-      if (outPid && Number(outPid[1]) <= 0) return { kind: 'not-running' }
+    if (lines[i]!.trim()) {
+      outputIdx = i
       break
     }
-    if (/^Output:\s*\{$/.test(trimmed)) {
-      const outLines: string[] = []
-      let closed = false
-      for (let j = i + 1; j < lines.length; j++) {
-        const inner = lines[j]!.trim()
-        if (inner === '}') {
-          closed = true
-          break
-        }
-        if (inner) outLines.push(inner)
+  }
+  if (outputIdx < 0) return { kind: 'malformed' }
+
+  const outputLine = lines[outputIdx]!.trim()
+  const inlineOutput = /^Output:\s*\{(.*)\}$/.exec(outputLine)
+  if (inlineOutput) {
+    const inner = inlineOutput[1]!.trim()
+    if (!inner) return { kind: 'not-running' }
+    const outPid = OUTPUT_APP_PID_RE.exec(inner)
+    if (!outPid) return { kind: 'malformed' }
+    if (Number(outPid[1]) <= 0) return { kind: 'not-running' }
+  } else if (/^Output:\s*\{$/.test(outputLine)) {
+    const outLines: string[] = []
+    let closed = false
+    for (let j = outputIdx + 1; j < lines.length; j++) {
+      const inner = lines[j]!.trim()
+      if (inner === '}') {
+        closed = true
+        break
       }
-      if (!closed) return { kind: 'malformed' }
-      if (outLines.length === 0) return { kind: 'not-running' }
-      if (outLines.some((l) => {
-        const outPid = OUTPUT_APP_PID_RE.exec(l)
-        return outPid !== null && Number(outPid[1]) <= 0
-      })) return { kind: 'not-running' }
-      break
+      if (inner) outLines.push(inner)
     }
-    break
+    if (!closed) return { kind: 'malformed' }
+    if (outLines.length === 0) return { kind: 'not-running' }
+    for (const l of outLines) {
+      const outPid = OUTPUT_APP_PID_RE.exec(l)
+      if (!outPid) return { kind: 'malformed' }
+      if (Number(outPid[1]) <= 0) return { kind: 'not-running' }
+    }
+  } else {
+    return { kind: 'malformed' }
   }
 
   // Root Application must belong to a live process (`pid > 0`); XCTest reports `pid: 0` when the app is not running.
@@ -252,9 +259,10 @@ export function parseTreeText(text: string): UIElement[] {
   return parseTreeTextWithAspect(text).elements
 }
 
-/** The tree's elements, and the height ÷ width of the frame they were divided by (`UiTreeResponse.aspect`): the app's
- *  window, in its own upright interface, so no turn applies. */
-export function parseTreeTextWithAspect(text: string): { elements: UIElement[]; aspect?: number } {
+/** The tree's elements, the height ÷ width of the frame they were divided by (`UiTreeResponse.aspect`: the app's
+ *  window, in its own upright interface, so no turn applies — or the largest framed node when no positive-size
+ *  `Window` exists), and whether a positive-size `Window` was found (`hasPositiveWindow`). */
+export function parseTreeTextWithAspect(text: string): { elements: UIElement[]; aspect?: number; hasPositiveWindow: boolean } {
   const lines = text.split(/\r?\n/)
   const startIdx = lines.findIndex((l) => l.trim() === 'Element subtree:')
   const bodyLines = startIdx >= 0 ? lines.slice(startIdx + 1) : lines
@@ -271,12 +279,13 @@ export function parseTreeTextWithAspect(text: string): { elements: UIElement[]; 
   // Screen size = the first positive-size Window frame (normalization basis, same coordinate
   // space as the tap path). Fall back to the largest frame if no positive-size Window is found.
   const windowFrame = raw.find((n) => n.type.startsWith('Window') && n.frame && n.frame.width > 0 && n.frame.height > 0)?.frame
+  const hasPositiveWindow = windowFrame !== undefined
   const basis = windowFrame ?? raw.reduce<RawNode['frame']>((max, n) => {
     if (!n.frame) return max
     const area = n.frame.width * n.frame.height
     return !max || area > max.width * max.height ? n.frame : max
   }, undefined)
-  if (!basis || basis.width <= 0 || basis.height <= 0) return { elements: [] }
+  if (!basis || basis.width <= 0 || basis.height <= 0) return { elements: [], hasPositiveWindow: false }
 
   const elements: UIElement[] = []
   for (const node of raw) {
@@ -311,5 +320,5 @@ export function parseTreeTextWithAspect(text: string): { elements: UIElement[]; 
     if (node.selected) element.selected = true
     elements.push(element)
   }
-  return { elements, aspect: basis.height / basis.width }
+  return { elements, aspect: basis.height / basis.width, hasPositiveWindow }
 }

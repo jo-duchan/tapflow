@@ -270,7 +270,30 @@ describe('parseTreeTextWithAspect', () => {
   it('is the largest frame\'s with no window, the basis the frames were divided by', () => {
     const read = parseTreeTextWithAspect(tree("    Other, 0x2, {{0.0, 0.0}, {820.0, 1180.0}}, label: 'root'", button))
     expect(read.aspect).toBeCloseTo(1180 / 820, 4)
+    expect(read.hasPositiveWindow).toBe(false)
     expect(read.elements).toEqual(parseTreeText(tree("    Other, 0x2, {{0.0, 0.0}, {820.0, 1180.0}}, label: 'root'", button)))
+  })
+
+  it('tracks positive-size Window separately from largest-frame aspect fallback', () => {
+    const framedAppOnly = parseTreeTextWithAspect(tree(' →Application, 0x1, {{0.0, 0.0}, {400.0, 800.0}}, pid: 73331'))
+    expect(framedAppOnly.elements).toEqual([])
+    expect(framedAppOnly.aspect).toBeCloseTo(2, 4)
+    expect(framedAppOnly.hasPositiveWindow).toBe(false)
+
+    const zeroWindowOnly = parseTreeTextWithAspect(tree(
+      ' →Application, 0x1, {{0.0, 0.0}, {400.0, 800.0}}, pid: 73331',
+      '    Window (Main), 0x2, {{0.0, 0.0}, {0.0, 0.0}}',
+    ))
+    expect(zeroWindowOnly.aspect).toBeCloseTo(2, 4)
+    expect(zeroWindowOnly.hasPositiveWindow).toBe(false)
+
+    const emptyWindow = parseTreeTextWithAspect(tree(
+      ' →Application, 0x1, pid: 73331',
+      '    Window (Main), 0x2, {{0.0, 0.0}, {402.0, 874.0}}',
+    ))
+    expect(emptyWindow.elements).toEqual([])
+    expect(emptyWindow.aspect).toBeCloseTo(874 / 402, 4)
+    expect(emptyWindow.hasPositiveWindow).toBe(true)
   })
 
   it('skips a zero-size auxiliary Window in favor of a subsequent positive-size Window', () => {
@@ -280,6 +303,7 @@ describe('parseTreeTextWithAspect', () => {
       button,
     ))
     expect(read.aspect).toBeCloseTo(852 / 393, 4)
+    expect(read.hasPositiveWindow).toBe(true)
     expect(read.elements).toHaveLength(1)
   })
 })
@@ -337,7 +361,7 @@ describe('validateTreeBody', () => {
     })
   })
 
-  it('rejects inline empty Output, Output with pid 0 (with or without pointer), and unclosed Output', () => {
+  it('accepts inline live Output and rejects empty, pid 0, truncated, malformed, and non-Application Output', () => {
     const base = [
       "Attributes: Application, 0x1, pid: 10, label: 'App'",
       'Element subtree:',
@@ -346,10 +370,33 @@ describe('validateTreeBody', () => {
       'Query chain:',
       " →Find: Application 'com.app'",
     ]
+    // Complete inline live Output is accepted.
+    expect(validateTreeBody([...base, "  Output: { Application, 0x1, pid: 10, label: 'App' }"].join('\n'), 'com.app')).toBeNull()
+    expect(validateTreeBody([...base, '  Output: { Application, pid: 10 }'].join('\n'), 'com.app')).toBeNull()
+
+    // Empty / pid 0 Outputs report not-running.
     expect(validateTreeBody([...base, '  Output: {}'].join('\n'), 'com.app')).toEqual({ kind: 'not-running' })
+    expect(validateTreeBody([...base, '  Output: {', '  }'].join('\n'), 'com.app')).toEqual({ kind: 'not-running' })
     expect(validateTreeBody([...base, '  Output: { Application, pid: 0 }'].join('\n'), 'com.app')).toEqual({ kind: 'not-running' })
     expect(validateTreeBody([...base, '  Output: {', '    Application, pid: 0', '  }'].join('\n'), 'com.app')).toEqual({ kind: 'not-running' })
+    expect(validateTreeBody([...base, '  Output: {', "    Application, 0x1, pid: 10, label: 'App'", '    Application, pid: 0', '  }'].join('\n'), 'com.app')).toEqual({ kind: 'not-running' })
+
+    // Truncated right after Find: Application (EOF or blank lines only) must fail as malformed.
+    expect(validateTreeBody(base.join('\n'), 'com.app')).toEqual({ kind: 'malformed' })
+    expect(validateTreeBody([...base, '', '   '].join('\n'), 'com.app')).toEqual({ kind: 'malformed' })
+
+    // Malformed / unclosed inline or multiline Output, or missing Output line, must fail as malformed.
+    expect(validateTreeBody([...base, '  Output: { Application, 0x1, pid: 10'].join('\n'), 'com.app')).toEqual({ kind: 'malformed' })
+    expect(validateTreeBody([...base, '  Output: { Application, 0x1, pid: 10 } trailing'].join('\n'), 'com.app')).toEqual({ kind: 'malformed' })
+    expect(validateTreeBody([...base, '  Output: garbage'].join('\n'), 'com.app')).toEqual({ kind: 'malformed' })
+    expect(validateTreeBody([...base, '  →Find: Descendants matching type Window'].join('\n'), 'com.app')).toEqual({ kind: 'malformed' })
     expect(validateTreeBody([...base, '  Output: {', '    Application, 0x1, pid: 10'].join('\n'), 'com.app')).toEqual({ kind: 'malformed' })
+
+    // Non-Application or missing-pid Output (inline or multiline) must fail as malformed.
+    expect(validateTreeBody([...base, '  Output: { Window (Main), 0x2, {{0.0, 0.0}, {400.0, 800.0}} }'].join('\n'), 'com.app')).toEqual({ kind: 'malformed' })
+    expect(validateTreeBody([...base, '  Output: {', '    Window (Main), 0x2, {{0.0, 0.0}, {400.0, 800.0}}', '  }'].join('\n'), 'com.app')).toEqual({ kind: 'malformed' })
+    expect(validateTreeBody([...base, "  Output: { Application, 0x1, label: 'Spoof, pid: 42' }"].join('\n'), 'com.app')).toEqual({ kind: 'malformed' })
+    expect(validateTreeBody([...base, '  Output: {', "    Application, 0x1, pid: 10, label: 'App'", '    Window (Main), 0x2, {{0.0, 0.0}, {400.0, 800.0}}', '  }'].join('\n'), 'com.app')).toEqual({ kind: 'malformed' })
   })
 
   it('rejects a Query chain whose root step is not Find: Application', () => {
