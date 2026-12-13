@@ -172,7 +172,9 @@ describe('Edit, the checks tapflow added', () => {
       pick(1)
       fireEvent.click(goneChip())
       expect(lit()).toHaveLength(0)
-      expect(screen.getByText('Not found on this screen.')).toBeInTheDocument()
+      // Not "not found": the tree may hold it, the picture cannot place it (CodeRabbit on #1437).
+      expect(screen.getByText('The app was turned here, so this picture cannot show where it is.')).toBeInTheDocument()
+      expect(screen.queryByText('Not found on this screen.')).toBeNull()
     })
 
     // Live check of bundle ③: a status label with an id whose text the tap changed left both chips pressed.
@@ -271,9 +273,21 @@ describe('Edit, the checks tapflow added', () => {
     pick(1)
     fireEvent.click(within(row(1)).getByRole('button', { name: /^Show “Delete”/ }))
     expect(rings()).toEqual(['10%,30%', '10%,60%'])
-    const dims = document.querySelectorAll('[data-lit-dim] path')
-    expect(dims).toHaveLength(1)
-    expect(dims[0]!.getAttribute('d')!.match(/M/g)).toHaveLength(3)
+    expect(document.querySelectorAll('[data-lit-dim] > rect')).toHaveLength(1)
+    expect(document.querySelectorAll('[data-lit-dim] [data-lit-hole]')).toHaveLength(2)
+  })
+
+  // CodeRabbit on #1437: holes in one path that overlap fill again. The dim is masked by every element instead.
+  it('keeps overlapping shown elements clear: the dim is masked, not cut by holes that cancel', () => {
+    const frame = { x: 0.1, y: 0.3, width: 0.3, height: 0.05 }
+    const state = reduce(editOf({ appear: [{ text: 'Delete' }] }), { type: 'step-after', index: 1, after: { tree: [el('Delete', { role: 'button', frame }), el('Delete', { frame })], screenshot: 'blob:after' } })
+    render(<Harness from={state} />)
+    pick(1)
+    fireEvent.click(within(row(1)).getByRole('button', { name: /^Show “Delete”/ }))
+    const dim = document.querySelector('[data-lit-dim] > rect')!
+    const mask = document.querySelector('[data-lit-dim] mask')!
+    expect(dim.getAttribute('mask')).toBe(`url(#${mask.id})`)
+    expect([...mask.querySelectorAll('rect')].map((r) => r.getAttribute('fill'))).toEqual(['white', 'black', 'black'])
   })
 
   // Live check of bundle ③: the shown element and a picked one were ringed at once.

@@ -865,7 +865,8 @@ export function EditScreen({ state, dispatch, flow, renameCheck, onVerify, onBac
                     ? <StepPicture src={state.screenshots[selected]!} step={steps[selected]!} lit={view === 'at' ? atLit : undefined} />
                     : <div aria-hidden className="aspect-[9/19] h-full max-h-[var(--picture-tap)] rounded-lg border bg-muted" />}
                   {view === 'at' && shown && atLit?.length === 0
-                    ? <p className="text-xs text-muted-foreground">{copy.shownNotFound}</p>
+                    // A turned app's tree may hold it, but not where the picture shows it (CodeRabbit on #1437).
+                    ? <p className="text-xs text-muted-foreground">{turned(steps[selected]?.interfaceTurn) ? copy.shownTurned : copy.shownNotFound}</p>
                     : after && <p className="text-xs text-muted-foreground">{copy.atHint}</p>}
                 </TabsContent>
                 {after && (
@@ -1188,15 +1189,20 @@ const FOCUS = 'focus-visible:outline focus-visible:outline-2 focus-visible:outli
  *  that is not clipped, so an element at the screen's edge keeps its whole ring. The element need not be one a person can
  *  pick: a check can name a large area with no label (a zoom surface). */
 function LitLayer({ elements }: { elements: readonly UIElement[] }) {
+  const mask = `lit-${useId().replace(/[^a-zA-Z0-9_-]/g, '')}`
   if (elements.length === 0) return null
   const place = (e: UIElement) => ({ left: `${e.frame.x * 100}%`, top: `${e.frame.y * 100}%`, width: `${e.frame.width * 100}%`, height: `${e.frame.height * 100}%` })
   return (
     <>
-      {/* One dim with a hole per element, not a shadow per element: with two matches, each shadow covered the other one.
-          Holes wound against the outline, so overlapping ones stay open under the default fill rule. */}
+      {/* One dim with the elements masked out, not a shadow per element: with two matches, each shadow covered the other.
+          A mask rather than holes in one path: two holes that overlap (a button and its text, one frame) fill again under
+          either fill rule (CodeRabbit on #1437). */}
       <svg aria-hidden data-lit-dim viewBox="0 0 1 1" preserveAspectRatio="none" className="pointer-events-none absolute inset-0 h-full w-full overflow-hidden rounded-[inherit]">
-        <path style={{ fill: 'hsl(var(--background) / 0.55)' }}
-          d={`M0 0H1V1H0Z ${elements.map(({ frame: f }) => `M${f.x} ${f.y}v${f.height}h${f.width}v${-f.height}Z`).join(' ')}`} />
+        <mask id={mask} maskUnits="userSpaceOnUse" x="0" y="0" width="1" height="1">
+          <rect width="1" height="1" fill="white" />
+          {elements.map(({ frame: f }, i) => <rect key={i} data-lit-hole x={f.x} y={f.y} width={f.width} height={f.height} fill="black" />)}
+        </mask>
+        <rect width="1" height="1" mask={`url(#${mask})`} style={{ fill: 'hsl(var(--background) / 0.55)' }} />
       </svg>
       <div aria-hidden data-lit-rings className="pointer-events-none absolute inset-0 z-10">
         {elements.map((e, i) => <div key={i} data-lit className={cn('absolute rounded-sm', RING)} style={place(e)} />)}
@@ -1209,8 +1215,10 @@ const PRESSED = 'ring-2 ring-ring ring-offset-2 ring-offset-background'
 
 /** The elements of `tree` a chip names, with the state a check requires; none where the tree is a turned app's, which is
  *  not the picture's. */
+const turned = (turn: number | undefined): boolean => turn !== undefined && turn !== 0
+
 function shownOn(tree: readonly UIElement[] | undefined, turn: number | undefined, shown: Shown): UIElement[] {
-  if (!tree || (turn !== undefined && turn !== 0)) return []
+  if (!tree || turned(turn)) return []
   return matchSelector([...tree], shown).filter((e) => (shown.checked === undefined || (e.checked === true) === shown.checked)
     && (shown.selected === undefined || (e.selected === true) === shown.selected))
 }

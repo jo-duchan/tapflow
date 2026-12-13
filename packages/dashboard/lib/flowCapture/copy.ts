@@ -204,6 +204,7 @@ export const copy = {
   showCheck: (name: string) => `Show ${name} on the screen after this tap, added by tapflow`,
   showGoneCheck: (name: string) => `Show ${name} on the screen before this tap, where it still was, added by tapflow`,
   shownNotFound: 'Not found on this screen.',
+  shownTurned: 'The app was turned here, so this picture cannot show where it is.',
   removeCheck: (kind: 'appear' | 'gone', name: string) => `Remove the check that ${name} ${kind === 'appear' ? 'shows' : 'is gone'}`,
   restoreChecks: (n: number) => `Restore ${n} removed check${n === 1 ? '' : 's'}`,
   checksAbout: 'Blue: added by tapflow from what this tap changed. Remove any that change by themselves, like a status. Verify keeps only what it sees too.',
