@@ -676,13 +676,16 @@ let captureQueue = DispatchQueue(label: "com.tapflow.capture", qos: .userInterac
 var latestSurface: IOSurface?
 var callbackBlocks: [AnyObject] = []  // retain ObjC blocks
 
-// capture-wait (#195): time a changed surface sat before the timer encoded it. Both
-// updateLatestSurface and the timer run on the serial captureQueue, so these are lock-free.
+// capture-wait (#195): time a changed surface sat before the timer encoded it, from the FIRST change not yet
+// encoded. Timing from the latest change instead read ~4.5 ms under continuous motion, where every change restarts
+// the clock, while a tap on a still screen waits 0-33 ms for the next tick (mean ~15 ms, measured 2026-12-13).
+// Both updateLatestSurface and the timer run on the serial captureQueue, so these are lock-free.
 var lastObservedSeed: UInt32 = 0
-var latestSeedArrivalNs: UInt64 = 0
+var firstUnsentArrivalNs: UInt64 = 0  // 0 = no change waiting to be encoded
 var captureWaitSumMs = 0.0
 var captureWaitMax = 0.0
 var captureWaitN = 0
+var captureWaitUnobserved = 0  // changed frames encoded before any callback saw the change; not in avg/max
 
 // Read and written on captureQueue only.
 var selectedPanel: (Int, Int)? = initialPanel
@@ -707,21 +710,33 @@ func updateLatestSurface() {
     if let best {
         latestSurface = best
         let s = IOSurfaceGetSeed(best)
-        if s != lastObservedSeed { lastObservedSeed = s; latestSeedArrivalNs = DispatchTime.now().uptimeNanoseconds }
+        if s != lastObservedSeed {
+            lastObservedSeed = s
+            if firstUnsentArrivalNs == 0 { firstUnsentArrivalNs = DispatchTime.now().uptimeNanoseconds }
+        }
     }
 }
 
 // Accumulate capture-wait for a freshly-changed frame; emit avg/max each 150-sample window.
 // Excludes keep-alive / forced-keyframe re-sends (changed == false) — those aren't new captures.
-func recordCaptureWait(_ changed: Bool, _ nowNs: UInt64) {
-    guard logTearStats, changed, latestSeedArrivalNs != 0, nowNs >= latestSeedArrivalNs else { return }
-    captureWaitSumMs += Double(nowNs - latestSeedArrivalNs) / 1_000_000
-    captureWaitMax = max(captureWaitMax, Double(nowNs - latestSeedArrivalNs) / 1_000_000)
-    captureWaitN += 1
+func recordCaptureWait(_ changed: Bool, _ nowNs: UInt64, _ seed: UInt32) {
+    guard logTearStats, changed else { return }
+    if firstUnsentArrivalNs != 0, nowNs >= firstUnsentArrivalNs {
+        let waitMs = Double(nowNs - firstUnsentArrivalNs) / 1_000_000
+        captureWaitSumMs += waitMs
+        captureWaitMax = max(captureWaitMax, waitMs)
+        captureWaitN += 1
+    } else {
+        captureWaitUnobserved += 1
+    }
+    // The encoded seed counts as observed: a frame callback that lands after this encode must not open a wait for a
+    // change already sent, which the next changed frame would then be charged with.
+    lastObservedSeed = seed
+    firstUnsentArrivalNs = 0
     if captureWaitN >= 150 {
-        fputs(String(format: "info: capture-wait avg=%.1fms max=%.1fms n=%d\n",
-                     captureWaitSumMs / Double(captureWaitN), captureWaitMax, captureWaitN), stderr)
-        captureWaitSumMs = 0; captureWaitMax = 0; captureWaitN = 0
+        fputs(String(format: "info: capture-wait avg=%.1fms max=%.1fms n=%d unobserved=%d\n",
+                     captureWaitSumMs / Double(captureWaitN), captureWaitMax, captureWaitN, captureWaitUnobserved), stderr)
+        captureWaitSumMs = 0; captureWaitMax = 0; captureWaitN = 0; captureWaitUnobserved = 0
     }
 }
 
@@ -740,7 +755,10 @@ let regSel = NSSelectorFromString(
 func noteFrameArrival() {
     guard logTearStats, let surf = latestSurface else { return }
     let s = IOSurfaceGetSeed(surf)
-    if s != lastObservedSeed { lastObservedSeed = s; latestSeedArrivalNs = DispatchTime.now().uptimeNanoseconds }
+    if s != lastObservedSeed {
+        lastObservedSeed = s
+        if firstUnsentArrivalNs == 0 { firstUnsentArrivalNs = DispatchTime.now().uptimeNanoseconds }
+    }
 }
 
 for desc in descriptors where desc.responds(to: regSel) {
@@ -817,7 +835,7 @@ timer.setEventHandler {
         lastSeed = seed
         lastSentNs = nowNs
         encodeH264(surf)  // firstFrameSent is set in the compression output callback
-        recordCaptureWait(changed, nowNs)
+        recordCaptureWait(changed, nowNs, seed)
         // tear-guard stats (TAPFLOW_STREAM_METRICS=1): retries climb during scroll, flat when static.
         if logTearStats && h264FrameIndex % 150 == 0 {
             fputs("info: tear-guard retries=\(tearRetries) exhausted=\(tearExhausted) frames=\(h264FrameIndex)\n", stderr)
@@ -834,7 +852,7 @@ timer.setEventHandler {
         lastSentNs = nowNs
         firstFrameSent = true
         writeFrame(jpeg)
-        recordCaptureWait(changed, nowNs)
+        recordCaptureWait(changed, nowNs, seed)
     }
 }
 timer.resume()
