@@ -426,7 +426,7 @@ func scaleToTarget(_ src: CVPixelBuffer) -> CVPixelBuffer? {
 }
 
 // Tear-free snapshot of the live framebuffer surface. The simulator draws into a single
-// IOSurface in place (the static-skip seed relies on that), asynchronously to our 30fps timer.
+// IOSurface in place (the static-skip seed relies on that), asynchronously to our capture.
 // Reading the surface mid-draw (native: VTEncode reads it directly; downscale: vImage reads it)
 // bakes a horizontal tear (top = old frame, bottom = new) into the H.264 frame — visible on every
 // tier and decoder, recovering on the next frame. IOSurfaceLock(.readOnly) is cooperative and does
@@ -689,16 +689,16 @@ guard !descriptors.isEmpty else {
 // MARK: - Capture loop
 //
 // Strategy: `latestSurface` is the framebuffer surface, looked up when the simulator reports its surfaces changed (and
-// as a fallback once a second — see the registration below). A DispatchSourceTimer emits frames at the configured
-// FPS, reading `latestSurface` each tick. This guarantees smooth FPS even when the simulator screen is static.
+// as a fallback once a second — see the registration below). A changed frame is sent from the frame callback, rate-
+// limited to the fps (see "Emission" below); a timer at the fps keeps a static screen alive.
 
 let captureQueue = DispatchQueue(label: "com.tapflow.capture", qos: .userInteractive)
 var latestSurface: IOSurface?
 var callbackBlocks: [AnyObject] = []  // retain ObjC blocks
 
-// capture-wait (#195): time a changed surface sat before the timer encoded it, from the FIRST change not yet
-// encoded. Timing from the latest change instead read ~4.5 ms under continuous motion, where every change restarts
-// the clock, while a tap on a still screen waits 0-33 ms for the next tick (mean ~15 ms, measured 2026-12-13).
+// capture-wait (#195): time a changed surface sat before it was encoded, from the FIRST change not yet encoded.
+// Timing from the latest change instead read ~4.5 ms under continuous motion, where every change restarts the clock,
+// while a tap on a still screen waited 0-33 ms for the next timer tick (mean ~15 ms, measured 2026-12-13).
 // Both updateLatestSurface and the timer run on the serial captureQueue, so these are lock-free.
 var lastObservedSeed: UInt32 = 0
 var firstUnsentArrivalNs: UInt64 = 0  // 0 = no change waiting to be encoded
