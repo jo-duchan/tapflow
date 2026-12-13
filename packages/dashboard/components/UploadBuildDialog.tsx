@@ -25,6 +25,21 @@ import { UploadCancelledError, formatUploadBytes, uploadBuild } from '@/lib/uplo
 /** The relay's bound on each text field (`MAX_BUILD_TEXT`), so this dialog cannot send what it refuses. The dialog
  *  closes on submit and the answer arrives as a toast; holding a large upload's dialog open for a 400 is not worth it. */
 const MAX = 100
+const UPLOAD_TOAST_TITLE = 'Uploading build…'
+
+/**
+ * Move keyboard focus to the containing Sonner toast (`tabIndex={0}`) before removing this
+ * upload toast's `Cancel` action button so unmounting the focused button does not drop focus
+ * onto `document.body`. Leaves focus untouched when anything else is focused.
+ */
+function moveFocusOffRemovedToastAction() {
+  if (typeof document === 'undefined') return
+  const active = document.activeElement
+  if (!(active instanceof HTMLElement) || !active.matches('button[data-action]')) return
+  const toastEl = active.closest<HTMLElement>('[data-sonner-toast]')
+  if (!toastEl || toastEl.querySelector('[data-title]')?.textContent !== UPLOAD_TOAST_TITLE) return
+  toastEl.focus({ preventScroll: true })
+}
 
 type Props = { onSuccess: () => void; appId?: number | null; canWrite: boolean }
 
@@ -74,7 +89,7 @@ export function UploadBuildDialog({ onSuccess, appId, canWrite }: Props) {
         abortUpload()
       },
     }
-    const toastId = toast.loading('Uploading build…', {
+    const toastId = toast.loading(UPLOAD_TOAST_TITLE, {
       description: lastDescription,
       dismissible: false,
       action: cancelAction,
@@ -82,9 +97,10 @@ export function UploadBuildDialog({ onSuccess, appId, canWrite }: Props) {
 
     const updateToast = (description: string, canCancel: boolean) => {
       if (settled || (description === lastDescription && canCancel === lastCanCancel)) return
+      if (lastCanCancel && !canCancel) moveFocusOffRemovedToastAction()
       lastDescription = description
       lastCanCancel = canCancel
-      toast.loading('Uploading build…', {
+      toast.loading(UPLOAD_TOAST_TITLE, {
         id: toastId,
         description,
         dismissible: false,
@@ -114,9 +130,17 @@ export function UploadBuildDialog({ onSuccess, appId, canWrite }: Props) {
     })
     abortUpload = upload.abort
 
+    const settleToast = () => {
+      settled = true
+      if (lastCanCancel) {
+        moveFocusOffRemovedToastAction()
+        lastCanCancel = false
+      }
+    }
+
     void upload.promise.then(
       () => {
-        settled = true
+        settleToast()
         onSuccess()
         toast.success('Build uploaded', {
           id: toastId,
@@ -126,7 +150,7 @@ export function UploadBuildDialog({ onSuccess, appId, canWrite }: Props) {
         })
       },
       (err: unknown) => {
-        settled = true
+        settleToast()
         if (err instanceof UploadCancelledError) {
           toast.info('Upload cancelled', {
             id: toastId,

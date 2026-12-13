@@ -235,6 +235,94 @@ describe('UploadBuildDialog — upload progress and cancel feedback', () => {
       })
     })
   })
+
+  it('moves focus to the toast item when Cancel has focus and processing removes it', async () => {
+    render(
+      <>
+        <UploadBuildDialog onSuccess={vi.fn()} canWrite />
+        <ol data-sonner-toaster="true">
+          <li data-sonner-toast="" tabIndex={0}>
+            <div data-title="">Uploading build…</div>
+            <button type="button" data-button="true" data-action="true">Cancel</button>
+          </li>
+        </ol>
+      </>,
+    )
+    await openAndAttachFile(makeFile())
+    await userEvent.click(screen.getByRole('button', { name: /^upload$/i }))
+
+    const toastEl = document.querySelector<HTMLElement>('[data-sonner-toast]')!
+    const cancelBtn = toastEl.querySelector<HTMLButtonElement>('button[data-action]')!
+    cancelBtn.focus()
+    expect(document.activeElement).toBe(cancelBtn)
+
+    // Simulate Sonner unmounting the action button when updateToast passes action: undefined.
+    vi.mocked(toast.loading).mockImplementationOnce((_title, opts) => {
+      if ((opts as LoadingOptions | undefined)?.action === undefined) cancelBtn.remove()
+      return 'upload-toast-1'
+    })
+
+    FakeXMLHttpRequest.instances[0]!.upload.emit('load')
+
+    expect(cancelBtn.isConnected).toBe(false)
+    expect(document.activeElement).toBe(toastEl)
+  })
+
+  it('moves focus to the toast item when Cancel has focus and the upload settles before processing', async () => {
+    render(
+      <>
+        <UploadBuildDialog onSuccess={vi.fn()} canWrite />
+        <ol data-sonner-toaster="true">
+          <li data-sonner-toast="" tabIndex={0}>
+            <div data-title="">Uploading build…</div>
+            <button type="button" data-button="true" data-action="true">Cancel</button>
+          </li>
+        </ol>
+      </>,
+    )
+    await openAndAttachFile(makeFile())
+    await userEvent.click(screen.getByRole('button', { name: /^upload$/i }))
+
+    const toastEl = document.querySelector<HTMLElement>('[data-sonner-toast]')!
+    const cancelBtn = toastEl.querySelector<HTMLButtonElement>('button[data-action]')!
+    cancelBtn.focus()
+
+    vi.mocked(toast.error).mockImplementationOnce((_title, opts) => {
+      if ((opts as LoadingOptions | undefined)?.action === undefined) cancelBtn.remove()
+      return 'upload-toast-1'
+    })
+
+    FakeXMLHttpRequest.instances[0]!.emit('error')
+
+    await waitFor(() => {
+      expect(cancelBtn.isConnected).toBe(false)
+      expect(document.activeElement).toBe(toastEl)
+    })
+  })
+
+  it('leaves focus untouched when another element or another toast action holds focus', async () => {
+    render(
+      <>
+        <UploadBuildDialog onSuccess={vi.fn()} canWrite />
+        <ol data-sonner-toaster="true">
+          <li data-sonner-toast="" tabIndex={0}>
+            <div data-title="">Something else</div>
+            <button type="button" data-button="true" data-action="true">Undo</button>
+          </li>
+        </ol>
+      </>,
+    )
+    await openAndAttachFile(makeFile())
+    await userEvent.click(screen.getByRole('button', { name: /^upload$/i }))
+
+    const otherAction = screen.getByRole('button', { name: 'Undo' })
+    otherAction.focus()
+    expect(document.activeElement).toBe(otherAction)
+
+    FakeXMLHttpRequest.instances[0]!.upload.emit('load')
+
+    expect(document.activeElement).toBe(otherAction)
+  })
 })
 
 // Mutation: drop the `!canWrite` branch → the dialog opens and the toast is never raised.
