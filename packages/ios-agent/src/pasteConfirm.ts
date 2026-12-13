@@ -74,7 +74,7 @@ export interface PasteOptions {
 
 export interface PasteResult {
   /** `landed`: the field shows the paste. `unchecked`: nothing could show it, so it was not checked. `not-landed`: the
-   *  field was readable and did not show it. `unanswered`: the paste was watched and the app answered nothing after the
+   *  field was readable and did not show it, or it refused paste after the chord with nothing readable. `unanswered`: the paste was watched and the app answered nothing after the
    *  chord (and, when `gaveUpWaiting`, nothing before it either). `refused`: the field refuses paste, and the chord was
    *  not sent. */
   outcome: 'landed' | 'unchecked' | 'not-landed' | 'unanswered' | 'refused'

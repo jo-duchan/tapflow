@@ -32,7 +32,7 @@ export const APP_LOG_WATCH_REFRESH_RETRY_MS = 1_000
 const PASTE_SETTLE_MS = 100
 /** Both say "could not confirm", which the MCP server's instructions tell an AI agent to meet by reading before
  *  repeating. Neither carries the text: it can be a secret. */
-const PASTE_NOT_LANDED = `could not confirm the text reached the field: its value had not changed ${PASTE_CONFIRM_MS / 1000} s after the paste. It may still land, so read the field before typing again`
+const PASTE_NOT_LANDED = `could not confirm the text reached the field: it did not show it ${PASTE_CONFIRM_MS / 1000} s after the paste. It may still land, so read the field before typing again`
 const PASTE_REFUSED = 'the focused field refuses pasted text, so nothing was typed: type it one key at a time'
 const PASTE_UNANSWERED = `could not confirm the text reached the field: the app did not answer while the paste was watched. It may still land, so read the field before typing again`
 /** A paste sent and not seen to land: answered with `reason: 'unconfirmed'`, which tells a client not to type it again
