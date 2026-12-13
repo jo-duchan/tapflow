@@ -14,7 +14,7 @@ Who else can read the traffic depends on the tunnel. Tailscale encrypts it end t
 | | Tailscale | VPS + rathole |
 |---|---|---|
 | **Who can open the dashboard** | Members of your tailnet | Anyone with the URL, who then signs in |
-| **What you need** | Tailscale on the relay host and on each teammate's computer | A VPS you run, a macOS or Linux (x64 or arm64) relay host, and a domain or [sslip.io](https://sslip.io) for HTTPS |
+| **What you need** | Tailscale on the relay host and on each teammate's computer | A VPS you run, a relay host on macOS, Linux x64 (glibc), or Linux arm64, and a domain or [sslip.io](https://sslip.io) for HTTPS |
 | **Cost** | Tailscale's plan. Use at work needs a paid plan ([Pricing](https://tailscale.com/pricing)) | The VPS |
 | **HTTPS** | Optional, with `tailscale serve` | Caddy on the VPS |
 
@@ -71,7 +71,7 @@ browser → VPS (Caddy, HTTPS) → rathole → relay host (office)
 | A VPS | Caddy and the rathole server run there. For tapflow to start the rathole server for you, it needs SSH access with a key. |
 | A domain pointing at the VPS | Or `<VPS IP>.sslip.io`, for Caddy's certificate. |
 | `TAPFLOW_TUNNEL_TOKEN` | A random secret you choose. The rathole client and server both use it. |
-| A macOS or Linux relay host (x64 or arm64) | On an Apple silicon Mac, install Rosetta 2: tapflow runs the Intel build of the rathole client. On Linux, `unzip` is needed to extract the client binary on first run. |
+| A relay host on macOS, or Linux x64 (glibc) or arm64 | On an Apple silicon Mac, install Rosetta 2: tapflow runs the Intel build of the rathole client. On Linux, `unzip` is needed to extract the client binary on first run. The Linux x64 client is the GNU build, so it requires glibc and does not run on musl hosts such as Alpine. |
 
 ### 1. Set up Caddy for HTTPS on the VPS {#_1-set-up-caddy-for-https-on-the-vps}
 
