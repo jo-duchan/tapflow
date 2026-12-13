@@ -131,8 +131,9 @@ still-screen checks below refused or let through. `--from results.json` summaris
 - **ABBA blocks, a fresh helper per block.** Host load drifted 3 to 74 in one afternoon; alternating lands it on both
   arms. A fresh helper also redraws the phase between the simulator's draws and the 30 fps timer, which is fixed for
   a helper's life.
-- **Each stimulus 200–700 ms after the second of two keep-alives in a row, plus 0–33 ms of jitter**, so a
-  keep-alive never answers for the app and the stimulus is not locked to one point of the tick. One gap is not
+- **Each stimulus 150–450 ms after the second of two keep-alives in a row, plus 0–33 ms of jitter**, so the stimulus
+  is not locked to one point of the tick, and a keep-alive never answers for the app: the answer window ends 50 ms
+  before the next one is due, at least 450 ms after the ask, and an ask with nothing in it is skipped. One gap is not
   enough: a lone draw that starts an animation follows a gap too, and a first run that took it for still timed
   frames already being encoded at the tap — a quarter of its back-button samples answered in under 12 ms (one in
   0.3 ms), where the encoder alone takes 14. An ask after any frame since the screen was judged still is skipped.

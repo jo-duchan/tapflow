@@ -756,9 +756,12 @@ func updateLatestSurface() {
 }
 
 // Accumulate capture-wait for a freshly-changed frame; emit avg/max each 150-sample window.
-// Excludes keep-alive / forced-keyframe re-sends (changed == false) — those aren't new captures.
+// Excludes keep-alive / forced-keyframe re-sends (changed == false) from the numbers — those aren't new captures — but
+// not from the bookkeeping below: a keep-alive whose copy retried holds a newer draw than it set out to send, and that
+// draw is sent too (review finding).
 func recordCaptureWait(_ changed: Bool, _ nowNs: UInt64, _ seed: UInt32, immediate: Bool) {
-    guard logTearStats, changed else { return }
+    guard logTearStats else { return }
+    guard changed else { lastObservedSeed = seed; firstUnsentArrivalNs = 0; return }
     if firstUnsentArrivalNs != 0, nowNs >= firstUnsentArrivalNs {
         let waitMs = Double(nowNs - firstUnsentArrivalNs) / 1_000_000
         captureWaitSumMs += waitMs

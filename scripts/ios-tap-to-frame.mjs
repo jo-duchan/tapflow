@@ -148,8 +148,8 @@ async function stimulate(opts, touch, i) {
 }
 
 // Waits for a still screen and returns when the next stimulus may go: H.264 sends nothing on a still screen but
-// a keep-alive every second, so two gaps of 900 ms or more in a row are two keep-alives, and asking 200-700 ms after
-// the last keeps the response clear of the next. One gap is not enough: a lone draw that starts an animation follows
+// a keep-alive every second, so two gaps of 900 ms or more in a row are two keep-alives, and asking 150-450 ms after
+// the last leaves at least 450 ms for the answer before the next keep-alive, which runBlock does not take for one. One gap is not enough: a lone draw that starts an animation follows
 // a gap too, and a first run that took it for still counted frames already being encoded at the tap (0.3 ms after
 // it, where the encoder alone takes 14 ms). The caller also drops a sample when any frame arrives before the ask. JPEG repeats its last frame every 100 ms, so there any frame that
 // matches the one before it marks the screen still. The 0-33 ms jitter keeps the ask off the 30 fps tick grid,
@@ -165,7 +165,7 @@ async function waitStill(reader, codec, deadlineMs) {
         return { at: nowMs() + rand(0, 33), n }
       }
     } else if (n >= 3 && f[n - 1].t - f[n - 2].t >= 900 && f[n - 2].t - f[n - 3].t >= 900) {
-      const at = f[n - 1].t + rand(200, 700) + rand(0, 33)
+      const at = f[n - 1].t + rand(150, 450) + rand(0, 33)
       if (at > nowMs()) return { at, n }
     }
     await sleep(5)
@@ -197,19 +197,25 @@ async function runBlock(arm, bin, opts, touch, blockNo, counter) {
       await sleep(still.at - nowMs())
       const from = h.reader.frames.length
       // A frame since the screen was judged still means it moved: asking now would time a draw already under way.
-      // A JPEG repeat is the still screen itself and does not count.
-      if (opts.codec !== 'jpeg' && from > still.n) { samples.push({ arm, block: blockNo, skipped: 'moved before the ask' }); continue }
+      // A JPEG repeat is the still screen itself and does not count; a JPEG that changed does.
+      const moved = opts.codec === 'jpeg'
+        ? h.reader.frames.slice(Math.max(1, still.n), from).some((f, i) => f.hash !== h.reader.frames[Math.max(1, still.n) + i - 1].hash)
+        : from > still.n
+      if (moved) { samples.push({ arm, block: blockNo, skipped: 'moved before the ask' }); continue }
       // Stimuli alternate (dark/light, or the first and second tap point), and the app can answer the two at
       // different times: a switch measured answered one way ~15 ms after the down and the other ~140 ms. So each
       // kind is summarised on its own, and the kind whose answer comes first shows the capture wait cleanest.
       const kind = counter.i % 2
       const { t0, t1 } = await stimulate(opts, touch, counter.i++)
-      const until = t0 + 1500
+      // H.264 sends a keep-alive a second after its last frame whether or not anything changed, so a frame from then on
+      // is not evidence of an answer: the window ends 50 ms short of it.
+      const until = opts.codec === 'jpeg' ? t0 + 1500 : Math.min(t0 + 1500, h.reader.frames[from - 1].t + 950)
       let r = null
       while (!r && nowMs() < until) { await sleep(2); r = firstResponse(h.reader, opts.codec, t0, from) }
+      if (r && r.t >= until) r = null
       samples.push(r
         ? { arm, kind, block: blockNo, load, ms: r.t - t0, fromEndMs: r.t - t1, size: r.size }
-        : { arm, kind, block: blockNo, load, skipped: 'no frame within 1.5 s' })
+        : { arm, kind, block: blockNo, load, skipped: 'no answer before the next keep-alive' })
     }
   } finally {
     await stopHelper(h)
