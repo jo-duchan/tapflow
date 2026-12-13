@@ -286,6 +286,10 @@ var srcCopyBuffer: CVPixelBuffer? // reused tear-free snapshot of the live frame
 var srcCopyW = 0, srcCopyH = 0
 var tearRetries = 0               // copies that raced a sim write (seed changed) and were retried
 var tearExhausted = 0             // copies still racing after the retry budget (best-effort frame)
+// The generation the last snapshot holds. A retry copies a draw newer than the seed the timer read (~40% of frames
+// during a scroll), so capture-wait marks this one as sent, not the timer's: marking the older one let that draw's
+// callback open a wait for a frame already sent, which the next change was then charged with (review finding).
+var lastCopiedSeed: UInt32 = 0
 let logTearStats = ProcessInfo.processInfo.environment["TAPFLOW_STREAM_METRICS"] == "1"
 var h264FrameIndex: Int64 = 0
 var didForceInitialIDR = false
@@ -523,10 +527,10 @@ func copySurfaceStable(_ surface: IOSurface) -> CVPixelBuffer? {
         for attempt in 0...3 {
             let seed0 = IOSurfaceGetSeed(surface)
             guard gpu.copy(surface, into: dst) else { copied = false; break }
-            if IOSurfaceGetSeed(surface) == seed0 { return dst }  // no write during the copy → coherent
+            if IOSurfaceGetSeed(surface) == seed0 { lastCopiedSeed = seed0; return dst }  // no write during the copy → coherent
             if attempt < 3 { tearRetries += 1 } else { tearExhausted += 1 }
         }
-        if copied { return dst }  // best-effort, as below
+        if copied { lastCopiedSeed = IOSurfaceGetSeed(surface); return dst }  // best-effort, as below
         if gpuFailuresLogged.insert(gpu.lastFailure).inserted {
             fputs("info: GPU copy not used (\(gpu.lastFailure)) — copying on the CPU\n", stderr)
         }
@@ -546,9 +550,10 @@ func copySurfaceStable(_ surface: IOSurface) -> CVPixelBuffer? {
             memcpy(dstBase + row * dstStride, srcBase + row * srcStride, rowBytes)
         }
         IOSurfaceUnlock(surface, .readOnly, nil)
-        if IOSurfaceGetSeed(surface) == seed0 { return dst }  // no write during the copy → coherent
+        if IOSurfaceGetSeed(surface) == seed0 { lastCopiedSeed = seed0; return dst }  // no write during the copy → coherent
         if attempt < 3 { tearRetries += 1 } else { tearExhausted += 1 }  // racing; retry or give up
     }
+    lastCopiedSeed = IOSurfaceGetSeed(surface)  // a torn frame holds part of the newest draw
     return dst  // best-effort: a (possibly torn) frame beats a frozen stream
 }
 
@@ -676,13 +681,16 @@ let captureQueue = DispatchQueue(label: "com.tapflow.capture", qos: .userInterac
 var latestSurface: IOSurface?
 var callbackBlocks: [AnyObject] = []  // retain ObjC blocks
 
-// capture-wait (#195): time a changed surface sat before the timer encoded it. Both
-// updateLatestSurface and the timer run on the serial captureQueue, so these are lock-free.
+// capture-wait (#195): time a changed surface sat before the timer encoded it, from the FIRST change not yet
+// encoded. Timing from the latest change instead read ~4.5 ms under continuous motion, where every change restarts
+// the clock, while a tap on a still screen waits 0-33 ms for the next tick (mean ~15 ms, measured 2026-12-13).
+// Both updateLatestSurface and the timer run on the serial captureQueue, so these are lock-free.
 var lastObservedSeed: UInt32 = 0
-var latestSeedArrivalNs: UInt64 = 0
+var firstUnsentArrivalNs: UInt64 = 0  // 0 = no change waiting to be encoded
 var captureWaitSumMs = 0.0
 var captureWaitMax = 0.0
 var captureWaitN = 0
+var captureWaitUnobserved = 0  // changed frames encoded before any callback saw the change; not in avg/max
 
 // Read and written on captureQueue only.
 var selectedPanel: (Int, Int)? = initialPanel
@@ -707,21 +715,36 @@ func updateLatestSurface() {
     if let best {
         latestSurface = best
         let s = IOSurfaceGetSeed(best)
-        if s != lastObservedSeed { lastObservedSeed = s; latestSeedArrivalNs = DispatchTime.now().uptimeNanoseconds }
+        if s != lastObservedSeed {
+            lastObservedSeed = s
+            if firstUnsentArrivalNs == 0 { firstUnsentArrivalNs = DispatchTime.now().uptimeNanoseconds }
+        }
     }
 }
 
 // Accumulate capture-wait for a freshly-changed frame; emit avg/max each 150-sample window.
 // Excludes keep-alive / forced-keyframe re-sends (changed == false) — those aren't new captures.
-func recordCaptureWait(_ changed: Bool, _ nowNs: UInt64) {
-    guard logTearStats, changed, latestSeedArrivalNs != 0, nowNs >= latestSeedArrivalNs else { return }
-    captureWaitSumMs += Double(nowNs - latestSeedArrivalNs) / 1_000_000
-    captureWaitMax = max(captureWaitMax, Double(nowNs - latestSeedArrivalNs) / 1_000_000)
-    captureWaitN += 1
-    if captureWaitN >= 150 {
-        fputs(String(format: "info: capture-wait avg=%.1fms max=%.1fms n=%d\n",
-                     captureWaitSumMs / Double(captureWaitN), captureWaitMax, captureWaitN), stderr)
-        captureWaitSumMs = 0; captureWaitMax = 0; captureWaitN = 0
+func recordCaptureWait(_ changed: Bool, _ nowNs: UInt64, _ seed: UInt32) {
+    guard logTearStats, changed else { return }
+    if firstUnsentArrivalNs != 0, nowNs >= firstUnsentArrivalNs {
+        let waitMs = Double(nowNs - firstUnsentArrivalNs) / 1_000_000
+        captureWaitSumMs += waitMs
+        captureWaitMax = max(captureWaitMax, waitMs)
+        captureWaitN += 1
+    } else {
+        captureWaitUnobserved += 1
+    }
+    // The encoded seed counts as observed: a frame callback that lands after this encode must not open a wait for a
+    // change already sent, which the next changed frame would then be charged with.
+    lastObservedSeed = seed
+    firstUnsentArrivalNs = 0
+    // Counting unobserved frames toward the window keeps the line coming on a runtime whose callbacks never land
+    // before an encode, where n alone would never reach 150 and the line would go quiet.
+    if captureWaitN + captureWaitUnobserved >= 150 {
+        let avg = captureWaitN > 0 ? captureWaitSumMs / Double(captureWaitN) : 0
+        fputs(String(format: "info: capture-wait avg=%.1fms max=%.1fms n=%d unobserved=%d\n",
+                     avg, captureWaitMax, captureWaitN, captureWaitUnobserved), stderr)
+        captureWaitSumMs = 0; captureWaitMax = 0; captureWaitN = 0; captureWaitUnobserved = 0
     }
 }
 
@@ -740,7 +763,10 @@ let regSel = NSSelectorFromString(
 func noteFrameArrival() {
     guard logTearStats, let surf = latestSurface else { return }
     let s = IOSurfaceGetSeed(surf)
-    if s != lastObservedSeed { lastObservedSeed = s; latestSeedArrivalNs = DispatchTime.now().uptimeNanoseconds }
+    if s != lastObservedSeed {
+        lastObservedSeed = s
+        if firstUnsentArrivalNs == 0 { firstUnsentArrivalNs = DispatchTime.now().uptimeNanoseconds }
+    }
 }
 
 for desc in descriptors where desc.responds(to: regSel) {
@@ -798,7 +824,11 @@ timer.setEventHandler {
             fputs("info: device \(targetUDID) is no longer booted — ending the stream\n", stderr)
             exit(0)
         }
+        let pendingBeforeWalk = firstUnsentArrivalNs
         updateLatestSurface()
+        // A change this walk is first to see is about to be encoded, so the stamp it just took would time a wait of
+        // microseconds. Unstamped, capture-wait counts that frame as unobserved, which is what it was (review finding).
+        if pendingBeforeWalk == 0 { firstUnsentArrivalNs = 0 }
     }
     // Taken after the walk: a walk that meets an unseen seed stamps its arrival now, and an earlier `nowNs` would make
     // capture-wait's unsigned subtraction negative, which traps (review finding).
@@ -816,8 +846,9 @@ timer.setEventHandler {
         let changed = seed != lastSeed
         lastSeed = seed
         lastSentNs = nowNs
+        lastCopiedSeed = seed  // what capture-wait marks as sent if the encode returns before its copy
         encodeH264(surf)  // firstFrameSent is set in the compression output callback
-        recordCaptureWait(changed, nowNs)
+        recordCaptureWait(changed, nowNs, lastCopiedSeed)
         // tear-guard stats (TAPFLOW_STREAM_METRICS=1): retries climb during scroll, flat when static.
         if logTearStats && h264FrameIndex % 150 == 0 {
             fputs("info: tear-guard retries=\(tearRetries) exhausted=\(tearExhausted) frames=\(h264FrameIndex)\n", stderr)
@@ -829,12 +860,13 @@ timer.setEventHandler {
         let elapsedMs = Double(nowNs - lastSentNs) / 1_000_000
         if seed == lastSeed && elapsedMs < 100 { return }
         let changed = seed != lastSeed
+        lastCopiedSeed = seed
         guard let jpeg = encodeJPEG(surf) else { return }
         lastSeed = seed
         lastSentNs = nowNs
         firstFrameSent = true
         writeFrame(jpeg)
-        recordCaptureWait(changed, nowNs)
+        recordCaptureWait(changed, nowNs, lastCopiedSeed)
     }
 }
 timer.resume()

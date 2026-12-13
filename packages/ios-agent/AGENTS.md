@@ -742,7 +742,7 @@ or no Metal) is memcpy'd, frame by frame; the helper logs each reason once.
 - Reuse safety: downscale reads the snapshot synchronously (vImage) before the next tick; native hands it to VTEncode, and a hardware encode of one frame is expected to be far shorter than the 33 ms
   frame interval, so the in-flight encode does not overlap the next copy (an expectation, not a measurement of the
   encode on its own). `TAPFLOW_STREAM_METRICS=1` logs the retry/exhausted counts
-  (and the per-frame `capture-wait` poll gap) — formats and the full instrumentation surface are in
+  (and `capture-wait`, how long a change waits for the timer) — formats and the full instrumentation surface are in
   [`contributing/measurement.md`](../../contributing/measurement.md).
 
 ---
