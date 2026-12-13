@@ -131,7 +131,8 @@ check is what makes typing correct; the wait only makes it succeed more often:**
   `pasteboardHasText` for a UIKit text field, secure ones included, and a read before the chord with `paste: false` and
   `pasteboardHasText: true` is answered `reason: 'field-refused'` (`PasteRefusedError`) without sending it. Both are
   needed: UIKit also says no to paste with nothing on the pasteboard, which is the agent's text not yet seen by the app,
-  and an observer older than the fields sends neither. Decided from an answer only, never from silence. flow-runner then
+  and an observer older than the fields sends neither. Decided from an answer before the chord only, never from silence; a refusal read after it (an app busy past the
+  wait, or a field that refuses paste once filled) is `not-landed`, since the chord was sent. flow-runner then
   types a text of digits one key at a time. Asked on every field read, not only a paste's: the request is two lines,
   and a third would go unanswered by the observer in a device booted before it (the dylib is injected at boot).
 - **The observer finds the focused field even when it refuses every action.** It asks UIKit for the first responder by

@@ -162,7 +162,7 @@ describe('a field that refuses paste', () => {
   })
 
   it('reads as refused only with text on the pasteboard, and never from an observer without the fields', () => {
-    expect(pasteTargetOf(refusing({ paste: false, pasteboardHasText: true }))).toEqual({ kind: 'refused' })
+    expect(pasteTargetOf(refusing({ paste: false, pasteboardHasText: true }))).toEqual({ kind: 'refused', value: '' })
     expect(pasteTargetOf(refusing({ paste: false, pasteboardHasText: true }, true))).toEqual({ kind: 'refused' })
     // UIKit answers no to paste with nothing on the pasteboard: the agent's text not yet seen by the app.
     expect(pasteTargetOf(refusing({ paste: false, pasteboardHasText: false }))).toEqual({ kind: 'value', value: '' })
@@ -188,10 +188,20 @@ describe('a field that refuses paste', () => {
   })
 
   // Pre-PR review: an app busy past the wait answers after the chord; left unchecked, that was a done with nothing typed.
-  it('reports a refusal first seen after the chord as refused, not unchecked', async () => {
-    const h = harness((t, p) => (p === null ? silent : refusing({ paste: false, pasteboardHasText: true })))
+  it('reports a refusal first seen after the chord as not landed, not unchecked: the chord was sent', async () => {
+    const h = harness((t, p) => (p === null ? silent : refusing({ paste: false, pasteboardHasText: true }, true)))
     const r = await pasteAndConfirm(h.deps, opts)
-    expect(r).toEqual({ outcome: 'refused', gaveUpWaiting: true })
+    expect(r).toEqual({ outcome: 'not-landed', gaveUpWaiting: true })
+    expect(h.pastes).toBe(1)
+  })
+
+  // A field that refuses paste once the paste filled it: the paste landed, and typing it again would type it twice.
+  it('reports a paste that filled a field which then refuses paste as landed', async () => {
+    const h = harness((t, p) => (p === null
+      ? refusing({ paste: true, pasteboardHasText: true })
+      : refusing({ paste: false, pasteboardHasText: true, value: '1234' })))
+    const r = await pasteAndConfirm(h.deps, opts)
+    expect(r).toEqual({ outcome: 'landed', gaveUpWaiting: false })
     expect(h.pastes).toBe(1)
   })
 

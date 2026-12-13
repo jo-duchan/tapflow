@@ -185,8 +185,9 @@ static NSDictionary *tfo_field(id window, NSDictionary *keyboard) {
   // prompt. Both for a secure field too: neither says anything about its value.
   SEL canPerform = sel_registerName("canPerformAction:withSender:");
   if ([r respondsToSelector:canPerform]) {
-    // The pasteboard first: if it changes between the two reads, an empty one read first can only make a no that is
-    // not a refusal, never the other way round.
+    // The pasteboard first, for the agent's own write just before the chord: one the app sees only between the two reads
+    // then reads as not a refusal. A pasteboard cleared between them would read as one; nothing the agent does clears it
+    // before the outcome (the restore comes after).
     id board = tfo_send((id)NSClassFromString(@"UIPasteboard"), "generalPasteboard");
     BOOL hasText = board != nil && tfo_bool(board, "hasStrings");
     out[@"paste"] = @(((BOOL (*)(id, SEL, SEL, id))objc_msgSend)(r, canPerform, sel_registerName("paste:"), nil));
