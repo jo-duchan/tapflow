@@ -7,7 +7,7 @@ import type { UIElement } from '@tapflowio/agent-core'
 import type { FieldReadReason, FocusedField, KeyboardState, ReachResult, ReachTarget } from '@tapflowio/protocol'
 import { toFramePoint } from '@tapflowio/protocol/screen'
 import { createLogger, PlatformError } from '@tapflowio/agent-core'
-import { parseTreeTextWithAspect, splitInterfaceTurn } from './xcuiTree.js'
+import { parseTreeTextWithAspect, splitInterfaceTurn, validateTreeBody } from './xcuiTree.js'
 
 const logger = createLogger('ios-agent:xcui-tree')
 const execFileAsync = promisify(execFile)
@@ -395,17 +395,26 @@ export class XCUITreeReader {
       if (refused(e)) this.dropRunner(udid, handle)
       throw new PlatformError(`UI tree query failed: ${(e as Error).message}`)
     }
-    // Guard against a garbage / wrong-bundleId body silently parsing to an empty
-    // tree — consumers must see an error, never a false "screen has no elements".
+    // Guard against a garbage, not-running, windowless, or wrong-bundleId body silently parsing to an empty
+    // tree (#432) — consumers must see an error, never a false "screen has no elements".
     // Load-bearing for launch readiness too: while a launched app is still starting the runner answers a "not found"
-    // query chain, and this error is what tells flow-runner's `launchApp` the screen is not up yet (see agent-core's
-    // `DeviceAgent.launchApp`). Turning it into an empty tree would make every launch read as ready at once.
+    // query chain or a windowless/pid-0 stub, and this error is what tells flow-runner's `launchApp` the screen is not
+    // up yet (see agent-core's `DeviceAgent.launchApp`). Turning it into an empty tree would make every launch read
+    // as ready at once. A genuinely empty screen of the requested running app has a live pid, matching Query chain,
+    // and a positive-size Window frame (`aspect !== undefined`), so it still returns `[]`.
     const { body, interfaceTurn } = splitInterfaceTurn(text)
-    if (!body.includes('Element subtree:') && !body.includes('Application,')) {
+    const rejection = validateTreeBody(body, bundleId)
+    if (rejection?.kind === 'wrong-app') {
+      throw new PlatformError(`the screen of ${bundleId} is not readable yet — tree runner returned ${rejection.actualBundleId} instead`)
+    }
+    if (rejection) {
       throw new PlatformError(`the screen of ${bundleId} is not readable yet — it may still be starting, or not be in front; read it again in a moment, and if it persists launch the app again`)
     }
     const { elements, aspect } = parseTreeTextWithAspect(body)
-    return { elements, ...(interfaceTurn !== undefined ? { interfaceTurn } : {}), ...(aspect !== undefined ? { aspect } : {}) }
+    if (aspect === undefined) {
+      throw new PlatformError(`the screen of ${bundleId} is not readable yet — it may still be starting, or not be in front; read it again in a moment, and if it persists launch the app again`)
+    }
+    return { elements, ...(interfaceTurn !== undefined ? { interfaceTurn } : {}), aspect }
   }
 
   /**

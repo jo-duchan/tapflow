@@ -137,6 +137,117 @@ export function splitInterfaceTurn(text: string): { body: string; interfaceTurn?
   return turn === undefined ? { body } : { body, interfaceTurn: turn }
 }
 
+// Root Application line inside `Element subtree:`:
+//   " →Application, 0x10580c2f0, pid: 73331, label: 'TheApp'"
+//   " →Application, 0x10580c2f0, pid: 0"
+//   " →Application, 0x10580c2f0, {{0.0, 0.0}, {402.0, 874.0}}, pid: 73331, label: 'TheApp'"
+// Requiring `pid:` before any quoted field prevents a `label: '..., pid: 42'` from spoofing a live process.
+const ROOT_APP_RE = /^\s*→?\s*Application,\s+0x[0-9a-fA-F]+\b/
+const APP_PID_RE = /^\s*→?\s*Application,\s+0x[0-9a-fA-F]+(?:,\s*\{\{[^}]+\},\s*\{[^}]+\}\})?,\s*pid:\s*(-?\d+)(?:,|\s*$)/
+// In `Query chain:` `Output: { ... }`, some Xcode versions omit the pointer on a `pid: 0` stub.
+const OUTPUT_APP_PID_RE = /^Application,(?:\s+0x[0-9a-fA-F]+,)?(?:\s*\{\{[^}]+\},\s*\{[^}]+\}\},)?\s*pid:\s*(-?\d+)(?:,|\s*$)/
+// The `Query chain:` root step XCTest prints for `XCUIApplication(bundleIdentifier:)`:
+//   " →Find: Application 'io.cloudgrey.the-app'"         (Xcode 26/27 — see __fixtures__/the-app-tree.txt)
+//   " →Find: Target Application 'io.cloudgrey.the-app'"  (older Xcode / target application)
+const QUERY_APP_RE = /^\s*(?:[→↪]\uFE0E?)?\s*Find:\s+(?:Target\s+)?Application\s+'(.+)'\s*$/
+
+export type TreeBodyRejection =
+  | { kind: 'malformed' }
+  | { kind: 'not-running' }
+  | { kind: 'wrong-app'; actualBundleId: string }
+
+/**
+ * Verifies that an `XCUIApplication.debugDescription` body (with any `TAPFLOW_INTERFACE_ORIENTATION` header already
+ * split off) describes a running instance of `bundleId`, not garbage, a stopped/not-found app (`pid: 0` or empty
+ * `Output: {}`), a truncated response, or a different app's tree (#432).
+ *
+ * Returns `null` when the header, root `Application` pid, and `Query chain:` all check out, or the reason it failed.
+ * Callers also verify a usable screen frame basis (`aspect !== undefined` from `parseTreeTextWithAspect`) so a
+ * genuinely empty screen (a visible `Window` with no accessible controls) returns `[]`, while a starting or
+ * backgrounded process with no window is still rejected.
+ */
+export function validateTreeBody(body: string, bundleId: string): TreeBodyRejection | null {
+  const lines = body.split(/\r?\n/)
+  const subtreeIdx = lines.findIndex((l) => l.trim() === 'Element subtree:')
+  if (subtreeIdx < 0) return { kind: 'malformed' }
+
+  // Walk the subtree using the exact same element-line boundary as `parseTreeTextWithAspect`.
+  let rootLine: string | undefined
+  let afterSubtreeIdx = lines.length
+  for (let i = subtreeIdx + 1; i < lines.length; i++) {
+    const line = lines[i]!
+    if (!line.trim()) continue
+    if (!/, 0x[0-9a-fA-F]+/.test(line)) {
+      afterSubtreeIdx = i
+      break
+    }
+    if (rootLine === undefined) rootLine = line
+  }
+  if (!rootLine || !ROOT_APP_RE.test(rootLine)) return { kind: 'malformed' }
+
+  // Read the last `Query chain:` after the subtree ends so an element label inside the UI cannot shadow it.
+  let queryChainIdx = -1
+  for (let i = lines.length - 1; i >= afterSubtreeIdx; i--) {
+    if (lines[i]!.trim() === 'Query chain:') {
+      queryChainIdx = i
+      break
+    }
+  }
+  if (queryChainIdx < 0) return { kind: 'malformed' }
+
+  let findIdx = -1
+  for (let i = queryChainIdx + 1; i < lines.length; i++) {
+    if (lines[i]!.trim()) {
+      findIdx = i
+      break
+    }
+  }
+  const queryMatch = findIdx >= 0 ? QUERY_APP_RE.exec(lines[findIdx]!) : null
+  if (!queryMatch) return { kind: 'malformed' }
+  const actualBundleId = queryMatch[1]!
+  if (actualBundleId !== bundleId) return { kind: 'wrong-app', actualBundleId }
+
+  // If `Output: { ... }` follows `Find:`, verify it did not resolve to an empty set or a `pid: 0` stub.
+  for (let i = findIdx + 1; i < lines.length; i++) {
+    const trimmed = lines[i]!.trim()
+    if (!trimmed) continue
+    const inlineOutput = /^Output:\s*\{(.*)\}$/.exec(trimmed)
+    if (inlineOutput) {
+      const inner = inlineOutput[1]!.trim()
+      if (!inner) return { kind: 'not-running' }
+      const outPid = OUTPUT_APP_PID_RE.exec(inner)
+      if (outPid && Number(outPid[1]) <= 0) return { kind: 'not-running' }
+      break
+    }
+    if (/^Output:\s*\{$/.test(trimmed)) {
+      const outLines: string[] = []
+      let closed = false
+      for (let j = i + 1; j < lines.length; j++) {
+        const inner = lines[j]!.trim()
+        if (inner === '}') {
+          closed = true
+          break
+        }
+        if (inner) outLines.push(inner)
+      }
+      if (!closed) return { kind: 'malformed' }
+      if (outLines.length === 0) return { kind: 'not-running' }
+      if (outLines.some((l) => {
+        const outPid = OUTPUT_APP_PID_RE.exec(l)
+        return outPid !== null && Number(outPid[1]) <= 0
+      })) return { kind: 'not-running' }
+      break
+    }
+    break
+  }
+
+  // Root Application must belong to a live process (`pid > 0`); XCTest reports `pid: 0` when the app is not running.
+  const pidMatch = APP_PID_RE.exec(rootLine)
+  if (!pidMatch || Number(pidMatch[1]) <= 0) return { kind: 'not-running' }
+
+  return null
+}
+
 export function parseTreeText(text: string): UIElement[] {
   return parseTreeTextWithAspect(text).elements
 }
@@ -144,7 +255,7 @@ export function parseTreeText(text: string): UIElement[] {
 /** The tree's elements, and the height ÷ width of the frame they were divided by (`UiTreeResponse.aspect`): the app's
  *  window, in its own upright interface, so no turn applies. */
 export function parseTreeTextWithAspect(text: string): { elements: UIElement[]; aspect?: number } {
-  const lines = text.split('\n')
+  const lines = text.split(/\r?\n/)
   const startIdx = lines.findIndex((l) => l.trim() === 'Element subtree:')
   const bodyLines = startIdx >= 0 ? lines.slice(startIdx + 1) : lines
 
@@ -157,9 +268,9 @@ export function parseTreeTextWithAspect(text: string): { elements: UIElement[]; 
     if (node) raw.push(node)
   }
 
-  // Screen size = the first Window frame (normalization basis, same coordinate
-  // space as the tap path). Fall back to the largest frame if no Window is found.
-  const windowFrame = raw.find((n) => n.type.startsWith('Window') && n.frame)?.frame
+  // Screen size = the first positive-size Window frame (normalization basis, same coordinate
+  // space as the tap path). Fall back to the largest frame if no positive-size Window is found.
+  const windowFrame = raw.find((n) => n.type.startsWith('Window') && n.frame && n.frame.width > 0 && n.frame.height > 0)?.frame
   const basis = windowFrame ?? raw.reduce<RawNode['frame']>((max, n) => {
     if (!n.frame) return max
     const area = n.frame.width * n.frame.height

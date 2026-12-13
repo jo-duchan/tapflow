@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- **An iOS UI tree read no longer returns an empty screen when the runner answers for a different app or a stopped app** (#432). The iOS tree reader previously checked only that the response contained `Element subtree:` or `Application,`, so a well-formed `debugDescription` for another bundle ID, a `pid: 0` stub, or an app without a window yet passed the check and parsed to an empty screen. It now verifies that `Element subtree:` belongs to a live process (`pid > 0`), carries a positive-size window frame, and has a matching `Query chain:` for the requested bundle ID; a running app with a genuinely blank screen still returns `[]`.
+
 ## [0.35.0] - 2026-12-16
 
 ### Added

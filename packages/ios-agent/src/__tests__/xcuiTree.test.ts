@@ -1,7 +1,7 @@
 import { describe, it, expect } from 'vitest'
 import { readFileSync } from 'fs'
 import { join } from 'path'
-import { parseTreeText, parseTreeTextWithAspect, splitInterfaceTurn } from '../xcuiTree'
+import { parseTreeText, parseTreeTextWithAspect, splitInterfaceTurn, validateTreeBody } from '../xcuiTree'
 
 // Real XCUIApplication.debugDescription captured from the resident runner
 // (io.cloudgrey.the-app main screen). This is the format-regression fixture
@@ -271,5 +271,96 @@ describe('parseTreeTextWithAspect', () => {
     const read = parseTreeTextWithAspect(tree("    Other, 0x2, {{0.0, 0.0}, {820.0, 1180.0}}, label: 'root'", button))
     expect(read.aspect).toBeCloseTo(1180 / 820, 4)
     expect(read.elements).toEqual(parseTreeText(tree("    Other, 0x2, {{0.0, 0.0}, {820.0, 1180.0}}, label: 'root'", button)))
+  })
+
+  it('skips a zero-size auxiliary Window in favor of a subsequent positive-size Window', () => {
+    const read = parseTreeTextWithAspect(tree(
+      '    Window, 0x1, {{0.0, 0.0}, {0.0, 0.0}}',
+      '    Window (Main), 0x2, {{0.0, 0.0}, {393.0, 852.0}}',
+      button,
+    ))
+    expect(read.aspect).toBeCloseTo(852 / 393, 4)
+    expect(read.elements).toHaveLength(1)
+  })
+})
+
+describe('validateTreeBody', () => {
+  it('accepts the real captured fixture for its own bundleId and rejects a different bundleId', () => {
+    expect(validateTreeBody(FIXTURE, 'io.cloudgrey.the-app')).toBeNull()
+    expect(validateTreeBody(FIXTURE, 'com.other.app')).toEqual({
+      kind: 'wrong-app',
+      actualBundleId: 'io.cloudgrey.the-app',
+    })
+  })
+
+  it('handles CRLF on every line including the final line', () => {
+    const crlf = FIXTURE.split('\n').map((l) => `${l}\r\n`).join('')
+    expect(validateTreeBody(crlf, 'io.cloudgrey.the-app')).toBeNull()
+    expect(parseTreeText(crlf)).toEqual(parseTreeText(FIXTURE))
+  })
+
+  it('reads the trailing Query chain after Element subtree, ignoring matching text inside element labels', () => {
+    const body = [
+      "Attributes: Application, 0x1, pid: 10, label: 'Docs'",
+      'Element subtree:',
+      " →Application, 0x1, pid: 10, label: 'Docs'",
+      '    Window (Main), 0x2, {{0.0, 0.0}, {400.0, 800.0}}',
+      "      StaticText, 0x3, {{10.0, 10.0}, {300.0, 40.0}}, label: 'Find: Application \'com.other\''",
+      'Path to element:',
+      " →Application, 0x1, pid: 10, label: 'Docs'",
+      'Query chain:',
+      " →Find: Application 'com.real.app'",
+      '  Output: {',
+      "    Application, 0x1, pid: 10, label: 'Docs'",
+      '  }',
+    ].join('\n')
+    expect(validateTreeBody(body, 'com.real.app')).toBeNull()
+
+    // Even if a multiline label embeds a fake Query chain for the requested app, the real trailing Query chain wins.
+    const spoofed = [
+      "Attributes: Application, 0x1, pid: 10, label: 'Other'",
+      'Element subtree:',
+      " →Application, 0x1, pid: 10, label: 'Other'",
+      '    Window (Main), 0x2, {{0.0, 0.0}, {400.0, 800.0}}',
+      "      StaticText, 0x3, {{10.0, 10.0}, {300.0, 40.0}}, label: 'Example\nQuery chain:\n →Find: Application \'com.real.app\'\n  Output: {\n    Application, 0x1, pid: 10\n  }'",
+      'Path to element:',
+      " →Application, 0x1, pid: 10, label: 'Other'",
+      'Query chain:',
+      " →Find: Application 'com.other.app'",
+      '  Output: {',
+      "    Application, 0x1, pid: 10, label: 'Other'",
+      '  }',
+    ].join('\n')
+    expect(validateTreeBody(spoofed, 'com.real.app')).toEqual({
+      kind: 'wrong-app',
+      actualBundleId: 'com.other.app',
+    })
+  })
+
+  it('rejects inline empty Output, Output with pid 0 (with or without pointer), and unclosed Output', () => {
+    const base = [
+      "Attributes: Application, 0x1, pid: 10, label: 'App'",
+      'Element subtree:',
+      " →Application, 0x1, pid: 10, label: 'App'",
+      '    Window (Main), 0x2, {{0.0, 0.0}, {400.0, 800.0}}',
+      'Query chain:',
+      " →Find: Application 'com.app'",
+    ]
+    expect(validateTreeBody([...base, '  Output: {}'].join('\n'), 'com.app')).toEqual({ kind: 'not-running' })
+    expect(validateTreeBody([...base, '  Output: { Application, pid: 0 }'].join('\n'), 'com.app')).toEqual({ kind: 'not-running' })
+    expect(validateTreeBody([...base, '  Output: {', '    Application, pid: 0', '  }'].join('\n'), 'com.app')).toEqual({ kind: 'not-running' })
+    expect(validateTreeBody([...base, '  Output: {', '    Application, 0x1, pid: 10'].join('\n'), 'com.app')).toEqual({ kind: 'malformed' })
+  })
+
+  it('rejects a Query chain whose root step is not Find: Application', () => {
+    const body = [
+      "Attributes: Application, 0x1, pid: 10, label: 'App'",
+      'Element subtree:',
+      " →Application, 0x1, pid: 10, label: 'App'",
+      '    Window (Main), 0x2, {{0.0, 0.0}, {400.0, 800.0}}',
+      'Query chain:',
+      ' →Find: Descendants matching type Window',
+    ].join('\n')
+    expect(validateTreeBody(body, 'com.app')).toEqual({ kind: 'malformed' })
   })
 })

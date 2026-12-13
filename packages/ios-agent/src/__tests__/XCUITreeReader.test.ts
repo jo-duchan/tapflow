@@ -1,8 +1,9 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 import { EventEmitter } from 'events'
-import { mkdtempSync, mkdirSync, writeFileSync, rmSync } from 'fs'
+import { mkdtempSync, mkdirSync, readFileSync, writeFileSync, rmSync } from 'fs'
 import { tmpdir } from 'os'
 import { join } from 'path'
+import { PlatformError } from '@tapflowio/agent-core'
 import { XCUITreeReader, computeRunnerStamp, toFocusedField, toKeyboardState, type RunnerNative } from '../XCUITreeReader'
 
 type FakeProc = EventEmitter & {
@@ -31,13 +32,38 @@ function fakeProc(): FakeProc {
   return p
 }
 
-const TREE = [
-  "Attributes: Application, 0x1, pid: 1, label: 'App'",
-  'Element subtree:',
-  " →Application, 0x1, pid: 1, label: 'App'",
-  '    Window (Main), 0x2, {{0.0, 0.0}, {100.0, 200.0}}',
-  "      Button, 0x3, {{0.0, 0.0}, {50.0, 20.0}}, identifier: 'ok', label: 'OK'",
-].join('\n')
+function treeFor(bundleId: string, opts: {
+  pid?: number
+  label?: string
+  subtreeLines?: string[]
+  queryTarget?: boolean
+  outputLines?: string[]
+} = {}): string {
+  const pid = opts.pid ?? 1
+  const labelPart = opts.label === undefined ? `, label: 'App'` : opts.label ? `, label: '${opts.label}'` : ''
+  const appLine = `Application, 0x1, pid: ${pid}${labelPart}`
+  const subtree = opts.subtreeLines ?? [
+    '    Window (Main), 0x2, {{0.0, 0.0}, {100.0, 200.0}}',
+    "      Button, 0x3, {{0.0, 0.0}, {50.0, 20.0}}, identifier: 'ok', label: 'OK'",
+  ]
+  const output = opts.outputLines ?? [`    ${appLine}`]
+  return [
+    `Attributes: ${appLine}`,
+    'Element subtree:',
+    ` →${appLine}`,
+    ...subtree,
+    'Path to element:',
+    ` →${appLine}`,
+    'Query chain:',
+    ` →Find: ${opts.queryTarget ? 'Target ' : ''}Application '${bundleId}'`,
+    '  Output: {',
+    ...output,
+    '  }',
+  ].join('\n')
+}
+
+const TREE = treeFor('com.app')
+const REAL_FIXTURE = readFileSync(join(import.meta.dirname, '..', '__fixtures__', 'the-app-tree.txt'), 'utf-8')
 
 interface Spawned { udid: string; token: string; port: number; proc: FakeProc }
 
@@ -75,7 +101,8 @@ describe('XCUITreeReader', () => {
       if (!s) throw Object.assign(new TypeError('fetch failed'), { cause: { code: 'ECONNREFUSED' } })
       return { ok: true, text: async () => s.token } as Response
     }
-    return { ok: true, text: async () => TREE } as Response
+    const bundleId = new URL(url).searchParams.get('bundleId') ?? 'com.app'
+    return { ok: true, text: async () => treeFor(bundleId) } as Response
   }
   const setup = (overrides: Partial<RunnerNative> = {}, announce?: (s: Spawned) => void) => {
     const made = makeNative(overrides, announce)
@@ -122,7 +149,7 @@ describe('XCUITreeReader', () => {
       let release!: () => void
       const slow = new Promise<void>((r) => { release = r })
       fetchMock.mockImplementation(async (url: string) => {
-        if (url.includes('/tree') && url.includes('slow')) { await slow; return { ok: true, text: async () => TREE } as Response }
+        if (url.includes('/tree') && url.includes('slow')) { await slow; return { ok: true, text: async () => treeFor('com.slow') } as Response }
         return healthy(url)
       })
       const reader = new XCUITreeReader(native, 30)
@@ -151,7 +178,7 @@ describe('XCUITreeReader', () => {
       let release!: () => void
       const slow = new Promise<void>((r) => { release = r })
       fetchMock.mockImplementation(async (url: string) => {
-        if (url.includes('/tree') && url.includes('slow')) { await slow; return { ok: true, text: async () => TREE } as Response }
+        if (url.includes('/tree') && url.includes('slow')) { await slow; return { ok: true, text: async () => treeFor('com.slow') } as Response }
         return healthy(url)
       })
       const reader = new XCUITreeReader(native, 30)
@@ -247,6 +274,186 @@ describe('XCUITreeReader', () => {
     const reader = new XCUITreeReader(setup())
     await expect(reader.read('udid-A', 'com.app')).rejects.toThrow(/not readable yet/)
     reader.stop()
+  })
+
+  // #432: the empty-tree guard must confirm the response belongs to the requested running app, not pass a
+  // well-formed debugDescription for another bundleId or a stopped/windowless app that silently parses to [].
+  describe('response validation (#432)', () => {
+    const respondWith = (body: string) => {
+      fetchMock.mockImplementation(async (url: string) =>
+        url.includes('/health') ? healthy(url) : ({ ok: true, text: async () => body } as Response),
+      )
+    }
+
+    it('returns parsed elements for a real captured running-app response', async () => {
+      respondWith(`TAPFLOW_INTERFACE_ORIENTATION 1\n${REAL_FIXTURE}`)
+      const reader = new XCUITreeReader(setup())
+      const read = await reader.readWithTurn('udid-A', 'io.cloudgrey.the-app')
+      expect(read.interfaceTurn).toBe(0)
+      expect(read.aspect).toBeCloseTo(874 / 402, 4)
+      expect(read.elements.find((e) => e.identifier === 'Echo Box')?.label).toBe('Echo Box')
+      reader.stop()
+    })
+
+    it('accepts Target Application query chains, unlabeled apps, and SpringBoard Window trees', async () => {
+      respondWith(treeFor('com.apple.springboard', {
+        pid: 42,
+        label: '',
+        queryTarget: true,
+        subtreeLines: [
+          '    Window, 0x2, {{0.0, 0.0}, {402.0, 874.0}}',
+          "      Icon, 0x3, {{20.0, 80.0}, {60.0, 60.0}}, identifier: 'Safari', label: 'Safari'",
+        ],
+      }))
+      const reader = new XCUITreeReader(setup())
+      const els = await reader.read('udid-A', 'com.apple.springboard')
+      expect(els.map((e) => e.label)).toEqual(['Safari'])
+      reader.stop()
+    })
+
+    it('returns [] without error for a genuinely empty screen of the requested running app', async () => {
+      // A blank UIViewController / EmptyView still has a live Application pid, matching Query chain,
+      // and a positive-size Window frame (only unlabeled structural containers inside).
+      respondWith(treeFor('com.app.empty', {
+        pid: 73331,
+        label: 'EmptyApp',
+        subtreeLines: [
+          '    Window (Main), 0x2, {{0.0, 0.0}, {402.0, 874.0}}',
+          '      Other, 0x3, {{0.0, 0.0}, {402.0, 874.0}}',
+        ],
+      }))
+      const reader = new XCUITreeReader(setup())
+      const read = await reader.readWithTurn('udid-A', 'com.app.empty')
+      expect(read.elements).toEqual([])
+      expect(read.aspect).toBeCloseTo(874 / 402, 4)
+      expect(await reader.read('udid-A', 'com.app.empty')).toEqual([])
+      reader.stop()
+    })
+
+    it('returns [] without error when the running app has only a Window and zero child elements', async () => {
+      respondWith(treeFor('com.app.blank', {
+        pid: 999,
+        subtreeLines: ['    Window (Main), 0x2, {{0.0, 0.0}, {393.0, 852.0}}'],
+      }))
+      const reader = new XCUITreeReader(setup())
+      expect(await reader.read('udid-A', 'com.app.blank')).toEqual([])
+      reader.stop()
+    })
+
+    it('throws PlatformError when querying a bundleId that is not running (pid: 0 stub)', async () => {
+      respondWith(treeFor('com.not.running', {
+        pid: 0,
+        label: '',
+        subtreeLines: [],
+      }))
+      const reader = new XCUITreeReader(setup())
+      const err = await reader.read('udid-A', 'com.not.running').catch((e: unknown) => e)
+      expect(err).toBeInstanceOf(PlatformError)
+      expect((err as Error).message).toMatch(/not readable yet/)
+      reader.stop()
+    })
+
+    it('throws PlatformError for a pid: 0 response even if it carries a Window frame', async () => {
+      respondWith(treeFor('com.not.running', { pid: 0 }))
+      const reader = new XCUITreeReader(setup())
+      await expect(reader.read('udid-A', 'com.not.running')).rejects.toThrow(PlatformError)
+      reader.stop()
+    })
+
+    it('throws PlatformError when the app process exists but has no Window yet (starting or backgrounded)', async () => {
+      respondWith(treeFor('com.app.starting', { pid: 73331, subtreeLines: [] }))
+      const reader = new XCUITreeReader(setup())
+      const err = await reader.read('udid-A', 'com.app.starting').catch((e: unknown) => e)
+      expect(err).toBeInstanceOf(PlatformError)
+      expect((err as Error).message).toMatch(/not readable yet/)
+      reader.stop()
+    })
+
+    it('throws PlatformError when the app only has a zero-size Window frame', async () => {
+      respondWith(treeFor('com.app.hidden', {
+        pid: 73331,
+        subtreeLines: ['    Window (Main), 0x2, {{0.0, 0.0}, {0.0, 0.0}}'],
+      }))
+      const reader = new XCUITreeReader(setup())
+      await expect(reader.read('udid-A', 'com.app.hidden')).rejects.toThrow(PlatformError)
+      reader.stop()
+    })
+
+    it('throws PlatformError when Query chain Output is empty', async () => {
+      respondWith(treeFor('com.app.missing', { pid: 73331, outputLines: [] }))
+      const reader = new XCUITreeReader(setup())
+      await expect(reader.read('udid-A', 'com.app.missing')).rejects.toThrow(PlatformError)
+      reader.stop()
+    })
+
+    it('throws PlatformError when a well-formed response belongs to a different bundleId', async () => {
+      respondWith(REAL_FIXTURE)
+      const reader = new XCUITreeReader(setup())
+      const err = await reader.read('udid-A', 'com.other.app').catch((e: unknown) => e)
+      expect(err).toBeInstanceOf(PlatformError)
+      expect((err as Error).message).toContain('com.other.app')
+      expect((err as Error).message).toContain('io.cloudgrey.the-app')
+      reader.stop()
+    })
+
+    it('throws PlatformError when an empty-screen response belongs to a different bundleId (e.g. SpringBoard)', async () => {
+      respondWith(treeFor('com.apple.springboard', {
+        pid: 55,
+        label: ' ',
+        subtreeLines: ['    Window, 0x2, {{0.0, 0.0}, {402.0, 874.0}}'],
+      }))
+      const reader = new XCUITreeReader(setup())
+      const err = await reader.read('udid-A', 'com.app').catch((e: unknown) => e)
+      expect(err).toBeInstanceOf(PlatformError)
+      expect((err as Error).message).toContain('com.apple.springboard')
+      reader.stop()
+    })
+
+    it('throws PlatformError on prefix/substring bundleId mismatches', async () => {
+      respondWith(treeFor('com.app.beta'))
+      const reader = new XCUITreeReader(setup())
+      await expect(reader.read('udid-A', 'com.app')).rejects.toThrow(/com\.app\.beta/)
+      respondWith(treeFor('com.app'))
+      await expect(reader.read('udid-A', 'com.app.beta')).rejects.toThrow(/com\.app/)
+      reader.stop()
+    })
+
+    it('throws PlatformError when Query chain is missing (truncated or unattributed response)', async () => {
+      respondWith([
+        "Attributes: Application, 0x1, pid: 1, label: 'App'",
+        'Element subtree:',
+        " →Application, 0x1, pid: 1, label: 'App'",
+        '    Window (Main), 0x2, {{0.0, 0.0}, {100.0, 200.0}}',
+        "      Button, 0x3, {{0.0, 0.0}, {50.0, 20.0}}, identifier: 'ok', label: 'OK'",
+      ].join('\n'))
+      const reader = new XCUITreeReader(setup())
+      await expect(reader.read('udid-A', 'com.app')).rejects.toThrow(PlatformError)
+      reader.stop()
+    })
+
+    it.each([
+      ['empty body', ''],
+      ['stray Application error text without Element subtree', 'Could not snapshot Application, pid: 1'],
+      ['Element subtree with no elements', 'Element subtree:\n\nPath to element:\nQuery chain:\n →Find: Application \'com.app\''],
+      ['Element subtree not rooted at Application', [
+        'Element subtree:',
+        '    Window (Main), 0x2, {{0.0, 0.0}, {100.0, 200.0}}',
+        'Query chain:',
+        " →Find: Application 'com.app'",
+      ].join('\n')],
+      ['Application missing pid with spoofed pid inside label', [
+        'Element subtree:',
+        " →Application, 0x1, label: 'Spoof, pid: 42'",
+        '    Window (Main), 0x2, {{0.0, 0.0}, {100.0, 200.0}}',
+        'Query chain:',
+        " →Find: Application 'com.app'",
+      ].join('\n')],
+    ])('throws PlatformError for malformed response: %s', async (_, body) => {
+      respondWith(body)
+      const reader = new XCUITreeReader(setup())
+      await expect(reader.read('udid-A', 'com.app')).rejects.toThrow(PlatformError)
+      reader.stop()
+    })
   })
 
   describe('one runner per device', () => {
@@ -385,7 +592,8 @@ describe('XCUITreeReader', () => {
       try {
         fetchMock.mockImplementation(async (url: string) => {
           if (url.includes('/health')) throw new Error('ECONNREFUSED')
-          return { ok: true, text: async () => TREE } as Response
+          const bundleId = new URL(url).searchParams.get('bundleId') ?? 'com.app'
+    return { ok: true, text: async () => treeFor(bundleId) } as Response
         })
         const reader = new XCUITreeReader(setup())
         const read = reader.read('udid-A', 'com.app')
