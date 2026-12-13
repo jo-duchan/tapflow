@@ -23,8 +23,8 @@ TAPFLOW_STREAM_METRICS=1 TAPFLOW_IOS_CODEC=h264 pnpm dev   # H.264
 | Emitter | Output line | Cadence | Platform | Meaning |
 |---|---|---|---|---|
 | **throughput** | `stream metrics [<deviceId>] NNfps NNKB/s avg=NNKB drop=N.N% (dropped/produced)` | every 5 s | iOS + Android | Encoder output (the cause): send fps, bandwidth, average frame size, drop rate. From `createThroughputSampler` (`agent-core/src/utils/throughput.ts`). |
-| **tear-guard** | `info: tear-guard retries=N exhausted=N frames=N` | every 150 frames | iOS, H.264 | Tear-free snapshot retries (`copySurfaceStable`). `retries` climb during scroll (a write raced the read), flat when static; `exhausted` should stay **0** — a nonzero value means the 4-retry budget ran out and a torn frame may have shipped. See ios-agent AGENTS.md → "Tear-free framebuffer snapshot". |
-| **capture-wait** | `info: capture-wait avg=N.Nms max=N.Nms n=N unobserved=N` | every 150 changed frames | iOS | How long a change waited for the timer to encode it, from the **first** change not yet encoded (`firstUnsentChange → encodeStart`). A change is stamped when the capture queue first sees it, so time its callback spent queued behind an encode is not counted. Keep-alive / forced-keyframe re-sends are excluded; `unobserved` counts changed frames the timer encoded before any callback saw the change, which are left out of avg and max; `n` and `unobserved` together make the 150. Normally under the frame interval (~33 ms at 30 fps); a tick the timer fires late adds to it, so max can run a few ms over (34–39 ms measured). Measured on iOS 26.5 at 30 fps: a change on a still screen, such as a tap's response, waits 0–33 ms (mean ~15 ms), and continuous motion averages ~20 ms. It used to time from the latest change, which read ~4.5 ms under motion and hid the wait a tap pays. Added for [#195](https://github.com/jo-duchan/tapflow/issues/195). |
+| **tear-guard** | `info: tear-guard retries=N exhausted=N frames=N immediate: retries=N exhausted=N frames=N` | every 150 frames | iOS, H.264 | Tear-free snapshot retries (`copySurfaceStable`). `retries` climb during scroll (a write raced the read), flat when static; `exhausted` should stay **0** — a nonzero value means the 4-retry budget ran out and a torn frame may have shipped. The `immediate:` counts are the frames sent straight from the frame callback alone, so a copy taken right after a draw can be judged apart: measured 5 retries in 1591 such frames, against ~9% of all frames. See ios-agent AGENTS.md → "Tear-free framebuffer snapshot". |
+| **capture-wait** | `info: capture-wait avg=N.Nms max=N.Nms n=N unobserved=N immediate=N` | every 150 changed frames | iOS | How long a change waited to be encoded, from the **first** change not yet encoded (`firstUnsentChange → encodeStart`). A change is stamped when the capture queue first sees it, so time its callback spent queued behind an encode is not counted. Keep-alive / forced-keyframe re-sends are excluded; `unobserved` counts changed frames the timer encoded before any callback saw the change, which are left out of avg and max; `n` and `unobserved` together make the 150. `immediate` counts, of `n`, the frames sent straight from the frame callback: they wait close to 0 ms by construction, so this metric cannot show what sending from the callback saved — the tap-to-frame probe below can. The rest went out at the end of the rate-limit interval and wait up to it (~33 ms at 30 fps; a little more when a tick is late). It used to time from the latest change, which read ~4.5 ms under motion and hid the wait a tap pays. Added for [#195](https://github.com/jo-duchan/tapflow/issues/195). |
 
 **Relay drops (not gated by the flag — always logged):**
 
@@ -101,6 +101,60 @@ http://192.168.0.42:3001/?perf=1&decoder=wasm
 ```
 
 The host firewall must allow `:3001` and `:4000` on the LAN. **Clock caveat:** across two machines glass→glass is invalid — compare **decode→present** plus relay backpressure drops and felt smoothness.
+
+### Tap-to-frame (iOS)
+
+How long after a change is asked of a still simulator screen the capture helper puts a frame on its stdout. It is the
+one number that shows the capture helper's own wait: `?perf=1` glass→glass starts when the agent reads a frame from the
+helper (`IOSAgent.ts`, `capturedAt`), after that wait, and capture-wait times from when the helper first saw the
+change, which is the point the change moved. The probe runs two helper binaries against each other:
+
+```bash
+# from the repo root; build helper-a the same way from the base commit's source
+swiftc packages/ios-agent/src/screencapture-helper.swift -O -o /tmp/helper-b -framework CoreVideo \
+  -framework ImageIO -framework VideoToolbox -framework CoreMedia -framework Metal
+node scripts/ios-tap-to-frame.mjs --udid <udid> --a /tmp/helper-a --b /tmp/helper-b \
+  --stimulus tap --tap <x,y> --tap2 <x,y> --blocks 16 --per-block 26 --metrics --out results.json
+```
+
+Coordinates are fractions of the screen (portrait). Taps go through `packages/ios-agent/bin/touch-helper`, which is
+built, not committed: run the iOS agent once, or compile it (ios-agent AGENTS.md → "touch-helper interface"). Responses
+over 300 ms are left out of the summary and counted as `outliers`; `skipped` and `belowFloor` say how many asks the
+still-screen checks below refused or let through. `--from results.json` summarises a saved run again. What each part is for:
+
+- **A measurement-only simulator, with nothing else streaming it.** Two helpers on one screen both register its
+  callbacks. A still screen: Settings → General is one, Settings' root is not (its account icon animates, and an
+  animating screen never leaves the rate limiter's interval).
+- **Taps alternate between two points** (a row and the back button), and each is summarised on its own: the app
+  answers them at different times. The back button's answer comes first and shows the capture wait cleanest.
+  `simctl ui appearance` is a poor stimulus: its own process time (~200 ms, SD 70–100 ms) swamps the wait.
+- **ABBA blocks, a fresh helper per block.** Host load drifted 3 to 74 in one afternoon; alternating lands it on both
+  arms. A fresh helper also redraws the phase between the simulator's draws and the 30 fps timer, which is fixed for
+  a helper's life.
+- **Each stimulus 150–450 ms after the second of two keep-alives in a row, plus 0–33 ms of jitter**, so the stimulus
+  is not locked to one point of the tick, and a keep-alive never answers for the app: the answer window ends 50 ms
+  before the next one is due, at least 450 ms after the ask, and an ask with nothing in it is skipped. One gap is not
+  enough: a lone draw that starts an animation follows a gap too, and a first run that took it for still timed
+  frames already being encoded at the tap — a quarter of its back-button samples answered in under 12 ms (one in
+  0.3 ms), where the encoder alone takes 14. An ask after any frame since the screen was judged still is skipped.
+  A draw that began just before the ask is still in the encoder then, so that check misses it: a response under half
+  its kind's median (and never under 12 ms) is left out and counted as `belowFloor`. One row tap read 14 ms where
+  every other read 115 ms or more.
+- **The probe reads the helper's stdout continuously**: an unread pipe blocks the helper's writer, and that block
+  would read as latency.
+- **Judge the mean difference by its bootstrap interval, n ≥ 100 a kind and arm.** The interval resamples whole
+  blocks: a helper's phase is fixed for its life, so its samples are not independent, and resampling them one by one
+  gave a narrower interval than the blocks support. Not p90: the response is the app's time plus the capture wait,
+  and a p90 of the sum does not move by the wait's p90.
+
+Measured 2026-12-14 (MacBook, Xcode 26.6, iPhone 17 Pro, iOS 26.5, native size, #195; 16 blocks, ~103 samples a kind
+and arm, one row-tap response under its kind's floor left out), timer-only helper against sending from the frame
+callback: the back button's answer 60.3 → 51.1 ms (−9.2 ms, block interval 4.6–13.9), the row tap's 138.9 → 131.5 ms
+(−7.4 ms, 2.9–12.2); every
+callback block of the back button ran faster than every timer block but the first. The saving is not the whole
+~15 ms the timer's wait averaged: the simulator sometimes draws a change without a frame callback and calls back on
+the next draw (~10 ms later). What remains is mostly the hardware encoder, which takes 14–23 ms (p50 ~22 ms) to return
+a frame at native size whenever the encode starts.
 
 ---
 

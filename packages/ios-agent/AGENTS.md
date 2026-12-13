@@ -24,7 +24,7 @@ It also takes **one** simulator off the network and puts it back (#607), which o
 
 - Assume macOS only. Throw a clear error on non-macOS environments.
 - Wrap all xcrun/simctl calls in dedicated functions so they can be swapped with mocks in tests.
-- Capture frames via SimulatorKit IOSurface and stream H.264 (default) or JPEG frames as WebSocket binary messages (≤30 fps).
+- Capture frames via SimulatorKit IOSurface and stream H.264 (default) or JPEG frames as WebSocket binary messages (capped near the stream fps: ~31 at the default 30).
 - `connect` only registers devices with the relay — it never boots one. Booting is on-demand via `device:boot` (dashboard / MCP). The `deviceFilter` option (CLI `--device`) narrows which devices are exposed to the relay (parity with android-agent), not a boot target.
 - **`device:ready` means the device is up, not that the boot was accepted.** `simctl boot` returns on
   *initiation* and the device reaches `Booted` seconds later — measured 7.6s on an iPhone 17 Pro / iOS 26.5 —
@@ -395,7 +395,7 @@ cd packages/ios-agent && swiftc src/touch-helper.swift -o bin/touch-helper
 screencapture-helper <fps> <udid|booted> [jpeg|h264] [--panel <w>x<h>]
 ```
 
-Reads the `com.apple.framebuffer.display` port directly via SimulatorKit IOSurface callbacks. The 3rd arg picks the codec (default `jpeg`); `h264` uses VideoToolbox (`VTCompressionSession`, baseline, B-frames off, periodic IDR, BT.709).
+Reads the `com.apple.framebuffer.display` port directly via SimulatorKit IOSurface callbacks. `fps` must be above 0 and at most 240 (the send interval is 1/fps less 1 ms). The 3rd arg picks the codec (default `jpeg`); `h264` uses VideoToolbox (`VTCompressionSession`, baseline, B-frames off, periodic IDR, BT.709).
 
 Output framing (length-prefixed):
 - **jpeg**: `[4-byte BE len][JPEG bytes] ...`
@@ -695,19 +695,51 @@ swiftc packages/ios-agent/src/rotation-helper.swift \
 
 ---
 
-### IOSurface capture — timer-driven strategy
+### IOSurface capture — frame-callback sends, timer keeps alive
 
-IOSurface callbacks alone do not deliver frames when the screen is static, so a `DispatchSourceTimer` on
-`captureQueue` emits at the stream's fps and reads `latestSurface` each tick (`screencapture-helper.swift`).
+A changed frame is sent from the simulator's frame callback as soon as it is drawn, rate-limited to the stream's fps;
+a change inside the interval goes out at the interval's end through a one-shot deadline. A `DispatchSourceTimer` on
+`captureQueue` still runs at the fps, because IOSurface callbacks do not come while the screen is static: it sends
+keep-alive, does the once-a-second surface walk and boot check, and sends anything the deadline missed
+(`screencapture-helper.swift`, `trySend`).
 
-**Do not look the surface up in the frame callback.** The frame callback fires for every frame the simulator draws
-(60 a second or more while anything moves), and walking the descriptors there cost ~3 points of a core while a video
-played (callbacks alone 4.0%, callbacks that return at once 0.7%, measured). The answer does not change: the simulator
-draws each panel into one surface in place, and four rotations and an appearance change left the same surface id and
-size, with one surfaces-changed callback at registration (iOS 26). So `updateLatestSurface` runs on the
-surfaces-changed callback, on a `panel` selection, and once a second from the timer as a fallback for a runtime that
-swaps a surface without saying so. The frame callback only feeds capture-wait, and only under
-`TAPFLOW_STREAM_METRICS=1`.
+**Why** (#195): with the timer alone, a change on a still screen — a tap's response — waited 0–33 ms for the next
+tick, mean ~15 ms. Measured with `scripts/ios-tap-to-frame.mjs` (procedure in
+[`contributing/measurement.md`](../../contributing/measurement.md#tap-to-frame-ios)), sending from the callback took
+7–9 ms off a tap's answer (back button −9.2, a row −7.4; block intervals 4.6–13.9 and 2.9–12.2 ms, ~103 samples
+each, iOS 26.5), not the full 15 ms: the simulator sometimes draws a change with no frame callback and calls back on the next
+draw. The hardware encoder's own 14–23 ms at native size is now the larger share.
+Cost, measured the same night as three AB pairs of 60 s each with metrics off: helper CPU while scrolling 5.4–8.5%
+before and 6.0–9.0% after (paired differences −2.0 to +0.5 points, inside the noise), 0.3–0.6% on a still screen
+either way; 30.0 → 30.8 fps under continuous motion, the ~31 cap below, with ~3% more bandwidth. Tear-guard retries,
+from the tap-to-frame runs' metrics (6000–8100 frames an arm, two runs), 6.0–8.0% of frames before and 6.8–9.3% after,
+`exhausted` 0 in all: a copy right after a draw races less (6 in 2794), one at the interval's end a little more.
+
+Rules that hold it together, each from the design review or a measurement:
+
+- **Every encode goes through `trySend`**, the frame callback, the deadline, the tick, a forced keyframe and a panel
+  switch alike, so no path sends two frames inside one interval. The interval is measured from `lastEncodeNs`, which
+  nothing resets; a panel switch resets only static-skip (`lastSeed`) and keep-alive (`lastSentNs`). The interval is
+  1 ms short of 1/fps (cap ~31 fps at 30): draws land on a ~16.7 ms grid, and an exact comparison refused a draw
+  33.2 ms after the last send and made it wait a whole draw.
+- **The deadline is one reused one-shot timer**, rescheduled, never `asyncAfter`, which cannot be cancelled. Its
+  handler re-judges from scratch, and the tick re-judges too, so a deadline that never fires costs a tick, not a frame.
+  A design that let the 30 fps tick collect changes inside the interval was rejected: a send from the callback moves
+  the last-send time off the tick grid, and the ticks then alternate 33 and 66 ms under continuous motion.
+- **Both callbacks are dispatched onto `captureQueue` in the order they come**, so a frame drawn after the surfaces
+  changed is sent from the new surface, never ahead of the walk to it. No assumption is made about which thread the
+  simulator calls them on.
+- **Do not look the surface up in the frame callback.** It fires for every frame drawn (60 a second or more while
+  anything moves), and walking the descriptors there cost ~3 points of a core while a video played (callbacks alone
+  4.0%, callbacks that return at once 0.7%, measured). The answer does not change: the simulator draws each panel into
+  one surface in place, and four rotations and an appearance change left the same surface id and size, with one
+  surfaces-changed callback at registration (iOS 26). So `updateLatestSurface` runs on the surfaces-changed callback,
+  on a `panel` selection, and once a second from the timer; the frame callback reads only the known surface's seed.
+- **`encodeH264` waits for the previous frame before reusing its buffers** (`VTCompressionSessionCompleteFrames`).
+  The encoder retains the buffer it was handed but does not stop the next copy writing into it; at a 33 ms gap the
+  wait returns at once. And it reports failure, so a frame is marked sent only once it was.
+- **Static-skip compares against the generation the copy holds** (`lastCopiedSeed`), not the seed read before it,
+  unless the copy ran out of retries: then its seed was read after copying and the screen is left marked changed.
 
 The helper is compiled with `-O` (`ScreenCaptureStreamer.ts`); unoptimised it cost ~2 points of a core more.
 
@@ -727,7 +759,7 @@ or no Metal) is memcpy'd, frame by frame; the helper logs each reason once.
 
 **Why** (not obvious from the code):
 - The simulator draws into a **single IOSurface in place** (the static-skip seed relies on that),
-  asynchronously to our 30fps timer. Reading it mid-draw bakes a **horizontal tear** — top = old
+  asynchronously to our capture. Reading it mid-draw bakes a **horizontal tear** — top = old
   frame, bottom = new — into the encoded frame. It shows on **every tier and decoder** (native:
   VTEncode reads the surface directly; downscale: vImage reads it) and recovers on the next frame,
   so it reads as "intermittent scroll tearing." Measured during heavy scroll: **~40% of frames
@@ -739,10 +771,11 @@ or no Metal) is memcpy'd, frame by frame; the helper logs each reason once.
 - This is distinct from the relay/agent **keyframe-aware backpressure** fix (orphan P-frames under
   drop): that is a transport-drop artifact; this is a source-pixel tear. Both can look like scroll
   tearing; they need separate fixes.
-- Reuse safety: downscale reads the snapshot synchronously (vImage) before the next tick; native hands it to VTEncode, and a hardware encode of one frame is expected to be far shorter than the 33 ms
-  frame interval, so the in-flight encode does not overlap the next copy (an expectation, not a measurement of the
-  encode on its own). `TAPFLOW_STREAM_METRICS=1` logs the retry/exhausted counts
-  (and `capture-wait`, how long a change waits for the timer) — formats and the full instrumentation surface are in
+- Reuse safety: downscale reads the snapshot synchronously (vImage) before the next send; native hands it to VTEncode,
+  which takes 14–23 ms to return a frame at native size (measured, iOS 26.5), and `encodeH264` waits for the previous
+  frame to finish before the next copy (`VTCompressionSessionCompleteFrames`), so the copy never rewrites pixels the
+  encoder is still reading. `TAPFLOW_STREAM_METRICS=1` logs the retry/exhausted counts
+  (and `capture-wait`, how long a change waits to be encoded) — formats and the full instrumentation surface are in
   [`contributing/measurement.md`](../../contributing/measurement.md).
 
 ---
