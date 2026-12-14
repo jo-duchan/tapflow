@@ -429,30 +429,85 @@ func setupH264Session(width: Int, height: Int) -> Bool {
     return true
 }
 
-// Downscale a source BGRA pixel buffer into `scaledBuffer` via Accelerate (high-quality resampling),
-// preserving design fidelity better than a nearest-neighbour shrink. Returns the buffer to encode.
+// Downscale tiers (1280 LAN HTTP, 1000 external) scale the snapshot into `scaledBuffer` before the encode. Returns the
+// buffer to encode, or nil when neither scaler could (the frame is dropped and retried, never sent at the wrong size to
+// a session made for the target size).
+let frameScaler = FrameScaler()
 func scaleToTarget(_ src: CVPixelBuffer) -> CVPixelBuffer? {
     guard let dst = scaledBuffer else { return src }  // no downscale → encode the source directly
-    CVPixelBufferLockBaseAddress(src, .readOnly)
-    CVPixelBufferLockBaseAddress(dst, [])
-    defer {
-        CVPixelBufferUnlockBaseAddress(src, .readOnly)
-        CVPixelBufferUnlockBaseAddress(dst, [])
-    }
-    guard let srcBase = CVPixelBufferGetBaseAddress(src),
-          let dstBase = CVPixelBufferGetBaseAddress(dst) else { return src }
-    var srcBuf = vImage_Buffer(data: srcBase,
-        height: vImagePixelCount(CVPixelBufferGetHeight(src)),
-        width: vImagePixelCount(CVPixelBufferGetWidth(src)),
-        rowBytes: CVPixelBufferGetBytesPerRow(src))
-    var dstBuf = vImage_Buffer(data: dstBase,
-        height: vImagePixelCount(CVPixelBufferGetHeight(dst)),
-        width: vImagePixelCount(CVPixelBufferGetWidth(dst)),
-        rowBytes: CVPixelBufferGetBytesPerRow(dst))
-    guard vImageScale_ARGB8888(&srcBuf, &dstBuf, nil, vImage_Flags(kvImageHighQualityResampling)) == kvImageNoError
-    else { return src }
-    return dst
+    return frameScaler.scale(src, into: dst) ? dst : nil
 }
+
+// BEGIN frame-scale — compiled on its own by src/__tests__/frameScale.test.ts, so keep it self-contained.
+// Scales on VideoToolbox's pixel transfer, off the CPU, and falls back to vImage (#1444). Measured on an M2 Pro,
+// iPhone 17 Pro at the 1280 tier while scrolling: the helper's CPU 24-28% with vImage's high-quality resampling
+// against 5.7-5.8% here (native, no scale: ~4%); the scale of a still screen's first frame 4.9 -> 1.1 ms; SSIM 0.984
+// against vImage's picture, with no difference in text read at 2-3x.
+// - Only scaling is asked of it. No destination colour properties: the snapshot is untagged, as it is for vImage, and
+//   naming a colour space could make VT convert colours the day the source carries a tag. The stream's BT.709 tags are
+//   the encoder's. No DownsamplingMode either: it is about chroma, and BGRA to BGRA has none.
+// - Reuse safety assumes the transfer has written the destination when it returns: the snapshot is overwritten by
+//   the next copy. The header promises no asynchrony and no completion; the test overwrites the source right after a
+//   transfer and reads the destination, as a measured 300 transfers here did with no difference.
+// - The session takes any buffer sizes, so it is made once and outlives rotations and panel switches. One that cannot
+//   be made leaves vImage for the helper's life; a transfer that fails sends that frame through vImage. Each is logged
+//   once per status.
+final class FrameScaler {
+    var useHardware = true  // false makes every frame take vImage (the test's way into the fallback)
+    private(set) var lastPath = ""  // "vt", "vimage" or "failed": what the last frame took
+    private var session: VTPixelTransferSession?
+    private var sessionRefused = false
+    private var logged = Set<String>()
+
+    func scale(_ src: CVPixelBuffer, into dst: CVPixelBuffer) -> Bool {
+        if useHardware, let s = hardwareSession() {
+            let status = VTPixelTransferSessionTransferImage(s, from: src, to: dst)
+            if status == noErr { lastPath = "vt"; return true }
+            logOnce("info: hardware downscale failed (\(status)), scaling the frame on the CPU")
+        }
+        let ok = scaleOnCPU(src, into: dst)
+        lastPath = ok ? "vimage" : "failed"
+        return ok
+    }
+
+    private func hardwareSession() -> VTPixelTransferSession? {
+        if session == nil && !sessionRefused {
+            let status = VTPixelTransferSessionCreate(allocator: kCFAllocatorDefault, pixelTransferSessionOut: &session)
+            if status != noErr || session == nil {
+                session = nil
+                sessionRefused = true
+                logOnce("info: hardware downscale unavailable (\(status)), scaling on the CPU")
+            }
+        }
+        return session
+    }
+
+    // vImage's high-quality resampling, the scaler before the hardware one.
+    private func scaleOnCPU(_ src: CVPixelBuffer, into dst: CVPixelBuffer) -> Bool {
+        CVPixelBufferLockBaseAddress(src, .readOnly)
+        CVPixelBufferLockBaseAddress(dst, [])
+        defer {
+            CVPixelBufferUnlockBaseAddress(src, .readOnly)
+            CVPixelBufferUnlockBaseAddress(dst, [])
+        }
+        guard let srcBase = CVPixelBufferGetBaseAddress(src),
+              let dstBase = CVPixelBufferGetBaseAddress(dst) else { return false }
+        var srcBuf = vImage_Buffer(data: srcBase,
+            height: vImagePixelCount(CVPixelBufferGetHeight(src)),
+            width: vImagePixelCount(CVPixelBufferGetWidth(src)),
+            rowBytes: CVPixelBufferGetBytesPerRow(src))
+        var dstBuf = vImage_Buffer(data: dstBase,
+            height: vImagePixelCount(CVPixelBufferGetHeight(dst)),
+            width: vImagePixelCount(CVPixelBufferGetWidth(dst)),
+            rowBytes: CVPixelBufferGetBytesPerRow(dst))
+        return vImageScale_ARGB8888(&srcBuf, &dstBuf, nil, vImage_Flags(kvImageHighQualityResampling)) == kvImageNoError
+    }
+
+    private func logOnce(_ message: String) {
+        if logged.insert(message).inserted { fputs(message + "\n", stderr) }
+    }
+}
+// END frame-scale
 
 // Tear-free snapshot of the live framebuffer surface. The simulator draws into a single
 // IOSurface in place (the static-skip seed relies on that), asynchronously to our capture.
