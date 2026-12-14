@@ -3,14 +3,14 @@
 // contributing/measurement.md, "Helper benchmark (iOS)".
 //
 //   node scripts/ios-helper-bench.mjs --udid <udid> --tap <x,y> --tap2 <x,y> [--base origin/main] [--tier 1280] \
-//     [--blocks 16] [--cpu-blocks 8] [--cpu-secs 20] [--out dir]
+//     [--blocks 16] [--cpu-blocks 16] [--cpu-secs 20] [--out dir]
 //
 // Use a measurement-only simulator, booted, on Settings → General scrolled to the top, and nothing else streaming it.
 // --tap and --tap2 are the two points the probe alternates (a row and the back button: 0.5,0.4525 and 0.095,0.096 on
 // an iPhone 17 Pro); `simctl ui appearance` is not offered, its own time swamps the wait. The host should be quiet: the first native run of #1444 was discarded because analysis on the same Mac
 // exhausted the tear guard in both arms.
 import { spawn, spawnSync, execFileSync } from 'node:child_process'
-import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, copyFileSync, existsSync } from 'node:fs'
+import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, copyFileSync, existsSync, rmSync } from 'node:fs'
 import { cpus, loadavg, tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { bootstrapDiff, mean, markdownTable, hostBusyFromTop, gpuBusyFromIoreg } from './lib/bench-stats.mjs'
@@ -24,7 +24,7 @@ const SWIFT_FLAGS = ['-O', '-framework', 'CoreVideo', '-framework', 'ImageIO', '
   '-framework', 'CoreMedia', '-framework', 'Metal']
 
 function parseArgs(argv) {
-  const opts = { base: 'origin/main', tier: '1280', blocks: 16, cpuBlocks: 8, cpuSecs: 20 }
+  const opts = { base: 'origin/main', tier: '1280', blocks: 16, cpuBlocks: 16, cpuSecs: 20 }
   for (let i = 0; i < argv.length; i++) {
     const k = argv[i]
     const v = () => argv[++i]
@@ -127,10 +127,19 @@ async function cpuBlock(bin, opts, touch) {
       need = -1
     }
   })
+  try {
+    return await measureBlock(p, opts, touch, () => ({ frames, bytes }), (on) => { counting = on })
+  } finally {
+    p.kill()
+    await sleep(1500)
+  }
+}
+
+async function measureBlock(p, opts, touch, counts, setCounting) {
   const scrolling = scrollFor(touch, (opts.cpuSecs + 4) * 1000)
   await sleep(3000)
   const c0 = cpuSeconds(p.pid), t0 = Date.now()
-  counting = true
+  setCounting(true)
   const top = new Promise((resolve) => {
     let out = ''
     const t = spawn('top', ['-l', '2', '-n', '0', '-s', String(opts.cpuSecs)], { stdio: ['ignore', 'pipe', 'ignore'] })
@@ -143,11 +152,10 @@ async function cpuBlock(bin, opts, touch) {
     await sleep(1000)
   }
   const c1 = cpuSeconds(p.pid), secs = (Date.now() - t0) / 1000
-  counting = false
+  setCounting(false)
+  const { frames, bytes } = counts()
   const host = hostBusyFromTop(await top)
   await scrolling
-  p.kill()
-  await sleep(1500)
   const gpuOk = gpu.filter(Number.isFinite)
   return { helper: (c1 - c0) / secs * 100, host: host * cpus().length, gpu: gpuOk.length ? mean(gpuOk) : NaN, fps: frames / secs, kbps: bytes / secs / 1024 }
 }
@@ -156,28 +164,32 @@ async function cpuBlock(bin, opts, touch) {
 // Needs ffmpeg; without it the row says so. One comparison, so it is reported and not judged.
 async function stillFrame(bin, opts, path) {
   const p = spawn(bin, ['30', opts.udid, 'h264'], { env: helperEnv(opts.tier), stdio: ['pipe', 'pipe', 'ignore'] })
+  // A helper that exits without a frame (the simulator went down) or never sends one leaves the row n/a, not a hang.
   const frame = await new Promise((resolve) => {
     let buf = Buffer.alloc(0)
+    const timer = setTimeout(() => resolve(null), 10000)
+    p.on('close', () => { clearTimeout(timer); resolve(null) })
     p.stdout.on('data', (c) => {
       buf = Buffer.concat([buf, c])
-      if (buf.length >= 4 && buf.length >= 4 + buf.readUInt32BE(0)) resolve(buf.subarray(5, 4 + buf.readUInt32BE(0)))
+      if (buf.length >= 4 && buf.length >= 4 + buf.readUInt32BE(0)) { clearTimeout(timer); resolve(buf.subarray(5, 4 + buf.readUInt32BE(0))) }
     })
   })
   p.kill()
-  writeFileSync(path, frame)
+  if (frame) writeFileSync(path, frame)
   await sleep(1000)
 }
 
-function ssim(dir) {
+function ssim(dir, a, b) {
   try {
-    for (const arm of ['base', 'head']) {
+    for (const arm of [a, b]) {
+      if (!existsSync(join(dir, `${arm}.h264`))) return NaN
       execFileSync('ffmpeg', ['-v', 'error', '-y', '-i', join(dir, `${arm}.h264`), '-frames:v', '1', join(dir, `${arm}.png`)])
     }
   } catch {
     return NaN
   }
   // ffmpeg prints the filter's result on stderr.
-  const r = spawnSync('ffmpeg', ['-hide_banner', '-i', join(dir, 'head.png'), '-i', join(dir, 'base.png'),
+  const r = spawnSync('ffmpeg', ['-hide_banner', '-i', join(dir, `${a}.png`), '-i', join(dir, `${b}.png`),
     '-lavfi', 'ssim', '-f', 'null', '-'], { encoding: 'utf8' })
   return Number(`${r.stdout}${r.stderr}`.match(/All:([\d.]+)/)?.[1] ?? NaN)
 }
@@ -191,7 +203,8 @@ async function main() {
   if (before.load > 3) process.stderr.write(`warning: load average ${before.load.toFixed(1)} — results may not be trustworthy\n`)
 
   process.stderr.write(`building ${opts.base} and the working tree…\n`)
-  const bins = build(mkdtempSync(join(tmpdir(), 'tapflow-bench-build-')), opts)
+  const buildDir = mkdtempSync(join(tmpdir(), 'tapflow-bench-build-'))
+  const bins = build(buildDir, opts)
 
   process.stderr.write('tap-to-frame (ABBA)…\n')
   const tapOut = join(dir, 'tap-to-frame.json')
@@ -215,8 +228,10 @@ async function main() {
 
   process.stderr.write('a still frame from each, for SSIM…\n')
   await sleep(2000)
-  for (const arm of ['base', 'head']) await stillFrame(bins[arm], opts, join(dir, `${arm}.h264`))
-  const similarity = existsSync(join(dir, 'base.h264')) ? ssim(dir) : NaN
+  // base twice: two encodes of the same screen by the same helper are the floor any head-vs-base SSIM sits under.
+  for (const [arm, name] of [['base', 'base'], ['head', 'head'], ['base', 'base2']]) await stillFrame(bins[arm], opts, join(dir, `${name}.h264`))
+  const similarity = ssim(dir, 'head', 'base')
+  const floor = ssim(dir, 'base2', 'base')
   const after = hostState(opts.udid)
 
   // A metric's blocks: one value per CPU block, so the interval resamples blocks as the tap probe's does.
@@ -239,17 +254,18 @@ async function main() {
     row('Frames per second', 'fps', 'fps', { lowerIsBetter: false }),
     // Not a win on its own: a softer picture also costs fewer bytes. Read it with the SSIM row.
     row('Bandwidth while scrolling', 'KB/s', 'kbps', { digits: 0 }),
-    { metric: 'SSIM of a still frame', unit: 'head vs base', base: 1, head: similarity, interval: null, digits: 3 },
+    { metric: 'SSIM of a still frame', unit: 'head vs base; base vs base is the floor', base: floor, head: similarity, interval: null, digits: 3 },
   ]
   const report = [
     `### iOS helper benchmark: ${opts.base} vs working tree, tier ${opts.tier === '0' ? 'native' : opts.tier}`,
     '',
     markdownTable(rows),
     '',
-    `Tap probe: ${opts.blocks} blocks, outliers ${tap.summary.outliers}, below floor ${tap.summary.belowFloor}, skipped ${JSON.stringify(tap.summary.skipped)}. CPU: ${opts.cpuBlocks} blocks of ${opts.cpuSecs} s. Bandwidth is not a win unless SSIM is ~1.`,
+    `Tap probe: ${opts.blocks} blocks, outliers ${tap.summary.outliers}, below floor ${tap.summary.belowFloor}, skipped ${JSON.stringify(tap.summary.skipped)}. CPU pass: ${opts.cpuBlocks} blocks of ${opts.cpuSecs} s, one value each, so its intervals rest on ${opts.cpuBlocks / 2} values an arm and are weaker than the tap rows'. Bandwidth is not a win unless head's SSIM is near base's.`,
     `Host before: load ${before.load.toFixed(1)}, CPU speed limit ${before.therm}, top ${before.top}. After: load ${after.load.toFixed(1)}, CPU speed limit ${after.therm}.`,
   ].join('\n')
   writeFileSync(join(dir, 'report.md'), `${report}\n`)
+  rmSync(buildDir, { recursive: true, force: true })
   writeFileSync(join(dir, 'cpu-blocks.json'), JSON.stringify(blocks, null, 2))
   process.stdout.write(`${report}\n\nraw results: ${dir}\n`)
 }

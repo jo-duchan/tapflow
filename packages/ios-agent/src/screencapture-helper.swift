@@ -440,8 +440,8 @@ func scaleToTarget(_ src: CVPixelBuffer) -> CVPixelBuffer? {
 
 // BEGIN frame-scale — compiled on its own by src/__tests__/frameScale.test.ts, so keep it self-contained.
 // Scales on VideoToolbox's pixel transfer, off the CPU, and falls back to vImage (#1444). Measured on an M2 Pro,
-// iPhone 17 Pro at the 1280 tier while scrolling: the helper's CPU 24-28% with vImage's high-quality resampling
-// against 5.7-5.8% here (native, no scale: ~4%); the scale of a still screen's first frame 4.9 -> 1.1 ms; SSIM 0.984
+// iPhone 17 Pro at the 1280 tier while scrolling: the helper's CPU 15-28% with vImage's high-quality resampling,
+// depending on the screen, against 2.6-5.8% here (native, no scale: ~4%); the scale of a still screen's first frame 4.9 -> 1.1 ms; SSIM 0.984
 // against vImage's picture, with no difference in text read at 2-3x.
 // - Only scaling is asked of it. No destination colour properties: the snapshot is untagged, as it is for vImage, and
 //   naming a colour space could make VT convert colours the day the source carries a tag. The stream's BT.709 tags are
@@ -451,7 +451,8 @@ func scaleToTarget(_ src: CVPixelBuffer) -> CVPixelBuffer? {
 //   transfer and reads the destination, as a measured 300 transfers here did with no difference.
 // - The session takes any buffer sizes, so it is made once and outlives rotations and panel switches. One that cannot
 //   be made leaves vImage for the helper's life; a transfer that fails sends that frame through vImage. Each is logged
-//   once per status.
+//   once per status. A session that fails every transfer would pay both scalers each frame; no such case was found,
+//   so there is no back-off.
 final class FrameScaler {
     var useHardware = true  // false makes every frame take vImage (the test's way into the fallback)
     private(set) var lastPath = ""  // "vt", "vimage" or "failed": what the last frame took

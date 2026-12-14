@@ -169,11 +169,13 @@ The simulator is measurement-only, on Settings → General scrolled to the top (
 button on an iPhone 17 Pro). `--base` defaults to `origin/main`, `--tier` is the stream size (`0` for native).
 
 - **Tap to frame**: the probe above, 16 ABBA blocks of 26 taps.
-- **CPU, GPU, fps and bandwidth while scrolling**: 8 ABBA blocks of 20 s, a fresh helper each and the same scripted
-  scroll. The helper's own CPU is not enough: a change that moves work to the GPU or the media engine looks free
+- **CPU, GPU, fps and bandwidth while scrolling**: 16 ABBA blocks of 20 s, a fresh helper each and the same scripted
+  scroll. Each block gives one value, so these intervals rest on 8 values an arm and are weaker than the tap rows'
+  (the report says so); a small change in them needs more blocks before it is called better or worse. The helper's own CPU is not enough: a change that moves work to the GPU or the media engine looks free
   there, so the host's CPU (`top`) and the GPU's utilisation (`ioreg`, IOAccelerator) are measured over the same window.
 - **SSIM of a still frame**, head against base, from each arm's first frame (an IDR). Bandwidth is not a win when this
-  drops: a softer picture also costs fewer bytes. One comparison, so it is reported and not judged.
+  drops: a softer picture also costs fewer bytes. The base column is base against a second base encode, the floor
+  encoder variance alone gives. One comparison, so it is reported and not judged.
 - **Both arms built here, the same way**: same compiler, flags, file name and path depth (swiftc names the module
   after the output and the bytes depend on the source's path), never the committed binary for one side.
 - **The tier is set explicitly** (`TAPFLOW_IOS_MAX_SIZE`, `TAPFLOW_MAX_SIZE` removed), so the shell cannot choose it.
