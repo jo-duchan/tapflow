@@ -79,12 +79,12 @@ let h264Bitrate: Int = {
 
 // Downscale cap (longest side, px). Trades design-QA fidelity for LAN bandwidth + viewer decode
 // load — the tier1 lever for LAN-HTTP (WASM decode). 0 = native. TAPFLOW_IOS_MAX_SIZE overrides
-// the cross-platform TAPFLOW_MAX_SIZE.
+// the cross-platform TAPFLOW_MAX_SIZE. ScreenCaptureStreamer always sets TAPFLOW_IOS_MAX_SIZE to the tier it
+// picked, 0 included, so a 0 there is native and must not fall through to an inherited TAPFLOW_MAX_SIZE.
 let maxSize: Int = {
     let env = ProcessInfo.processInfo.environment
-    for key in ["TAPFLOW_IOS_MAX_SIZE", "TAPFLOW_MAX_SIZE"] {
-        if let raw = env[key], let m = Int(raw), m > 0 { return m }
-    }
+    if let raw = env["TAPFLOW_IOS_MAX_SIZE"], let m = Int(raw), m >= 0 { return m }
+    if let raw = env["TAPFLOW_MAX_SIZE"], let m = Int(raw), m > 0 { return m }
     return 0
 }()
 
@@ -364,16 +364,36 @@ let h264OutputCallback: VTCompressionOutputCallback = { _, _, status, _, sampleB
     writeFrameWithFlags(out, flags: keyframe ? 0x01 : 0x00)
 }
 
-func setupH264Session(width: Int, height: Int) -> Bool {
+// Low-latency rate control at native size only (#1444). Measured with scripts/ios-tap-to-frame.mjs (16 ABBA blocks,
+// M2 Pro, macOS 26.5, Xcode 26.6, iPhone 17 Pro on iOS 26.5): a tap's answer 7.3 ms (back button) and 5.3 ms (row) sooner at native, and no gain at the
+// 1280 tier (+1.5 / +0.9 ms), so the downscale tiers keep the default encoder. Same CPU and fps, ~35% less
+// bandwidth while scrolling, QP a few points higher with no visible difference. The stream stays Baseline but uses
+// long-term references (8 refs, MMCO) and declares reorder=0 itself; tinyh264 decodes it bit-exact with ffmpeg,
+// and an IDR (periodic, or the relay's drop recovery) resets the references.
+func createH264Session(width: Int, height: Int, lowLatency: Bool) -> (OSStatus, VTCompressionSession?) {
     var session: VTCompressionSession?
+    let spec: CFDictionary? = lowLatency
+        ? [kVTVideoEncoderSpecification_EnableLowLatencyRateControl: kCFBooleanTrue] as CFDictionary
+        : nil
     let status = VTCompressionSessionCreate(
         allocator: kCFAllocatorDefault,
         width: Int32(width), height: Int32(height),
         codecType: kCMVideoCodecType_H264,
-        encoderSpecification: nil, imageBufferAttributes: nil,
+        encoderSpecification: spec, imageBufferAttributes: nil,
         compressedDataAllocator: nil,
         outputCallback: h264OutputCallback, refcon: nil,
         compressionSessionOut: &session)
+    return (status, session)
+}
+
+func setupH264Session(width: Int, height: Int) -> Bool {
+    var (status, session) = createH264Session(width: width, height: height, lowLatency: maxSize == 0)
+    if maxSize == 0 && (status != noErr || session == nil) {
+        // An encoder without low-latency mode is expected to refuse the specification here (not seen on a host yet);
+        // the default encoder still streams. A session that is created and then fails to encode is not caught.
+        fputs("info: low-latency H.264 unavailable (\(status)), using the default encoder\n", stderr)
+        (status, session) = createH264Session(width: width, height: height, lowLatency: false)
+    }
     guard status == noErr, let s = session else {
         fputs("error: VTCompressionSessionCreate failed (\(status))\n", stderr)
         return false
@@ -382,8 +402,10 @@ func setupH264Session(width: Int, height: Int) -> Bool {
     VTSessionSetProperty(s, key: kVTCompressionPropertyKey_AllowFrameReordering, value: kCFBooleanFalse)
     // Emit each encoded frame immediately — no output-pipeline delay (lowest latency).
     VTSessionSetProperty(s, key: kVTCompressionPropertyKey_MaxFrameDelayCount, value: NSNumber(value: 0))
-    VTSessionSetProperty(s, key: kVTCompressionPropertyKey_ProfileLevel,
-                         value: kVTProfileLevel_H264_Baseline_AutoLevel)
+    let profileStatus = VTSessionSetProperty(s, key: kVTCompressionPropertyKey_ProfileLevel,
+                                             value: kVTProfileLevel_H264_Baseline_AutoLevel)
+    // tinyh264 decodes Baseline only; a refusal would leave a plain-HTTP viewer of this stream with no picture.
+    if profileStatus != noErr { fputs("warn: H.264 Baseline profile refused (\(profileStatus))\n", stderr) }
     VTSessionSetProperty(s, key: kVTCompressionPropertyKey_MaxKeyFrameInterval,
                          value: NSNumber(value: Int(fps) * 2))
     VTSessionSetProperty(s, key: kVTCompressionPropertyKey_MaxKeyFrameIntervalDuration,
