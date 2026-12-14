@@ -4323,6 +4323,19 @@ describe('IOSAgent', () => {
       })
 
       // Nothing reached the app (no request written, or no marker sent): pasted at once, not failed as "nothing typed".
+      it('fails at once, typing nothing, when no field takes focus within the wait', async () => {
+        const { browser, agent, insert, th } = await insertSession({ kind: 'answer', keyboard: null, field: { reason: 'no-focus' }, insert: true }, { kind: 'answered', result: 'inserted', landed: 'exact' })
+        const errored = waitForType(browser, 'input:type-error')
+        type(browser, agent, 'rq-ins9', { text: 'x' })
+        const e = await errored
+        expect(e.reason).toBe('unconfirmed')
+        expect(e.message).toContain('no text field has focus')
+        expect(insert).not.toHaveBeenCalled()
+        expect(th.sendKey).not.toHaveBeenCalled()
+        agent.disconnect()
+        browser.close()
+      })
+
       it('pastes when the insert could not be sent at all', async () => {
         const { browser, agent, th } = await insertSession(typing, { kind: 'not-sent' })
         const done = waitForType(browser, 'input:type-done')

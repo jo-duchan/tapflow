@@ -132,7 +132,9 @@ is typed. Measured on iOS 26.5 before building it (both samples): `insertText:` 
   arm's environment goes with the shutdown), is pasted to. A request that could not be written, or whose marker could
   not be sent, reached nothing and is pasted at once. The field must be a UIKit text class as first responder whose class does not
   implement `paste:` in the app's own bundle. A read that finds no focus is asked again for up to 1 s: a tap's focus can trail its ack (the
-  sample's No menu field read no focus at once and itself 100 ms later). Anything else answers `unsupported` at once
+  sample's No menu field read no focus at once and itself 100 ms later). Still none after it, the type fails at once
+  with nothing typed: with no first responder the marker key is not delivered (iOS 27.0, a tap that missed its field),
+  and the paste answered done there with nothing typed. Anything else answers `unsupported` at once
   and is pasted in the same request.
 - **In order with keys, by a marker key**: the request file is not applied when it appears. The agent sends a marker
   key after writing it (F20, `INSERT_MARKER_USAGE`), and the observer applies the request when that key reaches the

@@ -62,6 +62,7 @@ const FOCUS_WAIT_MS = 1_000
 const FOCUS_POLL_MS = 100
 const INSERT_NOT_TAKEN = `could not type the text: the app did not take it within ${INSERT_ANSWER_MS / 1000} s, and nothing was typed. Read the field before typing again`
 const INSERT_CLAIMED = `could not confirm the text reached the field: the app took it and did not answer within ${INSERT_ANSWER_MS / 1000} s. It may still land, so read the field before typing again`
+const INSERT_NO_FOCUS = 'could not type the text: no text field has focus, so nothing was typed. Tap the field first'
 const INSERT_UNCHANGED = 'could not confirm the text reached the field: the app took it and the field did not change. Read the field before typing again'
 const INPUT_REJECTED = 'the app refused the text (its input rules said no), so nothing was typed'
 
@@ -2710,6 +2711,10 @@ export class IOSAgent implements DeviceAgent, NetworkControlCapability, Posturab
       await this.pasteTiming.sleep(FOCUS_POLL_MS)
       read = await this.observerRead(deviceId)
     }
+    // Still no field after the wait: nothing would take the text — the marker key itself is not delivered with no first
+    // responder (iOS 27.0, a tap that missed its field), and the insert would wait its whole window first. The paste
+    // answered done here, with nothing typed.
+    if (read.kind === 'answer' && fieldOf(read).reason === 'no-focus') throw new PasteUnconfirmedError(INSERT_NO_FOCUS)
     // An app that did not answer is asked anyway when this agent booted its device, so its observer types (#1398's busy
     // first focus); it applies the request when its main thread is free. Otherwise its read goes to the paste, which
     // would only wait for it again. An answer does not: it was read before the pasteboard was written, and the paste's
