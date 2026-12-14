@@ -777,7 +777,7 @@ or no Metal) is memcpy'd, frame by frame; the helper logs each reason once.
 - The simulator draws into a **single IOSurface in place** (the static-skip seed relies on that),
   asynchronously to our capture. Reading it mid-draw bakes a **horizontal tear** — top = old
   frame, bottom = new — into the encoded frame. It shows on **every tier and decoder** (native:
-  VTEncode reads the surface directly; downscale: vImage reads it) and recovers on the next frame,
+  VTEncode reads the surface directly; downscale: the scaler reads it) and recovers on the next frame,
   so it reads as "intermittent scroll tearing." Measured during heavy scroll: **~40% of frames
   raced** a write; all resolved within the retry budget.
 - `IOSurfaceLock(.readOnly)` (and `CVPixelBufferLockBaseAddress`, which calls it) is **cooperative**
@@ -787,7 +787,9 @@ or no Metal) is memcpy'd, frame by frame; the helper logs each reason once.
 - This is distinct from the relay/agent **keyframe-aware backpressure** fix (orphan P-frames under
   drop): that is a transport-drop artifact; this is a source-pixel tear. Both can look like scroll
   tearing; they need separate fixes.
-- Reuse safety: downscale reads the snapshot synchronously (vImage) before the next send; native hands it to VTEncode,
+- Reuse safety: downscale reads the snapshot before the next send — VideoToolbox's pixel transfer has written its
+  destination when it returns (no API says otherwise and `frameScale.test.ts` checks it), vImage is synchronous;
+  native hands it to VTEncode,
   which takes 14–23 ms to return a frame at native size (measured, iOS 26.5), and `encodeH264` waits for the previous
   frame to finish before the next copy (`VTCompressionSessionCompleteFrames`), so the copy never rewrites pixels the
   encoder is still reading. `TAPFLOW_STREAM_METRICS=1` logs the retry/exhausted counts
