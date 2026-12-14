@@ -44,11 +44,19 @@ class PasteRefusedError extends PlatformError {}
 class InputRejectedError extends PlatformError {}
 
 /**
- * How long an insert waits for the app (#1404). The app's first focus kept its main thread busy 1-12 s on iOS 27 (see
- * `pasteConfirm.ts`); the clients allow a type 15 s, and the read before it and the reply must fit beside this. Given up
- * on, the request is taken back, and nothing else is tried in the same type: a ⌘V after it would overrun them.
+ * How long an insert waits for the app (#1404). An app busy at the read (iOS 27's first focus kept the main thread 1-12
+ * s, `pasteConfirm.ts`) is still asked when this agent booted its device, and applies it when free. The clients allow a
+ * type 15 s: the read (1.5 s), the focus wait (1 s, one more read) and this must fit. Given up on, the request is taken
+ * back, and nothing else is tried in the same type: a ⌘V after it would overrun them.
  */
-const INSERT_ANSWER_MS = 10_000
+const INSERT_ANSWER_MS = 8_000
+/**
+ * The key sent after an insert request is written (F20; `TFO_INSERT_MARKER` in app-observer.m): the observer applies
+ * the request when it arrives and does not pass it on. Keys travel the HID channel in order and a file does not, so
+ * without it a select-all sent just before was handled after the insert and selected what it typed (measured: `99`,
+ * replace `1234`, then `5` gave `5`).
+ */
+const INSERT_MARKER_USAGE = 0x6f
 /** How long a read that finds no focused field is asked again before typing: a tap's focus can trail its ack. */
 const FOCUS_WAIT_MS = 1_000
 const FOCUS_POLL_MS = 100
@@ -541,6 +549,8 @@ export class IOSAgent implements DeviceAgent, NetworkControlCapability, Posturab
   // The soft keyboard and the focused field for Flow Capture, from inside the app under test rather than through the
   // tree runner (AGENTS.md, "App observer").
   private readonly appObserver: AppObserver
+  /** Devices this agent armed at their boot: every app launched there carries this agent's observer, which types. */
+  private readonly insertArmed = new Set<string>()
   private readonly appAccessibility: AppAccessibility
   // Apps being installed, by device, with how many installs of each are in flight: such an app cannot be in front,
   // which a read with no app named yet then says.
@@ -1548,7 +1558,8 @@ export class IOSAgent implements DeviceAgent, NetworkControlCapability, Posturab
       // environment at process start, so anything launched before this is unhooked for its whole life.
       // Best-effort: the network toggle is opt-in and a device that cannot be armed says so through
       // `network:state.available`, which is a better answer than a boot that fails for it.
-      await this.network.arm(deviceId).catch((e: unknown) => {
+      await this.network.arm(deviceId).then(() => { this.insertArmed.add(deviceId) }, (e: unknown) => {
+        this.insertArmed.delete(deviceId)
         logger.warn('could not arm the network injection:', (e as Error).message)
       })
       // The app observer rides on the same injection: its directory, made private and emptied before any app runs,
@@ -2691,11 +2702,19 @@ export class IOSAgent implements DeviceAgent, NetworkControlCapability, Posturab
       await this.pasteTiming.sleep(FOCUS_POLL_MS)
       read = await this.observerRead(deviceId)
     }
-    // An app that did not answer hands its read to the paste, which would only wait for it again. An answer does not:
-    // it was read before the pasteboard was written, and the paste's refusal check needs one read after (F8).
-    if (read.kind !== 'answer') return read
-    if (!read.insert) return undefined
-    const outcome = await this.appObserver.insert(deviceId, bundle, text, replace, INSERT_ANSWER_MS)
+    // An app that did not answer is asked anyway when this agent booted its device, so its observer types (#1398's busy
+    // first focus); it applies the request when its main thread is free. Otherwise its read goes to the paste, which
+    // would only wait for it again. An answer does not: it was read before the pasteboard was written, and the paste's
+    // refusal check needs one read after (F8).
+    if (read.kind === 'away' || (read.kind === 'silent' && !this.insertArmed.has(deviceId))) return read
+    if (read.kind === 'answer' && !read.insert) return undefined
+    // As the paste does: a key sent while the soft keyboard is up can be dropped, and the marker is a key.
+    if (state.softKeyboardVisible) {
+      state.softKeyboardVisible = false
+      await this.simctl.hideSoftwareKeyboard(deviceId).catch(() => {})
+    }
+    const outcome = await this.appObserver.insert(deviceId, bundle, text, replace, INSERT_ANSWER_MS,
+      () => state.touchHelper?.sendKey(INSERT_MARKER_USAGE, 0) ?? false)
     if (outcome.kind === 'not-taken') throw new PasteUnconfirmedError(INSERT_NOT_TAKEN)
     if (outcome.kind === 'claimed') throw new PasteUnconfirmedError(INSERT_CLAIMED)
     // Read again for the paste: the field the insert looked at was read before it.

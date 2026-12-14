@@ -1044,9 +1044,11 @@ class AligningDriver extends SocketFlowDriver {
     return super.pinch(start, end, durationMs)
   }
 
-  override async inputText(text: string): Promise<void> {
+  // `replace` passed on (#1404): dropped, a captured `replace: true` would be typed after what a field that refuses
+  // select-all holds.
+  override async inputText(text: string, replace?: boolean): Promise<void> {
     await this.alignment.align()
-    return super.inputText(text)
+    return super.inputText(text, replace)
   }
 
   override async pressKey(code: string, modifiers?: KeyModifier[]): Promise<void> {

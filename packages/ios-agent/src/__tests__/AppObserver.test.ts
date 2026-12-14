@@ -456,17 +456,24 @@ describe('inserting through the app', () => {
     await observer.prepare(UDID)
     const seen: Array<Record<string, unknown>> = []
     const stop = inserter(dir, 'com.app', { result: 'inserted', landed: 'exact' }, seen)
-    const outcome = await observer.insert(UDID, 'com.app', 'hunter2', true, 500)
+    const outcome = await observer.insert(UDID, 'com.app', 'hunter2', true, 500, () => true)
     stop()
     expect(outcome).toEqual({ kind: 'answered', result: 'inserted', landed: 'exact' })
     expect(seen).toEqual([{ text: 'hunter2', replace: true }])
     expect(readdirSync(dir)).toEqual([])
   })
 
+  it('takes the request back at once when the marker cannot be sent', async () => {
+    const { observer, dir } = setup()
+    await observer.prepare(UDID)
+    expect(await observer.insert(UDID, 'com.app', 'hunter2', false, 5_000, () => false)).toEqual({ kind: 'not-taken' })
+    expect(readdirSync(dir)).toEqual([])
+  })
+
   it('takes back a request no app claimed: nothing was typed', async () => {
     const { observer, dir } = setup()
     await observer.prepare(UDID)
-    const outcome = await observer.insert(UDID, 'com.app', 'hunter2', false, 50)
+    const outcome = await observer.insert(UDID, 'com.app', 'hunter2', false, 50, () => true)
     expect(outcome).toEqual({ kind: 'not-taken' })
     expect(readdirSync(dir)).toEqual([])
   })
@@ -475,7 +482,7 @@ describe('inserting through the app', () => {
     const { observer, dir } = setup()
     await observer.prepare(UDID)
     const stop = inserter(dir, 'com.app', undefined)
-    const outcome = await observer.insert(UDID, 'com.app', 'x', false, 50)
+    const outcome = await observer.insert(UDID, 'com.app', 'x', false, 50, () => true)
     stop()
     expect(outcome).toEqual({ kind: 'claimed' })
   })
@@ -484,7 +491,7 @@ describe('inserting through the app', () => {
     const { observer, dir } = setup()
     await observer.prepare(UDID)
     const stop = inserter(dir, 'com.app.2', { result: 'inserted', landed: 'exact' })
-    const outcome = await observer.insert(UDID, 'com.app', 'x', false, 50)
+    const outcome = await observer.insert(UDID, 'com.app', 'x', false, 50, () => true)
     stop()
     expect(outcome).toEqual({ kind: 'not-taken' })
   })
@@ -494,7 +501,7 @@ describe('inserting through the app', () => {
     await observer.prepare(UDID)
     // `join` folds the `..`: unchecked, the text would be written beside the directory, in `root`.
     // Looked at while the insert waits: unchecked, the take-back at its end would remove the stray file again.
-    const pending = observer.insert(UDID, 'x/../../escape', 'secret', false, 200)
+    const pending = observer.insert(UDID, 'x/../../escape', 'secret', false, 200, () => true)
     await new Promise((r) => setTimeout(r, 50))
     expect(readdirSync(root).filter((f) => f.startsWith('escape'))).toEqual([])
     expect(await pending).toEqual({ kind: 'not-taken' })

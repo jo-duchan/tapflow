@@ -266,6 +266,12 @@ static void tfo_mark_background(BOOL away) {
  */
 typedef struct { double x, y; } TFOPoint;
 static IMP g_send_event;
+static void tfo_take_inserts(void);
+/** The HID usage the agent sends after writing an insert request (F20): `INSERT_MARKER_USAGE` in IOSAgent.ts. */
+#define TFO_INSERT_MARKER 0x6F
+/** A request older than the agent's wait (8 s) was given up on; one from before this process started was another's. */
+#define TFO_INSERT_MAX_AGE_S 10
+static time_t g_started;
 static uint64_t g_touch_seq;
 
 static BOOL tfo_touches_on(void) {
@@ -624,6 +630,22 @@ static void tfo_warm_later(id window) {
  * 1–14 ms, measured). The original implementation is kept and called, so another SDK's wrapper still chains.
  */
 static void tfo_send_event(id app, SEL cmd, id event) {
+  // The agent's marker key (#1404): the insert waiting in the directory is applied now, after every key the agent sent
+  // before it, which the HID channel delivers in order (a ⌘A sent just before is handled first). Never passed on.
+  // By its presses, not its type: a hardware key's event reads type 4 here, not UIEventTypePresses (3), measured on
+  // iOS 26.5. A touch event has no `allPresses`.
+  {
+    BOOL marker = NO, began = NO;
+    for (id press in tfo_send(event, "allPresses")) {
+      if (tfo_int(tfo_send(press, "key"), "keyCode") != TFO_INSERT_MARKER) continue;
+      marker = YES;
+      if (tfo_int(press, "phase") == 0) began = YES;   // UIPressPhaseBegan
+    }
+    if (marker) {
+      if (began) tfo_take_inserts();
+      return;
+    }
+  }
   NSMutableArray *began = nil;
   BOOL recording = g_dir && tfo_touches_on();
   // Reports left open when recording stopped are dropped: their touches may never end where this can see them.
@@ -754,13 +776,15 @@ static NSDictionary *tfo_insert(NSString *text, BOOL replace) {
   // person's. Its own `canPerformAction:` does not count (an OTP field's, the reason this path exists).
   if (tfo_own_method(object_getClass(r), "paste:")) return @{ @"result": @"unsupported" };
   BOOL isField = [r isKindOfClass:NSClassFromString(@"UITextField")];
+  // The composition first: committed after a select-all, it can move the selection, and the replace would land at the
+  // caret with the prediction made from that same selection (pre-PR review).
+  if (tfo_send(r, "markedTextRange")) ((void (*)(id, SEL))objc_msgSend)(r, sel_registerName("unmarkText"));
   id begin = tfo_send(r, "beginningOfDocument"), end = tfo_send(r, "endOfDocument");
   SEL rangeSel = sel_registerName("textRangeFromPosition:toPosition:");
   if (replace && begin && end && [r respondsToSelector:rangeSel]) {
     id all = ((id (*)(id, SEL, id, id))objc_msgSend)(r, rangeSel, begin, end);
     if (all) ((void (*)(id, SEL, id))objc_msgSend)(r, sel_registerName("setSelectedTextRange:"), all);
   }
-  if (tfo_send(r, "markedTextRange")) ((void (*)(id, SEL))objc_msgSend)(r, sel_registerName("unmarkText"));
   NSString *before = tfo_send(r, "text");
   if (![before isKindOfClass:NSString.class]) before = @"";
   id selection = tfo_send(r, "selectedTextRange");
@@ -788,7 +812,8 @@ static NSDictionary *tfo_insert(NSString *text, BOOL replace) {
   return @{ @"result": @"inserted", @"landed": landed };
 }
 
-/** The insert requests for this app in the directory, claimed and applied in turn. On the main queue, where UIKit is. */
+/** The insert requests for this app in the directory, claimed and applied in turn, when the agent's marker key arrives
+ *  (`tfo_send_event`). On the main queue, where UIKit is. */
 static void tfo_take_inserts(void) {
   NSString *prefix = [NSString stringWithFormat:@"insert.%@.", g_bundle];
   NSCharacterSet *notDigit = NSCharacterSet.decimalDigitCharacterSet.invertedSet;
@@ -800,6 +825,11 @@ static void tfo_take_inserts(void) {
     uint64_t nonce = strtoull(digits.UTF8String, NULL, 10);
     if (nonce == 0) continue;
     NSString *from = [g_dir stringByAppendingPathComponent:name];
+    // Left alone, not claimed: the agent's take-back or its sweep removes it. A crashed agent's request would otherwise
+    // be typed into whatever field has focus at the next marker.
+    struct stat st;
+    if (lstat(from.fileSystemRepresentation, &st) != 0 || !S_ISREG(st.st_mode)) continue;
+    if (st.st_mtimespec.tv_sec < g_started || time(NULL) - st.st_mtimespec.tv_sec > TFO_INSERT_MAX_AGE_S) continue;
     NSString *claimed = [g_dir stringByAppendingFormat:@"/claimed.%@.%@", g_bundle, digits];
     if (rename(from.fileSystemRepresentation, claimed.fileSystemRepresentation) != 0) continue;   // taken back
     NSData *data = [NSData dataWithContentsOfFile:claimed];
@@ -819,6 +849,7 @@ static void tfo_install(void) {
   const char *udid = getenv("SIMULATOR_UDID");
   if (!tfo_should_activate(udid)) return;   // every other process in the simulator stops here
   g_bundle = NSBundle.mainBundle.bundleIdentifier;
+  g_started = time(NULL);
   g_dir = [NSString stringWithFormat:@"/tmp/tapflow-observe-%s", udid];
   // The agent makes the directory 0700 before it asks; one that is missing, or a symlink, gets no answers.
   struct stat st;
@@ -880,9 +911,7 @@ static void tfo_install(void) {
     };
     answer();
   };
-  // Inserts first, and never from the startup check below: one left from before this process started was given up on,
-  // and is not typed late.
-  dispatch_source_set_event_handler(watch, ^{ tfo_take_inserts(); handle(); });
+  dispatch_source_set_event_handler(watch, handle);
   dispatch_source_set_cancel_handler(watch, ^{ close(dirfd); });
   dispatch_resume(watch);
   dispatch_async(dispatch_get_main_queue(), ^{ tfo_wrap_send_event(); });

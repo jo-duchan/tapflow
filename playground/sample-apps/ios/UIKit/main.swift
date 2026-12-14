@@ -23,8 +23,8 @@ final class Status {
 
 // MARK: - Form
 
-/// A field that refuses paste, as an OTP field often does: only `paste:` is refused. UIKit-only, on purpose: iOS types by
-/// pasting, and this is the field where that cannot work.
+/// A field that refuses paste, as an OTP field often does: only `paste:` is refused. UIKit-only, on purpose: the agent's
+/// paste fallback cannot type here, while typing from inside the app (#1404) can.
 final class NoPasteField: UITextField {
     override func canPerformAction(_ action: Selector, withSender sender: Any?) -> Bool {
         action == #selector(paste(_:)) ? false : super.canPerformAction(action, withSender: sender)

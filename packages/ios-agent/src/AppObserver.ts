@@ -246,16 +246,19 @@ export class AppObserver {
    * `insert.<bundle>.<nonce>`; app-observer.m claims it by renaming it before doing anything, so a take-back here (an
    * unlink of the same name) and the claim cannot both succeed: given up on, the request was either never applied
    * (`not-taken`) or is the app's (`claimed`). The text is on disk until the claim, 0600 in the 0700 directory.
+   *
+   * The app applies it when `signal` reaches it — the agent's marker key, sent after the request is written, so it is
+   * handled after every key sent before it. `signal` answering false (no channel) takes the request back at once.
    */
-  insert(udid: string, bundleId: string, text: string, replace: boolean, deadlineMs: number): Promise<InsertOutcome> {
+  insert(udid: string, bundleId: string, text: string, replace: boolean, deadlineMs: number, signal: () => boolean): Promise<InsertOutcome> {
     const before = this.queues.get(udid) ?? Promise.resolve()
-    const next = before.catch(() => undefined).then(() => this.askInsert(udid, bundleId, text, replace, deadlineMs))
+    const next = before.catch(() => undefined).then(() => this.askInsert(udid, bundleId, text, replace, deadlineMs, signal))
     this.queues.set(udid, next)
     void next.finally(() => { if (this.queues.get(udid) === next) this.queues.delete(udid) }).catch(() => undefined)
     return next
   }
 
-  private async askInsert(udid: string, bundleId: string, text: string, replace: boolean, deadlineMs: number): Promise<InsertOutcome> {
+  private async askInsert(udid: string, bundleId: string, text: string, replace: boolean, deadlineMs: number, signal: () => boolean): Promise<InsertOutcome> {
     // A bundle id names the file: one that could leave the directory is not asked.
     if (!bundleId || /[/\\\0]/.test(bundleId)) return { kind: 'not-taken' }
     const dir = this.dir(udid)
@@ -268,6 +271,10 @@ export class AppObserver {
       await rename(`${name}.tmp`, name)
     } catch {
       await rm(`${name}.tmp`, { force: true })
+      return { kind: 'not-taken' }
+    }
+    if (!signal()) {
+      await unlink(name).catch(() => undefined)
       return { kind: 'not-taken' }
     }
     const deadline = Date.now() + deadlineMs

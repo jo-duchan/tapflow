@@ -117,17 +117,27 @@ is typed. Measured on iOS 26.5 before building it (both samples): `insertText:` 
 - **Confirmed where it happened**: the field's text against what the selection replacement predicts (`exact`), or
   changed at all or a `textDidChange` during the call (`changed`: an app that reformats, or clears on submit), or
   neither (`unchanged` → `unconfirmed`). Never the value or the text in the answer; a secure field is compared in the app.
-- **When it is used**: an app known, a read that answers with `insert: 1` (an observer injected at an earlier boot
-  does not, and is pasted to), and a UIKit text class as first responder whose class does not implement `paste:` in the
-  app's own bundle. A read that finds no focus is asked again for up to 1 s: a tap's focus can trail its ack (the
+- **When it is used**: an app known, and a read that answers with `insert: 1` (an observer injected at an earlier boot
+  does not, and is pasted to) — or a read the app is too busy to answer, on a device this agent armed at its boot
+  (`insertArmed`: every app launched there carries this observer), which is #1398's busy first focus; the app applies
+  it when its main thread is free. The field must be a UIKit text class as first responder whose class does not
+  implement `paste:` in the app's own bundle. A read that finds no focus is asked again for up to 1 s: a tap's focus can trail its ack (the
   sample's No menu field read no focus at once and itself 100 ms later). Anything else answers `unsupported` at once
   and is pasted in the same request.
+- **In order with keys, by a marker key**: the request file is not applied when it appears. The agent sends a marker
+  key after writing it (F20, `INSERT_MARKER_USAGE`), and the observer applies the request when that key reaches the
+  app's `sendEvent:` and swallows it. Keys travel the HID channel in order and a file does not: before the marker, a
+  flow's select-all sent just before `replace` was handled after the insert and selected what it typed (`99`, replace
+  `1234`, then `5` gave `5`; with the marker, `12345`). A hardware key's event reads type 4 there, not
+  `UIEventTypePresses` (3), so it is recognised by its presses (iOS 26.5). The soft keyboard is hidden first, as for
+  the paste: a key sent while it is up can be dropped.
 - **At most once**: the request `insert.<bundle>.<nonce>` is claimed by renaming it to `claimed.<bundle>.<nonce>`
-  before anything is done, on the main queue; given up on after `INSERT_ANSWER_MS` (10 s), the agent unlinks the
+  before anything is done, on the main queue; given up on after `INSERT_ANSWER_MS` (8 s), the agent unlinks the
   request name. Only one of the two can succeed: taken back is "nothing typed", claimed is "may still land", and
-  **neither is followed by a paste** (10 s plus the paste's own windows would overrun the clients' 15 s). Requests are
-  never answered from the startup check (one left from before the process was given up on), never swept with
-  answers, and swept after 30 s when an agent left one behind — it holds the text.
+  **neither is followed by a paste** (the paste's own windows after it would overrun the clients' 15 s). A request older
+  than 10 s, or than the app's process, is never claimed (a crashed agent's would otherwise be typed at the next
+  marker); requests are never swept with answers, and are swept after 30 s when an agent left one behind — they hold
+  the text.
 - **The text on disk**: 0600 in the 0700 directory, from the write until the claim (milliseconds when the app is idle),
   unlinked by the app right after reading. The paste it replaces left the same text on the device pasteboard, where any
   app could read it.

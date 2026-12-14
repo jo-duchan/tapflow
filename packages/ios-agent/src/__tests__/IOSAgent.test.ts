@@ -4269,7 +4269,7 @@ describe('IOSAgent', () => {
         const done = waitForType(browser, 'input:type-done')
         type(browser, agent, 'rq-ins1', { text: 'hunter2', replace: true })
         expect((await done).requestId).toBe('rq-ins1')
-        expect(insert).toHaveBeenCalledWith('dev-1', 'dev.tapflow.sample', 'hunter2', true, 10_000)
+        expect(insert).toHaveBeenCalledWith('dev-1', 'dev.tapflow.sample', 'hunter2', true, 8_000, expect.any(Function))
         expect(simctl.setPasteboard).not.toHaveBeenCalled()
         expect(simctl.getPasteboard).not.toHaveBeenCalled()
         expect(th.sendKey).not.toHaveBeenCalled()
@@ -4294,12 +4294,40 @@ describe('IOSAgent', () => {
         browser.close()
       })
 
+      // The marker key goes after the request is written: the app applies the insert after every key sent before it.
+      it('sends the marker key when the request is written', async () => {
+        const { browser, agent, th, insert } = await insertSession(typing, { kind: 'answered', result: 'inserted', landed: 'exact' })
+        insert.mockImplementation(async (...args) => { (args[5] as () => boolean)(); return { kind: 'answered', result: 'inserted', landed: 'exact' } })
+        const done = waitForType(browser, 'input:type-done')
+        type(browser, agent, 'rq-ins6', { text: 'x' })
+        await done
+        expect(th.sendKey).toHaveBeenCalledWith(0x6f, 0)
+        agent.disconnect()
+        browser.close()
+      })
+
+      // #1398's busy first focus: an app that does not answer the read is asked anyway on a device this agent armed.
+      it.each([[true, 1, 0], [false, 0, 1]])('with the device armed %s, a silent app is inserted into %i times, pasted %i', async (armed, inserts, pastes) => {
+        const { browser, agent, th, insert } = await insertSession({ kind: 'silent' }, { kind: 'answered', result: 'inserted', landed: 'exact' })
+        const inner = agent as unknown as { insertArmed: Set<string> }
+        if (armed) inner.insertArmed.add('dev-1')
+        else inner.insertArmed.delete('dev-1')
+        // Armed: inserted and done. Not armed: pasted, and the app silent after it too is unanswered.
+        const answered = waitForType(browser, armed ? 'input:type-done' : 'input:type-error')
+        type(browser, agent, 'rq-ins7', { text: 'x' })
+        await answered
+        expect(insert).toHaveBeenCalledTimes(inserts)
+        expect(th.sendKey.mock.calls.filter((c: unknown[]) => c[0] !== 0x6f).length).toBe(pastes)
+        agent.disconnect()
+        browser.close()
+      })
+
       it('pastes as before for a field the observer does not type into', async () => {
         const { browser, agent, th, insert } = await insertSession(typing, { kind: 'answered', result: 'unsupported' })
         const done = waitForType(browser, 'input:type-done')
         type(browser, agent, 'rq-ins2', { text: 'hi' })
         await done
-        expect(insert).toHaveBeenCalledWith('dev-1', 'dev.tapflow.sample', 'hi', false, 10_000)
+        expect(insert).toHaveBeenCalledWith('dev-1', 'dev.tapflow.sample', 'hi', false, 8_000, expect.any(Function))
         expect(th.sendKey).toHaveBeenCalledTimes(1)
         agent.disconnect()
         browser.close()
@@ -4344,8 +4372,10 @@ describe('IOSAgent', () => {
       async function launchedSession(read: (t: number) => ObserverRead) {
         const { c, timing } = fakeTiming()
         const s = await bootedSession(mockSimctl(true), { pasteTiming: timing })
-        const inner = s.agent as unknown as { lastBundleIds: Map<string, string>; appObserver: AppObserver }
+        const inner = s.agent as unknown as { lastBundleIds: Map<string, string>; appObserver: AppObserver; insertArmed: Set<string> }
         inner.lastBundleIds.set('dev-1', 'dev.tapflow.sample')
+        // The paste path, as on a device booted before the insert path (#1404): a silent app is pasted to, not asked to insert.
+        inner.insertArmed.clear()
         const reads = vi.spyOn(inner.appObserver, 'read').mockImplementation(async () => read(c.t))
         return { ...s, c, reads }
       }

@@ -972,8 +972,9 @@ export type InputErrorReason =
    * The app refused the text by its own input rules, and **nothing was typed**: iOS types from inside the app (#1404),
    * asking the field's delegate first as a paste does, and the delegate said no (a length limit, a character filter)
    * with the field unchanged. Unlike `field-refused` it is not the channel but the app's verdict, so typing it another
-   * way would only get part of it past the same rule: a product failure, not retried. A consumer that predates it reads
-   * it as `unconfirmed` (the rule above), which does not type it again either.
+   * way would only get part of it past the same rule: a product failure, not retried. A consumer from 0.34.0 or earlier
+   * reads it as `channel-unavailable` and advises reconnecting; one from this release on reads an unknown reason as
+   * `unconfirmed`. Neither types it again.
    */
   | 'input-rejected'
 
