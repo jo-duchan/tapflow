@@ -549,8 +549,11 @@ export class IOSAgent implements DeviceAgent, NetworkControlCapability, Posturab
   // The soft keyboard and the focused field for Flow Capture, from inside the app under test rather than through the
   // tree runner (AGENTS.md, "App observer").
   private readonly appObserver: AppObserver
-  /** Devices this agent armed at their boot: every app launched there carries this agent's observer, which types. */
+  /** Devices this agent armed and prepared at this boot: an app it launches there after carries its observer. */
   private readonly insertArmed = new Set<string>()
+  /** The app this agent launched on an armed device, per device: one that does not answer is still asked to insert
+   *  (#1398's busy first focus). An app launched before the arm, or after the device was booted outside tapflow, is not. */
+  private readonly insertHooked = new Map<string, string>()
   private readonly appAccessibility: AppAccessibility
   // Apps being installed, by device, with how many installs of each are in flight: such an app cannot be in front,
   // which a read with no app named yet then says.
@@ -1072,6 +1075,7 @@ export class IOSAgent implements DeviceAgent, NetworkControlCapability, Posturab
     // so a simulator that goes away while offline would otherwise keep its udid named there for the
     // rest of the Mac's uptime — and the next boot of that same device would come up offline with
     // nothing on screen saying why.
+    this.forgetInsert(state.deviceId)
     void this.network.forget(state.deviceId).catch((e: unknown) => {
       logger.warn('could not clear the network rule for a retired device:', (e as Error).message)
     })
@@ -1558,15 +1562,18 @@ export class IOSAgent implements DeviceAgent, NetworkControlCapability, Posturab
       // environment at process start, so anything launched before this is unhooked for its whole life.
       // Best-effort: the network toggle is opt-in and a device that cannot be armed says so through
       // `network:state.available`, which is a better answer than a boot that fails for it.
-      await this.network.arm(deviceId).then(() => { this.insertArmed.add(deviceId) }, (e: unknown) => {
-        this.insertArmed.delete(deviceId)
+      this.forgetInsert(deviceId)
+      const armed = await this.network.arm(deviceId).then(() => true, (e: unknown) => {
         logger.warn('could not arm the network injection:', (e as Error).message)
+        return false
       })
       // The app observer rides on the same injection: its directory, made private and emptied before any app runs,
       // so nothing a previous boot left is read as this one's.
-      await this.appObserver.prepare(deviceId).catch((e: unknown) => {
+      const prepared = await this.appObserver.prepare(deviceId).then(() => true, (e: unknown) => {
         logger.warn('could not prepare the app observer:', (e as Error).message)
+        return false
       })
+      if (armed && prepared) this.insertArmed.add(deviceId)
       // A boot a shutdown or a newer boot replaced since the prepare must not turn anything on (correctness review).
       if (seq !== state.bootSeq) { this.abandonBoot(state, seq, sessionId, requestId); return }
       // App accessibility and touch reports, before any app launches (a running app keeps what it started with): on for
@@ -2087,6 +2094,7 @@ export class IOSAgent implements DeviceAgent, NetworkControlCapability, Posturab
     // screen saying why. The two bodies have already diverged in another respect (this one does not
     // stop the audio tap), which is why this is a call rather than a merge: unifying them changes
     // audio teardown on a path nobody asked about.
+    this.forgetInsert(deviceId)
     void this.network.forget(deviceId).catch((e: unknown) => {
       logger.warn('could not clear the network rule for a shut-down device:', (e as Error).message)
     })
@@ -2706,7 +2714,7 @@ export class IOSAgent implements DeviceAgent, NetworkControlCapability, Posturab
     // first focus); it applies the request when its main thread is free. Otherwise its read goes to the paste, which
     // would only wait for it again. An answer does not: it was read before the pasteboard was written, and the paste's
     // refusal check needs one read after (F8).
-    if (read.kind === 'away' || (read.kind === 'silent' && !this.insertArmed.has(deviceId))) return read
+    if (read.kind === 'away' || (read.kind === 'silent' && this.insertHooked.get(deviceId) !== bundle)) return read
     if (read.kind === 'answer' && !read.insert) return undefined
     // As the paste does: a key sent while the soft keyboard is up can be dropped, and the marker is a key.
     if (state.softKeyboardVisible) {
@@ -2715,6 +2723,8 @@ export class IOSAgent implements DeviceAgent, NetworkControlCapability, Posturab
     }
     const outcome = await this.appObserver.insert(deviceId, bundle, text, replace, INSERT_ANSWER_MS,
       () => state.touchHelper?.sendKey(INSERT_MARKER_USAGE, 0) ?? false)
+    // Nothing was written, or no marker could follow it: nothing reached the app, and the paste is tried at once.
+    if (outcome.kind === 'not-sent') return undefined
     if (outcome.kind === 'not-taken') throw new PasteUnconfirmedError(INSERT_NOT_TAKEN)
     if (outcome.kind === 'claimed') throw new PasteUnconfirmedError(INSERT_CLAIMED)
     // Read again for the paste: the field the insert looked at was read before it.
@@ -2722,6 +2732,12 @@ export class IOSAgent implements DeviceAgent, NetworkControlCapability, Posturab
     if (outcome.result === 'refused') throw new InputRejectedError(INPUT_REJECTED)
     if (outcome.landed === 'unchanged' || outcome.landed === undefined) throw new PasteUnconfirmedError(INSERT_UNCHANGED)
     return 'typed'
+  }
+
+  /** A device shut down (by anyone) or booted again loses the launchd environment the arm set. */
+  private forgetInsert(deviceId: string): void {
+    this.insertArmed.delete(deviceId)
+    this.insertHooked.delete(deviceId)
   }
 
   private resetPasteGaveUp(deviceId: string): void {
@@ -2869,6 +2885,7 @@ export class IOSAgent implements DeviceAgent, NetworkControlCapability, Posturab
     this.stopAppLogStream(state)
     this.stopAppLogWatcher(state)
     if (this.endTouchWatch(deviceId)) void this.appObserver.stopTouches(deviceId).catch(() => {})
+    this.forgetInsert(deviceId)
     void this.network.forget(deviceId).catch((e: unknown) => {
       logger.warn('could not clear the network rule for a device shut down outside tapflow:', (e as Error).message)
     })
@@ -3012,6 +3029,8 @@ export class IOSAgent implements DeviceAgent, NetworkControlCapability, Posturab
             this.network.markLaunched(launchState.deviceId, pid)
             // Track the foreground app so ui:tree:request can query it via XCUITest.
             this.lastBundleIds.set(launchState.deviceId, bundleId)
+            if (this.insertArmed.has(launchState.deviceId)) this.insertHooked.set(launchState.deviceId, bundleId)
+            else this.insertHooked.delete(launchState.deviceId)
             this.resetPasteGaveUp(launchState.deviceId)
             if (
               this.relayFeatures.includes('app-logs') &&

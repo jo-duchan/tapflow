@@ -109,7 +109,7 @@ is typed. Measured on iOS 26.5 before building it (both samples): `insertText:` 
 `textDidChange` and updates a SwiftUI binding, applies no smart quotes or dashes, and **skips the delegate's
 `shouldChangeCharactersIn`** — a delegate length limit let eight characters into a four-character field.
 
-- **As a paste does**: a marked text (an IME composition) is committed, `replace` selects the whole text in the app,
+- **As a paste does**: `replace` selects the whole text in the app,
   and the delegate is asked with the selection and the whole text before anything changes — iOS 26's plural
   `shouldChangeCharactersInRanges:` first (a delegate written against it may implement only that one), then the
   singular. A delegate that says no and leaves the field unchanged is the app's refusal, `input-rejected` (product,
@@ -117,10 +117,20 @@ is typed. Measured on iOS 26.5 before building it (both samples): `insertText:` 
 - **Confirmed where it happened**: the field's text against what the selection replacement predicts (`exact`), or
   changed at all or a `textDidChange` during the call (`changed`: an app that reformats, or clears on submit), or
   neither (`unchanged` → `unconfirmed`). Never the value or the text in the answer; a secure field is compared in the app.
+- **After the keys' text, and told to the keyboard**: a key reaches `sendEvent:` first and becomes text later, in the
+  keyboard's task queue (`UIKeyboardImpl.activeInstance.taskQueue`, private), so the marker's inserts are queued behind
+  it (`tfo_after_keys`); with no such queue (another iOS) they answer `unsupported` and are pasted, which the same queue
+  orders. The change is wrapped in the field's `inputDelegate` `selection/textWillChange:` and `…DidChange:`, as a
+  paste's is: a Korean keyboard keeps its composition outside the field's marked text and replaced the character before
+  the caret with the next letter. Measured on iOS 26.5 with a Korean hardware layout, `KeyA KeyB`, `x`, `KeyC`: applied
+  at the marker, `x뮻`; behind the queue without telling the keyboard, `뮤뮻`; both, `뮤xㅊ`, as the paste gives. A
+  field with marked text (a composition the field does show) is still pasted to.
 - **When it is used**: an app known, and a read that answers with `insert: 1` (an observer injected at an earlier boot
-  does not, and is pasted to) — or a read the app is too busy to answer, on a device this agent armed at its boot
-  (`insertArmed`: every app launched there carries this observer), which is #1398's busy first focus; the app applies
-  it when its main thread is free. The field must be a UIKit text class as first responder whose class does not
+  does not, and is pasted to) — or a read the app is too busy to answer, when this agent launched that app on a device
+  it armed and prepared at this boot (`insertHooked`), which is #1398's busy first focus; the app applies it when its
+  main thread is free. An app launched before the arm, or on a device shut down and booted again outside tapflow (the
+  arm's environment goes with the shutdown), is pasted to. A request that could not be written, or whose marker could
+  not be sent, reached nothing and is pasted at once. The field must be a UIKit text class as first responder whose class does not
   implement `paste:` in the app's own bundle. A read that finds no focus is asked again for up to 1 s: a tap's focus can trail its ack (the
   sample's No menu field read no focus at once and itself 100 ms later). Anything else answers `unsupported` at once
   and is pasted in the same request.
@@ -129,8 +139,10 @@ is typed. Measured on iOS 26.5 before building it (both samples): `insertText:` 
   app's `sendEvent:` and swallows it. Keys travel the HID channel in order and a file does not: before the marker, a
   flow's select-all sent just before `replace` was handled after the insert and selected what it typed (`99`, replace
   `1234`, then `5` gave `5`; with the marker, `12345`). A hardware key's event reads type 4 there, not
-  `UIEventTypePresses` (3), so it is recognised by its presses (iOS 26.5). The soft keyboard is hidden first, as for
-  the paste: a key sent while it is up can be dropped.
+  `UIEventTypePresses` (3), so it is recognised by its presses (iOS 26.5); only presses that changed count, and the
+  event is passed on when another key changed with it. A marker applies only requests written before it went down:
+  one that arrives late (an app busy past the agent's wait) would otherwise type the next request into the old field.
+  The soft keyboard is hidden first, as for the paste: a key sent while it is up can be dropped.
 - **At most once**: the request `insert.<bundle>.<nonce>` is claimed by renaming it to `claimed.<bundle>.<nonce>`
   before anything is done, on the main queue; given up on after `INSERT_ANSWER_MS` (8 s), the agent unlinks the
   request name. Only one of the two can succeed: taken back is "nothing typed", claimed is "may still land", and

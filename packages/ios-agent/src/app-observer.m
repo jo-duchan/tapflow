@@ -266,7 +266,8 @@ static void tfo_mark_background(BOOL away) {
  */
 typedef struct { double x, y; } TFOPoint;
 static IMP g_send_event;
-static void tfo_take_inserts(void);
+static void tfo_take_inserts(double markerAt, BOOL ordered);
+static void tfo_after_keys(double markerAt);
 /** The HID usage the agent sends after writing an insert request (F20): `INSERT_MARKER_USAGE` in IOSAgent.ts. */
 #define TFO_INSERT_MARKER 0x6F
 /** A request older than the agent's wait (8 s) was given up on; one from before this process started was another's. */
@@ -634,17 +635,24 @@ static void tfo_send_event(id app, SEL cmd, id event) {
   // before it, which the HID channel delivers in order (a ⌘A sent just before is handled first). Never passed on.
   // By its presses, not its type: a hardware key's event reads type 4 here, not UIEventTypePresses (3), measured on
   // iOS 26.5. A touch event has no `allPresses`.
+  // Only presses that changed count (UIPressPhaseBegan 0, Ended 3, Cancelled 4): a held key rides along unchanged in
+  // `allPresses`, and is passed on with the event only when every changing press is the marker.
   {
-    BOOL marker = NO, began = NO;
+    BOOL marker = NO, other = NO, began = NO;
     for (id press in tfo_send(event, "allPresses")) {
-      if (tfo_int(tfo_send(press, "key"), "keyCode") != TFO_INSERT_MARKER) continue;
+      NSInteger phase = tfo_int(press, "phase");
+      if (phase != 0 && phase != 3 && phase != 4) continue;
+      if (tfo_int(tfo_send(press, "key"), "keyCode") != TFO_INSERT_MARKER) { other = YES; continue; }
       marker = YES;
-      if (tfo_int(press, "phase") == 0) began = YES;   // UIPressPhaseBegan
+      if (phase == 0) began = YES;
     }
-    if (marker) {
-      if (began) tfo_take_inserts();
-      return;
+    if (marker && began) {
+      // When the marker went down, on the wall clock (the event's time is since boot): a request written after it is the
+      // next type's, which its own marker will apply (a late marker would otherwise type it, out of order).
+      double since = NSProcessInfo.processInfo.systemUptime - tfo_double(event, "timestamp");
+      tfo_after_keys(tfo_now_ms() / 1000.0 - (since > 0 ? since : 0));
     }
+    if (marker && !other) return;
   }
   NSMutableArray *began = nil;
   BOOL recording = g_dir && tfo_touches_on();
@@ -776,9 +784,20 @@ static NSDictionary *tfo_insert(NSString *text, BOOL replace) {
   // person's. Its own `canPerformAction:` does not count (an OTP field's, the reason this path exists).
   if (tfo_own_method(object_getClass(r), "paste:")) return @{ @"result": @"unsupported" };
   BOOL isField = [r isKindOfClass:NSClassFromString(@"UITextField")];
-  // The composition first: committed after a select-all, it can move the selection, and the replace would land at the
-  // caret with the prediction made from that same selection (pre-PR review).
-  if (tfo_send(r, "markedTextRange")) ((void (*)(id, SEL))objc_msgSend)(r, sel_registerName("unmarkText"));
+  // An input method's composition in progress goes to the paste, which commits it first. `unmarkText` here does not:
+  // the keyboard keeps composing, and keys typed before the text came after it (Korean keyboard, iOS 26.5: KeyA KeyB,
+  // `x`, KeyC gave `x뮻`; pasted, `뮤xㅊ`).
+  if (tfo_send(r, "markedTextRange")) return @{ @"result": @"unsupported" };
+  // The keyboard is told the text and selection change under it, as it is for a paste: a Korean keyboard keeps its
+  // composition outside the field's marked text, and the next letter replaced the character before the caret — the
+  // inserted text (`뮤`, `x`, KeyC gave `뮤뮻`; iOS 26.5).
+  id keyboard = tfo_send(r, "inputDelegate");
+  void (^tell)(const char *) = ^(const char *sel) {
+    SEL s = sel_registerName(sel);
+    if ([keyboard respondsToSelector:s]) ((void (*)(id, SEL, id))objc_msgSend)(keyboard, s, r);
+  };
+  tell("selectionWillChange:");
+  tell("textWillChange:");
   id begin = tfo_send(r, "beginningOfDocument"), end = tfo_send(r, "endOfDocument");
   SEL rangeSel = sel_registerName("textRangeFromPosition:toPosition:");
   if (replace && begin && end && [r respondsToSelector:rangeSel]) {
@@ -801,6 +820,8 @@ static NSDictionary *tfo_insert(NSString *text, BOOL replace) {
   BOOL allowed = tfo_ask_delegate(r, isField, range, text);
   if (allowed) ((void (*)(id, SEL, id))objc_msgSend)(r, sel_registerName("insertText:"), text);
   [NSNotificationCenter.defaultCenter removeObserver:token];
+  tell("textDidChange:");
+  tell("selectionDidChange:");
   NSString *after = tfo_send(r, "text");
   if (![after isKindOfClass:NSString.class]) after = @"";
   BOOL moved = changes > 0 || ![after isEqualToString:before];
@@ -812,9 +833,29 @@ static NSDictionary *tfo_insert(NSString *text, BOOL replace) {
   return @{ @"result": @"inserted", @"landed": landed };
 }
 
+/**
+ * Apply the inserts once the keys before the marker have become text. A key reaches `sendEvent:` first and is turned
+ * into text later, by the keyboard's task queue: applied at the marker's event, the text went in before the letters a
+ * Korean keyboard was still composing from the keys sent just before it (`KeyA KeyB`, `x`, `KeyC` gave `x뮻`; pasted,
+ * `뮤xㅊ`; iOS 26.5). Behind that queue it is applied after them. Without the queue (another iOS), nothing is inserted
+ * and the agent pastes, which the same queue orders.
+ */
+static void tfo_after_keys(double markerAt) {
+  id impl = tfo_send((id)NSClassFromString(@"UIKeyboardImpl"), "activeInstance");
+  id queue = tfo_send(impl, "taskQueue");
+  SEL add = sel_registerName("addTask:");
+  if (!queue || ![queue respondsToSelector:add]) { tfo_take_inserts(markerAt, NO); return; }
+  void (^task)(id) = ^(id context) {
+    tfo_take_inserts(markerAt, YES);
+    SEL done = sel_registerName("returnExecutionToParent");
+    if ([context respondsToSelector:done]) ((void (*)(id, SEL))objc_msgSend)(context, done);
+  };
+  ((void (*)(id, SEL, id))objc_msgSend)(queue, add, task);
+}
+
 /** The insert requests for this app in the directory, claimed and applied in turn, when the agent's marker key arrives
  *  (`tfo_send_event`). On the main queue, where UIKit is. */
-static void tfo_take_inserts(void) {
+static void tfo_take_inserts(double markerAt, BOOL ordered) {
   NSString *prefix = [NSString stringWithFormat:@"insert.%@.", g_bundle];
   NSCharacterSet *notDigit = NSCharacterSet.decimalDigitCharacterSet.invertedSet;
   for (NSString *name in [NSFileManager.defaultManager contentsOfDirectoryAtPath:g_dir error:nil]) {
@@ -830,13 +871,16 @@ static void tfo_take_inserts(void) {
     struct stat st;
     if (lstat(from.fileSystemRepresentation, &st) != 0 || !S_ISREG(st.st_mode)) continue;
     if (st.st_mtimespec.tv_sec < g_started || time(NULL) - st.st_mtimespec.tv_sec > TFO_INSERT_MAX_AGE_S) continue;
+    // Written after this marker went down (a quarter second's slack for the two clocks' rounding): not its request.
+    if (st.st_mtimespec.tv_sec + st.st_mtimespec.tv_nsec / 1e9 > markerAt + 0.25) continue;
     NSString *claimed = [g_dir stringByAppendingFormat:@"/claimed.%@.%@", g_bundle, digits];
     if (rename(from.fileSystemRepresentation, claimed.fileSystemRepresentation) != 0) continue;   // taken back
     NSData *data = [NSData dataWithContentsOfFile:claimed];
     unlink(claimed.fileSystemRepresentation);   // it holds the text, a secret's too
     NSDictionary *req = data ? [NSJSONSerialization JSONObjectWithData:data options:0 error:nil] : nil;
     NSString *text = [req isKindOfClass:NSDictionary.class] ? req[@"text"] : nil;
-    NSDictionary *outcome = [text isKindOfClass:NSString.class] && text.length
+    // Not ordered after the keys sent before it (no keyboard task queue to wait behind): pasted instead, which is.
+    NSDictionary *outcome = ordered && [text isKindOfClass:NSString.class] && text.length
       ? tfo_insert(text, [req[@"replace"] isEqual:@YES]) : @{ @"result": @"unsupported" };
     tfo_write([g_dir stringByAppendingFormat:@"/%llu.json", nonce], @{
       @"nonce": digits, @"bundle": g_bundle, @"pid": @(getpid()), @"insert": outcome,

@@ -4307,17 +4307,28 @@ describe('IOSAgent', () => {
       })
 
       // #1398's busy first focus: an app that does not answer the read is asked anyway on a device this agent armed.
-      it.each([[true, 1, 0], [false, 0, 1]])('with the device armed %s, a silent app is inserted into %i times, pasted %i', async (armed, inserts, pastes) => {
+      it.each([[true, 1, 0], [false, 0, 1]])('with the app launched on an armed device %s, a silent app is inserted into %i times, pasted %i', async (armed, inserts, pastes) => {
         const { browser, agent, th, insert } = await insertSession({ kind: 'silent' }, { kind: 'answered', result: 'inserted', landed: 'exact' })
-        const inner = agent as unknown as { insertArmed: Set<string> }
-        if (armed) inner.insertArmed.add('dev-1')
-        else inner.insertArmed.delete('dev-1')
+        const inner = agent as unknown as { insertHooked: Map<string, string> }
+        if (armed) inner.insertHooked.set('dev-1', 'dev.tapflow.sample')
+        else inner.insertHooked.delete('dev-1')
         // Armed: inserted and done. Not armed: pasted, and the app silent after it too is unanswered.
         const answered = waitForType(browser, armed ? 'input:type-done' : 'input:type-error')
         type(browser, agent, 'rq-ins7', { text: 'x' })
         await answered
         expect(insert).toHaveBeenCalledTimes(inserts)
         expect(th.sendKey.mock.calls.filter((c: unknown[]) => c[0] !== 0x6f).length).toBe(pastes)
+        agent.disconnect()
+        browser.close()
+      })
+
+      // Nothing reached the app (no request written, or no marker sent): pasted at once, not failed as "nothing typed".
+      it('pastes when the insert could not be sent at all', async () => {
+        const { browser, agent, th } = await insertSession(typing, { kind: 'not-sent' })
+        const done = waitForType(browser, 'input:type-done')
+        type(browser, agent, 'rq-ins8', { text: 'hi' })
+        await done
+        expect(th.sendKey).toHaveBeenCalledTimes(1)
         agent.disconnect()
         browser.close()
       })

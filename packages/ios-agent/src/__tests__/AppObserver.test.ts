@@ -463,10 +463,10 @@ describe('inserting through the app', () => {
     expect(readdirSync(dir)).toEqual([])
   })
 
-  it('takes the request back at once when the marker cannot be sent', async () => {
+  it('takes the request back at once, as never sent, when the marker cannot be sent', async () => {
     const { observer, dir } = setup()
     await observer.prepare(UDID)
-    expect(await observer.insert(UDID, 'com.app', 'hunter2', false, 5_000, () => false)).toEqual({ kind: 'not-taken' })
+    expect(await observer.insert(UDID, 'com.app', 'hunter2', false, 5_000, () => false)).toEqual({ kind: 'not-sent' })
     expect(readdirSync(dir)).toEqual([])
   })
 
@@ -504,7 +504,7 @@ describe('inserting through the app', () => {
     const pending = observer.insert(UDID, 'x/../../escape', 'secret', false, 200, () => true)
     await new Promise((r) => setTimeout(r, 50))
     expect(readdirSync(root).filter((f) => f.startsWith('escape'))).toEqual([])
-    expect(await pending).toEqual({ kind: 'not-taken' })
+    expect(await pending).toEqual({ kind: 'not-sent' })
     expect(readdirSync(dir)).toEqual([])
   })
 

@@ -71,6 +71,8 @@ export type InsertOutcome =
   | { kind: 'answered'; result: 'inserted' | 'refused' | 'unsupported'; landed?: 'exact' | 'changed' | 'unchanged' }
   | { kind: 'not-taken' }
   | { kind: 'claimed' }
+  /** Never sent: the request could not be written, or its marker key could not follow it. Nothing reached the app. */
+  | { kind: 'not-sent' }
 
 const INSERT_RESULTS = new Set(['inserted', 'refused', 'unsupported'])
 const INSERT_LANDED = new Set(['exact', 'changed', 'unchanged'])
@@ -260,7 +262,7 @@ export class AppObserver {
 
   private async askInsert(udid: string, bundleId: string, text: string, replace: boolean, deadlineMs: number, signal: () => boolean): Promise<InsertOutcome> {
     // A bundle id names the file: one that could leave the directory is not asked.
-    if (!bundleId || /[/\\\0]/.test(bundleId)) return { kind: 'not-taken' }
+    if (!bundleId || /[/\\\0]/.test(bundleId)) return { kind: 'not-sent' }
     const dir = this.dir(udid)
     await this.takeBack(dir, '')
     const nonce = this.nonce().toString()
@@ -271,11 +273,11 @@ export class AppObserver {
       await rename(`${name}.tmp`, name)
     } catch {
       await rm(`${name}.tmp`, { force: true })
-      return { kind: 'not-taken' }
+      return { kind: 'not-sent' }
     }
     if (!signal()) {
       await unlink(name).catch(() => undefined)
-      return { kind: 'not-taken' }
+      return { kind: 'not-sent' }
     }
     const deadline = Date.now() + deadlineMs
     const read = async (): Promise<InsertOutcome | undefined> => {
