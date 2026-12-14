@@ -112,6 +112,11 @@ export const INPUT_ERROR_NOTICE: Record<InputErrorReason, InputErrorNotice | nul
     title: "This field doesn't accept pasted text",
     action: 'Nothing was typed. Type it on the keyboard instead.',
   },
+  // Exhaustiveness today, as the entry above: sent on `input:type-error` only (#1404).
+  'input-rejected': {
+    title: "The app didn't accept that text",
+    action: 'Nothing was typed. The field limits what it takes, such as its length or characters.',
+  },
 }
 
 /**

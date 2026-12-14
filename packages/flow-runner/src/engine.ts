@@ -31,7 +31,8 @@ export interface FlowDriver {
   /** `holdMs`: the finger stays at `to` before it lifts, so the content stops there instead of gliding on (a drag).
    *  A driver that ignores it swipes as before. */
   swipe(from: [number, number], to: [number, number], durationMs: number, holdMs?: number): Promise<void>
-  inputText(text: string): Promise<void>
+  /** `replace`: the step replaces what the field holds; the engine has already sent its select-all (#1404). */
+  inputText(text: string, replace?: boolean): Promise<void>
   /** `modifiers` are held while the key is pressed; absent for a plain press. */
   pressKey(code: string, modifiers?: KeyModifier[]): Promise<void>
   openUrl(url: string): Promise<void>
@@ -1207,7 +1208,7 @@ class FieldRefusedTypingError extends Error {}
  */
 async function typeOrKeys(driver: FlowDriver, text: string, secret: boolean, replace: boolean): Promise<void> {
   try {
-    await driver.inputText(text)
+    await driver.inputText(text, replace)
     return
   } catch (e) {
     if (!(e instanceof InputRefusedError && e.reason === 'field-refused')) throw e

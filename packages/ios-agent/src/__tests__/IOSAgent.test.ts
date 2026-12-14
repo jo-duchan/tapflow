@@ -127,7 +127,7 @@ import type { ServiceTier } from '@tapflowio/protocol'
 import { LEAN_LABELS } from '../leanLabels'
 import { TouchHelper } from '../TouchHelper'
 import { XCUITreeReader } from '../XCUITreeReader'
-import { AppObserver, type AppTouch, type AppTouchReport, type ObserverRead } from '../AppObserver'
+import { AppObserver, type AppTouch, type AppTouchReport, type InsertOutcome, type ObserverRead } from '../AppObserver'
 import { AppAccessibility } from '../AppAccessibility'
 import { DispatchLog } from '../DispatchLog'
 import { PassThrough } from 'stream'
@@ -4246,6 +4246,96 @@ describe('IOSAgent', () => {
 
     // #1398: on iOS 27 the app's first paste was refused while the agent answered done. With an app launched, the
     // field is read before and after the chord.
+    // #1404: typed from inside the app when its observer says it can; the pasteboard and ⌘V only when it cannot.
+    describe('typing through the app observer (#1404)', () => {
+      const FRAME = { x: 0, y: 0, width: 100, height: 30 }
+      const typing: ObserverRead = { kind: 'answer', keyboard: null, field: { identifier: 'email', placeholder: '', frame: FRAME, value: '' }, insert: true }
+      async function insertSession(read: ObserverRead, outcome: InsertOutcome) {
+        // A clock a sleep moves, and a field that shows the paste once a key was sent: the ⌘V path confirms at once.
+        const c = { t: 0 }
+        const s = await bootedSession(mockSimctl(true), { pasteTiming: { now: () => c.t, sleep: async (ms: number) => { c.t += ms } } })
+        const inner = s.agent as unknown as { lastBundleIds: Map<string, string>; appObserver: AppObserver }
+        inner.lastBundleIds.set('dev-1', 'dev.tapflow.sample')
+        vi.spyOn(inner.appObserver, 'read').mockImplementation(async () => (s.th.sendKey.mock.calls.length > 0 && read.kind === 'answer'
+          ? { ...read, field: { ...(read.field as object), value: 'pasted' } } : read))
+        const insert = vi.spyOn(inner.appObserver, 'insert').mockResolvedValue(outcome)
+        return { ...s, insert }
+      }
+      const type = (browser: WebSocket, agent: IOSAgent, requestId: string, payload: Record<string, unknown>) =>
+        browser.send(JSON.stringify({ type: 'input:type', requestId, sessionId: agent.sessionId, payload }))
+
+      it('answers done when the app inserted it, without the pasteboard or a key', async () => {
+        const { browser, agent, th, simctl, insert } = await insertSession(typing, { kind: 'answered', result: 'inserted', landed: 'exact' })
+        const done = waitForType(browser, 'input:type-done')
+        type(browser, agent, 'rq-ins1', { text: 'hunter2', replace: true })
+        expect((await done).requestId).toBe('rq-ins1')
+        expect(insert).toHaveBeenCalledWith('dev-1', 'dev.tapflow.sample', 'hunter2', true, 10_000)
+        expect(simctl.setPasteboard).not.toHaveBeenCalled()
+        expect(simctl.getPasteboard).not.toHaveBeenCalled()
+        expect(th.sendKey).not.toHaveBeenCalled()
+        agent.disconnect()
+        browser.close()
+      })
+
+      // A tap's focus can trail its ack (the sample's No menu field, iOS 26.5): read again before giving up on inserting.
+      it('waits a moment for a field a tap is still focusing', async () => {
+        const { browser, agent, insert, th } = await insertSession(typing, { kind: 'answered', result: 'inserted', landed: 'exact' })
+        const inner = agent as unknown as { appObserver: AppObserver }
+        let reads = 0
+        vi.mocked(inner.appObserver.read).mockImplementation(async () => (++reads < 3
+          ? { kind: 'answer', keyboard: null, field: { reason: 'no-focus' }, insert: true } : typing))
+        const done = waitForType(browser, 'input:type-done')
+        type(browser, agent, 'rq-ins5', { text: 'abc1' })
+        await done
+        expect(reads).toBe(3)
+        expect(insert).toHaveBeenCalledTimes(1)
+        expect(th.sendKey).not.toHaveBeenCalled()
+        agent.disconnect()
+        browser.close()
+      })
+
+      it('pastes as before for a field the observer does not type into', async () => {
+        const { browser, agent, th, insert } = await insertSession(typing, { kind: 'answered', result: 'unsupported' })
+        const done = waitForType(browser, 'input:type-done')
+        type(browser, agent, 'rq-ins2', { text: 'hi' })
+        await done
+        expect(insert).toHaveBeenCalledWith('dev-1', 'dev.tapflow.sample', 'hi', false, 10_000)
+        expect(th.sendKey).toHaveBeenCalledTimes(1)
+        agent.disconnect()
+        browser.close()
+      })
+
+      it('pastes as before, never asking to insert, when the observer does not say it can', async () => {
+        const { browser, agent, th, insert } = await insertSession({ ...typing, insert: undefined } as ObserverRead, { kind: 'answered', result: 'inserted', landed: 'exact' })
+        const done = waitForType(browser, 'input:type-done')
+        type(browser, agent, 'rq-ins3', { text: 'hi' })
+        await done
+        expect(insert).not.toHaveBeenCalled()
+        expect(th.sendKey).toHaveBeenCalledTimes(1)
+        agent.disconnect()
+        browser.close()
+      })
+
+      it.each([
+        ['refused by the app\'s rules', { kind: 'answered', result: 'refused' }, 'input-rejected', 'the app refused the text'],
+        ['taken back, never claimed', { kind: 'not-taken' }, 'unconfirmed', 'nothing was typed'],
+        ['claimed and not answered', { kind: 'claimed' }, 'unconfirmed', 'may still land'],
+        ['inserted with the field unchanged', { kind: 'answered', result: 'inserted', landed: 'unchanged' }, 'unconfirmed', 'did not change'],
+      ] as const)('answers %s without pasting', async (_, outcome, reason, words) => {
+        const { browser, agent, th, simctl } = await insertSession(typing, outcome as InsertOutcome)
+        const errored = waitForType(browser, 'input:type-error')
+        type(browser, agent, 'rq-ins4', { text: 'hunter2' })
+        const e = await errored
+        expect(e.reason).toBe(reason)
+        expect(e.message).toContain(words)
+        expect(JSON.stringify(e)).not.toContain('hunter2')
+        expect(th.sendKey).not.toHaveBeenCalled()
+        expect(simctl.setPasteboard).not.toHaveBeenCalled()
+        agent.disconnect()
+        browser.close()
+      })
+    })
+
     describe('confirming the paste (#1398)', () => {
       const FRAME = { x: 0, y: 0, width: 100, height: 30 }
       const answer = (value: string): ObserverRead => ({ kind: 'answer', keyboard: null, field: { identifier: 'email', placeholder: '', frame: FRAME, value } })

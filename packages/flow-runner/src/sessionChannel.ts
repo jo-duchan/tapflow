@@ -86,6 +86,7 @@ const INPUT_ERROR_REASONS: Record<InputErrorReason, true> = {
   unconfirmed: true,
   'device-lacks': true,
   'field-refused': true,
+  'input-rejected': true,
 }
 
 /** Present means a non-empty string, in every consumer alike (protocol's rule): `null` or `''` is absent. */
@@ -710,9 +711,10 @@ export abstract class SessionChannel {
     await this.awaitInputAck(sessionId, requestId, 'swipe', durationMs + hold)
   }
 
-  async typeText(sessionId: string, text: string): Promise<void> {
+  /** `replace`: the text takes the field's contents' place (#1404). Sent only when true, so the wire is as before. */
+  async typeText(sessionId: string, text: string, replace?: boolean): Promise<void> {
     const requestId = newRequestId()
-    this.send({ type: 'input:type', sessionId, requestId, payload: { text } })
+    this.send({ type: 'input:type', sessionId, requestId, payload: { text, ...(replace ? { replace: true } : {}) } })
     const msg = await this.waitFor(
       (m) => (m['type'] === 'input:type-done' || m['type'] === 'input:type-error')
         && m['sessionId'] === sessionId && m['requestId'] === requestId,

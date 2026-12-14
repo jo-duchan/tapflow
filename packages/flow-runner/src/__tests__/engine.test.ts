@@ -2122,6 +2122,15 @@ describe('points and secrets', () => {
   })
 })
 
+// #1404: the step's `replace` reaches the driver, so an agent that types from inside the app can select there too.
+describe('inputText replace', () => {
+  it('passes replace to the driver with the text', async () => {
+    const driver = fakeDriver([[]])
+    await runFlow(flowOf('steps:\n  - inputText: { text: "12", replace: true }\n  - inputText: "3"\n'), driver, OPTS)
+    expect(vi.mocked(driver.inputText).mock.calls).toEqual([['12', true], ['3', false]])
+  })
+})
+
 // F8: iOS types by pasting, and a field that refuses paste (an OTP field) gets nothing; the agent says so before sending
 // the chord (`field-refused`), so typing the digits as keys cannot type them twice.
 describe('a field that refuses pasted text', () => {

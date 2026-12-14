@@ -1,5 +1,5 @@
 import { describe, it, expect, afterEach, vi } from 'vitest'
-import { mkdtempSync, rmSync, statSync, readdirSync, writeFileSync, symlinkSync, mkdirSync, existsSync, readFileSync, lstatSync, utimesSync } from 'node:fs'
+import { mkdtempSync, renameSync, rmSync, statSync, readdirSync, writeFileSync, symlinkSync, mkdirSync, existsSync, readFileSync, lstatSync, utimesSync } from 'node:fs'
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
 import { AppObserver, fieldOf, keyboardOf, type AppTouch, type ObserverRead } from '../AppObserver'
@@ -420,5 +420,94 @@ describe('what a read becomes', () => {
     expect(fieldOf(answer({}, { identifier: 'pw', placeholder: '', frame, type: 'secure', value: 'leak' })).field).not.toHaveProperty('value')
     // A WKWebView's field, or any responder not one of UIKit's text classes: the observer says secure, never false.
     expect(fieldOf(answer({}, { reason: 'secure', keyboard: KEYBOARD_UP }))).toMatchObject({ field: null, reason: 'secure' })
+  })
+})
+
+// #1404: typing from inside the app. The request is `insert.<bundle>.<nonce>`; app-observer.m claims it by renaming it to
+// `claimed.<bundle>.<nonce>` before acting, so the agent's take-back and the claim cannot both succeed.
+describe('inserting through the app', () => {
+  /** Plays the app's side of an insert: claims each request for `bundle`, then answers with `outcome` (or not). */
+  function inserter(dir: string, bundle: string, outcome: Record<string, unknown> | undefined, seen: Array<Record<string, unknown>> = []) {
+    const timer = setInterval(() => {
+      for (const name of readdirSync(dir)) {
+        const m = new RegExp(`^insert\\.${bundle.replace(/\./g, '\\.')}\\.(\\d+)$`).exec(name)
+        if (!m) continue
+        const claimed = join(dir, `claimed.${bundle}.${m[1]}`)
+        try { renameSync(join(dir, name), claimed) } catch { continue }
+        seen.push(JSON.parse(readFileSync(claimed, 'utf8')) as Record<string, unknown>)
+        rmSync(claimed, { force: true })
+        if (outcome) writeFileSync(join(dir, `${m[1]}.json`), JSON.stringify({ nonce: m[1], bundle, pid: 1, insert: outcome }), { mode: 0o600 })
+      }
+    }, 1)
+    return () => clearInterval(timer)
+  }
+
+  it('says the observer types on request when its answer does', async () => {
+    const { observer, dir } = setup()
+    await observer.prepare(UDID)
+    const stop = app(dir, (nonce) => ({ nonce, bundle: 'com.app', pid: 1, keyboard: KEYBOARD_UP, field: { reason: 'no-focus' }, insert: 1 }))
+    const read = await observer.read(UDID, 'com.app')
+    stop()
+    expect(read).toMatchObject({ kind: 'answer', insert: true })
+  })
+
+  it('sends the text and replace, and reads the app\'s outcome; nothing of it stays on disk', async () => {
+    const { observer, dir } = setup()
+    await observer.prepare(UDID)
+    const seen: Array<Record<string, unknown>> = []
+    const stop = inserter(dir, 'com.app', { result: 'inserted', landed: 'exact' }, seen)
+    const outcome = await observer.insert(UDID, 'com.app', 'hunter2', true, 500)
+    stop()
+    expect(outcome).toEqual({ kind: 'answered', result: 'inserted', landed: 'exact' })
+    expect(seen).toEqual([{ text: 'hunter2', replace: true }])
+    expect(readdirSync(dir)).toEqual([])
+  })
+
+  it('takes back a request no app claimed: nothing was typed', async () => {
+    const { observer, dir } = setup()
+    await observer.prepare(UDID)
+    const outcome = await observer.insert(UDID, 'com.app', 'hunter2', false, 50)
+    expect(outcome).toEqual({ kind: 'not-taken' })
+    expect(readdirSync(dir)).toEqual([])
+  })
+
+  it('reports a request the app claimed and did not answer as claimed, never as not taken', async () => {
+    const { observer, dir } = setup()
+    await observer.prepare(UDID)
+    const stop = inserter(dir, 'com.app', undefined)
+    const outcome = await observer.insert(UDID, 'com.app', 'x', false, 50)
+    stop()
+    expect(outcome).toEqual({ kind: 'claimed' })
+  })
+
+  it('is not claimed by another app whose bundle id begins the same', async () => {
+    const { observer, dir } = setup()
+    await observer.prepare(UDID)
+    const stop = inserter(dir, 'com.app.2', { result: 'inserted', landed: 'exact' })
+    const outcome = await observer.insert(UDID, 'com.app', 'x', false, 50)
+    stop()
+    expect(outcome).toEqual({ kind: 'not-taken' })
+  })
+
+  it('does not write a request for a bundle id that could leave the directory', async () => {
+    const { observer, dir } = setup()
+    await observer.prepare(UDID)
+    expect(await observer.insert(UDID, '../x', 'x', false, 50)).toEqual({ kind: 'not-taken' })
+    expect(readdirSync(dir)).toEqual([])
+  })
+
+  it('keeps a request in flight out of the answer sweep, and sweeps one left long ago', async () => {
+    const { observer, dir } = setup()
+    await observer.prepare(UDID)
+    const old = join(dir, 'insert.com.app.7')
+    writeFileSync(old, '{"text":"left"}', { mode: 0o600 })
+    utimesSync(old, new Date(Date.now() - 60_000), new Date(Date.now() - 60_000))
+    const fresh = join(dir, 'claimed.com.other.8')
+    writeFileSync(fresh, '{"text":"now"}', { mode: 0o600 })
+    const stop = app(dir, (nonce) => ({ nonce, bundle: 'com.app', pid: 1, keyboard: KEYBOARD_UP, field: { reason: 'no-focus' } }))
+    await observer.read(UDID, 'com.app')
+    stop()
+    expect(existsSync(old)).toBe(false)
+    expect(existsSync(fresh)).toBe(true)
   })
 })

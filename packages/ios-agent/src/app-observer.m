@@ -113,6 +113,18 @@ static id tfo_find_first_responder(id view, int *budget) {
   return nil;
 }
 
+// The first responder, as reads and inserts see it: the responder chain's, or the view walk's when the chain's is no
+// text field.
+static id tfo_focused(id window) {
+  id r = tfo_first_responder();
+  if (!tfo_is_text(r)) {
+    int budget = 5000;
+    id found = tfo_find_first_responder(window, &budget);
+    if (tfo_is_text(found)) r = found;
+  }
+  return r;
+}
+
 static BOOL tfo_active(void) { return tfo_int(tfo_app(), "applicationState") == 0; }  // UIApplicationStateActive
 
 // ── the answer, in the runner's shapes ───────────────────────────────────────
@@ -155,12 +167,7 @@ static NSDictionary *tfo_keyboard(id window) {
  */
 static NSDictionary *tfo_field(id window, NSDictionary *keyboard) {
   if (!tfo_active()) return @{ @"reason": @"secure", @"keyboard": keyboard };
-  id r = tfo_first_responder();
-  if (!tfo_is_text(r)) {
-    int budget = 5000;
-    id found = tfo_find_first_responder(window, &budget);
-    if (tfo_is_text(found)) r = found;
-  }
+  id r = tfo_focused(window);
   if (r == nil) return @{ @"reason": @"no-focus", @"keyboard": keyboard };
   if (!tfo_is_text(r)) return @{ @"reason": @"secure", @"keyboard": keyboard };
   BOOL secure = tfo_bool(r, "isSecureTextEntry");
@@ -223,6 +230,9 @@ static void tfo_answer(uint64_t nonce) {
   NSDictionary *body = @{
     @"nonce": [NSString stringWithFormat:@"%llu", nonce], @"bundle": g_bundle, @"pid": @(getpid()),
     @"keyboard": keyboard, @"field": tfo_field(window, keyboard),
+    // This observer types on request (#1404): an agent sends `insert.*` only to one that says so. One injected at an
+    // earlier boot says nothing, and gets ⌘V as before.
+    @"insert": @1,
   };
   tfo_write([g_dir stringByAppendingFormat:@"/%llu.json", nonce], body);
 }
@@ -689,6 +699,121 @@ static BOOL tfo_should_activate(const char *udid) {
   return strcmp(me, target) == 0;
 }
 
+// ── insert: typing from inside the app (#1404) ───────────────────────────────
+
+/*
+ * The agent types by asking this observer to insert the text into the focused field, instead of writing the pasteboard
+ * and sending ⌘V: no paste authorization (#1398), no pasteboard holding the text, a field that refuses paste typed into
+ * all the same, and the result seen where it happened. A request is `insert.<bundle>.<nonce>` (JSON: text, replace),
+ * claimed by renaming it to `claimed.<bundle>.<nonce>` before anything is done, so the agent's take-back (an unlink of
+ * the request name) and this claim cannot both win: a request is applied at most once, and one taken back never.
+ * Answered as `<nonce>.json` with `insert: {result, landed}` and **never the text or the field's value**.
+ *
+ * As a paste does: a marked text (an input method's composition) is committed first, and the delegate is asked with
+ * the selection and the whole text before anything changes (measured on iOS 26.5: `insertText:` alone skips
+ * `shouldChangeCharactersIn`, and a delegate's length limit let eight characters into a four-character field). iOS 26's
+ * plural form is asked first: a delegate written against it may not implement the singular one.
+ */
+
+// Implemented in the app's own bundle, not inherited from UIKit (the test `tfo_handles_touches` makes for touches).
+static BOOL tfo_own_method(Class cls, const char *name) {
+  Method m = class_getInstanceMethod(cls, sel_registerName(name));
+  NSString *bundlePath = NSBundle.mainBundle.bundlePath;
+  Dl_info info;
+  if (!m || !bundlePath.length || !dladdr((const void *)method_getImplementation(m), &info) || !info.dli_fname) return NO;
+  return strncmp(info.dli_fname, bundlePath.fileSystemRepresentation, strlen(bundlePath.fileSystemRepresentation)) == 0;
+}
+
+static NSInteger tfo_offset(id r, id from, id to) {
+  SEL s = sel_registerName("offsetFromPosition:toPosition:");
+  if (!from || !to || ![r respondsToSelector:s]) return -1;
+  return ((NSInteger (*)(id, SEL, id, id))objc_msgSend)(r, s, from, to);
+}
+
+static BOOL tfo_ask_delegate(id r, BOOL isField, NSRange range, NSString *text) {
+  id d = tfo_send(r, "delegate");
+  if (!d) return YES;
+  const char *plural = isField ? "textField:shouldChangeCharactersInRanges:replacementString:"
+                               : "textView:shouldChangeTextInRanges:replacementText:";
+  const char *single = isField ? "textField:shouldChangeCharactersInRange:replacementString:"
+                               : "textView:shouldChangeTextInRange:replacementText:";
+  SEL ps = sel_registerName(plural), ss = sel_registerName(single);
+  if ([d respondsToSelector:ps]) {
+    return ((BOOL (*)(id, SEL, id, id, id))objc_msgSend)(d, ps, r, @[[NSValue valueWithRange:range]], text);
+  }
+  if ([d respondsToSelector:ss]) return ((BOOL (*)(id, SEL, id, NSRange, id))objc_msgSend)(d, ss, r, range, text);
+  return YES;
+}
+
+/** Insert `text` into the focused field; `result` and `landed` as the answer carries them. */
+static NSDictionary *tfo_insert(NSString *text, BOOL replace) {
+  if (!tfo_active()) return @{ @"result": @"unsupported" };
+  id r = tfo_focused(tfo_key_window());
+  if (!tfo_is_text(r)) return @{ @"result": @"unsupported" };
+  // A field that cleans what is pasted in its own `paste:` gets the paste, not this: the result would differ from a
+  // person's. Its own `canPerformAction:` does not count (an OTP field's, the reason this path exists).
+  if (tfo_own_method(object_getClass(r), "paste:")) return @{ @"result": @"unsupported" };
+  BOOL isField = [r isKindOfClass:NSClassFromString(@"UITextField")];
+  id begin = tfo_send(r, "beginningOfDocument"), end = tfo_send(r, "endOfDocument");
+  SEL rangeSel = sel_registerName("textRangeFromPosition:toPosition:");
+  if (replace && begin && end && [r respondsToSelector:rangeSel]) {
+    id all = ((id (*)(id, SEL, id, id))objc_msgSend)(r, rangeSel, begin, end);
+    if (all) ((void (*)(id, SEL, id))objc_msgSend)(r, sel_registerName("setSelectedTextRange:"), all);
+  }
+  if (tfo_send(r, "markedTextRange")) ((void (*)(id, SEL))objc_msgSend)(r, sel_registerName("unmarkText"));
+  NSString *before = tfo_send(r, "text");
+  if (![before isKindOfClass:NSString.class]) before = @"";
+  id selection = tfo_send(r, "selectedTextRange");
+  NSInteger loc = tfo_offset(r, begin, tfo_send(selection, "start"));
+  NSInteger stop = tfo_offset(r, begin, tfo_send(selection, "end"));
+  if (loc < 0 || stop < loc || (NSUInteger)stop > before.length) { loc = (NSInteger)before.length; stop = loc; }
+  NSRange range = NSMakeRange((NSUInteger)loc, (NSUInteger)(stop - loc));
+  // Counted while the call runs: an app that acts on the text and clears the field (an OTP that submits itself) shows
+  // no change afterwards, though the text was taken.
+  NSString *name = isField ? @"UITextFieldTextDidChangeNotification" : @"UITextViewTextDidChangeNotification";
+  __block int changes = 0;
+  id token = [NSNotificationCenter.defaultCenter addObserverForName:name object:r queue:nil
+                                                         usingBlock:^(NSNotification *n) { changes++; }];
+  BOOL allowed = tfo_ask_delegate(r, isField, range, text);
+  if (allowed) ((void (*)(id, SEL, id))objc_msgSend)(r, sel_registerName("insertText:"), text);
+  [NSNotificationCenter.defaultCenter removeObserver:token];
+  NSString *after = tfo_send(r, "text");
+  if (![after isKindOfClass:NSString.class]) after = @"";
+  BOOL moved = changes > 0 || ![after isEqualToString:before];
+  // A delegate that said no can have put the text in itself (a formatter that sets `text` and returns NO, as a paste
+  // lets it): changed is taken, unchanged is refused.
+  if (!allowed) return moved ? @{ @"result": @"inserted", @"landed": @"changed" } : @{ @"result": @"refused" };
+  NSString *predicted = [before stringByReplacingCharactersInRange:range withString:text];
+  NSString *landed = [after isEqualToString:predicted] ? @"exact" : moved ? @"changed" : @"unchanged";
+  return @{ @"result": @"inserted", @"landed": landed };
+}
+
+/** The insert requests for this app in the directory, claimed and applied in turn. On the main queue, where UIKit is. */
+static void tfo_take_inserts(void) {
+  NSString *prefix = [NSString stringWithFormat:@"insert.%@.", g_bundle];
+  NSCharacterSet *notDigit = NSCharacterSet.decimalDigitCharacterSet.invertedSet;
+  for (NSString *name in [NSFileManager.defaultManager contentsOfDirectoryAtPath:g_dir error:nil]) {
+    if (![name hasPrefix:prefix]) continue;
+    NSString *digits = [name substringFromIndex:prefix.length];
+    // Digits only: `insert.com.x.2.<nonce>` is another app's (`com.x.2`), not this one's nonce `2.<nonce>`.
+    if (!digits.length || [digits rangeOfCharacterFromSet:notDigit].location != NSNotFound) continue;
+    uint64_t nonce = strtoull(digits.UTF8String, NULL, 10);
+    if (nonce == 0) continue;
+    NSString *from = [g_dir stringByAppendingPathComponent:name];
+    NSString *claimed = [g_dir stringByAppendingFormat:@"/claimed.%@.%@", g_bundle, digits];
+    if (rename(from.fileSystemRepresentation, claimed.fileSystemRepresentation) != 0) continue;   // taken back
+    NSData *data = [NSData dataWithContentsOfFile:claimed];
+    unlink(claimed.fileSystemRepresentation);   // it holds the text, a secret's too
+    NSDictionary *req = data ? [NSJSONSerialization JSONObjectWithData:data options:0 error:nil] : nil;
+    NSString *text = [req isKindOfClass:NSDictionary.class] ? req[@"text"] : nil;
+    NSDictionary *outcome = [text isKindOfClass:NSString.class] && text.length
+      ? tfo_insert(text, [req[@"replace"] isEqual:@YES]) : @{ @"result": @"unsupported" };
+    tfo_write([g_dir stringByAppendingFormat:@"/%llu.json", nonce], @{
+      @"nonce": digits, @"bundle": g_bundle, @"pid": @(getpid()), @"insert": outcome,
+    });
+  }
+}
+
 __attribute__((constructor))
 static void tfo_install(void) {
   const char *udid = getenv("SIMULATOR_UDID");
@@ -755,7 +880,9 @@ static void tfo_install(void) {
     };
     answer();
   };
-  dispatch_source_set_event_handler(watch, handle);
+  // Inserts first, and never from the startup check below: one left from before this process started was given up on,
+  // and is not typed late.
+  dispatch_source_set_event_handler(watch, ^{ tfo_take_inserts(); handle(); });
   dispatch_source_set_cancel_handler(watch, ^{ close(dirfd); });
   dispatch_resume(watch);
   dispatch_async(dispatch_get_main_queue(), ^{ tfo_wrap_send_event(); });

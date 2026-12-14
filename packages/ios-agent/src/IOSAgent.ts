@@ -40,6 +40,22 @@ const PASTE_UNANSWERED = `could not confirm the text reached the field: the app 
 class PasteUnconfirmedError extends PlatformError {}
 /** A paste into a field that refuses it: not sent, answered with `reason: 'field-refused'` (F8). */
 class PasteRefusedError extends PlatformError {}
+/** The app's own input rules refused the text (its delegate said no, and the field did not change): `input-rejected`. */
+class InputRejectedError extends PlatformError {}
+
+/**
+ * How long an insert waits for the app (#1404). The app's first focus kept its main thread busy 1-12 s on iOS 27 (see
+ * `pasteConfirm.ts`); the clients allow a type 15 s, and the read before it and the reply must fit beside this. Given up
+ * on, the request is taken back, and nothing else is tried in the same type: a ⌘V after it would overrun them.
+ */
+const INSERT_ANSWER_MS = 10_000
+/** How long a read that finds no focused field is asked again before typing: a tap's focus can trail its ack. */
+const FOCUS_WAIT_MS = 1_000
+const FOCUS_POLL_MS = 100
+const INSERT_NOT_TAKEN = `could not type the text: the app did not take it within ${INSERT_ANSWER_MS / 1000} s, and nothing was typed. Read the field before typing again`
+const INSERT_CLAIMED = `could not confirm the text reached the field: the app took it and did not answer within ${INSERT_ANSWER_MS / 1000} s. It may still land, so read the field before typing again`
+const INSERT_UNCHANGED = 'could not confirm the text reached the field: the app took it and the field did not change. Read the field before typing again'
+const INPUT_REJECTED = 'the app refused the text (its input rules said no), so nothing was typed'
 
 /** The run reset's pasteboard step, the wait for the clipboard queue included; one step's bound like the others. */
 const RUN_RESET_PASTEBOARD_TIMEOUT_MS = 10_000
@@ -127,6 +143,8 @@ const INPUT_ERROR_MESSAGES: Record<InputErrorReason, string> = {
   'device-lacks': 'this device cannot press that key or combination',
   // Sent only on `input:type-error`, whose wording is `PASTE_REFUSED`; here for exhaustiveness.
   'field-refused': 'the focused field refuses this input; nothing was sent',
+  // Sent only on `input:type-error`, whose wording is `INPUT_REJECTED`; here for exhaustiveness.
+  'input-rejected': 'the app refused this input; nothing was typed',
 }
 
 import {
@@ -2621,7 +2639,7 @@ export class IOSAgent implements DeviceAgent, NetworkControlCapability, Posturab
    * instead. Measured against host load, not against an app whose main thread is stalled past the wait plus the
    * restore's own pbcopy: there it would paste `before`.
    */
-  private async pasteChecked(state: DeviceState, text: string): Promise<PasteResult['outcome']> {
+  private async pasteChecked(state: DeviceState, text: string, firstRead?: ObserverRead): Promise<PasteResult['outcome']> {
     const deviceId = state.deviceId
     const paste = (): void => {
       if (!state.touchHelper?.sendKey(KEY_CODE_MAP['KeyV'], MODIFIER_BITS['MetaLeft'])) {
@@ -2636,7 +2654,14 @@ export class IOSAgent implements DeviceAgent, NetworkControlCapability, Posturab
     }
     const resetsBefore = this.pasteGaveUpResets.get(deviceId) ?? 0
     const result = await pasteAndConfirm(
-      { read: () => this.observerRead(deviceId), paste, ...this.pasteTiming },
+      {
+        read: () => {
+          const first = firstRead
+          firstRead = undefined
+          return first ? Promise.resolve(first) : this.observerRead(deviceId)
+        },
+        paste, ...this.pasteTiming,
+      },
       { waitForApp: this.pasteGaveUp.get(deviceId) !== bundle, settleMs: PASTE_SETTLE_MS, text },
     )
     // Only an app that answered nothing, before the chord or after it: one that answered at any point is observed, and
@@ -2646,6 +2671,38 @@ export class IOSAgent implements DeviceAgent, NetworkControlCapability, Posturab
     if (result.outcome === 'unanswered' && result.gaveUpWaiting
       && (this.pasteGaveUpResets.get(deviceId) ?? 0) === resetsBefore) this.pasteGaveUp.set(deviceId, bundle)
     return result.outcome
+  }
+
+  /**
+   * Type through the app observer (#1404): `typed`, or, when the observer cannot (none named, an app not in front or
+   * not answering, an observer injected before it could, a field it does not type into), the read for the ⌘V that then
+   * types it in the same request to start from, if it can. Throws for an outcome the paste must not follow: an insert the app took or may still
+   * take, or one it refused. Read first, so an app not in front costs one read, not the insert's wait.
+   */
+  private async typeByInsert(state: DeviceState, text: string, replace: boolean): Promise<'typed' | ObserverRead | undefined> {
+    const deviceId = state.deviceId
+    const bundle = this.lastBundleIds.get(deviceId)
+    if (!bundle) return undefined
+    let read = await this.observerRead(deviceId)
+    // A field a tap just focused can take its focus a moment after the tap's ack: the UIKit sample's No menu field was
+    // read as no focus at once and as itself 100 ms later (iOS 26.5). Inserted then, it would have gone to ⌘V.
+    const until = this.pasteTiming.now() + FOCUS_WAIT_MS
+    while (read.kind === 'answer' && fieldOf(read).reason === 'no-focus' && this.pasteTiming.now() < until) {
+      await this.pasteTiming.sleep(FOCUS_POLL_MS)
+      read = await this.observerRead(deviceId)
+    }
+    // An app that did not answer hands its read to the paste, which would only wait for it again. An answer does not:
+    // it was read before the pasteboard was written, and the paste's refusal check needs one read after (F8).
+    if (read.kind !== 'answer') return read
+    if (!read.insert) return undefined
+    const outcome = await this.appObserver.insert(deviceId, bundle, text, replace, INSERT_ANSWER_MS)
+    if (outcome.kind === 'not-taken') throw new PasteUnconfirmedError(INSERT_NOT_TAKEN)
+    if (outcome.kind === 'claimed') throw new PasteUnconfirmedError(INSERT_CLAIMED)
+    // Read again for the paste: the field the insert looked at was read before it.
+    if (outcome.result === 'unsupported') return undefined
+    if (outcome.result === 'refused') throw new InputRejectedError(INPUT_REJECTED)
+    if (outcome.landed === 'unchanged' || outcome.landed === undefined) throw new PasteUnconfirmedError(INSERT_UNCHANGED)
+    return 'typed'
   }
 
   private resetPasteGaveUp(deviceId: string): void {
@@ -3153,7 +3210,7 @@ export class IOSAgent implements DeviceAgent, NetworkControlCapability, Posturab
         const sessionId = msg.sessionId
         const state = this.deviceStates.get(sessionId!)
         if (state) this.ensureTouchHelper(state)
-        const { text } = (msg.payload ?? {}) as { text?: string }
+        const { text, replace } = (msg.payload ?? {}) as { text?: string; replace?: boolean }
         if (!state?.touchHelper) {
           this.sendMsg({ type: 'input:type-error', sessionId, requestId, message: 'No booted device' })
           break
@@ -3166,6 +3223,9 @@ export class IOSAgent implements DeviceAgent, NetworkControlCapability, Posturab
         // keyboard context and the chord is dropped (same guard as input:key).
         const doType = async (): Promise<void> => {
           if (!text) return
+          // Typed from inside the app when its observer can (#1404); the pasteboard and ⌘V only when it cannot.
+          const inserted = await this.typeByInsert(state, text, replace === true)
+          if (inserted === 'typed') return
           // What the pasteboard held goes back once the paste has landed (#1129): the text can be a flow's secret,
           // and left there anyone who opens this simulator next could paste it. Unreadable, it is emptied instead.
           // A sentinel a `clipboard:read` gave up restoring is not something to put back.
@@ -3183,7 +3243,8 @@ export class IOSAgent implements DeviceAgent, NetworkControlCapability, Posturab
             // answers input:type-done: the text sits on the device pasteboard, nothing was pasted
             // into the app, and the caller moves on. Unlike the copy path in clipboard:read there
             // is no pasteboard deadline here to fail loudly in its place.
-            const outcome = await this.pasteChecked(state, text)
+            // The read the insert path made is the paste's first: an app that does not answer costs one wait, not two.
+            const outcome = await this.pasteChecked(state, text, inserted)
             if (outcome === 'not-landed') throw new PasteUnconfirmedError(PASTE_NOT_LANDED)
             if (outcome === 'unanswered') throw new PasteUnconfirmedError(PASTE_UNANSWERED)
             if (outcome === 'refused') throw new PasteRefusedError(PASTE_REFUSED)
@@ -3200,12 +3261,13 @@ export class IOSAgent implements DeviceAgent, NetworkControlCapability, Posturab
           .catch((e: unknown) => {
             const message = e instanceof Error ? e.message : String(e)
             // A field that refuses paste is the app's behaviour, routine for a one-time-code field: no stack for it.
-            if (e instanceof PasteRefusedError) logger.info(`input:type: ${message}`)
+            if (e instanceof PasteRefusedError || e instanceof InputRejectedError) logger.info(`input:type: ${message}`)
             else logger.error('input:type (pbcopy+paste) failed:', e)
             this.sendMsg({
               type: 'input:type-error', sessionId, requestId, message,
               ...(e instanceof PasteUnconfirmedError ? { reason: 'unconfirmed' satisfies InputErrorReason } : {}),
               ...(e instanceof PasteRefusedError ? { reason: 'field-refused' satisfies InputErrorReason } : {}),
+              ...(e instanceof InputRejectedError ? { reason: 'input-rejected' satisfies InputErrorReason } : {}),
             })
           })
         break

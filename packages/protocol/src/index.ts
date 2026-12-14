@@ -893,6 +893,7 @@ export type SessionTerminatedReason = 'agent-disconnected'
  * | `unconfirmed` | read the state before repeating; it may still land |
  * | `device-lacks` | never retry here; run it on another device — this one cannot press it, and nothing was sent |
  * | `field-refused` | do not repeat it the same way; type it another way (one key at a time) — nothing was sent |
+ * | `input-rejected` | never retry, and not another way; the app refused the text — nothing was typed |
  *
  * `channel-starting` is the one that had no name. On iOS the input helper needs a measured
  * 186–247ms after spawn before an injected frame reaches the device, and `device:ready` can arrive
@@ -967,6 +968,14 @@ export type InputErrorReason =
    * and earlier) reads it as `channel-unavailable` and advises reconnecting. Neither types it twice.
    */
   | 'field-refused'
+  /**
+   * The app refused the text by its own input rules, and **nothing was typed**: iOS types from inside the app (#1404),
+   * asking the field's delegate first as a paste does, and the delegate said no (a length limit, a character filter)
+   * with the field unchanged. Unlike `field-refused` it is not the channel but the app's verdict, so typing it another
+   * way would only get part of it past the same rule: a product failure, not retried. A consumer that predates it reads
+   * it as `unconfirmed` (the rule above), which does not type it again either.
+   */
+  | 'input-rejected'
 
 // ── relay → browser ──────────────────────────────────────────────────────────
 //
@@ -2798,7 +2807,10 @@ export interface InputType {
   type: 'input:type'
   sessionId: string
   requestId: string
-  payload: { text: string }
+  /** `replace`: the text takes the place of what the field holds (a flow's `inputText` with `replace`). A client still
+   *  sends its select-all key first; an agent that can select in the app itself does that too, for a field that drops
+   *  the key (one that refuses paste does). Absent reads as false; an agent that predates it ignores it (#1404). */
+  payload: { text: string; replace?: boolean }
 }
 
 export interface InputButton {

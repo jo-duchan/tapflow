@@ -41,6 +41,8 @@ describe('input:error reason — one contract, two producers', () => {
        'dispatch-failed',
        // F8. iOS's paste into a field that refuses it: the chord was not sent, so nothing landed.
        'field-refused',
+       // #1404. The app's own input rules refused the text: nothing typed, and not to be typed another way.
+       'input-rejected',
        'malformed', 'no-gesture', 'not-booted',
        // L5c. The relay is its only producer — an agent cannot know which socket asked — and it is the one
        // member whose advice can promise nothing reached the device, because the refusal happens at the door.

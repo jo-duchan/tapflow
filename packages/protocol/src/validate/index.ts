@@ -283,7 +283,7 @@ const BROWSER_INBOUND = {
     payload: z.object({ code: z.string(), modifiers: z.number().optional() }),
   }),
   'input:type': z.object({
-    type: z.literal('input:type'), sessionId, requestId, payload: z.object({ text: z.string() }),
+    type: z.literal('input:type'), sessionId, requestId, payload: z.object({ text: z.string(), replace: z.boolean().optional() }),
   }),
   'input:button': z.object({
     type: z.literal('input:button'), sessionId, requestId,

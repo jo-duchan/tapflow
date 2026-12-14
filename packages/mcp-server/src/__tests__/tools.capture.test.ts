@@ -206,7 +206,7 @@ describe('MCP Flow Capture', () => {
     expect(h.client.observe).toHaveBeenLastCalledWith('s1', false)
     expect((await h.call('list_captured_steps')).isError).toBe(true)
     await h.json('run_flow', { sessionId: 's1', flow })
-    expect(h.client.typeText).toHaveBeenCalledWith('s1', 'hi')
+    expect(h.client.typeText).toHaveBeenCalledWith('s1', 'hi', false)
   })
 
   it('does not end a capture while its Verify runs', async () => {
