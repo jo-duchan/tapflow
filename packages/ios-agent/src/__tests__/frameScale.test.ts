@@ -46,6 +46,7 @@ for i in 0..<50 {
 }
 print("hardware vt", held)
 scaler.useHardware = false
+fill(dst, blue)  // so a fallback that writes nothing cannot pass on what the last hardware frame left
 fill(src, orange)
 print("cpu", scaler.scale(src, into: dst), scaler.lastPath, all(dst, orange))
 `
