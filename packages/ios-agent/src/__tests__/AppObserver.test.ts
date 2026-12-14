@@ -492,7 +492,12 @@ describe('inserting through the app', () => {
   it('does not write a request for a bundle id that could leave the directory', async () => {
     const { observer, dir } = setup()
     await observer.prepare(UDID)
-    expect(await observer.insert(UDID, '../x', 'x', false, 50)).toEqual({ kind: 'not-taken' })
+    // `join` folds the `..`: unchecked, the text would be written beside the directory, in `root`.
+    // Looked at while the insert waits: unchecked, the take-back at its end would remove the stray file again.
+    const pending = observer.insert(UDID, 'x/../../escape', 'secret', false, 200)
+    await new Promise((r) => setTimeout(r, 50))
+    expect(readdirSync(root).filter((f) => f.startsWith('escape'))).toEqual([])
+    expect(await pending).toEqual({ kind: 'not-taken' })
     expect(readdirSync(dir)).toEqual([])
   })
 
@@ -502,8 +507,10 @@ describe('inserting through the app', () => {
     const old = join(dir, 'insert.com.app.7')
     writeFileSync(old, '{"text":"left"}', { mode: 0o600 })
     utimesSync(old, new Date(Date.now() - 60_000), new Date(Date.now() - 60_000))
+    // Older than an answer is kept, younger than a request an agent left: one still in flight (an app busy for seconds).
     const fresh = join(dir, 'claimed.com.other.8')
     writeFileSync(fresh, '{"text":"now"}', { mode: 0o600 })
+    utimesSync(fresh, new Date(Date.now() - 10_000), new Date(Date.now() - 10_000))
     const stop = app(dir, (nonce) => ({ nonce, bundle: 'com.app', pid: 1, keyboard: KEYBOARD_UP, field: { reason: 'no-focus' } }))
     await observer.read(UDID, 'com.app')
     stop()
