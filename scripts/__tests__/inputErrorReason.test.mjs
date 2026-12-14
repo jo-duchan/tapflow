@@ -38,7 +38,10 @@ describe('input:error reason — one contract, two producers', () => {
        // #1126. A known key or combination this device cannot press (Android below 13): nothing was sent, and the
        // device is the limit rather than the request, so it is not `unsupported`.
        'device-lacks',
-       'dispatch-failed', 'malformed', 'no-gesture', 'not-booted',
+       'dispatch-failed',
+       // F8. iOS's paste into a field that refuses it: the chord was not sent, so nothing landed.
+       'field-refused',
+       'malformed', 'no-gesture', 'not-booted',
        // L5c. The relay is its only producer — an agent cannot know which socket asked — and it is the one
        // member whose advice can promise nothing reached the device, because the refusal happens at the door.
        'not-session-owner',

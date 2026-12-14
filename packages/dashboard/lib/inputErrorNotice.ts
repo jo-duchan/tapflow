@@ -106,6 +106,12 @@ export const INPUT_ERROR_NOTICE: Record<InputErrorReason, InputErrorNotice | nul
     title: "This device can't press that key or combination",
     action: 'Everything else still works. Key combinations need Android 13 or later.',
   },
+  // Exhaustiveness today: iOS sends it on `input:type-error` only, which this viewer does not send (a browser paste is
+  // `clipboard:write`, #1443). Copy rather than `null`, so a producer on `input:error` is not silent.
+  'field-refused': {
+    title: "This field doesn't accept pasted text",
+    action: 'Nothing was typed. Type it on the keyboard instead.',
+  },
 }
 
 /**

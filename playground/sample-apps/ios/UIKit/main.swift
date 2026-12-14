@@ -23,6 +23,20 @@ final class Status {
 
 // MARK: - Form
 
+/// A field that refuses paste, as an OTP field often does: only `paste:` is refused. UIKit-only, on purpose: iOS types by
+/// pasting, and this is the field where that cannot work.
+final class NoPasteField: UITextField {
+    override func canPerformAction(_ action: Selector, withSender sender: Any?) -> Bool {
+        action == #selector(paste(_:)) ? false : super.canPerformAction(action, withSender: sender)
+    }
+}
+
+/// A field that refuses every edit-menu action, as React Native's `contextMenuHidden` does, on a field that is not
+/// meant to refuse typing. Whether ⌘V still pastes here decides whether "refuses paste" can be read from this answer.
+final class NoMenuField: UITextField {
+    override func canPerformAction(_ action: Selector, withSender sender: Any?) -> Bool { false }
+}
+
 final class FormViewController: UIViewController, UITextFieldDelegate {
     override func viewDidLoad() {
         super.viewDidLoad()
@@ -40,6 +54,19 @@ final class FormViewController: UIViewController, UITextFieldDelegate {
         password.accessibilityIdentifier = "form.password"
         password.borderStyle = .roundedRect
         password.delegate = self
+
+        let code = NoPasteField()
+        code.placeholder = "Code"
+        code.accessibilityIdentifier = "form.code"
+        code.keyboardType = .numberPad
+        code.borderStyle = .roundedRect
+        code.delegate = self
+
+        let noMenu = NoMenuField()
+        noMenu.placeholder = "No menu"
+        noMenu.accessibilityIdentifier = "form.nomenu"
+        noMenu.borderStyle = .roundedRect
+        noMenu.delegate = self
 
         let notifyLabel = UILabel()
         notifyLabel.text = "Notifications"
@@ -65,7 +92,7 @@ final class FormViewController: UIViewController, UITextFieldDelegate {
             Status.shared.tapped("form.submit")
         }, for: .touchUpInside)
 
-        let stack = UIStackView(arrangedSubviews: [email, password, notifyRow, volume, submit])
+        let stack = UIStackView(arrangedSubviews: [email, password, code, noMenu, notifyRow, volume, submit])
         stack.axis = .vertical
         stack.spacing = 16
         stack.translatesAutoresizingMaskIntoConstraints = false

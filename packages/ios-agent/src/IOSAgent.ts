@@ -32,11 +32,14 @@ export const APP_LOG_WATCH_REFRESH_RETRY_MS = 1_000
 const PASTE_SETTLE_MS = 100
 /** Both say "could not confirm", which the MCP server's instructions tell an AI agent to meet by reading before
  *  repeating. Neither carries the text: it can be a secret. */
-const PASTE_NOT_LANDED = `could not confirm the text reached the field: its value had not changed ${PASTE_CONFIRM_MS / 1000} s after the paste. It may still land, so read the field before typing again`
+const PASTE_NOT_LANDED = `could not confirm the text reached the field: it did not show it ${PASTE_CONFIRM_MS / 1000} s after the paste. It may still land, so read the field before typing again`
+const PASTE_REFUSED = 'the focused field refuses pasted text, so nothing was typed: type it one key at a time'
 const PASTE_UNANSWERED = `could not confirm the text reached the field: the app did not answer while the paste was watched. It may still land, so read the field before typing again`
 /** A paste sent and not seen to land: answered with `reason: 'unconfirmed'`, which tells a client not to type it again
  *  another way (a capture replay's recorded keys) while the paste may still arrive. */
 class PasteUnconfirmedError extends PlatformError {}
+/** A paste into a field that refuses it: not sent, answered with `reason: 'field-refused'` (F8). */
+class PasteRefusedError extends PlatformError {}
 
 /** The run reset's pasteboard step, the wait for the clipboard queue included; one step's bound like the others. */
 const RUN_RESET_PASTEBOARD_TIMEOUT_MS = 10_000
@@ -122,6 +125,8 @@ const INPUT_ERROR_MESSAGES: Record<InputErrorReason, string> = {
   unconfirmed: 'the input was sent and could not be confirmed; it may still land',
   // Android's (#1126): iOS presses every key on the shared list, with any modifiers. Here for exhaustiveness.
   'device-lacks': 'this device cannot press that key or combination',
+  // Sent only on `input:type-error`, whose wording is `PASTE_REFUSED`; here for exhaustiveness.
+  'field-refused': 'the focused field refuses this input; nothing was sent',
 }
 
 import {
@@ -3181,6 +3186,7 @@ export class IOSAgent implements DeviceAgent, NetworkControlCapability, Posturab
             const outcome = await this.pasteChecked(state, text)
             if (outcome === 'not-landed') throw new PasteUnconfirmedError(PASTE_NOT_LANDED)
             if (outcome === 'unanswered') throw new PasteUnconfirmedError(PASTE_UNANSWERED)
+            if (outcome === 'refused') throw new PasteRefusedError(PASTE_REFUSED)
           } finally {
             await this.restorePasteboard(state.deviceId, before)
           }
@@ -3193,10 +3199,13 @@ export class IOSAgent implements DeviceAgent, NetworkControlCapability, Posturab
           .then(() => this.sendMsg({ type: 'input:type-done', sessionId, requestId }))
           .catch((e: unknown) => {
             const message = e instanceof Error ? e.message : String(e)
-            logger.error('input:type (pbcopy+paste) failed:', e)
+            // A field that refuses paste is the app's behaviour, routine for a one-time-code field: no stack for it.
+            if (e instanceof PasteRefusedError) logger.info(`input:type: ${message}`)
+            else logger.error('input:type (pbcopy+paste) failed:', e)
             this.sendMsg({
               type: 'input:type-error', sessionId, requestId, message,
               ...(e instanceof PasteUnconfirmedError ? { reason: 'unconfirmed' satisfies InputErrorReason } : {}),
+              ...(e instanceof PasteRefusedError ? { reason: 'field-refused' satisfies InputErrorReason } : {}),
             })
           })
         break

@@ -1,6 +1,6 @@
 {
   "app": "dev.tapflow.sample.uikit",
-  "note": "UIKit target. Tab items carry identifiers.",
+  "note": "UIKit target. Tab items carry identifiers. The Form tab's Code and No menu fields are UIKit only: fields that refuse paste, which iOS typing cannot paste into (see the README).",
   "matching": "An element is found when the tree has one with this identifier, or, when identifier is null, with this label (or any of labelAny). Role is recorded, not scored.",
   "screens": [
     {
@@ -53,6 +53,20 @@
           "key": "form.password",
           "identifier": "form.password",
           "label": "Password",
+          "role": "input",
+          "tap": true
+        },
+        {
+          "key": "form.code",
+          "identifier": "form.code",
+          "label": "Code",
+          "role": "input",
+          "tap": true
+        },
+        {
+          "key": "form.nomenu",
+          "identifier": "form.nomenu",
+          "label": "No menu",
           "role": "input",
           "tap": true
         },

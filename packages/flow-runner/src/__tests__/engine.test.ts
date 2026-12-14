@@ -2121,3 +2121,74 @@ describe('points and secrets', () => {
     expect(result.failedBeforeRun).toBe(true)
   })
 })
+
+// F8: iOS types by pasting, and a field that refuses paste (an OTP field) gets nothing; the agent says so before sending
+// the chord (`field-refused`), so typing the digits as keys cannot type them twice.
+describe('a field that refuses pasted text', () => {
+  const refused = () => new InputRefusedError('field-refused', new PlatformError('type text was refused by the device (field-refused): the focused field refuses pasted text'))
+
+  it('types digits one key at a time, and passes', async () => {
+    const driver = fakeDriver([[]])
+    vi.mocked(driver.inputText).mockRejectedValueOnce(refused())
+    const result = await runFlow(flowOf('steps:\n  - inputText: "0429"\n'), driver, OPTS)
+    expect(result.status).toBe('passed')
+    expect(driver.calls).toEqual([['pressKey', 'Digit0'], ['pressKey', 'Digit4'], ['pressKey', 'Digit2'], ['pressKey', 'Digit9']])
+  })
+
+  // Pre-PR E2E (iOS 26.5): keys after ⌘A appended, `991234` and `91234`, with the step passed.
+  it('fails a replace at once, as the product\'s, without typing keys', async () => {
+    const driver = fakeDriver([[]])
+    vi.mocked(driver.inputText).mockRejectedValueOnce(refused())
+    const result = await runFlow(flowOf('steps:\n  - inputText: { text: "12", replace: true }\n'), driver, OPTS)
+    expect(result.status).toBe('failed')
+    expect(result.failureKind).toBe('product')
+    expect(result.failureMessage).toContain('cannot be replaced one key at a time')
+    expect(driver.calls.filter(([op]) => op === 'pressKey').map(([, code]) => code)).toEqual(['KeyA'])
+  })
+
+  // A letter comes out as the device's input method makes it (#1134), so it is not typed as a key.
+  it('fails at once, as the product\'s, when the text is not only digits', async () => {
+    const driver = fakeDriver([[]])
+    vi.mocked(driver.inputText).mockRejectedValueOnce(refused())
+    const result = await runFlow(flowOf('steps:\n  - inputText: "ab12"\n'), driver, OPTS)
+    expect(result.status).toBe('failed')
+    expect(result.failureKind).toBe('product')
+    expect(result.failureMessage).toContain('only digits are typed one key at a time')
+    expect(driver.calls.filter(([op]) => op === 'pressKey')).toEqual([])
+  })
+
+  it('leaves other refusals as they were: no keys', async () => {
+    const driver = fakeDriver([[]])
+    vi.mocked(driver.inputText).mockRejectedValueOnce(new InputRefusedError('unsupported', new PlatformError('not supported')))
+    const result = await runFlow(flowOf('steps:\n  - inputText: "1234"\n'), driver, OPTS)
+    expect(result.status).toBe('failed')
+    expect(driver.calls.filter(([op]) => op === 'pressKey')).toEqual([])
+  })
+
+  it('types a secret\'s digits, and says why it failed without them', async () => {
+    const driver = fakeDriver([[]])
+    vi.mocked(driver.inputText).mockRejectedValueOnce(refused())
+    const passed = await runFlow(flowOf('steps:\n  - inputText: { secret: PIN }\n'), driver, { ...OPTS, secrets: { PIN: '7391' } })
+    expect(passed.status).toBe('passed')
+    expect(driver.calls.map(([, code]) => code)).toEqual(['Digit7', 'Digit3', 'Digit9', 'Digit1'])
+
+    const words = fakeDriver([[]])
+    vi.mocked(words.inputText).mockRejectedValueOnce(refused())
+    const failed = await runFlow(flowOf('steps:\n  - inputText: { secret: PIN }\n'), words, { ...OPTS, secrets: { PIN: 'hunter2' } })
+    expect(failed.failureMessage).toBe('inputText(secret PIN): typing the secret PIN failed: the focused field refuses pasted text, and only digits are typed one key at a time')
+  })
+
+  // A session failure names its request, and the request is the key: one digit of the secret.
+  it('keeps the key out of a secret\'s failure part way, and its class', async () => {
+    const driver = fakeDriver([[]])
+    vi.mocked(driver.inputText).mockRejectedValueOnce(refused())
+    vi.mocked(driver.pressKey)
+      .mockImplementationOnce(async () => {})
+      .mockRejectedValueOnce(markEnvironmentFailure(new SessionEndedError('pressKey Digit3 failed: the relay ended session s1', 'unknown')))
+    const result = await runFlow(flowOf('steps:\n  - inputText: { secret: PIN }\n'), driver, { ...OPTS, secrets: { PIN: '7391' } })
+    // The session note stays (CodeRabbit on #1445); the key it named does not.
+    expect(result.failureMessage).toBe('inputText(secret PIN): typing the secret PIN failed: the focused field refuses pasted text, and typing it one key at a time failed: a key press failed: the relay ended session s1')
+    expect(result.failureMessage).not.toMatch(/Digit|7391|3/)
+    expect(result.failureKind).toBe('environment')
+  })
+})
