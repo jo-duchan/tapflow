@@ -411,7 +411,7 @@ cd packages/ios-agent && swiftc src/touch-helper.swift -o bin/touch-helper
 screencapture-helper <fps> <udid|booted> [jpeg|h264] [--panel <w>x<h>]
 ```
 
-Reads the `com.apple.framebuffer.display` port directly via SimulatorKit IOSurface callbacks. `fps` must be above 0 and at most 240 (the send interval is 1/fps less 1 ms). The 3rd arg picks the codec (default `jpeg`); `h264` uses VideoToolbox (`VTCompressionSession`, baseline, B-frames off, periodic IDR, BT.709).
+Reads the `com.apple.framebuffer.display` port directly via SimulatorKit IOSurface callbacks. `fps` must be above 0 and at most 240 (the send interval is 1/fps less 1 ms). The 3rd arg picks the codec (default `jpeg`); `h264` uses VideoToolbox (`VTCompressionSession`, baseline, B-frames off, periodic IDR, BT.709), with low-latency rate control at native size only (`maxSize == 0`, #1444): it took 5–7 ms off a tap's answer there and nothing at the 1280 tier. Its stream uses long-term references and declares reorder=0 itself; the measurements and the decoder checks are beside `createH264Session`.
 
 Output framing (length-prefixed):
 - **jpeg**: `[4-byte BE len][JPEG bytes] ...`
@@ -724,7 +724,7 @@ tick, mean ~15 ms. Measured with `scripts/ios-tap-to-frame.mjs` (procedure in
 [`contributing/measurement.md`](../../contributing/measurement.md#tap-to-frame-ios)), sending from the callback took
 7–9 ms off a tap's answer (back button −9.2, a row −7.4; block intervals 4.6–13.9 and 2.9–12.2 ms, ~103 samples
 each, iOS 26.5), not the full 15 ms: the simulator sometimes draws a change with no frame callback and calls back on the next
-draw. The hardware encoder's own 14–23 ms at native size is now the larger share.
+draw. The hardware encoder's own 14–23 ms at native size was then the larger share; low-latency rate control (see the helper interface below) took 5–7 ms more off it.
 Cost, measured the same night as three AB pairs of 60 s each with metrics off: helper CPU while scrolling 5.4–8.5%
 before and 6.0–9.0% after (paired differences −2.0 to +0.5 points, inside the noise), 0.3–0.6% on a still screen
 either way; 30.0 → 30.8 fps under continuous motion, the ~31 cap below, with ~3% more bandwidth. Tear-guard retries,
