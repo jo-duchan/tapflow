@@ -2186,7 +2186,8 @@ describe('a field that refuses pasted text', () => {
       .mockImplementationOnce(async () => {})
       .mockRejectedValueOnce(markEnvironmentFailure(new SessionEndedError('pressKey Digit3 failed: the relay ended session s1', 'unknown')))
     const result = await runFlow(flowOf('steps:\n  - inputText: { secret: PIN }\n'), driver, { ...OPTS, secrets: { PIN: '7391' } })
-    expect(result.failureMessage).toBe('inputText(secret PIN): typing the secret PIN failed: the focused field refuses pasted text, and typing it one key at a time failed')
+    // The session note stays (CodeRabbit on #1445); the key it named does not.
+    expect(result.failureMessage).toBe('inputText(secret PIN): typing the secret PIN failed: the focused field refuses pasted text, and typing it one key at a time failed: a key press failed: the relay ended session s1')
     expect(result.failureMessage).not.toMatch(/Digit|7391|3/)
     expect(result.failureKind).toBe('environment')
   })

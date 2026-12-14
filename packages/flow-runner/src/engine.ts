@@ -1223,7 +1223,11 @@ async function typeOrKeys(driver: FlowDriver, text: string, secret: boolean, rep
       await driver.pressKey(`Digit${digit}`)
     } catch (e) {
       if (!secret) throw e
-      const failure = new FieldRefusedTypingError('the focused field refuses pasted text, and typing it one key at a time failed')
+      // What the relay said about the session is kept (CodeRabbit on #1445), with the key it names taken out: a session
+      // failure names its request (`pressKey Digit3 failed: ...`). Not as `cause`, which still holds the key.
+      const said = SESSION_FAILURES.some((C) => e instanceof C)
+        ? `: ${(e as Error).message.replace(/pressKey \S+/g, 'a key press').replace(/\bDigit[0-9]\b/g, 'a key')}` : ''
+      const failure = new FieldRefusedTypingError(`the focused field refuses pasted text, and typing it one key at a time failed${said}`)
       throw isEnvironmentStepFailure(e) ? markEnvironmentFailure(failure) : failure
     }
   }
