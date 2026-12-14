@@ -649,9 +649,12 @@ static void tfo_send_event(id app, SEL cmd, id event) {
     if (marker && began) {
       // When the marker went down, on the wall clock (the event's time is since boot): a request written after it is the
       // next type's, which its own marker will apply (a late marker would otherwise type it, out of order).
-      double since = NSProcessInfo.processInfo.systemUptime - tfo_double(event, "timestamp");
+      double stamp = tfo_double(event, "timestamp");
+      double since = stamp > 0 ? NSProcessInfo.processInfo.systemUptime - stamp : 0;
       tfo_after_keys(tfo_now_ms() / 1000.0 - (since > 0 ? since : 0));
     }
+    // A key changing with the marker (a person's, from the dashboard, inside the marker's hold) passes the event on with
+    // the marker in it; F20 types nothing, and its other half is swallowed alone.
     if (marker && !other) return;
   }
   NSMutableArray *began = nil;
@@ -843,12 +846,16 @@ static NSDictionary *tfo_insert(NSString *text, BOOL replace) {
 static void tfo_after_keys(double markerAt) {
   id impl = tfo_send((id)NSClassFromString(@"UIKeyboardImpl"), "activeInstance");
   id queue = tfo_send(impl, "taskQueue");
-  SEL add = sel_registerName("addTask:");
-  if (!queue || ![queue respondsToSelector:add]) { tfo_take_inserts(markerAt, NO); return; }
-  void (^task)(id) = ^(id context) {
+  SEL add = sel_registerName("addTask:"), done = sel_registerName("returnExecutionToParent");
+  // Both halves or neither: a task that cannot hand execution back would stop the app's keyboard for good.
+  Class context = NSClassFromString(@"UIKeyboardTaskExecutionContext");
+  if (!queue || ![queue respondsToSelector:add] || ![context instancesRespondToSelector:done]) {
+    tfo_take_inserts(markerAt, NO);
+    return;
+  }
+  void (^task)(id) = ^(id ctx) {
     tfo_take_inserts(markerAt, YES);
-    SEL done = sel_registerName("returnExecutionToParent");
-    if ([context respondsToSelector:done]) ((void (*)(id, SEL))objc_msgSend)(context, done);
+    ((void (*)(id, SEL))objc_msgSend)(ctx, done);
   };
   ((void (*)(id, SEL, id))objc_msgSend)(queue, add, task);
 }
