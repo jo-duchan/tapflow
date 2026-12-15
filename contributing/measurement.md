@@ -118,7 +118,7 @@ node scripts/ios-tap-to-frame.mjs --udid <udid> --a /tmp/helper-a --b /tmp/helpe
 ```
 
 Coordinates are fractions of the screen (portrait). Taps go through `packages/ios-agent/bin/touch-helper`, which is
-built, not committed: run the iOS agent once, or compile it (ios-agent AGENTS.md → "touch-helper interface"). Responses
+committed; after changing its source, compile it (ios-agent AGENTS.md → "touch-helper interface"). Responses
 over 300 ms are left out of the summary and counted as `outliers`; `skipped` and `belowFloor` say how many asks the
 still-screen checks below refused or let through. `--from results.json` summarises a saved run again. What each part is for:
 
@@ -155,6 +155,36 @@ callback block of the back button ran faster than every timer block but the firs
 ~15 ms the timer's wait averaged: the simulator sometimes draws a change without a frame callback and calls back on
 the next draw (~10 ms later). What remains is mostly the hardware encoder, which takes 14–23 ms (p50 ~22 ms) to return
 a frame at native size whenever the encode starts.
+
+### Helper benchmark (iOS)
+
+A before/after comparison of the capture helper for a PR that changes it: one command builds the base ref's helper and
+the working tree's, runs both on one simulator, and prints a markdown table to paste into the PR.
+
+```bash
+node scripts/ios-helper-bench.mjs --udid <udid> --tap 0.5,0.4525 --tap2 0.095,0.096 --tier 1280
+```
+
+The simulator is measurement-only, on Settings → General scrolled to the top (the two points are a row and the back
+button on an iPhone 17 Pro). `--base` defaults to `origin/main`, `--tier` is the stream size (`0` for native).
+
+- **Tap to frame**: the probe above, 16 ABBA blocks of 26 taps.
+- **CPU, GPU, fps and bandwidth while scrolling**: 16 ABBA blocks of 20 s, a fresh helper each and the same scripted
+  scroll. Each block gives one value, so these intervals rest on 8 values an arm and are weaker than the tap rows'
+  (the report says so); a small change in them needs more blocks before it is called better or worse. The helper's own CPU is not enough: a change that moves work to the GPU or the media engine looks free
+  there, so the host's CPU (`top`) and the GPU's utilisation (`ioreg`, IOAccelerator) are measured over the same window.
+- **SSIM of a still frame**, head against base, from each arm's first frame (an IDR). Bandwidth is not a win when this
+  drops: a softer picture also costs fewer bytes. The base column is base against a second base encode, the floor
+  encoder variance alone gives. One comparison, so it is reported and not judged.
+- **Both arms built here, the same way**: same compiler, flags, file name and path depth (swiftc names the module
+  after the output and the bytes depend on the source's path), never the committed binary for one side.
+- **The tier is set explicitly** (`TAPFLOW_IOS_MAX_SIZE`, `TAPFLOW_MAX_SIZE` removed), so the shell cannot choose it.
+- **Every metric is judged by its block interval** (`scripts/lib/bench-stats.mjs`): "no difference" when the interval
+  of head − base spans 0, never a single percentage.
+- **The host is recorded before and after**: load average, the heaviest processes and the CPU speed limit, and the run
+  refuses to start while another helper streams the simulator.
+
+Automating it on maintainer-labelled PRs is #1450.
 
 ---
 
