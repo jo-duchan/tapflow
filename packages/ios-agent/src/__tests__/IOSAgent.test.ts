@@ -3613,6 +3613,136 @@ describe('IOSAgent', () => {
       agent.disconnect()
       browser.close()
     })
+
+    // #1448: `simctl io <udid> screenshot` without `--display` on a two-panel simulator can either
+    // fail or silently capture the unlit panel depending on the Xcode version. Both screenshot entry
+    // points (`screenshot:request` and `agent.screenshot()`) must pass the lit panel's `screenId`,
+    // follow folds, fail fast before the active panel is known, and keep omitting `--display` on
+    // single-panel devices.
+    it('passes the active panel screenId on both screenshot paths and follows panel switches', async () => {
+      const world = duoWorld()
+      const { agent, browser, simctl, received } = await bootedDuo({ world, captureHelper: true, pollMs: 600_000 })
+      await vi.waitFor(() => expect(postures(received).at(-1)?.currentId).toBe('closed'))
+
+      const sent: Array<Record<string, unknown>> = []
+      const internal = agent as unknown as {
+        handleRelayMessage(msg: Record<string, unknown>): void
+        sendMsg(msg: Record<string, unknown>): void
+      }
+      const origSendMsg = internal.sendMsg.bind(agent)
+      internal.sendMsg = (m) => { sent.push(m); origSendMsg(m) }
+
+      internal.handleRelayMessage({
+        type: 'screenshot:request', sessionId: agent.sessionId, requestId: 'rq-shot-cover-png',
+      })
+      await vi.waitFor(() => expect(sent.some((m) => m.requestId === 'rq-shot-cover-png')).toBe(true))
+      expect(simctl.screenshot).toHaveBeenLastCalledWith('dev-1', 'png', 1)
+      expect(sent.find((m) => m.requestId === 'rq-shot-cover-png')).toMatchObject({
+        type: 'screenshot:done', format: 'png', data: Buffer.from('png').toString('base64'),
+      })
+
+      internal.handleRelayMessage({
+        type: 'screenshot:request', sessionId: agent.sessionId, requestId: 'rq-shot-cover-jpeg', format: 'jpeg',
+      })
+      await vi.waitFor(() => expect(sent.some((m) => m.requestId === 'rq-shot-cover-jpeg')).toBe(true))
+      expect(simctl.screenshot).toHaveBeenLastCalledWith('dev-1', 'jpeg', 1)
+
+      await expect(agent.screenshot()).resolves.toEqual(Buffer.from('png'))
+      expect(simctl.screenshot).toHaveBeenLastCalledWith('dev-1', 'png', 1)
+
+      // Unfold to the inner panel (screenId 3) and confirm both paths follow it.
+      browser.send(JSON.stringify({ type: 'input:posture', sessionId: agent.sessionId, payload: { postureId: 'open' } }))
+      await vi.waitFor(() => expect(postures(received).at(-1)?.currentId).toBe('open'))
+
+      internal.handleRelayMessage({
+        type: 'screenshot:request', sessionId: agent.sessionId, requestId: 'rq-shot-open', format: 'jpeg',
+      })
+      await vi.waitFor(() => expect(sent.some((m) => m.requestId === 'rq-shot-open')).toBe(true))
+      expect(simctl.screenshot).toHaveBeenLastCalledWith('dev-1', 'jpeg', 3)
+
+      await expect(agent.screenshot()).resolves.toEqual(Buffer.from('png'))
+      expect(simctl.screenshot).toHaveBeenLastCalledWith('dev-1', 'png', 3)
+
+      agent.disconnect()
+      browser.close()
+    })
+
+    it('fails clearly without invoking simctl when a multi-panel device active display is not known yet', async () => {
+      const dark = new PanelState({ readDisplays: async () => ({ result: { displays: [
+        { name: 'LCD', displayId: 1, active: false, currentOrientation: 'rot0', type: { integrated: {} } },
+        { name: 'LCD-1', displayId: 3, active: false, currentOrientation: 'rot90', type: { integrated: {} } },
+      ] } }) })
+      const { agent, browser, guest, simctl } = await bootedDuo({ panelState: dark, captureHelper: true, pollMs: 600_000 })
+      await guest.ready()
+
+      const sent: Array<Record<string, unknown>> = []
+      const internal = agent as unknown as {
+        handleRelayMessage(msg: Record<string, unknown>): void
+        sendMsg(msg: Record<string, unknown>): void
+      }
+      const origSendMsg = internal.sendMsg.bind(agent)
+      internal.sendMsg = (m) => { sent.push(m); origSendMsg(m) }
+
+      internal.handleRelayMessage({
+        type: 'screenshot:request', sessionId: agent.sessionId, requestId: 'rq-shot-unknown', format: 'png',
+      })
+      await vi.waitFor(() => expect(sent.some((m) => m.requestId === 'rq-shot-unknown')).toBe(true))
+      expect(sent.find((m) => m.requestId === 'rq-shot-unknown')).toMatchObject({
+        type: 'screenshot:error',
+        requestId: 'rq-shot-unknown',
+        message: expect.stringMatching(/active display.*not known/i),
+      })
+
+      const err = await agent.screenshot().then(() => null, (e: unknown) => e)
+      expect(err).toBeInstanceOf(PlatformError)
+      expect((err as Error).message).toMatch(/active display.*not known/i)
+      expect(simctl.screenshot).not.toHaveBeenCalled()
+
+      agent.disconnect()
+      browser.close()
+    })
+
+    it('omits the display argument for screenshots on a single-panel device', async () => {
+      const { agent, browser, simctl } = await bootedDuo({ panels: 1, captureHelper: true })
+
+      const sent: Array<Record<string, unknown>> = []
+      const internal = agent as unknown as {
+        handleRelayMessage(msg: Record<string, unknown>): void
+        sendMsg(msg: Record<string, unknown>): void
+      }
+      const origSendMsg = internal.sendMsg.bind(agent)
+      internal.sendMsg = (m) => { sent.push(m); origSendMsg(m) }
+
+      internal.handleRelayMessage({
+        type: 'screenshot:request', sessionId: agent.sessionId, requestId: 'rq-shot-single', format: 'png',
+      })
+      await vi.waitFor(() => expect(sent.some((m) => m.requestId === 'rq-shot-single')).toBe(true))
+      expect(simctl.screenshot).toHaveBeenLastCalledWith('dev-1', 'png')
+
+      await expect(agent.screenshot()).resolves.toEqual(Buffer.from('png'))
+      expect(simctl.screenshot).toHaveBeenLastCalledWith('dev-1')
+
+      agent.disconnect()
+      browser.close()
+    })
+
+    it('passes the active panel screenId through MjpegStreamer on a multi-panel device', async () => {
+      const world = duoWorld()
+      const { agent, browser, simctl, received } = await bootedDuo({ world, pollMs: 600_000 })
+      await vi.waitFor(() => expect(postures(received).at(-1)?.currentId).toBe('closed'))
+      await vi.waitFor(() => expect(simctl.screenshot).toHaveBeenCalledWith('dev-1', 'jpeg', 1))
+
+      browser.send(JSON.stringify({ type: 'input:posture', sessionId: agent.sessionId, payload: { postureId: 'open' } }))
+      await vi.waitFor(() => expect(postures(received).at(-1)?.currentId).toBe('open'))
+      await vi.waitFor(() => expect(simctl.screenshot).toHaveBeenCalledWith('dev-1', 'jpeg', 3))
+
+      for (const call of vi.mocked(simctl.screenshot).mock.calls) {
+        expect(call).toHaveLength(3)
+      }
+
+      agent.disconnect()
+      browser.close()
+    })
   })
 
   describe('input acks (followups H-F)', () => {

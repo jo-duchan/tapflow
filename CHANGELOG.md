@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- **Screenshots capture the active panel on multi-panel iOS simulators such as the iPhone Duo** (#1448). Because the iOS agent never passed `--display`, `xcrun simctl io <udid> screenshot` could either fail (e.g. `Cannot choose between 2 displays. Specify one with --display`) or silently capture the unlit panel (producing a black image when folded), depending on the Xcode version. It now passes `--display=<screenId>` for the lit panel, fails fast with a clear error before invoking `simctl` if a screenshot is requested before the active panel is known, and leaves single-panel simulators omitting `--display`.
+
 ## [0.35.0] - 2026-12-16
 
 ### Added
