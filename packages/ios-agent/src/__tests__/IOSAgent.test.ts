@@ -4,7 +4,7 @@ import http from 'http'
 import os from 'os'
 import path from 'path'
 import { spawnSync } from 'child_process'
-import { ValidationError, PlatformError, MAX_CLIPBOARD_BYTES, SHUTDOWN_NO_SESSION_STATE, CLIPBOARD_SENTINEL_PREFIX } from '@tapflowio/agent-core'
+import { ValidationError, PlatformError, SHUTDOWN_NO_SESSION_STATE, CLIPBOARD_SENTINEL_PREFIX } from '@tapflowio/agent-core'
 import { ClipboardTooLargeError } from '../SimctlWrapper.js'
 import { SimulatorNetwork } from '../SimulatorNetwork.js'
 
@@ -8216,62 +8216,101 @@ describe('IOSAgent', () => {
       agent.disconnect(); browser.close()
     }, 15_000)
 
-    // The flag is what the viewer uses to decide whether pressing the plain chord is safe.
-    // Emitting it correctly was untested on the agent side in both polarities.
-    it('reports a parked sentinel when the copy failed after the marker went down', async () => {
-      const simctl = mockSimctl(true)
-      pasteboard = 'ORIGINAL'
-      const { agent, browser } = await bootWith(simctl)
-
-      browser.send(JSON.stringify({
-        type: 'clipboard:read', sessionId: agent.sessionId, requestId: 'sp1', payload: { press: 'copy' },
-      }))
-      const err = await waitForType(browser, 'clipboard:error')
-      expect((err.payload as { sentinelParked: boolean }).sentinelParked).toBe(true)
-
-      agent.disconnect(); browser.close()
-    }, 10_000)
-
-    it('reports no parked sentinel when it failed before writing one', async () => {
+    // #421: the agent presses the fallback chord itself inside the per-device clipboard queue
+    // when reading the original fails before parking a sentinel, and omits `sentinelParked`.
+    it('presses the fallback chord inside the queue when reading the original fails', async () => {
       const simctl = mockSimctl(true)
       const { agent, browser } = await bootWith(simctl)
-      // Reading the original is the last step before the marker goes down.
+      await vi.waitFor(() => expect(MockTouchHelper.mock.results.length).toBeGreaterThan(0), { timeout: 500 })
+      const th = MockTouchHelper.mock.results[MockTouchHelper.mock.results.length - 1].value
+      th.sendKey.mockClear()
       ;(simctl.getPasteboard as ReturnType<typeof vi.fn>).mockRejectedValue(
         new PlatformError('Could not read the device clipboard: simctl pbpaste timed out'))
 
       browser.send(JSON.stringify({
-        type: 'clipboard:read', sessionId: agent.sessionId, requestId: 'sp2', payload: { press: 'copy' },
+        type: 'clipboard:read', sessionId: agent.sessionId, requestId: 'fb1', payload: { press: 'copy' },
       }))
       const err = await waitForType(browser, 'clipboard:error')
-      expect((err.payload as { sentinelParked: boolean }).sentinelParked).toBe(false)
+      expect(err.requestId).toBe('fb1')
+      expect(err.payload).toBeUndefined()
+      expect(th.sendKey).toHaveBeenCalledTimes(1)
+      expect(th.sendKey).toHaveBeenCalledWith(0x06, 0x08)   // KeyC + MetaLeft
 
       agent.disconnect(); browser.close()
     }, 10_000)
 
-    // The flag describes the DEVICE, not the operation that answers. A caller that never touched
-    // the clipboard must still report a marker another operation has down — the chord the viewer
-    // would press in response travels as `input:key`, outside the queue that keeps them apart.
-    it('reports a sentinel parked by a different in-flight operation', async () => {
+    it('does not press a second chord after the sentinel went down', async () => {
       const simctl = mockSimctl(true)
       pasteboard = 'ORIGINAL'
       const { agent, browser } = await bootWith(simctl)
+      await vi.waitFor(() => expect(MockTouchHelper.mock.results.length).toBeGreaterThan(0), { timeout: 500 })
+      const th = MockTouchHelper.mock.results[MockTouchHelper.mock.results.length - 1].value
+      th.sendKey.mockClear()
 
       browser.send(JSON.stringify({
-        type: 'clipboard:read', sessionId: agent.sessionId, requestId: 'hold', payload: { press: 'copy' },
+        type: 'clipboard:read', sessionId: agent.sessionId, requestId: 'fb2', payload: { press: 'copy' },
+      }))
+      const err = await waitForType(browser, 'clipboard:error')
+      expect(err.payload).toBeUndefined()
+      // Pressed once for the bridged attempt; never a fallback second press while restoring.
+      expect(th.sendKey).toHaveBeenCalledTimes(1)
+
+      agent.disconnect(); browser.close()
+    }, 10_000)
+
+    // The race #421 exists to close: a queued read whose pre-sentinel read fails must wait for an
+    // in-flight operation's restore to complete before pressing its fallback chord.
+    it('waits for an in-flight restore to finish before pressing a queued fallback chord', async () => {
+      const simctl = mockSimctl(true)
+      pasteboard = 'ORIGINAL'
+      const { agent, browser } = await bootWith(simctl)
+      await vi.waitFor(() => expect(MockTouchHelper.mock.results.length).toBeGreaterThan(0), { timeout: 500 })
+      const th = MockTouchHelper.mock.results[MockTouchHelper.mock.results.length - 1].value
+      th.sendKey.mockClear()
+
+      const events: string[] = []
+      const realSet = (simctl.setPasteboard as ReturnType<typeof vi.fn>).getMockImplementation()! as (d: string, t: string) => Promise<void>
+      let restoreStarted = false
+      let restoreConfirmed = false
+      ;(simctl.setPasteboard as ReturnType<typeof vi.fn>).mockImplementation(async (d: string, t: string) => {
+        if (t === 'ORIGINAL') {
+          restoreStarted = true
+          await new Promise((r) => setTimeout(r, 150))
+          events.push('op1:restored')
+        }
+        return realSet(d, t)
+      })
+      const realGet = (simctl.getPasteboard as ReturnType<typeof vi.fn>).getMockImplementation()! as (d: string) => Promise<string>
+      ;(simctl.getPasteboard as ReturnType<typeof vi.fn>).mockImplementation(async (d: string) => {
+        if (restoreConfirmed) throw new PlatformError('pbpaste unavailable')
+        const val = await realGet(d)
+        if (restoreStarted && val === 'ORIGINAL') restoreConfirmed = true
+        return val
+      })
+      th.sendKey.mockImplementation(() => {
+        events.push(restoreConfirmed ? 'op2:fallback-chord' : 'op1:bridged-chord')
+      })
+
+      browser.send(JSON.stringify({
+        type: 'clipboard:read', sessionId: agent.sessionId, requestId: 'op1', payload: { press: 'copy' },
       }))
       await vi.waitFor(() => expect(isSentinelish(pasteboard)).toBe(true), { timeout: 2000 })
 
-      // Rejected up front, before the queue — so it answers while the read above still holds.
+      // Queue op2 behind op1 while op1 holds the sentinel; once op1 finishes restoring, op2 fails
+      // reading the original and presses its fallback chord strictly after the restore.
+      const errors: Array<{ requestId?: string }> = []
+      browser.on('message', (d: Buffer) => {
+        try {
+          const m = JSON.parse(d.toString()) as { type: string; requestId?: string }
+          if (m.type === 'clipboard:error') errors.push(m)
+        } catch { /* binary frame */ }
+      })
       browser.send(JSON.stringify({
-        type: 'clipboard:write', sessionId: agent.sessionId, requestId: 'big',
-        payload: { text: 'x'.repeat(MAX_CLIPBOARD_BYTES + 1) },
+        type: 'clipboard:read', sessionId: agent.sessionId, requestId: 'op2', payload: { press: 'copy' },
       }))
-      const err = await waitForType(browser, 'clipboard:error')
-      expect(err.requestId).toBe('big')
-      expect((err.payload as { sentinelParked: boolean }).sentinelParked).toBe(true)
 
-      // Let the read finish before leaving: it still holds the device queue.
-      await vi.waitFor(() => expect(pasteboard).toBe('ORIGINAL'), { timeout: 5000 })
+      await vi.waitFor(() => expect(errors.map((e) => e.requestId)).toEqual(['op1', 'op2']), { timeout: 10_000 })
+      expect(events).toEqual(['op1:bridged-chord', 'op1:restored', 'op2:fallback-chord'])
 
       agent.disconnect(); browser.close()
     }, 20_000)

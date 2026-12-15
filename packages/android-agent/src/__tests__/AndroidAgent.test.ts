@@ -5012,45 +5012,38 @@ describe('AndroidAgent', () => {
         await vi.waitFor(() => expect(restoreDone).toBe(true), { timeout: 3000 })
       }, 15_000)
 
-      it('reports a parked sentinel when the copy failed after the marker went down', async () => {
-        grpcClipboardText = 'ORIGINAL'
+      // #421: the agent presses the fallback chord itself inside the per-device clipboard queue
+      // when reading the original fails before parking a sentinel, and omits `sentinelParked`.
+      it('presses the fallback chord inside the queue when reading the original fails', async () => {
         await bootDevice()
         await vi.waitFor(() => expect(getState().grpcClient).not.toBeNull(), { timeout: 1000 })
-        vi.spyOn(adb, 'sendKeyEvent').mockResolvedValue(undefined)
+        grpcClipboardError = new Error('UNAVAILABLE: no connection')
+        const keys = vi.spyOn(adb, 'sendKeyEvent').mockResolvedValue(undefined)
 
         browser.send(JSON.stringify({
-          type: 'clipboard:read', sessionId: agent.sessionId, requestId: 'sp1', payload: { press: 'copy' },
+          type: 'clipboard:read', sessionId: agent.sessionId, requestId: 'fb1', payload: { press: 'copy' },
         }))
         const err = await waitForType(browser, 'clipboard:error')
-        expect((err.payload as { sentinelParked: boolean }).sentinelParked).toBe(true)
+        expect(err.requestId).toBe('fb1')
+        expect(err.payload).toEqual({ unsupported: false })
+        expect(keys).toHaveBeenCalledTimes(1)
+        expect(keys).toHaveBeenCalledWith('emulator-5554', 'KEYCODE_COPY')
       }, 10_000)
 
-      // The flag describes the DEVICE, not the operation that answers: the chord the viewer would
-      // press in response travels as `input:key`, outside the queue that keeps operations apart.
-      it('reports a sentinel parked by a different in-flight operation', async () => {
+      it('does not press a second chord after the sentinel went down', async () => {
         grpcClipboardText = 'ORIGINAL'
         await bootDevice()
         await vi.waitFor(() => expect(getState().grpcClient).not.toBeNull(), { timeout: 1000 })
-        vi.spyOn(adb, 'sendKeyEvent').mockResolvedValue(undefined)
+        const keys = vi.spyOn(adb, 'sendKeyEvent').mockResolvedValue(undefined)
 
         browser.send(JSON.stringify({
-          type: 'clipboard:read', sessionId: agent.sessionId, requestId: 'hold', payload: { press: 'copy' },
-        }))
-        await vi.waitFor(() => expect(grpcClipboardText.startsWith('\u200Btapflow-clipboard-')).toBe(true), { timeout: 2000 })
-
-        // Rejected up front, before the queue — so it answers while the read above still holds.
-        browser.send(JSON.stringify({
-          type: 'clipboard:write', sessionId: agent.sessionId, requestId: 'big',
-          payload: { text: 'x'.repeat(1024 * 1024 + 1) },   // MAX_CLIPBOARD_BYTES + 1
+          type: 'clipboard:read', sessionId: agent.sessionId, requestId: 'fb2', payload: { press: 'copy' },
         }))
         const err = await waitForType(browser, 'clipboard:error')
-        expect(err.requestId).toBe('big')
-        expect((err.payload as { sentinelParked: boolean }).sentinelParked).toBe(true)
-
-        // Let the read finish before leaving: it still holds the device queue, and the next test
-        // would otherwise wait out its deadline and restore.
-        await vi.waitFor(() => expect(grpcClipboardText).toBe('ORIGINAL'), { timeout: 5000 })
-      }, 20_000)
+        expect(err.payload).toEqual({ unsupported: false })
+        // Pressed once for the bridged attempt; never a fallback second press while restoring.
+        expect(keys).toHaveBeenCalledTimes(1)
+      }, 10_000)
 
       // Only reachable if the per-device queue fails, but the queue is the sole thing standing
       // between these and a corrupted clipboard, so the discrimination itself is pinned.
@@ -5228,11 +5221,8 @@ describe('AndroidAgent', () => {
         expect(err.requestId).toBe('a9')
         expect(err.message).toContain('UNAVAILABLE')
         // A transient gRPC fault is NOT "unsupported": the backend has a clipboard channel, it
-        // just failed this time. This request carries no `press`, so nothing was ever parked and
-        // the viewer is free to fall back to the chord.
-        const payload = err.payload as { unsupported: boolean; sentinelParked: boolean }
-        expect(payload.unsupported).toBe(false)
-        expect(payload.sentinelParked).toBe(false)
+        // just failed this time. And without `press`, no fallback keyevent is pressed.
+        expect(err.payload).toEqual({ unsupported: false })
       })
 
       // R8: the scrcpy backend (real devices, and the gRPC fallback) has no clipboard
@@ -5243,15 +5233,43 @@ describe('AndroidAgent', () => {
         await bootDevice()
         await vi.waitFor(() => expect(getState().scrcpySession).not.toBeNull(), { timeout: 1000 })
         expect(getState().grpcClient).toBeNull()
+        const keys = vi.spyOn(adb, 'sendKeyEvent').mockResolvedValue(undefined)
 
         browser.send(JSON.stringify({ type: 'clipboard:read', sessionId: agent.sessionId, requestId: 'a10' }))
         const err = await waitForType(browser, 'clipboard:error')
         expect(err.requestId).toBe('a10')
         expect(err.message).toMatch(/gRPC backend/i)
         expect(err.message).not.toMatch(/no booted device/i)
-        // Flagged so the viewer can safely press the plain chord: a backend without a
-        // clipboard channel can never leave a sentinel on the device.
-        expect((err.payload as { unsupported: boolean }).unsupported).toBe(true)
+        expect(err.payload).toEqual({ unsupported: true })
+        // Press-less read must not press any keyevent on scrcpy.
+        expect(keys).not.toHaveBeenCalled()
+      })
+
+      // #421: on scrcpy, the viewer no longer sends a fallback copy/cut chord over `input:key`,
+      // so the agent presses KEYCODE_COPY / KEYCODE_CUT inside the queue when `press` is asked for.
+      it('presses the copy/cut chord on scrcpy when clipboard:read asks for press', async () => {
+        grpcStartError = new Error('emulator -grpc not available')
+        await bootDevice()
+        await vi.waitFor(() => expect(getState().scrcpySession).not.toBeNull(), { timeout: 1000 })
+        expect(getState().grpcClient).toBeNull()
+        const keys = vi.spyOn(adb, 'sendKeyEvent').mockResolvedValue(undefined)
+
+        browser.send(JSON.stringify({
+          type: 'clipboard:read', sessionId: agent.sessionId, requestId: 'a10c', payload: { press: 'copy' },
+        }))
+        const errCopy = await waitForType(browser, 'clipboard:error')
+        expect(errCopy.requestId).toBe('a10c')
+        expect(errCopy.payload).toEqual({ unsupported: true })
+        expect(keys).toHaveBeenCalledWith('emulator-5554', 'KEYCODE_COPY')
+
+        keys.mockClear()
+        browser.send(JSON.stringify({
+          type: 'clipboard:read', sessionId: agent.sessionId, requestId: 'a10x', payload: { press: 'cut' },
+        }))
+        const errCut = await waitForType(browser, 'clipboard:error')
+        expect(errCut.requestId).toBe('a10x')
+        expect(errCut.payload).toEqual({ unsupported: true })
+        expect(keys).toHaveBeenCalledWith('emulator-5554', 'KEYCODE_CUT')
       })
     })
 

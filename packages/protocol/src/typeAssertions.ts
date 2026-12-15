@@ -60,6 +60,9 @@ export const wrongModifierType: BrowserToRelay = { type: 'input:key', sessionId:
 // @ts-expect-error - `key` was never the field name; senders and agents use `code`
 export const legacyKeyField: BrowserToRelay = { type: 'input:key', sessionId: 's', payload: { key: 'a' } }
 
+// @ts-expect-error - `sentinelParked` was removed in #421; the agent presses the copy fallback itself inside the queue
+export const legacySentinelParked: ClipboardError = { type: 'clipboard:error', sessionId: 's', requestId: 'r', message: 'x', payload: { sentinelParked: false } }
+
 // ── must compile ─────────────────────────────────────────────────────────────
 // The other direction: if one of these breaks, the contract stopped describing something real.
 
@@ -69,6 +72,9 @@ export const validInbound: BrowserToRelay = {
 }
 export const validClipboard: BrowserToRelay = {
   type: 'clipboard:write', sessionId: 's', requestId: 'r', payload: { text: 'x', pasteAfter: true },
+}
+export const validClipboardErrorUnsupported: ClipboardError = {
+  type: 'clipboard:error', sessionId: 's', requestId: 'r', message: 'x', payload: { unsupported: true },
 }
 
 // ── browser-inbound directions ───────────────────────────────────────────────

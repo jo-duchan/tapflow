@@ -398,20 +398,13 @@ export interface AndroidButton {
   keyCode: number
 }
 
-/** Payload on every `clipboard:error` from a read. `sentinelParked` answers the one question the
- *  viewer needs to decide its fallback: is a marker still sitting on the device clipboard?
+/** Payload on `clipboard:error`. `unsupported` means this backend has no clipboard channel
+ *  whatsoever (Android on scrcpy / real devices), which drives the viewer's paste fallback.
  *
- *  If it is, the agent's restore is about to overwrite whatever the device copies next, so
- *  pressing the plain chord as a fallback would hand the user a stale value — the exact bug the
- *  sentinel exists to prevent. If it is not, the chord is safe and is the only way the copy
- *  happens at all. Absent means "assume parked": an agent from before this field cannot tell us,
- *  and the silent-stale-paste failure is worse than a copy that did not happen.
- *
- *  `unsupported` is narrower — this backend has no clipboard channel whatsoever — and drives the
- *  paste fallback and the wording of the toast. */
+ *  Copy/cut fallback chords are pressed by the agent itself inside its per-device clipboard queue
+ *  rather than by the viewer over `input:key` (#421), so `sentinelParked` is gone from this payload. */
 export interface ClipboardErrorPayload {
   unsupported?: boolean
-  sentinelParked?: boolean
 }
 
 /**

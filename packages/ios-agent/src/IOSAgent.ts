@@ -5,7 +5,7 @@ import { tmpdir } from 'os'
 import { randomUUID } from 'crypto'
 import { spawn } from 'child_process'
 import { WebSocket } from 'ws'
-import type { BootAbandonReason, ClipboardErrorPayload, Device, DeviceAgent, DevicePosture, NetworkControlCapability, NetworkStatePayload, PosturableAgent, UIElement } from '@tapflowio/agent-core'
+import type { BootAbandonReason, Device, DeviceAgent, DevicePosture, NetworkControlCapability, NetworkStatePayload, PosturableAgent, UIElement } from '@tapflowio/agent-core'
 import type { RunResetStep } from '@tapflowio/agent-core/utils'
 import { createLogger, PlatformError, ValidationError, bootAbandonMessage, BOOT_NO_SESSION_STATE, SHUTDOWN_NO_SESSION_STATE, downloadBuild } from '@tapflowio/agent-core'
 import type {
@@ -2639,18 +2639,6 @@ export class IOSAgent implements DeviceAgent, NetworkControlCapability, Posturab
   /** What a replay asks before it starts, one at a time per device: a run reset, then the keyboard set after it. A reset
    *  a Stop left running still finishes before the next replay's keyboard set, so its keyboard reset cannot undo it. */
   private readonly replayPrep = createKeyedSerialQueue()
-  // Device-scoped, not operation-scoped. Several sessions (and MCP) can address one simulator,
-  // so an operation that fails before parking anything may still be answering while ANOTHER
-  // holds a marker down. The viewer decides from this whether pressing the plain chord is safe,
-  // and that chord travels as `input:key` — outside this queue — so the answer has to describe
-  // the device rather than the caller.
-  private readonly parkedSentinels = new Map<string, number>()
-
-  private markSentinel(deviceId: string, delta: 1 | -1): void {
-    const n = (this.parkedSentinels.get(deviceId) ?? 0) + delta
-    if (n > 0) this.parkedSentinels.set(deviceId, n)
-    else this.parkedSentinels.delete(deviceId)
-  }
 
   /**
    * Send ⌘V and say whether the text reached the field (#1398). With no app known, the chord is sent and the settle
@@ -2778,10 +2766,6 @@ export class IOSAgent implements DeviceAgent, NetworkControlCapability, Posturab
       const emptied = await this.simctl.setPasteboard(deviceId, '').then(() => true, () => false)
       logger.warn(`input:type: could not put the pasteboard back after typing (${e instanceof Error ? e.message : String(e)}); ${emptied ? 'emptied it instead' : 'could not empty it either'}`)
     }
-  }
-
-  private sentinelParked(deviceId: string): boolean {
-    return (this.parkedSentinels.get(deviceId) ?? 0) > 0
   }
 
   // A terminal input naming a session this agent holds no state for. Reachable in a way that is
@@ -3538,7 +3522,6 @@ export class IOSAgent implements DeviceAgent, NetworkControlCapability, Posturab
         if (!state) {
           this.sendMsg({
             type: 'clipboard:error', sessionId, requestId, message: 'No booted device',
-            payload: { sentinelParked: false } satisfies ClipboardErrorPayload,
           })
           break
         }
@@ -3561,6 +3544,8 @@ export class IOSAgent implements DeviceAgent, NetworkControlCapability, Posturab
             state.softKeyboardVisible = false
             await this.simctl.hideSoftwareKeyboard(state.deviceId).catch(() => {})
           }
+          const pressChord = () =>
+            state.touchHelper?.sendKey(KEY_CODE_MAP[press === 'cut' ? 'KeyX' : 'KeyC'], MODIFIER_BITS['MetaLeft'])
 
           // Overwrite the pasteboard with a value only we could have written, then press the
           // chord and wait for it to change. Without this there is no way to tell "the app
@@ -3569,15 +3554,20 @@ export class IOSAgent implements DeviceAgent, NetworkControlCapability, Posturab
           // covers re-copying the identical text, where a plain value-change watch never fires.
           // Read the original first. If we cannot (a hung simctl, or a pasteboard past
           // maxBuffer), do NOT continue: parking a sentinel we are unable to undo would
-          // destroy whatever the user had on the device clipboard.
-          const raw = await this.simctl.getPasteboard(state.deviceId)
+          // destroy whatever the user had on the device clipboard. Press the plain chord right
+          // here — inside the per-device queue, so no concurrent operation can park a sentinel
+          // or restore over the copy (#421) — and report the read failure.
+          let raw: string
+          try {
+            raw = await this.simctl.getPasteboard(state.deviceId)
+          } catch (e: unknown) {
+            pressChord()
+            throw e
+          }
           // Never restore someone else's marker as if it were the user's text.
           const before = isSentinel(raw) ? '' : raw
           const sentinel = `${SENTINEL_PREFIX}${randomUUID()}`
           let copied: string | null = null
-          // Counted before the call: setPasteboard can reject after the device took the value,
-          // so anything from here until the restore has to be treated as parked.
-          this.markSentinel(state.deviceId, 1)
           try {
             // Inside the try: if this rejects *after* the device applied it, the restore below
             // still runs. Outside, a leaked sentinel would sit on the device permanently.
@@ -3591,7 +3581,7 @@ export class IOSAgent implements DeviceAgent, NetworkControlCapability, Posturab
               if (Date.now() >= applied) throw new PlatformError('The device clipboard did not respond')
               await new Promise((r) => setTimeout(r, CLIPBOARD_POLL_MS))
             }
-            state.touchHelper.sendKey(KEY_CODE_MAP[press === 'cut' ? 'KeyX' : 'KeyC'], MODIFIER_BITS['MetaLeft'])
+            pressChord()
             const deadline = Date.now() + CLIPBOARD_COPY_DEADLINE_MS
             do {
               let now: string
@@ -3623,9 +3613,6 @@ export class IOSAgent implements DeviceAgent, NetworkControlCapability, Posturab
             // after `finally` had finished restoring, putting that window inside the round trip.
             respond({
               type: 'clipboard:error', message: e instanceof Error ? e.message : String(e),
-              // A sentinel may be on the device: setPasteboard can reject after the device took
-              // it. The viewer must not press the chord — the restore would overwrite the copy.
-              payload: { sentinelParked: this.sentinelParked(state.deviceId) } satisfies ClipboardErrorPayload,
             })
           } finally {
             // Only restore when the copy never happened; otherwise this would overwrite the
@@ -3641,16 +3628,14 @@ export class IOSAgent implements DeviceAgent, NetworkControlCapability, Posturab
                 await new Promise((r) => setTimeout(r, CLIPBOARD_POLL_MS))
               }
             }
-            this.markSentinel(state.deviceId, -1)
           }
         }
         // `read` answers for itself once the sentinel is in play. This catches only what can
         // throw BEFORE that — the press-less branch, a missing input channel, and the failed
-        // read of the original — so nothing is parked and the viewer's chord fallback is safe.
+        // read of the original (which already pressed the fallback chord inside the queue).
         this.clipboardQueue(state.deviceId, read).catch((e: unknown) => {
           respond({
             type: 'clipboard:error', message: e instanceof Error ? e.message : String(e),
-            payload: { sentinelParked: this.sentinelParked(state.deviceId) } satisfies ClipboardErrorPayload,
           })
         })
         break
@@ -3670,7 +3655,6 @@ export class IOSAgent implements DeviceAgent, NetworkControlCapability, Posturab
         if (!state) {
           this.sendMsg({
             type: 'clipboard:error', sessionId, requestId, message: 'No booted device',
-            payload: { sentinelParked: false } satisfies ClipboardErrorPayload,
           })
           break
         }
@@ -3679,7 +3663,6 @@ export class IOSAgent implements DeviceAgent, NetworkControlCapability, Posturab
           this.sendMsg({
             type: 'clipboard:error', sessionId, requestId,
             message: `Clipboard is too large (max ${Math.floor(MAX_CLIPBOARD_BYTES / 1024)} KB)`,
-            payload: { sentinelParked: this.sentinelParked(state.deviceId) } satisfies ClipboardErrorPayload,
           })
           break
         }
@@ -3716,7 +3699,6 @@ export class IOSAgent implements DeviceAgent, NetworkControlCapability, Posturab
             const message = e instanceof Error ? e.message : String(e)
             this.sendMsg({
               type: 'clipboard:error', sessionId, requestId, message,
-              payload: { sentinelParked: this.sentinelParked(state.deviceId) } satisfies ClipboardErrorPayload,
             })
           })
         break
