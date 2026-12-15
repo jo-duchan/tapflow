@@ -1,0 +1,17 @@
+TAPFLOW_INTERFACE_ORIENTATION 1
+Attributes: Application, 0x102a63340, pid: 90601, label: 'wdiodemoapp'
+Element subtree:
+ →Application, 0x102a63340, pid: 90601, label: 'wdiodemoapp'
+    Window (Main), 0x102a63480, {{1.6, 2.0}, {400.2, 870.1}}
+      Other, 0x102a635c0, {{1.4, 1.7}, {400.5, 870.7}}
+        Other, 0x102a63700, {{1.4, 1.7}, {400.5, 870.7}}
+          Other, 0x102a63840, {{1.4, 1.7}, {400.5, 870.7}}
+            Other, 0x102a63980, {{1.4, 1.7}, {400.5, 870.7}}
+              Image, 0x102a63ac0, {{1.4, 1.7}, {400.5, 870.7}}, identifier: 'SplashScreenLegacy'
+Path to element:
+ →Application, 0x102a63340, pid: 90601, label: 'wdiodemoapp'
+Query chain:
+ →Find: Application 'org.wdiodemoapp'
+  Output: {
+    Application, 0x102a63c00, pid: 90601, label: 'wdiodemoapp'
+  }

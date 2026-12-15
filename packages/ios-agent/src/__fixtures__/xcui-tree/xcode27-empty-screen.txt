@@ -1,0 +1,15 @@
+TAPFLOW_INTERFACE_ORIENTATION 1
+Attributes: Application, 0x10565b700, pid: 93225, label: 'Empty'
+Element subtree:
+ →Application, 0x10565b700, pid: 93225, label: 'Empty'
+    Window (Main), 0x10565b840, {{0.0, 0.0}, {402.0, 874.0}}
+      Other, 0x10565b980, {{0.0, 0.0}, {402.0, 874.0}}
+        Other, 0x10565bac0, {{0.0, 0.0}, {402.0, 874.0}}
+          Other, 0x10565bd40, {{0.0, 0.0}, {402.0, 874.0}}
+Path to element:
+ →Application, 0x10565b700, pid: 93225, label: 'Empty'
+Query chain:
+ →Find: Application 'dev.tapflow.empty'
+  Output: {
+    Application, 0x10565bc00, pid: 93225, label: 'Empty'
+  }
