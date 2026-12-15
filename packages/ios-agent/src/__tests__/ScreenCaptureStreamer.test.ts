@@ -222,6 +222,11 @@ describe('ScreenCaptureStreamer — which helper it runs', () => {
   })
 
   it('runs the shipped binary in a checkout whose source matches the record, and builds nothing', async () => {
+    // The record is mocked so an edited, not yet shipped source fails only the hash test above, not this one too.
+    vi.mocked(readFileSync).mockImplementation(((p: unknown, ...rest: unknown[]) =>
+      String(p).endsWith('swift-helpers-shipped.json')
+        ? JSON.stringify({ 'screencapture-helper': { sources: helperSourceHash() } })
+        : (actualFs.readFileSync as (...a: unknown[]) => unknown)(p, ...rest)) as typeof readFileSync)
     const { binary, built } = await startWith(() => true)
     expect(binary).toBe(join(AGENT_DIR, 'bin', 'screencapture-helper'))
     expect(built).toHaveLength(0)
