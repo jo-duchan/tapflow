@@ -11,7 +11,7 @@ import { parseBinaryPlist } from '../lib/binaryPlist.js'
 import { machoHasSimulatorSlice } from '../lib/machoPlatform.js'
 import { assertCanWrite, requireAuth, requireBuildAuth } from '../middleware/auth.js'
 import { json, readJson } from '../router.js'
-import { pipeUpload, unlinkSafe, StorageFullError } from '../lib/uploads.js'
+import { pipeUpload, pipeRequest, removeAfterWrite, unlinkSafe, StorageFullError } from '../lib/uploads.js'
 import { deliverWebhooks } from '../lib/webhooks.js'
 import { deleteBuildsWithDependents, type BuildFileDirs } from '../lib/buildDeletion.js'
 import { clampLabel, cleanBuildText, overrideOf, withBinary, MAX_BUILD_TEXT } from '../lib/buildVersion.js'
@@ -776,8 +776,11 @@ export function handleUploadBuild(
     json(res, 201, withBinary(build))
   })
 
-  bb.on('error', () => json(res, 500, { error: 'Upload failed' }))
-  req.pipe(bb)
+  bb.on('error', () => {
+    removeAfterWrite(writePromise, savedPath, 'abandoned build upload')
+    json(res, 500, { error: 'Upload failed' })
+  })
+  pipeRequest(req, bb)
 }
 
 // Fall back to 7 when the env var is missing or malformed; a NaN here would make

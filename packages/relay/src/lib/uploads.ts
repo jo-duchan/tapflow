@@ -1,5 +1,7 @@
 import fs from 'fs'
+import type http from 'http'
 import path from 'path'
+import type { Writable } from 'stream'
 
 /** Free space every upload leaves on the disk it writes to, so the database and sign-in keep working. */
 const DEFAULT_MIN_FREE_DISK_BYTES = 1024 * 1024 * 1024
@@ -43,6 +45,32 @@ export function assertDiskRoom(dir: string, bytes = 0): void {
  */
 export function storedAttachmentName(storedPath: string): string {
   return path.win32.basename(storedPath)
+}
+
+/**
+ * `req.pipe(parser)`, plus telling the parser when the request closes before its body has ended.
+ *
+ * `pipe` passes on only an `'end'`, so a client that went away mid-upload (the dashboard's Cancel, a closed tab, a
+ * killed CI job) left busboy waiting for the rest for good: the part being written stayed on disk and its write
+ * stream held a descriptor. Destroying busboy fails the file stream it is feeding, and `pipeUpload` then closes
+ * the writer and removes the file. busboy also emits `'error'`, where each route removes a file already written.
+ */
+export function pipeRequest(req: http.IncomingMessage, parser: Writable): void {
+  req.on('close', () => {
+    if (!req.complete) parser.destroy(new Error('Upload aborted'))
+  })
+  req.pipe(parser)
+}
+
+/**
+ * For a parser's `'error'`: removes `filePath` once its write has settled. A file part that had already finished
+ * is otherwise left with no row naming it, since `'finish'` never comes. After the write, because Windows refuses
+ * to delete a file that is still open; a failed write has already removed it, and the second removal finds nothing.
+ */
+export function removeAfterWrite(written: Promise<void> | null, filePath: string, label: string): void {
+  if (!filePath) return
+  const remove = () => unlinkSafe(filePath, label)
+  void (written ?? Promise.resolve()).then(remove, remove)
 }
 
 export function unlinkSafe(filePath: string, label: string): void {

@@ -1,7 +1,7 @@
 import http from 'http'
 import fs from 'fs'
 import { pipeline } from 'stream'
-import { pipeUpload, unlinkSafe, StorageFullError } from '../lib/uploads.js'
+import { pipeUpload, pipeRequest, removeAfterWrite, unlinkSafe, StorageFullError } from '../lib/uploads.js'
 import path from 'path'
 import { randomUUID } from 'crypto'
 import busboy from 'busboy'
@@ -94,8 +94,11 @@ export function handleUploadRecording(
         res.writeHead(500); res.end('Write failed')
       })
   })
-  bb.on('error', () => { res.writeHead(500); res.end('Upload failed') })
-  req.pipe(bb)
+  bb.on('error', () => {
+    removeAfterWrite(writeDone, filePath, 'abandoned recording upload')
+    res.writeHead(500); res.end('Upload failed')
+  })
+  pipeRequest(req, bb)
 }
 
 export function handleListRecordings(

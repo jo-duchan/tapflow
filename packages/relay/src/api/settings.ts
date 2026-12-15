@@ -6,7 +6,7 @@ import { randomUUID } from 'crypto'
 import { getDb } from '../db.js'
 import { requireRole, requireAuth } from '../middleware/auth.js'
 import { json } from '../router.js'
-import { pipeUpload, unlinkSafe, StorageFullError } from '../lib/uploads.js'
+import { pipeUpload, pipeRequest, removeAfterWrite, unlinkSafe, StorageFullError } from '../lib/uploads.js'
 import { diskRoomFor, videoSettings, videoUsageBytes } from './runVideos.js'
 
 /** Bounds for the video policy fields: 0 days keeps no passed video; the cap is at least 100 MB. */
@@ -120,6 +120,9 @@ export function handleUpdateSettings(
     json(res, 200, { ok: true })
   })
 
-  bb.on('error', () => json(res, 500, { error: 'Update failed' }))
-  req.pipe(bb)
+  bb.on('error', () => {
+    removeAfterWrite(written, stagedPath, 'staged team logo')
+    json(res, 500, { error: 'Update failed' })
+  })
+  pipeRequest(req, bb)
 }

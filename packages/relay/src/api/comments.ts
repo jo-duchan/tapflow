@@ -6,7 +6,7 @@ import busboy from 'busboy'
 import { getDb } from '../db.js'
 import { currentRole, requireAuth, requireBuildAuth } from '../middleware/auth.js'
 import { json } from '../router.js'
-import { pipeUpload, unlinkSafe, storedAttachmentName, StorageFullError } from '../lib/uploads.js'
+import { pipeUpload, pipeRequest, removeAfterWrite, unlinkSafe, storedAttachmentName, StorageFullError } from '../lib/uploads.js'
 import { isWholeImage } from '../lib/imageCheck.js'
 
 export function handleListComments(req: http.IncomingMessage, res: http.ServerResponse): void {
@@ -166,8 +166,11 @@ export function handleCreateComment(
     }
   })
 
-  bb.on('error', () => json(res, 500, { error: 'Upload failed' }))
-  req.pipe(bb)
+  bb.on('error', () => {
+    removeAfterWrite(writePromise, attachmentPath, 'abandoned comment attachment')
+    json(res, 500, { error: 'Upload failed' })
+  })
+  pipeRequest(req, bb)
 }
 
 export function handleDeleteComment(

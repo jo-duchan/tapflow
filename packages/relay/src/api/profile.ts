@@ -6,7 +6,7 @@ import { randomUUID } from 'crypto'
 import { getDb } from '../db.js'
 import { requireAuth } from '../middleware/auth.js'
 import { json } from '../router.js'
-import { pipeUpload, unlinkSafe, StorageFullError } from '../lib/uploads.js'
+import { pipeUpload, pipeRequest, removeAfterWrite, unlinkSafe, StorageFullError } from '../lib/uploads.js'
 
 export function handleUpdateProfile(
   req: http.IncomingMessage,
@@ -76,6 +76,9 @@ export function handleUpdateProfile(
     json(res, 200, { ok: true })
   })
 
-  bb.on('error', () => json(res, 500, { error: 'Update failed' }))
-  req.pipe(bb)
+  bb.on('error', () => {
+    removeAfterWrite(written, stagedPath, 'staged avatar')
+    json(res, 500, { error: 'Update failed' })
+  })
+  pipeRequest(req, bb)
 }
