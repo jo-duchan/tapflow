@@ -18,10 +18,10 @@ import { bootstrapDiff, mean, markdownTable, hostBusyFromTop, gpuBusyFromIoreg }
 const ROOT = join(import.meta.dirname, '..')
 const HELPER_SRC = 'packages/ios-agent/src/screencapture-helper.swift'
 const TOUCH_HELPER = join(ROOT, 'packages/ios-agent/bin/touch-helper')
-// The flags ScreenCaptureStreamer.ensureCompiled builds with. Both arms are built here with these, never one from the
-// committed binary: a different compiler or flags would be a third variable.
-const SWIFT_FLAGS = ['-O', '-framework', 'CoreVideo', '-framework', 'ImageIO', '-framework', 'VideoToolbox',
-  '-framework', 'CoreMedia', '-framework', 'Metal']
+// The flags the shipped helper is built with, asked of the script that owns them. Both arms are built here with
+// these, never one from the committed binary: a different compiler or flags would be a third variable.
+const SWIFT_FLAGS = execFileSync(join(ROOT, 'packages/ios-agent/build-swift-helpers.sh'),
+  ['--print-flags', 'screencapture-helper'], { encoding: 'utf8' }).split('\n').filter(Boolean)
 
 function parseArgs(argv) {
   const opts = { base: 'origin/main', tier: '1280', blocks: 16, cpuBlocks: 16, cpuSecs: 20 }

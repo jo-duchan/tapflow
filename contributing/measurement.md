@@ -111,6 +111,7 @@ change, which is the point the change moved. The probe runs two helper binaries 
 
 ```bash
 # from the repo root; build helper-a the same way from the base commit's source
+# (the flags are build-swift-helpers.sh's; an arm built with others measures the flags too)
 swiftc packages/ios-agent/src/screencapture-helper.swift -O -o /tmp/helper-b -framework CoreVideo \
   -framework ImageIO -framework VideoToolbox -framework CoreMedia -framework Metal
 node scripts/ios-tap-to-frame.mjs --udid <udid> --a /tmp/helper-a --b /tmp/helper-b \
@@ -118,7 +119,7 @@ node scripts/ios-tap-to-frame.mjs --udid <udid> --a /tmp/helper-a --b /tmp/helpe
 ```
 
 Coordinates are fractions of the screen (portrait). Taps go through `packages/ios-agent/bin/touch-helper`, which is
-committed; after changing its source, compile it (ios-agent AGENTS.md → "touch-helper interface"). Responses
+committed; after changing its source, rebuild it (ios-agent AGENTS.md → "The committed Swift helpers"). Responses
 over 300 ms are left out of the summary and counted as `outliers`; `skipped` and `belowFloor` say how many asks the
 still-screen checks below refused or let through. `--from results.json` summarises a saved run again. What each part is for:
 
