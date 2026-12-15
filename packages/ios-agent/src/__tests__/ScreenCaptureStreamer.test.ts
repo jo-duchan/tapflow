@@ -1,13 +1,21 @@
 import { describe, it, expect, vi, afterEach } from 'vitest'
 import { EventEmitter } from 'events'
-import { existsSync, readFileSync } from 'fs'
+import { existsSync, readFileSync, renameSync, rmSync } from 'fs'
 import { join } from 'path'
 import { parseStreamFrames, helperSourceHash } from '../ScreenCaptureStreamer'
 
 vi.mock('child_process', () => ({ spawn: vi.fn(), execFileSync: vi.fn() }))
 vi.mock('fs', async (importOriginal) => {
   const actual = await importOriginal<typeof import('fs')>()
-  return { ...actual, existsSync: vi.fn(), readFileSync: vi.fn(actual.readFileSync) }
+  return {
+    ...actual,
+    existsSync: vi.fn(),
+    readFileSync: vi.fn(actual.readFileSync),
+    mkdirSync: vi.fn(),
+    mkdtempSync: vi.fn((prefix: string) => `${prefix}TEST`),
+    renameSync: vi.fn(),
+    rmSync: vi.fn(),
+  }
 })
 
 const AGENT_DIR = join(import.meta.dirname, '..', '..')
@@ -242,7 +250,26 @@ describe('ScreenCaptureStreamer — which helper it runs', () => {
     expect(binary).toBe(join(devDir, 'screencapture-helper'))
     expect(built).toHaveLength(1)
     expect(built[0][0]).toBe(join(AGENT_DIR, 'build-swift-helpers.sh'))
-    expect(built[0][1]).toEqual(['--out-dir', devDir, 'screencapture-helper'])
+    // Built aside and renamed in, so the cached path never holds a partial build.
+    const staging = join(AGENT_DIR, '.build', 'swift-helpers', 'staging-TEST')
+    expect(built[0][1]).toEqual(['--out-dir', staging, 'screencapture-helper'])
+    expect(vi.mocked(renameSync)).toHaveBeenCalledWith(join(staging, 'screencapture-helper'), join(devDir, 'screencapture-helper'))
+  })
+
+  it('leaves nothing at the cached path when the build fails', async () => {
+    vi.mocked(readFileSync).mockImplementation(((p: unknown, ...rest: unknown[]) =>
+      String(p).endsWith('swift-helpers-shipped.json')
+        ? '{}'
+        : (actualFs.readFileSync as (...a: unknown[]) => unknown)(p, ...rest)) as typeof readFileSync)
+    const { execFileSync } = await import('child_process')
+    vi.mocked(execFileSync).mockClear().mockImplementationOnce(() => { throw new Error('swiftc failed') })
+    vi.mocked(renameSync).mockClear()
+    vi.mocked(rmSync).mockClear()
+    vi.mocked(existsSync).mockImplementation((p) => !String(p).startsWith(join(AGENT_DIR, '.build')))
+    const { ScreenCaptureStreamer } = await import('../ScreenCaptureStreamer')
+    expect(() => new ScreenCaptureStreamer('udid-1', 30).start()).toThrow('swiftc failed')
+    expect(vi.mocked(renameSync)).not.toHaveBeenCalled()
+    expect(vi.mocked(rmSync)).toHaveBeenCalledWith(join(AGENT_DIR, '.build', 'swift-helpers', 'staging-TEST'), { recursive: true, force: true })
   })
 
   it('reuses that build on the next start instead of building again', async () => {

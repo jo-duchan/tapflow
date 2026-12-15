@@ -1,7 +1,7 @@
 import { spawn, execFileSync } from 'child_process'
 import type { ChildProcessWithoutNullStreams } from 'child_process'
 import { createHash } from 'crypto'
-import { existsSync, readFileSync } from 'fs'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync } from 'fs'
 import { join } from 'path'
 import { createLogger, PlatformError } from '@tapflowio/agent-core'
 
@@ -58,10 +58,20 @@ function helperBinary(): string {
   const binary = join(dir, 'screencapture-helper')
   if (existsSync(binary)) return binary
   logger.info(`helper source differs from the shipped binary, building ${binary}...`)
-  // The script holds the flags (-O among them), so this build is the one `build-swift-helpers.sh` would ship.
-  execFileSync(join(AGENT_DIR, 'build-swift-helpers.sh'), ['--out-dir', dir, 'screencapture-helper'], {
-    stdio: ['ignore', 'ignore', 'inherit'],
-  })
+  // Built aside and renamed into place, so the path above holds a finished build or nothing: a compile that fails
+  // or is killed part-way cannot leave a file that every later start would take for one. The script holds the
+  // flags (-O among them), so this build is the one `build-swift-helpers.sh` would ship.
+  mkdirSync(DEV_BUILD_DIR, { recursive: true })
+  const staging = mkdtempSync(join(DEV_BUILD_DIR, 'staging-'))
+  try {
+    execFileSync(join(AGENT_DIR, 'build-swift-helpers.sh'), ['--out-dir', staging, 'screencapture-helper'], {
+      stdio: ['ignore', 'ignore', 'inherit'],
+    })
+    mkdirSync(dir, { recursive: true })
+    renameSync(join(staging, 'screencapture-helper'), binary)
+  } finally {
+    rmSync(staging, { recursive: true, force: true })
+  }
   logger.info('built OK')
   return binary
 }
