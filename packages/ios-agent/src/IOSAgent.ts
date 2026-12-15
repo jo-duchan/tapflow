@@ -658,7 +658,7 @@ export class IOSAgent implements DeviceAgent, NetworkControlCapability, Posturab
     // and in nothing else.
     this.network.setEnforcementLostHandler((deviceId) => { this.reportEnforcementLost(deviceId) })
     this.appObserver = options.appObserver ?? new AppObserver(
-      { appRunning: (udid, bundleId) => this.simctl.appRunning(udid, bundleId) },
+      { appRunning: (udid, bundleId) => this.simctl.appRunning(udid, bundleId), appPid: (udid, bundleId) => this.simctl.appPid(udid, bundleId) },
       process.env.VITEST ? { root: path.join(tmpdir(), 'tapflow-test-observe') } : {},
     )
     this.dispatchLog = options.dispatchLog ?? (process.env.VITEST ? () => null : (udid) => new DispatchLog(udid))

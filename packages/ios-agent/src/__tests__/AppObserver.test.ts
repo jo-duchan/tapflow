@@ -442,20 +442,36 @@ describe('inserting through the app', () => {
     return () => clearInterval(timer)
   }
 
-  it('says a pid started with the observer only by a plain started file naming the bundle', async () => {
-    const { observer, dir } = setup()
+  it('says a pid started with the observer only while it is the app\'s process, by a plain started file naming the bundle', async () => {
+    const root = mkdtempSync(join(tmpdir(), 'tfo-started-'))
+    let current: number | null = 4242
+    const observer = new AppObserver({ appRunning: async () => true, appPid: async () => current }, { root })
+    const dir = observer.dir(UDID)
     await observer.prepare(UDID)
     writeFileSync(join(dir, 'started.4242'), 'com.app', { mode: 0o600 })
     expect(await observer.startedIn(UDID, 'com.app', 4242)).toBe(true)
     expect(await observer.startedIn(UDID, 'com.other', 4242)).toBe(false)
+    // The app reopened from its icon runs as another process: the recorded pid's file no longer speaks for it (CodeRabbit).
+    current = 5000
+    expect(await observer.startedIn(UDID, 'com.app', 4242)).toBe(false)
+    current = null
+    expect(await observer.startedIn(UDID, 'com.app', 4242)).toBe(false)
+    current = 4243
     expect(await observer.startedIn(UDID, 'com.app', 4243)).toBe(false)
     const elsewhere = join(dir, 'elsewhere')
     writeFileSync(elsewhere, 'com.app')
     symlinkSync(elsewhere, join(dir, 'started.77'))
+    current = 77
     expect(await observer.startedIn(UDID, 'com.app', 77)).toBe(false)
     // A new boot starts over: the files a previous boot's processes wrote are not this one's.
+    current = 4242
     await observer.prepare(UDID)
     expect(await observer.startedIn(UDID, 'com.app', 4242)).toBe(false)
+    // A host that cannot say which process is the app's: no process is taken as the recorded one.
+    writeFileSync(join(dir, 'started.4242'), 'com.app', { mode: 0o600 })
+    expect(await new AppObserver({ appRunning: async () => true }, { root }).startedIn(UDID, 'com.app', 4242)).toBe(false)
+    expect(await new AppObserver({ appRunning: async () => true, appPid: async () => { throw new Error('simctl') } }, { root }).startedIn(UDID, 'com.app', 4242)).toBe(false)
+    rmSync(root, { recursive: true, force: true })
   })
 
   it('says the observer types on request when its answer does', async () => {

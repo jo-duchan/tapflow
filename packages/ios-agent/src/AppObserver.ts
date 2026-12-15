@@ -31,6 +31,8 @@ export type ObserverRead =
 export interface ObserverHost {
   /** Whether the app has a process on the device (`launchctl list`). Asked only when no answer came at once. */
   appRunning(udid: string, bundleId: string): Promise<boolean>
+  /** The pid of the app's process now, or null. Without it, no process is taken as the one a launch recorded. */
+  appPid?(udid: string, bundleId: string): Promise<number | null>
 }
 
 export interface AppObserverOptions {
@@ -337,15 +339,16 @@ export class AppObserver {
   }
 
   /**
-   * Whether process `pid` started with this bundle's observer in it: the `started.<pid>` file app-observer.m writes from
-   * its constructor. A plain file naming the bundle, or no. `prepare` empties the directory at each boot.
-   *
-   * It says the pid once had an observer, not that the process in front is that pid: a launch that failed after an
-   * earlier one leaves the earlier record, and the app reopened by hand then is not checked against it (as before the
-   * file existed). Emptied at a boot of a device already up, it also sends an app still running from before to the paste
-   * — the safe side; keeping the files would trust what a previous boot left (adversarial review).
+   * Whether the app's process now is `pid` and it started with this bundle's observer in it: the `started.<pid>` file
+   * app-observer.m writes from its constructor, a plain file naming the bundle. The pid now, because the file only says
+   * the pid once had an observer: a launch that failed after an earlier one leaves the earlier record, and the app
+   * reopened from its icon then runs as another process (CodeRabbit). `prepare` empties the directory at each boot, so
+   * an app still running from before a boot of a device already up goes to the paste — the safe side; keeping the files
+   * would trust what a previous boot left (adversarial review).
    */
   async startedIn(udid: string, bundleId: string, pid: number): Promise<boolean> {
+    const now = await this.host.appPid?.(udid, bundleId).catch(() => null)
+    if (now !== pid) return false
     const file = join(this.dir(udid), `started.${pid}`)
     const st = await lstat(file).catch(() => undefined)
     if (!st?.isFile()) return false

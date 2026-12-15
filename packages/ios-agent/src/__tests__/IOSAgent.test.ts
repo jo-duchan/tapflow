@@ -4343,8 +4343,15 @@ describe('IOSAgent', () => {
         expect(inner.insertArmed.has('dev-1')).toBe(false)
         // What a shutdown does to this boot: its count moves on, and the mark it cleared stays cleared.
         if (replaced) for (const s of inner.deviceStates.values()) s.bootSeq++
+        // The boot's own outcome, by its request id, before the mark is read: an abandoned boot answers boot-error.
+        const outcome = (async () => {
+          for (;;) {
+            const m = await waitForMessage(browser)
+            if (m.requestId === 'rq-rb' && (m.type === 'device:ready' || m.type === 'device:boot-error')) return m
+          }
+        })()
         release!()
-        await vi.waitFor(() => expect(inner.insertArmed.has('dev-1')).toBe(true), { timeout: 500 }).catch(() => {})
+        expect((await outcome).type).toBe(replaced ? 'device:boot-error' : 'device:ready')
         expect(inner.insertArmed.has('dev-1')).toBe(armed)
         agent.disconnect()
         browser.close()
