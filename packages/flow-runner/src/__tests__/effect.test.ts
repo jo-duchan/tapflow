@@ -213,6 +213,8 @@ describe('an appear anchor that ignores numbers', () => {
     expect(judgeEffect({ appear: [badge] }, [el({ identifier: 'cart.badge', label: 'Cart 5' })], []).met).toBe(true)
     expect(judgeEffect({ appear: [cart] }, [label('Carts 5')], []).met).toBe(false)
     expect(judgeEffect({ appear: [cart] }, [el({ role: 'button', label: 'Cart 5' })], []).met).toBe(false)
+    // A literal # is not a number (CodeRabbit on #1462).
+    expect(judgeEffect({ appear: [cart] }, [label('Cart #')], []).met).toBe(false)
   })
 
   it('is never met without the screen before the touch', () => {

@@ -204,7 +204,7 @@ export const copy = {
   // #1148 B1: the numbers of an appear check, which a person sets to match any number.
   ignoreNumbers: (text: string) => `Ignore the numbers in “${text}”`,
   numbersHint: 'Checks match numbers exactly. If a number can differ from run to run, such as a count kept on a server, click it to match any number.',
-  ignoreNumbersTip: 'Match any number: passes when this tap shows this text with a number it did not show before.',
+  ignoreNumbersTip: 'Match any number: passes when one reading of this text, such as with a new count, is on more elements after this tap than before.',
   numbersIgnoredTip: (text: string) => `Numbers ignored. Click to match “${text}” exactly.`,
   showCheck: (name: string) => `Show ${name} on the screen after this tap, added by tapflow`,
   showGoneCheck: (name: string) => `Show ${name} on the screen before this tap, where it still was, added by tapflow`,

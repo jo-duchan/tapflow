@@ -423,6 +423,38 @@ describe('runFlow — where a touch on an element lands', () => {
       expect(result.steps[0]!.anchorFailure).toMatchObject({ reason: 'not-shown' })
     })
 
+    // CodeRabbit on #1462: one ask that hangs to the deadline leaves the screen as old as it, too.
+    it('is read again when the one ask the device got ran out the deadline', async () => {
+      const driver = withReach(reachable([0.1, 0.885]))
+      let reads = 0
+      driver.queryUITree = vi.fn(async () => (reads++ === 0 ? [row, cart(4)] : [row, cart(5)]))
+      driver.reach = vi.fn(async (_e: UIElement[], signal?: AbortSignal) => new Promise<ReachResult[]>((_, reject) => {
+        signal?.addEventListener('abort', () => reject(new TransientQueryError('reach query failed: aborted')))
+      }))
+      const result = await runFlow(flowOf(loose), driver, { pollIntervalMs: 1, defaultTimeoutMs: 30 })
+      expect(driver.reach).toHaveBeenCalledTimes(1)
+      expect(result.steps[0]).toMatchObject({ status: 'failed', reach: 'unchecked' })
+      expect(result.steps[0]!.anchorFailure).toMatchObject({ reason: 'not-shown' })
+    })
+
+    it('gives the read again a bound of its own, and fails as the environment\'s when it runs out', async () => {
+      const driver = withReach(reachable([0.1, 0.885]))
+      let reads = 0
+      driver.queryUITree = vi.fn(async (signal?: AbortSignal) => {
+        if (reads++ === 0) return [row, cart(4)]
+        return new Promise<UIElement[]>((_, reject) => {
+          signal?.addEventListener('abort', () => reject(new TransientQueryError('ui-tree query failed: aborted')))
+        })
+      })
+      let asks = 0
+      driver.reach = vi.fn(async () => {
+        if (asks++ < 1) throw new TransientQueryError('reach query failed: 502')
+        return [reachable([0.1, 0.885], true)]
+      })
+      const result = await runFlow(flowOf(loose), driver, { pollIntervalMs: 1, defaultTimeoutMs: 30 })
+      expect(result.steps[0]!.message).toMatch(/the screen before it could not be read, so a check that ignores numbers/)
+    }, 10_000)
+
     it('costs no read when the touch went through first time, with or without the key', async () => {
       const readsBeforeTap = async (yaml: string) => {
         const driver = withReach(reachable([0.1, 0.885], true))

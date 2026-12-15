@@ -85,7 +85,9 @@ export const shapeOf = (text: string): string => text.replace(/\d+/g, '#')
  * ever drops more anchors.
  */
 const NUMBER = /\d+(?:[.,\u00a0\u202f]\d+)*/g
-const looseShape = (text: string): string => text.replace(NUMBER, '#')
+// A character no label holds stands for a number, so a label with a literal `#` ("Cart #") is not one with a number
+// (CodeRabbit on #1462).
+const looseShape = (text: string): string => text.replace(NUMBER, '\u0000')
 /** `text` cut at its numbers, as a check that ignores numbers sees them: text and number alternate, text first. */
 export const splitNumbers = (text: string): string[] => text.split(/(\d+(?:[.,\u00a0\u202f]\d+)*)/)
 const hasDigit = (text: string): boolean => /\d/.test(text)

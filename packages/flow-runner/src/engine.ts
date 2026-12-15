@@ -427,7 +427,8 @@ async function touchPoint(
   const refresh = async () => {
     if (!freshScreen || !unread) return
     try {
-      seen(await timed.queryUITree())
+      // Bounded on its own: the selector's deadline may be spent by now (CodeRabbit on #1462).
+      seen(await timed.queryUITree(AbortSignal.timeout(Math.max(REACH_FLOOR_MS, deadline - Date.now()))))
     } catch (e) {
       if (!(e instanceof TransientQueryError)) throw e
       delete report.screen
@@ -490,6 +491,8 @@ async function touchPoint(
       // A blip between here and the agent (a 502 while it reconnects, a 504) is polled past, as a tree read's is; one
       // that lasts to the deadline leaves the device unable to judge, and the touch goes where it went before reach.
       if (!(e instanceof TransientQueryError)) throw e
+      // A failed ask leaves the screen unread whether or not it was the last (CodeRabbit on #1462).
+      unread = true
       if (Date.now() >= deadline) {
         if (lastBlocked) throw quietFailure(lastBlocked)
         report.reach = 'unchecked'
@@ -498,7 +501,6 @@ async function touchPoint(
         await refresh()
         return centre(el)
       }
-      unread = true
       await delay(Math.min(pollIntervalMs, Math.max(0, deadline - Date.now())))
       continue
     }

@@ -245,14 +245,16 @@
         "text": { "type": "string", "minLength": 1, "description": "The element's label, exactly." },
         "role": { "type": "string", "minLength": 1 },
         "checked": { "type": "boolean", "description": "A switch or checkbox that is on (true) or off (false)." },
-        "selected": { "type": "boolean" }
+        "selected": { "type": "boolean" },
+        "ignoreNumbers": { "const": false, "description": "Only on an appear check; false is the default, accepted as absent." }
       }
     },
     "appearAnchor": {
       "type": "object",
       "additionalProperties": false,
       "anyOf": [{ "required": ["id"] }, { "required": ["text"] }],
-      "dependencies": { "ignoreNumbers": ["text"] },
+      "if": { "properties": { "ignoreNumbers": { "const": true } }, "required": ["ignoreNumbers"] },
+      "then": { "required": ["text"] },
       "properties": {
         "id": { "type": "string", "minLength": 1, "description": "The element's identifier." },
         "text": { "type": "string", "minLength": 1, "description": "The element's label, exactly, unless ignoreNumbers is true." },

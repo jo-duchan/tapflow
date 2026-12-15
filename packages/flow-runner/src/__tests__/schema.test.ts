@@ -425,7 +425,7 @@ describe('expect', () => {
 
   it('is described to editors with the keys the loader takes', () => {
     const schema = JSON.parse(readFileSync(join(dirname(fileURLToPath(import.meta.url)), '..', '..', 'schema', 'tapflow-flow.schema.json'), 'utf8'))
-    expect(Object.keys(schema.definitions.expectAnchor.properties).sort()).toEqual(['checked', 'id', 'role', 'selected', 'text'])
+    expect(Object.keys(schema.definitions.expectAnchor.properties).sort()).toEqual(['checked', 'id', 'ignoreNumbers', 'role', 'selected', 'text'])
     expect(Object.keys(schema.definitions.appearAnchor.properties).sort()).toEqual(['checked', 'id', 'ignoreNumbers', 'role', 'selected', 'text'])
     expect(Object.keys(schema.definitions.expect.properties).sort()).toEqual(['appear', 'gone'])
     const step = schema.definitions.step.oneOf.find((s: { properties?: Record<string, unknown> }) => s.properties?.tapOn)
