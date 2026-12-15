@@ -1,15 +1,17 @@
 import { describe, it, expect, vi, afterEach } from 'vitest'
 import { EventEmitter } from 'events'
-import { existsSync } from 'fs'
-import { parseStreamFrames } from '../ScreenCaptureStreamer'
+import { existsSync, readFileSync } from 'fs'
+import { join } from 'path'
+import { parseStreamFrames, helperSourceHash } from '../ScreenCaptureStreamer'
 
 vi.mock('child_process', () => ({ spawn: vi.fn(), execFileSync: vi.fn() }))
-vi.mock('fs', async (importOriginal) => ({
-  ...(await importOriginal<typeof import('fs')>()),
-  existsSync: vi.fn(),
-  statSync: vi.fn(),
-  unlinkSync: vi.fn(),
-}))
+vi.mock('fs', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('fs')>()
+  return { ...actual, existsSync: vi.fn(), readFileSync: vi.fn(actual.readFileSync) }
+})
+
+const AGENT_DIR = join(import.meta.dirname, '..', '..')
+const actualFs = await vi.importActual<typeof import('fs')>('fs')
 
 function makeFakeProc() {
   const proc = new EventEmitter() as EventEmitter & {
@@ -29,8 +31,8 @@ async function setupProc() {
   const { spawn } = await import('child_process')
   const proc = makeFakeProc()
   vi.mocked(spawn).mockReturnValue(proc as never)
-  // existsSync(BINARY)=true, existsSync(SWIFT_SRC)=false → ensureCompiled() skips recompile
-  vi.mocked(existsSync).mockReturnValueOnce(true).mockReturnValueOnce(false)
+  // As installed from npm: no Swift source, only the shipped binary, so nothing is built.
+  vi.mocked(existsSync).mockImplementation((p) => String(p).endsWith(join('bin', 'screencapture-helper')))
   return proc
 }
 
@@ -193,5 +195,58 @@ describe('parseStreamFrames — H.264', () => {
     expect(frames.map((f) => f.keyframe)).toEqual([true, false])
     expect(frames.map((f) => [...f.payload])).toEqual([[0x67], [0x41]])
     expect(rest.length).toBe(0)
+  })
+})
+
+// Which binary runs. Mutations: drop the record comparison (every checkout builds), compare by mtime again, or
+// build into bin/ — each fails one of these.
+describe('ScreenCaptureStreamer — which helper it runs', () => {
+  afterEach(() => {
+    vi.mocked(existsSync).mockReset()
+    vi.mocked(readFileSync).mockImplementation(actualFs.readFileSync)
+  })
+
+  async function startWith(exists: (p: string) => boolean) {
+    const { spawn, execFileSync } = await import('child_process')
+    vi.mocked(spawn).mockClear().mockReturnValue(makeFakeProc() as never)
+    vi.mocked(execFileSync).mockClear()
+    vi.mocked(existsSync).mockImplementation((p) => exists(String(p)))
+    const { ScreenCaptureStreamer } = await import('../ScreenCaptureStreamer')
+    void new ScreenCaptureStreamer('udid-1', 30).start()
+    return { binary: vi.mocked(spawn).mock.calls[0][0], built: vi.mocked(execFileSync).mock.calls }
+  }
+
+  it('hashes its sources as the committed record does, so a fresh checkout runs the shipped binary', () => {
+    const records = JSON.parse(actualFs.readFileSync(join(AGENT_DIR, 'swift-helpers-shipped.json'), 'utf8')) as Record<string, { sources: string }>
+    expect(helperSourceHash()).toBe(records['screencapture-helper'].sources)
+  })
+
+  it('runs the shipped binary in a checkout whose source matches the record, and builds nothing', async () => {
+    const { binary, built } = await startWith(() => true)
+    expect(binary).toBe(join(AGENT_DIR, 'bin', 'screencapture-helper'))
+    expect(built).toHaveLength(0)
+  })
+
+  it('builds an edited source into a gitignored directory named by its hash, never into bin/', async () => {
+    vi.mocked(readFileSync).mockImplementation(((p: unknown, ...rest: unknown[]) =>
+      String(p).endsWith('swift-helpers-shipped.json')
+        ? '{"screencapture-helper":{"sources":"not-this-source"}}'
+        : (actualFs.readFileSync as (...a: unknown[]) => unknown)(p, ...rest)) as typeof readFileSync)
+    const devDir = join(AGENT_DIR, '.build', 'swift-helpers', helperSourceHash().slice(0, 16))
+    const { binary, built } = await startWith((p) => !p.startsWith(join(AGENT_DIR, '.build')))
+    expect(binary).toBe(join(devDir, 'screencapture-helper'))
+    expect(built).toHaveLength(1)
+    expect(built[0][0]).toBe(join(AGENT_DIR, 'build-swift-helpers.sh'))
+    expect(built[0][1]).toEqual(['--out-dir', devDir, 'screencapture-helper'])
+  })
+
+  it('reuses that build on the next start instead of building again', async () => {
+    vi.mocked(readFileSync).mockImplementation(((p: unknown, ...rest: unknown[]) =>
+      String(p).endsWith('swift-helpers-shipped.json')
+        ? '{}'
+        : (actualFs.readFileSync as (...a: unknown[]) => unknown)(p, ...rest)) as typeof readFileSync)
+    const { binary, built } = await startWith(() => true)
+    expect(binary).toContain(join('.build', 'swift-helpers'))
+    expect(built).toHaveLength(0)
   })
 })

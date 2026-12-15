@@ -1,0 +1,26 @@
+{
+  "touch-helper": {
+    "sources": "bf702028ac523880a46fb1f0a927febd8f0394548a2bc262ea8626fc6df7e84d",
+    "sourceFileCount": 2,
+    "helper": "d9e9e34396ee0658d80c588c86c2822669ef76a9f3f9458752d3b4bcf4386444",
+    "helperBytes": 130416
+  },
+  "keyboard-helper": {
+    "sources": "6cabc0f485392d94f3ea930ac9186c9be7647bc1e2ebd82231db97005547c0ff",
+    "sourceFileCount": 2,
+    "helper": "a9751371855bd840399f92669f6c96321a42c908f012ca9de613bae8bbd1161f",
+    "helperBytes": 81776
+  },
+  "rotation-helper": {
+    "sources": "20953ad519d8093085d2acffffd6a4fec6527ca7831d6006d78c9d6d2912fe23",
+    "sourceFileCount": 2,
+    "helper": "863130b066263a438ae0185184cbace5f9a53ea91e1472b5550002b7c163e37a",
+    "helperBytes": 79264
+  },
+  "screencapture-helper": {
+    "sources": "ae2238f9238b60b152135d06ba72e685f4d3b6cd94b6b3ff15daae52706702df",
+    "sourceFileCount": 2,
+    "helper": "d86441649819b483be05997e8f6d1f86e032f56505a039f26f0ba78a98ef6553",
+    "helperBytes": 205032
+  }
+}

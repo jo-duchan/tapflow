@@ -1,41 +1,69 @@
 import { spawn, execFileSync } from 'child_process'
 import type { ChildProcessWithoutNullStreams } from 'child_process'
-import { existsSync, statSync, unlinkSync } from 'fs'
+import { createHash } from 'crypto'
+import { existsSync, readFileSync } from 'fs'
 import { join } from 'path'
 import { createLogger, PlatformError } from '@tapflowio/agent-core'
 
 const logger = createLogger('ios-agent:screencapture')
 
-const SWIFT_SRC = join(import.meta.dirname, '..', 'src', 'screencapture-helper.swift')
-const BINARY = join(import.meta.dirname, '..', 'bin', 'screencapture-helper')
+const AGENT_DIR = join(import.meta.dirname, '..')
+const SHIPPED_BINARY = join(AGENT_DIR, 'bin', 'screencapture-helper')
+const HELPER_SOURCES = ['src/screencapture-helper.swift', 'build-swift-helpers.sh']
+const RECORD = join(AGENT_DIR, 'swift-helpers-shipped.json')
+const DEV_BUILD_DIR = join(AGENT_DIR, '.build', 'swift-helpers')
 
-function ensureCompiled(): void {
-  if (existsSync(BINARY)) {
-    // Swift source is not included in the published package — skip recompilation check
-    if (!existsSync(SWIFT_SRC)) return
-    const srcMtime = statSync(SWIFT_SRC).mtimeMs
-    const binMtime = statSync(BINARY).mtimeMs
-    if (binMtime >= srcMtime) return
-    logger.info('Swift source changed, recompiling...')
-    unlinkSync(BINARY)
+/**
+ * The hash `swift-helpers-shipped.json` records for the helper's sources: path and bytes of each, in order, as
+ * `scripts/lib/artifact-hash.mjs` hashes them. A test holds the two equal against the committed record.
+ */
+export function helperSourceHash(agentDir: string = AGENT_DIR): string {
+  const h = createHash('sha256')
+  for (const rel of HELPER_SOURCES) {
+    h.update(rel)
+    h.update('\0')
+    h.update(readFileSync(join(agentDir, rel)))
+    h.update('\0')
   }
-  if (!existsSync(SWIFT_SRC)) {
+  return h.digest('hex')
+}
+
+function recordedSourceHash(): string | undefined {
+  try {
+    const records = JSON.parse(readFileSync(RECORD, 'utf8')) as Record<string, { sources?: string } | undefined>
+    return records['screencapture-helper']?.sources
+  } catch {
+    return undefined
+  }
+}
+
+/**
+ * The helper to run. Installed from npm there is no source and the shipped binary is it. In a checkout, the
+ * shipped binary while the sources still hash to what it was recorded against; otherwise a build of the edited
+ * source into a gitignored directory named by that hash, so running the agent never rewrites the committed
+ * `bin/` (which the freshness guard and npm read) and a rebuild happens once per change, not per start.
+ *
+ * Decided by content, not mtime: a checkout or a rebase sets every file's mtime to the moment it was written,
+ * which said "stale" for a fresh binary and "fresh" for a stale one.
+ */
+function helperBinary(): string {
+  if (!HELPER_SOURCES.every((rel) => existsSync(join(AGENT_DIR, rel)))) {
+    if (existsSync(SHIPPED_BINARY)) return SHIPPED_BINARY
     throw new PlatformError('screencapture-helper binary missing and Swift source not found — reinstall @tapflowio/ios-agent')
   }
-  logger.info('compiling screencapture-helper...')
-  // -O: the helper runs per frame for the whole session; unoptimised it cost ~2 points of a core more while a video
-  // played (11–12% against ~10%, measured).
-  execFileSync('swiftc', [
-    SWIFT_SRC,
-    '-O',
-    '-o', BINARY,
-    '-framework', 'CoreVideo',
-    '-framework', 'ImageIO',
-    '-framework', 'VideoToolbox',
-    '-framework', 'CoreMedia',
-    '-framework', 'Metal',
-  ], { stdio: ['ignore', 'ignore', 'inherit'] })
-  logger.info('compiled OK')
+  const hash = helperSourceHash()
+  if (hash === recordedSourceHash() && existsSync(SHIPPED_BINARY)) return SHIPPED_BINARY
+
+  const dir = join(DEV_BUILD_DIR, hash.slice(0, 16))
+  const binary = join(dir, 'screencapture-helper')
+  if (existsSync(binary)) return binary
+  logger.info(`helper source differs from the shipped binary, building ${binary}...`)
+  // The script holds the flags (-O among them), so this build is the one `build-swift-helpers.sh` would ship.
+  execFileSync(join(AGENT_DIR, 'build-swift-helpers.sh'), ['--out-dir', dir, 'screencapture-helper'], {
+    stdio: ['ignore', 'ignore', 'inherit'],
+  })
+  logger.info('built OK')
+  return binary
 }
 
 export interface PanelSize {
@@ -110,10 +138,10 @@ export class ScreenCaptureStreamer {
   }
 
   start(): ReadableStream<StreamFrame> {
-    ensureCompiled()
+    const binary = helperBinary()
 
     const panelArgs = this.panel ? ['--panel', `${this.panel.width}x${this.panel.height}`] : []
-    const proc = spawn(BINARY, [String(this.fps), this.udid, this.codec, ...panelArgs], {
+    const proc = spawn(binary, [String(this.fps), this.udid, this.codec, ...panelArgs], {
       stdio: ['pipe', 'pipe', 'pipe'],
       env: { ...process.env, TAPFLOW_IOS_MAX_SIZE: String(this.maxSize) },
     })

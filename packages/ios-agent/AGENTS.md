@@ -458,10 +458,7 @@ and indeed changes nothing; and killing it mid-gesture leaves `isReady()` true �
 genuinely up — while the terminal frame is still refused, after which a fresh gesture works, so no
 touch is left held.
 
-Compile (output to `bin/`):
-```bash
-cd packages/ios-agent && swiftc src/touch-helper.swift -o bin/touch-helper
-```
+Build: `pnpm --filter @tapflowio/ios-agent build:swift-helpers touch-helper` (see "The committed Swift helpers" below).
 
 ---
 
@@ -490,13 +487,9 @@ When the Swift binary interface changes, **always update both locations simultan
 1. `src/screencapture-helper.swift` — argument parsing changes
 2. `src/ScreenCaptureStreamer.ts` — `args` array + frame parsing
 
-Requires a TypeScript dist rebuild after compilation:
-```bash
-cd packages/ios-agent
-swiftc src/screencapture-helper.swift -O -o bin/screencapture-helper \
-  -framework CoreVideo -framework ImageIO -framework VideoToolbox -framework CoreMedia -framework Metal
-pnpm build
-```
+Build: `pnpm --filter @tapflowio/ios-agent build:swift-helpers screencapture-helper` (see "The committed Swift
+helpers" below). In a checkout the agent runs a build of the edited source by itself, so a change can be tried
+before `bin/` is rebuilt.
 
 ---
 
@@ -737,12 +730,7 @@ No macOS Accessibility permission required.
 - `show`: `setHardwareKeyboardEnabled(false)` — disconnects the hardware keyboard → software keyboard appears on text field focus
 - `hide`: `setHardwareKeyboardEnabled(true)` — connects the hardware keyboard → software keyboard hides immediately
 
-Compile (output to `bin/`):
-```bash
-swiftc packages/ios-agent/src/keyboard-helper.swift \
-  -o packages/ios-agent/bin/keyboard-helper \
-  -sdk "$(xcrun --show-sdk-path --sdk macosx)"
-```
+Build: `pnpm --filter @tapflowio/ios-agent build:swift-helpers keyboard-helper` (see "The committed Swift helpers" below).
 
 ---
 
@@ -763,12 +751,29 @@ for the physical model; anything else that maps this helper onto a physical orie
 
 Unlike the legacy `osascript` approach (bringing Simulator.app to the foreground and pressing Cmd+Arrow), this sets the absolute orientation directly, so it works regardless of the current state.
 
-Compile (output to `bin/`):
-```bash
-swiftc packages/ios-agent/src/rotation-helper.swift \
-  -o packages/ios-agent/bin/rotation-helper \
-  -sdk "$(xcrun --show-sdk-path --sdk macosx)"
-```
+Build: `pnpm --filter @tapflowio/ios-agent build:swift-helpers rotation-helper` (see "The committed Swift helpers" below).
+
+---
+
+### The committed Swift helpers
+
+`touch-helper`, `keyboard-helper`, `rotation-helper` and `screencapture-helper` are committed to `bin/` and npm
+ships them as they are; the published package has no Swift source. **After changing one's `.swift`, rebuild and
+commit the binary**: `build-swift-helpers.sh` (`pnpm --filter @tapflowio/ios-agent build:swift-helpers [name ...]`,
+all four with no name) builds with each helper's flags, which live only there, and re-records
+`swift-helpers-shipped.json`. `scripts/__tests__/swiftHelpersArtifactFresh.test.mjs` fails when a source or the
+script moved and the binary did not, the same guard as `guest-helper`'s and the network hook's. The script is a
+source of all four, so changing a flag means rebuilding all four.
+
+- **Built from relative paths, in `packages/ios-agent`.** The bytes depend on the source path and the output's
+  basename (swiftc names the module after it): built from an absolute path, the same source gave a
+  screencapture-helper differing in 81 bytes. The script's output for the other three matched the committed
+  binaries byte for byte when it was introduced.
+- **`ScreenCaptureStreamer` never writes `bin/`.** In a checkout it runs the shipped binary while the sources hash
+  to what the record holds, and otherwise builds the edited source with the script into `.build/swift-helpers/<hash>/`
+  (gitignored), once per change. It used to compare mtimes and compile over `bin/`, which a checkout's mtimes
+  decided either way and which left the committed binary rewritten by whatever toolchain ran the agent. The other
+  three are not built at run time.
 
 ---
 
@@ -818,7 +823,7 @@ Rules that hold it together, each from the design review or a measurement:
 - **Static-skip compares against the generation the copy holds** (`lastCopiedSeed`), not the seed read before it,
   unless the copy ran out of retries: then its seed was read after copying and the screen is left marked changed.
 
-The helper is compiled with `-O` (`ScreenCaptureStreamer.ts`); unoptimised it cost ~2 points of a core more.
+The helper is compiled with `-O` (`build-swift-helpers.sh`); unoptimised it cost ~2 points of a core more.
 
 ---
 
