@@ -1,7 +1,7 @@
 import type { UIElement } from '@tapflowio/agent-core'
 import type { ChromePayload, LaunchApplied, LaunchOptions, ReachResult } from '@tapflowio/protocol'
 import { EXPECTING_STEPS, type Flow, type KeyModifier, type Selector, type Step, type ScrollDirection, type Viewport } from './schema.js'
-import { describeAnchor, effectPending, EffectWatch, judgeEffect, type StepExpect } from './effect.js'
+import { describeAnchor, effectPending, EffectWatch, judgeEffect, unmetAnchors, type EffectVerdict, type StepExpect } from './effect.js'
 import { matchSelector } from './selector.js'
 import { exactUntil, selectorFor, suggestSelectors, type SelectorSuggestion } from './suggest.js'
 import { DeviceLacksError, EnvironmentStepError, isEnvironmentStepFailure, markEnvironmentFailure, TransientQueryError } from './errors.js'
@@ -138,7 +138,20 @@ export interface StepResult {
   /** With `observeEffects`, on a touch step: what the touch was seen to do, `null` when nothing that may be an anchor
    *  changed. Absent when the screen could not be read around it. */
   observed?: StepExpect | null
+  /** On a step that failed on its `expect` (#1148): which anchors, and why, for a page to name them and say what to
+   *  remove from the flow. Absent on any other failure, an environment one included. */
+  anchorFailure?: AnchorFailure
 }
+
+/**
+ * Why a step failed on its `expect`. `not-shown`: by the timeout the last screen read still lacked `missing` — every
+ * anchor that did not appear and every one that did not go, not only the first the message names. `already`: the
+ * screen before the touch looked as the touch leaves it, so the start is wrong rather than an anchor. `expect` is the
+ * step's whole, so a page can tell when removing what failed would leave an empty list, which does not load.
+ */
+export type AnchorFailure =
+  | { reason: 'not-shown'; missing: StepExpect; expect: StepExpect }
+  | { reason: 'already'; expect: StepExpect }
 
 /** What a step that touches learned about its touch, for its `StepResult`. */
 interface StepReport {
@@ -327,6 +340,7 @@ export { matchSelector } from './selector.js'
 
 class StepFailure extends Error {
   suggestions?: SelectorSuggestion[]
+  anchorFailure?: AnchorFailure
 }
 
 // Query the tree, surfacing a transient failure (foreground race, idle timeout, agent/network blip)
@@ -596,24 +610,38 @@ async function confirmEffect(driver: FlowDriver, expect: StepExpect, report: Ste
       ...(expect.appear ?? []).map((a) => `${describeAnchor(a)} was showing`),
       ...(expect.gone ?? []).map((a) => `${describeAnchor(a)} was gone`),
     ]
-    throw new StepFailure(`the screen already looked as this touch leaves it (${already.join(', ')}), so nothing shows the touch did anything — the screen before it is not the one the flow was made on`)
+    const failure = new StepFailure(`the screen already looked as this touch leaves it (${already.join(', ')}), so nothing shows the touch did anything — the screen before it is not the one the flow was made on`)
+    failure.anchorFailure = { reason: 'already', expect }
+    throw failure
   }
   const deadline = Date.now() + timeoutMs
-  let verdict = judgeEffect(expect, [])
+  let last: { tree: UIElement[]; verdict: Exclude<EffectVerdict, { met: true }> } | undefined
+  let lastError: TransientQueryError | undefined
   for (;;) {
     const q = await queryOrRetry(driver, deadline)
     if ('tree' in q) {
-      verdict = judgeEffect(expect, q.tree)
+      const verdict = judgeEffect(expect, q.tree)
       if (verdict.met) {
         report.effect = 'confirmed'
         return
       }
+      last = { tree: q.tree, verdict }
+    } else {
+      lastError = latestError(lastError, q.transient)
     }
     if (Date.now() >= deadline) break
     await delay(Math.min(pollIntervalMs, Math.max(0, deadline - Date.now())))
   }
-  if (verdict.met) return
-  throw new StepFailure(`the touch was sent, but ${describeAnchor(verdict.missing)} ${verdict.kind === 'appear' ? 'did not appear' : 'did not go away'} within ${timeoutMs / 1000}s, as it did when the flow was made`)
+  // No screen read means nothing was judged: an appear would fail as the product's and a gone-only expect pass against an
+  // empty screen (review of #1148). Neither is what the touch did.
+  if (!last) {
+    delete report.effect
+    throw new EnvironmentStepError(withLastError(`the touch was sent, but the screen could not be read within ${timeoutMs / 1000}s to check what it did`, lastError), { cause: lastError })
+  }
+  const { verdict } = last
+  const failure = new StepFailure(`the touch was sent, but ${describeAnchor(verdict.missing)} ${verdict.kind === 'appear' ? 'did not appear' : 'did not go away'} within ${timeoutMs / 1000}s, as it did when the flow was made`)
+  failure.anchorFailure = { reason: 'not-shown', missing: unmetAnchors(expect, last.tree), expect }
+  throw failure
 }
 
 /** How long after the screen settles a touch's effect is read again: what is gone by then was not its effect. */
@@ -1363,7 +1391,11 @@ export async function runFlow(flow: Flow, driver: FlowDriver, options: EngineOpt
       if (failureKind === undefined) failureKind = isEnvironmentStepFailure(e) ? 'environment' : 'product'
       if (e instanceof DeviceLacksError) deviceLacks = true
       const suggestions = e instanceof StepFailure ? e.suggestions : undefined
-      steps.push({ index, name, status: 'failed', durationMs: Date.now() - stepStart, message, ...(suggestions ? { suggestions } : {}), ...touched() })
+      const anchorFailure = e instanceof StepFailure ? e.anchorFailure : undefined
+      steps.push({
+        index, name, status: 'failed', durationMs: Date.now() - stepStart, message, ...(suggestions ? { suggestions } : {}), ...touched(),
+        ...(anchorFailure ? { anchorFailure } : {}),
+      })
       options.onStep?.({ index, name, phase: 'end', status: 'failed' })
       failureScreenshot = await captureScreenshot(driver, FAILURE_SCREENSHOT_TIMEOUT_MS)
       if (failureScreenshot === undefined) screenshotMissed = true

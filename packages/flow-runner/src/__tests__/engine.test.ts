@@ -100,6 +100,85 @@ describe('runFlow — what a touch is expected to bring', () => {
     expect(result.steps[0]!.message).toMatch(/already looked as this touch leaves it \("Saved" was showing\)/)
   })
 
+  // #1148: which anchors failed and why, as data, for Run detail to name them and say what to remove.
+  describe('anchorFailure', () => {
+    const online = { role: 'text' as const, label: 'Online', enabled: true, frame: { x: 0.1, y: 0.2, width: 0.3, height: 0.05 } }
+    const twoAppear = 'steps:\n  - tapOn: "Save"\n    expect:\n      appear: [{ text: "Saved" }, { text: "Online" }]\n      gone: [{ text: "Save", role: button }]\n'
+
+    it('names every anchor the last screen read did not show, not only the first, keeping the message', async () => {
+      const result = await runFlow(flowOf(twoAppear), fakeDriver([[save]]), OPTS)
+      expect(result.steps[0]!.anchorFailure).toEqual({
+        reason: 'not-shown',
+        missing: { appear: [{ text: 'Saved' }, { text: 'Online' }], gone: [{ text: 'Save', role: 'button' }] },
+        expect: { appear: [{ text: 'Saved' }, { text: 'Online' }], gone: [{ text: 'Save', role: 'button' }] },
+      })
+      expect(result.steps[0]!.message).toMatch(/^the touch was sent, but "Saved" did not appear within/)
+    })
+
+    it('leaves out a side whose anchors all held', async () => {
+      const result = await runFlow(flowOf(twoAppear), fakeDriver([[save], [saved]]), OPTS)
+      expect(result.steps[0]!.anchorFailure).toEqual({
+        reason: 'not-shown', missing: { appear: [{ text: 'Online' }] },
+        expect: { appear: [{ text: 'Saved' }, { text: 'Online' }], gone: [{ text: 'Save', role: 'button' }] },
+      })
+    })
+
+    it('names what did not go away', async () => {
+      const flow = flowOf('steps:\n  - tapOn: "Save"\n    expect:\n      gone: [{ text: "Save", role: button }]\n')
+      const result = await runFlow(flow, fakeDriver([[save, online]]), OPTS)
+      expect(result.steps[0]!.anchorFailure).toEqual({
+        reason: 'not-shown', missing: { gone: [{ text: 'Save', role: 'button' }] }, expect: { gone: [{ text: 'Save', role: 'button' }] },
+      })
+      expect(result.steps[0]!.message).toMatch(/"Save" did not go away/)
+    })
+
+    it('says the screen already looked that way, with the whole expect and nothing missing', async () => {
+      const flow = flowOf('steps:\n  - tapOn: "Save"\n    expect:\n      appear: [{ text: "Saved" }]\n')
+      const result = await runFlow(flow, fakeDriver([[save, saved]]), OPTS)
+      expect(result.steps[0]!.anchorFailure).toEqual({ reason: 'already', expect: { appear: [{ text: 'Saved' }] } })
+    })
+
+    it('is absent on a step that passed, and on a failure that is not an anchor\'s', async () => {
+      const passed = await runFlow(flowOf(withExpect), fakeDriver([[save], [save], [saved]]), { pollIntervalMs: 1, defaultTimeoutMs: 200 })
+      expect(passed.steps[0]).not.toHaveProperty('anchorFailure')
+      const notFound = await runFlow(flowOf(withExpect), fakeDriver([[online]]), OPTS)
+      expect(notFound.steps[0]!.status).toBe('failed')
+      expect(notFound.steps[0]).not.toHaveProperty('anchorFailure')
+    })
+
+    // Review of #1148 (F5): a check that never read the screen judged nothing. It failed an appear as the product's, and
+    // passed a gone-only one with `effect: 'failed'`.
+    it.each([
+      ['appear', 'appear: [{ text: "Saved" }]'],
+      ['gone', 'gone: [{ text: "Save", role: button }]'],
+    ])('fails as the environment\'s when no screen could be read after the touch (%s)', async (_, side) => {
+      const driver = fakeDriver([[save]])
+      vi.mocked(driver.queryUITree).mockImplementation(async () => {
+        if (driver.calls.some(([c]) => c === 'tap')) throw new TransientQueryError('app not in foreground')
+        return [save]
+      })
+      const result = await runFlow(flowOf(`steps:\n  - tapOn: "Save"\n    expect:\n      ${side}\n`), driver, OPTS)
+      expect(result).toMatchObject({ status: 'failed', failureKind: 'environment' })
+      expect(result.steps[0]!.message).toMatch(/could not be read.*app not in foreground/)
+      expect(result.steps[0]).not.toHaveProperty('anchorFailure')
+      expect(result.steps[0]).not.toHaveProperty('effect')
+    })
+
+    it('judges by the last screen it read when a later read failed', async () => {
+      const driver = fakeDriver([[save]])
+      let after = 0
+      vi.mocked(driver.queryUITree).mockImplementation(async () => {
+        if (!driver.calls.some(([c]) => c === 'tap')) return [save]
+        after += 1
+        if (after === 1) return [saved]
+        throw new TransientQueryError('busy')
+      })
+      const result = await runFlow(flowOf(twoAppear), driver, OPTS)
+      expect(result).toMatchObject({ status: 'failed', failureKind: 'product' })
+      expect(result.steps[0]!.anchorFailure).toMatchObject({ reason: 'not-shown', missing: { appear: [{ text: 'Online' }] } })
+    })
+  })
+
   it('checks nothing more on a touch whose flow says nothing about it', async () => {
     const driver = fakeDriver([[save]])
     const result = await runFlow(flowOf('steps:\n  - tapOn: "Save"\n'), driver, OPTS)

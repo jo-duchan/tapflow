@@ -232,6 +232,14 @@ export function judgeEffect(expect: StepExpect, now: readonly UIElement[]): Effe
   return { met: true }
 }
 
+/** Every anchor `now` does not show as the effect, by side: each still to appear, each still to go. A side with none is
+ *  left out, so `{}` is an effect met. */
+export function unmetAnchors(expect: StepExpect, now: readonly UIElement[]): StepExpect {
+  const appear = (expect.appear ?? []).filter((a) => !isPresent(now, a))
+  const gone = (expect.gone ?? []).filter((a) => isPresent(now, a))
+  return { ...(appear.length > 0 ? { appear } : {}), ...(gone.length > 0 ? { gone } : {}) }
+}
+
 /** Whether the screen before a touch leaves anything for it to do: one anchor not yet there, or one still to go. */
 export function effectPending(expect: StepExpect, baseline: readonly UIElement[]): boolean {
   return (expect.appear ?? []).some((a) => !isPresent(baseline, a)) || (expect.gone ?? []).some((a) => isPresent(baseline, a))

@@ -183,7 +183,7 @@ A tap that landed elsewhere, or one a hidden overlay took, was sent but changed 
     appear: [{ id: "wifi", checked: true }]
 ```
 
-- Every element under `appear` must be shown, and none under `gone` may remain. The screen is read again for the run's default selector wait (`--timeout`, 10 seconds by default), then the step fails as a product failure, naming what was missing.
+- Every element under `appear` must be shown, and none under `gone` may remain. The screen is read again for the run's default selector wait (`--timeout`, 10 seconds by default), then the step fails as a product failure, naming what was missing. If no read of the screen succeeds in that time, the step fails as an environment failure instead. A run's page lists everything that was missing, with the lines to remove when an element changes by itself ([A run's page](/automation/runs#run-detail)).
 - A screen that already looked that way before the touch fails the step, because nothing shows the touch did anything. That keeps data left by an earlier run from passing it.
 - An element is named by `id` or `text`, narrowed by `role`, `checked` (a switch or checkbox that is on) and `selected`. `text` must equal the label exactly.
 - Flow Capture writes `expect` from what both Match's replay and Verify's run saw a touch do. Seen twice minutes apart, a number that changes by itself usually reads differently. A touch Match did not watch keeps what Verify saw: a tap the dialog added, or any tap after a Match that was stopped partway.

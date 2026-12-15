@@ -426,6 +426,19 @@ describe('cmdFlowRun records the run on the relay (A3)', () => {
     expect(report.steps[0]!.suggestions).toEqual([suggestion])
   })
 
+  // #1148: which anchors a step failed on goes with the step to the record, for Run detail to name them.
+  it('records a step\'s anchor failure with it', async () => {
+    const relay = fakeRelay()
+    const anchorFailure = { reason: 'not-shown', missing: { appear: [{ text: 'Online' }] }, expect: { appear: [{ text: 'Saved' }, { text: 'Online' }] } }
+    mocks.runFlow.mockResolvedValue({
+      ...resultOf('failed', 'product'),
+      steps: [{ index: 0, name: 'tapOn("Save")', status: 'failed', durationMs: 5, message: 'did not appear', effect: 'failed', anchorFailure }],
+    })
+    await cmdFlowRun([file], { token: 'tflw_pat_x' })
+    const report = relay.calls.find((c) => c.url.endsWith('/flows/0'))!.body as { steps: { anchorFailure?: unknown }[] }
+    expect(report.steps[0]!.anchorFailure).toEqual(anchorFailure)
+  })
+
   // A run asks the device for JPEG, and an older agent answers PNG: the failure's file is named by what it holds, so
   // a viewer opens it, and the other extension's file from an earlier run goes, or it would pass as this failure's
   // evidence. And a screenshot the engine tried and missed is on the report, for the card to say so.
