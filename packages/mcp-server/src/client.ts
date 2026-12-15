@@ -394,9 +394,11 @@ export const REASON_ADVICE: Record<InputErrorReason, string> = {
   unconfirmed: 'Check the device state (screenshot or ui_tree) before sending it again: it may already have happened, or happen late, and sending it twice may do it twice.',
   // Nothing was sent (#1126): an Android device below 13 cannot hold keys together.
   'device-lacks': 'This device cannot press that key or key combination, and nothing was sent. Do not retry it here: do without the combination, or use another device (Android 13 or later holds key combinations).',
-  // F8: iOS types by pasting, and this field refuses paste, so the chord was not sent. A capture's press_key takes only
+  // F8: where iOS still types by pasting (#1404), this field refuses paste, so the chord was not sent. A capture's press_key takes only
   // edit and navigation keys (CAPTURE_KEYS), so keys are offered outside one only.
   'field-refused': 'The focused field refuses pasted text, and nothing was typed. Outside a Flow Capture, type its digits one key at a time with press_key (Digit0-Digit9). KeyA-KeyZ type lowercase letters only, and as the device keyboard layout makes them; other characters cannot be typed this way. During a capture there is no other way to type into this field: report it.',
+  // #1404: the app's own input rules (a length limit, a character filter) refused the text, as they would a paste.
+  'input-rejected': 'The app refused this text by its own input rules (a length limit or a character filter), and nothing was typed. Do not retry it or type it another way: the app would refuse it again, or take only part of it.',
 }
 
 /** How a failure this client could not confirm begins. `tools.ts` classifies a message by it (an environment failure,
@@ -1358,9 +1360,10 @@ export class TapflowClient {
 
   // Awaits the agent's ack so a following input (e.g. pressKey Enter) is sent
   // only after the text has landed — the paste/adb write runs async agent-side.
-  async typeText(sessionId: string, text: string): Promise<void> {
+  /** `replace` from a flow's `inputText` under run_flow only; `type_text` takes no such argument (#1404). */
+  async typeText(sessionId: string, text: string, replace?: boolean): Promise<void> {
     const requestId = randomUUID()
-    this.send({ type: 'input:type', sessionId, requestId, payload: { text } })
+    this.send({ type: 'input:type', sessionId, requestId, payload: { text, ...(replace ? { replace: true } : {}) } })
     let msg: Record<string, unknown>
     try {
       msg = await this.waitFor(

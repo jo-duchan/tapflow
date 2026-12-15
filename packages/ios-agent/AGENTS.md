@@ -99,6 +99,66 @@ heavy layout) would paste the restored contents and the input would still answer
 guard, so a write that fails after the device took it is put back too, and a sentinel a `clipboard:read` gave up
 restoring is not put back.
 
+### Typing goes in from inside the app; the paste is the fallback (#1404)
+
+`input:type` first asks the app observer (below) to insert the text itself: `typeByInsert` (`IOSAgent.ts`),
+`AppObserver.insert`, `tfo_insert` (`app-observer.m`). Every hole the paste left had one cause, the pasteboard and ⌘V: a
+paste handled late is refused (#1398) and, the pasteboard being restored first, would paste the old contents; a field
+that refuses paste drops it (#1445); a select-all key such a field drops too; a secret sits on the pasteboard while it
+is typed. Measured on iOS 26.5 before building it (both samples): `insertText:` fires UIKit's `editingChanged` and
+`textDidChange` and updates a SwiftUI binding, applies no smart quotes or dashes, and **skips the delegate's
+`shouldChangeCharactersIn`** — a delegate length limit let eight characters into a four-character field.
+
+- **As a paste does**: `replace` selects the whole text in the app,
+  and the delegate is asked with the selection and the whole text before anything changes — iOS 26's plural
+  `shouldChangeCharactersInRanges:` first (a delegate written against it may implement only that one), then the
+  singular. A delegate that says no and leaves the field unchanged is the app's refusal, `input-rejected` (product,
+  never typed another way); one that says no and changed the field put the text in itself (a formatter), which counts.
+- **Confirmed where it happened**: the field's text against what the selection replacement predicts (`exact`), or
+  changed at all or a `textDidChange` during the call (`changed`: an app that reformats, or clears on submit), or
+  neither (`unchanged` → `unconfirmed`). Never the value or the text in the answer; a secure field is compared in the app.
+- **After the keys' text, and told to the keyboard**: a key reaches `sendEvent:` first and becomes text later, in the
+  keyboard's task queue (`UIKeyboardImpl.activeInstance.taskQueue`, private), so the marker's inserts are queued behind
+  it (`tfo_after_keys`); with no such queue (another iOS) they answer `unsupported` and are pasted, which the same queue
+  orders. The change is wrapped in the field's `inputDelegate` `selection/textWillChange:` and `…DidChange:`, as a
+  paste's is: a Korean keyboard keeps its composition outside the field's marked text and replaced the character before
+  the caret with the next letter. Measured on iOS 26.5 with a Korean hardware layout, `KeyA KeyB`, `x`, `KeyC`: applied
+  at the marker, `x뮻`; behind the queue without telling the keyboard, `뮤뮻`; both, `뮤xㅊ`, as the paste gives. A
+  field with marked text (a composition the field does show) is still pasted to.
+- **When it is used**: an app known, and a read that answers with `insert: 1` (an observer injected at an earlier boot
+  does not, and is pasted to) — or a read the app is too busy to answer, when this agent launched that app on a device
+  it armed and prepared at this boot and the pid its launch returned wrote `started.<pid>` naming the bundle from the
+  observer's constructor (`insertHooked`, `AppObserver.startedIn`), which is #1398's busy first focus; the app applies
+  it when its main thread is free. The pid file, not the launch alone: a launch with no arguments only brings forward a
+  process already running, and one started before the app was named (opened from the home screen) has no observer,
+  so it would wait out the insert and fail where the paste worked (CodeRabbit, #1452). An app launched before the arm, or on a device shut down and booted again outside tapflow (the
+  arm's environment goes with the shutdown), is pasted to. A request that could not be written, or whose marker could
+  not be sent, reached nothing and is pasted at once. The field must be a UIKit text class as first responder whose class does not
+  implement `paste:` in the app's own bundle. A read that finds no focus is asked again for up to 1 s: a tap's focus can trail its ack (the
+  sample's No menu field read no focus at once and itself 100 ms later). Still none after it, the type fails at once
+  with nothing typed: with no first responder the marker key is not delivered (iOS 27.0, a tap that missed its field),
+  and the paste answered done there with nothing typed. Anything else answers `unsupported` at once
+  and is pasted in the same request.
+- **In order with keys, by a marker key**: the request file is not applied when it appears. The agent sends a marker
+  key after writing it (F20, `INSERT_MARKER_USAGE`), and the observer applies the request when that key reaches the
+  app's `sendEvent:` and swallows it. Keys travel the HID channel in order and a file does not: before the marker, a
+  flow's select-all sent just before `replace` was handled after the insert and selected what it typed (`99`, replace
+  `1234`, then `5` gave `5`; with the marker, `12345`). A hardware key's event reads type 4 there, not
+  `UIEventTypePresses` (3), so it is recognised by its presses (iOS 26.5); only presses that changed count, and the
+  event is passed on when another key changed with it. A marker applies only requests written before it went down:
+  one that arrives late (an app busy past the agent's wait) would otherwise type the next request into the old field.
+  The soft keyboard is hidden first, as for the paste: a key sent while it is up can be dropped.
+- **At most once**: the request `insert.<bundle>.<nonce>` is claimed by renaming it to `claimed.<bundle>.<nonce>`
+  before anything is done, on the main queue; given up on after `INSERT_ANSWER_MS` (8 s), the agent unlinks the
+  request name. Only one of the two can succeed: taken back is "nothing typed", claimed is "may still land", and
+  **neither is followed by a paste** (the paste's own windows after it would overrun the clients' 15 s). A request older
+  than 10 s, or than the app's process, is never claimed (a crashed agent's would otherwise be typed at the next
+  marker); requests are never swept with answers, and are swept after 30 s when an agent left one behind — they hold
+  the text.
+- **The text on disk**: 0600 in the 0700 directory, from the write until the claim (milliseconds when the app is idle),
+  unlinked by the app right after reading. The paste it replaces left the same text on the device pasteboard, where any
+  app could read it.
+
 ### Typing checks the field, because iOS 27 refuses a late paste (#1398)
 
 On iOS 27 the first `input:type` after an app launched answered done with the field empty, 6 of 6 cold trials (Mac
@@ -473,7 +533,8 @@ cd packages/ios-agent/xctest-runner && xcodegen generate
 `ui:field:request` from **inside the app under test**, with no accessibility client: UIKit's keyboard notifications
 for the soft keyboard's frame, the responder chain for the focused field. `src/AppObserver.ts` is the host side. The
 XCUITest runner answered these before, and an attached runner made the app lag (see the runner's lifecycle above). The
-observer answers in the runner's own shapes, so `toKeyboardState` and `toFocusedField` read both.
+observer answers in the runner's own shapes, so `toKeyboardState` and `toFocusedField` read both. It also types on request
+(`insert.*` files), as "Typing goes in from inside the app" above describes: the one place it writes into the app.
 
 - **It rides on the network layer's injection, not its target.** `DYLD_INSERT_LIBRARIES` is set at every boot by
   `SimulatorNetwork.arm()` (with or without the host system extension), so the code is in every process; it activates

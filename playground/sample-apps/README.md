@@ -37,12 +37,22 @@ pnpm --filter @tapflowio/playground measure-tree \
 choice. `--dump` prints each screen's tree, which is how a miss in the tree is told apart from a miss in the
 matching.
 
-## Fields that refuse paste (UIKit only)
+## Fields that refuse or reshape text (UIKit only)
 
-The UIKit target's Form tab has two more fields than the others. **Code** refuses `paste:` only, as an OTP field often
-does. **No menu** refuses every edit-menu action, as React Native's `contextMenuHidden` does. iOS types by pasting, so
-typing into either is refused before the paste is sent, and a flow's digits are typed one key at a time instead. They
-are UIKit only because the case is iOS's own: Android types without the pasteboard, and SwiftUI has no modifier for it.
+The UIKit target's Form tab has four more fields than the others, for how iOS types:
+
+- **Code** refuses `paste:` only, as an OTP field often does.
+- **No menu** refuses every edit-menu action, as React Native's `contextMenuHidden` does.
+- **Max 4** takes at most four characters, refused in its delegate through iOS 26's plural
+  `shouldChangeCharactersInRanges:` only.
+- **Phone** keeps digits and groups them 3-4-4, setting its own text and refusing the change, as formatters do.
+
+The agent types from inside the app and asks the delegate first, as a paste does (#1404): Code and No menu take any
+text, Max 4 refuses more than four characters whole, and Phone shows its own grouping. Where the agent pastes instead
+(an app tapflow did not start, such as one opened from the home screen, or a field holding an unfinished composition,
+such as a Korean syllable still being typed), Code and No menu refuse the paste and a
+flow's digits are typed one key at a time; other text, or a step with `replace: true`, fails. They are UIKit only because the case is iOS's own: Android types without the pasteboard, and SwiftUI has no
+modifier for it.
 
 ## The Gestures tab
 

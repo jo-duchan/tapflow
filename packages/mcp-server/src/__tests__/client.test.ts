@@ -803,7 +803,16 @@ describe('TapflowClient', () => {
     it('sends input:type and resolves on input:type-done', async () => {
       answerType((m) => ({ type: 'input:type-done', sessionId: 'sess-1', requestId: m['requestId'] }))
       await expect(client.typeText('sess-1', 'hello')).resolves.toBeUndefined()
-      expect(await waitForMessage(relay, 'input:type')).toMatchObject({ type: 'input:type', sessionId: 'sess-1', payload: { text: 'hello' } })
+      const sent = await waitForMessage(relay, 'input:type')
+      expect(sent).toMatchObject({ type: 'input:type', sessionId: 'sess-1', payload: { text: 'hello' } })
+      // #1404: no `replace` unless asked, so the wire is as before.
+      expect(sent['payload']).toEqual({ text: 'hello' })
+    })
+
+    it('sends replace when a flow step replaces the field (#1404)', async () => {
+      answerType((m) => ({ type: 'input:type-done', sessionId: 'sess-1', requestId: m['requestId'] }))
+      await client.typeText('sess-1', '1234', true)
+      expect((await waitForMessage(relay, 'input:type'))['payload']).toEqual({ text: '1234', replace: true })
     })
 
     it('does not take the previous typing\'s reply', async () => {

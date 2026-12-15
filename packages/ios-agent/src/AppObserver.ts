@@ -21,7 +21,8 @@ import { toFocusedField, toKeyboardState } from './XCUITreeReader.js'
  * here; one whose nonce or bundle is not the one asked is dropped.
  */
 export type ObserverRead =
-  | { kind: 'answer'; keyboard: unknown; field: unknown }
+  /** `insert`: this observer types on request (#1404), as `insert` does. Absent from one injected before it could. */
+  | { kind: 'answer'; keyboard: unknown; field: unknown; insert?: boolean }
   /** The app left the foreground (its background marker) or has no process: the runner's "not in front". */
   | { kind: 'away' }
   /** The app is running and did not answer: not judged. */
@@ -30,6 +31,8 @@ export type ObserverRead =
 export interface ObserverHost {
   /** Whether the app has a process on the device (`launchctl list`). Asked only when no answer came at once. */
   appRunning(udid: string, bundleId: string): Promise<boolean>
+  /** The pid of the app's process now, or null. Without it, no process is taken as the one a launch recorded. */
+  appPid?(udid: string, bundleId: string): Promise<number | null>
 }
 
 export interface AppObserverOptions {
@@ -60,6 +63,21 @@ const STALE_QUEUE_MS = 4_000
  * on the home screen, kept the home-screen taps before the icon tap.
  */
 const PROCESS_CHECK_MS = 50
+
+/** An insert request or claim this old was given up on by an agent that went away: it holds the text, so it goes. */
+const STRAY_INSERT_MS = 30_000
+
+/** What `insert` came to. `answered`: the app's word. `not-taken`: taken back before the app claimed it, so nothing was
+ *  typed. `claimed`: the app took it and did not answer in time, so it may still be typed — never sent again. */
+export type InsertOutcome =
+  | { kind: 'answered'; result: 'inserted' | 'refused' | 'unsupported'; landed?: 'exact' | 'changed' | 'unchanged' }
+  | { kind: 'not-taken' }
+  | { kind: 'claimed' }
+  /** Never sent: the request could not be written, or its marker key could not follow it. Nothing reached the app. */
+  | { kind: 'not-sent' }
+
+const INSERT_RESULTS = new Set(['inserted', 'refused', 'unsupported'])
+const INSERT_LANDED = new Set(['exact', 'changed', 'unchanged'])
 
 const randomNonce = (): bigint => (randomBytes(8).readBigUInt64BE() >> 1n) + 1n
 
@@ -201,7 +219,7 @@ export class AppObserver {
         await this.takeBack(dir, request)
         const body = parse(text)
         if (body && body['nonce'] === nonce && body['bundle'] === bundleId) {
-          return { kind: 'answer', keyboard: body['keyboard'], field: body['field'] }
+          return { kind: 'answer', keyboard: body['keyboard'], field: body['field'], ...(body['insert'] === 1 ? { insert: true } : {}) }
         }
         return { kind: 'silent' }
       }
@@ -227,14 +245,81 @@ export class AppObserver {
     return (await this.host.appRunning(udid, bundleId).catch(() => true)) ? { kind: 'silent' } : { kind: 'away' }
   }
 
+  /**
+   * Ask the app to insert `text` into its focused field (#1404), in line with the reads on this device. The request is
+   * `insert.<bundle>.<nonce>`; app-observer.m claims it by renaming it before doing anything, so a take-back here (an
+   * unlink of the same name) and the claim cannot both succeed: given up on, the request was either never applied
+   * (`not-taken`) or is the app's (`claimed`). The text is on disk until the claim, 0600 in the 0700 directory.
+   *
+   * The app applies it when `signal` reaches it — the agent's marker key, sent after the request is written, so it is
+   * handled after every key sent before it. `signal` answering false (no channel) takes the request back at once.
+   */
+  insert(udid: string, bundleId: string, text: string, replace: boolean, deadlineMs: number, signal: () => boolean): Promise<InsertOutcome> {
+    const before = this.queues.get(udid) ?? Promise.resolve()
+    const next = before.catch(() => undefined).then(() => this.askInsert(udid, bundleId, text, replace, deadlineMs, signal))
+    this.queues.set(udid, next)
+    void next.finally(() => { if (this.queues.get(udid) === next) this.queues.delete(udid) }).catch(() => undefined)
+    return next
+  }
+
+  private async askInsert(udid: string, bundleId: string, text: string, replace: boolean, deadlineMs: number, signal: () => boolean): Promise<InsertOutcome> {
+    // A bundle id names the file: one that could leave the directory is not asked.
+    if (!bundleId || /[/\\\0]/.test(bundleId)) return { kind: 'not-sent' }
+    const dir = this.dir(udid)
+    await this.takeBack(dir, '')
+    const nonce = this.nonce().toString()
+    const name = join(dir, `insert.${bundleId}.${nonce}`)
+    const answer = join(dir, `${nonce}.json`)
+    try {
+      await writeFile(`${name}.tmp`, JSON.stringify({ text, replace }), { mode: 0o600 })
+      await rename(`${name}.tmp`, name)
+    } catch {
+      await rm(`${name}.tmp`, { force: true })
+      return { kind: 'not-sent' }
+    }
+    if (!signal()) {
+      await unlink(name).catch(() => undefined)
+      return { kind: 'not-sent' }
+    }
+    const deadline = Date.now() + deadlineMs
+    const read = async (): Promise<InsertOutcome | undefined> => {
+      const body = parse((await readFile(answer, 'utf8').catch(() => undefined)) ?? '')
+      if (!body) return undefined
+      await unlink(answer).catch(() => undefined)
+      const outcome = body['insert'] as Record<string, unknown> | undefined
+      if (body['nonce'] !== nonce || body['bundle'] !== bundleId || typeof outcome !== 'object' || outcome === null) return undefined
+      const result = outcome['result'], landed = outcome['landed']
+      if (typeof result !== 'string' || !INSERT_RESULTS.has(result)) return undefined
+      return {
+        kind: 'answered', result: result as 'inserted' | 'refused' | 'unsupported',
+        ...(typeof landed === 'string' && INSERT_LANDED.has(landed) ? { landed: landed as 'exact' | 'changed' | 'unchanged' } : {}),
+      }
+    }
+    while (Date.now() < deadline) {
+      const got = await read()
+      if (got) return got
+      await new Promise((r) => setTimeout(r, this.pollMs))
+    }
+    // Taken back: the unlink wins only if the app has not claimed it.
+    const takenBack = await unlink(name).then(() => true, () => false)
+    if (takenBack) return { kind: 'not-taken' }
+    // Claimed: an answer that came just now still counts; one later has no reader and is removed.
+    const late = await read()
+    if (late) return late
+    setTimeout(() => { void unlink(answer).catch(() => undefined) }, this.lateAnswerMs).unref()
+    return { kind: 'claimed' }
+  }
+
   /** Remove `request` if it is still ours, and any answer older than a few seconds that nobody came for. */
   private async takeBack(dir: string, ours: string): Promise<void> {
     const request = join(dir, 'request')
     if ((await readFile(request, 'utf8').catch(() => undefined)) === ours) await unlink(request).catch(() => undefined)
     for (const name of await readdir(dir).catch(() => [] as string[])) {
-      if (!/\.json(\.tmp)?$/.test(name)) continue
+      // An insert request in flight is never swept here: only one an agent left behind long ago, since it holds text.
+      const insert = /^(insert|claimed)\./.test(name)
+      if (!insert && !/\.json(\.tmp)?$/.test(name)) continue
       const st = await lstat(join(dir, name)).catch(() => undefined)
-      if (st && Date.now() - st.mtimeMs > STRAY_ANSWER_MS) await unlink(join(dir, name)).catch(() => undefined)
+      if (st && Date.now() - st.mtimeMs > (insert ? STRAY_INSERT_MS : STRAY_ANSWER_MS)) await unlink(join(dir, name)).catch(() => undefined)
     }
   }
 
@@ -251,6 +336,23 @@ export class AppObserver {
       return !st || st.mtimeMs <= at
     }
     return !(await this.host.appRunning(udid, bundleId))
+  }
+
+  /**
+   * Whether the app's process now is `pid` and it started with this bundle's observer in it: the `started.<pid>` file
+   * app-observer.m writes from its constructor, a plain file naming the bundle. The pid now, because the file only says
+   * the pid once had an observer: a launch that failed after an earlier one leaves the earlier record, and the app
+   * reopened from its icon then runs as another process (CodeRabbit). `prepare` empties the directory at each boot, so
+   * an app still running from before a boot of a device already up goes to the paste — the safe side; keeping the files
+   * would trust what a previous boot left (adversarial review).
+   */
+  async startedIn(udid: string, bundleId: string, pid: number): Promise<boolean> {
+    const now = await this.host.appPid?.(udid, bundleId).catch(() => null)
+    if (now !== pid) return false
+    const file = join(this.dir(udid), `started.${pid}`)
+    const st = await lstat(file).catch(() => undefined)
+    if (!st?.isFile()) return false
+    return (await readFile(file, 'utf8').catch(() => undefined)) === bundleId
   }
 
   private async markedAway(dir: string, bundleId: string): Promise<boolean> {

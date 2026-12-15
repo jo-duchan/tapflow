@@ -271,6 +271,8 @@ const INPUT_ERROR_REASONS: Record<InputErrorReason, true> = {
   'device-lacks': true,
   // Nothing was sent either (F8): the field refuses paste, and iOS did not send the chord.
   'field-refused': true,
+  // Nothing typed either (#1404): the app's own input rules refused the text.
+  'input-rejected': true,
 }
 
 /** An input error that says the input may have reached the device: `unconfirmed`, or a present reason this build does

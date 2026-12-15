@@ -129,7 +129,7 @@ export function makeFlowDriver(client: TapflowClient, sessionId: string, buildId
       const [fx, fy] = at(...from), [tx, ty] = at(...to)
       return guard(() => client.swipe(sessionId, fx, fy, tx, ty, durationMs, holdMs))
     },
-    inputText: async (text) => guard(() => client.typeText(sessionId, text)),
+    inputText: async (text, replace) => guard(() => client.typeText(sessionId, text, replace)),
     // Names the modifiers for the reason `launchApp` names its options below: a function that drops the second
     // parameter still satisfies `FlowDriver.pressKey`, and would press Cmd+A as a plain A with nothing failing.
     pressKey: async (code, modifiers) => guard(() => client.pressKey(sessionId, code, modifiers)),
