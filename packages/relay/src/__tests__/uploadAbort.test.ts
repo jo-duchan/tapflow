@@ -44,6 +44,8 @@ describe('a multipart upload the client abandons', () => {
   let port: number
   const cookie = () => `tapflow_token=${signJwt({ userId: 1, email: 'u1@test.local', role: 'Admin' })}`
   let writers: fs.WriteStream[] = []
+  // `stop()` waits for open requests, so a test that fails before ending its own would otherwise hang the teardown.
+  let sockets: net.Socket[] = []
 
   beforeAll(() => {
     dbDir = fs.mkdtempSync(path.join(os.tmpdir(), 'tapflow-upload-abort-db-'))
@@ -72,6 +74,8 @@ describe('a multipart upload the client abandons', () => {
     }) as typeof fs.createWriteStream)
   })
   afterEach(async () => {
+    for (const s of sockets) s.destroy()
+    sockets = []
     vi.restoreAllMocks()
     await server.stop()
     fs.rmSync(root, { recursive: true, force: true })
@@ -80,6 +84,7 @@ describe('a multipart upload the client abandons', () => {
   /** Opens a request that declares `declared` bytes and sends `head`; the socket is left open for the test. */
   async function open(method: string, url: string, declared: number, head: Buffer | string): Promise<net.Socket> {
     const sock = net.connect(port, '127.0.0.1')
+    sockets.push(sock)
     sock.on('error', () => {})
     await new Promise((r) => sock.once('connect', r))
     sock.write(`${method} ${url} HTTP/1.1\r\nHost: x\r\nCookie: ${cookie()}\r\n` +
