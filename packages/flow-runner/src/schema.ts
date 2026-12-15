@@ -180,24 +180,30 @@ function parseGestureMs(v: unknown, ctx: string, fallback: number): number {
 /** The steps a touch's expected effect may ride on. */
 export const EXPECTING_STEPS = new Set<Step['type']>(['tapOn', 'tapPoint', 'longPressOn', 'longPressPoint'])
 
-const ANCHOR_KEYS = new Set(['id', 'text', 'role', 'checked', 'selected'])
+const ANCHOR_KEYS = new Set(['id', 'text', 'role', 'checked', 'selected', 'ignoreNumbers'])
 
-function parseAnchors(v: unknown, ctx: string, key: string): EffectAnchor[] {
+function parseAnchors(v: unknown, ctx: string, key: 'appear' | 'gone'): EffectAnchor[] {
   if (!Array.isArray(v) || v.length === 0) throw new ValidationError(`${ctx}: "expect.${key}" must be a non-empty list`)
   return v.map((a, i) => {
     const at = `${ctx}: expect.${key}[${i}]`
-    if (!isRecord(a)) throw new ValidationError(`${at}: must be a mapping of id, text, role, checked, selected`)
+    if (!isRecord(a)) throw new ValidationError(`${at}: must be a mapping of id, text, role, checked, selected, ignoreNumbers`)
     const unknownKeys = Object.keys(a).filter((k) => !ANCHOR_KEYS.has(k))
-    if (unknownKeys.length > 0) throw new ValidationError(`${at}: unknown keys: ${unknownKeys.join(', ')} (expected id, text, role, checked, selected)`)
+    if (unknownKeys.length > 0) throw new ValidationError(`${at}: unknown keys: ${unknownKeys.join(', ')} (expected id, text, role, checked, selected, ignoreNumbers)`)
     for (const k of ['id', 'text', 'role'] as const) {
       if (a[k] !== undefined && (typeof a[k] !== 'string' || a[k] === '')) throw new ValidationError(`${at}: "${k}" must be a non-empty string`)
     }
-    for (const k of ['checked', 'selected'] as const) {
+    for (const k of ['checked', 'selected', 'ignoreNumbers'] as const) {
       if (a[k] !== undefined && typeof a[k] !== 'boolean') throw new ValidationError(`${at}: "${k}" must be true or false`)
     }
     // An anchor naming nothing would match every element, so a "gone" one could never pass and an "appear" one always would.
     if (a.id === undefined && a.text === undefined) throw new ValidationError(`${at}: needs an id or a text`)
-    return a as EffectAnchor
+    const { ignoreNumbers, ...anchor } = a
+    if (ignoreNumbers !== true) return anchor as EffectAnchor
+    // On a gone check a shape would fail the very touch it is for: "Cart 2" going leaves "Cart 3", which has its shape.
+    if (key === 'gone') throw new ValidationError(`${at}: "ignoreNumbers" is for an appear check only`)
+    if (anchor.text === undefined) throw new ValidationError(`${at}: "ignoreNumbers" needs a text`)
+    // `false` is the default and is dropped, so an anchor reads back the same whether a person wrote it or not.
+    return { ...anchor, ignoreNumbers: true } as EffectAnchor
   })
 }
 

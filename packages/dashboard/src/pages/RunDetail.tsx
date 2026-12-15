@@ -327,6 +327,11 @@ function AnchorFailureNote({ step, failure }: { step: RunStep; failure: AnchorFa
   const doing = gone.length === 0 ? 'bring' : appear.length === 0 ? 'remove' : 'do'
   const what = doing === 'do' ? 'this' : count === 1 ? 'it' : 'them'
   const removals = anchorRemovals(failure.missing, failure.expect)
+  // A check holding a number can keep checking the touch with its numbers ignored (#1148 B1) — a count kept on a server
+  // differs every run. Offered before removing, which loses the check. Not on a gone check: "Cart 2" going leaves
+  // "Cart 3", which has its shape.
+  const numbered = appear.filter((a) => !a.ignoreNumbers && a.text !== undefined && /\d/.test(a.text))
+  const loose = numbered.length > 0 ? anchorsToYaml(numbered.map((a) => ({ ...a, ignoreNumbers: true as const }))) : null
   return (
     <span className="mt-1 flex flex-col gap-1.5">
       <span className="block text-foreground">
@@ -339,10 +344,21 @@ function AnchorFailureNote({ step, failure }: { step: RunStep; failure: AnchorFa
       </span>
       {step.reach === 'unchecked'
         ? <span className="block text-muted-foreground">This touch was not checked to land on its element, so it may have missed: check the screen below before removing anything.</span>
-        : removals.map((r, i) => (
+        : <>
+        {loose && (
+          <span className="flex flex-col gap-1.5">
+            <span className="block text-muted-foreground">
+              If only {numbered.length === 1 ? 'its number differs' : 'their numbers differ'} from run to run, such as a count kept on a server,
+              keep {numbered.length === 1 ? 'the check' : 'the checks'} and ignore the numbers: replace {numbered.length === 1 ? 'it' : 'them'} in this
+              step's <code className="font-mono">expect.appear</code> with:
+            </span>
+            <AnchorLines yaml={loose} label={`Lines that ignore numbers for ${step.name}`} />
+          </span>
+        )}
+        {removals.map((r, i) => (
           <span key={r.yaml} className="flex flex-col gap-1.5">
             <span className="block text-muted-foreground">
-              {i === 0 ? 'If ' : 'And if '}{count === 1 ? 'it changes by itself' : 'they change by themselves'}, such as a status, remove {what === 'this' ? 'them' : what} from this step{r.at && <>'s <code className="font-mono">{r.at}</code></>} in the flow file:
+              {i === 0 ? 'If ' : 'And if '}{count === 1 ? `it changes${loose ? ' entirely' : ''} by itself` : `they change${loose ? ' entirely' : ''} by themselves`}, such as a status, remove {what === 'this' ? 'them' : what} from this step{r.at && <>'s <code className="font-mono">{r.at}</code></>} in the flow file:
             </span>
             <AnchorLines yaml={r.yaml} label={`Lines to remove${removals.length > 1 ? ` (${i + 1})` : ''} for ${step.name}`} />
             {r.whole && (
@@ -353,6 +369,7 @@ function AnchorFailureNote({ step, failure }: { step: RunStep; failure: AnchorFa
             )}
           </span>
         ))}
+        </>}
     </span>
   )
 }

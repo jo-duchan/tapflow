@@ -232,7 +232,7 @@
       "minProperties": 1,
       "description": "Beside tapOn or longPressOn: what the touch brings on screen and takes off it. A run fails when the screen does not change so, or already looked so before the touch. Flow Capture writes it from what Verify saw.",
       "properties": {
-        "appear": { "type": "array", "minItems": 1, "items": { "$ref": "#/definitions/expectAnchor" }, "description": "Elements the screen before the touch did not show, all shown after it." },
+        "appear": { "type": "array", "minItems": 1, "items": { "$ref": "#/definitions/appearAnchor" }, "description": "Elements the screen before the touch did not show, all shown after it." },
         "gone": { "type": "array", "minItems": 1, "items": { "$ref": "#/definitions/expectAnchor" }, "description": "Elements no longer shown after the touch: no element on the screen matches." }
       }
     },
@@ -246,6 +246,20 @@
         "role": { "type": "string", "minLength": 1 },
         "checked": { "type": "boolean", "description": "A switch or checkbox that is on (true) or off (false)." },
         "selected": { "type": "boolean" }
+      }
+    },
+    "appearAnchor": {
+      "type": "object",
+      "additionalProperties": false,
+      "anyOf": [{ "required": ["id"] }, { "required": ["text"] }],
+      "dependencies": { "ignoreNumbers": ["text"] },
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "description": "The element's identifier." },
+        "text": { "type": "string", "minLength": 1, "description": "The element's label, exactly, unless ignoreNumbers is true." },
+        "role": { "type": "string", "minLength": 1 },
+        "checked": { "type": "boolean", "description": "A switch or checkbox that is on (true) or off (false)." },
+        "selected": { "type": "boolean" },
+        "ignoreNumbers": { "type": "boolean", "description": "Match the text with any numbers in place of its own, and pass when the touch shows such text the screen before it did not: a count kept on a server, a toast holding one." }
       }
     }
   }

@@ -331,3 +331,50 @@ describe('Edit, the checks tapflow added', () => {
     })
   })
 })
+
+// #1148 B1: the numbers in an appear check are what a person clicks to ignore them.
+describe('Edit, ignoring the numbers of a check', () => {
+  const cart = { text: 'Step 2 of 5', role: 'text' }
+
+  it('makes every number of an appear check one toggle, shown as # when on', () => {
+    render(<Harness from={editOf({ appear: [cart, delivered], gone: [{ text: 'Cart 2', role: 'text' }] })} />)
+    pick(1)
+    const r = within(row(1))
+    const numbers = () => [...row(1).querySelectorAll<HTMLButtonElement>('[data-check-numbers]')]
+    expect(numbers().map((b) => b.textContent)).toEqual(['2', '5'])
+    // One name and one tab stop per check: the state is aria-pressed's to say (review of #1148 B1).
+    const toggle = r.getByRole('button', { name: 'Ignore the numbers in “Step 2 of 5”' })
+    expect(toggle).toBe(numbers()[0])
+    expect(numbers()[1]).toHaveAttribute('tabindex', '-1')
+    expect(toggle).toHaveAttribute('aria-pressed', 'false')
+    fireEvent.click(numbers()[1]!)
+    expect(numbers().map((b) => [b.textContent, b.getAttribute('aria-pressed')])).toEqual([['#', 'true'], ['#', 'true']])
+    expect(r.getByRole('button', { name: 'Ignore the numbers in “Step 2 of 5”' })).toHaveAttribute('aria-pressed', 'true')
+    // The chip still says which check it is, with what it now matches.
+    expect(r.getByRole('button', { name: 'Show “Step 2 of 5” (any number) on the screen after this tap, added by tapflow' })).toBeInTheDocument()
+    fireEvent.click(numbers()[0]!)
+    expect(numbers().map((b) => b.textContent)).toEqual(['2', '5'])
+  })
+
+  it('makes a number with its separators one toggle', () => {
+    render(<Harness from={editOf({ appear: [{ text: 'Total 1,250 items', role: 'text' }] })} />)
+    pick(1)
+    expect([...row(1).querySelectorAll('[data-check-numbers]')].map((b) => b.textContent)).toEqual(['1,250'])
+  })
+
+  it('says why a number is clickable when a check holds one, and stays as it is toggled', () => {
+    render(<Harness from={editOf({ appear: [cart, delivered] })} />)
+    pick(1)
+    const hint = /If a number can differ from run to run/
+    expect(within(row(1)).getByText(hint)).toBeInTheDocument()
+    fireEvent.click(row(1).querySelector('[data-check-numbers]')!)
+    expect(within(row(1)).getByText(hint)).toBeInTheDocument()
+  })
+
+  it('offers nothing on a gone check or on text without a number', () => {
+    render(<Harness from={editOf({ appear: [delivered], gone: [{ text: 'Cart 2', role: 'text' }] })} />)
+    pick(1)
+    expect(within(row(1)).queryByRole('button', { name: /numbers/ })).toBeNull()
+    expect(within(row(1)).queryByText(/If a number can differ/)).toBeNull()
+  })
+})

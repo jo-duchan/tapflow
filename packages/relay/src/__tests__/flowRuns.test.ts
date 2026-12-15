@@ -426,6 +426,15 @@ describe('flow run records', () => {
     }
     const expect2 = { appear: [{ text: 'Saved', role: 'text' }, { text: 'Online' }], gone: [{ id: 'save.button', checked: false, selected: true }] }
 
+    // #1148 B1.
+    it('keeps an appear check that ignores numbers, and drops a false one the way the flow loader does', async () => {
+      const cart = { text: 'Cart 3', role: 'text', ignoreNumbers: true }
+      const notShown = { reason: 'not-shown', missing: { appear: [cart] }, expect: { appear: [cart] } }
+      expect((await post(notShown)).anchorFailure).toEqual(notShown)
+      const off = { reason: 'not-shown', missing: { appear: [{ text: 'Cart 3', ignoreNumbers: false }] }, expect: { appear: [{ text: 'Cart 3', ignoreNumbers: false }] } }
+      expect((await post(off)).anchorFailure).toEqual({ reason: 'not-shown', missing: { appear: [{ text: 'Cart 3' }] }, expect: { appear: [{ text: 'Cart 3' }] } })
+    })
+
     it('keeps a not-shown failure and an already one as sent', async () => {
       const notShown = { reason: 'not-shown', missing: { appear: [{ text: 'Online' }] }, expect: expect2 }
       expect((await post(notShown)).anchorFailure).toEqual(notShown)
@@ -446,6 +455,9 @@ describe('flow run records', () => {
       ['an anchor whose text is over 200', { reason: 'already', expect: { appear: [{ text: 'x'.repeat(201) }] } }],
       ['a state that is not a boolean', { reason: 'already', expect: { appear: [{ text: 'On', checked: 'yes' }] } }],
       ['a side over 8 anchors', { reason: 'already', expect: { appear: Array.from({ length: 9 }, (_, i) => ({ text: `A${i}` })) } }],
+      ['ignoreNumbers on a gone check', { reason: 'already', expect: { gone: [{ text: 'Cart 2', ignoreNumbers: true }] } }],
+      ['ignoreNumbers without a text', { reason: 'already', expect: { appear: [{ id: 'cart', ignoreNumbers: true }] } }],
+      ['ignoreNumbers that is not a boolean', { reason: 'already', expect: { appear: [{ text: 'Cart 3', ignoreNumbers: 'yes' }] } }],
     ])('drops %s, and keeps the step', async (_, anchorFailure) => {
       const step = await post(anchorFailure)
       expect(step).not.toHaveProperty('anchorFailure')

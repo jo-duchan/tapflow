@@ -1848,6 +1848,14 @@ describe('anchorsToYaml', () => {
     expect(flowWith({ appear })).toContain(lines.split('\n').map((l) => `        ${l}`).join('\n'))
   })
 
+  // #1148 B1: the line Run detail offers in place of one, and a flow that holds it reads back the same.
+  it('writes a check that ignores numbers with its key, and a flow holding one reads back', () => {
+    const appear = [{ text: 'Cart 3', role: 'text', ignoreNumbers: true }]
+    const lines = anchorsToYaml(appear as never)
+    expect(lines).toBe('- text: Cart 3\n  role: text\n  ignoreNumbers: true')
+    expect(flowWith({ appear })).toContain(lines.split('\n').map((l) => `        ${l}`).join('\n'))
+  })
+
   it('writes a whole expect, or one side of it, as the block to remove', () => {
     expect(anchorsToYaml({ expect: { gone: [{ id: 'save.button' }] } })).toBe('expect:\n  gone:\n    - id: save.button')
     expect(anchorsToYaml({ appear: [{ text: 'Saved', checked: true }] })).toBe('appear:\n  - text: Saved\n    checked: true')

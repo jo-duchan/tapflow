@@ -411,12 +411,28 @@ async function waitForNextPoll(deadline: number, pollIntervalMs: number, base: s
  * then the step fails saying which. A device that cannot judge gets the centre, and the step says so.
  */
 async function touchPoint(
-  driver: FlowDriver, sel: Selector, timeoutMs: number, pollIntervalMs: number, report: StepReport,
+  driver: FlowDriver, sel: Selector, timeoutMs: number, pollIntervalMs: number, report: StepReport, freshScreen = false,
 ): Promise<[number, number]> {
   const deadline = Date.now() + normalizeTimeoutMs(sel.timeoutMs ?? timeoutMs, 'selector timeout')
   const centre = (e: UIElement): [number, number] => [round4(e.frame.x + e.frame.width / 2), round4(e.frame.y + e.frame.height / 2)]
   // The read the element was found in is the screen before the touch, which its effect is judged against.
-  const seen = (tree: UIElement[]) => { report.screen = tree }
+  // Whether the loop asked the device again without reading the screen (a blip, or a quiet answer after a blocked one):
+  // the screen before the touch is then as old as those retries, seconds on a slow device.
+  let unread = false
+  const seen = (tree: UIElement[]) => { report.screen = tree; unread = false }
+  // A check that ignores numbers is judged against that screen (#1148 B1): one gone stale over retries lets a count the
+  // step before moved meanwhile pass for this touch's doing (review of #1148 B1). Read it again then, and only then — a
+  // touch that went through first time costs nothing. A read that fails leaves no screen, which fails such a check as
+  // the environment's rather than judging it against an old one.
+  const refresh = async () => {
+    if (!freshScreen || !unread) return
+    try {
+      seen(await timed.queryUITree())
+    } catch (e) {
+      if (!(e instanceof TransientQueryError)) throw e
+      delete report.screen
+    }
+  }
   // Whether two points it was reached at ever disagreed. Without that, a reachable last answer means the device was too
   // slow to answer twice in time, not that anything moved: Food Truck's points agreed on every read (a reach 1.7–2.1 s,
   // a tree read up to 3.4 s), and the step said "kept moving".
@@ -479,13 +495,16 @@ async function touchPoint(
         report.reach = 'unchecked'
         report.reachNote = `the device did not say where a touch lands: ${e.message}`
         report.touched = el
+        await refresh()
         return centre(el)
       }
+      unread = true
       await delay(Math.min(pollIntervalMs, Math.max(0, deadline - Date.now())))
       continue
     }
     if ((!r || r.state === 'unknown') && lastBlocked) {
       if (Date.now() >= deadline) throw quietFailure(lastBlocked)
+      unread = true
       await delay(Math.min(pollIntervalMs, Math.max(0, deadline - Date.now())))
       continue
     }
@@ -493,6 +512,7 @@ async function touchPoint(
       report.reach = 'unchecked'
       report.reachNote = r?.reason ?? 'no answer'
       report.touched = el
+      await refresh()
       return centre(el)
     }
     if (r.state === 'reachable') {
@@ -504,6 +524,7 @@ async function touchPoint(
       if (agrees || (r.atCentre && sameFrame(r.frame, el.frame))) {
         report.reach = 'verified'
         report.touched = el
+        await refresh()
         return [round4(r.point[0]), round4(r.point[1])]
       }
       if (last) moved = true
@@ -527,6 +548,9 @@ async function touchPoint(
     }
   }
 }
+
+/** Whether a touch's expect holds a check that ignores numbers, which needs a fresh screen before it (#1148 B1). */
+const ignoresNumbers = (expect: StepExpect | undefined): boolean => expect?.appear?.some((a) => a.ignoreNumbers === true) === true
 
 /** Steps that touch where the flow says rather than where an element is. */
 function touchesAPoint(step: Step): boolean {
@@ -614,13 +638,21 @@ async function confirmEffect(driver: FlowDriver, expect: StepExpect, report: Ste
     failure.anchorFailure = { reason: 'already', expect }
     throw failure
   }
+  // A check that ignores numbers is met by a label the screen before did not show; without that screen, "Cart 4" left as
+  // it was would pass for the "Cart 5" the touch should bring (review of #1148 B1). Only a point touch gets here without
+  // one: a touch by selector reads the screen to find its element.
+  if (!report.screen && expect.appear?.some((a) => a.ignoreNumbers)) {
+    delete report.effect
+    throw new EnvironmentStepError('the touch was sent, but the screen before it could not be read, so a check that ignores numbers cannot tell what the touch brought')
+  }
+  const baseline = report.screen
   const deadline = Date.now() + timeoutMs
   let last: { tree: UIElement[]; verdict: Exclude<EffectVerdict, { met: true }> } | undefined
   let lastError: TransientQueryError | undefined
   for (;;) {
     const q = await queryOrRetry(driver, deadline)
     if ('tree' in q) {
-      const verdict = judgeEffect(expect, q.tree)
+      const verdict = judgeEffect(expect, q.tree, baseline)
       if (verdict.met) {
         report.effect = 'confirmed'
         return
@@ -640,7 +672,7 @@ async function confirmEffect(driver: FlowDriver, expect: StepExpect, report: Ste
   }
   const { verdict } = last
   const failure = new StepFailure(`the touch was sent, but ${describeAnchor(verdict.missing)} ${verdict.kind === 'appear' ? 'did not appear' : 'did not go away'} within ${timeoutMs / 1000}s, as it did when the flow was made`)
-  failure.anchorFailure = { reason: 'not-shown', missing: unmetAnchors(expect, last.tree), expect }
+  failure.anchorFailure = { reason: 'not-shown', missing: unmetAnchors(expect, last.tree, baseline), expect }
   throw failure
 }
 
@@ -1111,7 +1143,7 @@ async function executeStep(
       return applied
     }
     case 'tapOn': {
-      const [x, y] = await touchPoint(driver, step.selector, timeoutMs, pollIntervalMs, report)
+      const [x, y] = await touchPoint(driver, step.selector, timeoutMs, pollIntervalMs, report, ignoresNumbers(step.expect))
       return driver.tap(x, y)
     }
     case 'tapPoint': report.reach = 'delivered'; return driver.tap(step.at[0], step.at[1])
@@ -1157,7 +1189,7 @@ async function executeStep(
     case 'assertNotVisible': return waitNotVisible(driver, step.selector, timeoutMs, pollIntervalMs)
     case 'pressButton': return driver.pressButton(step.name)
     case 'longPressOn': {
-      const [x, y] = await touchPoint(driver, step.selector, timeoutMs, pollIntervalMs, report)
+      const [x, y] = await touchPoint(driver, step.selector, timeoutMs, pollIntervalMs, report, ignoresNumbers(step.expect))
       return driver.longPress(x, y, step.durationMs)
     }
     case 'longPressPoint': report.reach = 'delivered'; return driver.longPress(step.at[0], step.at[1], step.durationMs)

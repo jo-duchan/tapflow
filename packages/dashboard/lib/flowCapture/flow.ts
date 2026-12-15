@@ -6,8 +6,8 @@ import { checkKey, type CaptureState, type CheckKind } from './machine'
 
 /** The captured flow as Edit left it: typed text made a secret, each touch followed by what the person expects it to
  *  bring, removed steps gone (with what was expected of them), renamed secrets renamed, values of unused secrets dropped. */
-export function editedCapture(state: Pick<CaptureState, 'captured' | 'removed' | 'renamed' | 'made' | 'expected' | 'droppedChecks'>): CapturedFlow | null {
-  const { captured, removed, renamed, made, expected, droppedChecks } = state
+export function editedCapture(state: Pick<CaptureState, 'captured' | 'removed' | 'renamed' | 'made' | 'expected' | 'droppedChecks' | 'looseChecks'>): CapturedFlow | null {
+  const { captured, removed, renamed, made, expected, droppedChecks, looseChecks } = state
   if (!captured) return null
   const values: Record<string, string> = { ...captured.secrets }
   for (const [i, name] of Object.entries(made)) {
@@ -29,7 +29,10 @@ export function editedCapture(state: Pick<CaptureState, 'captured' | 'removed' |
       const named = withoutSecretNames(name !== undefined && s.step?.type === 'inputText' ? asSecret(s, name) : s, hidden)
       // Checks the person took out (#1148) leave Match's look, so Verify agreeing on them cannot write them. The `step`
       // keeps its object, which `withEffects` pairs Match's look by.
-      const step = droppedChecks?.[i]?.length && named.observed ? { ...named, observed: withoutChecks(named.observed, droppedChecks[i]!) } : named
+      // Checks set to ignore their numbers (#1148 B1) carry the key from here: `agreedEffect` then pairs them with Verify's
+      // look by shape and writes Match's anchor, key and all.
+      const changed = (droppedChecks?.[i]?.length || looseChecks?.[i]?.length) && named.observed
+      const step = changed ? { ...named, observed: loosened(withoutChecks(named.observed!, droppedChecks?.[i] ?? []), looseChecks?.[i] ?? []) } : named
       if (s.step?.type === 'launchApp' && step.step === null) launchWithheld = true
       const checks = (expected[i] ?? []).filter(shows).map((selector): CapturedStep => ({ raw: s.raw, step: { type: 'assertVisible', selector } }))
       return [step, ...checks]
@@ -50,6 +53,12 @@ export function editedCapture(state: Pick<CaptureState, 'captured' | 'removed' |
   return { ...captured, steps, secrets, launchAdded: captured.launchAdded || (launchWithheld && lead?.type !== 'launchApp') }
 }
 
+/** Match's look of a touch with the appear checks set to ignore their numbers marked so. */
+function loosened(seen: StepExpect | null, loose: readonly string[]): StepExpect | null {
+  if (!seen?.appear || loose.length === 0) return seen
+  return { ...seen, appear: seen.appear.map((a) => (loose.includes(checkKey('appear', a)) ? { ...a, ignoreNumbers: true as const } : a)) }
+}
+
 /** Match's look of a touch less the checks taken out: `null` when none is left, which writes no `expect` (not
  *  `undefined`, which would let Verify's look stand alone). */
 function withoutChecks(seen: StepExpect | null, dropped: readonly string[]): StepExpect | null {
@@ -64,6 +73,8 @@ function withoutChecks(seen: StepExpect | null, dropped: readonly string[]): Ste
 export interface EditCheck {
   kind: CheckKind
   anchor: EffectAnchor
+  /** Set to ignore its numbers (#1148 B1). Only an appear check whose text has a digit can be. */
+  loose?: boolean
 }
 
 /**
@@ -71,14 +82,16 @@ export interface EditCheck {
  * holding a secret's value. Candidates: Export writes only those Verify sees too. `watched` is false where Match could
  * not read the screen after the touch, which leaves its checks to Verify alone.
  */
-export function editChecks(state: Pick<CaptureState, 'captured' | 'made' | 'droppedChecks'>, index: number): { checks: EditCheck[]; dropped: number; watched: boolean } {
+export function editChecks(state: Pick<CaptureState, 'captured' | 'made' | 'droppedChecks' | 'looseChecks'>, index: number): { checks: EditCheck[]; dropped: number; watched: boolean } {
   const seen = state.captured?.steps[index]?.observed
   if (seen === undefined) return { checks: [], dropped: 0, watched: false }
   const dropped = state.droppedChecks?.[index] ?? []
   const hidden = secretValues(state)
   const all = (['appear', 'gone'] as const).flatMap((kind) => (seen?.[kind] ?? []).map((anchor): EditCheck => ({ kind, anchor })))
     .filter(({ anchor }) => ![anchor.id, anchor.text].some((v) => v !== undefined && mentionsSecret(v, hidden)))
+  const loose = state.looseChecks?.[index] ?? []
   const checks = all.filter((c) => !dropped.includes(checkKey(c.kind, c.anchor)))
+    .map((c) => (c.kind === 'appear' && loose.includes(checkKey(c.kind, c.anchor)) ? { ...c, loose: true } : c))
   return { checks, dropped: all.length - checks.length, watched: true }
 }
 
@@ -114,7 +127,7 @@ export function secretRename(edited: CapturedFlow, current: string, to: string):
 }
 
 /** The flow file's content. `appId` is the build's bundle id: the flow clears and runs that app, and only that app. */
-export function flowOf(state: Pick<CaptureState, 'captured' | 'removed' | 'renamed' | 'made' | 'expected' | 'droppedChecks' | 'name' | 'tags'>, appId: string | null): Omit<Flow, 'file'> | null {
+export function flowOf(state: Pick<CaptureState, 'captured' | 'removed' | 'renamed' | 'made' | 'expected' | 'droppedChecks' | 'looseChecks' | 'name' | 'tags'>, appId: string | null): Omit<Flow, 'file'> | null {
   const edited = editedCapture(state)
   return edited ? flowFrom(edited, state, appId) : null
 }
@@ -158,7 +171,7 @@ export function withEffects(flow: Omit<Flow, 'file'>, verified: FlowResult | und
 }
 
 /** The flow Export shows and writes: Edit's flow with what Verify and Match both saw beside each touch. */
-export function exportedFlow(state: Pick<CaptureState, 'captured' | 'removed' | 'renamed' | 'made' | 'expected' | 'droppedChecks' | 'name' | 'tags' | 'verify'>, appId: string | null): Omit<Flow, 'file'> | null {
+export function exportedFlow(state: Pick<CaptureState, 'captured' | 'removed' | 'renamed' | 'made' | 'expected' | 'droppedChecks' | 'looseChecks' | 'name' | 'tags' | 'verify'>, appId: string | null): Omit<Flow, 'file'> | null {
   const edited = editedCapture(state)
   if (!edited) return null
   // Match's look is paired by the very steps the flow was made from: a step said by its point instead of a name holding
