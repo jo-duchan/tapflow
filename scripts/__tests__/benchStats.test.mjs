@@ -26,9 +26,11 @@ describe('the helper benchmark\'s statistics', () => {
 
   it('resamples whole blocks, so few blocks give a wide interval even with many samples', () => {
     const many = (v) => Array.from({ length: 200 }, () => v)
-    const iv = bootstrapDiff([many(10), many(20)], [many(15), many(15)], { random: seeded(3) })
-    // Sample by sample this would look certain; block by block one base block is above and one below.
+    // Means differ by 1. Sample by sample (400 values an arm) that is certain, about 0.5 either side; block by block
+    // one base block is above head and one below, so the interval spans 0 and is about as wide as the blocks apart.
+    const iv = bootstrapDiff([many(10), many(20)], [many(16), many(16)], { random: seeded(3) })
     expect(verdict(iv)).toBe('no difference')
+    expect(iv.hi - iv.lo).toBeGreaterThan(5)
   })
 
   it('writes head - base with the interval in the same direction', () => {

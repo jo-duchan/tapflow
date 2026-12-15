@@ -40,7 +40,9 @@ function parseArgs(argv) {
     else throw new Error(`unknown argument ${k}`)
   }
   if (!opts.udid || !opts.tap || !opts.tap2) throw new Error('--udid, --tap and --tap2 are required')
-  if (opts.cpuBlocks % 4 !== 0 || opts.blocks % 4 !== 0) throw new Error('--blocks and --cpu-blocks must be multiples of 4 (ABBA)')
+  const blocksOk = (n) => Number.isInteger(n) && n > 0 && n % 4 === 0
+  if (!blocksOk(opts.blocks) || !blocksOk(opts.cpuBlocks)) throw new Error('--blocks and --cpu-blocks must be positive multiples of 4 (ABBA)')
+  if (!Number.isFinite(opts.cpuSecs) || opts.cpuSecs <= 0) throw new Error('--cpu-secs must be a positive number')
   return opts
 }
 
@@ -82,7 +84,9 @@ async function startTouch(udid) {
   const proc = spawn(TOUCH_HELPER, [udid], { stdio: ['pipe', 'ignore', 'pipe'] })
   await new Promise((resolve, reject) => {
     let err = ''
-    const timer = setTimeout(() => reject(new Error(`touch-helper not ready: ${err}`)), 10000)
+    const fail = (e) => { clearTimeout(timer); proc.kill(); reject(e) }
+    const timer = setTimeout(() => fail(new Error(`touch-helper not ready: ${err}`)), 10000)
+    proc.on('error', fail)
     proc.stderr.on('data', (d) => { err += d; if (err.includes('ready')) { clearTimeout(timer); resolve() } })
   })
   const frame = (type, x, y) => {
@@ -116,6 +120,8 @@ const cpuSeconds = (pid) => {
 // frames and bytes measured over the same window.
 async function cpuBlock(bin, opts, touch) {
   const p = spawn(bin, ['30', opts.udid, 'h264'], { env: helperEnv(opts.tier), stdio: ['pipe', 'pipe', 'ignore'] })
+  const spawnFailed = new Promise((_, reject) => p.on('error', reject))
+  spawnFailed.catch(() => {})
   let frames = 0, bytes = 0, counting = false, buf = Buffer.alloc(0), need = -1
   p.stdout.on('data', (c) => {
     buf = Buffer.concat([buf, c])
@@ -128,7 +134,7 @@ async function cpuBlock(bin, opts, touch) {
     }
   })
   try {
-    return await measureBlock(p, opts, touch, () => ({ frames, bytes }), (on) => { counting = on })
+    return await Promise.race([measureBlock(p, opts, touch, () => ({ frames, bytes }), (on) => { counting = on }), spawnFailed])
   } finally {
     p.kill()
     await sleep(1500)
@@ -136,28 +142,44 @@ async function cpuBlock(bin, opts, touch) {
 }
 
 async function measureBlock(p, opts, touch, counts, setCounting) {
+  // The scroll and `top` are always waited for, however the block ends, so the touch helper is never released under a
+  // scroll still writing to it.
   const scrolling = scrollFor(touch, (opts.cpuSecs + 4) * 1000)
-  await sleep(3000)
-  const c0 = cpuSeconds(p.pid), t0 = Date.now()
-  setCounting(true)
-  const top = new Promise((resolve) => {
-    let out = ''
-    const t = spawn('top', ['-l', '2', '-n', '0', '-s', String(opts.cpuSecs)], { stdio: ['ignore', 'pipe', 'ignore'] })
-    t.stdout.on('data', (d) => { out += d })
-    t.on('close', () => resolve(out))
-  })
-  const gpu = []
-  while (Date.now() - t0 < opts.cpuSecs * 1000) {
-    gpu.push(gpuBusyFromIoreg(sh('ioreg', ['-r', '-d', '1', '-c', 'IOAccelerator'])))
-    await sleep(1000)
+  let top = Promise.resolve('')
+  let t = null
+  try {
+    await sleep(3000)
+    const c0 = cpuSeconds(p.pid), t0 = Date.now()
+    setCounting(true)
+    top = new Promise((resolve) => {
+      let out = ''
+      t = spawn('top', ['-l', '2', '-n', '0', '-s', String(opts.cpuSecs)], { stdio: ['ignore', 'pipe', 'ignore'] })
+      t.stdout.on('data', (d) => { out += d })
+      t.on('error', () => resolve(''))
+      t.on('close', () => resolve(out))
+    })
+    const gpu = []
+    while (Date.now() - t0 < opts.cpuSecs * 1000) {
+      let text = ''
+      try { text = sh('ioreg', ['-r', '-d', '1', '-c', 'IOAccelerator']) } catch { /* that second reads NaN */ }
+      gpu.push(gpuBusyFromIoreg(text))
+      await sleep(1000)
+    }
+    const c1 = cpuSeconds(p.pid), secs = (Date.now() - t0) / 1000
+    setCounting(false)
+    const { frames, bytes } = counts()
+    // A helper that sent nothing (both scalers failing, the simulator gone) measured no streaming: not a block.
+    if (frames === 0) throw new Error('the capture helper sent no frame during a CPU block')
+    const host = hostBusyFromTop(await top)
+    const gpuOk = gpu.filter(Number.isFinite)
+    return { helper: (c1 - c0) / secs * 100, host: host * cpus().length, gpu: gpuOk.length ? mean(gpuOk) : NaN,
+      fps: frames / secs, kbps: bytes / secs / 1024 }
+  } catch (e) {
+    t?.kill()
+    throw e
+  } finally {
+    await Promise.allSettled([top, scrolling])
   }
-  const c1 = cpuSeconds(p.pid), secs = (Date.now() - t0) / 1000
-  setCounting(false)
-  const { frames, bytes } = counts()
-  const host = hostBusyFromTop(await top)
-  await scrolling
-  const gpuOk = gpu.filter(Number.isFinite)
-  return { helper: (c1 - c0) / secs * 100, host: host * cpus().length, gpu: gpuOk.length ? mean(gpuOk) : NaN, fps: frames / secs, kbps: bytes / secs / 1024 }
 }
 
 // SSIM of the head's picture against the base's, from the first frame (an IDR) each sends of the same still screen.
@@ -169,6 +191,7 @@ async function stillFrame(bin, opts, path) {
     let buf = Buffer.alloc(0)
     const timer = setTimeout(() => resolve(null), 10000)
     p.on('close', () => { clearTimeout(timer); resolve(null) })
+    p.on('error', () => { clearTimeout(timer); resolve(null) })
     p.stdout.on('data', (c) => {
       buf = Buffer.concat([buf, c])
       if (buf.length >= 4 && buf.length >= 4 + buf.readUInt32BE(0)) { clearTimeout(timer); resolve(buf.subarray(5, 4 + buf.readUInt32BE(0))) }
@@ -204,6 +227,7 @@ async function main() {
 
   process.stderr.write(`building ${opts.base} and the working tree…\n`)
   const buildDir = mkdtempSync(join(tmpdir(), 'tapflow-bench-build-'))
+  process.on('exit', () => rmSync(buildDir, { recursive: true, force: true })) // on failure too; results stay in dir
   const bins = build(buildDir, opts)
 
   process.stderr.write('tap-to-frame (ABBA)…\n')
@@ -229,7 +253,10 @@ async function main() {
   process.stderr.write('a still frame from each, for SSIM…\n')
   await sleep(2000)
   // base twice: two encodes of the same screen by the same helper are the floor any head-vs-base SSIM sits under.
-  for (const [arm, name] of [['base', 'base'], ['head', 'head'], ['base', 'base2']]) await stillFrame(bins[arm], opts, join(dir, `${name}.h264`))
+  for (const [arm, name] of [['base', 'base'], ['head', 'head'], ['base', 'base2']]) {
+    rmSync(join(dir, `${name}.h264`), { force: true }) // a reused --out must not lend this run an older frame
+    await stillFrame(bins[arm], opts, join(dir, `${name}.h264`))
+  }
   const similarity = ssim(dir, 'head', 'base')
   const floor = ssim(dir, 'base2', 'base')
   const after = hostState(opts.udid)
@@ -262,10 +289,9 @@ async function main() {
     markdownTable(rows),
     '',
     `Tap probe: ${opts.blocks} blocks, outliers ${tap.summary.outliers}, below floor ${tap.summary.belowFloor}, skipped ${JSON.stringify(tap.summary.skipped)}. CPU pass: ${opts.cpuBlocks} blocks of ${opts.cpuSecs} s, one value each, so its intervals rest on ${opts.cpuBlocks / 2} values an arm and are weaker than the tap rows'. Bandwidth is not a win unless head's SSIM is near base's.`,
-    `Host before: load ${before.load.toFixed(1)}, CPU speed limit ${before.therm}, top ${before.top}. After: load ${after.load.toFixed(1)}, CPU speed limit ${after.therm}.`,
+    `Host before: load ${before.load.toFixed(1)}, CPU speed limit ${before.therm}, top ${before.top}. After: load ${after.load.toFixed(1)}, CPU speed limit ${after.therm}, top ${after.top}.`,
   ].join('\n')
   writeFileSync(join(dir, 'report.md'), `${report}\n`)
-  rmSync(buildDir, { recursive: true, force: true })
   writeFileSync(join(dir, 'cpu-blocks.json'), JSON.stringify(blocks, null, 2))
   process.stdout.write(`${report}\n\nraw results: ${dir}\n`)
 }

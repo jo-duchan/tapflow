@@ -281,7 +281,8 @@ var h264Width = 0           // encode (target) dimensions — may be downscaled 
 var h264Height = 0
 var h264SrcWidth = 0        // source IOSurface dimensions — drives session recreation on rotation
 var h264SrcHeight = 0
-var scaledBuffer: CVPixelBuffer?  // reused downscale target; nil when encoding at native size
+var scaledBuffer: CVPixelBuffer?  // reused downscale target; nil at native size, or when it could not be made
+var scaleTarget: (width: Int, height: Int)?  // the downscale size, nil at native size
 var srcCopyBuffer: CVPixelBuffer? // reused tear-free snapshot of the live framebuffer surface (GPU blit, or memcpy)
 var srcCopyW = 0, srcCopyH = 0
 var tearRetries = 0               // copies that raced a sim write (seed changed) and were retried
@@ -434,8 +435,18 @@ func setupH264Session(width: Int, height: Int) -> Bool {
 // a session made for the target size).
 let frameScaler = FrameScaler()
 func scaleToTarget(_ src: CVPixelBuffer) -> CVPixelBuffer? {
-    guard let dst = scaledBuffer else { return src }  // no downscale → encode the source directly
+    guard let target = scaleTarget else { return src }  // no downscale → encode the source directly
+    // A target that could not be allocated is asked for again on each frame, never replaced by the source.
+    if scaledBuffer == nil { scaledBuffer = makeScaledBuffer(target.width, target.height) }
+    guard let dst = scaledBuffer else { return nil }
     return frameScaler.scale(src, into: dst) ? dst : nil
+}
+
+func makeScaledBuffer(_ width: Int, _ height: Int) -> CVPixelBuffer? {
+    var pb: CVPixelBuffer?
+    CVPixelBufferCreate(kCFAllocatorDefault, width, height, kCVPixelFormatType_32BGRA,
+        [kCVPixelBufferIOSurfacePropertiesKey: [:]] as CFDictionary, &pb)
+    return pb
 }
 
 // BEGIN frame-scale — compiled on its own by src/__tests__/frameScale.test.ts, so keep it self-contained.
@@ -658,14 +669,8 @@ func encodeH264(_ surface: IOSurface) -> Bool {
         didForceInitialIDR = false
         guard setupH264Session(width: tw, height: th) else { return false }
         h264SrcWidth = w; h264SrcHeight = h
-        if tw != w || th != h {
-            var pb: CVPixelBuffer?
-            CVPixelBufferCreate(kCFAllocatorDefault, tw, th, kCVPixelFormatType_32BGRA,
-                [kCVPixelBufferIOSurfacePropertiesKey: [:]] as CFDictionary, &pb)
-            scaledBuffer = pb
-        } else {
-            scaledBuffer = nil
-        }
+        scaleTarget = tw != w || th != h ? (tw, th) : nil
+        scaledBuffer = scaleTarget.map { makeScaledBuffer($0.width, $0.height) } ?? nil
     }
     guard let session = h264Session else { return false }
 
