@@ -120,25 +120,50 @@ describe('pipeUpload', () => {
 // waits for the file stream to be read to its end. Only an incomplete request is an abandoned upload.
 describe('pipeRequest', () => {
   const pair = (complete: boolean) => {
-    const req = Object.assign(new PassThrough(), { complete }) as unknown as http.IncomingMessage
+    const req = Object.assign(new PassThrough(), { complete }) as unknown as http.IncomingMessage & PassThrough
     const parser = new PassThrough()
     parser.on('error', () => {})
     parser.resume()
     pipeRequest(req, parser)
     return { req, parser }
   }
+  const tick = () => new Promise((r) => setImmediate(r))
 
   it('destroys the parser when the request closes before its body ended', async () => {
     const { req, parser } = pair(false)
-    ;(req as unknown as PassThrough).destroy()
-    await new Promise((r) => setImmediate(r))
+    req.destroy()
+    await tick()
     expect(parser.destroyed).toBe(true)
   })
 
-  it('leaves the parser alone when the request closes complete', async () => {
+  // Every byte arrived (`complete`) but the parser had not read them all, as when a slow write holds it back, and
+  // the client then left: the unread bytes are dropped and 'end' never comes, so busboy would wait for good.
+  it('destroys the parser when the body arrived but was not read to its end', async () => {
     const { req, parser } = pair(true)
-    ;(req as unknown as PassThrough).destroy()
-    await new Promise((r) => setImmediate(r))
+    req.destroy()
+    await tick()
+    expect(parser.destroyed).toBe(true)
+  })
+
+  it('leaves the parser to finish when the request was read to its end', async () => {
+    const { req, parser } = pair(true)
+    parser.pause()
+    const finished = new Promise<void>((r) => parser.on('finish', () => r()))
+    req.end('body')
+    await new Promise<void>((r) => req.on('close', () => r()))
+    await tick()
     expect(parser.destroyed).toBe(false)
+    parser.resume()
+    await finished
+  })
+
+  it('does not destroy a parser that has already reported an error', async () => {
+    const { req, parser } = pair(false)
+    let errors = 0
+    parser.on('error', () => { errors++ })
+    parser.emit('error', new Error('Malformed part header'))
+    req.destroy()
+    await tick()
+    expect(errors).toBe(1)
   })
 })

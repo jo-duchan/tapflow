@@ -180,6 +180,46 @@ describe('a multipart upload the client abandons', () => {
     })
   }
 
+  // busboy emits 'Malformed part header' itself, without destroying, and the route answers 500. A reset then closes
+  // the request incomplete; destroying the parser there emitted 'error' a second time, and the route's second
+  // answer threw ERR_HTTP_HEADERS_SENT out of the relay. The invitation route needs no sign-in.
+  for (const c of [
+    { route: 'invitation', url: '/api/v1/invitations/accept' },
+    { route: 'build', url: '/api/v1/builds' },
+  ]) {
+    it(`${c.route}: a reset after a malformed part answers once and the relay keeps serving`, async () => {
+      // The reset is sent with the malformed part, so it lands before the answer has gone out.
+      for (let i = 0; i < 5; i++) {
+        const sock = await open('POST', c.url, 10 * 1024 * 1024, `--${B}\r\nno colon here\r\n\r\n`)
+        sock.resetAndDestroy()
+      }
+      await new Promise((r) => setTimeout(r, 100))
+      expect((await fetch(`http://127.0.0.1:${port}/api/v1/auth/status`)).status).toBe(200)
+    })
+  }
+
+  // A second file part used to replace the first in the route's state, so the first stayed on disk whatever
+  // happened next. Only the first is taken.
+  for (const c of [
+    { route: 'build', method: 'POST', url: '/api/v1/builds', dir: () => path.join(uploadsDir, 'builds'),
+      part: filePart('file', 'a.apk', 'application/octet-stream') },
+    { route: 'team logo', method: 'PATCH', url: '/api/v1/settings', dir: () => path.join(uploadsDir, 'team'),
+      part: filePart('logo', 'l.png', 'image/png') },
+    { route: 'avatar', method: 'PATCH', url: '/api/v1/profile', dir: () => path.join(uploadsDir, 'avatars'),
+      part: filePart('avatar', 'a.png', 'image/png') },
+  ]) {
+    it(`${c.route}: an abandoned form with two file parts leaves neither`, async () => {
+      const sock = await open(c.method, c.url, 10 * 1024 * 1024, Buffer.concat([
+        Buffer.from(c.part), Buffer.alloc(1024, 1), Buffer.from('\r\n'),
+        Buffer.from(c.part), Buffer.alloc(200 * 1024, 2),
+      ]))
+      await waitFor(() => list(c.dir()).length >= 1 && writers.length >= 1 && writers[0].bytesWritten > 0, 'the first file')
+      await new Promise((r) => setTimeout(r, 50))
+      sock.destroy()
+      await waitFor(() => list(c.dir()).length === 0, 'every file to be removed')
+    })
+  }
+
   describe('uploads that complete', () => {
     it('a recording is kept and answered 200', async () => {
       const status = await send('POST', '/api/v1/recordings/upload', Buffer.concat([

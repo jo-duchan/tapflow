@@ -56,16 +56,23 @@ export function storedAttachmentName(storedPath: string): string {
  * the writer and removes the file. busboy also emits `'error'`, where each route removes a file already written.
  */
 export function pipeRequest(req: http.IncomingMessage, parser: Writable): void {
+  // A parser that has reported an error was already answered for: busboy emits 'Malformed part header' itself,
+  // without destroying, so destroying it here emitted 'error' again, and the route's second answer threw
+  // ERR_HTTP_HEADERS_SENT out of the relay. That route needs no sign-in on invitations.
+  let errored = false
+  parser.on('error', () => { errored = true })
   req.on('close', () => {
-    if (!req.complete) parser.destroy(new Error('Upload aborted'))
+    // Not `req.complete`: that is true once every byte has arrived, and a client that leaves while a slow write
+    // holds the parser back drops the bytes not yet read, so 'end' never comes.
+    if (!req.readableEnded && !errored) parser.destroy(new Error('Upload aborted'))
   })
   req.pipe(parser)
 }
 
 /**
  * For a parser's `'error'`: removes `filePath` once its write has settled. A file part that had already finished
- * is otherwise left with no row naming it, since `'finish'` never comes. After the write, because Windows refuses
- * to delete a file that is still open; a failed write has already removed it, and the second removal finds nothing.
+ * is otherwise left with no row naming it, since `'finish'` never comes. Waiting keeps the removal from racing a
+ * write still in progress; a failed write has already removed the file, and the second removal finds nothing.
  */
 export function removeAfterWrite(written: Promise<void> | null, filePath: string, label: string): void {
   if (!filePath) return
