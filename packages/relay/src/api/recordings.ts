@@ -1,7 +1,7 @@
 import http from 'http'
 import fs from 'fs'
 import { pipeline } from 'stream'
-import { pipeUpload, unlinkSafe, StorageFullError } from '../lib/uploads.js'
+import { pipeUpload, pipeRequest, removeAfterWrite, unlinkSafe, StorageFullError } from '../lib/uploads.js'
 import path from 'path'
 import { randomUUID } from 'crypto'
 import busboy from 'busboy'
@@ -57,10 +57,14 @@ export function handleUploadRecording(
 
   // One file: a second part would be written to disk with no row naming it, so the TTL purge would never remove it.
   const bb = busboy({ headers: req.headers as Record<string, string | string[]>, limits: { files: 1, fileSize: maxRecordingBytes() } })
+  // Set at the parser's error. A file part that starts after it is never fed its end, so it is not written.
+  let failed = false
   bb.on('file', (_field, fileStream, info) => {
     // busboy destroys a file's stream with an error when the body ends inside it, and a stream with no
     // `'error'` listener throws. The response is `bb`'s own `'error'` handler's job.
     fileStream.on('error', () => {})
+    // Answered already: busboy reports a malformed part header and parses on, so a part after it can start.
+    if (failed) { fileStream.resume(); return }
     const ext = path.extname(info.filename || '.webm') || '.webm'
     mime = info.mimeType || mime
     filename = `${randomUUID()}-${Date.now()}${ext}`
@@ -94,8 +98,12 @@ export function handleUploadRecording(
         res.writeHead(500); res.end('Write failed')
       })
   })
-  bb.on('error', () => { res.writeHead(500); res.end('Upload failed') })
-  req.pipe(bb)
+  bb.on('error', () => {
+    failed = true
+    removeAfterWrite(writeDone, filePath, 'abandoned recording upload')
+    res.writeHead(500); res.end('Upload failed')
+  })
+  pipeRequest(req, bb)
 }
 
 export function handleListRecordings(
