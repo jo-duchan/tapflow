@@ -127,8 +127,11 @@ is typed. Measured on iOS 26.5 before building it (both samples): `insertText:` 
   field with marked text (a composition the field does show) is still pasted to.
 - **When it is used**: an app known, and a read that answers with `insert: 1` (an observer injected at an earlier boot
   does not, and is pasted to) — or a read the app is too busy to answer, when this agent launched that app on a device
-  it armed and prepared at this boot (`insertHooked`), which is #1398's busy first focus; the app applies it when its
-  main thread is free. An app launched before the arm, or on a device shut down and booted again outside tapflow (the
+  it armed and prepared at this boot and the pid its launch returned wrote `started.<pid>` naming the bundle from the
+  observer's constructor (`insertHooked`, `AppObserver.startedIn`), which is #1398's busy first focus; the app applies
+  it when its main thread is free. The pid file, not the launch alone: a launch with no arguments only brings forward a
+  process already running, and one started before the app was named (opened from the home screen) has no observer,
+  so it would wait out the insert and fail where the paste worked (CodeRabbit, #1452). An app launched before the arm, or on a device shut down and booted again outside tapflow (the
   arm's environment goes with the shutdown), is pasted to. A request that could not be written, or whose marker could
   not be sent, reached nothing and is pasted at once. The field must be a UIKit text class as first responder whose class does not
   implement `paste:` in the app's own bundle. A read that finds no focus is asked again for up to 1 s: a tap's focus can trail its ack (the

@@ -49,8 +49,8 @@ The UIKit target's Form tab has four more fields than the others, for how iOS ty
 
 The agent types from inside the app and asks the delegate first, as a paste does (#1404): Code and No menu take any
 text, Max 4 refuses more than four characters whole, and Phone shows its own grouping. Where the agent pastes instead
-(a device booted before #1404's observer), Code and No menu refuse the paste and a flow's digits are typed one key at a
-time. They are UIKit only because the case is iOS's own: Android types without the pasteboard, and SwiftUI has no
+(an app tapflow did not start, such as one opened from the home screen), Code and No menu refuse the paste and a
+flow's digits are typed one key at a time; other text, or a step with `replace: true`, fails. They are UIKit only because the case is iOS's own: Android types without the pasteboard, and SwiftUI has no
 modifier for it.
 
 ## The Gestures tab

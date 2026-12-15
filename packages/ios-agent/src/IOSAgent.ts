@@ -552,9 +552,10 @@ export class IOSAgent implements DeviceAgent, NetworkControlCapability, Posturab
   private readonly appObserver: AppObserver
   /** Devices this agent armed and prepared at this boot: an app it launches there after carries its observer. */
   private readonly insertArmed = new Set<string>()
-  /** The app this agent launched on an armed device, per device: one that does not answer is still asked to insert
-   *  (#1398's busy first focus). An app launched before the arm, or after the device was booted outside tapflow, is not. */
-  private readonly insertHooked = new Map<string, string>()
+  /** The app this agent launched on an armed device and the pid the launch returned, per device: when it does not answer
+   *  it is still asked to insert (#1398's busy first focus) if that pid started with its observer (`startedIn`). A launch
+   *  that only brought forward a process started before the app was named returns that process's pid, which has none. */
+  private readonly insertHooked = new Map<string, { bundle: string; pid: number }>()
   private readonly appAccessibility: AppAccessibility
   // Apps being installed, by device, with how many installs of each are in flight: such an app cannot be in front,
   // which a read with no app named yet then says.
@@ -1574,9 +1575,10 @@ export class IOSAgent implements DeviceAgent, NetworkControlCapability, Posturab
         logger.warn('could not prepare the app observer:', (e as Error).message)
         return false
       })
-      if (armed && prepared) this.insertArmed.add(deviceId)
-      // A boot a shutdown or a newer boot replaced since the prepare must not turn anything on (correctness review).
+      // A boot a shutdown or a newer boot replaced since the prepare must not turn anything on (correctness review),
+      // the insert mark included: set before this check, a shutdown during the prepare would clear it and see it set again.
       if (seq !== state.bootSeq) { this.abandonBoot(state, seq, sessionId, requestId); return }
+      if (armed && prepared) this.insertArmed.add(deviceId)
       // App accessibility and touch reports, before any app launches (a running app keeps what it started with): on for
       // a person Flow Capture records or an MCP client that armed it, put back for anyone else (`applyObservation`).
       // Decided at the boot for a person: one who turns capturing on mid-session, or a boot inside a replay's pause, is
@@ -2715,11 +2717,18 @@ export class IOSAgent implements DeviceAgent, NetworkControlCapability, Posturab
     // responder (iOS 27.0, a tap that missed its field), and the insert would wait its whole window first. The paste
     // answered done here, with nothing typed.
     if (read.kind === 'answer' && fieldOf(read).reason === 'no-focus') throw new PasteUnconfirmedError(INSERT_NO_FOCUS)
-    // An app that did not answer is asked anyway when this agent booted its device, so its observer types (#1398's busy
-    // first focus); it applies the request when its main thread is free. Otherwise its read goes to the paste, which
-    // would only wait for it again. An answer does not: it was read before the pasteboard was written, and the paste's
-    // refusal check needs one read after (F8).
-    if (read.kind === 'away' || (read.kind === 'silent' && this.insertHooked.get(deviceId) !== bundle)) return read
+    // An app that did not answer is asked anyway when this agent launched it and its process started with the observer,
+    // so its observer types (#1398's busy first focus); it applies the request when its main thread is free. Otherwise
+    // its read goes to the paste, which would only wait for it again. Neither an answer nor `away` does: each was read
+    // before the pasteboard was written, and the paste needs one read after (F8's refusal check; an app that came
+    // forward meanwhile — CodeRabbit).
+    if (read.kind === 'away') return read
+    if (read.kind === 'silent') {
+      const hooked = this.insertHooked.get(deviceId)
+      const started = hooked?.bundle === bundle
+        && await this.appObserver.startedIn(deviceId, bundle, hooked.pid).catch(() => false)
+      if (!started) return read
+    }
     if (read.kind === 'answer' && !read.insert) return undefined
     // As the paste does: a key sent while the soft keyboard is up can be dropped, and the marker is a key.
     if (state.softKeyboardVisible) {
@@ -3034,8 +3043,9 @@ export class IOSAgent implements DeviceAgent, NetworkControlCapability, Posturab
             this.network.markLaunched(launchState.deviceId, pid)
             // Track the foreground app so ui:tree:request can query it via XCUITest.
             this.lastBundleIds.set(launchState.deviceId, bundleId)
-            if (this.insertArmed.has(launchState.deviceId)) this.insertHooked.set(launchState.deviceId, bundleId)
-            else this.insertHooked.delete(launchState.deviceId)
+            if (this.insertArmed.has(launchState.deviceId) && typeof pid === 'number') {
+              this.insertHooked.set(launchState.deviceId, { bundle: bundleId, pid })
+            } else this.insertHooked.delete(launchState.deviceId)
             this.resetPasteGaveUp(launchState.deviceId)
             if (
               this.relayFeatures.includes('app-logs') &&
@@ -3286,8 +3296,9 @@ export class IOSAgent implements DeviceAgent, NetworkControlCapability, Posturab
             // answers input:type-done: the text sits on the device pasteboard, nothing was pasted
             // into the app, and the caller moves on. Unlike the copy path in clipboard:read there
             // is no pasteboard deadline here to fail loudly in its place.
-            // The read the insert path made is the paste's first: an app that does not answer costs one wait, not two.
-            const outcome = await this.pasteChecked(state, text, inserted)
+            // The read the insert path made is the paste's first when the app did not answer: one wait, not two. Any
+            // other read predates the pasteboard write, and the app may have come forward since (CodeRabbit).
+            const outcome = await this.pasteChecked(state, text, inserted?.kind === 'silent' ? inserted : undefined)
             if (outcome === 'not-landed') throw new PasteUnconfirmedError(PASTE_NOT_LANDED)
             if (outcome === 'unanswered') throw new PasteUnconfirmedError(PASTE_UNANSWERED)
             if (outcome === 'refused') throw new PasteRefusedError(PASTE_REFUSED)

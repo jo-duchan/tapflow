@@ -442,6 +442,22 @@ describe('inserting through the app', () => {
     return () => clearInterval(timer)
   }
 
+  it('says a pid started with the observer only by a plain started file naming the bundle', async () => {
+    const { observer, dir } = setup()
+    await observer.prepare(UDID)
+    writeFileSync(join(dir, 'started.4242'), 'com.app', { mode: 0o600 })
+    expect(await observer.startedIn(UDID, 'com.app', 4242)).toBe(true)
+    expect(await observer.startedIn(UDID, 'com.other', 4242)).toBe(false)
+    expect(await observer.startedIn(UDID, 'com.app', 4243)).toBe(false)
+    const elsewhere = join(dir, 'elsewhere')
+    writeFileSync(elsewhere, 'com.app')
+    symlinkSync(elsewhere, join(dir, 'started.77'))
+    expect(await observer.startedIn(UDID, 'com.app', 77)).toBe(false)
+    // A new boot starts over: the files a previous boot's processes wrote are not this one's.
+    await observer.prepare(UDID)
+    expect(await observer.startedIn(UDID, 'com.app', 4242)).toBe(false)
+  })
+
   it('says the observer types on request when its answer does', async () => {
     const { observer, dir } = setup()
     await observer.prepare(UDID)

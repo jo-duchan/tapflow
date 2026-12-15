@@ -4306,18 +4306,77 @@ describe('IOSAgent', () => {
         browser.close()
       })
 
-      // #1398's busy first focus: an app that does not answer the read is asked anyway on a device this agent armed.
-      it.each([[true, 1, 0], [false, 0, 1]])('with the app launched on an armed device %s, a silent app is inserted into %i times, pasted %i', async (armed, inserts, pastes) => {
+      // #1398's busy first focus: an app that does not answer the read is asked anyway when this agent launched it on an
+      // armed device and that pid started with its observer. A launch that brought forward a process started before the
+      // app was named returns that pid, which has no `started` file (CodeRabbit): pasted, as before #1404.
+      it.each([
+        ['launched, its pid started with the observer', { bundle: 'dev.tapflow.sample', pid: 4242 }, true, 1, 0],
+        ['launched, its pid started without the observer', { bundle: 'dev.tapflow.sample', pid: 4242 }, false, 0, 1],
+        ['another app launched last', { bundle: 'dev.tapflow.other', pid: 4242 }, true, 0, 1],
+        ['not launched on an armed device', undefined, true, 0, 1],
+      ] as const)('a silent app, %s', async (_, hooked, started, inserts, pastes) => {
         const { browser, agent, th, insert } = await insertSession({ kind: 'silent' }, { kind: 'answered', result: 'inserted', landed: 'exact' })
-        const inner = agent as unknown as { insertHooked: Map<string, string> }
-        if (armed) inner.insertHooked.set('dev-1', 'dev.tapflow.sample')
+        const inner = agent as unknown as { insertHooked: Map<string, { bundle: string; pid: number }>; appObserver: AppObserver }
+        if (hooked) inner.insertHooked.set('dev-1', { ...hooked })
         else inner.insertHooked.delete('dev-1')
-        // Armed: inserted and done. Not armed: pasted, and the app silent after it too is unanswered.
-        const answered = waitForType(browser, armed ? 'input:type-done' : 'input:type-error')
+        const startedIn = vi.spyOn(inner.appObserver, 'startedIn').mockResolvedValue(started)
+        // Inserted: done. Pasted: the app silent after it too is unanswered.
+        const answered = waitForType(browser, inserts ? 'input:type-done' : 'input:type-error')
         type(browser, agent, 'rq-ins7', { text: 'x' })
         await answered
         expect(insert).toHaveBeenCalledTimes(inserts)
         expect(th.sendKey.mock.calls.filter((c: unknown[]) => c[0] !== 0x6f).length).toBe(pastes)
+        if (hooked?.bundle === 'dev.tapflow.sample') expect(startedIn).toHaveBeenCalledWith('dev-1', 'dev.tapflow.sample', 4242)
+        agent.disconnect()
+        browser.close()
+      })
+
+      // CodeRabbit (#1452): a boot a shutdown replaced while the observer was being prepared does not arm the device.
+      it.each([[false, true], [true, false]])('a boot replaced during the prepare %s leaves the device armed %s', async (replaced, armed) => {
+        const { browser, agent } = await insertSession(typing, { kind: 'answered', result: 'inserted', landed: 'exact' })
+        const inner = agent as unknown as { insertArmed: Set<string>; appObserver: AppObserver; deviceStates: Map<string, { bootSeq: number }> }
+        let release: (() => void) | undefined
+        const prepare = vi.spyOn(inner.appObserver, 'prepare').mockImplementation(() => new Promise<void>((r) => { release = r }))
+        vi.spyOn(console, 'warn').mockImplementation(() => {})
+        browser.send(JSON.stringify({ type: 'device:boot', requestId: 'rq-rb', sessionId: agent.sessionId, payload: { deviceId: 'dev-1' } }))
+        await vi.waitFor(() => expect(prepare).toHaveBeenCalled(), { timeout: 3000 })
+        expect(inner.insertArmed.has('dev-1')).toBe(false)
+        // What a shutdown does to this boot: its count moves on, and the mark it cleared stays cleared.
+        if (replaced) for (const s of inner.deviceStates.values()) s.bootSeq++
+        release!()
+        await vi.waitFor(() => expect(inner.insertArmed.has('dev-1')).toBe(true), { timeout: 500 }).catch(() => {})
+        expect(inner.insertArmed.has('dev-1')).toBe(armed)
+        agent.disconnect()
+        browser.close()
+      })
+
+      it('records the launched pid on an armed device, and nothing for a launch with no pid', async () => {
+        const { browser, agent, simctl } = await insertSession(typing, { kind: 'answered', result: 'inserted', landed: 'exact' })
+        const inner = agent as unknown as { insertHooked: Map<string, unknown>; insertArmed: Set<string>; handleRelayMessage: (m: Record<string, unknown>) => void }
+        inner.insertArmed.add('dev-1')
+        const launch = (pid: number | null) => {
+          vi.mocked(simctl.launchApp).mockResolvedValueOnce(pid)
+          inner.handleRelayMessage({ type: 'app:launch', requestId: `rq-l${pid}`, sessionId: agent.sessionId, payload: { bundleId: 'dev.tapflow.sample' } })
+        }
+        launch(4242)
+        await vi.waitFor(() => expect(inner.insertHooked.get('dev-1')).toEqual({ bundle: 'dev.tapflow.sample', pid: 4242 }))
+        launch(null)
+        await vi.waitFor(() => expect(inner.insertHooked.has('dev-1')).toBe(false))
+        agent.disconnect()
+        browser.close()
+      })
+
+      // An `away` read predates the pasteboard write; an app that came forward meanwhile is read again (CodeRabbit).
+      it('reads again for the paste when the app was away before the pasteboard was written', async () => {
+        const { browser, agent, th } = await insertSession(typing, { kind: 'answered', result: 'inserted', landed: 'exact' })
+        const inner = agent as unknown as { appObserver: AppObserver }
+        let reads = 0
+        vi.mocked(inner.appObserver.read).mockImplementation(async () => (++reads === 1 ? { kind: 'away' }
+          : { ...typing, field: { ...(typing.field as object), value: th.sendKey.mock.calls.length > 0 ? 'hi' : '' } } as ObserverRead))
+        const done = waitForType(browser, 'input:type-done')
+        type(browser, agent, 'rq-ins10', { text: 'hi' })
+        await done
+        expect(reads).toBeGreaterThan(1)
         agent.disconnect()
         browser.close()
       })

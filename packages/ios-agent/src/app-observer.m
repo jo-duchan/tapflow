@@ -909,6 +909,15 @@ static void tfo_install(void) {
   }
   // A new process is in front: a marker a previous one left (killed while in the background) is not about it.
   tfo_mark_background(NO);
+  // This process carries an observer: `started.<pid>`, naming its bundle. The agent inserts into an app that does not
+  // answer only when the pid its launch returned has one — a process started before the app was named (opened from the
+  // home screen, then launched again, which returns the same pid) has none, and is typed by the paste (CodeRabbit).
+  {
+    NSString *started = [g_dir stringByAppendingPathComponent:[NSString stringWithFormat:@"started.%d", getpid()]];
+    NSData *body = [g_bundle dataUsingEncoding:NSUTF8StringEncoding];
+    int fd = open(started.fileSystemRepresentation, O_WRONLY | O_CREAT | O_TRUNC | O_NOFOLLOW, 0600);
+    if (fd >= 0) { (void)write(fd, body.bytes, body.length); close(fd); }
+  }
   NSNotificationCenter *nc = NSNotificationCenter.defaultCenter;
   NSOperationQueue *main = NSOperationQueue.mainQueue;
   // The UIKit constants' string values: naming the constants would be a UIKit data symbol bound at load.
