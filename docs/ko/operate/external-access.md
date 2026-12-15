@@ -14,7 +14,7 @@ LAN의 다른 컴퓨터에서 접속할 때와 마찬가지로 터널로 접속�
 | | Tailscale | VPS + rathole |
 |---|---|---|
 | **대시보드를 열 수 있는 사람** | tailnet 멤버 | URL을 가진 사람 누구나 열 수 있으며 이후 로그인합니다. |
-| **필요한 것** | 릴레이 호스트와 각 팀원의 컴퓨터에 설치한 Tailscale | 직접 운영하는 VPS, Mac인 릴레이 호스트, HTTPS에 쓸 도메인 또는 [sslip.io](https://sslip.io) |
+| **필요한 것** | 릴레이 호스트와 각 팀원의 컴퓨터에 설치한 Tailscale | 직접 운영하는 VPS, macOS 또는 Linux x64(glibc 2.34 이상·OpenSSL 3)·arm64 릴레이 호스트, HTTPS에 쓸 도메인 또는 [sslip.io](https://sslip.io) |
 | **비용** | Tailscale 요금제. 업무에 사용하려면 유료 요금제가 필요합니다([요금](https://tailscale.com/pricing)). | VPS 비용 |
 | **HTTPS** | 선택. `tailscale serve` 사용 | VPS의 Caddy |
 
@@ -75,7 +75,7 @@ userspace 네트워킹 모드(`tailscaled --tun=userspace-networking`, 컨테이
 | VPS | Caddy와 rathole 서버를 실행합니다. tapflow가 rathole 서버를 시작하려면 키를 사용한 SSH 접속이 필요합니다. |
 | VPS를 가리키는 도메인 | Caddy 인증서에 사용할 `<VPS IP>.sslip.io`로 대신할 수 있습니다. |
 | `TAPFLOW_TUNNEL_TOKEN` | 직접 정한 무작위 값을 시크릿으로 사용합니다. rathole 클라이언트와 서버가 모두 사용합니다. |
-| Mac인 릴레이 호스트 | Apple silicon Mac이라면 Rosetta 2를 설치하세요. tapflow는 Intel용 rathole 클라이언트를 실행합니다. |
+| macOS 또는 Linux x64(glibc 2.34 이상·OpenSSL 3)·arm64 릴레이 호스트 | Apple silicon Mac이라면 Rosetta 2를 설치하세요. tapflow는 Intel용 rathole 클라이언트를 실행합니다. Linux에서는 처음 실행할 때 클라이언트 바이너리의 압축을 풀 수 있도록 `unzip`이 필요합니다. Linux x64 클라이언트는 GNU 빌드이므로 glibc 2.34 이상과 OpenSSL 3(`libssl.so.3`, `libcrypto.so.3`)이 필요하며 Alpine 같은 musl 환경에서는 실행되지 않습니다. |
 
 ### 1. VPS에 HTTPS용 Caddy 설정 {#_1-set-up-caddy-for-https-on-the-vps}
 
