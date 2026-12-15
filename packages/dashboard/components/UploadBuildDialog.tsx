@@ -28,12 +28,68 @@ const MAX = 100
 const UPLOAD_TOAST_TITLE = 'Uploading build…'
 let nextUploadToastId = 0
 
+const FALLBACK_CONTROL_SELECTOR = [
+  'button:not([disabled])',
+  'a[href]',
+  'input:not([disabled]):not([type="hidden"])',
+  'select:not([disabled])',
+  'textarea:not([disabled])',
+  '[tabindex]:not([tabindex="-1"])',
+].join(', ')
+
+function isHiddenOrDisabledSubtree(el: HTMLElement): boolean {
+  if (el.closest('[hidden], [inert], [aria-hidden="true"]')) return true
+
+  let fieldset = el.closest('fieldset[disabled]')
+  while (fieldset) {
+    const firstLegend = Array.from(fieldset.children).find((child) => child.tagName === 'LEGEND')
+    if (!firstLegend || !firstLegend.contains(el)) return true
+    fieldset = fieldset.parentElement?.closest('fieldset[disabled]') ?? null
+  }
+
+  let details = el.closest('details:not([open])')
+  while (details) {
+    const firstSummary = Array.from(details.children).find((child) => child.tagName === 'SUMMARY')
+    if (!firstSummary || !firstSummary.contains(el)) return true
+    details = details.parentElement?.closest('details:not([open])') ?? null
+  }
+
+  if (typeof window !== 'undefined' && typeof window.getComputedStyle === 'function') {
+    const ownStyle = window.getComputedStyle(el)
+    if (ownStyle.visibility === 'hidden' || ownStyle.visibility === 'collapse') return true
+    for (let cur: HTMLElement | null = el; cur; cur = cur.parentElement) {
+      if (window.getComputedStyle(cur).display === 'none') return true
+    }
+  }
+
+  return false
+}
+
+function isLivePageControl(el: HTMLElement, removedAction: HTMLElement): boolean {
+  if (el === removedAction || !el.isConnected) return false
+  if (el.tabIndex < 0) return false
+  if (el.closest('[data-sonner-toaster], [data-sonner-toast]')) return false
+  return !isHiddenOrDisabledSubtree(el)
+}
+
+function focusFirstLiveControl(root: ParentNode | null, removedAction: HTMLElement): boolean {
+  if (!root) return false
+  for (const candidate of root.querySelectorAll<HTMLElement>(FALLBACK_CONTROL_SELECTOR)) {
+    if (!isLivePageControl(candidate, removedAction)) continue
+    candidate.focus({ preventScroll: true })
+    if (document.activeElement === candidate) return true
+  }
+  return false
+}
+
 /**
  * Return keyboard focus to the "Upload build" trigger button before removing this upload
  * toast's `Cancel` action button so unmounting the focused button does not drop focus onto
- * `document.body` (and does not leave focus on an auto-dismissing toast). Scoped to
- * `actionMarker` so concurrent uploads never move focus off another upload's still-mounted
- * `Cancel` button or any unrelated control.
+ * `document.body` (and does not leave focus on an auto-dismissing toast). When the trigger
+ * is no longer connected (e.g. the user navigated away from App Center while the upload ran),
+ * fall back to a live focusable control in the current page (`main`, then `document.body`
+ * outside the toaster). Scoped to `actionMarker` so concurrent uploads never move focus off
+ * another upload's still-mounted `Cancel` button or any unrelated control.
  */
 function moveFocusOffRemovedToastAction(
   actionMarker: string,
@@ -43,9 +99,12 @@ function moveFocusOffRemovedToastAction(
   const active = document.activeElement
   if (!(active instanceof HTMLElement) || !active.matches('button[data-action]')) return
   if (!active.classList.contains(actionMarker)) return
-  if (trigger?.isConnected && !trigger.disabled) {
+  if (trigger?.isConnected && !trigger.disabled && !isHiddenOrDisabledSubtree(trigger)) {
     trigger.focus({ preventScroll: true })
+    if (document.activeElement === trigger) return
   }
+  if (focusFirstLiveControl(document.querySelector('main'), active)) return
+  focusFirstLiveControl(document.body, active)
 }
 
 type Props = { onSuccess: () => void; appId?: number | null; canWrite: boolean }

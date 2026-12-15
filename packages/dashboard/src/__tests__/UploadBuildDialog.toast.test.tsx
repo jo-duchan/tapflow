@@ -502,6 +502,237 @@ describe('UploadBuildDialog — upload progress and cancel feedback', () => {
     await waitFor(() => expect(toast.info).toHaveBeenCalled())
     expect(document.activeElement).toBe(otherControl)
   })
+
+  it('moves focus to a live control in main when Cancel has focus and the user navigated away before processing, failure, or cancel', async () => {
+    let nextToastId = 0
+    vi.mocked(toast.loading).mockImplementation((_title, opts) => (opts as LoadingOptions | undefined)?.id ?? `upload-toast-${++nextToastId}`)
+
+    const { rerender } = render(
+      <>
+        <header>
+          <button type="button">Toggle sidebar</button>
+        </header>
+        <main>
+          <UploadBuildDialog onSuccess={vi.fn()} canWrite />
+        </main>
+        <ol data-sonner-toaster="true" />
+      </>,
+    )
+
+    // Start 4 concurrent uploads from App Center, then navigate away to Mac Resources.
+    await openAndAttachFile(makeFile('first.apk'))
+    await userEvent.click(screen.getByRole('button', { name: /^upload$/i }))
+    await openAndAttachFile(makeFile('second.apk'))
+    await userEvent.click(screen.getByRole('button', { name: /^upload$/i }))
+    await openAndAttachFile(makeFile('third.apk'))
+    await userEvent.click(screen.getByRole('button', { name: /^upload$/i }))
+    await openAndAttachFile(makeFile('fourth.apk'))
+    await userEvent.click(screen.getByRole('button', { name: /^upload$/i }))
+
+    const calls = (toast.loading as ReturnType<typeof vi.fn>).mock.calls
+    const opts1 = calls[0]![1] as LoadingOptions
+    const opts2 = calls[1]![1] as LoadingOptions
+    const opts3 = calls[2]![1] as LoadingOptions
+    const opts4 = calls[3]![1] as LoadingOptions
+
+    // Navigate away: UploadBuildDialog and its trigger unmount; a new route mounts inside <main>.
+    rerender(
+      <>
+        <header>
+          <button type="button">Toggle sidebar</button>
+        </header>
+        <main>
+          <button type="button">Refresh Mac resources</button>
+        </main>
+        <ol data-sonner-toaster="true" />
+      </>,
+    )
+
+    const macResourcesBtn = screen.getByRole('button', { name: 'Refresh Mac resources' })
+    const toaster = document.querySelector<HTMLElement>('[data-sonner-toaster]')!
+    const { toastEl: toast1, actionBtn: cancel1 } = appendToastDom(toaster, 'Uploading build…', 'Cancel', opts1.classNames?.actionButton)
+    const { toastEl: toast2, actionBtn: cancel2 } = appendToastDom(toaster, 'Uploading build…', 'Cancel', opts2.classNames?.actionButton)
+    const { toastEl: toast3, actionBtn: cancel3 } = appendToastDom(toaster, 'Uploading build…', 'Cancel', opts3.classNames?.actionButton)
+    const { toastEl: toast4, actionBtn: cancel4 } = appendToastDom(toaster, 'Uploading build…', 'Cancel', opts4.classNames?.actionButton)
+
+    // 1. Upload 1 enters processing while its Cancel has focus -> moves to main's live control.
+    cancel1.focus()
+    expect(document.activeElement).toBe(cancel1)
+    vi.mocked(toast.loading).mockImplementationOnce((_title, opts) => {
+      if ((opts as LoadingOptions | undefined)?.action === undefined) cancel1.remove()
+      return 'upload-toast-1'
+    })
+    FakeXMLHttpRequest.instances[0]!.upload.emit('load')
+    expect(cancel1.isConnected).toBe(false)
+    expect(document.activeElement).toBe(macResourcesBtn)
+    toast1.remove()
+    expect(document.activeElement).toBe(macResourcesBtn)
+
+    // 2. Upload 2 fails while Upload 3's Cancel has focus -> must NOT steal focus off Upload 3.
+    cancel3.focus()
+    expect(document.activeElement).toBe(cancel3)
+    vi.mocked(toast.error).mockImplementationOnce((_title, opts) => {
+      if ((opts as LoadingOptions | undefined)?.action === undefined) cancel2.remove()
+      return 'upload-toast-2'
+    })
+    FakeXMLHttpRequest.instances[1]!.emit('error')
+    await waitFor(() => expect(cancel2.isConnected).toBe(false))
+    expect(document.activeElement).toBe(cancel3)
+    toast2.remove()
+
+    // 3. Upload 3 is cancelled while its Cancel has focus -> moves to main's live control.
+    vi.mocked(toast.info).mockImplementationOnce((_title, opts) => {
+      if ((opts as LoadingOptions | undefined)?.action === undefined) cancel3.remove()
+      return 'upload-toast-3'
+    })
+    opts3.action!.onClick({ preventDefault: vi.fn() })
+    await waitFor(() => {
+      expect(cancel3.isConnected).toBe(false)
+      expect(document.activeElement).toBe(macResourcesBtn)
+    })
+    toast3.remove()
+    expect(document.activeElement).toBe(macResourcesBtn)
+
+    // 4. Upload 4 succeeds directly (without a prior processing event) while Cancel has focus -> moves to main's live control.
+    cancel4.focus()
+    expect(document.activeElement).toBe(cancel4)
+    vi.mocked(toast.success).mockImplementationOnce((_title, opts) => {
+      if ((opts as LoadingOptions | undefined)?.action === undefined) cancel4.remove()
+      return 'upload-toast-4'
+    })
+    FakeXMLHttpRequest.instances[3]!.status = 201
+    FakeXMLHttpRequest.instances[3]!.emit('load')
+    await waitFor(() => {
+      expect(cancel4.isConnected).toBe(false)
+      expect(document.activeElement).toBe(macResourcesBtn)
+    })
+    toast4.remove()
+    expect(document.activeElement).toBe(macResourcesBtn)
+  })
+
+  it('skips hidden, disabled, closed-details, aria-hidden, and toaster elements to focus a live shell or dialog control after navigating away', async () => {
+    const { rerender } = render(
+      <>
+        <header>
+          <button type="button">Toggle sidebar</button>
+        </header>
+        <main>
+          <UploadBuildDialog onSuccess={vi.fn()} canWrite />
+        </main>
+        <ol data-sonner-toaster="true" />
+      </>,
+    )
+
+    await openAndAttachFile(makeFile('first.apk'))
+    await userEvent.click(screen.getByRole('button', { name: /^upload$/i }))
+    const initialOpts = (toast.loading as ReturnType<typeof vi.fn>).mock.calls[0]![1] as LoadingOptions
+
+    // Navigate to a route whose <main> has no live focusable controls (only disabled/hidden/closed ones).
+    rerender(
+      <>
+        <header>
+          <button type="button">Toggle sidebar</button>
+        </header>
+        <main>
+          <button type="button" disabled>Disabled action</button>
+          <input type="hidden" value="secret" />
+          <button type="button" hidden>Hidden action</button>
+          <div style={{ display: 'none' }}>
+            <button type="button">Display-none action</button>
+          </div>
+          <div aria-hidden="true">
+            <button type="button">Aria-hidden action</button>
+          </div>
+          <div inert>
+            <button type="button">Inert action</button>
+          </div>
+          <fieldset disabled>
+            <button type="button">Disabled fieldset action</button>
+          </fieldset>
+          <details>
+            <summary style={{ display: 'none' }}>Hidden summary</summary>
+            <button type="button">Inside closed details</button>
+          </details>
+          <div tabIndex={-1}>Non-tabbable container</div>
+          <div>Loading…</div>
+        </main>
+        <ol data-sonner-toaster="true" />
+      </>,
+    )
+
+    const sidebarToggle = screen.getByRole('button', { name: 'Toggle sidebar' })
+    const toaster = document.querySelector<HTMLElement>('[data-sonner-toaster]')!
+    appendToastDom(toaster, 'Other toast', 'Dismiss')
+    const { toastEl, actionBtn: cancelBtn } = appendToastDom(toaster, 'Uploading build…', 'Cancel', initialOpts.classNames?.actionButton)
+    cancelBtn.focus()
+    expect(document.activeElement).toBe(cancelBtn)
+
+    vi.mocked(toast.loading).mockImplementationOnce((_title, opts) => {
+      if ((opts as LoadingOptions | undefined)?.action === undefined) cancelBtn.remove()
+      return 'upload-toast-1'
+    })
+    FakeXMLHttpRequest.instances[0]!.upload.emit('load')
+
+    expect(cancelBtn.isConnected).toBe(false)
+    expect(document.activeElement).toBe(sidebarToggle)
+    toastEl.remove()
+    expect(document.activeElement).toBe(sidebarToggle)
+  })
+
+  it('focuses a live control inside an open modal dialog when the background shell is aria-hidden', async () => {
+    const { rerender } = render(
+      <>
+        <div id="app-shell">
+          <header>
+            <button type="button">Toggle sidebar</button>
+          </header>
+          <main>
+            <UploadBuildDialog onSuccess={vi.fn()} canWrite />
+          </main>
+        </div>
+        <ol data-sonner-toaster="true" />
+      </>,
+    )
+
+    await openAndAttachFile(makeFile('modal.apk'))
+    await userEvent.click(screen.getByRole('button', { name: /^upload$/i }))
+    const initialOpts = (toast.loading as ReturnType<typeof vi.fn>).mock.calls[0]![1] as LoadingOptions
+
+    // User navigated away and opened a Radix-style modal dialog that sets aria-hidden="true" on the app shell.
+    rerender(
+      <>
+        <div id="app-shell" aria-hidden="true">
+          <header>
+            <button type="button">Toggle sidebar</button>
+          </header>
+          <main>
+            <button type="button">Background page button</button>
+          </main>
+        </div>
+        <div role="dialog" aria-modal="true">
+          <button type="button">Close modal</button>
+        </div>
+        <ol data-sonner-toaster="true" />
+      </>,
+    )
+
+    const closeModalBtn = screen.getByRole('button', { name: 'Close modal' })
+    const toaster = document.querySelector<HTMLElement>('[data-sonner-toaster]')!
+    const { actionBtn: cancelBtn } = appendToastDom(toaster, 'Uploading build…', 'Cancel', initialOpts.classNames?.actionButton)
+    cancelBtn.focus()
+    expect(document.activeElement).toBe(cancelBtn)
+
+    vi.mocked(toast.error).mockImplementationOnce((_title, opts) => {
+      if ((opts as LoadingOptions | undefined)?.action === undefined) cancelBtn.remove()
+      return 'upload-toast-1'
+    })
+    FakeXMLHttpRequest.instances[0]!.emit('error')
+
+    await waitFor(() => {
+      expect(cancelBtn.isConnected).toBe(false)
+      expect(document.activeElement).toBe(closeModalBtn)
+    })
+  })
 })
 
 // Mutation: drop the `!canWrite` branch → the dialog opens and the toast is never raised.
