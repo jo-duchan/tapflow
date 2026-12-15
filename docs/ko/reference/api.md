@@ -1237,6 +1237,7 @@ Each step (JSON):
   reachNote    string   선택  reach가 "unchecked"일 때만 저장합니다
   effect       string   선택  "confirmed" | "failed". 다른 값이면 저장하지 않습니다
   suggestions  array    선택  실패한 단계에만 최대 3개를 저장합니다: [{ yaml, element: { role, label, identifier? } }]. yaml이 "tapOn: "으로 시작하고 최대 600자이며, role, label, identifier가 각각 최대 50자, 200자, 200자인 경우에만 제안을 저장합니다
+  anchorFailure  object  선택  실패한 단계에만 저장합니다: { reason, missing?, expect }. reason은 "not-shown"(missing에 끝까지 빠진 요소) 또는 "already"(missing 없음)입니다. missing과 expect는 { appear?, gone? } 모양입니다. 각 목록은 id나 text가 있는 요소 { id?, text?, role?, checked?, selected? } 1~8개입니다. 다른 키가 있거나 id나 text가 200자를 넘거나 missing의 요소가 expect에 없으면 통째로 저장하지 않습니다
 ```
 
 **응답 `200`**

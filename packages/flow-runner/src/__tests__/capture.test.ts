@@ -6,7 +6,7 @@ import type { UIElement } from '@tapflowio/agent-core'
 import type { KeyboardState } from '@tapflowio/protocol'
 import type { CaptureEntry, CapturedMessage } from '@tapflowio/protocol/capture'
 import {
-  askedValues, segment, defaultRange, rangeWarnings, stepsBeforeRange, matchStep, reachQuestions, toFlowSteps, flowSteps, flowToYaml, rawStepLabel, capturedStepLabel,
+  askedValues, segment, defaultRange, rangeWarnings, stepsBeforeRange, matchStep, reachQuestions, toFlowSteps, flowSteps, flowToYaml, anchorsToYaml, rawStepLabel, capturedStepLabel,
   recordedTarget, recordedSelector, scrollDirectionOf, replayStep, noResponseTaps, leaveOut, retryCandidates, dropRetried, madeMidTransition,
   withoutSecretNames,
   type MatchContext, type RawStep, type CapturedStep,
@@ -1834,6 +1834,28 @@ describe('withoutSecretNames: a name holding a secret, said without it (#1248\'s
     const m = matchStep(tap!, ctxOf([copy]))
     expect(withoutSecretNames(m, ['other'])).toBe(m)
     expect(withoutSecretNames(m, [])).toBe(m)
+  })
+})
+
+// #1148: Run detail tells a person which lines to remove, so they must be the lines `flowToYaml` wrote.
+describe('anchorsToYaml', () => {
+  const flowWith = (expect: Record<string, unknown>) => flowToYaml({ name: 'f', steps: [{ type: 'tapOn', selector: { text: 'Save' }, expect }] } as never)
+
+  it('writes anchors as they stand in a captured flow, block style', () => {
+    const appear = [{ text: 'Online', role: 'text' }, { text: '3 new', role: 'text' }]
+    const lines = anchorsToYaml(appear)
+    expect(lines).toBe('- text: Online\n  role: text\n- text: 3 new\n  role: text')
+    expect(flowWith({ appear })).toContain(lines.split('\n').map((l) => `        ${l}`).join('\n'))
+  })
+
+  it('writes a whole expect, or one side of it, as the block to remove', () => {
+    expect(anchorsToYaml({ expect: { gone: [{ id: 'save.button' }] } })).toBe('expect:\n  gone:\n    - id: save.button')
+    expect(anchorsToYaml({ appear: [{ text: 'Saved', checked: true }] })).toBe('appear:\n  - text: Saved\n    checked: true')
+  })
+
+  it('escapes what no one can see, and quotes what would not read back as text', () => {
+    expect(anchorsToYaml([{ text: 'a\u200Bb' }])).toBe('- text: "a\\u200Bb"')
+    expect(anchorsToYaml([{ text: '42' }])).toBe('- text: "42"')
   })
 })
 

@@ -1,6 +1,7 @@
 import { Document, isScalar, visit } from 'yaml'
 import { parseFlow, type Flow, type Selector, type Step } from '../schema.js'
 import { UNSEEN, visible } from '../unseen.js'
+import type { EffectAnchor, StepExpect } from '../effect.js'
 
 function selectorValue(s: Selector): unknown {
   if (s.text !== undefined) return s.text
@@ -88,9 +89,31 @@ export function flowToYaml(flow: Omit<Flow, 'file'>, opts: { comment?: string } 
     ...(flow.viewport ? { viewport: flow.viewport } : {}),
     steps: flow.steps.map(stepValue),
   })
+  // A comment above the file says where it came from (MCP Flow Capture's provenance, L6a); the read-back ignores it.
+  if (opts.comment) doc.commentBefore = opts.comment.split('\n').map((l) => ` ${l}`).join('\n')
+  const text = render(doc, JSON.stringify(flow))
+  const back = parseFlow(text, 'captured.yaml')
+  if (canonical(back.steps) !== canonical(flow.steps) || canonical(back.viewport) !== canonical(flow.viewport)
+    || (flow.name !== undefined && back.name !== flow.name) || canonical(back.tags ?? []) !== canonical(flow.tags ?? [])) {
+    throw new Error('the captured flow does not read back as the same steps — this is a bug in Flow Capture')
+  }
+  return text
+}
+
+/**
+ * Anchors, one side of an `expect` or a whole one, as the lines Flow Capture writes them in a flow (#1148): what Run
+ * detail tells a person to find and remove. Block style and the same escaping as `flowToYaml`, so the lines are the
+ * ones in the file rather than an equivalent a person must match by eye.
+ */
+export function anchorsToYaml(value: EffectAnchor[] | StepExpect | { expect: StepExpect }): string {
+  return render(new Document(value), JSON.stringify(value)).trimEnd()
+}
+
+/** `doc` laid out with every string no one can see written escaped. `values` is the content's text, to pick a
+ *  placeholder found nowhere in it. */
+function render(doc: Document, values: string): string {
   // Stands in for an escaped string while the library lays the file out: letters only, so it is written as it is, and
   // found in no string of the flow, so only it is replaced.
-  const values = JSON.stringify(flow)
   let stem = 'tapflowEscaped'
   while (values.includes(stem)) stem += 'X'
   const placeholder = (i: number): string => `${stem}${i}x`
@@ -107,14 +130,7 @@ export function flowToYaml(flow: Omit<Flow, 'file'>, opts: { comment?: string } 
       node.value = placeholder(escaped.length - 1)
     },
   })
-  // A comment above the file says where it came from (MCP Flow Capture's provenance, L6a); the read-back ignores it.
-  if (opts.comment) doc.commentBefore = opts.comment.split('\n').map((l) => ` ${l}`).join('\n')
   let text = doc.toString({ lineWidth: 0 })
   escaped.forEach((q, i) => { text = text.replace(placeholder(i), () => q) })
-  const back = parseFlow(text, 'captured.yaml')
-  if (canonical(back.steps) !== canonical(flow.steps) || canonical(back.viewport) !== canonical(flow.viewport)
-    || (flow.name !== undefined && back.name !== flow.name) || canonical(back.tags ?? []) !== canonical(flow.tags ?? [])) {
-    throw new Error('the captured flow does not read back as the same steps — this is a bug in Flow Capture')
-  }
   return text
 }
