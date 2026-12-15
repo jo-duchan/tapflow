@@ -885,6 +885,8 @@ export type SessionTerminatedReason = 'agent-disconnected'
  * | `no-gesture` | **open a new gesture** — retrying this frame can never land |
  * | `unconfirmed` | read the state before repeating; it may still land |
  * | `device-lacks` | never retry here; run it on another device — this one cannot press it, and nothing was sent |
+ * | `field-refused` | do not repeat it the same way; type it another way (one key at a time) — nothing was sent |
+ * | `input-rejected` | never retry, and not another way; the app refused the text — nothing was typed |
  *
  * `channel-starting` is the one that had no name. On iOS the input helper needs a measured
  * 186–247ms after spawn before an injected frame reaches the device, and `device:ready` can arrive
@@ -950,6 +952,24 @@ export type InputErrorReason =
    * it for the next flow.
    */
   | 'device-lacks'
+  /**
+   * The focused field refuses this input, and **nothing was sent**: iOS types by pasting, and a field that refuses
+   * paste (an OTP field whose `canPerformAction(paste:)` is false) drops the chord, so the agent does not send it. Unlike
+   * `unconfirmed`, it did not land and will not: the move is to type it another way (one key at a time), not to read
+   * first. The app's behaviour, not the environment's. A consumer that
+   * reads an unknown reason as `unconfirmed` (the rule above) advises reading first; one released before that rule (0.34.0
+   * and earlier) reads it as `channel-unavailable` and advises reconnecting. Neither types it twice.
+   */
+  | 'field-refused'
+  /**
+   * The app refused the text by its own input rules, and **nothing was typed**: iOS types from inside the app (#1404),
+   * asking the field's delegate first as a paste does, and the delegate said no (a length limit, a character filter)
+   * with the field unchanged. Unlike `field-refused` it is not the channel but the app's verdict, so typing it another
+   * way would only get part of it past the same rule: a product failure, not retried. A consumer from 0.34.0 or earlier
+   * reads it as `channel-unavailable` and advises reconnecting; one from this release on reads an unknown reason as
+   * `unconfirmed`. Neither types it again.
+   */
+  | 'input-rejected'
 
 // ── relay → browser ──────────────────────────────────────────────────────────
 //
@@ -2781,7 +2801,10 @@ export interface InputType {
   type: 'input:type'
   sessionId: string
   requestId: string
-  payload: { text: string }
+  /** `replace`: the text takes the place of what the field holds (a flow's `inputText` with `replace`). A client still
+   *  sends its select-all key first; an agent that can select in the app itself does that too, for a field that drops
+   *  the key (one that refuses paste does). Absent reads as false; an agent that predates it ignores it (#1404). */
+  payload: { text: string; replace?: boolean }
 }
 
 export interface InputButton {

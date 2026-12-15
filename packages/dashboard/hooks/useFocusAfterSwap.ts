@@ -20,7 +20,9 @@ const FOCUSABLE = [
  * Spread the returned props onto the element holding the region's views, and pass `view` as the name
  * of whichever one is showing. Focus moves only when a commit both changed `view` and removed the
  * element that last had focus in the region, and focus is now on `body`. It goes to the first control
- * in the new view, or to `fallback` when the view has none.
+ * in the new view, or to `fallback` when the view has none. `fallback` may be either a ref or a
+ * function resolved at the moment of the swap, for callers whose target depends on what is currently
+ * mounted and enabled.
  *
  * **Both halves in the same commit, and that is the whole design.** A second version dropped the view
  * and acted on any removal. That reached more cases and broke the most common one: picking a row's
@@ -64,7 +66,9 @@ const FOCUSABLE = [
  *   a set record already means focus is in the region or was dropped to `body`. It stays for a path
  *   that focuses something without `focusin`, which would otherwise have that focus taken from it.
  */
-export function useFocusAfterSwap<T extends HTMLElement>(view: string, fallback?: RefObject<HTMLElement | null>) {
+export type FocusFallback = RefObject<HTMLElement | null> | (() => HTMLElement | null)
+
+export function useFocusAfterSwap<T extends HTMLElement>(view: string, fallback?: FocusFallback) {
   const ref = useRef<T>(null)
   const lastFocused = useRef<Element | null>(null)
   const shownView = useRef(view)
@@ -100,7 +104,8 @@ export function useFocusAfterSwap<T extends HTMLElement>(view: string, fallback?
     lastFocused.current = null
     if (!swapped) return
     if (document.activeElement !== document.body) return
-    ;(ref.current?.querySelector<HTMLElement>(FOCUSABLE) ?? fallback?.current)?.focus()
+    const target = typeof fallback === 'function' ? fallback() : fallback?.current
+    ;(ref.current?.querySelector<HTMLElement>(FOCUSABLE) ?? target)?.focus()
   })
 
   return { ref, onFocus }

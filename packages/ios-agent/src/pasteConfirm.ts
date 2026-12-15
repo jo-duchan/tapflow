@@ -29,13 +29,29 @@ export type PasteTarget =
   | { kind: 'away' }
   /** The app is running and did not answer. */
   | { kind: 'silent' }
+  /** The focused field refuses paste while the pasteboard holds text: a ⌘V is dropped (F8, measured on iOS 26.5). Its
+   *  value rides along when it is readable, so a read after the chord can still show a paste that landed. */
+  | { kind: 'refused'; value?: string }
 
 export function pasteTargetOf(read: ObserverRead): PasteTarget {
   if (read.kind !== 'answer') return { kind: read.kind }
   const { field, reason } = fieldOf(read)
   if (reason === 'no-app') return { kind: 'away' }
-  if (field && !field.secure && typeof field.value === 'string') return { kind: 'value', value: field.value }
+  const value = field && !field.secure && typeof field.value === 'string' ? field.value : undefined
+  if (refusesPaste(read.field)) return value === undefined ? { kind: 'refused' } : { kind: 'refused', value }
+  if (value !== undefined) return { kind: 'value', value }
   return { kind: 'unchecked' }
+}
+
+/**
+ * The observer's `paste: false` with `pasteboardHasText: true`, and nothing else: UIKit answers no to paste with an empty
+ * pasteboard too (the agent's text not yet seen by the app), and an observer older than these fields sends neither,
+ * which must never read as a refusal.
+ */
+function refusesPaste(field: unknown): boolean {
+  if (typeof field !== 'object' || field === null) return false
+  const f = field as Record<string, unknown>
+  return f['paste'] === false && f['pasteboardHasText'] === true
 }
 
 export interface PasteDeps {
@@ -58,9 +74,10 @@ export interface PasteOptions {
 
 export interface PasteResult {
   /** `landed`: the field shows the paste. `unchecked`: nothing could show it, so it was not checked. `not-landed`: the
-   *  field was readable and did not show it. `unanswered`: the paste was watched and the app answered nothing after the
-   *  chord (and, when `gaveUpWaiting`, nothing before it either). */
-  outcome: 'landed' | 'unchecked' | 'not-landed' | 'unanswered'
+   *  field was readable and did not show it, or it refused paste after the chord with nothing readable. `unanswered`: the paste was watched and the app answered nothing after the
+   *  chord (and, when `gaveUpWaiting`, nothing before it either). `refused`: the field refuses paste, and the chord was
+   *  not sent. */
+  outcome: 'landed' | 'unchecked' | 'not-landed' | 'unanswered' | 'refused'
   /** The app never answered before the chord, after waiting for it. */
   gaveUpWaiting: boolean
 }
@@ -79,6 +96,8 @@ export async function pasteAndConfirm(deps: PasteDeps, opts: PasteOptions): Prom
   }
   // Not whether the loop ran: a first read queued behind others can itself outlast the wait.
   const gaveUpWaiting = opts.waitForApp && target.kind === 'silent'
+  // Before the chord, so nothing is typed: a refusal decided from an answer only, never from silence.
+  if (target.kind === 'refused') return { outcome: 'refused', gaveUpWaiting }
   deps.paste()
   // Watched: a field read before the chord, or an app that was waited for and stayed silent. The second is the case the
   // wait exists for, an app busy past it (measured once at 8 s, iOS 27.0), and answering done there unread was #1398
@@ -91,15 +110,21 @@ export async function pasteAndConfirm(deps: PasteDeps, opts: PasteOptions): Prom
   const until = deps.now() + PASTE_CONFIRM_MS
   let readable = false
   let answered = false
+  let sawRefusal = false
   for (;;) {
     const now = pasteTargetOf(await deps.read())
     // An app that left the front answered too: nothing can be read, so it is unchecked, as without a wait.
     if (now.kind !== 'silent') answered = true
-    if (now.kind === 'value') {
+    // A refusal after the chord is not `refused`: the chord was sent, and a field can refuse paste only once the paste
+    // filled it (pre-PR review). It is never left unchecked either, which answered done with nothing typed when an app
+    // busy past the wait answered only then: unchanged, it is `not-landed`, read first and never typed again.
+    if (now.kind === 'refused') sawRefusal = true
+    const value = now.kind === 'value' || now.kind === 'refused' ? now.value : undefined
+    if (value !== undefined) {
       readable = true
       // With no value from before the chord, a changed field cannot be told; the text in it can. An app that reformats
       // what is typed (a phone number) shows only as changed, so that is preferred whenever it can be asked.
-      if (before !== null ? now.value !== before : now.value.includes(opts.text)) return { outcome: 'landed', gaveUpWaiting }
+      if (before !== null ? value !== before : value.includes(opts.text)) return { outcome: 'landed', gaveUpWaiting }
     }
     if (deps.now() >= until) {
       // Silent the whole way is reported, not passed as done: measured twice in twelve trials on iOS 27.0, the app
@@ -108,7 +133,8 @@ export async function pasteAndConfirm(deps: PasteDeps, opts: PasteOptions): Prom
       // reported once, then not waited for (`waitForApp`).
       // A field that already held exactly the text shows nothing when a select-all paste replaces it with itself (a
       // capture replay's `replace` step), so unchanged there is not evidence the paste failed.
-      const outcome = readable ? (before === opts.text ? 'unchecked' : 'not-landed') : answered ? 'unchecked' : 'unanswered'
+      const outcome = readable ? (before === opts.text ? 'unchecked' : 'not-landed')
+        : sawRefusal ? 'not-landed' : answered ? 'unchecked' : 'unanswered'
       return { outcome, gaveUpWaiting }
     }
     await deps.sleep(CONFIRM_POLL_MS)

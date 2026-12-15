@@ -21,7 +21,7 @@ Whichever setup you choose, keep the relay on the same LAN as the Macs that run 
 | [Separate relay](#team-separate-relay-server) | Several Macs run devices, or the relay should run on an always-on Mac or Linux host | `tapflow relay start`, then `tapflow agent start` on each Mac |
 | [Relay in Docker](#relay-in-docker) | The relay should run in a container on a Linux server or NAS | `docker compose up -d` |
 
-Two limits matter when you choose: a rathole tunnel for teammates outside the office needs a relay host that is a Mac ([External access](/operate/external-access)), and the Docker image starts no tunnel or proxy, so you run one next to the container ([Deploy with Docker](/operate/docker#tunnel-or-proxy)). Any setup can serve the dashboard over [HTTPS](/operate/https) for a smoother stream.
+When you choose Docker, note that the Docker image starts no tunnel or proxy, so you run one next to the container ([Deploy with Docker](/operate/docker#tunnel-or-proxy)). Any setup can serve the dashboard over [HTTPS](/operate/https) for a smoother stream.
 
 ## Single Mac {#local-single-mac}
 

@@ -151,3 +151,64 @@ describe('pasteAndConfirm', () => {
     expect(r.outcome).toBe('landed')
   })
 })
+
+// F8: a field that refuses paste drops the chord (measured on iOS 26.5 with the UIKit sample's "Code" field), so the
+// observer's `paste: false` is read before it, and the chord is not sent.
+describe('a field that refuses paste', () => {
+  const opts = { waitForApp: true, settleMs: 100, text: '1234' }
+  const refusing = (extra: Record<string, unknown>, secureField = false): ObserverRead => ({
+    kind: 'answer', keyboard: null,
+    field: { identifier: 'code', placeholder: '', frame: FRAME, ...(secureField ? { type: 'secure' } : { value: '' }), ...extra },
+  })
+
+  it('reads as refused only with text on the pasteboard, and never from an observer without the fields', () => {
+    expect(pasteTargetOf(refusing({ paste: false, pasteboardHasText: true }))).toEqual({ kind: 'refused', value: '' })
+    expect(pasteTargetOf(refusing({ paste: false, pasteboardHasText: true }, true))).toEqual({ kind: 'refused' })
+    // UIKit answers no to paste with nothing on the pasteboard: the agent's text not yet seen by the app.
+    expect(pasteTargetOf(refusing({ paste: false, pasteboardHasText: false }))).toEqual({ kind: 'value', value: '' })
+    expect(pasteTargetOf(refusing({ paste: false }))).toEqual({ kind: 'value', value: '' })
+    expect(pasteTargetOf(refusing({ paste: true, pasteboardHasText: true }))).toEqual({ kind: 'value', value: '' })
+    expect(pasteTargetOf(refusing({ paste: 0, pasteboardHasText: 1 }))).toEqual({ kind: 'value', value: '' })
+    expect(pasteTargetOf(refusing({ paste: false, pasteboardHasText: 1 }))).toEqual({ kind: 'value', value: '' })
+  })
+
+  it('does not send the chord, and spends no confirm window', async () => {
+    const h = harness(() => refusing({ paste: false, pasteboardHasText: true }))
+    const r = await pasteAndConfirm(h.deps, opts)
+    expect(r).toEqual({ outcome: 'refused', gaveUpWaiting: false })
+    expect(h.pastes).toBe(0)
+    expect(h.t).toBe(0)
+  })
+
+  it('waits for a busy app, and decides from its answer', async () => {
+    const h = harness((t) => (t < 1_000 ? silent : refusing({ paste: false, pasteboardHasText: true })))
+    const r = await pasteAndConfirm(h.deps, opts)
+    expect(r).toEqual({ outcome: 'refused', gaveUpWaiting: false })
+    expect(h.pastes).toBe(0)
+  })
+
+  // Pre-PR review: an app busy past the wait answers after the chord; left unchecked, that was a done with nothing typed.
+  it('reports a refusal first seen after the chord as not landed, not unchecked: the chord was sent', async () => {
+    const h = harness((t, p) => (p === null ? silent : refusing({ paste: false, pasteboardHasText: true }, true)))
+    const r = await pasteAndConfirm(h.deps, opts)
+    expect(r).toEqual({ outcome: 'not-landed', gaveUpWaiting: true })
+    expect(h.pastes).toBe(1)
+  })
+
+  // A field that refuses paste once the paste filled it: the paste landed, and typing it again would type it twice.
+  it('reports a paste that filled a field which then refuses paste as landed', async () => {
+    const h = harness((t, p) => (p === null
+      ? refusing({ paste: true, pasteboardHasText: true })
+      : refusing({ paste: false, pasteboardHasText: true, value: '1234' })))
+    const r = await pasteAndConfirm(h.deps, opts)
+    expect(r).toEqual({ outcome: 'landed', gaveUpWaiting: false })
+    expect(h.pastes).toBe(1)
+  })
+
+  it('sends the chord as before when the pasteboard is not seen yet', async () => {
+    const h = harness((t, p) => refusing({ paste: false, pasteboardHasText: false, value: p !== null ? '1234' : '' }))
+    const r = await pasteAndConfirm(h.deps, opts)
+    expect(r).toEqual({ outcome: 'landed', gaveUpWaiting: false })
+    expect(h.pastes).toBe(1)
+  })
+})

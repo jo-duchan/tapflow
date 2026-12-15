@@ -928,6 +928,18 @@ describe('verifyFlow', () => {
     expect(onTouch.mock.calls).toEqual([[{ kind: 'tap', point: { x: 0.5, y: 0.5 } }]])
   })
 
+  // #1404: a captured `replace: true` reaches the agent, which selects in the app (a field that refuses select-all drops
+  // the key). The override dropped the second argument, so the text was added to what the field held.
+  it('passes inputText\'s replace on to the channel', async () => {
+    const typed: unknown[][] = []
+    const typing = { ...channel, typeText: async (...a: unknown[]) => { typed.push(a) } } as unknown as Channel
+    ran.drive = async (d) => { await d['inputText']!('1234', true) }
+    const lease = new PauseLease(tap)
+    await verifyFlow(tap, typing, lease, { name: 'f', steps: [] }, {}, () => {})
+    await lease.stop()
+    expect(typed).toEqual([['s1', '1234', true]])
+  })
+
   // A flow's pinch step draws its two fingers as a replay goes (it drew nothing). Mutation: drop the override.
   it('says where a pinch\'s two fingers go, for drawing on the device', async () => {
     const onTouch = vi.fn()

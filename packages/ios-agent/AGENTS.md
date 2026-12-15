@@ -24,7 +24,7 @@ It also takes **one** simulator off the network and puts it back (#607), which o
 
 - Assume macOS only. Throw a clear error on non-macOS environments.
 - Wrap all xcrun/simctl calls in dedicated functions so they can be swapped with mocks in tests.
-- Capture frames via SimulatorKit IOSurface and stream H.264 (default) or JPEG frames as WebSocket binary messages (≤30 fps).
+- Capture frames via SimulatorKit IOSurface and stream H.264 (default) or JPEG frames as WebSocket binary messages (capped near the stream fps: ~31 at the default 30).
 - `connect` only registers devices with the relay — it never boots one. Booting is on-demand via `device:boot` (dashboard / MCP). The `deviceFilter` option (CLI `--device`) narrows which devices are exposed to the relay (parity with android-agent), not a boot target.
 - **`device:ready` means the device is up, not that the boot was accepted.** `simctl boot` returns on
   *initiation* and the device reaches `Booted` seconds later — measured 7.6s on an iPhone 17 Pro / iOS 26.5 —
@@ -99,6 +99,66 @@ heavy layout) would paste the restored contents and the input would still answer
 guard, so a write that fails after the device took it is put back too, and a sentinel a `clipboard:read` gave up
 restoring is not put back.
 
+### Typing goes in from inside the app; the paste is the fallback (#1404)
+
+`input:type` first asks the app observer (below) to insert the text itself: `typeByInsert` (`IOSAgent.ts`),
+`AppObserver.insert`, `tfo_insert` (`app-observer.m`). Every hole the paste left had one cause, the pasteboard and ⌘V: a
+paste handled late is refused (#1398) and, the pasteboard being restored first, would paste the old contents; a field
+that refuses paste drops it (#1445); a select-all key such a field drops too; a secret sits on the pasteboard while it
+is typed. Measured on iOS 26.5 before building it (both samples): `insertText:` fires UIKit's `editingChanged` and
+`textDidChange` and updates a SwiftUI binding, applies no smart quotes or dashes, and **skips the delegate's
+`shouldChangeCharactersIn`** — a delegate length limit let eight characters into a four-character field.
+
+- **As a paste does**: `replace` selects the whole text in the app,
+  and the delegate is asked with the selection and the whole text before anything changes — iOS 26's plural
+  `shouldChangeCharactersInRanges:` first (a delegate written against it may implement only that one), then the
+  singular. A delegate that says no and leaves the field unchanged is the app's refusal, `input-rejected` (product,
+  never typed another way); one that says no and changed the field put the text in itself (a formatter), which counts.
+- **Confirmed where it happened**: the field's text against what the selection replacement predicts (`exact`), or
+  changed at all or a `textDidChange` during the call (`changed`: an app that reformats, or clears on submit), or
+  neither (`unchanged` → `unconfirmed`). Never the value or the text in the answer; a secure field is compared in the app.
+- **After the keys' text, and told to the keyboard**: a key reaches `sendEvent:` first and becomes text later, in the
+  keyboard's task queue (`UIKeyboardImpl.activeInstance.taskQueue`, private), so the marker's inserts are queued behind
+  it (`tfo_after_keys`); with no such queue (another iOS) they answer `unsupported` and are pasted, which the same queue
+  orders. The change is wrapped in the field's `inputDelegate` `selection/textWillChange:` and `…DidChange:`, as a
+  paste's is: a Korean keyboard keeps its composition outside the field's marked text and replaced the character before
+  the caret with the next letter. Measured on iOS 26.5 with a Korean hardware layout, `KeyA KeyB`, `x`, `KeyC`: applied
+  at the marker, `x뮻`; behind the queue without telling the keyboard, `뮤뮻`; both, `뮤xㅊ`, as the paste gives. A
+  field with marked text (a composition the field does show) is still pasted to.
+- **When it is used**: an app known, and a read that answers with `insert: 1` (an observer injected at an earlier boot
+  does not, and is pasted to) — or a read the app is too busy to answer, when this agent launched that app on a device
+  it armed and prepared at this boot and the pid its launch returned wrote `started.<pid>` naming the bundle from the
+  observer's constructor (`insertHooked`, `AppObserver.startedIn`), which is #1398's busy first focus; the app applies
+  it when its main thread is free. The pid file, not the launch alone: a launch with no arguments only brings forward a
+  process already running, and one started before the app was named (opened from the home screen) has no observer,
+  so it would wait out the insert and fail where the paste worked (CodeRabbit, #1452). An app launched before the arm, or on a device shut down and booted again outside tapflow (the
+  arm's environment goes with the shutdown), is pasted to. A request that could not be written, or whose marker could
+  not be sent, reached nothing and is pasted at once. The field must be a UIKit text class as first responder whose class does not
+  implement `paste:` in the app's own bundle. A read that finds no focus is asked again for up to 1 s: a tap's focus can trail its ack (the
+  sample's No menu field read no focus at once and itself 100 ms later). Still none after it, the type fails at once
+  with nothing typed: with no first responder the marker key is not delivered (iOS 27.0, a tap that missed its field),
+  and the paste answered done there with nothing typed. Anything else answers `unsupported` at once
+  and is pasted in the same request.
+- **In order with keys, by a marker key**: the request file is not applied when it appears. The agent sends a marker
+  key after writing it (F20, `INSERT_MARKER_USAGE`), and the observer applies the request when that key reaches the
+  app's `sendEvent:` and swallows it. Keys travel the HID channel in order and a file does not: before the marker, a
+  flow's select-all sent just before `replace` was handled after the insert and selected what it typed (`99`, replace
+  `1234`, then `5` gave `5`; with the marker, `12345`). A hardware key's event reads type 4 there, not
+  `UIEventTypePresses` (3), so it is recognised by its presses (iOS 26.5); only presses that changed count, and the
+  event is passed on when another key changed with it. A marker applies only requests written before it went down:
+  one that arrives late (an app busy past the agent's wait) would otherwise type the next request into the old field.
+  The soft keyboard is hidden first, as for the paste: a key sent while it is up can be dropped.
+- **At most once**: the request `insert.<bundle>.<nonce>` is claimed by renaming it to `claimed.<bundle>.<nonce>`
+  before anything is done, on the main queue; given up on after `INSERT_ANSWER_MS` (8 s), the agent unlinks the
+  request name. Only one of the two can succeed: taken back is "nothing typed", claimed is "may still land", and
+  **neither is followed by a paste** (the paste's own windows after it would overrun the clients' 15 s). A request older
+  than 10 s, or than the app's process, is never claimed (a crashed agent's would otherwise be typed at the next
+  marker); requests are never swept with answers, and are swept after 30 s when an agent left one behind — they hold
+  the text.
+- **The text on disk**: 0600 in the 0700 directory, from the write until the claim (milliseconds when the app is idle),
+  unlinked by the app right after reading. The paste it replaces left the same text on the device pasteboard, where any
+  app could read it.
+
 ### Typing checks the field, because iOS 27 refuses a late paste (#1398)
 
 On iOS 27 the first `input:type` after an app launched answered done with the field empty, 6 of 6 cold trials (Mac
@@ -123,7 +183,23 @@ check is what makes typing correct; the wait only makes it succeed more often:**
   the text reads as landed. An app silent after the chord fails too, whether or not it answered before it (twice in
   twelve trials the app stayed busy that long and the field was empty). A field that already held exactly the text is
   left unchecked when it does not change: a capture replay's `replace` selects all and pastes, so a paste that landed
-  changes nothing there. A secure field, no focus, or an app not in front is left unchecked and answers done.
+  changes nothing there. A secure field, no focus, or an app not in front is left unchecked and answers done, unless the field refuses paste
+  (below).
+- **A field that refuses paste gets no chord** (F8). One whose `canPerformAction(paste:)` is false drops the ⌘V
+  (measured on iOS 26.5 with the UIKit sample's Code and No menu fields: the field stayed empty, and before this the
+  type failed as unconfirmed, "it may still land", or passed unread). The observer answers `paste` and
+  `pasteboardHasText` for a UIKit text field, secure ones included, and a read before the chord with `paste: false` and
+  `pasteboardHasText: true` is answered `reason: 'field-refused'` (`PasteRefusedError`) without sending it. Both are
+  needed: UIKit also says no to paste with nothing on the pasteboard, which is the agent's text not yet seen by the app,
+  and an observer older than the fields sends neither. Decided from an answer before the chord only, never from silence; a refusal read after it (an app busy past the
+  wait, or a field that refuses paste once filled) is `not-landed`, since the chord was sent. flow-runner then
+  types a text of digits one key at a time. Asked on every field read, not only a paste's: the request is two lines,
+  and a third would go unanswered by the observer in a device booted before it (the dylib is injected at boot).
+- **The observer finds the focused field even when it refuses every action.** It asks UIKit for the first responder by
+  sending an action to nil, and UIKit passes over a responder that says no to the action, so a field that refuses all
+  of them (React Native's `contextMenuHidden`) was missed for its superview: the read named no field and a type into it
+  answered done with the field empty. When that finds no text field, the key window's views are searched for the first
+  responder (`isFirstResponder`, up to 5,000 views).
 - **The chord is sent once.** A paste handled late still lands (2.6 s after the chord, measured), so a second chord
   could type the text twice. What to do after "could not confirm" is the caller's: the MCP server's instructions say to
   read before repeating.
@@ -382,10 +458,7 @@ and indeed changes nothing; and killing it mid-gesture leaves `isReady()` true �
 genuinely up — while the terminal frame is still refused, after which a fresh gesture works, so no
 touch is left held.
 
-Compile (output to `bin/`):
-```bash
-cd packages/ios-agent && swiftc src/touch-helper.swift -o bin/touch-helper
-```
+Build: `pnpm --filter @tapflowio/ios-agent build:swift-helpers touch-helper` (see "The committed Swift helpers" below).
 
 ---
 
@@ -395,7 +468,7 @@ cd packages/ios-agent && swiftc src/touch-helper.swift -o bin/touch-helper
 screencapture-helper <fps> <udid|booted> [jpeg|h264] [--panel <w>x<h>]
 ```
 
-Reads the `com.apple.framebuffer.display` port directly via SimulatorKit IOSurface callbacks. The 3rd arg picks the codec (default `jpeg`); `h264` uses VideoToolbox (`VTCompressionSession`, baseline, B-frames off, periodic IDR, BT.709).
+Reads the `com.apple.framebuffer.display` port directly via SimulatorKit IOSurface callbacks. `fps` must be above 0 and at most 240 (the send interval is 1/fps less 1 ms). The 3rd arg picks the codec (default `jpeg`); `h264` uses VideoToolbox (`VTCompressionSession`, baseline, B-frames off, periodic IDR, BT.709), with low-latency rate control at native size only (`maxSize == 0`, #1444): it took 5–7 ms off a tap's answer there and nothing at the 1280 tier. Its stream uses long-term references and declares reorder=0 itself; the measurements and the decoder checks are beside `createH264Session`.
 
 Output framing (length-prefixed):
 - **jpeg**: `[4-byte BE len][JPEG bytes] ...`
@@ -414,13 +487,9 @@ When the Swift binary interface changes, **always update both locations simultan
 1. `src/screencapture-helper.swift` — argument parsing changes
 2. `src/ScreenCaptureStreamer.ts` — `args` array + frame parsing
 
-Requires a TypeScript dist rebuild after compilation:
-```bash
-cd packages/ios-agent
-swiftc src/screencapture-helper.swift -O -o bin/screencapture-helper \
-  -framework CoreVideo -framework ImageIO -framework VideoToolbox -framework CoreMedia -framework Metal
-pnpm build
-```
+Build: `pnpm --filter @tapflowio/ios-agent build:swift-helpers screencapture-helper` (see "The committed Swift
+helpers" below). In a checkout the agent runs a build of the edited source by itself, so a change can be tried
+before `bin/` is rebuilt.
 
 ---
 
@@ -457,7 +526,8 @@ cd packages/ios-agent/xctest-runner && xcodegen generate
 `ui:field:request` from **inside the app under test**, with no accessibility client: UIKit's keyboard notifications
 for the soft keyboard's frame, the responder chain for the focused field. `src/AppObserver.ts` is the host side. The
 XCUITest runner answered these before, and an attached runner made the app lag (see the runner's lifecycle above). The
-observer answers in the runner's own shapes, so `toKeyboardState` and `toFocusedField` read both.
+observer answers in the runner's own shapes, so `toKeyboardState` and `toFocusedField` read both. It also types on request
+(`insert.*` files), as "Typing goes in from inside the app" above describes: the one place it writes into the app.
 
 - **It rides on the network layer's injection, not its target.** `DYLD_INSERT_LIBRARIES` is set at every boot by
   `SimulatorNetwork.arm()` (with or without the host system extension), so the code is in every process; it activates
@@ -660,12 +730,7 @@ No macOS Accessibility permission required.
 - `show`: `setHardwareKeyboardEnabled(false)` — disconnects the hardware keyboard → software keyboard appears on text field focus
 - `hide`: `setHardwareKeyboardEnabled(true)` — connects the hardware keyboard → software keyboard hides immediately
 
-Compile (output to `bin/`):
-```bash
-swiftc packages/ios-agent/src/keyboard-helper.swift \
-  -o packages/ios-agent/bin/keyboard-helper \
-  -sdk "$(xcrun --show-sdk-path --sdk macosx)"
-```
+Build: `pnpm --filter @tapflowio/ios-agent build:swift-helpers keyboard-helper` (see "The committed Swift helpers" below).
 
 ---
 
@@ -686,30 +751,79 @@ for the physical model; anything else that maps this helper onto a physical orie
 
 Unlike the legacy `osascript` approach (bringing Simulator.app to the foreground and pressing Cmd+Arrow), this sets the absolute orientation directly, so it works regardless of the current state.
 
-Compile (output to `bin/`):
-```bash
-swiftc packages/ios-agent/src/rotation-helper.swift \
-  -o packages/ios-agent/bin/rotation-helper \
-  -sdk "$(xcrun --show-sdk-path --sdk macosx)"
-```
+Build: `pnpm --filter @tapflowio/ios-agent build:swift-helpers rotation-helper` (see "The committed Swift helpers" below).
 
 ---
 
-### IOSurface capture — timer-driven strategy
+### The committed Swift helpers
 
-IOSurface callbacks alone do not deliver frames when the screen is static, so a `DispatchSourceTimer` on
-`captureQueue` emits at the stream's fps and reads `latestSurface` each tick (`screencapture-helper.swift`).
+`touch-helper`, `keyboard-helper`, `rotation-helper` and `screencapture-helper` are committed to `bin/` and npm
+ships them as they are; the published package has no Swift source. **After changing one's `.swift`, rebuild and
+commit the binary**: `build-swift-helpers.sh` (`pnpm --filter @tapflowio/ios-agent build:swift-helpers [name ...]`,
+all four with no name) builds with each helper's flags, which live only there, and re-records
+`swift-helpers-shipped.json`. `scripts/__tests__/swiftHelpersArtifactFresh.test.mjs` fails when a source or the
+script moved and the binary did not, the same guard as `guest-helper`'s and the network hook's. The script is a
+source of all four, so changing a flag means rebuilding all four.
 
-**Do not look the surface up in the frame callback.** The frame callback fires for every frame the simulator draws
-(60 a second or more while anything moves), and walking the descriptors there cost ~3 points of a core while a video
-played (callbacks alone 4.0%, callbacks that return at once 0.7%, measured). The answer does not change: the simulator
-draws each panel into one surface in place, and four rotations and an appearance change left the same surface id and
-size, with one surfaces-changed callback at registration (iOS 26). So `updateLatestSurface` runs on the
-surfaces-changed callback, on a `panel` selection, and once a second from the timer as a fallback for a runtime that
-swaps a surface without saying so. The frame callback only feeds capture-wait, and only under
-`TAPFLOW_STREAM_METRICS=1`.
+- **Built from relative paths, in `packages/ios-agent`.** The bytes depend on the source path and the output's
+  basename (swiftc names the module after it): built from an absolute path, the same source gave a
+  screencapture-helper differing in 81 bytes. The script's output for the other three matched the committed
+  binaries byte for byte when it was introduced.
+- **`ScreenCaptureStreamer` never writes `bin/`.** In a checkout it runs the shipped binary while the sources hash
+  to what the record holds, and otherwise builds the edited source with the script into `.build/swift-helpers/<hash>/`
+  (gitignored), once per change. It used to compare mtimes and compile over `bin/`, which a checkout's mtimes
+  decided either way and which left the committed binary rewritten by whatever toolchain ran the agent. The other
+  three are not built at run time.
 
-The helper is compiled with `-O` (`ScreenCaptureStreamer.ts`); unoptimised it cost ~2 points of a core more.
+---
+
+### IOSurface capture — frame-callback sends, timer keeps alive
+
+A changed frame is sent from the simulator's frame callback as soon as it is drawn, rate-limited to the stream's fps;
+a change inside the interval goes out at the interval's end through a one-shot deadline. A `DispatchSourceTimer` on
+`captureQueue` still runs at the fps, because IOSurface callbacks do not come while the screen is static: it sends
+keep-alive, does the once-a-second surface walk and boot check, and sends anything the deadline missed
+(`screencapture-helper.swift`, `trySend`).
+
+**Why** (#195): with the timer alone, a change on a still screen — a tap's response — waited 0–33 ms for the next
+tick, mean ~15 ms. Measured with `scripts/ios-tap-to-frame.mjs` (procedure in
+[`contributing/measurement.md`](../../contributing/measurement.md#tap-to-frame-ios)), sending from the callback took
+7–9 ms off a tap's answer (back button −9.2, a row −7.4; block intervals 4.6–13.9 and 2.9–12.2 ms, ~103 samples
+each, iOS 26.5), not the full 15 ms: the simulator sometimes draws a change with no frame callback and calls back on the next
+draw. The hardware encoder's own 14–23 ms at native size was then the larger share; low-latency rate control (see the helper interface below) took 5–7 ms more off it.
+Cost, measured the same night as three AB pairs of 60 s each with metrics off: helper CPU while scrolling 5.4–8.5%
+before and 6.0–9.0% after (paired differences −2.0 to +0.5 points, inside the noise), 0.3–0.6% on a still screen
+either way; 30.0 → 30.8 fps under continuous motion, the ~31 cap below, with ~3% more bandwidth. Tear-guard retries,
+from the tap-to-frame runs' metrics (6000–8100 frames an arm, two runs), 6.0–8.0% of frames before and 6.8–9.3% after,
+`exhausted` 0 in all: a copy right after a draw races less (6 in 2794), one at the interval's end a little more.
+
+Rules that hold it together, each from the design review or a measurement:
+
+- **Every encode goes through `trySend`**, the frame callback, the deadline, the tick, a forced keyframe and a panel
+  switch alike, so no path sends two frames inside one interval. The interval is measured from `lastEncodeNs`, which
+  nothing resets; a panel switch resets only static-skip (`lastSeed`) and keep-alive (`lastSentNs`). The interval is
+  1 ms short of 1/fps (cap ~31 fps at 30): draws land on a ~16.7 ms grid, and an exact comparison refused a draw
+  33.2 ms after the last send and made it wait a whole draw.
+- **The deadline is one reused one-shot timer**, rescheduled, never `asyncAfter`, which cannot be cancelled. Its
+  handler re-judges from scratch, and the tick re-judges too, so a deadline that never fires costs a tick, not a frame.
+  A design that let the 30 fps tick collect changes inside the interval was rejected: a send from the callback moves
+  the last-send time off the tick grid, and the ticks then alternate 33 and 66 ms under continuous motion.
+- **Both callbacks are dispatched onto `captureQueue` in the order they come**, so a frame drawn after the surfaces
+  changed is sent from the new surface, never ahead of the walk to it. No assumption is made about which thread the
+  simulator calls them on.
+- **Do not look the surface up in the frame callback.** It fires for every frame drawn (60 a second or more while
+  anything moves), and walking the descriptors there cost ~3 points of a core while a video played (callbacks alone
+  4.0%, callbacks that return at once 0.7%, measured). The answer does not change: the simulator draws each panel into
+  one surface in place, and four rotations and an appearance change left the same surface id and size, with one
+  surfaces-changed callback at registration (iOS 26). So `updateLatestSurface` runs on the surfaces-changed callback,
+  on a `panel` selection, and once a second from the timer; the frame callback reads only the known surface's seed.
+- **`encodeH264` waits for the previous frame before reusing its buffers** (`VTCompressionSessionCompleteFrames`).
+  The encoder retains the buffer it was handed but does not stop the next copy writing into it; at a 33 ms gap the
+  wait returns at once. And it reports failure, so a frame is marked sent only once it was.
+- **Static-skip compares against the generation the copy holds** (`lastCopiedSeed`), not the seed read before it,
+  unless the copy ran out of retries: then its seed was read after copying and the screen is left marked changed.
+
+The helper is compiled with `-O` (`build-swift-helpers.sh`); unoptimised it cost ~2 points of a core more.
 
 ---
 
@@ -727,9 +841,9 @@ or no Metal) is memcpy'd, frame by frame; the helper logs each reason once.
 
 **Why** (not obvious from the code):
 - The simulator draws into a **single IOSurface in place** (the static-skip seed relies on that),
-  asynchronously to our 30fps timer. Reading it mid-draw bakes a **horizontal tear** — top = old
+  asynchronously to our capture. Reading it mid-draw bakes a **horizontal tear** — top = old
   frame, bottom = new — into the encoded frame. It shows on **every tier and decoder** (native:
-  VTEncode reads the surface directly; downscale: vImage reads it) and recovers on the next frame,
+  VTEncode reads the surface directly; downscale: the scaler reads it) and recovers on the next frame,
   so it reads as "intermittent scroll tearing." Measured during heavy scroll: **~40% of frames
   raced** a write; all resolved within the retry budget.
 - `IOSurfaceLock(.readOnly)` (and `CVPixelBufferLockBaseAddress`, which calls it) is **cooperative**
@@ -739,10 +853,13 @@ or no Metal) is memcpy'd, frame by frame; the helper logs each reason once.
 - This is distinct from the relay/agent **keyframe-aware backpressure** fix (orphan P-frames under
   drop): that is a transport-drop artifact; this is a source-pixel tear. Both can look like scroll
   tearing; they need separate fixes.
-- Reuse safety: downscale reads the snapshot synchronously (vImage) before the next tick; native hands it to VTEncode, and a hardware encode of one frame is expected to be far shorter than the 33 ms
-  frame interval, so the in-flight encode does not overlap the next copy (an expectation, not a measurement of the
-  encode on its own). `TAPFLOW_STREAM_METRICS=1` logs the retry/exhausted counts
-  (and the per-frame `capture-wait` poll gap) — formats and the full instrumentation surface are in
+- Reuse safety: downscale reads the snapshot before the next send — VideoToolbox's pixel transfer has written its
+  destination when it returns (no API says otherwise and `frameScale.test.ts` checks it), vImage is synchronous;
+  native hands it to VTEncode,
+  which takes 14–23 ms to return a frame at native size (measured, iOS 26.5), and `encodeH264` waits for the previous
+  frame to finish before the next copy (`VTCompressionSessionCompleteFrames`), so the copy never rewrites pixels the
+  encoder is still reading. `TAPFLOW_STREAM_METRICS=1` logs the retry/exhausted counts
+  (and `capture-wait`, how long a change waits to be encoded) — formats and the full instrumentation surface are in
   [`contributing/measurement.md`](../../contributing/measurement.md).
 
 ---

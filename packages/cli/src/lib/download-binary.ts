@@ -8,29 +8,40 @@ export const RATHOLE_VERSION = 'v0.5.0'
 
 const CACHE_DIR = path.join(os.homedir(), '.tapflow', 'bin')
 
-type Platform = 'darwin' | 'linux'
+export type RatholePlatform = 'darwin' | 'linux'
+export type RatholeArch = 'x64' | 'arm64'
 
-function normalizeArch(arch: string): string {
-  if (arch === 'arm64' || arch === 'aarch64') return 'arm64'
-  return 'x64'
+export function resolveRatholeTarget(platform: string, arch: string): { platform: RatholePlatform; arch: RatholeArch } {
+  if (platform !== 'darwin' && platform !== 'linux') {
+    throw new Error(`rathole tunnel is only supported on macOS and Linux (got "${platform}")`)
+  }
+  if (arch === 'arm64' || arch === 'aarch64') {
+    return { platform, arch: 'arm64' }
+  }
+  if (arch === 'x64' || arch === 'x86_64' || arch === 'amd64') {
+    return { platform, arch: 'x64' }
+  }
+  throw new Error(`Unsupported architecture "${arch}" for rathole on ${platform} (supported: x64/x86_64, arm64/aarch64)`)
 }
 
-export function cachedBinaryPath(platform: Platform, arch: string): string {
-  const a = platform === 'linux'
-    ? (arch === 'arm64' || arch === 'aarch64' ? 'aarch64' : 'x86_64')
-    : normalizeArch(arch)
-  return path.join(CACHE_DIR, `rathole-${platform}-${a}`)
+export function cachedBinaryPath(platform: string, arch: string): string {
+  const target = resolveRatholeTarget(platform, arch)
+  const a = target.platform === 'linux'
+    ? (target.arch === 'arm64' ? 'aarch64' : 'x86_64')
+    : target.arch
+  return path.join(CACHE_DIR, `rathole-${target.platform}-${a}`)
 }
 
-function releaseUrl(platform: Platform, arch: string): string {
+export function releaseUrl(platform: string, arch: string): string {
+  const target = resolveRatholeTarget(platform, arch)
   const base = `https://github.com/rathole-org/rathole/releases/download/${RATHOLE_VERSION}`
-  if (platform === 'darwin') {
-    // v0.5.0 기준 aarch64-apple-darwin 없음 — x86_64로 통일 (Rosetta 2 실행)
+  if (target.platform === 'darwin') {
+    // v0.5.0 has no aarch64-apple-darwin build — use x86_64 on Apple silicon via Rosetta 2.
     return `${base}/rathole-x86_64-apple-darwin.zip`
   }
-  const a = arch === 'arm64' || arch === 'aarch64' ? 'aarch64' : 'x86_64'
-  // aarch64는 musl, x86_64는 gnu
-  const suffix = a === 'aarch64' ? 'unknown-linux-musl' : 'unknown-linux-gnu'
+  // rathole v0.5.0 ships gnu for Linux x86_64 and musl for Linux aarch64.
+  const a = target.arch === 'arm64' ? 'aarch64' : 'x86_64'
+  const suffix = target.arch === 'arm64' ? 'unknown-linux-musl' : 'unknown-linux-gnu'
   return `${base}/rathole-${a}-${suffix}.zip`
 }
 
@@ -79,8 +90,20 @@ export function extractZip(zipPath: string, outPath: string): Promise<string> {
     fs.mkdirSync(outDir, { recursive: true })
     const proc = spawn('unzip', ['-o', '-j', zipPath, 'rathole', '-d', outDir])
     let stderr = ''
+    let settled = false
     proc.stderr?.on('data', (d: Buffer) => { stderr += d.toString() })
+    proc.on('error', (err: NodeJS.ErrnoException) => {
+      if (settled) return
+      settled = true
+      reject(
+        err.code === 'ENOENT'
+          ? new Error('unzip is required to extract rathole (install unzip and retry)')
+          : err,
+      )
+    })
     proc.on('exit', (code) => {
+      if (settled) return
+      settled = true
       if (code !== 0) {
         reject(new Error(`unzip failed (code ${code}): ${stderr}`))
         return
@@ -96,7 +119,7 @@ export function extractZip(zipPath: string, outPath: string): Promise<string> {
   })
 }
 
-export async function downloadBinary(platform: Platform, arch: string): Promise<string> {
+export async function downloadBinary(platform: string, arch: string): Promise<string> {
   const dest = cachedBinaryPath(platform, arch)
   if (fs.existsSync(dest)) return dest
 

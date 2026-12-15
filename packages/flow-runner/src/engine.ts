@@ -1,7 +1,7 @@
 import type { UIElement } from '@tapflowio/agent-core'
 import type { ChromePayload, LaunchApplied, LaunchOptions, ReachResult } from '@tapflowio/protocol'
 import { EXPECTING_STEPS, type Flow, type KeyModifier, type Selector, type Step, type ScrollDirection, type Viewport } from './schema.js'
-import { describeAnchor, effectPending, EffectWatch, judgeEffect, type StepExpect } from './effect.js'
+import { describeAnchor, effectPending, EffectWatch, judgeEffect, unmetAnchors, type EffectVerdict, type StepExpect } from './effect.js'
 import { matchSelector } from './selector.js'
 import { exactUntil, selectorFor, suggestSelectors, type SelectorSuggestion } from './suggest.js'
 import { DeviceLacksError, EnvironmentStepError, isEnvironmentStepFailure, markEnvironmentFailure, TransientQueryError } from './errors.js'
@@ -31,7 +31,8 @@ export interface FlowDriver {
   /** `holdMs`: the finger stays at `to` before it lifts, so the content stops there instead of gliding on (a drag).
    *  A driver that ignores it swipes as before. */
   swipe(from: [number, number], to: [number, number], durationMs: number, holdMs?: number): Promise<void>
-  inputText(text: string): Promise<void>
+  /** `replace`: the step replaces what the field holds; the engine has already sent its select-all (#1404). */
+  inputText(text: string, replace?: boolean): Promise<void>
   /** `modifiers` are held while the key is pressed; absent for a plain press. */
   pressKey(code: string, modifiers?: KeyModifier[]): Promise<void>
   openUrl(url: string): Promise<void>
@@ -137,7 +138,20 @@ export interface StepResult {
   /** With `observeEffects`, on a touch step: what the touch was seen to do, `null` when nothing that may be an anchor
    *  changed. Absent when the screen could not be read around it. */
   observed?: StepExpect | null
+  /** On a step that failed on its `expect` (#1148): which anchors, and why, for a page to name them and say what to
+   *  remove from the flow. Absent on any other failure, an environment one included. */
+  anchorFailure?: AnchorFailure
 }
+
+/**
+ * Why a step failed on its `expect`. `not-shown`: by the timeout the last screen read still lacked `missing` — every
+ * anchor that did not appear and every one that did not go, not only the first the message names. `already`: the
+ * screen before the touch looked as the touch leaves it, so the start is wrong rather than an anchor. `expect` is the
+ * step's whole, so a page can tell when removing what failed would leave an empty list, which does not load.
+ */
+export type AnchorFailure =
+  | { reason: 'not-shown'; missing: StepExpect; expect: StepExpect }
+  | { reason: 'already'; expect: StepExpect }
 
 /** What a step that touches learned about its touch, for its `StepResult`. */
 interface StepReport {
@@ -326,6 +340,7 @@ export { matchSelector } from './selector.js'
 
 class StepFailure extends Error {
   suggestions?: SelectorSuggestion[]
+  anchorFailure?: AnchorFailure
 }
 
 // Query the tree, surfacing a transient failure (foreground race, idle timeout, agent/network blip)
@@ -595,24 +610,38 @@ async function confirmEffect(driver: FlowDriver, expect: StepExpect, report: Ste
       ...(expect.appear ?? []).map((a) => `${describeAnchor(a)} was showing`),
       ...(expect.gone ?? []).map((a) => `${describeAnchor(a)} was gone`),
     ]
-    throw new StepFailure(`the screen already looked as this touch leaves it (${already.join(', ')}), so nothing shows the touch did anything — the screen before it is not the one the flow was made on`)
+    const failure = new StepFailure(`the screen already looked as this touch leaves it (${already.join(', ')}), so nothing shows the touch did anything — the screen before it is not the one the flow was made on`)
+    failure.anchorFailure = { reason: 'already', expect }
+    throw failure
   }
   const deadline = Date.now() + timeoutMs
-  let verdict = judgeEffect(expect, [])
+  let last: { tree: UIElement[]; verdict: Exclude<EffectVerdict, { met: true }> } | undefined
+  let lastError: TransientQueryError | undefined
   for (;;) {
     const q = await queryOrRetry(driver, deadline)
     if ('tree' in q) {
-      verdict = judgeEffect(expect, q.tree)
+      const verdict = judgeEffect(expect, q.tree)
       if (verdict.met) {
         report.effect = 'confirmed'
         return
       }
+      last = { tree: q.tree, verdict }
+    } else {
+      lastError = latestError(lastError, q.transient)
     }
     if (Date.now() >= deadline) break
     await delay(Math.min(pollIntervalMs, Math.max(0, deadline - Date.now())))
   }
-  if (verdict.met) return
-  throw new StepFailure(`the touch was sent, but ${describeAnchor(verdict.missing)} ${verdict.kind === 'appear' ? 'did not appear' : 'did not go away'} within ${timeoutMs / 1000}s, as it did when the flow was made`)
+  // No screen read means nothing was judged: an appear would fail as the product's and a gone-only expect pass against an
+  // empty screen (review of #1148). Neither is what the touch did.
+  if (!last) {
+    delete report.effect
+    throw new EnvironmentStepError(withLastError(`the touch was sent, but the screen could not be read within ${timeoutMs / 1000}s to check what it did`, lastError), { cause: lastError })
+  }
+  const { verdict } = last
+  const failure = new StepFailure(`the touch was sent, but ${describeAnchor(verdict.missing)} ${verdict.kind === 'appear' ? 'did not appear' : 'did not go away'} within ${timeoutMs / 1000}s, as it did when the flow was made`)
+  failure.anchorFailure = { reason: 'not-shown', missing: unmetAnchors(expect, last.tree), expect }
+  throw failure
 }
 
 /** How long after the screen settles a touch's effect is read again: what is gone by then was not its effect. */
@@ -1090,7 +1119,7 @@ async function executeStep(
       // Selected first, so the text takes the field's place: pasting over a selection replaces it, and a Backspace is
       // not needed — one in an empty chip or code field deletes a chip or moves focus back (#1135).
       if (step.replace) await selectAll(driver)
-      return driver.inputText(step.text)
+      return typeOrKeys(driver, step.text, false, step.replace === true)
     case 'inputSecret': {
       const value = secretValue(secrets, step.name)
       // Checked before the run; this is for a caller that ran a flow without going through `runFlow`'s check.
@@ -1098,7 +1127,7 @@ async function executeStep(
       // Outside the guard below: the select-all names no text, and its refusal says what the device lacks.
       if (step.replace) await selectAll(driver)
       try {
-        return await driver.inputText(value)
+        return await typeOrKeys(driver, value, true, step.replace === true)
       } catch (e) {
         // A driver's failure may quote what it typed (adb's did, in argv): said again here with the name only, and
         // classified as the original was. What the relay said about the session is kept: those messages are built by
@@ -1106,7 +1135,9 @@ async function executeStep(
         // Unconfirmed: by name only, since its message carries the agent's prose.
         const cause = e instanceof InputRefusedError ? ` (${e.reason})`
           : e instanceof InputUnconfirmedError ? ' (not confirmed; it may still have landed)'
-          : SESSION_FAILURES.some((C) => e instanceof C) ? `: ${(e as Error).message}` : ''
+          : SESSION_FAILURES.some((C) => e instanceof C) ? `: ${(e as Error).message}`
+          // Built without a character of the value, so it is said (`typeOrKeys`).
+          : e instanceof FieldRefusedTypingError ? `: ${e.message}` : ''
         const failure = new Error(`typing the secret ${step.name} failed${cause}`)
         throw isEnvironmentStepFailure(e) ? markEnvironmentFailure(failure) : failure
       }
@@ -1183,6 +1214,51 @@ export function refusedFlow(flow: Flow, index: number, message: string, options:
     failureMessage: `${failed}: ${message}`,
     failureKind: 'environment',
     ...(options.beforeRun ? { failedBeforeRun: true as const } : {}),
+  }
+}
+
+/** Said when a field refuses paste and the text holds a character that is not a digit. Product: the app refuses it. */
+export const FIELD_REFUSED_NOT_DIGITS = 'the focused field refuses pasted text, and only digits are typed one key at a time'
+
+/** Said when a field refuses paste and the step replaces what it holds: keys cannot be trusted to replace it. */
+export const FIELD_REFUSED_REPLACE = 'the focused field refuses pasted text, and what it holds cannot be replaced one key at a time'
+
+/** A failure of typing into a field that refuses paste whose message carries no character typed: a secret's says it. */
+class FieldRefusedTypingError extends Error {}
+
+/**
+ * Type `text`, and when the field refuses paste (`field-refused`: iOS did not send its chord, so nothing landed), type it
+ * again as keys, one per character (F8). Only digits: a key is a physical position, and a letter comes out as the
+ * device's input method and layout make it (a Korean one typed `a ㅁ a ㅁ`, #1134), while a digit comes out as itself
+ * under both a Korean and an English layout. Not confirmed afterwards; a later step checks the field. A key that fails
+ * part way leaves the digits before it typed. For a secret, no key code reaches the message: a session failure names its
+ * request (`pressKey Digit7 failed: ...`), and that is one character of it.
+ */
+async function typeOrKeys(driver: FlowDriver, text: string, secret: boolean, replace: boolean): Promise<void> {
+  try {
+    await driver.inputText(text, replace)
+    return
+  } catch (e) {
+    if (!(e instanceof InputRefusedError && e.reason === 'field-refused')) throw e
+    // Not over a selection: keys after ⌘A appended to what the field held (`991234` on the UIKit sample's No menu field,
+    // which drops ⌘A too, and `91234` on its Code field, iOS 26.5), and the step passed. Failed until the field can be read.
+    if (replace) throw new FieldRefusedTypingError(FIELD_REFUSED_REPLACE, { cause: e })
+    if (!/^[0-9]+$/.test(text)) {
+      throw new FieldRefusedTypingError(secret ? FIELD_REFUSED_NOT_DIGITS : `${FIELD_REFUSED_NOT_DIGITS}: this text has other characters`, { cause: e })
+    }
+  }
+  for (const digit of text) {
+    try {
+      await driver.pressKey(`Digit${digit}`)
+    } catch (e) {
+      if (!secret) throw e
+      // What the relay said about the session is kept (CodeRabbit on #1445), with the key it names taken out: a session
+      // failure names its request (`pressKey Digit3 failed: ...`). Not as `cause`, which still holds the key.
+      const said = SESSION_FAILURES.some((C) => e instanceof C)
+        ? `: ${(e as Error).message.replace(/pressKey \S+/g, 'a key press').replace(/\bDigit[0-9]\b/g, 'a key')}` : ''
+      const failure = new FieldRefusedTypingError(`the focused field refuses pasted text, and typing it one key at a time failed${said}`)
+      throw isEnvironmentStepFailure(e) ? markEnvironmentFailure(failure) : failure
+    }
   }
 }
 
@@ -1315,7 +1391,11 @@ export async function runFlow(flow: Flow, driver: FlowDriver, options: EngineOpt
       if (failureKind === undefined) failureKind = isEnvironmentStepFailure(e) ? 'environment' : 'product'
       if (e instanceof DeviceLacksError) deviceLacks = true
       const suggestions = e instanceof StepFailure ? e.suggestions : undefined
-      steps.push({ index, name, status: 'failed', durationMs: Date.now() - stepStart, message, ...(suggestions ? { suggestions } : {}), ...touched() })
+      const anchorFailure = e instanceof StepFailure ? e.anchorFailure : undefined
+      steps.push({
+        index, name, status: 'failed', durationMs: Date.now() - stepStart, message, ...(suggestions ? { suggestions } : {}), ...touched(),
+        ...(anchorFailure ? { anchorFailure } : {}),
+      })
       options.onStep?.({ index, name, phase: 'end', status: 'failed' })
       failureScreenshot = await captureScreenshot(driver, FAILURE_SCREENSHOT_TIMEOUT_MS)
       if (failureScreenshot === undefined) screenshotMissed = true

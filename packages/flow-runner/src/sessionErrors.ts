@@ -51,7 +51,8 @@ export class RelayUnavailableError extends PlatformError {}
  * stay product failures.
  */
 export class InputRefusedError extends PlatformError {
-  constructor(readonly reason: InputErrorReason, failure: PlatformError) {
+  // Any Error: the MCP server, which has no PlatformError, rebuilds `field-refused` from its client's failure (F8).
+  constructor(readonly reason: InputErrorReason, failure: Error) {
     super(failure.message, { cause: failure })
   }
 }

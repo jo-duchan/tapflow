@@ -17,13 +17,14 @@ vi.mock('fs', () => ({
     unlinkSync: vi.fn(),
   },
 }))
-vi.mock('os', () => ({ default: { tmpdir: () => '/tmp' } }))
+vi.mock('os', () => ({ default: { tmpdir: () => '/tmp', homedir: () => '/home/user' } }))
 vi.mock('dns/promises', () => ({ default: { lookup: vi.fn() } }))
 vi.mock('../../lib/ssh.js', () => ({
   sshExec: vi.fn(),
   scpUpload: vi.fn(),
 }))
-vi.mock('../../lib/download-binary.js', () => ({
+vi.mock('../../lib/download-binary.js', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('../../lib/download-binary.js')>()),
   downloadBinary: vi.fn().mockResolvedValue('/home/user/.tapflow/bin/rathole-darwin-arm64'),
   cachedBinaryPath: vi.fn().mockReturnValue('/home/user/.tapflow/bin/rathole-darwin-arm64'),
 }))
@@ -72,6 +73,59 @@ describe('RatholeTunnel', () => {
     expect(result.publicUrl).toBe('https://vps.example.com')
   })
 
+  describe('start() — client binary selection by host platform and arch (#1318)', () => {
+    const originalPlatform = Object.getOwnPropertyDescriptor(process, 'platform')!
+    const originalArch = Object.getOwnPropertyDescriptor(process, 'arch')!
+
+    const setHost = (platform: string, arch: string) => {
+      Object.defineProperty(process, 'platform', { value: platform, configurable: true })
+      Object.defineProperty(process, 'arch', { value: arch, configurable: true })
+    }
+
+    afterEach(() => {
+      Object.defineProperty(process, 'platform', originalPlatform)
+      Object.defineProperty(process, 'arch', originalArch)
+    })
+
+    it.each([
+      ['linux', 'x64', '/home/user/.tapflow/bin/rathole-linux-x86_64'],
+      ['linux', 'arm64', '/home/user/.tapflow/bin/rathole-linux-aarch64'],
+      ['darwin', 'arm64', '/home/user/.tapflow/bin/rathole-darwin-arm64'],
+      ['darwin', 'x64', '/home/user/.tapflow/bin/rathole-darwin-x64'],
+    ] as const)('downloads and spawns the %s/%s client binary', async (platform, arch, binaryPath) => {
+      setHost(platform, arch)
+      vi.mocked(downloadBinary).mockResolvedValue(binaryPath)
+
+      const tunnel = new RatholeTunnel(BASE_OPTS)
+      const startPromise = tunnel.start(PORTS)
+      await Promise.resolve()
+      proc.stderr!.emit('data', Buffer.from('[INFO] Tunnel started\n'))
+      const result = await startPromise
+
+      expect(downloadBinary).toHaveBeenCalledWith(platform, arch)
+      expect(spawn).toHaveBeenCalledWith(binaryPath, ['--client', expect.stringContaining('tapflow-rathole-client-')], {
+        stdio: ['ignore', 'ignore', 'pipe'],
+      })
+      expect(result.publicUrl).toBe('https://vps.example.com')
+    })
+
+    it.each(['win32', 'freebsd'])('rejects unsupported host platform %s before downloading or spawning', async (platform) => {
+      setHost(platform, 'x64')
+      const tunnel = new RatholeTunnel(BASE_OPTS)
+      await expect(tunnel.start(PORTS)).rejects.toThrow(/only supported on macOS and Linux/)
+      expect(downloadBinary).not.toHaveBeenCalled()
+      expect(spawn).not.toHaveBeenCalled()
+    })
+
+    it('rejects unsupported host architecture before downloading or spawning', async () => {
+      setHost('linux', 'riscv64')
+      const tunnel = new RatholeTunnel(BASE_OPTS)
+      await expect(tunnel.start(PORTS)).rejects.toThrow(/Unsupported architecture/)
+      expect(downloadBinary).not.toHaveBeenCalled()
+      expect(spawn).not.toHaveBeenCalled()
+    })
+  })
+
   // The relay port treats loopback as local and skips sign-in, so a client forwarding the public URL there
   // would hand that exemption to everyone who has the URL.
   it('start() — the client forwards to the tunnel port, never the relay port', async () => {
@@ -105,6 +159,14 @@ describe('RatholeTunnel', () => {
       proc.stderr!.emit('data', Buffer.from('[INFO] Tunnel started\n'))
       await startPromise
     }
+
+    it('kills orphaned Linux rathole clients before starting a new one', async () => {
+      vi.mocked(execFileSync).mockReturnValue(psOutput([
+        '  601 /home/user/.tapflow/bin/rathole-linux-x86_64 --client /tmp/tapflow-rathole-client-222.toml',
+      ]))
+      await startOnce()
+      expect(killSpy).toHaveBeenCalledWith(601)
+    })
 
     it('kills them before starting a new one', async () => {
       vi.mocked(execFileSync).mockReturnValue(psOutput([ORPHAN_CLIENT]))
@@ -179,6 +241,14 @@ describe('RatholeTunnel', () => {
     await Promise.resolve() // downloadBinary microtask 완료 대기
     proc.emit('exit', 1)
     await expect(startPromise).rejects.toThrow(/exited/)
+  })
+
+  it('rejects cleanly when spawning the rathole binary emits an error', async () => {
+    const tunnel = new RatholeTunnel(BASE_OPTS)
+    const startPromise = tunnel.start(PORTS)
+    await Promise.resolve()
+    proc.emit('error', new Error('spawn ENOEXEC'))
+    await expect(startPromise).rejects.toThrow(/Failed to start rathole: spawn ENOEXEC/)
   })
 
   // ── setupServer() ─────────────────────────────────────

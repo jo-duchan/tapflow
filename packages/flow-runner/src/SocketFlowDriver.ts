@@ -162,8 +162,8 @@ export class SocketFlowDriver implements FlowDriver {
     return this.guard(() => this.client.swipe(this.sessionId, f, t, durationMs, holdMs))
   }
 
-  inputText(text: string): Promise<void> {
-    return this.guard(() => this.client.typeText(this.sessionId, text))
+  inputText(text: string, replace?: boolean): Promise<void> {
+    return this.guard(() => this.client.typeText(this.sessionId, text, replace))
   }
 
   pressKey(code: string, modifiers?: KeyModifier[]): Promise<void> {

@@ -6,7 +6,7 @@ import type { UIElement } from '@tapflowio/agent-core'
 import type { KeyboardState } from '@tapflowio/protocol'
 import type { CaptureEntry, CapturedMessage } from '@tapflowio/protocol/capture'
 import {
-  askedValues, segment, defaultRange, rangeWarnings, stepsBeforeRange, matchStep, reachQuestions, toFlowSteps, flowSteps, flowToYaml, rawStepLabel, capturedStepLabel,
+  askedValues, segment, defaultRange, rangeWarnings, stepsBeforeRange, matchStep, reachQuestions, toFlowSteps, flowSteps, flowToYaml, anchorsToYaml, rawStepLabel, capturedStepLabel,
   recordedTarget, recordedSelector, scrollDirectionOf, replayStep, noResponseTaps, leaveOut, retryCandidates, dropRetried, madeMidTransition,
   withoutSecretNames,
   type MatchContext, type RawStep, type CapturedStep,
@@ -1837,6 +1837,28 @@ describe('withoutSecretNames: a name holding a secret, said without it (#1248\'s
   })
 })
 
+// #1148: Run detail tells a person which lines to remove, so they must be the lines `flowToYaml` wrote.
+describe('anchorsToYaml', () => {
+  const flowWith = (expect: Record<string, unknown>) => flowToYaml({ name: 'f', steps: [{ type: 'tapOn', selector: { text: 'Save' }, expect }] } as never)
+
+  it('writes anchors as they stand in a captured flow, block style', () => {
+    const appear = [{ text: 'Online', role: 'text' }, { text: '3 new', role: 'text' }]
+    const lines = anchorsToYaml(appear)
+    expect(lines).toBe('- text: Online\n  role: text\n- text: 3 new\n  role: text')
+    expect(flowWith({ appear })).toContain(lines.split('\n').map((l) => `        ${l}`).join('\n'))
+  })
+
+  it('writes a whole expect, or one side of it, as the block to remove', () => {
+    expect(anchorsToYaml({ expect: { gone: [{ id: 'save.button' }] } })).toBe('expect:\n  gone:\n    - id: save.button')
+    expect(anchorsToYaml({ appear: [{ text: 'Saved', checked: true }] })).toBe('appear:\n  - text: Saved\n    checked: true')
+  })
+
+  it('escapes what no one can see, and quotes what would not read back as text', () => {
+    expect(anchorsToYaml([{ text: 'a\u200Bb' }])).toBe('- text: "a\\u200Bb"')
+    expect(anchorsToYaml([{ text: '42' }])).toBe('- text: "42"')
+  })
+})
+
 describe('flowToYaml', () => {
   it('writes every kind of step so it reads back as the same steps', () => {
     const steps = [
@@ -2384,5 +2406,31 @@ describe('the default range by where touches landed', () => {
     read(r, HOME).touch([[0.3, 0.4]]).landed('home').landed('app')
     const step = r.steps()[1]!
     expect('landed' in step ? step.landed : undefined).toEqual({ on: 'home' })
+  })
+})
+
+// Edit shows a check that a touch took away ("gone") on the screen the touch was made on (bundle ③): the step keeps that
+// screen's tree, a long press's too, and the app's turn, since a turned iOS app's tree is not the picture's.
+describe('the screen a touch was made on', () => {
+  const save = el({ role: 'button', label: 'Save', frame: { x: 0.3, y: 0.5, width: 0.4, height: 0.08 } })
+
+  it('keeps the tree and the turn on a tap', () => {
+    const [tap] = new Rec().touch([[0.5, 0.54]]).steps()
+    const m = matchStep(tap!, ctxOf([save], { interfaceTurn: 90 }))
+    expect(m.tree).toContain(save)
+    expect(m.interfaceTurn).toBe(90)
+  })
+
+  it('keeps them on a long press, named or by its point', () => {
+    const [hold] = new Rec().touch([[0.5, 0.54]], { holdMs: 900 }).steps()
+    const named = matchStep(hold!, ctxOf([save], { interfaceTurn: 0 }))
+    expect(named.step?.type).toBe('longPressOn')
+    expect(named.tree).toContain(save)
+    expect(named.interfaceTurn).toBe(0)
+    const [miss] = new Rec().touch([[0.05, 0.05]], { holdMs: 900 }).steps()
+    const point = matchStep(miss!, ctxOf([save]))
+    expect(point.step?.type).toBe('longPressPoint')
+    expect(point.tree).toContain(save)
+    expect(point.interfaceTurn).toBeUndefined()
   })
 })

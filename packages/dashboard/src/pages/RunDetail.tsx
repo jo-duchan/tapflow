@@ -6,6 +6,7 @@ import { Eye, ExternalLink } from 'lucide-react'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
+import { Textarea } from '@/components/ui/textarea'
 import { TechLabel } from '@/components/ui/tech-label'
 import { useBreadcrumb } from '@/hooks/useBreadcrumb'
 import { getRun, queryKeys, runScreenshotUrl } from '@/lib/queries'
@@ -15,6 +16,7 @@ import {
 } from '@/lib/runs'
 import type { RunDetail as Run, RunDevice, RunFlow, RunStep, ScreenshotNote, ServiceTier } from '@/lib/types'
 import { RunVideo } from '@/components/runs/RunVideo'
+import { anchorsToYaml, describeAnchor, type AnchorFailure, type EffectAnchor, type StepExpect } from '@tapflowio/flow-runner/browser'
 
 /**
  * One run: what each flow did, why it failed, and — while it is running — a link to watch it. The watch link is
@@ -197,7 +199,9 @@ function FlowItem({ runId, flow }: { runId: string; flow: RunFlow }) {
                   </span>
                   <span className="min-w-0 flex-1">
                     {step.name}
-                    {step.message && <span className="block text-muted-foreground">{step.message}</span>}
+                    {step.anchorFailure
+                      ? <AnchorFailureNote step={step} failure={step.anchorFailure} />
+                      : step.message && <span className="block text-muted-foreground">{step.message}</span>}
                     {step.suggestions && step.suggestions.length > 0 && <StepSuggestions step={step} />}
                   </span>
                   <TechLabel className="text-muted-foreground">{formatDuration(step.durationMs)}</TechLabel>
@@ -260,6 +264,118 @@ function StepSuggestions({ step }: { step: RunStep }) {
     <span className="mt-1.5 flex flex-col gap-1">
       <span className="text-muted-foreground">Try instead, from the screen it failed on:</span>
       {step.suggestions!.map((s, i) => <SuggestionLine key={s.yaml} yaml={s.yaml} n={i + 1} stepName={step.name} />)}
+    </span>
+  )
+}
+
+/** "A", "A and B", "A, B and C", each name in bold. */
+function anchorNames(anchors: EffectAnchor[]) {
+  return anchors.map((a, i) => (
+    <span key={i}>
+      {i === 0 ? '' : i === anchors.length - 1 ? ' and ' : ', '}
+      <b className="font-medium">{describeAnchor(a)}</b>
+    </span>
+  ))
+}
+
+/** One block of lines a person removes from the flow: under which key of the step (none for the step itself), and the
+ *  key removed whole when the block is one. */
+interface AnchorRemoval { at?: string; yaml: string; whole?: 'expect' | 'appear' | 'gone' }
+
+/**
+ * What to remove for the anchors that failed, in the lines `flowToYaml` writes. An anchor list left empty does not load
+ * (`parseFlow`), so a side whose anchors all failed is removed whole, and the whole `expect` when nothing is left in it.
+ */
+function anchorRemovals(missing: StepExpect, expect: StepExpect): AnchorRemoval[] {
+  const sides = (['appear', 'gone'] as const).filter((side) => (missing[side]?.length ?? 0) > 0)
+  const emptied = (side: 'appear' | 'gone') => missing[side]!.length >= (expect[side]?.length ?? 0)
+  const kept = (['appear', 'gone'] as const).filter((side) => (expect[side]?.length ?? 0) > 0 && !(sides.includes(side) && emptied(side)))
+  if (kept.length === 0) {
+    return [{ yaml: anchorsToYaml({ expect }), whole: 'expect' }]
+  }
+  return sides.map((side) => emptied(side)
+    ? { at: 'expect', yaml: anchorsToYaml({ [side]: expect[side]! }), whole: side }
+    : { at: `expect.${side}`, yaml: anchorsToYaml(missing[side]!) })
+}
+
+/**
+ * A step that failed on its `expect` (#1148): which anchors and why, then what to do. That the app changed comes first:
+ * removing an anchor a regression broke would hide it. A touch not checked to land may simply have missed, so it gets
+ * no removal. A screen that already looked that way points at how the flow starts, since no anchor is wrong there.
+ */
+function AnchorFailureNote({ step, failure }: { step: RunStep; failure: AnchorFailure }) {
+  if (failure.reason === 'already') {
+    const { appear = [], gone = [] } = failure.expect
+    return (
+      <span className="mt-1 flex flex-col gap-1.5">
+        <span className="block text-foreground">
+          Before this touch the screen already
+          {appear.length > 0 && <> showed {anchorNames(appear)}</>}
+          {appear.length > 0 && gone.length > 0 && ' and'}
+          {gone.length > 0 && <> no longer showed {anchorNames(gone)}</>}
+          , so the run cannot tell the touch did anything.
+        </span>
+        <span className="block text-muted-foreground">
+          The run likely started from another screen than the flow was made on. Check how the flow starts, such
+          as <code className="font-mono">clearState</code> before <code className="font-mono">launchApp</code>, or the steps before this one.
+        </span>
+      </span>
+    )
+  }
+  const { appear = [], gone = [] } = failure.missing
+  const count = appear.length + gone.length
+  const doing = gone.length === 0 ? 'bring' : appear.length === 0 ? 'remove' : 'do'
+  const what = doing === 'do' ? 'this' : count === 1 ? 'it' : 'them'
+  const removals = anchorRemovals(failure.missing, failure.expect)
+  return (
+    <span className="mt-1 flex flex-col gap-1.5">
+      <span className="block text-foreground">
+        {appear.length > 0 && <>{anchorNames(appear)} did not appear after this touch.</>}
+        {appear.length > 0 && gone.length > 0 && ' '}
+        {gone.length > 0 && <>{anchorNames(gone)} {gone.length === 1 ? 'was' : 'were'} still on screen after this touch.</>}
+      </span>
+      <span className="block text-muted-foreground">
+        If this touch should still {doing === 'bring' ? `bring ${what} up` : `${doing} ${what}`}, the app changed: compare with the screen below.
+      </span>
+      {step.reach === 'unchecked'
+        ? <span className="block text-muted-foreground">This touch was not checked to land on its element, so it may have missed: check the screen below before removing anything.</span>
+        : removals.map((r, i) => (
+          <span key={r.yaml} className="flex flex-col gap-1.5">
+            <span className="block text-muted-foreground">
+              {i === 0 ? 'If ' : 'And if '}{count === 1 ? 'it changes by itself' : 'they change by themselves'}, such as a status, remove {what === 'this' ? 'them' : what} from this step{r.at && <>'s <code className="font-mono">{r.at}</code></>} in the flow file:
+            </span>
+            <AnchorLines yaml={r.yaml} label={`Lines to remove${removals.length > 1 ? ` (${i + 1})` : ''} for ${step.name}`} />
+            {r.whole && (
+              <span className="block text-muted-foreground">
+                Nothing else is left {r.whole === 'expect' ? 'in this step\'s expect' : <>under <code className="font-mono">{r.whole}</code></>}, so
+                remove the whole <code className="font-mono">{r.whole}</code>: an empty list does not load.
+              </span>
+            )}
+          </span>
+        ))}
+    </span>
+  )
+}
+
+/** Lines to remove, in a field (selectable where there is no clipboard) with a copy button, like a suggested line. */
+function AnchorLines({ yaml, label }: { yaml: string; label: string }) {
+  const field = useRef<HTMLTextAreaElement>(null)
+  return (
+    <span className="flex items-start gap-2">
+      <Textarea
+        ref={field} readOnly value={yaml} aria-label={label} rows={yaml.split('\n').length}
+        onFocus={(e) => e.currentTarget.select()} className="min-h-0 min-w-0 resize-none px-2 py-1.5 font-mono text-xs md:text-xs"
+      />
+      <Button
+        type="button" size="sm" variant="outline" className="h-7" aria-label={`Copy ${label[0]!.toLowerCase()}${label.slice(1)}`}
+        onClick={() => {
+          void (navigator.clipboard ? navigator.clipboard.writeText(yaml) : Promise.reject(new Error('no clipboard')))
+            .then(() => toast.success('Copied'))
+            .catch(() => { toast.error('Could not copy — select the lines and copy them by hand'); field.current?.focus() })
+        }}
+      >
+        Copy
+      </Button>
     </span>
   )
 }

@@ -739,6 +739,13 @@ export class SimctlWrapper {
     return out.split('\n').some((line) => line.includes(`UIKitApplication:${bundleId}[`) && /^\d+\s/.test(line.trim()))
   }
 
+  /** The pid of `bundleId`'s process on the device, from the same `launchctl list` line `appRunning` reads; null if none. */
+  async appPid(udid: string, bundleId: string): Promise<number | null> {
+    const out = await this.runner.execWithOpts({ timeoutMs: APP_RUNNING_TIMEOUT_MS }, 'spawn', udid, 'launchctl', 'list')
+    const line = out.split('\n').find((l) => l.includes(`UIKitApplication:${bundleId}[`) && /^\d+\s/.test(l.trim()))
+    return line ? Number(/^\d+/.exec(line.trim())![0]) : null
+  }
+
   async showSoftwareKeyboard(udid: string): Promise<void> {
     await this.kbd.show(udid)
   }

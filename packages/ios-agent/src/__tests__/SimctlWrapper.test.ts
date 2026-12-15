@@ -800,6 +800,19 @@ describe('SimctlWrapper', () => {
     })
   })
 
+  describe('appPid', () => {
+    it('reads the pid of the app\'s running job, and null for one not running or not listed', async () => {
+      const runner = mockRunner({ spawn: '123\t0\tUIKitApplication:com.app[1a2b][rb-legacy]\n-\t0\tUIKitApplication:com.gone[3c][rb-legacy]\n' })
+      const simctl = new SimctlWrapper(runner)
+      expect(await simctl.appPid('device-1', 'com.app')).toBe(123)
+      expect(await simctl.appPid('device-1', 'com.gone')).toBeNull()
+      expect(await simctl.appPid('device-1', 'com.none')).toBeNull()
+      const [opts, ...args] = vi.mocked(runner.execWithOpts).mock.calls[0]!
+      expect(args).toEqual(['spawn', 'device-1', 'launchctl', 'list'])
+      expect(opts.timeoutMs).toBeGreaterThan(0)
+    })
+  })
+
   // P1: app accessibility for a recorded person, read and written inside the device.
   describe('app accessibility', () => {
     it('reads on, off, and never set', async () => {
