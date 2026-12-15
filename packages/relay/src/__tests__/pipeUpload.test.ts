@@ -3,7 +3,8 @@ import { PassThrough } from 'stream'
 import fs from 'fs'
 import os from 'os'
 import path from 'path'
-import { pipeUpload, StorageFullError } from '../lib/uploads'
+import { pipeUpload, pipeRequest, StorageFullError } from '../lib/uploads'
+import type http from 'http'
 
 // `stream.pipe(writer)` leaves the writer open and the partial file on disk when the source fails. Every
 // upload handler writes through this instead.
@@ -112,5 +113,32 @@ describe('pipeUpload', () => {
     src.write(Buffer.alloc(64 * 1024))
     src.end()
     await ended
+  })
+})
+
+// The parser may still be writing the last part when the request closes with its body complete: busboy's 'finish'
+// waits for the file stream to be read to its end. Only an incomplete request is an abandoned upload.
+describe('pipeRequest', () => {
+  const pair = (complete: boolean) => {
+    const req = Object.assign(new PassThrough(), { complete }) as unknown as http.IncomingMessage
+    const parser = new PassThrough()
+    parser.on('error', () => {})
+    parser.resume()
+    pipeRequest(req, parser)
+    return { req, parser }
+  }
+
+  it('destroys the parser when the request closes before its body ended', async () => {
+    const { req, parser } = pair(false)
+    ;(req as unknown as PassThrough).destroy()
+    await new Promise((r) => setImmediate(r))
+    expect(parser.destroyed).toBe(true)
+  })
+
+  it('leaves the parser alone when the request closes complete', async () => {
+    const { req, parser } = pair(true)
+    ;(req as unknown as PassThrough).destroy()
+    await new Promise((r) => setImmediate(r))
+    expect(parser.destroyed).toBe(false)
   })
 })

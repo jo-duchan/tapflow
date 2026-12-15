@@ -18,8 +18,8 @@ import { assertArchiveTools } from './helpers/archivePrereqs'
 // cannot pass by writing nothing.
 //
 // Mutations: drop the destroy in `pipeRequest` → the mid-file cases keep their file. Drop the removal in a
-// route's `'error'` listener → that route's after-the-file case keeps it. Destroy on every close → the uploads
-// that complete are refused.
+// route's `'error'` listener → that route's after-the-file case keeps it. Destroying on a complete request's close
+// too survives here, since these uploads have finished by then; `pipeUpload.test.ts` holds that condition.
 
 const B = 'XBOUNDARY'
 const filePart = (name: string, filename: string, type: string) =>
