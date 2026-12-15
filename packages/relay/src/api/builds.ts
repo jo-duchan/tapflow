@@ -614,10 +614,14 @@ export function handleUploadBuild(
 
   bb.on('field', (name, val) => { fields[name] = val })
 
+  // Set at the parser's error. A file part that starts after it is never fed its end, so it is not written.
+  let failed = false
   bb.on('file', (_field, stream, info) => {
     // busboy destroys a file's stream with an error when the body ends inside it, and a stream with no
     // `'error'` listener throws. The response is `bb`'s own `'error'` handler's job.
     stream.on('error', () => {})
+    // Answered already: busboy reports a malformed part header and parses on, so a part after it can start.
+    if (failed) { stream.resume(); return }
     // One file a build. A second part replaced the first in this state, so the first stayed on disk with no row.
     if (savedPath || fileError) { stream.resume(); return }
     // No filename when busboy took the part for a file only by its `application/octet-stream` type. An empty
@@ -779,6 +783,7 @@ export function handleUploadBuild(
   })
 
   bb.on('error', () => {
+    failed = true
     removeAfterWrite(writePromise, savedPath, 'abandoned build upload')
     json(res, 500, { error: 'Upload failed' })
   })

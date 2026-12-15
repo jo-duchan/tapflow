@@ -198,6 +198,31 @@ describe('a multipart upload the client abandons', () => {
     })
   }
 
+  // busboy reports a malformed part header and goes on parsing what it already holds, so a file part after it still
+  // starts. The route answered at the error, before that part named a file, and the request no longer feeds busboy,
+  // so the part never ends: its file stayed, open, whether the client then left or sent the rest.
+  for (const c of [
+    { route: 'build', url: '/api/v1/builds', method: 'POST', dir: () => path.join(uploadsDir, 'builds'),
+      part: filePart('file', 'a.apk', 'application/octet-stream') },
+    { route: 'avatar', url: '/api/v1/profile', method: 'PATCH', dir: () => path.join(uploadsDir, 'avatars'),
+      part: filePart('avatar', 'a.png', 'image/png') },
+  ]) {
+    for (const ending of ['leaves', 'sends the closing boundary'] as const) {
+      it(`${c.route}: a file part after a malformed part header is not written when the client ${ending}`, async () => {
+        const sock = await open(c.method, c.url, 10 * 1024 * 1024, Buffer.concat([
+          Buffer.from(`--${B}\r\nno colon here\r\n\r\n\r\n`), Buffer.from(c.part), Buffer.alloc(1000, 1),
+        ]))
+        await new Promise<void>((resolve) => sock.on('data', () => resolve()))
+        if (ending === 'leaves') sock.destroy()
+        else sock.write(`\r\n--${B}--\r\n`)
+        await new Promise((r) => setTimeout(r, 100))
+        sock.destroy()
+        expect(list(c.dir())).toEqual([])
+        expect(writers.every((w) => w.closed)).toBe(true)
+      })
+    }
+  }
+
   // A second file part used to replace the first in the route's state, so the first stayed on disk whatever
   // happened next. Only the first is taken.
   for (const c of [

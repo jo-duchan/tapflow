@@ -55,10 +55,14 @@ export function handleUpdateSettings(
 
   bb.on('field', (name, val) => { fields[name] = val })
 
+  // Set at the parser's error. A file part that starts after it is never fed its end, so it is not written.
+  let failed = false
   bb.on('file', (_field, stream, info) => {
     // busboy destroys a file's stream with an error when the body ends inside it, and a stream with no
     // `'error'` listener throws. The response is `bb`'s own `'error'` handler's job.
     stream.on('error', () => {})
+    // Answered already: busboy reports a malformed part header and parses on, so a part after it can start.
+    if (failed) { stream.resume(); return }
     // One image. A second part replaced the first in this state, so the first `.part` stayed on disk.
     if (stagedPath) { stream.resume(); return }
     const allowed = ['image/png', 'image/jpeg']
@@ -123,6 +127,7 @@ export function handleUpdateSettings(
   })
 
   bb.on('error', () => {
+    failed = true
     removeAfterWrite(written, stagedPath, 'staged team logo')
     json(res, 500, { error: 'Update failed' })
   })
