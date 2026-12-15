@@ -4357,6 +4357,18 @@ describe('IOSAgent', () => {
         browser.close()
       })
 
+      // Without the device's answer, no process is taken as the recorded one (`startedIn`): the host must carry it.
+      it('gives the app observer the app\'s current pid from the device', async () => {
+        const { browser, agent, simctl } = await insertSession(typing, { kind: 'answered', result: 'inserted', landed: 'exact' })
+        const appPid = vi.fn().mockResolvedValue(77)
+        ;(simctl as unknown as { appPid: typeof appPid }).appPid = appPid
+        const host = (agent as unknown as { appObserver: { host: { appPid?: (u: string, b: string) => Promise<number | null> } } }).appObserver.host
+        expect(await host.appPid?.('dev-1', 'dev.tapflow.sample')).toBe(77)
+        expect(appPid).toHaveBeenCalledWith('dev-1', 'dev.tapflow.sample')
+        agent.disconnect()
+        browser.close()
+      })
+
       it('records the launched pid on an armed device, and nothing for a launch with no pid', async () => {
         const { browser, agent, simctl } = await insertSession(typing, { kind: 'answered', result: 'inserted', landed: 'exact' })
         const inner = agent as unknown as { insertHooked: Map<string, unknown>; insertArmed: Set<string>; handleRelayMessage: (m: Record<string, unknown>) => void }
