@@ -206,6 +206,12 @@ describe('a multipart upload the client abandons', () => {
       part: filePart('file', 'a.apk', 'application/octet-stream') },
     { route: 'avatar', url: '/api/v1/profile', method: 'PATCH', dir: () => path.join(uploadsDir, 'avatars'),
       part: filePart('avatar', 'a.png', 'image/png') },
+    { route: 'recording', url: '/api/v1/recordings/upload', method: 'POST', dir: () => recordingsDir,
+      part: filePart('file', 'r.webm', 'video/webm') },
+    { route: 'comment attachment', url: '/api/v1/comments', method: 'POST', dir: () => path.join(uploadsDir, 'comments'),
+      part: filePart('file', 'c.png', 'image/png') },
+    { route: 'team logo', url: '/api/v1/settings', method: 'PATCH', dir: () => path.join(uploadsDir, 'team'),
+      part: filePart('logo', 'l.png', 'image/png') },
   ]) {
     for (const ending of ['leaves', 'sends the closing boundary'] as const) {
       it(`${c.route}: a file part after a malformed part header is not written when the client ${ending}`, async () => {
