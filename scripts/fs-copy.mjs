@@ -15,7 +15,7 @@ function fail(message) {
 }
 
 function usage() {
-  fail('usage: fs-copy.mjs replace <src> <dest> | rm <path> | mkdir <path> | chmod-x <path>')
+  fail('usage: fs-copy.mjs replace <src> <dest> | rm <path...> | mkdir <path> | chmod-x <path>')
 }
 
 /**
@@ -54,8 +54,8 @@ const COMMANDS = {
     replace(args[0], args[1])
   },
   rm: (args) => {
-    if (args.length !== 1) usage()
-    rm(args[0])
+    if (args.length < 1) usage()
+    for (const target of args) rm(target)
   },
   mkdir: (args) => {
     if (args.length !== 1) usage()
