@@ -1,5 +1,35 @@
 # @tapflowio/android-agent
 
+## 0.35.0
+
+### Minor Changes
+
+- f2dd932: `pressKey` with modifiers on Android presses the keys it was given, or fails as the device's limit (#1126). Android 13 and later hold a key combination as asked; below 13 a combination is refused with the new input error reason `device-lacks`, which flow-runner reads as a `DeviceLacksError` (environment, device kept), instead of being pressed without its modifiers. The exceptions, on every version: copy, paste and cut keep their own keys, and Shift on a key it does not change (Space, Enter below 13; Space on 13+, where Gboard takes Shift+Space as its language switch) is left out. `@tapflowio/protocol/keys` exports `KEY_NAMES`, the key names both agents know: a name off it is `unsupported` on either platform. Android now presses the keypad (its digits and point type the character, as on a Mac and iOS, since Android's Num Lock is off) and the modifier keys, and Lang1 switches the keyboard's language as Caps Lock does.
+
+### Patch Changes
+
+- f7fdf51: The Android agent refuses a package name that is not one before it reaches `adb shell`, where the device shell parsed it again: a name with `;` or `$(…)` in it, from clearing app data, or from an uploaded APK's manifest through its launch or install, ran commands on the device as `shell`.
+- 8e2531d: Move the clipboard copy/cut fallback chord from the viewer into each agent's per-device clipboard queue (#421), and remove `sentinelParked` from `ClipboardErrorPayload` and `useClipboardBridge`.
+
+  - `IOSAgent` and `AndroidAgent` now press the plain copy/cut chord inside `clipboardQueue` whenever a `clipboard:read` with `press` fails before parking a sentinel (a failed read of the original clipboard on iOS or Android gRPC, or Android's unsupported scrcpy backend).
+  - `useClipboardBridge` no longer sends a fallback copy/cut `input:key` on `clipboard:error`, eliminating the in-flight race where a concurrent clipboard operation on the same device could park a sentinel and restore over the copy. The `unsupported` paste fallback on `clipboard:write` stays in place so scrcpy devices keep pasting on-device in the viewer without pasting stale clipboard text in headless callers.
+  - **Upgrade note:** Update the agents alongside the relay to preserve the copy fallback. On a mixed-version setup with this release's relay and dashboard paired with an older agent, neither side presses the fallback chord, so a failed bridged copy has no fallback.
+
+- 7b9b377: The relay takes a device's status from the agent's device list while it is not tracking that device itself, so a simulator or emulator started or quit outside tapflow is seen within about 30 s (#1410). The device list watcher sends a status change and resends the list every 5 minutes. An Android re-read reports an emulator adb did not place as `shutdown` only when no emulator process holds its AVD, and `unknown` otherwise; when the processes cannot be read, it decides by adb alone as before. The Android emulator probe recognises an emulator started as `emulator @Name`, which a Full reset used to read as stopped. The iOS capture helper exits when its simulator shuts down, where it used to send the last picture for good, and the agent then ends that simulator's stream, so the relay stops treating it as streaming.
+- Updated dependencies [f2dd932]
+- Updated dependencies [ab12c09]
+- Updated dependencies [8e2531d]
+- Updated dependencies [7b9b377]
+- Updated dependencies [2085121]
+- Updated dependencies [2048d88]
+- Updated dependencies [41163f3]
+- Updated dependencies [853ee4c]
+- Updated dependencies [a5534c7]
+- Updated dependencies [97aeb4c]
+  - @tapflowio/protocol@0.35.0
+  - @tapflowio/agent-core@0.35.0
+  - @tapflowio/audiotap-helper@0.3.20
+
 ## 0.34.0
 
 ### Patch Changes
