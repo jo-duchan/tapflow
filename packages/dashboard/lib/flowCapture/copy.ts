@@ -196,11 +196,16 @@ export const copy = {
   expectedCount: (n: number) => `${n} expected`,
   // #1148: the checks tapflow added from what a tap changed in Match, in the same row as what the person expects.
   /** A check's element by its text or id, with the state it must be in, worded as a run's report words it (`describeAnchor`). */
-  checkName: (a: { id?: string; text?: string; checked?: boolean; selected?: boolean }) => {
-    const states = [...(a.checked === undefined ? [] : [a.checked ? 'on' : 'off']), ...(a.selected === undefined ? [] : [a.selected ? 'selected' : 'not selected'])]
+  checkName: (a: { id?: string; text?: string; checked?: boolean; selected?: boolean; ignoreNumbers?: boolean }) => {
+    const states = [...(a.ignoreNumbers ? ['any number'] : []), ...(a.checked === undefined ? [] : [a.checked ? 'on' : 'off']), ...(a.selected === undefined ? [] : [a.selected ? 'selected' : 'not selected'])]
     return `“${a.text ?? a.id ?? ''}”${states.length ? ` (${states.join(', ')})` : ''}`
   },
   checkChip: (kind: 'appear' | 'gone', name: string) => (kind === 'appear' ? name : `${name} gone`),
+  // #1148 B1: the numbers of an appear check, which a person sets to match any number.
+  ignoreNumbers: (text: string) => `Ignore the numbers in “${text}”`,
+  numbersHint: 'Checks match numbers exactly. If a number can differ from run to run, such as a count kept on a server, click it to match any number.',
+  ignoreNumbersTip: 'Match any number: passes when one reading of this text, such as with a new count, is on more elements after this tap than before.',
+  numbersIgnoredTip: (text: string) => `Numbers ignored. Click to match “${text}” exactly.`,
   showCheck: (name: string) => `Show ${name} on the screen after this tap, added by tapflow`,
   showGoneCheck: (name: string) => `Show ${name} on the screen before this tap, where it still was, added by tapflow`,
   shownNotFound: 'Not found on this screen.',

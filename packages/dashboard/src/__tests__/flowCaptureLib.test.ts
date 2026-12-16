@@ -483,3 +483,46 @@ describe('checks the person took out in Edit', () => {
     expect(editChecks(unwatched, 1)).toEqual({ watched: true, dropped: 0, checks: [] })
   })
 })
+
+// #1148 B1: a check whose number differs from look to look (a count kept on a server) is kept with its numbers ignored.
+describe('checks set to ignore their numbers in Edit', () => {
+  const tapPlus = { type: 'tapOn', selector: { text: '+' } } as const
+  const added = { text: 'Added', role: 'text' }
+  const stateWith = (matchSaw: unknown, verifySaw: unknown, extra: Partial<CaptureState> = {}) => {
+    const captured = { launchAdded: false, secrets: {}, steps: [{ raw: {}, step: tapPlus, observed: matchSaw }] }
+    const result = { name: 'f', status: 'passed', durationMs: 1, steps: [{ index: 0, name: 's0', status: 'passed', durationMs: 1, observed: verifySaw }] }
+    return { ...initialState, phase: 'export', captured, name: 'f', verify: { status: 'passed', done: 1, live: [], result }, ...extra } as unknown as CaptureState
+  }
+  const toggle = (state: CaptureState, anchor: object) => reduce(state, { type: 'toggle-numbers', index: 0, anchor } as never)
+  const verifiedAgain = (edited: CaptureState, from: CaptureState) => ({ ...edited, verify: from.verify })
+  const match = { appear: [{ text: 'Cart 5', role: 'text' }, added] }
+  const verify = { appear: [{ text: 'Cart 6', role: 'text' }, added] }
+
+  it('leaves out a check whose number differed between Match and Verify, as before', () => {
+    expect(exportedFlow(stateWith(match, verify), null)?.steps[0]).toEqual({ ...tapPlus, expect: { appear: [added] } })
+  })
+
+  it('writes it with ignoreNumbers once the person set it, Match\'s text kept', () => {
+    const base = stateWith(match, verify)
+    const out = exportedFlow(verifiedAgain(toggle(base, { text: 'Cart 5', role: 'text' }), base), null)
+    expect(out?.steps[0]).toEqual({ ...tapPlus, expect: { appear: [{ text: 'Cart 5', role: 'text', ignoreNumbers: true }, added] } })
+  })
+
+  it('matches exactly again once toggled back, and is an edit that drops the verification', () => {
+    const base = stateWith(match, verify)
+    const on = toggle(base, { text: 'Cart 5', role: 'text' })
+    expect(on.verify).toBeNull()
+    const off = toggle(on, { text: 'Cart 5', role: 'text' })
+    expect(exportedFlow(verifiedAgain(off, base), null)?.steps[0]).toEqual({ ...tapPlus, expect: { appear: [added] } })
+    expect(reduce(on, { type: 'match-started', total: 1 }).looseChecks).toEqual({})
+  })
+
+  it('stays set across a drop and restore of the same check, and a dropped one is not written', () => {
+    const base = stateWith(match, verify)
+    const on = toggle(base, { text: 'Cart 5', role: 'text' })
+    const dropped = reduce(on, { type: 'drop-check', index: 0, kind: 'appear', anchor: { text: 'Cart 5', role: 'text' } } as never)
+    expect(exportedFlow(verifiedAgain(dropped, base), null)?.steps[0]).toEqual({ ...tapPlus, expect: { appear: [added] } })
+    const restored = reduce(dropped, { type: 'restore-checks', index: 0 } as never)
+    expect(editChecks(restored, 0).checks).toEqual([{ kind: 'appear', anchor: { text: 'Cart 5', role: 'text' }, loose: true }, { kind: 'appear', anchor: added }])
+  })
+})

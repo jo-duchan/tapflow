@@ -31,6 +31,13 @@ export interface EffectAnchor {
   role?: string
   checked?: boolean
   selected?: boolean
+  /**
+   * `appear` only, with `text` (#1148): the text matches with each number in it (digits with their separators, `1,000`) counting as any number, and the touch
+   * is held to bringing up a label of that shape the screen before it did not show as often — "Cart 4" becoming
+   * "Cart 5", or "3 new" appearing as "5 new". A number kept on a server differs between Match's look, Verify's and
+   * every later run; matched exactly, such a check never reaches the file. Never written by capture itself.
+   */
+  ignoreNumbers?: true
 }
 
 export interface StepExpect {
@@ -70,7 +77,19 @@ export const lastingId = (e: UIElement): string | undefined => (e.identifier && 
 /** e2e's count text: a tally the screen shows of its own data, which another run's data changes. */
 const COUNT_TEXT = [/\b\d+\s*(?:to|-|–)\s*\d+\s+of\s+\d+\b/i, /\b\d+\s+(?:results?|items?|rows?|entries|records?|matches|total)\b/i]
 /** A label with its numbers taken out: two labels of one shape that differ only in their numbers. */
-const shapeOf = (text: string): string => text.replace(/\d+/g, '#')
+export const shapeOf = (text: string): string => text.replace(/\d+/g, '#')
+/**
+ * One number as a check that ignores numbers sees it (#1148 B1): a run of digits with its group and decimal separators,
+ * so `999` and `1,000` (or `1 000` with a no-break space, as some locales group) are one number each, and `5` and `4.5`
+ * too. A plain space is not a separator: `1 of 3` is two numbers. Capture's drift check keeps `shapeOf`, which only
+ * ever drops more anchors.
+ */
+const NUMBER = /\d+(?:[.,\u00a0\u202f]\d+)*/g
+// A character no label holds stands for a number, so a label with a literal `#` ("Cart #") is not one with a number
+// (CodeRabbit on #1462).
+const looseShape = (text: string): string => text.replace(NUMBER, '\u0000')
+/** `text` cut at its numbers, as a check that ignores numbers sees them: text and number alternate, text first. */
+export const splitNumbers = (text: string): string[] => text.split(/(\d+(?:[.,\u00a0\u202f]\d+)*)/)
 const hasDigit = (text: string): boolean => /\d/.test(text)
 
 /**
@@ -113,10 +132,39 @@ export function anchorMatches(e: UIElement, a: EffectAnchor): boolean {
 
 export const isPresent = (tree: readonly UIElement[], a: EffectAnchor): boolean => tree.some((e) => anchorMatches(e, a))
 
+/** `anchorMatches` with the text compared by shape: what an anchor that ignores numbers may be shown on. */
+const shapeMatches = (e: UIElement, a: EffectAnchor): boolean =>
+  anchorMatches(e, { ...a, text: undefined }) && (a.text === undefined || looseShape(e.label) === looseShape(a.text))
+
+/**
+ * Whether `now` shows an anchor that ignores numbers as this touch's doing: some label of its shape is on more of the
+ * elements it may be shown on than before the touch. Counted, not collected: a row going from "Qty 1" to "Qty 2" beside
+ * another "Qty 2" brings no label the screen lacked, yet one more element shows it (review of #1148 B1). A touch that
+ * changed nothing leaves every count as it was. Never met without the screen before, which is the whole evidence.
+ *
+ * Kept out of `anchorMatches` on purpose: capture, the twin lookup and `effectPending` compare exactly, and a shape
+ * there would let "Cart 4" before the touch pass for the "Cart 5" it brings.
+ */
+function shownAnew(a: EffectAnchor, now: readonly UIElement[], baseline: readonly UIElement[] | undefined): boolean {
+  if (!baseline) return false
+  const counts = (tree: readonly UIElement[]) => {
+    const c = new Map<string, number>()
+    for (const e of tree) if (shapeMatches(e, a)) c.set(e.label, (c.get(e.label) ?? 0) + 1)
+    return c
+  }
+  const before = counts(baseline)
+  return [...counts(now)].some(([label, n]) => n > (before.get(label) ?? 0))
+}
+
+/** Whether `now` shows an `appear` anchor: as written, or anew by shape when it ignores numbers. */
+const appears = (a: EffectAnchor, now: readonly UIElement[], baseline: readonly UIElement[] | undefined): boolean =>
+  a.ignoreNumbers ? shownAnew(a, now, baseline) : isPresent(now, a)
+
 /** How an anchor reads in a message: its text or id, and the state it is looked for in. */
 export function describeAnchor(a: EffectAnchor): string {
   const name = a.text !== undefined ? `"${a.text}"` : `id=${a.id}`
   const states = [
+    ...(a.ignoreNumbers ? ['any number'] : []),
     ...(a.checked === undefined ? [] : [a.checked ? 'on' : 'off']),
     ...(a.selected === undefined ? [] : [a.selected ? 'selected' : 'not selected']),
   ]
@@ -223,9 +271,10 @@ export type EffectVerdict =
   | { met: true }
   | { met: false; missing: EffectAnchor; kind: 'appear' | 'gone' }
 
-/** Whether `now` shows the effect: every anchor that appears is there, and every one that goes is not. */
-export function judgeEffect(expect: StepExpect, now: readonly UIElement[]): EffectVerdict {
-  const missing = expect.appear?.find((a) => !isPresent(now, a))
+/** Whether `now` shows the effect: every anchor that appears is there, and every one that goes is not. `baseline` is
+ *  the screen before the touch, which an anchor that ignores numbers is judged against. */
+export function judgeEffect(expect: StepExpect, now: readonly UIElement[], baseline?: readonly UIElement[]): EffectVerdict {
+  const missing = expect.appear?.find((a) => !appears(a, now, baseline))
   if (missing) return { met: false, missing, kind: 'appear' }
   const still = expect.gone?.find((a) => isPresent(now, a))
   if (still) return { met: false, missing: still, kind: 'gone' }
@@ -234,15 +283,19 @@ export function judgeEffect(expect: StepExpect, now: readonly UIElement[]): Effe
 
 /** Every anchor `now` does not show as the effect, by side: each still to appear, each still to go. A side with none is
  *  left out, so `{}` is an effect met. */
-export function unmetAnchors(expect: StepExpect, now: readonly UIElement[]): StepExpect {
-  const appear = (expect.appear ?? []).filter((a) => !isPresent(now, a))
+export function unmetAnchors(expect: StepExpect, now: readonly UIElement[], baseline?: readonly UIElement[]): StepExpect {
+  const appear = (expect.appear ?? []).filter((a) => !appears(a, now, baseline))
   const gone = (expect.gone ?? []).filter((a) => isPresent(now, a))
   return { ...(appear.length > 0 ? { appear } : {}), ...(gone.length > 0 ? { gone } : {}) }
 }
 
-/** Whether the screen before a touch leaves anything for it to do: one anchor not yet there, or one still to go. */
+/** Whether the screen before a touch leaves anything for it to do: one anchor not yet there, or one still to go. One
+ *  that ignores numbers always does: what it waits for is a label the screen before did not show, by definition. So a
+ *  step holding one never fails as `already`, even when its exact anchors were all there before the touch; it fails as
+ *  not-shown on the loose one instead (review of #1148 B1: telling the two apart would make a toast still showing from
+ *  the step before read as `already`). */
 export function effectPending(expect: StepExpect, baseline: readonly UIElement[]): boolean {
-  return (expect.appear ?? []).some((a) => !isPresent(baseline, a)) || (expect.gone ?? []).some((a) => isPresent(baseline, a))
+  return (expect.appear ?? []).some((a) => a.ignoreNumbers === true || !isPresent(baseline, a)) || (expect.gone ?? []).some((a) => isPresent(baseline, a))
 }
 
 /**
@@ -277,6 +330,9 @@ export class EffectWatch {
   }
 }
 
+/** An anchor as two looks compare it when numbers are ignored: its text by shape, and in one key order. */
+const shapeKey = (a: EffectAnchor): string => JSON.stringify([a.id, a.text === undefined ? undefined : looseShape(a.text), a.role, a.checked, a.selected])
+
 /**
  * What two looks at one touch agree it did: the anchors both saw, minutes apart (Match's replay and Verify's run). A
  * number that changes by itself slower than one look's confirming read usually differs between the two, which no
@@ -285,11 +341,24 @@ export class EffectWatch {
  */
 // Each side was cut to its top anchors before they meet, so one that both saw can be left out when either side ranked
 // others above it (Match's read has no confirming read to drop a spinner): fewer anchors, never a false pass.
+//
+// An anchor of `b` that ignores numbers (Edit set it on Match's look, #1148 B1) agrees with one of `a` of the same shape,
+// and is the one kept: Verify saw "Cart 6" where Match saw "Cart 5", and what the file must hold is the check with its
+// key, not Verify's number without it.
 export function agreedEffect(a: StepExpect | null, b: StepExpect | null): StepExpect | null {
   if (!a || !b) return null
   const both = (x: EffectAnchor[] = [], y: EffectAnchor[] = []) => {
     const keys = new Set(y.map((v) => JSON.stringify(v)))
-    return x.filter((v) => keys.has(JSON.stringify(v)))
+    const loose = new Map(y.filter((v) => v.ignoreNumbers).map((v) => [shapeKey(v), v]))
+    const out: EffectAnchor[] = []
+    const seen = new Set<string>()
+    for (const v of x) {
+      const kept = keys.has(JSON.stringify(v)) ? v : loose.get(shapeKey(v))
+      if (kept === undefined || seen.has(JSON.stringify(kept))) continue
+      seen.add(JSON.stringify(kept))
+      out.push(kept)
+    }
+    return out
   }
   const appear = both(a.appear, b.appear)
   const gone = both(a.gone, b.gone)

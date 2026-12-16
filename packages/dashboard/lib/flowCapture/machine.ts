@@ -69,6 +69,9 @@ export interface CaptureState {
   /** Checks tapflow added from what a touch changed in Match that the person took out (#1148), by index into
    *  `captured.steps`: `checkKey`s. Left out of the file at export, after Verify agreed on the rest. */
   droppedChecks?: Record<number, string[]>
+  /** Appear checks the person set to ignore their numbers (#1148 B1), by index into `captured.steps`: `checkKey`s of
+   *  Match's anchor as it was seen, so a drop and a restore of the same check still find it. */
+  looseChecks?: Record<number, string[]>
   /** `live`: the steps the run has reached, as they start and end, for showing it while it runs; `result` replaces it. */
   verify: { status: 'running' | 'passed' | 'failed'; done: number; live: LiveStep[]; result?: FlowResult } | null
   /** Why the dialog stopped, said in the dialog. */
@@ -166,6 +169,8 @@ export type CaptureEvent =
   | { type: 'remove-expected'; index: number; n: number }
   | { type: 'drop-check'; index: number; kind: CheckKind; anchor: EffectAnchor }
   | { type: 'restore-checks'; index: number }
+  /** An appear check's numbers ignored, or matched exactly again (#1148 B1). */
+  | { type: 'toggle-numbers'; index: number; anchor: EffectAnchor }
   | { type: 'make-secret'; index: number }
   | { type: 'keep-as-text'; index: number }
   /** The stepper: go to a step already reached (`canGoTo`). */
@@ -179,7 +184,7 @@ export type CaptureEvent =
 
 export const initialState: CaptureState = {
   phase: 'loading', steps: [], putBack: {}, range: { start: 0, end: 0 }, name: '', tags: '', progress: { done: 0, total: 0 },
-  matched: [], screenshots: [], captured: null, removed: [], renamed: {}, made: {}, after: {}, expected: {}, droppedChecks: {}, verify: null, error: null,
+  matched: [], screenshots: [], captured: null, removed: [], renamed: {}, made: {}, after: {}, expected: {}, droppedChecks: {}, looseChecks: {}, verify: null, error: null,
   matchedRange: null, reached: 0, asked: {}, insertedTail: 0, kept: [],
 }
 
@@ -188,7 +193,7 @@ export const initialState: CaptureState = {
  * the same steps in the next. Renamed secrets carry over: they are keyed by the name the capture gave the secret.
  */
 const replayed = {
-  matched: [], screenshots: [], captured: null, removed: [], made: {}, after: {}, expected: {}, droppedChecks: {}, verify: null, error: null, matchedRange: null, reached: 1, reset: undefined,
+  matched: [], screenshots: [], captured: null, removed: [], made: {}, after: {}, expected: {}, droppedChecks: {}, looseChecks: {}, verify: null, error: null, matchedRange: null, reached: 1, reset: undefined,
   diverged: undefined, moved: undefined, insertedTail: 0, review: undefined, reviewed: undefined,
 }
 
@@ -312,6 +317,12 @@ export function reduce(state: CaptureState, event: CaptureEvent): CaptureState {
       const key = checkKey(event.kind, event.anchor)
       if (list.includes(key)) return state
       return { ...state, ...edited(state), droppedChecks: { ...state.droppedChecks, [event.index]: [...list, key] } }
+    }
+    case 'toggle-numbers': {
+      const list = state.looseChecks?.[event.index] ?? []
+      const key = checkKey('appear', event.anchor)
+      const next = list.includes(key) ? list.filter((k) => k !== key) : [...list, key]
+      return { ...state, ...edited(state), looseChecks: { ...state.looseChecks, [event.index]: next } }
     }
     case 'restore-checks': {
       if (!state.droppedChecks?.[event.index]?.length) return state

@@ -2,7 +2,7 @@ import { useEffect, useId, useRef, useState, type Dispatch, type KeyboardEvent, 
 import { ChevronRight, Download, ImageOff, Info, Keyboard, LoaderCircle, RotateCcw, Sparkles, Trash2 } from 'lucide-react'
 import {
   askedValues, capturedStepLabel, defaultRange, expectedFor, matchSelector, rangeWarnings, rawStepLabel, stepsBeforeRange, type CapturedStep, type Flow,
-  withoutSecretNames, type RawStep, type ScreenRect, type Selector, type StepExpect,
+  splitNumbers, withoutSecretNames, type RawStep, type ScreenRect, type Selector, type StepExpect,
 } from '@tapflowio/flow-runner/browser'
 import type { UIElement } from '@tapflowio/protocol'
 import { Badge } from '@/components/ui/badge'
@@ -896,6 +896,7 @@ export function EditScreen({ state, dispatch, flow, renameCheck, onVerify, onBac
                 onShowCheck={(anchor, kind) => showOn(kind === 'gone' ? 'at' : 'after', checkSelector(anchor))}
                 onRemoveCheck={(c, n) => { dispatch({ type: 'drop-check', index: i, kind: c.kind, anchor: c.anchor }); setShown(null); focusCheck(n) }}
                 onRestoreChecks={() => { dispatch({ type: 'restore-checks', index: i }); focusCheck(0) }}
+                onToggleNumbers={(c) => dispatch({ type: 'toggle-numbers', index: i, anchor: c.anchor })}
                 renamedTo={secretBase(madeSecret(s, state.made[i])) !== null ? state.renamed[secretBase(madeSecret(s, state.made[i]))!] : undefined}
                 onRename={(from, to) => dispatch({ type: 'rename-secret', from, to })} renameCheck={renameCheck}
                 onMakeSecret={() => dispatch({ type: 'make-secret', index: i })} onKeepAsText={() => dispatch({ type: 'keep-as-text', index: i })} />
@@ -930,7 +931,7 @@ const secretBase = (step: CapturedRow): string | null => (step.step?.type === 'i
 function EditRow({
   index, step, typedText, made, selected, onSelect, onRemove, onPutBack, renamedTo, onRename, renameCheck, onMakeSecret, onKeepAsText,
   expected, leftOut, canExpect, shown, view, onAddExpected, onShowExpected, onRemoveExpected,
-  checks, checksDropped, checksWatched, onShowCheck, onRemoveCheck, onRestoreChecks,
+  checks, checksDropped, checksWatched, onShowCheck, onRemoveCheck, onRestoreChecks, onToggleNumbers,
 }: {
   index: number
   step: CapturedRow
@@ -962,6 +963,8 @@ function EditRow({
   onShowCheck: (anchor: EditCheck['anchor'], kind: EditCheck['kind']) => void
   onRemoveCheck: (check: EditCheck, position: number) => void
   onRestoreChecks: () => void
+  /** An appear check's numbers ignored, or matched exactly again (#1148 B1). */
+  onToggleNumbers: (check: EditCheck) => void
   renamedTo: string | undefined
   onRename: (from: string, to: string) => void
   renameCheck: RenameCheck
@@ -1058,7 +1061,7 @@ function EditRow({
           {/* tapflow's in the machine blue of the touch marks (`lib/touchMarks/draw.ts`), as a person's are grey: who added it
               is the one difference a person acts on. A gone one is an outline, as nothing is there. */}
           {checks.map((c, n) => {
-            const label = copy.checkName(c.anchor)
+            const label = copy.checkName({ ...c.anchor, ignoreNumbers: c.loose })
             // An element with an id is shown by the id alone, so a tap that changes its text leaves a gone check and an
             // appear check with the same selector: which picture is showing tells them apart.
             const pressed = view === (c.kind === 'gone' ? 'at' : 'after') && sameSelector(checkSelector(c.anchor), shown)
@@ -1068,10 +1071,48 @@ function EditRow({
                   c.kind === 'appear' ? 'border-transparent bg-machine' : 'border-machine-solid bg-background',
                   pressed && PRESSED)}>
                 {/* A gone one was on the screen before the tap: it is shown there (bundle ③). */}
-                <button type="button" className="focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring inline-flex h-full items-center gap-1 rounded-l-full pl-2 pr-1"
-                  data-show-chip aria-pressed={pressed} aria-label={c.kind === 'gone' ? copy.showGoneCheck(label) : copy.showCheck(label)} onClick={() => onShowCheck(c.anchor, c.kind)}>
-                  <Sparkles aria-hidden className="size-[13px] shrink-0 text-machine-solid" />{copy.checkChip(c.kind, label)}
-                </button>
+                {(() => {
+                  const show = (children: React.ReactNode) => (
+                    <button type="button" className="focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring inline-flex h-full items-center gap-1 rounded-l-full pl-2 pr-1"
+                      data-show-chip aria-pressed={pressed} aria-label={c.kind === 'gone' ? copy.showGoneCheck(label) : copy.showCheck(label)} onClick={() => onShowCheck(c.anchor, c.kind)}>
+                      <Sparkles aria-hidden className="size-[13px] shrink-0 text-machine-solid" />{children}
+                    </button>
+                  )
+                  const text = c.anchor.text
+                  if (c.kind !== 'appear' || text === undefined || !/\d/.test(text)) return show(copy.checkChip(c.kind, label))
+                  // The numbers are the control (#1148 B1): each one toggles all of them, as the file's key covers every
+                  // number in the text. The show button keeps the words before the first; the rest of the text sits
+                  // beside the numbers, since a button cannot hold another.
+                  const [head, ...rest] = splitNumbers(text)
+                  return (
+                    <TooltipProvider>
+                    <span className="group/nums inline-flex h-full items-center">
+                      {show(<span className="whitespace-pre">{`“${head}`}</span>)}
+                      {rest.map((part, k) => (k % 2 === 0
+                        ? (
+                          <Tooltip key={k}>
+                            <TooltipTrigger asChild>
+                              {/* One name whatever its state, which aria-pressed says; one tab stop per check, as every
+                                  number toggles the same key (review of #1148 B1). */}
+                              <button type="button" data-check-numbers aria-pressed={c.loose === true}
+                                aria-label={copy.ignoreNumbers(c.anchor.text!)} {...(k > 0 ? { tabIndex: -1, 'aria-hidden': true } : {})}
+                                className={cn('focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring inline-flex h-5 min-w-4 items-center justify-center rounded-md px-0.5 font-medium',
+                                  'group-has-[[data-check-numbers]:hover]/nums:ring-1 group-has-[[data-check-numbers]:hover]/nums:ring-machine-solid',
+                                  c.loose ? 'bg-machine-solid text-background' : 'underline decoration-dotted underline-offset-2')}
+                                onClick={() => onToggleNumbers(c)}>
+                                {c.loose ? '#' : part}
+                              </button>
+                            </TooltipTrigger>
+                            <TooltipContent className="max-w-64">{c.loose ? copy.numbersIgnoredTip(c.anchor.text!) : copy.ignoreNumbersTip}</TooltipContent>
+                          </Tooltip>
+                        )
+                        : <span key={k} aria-hidden className="whitespace-pre">{part}</span>))}
+                      {/* The states after the text ("on", "selected"); "any number" is what the # already says. */}
+                      <span aria-hidden className="whitespace-pre pr-1">{copy.checkName(c.anchor).slice(`“${text}`.length)}</span>
+                    </span>
+                    </TooltipProvider>
+                  )
+                })()}
                 <button type="button" data-check-remove className="focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring grid size-5 place-items-center rounded-full text-muted-foreground hover:bg-foreground/10" aria-label={copy.removeCheck(c.kind, label)} onClick={() => onRemoveCheck(c, n)}>×</button>
               </span>
             )
@@ -1083,6 +1124,9 @@ function EditRow({
             </button>
           )}
           {expected.some(leftOut) && <p className="basis-full text-xs text-muted-foreground">{copy.expectedLeftOut}</p>}
+          {/* Why a number is a button (#1148 B1): the person knows whether it changes from run to run, and nothing before
+              Verify can tell, since the recording keeps a picture of each screen but not its text. */}
+          {checks.some((c) => c.kind === 'appear' && c.anchor.text !== undefined && /\d/.test(c.anchor.text)) && <p className="basis-full text-xs text-muted-foreground">{copy.numbersHint}</p>}
           {checksWatched && checks.length === 0 && !expected.some((sel) => !leftOut(sel)) && <p className="flex basis-full items-center gap-1.5 text-xs"><span aria-hidden className="size-1.5 shrink-0 rounded-full bg-warning-solid" />{copy.nothingChecked}</p>}
         </div>
       )}

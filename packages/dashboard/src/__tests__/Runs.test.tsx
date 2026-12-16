@@ -491,7 +491,9 @@ describe('Run detail', () => {
       const why = screen.getByText(/did not appear after this touch/)
       expect(why).toHaveTextContent('"Online" and "3 new" did not appear after this touch.')
       const changed = screen.getByText(/the app changed/)
-      const remove = screen.getByText(/they change by themselves, such as a status/)
+      // "3 new" holds a number, so keeping it with its numbers ignored is offered first, for it alone (#1148 B1).
+      expect((await field('Lines that ignore numbers for tapOn("Save")')).value).toBe('- text: 3 new\n  role: text\n  ignoreNumbers: true')
+      const remove = screen.getByText(/they change entirely by themselves, such as a status/)
       expect(changed.compareDocumentPosition(remove) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
       expect(remove).toHaveTextContent('expect.appear')
       // The step's own message is what this replaces; the flow's failure line above still says it.
@@ -520,6 +522,27 @@ describe('Run detail', () => {
       expect(screen.getByText(/may have missed/)).toBeTruthy()
       expect(screen.queryByRole('textbox')).toBeNull()
       expect(screen.queryByText(/such as a status/)).toBeNull()
+    })
+
+    // #1148 B1.
+    it('offers to ignore the numbers of a check holding one, before removing it', async () => {
+      const cart = { text: 'Cart 3', role: 'text' }
+      failedOn({ anchorFailure: { reason: 'not-shown', missing: { appear: [cart] }, expect: { appear: [cart, { text: 'Added' }] } } })
+      const loose = await field('Lines that ignore numbers for tapOn("Save")')
+      expect(loose.value).toBe('- text: Cart 3\n  role: text\n  ignoreNumbers: true')
+      expect(screen.getByText(/keep the check and ignore the numbers/)).toHaveTextContent('expect.appear')
+      const changed = screen.getByText(/the app changed/)
+      const ignore = screen.getByText(/keep the check and ignore the numbers/)
+      const remove = screen.getByText(/it changes entirely by itself/)
+      expect(changed.compareDocumentPosition(ignore) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+      expect(ignore.compareDocumentPosition(remove) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+    })
+
+    it('does not offer it for a gone check, text without a number, or a check that already ignores them', async () => {
+      failedOn({ anchorFailure: { reason: 'not-shown', missing: { gone: [{ text: 'Cart 2' }], appear: [{ text: 'Online' }, { text: 'Cart 3', ignoreNumbers: true }] }, expect: { appear: [{ text: 'Online' }, { text: 'Cart 3', ignoreNumbers: true }, { text: 'x' }], gone: [{ text: 'Cart 2' }, { text: 'y' }] } } })
+      await screen.findByText(/did not appear after this touch/)
+      expect(screen.queryByText(/ignore the numbers/)).toBeNull()
+      expect(screen.getByText(/did not appear after this touch/)).toHaveTextContent('"Cart 3" (any number)')
     })
 
     it('says the screen already looked that way, by side, and points at how the flow starts instead of an anchor', async () => {

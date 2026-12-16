@@ -138,6 +138,38 @@ describe('runFlow — what a touch is expected to bring', () => {
       expect(result.steps[0]!.anchorFailure).toEqual({ reason: 'already', expect: { appear: [{ text: 'Saved' }] } })
     })
 
+    // #1148 B1.
+    it('passes a check that ignores numbers when the touch moves the number, and fails one it leaves as it was', async () => {
+      const plus = { role: 'button' as const, label: '+', enabled: true, frame: { x: 0.1, y: 0.5, width: 0.3, height: 0.05 } }
+      const cart = (n: number) => ({ role: 'text' as const, label: `Cart ${n}`, enabled: true, frame: { x: 0.1, y: 0.1, width: 0.3, height: 0.05 } })
+      const flow = flowOf('steps:\n  - tapOn: "+"\n    expect:\n      appear: [{ text: Cart 3, role: text, ignoreNumbers: true }]\n')
+      const moved = await runFlow(flow, fakeDriver([[plus, cart(4)], [plus, cart(5)]]), OPTS)
+      expect(moved.steps[0]).toMatchObject({ status: 'passed', effect: 'confirmed' })
+      const stuck = await runFlow(flow, fakeDriver([[plus, cart(4)]]), OPTS)
+      expect(stuck.steps[0]!.anchorFailure).toEqual({
+        reason: 'not-shown',
+        missing: { appear: [{ text: 'Cart 3', role: 'text', ignoreNumbers: true }] },
+        expect: { appear: [{ text: 'Cart 3', role: 'text', ignoreNumbers: true }] },
+      })
+      expect(stuck.steps[0]!.message).toMatch(/"Cart 3" \(any number\) did not appear/)
+    })
+
+    it('fails a check that ignores numbers as the environment\'s when the screen before a point touch could not be read', async () => {
+      const flow = flowOf('steps:\n  - tapOn: [0.2, 0.5]\n    expect:\n      appear: [{ text: Cart 3, ignoreNumbers: true }]\n')
+      const cart5 = { role: 'text' as const, label: 'Cart 5', enabled: true, frame: { x: 0.1, y: 0.1, width: 0.3, height: 0.05 } }
+      const driver = fakeDriver([[cart5]])
+      // Every read before the touch fails; the ones after it succeed and show text of the check's shape.
+      driver.queryUITree = vi.fn(async () => {
+        if (!driver.calls.some(([c]) => c === 'tap')) throw new TransientQueryError('tree unavailable')
+        return [cart5]
+      })
+      const result = await runFlow(flow, driver, OPTS)
+      expect(driver.calls.some(([c]) => c === 'tap')).toBe(true)
+      expect(result.steps[0]).toMatchObject({ status: 'failed' })
+      expect(result.steps[0]!.message).toMatch(/the screen before it could not be read, so a check that ignores numbers/)
+      expect(result.steps[0]).not.toHaveProperty('anchorFailure')
+    })
+
     it('is absent on a step that passed, and on a failure that is not an anchor\'s', async () => {
       const passed = await runFlow(flowOf(withExpect), fakeDriver([[save], [save], [saved]]), { pollIntervalMs: 1, defaultTimeoutMs: 200 })
       expect(passed.steps[0]).not.toHaveProperty('anchorFailure')
@@ -367,6 +399,114 @@ describe('runFlow — where a touch on an element lands', () => {
     lasting.reach = vi.fn(async () => { throw blip })
     const late = await runFlow(flowOf('steps:\n  - tapOn: "Row 13"\n'), lasting, OPTS)
     expect(late.steps[0]).toMatchObject({ status: 'passed', reach: 'unchecked', reachNote: 'the device did not say where a touch lands: reach query failed: 502' })
+  })
+
+  // Review of #1148 B1: a check that ignores numbers is judged against the screen before the touch. Retries that ask the
+  // device again without reading the screen leave that screen old, and a count the step before moved meanwhile would
+  // pass for this touch's doing.
+  describe('the screen before a touch whose check ignores numbers', () => {
+    const cart = (n: number) => el({ role: 'text', label: `Cart ${n}`, frame: { x: 0, y: 0.1, width: 0.3, height: 0.05 } })
+    const loose = 'steps:\n  - tapOn: "Row 13"\n    expect:\n      appear: [{ text: Cart 3, role: text, ignoreNumbers: true }]\n'
+
+    it('is read again after retries that left it unread, so a count that moved before the touch does not pass it', async () => {
+      const driver = withReach(reachable([0.1, 0.885]))
+      let reads = 0
+      // The first read finds "Cart 4"; by the next, the step before's late answer has made it "Cart 5". The tap changes nothing.
+      driver.queryUITree = vi.fn(async () => (reads++ === 0 ? [row, cart(4)] : [row, cart(5)]))
+      let asks = 0
+      driver.reach = vi.fn(async () => {
+        if (asks++ < 2) throw new TransientQueryError('reach query failed: 502')
+        return [reachable([0.1, 0.885], true)]
+      })
+      const result = await runFlow(flowOf(loose), driver, { pollIntervalMs: 1, defaultTimeoutMs: 200 })
+      expect(result.steps[0]).toMatchObject({ status: 'failed', reach: 'verified' })
+      expect(result.steps[0]!.anchorFailure).toMatchObject({ reason: 'not-shown' })
+    })
+
+    // CodeRabbit on #1462: one ask that hangs to the deadline leaves the screen as old as it, too.
+    it('is read again when the one ask the device got ran out the deadline', async () => {
+      const driver = withReach(reachable([0.1, 0.885]))
+      let reads = 0
+      driver.queryUITree = vi.fn(async () => (reads++ === 0 ? [row, cart(4)] : [row, cart(5)]))
+      driver.reach = vi.fn(async (_e: UIElement[], signal?: AbortSignal) => new Promise<ReachResult[]>((_, reject) => {
+        signal?.addEventListener('abort', () => reject(new TransientQueryError('reach query failed: aborted')))
+      }))
+      const result = await runFlow(flowOf(loose), driver, { pollIntervalMs: 1, defaultTimeoutMs: 30 })
+      expect(driver.reach).toHaveBeenCalledTimes(1)
+      expect(result.steps[0]).toMatchObject({ status: 'failed', reach: 'unchecked' })
+      expect(result.steps[0]!.anchorFailure).toMatchObject({ reason: 'not-shown' })
+    })
+
+    // CodeRabbit on #1462: the read again comes after the point was confirmed, and the row can move in between.
+    it('asks again where the element is when the read again shows it moved, and touches it there', async () => {
+      const moved = el({ label: 'Row 13', frame: { x: 0, y: 0.5, width: 1, height: 0.06 } })
+      const driver = withReach(reachable([0.1, 0.885]))
+      let reads = 0
+      driver.queryUITree = vi.fn(async () => (reads++ === 0 ? [row, cart(4)] : [moved, cart(4)]))
+      let asks = 0
+      driver.reach = vi.fn(async (els: UIElement[]) => {
+        if (asks++ < 1) throw new TransientQueryError('reach query failed: 502')
+        const f = els[0]!.frame
+        return [{ state: 'reachable', point: [0.5, f.y + 0.03], atCentre: true, frame: f } satisfies ReachResult]
+      })
+      await runFlow(flowOf(loose), driver, { pollIntervalMs: 1, defaultTimeoutMs: 200 })
+      expect(driver.reach).toHaveBeenCalledTimes(3)
+      expect(driver.calls).toEqual([['tap', 0.5, 0.53]])
+    })
+
+    // CodeRabbit on #1462, round 3: the device can still reach the old element at its old frame when the screen read
+    // again no longer shows it exactly once, and the step tapped it as verified.
+    it.each([
+      ['gone', [] as UIElement[], /no element matched/],
+      ['matched twice', [el({ label: 'Row 13', frame: { x: 0, y: 0.2, width: 1, height: 0.06 } })], /2 elements match/],
+    ])('finds it again when the read again shows it %s, and does not touch the old one', async (_case, extra, message) => {
+      const driver = withReach(reachable([0.1, 0.885]))
+      let reads = 0
+      driver.queryUITree = vi.fn(async () => (reads++ === 0 ? [row, cart(4)] : extra.length ? [row, ...extra, cart(4)] : [cart(4)]))
+      let asks = 0
+      driver.reach = vi.fn(async () => {
+        if (asks++ < 1) throw new TransientQueryError('reach query failed: 502')
+        return [reachable([0.5, 0.909], true)]
+      })
+      const result = await runFlow(flowOf(loose), driver, { pollIntervalMs: 1, defaultTimeoutMs: 50 })
+      expect(driver.calls).toEqual([])
+      expect(result.steps[0]).toMatchObject({ status: 'failed' })
+      expect(result.steps[0]!.message).toMatch(message)
+    })
+
+    it('gives the read again a bound of its own, and fails as the environment\'s when it runs out', async () => {
+      const driver = withReach(reachable([0.1, 0.885]))
+      let reads = 0
+      driver.queryUITree = vi.fn(async (signal?: AbortSignal) => {
+        if (reads++ === 0) return [row, cart(4)]
+        return new Promise<UIElement[]>((_, reject) => {
+          signal?.addEventListener('abort', () => reject(new TransientQueryError('ui-tree query failed: aborted')))
+        })
+      })
+      let asks = 0
+      driver.reach = vi.fn(async () => {
+        if (asks++ < 1) throw new TransientQueryError('reach query failed: 502')
+        return [reachable([0.1, 0.885], true)]
+      })
+      const result = await runFlow(flowOf(loose), driver, { pollIntervalMs: 1, defaultTimeoutMs: 30 })
+      expect(result.steps[0]!.message).toMatch(/the screen before it could not be read, so a check that ignores numbers/)
+    }, 10_000)
+
+    it('costs no read when the touch went through first time, with or without the key', async () => {
+      const readsBeforeTap = async (yaml: string) => {
+        const driver = withReach(reachable([0.1, 0.885], true))
+        let before = 0
+        driver.queryUITree = vi.fn(async () => {
+          const tapped = driver.calls.some(([c]) => c === 'tap')
+          if (!tapped) before++
+          return tapped ? [row, cart(5)] : [row, cart(4)]
+        })
+        const result = await runFlow(flowOf(yaml), driver, { pollIntervalMs: 1, defaultTimeoutMs: 200 })
+        expect(result.steps[0]).toMatchObject({ status: 'passed' })
+        return before
+      }
+      expect(await readsBeforeTap(loose)).toBe(await readsBeforeTap(loose.replace('Cart 3, role: text, ignoreNumbers: true', 'Cart 5, role: text')))
+    })
   })
 
   // Review of #1147: an agent that never answers held the step for the relay's whole reach deadline (15 s and more).

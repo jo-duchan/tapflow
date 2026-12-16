@@ -127,14 +127,15 @@ function suggestions(v: unknown): { yaml: string; element: { role: string; label
   return out
 }
 
-interface Anchor { id?: string; text?: string; role?: string; checked?: boolean; selected?: boolean }
+interface Anchor { id?: string; text?: string; role?: string; checked?: boolean; selected?: boolean; ignoreNumbers?: true }
 interface AnchorSides { appear?: Anchor[]; gone?: Anchor[] }
 type StoredAnchorFailure = { reason: 'not-shown'; missing: AnchorSides; expect: AnchorSides } | { reason: 'already'; expect: AnchorSides }
 
-const ANCHOR_KEYS = new Set(['id', 'text', 'role', 'checked', 'selected'])
+const ANCHOR_KEYS = new Set(['id', 'text', 'role', 'checked', 'selected', 'ignoreNumbers'])
 
-/** One anchor as the flow file has it, or null: a key this relay does not know is one the copied line would lack. */
-function anchor(v: unknown): Anchor | null {
+/** One anchor as the flow file has it, or null: a key this relay does not know is one the copied line would lack.
+ *  `ignoreNumbers` only as the flow loader takes it: `true`, with a text, on an appear check (#1148 B1). */
+function anchor(v: unknown, side: 'appear' | 'gone'): Anchor | null {
   if (!isObj(v) || Object.keys(v).some((k) => !ANCHOR_KEYS.has(k))) return null
   const text = (x: unknown, max: number) => (x === undefined ? undefined : typeof x === 'string' && x.length > 0 && x.length <= max ? x : null)
   const flag = (x: unknown) => (x === undefined ? undefined : typeof x === 'boolean' ? x : null)
@@ -143,25 +144,28 @@ function anchor(v: unknown): Anchor | null {
   const role = text(v.role, 50)
   const checked = flag(v.checked)
   const selected = flag(v.selected)
-  if (id === null || label === null || role === null || checked === null || selected === null) return null
+  const loose = v.ignoreNumbers === undefined ? false : typeof v.ignoreNumbers === 'boolean' ? v.ignoreNumbers : null
+  if (id === null || label === null || role === null || checked === null || selected === null || loose === null) return null
   if (id === undefined && label === undefined) return null
+  if (loose && (side === 'gone' || label === undefined)) return null
   return {
     ...(id !== undefined ? { id } : {}), ...(label !== undefined ? { text: label } : {}), ...(role !== undefined ? { role } : {}),
     ...(checked !== undefined ? { checked } : {}), ...(selected !== undefined ? { selected } : {}),
+    ...(loose ? { ignoreNumbers: true as const } : {}),
   }
 }
 
 /** `{ appear?, gone? }` with at least one side, each 1 to MAX_ANCHORS_PER_SIDE anchors, or null. */
 function anchorSides(v: unknown): AnchorSides | null {
   if (!isObj(v) || Object.keys(v).some((k) => k !== 'appear' && k !== 'gone')) return null
-  const side = (x: unknown): Anchor[] | null | undefined => {
+  const side = (x: unknown, which: 'appear' | 'gone'): Anchor[] | null | undefined => {
     if (x === undefined) return undefined
     if (!Array.isArray(x) || x.length === 0 || x.length > MAX_ANCHORS_PER_SIDE) return null
-    const out = x.map(anchor)
+    const out = x.map((a) => anchor(a, which))
     return out.every((a): a is Anchor => a !== null) ? out : null
   }
-  const appear = side(v.appear)
-  const gone = side(v.gone)
+  const appear = side(v.appear, 'appear')
+  const gone = side(v.gone, 'gone')
   if (appear === null || gone === null || (appear === undefined && gone === undefined)) return null
   return { ...(appear ? { appear } : {}), ...(gone ? { gone } : {}) }
 }
