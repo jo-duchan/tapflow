@@ -155,6 +155,7 @@ Compose 파일이나 릴레이 자체 `.env`에서 변수를 전달하는 방법
 | `TAPFLOW_MAX_SIZE_EXTERNAL` | `1000` | `TAPFLOW_MAX_SIZE`를 설정하지 않았을 때 외부 연결에 적용하는 상한(px)입니다. |
 | `TAPFLOW_IOS_MAX_SIZE` / `TAPFLOW_ANDROID_MAX_SIZE` | 연결별로 다름 | 플랫폼별로 `TAPFLOW_MAX_SIZE`를 덮어씁니다. |
 | `TAPFLOW_ANDROID_FPS` | `30` | Android 에뮬레이터 캡처 프레임 속도입니다(gRPC). |
+| `TAPFLOW_ANDROID_MMAP` | 켜짐 | Android Emulator 37.2.12 이상에서는 에뮬레이터가 프레임을 인코더가 읽는 파일에 써서, 프레임이 에이전트 프로세스를 거치지 않습니다. `0`이면 모든 에뮬레이터에서 프레임이 에이전트를 거칩니다. 그보다 오래된 에뮬레이터는 항상 이렇게 동작합니다. |
 | `TAPFLOW_ANDROID_BACKEND` | 기기별로 다름 | `grpc` 또는 `scrcpy`(대체 경로)입니다. 설정하지 않으면 에뮬레이터는 gRPC를 사용합니다. |
 | `TAPFLOW_ANDROID_GRPC_PORT` | `8554` | tapflow가 부팅하는 에뮬레이터의 gRPC 포트로 처음 시도하는 포트입니다. 이 포트부터 2씩 증가시키며 처음으로 비어 있는 포트를 사용합니다. |
 | `TAPFLOW_AUDIO` | 켜짐 | `off`로 설정하면 기기 오디오 스트리밍을 끕니다. [오디오](/ko/testing/audio)를 참고하세요. |
