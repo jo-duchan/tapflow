@@ -7,9 +7,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
-### Fixed
+### Changed
 
-- **An iOS UI tree read no longer returns an empty screen when the runner answers for a different app or a stopped app** (#432). The iOS tree reader previously checked only that the response contained `Element subtree:` or `Application,`, so a well-formed `debugDescription` for another bundle ID, a `pid: 0` stub, or an app without a window yet passed the check and parsed to an empty screen. It now verifies that `Element subtree:` belongs to a live process (`pid > 0`), carries a positive-size window frame, and has a matching `Query chain:` for the requested bundle ID; a running app with a genuinely blank screen still returns `[]`.
+- **The iOS UI tree reader now guards against additional invalid `debugDescription` response shapes not observed on Xcode 26.6 or 27.1** (#432). On Xcode 26.6 and 27.1, every non-running state tested (not installed, stopped, backgrounded, or launching before the app is found) already returned a bare `Query chain:` that the reader rejected. As a defensive guard against response shapes future or other Xcode builds might emit, the reader now also rejects trees whose root `Application` reports `pid: 0`, whose `Query chain:` `Output:` is empty or has `pid: 0`, whose recognized `Find:` line names a different bundle ID, whose parsed `Window` nodes have no positive size, or that contain no parseable element frames; a running app with a genuinely blank screen still returns `[]`. Unrecognized `debugDescription` sections log a warning and are accepted (and a tree with no `Window` node warns and falls back to the largest element frame), so minor Xcode format changes do not break tree reads.
 
 ## [0.35.0] - 2026-12-16
 

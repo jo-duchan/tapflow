@@ -345,17 +345,23 @@ describe('XCUITreeReader', () => {
       )
 
       it.each(XCODE_VERSIONS.map((xcode) => `${xcode}-running.txt`))(
-        'returns parsed elements for %s',
+        'returns parsed elements for %s without warnings',
         async (file) => {
-          respondWith(readCapture(file))
-          const reader = new XCUITreeReader(setup())
-          const read = await reader.readWithTurn('udid-A', 'org.wdiodemoapp')
-          expect(read.interfaceTurn).toBe(0)
-          expect(read.aspect).toBeCloseTo(874 / 402, 4)
-          expect(read.elements.find((e) => e.identifier === 'Home-screen')).toBeDefined()
-          expect(read.elements.find((e) => e.role === 'text' && e.label === 'WEBDRIVER')).toBeDefined()
-          expect(read.elements.find((e) => e.role === 'button' && e.label === 'Home')?.selected).toBe(true)
-          reader.stop()
+          const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+          try {
+            respondWith(readCapture(file))
+            const reader = new XCUITreeReader(setup())
+            const read = await reader.readWithTurn('udid-A', 'org.wdiodemoapp')
+            expect(read.interfaceTurn).toBe(0)
+            expect(read.aspect).toBeCloseTo(874 / 402, 4)
+            expect(read.elements.find((e) => e.identifier === 'Home-screen')).toBeDefined()
+            expect(read.elements.find((e) => e.role === 'text' && e.label === 'WEBDRIVER')).toBeDefined()
+            expect(read.elements.find((e) => e.role === 'button' && e.label === 'Home')?.selected).toBe(true)
+            expect(warn).not.toHaveBeenCalled()
+            reader.stop()
+          } finally {
+            warn.mockRestore()
+          }
         },
       )
 
@@ -424,14 +430,21 @@ describe('XCUITreeReader', () => {
         reader.stop()
       })
 
-      it('throws PlatformError when a live Application has no positive-size Window frame', async () => {
+      it('throws PlatformError when a parsed Window has no positive size or when no element frame can be parsed at all', async () => {
         const reader = new XCUITreeReader(setup())
 
-        // No Window yet.
+        // No element frames at all.
         respondWith(treeFor('com.app.starting', { pid: 73331, subtreeLines: [] }))
         const err = await reader.read('udid-A', 'com.app.starting').catch((e: unknown) => e)
         expect(err).toBeInstanceOf(PlatformError)
         expect((err as Error).message).toMatch(/not readable yet/)
+
+        // Only zero-size non-Window element frames.
+        respondWith(treeFor('com.app.zero-other', {
+          pid: 73331,
+          subtreeLines: ['      Other, 0x2, {{0.0, 0.0}, {0.0, 0.0}}'],
+        }))
+        await expect(reader.read('udid-A', 'com.app.zero-other')).rejects.toThrow(PlatformError)
 
         // Zero-size Window only.
         respondWith(treeFor('com.app.hidden', {
@@ -440,23 +453,18 @@ describe('XCUITreeReader', () => {
         }))
         await expect(reader.read('udid-A', 'com.app.hidden')).rejects.toThrow(PlatformError)
 
-        // Framed Application with no Window (aspect fallback alone must not satisfy the Window check).
-        const appLine = 'Application, 0x1, {{0.0, 0.0}, {400.0, 800.0}}, pid: 73331'
-        respondWith([
-          `Attributes: ${appLine}`,
-          'Element subtree:',
-          ` →${appLine}`,
-          'Path to element:',
-          ` →${appLine}`,
-          'Query chain:',
-          " →Find: Application 'com.app.windowless'",
-          '  Output: {',
-          `    ${appLine}`,
-          '  }',
-        ].join('\n'))
-        await expect(reader.read('udid-A', 'com.app.windowless')).rejects.toThrow(/not readable yet/)
+        // Window without a frame at all, even when another element has a frame.
+        respondWith(treeFor('com.app.frameless-window', {
+          pid: 73331,
+          subtreeLines: [
+            '    Window (Main), 0x2',
+            "      Button, 0x3, {{10.0, 10.0}, {100.0, 40.0}}, label: 'OK'",
+          ],
+        }))
+        await expect(reader.read('udid-A', 'com.app.frameless-window')).rejects.toThrow(PlatformError)
 
         // Framed Application with only a zero-size Window.
+        const appLine = 'Application, 0x1, {{0.0, 0.0}, {400.0, 800.0}}, pid: 73331'
         respondWith([
           `Attributes: ${appLine}`,
           'Element subtree:',
@@ -474,84 +482,190 @@ describe('XCUITreeReader', () => {
         reader.stop()
       })
 
-      it('throws PlatformError when Query chain Output is empty', async () => {
-        respondWith(treeFor('com.app.missing', { pid: 73331, outputLines: [] }))
+      it('logs a warning and falls back to the largest element frame when no Window node is present', async () => {
+        const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+        try {
+          const reader = new XCUITreeReader(setup())
+
+          // Other framed elements present, no Window node.
+          respondWith(treeFor('com.app.no-window', {
+            pid: 73331,
+            subtreeLines: [
+              "    Other, 0x2, {{0.0, 0.0}, {400.0, 800.0}}, label: 'Root'",
+              "      Button, 0x3, {{20.0, 40.0}, {100.0, 40.0}}, identifier: 'go', label: 'Go'",
+            ],
+          }))
+          const read = await reader.readWithTurn('udid-A', 'com.app.no-window')
+          expect(read.aspect).toBeCloseTo(2, 4)
+          expect(read.elements.find((e) => e.identifier === 'go')?.frame).toEqual({
+            x: 0.05,
+            y: 0.05,
+            width: 0.25,
+            height: 0.05,
+          })
+          expect(warn).toHaveBeenCalledWith(expect.stringContaining('Window'))
+
+          // Framed Application with no Window node also warns and falls back to its frame.
+          warn.mockClear()
+          const appLine = 'Application, 0x1, {{0.0, 0.0}, {400.0, 800.0}}, pid: 73331'
+          respondWith([
+            `Attributes: ${appLine}`,
+            'Element subtree:',
+            ` →${appLine}`,
+            'Path to element:',
+            ` →${appLine}`,
+            'Query chain:',
+            " →Find: Application 'com.app.windowless'",
+            '  Output: {',
+            `    ${appLine}`,
+            '  }',
+          ].join('\n'))
+          const appOnly = await reader.readWithTurn('udid-A', 'com.app.windowless')
+          expect(appOnly.elements).toEqual([])
+          expect(appOnly.aspect).toBeCloseTo(2, 4)
+          expect(warn).toHaveBeenCalledWith(expect.stringContaining('Window'))
+          reader.stop()
+        } finally {
+          warn.mockRestore()
+        }
+      })
+
+      it('throws PlatformError when Query chain Output is empty or has pid: 0', async () => {
         const reader = new XCUITreeReader(setup())
+        respondWith(treeFor('com.app.missing', { pid: 73331, outputLines: [] }))
+        await expect(reader.read('udid-A', 'com.app.missing')).rejects.toThrow(PlatformError)
+
+        respondWith(treeFor('com.app.missing', { pid: 73331, outputLines: ['    Application, pid: 0'] }))
         await expect(reader.read('udid-A', 'com.app.missing')).rejects.toThrow(PlatformError)
         reader.stop()
       })
 
-      it('throws PlatformError when Query chain is missing (truncated or unattributed response)', async () => {
-        respondWith([
+      it.each([
+        ['slightly altered Find line', [
+          "Attributes: Application, 0x1, pid: 10, label: 'App'",
+          'Element subtree:',
+          " →Application, 0x1, pid: 10, label: 'App'",
+          '    Window (Main), 0x2, {{0.0, 0.0}, {100.0, 200.0}}',
+          "      Button, 0x3, {{0.0, 0.0}, {50.0, 20.0}}, identifier: 'ok', label: 'OK'",
+          'Query chain:',
+          ' →Find: Application (bundleId: com.app)',
+          '  Output: {',
+          "    Application, 0x1, pid: 10, label: 'App'",
+          '  }',
+        ].join('\n')],
+        ['missing Query chain', [
           "Attributes: Application, 0x1, pid: 1, label: 'App'",
           'Element subtree:',
           " →Application, 0x1, pid: 1, label: 'App'",
           '    Window (Main), 0x2, {{0.0, 0.0}, {100.0, 200.0}}',
           "      Button, 0x3, {{0.0, 0.0}, {50.0, 20.0}}, identifier: 'ok', label: 'OK'",
-        ].join('\n'))
-        const reader = new XCUITreeReader(setup())
-        await expect(reader.read('udid-A', 'com.app')).rejects.toThrow(PlatformError)
-        reader.stop()
+        ].join('\n')],
+        ['unrecognized Output line', [
+          "Attributes: Application, 0x1, pid: 10, label: 'App'",
+          'Element subtree:',
+          " →Application, 0x1, pid: 10, label: 'App'",
+          '    Window (Main), 0x2, {{0.0, 0.0}, {100.0, 200.0}}',
+          "      Button, 0x3, {{0.0, 0.0}, {50.0, 20.0}}, identifier: 'ok', label: 'OK'",
+          'Query chain:',
+          " →Find: Application 'com.app'",
+          '  Output: [Application pid=10]',
+        ].join('\n')],
+        ['missing Output block after Find', [
+          "Attributes: Application, 0x1, pid: 10, label: 'App'",
+          'Element subtree:',
+          " →Application, 0x1, pid: 10, label: 'App'",
+          '    Window (Main), 0x2, {{0.0, 0.0}, {100.0, 200.0}}',
+          "      Button, 0x3, {{0.0, 0.0}, {50.0, 20.0}}, identifier: 'ok', label: 'OK'",
+          'Query chain:',
+          " →Find: Application 'com.app'",
+        ].join('\n')],
+        ['unrecognized root element format', [
+          'Element subtree:',
+          '    Window (Main), 0x2, {{0.0, 0.0}, {100.0, 200.0}}',
+          "      Button, 0x3, {{0.0, 0.0}, {50.0, 20.0}}, identifier: 'ok', label: 'OK'",
+          'Query chain:',
+          " →Find: Application 'com.app'",
+          '  Output: {',
+          "    Application, 0x1, pid: 10, label: 'App'",
+          '  }',
+        ].join('\n')],
+        ['root Application missing pid field', [
+          'Element subtree:',
+          " →Application, 0x1, label: 'App'",
+          '    Window (Main), 0x2, {{0.0, 0.0}, {100.0, 200.0}}',
+          "      Button, 0x3, {{0.0, 0.0}, {50.0, 20.0}}, identifier: 'ok', label: 'OK'",
+          'Query chain:',
+          " →Find: Application 'com.app'",
+          '  Output: {',
+          "    Application, 0x1, pid: 10, label: 'App'",
+          '  }',
+        ].join('\n')],
+        ['non-Application entry in Output', [
+          "Attributes: Application, 0x1, pid: 10, label: 'App'",
+          'Element subtree:',
+          " →Application, 0x1, pid: 10, label: 'App'",
+          '    Window (Main), 0x2, {{0.0, 0.0}, {100.0, 200.0}}',
+          "      Button, 0x3, {{0.0, 0.0}, {50.0, 20.0}}, identifier: 'ok', label: 'OK'",
+          'Query chain:',
+          " →Find: Application 'com.app'",
+          '  Output: {',
+          '    Window (Main), 0x2, {{0.0, 0.0}, {100.0, 200.0}}',
+          '  }',
+        ].join('\n')],
+      ])('logs a warning and accepts the tree when a section has an unrecognized format: %s', async (_, body) => {
+        const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+        try {
+          respondWith(body)
+          const reader = new XCUITreeReader(setup())
+          const els = await reader.read('udid-A', 'com.app')
+          expect(els.find((e) => e.identifier === 'ok')?.label).toBe('OK')
+          expect(warn).toHaveBeenCalledTimes(1)
+          reader.stop()
+        } finally {
+          warn.mockRestore()
+        }
+      })
+
+      it('still rejects when an unrecognized Find line is paired with empty Output or pid: 0', async () => {
+        const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+        try {
+          const reader = new XCUITreeReader(setup())
+          respondWith([
+            'Element subtree:',
+            " →Application, 0x1, pid: 10, label: 'App'",
+            '    Window (Main), 0x2, {{0.0, 0.0}, {100.0, 200.0}}',
+            'Query chain:',
+            ' →Find: Application (bundleId: com.app)',
+            '  Output: {}',
+          ].join('\n'))
+          await expect(reader.read('udid-A', 'com.app')).rejects.toThrow(PlatformError)
+
+          respondWith([
+            'Element subtree:',
+            " →Application, 0x1, pid: 0, label: 'App'",
+            '    Window (Main), 0x2, {{0.0, 0.0}, {100.0, 200.0}}',
+          ].join('\n'))
+          await expect(reader.read('udid-A', 'com.app')).rejects.toThrow(PlatformError)
+
+          // Missing Query chain paired with a zero-size Window rejects without logging an "accepting tree" warning.
+          respondWith([
+            'Element subtree:',
+            " →Application, 0x1, pid: 10, label: 'App'",
+            '    Window (Main), 0x2, {{0.0, 0.0}, {0.0, 0.0}}',
+          ].join('\n'))
+          await expect(reader.read('udid-A', 'com.app')).rejects.toThrow(PlatformError)
+          expect(warn).not.toHaveBeenCalled()
+          reader.stop()
+        } finally {
+          warn.mockRestore()
+        }
       })
 
       it.each([
         ['empty body', ''],
         ['stray Application error text without Element subtree', 'Could not snapshot Application, pid: 1'],
         ['Element subtree with no elements', 'Element subtree:\n\nPath to element:\nQuery chain:\n →Find: Application \'com.app\''],
-        ['Element subtree not rooted at Application', [
-          'Element subtree:',
-          '    Window (Main), 0x2, {{0.0, 0.0}, {100.0, 200.0}}',
-          'Query chain:',
-          " →Find: Application 'com.app'",
-        ].join('\n')],
-        ['Application missing pid with spoofed pid inside label', [
-          'Element subtree:',
-          " →Application, 0x1, label: 'Spoof, pid: 42'",
-          '    Window (Main), 0x2, {{0.0, 0.0}, {100.0, 200.0}}',
-          'Query chain:',
-          " →Find: Application 'com.app'",
-          '  Output: {',
-          "    Application, 0x1, pid: 42, label: 'App'",
-          '  }',
-        ].join('\n')],
-        ['truncated right after Find: Application', [
-          "Attributes: Application, 0x1, pid: 10, label: 'App'",
-          'Element subtree:',
-          " →Application, 0x1, pid: 10, label: 'App'",
-          '    Window (Main), 0x2, {{0.0, 0.0}, {100.0, 200.0}}',
-          'Query chain:',
-          " →Find: Application 'com.app'",
-        ].join('\n')],
-        ['malformed unclosed inline Output', [
-          "Attributes: Application, 0x1, pid: 10, label: 'App'",
-          'Element subtree:',
-          " →Application, 0x1, pid: 10, label: 'App'",
-          '    Window (Main), 0x2, {{0.0, 0.0}, {100.0, 200.0}}',
-          'Query chain:',
-          " →Find: Application 'com.app'",
-          '  Output: { Application, 0x1, pid: 10',
-        ].join('\n')],
-        ['inline non-Application Output', [
-          "Attributes: Application, 0x1, pid: 10, label: 'App'",
-          'Element subtree:',
-          " →Application, 0x1, pid: 10, label: 'App'",
-          '    Window (Main), 0x2, {{0.0, 0.0}, {100.0, 200.0}}',
-          'Query chain:',
-          " →Find: Application 'com.app'",
-          '  Output: { Window (Main), 0x2, {{0.0, 0.0}, {100.0, 200.0}} }',
-        ].join('\n')],
-        ['multiline non-Application Output', [
-          "Attributes: Application, 0x1, pid: 10, label: 'App'",
-          'Element subtree:',
-          " →Application, 0x1, pid: 10, label: 'App'",
-          '    Window (Main), 0x2, {{0.0, 0.0}, {100.0, 200.0}}',
-          'Query chain:',
-          " →Find: Application 'com.app'",
-          '  Output: {',
-          '    Window (Main), 0x2, {{0.0, 0.0}, {100.0, 200.0}}',
-          '  }',
-        ].join('\n')],
-      ])('throws PlatformError for malformed response: %s', async (_, body) => {
+      ])('throws PlatformError for invalid response with no usable tree: %s', async (_, body) => {
         respondWith(body)
         const reader = new XCUITreeReader(setup())
         await expect(reader.read('udid-A', 'com.app')).rejects.toThrow(PlatformError)

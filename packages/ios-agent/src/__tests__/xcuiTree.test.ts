@@ -289,14 +289,27 @@ describe('parseTreeTextWithAspect', () => {
   it('is the largest frame\'s with no window, the basis the frames were divided by', () => {
     const read = parseTreeTextWithAspect(tree("    Other, 0x2, {{0.0, 0.0}, {820.0, 1180.0}}, label: 'root'", button))
     expect(read.aspect).toBeCloseTo(1180 / 820, 4)
+    expect(read.hasWindow).toBe(false)
     expect(read.hasPositiveWindow).toBe(false)
     expect(read.elements).toEqual(parseTreeText(tree("    Other, 0x2, {{0.0, 0.0}, {820.0, 1180.0}}, label: 'root'", button)))
   })
 
-  it('tracks positive-size Window separately from largest-frame aspect fallback', () => {
+  it('ignores negative-dimension frames when falling back to the largest frame', () => {
+    const read = parseTreeTextWithAspect(tree(
+      '    Other, 0x2, {{0.0, 0.0}, {-500.0, -900.0}}',
+      button,
+    ))
+    expect(read.hasWindow).toBe(false)
+    expect(read.hasPositiveWindow).toBe(false)
+    expect(read.aspect).toBeCloseTo(40 / 100, 4)
+    expect(read.elements).toHaveLength(1)
+  })
+
+  it('tracks Window presence and positive-size Window separately from largest-frame aspect fallback', () => {
     const framedAppOnly = parseTreeTextWithAspect(tree(' →Application, 0x1, {{0.0, 0.0}, {400.0, 800.0}}, pid: 73331'))
     expect(framedAppOnly.elements).toEqual([])
     expect(framedAppOnly.aspect).toBeCloseTo(2, 4)
+    expect(framedAppOnly.hasWindow).toBe(false)
     expect(framedAppOnly.hasPositiveWindow).toBe(false)
 
     const zeroWindowOnly = parseTreeTextWithAspect(tree(
@@ -304,7 +317,17 @@ describe('parseTreeTextWithAspect', () => {
       '    Window (Main), 0x2, {{0.0, 0.0}, {0.0, 0.0}}',
     ))
     expect(zeroWindowOnly.aspect).toBeCloseTo(2, 4)
+    expect(zeroWindowOnly.hasWindow).toBe(true)
     expect(zeroWindowOnly.hasPositiveWindow).toBe(false)
+
+    const framelessWindow = parseTreeTextWithAspect(tree(
+      ' →Application, 0x1, pid: 73331',
+      '    Window (Main), 0x2',
+      button,
+    ))
+    expect(framelessWindow.hasWindow).toBe(true)
+    expect(framelessWindow.hasPositiveWindow).toBe(false)
+    expect(framelessWindow.aspect).toBeCloseTo(40 / 100, 4)
 
     const emptyWindow = parseTreeTextWithAspect(tree(
       ' →Application, 0x1, pid: 73331',
@@ -312,6 +335,7 @@ describe('parseTreeTextWithAspect', () => {
     ))
     expect(emptyWindow.elements).toEqual([])
     expect(emptyWindow.aspect).toBeCloseTo(874 / 402, 4)
+    expect(emptyWindow.hasWindow).toBe(true)
     expect(emptyWindow.hasPositiveWindow).toBe(true)
   })
 
@@ -322,6 +346,7 @@ describe('parseTreeTextWithAspect', () => {
       button,
     ))
     expect(read.aspect).toBeCloseTo(852 / 393, 4)
+    expect(read.hasWindow).toBe(true)
     expect(read.hasPositiveWindow).toBe(true)
     expect(read.elements).toHaveLength(1)
   })
@@ -338,24 +363,25 @@ describe('validateTreeBody', () => {
     it.each(REJECTED_CAPTURES)('rejects $file ($state) as not-running and flags bundleId mismatches', ({ file, bundleId }) => {
       const { body, interfaceTurn } = splitInterfaceTurn(readCapture(file))
       expect(interfaceTurn).toBeUndefined()
-      expect(validateTreeBody(body, bundleId)).toEqual({ kind: 'not-running' })
+      expect(validateTreeBody(body, bundleId)).toEqual({ ok: false, rejection: { kind: 'not-running' } })
       expect(validateTreeBody(body, 'com.other.app')).toEqual({
-        kind: 'wrong-app',
-        actualBundleId: bundleId,
+        ok: false,
+        rejection: { kind: 'wrong-app', actualBundleId: bundleId },
       })
-      expect(parseTreeTextWithAspect(body)).toEqual({ elements: [], hasPositiveWindow: false })
+      expect(parseTreeTextWithAspect(body)).toEqual({ elements: [], hasWindow: false, hasPositiveWindow: false })
     })
 
-    it.each(ACCEPTED_CAPTURES)('accepts $file ($state) for $bundleId and rejects a different bundleId', ({ file, bundleId, kind }) => {
+    it.each(ACCEPTED_CAPTURES)('accepts $file ($state) for $bundleId with no warnings and rejects a different bundleId', ({ file, bundleId, kind }) => {
       const { body, interfaceTurn } = splitInterfaceTurn(readCapture(file))
       expect(interfaceTurn).toBe(0)
-      expect(validateTreeBody(body, bundleId)).toBeNull()
+      expect(validateTreeBody(body, bundleId)).toEqual({ ok: true, warnings: [] })
       expect(validateTreeBody(body, 'com.other.app')).toEqual({
-        kind: 'wrong-app',
-        actualBundleId: bundleId,
+        ok: false,
+        rejection: { kind: 'wrong-app', actualBundleId: bundleId },
       })
 
       const parsed = parseTreeTextWithAspect(body)
+      expect(parsed.hasWindow).toBe(true)
       expect(parsed.hasPositiveWindow).toBe(true)
       expect(parsed.aspect).toBeGreaterThan(0)
       for (const e of parsed.elements) {
@@ -375,25 +401,26 @@ describe('validateTreeBody', () => {
       }
     })
 
-    it('accepts the-app-tree.txt for its own bundleId and rejects a different bundleId', () => {
-      expect(validateTreeBody(FIXTURE, 'io.cloudgrey.the-app')).toBeNull()
+    it('accepts the-app-tree.txt for its own bundleId with no warnings and rejects a different bundleId', () => {
+      expect(validateTreeBody(FIXTURE, 'io.cloudgrey.the-app')).toEqual({ ok: true, warnings: [] })
       expect(validateTreeBody(FIXTURE, 'com.other.app')).toEqual({
-        kind: 'wrong-app',
-        actualBundleId: 'io.cloudgrey.the-app',
+        ok: false,
+        rejection: { kind: 'wrong-app', actualBundleId: 'io.cloudgrey.the-app' },
       })
     })
 
     it('handles CRLF on every line including the final line', () => {
       const crlf = FIXTURE.split('\n').map((l) => `${l}\r\n`).join('')
-      expect(validateTreeBody(crlf, 'io.cloudgrey.the-app')).toBeNull()
+      expect(validateTreeBody(crlf, 'io.cloudgrey.the-app')).toEqual({ ok: true, warnings: [] })
       expect(parseTreeText(crlf)).toEqual(parseTreeText(FIXTURE))
 
       const bareCrlf = splitInterfaceTurn(readCapture('xcode27-not-running.txt')).body.split('\n').map((l) => `${l}\r\n`).join('')
-      expect(validateTreeBody(bareCrlf, 'org.wdiodemoapp')).toEqual({ kind: 'not-running' })
+      expect(validateTreeBody(bareCrlf, 'org.wdiodemoapp')).toEqual({ ok: false, rejection: { kind: 'not-running' } })
     })
   })
 
-  // Shapes not emitted by Xcode 26.6 / 27.1 today, kept to guard against future runner/XCTest changes.
+  // Shapes not emitted by Xcode 26.6 / 27.1 today, kept to guard against unobserved invalid states without
+  // breaking if a future Xcode alters debugDescription wording.
   describe('defensive guard (synthetic future-regression cases)', () => {
     it('reads the trailing Query chain after Element subtree, ignoring matching text inside element labels', () => {
       const body = [
@@ -410,7 +437,7 @@ describe('validateTreeBody', () => {
         "    Application, 0x1, pid: 10, label: 'Docs'",
         '  }',
       ].join('\n')
-      expect(validateTreeBody(body, 'com.real.app')).toBeNull()
+      expect(validateTreeBody(body, 'com.real.app')).toEqual({ ok: true, warnings: [] })
 
       // Even if a multiline label embeds a fake Query chain for the requested app, the real trailing Query chain wins.
       const spoofed = [
@@ -428,12 +455,12 @@ describe('validateTreeBody', () => {
         '  }',
       ].join('\n')
       expect(validateTreeBody(spoofed, 'com.real.app')).toEqual({
-        kind: 'wrong-app',
-        actualBundleId: 'com.other.app',
+        ok: false,
+        rejection: { kind: 'wrong-app', actualBundleId: 'com.other.app' },
       })
     })
 
-    it('accepts inline live Output and rejects empty, pid 0, truncated, malformed, and non-Application Output', () => {
+    it('rejects positive evidence of invalid responses: root pid: 0, empty Output, pid: 0 Output, and bundleId mismatch', () => {
       const base = [
         "Attributes: Application, 0x1, pid: 10, label: 'App'",
         'Element subtree:',
@@ -442,59 +469,167 @@ describe('validateTreeBody', () => {
         'Query chain:',
         " →Find: Application 'com.app'",
       ]
-      // Complete inline live Output is accepted.
-      expect(validateTreeBody([...base, "  Output: { Application, 0x1, pid: 10, label: 'App' }"].join('\n'), 'com.app')).toBeNull()
-      expect(validateTreeBody([...base, '  Output: { Application, pid: 10 }'].join('\n'), 'com.app')).toBeNull()
+      // Complete inline live Output is accepted with no warnings.
+      expect(validateTreeBody([...base, "  Output: { Application, 0x1, pid: 10, label: 'App' }"].join('\n'), 'com.app')).toEqual({ ok: true, warnings: [] })
+      expect(validateTreeBody([...base, '  Output: { Application, pid: 10 }'].join('\n'), 'com.app')).toEqual({ ok: true, warnings: [] })
 
-      // Empty / pid 0 Outputs report not-running.
-      expect(validateTreeBody([...base, '  Output: {}'].join('\n'), 'com.app')).toEqual({ kind: 'not-running' })
-      expect(validateTreeBody([...base, '  Output: {', '  }'].join('\n'), 'com.app')).toEqual({ kind: 'not-running' })
-      expect(validateTreeBody([...base, '  Output: { Application, pid: 0 }'].join('\n'), 'com.app')).toEqual({ kind: 'not-running' })
-      expect(validateTreeBody([...base, '  Output: {', '    Application, pid: 0', '  }'].join('\n'), 'com.app')).toEqual({ kind: 'not-running' })
-      expect(validateTreeBody([...base, '  Output: {', "    Application, 0x1, pid: 10, label: 'App'", '    Application, pid: 0', '  }'].join('\n'), 'com.app')).toEqual({ kind: 'not-running' })
+      // Empty / pid: 0 Outputs reject as not-running (even with trailing lines, unclosed blocks, or mixed entries).
+      expect(validateTreeBody([...base, '  Output: {}'].join('\n'), 'com.app')).toEqual({ ok: false, rejection: { kind: 'not-running' } })
+      expect(validateTreeBody([...base, '  Output: {}', '  trailing line'].join('\n'), 'com.app')).toEqual({ ok: false, rejection: { kind: 'not-running' } })
+      expect(validateTreeBody([...base, '  Output: {', '  }'].join('\n'), 'com.app')).toEqual({ ok: false, rejection: { kind: 'not-running' } })
+      expect(validateTreeBody([...base, '  Output: { Application, pid: 0 }'].join('\n'), 'com.app')).toEqual({ ok: false, rejection: { kind: 'not-running' } })
+      expect(validateTreeBody([...base, '  Output: { Application, pid: 0'].join('\n'), 'com.app')).toEqual({ ok: false, rejection: { kind: 'not-running' } })
+      expect(validateTreeBody([...base, '  Output: {', '    Application, pid: 0', '  }'].join('\n'), 'com.app')).toEqual({ ok: false, rejection: { kind: 'not-running' } })
+      expect(validateTreeBody([...base, '  Output: {', '    Application, pid: 0'].join('\n'), 'com.app')).toEqual({ ok: false, rejection: { kind: 'not-running' } })
+      expect(validateTreeBody([...base, '  Output: {', "    Application, 0x1, pid: 10, label: 'App'", '    Application, pid: 0', '  }'].join('\n'), 'com.app')).toEqual({ ok: false, rejection: { kind: 'not-running' } })
+      expect(validateTreeBody([...base, '  Output: {', '    Window (Main), 0x2, {{0.0, 0.0}, {400.0, 800.0}}', '    Application, pid: 0', '  }'].join('\n'), 'com.app')).toEqual({ ok: false, rejection: { kind: 'not-running' } })
+      expect(validateTreeBody([...base, '  Output: {', '    Application, pid: 0', '    Window (Main), 0x2, {{0.0, 0.0}, {400.0, 800.0}}', '  }'].join('\n'), 'com.app')).toEqual({ ok: false, rejection: { kind: 'not-running' } })
 
-      // Truncated right after Find: Application (EOF or blank lines only) must fail as malformed when a subtree exists.
-      expect(validateTreeBody(base.join('\n'), 'com.app')).toEqual({ kind: 'malformed' })
-      expect(validateTreeBody([...base, '', '   '].join('\n'), 'com.app')).toEqual({ kind: 'malformed' })
+      // Root Application pid: 0 rejects even when Query chain is absent or unrecognized.
+      expect(validateTreeBody([
+        'Element subtree:',
+        ' →Application, 0x1, pid: 0',
+        '    Window (Main), 0x2, {{0.0, 0.0}, {400.0, 800.0}}',
+      ].join('\n'), 'com.app')).toEqual({ ok: false, rejection: { kind: 'not-running' } })
 
-      // Malformed / unclosed / trailing lines after Output, or missing Output line, must fail as malformed.
-      expect(validateTreeBody([...base, '  Output: { Application, 0x1, pid: 10'].join('\n'), 'com.app')).toEqual({ kind: 'malformed' })
-      expect(validateTreeBody([...base, '  Output: { Application, 0x1, pid: 10 } trailing'].join('\n'), 'com.app')).toEqual({ kind: 'malformed' })
-      expect(validateTreeBody([...base, '  Output: { Application, 0x1, pid: 10 }', '  →Find: Descendants matching type Window'].join('\n'), 'com.app')).toEqual({ kind: 'malformed' })
-      expect(validateTreeBody([...base, '  Output: {', '    Application, 0x1, pid: 10', '  }', '  →Find: Descendants matching type Window'].join('\n'), 'com.app')).toEqual({ kind: 'malformed' })
-      expect(validateTreeBody([...base, '  Output: garbage'].join('\n'), 'com.app')).toEqual({ kind: 'malformed' })
-      expect(validateTreeBody([...base, '  →Find: Descendants matching type Window'].join('\n'), 'com.app')).toEqual({ kind: 'malformed' })
-      expect(validateTreeBody([...base, '  Output: {', '    Application, 0x1, pid: 10'].join('\n'), 'com.app')).toEqual({ kind: 'malformed' })
+      expect(validateTreeBody([
+        'Element subtree:',
+        ' →Application, 0x1, {{0.0, 0.0}, {400.0, 800.0}}, pid: 0',
+        '    Window (Main), 0x2, {{0.0, 0.0}, {400.0, 800.0}}',
+        'Query chain:',
+        ' →Find: Application (bundleId: com.app)',
+        '  Output: { Application, 0x1, pid: 10 }',
+      ].join('\n'), 'com.app')).toEqual({ ok: false, rejection: { kind: 'not-running' } })
 
-      // Non-Application or missing-pid Output (inline or multiline, in either order) must fail as malformed.
-      expect(validateTreeBody([...base, '  Output: { Window (Main), 0x2, {{0.0, 0.0}, {400.0, 800.0}} }'].join('\n'), 'com.app')).toEqual({ kind: 'malformed' })
-      expect(validateTreeBody([...base, '  Output: {', '    Window (Main), 0x2, {{0.0, 0.0}, {400.0, 800.0}}', '  }'].join('\n'), 'com.app')).toEqual({ kind: 'malformed' })
-      expect(validateTreeBody([...base, "  Output: { Application, 0x1, label: 'Spoof, pid: 42' }"].join('\n'), 'com.app')).toEqual({ kind: 'malformed' })
-      expect(validateTreeBody([...base, '  Output: {', "    Application, 0x1, pid: 10, label: 'App'", '    Window (Main), 0x2, {{0.0, 0.0}, {400.0, 800.0}}', '  }'].join('\n'), 'com.app')).toEqual({ kind: 'malformed' })
-      expect(validateTreeBody([...base, '  Output: {', '    Application, pid: 0', '    Window (Main), 0x2, {{0.0, 0.0}, {400.0, 800.0}}', '  }'].join('\n'), 'com.app')).toEqual({ kind: 'malformed' })
-    })
-
-    it('classifies bare Query chain Output variants without Element subtree', () => {
-      const bare = ['Query chain:', " →Find: Application 'com.app'"]
-      expect(validateTreeBody([...bare, '  Output: {}'].join('\n'), 'com.app')).toEqual({ kind: 'not-running' })
-      expect(validateTreeBody([...bare, '  Output: { Application, pid: 0 }'].join('\n'), 'com.app')).toEqual({ kind: 'not-running' })
-      expect(validateTreeBody([...bare, '  Output: {', '  }'].join('\n'), 'com.app')).toEqual({ kind: 'not-running' })
-      // A live pid Output with no Element subtree is inconsistent / truncated → malformed.
-      expect(validateTreeBody([...bare, '  Output: { Application, 0x1, pid: 10 }'].join('\n'), 'com.app')).toEqual({ kind: 'malformed' })
-      expect(validateTreeBody([...bare, '  Output: {}', 'trailing garbage'].join('\n'), 'com.app')).toEqual({ kind: 'malformed' })
-      expect(validateTreeBody(['No matches found', ...bare].join('\n'), 'com.app')).toEqual({ kind: 'malformed' })
-    })
-
-    it('rejects a Query chain whose root step is not Find: Application', () => {
-      const body = [
-        "Attributes: Application, 0x1, pid: 10, label: 'App'",
+      // Unrecognized Find line still rejects when Output is empty or pid: 0.
+      expect(validateTreeBody([
         'Element subtree:',
         " →Application, 0x1, pid: 10, label: 'App'",
         '    Window (Main), 0x2, {{0.0, 0.0}, {400.0, 800.0}}',
         'Query chain:',
+        ' →Find: App (com.app)',
+        '  Output: {}',
+      ].join('\n'), 'com.app')).toEqual({ ok: false, rejection: { kind: 'not-running' } })
+
+      // Missing Find line still rejects when Output is empty.
+      expect(validateTreeBody([
+        'Element subtree:',
+        " →Application, 0x1, pid: 10, label: 'App'",
+        '    Window (Main), 0x2, {{0.0, 0.0}, {400.0, 800.0}}',
+        'Query chain:',
+        '  Output: {}',
+      ].join('\n'), 'com.app')).toEqual({ ok: false, rejection: { kind: 'not-running' } })
+
+      // BundleId mismatch on a recognized Find line wins even if Output is missing or root has pid: 0.
+      expect(validateTreeBody([
+        'Element subtree:',
+        ' →Application, 0x1, pid: 0',
+        '    Window (Main), 0x2, {{0.0, 0.0}, {400.0, 800.0}}',
+        'Query chain:',
+        " →Find: Application 'com.other.app'",
+      ].join('\n'), 'com.app')).toEqual({
+        ok: false,
+        rejection: { kind: 'wrong-app', actualBundleId: 'com.other.app' },
+      })
+    })
+
+    it('accepts with warnings when Query chain, Find, Output, or root line uses an unrecognized format', () => {
+      const subtree = [
+        "Attributes: Application, 0x1, pid: 10, label: 'App'",
+        'Element subtree:',
+        " →Application, 0x1, pid: 10, label: 'App'",
+        '    Window (Main), 0x2, {{0.0, 0.0}, {400.0, 800.0}}',
+      ]
+      const withFind = [...subtree, 'Query chain:', " →Find: Application 'com.app'"]
+
+      // Slightly altered Find lines (future Xcode format drift).
+      for (const findLine of [
+        " →Find: App 'com.app'",
+        ' →Find: Application "com.app"',
+        ' →Find: Application (bundleId: com.app)',
         ' →Find: Descendants matching type Window',
-      ].join('\n')
-      expect(validateTreeBody(body, 'com.app')).toEqual({ kind: 'malformed' })
+      ]) {
+        const res = validateTreeBody([
+          ...subtree,
+          'Query chain:',
+          findLine,
+          '  Output: {',
+          "    Application, 0x1, pid: 10, label: 'App'",
+          '  }',
+        ].join('\n'), 'com.app')
+        expect(res).toEqual({ ok: true, warnings: [expect.stringMatching(/Find/i)] })
+      }
+
+      // Missing Query chain section.
+      expect(validateTreeBody(subtree.join('\n'), 'com.app')).toEqual({
+        ok: true,
+        warnings: [expect.stringMatching(/Query chain/i)],
+      })
+
+      // Missing Output block right after Find (EOF or blank lines only).
+      expect(validateTreeBody(withFind.join('\n'), 'com.app')).toEqual({
+        ok: true,
+        warnings: [expect.stringMatching(/Output/i)],
+      })
+      expect(validateTreeBody([...withFind, '', '   '].join('\n'), 'com.app')).toEqual({
+        ok: true,
+        warnings: [expect.stringMatching(/Output/i)],
+      })
+
+      // Unrecognized / unclosed / non-Application / trailing Output lines warn and accept.
+      for (const outputLines of [
+        ['  Output: { Application, 0x1, pid: 10'],
+        ['  Output: { Application, 0x1, pid: 10 } trailing'],
+        ['  Output: { Application, 0x1, pid: 10 }', '  →Find: Descendants matching type Window'],
+        ['  Output: {', '    Application, 0x1, pid: 10', '  }', '  →Find: Descendants matching type Window'],
+        ['  Output: garbage'],
+        ['  →Find: Descendants matching type Window'],
+        ['  Output: {', '    Application, 0x1, pid: 10'],
+        ['  Output: { Window (Main), 0x2, {{0.0, 0.0}, {400.0, 800.0}} }'],
+        ['  Output: {', '    Window (Main), 0x2, {{0.0, 0.0}, {400.0, 800.0}}', '  }'],
+        ["  Output: { Application, 0x1, label: 'Spoof, pid: 42' }"],
+        ['  Output: {', "    Application, 0x1, pid: 10, label: 'App'", '    Window (Main), 0x2, {{0.0, 0.0}, {400.0, 800.0}}', '  }'],
+      ]) {
+        const res = validateTreeBody([...withFind, ...outputLines].join('\n'), 'com.app')
+        expect(res).toEqual({ ok: true, warnings: [expect.stringMatching(/Output/i)] })
+      }
+
+      // Root line with a label containing `pid: 0` (and no real pid field) warns rather than falsely rejecting.
+      expect(validateTreeBody([
+        'Element subtree:',
+        " →Application, 0x1, label: 'Spoof, pid: 0'",
+        '    Window (Main), 0x2, {{0.0, 0.0}, {400.0, 800.0}}',
+        'Query chain:',
+        " →Find: Application 'com.app'",
+        '  Output: { Application, 0x1, pid: 10 }',
+      ].join('\n'), 'com.app')).toEqual({
+        ok: true,
+        warnings: [expect.stringMatching(/root Application/i)],
+      })
+
+      // Bare tree starting directly at Application (without Element subtree header) warns and accepts if live,
+      // and still rejects on pid: 0.
+      const bare = FIXTURE.slice(FIXTURE.indexOf('Element subtree:') + 'Element subtree:'.length).replace(/^\n/, '')
+      expect(validateTreeBody(bare, 'io.cloudgrey.the-app')).toEqual({
+        ok: true,
+        warnings: [expect.stringMatching(/Element subtree/i)],
+      })
+      expect(validateTreeBody(' →Application, 0x1, pid: 0\n    Window (Main), 0x2, {{0.0, 0.0}, {400.0, 800.0}}', 'com.app')).toEqual({
+        ok: false,
+        rejection: { kind: 'not-running' },
+      })
+    })
+
+    it('classifies bare Query chain Output variants without Element subtree', () => {
+      const bare = ['Query chain:', " →Find: Application 'com.app'"]
+      expect(validateTreeBody([...bare, '  Output: {}'].join('\n'), 'com.app')).toEqual({ ok: false, rejection: { kind: 'not-running' } })
+      expect(validateTreeBody([...bare, '  Output: { Application, pid: 0 }'].join('\n'), 'com.app')).toEqual({ ok: false, rejection: { kind: 'not-running' } })
+      expect(validateTreeBody([...bare, '  Output: {', '  }'].join('\n'), 'com.app')).toEqual({ ok: false, rejection: { kind: 'not-running' } })
+      // A live pid Output with no Element subtree is inconsistent / truncated → malformed.
+      expect(validateTreeBody([...bare, '  Output: { Application, 0x1, pid: 10 }'].join('\n'), 'com.app')).toEqual({ ok: false, rejection: { kind: 'malformed' } })
+      expect(validateTreeBody(['No matches found', ...bare].join('\n'), 'com.app')).toEqual({ ok: false, rejection: { kind: 'malformed' } })
+      expect(validateTreeBody('Could not snapshot Application, pid: 1', 'com.app')).toEqual({ ok: false, rejection: { kind: 'malformed' } })
+      expect(validateTreeBody("Attributes: Application, 0x1, pid: 10, label: 'App'", 'com.app')).toEqual({ ok: false, rejection: { kind: 'malformed' } })
     })
   })
 })
