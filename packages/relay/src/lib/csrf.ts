@@ -27,6 +27,13 @@ export function isCsrfBlocked(
   const hasCookieAuth = typeof cookie === 'string' && cookie.includes('tapflow_token=')
   if (!hasCookieAuth) return false
 
+  return isForeignOrigin(headers, allowedOrigins)
+}
+
+/** A browser page from somewhere other than this relay: an `Origin` that is not the request's own host, not in the
+ *  allow list (the public URLs), and not loopback. No `Origin` is not foreign: only a browser sends one, and a browser
+ *  cannot leave it off. A malformed one, `null` included, is foreign. */
+function isForeignOrigin(headers: http.IncomingHttpHeaders, allowedOrigins: Set<string>): boolean {
   const origin = headers['origin']
   if (!origin) return false
   if (allowedOrigins.has(origin)) return false
@@ -40,4 +47,15 @@ export function isCsrfBlocked(
     // malformed Origin → treat as cross-origin (blocked below)
   }
   return true
+}
+
+/**
+ * Whether a WebSocket handshake comes from another site's page. The relay port takes a loopback socket with no
+ * login as a local tool (agent, CLI), so without this any page open in a browser on the relay's Mac could connect
+ * to `ws://localhost:<port>` and browse devices, drive a session and register as an agent. Unlike REST this holds
+ * with or without a cookie, and for every message: a socket is not a state-changing method that can be told apart.
+ * Tools send no `Origin` and are unaffected; the dashboard is same-origin, or loopback under Vite in dev.
+ */
+export function isCrossSiteWebSocket(headers: http.IncomingHttpHeaders, allowedOrigins: Set<string>): boolean {
+  return isForeignOrigin(headers, allowedOrigins)
 }

@@ -24,12 +24,12 @@ import type { ParsedInbound, ParseFailure, ParseResult } from '@tapflowio/protoc
 import { Router, json, readBodyLimited } from './router.js'
 import { readReachTargets, REACH_BODY_MAX_BYTES, REACH_MS_PER_TARGET } from './lib/reach.js'
 import { requireViewAuth, requireAuth, getAuth, verifyPat, touchPat, findPat, findUser } from './middleware/auth.js'
-import { AGENT_SCOPE, VIEW_SCOPE, WS_ACCESS_CHANGED_REASON, WS_AGENT_OWNER_REASON, WS_SCOPE_REASON, classifyConnection, isAffectedBy, revalidatePrincipal, type AuthChange, type SocketPrincipal } from './lib/connectionAuth.js'
+import { AGENT_SCOPE, VIEW_SCOPE, WS_ACCESS_CHANGED_REASON, WS_AGENT_OWNER_REASON, WS_ORIGIN_REASON, WS_SCOPE_REASON, classifyConnection, isAffectedBy, revalidatePrincipal, type AuthChange, type SocketPrincipal } from './lib/connectionAuth.js'
 import { isTunnelIngress, markTunnelIngress, proxiedWithoutForwardedFor, resolveClientAddress, resolveRequestClient } from './lib/clientAddress.js'
 import { BuildTicketStore } from './lib/buildTickets.js'
 import { resolveBuildFile } from './lib/buildFiles.js'
 import { resolveCorsHeaders } from './lib/cors.js'
-import { isCsrfBlocked } from './lib/csrf.js'
+import { isCsrfBlocked, isCrossSiteWebSocket } from './lib/csrf.js'
 import { pickLanAddress, runningInContainer } from './lib/lanAddress.js'
 import { containerWithoutAgentUrlWarning, containerWithoutPublicUrlWarning } from './lib/proxyConfig.js'
 import { config, getJwtSecret, type LaunchDefaults } from './lib/config.js'
@@ -1382,6 +1382,13 @@ export class RelayServer {
     // Debug, not warn: any client can produce this at will, and the close is already logged where it matters.
     ws.on('error', (err) => logger.debug(`WebSocket error: ${err.message}`))
     const socketAddr = this.remoteAddressOf(request)
+    // Before credentials are read: a loopback socket with no login is taken for a local tool, which is exactly
+    // what a page on this Mac would get. `isCrossSiteWebSocket` has the rule.
+    if (isCrossSiteWebSocket(request.headers, this.corsAllowed)) {
+      this.logConnectionRejection(socketAddr, WS_ORIGIN_REASON, undefined)
+      refuseUnread(ws, request.socket, WS_ORIGIN_REASON)
+      return
+    }
     const xff = request.headers['x-forwarded-for']
     const forwardedFor = Array.isArray(xff) ? xff[0] : xff
     const viaTunnel = isTunnelIngress(request)

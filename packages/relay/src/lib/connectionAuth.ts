@@ -5,6 +5,10 @@ const ADMIN_ROLE = 'Admin'
 // ws close reason은 123바이트 한도 (RFC 6455 §5.5.1).
 export const WS_REJECT_REASON =
   "Unauthorized: agents need a PAT with 'agent' scope (--token / TAPFLOW_AGENT_TOKEN); browsers must sign in"
+/** A browser page from another site (`isCrossSiteWebSocket`). Names the fix a real user needs: a dashboard opened
+ *  through an address the relay does not know is its own, such as a proxy with no `relay.url`. */
+export const WS_ORIGIN_REASON =
+  "Forbidden: this page's origin is not this relay; open the dashboard at the relay's address or set relay.url"
 /** A PAT with neither `view` nor `agent`: it may upload builds, not open device sessions. */
 export const WS_SCOPE_REASON =
   "Forbidden: this token lacks the 'view' scope needed for device sessions; create an API-type token"
