@@ -184,8 +184,8 @@ function QASessionPage() {
     beginDevice(d, false);
   }, [stopResuming, beginDevice]);
 
-  const leaveDevice = useCallback(() => { handleBack(); clearSessionUrl(); stopResuming(); }, [handleBack, clearSessionUrl, stopResuming]);
-  const leaveMac = useCallback(() => { handleBackToMacs(); clearSessionUrl(); stopResuming(); }, [handleBackToMacs, clearSessionUrl, stopResuming]);
+  const leaveDevice = useCallback(() => { viewerFocus.forget(); handleBack(); clearSessionUrl(); stopResuming(); }, [viewerFocus, handleBack, clearSessionUrl, stopResuming]);
+  const leaveMac = useCallback(() => { viewerFocus.forget(); handleBackToMacs(); clearSessionUrl(); stopResuming(); }, [viewerFocus, handleBackToMacs, clearSessionUrl, stopResuming]);
 
   // Read in the listing handler rather than in an effect over `sessions`: what follows from a listing is a reaction to
   // that message, and it sets state.
@@ -230,9 +230,10 @@ function QASessionPage() {
   }, [build, resuming, connected, send]);
 
   // Where focus goes when a notice above the list removes itself: the list's first control, never `body`. Not a control
-  // in the notices, which are the thing going away.
+  // in the notices, which are the thing going away. An overloaded Mac's card is disabled and its wrapper is the stop
+  // instead, so that counts too: a session ended for the Mac running short comes back to exactly that card.
   const focusList = useCallback(() => {
-    const controls = listRef.current?.querySelectorAll<HTMLElement>('input, button:not([disabled])') ?? [];
+    const controls = listRef.current?.querySelectorAll<HTMLElement>('input, button:not([disabled]), [tabindex="0"]') ?? [];
     const first = searchRef.current ?? [...controls].find((el) => !el.closest('[data-resume-notices]'));
     first?.focus();
   }, [listRef]);
@@ -275,6 +276,7 @@ function QASessionPage() {
     // Asked before the viewer goes: focus in it, or lost from it while the agent was away, moves to the Mac list the
     // session ended back to. Focus the tester put anywhere else stays there.
     const owesFocus = viewerFocus.has();
+    viewerFocus.forget();
     if (reason === 'busy-elsewhere' && resumed && activeSessionId) {
       const now = Date.now();
       flushSync(() => {

@@ -18,6 +18,12 @@ import { useCallback, useEffect, useRef, type FocusEvent } from 'react'
  * the record before React's listener sets it again, so focus moving anywhere else forgets it. A `focusout` with
  * nowhere to go clears it as well, but only while the element is still in the document: that is a user leaving it
  * (Safari and Firefox on macOS focus nothing on a click), where an element that was removed was not left by anyone.
+ * Chrome fires that `focusout` for a removal too, which is why the check is there.
+ *
+ * **Nothing clears it when the removed content comes back.** An agent that returns within the grace period brings the
+ * toolbar back without moving focus, and a tester who then only uses the mouse in Safari leaves the record standing: a
+ * much later end still moves focus off `body`. That takes nothing from anyone, focus being on `body`. A record does not
+ * outlive the session, though: call `forget()` when the region's content stops being that session's.
  */
 export function useFocusWithin() {
   const lastFocused = useRef<Element | null>(null)
@@ -49,5 +55,7 @@ export function useFocusWithin() {
     return document.activeElement === last || (!last.isConnected && document.activeElement === document.body)
   }, [])
 
-  return { onFocus, has }
+  const forget = useCallback(() => { lastFocused.current = null }, [])
+
+  return { onFocus, has, forget }
 }

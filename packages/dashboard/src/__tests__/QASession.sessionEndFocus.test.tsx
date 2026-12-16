@@ -1,5 +1,5 @@
 import { StrictMode, useState } from 'react'
-import { createPortal } from 'react-dom'
+import { createPortal, flushSync } from 'react-dom'
 import { describe, it, expect, vi, beforeEach } from 'vitest'
 import { render, screen, act } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
@@ -57,9 +57,10 @@ function Crumbs() { return <nav>{useBreadcrumb().node}</nav> }
 
 const device = (over: Partial<DeviceSummary> = {}): DeviceSummary =>
   ({ id: 'dev-a', name: 'iPhone 17 Pro', platform: 'ios', status: 'booted', osVersion: 'iOS 26', sessionId: 'sess-a', busy: false, ...over })
-const listing = (...devices: DeviceSummary[]): SessionInfo[] => [{
-  agentName: 'studio-mac', platform: 'ios', capabilities: [], admission: { booting: false, overloaded: false, memoryRefuses: [] }, devices,
-}]
+const mac = (agentName: string, devices: DeviceSummary[], overloaded = false): SessionInfo => ({
+  agentName, platform: 'ios', capabilities: [], admission: { booting: false, overloaded, memoryRefuses: [] }, devices,
+})
+const listing = (...devices: DeviceSummary[]): SessionInfo[] => [mac('studio-mac', devices)]
 const listed = (sessions: SessionInfo[]) => act(async () => { deliver!({ type: 'agents:listed', sessions }) })
 
 async function open(search = '?id=7') {
@@ -120,15 +121,45 @@ describe('QASession — focus when a session ends under it (#1234)', () => {
 
   // The agent going away comes first: the relay sends `session:agent-away`, the viewer drops its toolbar and focus falls
   // to `body`, and `session:terminated` follows after the grace period, with the page's device poll committing between.
+  // That poll no longer lists the Mac whose agent is away (`SessionManager.list`), so focus lands on another one. Chrome
+  // fires `focusout` for the removed toolbar control, which jsdom does not, so it is sent here as Chrome sends it.
   it('still owes focus when the agent went away first and the page committed before the end', async () => {
     await inSession()
-    screen.getByRole('button', { name: 'Launch app' }).focus()
-    await act(async () => { setStream!(false) })
+    const launch = screen.getByRole('button', { name: 'Launch app' })
+    launch.focus()
+    await act(async () => {
+      flushSync(() => setStream!(false))
+      launch.dispatchEvent(new FocusEvent('focusout', { relatedTarget: null }))
+    })
     expect(document.activeElement).toBe(document.body)
-    await listed(listing(device()))
+    await listed([mac('desk-mac', [device({ id: 'dev-c', name: 'iPhone 16', sessionId: 'sess-c' })])])
     await ended('agent-disconnected')
 
-    expect(document.activeElement).toBe(macCard())
+    expect(document.activeElement).toBe(screen.getByRole('button', { name: /desk-mac/ }))
+  })
+
+  // A Mac short of resources is listed with its card disabled and the card's wrapper as the stop, which says why.
+  it('lands on an overloaded Mac\'s card when the session ended for the Mac running short', async () => {
+    await inSession()
+    await listed([mac('studio-mac', [device()], true)])
+    screen.getByRole('button', { name: 'Launch app' }).focus()
+    await ended('mac-overloaded')
+
+    expect(document.activeElement?.getAttribute('tabindex')).toBe('0')
+    expect(document.activeElement?.contains(macCard())).toBe(true)
+  })
+
+  // A record left from a toolbar the agent took away belongs to that session, not to the next one.
+  it('does not carry a lost focus into the next session', async () => {
+    const user = await inSession()
+    screen.getByRole('button', { name: 'Launch app' }).focus()
+    await act(async () => { setStream!(false) })
+    await act(async () => { screen.getByRole('button', { name: 'studio-mac' }).click() })
+    await user.click(screen.getByRole('button', { name: /iPhone 17 Pro/ }))
+    ;(document.activeElement as HTMLElement | null)?.blur()
+    await ended('agent-disconnected')
+
+    expect(document.activeElement).toBe(document.body)
   })
 
   it('owes nothing once the tester moved focus elsewhere while the agent was away', async () => {
