@@ -156,10 +156,53 @@ export type TreeBodyRejection =
   | { kind: 'not-running' }
   | { kind: 'wrong-app'; actualBundleId: string }
 
+function nextNonEmptyIndex(lines: string[], from: number): number {
+  for (let i = from; i < lines.length; i++) {
+    if (lines[i]!.trim()) return i
+  }
+  return -1
+}
+
+function classifyQueryOutput(lines: string[], outputIdx: number): 'live' | 'not-running' | 'malformed' {
+  const outputLine = lines[outputIdx]!.trim()
+  const inlineOutput = /^Output:\s*\{(.*)\}$/.exec(outputLine)
+  if (inlineOutput) {
+    if (nextNonEmptyIndex(lines, outputIdx + 1) >= 0) return 'malformed'
+    const inner = inlineOutput[1]!.trim()
+    if (!inner) return 'not-running'
+    const outPid = OUTPUT_APP_PID_RE.exec(inner)
+    if (!outPid) return 'malformed'
+    return Number(outPid[1]) <= 0 ? 'not-running' : 'live'
+  }
+  if (/^Output:\s*\{$/.test(outputLine)) {
+    const outLines: string[] = []
+    let closeIdx = -1
+    for (let j = outputIdx + 1; j < lines.length; j++) {
+      const inner = lines[j]!.trim()
+      if (inner === '}') {
+        closeIdx = j
+        break
+      }
+      if (inner) outLines.push(inner)
+    }
+    if (closeIdx < 0 || nextNonEmptyIndex(lines, closeIdx + 1) >= 0) return 'malformed'
+    if (outLines.length === 0) return 'not-running'
+    const pids: number[] = []
+    for (const l of outLines) {
+      const outPid = OUTPUT_APP_PID_RE.exec(l)
+      if (!outPid) return 'malformed'
+      pids.push(Number(outPid[1]))
+    }
+    return pids.some((p) => p <= 0) ? 'not-running' : 'live'
+  }
+  return 'malformed'
+}
+
 /**
  * Verifies that an `XCUIApplication.debugDescription` body (with any `TAPFLOW_INTERFACE_ORIENTATION` header already
- * split off) describes a running instance of `bundleId`, not garbage, a stopped/not-found app (`pid: 0` or empty
- * `Output: {}`), a truncated response, or a different app's tree (#432).
+ * split off) describes a running instance of `bundleId`, not garbage, a stopped/not-found app (a bare `Query chain:`
+ * with no element subtree, a `pid: 0` stub, or an empty `Output: {}`), a truncated response, or a different app's
+ * tree (#432).
  *
  * Returns `null` when the header, root `Application` pid, and `Query chain:` (including a complete `Output:` with a
  * recognized live `Application`) all check out, or the reason it failed. Callers also check `hasPositiveWindow` from
@@ -169,7 +212,20 @@ export type TreeBodyRejection =
 export function validateTreeBody(body: string, bundleId: string): TreeBodyRejection | null {
   const lines = body.split(/\r?\n/)
   const subtreeIdx = lines.findIndex((l) => l.trim() === 'Element subtree:')
-  if (subtreeIdx < 0) return { kind: 'malformed' }
+  if (subtreeIdx < 0) {
+    // Real XCTest output when an app is not installed, not running, backgrounded, or not yet found right after
+    // launch is a bare `Query chain:` with no `Element subtree:` and no `Output:` (captured on Xcode 26.6 / 27.1).
+    const firstIdx = nextNonEmptyIndex(lines, 0)
+    if (firstIdx < 0 || lines[firstIdx]!.trim() !== 'Query chain:') return { kind: 'malformed' }
+    const findIdx = nextNonEmptyIndex(lines, firstIdx + 1)
+    const queryMatch = findIdx >= 0 ? QUERY_APP_RE.exec(lines[findIdx]!) : null
+    if (!queryMatch) return { kind: 'malformed' }
+    const nextIdx = nextNonEmptyIndex(lines, findIdx + 1)
+    if (nextIdx >= 0 && classifyQueryOutput(lines, nextIdx) !== 'not-running') return { kind: 'malformed' }
+    const actualBundleId = queryMatch[1]!
+    if (actualBundleId !== bundleId) return { kind: 'wrong-app', actualBundleId }
+    return { kind: 'not-running' }
+  }
 
   // Walk the subtree using the exact same element-line boundary as `parseTreeTextWithAspect`.
   let rootLine: string | undefined
@@ -195,13 +251,7 @@ export function validateTreeBody(body: string, bundleId: string): TreeBodyReject
   }
   if (queryChainIdx < 0) return { kind: 'malformed' }
 
-  let findIdx = -1
-  for (let i = queryChainIdx + 1; i < lines.length; i++) {
-    if (lines[i]!.trim()) {
-      findIdx = i
-      break
-    }
-  }
+  const findIdx = nextNonEmptyIndex(lines, queryChainIdx + 1)
   const queryMatch = findIdx >= 0 ? QUERY_APP_RE.exec(lines[findIdx]!) : null
   if (!queryMatch) return { kind: 'malformed' }
   const actualBundleId = queryMatch[1]!
@@ -209,44 +259,12 @@ export function validateTreeBody(body: string, bundleId: string): TreeBodyReject
 
   // Require a complete `Output: { ... }` following `Find:` with a recognized live `Application` (`pid > 0`),
   // rejecting truncated responses, malformed inline `Output:`, non-Application outputs, and `pid: 0` / empty sets.
-  let outputIdx = -1
-  for (let i = findIdx + 1; i < lines.length; i++) {
-    if (lines[i]!.trim()) {
-      outputIdx = i
-      break
-    }
-  }
+  const outputIdx = nextNonEmptyIndex(lines, findIdx + 1)
   if (outputIdx < 0) return { kind: 'malformed' }
 
-  const outputLine = lines[outputIdx]!.trim()
-  const inlineOutput = /^Output:\s*\{(.*)\}$/.exec(outputLine)
-  if (inlineOutput) {
-    const inner = inlineOutput[1]!.trim()
-    if (!inner) return { kind: 'not-running' }
-    const outPid = OUTPUT_APP_PID_RE.exec(inner)
-    if (!outPid) return { kind: 'malformed' }
-    if (Number(outPid[1]) <= 0) return { kind: 'not-running' }
-  } else if (/^Output:\s*\{$/.test(outputLine)) {
-    const outLines: string[] = []
-    let closed = false
-    for (let j = outputIdx + 1; j < lines.length; j++) {
-      const inner = lines[j]!.trim()
-      if (inner === '}') {
-        closed = true
-        break
-      }
-      if (inner) outLines.push(inner)
-    }
-    if (!closed) return { kind: 'malformed' }
-    if (outLines.length === 0) return { kind: 'not-running' }
-    for (const l of outLines) {
-      const outPid = OUTPUT_APP_PID_RE.exec(l)
-      if (!outPid) return { kind: 'malformed' }
-      if (Number(outPid[1]) <= 0) return { kind: 'not-running' }
-    }
-  } else {
-    return { kind: 'malformed' }
-  }
+  const outputStatus = classifyQueryOutput(lines, outputIdx)
+  if (outputStatus === 'malformed') return { kind: 'malformed' }
+  if (outputStatus === 'not-running') return { kind: 'not-running' }
 
   // Root Application must belong to a live process (`pid > 0`); XCTest reports `pid: 0` when the app is not running.
   const pidMatch = APP_PID_RE.exec(rootLine)
