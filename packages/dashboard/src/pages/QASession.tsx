@@ -10,6 +10,7 @@ import { useBuildLoader } from '@/hooks/useBuildLoader';
 import { useAgentSession } from '@/hooks/useAgentSession';
 import { useDeviceSelector } from '@/hooks/useDeviceSelector';
 import { useAuth } from '@/hooks/useAuth';
+import { useFocusAfterSwap } from '@/hooks/useFocusAfterSwap';
 import { DeviceCardActions } from '@/components/device/DeviceCardActions';
 import { shownName } from '@/lib/deviceGroups';
 import { DeviceViewer } from '@/components/DeviceViewer';
@@ -104,7 +105,6 @@ function QASessionPage() {
   const [takeOver, setTakeOver] = useState<DeviceSummary | null>(null);
   const takeOverCardRef = useRef<HTMLElement | null>(null);
   const searchRef = useRef<HTMLInputElement>(null);
-  const listRef = useRef<HTMLDivElement>(null);
   const onListedRef = useRef<(sessions: SessionInfo[]) => void>(() => {});
 
   const { build } = useBuildLoader(buildId);
@@ -118,6 +118,14 @@ function QASessionPage() {
     startDevice, resetDevice, handleBack, handleBackToMacs, handleSessionEnded,
     resumed, send,
   } = useAgentSession(os, (listed) => onListedRef.current(listed));
+
+  // **The main region shows one of three things, and moving between them unmounts the control that moved there** (#1234).
+  // A session that ends takes the whole viewer with it, the app log box and the toolbar's menus included, and a picked
+  // Mac or device card goes with its list. Focus inside then fell to `body`, the top of the page. The new view's first
+  // control takes it instead; focus anywhere else is left alone. Keyed on the session as well, so a session replaced by
+  // another is a swap too.
+  const regionView = activeSessionId ? `viewer:${activeSessionId}` : selectedAgent ? 'devices' : 'macs';
+  const { ref: listRef, onFocus: onRegionFocus } = useFocusAfterSwap<HTMLDivElement>(regionView);
 
   const selectedSession = agentGroups.find((s) => s.agentName === selectedAgent);
   const me = useAuth().user;
@@ -224,7 +232,16 @@ function QASessionPage() {
     const controls = listRef.current?.querySelectorAll<HTMLElement>('input, button:not([disabled])') ?? [];
     const first = searchRef.current ?? [...controls].find((el) => !el.closest('[data-resume-notices]'));
     first?.focus();
-  }, []);
+  }, [listRef]);
+
+  // **The breadcrumb entry that goes back stops being a button once used**, so it drops its own focus. It sits in the
+  // header, outside the region above, so it says where focus goes itself: the list it went back to. Only when it had
+  // focus, which a mouse click in Safari or Firefox does not give it.
+  const backFromCrumb = useCallback((crumb: HTMLElement, leave: () => void) => {
+    const hadFocus = document.activeElement === crumb;
+    flushSync(leave);
+    if (hadFocus) focusList();
+  }, [focusList]);
 
   const interrupted: InterruptedSession[] = interruptedSessions(sessions, os);
   const resumeInterrupted = useCallback((s: InterruptedSession) => {
@@ -282,7 +299,7 @@ function QASessionPage() {
             <BreadcrumbItem>
               {selectedAgent ? (
                 <BreadcrumbLink asChild>
-                  <button onClick={leaveMac}>{buildLabel(build)}</button>
+                  <button onClick={(e) => backFromCrumb(e.currentTarget, leaveMac)}>{buildLabel(build)}</button>
                 </BreadcrumbLink>
               ) : (
                 <BreadcrumbPage>{buildLabel(build)}</BreadcrumbPage>
@@ -294,7 +311,7 @@ function QASessionPage() {
                 <BreadcrumbItem>
                   {activeSessionId ? (
                     <BreadcrumbLink asChild>
-                      <button onClick={leaveDevice}>{selectedAgent}</button>
+                      <button onClick={(e) => backFromCrumb(e.currentTarget, leaveDevice)}>{selectedAgent}</button>
                     </BreadcrumbLink>
                   ) : (
                     <BreadcrumbPage>{selectedAgent}</BreadcrumbPage>
@@ -320,13 +337,13 @@ function QASessionPage() {
       </div>
     );
     return () => setBreadcrumb(null);
-  }, [build, selectedAgent, activeSessionId, deviceLabel, navigate, leaveDevice, leaveMac, setBreadcrumb]);
+  }, [build, selectedAgent, activeSessionId, deviceLabel, navigate, leaveDevice, leaveMac, backFromCrumb, setBreadcrumb]);
 
   return (
     <div className="flex h-full min-h-0 gap-6 p-6">
       <div className="flex flex-col gap-3 flex-1 min-w-0 min-h-0">
         {/* -ml-1 pl-1: 좌측 ring 클리핑 방지 / -mr-4 pr-4: 스크롤바 마진 영역으로 분리 */}
-        <div ref={listRef} className="flex-1 min-h-0 overflow-auto -ml-1 pl-1 -mr-4 pr-4">
+        <div ref={listRef} onFocus={onRegionFocus} className="flex-1 min-h-0 overflow-auto -ml-1 pl-1 -mr-4 pr-4">
           {!activeSessionId && (waitStep || interrupted.length > 0) && (
             <div data-resume-notices className="flex flex-col gap-2 pb-5">
               {waitStep && (
