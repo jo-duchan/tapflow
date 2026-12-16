@@ -138,8 +138,20 @@ describe('QASession — focus when a session ends under it (#1234)', () => {
     const outside = screen.getByRole('button', { name: 'Outside' })
     outside.focus()
     await ended('agent-disconnected')
-
     expect(document.activeElement).toBe(outside)
+  })
+
+  // Moving on is what clears it, not where focus is at the end: from there a click on nothing drops it to `body` too.
+  it('owes nothing once the tester moved on, even if focus is on body by the end', async () => {
+    await inSession()
+    screen.getByRole('button', { name: 'Launch app' }).focus()
+    await act(async () => { setStream!(false) })
+    const outside = screen.getByRole('button', { name: 'Outside' })
+    outside.focus()
+    await act(async () => { outside.blur() })
+    await ended('agent-disconnected')
+
+    expect(document.activeElement).toBe(document.body)
   })
 
   // Safari and Firefox on macOS focus nothing on a click, so a click on the page drops focus to `body` with the control
@@ -149,6 +161,7 @@ describe('QASession — focus when a session ends under it (#1234)', () => {
     const launch = screen.getByRole('button', { name: 'Launch app' })
     launch.focus()
     await act(async () => { launch.blur() })
+    await act(async () => { setStream!(false) })
     await ended('agent-disconnected')
 
     expect(document.activeElement).toBe(document.body)
