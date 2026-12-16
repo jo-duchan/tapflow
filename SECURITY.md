@@ -95,7 +95,7 @@ What the relay enforces, from a defender's point of view:
   loopback-only tunnel port where every connection must authenticate. Only the relay port exempts
   loopback, for the agent and CLI on the same machine, and never for a browser: a page open on that
   machine may come from any site, so a socket that sends an `Origin` must sign in, and the
-  loopback-only HTTP endpoints also require a loopback `Host` and `Origin`.
+  loopback-only HTTP endpoints also require a loopback `Host`, and a loopback `Origin` if one is sent.
 - **Remote agents present an `agent`-scope token**, issued by an admin, rather than being trusted by
   IP address. IP heuristics quietly become allow-all behind a Docker bridge or a reverse proxy, so
   they are not used as an authentication boundary.

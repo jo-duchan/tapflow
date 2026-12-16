@@ -265,6 +265,19 @@ describe('open sockets are re-validated', () => {
     expect(await closed).toEqual({ code: 1008, reason: WS_REJECT_REASON })
   })
 
+  it('the heartbeat closes a loopback cookie socket whose session expired since it connected', async () => {
+    const exp = Math.floor(Date.now() / 1000) + 1
+    const shortLived = jwt.sign({ userId: 4, email: 'u4@test.local', role: 'Developer', exp, pwv: passwordVersion('x') }, getJwtSecret())
+    const browser = new WebSocket(`ws://127.0.0.1:${relayPort}`, { headers: { cookie: `tapflow_token=${shortLived}`, origin: `http://127.0.0.1:${relayPort}` } })
+    sockets.push(browser)
+    await waitForOpen(browser)
+    while (Math.floor(Date.now() / 1000) < exp) await new Promise((r) => setTimeout(r, 50))
+    expect(await stillOpen(browser)).toBe(true)
+    const closed = closedWithin(browser)
+    runHeartbeat()
+    expect(await closed).toEqual({ code: 1008, reason: WS_REJECT_REASON })
+  })
+
   it('demoting a different Admin leaves the agent open', async () => {
     // `view,agent`: the round trip `stillOpen` makes is a browser-direction frame, which an `agent`-only
     // socket may not send.

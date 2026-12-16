@@ -1428,14 +1428,12 @@ export class RelayServer {
       // Only an accepted token was used; a refused one keeps its "last used".
       if (pat) touchPat(pat.patId)
       userId = cookie?.userId ?? pat?.userId
-      // A loopback cookie is not re-judged later — `principals` below records remote sockets only — so a
-      // watch on loopback lasts until the socket closes even if that user is removed. The same is true of
-      // everything else such a socket does; watching adds nothing to it.
       this.mayWatch.set(ws, cookie !== null || (!isLocal && pat !== null && pat.scopes.includes(VIEW_SCOPE)))
-      if (!isLocal) {
-        if (cookie) this.principals.set(ws, { via: 'cookie', userId: cookie.userId, jwtExp: cookie.exp, pwv: cookie.pwv })
-        else if (pat) this.principals.set(ws, { via: 'pat', userId: pat.userId, patId: pat.patId })
-      }
+      // A cookie is re-judged on loopback too: a browser there gets no loopback trust (`fromBrowser`), so its
+      // sign-in is all it stands on, and a removed member or an expired session ends its socket as it would
+      // remotely. A local tool with no credential has nothing to re-judge.
+      if (cookie) this.principals.set(ws, { via: 'cookie', userId: cookie.userId, jwtExp: cookie.exp, pwv: cookie.pwv })
+      else if (!isLocal && pat) this.principals.set(ws, { via: 'pat', userId: pat.userId, patId: pat.patId })
       if (decision.role === 'first-message') {
         this.firstMessageGrants.set(ws, { mayBrowse: decision.mayBrowse, mayRegisterAgent: decision.mayRegisterAgent })
       } else if (pat?.scopes.includes(AGENT_SCOPE)) {

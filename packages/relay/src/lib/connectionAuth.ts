@@ -102,9 +102,9 @@ export function classifyConnection(
 }
 
 /**
- * The credential a remote socket was accepted with. Recorded once at the handshake and re-checked
- * against the database for as long as the socket is open. Local sockets have none: they needed no
- * credential, so there is nothing to revoke.
+ * The credential a socket was accepted with: any sign-in, and a remote socket's token. Recorded once at the
+ * handshake and re-checked against the database for as long as the socket is open. A local tool has none: it
+ * needed no credential, so there is nothing to revoke.
  */
 export type SocketPrincipal =
   | { via: 'cookie'; userId: number; /** JWT `exp`, seconds */ jwtExp?: number; /** JWT `pwv` */ pwv: string }

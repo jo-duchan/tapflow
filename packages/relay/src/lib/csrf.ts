@@ -60,7 +60,8 @@ function hostnameOf(host: string): string | null {
  * The host is compared without its port, unlike REST: the dashboard's Vite dev server opened from another machine
  * (`VITE_RELAY_URL=ws://<relay-ip>:4000`, the measurement setup in contributing/measurement.md) talks REST through
  * its own proxy but opens the socket on the relay's port. A page on the same host name is same-site and already
- * shares the login cookie. This check alone does not stop a page served under its own name that DNS points at
+ * shares the login cookie, so another service on that host is inside the relay's trust boundary here, though REST,
+ * which compares the port, would refuse its state-changing requests. This check alone does not stop a page served under its own name that DNS points at
  * 127.0.0.1, whose Origin and Host agree: `classifyConnection`'s `fromBrowser` does, by giving a browser no
  * loopback trust.
  */
