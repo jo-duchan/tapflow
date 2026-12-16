@@ -579,11 +579,21 @@ observer answers in the runner's own shapes, so `toKeyboardState` and `toFocused
   or opened from its icon) gets up to 1 s to become active before it answers, and a request written before it was
   watching is answered at start if it is under 2 s old; on iOS 27 a cold launch can outlast the agent's 1.5 s, which
   reads as unknown.
-- **A field read is trusted as not secure only from UIKit's text classes** (`UITextField`, `UITextView` and their
+- **A field read is trusted as not secure only from UIKit's text classes, and from a web view's page** (below) (`UITextField`, `UITextView` and their
   subclasses: SwiftUI's `UIKitTextField`, React Native's `RCTUITextField`). Any other first responder — a WKWebView, whose
   field lives in another process (it read `secure: false` on a password input), Flutter, a custom `UITextInput` —
   answers `reason: secure`, which flow-runner turns into a secret step. So does any field read while the app is not
   active: typing then goes elsewhere, a system sign-in alert's password field among them.
+- **A web view's page is asked what it has focused** (#1454). Its responder is the WKWebView whether or not an input in it
+  has focus (iOS 26.5), so `secure` alone answered a type with nothing focused as done, the field empty. The observer asks
+  `document.activeElement` in the default client content world (the page's scripts cannot see or override it) and
+  answers from the completion handler, never blocking the main thread. It looks through open shadow roots, since a web
+  component's input reports its host. Nothing editable is `no-focus`. A secret is `secure` when any sign says so: type
+  `password`, a password, one-time-code or card `autocomplete`, CSS or font masking, or a name or id like pin, otp or
+  cvc, since a wrong guess must err toward secret (its value would otherwise be captured as plain text). A text input
+  or textarea answers its value, as a UIKit field does. Contenteditable, a frame's element, a custom element with a
+  closed shadow root, other input types, a field under 2 points (a code editor's hidden textarea) and a page silent
+  past the bound (500 ms, less what an app coming up already waited) keep `secure`.
 - **Touch reports, while a person is recorded or an MCP client armed them** (record-time observation). The observer wraps `-[UIApplication
   sendEvent:]` (the original IMP kept, so other SDKs' wrappers chain) and, while a `touches` file is in the directory,
   writes `touch-<seq>.json` per touch-down: whether a list under it was still moving (`isDecelerating`, or the private

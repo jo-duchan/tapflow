@@ -160,10 +160,11 @@ static NSDictionary *tfo_keyboard(id window) {
 /**
  * The runner's `/field`: the focused field's identifier, placeholder, frame (points, in the window: the runner's
  * screen points for a full-screen window, which an iPhone app's always is; an iPad split view would differ), `type`, and its
- * value when it is not secure; or `{reason}`. Secure is believed only from UIKit's own text classes (SwiftUI's and React
- * Native's fields are subclasses); any other responder — a WKWebView, whose field lives in another process, Flutter, a
- * custom UITextInput — answers `reason: secure`, which flow-runner treats as a secret. An app that is not active takes
- * no typing, so what is typed then goes elsewhere (a system sign-in alert's password field among them): `secure` too.
+ * value when it is not secure; or `{reason}`. Not secure is believed only from UIKit's own text classes (SwiftUI's and
+ * React Native's fields are subclasses) and from a web view's page (below); any other responder — a WKWebView, whose field lives in another process, Flutter, a
+ * custom UITextInput — answers `reason: secure`, which flow-runner treats as a secret. A web view's answer is then
+ * replaced by what its page says it has focused (`tfo_web_field`, #1454). An app that is not active takes no typing, so
+ * what is typed then goes elsewhere (a system sign-in alert's password field among them): `secure` too.
  */
 static NSDictionary *tfo_field(id window, NSDictionary *keyboard) {
   if (!tfo_active()) return @{ @"reason": @"secure", @"keyboard": keyboard };
@@ -223,18 +224,128 @@ static void tfo_write(NSString *path, NSDictionary *body) {
   if (json) tfo_write_data(path, json);
 }
 
-/** One answer to request `nonce`. */
-static void tfo_answer(uint64_t nonce) {
+// ── a web view's focused element (#1454) ─────────────────────────────────────
+
+/** The WKWebView `r` is or sits in, a few views up, or nil. */
+static id tfo_web_view_of(id r) {
+  Class web = NSClassFromString(@"WKWebView");
+  id v = r;
+  for (int i = 0; v && web && i < 6; i++) {
+    if ([v isKindOfClass:web]) return v;
+    v = [v respondsToSelector:@selector(superview)] ? tfo_send(v, "superview") : nil;
+  }
+  return nil;
+}
+
+/** How long the page is given to say what it has focused before the answer goes out as it did before #1454. It answered
+ *  within milliseconds (iOS 26.5); the agent waits 1.5 s for a whole read (`AppObserver.ts`), and an app coming up may
+ *  already have spent up to 1 s of it, which is taken off this (down to `TFO_WEB_ANSWER_MIN_MS`). */
+static const int64_t TFO_WEB_ANSWER_MS = 500;
+static const int64_t TFO_WEB_ANSWER_MIN_MS = 100;
+
+/**
+ * Asked in the default client content world, which the page's own scripts can neither see nor override. A web view's
+ * responder is the WKWebView whether or not an input in it has focus (measured, iOS 26.5): without asking the page, a
+ * type with nothing focused was answered done with the field empty (#1454).
+ */
+static NSString *const TFO_WEB_FOCUS_JS =
+  @"(() => {"
+   // Into open shadow roots: a web component's input reports its host as the document's active element (review).
+   "let e = document.activeElement;"
+   "while (e && e.shadowRoot && e.shadowRoot.activeElement) e = e.shadowRoot.activeElement;"
+   "if (!e || e === document.body || e === document.documentElement) return JSON.stringify({ kind: 'none' });"
+   // A frame's element, editable text, or a custom element whose inside cannot be seen (a closed shadow root): answered
+   // as before #1454, so typing into them still goes ahead.
+   "if (/^(I?FRAME|OBJECT|EMBED)$/.test(e.tagName) || e.isContentEditable || e.tagName.includes('-'))"
+   "  return JSON.stringify({ kind: 'other' });"
+   // A secret by any of the ways a page marks one: its type, the autofill hint, masking drawn by CSS or a masking font,
+   // or a name that says so. Read as text, its value would be written into a captured flow as plain text, so a wrong
+   // guess must err toward secret.
+   "const style = getComputedStyle(e);"
+   "const masked = (style.getPropertyValue('-webkit-text-security') || 'none') !== 'none' || /text-security/i.test(style.fontFamily || '');"
+   "const hint = /password|one-time-code|cc-(number|csc|exp)/i.test(e.autocomplete || '');"
+   // Whole words, camelCase and snake_case split, so `userPin` and `card_pin` count and `shipping` does not.
+   "const words = ((e.name || '') + ' ' + (e.id || '')).replace(/([a-z])([A-Z])/g, '$1 $2').replace(/_/g, ' ');"
+   "const named = /\\b(pass\\w*|pin|secret|otp|cvc|cvv)\\b/i.test(words);"
+   "if ((e.tagName === 'INPUT' && e.type === 'password') || hint || masked || named) return JSON.stringify({ kind: 'secure' });"
+   "const text = e.tagName === 'TEXTAREA' || (e.tagName === 'INPUT' && ['text', 'search', 'email', 'url', 'tel', 'number'].includes(e.type));"
+   "if (e.tagName === 'INPUT' && !text) return JSON.stringify({ kind: 'other' });"
+   "if (!text) return JSON.stringify({ kind: 'none' });"
+   "const r = e.getBoundingClientRect();"
+   // A field nobody sees (a code editor's hidden textarea, emptied after each key) cannot show a paste: as before.
+   "if (r.width < 2 || r.height < 2) return JSON.stringify({ kind: 'other' });"
+   "return JSON.stringify({ kind: 'text', value: String(e.value), id: e.id || '', placeholder: e.placeholder || '',"
+   "  x: r.left + window.scrollX, y: r.top + window.scrollY, w: r.width, h: r.height });"
+  "})()";
+
+/**
+ * The field answer for a web view's focused element, handed to `done` once: no editable element is `no-focus`, a
+ * password (by type, autofill hint or CSS masking) `secure`, a text input or textarea its value with an identity, anything else (contenteditable, an
+ * element in a frame, a date input) and a page that does not answer in time `fallback`, which is what was answered
+ * before. The value never leaves this answer, as a UIKit field's does not.
+ */
+static void tfo_web_field(id web, id window, NSDictionary *keyboard, NSDictionary *fallback, int64_t budgetMs, void (^done)(NSDictionary *)) {
+  __block BOOL answered = NO;
+  void (^finish)(NSDictionary *) = ^(NSDictionary *field) {
+    if (answered) return;
+    answered = YES;
+    done(field);
+  };
+  dispatch_after(dispatch_time(DISPATCH_TIME_NOW, budgetMs * NSEC_PER_MSEC), dispatch_get_main_queue(), ^{ finish(fallback); });
+  SEL eval = sel_registerName("evaluateJavaScript:inFrame:inContentWorld:completionHandler:");
+  id world = tfo_send((id)NSClassFromString(@"WKContentWorld"), "defaultClientWorld");
+  if (![web respondsToSelector:eval] || world == nil) { finish(fallback); return; }
+  void (^handler)(id, NSError *) = ^(id result, NSError *error) {
+    NSData *data = [result isKindOfClass:NSString.class] ? [(NSString *)result dataUsingEncoding:NSUTF8StringEncoding] : nil;
+    NSDictionary *page = data ? [NSJSONSerialization JSONObjectWithData:data options:0 error:nil] : nil;
+    NSString *kind = [page isKindOfClass:NSDictionary.class] ? page[@"kind"] : nil;
+    if (error || ![kind isKindOfClass:NSString.class] || [kind isEqualToString:@"other"]) { finish(fallback); return; }
+    if ([kind isEqualToString:@"none"]) { finish(@{ @"reason": @"no-focus", @"keyboard": keyboard }); return; }
+    if ([kind isEqualToString:@"secure"]) { finish(@{ @"reason": @"secure", @"keyboard": keyboard }); return; }
+    // Page points to the scroll view's content, scaled by the zoom; converting from the scroll view takes its scroll
+    // (its bounds origin) into account.
+    id scroll = tfo_send(web, "scrollView");
+    double zoom = scroll ? ((double (*)(id, SEL))objc_msgSend)(scroll, sel_registerName("zoomScale")) : 1;
+    if (zoom <= 0) zoom = 1;
+    TFORect inScroll = {
+      [page[@"x"] doubleValue] * zoom, [page[@"y"] doubleValue] * zoom, [page[@"w"] doubleValue] * zoom, [page[@"h"] doubleValue] * zoom,
+    };
+    TFORect f = inScroll;
+    SEL convert = sel_registerName("convertRect:toView:");
+    if (scroll && [scroll respondsToSelector:convert]) f = ((TFORect (*)(id, SEL, TFORect, id))objc_msgSend)(scroll, convert, inScroll, window);
+    NSString *value = page[@"value"], *ident = page[@"id"], *placeholder = page[@"placeholder"];
+    finish(@{
+      @"identifier": [ident isKindOfClass:NSString.class] ? ident : @"",
+      @"placeholder": [placeholder isKindOfClass:NSString.class] ? placeholder : @"",
+      @"frame": @{ @"x": @(f.x), @"y": @(f.y), @"width": @(f.w), @"height": @(f.h) },
+      @"type": @"text",
+      @"keyboard": keyboard,
+      @"value": [value isKindOfClass:NSString.class] ? value : @"",
+    });
+  };
+  ((void (*)(id, SEL, id, id, id, id))objc_msgSend)(web, eval, TFO_WEB_FOCUS_JS, nil, world, handler);
+}
+
+/** One answer to request `nonce`: at once, or when a web view's page says what it has focused. `waitedMs` is how long
+ *  it already waited for the app to come up. */
+static void tfo_answer(uint64_t nonce, int64_t waitedMs) {
   id window = tfo_key_window();
   NSDictionary *keyboard = tfo_keyboard(window);
-  NSDictionary *body = @{
-    @"nonce": [NSString stringWithFormat:@"%llu", nonce], @"bundle": g_bundle, @"pid": @(getpid()),
-    @"keyboard": keyboard, @"field": tfo_field(window, keyboard),
-    // This observer types on request (#1404): an agent sends `insert.*` only to one that says so. One injected at an
-    // earlier boot says nothing, and gets ⌘V as before.
-    @"insert": @1,
+  NSString *path = [g_dir stringByAppendingFormat:@"/%llu.json", nonce];
+  NSDictionary *field = tfo_field(window, keyboard);
+  void (^write)(NSDictionary *) = ^(NSDictionary *f) {
+    tfo_write(path, @{
+      @"nonce": [NSString stringWithFormat:@"%llu", nonce], @"bundle": g_bundle, @"pid": @(getpid()),
+      @"keyboard": keyboard, @"field": f,
+      // This observer types on request (#1404): an agent sends `insert.*` only to one that says so. One injected at an
+      // earlier boot says nothing, and gets ⌘V as before.
+      @"insert": @1,
+    });
   };
-  tfo_write([g_dir stringByAppendingFormat:@"/%llu.json", nonce], body);
+  // Only where the read could not see in: an active app whose responder is a web view.
+  id web = tfo_active() && field[@"reason"] != nil ? tfo_web_view_of(tfo_focused(window)) : nil;
+  if (web) tfo_web_field(web, window, keyboard, field, MAX(TFO_WEB_ANSWER_MIN_MS, TFO_WEB_ANSWER_MS - waitedMs), write);
+  else write(field);
 }
 
 /**
@@ -966,7 +1077,7 @@ static void tfo_install(void) {
         dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 50 * NSEC_PER_MSEC), dispatch_get_main_queue(), answer);
         return;
       }
-      tfo_answer(nonce);
+      tfo_answer(nonce, waited * 50);
       answer = nil;
     };
     answer();
