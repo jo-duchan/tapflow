@@ -26,10 +26,12 @@ export function collectSources(repo) {
   // A Swift file the build script compiles but this list does not name would change the binary without moving the
   // hash — the shape `nethook-artifact.mjs` refuses for its #imports. Every `.swift` the script names, at any depth
   // and from any directory, must be declared; one it builds from a variable (`$name.swift`) reads as undeclared and
-  // is refused too, since the guard cannot see what it resolves to.
+  // is refused too, since the guard cannot see what it resolves to. The whole script is read, comments included, so
+  // a source list kept in a variable and passed to swiftc later is not missed: a false alarm on a comment is loud and
+  // names the file, a missed compiler input would ship a stale binary silently.
   const script = fs.readFileSync(path.join(base, BUILD_SCRIPT), 'utf8')
   for (const f of script.match(/[\w./-]+\.swift/g) ?? []) {
-    if (!SOURCE_FILES.includes(f)) throw new Error(`emulator-encoder guard: ${BUILD_SCRIPT} compiles ${f}, which SOURCE_FILES does not declare`)
+    if (!SOURCE_FILES.includes(f)) throw new Error(`emulator-encoder guard: ${BUILD_SCRIPT} names ${f}, which SOURCE_FILES does not declare. The whole script is read, comments included, so that a source list kept in a variable is not missed: declare the file, or reword the comment that names it`)
   }
   return SOURCE_FILES.map((f) => {
     const p = path.join(base, f)
