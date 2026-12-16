@@ -454,6 +454,26 @@ describe('runFlow — where a touch on an element lands', () => {
       expect(driver.calls).toEqual([['tap', 0.5, 0.53]])
     })
 
+    // CodeRabbit on #1462, round 3: the device can still reach the old element at its old frame when the screen read
+    // again no longer shows it exactly once, and the step tapped it as verified.
+    it.each([
+      ['gone', [] as UIElement[], /no element matched/],
+      ['matched twice', [el({ label: 'Row 13', frame: { x: 0, y: 0.2, width: 1, height: 0.06 } })], /2 elements match/],
+    ])('finds it again when the read again shows it %s, and does not touch the old one', async (_case, extra, message) => {
+      const driver = withReach(reachable([0.1, 0.885]))
+      let reads = 0
+      driver.queryUITree = vi.fn(async () => (reads++ === 0 ? [row, cart(4)] : extra.length ? [row, ...extra, cart(4)] : [cart(4)]))
+      let asks = 0
+      driver.reach = vi.fn(async () => {
+        if (asks++ < 1) throw new TransientQueryError('reach query failed: 502')
+        return [reachable([0.5, 0.909], true)]
+      })
+      const result = await runFlow(flowOf(loose), driver, { pollIntervalMs: 1, defaultTimeoutMs: 50 })
+      expect(driver.calls).toEqual([])
+      expect(result.steps[0]).toMatchObject({ status: 'failed' })
+      expect(result.steps[0]!.message).toMatch(message)
+    })
+
     it('gives the read again a bound of its own, and fails as the environment\'s when it runs out', async () => {
       const driver = withReach(reachable([0.1, 0.885]))
       let reads = 0
