@@ -491,12 +491,17 @@ describe('EmulatorVideo — MMAP transport', () => {
 
   it('sends a size message for every forwarded frame even while the encoder is saturated', async () => {
     resetMmapSuspects()
-    const { client } = mmapClient({ frames: [{ width: 8, height: 16, write: writeFrame(8, 16) }] })
+    // stdin reports full on every write. The second frame (throttled, then flushed) must still be announced: a
+    // dropped message on a still screen is never followed by one that corrects it.
+    const { client } = mmapClient({ frames: [
+      { width: 8, height: 16, write: writeFrame(8, 16) },
+      { width: 16, height: 8, write: writeFrame(16, 8) },
+    ] })
     const fe = fakeEncoder({ writeReturns: false })
     const video = new EmulatorVideo(client, { mmap: true, mmapDir: tmp(), spawnEncoder: () => fe.enc })
     await video.start()
-    expect(fe.stdinWrites).toHaveLength(1)
-    expect(fe.stdinWrites[0]![0]).toBe(0x02)
+    await vi.waitFor(() => expect(fe.stdinWrites).toHaveLength(2))
+    expect(fe.stdinWrites.map((w) => [w[0], w.readUInt32BE(1), w.readUInt32BE(5)])).toEqual([[0x02, 8, 16], [0x02, 16, 8]])
     video.stop()
   })
 
