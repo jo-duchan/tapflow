@@ -1129,6 +1129,62 @@ describe('AdbWrapper', () => {
     })
   })
 
+  // A package name is placed after `adb shell`, where the device shell parses the joined line again, and it arrives
+  // from `app:clear-state` (a flow, MCP) and an uploaded APK's manifest (launch, app log watch, the clear before an
+  // install). Unchecked, `com.x; touch f` ran `touch f` on the device as `shell`. Mutation: drop the check in any one
+  // method — its row reaches the runner.
+  describe('package names that are more than one word to the device shell', () => {
+    const hostile = [
+      'com.example.app; touch /data/local/tmp/p',
+      'com.example.app && id',
+      'com.example.app | id',
+      'com.example.app$(id)',
+      'com.example.app`id`',
+      'com.example.app\nid',
+      "com.example.app'",
+      'com.example app',
+      '',
+    ]
+    const calls = {
+      clearAppData: (w: AdbWrapper, p: string) => w.clearAppData('emulator-5554', p),
+      getAppUid: (w: AdbWrapper, p: string) => w.getAppUid('emulator-5554', p),
+      launchApp: (w: AdbWrapper, p: string) => w.launchApp('emulator-5554', p),
+      'launchApp with arguments': (w: AdbWrapper, p: string) => w.launchApp('emulator-5554', p, { arguments: { a: '1' } }),
+    }
+    const reached = (runner: AdbRunner, name: string) =>
+      vi.mocked(runner.exec).mock.calls.some((args) => args.some((a) => a.includes(name)))
+
+    for (const [method, call] of Object.entries(calls)) {
+      it.each(hostile)(`${method} refuses %j before it reaches adb`, async (name) => {
+        const runner = mockRunner()
+        await expect(call(new AdbWrapper(runner), name)).rejects.toBeInstanceOf(ValidationError)
+        expect(runner.exec).not.toHaveBeenCalled()
+      })
+
+      // The control for the rows above: the same call with a real name does reach adb, so their silence is the
+      // check's doing and not a call that never runs.
+      it.each(['com.example_1.app2', 'com.Example.App'])(`${method} still runs the real package name %s`, async (name) => {
+        const runner = mockRunner()
+        await call(new AdbWrapper(runner), name).catch(() => {})
+        expect(reached(runner, name)).toBe(true)
+      })
+    }
+
+    // A run reset's ids pass `RESETTABLE_APP_ID`, which allows `-`: such an id is no Android app, so nothing to clear —
+    // as `pm path` used to answer — rather than a failed reset. Still never sent to the device shell.
+    it.each([...hostile, 'com.example.my-app', 'myapp'])('clearAppDataIfInstalled treats %j as not installed', async (name) => {
+      const runner = mockRunner()
+      await expect(new AdbWrapper(runner).clearAppDataIfInstalled('emulator-5554', name)).resolves.toBeUndefined()
+      expect(runner.exec).not.toHaveBeenCalled()
+    })
+
+    it('clearAppDataIfInstalled still asks pm about a real package name', async () => {
+      const runner = mockRunner()
+      await new AdbWrapper(runner).clearAppDataIfInstalled('emulator-5554', 'com.Example.App')
+      expect(runner.exec).toHaveBeenCalledWith('-s', 'emulator-5554', 'shell', 'pm', 'path', 'com.Example.App')
+    })
+  })
+
   describe('dumpUiHierarchy', () => {
     const XML = `<?xml version='1.0' encoding='UTF-8' standalone='yes' ?>\n<hierarchy rotation="0"><node bounds="[0,0][1080,2400]" /></hierarchy>`
     // Answers each adb call by what it runs: the push, the tree dump jar, or uiautomator dump.
