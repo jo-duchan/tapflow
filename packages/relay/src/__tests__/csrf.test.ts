@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest'
-import { isCsrfBlocked, isCrossSiteWebSocket } from '../lib/csrf'
+import { isCsrfBlocked, isCrossSiteWebSocket, isLoopbackAddressed } from '../lib/csrf'
 
 // #5 — CSRF: 쿠키 인증 상태변경은 same-origin 또는 신뢰 allowlist만 허용
 describe('isCsrfBlocked', () => {
@@ -70,10 +70,34 @@ describe('isCrossSiteWebSocket', () => {
   it.each([
     ['no Origin (agent, CLI, MCP server, flow runner)', { host: 'localhost:4000' }],
     ['the same host', { origin: 'http://192.168.0.9:4000', host: '192.168.0.9:4000' }],
+    ['the same host name on another port (Vite dev from another machine)', { origin: 'http://192.168.0.9:3001', host: '192.168.0.9:4000' }],
     ['a configured public URL', { origin: 'https://relay.example.com', host: 'localhost:4000' }],
     ['loopback on another port (Vite dev)', { origin: 'http://localhost:3001', host: 'localhost:4000' }],
     ['IPv6 loopback', { origin: 'http://[::1]:3001', host: 'localhost:4000' }],
   ])('accepts %s', (_label, headers) => {
     expect(isCrossSiteWebSocket(headers, allowed)).toBe(false)
+  })
+})
+
+describe('isLoopbackAddressed', () => {
+  it.each([
+    ['the CLI on localhost', { host: 'localhost:4000' }],
+    ['127.0.0.1', { host: '127.0.0.1:4000' }],
+    ['IPv6 loopback', { host: '[::1]:4000' }],
+    ['the setup page on localhost', { host: 'localhost:4000', origin: 'http://localhost:4000' }],
+    ['Vite dev', { host: 'localhost:3001', origin: 'http://localhost:3001' }],
+    ['no Host (HTTP/1.0)', {}],
+  ])('accepts %s', (_label, headers) => {
+    expect(isLoopbackAddressed(headers)).toBe(true)
+  })
+
+  it.each([
+    ['a name DNS points at 127.0.0.1', { host: 'evil.example:4000' }],
+    ['a rebound page', { host: 'evil.example:4000', origin: 'http://evil.example:4000' }],
+    ['another site', { host: 'localhost:4000', origin: 'https://evil.example' }],
+    ['an opaque origin', { host: 'localhost:4000', origin: 'null' }],
+    ['a LAN address', { host: '192.168.0.9:4000' }],
+  ])('refuses %s', (_label, headers) => {
+    expect(isLoopbackAddressed(headers)).toBe(false)
   })
 })

@@ -29,7 +29,7 @@ import { isTunnelIngress, markTunnelIngress, proxiedWithoutForwardedFor, resolve
 import { BuildTicketStore } from './lib/buildTickets.js'
 import { resolveBuildFile } from './lib/buildFiles.js'
 import { resolveCorsHeaders } from './lib/cors.js'
-import { isCsrfBlocked, isCrossSiteWebSocket } from './lib/csrf.js'
+import { isCsrfBlocked, isCrossSiteWebSocket, isLoopbackAddressed } from './lib/csrf.js'
 import { pickLanAddress, runningInContainer } from './lib/lanAddress.js'
 import { containerWithoutAgentUrlWarning, containerWithoutPublicUrlWarning } from './lib/proxyConfig.js'
 import { config, getJwtSecret, type LaunchDefaults } from './lib/config.js'
@@ -783,7 +783,7 @@ export class RelayServer {
     // output. Same locality rule and proxy list as `auth/init` and the WebSocket handshake, so the tunnel
     // listener is remote here too.
     this.router.get('/api/v1/logs', (req, res) => {
-      if (!resolveRequestClient(req, this.options.trustedProxies ?? []).isLocal) {
+      if (!resolveRequestClient(req, this.options.trustedProxies ?? []).isLocal || !isLoopbackAddressed(req.headers)) {
         return json(res, 403, { error: LOGS_FORBIDDEN_MESSAGE })
       }
       const url = new URL(req.url ?? '/', `http://localhost`)
@@ -1110,7 +1110,7 @@ export class RelayServer {
         }, now)
         // A socket that has not introduced itself yet takes what a fresh handshake would give it now.
         if (reason === null && role === undefined && pat) {
-          const again = classifyConnection({ isLocal: false, hasCookieAuth: false, patScopes: pat.scopes, patOwnerRole: pat.ownerRole })
+          const again = classifyConnection({ isLocal: false, fromBrowser: false, hasCookieAuth: false, patScopes: pat.scopes, patOwnerRole: pat.ownerRole })
           if (again.action === 'accept') {
             this.firstMessageGrants.set(ws, again.role === 'browser'
               ? { mayBrowse: true, mayRegisterAgent: false }
@@ -1382,13 +1382,6 @@ export class RelayServer {
     // Debug, not warn: any client can produce this at will, and the close is already logged where it matters.
     ws.on('error', (err) => logger.debug(`WebSocket error: ${err.message}`))
     const socketAddr = this.remoteAddressOf(request)
-    // Before credentials are read: a loopback socket with no login is taken for a local tool, which is exactly
-    // what a page on this Mac would get. `isCrossSiteWebSocket` has the rule.
-    if (isCrossSiteWebSocket(request.headers, this.corsAllowed)) {
-      this.logConnectionRejection(socketAddr, WS_ORIGIN_REASON, undefined)
-      refuseUnread(ws, request.socket, WS_ORIGIN_REASON)
-      return
-    }
     const xff = request.headers['x-forwarded-for']
     const forwardedFor = Array.isArray(xff) ? xff[0] : xff
     const viaTunnel = isTunnelIngress(request)
@@ -1401,6 +1394,12 @@ export class RelayServer {
       trustedProxies: this.options.trustedProxies ?? [],
       viaTunnel,
     })
+    // Before any credential is read. `isCrossSiteWebSocket` has the rule.
+    if (isCrossSiteWebSocket(request.headers, this.corsAllowed)) {
+      this.logConnectionRejection(addr, WS_ORIGIN_REASON, undefined)
+      refuseUnread(ws, request.socket, WS_ORIGIN_REASON)
+      return
+    }
 
     // **Everything that reads the database is inside this try.** `getAuth` and `verifyPat` both query,
     // and this handler runs synchronously in the `connection` event: a throw here is uncaught and takes
@@ -1416,6 +1415,7 @@ export class RelayServer {
       const pat = !isLocal && !cookie ? verifyPat(request) : null
       decision = classifyConnection({
         isLocal,
+        fromBrowser: request.headers.origin !== undefined,
         hasCookieAuth: cookie !== null,
         patScopes: pat?.scopes ?? null,
         patOwnerRole: pat?.ownerRole ?? null,

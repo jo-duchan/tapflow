@@ -2,4 +2,4 @@
 "@tapflowio/relay": patch
 ---
 
-The relay refuses a WebSocket from a browser page whose origin is not the relay's own address, a configured public URL or `localhost`, before reading any credential. Connections with no origin (agents, the CLI, the MCP server, the flow runner) are unaffected.
+A browser on the relay's Mac no longer gets the sign-in-free access given to the agent and the CLI there: a WebSocket that sends an `Origin` must sign in, and one from another site's page is refused. First-account setup and the relay logs answer only a request addressed to a loopback name that does not come from another site's page.
