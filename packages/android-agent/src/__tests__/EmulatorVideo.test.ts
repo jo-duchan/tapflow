@@ -518,6 +518,50 @@ describe('EmulatorVideo — MMAP transport', () => {
   })
 })
 
+describe('EmulatorVideo — stopping and dying around the start', () => {
+  it('spawns no encoder when stop() lands while the version is being asked', async () => {
+    resetMmapSuspects()
+    let answer: (v: string) => void = () => {}
+    const { client } = mmapClient({ inlineFrames: [{ image: rgba(8, 16), width: 8, height: 16 }] })
+    vi.spyOn(client, 'getVersion').mockImplementation(() => new Promise((r) => { answer = r }))
+    const spawn = vi.fn(() => fakeEncoder().enc)
+    const video = new EmulatorVideo(client, { mmap: true, mmapDir: fs.mkdtempSync(path.join(os.tmpdir(), 'tapflow-mmap-test-')), spawnEncoder: spawn })
+    const started = video.start()
+    video.stop()
+    answer('37.3.10.0')
+    await expect(started).rejects.toThrow(/stopped/)
+    expect(spawn).not.toHaveBeenCalled()
+  })
+
+  it('kills the encoder it just spawned when the capture cannot even be opened', async () => {
+    // A closed gRPC channel throws synchronously from streamScreenshot ("Channel has been shut down").
+    const { client } = mmapClient({ version: '36.6.11.0' })
+    vi.spyOn(client, 'streamScreenshot').mockImplementation(() => { throw new Error('Channel has been shut down') })
+    const fe = fakeEncoder()
+    const video = new EmulatorVideo(client, { mmap: true, spawnEncoder: () => fe.enc })
+    await expect(video.start()).rejects.toThrow('Channel has been shut down')
+    expect(fe.enc.kill).toHaveBeenCalled()
+  })
+
+  it('ends the output when the encoder dies after the first frame, and keeps the emulator inline next time', async () => {
+    resetMmapSuspects()
+    const { client } = mmapClient({ frames: [{ width: 8, height: 16, write: writeFrame(8, 16) }] })
+    const fe = fakeEncoder()
+    const video = new EmulatorVideo(client, { mmap: true, mmapKey: 'avd:dies', mmapDir: fs.mkdtempSync(path.join(os.tmpdir(), 'tapflow-mmap-test-')), spawnEncoder: () => fe.enc })
+    const out = video.frames().getReader()
+    await video.start()
+    fe.exit(1)
+    // Without this the agent's pump waits forever and no restart happens: the viewer sits on its last frame.
+    await expect(out.read()).resolves.toMatchObject({ done: true })
+    const next = mmapClient({ inlineFrames: [{ image: rgba(8, 16), width: 8, height: 16 }] })
+    const v2 = new EmulatorVideo(next.client, { mmap: true, mmapKey: 'avd:dies', spawnEncoder: () => fakeEncoder().enc })
+    await v2.start()
+    expect(next.requests[0]!.transport).toBeUndefined()
+    v2.stop()
+    video.stop()
+  })
+})
+
 describe('sweepStaleMmapFiles', () => {
   it('removes only the frame files of dead pids', () => {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'tapflow-sweep-test-'))

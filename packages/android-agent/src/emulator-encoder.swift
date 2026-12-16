@@ -326,8 +326,8 @@ while let typeData = readExactly(1) {
         var w = beU32(size, 0), h = beU32(size, 4)
         var idr = false
         // Only the newest frame in the file can be read, so the sizes queued behind this one say which size to read
-        // it at; encoding each would encode the same pixels again. Messages are small and written whole, so a
-        // pending byte is the start of a complete message.
+        // it at; encoding each would encode the same pixels again. A pending byte starts a message whose rest may still
+        // be on its way; the read below waits for it, briefly, and never past a message the agent has begun.
         drain: while stdinReady() {
             guard let next = readExactly(1) else { break drain }
             switch next[next.startIndex] {

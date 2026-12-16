@@ -120,10 +120,12 @@ export interface EmulatorVideoOptions {
    *  (`supportsMmapTransport`). Off unless the caller turns it on. Any failure before the first frame falls back to
    *  the inline transport once, and only then does `start()` reject. */
   mmap?: boolean
-  /** Names the emulator for the crash guard (`MMAP_CRASH_WINDOW_MS`). Without it the guard is off. */
+  /** Names the emulator (the agent passes the AVD) for the guard that keeps it inline after an MMAP attempt fails
+   *  before its first frame or dies within `MMAP_CRASH_WINDOW_MS`. Without it the guard is off. */
   mmapKey?: string
-  /** Where the frame file is created. Defaults to `os.tmpdir()`, which the emulator accepts as a handle location
-   *  from 37.3.6 on (same user, same `/var/folders` path). */
+  /** Where the frame file is created. Defaults to `os.tmpdir()`, which every MMAP-capable emulator accepts: from 37.3.6
+   *  the handle must be inside a temp directory such as this one (the emulator's TMPDIR is the agent's when the same
+   *  user runs both, one `/var/folders` path), and before it any path was taken. */
   mmapDir?: string
   /** Called whenever the captured frame's size **or rotation** changes, including the first frame.
    *
@@ -172,7 +174,10 @@ export class EmulatorVideo {
     const tryMmap = this.options.mmap === true
       && !(key !== undefined && mmapSuspects.has(key))
       && supportsMmapTransport(await this.client.getVersion())
-    if (tryMmap && !this.stopped) {
+    // The version is the one await before anything is spawned: a stop() inside it found nothing to stop, so nothing
+    // may be started after it either — an encoder spawned now would block on stdin with no one left to end it.
+    if (this.stopped) throw new Error('emulator video stopped before it started')
+    if (tryMmap) {
       try {
         return await this.startAttempt(true)
       } catch (e) {
@@ -209,7 +214,14 @@ export class EmulatorVideo {
     // EPIPE on stdin; without a handler that's an uncaught error that crashes the agent.
     encoder.stdin.on('error', (e) => { if (live()) logger.warn(`encoder stdin: ${e.message}`) })
 
-    this.capture = this.client.streamScreenshot({ ...box, ...(mmap ? { mmapPath: this.mmapPath! } : {}) })
+    try {
+      this.capture = this.client.streamScreenshot({ ...box, ...(mmap ? { mmapPath: this.mmapPath! } : {}) })
+    } catch (e) {
+      // A closed gRPC channel throws here, synchronously, after the encoder exists.
+      encoder.stdin.end()
+      encoder.kill()
+      throw e
+    }
 
     // Pump raw frames into the encoder; the first one fixes the reported size. start() rejects if the
     // capture errors (e.g. auth failure) OR the encoder dies before any frame — either way the caller
@@ -218,7 +230,19 @@ export class EmulatorVideo {
       let settled = false
       const ok = (info: EmulatorVideoInfo) => { if (!settled) { settled = true; resolve(info) } }
       const fail = (e: Error) => { if (!settled) { settled = true; reject(e) } }
-      const onDead = (msg: string) => { if (!live()) return; logger.warn(msg); fail(new Error(msg)) }
+      const onDead = (msg: string) => {
+        if (!live()) return
+        logger.warn(msg)
+        if (!settled || !mmap) { fail(new Error(msg)); return }
+        // An MMAP encoder dead after the first frame: an old binary refusing --mmap can lose the race to the first
+        // reply. End the output so the agent restarts the stream, and keep the emulator inline for that restart when
+        // it died this early. Only MMAP: the agent's restart has no limit, and an inline encoder that dies after every
+        // first frame would loop where it now freezes (as every release before this one did).
+        const key = this.options.mmapKey
+        if (key !== undefined && performance.now() - this.mmapStartedAt < MMAP_CRASH_WINDOW_MS) mmapSuspects.add(key)
+        this.capture?.cancel()
+        this.closeOutput()
+      }
       encoder.on('exit', (code) => onDead(`encoder exited (${code})`))
       encoder.on('error', (e) => onDead(`encoder process: ${e.message}`))
       void this.pump(attempt, mmap, ok, fail)
@@ -301,6 +325,7 @@ export class EmulatorVideo {
     let lastFwdMs = 0
     let pendingFrame: { image: Buffer; width: number; height: number; seq: number } | null = null
     let first = true
+    let cornerRadius = 0 // of the current size; in MMAP mode reading it costs a synchronous read of the file
     let captureError: Error | undefined
     try {
       for await (const f of this.capture!.frames) {
@@ -315,7 +340,8 @@ export class EmulatorVideo {
           // Re-measured, not carried over: folding swaps to a different physical panel, and its
           // rounded corners are a different fraction of the width — 85px on the 2076-wide inner
           // display against 115px on the 1080-wide cover, so 4.1% becomes 10.6%.
-          this.options.onSizeChange?.(f.width, f.height, f.rotation, this.cornerRadiusOf(f, mmap))
+          cornerRadius = this.cornerRadiusOf(f, mmap)
+          this.options.onSizeChange?.(f.width, f.height, f.rotation, cornerRadius)
         }
         const now = performance.now()
         if (!first && now - lastFwdMs < minIntervalMs) {
@@ -339,7 +365,7 @@ export class EmulatorVideo {
         if (this.flushTimer) { clearTimeout(this.flushTimer); this.flushTimer = null }
         pendingFrame = null
         lastFwdMs = now
-        if (first) { first = false; onFirst({ width: f.width, height: f.height, rotation: f.rotation, cornerRadius: this.cornerRadiusOf(f, mmap) }) }
+        if (first) { first = false; onFirst({ width: f.width, height: f.height, rotation: f.rotation, cornerRadius }) }
         this.writeToEncoder(mmap, f.image, f.width, f.height)
       }
     } catch (e) {
