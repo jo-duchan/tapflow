@@ -237,7 +237,16 @@ function QASessionPage() {
     const controls = listRef.current?.querySelectorAll<HTMLElement>('input, button:not([disabled]), [tabindex="0"]') ?? [];
     const first = searchRef.current ?? [...controls].find((el) => !el.closest('[data-resume-notices]'));
     first?.focus();
+    return first !== undefined;
   }, [listRef]);
+
+  // Going up to the Mac list when no Mac is listed: a single-Mac team whose agent went away, which the relay stops
+  // listing while it holds the session. The breadcrumb's app entry is on the page in every state and is where going up
+  // leads from here. Asked of the list, not of `body`: a breadcrumb entry going back still holds focus at this point,
+  // and is replaced only when the header renders.
+  const focusListOrApp = useCallback(() => {
+    if (!focusList()) appCrumbRef.current?.focus();
+  }, [focusList]);
 
   // **The breadcrumb entry that goes back stops being a button once used**, so it drops its own focus. It sits in the
   // header, outside the region above, so it says where focus goes itself: the list it went back to. Only when it had
@@ -245,8 +254,8 @@ function QASessionPage() {
   const backFromCrumb = useCallback((crumb: HTMLElement, leave: () => void) => {
     const hadFocus = document.activeElement === crumb;
     flushSync(leave);
-    if (hadFocus) focusList();
-  }, [focusList]);
+    if (hadFocus) focusListOrApp();
+  }, [focusListOrApp]);
 
   const interrupted: InterruptedSession[] = interruptedSessions(sessions, os);
   const resumeInterrupted = useCallback((s: InterruptedSession) => {
@@ -276,7 +285,10 @@ function QASessionPage() {
     // with the session as the target again, read as held by another of this tester's tabs.
     // Asked before the viewer goes: focus in it, or lost from it while the agent was away, moves to the Mac list the
     // session ended back to. Focus the tester put anywhere else stays there.
+    // So does focus on whatever the end itself removes, such as the breadcrumb's build and Mac entries, which stop being
+    // buttons once no Mac is picked.
     const owesFocus = viewerFocus.has();
+    const before = document.activeElement;
     viewerFocus.forget();
     if (reason === 'busy-elsewhere' && resumed && activeSessionId) {
       const now = Date.now();
@@ -292,12 +304,10 @@ function QASessionPage() {
         clearSessionUrl();
       });
     }
-    if (!owesFocus) return;
-    focusList();
-    // No Mac left to list: a single-Mac team whose agent went away, which the relay stops listing while it holds the
-    // session. The breadcrumb's app entry is on the page in every state and is where going up leads from here.
-    if (document.activeElement === document.body) appCrumbRef.current?.focus();
-  }, [handleSessionEnded, clearSessionUrl, resumed, activeSessionId, deviceId, viewerFocus, focusList]);
+    const removed = before !== null && before !== document.body && !before.isConnected;
+    if (!owesFocus && !removed) return;
+    focusListOrApp();
+  }, [handleSessionEnded, clearSessionUrl, resumed, activeSessionId, deviceId, viewerFocus, focusListOrApp]);
 
   const { setNode: setBreadcrumb } = useBreadcrumb();
   useEffect(() => {

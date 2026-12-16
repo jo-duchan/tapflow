@@ -235,6 +235,25 @@ describe('QASession — focus when a session ends under it (#1234)', () => {
     expect(document.activeElement).toBe(screen.getByRole('button', { name: 'Demo' }))
   })
 
+  // The end takes the breadcrumb's build and Mac entries with it: neither is a button once no Mac is picked.
+  it.each(['studio-mac', '1.0 · build 1'])('moves focus from the breadcrumb\'s %s entry the end removes', async (name) => {
+    await inSession()
+    screen.getByRole('button', { name }).focus()
+    await ended('agent-disconnected')
+
+    expect(screen.queryByRole('button', { name })).toBeNull()
+    expect(document.activeElement).toBe(macCard())
+  })
+
+  it('leaves focus on the breadcrumb\'s app entry, which the end does not remove', async () => {
+    await inSession()
+    const app = screen.getByRole('button', { name: 'Demo' })
+    app.focus()
+    await ended('agent-disconnected')
+
+    expect(document.activeElement).toBe(app)
+  })
+
   // A resume whose join met the session still held goes back to waiting: the Mac list first, then, once the listing
   // names the Mac again, its devices under the wait's banner, which announces itself as a status.
   it('ends on the device search when a resumed join meets the session still held', async () => {
@@ -284,6 +303,15 @@ describe('QASession — focus across the other swaps of its main region', () => 
     await user.click(screen.getByRole('button', { name: '1.0 · build 1' }))
 
     expect(document.activeElement).toBe(macCard())
+  })
+
+  it('moves from the breadcrumb\'s build entry to its app entry when no Mac is listed', async () => {
+    const user = await inSession()
+    await listed([])
+    await user.click(screen.getByRole('button', { name: '1.0 · build 1' }))
+
+    expect(screen.getByText(/No agents available/)).toBeTruthy()
+    expect(document.activeElement).toBe(screen.getByRole('button', { name: 'Demo' }))
   })
 
   // A mouse click in Safari or Firefox focuses nothing, and the page then takes nothing from whatever had focus.
