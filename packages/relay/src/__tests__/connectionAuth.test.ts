@@ -21,13 +21,22 @@ import {
 // - `revalidatePrincipal` returning null → every "closes" row in its block fails; dropping the `jwtExp`
 //   check → the expired-cookie row fails.
 describe('classifyConnection', () => {
-  const local = { isLocal: true, hasCookieAuth: false, patScopes: null, patOwnerRole: null }
-  const remote = { isLocal: false, hasCookieAuth: false, patScopes: null, patOwnerRole: null }
+  const local = { isLocal: true, fromBrowser: false, hasCookieAuth: false, patScopes: null, patOwnerRole: null }
+  const remote = { isLocal: false, fromBrowser: false, hasCookieAuth: false, patScopes: null, patOwnerRole: null }
   const firstMessage = (mayBrowse: boolean, mayRegisterAgent: boolean) =>
     ({ action: 'accept', role: 'first-message', mayBrowse, mayRegisterAgent })
 
   it('local + no auth → first-message that may become anything', () => {
     expect(classifyConnection(local)).toEqual(firstMessage(true, true))
+  })
+
+  // A page on this Mac may come from any site, including one that DNS points at 127.0.0.1.
+  it('local browser page with no cookie → refused, not a local tool', () => {
+    expect(classifyConnection({ ...local, fromBrowser: true })).toEqual({ action: 'reject', reason: WS_REJECT_REASON })
+  })
+
+  it('local browser page signed in → browser', () => {
+    expect(classifyConnection({ ...local, fromBrowser: true, hasCookieAuth: true })).toEqual({ action: 'accept', role: 'browser' })
   })
 
   it('local + cookie → browser (같은 Mac 대시보드)', () => {

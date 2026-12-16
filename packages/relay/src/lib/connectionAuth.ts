@@ -5,6 +5,10 @@ const ADMIN_ROLE = 'Admin'
 // ws close reason은 123바이트 한도 (RFC 6455 §5.5.1).
 export const WS_REJECT_REASON =
   "Unauthorized: agents need a PAT with 'agent' scope (--token / TAPFLOW_AGENT_TOKEN); browsers must sign in"
+/** A browser page from another site (`isCrossSiteWebSocket`). Names the fix a real user needs: a dashboard opened
+ *  through an address the relay does not know is its own, such as a proxy with no `relay.url`. */
+export const WS_ORIGIN_REASON =
+  "Forbidden: this page's origin is not this relay; open the dashboard at the relay's address or set relay.url"
 /** A PAT with neither `view` nor `agent`: it may upload builds, not open device sessions. */
 export const WS_SCOPE_REASON =
   "Forbidden: this token lacks the 'view' scope needed for device sessions; create an API-type token"
@@ -44,6 +48,10 @@ export const WS_TOKEN_GONE_REASON =
 
 export interface ConnectionAuthInput {
   isLocal: boolean
+  /** The handshake carries an `Origin`, which only a browser sends. A browser gets no loopback trust: a page on
+   *  this Mac may come from anywhere, including another site that DNS points at 127.0.0.1 (same Origin and Host,
+   *  so `isCrossSiteWebSocket` passes it). The dashboard signs in on loopback too, so it always has its cookie. */
+  fromBrowser: boolean
   hasCookieAuth: boolean
   /** Scopes of a valid PAT on the upgrade request, or null when none was presented. */
   patScopes: string[] | null
@@ -69,12 +77,12 @@ export type ConnectionDecision =
 // handshake fell through to `browser` as well. The HTTP side already asked for `view` (screenshots,
 // UI trees); the socket now asks the same question.
 export function classifyConnection(
-  { isLocal, hasCookieAuth, patScopes, patOwnerRole }: ConnectionAuthInput,
+  { isLocal, fromBrowser, hasCookieAuth, patScopes, patOwnerRole }: ConnectionAuthInput,
 ): ConnectionDecision {
   if (isLocal) {
-    return hasCookieAuth
-      ? { action: 'accept', role: 'browser' }
-      : { action: 'accept', role: 'first-message', mayBrowse: true, mayRegisterAgent: true }
+    if (hasCookieAuth) return { action: 'accept', role: 'browser' }
+    if (!fromBrowser) return { action: 'accept', role: 'first-message', mayBrowse: true, mayRegisterAgent: true }
+    return { action: 'reject', reason: WS_REJECT_REASON }
   }
   const canView = patScopes?.includes(VIEW_SCOPE) ?? false
   // 명시적 에이전트 자격은 떠돌이 쿠키보다 우선한다 — 원격 에이전트의 인증 경로.
@@ -94,9 +102,9 @@ export function classifyConnection(
 }
 
 /**
- * The credential a remote socket was accepted with. Recorded once at the handshake and re-checked
- * against the database for as long as the socket is open. Local sockets have none: they needed no
- * credential, so there is nothing to revoke.
+ * The credential a socket was accepted with: any sign-in, and a remote socket's token. Recorded once at the
+ * handshake and re-checked against the database for as long as the socket is open. A local tool has none: it
+ * needed no credential, so there is nothing to revoke.
  */
 export type SocketPrincipal =
   | { via: 'cookie'; userId: number; /** JWT `exp`, seconds */ jwtExp?: number; /** JWT `pwv` */ pwv: string }
@@ -142,6 +150,6 @@ export function revalidatePrincipal(
     return pat.scopes.includes(AGENT_SCOPE) && pat.ownerRole === ADMIN_ROLE ? null : WS_AGENT_OWNER_REASON
   }
   if (role === 'browser') return pat.scopes.includes(VIEW_SCOPE) ? null : WS_SCOPE_REASON
-  const again = classifyConnection({ isLocal: false, hasCookieAuth: false, patScopes: pat.scopes, patOwnerRole: pat.ownerRole })
+  const again = classifyConnection({ isLocal: false, fromBrowser: false, hasCookieAuth: false, patScopes: pat.scopes, patOwnerRole: pat.ownerRole })
   return again.action === 'reject' ? again.reason : null
 }

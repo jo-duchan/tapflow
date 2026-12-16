@@ -24,12 +24,12 @@ import type { ParsedInbound, ParseFailure, ParseResult } from '@tapflowio/protoc
 import { Router, json, readBodyLimited } from './router.js'
 import { readReachTargets, REACH_BODY_MAX_BYTES, REACH_MS_PER_TARGET } from './lib/reach.js'
 import { requireViewAuth, requireAuth, getAuth, verifyPat, touchPat, findPat, findUser } from './middleware/auth.js'
-import { AGENT_SCOPE, VIEW_SCOPE, WS_ACCESS_CHANGED_REASON, WS_AGENT_OWNER_REASON, WS_SCOPE_REASON, classifyConnection, isAffectedBy, revalidatePrincipal, type AuthChange, type SocketPrincipal } from './lib/connectionAuth.js'
+import { AGENT_SCOPE, VIEW_SCOPE, WS_ACCESS_CHANGED_REASON, WS_AGENT_OWNER_REASON, WS_ORIGIN_REASON, WS_SCOPE_REASON, classifyConnection, isAffectedBy, revalidatePrincipal, type AuthChange, type SocketPrincipal } from './lib/connectionAuth.js'
 import { isTunnelIngress, markTunnelIngress, proxiedWithoutForwardedFor, resolveClientAddress, resolveRequestClient } from './lib/clientAddress.js'
 import { BuildTicketStore } from './lib/buildTickets.js'
 import { resolveBuildFile } from './lib/buildFiles.js'
 import { resolveCorsHeaders } from './lib/cors.js'
-import { isCsrfBlocked } from './lib/csrf.js'
+import { isCsrfBlocked, isCrossSiteWebSocket, isLoopbackAddressed } from './lib/csrf.js'
 import { pickLanAddress, runningInContainer } from './lib/lanAddress.js'
 import { containerWithoutAgentUrlWarning, containerWithoutPublicUrlWarning } from './lib/proxyConfig.js'
 import { config, getJwtSecret, type LaunchDefaults } from './lib/config.js'
@@ -783,7 +783,7 @@ export class RelayServer {
     // output. Same locality rule and proxy list as `auth/init` and the WebSocket handshake, so the tunnel
     // listener is remote here too.
     this.router.get('/api/v1/logs', (req, res) => {
-      if (!resolveRequestClient(req, this.options.trustedProxies ?? []).isLocal) {
+      if (!resolveRequestClient(req, this.options.trustedProxies ?? []).isLocal || !isLoopbackAddressed(req.headers)) {
         return json(res, 403, { error: LOGS_FORBIDDEN_MESSAGE })
       }
       const url = new URL(req.url ?? '/', `http://localhost`)
@@ -1110,7 +1110,7 @@ export class RelayServer {
         }, now)
         // A socket that has not introduced itself yet takes what a fresh handshake would give it now.
         if (reason === null && role === undefined && pat) {
-          const again = classifyConnection({ isLocal: false, hasCookieAuth: false, patScopes: pat.scopes, patOwnerRole: pat.ownerRole })
+          const again = classifyConnection({ isLocal: false, fromBrowser: false, hasCookieAuth: false, patScopes: pat.scopes, patOwnerRole: pat.ownerRole })
           if (again.action === 'accept') {
             this.firstMessageGrants.set(ws, again.role === 'browser'
               ? { mayBrowse: true, mayRegisterAgent: false }
@@ -1394,6 +1394,12 @@ export class RelayServer {
       trustedProxies: this.options.trustedProxies ?? [],
       viaTunnel,
     })
+    // Before any credential is read. `isCrossSiteWebSocket` has the rule.
+    if (isCrossSiteWebSocket(request.headers, this.corsAllowed)) {
+      this.logConnectionRejection(addr, WS_ORIGIN_REASON, undefined)
+      refuseUnread(ws, request.socket, WS_ORIGIN_REASON)
+      return
+    }
 
     // **Everything that reads the database is inside this try.** `getAuth` and `verifyPat` both query,
     // and this handler runs synchronously in the `connection` event: a throw here is uncaught and takes
@@ -1409,6 +1415,7 @@ export class RelayServer {
       const pat = !isLocal && !cookie ? verifyPat(request) : null
       decision = classifyConnection({
         isLocal,
+        fromBrowser: request.headers.origin !== undefined,
         hasCookieAuth: cookie !== null,
         patScopes: pat?.scopes ?? null,
         patOwnerRole: pat?.ownerRole ?? null,
@@ -1421,14 +1428,12 @@ export class RelayServer {
       // Only an accepted token was used; a refused one keeps its "last used".
       if (pat) touchPat(pat.patId)
       userId = cookie?.userId ?? pat?.userId
-      // A loopback cookie is not re-judged later — `principals` below records remote sockets only — so a
-      // watch on loopback lasts until the socket closes even if that user is removed. The same is true of
-      // everything else such a socket does; watching adds nothing to it.
       this.mayWatch.set(ws, cookie !== null || (!isLocal && pat !== null && pat.scopes.includes(VIEW_SCOPE)))
-      if (!isLocal) {
-        if (cookie) this.principals.set(ws, { via: 'cookie', userId: cookie.userId, jwtExp: cookie.exp, pwv: cookie.pwv })
-        else if (pat) this.principals.set(ws, { via: 'pat', userId: pat.userId, patId: pat.patId })
-      }
+      // A cookie is re-judged on loopback too: a browser there gets no loopback trust (`fromBrowser`), so its
+      // sign-in is all it stands on, and a removed member or an expired session ends its socket as it would
+      // remotely. A local tool with no credential has nothing to re-judge.
+      if (cookie) this.principals.set(ws, { via: 'cookie', userId: cookie.userId, jwtExp: cookie.exp, pwv: cookie.pwv })
+      else if (!isLocal && pat) this.principals.set(ws, { via: 'pat', userId: pat.userId, patId: pat.patId })
       if (decision.role === 'first-message') {
         this.firstMessageGrants.set(ws, { mayBrowse: decision.mayBrowse, mayRegisterAgent: decision.mayRegisterAgent })
       } else if (pat?.scopes.includes(AGENT_SCOPE)) {

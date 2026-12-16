@@ -27,6 +27,13 @@ export function isCsrfBlocked(
   const hasCookieAuth = typeof cookie === 'string' && cookie.includes('tapflow_token=')
   if (!hasCookieAuth) return false
 
+  return isForeignOrigin(headers, allowedOrigins)
+}
+
+/** A browser page from somewhere other than this relay: an `Origin` that is not the request's own host, not in the
+ *  allow list (the public URLs), and not loopback. No `Origin` is not foreign: only a browser sends one, and a browser
+ *  cannot leave it off. A malformed one, `null` included, is foreign. */
+function isForeignOrigin(headers: http.IncomingHttpHeaders, allowedOrigins: Set<string>): boolean {
   const origin = headers['origin']
   if (!origin) return false
   if (allowedOrigins.has(origin)) return false
@@ -40,4 +47,58 @@ export function isCsrfBlocked(
     // malformed Origin → treat as cross-origin (blocked below)
   }
   return true
+}
+
+function hostnameOf(host: string): string | null {
+  try { return new URL(`http://${host}`).hostname } catch { return null }
+}
+
+/**
+ * Whether a WebSocket handshake comes from another site's page, with or without a cookie: a socket has no safe
+ * method to exempt. Tools send no `Origin`; the dashboard is same-origin, or loopback under Vite in dev.
+ *
+ * The host is compared without its port, unlike REST: the dashboard's Vite dev server opened from another machine
+ * (`VITE_RELAY_URL=ws://<relay-ip>:4000`, the measurement setup in contributing/measurement.md) talks REST through
+ * its own proxy but opens the socket on the relay's port. A page on the same host name is same-site and already
+ * shares the login cookie, so another service on that host is inside the relay's trust boundary here, though REST,
+ * which compares the port, would refuse its state-changing requests. This check alone does not stop a page served under its own name that DNS points at
+ * 127.0.0.1, whose Origin and Host agree: `classifyConnection`'s `fromBrowser` does, by giving a browser no
+ * loopback trust.
+ */
+export function isCrossSiteWebSocket(headers: http.IncomingHttpHeaders, allowedOrigins: Set<string>): boolean {
+  const origin = headers['origin']
+  if (!origin || allowedOrigins.has(origin)) return false
+  try {
+    const url = new URL(origin)
+    if (isLoopbackHost(url.hostname)) return false
+    const host = headers['host']
+    if (host && hostnameOf(host) === url.hostname) return false
+  } catch {
+    // malformed Origin, `null` included → cross-site
+  }
+  return true
+}
+
+/**
+ * Whether a request may use the trust the relay gives a client on its own Mac (`auth/init`, `/api/v1/logs`), beyond
+ * its socket being loopback. A browser on that Mac can be made to send such a request: a page from another site
+ * (its `Origin`: a form POST to `auth/init` needs no preflight and carries no cookie for the CSRF guard to judge),
+ * or a page served under the attacker's own name that DNS then points at 127.0.0.1 (its `Host`, and a same-origin
+ * GET sends no `Origin`). So the request must be addressed to a loopback name, and come from a loopback page if from
+ * a page at all. Tools use `localhost` or `127.0.0.1` and send no `Origin`. A request with no `Host` (HTTP/1.0) is
+ * not from a browser.
+ */
+export function isLoopbackAddressed(headers: http.IncomingHttpHeaders): boolean {
+  const host = headers['host']
+  if (host) {
+    const name = hostnameOf(host)
+    if (name === null || !isLoopbackHost(name)) return false
+  }
+  const origin = headers['origin']
+  if (!origin) return true
+  try {
+    return isLoopbackHost(new URL(origin).hostname)
+  } catch {
+    return false
+  }
 }
