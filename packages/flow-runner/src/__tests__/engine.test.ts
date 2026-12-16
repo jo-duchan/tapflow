@@ -437,6 +437,23 @@ describe('runFlow — where a touch on an element lands', () => {
       expect(result.steps[0]!.anchorFailure).toMatchObject({ reason: 'not-shown' })
     })
 
+    // CodeRabbit on #1462: the read again comes after the point was confirmed, and the row can move in between.
+    it('asks again where the element is when the read again shows it moved, and touches it there', async () => {
+      const moved = el({ label: 'Row 13', frame: { x: 0, y: 0.5, width: 1, height: 0.06 } })
+      const driver = withReach(reachable([0.1, 0.885]))
+      let reads = 0
+      driver.queryUITree = vi.fn(async () => (reads++ === 0 ? [row, cart(4)] : [moved, cart(4)]))
+      let asks = 0
+      driver.reach = vi.fn(async (els: UIElement[]) => {
+        if (asks++ < 1) throw new TransientQueryError('reach query failed: 502')
+        const f = els[0]!.frame
+        return [{ state: 'reachable', point: [0.5, f.y + 0.03], atCentre: true, frame: f } satisfies ReachResult]
+      })
+      await runFlow(flowOf(loose), driver, { pollIntervalMs: 1, defaultTimeoutMs: 200 })
+      expect(driver.reach).toHaveBeenCalledTimes(3)
+      expect(driver.calls).toEqual([['tap', 0.5, 0.53]])
+    })
+
     it('gives the read again a bound of its own, and fails as the environment\'s when it runs out', async () => {
       const driver = withReach(reachable([0.1, 0.885]))
       let reads = 0

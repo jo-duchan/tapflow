@@ -424,15 +424,22 @@ async function touchPoint(
   // step before moved meanwhile pass for this touch's doing (review of #1148 B1). Read it again then, and only then — a
   // touch that went through first time costs nothing. A read that fails leaves no screen, which fails such a check as
   // the environment's rather than judging it against an old one.
-  const refresh = async () => {
-    if (!freshScreen || !unread) return
+  // Returns the element as the screen read again shows it, since it can have moved meanwhile, or null when that screen
+  // does not show exactly one; the element unchanged when nothing was read (CodeRabbit on #1462).
+  const refresh = async (): Promise<UIElement | null> => {
+    if (!freshScreen || !unread) return el
+    let tree: UIElement[]
     try {
       // Bounded on its own: the selector's deadline may be spent by now (CodeRabbit on #1462).
-      seen(await timed.queryUITree(AbortSignal.timeout(Math.max(REACH_FLOOR_MS, deadline - Date.now()))))
+      tree = await timed.queryUITree(AbortSignal.timeout(Math.max(REACH_FLOOR_MS, deadline - Date.now())))
     } catch (e) {
       if (!(e instanceof TransientQueryError)) throw e
       delete report.screen
+      return el
     }
+    seen(tree)
+    const found = matchSelector(tree, sel)
+    return found.length === 1 ? found[0]! : null
   }
   // Whether two points it was reached at ever disagreed. Without that, a reachable last answer means the device was too
   // slow to answer twice in time, not that anything moved: Food Truck's points agreed on every read (a reach 1.7–2.1 s,
@@ -497,8 +504,8 @@ async function touchPoint(
         if (lastBlocked) throw quietFailure(lastBlocked)
         report.reach = 'unchecked'
         report.reachNote = `the device did not say where a touch lands: ${e.message}`
+        el = (await refresh()) ?? el
         report.touched = el
-        await refresh()
         return centre(el)
       }
       await delay(Math.min(pollIntervalMs, Math.max(0, deadline - Date.now())))
@@ -513,8 +520,8 @@ async function touchPoint(
     if (!r || r.state === 'unknown') {
       report.reach = 'unchecked'
       report.reachNote = r?.reason ?? 'no answer'
+      el = (await refresh()) ?? el
       report.touched = el
-      await refresh()
       return centre(el)
     }
     if (r.state === 'reachable') {
@@ -524,10 +531,17 @@ async function touchPoint(
       // keeps its frame while the point moves, so that takes the second round (design review).
       const agrees = !!last && Math.abs(last[0] - r.point[0]) < REACH_AGREE && Math.abs(last[1] - r.point[1]) < REACH_AGREE
       if (agrees || (r.atCentre && sameFrame(r.frame, el.frame))) {
-        report.reach = 'verified'
-        report.touched = el
-        await refresh()
-        return [round4(r.point[0]), round4(r.point[1])]
+        const now = await refresh()
+        if (now && sameFrame(now.frame, el.frame)) {
+          report.reach = 'verified'
+          report.touched = el
+          return [round4(r.point[0]), round4(r.point[1])]
+        }
+        // The screen read again shows it elsewhere, or not once: the point confirmed is no longer its, so ask again
+        // where the element is now (CodeRabbit on #1462). Gone, the device answers that it was not where it was read.
+        if (now) el = now
+        last = undefined
+        continue
       }
       if (last) moved = true
       last = r.point
