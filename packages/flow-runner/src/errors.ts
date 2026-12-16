@@ -51,3 +51,110 @@ export function isEnvironmentStepFailure(error: unknown): boolean {
   return error instanceof EnvironmentStepError
     || (typeof error === 'object' && error !== null && markedEnvironmentFailures.has(error))
 }
+
+const MAX_ERROR_VISITS = 64
+
+function readProp(obj: object, key: string): unknown {
+  try {
+    return (obj as Record<string, unknown>)[key]
+  } catch {
+    return undefined
+  }
+}
+
+function nonEmptyString(value: unknown): string | undefined {
+  return typeof value === 'string' && value.trim().length > 0 ? value : undefined
+}
+
+function safeString(value: unknown): string {
+  if (typeof value === 'string') return value
+  try {
+    return String(value)
+  } catch {
+    return ''
+  }
+}
+
+function collectErrorDetails(
+  err: unknown,
+  visiting: Set<object>,
+  out: string[],
+  unique: Set<string>,
+  budget: { remaining: number },
+): boolean {
+  if (typeof err === 'string') {
+    const text = nonEmptyString(err)
+    if (text === undefined) return false
+    if (!unique.has(text)) {
+      unique.add(text)
+      out.push(text)
+    }
+    return true
+  }
+  if (typeof err !== 'object' || err === null) return false
+  if (visiting.has(err) || budget.remaining <= 0) return false
+
+  budget.remaining--
+  visiting.add(err)
+  try {
+    const message = nonEmptyString(readProp(err, 'message'))
+    if (message !== undefined) {
+      if (!unique.has(message)) {
+        unique.add(message)
+        out.push(message)
+      }
+      return true
+    }
+
+    const errors = readProp(err, 'errors')
+    if (Array.isArray(errors)) {
+      let found = false
+      for (const sub of errors) {
+        if (collectErrorDetails(sub, visiting, out, unique, budget)) found = true
+      }
+      if (found) return true
+    }
+
+    const cause = readProp(err, 'cause')
+    if (cause !== undefined && collectErrorDetails(cause, visiting, out, unique, budget)) {
+      return true
+    }
+
+    const code = nonEmptyString(readProp(err, 'code'))
+    if (code !== undefined) {
+      if (!unique.has(code)) {
+        unique.add(code)
+        out.push(code)
+      }
+      return true
+    }
+
+    return false
+  } finally {
+    visiting.delete(err)
+  }
+}
+
+/**
+ * Extracts a readable, non-empty diagnostic message from any thrown value.
+ *
+ * Node's dual-stack `localhost` connect (`::1` and `127.0.0.1`) rejects with an `AggregateError`
+ * whose own `message` is `""`, while `errors` holds each address failure (e.g.
+ * `connect ECONNREFUSED ::1:4000`, `connect ECONNREFUSED 127.0.0.1:4000`) and `code` holds
+ * `'ECONNREFUSED'`. Reading `.message` directly leaves a blank error after the colon.
+ */
+export function formatError(err: unknown): string {
+  const out: string[] = []
+  const unique = new Set<string>()
+  if (collectErrorDetails(err, new Set(), out, unique, { remaining: MAX_ERROR_VISITS }) && out.length > 0) {
+    return out.join(', ')
+  }
+
+  if (typeof err === 'object' && err !== null) {
+    const name = nonEmptyString(readProp(err, 'name'))
+    if (name !== undefined) return name
+  }
+
+  const fallback = safeString(err)
+  return fallback.trim().length > 0 ? fallback : 'Unknown error'
+}

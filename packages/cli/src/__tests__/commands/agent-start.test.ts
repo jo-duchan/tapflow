@@ -331,4 +331,18 @@ describe('cmdAgentStart', () => {
     await expect(cmdAgentStart({ platform: 'web' })).rejects.toThrow('process.exit')
     expect(exitSpy).toHaveBeenCalledWith(1)
   })
+
+  it('prints sub-error details when agent connect rejects with an empty-message AggregateError', async () => {
+    const errV6 = Object.assign(new Error('connect ECONNREFUSED ::1:4000'), { code: 'ECONNREFUSED' })
+    const errV4 = Object.assign(new Error('connect ECONNREFUSED 127.0.0.1:4000'), { code: 'ECONNREFUSED' })
+    const agg = Object.assign(new AggregateError([errV6, errV4], ''), { code: 'ECONNREFUSED' })
+    iosConnectSpy.mockRejectedValueOnce(agg)
+    const logged: string[] = []
+    vi.spyOn(console, 'log').mockImplementation((...args) => { logged.push(args.join(' ')) })
+    const exitSpy = vi.spyOn(process, 'exit').mockImplementation(() => { throw new Error('process.exit') })
+
+    await expect(cmdAgentStart({ platform: 'ios' })).rejects.toThrow('process.exit')
+    expect(exitSpy).toHaveBeenCalledWith(1)
+    expect(logged.join('\n')).toContain('connect ECONNREFUSED ::1:4000, connect ECONNREFUSED 127.0.0.1:4000')
+  })
 })

@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- **`tapflow status`, `tapflow flow run`, `tapflow agent start`, and the MCP server print the real connection error when no relay is listening on localhost** (#1463). On Node 22+, connecting to `ws://localhost:<port>` with nothing listening rejects with an `AggregateError` whose own `message` is empty while its per-address `errors` carry `connect ECONNREFUSED ::1:<port>` and `connect ECONNREFUSED 127.0.0.1:<port>`, so those commands printed a blank error after the colon. They now extract distinct sub-error messages (falling back to `cause`, `code`, or `name`) through a shared `formatError` helper.
+
 ## [0.35.0] - 2026-12-16
 
 ### Added
