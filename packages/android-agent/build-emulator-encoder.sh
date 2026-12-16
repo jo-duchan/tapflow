@@ -12,8 +12,8 @@
 set -euo pipefail
 cd "$(dirname "$0")"
 
-# No -O: the binary this replaced was built without it (same size, same frameworks). Optimising the per-frame
-# RGBA→BGRA copy is a performance change and gets its own measurement.
+# No -O: with these flags and no -O, this script reproduces the committed binary byte for byte. Optimising the
+# per-frame RGBA→BGRA copy is a performance change and gets its own measurement.
 flags=(-framework CoreVideo -framework VideoToolbox -framework CoreMedia)
 
 out_dir=bin
