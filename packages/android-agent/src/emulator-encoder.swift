@@ -4,11 +4,13 @@
 // bypassing the emulator's slow guest software H.264 encoder. Mirrors ios-agent's VT path so
 // both platforms share one encode pipeline (baseline, B-frames off, BT.709, force-IDR on demand).
 //
-// Usage: emulator-encoder <fps>
+// Usage: emulator-encoder <fps> [--mmap <path>]
 //
 // stdin protocol (length-delimited, big-endian):
-//   frame:     [0x00][width:u32][height:u32][len:u32][RGBA8888 bytes (len)]
-//   force-IDR: [0x01]                          — re-encode the last frame as a keyframe
+//   frame:      [0x00][width:u32][height:u32][len:u32][RGBA8888 bytes (len)]
+//   force-IDR:  [0x01]                          — re-encode the last frame as a keyframe
+//   mmap frame: [0x02][width:u32][height:u32]   — the frame is in the --mmap file, row-major RGBA8888 from
+//                                                 offset 0 (the emulator's MMAP screenshot transport writes it)
 // stdout framing (matches screencapture-helper h264): [len:u32][flags:u8][Annex B NALs]
 //   len counts the flags byte; flags bit0 = keyframe (IDR, carries SPS+PPS).
 //
@@ -22,8 +24,10 @@ import CoreMedia
 import Darwin
 
 let args = CommandLine.arguments
-guard args.count == 2, let fps = Double(args[1]), fps > 0 else {
-    fputs("usage: emulator-encoder <fps>\n", stderr)
+// An encoder that predates --mmap exits here on the extra arguments; the agent reads that as "MMAP failed before the
+// first frame" and retries with inline frames, so a stale binary costs the transport, not the stream.
+guard args.count == 2 || (args.count == 4 && args[2] == "--mmap"), let fps = Double(args[1]), fps > 0 else {
+    fputs("usage: emulator-encoder <fps> [--mmap <path>]\n", stderr)
     exit(1)
 }
 
@@ -154,6 +158,13 @@ func setupH264Session(width: Int, height: Int) -> Bool {
 // up" note is pre-orientation-transform; verified visually it arrives upright). We build a BGRA
 // CVPixelBuffer — the format VideoToolbox is proven to hw-encode (same as iOS) — swizzling R↔B.
 func makePixelBuffer(_ rgba: Data, width: Int, height: Int) -> CVPixelBuffer? {
+    return rgba.withUnsafeBytes { (raw: UnsafeRawBufferPointer) in
+        guard let src = raw.bindMemory(to: UInt8.self).baseAddress else { return nil }
+        return makePixelBuffer(src, width: width, height: height)
+    }
+}
+
+func makePixelBuffer(_ src: UnsafePointer<UInt8>, width: Int, height: Int) -> CVPixelBuffer? {
     // H.264 codes in 16px macroblocks; non-multiple-of-16 sizes (e.g. 1080×2424) make the encoder
     // pad and signal frame-cropping. Some software decoders (tinyh264) ignore the crop and show the
     // padding (square right/bottom edge). Crop to a multiple of 16 so the stream needs no cropping —
@@ -175,21 +186,18 @@ func makePixelBuffer(_ rgba: Data, width: Int, height: Int) -> CVPixelBuffer? {
     let dstStride = CVPixelBufferGetBytesPerRow(pb)
     let srcStride = width * 4  // source rows keep their original width; we copy the cw×ch top-left
 
-    rgba.withUnsafeBytes { (raw: UnsafeRawBufferPointer) in
-        guard let src = raw.bindMemory(to: UInt8.self).baseAddress else { return }
-        for row in 0..<ch {
-            let srcRow = src + row * srcStride
-            let dstRow = dst + row * dstStride
-            var x = 0
-            while x < cw {
-                let s = srcRow + x * 4
-                let d = dstRow + x * 4
-                d[0] = s[2]  // B ← src.B
-                d[1] = s[1]  // G
-                d[2] = s[0]  // R ← src.R
-                d[3] = s[3]  // A
-                x += 1
-            }
+    for row in 0..<ch {
+        let srcRow = src + row * srcStride
+        let dstRow = dst + row * dstStride
+        var x = 0
+        while x < cw {
+            let s = srcRow + x * 4
+            let d = dstRow + x * 4
+            d[0] = s[2]  // B ← src.B
+            d[1] = s[1]  // G
+            d[2] = s[0]  // R ← src.R
+            d[3] = s[3]  // A
+            x += 1
         }
     }
     return pb
@@ -238,10 +246,104 @@ func beU32(_ d: Data, _ offset: Int) -> Int {
          | (Int(d[d.startIndex + offset + 2]) << 8) | Int(d[d.startIndex + offset + 3])
 }
 
-fputs("info: emulator-encoder started (\(Int(fps))fps)\n", stderr)
+// MARK: - MMAP frames
+
+// The emulator rewrites the file whenever the guest draws, with no lock we can take. A frame read while it is being
+// rewritten mixes two frames — measured on 37.3.10 when the read is late: 1 to 6 torn reads in 600. So a frame is
+// copied out and compared against the file afterwards; equal means nothing moved underneath the copy. A screen that
+// changes faster than a copy settles is given a few tries and then encoded as last read: one frame with a seam beats
+// none, and the next message brings a clean one.
+let mmapRetryBudget = 4
+
+struct MmapSource {
+    let base: UnsafeRawPointer
+    let length: Int
+}
+
+let mmapSource: MmapSource? = {
+    guard args.count == 4 else { return nil }
+    // O_NOFOLLOW: the agent created this path exclusively, so a symlink in its place is not ours to read through.
+    let fd = open(args[3], O_RDONLY | O_NOFOLLOW)
+    guard fd >= 0 else { fputs("error: cannot open mmap file (errno \(errno))\n", stderr); exit(1) }
+    var st = stat()
+    guard fstat(fd, &st) == 0, st.st_size > 0 else { fputs("error: cannot stat mmap file\n", stderr); exit(1) }
+    let length = Int(st.st_size)
+    let p = mmap(nil, length, PROT_READ, MAP_SHARED, fd, 0)
+    close(fd)
+    guard let base = p, base != MAP_FAILED else { fputs("error: cannot map mmap file (errno \(errno))\n", stderr); exit(1) }
+    return MmapSource(base: UnsafeRawPointer(base), length: length)
+}()
+
+var mmapScratch = [UInt8]()
+var mmapFrames = 0
+var mmapRetries = 0
+var mmapExhausted = 0
+
+func encodeMmapFrame(width w: Int, height h: Int, forceIDR: Bool) {
+    guard let src = mmapSource else { fputs("error: mmap frame without --mmap\n", stderr); exit(1) }
+    let len = w * h * 4
+    guard w > 0, h > 0, len <= src.length else {
+        fputs("error: mmap frame \(w)x\(h) does not fit the \(src.length)-byte file\n", stderr)
+        return
+    }
+    if mmapScratch.count < len { mmapScratch = [UInt8](repeating: 0, count: len) }
+    let pb: CVPixelBuffer? = mmapScratch.withUnsafeMutableBytes { scratch in
+        let dst = scratch.baseAddress!
+        var attempt = 0
+        while true {
+            memcpy(dst, src.base, len)
+            if memcmp(dst, src.base, len) == 0 { break }
+            attempt += 1
+            mmapRetries += 1
+            if attempt >= mmapRetryBudget {
+                mmapExhausted += 1
+                if mmapExhausted == 1 || mmapExhausted % 100 == 0 {
+                    fputs("info: mmap frame still changing after \(mmapRetryBudget) reads (\(mmapExhausted) so far) — encoded as last read\n", stderr)
+                }
+                break
+            }
+        }
+        return makePixelBuffer(UnsafePointer(dst.assumingMemoryBound(to: UInt8.self)), width: w, height: h)
+    }
+    mmapFrames += 1
+    guard let pb = pb else { return }
+    lastBuffer = pb
+    encode(pb, width: CVPixelBufferGetWidth(pb), height: CVPixelBufferGetHeight(pb), forceIDR: forceIDR)
+}
+
+// Whether stdin can be read without blocking. FIONREAD would give the count, but Swift cannot import that macro.
+func stdinReady() -> Bool {
+    var p = pollfd(fd: 0, events: Int16(POLLIN), revents: 0)
+    return poll(&p, 1, 0) > 0
+}
+
+fputs("info: emulator-encoder started (\(Int(fps))fps\(mmapSource != nil ? ", mmap" : ""))\n", stderr)
 
 while let typeData = readExactly(1) {
     let type = typeData[typeData.startIndex]
+    if type == 0x02 {
+        guard let size = readExactly(8) else { break }
+        var w = beU32(size, 0), h = beU32(size, 4)
+        var idr = false
+        // Only the newest frame in the file can be read, so the sizes queued behind this one say which size to read
+        // it at; encoding each would encode the same pixels again. Messages are small and written whole, so a
+        // pending byte is the start of a complete message.
+        drain: while stdinReady() {
+            guard let next = readExactly(1) else { break drain }
+            switch next[next.startIndex] {
+            case 0x02:
+                guard let more = readExactly(8) else { break drain }
+                w = beU32(more, 0); h = beU32(more, 4)
+            case 0x01:
+                idr = true
+            default:
+                fputs("error: bad message 0x\(String(next[next.startIndex], radix: 16)) in mmap mode\n", stderr)
+                exit(1)
+            }
+        }
+        encodeMmapFrame(width: w, height: h, forceIDR: idr)
+        continue
+    }
     if type == 0x01 {
         // force-IDR: re-encode the last frame as a keyframe (covers static-screen joins).
         if let lb = lastBuffer {
@@ -263,6 +365,10 @@ while let typeData = readExactly(1) {
     lastBuffer = pb
     // The buffer is cropped to a 16-aligned size — encode at its actual dimensions.
     encode(pb, width: CVPixelBufferGetWidth(pb), height: CVPixelBufferGetHeight(pb), forceIDR: false)
+}
+
+if mmapSource != nil {
+    fputs("info: mmap frames=\(mmapFrames) retries=\(mmapRetries) exhausted=\(mmapExhausted)\n", stderr)
 }
 
 // Drain any in-flight encodes before exiting so the last frames reach stdout.

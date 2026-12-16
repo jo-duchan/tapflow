@@ -2,7 +2,7 @@ import { describe, it, expect, vi } from 'vitest'
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
-import { EmulatorVideo, detectCornerRadius, ensureExecutable, type EncoderProcess } from '../emulator/EmulatorVideo'
+import { EmulatorVideo, detectCornerRadius, ensureExecutable, resetMmapSuspects, sweepStaleMmapFiles, type EncoderProcess } from '../emulator/EmulatorVideo'
 import { EmulatorGrpcClient, type RawEmulatorController } from '../emulator/EmulatorGrpcClient'
 import type { ScrcpyFrame } from '../scrcpy/ScrcpyVideo'
 
@@ -30,6 +30,7 @@ function fakeClient(frames: Array<{ image: Buffer; width: number; height: number
     // Video tests never reach these, but `RawEmulatorController` declares them and a double short
     // of a member is what #418 shipped behind a cast. Present so the annotation means something.
     streamAudio: vi.fn(), getClipboard: vi.fn(), setClipboard: vi.fn(),
+    getStatus: vi.fn((_e: unknown, _o: unknown, cb: (e: null, r: unknown) => void) => cb(null, { version: '36.6.11.0' })) as unknown as RawEmulatorController['getStatus'],
   }
   return new EmulatorGrpcClient('x', raw)
 }
@@ -225,7 +226,7 @@ describe('EmulatorVideo', () => {
         return { cancel() {}, async *[Symbol.asyncIterator]() { throw new Error('16 UNAUTHENTICATED') } } as never
       },
       sendTouch: vi.fn(), streamInputEvent: vi.fn(), sendKey: vi.fn(), sendMouse: vi.fn(), sendWheel: vi.fn(), close: vi.fn(),
-      streamAudio: vi.fn(), getClipboard: vi.fn(), setClipboard: vi.fn(), getDisplayConfigurations: vi.fn(),
+      streamAudio: vi.fn(), getClipboard: vi.fn(), setClipboard: vi.fn(), getDisplayConfigurations: vi.fn(), getStatus: vi.fn(),
     }
     const fe = fakeEncoder()
     const video = new EmulatorVideo(new EmulatorGrpcClient('x', raw), { spawnEncoder: () => fe.enc })
@@ -296,5 +297,232 @@ describe('ensureExecutable', () => {
 
   it('does not throw when the binary is missing (spawn will surface the real error)', () => {
     expect(() => ensureExecutable('/no/such/emulator-encoder')).not.toThrow()
+  })
+})
+
+// --- MMAP transport ------------------------------------------------------------------------------------------
+
+// An emulator that speaks the MMAP transport. `write` stands in for the emulator writing a frame into the file before
+// the reply arrives; leave it out to model one that accepted the transport and never wrote (37.3.10's answer to a bad
+// handle). `failFirst` makes the first stream (the MMAP one) error before any frame. Records every request.
+function mmapClient(opts: {
+  version?: string | null
+  frames?: Array<{ width: number; height: number; write?: (file: string) => void }>
+  inlineFrames?: Array<{ image: Buffer; width: number; height: number }>
+  failFirst?: Error
+  endAfterFrames?: Error
+}) {
+  const requests: Array<Record<string, unknown>> = []
+  const raw: RawEmulatorController = {
+    streamScreenshot(format: never) {
+      const req = format as Record<string, unknown>
+      requests.push(req)
+      const transport = req.transport as { handle: string } | undefined
+      const first = requests.length === 1
+      let onCancel: (e: Error) => void = () => {}
+      return {
+        cancel() { onCancel(new Error('cancelled')) },
+        async *[Symbol.asyncIterator]() {
+          if (first && opts.failFirst) throw opts.failFirst
+          if (transport) {
+            const file = transport.handle.replace(/^file:\/\//, '')
+            for (const [i, f] of (opts.frames ?? []).entries()) {
+              f.write?.(file)
+              yield { image: Buffer.alloc(0), seq: i, format: { rotation: { rotation: 'PORTRAIT' }, width: f.width, height: f.height } }
+            }
+            if (opts.endAfterFrames) throw opts.endAfterFrames
+          } else {
+            for (const [i, f] of (opts.inlineFrames ?? []).entries()) {
+              yield { image: f.image, seq: i, format: { rotation: { rotation: 'PORTRAIT' }, width: f.width, height: f.height } }
+            }
+          }
+          await new Promise<void>((_, reject) => { onCancel = reject })
+        },
+      } as never
+    },
+    sendTouch: vi.fn(), streamInputEvent: vi.fn(), sendKey: vi.fn(), sendMouse: vi.fn(), sendWheel: vi.fn(), close: vi.fn(),
+    streamAudio: vi.fn(), getClipboard: vi.fn(), setClipboard: vi.fn(), getDisplayConfigurations: vi.fn(),
+    getStatus: vi.fn((_e: unknown, _o: unknown, cb: (e: Error | null, r?: { version: string }) => void) =>
+      opts.version === null ? cb(new Error('14 UNAVAILABLE')) : cb(null, { version: opts.version ?? '37.3.10.0 (37.3.10-16970787)' })) as unknown as RawEmulatorController['getStatus'],
+  }
+  return { client: new EmulatorGrpcClient('x', raw), requests }
+}
+
+// Writes a w×h frame at the head of the file, with a black left edge `r` rows tall (the baked corner).
+function writeFrame(w: number, h: number, r = 0) {
+  return (file: string) => {
+    const b = Buffer.alloc(w * h * 4, 255)
+    for (let y = 0; y < r; y++) { const o = y * w * 4; b[o] = 0; b[o + 1] = 0; b[o + 2] = 0 }
+    const fd = fs.openSync(file, 'r+')
+    fs.writeSync(fd, b, 0, b.length, 0)
+    fs.closeSync(fd)
+  }
+}
+
+describe('EmulatorVideo — MMAP transport', () => {
+  const tmp = () => fs.mkdtempSync(path.join(os.tmpdir(), 'tapflow-mmap-test-'))
+  const spawned = () => {
+    const calls: string[][] = []
+    const encoders: ReturnType<typeof fakeEncoder>[] = []
+    return {
+      calls, encoders,
+      spawn: (_fps: number, args: string[]) => { calls.push(args); const fe = fakeEncoder(); encoders.push(fe); return fe.enc },
+    }
+  }
+
+  it('asks a new-enough emulator for MMAP at the session box, hands the encoder the file, and sends only sizes', async () => {
+    resetMmapSuspects()
+    const dir = tmp()
+    // The corner radius is read back out of the file: 6 black rows on a 40-wide frame.
+    const { client, requests } = mmapClient({ frames: [{ width: 40, height: 80, write: writeFrame(40, 80, 6) }] })
+    const sp = spawned()
+    const sizes: number[][] = []
+    const video = new EmulatorVideo(client, { mmap: true, mmapDir: dir, spawnEncoder: sp.spawn, onSizeChange: (w, h) => sizes.push([w, h]) })
+    const info = await video.start()
+    expect(info).toEqual({ width: 40, height: 80, rotation: 'PORTRAIT', cornerRadius: 6 / 40 })
+    expect(sizes).toEqual([[40, 80]])
+    // Native asks the 4096 box, never 0×0.
+    expect(requests[0]).toMatchObject({ width: 4096, height: 4096, transport: { channel: 'MMAP' } })
+    const file = (requests[0]!.transport as { handle: string }).handle.replace('file://', '')
+    expect(sp.calls[0]).toEqual(['--mmap', file])
+    expect(path.dirname(file)).toBe(dir)
+    expect(fs.statSync(file).mode & 0o777).toBe(0o600)
+    expect(fs.statSync(file).size).toBe(4096 * 4096 * 4)
+    // The encoder gets [0x02][w][h] and no pixels.
+    const writes = sp.encoders[0]!.stdinWrites
+    expect(writes).toHaveLength(1)
+    expect([...writes[0]!]).toEqual([0x02, 0, 0, 0, 40, 0, 0, 0, 80])
+    video.stop()
+    expect(fs.existsSync(file)).toBe(false)
+  })
+
+  it('keeps a downscale box as the request size', async () => {
+    resetMmapSuspects()
+    const { client, requests } = mmapClient({ frames: [{ width: 8, height: 16, write: writeFrame(8, 16) }] })
+    const video = new EmulatorVideo(client, { mmap: true, mmapDir: tmp(), maxWidth: 1280, maxHeight: 1280, spawnEncoder: spawned().spawn })
+    await video.start()
+    expect(requests[0]).toMatchObject({ width: 1280, height: 1280 })
+    video.stop()
+  })
+
+  it('stays inline on an emulator older than 37.2.12, or one that does not say', async () => {
+    for (const version of ['37.2.11.0', null]) {
+      resetMmapSuspects()
+      const { client, requests } = mmapClient({ version, inlineFrames: [{ image: rgba(8, 16), width: 8, height: 16 }] })
+      const sp = spawned()
+      const video = new EmulatorVideo(client, { mmap: true, mmapDir: tmp(), spawnEncoder: sp.spawn })
+      await video.start()
+      expect(requests).toHaveLength(1)
+      expect(requests[0]!.transport).toBeUndefined()
+      expect(sp.calls[0]).toEqual([])
+      expect(sp.encoders[0]!.stdinWrites[0]![0]).toBe(0x00)
+      video.stop()
+    }
+  })
+
+  it('stays inline when mmap is not asked for', async () => {
+    const { client, requests } = mmapClient({ inlineFrames: [{ image: rgba(8, 16), width: 8, height: 16 }] })
+    const video = new EmulatorVideo(client, { spawnEncoder: spawned().spawn })
+    await video.start()
+    expect(requests[0]!.transport).toBeUndefined()
+    video.stop()
+  })
+
+  it('falls back to inline once when the emulator never writes the file, and removes the file', async () => {
+    resetMmapSuspects()
+    const dir = tmp()
+    const { client, requests } = mmapClient({ frames: [{ width: 8, height: 16 }], inlineFrames: [{ image: rgba(8, 16), width: 8, height: 16 }] })
+    const sp = spawned()
+    const video = new EmulatorVideo(client, { mmap: true, mmapDir: dir, mmapKey: 'emulator-5554', spawnEncoder: sp.spawn })
+    const info = await video.start()
+    expect(info).toMatchObject({ width: 8, height: 16 })
+    expect(requests).toHaveLength(2)
+    expect(requests[1]!.transport).toBeUndefined()
+    expect(sp.calls).toEqual([['--mmap', expect.any(String)], []])
+    expect(sp.encoders[0]!.enc.kill).toHaveBeenCalled()
+    expect(fs.readdirSync(dir)).toEqual([])
+    video.stop()
+  })
+
+  it('falls back to inline when the MMAP stream errors before the first frame, and remembers the emulator', async () => {
+    resetMmapSuspects()
+    const first = mmapClient({ failFirst: new Error('13 INTERNAL'), inlineFrames: [{ image: rgba(8, 16), width: 8, height: 16 }] })
+    const v1 = new EmulatorVideo(first.client, { mmap: true, mmapDir: tmp(), mmapKey: 'emulator-5554', spawnEncoder: spawned().spawn })
+    await v1.start()
+    expect(first.requests.map((r) => r.transport === undefined)).toEqual([false, true])
+    v1.stop()
+    // The same emulator is not asked for MMAP again in this process.
+    const again = mmapClient({ frames: [{ width: 8, height: 16, write: writeFrame(8, 16) }], inlineFrames: [{ image: rgba(8, 16), width: 8, height: 16 }] })
+    const v2 = new EmulatorVideo(again.client, { mmap: true, mmapDir: tmp(), mmapKey: 'emulator-5554', spawnEncoder: spawned().spawn })
+    await v2.start()
+    expect(again.requests).toHaveLength(1)
+    expect(again.requests[0]!.transport).toBeUndefined()
+    v2.stop()
+  })
+
+  it('rejects when the inline retry fails too, so the caller falls back to scrcpy', async () => {
+    resetMmapSuspects()
+    const raw = mmapClient({ failFirst: new Error('13 INTERNAL') })
+    // Second stream (inline) also dies before a frame: make the encoder exit.
+    const sp = spawned()
+    const video = new EmulatorVideo(raw.client, { mmap: true, mmapDir: tmp(), spawnEncoder: sp.spawn })
+    const started = video.start()
+    await vi.waitFor(() => expect(sp.encoders).toHaveLength(2))
+    sp.encoders[1]!.exit(1)
+    await expect(started).rejects.toThrow('encoder exited')
+    video.stop()
+  })
+
+  it('marks an emulator whose MMAP stream dies right after starting', async () => {
+    resetMmapSuspects()
+    const crashy = mmapClient({ frames: [{ width: 8, height: 16, write: writeFrame(8, 16) }], endAfterFrames: new Error('14 UNAVAILABLE') })
+    const v1 = new EmulatorVideo(crashy.client, { mmap: true, mmapDir: tmp(), mmapKey: 'emulator-5556', spawnEncoder: spawned().spawn })
+    const out = v1.frames().getReader()
+    await v1.start()
+    // The output closes once the stream's error has been handled, so the mark is in place by then.
+    await expect(out.read()).resolves.toMatchObject({ done: true })
+    const next = mmapClient({ inlineFrames: [{ image: rgba(8, 16), width: 8, height: 16 }] })
+    const v2 = new EmulatorVideo(next.client, { mmap: true, mmapDir: tmp(), mmapKey: 'emulator-5556', spawnEncoder: spawned().spawn })
+    await v2.start()
+    expect(next.requests[0]!.transport).toBeUndefined()
+    v2.stop()
+    v1.stop()
+  })
+
+  it('sends a size message for every forwarded frame even while the encoder is saturated', async () => {
+    resetMmapSuspects()
+    const { client } = mmapClient({ frames: [{ width: 8, height: 16, write: writeFrame(8, 16) }] })
+    const fe = fakeEncoder({ writeReturns: false })
+    const video = new EmulatorVideo(client, { mmap: true, mmapDir: tmp(), spawnEncoder: () => fe.enc })
+    await video.start()
+    expect(fe.stdinWrites).toHaveLength(1)
+    expect(fe.stdinWrites[0]![0]).toBe(0x02)
+    video.stop()
+  })
+
+  it('creates the file exclusively, so an attacker-placed name is never written through', async () => {
+    resetMmapSuspects()
+    const dir = tmp()
+    const { client, requests } = mmapClient({ frames: [{ width: 8, height: 16, write: writeFrame(8, 16) }] })
+    const video = new EmulatorVideo(client, { mmap: true, mmapDir: dir, spawnEncoder: spawned().spawn })
+    await video.start()
+    const file = (requests[0]!.transport as { handle: string }).handle.replace('file://', '')
+    expect(path.basename(file)).toMatch(new RegExp(`^tapflow-emu-${process.pid}-\\d+-[0-9a-f]{8}\\.raw$`))
+    expect(fs.lstatSync(file).isFile()).toBe(true)
+    video.stop()
+  })
+})
+
+describe('sweepStaleMmapFiles', () => {
+  it('removes only the frame files of dead pids', () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'tapflow-sweep-test-'))
+    for (const n of ['tapflow-emu-111-1-aa.raw', 'tapflow-emu-222-1-bb.raw', 'other-111.raw', 'tapflow-emu-111-1-aa.txt']) fs.writeFileSync(path.join(dir, n), '')
+    const removed = sweepStaleMmapFiles(dir, (pid) => pid === 222)
+    expect(removed).toBe(1)
+    expect(fs.readdirSync(dir).sort()).toEqual(['other-111.raw', 'tapflow-emu-111-1-aa.txt', 'tapflow-emu-222-1-bb.raw'])
+  })
+
+  it('answers 0 for a directory it cannot read', () => {
+    expect(sweepStaleMmapFiles('/nonexistent/tapflow-sweep')).toBe(0)
   })
 })

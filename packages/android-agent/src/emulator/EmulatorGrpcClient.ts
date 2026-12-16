@@ -37,7 +37,8 @@ export interface AudioStream {
 }
 
 // --- proto message shapes (only the fields we touch; enums decoded as strings) ---
-interface ImageFormatMsg { format: string; width: number; height: number; display: number }
+interface ImageTransportMsg { channel: 'MMAP'; handle: string }
+interface ImageFormatMsg { format: string; width: number; height: number; display: number; transport?: ImageTransportMsg }
 interface ImageMsg {
   image: Buffer
   seq: number
@@ -73,6 +74,44 @@ type ClipCb = (err: Error | null, res?: ClipDataMsg) => void
 interface DisplayConfigMsg { width: number; height: number; display: number }
 interface DisplayConfigsMsg { displays: DisplayConfigMsg[] }
 type DisplayCb = (err: Error | null, res?: DisplayConfigsMsg) => void
+type StatusCb = (err: Error | null, res?: { version: string }) => void
+
+/**
+ * The box an MMAP request asks for when the session wants native size. Never 0×0: below 37.2.12 the emulator
+ * sizes the shared region from the request, maps 0 bytes, and then writes the frame through an uninitialised
+ * pointer — measured on 36.6.11 as a SIGSEGV within a second, 2 of 2 (upstream issue 537802959). A box larger
+ * than any panel is native, since the emulator fits the frame inside it and never scales up: 4096² returned
+ * 1080×2400 on a Pixel 6 and every state of a Pixel 9 Pro Fold (2152×2076 open, 2424×1080 folded).
+ */
+export const MMAP_NATIVE_BOX = 4096
+
+/** The size an MMAP request carries: the session's downscale box, or `MMAP_NATIVE_BOX` square for native. */
+export function mmapBox(maxWidth: number | undefined, maxHeight: number | undefined): { width: number; height: number } {
+  const ok = (n: number | undefined): n is number => n !== undefined && Number.isFinite(n) && n > 0
+  return ok(maxWidth) && ok(maxHeight)
+    ? { width: Math.round(maxWidth), height: Math.round(maxHeight) }
+    : { width: MMAP_NATIVE_BOX, height: MMAP_NATIVE_BOX }
+}
+
+/** `getStatus().version` as `[major, minor, patch]`, e.g. "37.3.10.0 (37.3.10-16970787)" → [37, 3, 10]. */
+export function parseEmulatorVersion(version: string | null | undefined): [number, number, number] | null {
+  const m = /^(\d+)\.(\d+)\.(\d+)/.exec(version ?? '')
+  return m ? [Number(m[1]), Number(m[2]), Number(m[3])] : null
+}
+
+/**
+ * Whether this emulator may be asked for the MMAP screenshot transport. 37.2.12 is the first Stable whose release
+ * notes list the fix for issue 537802959 ("gRPC streamScreenshot with ImageTransport MMAP crashes emulator engine /
+ * silently never writes frames"). Before it, any failure to open or map the handle — not only a 0×0 request — makes
+ * the emulator write a whole frame through an uninitialised pointer, so an older emulator stays on the inline
+ * transport however the request is shaped. An unreadable version is treated as old.
+ */
+export function supportsMmapTransport(version: string | null | undefined): boolean {
+  const v = parseEmulatorVersion(version)
+  if (!v) return false
+  const [a, b, c] = v
+  return a !== 37 ? a > 37 : b !== 2 ? b > 2 : c >= 12
+}
 
 /** The subset of the generated EmulatorController stub we use. Injectable for tests. */
 export interface RawEmulatorController {
@@ -81,6 +120,7 @@ export interface RawEmulatorController {
   sendTouch(event: TouchEventMsg, options: CallOptions, cb: UnaryCb): void
   streamInputEvent(options: CallOptions, cb: UnaryCb): ClientWritableStream<InputEventMsg>
   getDisplayConfigurations(empty: Record<string, never>, options: CallOptions, cb: DisplayCb): void
+  getStatus(empty: Record<string, never>, options: CallOptions, cb: StatusCb): void
   sendKey(event: KeyboardEventMsg, options: CallOptions, cb: UnaryCb): void
   sendMouse(event: MouseEventMsg, cb: UnaryCb): void
   sendWheel(event: WheelEventMsg, cb: UnaryCb): void
@@ -142,17 +182,29 @@ export class EmulatorGrpcClient {
   }
 
   /** Server-side resize (width/height) doubles as W3 downscale and trims pipe bytes; 0 = native.
-   *  Empty frames (display inactive) are skipped — consumers only see real pixels. */
-  streamScreenshot(opts: { width?: number; height?: number; display?: number } = {}): ScreenshotStream {
+   *  Empty frames (display inactive) are skipped — consumers only see real pixels.
+   *
+   *  With `mmapPath` the emulator writes each frame into that file and the reply carries only its metadata, with
+   *  an empty `image`: the frame's bytes are in the file, not in the yielded `image`. An inactive display is then
+   *  told apart by its 0×0 size, since every reply's bytes are empty. Check `supportsMmapTransport` first, and pass
+   *  a box from `mmapBox` — a 0×0 MMAP request is refused here. */
+  streamScreenshot(opts: { width?: number; height?: number; display?: number; mmapPath?: string } = {}): ScreenshotStream {
+    const width = opts.width ?? 0
+    const height = opts.height ?? 0
+    const mmap = opts.mmapPath !== undefined
+    if (mmap && (width <= 0 || height <= 0)) {
+      throw new Error(`refusing an MMAP screenshot stream at 0×0 (${width}×${height}): it crashes an emulator older than 37.2.12 — pass mmapBox()`)
+    }
     const call = this.raw.streamScreenshot({
       format: 'RGBA8888',
-      width: opts.width ?? 0,
-      height: opts.height ?? 0,
+      width,
+      height,
       display: opts.display ?? 0,
+      ...(mmap ? { transport: { channel: 'MMAP' as const, handle: `file://${opts.mmapPath}` } } : {}),
     })
     async function* mapped(): AsyncGenerator<EmulatorFrame> {
       for await (const msg of call as AsyncIterable<ImageMsg>) {
-        if (!msg.image || msg.image.length === 0) continue
+        if (mmap ? !msg.format?.width || !msg.format?.height : !msg.image || msg.image.length === 0) continue
         yield {
           image: msg.image,
           width: msg.format.width,
@@ -199,6 +251,15 @@ export class EmulatorGrpcClient {
    * misled two earlier attempts, and the device's `getevent` range is a normalized `32768x32768`
    * that is not a pixel reference at all.
    */
+  /** The emulator's version string (`getStatus`), or null when it does not answer. Never rejects. */
+  getVersion(): Promise<string | null> {
+    return new Promise((resolve) => {
+      this.raw.getStatus({}, { deadline: Date.now() + INPUT_DEADLINE_MS }, (err, res) => {
+        resolve(err ? null : (res?.version || null))
+      })
+    })
+  }
+
   getDisplaySize(): Promise<{ width: number; height: number } | null> {
     return new Promise((resolve) => {
       this.raw.getDisplayConfigurations({}, { deadline: Date.now() + INPUT_DEADLINE_MS }, (err, res) => {
