@@ -51,8 +51,9 @@ export interface AppObserverOptions {
 
 /** An answer this old has no reader: its request was taken back. Holds a non-secure value, so it does not stay. */
 const STRAY_ANSWER_MS = 5_000
-/** The longest an answer can trail its request: a request under 2 s old answered at start, after up to 1 s of waiting. */
-const LATE_ANSWER_MS = 3_000
+/** The longest an answer can trail its request: a request under 2 s old answered at start, after up to 1 s of waiting,
+ *  then a web view's page asked for at least 100 ms more (app-observer.m `TFO_WEB_ANSWER_MIN_MS`). */
+const LATE_ANSWER_MS = 3_500
 /** A read queued longer than this is one the relay (`FIELD_READ_TIMEOUT_MS`, 5 s) has given up on. */
 const STALE_QUEUE_MS = 4_000
 /**
