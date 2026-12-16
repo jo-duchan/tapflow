@@ -4,7 +4,7 @@ import http from 'http'
 import os from 'os'
 import path from 'path'
 import { spawnSync } from 'child_process'
-import { ValidationError, PlatformError, MAX_CLIPBOARD_BYTES, SHUTDOWN_NO_SESSION_STATE, CLIPBOARD_SENTINEL_PREFIX } from '@tapflowio/agent-core'
+import { ValidationError, PlatformError, SHUTDOWN_NO_SESSION_STATE, CLIPBOARD_SENTINEL_PREFIX } from '@tapflowio/agent-core'
 import { ClipboardTooLargeError } from '../SimctlWrapper.js'
 import { SimulatorNetwork } from '../SimulatorNetwork.js'
 
@@ -113,7 +113,8 @@ import crypto from 'crypto'
 import { WebSocket, WebSocketServer } from 'ws'
 import { RelayServer, initDb, closeDb, getDb } from '@tapflowio/relay'
 import type { AppLogWatchDeps } from '../AppLogWatch.js'
-import { IOSAgent, leanSupported, streamRestartPlan } from '../IOSAgent'
+import { APP_READY_WAIT_MS } from '../pasteConfirm.js'
+import { IOSAgent, leanSupported, streamRestartPlan, type IOSAgentOptions } from '../IOSAgent'
 import type { DeviceChromeLoader, ChromeData } from '../DeviceChromeLoader'
 import { ScreenCaptureStreamer } from '../ScreenCaptureStreamer'
 import { AudioCaptureStreamer } from '../AudioCaptureStreamer'
@@ -126,7 +127,7 @@ import type { ServiceTier } from '@tapflowio/protocol'
 import { LEAN_LABELS } from '../leanLabels'
 import { TouchHelper } from '../TouchHelper'
 import { XCUITreeReader } from '../XCUITreeReader'
-import { AppObserver, type AppTouch, type AppTouchReport } from '../AppObserver'
+import { AppObserver, type AppTouch, type AppTouchReport, type InsertOutcome, type ObserverRead } from '../AppObserver'
 import { AppAccessibility } from '../AppAccessibility'
 import { DispatchLog } from '../DispatchLog'
 import { PassThrough } from 'stream'
@@ -1508,6 +1509,286 @@ describe('IOSAgent', () => {
       browser.close()
     })
 
+    // #1297: on iOS 27 a tree runner started while a capture observed the device could not read the app once the capture
+    // ended and the app was reinstalled or its data cleared (5/5 on the Mac mini). The capture's end marks the runner; the
+    // next reinstall or data clear replaces it and waits for the new one first. A plain launch keeps it (it still read).
+    describe('a tree runner left from a capture', () => {
+      const setup = async (options: Partial<ConstructorParameters<typeof IOSAgent>[0]> = {}) => {
+        const watch = vi.spyOn(AppObserver.prototype, 'watchTouches').mockResolvedValue()
+        const enable = vi.spyOn(AppAccessibility.prototype, 'enable').mockResolvedValue()
+        const restore = vi.spyOn(AppAccessibility.prototype, 'restore').mockResolvedValue()
+        const order: string[] = []
+        const recycle = vi.spyOn(XCUITreeReader.prototype, 'recycle').mockImplementation(async () => { order.push('recycle') })
+        const simctl = mockSimctl(true)
+        const clear = vi.spyOn(simctl, 'clearAppData').mockImplementation(async () => { order.push('clear') })
+        const booted = await bootedAgent(simctl, false, options)
+        ;(booted.agent as unknown as { installBuild: () => Promise<void> }).installBuild = async () => { order.push('install') }
+        const send = (type: string, requestId: string, payload: unknown) =>
+          booted.internals.handleRelayMessage({ type, sessionId: booted.agent.sessionId!, requestId, payload } as never)
+        const boot = async (observed: boolean, n: number) => {
+          send('device:boot', `rq-b${n}`, { deviceId: 'dev-1', touchObservations: true, ...(observed ? { observed: true } : {}) })
+          await vi.waitFor(() => expect(booted.sent.filter((m) => m.type === 'device:ready')).toHaveLength(n), { timeout: 3000 })
+        }
+        const settled = () => vi.waitFor(() => expect(booted.internals.observeChains.has('dev-1')).toBe(false), { timeout: 2000 })
+        const install = async (id: string) => {
+          send('app:install', id, { filePath: '/b.zip', bundleId: 'com.app' })
+          await vi.waitFor(() => expect(booted.sent.some((m) => m.requestId === id && m.type === 'app:install-done')).toBe(true), { timeout: 2000 })
+        }
+        const done = () => {
+          watch.mockRestore(); enable.mockRestore(); restore.mockRestore(); recycle.mockRestore(); clear.mockRestore()
+          booted.agent.disconnect()
+          booted.browser.close()
+        }
+        return { ...booted, simctl, send, boot, settled, install, order, recycle, restore, watch, done }
+      }
+
+      it('is replaced before the next install once the capture ends, and only then', async () => {
+        const t = await setup()
+        await t.boot(false, 1)
+        t.send('capture:observe', 'o1', { on: true }); await t.settled()
+        await t.install('i0')
+        expect(t.order).toEqual(['install'])
+        t.send('capture:observe', 'o2', { on: false }); await t.settled()
+        expect(t.recycle).not.toHaveBeenCalled()
+        await t.install('i1')
+        await t.install('i2')
+        expect(t.order).toEqual(['install', 'recycle', 'install', 'install'])
+        t.done()
+      })
+
+      it('is replaced before a data clear too', async () => {
+        const t = await setup()
+        await t.boot(true, 1)
+        t.send('capture:observe', 'o1', { on: false }); await t.settled()
+        t.send('app:clear-state', 'c1', { bundleId: 'com.app' })
+        await vi.waitFor(() => expect(t.sent.some((m) => m.type === 'app:clear-state-done')).toBe(true), { timeout: 2000 })
+        expect(t.order).toEqual(['recycle', 'clear'])
+        t.done()
+      })
+
+      it('waits for a capture end the install arrived behind, though the relay acknowledged it first', async () => {
+        const t = await setup()
+        await t.boot(true, 1)
+        let release!: () => void
+        t.restore.mockImplementationOnce(() => new Promise<void>((r) => { release = r }))
+        t.send('capture:observe', 'o1', { on: false })
+        t.send('app:install', 'i1', { filePath: '/b.zip', bundleId: 'com.app' })
+        await new Promise((r) => setTimeout(r, 50))
+        expect(t.order).toEqual([])
+        release()
+        await vi.waitFor(() => expect(t.sent.some((m) => m.type === 'app:install-done')).toBe(true), { timeout: 2000 })
+        expect(t.order).toEqual(['recycle', 'install'])
+        t.done()
+      })
+
+      it('is not marked by an off for a device that was not observed (the relay sends one after every boot)', async () => {
+        const t = await setup()
+        await t.boot(false, 1)
+        t.send('capture:observe', 'o1', { on: false }); await t.settled()
+        await t.install('i1')
+        expect(t.order).toEqual(['install'])
+        t.done()
+      })
+
+      it('is unmarked by a capture starting again', async () => {
+        const t = await setup()
+        await t.boot(true, 1)
+        t.send('capture:observe', 'o1', { on: false }); await t.settled()
+        t.send('capture:observe', 'o2', { on: true }); await t.settled()
+        await t.install('i1')
+        expect(t.order).toEqual(['install'])
+        t.done()
+      })
+
+      // Pre-PR review: a boot of a device already running keeps its runner (only an erase or a retier stops it).
+      it('stays marked through a boot of the running device, and is unmarked by a boot that starts it', async () => {
+        const t = await setup()
+        await t.boot(true, 1)
+        t.send('capture:observe', 'o1', { on: false }); await t.settled()
+        await t.boot(false, 2)
+        await t.install('i1')
+        expect(t.order).toEqual(['recycle', 'install'])
+        t.send('capture:observe', 'o2', { on: true }); await t.settled()
+        t.send('capture:observe', 'o3', { on: false }); await t.settled()
+        const devices = await t.simctl.listDevices()
+        vi.mocked(t.simctl.listDevices).mockResolvedValue(devices.map((d) => ({ ...d, status: 'shutdown' as const })))
+        await t.boot(false, 3)
+        await t.install('i2')
+        expect(t.order).toEqual(['recycle', 'install', 'install'])
+        t.done()
+      })
+
+      it('is replaced before the reset a boot of the running device runs', async () => {
+        const t = await setup()
+        await t.boot(true, 1)
+        t.send('capture:observe', 'o1', { on: false }); await t.settled()
+        // The reset's first call stands for the reset: the rest of it is the run-reset tests' business.
+        ;(t.simctl as unknown as { waitForBootStatus: () => Promise<void> }).waitForBootStatus = async () => { t.order.push('reset') }
+        t.send('device:boot', 'rq-b2', { deviceId: 'dev-1', touchObservations: true, runReset: { uninstall: [], clear: ['com.app'] } })
+        await vi.waitFor(() => expect(t.order).toContain('reset'), { timeout: 3000 })
+        expect(t.order.slice(0, 2)).toEqual(['recycle', 'reset'])
+        t.done()
+      })
+
+      // Pre-PR review: a shutdown or a boot while the install waited on the capture change starts no runner (it would
+      // power a shut-down simulator back up), and leaves the mark for what comes next. CodeRabbit (#1425): the install
+      // itself is refused, since it belongs to a device life that has ended.
+      it('refuses an install the device was booted again under while it waited, and keeps the mark', async () => {
+        const t = await setup()
+        await t.boot(true, 1)
+        t.send('capture:observe', 'o1', { on: false }); await t.settled()
+        let release!: () => void
+        t.restore.mockImplementationOnce(() => new Promise<void>((r) => { release = r }))
+        t.send('capture:observe', 'o2', { on: false })
+        t.send('app:install', 'i1', { filePath: '/b.zip', bundleId: 'com.app' })
+        // The boot moves the device's boot count at once; released after it, the install finds itself stale.
+        t.send('device:boot', 'rq-b2', { deviceId: 'dev-1', touchObservations: true })
+        await new Promise((r) => setTimeout(r, 20))
+        release()
+        await vi.waitFor(() => expect(t.sent.filter((m) => m.type === 'device:ready')).toHaveLength(2), { timeout: 3000 })
+        await vi.waitFor(() => expect(t.sent.some((m) => m.requestId === 'i1' && m.type === 'app:install-error')).toBe(true), { timeout: 2000 })
+        expect(t.order).toEqual([])
+        await t.install('i2')
+        expect(t.order).toEqual(['recycle', 'install'])
+        t.done()
+      })
+
+      it('is not marked when a cold boot overtakes the capture end', async () => {
+        const t = await setup()
+        await t.boot(true, 1)
+        let release!: () => void
+        t.restore.mockImplementationOnce(() => new Promise<void>((r) => { release = r }))
+        t.send('capture:observe', 'o1', { on: false })
+        await vi.waitFor(() => expect(t.restore).toHaveBeenCalled(), { timeout: 2000 })
+        const devices = await t.simctl.listDevices()
+        vi.mocked(t.simctl.listDevices).mockResolvedValue(devices.map((d) => ({ ...d, status: 'shutdown' as const })))
+        await t.boot(false, 2)
+        release(); await t.settled()
+        await t.install('i1')
+        expect(t.order).toEqual(['install'])
+        t.done()
+      })
+
+      // CodeRabbit (#1425): an off overtaken in its last write (the touch watch's) still reads as applied; the boot count
+      // decides, or it would mark the new runner a cold boot just started.
+      it('is not marked by an off a cold boot overtook in its last write', async () => {
+        const t = await setup()
+        await t.boot(true, 1)
+        let release!: () => void
+        t.watch.mockImplementationOnce(() => new Promise<void>((r) => { release = r }))
+        t.send('capture:observe', 'o1', { on: false })
+        await vi.waitFor(() => expect(release).toBeDefined(), { timeout: 2000 })
+        const devices = await t.simctl.listDevices()
+        vi.mocked(t.simctl.listDevices).mockResolvedValue(devices.map((d) => ({ ...d, status: 'shutdown' as const })))
+        await t.boot(false, 2)
+        release(); await t.settled()
+        await t.install('i1')
+        expect(t.order).toEqual(['install'])
+        t.done()
+      })
+
+      // CodeRabbit (#1425): a boot overtaken in its last write (the touch watch's) must not clear a mark a newer boot
+      // left standing: the overtaken boot is abandoned before it touches the marks.
+      it('keeps the mark a boot overtaken in its last write would have cleared', async () => {
+        const t = await setup()
+        await t.boot(true, 1)
+        t.send('capture:observe', 'o1', { on: false }); await t.settled()
+        const devices = await t.simctl.listDevices()
+        vi.mocked(t.simctl.listDevices).mockResolvedValue(devices.map((d) => ({ ...d, status: 'shutdown' as const })))
+        let release!: () => void
+        t.watch.mockImplementationOnce(() => new Promise<void>((r) => { release = r }))
+        t.send('device:boot', 'rq-b2', { deviceId: 'dev-1', touchObservations: true })
+        await vi.waitFor(() => expect(release).toBeDefined(), { timeout: 3000 })
+        vi.mocked(t.simctl.listDevices).mockResolvedValue(devices)
+        await t.boot(false, 2)
+        release()
+        await new Promise((r) => setTimeout(r, 50))
+        await t.install('i1')
+        expect(t.order).toEqual(['recycle', 'install'])
+        t.done()
+      })
+
+      // CodeRabbit (#1425): a clear refused past its budget still finishes its preparation, which takes the mark and starts
+      // the replacement; an install after it waits for that replacement rather than finding no mark and going ahead.
+      it('makes a later install wait for a replacement an abandoned clear started', async () => {
+        const t = await setup({ runnerReplaceWaitMs: { reinstall: 2000, clear: 40, clearBudget: 60 } })
+        let finishRecycle!: () => void
+        t.recycle.mockImplementation(() => { t.order.push('recycle'); return new Promise<void>((r) => { finishRecycle = r }) })
+        await t.boot(true, 1)
+        let release!: () => void
+        t.restore.mockImplementationOnce(() => new Promise<void>((r) => { release = r }))
+        t.send('capture:observe', 'o1', { on: false })
+        t.send('app:clear-state', 'c1', { bundleId: 'com.app' })
+        await vi.waitFor(() => expect(t.sent.some((m) => m.type === 'app:clear-state-error')).toBe(true), { timeout: 2000 })
+        release(); await t.settled()
+        await vi.waitFor(() => expect(t.order).toEqual(['recycle']), { timeout: 2000 })
+        t.send('app:install', 'i1', { filePath: '/b.zip', bundleId: 'com.app' })
+        await new Promise((r) => setTimeout(r, 100))
+        expect(t.order).toEqual(['recycle'])
+        finishRecycle()
+        await vi.waitFor(() => expect(t.sent.some((m) => m.requestId === 'i1' && m.type === 'app:install-done')).toBe(true), { timeout: 2000 })
+        expect(t.order).toEqual(['recycle', 'install'])
+        t.done()
+      })
+
+      // CodeRabbit (#1425): a clear its clients stopped waiting for (30 s) is refused, not run late.
+      it('refuses a data clear whose preparation outlasted its budget', async () => {
+        const t = await setup({ runnerReplaceWaitMs: { reinstall: 40, clear: 40, clearBudget: 60 } })
+        await t.boot(true, 1)
+        let release!: () => void
+        t.restore.mockImplementationOnce(() => new Promise<void>((r) => { release = r }))
+        t.send('capture:observe', 'o1', { on: false })
+        t.send('app:clear-state', 'c1', { bundleId: 'com.app' })
+        await vi.waitFor(() => expect(t.sent.find((m) => m.type === 'app:clear-state-error')).toMatchObject({ message: expect.stringMatching(/too long/) }), { timeout: 2000 })
+        release(); await t.settled()
+        await new Promise((r) => setTimeout(r, 50))
+        expect(t.order).not.toContain('clear')
+        t.done()
+      })
+
+      it('goes ahead past its cap while the new runner is still starting', async () => {
+        const t = await setup({ runnerReplaceWaitMs: { reinstall: 40, clear: 40 } })
+        t.recycle.mockImplementation(() => { t.order.push('recycle'); return new Promise<void>(() => {}) })
+        await t.boot(true, 1)
+        t.send('capture:observe', 'o1', { on: false }); await t.settled()
+        t.send('app:clear-state', 'c1', { bundleId: 'com.app' })
+        await vi.waitFor(() => expect(t.sent.some((m) => m.type === 'app:clear-state-done')).toBe(true), { timeout: 2000 })
+        expect(t.order).toEqual(['recycle', 'clear'])
+        t.done()
+      })
+    })
+
+    // #1297: an `off` a newer boot overtook while it wrote marks nothing itself. A warm boot that leaves observation off
+    // keeps the runner, so it marks it instead (CodeRabbit, #1425); a cold one starts a new runner and marks nothing.
+    it('leaves the mark for a capture end a newer boot overtook to that boot: a warm one marks, a cold one does not', async () => {
+      const watch = vi.spyOn(AppObserver.prototype, 'watchTouches').mockResolvedValue()
+      const enable = vi.spyOn(AppAccessibility.prototype, 'enable').mockResolvedValue()
+      let release!: () => void
+      const held = new Promise<void>((r) => { release = r })
+      const restore = vi.spyOn(AppAccessibility.prototype, 'restore').mockResolvedValue()
+      const recycle = vi.spyOn(XCUITreeReader.prototype, 'recycle').mockResolvedValue()
+      const { agent, browser, internals, sent } = await bootedAgent(mockSimctl(true), false)
+      ;(agent as unknown as { installBuild: () => Promise<void> }).installBuild = async () => {}
+      internals.handleRelayMessage({ type: 'device:boot', sessionId: agent.sessionId!, requestId: 'rq-b', payload: { deviceId: 'dev-1', touchObservations: true, observed: true } } as never)
+      await vi.waitFor(() => expect(sent.some((m) => m.type === 'device:ready')).toBe(true), { timeout: 3000 })
+      // Held after the boot, whose own write has run: the off's write is the one that waits.
+      const before = restore.mock.calls.length
+      restore.mockImplementationOnce(() => held)
+      internals.handleRelayMessage({ type: 'capture:observe', sessionId: agent.sessionId!, requestId: 'o1', payload: { on: false } } as never)
+      await vi.waitFor(() => expect(restore).toHaveBeenCalledTimes(before + 1), { timeout: 2000 })
+      internals.handleRelayMessage({ type: 'device:boot', sessionId: agent.sessionId!, requestId: 'rq-c', payload: { deviceId: 'dev-1', touchObservations: true } } as never)
+      await vi.waitFor(() => expect(sent.filter((m) => m.type === 'device:ready')).toHaveLength(2), { timeout: 3000 })
+      release()
+      await vi.waitFor(() => expect(internals.observeChains.has('dev-1')).toBe(false), { timeout: 2000 })
+      internals.handleRelayMessage({ type: 'app:install', sessionId: agent.sessionId!, requestId: 'i1', payload: { filePath: '/b.zip', bundleId: 'com.app' } } as never)
+      await vi.waitFor(() => expect(sent.some((m) => m.type === 'app:install-done')).toBe(true), { timeout: 2000 })
+      // The overtaking boot was warm (the device was running): it marked the runner it kept.
+      expect(recycle).toHaveBeenCalledTimes(1)
+      watch.mockRestore(); enable.mockRestore(); restore.mockRestore(); recycle.mockRestore()
+      agent.disconnect()
+      browser.close()
+    })
+
     // Pre-PR review of L6a: an `off` right after an `on` must win, though the `on`'s app accessibility write is slower.
     it('applies capture:observe in arrival order, so an off right after an on leaves it off', async () => {
       const watch = vi.spyOn(AppObserver.prototype, 'watchTouches').mockResolvedValue()
@@ -2374,6 +2655,46 @@ describe('IOSAgent', () => {
         return { simctl, calls }
       }
 
+      // #1297: a run reset reinstalls in place, so a tree runner left from a capture is replaced before it, as before an
+      // install. Marked here directly: the capture's end that marks it is covered with app:install.
+      it('replaces a tree runner left from a capture before it reinstalls', async () => {
+        const { simctl, calls } = heldResetSimctl()
+        const recycle = vi.spyOn(XCUITreeReader.prototype, 'recycle').mockImplementation(async () => { calls.push('recycle') })
+        const { agent, browser, internals, sent } = await bootedAgent(simctl)
+        ;(agent as unknown as { runnerFromCapture: Set<string> }).runnerFromCapture.add('dev-1')
+        calls.length = 0
+        internals.handleRelayMessage({ type: 'device:run-reset', sessionId: agent.sessionId!, requestId: 'rq-rc', payload: { apps: ['com.app'] } } as never)
+        await vi.waitFor(() => expect(sent.find((m) => m.requestId === 'rq-rc')).toBeDefined(), { timeout: 3000 })
+        expect(calls.indexOf('recycle')).toBeGreaterThanOrEqual(0)
+        expect(calls.indexOf('recycle')).toBeLessThan(calls.indexOf('reinstall:com.app'))
+        recycle.mockRestore()
+        agent.disconnect()
+        browser.close()
+      })
+
+      // CodeRabbit (#1425): the replacement waits inside the replay queue, so a keyboard set for the next replay, sent
+      // while it waits, runs after this reset rather than before it (which the reset's own keyboard step would undo).
+      it('keeps its place in the replay queue while the runner is replaced', async () => {
+        const { simctl, calls } = heldResetSimctl()
+        let release!: () => void
+        const recycle = vi.spyOn(XCUITreeReader.prototype, 'recycle').mockImplementation(() => new Promise<void>((r) => { calls.push('recycle'); release = r }))
+        vi.mocked(simctl.setKeyboardLanguage).mockImplementation(async () => { calls.push('keyboard-set'); return true })
+        const { agent, browser, internals, sent } = await bootedAgent(simctl)
+        ;(agent as unknown as { runnerFromCapture: Set<string> }).runnerFromCapture.add('dev-1')
+        calls.length = 0
+        internals.handleRelayMessage({ type: 'device:run-reset', sessionId: agent.sessionId!, requestId: 'rq-q1', payload: { apps: ['com.app'] } } as never)
+        await vi.waitFor(() => expect(calls).toContain('recycle'), { timeout: 2000 })
+        internals.handleRelayMessage({ type: 'device:keyboard-set', sessionId: agent.sessionId!, requestId: 'rq-q2', payload: { keyboard: 'ko_KR@sw=Korean;hw=Automatic' } } as never)
+        await new Promise((r) => setTimeout(r, 50))
+        expect(calls).not.toContain('keyboard-set')
+        release()
+        await vi.waitFor(() => expect(sent.find((m) => m.requestId === 'rq-q2')).toBeDefined(), { timeout: 3000 })
+        expect(calls.indexOf('keyboard-set')).toBeGreaterThan(calls.indexOf('reinstall:com.app'))
+        recycle.mockRestore()
+        agent.disconnect()
+        browser.close()
+      })
+
       it('reinstalls the app in place, resets the device, stands it up, and reports each item', async () => {
         const { simctl, calls } = heldResetSimctl()
         const { agent, browser, internals, sent } = await bootedAgent(simctl)
@@ -2388,6 +2709,34 @@ describe('IOSAgent', () => {
         })
         expect(calls).toEqual(['bootstatus', 'reinstall:com.app', 'keychain', 'privacy', 'location', 'keyboard'])
         expect(simctl.rotate).toHaveBeenCalledWith('dev-1', 'portrait')
+        agent.disconnect()
+        browser.close()
+      })
+
+      // CodeRabbit (#1427): the clear's tries while the pasteboard service starts go on only while the step has not given
+      // up — a later write could empty what the run has copied since — and while the reset has not stopped.
+      it('stops the clear\'s tries once the device was booted again, or the step gave up', async () => {
+        const { simctl } = heldResetSimctl()
+        const { agent, browser, internals, sent } = await bootedAgent(simctl)
+        let goOn: (() => boolean) | undefined
+        vi.mocked(simctl.setPasteboard).mockImplementation((_id, _text, g) => { goOn = g; return new Promise<void>(() => {}) })
+        vi.spyOn(console, 'warn').mockImplementation(() => {})
+        vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'], shouldAdvanceTime: true })
+        try {
+          internals.handleRelayMessage({ type: 'device:run-reset', sessionId: agent.sessionId!, requestId: 'rq-pb', payload: { apps: [] } } as never)
+          await vi.waitFor(() => expect(goOn).toBeDefined(), { timeout: 3000 })
+          expect(goOn!()).toBe(true)
+          const state = [...(agent as unknown as { deviceStates: Map<string, { bootSeq: number }> }).deviceStates.values()][0]!
+          state.bootSeq++
+          expect(goOn!()).toBe(false)
+          state.bootSeq--
+          expect(goOn!()).toBe(true)
+          await vi.advanceTimersByTimeAsync(10_000)
+          expect(goOn!()).toBe(false)
+          await vi.waitFor(() => expect(sent.find((m) => m.requestId === 'rq-pb')).toMatchObject({ report: { failed: ['pasteboard'] } }), { timeout: 3000 })
+        } finally {
+          vi.useRealTimers()
+        }
         agent.disconnect()
         browser.close()
       })
@@ -3414,10 +3763,10 @@ describe('IOSAgent', () => {
   describe('input acks when the helper process has died (#482)', () => {
     beforeEach(() => { MockTouchHelper.mockClear() })
 
-    async function bootedSession(simctl = mockSimctl(true)) {
+    async function bootedSession(simctl = mockSimctl(true), options: IOSAgentOptions = {}) {
       const browser = new WebSocket(`ws://127.0.0.1:${port}`)
       await waitForOpen(browser)
-      const agent = new IOSAgent({ intervalMs: 50 }, simctl)
+      const agent = new IOSAgent({ intervalMs: 50, ...options }, simctl)
       await agent.connect(`ws://127.0.0.1:${port}`)
       browser.send(JSON.stringify({ type: 'session:start', sessionId: agent.sessionId }))
       await waitForType(browser, 'session:joined')
@@ -3495,6 +3844,16 @@ describe('IOSAgent', () => {
       expect(msg['reason']).toBe('channel-unavailable')
       expect(msg['message']).toBe('input channel not ready') // wording preserved for consumers
 
+      agent.disconnect()
+      browser.close()
+    })
+
+    // #1126: a code off the key list is not looked up the prototype chain, where `constructor` found a function.
+    it('carries reason unsupported for a code that is only a prototype member', async () => {
+      const { browser, agent } = await bootedSession()
+      const errored = waitForType(browser, 'input:error')
+      browser.send(JSON.stringify({ type: 'input:key', requestId: 'rq-proto', sessionId: agent.sessionId, payload: { code: 'constructor', modifiers: 0 } }))
+      expect((await errored)['reason']).toBe('unsupported')
       agent.disconnect()
       browser.close()
     })
@@ -3828,6 +4187,8 @@ describe('IOSAgent', () => {
       const e = await errored
       expect(pasteboard).toBe('hello')
       expect(JSON.stringify(e)).not.toContain('hunter2')
+      // Nothing was pasted: no reason, which clients read as nothing delivered (their key fallback is for this).
+      expect(e.reason).toBeUndefined()
       agent.disconnect()
       browser.close()
     })
@@ -3871,6 +4232,7 @@ describe('IOSAgent', () => {
       browser.send(JSON.stringify({ type: 'input:type', requestId: 'rq-in22', sessionId: agent.sessionId, payload: { text: 'hello' } }))
       const e = await errored
       expect(e.message).toContain('no input channel')
+      expect(e.reason).toBeUndefined()
       // All three `input:type-*` producers here took a literal in the mutation round with nothing failing.
       // The client tests that echo it echo it correctly, so a predicate that stopped checking matched either
       // way — which is what makes an assertion at the producer the only real one.
@@ -3880,6 +4242,448 @@ describe('IOSAgent', () => {
 
       agent.disconnect()
       browser.close()
+    })
+
+    // #1398: on iOS 27 the app's first paste was refused while the agent answered done. With an app launched, the
+    // field is read before and after the chord.
+    // #1404: typed from inside the app when its observer says it can; the pasteboard and ⌘V only when it cannot.
+    describe('typing through the app observer (#1404)', () => {
+      const FRAME = { x: 0, y: 0, width: 100, height: 30 }
+      const typing: ObserverRead = { kind: 'answer', keyboard: null, field: { identifier: 'email', placeholder: '', frame: FRAME, value: '' }, insert: true }
+      async function insertSession(read: ObserverRead, outcome: InsertOutcome) {
+        // A clock a sleep moves, and a field that shows the paste once a key was sent: the ⌘V path confirms at once.
+        const c = { t: 0 }
+        const s = await bootedSession(mockSimctl(true), { pasteTiming: { now: () => c.t, sleep: async (ms: number) => { c.t += ms } } })
+        const inner = s.agent as unknown as { lastBundleIds: Map<string, string>; appObserver: AppObserver }
+        inner.lastBundleIds.set('dev-1', 'dev.tapflow.sample')
+        vi.spyOn(inner.appObserver, 'read').mockImplementation(async () => (s.th.sendKey.mock.calls.length > 0 && read.kind === 'answer'
+          ? { ...read, field: { ...(read.field as object), value: 'pasted' } } : read))
+        const insert = vi.spyOn(inner.appObserver, 'insert').mockResolvedValue(outcome)
+        return { ...s, insert }
+      }
+      const type = (browser: WebSocket, agent: IOSAgent, requestId: string, payload: Record<string, unknown>) =>
+        browser.send(JSON.stringify({ type: 'input:type', requestId, sessionId: agent.sessionId, payload }))
+
+      it('answers done when the app inserted it, without the pasteboard or a key', async () => {
+        const { browser, agent, th, simctl, insert } = await insertSession(typing, { kind: 'answered', result: 'inserted', landed: 'exact' })
+        const done = waitForType(browser, 'input:type-done')
+        type(browser, agent, 'rq-ins1', { text: 'hunter2', replace: true })
+        expect((await done).requestId).toBe('rq-ins1')
+        expect(insert).toHaveBeenCalledWith('dev-1', 'dev.tapflow.sample', 'hunter2', true, 8_000, expect.any(Function))
+        expect(simctl.setPasteboard).not.toHaveBeenCalled()
+        expect(simctl.getPasteboard).not.toHaveBeenCalled()
+        expect(th.sendKey).not.toHaveBeenCalled()
+        agent.disconnect()
+        browser.close()
+      })
+
+      // A tap's focus can trail its ack (the sample's No menu field, iOS 26.5): read again before giving up on inserting.
+      it('waits a moment for a field a tap is still focusing', async () => {
+        const { browser, agent, insert, th } = await insertSession(typing, { kind: 'answered', result: 'inserted', landed: 'exact' })
+        const inner = agent as unknown as { appObserver: AppObserver }
+        let reads = 0
+        vi.mocked(inner.appObserver.read).mockImplementation(async () => (++reads < 3
+          ? { kind: 'answer', keyboard: null, field: { reason: 'no-focus' }, insert: true } : typing))
+        const done = waitForType(browser, 'input:type-done')
+        type(browser, agent, 'rq-ins5', { text: 'abc1' })
+        await done
+        expect(reads).toBe(3)
+        expect(insert).toHaveBeenCalledTimes(1)
+        expect(th.sendKey).not.toHaveBeenCalled()
+        agent.disconnect()
+        browser.close()
+      })
+
+      // The marker key goes after the request is written: the app applies the insert after every key sent before it.
+      it('sends the marker key when the request is written', async () => {
+        const { browser, agent, th, insert } = await insertSession(typing, { kind: 'answered', result: 'inserted', landed: 'exact' })
+        insert.mockImplementation(async (...args) => { (args[5] as () => boolean)(); return { kind: 'answered', result: 'inserted', landed: 'exact' } })
+        const done = waitForType(browser, 'input:type-done')
+        type(browser, agent, 'rq-ins6', { text: 'x' })
+        await done
+        expect(th.sendKey).toHaveBeenCalledWith(0x6f, 0)
+        agent.disconnect()
+        browser.close()
+      })
+
+      // #1398's busy first focus: an app that does not answer the read is asked anyway when this agent launched it on an
+      // armed device and that pid started with its observer. A launch that brought forward a process started before the
+      // app was named returns that pid, which has no `started` file (CodeRabbit): pasted, as before #1404.
+      it.each([
+        ['launched, its pid started with the observer', { bundle: 'dev.tapflow.sample', pid: 4242 }, true, 1, 0],
+        ['launched, its pid started without the observer', { bundle: 'dev.tapflow.sample', pid: 4242 }, false, 0, 1],
+        ['another app launched last', { bundle: 'dev.tapflow.other', pid: 4242 }, true, 0, 1],
+        ['not launched on an armed device', undefined, true, 0, 1],
+      ] as const)('a silent app, %s', async (_, hooked, started, inserts, pastes) => {
+        const { browser, agent, th, insert } = await insertSession({ kind: 'silent' }, { kind: 'answered', result: 'inserted', landed: 'exact' })
+        const inner = agent as unknown as { insertHooked: Map<string, { bundle: string; pid: number }>; appObserver: AppObserver }
+        if (hooked) inner.insertHooked.set('dev-1', { ...hooked })
+        else inner.insertHooked.delete('dev-1')
+        const startedIn = vi.spyOn(inner.appObserver, 'startedIn').mockResolvedValue(started)
+        // Inserted: done. Pasted: the app silent after it too is unanswered.
+        const answered = waitForType(browser, inserts ? 'input:type-done' : 'input:type-error')
+        type(browser, agent, 'rq-ins7', { text: 'x' })
+        await answered
+        expect(insert).toHaveBeenCalledTimes(inserts)
+        expect(th.sendKey.mock.calls.filter((c: unknown[]) => c[0] !== 0x6f).length).toBe(pastes)
+        if (hooked?.bundle === 'dev.tapflow.sample') expect(startedIn).toHaveBeenCalledWith('dev-1', 'dev.tapflow.sample', 4242)
+        agent.disconnect()
+        browser.close()
+      })
+
+      // CodeRabbit (#1452): a boot a shutdown replaced while the observer was being prepared does not arm the device.
+      it.each([[false, true], [true, false]])('a boot replaced during the prepare %s leaves the device armed %s', async (replaced, armed) => {
+        const { browser, agent } = await insertSession(typing, { kind: 'answered', result: 'inserted', landed: 'exact' })
+        const inner = agent as unknown as { insertArmed: Set<string>; appObserver: AppObserver; deviceStates: Map<string, { bootSeq: number }> }
+        let release: (() => void) | undefined
+        const prepare = vi.spyOn(inner.appObserver, 'prepare').mockImplementation(() => new Promise<void>((r) => { release = r }))
+        vi.spyOn(console, 'warn').mockImplementation(() => {})
+        browser.send(JSON.stringify({ type: 'device:boot', requestId: 'rq-rb', sessionId: agent.sessionId, payload: { deviceId: 'dev-1' } }))
+        await vi.waitFor(() => expect(prepare).toHaveBeenCalled(), { timeout: 3000 })
+        expect(inner.insertArmed.has('dev-1')).toBe(false)
+        // What a shutdown does to this boot: its count moves on, and the mark it cleared stays cleared.
+        if (replaced) for (const s of inner.deviceStates.values()) s.bootSeq++
+        // The boot's own outcome, by its request id, before the mark is read: an abandoned boot answers boot-error.
+        const outcome = (async () => {
+          for (;;) {
+            const m = await waitForMessage(browser)
+            if (m.requestId === 'rq-rb' && (m.type === 'device:ready' || m.type === 'device:boot-error')) return m
+          }
+        })()
+        release!()
+        expect((await outcome).type).toBe(replaced ? 'device:boot-error' : 'device:ready')
+        expect(inner.insertArmed.has('dev-1')).toBe(armed)
+        agent.disconnect()
+        browser.close()
+      })
+
+      // Without the device's answer, no process is taken as the recorded one (`startedIn`): the host must carry it.
+      it('gives the app observer the app\'s current pid from the device', async () => {
+        const { browser, agent, simctl } = await insertSession(typing, { kind: 'answered', result: 'inserted', landed: 'exact' })
+        const appPid = vi.fn().mockResolvedValue(77)
+        ;(simctl as unknown as { appPid: typeof appPid }).appPid = appPid
+        const host = (agent as unknown as { appObserver: { host: { appPid?: (u: string, b: string) => Promise<number | null> } } }).appObserver.host
+        expect(await host.appPid?.('dev-1', 'dev.tapflow.sample')).toBe(77)
+        expect(appPid).toHaveBeenCalledWith('dev-1', 'dev.tapflow.sample')
+        agent.disconnect()
+        browser.close()
+      })
+
+      it('records the launched pid on an armed device, and nothing for a launch with no pid', async () => {
+        const { browser, agent, simctl } = await insertSession(typing, { kind: 'answered', result: 'inserted', landed: 'exact' })
+        const inner = agent as unknown as { insertHooked: Map<string, unknown>; insertArmed: Set<string>; handleRelayMessage: (m: Record<string, unknown>) => void }
+        inner.insertArmed.add('dev-1')
+        const launch = (pid: number | null) => {
+          vi.mocked(simctl.launchApp).mockResolvedValueOnce(pid)
+          inner.handleRelayMessage({ type: 'app:launch', requestId: `rq-l${pid}`, sessionId: agent.sessionId, payload: { bundleId: 'dev.tapflow.sample' } })
+        }
+        launch(4242)
+        await vi.waitFor(() => expect(inner.insertHooked.get('dev-1')).toEqual({ bundle: 'dev.tapflow.sample', pid: 4242 }))
+        launch(null)
+        await vi.waitFor(() => expect(inner.insertHooked.has('dev-1')).toBe(false))
+        agent.disconnect()
+        browser.close()
+      })
+
+      // An `away` read predates the pasteboard write; an app that came forward meanwhile is read again (CodeRabbit).
+      it('reads again for the paste when the app was away before the pasteboard was written', async () => {
+        const { browser, agent, th } = await insertSession(typing, { kind: 'answered', result: 'inserted', landed: 'exact' })
+        const inner = agent as unknown as { appObserver: AppObserver }
+        let reads = 0
+        vi.mocked(inner.appObserver.read).mockImplementation(async () => (++reads === 1 ? { kind: 'away' }
+          : { ...typing, field: { ...(typing.field as object), value: th.sendKey.mock.calls.length > 0 ? 'hi' : '' } } as ObserverRead))
+        const done = waitForType(browser, 'input:type-done')
+        type(browser, agent, 'rq-ins10', { text: 'hi' })
+        await done
+        expect(reads).toBeGreaterThan(1)
+        agent.disconnect()
+        browser.close()
+      })
+
+      // Nothing reached the app (no request written, or no marker sent): pasted at once, not failed as "nothing typed".
+      it('fails at once, typing nothing, when no field takes focus within the wait', async () => {
+        const { browser, agent, insert, th } = await insertSession({ kind: 'answer', keyboard: null, field: { reason: 'no-focus' }, insert: true }, { kind: 'answered', result: 'inserted', landed: 'exact' })
+        const errored = waitForType(browser, 'input:type-error')
+        type(browser, agent, 'rq-ins9', { text: 'x' })
+        const e = await errored
+        expect(e.reason).toBe('unconfirmed')
+        expect(e.message).toContain('no text field has focus')
+        expect(insert).not.toHaveBeenCalled()
+        expect(th.sendKey).not.toHaveBeenCalled()
+        agent.disconnect()
+        browser.close()
+      })
+
+      it('pastes when the insert could not be sent at all', async () => {
+        const { browser, agent, th } = await insertSession(typing, { kind: 'not-sent' })
+        const done = waitForType(browser, 'input:type-done')
+        type(browser, agent, 'rq-ins8', { text: 'hi' })
+        await done
+        expect(th.sendKey).toHaveBeenCalledTimes(1)
+        agent.disconnect()
+        browser.close()
+      })
+
+      it('pastes as before for a field the observer does not type into', async () => {
+        const { browser, agent, th, insert } = await insertSession(typing, { kind: 'answered', result: 'unsupported' })
+        const done = waitForType(browser, 'input:type-done')
+        type(browser, agent, 'rq-ins2', { text: 'hi' })
+        await done
+        expect(insert).toHaveBeenCalledWith('dev-1', 'dev.tapflow.sample', 'hi', false, 8_000, expect.any(Function))
+        expect(th.sendKey).toHaveBeenCalledTimes(1)
+        agent.disconnect()
+        browser.close()
+      })
+
+      it('pastes as before, never asking to insert, when the observer does not say it can', async () => {
+        const { browser, agent, th, insert } = await insertSession({ ...typing, insert: undefined } as ObserverRead, { kind: 'answered', result: 'inserted', landed: 'exact' })
+        const done = waitForType(browser, 'input:type-done')
+        type(browser, agent, 'rq-ins3', { text: 'hi' })
+        await done
+        expect(insert).not.toHaveBeenCalled()
+        expect(th.sendKey).toHaveBeenCalledTimes(1)
+        agent.disconnect()
+        browser.close()
+      })
+
+      it.each([
+        ['refused by the app\'s rules', { kind: 'answered', result: 'refused' }, 'input-rejected', 'the app refused the text'],
+        ['taken back, never claimed', { kind: 'not-taken' }, 'unconfirmed', 'nothing was typed'],
+        ['claimed and not answered', { kind: 'claimed' }, 'unconfirmed', 'may still land'],
+        ['inserted with the field unchanged', { kind: 'answered', result: 'inserted', landed: 'unchanged' }, 'unconfirmed', 'did not change'],
+      ] as const)('answers %s without pasting', async (_, outcome, reason, words) => {
+        const { browser, agent, th, simctl } = await insertSession(typing, outcome as InsertOutcome)
+        const errored = waitForType(browser, 'input:type-error')
+        type(browser, agent, 'rq-ins4', { text: 'hunter2' })
+        const e = await errored
+        expect(e.reason).toBe(reason)
+        expect(e.message).toContain(words)
+        expect(JSON.stringify(e)).not.toContain('hunter2')
+        expect(th.sendKey).not.toHaveBeenCalled()
+        expect(simctl.setPasteboard).not.toHaveBeenCalled()
+        agent.disconnect()
+        browser.close()
+      })
+    })
+
+    describe('confirming the paste (#1398)', () => {
+      const FRAME = { x: 0, y: 0, width: 100, height: 30 }
+      const answer = (value: string): ObserverRead => ({ kind: 'answer', keyboard: null, field: { identifier: 'email', placeholder: '', frame: FRAME, value } })
+      /** A clock that a sleep moves, so a deadline is run out without spending it. */
+      const fakeTiming = () => { const c = { t: 0 }; return { c, timing: { now: () => c.t, sleep: async (ms: number) => { c.t += ms } } } }
+      async function launchedSession(read: (t: number) => ObserverRead) {
+        const { c, timing } = fakeTiming()
+        const s = await bootedSession(mockSimctl(true), { pasteTiming: timing })
+        const inner = s.agent as unknown as { lastBundleIds: Map<string, string>; appObserver: AppObserver; insertArmed: Set<string> }
+        inner.lastBundleIds.set('dev-1', 'dev.tapflow.sample')
+        // The paste path, as on a device booted before the insert path (#1404): a silent app is pasted to, not asked to insert.
+        inner.insertArmed.clear()
+        const reads = vi.spyOn(inner.appObserver, 'read').mockImplementation(async () => read(c.t))
+        return { ...s, c, reads }
+      }
+
+      it('answers done once the field shows the paste', async () => {
+        let pastedAt: number | null = null
+        const { browser, agent, th, c } = await launchedSession((t) => answer(pastedAt !== null && t > pastedAt ? 'hunter2' : ''))
+        th.sendKey.mockImplementation(() => { pastedAt = c.t; return true })
+        const done = waitForType(browser, 'input:type-done')
+        browser.send(JSON.stringify({ type: 'input:type', requestId: 'rq-cf1', sessionId: agent.sessionId, payload: { text: 'hunter2' } }))
+        expect((await done).requestId).toBe('rq-cf1')
+        expect(th.sendKey).toHaveBeenCalledTimes(1)
+        agent.disconnect()
+        browser.close()
+      })
+
+      it('answers could-not-confirm when the field does not change, sends the chord once, and puts the pasteboard back', async () => {
+        const { browser, agent, th } = await launchedSession(() => answer('before'))
+        pasteboard = 'hello'
+        const errored = waitForType(browser, 'input:type-error')
+        browser.send(JSON.stringify({ type: 'input:type', requestId: 'rq-cf2', sessionId: agent.sessionId, payload: { text: 'hunter2' } }))
+        const e = await errored
+        expect(e.requestId).toBe('rq-cf2')
+        expect(e.message).toContain('could not confirm')
+        // A client must not type it again another way while it may still land (a replay's recorded keys).
+        expect(e.reason).toBe('unconfirmed')
+        expect(JSON.stringify(e)).not.toContain('hunter2')
+        expect(th.sendKey).toHaveBeenCalledTimes(1)
+        expect(pasteboard).toBe('hello')
+        agent.disconnect()
+        browser.close()
+      })
+
+      // F8: a field that refuses paste drops the chord. It is not sent, and the answer says nothing landed.
+      it('answers field-refused without sending the chord when the field refuses paste, and puts the pasteboard back', async () => {
+        const { browser, agent, th } = await launchedSession(() => ({
+          kind: 'answer', keyboard: null,
+          field: { identifier: 'code', placeholder: '', frame: FRAME, value: '', paste: false, pasteboardHasText: true },
+        }))
+        pasteboard = 'hello'
+        const errored = waitForType(browser, 'input:type-error')
+        browser.send(JSON.stringify({ type: 'input:type', requestId: 'rq-cf9', sessionId: agent.sessionId, payload: { text: '1234' } }))
+        const e = await errored
+        expect(e.requestId).toBe('rq-cf9')
+        expect(e.reason).toBe('field-refused')
+        expect(e.message).toContain('refuses pasted text')
+        expect(e.message).not.toContain('may still land')
+        expect(JSON.stringify(e)).not.toContain('1234')
+        expect(th.sendKey).not.toHaveBeenCalled()
+        expect(pasteboard).toBe('hello')
+        agent.disconnect()
+        browser.close()
+      })
+
+      it('waits for an app that does not answer only until it has given up on it once', async () => {
+        const { browser, agent, th, c, reads } = await launchedSession(() => ({ kind: 'silent' }))
+        const errored = waitForType(browser, 'input:type-error')
+        browser.send(JSON.stringify({ type: 'input:type', requestId: 'rq-cf3', sessionId: agent.sessionId, payload: { text: 'a' } }))
+        const first = await errored
+        expect(first.message).toContain('the app did not answer')
+        expect(first.reason).toBe('unconfirmed')
+        expect(c.t).toBeGreaterThanOrEqual(APP_READY_WAIT_MS)
+        const firstReads = reads.mock.calls.length
+        expect(firstReads).toBeGreaterThan(1)
+
+        const before = c.t
+        const done = waitForType(browser, 'input:type-done')
+        browser.send(JSON.stringify({ type: 'input:type', requestId: 'rq-cf4', sessionId: agent.sessionId, payload: { text: 'b' } }))
+        await done
+        expect(c.t - before).toBeLessThan(APP_READY_WAIT_MS)
+        expect(reads.mock.calls.length - firstReads).toBe(1)
+        expect(th.sendKey).toHaveBeenCalledTimes(2)
+        agent.disconnect()
+        browser.close()
+      })
+
+      // Review of #1398: the wait ran out, the app then answered while the paste was watched. It is observed, so a busy
+      // app on the next type is waited for again rather than answered done unread.
+      it('keeps waiting for an app that answered while its paste was watched', async () => {
+        let busyUntil = 0
+        let typed = ''
+        const { browser, agent, th, c } = await launchedSession((t) => (t < busyUntil ? { kind: 'silent' } : answer(typed)))
+        th.sendKey.mockImplementation(() => { typed += 'a'; return true })
+        busyUntil = APP_READY_WAIT_MS + 1_000
+        let done = waitForType(browser, 'input:type-done')
+        browser.send(JSON.stringify({ type: 'input:type', requestId: 'rq-cf8', sessionId: agent.sessionId, payload: { text: 'a' } }))
+        await done
+
+        busyUntil = c.t + 1_000
+        done = waitForType(browser, 'input:type-done')
+        browser.send(JSON.stringify({ type: 'input:type', requestId: 'rq-cf9', sessionId: agent.sessionId, payload: { text: 'a' } }))
+        await done
+        expect(c.t).toBeGreaterThanOrEqual(busyUntil)
+        agent.disconnect()
+        browser.close()
+      })
+
+      // CodeRabbit on #1405: an app that answered before the chord and went silent after it is reported, and, being
+      // observed, is still waited for on the next type.
+      it('reports an app silent after the chord it answered before, and keeps waiting for it', async () => {
+        let pasted = false
+        let busyUntil = Infinity
+        let typed = ''
+        const { browser, agent, th, c } = await launchedSession((t) => (pasted && t < busyUntil ? { kind: 'silent' } : answer(typed)))
+        th.sendKey.mockImplementation(() => { pasted = true; return true })
+        const errored = waitForType(browser, 'input:type-error')
+        browser.send(JSON.stringify({ type: 'input:type', requestId: 'rq-cf10', sessionId: agent.sessionId, payload: { text: 'a' } }))
+        expect((await errored).message).toContain('the app did not answer')
+
+        busyUntil = c.t + 1_000
+        th.sendKey.mockImplementation(() => { typed += 'b'; return true })
+        const silentNow = busyUntil
+        const done = waitForType(browser, 'input:type-done')
+        browser.send(JSON.stringify({ type: 'input:type', requestId: 'rq-cf11', sessionId: agent.sessionId, payload: { text: 'b' } }))
+        await done
+        expect(c.t).toBeGreaterThanOrEqual(silentNow)
+        agent.disconnect()
+        browser.close()
+      })
+
+      // CodeRabbit on #1405: an answer to another read while the paste ran found no marker to clear yet.
+      it('does not give up on an app that answered another read while its paste ran', async () => {
+        let mode: 'silent' | 'answer' | 'busy' = 'silent'
+        let busyUntil = 0
+        let pastes = 0
+        const { browser, agent, c, th } = await launchedSession((t) => (
+          mode === 'answer' || (mode === 'busy' && t >= busyUntil) ? answer('x'.repeat(pastes)) : { kind: 'silent' }))
+        const observerRead = (agent as unknown as { observerRead: (d: string) => Promise<ObserverRead> }).observerRead.bind(agent)
+        th.sendKey.mockImplementation(() => {
+          pastes++
+          if (pastes === 1) { mode = 'answer'; void observerRead('dev-1'); mode = 'silent' }
+          return true
+        })
+        const errored = waitForType(browser, 'input:type-error')
+        browser.send(JSON.stringify({ type: 'input:type', requestId: 'rq-cf12', sessionId: agent.sessionId, payload: { text: 'a' } }))
+        await errored
+
+        mode = 'busy'
+        busyUntil = c.t + 1_000
+        const done = waitForType(browser, 'input:type-done')
+        browser.send(JSON.stringify({ type: 'input:type', requestId: 'rq-cf13', sessionId: agent.sessionId, payload: { text: 'b' } }))
+        await done
+        expect(c.t).toBeGreaterThanOrEqual(busyUntil)
+        agent.disconnect()
+        browser.close()
+      })
+
+      // CodeRabbit on #1405: a launch while the paste ran cleared the marker first, and the older paste set it again.
+      it('does not give up on an app launched while its paste ran', async () => {
+        let mode: 'silent' | 'busy' = 'silent'
+        let busyUntil = 0
+        let pastes = 0
+        let launched: Promise<void> | null = null
+        const { browser, agent, c, th, reads } = await launchedSession(() => ({ kind: 'silent' }))
+        reads.mockImplementation(async () => {
+          if (launched) { await launched; launched = null }
+          return mode === 'busy' && c.t >= busyUntil ? answer('x'.repeat(pastes)) : { kind: 'silent' }
+        })
+        th.sendKey.mockImplementation(() => {
+          pastes++
+          if (pastes === 1) {
+            ;(agent as unknown as { handleRelayMessage: (m: Record<string, unknown>) => void }).handleRelayMessage(
+              { type: 'app:launch', requestId: 'rq-cf14', sessionId: agent.sessionId, payload: { bundleId: 'dev.tapflow.sample' } })
+            launched = new Promise((r) => setTimeout(r, 50))
+          }
+          return true
+        })
+        const errored = waitForType(browser, 'input:type-error')
+        browser.send(JSON.stringify({ type: 'input:type', requestId: 'rq-cf15', sessionId: agent.sessionId, payload: { text: 'a' } }))
+        await errored
+
+        mode = 'busy'
+        busyUntil = c.t + 1_000
+        const done = waitForType(browser, 'input:type-done')
+        browser.send(JSON.stringify({ type: 'input:type', requestId: 'rq-cf16', sessionId: agent.sessionId, payload: { text: 'b' } }))
+        await done
+        expect(c.t).toBeGreaterThanOrEqual(busyUntil)
+        agent.disconnect()
+        browser.close()
+      })
+
+      it('waits again once the app has answered since giving up', async () => {
+        let mode: 'silent' | 'answer' | 'busy' = 'silent'
+        let busyUntil = 0
+        let pastes = 0
+        // The field holds one character per paste, so each paste shows.
+        const { browser, agent, c, th } = await launchedSession((t) => (
+          mode === 'answer' || (mode === 'busy' && t >= busyUntil) ? answer('x'.repeat(pastes)) : { kind: 'silent' }))
+        th.sendKey.mockImplementation(() => { pastes++; return true })
+        const errored = waitForType(browser, 'input:type-error')
+        browser.send(JSON.stringify({ type: 'input:type', requestId: 'rq-cf5', sessionId: agent.sessionId, payload: { text: 'a' } }))
+        await errored
+
+        // Any read the app answers (a Capture field or keyboard read) shows it is observed after all.
+        mode = 'answer'
+        await (agent as unknown as { observerRead: (d: string) => Promise<ObserverRead> }).observerRead('dev-1')
+
+        mode = 'busy'
+        busyUntil = c.t + 1_000
+        const done = waitForType(browser, 'input:type-done')
+        browser.send(JSON.stringify({ type: 'input:type', requestId: 'rq-cf7', sessionId: agent.sessionId, payload: { text: 'b' } }))
+        await done
+        expect(c.t).toBeGreaterThanOrEqual(busyUntil)
+        agent.disconnect()
+        browser.close()
+      })
     })
   })
 
@@ -4675,7 +5479,8 @@ describe('IOSAgent', () => {
       // A helper that ends without a frame used to be restarted at once, forever: a simulator shut down
       // from outside makes it exit immediately, and every round reloads CoreSimulator at full speed.
       it('backs off restarting a screen stream that keeps ending without a frame', async () => {
-        const simctl = mockSimctl(false)
+        // Listed booted: a device simctl lists as shut down ends its stream instead (below).
+        const simctl = mockSimctl(true)
         vi.mocked(simctl.screenshot).mockRejectedValue(new Error('device io not ready'))
         const { agent, browser } = await joined(simctl)
         const ready = waitForType(browser, 'device:ready')
@@ -4694,7 +5499,7 @@ describe('IOSAgent', () => {
       // The delayed restart re-checks before it runs: a disconnect (or shutdown, or new boot) while it waits
       // must not bring a stream back for a session that is gone.
       it('drops a pending stream restart when the agent disconnects meanwhile', async () => {
-        const simctl = mockSimctl(false)
+        const simctl = mockSimctl(true)
         vi.mocked(simctl.screenshot).mockRejectedValue(new Error('device io not ready'))
         const { agent, browser } = await joined(simctl)
         const ready = waitForType(browser, 'device:ready')
@@ -4705,6 +5510,100 @@ describe('IOSAgent', () => {
         const atDisconnect = vi.mocked(simctl.screenshot).mock.calls.length
         await new Promise((r) => setTimeout(r, 700))
         expect(vi.mocked(simctl.screenshot).mock.calls.length).toBe(atDisconnect)
+      })
+
+      // #1410: a simulator quit outside tapflow ends its helper at once, and restarting it forever kept the stream
+      // socket open, so the relay went on announcing a stream and ignored its device list's `shutdown`.
+      it('ends the screen stream of a simulator simctl lists as shut down, closing its socket', async () => {
+        const simctl = mockSimctl(true)
+        vi.mocked(simctl.screenshot).mockRejectedValue(new Error('device io not ready'))
+        const { agent, browser } = await joined(simctl)
+        const ready = waitForType(browser, 'device:ready')
+        browser.send(JSON.stringify({ type: 'device:boot', sessionId: agent.sessionId, requestId: 'b', payload: { deviceId: 'dev-1' } }))
+        await ready
+        const state = internals(agent).deviceStates.get(agent.sessionId!) as unknown as { streamWs: WebSocket | null; booted: boolean }
+        const streamWs = state.streamWs
+        expect(streamWs).not.toBeNull()
+        const stopIfDevice = vi.spyOn(XCUITreeReader.prototype, 'stopIfDevice')
+        vi.mocked(simctl.listDevices).mockResolvedValue([
+          { id: 'dev-1', name: 'iPhone 15', platform: 'ios', status: 'shutdown', osVersion: 'iOS 18.3', typeId: 'type-iphone-15' },
+        ])
+        await vi.waitFor(() => expect(streamWs!.readyState).toBe(WebSocket.CLOSED))
+        expect(state.streamWs).toBeNull()
+        expect(state.booted).toBe(false)
+        // What runs against the device stops as on tapflow's own shutdown, and the list goes at the next read.
+        await vi.waitFor(() => expect(MockTouchHelper.mock.results.length).toBeGreaterThan(0))
+        expect(MockTouchHelper.mock.results.at(-1)!.value.stop).toHaveBeenCalled()
+        expect(stopIfDevice).toHaveBeenCalledWith('dev-1')
+        expect(vi.mocked(simctl.listDevices).mock.calls.at(-1)?.[0], 'the read is bounded').toBeGreaterThan(0)
+        stopIfDevice.mockRestore()
+        const watcher = (agent as unknown as { deviceWatcher: { reads: number; forceFrom: number } }).deviceWatcher
+        expect(watcher.forceFrom).toBe(watcher.reads + 1)
+        const atEnd = vi.mocked(simctl.screenshot).mock.calls.length
+        await new Promise((r) => setTimeout(r, 600))
+        expect(vi.mocked(simctl.screenshot).mock.calls.length, 'no restart after the stream ended').toBe(atEnd)
+        agent.disconnect(); browser.close()
+      })
+
+      it('leaves a boot that came in while simctl was being read alone, whatever the read says', async () => {
+        const simctl = mockSimctl(true)
+        vi.mocked(simctl.screenshot).mockRejectedValue(new Error('device io not ready'))
+        const { agent, browser } = await joined(simctl)
+        const ready = waitForType(browser, 'device:ready')
+        browser.send(JSON.stringify({ type: 'device:boot', sessionId: agent.sessionId, requestId: 'b', payload: { deviceId: 'dev-1' } }))
+        await ready
+        const state = internals(agent).deviceStates.get(agent.sessionId!) as unknown as { streamWs: WebSocket | null; booted: boolean }
+        const booted = await simctl.listDevices()
+        let release: ((d: typeof booted) => void) | null = null
+        vi.mocked(simctl.listDevices).mockImplementationOnce(() => new Promise((r) => { release = r }))
+        await vi.waitFor(() => expect(release).not.toBeNull())
+        const helpersBefore = MockTouchHelper.mock.results.length
+        const again = waitForType(browser, 'device:ready')
+        browser.send(JSON.stringify({ type: 'device:boot', sessionId: agent.sessionId, requestId: 'b2', payload: { deviceId: 'dev-1' } }))
+        await again
+        await vi.waitFor(() => expect(MockTouchHelper.mock.results.length).toBeGreaterThan(helpersBefore))
+        const streamWs = state.streamWs
+        release!(booted.map((d) => ({ ...d, status: 'shutdown' })))
+        await new Promise((r) => setTimeout(r, 300))
+        expect(state.streamWs).toBe(streamWs)
+        expect(streamWs?.readyState).toBe(WebSocket.OPEN)
+        expect(state.booted).toBe(true)
+        expect(MockTouchHelper.mock.results.at(-1)!.value.stop).not.toHaveBeenCalled()
+        agent.disconnect(); browser.close()
+      })
+
+      it('keeps restarting while simctl lists the device as changing state', async () => {
+        const simctl = mockSimctl(true)
+        vi.mocked(simctl.screenshot).mockRejectedValue(new Error('device io not ready'))
+        const { agent, browser } = await joined(simctl)
+        const ready = waitForType(browser, 'device:ready')
+        browser.send(JSON.stringify({ type: 'device:boot', sessionId: agent.sessionId, requestId: 'b', payload: { deviceId: 'dev-1' } }))
+        await ready
+        const state = internals(agent).deviceStates.get(agent.sessionId!) as unknown as { streamWs: WebSocket | null }
+        vi.mocked(simctl.listDevices).mockResolvedValue([
+          { id: 'dev-1', name: 'iPhone 15', platform: 'ios', status: 'unknown', osVersion: 'iOS 18.3', typeId: 'type-iphone-15' },
+        ])
+        const before = vi.mocked(simctl.screenshot).mock.calls.length
+        await new Promise((r) => setTimeout(r, 800))
+        expect(vi.mocked(simctl.screenshot).mock.calls.length - before).toBeGreaterThanOrEqual(2)
+        expect(state.streamWs?.readyState).toBe(WebSocket.OPEN)
+        agent.disconnect(); browser.close()
+      })
+
+      it('keeps restarting when simctl cannot be read, since a failed read says nothing about the device', async () => {
+        const simctl = mockSimctl(true)
+        vi.mocked(simctl.screenshot).mockRejectedValue(new Error('device io not ready'))
+        const { agent, browser } = await joined(simctl)
+        const ready = waitForType(browser, 'device:ready')
+        browser.send(JSON.stringify({ type: 'device:boot', sessionId: agent.sessionId, requestId: 'b', payload: { deviceId: 'dev-1' } }))
+        await ready
+        const state = internals(agent).deviceStates.get(agent.sessionId!) as unknown as { streamWs: WebSocket | null }
+        vi.mocked(simctl.listDevices).mockRejectedValue(new Error('CoreSimulator busy'))
+        const before = vi.mocked(simctl.screenshot).mock.calls.length
+        await new Promise((r) => setTimeout(r, 800))
+        expect(vi.mocked(simctl.screenshot).mock.calls.length - before).toBeGreaterThanOrEqual(2)
+        expect(state.streamWs?.readyState).toBe(WebSocket.OPEN)
+        agent.disconnect(); browser.close()
       })
 
       // The chrome load is awaited now, and a newer boot can land during it. The stale load must neither be
@@ -7317,62 +8216,101 @@ describe('IOSAgent', () => {
       agent.disconnect(); browser.close()
     }, 15_000)
 
-    // The flag is what the viewer uses to decide whether pressing the plain chord is safe.
-    // Emitting it correctly was untested on the agent side in both polarities.
-    it('reports a parked sentinel when the copy failed after the marker went down', async () => {
-      const simctl = mockSimctl(true)
-      pasteboard = 'ORIGINAL'
-      const { agent, browser } = await bootWith(simctl)
-
-      browser.send(JSON.stringify({
-        type: 'clipboard:read', sessionId: agent.sessionId, requestId: 'sp1', payload: { press: 'copy' },
-      }))
-      const err = await waitForType(browser, 'clipboard:error')
-      expect((err.payload as { sentinelParked: boolean }).sentinelParked).toBe(true)
-
-      agent.disconnect(); browser.close()
-    }, 10_000)
-
-    it('reports no parked sentinel when it failed before writing one', async () => {
+    // #421: the agent presses the fallback chord itself inside the per-device clipboard queue
+    // when reading the original fails before parking a sentinel, and omits `sentinelParked`.
+    it('presses the fallback chord inside the queue when reading the original fails', async () => {
       const simctl = mockSimctl(true)
       const { agent, browser } = await bootWith(simctl)
-      // Reading the original is the last step before the marker goes down.
+      await vi.waitFor(() => expect(MockTouchHelper.mock.results.length).toBeGreaterThan(0), { timeout: 500 })
+      const th = MockTouchHelper.mock.results[MockTouchHelper.mock.results.length - 1].value
+      th.sendKey.mockClear()
       ;(simctl.getPasteboard as ReturnType<typeof vi.fn>).mockRejectedValue(
         new PlatformError('Could not read the device clipboard: simctl pbpaste timed out'))
 
       browser.send(JSON.stringify({
-        type: 'clipboard:read', sessionId: agent.sessionId, requestId: 'sp2', payload: { press: 'copy' },
+        type: 'clipboard:read', sessionId: agent.sessionId, requestId: 'fb1', payload: { press: 'copy' },
       }))
       const err = await waitForType(browser, 'clipboard:error')
-      expect((err.payload as { sentinelParked: boolean }).sentinelParked).toBe(false)
+      expect(err.requestId).toBe('fb1')
+      expect(err.payload).toBeUndefined()
+      expect(th.sendKey).toHaveBeenCalledTimes(1)
+      expect(th.sendKey).toHaveBeenCalledWith(0x06, 0x08)   // KeyC + MetaLeft
 
       agent.disconnect(); browser.close()
     }, 10_000)
 
-    // The flag describes the DEVICE, not the operation that answers. A caller that never touched
-    // the clipboard must still report a marker another operation has down — the chord the viewer
-    // would press in response travels as `input:key`, outside the queue that keeps them apart.
-    it('reports a sentinel parked by a different in-flight operation', async () => {
+    it('does not press a second chord after the sentinel went down', async () => {
       const simctl = mockSimctl(true)
       pasteboard = 'ORIGINAL'
       const { agent, browser } = await bootWith(simctl)
+      await vi.waitFor(() => expect(MockTouchHelper.mock.results.length).toBeGreaterThan(0), { timeout: 500 })
+      const th = MockTouchHelper.mock.results[MockTouchHelper.mock.results.length - 1].value
+      th.sendKey.mockClear()
 
       browser.send(JSON.stringify({
-        type: 'clipboard:read', sessionId: agent.sessionId, requestId: 'hold', payload: { press: 'copy' },
+        type: 'clipboard:read', sessionId: agent.sessionId, requestId: 'fb2', payload: { press: 'copy' },
+      }))
+      const err = await waitForType(browser, 'clipboard:error')
+      expect(err.payload).toBeUndefined()
+      // Pressed once for the bridged attempt; never a fallback second press while restoring.
+      expect(th.sendKey).toHaveBeenCalledTimes(1)
+
+      agent.disconnect(); browser.close()
+    }, 10_000)
+
+    // The race #421 exists to close: a queued read whose pre-sentinel read fails must wait for an
+    // in-flight operation's restore to complete before pressing its fallback chord.
+    it('waits for an in-flight restore to finish before pressing a queued fallback chord', async () => {
+      const simctl = mockSimctl(true)
+      pasteboard = 'ORIGINAL'
+      const { agent, browser } = await bootWith(simctl)
+      await vi.waitFor(() => expect(MockTouchHelper.mock.results.length).toBeGreaterThan(0), { timeout: 500 })
+      const th = MockTouchHelper.mock.results[MockTouchHelper.mock.results.length - 1].value
+      th.sendKey.mockClear()
+
+      const events: string[] = []
+      const realSet = (simctl.setPasteboard as ReturnType<typeof vi.fn>).getMockImplementation()! as (d: string, t: string) => Promise<void>
+      let restoreStarted = false
+      let restoreConfirmed = false
+      ;(simctl.setPasteboard as ReturnType<typeof vi.fn>).mockImplementation(async (d: string, t: string) => {
+        if (t === 'ORIGINAL') {
+          restoreStarted = true
+          await new Promise((r) => setTimeout(r, 150))
+          events.push('op1:restored')
+        }
+        return realSet(d, t)
+      })
+      const realGet = (simctl.getPasteboard as ReturnType<typeof vi.fn>).getMockImplementation()! as (d: string) => Promise<string>
+      ;(simctl.getPasteboard as ReturnType<typeof vi.fn>).mockImplementation(async (d: string) => {
+        if (restoreConfirmed) throw new PlatformError('pbpaste unavailable')
+        const val = await realGet(d)
+        if (restoreStarted && val === 'ORIGINAL') restoreConfirmed = true
+        return val
+      })
+      th.sendKey.mockImplementation(() => {
+        events.push(restoreConfirmed ? 'op2:fallback-chord' : 'op1:bridged-chord')
+      })
+
+      browser.send(JSON.stringify({
+        type: 'clipboard:read', sessionId: agent.sessionId, requestId: 'op1', payload: { press: 'copy' },
       }))
       await vi.waitFor(() => expect(isSentinelish(pasteboard)).toBe(true), { timeout: 2000 })
 
-      // Rejected up front, before the queue — so it answers while the read above still holds.
+      // Queue op2 behind op1 while op1 holds the sentinel; once op1 finishes restoring, op2 fails
+      // reading the original and presses its fallback chord strictly after the restore.
+      const errors: Array<{ requestId?: string }> = []
+      browser.on('message', (d: Buffer) => {
+        try {
+          const m = JSON.parse(d.toString()) as { type: string; requestId?: string }
+          if (m.type === 'clipboard:error') errors.push(m)
+        } catch { /* binary frame */ }
+      })
       browser.send(JSON.stringify({
-        type: 'clipboard:write', sessionId: agent.sessionId, requestId: 'big',
-        payload: { text: 'x'.repeat(MAX_CLIPBOARD_BYTES + 1) },
+        type: 'clipboard:read', sessionId: agent.sessionId, requestId: 'op2', payload: { press: 'copy' },
       }))
-      const err = await waitForType(browser, 'clipboard:error')
-      expect(err.requestId).toBe('big')
-      expect((err.payload as { sentinelParked: boolean }).sentinelParked).toBe(true)
 
-      // Let the read finish before leaving: it still holds the device queue.
-      await vi.waitFor(() => expect(pasteboard).toBe('ORIGINAL'), { timeout: 5000 })
+      await vi.waitFor(() => expect(errors.map((e) => e.requestId)).toEqual(['op1', 'op2']), { timeout: 10_000 })
+      expect(events).toEqual(['op1:bridged-chord', 'op1:restored', 'op2:fallback-chord'])
 
       agent.disconnect(); browser.close()
     }, 20_000)
@@ -7888,7 +8826,10 @@ describe('IOSAgent', () => {
       // Bounded by what is left of the reset's budget, never unbounded.
       const [, timeoutMs] = vi.mocked(simctl.resetKeyboardLanguage).mock.calls[0]!
       expect(timeoutMs).toBeGreaterThan(0)
-      expect(simctl.setPasteboard).toHaveBeenCalledWith('dev-1', '')
+      expect(simctl.setPasteboard).toHaveBeenCalledWith('dev-1', '', expect.any(Function))
+      // Its tries while the pasteboard service starts go on only while the step has not given up.
+      const goOn = vi.mocked(simctl.setPasteboard).mock.calls.at(-1)![2] as () => boolean
+      expect(goOn()).toBe(true)
       expect((ready['payload'] as Record<string, unknown>)['runReset']).toEqual({
         done: ['app-uninstall', 'app-files', 'keychain', 'privacy-services', 'pasteboard', 'location'], failed: [],
       })

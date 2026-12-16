@@ -7,6 +7,7 @@ import { json, readJson } from '../router.js'
 import type { AuthChange } from '../lib/connectionAuth.js'
 import { config } from '../lib/config.js'
 import { resolveRequestClient } from '../lib/clientAddress.js'
+import { isLoopbackAddressed } from '../lib/csrf.js'
 import { createRateLimiter, type RateLimiter } from '../middleware/rateLimit.js'
 
 // 로그인 무차별 대입 방어: IP+계정 단위로 실패를 세고 지수 백오프로 잠근다.
@@ -119,7 +120,7 @@ export function handleLogout(_req: http.IncomingMessage, res: http.ServerRespons
 // The one rule for who may create the first admin, read by both `auth/init` and `auth/status` so the
 // page that asks for the account and the endpoint that refuses it cannot disagree.
 function mayInitialize(req: http.IncomingMessage, trustedProxies: string[]): boolean {
-  return resolveRequestClient(req, trustedProxies).isLocal
+  return resolveRequestClient(req, trustedProxies).isLocal && isLoopbackAddressed(req.headers)
 }
 
 // `canInitialize` lets the setup page show the instruction instead of a form this browser could only

@@ -604,11 +604,25 @@ round on purpose — an agent predating `reason` omitted it and nothing broke �
 a consumer was guaranteed the one it must not depend on. The relay was the last in-repo producer
 sending prose alone (#492); once it stopped, all six sent a reason and the flip cost no call site.
 
-**Absence still means *unknown*, never *fine*, and a consumer meeting a reason it does not know must
-treat it as `channel-unavailable`** — the conservative reading. Both clients keep that branch
-deliberately: they read inbound as `Record<string, unknown>`, so the declaration obliges producers and
-proves nothing at the call site, and an agent outside this repo predating the field is exactly the
-producer a required declaration corrects going forward and cannot retroactively fix.
+**Absence still means *unknown*, never *fine*: an absent reason is `channel-unavailable`, and a reason a
+consumer does not know is `unconfirmed`.** Present means a non-empty string, in every consumer alike. Both
+clients keep the absent branch deliberately: they read inbound as `Record<string, unknown>`, so the
+declaration obliges producers and proves nothing at the call site, and an agent outside this repo
+predating the field is exactly the producer a required declaration corrects going forward and cannot
+retroactively fix. An agent's own `input:type-error` for a failure with no reason to give (a rejected
+pasteboard write) is absent too, and a capture replay's fallback to the recorded keys is built for it.
+
+**An unknown reason read as `channel-unavailable` until #1398, and that made every new member a skew.**
+In-repo, every producer's literal is checked against the union, so a reason a consumer does not know can
+only come from a producer newer than it. All the consumer knows then is that something it cannot name
+happened and the input may have landed. `channel-unavailable` told it something specific instead —
+reconnect — which is wrong for most reasons a later release adds, so adding one worsened every released
+client (rule 2 below) and needed its own exception each time. `unconfirmed` is right whatever the new
+reason means: do not repeat it, read the state first, and count it as the environment's failure. The
+relay follows it too: an error that may have landed records no ack in a capture. The clients released
+before #1398's follow-up still read an unknown reason the old way, and they will read every reason added
+later that way as well, so rule 2 judges a new reason against both readings until those clients are gone.
+For `unconfirmed` itself that skew was accepted (an older MCP server adds the reconnect advice).
 
 There is deliberately **no shared message table**. One would be a runtime value, and this entry point
 must erase under `import type` (see HOW NOT) — so each agent owns its own wording. A static check in
@@ -632,7 +646,10 @@ So a change to what an existing wire value *means* is made like this:
    the same as today or better.** `NetworkUnobserved` (#667) passed by this test and a third string value
    for `offline` failed it: released dashboards read `offline` as a truthy test, so an absent field draws
    online — what the `false` it replaced already drew — while `'unknown'` would have drawn *offline*.
-   Consumers' `default` branches help only where they exist; that one was a ternary.
+   Consumers' `default` branches help only where they exist; that one was a ternary. **A new
+   `InputErrorReason` is judged against `unconfirmed`**, which is what every consumer since #1398's
+   follow-up renders for a reason it does not know, **and against `channel-unavailable`**, which is what
+   the consumers released before it render (see *`input:error` carries a reason*).
 3. **If neither works, gate on a capability marker.** `capabilities` is an open `string[]` that the relay
    forwards verbatim to the viewer on `session:joined`, `session:rebound` and the device listing, so an
    agent can announce "I mean the new thing" with no schema change, and a viewer can fall back when the

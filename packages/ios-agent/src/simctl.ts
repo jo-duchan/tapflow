@@ -16,9 +16,13 @@ function isCoreSimulatorVersionMismatch(err: unknown): boolean {
     msg.includes('Service version') && msg.includes('does not match expected service version')
 }
 
+const KILLALL_TIMEOUT_MS = 5_000
+
 async function restartCoreSimulatorService(): Promise<void> {
   // SIGKILL (-9) guarantees the process dies even if it ignores SIGTERM
-  await execFileAsync('killall', ['-9', 'com.apple.CoreSimulator.CoreSimulatorService']).catch(() => {})
+  // Bounded: a caller's `timeoutMs` covers each simctl run, not this step, and a stalled killall would hold the call.
+  await execFileAsync('killall', ['-9', 'com.apple.CoreSimulator.CoreSimulatorService'], { timeout: KILLALL_TIMEOUT_MS })
+    .catch(() => {})
   await new Promise<void>((r) => setTimeout(r, 3000))
 }
 

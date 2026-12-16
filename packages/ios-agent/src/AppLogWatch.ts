@@ -127,6 +127,7 @@ export class AppLogWatch {
     this.flush()
     this.spawnStream()
     if (!this.exitPoll) {
+      // periodic: applog-watch-exit
       this.exitPoll = setInterval(() => this.checkExit(), APP_LOG_WATCH_EXIT_POLL_MS)
       this.exitPoll.unref()
     }
@@ -186,6 +187,7 @@ export class AppLogWatch {
     if (this.now() - this.spawnedAt >= APP_LOG_WATCH_RESTART_MAX_MS) this.restartDelay = APP_LOG_WATCH_RESTART_MIN_MS
     const delay = this.restartDelay
     this.restartDelay = Math.min(this.restartDelay * 2, APP_LOG_WATCH_RESTART_MAX_MS)
+    // periodic: applog-watch-restart
     this.restartTimer = setTimeout(() => {
       this.restartTimer = null
       void this.start()
@@ -265,6 +267,7 @@ export class AppLogWatch {
         // Held, in order, until the socket takes more: the pipe waits with it.
         this.child?.stdout?.pause()
         if (!this.retryTimer) {
+          // periodic: applog-drain
           this.retryTimer = setTimeout(() => {
             this.retryTimer = null
             this.flush()

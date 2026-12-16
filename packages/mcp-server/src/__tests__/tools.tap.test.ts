@@ -71,6 +71,72 @@ describe('tap — an element', () => {
     expect(c.tap).not.toHaveBeenCalled()
   })
 
+  // #1431 follow-up: `text` is a flow's bare string, the form a capture writes first, so a captured tap by it keeps its name.
+  describe('by text', () => {
+    const reached = (t: UIElement): ReachResult => ({ state: 'reachable', point: [0.5, 0.909], atCentre: true, frame: t.frame })
+
+    it('finds the element as a flow\'s bare string does, by its label', async () => {
+      const c = client(reached)
+      const res = await tapTool(c)({ sessionId: 's1', element: { text: 'Row 13' } })
+      expect(res.isError).toBeFalsy()
+      expect(JSON.parse(text(res))).toMatchObject({ tapped: true, element: 'tapOn("Row 13")' })
+    })
+
+    it('finds an identifier first, as a flow\'s bare string does', async () => {
+      const save = { ...ROW, label: 'Store', identifier: 'Save' }
+      const other = { ...ROW, label: 'Save', identifier: 'other', frame: { ...ROW.frame, y: 0.1 } }
+      const c = client(reached, [save, other])
+      const res = await tapTool(c)({ sessionId: 's1', element: { text: 'Save' } })
+      expect(res.isError).toBeFalsy()
+      expect(vi.mocked(c.reach).mock.calls[0]![1]).toMatchObject([{ identifier: 'Save', label: 'Store' }])
+    })
+
+    it('waits for the element as an id or label tap does', async () => {
+      const c = client(reached, [])
+      vi.mocked(c.queryUITreeWithTurn).mockResolvedValueOnce({ elements: [] } as never).mockResolvedValue({ elements: [ROW] } as never)
+      vi.mocked(c.queryUITree).mockResolvedValueOnce([]).mockResolvedValue([ROW])
+      const res = await tapTool(c)({ sessionId: 's1', element: { text: 'Row 13' } })
+      expect(res.isError).toBeFalsy()
+    })
+
+    it('holds by text too', async () => {
+      const c = client(reached)
+      const res = await tapTool(c)({ sessionId: 's1', element: { text: 'Row 13' }, holdMs: 800 })
+      expect(res.isError).toBeFalsy()
+      expect(vi.mocked(c.longPress).mock.calls).toEqual([['s1', 0.5, 0.909, 800]])
+    })
+
+    it('stands alone, as a flow writes it', async () => {
+      const c = client(reached)
+      const res = await tapTool(c)({ sessionId: 's1', element: { text: 'Row 13', role: 'cell' } })
+      expect(res.isError).toBe(true)
+      expect(text(res)).toContain('stands alone')
+      expect(c.tap).not.toHaveBeenCalled()
+    })
+
+    it('waits the tool\'s 5 s for an element that never comes, not the engine\'s 10', async () => {
+      const c = client(reached, [])
+      const res = await tapTool(c)({ sessionId: 's1', element: { text: 'Row 13' } })
+      expect(res.isError).toBe(true)
+      expect(JSON.parse(text(res)).message).toContain('within 5s')
+    }, 15_000)
+
+    it('is in the tool\'s schema, so a client can send it', () => {
+      let schema: Record<string, unknown> | undefined
+      const server = { registerTool: (name: string, config: { inputSchema: Record<string, unknown> }) => { if (name === 'tap') schema = config.inputSchema } }
+      registerTools(server as unknown as McpServer, client(reached))
+      const element = schema!['element'] as { unwrap: () => { shape: Record<string, unknown> } }
+      expect(Object.keys(element.unwrap().shape)).toContain('text')
+    })
+
+    it('refuses an empty text, as a flow refuses an empty selector', async () => {
+      const c = client(reached)
+      const res = await tapTool(c)({ sessionId: 's1', element: { text: '' } })
+      expect(res.isError).toBe(true)
+      expect(c.tap).not.toHaveBeenCalled()
+    })
+  })
+
   it('takes a point or an element, not both and not neither', async () => {
     const c = client(() => ({ state: 'unknown', reason: 'x' }))
     const point = { x: 10, y: 20, screenshotWidth: 100, screenshotHeight: 200 }

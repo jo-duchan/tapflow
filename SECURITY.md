@@ -93,7 +93,9 @@ What the relay enforces, from a defender's point of view:
 - **Tunnel traffic is never treated as local.** Tunnel clients (rathole, `tailscale serve`) run on the
   relay's machine and connect from loopback on someone else's behalf, so they connect to a separate
   loopback-only tunnel port where every connection must authenticate. Only the relay port exempts
-  loopback, for the agent and CLI on the same machine.
+  loopback, for the agent and CLI on the same machine, and never for a browser: a page open on that
+  machine may come from any site, so a socket that sends an `Origin` must sign in, and the
+  loopback-only HTTP endpoints also require a loopback `Host`, and a loopback `Origin` if one is sent.
 - **Remote agents present an `agent`-scope token**, issued by an admin, rather than being trusted by
   IP address. IP heuristics quietly become allow-all behind a Docker bridge or a reverse proxy, so
   they are not used as an authentication boundary.
@@ -112,7 +114,7 @@ What the relay enforces, from a defender's point of view:
   connect the same way. So the proxy must send `X-Forwarded-For`. The relay states this rule at start
   and logs a warning when a listed proxy sends proxy headers without it.
 - **Request hygiene**: CORS is limited to configured origins on authenticated paths rather than a
-  blanket wildcard, state-changing requests carry a same-origin guard, and invitation links are built
+  blanket wildcard, state-changing requests and WebSocket handshakes carry a same-origin guard, and invitation links are built
   from a configured base URL rather than a request header.
 - **Uploads are contained and authenticated**, oversized uploads are rejected, and partial files are
   cleaned up.

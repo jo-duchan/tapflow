@@ -2,7 +2,7 @@ import { describe, it, expect } from 'vitest'
 import type { UIElement } from '@tapflowio/agent-core'
 import { parseFlow } from '../schema'
 import { matchSelector } from '../selector'
-import { selectorFor, suggestSelectors } from '../suggest'
+import { exactUntil, selectorFor, suggestSelectors } from '../suggest'
 
 // B2: when `tapOn` finds nothing (or too much), the tree the runner failed to match is the evidence for a fix. Every
 // suggestion has to be one a person can paste into the flow and have it tap the element it names — nothing looser.
@@ -175,5 +175,69 @@ describe('suggestSelectors', () => {
     const t0 = performance.now()
     suggestSelectors(tree, { text: 'Item numbr 42' })
     expect(performance.now() - t0).toBeLessThan(1000)
+  })
+})
+
+// A bare text or `{ label }` falls back to a partial match where the exact label is missing (#1218's E2E: Row 2 / Row 20).
+describe('naming a label another one contains', () => {
+  const at = (y: number) => ({ x: 0.1, y, width: 0.2, height: 0.05 })
+
+  it('names it exactly when another label on the screen contains it', () => {
+    const tree = [el('Save', { frame: at(0.1) }), el('Save draft', { frame: at(0.2) })]
+    expect(selectorFor(tree, tree[0]!)).toEqual({ label: 'Save', exact: true })
+  })
+
+  it('keeps the plain text when nothing on the screen contains it', () => {
+    const tree = [el('Save', { frame: at(0.1) }), el('Cancel', { frame: at(0.2) })]
+    expect(selectorFor(tree, tree[0]!)).toEqual({ text: 'Save' })
+  })
+
+  it('does not count the same label on another node (a button and its text)', () => {
+    const tree = [el('Save', { frame: at(0.1) }), el('Save', { role: 'text', frame: at(0.1) })]
+    expect(selectorFor(tree, tree[0]!)).toEqual({ label: 'Save', role: 'button' })
+  })
+
+  it('keeps exact on the index it falls back to', () => {
+    const tree = [el('Save', { frame: at(0.1) }), el('Save', { frame: at(0.3) }), el('Save draft', { frame: at(0.2) })]
+    expect(selectorFor(tree, tree[1]!)).toEqual({ label: 'Save', exact: true, role: 'button', index: 1 })
+  })
+
+  it('reads back through the flow parser as the line it is', () => {
+    const tree = [el('Row 2', { frame: at(0.1) }), el('Row 20', { frame: at(0.2) })]
+    const yaml = suggestSelectors(tree, { text: 'Row 22' }).map((sg) => sg.yaml)
+    expect(yaml).toContain('tapOn: { label: "Row 2", exact: true }')
+    expect(resolvesTo(tree, 'tapOn: { label: "Row 2", exact: true }')).toEqual([tree[0]])
+  })
+})
+
+describe('exactUntil', () => {
+  const at = (y: number) => ({ x: 0.1, y, width: 0.2, height: 0.05 })
+
+  it('makes a label search exact where the exact form finds the same element', () => {
+    const tree = [el('Row 2', { frame: at(0.1) })]
+    expect(exactUntil({ text: 'Row 2' }, tree)).toEqual({ label: 'Row 2', exact: true })
+    expect(exactUntil({ label: 'Save', role: 'button' }, [el('Save')])).toEqual({ label: 'Save', role: 'button', exact: true })
+  })
+
+  // Design review of this change: an input found by its placeholder has no such label, so the search would never stop.
+  it('keeps a bare text that found an input by its placeholder', () => {
+    const tree = [el('', { role: 'input', placeholder: 'Email' })]
+    expect(exactUntil({ text: 'Email' }, tree)).toEqual({ text: 'Email' })
+  })
+
+  it('keeps a bare text that found an element by its identifier', () => {
+    const tree = [el('Store', { identifier: 'Save' })]
+    expect(exactUntil({ text: 'Save' }, tree)).toEqual({ text: 'Save' })
+  })
+
+  // An agent's selector meant to match in part ("Cart" for "Cart (3)") must still find what the tap found.
+  it('keeps a selector that found its element only in part', () => {
+    expect(exactUntil({ text: 'Cart' }, [el('Cart (3)')])).toEqual({ text: 'Cart' })
+  })
+
+  it('leaves an id, an index or an exact selector as it is', () => {
+    const tree = [el('Row 2', { identifier: 'row.2' })]
+    expect(exactUntil({ id: 'row.2' }, tree)).toEqual({ id: 'row.2' })
+    expect(exactUntil({ label: 'Row 2', index: 0 }, tree)).toEqual({ label: 'Row 2', index: 0 })
   })
 })

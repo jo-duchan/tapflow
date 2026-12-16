@@ -47,7 +47,9 @@ export function probeEmulator(avdName: string): EmulatorProbe {
   const esc = avdName.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
   const r = spawnSync(
     'pgrep',
-    ['-f', `qemu-system.*[[:space:]]-avd[[:space:]]${esc}([[:space:]]|$)`],
+    // `emulator @Name` reaches qemu as `@Name`, with no `-avd` (measured 2026-12-11): without that form a running
+    // emulator started so read as gone, and a Full reset would wipe under it.
+    ['-f', `qemu-system.*[[:space:]](-avd[[:space:]]|@)${esc}([[:space:]]|$)`],
     { encoding: 'utf8' },
   )
 

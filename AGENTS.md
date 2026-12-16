@@ -45,6 +45,10 @@ For the product direction and philosophy behind these — start anywhere, replay
 ## Core Principles
 
 - **Evidence-based**: verify a root cause with code, logs, or tests before fixing — no guess-driven changes.
+  A behavior you saw and could not explain or reproduce is written down rather than dropped: maintainers keep
+  an anomaly log in `.work/` (conventions: [.work/CLAUDE.md](./.work/CLAUDE.md), "anomalies/"). Check it first
+  when something unexplained shows up, and before E2E or repro work, so an open record's collectors are running before
+  the behavior can recur.
 - **Minimal changes**: stay within the requested scope; follow the file's existing conventions. Scope
   is decided by [what a reviewer has to hold in their head](#an-adjacent-defect-is-fixed-here-unless-it-needs-its-own-decision),
   not by which file a line sits in.
@@ -330,6 +334,14 @@ do. A test then never spies on the global `Date.now` (it leaks into every other 
 in real time. Both shapes cost a CI cycle or more: #1220's `AdbWrapper` tests counted the dump's budget on the real
 clock, so a runner that spent 1 ms got `timeout 9` instead of `10` — green locally, red on CI — and #1221's rotate
 waits spent 8 real seconds per test until the clock was injected, after which the six ran in 7 ms.
+
+### A timer or poll goes in the periodic-work ledger
+
+Each repeating task came in as "it only runs every few seconds", and nothing showed what they cost together. Every
+`setInterval`, unbounded poll and recursive `setTimeout` loop in a Node package carries `// periodic: <id>` and an entry in
+[contributing/periodic-work.json](./contributing/periodic-work.json), and an always-on one that starts processes
+moves the budget at its top. `scripts/__tests__/periodicWorkLedger.test.mjs` holds the file to the code; what it
+cannot see is in [contributing/periodic-work.md](./contributing/periodic-work.md).
 
 ### Dev Server Hygiene
 Same rule, different processes. **Anything you start with `pnpm dev` you stop before the session ends:**

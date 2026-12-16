@@ -96,21 +96,10 @@ export function isBridgedChord(
 const MAX_CLIPBOARD_BYTES = 1024 * 1024
 const byteLength = (s: string): number => new TextEncoder().encode(s).length
 
-/** True when the agent said this backend has no clipboard channel at all. It can therefore
- *  never have a sentinel parked on the device, which makes pressing the plain chord safe —
- *  the one error where falling back is provably harmless rather than a gamble. */
+/** True when the agent said this backend has no clipboard channel at all (Android on scrcpy /
+ *  real devices). It can never have a sentinel parked on the device, which makes falling back to
+ *  the plain paste chord provably safe. */
 const isUnsupportedBackend = (msg: ClipboardError): boolean => !!msg.payload?.unsupported
-
-/** May the viewer press the plain chord after a failed bridged copy? Only when the agent says
- *  no sentinel is on the device. If one is, the agent's restore lands right after and overwrites
- *  whatever the chord copies, so the user pastes a stale value. Absent means assume parked —
- *  an agent that predates the field cannot tell us, and a silent stale paste is the worse half
- *  of the trade. See ClipboardErrorPayload in agent-core. */
-const noSentinelParked = (msg: ClipboardError): boolean =>
-  // `unsupported` implies it: a backend with no clipboard channel cannot park anything. Accepting
-  // it keeps `{ unsupported: true }` alone — the natural encoding, and what a third-party agent
-  // would most likely send — from silently costing the user their fallback copy.
-  msg.payload?.sentinelParked === false || msg.payload?.unsupported === true
 
 /** Is the user selecting text in the dashboard itself rather than driving the device? */
 function hasDocumentSelection(): boolean {
@@ -243,11 +232,11 @@ export function useClipboardBridge({ sessionId, send, active, supported, handler
         // which is why `||` and not `??`.
         fail(new ClaimCancelled(reply.message || 'read failed'))
         report(reply.message || 'Clipboard read failed')
-        // The agent replies before it restores, so a chord pressed while its sentinel is still
-        // parked gets overwritten by that restore. Ask the agent directly rather than inferring
-        // it from the error: a backend with no clipboard channel is not the only path that never
-        // parked one — a missing input channel and a failed read of the original are too.
-        if (noSentinelParked(reply)) sendChord(isCut ? 'KeyX' : 'KeyC', META)
+        // Do NOT send a fallback chord from here: `input:key` travels outside the agent's
+        // per-device clipboard queue, so a concurrent operation can park a sentinel while the key
+        // is in flight and restore over the copy (#421). Whenever a fallback press is safe (e.g.
+        // reading the original failed before parking a sentinel, or an unsupported scrcpy backend),
+        // the agent presses the chord itself inside the queued section.
         return
       }
       if (reply.type !== 'clipboard:data') {

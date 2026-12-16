@@ -33,8 +33,26 @@ export function holdsInstallData(dir: string): boolean {
   } catch {
     return false
   }
-  const real = entries.filter((e) => e !== '.DS_Store')
+  // `.gitignore` is the one `ensureDataDir` writes, not data.
+  const real = entries.filter((e) => e !== '.DS_Store' && e !== '.gitignore')
   return !(real.length === 1 && real[0] === 'jwt-secret')
+}
+
+/**
+ * Creates a data dir that does not exist yet, with a `.gitignore` of `*` in it, so a relay that makes its data dir
+ * inside a repository for the first time (a fresh checkout or worktree, `TAPFLOW_HOME` or `TAPFLOW_DATA_DIR` pointing
+ * into one) leaves its database and generated `jwt-secret` out of commits. #1415 committed both. Called by `initDb`,
+ * which boot runs first, and by the secret's own creation for callers that make it without a database. Only a dir it creates: an existing one may be tracked on purpose, and a `*` there
+ * would quietly stop tracking what is added later. Best-effort: a dir that takes no `.gitignore` still holds data.
+ */
+export function ensureDataDir(dir: string): void {
+  if (fs.existsSync(dir)) return
+  fs.mkdirSync(dir, { recursive: true })
+  try {
+    fs.writeFileSync(path.join(dir, '.gitignore'), '*\n', { flag: 'wx' })
+  } catch {
+    // read-only or otherwise refused: the data is what matters
+  }
 }
 
 // Read-only resolution of an install's data dir when nothing names one. The relay never MOVES

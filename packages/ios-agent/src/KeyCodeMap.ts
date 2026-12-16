@@ -1,5 +1,9 @@
+import type { KeyName } from '@tapflowio/protocol/keys'
+
 // USB HID Keyboard/Keypad Page (0x07) — KeyboardEvent.code → usage ID
-export const KEY_CODE_MAP: Record<string, number> = {
+// Held to protocol's `KEY_NAMES` (#1126): a key missing here, or one here and not there, is a compile error, so iOS
+// presses exactly the keys both agents call known. The exported type stays the wide one it always was.
+const USAGES = {
   // Letters
   KeyA: 0x04, KeyB: 0x05, KeyC: 0x06, KeyD: 0x07, KeyE: 0x08,
   KeyF: 0x09, KeyG: 0x0A, KeyH: 0x0B, KeyI: 0x0C, KeyJ: 0x0D,
@@ -33,7 +37,9 @@ export const KEY_CODE_MAP: Record<string, number> = {
   // Modifiers
   ControlLeft: 0xE0, ShiftLeft: 0xE1, AltLeft: 0xE2, MetaLeft: 0xE3,
   ControlRight: 0xE4, ShiftRight: 0xE5, AltRight: 0xE6, MetaRight: 0xE7,
-}
+} satisfies Record<KeyName, number>
+
+export const KEY_CODE_MAP: Record<string, number> = USAGES
 
 // USB HID modifier bitmap (bit position per key)
 export const MODIFIER_BITS: Record<string, number> = {

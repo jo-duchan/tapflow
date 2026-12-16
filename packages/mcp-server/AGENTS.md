@@ -70,11 +70,27 @@ before** it saw focused, each tree read, a `run_flow` as one block of the agent'
   memory only, go into Verify alone, and the capture is dropped an hour after its device is let go, when another opens,
   on `connect_device` with `capture: false` (how an agent ends it to replay an edited flow, which `run_flow` refuses
   to type in while a capture is open), or with the process.
+- **A Verify that passed names the taps, and replays the names before it keeps them.** It runs with `nameTouches`, and
+  flow-runner's `namedByVerify` writes each tap as Manual's capture names a person's, from the reset device's screen. When
+  a name changed, the device is reset again and the renamed flow replayed, inside the same try (one `verify-end`, no
+  extra attempt); if that fails, the flow keeps the selectors the agent tapped with and a note says so, and nothing goes
+  into `failedBefore`, since the agent cannot fix it. `list_captured_steps` shows the agent's selectors: the names come
+  with Verify. Manual's rule writes bare text first, so a tap by `element.text` usually keeps its name and the capture replays once; a tap by id or label is usually renamed and costs a second reset and replay. `text` stands alone because a flow can write it only as a bare string, and the tool's wait is put on the parsed selector, so the flow file format is unchanged.
 - **Verify is `device:run-reset`, then the flow, on the session given** — the capture's or another of its
   platform. It refuses rather than verify what it cannot reset: no build launched while capturing (every flow begins
   with a launch), or a build whose bundle id the relay cannot give. `viewport` is the capture's screen, read when it
   opened, not the Verify device's. Its inputs are marked `verifying`, so none is recorded or paired. A failed step is told in the agent's own
   numbers (`AgentFlow.origins`) and noted as failed before, so leaving it out is written into the file as such.
+- **A Verify is bracketed for the watch page by `session:capture-phase`** (#1400): a start, then an end with the result
+  and, on a pass, the YAML. **That YAML is the one exception to the watch feed carrying no typed value or URL** (it holds both as typed), decided
+  2026-12-10: secrets are already only a name (`inputText: { secret: NAME }`), and the file the person downloads will be read by everyone with access to
+  the repository it goes into. The relay passes it to watchers and stores nothing, so it lasts as long as the page. The
+  failure's reason is never the thrown error's text or a step's `name`, which can carry values: it is `activityLabel`, the reset's failed item names, or a fixed phrase.
+  The end is sent from `finally`, but a dropped socket still loses it, so the dashboard closes an open Verify itself.
+  A Verify on another session is told to both, the capture's own with `on`. Whether a capture is open is told to watchers by
+  the relay, not by this server, from its own `session.observe` (`watch:capturing`): a person opens the watch link after
+  `connect_device` returned it, so anything this server said then would have reached nobody. A reset that failed is not counted as a
+  try, so the next start shows the same number: `attempt` keeps the tool's meaning.
 - **The two tools are listed in every session**, not added once a capture opens: `tools/list_changed` is off by default
   in Codex and unreliable in Cursor (their docs and issue trackers, 2026-11-26), so a capture there would have had nothing to call. They cost
   1,533 bytes of the budget `guide.test.ts` holds.

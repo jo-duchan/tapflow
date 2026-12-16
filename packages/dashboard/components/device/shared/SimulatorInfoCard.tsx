@@ -10,6 +10,7 @@ import { shouldAutoShowPerfNotice, PERF_NOTICE_KEY } from '@/lib/perfNotice';
 import type { BootRefusalReason } from '@tapflowio/protocol';
 import { AppLogViewer } from './AppLogViewer';
 import type { AppLogFeed } from '@/lib/appLogs';
+import type { FocusFallback } from '@/hooks/useFocusAfterSwap';
 
 // init wizard와 같은 프로파일 용어로 — 디코더 jargon(WebCodecs/WASM) 대신.
 const MODE_LABEL: Record<string, string | null> = {
@@ -23,6 +24,8 @@ interface SimulatorInfoCardProps {
   fps: number;
   appLogFeed?: AppLogFeed;
   appLogsSupported?: boolean;
+  /** Where focus moves when the app log box closes while focus is inside it (#1234). */
+  appLogReturnFocus?: FocusFallback;
   connected: boolean;
   deviceReady: boolean;
   bootError: string | null;
@@ -192,7 +195,11 @@ export function SimulatorInfoCard(props: SimulatorInfoCardProps) {
       {/* Below the status line and outside it: that region announces each sentence, and a log would be read out line
           by line. No handler ref, no viewer (a caller with no log feed). */}
       {joined && props.appLogFeed && (
-        <AppLogViewer feed={props.appLogFeed} supported={props.appLogsSupported ?? false} />
+        <AppLogViewer
+          feed={props.appLogFeed}
+          supported={props.appLogsSupported ?? false}
+          returnFocusTo={props.appLogReturnFocus}
+        />
       )}
 
       {props.servicesOff && (

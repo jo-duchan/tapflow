@@ -150,7 +150,7 @@ tapflow 문서에서 수식어 없이 "에이전트"라고 쓰면 tapflow 에이
 get_testing_guide  → 테스트 범위와 보고 방법 읽기 (테스트 전 한 번)
 list_devices       → 사용 가능한 기기와 sessionId 가져오기
 connect_device     → 기기에 연결, 지켜보기 링크 받기
-boot_device        → 기기를 부팅하고 준비될 때까지 대기 (이미 부팅되었다면 건너뜀)
+boot_device        → 기기를 부팅하고 준비될 때까지 대기 (꺼져 있을 때만)
 install_app        → 빌드 설치 (buildId는 list_builds에서)
 launch_app         → 앱 실행
 query_ui_tree      → 화면 읽기 (시각적인 내용에만 screenshot 사용)
@@ -159,7 +159,7 @@ query_ui_tree      → 결과 확인 → 반복
 disconnect_device  → 기기 연결 해제 (다른 사람이 쓸 수 있게)
 ```
 
-`list_devices`가 기기 상태를 이미 `"status": "booted"`로 반환하면 `boot_device`를 건너뛰도록 안내받습니다. 테스트를 플로우로 저장하려면 AI 에이전트가 먼저 `connect_device`에 `capture: true`를 전달해 캡처를 엽니다. 그런 다음 테스트를 진행하고 `disconnect_device` 전에 `list_captured_steps`와 `capture_flow`를 호출합니다. [AI 에이전트 Flow Capture](/ko/ai-agents/agent-flow-capture)를 참고하세요.
+AI 에이전트는 기기가 꺼져 있을 때만 `boot_device`를 호출하도록 안내받습니다. 기기가 이미 켜져 있으면 `connect_device`가 지켜보기 링크에 보일 화면을 직접 켭니다. 켜지 못하면 결과의 `watchNote`가 할 일을 알려 줍니다. 대개는 `boot_device` 호출입니다. 이 동작에는 이번 릴리스의 릴레이와 MCP 서버가 필요합니다. 이전 릴레이에서는 `connect_device`가 둘 다 하지 않으므로 지켜보기 페이지에 화면이 나오게 하려면 켜진 기기에도 `boot_device`를 호출해야 합니다. 테스트를 플로우로 저장하려면 AI 에이전트가 먼저 `connect_device`에 `capture: true`를 전달해 캡처를 엽니다. 그런 다음 테스트를 진행하고 `disconnect_device` 전에 `list_captured_steps`와 `capture_flow`를 호출합니다. [AI 에이전트 Flow Capture](/ko/ai-agents/agent-flow-capture)를 참고하세요.
 
 AI 에이전트가 기기에 연결해 있는 동안 팀원이 QA 세션의 기기 목록을 열면 그 기기가 사용 중으로 표시되고 이유로 **AI agent is driving it**이 나타납니다. AI 에이전트가 `disconnect_device`로 기기 연결을 해제하면 다른 사람이 사용할 수 있습니다.
 
@@ -178,14 +178,15 @@ Claude Code와 VS Code는 서버 지침을 AI 에이전트의 컨텍스트에 �
 
 AI 에이전트는 테스트를 시작할 때 자신이 조작하는 기기를 실시간으로 지켜볼 수 있는 링크를 알려 주도록 안내받습니다. 링크를 받지 못했다면 `watchUrl`을 요청하세요.
 
-대시보드에 로그인해 있고 브라우저에서 링크 주소를 열 수 있는 팀원이라면 지켜볼 수 있습니다([링크 주소를 정하는 방법](#watch-link-address)). 한 기기에는 지켜보기 화면(브라우저 탭)을 동시에 최대 4개까지 열 수 있습니다. 대시보드에는 지켜보기 화면으로 가는 목록이 없어 링크로만 열 수 있습니다. 지켜보기는 읽기 전용이며 소리는 나오지 않습니다.
+대시보드에 로그인해 있고 브라우저에서 링크 주소를 열 수 있는 팀원이라면 지켜볼 수 있습니다([링크 주소를 정하는 방법](#watch-link-address)). 한 기기에는 지켜보기 화면(브라우저 탭)을 동시에 최대 4개까지 열 수 있습니다. 대시보드에는 지켜보기 화면으로 가는 목록이 없어 링크로만 열 수 있습니다. 지켜보기는 읽기 전용이며 소리는 나오지 않습니다. 검증을 통과한 플로우의 YAML은 지켜보는 모든 사람에게 보입니다. 그 YAML에는 입력한 텍스트와 연 URL이 그대로 들어 있습니다. 시크릿은 이름으로만 들어갑니다([시크릿](/ko/ai-agents/agent-flow-capture#secrets)).
 
 기기 옆의 **Agent activity**에는 AI 에이전트가 하는 일이 발생한 순서대로 표시됩니다.
 
 - 탭이나 스와이프가 전달될 때마다 기기 화면에 파란색 표시가 나타납니다. 스와이프는 시작점부터 손을 뗀 지점까지 선을 그립니다.
 - 입력한 텍스트는 글자 수로만 표시합니다. 열었던 URL과 입력한 문자 키는 값 없이 표시합니다.
-- `run_flow`나 `tapflow flow run`으로 플로우를 실행하면 각 단계가 한 행으로 표시되고 그 아래에 단계에서 수행한 동작이 표시됩니다. 단계는 열린 상태로 시작하며 접을 수 있습니다.
-- 로그는 최근 100개 항목까지 보여 줍니다. 저장하지 않으므로 화면을 열기 전의 활동은 볼 수 없습니다.
+- `run_flow`나 `tapflow flow run`으로 플로우를 실행하거나 `capture_flow`가 캡처한 플로우를 검증하려고 재생하면 각 단계가 한 행으로 표시되고 그 아래에 단계에서 수행한 동작이 표시됩니다. 단계는 열린 상태로 시작하며 접을 수 있습니다.
+- AI 에이전트가 플로우를 캡처하는 동안 에이전트가 직접 한 동작은 **Test** 행으로 묶이고 `capture_flow`의 재생은 한 번마다 플로우 이름과 결과가 붙은 **Verify · try N** 행이 됩니다. 재생이 통과하면 그 행에서 **Copy YAML**과 **Download**로 플로우의 YAML을 받을 수 있습니다. 다만 YAML이 너무 커서 보낼 수 없으면 제공하지 않습니다. 재생이 실패하면 멈춘 단계나 초기화 실패를 알려 주고 YAML은 제공하지 않습니다. Test 행은 뒤에 Verify 행이 오면 접힙니다. 기기의 tapflow 에이전트가 0.34보다 오래됐다면 Test 행은 첫 재생부터 묶입니다.
+- 로그는 최근 100개 항목까지 보여 줍니다. 저장하지 않으므로 화면을 열기 전의 활동은 볼 수 없습니다. Verify 행의 결과와 YAML은 화면을 닫을 때까지 남습니다.
 
 연결이 끊기면 마지막 기기 화면을 띄운 채 다시 연결되기를 기다립니다. 클라이언트가 `disconnect_device` 호출 없이 종료된 경우도 마찬가지입니다. `disconnect_device`로 연결을 해제하거나 팀원이나 다른 AI 에이전트가 기기를 사용하기 시작하면 지켜보기가 끝납니다. 마지막 화면과 로그는 브라우저 탭을 닫을 때까지 남습니다.
 
@@ -241,7 +242,7 @@ run_flow    → 수정한 플로우를 기기에서 재생해 확인
 
 | 도구 | 설명 |
 |------|-------------|
-| `tap` | `element`에 `query_ui_tree`의 식별자나 라벨을 지정해 요소를 탭하거나, 트리에 식별자나 라벨이 없는 대상은 스크린샷 좌표로 탭합니다. 요소를 탭할 때는 기기가 터치가 닿는다고 판단한 위치를 사용하므로 중심을 덮은 탭 바나 시트가 탭을 가로채지 않습니다. 요소에서 터치가 닿는 지점이 하나도 없으면 탭에 실패하고 무엇이 가리는지 표시합니다. 오래된 tapflow 에이전트처럼 이를 판단할 수 없는 기기에서는 요소 프레임의 중심을 탭하며 결과의 `reach`는 `unchecked`입니다. `holdMs`는 길게 누를 때 사용합니다. Android의 adb 대체 경로에서는 최신 버전의 에이전트가 필요합니다([요소 길게 누르기](/ko/automation/flows#holding-an-element)). |
+| `tap` | `element`에 `query_ui_tree`의 식별자나 라벨, 또는 `text` 하나만 지정해 요소를 탭하거나(`text`는 플로우 파일의 텍스트 셀렉터와 같은 방식으로 찾습니다), 트리에 식별자나 라벨이 없는 대상은 스크린샷 좌표로 탭합니다. 요소를 탭할 때는 기기가 터치가 닿는다고 판단한 위치를 사용하므로 중심을 덮은 탭 바나 시트가 탭을 가로채지 않습니다. 요소에서 터치가 닿는 지점이 하나도 없으면 탭에 실패하고 무엇이 가리는지 표시합니다. 오래된 tapflow 에이전트처럼 이를 판단할 수 없는 기기에서는 요소 프레임의 중심을 탭하며 결과의 `reach`는 `unchecked`입니다. `holdMs`는 길게 누를 때 사용합니다. Android의 adb 대체 경로에서는 최신 버전의 에이전트가 필요합니다([요소 길게 누르기](/ko/automation/flows#holding-an-element)). |
 | `swipe` | 두 좌표 사이를 스와이프합니다. |
 | `type_text` | 포커스된 필드에 텍스트를 입력합니다. |
 | `press_key` | 키보드 키를 누릅니다. |
@@ -253,7 +254,7 @@ run_flow    → 수정한 플로우를 기기에서 재생해 확인
 |------|-------------|
 | `list_builds` | 릴레이에 있는 앱과 빌드를 나열합니다. `install_app`과 `launch_app`에 사용할 `buildId`를 여기서 가져옵니다. |
 | `install_app` | 빌드를 설치합니다. 최대 2분 기다립니다. |
-| `launch_app` | 설치된 앱을 실행합니다. 최대 15초 기다립니다. 호출이 끝났을 때 iOS에서는 앱 프로세스가 시작된 상태이고 Android에서는 첫 프레임이 표시된 상태이며 첫 프레임은 스플래시 화면일 수 있습니다. 테스트할 화면이 열렸는지는 AI 에이전트가 이어서 `query_ui_tree`로 확인하는 것이 좋습니다. `arguments`와 `env`(iOS 전용)로 [실행 인자](/ko/automation/flows#launch-arguments)를 전달합니다. 결과의 `applied`에는 [기본 실행 설정](/ko/reference/configuration#launch-defaults)을 포함해 앱이 받은 키가 표시됩니다. |
+| `launch_app` | 설치된 앱을 실행합니다. 최대 30초 기다립니다. 호출이 끝났을 때 iOS에서는 앱 프로세스가 시작된 상태이고 Android에서는 첫 프레임이 표시된 상태이며 첫 프레임은 스플래시 화면일 수 있습니다. 테스트할 화면이 열렸는지는 AI 에이전트가 이어서 `query_ui_tree`로 확인하는 것이 좋습니다. `arguments`와 `env`(iOS 전용)로 [실행 인자](/ko/automation/flows#launch-arguments)를 전달합니다. 결과의 `applied`에는 [기본 실행 설정](/ko/reference/configuration#launch-defaults)을 포함해 앱이 받은 키가 표시됩니다. |
 
 ### 플로우와 실행 기록 {#tools-flows}
 

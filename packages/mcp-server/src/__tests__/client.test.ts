@@ -2,7 +2,7 @@ import { DeviceLacksError } from '@tapflowio/flow-runner'
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 import type { IncomingMessage } from 'node:http'
 import { WebSocketServer, WebSocket } from 'ws'
-import { TapflowClient, REASON_ADVICE, SessionEndedError, SessionLeftError, reasonAdvice } from '../client.js'
+import { TapflowClient, REASON_ADVICE, SessionEndedError, SessionLeftError, reasonAdvice, UNCONFIRMED_INPUT_PREFIX } from '../client.js'
 import { makeFlowDriver } from '../tools.js'
 import { EnvironmentStepError, TransientQueryError, isEnvironmentStepFailure } from '@tapflowio/flow-runner'
 
@@ -112,6 +112,19 @@ describe('TapflowClient', () => {
     await relay.close()
   })
 
+  // #1400: the relay drops a phase past its bounds whole, and a lost end leaves the Verify running on every watch page.
+  describe('capturePhase', () => {
+    it('cuts a name, a device and a reason to the relay\'s bounds rather than losing the frame', async () => {
+      client.capturePhase('sess-1', { kind: 'verify-start', attempt: 1, name: 'n'.repeat(300), on: 'd'.repeat(300) })
+      const start = await waitForMessage(relay, 'session:capture-phase')
+      expect(start['phase']).toMatchObject({ kind: 'verify-start', name: 'n'.repeat(200), on: 'd'.repeat(200) })
+      client.capturePhase('sess-1', { kind: 'verify-end', attempt: 1, result: 'failed', stage: 'step', step: 2, reason: '가'.repeat(600) })
+      await settle(relay, client)
+      const end = relay.sentMessages().filter((m) => m['type'] === 'session:capture-phase').at(-1)!
+      expect(end['phase']).toMatchObject({ kind: 'verify-end', step: 2, reason: '가'.repeat(500) })
+    })
+  })
+
   describe('listDevices', () => {
     it('sends agents:list and returns sessions from agents:listed', async () => {
       const sessions = [{ agentName: 'MyMac', devices: [{ id: 'dev-1', name: 'iPhone', sessionId: 'sess-1', platform: 'ios', status: 'shutdown', busy: false }] }]
@@ -152,6 +165,28 @@ describe('TapflowClient', () => {
         watchUrl: 'https://relay.example.test/automation/sessions/sess-1',
       }), 10)
       expect(await client.connectDevice('sess-1')).toEqual({ watchUrl: 'https://relay.example.test/automation/sessions/sess-1' })
+    })
+
+    it('holds a joined session only while its socket is open (CodeRabbit, #1411)', async () => {
+      setTimeout(() => relay.send({ type: 'session:joined', sessionId: 'sess-1', capabilities: [] }), 10)
+      await client.connectDevice('sess-1')
+      expect(client.holds('sess-1')).toBe(true)
+      ;(client as unknown as { ws: { close: () => void } }).ws.close()
+      await vi.waitFor(() => expect(client.holds('sess-1')).toBe(false))
+    })
+
+    it('does not hold a session the relay ended, and says why (CodeRabbit, #1411)', async () => {
+      setTimeout(() => relay.send({ type: 'session:joined', sessionId: 'sess-1', capabilities: [] }), 10)
+      await client.connectDevice('sess-1')
+      relay.send({ type: 'session:terminated', sessionId: 'sess-1', reason: 'agent-disconnected' })
+      await vi.waitFor(() => expect(client.holds('sess-1')).toBe(false))
+      expect(client.notHeld('sess-1')).toBeInstanceOf(SessionEndedError)
+      expect(client.notHeld('sess-1').message).toContain('agent-disconnected')
+    })
+
+    it('passes on whether the relay says the device is streaming', async () => {
+      setTimeout(() => relay.send({ type: 'session:joined', sessionId: 'sess-1', capabilities: [], streaming: false }), 10)
+      expect((await client.connectDevice('sess-1')).streaming).toBe(false)
     })
 
     // The relay sends a link only when it knows an address teammates can open. Without one, the address this
@@ -753,10 +788,31 @@ describe('TapflowClient', () => {
       })
     }
 
+    // CodeRabbit on #1413: the text left before the connection went, so it may have landed — the unconfirmed prefix,
+    // which `run_flow` and a capture read, as `awaitInputAck` reports the other inputs.
+    it('reports typing whose answer the dropped connection took as unconfirmed', async () => {
+      const ws = relay.lastClient()
+      ws.on('message', (data) => {
+        if ((JSON.parse(String(data)) as Record<string, unknown>)['type'] === 'input:type') ws.close()
+      })
+      const err = await client.typeText('sess-1', 'hello').then(() => new Error('resolved'), (e: unknown) => e as Error)
+      expect(err.message.startsWith(`${UNCONFIRMED_INPUT_PREFIX}: the relay connection dropped before the answer arrived`)).toBe(true)
+      expect(err.message).toContain(REASON_ADVICE.unconfirmed)
+    })
+
     it('sends input:type and resolves on input:type-done', async () => {
       answerType((m) => ({ type: 'input:type-done', sessionId: 'sess-1', requestId: m['requestId'] }))
       await expect(client.typeText('sess-1', 'hello')).resolves.toBeUndefined()
-      expect(await waitForMessage(relay, 'input:type')).toMatchObject({ type: 'input:type', sessionId: 'sess-1', payload: { text: 'hello' } })
+      const sent = await waitForMessage(relay, 'input:type')
+      expect(sent).toMatchObject({ type: 'input:type', sessionId: 'sess-1', payload: { text: 'hello' } })
+      // #1404: no `replace` unless asked, so the wire is as before.
+      expect(sent['payload']).toEqual({ text: 'hello' })
+    })
+
+    it('sends replace when a flow step replaces the field (#1404)', async () => {
+      answerType((m) => ({ type: 'input:type-done', sessionId: 'sess-1', requestId: m['requestId'] }))
+      await client.typeText('sess-1', '1234', true)
+      expect((await waitForMessage(relay, 'input:type'))['payload']).toEqual({ text: '1234', replace: true })
     })
 
     it('does not take the previous typing\'s reply', async () => {
@@ -781,6 +837,18 @@ describe('TapflowClient', () => {
     it('throws on input:type-error', async () => {
       answerType((m) => ({ type: 'input:type-error', sessionId: 'sess-1', requestId: m['requestId'], message: 'No booted device' }))
       await expect(client.typeText('sess-1', 'x')).rejects.toThrow('No booted device')
+    })
+
+    // #1398: `tools.ts` reads the prefix — an environment failure in `run_flow`, "may not have landed" in a capture.
+    it.each([
+      ['unconfirmed', ''],
+      ['invented-in-a-later-release', ' with a reason this build does not know ("invented-in-a-later-release")'],
+    ])('reports a type that came back %s as unconfirmed, by the prefix', async (reason, said) => {
+      answerType((m) => ({ type: 'input:type-error', sessionId: 'sess-1', requestId: m['requestId'], reason, message: 'could not confirm the text reached the field' }))
+      const e = await client.typeText('sess-1', 'x').then(() => new Error('resolved'), (err: unknown) => err as Error)
+      expect(e.message.startsWith(`${UNCONFIRMED_INPUT_PREFIX}: the agent answered${said}: could not confirm the text reached the field.`)).toBe(true)
+      expect(e.message).toContain(REASON_ADVICE.unconfirmed)
+      expect(e.message).not.toMatch(/reconnect/i)
     })
   })
 
@@ -1821,11 +1889,15 @@ describe('REASON_ADVICE', () => {
     expect(new Set(values).size).toBe(values.length)
   })
 
-  // Absence means an agent older than the field, and an unfamiliar value means one newer than this
-  // build. Both resolve to `channel-unavailable` — the protocol's conservative reading — rather than to
-  // silence, which would be the dangerous direction.
-  it.each([undefined, 'some-future-reason', 'toString'])('resolves %s to the channel-unavailable advice', (r) => {
+  // Absence means an agent older than the field: `channel-unavailable`. An unfamiliar value means one newer than this
+  // build, which said something this one cannot name — `unconfirmed`, never silence (#1398): until then it was told to
+  // reconnect, the wrong move for most reasons a later release adds. `toString` guards the `hasOwn`.
+  it.each([undefined, ''])('resolves %j to the channel-unavailable advice', (r) => {
     expect(reasonAdvice(r)).toBe(REASON_ADVICE['channel-unavailable'])
+  })
+
+  it.each(['some-future-reason', 'toString'])('resolves %s to the unconfirmed advice', (r) => {
+    expect(reasonAdvice(r)).toBe(REASON_ADVICE.unconfirmed)
   })
 
   it('resolves a known reason to its own advice', () => {
@@ -1848,8 +1920,14 @@ describe('REASON_ADVICE', () => {
     ['malformed', /bug/i],
     ['not-booted', /boot_device/],
     ['channel-unavailable', /reconnect/i],
+    ['unconfirmed', /before sending it again/i],
   ] as const)('points %s in the right direction', (reason, expected) => {
     expect(REASON_ADVICE[reason]).toMatch(expected)
+  })
+
+  // What every unknown reason reads as: it must hold whatever a later reason means, so it never says reconnect.
+  it('does not send an unconfirmed input to a reconnect', () => {
+    expect(REASON_ADVICE.unconfirmed).not.toMatch(/reconnect/i)
   })
 
   // And the two that must not be confusable: one says send it again, the other says never.

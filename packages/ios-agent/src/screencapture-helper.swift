@@ -46,7 +46,7 @@ do {
     }
 }
 guard positional.count == 2 || positional.count == 3,
-      let fps = Double(positional[0]), fps > 0
+      let fps = Double(positional[0]), fps > 0, fps <= 240  // the send interval, 1/fps less 1 ms, must stay positive
 else {
     fputs("usage: screencapture-helper <fps> <udid> [jpeg|h264] [--panel <w>x<h>]\n", stderr)
     exit(1)
@@ -79,12 +79,12 @@ let h264Bitrate: Int = {
 
 // Downscale cap (longest side, px). Trades design-QA fidelity for LAN bandwidth + viewer decode
 // load — the tier1 lever for LAN-HTTP (WASM decode). 0 = native. TAPFLOW_IOS_MAX_SIZE overrides
-// the cross-platform TAPFLOW_MAX_SIZE.
+// the cross-platform TAPFLOW_MAX_SIZE. ScreenCaptureStreamer always sets TAPFLOW_IOS_MAX_SIZE to the tier it
+// picked, 0 included, so a 0 there is native and must not fall through to an inherited TAPFLOW_MAX_SIZE.
 let maxSize: Int = {
     let env = ProcessInfo.processInfo.environment
-    for key in ["TAPFLOW_IOS_MAX_SIZE", "TAPFLOW_MAX_SIZE"] {
-        if let raw = env[key], let m = Int(raw), m > 0 { return m }
-    }
+    if let raw = env["TAPFLOW_IOS_MAX_SIZE"], let m = Int(raw), m >= 0 { return m }
+    if let raw = env["TAPFLOW_MAX_SIZE"], let m = Int(raw), m > 0 { return m }
     return 0
 }()
 
@@ -281,11 +281,19 @@ var h264Width = 0           // encode (target) dimensions — may be downscaled 
 var h264Height = 0
 var h264SrcWidth = 0        // source IOSurface dimensions — drives session recreation on rotation
 var h264SrcHeight = 0
-var scaledBuffer: CVPixelBuffer?  // reused downscale target; nil when encoding at native size
+var scaledBuffer: CVPixelBuffer?  // reused downscale target; nil at native size, or when it could not be made
+var scaleTarget: (width: Int, height: Int)?  // the downscale size, nil at native size
 var srcCopyBuffer: CVPixelBuffer? // reused tear-free snapshot of the live framebuffer surface (GPU blit, or memcpy)
 var srcCopyW = 0, srcCopyH = 0
 var tearRetries = 0               // copies that raced a sim write (seed changed) and were retried
 var tearExhausted = 0             // copies still racing after the retry budget (best-effort frame)
+// The generation the last snapshot holds. A retry copies a draw newer than the seed read before the copy (~40% of frames
+// during a scroll), so capture-wait marks this one as sent, not the earlier one: marking the older one let that draw's
+// callback open a wait for a frame already sent, which the next change was then charged with (review finding).
+var lastCopiedSeed: UInt32 = 0
+// False when the last copy ran out of retries: its seed was read after the copy, so the pixels may be older than it, and
+// static-skip must not treat that seed as sent (design review).
+var lastCopyCoherent = true
 let logTearStats = ProcessInfo.processInfo.environment["TAPFLOW_STREAM_METRICS"] == "1"
 var h264FrameIndex: Int64 = 0
 var didForceInitialIDR = false
@@ -295,7 +303,14 @@ var pendingForceKeyFrame = false
 let h264Timescale = Int32(max(1, Int(fps)))
 
 let h264OutputCallback: VTCompressionOutputCallback = { _, _, status, _, sampleBuffer in
-    guard status == noErr, let sample = sampleBuffer, CMSampleBufferDataIsReady(sample) else { return }
+    guard status == noErr, let sample = sampleBuffer, CMSampleBufferDataIsReady(sample) else {
+        // A frame that failed after the encoder accepted it may have been the keyframe a viewer asked for: ask again
+        // (review finding). Not on a frame dropped with noErr: the encoder keeps its references whole, and a keyframe
+        // for every real-time drop would add load exactly when it is short. Runs on VT's thread; the flag is
+        // captureQueue's.
+        if status != noErr { captureQueue.async { pendingForceKeyFrame = true } }
+        return
+    }
 
     // A sync sample (IDR) has no kCMSampleAttachmentKey_NotSync = true attachment.
     var keyframe = true
@@ -350,16 +365,36 @@ let h264OutputCallback: VTCompressionOutputCallback = { _, _, status, _, sampleB
     writeFrameWithFlags(out, flags: keyframe ? 0x01 : 0x00)
 }
 
-func setupH264Session(width: Int, height: Int) -> Bool {
+// Low-latency rate control at native size only (#1444). Measured with scripts/ios-tap-to-frame.mjs (16 ABBA blocks,
+// M2 Pro, macOS 26.5, Xcode 26.6, iPhone 17 Pro on iOS 26.5): a tap's answer 7.3 ms (back button) and 5.3 ms (row) sooner at native, and no gain at the
+// 1280 tier (+1.5 / +0.9 ms), so the downscale tiers keep the default encoder. Same CPU and fps, ~35% less
+// bandwidth while scrolling, QP a few points higher with no visible difference. The stream stays Baseline but uses
+// long-term references (8 refs, MMCO) and declares reorder=0 itself; tinyh264 decodes it bit-exact with ffmpeg,
+// and an IDR (periodic, or the relay's drop recovery) resets the references.
+func createH264Session(width: Int, height: Int, lowLatency: Bool) -> (OSStatus, VTCompressionSession?) {
     var session: VTCompressionSession?
+    let spec: CFDictionary? = lowLatency
+        ? [kVTVideoEncoderSpecification_EnableLowLatencyRateControl: kCFBooleanTrue] as CFDictionary
+        : nil
     let status = VTCompressionSessionCreate(
         allocator: kCFAllocatorDefault,
         width: Int32(width), height: Int32(height),
         codecType: kCMVideoCodecType_H264,
-        encoderSpecification: nil, imageBufferAttributes: nil,
+        encoderSpecification: spec, imageBufferAttributes: nil,
         compressedDataAllocator: nil,
         outputCallback: h264OutputCallback, refcon: nil,
         compressionSessionOut: &session)
+    return (status, session)
+}
+
+func setupH264Session(width: Int, height: Int) -> Bool {
+    var (status, session) = createH264Session(width: width, height: height, lowLatency: maxSize == 0)
+    if maxSize == 0 && (status != noErr || session == nil) {
+        // An encoder without low-latency mode is expected to refuse the specification here (not seen on a host yet);
+        // the default encoder still streams. A session that is created and then fails to encode is not caught.
+        fputs("info: low-latency H.264 unavailable (\(status)), using the default encoder\n", stderr)
+        (status, session) = createH264Session(width: width, height: height, lowLatency: false)
+    }
     guard status == noErr, let s = session else {
         fputs("error: VTCompressionSessionCreate failed (\(status))\n", stderr)
         return false
@@ -368,8 +403,10 @@ func setupH264Session(width: Int, height: Int) -> Bool {
     VTSessionSetProperty(s, key: kVTCompressionPropertyKey_AllowFrameReordering, value: kCFBooleanFalse)
     // Emit each encoded frame immediately — no output-pipeline delay (lowest latency).
     VTSessionSetProperty(s, key: kVTCompressionPropertyKey_MaxFrameDelayCount, value: NSNumber(value: 0))
-    VTSessionSetProperty(s, key: kVTCompressionPropertyKey_ProfileLevel,
-                         value: kVTProfileLevel_H264_Baseline_AutoLevel)
+    let profileStatus = VTSessionSetProperty(s, key: kVTCompressionPropertyKey_ProfileLevel,
+                                             value: kVTProfileLevel_H264_Baseline_AutoLevel)
+    // tinyh264 decodes Baseline only; a refusal would leave a plain-HTTP viewer of this stream with no picture.
+    if profileStatus != noErr { fputs("warn: H.264 Baseline profile refused (\(profileStatus))\n", stderr) }
     VTSessionSetProperty(s, key: kVTCompressionPropertyKey_MaxKeyFrameInterval,
                          value: NSNumber(value: Int(fps) * 2))
     VTSessionSetProperty(s, key: kVTCompressionPropertyKey_MaxKeyFrameIntervalDuration,
@@ -393,33 +430,99 @@ func setupH264Session(width: Int, height: Int) -> Bool {
     return true
 }
 
-// Downscale a source BGRA pixel buffer into `scaledBuffer` via Accelerate (high-quality resampling),
-// preserving design fidelity better than a nearest-neighbour shrink. Returns the buffer to encode.
+// Downscale tiers (1280 LAN HTTP, 1000 external) scale the snapshot into `scaledBuffer` before the encode. Returns the
+// buffer to encode, or nil when neither scaler could (the frame is dropped and retried, never sent at the wrong size to
+// a session made for the target size).
+let frameScaler = FrameScaler()
 func scaleToTarget(_ src: CVPixelBuffer) -> CVPixelBuffer? {
-    guard let dst = scaledBuffer else { return src }  // no downscale → encode the source directly
-    CVPixelBufferLockBaseAddress(src, .readOnly)
-    CVPixelBufferLockBaseAddress(dst, [])
-    defer {
-        CVPixelBufferUnlockBaseAddress(src, .readOnly)
-        CVPixelBufferUnlockBaseAddress(dst, [])
-    }
-    guard let srcBase = CVPixelBufferGetBaseAddress(src),
-          let dstBase = CVPixelBufferGetBaseAddress(dst) else { return src }
-    var srcBuf = vImage_Buffer(data: srcBase,
-        height: vImagePixelCount(CVPixelBufferGetHeight(src)),
-        width: vImagePixelCount(CVPixelBufferGetWidth(src)),
-        rowBytes: CVPixelBufferGetBytesPerRow(src))
-    var dstBuf = vImage_Buffer(data: dstBase,
-        height: vImagePixelCount(CVPixelBufferGetHeight(dst)),
-        width: vImagePixelCount(CVPixelBufferGetWidth(dst)),
-        rowBytes: CVPixelBufferGetBytesPerRow(dst))
-    guard vImageScale_ARGB8888(&srcBuf, &dstBuf, nil, vImage_Flags(kvImageHighQualityResampling)) == kvImageNoError
-    else { return src }
-    return dst
+    guard let target = scaleTarget else { return src }  // no downscale → encode the source directly
+    // A target that could not be allocated is asked for again on each frame, never replaced by the source.
+    if scaledBuffer == nil { scaledBuffer = makeScaledBuffer(target.width, target.height) }
+    guard let dst = scaledBuffer else { return nil }
+    return frameScaler.scale(src, into: dst) ? dst : nil
 }
 
+func makeScaledBuffer(_ width: Int, _ height: Int) -> CVPixelBuffer? {
+    var pb: CVPixelBuffer?
+    CVPixelBufferCreate(kCFAllocatorDefault, width, height, kCVPixelFormatType_32BGRA,
+        [kCVPixelBufferIOSurfacePropertiesKey: [:]] as CFDictionary, &pb)
+    return pb
+}
+
+// BEGIN frame-scale — compiled on its own by src/__tests__/frameScale.test.ts, so keep it self-contained.
+// Scales on VideoToolbox's pixel transfer, off the CPU, and falls back to vImage (#1444). Measured on an M2 Pro,
+// iPhone 17 Pro at the 1280 tier while scrolling: the helper's CPU 15-28% with vImage's high-quality resampling,
+// depending on the screen, against 2.6-5.8% here (native, no scale: ~4%); the scale of a still screen's first frame 4.9 -> 1.1 ms; SSIM 0.984
+// against vImage's picture, with no difference in text read at 2-3x.
+// - Only scaling is asked of it. No destination colour properties: the snapshot is untagged, as it is for vImage, and
+//   naming a colour space could make VT convert colours the day the source carries a tag. The stream's BT.709 tags are
+//   the encoder's. No DownsamplingMode either: it is about chroma, and BGRA to BGRA has none.
+// - Reuse safety assumes the transfer has written the destination when it returns: the snapshot is overwritten by
+//   the next copy. The header promises no asynchrony and no completion; the test overwrites the source right after a
+//   transfer and reads the destination, as a measured 300 transfers here did with no difference.
+// - The session takes any buffer sizes, so it is made once and outlives rotations and panel switches. One that cannot
+//   be made leaves vImage for the helper's life; a transfer that fails sends that frame through vImage. Each is logged
+//   once per status. A session that fails every transfer would pay both scalers each frame; no such case was found,
+//   so there is no back-off.
+final class FrameScaler {
+    var useHardware = true  // false makes every frame take vImage (the test's way into the fallback)
+    private(set) var lastPath = ""  // "vt", "vimage" or "failed": what the last frame took
+    private var session: VTPixelTransferSession?
+    private var sessionRefused = false
+    private var logged = Set<String>()
+
+    func scale(_ src: CVPixelBuffer, into dst: CVPixelBuffer) -> Bool {
+        if useHardware, let s = hardwareSession() {
+            let status = VTPixelTransferSessionTransferImage(s, from: src, to: dst)
+            if status == noErr { lastPath = "vt"; return true }
+            logOnce("info: hardware downscale failed (\(status)), scaling the frame on the CPU")
+        }
+        let ok = scaleOnCPU(src, into: dst)
+        lastPath = ok ? "vimage" : "failed"
+        return ok
+    }
+
+    private func hardwareSession() -> VTPixelTransferSession? {
+        if session == nil && !sessionRefused {
+            let status = VTPixelTransferSessionCreate(allocator: kCFAllocatorDefault, pixelTransferSessionOut: &session)
+            if status != noErr || session == nil {
+                session = nil
+                sessionRefused = true
+                logOnce("info: hardware downscale unavailable (\(status)), scaling on the CPU")
+            }
+        }
+        return session
+    }
+
+    // vImage's high-quality resampling, the scaler before the hardware one.
+    private func scaleOnCPU(_ src: CVPixelBuffer, into dst: CVPixelBuffer) -> Bool {
+        CVPixelBufferLockBaseAddress(src, .readOnly)
+        CVPixelBufferLockBaseAddress(dst, [])
+        defer {
+            CVPixelBufferUnlockBaseAddress(src, .readOnly)
+            CVPixelBufferUnlockBaseAddress(dst, [])
+        }
+        guard let srcBase = CVPixelBufferGetBaseAddress(src),
+              let dstBase = CVPixelBufferGetBaseAddress(dst) else { return false }
+        var srcBuf = vImage_Buffer(data: srcBase,
+            height: vImagePixelCount(CVPixelBufferGetHeight(src)),
+            width: vImagePixelCount(CVPixelBufferGetWidth(src)),
+            rowBytes: CVPixelBufferGetBytesPerRow(src))
+        var dstBuf = vImage_Buffer(data: dstBase,
+            height: vImagePixelCount(CVPixelBufferGetHeight(dst)),
+            width: vImagePixelCount(CVPixelBufferGetWidth(dst)),
+            rowBytes: CVPixelBufferGetBytesPerRow(dst))
+        return vImageScale_ARGB8888(&srcBuf, &dstBuf, nil, vImage_Flags(kvImageHighQualityResampling)) == kvImageNoError
+    }
+
+    private func logOnce(_ message: String) {
+        if logged.insert(message).inserted { fputs(message + "\n", stderr) }
+    }
+}
+// END frame-scale
+
 // Tear-free snapshot of the live framebuffer surface. The simulator draws into a single
-// IOSurface in place (the static-skip seed relies on that), asynchronously to our 30fps timer.
+// IOSurface in place (the static-skip seed relies on that), asynchronously to our capture.
 // Reading the surface mid-draw (native: VTEncode reads it directly; downscale: vImage reads it)
 // bakes a horizontal tear (top = old frame, bottom = new) into the H.264 frame — visible on every
 // tier and decoder, recovering on the next frame. IOSurfaceLock(.readOnly) is cooperative and does
@@ -523,10 +626,10 @@ func copySurfaceStable(_ surface: IOSurface) -> CVPixelBuffer? {
         for attempt in 0...3 {
             let seed0 = IOSurfaceGetSeed(surface)
             guard gpu.copy(surface, into: dst) else { copied = false; break }
-            if IOSurfaceGetSeed(surface) == seed0 { return dst }  // no write during the copy → coherent
+            if IOSurfaceGetSeed(surface) == seed0 { lastCopiedSeed = seed0; lastCopyCoherent = true; return dst }  // no write during the copy → coherent
             if attempt < 3 { tearRetries += 1 } else { tearExhausted += 1 }
         }
-        if copied { return dst }  // best-effort, as below
+        if copied { lastCopiedSeed = IOSurfaceGetSeed(surface); lastCopyCoherent = false; return dst }  // best-effort, as below
         if gpuFailuresLogged.insert(gpu.lastFailure).inserted {
             fputs("info: GPU copy not used (\(gpu.lastFailure)) — copying on the CPU\n", stderr)
         }
@@ -546,13 +649,16 @@ func copySurfaceStable(_ surface: IOSurface) -> CVPixelBuffer? {
             memcpy(dstBase + row * dstStride, srcBase + row * srcStride, rowBytes)
         }
         IOSurfaceUnlock(surface, .readOnly, nil)
-        if IOSurfaceGetSeed(surface) == seed0 { return dst }  // no write during the copy → coherent
+        if IOSurfaceGetSeed(surface) == seed0 { lastCopiedSeed = seed0; lastCopyCoherent = true; return dst }  // no write during the copy → coherent
         if attempt < 3 { tearRetries += 1 } else { tearExhausted += 1 }  // racing; retry or give up
     }
+    lastCopiedSeed = IOSurfaceGetSeed(surface)  // a torn frame holds part of the newest draw
+    lastCopyCoherent = false
     return dst  // best-effort: a (possibly torn) frame beats a frozen stream
 }
 
-func encodeH264(_ surface: IOSurface) {
+@discardableResult
+func encodeH264(_ surface: IOSurface) -> Bool {
     let w = IOSurfaceGetWidth(surface)
     let h = IOSurfaceGetHeight(surface)
     let (tw, th) = targetDims(w, h)
@@ -561,43 +667,70 @@ func encodeH264(_ surface: IOSurface) {
     if h264Session == nil || w != h264SrcWidth || h != h264SrcHeight {
         if let old = h264Session { VTCompressionSessionInvalidate(old); h264Session = nil }
         didForceInitialIDR = false
-        guard setupH264Session(width: tw, height: th) else { return }
+        guard setupH264Session(width: tw, height: th) else { return false }
         h264SrcWidth = w; h264SrcHeight = h
-        if tw != w || th != h {
-            var pb: CVPixelBuffer?
-            CVPixelBufferCreate(kCFAllocatorDefault, tw, th, kCVPixelFormatType_32BGRA,
-                [kCVPixelBufferIOSurfacePropertiesKey: [:]] as CFDictionary, &pb)
-            scaledBuffer = pb
-        } else {
-            scaledBuffer = nil
-        }
+        scaleTarget = tw != w || th != h ? (tw, th) : nil
+        scaledBuffer = scaleTarget.map { makeScaledBuffer($0.width, $0.height) } ?? nil
     }
-    guard let session = h264Session else { return }
+    guard let session = h264Session else { return false }
+
+    // The encoder retains the buffer it was handed but cannot stop us writing into it, and the copy below reuses
+    // that buffer (srcCopyBuffer at native size, scaledBuffer when downscaled). Two encodes closer together than
+    // one hardware encode — a late timer tick followed by an on-time one did that before frames were sent from the
+    // frame callback — would rewrite pixels the encoder is still reading, a tear the tear-guard cannot see. So the
+    // previous frame is finished first: at the usual 33 ms gap it already is, and this returns at once.
+    if h264FrameIndex > 0 {
+        VTCompressionSessionCompleteFrames(session, untilPresentationTimeStamp: CMTime(value: h264FrameIndex - 1, timescale: h264Timescale))
+    }
 
     // Encode a tear-free CPU snapshot, not the live surface (see copySurfaceStable). scaleToTarget
     // then downscales the snapshot, or returns it as-is at native size.
-    guard let srcCopy = copySurfaceStable(surface) else { return }
-    guard let frameBuffer = scaleToTarget(srcCopy) else { return }
+    guard let srcCopy = copySurfaceStable(surface) else { return false }
+    guard let frameBuffer = scaleToTarget(srcCopy) else { return false }
 
     let pts = CMTime(value: h264FrameIndex, timescale: h264Timescale)
     h264FrameIndex += 1
     // Force an IDR on the first frame, or on demand (relay IDR-on-drop recovery).
     var frameProps: CFDictionary?
+    let hadInitialIDR = didForceInitialIDR
     if !didForceInitialIDR || pendingForceKeyFrame {
         frameProps = [kVTEncodeFrameOptionKey_ForceKeyFrame: true] as CFDictionary
         didForceInitialIDR = true
         pendingForceKeyFrame = false
     }
-    VTCompressionSessionEncodeFrame(
+    let status = VTCompressionSessionEncodeFrame(
         session, imageBuffer: frameBuffer, presentationTimeStamp: pts,
         duration: CMTime(value: 1, timescale: h264Timescale),
         frameProperties: frameProps, sourceFrameRefcon: nil, infoFlagsOut: nil)
+    // A keyframe asked for and not encoded is still owed: the retry would otherwise go out as a P-frame, and a viewer
+    // that asked for it waits for the periodic IDR (review finding).
+    if status != noErr && frameProps != nil {
+        pendingForceKeyFrame = true
+        didForceInitialIDR = hadInitialIDR
+    }
+    return status == noErr
 }
 
 // MARK: - Framebuffer setup
 
 guard let device = resolveDevice(udid: targetUDID) else {
     fputs("error: device not found (udid=\(targetUDID)) — is the simulator booted?\n", stderr)
+    exit(1)
+}
+
+// CoreSimulator state 3 == booted. The framebuffer surface outlives the device: once a simulator is shut down the
+// surface still reads, so a helper that never asked sent the last picture at full rate for as long as it ran (measured
+// 75 s, about 3.3 MB/s of JPEG, iOS 26.4), and the agent, the relay and every viewer took it for a live stream (#1410).
+// So the helper asks before its first frame and once a second after, and exits when the answer is no: the stream ends,
+// the agent's restart finds the device down, and a viewer's picture stops and is marked stalled. A state it cannot read
+// counts as booted: a runtime that stopped answering KVC here would otherwise end every healthy stream for good, where
+// reading it as up only brings back the frozen picture this check exists to end.
+func deviceIsBooted() -> Bool {
+    guard let state = device.value(forKey: "state") as? NSNumber else { return true }
+    return state.uintValue == 3
+}
+guard deviceIsBooted() else {
+    fputs("error: device \(targetUDID) is not booted\n", stderr)
     exit(1)
 }
 
@@ -653,20 +786,27 @@ guard !descriptors.isEmpty else {
 // MARK: - Capture loop
 //
 // Strategy: `latestSurface` is the framebuffer surface, looked up when the simulator reports its surfaces changed (and
-// as a fallback once a second — see the registration below). A DispatchSourceTimer emits frames at the configured
-// FPS, reading `latestSurface` each tick. This guarantees smooth FPS even when the simulator screen is static.
+// as a fallback once a second — see the registration below). A changed frame is sent from the frame callback, rate-
+// limited to the fps (see "Emission" below); a timer at the fps keeps a static screen alive.
 
 let captureQueue = DispatchQueue(label: "com.tapflow.capture", qos: .userInteractive)
 var latestSurface: IOSurface?
 var callbackBlocks: [AnyObject] = []  // retain ObjC blocks
 
-// capture-wait (#195): time a changed surface sat before the timer encoded it. Both
-// updateLatestSurface and the timer run on the serial captureQueue, so these are lock-free.
+// capture-wait (#195): time a changed surface sat before it was encoded, from the FIRST change not yet encoded.
+// Timing from the latest change instead read ~4.5 ms under continuous motion, where every change restarts the clock,
+// while a tap on a still screen waited 0-33 ms for the next timer tick (mean ~15 ms, measured 2026-12-13).
+// Both updateLatestSurface and the timer run on the serial captureQueue, so these are lock-free.
 var lastObservedSeed: UInt32 = 0
-var latestSeedArrivalNs: UInt64 = 0
+var firstUnsentArrivalNs: UInt64 = 0  // 0 = no change waiting to be encoded
 var captureWaitSumMs = 0.0
 var captureWaitMax = 0.0
 var captureWaitN = 0
+var captureWaitUnobserved = 0  // changed frames encoded before any callback saw the change; not in avg/max
+var captureWaitImmediate = 0   // of n, frames encoded straight from the frame callback, with no wait for a deadline
+var tearRetriesImmediate = 0   // tear-guard counts for those frames alone: a copy right after a draw may race more
+var tearExhaustedImmediate = 0
+var immediateFrames = 0
 
 // Read and written on captureQueue only.
 var selectedPanel: (Int, Int)? = initialPanel
@@ -691,21 +831,40 @@ func updateLatestSurface() {
     if let best {
         latestSurface = best
         let s = IOSurfaceGetSeed(best)
-        if s != lastObservedSeed { lastObservedSeed = s; latestSeedArrivalNs = DispatchTime.now().uptimeNanoseconds }
+        if s != lastObservedSeed {
+            lastObservedSeed = s
+            if firstUnsentArrivalNs == 0 { firstUnsentArrivalNs = DispatchTime.now().uptimeNanoseconds }
+        }
     }
 }
 
 // Accumulate capture-wait for a freshly-changed frame; emit avg/max each 150-sample window.
-// Excludes keep-alive / forced-keyframe re-sends (changed == false) — those aren't new captures.
-func recordCaptureWait(_ changed: Bool, _ nowNs: UInt64) {
-    guard logTearStats, changed, latestSeedArrivalNs != 0, nowNs >= latestSeedArrivalNs else { return }
-    captureWaitSumMs += Double(nowNs - latestSeedArrivalNs) / 1_000_000
-    captureWaitMax = max(captureWaitMax, Double(nowNs - latestSeedArrivalNs) / 1_000_000)
-    captureWaitN += 1
-    if captureWaitN >= 150 {
-        fputs(String(format: "info: capture-wait avg=%.1fms max=%.1fms n=%d\n",
-                     captureWaitSumMs / Double(captureWaitN), captureWaitMax, captureWaitN), stderr)
-        captureWaitSumMs = 0; captureWaitMax = 0; captureWaitN = 0
+// Excludes keep-alive / forced-keyframe re-sends (changed == false) from the numbers — those aren't new captures — but
+// not from the bookkeeping below: a keep-alive whose copy retried holds a newer draw than it set out to send, and that
+// draw is sent too (review finding).
+func recordCaptureWait(_ changed: Bool, _ nowNs: UInt64, _ seed: UInt32, immediate: Bool) {
+    guard logTearStats else { return }
+    guard changed else { lastObservedSeed = seed; firstUnsentArrivalNs = 0; return }
+    if firstUnsentArrivalNs != 0, nowNs >= firstUnsentArrivalNs {
+        let waitMs = Double(nowNs - firstUnsentArrivalNs) / 1_000_000
+        captureWaitSumMs += waitMs
+        captureWaitMax = max(captureWaitMax, waitMs)
+        captureWaitN += 1
+        if immediate { captureWaitImmediate += 1 }
+    } else {
+        captureWaitUnobserved += 1
+    }
+    // The encoded seed counts as observed: a frame callback that lands after this encode must not open a wait for a
+    // change already sent, which the next changed frame would then be charged with.
+    lastObservedSeed = seed
+    firstUnsentArrivalNs = 0
+    // Counting unobserved frames toward the window keeps the line coming on a runtime whose callbacks never land
+    // before an encode, where n alone would never reach 150 and the line would go quiet.
+    if captureWaitN + captureWaitUnobserved >= 150 {
+        let avg = captureWaitN > 0 ? captureWaitSumMs / Double(captureWaitN) : 0
+        fputs(String(format: "info: capture-wait avg=%.1fms max=%.1fms n=%d unobserved=%d immediate=%d\n",
+                     avg, captureWaitMax, captureWaitN, captureWaitUnobserved, captureWaitImmediate), stderr)
+        captureWaitSumMs = 0; captureWaitMax = 0; captureWaitN = 0; captureWaitUnobserved = 0; captureWaitImmediate = 0
     }
 }
 
@@ -714,23 +873,105 @@ let regSel = NSSelectorFromString(
     "surfacesChangedCallback:propertiesChangedCallback:"
 )
 
+// MARK: - Emission
+//
+// A changed frame is sent from the simulator's frame callback, as soon as it is drawn, rather than at the next tick
+// of a 30 fps timer: a tap on a still screen waited 0-33 ms for that tick (mean ~15 ms, iOS 26.5, #195). The rate
+// stays capped at the stream's fps. A change inside the interval is not dropped: a one-shot deadline sends it when
+// the interval ends, with whatever was drawn since. The timer stays, for keep-alive on a still screen, the
+// once-a-second surface walk and boot check, and as a backstop that sends anything the deadline missed within a tick.
+//
+// Everything below runs on the serial captureQueue, so the state is lock-free.
+let h264KeepAliveMs = 1000.0  // see the timer below
+let jpegKeepAliveMs = 100.0
+var lastSeed: UInt32 = 0       // the generation last sent whole; static-skip compares against it
+var lastSentNs: UInt64 = 0     // keep-alive clock; a panel switch resets it to send at once
+var lastEncodeNs: UInt64 = 0   // rate-limit clock; never reset, so nothing sends two frames inside one interval
+// 1 ms short of the interval: draws land on a ~16.7 ms grid, and one 33.2 ms after the last send would otherwise be
+// refused for a tenth of a millisecond and wait a whole draw. The cap is therefore ~31 fps at 30.
+let minIntervalNs = UInt64(1_000_000_000 / fps) - 1_000_000
+let deadline = DispatchSource.makeTimerSource(flags: .strict, queue: captureQueue)
+
+enum Trigger { case frame, deadline, tick, command }
+
+// Sends a frame if one is owed — the screen changed, a keyframe was asked for, or keep-alive is due — now if the
+// interval allows, otherwise at the interval's end. Every path that encodes comes through here, so none can send
+// two frames inside one interval: a buffer the encoder is still reading is never rewritten (encodeH264 also waits for it).
+// A closure rather than a function: a top-level function declared after the script's statements that calls the other
+// global functions makes swiftc warn on each of them (Swift 6 Sendable checking); a closure, like the timer's, does not.
+let trySend: (Trigger) -> Void = { trigger in
+    guard let surf = latestSurface else { return }
+    let nowNs = DispatchTime.now().uptimeNanoseconds
+    let seed = IOSurfaceGetSeed(surf)
+    let changed = seed != lastSeed
+    let sinceSentMs = Double(nowNs - lastSentNs) / 1_000_000
+    let keepAliveDue = sinceSentMs >= (useH264 ? h264KeepAliveMs : jpegKeepAliveMs)
+    // JPEG ignores keyframe requests; letting one through would re-encode a still screen for nothing.
+    guard changed || keepAliveDue || (useH264 && pendingForceKeyFrame) else { return }
+    if lastEncodeNs != 0 && nowNs - lastEncodeNs < minIntervalNs {
+        deadline.schedule(deadline: DispatchTime(uptimeNanoseconds: lastEncodeNs + minIntervalNs), leeway: .nanoseconds(0))
+        return
+    }
+    lastEncodeNs = nowNs  // an attempt counts, so an encode that keeps failing cannot retry on every draw
+    let retries0 = tearRetries, exhausted0 = tearExhausted
+    let sent: Bool
+    if useH264 {
+        sent = encodeH264(surf)  // firstFrameSent is set in the compression output callback
+    } else if let jpeg = encodeJPEG(surf) {
+        firstFrameSent = true
+        writeFrame(jpeg)
+        sent = true
+    } else {
+        sent = false
+    }
+    guard sent else { return }
+    // A copy that ran out of retries read its seed after copying, so its pixels may be older than that seed: leave
+    // the screen marked changed and send it again at the next chance (design review).
+    lastSeed = lastCopyCoherent ? lastCopiedSeed : 0
+    lastSentNs = nowNs
+    let immediate = trigger == .frame
+    // An incoherent copy's frame is sent again (lastSeed = 0 above), and that send is the one capture-wait times.
+    if lastCopyCoherent { recordCaptureWait(changed, nowNs, lastCopiedSeed, immediate: immediate) }
+    if logTearStats {
+        if immediate {
+            immediateFrames += 1
+            tearRetriesImmediate += tearRetries - retries0
+            tearExhaustedImmediate += tearExhausted - exhausted0
+        }
+        // tear-guard stats: retries climb during scroll, flat when static.
+        if useH264 && h264FrameIndex % 150 == 0 {
+            fputs("info: tear-guard retries=\(tearRetries) exhausted=\(tearExhausted) frames=\(h264FrameIndex) " +
+                  "immediate: retries=\(tearRetriesImmediate) exhausted=\(tearExhaustedImmediate) frames=\(immediateFrames)\n", stderr)
+        }
+    }
+}
+
+deadline.setEventHandler { trySend(.deadline) }
+deadline.schedule(deadline: .distantFuture)
+deadline.resume()
+
 // The frame callback fires for every frame the simulator draws (60 a second or more while anything moves), and it
 // used to walk every descriptor for its surface each time — ~3 points of a core while a video played, for an answer
 // that does not change: the simulator draws each panel into one surface in place, and four rotations and an appearance
 // change left the same surface (same id and size) with one surfaces-changed callback, at registration (measured,
 // iOS 26). So the surface is looked up when the simulator says the surfaces changed, when a panel is selected, and
-// once a second from the timer in case a runtime changes one without saying so. The frame callback only feeds
-// capture-wait, and only when that is being measured.
+// once a second from the timer in case a runtime changes one without saying so. The frame callback reads the seed of
+// the surface already known and sends from it.
 func noteFrameArrival() {
     guard logTearStats, let surf = latestSurface else { return }
     let s = IOSurfaceGetSeed(surf)
-    if s != lastObservedSeed { lastObservedSeed = s; latestSeedArrivalNs = DispatchTime.now().uptimeNanoseconds }
+    if s != lastObservedSeed {
+        lastObservedSeed = s
+        if firstUnsentArrivalNs == 0 { firstUnsentArrivalNs = DispatchTime.now().uptimeNanoseconds }
+    }
 }
 
 for desc in descriptors where desc.responds(to: regSel) {
     guard let imp = class_getMethodImplementation(type(of: desc), regSel) else { continue }
     let uuid = NSUUID()
-    let onFrame:    @convention(block) () -> Void = { if logTearStats { captureQueue.async { noteFrameArrival() } } }
+    // Both go through captureQueue.async, whatever thread the simulator calls them on, so they run in the order they
+    // came: a frame drawn after the surfaces changed is sent from the new surface, never ahead of the walk to it.
+    let onFrame:    @convention(block) () -> Void = { captureQueue.async { noteFrameArrival(); trySend(.frame) } }
     let onSurfaces: @convention(block) () -> Void = { captureQueue.async { updateLatestSurface() } }
     let onProps:    @convention(block) () -> Void = {}
     callbackBlocks += [onFrame as AnyObject, onSurfaces as AnyObject, onProps as AnyObject]
@@ -764,58 +1005,27 @@ DispatchQueue.global().asyncAfter(deadline: .now() + 8) {
     exit(1)
 }
 
-// Timer-driven emission: fires at the target FPS and encodes the latest surface.
-// Static-skip: when the IOSurface seed is unchanged (screen static), the frame is not
-// re-encoded — the decoder holds the last (pixel-identical) frame — until a keep-alive
-// interval elapses. JPEG keep-alive is 100ms (large frames). H.264 keep-alive is 1s: a
-// forced keyframe on viewer (re)join (relay → stream:request-idr) covers new viewers, so the
-// idle heartbeat can be sparse to spare the client's decode CPU. Safe now that MSE is gone.
-let h264KeepAliveMs = 1000.0
-var lastSeed: UInt32 = 0
-var lastSentNs: UInt64 = 0
-
+// The timer keeps what a still screen needs and the frame callback cannot give: keep-alive (no draw, no callback),
+// the once-a-second surface walk and boot check. Static-skip: an unchanged screen is not re-encoded — the decoder holds
+// the last, identical frame, and the next P-frame still references the last *sent* one — until keep-alive is due.
+// JPEG keep-alive is 100ms (large frames). H.264 keep-alive is 1s: a forced keyframe on viewer (re)join
+// (relay → stream:request-idr) covers new viewers, so the idle heartbeat can be sparse to spare the client's decode
+// CPU. It also sends a change the deadline did not, so nothing waits longer than a tick.
 let timer = DispatchSource.makeTimerSource(queue: captureQueue)
 timer.schedule(deadline: .now(), repeating: 1.0 / fps)
 timer.setEventHandler {
     if latestSurface == nil || DispatchTime.now().uptimeNanoseconds - lastSurfaceWalkNs >= 1_000_000_000 {
-        updateLatestSurface()
-    }
-    // Taken after the walk: a walk that meets an unseen seed stamps its arrival now, and an earlier `nowNs` would make
-    // capture-wait's unsigned subtraction negative, which traps (review finding).
-    let nowNs = DispatchTime.now().uptimeNanoseconds
-    guard let surf = latestSurface else { return }
-    if useH264 {
-        // Static-skip an unchanged screen so idle viewers stop decoding (the decoder holds the
-        // last, identical frame). With no frames generated during the gap, the next P-frame
-        // still references the last *sent* frame, so the chain stays intact. A pending forced
-        // keyframe (set on viewer (re)join / drop recovery via the relay) bypasses the skip so
-        // (re)joiners get a decodable keyframe even on a static screen.
-        let seed = IOSurfaceGetSeed(surf)
-        let elapsedMs = Double(nowNs - lastSentNs) / 1_000_000
-        if seed == lastSeed && elapsedMs < h264KeepAliveMs && !pendingForceKeyFrame { return }
-        let changed = seed != lastSeed
-        lastSeed = seed
-        lastSentNs = nowNs
-        encodeH264(surf)  // firstFrameSent is set in the compression output callback
-        recordCaptureWait(changed, nowNs)
-        // tear-guard stats (TAPFLOW_STREAM_METRICS=1): retries climb during scroll, flat when static.
-        if logTearStats && h264FrameIndex % 150 == 0 {
-            fputs("info: tear-guard retries=\(tearRetries) exhausted=\(tearExhausted) frames=\(h264FrameIndex)\n", stderr)
+        guard deviceIsBooted() else {
+            fputs("info: device \(targetUDID) is no longer booted — ending the stream\n", stderr)
+            exit(0)
         }
-    } else {
-        // JPEG frames are large, so skip re-encoding an unchanged screen (keep-alive
-        // every 100ms). seed = IOSurface generation counter.
-        let seed = IOSurfaceGetSeed(surf)
-        let elapsedMs = Double(nowNs - lastSentNs) / 1_000_000
-        if seed == lastSeed && elapsedMs < 100 { return }
-        let changed = seed != lastSeed
-        guard let jpeg = encodeJPEG(surf) else { return }
-        lastSeed = seed
-        lastSentNs = nowNs
-        firstFrameSent = true
-        writeFrame(jpeg)
-        recordCaptureWait(changed, nowNs)
+        let pendingBeforeWalk = firstUnsentArrivalNs
+        updateLatestSurface()
+        // A change this walk is first to see is about to be encoded, so the stamp it just took would time a wait of
+        // microseconds. Unstamped, capture-wait counts that frame as unobserved, which is what it was (review finding).
+        if pendingBeforeWalk == 0 { firstUnsentArrivalNs = 0 }
     }
+    trySend(.tick)
 }
 timer.resume()
 
@@ -831,7 +1041,7 @@ var stdinText = ""
 FileHandle.standardInput.readabilityHandler = { handle in
     let data = handle.availableData
     if data.isEmpty { handle.readabilityHandler = nil; return } // stdin closed
-    if data.contains(0x01) { captureQueue.async { pendingForceKeyFrame = true } }
+    if data.contains(0x01) { captureQueue.async { pendingForceKeyFrame = true; trySend(.command) } }
     stdinText += String(decoding: data.filter { $0 != 0x01 }, as: UTF8.self)
     while let nl = stdinText.firstIndex(of: "\n") {
         let line = String(stdinText[..<nl]).trimmingCharacters(in: .whitespaces)
@@ -846,10 +1056,12 @@ FileHandle.standardInput.readabilityHandler = { handle in
             updateLatestSurface()
             // The new panel's seed is unrelated to the old one's, so a match must not read as "static", and
             // the first frame of a new size has to be a keyframe (encodeH264 also forces one on a size change).
+            // lastEncodeNs is left alone: the switch is sent at once only if the interval allows it.
             lastSeed = 0
             lastSentNs = 0
             pendingForceKeyFrame = true
             fputs("info: capturing panel \(panel.0)x\(panel.1)\n", stderr)
+            trySend(.command)
         }
     }
 }

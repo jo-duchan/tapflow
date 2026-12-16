@@ -2,14 +2,16 @@ import { describe, it, expect, vi, afterEach } from 'vitest'
 import type { BrowserToRelay } from '@tapflowio/protocol'
 import type { CaptureEntry } from '@tapflowio/protocol/capture'
 import { SessionChannel, type RelayMsg } from '../sessionChannel.js'
-import { SessionLeftError, InputRefusedError } from '../sessionErrors.js'
+import { SessionLeftError, InputRefusedError, InputUnconfirmedError } from '../sessionErrors.js'
 import { segment, replayStep, replaySteps, rangeStartOrientation, focusTap, type RawStep } from '../capture/index.js'
 
 class MemoryChannel extends SessionChannel {
   readonly sent: Array<{ t: number; msg: BrowserToRelay }> = []
   ack: 'done' | 'error' | null = 'done'
-  ackReason: 'failed' | 'unsupported' = 'failed'
+  ackReason: 'dispatch-failed' | 'unsupported' | 'device-lacks' = 'dispatch-failed'
   typeAck: 'done' | 'error' | null = 'done'
+  /** An agent's own type failure carries no reason (a refusal: nothing typed); the iOS agent's unconfirmed paste does. */
+  typeReason: string | undefined = undefined
   drop(): void { this.connectionLost('the test dropped it') }
   protected send(msg: BrowserToRelay): void {
     this.sent.push({ t: Date.now(), msg })
@@ -18,7 +20,7 @@ class MemoryChannel extends SessionChannel {
     const sessionId = msg.sessionId
     const reply: RelayMsg | null = msg.type === 'input:type'
       ? (this.typeAck === 'done' ? { type: 'input:type-done', sessionId, requestId: id }
-        : this.typeAck === 'error' ? { type: 'input:type-error', sessionId, requestId: id, reason: 'failed', message: 'not ASCII' } : null)
+        : this.typeAck === 'error' ? { type: 'input:type-error', sessionId, requestId: id, message: 'not ASCII', ...(this.typeReason !== undefined ? { reason: this.typeReason } : {}) } : null)
       : msg.type.startsWith('input:')
       ? (this.ack === 'done' ? { type: 'input:done', sessionId, requestId: id }
         : this.ack === 'error' ? { type: 'input:error', sessionId, requestId: id, reason: this.ackReason, message: 'no' } : null)
@@ -193,6 +195,16 @@ describe('replayStep', () => {
     expect(ch.sent.map((s) => s.msg.type)).toEqual(['input:type', 'input:key', 'input:key'])
   })
 
+  // #1398: the paste may still land, and the keys would type the text a second time.
+  it.each(['unconfirmed', 'invented-in-a-later-release'])('does not fall back to keys when the type comes back %s', async (reason) => {
+    const [text] = typed()
+    const ch = new MemoryChannel()
+    ch.typeAck = 'error'
+    ch.typeReason = reason
+    await expect(replayStep(ch, 's', text!)).rejects.toBeInstanceOf(InputUnconfirmedError)
+    expect(ch.sent.map((s) => s.msg.type)).toEqual(['input:type'])
+  })
+
   it('does not fall back to keys when the text was not refused but lost, so the failure is the connection\'s', async () => {
     const [text] = typed()
     const ch = new MemoryChannel()
@@ -204,12 +216,12 @@ describe('replayStep', () => {
   })
 
   // #1135: a device that cannot select would take the text after what the field holds; the flow's step fails there too.
-  it('stops at a select-all the device cannot press, typing nothing', async () => {
+  it.each(['unsupported', 'device-lacks'] as const)('stops at a select-all the device cannot press, typing nothing (%s)', async (reason) => {
     const [typed] = segment(recorded([[0, { type: 'input:key', requestId: 'a', payload: { code: 'KeyA', modifiers: 0 } }]]))
     const read = { ...typed!, kind: 'text', text: '안녕', replace: true } as RawStep
     const ch = new MemoryChannel()
     ch.ack = 'error'
-    ch.ackReason = 'unsupported'
+    ch.ackReason = reason
     await expect(replayStep(ch, 's', read)).rejects.toThrow(/cannot select what a field holds/)
     expect(ch.sent.map((s) => s.msg.type)).toEqual(['input:key'])
   })

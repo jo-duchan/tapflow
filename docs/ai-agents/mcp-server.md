@@ -146,7 +146,7 @@ Once it is registered, ask the AI agent something like "test the login screen". 
 get_testing_guide  → read what to cover and how to report (once, before testing)
 list_devices       → get available devices and sessionIds
 connect_device     → connect to the device and get the watch link
-boot_device        → boot the device and wait until it is ready (skip if already booted)
+boot_device        → boot the device and wait until it is ready (only if it is off)
 install_app        → install the build (its buildId from list_builds)
 launch_app         → launch the app
 query_ui_tree      → read the screen (screenshot only for something visual)
@@ -155,7 +155,7 @@ query_ui_tree      → check the result → repeat
 disconnect_device  → release the device for others
 ```
 
-The guidance tells the AI agent to skip `boot_device` when `list_devices` already returns `"status": "booted"` for the device. To save the test as a flow, the AI agent opens a capture first, with `connect_device` and `capture: true`, then runs the test, and ends with `list_captured_steps` and `capture_flow` before `disconnect_device`. See [AI Agent Flow Capture](/ai-agents/agent-flow-capture).
+The guidance tells the AI agent to call `boot_device` only when the device is off. If the device is already running, `connect_device` starts its screen for the watch link. If it cannot, its result has a `watchNote` that says what to do, usually to call `boot_device`. This needs the relay and MCP server from this release. With an older relay, `connect_device` does neither, and the AI agent has to call `boot_device` on a running device too for the watch page to show it. To save the test as a flow, the AI agent opens a capture first, with `connect_device` and `capture: true`, then runs the test, and ends with `list_captured_steps` and `capture_flow` before `disconnect_device`. See [AI Agent Flow Capture](/ai-agents/agent-flow-capture).
 
 While the AI agent is connected, a teammate who opens the QA Session's device list sees the device as in use, with **AI agent is driving it** as the reason. Once the AI agent releases the device with `disconnect_device`, others can use it.
 
@@ -174,14 +174,15 @@ Claude Code and VS Code add the server instructions to the AI agent's context, a
 
 When the AI agent starts testing, it is instructed to give you a link to watch the device it drives, live. If you do not get one, ask it for the `watchUrl`.
 
-A teammate can watch if they are signed in to the dashboard and their browser can open the link's address ([How the link address is chosen](#watch-link-address)). Up to four watch pages (browser tabs) can be open on one device at a time. The dashboard has no list of watch pages, so the link is the only way in. Watching is read-only, with no sound.
+A teammate can watch if they are signed in to the dashboard and their browser can open the link's address ([How the link address is chosen](#watch-link-address)). Up to four watch pages (browser tabs) can be open on one device at a time. The dashboard has no list of watch pages, so the link is the only way in. Watching is read-only, with no sound. Everyone watching sees a verified flow's YAML, which holds typed text and opened URLs as they are. A secret appears in it only by name ([Secrets](/ai-agents/agent-flow-capture#secrets)).
 
 **Agent activity** beside the device lists what the AI agent does, in the order it happens:
 
 - Each tap or swipe is also drawn on the device in blue as it arrives. A swipe draws a line from where it started to where it lifted.
 - Typed text shows only as a count of characters. An opened URL and a pressed character key are listed without their value.
-- When a flow runs through `run_flow` or `tapflow flow run`, each step is a row with the actions taken in it underneath. Steps start open and can be collapsed.
-- The log keeps the latest 100 entries and is not stored, so it starts when you open the page.
+- When a flow runs through `run_flow` or `tapflow flow run`, or `capture_flow` replays a captured flow to verify it, each step is a row with the actions taken in it underneath. Steps start open and can be collapsed.
+- While the AI agent captures a flow, its own actions are grouped in **Test** rows, and each `capture_flow` replay is a **Verify · try N** row with the flow's name and the result. When the replay passes, the row offers the flow's YAML with **Copy YAML** and **Download**, unless the YAML is too large to send. When it fails, the row names the step it stopped at, or says the reset failed, and offers no YAML. A Test row closes when a Verify follows it. If the device's tapflow agent is older than 0.34, Test rows start at the first replay.
+- The log keeps the latest 100 entries and is not stored, so it starts when you open the page. A Verify row's result and YAML stay until you close the page.
 
 If the AI agent's connection drops, the page keeps the last frame and waits for it to come back. It also waits when the AI agent's client was closed without `disconnect_device`. The watch ends when the AI agent releases the device (`disconnect_device`) or someone else, a teammate or another AI agent, starts using the device. The last frame and the log then stay until you close the page.
 
@@ -237,7 +238,7 @@ A `list_devices` response can also carry values set in the dashboard: `displayNa
 
 | Tool | Description |
 |------|-------------|
-| `tap` | Tap an element (`element`: an identifier or label from `query_ui_tree`), or a screenshot coordinate when the target has no identifier or label in the tree. An element is tapped at a point the device says a touch reaches, so a tab bar or sheet over its centre does not take the tap. If no point of the element can be reached, the tap fails and names what covers it. A device that cannot judge this, such as one with an older tapflow agent, taps the centre of the element's frame, and the result's `reach` is `unchecked`. `holdMs` presses and holds (a long press; on Android's adb fallback this needs a current agent, see [Holding an element](/automation/flows#holding-an-element)) |
+| `tap` | Tap an element (`element`: an identifier or label from `query_ui_tree`, or `text` alone, found the same way as a plain-text selector in a flow file), or a screenshot coordinate when the target has no identifier or label in the tree. An element is tapped at a point the device says a touch reaches, so a tab bar or sheet over its centre does not take the tap. If no point of the element can be reached, the tap fails and names what covers it. A device that cannot judge this, such as one with an older tapflow agent, taps the centre of the element's frame, and the result's `reach` is `unchecked`. `holdMs` presses and holds (a long press; on Android's adb fallback this needs a current agent, see [Holding an element](/automation/flows#holding-an-element)) |
 | `swipe` | Swipe between two coordinates |
 | `type_text` | Type text into the focused field |
 | `press_key` | Press a keyboard key |
@@ -249,7 +250,7 @@ A `list_devices` response can also carry values set in the dashboard: `displayNa
 |------|-------------|
 | `list_builds` | List the apps and builds on the relay (where the `buildId` for `install_app` and `launch_app` comes from) |
 | `install_app` | Install a build. Waits up to 2 minutes |
-| `launch_app` | Launch an installed app. Waits up to 15 seconds. Returning does not mean the first screen is up (iOS: the process started; Android: a first frame, which can be a splash), so the AI agent should read the tree next. `arguments` and `env` (iOS only) pass [launch arguments](/automation/flows#launch-arguments). The result's `applied` names the keys the app received, [launch defaults](/reference/configuration#launch-defaults) included |
+| `launch_app` | Launch an installed app. Waits up to 30 seconds. Returning does not mean the first screen is up (iOS: the process started; Android: a first frame, which can be a splash), so the AI agent should read the tree next. `arguments` and `env` (iOS only) pass [launch arguments](/automation/flows#launch-arguments). The result's `applied` names the keys the app received, [launch defaults](/reference/configuration#launch-defaults) included |
 
 ### Flows and runs {#tools-flows}
 

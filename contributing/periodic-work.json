@@ -1,0 +1,63 @@
+{
+  "$comment": "Every repeating task tapflow's Node packages run, and what one run of it starts. Read contributing/periodic-work.md first. scripts/__tests__/periodicWorkLedger.test.mjs holds this file against the code: each `// periodic: <id>` marker against an entry, each always-on entry's interval against its constant, and the always-on process budget against the sum of the entries.",
+  "alwaysOnBudgetPerMin": {
+    "ios": { "base": 26, "multi-panel device listed": 2 },
+    "android": { "base": 30, "per booted emulator": 4 },
+    "relay": { "base": 0 }
+  },
+  "entries": [
+    {
+      "id": "device-list",
+      "platforms": ["ios"],
+      "scope": "always",
+      "interval": { "const": "DEVICE_REREAD_MS", "file": "packages/agent-core/src/utils/deviceListWatcher.ts", "via": { "call": "this.intervalMs", "default": "options.intervalMs ?? DEVICE_REREAD_MS" } },
+      "spawns": { "base": 1, "multi-panel device listed": 1 },
+      "conditional": "A device type not seen before adds two `simctl list devicetypes` and one `plutil` per new type, once.",
+      "measured": "simctl list: 0.11-0.23 s wall and about 0.1 s of CPU with 95 simulators (MacBook, #1085). The devicectl lookup is not cached.",
+      "countTest": "packages/ios-agent/src/__tests__/periodicSpawns.test.ts"
+    },
+    {
+      "id": "device-list",
+      "platforms": ["android"],
+      "scope": "always",
+      "interval": { "const": "DEVICE_REREAD_MS", "file": "packages/agent-core/src/utils/deviceListWatcher.ts", "via": { "call": "this.intervalMs", "default": "options.intervalMs ?? DEVICE_REREAD_MS" } },
+      "spawns": { "base": 3, "per booted emulator": 2 },
+      "conditional": "`emulator -list-avds`, `adb devices`, `pgrep -lf qemu-system`; per emulator adb lists as a device, `emu avd name` and `getprop`.",
+      "measured": "pgrep: 10-20 ms wall with 789 processes (MacBook, 2026-12-11).",
+      "countTest": "packages/android-agent/src/__tests__/periodicSpawns.test.ts"
+    },
+    {
+      "id": "resources",
+      "platforms": ["ios", "android"],
+      "scope": "always",
+      "interval": { "const": "RESOURCE_REPORT_INTERVAL_MS", "file": "packages/agent-core/src/utils/resources.ts" },
+      "spawns": { "base": 2 },
+      "conditional": "`vm_stat` and `sysctl`, asynchronous, 1 s timeout each.",
+      "measured": "4 ms of event loop when they were synchronous (contributing/agent-event-loop-blocking.md); not measured since.",
+      "countTest": "packages/agent-core/src/__tests__/periodicSpawns.test.ts"
+    },
+    { "id": "loop-stall-watch", "platforms": ["ios", "android", "relay"], "scope": "always", "interval": "1 s", "spawns": { "base": 0 } },
+    { "id": "relay-heartbeat", "platforms": ["relay"], "scope": "always", "interval": "HEARTBEAT_MS (30 s)", "spawns": { "base": 0 } },
+    { "id": "relay-flush-resources", "platforms": ["relay"], "scope": "always", "interval": "60 s", "spawns": { "base": 0 } },
+    { "id": "relay-purge", "platforms": ["relay"], "scope": "always", "interval": "24 h (three timers)", "spawns": { "base": 0 } },
+    { "id": "relay-address-publisher", "platforms": ["relay"], "scope": "conditional", "when": "a managed LAN certificate publishes the relay's address", "interval": "5 min", "spawns": { "base": 0 } },
+    { "id": "relay-cert-renewal", "platforms": ["relay"], "scope": "conditional", "when": "a managed LAN certificate", "interval": "12 h", "spawns": { "base": 0 } },
+    { "id": "relay-reconnect", "platforms": ["ios", "android"], "scope": "conditional", "when": "the relay is lost; backoff, recursive setTimeout", "interval": "reconnectDelays", "spawns": null, "note": "Each attempt reads the whole device list, as at connect." },
+
+    { "id": "ios-panel-poll", "platforms": ["ios"], "scope": "device", "when": "a session on a multi-panel device; recursive setTimeout", "interval": "PANEL_POLL_MS 2 s, PANEL_IDLE_POLL_MS 6 s once quiet for 30 s", "spawns": { "base": 2 }, "note": "Two `devicectl` reads, about 0.2 s of CPU each. The largest per-device cost today; the next candidate for a count test." },
+    { "id": "ios-audio-poll", "platforms": ["ios"], "scope": "device", "when": "audio is captured", "interval": "AUDIO_POLL_MS 1.5 s", "spawns": { "base": 2 }, "note": "`ps` for the simulator's processes and `plutil` for its volume, one poll at a time." },
+    { "id": "android-screen-watch", "platforms": ["android"], "scope": "device", "when": "a session", "interval": "SCREEN_WATCH_INTERVAL_MS 2 s", "spawns": null, "note": "One cheap display read, more when the screen moved. Not counted." },
+    { "id": "android-touch-keepalive", "platforms": ["android"], "scope": "device", "when": "touches are observed", "interval": "KEEP_ALIVE_MS 30 s", "spawns": { "base": 0 }, "note": "A ping over the open channel; restarting a field server that died does start processes." },
+    { "id": "ios-dispatch-prune", "platforms": ["ios"], "scope": "device", "when": "touch landings are read", "interval": "PRUNE_EVERY_MS 1 s", "spawns": { "base": 0 } },
+    { "id": "ios-applog-pid", "platforms": ["ios"], "scope": "device", "when": "an app log stream", "interval": "APP_LOG_PID_POLL_INTERVAL_MS 250 ms", "spawns": { "base": 0 }, "note": "A signal-0 liveness check." },
+    { "id": "android-applog-target", "platforms": ["android"], "scope": "device", "when": "an app log stream", "interval": "APP_LOG_TARGET_CHECK_INTERVAL_MS 1 s", "spawns": null, "note": "Not counted." },
+    { "id": "applog-watch-exit", "platforms": ["ios", "android"], "scope": "device", "when": "an app log watch", "interval": "APP_LOG_WATCH_EXIT_POLL_MS (iOS 250 ms, Android 1 s)", "spawns": null, "note": "Not counted." },
+    { "id": "applog-watch-restart", "platforms": ["ios", "android"], "scope": "conditional", "when": "an app log watch's stream ended; recursive setTimeout", "interval": "backoff", "spawns": null },
+    { "id": "applog-drain", "platforms": ["ios", "android"], "scope": "conditional", "when": "the relay socket is backed up", "interval": "20 ms", "spawns": { "base": 0 } },
+    { "id": "ios-stream-restart", "platforms": ["ios"], "scope": "conditional", "when": "the capture helper exited; recursive setTimeout", "interval": "backoff", "spawns": null },
+    { "id": "ios-net-liveness", "platforms": ["ios"], "scope": "conditional", "when": "a device is offline", "interval": "LIVENESS_INTERVAL_MS 1 s", "spawns": { "base": 0 }, "note": "Reads the filter's state file." },
+    { "id": "ios-mjpeg", "platforms": ["ios"], "scope": "conditional", "when": "the MJPEG fallback streamer; no in-repo caller", "interval": "intervalMs", "spawns": { "base": 1 }, "note": "`simctl io screenshot` per frame." },
+    { "id": "stream-metrics", "platforms": ["ios", "android"], "scope": "conditional", "when": "TAPFLOW_STREAM_METRICS=1", "interval": "5 s", "spawns": { "base": 0 } },
+    { "id": "cli-spinner", "platforms": ["cli"], "scope": "conditional", "when": "a CLI command waits", "interval": "spinner frame", "spawns": { "base": 0 } }
+  ]
+}

@@ -48,7 +48,9 @@ describe('agent guide', () => {
     // 15,719 when MCP Flow Capture (L6a) came, 31 short of two tools. Its tools stay listed in every session rather than
     // appearing once a capture opens (`tools/list_changed`): as of 2026-11-26, Codex has that behind a flag that is off
     // and Cursor does not act on it reliably, so a capture opened there would have nothing to call. They cost 1,533 bytes.
-    expect(listBytes + INSTRUCTIONS.length).toBeLessThanOrEqual(17_300)
+    // 17,298 when `tap` took `text` (2 short): 24 bytes for the key and 25 for saying to try it first, since a capture's
+    // tap by `text` keeps the name Manual gives and spares its Verify a second reset and replay (#1431 follow-up).
+    expect(listBytes + INSTRUCTIONS.length).toBeLessThanOrEqual(17_350)
   })
 
   it('returns the testing guide only when asked, and keeps it bounded', async () => {

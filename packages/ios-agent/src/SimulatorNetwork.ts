@@ -966,6 +966,7 @@ export class SimulatorNetwork {
   private updateLiveness(): void {
     const wanted = !this.disposed && this.offline.size > 0
     if (wanted && !this.liveness) {
+      // periodic: ios-net-liveness
       this.liveness = setInterval(() => { void this.checkLiveness() }, this.livenessIntervalMs)
       this.liveness.unref?.()
     } else if (!wanted && this.liveness) {

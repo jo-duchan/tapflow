@@ -15,6 +15,8 @@ import type { AgentRegistered, ReachResult, ReachTarget, UiReachRequest } from '
 
 const ROW: ReachTarget = { role: 'button', label: 'Row 13', identifier: 'list.row.13', frame: { x: 0, y: 0.879, width: 1, height: 0.06 } }
 const TAB: ReachTarget = { role: 'button', label: 'Hard', frame: { x: 0.4, y: 0.91, width: 0.2, height: 0.06 } }
+// The runner narrows its lookup to this type (#1420); dropped on the way, a web link is two elements again.
+const LINK: ReachTarget = { role: 'other', label: 'Docs', rawRole: 'Link', frame: { x: 0.1, y: 0.4, width: 0.2, height: 0.03 } }
 
 function post(port: number, urlPath: string, body: unknown, cookie = true): Promise<{ status: number; body: Record<string, unknown> }> {
   const data = Buffer.from(typeof body === 'string' ? body : JSON.stringify(body))
@@ -65,11 +67,12 @@ describe('POST /api/v1/sessions/:sessionId/reach', () => {
     const answer: ReachResult[] = [
       { state: 'reachable', point: [0.1, 0.885], atCentre: false, frame: ROW.frame },
       { state: 'reachable', point: [0.5, 0.94], atCentre: true, frame: TAB.frame },
+      { state: 'reachable', point: [0.2, 0.415], atCentre: true, frame: LINK.frame },
     ]
     const asked = waitForType<UiReachRequest>(agent, 'ui:reach:request')
-    const res = post(port, `/api/v1/sessions/${sessionId}/reach`, { targets: [ROW, TAB] })
+    const res = post(port, `/api/v1/sessions/${sessionId}/reach`, { targets: [ROW, TAB, LINK] })
     const req = await asked
-    expect(req.targets).toEqual([ROW, TAB])
+    expect(req.targets).toEqual([ROW, TAB, LINK])
     agent.send(JSON.stringify({ type: 'ui:reach:response', sessionId, requestId: req.requestId, results: answer }))
     expect(await res).toEqual({ status: 200, body: { results: answer } })
     agent.close()

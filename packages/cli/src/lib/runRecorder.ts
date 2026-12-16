@@ -1,4 +1,4 @@
-import { fetchWithToken, fixedToken, tokenRefusal, type BootOutcome, type ServiceTier, type SkipReason, type TokenSource } from '@tapflowio/flow-runner'
+import { fetchWithToken, fixedToken, tokenRefusal, type AnchorFailure, type BootOutcome, type ServiceTier, type SkipReason, type TokenSource } from '@tapflowio/flow-runner'
 import type { CiContext } from './ci.js'
 
 /**
@@ -33,6 +33,7 @@ export interface FlowReport {
     index: number; name: string; status: string; durationMs: number; message?: string
     reach?: 'verified' | 'delivered' | 'unchecked'; reachNote?: string; effect?: 'confirmed' | 'failed'
     suggestions?: { yaml: string; element: { role: string; label: string; identifier?: string } }[]
+    anchorFailure?: AnchorFailure
   }[]
   device?: { id: string; name: string; platform?: string }
   /** The engine tried to take a screenshot and got none: the record says so on the flow's card (`not-taken`). */

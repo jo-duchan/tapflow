@@ -107,6 +107,15 @@ export function AndroidViewer({
   const { recordState, recordCanvasRef, setComposeFrame, startClientRecording, stopClientRecording } = useClientRecording({ sessionId, buildId, onRecordingUploaded });
 
   const { open: deepLinkOpen, setOpen: setDeepLinkOpen, openFrom: openDeepLinkFrom, restoreFocus: restoreDeepLinkFocus } = useDeepLinkDialog();
+  const launchButtonRef = useRef<HTMLButtonElement | null>(null);
+  const toolbarRef = useRef<HTMLDivElement | null>(null);
+  // When the app log box closes under focus (#1234), return focus to Launch when it is mounted and
+  // enabled, otherwise to the first enabled toolbar control so focus never falls to `<body>`.
+  const appLogReturnFocus = useCallback((): HTMLElement | null => {
+    const launch = launchButtonRef.current;
+    if (launch?.isConnected && !launch.disabled) return launch;
+    return toolbarRef.current?.querySelector<HTMLElement>('button:not([disabled])') ?? null;
+  }, []);
   // Rotation intent is owned locally (iOS IOSViewer pattern). It only drives CSS shell
   // rotation for portrait-locked apps; rotation-capable apps follow the actual stream.
   const [userWantsLandscape, setUserWantsLandscape] = useState(false);
@@ -539,7 +548,7 @@ export function AndroidViewer({
   const launchSlot = installed && buildId ? (
     <Tooltip>
       <TooltipTrigger asChild>
-        <Button variant="ghost" size="icon" className="h-8 w-8" disabled={launching || installing}
+        <Button ref={launchButtonRef} variant="ghost" size="icon" className="h-8 w-8" disabled={launching || installing}
           aria-label="Launch app"
           onClick={launchApp}
         >
@@ -586,6 +595,7 @@ export function AndroidViewer({
         reboot={{ pending: rebootPending, onReboot, buttonRef: restartButtonRef }}
         onCaptureFlow={onCaptureFlow}
         captureButtonRef={captureButtonRef}
+        toolbarRef={toolbarRef}
       />
 
       <div className="flex items-start gap-8">
@@ -615,6 +625,7 @@ export function AndroidViewer({
           joined={joined} fps={fps}
           appLogFeed={appLogFeed}
           appLogsSupported={appLogsSupported}
+          appLogReturnFocus={appLogReturnFocus}
           connected={connected}
           deviceReady={deviceReady} bootError={bootError} bootWaiting={bootWaiting} servicesOff={servicesOff}
           installing={installing} installError={installError}

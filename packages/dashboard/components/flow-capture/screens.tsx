@@ -1,8 +1,8 @@
 import { useEffect, useId, useRef, useState, type Dispatch, type KeyboardEvent, type Ref, type RefObject } from 'react'
-import { ChevronRight, Download, ImageOff, Keyboard, LoaderCircle, RotateCcw, Trash2 } from 'lucide-react'
+import { ChevronRight, Download, ImageOff, Info, Keyboard, LoaderCircle, RotateCcw, Sparkles, Trash2 } from 'lucide-react'
 import {
   askedValues, capturedStepLabel, defaultRange, expectedFor, matchSelector, rangeWarnings, rawStepLabel, stepsBeforeRange, type CapturedStep, type Flow,
-  withoutSecretNames, type RawStep, type ScreenRect, type Selector, type StepExpect,
+  splitNumbers, withoutSecretNames, type RawStep, type ScreenRect, type Selector, type StepExpect,
 } from '@tapflowio/flow-runner/browser'
 import type { UIElement } from '@tapflowio/protocol'
 import { Badge } from '@/components/ui/badge'
@@ -20,7 +20,7 @@ import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from '@/comp
 import { cn } from '@/lib/utils'
 import { copy } from '@/lib/flowCapture/copy'
 import { compared } from '@/lib/flowCapture/runner'
-import { asSecret, fileNameOf, holdsSecret, moveEdge, secretValues, yamlOf, type Edge } from '@/lib/flowCapture/flow'
+import { asSecret, editChecks, fileNameOf, holdsSecret, moveEdge, secretValues, yamlOf, type Edge, type EditCheck } from '@/lib/flowCapture/flow'
 import { askedReady, type CaptureEvent, type CaptureState, type Review } from '@/lib/flowCapture/machine'
 import { Accordion, AccordionContent, AccordionItem, AccordionTrigger } from '@/components/ui/accordion'
 import { Checkbox } from '@/components/ui/checkbox'
@@ -779,7 +779,7 @@ export function EditScreen({ state, dispatch, flow, renameCheck, onVerify, onBac
   // Which moment the picture shows for a tap (1b-3c): where it lands, or the screen it left. Choosing another step goes
   // back to where it lands — no mode to leave.
   const [view, setView] = useState<'at' | 'after'>('at')
-  const [shown, setShown] = useState<Selector | null>(null)
+  const [shown, setShown] = useState<Shown | null>(null)
   const select = (i: number) => {
     if (i === selected) return
     setSelected(i)
@@ -787,6 +787,28 @@ export function EditScreen({ state, dispatch, flow, renameCheck, onVerify, onBac
     setShown(null)
   }
   const after = expectable(steps[selected], state.after[selected])
+  // A press outside the pictures and the chips ends the showing, as one outside the offer takes it away. A chip is left
+  // out: pressing the shown one again hides it, and a press that hid it first would have the click show it again.
+  const pictures = useRef<HTMLDivElement>(null)
+  useEffect(() => {
+    if (!shown) return
+    const away = (ev: PointerEvent) => {
+      const at = ev.target as Element
+      if (pictures.current?.contains(at) || at.closest?.('[data-show-chip]')) return
+      setShown(null)
+    }
+    document.addEventListener('pointerdown', away)
+    return () => document.removeEventListener('pointerdown', away)
+  }, [shown])
+  // A chip shows its element on one of the two pictures; pressed again, it hides it.
+  const showOn = (where: 'at' | 'after', sel: Shown) => {
+    setShowYaml(false)
+    if (view === where && sameSelector(sel, shown)) { setShown(null); return }
+    setView(where)
+    setShown(sel)
+  }
+  // What a chip shows on the screen the tap was made on (a gone check), where that screen's tree lines up with it.
+  const atLit = shown ? shownOn(steps[selected]?.tree, steps[selected]?.interfaceTurn, shown) : undefined
   // The control pressed is gone after an add or a removal: focus goes to what took its place on the chosen row — the
   // chip just added, or + Add — never to the page.
   const focusOnRow = (target: 'last-chip' | 'add') => requestAnimationFrame(() => {
@@ -799,6 +821,14 @@ export function EditScreen({ state, dispatch, flow, renameCheck, onVerify, onBac
   const secrets = secretValues(state)
   const listRef = useRef<HTMLOListElement>(null)
   const yaml = flow ? safeYaml(flow) : ''
+
+  // A check taken out goes from the row: focus goes to the one that took its place, or the last, or Restore (#1148).
+  const focusCheck = (position: number) => requestAnimationFrame(() => {
+    const row = listRef.current?.querySelector<HTMLElement>('li[data-chosen]')
+    const removes = row?.querySelectorAll<HTMLButtonElement>('[data-check-remove]')
+    const to = removes?.length ? removes[Math.min(position, removes.length - 1)] : row?.querySelector<HTMLButtonElement>('[data-restore-checks]')
+    to?.focus()
+  })
 
   const remove = (i: number, position: number) => {
     dispatch({ type: 'remove-step', index: i })
@@ -822,7 +852,7 @@ export function EditScreen({ state, dispatch, flow, renameCheck, onVerify, onBac
               // Tabs to the picture's left edge rather than centred: a picture's width follows the device and its turn, so
               // a centred switch sits nowhere in particular. Every step has them, After off where there is nothing after,
               // so the picture keeps one size from step to step (`--picture-tap`, the room the tabs and hint take).
-              <Tabs value={after ? view : 'at'} onValueChange={(v) => { setView(v as 'at' | 'after'); if (v === 'at') setShown(null) }}
+              <Tabs ref={pictures} value={after ? view : 'at'} onValueChange={(v) => { setView(v as 'at' | 'after'); setShown(null) }}
                 className="flex max-h-full flex-col items-start gap-4 [--picture-tap:calc(var(--picture-max,60vh)-5rem)]">
                 <TabsList variant="line" aria-label={copy.momentLabel}>
                   <TabsTrigger value="at">{copy.atThisTap}</TabsTrigger>
@@ -832,15 +862,19 @@ export function EditScreen({ state, dispatch, flow, renameCheck, onVerify, onBac
                     empty panel would take a gap and push the picture down when the tab changes. */}
                 <TabsContent value="at" className="mt-0 space-y-2">
                   {state.screenshots[selected]
-                    ? <StepPicture src={state.screenshots[selected]!} step={steps[selected]!} />
+                    ? <StepPicture src={state.screenshots[selected]!} step={steps[selected]!} lit={view === 'at' ? atLit : undefined} />
                     : <div aria-hidden className="aspect-[9/19] h-full max-h-[var(--picture-tap)] rounded-lg border bg-muted" />}
-                  {after && <p className="text-xs text-muted-foreground">{copy.atHint}</p>}
+                  {view === 'at' && shown && atLit?.length === 0
+                    // A turned app's tree may hold it, but not where the picture shows it (CodeRabbit on #1437).
+                    ? <p className="text-xs text-muted-foreground">{turned(steps[selected]?.interfaceTurn) ? copy.shownTurned : copy.shownNotFound}</p>
+                    : after && <p className="text-xs text-muted-foreground">{copy.atHint}</p>}
                 </TabsContent>
                 {after && (
                   <TabsContent value="after" className="mt-0">
                     <AfterPicture step={selected + 1} after={after} before={steps[selected]?.tree} secrets={secrets} shown={shown}
                       expected={state.expected[selected] ?? []}
-                      onAdd={(selector) => { dispatch({ type: 'add-expected', index: selected, selector }); setShown(selector); focusOnRow('last-chip') }} />
+                      onAdd={(selector) => { dispatch({ type: 'add-expected', index: selected, selector }); setShown(selector); focusOnRow('last-chip') }}
+                      onUnshow={() => setShown(null)} />
                   </TabsContent>
                 )}
               </Tabs>
@@ -854,9 +888,15 @@ export function EditScreen({ state, dispatch, flow, renameCheck, onVerify, onBac
                 typedText={madeSecret(s, state.made[i]).step?.type === 'inputText'} made={state.made[i] !== undefined} selected={selected === i}
                 onSelect={() => select(i)} onRemove={() => remove(i, position)}
                 onPutBack={s.skipped === 'no-response' && state.reviewed ? () => dispatch({ type: 'put-back', step: state.steps.indexOf(s.raw) }) : undefined}
-                expected={state.expected[i] ?? []} leftOut={(sel) => holdsSecret(sel, secrets)} canExpect={selected === i && after !== null} shown={view === 'after' ? shown : null}
-                onAddExpected={() => { setShowYaml(false); setView('after'); setShown(null) }} onShowExpected={(sel) => { setShowYaml(false); setView('after'); setShown(sel) }}
+                expected={state.expected[i] ?? []} leftOut={(sel) => holdsSecret(sel, secrets)} canExpect={selected === i && after !== null} shown={shown} view={view}
+                onAddExpected={() => { setShowYaml(false); setView('after'); setShown(null) }} onShowExpected={(sel) => showOn('after', sel)}
                 onRemoveExpected={(n) => { dispatch({ type: 'remove-expected', index: i, n }); setShown(null); focusOnRow('add') }}
+                {...(() => { const c = editChecks(state, i); return { checks: c.checks, checksDropped: c.dropped, checksWatched: c.watched } })()}
+                // A gone check was on the screen before the tap, not after it.
+                onShowCheck={(anchor, kind) => showOn(kind === 'gone' ? 'at' : 'after', checkSelector(anchor))}
+                onRemoveCheck={(c, n) => { dispatch({ type: 'drop-check', index: i, kind: c.kind, anchor: c.anchor }); setShown(null); focusCheck(n) }}
+                onRestoreChecks={() => { dispatch({ type: 'restore-checks', index: i }); focusCheck(0) }}
+                onToggleNumbers={(c) => dispatch({ type: 'toggle-numbers', index: i, anchor: c.anchor })}
                 renamedTo={secretBase(madeSecret(s, state.made[i])) !== null ? state.renamed[secretBase(madeSecret(s, state.made[i]))!] : undefined}
                 onRename={(from, to) => dispatch({ type: 'rename-secret', from, to })} renameCheck={renameCheck}
                 onMakeSecret={() => dispatch({ type: 'make-secret', index: i })} onKeepAsText={() => dispatch({ type: 'keep-as-text', index: i })} />
@@ -890,7 +930,8 @@ const secretBase = (step: CapturedRow): string | null => (step.step?.type === 'i
 
 function EditRow({
   index, step, typedText, made, selected, onSelect, onRemove, onPutBack, renamedTo, onRename, renameCheck, onMakeSecret, onKeepAsText,
-  expected, leftOut, canExpect, shown, onAddExpected, onShowExpected, onRemoveExpected,
+  expected, leftOut, canExpect, shown, view, onAddExpected, onShowExpected, onRemoveExpected,
+  checks, checksDropped, checksWatched, onShowCheck, onRemoveCheck, onRestoreChecks, onToggleNumbers,
 }: {
   index: number
   step: CapturedRow
@@ -907,11 +948,23 @@ function EditRow({
   /** What the person expects this tap to bring (1b-3c), shown on the selected tap only; the rest say how many. */
   expected: Selector[]
   canExpect: boolean
-  shown: Selector | null
+  /** What a chip shows, and on which picture: a chip is pressed while its element is shown there. */
+  shown: Shown | null
+  view: 'at' | 'after'
   onAddExpected: () => void
   leftOut: (selector: Selector) => boolean
   onShowExpected: (selector: Selector) => void
   onRemoveExpected: (n: number) => void
+  /** The checks tapflow added from what this tap changed in Match (#1148), in the same row as what is expected. */
+  checks: EditCheck[]
+  checksDropped: number
+  /** False where Match could not read the screen after the tap: Verify adds its checks. */
+  checksWatched: boolean
+  onShowCheck: (anchor: EditCheck['anchor'], kind: EditCheck['kind']) => void
+  onRemoveCheck: (check: EditCheck, position: number) => void
+  onRestoreChecks: () => void
+  /** An appear check's numbers ignored, or matched exactly again (#1148 B1). */
+  onToggleNumbers: (check: EditCheck) => void
   renamedTo: string | undefined
   onRename: (from: string, to: string) => void
   renameCheck: RenameCheck
@@ -980,18 +1033,101 @@ function EditRow({
       {reasons.map((r, i) => <p key={i} className="pb-1 pt-2 text-xs text-muted-foreground">{r}</p>)}
       {canExpect && (
         <div className="relative z-10 mt-2 flex flex-wrap items-center gap-1.5 border-t pt-2">
-          <span className="mr-1 text-xs text-muted-foreground">{copy.expected}</span>
+          <span className="mr-1 inline-flex items-center gap-1 text-xs text-muted-foreground">
+            {copy.expected}
+            {/* What the blue chips are, in a tooltip rather than on the card: knowing it is not needed to use them (#1148). */}
+            {(checks.length > 0 || checksDropped > 0 || !checksWatched) && (
+              <TooltipProvider delayDuration={300}>
+                <Tooltip>
+                  <TooltipTrigger asChild>
+                    <button type="button" className="focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring grid size-4 place-items-center rounded-full hover:text-foreground" aria-label={checksWatched ? copy.checksAbout : copy.checksUnwatched}>
+                      <Info aria-hidden className="size-3.5" />
+                    </button>
+                  </TooltipTrigger>
+                  <TooltipContent className="max-w-64">{checksWatched ? copy.checksAbout : copy.checksUnwatched}</TooltipContent>
+                </Tooltip>
+              </TooltipProvider>
+            )}
+          </span>
           {expected.map((sel, n) => (
             // Kept in the list, struck out, rather than hidden: Keep as text brings it back, and removal is by its place.
-            <span key={JSON.stringify(sel)} className={cn('inline-flex h-6 items-center rounded-full border border-transparent bg-secondary text-xs text-secondary-foreground', sameSelector(sel, shown) && 'border-blue-500', leftOut(sel) && 'text-muted-foreground line-through')}>
-              <button type="button" data-expected-chip className="h-full rounded-l-full pl-2 pr-1" aria-label={leftOut(sel) ? copy.expectedLeftOutLabel(sel.label ?? sel.id ?? '') : copy.showExpected(sel.label ?? sel.id ?? '')} onClick={() => onShowExpected(sel)}>
+            <span key={JSON.stringify(sel)} className={cn('inline-flex h-6 items-center rounded-full border border-transparent bg-secondary text-xs text-secondary-foreground', view === 'after' && sameSelector(sel, shown) && PRESSED, leftOut(sel) && 'text-muted-foreground line-through')}>
+              <button type="button" data-expected-chip data-show-chip className="focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring h-full rounded-l-full pl-2 pr-1" aria-pressed={view === 'after' && sameSelector(sel, shown)} aria-label={leftOut(sel) ? copy.expectedLeftOutLabel(sel.label ?? sel.id ?? '') : copy.showExpected(sel.label ?? sel.id ?? '')} onClick={() => onShowExpected(sel)}>
                 {copy.expectedChip(sel.label ?? sel.id ?? '')}
               </button>
-              <button type="button" className="grid size-5 place-items-center rounded-full text-muted-foreground hover:bg-foreground/10" aria-label={copy.removeExpected(sel.label ?? sel.id ?? '')} onClick={() => onRemoveExpected(n)}>×</button>
+              <button type="button" className="focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring grid size-5 place-items-center rounded-full text-muted-foreground hover:bg-foreground/10" aria-label={copy.removeExpected(sel.label ?? sel.id ?? '')} onClick={() => onRemoveExpected(n)}>×</button>
             </span>
           ))}
-          <button type="button" data-add-expected className="h-6 rounded-full border border-dashed px-2 text-xs text-muted-foreground hover:text-foreground" aria-label={copy.addExpectedLabel} onClick={onAddExpected}>{copy.addExpected}</button>
+          {/* tapflow's in the machine blue of the touch marks (`lib/touchMarks/draw.ts`), as a person's are grey: who added it
+              is the one difference a person acts on. A gone one is an outline, as nothing is there. */}
+          {checks.map((c, n) => {
+            const label = copy.checkName({ ...c.anchor, ignoreNumbers: c.loose })
+            // An element with an id is shown by the id alone, so a tap that changes its text leaves a gone check and an
+            // appear check with the same selector: which picture is showing tells them apart.
+            const pressed = view === (c.kind === 'gone' ? 'at' : 'after') && sameSelector(checkSelector(c.anchor), shown)
+            return (
+              <span key={`${c.kind}:${JSON.stringify(c.anchor)}`}
+                className={cn('inline-flex h-6 items-center rounded-full border text-xs text-machine-foreground',
+                  c.kind === 'appear' ? 'border-transparent bg-machine' : 'border-machine-solid bg-background',
+                  pressed && PRESSED)}>
+                {/* A gone one was on the screen before the tap: it is shown there (bundle ③). */}
+                {(() => {
+                  const show = (children: React.ReactNode) => (
+                    <button type="button" className="focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring inline-flex h-full items-center gap-1 rounded-l-full pl-2 pr-1"
+                      data-show-chip aria-pressed={pressed} aria-label={c.kind === 'gone' ? copy.showGoneCheck(label) : copy.showCheck(label)} onClick={() => onShowCheck(c.anchor, c.kind)}>
+                      <Sparkles aria-hidden className="size-[13px] shrink-0 text-machine-solid" />{children}
+                    </button>
+                  )
+                  const text = c.anchor.text
+                  if (c.kind !== 'appear' || text === undefined || !/\d/.test(text)) return show(copy.checkChip(c.kind, label))
+                  // The numbers are the control (#1148 B1): each one toggles all of them, as the file's key covers every
+                  // number in the text. The show button keeps the words before the first; the rest of the text sits
+                  // beside the numbers, since a button cannot hold another.
+                  const [head, ...rest] = splitNumbers(text)
+                  return (
+                    <TooltipProvider>
+                    <span className="group/nums inline-flex h-full items-center">
+                      {show(<span className="whitespace-pre">{`“${head}`}</span>)}
+                      {rest.map((part, k) => (k % 2 === 0
+                        ? (
+                          <Tooltip key={k}>
+                            <TooltipTrigger asChild>
+                              {/* One name whatever its state, which aria-pressed says; one tab stop per check, as every
+                                  number toggles the same key (review of #1148 B1). */}
+                              <button type="button" data-check-numbers aria-pressed={c.loose === true}
+                                aria-label={copy.ignoreNumbers(c.anchor.text!)} {...(k > 0 ? { tabIndex: -1, 'aria-hidden': true } : {})}
+                                className={cn('focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring inline-flex h-5 min-w-4 items-center justify-center rounded-md px-0.5 font-medium',
+                                  'group-has-[[data-check-numbers]:hover]/nums:ring-1 group-has-[[data-check-numbers]:hover]/nums:ring-machine-solid',
+                                  c.loose ? 'bg-machine-solid text-background' : 'underline decoration-dotted underline-offset-2')}
+                                onClick={() => onToggleNumbers(c)}>
+                                {c.loose ? '#' : part}
+                              </button>
+                            </TooltipTrigger>
+                            <TooltipContent className="max-w-64">{c.loose ? copy.numbersIgnoredTip(c.anchor.text!) : copy.ignoreNumbersTip}</TooltipContent>
+                          </Tooltip>
+                        )
+                        : <span key={k} aria-hidden className="whitespace-pre">{part}</span>))}
+                      {/* The states after the text ("on", "selected"); "any number" is what the # already says. */}
+                      <span aria-hidden className="whitespace-pre pr-1">{copy.checkName(c.anchor).slice(`“${text}`.length)}</span>
+                    </span>
+                    </TooltipProvider>
+                  )
+                })()}
+                <button type="button" data-check-remove className="focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring grid size-5 place-items-center rounded-full text-muted-foreground hover:bg-foreground/10" aria-label={copy.removeCheck(c.kind, label)} onClick={() => onRemoveCheck(c, n)}>×</button>
+              </span>
+            )
+          })}
+          <button type="button" data-add-expected className="focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring h-6 rounded-full border border-dashed px-2 text-xs text-muted-foreground hover:text-foreground" aria-label={copy.addExpectedLabel} onClick={onAddExpected}>{copy.addExpected}</button>
+          {checksDropped > 0 && (
+            <button type="button" data-restore-checks className="focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring inline-flex h-6 items-center gap-1 rounded-full px-1.5 text-xs text-muted-foreground hover:text-foreground" aria-label={copy.restoreChecks(checksDropped)} title={copy.restoreChecks(checksDropped)} onClick={onRestoreChecks}>
+              <RotateCcw aria-hidden className="size-3" />{checksDropped}
+            </button>
+          )}
           {expected.some(leftOut) && <p className="basis-full text-xs text-muted-foreground">{copy.expectedLeftOut}</p>}
+          {/* Why a number is a button (#1148 B1): the person knows whether it changes from run to run, and nothing before
+              Verify can tell, since the recording keeps a picture of each screen but not its text. */}
+          {checks.some((c) => c.kind === 'appear' && c.anchor.text !== undefined && /\d/.test(c.anchor.text)) && <p className="basis-full text-xs text-muted-foreground">{copy.numbersHint}</p>}
+          {checksWatched && checks.length === 0 && !expected.some((sel) => !leftOut(sel)) && <p className="flex basis-full items-center gap-1.5 text-xs"><span aria-hidden className="size-1.5 shrink-0 rounded-full bg-warning-solid" />{copy.nothingChecked}</p>}
         </div>
       )}
       {(secretName || typed) && (
@@ -1058,7 +1194,13 @@ function SecretName({ from, current, onRename, renameCheck }: {
  */
 /** `fill`: drawn at the device's height, as the live device is beside it — a recorded picture (1b-3b) is 160 px wide,
  *  and at its own size it shrank the device to a thumbnail when Match's review showed one (P2c). */
-function StepPicture({ src, step, fill = false }: { src: string; step: CapturedStep; fill?: boolean }) {
+function StepPicture({ src, step, fill = false, lit }: {
+  src: string
+  step: CapturedStep
+  fill?: boolean
+  /** Elements of the step's own tree to show, as the screen after the tap shows a chip's (a gone check, bundle ③). */
+  lit?: UIElement[] | undefined
+}) {
   const mark = markOf(step.raw)
   // Filled by height only while the picture is upright: a turned one at a fixed height in a narrow column would be
   // squeezed, its width capped and its height not (CodeRabbit, #1171).
@@ -1071,9 +1213,58 @@ function StepPicture({ src, step, fill = false }: { src: string; step: CapturedS
     <div className={cn('relative max-h-full rounded-lg border', fill ? 'self-center' : 'self-start')}>
       <img src={src} alt={capturedStepLabel(step)} onLoad={(e) => setUpright(e.currentTarget.naturalHeight >= e.currentTarget.naturalWidth)}
         className={cn('block w-auto max-w-full rounded-md', filled ? 'h-[var(--picture-max,60vh)] bg-muted' : fill ? 'h-auto max-h-[var(--picture-max,60vh)]' : 'max-h-[var(--picture-tap,var(--picture-max,60vh))]')} />
+      {lit && <LitLayer elements={lit} />}
       {mark && <TouchMarksLayer tone="machine" still={mark} place={(x, y) => ({ left: x, top: y })} />}
     </div>
   )
+}
+
+/** Every ring on a picture — hover, focus, the picked element, the element a chip shows — is the focus ring's colour and
+ *  width (bundle ③, D2). Not blue: blue is what tapflow added, amber a difference Match found, red an error. The shown
+ *  element is set apart by the dim around it, not by a thicker ring.
+ *
+ *  An outline, not Tailwind's `ring`: on a picture the gap between element and ring must stay empty, and `ring` paints its
+ *  offset with a colour over a solid ring beneath it, so a transparent offset turns into a thick solid ring instead. */
+const RING = 'outline outline-2 outline-ring outline-offset-2'
+const HOVER = 'hover:outline hover:outline-2 hover:outline-ring hover:outline-offset-2'
+const FOCUS = 'focus-visible:outline focus-visible:outline-2 focus-visible:outline-ring focus-visible:outline-offset-2'
+
+/** What a chip shows on a picture: the rest of the screen dimmed, clipped to it, and each element's ring on a layer above
+ *  that is not clipped, so an element at the screen's edge keeps its whole ring. The element need not be one a person can
+ *  pick: a check can name a large area with no label (a zoom surface). */
+function LitLayer({ elements }: { elements: readonly UIElement[] }) {
+  const mask = `lit-${useId().replace(/[^a-zA-Z0-9_-]/g, '')}`
+  if (elements.length === 0) return null
+  const place = (e: UIElement) => ({ left: `${e.frame.x * 100}%`, top: `${e.frame.y * 100}%`, width: `${e.frame.width * 100}%`, height: `${e.frame.height * 100}%` })
+  return (
+    <>
+      {/* One dim with the elements masked out, not a shadow per element: with two matches, each shadow covered the other.
+          A mask rather than holes in one path: two holes that overlap (a button and its text, one frame) fill again under
+          either fill rule (CodeRabbit on #1437). */}
+      <svg aria-hidden data-lit-dim viewBox="0 0 1 1" preserveAspectRatio="none" className="pointer-events-none absolute inset-0 h-full w-full overflow-hidden rounded-[inherit]">
+        <mask id={mask} maskUnits="userSpaceOnUse" x="0" y="0" width="1" height="1">
+          <rect width="1" height="1" fill="white" />
+          {elements.map(({ frame: f }, i) => <rect key={i} data-lit-hole x={f.x} y={f.y} width={f.width} height={f.height} fill="black" />)}
+        </mask>
+        <rect width="1" height="1" mask={`url(#${mask})`} style={{ fill: 'hsl(var(--background) / 0.55)' }} />
+      </svg>
+      <div aria-hidden data-lit-rings className="pointer-events-none absolute inset-0 z-10">
+        {elements.map((e, i) => <div key={i} data-lit className={cn('absolute rounded-sm', RING)} style={place(e)} />)}
+      </div>
+    </>
+  )
+}
+/** A chip whose element is shown: pressed, in the system's ring. */
+const PRESSED = 'ring-2 ring-ring ring-offset-2 ring-offset-background'
+
+/** The elements of `tree` a chip names, with the state a check requires; none where the tree is a turned app's, which is
+ *  not the picture's. */
+const turned = (turn: number | undefined): boolean => turn !== undefined && turn !== 0
+
+function shownOn(tree: readonly UIElement[] | undefined, turn: number | undefined, shown: Shown): UIElement[] {
+  if (!tree || turned(turn)) return []
+  return matchSelector([...tree], shown).filter((e) => (shown.checked === undefined || (e.checked === true) === shown.checked)
+    && (shown.selected === undefined || (e.selected === true) === shown.selected))
 }
 
 /** The screen a tap left, where a person can pick what it should bring when its tree lines up with the picture: upright
@@ -1087,6 +1278,17 @@ const byPosition = (step: CapturedStep): boolean =>
   (step.step?.type === 'tapOn' || step.step?.type === 'longPressOn') && step.step.selector.index !== undefined
 
 const sameSelector = (a: Selector, b: Selector | null): boolean => b !== null && JSON.stringify(a) === JSON.stringify(b)
+
+/** What a chip shows on the screen the tap left: a selector, and for a check the state it requires, which a selector
+ *  cannot say — a switch that must be on is not its twin that is off (CodeRabbit on #1419). */
+type Shown = Selector & { checked?: boolean; selected?: boolean }
+
+/** How a check's element is found on the screen the tap left, to show it there: by its id, or its whole label. */
+const checkSelector = (a: EditCheck['anchor']): Shown => ({
+  ...(a.id !== undefined ? { id: a.id } : { label: a.text ?? '', exact: true as const, ...(a.role !== undefined ? { role: a.role } : {}) }),
+  ...(a.checked !== undefined ? { checked: a.checked } : {}),
+  ...(a.selected !== undefined ? { selected: a.selected } : {}),
+})
 
 /** What can be picked: named, on the screen, and smaller than half of it (a container is not what a person means). */
 function pickable(tree: readonly UIElement[]): Array<{ e: UIElement; i: number }> {
@@ -1102,23 +1304,39 @@ function pickable(tree: readonly UIElement[]): Array<{ e: UIElement; i: number }
  * The screen a tap left, with what is on it laid over as buttons: clicking one offers it as what the tap should bring,
  * or says why not (1b-3c). An element `shown` is drawn alone, the rest dimmed.
  */
-function AfterPicture({ step, after, before, secrets, shown, expected, onAdd }: {
+function AfterPicture({ step, after, before, secrets, shown, expected, onAdd, onUnshow }: {
   step: number
   after: AfterTouch
   before: UIElement[] | undefined
   secrets: string[]
-  shown: Selector | null
+  shown: Shown | null
   expected: Selector[]
   onAdd: (selector: Selector) => void
+  /** Focus reached an element other than the one shown: the screen is for picking again, not dimmed under it. */
+  onUnshow: () => void
 }) {
   const [picked, setPicked] = useState<number | null>(null)
   const hintId = useId()
   const pct = (n: number) => `${n * 100}%`
-  const lit = shown ? new Set(matchSelector(after.tree, shown)) : null
+  const lit = shown ? shownOn(after.tree, after.interfaceTurn, shown) : null
   const element = picked !== null ? after.tree[picked] : undefined
   const verdict = element ? expectedFor(element, { secrets, ...(before ? { before } : {}) }) : null
   const already = verdict && 'selector' in verdict && expected.some((s) => sameSelector(s, verdict.selector))
   const root = useRef<HTMLDivElement>(null)
+  // One thing on the picture at a time: a chip showing its element takes the offer away, as picking ends the showing.
+  // Adjusted while rendering, not in an effect, so the offer never paints beside the newly shown element.
+  const [seen, setSeen] = useState(shown)
+  if (seen !== shown) {
+    setSeen(shown)
+    if (shown) setPicked(null)
+  }
+  // A press outside the picture and its offer takes the offer away, as Escape does.
+  useEffect(() => {
+    if (picked === null) return
+    const away = (ev: PointerEvent) => { if (!root.current?.contains(ev.target as Node)) setPicked(null) }
+    document.addEventListener('pointerdown', away)
+    return () => document.removeEventListener('pointerdown', away)
+  }, [picked])
   // Escape takes the offer away and leaves focus on the element it was about, never on the page.
   const dismiss = () => {
     root.current?.querySelector<HTMLButtonElement>(`[data-pick="${picked}"]`)?.focus()
@@ -1127,17 +1345,22 @@ function AfterPicture({ step, after, before, secrets, shown, expected, onAdd }: 
   return (
     <div ref={root} className="relative self-start" data-escape-local={picked !== null ? '' : undefined}
       onKeyDown={(ev) => { if (ev.key === 'Escape' && picked !== null) dismiss() }}>
-      <div className="relative overflow-hidden rounded-lg border">
-        <img src={after.screenshot} alt={copy.afterAlt(step)} className="block max-h-[var(--picture-tap,var(--picture-max,60vh))] w-auto max-w-full" />
+      {/* Not clipped, as the picture at the tap is not: a ring at the screen's edge is drawn past it. LitLayer clips the dim. */}
+      <div className="relative rounded-lg border">
+        <img src={after.screenshot} alt={copy.afterAlt(step)} className="block max-h-[var(--picture-tap,var(--picture-max,60vh))] w-auto max-w-full rounded-md" />
         {pickable(after.tree).map(({ e, i }) => (
           <button key={i} type="button" data-pick={i} aria-label={copy.pickElement(e.label)} aria-describedby={hintId}
-            className={cn('absolute rounded-sm hover:bg-blue-500/10 hover:outline hover:outline-2 hover:outline-blue-500 focus-visible:outline focus-visible:outline-2 focus-visible:outline-blue-500',
-              picked === i && 'outline outline-2 outline-blue-500', lit?.has(e) && 'z-10 outline outline-2 outline-offset-2 outline-blue-500 shadow-[0_0_0_9999px_rgba(255,255,255,0.55)]')}
+            // No hover ring while an element is shown: it would be a second ring, dimmed, beside the shown one.
+            className={cn('absolute rounded-sm', !lit?.length && HOVER, FOCUS, picked === i && RING)}
             style={{ left: pct(e.frame.x), top: pct(e.frame.y), width: pct(e.frame.width), height: pct(e.frame.height) }}
-            onClick={() => setPicked(i)} />
+            // Tab moved through the dimmed elements with the shown one still lit, its ring passing under the dim.
+            onFocus={() => { if (lit && !lit.includes(e)) onUnshow() }}
+            onClick={() => { setPicked(i); if (lit) onUnshow() }} />
         ))}
+        {lit && <LitLayer elements={lit} />}
       </div>
       <p id={hintId} className="mt-2 text-xs text-muted-foreground">{copy.afterLead(step)} {copy.afterHint}</p>
+      {lit?.length === 0 && <p className="mt-1 text-xs text-muted-foreground">{copy.shownNotFound}</p>}
       {element && verdict && (
         <div role="group" aria-label={copy.expectTitle(element.label)} className="absolute left-1 z-20 w-80 max-w-[calc(100%-0.5rem)] rounded-lg border bg-popover p-3 text-popover-foreground shadow-lg"
           style={{ top: pct(Math.min(element.frame.y + element.frame.height, 0.8)) }}>
@@ -1184,12 +1407,15 @@ function YamlField({ yaml, fill = false, contentRef }: { yaml: string; fill?: bo
 
 // ── Verify ────────────────────────────────────────────────────────────────────────────────────────────────────────
 
-export function VerifyScreen({ state, tap, touch, total, onExport, onBack, primaryRef }: {
+export function VerifyScreen({ state, tap, touch, total, written, onExport, onBack, primaryRef }: {
   state: CaptureState
   tap: CaptureTap
   touch: MachineTouch | null
   /** The flow's steps, which the run counts through; known before its result is. */
   total: number
+  /** What the file checks after each step, by the run's steps (#1148): what Verify and Match both saw, less what the
+   *  person took out. Said instead of what Verify saw alone, which the file may not hold. */
+  written?: Array<StepExpect | undefined>
   onExport: () => void
   onBack: () => void
   primaryRef: RefObject<HTMLButtonElement | null>
@@ -1213,7 +1439,7 @@ export function VerifyScreen({ state, tap, touch, total, onExport, onBack, prima
             ? <SteadyCount text={copy.verifying(Math.min(verify.done + 1, total), total)} widest={copy.verifying(total, total)} />
             : verify?.status === 'passed' ? copy.passed : result ? `${copy.failed} ${result.failureMessage ?? ''}` : '')}
         </p>
-        <VerifyTrace verify={verify} />
+        <VerifyTrace verify={verify} written={written} />
       </div>
     </div>
       {/* The same footer as every step, at the bottom of the dialog: buttons that move between steps do not move. */}
@@ -1239,7 +1465,7 @@ export function VerifyScreen({ state, tap, touch, total, onExport, onBack, prima
  * The verification as a trace, as MCP's Agent activity shows a run (`TraceStep`): each step as it starts and ends while
  * the run goes, then every step of the result, the one that failed open onto why and on what to select instead.
  */
-function VerifyTrace({ verify }: { verify: CaptureState['verify'] }) {
+function VerifyTrace({ verify, written }: { verify: CaptureState['verify']; written?: Array<StepExpect | undefined> }) {
   const [toggled, setToggled] = useState<Record<number, boolean>>({})
   const id = useId()
   // Follows the step running, as Agent activity does: a long flow ran below the dialog's fold and had to be scrolled to.
@@ -1261,8 +1487,11 @@ function VerifyTrace({ verify }: { verify: CaptureState['verify'] }) {
         const unchecked = s.reach === 'unchecked'
         const unchanged = s.status === 'passed' && s.observed === null
         const opens = Boolean((s.status === 'failed' && (s.message || s.suggestions?.length)) || unchecked || unchanged)
-        const effect = s.observed ? effectLine(s.observed) : null
-        const why = opens || effect !== null
+        const checks = written ? written[s.index] : s.observed ?? undefined
+        const effect = checks ? effectLine(checks) : null
+        // It changed the screen, and the file checks none of it: Match did not agree, or the person took them out.
+        const notChecked = written !== undefined && !checks && Boolean(s.observed)
+        const why = opens || effect !== null || notChecked
         const open = toggled[s.index] ?? opens
         return (
           <li key={s.index}>
@@ -1278,6 +1507,7 @@ function VerifyTrace({ verify }: { verify: CaptureState['verify'] }) {
                   {unchecked && <p className="text-muted-foreground">{copy.uncheckedTouch(s.reachNote)}</p>}
                   {unchanged && <p className="text-muted-foreground">{copy.touchChangedNothing}</p>}
                   {effect && <p className="text-muted-foreground">{copy.touchEffect(effect)}</p>}
+                  {notChecked && <p className="text-muted-foreground">{copy.touchNotChecked}</p>}
                   {s.status === 'failed' && s.suggestions && s.suggestions.length > 0 && (
                     <>
                       <p className="text-muted-foreground">{copy.suggestionsHeading}</p>

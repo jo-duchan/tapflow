@@ -12,6 +12,7 @@ import type {
   InputPinchStart, InputTouchStart, PointSpace,
 } from '@tapflowio/protocol'
 import { appliedKeys, compactLaunchOptions, launchOptionsProblem } from '@tapflowio/protocol/launch'
+import { isKeyName, type KeyName } from '@tapflowio/protocol/keys'
 import fs from 'fs'
 import path from 'path'
 import { tmpdir } from 'os'
@@ -26,6 +27,7 @@ import {
 } from '@tapflowio/agent-core'
 import {
   createResourceSampler,
+  RESOURCE_REPORT_INTERVAL_MS,
   registerStreamWs,
   disableNagle,
   createKeyframeAwareSender,
@@ -181,7 +183,44 @@ const BODY_TURN_SETTLE_MS = 2_000
 const KEY_SHIFT_LEFT = '59'
 const KEY_SPACE = '62'
 const KEY_CTRL_LEFT = '113'
-const KEY_A = '29'
+const KEY_ALT_LEFT = '57'
+
+/** Every key on protocol's `KEY_NAMES` that an Android key code presses (`KeyEvent.KEYCODE_*`). Caps Lock and Lang1
+ *  switch the keyboard's language instead, and Lang2 (Hanja) has none: those answer otherwise. */
+const ANDROID_KEYCODES: Readonly<Partial<Record<KeyName, string>>> = {
+  ...Object.fromEntries(Array.from({ length: 26 }, (_, i) => [`Key${String.fromCharCode(65 + i)}`, String(29 + i)])),
+  ...Object.fromEntries(Array.from({ length: 10 }, (_, i) => [`Digit${i}`, String(7 + i)])),
+  Enter: '66', Escape: '111', Backspace: '67', Tab: '61', Space: '62',
+  Minus: '69', Equal: '70', BracketLeft: '71', BracketRight: '72', Backslash: '73', Semicolon: '74', Quote: '75',
+  Backquote: '68', Comma: '55', Period: '56', Slash: '76',
+  F1: '131', F2: '132', F3: '133', F4: '134', F5: '135', F6: '136',
+  F7: '137', F8: '138', F9: '139', F10: '140', F11: '141', F12: '142',
+  Delete: '112', Home: '122', End: '123', PageUp: '92', PageDown: '93',
+  ArrowRight: '22', ArrowLeft: '21', ArrowDown: '20', ArrowUp: '19',
+  NumpadDivide: '154', NumpadMultiply: '155', NumpadSubtract: '156', NumpadAdd: '157', NumpadEnter: '160',
+  ...Object.fromEntries(Array.from({ length: 10 }, (_, i) => [`Numpad${i}`, String(144 + i)])),
+  NumpadDecimal: '158',
+  ControlLeft: '113', ShiftLeft: '59', AltLeft: '57', MetaLeft: '117',
+  ControlRight: '114', ShiftRight: '60', AltRight: '58', MetaRight: '118',
+}
+/** The punctuation keys, as typed and with Shift. */
+const PUNCTUATION: Readonly<Record<string, [string, string]>> = {
+  Minus: ['-', '_'], Equal: ['=', '+'], BracketLeft: ['[', '{'], BracketRight: [']', '}'], Backslash: ['\\', '|'],
+  Semicolon: [';', ':'], Quote: ["'", '"'], Comma: [',', '<'], Period: ['.', '>'], Slash: ['/', '?'], Backquote: ['`', '~'],
+}
+/** A key that types a character: typed as one, and held with a chord as its key code. The keypad's digits and point
+ *  are among them: Android's Num Lock is off, so their key codes move the caret (Numpad7 is Home, measured on API 34)
+ *  where a Mac and iOS type the digit. */
+const isCharacterKey = (code: string): boolean =>
+  /^(Key[A-Z]|Digit[0-9]|Numpad[0-9]|NumpadDecimal)$/.test(code) || Object.hasOwn(PUNCTUATION, code)
+/** The keys that pressed with Meta dropped before #1126 (Cmd+Enter is the bare Enter that submits a field), and still
+ *  do. A key mapped since holds Meta as Ctrl, so a combination is pressed as asked or refused, never sent short. */
+const META_DROPPED: ReadonlySet<string> = new Set([
+  'Backspace', 'Enter', 'Tab', 'Space', 'Escape', 'Delete',
+  'F1', 'F2', 'F3', 'F4', 'F5', 'F6', 'F7', 'F8', 'F9', 'F10', 'F11', 'F12',
+])
+/** Keys Shift does not change, pressed bare where the device cannot hold Shift (below Android 13). */
+const SHIFT_KEEPS_MEANING: ReadonlySet<string> = new Set(['Space', 'Enter', 'Backspace', 'Delete', 'Escape'])
 // A keyboard set up with more languages than this is not turned all the way round; the read comes back to where it
 // started well before then on the two- and three-language keyboards QA devices carry.
 const KEYBOARD_LANGUAGES_MAX = 8
@@ -706,7 +745,8 @@ export class AndroidAgent implements DeviceAgent, NetworkControlCapability {
             } catch { /* ignore malformed */ }
           })
           void this.reportResources()
-          this.resourcesTimer = setInterval(() => { void this.reportResources() }, 5000)
+          // periodic: resources
+          this.resourcesTimer = setInterval(() => { void this.reportResources() }, RESOURCE_REPORT_INTERVAL_MS)
           // Only a relay that said it takes `agent:devices`; see the same line in IOSAgent.
           if (Array.isArray(msg.features) && msg.features.includes('device-updates')) this.deviceWatcher.start(offered)
           // A relay from before #1214 logs every `capture:landed` as unknown: sent only to one that said it takes them.
@@ -886,6 +926,7 @@ export class AndroidAgent implements DeviceAgent, NetworkControlCapability {
       ? `relay disconnected (${describeRelayLoss(loss)}) — reconnecting in ${delay / 1000}s (attempt ${this._reconnectAttempt})`
       : `reconnecting in ${delay / 1000}s (attempt ${this._reconnectAttempt})`)
 
+    // periodic: relay-reconnect
     this._reconnectTimer = setTimeout(() => {
       this._reconnectTimer = null
       if (this._stopping || !this.relayUrl) return
@@ -1513,6 +1554,7 @@ export class AndroidAgent implements DeviceAgent, NetworkControlCapability {
    *  moved. See `SCREEN_WATCH_INTERVAL_MS` for why this is a poll rather than a one-shot read. */
   private watchScreen(state: DeviceState, serial: string, skin: SkinRotation, owns: () => boolean = () => true): void {
     if (state.screenWatch) clearInterval(state.screenWatch)
+    // periodic: android-screen-watch
     state.screenWatch = setInterval(() => {
       // A reconcile may still be running from a fold; skipping a tick is free, since the next one
       // is two seconds away and the fold's own reconcile is doing the same work.
@@ -1737,22 +1779,6 @@ export class AndroidAgent implements DeviceAgent, NetworkControlCapability {
   // device must not interleave — each would read the other's marker instead of the real
   // clipboard. Keyed by device, not session: several sessions (and MCP) can address one device.
   private readonly clipboardQueue = createKeyedSerialQueue()
-  // Device-scoped, not operation-scoped. Several sessions (and MCP) can address one emulator, so
-  // an operation that fails before parking anything may still be answering while ANOTHER holds a
-  // marker down. The viewer decides from this whether pressing the plain chord is safe, and that
-  // chord travels as `input:key` — outside this queue — so the answer has to describe the device
-  // rather than the caller. Mirrors the iOS agent.
-  private readonly parkedSentinels = new Map<string, number>()
-
-  private markSentinel(deviceId: string, delta: 1 | -1): void {
-    const n = (this.parkedSentinels.get(deviceId) ?? 0) + delta
-    if (n > 0) this.parkedSentinels.set(deviceId, n)
-    else this.parkedSentinels.delete(deviceId)
-  }
-
-  private sentinelParked(deviceId: string): boolean {
-    return (this.parkedSentinels.get(deviceId) ?? 0) > 0
-  }
 
   // Fire-and-forget a pointer call: gRPC methods are async (swallow rejection), scrcpy sync (no-op).
   private fire(r: void | Promise<void>): void {
@@ -1945,6 +1971,7 @@ export class AndroidAgent implements DeviceAgent, NetworkControlCapability {
     // Opt-in throughput baseline (TAPFLOW_STREAM_METRICS=1): logs fps/KB·s/drop every 5s, so the
     // Android source rate can be compared against the relay→browser drop logs and the iOS agent.
     const metrics = process.env.TAPFLOW_STREAM_METRICS === '1' ? createThroughputSampler() : null
+    // periodic: stream-metrics
     const metricsTimer = metrics
       ? setInterval(() => {
           const s = metrics.sample()
@@ -3793,25 +3820,36 @@ export class AndroidAgent implements DeviceAgent, NetworkControlCapability {
         const sessionId = msg.sessionId
         const state = this.deviceStates.get(sessionId!)
         const serial = state ? this.adb.getSerial(state.deviceId) : undefined
-        // Every caller of `fail` gave up before parking anything itself, but another operation
-        // on the same device may still hold a marker — and the chord the viewer would press in
-        // response does not go through the queue. So report the device, not the caller.
         const fail = (message: string, unsupported = false) =>
           this.sendMsg({
             type: 'clipboard:error', sessionId, requestId, message,
-            payload: {
-              unsupported,
-              sentinelParked: state ? this.sentinelParked(state.deviceId) : false,
-            } satisfies ClipboardErrorPayload,
+            payload: { unsupported } satisfies ClipboardErrorPayload,
           })
         // Distinguish the three ways this can be unavailable — they need different fixes.
         if (!state || !serial) { fail('No booted device'); break }
+        const pressKey = (kind: 'copy' | 'cut') =>
+          bounded(
+            this.adb.sendKeyEvent(serial, kind === 'cut' ? 'KEYCODE_CUT' : 'KEYCODE_COPY'),
+            ADB_KEYEVENT_TIMEOUT_MS, 'copy keyevent',
+          )
         if (!state.grpcClient) {
-          // `unsupported` means this backend has no clipboard channel at all, so it can never
-          // park a sentinel — which makes it the one error where the viewer may safely press
-          // the plain chord. Without that the shortcut would silently do nothing here, which
-          // is worse than the behaviour that predates this feature.
-          fail('Clipboard needs the emulator gRPC backend — this device pastes on-device only', true)
+          // `unsupported` means this backend has no clipboard channel at all. For a read that
+          // asked to press copy/cut, press it right here inside the per-device queue so the
+          // shortcut still works on-device without the viewer sending an unqueued `input:key`
+          // (#421). Writes stay on the viewer's `unsupported` paste fallback so headless callers
+          // (e.g. flow-runner) never paste stale device clipboard contents on error.
+          const unsupportedMsg = 'Clipboard needs the emulator gRPC backend — this device pastes on-device only'
+          const press = msg.type === 'clipboard:read'
+            ? ((msg.payload ?? {}) as { press?: 'copy' | 'cut' }).press
+            : undefined
+          if (press) {
+            void this.clipboardQueue(state.deviceId, async () => {
+              await pressKey(press).catch(() => {})
+              fail(unsupportedMsg, true)
+            })
+            break
+          }
+          fail(unsupportedMsg, true)
           break
         }
         const client = state.grpcClient
@@ -3844,14 +3882,20 @@ export class AndroidAgent implements DeviceAgent, NetworkControlCapability {
             // guessing wrong hands back the PREVIOUS clipboard with no error. The sentinel also
             // covers re-copying identical text, where a plain value-change watch never fires.
             // Read the original first. If we cannot, do NOT continue: parking a sentinel we are
-            // unable to undo would destroy whatever the user had on the device clipboard.
-            const raw = await client.getClipboard()
+            // unable to undo would destroy whatever the user had on the device clipboard. Press
+            // the plain chord right here — inside the per-device queue, so no concurrent
+            // operation can park a sentinel or restore over the copy (#421) — and report the
+            // read failure.
+            let raw: string
+            try {
+              raw = await client.getClipboard()
+            } catch (e) {
+              await pressKey(press).catch(() => {})
+              throw e
+            }
             const before = isSentinel(raw) ? '' : raw
             const sentinel = `${SENTINEL_PREFIX}${randomUUID()}`
             let copied: string | null = null
-            // Counted before the call: setClipboard only schedules, so a rejection can still
-            // leave the marker applied — everything from here to the restore counts as parked.
-            this.markSentinel(state.deviceId, 1)
             try {
               // Inside the try: setClipboard only schedules the change, so a rejection can
               // still leave it applied — the restore below has to run either way.
@@ -3864,9 +3908,7 @@ export class AndroidAgent implements DeviceAgent, NetworkControlCapability {
                 if (Date.now() >= applied) throw new PlatformError('The device clipboard did not respond')
                 await new Promise((r) => setTimeout(r, CLIPBOARD_POLL_MS))
               }
-              await bounded(
-                this.adb.sendKeyEvent(serial, press === 'cut' ? 'KEYCODE_CUT' : 'KEYCODE_COPY'),
-                ADB_KEYEVENT_TIMEOUT_MS, 'copy keyevent')
+              await pressKey(press)
               const deadline = Date.now() + CLIPBOARD_COPY_DEADLINE_MS
               do {
                 const now = await client.getClipboard()
@@ -3885,10 +3927,7 @@ export class AndroidAgent implements DeviceAgent, NetworkControlCapability {
               // after `finally` had restored, putting that window inside the round trip.
               respond({
                 type: 'clipboard:error', message: e instanceof Error ? e.message : String(e),
-                // setClipboard only schedules, so a rejection can still leave the marker applied.
-                payload: {
-                  unsupported: false, sentinelParked: this.sentinelParked(state.deviceId),
-                } satisfies ClipboardErrorPayload,
+                payload: { unsupported: false } satisfies ClipboardErrorPayload,
               })
             } finally {
               // Restore only if nothing was copied; otherwise this would clobber the capture.
@@ -3903,10 +3942,10 @@ export class AndroidAgent implements DeviceAgent, NetworkControlCapability {
                   await new Promise((r) => setTimeout(r, CLIPBOARD_POLL_MS))
                 }
               }
-              this.markSentinel(state.deviceId, -1)
             }
           }
-          // `read` answers for itself; this only catches what the press-less branch can throw.
+          // `read` answers for itself once the sentinel is in play; this catches what can throw
+          // before that (press-less read, or the failed read of the original after its fallback press).
           this.clipboardQueue(state.deviceId, read).catch(onError)
         } else {
           const { text, pasteAfter } = (msg.payload ?? {}) as { text?: string; pasteAfter?: boolean }
@@ -4082,67 +4121,74 @@ export class AndroidAgent implements DeviceAgent, NetworkControlCapability {
       const result = await this.adb.imeAction(serial).catch(() => 'failed' as const)
       return result === 'ok' ? 'delivered' : result === 'unsupported' ? 'unsupported' : 'failed'
     }
+    // A name tapflow does not know is the request's to fix, the same answer iOS gives (#1126). Before anything else:
+    // `KeyQx` used to type "qx" and `Digit12` "12", both answered delivered.
+    if (!isKeyName(code)) return 'unsupported'
+    // The right-hand modifiers held as the left-hand ones: Android tells them apart, but no app means the side.
+    const mods = (modifiers & 0x0f) | ((modifiers >> 4) & 0x0f)
     // Caps Lock switches the keyboard's language, as it does on a Mac and on iOS: Gboard takes Shift+Space for that,
     // and ignores the language-switch key code and Ctrl/Meta+Space (measured, API 34). Android 13+ (`keycombination`).
-    if (code === 'CapsLock' && modifiers === 0) {
-      const pressed = await this.keyCombination(serial, [KEY_SHIFT_LEFT, KEY_SPACE])
-      return pressed === null ? 'failed' : pressed ? 'delivered' : 'unsupported'
+    // Lang1 (한/영) is the same key on a Korean keyboard, and on iOS.
+    if ((code === 'CapsLock' || code === 'Lang1') && mods === 0) {
+      return this.pressTogether(serial, [KEY_SHIFT_LEFT, KEY_SPACE])
     }
-    const SPECIAL: Record<string, string> = {
-      Backspace: '67', Enter: '66', Tab: '61', Space: '62', Escape: '111',
-      ArrowLeft: '21', ArrowRight: '22', ArrowUp: '19', ArrowDown: '20',
-      Delete: '112', Home: '122', End: '123', PageUp: '92', PageDown: '93',
-      F1: '131', F2: '132', F3: '133', F4: '134', F5: '135',
-      F6: '136', F7: '137', F8: '138', F9: '139', F10: '140', F11: '141', F12: '142',
-    }
-    // Every exit below reports whether it dispatched, not merely whether it threw. Two of them
-    // deliberately send nothing, and answering `delivered` for those would be the same lie this
-    // vocabulary exists to remove.
-    // `Object.hasOwn`, not truthiness: `code` comes off the wire, and `'constructor'` would
-    // otherwise resolve up the prototype chain to a function and be dispatched as a keycode.
-    if (Object.hasOwn(SPECIAL, code)) {
-      // Only on a caret key does a modifier change what the key means (#416): Shift+Arrow selects,
-      // where the bare arrow moves. Shift+Space or Shift+Enter is still a space or a newline.
-      const moves = /^(Arrow|Home$|End$|Page)/.test(code)
-      // The bitmap's HID bits → the left-hand Android modifier. On a caret key Meta is held as Ctrl,
-      // as for the clipboard chords below: Android gives Meta+Arrow no editing meaning (measured, API
-      // 36), and on a Mac viewer Cmd is the only way to reach word-wise movement — macOS takes
-      // Ctrl+Arrow for Spaces, and the viewer keeps Option for pinch. Elsewhere Meta is dropped, as it
-      // always was, so Cmd+Enter stays the bare Enter that submits a field.
-      const HELD: Array<[number, string]> = [[moves ? 0x01 | 0x08 : 0x01, '113'], [0x02, '59'], [0x04, '57']]
-      const held = HELD.filter(([bits]) => modifiers & bits).map(([, key]) => key)
-      const bare = () => this.dispatchKey(() => this.adb.sendKeyEvent(serial, SPECIAL[code]))
-      if (held.length === 0) return bare()
-      let pressed = false
-      const outcome = await this.dispatchKey(async () => {
-        pressed = await this.adb.sendKeyCombination(serial, [...held, SPECIAL[code]])
-      })
-      if (outcome !== 'delivered' || pressed) return outcome
-      // The device cannot hold a modifier (Android below 13). A caret key gets no fallback: the bare
-      // arrow would move the caret when the tester asked to select, so `unsupported` is the honest
-      // answer. Any other key is pressed bare, which is what it always did here.
-      return moves ? 'unsupported' : bare()
-    }
-    // A Ctrl/Cmd chord is a command, not text. `input text` can't do chords, so map the
-    // clipboard shortcuts to dedicated keycodes (a Mac viewer sends Cmd = meta 0x08; treat
-    // meta and ctrl alike). Any other chord+letter (e.g. Cmd+A) must NOT type the raw letter.
-    if (modifiers & (0x01 | 0x08)) {
-      // Select-all, which `inputText` with `replace` presses before the text: Ctrl+A, Android 13+.
-      if (code === 'KeyA') {
-        const pressed = await this.keyCombination(serial, [KEY_CTRL_LEFT, KEY_A])
-        return pressed === null ? 'failed' : pressed ? 'delivered' : 'unsupported'
-      }
+    const keycode = ANDROID_KEYCODES[code]
+    // Hanja (Lang2), or Caps Lock held with something: no Android key does it.
+    if (keycode === undefined) return 'device-lacks'
+    const character = isCharacterKey(code)
+    // Only on a caret key does a modifier change what the key means (#416): Shift+Arrow selects, where the bare arrow
+    // moves. On a caret key Meta is held as Ctrl, as for the letter chords below: Android gives Meta+Arrow no editing
+    // meaning (measured, API 36), and on a Mac viewer Cmd is the only way to reach word-wise movement — macOS takes
+    // Ctrl+Arrow for Spaces, and the viewer keeps Option for pinch. On the keys that always dropped Meta it is dropped
+    // still (`META_DROPPED`), so Cmd+Enter stays the bare Enter that submits a field; every other key holds it as Ctrl.
+    const moves = /^(Arrow|Home$|End$|Page)/.test(code)
+    const metaAsCtrl = moves || character || !META_DROPPED.has(code)
+    const HELD: Array<[number, string]> = [[metaAsCtrl ? 0x01 | 0x08 : 0x01, KEY_CTRL_LEFT], [0x02, KEY_SHIFT_LEFT], [0x04, KEY_ALT_LEFT]]
+    const held = HELD.filter(([bits]) => mods & bits).map(([, key]) => key)
+    if (character) {
+      const chord = (mods & (0x01 | 0x04 | 0x08)) !== 0
+      // A character with Shift alone, or nothing, is typed: `input text` goes through the field as typing does.
+      if (!chord) return this.typeCharacter(serial, code, (mods & 0x02) !== 0)
+      // Copy, paste and cut have keys of their own, which every Android version presses.
       const CLIP: Record<string, string> = { KeyC: 'KEYCODE_COPY', KeyV: 'KEYCODE_PASTE', KeyX: 'KEYCODE_CUT' }
-      // Anything else — Cmd+A, Ctrl+S — is intentionally not sent. The channel is fine; we do not
-      // implement it.
-      if (!Object.hasOwn(CLIP, code)) return 'unsupported'
-      return this.dispatchKey(() => this.adb.sendKeyEvent(serial, CLIP[code]))
+      if ((mods & 0x06) === 0 && Object.hasOwn(CLIP, code)) return this.dispatchKey(() => this.adb.sendKeyEvent(serial, CLIP[code]))
+      // Any other chord is held as asked, Alt included (#1126): it used to be refused, or Alt dropped and the bare
+      // character typed. Never the raw character: Ctrl+S typing "s" is the lie this answer exists to avoid. A keypad
+      // digit or point is held as the digit or period: with Num Lock off its own key code is a caret key, and
+      // Ctrl+NUMPAD_DOT would delete the next word.
+      const chordKey = code === 'NumpadDecimal' ? '56' : code.startsWith('Numpad') ? String(7 + Number(code.slice(6))) : keycode
+      return this.pressTogether(serial, [...held, chordKey])
     }
-    const shift = Boolean(modifiers & 0x02)
-    let char: string | null = null
+    // Shift+Space is a space, pressed bare on every version: Gboard takes the held combination as its language switch
+    // (the Caps Lock path above relies on exactly that), so a capital typed with Shift still down would change language.
+    if (held.length === 0 || (mods === 0x02 && code === 'Space')) return this.dispatchKey(() => this.adb.sendKeyEvent(serial, keycode))
+    let pressed = false
+    const outcome = await this.dispatchKey(async () => {
+      pressed = await this.adb.sendKeyCombination(serial, [...held, keycode])
+    })
+    if (outcome !== 'delivered' || pressed) return outcome
+    // The device cannot hold a modifier (Android below 13). Shift alone on a key it does not change — Shift+Space is a
+    // space, Shift+Enter a newline — is pressed bare, as it always was. Anything else would press a different key from
+    // the one asked for (Shift+Tab a Tab, Shift+Arrow a caret move), so nothing is pressed (#1126).
+    if (mods === 0x02 && SHIFT_KEEPS_MEANING.has(code)) return this.dispatchKey(() => this.adb.sendKeyEvent(serial, keycode))
+    return 'device-lacks'
+  }
+
+  /** Keys held together, `device-lacks` where the device cannot (below Android 13). */
+  private async pressTogether(serial: string, keys: string[]): Promise<InputOutcome> {
+    const pressed = await this.keyCombination(serial, keys)
+    return pressed === null ? 'failed' : pressed ? 'delivered' : 'device-lacks'
+  }
+
+  /** A letter, digit or punctuation key typed as the character it makes, Shift applied. */
+  private typeCharacter(serial: string, code: string, shift: boolean): Promise<InputOutcome> {
+    let char: string
     if (code.startsWith('Key')) {
       const letter = code.slice(3)
       char = shift ? letter.toUpperCase() : letter.toLowerCase()
+    } else if (code.startsWith('Numpad')) {
+      // A keypad key types the same with Shift or without it.
+      char = code === 'NumpadDecimal' ? '.' : code.slice(6)
     } else if (code.startsWith('Digit')) {
       const digit = code.slice(5)
       const shiftDigits: Record<string, string> = {
@@ -4151,19 +4197,10 @@ export class AndroidAgent implements DeviceAgent, NetworkControlCapability {
       }
       char = shift ? (shiftDigits[digit] ?? digit) : digit
     } else {
-      const PUNCT: Record<string, [string, string]> = {
-        Minus: ['-', '_'], Equal: ['=', '+'],
-        BracketLeft: ['[', '{'], BracketRight: [']', '}'],
-        Backslash: ['\\', '|'], Semicolon: [';', ':'],
-        Quote: ["'", '"'], Comma: [',', '<'],
-        Period: ['.', '>'], Slash: ['/', '?'], Backquote: ['`', '~'],
-      }
-      if (Object.hasOwn(PUNCT, code)) char = shift ? PUNCT[code][1] : PUNCT[code][0]
+      const [plain, shifted] = PUNCTUATION[code]!
+      char = shift ? shifted : plain
     }
-    // CapsLock, F13+, IntlBackslash, Numpad… — no character mapping, so nothing goes out.
-    if (!char) return 'unsupported'
-    const text = char
-    return this.dispatchKey(() => this.adb.sendInput(serial, 'text', text))
+    return this.dispatchKey(() => this.adb.sendInput(serial, 'text', char))
   }
 
   /** `true` pressed, `false` the device cannot hold keys together (below Android 13), `null` the press errored. */

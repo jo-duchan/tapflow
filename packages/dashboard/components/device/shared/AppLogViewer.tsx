@@ -1,6 +1,7 @@
 import { Suspense, useEffect, useId, useRef, useState, useSyncExternalStore } from 'react'
 import { ChevronRight } from 'lucide-react'
 import { CodeBlockCopyButton } from '@/components/ui/code-block'
+import { useFocusAfterSwap, type FocusFallback } from '@/hooks/useFocusAfterSwap'
 import type { AppLogFeed } from '@/lib/appLogs'
 import { AppLogRows, loadAppLogRows } from './appLogRowsChunk'
 import { cn } from '@/lib/utils'
@@ -47,6 +48,8 @@ function copyToClipboard(text: string): Promise<boolean> {
 interface AppLogViewerProps {
   feed: AppLogFeed
   supported: boolean
+  /** Where focus moves when the box closes (or resets on a new launch) while focus is inside it (#1234). */
+  returnFocusTo?: FocusFallback
 }
 
 /**
@@ -55,7 +58,7 @@ interface AppLogViewerProps {
  * from reading as two. Not a live region: announcing every chunk is the screen-reader choreography the dashboard's
  * accessibility level leaves out (`packages/dashboard/AGENTS.md`, "The level is `core`").
  */
-export function AppLogViewer({ feed, supported }: AppLogViewerProps) {
+export function AppLogViewer({ feed, supported, returnFocusTo }: AppLogViewerProps) {
   const log = useSyncExternalStore(feed.subscribe, feed.getSnapshot)
   const { active, opens: launches } = log
   const [collapsed, setCollapsed] = useState(readCollapsed)
@@ -63,6 +66,9 @@ export function AppLogViewer({ feed, supported }: AppLogViewerProps) {
   const [scrollElement, setScrollElement] = useState<HTMLDivElement | null>(null)
   const bodyId = useId()
   const toggleRef = useRef<HTMLButtonElement>(null)
+  // Keyed on both `active` and `launches`: closing drops the whole box to `returnFocusTo`, while a new launch while
+  // already open remounts the scroll box and drops Copy, so focus there falls back to the toggle inside the box.
+  const swapFocus = useFocusAfterSwap<HTMLElement>(active ? `open:${launches}` : 'closed', returnFocusTo)
 
   useEffect(() => {
     // A failure here is shown by the box when it renders the rows (`appLogRowsChunk.ts`).
@@ -86,7 +92,7 @@ export function AppLogViewer({ feed, supported }: AppLogViewerProps) {
   const { buffer, rows, dropped } = log
 
   return (
-    <section aria-label="App logs" className="overflow-hidden rounded bg-muted">
+    <section {...swapFocus} aria-label="App logs" className="overflow-hidden rounded bg-muted">
       {/* 28px, the height of the info card's chips above it, with or without the 24px Copy button. */}
       <div className="flex h-7 items-center gap-1.5 px-2.5">
         <button

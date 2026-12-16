@@ -72,7 +72,7 @@ The relay must have no `tls` block. Set up Tailscale as in [External access](/op
    ```
 
    ::: warning Serve the tunnel port printed at startup, not the relay's own port
-   Served on the relay's own port, `4000` by default, the dashboard opens to anyone on the tailnet without signing in. On the tunnel port, it asks every connection to sign in. `tailscale serve reset` clears every serve setting on the host, including any for other services. If an earlier setup serves the relay's own port, run it, then the command above, and set up any other services again. While the old setting is in place, `tapflow start` and `tapflow relay start` warn about it.
+   Served on the relay's own port, `4000` by default, any tool or script on the tailnet can use devices without signing in. Browsers still have to sign in. On the tunnel port, it asks every connection to sign in. `tailscale serve reset` clears every serve setting on the host, including any for other services. If an earlier setup serves the relay's own port, run it, then the command above, and set up any other services again. While the old setting is in place, `tapflow start` and `tapflow relay start` warn about it.
    :::
 
 3. Set `publicUrl` in the `tunnel` block to the HTTPS address, so the banner and the links tapflow sends use it, and restart the relay:

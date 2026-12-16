@@ -8,6 +8,7 @@ import path from 'path'
 import { RelayServer } from '../RelayServer'
 import { initDb, closeDb, getDb } from '../db'
 import { hashPat, verifyPat, findPat } from '../middleware/auth'
+import { hashToken } from '../lib/tokenHash'
 
 // Every expiry the relay writes with `toISOString()` ('…T…Z') is compared against `datetime('now')`
 // ('… …'). As text, 'T' sorts after ' ', so an expiry earlier *today* read as still in the future
@@ -77,15 +78,16 @@ describe('ISO expiry timestamps are compared as times, not text', () => {
   })
 
   it('an invitation that expired a minute ago is gone; one an hour ahead is not', async () => {
-    getDb().prepare("INSERT INTO invitations (token, email, role, expires_at) VALUES ('inv-old', NULL, 'QA', ?)").run(minuteAgo())
-    getDb().prepare("INSERT INTO invitations (token, email, role, expires_at) VALUES ('inv-new', NULL, 'QA', ?)").run(hourAhead())
+    // The column holds the hash of the link's token (#1378), so the fixture is written the way the relay writes it.
+    getDb().prepare('INSERT INTO invitations (token, email, role, expires_at) VALUES (?, NULL, ?, ?)').run(hashToken('inv-old'), 'QA', minuteAgo())
+    getDb().prepare('INSERT INTO invitations (token, email, role, expires_at) VALUES (?, NULL, ?, ?)').run(hashToken('inv-new'), 'QA', hourAhead())
     expect(await get(port, '/api/v1/invitations/verify?token=inv-old')).toBe(410)
     expect(await get(port, '/api/v1/invitations/verify?token=inv-new')).toBe(200)
   })
 
   it('a password reset link that expired a minute ago is gone; one an hour ahead is not', async () => {
-    getDb().prepare("INSERT INTO password_reset_tokens (user_id, token, expires_at) VALUES (1, 'rst-old', ?)").run(minuteAgo())
-    getDb().prepare("INSERT INTO password_reset_tokens (user_id, token, expires_at) VALUES (1, 'rst-new', ?)").run(hourAhead())
+    getDb().prepare('INSERT INTO password_reset_tokens (user_id, token, expires_at) VALUES (1, ?, ?)').run(hashToken('rst-old'), minuteAgo())
+    getDb().prepare('INSERT INTO password_reset_tokens (user_id, token, expires_at) VALUES (1, ?, ?)').run(hashToken('rst-new'), hourAhead())
     expect(await get(port, '/api/v1/auth/reset-password/verify?token=rst-old')).toBe(410)
     expect(await get(port, '/api/v1/auth/reset-password/verify?token=rst-new')).toBe(200)
   })

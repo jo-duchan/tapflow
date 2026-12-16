@@ -474,18 +474,31 @@ describe('RelayClient — the input senders mint a correlator and await the ack'
       .rejects.toThrow(/pressKey Enter was refused by the device \(channel-unavailable\): no channel/)
   })
 
-  // **The other half of the same rule, which the code did not have until CodeRabbit asked for it.** The
-  // comment above the branch claimed absence *and a member this build does not know* both read as
-  // `channel-unavailable`; the code tested `typeof === 'string'` and passed anything else through, so a
-  // reason added to the union after this build shipped reached the step's message verbatim.
-  it('reads a reason it does not know as channel-unavailable too', async () => {
+  // **The other half of the same rule, which the code did not have until CodeRabbit asked for it**: the code
+  // once passed any string through, so a reason added after this build shipped reached the step verbatim, read
+  // as if it were a member. Since #1398 it reads as `unconfirmed` (a newer agent said something this build
+  // cannot name, so the input may have landed), not as `channel-unavailable`; the name is kept as a note, so a
+  // log says the agent is newer than the runner.
+  it('reads a reason it does not know as unconfirmed, naming it only as unrecognised', async () => {
     const { client } = await capture((m) => ({
       type: 'input:error', sessionId: m['sessionId'], requestId: m['requestId'],
       reason: 'invented-in-a-later-release', message: 'no channel',
     }))
     const err = await client.pressKey('s1', 'Enter').catch((e: unknown) => e) as Error
-    expect(err.message).toMatch(/\(channel-unavailable\)/)
-    expect(err.message).not.toMatch(/invented-in-a-later-release/)
+    expect(err).toBeInstanceOf(InputUnconfirmedError)
+    expect(err.message).toContain('pressKey Enter was not confirmed')
+    expect(err.message).toContain('(unrecognised reason "invented-in-a-later-release")')
+    expect(err.message).not.toMatch(/refused|\(invented-in-a-later-release\)/)
+    expect(isEnvironmentStepFailure(err) || err instanceof InputUnconfirmedError).toBe(true)
+  })
+
+  it('reads an empty reason as absent: channel-unavailable', async () => {
+    const { client } = await capture((m) => ({
+      type: 'input:error', sessionId: m['sessionId'], requestId: m['requestId'], reason: '', message: 'no channel',
+    }))
+    const err = await client.pressKey('s1', 'Enter').catch((e: unknown) => e) as InputRefusedError
+    expect(err).toBeInstanceOf(InputRefusedError)
+    expect(err.reason).toBe('channel-unavailable')
   })
 
   it('classifies type text refusals and preserves their reason', async () => {
@@ -501,6 +514,24 @@ describe('RelayClient — the input senders mint a correlator and await the ack'
     const err = await client.typeText('s1', 'hello').catch((e: unknown) => e) as InputRefusedError
     expect(err).toBeInstanceOf(InputRefusedError)
     expect(err.reason).toBe('channel-unavailable')
+  })
+
+  // #1398: the iOS agent typed and could not see the text arrive. Not a refusal, which a capture replay meets by
+  // typing the recorded keys, on top of a paste that may still land.
+  it('reports an unconfirmed type as unconfirmed, not refused', async () => {
+    const client = await typeErrorClient('unconfirmed')
+    const err = await client.typeText('s1', 'hello').catch((e: unknown) => e) as Error
+    expect(err).toBeInstanceOf(InputUnconfirmedError)
+    expect(err).not.toBeInstanceOf(InputRefusedError)
+    expect(err.message).toContain('type text was not confirmed: no input channel')
+    expect(err.message).toContain('do not repeat it blindly')
+  })
+
+  it('reports a type text reason it does not know as unconfirmed', async () => {
+    const client = await typeErrorClient('invented-in-a-later-release')
+    const err = await client.typeText('s1', 'hello').catch((e: unknown) => e) as Error
+    expect(err).toBeInstanceOf(InputUnconfirmedError)
+    expect(err.message).toContain('(unrecognised reason "invented-in-a-later-release")')
   })
 
   it('reports a lost relay as unconfirmed, and does not blame the agent for it', async () => {

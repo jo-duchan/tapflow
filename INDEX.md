@@ -64,6 +64,7 @@ Committed *why* behind non-obvious decisions. Read the relevant one **before** c
 | [capture-lag-attached-runner.md](./contributing/capture-lag-attached-runner.md) | diagnosis | Why a person's iOS device has no XCUITest runner attached — an idle runner lagged the app; measure Manual QA on and off |
 | [agent-keep-awake.md](./contributing/agent-keep-awake.md) | rationale | Why the agent holds a `caffeinate` assertion during a session — idle throttle drops the emulator to ~4-5 fps |
 | [agent-event-loop-blocking.md](./contributing/agent-event-loop-blocking.md) | diagnosis | Why the agents never run a child process synchronously on a timer — a stream that stutters at a steady interval, and how to find the call |
+| [periodic-work.md](./contributing/periodic-work.md) | rules | Every timer and poll in the Node packages, what one run starts, and the always-on process budget a test holds |
 | [relay-heartbeat.md](./contributing/relay-heartbeat.md) | rationale | Why the relay runs a ping/pong heartbeat — dead sockets otherwise linger to the TCP timeout |
 | [relay-resource-rejection.md](./contributing/relay-resource-rejection.md) | rationale | Why the relay rejects new sessions above a CPU/RAM threshold, evaluated relay-side |
 | [relay-backpressure-frame-drop.md](./contributing/relay-backpressure-frame-drop.md) | rationale | Why the relay silently drops frames on `bufferedAmount` backpressure — bounds memory |

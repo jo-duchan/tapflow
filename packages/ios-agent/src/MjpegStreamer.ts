@@ -41,6 +41,7 @@ export class MjpegStreamer {
         }
 
         void capture()
+        // periodic: ios-mjpeg
         timer = setInterval(capture, this.intervalMs)
       },
       cancel: () => {

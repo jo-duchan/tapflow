@@ -297,8 +297,8 @@ export class SessionManager {
 
   /**
    * What a later list (`agent:devices`) may change about a device the relay already has a session for. Narrower than
-   * a register on purpose: `deviceStatus` and `deviceServiceTier` are tracked from `device:ready` and shutdowns and
-   * read by the lease, so a list read in between must not overwrite them. A version the list no longer carries is
+   * a register on purpose: `deviceServiceTier` is tracked from `device:ready` and shutdowns, and `deviceStatus` is
+   * taken from the list only when the relay is not tracking the device itself (`RelayServer.applyListedStatus`, #1410). A version the list no longer carries is
    * kept — an Android emulator that was shut down outside tapflow reports none, and it has not changed.
    */
   refreshDevice(sessionId: string, device: DeviceReport): void {

@@ -487,6 +487,34 @@ export class XCUITreeReader {
     this.killHandle(handle)
   }
 
+  /**
+   * Replace this device's runner — the one serving it, or the launch starting one — with a new one, and resolve once the
+   * new one answers (#1297). A device with neither is left as it is. What the reader holds for the device stays: a kept runner's replacement is kept too, any
+   * other is let go once idle, as a read's would be.
+   *
+   * For a runner that must not serve past the state it started in. Measured on iOS 27.0 (Mac mini, Xcode 27.1): a runner
+   * started while MCP Flow Capture observed the device could not read the app once the capture ended and the app was
+   * reinstalled or its data cleared (5/5 "not readable yet"); a plain relaunch it still read, and a new runner read all
+   * of it. Why XCTest loses it there is not known. iOS 26.5 did not show it.
+   */
+  async recycle(udid: string): Promise<void> {
+    // Nothing serving it (a person's runner let go when idle): the next read starts a new one anyway, and starting one
+    // here would attach a runner to a session that asked for none (pre-PR review).
+    if (!this.runners.has(udid) && !this.starting.has(udid)) return
+    this.bumpGeneration(udid)
+    clearTimeout(this.idle.get(udid))
+    this.idle.delete(udid)
+    const handle = this.runners.get(udid)
+    if (handle) {
+      this.runners.delete(udid)
+      this.killHandle(handle)
+    }
+    // The launch it cancelled resolves later; left here, it would be what the next start waits on (design review).
+    this.starting.delete(udid)
+    await this.ensureRunner(udid)
+    if (!this.kept.has(udid)) this.releaseIfIdle(udid)
+  }
+
   private killHandle(handle: RunnerHandle): void {
     const { proc, udid } = handle
     const pid = proc.pid

@@ -398,20 +398,13 @@ export interface AndroidButton {
   keyCode: number
 }
 
-/** Payload on every `clipboard:error` from a read. `sentinelParked` answers the one question the
- *  viewer needs to decide its fallback: is a marker still sitting on the device clipboard?
+/** Payload on `clipboard:error`. `unsupported` means this backend has no clipboard channel
+ *  whatsoever (Android on scrcpy / real devices), which drives the viewer's paste fallback.
  *
- *  If it is, the agent's restore is about to overwrite whatever the device copies next, so
- *  pressing the plain chord as a fallback would hand the user a stale value — the exact bug the
- *  sentinel exists to prevent. If it is not, the chord is safe and is the only way the copy
- *  happens at all. Absent means "assume parked": an agent from before this field cannot tell us,
- *  and the silent-stale-paste failure is worse than a copy that did not happen.
- *
- *  `unsupported` is narrower — this backend has no clipboard channel whatsoever — and drives the
- *  paste fallback and the wording of the toast. */
+ *  Copy/cut fallback chords are pressed by the agent itself inside its per-device clipboard queue
+ *  rather than by the viewer over `input:key` (#421), so `sentinelParked` is gone from this payload. */
 export interface ClipboardErrorPayload {
   unsupported?: boolean
-  sentinelParked?: boolean
 }
 
 /**
@@ -887,18 +880,27 @@ export type SessionTerminatedReason = 'agent-disconnected'
  * | `channel-unavailable` | reconnect or rebind; do not blindly retry |
  * | `channel-starting` | **retry shortly** — the channel exists and is coming up |
  * | `dispatch-failed` | may retry once |
- * | `unsupported` | never retry; this agent does not implement it |
+ * | `unsupported` | never retry; this agent does not implement it (for a key: a name not on `KEY_NAMES`) |
  * | `malformed` | fix the call; never retry |
  * | `no-gesture` | **open a new gesture** — retrying this frame can never land |
+ * | `unconfirmed` | read the state before repeating; it may still land |
+ * | `device-lacks` | never retry here; run it on another device — this one cannot press it, and nothing was sent |
+ * | `field-refused` | do not repeat it the same way; type it another way (one key at a time) — nothing was sent |
+ * | `input-rejected` | never retry, and not another way; the app refused the text — nothing was typed |
  *
  * `channel-starting` is the one that had no name. On iOS the input helper needs a measured
  * 186–247ms after spawn before an injected frame reaches the device, and `device:ready` can arrive
  * inside that window — so a caller that taps as soon as a boot returns was being told the channel
  * was gone when it was merely coming up.
  *
- * **A consumer that meets a reason it does not know must treat it as `channel-unavailable`** — the
- * conservative reading. The field is optional precisely so an older agent can omit it, so absence
- * means "unknown", never "fine".
+ * **A consumer that meets a reason it does not know must treat it as `unconfirmed`; an absent one, as
+ * `channel-unavailable`.** An unknown reason comes from a producer newer than the consumer, so all the consumer knows is
+ * that something it cannot name happened and the input may have landed: not repeating it and reading first is right
+ * whatever the new reason means. Reading it as `channel-unavailable`, as this rule did until #1398, sent every new
+ * reason's older consumers a specific action ("reconnect") that was wrong for most of them, so each new member
+ * worsened every released client. Absence still means "unknown", never "fine": it is an agent predating the field, or
+ * an agent failure with no reason to give (a rejected pasteboard write), where nothing was delivered — the reading the
+ * clients' fallbacks (a replay's recorded keys) were built for.
  *
  * A string literal union rather than an enum, per this package's HOW NOT: it must erase under
  * `import type` so it never lands in the dashboard's bundle.
@@ -934,6 +936,40 @@ export type InputErrorReason =
    * whose advice can say so.
    */
   | 'not-session-owner'
+  /**
+   * The input was sent and the agent could not confirm it took effect, so it **may still land**: iOS typing, whose
+   * paste an app busy bringing up its keyboard handles seconds late (#1398). The move is to read the state before
+   * repeating it, never to repeat it blindly and never to send it another way (a replay's recorded keys), or it lands
+   * twice. It is also how a consumer reads a reason it does not know — see the rule above.
+   */
+  | 'unconfirmed'
+  /**
+   * The device cannot press this key, or hold these keys together: a name on the shared list (`KEY_NAMES`,
+   * `@tapflowio/protocol/keys`) that this device or its OS version has no way to send — a key combination on Android
+   * below 13, which has no `input keycombination` (#1126). Nothing was sent, so nothing landed. Distinct from
+   * `unsupported`, which is a key name tapflow does not know: the move there is to fix the request, here to run it on
+   * another device (or without the combination). The environment's, and the device is not at fault: a flow runner keeps
+   * it for the next flow.
+   */
+  | 'device-lacks'
+  /**
+   * The focused field refuses this input, and **nothing was sent**: iOS types by pasting, and a field that refuses
+   * paste (an OTP field whose `canPerformAction(paste:)` is false) drops the chord, so the agent does not send it. Unlike
+   * `unconfirmed`, it did not land and will not: the move is to type it another way (one key at a time), not to read
+   * first. The app's behaviour, not the environment's. A consumer that
+   * reads an unknown reason as `unconfirmed` (the rule above) advises reading first; one released before that rule (0.34.0
+   * and earlier) reads it as `channel-unavailable` and advises reconnecting. Neither types it twice.
+   */
+  | 'field-refused'
+  /**
+   * The app refused the text by its own input rules, and **nothing was typed**: iOS types from inside the app (#1404),
+   * asking the field's delegate first as a paste does, and the delegate said no (a length limit, a character filter)
+   * with the field unchanged. Unlike `field-refused` it is not the channel but the app's verdict, so typing it another
+   * way would only get part of it past the same rule: a product failure, not retried. A consumer from 0.34.0 or earlier
+   * reads it as `channel-unavailable` and advises reconnecting; one from this release on reads an unknown reason as
+   * `unconfirmed`. Neither types it again.
+   */
+  | 'input-rejected'
 
 // ── relay → browser ──────────────────────────────────────────────────────────
 //
@@ -1524,6 +1560,11 @@ export interface SessionJoined {
    *  the link from the address it dialled, which the person running it can open. Never sent for a
    *  person's session. */
   watchUrl?: string
+  /** Whether the device's screen is streaming now, for a holder that declared an AI `clientKind` (#1402). An MCP
+   *  client that joins a running device and never boots it starts no stream, so its watchers wait on a screen that
+   *  will not come: `false` is what lets it boot a device it finds running. The relay's replayed `device:ready`
+   *  cannot say this to it, since that carries no `sessionId`. Absent from an older relay, and for a person. */
+  streaming?: boolean
 }
 
 export interface SessionTerminated {
@@ -1656,6 +1697,10 @@ export type WatchRefusal =
 export interface WatchStarted {
   type: 'watch:started'
   sessionId: string
+  /** The MCP holder has a Flow Capture open (#1400), so the page can set its actions apart as Test from the first one.
+   *  Absent from an older relay, and false for an agent that cannot observe a capture's touches. Changes after this
+   *  arrive as `watch:capturing`. */
+  capturing?: boolean
 }
 
 export interface WatchRefused extends SessionScoped {
@@ -1718,6 +1763,52 @@ export interface WatchAction {
   /** The relay's clock, ms since the epoch. */
   at: number
   action: WatchActionKind
+}
+
+/**
+ * Where an MCP Flow Capture's Verify is, for the watchers of a session it concerns (#1400): the one it replays on, and
+ * the capture's own when that is another (`on` then names the device it ran on). There is no Test start: a watcher
+ * opens the page after `connect_device` answers, so the agent's own actions are read as "outside a Verify" instead.
+ *
+ * **A passing Verify carries its YAML, and that is the one exception to what watchers are otherwise never shown.**
+ * The flow file holds a plain `inputText` as typed and an `openUrl`'s whole URL; a typed secret is a name only, and a
+ * step whose text holds one is left out of the flow. Watchers are the team the file is written for. A failure's
+ * `reason` stays value-free: it is built from the step's watch label, never from the step's own name.
+ *
+ * Not answered and not stored: an older relay drops it as an unknown type, and a watcher sees only what comes after it
+ * joins. Nothing guarantees an end follows a start (a dropped socket, a killed process): a viewer closes an open
+ * Verify itself when the holder leaves or the next one starts.
+ */
+export type CapturePhase =
+  | { kind: 'verify-start'; attempt: number; name: string; on?: string }
+  | {
+    kind: 'verify-end'
+    attempt: number
+    on?: string
+    result: 'passed' | 'failed'
+    /** Failed only: where. `reset` before any step ran, `step` at `step` (the flow's numbering), `error` otherwise. */
+    stage?: 'reset' | 'step' | 'error'
+    step?: number
+    reason?: string
+    /** Passed only. Absent with `yamlOmitted` when the file was larger than a frame may carry. */
+    yaml?: string
+    yamlOmitted?: 'too-large'
+  }
+
+/** The MCP holder opened or closed a Flow Capture (#1400), told to the session's watchers as it changes. */
+export interface WatchCapturing {
+  type: 'watch:capturing'
+  sessionId: string
+  capturing: boolean
+}
+
+/** A capture phase as the relay passes it on to a watcher. */
+export interface WatchCapturePhase {
+  type: 'watch:capture-phase'
+  sessionId: string
+  /** The relay's clock, ms since the epoch. */
+  at: number
+  phase: CapturePhase
 }
 
 /** Messages the relay originates and no agent sends. */
@@ -1791,6 +1882,8 @@ export type RelayToBrowser =
   | WatchHolderLeft
   | WatchEnded
   | WatchAction
+  | WatchCapturePhase
+  | WatchCapturing
   | CaptureObserveDone
   | CaptureObserveError
   | CaptureObservation
@@ -1864,11 +1957,12 @@ export interface InputTypeError extends SessionScoped {
   message: string
   requestId: string
   /**
-   * Optional because the agents' own failures carry none — they answer with prose from a rejected `adb` or
+   * Optional because most of the agents' own failures carry none — they answer with prose from a rejected `adb` or
    * pasteboard write. The **relay** sets it, and without this field one of the five requests it can refuse
    * had no machine-readable answer at all: `not-session-owner`'s whole value is the promise that nothing
    * reached the device, and a consumer that can only read `message` cannot act on it. Branching on prose is
-   * the thing #492 legislated against.
+   * the thing #492 legislated against. The iOS agent sets `unconfirmed` when it typed and could not see the text
+   * arrive (#1398): a consumer that read that as a refusal typed it again another way, and the late paste landed too.
    */
   reason?: InputErrorReason
 }
@@ -2149,6 +2243,14 @@ export interface TouchObservation {
   /** Where the touch landed when it was not on the app's own views: the soft keyboard, a web view, Flutter. Nothing
    *  else is said about such a touch. */
   surface?: 'keyboard' | 'web' | 'flutter'
+  /**
+   * How the app's interface was turned when the touch went down: the clockwise turn that stands it up in the portrait
+   * framebuffer, as `UiTreeResponse.interfaceTurn` says it, read off this touch in the app's window against `point`.
+   * What places a recorded point in the app the person saw, whatever the device is held at when it is replayed (#1428).
+   * Absent when the two do not say one turn (a touch near the middle of the screen, a window not filling the screen),
+   * on Android, and from an older agent.
+   */
+  interfaceTurn?: 0 | 90 | 180 | 270
   /** The accessibility element at the point, and its nearest container marked a button (a grid cell over its
    *  subtitle). Absent when the app built none there (app accessibility off, a touch mid-scroll). */
   element?: ObservedElement
@@ -2454,6 +2556,18 @@ export interface SessionActivity {
   label: string
 }
 
+/**
+ * An MCP holder's capture phase, for the watchers of `sessionId` (see `CapturePhase`). Unanswered, like
+ * `session:activity`; the relay passes it on only from a holder that joined as `mcp`. That keeps a
+ * dashboard or flow-runner holder's socket from sending one, not a client that claims `mcp`: such a client already
+ * drives the device, so it is a filter for cooperating clients, not authentication.
+ */
+export interface SessionCapturePhase {
+  type: 'session:capture-phase'
+  sessionId: string
+  phase: CapturePhase
+}
+
 /** Stop watching. Unanswered: there is no waiter, and closing the socket does the same. */
 export interface WatchStop {
   type: 'watch:stop'
@@ -2687,7 +2801,10 @@ export interface InputType {
   type: 'input:type'
   sessionId: string
   requestId: string
-  payload: { text: string }
+  /** `replace`: the text takes the place of what the field holds (a flow's `inputText` with `replace`). A client still
+   *  sends its select-all key first; an agent that can select in the app itself does that too, for a field that drops
+   *  the key (one that refuses paste does). Absent reads as false; an agent that predates it ignores it (#1404). */
+  payload: { text: string; replace?: boolean }
 }
 
 export interface InputButton {
@@ -2806,4 +2923,5 @@ export type BrowserToRelay =
   | WatchStart
   | WatchStop
   | SessionActivity
+  | SessionCapturePhase
 

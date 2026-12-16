@@ -178,13 +178,25 @@ export function TeamSettings() {
     }
   }
 
+  // The relay answers a refusal with `{ error }` (400 "Cannot remove yourself", 404, ...); a body that is
+  // not JSON, such as a proxy's 502 page, falls back to the status code.
+  async function failureMessage(res: Response, fallback: string): Promise<string> {
+    const body = await res.json().catch(() => null) as { error?: unknown } | null
+    return typeof body?.error === 'string' && body.error ? body.error : `${fallback} (HTTP ${res.status})`
+  }
+
   async function handleRoleChange(id: number, role: string) {
-    await fetch(`/api/v1/team/members/${id}`, {
-      method: 'PATCH',
-      credentials: 'include',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ role }),
-    })
+    try {
+      const res = await fetch(`/api/v1/team/members/${id}`, {
+        method: 'PATCH',
+        credentials: 'include',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ role }),
+      })
+      if (!res.ok) toast.error(await failureMessage(res, 'Failed to change role'))
+    } catch {
+      toast.error('Failed to change role')
+    }
     load()
   }
 
@@ -212,7 +224,12 @@ export function TeamSettings() {
   }
 
   async function handleDelete(id: number) {
-    await fetch(`/api/v1/team/members/${id}`, { method: 'DELETE', credentials: 'include' })
+    try {
+      const res = await fetch(`/api/v1/team/members/${id}`, { method: 'DELETE', credentials: 'include' })
+      if (!res.ok) toast.error(await failureMessage(res, 'Failed to remove member'))
+    } catch {
+      toast.error('Failed to remove member')
+    }
     setPendingDeleteId(null)
     load()
   }

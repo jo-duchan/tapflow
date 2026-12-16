@@ -11,6 +11,8 @@ function mockRunner(responses: {
   osVersion?: string
   screenSize?: string
   uiDump?: string
+  /** The AVDs an emulator process holds; null when that cannot be told; absent for a runner without the method. */
+  running?: string[] | null
 } = {}): AdbRunner {
   return {
     exec: vi.fn(async (...args: string[]) => {
@@ -33,6 +35,9 @@ function mockRunner(responses: {
     }),
     execBinary: vi.fn().mockResolvedValue(Buffer.from('PNG')),
     listAvds: vi.fn().mockResolvedValue(responses.avds ?? []),
+    ...(responses.running === undefined ? {} : {
+      runningAvds: vi.fn().mockResolvedValue(responses.running === null ? null : new Set(responses.running)),
+    }),
   }
 }
 
@@ -60,6 +65,72 @@ describe('AdbWrapper', () => {
       expect(await wrapper.listDevices()).toEqual(peeked)
       expect(wrapper.getSerial('avd:Pixel_9')).toBeUndefined()
       expect(wrapper.getSerial('avd:Pixel_8_API_34')).toBe('emulator-5554')
+    })
+  })
+
+  // #1410: the relay takes a re-read's status, so one that could not place every emulator must not say `shutdown`.
+  describe('peekDevices when it cannot place every emulator', () => {
+    const avds = ['Pixel_8_API_34', 'Pixel_9']
+    it('says unknown for the AVDs it found off when an emulator\'s name could not be read', async () => {
+      const runner = mockRunner({ avds, devices: 'List of devices attached\nemulator-5554\tdevice\n' })
+      const peeked = await new AdbWrapper(runner).peekDevices()
+      expect(peeked.map((d) => d.status)).toEqual(['unknown', 'unknown'])
+    })
+    it('says unknown when an emulator is listed offline', async () => {
+      const runner = mockRunner({ avds, avdName: 'Pixel_8_API_34', devices: 'List of devices attached\nemulator-5554\tdevice\nemulator-5556\toffline\n' })
+      expect((await new AdbWrapper(runner).peekDevices()).map((d) => d.status)).toEqual(['booted', 'unknown'])
+    })
+    it('says unknown when adb cannot list', async () => {
+      const runner = mockRunner({ avds })
+      ;(runner.exec as ReturnType<typeof vi.fn>).mockRejectedValue(new Error('adb server not running'))
+      expect((await new AdbWrapper(runner).peekDevices()).map((d) => d.status)).toEqual(['unknown', 'unknown'])
+    })
+    // With the emulator processes read, adb's doubt no longer reaches an AVD no process holds.
+    const statuses = async (r: Parameters<typeof mockRunner>[0]) => (await new AdbWrapper(mockRunner({ avds, ...r })).peekDevices()).map((d) => d.status)
+    const OFFLINE = 'List of devices attached\nemulator-5554\tdevice\nemulator-5556\toffline\n'
+    it('says shutdown for an AVD no emulator process holds, despite an offline line', async () => {
+      expect(await statuses({ avdName: 'Pixel_8_API_34', devices: OFFLINE, running: ['Pixel_8_API_34'] })).toEqual(['booted', 'shutdown'])
+    })
+    it('says unknown for an AVD a process holds that adb did not place', async () => {
+      expect(await statuses({ avdName: 'Pixel_8_API_34', devices: OFFLINE, running: ['Pixel_8_API_34', 'Pixel_9'] })).toEqual(['booted', 'unknown'])
+    })
+    it('says shutdown for every AVD when adb cannot list and no emulator runs', async () => {
+      const runner = mockRunner({ avds, running: [] })
+      ;(runner.exec as ReturnType<typeof vi.fn>).mockRejectedValue(new Error('adb server not running'))
+      expect((await new AdbWrapper(runner).peekDevices()).map((d) => d.status)).toEqual(['shutdown', 'shutdown'])
+    })
+    it('says unknown for a running AVD whose name adb could not read, and shutdown for the rest', async () => {
+      expect(await statuses({ devices: 'List of devices attached\nemulator-5554\tdevice\n', running: ['Pixel_8_API_34'] })).toEqual(['unknown', 'shutdown'])
+    })
+    it('falls back to adb\'s doubt when the processes cannot be read', async () => {
+      expect(await statuses({ avdName: 'Pixel_8_API_34', devices: OFFLINE, running: null })).toEqual(['booted', 'unknown'])
+      expect(await statuses({ avdName: 'Pixel_8_API_34', devices: 'List of devices attached\nemulator-5554\tdevice\n', running: null })).toEqual(['booted', 'shutdown'])
+    })
+    it('says unknown for an emulator started outside tapflow that adb does not list yet', async () => {
+      expect(await statuses({ devices: 'List of devices attached\n', running: ['Pixel_9'] })).toEqual(['shutdown', 'unknown'])
+    })
+    it('reads the processes after adb, so an emulator adb saw was already running when they are read', async () => {
+      const order: string[] = []
+      const runner = mockRunner({ avds, devices: OFFLINE, avdName: 'Pixel_8_API_34', running: [] })
+      const exec = runner.exec as ReturnType<typeof vi.fn>
+      const inner = exec.getMockImplementation() as (...args: string[]) => Promise<string>
+      exec.mockImplementation(async (...args: string[]) => {
+        const out = await inner(...args)
+        if (args[0] === 'devices') order.push('adb devices')
+        return out
+      })
+      ;(runner.runningAvds as ReturnType<typeof vi.fn>).mockImplementation(async () => { order.push('processes'); return new Set() })
+      await new AdbWrapper(runner).peekDevices()
+      expect(order).toEqual(['adb devices', 'processes'])
+    })
+    it('asks the processes with the re-read\'s bound', async () => {
+      const runner = mockRunner({ avds, running: [] })
+      await new AdbWrapper(runner).peekDevices()
+      expect(runner.runningAvds).toHaveBeenCalledWith(10_000)
+    })
+    it('still says shutdown to a boot\'s listDevices', async () => {
+      const runner = mockRunner({ avds, devices: 'List of devices attached\nemulator-5554\tdevice\n' })
+      expect((await new AdbWrapper(runner).listDevices()).map((d) => d.status)).toEqual(['shutdown', 'shutdown'])
     })
   })
 
@@ -1055,6 +1126,62 @@ describe('AdbWrapper', () => {
         args.includes('clear') ? 'Failed\n' : '')
       const wrapper = new AdbWrapper(runner)
       await expect(wrapper.clearAppData('emulator-5554', 'unknown.pkg')).rejects.toThrow(PlatformError)
+    })
+  })
+
+  // A package name is placed after `adb shell`, where the device shell parses the joined line again, and it arrives
+  // from `app:clear-state` (a flow, MCP) and an uploaded APK's manifest (launch, app log watch, the clear before an
+  // install). Unchecked, `com.x; touch f` ran `touch f` on the device as `shell`. Mutation: drop the check in any one
+  // method — its row reaches the runner.
+  describe('package names that are more than one word to the device shell', () => {
+    const hostile = [
+      'com.example.app; touch /data/local/tmp/p',
+      'com.example.app && id',
+      'com.example.app | id',
+      'com.example.app$(id)',
+      'com.example.app`id`',
+      'com.example.app\nid',
+      "com.example.app'",
+      'com.example app',
+      '',
+    ]
+    const calls = {
+      clearAppData: (w: AdbWrapper, p: string) => w.clearAppData('emulator-5554', p),
+      getAppUid: (w: AdbWrapper, p: string) => w.getAppUid('emulator-5554', p),
+      launchApp: (w: AdbWrapper, p: string) => w.launchApp('emulator-5554', p),
+      'launchApp with arguments': (w: AdbWrapper, p: string) => w.launchApp('emulator-5554', p, { arguments: { a: '1' } }),
+    }
+    const reached = (runner: AdbRunner, name: string) =>
+      vi.mocked(runner.exec).mock.calls.some((args) => args.some((a) => a.includes(name)))
+
+    for (const [method, call] of Object.entries(calls)) {
+      it.each(hostile)(`${method} refuses %j before it reaches adb`, async (name) => {
+        const runner = mockRunner()
+        await expect(call(new AdbWrapper(runner), name)).rejects.toBeInstanceOf(ValidationError)
+        expect(runner.exec).not.toHaveBeenCalled()
+      })
+
+      // The control for the rows above: the same call with a real name does reach adb, so their silence is the
+      // check's doing and not a call that never runs.
+      it.each(['com.example_1.app2', 'com.Example.App'])(`${method} still runs the real package name %s`, async (name) => {
+        const runner = mockRunner()
+        await call(new AdbWrapper(runner), name).catch(() => {})
+        expect(reached(runner, name)).toBe(true)
+      })
+    }
+
+    // A run reset's ids pass `RESETTABLE_APP_ID`, which allows `-`: such an id is no Android app, so nothing to clear —
+    // as `pm path` used to answer — rather than a failed reset. Still never sent to the device shell.
+    it.each([...hostile, 'com.example.my-app', 'myapp'])('clearAppDataIfInstalled treats %j as not installed', async (name) => {
+      const runner = mockRunner()
+      await expect(new AdbWrapper(runner).clearAppDataIfInstalled('emulator-5554', name)).resolves.toBeUndefined()
+      expect(runner.exec).not.toHaveBeenCalled()
+    })
+
+    it('clearAppDataIfInstalled still asks pm about a real package name', async () => {
+      const runner = mockRunner()
+      await new AdbWrapper(runner).clearAppDataIfInstalled('emulator-5554', 'com.Example.App')
+      expect(runner.exec).toHaveBeenCalledWith('-s', 'emulator-5554', 'shell', 'pm', 'path', 'com.Example.App')
     })
   })
 
