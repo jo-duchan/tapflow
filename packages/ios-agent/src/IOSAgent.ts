@@ -1240,7 +1240,7 @@ export class IOSAgent implements DeviceAgent, NetworkControlCapability, Posturab
     if (this.intervalMs !== undefined) {
       state.captureStreamer = null
       const display = this.multiPanelDevices.has(state.deviceId)
-        ? () => this.litPanel(state.deviceId)?.screenId
+        ? () => (this.panelState.changing(state.deviceId) ? undefined : this.litPanel(state.deviceId)?.screenId)
         : undefined
       stream = new MjpegStreamer(this.simctl, state.deviceId, this.intervalMs, display).start()
     } else {
@@ -4404,8 +4404,8 @@ export class IOSAgent implements DeviceAgent, NetworkControlCapability, Posturab
   /**
    * Capture a screenshot of `deviceId`. On a multi-panel device (iPhone Duo), `simctl io screenshot`
    * without `--display` can fail or silently capture the unlit panel depending on the Xcode version,
-   * so it targets the lit panel's `screenId` and fails fast when the active panel is not known yet.
-   * Single-panel devices omit `--display`.
+   * so it targets the lit panel's `screenId` and fails fast when the active panel is not known yet
+   * or an external panel switch is still pending (`PANEL_HOLD_MS`). Single-panel devices omit `--display`.
    */
   private async takeScreenshot(deviceId: string, format?: 'png' | 'jpeg'): Promise<Buffer> {
     if (!this.multiPanelDevices.has(deviceId)) {
@@ -4413,7 +4413,7 @@ export class IOSAgent implements DeviceAgent, NetworkControlCapability, Posturab
         ? this.simctl.screenshot(deviceId)
         : this.simctl.screenshot(deviceId, format)
     }
-    const panel = this.litPanel(deviceId)
+    const panel = this.panelState.changing(deviceId) ? null : this.litPanel(deviceId)
     if (!panel) {
       throw new PlatformError(
         `Active display for ${deviceId} is not known yet — try again once the device has settled`,

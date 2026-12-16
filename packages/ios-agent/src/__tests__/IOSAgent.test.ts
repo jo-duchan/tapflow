@@ -2923,12 +2923,12 @@ describe('IOSAgent', () => {
       portrait: 'portrait', 'landscape-right': 'landscapeRight', pud: 'portraitUpsideDown', 'landscape-left': 'landscapeLeft',
     }
     const heldAs = (held: () => string) => new PhysicalOrientation({ readOrientation: async () => ({ result: { deviceOrientation: held() } }) })
-    function duoWorld() {
+    function duoWorld(holdMs = 300) {
       const world: { open: boolean; held: DeviceOrientation; reads: number } = { open: false, held: 'portrait', reads: 0 }
       const panelState = new PanelState({ readDisplays: async () => (world.reads++, { result: { displays: [
         { name: 'LCD', displayId: 1, active: !world.open, currentOrientation: 'rot0', type: { integrated: {} } },
         { name: 'LCD-1', displayId: 3, active: world.open, currentOrientation: 'rot90', type: { integrated: {} } },
-      ] } }) }, 300)
+      ] } }) }, holdMs)
       const physical = heldAs(() => world.held)
       const onCommand = (line: string) => {
         const [cmd, a, b] = line.trim().split(' ')
@@ -3620,7 +3620,8 @@ describe('IOSAgent', () => {
     // follow folds, fail fast before the active panel is known, and keep omitting `--display` on
     // single-panel devices.
     it('passes the active panel screenId on both screenshot paths and follows panel switches', async () => {
-      const world = duoWorld()
+      // Use a long hold window so the agent-requested fold below must bypass hold via `awaitLit`.
+      const world = duoWorld(60_000)
       const { agent, browser, simctl, received } = await bootedDuo({ world, captureHelper: true, pollMs: 600_000 })
       await vi.waitFor(() => expect(postures(received).at(-1)?.currentId).toBe('closed'))
 
@@ -3650,9 +3651,11 @@ describe('IOSAgent', () => {
       await expect(agent.screenshot()).resolves.toEqual(Buffer.from('png'))
       expect(simctl.screenshot).toHaveBeenLastCalledWith('dev-1', 'png', 1)
 
-      // Unfold to the inner panel (screenId 3) and confirm both paths follow it.
+      // Agent-requested unfold bypasses `PANEL_HOLD_MS` (`changing` stays false), so both paths capture
+      // the inner panel (screenId 3) immediately.
       browser.send(JSON.stringify({ type: 'input:posture', sessionId: agent.sessionId, payload: { postureId: 'open' } }))
       await vi.waitFor(() => expect(postures(received).at(-1)?.currentId).toBe('open'))
+      expect(world.panelState.changing('dev-1')).toBe(false)
 
       internal.handleRelayMessage({
         type: 'screenshot:request', sessionId: agent.sessionId, requestId: 'rq-shot-open', format: 'jpeg',
@@ -3727,18 +3730,133 @@ describe('IOSAgent', () => {
     })
 
     it('passes the active panel screenId through MjpegStreamer on a multi-panel device', async () => {
-      const world = duoWorld()
+      const world = duoWorld(60_000)
       const { agent, browser, simctl, received } = await bootedDuo({ world, pollMs: 600_000 })
       await vi.waitFor(() => expect(postures(received).at(-1)?.currentId).toBe('closed'))
       await vi.waitFor(() => expect(simctl.screenshot).toHaveBeenCalledWith('dev-1', 'jpeg', 1))
 
       browser.send(JSON.stringify({ type: 'input:posture', sessionId: agent.sessionId, payload: { postureId: 'open' } }))
       await vi.waitFor(() => expect(postures(received).at(-1)?.currentId).toBe('open'))
+      expect(world.panelState.changing('dev-1')).toBe(false)
       await vi.waitFor(() => expect(simctl.screenshot).toHaveBeenCalledWith('dev-1', 'jpeg', 3))
 
       for (const call of vi.mocked(simctl.screenshot).mock.calls) {
         expect(call).toHaveLength(3)
       }
+
+      agent.disconnect()
+      browser.close()
+    })
+
+    // After an external fold in DeviceHub, PanelState keeps the previous panel for `PANEL_HOLD_MS`
+    // while `changing(udid)` is true. `takeScreenshot` must treat that pending switch as unknown
+    // (failing with the same "not known yet" error without calling `simctl` with the old `screenId`)
+    // while leaving `litPanel` untouched for input and orientation.
+    it('fails screenshots without invoking simctl while an external panel switch is pending, then captures the new panel once settled', async () => {
+      const world = duoWorld(80)
+      const { agent, browser, guest, simctl, received } = await bootedDuo({ world, captureHelper: true, pollMs: 600_000 })
+      await guest.ready()
+      await vi.waitFor(() => expect(postures(received).at(-1)?.currentId).toBe('closed'))
+
+      const sent: Array<Record<string, unknown>> = []
+      const internal = agent as unknown as {
+        handleRelayMessage(msg: Record<string, unknown>): void
+        sendMsg(msg: Record<string, unknown>): void
+      }
+      const origSendMsg = internal.sendMsg.bind(agent)
+      internal.sendMsg = (m) => { sent.push(m); origSendMsg(m) }
+
+      // External unfold in DeviceHub: candidate is recorded, previous panel (1) stays held.
+      world.world.open = true
+      await world.panelState.read('dev-1')
+      expect(world.panelState.changing('dev-1')).toBe(true)
+      expect(world.panelState.last('dev-1')?.lit?.displayId).toBe(1)
+
+      // `litPanel` is unchanged, so input still targets the held cover panel during the hold window.
+      const tapped = waitForType(browser, 'input:done')
+      tap(browser, agent.sessionId!, 'rq-tap-during-hold')
+      expect((await tapped).requestId).toBe('rq-tap-during-hold')
+      expect(guest.lines()).toEqual(expect.arrayContaining([`touch ${COVER} d 0.5 0.5 0`, `touch ${COVER} u 0.5 0.5 0`]))
+
+      // Both screenshot entry points treat the pending switch as unknown and never pass stale screenId 1.
+      internal.handleRelayMessage({
+        type: 'screenshot:request', sessionId: agent.sessionId, requestId: 'rq-shot-pending', format: 'png',
+      })
+      await vi.waitFor(() => expect(sent.some((m) => m.requestId === 'rq-shot-pending')).toBe(true))
+      expect(sent.find((m) => m.requestId === 'rq-shot-pending')).toMatchObject({
+        type: 'screenshot:error',
+        requestId: 'rq-shot-pending',
+        message: expect.stringMatching(/active display.*not known/i),
+      })
+
+      const err = await agent.screenshot().then(() => null, (e: unknown) => e)
+      expect(err).toBeInstanceOf(PlatformError)
+      expect((err as Error).message).toMatch(/active display.*not known/i)
+      expect(simctl.screenshot).not.toHaveBeenCalled()
+
+      // Once the external fold holds and settles, both screenshot paths capture the new panel (3).
+      await vi.waitFor(async () => {
+        await world.panelState.read('dev-1')
+        expect(world.panelState.changing('dev-1')).toBe(false)
+      })
+      expect(world.panelState.last('dev-1')?.lit?.displayId).toBe(3)
+
+      internal.handleRelayMessage({
+        type: 'screenshot:request', sessionId: agent.sessionId, requestId: 'rq-shot-settled', format: 'jpeg',
+      })
+      await vi.waitFor(() => expect(sent.some((m) => m.requestId === 'rq-shot-settled')).toBe(true))
+      expect(sent.find((m) => m.requestId === 'rq-shot-settled')).toMatchObject({
+        type: 'screenshot:done', format: 'jpeg',
+      })
+      expect(simctl.screenshot).toHaveBeenLastCalledWith('dev-1', 'jpeg', 3)
+
+      await expect(agent.screenshot()).resolves.toEqual(Buffer.from('png'))
+      expect(simctl.screenshot).toHaveBeenLastCalledWith('dev-1', 'png', 3)
+
+      // A transient switch that reverts before hold expires clears `changing` and resumes captures.
+      world.world.open = false
+      await world.panelState.read('dev-1')
+      expect(world.panelState.changing('dev-1')).toBe(true)
+      world.world.open = true
+      await world.panelState.read('dev-1')
+      expect(world.panelState.changing('dev-1')).toBe(false)
+      await expect(agent.screenshot()).resolves.toEqual(Buffer.from('png'))
+      expect(simctl.screenshot).toHaveBeenLastCalledWith('dev-1', 'png', 3)
+
+      agent.disconnect()
+      browser.close()
+    })
+
+    // Same hold window on the MJPEG fallback stream: skip ticks while `PanelState.changing(udid)` is
+    // true so the streamer never captures the old panel's `screenId`, then resume on the new panel.
+    it('skips MjpegStreamer ticks while an external panel switch is pending and resumes on the new panel once settled', async () => {
+      const world = duoWorld(80)
+      const { agent, browser, guest, simctl, received } = await bootedDuo({ world, pollMs: 600_000 })
+      await guest.ready()
+      await vi.waitFor(() => expect(postures(received).at(-1)?.currentId).toBe('closed'))
+      await vi.waitFor(() => expect(simctl.screenshot).toHaveBeenCalledWith('dev-1', 'jpeg', 1))
+
+      // External unfold in DeviceHub: `changing` becomes true while `last()` still holds display 1.
+      world.world.open = true
+      await world.panelState.read('dev-1')
+      expect(world.panelState.changing('dev-1')).toBe(true)
+      expect(world.panelState.last('dev-1')?.lit?.displayId).toBe(1)
+
+      vi.mocked(simctl.screenshot).mockClear()
+      // Wait across multiple 50ms MJPEG intervals while the switch stays pending (`pollMs: 600_000`).
+      await new Promise((r) => setTimeout(r, 180))
+      expect(world.panelState.changing('dev-1')).toBe(true)
+      expect(simctl.screenshot).not.toHaveBeenCalled()
+
+      // Once the hold window has passed and the panel settles, MJPEG resumes with display 3.
+      await vi.waitFor(async () => {
+        await world.panelState.read('dev-1')
+        expect(world.panelState.changing('dev-1')).toBe(false)
+      })
+      expect(world.panelState.last('dev-1')?.lit?.displayId).toBe(3)
+
+      await vi.waitFor(() => expect(simctl.screenshot).toHaveBeenCalledWith('dev-1', 'jpeg', 3))
+      expect(simctl.screenshot).not.toHaveBeenCalledWith('dev-1', 'jpeg', 1)
 
       agent.disconnect()
       browser.close()
