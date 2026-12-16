@@ -1,6 +1,6 @@
 import { describe, it, expect } from 'vitest'
 import type { UIElement } from '@tapflowio/agent-core'
-import { agreedEffect, effectPending, EffectWatch, judgeEffect, observeEffect } from '../effect.js'
+import { agreedEffect, anchorMatches, describeAnchor, effectPending, EffectWatch, judgeEffect, observeEffect, unmetAnchors } from '../effect.js'
 
 const el = (over: Partial<UIElement>): UIElement => ({
   role: 'text', label: '', enabled: true, frame: { x: 0.1, y: 0.1, width: 0.3, height: 0.05 }, ...over,
@@ -176,6 +176,70 @@ describe('agreedEffect', () => {
     expect(agreedEffect(match, verify)).toEqual({ appear: [{ id: 'status', text: 'tapped:row.2' }], gone: [{ id: 'status', text: 'tapped:none' }] })
     expect(agreedEffect({ appear: [{ id: 'a' }] }, { appear: [{ id: 'b' }] })).toBeNull()
     expect(agreedEffect(null, verify)).toBeNull()
+  })
+})
+
+// #1148 B1: a check whose number differs from run to run — a count kept on a server, a toast holding one.
+describe('an appear anchor that ignores numbers', () => {
+  const cart = { text: 'Cart 3', role: 'text', ignoreNumbers: true } as const
+  const label = (l: string, y = 0.1) => el({ label: l, frame: at(y) })
+
+  it('is met by text of its shape the screen before did not show (A: it came up; B: its number moved)', () => {
+    expect(judgeEffect({ appear: [{ text: '3 new', role: 'text', ignoreNumbers: true }] }, [label('5 new')], [])).toEqual({ met: true })
+    expect(judgeEffect({ appear: [cart] }, [label('Cart 5')], [label('Cart 4')])).toEqual({ met: true })
+  })
+
+  it('takes a number with its group or decimal separators as one, so a count passing 999 keeps its shape', () => {
+    expect(judgeEffect({ appear: [cart] }, [label('Cart 1,000')], [label('Cart 999')]).met).toBe(true)
+    expect(judgeEffect({ appear: [cart] }, [label('Cart 1\u202f000')], [label('Cart 999')]).met).toBe(true)
+    expect(judgeEffect({ appear: [{ text: '5 stars', ignoreNumbers: true }] }, [label('4.5 stars')], []).met).toBe(true)
+    // A plain space is not a separator: these are two numbers, not one.
+    expect(judgeEffect({ appear: [{ text: 'Step 2 of 5', ignoreNumbers: true }] }, [label('Step 25')], []).met).toBe(false)
+  })
+
+  it('is not met when the touch left the number as it was, so a regression still fails', () => {
+    expect(judgeEffect({ appear: [cart] }, [label('Cart 4')], [label('Cart 4')])).toEqual({ met: false, missing: cart, kind: 'appear' })
+    expect(unmetAnchors({ appear: [cart] }, [label('Cart 4')], [label('Cart 4')])).toEqual({ appear: [cart] })
+  })
+
+  it('counts labels rather than collecting them: one more element showing "Qty 2" beside another is new', () => {
+    const qty = { text: 'Qty 2', role: 'text', ignoreNumbers: true } as const
+    expect(judgeEffect({ appear: [qty] }, [label('Qty 2', 0.1), label('Qty 2', 0.2)], [label('Qty 1', 0.1), label('Qty 2', 0.2)])).toEqual({ met: true })
+  })
+
+  it('holds the other keys exactly, and the text\'s shape', () => {
+    const badge = { id: 'cart.badge', text: 'Cart 3', ignoreNumbers: true } as const
+    expect(judgeEffect({ appear: [badge] }, [el({ identifier: 'other', label: 'Cart 5' })], []).met).toBe(false)
+    expect(judgeEffect({ appear: [badge] }, [el({ identifier: 'cart.badge', label: 'Cart 5' })], []).met).toBe(true)
+    expect(judgeEffect({ appear: [cart] }, [label('Carts 5')], []).met).toBe(false)
+    expect(judgeEffect({ appear: [cart] }, [el({ role: 'button', label: 'Cart 5' })], []).met).toBe(false)
+    // A literal # is not a number (CodeRabbit on #1462).
+    expect(judgeEffect({ appear: [cart] }, [label('Cart #')], []).met).toBe(false)
+  })
+
+  it('is never met without the screen before the touch', () => {
+    expect(judgeEffect({ appear: [cart] }, [label('Cart 5')]).met).toBe(false)
+  })
+
+  it('leaves the touch always something to do, so it is never "already"', () => {
+    expect(effectPending({ appear: [cart] }, [label('Cart 3')])).toBe(true)
+  })
+
+  it('does not loosen anchorMatches, which capture and the "already" check compare exactly with', () => {
+    expect(anchorMatches(label('Cart 5'), cart)).toBe(false)
+    expect(anchorMatches(label('Cart 3'), cart)).toBe(true)
+  })
+
+  it('says so when it is named', () => {
+    expect(describeAnchor(cart)).toBe('"Cart 3" (any number)')
+  })
+
+  it('agrees with another look of the same shape, keeping the anchor that carries the key', () => {
+    const verify = { appear: [{ text: 'Cart 6', role: 'text' }, { text: 'Added', role: 'text' }] }
+    const match = { appear: [{ text: 'Cart 5', role: 'text', ignoreNumbers: true as const }, { text: 'Added', role: 'text' }] }
+    expect(agreedEffect(verify, match)).toEqual({ appear: [{ text: 'Cart 5', role: 'text', ignoreNumbers: true }, { text: 'Added', role: 'text' }] })
+    expect(agreedEffect(verify, { appear: [{ text: 'Cart 5', role: 'text' }] })).toBeNull()
+    expect(agreedEffect({ appear: [{ text: 'Carts 6', role: 'text' }] }, match)).toBeNull()
   })
 })
 

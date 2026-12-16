@@ -24,6 +24,8 @@ const MAX_CLIENT_ID = 200
 const MAX_SUGGESTIONS = 3
 const MAX_SUGGESTION_YAML = 600
 const MAX_SUGGESTION_FIELD = 200
+/** Anchors per side of a failed step's `expect`: twice what Flow Capture writes (4), room for a hand-written one. */
+const MAX_ANCHORS_PER_SIDE = 8
 const PAGE_DEFAULT = 50
 const PAGE_MAX = 100
 /** A run with no build has nothing else to expire with. */
@@ -123,6 +125,71 @@ function suggestions(v: unknown): { yaml: string; element: { role: string; label
     out.push({ yaml, element: { role, label, ...(identifier ? { identifier } : {}) } })
   }
   return out
+}
+
+interface Anchor { id?: string; text?: string; role?: string; checked?: boolean; selected?: boolean; ignoreNumbers?: true }
+interface AnchorSides { appear?: Anchor[]; gone?: Anchor[] }
+type StoredAnchorFailure = { reason: 'not-shown'; missing: AnchorSides; expect: AnchorSides } | { reason: 'already'; expect: AnchorSides }
+
+const ANCHOR_KEYS = new Set(['id', 'text', 'role', 'checked', 'selected', 'ignoreNumbers'])
+
+/** One anchor as the flow file has it, or null: a key this relay does not know is one the copied line would lack.
+ *  `ignoreNumbers` only as the flow loader takes it: `true`, with a text, on an appear check (#1148 B1). */
+function anchor(v: unknown, side: 'appear' | 'gone'): Anchor | null {
+  if (!isObj(v) || Object.keys(v).some((k) => !ANCHOR_KEYS.has(k))) return null
+  const text = (x: unknown, max: number) => (x === undefined ? undefined : typeof x === 'string' && x.length > 0 && x.length <= max ? x : null)
+  const flag = (x: unknown) => (x === undefined ? undefined : typeof x === 'boolean' ? x : null)
+  const id = text(v.id, MAX_SUGGESTION_FIELD)
+  const label = text(v.text, MAX_SUGGESTION_FIELD)
+  const role = text(v.role, 50)
+  const checked = flag(v.checked)
+  const selected = flag(v.selected)
+  const loose = v.ignoreNumbers === undefined ? false : typeof v.ignoreNumbers === 'boolean' ? v.ignoreNumbers : null
+  if (id === null || label === null || role === null || checked === null || selected === null || loose === null) return null
+  if (id === undefined && label === undefined) return null
+  if (loose && (side === 'gone' || label === undefined)) return null
+  return {
+    ...(id !== undefined ? { id } : {}), ...(label !== undefined ? { text: label } : {}), ...(role !== undefined ? { role } : {}),
+    ...(checked !== undefined ? { checked } : {}), ...(selected !== undefined ? { selected } : {}),
+    ...(loose ? { ignoreNumbers: true as const } : {}),
+  }
+}
+
+/** `{ appear?, gone? }` with at least one side, each 1 to MAX_ANCHORS_PER_SIDE anchors, or null. */
+function anchorSides(v: unknown): AnchorSides | null {
+  if (!isObj(v) || Object.keys(v).some((k) => k !== 'appear' && k !== 'gone')) return null
+  const side = (x: unknown, which: 'appear' | 'gone'): Anchor[] | null | undefined => {
+    if (x === undefined) return undefined
+    if (!Array.isArray(x) || x.length === 0 || x.length > MAX_ANCHORS_PER_SIDE) return null
+    const out = x.map((a) => anchor(a, which))
+    return out.every((a): a is Anchor => a !== null) ? out : null
+  }
+  const appear = side(v.appear, 'appear')
+  const gone = side(v.gone, 'gone')
+  if (appear === null || gone === null || (appear === undefined && gone === undefined)) return null
+  return { ...(appear ? { appear } : {}), ...(gone ? { gone } : {}) }
+}
+
+/**
+ * Which anchors a step failed on (#1148), kept whole or not at all, like `suggestions`: Run detail tells a person to
+ * find these lines in the flow and remove them, and from `expect` whether that would leave an empty list. A cut text,
+ * a dropped key or a missing anchor the expect lacks would each point at a line the file does not have.
+ */
+function anchorFailure(v: unknown): StoredAnchorFailure | null {
+  if (!isObj(v)) return null
+  const expect = anchorSides(v.expect)
+  if (!expect) return null
+  if (v.reason === 'already') return { reason: 'already', expect }
+  if (v.reason !== 'not-shown') return null
+  const missing = anchorSides(v.missing)
+  if (!missing) return null
+  // Each anchor of `expect` backs at most one missing one: `[A, A]` missing from `[A, B]` names a line twice.
+  const within = (part: Anchor[] = [], whole: Anchor[] = []) => {
+    const left = whole.map((a) => JSON.stringify(a))
+    return part.every((a) => { const i = left.indexOf(JSON.stringify(a)); return i >= 0 && left.splice(i, 1).length === 1 })
+  }
+  if (!within(missing.appear, expect.appear) || !within(missing.gone, expect.gone)) return null
+  return { reason: 'not-shown', missing, expect }
 }
 
 function nonNegInt(v: unknown): number | null {
@@ -388,7 +455,7 @@ export async function handleReportFlow(
   // Rebuilt field by field, so what is stored is only what the page renders.
   const steps: {
     index: number; name: string; status: string; durationMs: number; message?: string; reach?: string; reachNote?: string; effect?: string
-    suggestions?: ReturnType<typeof suggestions>
+    suggestions?: ReturnType<typeof suggestions>; anchorFailure?: StoredAnchorFailure
   }[] = []
   for (const s of body.steps as unknown[]) {
     if (!isObj(s) || typeof s.status !== 'string' || !STEP_STATUSES.has(s.status)) {
@@ -400,6 +467,7 @@ export async function handleReportFlow(
     const reach = typeof s.reach === 'string' && STEP_REACHES.has(s.reach) ? s.reach : null
     const reachNote = reach === 'unchecked' ? str(s.reachNote, MAX_STEP_MESSAGE) : null
     const effect = typeof s.effect === 'string' && STEP_EFFECTS.has(s.effect) ? s.effect : null
+    const anchors = s.status === 'failed' ? anchorFailure(s.anchorFailure) : null
     steps.push({
       index: nonNegInt(s.index) ?? steps.length,
       name: str(s.name, MAX_NAME) ?? '',
@@ -410,6 +478,7 @@ export async function handleReportFlow(
       ...(reachNote !== null ? { reachNote } : {}),
       ...(effect !== null ? { effect } : {}),
       ...(suggested.length > 0 ? { suggestions: suggested } : {}),
+      ...(anchors !== null ? { anchorFailure: anchors } : {}),
     })
   }
   const planned = (JSON.parse(run.flows_json) as { name: string; file: string | null }[])[idx]

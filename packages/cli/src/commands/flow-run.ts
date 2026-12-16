@@ -267,6 +267,7 @@ function flowReport(result: FlowResult, device?: DeviceInfo): FlowReport {
       ...(st.reachNote ? { reachNote: st.reachNote } : {}),
       ...(st.effect ? { effect: st.effect } : {}),
       ...(st.suggestions ? { suggestions: st.suggestions } : {}),
+      ...(st.anchorFailure ? { anchorFailure: st.anchorFailure } : {}),
     })),
     // A flow refused before a device was chosen ran on none.
     ...(device ? { device: { id: device.id, name: device.name, platform: device.platform } } : {}),

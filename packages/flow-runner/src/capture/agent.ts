@@ -8,6 +8,7 @@ import { mentionsSecret, secretPieces, selectorHoldsSecret, stepHoldsSecret } fr
 import { centre, hitTest, recordedSelector, target, toFlowSteps, flowSteps, type CapturedStep, type FragileReason } from './match.js'
 import { LONG_PRESS_MS, type Point, type RawStep } from './segment.js'
 import { flowToYaml } from './yaml.js'
+import { exactShape } from '../suggest.js'
 
 /**
  * MCP Flow Capture (L6a): what an AI agent did on a device while its capture was open, as the MCP server recorded it —
@@ -282,7 +283,7 @@ function typedSecrets(actions: readonly AgentAction[]): string[] {
  * keeps it (`renamed > 0`).
  */
 export function namedByVerify(
-  capture: AgentCapture, flow: AgentFlow, ran: readonly { index: number; status: string; named?: Selector }[],
+  capture: AgentCapture, flow: AgentFlow, ran: readonly { index: number; status: string; named?: Selector; namedUntil?: Selector }[],
   doc: { name: string; appId?: string },
 ): { flow: AgentFlow; renamed: number } {
   const listed = agentSteps(capture)
@@ -305,7 +306,11 @@ export function namedByVerify(
       if (before.type === 'assertVisible') continue
       const mine = flow.origins[j]
       const wrote = mine != null && listed[mine - 1]?.origin === 'agent-step'
-      if (before.type === 'scroll' && before.until && !wrote && same(before.until, was)) steps[j] = { ...before, until: r.named }
+      // `toFlowSteps` may have made it exact (`exactUntil`); the new one is exact on the reset screen where it can be.
+      const was2 = exactShape(was)
+      if (before.type === 'scroll' && before.until && !wrote && (same(before.until, was) || (was2 && same(before.until, was2)))) {
+        steps[j] = { ...before, until: r.namedUntil ?? r.named }
+      }
       break
     }
   }

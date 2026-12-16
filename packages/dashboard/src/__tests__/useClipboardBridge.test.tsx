@@ -176,53 +176,44 @@ describe('useClipboardBridge', () => {
     await expect(claim).resolves.toBe('cancelled')
   })
 
-  // A backend with no clipboard channel never wrote a sentinel, so the chord is safe there —
-  // and it is the only way the copy happens at all.
-  it('falls back to the plain chord when the backend has no clipboard channel', async () => {
-    const { chords, reply } = setup()
-    press('KeyC')
-    reply({ type: 'clipboard:error', message: 'not supported', payload: { unsupported: true, sentinelParked: false } }, 'clipboard:read')
-    await waitFor(() => expect(chords).toEqual([['KeyC', 0x08]]))
-  })
-
-  it('falls back with the cut chord for Cmd+X', async () => {
-    const { chords, reply } = setup()
-    press('KeyX')
-    reply({ type: 'clipboard:error', message: 'not supported', payload: { unsupported: true, sentinelParked: false } }, 'clipboard:read')
-    await waitFor(() => expect(chords).toEqual([['KeyX', 0x08]]))
-  })
-
-  // The agent replies before it restores, so with a sentinel still parked a chord here would
-  // copy and the restore would overwrite that with the pre-read value — handing the user a stale
-  // clipboard, which is what the sentinel prevents.
-  it('does not press the chord when a sentinel is still parked', async () => {
+  // The viewer NEVER sends a fallback copy/cut chord over `input:key`: that path bypasses the
+  // agent's per-device clipboard queue, so a concurrent operation can park a sentinel while the
+  // key is in flight and restore over the copy (#421). Whenever a fallback press is safe (failed
+  // before parking a sentinel, or an unsupported scrcpy backend), the agent presses it itself
+  // inside the queued section.
+  it('never presses a fallback copy chord on clipboard:read error, even on an unsupported backend', async () => {
     const { chords, errors, reply } = setup()
     press('KeyC')
-    reply({ type: 'clipboard:error', message: 'did not copy anything', payload: { sentinelParked: true } }, 'clipboard:read')
-    await waitFor(() => expect(errors).toEqual(['did not copy anything']))
+    const claim = written[0].catch(() => 'cancelled')
+    reply({ type: 'clipboard:error', message: 'not supported', payload: { unsupported: true } }, 'clipboard:read')
+    await waitFor(() => expect(errors).toEqual(['not supported']))
+    await expect(claim).resolves.toBe('cancelled')
     expect(chords).toEqual([])
   })
 
-  // Failing before the sentinel goes down is not the same thing. iOS never reports `unsupported`
-  // at all, so gating on that alone made the fallback dead code there — the user lost the
-  // on-device copy they used to get whenever reading the original failed.
-  it('falls back when the agent got nowhere near parking a sentinel', async () => {
-    const { chords, reply } = setup()
-    press('KeyC')
-    reply({
-      type: 'clipboard:error', message: 'Cannot press copy — no input channel to the device',
-      payload: { sentinelParked: false },
-    }, 'clipboard:read')
-    await waitFor(() => expect(chords).toEqual([['KeyC', 0x08]]))
+  it('never presses a fallback cut chord on clipboard:read error', async () => {
+    const { chords, errors, reply } = setup()
+    press('KeyX')
+    const claim = written[0].catch(() => 'cancelled')
+    reply({ type: 'clipboard:error', message: 'not supported', payload: { unsupported: true } }, 'clipboard:read')
+    await waitFor(() => expect(errors).toEqual(['not supported']))
+    await expect(claim).resolves.toBe('cancelled')
+    expect(chords).toEqual([])
   })
 
-  // An agent from before the field cannot tell us, and a silent stale paste is worse than a copy
-  // that did not happen.
-  it('assumes a sentinel is parked when the agent does not say', async () => {
+  it('does not press a fallback chord on a transient clipboard:read error with or without payload', async () => {
     const { chords, errors, reply } = setup()
     press('KeyC')
+    const claim1 = written[0].catch(() => 'cancelled')
+    reply({ type: 'clipboard:error', message: 'did not copy anything', payload: { unsupported: false } }, 'clipboard:read')
+    await waitFor(() => expect(errors).toEqual(['did not copy anything']))
+    await expect(claim1).resolves.toBe('cancelled')
+
+    press('KeyC')
+    const claim2 = written[1].catch(() => 'cancelled')
     reply({ type: 'clipboard:error', message: 'read failed' }, 'clipboard:read')
-    await waitFor(() => expect(errors).toEqual(['read failed']))
+    await waitFor(() => expect(errors).toEqual(['did not copy anything', 'read failed']))
+    await expect(claim2).resolves.toBe('cancelled')
     expect(chords).toEqual([])
   })
 

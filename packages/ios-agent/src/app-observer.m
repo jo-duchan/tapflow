@@ -94,6 +94,37 @@ static id tfo_first_responder(void) {
   return g_responder;
 }
 
+// A text class of UIKit's own (SwiftUI's and React Native's fields are subclasses).
+static BOOL tfo_is_text(id r) {
+  return [r isKindOfClass:NSClassFromString(@"UITextField")] || [r isKindOfClass:NSClassFromString(@"UITextView")];
+}
+
+// The view under `view` that is first responder, depth first, within `budget` views. The responder chain above asks each
+// responder whether it can perform the action, so a field that answers no to every action (React Native's
+// `contextMenuHidden`, measured with the sample's "No menu" field on iOS 26.5) is passed over for its superview: the read
+// named no field and typing into it answered done unread, with the field empty.
+static id tfo_find_first_responder(id view, int *budget) {
+  if (view == nil || (*budget)-- <= 0) return nil;
+  if (tfo_bool(view, "isFirstResponder")) return view;
+  for (id sub in tfo_send(view, "subviews")) {
+    id found = tfo_find_first_responder(sub, budget);
+    if (found) return found;
+  }
+  return nil;
+}
+
+// The first responder, as reads and inserts see it: the responder chain's, or the view walk's when the chain's is no
+// text field.
+static id tfo_focused(id window) {
+  id r = tfo_first_responder();
+  if (!tfo_is_text(r)) {
+    int budget = 5000;
+    id found = tfo_find_first_responder(window, &budget);
+    if (tfo_is_text(found)) r = found;
+  }
+  return r;
+}
+
 static BOOL tfo_active(void) { return tfo_int(tfo_app(), "applicationState") == 0; }  // UIApplicationStateActive
 
 // ── the answer, in the runner's shapes ───────────────────────────────────────
@@ -129,17 +160,17 @@ static NSDictionary *tfo_keyboard(id window) {
 /**
  * The runner's `/field`: the focused field's identifier, placeholder, frame (points, in the window: the runner's
  * screen points for a full-screen window, which an iPhone app's always is; an iPad split view would differ), `type`, and its
- * value when it is not secure; or `{reason}`. Secure is believed only from UIKit's own text classes (SwiftUI's and React
- * Native's fields are subclasses); any other responder — a WKWebView, whose field lives in another process, Flutter, a
- * custom UITextInput — answers `reason: secure`, which flow-runner treats as a secret. An app that is not active takes
- * no typing, so what is typed then goes elsewhere (a system sign-in alert's password field among them): `secure` too.
+ * value when it is not secure; or `{reason}`. Not secure is believed only from UIKit's own text classes (SwiftUI's and
+ * React Native's fields are subclasses) and from a web view's page (below); any other responder — a WKWebView, whose field lives in another process, Flutter, a
+ * custom UITextInput — answers `reason: secure`, which flow-runner treats as a secret. A web view's answer is then
+ * replaced by what its page says it has focused (`tfo_web_field`, #1454). An app that is not active takes no typing, so
+ * what is typed then goes elsewhere (a system sign-in alert's password field among them): `secure` too.
  */
 static NSDictionary *tfo_field(id window, NSDictionary *keyboard) {
   if (!tfo_active()) return @{ @"reason": @"secure", @"keyboard": keyboard };
-  id r = tfo_first_responder();
+  id r = tfo_focused(window);
   if (r == nil) return @{ @"reason": @"no-focus", @"keyboard": keyboard };
-  BOOL text = [r isKindOfClass:NSClassFromString(@"UITextField")] || [r isKindOfClass:NSClassFromString(@"UITextView")];
-  if (!text) return @{ @"reason": @"secure", @"keyboard": keyboard };
+  if (!tfo_is_text(r)) return @{ @"reason": @"secure", @"keyboard": keyboard };
   BOOL secure = tfo_bool(r, "isSecureTextEntry");
   NSString *ident = tfo_send(r, "accessibilityIdentifier");
   NSString *placeholder = [r isKindOfClass:NSClassFromString(@"UITextField")] ? tfo_send(r, "placeholder") : nil;
@@ -156,6 +187,20 @@ static NSDictionary *tfo_field(id window, NSDictionary *keyboard) {
     @"type": secure ? @"secure" : @"text",
     @"keyboard": keyboard,
   } mutableCopy];
+  // Whether a ⌘V would paste (F8): a field that refuses `paste:` drops the agent's chord, measured on iOS 26.5 with the
+  // sample's "Code" and "No menu" fields. UIKit also answers no with nothing on the pasteboard, so whether it holds text
+  // rides along, and only a no with text on it is a refusal. `hasStrings` is a detection call: it raises no paste
+  // prompt. Both for a secure field too: neither says anything about its value.
+  SEL canPerform = sel_registerName("canPerformAction:withSender:");
+  if ([r respondsToSelector:canPerform]) {
+    // The pasteboard first, for the agent's own write just before the chord: one the app sees only between the two reads
+    // then reads as not a refusal. A pasteboard cleared between them would read as one; nothing the agent does clears it
+    // before the outcome (the restore comes after).
+    id board = tfo_send((id)NSClassFromString(@"UIPasteboard"), "generalPasteboard");
+    BOOL hasText = board != nil && tfo_bool(board, "hasStrings");
+    out[@"paste"] = @(((BOOL (*)(id, SEL, SEL, id))objc_msgSend)(r, canPerform, sel_registerName("paste:"), nil));
+    if (board) out[@"pasteboardHasText"] = @(hasText);
+  }
   if (secure) { out[@"reason"] = @"secure"; return out; }
   NSString *value = tfo_send(r, "text");
   out[@"value"] = [value isKindOfClass:NSString.class] ? value : @"";
@@ -179,15 +224,135 @@ static void tfo_write(NSString *path, NSDictionary *body) {
   if (json) tfo_write_data(path, json);
 }
 
-/** One answer to request `nonce`. */
-static void tfo_answer(uint64_t nonce) {
+// ── a web view's focused element (#1454) ─────────────────────────────────────
+
+/** The WKWebView `r` is or sits in, a few views up, or nil. */
+static id tfo_web_view_of(id r) {
+  Class web = NSClassFromString(@"WKWebView");
+  id v = r;
+  for (int i = 0; v && web && i < 6; i++) {
+    if ([v isKindOfClass:web]) return v;
+    v = [v respondsToSelector:@selector(superview)] ? tfo_send(v, "superview") : nil;
+  }
+  return nil;
+}
+
+/** How long the page is given to say what it has focused before the answer goes out as it did before #1454. It answered
+ *  within milliseconds (iOS 26.5); the agent waits 1.5 s for a whole read (`AppObserver.ts`), and an app coming up may
+ *  already have spent up to 1 s of it, which is taken off this (down to `TFO_WEB_ANSWER_MIN_MS`). */
+static const int64_t TFO_WEB_ANSWER_MS = 500;
+static const int64_t TFO_WEB_ANSWER_MIN_MS = 100;
+
+/**
+ * Asked in the default client content world, which the page's own scripts can neither see nor override. A web view's
+ * responder is the WKWebView whether or not an input in it has focus (measured, iOS 26.5): without asking the page, a
+ * type with nothing focused was answered done with the field empty (#1454).
+ */
+static NSString *const TFO_WEB_FOCUS_JS =
+  @"(() => {"
+   // Into open shadow roots: a web component's input reports its host as the document's active element (review).
+   "let e = document.activeElement;"
+   "while (e && e.shadowRoot && e.shadowRoot.activeElement) e = e.shadowRoot.activeElement;"
+   "if (!e) return JSON.stringify({ kind: 'none' });"
+   // A frame's element, editable text, or a custom element whose inside cannot be seen (a closed shadow root): answered
+   // as before #1454, so typing into them still goes ahead.
+   "if (/^(I?FRAME|OBJECT|EMBED)$/.test(e.tagName) || e.isContentEditable || e.tagName.includes('-'))"
+   "  return JSON.stringify({ kind: 'other' });"
+   // Checked after the editable test, so an editable page (`contenteditable` on the body) is not taken for no focus
+   // (CodeRabbit on #1466).
+   "if (e === document.body || e === document.documentElement) return JSON.stringify({ kind: 'none' });"
+   // A built-in element that cannot take focus itself (no tabindex) is active only when focus is inside its shadow
+   // root, a closed one here since the open ones were walked into above: answered as before (CodeRabbit on #1466).
+   "if (!e.hasAttribute('tabindex') && /^(ARTICLE|ASIDE|BLOCKQUOTE|DIV|FOOTER|H[1-6]|HEADER|MAIN|NAV|P|SECTION|SPAN)$/.test(e.tagName))"
+   "  return JSON.stringify({ kind: 'other' });"
+   // A secret by any of the ways a page marks one: its type, the autofill hint, masking drawn by CSS or a masking font,
+   // or a name that says so. Read as text, its value would be written into a captured flow as plain text, so a wrong
+   // guess must err toward secret.
+   "const style = getComputedStyle(e);"
+   "const masked = (style.getPropertyValue('-webkit-text-security') || 'none') !== 'none' || /text-security/i.test(style.fontFamily || '');"
+   "const hint = /password|one-time-code|cc-(number|csc|exp)/i.test(e.autocomplete || '');"
+   // Whole words, camelCase and snake_case split, so `userPin` and `card_pin` count and `shipping` does not.
+   "const words = ((e.name || '') + ' ' + (e.id || '')).replace(/([a-z])([A-Z])/g, '$1 $2').replace(/_/g, ' ');"
+   "const named = /\\b(pass\\w*|pin|secret|otp|cvc|cvv)\\b/i.test(words);"
+   "if ((e.tagName === 'INPUT' && e.type === 'password') || hint || masked || named) return JSON.stringify({ kind: 'secure' });"
+   "const text = e.tagName === 'TEXTAREA' || (e.tagName === 'INPUT' && ['text', 'search', 'email', 'url', 'tel', 'number'].includes(e.type));"
+   "if (e.tagName === 'INPUT' && !text) return JSON.stringify({ kind: 'other' });"
+   "if (!text) return JSON.stringify({ kind: 'none' });"
+   "const r = e.getBoundingClientRect();"
+   // A field nobody sees (a code editor's hidden textarea, emptied after each key) cannot show a paste: as before.
+   "if (r.width < 2 || r.height < 2) return JSON.stringify({ kind: 'other' });"
+   "return JSON.stringify({ kind: 'text', value: String(e.value), id: e.id || '', placeholder: e.placeholder || '',"
+   "  x: r.left + window.scrollX, y: r.top + window.scrollY, w: r.width, h: r.height });"
+  "})()";
+
+/**
+ * The field answer for a web view's focused element, handed to `done` once: no editable element is `no-focus`, a
+ * password (by type, autofill hint or CSS masking) `secure`, a text input or textarea its value with an identity, anything else (contenteditable, an
+ * element in a frame, a date input) and a page that does not answer in time `fallback`, which is what was answered
+ * before. The value never leaves this answer, as a UIKit field's does not.
+ */
+static void tfo_web_field(id web, id window, NSDictionary *keyboard, NSDictionary *fallback, int64_t budgetMs, void (^done)(NSDictionary *)) {
+  __block BOOL answered = NO;
+  void (^finish)(NSDictionary *) = ^(NSDictionary *field) {
+    if (answered) return;
+    answered = YES;
+    done(field);
+  };
+  dispatch_after(dispatch_time(DISPATCH_TIME_NOW, budgetMs * NSEC_PER_MSEC), dispatch_get_main_queue(), ^{ finish(fallback); });
+  SEL eval = sel_registerName("evaluateJavaScript:inFrame:inContentWorld:completionHandler:");
+  id world = tfo_send((id)NSClassFromString(@"WKContentWorld"), "defaultClientWorld");
+  if (![web respondsToSelector:eval] || world == nil) { finish(fallback); return; }
+  void (^handler)(id, NSError *) = ^(id result, NSError *error) {
+    NSData *data = [result isKindOfClass:NSString.class] ? [(NSString *)result dataUsingEncoding:NSUTF8StringEncoding] : nil;
+    NSDictionary *page = data ? [NSJSONSerialization JSONObjectWithData:data options:0 error:nil] : nil;
+    NSString *kind = [page isKindOfClass:NSDictionary.class] ? page[@"kind"] : nil;
+    if (error || ![kind isKindOfClass:NSString.class] || [kind isEqualToString:@"other"]) { finish(fallback); return; }
+    if ([kind isEqualToString:@"none"]) { finish(@{ @"reason": @"no-focus", @"keyboard": keyboard }); return; }
+    if ([kind isEqualToString:@"secure"]) { finish(@{ @"reason": @"secure", @"keyboard": keyboard }); return; }
+    // Page points to the scroll view's content, scaled by the zoom; converting from the scroll view takes its scroll
+    // (its bounds origin) into account.
+    id scroll = tfo_send(web, "scrollView");
+    double zoom = scroll ? ((double (*)(id, SEL))objc_msgSend)(scroll, sel_registerName("zoomScale")) : 1;
+    if (zoom <= 0) zoom = 1;
+    TFORect inScroll = {
+      [page[@"x"] doubleValue] * zoom, [page[@"y"] doubleValue] * zoom, [page[@"w"] doubleValue] * zoom, [page[@"h"] doubleValue] * zoom,
+    };
+    TFORect f = inScroll;
+    SEL convert = sel_registerName("convertRect:toView:");
+    if (scroll && [scroll respondsToSelector:convert]) f = ((TFORect (*)(id, SEL, TFORect, id))objc_msgSend)(scroll, convert, inScroll, window);
+    NSString *value = page[@"value"], *ident = page[@"id"], *placeholder = page[@"placeholder"];
+    finish(@{
+      @"identifier": [ident isKindOfClass:NSString.class] ? ident : @"",
+      @"placeholder": [placeholder isKindOfClass:NSString.class] ? placeholder : @"",
+      @"frame": @{ @"x": @(f.x), @"y": @(f.y), @"width": @(f.w), @"height": @(f.h) },
+      @"type": @"text",
+      @"keyboard": keyboard,
+      @"value": [value isKindOfClass:NSString.class] ? value : @"",
+    });
+  };
+  ((void (*)(id, SEL, id, id, id, id))objc_msgSend)(web, eval, TFO_WEB_FOCUS_JS, nil, world, handler);
+}
+
+/** One answer to request `nonce`: at once, or when a web view's page says what it has focused. `waitedMs` is how long
+ *  it already waited for the app to come up. */
+static void tfo_answer(uint64_t nonce, int64_t waitedMs) {
   id window = tfo_key_window();
   NSDictionary *keyboard = tfo_keyboard(window);
-  NSDictionary *body = @{
-    @"nonce": [NSString stringWithFormat:@"%llu", nonce], @"bundle": g_bundle, @"pid": @(getpid()),
-    @"keyboard": keyboard, @"field": tfo_field(window, keyboard),
+  NSString *path = [g_dir stringByAppendingFormat:@"/%llu.json", nonce];
+  NSDictionary *field = tfo_field(window, keyboard);
+  void (^write)(NSDictionary *) = ^(NSDictionary *f) {
+    tfo_write(path, @{
+      @"nonce": [NSString stringWithFormat:@"%llu", nonce], @"bundle": g_bundle, @"pid": @(getpid()),
+      @"keyboard": keyboard, @"field": f,
+      // This observer types on request (#1404): an agent sends `insert.*` only to one that says so. One injected at an
+      // earlier boot says nothing, and gets ⌘V as before.
+      @"insert": @1,
+    });
   };
-  tfo_write([g_dir stringByAppendingFormat:@"/%llu.json", nonce], body);
+  // Only where the read could not see in: an active app whose responder is a web view.
+  id web = tfo_active() && field[@"reason"] != nil ? tfo_web_view_of(tfo_focused(window)) : nil;
+  if (web) tfo_web_field(web, window, keyboard, field, MAX(TFO_WEB_ANSWER_MIN_MS, TFO_WEB_ANSWER_MS - waitedMs), write);
+  else write(field);
 }
 
 /**
@@ -219,6 +384,13 @@ static void tfo_mark_background(BOOL away) {
  */
 typedef struct { double x, y; } TFOPoint;
 static IMP g_send_event;
+static void tfo_take_inserts(double markerAt, BOOL ordered);
+static void tfo_after_keys(double markerAt);
+/** The HID usage the agent sends after writing an insert request (F20): `INSERT_MARKER_USAGE` in IOSAgent.ts. */
+#define TFO_INSERT_MARKER 0x6F
+/** A request older than the agent's wait (8 s) was given up on; one from before this process started was another's. */
+#define TFO_INSERT_MAX_AGE_S 10
+static time_t g_started;
 static uint64_t g_touch_seq;
 
 static BOOL tfo_touches_on(void) {
@@ -577,6 +749,32 @@ static void tfo_warm_later(id window) {
  * 1–14 ms, measured). The original implementation is kept and called, so another SDK's wrapper still chains.
  */
 static void tfo_send_event(id app, SEL cmd, id event) {
+  // The agent's marker key (#1404): the insert waiting in the directory is applied now, after every key the agent sent
+  // before it, which the HID channel delivers in order (a ⌘A sent just before is handled first). Never passed on.
+  // By its presses, not its type: a hardware key's event reads type 4 here, not UIEventTypePresses (3), measured on
+  // iOS 26.5. A touch event has no `allPresses`.
+  // Only presses that changed count (UIPressPhaseBegan 0, Ended 3, Cancelled 4): a held key rides along unchanged in
+  // `allPresses`, and is passed on with the event only when every changing press is the marker.
+  {
+    BOOL marker = NO, other = NO, began = NO;
+    for (id press in tfo_send(event, "allPresses")) {
+      NSInteger phase = tfo_int(press, "phase");
+      if (phase != 0 && phase != 3 && phase != 4) continue;
+      if (tfo_int(tfo_send(press, "key"), "keyCode") != TFO_INSERT_MARKER) { other = YES; continue; }
+      marker = YES;
+      if (phase == 0) began = YES;
+    }
+    if (marker && began) {
+      // When the marker went down, on the wall clock (the event's time is since boot): a request written after it is the
+      // next type's, which its own marker will apply (a late marker would otherwise type it, out of order).
+      double stamp = tfo_double(event, "timestamp");
+      double since = stamp > 0 ? NSProcessInfo.processInfo.systemUptime - stamp : 0;
+      tfo_after_keys(tfo_now_ms() / 1000.0 - (since > 0 ? since : 0));
+    }
+    // A key changing with the marker (a person's, from the dashboard, inside the marker's hold) passes the event on with
+    // the marker in it; F20 types nothing, and its other half is swallowed alone.
+    if (marker && !other) return;
+  }
   NSMutableArray *began = nil;
   BOOL recording = g_dir && tfo_touches_on();
   // Reports left open when recording stopped are dropped: their touches may never end where this can see them.
@@ -652,11 +850,175 @@ static BOOL tfo_should_activate(const char *udid) {
   return strcmp(me, target) == 0;
 }
 
+// ── insert: typing from inside the app (#1404) ───────────────────────────────
+
+/*
+ * The agent types by asking this observer to insert the text into the focused field, instead of writing the pasteboard
+ * and sending ⌘V: no paste authorization (#1398), no pasteboard holding the text, a field that refuses paste typed into
+ * all the same, and the result seen where it happened. A request is `insert.<bundle>.<nonce>` (JSON: text, replace),
+ * claimed by renaming it to `claimed.<bundle>.<nonce>` before anything is done, so the agent's take-back (an unlink of
+ * the request name) and this claim cannot both win: a request is applied at most once, and one taken back never.
+ * Answered as `<nonce>.json` with `insert: {result, landed}` and **never the text or the field's value**.
+ *
+ * As a paste does: a marked text (an input method's composition) is committed first, and the delegate is asked with
+ * the selection and the whole text before anything changes (measured on iOS 26.5: `insertText:` alone skips
+ * `shouldChangeCharactersIn`, and a delegate's length limit let eight characters into a four-character field). iOS 26's
+ * plural form is asked first: a delegate written against it may not implement the singular one.
+ */
+
+// Implemented in the app's own bundle, not inherited from UIKit (the test `tfo_handles_touches` makes for touches).
+static BOOL tfo_own_method(Class cls, const char *name) {
+  Method m = class_getInstanceMethod(cls, sel_registerName(name));
+  NSString *bundlePath = NSBundle.mainBundle.bundlePath;
+  Dl_info info;
+  if (!m || !bundlePath.length || !dladdr((const void *)method_getImplementation(m), &info) || !info.dli_fname) return NO;
+  return strncmp(info.dli_fname, bundlePath.fileSystemRepresentation, strlen(bundlePath.fileSystemRepresentation)) == 0;
+}
+
+static NSInteger tfo_offset(id r, id from, id to) {
+  SEL s = sel_registerName("offsetFromPosition:toPosition:");
+  if (!from || !to || ![r respondsToSelector:s]) return -1;
+  return ((NSInteger (*)(id, SEL, id, id))objc_msgSend)(r, s, from, to);
+}
+
+static BOOL tfo_ask_delegate(id r, BOOL isField, NSRange range, NSString *text) {
+  id d = tfo_send(r, "delegate");
+  if (!d) return YES;
+  const char *plural = isField ? "textField:shouldChangeCharactersInRanges:replacementString:"
+                               : "textView:shouldChangeTextInRanges:replacementText:";
+  const char *single = isField ? "textField:shouldChangeCharactersInRange:replacementString:"
+                               : "textView:shouldChangeTextInRange:replacementText:";
+  SEL ps = sel_registerName(plural), ss = sel_registerName(single);
+  if ([d respondsToSelector:ps]) {
+    return ((BOOL (*)(id, SEL, id, id, id))objc_msgSend)(d, ps, r, @[[NSValue valueWithRange:range]], text);
+  }
+  if ([d respondsToSelector:ss]) return ((BOOL (*)(id, SEL, id, NSRange, id))objc_msgSend)(d, ss, r, range, text);
+  return YES;
+}
+
+/** Insert `text` into the focused field; `result` and `landed` as the answer carries them. */
+static NSDictionary *tfo_insert(NSString *text, BOOL replace) {
+  if (!tfo_active()) return @{ @"result": @"unsupported" };
+  id r = tfo_focused(tfo_key_window());
+  if (!tfo_is_text(r)) return @{ @"result": @"unsupported" };
+  // A field that cleans what is pasted in its own `paste:` gets the paste, not this: the result would differ from a
+  // person's. Its own `canPerformAction:` does not count (an OTP field's, the reason this path exists).
+  if (tfo_own_method(object_getClass(r), "paste:")) return @{ @"result": @"unsupported" };
+  BOOL isField = [r isKindOfClass:NSClassFromString(@"UITextField")];
+  // An input method's composition in progress goes to the paste, which commits it first. `unmarkText` here does not:
+  // the keyboard keeps composing, and keys typed before the text came after it (Korean keyboard, iOS 26.5: KeyA KeyB,
+  // `x`, KeyC gave `x뮻`; pasted, `뮤xㅊ`).
+  if (tfo_send(r, "markedTextRange")) return @{ @"result": @"unsupported" };
+  // The keyboard is told the text and selection change under it, as it is for a paste: a Korean keyboard keeps its
+  // composition outside the field's marked text, and the next letter replaced the character before the caret — the
+  // inserted text (`뮤`, `x`, KeyC gave `뮤뮻`; iOS 26.5).
+  id keyboard = tfo_send(r, "inputDelegate");
+  void (^tell)(const char *) = ^(const char *sel) {
+    SEL s = sel_registerName(sel);
+    if ([keyboard respondsToSelector:s]) ((void (*)(id, SEL, id))objc_msgSend)(keyboard, s, r);
+  };
+  tell("selectionWillChange:");
+  tell("textWillChange:");
+  id begin = tfo_send(r, "beginningOfDocument"), end = tfo_send(r, "endOfDocument");
+  SEL rangeSel = sel_registerName("textRangeFromPosition:toPosition:");
+  if (replace && begin && end && [r respondsToSelector:rangeSel]) {
+    id all = ((id (*)(id, SEL, id, id))objc_msgSend)(r, rangeSel, begin, end);
+    if (all) ((void (*)(id, SEL, id))objc_msgSend)(r, sel_registerName("setSelectedTextRange:"), all);
+  }
+  NSString *before = tfo_send(r, "text");
+  if (![before isKindOfClass:NSString.class]) before = @"";
+  id selection = tfo_send(r, "selectedTextRange");
+  NSInteger loc = tfo_offset(r, begin, tfo_send(selection, "start"));
+  NSInteger stop = tfo_offset(r, begin, tfo_send(selection, "end"));
+  if (loc < 0 || stop < loc || (NSUInteger)stop > before.length) { loc = (NSInteger)before.length; stop = loc; }
+  NSRange range = NSMakeRange((NSUInteger)loc, (NSUInteger)(stop - loc));
+  // Counted while the call runs: an app that acts on the text and clears the field (an OTP that submits itself) shows
+  // no change afterwards, though the text was taken.
+  NSString *name = isField ? @"UITextFieldTextDidChangeNotification" : @"UITextViewTextDidChangeNotification";
+  __block int changes = 0;
+  id token = [NSNotificationCenter.defaultCenter addObserverForName:name object:r queue:nil
+                                                         usingBlock:^(NSNotification *n) { changes++; }];
+  BOOL allowed = tfo_ask_delegate(r, isField, range, text);
+  if (allowed) ((void (*)(id, SEL, id))objc_msgSend)(r, sel_registerName("insertText:"), text);
+  [NSNotificationCenter.defaultCenter removeObserver:token];
+  tell("textDidChange:");
+  tell("selectionDidChange:");
+  NSString *after = tfo_send(r, "text");
+  if (![after isKindOfClass:NSString.class]) after = @"";
+  BOOL moved = changes > 0 || ![after isEqualToString:before];
+  // A delegate that said no can have put the text in itself (a formatter that sets `text` and returns NO, as a paste
+  // lets it): changed is taken, unchanged is refused.
+  if (!allowed) return moved ? @{ @"result": @"inserted", @"landed": @"changed" } : @{ @"result": @"refused" };
+  NSString *predicted = [before stringByReplacingCharactersInRange:range withString:text];
+  NSString *landed = [after isEqualToString:predicted] ? @"exact" : moved ? @"changed" : @"unchanged";
+  return @{ @"result": @"inserted", @"landed": landed };
+}
+
+/**
+ * Apply the inserts once the keys before the marker have become text. A key reaches `sendEvent:` first and is turned
+ * into text later, by the keyboard's task queue: applied at the marker's event, the text went in before the letters a
+ * Korean keyboard was still composing from the keys sent just before it (`KeyA KeyB`, `x`, `KeyC` gave `x뮻`; pasted,
+ * `뮤xㅊ`; iOS 26.5). Behind that queue it is applied after them. Without the queue (another iOS), nothing is inserted
+ * and the agent pastes, which the same queue orders.
+ */
+static void tfo_after_keys(double markerAt) {
+  id impl = tfo_send((id)NSClassFromString(@"UIKeyboardImpl"), "activeInstance");
+  id queue = tfo_send(impl, "taskQueue");
+  SEL add = sel_registerName("addTask:"), done = sel_registerName("returnExecutionToParent");
+  // Both halves or neither: a task that cannot hand execution back would stop the app's keyboard for good.
+  Class context = NSClassFromString(@"UIKeyboardTaskExecutionContext");
+  if (!queue || ![queue respondsToSelector:add] || ![context instancesRespondToSelector:done]) {
+    tfo_take_inserts(markerAt, NO);
+    return;
+  }
+  void (^task)(id) = ^(id ctx) {
+    tfo_take_inserts(markerAt, YES);
+    ((void (*)(id, SEL))objc_msgSend)(ctx, done);
+  };
+  ((void (*)(id, SEL, id))objc_msgSend)(queue, add, task);
+}
+
+/** The insert requests for this app in the directory, claimed and applied in turn, when the agent's marker key arrives
+ *  (`tfo_send_event`). On the main queue, where UIKit is. */
+static void tfo_take_inserts(double markerAt, BOOL ordered) {
+  NSString *prefix = [NSString stringWithFormat:@"insert.%@.", g_bundle];
+  NSCharacterSet *notDigit = NSCharacterSet.decimalDigitCharacterSet.invertedSet;
+  for (NSString *name in [NSFileManager.defaultManager contentsOfDirectoryAtPath:g_dir error:nil]) {
+    if (![name hasPrefix:prefix]) continue;
+    NSString *digits = [name substringFromIndex:prefix.length];
+    // Digits only: `insert.com.x.2.<nonce>` is another app's (`com.x.2`), not this one's nonce `2.<nonce>`.
+    if (!digits.length || [digits rangeOfCharacterFromSet:notDigit].location != NSNotFound) continue;
+    uint64_t nonce = strtoull(digits.UTF8String, NULL, 10);
+    if (nonce == 0) continue;
+    NSString *from = [g_dir stringByAppendingPathComponent:name];
+    // Left alone, not claimed: the agent's take-back or its sweep removes it. A crashed agent's request would otherwise
+    // be typed into whatever field has focus at the next marker.
+    struct stat st;
+    if (lstat(from.fileSystemRepresentation, &st) != 0 || !S_ISREG(st.st_mode)) continue;
+    if (st.st_mtimespec.tv_sec < g_started || time(NULL) - st.st_mtimespec.tv_sec > TFO_INSERT_MAX_AGE_S) continue;
+    // Written after this marker went down (a quarter second's slack for the two clocks' rounding): not its request.
+    if (st.st_mtimespec.tv_sec + st.st_mtimespec.tv_nsec / 1e9 > markerAt + 0.25) continue;
+    NSString *claimed = [g_dir stringByAppendingFormat:@"/claimed.%@.%@", g_bundle, digits];
+    if (rename(from.fileSystemRepresentation, claimed.fileSystemRepresentation) != 0) continue;   // taken back
+    NSData *data = [NSData dataWithContentsOfFile:claimed];
+    unlink(claimed.fileSystemRepresentation);   // it holds the text, a secret's too
+    NSDictionary *req = data ? [NSJSONSerialization JSONObjectWithData:data options:0 error:nil] : nil;
+    NSString *text = [req isKindOfClass:NSDictionary.class] ? req[@"text"] : nil;
+    // Not ordered after the keys sent before it (no keyboard task queue to wait behind): pasted instead, which is.
+    NSDictionary *outcome = ordered && [text isKindOfClass:NSString.class] && text.length
+      ? tfo_insert(text, [req[@"replace"] isEqual:@YES]) : @{ @"result": @"unsupported" };
+    tfo_write([g_dir stringByAppendingFormat:@"/%llu.json", nonce], @{
+      @"nonce": digits, @"bundle": g_bundle, @"pid": @(getpid()), @"insert": outcome,
+    });
+  }
+}
+
 __attribute__((constructor))
 static void tfo_install(void) {
   const char *udid = getenv("SIMULATOR_UDID");
   if (!tfo_should_activate(udid)) return;   // every other process in the simulator stops here
   g_bundle = NSBundle.mainBundle.bundleIdentifier;
+  g_started = time(NULL);
   g_dir = [NSString stringWithFormat:@"/tmp/tapflow-observe-%s", udid];
   // The agent makes the directory 0700 before it asks; one that is missing, or a symlink, gets no answers.
   struct stat st;
@@ -665,6 +1027,15 @@ static void tfo_install(void) {
   }
   // A new process is in front: a marker a previous one left (killed while in the background) is not about it.
   tfo_mark_background(NO);
+  // This process carries an observer: `started.<pid>`, naming its bundle. The agent inserts into an app that does not
+  // answer only when the pid its launch returned has one — a process started before the app was named (opened from the
+  // home screen, then launched again, which returns the same pid) has none, and is typed by the paste (CodeRabbit).
+  {
+    NSString *started = [g_dir stringByAppendingPathComponent:[NSString stringWithFormat:@"started.%d", getpid()]];
+    NSData *body = [g_bundle dataUsingEncoding:NSUTF8StringEncoding];
+    int fd = open(started.fileSystemRepresentation, O_WRONLY | O_CREAT | O_TRUNC | O_NOFOLLOW, 0600);
+    if (fd >= 0) { (void)write(fd, body.bytes, body.length); close(fd); }
+  }
   NSNotificationCenter *nc = NSNotificationCenter.defaultCenter;
   NSOperationQueue *main = NSOperationQueue.mainQueue;
   // The UIKit constants' string values: naming the constants would be a UIKit data symbol bound at load.
@@ -713,7 +1084,7 @@ static void tfo_install(void) {
         dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 50 * NSEC_PER_MSEC), dispatch_get_main_queue(), answer);
         return;
       }
-      tfo_answer(nonce);
+      tfo_answer(nonce, waited * 50);
       answer = nil;
     };
     answer();

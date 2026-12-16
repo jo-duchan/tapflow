@@ -238,7 +238,7 @@ A `list_devices` response can also carry values set in the dashboard: `displayNa
 
 | Tool | Description |
 |------|-------------|
-| `tap` | Tap an element (`element`: an identifier or label from `query_ui_tree`), or a screenshot coordinate when the target has no identifier or label in the tree. An element is tapped at a point the device says a touch reaches, so a tab bar or sheet over its centre does not take the tap. If no point of the element can be reached, the tap fails and names what covers it. A device that cannot judge this, such as one with an older tapflow agent, taps the centre of the element's frame, and the result's `reach` is `unchecked`. `holdMs` presses and holds (a long press; on Android's adb fallback this needs a current agent, see [Holding an element](/automation/flows#holding-an-element)) |
+| `tap` | Tap an element (`element`: an identifier or label from `query_ui_tree`, or `text` alone, found the same way as a plain-text selector in a flow file), or a screenshot coordinate when the target has no identifier or label in the tree. An element is tapped at a point the device says a touch reaches, so a tab bar or sheet over its centre does not take the tap. If no point of the element can be reached, the tap fails and names what covers it. A device that cannot judge this, such as one with an older tapflow agent, taps the centre of the element's frame, and the result's `reach` is `unchecked`. `holdMs` presses and holds (a long press; on Android's adb fallback this needs a current agent, see [Holding an element](/automation/flows#holding-an-element)) |
 | `swipe` | Swipe between two coordinates |
 | `type_text` | Type text into the focused field |
 | `press_key` | Press a keyboard key |

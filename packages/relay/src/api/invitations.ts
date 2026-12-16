@@ -9,6 +9,7 @@ import { normalizeEmail, EMAIL_KEY_SQL, SYNTHETIC_EMAIL_DOMAIN } from '../lib/em
 import { makePasswordHash } from './auth.js'
 import { json } from '../router.js'
 import { hashToken } from '../lib/tokenHash.js'
+import { pipeRequest } from '../lib/uploads.js'
 
 // token, password, display_name — with room for a client that sends one more.
 const ACCEPT_FIELDS = 8
@@ -117,7 +118,7 @@ export function handleAccept(
   })
 
   bb.on('error', () => json(res, 500, { error: 'Failed to process request' }))
-  req.pipe(bb)
+  pipeRequest(req, bb)
 }
 
 /** Whether an address already belongs to a member, however it was capitalized or spaced when stored. */

@@ -467,6 +467,99 @@ describe('Run detail', () => {
     await waitFor(() => expect(document.activeElement).toBe(line))
   })
 
+  // #1148: a step that failed on its expect names the anchors and says what to remove, in the lines the file has.
+  describe('a step that failed on its expect', () => {
+    const failedOn = (step: Record<string, unknown>) => {
+      stubRelay(() => Response.json(detail({
+        status: 'failed', exitCode: 1, failureKind: 'product',
+        flows: [{
+          idx: 0, name: 'edit', file: null, status: 'failed', device: null, failureKind: 'product', failureMessage: 'tapOn("Save"): failed', durationMs: 900, hasScreenshot: false,
+          steps: [{ index: 0, name: 'tapOn("Save")', status: 'failed', durationMs: 500, message: 'the touch was sent, but "Online" did not appear', effect: 'failed', reach: 'verified', ...step }],
+        }],
+      })))
+      renderAt('/automation/runs/r1')
+    }
+    const field = (name = 'Lines to remove for tapOn("Save")') => screen.findByRole('textbox', { name }) as Promise<HTMLTextAreaElement>
+
+    it('names every anchor that did not appear, puts the app changing first, and gives the lines to remove', async () => {
+      const online = { text: 'Online', role: 'text' }
+      const fresh = { text: '3 new', role: 'text' }
+      failedOn({ anchorFailure: { reason: 'not-shown', missing: { appear: [online, fresh] }, expect: { appear: [{ text: 'Saved' }, online, fresh] } } })
+      const lines = await field()
+      expect(lines.value).toBe('- text: Online\n  role: text\n- text: 3 new\n  role: text')
+      expect(lines.readOnly).toBe(true)
+      const why = screen.getByText(/did not appear after this touch/)
+      expect(why).toHaveTextContent('"Online" and "3 new" did not appear after this touch.')
+      const changed = screen.getByText(/the app changed/)
+      // "3 new" holds a number, so keeping it with its numbers ignored is offered first, for it alone (#1148 B1).
+      expect((await field('Lines that ignore numbers for tapOn("Save")')).value).toBe('- text: 3 new\n  role: text\n  ignoreNumbers: true')
+      const remove = screen.getByText(/they change entirely by themselves, such as a status/)
+      expect(changed.compareDocumentPosition(remove) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+      expect(remove).toHaveTextContent('expect.appear')
+      // The step's own message is what this replaces; the flow's failure line above still says it.
+      expect(screen.queryByText('the touch was sent, but "Online" did not appear')).toBeNull()
+      expect(screen.queryByText(/empty list/)).toBeNull()
+    })
+
+    it('gives the whole expect to remove when what failed is all it checks, since an empty list does not load', async () => {
+      const gone = { gone: [{ id: 'save.button' }] }
+      failedOn({ anchorFailure: { reason: 'not-shown', missing: gone, expect: gone } })
+      expect((await field()).value).toBe('expect:\n  gone:\n    - id: save.button')
+      expect(screen.getByText(/was still on screen after this touch/)).toHaveTextContent('id=save.button was still on screen after this touch.')
+      expect(screen.getByText(/should still remove it/)).toBeTruthy()
+      expect(screen.getByText(/empty list does not load/)).toHaveTextContent('whole expect')
+    })
+
+    it('gives the whole side when what failed is all of it and the other side stays', async () => {
+      failedOn({ anchorFailure: { reason: 'not-shown', missing: { appear: [{ text: 'Online' }] }, expect: { appear: [{ text: 'Online' }], gone: [{ id: 'save.button' }] } } })
+      expect((await field()).value).toBe('appear:\n  - text: Online')
+      expect(screen.getByText(/empty list does not load/)).toHaveTextContent('whole appear')
+    })
+
+    it('says a touch that was not checked to land may have missed, and offers nothing to remove', async () => {
+      failedOn({ reach: 'unchecked', anchorFailure: { reason: 'not-shown', missing: { appear: [{ text: 'Online' }] }, expect: { appear: [{ text: 'Saved' }, { text: 'Online' }] } } })
+      await screen.findByText(/did not appear after this touch/)
+      expect(screen.getByText(/may have missed/)).toBeTruthy()
+      expect(screen.queryByRole('textbox')).toBeNull()
+      expect(screen.queryByText(/such as a status/)).toBeNull()
+    })
+
+    // #1148 B1.
+    it('offers to ignore the numbers of a check holding one, before removing it', async () => {
+      const cart = { text: 'Cart 3', role: 'text' }
+      failedOn({ anchorFailure: { reason: 'not-shown', missing: { appear: [cart] }, expect: { appear: [cart, { text: 'Added' }] } } })
+      const loose = await field('Lines that ignore numbers for tapOn("Save")')
+      expect(loose.value).toBe('- text: Cart 3\n  role: text\n  ignoreNumbers: true')
+      expect(screen.getByText(/keep the check and ignore the numbers/)).toHaveTextContent('expect.appear')
+      const changed = screen.getByText(/the app changed/)
+      const ignore = screen.getByText(/keep the check and ignore the numbers/)
+      const remove = screen.getByText(/it changes entirely by itself/)
+      expect(changed.compareDocumentPosition(ignore) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+      expect(ignore.compareDocumentPosition(remove) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+    })
+
+    it('does not offer it for a gone check, text without a number, or a check that already ignores them', async () => {
+      failedOn({ anchorFailure: { reason: 'not-shown', missing: { gone: [{ text: 'Cart 2' }], appear: [{ text: 'Online' }, { text: 'Cart 3', ignoreNumbers: true }] }, expect: { appear: [{ text: 'Online' }, { text: 'Cart 3', ignoreNumbers: true }, { text: 'x' }], gone: [{ text: 'Cart 2' }, { text: 'y' }] } } })
+      await screen.findByText(/did not appear after this touch/)
+      expect(screen.queryByText(/ignore the numbers/)).toBeNull()
+      expect(screen.getByText(/did not appear after this touch/)).toHaveTextContent('"Cart 3" (any number)')
+    })
+
+    it('says the screen already looked that way, by side, and points at how the flow starts instead of an anchor', async () => {
+      failedOn({ anchorFailure: { reason: 'already', expect: { appear: [{ text: 'Saved' }], gone: [{ id: 'save.button' }] } } })
+      const why = await screen.findByText(/Before this touch/)
+      expect(why).toHaveTextContent('Before this touch the screen already showed "Saved" and no longer showed id=save.button')
+      expect(screen.getByText(/started from another screen/)).toHaveTextContent('clearState')
+      expect(screen.queryByRole('textbox')).toBeNull()
+    })
+
+    it('shows the step\'s message as before for a record without one', async () => {
+      failedOn({})
+      expect(await screen.findByText('the touch was sent, but "Online" did not appear')).toBeTruthy()
+      expect(screen.queryByRole('textbox')).toBeNull()
+    })
+  })
+
   // #1125: a passed flow whose touches were not all checked says so, since a covered row once passed that way.
   it('says a passed flow has touches that were not checked to land on their element', async () => {
     stubRelay(() => Response.json(detail({

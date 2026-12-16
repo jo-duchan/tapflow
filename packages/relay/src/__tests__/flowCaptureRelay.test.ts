@@ -386,14 +386,14 @@ describe('Flow Capture through the relay', () => {
     })
 
     // P2a: the app's verdict arrives as a second report for the gesture; a field the relay cannot read is dropped alone.
-    it('keeps the verdict, tap count and seq, and drops a field it cannot read rather than the report', async () => {
+    it('keeps the verdict, tap count, seq and the app\'s turn, and drops a field it cannot read rather than the report', async () => {
       const alice = await browser(1)
       await join(alice)
       await tap(alice, 'r1')
-      agent.send(JSON.stringify({ type: 'capture:touched', sessionId, requestId: 'r1', observation: { ...observation, tapCount: 2, acted: true, seq: 1 } }))
-      agent.send(JSON.stringify({ type: 'capture:touched', sessionId, requestId: 'r1', observation: { ...observation, tapCount: 0, acted: 'yes', seq: 0 } }))
+      agent.send(JSON.stringify({ type: 'capture:touched', sessionId, requestId: 'r1', observation: { ...observation, tapCount: 2, acted: true, seq: 1, interfaceTurn: 270 } }))
+      agent.send(JSON.stringify({ type: 'capture:touched', sessionId, requestId: 'r1', observation: { ...observation, tapCount: 0, acted: 'yes', seq: 0, interfaceTurn: 45 } }))
       await expect.poll(async () => (await snapshot(1))!.entries.filter((e) => e.kind === 'touched').map((e) => (e as { touched: unknown }).touched))
-        .toEqual([{ ...observation, tapCount: 2, acted: true, seq: 1 }, observation])
+        .toEqual([{ ...observation, tapCount: 2, acted: true, seq: 1, interfaceTurn: 270 }, observation])
     })
 
     // #1214: where a touch went down, from the session's own agent, for a gesture the capture recorded.
@@ -552,12 +552,13 @@ describe('Flow Capture through the relay', () => {
     expect(await untilGone(1)).toBeNull()
   })
 
-  it('records a refused input as refused', async () => {
+  // #1126: `device-lacks` sends nothing, so it is a refusal Match leaves out, not an input that may have landed.
+  it.each(['dispatch-failed', 'device-lacks'])('records an input refused %s as refused', async (reason) => {
     const tab = await browser(1)
     await join(tab)
     tab.send(JSON.stringify({ type: 'input:key', sessionId, requestId: 'k1', payload: { code: 'KeyA', modifiers: 0 } }))
     const key = await waitForType<{ type: string; requestId: string }>(agent, 'input:key')
-    agent.send(JSON.stringify({ type: 'input:error', sessionId, requestId: key.requestId, reason: 'dispatch-failed', message: 'no' }))
+    agent.send(JSON.stringify({ type: 'input:error', sessionId, requestId: key.requestId, reason, message: 'no' }))
     await waitForType(tab, 'input:error')
     expect((await snapshot(1))!.entries.at(-1)).toMatchObject({ kind: 'ack', requestId: 'k1', ok: false })
   })

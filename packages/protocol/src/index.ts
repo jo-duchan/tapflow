@@ -398,20 +398,13 @@ export interface AndroidButton {
   keyCode: number
 }
 
-/** Payload on every `clipboard:error` from a read. `sentinelParked` answers the one question the
- *  viewer needs to decide its fallback: is a marker still sitting on the device clipboard?
+/** Payload on `clipboard:error`. `unsupported` means this backend has no clipboard channel
+ *  whatsoever (Android on scrcpy / real devices), which drives the viewer's paste fallback.
  *
- *  If it is, the agent's restore is about to overwrite whatever the device copies next, so
- *  pressing the plain chord as a fallback would hand the user a stale value — the exact bug the
- *  sentinel exists to prevent. If it is not, the chord is safe and is the only way the copy
- *  happens at all. Absent means "assume parked": an agent from before this field cannot tell us,
- *  and the silent-stale-paste failure is worse than a copy that did not happen.
- *
- *  `unsupported` is narrower — this backend has no clipboard channel whatsoever — and drives the
- *  paste fallback and the wording of the toast. */
+ *  Copy/cut fallback chords are pressed by the agent itself inside its per-device clipboard queue
+ *  rather than by the viewer over `input:key` (#421), so `sentinelParked` is gone from this payload. */
 export interface ClipboardErrorPayload {
   unsupported?: boolean
-  sentinelParked?: boolean
 }
 
 /**
@@ -887,10 +880,13 @@ export type SessionTerminatedReason = 'agent-disconnected'
  * | `channel-unavailable` | reconnect or rebind; do not blindly retry |
  * | `channel-starting` | **retry shortly** — the channel exists and is coming up |
  * | `dispatch-failed` | may retry once |
- * | `unsupported` | never retry; this agent does not implement it |
+ * | `unsupported` | never retry; this agent does not implement it (for a key: a name not on `KEY_NAMES`) |
  * | `malformed` | fix the call; never retry |
  * | `no-gesture` | **open a new gesture** — retrying this frame can never land |
  * | `unconfirmed` | read the state before repeating; it may still land |
+ * | `device-lacks` | never retry here; run it on another device — this one cannot press it, and nothing was sent |
+ * | `field-refused` | do not repeat it the same way; type it another way (one key at a time) — nothing was sent |
+ * | `input-rejected` | never retry, and not another way; the app refused the text — nothing was typed |
  *
  * `channel-starting` is the one that had no name. On iOS the input helper needs a measured
  * 186–247ms after spawn before an injected frame reaches the device, and `device:ready` can arrive
@@ -947,6 +943,33 @@ export type InputErrorReason =
    * twice. It is also how a consumer reads a reason it does not know — see the rule above.
    */
   | 'unconfirmed'
+  /**
+   * The device cannot press this key, or hold these keys together: a name on the shared list (`KEY_NAMES`,
+   * `@tapflowio/protocol/keys`) that this device or its OS version has no way to send — a key combination on Android
+   * below 13, which has no `input keycombination` (#1126). Nothing was sent, so nothing landed. Distinct from
+   * `unsupported`, which is a key name tapflow does not know: the move there is to fix the request, here to run it on
+   * another device (or without the combination). The environment's, and the device is not at fault: a flow runner keeps
+   * it for the next flow.
+   */
+  | 'device-lacks'
+  /**
+   * The focused field refuses this input, and **nothing was sent**: iOS types by pasting, and a field that refuses
+   * paste (an OTP field whose `canPerformAction(paste:)` is false) drops the chord, so the agent does not send it. Unlike
+   * `unconfirmed`, it did not land and will not: the move is to type it another way (one key at a time), not to read
+   * first. The app's behaviour, not the environment's. A consumer that
+   * reads an unknown reason as `unconfirmed` (the rule above) advises reading first; one released before that rule (0.34.0
+   * and earlier) reads it as `channel-unavailable` and advises reconnecting. Neither types it twice.
+   */
+  | 'field-refused'
+  /**
+   * The app refused the text by its own input rules, and **nothing was typed**: iOS types from inside the app (#1404),
+   * asking the field's delegate first as a paste does, and the delegate said no (a length limit, a character filter)
+   * with the field unchanged. Unlike `field-refused` it is not the channel but the app's verdict, so typing it another
+   * way would only get part of it past the same rule: a product failure, not retried. A consumer from 0.34.0 or earlier
+   * reads it as `channel-unavailable` and advises reconnecting; one from this release on reads an unknown reason as
+   * `unconfirmed`. Neither types it again.
+   */
+  | 'input-rejected'
 
 // ── relay → browser ──────────────────────────────────────────────────────────
 //
@@ -2220,6 +2243,14 @@ export interface TouchObservation {
   /** Where the touch landed when it was not on the app's own views: the soft keyboard, a web view, Flutter. Nothing
    *  else is said about such a touch. */
   surface?: 'keyboard' | 'web' | 'flutter'
+  /**
+   * How the app's interface was turned when the touch went down: the clockwise turn that stands it up in the portrait
+   * framebuffer, as `UiTreeResponse.interfaceTurn` says it, read off this touch in the app's window against `point`.
+   * What places a recorded point in the app the person saw, whatever the device is held at when it is replayed (#1428).
+   * Absent when the two do not say one turn (a touch near the middle of the screen, a window not filling the screen),
+   * on Android, and from an older agent.
+   */
+  interfaceTurn?: 0 | 90 | 180 | 270
   /** The accessibility element at the point, and its nearest container marked a button (a grid cell over its
    *  subtitle). Absent when the app built none there (app accessibility off, a touch mid-scroll). */
   element?: ObservedElement
@@ -2770,7 +2801,10 @@ export interface InputType {
   type: 'input:type'
   sessionId: string
   requestId: string
-  payload: { text: string }
+  /** `replace`: the text takes the place of what the field holds (a flow's `inputText` with `replace`). A client still
+   *  sends its select-all key first; an agent that can select in the app itself does that too, for a field that drops
+   *  the key (one that refuses paste does). Absent reads as false; an agent that predates it ignores it (#1404). */
+  payload: { text: string; replace?: boolean }
 }
 
 export interface InputButton {

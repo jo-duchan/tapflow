@@ -77,7 +77,7 @@ The **CPU** side — does the audio pump steal video-encode time? — was measur
 | agent→relay p95 | 2 ms | 2 ms | 0 |
 | fps / drop | 30 / 0% | 30 / 0% | unchanged |
 
-Within measurement noise (per-150-frame capture-wait windows vary ±2 ms); fps and drop are identical. A 30 s run agreed (capture-wait +0.8 ms). Conclusion: audio output is non-degrading — transport by the unit-tested contract, CPU by this measurement. Reproduce with `TAPFLOW_STREAM_METRICS=1` + `:3001?perf=1` (see [`measurement.md`](./measurement.md)).
+Within measurement noise (per-150-frame capture-wait windows vary ±2 ms; capture-wait was then timed from the latest change, so these values are not comparable with today's, which time from the first unsent one); fps and drop are identical. A 30 s run agreed (capture-wait +0.8 ms). Conclusion: audio output is non-degrading — transport by the unit-tested contract, CPU by this measurement. Reproduce with `TAPFLOW_STREAM_METRICS=1` + `:3001?perf=1` (see [`measurement.md`](./measurement.md)).
 
 ### Per-sim isolation — measured (cross-bleed)
 

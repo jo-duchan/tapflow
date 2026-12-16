@@ -6,7 +6,7 @@ import type { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js'
 import { fromFramePoint, toFramePoint, type InterfaceTurn } from '@tapflowio/protocol/screen'
 import type { CapturePhase } from '@tapflowio/protocol'
 import { createHash } from 'crypto'
-import { EnvironmentStepError, activityLabel, isEligible, missingSecret, missingSecretMessage, parseFlow, reachTargetOf, refusedFlow, runFlow, unavailableButton, unavailableButtonMessage, viewportOf, type FlowDriver, type FlowResult, type EngineOptions } from '@tapflowio/flow-runner'
+import { DeviceLacksError, EnvironmentStepError, InputRefusedError, activityLabel, isEligible, missingSecret, missingSecretMessage, parseFlow, reachTargetOf, refusedFlow, runFlow, unavailableButton, unavailableButtonMessage, viewportOf, type FlowDriver, type FlowResult, type EngineOptions } from '@tapflowio/flow-runner'
 import { agentFlow, agentSteps, namedByVerify, type AgentStep } from '@tapflowio/flow-runner/browser'
 import { SessionEndedError, SessionLeftError, UNCONFIRMED_INPUT_PREFIX, type TapflowClient } from './client.js'
 import { AgentCaptureRecorder, KEEP_AFTER_RELEASE_MS, recordingDriver } from './capture.js'
@@ -24,6 +24,7 @@ const ENVIRONMENTAL_REASONS = new Set([
   'channel-starting',
   'dispatch-failed',
   'not-session-owner',
+  'device-lacks',
 ])
 
 // Session lifecycle notes TapflowClient.failed() appends when the relay has
@@ -73,8 +74,12 @@ function toEnvironmentError(e: unknown): unknown {
   if (message.startsWith(UNCONFIRMED_INPUT_PREFIX)) {
     return new EnvironmentStepError(message, { cause: e })
   }
-  const reason = /\((not-booted|channel-unavailable|channel-starting|dispatch-failed|not-session-owner|unsupported|malformed|no-gesture)\)/.exec(message)?.[1]
+  const reason = /\((not-booted|channel-unavailable|channel-starting|dispatch-failed|not-session-owner|device-lacks|field-refused|unsupported|malformed|no-gesture)\)/.exec(message)?.[1]
   if (reason !== undefined) {
+    // The field refuses paste (F8): flow-runner's class, so the engine types it again as keys, as under `tapflow run`.
+    if (reason === 'field-refused') return new InputRefusedError('field-refused', e instanceof Error ? e : new Error(message))
+    // The device cannot press it (#1126): the same class flow-runner's driver throws, so the result says so.
+    if (reason === 'device-lacks') return new DeviceLacksError(message, { cause: e })
     // Environmental reasons retype without changing a word the operator reads;
     // product reasons (unsupported, malformed, no-gesture) pass through.
     if (ENVIRONMENTAL_REASONS.has(reason)) {
@@ -124,7 +129,7 @@ export function makeFlowDriver(client: TapflowClient, sessionId: string, buildId
       const [fx, fy] = at(...from), [tx, ty] = at(...to)
       return guard(() => client.swipe(sessionId, fx, fy, tx, ty, durationMs, holdMs))
     },
-    inputText: async (text) => guard(() => client.typeText(sessionId, text)),
+    inputText: async (text, replace) => guard(() => client.typeText(sessionId, text, replace)),
     // Names the modifiers for the reason `launchApp` names its options below: a function that drops the second
     // parameter still satisfies `FlowDriver.pressKey`, and would press Cmd+A as a plain A with nothing failing.
     pressKey: async (code, modifiers) => guard(() => client.pressKey(sessionId, code, modifiers)),
@@ -1076,11 +1081,12 @@ export function registerTools(server: McpServer, client: TapflowClient): void {
       inputSchema: {
         sessionId: z.string().describe('Session ID from list_devices'),
         element: z.object({
+          text: z.string().optional(),
           id: z.string().optional(),
           label: z.string().optional(),
           role: z.string().optional(),
           index: z.number().int().optional(),
-        }).optional().describe('identifier, else label; role or index picks one of several'),
+        }).optional().describe('text first (alone, as a flow writes it), else id or label; role or index picks one'),
         x: z.number().optional().describe('Pixel x in the screenshot'),
         y: z.number().optional().describe('Pixel y, 0 = top'),
         screenshotWidth: z.number().int().optional().describe('From the screenshot tool'),
@@ -1121,12 +1127,21 @@ export function registerTools(server: McpServer, client: TapflowClient): void {
    * element, taps where the device reaches it, fails naming what covers it, and says when the device could not judge.
    * The frame centre the agent would have computed is what a tab bar or a scrim covers.
    */
-  async function tapElement(sessionId: string, element: { id?: string; label?: string; role?: string; index?: number }, holdMs: number | undefined): Promise<ToolResult> {
-    const selector = { ...element, timeout: ELEMENT_WAIT_S }
+  async function tapElement(sessionId: string, element: { text?: string; id?: string; label?: string; role?: string; index?: number }, holdMs: number | undefined): Promise<ToolResult> {
+    const { text, ...keys } = element
+    // `text` is a flow's bare string — what Manual's capture writes first (`selectorFor`), so a capture that tapped by it
+    // keeps its name and Verify replays once (#1431). A flow can write it only as a bare string, which holds nothing else.
+    if (text !== undefined && Object.values(keys).some((v) => v !== undefined)) {
+      return err('tap: element.text stands alone, as a flow writes it; use id or label with role or index instead')
+    }
+    const selector = text !== undefined ? text : { ...keys, timeout: ELEMENT_WAIT_S }
     const step = holdMs === undefined ? { tapOn: selector } : { longPressOn: { on: selector, durationMs: holdMs } }
     try {
       // JSON is YAML, and the parser `run_flow` uses is what says an element names nothing.
       const flow = parseFlow(JSON.stringify({ steps: [step] }), 'tap')
+      // A bare string carries no wait in a flow file, so the tool's is put on the parsed selector, as `timeout` would.
+      const first = flow.steps[0]
+      if (text !== undefined && first && (first.type === 'tapOn' || first.type === 'longPressOn')) first.selector.timeoutMs = ELEMENT_WAIT_S * 1000
       const rec = recording(sessionId)
       const touch: Parameters<typeof recordingDriver>[2] = {}
       const result = await runFlow(flow, rec ? recordingDriver(makeFlowDriver(client, sessionId), rec, touch) : makeFlowDriver(client, sessionId), {})

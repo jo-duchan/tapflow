@@ -1,4 +1,4 @@
-import { useId, useRef, useState, type FormEvent } from 'react'
+import { useId, useRef, useState, type FormEvent, type MouseEvent } from 'react'
 import { Button } from '@/components/ui/button'
 import {
   Dialog,
@@ -20,10 +20,92 @@ import { toast } from 'sonner'
 import { ChevronRight, Upload } from 'lucide-react'
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from '@/components/ui/collapsible'
 import { cn } from '@/lib/utils'
+import { UploadCancelledError, formatUploadBytes, uploadBuild } from '@/lib/uploadBuild'
 
 /** The relay's bound on each text field (`MAX_BUILD_TEXT`), so this dialog cannot send what it refuses. The dialog
  *  closes on submit and the answer arrives as a toast; holding a large upload's dialog open for a 400 is not worth it. */
 const MAX = 100
+const UPLOAD_TOAST_TITLE = 'Uploading build…'
+let nextUploadToastId = 0
+
+const FALLBACK_CONTROL_SELECTOR = [
+  'button:not([disabled])',
+  'a[href]',
+  'input:not([disabled]):not([type="hidden"])',
+  'select:not([disabled])',
+  'textarea:not([disabled])',
+  '[tabindex]:not([tabindex="-1"])',
+].join(', ')
+
+function isHiddenOrDisabledSubtree(el: HTMLElement): boolean {
+  if (el.closest('[hidden], [inert], [aria-hidden="true"]')) return true
+
+  let fieldset = el.closest('fieldset[disabled]')
+  while (fieldset) {
+    const firstLegend = Array.from(fieldset.children).find((child) => child.tagName === 'LEGEND')
+    if (!firstLegend || !firstLegend.contains(el)) return true
+    fieldset = fieldset.parentElement?.closest('fieldset[disabled]') ?? null
+  }
+
+  let details = el.closest('details:not([open])')
+  while (details) {
+    const firstSummary = Array.from(details.children).find((child) => child.tagName === 'SUMMARY')
+    if (!firstSummary || !firstSummary.contains(el)) return true
+    details = details.parentElement?.closest('details:not([open])') ?? null
+  }
+
+  if (typeof window !== 'undefined' && typeof window.getComputedStyle === 'function') {
+    const ownStyle = window.getComputedStyle(el)
+    if (ownStyle.visibility === 'hidden' || ownStyle.visibility === 'collapse') return true
+    for (let cur: HTMLElement | null = el; cur; cur = cur.parentElement) {
+      if (window.getComputedStyle(cur).display === 'none') return true
+    }
+  }
+
+  return false
+}
+
+function isLivePageControl(el: HTMLElement, removedAction: HTMLElement): boolean {
+  if (el === removedAction || !el.isConnected) return false
+  if (el.tabIndex < 0) return false
+  if (el.closest('[data-sonner-toaster], [data-sonner-toast]')) return false
+  return !isHiddenOrDisabledSubtree(el)
+}
+
+function focusFirstLiveControl(root: ParentNode | null, removedAction: HTMLElement): boolean {
+  if (!root) return false
+  for (const candidate of root.querySelectorAll<HTMLElement>(FALLBACK_CONTROL_SELECTOR)) {
+    if (!isLivePageControl(candidate, removedAction)) continue
+    candidate.focus({ preventScroll: true })
+    if (document.activeElement === candidate) return true
+  }
+  return false
+}
+
+/**
+ * Return keyboard focus to the "Upload build" trigger button before removing this upload
+ * toast's `Cancel` action button so unmounting the focused button does not drop focus onto
+ * `document.body` (and does not leave focus on an auto-dismissing toast). When the trigger
+ * is no longer connected (e.g. the user navigated away from App Center while the upload ran),
+ * fall back to a live focusable control in the current page (`main`, then `document.body`
+ * outside the toaster). Scoped to `actionMarker` so concurrent uploads never move focus off
+ * another upload's still-mounted `Cancel` button or any unrelated control.
+ */
+function moveFocusOffRemovedToastAction(
+  actionMarker: string,
+  trigger: HTMLButtonElement | null,
+) {
+  if (typeof document === 'undefined') return
+  const active = document.activeElement
+  if (!(active instanceof HTMLElement) || !active.matches('button[data-action]')) return
+  if (!active.classList.contains(actionMarker)) return
+  if (trigger?.isConnected && !trigger.disabled && !isHiddenOrDisabledSubtree(trigger)) {
+    trigger.focus({ preventScroll: true })
+    if (document.activeElement === trigger) return
+  }
+  if (focusFirstLiveControl(document.querySelector('main'), active)) return
+  focusFirstLiveControl(document.body, active)
+}
 
 type Props = { onSuccess: () => void; appId?: number | null; canWrite: boolean }
 
@@ -37,6 +119,7 @@ export function UploadBuildDialog({ onSuccess, appId, canWrite }: Props) {
   const [version, setVersion] = useState('')
   const [buildNumber, setBuildNumber] = useState('')
   const inputRef = useRef<HTMLInputElement>(null)
+  const triggerRef = useRef<HTMLButtonElement>(null)
   const fileId = useId()
   const statusId = useId()
   const fileNameCharacters = Array.from(file?.name ?? '')
@@ -54,24 +137,106 @@ export function UploadBuildDialog({ onSuccess, appId, canWrite }: Props) {
     if (version.trim()) form.append('version_name', version.trim())
     if (buildNumber.trim()) form.append('build_number', buildNumber.trim())
 
-    const uploadPromise = fetch('/api/v1/builds', {
-      method: 'POST',
-      credentials: 'include',
-      body: form,
-    }).then(async (res) => {
-      if (!res.ok) {
-        const body = await res.json().catch(() => ({})) as { error?: string }
-        throw new Error(body.error ?? 'Upload failed. Check the file format.')
-      }
-      onSuccess()
+    // Keep the loading toast non-dismissible by swipe while bytes are in flight so a slow
+    // upload (up to 500 MB) cannot silently disappear, and offer an explicit Cancel action
+    // while bytes are still transferring (`event.preventDefault()` keeps the toast mounted so
+    // it transitions in place to "Upload cancelled"). Once the body finishes uploading and
+    // server-side processing starts, remove Cancel so the user waits for the relay's result
+    // instead of falsely cancelling a build that may still be saved.
+    let settled = false
+    let processing = false
+    let lastDescription = '0%'
+    let lastCanCancel = true
+    let abortUpload = () => {}
+    const actionMarker = `upload-build-cancel-${++nextUploadToastId}`
+    const cancelAction = {
+      label: 'Cancel',
+      onClick: (event: MouseEvent<HTMLButtonElement>) => {
+        event.preventDefault()
+        if (settled || processing) return
+        abortUpload()
+      },
+    }
+    const toastId = toast.loading(UPLOAD_TOAST_TITLE, {
+      description: lastDescription,
+      dismissible: false,
+      action: cancelAction,
+      classNames: { actionButton: actionMarker },
     })
 
-    toast.promise(uploadPromise, {
-      loading: 'Uploading build…',
-      success: 'Build uploaded',
-      error: (err: unknown) =>
-        err instanceof Error ? err.message : 'Failed to upload build',
+    const updateToast = (description: string, canCancel: boolean) => {
+      if (settled || (description === lastDescription && canCancel === lastCanCancel)) return
+      if (lastCanCancel && !canCancel) moveFocusOffRemovedToastAction(actionMarker, triggerRef.current)
+      lastDescription = description
+      lastCanCancel = canCancel
+      toast.loading(UPLOAD_TOAST_TITLE, {
+        id: toastId,
+        description,
+        dismissible: false,
+        action: canCancel ? cancelAction : undefined,
+      })
+    }
+
+    const enterProcessing = () => {
+      processing = true
+      updateToast('Processing build…', false)
+    }
+
+    const upload = uploadBuild(form, {
+      onProgress: ({ loaded, total, percent }) => {
+        if (processing) return
+        if (percent !== null) {
+          if (percent >= 100) {
+            enterProcessing()
+          } else {
+            updateToast(`${percent}% (${formatUploadBytes(loaded)} / ${formatUploadBytes(total)})`, true)
+          }
+        } else if (loaded > 0) {
+          updateToast(`${formatUploadBytes(loaded)} uploaded`, true)
+        }
+      },
+      onProcessing: enterProcessing,
     })
+    abortUpload = upload.abort
+
+    const settleToast = () => {
+      settled = true
+      if (lastCanCancel) {
+        moveFocusOffRemovedToastAction(actionMarker, triggerRef.current)
+        lastCanCancel = false
+      }
+    }
+
+    void upload.promise.then(
+      () => {
+        settleToast()
+        onSuccess()
+        toast.success('Build uploaded', {
+          id: toastId,
+          description: undefined,
+          action: undefined,
+          dismissible: true,
+        })
+      },
+      (err: unknown) => {
+        settleToast()
+        if (err instanceof UploadCancelledError) {
+          toast.info('Upload cancelled', {
+            id: toastId,
+            description: undefined,
+            action: undefined,
+            dismissible: true,
+          })
+          return
+        }
+        toast.error(err instanceof Error ? err.message : 'Failed to upload build', {
+          id: toastId,
+          description: undefined,
+          action: undefined,
+          dismissible: true,
+        })
+      },
+    )
 
     setOpen(false)
   }
@@ -89,7 +254,7 @@ export function UploadBuildDialog({ onSuccess, appId, canWrite }: Props) {
   // Viewer keeps a focusable, named button whose press explains the refusal — see AddAppDialog.
   if (!canWrite) {
     return (
-      <Button size="sm" onClick={() => toast.error("Viewers can't upload builds. Ask an Admin for QA or Developer access.")}>
+      <Button ref={triggerRef} size="sm" onClick={() => toast.error("Viewers can't upload builds. Ask an Admin for QA or Developer access.")}>
         <Upload className="mr-2 h-4 w-4" />Upload build
       </Button>
     )
@@ -98,7 +263,7 @@ export function UploadBuildDialog({ onSuccess, appId, canWrite }: Props) {
   return (
     <Dialog open={open} onOpenChange={handleOpenChange}>
       <DialogTrigger asChild>
-        <Button size="sm"><Upload className="mr-2 h-4 w-4" />Upload build</Button>
+        <Button ref={triggerRef} size="sm"><Upload className="mr-2 h-4 w-4" />Upload build</Button>
       </DialogTrigger>
       <DialogContent size="md">
         <DialogHeader>

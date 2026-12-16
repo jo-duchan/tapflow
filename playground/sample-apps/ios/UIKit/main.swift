@@ -23,6 +23,20 @@ final class Status {
 
 // MARK: - Form
 
+/// A field that refuses paste, as an OTP field often does: only `paste:` is refused. UIKit-only, on purpose: the agent's
+/// paste fallback cannot type here, while typing from inside the app (#1404) can.
+final class NoPasteField: UITextField {
+    override func canPerformAction(_ action: Selector, withSender sender: Any?) -> Bool {
+        action == #selector(paste(_:)) ? false : super.canPerformAction(action, withSender: sender)
+    }
+}
+
+/// A field that refuses every edit-menu action, as React Native's `contextMenuHidden` does, on a field that is not
+/// meant to refuse typing. Whether ⌘V still pastes here decides whether "refuses paste" can be read from this answer.
+final class NoMenuField: UITextField {
+    override func canPerformAction(_ action: Selector, withSender sender: Any?) -> Bool { false }
+}
+
 final class FormViewController: UIViewController, UITextFieldDelegate {
     override func viewDidLoad() {
         super.viewDidLoad()
@@ -40,6 +54,33 @@ final class FormViewController: UIViewController, UITextFieldDelegate {
         password.accessibilityIdentifier = "form.password"
         password.borderStyle = .roundedRect
         password.delegate = self
+
+        let code = NoPasteField()
+        code.placeholder = "Code"
+        code.accessibilityIdentifier = "form.code"
+        code.keyboardType = .numberPad
+        code.borderStyle = .roundedRect
+        code.delegate = self
+
+        let noMenu = NoMenuField()
+        noMenu.placeholder = "No menu"
+        noMenu.accessibilityIdentifier = "form.nomenu"
+        noMenu.borderStyle = .roundedRect
+        noMenu.delegate = self
+
+        // Typed from inside the app (#1404), the delegate is asked first, as a paste asks it. Max 4 answers through iOS
+        // 26's plural method only; Phone formats what it is given itself and returns false, as formatters do.
+        let max4 = UITextField()
+        max4.placeholder = "Max 4"
+        max4.accessibilityIdentifier = "form.max4"
+        max4.borderStyle = .roundedRect
+        max4.delegate = self
+
+        let phone = UITextField()
+        phone.placeholder = "Phone"
+        phone.accessibilityIdentifier = "form.phone"
+        phone.borderStyle = .roundedRect
+        phone.delegate = self
 
         let notifyLabel = UILabel()
         notifyLabel.text = "Notifications"
@@ -65,7 +106,7 @@ final class FormViewController: UIViewController, UITextFieldDelegate {
             Status.shared.tapped("form.submit")
         }, for: .touchUpInside)
 
-        let stack = UIStackView(arrangedSubviews: [email, password, notifyRow, volume, submit])
+        let stack = UIStackView(arrangedSubviews: [email, password, code, noMenu, max4, phone, notifyRow, volume, submit])
         stack.axis = .vertical
         stack.spacing = 16
         stack.translatesAutoresizingMaskIntoConstraints = false
@@ -75,6 +116,25 @@ final class FormViewController: UIViewController, UITextFieldDelegate {
             stack.leadingAnchor.constraint(equalTo: view.leadingAnchor, constant: 20),
             stack.trailingAnchor.constraint(equalTo: view.trailingAnchor, constant: -20),
         ])
+    }
+
+    func textField(_ textField: UITextField, shouldChangeCharactersInRanges ranges: [NSValue], replacementString string: String) -> Bool {
+        let now = (textField.text ?? "") as NSString
+        let range = ranges.first?.rangeValue ?? NSRange(location: now.length, length: 0)
+        let next = now.replacingCharacters(in: range, with: string)
+        switch textField.accessibilityIdentifier {
+        case "form.max4":
+            return next.count <= 4
+        case "form.phone":
+            // Digits only, grouped 3-4-4: the field's text is set here, and the change itself refused.
+            let digits = String(next.filter(\.isNumber).prefix(11))
+            var out = ""
+            for (i, c) in digits.enumerated() { if i == 3 || i == 7 { out.append("-") }; out.append(c) }
+            textField.text = out
+            return false
+        default:
+            return true
+        }
     }
 
     func textFieldDidBeginEditing(_ textField: UITextField) {

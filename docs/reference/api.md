@@ -1233,6 +1233,7 @@ Each step (JSON):
   reachNote    string   optional  Kept only when reach is "unchecked"
   effect       string   optional  "confirmed" | "failed". Dropped when it is another value
   suggestions  array    optional  Kept only on a failed step, at most 3: [{ yaml, element: { role, label, identifier? } }]. A suggestion is dropped unless yaml starts with "tapOn: " and is at most 600 characters, and role, label and identifier are at most 50, 200 and 200 characters
+  anchorFailure  object  optional  Kept only on a failed step: { reason, missing?, expect }. reason is "not-shown", with missing holding the anchors still missing, or "already", without it. missing and expect are { appear?, gone? }, each a list of 1 to 8 anchors { id?, text?, role?, checked?, selected?, ignoreNumbers? } that each have id or text. ignoreNumbers is true or absent, and only on an appear anchor with text. Dropped whole when it holds another key, an id or text over 200 characters, or a missing anchor that expect does not have
 ```
 
 **Response `200`**

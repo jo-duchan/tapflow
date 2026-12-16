@@ -11,7 +11,7 @@ import { parseBinaryPlist } from '../lib/binaryPlist.js'
 import { machoHasSimulatorSlice } from '../lib/machoPlatform.js'
 import { assertCanWrite, requireAuth, requireBuildAuth } from '../middleware/auth.js'
 import { json, readJson } from '../router.js'
-import { pipeUpload, unlinkSafe, StorageFullError } from '../lib/uploads.js'
+import { pipeUpload, pipeRequest, removeAfterWrite, unlinkSafe, StorageFullError } from '../lib/uploads.js'
 import { deliverWebhooks } from '../lib/webhooks.js'
 import { deleteBuildsWithDependents, type BuildFileDirs } from '../lib/buildDeletion.js'
 import { clampLabel, cleanBuildText, overrideOf, withBinary, MAX_BUILD_TEXT } from '../lib/buildVersion.js'
@@ -627,10 +627,16 @@ export function handleUploadBuild(
 
   bb.on('field', (name, val) => { fields[name] = val })
 
+  // Set at the parser's error. A file part that starts after it is never fed its end, so it is not written.
+  let failed = false
   bb.on('file', (_field, stream, info) => {
     // busboy destroys a file's stream with an error when the body ends inside it, and a stream with no
     // `'error'` listener throws. The response is `bb`'s own `'error'` handler's job.
     stream.on('error', () => {})
+    // Answered already: busboy reports a malformed part header and parses on, so a part after it can start.
+    if (failed) { stream.resume(); return }
+    // One file a build. A second part replaced the first in this state, so the first stayed on disk with no row.
+    if (savedPath || fileError) { stream.resume(); return }
     // No filename when busboy took the part for a file only by its `application/octet-stream` type. An empty
     // name is an unknown kind, so it is refused below like any other unsupported file.
     originalName = info.filename ?? ''
@@ -789,8 +795,12 @@ export function handleUploadBuild(
     json(res, 201, withBinary(build))
   })
 
-  bb.on('error', () => json(res, 500, { error: 'Upload failed' }))
-  req.pipe(bb)
+  bb.on('error', () => {
+    failed = true
+    removeAfterWrite(writePromise, savedPath, 'abandoned build upload')
+    json(res, 500, { error: 'Upload failed' })
+  })
+  pipeRequest(req, bb)
 }
 
 // Fall back to 7 when the env var is missing or malformed; a NaN here would make

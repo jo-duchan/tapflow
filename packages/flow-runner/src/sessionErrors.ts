@@ -51,7 +51,8 @@ export class RelayUnavailableError extends PlatformError {}
  * stay product failures.
  */
 export class InputRefusedError extends PlatformError {
-  constructor(readonly reason: InputErrorReason, failure: PlatformError) {
+  // Any Error: the MCP server, which has no PlatformError, rebuilds `field-refused` from its client's failure (F8).
+  constructor(readonly reason: InputErrorReason, failure: Error) {
     super(failure.message, { cause: failure })
   }
 }
@@ -73,6 +74,9 @@ export const ENVIRONMENTAL_INPUT_REASONS: ReadonlySet<InputErrorReason> = new Se
   // Never carried by an `InputRefusedError` today (`SessionChannel` throws `InputUnconfirmedError` for it, also
   // environmental); here so a path that does is not read as the product's failure.
   'unconfirmed',
+  // The device cannot press it (#1126): the environment's, and `SocketFlowDriver` makes it a `DeviceLacksError` so a
+  // run keeps the device.
+  'device-lacks',
 ])
 
 /**

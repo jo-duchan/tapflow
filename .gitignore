@@ -98,3 +98,4 @@ playground/sample-apps/ios/build/
 playground/sample-apps/android/.gradle/
 playground/sample-apps/android/app/build/
 playground/sample-apps/android/local.properties
+packages/ios-agent/.build/

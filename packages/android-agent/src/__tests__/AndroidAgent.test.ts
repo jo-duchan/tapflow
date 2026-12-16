@@ -3708,35 +3708,36 @@ describe('AndroidAgent', () => {
 
       // Android below 13 has no `keycombination`. Falling back to the bare key would move the caret
       // when the tester asked to select, which is the bug itself, so nothing is pressed.
-      it('answers unsupported, and presses nothing, where the device cannot hold a modifier', async () => {
+      it('answers device-lacks, and presses nothing, where the device cannot hold a modifier', async () => {
         vi.spyOn(adb, 'sendKeyCombination').mockResolvedValue(false)
         const keyEvSpy = vi.spyOn(adb, 'sendKeyEvent')
         const errored = waitForType(browser, 'input:error')
         inject({ type: 'input:key', requestId: 'rq-in6d', payload: { code: 'ArrowLeft', modifiers: 0x02 } })
         const e = await errored
         expect(e.requestId).toBe('rq-in6d')
-        expect(e.reason).toBe('unsupported')
+        expect(e.reason).toBe('device-lacks')
         expect(keyEvSpy).not.toHaveBeenCalled()
       })
 
-      it.each(['Home', 'End', 'PageUp', 'PageDown'])('treats %s as a caret key: unsupported, not pressed bare', async (code) => {
+      it.each(['Home', 'End', 'PageUp', 'PageDown'])('treats %s as a caret key: device-lacks, not pressed bare', async (code) => {
         vi.spyOn(adb, 'sendKeyCombination').mockResolvedValue(false)
         const keyEvSpy = vi.spyOn(adb, 'sendKeyEvent')
         const errored = waitForType(browser, 'input:error')
         inject({ type: 'input:key', requestId: `rq-caret-${code}`, payload: { code, modifiers: 0x02 } })
-        expect((await errored).reason).toBe('unsupported')
+        expect((await errored).reason).toBe('device-lacks')
         expect(keyEvSpy).not.toHaveBeenCalled()
       })
 
-      // A modifier changes only what a caret key means. Shift+Space is still a space, so where the
-      // device cannot hold Shift it is pressed bare, as it always was — not dropped with an error.
-      it('presses a non-caret key bare where the device cannot hold a modifier (Shift+Space)', async () => {
-        vi.spyOn(adb, 'sendKeyCombination').mockResolvedValue(false)
+      // Shift+Space is a space. Held together, Gboard switches language on Android 13+ (the Caps Lock path relies on it),
+      // so it is pressed bare on every version and the combination is never tried.
+      it('presses Shift+Space as a bare space, never as the language-switching combination', async () => {
+        const combo = vi.spyOn(adb, 'sendKeyCombination').mockResolvedValue(true)
         const keyEvSpy = vi.spyOn(adb, 'sendKeyEvent')
         const acked = waitForType(browser, 'input:done')
         inject({ type: 'input:key', requestId: 'rq-in6h', payload: { code: 'Space', modifiers: 0x02 } })
         expect((await acked).requestId).toBe('rq-in6h')
         expect(keyEvSpy).toHaveBeenCalledWith('emulator-5554', '62')
+        expect(combo).not.toHaveBeenCalled()
       })
 
       // Cmd+Enter was always the bare Enter that submits a field; Ctrl+Enter may not be.
@@ -4142,12 +4143,14 @@ describe('AndroidAgent', () => {
     // `handleKeyInput` resolves without sending anything in two branches. Judging by "did it throw"
     // reproduced the very lie this change removes.
     describe('input — key outcomes', () => {
-      it('answers unsupported for a chord it deliberately does not send', async () => {
-        const sendKeyEvent = vi.spyOn(adb, 'sendKeyEvent')
-        const errored = waitForType(browser, 'input:error')
+      // #1126: any chord is held as asked on Android 13+; it used to be refused, as a request tapflow does not make.
+      it('holds a chord it used to refuse (Cmd+S → Ctrl+S)', async () => {
+        const combo = vi.spyOn(adb, 'sendKeyCombination').mockResolvedValue(true)
+        const sendInput = vi.spyOn(adb, 'sendInput')
         inject({ type: 'input:key', requestId: 'rq-in23', payload: { code: 'KeyS', modifiers: 0x08 } }) // Cmd+S
-        expect((await errored)['message']).toContain('not supported')
-        expect(sendKeyEvent).not.toHaveBeenCalled()
+        expect((await waitForType(browser, 'input:done')).requestId).toBe('rq-in23')
+        expect(combo).toHaveBeenCalledWith('emulator-5554', ['113', '47'])
+        expect(sendInput).not.toHaveBeenCalled()
       })
 
       it('answers unsupported for a code that is only a prototype member', async () => {
@@ -4172,11 +4175,11 @@ describe('AndroidAgent', () => {
         expect(combo).toHaveBeenCalledWith('emulator-5554', ['113', '29'])
       })
 
-      it('answers unsupported for select-all below Android 13, and types no "a"', async () => {
+      it('answers device-lacks for select-all below Android 13, and types no "a"', async () => {
         vi.spyOn(adb, 'sendKeyCombination').mockResolvedValue(false)
         const sendInput = vi.spyOn(adb, 'sendInput')
         inject({ type: 'input:key', requestId: 'rq-sa2', payload: { code: 'KeyA', modifiers: 0x08 } })
-        expect((await waitForType(browser, 'input:error'))['message']).toContain('not supported')
+        expect((await waitForType(browser, 'input:error'))['reason']).toBe('device-lacks')
         expect(sendInput).not.toHaveBeenCalled()
       })
 
@@ -4188,10 +4191,10 @@ describe('AndroidAgent', () => {
         expect(combo).toHaveBeenCalledWith('emulator-5554', ['59', '62'])
       })
 
-      it('answers unsupported for Caps Lock below Android 13', async () => {
+      it('answers device-lacks for Caps Lock below Android 13', async () => {
         vi.spyOn(adb, 'sendKeyCombination').mockResolvedValue(false)
         inject({ type: 'input:key', requestId: 'rq-cl2', payload: { code: 'CapsLock', modifiers: 0 } })
-        expect((await waitForType(browser, 'input:error'))['message']).toContain('not supported')
+        expect((await waitForType(browser, 'input:error'))['reason']).toBe('device-lacks')
       })
 
       it('answers failed when the Caps Lock combination errors', async () => {
@@ -4223,6 +4226,87 @@ describe('AndroidAgent', () => {
         const errored = waitForType(browser, 'input:error')
         inject({ type: 'input:key', requestId: 'rq-in26', payload: { code: 'KeyA', modifiers: 0 } })
         expect((await errored)['message']).toBe('the device rejected the input')
+      })
+
+      // #1126: both platforms judge a key by protocol's `KEY_NAMES`. A name off it is the request's to fix; it used to type
+      // its own letters ("KeyQx" → "qx"), answered delivered.
+      it.each(['KeyQx', 'Digit12', 'F13'])('answers unsupported for %s, a name tapflow does not know, and sends nothing', async (code) => {
+        const sendInput = vi.spyOn(adb, 'sendInput')
+        const sendKeyEvent = vi.spyOn(adb, 'sendKeyEvent')
+        inject({ type: 'input:key', requestId: 'rq-unk', payload: { code, modifiers: 0 } })
+        expect((await waitForType(browser, 'input:error'))['reason']).toBe('unsupported')
+        expect(sendInput).not.toHaveBeenCalled()
+        expect(sendKeyEvent).not.toHaveBeenCalled()
+      })
+
+      it.each([
+        ['Ctrl+Z', 'KeyZ', 0x01, ['113', '54']],
+        ['Alt+X', 'KeyX', 0x04, ['57', '52']],
+        ['Ctrl+Shift+Z', 'KeyZ', 0x01 | 0x02, ['113', '59', '54']],
+        ['Ctrl+1', 'Digit1', 0x01, ['113', '8']],
+        ['Ctrl+/', 'Slash', 0x01, ['113', '76']],
+        ['right Ctrl+S', 'KeyS', 0x10, ['113', '47']],
+        ['Ctrl+Numpad1 (as Ctrl+1: Num Lock is off)', 'Numpad1', 0x01, ['113', '8']],
+        ['Cmd+NumpadDecimal (as Ctrl+period, not Ctrl+Delete)', 'NumpadDecimal', 0x08, ['113', '56']],
+        // A key mapped since #1126 holds Meta as Ctrl; only the keys that always dropped it (Cmd+Enter) still do.
+        ['Cmd+NumpadAdd (Meta held as Ctrl, not dropped)', 'NumpadAdd', 0x08, ['113', '157']],
+      ] as const)('holds %s as asked, and types no character', async (_name, code, modifiers, keys) => {
+        const combo = vi.spyOn(adb, 'sendKeyCombination').mockResolvedValue(true)
+        const sendInput = vi.spyOn(adb, 'sendInput')
+        inject({ type: 'input:key', requestId: 'rq-chord', payload: { code, modifiers } })
+        expect((await waitForType(browser, 'input:done')).requestId).toBe('rq-chord')
+        expect(combo).toHaveBeenCalledWith('emulator-5554', [...keys])
+        expect(sendInput).not.toHaveBeenCalled()
+      })
+
+      it.each([
+        ['Ctrl+S', 'KeyS', 0x01],
+        ['Alt+X', 'KeyX', 0x04],
+        ['Shift+Tab', 'Tab', 0x02],
+        ['Ctrl+Enter', 'Enter', 0x01],
+      ] as const)('answers device-lacks for %s below Android 13, and presses nothing', async (_name, code, modifiers) => {
+        vi.spyOn(adb, 'sendKeyCombination').mockResolvedValue(false)
+        const sendInput = vi.spyOn(adb, 'sendInput')
+        const sendKeyEvent = vi.spyOn(adb, 'sendKeyEvent')
+        inject({ type: 'input:key', requestId: 'rq-lacks', payload: { code, modifiers } })
+        expect((await waitForType(browser, 'input:error'))['reason']).toBe('device-lacks')
+        expect(sendInput).not.toHaveBeenCalled()
+        expect(sendKeyEvent).not.toHaveBeenCalled()
+      })
+
+      it('still copies with Ctrl+C below Android 13, on its own key', async () => {
+        const combo = vi.spyOn(adb, 'sendKeyCombination').mockResolvedValue(false)
+        const sendKeyEvent = vi.spyOn(adb, 'sendKeyEvent')
+        inject({ type: 'input:key', requestId: 'rq-copy', payload: { code: 'KeyC', modifiers: 0x01 } })
+        await waitForType(browser, 'input:done')
+        expect(sendKeyEvent).toHaveBeenCalledWith('emulator-5554', 'KEYCODE_COPY')
+        expect(combo).not.toHaveBeenCalled()
+      })
+
+      // Android's Num Lock is off, so the keypad digits' own key codes move the caret (Numpad7 went Home on API 34).
+      it.each([['Numpad7', '7'], ['Numpad0', '0'], ['NumpadDecimal', '.']])('types %s as %s, as a Mac and iOS do', async (code, char) => {
+        const sendInput = vi.spyOn(adb, 'sendInput')
+        const sendKeyEvent = vi.spyOn(adb, 'sendKeyEvent')
+        inject({ type: 'input:key', requestId: 'rq-pad', payload: { code, modifiers: 0x02 } })
+        await waitForType(browser, 'input:done')
+        expect(sendInput).toHaveBeenCalledWith('emulator-5554', 'text', char)
+        expect(sendKeyEvent).not.toHaveBeenCalled()
+      })
+
+      it.each([['NumpadAdd', '157'], ['ShiftLeft', '59'], ['MetaRight', '118'], ['NumpadEnter', '160']])('presses %s, a key it used to refuse', async (code, keycode) => {
+        const sendKeyEvent = vi.spyOn(adb, 'sendKeyEvent')
+        inject({ type: 'input:key', requestId: 'rq-key', payload: { code, modifiers: 0 } })
+        await waitForType(browser, 'input:done')
+        expect(sendKeyEvent).toHaveBeenCalledWith('emulator-5554', keycode)
+      })
+
+      it('switches the keyboard language for Lang1 (한/영), as for Caps Lock, and answers device-lacks for Lang2', async () => {
+        const combo = vi.spyOn(adb, 'sendKeyCombination').mockResolvedValue(true)
+        inject({ type: 'input:key', requestId: 'rq-l1', payload: { code: 'Lang1', modifiers: 0 } })
+        await waitForType(browser, 'input:done')
+        expect(combo).toHaveBeenCalledWith('emulator-5554', ['59', '62'])
+        inject({ type: 'input:key', requestId: 'rq-l2', payload: { code: 'Lang2', modifiers: 0 } })
+        expect((await waitForType(browser, 'input:error'))['reason']).toBe('device-lacks')
       })
 
       it('still answers input:done for a key it does send', async () => {
@@ -4928,45 +5012,38 @@ describe('AndroidAgent', () => {
         await vi.waitFor(() => expect(restoreDone).toBe(true), { timeout: 3000 })
       }, 15_000)
 
-      it('reports a parked sentinel when the copy failed after the marker went down', async () => {
-        grpcClipboardText = 'ORIGINAL'
+      // #421: the agent presses the fallback chord itself inside the per-device clipboard queue
+      // when reading the original fails before parking a sentinel, and omits `sentinelParked`.
+      it('presses the fallback chord inside the queue when reading the original fails', async () => {
         await bootDevice()
         await vi.waitFor(() => expect(getState().grpcClient).not.toBeNull(), { timeout: 1000 })
-        vi.spyOn(adb, 'sendKeyEvent').mockResolvedValue(undefined)
+        grpcClipboardError = new Error('UNAVAILABLE: no connection')
+        const keys = vi.spyOn(adb, 'sendKeyEvent').mockResolvedValue(undefined)
 
         browser.send(JSON.stringify({
-          type: 'clipboard:read', sessionId: agent.sessionId, requestId: 'sp1', payload: { press: 'copy' },
+          type: 'clipboard:read', sessionId: agent.sessionId, requestId: 'fb1', payload: { press: 'copy' },
         }))
         const err = await waitForType(browser, 'clipboard:error')
-        expect((err.payload as { sentinelParked: boolean }).sentinelParked).toBe(true)
+        expect(err.requestId).toBe('fb1')
+        expect(err.payload).toEqual({ unsupported: false })
+        expect(keys).toHaveBeenCalledTimes(1)
+        expect(keys).toHaveBeenCalledWith('emulator-5554', 'KEYCODE_COPY')
       }, 10_000)
 
-      // The flag describes the DEVICE, not the operation that answers: the chord the viewer would
-      // press in response travels as `input:key`, outside the queue that keeps operations apart.
-      it('reports a sentinel parked by a different in-flight operation', async () => {
+      it('does not press a second chord after the sentinel went down', async () => {
         grpcClipboardText = 'ORIGINAL'
         await bootDevice()
         await vi.waitFor(() => expect(getState().grpcClient).not.toBeNull(), { timeout: 1000 })
-        vi.spyOn(adb, 'sendKeyEvent').mockResolvedValue(undefined)
+        const keys = vi.spyOn(adb, 'sendKeyEvent').mockResolvedValue(undefined)
 
         browser.send(JSON.stringify({
-          type: 'clipboard:read', sessionId: agent.sessionId, requestId: 'hold', payload: { press: 'copy' },
-        }))
-        await vi.waitFor(() => expect(grpcClipboardText.startsWith('\u200Btapflow-clipboard-')).toBe(true), { timeout: 2000 })
-
-        // Rejected up front, before the queue — so it answers while the read above still holds.
-        browser.send(JSON.stringify({
-          type: 'clipboard:write', sessionId: agent.sessionId, requestId: 'big',
-          payload: { text: 'x'.repeat(1024 * 1024 + 1) },   // MAX_CLIPBOARD_BYTES + 1
+          type: 'clipboard:read', sessionId: agent.sessionId, requestId: 'fb2', payload: { press: 'copy' },
         }))
         const err = await waitForType(browser, 'clipboard:error')
-        expect(err.requestId).toBe('big')
-        expect((err.payload as { sentinelParked: boolean }).sentinelParked).toBe(true)
-
-        // Let the read finish before leaving: it still holds the device queue, and the next test
-        // would otherwise wait out its deadline and restore.
-        await vi.waitFor(() => expect(grpcClipboardText).toBe('ORIGINAL'), { timeout: 5000 })
-      }, 20_000)
+        expect(err.payload).toEqual({ unsupported: false })
+        // Pressed once for the bridged attempt; never a fallback second press while restoring.
+        expect(keys).toHaveBeenCalledTimes(1)
+      }, 10_000)
 
       // Only reachable if the per-device queue fails, but the queue is the sole thing standing
       // between these and a corrupted clipboard, so the discrimination itself is pinned.
@@ -5144,11 +5221,8 @@ describe('AndroidAgent', () => {
         expect(err.requestId).toBe('a9')
         expect(err.message).toContain('UNAVAILABLE')
         // A transient gRPC fault is NOT "unsupported": the backend has a clipboard channel, it
-        // just failed this time. This request carries no `press`, so nothing was ever parked and
-        // the viewer is free to fall back to the chord.
-        const payload = err.payload as { unsupported: boolean; sentinelParked: boolean }
-        expect(payload.unsupported).toBe(false)
-        expect(payload.sentinelParked).toBe(false)
+        // just failed this time. And without `press`, no fallback keyevent is pressed.
+        expect(err.payload).toEqual({ unsupported: false })
       })
 
       // R8: the scrcpy backend (real devices, and the gRPC fallback) has no clipboard
@@ -5159,15 +5233,43 @@ describe('AndroidAgent', () => {
         await bootDevice()
         await vi.waitFor(() => expect(getState().scrcpySession).not.toBeNull(), { timeout: 1000 })
         expect(getState().grpcClient).toBeNull()
+        const keys = vi.spyOn(adb, 'sendKeyEvent').mockResolvedValue(undefined)
 
         browser.send(JSON.stringify({ type: 'clipboard:read', sessionId: agent.sessionId, requestId: 'a10' }))
         const err = await waitForType(browser, 'clipboard:error')
         expect(err.requestId).toBe('a10')
         expect(err.message).toMatch(/gRPC backend/i)
         expect(err.message).not.toMatch(/no booted device/i)
-        // Flagged so the viewer can safely press the plain chord: a backend without a
-        // clipboard channel can never leave a sentinel on the device.
-        expect((err.payload as { unsupported: boolean }).unsupported).toBe(true)
+        expect(err.payload).toEqual({ unsupported: true })
+        // Press-less read must not press any keyevent on scrcpy.
+        expect(keys).not.toHaveBeenCalled()
+      })
+
+      // #421: on scrcpy, the viewer no longer sends a fallback copy/cut chord over `input:key`,
+      // so the agent presses KEYCODE_COPY / KEYCODE_CUT inside the queue when `press` is asked for.
+      it('presses the copy/cut chord on scrcpy when clipboard:read asks for press', async () => {
+        grpcStartError = new Error('emulator -grpc not available')
+        await bootDevice()
+        await vi.waitFor(() => expect(getState().scrcpySession).not.toBeNull(), { timeout: 1000 })
+        expect(getState().grpcClient).toBeNull()
+        const keys = vi.spyOn(adb, 'sendKeyEvent').mockResolvedValue(undefined)
+
+        browser.send(JSON.stringify({
+          type: 'clipboard:read', sessionId: agent.sessionId, requestId: 'a10c', payload: { press: 'copy' },
+        }))
+        const errCopy = await waitForType(browser, 'clipboard:error')
+        expect(errCopy.requestId).toBe('a10c')
+        expect(errCopy.payload).toEqual({ unsupported: true })
+        expect(keys).toHaveBeenCalledWith('emulator-5554', 'KEYCODE_COPY')
+
+        keys.mockClear()
+        browser.send(JSON.stringify({
+          type: 'clipboard:read', sessionId: agent.sessionId, requestId: 'a10x', payload: { press: 'cut' },
+        }))
+        const errCut = await waitForType(browser, 'clipboard:error')
+        expect(errCut.requestId).toBe('a10x')
+        expect(errCut.payload).toEqual({ unsupported: true })
+        expect(keys).toHaveBeenCalledWith('emulator-5554', 'KEYCODE_CUT')
       })
     })
 

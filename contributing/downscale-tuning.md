@@ -16,7 +16,9 @@ dominate tier1 on LAN-HTTP (non-secure context → WASM `tinyh264` decode in the
 - `TAPFLOW_MAX_SIZE` — cross-platform cap on the **longest side** (px). `0`/unset = native.
 - `TAPFLOW_IOS_MAX_SIZE` / `TAPFLOW_ANDROID_MAX_SIZE` — per-platform override (takes precedence).
 
-iOS scales the VT-encoder input with `vImageScale_ARGB8888` (high-quality resampling). Android uses
+iOS scales the VT-encoder input with VideoToolbox's pixel transfer (`FrameScaler`, off the CPU), and with
+`vImageScale_ARGB8888` (high-quality resampling) when that is unavailable: vImage cost ~19 points of a core per
+streaming device while scrolling at 1280 (#1444). Android uses
 the emulator's gRPC server-side resize (free — it resizes before sending). Both preserve aspect and
 round to even dimensions (H.264 requirement).
 

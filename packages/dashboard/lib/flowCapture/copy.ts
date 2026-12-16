@@ -144,6 +144,7 @@ export const copy = {
     'keyboard-unknown': 'tapflow could not tell whether this touched a key on the on-screen keyboard or the app. Remove it if it was a key.',
     'mid-transition': 'Tapped while the screen was still changing from the tap before it, so it may now land on the new screen. Remove it if it was a stray second tap.',
     'secret-name': 'This step named text you made a secret, so the flow replays it by position instead.',
+    turned: 'The app was turned another way here than when you recorded, so this may land on something else. Check it, or remove it.',
   } satisfies Record<FragileReason, string>,
   skipReasons: {
     refused: 'The device refused this input.',
@@ -195,14 +196,20 @@ export const copy = {
   expectedCount: (n: number) => `${n} expected`,
   // #1148: the checks tapflow added from what a tap changed in Match, in the same row as what the person expects.
   /** A check's element by its text or id, with the state it must be in, worded as a run's report words it (`describeAnchor`). */
-  checkName: (a: { id?: string; text?: string; checked?: boolean; selected?: boolean }) => {
-    const states = [...(a.checked === undefined ? [] : [a.checked ? 'on' : 'off']), ...(a.selected === undefined ? [] : [a.selected ? 'selected' : 'not selected'])]
+  checkName: (a: { id?: string; text?: string; checked?: boolean; selected?: boolean; ignoreNumbers?: boolean }) => {
+    const states = [...(a.ignoreNumbers ? ['any number'] : []), ...(a.checked === undefined ? [] : [a.checked ? 'on' : 'off']), ...(a.selected === undefined ? [] : [a.selected ? 'selected' : 'not selected'])]
     return `“${a.text ?? a.id ?? ''}”${states.length ? ` (${states.join(', ')})` : ''}`
   },
   checkChip: (kind: 'appear' | 'gone', name: string) => (kind === 'appear' ? name : `${name} gone`),
+  // #1148 B1: the numbers of an appear check, which a person sets to match any number.
+  ignoreNumbers: (text: string) => `Ignore the numbers in “${text}”`,
+  numbersHint: 'Checks match numbers exactly. If a number can differ from run to run, such as a count kept on a server, click it to match any number.',
+  ignoreNumbersTip: 'Match any number: passes when one reading of this text, such as with a new count, is on more elements after this tap than before.',
+  numbersIgnoredTip: (text: string) => `Numbers ignored. Click to match “${text}” exactly.`,
   showCheck: (name: string) => `Show ${name} on the screen after this tap, added by tapflow`,
-  addedByTapflow: ', added by tapflow',
-  checkGoneTitle: (name: string) => `${name} is gone after this tap, added by tapflow`,
+  showGoneCheck: (name: string) => `Show ${name} on the screen before this tap, where it still was, added by tapflow`,
+  shownNotFound: 'Not found on this screen.',
+  shownTurned: 'The app was turned here, so this picture cannot show where it is.',
   removeCheck: (kind: 'appear' | 'gone', name: string) => `Remove the check that ${name} ${kind === 'appear' ? 'shows' : 'is gone'}`,
   restoreChecks: (n: number) => `Restore ${n} removed check${n === 1 ? '' : 's'}`,
   checksAbout: 'Blue: added by tapflow from what this tap changed. Remove any that change by themselves, like a status. Verify keeps only what it sees too.',

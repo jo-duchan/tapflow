@@ -19,7 +19,9 @@ function run(...args: string[]) {
   return spawnSync(tsx, [SOURCE, entry, ...args], { encoding: 'utf-8', cwd: pkgRoot })
 }
 
-describe('CLI smoke tests', () => {
+// Each test spawns tsx on the CLI's source, compiled cold: ~2 s here, and on CI's runner, with every package's suite
+// running at once, past vitest's 5 s default (timed out on main twice on 2026-12-13).
+describe('CLI smoke tests', { timeout: 30_000 }, () => {
   const scratch: string[] = []
   afterEach(() => {
     for (const d of scratch.splice(0)) fs.rmSync(d, { recursive: true, force: true })

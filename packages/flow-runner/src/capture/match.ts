@@ -5,7 +5,7 @@ import type { StepExpect } from '../effect.js'
 import { movedOnSlant, progress } from '../scrollProgress.js'
 import { matchSelector } from '../selector.js'
 import { visible } from '../unseen.js'
-import { selectorFor } from '../suggest.js'
+import { exactUntil, selectorFor } from '../suggest.js'
 import { modifierNames } from './keys.js'
 import { LONG_PRESS_MS, TAP_SLOP, type Point, type RawStep } from './segment.js'
 
@@ -77,6 +77,9 @@ export type FragileReason =
   /** A touch made while the screen the tap before it brought was still coming (`madeMidTransition`), whose effect the
    *  app did not report: replayed, but it may now land on that screen and do what the person's did not. */
   | 'mid-transition'
+  /** The app was drawn upright where the person had it sideways, or the other way round (#1428): laid out again, so the
+   *  recorded point is not the same element. An app that does not turn with the device. */
+  | 'turned'
   /** Its name held a value typed as a secret, so it is said by its point, or as the swipe it was (`withoutSecretNames`). */
   | 'secret-name'
 
@@ -98,8 +101,12 @@ export interface CapturedStep {
    *  middle, the swipe a `scroll { until }` was — for when the name turns out to hold a secret's value, which can be
    *  known only after Match (a value made a secret in Edit). See `withoutSecretNames`. */
   unnamed?: Step
-  /** The tree the step was matched against, kept for the scroll rule in `toFlowSteps`. */
+  /** The tree the step was matched against, kept for the scroll rule in `toFlowSteps`, and for Edit to show on the step's
+   *  picture an element a touch took away (a "gone" check). */
   tree?: UIElement[]
+  /** `tree`'s app turn (`MatchContext.interfaceTurn`), on a touch: a turned iOS app's tree is the app's, turned from the
+   *  picture, so Edit draws on the picture only an upright one's. */
+  interfaceTurn?: InterfaceTurn
   /** On a swipe: the elements of `tree`, by index, that were on it but not wholly in view — partly off the screen, or
    *  their centre covered on the device (#1125). The scroll rule reads them as not yet brought into view. */
   notInView?: number[]
@@ -294,17 +301,20 @@ function matchAction(raw: RawStep, ctx: MatchContext): CapturedStep {
     case 'tap': {
       const p = toScreen(raw.point, raw.space, ctx)
       const t = target(ctx.tree, p, reach)
+      const seen = { tree: ctx.tree, ...(ctx.interfaceTurn !== undefined ? { interfaceTurn: ctx.interfaceTurn } : {}) }
       return 'selector' in t
-        ? { raw, step: { type: 'tapOn', selector: t.selector }, tree: ctx.tree, unnamed: { type: 'tapPoint', at: p } }
-        : { raw, step: { type: 'tapPoint', at: p }, fragile: t.fragile, tree: ctx.tree }
+        ? { raw, step: { type: 'tapOn', selector: t.selector }, ...seen, unnamed: { type: 'tapPoint', at: p } }
+        : { raw, step: { type: 'tapPoint', at: p }, fragile: t.fragile, ...seen }
     }
     case 'longPress': {
       if (raw.durationMs > MAX_GESTURE_MS) return { raw, step: null, skipped: 'too-long' }
       const p = toScreen(raw.point, raw.space, ctx)
       const t = target(ctx.tree, p, reach)
+      // The screen it was made on, as a tap's: Edit shows there what a long press took away.
+      const seen = { tree: ctx.tree, ...(ctx.interfaceTurn !== undefined ? { interfaceTurn: ctx.interfaceTurn } : {}) }
       return 'selector' in t
-        ? { raw, step: { type: 'longPressOn', selector: t.selector, durationMs: raw.durationMs }, unnamed: { type: 'longPressPoint', at: p, durationMs: raw.durationMs } }
-        : { raw, step: { type: 'longPressPoint', at: p, durationMs: raw.durationMs }, fragile: t.fragile }
+        ? { raw, step: { type: 'longPressOn', selector: t.selector, durationMs: raw.durationMs }, ...seen, unnamed: { type: 'longPressPoint', at: p, durationMs: raw.durationMs } }
+        : { raw, step: { type: 'longPressPoint', at: p, durationMs: raw.durationMs }, fragile: t.fragile, ...seen }
     }
     case 'swipe':
       return {
@@ -676,7 +686,10 @@ export function toFlowSteps(matched: readonly CapturedStep[]): CapturedFlow {
     if (swipe.step?.type !== 'swipe' || next?.step?.type !== 'tapOn' || !swipe.tree) continue
     const direction = scrollDirection(swipe.step.from, swipe.step.to, swipe.screenAspect)
     const hidden = new Set(swipe.notInView ?? [])
-    const inView = matchSelector(swipe.tree, next.step.selector).some((e) => !hidden.has(swipe.tree!.indexOf(e)))
+    // What the scroll searches by, exact where that finds the tap's element (`exactUntil`); in view by the same test, or
+    // Row 20 on the swipe's screen would count "Row 2" as already there.
+    const until = next.tree ? exactUntil(next.step.selector, next.tree) : next.step.selector
+    const inView = matchSelector(swipe.tree, until).some((e) => !hidden.has(swipe.tree!.indexOf(e)))
     if (!direction || inView) continue
     // Only a swipe that scrolled. A drag-and-drop that completed a puzzle brought a Retry on a new screen, and as a
     // scroll its piece was never dragged and Verify searched the puzzle for Retry (iOS, wdio demo app). Scrolled is what
@@ -696,7 +709,7 @@ export function toFlowSteps(matched: readonly CapturedStep[]): CapturedFlow {
     const moved = !!next.tree && progress(swipe.tree, next.tree, axis, sign, []) === 'moved'
     if (!moved && !insideList(swipe.tree, next.tree, swipe.step.from)) continue
     // A trace Match left on the swipe goes with it (#1178): the scroll is the same gesture, still not compared.
-    steps[i] = { raw: swipe.raw, step: { type: 'scroll', direction, until: next.step.selector }, auto: true, unnamed: swipe.step,
+    steps[i] = { raw: swipe.raw, step: { type: 'scroll', direction, until }, auto: true, unnamed: swipe.step,
       ...(swipe.notCompared ? { notCompared: true as const } : {}) }
   }
 
