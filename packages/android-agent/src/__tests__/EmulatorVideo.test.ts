@@ -560,6 +560,20 @@ describe('EmulatorVideo — stopping and dying around the start', () => {
     v2.stop()
     video.stop()
   })
+
+  it('leaves an inline stream open when its encoder dies after the first frame', async () => {
+    // The pair of the test above: the same death ends an MMAP stream, and must not end an inline one, whose restart
+    // would loop with no limit on an encoder that dies after every first frame.
+    const { client } = mmapClient({ version: '36.6.11.0', inlineFrames: [{ image: rgba(8, 16), width: 8, height: 16 }] })
+    const fe = fakeEncoder()
+    const video = new EmulatorVideo(client, { mmap: true, spawnEncoder: () => fe.enc })
+    const out = video.frames().getReader()
+    await video.start()
+    fe.exit(1)
+    const winner = await Promise.race([out.read().then(() => 'closed'), new Promise((r) => setTimeout(() => r('open'), 50))])
+    expect(winner).toBe('open')
+    video.stop()
+  })
 })
 
 describe('sweepStaleMmapFiles', () => {
