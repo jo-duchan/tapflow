@@ -19,6 +19,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **Punctuation typed from the dashboard keyboard on Android is now shell-escaped before reaching `adb shell input text`** (#1470). `AndroidAgent.typeCharacter` now routes through `AdbWrapper.inputText` instead of calling `sendInput` unescaped, and `encodeAdbInputText` also escapes `?`, `[`, `]`, `{`, and `}` so the device shell (`mksh`) does not drop, syntax-error, or expand punctuation keys and multi-character glob or brace patterns.
 - **A watch page opened before the AI agent connects starts watching once it does.** It used to say the device was not being driven by an AI agent and stay that way after the agent connected, until the page was reloaded. It now says no AI agent is driving the device yet, checks every 3 seconds, and starts watching within about 3 seconds of the agent connecting. Update the relay, which serves the dashboard.
 - **Screenshots capture the active panel on multi-panel iOS simulators such as the iPhone Duo** (#1448). Because the iOS agent never passed `--display`, `xcrun simctl io <udid> screenshot` could either fail (e.g. `Cannot choose between 2 displays. Specify one with --display`) or silently capture the unlit panel (producing a black image when folded), depending on the Xcode version. It now passes `--display=<screenId>` for the lit panel, fails fast with a clear error before invoking `simctl` if a screenshot is requested before the active panel is known, and leaves single-panel simulators omitting `--display`.
 
