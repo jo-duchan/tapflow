@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.35.0] - 2026-12-16
+
 ### Added
 
 - **An AI agent can tap an element by `text`, as a flow file's plain-text selector finds it.** The MCP server's `tap` takes `element: { text: "Log in" }`, alone, beside `id`, `label`, `role` and `index`. It is the form a captured flow writes first, so a tap made this way while capturing usually keeps its selector, and `capture_flow` then returns the flow after one replay; a tap by identifier or label is usually given the plain-text selector and replayed a second time. Long presses (`holdMs`) take it too.
@@ -1368,7 +1370,8 @@ found out by waiting.
 
 - Automatic `tapflow.config.json` creation as a side effect of `tapflow start` / `tapflow relay start`.
 
-[Unreleased]: https://github.com/jo-duchan/tapflow/compare/v0.34.0...HEAD
+[Unreleased]: https://github.com/jo-duchan/tapflow/compare/v0.35.0...HEAD
+[0.35.0]: https://github.com/jo-duchan/tapflow/compare/v0.34.0...v0.35.0
 [0.34.0]: https://github.com/jo-duchan/tapflow/compare/v0.33.0...v0.34.0
 [0.33.0]: https://github.com/jo-duchan/tapflow/compare/v0.32.0...v0.33.0
 [0.32.0]: https://github.com/jo-duchan/tapflow/compare/v0.31.0...v0.32.0

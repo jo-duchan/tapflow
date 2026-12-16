@@ -1,5 +1,61 @@
 # tapflow
 
+## 0.35.0
+
+### Minor Changes
+
+- b7f5f3c: A flow's `expect.appear` element with a `text` takes `ignoreNumbers: true`: the text matches with any numbers in place of its own, and the touch must show one such text, as it reads, on more elements than the screen before it did (#1148). Flow Capture's Edit sets it by clicking a number in a check's chip, so a check whose number differs between Match and Verify is kept instead of left out; a run's page offers the line with the key before the lines to remove. Refused on a `gone` check. A `tapflow` from 0.34.0 or earlier refuses a flow that uses it.
+- 939abde: A step that failed on its `expect` carries `anchorFailure` (#1148): `not-shown` with every anchor still missing at the timeout, or `already` when the screen looked that way before the touch, and the step's whole `expect`. `tapflow flow run` sends it with the run record, the relay keeps it whole or not at all, and a run's page names each element and gives the lines to remove from the flow file, as Flow Capture writes them (`anchorsToYaml`). A step whose `expect` could not read the screen at all after the touch now fails as the environment's, instead of failing an `appear` as the app's or passing a `gone`.
+
+### Patch Changes
+
+- a478691: Allow the rathole tunnel client to run on Linux (x64 and arm64) relay hosts instead of hardcoding the macOS client binary, while preserving macOS x86_64/Rosetta 2 support and reporting a clear error on unsupported platforms or architectures (#1318).
+- Updated dependencies [f7fdf51]
+- Updated dependencies [f2dd932]
+- Updated dependencies [d48ea4e]
+- Updated dependencies [268f292]
+- Updated dependencies [4d054fc]
+- Updated dependencies [83095ef]
+- Updated dependencies [e84794e]
+- Updated dependencies [ab12c09]
+- Updated dependencies [7e7326e]
+- Updated dependencies [8e2531d]
+- Updated dependencies [452dba2]
+- Updated dependencies [7b9b377]
+- Updated dependencies [b7f5f3c]
+- Updated dependencies [8af457e]
+- Updated dependencies [2085121]
+- Updated dependencies [e0e7eff]
+- Updated dependencies [2048d88]
+- Updated dependencies [6327de8]
+- Updated dependencies [ce729bf]
+- Updated dependencies [41163f3]
+- Updated dependencies [853ee4c]
+- Updated dependencies [acf10db]
+- Updated dependencies [fb018ac]
+- Updated dependencies [2202964]
+- Updated dependencies [dcfda22]
+- Updated dependencies [4c4bccb]
+- Updated dependencies [a6d177c]
+- Updated dependencies [c063081]
+- Updated dependencies [570cd1a]
+- Updated dependencies [3896e3f]
+- Updated dependencies [6e1e7e7]
+- Updated dependencies [d3b39ac]
+- Updated dependencies [3a6dbcf]
+- Updated dependencies [2d826f4]
+- Updated dependencies [b34cf1d]
+- Updated dependencies [939abde]
+- Updated dependencies [83740a2]
+- Updated dependencies [45a3370]
+- Updated dependencies [a5534c7]
+- Updated dependencies [97aeb4c]
+  - @tapflowio/android-agent@0.35.0
+  - @tapflowio/ios-agent@0.35.0
+  - @tapflowio/flow-runner@0.35.0
+  - @tapflowio/relay@0.35.0
+  - @tapflowio/agent-core@0.35.0
+
 ## 0.34.0
 
 ### Minor Changes
