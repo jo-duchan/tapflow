@@ -253,10 +253,17 @@ static NSString *const TFO_WEB_FOCUS_JS =
    // Into open shadow roots: a web component's input reports its host as the document's active element (review).
    "let e = document.activeElement;"
    "while (e && e.shadowRoot && e.shadowRoot.activeElement) e = e.shadowRoot.activeElement;"
-   "if (!e || e === document.body || e === document.documentElement) return JSON.stringify({ kind: 'none' });"
+   "if (!e) return JSON.stringify({ kind: 'none' });"
    // A frame's element, editable text, or a custom element whose inside cannot be seen (a closed shadow root): answered
    // as before #1454, so typing into them still goes ahead.
    "if (/^(I?FRAME|OBJECT|EMBED)$/.test(e.tagName) || e.isContentEditable || e.tagName.includes('-'))"
+   "  return JSON.stringify({ kind: 'other' });"
+   // Checked after the editable test, so an editable page (`contenteditable` on the body) is not taken for no focus
+   // (CodeRabbit on #1466).
+   "if (e === document.body || e === document.documentElement) return JSON.stringify({ kind: 'none' });"
+   // A built-in element that cannot take focus itself (no tabindex) is active only when focus is inside its shadow
+   // root, a closed one here since the open ones were walked into above: answered as before (CodeRabbit on #1466).
+   "if (!e.hasAttribute('tabindex') && /^(ARTICLE|ASIDE|BLOCKQUOTE|DIV|FOOTER|H[1-6]|HEADER|MAIN|NAV|P|SECTION|SPAN)$/.test(e.tagName))"
    "  return JSON.stringify({ kind: 'other' });"
    // A secret by any of the ways a page marks one: its type, the autofill hint, masking drawn by CSS or a masking font,
    // or a name that says so. Read as text, its value would be written into a captured flow as plain text, so a wrong

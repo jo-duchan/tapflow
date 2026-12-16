@@ -591,8 +591,8 @@ observer answers in the runner's own shapes, so `toKeyboardState` and `toFocused
   component's input reports its host. Nothing editable is `no-focus`. A secret is `secure` when any sign says so: type
   `password`, a password, one-time-code or card `autocomplete`, CSS or font masking, or a name or id like pin, otp or
   cvc, since a wrong guess must err toward secret (its value would otherwise be captured as plain text). A text input
-  or textarea answers its value, as a UIKit field does. Contenteditable, a frame's element, a custom element with a
-  closed shadow root, other input types, a field under 2 points (a code editor's hidden textarea) and a page silent
+  or textarea answers its value, as a UIKit field does. Contenteditable (an editable body included), a frame's
+  element, a closed shadow root's host (a custom element, or a `div`-like one with no tabindex), other input types, a field under 2 points (a code editor's hidden textarea) and a page silent
   past the bound (500 ms, less what an app coming up already waited) keep `secure`.
 - **Touch reports, while a person is recorded or an MCP client armed them** (record-time observation). The observer wraps `-[UIApplication
   sendEvent:]` (the original IMP kept, so other SDKs' wrappers chain) and, while a `touches` file is in the directory,
