@@ -106,6 +106,7 @@ function QASessionPage() {
   const [takeOver, setTakeOver] = useState<DeviceSummary | null>(null);
   const takeOverCardRef = useRef<HTMLElement | null>(null);
   const searchRef = useRef<HTMLInputElement>(null);
+  const appCrumbRef = useRef<HTMLButtonElement>(null);
   const onListedRef = useRef<(sessions: SessionInfo[]) => void>(() => {});
 
   const { build } = useBuildLoader(buildId);
@@ -291,7 +292,11 @@ function QASessionPage() {
         clearSessionUrl();
       });
     }
-    if (owesFocus) focusList();
+    if (!owesFocus) return;
+    focusList();
+    // No Mac left to list: a single-Mac team whose agent went away, which the relay stops listing while it holds the
+    // session. The breadcrumb's app entry is on the page in every state and is where going up leads from here.
+    if (document.activeElement === document.body) appCrumbRef.current?.focus();
   }, [handleSessionEnded, clearSessionUrl, resumed, activeSessionId, deviceId, viewerFocus, focusList]);
 
   const { setNode: setBreadcrumb } = useBreadcrumb();
@@ -303,7 +308,7 @@ function QASessionPage() {
           <BreadcrumbList>
             <BreadcrumbItem>
               <BreadcrumbLink asChild>
-                <button onClick={() => navigate(`/app-center?appId=${build.app_id}`)}>
+                <button ref={appCrumbRef} onClick={() => navigate(`/app-center?appId=${build.app_id}`)}>
                   {build.name}
                 </button>
               </BreadcrumbLink>

@@ -223,15 +223,16 @@ describe('QASession — focus when a session ends under it (#1234)', () => {
     expect(document.activeElement).toBe(outside)
   })
 
-  // A Mac that went away with the session leaves nothing to land on, and the page does not park focus on a heading
-  // (`useFocusAfterSwap`'s JSDoc): it stays on `body`, as before.
-  it('has nowhere to put it when no Mac is listed', async () => {
+  // A single-Mac team: the relay stops listing the Mac while it holds the session for its agent, so the list the session
+  // ends back to is empty. The breadcrumb's app entry takes it, not a heading parked with `tabIndex={-1}`.
+  it('goes to the breadcrumb\'s app entry when no Mac is listed', async () => {
     await inSession()
     await listed([])
     screen.getByRole('button', { name: 'Launch app' }).focus()
     await ended('agent-disconnected')
 
-    expect(document.activeElement).toBe(document.body)
+    expect(screen.getByText(/No agents available/)).toBeTruthy()
+    expect(document.activeElement).toBe(screen.getByRole('button', { name: 'Demo' }))
   })
 
   // A resume whose join met the session still held goes back to waiting: the Mac list first, then, once the listing
