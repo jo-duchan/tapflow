@@ -122,9 +122,8 @@ function QASessionPage() {
   // **The main region shows one of three things, and moving between them unmounts the control that moved there** (#1234).
   // A session that ends takes the whole viewer with it, the app log box and the toolbar's menus included, and a picked
   // Mac or device card goes with its list. Focus inside then fell to `body`, the top of the page. The new view's first
-  // control takes it instead; focus anywhere else is left alone. Keyed on the session as well, so a session replaced by
-  // another is a swap too.
-  const regionView = activeSessionId ? `viewer:${activeSessionId}` : selectedAgent ? 'devices' : 'macs';
+  // control takes it instead; focus anywhere else is left alone.
+  const regionView = activeSessionId ? 'viewer' : selectedAgent ? 'devices' : 'macs';
   const { ref: listRef, onFocus: onRegionFocus } = useFocusAfterSwap<HTMLDivElement>(regionView);
 
   const selectedSession = agentGroups.find((s) => s.agentName === selectedAgent);
