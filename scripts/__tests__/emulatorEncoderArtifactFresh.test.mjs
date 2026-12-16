@@ -17,7 +17,7 @@ describe('the shipped emulator encoder matches what it was recorded against', ()
   })
 
   it('sees its source and the build script', () => {
-    // Measured floor: a list that lost an entry would watch less than it says.
+    // A list that lost an entry would watch less than it says.
     expect(SOURCE_FILES).toHaveLength(2)
     expect(collectSources(REPO)).toHaveLength(2)
   })

@@ -23,6 +23,12 @@ export const SOURCE_FILES = [`src/${NAME}.swift`, BUILD_SCRIPT]
 
 export function collectSources(repo) {
   const base = path.join(repo, AGENT_DIR)
+  // A Swift file the build script compiles but this list does not name would change the binary without moving the
+  // hash — the shape `nethook-artifact.mjs` refuses for its #imports. The script names its sources literally.
+  const script = fs.readFileSync(path.join(base, BUILD_SCRIPT), 'utf8')
+  for (const f of script.match(/src\/[\w.-]+\.swift/g) ?? []) {
+    if (!SOURCE_FILES.includes(f)) throw new Error(`emulator-encoder guard: ${BUILD_SCRIPT} compiles ${f}, which SOURCE_FILES does not declare`)
+  }
   return SOURCE_FILES.map((f) => {
     const p = path.join(base, f)
     if (!fs.existsSync(p)) throw new Error(`emulator-encoder guard: declared source file is missing: ${AGENT_DIR}/${f}`)
