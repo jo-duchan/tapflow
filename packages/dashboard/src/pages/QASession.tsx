@@ -11,6 +11,7 @@ import { useAgentSession } from '@/hooks/useAgentSession';
 import { useDeviceSelector } from '@/hooks/useDeviceSelector';
 import { useAuth } from '@/hooks/useAuth';
 import { useFocusAfterSwap } from '@/hooks/useFocusAfterSwap';
+import { useFocusWithin } from '@/hooks/useFocusWithin';
 import { DeviceCardActions } from '@/components/device/DeviceCardActions';
 import { shownName } from '@/lib/deviceGroups';
 import { DeviceViewer } from '@/components/DeviceViewer';
@@ -119,12 +120,15 @@ function QASessionPage() {
     resumed, send,
   } = useAgentSession(os, (listed) => onListedRef.current(listed));
 
-  // **The main region shows one of three things, and moving between them unmounts the control that moved there** (#1234).
-  // A session that ends takes the whole viewer with it, the app log box and the toolbar's menus included, and a picked
-  // Mac or device card goes with its list. Focus inside then fell to `body`, the top of the page. The new view's first
-  // control takes it instead; focus anywhere else is left alone.
-  const regionView = activeSessionId ? 'viewer' : selectedAgent ? 'devices' : 'macs';
-  const { ref: listRef, onFocus: onRegionFocus } = useFocusAfterSwap<HTMLDivElement>(regionView);
+  const listRef = useRef<HTMLDivElement>(null);
+  // **Picking a Mac swaps its list for that Mac's devices, and the card that had focus goes with it** (#1234), so focus
+  // fell to `body`, the top of the page. The device list's first control, its search, takes it instead. The viewer is
+  // left out: before its stream arrives the only thing in it that takes focus is the Steps chip, which is no control and
+  // is replaced when the stream arrives, so focus would be moved there only to drop again.
+  const { ref: listSwapRef, onFocus: onListFocus } = useFocusAfterSwap<HTMLDivElement>(selectedAgent ? 'devices' : 'macs');
+  // A session that ends takes the whole viewer with it, the app log box and the toolbar's menus included. Its end is
+  // where focus is decided, not its removal: see `useFocusWithin`.
+  const viewerFocus = useFocusWithin();
 
   const selectedSession = agentGroups.find((s) => s.agentName === selectedAgent);
   const me = useAuth().user;
@@ -268,17 +272,25 @@ function QASessionPage() {
   const onSessionEnded = useCallback((reason: ViewerStoppedReason) => {
     // A resume that met the session still held: not an end, the wait the URL entry would have shown. Back to the list
     // with the session as the target again, read as held by another of this tester's tabs.
+    // Asked before the viewer goes: focus in it, or lost from it while the agent was away, moves to the Mac list the
+    // session ended back to. Focus the tester put anywhere else stays there.
+    const owesFocus = viewerFocus.has();
     if (reason === 'busy-elsewhere' && resumed && activeSessionId) {
       const now = Date.now();
-      handleSessionEnded();
-      setResumeTarget({ sessionId: activeSessionId, deviceId, since: now, ownTabSince: now });
-      return;
+      flushSync(() => {
+        handleSessionEnded();
+        setResumeTarget({ sessionId: activeSessionId, deviceId, since: now, ownTabSince: now });
+      });
+    } else {
+      const notice = SESSION_ENDED_NOTICE[reason];
+      toast.error(notice.title, { description: notice.description });
+      flushSync(() => {
+        handleSessionEnded();
+        clearSessionUrl();
+      });
     }
-    const notice = SESSION_ENDED_NOTICE[reason];
-    toast.error(notice.title, { description: notice.description });
-    handleSessionEnded();
-    clearSessionUrl();
-  }, [handleSessionEnded, clearSessionUrl, resumed, activeSessionId, deviceId]);
+    if (owesFocus) focusList();
+  }, [handleSessionEnded, clearSessionUrl, resumed, activeSessionId, deviceId, viewerFocus, focusList]);
 
   const { setNode: setBreadcrumb } = useBreadcrumb();
   useEffect(() => {
@@ -342,7 +354,7 @@ function QASessionPage() {
     <div className="flex h-full min-h-0 gap-6 p-6">
       <div className="flex flex-col gap-3 flex-1 min-w-0 min-h-0">
         {/* -ml-1 pl-1: 좌측 ring 클리핑 방지 / -mr-4 pr-4: 스크롤바 마진 영역으로 분리 */}
-        <div ref={listRef} onFocus={onRegionFocus} className="flex-1 min-h-0 overflow-auto -ml-1 pl-1 -mr-4 pr-4">
+        <div ref={listRef} className="flex-1 min-h-0 overflow-auto -ml-1 pl-1 -mr-4 pr-4">
           {!activeSessionId && (waitStep || interrupted.length > 0) && (
             <div data-resume-notices className="flex flex-col gap-2 pb-5">
               {waitStep && (
@@ -363,7 +375,7 @@ function QASessionPage() {
             </div>
           )}
           {activeSessionId ? (
-            <div className="min-h-full flex items-center justify-center py-6 px-8 min-w-max">
+            <div className="min-h-full flex items-center justify-center py-6 px-8 min-w-max" onFocus={viewerFocus.onFocus}>
               <DeviceViewer
                 // Keyed, so a different session is a different mount: the viewer's per-mount records (the reset already
                 // sent, the installs kept) belong to one session.
@@ -380,7 +392,9 @@ function QASessionPage() {
                 capturingSteps={me?.flowCapture}
               />
             </div>
-          ) : selectedAgent ? (
+          ) : (
+            <div ref={listSwapRef} onFocus={onListFocus}>
+            {selectedAgent ? (
             <div className="flex flex-col gap-5">
               {/* No back button here: the breadcrumb's build entry returns to the Macs, as every other page goes
                   back through the breadcrumb. */}
@@ -645,6 +659,8 @@ function QASessionPage() {
                   })}
                 </div>
               )}
+            </div>
+            )}
             </div>
           )}
         </div>

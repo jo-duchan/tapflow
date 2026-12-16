@@ -1,4 +1,4 @@
-import { StrictMode } from 'react'
+import { StrictMode, useState } from 'react'
 import { createPortal } from 'react-dom'
 import { describe, it, expect, vi, beforeEach } from 'vitest'
 import { render, screen, act } from '@testing-library/react'
@@ -10,8 +10,9 @@ import { withQuery } from './withQuery'
 
 // #1234: where keyboard focus goes when the page swaps what its main region shows — above all when a session ends and
 // the whole viewer unmounts under the focused control. The socket and the viewer are stand-ins, as in
-// `QASession.resume.test.tsx`; the viewer's stand-in carries a control of its own and one in a portal, the way the
-// real toolbar's menus render.
+// `QASession.resume.test.tsx`. The viewer's stand-in has the two shapes that matter here: before its stream (and while
+// the agent is away) only a focusable chip that is no control, as `SimulatorInfoCard`'s Steps chip; with it, a toolbar
+// control and one in a portal, the way the real toolbar's menus render.
 const { send, toast } = vi.hoisted(() => ({
   send: vi.fn(),
   toast: { success: vi.fn(), error: vi.fn(), warning: vi.fn(), info: vi.fn() },
@@ -29,13 +30,21 @@ const { BUILD } = vi.hoisted(() => ({
 vi.mock('@/hooks/useBuildLoader', () => ({ useBuildLoader: () => ({ build: BUILD }) }))
 vi.mock('@/components/SessionPanel', () => ({ SessionPanel: () => <div /> }))
 let viewer: { sessionId: string; onSessionEnded?: (r: string) => void } | null = null
+let streamOnMount = true
+let setStream: ((on: boolean) => void) | null = null
 vi.mock('@/components/DeviceViewer', () => ({
   DeviceViewer: (props: NonNullable<typeof viewer>) => {
     viewer = props
+    const [stream, set] = useState(streamOnMount)
+    setStream = set
     return (
       <div data-testid="viewer">
-        <button>Launch app</button>
-        {createPortal(<button>Toolbar menu item</button>, document.body)}
+        {stream ? (
+          <>
+            <button>Launch app</button>
+            {createPortal(<button>Toolbar menu item</button>, document.body)}
+          </>
+        ) : <div tabIndex={0} role="img" aria-label="Steps" />}
       </div>
     )
   },
@@ -83,7 +92,7 @@ const macCard = () => screen.getByRole('button', { name: /studio-mac/ })
 const ended = (reason: string) => act(async () => { viewer!.onSessionEnded!(reason) })
 
 beforeEach(() => {
-  send.mockClear(); viewer = null; deliver = null
+  send.mockClear(); viewer = null; deliver = null; streamOnMount = true; setStream = null
   for (const f of Object.values(toast)) f.mockClear()
 })
 
@@ -109,6 +118,54 @@ describe('QASession — focus when a session ends under it (#1234)', () => {
     expect(document.activeElement).toBe(macCard())
   })
 
+  // The agent going away comes first: the relay sends `session:agent-away`, the viewer drops its toolbar and focus falls
+  // to `body`, and `session:terminated` follows after the grace period, with the page's device poll committing between.
+  it('still owes focus when the agent went away first and the page committed before the end', async () => {
+    await inSession()
+    screen.getByRole('button', { name: 'Launch app' }).focus()
+    await act(async () => { setStream!(false) })
+    expect(document.activeElement).toBe(document.body)
+    await listed(listing(device()))
+    await ended('agent-disconnected')
+
+    expect(document.activeElement).toBe(macCard())
+  })
+
+  it('owes nothing once the tester moved focus elsewhere while the agent was away', async () => {
+    await inSession()
+    screen.getByRole('button', { name: 'Launch app' }).focus()
+    await act(async () => { setStream!(false) })
+    const outside = screen.getByRole('button', { name: 'Outside' })
+    outside.focus()
+    await ended('agent-disconnected')
+
+    expect(document.activeElement).toBe(outside)
+  })
+
+  // Safari and Firefox on macOS focus nothing on a click, so a click on the page drops focus to `body` with the control
+  // still there. That is the tester leaving it, and the end then has no focus to give back.
+  it('owes nothing once the tester left the toolbar for nothing in particular', async () => {
+    await inSession()
+    const launch = screen.getByRole('button', { name: 'Launch app' })
+    launch.focus()
+    await act(async () => { launch.blur() })
+    await ended('agent-disconnected')
+
+    expect(document.activeElement).toBe(document.body)
+  })
+
+  // Another of the tester's sessions waiting is offered above the list; its Resume would start that session on Enter.
+  it('lands on the first Mac, not on the offer of another waiting session', async () => {
+    await inSession()
+    const waiting = device({ id: 'dev-b', name: 'iPhone SE', sessionId: 'sess-b', resumable: true, waiting: { user: 'me@x', name: 'Me', remainingMs: 200_000, yours: true } })
+    await listed(listing(device(), waiting))
+    screen.getByRole('button', { name: 'Launch app' }).focus()
+    await ended('agent-disconnected')
+
+    expect(screen.getByRole('button', { name: /Resume/ })).toBeTruthy()
+    expect(document.activeElement).toBe(macCard())
+  })
+
   it('leaves focus that was outside the viewer where it was', async () => {
     await inSession()
     const outside = screen.getByRole('button', { name: 'Outside' })
@@ -130,8 +187,9 @@ describe('QASession — focus when a session ends under it (#1234)', () => {
     expect(document.activeElement).toBe(document.body)
   })
 
-  // A resume whose join met the session still held goes back to waiting, and the wait's banner is what is left to act on.
-  it('ends on the wait banner\'s Cancel when a resumed join meets the session still held', async () => {
+  // A resume whose join met the session still held goes back to waiting: the Mac list first, then, once the listing
+  // names the Mac again, its devices under the wait's banner, which announces itself as a status.
+  it('ends on the device search when a resumed join meets the session still held', async () => {
     await open('?id=7&session=sess-a&device=dev-a')
     await listed(listing(device({ resumable: true, releasedAgoMs: 500, waiting: { user: 'me@x', name: 'Me', remainingMs: 200_000, yours: true } })))
     expect(viewer?.sessionId).toBe('sess-a')
@@ -139,7 +197,8 @@ describe('QASession — focus when a session ends under it (#1234)', () => {
     await ended('busy-elsewhere')
     await listed(listing(device({ busy: true, heldBySelf: true })))
 
-    expect(document.activeElement).toBe(screen.getByRole('button', { name: 'Cancel' }))
+    expect(screen.getByRole('button', { name: 'Cancel' })).toBeTruthy()
+    expect(document.activeElement).toBe(screen.getByLabelText('Search devices'))
   })
 })
 
@@ -153,10 +212,14 @@ describe('QASession — focus across the other swaps of its main region', () => 
     expect(document.activeElement).toBe(screen.getByLabelText('Search devices'))
   })
 
-  it('moves from a picked device into the viewer', async () => {
+  // Before its stream the viewer offers only the Steps chip, which is no control and is replaced when the stream comes:
+  // moving focus there would open its tooltip and drop focus again a moment later.
+  it('does not move focus into a viewer still waiting for its stream', async () => {
+    streamOnMount = false
     await inSession()
 
-    expect(document.activeElement).toBe(screen.getByRole('button', { name: 'Launch app' }))
+    expect(screen.getByRole('img', { name: 'Steps' })).toBeTruthy()
+    expect(document.activeElement).toBe(document.body)
   })
 
   // The breadcrumb lives in the header, outside the region, and its entry stops being a button once it is used.
