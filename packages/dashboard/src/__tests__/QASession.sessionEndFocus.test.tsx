@@ -122,14 +122,15 @@ describe('QASession — focus when a session ends under it (#1234)', () => {
   // The agent going away comes first: the relay sends `session:agent-away`, the viewer drops its toolbar and focus falls
   // to `body`, and `session:terminated` follows after the grace period, with the page's device poll committing between.
   // That poll no longer lists the Mac whose agent is away (`SessionManager.list`), so focus lands on another one. Chrome
-  // fires `focusout` for the removed toolbar control, which jsdom does not, so it is sent here as Chrome sends it.
+  // fires `focusout` for the removed toolbar control, which jsdom does not, so it is sent here as Chrome sends it: while
+  // the control is still in the document, which is gone by the microtask that reads it.
   it('still owes focus when the agent went away first and the page committed before the end', async () => {
     await inSession()
     const launch = screen.getByRole('button', { name: 'Launch app' })
     launch.focus()
     await act(async () => {
-      flushSync(() => setStream!(false))
       launch.dispatchEvent(new FocusEvent('focusout', { relatedTarget: null }))
+      flushSync(() => setStream!(false))
     })
     expect(document.activeElement).toBe(document.body)
     await listed([mac('desk-mac', [device({ id: 'dev-c', name: 'iPhone 16', sessionId: 'sess-c' })])])
@@ -149,14 +150,16 @@ describe('QASession — focus when a session ends under it (#1234)', () => {
     expect(document.activeElement?.contains(macCard())).toBe(true)
   })
 
-  // A record left from a toolbar the agent took away belongs to that session, not to the next one.
+  // A record left from a toolbar the agent took away belongs to that session, not to the next one. Clicks that focus
+  // nothing, as in Safari, so no `focusin` clears it on the way.
   it('does not carry a lost focus into the next session', async () => {
-    const user = await inSession()
+    await inSession()
     screen.getByRole('button', { name: 'Launch app' }).focus()
     await act(async () => { setStream!(false) })
     await act(async () => { screen.getByRole('button', { name: 'studio-mac' }).click() })
-    await user.click(screen.getByRole('button', { name: /iPhone 17 Pro/ }))
-    ;(document.activeElement as HTMLElement | null)?.blur()
+    await act(async () => { screen.getByRole('button', { name: /iPhone 17 Pro/ }).click() })
+    expect(viewer?.sessionId).toBe('sess-a')
+    expect(document.activeElement).toBe(document.body)
     await ended('agent-disconnected')
 
     expect(document.activeElement).toBe(document.body)
