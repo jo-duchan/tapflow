@@ -272,6 +272,11 @@ describe('the watch page opened before an AI client connects', () => {
     send.mockClear()
     await reconnect()
     expect(watchStarts()).toBe(1)
+    // The relay answers the listing asked with it first, and it can name the agent that connected meanwhile: that is the
+    // same ask, not a second. Mutation: leave the phase refused on the reconnect's ask.
+    await deliver(listing(true))
+    expect(watchStarts()).toBe(1)
+    expect(screen.getByRole('status').textContent).toBe('Connecting…')
   })
 
   // Mutation: poll at 10 s while waiting — the agent's person waits up to 10 s for a page they opened to start.

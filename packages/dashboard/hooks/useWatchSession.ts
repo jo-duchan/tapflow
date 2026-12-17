@@ -113,7 +113,11 @@ export function useWatchSession(sessionId: string) {
   useEffect(() => {
     if (!connected) return
     send({ type: 'agents:list' })
-    if (!finalRef.current) send({ type: 'watch:start', sessionId })
+    if (finalRef.current) return
+    // Asking while waiting is the same ask as below: `connecting`, so the listing just requested, which the relay answers
+    // first, does not ask a second time.
+    setPhase((p) => p.kind === 'refused' ? { kind: 'connecting' } : p)
+    send({ type: 'watch:start', sessionId })
   }, [connected, send, sessionId])
   // Also how a holder that dropped and came back is noticed — the relay pushes nothing on a re-join — so the disconnect
   // notice can outlast the return by up to this interval. Accepted: it is the true signal. Sooner while waiting: the
