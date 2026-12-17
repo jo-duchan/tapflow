@@ -38,9 +38,14 @@ const RECOVER = `git checkout -- ${MANAGED.join(' ')}`
  * that then looked up an advisory, got no results, and reported as successfully checked.
  */
 export function parseKey(key) {
-  const at = key.lastIndexOf('@')
-  if (at < 1) return { name: key, range: '' }
-  return { name: key.slice(0, at), range: key.slice(at + 1) }
+  // A parent selector (`vitepress>vite@<6.4.6`) targets the last package. Read whole, the name was
+  // `vitepress>vite`, which matched nothing in the lockfile or the advisory database, so the entry
+  // came back RETIRE without having been looked at.
+  // Only a `>` followed by a name is a parent separator; one in a range (`>=5`, `>5`, `> 5`) is not.
+  const target = key.split(/>(?=[@a-z])/i).pop()
+  const at = target.lastIndexOf('@')
+  if (at < 1) return { name: target, range: '' }
+  return { name: target.slice(0, at), range: target.slice(at + 1) }
 }
 
 // String() because a caller that passes a number — the shape this took before lines

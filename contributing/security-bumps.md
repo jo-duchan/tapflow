@@ -17,8 +17,15 @@ inside the same major, the declaring range is a caret, and `pnpm update <pkg>` t
 permanent entry to maintain. An override is a workaround for a stale lockfile, and it outlives the
 problem: measured on 2026-08-06, all fourteen entries in the block were inert — removing the whole
 thing and resolving cold produced a byte-identical tree. Measured again on 2026-09-03 with eight
-entries left: same answer, and they were retired then. **`pnpm.overrides` is empty today**, so an
-entry added now is the only one, and nothing else in the block will hide it going stale.
+entries left: same answer, and they were retired then.
+
+**One entry is in the block, and it is not a stale lockfile: `"vitepress>vite@>=5.0.0 <6.4.6": "6.4.6"`**
+(2026-12-17, GHSA-p4f5-76q4-ffq7, a dev-server RCE when exposed with `--host`). vitepress 1.6.4, the
+latest stable, declares vite `^5.4.14`, and the advisory's only patch is 6.4.6, so `pnpm update`
+cannot reach it and the jump across a major is deliberate; it is scoped to the one parent, and
+`docs:build` and `vitepress dev` were checked on it. **`pnpm overrides:audit` reports it RETIRE, and
+that verdict is wrong:** the audit sets one floor per major line, and with no 5.x patch there is no
+floor for 5.4.21 to be below. Remove the entry when a stable vitepress declares vite 6.4.6 or later.
 
 Stale is the failure mode to watch for, because it does not look like one. **Three of those eight
 were `fast-uri`, one per major line, and every one of them had gone stale** — 2.4.4 where 2.4.5 was

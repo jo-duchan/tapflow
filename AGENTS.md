@@ -365,10 +365,14 @@ A dashboard change names **`@tapflowio/relay`**, never `@tapflowio/dashboard`. T
 
 Reach for `pnpm.overrides` last: try `pnpm update <pkg>` first, which usually takes the patch with no
 permanent entry to maintain, because the problem is normally a stale lockfile rather than a
-forbidding range. **The block is empty, and that is the finished state rather than a gap**: it held
+forbidding range. **An empty block is the finished state rather than a gap**: it held
 fourteen entries on 2026-08-06 and eight on 2026-09-03, and on both dates every one of them was
 inert. They were retired once the audit could say so — deleting them and resolving cold moved no
-resolved version, and every package they named was already at or above its advisory floor.
+resolved version, and every package they named was already at or above its advisory floor. **One
+entry is back, on purpose: `vitepress>vite`**, which keeps vite 6.4.6 under vitepress for GHSA-p4f5-76q4-ffq7
+because vitepress 1.6.4 declares `^5.4.14` and 5.x has no patch. The audit calls it RETIRE, and is
+wrong: its floors are per major line, and vite's 5.x line has none. The reason and the removal condition are in
+[security-bumps.md](./contributing/security-bumps.md).
 `pnpm overrides:audit` judges whatever is there — still needed, correct, reaching production — so run
 it before adding the first one back, and when one is added, plan to remove it. **Derive the
 override key from the GHSA advisory, never from the Dependabot alert**, and scope both the key and
