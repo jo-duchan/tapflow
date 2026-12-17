@@ -24,6 +24,10 @@ export type WatchPhase =
  * watching socket anyway; this is the half that does not depend on it.
  *
  * `watch:start` goes again on every reconnect: a new socket is a new watcher to the relay.
+ *
+ * **Refused as `not-watchable` is a wait, not an end.** The agent hands its person the link on `connect_device`, and the
+ * page may be open before that, from an earlier connect. While waiting it reads the listing every 3 s, and asks again
+ * once the listing names an AI holder for the session (v0.35.0 E2E: it stayed refused until reloaded).
  */
 export function useWatchSession(sessionId: string) {
   const [phase, setPhase] = useState<WatchPhase>({ kind: 'connecting' })
@@ -45,6 +49,8 @@ export function useWatchSession(sessionId: string) {
    *  set, so a capture that closes does not take apart the rows it made. */
   const [captured, setCaptured] = useState(false)
   const nextId = useRef(0)
+  /** Refused only because no AI client holds the session yet: the page asks again once the listing names one. */
+  const waiting = phase.kind === 'refused' && phase.reason === 'not-watchable'
 
   const handleMessage = useCallback((msg: BrowserInbound) => {
     // A Verify nothing will end now: the holder's end may have been lost with its socket, or never sent.
@@ -99,20 +105,34 @@ export function useWatchSession(sessionId: string) {
 
   const { send, connected } = useRelay(handleMessage, handleBinaryFrame)
 
-  // **Final once ended or refused.** A reconnect after the watch ended must not quietly start a new one —
-  // the relay ended it because the session became someone else's, and a fresh `watch:start` would be
-  // refused at best and, against an older relay, silently dropped.
+  // **Final once ended or refused** — except refused as `not-watchable`, a wait (above). A reconnect after the watch
+  // ended must not quietly start a new one — the relay ended it because the session became someone else's, and a fresh
+  // `watch:start` would be refused at best and, against an older relay, silently dropped.
   const finalRef = useRef(false)
-  useEffect(() => { finalRef.current = phase.kind === 'ended' || phase.kind === 'refused' }, [phase])
+  useEffect(() => { finalRef.current = phase.kind === 'ended' || (phase.kind === 'refused' && !waiting) }, [phase, waiting])
   useEffect(() => {
     if (!connected) return
     send({ type: 'agents:list' })
     if (!finalRef.current) send({ type: 'watch:start', sessionId })
-    // Also how a holder that dropped and came back is noticed — the relay pushes nothing on a re-join — so
-    // the disconnect notice can outlast the return by up to this interval. Accepted: it is the true signal.
-    const id = setInterval(() => send({ type: 'agents:list' }), 10_000)
-    return () => clearInterval(id)
   }, [connected, send, sessionId])
+  // Also how a holder that dropped and came back is noticed — the relay pushes nothing on a re-join — so the disconnect
+  // notice can outlast the return by up to this interval. Accepted: it is the true signal. Sooner while waiting: the
+  // person opened the page to see the agent, and the relay pushes nothing when one connects either.
+  useEffect(() => {
+    if (!connected) return
+    const id = setInterval(() => send({ type: 'agents:list' }), waiting ? 3_000 : 10_000)
+    return () => clearInterval(id)
+  }, [connected, send, waiting])
+  // Back to `connecting` as it asks, so a listing that comes before the answer does not ask twice. Refused again (the
+  // client left meanwhile) is the wait again, and only a later listing that names a holder asks again: the one already
+  // asked on would ask at once, and against a relay that keeps refusing, without end.
+  const askedOn = useRef<DeviceSummary | null>(null)
+  useEffect(() => {
+    if (!connected || !waiting || !device?.holder || askedOn.current === device) return
+    askedOn.current = device
+    setPhase({ kind: 'connecting' })
+    send({ type: 'watch:start', sessionId })
+  }, [connected, waiting, device, send, sessionId])
 
   return { phase, device, chrome, postures, deviceReady, holderLeft, agentAway, connected, binaryFrameHandlerRef, actions, verifies, captured, touch }
 }

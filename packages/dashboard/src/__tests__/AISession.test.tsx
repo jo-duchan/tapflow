@@ -178,8 +178,8 @@ describe('the watch page', () => {
 
   it('says why a watch was refused', async () => {
     renderAt('/automation/sessions/sess-b')
-    await deliver({ type: 'watch:refused', sessionId: 'sess-b', reason: 'not-watchable', message: 'x' })
-    expect(screen.getByRole('status').textContent).toBe('This device is not being driven by an AI agent, so it cannot be watched.')
+    await deliver({ type: 'watch:refused', sessionId: 'sess-b', reason: 'session-not-found', message: 'x' })
+    expect(screen.getByRole('status').textContent).toBe('This session has ended.')
   })
 
   it('keeps the picture when the agent disconnects, and says so', async () => {
@@ -218,6 +218,90 @@ describe('the watch page', () => {
     await deliver({ type: 'watch:started', sessionId: 'sess-a' })
     await deliver({ type: 'watch:ended', sessionId: 'other', reason: 'session-ended' })
     expect(screen.getByTestId('watched-device')).toBeTruthy()
+  })
+})
+
+// v0.35.0 E2E: a watch page opened before the agent connected said the device was not driven by one and stayed so after
+// the agent connected, until reloaded. The agent hands its person the link on `connect_device`, and the page may be open
+// already from an earlier connect. "Not driven yet" is now a wait, not an end.
+describe('the watch page opened before an AI client connects', () => {
+  const listing = (holder: boolean): BrowserInbound => ({
+    type: 'agents:listed',
+    sessions: [{ ...AGENTS[0]!, devices: AGENTS[0]!.devices.map((d) => d.sessionId !== 'sess-b' ? d
+      : { ...d, ...(holder ? { holder: { kind: 'mcp' as const, user: 'qa@example.test' } } : {}) }) }],
+  })
+  const watchStarts = () => sentTypes().filter((t) => t === 'watch:start').length
+
+  // Mutation: keep `not-watchable` final (drop it from the wait) — no second watch:start goes.
+  it('waits for one, and starts watching once the listing shows it driving the device', async () => {
+    renderAt('/automation/sessions/sess-b')
+    await vi.waitFor(() => expect(watchStarts()).toBe(1))
+    await deliver({ type: 'watch:refused', sessionId: 'sess-b', reason: 'not-watchable', message: 'x' })
+    expect(screen.getByRole('status').textContent).toBe('No AI agent is driving this device yet. This page starts watching when one connects.')
+    expect(screen.queryByTestId('watched-device')).toBeNull()
+    // A listing without a holder changes nothing.
+    await deliver(listing(false))
+    expect(watchStarts()).toBe(1)
+    await deliver(listing(true))
+    expect(watchStarts()).toBe(2)
+    expect(send).toHaveBeenLastCalledWith({ type: 'watch:start', sessionId: 'sess-b' })
+    // Asked once: a listing that comes before the answer does not ask again.
+    await deliver(listing(true))
+    expect(watchStarts()).toBe(2)
+    await deliver({ type: 'watch:started', sessionId: 'sess-b' })
+    expect(screen.getByRole('status').textContent).toBe('Waiting for the AI agent to start the device.')
+    expect(screen.getByTestId('watched-device')).toBeTruthy()
+  })
+
+  it('waits again when the client it saw is gone by the time the relay answers', async () => {
+    renderAt('/automation/sessions/sess-b')
+    await deliver({ type: 'watch:refused', sessionId: 'sess-b', reason: 'not-watchable', message: 'x' })
+    await deliver(listing(true))
+    await deliver({ type: 'watch:refused', sessionId: 'sess-b', reason: 'not-watchable', message: 'x' })
+    expect(screen.getByRole('status').textContent).toMatch(/^No AI agent is driving this device yet/)
+    // Not on the listing it already asked on. Mutation: drop `askedOn` — it asks again at once, and on every refusal.
+    expect(watchStarts()).toBe(2)
+    send.mockClear()
+    await deliver(listing(true))
+    expect(watchStarts()).toBe(1)
+  })
+
+  it('asks again on a reconnect while it waits', async () => {
+    renderAt('/automation/sessions/sess-b')
+    await deliver({ type: 'watch:refused', sessionId: 'sess-b', reason: 'not-watchable', message: 'x' })
+    send.mockClear()
+    await reconnect()
+    expect(watchStarts()).toBe(1)
+  })
+
+  // Mutation: poll at 10 s while waiting — the agent's person waits up to 10 s for a page they opened to start.
+  it('reads the listing every 3 seconds while it waits, and every 10 once it watches', async () => {
+    vi.useFakeTimers()
+    try {
+      renderAt('/automation/sessions/sess-b')
+      await deliver({ type: 'watch:refused', sessionId: 'sess-b', reason: 'not-watchable', message: 'x' })
+      send.mockClear()
+      await act(async () => { vi.advanceTimersByTime(3_000) })
+      expect(sentTypes()).toEqual(['agents:list'])
+      await deliver({ type: 'watch:started', sessionId: 'sess-b' })
+      send.mockClear()
+      await act(async () => { vi.advanceTimersByTime(9_000) })
+      expect(sentTypes()).toEqual([])
+      await act(async () => { vi.advanceTimersByTime(1_000) })
+      expect(sentTypes()).toEqual(['agents:list'])
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  // The other refusals are not waits: the session is gone, this page may not watch, or there is no room.
+  it('stays refused for any other reason, whatever the listing and a reconnect say', async () => {
+    renderAt('/automation/sessions/sess-b')
+    await deliver({ type: 'watch:refused', sessionId: 'sess-b', reason: 'watchers-full', message: 'x' })
+    send.mockClear()
+    await deliver(listing(true))
+    await reconnect()
+    expect(watchStarts()).toBe(0)
   })
 })
 
