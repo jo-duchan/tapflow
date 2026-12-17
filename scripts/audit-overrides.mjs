@@ -38,9 +38,16 @@ const RECOVER = `git checkout -- ${MANAGED.join(' ')}`
  * that then looked up an advisory, got no results, and reported as successfully checked.
  */
 export function parseKey(key) {
-  const at = key.lastIndexOf('@')
-  if (at < 1) return { name: key, range: '' }
-  return { name: key.slice(0, at), range: key.slice(at + 1) }
+  // A parent selector (`vitepress>vite@<6.4.6`) targets the last package. Read whole, the name was
+  // `vitepress>vite`, which matched nothing in the lockfile or the advisory database, so the entry
+  // came back RETIRE without having been looked at.
+  // The separator is pnpm's own (`DELIMITER_REGEX = /[^ |@]>/` in parse-overrides, 9.15.1): the first
+  // `>` not preceded by a space, `|` or `@`. Judging by what follows instead read `@>v3.0.0` as one.
+  const d = key.search(/[^ |@]>/)
+  const target = d === -1 ? key : key.slice(d + 2)
+  const at = target.lastIndexOf('@')
+  if (at < 1) return { name: target, range: '' }
+  return { name: target.slice(0, at), range: target.slice(at + 1) }
 }
 
 // String() because a caller that passes a number — the shape this took before lines

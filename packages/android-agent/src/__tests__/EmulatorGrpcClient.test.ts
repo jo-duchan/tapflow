@@ -1,5 +1,5 @@
 import { describe, it, expect, vi } from 'vitest'
-import { EmulatorGrpcClient, type RawEmulatorController } from '../emulator/EmulatorGrpcClient'
+import { EmulatorGrpcClient, mmapBox, parseEmulatorVersion, supportsMmapTransport, MMAP_NATIVE_BOX, type RawEmulatorController } from '../emulator/EmulatorGrpcClient'
 
 // A fake server-stream: async-iterable over the given messages, with a spyable cancel().
 function fakeCall(messages: unknown[]) {
@@ -37,6 +37,7 @@ function makeRaw(overrides: Partial<RawEmulatorController> = {}): RawEmulatorCon
     getClipboard: vi.fn((_e, _o, cb) => cb(null, { text: '' })),
     setClipboard: vi.fn((_c, _o, cb) => cb(null)),
     getDisplayConfigurations: vi.fn((_e, _o, cb) => cb(null, { displays: [{ width: 1080, height: 2400, display: 0 }] })),
+    getStatus: vi.fn((_e, _o, cb) => cb(null, { version: '37.3.10.0 (37.3.10-16970787)' })),
     close: vi.fn(),
   }
   return { ...base, ...overrides }
@@ -106,6 +107,37 @@ describe('EmulatorGrpcClient', () => {
     const client = new EmulatorGrpcClient('x', makeRaw({ streamScreenshot: streamScreenshot as never }))
     client.streamScreenshot()
     expect(streamScreenshot).toHaveBeenCalledWith({ format: 'RGBA8888', width: 0, height: 0, display: 0 })
+  })
+
+  it('asks for the MMAP transport with the file handle and the given box', () => {
+    const streamScreenshot = vi.fn(() => fakeCall([]))
+    const client = new EmulatorGrpcClient('x', makeRaw({ streamScreenshot: streamScreenshot as never }))
+    client.streamScreenshot({ width: 4096, height: 4096, mmapPath: '/tmp/tapflow-emu-1.raw' })
+    expect(streamScreenshot).toHaveBeenCalledWith({
+      format: 'RGBA8888', width: 4096, height: 4096, display: 0,
+      transport: { channel: 'MMAP', handle: 'file:///tmp/tapflow-emu-1.raw' },
+    })
+  })
+
+  it('refuses to ask for MMAP at 0×0, which crashes an emulator older than 37.2.12', () => {
+    // Measured on 36.6.11: SIGSEGV within a second, 2 of 2 (the plan's MMAP spike).
+    const client = new EmulatorGrpcClient('x', makeRaw({ streamScreenshot: vi.fn(() => fakeCall([])) as never }))
+    expect(() => client.streamScreenshot({ mmapPath: '/tmp/x.raw' })).toThrow(/0×0/)
+    expect(() => client.streamScreenshot({ width: 1280, height: 0, mmapPath: '/tmp/x.raw' })).toThrow(/0×0/)
+  })
+
+  it('in MMAP mode keeps the frames whose bytes are in the file and skips only the 0×0 ones', async () => {
+    // Every MMAP reply has an empty `image`: skipping on bytes, as the inline path does, would drop them all.
+    const call = fakeCall([
+      img(Buffer.alloc(0), 0, 0),
+      img(Buffer.alloc(0), 1080, 2400, 'PORTRAIT', 3),
+    ])
+    const client = new EmulatorGrpcClient('x', makeRaw({ streamScreenshot: (() => call) as never }))
+    const out = []
+    for await (const f of client.streamScreenshot({ width: 4096, height: 4096, mmapPath: '/tmp/x.raw' }).frames) out.push(f)
+    expect(out).toHaveLength(1)
+    expect(out[0]).toMatchObject({ width: 1080, height: 2400, seq: 3 })
+    expect(out[0].image.length).toBe(0)
   })
 
   it('cancel() cancels the underlying call', () => {
@@ -406,5 +438,53 @@ describe('touchCancel', () => {
     await expect(client.touchDown(0, 10, 10)).rejects.toThrow('UNIMPLEMENTED')
     await client.touchDown(0, 10, 10)
     expect(log).toEqual(['palm', 'up', 'finger', 'finger', 'finger', 'down'])
+  })
+})
+
+describe('the MMAP transport gate', () => {
+  it('reads the version the emulator reports', () => {
+    expect(parseEmulatorVersion('37.3.10.0 (37.3.10-16970787)')).toEqual([37, 3, 10])
+    expect(parseEmulatorVersion('36.6.11.0')).toEqual([36, 6, 11])
+    expect(parseEmulatorVersion('')).toBeNull()
+    expect(parseEmulatorVersion('dev build')).toBeNull()
+    expect(parseEmulatorVersion(undefined)).toBeNull()
+  })
+
+  it('allows MMAP from 37.2.12, the first Stable with the fix for issue 537802959', () => {
+    expect(supportsMmapTransport('37.2.12.0')).toBe(true)
+    expect(supportsMmapTransport('37.3.10.0 (37.3.10-16970787)')).toBe(true)
+    expect(supportsMmapTransport('38.0.1.0')).toBe(true)
+    expect(supportsMmapTransport('37.2.11.0')).toBe(false)
+    expect(supportsMmapTransport('37.1.11.0')).toBe(false)
+    expect(supportsMmapTransport('36.6.11.0')).toBe(false)
+    expect(supportsMmapTransport('nonsense')).toBe(false)
+    expect(supportsMmapTransport(null)).toBe(false)
+  })
+
+  it('answers the version, or null on an error rather than rejecting', async () => {
+    await expect(new EmulatorGrpcClient('x', makeRaw()).getVersion()).resolves.toBe('37.3.10.0 (37.3.10-16970787)')
+    const failing = makeRaw({ getStatus: vi.fn((_e, _o, cb) => cb(new Error('14 UNAVAILABLE'))) })
+    await expect(new EmulatorGrpcClient('x', failing).getVersion()).resolves.toBeNull()
+  })
+})
+
+describe('mmapBox — the size an MMAP request carries', () => {
+  it('asks native as a 4096 square, never 0×0', () => {
+    expect(mmapBox(0, 0)).toEqual({ width: MMAP_NATIVE_BOX, height: MMAP_NATIVE_BOX })
+    expect(mmapBox(undefined, undefined)).toEqual({ width: MMAP_NATIVE_BOX, height: MMAP_NATIVE_BOX })
+  })
+
+  it('keeps a downscale box as it is', () => {
+    expect(mmapBox(1280, 1280)).toEqual({ width: 1280, height: 1280 })
+    expect(mmapBox(1000, 1000)).toEqual({ width: 1000, height: 1000 })
+  })
+
+  it('answers native for a half-given or nonsensical box rather than a zero side', () => {
+    for (const [w, h] of [[1280, 0], [0, 1280], [-1, 1280], [Number.NaN, 1280], [1280, Number.POSITIVE_INFINITY], [0.4, 0.4], [1280, 0.4]] as const) {
+      const box = mmapBox(w, h)
+      expect(box.width).toBeGreaterThan(0)
+      expect(box.height).toBeGreaterThan(0)
+      expect(box).toEqual({ width: MMAP_NATIVE_BOX, height: MMAP_NATIVE_BOX })
+    }
   })
 })

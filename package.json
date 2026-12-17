@@ -50,13 +50,15 @@
     "concurrently": "^9.2.5",
     "eslint": "^10.16.0",
     "globals": "^17.15.0",
-    "lefthook": "^2.3.1",
+    "lefthook": "^2.3.2",
     "typescript": "^5.0.0",
-    "typescript-eslint": "^8.74.0",
+    "typescript-eslint": "^8.75.0",
     "vitest": "^4.1.12"
   },
   "pnpm": {
-    "overrides": {},
+    "overrides": {
+      "vitepress>vite@>=5.0.0 <6.4.6": "6.4.6"
+    },
     "patchedDependencies": {
       "next-themes@0.4.6": "patches/next-themes@0.4.6.patch"
     }

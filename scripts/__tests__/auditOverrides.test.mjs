@@ -24,6 +24,11 @@ describe('parseKey', () => {
   it('splits on the LAST @, so scoped names survive', () => {
     expect(parseKey('fast-uri@>=3.0.0 <3.1.5')).toEqual({ name: 'fast-uri', range: '>=3.0.0 <3.1.5' })
     expect(parseKey('@hono/node-server@<2.0.5')).toEqual({ name: '@hono/node-server', range: '<2.0.5' })
+    expect(parseKey('vitepress>vite@>=5.0.0 <6.4.6')).toEqual({ name: 'vite', range: '>=5.0.0 <6.4.6' })
+    expect(parseKey('vitepress@1>@vitejs/plugin-vue')).toEqual({ name: '@vitejs/plugin-vue', range: '' })
+    expect(parseKey('foo>bar@>1.0.0 <2')).toEqual({ name: 'bar', range: '>1.0.0 <2' })
+    expect(parseKey('fast-uri@>v3.0.0 <3.1.5')).toEqual({ name: 'fast-uri', range: '>v3.0.0 <3.1.5' })
+    expect(parseKey('foo@1 || >2')).toEqual({ name: 'foo', range: '1 || >2' })
   })
 })
 

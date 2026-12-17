@@ -254,7 +254,7 @@ run_flow    → 수정한 플로우를 기기에서 재생해 확인
 |------|-------------|
 | `list_builds` | 릴레이에 있는 앱과 빌드를 나열합니다. `install_app`과 `launch_app`에 사용할 `buildId`를 여기서 가져옵니다. |
 | `install_app` | 빌드를 설치합니다. 최대 2분 기다립니다. |
-| `launch_app` | 설치된 앱을 실행합니다. 최대 30초 기다립니다. 호출이 끝났을 때 iOS에서는 앱 프로세스가 시작된 상태이고 Android에서는 첫 프레임이 표시된 상태이며 첫 프레임은 스플래시 화면일 수 있습니다. 테스트할 화면이 열렸는지는 AI 에이전트가 이어서 `query_ui_tree`로 확인하는 것이 좋습니다. `arguments`와 `env`(iOS 전용)로 [실행 인자](/ko/automation/flows#launch-arguments)를 전달합니다. 결과의 `applied`에는 [기본 실행 설정](/ko/reference/configuration#launch-defaults)을 포함해 앱이 받은 키가 표시됩니다. |
+| `launch_app` | 설치된 앱을 실행합니다. 실행에 최대 30초를 기다린 뒤, 플로우의 `launchApp` 단계처럼 앱 화면을 읽을 수 있고 화면이 멈출 때까지 최대 20초를 더 기다립니다. 화면을 읽지 못해도 결과를 돌려줍니다. 기다린 화면이 스플래시일 수도 있습니다. 테스트할 화면이 열렸는지는 AI 에이전트가 이어서 `query_ui_tree`로 확인하는 것이 좋습니다. `arguments`와 `env`(iOS 전용)로 [실행 인자](/ko/automation/flows#launch-arguments)를 전달합니다. 결과의 `applied`에는 [기본 실행 설정](/ko/reference/configuration#launch-defaults)을 포함해 앱이 받은 키가 표시됩니다. |
 
 ### 플로우와 실행 기록 {#tools-flows}
 
