@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- **An AI agent's `launch_app` waits for the app's screen, so a tap right after it works.** It used to answer once the launch was accepted, and on an iOS 27 simulator the app's screen could only be read about 8 seconds later, past the 5 seconds a tap waits for its element: the first tap after a launch failed as "not readable yet". `launch_app` now waits, after the launch, up to 20 seconds for the screen to be readable and hold still, as a flow's `launchApp` step does, and answers as before if it never is. Measured, it now takes 11–14 seconds on iOS 27 and about 3 on an Android emulator, and the tap after it passes. Update the MCP server.
+
 ## [0.35.0] - 2026-12-16
 
 ### Added
