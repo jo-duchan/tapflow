@@ -137,14 +137,234 @@ export function splitInterfaceTurn(text: string): { body: string; interfaceTurn?
   return turn === undefined ? { body } : { body, interfaceTurn: turn }
 }
 
+// Root Application line inside `Element subtree:`:
+//   " →Application, 0x10580c2f0, pid: 73331, label: 'TheApp'"
+//   " →Application, 0x10580c2f0, pid: 0"
+//   " →Application, 0x10580c2f0, {{0.0, 0.0}, {402.0, 874.0}}, pid: 73331, label: 'TheApp'"
+// Requiring `pid:` before any quoted field prevents a `label: '..., pid: 42'` from spoofing a live process.
+const ROOT_APP_RE = /^\s*→?\s*Application,\s+0x[0-9a-fA-F]+\b/
+const APP_PID_RE = /^\s*→?\s*Application,\s+0x[0-9a-fA-F]+(?:,\s*\{\{[^}]+\},\s*\{[^}]+\}\})?,\s*pid:\s*(-?\d+)(?:,|\s*$)/
+// In `Query chain:` `Output: { ... }`, some Xcode versions omit the pointer on a `pid: 0` stub.
+const OUTPUT_APP_PID_RE = /^Application,(?:\s+0x[0-9a-fA-F]+,)?(?:\s*\{\{[^}]+\},\s*\{[^}]+\}\},)?\s*pid:\s*(-?\d+)(?:,|\s*$)/
+// The `Query chain:` root step XCTest prints for `XCUIApplication(bundleIdentifier:)`:
+//   " →Find: Application 'io.cloudgrey.the-app'"         (Xcode 26/27 — see __fixtures__/the-app-tree.txt)
+//   " →Find: Target Application 'io.cloudgrey.the-app'"  (older Xcode / target application)
+const QUERY_APP_RE = /^\s*(?:[→↪]\uFE0E?)?\s*Find:\s+(?:Target\s+)?Application\s+'(.+)'\s*$/
+
+export type TreeBodyRejection =
+  | { kind: 'malformed' }
+  | { kind: 'not-running' }
+  | { kind: 'wrong-app'; actualBundleId: string }
+
+export type TreeBodyValidation =
+  | { ok: true; warnings: string[] }
+  | { ok: false; rejection: TreeBodyRejection }
+
+function nextNonEmptyIndex(lines: string[], from: number): number {
+  for (let i = from; i < lines.length; i++) {
+    if (lines[i]!.trim()) return i
+  }
+  return -1
+}
+
+type OutputClassification = 'live' | 'not-running' | 'unrecognized'
+
+function classifyQueryOutput(lines: string[], outputIdx: number): { status: OutputClassification; warning?: string } {
+  const outputLine = lines[outputIdx]!.trim()
+  const inlineOutput = /^Output:\s*\{(.*)\}$/.exec(outputLine)
+  if (inlineOutput) {
+    const inner = inlineOutput[1]!.trim()
+    if (!inner) return { status: 'not-running' }
+    const outPid = OUTPUT_APP_PID_RE.exec(inner)
+    if (!outPid) {
+      return { status: 'unrecognized', warning: `unrecognized Query chain Output entry "${inner.slice(0, 120)}"` }
+    }
+    if (Number(outPid[1]) <= 0) return { status: 'not-running' }
+    if (nextNonEmptyIndex(lines, outputIdx + 1) >= 0) {
+      return { status: 'unrecognized', warning: 'unexpected trailing lines after Query chain Output' }
+    }
+    return { status: 'live' }
+  }
+  const unclosedInline = /^Output:\s*\{(.+)$/.exec(outputLine)
+  if (unclosedInline) {
+    const inner = unclosedInline[1]!.trim()
+    const outPid = OUTPUT_APP_PID_RE.exec(inner)
+    if (outPid && Number(outPid[1]) <= 0) return { status: 'not-running' }
+    return { status: 'unrecognized', warning: `unclosed Query chain Output line "${outputLine.slice(0, 120)}"` }
+  }
+  if (/^Output:\s*\{$/.test(outputLine)) {
+    const outLines: string[] = []
+    let closeIdx = -1
+    for (let j = outputIdx + 1; j < lines.length; j++) {
+      const inner = lines[j]!.trim()
+      if (inner === '}') {
+        closeIdx = j
+        break
+      }
+      if (inner) outLines.push(inner)
+    }
+    // Check all entries for positive evidence of pid <= 0 before falling back to unrecognized.
+    let unrecognizedLine: string | undefined
+    for (const l of outLines) {
+      const outPid = OUTPUT_APP_PID_RE.exec(l)
+      if (!outPid) {
+        unrecognizedLine ??= l
+        continue
+      }
+      if (Number(outPid[1]) <= 0) return { status: 'not-running' }
+    }
+    if (closeIdx < 0) {
+      return { status: 'unrecognized', warning: 'unclosed Query chain Output block' }
+    }
+    if (outLines.length === 0) return { status: 'not-running' }
+    if (unrecognizedLine !== undefined) {
+      return { status: 'unrecognized', warning: `unrecognized Query chain Output entry "${unrecognizedLine.slice(0, 120)}"` }
+    }
+    if (nextNonEmptyIndex(lines, closeIdx + 1) >= 0) {
+      return { status: 'unrecognized', warning: 'unexpected trailing lines after Query chain Output' }
+    }
+    return { status: 'live' }
+  }
+  return { status: 'unrecognized', warning: `unrecognized Query chain Output line "${outputLine.slice(0, 120)}"` }
+}
+
+/**
+ * Guards `XCUIApplication.debugDescription` bodies (with any `TAPFLOW_INTERFACE_ORIENTATION` header already split
+ * off) against invalid responses (#432) without rejecting future Xcode format changes:
+ *
+ * - Rejects bodies with no `Element subtree:` (and no bare root `Application` tree), classifying Xcode 26.6 / 27.1's
+ *   bare `Query chain:` responses as `not-running` or `wrong-app`.
+ * - When a subtree is present, rejects only on positive evidence of an invalid response: a root `Application` with
+ *   `pid <= 0`, an empty or `pid <= 0` `Query chain:` `Output:`, or a recognized `Find:` naming a different bundle ID.
+ * - When a section simply does not match the expected `debugDescription` format (missing `Query chain:`, unrecognized
+ *   root `Application`, `Find:`, or `Output:` line), records a warning and accepts so a future Xcode wording tweak
+ *   cannot break every iOS tree read or `launchApp` readiness poll.
+ */
+export function validateTreeBody(body: string, bundleId: string): TreeBodyValidation {
+  const lines = body.split(/\r?\n/)
+  const subtreeIdx = lines.findIndex((l) => l.trim() === 'Element subtree:')
+  const warnings: string[] = []
+  let subtreeStart: number
+
+  if (subtreeIdx >= 0) {
+    subtreeStart = subtreeIdx + 1
+  } else {
+    const firstIdx = nextNonEmptyIndex(lines, 0)
+    if (firstIdx >= 0 && ROOT_APP_RE.test(lines[firstIdx]!)) {
+      warnings.push('missing Element subtree header')
+      subtreeStart = firstIdx
+    } else {
+      // Real XCTest output when an app is not installed, not running, backgrounded, or not yet found right after
+      // launch is a bare `Query chain:` with no `Element subtree:` and no `Output:` (captured on Xcode 26.6 / 27.1).
+      if (firstIdx < 0 || lines[firstIdx]!.trim() !== 'Query chain:') return { ok: false, rejection: { kind: 'malformed' } }
+      const findIdx = nextNonEmptyIndex(lines, firstIdx + 1)
+      const queryMatch = findIdx >= 0 ? QUERY_APP_RE.exec(lines[findIdx]!) : null
+      if (!queryMatch) return { ok: false, rejection: { kind: 'malformed' } }
+      const actualBundleId = queryMatch[1]!
+      if (actualBundleId !== bundleId) return { ok: false, rejection: { kind: 'wrong-app', actualBundleId } }
+      const nextIdx = nextNonEmptyIndex(lines, findIdx + 1)
+      if (nextIdx >= 0 && classifyQueryOutput(lines, nextIdx).status !== 'not-running') {
+        return { ok: false, rejection: { kind: 'malformed' } }
+      }
+      return { ok: false, rejection: { kind: 'not-running' } }
+    }
+  }
+
+  // Walk the subtree using the exact same element-line boundary as `parseTreeTextWithAspect`.
+  let rootLine: string | undefined
+  let afterSubtreeIdx = lines.length
+  for (let i = subtreeStart; i < lines.length; i++) {
+    const line = lines[i]!
+    if (!line.trim()) continue
+    if (!/, 0x[0-9a-fA-F]+/.test(line)) {
+      afterSubtreeIdx = i
+      break
+    }
+    if (rootLine === undefined) rootLine = line
+  }
+
+  let rootNotRunning = false
+  if (rootLine === undefined) {
+    warnings.push('missing root element in Element subtree')
+  } else if (!ROOT_APP_RE.test(rootLine)) {
+    warnings.push(`unrecognized root element line "${rootLine.trim().slice(0, 120)}"`)
+  } else {
+    const pidMatch = APP_PID_RE.exec(rootLine)
+    if (!pidMatch) {
+      warnings.push(`unrecognized root Application pid format "${rootLine.trim().slice(0, 120)}"`)
+    } else if (Number(pidMatch[1]) <= 0) {
+      rootNotRunning = true
+    }
+  }
+
+  // Read the last `Query chain:` after the subtree ends so an element label inside the UI cannot shadow it.
+  let queryChainIdx = -1
+  for (let i = lines.length - 1; i >= afterSubtreeIdx; i--) {
+    if (lines[i]!.trim() === 'Query chain:') {
+      queryChainIdx = i
+      break
+    }
+  }
+
+  let outputNotRunning = false
+  if (queryChainIdx < 0) {
+    warnings.push('missing Query chain section')
+  } else {
+    const findIdx = nextNonEmptyIndex(lines, queryChainIdx + 1)
+    if (findIdx < 0) {
+      warnings.push('missing Find line in Query chain')
+    } else {
+      const findLine = lines[findIdx]!.trim()
+      let outputIdx: number
+      if (/^Output:/.test(findLine)) {
+        warnings.push('missing Find line in Query chain')
+        outputIdx = findIdx
+      } else {
+        const queryMatch = QUERY_APP_RE.exec(lines[findIdx]!)
+        if (queryMatch) {
+          const actualBundleId = queryMatch[1]!
+          if (actualBundleId !== bundleId) return { ok: false, rejection: { kind: 'wrong-app', actualBundleId } }
+        } else {
+          warnings.push(`unrecognized Query chain Find line "${findLine.slice(0, 120)}"`)
+        }
+        outputIdx = nextNonEmptyIndex(lines, findIdx + 1)
+      }
+
+      if (outputIdx < 0) {
+        warnings.push('missing Output block in Query chain')
+      } else {
+        const output = classifyQueryOutput(lines, outputIdx)
+        if (output.status === 'not-running') {
+          outputNotRunning = true
+        } else if (output.warning) {
+          warnings.push(output.warning)
+        }
+      }
+    }
+  }
+
+  if (rootNotRunning || outputNotRunning) {
+    return { ok: false, rejection: { kind: 'not-running' } }
+  }
+
+  return { ok: true, warnings }
+}
+
 export function parseTreeText(text: string): UIElement[] {
   return parseTreeTextWithAspect(text).elements
 }
 
-/** The tree's elements, and the height ÷ width of the frame they were divided by (`UiTreeResponse.aspect`): the app's
- *  window, in its own upright interface, so no turn applies. */
-export function parseTreeTextWithAspect(text: string): { elements: UIElement[]; aspect?: number } {
-  const lines = text.split('\n')
+/** The tree's elements, the height ÷ width of the frame they were divided by (`UiTreeResponse.aspect`: the app's
+ *  window, in its own upright interface, so no turn applies — or the largest framed node when no positive-size
+ *  `Window` exists), whether any `Window` node was parsed (`hasWindow`), and whether a positive-size `Window` was
+ *  found (`hasPositiveWindow`). */
+export function parseTreeTextWithAspect(text: string): {
+  elements: UIElement[]
+  aspect?: number
+  hasWindow: boolean
+  hasPositiveWindow: boolean
+} {
+  const lines = text.split(/\r?\n/)
   const startIdx = lines.findIndex((l) => l.trim() === 'Element subtree:')
   const bodyLines = startIdx >= 0 ? lines.slice(startIdx + 1) : lines
 
@@ -157,15 +377,17 @@ export function parseTreeTextWithAspect(text: string): { elements: UIElement[]; 
     if (node) raw.push(node)
   }
 
-  // Screen size = the first Window frame (normalization basis, same coordinate
-  // space as the tap path). Fall back to the largest frame if no Window is found.
-  const windowFrame = raw.find((n) => n.type.startsWith('Window') && n.frame)?.frame
+  // Screen size = the first positive-size Window frame (normalization basis, same coordinate
+  // space as the tap path). Fall back to the largest positive-size frame if no positive-size Window is found.
+  const hasWindow = raw.some((n) => n.type.startsWith('Window'))
+  const windowFrame = raw.find((n) => n.type.startsWith('Window') && n.frame && n.frame.width > 0 && n.frame.height > 0)?.frame
+  const hasPositiveWindow = windowFrame !== undefined
   const basis = windowFrame ?? raw.reduce<RawNode['frame']>((max, n) => {
-    if (!n.frame) return max
+    if (!n.frame || n.frame.width <= 0 || n.frame.height <= 0) return max
     const area = n.frame.width * n.frame.height
     return !max || area > max.width * max.height ? n.frame : max
   }, undefined)
-  if (!basis || basis.width <= 0 || basis.height <= 0) return { elements: [] }
+  if (!basis || basis.width <= 0 || basis.height <= 0) return { elements: [], hasWindow, hasPositiveWindow: false }
 
   const elements: UIElement[] = []
   for (const node of raw) {
@@ -200,5 +422,5 @@ export function parseTreeTextWithAspect(text: string): { elements: UIElement[]; 
     if (node.selected) element.selected = true
     elements.push(element)
   }
-  return { elements, aspect: basis.height / basis.width }
+  return { elements, aspect: basis.height / basis.width, hasWindow, hasPositiveWindow }
 }

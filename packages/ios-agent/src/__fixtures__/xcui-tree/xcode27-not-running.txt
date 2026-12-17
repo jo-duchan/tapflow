@@ -1,0 +1,3 @@
+TAPFLOW_INTERFACE_ORIENTATION 0
+Query chain:
+ →Find: Application 'org.wdiodemoapp'

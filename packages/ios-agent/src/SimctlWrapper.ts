@@ -546,11 +546,14 @@ export class SimctlWrapper {
     }
   }
 
-  async screenshot(udid: string, format: 'png' | 'jpeg' = 'png'): Promise<Buffer> {
+  async screenshot(udid: string, format: 'png' | 'jpeg' = 'png', display?: number): Promise<Buffer> {
     const ext = format === 'jpeg' ? 'jpg' : 'png'
     const tmpPath = `${tmpdir()}/tapflow-${randomUUID()}.${ext}`
     try {
-      await this.runner.exec('io', udid, 'screenshot', '--type', format, tmpPath)
+      const args = ['io', udid, 'screenshot', '--type', format]
+      if (display !== undefined) args.push(`--display=${display}`)
+      args.push(tmpPath)
+      await this.runner.exec(...args)
       return await fs.readFile(tmpPath)
     } finally {
       await fs.unlink(tmpPath).catch(() => {})

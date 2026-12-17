@@ -7,7 +7,7 @@ import type { UIElement } from '@tapflowio/agent-core'
 import type { FieldReadReason, FocusedField, KeyboardState, ReachResult, ReachTarget } from '@tapflowio/protocol'
 import { toFramePoint } from '@tapflowio/protocol/screen'
 import { createLogger, PlatformError } from '@tapflowio/agent-core'
-import { parseTreeTextWithAspect, splitInterfaceTurn } from './xcuiTree.js'
+import { parseTreeTextWithAspect, splitInterfaceTurn, validateTreeBody } from './xcuiTree.js'
 
 const logger = createLogger('ios-agent:xcui-tree')
 const execFileAsync = promisify(execFile)
@@ -395,17 +395,34 @@ export class XCUITreeReader {
       if (refused(e)) this.dropRunner(udid, handle)
       throw new PlatformError(`UI tree query failed: ${(e as Error).message}`)
     }
-    // Guard against a garbage / wrong-bundleId body silently parsing to an empty
-    // tree — consumers must see an error, never a false "screen has no elements".
-    // Load-bearing for launch readiness too: while a launched app is still starting the runner answers a "not found"
-    // query chain, and this error is what tells flow-runner's `launchApp` the screen is not up yet (see agent-core's
-    // `DeviceAgent.launchApp`). Turning it into an empty tree would make every launch read as ready at once.
+    // Guard against a garbage, not-running, zero-window, or wrong-bundleId body silently parsing to an empty
+    // tree (#432) — consumers must see an error, never a false "screen has no elements".
+    // Load-bearing for launch readiness too: while a launched app is still starting the runner answers a bare
+    // "not found" query chain, and this error is what tells flow-runner's `launchApp` the screen is not up yet
+    // (see agent-core's `DeviceAgent.launchApp`). Because `debugDescription` is not a stable API across Xcode
+    // releases, reject only on positive evidence of an invalid response (missing subtree, `pid: 0`, empty/pid-0
+    // `Output:`, mismatched bundle ID, zero-size `Window`, or no parseable element frames); warn and accept when
+    // an individual section simply does not match the expected format, and warn + fall back to the largest frame
+    // when no `Window` node is present. A genuinely empty screen of the requested running app still returns `[]`.
     const { body, interfaceTurn } = splitInterfaceTurn(text)
-    if (!body.includes('Element subtree:') && !body.includes('Application,')) {
+    const validation = validateTreeBody(body, bundleId)
+    if (!validation.ok) {
+      if (validation.rejection.kind === 'wrong-app') {
+        throw new PlatformError(`the screen of ${bundleId} is not readable yet — tree runner returned ${validation.rejection.actualBundleId} instead`)
+      }
       throw new PlatformError(`the screen of ${bundleId} is not readable yet — it may still be starting, or not be in front; read it again in a moment, and if it persists launch the app again`)
     }
-    const { elements, aspect } = parseTreeTextWithAspect(body)
-    return { elements, ...(interfaceTurn !== undefined ? { interfaceTurn } : {}), ...(aspect !== undefined ? { aspect } : {}) }
+    const { elements, aspect, hasWindow, hasPositiveWindow } = parseTreeTextWithAspect(body)
+    if (aspect === undefined || (hasWindow && !hasPositiveWindow)) {
+      throw new PlatformError(`the screen of ${bundleId} is not readable yet — it may still be starting, or not be in front; read it again in a moment, and if it persists launch the app again`)
+    }
+    if (validation.warnings.length > 0) {
+      logger.warn(`UI tree for ${bundleId} did not match expected format (${validation.warnings.join('; ')}) — accepting tree`)
+    }
+    if (!hasWindow) {
+      logger.warn(`UI tree for ${bundleId} had no Window node — falling back to largest element frame`)
+    }
+    return { elements, ...(interfaceTurn !== undefined ? { interfaceTurn } : {}), aspect }
   }
 
   /**
