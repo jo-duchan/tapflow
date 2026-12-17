@@ -1071,6 +1071,9 @@ describe('IOSAgent', () => {
       browser.close()
     })
 
+    // The touch-pairing tests below freeze the agent's clock once the device is ready, after the watch's `since` (real time),
+    // and move it only by `ahead`. On the real clock a slow runner spends time between a reading the test takes and the
+    // agent's own, and a report placed 2 ms after one counted as from before the gesture (#1467).
     // The first touch in an app process is reported late: 762 ms after the down on iOS 27.0, past the 500 ms the pairing
     // used to wait (#1296). Here the reads a second after the lift still find nothing, and the report comes after them.
     // Mutation: the wait back at 500 ms — the pairing gives up at that read and the touch is never named.
@@ -1080,13 +1083,15 @@ describe('IOSAgent', () => {
       const take = vi.spyOn(AppObserver.prototype, 'takeTouches').mockImplementation(async () => queued.splice(0))
       const sleeps = heldSleeps()
       let ahead = 0
+      let clock = 0
       const { agent, browser, internals, sent } = await bootedAgent(mockSimctl(true), false, {
-        touchPollSleep: sleeps.touchPollSleep, touchClock: () => Date.now() + ahead,
+        touchPollSleep: sleeps.touchPollSleep, touchClock: () => clock + ahead,
       })
       internals.handleRelayMessage({ type: 'device:boot', sessionId: agent.sessionId!, requestId: 'rq-l', payload: { deviceId: 'dev-1', observed: true, touchObservations: true } } as never)
       await vi.waitFor(() => expect(sent.some((m) => m.type === 'device:ready')).toBe(true), { timeout: 3000 })
+      clock = Date.now()
       internals.lastBundleIds.set('dev-1', 'com.app')
-      const down = Date.now()
+      const down = clock
       internals.handleRelayMessage({ type: 'input:touch:start', sessionId: agent.sessionId!, payload: { x: 0.4, y: 0.5 } } as never)
       internals.handleRelayMessage({ type: 'input:touch:end', sessionId: agent.sessionId!, requestId: 'late' } as never)
       await vi.waitFor(() => expect(sleeps.pending.length).toBeGreaterThan(0), { timeout: 2000 })
@@ -1108,12 +1113,14 @@ describe('IOSAgent', () => {
     it('notes a pinch\'s down as read before it is written', async () => {
       const watch = vi.spyOn(AppObserver.prototype, 'watchTouches').mockResolvedValue()
       let ahead = 0
-      const { agent, browser, internals, sent } = await bootedAgent(mockSimctl(true), false, { touchClock: () => Date.now() + ahead })
+      let clock = 0
+      const { agent, browser, internals, sent } = await bootedAgent(mockSimctl(true), false, { touchClock: () => clock + ahead })
       internals.handleRelayMessage({ type: 'device:boot', sessionId: agent.sessionId!, requestId: 'rq-p', payload: { deviceId: 'dev-1', observed: true, touchObservations: true } } as never)
       await vi.waitFor(() => expect(sent.some((m) => m.type === 'device:ready')).toBe(true), { timeout: 3000 })
+      clock = Date.now()
       const helper = MockTouchHelper.mock.results.at(-1)!.value as { pinchStart: { mockImplementationOnce: (f: () => boolean) => void } }
       helper.pinchStart.mockImplementationOnce(() => { ahead += 1_000; return true })
-      const before = Date.now()
+      const before = clock + ahead
       internals.handleRelayMessage({ type: 'input:pinch:start', sessionId: agent.sessionId!, payload: { f0: { x: 0.3, y: 0.5 }, f1: { x: 0.6, y: 0.5 } } } as never)
       const down = (internals.touchWatch.get('dev-1') as { starts: Array<{ down: number }> }).starts.at(-1)!.down
       expect(down - before).toBeLessThan(500)
@@ -1131,11 +1138,13 @@ describe('IOSAgent', () => {
       const take = vi.spyOn(AppObserver.prototype, 'takeTouches').mockImplementation(async () => queued.splice(0))
       const sleeps = heldSleeps()
       let ahead = 0
+      let clock = 0
       const { agent, browser, internals, sent } = await bootedAgent(mockSimctl(true), false, {
-        touchPollSleep: sleeps.touchPollSleep, touchClock: () => Date.now() + ahead,
+        touchPollSleep: sleeps.touchPollSleep, touchClock: () => clock + ahead,
       })
       internals.handleRelayMessage({ type: 'device:boot', sessionId: agent.sessionId!, requestId: 'rq-st', payload: { deviceId: 'dev-1', observed: true, touchObservations: true } } as never)
       await vi.waitFor(() => expect(sent.some((m) => m.type === 'device:ready')).toBe(true), { timeout: 3000 })
+      clock = Date.now()
       internals.lastBundleIds.set('dev-1', 'com.app')
       const starts = () => (internals.touchWatch.get('dev-1') as { starts: Array<{ down: number }> }).starts
       internals.handleRelayMessage({ type: 'input:touch:start', sessionId: agent.sessionId!, payload: { x: 0.4, y: 0.5 } } as never)
@@ -1169,16 +1178,18 @@ describe('IOSAgent', () => {
       const take = vi.spyOn(AppObserver.prototype, 'takeTouches').mockImplementation(async () => queued.splice(0))
       const sleeps = heldSleeps()
       let ahead = 0
+      let clock = 0
       const { agent, browser, internals, sent } = await bootedAgent(mockSimctl(true), false, {
-        touchPollSleep: sleeps.touchPollSleep, touchClock: () => Date.now() + ahead,
+        touchPollSleep: sleeps.touchPollSleep, touchClock: () => clock + ahead,
       })
       internals.handleRelayMessage({ type: 'device:boot', sessionId: agent.sessionId!, requestId: 'rq-ds', payload: { deviceId: 'dev-1', observed: true, touchObservations: true } } as never)
       await vi.waitFor(() => expect(sent.some((m) => m.type === 'device:ready')).toBe(true), { timeout: 3000 })
+      clock = Date.now()
       internals.lastBundleIds.set('dev-1', 'com.app')
       const helper = MockTouchHelper.mock.results.at(-1)!.value as { touchStart: { mockImplementationOnce: (f: () => boolean) => void } }
       // The write takes 10 ms of the agent's time.
       helper.touchStart.mockImplementationOnce(() => { ahead += 10; return true })
-      const before = Date.now() + ahead
+      const before = clock + ahead
       internals.handleRelayMessage({ type: 'input:touch:start', sessionId: agent.sessionId!, payload: { x: 0.4, y: 0.5 } } as never)
       internals.handleRelayMessage({ type: 'input:touch:end', sessionId: agent.sessionId!, requestId: 'tap' } as never)
       await vi.waitFor(() => expect(sleeps.pending.length).toBe(1), { timeout: 2000 })
