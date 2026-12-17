@@ -5,7 +5,7 @@ settings:
   excludeLinksFromLockfile: false
 
 overrides:
-  vitepress>vite: 6.4.6
+  vitepress>vite@>=4.0.0 <6.4.6: 6.4.6
 
 patchedDependencies:
   next-themes@0.4.6:
