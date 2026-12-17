@@ -60,7 +60,7 @@ It also toggles **airplane mode** per device (#607) — the Android half of the 
   0600, sparse at the box) and the reply carries only its size, which Node forwards as `[0x02][w][h]`. The encoder maps
   the same file (`--mmap <path>`), keeps only the newest of the size messages waiting, and copies each frame out with a
   memcmp check against tears. Measured with 3 emulators at native on 37.3.10: the event loop 86% → 5% busy, the two slower devices 15 → 19 fps; 2
-  emulators, or the 1280 tier, kept up inline too. The worst event-loop stall in a 20 s block rose (5.4 → 13.4 ms).
+  emulators, or the 1280 tier, kept up inline too. The worst event-loop stall in a 20 s block rose once (5.4 → 13.4 ms); a follow-up traced MMAP's stalls to the host waking processes late under CPU saturation, not to this path (streaming-latency-log, 2026-12-17).
   Four rules hold it up, each from a measured failure:
   - **Never 0×0, and never below 37.2.12.** Older emulators write the frame through an uninitialised pointer whenever
     the handle fails to open or map; a 0×0 request always does, and crashed the emulator within a second (upstream
