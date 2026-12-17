@@ -1,4 +1,4 @@
-import { describe, it, expect, vi } from 'vitest'
+import { afterEach, describe, it, expect, vi } from 'vitest'
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
@@ -359,8 +359,19 @@ function writeFrame(w: number, h: number, r = 0) {
   }
 }
 
+// Directories a test made, removed after it whatever its outcome (the video's stop() removes only the frame file).
+const tmpDirs: string[] = []
+function tmpDir(prefix = 'tapflow-mmap-test-'): string {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), prefix))
+  tmpDirs.push(dir)
+  return dir
+}
+afterEach(() => {
+  for (const dir of tmpDirs.splice(0)) fs.rmSync(dir, { recursive: true, force: true })
+})
+
 describe('EmulatorVideo — MMAP transport', () => {
-  const tmp = () => fs.mkdtempSync(path.join(os.tmpdir(), 'tapflow-mmap-test-'))
+  const tmp = () => tmpDir()
   const spawned = () => {
     const calls: string[][] = []
     const encoders: ReturnType<typeof fakeEncoder>[] = []
@@ -441,6 +452,10 @@ describe('EmulatorVideo — MMAP transport', () => {
     expect(sp.calls).toEqual([['--mmap', expect.any(String)], []])
     expect(sp.encoders[0]!.enc.kill).toHaveBeenCalled()
     expect(fs.readdirSync(dir)).toEqual([])
+    // The inline retry runs on the same object: what its encoder produces must reach the viewer.
+    const out = video.frames().getReader()
+    sp.encoders[1]!.push(framed(Buffer.from([0, 0, 0, 1, 0x65]), true))
+    await expect(out.read()).resolves.toMatchObject({ done: false, value: { keyframe: true } })
     video.stop()
   })
 
@@ -516,6 +531,27 @@ describe('EmulatorVideo — MMAP transport', () => {
     expect(fs.lstatSync(file).isFile()).toBe(true)
     video.stop()
   })
+
+  it('never opens over a file already at its name, and streams inline instead', async () => {
+    resetMmapSuspects()
+    const dir = tmp()
+    const planted = path.join(dir, 'planted.raw')
+    fs.writeFileSync(planted, 'keep me')
+    // The name is random, so the collision is forced: the open is pointed at the planted file.
+    const realOpen = fs.openSync
+    const open = vi.spyOn(fs, 'openSync').mockImplementationOnce(((_p: fs.PathLike, flags: fs.OpenMode, mode?: fs.Mode) => realOpen(planted, flags, mode)) as typeof fs.openSync)
+    try {
+      const { client, requests } = mmapClient({ inlineFrames: [{ image: rgba(8, 16), width: 8, height: 16 }] })
+      const video = new EmulatorVideo(client, { mmap: true, mmapDir: dir, spawnEncoder: spawned().spawn })
+      await video.start()
+      expect(fs.readFileSync(planted, 'utf8')).toBe('keep me')
+      expect(requests).toHaveLength(1)
+      expect(requests[0]!.transport).toBeUndefined()
+      video.stop()
+    } finally {
+      open.mockRestore()
+    }
+  })
 })
 
 describe('EmulatorVideo — stopping and dying around the start', () => {
@@ -525,7 +561,7 @@ describe('EmulatorVideo — stopping and dying around the start', () => {
     const { client } = mmapClient({ inlineFrames: [{ image: rgba(8, 16), width: 8, height: 16 }] })
     vi.spyOn(client, 'getVersion').mockImplementation(() => new Promise((r) => { answer = r }))
     const spawn = vi.fn(() => fakeEncoder().enc)
-    const video = new EmulatorVideo(client, { mmap: true, mmapDir: fs.mkdtempSync(path.join(os.tmpdir(), 'tapflow-mmap-test-')), spawnEncoder: spawn })
+    const video = new EmulatorVideo(client, { mmap: true, mmapDir: tmpDir(), spawnEncoder: spawn })
     const started = video.start()
     video.stop()
     answer('37.3.10.0')
@@ -547,7 +583,7 @@ describe('EmulatorVideo — stopping and dying around the start', () => {
     resetMmapSuspects()
     const { client } = mmapClient({ frames: [{ width: 8, height: 16, write: writeFrame(8, 16) }] })
     const fe = fakeEncoder()
-    const video = new EmulatorVideo(client, { mmap: true, mmapKey: 'avd:dies', mmapDir: fs.mkdtempSync(path.join(os.tmpdir(), 'tapflow-mmap-test-')), spawnEncoder: () => fe.enc })
+    const video = new EmulatorVideo(client, { mmap: true, mmapKey: 'avd:dies', mmapDir: tmpDir(), spawnEncoder: () => fe.enc })
     const out = video.frames().getReader()
     await video.start()
     fe.exit(1)
@@ -558,6 +594,21 @@ describe('EmulatorVideo — stopping and dying around the start', () => {
     await v2.start()
     expect(next.requests[0]!.transport).toBeUndefined()
     v2.stop()
+    video.stop()
+  })
+
+  it('ends a reader that attaches only after the encoder died', async () => {
+    resetMmapSuspects()
+    const { client } = mmapClient({ frames: [{ width: 8, height: 16, write: writeFrame(8, 16) }] })
+    const fe = fakeEncoder()
+    const video = new EmulatorVideo(client, { mmap: true, mmapDir: tmpDir(), spawnEncoder: () => fe.enc })
+    await video.start()
+    fe.push(framed(Buffer.from([0, 0, 0, 1, 0x65]), true))
+    fe.exit(1)
+    // The agent subscribes after start() resolves and its display check, so the death can come first.
+    const out = video.frames().getReader()
+    await expect(out.read()).resolves.toMatchObject({ done: false, value: { keyframe: true } })
+    await expect(out.read()).resolves.toMatchObject({ done: true })
     video.stop()
   })
 
@@ -578,7 +629,7 @@ describe('EmulatorVideo — stopping and dying around the start', () => {
 
 describe('sweepStaleMmapFiles', () => {
   it('removes only the frame files of dead pids', () => {
-    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'tapflow-sweep-test-'))
+    const dir = tmpDir('tapflow-sweep-test-')
     for (const n of ['tapflow-emu-111-1-aa.raw', 'tapflow-emu-222-1-bb.raw', 'other-111.raw', 'tapflow-emu-111-1-aa.txt']) fs.writeFileSync(path.join(dir, n), '')
     const removed = sweepStaleMmapFiles(dir, (pid) => pid === 222)
     expect(removed).toBe(1)

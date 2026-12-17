@@ -480,7 +480,7 @@ describe('mmapBox — the size an MMAP request carries', () => {
   })
 
   it('answers native for a half-given or nonsensical box rather than a zero side', () => {
-    for (const [w, h] of [[1280, 0], [0, 1280], [-1, 1280], [Number.NaN, 1280], [1280, Number.POSITIVE_INFINITY]] as const) {
+    for (const [w, h] of [[1280, 0], [0, 1280], [-1, 1280], [Number.NaN, 1280], [1280, Number.POSITIVE_INFINITY], [0.4, 0.4], [1280, 0.4]] as const) {
       const box = mmapBox(w, h)
       expect(box.width).toBeGreaterThan(0)
       expect(box.height).toBeGreaterThan(0)

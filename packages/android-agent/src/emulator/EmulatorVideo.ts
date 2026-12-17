@@ -390,8 +390,12 @@ export class EmulatorVideo {
     // Settle start()'s promise: reject on a pre-first-frame error (→ inline retry, then scrcpy fallback), else
     // resolve (a clean early end, e.g. stopped during boot, reports the last-known dims).
     if (first) {
-      if (captureError) onError(captureError)
-      else onFirst({ width: this.width, height: this.height, rotation: this.rotation ?? 'PORTRAIT', cornerRadius: 0 })
+      if (captureError) {
+        onError(captureError)
+        // start() retries inline on this same object, so an MMAP failure must leave the output open for it: closed
+        // here, emit() would drop every frame the inline encoder produced and the viewer would get nothing.
+        if (mmap) return
+      } else onFirst({ width: this.width, height: this.height, rotation: this.rotation ?? 'PORTRAIT', cornerRadius: 0 })
     }
     // Source ended (cancelled / emulator gone) — settle the output stream.
     this.closeOutput()
@@ -462,6 +466,9 @@ export class EmulatorVideo {
         this.controller = controller
         for (const f of this.buffered) controller.enqueue(f)
         this.buffered.length = 0
+        // The stream may have ended before anyone read it (the encoder died between start() and this call); a reader
+        // that attaches now must still see the end, or the agent's restart never runs.
+        if (this.outputClosed) { try { controller.close() } catch { /* already closed */ } }
       },
       cancel: () => this.stop(),
     })

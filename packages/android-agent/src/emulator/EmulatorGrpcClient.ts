@@ -87,10 +87,10 @@ export const MMAP_NATIVE_BOX = 4096
 
 /** The size an MMAP request carries: the session's downscale box, or `MMAP_NATIVE_BOX` square for native. */
 export function mmapBox(maxWidth: number | undefined, maxHeight: number | undefined): { width: number; height: number } {
-  const ok = (n: number | undefined): n is number => n !== undefined && Number.isFinite(n) && n > 0
-  return ok(maxWidth) && ok(maxHeight)
-    ? { width: Math.round(maxWidth), height: Math.round(maxHeight) }
-    : { width: MMAP_NATIVE_BOX, height: MMAP_NATIVE_BOX }
+  // Rounded before the check: a cap under half a pixel would otherwise round to the 0×0 request that must never go out.
+  const px = (n: number | undefined) => (n !== undefined && Number.isFinite(n) ? Math.round(n) : 0)
+  const w = px(maxWidth), h = px(maxHeight)
+  return w > 0 && h > 0 ? { width: w, height: h } : { width: MMAP_NATIVE_BOX, height: MMAP_NATIVE_BOX }
 }
 
 /** `getStatus().version` as `[major, minor, patch]`, e.g. "37.3.10.0 (37.3.10-16970787)" → [37, 3, 10]. */
