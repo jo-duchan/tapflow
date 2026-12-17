@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Security
+
+- **`semver` 7.8.6 in the Docker image** ([GHSA-rfgr-cjwv-66j6](https://github.com/advisories/GHSA-rfgr-cjwv-66j6)). It comes in through `jsonwebtoken`, which the relay uses to check sign-in tokens, and the advisory is a slow regular expression in parsing a version range. `jsonwebtoken` only compares the running Node.js version against fixed ranges, so no outside input reaches it. An npm install already resolved the patched version; the image is built from the lockfile, which pinned the old one until this release.
+
 ### Changed
 
 - **One agent streams three Android emulators at native size without slowing them down.** On Android Emulator 37.2.12 or later the emulator writes each frame to a file the encoder reads, instead of sending it through the agent's process. Measured with three emulators scrolling at native size on 37.3.10, the agent's event loop went from 86% busy to 5%, the two slower emulators went from about 15 to about 19 frames per second, and a tap's round trip at the 90th percentile went from 4.2 ms to 1.5 ms. With two emulators, or at the downscaled size LAN HTTP uses, the previous path kept up too. Older emulators stream as before; `TAPFLOW_ANDROID_MMAP=0` turns the new path off. See [Agents](https://www.tapflow.dev/operate/agents#android).

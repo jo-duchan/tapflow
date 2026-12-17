@@ -56,7 +56,9 @@
     "vitest": "^4.1.12"
   },
   "pnpm": {
-    "overrides": {},
+    "overrides": {
+      "vitepress>vite": "6.4.6"
+    },
     "patchedDependencies": {
       "next-themes@0.4.6": "patches/next-themes@0.4.6.patch"
     }
