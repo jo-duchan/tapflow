@@ -15,7 +15,8 @@ const WELCOME: UIElement = { role: 'text', label: 'Welcome back', enabled: true,
 const field = (over: Partial<UIElement>): UIElement =>
   ({ role: 'input', label: 'Field', identifier: 'field', enabled: true, focused: true, frame: { x: 0.1, y: 0.4, width: 0.8, height: 0.05 }, ...over })
 
-function harness(opts: { observe?: () => Promise<boolean>; platform?: string } = {}) {
+// `launchScreenWaitMs` 0 unless a test looks at launch_app's wait: the fake screen holds still, and settling takes a real second.
+function harness(opts: { observe?: () => Promise<boolean>; platform?: string; launchScreenWaitMs?: number } = {}) {
   const sends = new Set<(m: BrowserToRelay) => void>()
   const observations = new Set<(m: CaptureObservation) => void>()
   let n = 0
@@ -59,7 +60,7 @@ function harness(opts: { observe?: () => Promise<boolean>; platform?: string } =
   }
   const handlers = new Map<string, Handler>()
   const server = { registerTool: (name: string, _config: unknown, handler: Handler) => { handlers.set(name, handler) } }
-  registerTools(server as unknown as McpServer, client as unknown as TapflowClient)
+  registerTools(server as unknown as McpServer, client as unknown as TapflowClient, { launchScreenWaitMs: opts.launchScreenWaitMs ?? 0 })
   const call = (name: string, args: Record<string, unknown> = {}) => handlers.get(name)!(args)
   const json = async (name: string, args: Record<string, unknown> = {}) => {
     const res = await call(name, args)
@@ -77,6 +78,21 @@ function harness(opts: { observe?: () => Promise<boolean>; platform?: string } =
 type Listed = { steps: Array<{ n: number; step: Record<string, unknown>; origin: string; expect?: Array<{ candidate: number; selector: Record<string, unknown> }> }>; notes?: string[] }
 
 describe('MCP Flow Capture', () => {
+  // launch_app now reads the screen until it holds still (v0.35.0 E2E). Those reads are the tool's own, like a tap's wait.
+  it('records a launch once, whatever launch_app read while waiting for the screen', async () => {
+    const h = harness({ launchScreenWaitMs: 5_000 })
+    await h.json('connect_device', { sessionId: 's1', capture: true })
+    await h.call('launch_app', { sessionId: 's1', buildId: 7 })
+    expect(h.client.queryUITree.mock.calls.length).toBeGreaterThanOrEqual(2)
+    // An action after it, reading no tree itself, closes the launch's window: a read the capture took in it would make the
+    // launch expectable, so its `expect` is what shows whether the wait's reads were recorded (review).
+    await h.call('press_button', { sessionId: 's1', button: 'home' })
+    const { body: list } = await h.json('list_captured_steps')
+    const steps = (list as unknown as Listed).steps
+    expect(steps.map((s) => [s.n, s.step.type, s.origin])).toEqual([[1, 'launchApp', 'agent'], [2, 'pressButton', 'agent']])
+    expect(steps[0]!.expect).toBeUndefined()
+  }, 10_000)
+
   it('records element taps as the agent named them, and returns the flow once it replays from a reset', async () => {
     const h = harness()
     // The app: Log in leads to Welcome, and a reset brings Log in back.
