@@ -1073,7 +1073,8 @@ describe('IOSAgent', () => {
 
     // The touch-pairing tests below freeze the agent's clock once the device is ready, after the watch's `since` (real time),
     // and move it only by `ahead`. On the real clock a slow runner spends time between a reading the test takes and the
-    // agent's own, and a report placed 2 ms after one counted as from before the gesture (#1467).
+    // agent's own, and a report placed 2 ms after one counted as from before the gesture (#1467). A report placed before
+    // `clock` would fall under `since` and be dropped unread, so each one here is at or after it.
     // The first touch in an app process is reported late: 762 ms after the down on iOS 27.0, past the 500 ms the pairing
     // used to wait (#1296). Here the reads a second after the lift still find nothing, and the report comes after them.
     // Mutation: the wait back at 500 ms — the pairing gives up at that read and the touch is never named.
