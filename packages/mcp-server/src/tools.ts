@@ -6,7 +6,7 @@ import type { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js'
 import { fromFramePoint, toFramePoint, type InterfaceTurn } from '@tapflowio/protocol/screen'
 import type { CapturePhase } from '@tapflowio/protocol'
 import { createHash } from 'crypto'
-import { DeviceLacksError, EnvironmentStepError, InputRefusedError, activityLabel, isEligible, missingSecret, missingSecretMessage, parseFlow, reachTargetOf, refusedFlow, runFlow, unavailableButton, unavailableButtonMessage, viewportOf, type FlowDriver, type FlowResult, type EngineOptions } from '@tapflowio/flow-runner'
+import { DeviceLacksError, EnvironmentStepError, InputRefusedError, activityLabel, isEligible, missingSecret, missingSecretMessage, parseFlow, reachTargetOf, refusedFlow, runFlow, unavailableButton, unavailableButtonMessage, viewportOf, waitForStableScreen, type FlowDriver, type FlowResult, type EngineOptions } from '@tapflowio/flow-runner'
 import { agentFlow, agentSteps, namedByVerify, type AgentStep } from '@tapflowio/flow-runner/browser'
 import { SessionEndedError, SessionLeftError, UNCONFIRMED_INPUT_PREFIX, type TapflowClient } from './client.js'
 import { AgentCaptureRecorder, KEEP_AFTER_RELEASE_MS, recordingDriver } from './capture.js'
@@ -341,7 +341,24 @@ function err(text: string): ToolResult {
   return { content: [{ type: 'text', text }], isError: true }
 }
 
-export function registerTools(server: McpServer, client: TapflowClient): void {
+/**
+ * How long `launch_app` waits, after the launch, for the app's screen to be read and hold still, as `run_flow`'s
+ * `launchApp` does. Measured (Mac mini, iOS 27.0): the screen was readable ~8 s after the launch answered, and a tap
+ * right after it failed its 5 s wait as "not readable yet"; with this wait launch_app took 10.7–14.2 s and the tap
+ * passed 4/4. An Android emulator settled ~2 s after the launch (Galaxy S23, API 35). 20 s leaves a slower Mac room.
+ * Added to the launch's own `LAUNCH_DEADLINE_MS` (30 s, client.ts), the worst case is 50 s, still under the 60 s tool
+ * timeout an MCP host may hold (#549). Only a screen that never settles pays it; one that does pays at most 3 s past
+ * its first read (`waitForStableScreen`).
+ */
+const LAUNCH_SCREEN_WAIT_MS = 20_000
+
+export interface ToolOptions {
+  /** `LAUNCH_SCREEN_WAIT_MS` by default; 0 skips the wait (tests that do not look at it). */
+  launchScreenWaitMs?: number
+}
+
+export function registerTools(server: McpServer, client: TapflowClient, options: ToolOptions = {}): void {
+  const launchScreenWaitMs = options.launchScreenWaitMs ?? LAUNCH_SCREEN_WAIT_MS
   // MCP Flow Capture (L6a): one capture per server process, opened by `connect_device` with `capture: true` (D8).
   let capture: AgentCaptureRecorder | null = null
   let dropTimer: NodeJS.Timeout | undefined
@@ -1345,9 +1362,9 @@ export function registerTools(server: McpServer, client: TapflowClient): void {
   register(
     'launch_app',
     {
-      description: 'Launch an installed app on the device. Requires connect_device first. Waits up to 30 seconds. ' +
-        'Returning does not mean the app\'s first screen is up (iOS: the process started; Android: a first frame, which can be a splash): before a tap or ' +
-        'swipe by coordinates, call query_ui_tree or screenshot until the screen you expect is there.',
+      description: 'Launch an installed app on the device. Requires connect_device first. Waits up to 30 seconds for the launch, then up to 20 ' +
+        'for the app\'s screen to be read and hold still, and returns either way. That screen can be a splash: before a ' +
+        'tap or swipe by coordinates, call query_ui_tree or screenshot until the screen you expect is there.',
       inputSchema: {
         sessionId: z.string().describe('Session ID from list_devices'),
         buildId: z.number().int().describe('Build ID from the tapflow relay builds API'),
@@ -1369,6 +1386,13 @@ export function registerTools(server: McpServer, client: TapflowClient): void {
           rec.add({ kind: 'launch', at })
           rec.buildId = buildId
           if (args !== undefined || env !== undefined) rec.launchOptions = true
+        }
+        // The launch answers before the screen can be read (iOS 27: ~8 s later), so a tap right after it failed. Waited
+        // here as run_flow's launchApp waits, and never failed on: a screen still unread answers as before, and the
+        // description tells the agent to read before touching. Not in `makeFlowDriver`, whose engine waits already.
+        if (launchScreenWaitMs > 0) {
+          await waitForStableScreen((signal) => client.queryUITree(sessionId, signal).then((elements) => ({ elements })), { timeoutMs: launchScreenWaitMs })
+            .catch(() => undefined)
         }
         return ok(JSON.stringify({ launched: true, buildId, ...(applied ? { applied } : {}) }))
       } catch (e) {

@@ -154,6 +154,7 @@ These variables are set on the **agent** (`tapflow agent start` or `tapflow star
 | `TAPFLOW_MAX_SIZE_EXTERNAL` | `1000` | Cap (px) for external connections when `TAPFLOW_MAX_SIZE` is unset. |
 | `TAPFLOW_IOS_MAX_SIZE` / `TAPFLOW_ANDROID_MAX_SIZE` | per connection | Per-platform override of `TAPFLOW_MAX_SIZE`. |
 | `TAPFLOW_ANDROID_FPS` | `30` | Android emulator capture frame rate (gRPC). |
+| `TAPFLOW_ANDROID_MMAP` | on | On Android Emulator 37.2.12 or later, the emulator writes its frames to a file the encoder reads, so they do not pass through the agent's process. `0` sends them through the agent on every emulator, as older emulators always do. |
 | `TAPFLOW_ANDROID_BACKEND` | by device | `grpc` or `scrcpy` (the fallback). When unset, emulators use gRPC. |
 | `TAPFLOW_ANDROID_GRPC_PORT` | `8554` | First port tried for the gRPC port of an emulator tapflow boots. The first free port from here, stepping by 2, is used. |
 | `TAPFLOW_AUDIO` | on | `off` turns device audio streaming off. See [Audio](/testing/audio). |
