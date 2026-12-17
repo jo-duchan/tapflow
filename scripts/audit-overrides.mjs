@@ -41,8 +41,10 @@ export function parseKey(key) {
   // A parent selector (`vitepress>vite@<6.4.6`) targets the last package. Read whole, the name was
   // `vitepress>vite`, which matched nothing in the lockfile or the advisory database, so the entry
   // came back RETIRE without having been looked at.
-  // Only a `>` followed by a name is a parent separator; one in a range (`>=5`, `>5`, `> 5`) is not.
-  const target = key.split(/>(?=[@a-z])/i).pop()
+  // The separator is pnpm's own (`DELIMITER_REGEX = /[^ |@]>/` in parse-overrides, 9.15.1): the first
+  // `>` not preceded by a space, `|` or `@`. Judging by what follows instead read `@>v3.0.0` as one.
+  const d = key.search(/[^ |@]>/)
+  const target = d === -1 ? key : key.slice(d + 2)
   const at = target.lastIndexOf('@')
   if (at < 1) return { name: target, range: '' }
   return { name: target.slice(0, at), range: target.slice(at + 1) }
