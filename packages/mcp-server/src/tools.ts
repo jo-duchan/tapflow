@@ -93,12 +93,6 @@ function toEnvironmentError(e: unknown): unknown {
   return e
 }
 
-// Adapts TapflowClient (this process's single relay connection) to the
-// flow-runner engine surface, so run_flow shares the session the agent
-// already joined via connect_device instead of opening a second one.
-// The guard gives run_flow the same failureKind as the CLI's RelayDriver:
-// without it every input refusal reads as product here while the CLI reports
-// the environmental ones as environment.
 /** Turn an app-space normalized frame into the portrait framebuffer's space, matching `screenshot` (#1119). */
 function toFrameRect(turn: InterfaceTurn | undefined, frame: UIElementFrame): UIElementFrame {
   if (!turn) return frame
@@ -112,6 +106,12 @@ function toFrameRect(turn: InterfaceTurn | undefined, frame: UIElementFrame): UI
   }
 }
 
+// Adapts TapflowClient (this process's single relay connection) to the
+// flow-runner engine surface, so run_flow shares the session the agent
+// already joined via connect_device instead of opening a second one.
+// The guard gives run_flow the same failureKind as the CLI's RelayDriver:
+// without it every input refusal reads as product here while the CLI reports
+// the environmental ones as environment.
 export function makeFlowDriver(client: TapflowClient, sessionId: string, buildId?: number): FlowDriver {
   const guard = async <T>(fn: () => Promise<T>): Promise<T> => {
     try {
