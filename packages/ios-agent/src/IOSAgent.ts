@@ -1239,7 +1239,10 @@ export class IOSAgent implements DeviceAgent, NetworkControlCapability, Posturab
     let stream: ReadableStream<StreamFrame>
     if (this.intervalMs !== undefined) {
       state.captureStreamer = null
-      stream = new MjpegStreamer(this.simctl, state.deviceId, this.intervalMs).start()
+      const display = this.multiPanelDevices.has(state.deviceId)
+        ? () => (this.panelState.changing(state.deviceId) ? undefined : this.litPanel(state.deviceId)?.screenId)
+        : undefined
+      stream = new MjpegStreamer(this.simctl, state.deviceId, this.intervalMs, display).start()
     } else {
       const maxSize = pickMaxSize({
         secureContext: state.secureContext,
@@ -3444,7 +3447,7 @@ export class IOSAgent implements DeviceAgent, NetworkControlCapability, Posturab
         // read `screenshot(format ?? 'png')`, and adding a leading `udid: string` did NOT make it a
         // type error — the format string simply became the device id. The compiler cannot help
         // here; the test that scans exec arguments is what does.
-        this.simctl.screenshot(shotState.deviceId, format ?? 'png')
+        this.takeScreenshot(shotState.deviceId, format ?? 'png')
           .then((buf) => this.sendMsg({
             type: 'screenshot:done',
             sessionId,
@@ -4398,9 +4401,30 @@ export class IOSAgent implements DeviceAgent, NetworkControlCapability, Posturab
       // stream cancelled or ws closed — expected on teardown/restart
     }
   }
+  /**
+   * Capture a screenshot of `deviceId`. On a multi-panel device (iPhone Duo), `simctl io screenshot`
+   * without `--display` can fail or silently capture the unlit panel depending on the Xcode version,
+   * so it targets the lit panel's `screenId` and fails fast when the active panel is not known yet
+   * or an external panel switch is still pending (`PANEL_HOLD_MS`). Single-panel devices omit `--display`.
+   */
+  private async takeScreenshot(deviceId: string, format?: 'png' | 'jpeg'): Promise<Buffer> {
+    if (!this.multiPanelDevices.has(deviceId)) {
+      return format === undefined
+        ? this.simctl.screenshot(deviceId)
+        : this.simctl.screenshot(deviceId, format)
+    }
+    const panel = this.panelState.changing(deviceId) ? null : this.litPanel(deviceId)
+    if (!panel) {
+      throw new PlatformError(
+        `Active display for ${deviceId} is not known yet — try again once the device has settled`,
+      )
+    }
+    return this.simctl.screenshot(deviceId, format ?? 'png', panel.screenId)
+  }
+
   // async, not a bare `return`: `soleDeviceId` throws, and a synchronous throw out of a method
   // typed `Promise<T>` skips every caller's `.catch`.
-  async screenshot(): Promise<Buffer> { return this.simctl.screenshot(await this.soleLiveDeviceId()) }
+  async screenshot(): Promise<Buffer> { return this.takeScreenshot(await this.soleLiveDeviceId()) }
   stream(): ReadableStream<Buffer> {
     const first = this.soleDeviceState()
     // DeviceAgent.stream() is the platform-neutral Buffer contract; unwrap StreamFrame payloads.

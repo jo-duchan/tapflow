@@ -16,6 +16,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **One agent streams three Android emulators at native size without slowing them down.** On Android Emulator 37.2.12 or later the emulator writes each frame to a file the encoder reads, instead of sending it through the agent's process. Measured with three emulators scrolling at native size on 37.3.10, the agent's event loop went from 86% busy to 5%, the two slower emulators went from about 15 to about 19 frames per second, and a tap's round trip at the 90th percentile went from 4.2 ms to 1.5 ms. With two emulators, or at the downscaled size LAN HTTP uses, the previous path kept up too. Older emulators stream as before; `TAPFLOW_ANDROID_MMAP=0` turns the new path off. See [Agents](https://www.tapflow.dev/operate/agents#android).
 - **An AI agent's `launch_app` waits for the app's screen, so a tap right after it works.** It used to answer once the launch was accepted, and on an iOS 27 simulator the app's screen could only be read about 8 seconds later, past the 5 seconds a tap waits for its element: the first tap after a launch failed as "not readable yet". `launch_app` now waits, after the launch, up to 20 seconds for the screen to be readable and hold still, as a flow's `launchApp` step does, and answers as before if it never is. Measured, it now takes 11–14 seconds on iOS 27 and about 3 on an Android emulator, and the tap after it passes. Update the MCP server.
 
+### Fixed
+
+- **Screenshots capture the active panel on multi-panel iOS simulators such as the iPhone Duo** (#1448). Because the iOS agent never passed `--display`, `xcrun simctl io <udid> screenshot` could either fail (e.g. `Cannot choose between 2 displays. Specify one with --display`) or silently capture the unlit panel (producing a black image when folded), depending on the Xcode version. It now passes `--display=<screenId>` for the lit panel, fails fast with a clear error before invoking `simctl` if a screenshot is requested before the active panel is known, and leaves single-panel simulators omitting `--display`.
+
 ## [0.35.0] - 2026-12-16
 
 ### Added

@@ -8,6 +8,7 @@ export class MjpegStreamer {
     private readonly simctl: Screenshottable,
     private readonly udid: string,
     private readonly intervalMs: number = 100,
+    private readonly display?: () => number | undefined,
   ) {}
 
   start(): ReadableStream<StreamFrame> {
@@ -28,7 +29,13 @@ export class MjpegStreamer {
             // one. It is not *unreachable*, though — `IOSAgent`, `IOSAgentOptions` and this class are
             // all public exports of a published package, so a consumer setting `intervalMs` was
             // receiving the mislabelled frames and now receives JPEG.
-            const frame = await this.simctl.screenshot(this.udid, 'jpeg')
+            const display = this.display?.()
+            // On a multi-panel device, wait until the active panel is known rather than invoking
+            // `simctl io screenshot` without `--display`.
+            if (this.display && display === undefined) return
+            const frame = display === undefined
+              ? await this.simctl.screenshot(this.udid, 'jpeg')
+              : await this.simctl.screenshot(this.udid, 'jpeg', display)
             controller.enqueue({ payload: frame, keyframe: false })
           } catch (err) {
             // An errored stream is never cancelled, so the interval would outlive it and keep taking
