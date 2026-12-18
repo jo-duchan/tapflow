@@ -56,6 +56,7 @@ const CAPTURE_YAML_MAX = 256 * 1024
 
 /** The first row a Verify shows its watchers: the reset it starts with. */
 const VERIFY_RESET_LABEL = 'Verify: reset the device'
+const CAPTURE_RESET_LABEL = 'Capture: reset the device'
 const VERIFY_NAMES_LABEL = 'Verify: reset the device, to replay the names'
 
 const CAPTURE_KEY_REFUSAL = 'while a capture is open, only keys that type no character are pressed; type text with type_text, so the capture can tell a password from plain text'
@@ -384,6 +385,9 @@ export function registerTools(server: McpServer, client: TapflowClient, options:
   /** The device a Verify is resetting and replaying on, which can be another than the capture's (same platform). Held by
    *  the tools rather than the recorder: a recorder replaced mid-Verify would carry no trace of it (CodeRabbit, #1248). */
   let verifyingOn: string | undefined
+  /** The device a capture is being opened on with `reset`, until its reset answers. Like `verifyingOn`, it keeps a Verify
+   *  or a second reset from running on a device that is being reset under it (the reset can take minutes). */
+  let resettingOn: string | undefined
   /** Boots connect_device sent to start a running device's screen, until they answer (#1402). */
   const startingScreen = new Map<string, Promise<unknown>>()
   // Listened to from the first capture on: a server nobody captures with pays nothing per message.
@@ -565,9 +569,17 @@ export function registerTools(server: McpServer, client: TapflowClient, options:
       inputSchema: {
         sessionId: z.string().describe('Session ID from list_devices'),
         capture: z.boolean().optional().describe('true records your actions for a flow; false ends the capture'),
+        reset: z.boolean().optional().describe('With capture: true and buildId, first reset the device as capture_flow\'s Verify will. ' +
+          'Only for a flow the person asked for: on iOS it clears every app\'s keychain and permission grants, other people\'s too'),
+        buildId: z.number().int().optional().describe('The build whose app reset reinstalls (list_builds)'),
       },
     },
-    async ({ sessionId, capture: open }) => {
+    async ({ sessionId, capture: open, reset, buildId }) => {
+      if (reset !== undefined || buildId !== undefined) {
+        if (open !== true || reset !== true || buildId === undefined) {
+          return err('connect_device: reset needs capture: true and buildId, and buildId is only for reset')
+        }
+      }
       try {
         const { watchUrl, streaming } = await client.connectDevice(sessionId)
         // Before the capture's observation and chrome below: a boot clears the chrome and re-arms observation. Not on a
@@ -586,6 +598,32 @@ export function registerTools(server: McpServer, client: TapflowClient, options:
           // beside it (CodeRabbit, #1248).
           if (verifyingOn !== undefined) {
             return err(`connect_device: a capture is being verified on ${verifyingOn} — wait for capture_flow to answer, then open a new one`)
+          }
+          if (resettingOn !== undefined) return err(`connect_device: ${resettingOn} is being reset for a capture — wait for that call to answer`)
+          // The reset runs before the capture before this one is dropped: a refused reset leaves it open and armed, rather
+          // than its device armed with no recorder, whose watchers would go on being told a capture is open (#1400).
+          let resetReport: { done: string[] } | undefined
+          if (reset) {
+            resettingOn = sessionId
+            try {
+              const build = await client.lookupBuild(buildId!)
+              if (build.kind !== 'found' || !build.bundleId) {
+                return err(`connect_device: cannot reset the app of build ${buildId} (${build.kind === 'unknown' ? build.reason : build.kind === 'not-found' ? 'build not found' : 'no bundle id'}), so no capture was opened`)
+              }
+              // A boot connect_device sent to start this device's screen would abandon a reset sent under it.
+              await startingScreen.get(sessionId)?.catch(() => undefined)
+              client.activity(sessionId, CAPTURE_RESET_LABEL)
+              const done = await client.runReset(sessionId, [build.bundleId])
+              // An agent too old to reset as a run does answers nothing: a capture opened anyway would keep the keychain and
+              // grants this reset is for, which its Verify then clears.
+              if (!done) return err('connect_device: this device\'s agent cannot reset it as a run does, so no capture was opened — update the tapflow agent, or open the capture without reset')
+              if (done.failed.length) return err(`connect_device: the device's reset failed for ${done.failed.join(', ')}, so no capture was opened — try again, or reboot the device`)
+              resetReport = { done: done.done }
+            } catch (e) {
+              return err(`connect_device: the device's reset failed (${(e as Error).message}), so no capture was opened`)
+            } finally {
+              resettingOn = undefined
+            }
           }
           // A new capture drops the one before, whatever device it was on: it holds what was typed. On another device its
           // observation is turned off too, or that device's watchers would go on being told a capture is open there
@@ -610,7 +648,7 @@ export function registerTools(server: McpServer, client: TapflowClient, options:
           const note = observing
             ? 'Touches by coordinates are named by what they hit; on iOS, only in an app started after this (launch_app with arguments, or a fresh install).'
             : `This device's touches cannot be observed${why ? ` (${why})` : ' (an older relay or agent)'}: a tap by coordinates is named by the tree you read before it, or kept as a point.`
-          return ok(JSON.stringify({ connected: true, sessionId, watchUrl, ...watch, capture: { open: true, observing, note } }))
+          return ok(JSON.stringify({ connected: true, sessionId, watchUrl, ...watch, capture: { open: true, observing, note, ...(resetReport ? { reset: resetReport } : {}) } }))
         }
         // `capture: false` ends the open capture: what it held (typed text included) goes, and run_flow types again — an
         // edited flow is replayed this way (CodeRabbit, #1258). Never while a Verify of it runs.
@@ -932,6 +970,7 @@ export function registerTools(server: McpServer, client: TapflowClient, options:
       if (!c) return err('capture_flow: no capture is open — connect_device with capture: true, then use the device')
       // The recorder's own flag is enough: `connect_device` refuses to replace it while `verifyingOn` is set.
       if (c.verifying) return err('capture_flow: a Verify of this capture is already running')
+      if (resettingOn !== undefined) return err(`capture_flow: ${resettingOn} is being reset for a new capture — wait for that connect_device to answer`)
       // Taken before the first await, and given back on every way out: a second call in between would reset and replay
       // beside this one (CodeRabbit, #1248). Nothing the agent does meanwhile is recorded, nor anything the Verify sends.
       c.verifying = true

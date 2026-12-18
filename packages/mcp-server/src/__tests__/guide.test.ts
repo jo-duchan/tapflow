@@ -55,7 +55,10 @@ describe('agent guide', () => {
     // tool's description to when to call it, since the server instructions already say what the guide covers.
     // 17,357 in UTF-8 bytes once counted as bytes (#1488 review): every count above was UTF-16 units, 10 short of the
     // bytes then. Cut to 17,327 by leaving `get_testing_guide`'s description to when to call it.
-    expect(listBytes + Buffer.byteLength(INSTRUCTIONS, 'utf8')).toBeLessThanOrEqual(17_350)
+    // 17,725 when connect_device took `reset` and `buildId` (#1095): a capture that opens on the reset its Verify replays
+    // from, so a permission or keychain sign-in the agent walked past is in the flow. Raised rather than squeezed, by the
+    // maintainer's call: 398 bytes, most of them the warning that the reset clears every app's keychain on iOS.
+    expect(listBytes + Buffer.byteLength(INSTRUCTIONS, 'utf8')).toBeLessThanOrEqual(17_775)
   })
 
   it('returns the testing guide only when asked, and keeps it bounded', async () => {

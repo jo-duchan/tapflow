@@ -201,6 +201,83 @@ describe('MCP Flow Capture', () => {
     })
   })
 
+  // A capture's Verify starts from the reset a CI run gets; the agent's walk started from whatever the device held, so on
+  // iOS a granted permission or a keychain sign-in it walked past was missing from the flow (#1095 migration trial).
+  describe('opening a capture on a reset device', () => {
+    const OPEN = { sessionId: 's1', capture: true, reset: true, buildId: 7 }
+
+    it('resets the build\'s app as Verify does, then opens and arms the capture', async () => {
+      const h = harness()
+      const { res, body } = await h.json('connect_device', OPEN)
+      expect(res.isError).toBeFalsy()
+      expect(body['capture']).toMatchObject({ open: true, reset: { done: ['app-reinstall'] } })
+      expect(h.client.lookupBuild).toHaveBeenCalledWith(7)
+      expect(h.client.runReset).toHaveBeenCalledWith('s1', ['com.app'])
+      // The build is looked up first, and the capture is armed only on the reset device.
+      const order = (m: { mock: { invocationCallOrder: number[] } }) => m.mock.invocationCallOrder[0]!
+      expect(order(h.client.lookupBuild)).toBeLessThan(order(h.client.runReset))
+      expect(order(h.client.runReset)).toBeLessThan(order(h.client.observe))
+      expect(h.client.activity).toHaveBeenCalledWith('s1', 'Capture: reset the device')
+      expect((await h.call('list_captured_steps')).isError).toBeFalsy()
+    })
+
+    it('refuses reset or buildId out of their pair, and resets nothing', async () => {
+      const h = harness()
+      for (const args of [{ sessionId: 's1', capture: true, reset: true }, { sessionId: 's1', capture: true, buildId: 7 },
+        { sessionId: 's1', reset: true, buildId: 7 }, { sessionId: 's1', capture: false, reset: true, buildId: 7 }]) {
+        expect((await h.call('connect_device', args)).isError).toBe(true)
+      }
+      expect(h.client.runReset).not.toHaveBeenCalled()
+      // The same harness resets for the pair: the refusals above are not a reset that never runs.
+      expect((await h.call('connect_device', OPEN)).isError).toBeFalsy()
+      expect(h.client.runReset).toHaveBeenCalledTimes(1)
+    })
+
+    it('refuses a build it cannot reset, and an agent that cannot reset as a run does', async () => {
+      const h = harness()
+      h.client.lookupBuild.mockResolvedValueOnce({ kind: 'not-found' } as never)
+      expect((await h.call('connect_device', OPEN)).content[0]!.text).toContain('build not found')
+      expect(h.client.runReset).not.toHaveBeenCalled()
+      h.client.runReset.mockResolvedValueOnce(undefined as never)
+      const old = await h.call('connect_device', OPEN)
+      expect(old.isError).toBe(true)
+      expect(old.content[0]!.text).toContain('cannot reset it as a run does')
+      expect((await h.call('list_captured_steps')).isError).toBe(true)
+    })
+
+    it('keeps the capture already open, armed, when the reset fails or throws', async () => {
+      const h = harness()
+      await h.call('connect_device', { sessionId: 's1', capture: true })
+      await h.call('tap', { sessionId: 's1', element: { id: 'login' } })
+      const listed = async () => ((await h.json('list_captured_steps')).body as unknown as Listed).steps.length
+      expect(await listed()).toBe(1)
+      h.client.runReset.mockResolvedValueOnce({ done: [], failed: ['keychain'] } as never)
+      expect((await h.call('connect_device', OPEN)).content[0]!.text).toContain('failed for keychain')
+      h.client.runReset.mockRejectedValueOnce(new Error('agent gone'))
+      expect((await h.call('connect_device', OPEN)).content[0]!.text).toContain('agent gone')
+      expect(await listed()).toBe(1)
+      expect(h.client.observe).not.toHaveBeenCalledWith('s1', false)
+      // A reset that goes through then drops it, as any new capture does.
+      expect((await h.call('connect_device', OPEN)).isError).toBeFalsy()
+      expect(await listed()).toBe(0)
+    })
+
+    it('refuses a Verify, and another reset, while a reset for a capture runs', async () => {
+      const h = harness()
+      await h.call('connect_device', { sessionId: 's1', capture: true })
+      await h.call('tap', { sessionId: 's1', element: { id: 'login' } })
+      let finish: (r: { done: string[]; failed: string[] }) => void = () => {}
+      h.client.runReset.mockImplementationOnce(() => new Promise((r) => { finish = r as typeof finish }) as never)
+      const opening = h.call('connect_device', OPEN)
+      await new Promise((r) => setTimeout(r, 0))
+      expect((await h.call('capture_flow', { sessionId: 's1', name: 'x' })).content[0]!.text).toContain('being reset')
+      expect((await h.call('connect_device', OPEN)).content[0]!.text).toContain('being reset')
+      finish({ done: ['app-reinstall'], failed: [] })
+      expect((await opening).isError).toBeFalsy()
+      expect(h.client.runReset).toHaveBeenCalledTimes(1)
+    })
+  })
+
   // L6a E2E: a real agent was offered a dozen expectations per step, all but one on screen before the step.
   it('offers only expectations the step brought, by their own numbers, and counts the rest', async () => {
     const h = harness()
