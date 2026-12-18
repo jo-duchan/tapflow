@@ -1,9 +1,10 @@
 import net from 'node:net'
-import { basename } from 'node:path'
 import { expect } from 'vitest'
 
 /**
- * A test relay binds 127.0.0.1 only (`listenHost: '127.0.0.1'`), or a test run fails here.
+ * A relay started inside a test worker binds 127.0.0.1 only (`listenHost: '127.0.0.1'`), or the test fails here.
+ * A relay a test spawns as a child process is out of reach: `packages/cli/src/__tests__/smoke.test.ts` starts
+ * `tapflow relay start` that way, dual-stack, and only reads its stdout.
  *
  * On macOS another local process can bind 127.0.0.1 on a port the relay holds dual-stack, and one bound to `::`
  * takes the `::1` that `localhost` tries first. Either takes the test's connections, which shows up as a stray 404
@@ -22,7 +23,10 @@ import { expect } from 'vitest'
  */
 
 const RELAY_FRAME = /[\\/]relay[\\/](?:src|dist)[\\/]RelayServer\.(?:ts|js)\b/
-const EXEMPT = { file: 'relayListenHost.test.ts', test: 'is dual-stack by default' }
+const EXEMPT = {
+  file: /[\\/]relay[\\/]src[\\/]__tests__[\\/]relayListenHost\.test\.ts$/,
+  test: 'the address a relay listens on > is dual-stack by default, so LAN agents reach it over IPv4 and IPv6',
+}
 
 /** The host a `listen` call binds, or `undefined` for every interface. */
 export function listenHost(args: unknown[]): string | undefined {
@@ -41,7 +45,7 @@ export function refusal(stack: string, args: unknown[], testPath: string | undef
   if (!RELAY_FRAME.test(stack)) return null
   const host = listenHost(args)
   if (host === '127.0.0.1') return null
-  if (testPath && basename(testPath) === EXEMPT.file && testName?.includes(EXEMPT.test)) return null
+  if (testPath && EXEMPT.file.test(testPath) && testName === EXEMPT.test) return null
   return `A test started a RelayServer bound to ${host ?? 'every interface'}. Pass \`listenHost: '127.0.0.1'\` and dial `
     + `127.0.0.1, not localhost: on macOS another local server can take its connections (packages/relay/AGENTS.md, #1395).`
 }

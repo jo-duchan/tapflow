@@ -463,7 +463,8 @@ JWT 시크릿은 `getJwtSecret()`으로 **처음 쓸 때** 만든다. `RelayServ
   404s and `not found` bodies in rolesMatrix and teamAccounts on a Mac running other local servers. Only the relay and
   the test both on 127.0.0.1 makes the other bind fail (`relayListenHost.test.ts`).
   Both halves are checked: `vitest.relayLoopback.ts` (root, a setup file every package gets through
-  `vitest.shared.ts`) refuses a test relay that would bind anything else, at the bind itself, and
+  `vitest.shared.ts`) refuses a relay started in a test worker that would bind anything else, at the bind itself
+  (a relay a test spawns as a child process, as cli's `smoke.test.ts` does, is out of its reach), and
   `scripts/__tests__/testRelayDialsLoopback.test.mjs` refuses a `localhost` dial written at a call site. The
   second is spelling only. Not caught on CI otherwise: a runner has no other server on the port, so it stays green.
 
