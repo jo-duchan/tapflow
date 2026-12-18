@@ -96,7 +96,9 @@ export class AgentCaptureRecorder implements AgentCapture {
   /**
    * What to ask the device's reach of before a point tap (#1485): the element the latest tree puts under the point, and
    * that read. None when no tree was read since the last action, as `agentSteps` would then have no tree to match the
-   * step against and would drop the answer.
+   * step against and would drop the answer. After a `run_flow` block, timed at its start, the latest read may be one its
+   * engine made before its last touch; `agentSteps` matches against that same read, and an answer from a changed screen
+   * can only turn a name into a point (`target` never names on the device's word), so it is asked as is.
    */
   reachQuestion(point: [number, number]): { tree: TreeRead; element: UIElement } | undefined {
     const tree = this.trees.at(-1)
