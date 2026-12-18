@@ -412,7 +412,7 @@ tapflow flow import --from maestro .maestro/
 | `--env <KEY=VALUE>` | — | Value for `${KEY}` in the source flows. Repeat for more than one. A flow's own `env` wins over it, as in Maestro. |
 | `--overwrite` | — | Replace the flow files and reports that an earlier import of the same flows wrote. Without it, if an output already exists, the import stops before writing anything. With `--agent`, its own reports and outputs that would not change are written again without it, and a finished flow that would land on another file is reported rather than stopping the import. `--overwrite` also runs the agent again on every flow or test file, including those already converted. A file you wrote yourself is never replaced. See the warning below. |
 | `--agent <command>` | — | Your AI agent CLI, such as `'claude -p'`, run once per flow or test file left to finish. It needs the tapflow MCP server configured. The request goes to its standard input. If the command contains `{request}`, that is replaced with the request file's path instead. macOS and Linux only. |
-| `--device <name>`, `--build <id>` | — | With `--agent`, required: the device every test is captured and replayed on, and the build to install. |
+| `--device <name>`, `--build <id>` | — | With `--agent`, required: the device every test is captured and replayed on, and the build to install. Each replay resets the device first, since `flow import` does not take `--no-reset`. See [Device reset](#flow-run-reset). |
 | `--relay <url>`, `--token <token>` | as `flow run` | With `--agent`, the relay the replays and the device wait use. |
 | `--agent-timeout <minutes>` | `20` | With `--agent`, how long one agent run may take before it is stopped. |
 | `--limit <n>` | — | With `--agent`, run the agent on at most this many flows or test files. Run again to go on; finished ones are skipped. |
@@ -429,8 +429,9 @@ With `--overwrite`, a flow that now has a gap (a command that could not be conve
 | Exit code | Meaning |
 |-----------|---------|
 | `0` | Every flow converted |
-| `1` | At least one flow has a gap. Its report and the output say which commands. |
-| `2` | Usage error, a missing input, an output that already exists without `--overwrite`, a flow or report the import did not write, two outputs on one path, an output on a source file, or a write that failed. A failed write leaves the files written before it. |
+| `1` | At least one flow has a gap. Its report and the output say which commands. With `--agent`: at least one flow or test file is not finished (a replay failed, an agent timed out, a flow was not kept, or `--limit` left it out), or you answered no when asked to start. |
+| `2` | Usage error, a missing input, an output that already exists without `--overwrite`, a flow or report the import did not write, two outputs on one path, an output on a source file, or a write that failed. A failed write leaves the files written before it. With `--agent`, also no `--yes` when there is no terminal to ask in, and an agent command that fails to start. |
+| `130` | An `--agent` run was interrupted (Ctrl-C, SIGTERM, or the terminal closed). |
 
 ## `tapflow token set`
 

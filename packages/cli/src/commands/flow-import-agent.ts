@@ -44,6 +44,10 @@ const KILL_GRACE_MS = 5_000
 /** How long the gate waits for the agent's session to let go of the device, and how often it asks. */
 const DEVICE_FREE_TIMEOUT_MS = 120_000
 const DEVICE_POLL_MS = 2_000
+/** How long one device check waits for the relay to complete the WebSocket upgrade. */
+const RELAY_HANDSHAKE_MS = 10_000
+/** The longest `--agent-timeout` a timer can hold: setTimeout fires at once past 2^31-1 ms. */
+const MAX_AGENT_TIMEOUT_MINUTES = Math.floor(2_147_483_647 / 60_000)
 /** The relay `flow run` reaches by default, which the gate it spawns reaches too. */
 const DEFAULT_RELAY = 'ws://localhost:4000'
 
@@ -141,12 +145,18 @@ export function defaultAgentDeps(): AgentDeps {
 
 /** Whether the device is held, asked of the relay `flow run` reaches (`--relay`, else its default). A WebSocket to that
  *  relay, nothing else. */
-export async function relayDeviceState(device: string, relay: string | undefined, token: string | undefined): Promise<DeviceState> {
+export async function relayDeviceState(
+  device: string, relay: string | undefined, token: string | undefined, handshakeTimeoutMs = RELAY_HANDSHAKE_MS,
+): Promise<DeviceState> {
   let client: RelayClient | undefined
   const relayUrl = relay ?? DEFAULT_RELAY
   try {
     client = new RelayClient(relayUrl, token ?? resolveToken({ relayUrl, warn: () => {} }))
-    await client.connect()
+    try {
+      await client.connect({ handshakeTimeoutMs })
+    } catch (e) {
+      return { error: `cannot ask the relay at ${relayUrl} whether "${device}" is free: ${formatError(e)}` }
+    }
     const matches = (await client.listDevices()).flatMap((s) => s.devices).filter((d) => d.name === device)
     if (matches.length === 0) return { error: `device "${device}" not found on the relay` }
     return matches.some((d) => d.busy) ? 'busy' : 'free'
@@ -225,6 +235,7 @@ export function agentUsage(opts: FlowImportOptions, platform: NodeJS.Platform): 
   if (!/^\d+$/.test(build)) return `--build takes a build id, a number (got ${JSON.stringify(build)})`
   const minutes = opts.agentTimeout === undefined ? DEFAULT_AGENT_TIMEOUT_MINUTES : Number(opts.agentTimeout)
   if (!Number.isFinite(minutes) || minutes <= 0) return '--agent-timeout takes a number of minutes above 0'
+  if (minutes > MAX_AGENT_TIMEOUT_MINUTES) return `--agent-timeout takes at most ${MAX_AGENT_TIMEOUT_MINUTES} minutes`
   const limit = opts.limit === undefined ? undefined : Number(opts.limit)
   if (limit !== undefined && (!Number.isInteger(limit) || limit < 1)) return '--limit takes a whole number of units, 1 or more'
   const relay = typeof opts.relay === 'string' && opts.relay !== '' ? opts.relay : undefined
@@ -338,14 +349,26 @@ export function buildRequest(unit: AgentUnit, settings: AgentSettings, paths: Un
 }
 
 const RESULT = z.object({
-  converted: z.array(z.object({ test: z.string() }).loose()),
+  converted: z.array(z.object({ test: z.string(), flow: z.string() }).loose()),
   notCarriedOver: z.array(z.object({ test: z.string(), reason: z.string() }).loose()),
   blocked: z.array(z.object({ test: z.string(), reason: z.string() }).loose()),
 }).loose()
 type AgentResult = z.infer<typeof RESULT>
 
 /** What tapflow adds to the result file once it has gated the unit; resume reads it, never the agent's own claims. */
-const STATE = z.object({ tapflow: z.object({ sourceHash: z.string(), done: z.boolean(), flows: z.array(z.string()) }) })
+const STATE = z.object({ tapflow: z.object({
+  sourceHash: z.string(), done: z.boolean(), flows: z.array(z.string()),
+  /** sha256 of each flow file as tapflow placed it, by its path: one that still matches was not edited since. */
+  placed: z.record(z.string(), z.string()).optional(),
+}) })
+
+/** What earlier runs of a unit placed, read before its result file is removed for the new run. */
+function placedBefore(file: string): Record<string, string> {
+  const state = STATE.safeParse(readJson(file))
+  return state.success ? { ...(state.data.tapflow.placed ?? {}) } : {}
+}
+
+const sha256 = (text: string): string => createHash('sha256').update(text).digest('hex')
 
 function readJson(file: string): unknown {
   try {
@@ -356,7 +379,7 @@ function readJson(file: string): unknown {
 }
 
 type FlowOutcome =
-  | { kind: 'converted'; file: string }
+  | { kind: 'converted'; file: string; name: string; fingerprint: string }
   | { kind: 'failed'; file: string; step: string }
   | { kind: 'gate-not-run'; file: string; why: string }
   | { kind: 'needs-secret'; file: string; names: string[] }
@@ -367,6 +390,8 @@ interface UnitOutcome {
   timedOut: boolean
   result: AgentResult | undefined
   flows: FlowOutcome[]
+  /** Flows the agent reported that were not replayed and placed under that name. */
+  missing: number
   complete: boolean
   minutes: number
 }
@@ -419,6 +444,7 @@ export async function runAgentUnits(units: AgentUnit[], ctx: AgentContext, parti
   }
 
   let interrupted = false
+  // The agent's group, or the gate replaying a flow: whichever is running is what an interrupt stops.
   let stopRunning: (() => void) | undefined
   const stopListening = deps.onInterrupt(() => {
     interrupted = true
@@ -431,6 +457,7 @@ export async function runAgentUnits(units: AgentUnit[], ctx: AgentContext, parti
       console.log(`\n${BOLD}[${i + 1}/${toRun.length}] ${unit.id}${R}`)
       const started = deps.now()
       const paths = unitPaths(ctx.cwd, unit.id)
+      const placed = placedBefore(paths.result)
       fs.mkdirSync(path.dirname(paths.request), { recursive: true })
       // A unit run again starts clean: what an earlier run staged, and its result, describe a run that is over.
       fs.rmSync(paths.staging, { recursive: true, force: true })
@@ -442,24 +469,36 @@ export async function runAgentUnits(units: AgentUnit[], ctx: AgentContext, parti
 
       const run = await runAgent(ctx, paths, request, deps, (stop) => { stopRunning = stop })
       stopRunning = undefined
+      // What earlier runs placed is kept on every way out: the agent may have written that key itself in the meantime.
+      const unfinished = () => fs.writeFileSync(paths.result, `${JSON.stringify({ tapflow: { sourceHash: unit.hash, done: false, flows: [], placed } }, null, 2)}\n`)
       if ('error' in run) {
+        unfinished()
         console.error(`✗ the agent command did not start: ${run.error}`)
         return EXIT_USAGE
       }
-      if (interrupted) break
+      if (interrupted) {
+        unfinished()
+        break
+      }
 
       const raw = readJson(paths.result)
       const parsed = RESULT.safeParse(raw)
       const result = parsed.success ? parsed.data : undefined
-      const flows = await gateUnit(unit, ctx, paths, deps, () => interrupted)
-      const converted = flows.filter((f) => f.kind === 'converted')
-      const complete = !run.timedOut && result !== undefined && converted.length > 0 && converted.length === flows.length &&
-        result.converted.length <= converted.length && result.notCarriedOver.length === 0 && result.blocked.length === 0
+      const flows = await gateUnit(unit, ctx, paths, deps, () => interrupted, placed, (stop) => { stopRunning = stop })
+      stopRunning = undefined
+      const converted = flows.flatMap((f) => (f.kind === 'converted' ? [f] : []))
+      for (const f of converted) placed[f.file] = f.fingerprint
+      // Every flow the agent reported has to be one tapflow replayed and placed under that name: another flow passing
+      // in its stead says nothing about the test it was reported for.
+      const kept = new Set(converted.map((f) => f.name))
+      const missing = result?.converted.filter((c) => !kept.has(path.basename(c.flow))).length ?? 0
+      const complete = !run.timedOut && result !== undefined && result.converted.length > 0 && missing === 0 &&
+        converted.length === flows.length && result.notCarriedOver.length === 0 && result.blocked.length === 0
       // Always tapflow's own state, over anything the agent wrote under that key: resume trusts only this.
-      const state = { sourceHash: unit.hash, done: complete, flows: converted.map((f) => f.file) }
-      const kept = typeof raw === 'object' && raw !== null && !Array.isArray(raw) ? raw : {}
-      fs.writeFileSync(paths.result, `${JSON.stringify({ ...kept, tapflow: state }, null, 2)}\n`)
-      const outcome: UnitOutcome = { unit, timedOut: run.timedOut, result, flows, complete, minutes: (deps.now() - started) / 60_000 }
+      const state = { sourceHash: unit.hash, done: complete, flows: converted.map((f) => f.file), placed }
+      const agentWrote = typeof raw === 'object' && raw !== null && !Array.isArray(raw) ? raw : {}
+      fs.writeFileSync(paths.result, `${JSON.stringify({ ...agentWrote, tapflow: state }, null, 2)}\n`)
+      const outcome: UnitOutcome = { unit, timedOut: run.timedOut, result, flows, missing, complete, minutes: (deps.now() - started) / 60_000 }
       outcomes.push(outcome)
       printUnit(outcome, ctx)
     }
@@ -478,9 +517,13 @@ function isDone(unit: AgentUnit, ctx: AgentContext): boolean {
   return done && hash === unit.hash && flows.length > 0 && flows.every((f) => importedFrom(path.resolve(ctx.cwd, f), unit.source))
 }
 
-function killGroup(deps: AgentDeps, pid: number, signal: NodeJS.Signals): void {
+function killGroup(deps: AgentDeps, pid: number, sig: NodeJS.Signals): void {
+  signal(deps, -pid, sig)
+}
+
+function signal(deps: AgentDeps, pid: number, sig: NodeJS.Signals): void {
   try {
-    deps.kill(-pid, signal)
+    deps.kill(pid, sig)
   } catch {
     // Already gone.
   }
@@ -541,7 +584,10 @@ async function runAgent(
 }
 
 /** Every flow the agent left in the staging directory, replayed by `flow run` and moved into --out if it passes. */
-async function gateUnit(unit: AgentUnit, ctx: AgentContext, paths: UnitPaths, deps: AgentDeps, interrupted: () => boolean): Promise<FlowOutcome[]> {
+async function gateUnit(
+  unit: AgentUnit, ctx: AgentContext, paths: UnitPaths, deps: AgentDeps, interrupted: () => boolean,
+  placed: Readonly<Record<string, string>>, onGate: (stop: () => void) => void,
+): Promise<FlowOutcome[]> {
   let names: string[]
   try {
     names = fs.readdirSync(paths.staging).filter((n) => /\.ya?ml$/i.test(n) && !/\.failed\.ya?ml$/i.test(n)).sort()
@@ -584,12 +630,17 @@ async function gateUnit(unit: AgentUnit, ctx: AgentContext, paths: UnitPaths, de
       outcomes.push({ kind: 'gate-not-run', file: shown, why: deviceProblem })
       continue
     }
-    const gate = await runGate(file, secrets, ctx, paths, deps)
+    // Checked again here: the wait may have ended because the device came free just as an interrupt arrived.
+    if (interrupted()) {
+      outcomes.push({ kind: 'gate-not-run', file: shown, why: 'interrupted' })
+      continue
+    }
+    const gate = await runGate(file, secrets, ctx, paths, deps, onGate)
     if (!watchShown && gate.watch !== undefined) {
       watchShown = true
       console.log(`${DIM}${gate.watch}${R}`)
     }
-    if (gate.code === 0) outcomes.push(place(file, name, text, unit, ctx))
+    if (gate.code === 0) outcomes.push(place(file, name, text, unit, ctx, placed))
     else if (gate.code === 1) outcomes.push({ kind: 'failed', file: markFailed(file, ctx), step: gate.failure ?? 'the replay failed' })
     else outcomes.push({ kind: 'gate-not-run', file: shown, why: gate.failure ?? `flow run exited ${String(gate.code)}` })
   }
@@ -609,6 +660,7 @@ async function waitForDevice(ctx: Pick<AgentSettings, 'device' | 'relay' | 'toke
   // periodic: cli-import-device-wait
   for (;;) {
     const state = await deps.deviceState(device, ctx.relay, ctx.token)
+    if (interrupted()) return 'interrupted'
     if (state === 'free') return undefined
     if (state !== 'busy') return state.error
     if (interrupted()) return 'interrupted'
@@ -618,7 +670,7 @@ async function waitForDevice(ctx: Pick<AgentSettings, 'device' | 'relay' | 'toke
 }
 
 async function runGate(
-  file: string, secrets: string[], ctx: AgentContext, paths: UnitPaths, deps: AgentDeps,
+  file: string, secrets: string[], ctx: AgentContext, paths: UnitPaths, deps: AgentDeps, onStart: (stop: () => void) => void,
 ): Promise<{ code: number | null; failure?: string; watch?: string }> {
   // Reset and install stay at their defaults, so the flow starts as CI will start it. No record: a migration's
   // replays are not runs a team wants in its history.
@@ -635,10 +687,20 @@ async function runGate(
   let stderr = ''
   child.stdout?.on('data', (d: Buffer) => { stdout += d.toString() })
   child.stderr?.on('data', (d: Buffer) => { stderr += d.toString() })
+  // A replay keeps driving the device until it is told to stop: SIGTERM lets `flow run` let go of its session, and
+  // SIGKILL follows if it has not exited after the grace.
+  let killTimer: unknown
+  const pid = child.pid
+  onStart(() => {
+    if (pid === undefined || killTimer !== undefined) return
+    signal(deps, pid, 'SIGTERM')
+    killTimer = deps.setTimer(() => signal(deps, pid, 'SIGKILL'), KILL_GRACE_MS)
+  })
   const code = await new Promise<number | null>((resolve) => {
     child.once('error', () => resolve(null))
     child.once('close', (c) => resolve(c))
   })
+  if (killTimer !== undefined) deps.clearTimer(killTimer)
   fs.appendFileSync(paths.gateLog, `$ tapflow flow run ${ctx.display(file)}\n${stdout}${stderr}exit ${String(code)}\n\n`)
   const failure = stderr.split('\n').map((l) => l.trim()).find((l) => l !== '')
   const watch = stdout.split('\n').find((l) => l.startsWith('watch '))
@@ -653,25 +715,30 @@ function markFailed(file: string, ctx: AgentContext): string {
 }
 
 /** Into --out with tapflow's header, under the rules a plain import follows: never over a flow it did not write. */
-function place(file: string, name: string, text: string, unit: AgentUnit, ctx: AgentContext): FlowOutcome {
+function place(file: string, name: string, text: string, unit: AgentUnit, ctx: AgentContext, placed: Readonly<Record<string, string>>): FlowOutcome {
   const dest = path.join(unit.outDir, name)
   const shown = ctx.display(file)
   if (!within(ctx.cwd, dest) || !insideReally(ctx.cwd, dest)) return { kind: 'exists', file: shown, dest: `${ctx.display(dest)} (outside the working directory through a link)` }
   const ours = fs.existsSync(dest) && importedFrom(dest, unit.source)
-  // A flow an earlier `--agent` run finished from this source is replaced by the one that has just passed the gate in
-  // its place; without that, a unit run again could never complete. A converted or hand-edited one still needs --overwrite.
-  const finished = ours && firstLine(dest) === finishedHeader(unit.source)
-  if (fs.existsSync(dest) && !(ours && (ctx.overwrite || finished))) {
-    return { kind: 'exists', file: shown, dest: `${ctx.display(dest)} (${ours ? 'from an earlier import; --overwrite replaces it' : 'not written by an import of this source'})` }
+  // A flow an earlier `--agent` run placed, and nobody has edited since, is replaced by the one that has just passed the
+  // gate in its place; without that, a unit run again could never complete. One edited since, or converted rather than
+  // finished, still needs --overwrite.
+  const untouched = ours && firstLine(dest) === finishedHeader(unit.source) && placed[ctx.display(dest)] === sha256(fs.readFileSync(dest, 'utf-8'))
+  if (fs.existsSync(dest) && !(ours && (ctx.overwrite || untouched))) {
+    const why = !ours ? 'not written by an import of this source'
+      : firstLine(dest) === finishedHeader(unit.source) ? 'edited since an earlier --agent run placed it; --overwrite replaces it'
+      : 'from an earlier import; --overwrite replaces it'
+    return { kind: 'exists', file: shown, dest: `${ctx.display(dest)} (${why})` }
   }
+  const written = `${finishedHeader(unit.source)}\n${text}`
   fs.mkdirSync(path.dirname(dest), { recursive: true })
   try {
-    fs.writeFileSync(dest, `${finishedHeader(unit.source)}\n${text}`, { flag: ours ? 'w' : 'wx' })
+    fs.writeFileSync(dest, written, { flag: ours ? 'w' : 'wx' })
   } catch (e) {
     return { kind: 'exists', file: shown, dest: `${ctx.display(dest)} (${(e as NodeJS.ErrnoException).code ?? (e as Error).message})` }
   }
   fs.rmSync(file)
-  return { kind: 'converted', file: ctx.display(dest) }
+  return { kind: 'converted', file: ctx.display(dest), name, fingerprint: sha256(written) }
 }
 
 function printUnit(o: UnitOutcome, ctx: AgentContext): void {
@@ -686,7 +753,7 @@ function printUnit(o: UnitOutcome, ctx: AgentContext): void {
     ...(count('needs-secret') > 0 ? [`needs-secret ${count('needs-secret')}`] : []),
     ...(count('exists') > 0 ? [`not moved ${count('exists')}`] : []),
     ...(o.result === undefined ? ['agent gave no result'] : []),
-    ...(o.result !== undefined && o.result.converted.length > o.flows.length ? ['no flow written'] : []),
+    ...(o.missing > 0 ? [`no flow written ${o.missing}`] : []),
   ]
   console.log(`${o.complete ? `${GREEN}✓` : `${RED}✗`}${R} ${o.unit.id}: ${parts.join(' / ')} ${DIM}(${o.minutes.toFixed(1)} min)${R}`)
   for (const f of o.flows) {

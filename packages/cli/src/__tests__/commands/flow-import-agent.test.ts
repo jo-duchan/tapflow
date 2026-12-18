@@ -22,7 +22,7 @@ class FakeChild extends EventEmitter {
 interface Spawned { command: string; args: readonly string[]; options: SpawnOptions; child: FakeChild }
 /** What the fake agent does once it has its request: write files, then exit (or hang until it is killed). */
 type AgentScript = (request: string, child: FakeChild) => 'hang' | void
-type GateScript = (file: string, args: readonly string[]) => { code: number; stderr?: string; stdout?: string }
+type GateScript = (file: string, args: readonly string[], child: FakeChild) => { code: number; stderr?: string; stdout?: string } | 'hang'
 
 let dir: string
 let logs: string[]
@@ -82,7 +82,9 @@ beforeEach(() => {
       const child = new FakeChild(++pid)
       spawned.push({ command, args, options, child })
       if (command === NODE) {
-        const r = gate(args[3]!, args)
+        const r = gate(args[3]!, args, child)
+        // A replay that keeps going until it is signalled.
+        if (r === 'hang') return child as ChildLike
         setImmediate(() => {
           if (r.stdout) child.stdout.write(r.stdout)
           if (r.stderr) child.stderr.write(r.stderr)
@@ -113,8 +115,10 @@ beforeEach(() => {
     },
     kill: (target, signal) => {
       kills.push({ pid: target, signal })
-      const s = spawned.find((x) => x.child.pid === -target)
+      // A negative pid is an agent's group, a positive one a gate.
+      const s = spawned.find((x) => x.child.pid === Math.abs(target))
       if (s && s.child.listenerCount('exit') > 0) setImmediate(() => s.child.emit('exit', null, signal))
+      if (s && s.child.listenerCount('close') > 0) setImmediate(() => s.child.emit('close', null, signal))
     },
     now: () => (clock += 1000),
     sleep: async () => {},
@@ -192,6 +196,23 @@ describe('flow import --agent: usage', () => {
     agentScripts.push(saves('a', { 'a.yaml': FLOW }))
     expect(await run(['specs'], { from: 'espresso', ...AGENT })).toBe(0)
     expect(agents()).toHaveLength(1)
+  })
+
+  it('refuses an --agent-timeout a timer cannot hold, a repeated --relay or --token, and --env for a code-based source', async () => {
+    write('specs/a.kt', 'class A\n')
+    expect(await run(['specs'], { from: 'espresso', ...AGENT, agentTimeout: 35792 })).toBe(2)
+    expect(output()).toMatch(/--agent-timeout takes at most 35791 minutes/)
+    expect(await run(['specs'], { from: 'espresso', ...AGENT, relay: ['ws://a', 'ws://b'] })).toBe(2)
+    expect(await run(['specs'], { from: 'espresso', ...AGENT, token: ['t1', 't2'] })).toBe(2)
+    expect(output()).toMatch(/flow import takes --relay once/)
+    expect(output()).toMatch(/flow import takes --token once/)
+    expect(await run(['specs'], { from: 'espresso', ...AGENT, env: 'A=1' })).toBe(2)
+    expect(output()).toMatch(/--env applies to --from maestro only/)
+    expect(spawned).toEqual([])
+
+    agentScripts.push(saves('a', { 'a.yaml': FLOW }))
+    expect(await run(['specs'], { from: 'espresso', ...AGENT, agentTimeout: 35791 })).toBe(0)
+    expect(timers.length + kills.length).toBeGreaterThan(0)
   })
 
   it('refuses a directory with no test files of the format', async () => {
@@ -454,6 +475,63 @@ describe('flow import --agent: a unit', () => {
     expect(output()).not.toMatch(/hunter2/)
   })
 
+  it('counts a unit complete only when every flow the agent reported was replayed and placed under its name', async () => {
+    write('specs/login.kt', 'class Login\n')
+    agentScripts.push(saves('login', { 'login-a.yaml': FLOW, 'login-c.yaml': FLOW }, RESULT(['login-a.yaml', 'login-b.yaml'])))
+    expect(await run(['specs'], { from: 'espresso', ...AGENT })).toBe(1)
+    expect(gates()).toHaveLength(2)
+    expect(output()).toMatch(/login: converted 2 .* no flow written 1/)
+    expect(JSON.parse(read('.tapflow/import/login.agent.json'))).toMatchObject({ tapflow: { done: false } })
+    // A result whose converted tests name no flow is not a result.
+    agentScripts.push(saves('login', { 'login.yaml': FLOW }, JSON.stringify({ converted: [{ test: 'x' }], notCarriedOver: [], blocked: [] })))
+    expect(await run(['specs'], { from: 'espresso', ...AGENT })).toBe(1)
+    expect(output()).toMatch(/agent gave no result/)
+  })
+
+  it('stops a replay that is running when interrupted, and spawns no further gate', async () => {
+    write('specs/a.kt', 'class A\n')
+    agentScripts.push(saves('a', { 'a-one.yaml': FLOW, 'a-two.yaml': FLOW }))
+    gate = () => { setImmediate(() => interrupt?.()); return 'hang' }
+    const kill = deps.kill!
+    // `flow run` ignores the SIGTERM here, so only the SIGKILL after the grace ends it.
+    deps.kill = (pid, signal) => { if (signal === 'SIGKILL') kill(pid, signal); else kills.push({ pid, signal }) }
+    const setTimer = deps.setTimer!
+    deps.setTimer = (fn, ms) => { const t = setTimer(fn, ms); if (ms !== TIMEOUT_MS) setImmediate(fn); return t }
+    expect(await run(['specs'], { from: 'espresso', ...AGENT })).toBe(130)
+    expect(gates()).toHaveLength(1)
+    const gatePid = gates()[0]!.child.pid
+    expect(kills).toContainEqual({ pid: gatePid, signal: 'SIGTERM' })
+    expect(kills).toContainEqual({ pid: gatePid, signal: 'SIGKILL' })
+    expect(output()).toMatch(/a-two\.yaml \S*interrupted/)
+  })
+
+  it('spawns no gate when an interrupt arrives while the device wait reads the device as free', async () => {
+    write('m/login.yaml', GAPPED)
+    agentScripts.push(saves('login', { 'login.yaml': FLOW }))
+    deps.deviceState = async () => { interrupt?.(); return 'free' }
+    expect(await run(['m'], { from: 'maestro', ...AGENT })).toBe(130)
+    expect(gates()).toEqual([])
+    expect(agents()).toHaveLength(1)
+  })
+
+  it('never replaces a finished flow edited since it was placed, until --overwrite', async () => {
+    write('m/login.yaml', GAPPED)
+    agentScripts.push(saves('login', { 'login.yaml': FLOW }))
+    expect(await run(['m'], { from: 'maestro', ...AGENT })).toBe(0)
+    // Edited by hand with the header kept, which is how a person would edit it.
+    const edited = `${read('.tapflow/flows/login.yaml')}  - launchApp  # mine\n`
+    write('.tapflow/flows/login.yaml', edited)
+    write('m/login.yaml', `${GAPPED}- launchApp\n`)
+    agentScripts.push(saves('login', { 'login.yaml': FLOW }))
+    expect(await run(['m'], { from: 'maestro', ...AGENT })).toBe(1)
+    expect(read('.tapflow/flows/login.yaml')).toBe(edited)
+    expect(output()).toMatch(/edited since an earlier --agent run placed it/)
+
+    agentScripts.push(saves('login', { 'login.yaml': FLOW }))
+    expect(await run(['m'], { from: 'maestro', ...AGENT, overwrite: true })).toBe(0)
+    expect(read('.tapflow/flows/login.yaml')).toBe(`# Finished from m/login.yaml by tapflow flow import --agent\n${FLOW}`)
+  })
+
   it('never replaces a flow in --out it did not write, and leaves the gated file staged', async () => {
     write('m/login.yaml', GAPPED)
     write('.tapflow/flows/login.yaml', 'name: mine\nsteps:\n  - launchApp\n')
@@ -580,6 +658,22 @@ describe('flow import --agent: no model traffic', () => {
 })
 
 describe('relayDeviceState', () => {
+  it('gives up on a relay that takes the connection and never answers the upgrade, naming the relay and the device', async () => {
+    const net = await import('net')
+    const sockets: import('net').Socket[] = []
+    const server = net.createServer((sock) => { sockets.push(sock) })
+    await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', () => resolve()))
+    try {
+      const relay = `ws://127.0.0.1:${(server.address() as { port: number }).port}`
+      const state = await relayDeviceState('iPhone 16', relay, 't', 100)
+      expect(state).toEqual({ error: expect.stringContaining(`the relay at ${relay} whether "iPhone 16" is free`) })
+      expect(sockets).toHaveLength(1)
+    } finally {
+      for (const sock of sockets) sock.destroy()
+      await new Promise<void>((resolve) => server.close(() => resolve()))
+    }
+  })
+
   it('asks only the relay it is given, with the token given, and reads the device\'s busy flag', async () => {
     const { WebSocketServer } = await import('ws')
     const server = new WebSocketServer({ host: '127.0.0.1', port: 0 })

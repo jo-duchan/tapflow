@@ -61,7 +61,7 @@ const EXIT_USAGE = 2
  */
 export async function cmdFlowImport(inputs: string[], opts: FlowImportOptions, cwd = process.cwd(), deps: Partial<AgentDeps> = {}): Promise<number> {
   // cac hands an option given twice over as a list, which would read as one value joined with a comma.
-  const repeated = (['from', 'out', 'agent', 'device', 'build', 'agentTimeout', 'limit'] as const).filter((k) => Array.isArray(opts[k]))
+  const repeated = (['from', 'out', 'agent', 'device', 'build', 'relay', 'token', 'agentTimeout', 'limit'] as const).filter((k) => Array.isArray(opts[k]))
   if (repeated.length > 0) {
     console.error(`flow import takes ${repeated.map((k) => `--${k === 'agentTimeout' ? 'agent-timeout' : k}`).join(' and ')} once`)
     return EXIT_USAGE
@@ -93,6 +93,11 @@ export async function cmdFlowImport(inputs: string[], opts: FlowImportOptions, c
   }
 
   if (codeFormat && agent !== undefined) {
+    // Nothing is converted, so there is no `${KEY}` to fill in.
+    if (opts.env !== undefined) {
+      console.error('--env applies to --from maestro only')
+      return EXIT_USAGE
+    }
     const out = resolveOut(opts, cwd)
     if (typeof out === 'number') return out
     let units: AgentUnit[]
