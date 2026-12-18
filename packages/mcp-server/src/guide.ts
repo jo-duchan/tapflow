@@ -104,10 +104,10 @@ Then: Passed (only cases you ran and checked, one line each), Untested (and why)
 
 export const MIGRATION_GUIDE = `# Migrating tests from another tool
 
-For a \`tapflow flow import\` report with gaps, or tests written for Appium, Espresso or XCUITest. Read the testing guide's section 5 first (get_testing_guide with no topic): this adds to it.
+For a \`tapflow flow import\` report with gaps, or tests written for Appium, Espresso or XCUITest. Read the testing guide's section 5 first (get_testing_guide, no topic).
 - Walk each test on the device and capture it. Never write a flow from the source alone: only capture_flow, or two run_flow passes of a flow you edited, proves it.
 - Labels follow the device's language. Capture on a device in the language CI runs, and say which one in your report.
 - A flow has no branches or loops. For something the source does only if it appears (a popup, optional, when): if it does not appear after a reset, leave it out and tell the person the flow fails if it ever does. A loop becomes the steps it took on this device, each followed by a check of the screen it led to.
-- To start a test over: connect_device with capture: true again, which drops the open capture, then run_flow with buildId and a flow of clearState then launchApp (it needs appId), so the path starts where the replay will. launch_app without arguments only brings a running app forward, on both platforms. On iOS clearState keeps permission grants, which capture_flow's reset clears: if its replay stops at a permission dialog, walk the test again.
-- A check of what a text field holds has no selector that works on both platforms. Tell the person; never swap in another check without saying so.
+- To start a test over: connect_device with capture: true again, which drops the open capture, then run_flow with buildId and a flow of clearState then launchApp (it needs appId), so the path starts where the replay will. launch_app without arguments only brings a running app forward, on both platforms. On iOS clearState keeps permission grants and the keychain, which capture_flow's reset clears: if its replay stops at a permission dialog or a sign-in, walk the test again.
+- A check of what a text field holds has no selector that works on both platforms. Tell the person; never swap in another check silently.
 - Report every source test and assertion you could not carry over, and why.`
