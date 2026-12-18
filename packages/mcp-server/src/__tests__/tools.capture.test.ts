@@ -228,6 +228,11 @@ describe('MCP Flow Capture', () => {
         expect((await h.call('connect_device', args)).isError).toBe(true)
       }
       expect(h.client.runReset).not.toHaveBeenCalled()
+      // Refused before joining the device: nothing was done on it.
+      expect(h.client.connectDevice).not.toHaveBeenCalled()
+      // reset: false is no reset, not a refusal.
+      expect((await h.call('connect_device', { sessionId: 's1', capture: true, reset: false })).isError).toBeFalsy()
+      expect(h.client.runReset).not.toHaveBeenCalled()
       // The same harness resets for the pair: the refusals above are not a reset that never runs.
       expect((await h.call('connect_device', OPEN)).isError).toBeFalsy()
       expect(h.client.runReset).toHaveBeenCalledTimes(1)
@@ -976,6 +981,27 @@ describe('connect_device and the device\'s screen', () => {
     const { body } = await h.json('connect_device', { sessionId: 's1' })
     expect(h.client.bootDevice).toHaveBeenCalledWith('s1', 'dev-1')
     expect(body['watchNote']).toBeUndefined()
+  })
+
+  // A boot sent while a reset for a capture runs on the device would abandon the reset (review of the reset-open).
+  it('boots no device a reset for a capture is running on, and boots it once the reset has answered', async () => {
+    const h = harness()
+    let finish: (r: { done: string[]; failed: string[] }) => void = () => {}
+    h.client.runReset.mockImplementationOnce(() => new Promise((r) => { finish = r as typeof finish }) as never)
+    const opening = h.call('connect_device', { sessionId: 's1', capture: true, reset: true, buildId: 7 })
+    await new Promise((r) => setTimeout(r, 0))
+    joined(h, false)
+    h.client.listDevices.mockResolvedValue(listed('booted') as never)
+    await h.call('connect_device', { sessionId: 's1' })
+    expect((await h.call('connect_device', { sessionId: 's1', capture: true })).isError).toBe(true)
+    expect(h.client.bootDevice).not.toHaveBeenCalled()
+    finish({ done: ['app-reinstall'], failed: [] })
+    expect((await opening).isError).toBeFalsy()
+    // The same join boots once nothing is resetting and no capture holds it: the refusal above is the reset's, not a
+    // device that never boots.
+    await h.call('connect_device', { sessionId: 's1', capture: false })
+    await h.call('connect_device', { sessionId: 's1' })
+    expect(h.client.bootDevice).toHaveBeenCalledWith('s1', 'dev-1')
   })
 
   it('leaves a streaming device, an off one and an older relay\'s alone', async () => {

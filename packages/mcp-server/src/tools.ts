@@ -575,7 +575,7 @@ export function registerTools(server: McpServer, client: TapflowClient, options:
       },
     },
     async ({ sessionId, capture: open, reset, buildId }) => {
-      if (reset !== undefined || buildId !== undefined) {
+      if (reset === true || buildId !== undefined) {
         if (open !== true || reset !== true || buildId === undefined) {
           return err('connect_device: reset needs capture: true and buildId, and buildId is only for reset')
         }
@@ -587,10 +587,12 @@ export function registerTools(server: McpServer, client: TapflowClient, options:
         // device a Verify is replaying on.
         const back = open === undefined && currentCapture()?.sessionId === sessionId
         const watchNote = streaming !== false ? undefined
-          : back || verifyingOn === sessionId ? WATCH_WAITS_CAPTURE
+          // Nor on one being reset for a capture: a boot sent under that reset would abandon it.
+          : back || verifyingOn === sessionId || resettingOn === sessionId ? WATCH_WAITS_CAPTURE
           // A new capture is refused below while any Verify runs, and a boot for it would restart the device for nothing.
           // An ordinary rejoin asks `back` again: an overlapping capture-opening call may have published its recorder here.
           : await startRunningScreen(client, sessionId, () => verifyingOn !== sessionId && !(open && verifyingOn !== undefined)
+            && resettingOn !== sessionId && !(open && resettingOn !== undefined)
             && !(open === undefined && currentCapture()?.sessionId === sessionId), startingScreen)
         const watch = watchNote ? { watchNote } : {}
         if (open) {
@@ -619,6 +621,8 @@ export function registerTools(server: McpServer, client: TapflowClient, options:
               if (!done) return err('connect_device: this device\'s agent cannot reset it as a run does, so no capture was opened — update the tapflow agent, or open the capture without reset')
               if (done.failed.length) return err(`connect_device: the device's reset failed for ${done.failed.join(', ')}, so no capture was opened — try again, or reboot the device`)
               resetReport = { done: done.done }
+              // The recorder's build is left to launch_app, as without reset: a later launch of another build is what
+              // Verify then resets, and this reset of the first did not prepare it. Only an agent's misuse reaches it.
             } catch (e) {
               return err(`connect_device: the device's reset failed (${(e as Error).message}), so no capture was opened`)
             } finally {
