@@ -16,7 +16,7 @@ const field = (over: Partial<UIElement>): UIElement =>
   ({ role: 'input', label: 'Field', identifier: 'field', enabled: true, focused: true, frame: { x: 0.1, y: 0.4, width: 0.8, height: 0.05 }, ...over })
 
 // `launchScreenWaitMs` 0 unless a test looks at launch_app's wait: the fake screen holds still, and settling takes a real second.
-function harness(opts: { observe?: () => Promise<boolean>; platform?: string; launchScreenWaitMs?: number } = {}) {
+function harness(opts: { observe?: () => Promise<boolean>; platform?: string; launchScreenWaitMs?: number; pointReachMs?: number } = {}) {
   const sends = new Set<(m: BrowserToRelay) => void>()
   const observations = new Set<(m: CaptureObservation) => void>()
   let n = 0
@@ -60,7 +60,7 @@ function harness(opts: { observe?: () => Promise<boolean>; platform?: string; la
   }
   const handlers = new Map<string, Handler>()
   const server = { registerTool: (name: string, _config: unknown, handler: Handler) => { handlers.set(name, handler) } }
-  registerTools(server as unknown as McpServer, client as unknown as TapflowClient, { launchScreenWaitMs: opts.launchScreenWaitMs ?? 0 })
+  registerTools(server as unknown as McpServer, client as unknown as TapflowClient, { launchScreenWaitMs: opts.launchScreenWaitMs ?? 0, ...(opts.pointReachMs !== undefined ? { pointReachMs: opts.pointReachMs } : {}) })
   const call = (name: string, args: Record<string, unknown> = {}) => handlers.get(name)!(args)
   const json = async (name: string, args: Record<string, unknown> = {}) => {
     const res = await call(name, args)
@@ -75,7 +75,7 @@ function harness(opts: { observe?: () => Promise<boolean>; platform?: string; la
   }
 }
 
-type Listed = { steps: Array<{ n: number; step: Record<string, unknown>; origin: string; expect?: Array<{ candidate: number; selector: Record<string, unknown> }> }>; notes?: string[] }
+type Listed = { steps: Array<{ n: number; step: Record<string, unknown>; origin: string; fragile?: string; expect?: Array<{ candidate: number; selector: Record<string, unknown> }> }>; notes?: string[] }
 
 describe('MCP Flow Capture', () => {
   // launch_app now reads the screen until it holds still (v0.35.0 E2E). Those reads are the tool's own, like a tap's wait.
@@ -142,6 +142,63 @@ describe('MCP Flow Capture', () => {
       [{ type: 'tapOn', selector: { id: 'forms' } }, 'observed'],
       [{ type: 'tapPoint', at: [0.9, 0.05] }, 'coordinate'],
     ])
+  })
+
+  // #1485: an iOS picker drawn over the tab bar, listed as one element with no rows. The frames alone put the tab
+  // button under a touch on a row; the device says it is covered.
+  describe('a point tap over an iOS picker', () => {
+    const TAB: UIElement = { role: 'button', label: 'Forms', enabled: true, frame: { x: 0.43, y: 0.911, width: 0.14, height: 0.048 } }
+    const PICKER: UIElement = { role: 'other', label: '', identifier: 'Dropdown picker', enabled: true, frame: { x: 0, y: 0.754, width: 1, height: 0.246 } }
+    const ROW = { sessionId: 's1', x: 50, y: 184, screenshotWidth: 100, screenshotHeight: 200 }
+    const tapOnRow = async (h: ReturnType<typeof harness>) => {
+      h.show([TAB, PICKER])
+      await h.call('connect_device', { sessionId: 's1', capture: true })
+      await h.call('query_ui_tree', { sessionId: 's1' })
+      await new Promise((r) => setTimeout(r, 2))
+      await h.call('tap', ROW)
+      return ((await h.json('list_captured_steps')).body as unknown as Listed).steps.map((s) => [s.step, s.origin, s.fragile ?? null])
+    }
+
+    it('asks the device about the element under the point before tapping, and keeps the point it says is covered', async () => {
+      const h = harness()
+      h.client.reach.mockImplementation(async () => [{ state: 'occluded', by: 'Dropdown picker' }] as never)
+      expect(await tapOnRow(h)).toEqual([[{ type: 'tapPoint', at: [0.5, 0.92] }, 'coordinate', 'not-centre']])
+      expect(h.client.reach).toHaveBeenCalledTimes(1)
+      expect(h.client.reach.mock.calls[0]![1]).toEqual([expect.objectContaining({ label: 'Forms' })])
+      // Asked of the screen the touch acts on: before it lands.
+      expect(h.client.reach.mock.invocationCallOrder[0]!).toBeLessThan(h.client.tap.mock.invocationCallOrder[0]!)
+    })
+
+    it('names the element by the tree when the device cannot judge, fails, or does not answer in time, and taps anyway', async () => {
+      const unknown = harness()
+      expect(await tapOnRow(unknown)).toEqual([[{ type: 'tapOn', selector: { text: 'Forms' } }, 'tree', null]])
+      const failing = harness()
+      failing.client.reach.mockRejectedValueOnce(new Error('relay unreachable'))
+      expect(await tapOnRow(failing)).toEqual([[{ type: 'tapOn', selector: { text: 'Forms' } }, 'tree', null]])
+      expect(failing.client.tap).toHaveBeenCalledTimes(1)
+      const silent = harness({ pointReachMs: 5 })
+      silent.client.reach.mockImplementationOnce((_s: string, _t: unknown[], signal?: AbortSignal) =>
+        new Promise((_, reject) => signal?.addEventListener('abort', () => reject(new Error('aborted')))))
+      expect(await tapOnRow(silent)).toEqual([[{ type: 'tapOn', selector: { text: 'Forms' } }, 'tree', null]])
+      expect(silent.client.tap).toHaveBeenCalledTimes(1)
+    })
+
+    it('asks nothing outside a capture, or when no tree was read since the last action', async () => {
+      const plain = harness()
+      plain.show([TAB, PICKER])
+      await plain.call('query_ui_tree', { sessionId: 's1' })
+      await plain.call('tap', ROW)
+      expect(plain.client.tap).toHaveBeenCalledTimes(1)
+      expect(plain.client.reach).not.toHaveBeenCalled()
+      const stale = harness()
+      stale.client.reach.mockImplementation(async () => [{ state: 'occluded' }] as never)
+      await tapOnRow(stale)
+      expect(stale.client.reach).toHaveBeenCalledTimes(1)
+      // No read between the two taps: the answer would be dropped, so it is not asked.
+      await stale.call('tap', ROW)
+      expect(stale.client.reach).toHaveBeenCalledTimes(1)
+      expect(stale.client.tap).toHaveBeenCalledTimes(2)
+    })
   })
 
   // L6a E2E: a real agent was offered a dozen expectations per step, all but one on screen before the step.
