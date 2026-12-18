@@ -358,9 +358,24 @@ type AgentResult = z.infer<typeof RESULT>
 /** What tapflow adds to the result file once it has gated the unit; resume reads it, never the agent's own claims. */
 const STATE = z.object({ tapflow: z.object({
   sourceHash: z.string(), done: z.boolean(), flows: z.array(z.string()),
+  /** Whose state this is: the source and output directory, as displayed. A unit id names a path, and two imports (two
+   *  sources to one --out, or one source to `e2e` and `.tapflow/flows/e2e`) can share one. */
+  source: z.string().optional(),
+  out: z.string().optional(),
   /** sha256 of each flow file as tapflow placed it, by its path: one that still matches was not edited since. */
   placed: z.record(z.string(), z.string()).optional(),
 }) })
+
+/** Why the state at a unit's paths is another import's, or `undefined` when it is this one's (or there is none). */
+function foreignState(unit: AgentUnit, ctx: AgentContext): string | undefined {
+  const state = STATE.safeParse(readJson(unitPaths(ctx.cwd, unit.id).result))
+  if (!state.success) return undefined
+  const { source, out } = state.data.tapflow
+  const here = ctx.display(unit.outDir)
+  if (source !== undefined && source !== unit.source) return `its state belongs to an import of ${source}, not ${unit.source}`
+  if (out !== undefined && out !== here) return `its state belongs to an import into ${out}, not ${here}`
+  return undefined
+}
 
 /** What earlier runs of a unit placed, read before its result file is removed for the new run. */
 function placedBefore(file: string): Record<string, string> {
@@ -415,18 +430,36 @@ export async function runAgentUnits(units: AgentUnit[], ctx: AgentContext, parti
     return 0
   }
 
+  // Every path a unit writes or deletes is checked before the first change: a link below the report directory
+  // (`.tapflow/import/e2e`) would carry a delete or a write out of the working directory.
+  for (const u of units) {
+    const astray = Object.values(unitPaths(ctx.cwd, u.id)).find((p) => !insideReally(ctx.cwd, p))
+    if (astray !== undefined) {
+      console.error(`✗ ${display(astray)} leads outside the working directory, or nowhere, through a link; move the link, or pass another --out`)
+      return EXIT_USAGE
+    }
+  }
+
   const skipped: AgentUnit[] = []
   const pending: AgentUnit[] = []
-  for (const u of units) (!ctx.overwrite && isDone(u, ctx) ? skipped : pending).push(u)
+  const foreign: AgentUnit[] = []
+  for (const u of units) {
+    // Nothing of another import's unit is read, run or deleted; it is named, and left as it is.
+    const whose = foreignState(u, ctx)
+    if (whose !== undefined) {
+      console.error(`${RED}✗${R} ${u.id}: ${whose}; import it to another --out, or move ${display(unitPaths(ctx.cwd, u.id).result)}`)
+      foreign.push(u)
+    } else (!ctx.overwrite && isDone(u, ctx) ? skipped : pending).push(u)
+  }
   const toRun = ctx.limit === undefined ? pending : pending.slice(0, ctx.limit)
-  const notRun = pending.slice(toRun.length)
+  const notRun = [...pending.slice(toRun.length), ...foreign]
 
   for (const u of skipped) console.log(`${GREEN}✓${R} ${u.id} ${DIM}— converted by an earlier run, source unchanged (--overwrite runs it again)${R}`)
   if (toRun.length === 0) return summarize([], skipped, notRun)
 
   console.log(`${BOLD}${toRun.length} ${toRun.length === 1 ? 'unit' : 'units'} for ${[ctx.command, ...ctx.args].join(' ')}${R} on ${ctx.device}, build ${ctx.build}:`)
   for (const u of toRun) console.log(`    ${u.id} ${DIM}(${u.report ?? u.source})${R}`)
-  if (notRun.length > 0) console.log(`    ${DIM}and ${notRun.length} not run this time (--limit ${String(ctx.limit)})${R}`)
+  if (notRun.length > foreign.length) console.log(`    ${DIM}and ${notRun.length - foreign.length} not run this time (--limit ${String(ctx.limit)})${R}`)
   const minutes = toRun.length * MINUTES_PER_UNIT
   console.log(`About ${MINUTES_PER_UNIT} min each on iOS, one at a time: about ${minutes < 60 ? `${minutes} min` : `${Math.round(minutes / 6) / 10} h`}; each stops after ${ctx.timeoutMs / 60_000} min.`)
   console.log(`${YELLOW}!${R} On iOS each reset clears every app's keychain and permission grants on ${ctx.device}, not only this app's.`)
@@ -470,7 +503,8 @@ export async function runAgentUnits(units: AgentUnit[], ctx: AgentContext, parti
       const run = await runAgent(ctx, paths, request, deps, (stop) => { stopRunning = stop })
       stopRunning = undefined
       // What earlier runs placed is kept on every way out: the agent may have written that key itself in the meantime.
-      const unfinished = () => fs.writeFileSync(paths.result, `${JSON.stringify({ tapflow: { sourceHash: unit.hash, done: false, flows: [], placed } }, null, 2)}\n`)
+      const owner = { source: unit.source, out: display(unit.outDir) }
+      const unfinished = () => fs.writeFileSync(paths.result, `${JSON.stringify({ tapflow: { sourceHash: unit.hash, done: false, flows: [], placed, ...owner } }, null, 2)}\n`)
       if ('error' in run) {
         unfinished()
         console.error(`✗ the agent command did not start: ${run.error}`)
@@ -495,7 +529,7 @@ export async function runAgentUnits(units: AgentUnit[], ctx: AgentContext, parti
       const complete = !run.timedOut && result !== undefined && result.converted.length > 0 && missing === 0 &&
         converted.length === flows.length && result.notCarriedOver.length === 0 && result.blocked.length === 0
       // Always tapflow's own state, over anything the agent wrote under that key: resume trusts only this.
-      const state = { sourceHash: unit.hash, done: complete, flows: converted.map((f) => f.file), placed }
+      const state = { sourceHash: unit.hash, done: complete, flows: converted.map((f) => f.file), placed, ...owner }
       const agentWrote = typeof raw === 'object' && raw !== null && !Array.isArray(raw) ? raw : {}
       fs.writeFileSync(paths.result, `${JSON.stringify({ ...agentWrote, tapflow: state }, null, 2)}\n`)
       const outcome: UnitOutcome = { unit, timedOut: run.timedOut, result, flows, missing, complete, minutes: (deps.now() - started) / 60_000 }
@@ -513,8 +547,8 @@ export async function runAgentUnits(units: AgentUnit[], ctx: AgentContext, parti
 function isDone(unit: AgentUnit, ctx: AgentContext): boolean {
   const state = STATE.safeParse(readJson(unitPaths(ctx.cwd, unit.id).result))
   if (!state.success) return false
-  const { sourceHash: hash, done, flows } = state.data.tapflow
-  return done && hash === unit.hash && flows.length > 0 && flows.every((f) => importedFrom(path.resolve(ctx.cwd, f), unit.source))
+  const { sourceHash: hash, done, flows, source, out } = state.data.tapflow
+  return done && hash === unit.hash && source === unit.source && out === ctx.display(unit.outDir) && flows.length > 0 && flows.every((f) => importedFrom(path.resolve(ctx.cwd, f), unit.source))
 }
 
 function killGroup(deps: AgentDeps, pid: number, sig: NodeJS.Signals): void {
@@ -648,7 +682,7 @@ async function gateUnit(
 }
 
 /** `<base>.yaml`, or `<base>-<test>.yaml` with the test in lowercase letters, digits and dashes. */
-function unitFlowName(unit: AgentUnit): RegExp {
+export function unitFlowName(unit: AgentUnit): RegExp {
   const base = path.basename(unit.id).replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
   return new RegExp(`^${base}(?:-[a-z0-9]+(?:-[a-z0-9]+)*)?\\.ya?ml$`)
 }

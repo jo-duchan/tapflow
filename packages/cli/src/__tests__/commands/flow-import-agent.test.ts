@@ -600,6 +600,64 @@ describe('flow import --agent: resume', () => {
   })
 })
 
+describe('flow import --agent: whose unit state', () => {
+  it('leaves another source\'s unit state alone when two sources share a unit, and retries its own source', async () => {
+    write('specs/login.kt', 'class Login\n')
+    write('other/login.kt', 'class OtherLogin\n')
+    agentScripts.push(saves('login', { 'login.yaml': FLOW }))
+    expect(await run(['specs/login.kt'], { from: 'espresso', ...AGENT })).toBe(0)
+    const state = read('.tapflow/import/login.agent.json')
+    const request = read('.tapflow/import/login.request.md')
+
+    expect(await run(['other/login.kt'], { from: 'espresso', ...AGENT })).toBe(1)
+    expect(output()).toMatch(/belongs to an import of specs\/login\.kt, not other\/login\.kt/)
+    expect(agents()).toHaveLength(1)
+    expect(read('.tapflow/import/login.agent.json')).toBe(state)
+    expect(read('.tapflow/import/login.request.md')).toBe(request)
+    expect(exists('.tapflow/import/login.staging')).toBe(true)
+
+    // The same source, edited, is a retry of its own unit.
+    write('specs/login.kt', 'class Login2\n')
+    agentScripts.push(saves('login', { 'login.yaml': FLOW }))
+    expect(await run(['specs/login.kt'], { from: 'espresso', ...AGENT })).toBe(0)
+    expect(agents()).toHaveLength(2)
+  })
+
+  it('does not resume a unit finished into a twin --out, and refuses that twin before running anything', async () => {
+    write('specs/login.kt', 'class Login\n')
+    agentScripts.push(saves('e2e/login', { 'login.yaml': FLOW }))
+    expect(await run(['specs'], { from: 'espresso', ...AGENT, out: 'e2e' })).toBe(0)
+    expect(await run(['specs'], { from: 'espresso', ...AGENT, out: '.tapflow/flows/e2e' })).toBe(2)
+    expect(output()).toMatch(/e2e\/login\.yaml was finished from specs\/login\.kt with the same unit, e2e\/login/)
+    expect(exists('.tapflow/flows/e2e')).toBe(false)
+    expect(agents()).toHaveLength(1)
+
+    // With no flow placed yet, the state alone says whose output directory it was.
+    fs.rmSync(path.join(dir, 'e2e'), { recursive: true })
+    expect(await run(['specs'], { from: 'espresso', ...AGENT, out: '.tapflow/flows/e2e' })).toBe(1)
+    expect(output()).toMatch(/belongs to an import into e2e, not \.tapflow\/flows\/e2e/)
+    expect(agents()).toHaveLength(1)
+  })
+
+  it('refuses unit paths a link below the report directory carries outside, before changing anything', async () => {
+    write('specs/login.kt', 'class Login\n')
+    const outside = fs.mkdtempSync(path.join(os.tmpdir(), 'tapflow-outside-'))
+    try {
+      fs.mkdirSync(path.join(outside, 'login.staging'))
+      fs.writeFileSync(path.join(outside, 'login.staging', 'keep.txt'), 'x')
+      fs.mkdirSync(path.join(dir, '.tapflow/import'), { recursive: true })
+      fs.symlinkSync(outside, path.join(dir, '.tapflow/import/e2e'))
+      expect(await run(['specs'], { from: 'espresso', ...AGENT, out: 'e2e' })).toBe(2)
+      expect(output()).toMatch(/leads outside the working directory/)
+      expect(fs.readdirSync(outside)).toEqual(['login.staging'])
+      expect(fs.readdirSync(path.join(outside, 'login.staging'))).toEqual(['keep.txt'])
+      expect(spawned).toEqual([])
+    } finally {
+      fs.rmSync(outside, { recursive: true, force: true })
+    }
+  })
+})
+
 describe('flow import --agent: the request', () => {
   it('reaches the agent the same on stdin and through {request}', async () => {
     write('specs/login.e2e.js', 'it("signs in", () => {})\n')

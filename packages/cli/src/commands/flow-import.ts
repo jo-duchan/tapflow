@@ -8,7 +8,7 @@ import {
   type MaestroImport,
 } from '@tapflowio/flow-runner'
 import { BOLD, DIM, GREEN, R, RED, YELLOW } from '../lib/print.js'
-import { CODE_FORMATS, agentUsage, collectSpecUnits, runAgentUnits, sourceHash, type AgentDeps, type AgentUnit } from './flow-import-agent.js'
+import { CODE_FORMATS, agentUsage, collectSpecUnits, runAgentUnits, sourceHash, unitFlowName, type AgentDeps, type AgentUnit } from './flow-import-agent.js'
 
 export interface FlowImportOptions {
   /** The source format. Only `maestro` today. cac hands an option given twice as a list. */
@@ -106,6 +106,19 @@ export async function cmdFlowImport(inputs: string[], opts: FlowImportOptions, c
     } catch (e) {
       console.error(`✗ ${(e as Error).message}`)
       return EXIT_USAGE
+    }
+    // `--out e2e` and `--out .tapflow/flows/e2e` share their unit paths, as they share report paths for Maestro: a flow
+    // an earlier import finished under the other one is refused, before any unit is resumed or run.
+    for (const u of units) {
+      const rel = path.relative(out.outDir, u.outDir)
+      const twin = within(out.flowsDir, out.outDir) ? path.join(cwd, out.reportKey, rel) : path.join(out.flowsDir, out.reportKey, rel)
+      if (twin === u.outDir || !fs.existsSync(twin)) continue
+      const named = unitFlowName(u)
+      const taken = fs.readdirSync(twin).find((n) => named.test(n) && importedFrom(path.join(twin, n), u.source))
+      if (taken !== undefined) {
+        console.error(`✗ ${display(path.join(twin, taken))} was finished from ${u.source} with the same unit, ${u.id}; import to the same --out as before, or move it`)
+        return EXIT_USAGE
+      }
     }
     return runAgentUnits(units, { ...agent, cwd, overwrite: opts.overwrite === true, display }, deps)
   }
