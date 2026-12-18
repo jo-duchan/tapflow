@@ -19,6 +19,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **`tapflow flow import` no longer converts a Maestro flow Maestro itself would refuse to run.** A flow file with no config section, or one whose config names neither `appId` nor `url`, used to convert, though Maestro stops on it with "Config Section Required" or "Config Field Required". Such a file is now a gap, subflows included, so the import never writes a flow from a suite that could not have passed in Maestro. Update the CLI.
 - **A watch page opened before the AI agent connects starts watching once it does.** It used to say the device was not being driven by an AI agent and stay that way after the agent connected, until the page was reloaded. It now says no AI agent is driving the device yet, checks every 3 seconds, and starts watching within about 3 seconds of the agent connecting. Update the relay, which serves the dashboard.
 - **Screenshots capture the active panel on multi-panel iOS simulators such as the iPhone Duo** (#1448). Because the iOS agent never passed `--display`, `xcrun simctl io <udid> screenshot` could either fail (e.g. `Cannot choose between 2 displays. Specify one with --display`) or silently capture the unlit panel (producing a black image when folded), depending on the Xcode version. It now passes `--display=<screenId>` for the lit panel, fails fast with a clear error before invoking `simctl` if a screenshot is requested before the active panel is known, and leaves single-panel simulators omitting `--display`.
 

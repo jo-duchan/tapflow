@@ -2,6 +2,7 @@ import { describe, it, expect } from 'vitest'
 import path from 'path'
 import { mkdtempSync, rmSync, writeFileSync } from 'fs'
 import { tmpdir } from 'os'
+import { fileURLToPath } from 'url'
 import { convertMaestroFlow, isMaestroFlowFile, type MaestroImport } from '../import/maestro.js'
 import { flowToYaml } from '../capture/yaml.js'
 import { parseFlow } from '../schema.js'
@@ -146,7 +147,7 @@ tags:
     const r = convert({
       'flows/login.yaml': 'appId: com.example.app\n---\n- runFlow: common/auth.yaml\n- runFlow:\n    file: common/auth.yaml\n',
       'flows/common/auth.yaml': 'appId: com.example.app\n---\n- tapOn:\n    id: "auth"\n- runFlow: inner.yaml\n',
-      'flows/common/inner.yaml': '- takeScreenshot: x\n',
+      'flows/common/inner.yaml': 'appId: com.example.app\n---\n- takeScreenshot: x\n',
     }, 'flows/login.yaml')
     expect(r.report.source.files).toEqual(['flows/login.yaml', 'flows/common/auth.yaml', 'flows/common/inner.yaml'])
     expect(stepItems(r).map((s) => s.origin)).toEqual([
@@ -154,8 +155,8 @@ tags:
       { file: 'flows/common/auth.yaml', line: 3, via: [{ file: 'flows/login.yaml', line: 4 }] },
     ])
     expect(gaps(r).map((g) => [g.command, g.reason, g.origin])).toEqual([
-      ['takeScreenshot', 'no-step', { file: 'flows/common/inner.yaml', line: 1, via: [{ file: 'flows/login.yaml', line: 3 }, { file: 'flows/common/auth.yaml', line: 5 }] }],
-      ['takeScreenshot', 'no-step', { file: 'flows/common/inner.yaml', line: 1, via: [{ file: 'flows/login.yaml', line: 4 }, { file: 'flows/common/auth.yaml', line: 5 }] }],
+      ['takeScreenshot', 'no-step', { file: 'flows/common/inner.yaml', line: 3, via: [{ file: 'flows/login.yaml', line: 3 }, { file: 'flows/common/auth.yaml', line: 5 }] }],
+      ['takeScreenshot', 'no-step', { file: 'flows/common/inner.yaml', line: 3, via: [{ file: 'flows/login.yaml', line: 4 }, { file: 'flows/common/auth.yaml', line: 5 }] }],
     ])
   })
 
@@ -170,11 +171,11 @@ tags:
 - runFlow: self.yaml
 - runFlow: missing.yaml
 `,
-      'self.yaml': '- runFlow: self.yaml\n',
+      'self.yaml': 'appId: com.example.app\n---\n- runFlow: self.yaml\n',
     })
     expect(gaps(r).map((g) => [g.reason, g.origin.file, g.origin.line])).toEqual([
       ['conditional', 'flow.yaml', 3],
-      ['unreadable', 'self.yaml', 1],
+      ['unreadable', 'self.yaml', 3],
       ['unreadable', 'flow.yaml', 8],
     ])
     expect(gaps(r)[0].text).toBe('- runFlow:\n    when:\n      visible: "Promo"\n    file: close.yaml')
@@ -213,7 +214,7 @@ tags:
     const r = convert({ 'flow.yaml': 'appId: com.example.app\nenv:\n  BUTTON: save\n---\n- tapOn:\n    id: ${BUTTON}\n- tapOn:\n    id: ${MISSING}\n- tapOn:\n    id: ${output.id}\n- inputText: "Dear ${NAME}"\n' })
     expect(stepItems(r).map((s) => s.step)).toEqual([{ tapOn: { id: 'save', timeout: 17 } }])
     expect(gaps(r).map((g) => g.reason)).toEqual(['unresolved-variable', 'script', 'unresolved-variable'])
-    expect(convert({ 'flow.yaml': '---\n- tapOn:\n    id: ${A}\n' }, 'flow.yaml', { A: 'ok' }).flow!.steps).toEqual([{ type: 'tapOn', selector: { id: 'ok', timeoutMs: 17000 } }])
+    expect(convert({ 'flow.yaml': 'appId: a\n---\n- tapOn:\n    id: ${A}\n' }, 'flow.yaml', { A: 'ok' }).flow!.steps).toEqual([{ type: 'tapOn', selector: { id: 'ok', timeoutMs: 17000 } }])
   })
 
   it('converts scrollUntilVisible to scroll until, keeping Maestro\'s timeout so the search gives up as soon', () => {
@@ -259,14 +260,14 @@ tags:
   it('names a secret after where its value comes from, so two values under one name are not typed as one', () => {
     const files = {
       'flow.yaml': 'appId: com.example.app\n---\n- runFlow:\n    file: login.yaml\n    env:\n      PW: ${REAL}\n- runFlow:\n    file: login.yaml\n    env:\n      PW: ${ADMIN}\n',
-      'login.yaml': '- inputText: ${PW}\n',
+      'login.yaml': 'appId: com.example.app\n---\n- inputText: ${PW}\n',
     }
     const r = convert(files)
     expect(r.flow!.steps).toEqual([{ type: 'inputSecret', name: 'REAL' }, { type: 'inputSecret', name: 'ADMIN' }])
     // A value written in the source keeps the name it was set under, and a second value under that name is a gap.
     const clash = convert({
       'flow.yaml': 'appId: com.example.app\n---\n- runFlow:\n    file: login.yaml\n    env:\n      PW: wrong\n- runFlow:\n    file: login.yaml\n    env:\n      PW: right\n',
-      'login.yaml': '- inputText: ${PW}\n',
+      'login.yaml': 'appId: com.example.app\n---\n- inputText: ${PW}\n',
     })
     // The first is a gap only because the report has one: run_flow could not type it for an agent filling the second.
     expect(gaps(clash).map((g) => [g.reason, g.detail])).toEqual([
@@ -339,7 +340,7 @@ tags:
   })
 
   it('keeps a value given with --env out of the report\'s details', () => {
-    const r = convert({ 'flow.yaml': '---\n- pressKey: ${KEY}\n' }, 'flow.yaml', { KEY: 'hunter2' })
+    const r = convert({ 'flow.yaml': 'appId: a\n---\n- pressKey: ${KEY}\n' }, 'flow.yaml', { KEY: 'hunter2' })
     expect(JSON.stringify(r.report)).not.toContain('hunter2')
     expect(gaps(r)[0].detail).toContain('${KEY}')
   })
@@ -367,8 +368,24 @@ tags:
   })
 
   it('makes a launchApp naming an app a gap when the config names none, and a repeat count that is not a whole number', () => {
-    expect(gaps(convert({ 'flow.yaml': '---\n- launchApp: com.other\n' })).map((g) => g.reason)).toEqual(['unsupported-option'])
+    expect(gaps(convert({ 'flow.yaml': 'name: x\n---\n- launchApp: com.other\n' })).map((g) => g.reason)).toEqual(['unreadable', 'unsupported-option'])
     expect(gaps(one('- repeat:\n    times: "0x3"\n    commands:\n      - back\n')).map((g) => g.reason)).toEqual(['unsupported-option'])
+  })
+
+  it('makes a flow Maestro would refuse to run a gap: no config section, or a config naming neither appId nor url', () => {
+    const bare = convert({ 'flow.yaml': '- back\n' })
+    expect(bare.flow).toBeUndefined()
+    expect(gaps(bare).map((g) => [g.reason, g.detail, g.origin])).toEqual([['unreadable', expect.stringMatching(/^no config section/), { file: 'flow.yaml' }]])
+    const noAppId = convert({ 'flow.yaml': 'name: Login\n---\n- back\n' })
+    expect(noAppId.flow).toBeUndefined()
+    expect(gaps(noAppId).map((g) => [g.reason, g.detail])).toEqual([['unreadable', expect.stringMatching(/^no "appId"/)]])
+    // A web flow is a gap of its own, and not reported twice.
+    expect(gaps(convert({ 'flow.yaml': 'url: https://example.com\n---\n- back\n' })).map((g) => g.command)).toEqual(['url'])
+    // Maestro reads a subflow through the same parser, so one with no config fails the runFlow that calls it.
+    const sub = convert({ 'flow.yaml': 'appId: a\n---\n- runFlow: sub.yaml\n', 'sub.yaml': '- back\n' })
+    expect(gaps(sub).map((g) => [g.command, g.reason, g.detail, g.origin.line])).toEqual([['runFlow', 'unreadable', expect.stringMatching(/^subflow sub\.yaml: no config section/), 3]])
+    expect(gaps(convert({ 'flow.yaml': 'appId: a\n---\n- runFlow: sub.yaml\n', 'sub.yaml': 'name: S\n---\n- back\n' })).map((g) => g.detail))
+      .toEqual([expect.stringMatching(/^subflow sub\.yaml: no "appId"/)])
   })
 
   it('keeps a gap\'s text free of the carriage returns of a CRLF file', () => {
@@ -538,7 +555,7 @@ tags:
   it('names a subflow given by an absolute path relative to the root in a gap\'s detail and text too', () => {
     const files: Record<string, string> = {
       'flow.yaml': 'appId: a\n---\n- runFlow:\n    file: "/suite/missing.yaml"\n- runFlow: /suite/self.yaml\n',
-      'self.yaml': '- runFlow: /suite/self.yaml\n',
+      'self.yaml': 'appId: a\n---\n- runFlow: /suite/self.yaml\n',
     }
     const r = convertMaestroFlow('flow.yaml', { root: '/suite', readFile: (f) => files[f] ?? (() => { throw new Error(`ENOENT: ${f}`) })() })
     expect(gaps(r).map((g) => [g.text, g.detail])).toEqual([
@@ -576,5 +593,46 @@ tags:
     expect(isMaestroFlowFile('login.yaml')).toBe(true)
     expect(isMaestroFlowFile('config.yaml')).toBe(false)
     expect(isMaestroFlowFile('notes.md')).toBe(false)
+  })
+})
+
+describe('Maestro\'s own Wikipedia suite, imported as written', () => {
+  const root = fileURLToPath(new URL('./fixtures/maestro-wikipedia', import.meta.url))
+  const imported = (entry: string) => convertMaestroFlow(entry, { root })
+  const gapList = (r: MaestroImport) => gaps(r).map((g) => `${g.origin.file}:${g.origin.line} ${g.command} ${g.reason}`)
+
+  it('converts the two flows that only launch the app', () => {
+    for (const [entry, appId] of [['ios-flow.yaml', 'org.wikimedia.wikipedia'], ['android-flow.yaml', 'org.wikipedia']]) {
+      const r = imported(entry)
+      expect(r.report.complete).toBe(true)
+      expect(r.flow).toMatchObject({ appId, tags: [expect.any(String), 'passing'], steps: [{ type: 'launchApp' }] })
+    }
+  })
+
+  it('leaves the advanced iOS flow to an AI agent: popups, a paging loop and a scripted query are gaps, and the assertion lost is counted', () => {
+    const r = imported('ios-advanced-flow.yaml')
+    expect(r.flow).toBeUndefined()
+    expect(r.report.source.files).toEqual(['ios-advanced-flow.yaml', 'subflows/onboarding-ios.yaml', 'subflows/launch-clearstate-ios.yaml'])
+    expect(gapList(r)).toEqual([
+      'subflows/onboarding-ios.yaml:6 repeat conditional',
+      'subflows/onboarding-ios.yaml:16 tapOn unsupported-option',
+      'ios-advanced-flow.yaml:9 runFlow conditional',
+      'ios-advanced-flow.yaml:17 runFlow conditional',
+      'ios-advanced-flow.yaml:25 tapOn unsupported-option',
+      'ios-advanced-flow.yaml:29 runScript script',
+      'ios-advanced-flow.yaml:30 inputText script',
+      'ios-advanced-flow.yaml:33 assertVisible script',
+    ])
+    // The asserted query comes from the script, so that one assertion is what the conversion loses.
+    expect(r.report.assertions).toEqual({ source: 4, converted: 3 })
+    // What did convert stays in order around the gaps, for an agent to replay up to each one.
+    expect(stepItems(r).map((s) => s.step)).toContainEqual({ assertVisible: { label: 'Next', exact: true, timeout: 17 } })
+  })
+
+  it('leaves the advanced Android flow to an AI agent the same way', () => {
+    const r = imported('android-advanced-flow.yaml')
+    expect(r.flow).toBeUndefined()
+    expect(gaps(r).map((g) => g.reason)).toEqual(['unsupported-option', 'conditional', 'unsupported-option', 'script', 'script', 'script'])
+    expect(r.report.assertions).toEqual({ source: 3, converted: 2 })
   })
 })

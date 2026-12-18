@@ -423,13 +423,14 @@ tapflow flow import --from maestro .maestro/
 
 변환할 수 없는 명령은 보고서에 `gap`으로 남고, 파일과 줄 번호와 원본 텍스트가 함께 적힙니다. `gap`이 있는 플로우는 플로우 파일이 만들어지지 않습니다. 다음이 `gap`이 됩니다.
 
+- 설정 부분이 없거나 설정 부분에 `appId`도 `url`도 없는 플로우 파일(서브플로우 포함). Maestro는 이런 파일을 실행하지 않습니다.
 - tapflow에 대응하는 단계가 없는 명령(`takeScreenshot`, `hideKeyboard`, `copyTextFrom`, `doubleTapOn`, `retry` 등)과 스크립트(`evalScript`, `runScript`, `assertTrue`)
 - `while`을 쓰는 `repeat`, `when`을 쓰는 `runFlow`, `onFlowStart`·`onFlowComplete` 훅
 - `optional: true`. tapflow의 단계는 실행되거나 플로우를 실패시키거나 둘 중 하나입니다.
 - 대응하는 기능이 없는 셀렉터 옵션: 상대 위치(`below`, `above`, `leftOf`, `rightOf`), 계층(`childOf`, `containsChild`, `containsDescendants`), 상태(`enabled`, `checked`, `selected`, `focused`), 크기(`width`, `height`, `tolerance`), `traits`, `css`, `point`
 - `index`. Maestro는 화면 위치 순으로, tapflow는 트리 순서로 매치를 세기 때문에 같은 인덱스가 다른 요소를 누를 수 있습니다.
 - `assertNotVisible`, 그리고 `notVisible`을 쓰는 `extendedWaitUntil`. Maestro는 `text`와 `id`를 대소문자를 무시하고 비교하고 text는 hint 텍스트와도 비교하므로, 더 좁게 매칭하면 요소가 화면에 있는데도 이 검증이 통과할 수 있습니다.
-- `stopApp: false`, `clearKeychain`, `permissions`를 쓰거나, 다른 앱을 열거나, 설정 부분에 `appId`가 없는데 앱을 지정하는 `launchApp`. `PORTRAIT`가 아닌 `setOrientation`. 100이 아닌 `visibilityPercentage`나 `centerElement: true`를 쓰는 `scrollUntilVisible`
+- `stopApp: false`, `clearKeychain`, `permissions`를 쓰거나 다른 앱을 여는 `launchApp`. `PORTRAIT`가 아닌 `setOrientation`. 100이 아닌 `visibilityPercentage`나 `centerElement: true`를 쓰는 `scrollUntilVisible`
 - JavaScript 표현식인 `${...}`, 값이 없는 변수, 값을 적지 않은 `env` 키. `${...}`가 든 `runFlow` 파일 경로도 Maestro가 채우지 않으므로 `gap`이 됩니다. 변수와 다른 텍스트가 섞인 입력 텍스트는 시크릿으로 바꿀 수 없어 `gap`이 되고, 한 플로우에서 시크릿 이름 하나가 서로 다른 두 값을 가리켜도 `gap`이 됩니다.
 - `repeat`를 펼쳤을 때 10,000단계를 넘는 플로우
 
