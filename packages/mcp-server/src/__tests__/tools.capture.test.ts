@@ -60,7 +60,11 @@ function harness(opts: { observe?: () => Promise<boolean>; platform?: string; la
   }
   const handlers = new Map<string, Handler>()
   const server = { registerTool: (name: string, _config: unknown, handler: Handler) => { handlers.set(name, handler) } }
-  registerTools(server as unknown as McpServer, client as unknown as TapflowClient, { launchScreenWaitMs: opts.launchScreenWaitMs ?? 0, ...(opts.pointReachMs !== undefined ? { pointReachMs: opts.pointReachMs } : {}) })
+  // Every Verify watches each touch twice, as Manual's does: a settled read and a confirming one 1.5 s later. On a clock
+  // whose sleep returns at once, so no test waits for them in real time.
+  let now = 0
+  const engineClock = { now: () => now, sleep: async (ms: number) => { now += ms } }
+  registerTools(server as unknown as McpServer, client as unknown as TapflowClient, { launchScreenWaitMs: opts.launchScreenWaitMs ?? 0, engineClock, ...(opts.pointReachMs !== undefined ? { pointReachMs: opts.pointReachMs } : {}) })
   const call = (name: string, args: Record<string, unknown> = {}) => handlers.get(name)!(args)
   const json = async (name: string, args: Record<string, unknown> = {}) => {
     const res = await call(name, args)
@@ -585,8 +589,9 @@ describe('MCP Flow Capture', () => {
     expect(body['notes']).not.toContainEqual(expect.stringContaining('Kept the selectors'))
   })
 
-  // A tap by `text` is the name Manual's capture gives, so Verify renames nothing and replays once.
-  it('replays once when the agent tapped by text, the name a person\'s capture gives', async () => {
+  // A tap by `text` is the name Manual's capture gives, so Verify renames nothing: its second replay only looks at each
+  // touch again, as every Verify's does.
+  it('renames nothing when the agent tapped by text, the name a person\'s capture gives', async () => {
     const h = harness()
     await h.call('connect_device', { sessionId: 's1', capture: true })
     await h.call('launch_app', { sessionId: 's1', buildId: 7 })
@@ -596,8 +601,104 @@ describe('MCP Flow Capture', () => {
     const { body } = await h.json('capture_flow', { sessionId: 's1', name: 'l' })
     expect(body['verified']).toBe(true)
     expect(String(body['yaml'])).toMatch(/- tapOn: Log in\n/)
-    expect(h.client.runReset).toHaveBeenCalledTimes(1)
+    expect(h.client.runReset).toHaveBeenCalledTimes(2)
     expect(h.client.activity.mock.calls.map((c) => c[1])).not.toContain('Verify: reset the device, to replay the names')
+    expect(h.client.activity.mock.calls.map((c) => c[1])).toContain('Verify: reset the device, to look at each touch again')
+  })
+
+  // Manual and MCP Flow Capture write the same checks for the same actions (2026-12-19): each touch's `expect` is what two
+  // replays from a reset agree it did. The app: Log in leads to Welcome, with a presence count that differs between runs,
+  // and a toast only the first replay shows.
+  describe('the checks Verify writes beside each touch', () => {
+    const PRESENCE = (n: number): UIElement => ({ role: 'text', label: `${n} online`, identifier: 'presence', enabled: true, frame: { x: 0.1, y: 0.1, width: 0.3, height: 0.05 } })
+    const TOAST: UIElement = { role: 'text', label: 'Saved', enabled: true, frame: { x: 0.1, y: 0.5, width: 0.8, height: 0.05 } }
+    const app = (h: ReturnType<typeof harness>) => {
+      let replay = 0
+      const tap = h.client.tap.getMockImplementation()!
+      h.client.tap.mockImplementation(async (s: string) => {
+        await tap(s)
+        h.show(replay === 1 ? [WELCOME, FORMS, PRESENCE(3), TOAST] : [WELCOME, FORMS, PRESENCE(5)])
+      })
+      h.client.runReset.mockImplementation(async () => { replay++; h.show([LOGIN, FORMS]); return { done: ['app-reinstall'], failed: [] } })
+      return { replays: () => replay }
+    }
+    const agreed = (yaml: string) => {
+      expect(yaml).toContain('expect:')
+      expect(yaml).toContain('Welcome back')
+      // Gone after the tap, in both replays.
+      expect(yaml).toMatch(/gone:[\s\S]*Log in/)
+      // Seen by one replay only, or differently by each: not written.
+      expect(yaml).not.toContain('online')
+      expect(yaml).not.toContain('Saved')
+      expect(yaml).not.toContain('Warning: no expectation')
+    }
+
+    it('writes what both replays saw a tap do, and nothing either saw alone', async () => {
+      const h = harness()
+      const a = app(h)
+      await h.call('connect_device', { sessionId: 's1', capture: true })
+      await h.call('launch_app', { sessionId: 's1', buildId: 7 })
+      await h.call('tap', { sessionId: 's1', element: { text: 'Log in' } })
+      const { body } = await h.json('capture_flow', { sessionId: 's1', name: 'l' })
+      expect(body).toMatchObject({ verified: true, attempt: 1 })
+      expect(a.replays()).toBe(2)
+      agreed(String(body['yaml']))
+      expect(body['notes']).not.toContain('Warning: no expectation — the flow checks only that each step could be done')
+      // The YAML watchers are given is the one the agent gets.
+      const ends = h.client.capturePhase.mock.calls.map((c) => c[1] as { kind: string; yaml?: string }).filter((p) => p.kind === 'verify-end')
+      expect(ends.at(-1)!.yaml).toBe(body['yaml'])
+    })
+
+    // The second replay runs the flow with Manual's names, whose steps are new objects: paired by position, not identity.
+    it('writes them on a flow its names were replayed with', async () => {
+      const h = harness()
+      app(h)
+      await h.call('connect_device', { sessionId: 's1', capture: true })
+      await h.call('launch_app', { sessionId: 's1', buildId: 7 })
+      await h.call('tap', { sessionId: 's1', element: { id: 'login' } })
+      const { body } = await h.json('capture_flow', { sessionId: 's1', name: 'l' })
+      expect(body['verified']).toBe(true)
+      expect(String(body['yaml'])).toMatch(/- tapOn: Log in\n/)
+      expect(h.client.activity.mock.calls.map((c) => c[1])).toContain('Verify: reset the device, to replay the names')
+      agreed(String(body['yaml']))
+    })
+
+    it('keeps the first replay\'s look where the second failed, and says so without blaming the names', async () => {
+      const h = harness()
+      app(h)
+      await h.call('connect_device', { sessionId: 's1', capture: true })
+      await h.call('launch_app', { sessionId: 's1', buildId: 7 })
+      await h.call('tap', { sessionId: 's1', element: { text: 'Log in' } })
+      await h.call('tap', { sessionId: 's1', element: { text: 'Forms' } })
+      const tap = h.client.tap.getMockImplementation()!
+      // The first replay's two taps land; the second replay's first lands and its second is refused.
+      h.client.tap.mockImplementationOnce(tap).mockImplementationOnce(tap).mockImplementationOnce(tap)
+        .mockImplementationOnce(async () => { throw new Error('Input failed (malformed)') })
+      const { body } = await h.json('capture_flow', { sessionId: 's1', name: 'l' })
+      expect(body).toMatchObject({ verified: true, attempt: 1 })
+      const yaml = String(body['yaml'])
+      // The tap both replays watched: only what they agree on.
+      expect(yaml).toContain('Welcome back')
+      expect(yaml).not.toContain('Saved')
+      expect(body['notes']).toContainEqual('Each touch\'s checks are from the first replay alone: the second replay from a reset did not pass at step 4')
+      expect(body['notes']).not.toContainEqual(expect.stringContaining('Kept the selectors'))
+      expect(h.client.capturePhase.mock.calls.filter((c) => (c[1] as { kind: string }).kind === 'verify-end')).toHaveLength(1)
+    })
+
+    it('keeps what a run_flow step expects, and adds nothing to it', async () => {
+      const h = harness()
+      app(h)
+      await h.call('connect_device', { sessionId: 's1', capture: true })
+      await h.call('launch_app', { sessionId: 's1', buildId: 7 })
+      const flow = 'name: t\nsteps:\n  - tapOn: "Log in"\n    expect:\n      appear: [{ text: Welcome back }]\n'
+      expect((await h.json('run_flow', { sessionId: 's1', flow })).body['status']).toBe('passed')
+      const { body } = await h.json('capture_flow', { sessionId: 's1', name: 'l' })
+      expect(body['verified']).toBe(true)
+      const yaml = String(body['yaml'])
+      expect(yaml).toContain('Welcome back')
+      expect(yaml).not.toContain('gone:')
+      expect(yaml).not.toContain('online')
+    })
   })
 
   it('keeps the selectors the agent tapped with when the replay of the names fails, and says so', async () => {
@@ -664,7 +765,6 @@ describe('MCP Flow Capture', () => {
     expect(h.client.clearState).toHaveBeenCalledTimes(4)
   })
 
-  // Two Verifies, the passing one with a replay of its names: each replay waits out a launch's settle (about 1 s).
   it('says which of the agent\'s steps a failed Verify stopped on, and notes it when that step is left out', async () => {
     const h = harness()
     await h.call('connect_device', { sessionId: 's1', capture: true })
@@ -680,7 +780,7 @@ describe('MCP Flow Capture', () => {
     const { body: passed } = await h.json('capture_flow', { sessionId: 's1', name: 'l', drop: [3] })
     expect(passed).toMatchObject({ verified: true, attempt: 2 })
     expect(passed['yaml']).toContain('dropped-after-verify-failure): #3')
-  }, 15_000)
+  })
 
   // #1400: a Verify names each step to the session's watchers as run_flow does, so the replay is not read as the agent
   // doing everything again.
@@ -772,8 +872,6 @@ describe('MCP Flow Capture', () => {
       expect(h.client.capturePhase.mock.invocationCallOrder[0]).toBeLessThan(h.client.runReset.mock.invocationCallOrder[0]!)
     })
 
-    // Three Verifies, the passing one with a replay of its names: each replay waits out a launch's settle (about 1 s),
-    // which ran this past vitest's 5 s on CI's Node 26.
     it('says nothing of a Verify refused before its reset, and closes one whose reset failed', async () => {
       const h = harness()
       await h.call('connect_device', { sessionId: 's1', capture: true })
@@ -791,7 +889,7 @@ describe('MCP Flow Capture', () => {
       h.client.capturePhase.mockClear()
       await h.json('capture_flow', { sessionId: 's1', name: 'l' })
       expect(phases(h)[0]).toEqual(['s1', { kind: 'verify-start', attempt: 1, name: 'l' }])
-    }, 15_000)
+    })
 
     it('names the failed step by its watch label, never what was typed into it', async () => {
       const h = harness()

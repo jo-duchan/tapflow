@@ -75,7 +75,15 @@ before** it saw focused, each tree read, a `run_flow` as one block of the agent'
   a name changed, the device is reset again and the renamed flow replayed, inside the same try (one `verify-end`, no
   extra attempt); if that fails, the flow keeps the selectors the agent tapped with and a note says so, and nothing goes
   into `failedBefore`, since the agent cannot fix it. `list_captured_steps` shows the agent's selectors: the names come
-  with Verify. Manual's rule writes bare text first, so a tap by `element.text` usually keeps its name and the capture replays once; a tap by id or label is usually renamed and costs a second reset and replay. `text` stands alone because a flow can write it only as a bare string, and the tool's wait is put on the parsed selector, so the flow file format is unchanged.
+  with Verify. Manual's rule writes bare text first, so a tap by `element.text` usually keeps its name; a tap by id or label is usually renamed, and the second replay runs the renamed flow. `text` stands alone because a flow can write it only as a bare string, and the tool's wait is put on the parsed selector, so the flow file format is unchanged.
+- **Every Verify watches each touch twice, as Manual's does** (2026-12-19: the same actions captured either way carry the
+  same checks). Both replays run with `observeEffects`; the second, from a reset too, always runs — the renamed flow when
+  names changed, the flow itself otherwise — and flow-runner's `effectsByVerify` writes what both saw as each touch's
+  `expect`, through the `agreeEffects` the dashboard's `withEffects` wraps, paired by position. A step that already has an
+  `expect` or came from a `run_flow` gets none, anchors holding a typed secret are dropped, and `viewport` stays the
+  capture's. A second replay that fails leaves the Verify passed: the touches it did not watch keep the first look, and the
+  note is the names' only when names changed. Each watched touch costs a settled read and a confirming one 1.5 s later per
+  replay; the tests pass `ToolOptions.engineClock`, a clock whose sleep returns at once, so they do not wait for it.
 - **Verify is `device:run-reset`, then the flow, on the session given** — the capture's or another of its
   platform. It refuses rather than verify what it cannot reset: no build launched while capturing (every flow begins
   with a launch), or a build whose bundle id the relay cannot give. `viewport` is the capture's screen, read when it

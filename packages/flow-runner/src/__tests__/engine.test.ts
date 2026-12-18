@@ -1,6 +1,6 @@
 import { describe, it, expect, vi } from 'vitest'
 import type { UIElement } from '@tapflowio/agent-core'
-import { runFlow, type FlowDriver } from '../engine.js'
+import { runFlow, waitForStableScreen, type FlowDriver } from '../engine.js'
 import { parseFlow } from '../schema.js'
 import { InputRefusedError, InputUnconfirmedError, SessionEndedError } from '../sessionErrors.js'
 import { PlatformError } from '@tapflowio/agent-core/errors'
@@ -269,6 +269,24 @@ describe('runFlow — what a touch is expected to bring', () => {
       { appear: [{ id: 'dialog.close', text: 'Close' }] },
       { gone: [{ id: 'dialog.close', text: 'Close' }] },
     ])
+  })
+
+  // The settling waits read the clock they are given, so a host's tests never wait for them in real time.
+  it('settles and confirms by an injected clock, with nothing waited in real time and the same result', async () => {
+    let now = 0
+    const sleeps: number[] = []
+    const clock = { now: () => now, sleep: async (ms: number) => { sleeps.push(ms); now += ms } }
+    const read = vi.fn(async () => ({ elements: [saved] }))
+    const started = Date.now()
+    expect(await waitForStableScreen(read, { timeoutMs: 10_000, clock })).toEqual({ elements: [saved] })
+    // Held still for the settle's second on the injected clock: three reads 500 ms apart.
+    expect(read).toHaveBeenCalledTimes(3)
+    expect(now).toBe(1000)
+    const driver = fakeDriver([[save], [saved]])
+    const result = await runFlow(flowOf('steps:\n  - tapOn: "Save"\n'), driver, { pollIntervalMs: 500, defaultTimeoutMs: 10_000, observeEffects: true, clock })
+    expect(result.steps[0]!.observed).toEqual({ appear: [{ text: 'Saved', role: 'text' }], gone: [{ text: 'Save', role: 'button' }] })
+    expect(sleeps).toContain(1500)
+    expect(Date.now() - started).toBeLessThan(500)
   })
 
   it('watches what each touch does when asked to, for Verify to write down', async () => {
