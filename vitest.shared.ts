@@ -1,6 +1,7 @@
 import { mkdtempSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
+import { fileURLToPath } from 'node:url'
 import { defineConfig } from 'vitest/config'
 
 /**
@@ -40,7 +41,13 @@ export const sourceFirst = defineConfig({
   // process, and `getJwtSecret()` would read or create their real secret. It was the cwd before,
   // which is why stray `.tapflow/data/jwt-secret` folders sit in six packages of this repo.
   // A test that exercises the resolution passes `env` itself, or clears this with `vi.stubEnv`.
-  test: { env: { TAPFLOW_HOME: mkdtempSync(join(tmpdir(), 'tapflow-test-home-')) } },
+  test: {
+    env: { TAPFLOW_HOME: mkdtempSync(join(tmpdir(), 'tapflow-test-home-')) },
+    // Refuses a test RelayServer that would bind anything but 127.0.0.1. Here rather than per package because
+    // every package whose tests start a relay imports it from a sibling, and so already extends this config
+    // (`testsReadSource`). Inert where no RelayServer runs. Why it hooks `listen`: the file's own header.
+    setupFiles: [fileURLToPath(new URL('./vitest.relayLoopback.ts', import.meta.url))],
+  },
 })
 
 export default sourceFirst
