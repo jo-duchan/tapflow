@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest'
-import { createCli, misplaced, RUN_ONLY_OPTIONS, IMPORT_ONLY_OPTIONS } from '../program.js'
+import { createCli, misplaced, importMisplaced, RUN_ONLY_OPTIONS, IMPORT_ONLY_OPTIONS } from '../program.js'
 
 // What cac hands the `flow` action for an argv, without running it.
 function optionsOf(argv: string[]): Record<string, unknown> {
@@ -17,6 +17,13 @@ describe('flow option scope', () => {
   it('names a run option given to import, the negated ones included', () => {
     expect(misplaced(optionsOf(['flow', 'import', '--from', 'maestro', '--junit', 'x.xml', '--no-record', 'm']), RUN_ONLY_OPTIONS))
       .toEqual(['--junit', '--no-record'])
+  })
+
+  it('lets flow import --agent take --device, --build, --relay and --token, and still names the other run options', () => {
+    const argv = ['flow', 'import', '--from', 'maestro', '--agent', 'x', '--device', 'd', '--build', '1', '--relay', 'ws://r', '--token', 't', 'm']
+    expect(importMisplaced(optionsOf(argv))).toEqual([])
+    expect(misplaced(optionsOf(argv), RUN_ONLY_OPTIONS)).toEqual(['--relay', '--token', '--device', '--build'])
+    expect(importMisplaced(optionsOf([...argv, '--junit', 'x.xml']))).toEqual(['--junit'])
   })
 
   it('names an import option given to run', () => {

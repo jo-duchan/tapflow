@@ -267,14 +267,16 @@ export class RelayClient extends SessionChannel {
     this.clientId = opts.clientId ?? randomUUID()
   }
 
-  connect(): Promise<void> {
+  /** `handshakeTimeoutMs` bounds the WebSocket upgrade, so a relay that takes the TCP connection and never answers
+   *  fails the connect instead of holding it open. */
+  connect(opts: { handshakeTimeoutMs?: number } = {}): Promise<void> {
     return new Promise((resolve, reject) => {
       const auth = authHeader(this.tokens)
       const headers = auth.Authorization ? auth : undefined
       // One identity for the run — see `mcp-server`'s twin.
       const url = new URL(this.relayUrl)
       url.searchParams.set('client', this.clientId)
-      const ws = new WebSocket(url.toString(), { headers })
+      const ws = new WebSocket(url.toString(), { headers, ...(opts.handshakeTimeoutMs !== undefined ? { handshakeTimeout: opts.handshakeTimeoutMs } : {}) })
       ws.once('open', () => {
         this.ws = ws
         this.lastClose = null
