@@ -48,6 +48,22 @@ export function inFlightBuildUseCount(buildId: number, kind: InFlightBuildUseKin
   return inFlightUses[kind].get(buildId) ?? 0
 }
 
+/**
+ * Adds `key` to an insertion-ordered set kept at most `cap` long. Past the cap it drops the oldest key `isStale` says
+ * nothing can still answer, and only when none is stale the oldest key of all, so the set stays bounded.
+ */
+export function rememberBounded(set: Set<string>, key: string, cap: number, isStale: (key: string) => boolean): void {
+  set.add(key)
+  if (set.size <= cap) return
+  for (const old of set) {
+    if (old !== key && isStale(old)) {
+      set.delete(old)
+      return
+    }
+  }
+  set.delete(set.values().next().value!)
+}
+
 export interface BuildUsageContext {
   sessions: Session[]
   watchersOf: (sessionId: string) => WebSocket[]

@@ -11,7 +11,7 @@ import { makePasswordHash } from '../api/auth'
 import { signJwt, hashPat } from '../middleware/auth'
 import { purgeExpiredBuilds } from '../api/builds'
 import { startedFlowRunCount } from '../api/runs'
-import { buildBlockers, inFlightBuildUseCount } from '../lib/buildUsage'
+import { buildBlockers, inFlightBuildUseCount, rememberBounded } from '../lib/buildUsage'
 import type { Session } from '../SessionManager'
 import { barrier, waitForOpen, waitForType, waitForTypeOrNull } from '@tapflowio/test-utils'
 import type { AgentRegistered, AppInstallDone, AppInstallError } from '@tapflowio/protocol'
@@ -546,7 +546,7 @@ describe('DELETE /api/v1/builds/:id', () => {
     await waitForType<AgentInstall>(agent, 'app:install')
     sendInstall(browser, sessionId, second.buildId, reqId)
     const err = await waitForType<AppInstallError>(browser, 'app:install-error')
-    expect(err).toEqual({ type: 'app:install-error', sessionId, requestId: reqId, message: 'An install with this request id is still running' })
+    expect(err).toEqual({ type: 'app:install-error', sessionId, requestId: reqId, message: 'This install request id is already in use' })
     expect(await waitForTypeOrNull(agent, 'app:install', 50)).toBeNull()
 
     const refused = await httpRequest(port, 'DELETE', `/api/v1/builds/${first.buildId}`, { Cookie: adminCookie })
@@ -570,6 +570,15 @@ describe('DELETE /api/v1/builds/:id', () => {
     agent.send(JSON.stringify({ type: 'app:install-error', sessionId, requestId: reqId, message: 'gone' }))
     await barrier(agent)
     expect(noteAppDone.mock.calls.some((call) => call[0] === sessionId && call[2] === reqId)).toBe(true)
+  })
+
+  it('drops a record nothing can answer before the oldest one when the deleted-install list is full', () => {
+    const set = new Set(['live\0a', 'gone\0b', 'live\0c'])
+    const stale = (key: string) => key.startsWith('gone')
+    rememberBounded(set, 'live\0d', 3, stale)
+    expect([...set]).toEqual(['live\0a', 'live\0c', 'live\0d'])
+    rememberBounded(set, 'live\0e', 3, stale)
+    expect([...set]).toEqual(['live\0c', 'live\0d', 'live\0e'])
   })
 
   it('names both an active holder and a waiting tester when an AI client borrows a waiting device', () => {
@@ -604,6 +613,11 @@ describe('DELETE /api/v1/builds/:id', () => {
     // The same agent comes back on a new socket and finishes the install it was running.
     const second = await register()
     expect(second.sessionId).toBe(first.sessionId)
+    // A new install may not take the deleted install's id: the agent's late reply would be read as its answer.
+    const other = insertBuildDirect(uploadsDir, 'reconnect-other.app.zip')
+    sendInstall(browser, first.sessionId, other.buildId, reqId)
+    expect((await waitForType<AppInstallError>(browser, 'app:install-error')).message).toBe('This install request id is already in use')
+    expect(await waitForTypeOrNull(second.ws, 'app:install', 50)).toBeNull()
     second.ws.send(JSON.stringify({ type: 'app:install-done', sessionId: first.sessionId, requestId: reqId }))
     await barrier(second.ws)
     await barrier(browser)
@@ -799,6 +813,8 @@ describe('DELETE /api/v1/builds/:id', () => {
       req.write('{"formatVersion":')
       finishOpenBody = () => { req.end('1}') }
     })
+    // Cleanup after a failed assertion destroys the request; that rejection must not add an unhandled one.
+    openReq.catch(() => {})
 
     try {
       // Admission is read in process: a DELETE sent as a probe before it would delete the build.
@@ -857,6 +873,7 @@ describe('DELETE /api/v1/builds/:id', () => {
       req.write(head)
       finishUpload = () => { req.end(tail) }
     })
+    uploadPromise.catch(() => {})
 
     try {
       await waitUntilTracked(buildId, 'recording-upload')

@@ -12,6 +12,7 @@ import type { AgentResources } from './types.js'
 import type { DeviceDetails, UIElement } from './types.js'
 import type { ReachResult, ReachTarget, RelayedTouchEnd, TouchLanding, TouchObservation } from '@tapflowio/protocol'
 import type { AdmissionRefusal, BootRefusalReason, ChromePayload, LeaseRefusalReason, InputErrorReason, KeyboardState, MacAdmission, RelayOutbound, PosturesPayload, WatchActionKind, WatchRefusal } from '@tapflowio/protocol'
+import { rememberBounded } from './lib/buildUsage.js'
 import { gestureAction, keyForWatchers, pinchAction } from './lib/watchActions.js'
 import { HostBootGate, GATE_DEFAULTS, type BooterClass, type Effect, type GateEvent, type GateTiming } from './admission/HostBootGate.js'
 import { defaultCap, idleToFree, planCapacity, type CapacityDevice, type CapacityPlan } from './admission/capacity.js'
@@ -4135,8 +4136,10 @@ export class RelayServer {
 
     // One entry per request id: a second install under an id still running would replace the first's entry, and a
     // delete would then see the first build as unused while the agent is still installing it.
-    if (this.installsInFlight.has(this.installKey(sessionId, requestId))) {
-      return fail('An install with this request id is still running')
+    // A force-deleted id counts too: its agent may still reply, and that reply would be taken for this install's.
+    const installId = this.installKey(sessionId, requestId)
+    if (this.installsInFlight.has(installId) || this.deletedInstalls.has(installId)) {
+      return fail('This install request id is already in use')
     }
     // Whatever was on the device is uninstalled first, so the record goes now rather than when this one lands.
     this.forgetInstall(session, 'Replaced by another install on this device')
@@ -4317,10 +4320,8 @@ export class RelayServer {
       }
       const key = this.installKey(entry.sessionId, entry.requestId)
       answered.add(key)
-      this.deletedInstalls.add(key)
-      if (this.deletedInstalls.size > DELETED_INSTALLS_KEPT) {
-        this.deletedInstalls.delete(this.deletedInstalls.values().next().value!)
-      }
+      // An ended session has no agent left to reply, so its records go first when the list is full.
+      rememberBounded(this.deletedInstalls, key, DELETED_INSTALLS_KEPT, (old) => !this.sessions.get(old.split('\0')[0]!))
     }
     for (const session of this.sessions.all()) {
       if (session.installed?.buildId === buildId) {
