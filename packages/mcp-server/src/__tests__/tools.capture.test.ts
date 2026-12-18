@@ -302,6 +302,51 @@ describe('MCP Flow Capture', () => {
       expect((await h.call('list_captured_steps')).isError).toBeFalsy()
     })
 
+    // CodeRabbit on #1490: a refused opening must not cost the capture already open, nor leave its own device armed.
+    it('keeps the capture already open when an opening is refused after arming, and disarms what it armed', async () => {
+      const h = harness()
+      await h.call('connect_device', { sessionId: 's2', capture: true })
+      await h.call('tap', { sessionId: 's2', element: { id: 'login' } })
+      let armed: (v: boolean) => void = () => {}
+      h.client.observe.mockImplementationOnce(() => new Promise<boolean>((r) => { armed = r }))
+      const plain = h.call('connect_device', { sessionId: 's1', capture: true })
+      await new Promise((r) => setTimeout(r, 5))
+      let looked: (v: never) => void = () => {}
+      h.client.lookupBuild.mockImplementationOnce(() => new Promise((r) => { looked = r as typeof looked }))
+      const resetting = h.call('connect_device', { sessionId: 's2', capture: true, reset: true, buildId: 7 })
+      await new Promise((r) => setTimeout(r, 5))
+      armed(true)
+      expect((await plain).content[0]!.text).toContain('being reset')
+      looked({ kind: 'not-found' } as never)
+      expect((await resetting).isError).toBe(true)
+      // The capture on s2 is still there, with its step, and still armed; s1 was disarmed again.
+      expect(((await h.json('list_captured_steps')).body as unknown as Listed).steps).toHaveLength(1)
+      expect(h.client.observe).not.toHaveBeenCalledWith('s2', false)
+      expect(h.client.observe).toHaveBeenCalledWith('s1', false)
+    })
+
+    it('keeps a newer call\'s reservation when an older one finishes after publishing', async () => {
+      const h = harness()
+      let read: (v: null) => void = () => {}
+      h.client.chrome.mockImplementationOnce(() => new Promise((r) => { read = r as typeof read }) as never)
+      const first = h.call('connect_device', OPEN)
+      await new Promise((r) => setTimeout(r, 5))
+      let finish: (r: { done: string[]; failed: string[] }) => void = () => {}
+      h.client.runReset.mockImplementationOnce(() => new Promise((r) => { finish = r as typeof finish }) as never)
+      const second = h.call('connect_device', OPEN)
+      await new Promise((r) => setTimeout(r, 5))
+      read(null)
+      expect((await first).isError).toBeFalsy()
+      // The second call still holds the device: a Verify, another reset and a boot wait for it.
+      expect((await h.call('capture_flow', { sessionId: 's1', name: 'x' })).content[0]!.text).toContain('being reset')
+      expect((await h.call('boot_device', { sessionId: 's1', deviceId: 'dev-1' })).content[0]!.text).toContain('being reset')
+      expect(h.client.bootDevice).not.toHaveBeenCalled()
+      finish({ done: ['app-reinstall'], failed: [] })
+      expect((await second).isError).toBeFalsy()
+      // Released once the second call published: a boot goes through.
+      expect((await h.call('boot_device', { sessionId: 's1', deviceId: 'dev-1' })).isError).toBeFalsy()
+    })
+
     it('refuses a Verify, and another reset, while a reset for a capture runs', async () => {
       const h = harness()
       await h.call('connect_device', { sessionId: 's1', capture: true })
@@ -363,7 +408,8 @@ describe('MCP Flow Capture', () => {
     const h = harness()
     await h.call('connect_device', { sessionId: 's1', capture: true })
     await h.call('connect_device', { sessionId: 's2', capture: true })
-    expect(h.client.observe.mock.calls).toEqual([['s1', true], ['s1', false], ['s2', true]])
+    // s1 is turned off once the capture on s2 is published, so a refused opening would have left s1's capture armed.
+    expect(h.client.observe.mock.calls).toEqual([['s1', true], ['s2', true], ['s1', false]])
     // Opened again on the same device, it stays armed.
     await h.call('connect_device', { sessionId: 's2', capture: true })
     expect(h.client.observe.mock.calls.at(-1)).toEqual(['s2', true])

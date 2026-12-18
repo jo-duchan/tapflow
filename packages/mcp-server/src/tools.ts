@@ -388,6 +388,9 @@ export function registerTools(server: McpServer, client: TapflowClient, options:
   /** The device a capture is being opened on with `reset`, until its reset answers. Like `verifyingOn`, it keeps a Verify
    *  or a second reset from running on a device that is being reset under it (the reset can take minutes). */
   let resettingOn: string | undefined
+  /** Which call holds `resettingOn`: only that call releases it, so one that published and is still finishing cannot
+   *  release the reservation a newer call took meanwhile (CodeRabbit, #1490). */
+  let resetHold: object | undefined
   /** Boots connect_device sent to start a running device's screen, until they answer (#1402). */
   const startingScreen = new Map<string, Promise<unknown>>()
   // Listened to from the first capture on: a server nobody captures with pays nothing per message.
@@ -606,7 +609,9 @@ export function registerTools(server: McpServer, client: TapflowClient, options:
           // than its device armed with no recorder, whose watchers would go on being told a capture is open (#1400).
           // Held until the recorder is published, not just until the reset answers: another reset starting during the awaits
           // between would publish over this one while both calls reported an open capture (CodeRabbit, #1490).
-          if (reset) resettingOn = sessionId
+          const hold = {}
+          const release = () => { if (resetHold === hold) { resettingOn = undefined; resetHold = undefined } }
+          if (reset) { resettingOn = sessionId; resetHold = hold }
           try {
             let resetReport: { done: string[] } | undefined
             if (reset) {
@@ -630,27 +635,32 @@ export function registerTools(server: McpServer, client: TapflowClient, options:
                 return err(`connect_device: the device's reset failed (${(e as Error).message}), so no capture was opened`)
               }
             }
-            // A new capture drops the one before, whatever device it was on: it holds what was typed. On another device its
-            // observation is turned off too, or that device's watchers would go on being told a capture is open there
-            // (#1400); one that expired was let go, and the relay disarmed it as the holder left.
+            // A new capture replaces the one before, whatever device it was on: it holds what was typed. It is replaced
+            // only once this call is past every refusal below, so a refused opening leaves it as it was (CodeRabbit,
+            // #1490). On another device its observation is turned off then, or that device's watchers would go on being
+            // told a capture is open there (#1400); one that expired was let go, and the relay disarmed it as the holder left.
             const before = capture
-            capture = null
-            if (before && before.sessionId !== sessionId) await client.observe(before.sessionId, false).catch(() => false)
             listen()
-            clearTimeout(dropTimer)
             const platform = await platformOf(client, sessionId)
             let observing = false
             let why: string | undefined
             try { observing = await client.observe(sessionId, true) } catch (e) { why = (e as Error).message }
+            // Refused here, this call armed this device for nothing: disarmed again unless a capture is open on it.
+            const refuse = (message: string) => {
+              if (observing && currentCapture()?.sessionId !== sessionId) void client.observe(sessionId, false).catch(() => false)
+              return err(message)
+            }
             // Again with no await before the assignment: a second connect_device and a capture_flow on its recorder may
             // have run during the ones above.
             if (verifyingOn !== undefined) {
-              return err(`connect_device: a capture is being verified on ${verifyingOn} — wait for capture_flow to answer, then open a new one`)
+              return refuse(`connect_device: a capture is being verified on ${verifyingOn} — wait for capture_flow to answer, then open a new one`)
             }
             // An opening without reset may have passed the check above before another call's reset began.
-            if (!reset && resettingOn !== undefined) return err(`connect_device: ${resettingOn} is being reset for a capture — wait for that call to answer`)
+            if (!reset && resettingOn !== undefined) return refuse(`connect_device: ${resettingOn} is being reset for a capture — wait for that call to answer`)
             capture = new AgentCaptureRecorder(sessionId, platform, observing)
-            if (reset) resettingOn = undefined
+            release()
+            clearTimeout(dropTimer)
+            if (before && before.sessionId !== sessionId) await client.observe(before.sessionId, false).catch(() => false)
             // The screen the capture's points are made on, and so the one its flow is written for, whatever Verify runs on.
             capture.viewport = viewportOf(await client.chrome(sessionId, 2_000).catch(() => null))
             const note = observing
@@ -658,7 +668,7 @@ export function registerTools(server: McpServer, client: TapflowClient, options:
               : `This device's touches cannot be observed${why ? ` (${why})` : ' (an older relay or agent)'}: a tap by coordinates is named by the tree you read before it, or kept as a point.`
             return ok(JSON.stringify({ connected: true, sessionId, watchUrl, ...watch, capture: { open: true, observing, note, ...(resetReport ? { reset: resetReport } : {}) } }))
           } finally {
-            if (reset && resettingOn === sessionId) resettingOn = undefined
+            release()
           }
         }
         // `capture: false` ends the open capture: what it held (typed text included) goes, and run_flow types again — an
@@ -724,6 +734,8 @@ export function registerTools(server: McpServer, client: TapflowClient, options:
       },
     },
     async ({ sessionId, deviceId }) => {
+      // A boot under a reset for a capture would abandon the reset.
+      if (resettingOn === sessionId) return err(`boot_device: ${sessionId} is being reset for a capture — wait for that connect_device to answer`)
       try {
         await client.bootDevice(sessionId, deviceId)
         return ok(JSON.stringify({ booted: true, sessionId, deviceId }))
