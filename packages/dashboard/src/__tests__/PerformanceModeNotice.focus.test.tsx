@@ -188,6 +188,51 @@ describe('PerformanceModeNotice focus return (#979)', () => {
     })
   })
 
+  it('keeps focus on a control the page focused while unmounting the card, even when the opener is still connected', async () => {
+    function ReplacingHarness({ show }: { show: boolean }) {
+      const [removed, setRemoved] = useState(false)
+      const replacement = useRef<HTMLButtonElement>(null)
+      return (
+        <>
+          <button type="button">Outside opener</button>
+          <button
+            type="button"
+            ref={replacement}
+            onClick={() => {
+              setRemoved(true)
+              queueMicrotask(() => replacement.current?.focus())
+            }}
+          >
+            Replacement
+          </button>
+          {show && !removed && <SimulatorInfoCard {...healthy()} />}
+        </>
+      )
+    }
+
+    // Same component type on both renders, so the opener stays the same element.
+    const { rerender } = render(<ReplacingHarness show={false} />)
+    const opener = screen.getByRole('button', { name: 'Outside opener' })
+    const replacementButton = screen.getByRole('button', { name: 'Replacement' })
+    opener.focus()
+    rerender(<ReplacingHarness show />)
+    await screen.findByRole('dialog')
+    const openerFocus = vi.spyOn(opener, 'focus')
+
+    // The page takes the card away and focuses another live control while the notice is open.
+    act(() => {
+      replacementButton.click()
+    })
+    await act(async () => {
+      await new Promise((r) => setTimeout(r, 0))
+    })
+
+    expect(screen.queryByRole('dialog')).toBeNull()
+    expect(opener.isConnected).toBe(true)
+    expect(openerFocus).not.toHaveBeenCalled()
+    expect(document.activeElement).toBe(replacementButton)
+  })
+
   it('does not pull focus onto a disconnected element when the card unmounts while the dialog is open', async () => {
     localStorage.setItem(PERF_NOTICE_KEY, '1')
     const user = userEvent.setup()

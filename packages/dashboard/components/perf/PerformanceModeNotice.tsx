@@ -46,6 +46,18 @@ export function PerformanceModeNotice({
         onCloseAutoFocus={(event) => {
           const opener = openerRef.current;
           openerRef.current = null;
+          // Radix runs this a tick after the content unmounts. If the page focused another control in
+          // that tick (e.g. it took the card away), that focus is newer than the opener: keep it.
+          const active = document.activeElement;
+          if (
+            active instanceof HTMLElement &&
+            active !== document.body &&
+            active !== document.documentElement &&
+            !(event.currentTarget instanceof Node && event.currentTarget.contains(active))
+          ) {
+            event.preventDefault();
+            return;
+          }
           if (opener?.isConnected) {
             opener.focus({ preventScroll: true });
             if (document.activeElement === opener) {

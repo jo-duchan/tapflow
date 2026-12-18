@@ -108,7 +108,8 @@ the panel.
   dialog closes. Opened from a plain `onClick`, a shortcut or on mount there is no trigger, so focus drops to the page unless the call site
   passes `onCloseAutoFocus` (Password reset link does). Open deeplink returns focus to the toolbar button or to
   the control focused before ⌘K. Performance Mode Notice returns focus to the control focused before it opened, else to
-  the Standard mode button when that button is on screen.
+  the Standard mode button when that button is on screen, and leaves focus alone when the page has already moved it
+  to another control.
 
 ## Dialog vs AlertDialog
 
