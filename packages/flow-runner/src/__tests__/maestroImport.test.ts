@@ -386,6 +386,9 @@ tags:
     expect(gaps(sub).map((g) => [g.command, g.reason, g.detail, g.origin.line])).toEqual([['runFlow', 'unreadable', expect.stringMatching(/^subflow sub\.yaml: no config section/), 3]])
     expect(gaps(convert({ 'flow.yaml': 'appId: a\n---\n- runFlow: sub.yaml\n', 'sub.yaml': 'name: S\n---\n- back\n' })).map((g) => g.detail))
       .toEqual([expect.stringMatching(/^subflow sub\.yaml: no "appId"/)])
+    // An empty appId is reported as one, not as a subflow for another app named "null".
+    expect(gaps(convert({ 'flow.yaml': 'appId: a\n---\n- runFlow: sub.yaml\n', 'sub.yaml': 'appId: ~\n---\n- back\n' })).map((g) => g.detail))
+      .toEqual([expect.stringMatching(/"appId" must be a non-empty string/)])
   })
 
   it('keeps a gap\'s text free of the carriage returns of a CRLF file', () => {

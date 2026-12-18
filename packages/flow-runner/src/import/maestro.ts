@@ -350,7 +350,8 @@ function parseMaestroFile(file: string, text: string, root: string): Source {
     })
   }
   const present = docs.filter((d) => d.contents !== null)
-  // `appId: x` / `---` / commands is the usual shape; a subflow may be the command list alone.
+  // `appId: x` / `---` / commands is the usual shape. A command list alone still parses, so noAppTarget can report it as
+  // the gap it is: Maestro refuses a file with no config section.
   const [a, b] = present
   if (present.length === 1 && isSeq(a.contents)) return { file, root, text, lines, commands: { node: a.contents, doc: a } }
   if (present.length === 1 && isMap(a.contents)) return { file, root, text, lines, header: { map: a.contents, doc: a } }
@@ -776,7 +777,7 @@ function runFlow(rawArg: unknown, argNode: Node | null, at: At, vars: Vars, ctx:
   // none of it is converted.
   const subAppId = sub.header === undefined ? undefined : (js(sub.header.map, sub.header.doc) as Record<string, unknown>).appId
   // Named as written, since the call's own fields do not hold these values for the detail to be put back from.
-  if (subAppId !== undefined && ctx.appId !== undefined && substitute(subAppId, subVars) !== ctx.appId) {
+  if (subAppId != null && ctx.appId !== undefined && substitute(subAppId, subVars) !== ctx.appId) {
     throw new Gap('unsupported-option', `subflow ${shown} is for ${String(subAppId)}, not ${ctx.appIdText}; tapflow drives only the app under test`)
   }
   const via = [...at.via, { file: at.origin.file, ...(at.origin.line !== undefined ? { line: at.origin.line } : {}) }]
