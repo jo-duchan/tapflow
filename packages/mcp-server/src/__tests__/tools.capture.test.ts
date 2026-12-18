@@ -663,24 +663,36 @@ describe('MCP Flow Capture', () => {
       agreed(String(body['yaml']))
     })
 
-    it('keeps the first replay\'s look where the second failed, and says so without blaming the names', async () => {
+    // Log in, then Forms, which the second replay refuses, then Next, which brings "All done". Log in was watched by both
+    // replays and gets what they agree on; Next only by the first, whose look stands.
+    it('keeps the first replay\'s look from the step the second failed at, and says so without blaming the names', async () => {
       const h = harness()
-      app(h)
+      const NEXT: UIElement = { role: 'button', label: 'Next', identifier: 'next', enabled: true, frame: { x: 0.1, y: 0.6, width: 0.3, height: 0.05 } }
+      const DONE: UIElement = { role: 'text', label: 'All done', enabled: true, frame: { x: 0.1, y: 0.2, width: 0.8, height: 0.05 } }
+      let replay = 0
+      let taps = 0
+      const tap = h.client.tap.getMockImplementation()!
+      h.client.tap.mockImplementation(async (s: string) => {
+        taps++
+        if (replay === 2 && taps === 2) throw new Error('Input failed (malformed)')
+        await tap(s)
+        h.show(taps === 1 ? (replay === 1 ? [WELCOME, FORMS, TOAST] : [WELCOME, FORMS]) : taps === 2 ? [WELCOME, FORMS, NEXT] : [DONE, FORMS])
+      })
+      h.client.runReset.mockImplementation(async () => { replay++; taps = 0; h.show([LOGIN, FORMS]); return { done: ['app-reinstall'], failed: [] } })
       await h.call('connect_device', { sessionId: 's1', capture: true })
       await h.call('launch_app', { sessionId: 's1', buildId: 7 })
       await h.call('tap', { sessionId: 's1', element: { text: 'Log in' } })
       await h.call('tap', { sessionId: 's1', element: { text: 'Forms' } })
-      const tap = h.client.tap.getMockImplementation()!
-      // The first replay's two taps land; the second replay's first lands and its second is refused.
-      h.client.tap.mockImplementationOnce(tap).mockImplementationOnce(tap).mockImplementationOnce(tap)
-        .mockImplementationOnce(async () => { throw new Error('Input failed (malformed)') })
+      await h.call('tap', { sessionId: 's1', element: { text: 'Next' } })
       const { body } = await h.json('capture_flow', { sessionId: 's1', name: 'l' })
       expect(body).toMatchObject({ verified: true, attempt: 1 })
       const yaml = String(body['yaml'])
       // The tap both replays watched: only what they agree on.
       expect(yaml).toContain('Welcome back')
       expect(yaml).not.toContain('Saved')
-      expect(body['notes']).toContainEqual('Each touch\'s checks are from the first replay alone: the second replay from a reset did not pass at step 4')
+      // The tap after the failure: what the first replay alone saw.
+      expect(yaml).toMatch(/- tapOn: Next\n\s+expect:[\s\S]*All done/)
+      expect(body['notes']).toContainEqual('From step 4 on, each touch\'s checks are from the first replay alone: the second replay from a reset failed there')
       expect(body['notes']).not.toContainEqual(expect.stringContaining('Kept the selectors'))
       expect(h.client.capturePhase.mock.calls.filter((c) => (c[1] as { kind: string }).kind === 'verify-end')).toHaveLength(1)
     })
@@ -714,6 +726,8 @@ describe('MCP Flow Capture', () => {
     expect(String(body['yaml'])).toContain('id: login')
     expect(body['notes']).toContainEqual(expect.stringContaining('Kept the selectors you tapped with'))
     expect(body['notes']).toContainEqual(expect.stringContaining('at step 3'))
+    // And where the touches' checks rest on the first replay alone.
+    expect(body['notes']).toContainEqual('From step 3 on, each touch\'s checks are from the first replay alone: the second replay from a reset failed there')
     // Not the agent's to fix: nothing is noted as failed before.
     const { body: list } = await h.json('list_captured_steps')
     expect(JSON.stringify(list['notes'] ?? [])).not.toContain('Failed in an earlier Verify')

@@ -351,6 +351,7 @@ export function effectsByVerify(
   const looks = (ran: readonly { observed?: StepExpect | null }[]) => flow.steps.map((_, i) => (own[i] ? ran[i]?.observed : undefined))
   const seen = withoutSecretAnchors(agreeEffects({ steps: flow.steps }, looks(first), looks(second)), typedSecrets(capture.actions))
   const steps = seen.steps
+  // Any `expect` counts, one a `run_flow` step was written with too: the flow then checks more than that each step was done.
   const checks = steps.some((s) => 'expect' in s && s.expect !== undefined)
   const notes = checks ? flow.notes.filter((n) => n !== NO_EXPECTATION) : flow.notes
   const comment = [flow.comment.split('\n')[0]!, ...notes].join('\n')

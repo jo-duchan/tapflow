@@ -1091,20 +1091,24 @@ export function registerTools(server: McpServer, client: TapflowClient, options:
           // agent can fix, so it goes in no `failedBefore`, the flow keeps the selectors the agent tapped with, and the
           // touches it did not watch keep the first look.
           let kept = made.flow
-          let replayNote: string | undefined
+          const replayNotes: string[] = []
           let secondSteps: FlowResult['steps'] = []
           const named = namedByVerify(c, made.flow, result.steps, { name, ...(appId ? { appId } : {}) })
           const renamed = named.renamed > 0
-          // Fixed text, since a thrown error's own can name a selector or a value.
-          const effectsNote = (why: string) => `Each touch's checks are from the first replay alone: ${why}`
+          // Fixed text, since a thrown error's own can name a selector or a value. Both notes when names changed: the
+          // selectors kept, and where the checks rest on one look.
+          const failedReplay = (names: string, effects: string) => {
+            if (renamed) replayNotes.push(`Kept the selectors you tapped with: ${names}`)
+            replayNotes.push(effects)
+          }
+          const allFirst = (why: string) => `Each touch's checks are from the first replay alone: ${why}`
           // A reset that throws (`device:run-reset-error`) or a replay that does is not the flow failing: it passed.
           try {
             client.activity(sessionId, renamed ? VERIFY_NAMES_LABEL : VERIFY_EFFECTS_LABEL)
             const again = await client.runReset(sessionId, appId ? [appId] : [])
             if (again?.failed.length) {
-              replayNote = renamed
-                ? `Kept the selectors you tapped with: the device's reset failed for ${again.failed.join(', ')} before the flow named as a person's capture names it could be replayed`
-                : effectsNote(`the device's reset failed for ${again.failed.join(', ')} before the second`)
+              failedReplay(`the device's reset failed for ${again.failed.join(', ')} before the flow named as a person's capture names it could be replayed`,
+                allFirst(`the device's reset failed for ${again.failed.join(', ')} before the second`))
             } else {
               if (again === undefined && appId) await client.clearState(sessionId, appId)
               const replayed = renamed ? named.flow : made.flow
@@ -1116,18 +1120,18 @@ export function registerTools(server: McpServer, client: TapflowClient, options:
               secondSteps = second.steps
               if (second.status === 'passed') kept = replayed
               else {
+                // The touches before the failed step were watched twice and agreed on; from it on, the first look stands.
                 const at = second.steps.find((st) => st.status === 'failed')
-                const where = at ? ` at step ${at.index + 1}` : ''
-                replayNote = renamed
-                  ? `Kept the selectors you tapped with: the flow named as a person's capture names it (label first) did not pass a replay${where}`
-                  : effectsNote(`the second replay from a reset did not pass${where}`)
+                failedReplay(`the flow named as a person's capture names it (label first) did not pass a replay${at ? ` at step ${at.index + 1}` : ''}`,
+                  at
+                    ? `From step ${at.index + 1} on, each touch's checks are from the first replay alone: the second replay from a reset failed there`
+                    : allFirst('the second replay from a reset stopped before its first step'))
               }
             }
           } catch {
             kept = made.flow
-            replayNote = renamed
-              ? 'Kept the selectors you tapped with: the device could not be reset and the flow replayed with the names a person\'s capture would give'
-              : effectsNote('the device could not be reset and the flow replayed a second time')
+            failedReplay('the device could not be reset and the flow replayed with the names a person\'s capture would give',
+              allFirst('the device could not be reset and the flow replayed a second time'))
           }
           // Both replays ran the same steps by position (names change a selector, never the count). The capture's screen
           // stays the flow's `viewport`, as it was before effects were watched.
@@ -1135,7 +1139,7 @@ export function registerTools(server: McpServer, client: TapflowClient, options:
           const yaml = kept.yaml
           end({ result: 'passed', ...(yaml.length <= CAPTURE_YAML_MAX ? { yaml } : { yamlOmitted: 'too-large' as const }) }, attempt)
           return ok(JSON.stringify({
-            verified: true, attempt: c.attempts, ...resetNote, notes: replayNote ? [...kept.notes, replayNote] : kept.notes, yaml,
+            verified: true, attempt: c.attempts, ...resetNote, notes: [...kept.notes, ...replayNotes], yaml,
           }))
         }
         const failed = result.steps.find((s) => s.status === 'failed')

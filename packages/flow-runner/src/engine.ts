@@ -1430,8 +1430,9 @@ export async function runFlow(flow: Flow, driver: FlowDriver, options: EngineOpt
       // A point names no element to wait for, so it waits for the screen to stop moving (a piece springing back from a
       // missed drop was still travelling home when the next swipe grabbed at it; Verify, Android 16).
       const still = touchesAPoint(step) ? await waitForStill(driver, pollIntervalMs) : undefined
-      // A point is touched without reading the screen, so its effect needs a read of its own first: the still one.
-      if (watch && (step.type === 'tapPoint' || step.type === 'longPressPoint')) report.screen = still ?? await readScreen(driver, timeoutMs)
+      // A point is touched without reading the screen, so its effect needs a read of its own first: the still one. A read
+      // that fails leaves no screen before, so the touch goes unwatched, as `waitForStill` lets it; it never fails the step.
+      if (watch && (step.type === 'tapPoint' || step.type === 'longPressPoint')) report.screen = still ?? await readScreen(driver, timeoutMs).catch(() => undefined)
       const applied = await executeStep(step, flow, driver, timeoutMs, pollIntervalMs, options.secrets, report, options.clock)
       if (expect) await confirmEffect(driver, expect, report, timeoutMs, pollIntervalMs)
       if (watch && options.observeEffects) {
