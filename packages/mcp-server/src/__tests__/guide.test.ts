@@ -3,7 +3,7 @@ import { readFileSync } from 'fs'
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js'
 import { Client } from '@modelcontextprotocol/sdk/client/index.js'
 import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js'
-import { INSTRUCTIONS, TESTING_GUIDE } from '../guide.js'
+import { INSTRUCTIONS, MIGRATION_GUIDE, TESTING_GUIDE } from '../guide.js'
 import { registerTools } from '../tools.js'
 import { SERVER_VERSION } from '../version.js'
 import type { TapflowClient } from '../client.js'
@@ -50,6 +50,8 @@ describe('agent guide', () => {
     // and Cursor does not act on it reliably, so a capture opened there would have nothing to call. They cost 1,533 bytes.
     // 17,298 when `tap` took `text` (2 short): 24 bytes for the key and 25 for saying to try it first, since a capture's
     // tap by `text` keeps the name Manual gives and spares its Verify a second reset and replay (#1431 follow-up).
+    // 17,347 when `get_testing_guide` took `topic` (#1095): the argument's schema cost 108 bytes, paid for by cutting the
+    // tool's description to when to call it, since the server instructions already say what the guide covers.
     expect(listBytes + INSTRUCTIONS.length).toBeLessThanOrEqual(17_350)
   })
 
@@ -60,11 +62,22 @@ describe('agent guide', () => {
     expect(TESTING_GUIDE.length).toBeLessThanOrEqual(6000)
   })
 
+  // Migrating another tool's tests is a task of its own, asked for by topic, so a session that only tests never reads it.
+  it('returns the migration guide only for its topic, and keeps it bounded', async () => {
+    const { client, tools } = await connect()
+    const res = await client.callTool({ name: 'get_testing_guide', arguments: { topic: 'migration' } })
+    expect((res.content as { type: string; text: string }[])[0].text).toBe(MIGRATION_GUIDE)
+    expect(MIGRATION_GUIDE.length).toBeLessThanOrEqual(1500)
+    expect(MIGRATION_GUIDE).not.toBe(TESTING_GUIDE)
+    // The tool says the topic exists, or no agent would know to ask for it.
+    expect(tools.find((t) => t.name === 'get_testing_guide')).toMatchObject({ description: expect.stringMatching(/topic migration/) })
+  })
+
   // A guide that sends the agent to a tool that does not exist costs a failed call and the agent's trust in the rest.
   it('names only tools that are registered', async () => {
     const { tools } = await connect()
     const registered = new Set(tools.map((t) => t.name))
-    for (const text of [INSTRUCTIONS, TESTING_GUIDE]) {
+    for (const text of [INSTRUCTIONS, TESTING_GUIDE, MIGRATION_GUIDE]) {
       const named = toolNamesIn(text)
       expect(named.length).toBeGreaterThan(3)
       expect(named.filter((n) => !registered.has(n))).toEqual([])
