@@ -367,6 +367,49 @@ describe('flow import --agent: a unit', () => {
     expect(output()).toMatch(/shows a toast .*no check for a toast/)
   })
 
+  // 12-19 device check: a converted spec lost its alert-gone check, and only the agent's log said so.
+  it('lists the checks a converted test does not carry over, and still counts the unit converted', async () => {
+    write('m/login.yaml', GAPPED)
+    const result = JSON.stringify({
+      converted: [{ test: 'login', flow: 'login.yaml', dropped: [{ check: 'NativeAlert.waitForIsShown(false)', reason: 'a capture records no gone check' }] }],
+      notCarriedOver: [], blocked: [],
+    })
+    agentScripts.push(saves('login', { 'login.yaml': FLOW }, result))
+    expect(await run(['m'], { from: 'maestro', ...AGENT })).toBe(0)
+    expect(output()).toMatch(/converted 1 \/ not carried over 0 \/ dropped checks 1 \/ blocked 0/)
+    expect(output()).toMatch(/dropped\S* login: NativeAlert\.waitForIsShown\(false\) .*a capture records no gone check/)
+    expect(output()).toMatch(/1 source check not carried over into converted flows/)
+    expect(read('.tapflow/import/login.request.md')).toMatch(/Under "dropped", list each assertion or step/)
+  })
+
+  it('keeps the rest of the result when its dropped list is malformed, and says the list is unreadable', async () => {
+    write('m/login.yaml', GAPPED)
+    const result = JSON.stringify({ converted: [{ test: 'login', flow: 'login.yaml', dropped: [{ check: 'x' }] }], notCarriedOver: [], blocked: [] })
+    agentScripts.push(saves('login', { 'login.yaml': FLOW }, result))
+    expect(await run(['m'], { from: 'maestro', ...AGENT })).toBe(0)
+    expect(output()).not.toMatch(/agent gave no result/)
+    expect(output()).toMatch(/dropped\S* login: unreadable/)
+  })
+
+  it('counts dropped checks only for flows that were replayed and kept', async () => {
+    write('m/login.yaml', GAPPED)
+    const result = JSON.stringify({ converted: [{ test: 'login', flow: 'login.yaml', dropped: [{ check: 'x', reason: 'y' }] }], notCarriedOver: [], blocked: [] })
+    agentScripts.push(saves('login', { 'login.yaml': FLOW }, result))
+    gate = () => ({ code: 1, stderr: '  tapOn "x": no element matched\n' })
+    expect(await run(['m'], { from: 'maestro', ...AGENT })).toBe(1)
+    expect(output()).not.toMatch(/dropped checks|not carried over into converted flows/)
+  })
+
+  it('writes what the agent reported on one terminal line, with no escapes', async () => {
+    write('m/login.yaml', GAPPED)
+    const result = JSON.stringify({ converted: [{ test: 'login', flow: 'login.yaml',
+      dropped: [{ check: 'await expect(\n  alert\n).not.toBeVisible()', reason: 'no gone\u001b[2J check' }] }], notCarriedOver: [], blocked: [] })
+    agentScripts.push(saves('login', { 'login.yaml': FLOW }, result))
+    expect(await run(['m'], { from: 'maestro', ...AGENT })).toBe(0)
+    expect(output()).toMatch(/await expect\( alert \)\.not\.toBeVisible\(\)/)
+    expect(output()).not.toContain('\u001b[2J')
+  })
+
   it('kills the agent\'s process group at the time limit, reports timed-out, and runs the next unit', async () => {
     write('m/a.yaml', GAPPED)
     write('m/b.yaml', GAPPED)

@@ -340,7 +340,8 @@ export function buildRequest(unit: AgentUnit, settings: AgentSettings, paths: Un
     `3. Save only the YAML capture_flow returned, and only into this directory: ${display(paths.staging)}/`,
     `   Name the file ${base}.yaml, or ${base}-<test>.yaml for each test when the source has several, with <test> written in lowercase letters, digits and dashes (e.g. ${base}-signs-in.yaml).`,
     `4. Write ${display(paths.result)} as JSON, naming every test in the source once:`,
-    '   {"converted": [{"test": "...", "flow": "<file name>"}], "notCarriedOver": [{"test": "...", "reason": "..."}], "blocked": [{"test": "...", "reason": "..."}]}',
+    '   {"converted": [{"test": "...", "flow": "<file name>", "dropped": [{"check": "...", "reason": "..."}]}], "notCarriedOver": [{"test": "...", "reason": "..."}], "blocked": [{"test": "...", "reason": "..."}]}',
+    '   Under "dropped", list each assertion or step of a converted test that its flow does not carry over, as the source wrote it.',
     '5. Call disconnect_device when you are done.',
     '',
     'tapflow replays each saved flow itself afterwards, after a reset and an install of the build, and keeps only the ones that pass.',
@@ -349,11 +350,17 @@ export function buildRequest(unit: AgentUnit, settings: AgentSettings, paths: Un
 }
 
 const RESULT = z.object({
-  converted: z.array(z.object({ test: z.string(), flow: z.string() }).loose()),
+  /** `dropped`: what a converted test's flow does not carry over (an assertion, a step), so the summary says the flow checks
+   *  less than its source did rather than reading as a full conversion (12-19 device check: an alert-gone check was lost
+   *  and only the agent's log said so). */
+  // Read on its own (DROPPED), so a malformed list loses only itself: `"dropped": null` or an item with no reason must not
+  // turn the whole result into "agent gave no result" and cost another agent run (review of this change).
+  converted: z.array(z.object({ test: z.string(), flow: z.string(), dropped: z.unknown().optional() }).loose()),
   notCarriedOver: z.array(z.object({ test: z.string(), reason: z.string() }).loose()),
   blocked: z.array(z.object({ test: z.string(), reason: z.string() }).loose()),
 }).loose()
 type AgentResult = z.infer<typeof RESULT>
+const DROPPED = z.array(z.object({ check: z.string(), reason: z.string() }).loose())
 
 /** What tapflow adds to the result file once it has gated the unit; resume reads it, never the agent's own claims. */
 const STATE = z.object({ tapflow: z.object({
@@ -775,11 +782,33 @@ function place(file: string, name: string, text: string, unit: AgentUnit, ctx: A
   return { kind: 'converted', file: ctx.display(dest), name, fingerprint: sha256(written) }
 }
 
+/**
+ * Each check a converted test's flow does not carry over, with its test, counted only for flows that were replayed and
+ * kept; and the tests whose list could not be read. A unit an earlier run finished is skipped and not read again, so a
+ * resumed run's summary does not repeat its dropped checks: they are in its result file.
+ */
+function droppedOf(o: UnitOutcome): { items: { test: string; check: string; reason: string }[]; unreadable: string[] } {
+  const kept = new Set(o.flows.flatMap((f) => (f.kind === 'converted' ? [f.name] : [])))
+  const items: { test: string; check: string; reason: string }[] = []
+  const unreadable: string[] = []
+  for (const c of o.result?.converted ?? []) {
+    if (c.dropped === undefined || !kept.has(path.basename(c.flow))) continue
+    const list = DROPPED.safeParse(c.dropped)
+    if (!list.success) unreadable.push(c.test)
+    else items.push(...list.data.map((d) => ({ test: c.test, check: d.check, reason: d.reason })))
+  }
+  return { items, unreadable }
+}
+
+/** Agent-written text on one terminal line: control characters (escapes, carriage returns) and line breaks become spaces. */
+const oneLine = (text: string): string => text.replace(/[\u0000-\u001f\u007f-\u009f]+/g, ' ').replace(/\s+/g, ' ').trim()
+
 function printUnit(o: UnitOutcome, ctx: AgentContext): void {
   const count = (k: FlowOutcome['kind']) => o.flows.filter((f) => f.kind === k).length
   const parts = [
     `converted ${count('converted')}`,
     `not carried over ${o.result?.notCarriedOver.length ?? '?'}`,
+    ...(droppedOf(o).items.length > 0 ? [`dropped checks ${droppedOf(o).items.length}`] : []),
     `blocked ${o.result?.blocked.length ?? '?'}`,
     ...(o.timedOut ? ['timed-out'] : []),
     ...(count('failed') > 0 ? [`gate failed ${count('failed')}`] : []),
@@ -797,8 +826,11 @@ function printUnit(o: UnitOutcome, ctx: AgentContext): void {
     else if (f.kind === 'needs-secret') console.log(`    ${YELLOW}needs-secret${R} ${f.file} ${DIM}set ${f.names.join(', ')} in the environment and run again${R}`)
     else console.log(`    ${YELLOW}not moved${R} ${f.file} ${DIM}${f.dest}${R}`)
   }
-  for (const t of o.result?.notCarriedOver ?? []) console.log(`    ${YELLOW}not carried over${R} ${t.test} ${DIM}${t.reason}${R}`)
-  for (const t of o.result?.blocked ?? []) console.log(`    ${YELLOW}blocked${R} ${t.test} ${DIM}${t.reason}${R}`)
+  const dropped = droppedOf(o)
+  for (const d of dropped.items) console.log(`    ${YELLOW}dropped${R} ${oneLine(d.test)}: ${oneLine(d.check)} ${DIM}${oneLine(d.reason)}${R}`)
+  for (const t of dropped.unreadable) console.log(`    ${YELLOW}dropped${R} ${oneLine(t)}: unreadable ${DIM}see ${ctx.display(unitPaths(ctx.cwd, o.unit.id).result)}${R}`)
+  for (const t of o.result?.notCarriedOver ?? []) console.log(`    ${YELLOW}not carried over${R} ${oneLine(t.test)} ${DIM}${oneLine(t.reason)}${R}`)
+  for (const t of o.result?.blocked ?? []) console.log(`    ${YELLOW}blocked${R} ${oneLine(t.test)} ${DIM}${oneLine(t.reason)}${R}`)
   if (o.result === undefined) console.log(`    ${DIM}log: ${ctx.display(unitPaths(ctx.cwd, o.unit.id).log)}${R}`)
 }
 
@@ -806,12 +838,14 @@ function summarize(outcomes: UnitOutcome[], skipped: AgentUnit[], notRun: AgentU
   const complete = outcomes.filter((o) => o.complete).length
   const flows = outcomes.flatMap((o) => o.flows)
   const n = (k: FlowOutcome['kind']) => flows.filter((f) => f.kind === k).length
+  const dropped = outcomes.reduce((sum, o) => sum + droppedOf(o).items.length, 0)
   for (const u of notRun) console.log(`${DIM}– ${u.id} not run${R}`)
   console.log()
   console.log(
     `${complete + skipped.length} of ${outcomes.length + skipped.length + notRun.length} units converted` +
     `${skipped.length > 0 ? ` (${skipped.length} by an earlier run)` : ''}${notRun.length > 0 ? `, ${notRun.length} not run` : ''}; ` +
-    `flows: ${n('converted')} converted, ${n('failed')} failed the replay, ${n('gate-not-run') + n('needs-secret') + n('exists')} left staged`,
+    `flows: ${n('converted')} converted, ${n('failed')} failed the replay, ${n('gate-not-run') + n('needs-secret') + n('exists')} left staged` +
+    `${dropped > 0 ? `; ${dropped} source ${dropped === 1 ? 'check' : 'checks'} not carried over into converted flows` : ''}`,
   )
   return complete === outcomes.length && notRun.length === 0 ? 0 : EXIT_INCOMPLETE
 }
