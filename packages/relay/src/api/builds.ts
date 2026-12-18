@@ -14,6 +14,8 @@ import { json, readJson } from '../router.js'
 import { pipeUpload, pipeRequest, removeAfterWrite, unlinkSafe, StorageFullError } from '../lib/uploads.js'
 import { deliverWebhooks } from '../lib/webhooks.js'
 import { deleteBuildsWithDependents, type BuildFileDirs } from '../lib/buildDeletion.js'
+import { buildBlockers, type BuildBlocker, type BuildUsageContext } from '../lib/buildUsage.js'
+import { settleOrphanedRuns, type RunHolders } from './runs.js'
 import { clampLabel, cleanBuildText, overrideOf, withBinary, MAX_BUILD_TEXT } from '../lib/buildVersion.js'
 import { attachIfFree, holdsUnknown, idOn, ownerOf, promote, UNKNOWN_BUNDLE_ID, type Platform } from '../lib/appBundleIds.js'
 
@@ -537,6 +539,54 @@ export function handleCancelBuildDeletion(
   json(res, 200, { ok: true })
 }
 
+export interface DeleteBuildDeps {
+  dirs: BuildFileDirs
+  runHolders: RunHolders
+  usageContext: () => BuildUsageContext
+  onDeleted: (buildId: number, info: { actorId: number; force: boolean; blockers: BuildBlocker[] }) => void
+}
+
+/**
+ * Immediate single-build deletion (#435). Cookie-only write access, synchronous check-and-delete so no
+ * concurrent request in this process can interleave between blocker checks and the delete transaction.
+ */
+export function handleDeleteBuild(
+  req: http.IncomingMessage,
+  res: http.ServerResponse,
+  params: Record<string, string>,
+  deps: DeleteBuildDeps,
+): void {
+  const auth = requireAuth(req, res)
+  if (!auth || !assertCanWrite(res, auth.userId)) return
+
+  if (!/^\d+$/.test(params.id)) return json(res, 400, { error: 'Invalid build id' })
+  const buildId = Number(params.id)
+  if (!Number.isSafeInteger(buildId) || buildId <= 0) return json(res, 400, { error: 'Invalid build id' })
+
+  const u = new URL(req.url ?? '/', 'http://x')
+  const forceParams = u.searchParams.getAll('force')
+  if (forceParams.length > 1) return json(res, 400, { error: 'force must be true or false' })
+  const forceRaw = forceParams[0]
+  if (forceRaw !== undefined && forceRaw !== 'true' && forceRaw !== 'false') {
+    return json(res, 400, { error: 'force must be true or false' })
+  }
+  const force = forceRaw === 'true'
+
+  settleOrphanedRuns(deps.runHolders)
+  const existing = getDb().prepare('SELECT id FROM builds WHERE id = ?').get(buildId) as { id: number } | undefined
+  if (!existing) return json(res, 404, { error: 'Build not found' })
+
+  const blockers = buildBlockers(buildId, deps.usageContext())
+  if (blockers.length > 0 && !force) {
+    return json(res, 409, { error: 'Build is in use', reason: 'build-in-use', blockers })
+  }
+
+  deleteBuildsWithDependents([buildId], deps.dirs)
+  deps.onDeleted(buildId, { actorId: auth.userId, force, blockers })
+  res.writeHead(204)
+  res.end()
+}
+
 // 업로드 크기 상한(바이트). 기본 500 MB, TAPFLOW_MAX_BUILD_BYTES로 조정 가능.
 function maxBuildUploadBytes(): number {
   const v = Number(process.env.TAPFLOW_MAX_BUILD_BYTES)
@@ -761,10 +811,12 @@ export function handleUploadBuild(
           isAndroidArtifact: !isIos, // from the uploaded file kind, not the caller-supplied platform field
         })
         if (route.kind !== 'ok') return route
+        // Allocate id explicitly from build_id_high_water inside this transaction so deleted build ids
+        // are never reused (enforced by migration 026's AFTER INSERT trigger).
         const result = db.prepare(`
-          INSERT INTO builds (app_id, version_name, build_number, version_name_override, build_number_override,
+          INSERT INTO builds (id, app_id, version_name, build_number, version_name_override, build_number_override,
                               bundle_id, status_label, file_path, label, version_label, uploader_id, platform)
-          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+          VALUES ((SELECT high_water FROM build_id_high_water WHERE only = 1) + 1, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         `).run(route.appId, versionName, buildNumber, overrideOf(versionInput, versionName), overrideOf(buildInput, buildNumber),
           bundleId, status, filePath, label, label, auth.userId, platform)
         return { kind: 'inserted' as const, buildId: result.lastInsertRowid }

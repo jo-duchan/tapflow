@@ -224,6 +224,58 @@ export async function cancelBuildDeletion(id: number): Promise<void> {
   if (!res.ok) throw new Error(`Failed to cancel scheduled deletion (${res.status})`)
 }
 
+/** One reason the relay refused to delete a build (409 `blockers[]`). */
+export interface BuildBlocker {
+  reason: string
+  message: string
+}
+
+/**
+ * A build the relay refused to delete because something is using it (409). Carries the relay's blockers so the dialog
+ * can say exactly what is in the way instead of a generic failure.
+ */
+export class BuildInUseError extends Error {
+  readonly blockers: BuildBlocker[]
+
+  constructor(message: string, blockers: BuildBlocker[]) {
+    super(message)
+    this.name = 'BuildInUseError'
+    this.blockers = blockers
+  }
+}
+
+function parseBlockers(body: unknown): BuildBlocker[] {
+  if (typeof body !== 'object' || body === null || !('blockers' in body)) return []
+  const raw = (body as { blockers: unknown }).blockers
+  if (!Array.isArray(raw)) return []
+  const blockers: BuildBlocker[] = []
+  for (const entry of raw) {
+    if (typeof entry !== 'object' || entry === null) continue
+    const { reason, message } = entry as { reason?: unknown; message?: unknown }
+    if (typeof message !== 'string') continue
+    blockers.push({ reason: typeof reason === 'string' ? reason : '', message })
+  }
+  return blockers
+}
+
+/**
+ * Deletes a build for good. `'missing'` is a 404: another tab or the TTL purge already removed it, and callers treat it
+ * as done. A 409 throws `BuildInUseError` with the relay's blockers; a 403 throws `ForbiddenError` so the page can
+ * re-read the caller's role.
+ */
+export async function deleteBuild(
+  id: number,
+  { force = false }: { force?: boolean } = {},
+): Promise<'deleted' | 'missing'> {
+  const path = `/api/v1/builds/${id}${force ? '?force=true' : ''}`
+  const res = await api.delete<null>(path)
+  if (res.status === 204) return 'deleted'
+  if (res.status === 404) return 'missing'
+  if (res.status === 403) throw new ForbiddenError(res.error ?? 'You do not have permission to do this')
+  if (res.status === 409) throw new BuildInUseError(res.error ?? 'Build is in use', parseBlockers(res.errorBody))
+  throw new Error(res.error ?? `Could not delete the build (${res.status})`)
+}
+
 export async function getBuild(buildId: string | number): Promise<Build | null> {
   const res = await fetch(`/api/v1/builds/${buildId}`, { credentials: 'include' })
   return res.ok ? res.json() : null

@@ -13,6 +13,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **A build can be deleted right away from the dashboard or with `DELETE /api/v1/builds/:id`** (#435). Choose **Delete build…** in a build's ⋯ menu. A build that is being installed, is installed on a device someone holds, waits for or watches, or is used by a running flow run or an upload is refused with the reasons; **Force delete…** and a second confirmation delete it anyway, and the operations using it may then fail. A deleted build's id is never reused: migration `026_build_id_high_water` adds a table and two triggers to the relay database. The TTL purge and app deletion behave as before.
 - **An AI agent can ask the MCP server how to migrate tests from another tool.** `get_testing_guide` with `topic: "migration"` returns guidance for finishing a `tapflow flow import` report with gaps, or moving Appium, Espresso or XCUITest tests into flows: capture each test on the device, capture on a device in the language CI runs, what to do with a popup or loop the source handles conditionally, how to start a test over, and to report every test and assertion that did not carry over. It comes from two AI agents migrating real suites: it fixes where they went wrong (a flow captured in a language CI does not run, a restart worked around with a dummy launch argument) and writes down what they did right, so the next agent does it too. Update the MCP server.
 
 ### Changed

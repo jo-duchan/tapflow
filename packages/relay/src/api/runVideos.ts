@@ -6,6 +6,7 @@ import { getDb } from '../db.js'
 import { requireViewAuth } from '../middleware/auth.js'
 import { json, readBodyLimited } from '../router.js'
 import { unlinkSafe } from '../lib/uploads.js'
+import { trackBuildUse } from '../lib/buildUsage.js'
 import { findRun, finishedWithin, ownRun, settleOrphanedRuns, type RunHolders, type RunRow } from './runs.js'
 
 // A flow's video (A4): the flow runner uploads the stream it already receives, in chunks, while the flow runs.
@@ -95,35 +96,45 @@ export async function handleOpenVideo(
   if (!run) return
   const idx = flowIndex(run, params.idx)
   if (idx === null) return json(res, 404, { error: 'No such flow in this run' })
-  const buf = await readBodyLimited(req, MAX_META_BYTES)
-  if (buf === null) return json(res, 413, { error: 'Video metadata too large' })
-  let meta: unknown
-  try { meta = JSON.parse(buf.toString('utf-8')) } catch { meta = null }
-  if (typeof meta !== 'object' || meta === null || Array.isArray(meta)) {
-    return json(res, 400, { error: 'Video metadata must be a JSON object' })
-  }
-  if ((meta as { formatVersion?: unknown }).formatVersion !== 1) {
-    return json(res, 400, { error: 'Unsupported video format version' })
-  }
+  const releaseUse = run.build_id !== null ? trackBuildUse(run.build_id, 'video-upload') : () => {}
+  res.once('close', releaseUse)
+  try {
+    const buf = await readBodyLimited(req, MAX_META_BYTES)
+    if (buf === null) return json(res, 413, { error: 'Video metadata too large' })
+    let meta: unknown
+    try { meta = JSON.parse(buf.toString('utf-8')) } catch { meta = null }
+    if (typeof meta !== 'object' || meta === null || Array.isArray(meta)) {
+      return json(res, 400, { error: 'Video metadata must be a JSON object' })
+    }
+    if ((meta as { formatVersion?: unknown }).formatVersion !== 1) {
+      return json(res, 400, { error: 'Unsupported video format version' })
+    }
 
-  const db = getDb()
-  // The row and its empty file in one synchronous transaction: nothing can delete the run between them, the orphan
-  // sweep never sees a file without a row, and a file that cannot be created (a full disk, a permission) rolls the
-  // row back — left behind, a retried open would answer 200 for a video every chunk then finds gone.
-  const existing = findVideo(run.seq, idx)
-  if (existing) {
-    // An open retried after a timeout. The same video carries on; one that has ended is not reopened.
-    if (existing.ended_at !== null || existing.evicted_at !== null) return json(res, 409, { error: 'Video already ended' })
-    return json(res, 200, { ok: true, nextSeq: existing.next_seq })
+    // Recheck after the async body read: a force-deleted build removes the run row, which would
+    // otherwise fail the INSERT below on the foreign key with a 500.
+    if (!findRun(params.id)) return json(res, 404, { error: 'Run not found' })
+
+    const db = getDb()
+    // The row and its empty file in one synchronous transaction: nothing can delete the run between them, the orphan
+    // sweep never sees a file without a row, and a file that cannot be created (a full disk, a permission) rolls the
+    // row back — left behind, a retried open would answer 200 for a video every chunk then finds gone.
+    const existing = findVideo(run.seq, idx)
+    if (existing) {
+      // An open retried after a timeout. The same video carries on; one that has ended is not reopened.
+      if (existing.ended_at !== null || existing.evicted_at !== null) return json(res, 409, { error: 'Video already ended' })
+      return json(res, 200, { ok: true, nextSeq: existing.next_seq })
+    }
+    fs.mkdirSync(videosDir, { recursive: true })
+    const file = `${randomUUID()}.tfv`
+    db.transaction(() => {
+      db.prepare('INSERT INTO flow_run_videos (run_seq, idx, file, meta_json) VALUES (?, ?, ?, ?)')
+        .run(run.seq, idx, file, JSON.stringify(meta))
+      fs.writeFileSync(path.join(videosDir, file), '', { flag: 'wx' })
+    })()
+    json(res, 201, { ok: true, nextSeq: 0 })
+  } finally {
+    releaseUse()
   }
-  fs.mkdirSync(videosDir, { recursive: true })
-  const file = `${randomUUID()}.tfv`
-  db.transaction(() => {
-    db.prepare('INSERT INTO flow_run_videos (run_seq, idx, file, meta_json) VALUES (?, ?, ?, ?)')
-      .run(run.seq, idx, file, JSON.stringify(meta))
-    fs.writeFileSync(path.join(videosDir, file), '', { flag: 'wx' })
-  })()
-  json(res, 201, { ok: true, nextSeq: 0 })
 }
 
 /** The disk the videos live on: free bytes and the floor the relay keeps for itself. */
@@ -237,71 +248,90 @@ export async function handleVideoChunk(
   if (pre.evicted_at !== null) return json(res, 410, { error: 'Video no longer kept' })
   if (videoEnded(pre, run)) return json(res, 409, { error: 'Video already ended' })
 
-  const buf = await readBodyLimited(req, MAX_CHUNK_BYTES)
-  if (buf === null) return json(res, 413, { error: 'Chunk too large', reason: 'chunk-too-large' })
-  if (buf.length === 0) return json(res, 400, { error: 'Empty chunk' })
+  const releaseUse = run.build_id !== null ? trackBuildUse(run.build_id, 'video-upload') : () => {}
+  res.once('close', releaseUse)
+  try {
+    const buf = await readBodyLimited(req, MAX_CHUNK_BYTES)
+    if (buf === null) return json(res, 413, { error: 'Chunk too large', reason: 'chunk-too-large' })
+    if (buf.length === 0) return json(res, 400, { error: 'Empty chunk' })
 
-  const key = `${run.seq}:${idx}`
-  const db = getDb()
-  await serialised(key, async () => {
-    // Read again: the video, its run, or both may have changed while the body arrived or an earlier write ran.
-    const video = findVideo(run.seq, idx)
-    const current = findRun(params.id)
-    if (!video || !current) return json(res, 404, { error: 'Run not found' })
-    if (video.evicted_at !== null) return json(res, 410, { error: 'Video no longer kept' })
-    // An end call is not serialised with the chunks, so one may have landed while this chunk waited its turn.
-    if (videoEnded(video, current)) return json(res, 409, { error: 'Video already ended' })
-    // A retry of a chunk already written, or one that arrived after a later chunk: the gap it left stays a gap.
-    if (seq < video.next_seq) return json(res, 200, { ok: true, duplicate: true, nextSeq: video.next_seq })
-    if (video.bytes + buf.length > MAX_VIDEO_BYTES) {
-      db.prepare(`UPDATE flow_run_videos SET ended_at = datetime('now'), end_reason = 'size-limit' WHERE run_seq = ? AND idx = ?`).run(run.seq, idx)
-      return json(res, 413, { error: 'Video reached its size limit', reason: 'size-limit' })
-    }
+    const key = `${run.seq}:${idx}`
+    const db = getDb()
+    await serialised(key, async () => {
+      // Read again: the video, its run, or both may have changed while the body arrived or an earlier write ran.
+      const video = findVideo(run.seq, idx)
+      const current = findRun(params.id)
+      if (!video || !current) return json(res, 404, { error: 'Run not found' })
+      if (video.evicted_at !== null) return json(res, 410, { error: 'Video no longer kept' })
+      // An end call is not serialised with the chunks, so one may have landed while this chunk waited its turn.
+      if (videoEnded(video, current)) return json(res, 409, { error: 'Video already ended' })
+      // A retry of a chunk already written, or one that arrived after a later chunk: the gap it left stays a gap.
+      if (seq < video.next_seq) return json(res, 200, { ok: true, duplicate: true, nextSeq: video.next_seq })
+      if (video.bytes + buf.length > MAX_VIDEO_BYTES) {
+        db.prepare(`UPDATE flow_run_videos SET ended_at = datetime('now'), end_reason = 'size-limit' WHERE run_seq = ? AND idx = ?`).run(run.seq, idx)
+        return json(res, 413, { error: 'Video reached its size limit', reason: 'size-limit' })
+      }
 
-    // **Check, evict and reserve in one synchronous transaction** — two videos must not both pass the cap.
-    const room = diskRoom(videosDir)
-    let offset = 0
-    const toUnlink = db.transaction((): string[] | null => {
-      settleOrphanedRuns(holders)
-      const files = makeRoom(buf.length, videosDir, room, { runSeq: run.seq, idx })
-      if (files === null) return null
-      const row = findVideo(run.seq, idx)!
-      offset = row.bytes
-      db.prepare('UPDATE flow_run_videos SET reserved_bytes = reserved_bytes + ? WHERE run_seq = ? AND idx = ?').run(buf.length, run.seq, idx)
-      return files
-    })()
-    if (toUnlink === null) {
-      db.prepare(`UPDATE flow_run_videos SET ended_at = datetime('now'), end_reason = 'storage-full' WHERE run_seq = ? AND idx = ? AND ended_at IS NULL`).run(run.seq, idx)
-      return json(res, 507, { error: 'Relay storage for videos is full', reason: 'storage-full' })
-    }
-    for (const f of toUnlink) unlinkSafe(f, 'evicted run video')
+      // **Check, evict and reserve in one synchronous transaction** — two videos must not both pass the cap.
+      const room = diskRoom(videosDir)
+      let offset = 0
+      const toUnlink = db.transaction((): string[] | null => {
+        settleOrphanedRuns(holders)
+        const files = makeRoom(buf.length, videosDir, room, { runSeq: run.seq, idx })
+        if (files === null) return null
+        const row = findVideo(run.seq, idx)!
+        offset = row.bytes
+        db.prepare('UPDATE flow_run_videos SET reserved_bytes = reserved_bytes + ? WHERE run_seq = ? AND idx = ?').run(buf.length, run.seq, idx)
+        return files
+      })()
+      if (toUnlink === null) {
+        db.prepare(`UPDATE flow_run_videos SET ended_at = datetime('now'), end_reason = 'storage-full' WHERE run_seq = ? AND idx = ? AND ended_at IS NULL`).run(run.seq, idx)
+        return json(res, 507, { error: 'Relay storage for videos is full', reason: 'storage-full' })
+      }
+      for (const f of toUnlink) unlinkSafe(f, 'evicted run video')
 
-    // At the committed length, not appended: a write torn by a crash is overwritten by the next one. `r+` never
-    // creates, so a write racing a delete cannot bring back a file no row names.
-    const release = db.prepare('UPDATE flow_run_videos SET reserved_bytes = MAX(reserved_bytes - ?, 0) WHERE run_seq = ? AND idx = ?')
-    let fh: fs.promises.FileHandle | undefined
-    try {
-      fh = await fs.promises.open(path.join(videosDir, video.file), 'r+')
-      await writeFully(fh, buf, offset)
-    } catch (e) {
-      release.run(buf.length, run.seq, idx)
-      if ((e as NodeJS.ErrnoException).code === 'ENOENT') return json(res, 410, { error: 'Video no longer kept' })
-      throw e
-    } finally {
-      await fh?.close()
-    }
+      // At the committed length, not appended: a write torn by a crash is overwritten by the next one. `r+` never
+      // creates, so a write racing a delete cannot bring back a file no row names.
+      const release = db.prepare('UPDATE flow_run_videos SET reserved_bytes = MAX(reserved_bytes - ?, 0) WHERE run_seq = ? AND idx = ?')
+      let fh: fs.promises.FileHandle | undefined
+      try {
+        fh = await fs.promises.open(path.join(videosDir, video.file), 'r+')
+        await writeFully(fh, buf, offset)
+      } catch (e) {
+        release.run(buf.length, run.seq, idx)
+        if ((e as NodeJS.ErrnoException).code === 'ENOENT') {
+          if (!findRun(params.id)) return json(res, 404, { error: 'Run not found' })
+          return json(res, 410, { error: 'Video no longer kept' })
+        }
+        throw e
+      } finally {
+        await fh?.close()
+      }
 
-    db.transaction(() => {
-      release.run(buf.length, run.seq, idx)
-      // Gone while the bytes were written (its run deleted, its file evicted): nothing to commit.
-      if (!findVideo(run.seq, idx) || findVideo(run.seq, idx)!.evicted_at !== null) return
-      db.prepare(`INSERT INTO flow_run_video_chunks (run_seq, idx, seq, offset, length, start_ms, keyframe) VALUES (?, ?, ?, ?, ?, ?, ?)`)
-        .run(run.seq, idx, seq, offset, buf.length, Number(startRaw), keyframe)
-      db.prepare(`UPDATE flow_run_videos SET bytes = ?, next_seq = ?, last_chunk_at = datetime('now') WHERE run_seq = ? AND idx = ?`)
-        .run(offset + buf.length, seq + 1, run.seq, idx)
-    })()
-    json(res, 200, { ok: true, nextSeq: seq + 1 })
-  })
+      let runGone = false
+      let committed = false
+      db.transaction(() => {
+        release.run(buf.length, run.seq, idx)
+        // Gone while the bytes were written (its run deleted, its file evicted): nothing to commit.
+        if (!findRun(params.id)) { runGone = true; return }
+        const currentVideo = findVideo(run.seq, idx)
+        if (!currentVideo || currentVideo.evicted_at !== null) return
+        db.prepare(`INSERT INTO flow_run_video_chunks (run_seq, idx, seq, offset, length, start_ms, keyframe) VALUES (?, ?, ?, ?, ?, ?, ?)`)
+          .run(run.seq, idx, seq, offset, buf.length, Number(startRaw), keyframe)
+        db.prepare(`UPDATE flow_run_videos SET bytes = ?, next_seq = ?, last_chunk_at = datetime('now') WHERE run_seq = ? AND idx = ?`)
+          .run(offset + buf.length, seq + 1, run.seq, idx)
+        committed = true
+      })()
+      if (runGone) {
+        unlinkSafe(path.join(videosDir, video.file), 'deleted run video')
+        return json(res, 404, { error: 'Run not found' })
+      }
+      if (!committed) return json(res, 410, { error: 'Video no longer kept' })
+      json(res, 200, { ok: true, nextSeq: seq + 1 })
+    })
+  } finally {
+    releaseUse()
+  }
 }
 
 /**
@@ -326,24 +356,31 @@ export async function handleEndVideo(
   if (!run) return
   const idx = flowIndex(run, params.idx)
   if (idx === null) return json(res, 404, { error: 'No such flow in this run' })
-  const buf = await readBodyLimited(req, MAX_META_BYTES)
-  if (buf === null) return json(res, 413, { error: 'Body too large' })
-  let body: { lastSeq?: unknown; reason?: unknown } = {}
-  try { body = JSON.parse(buf.toString('utf-8')) as typeof body } catch { /* answered below */ }
-  const lastSeq = body.lastSeq
-  if (!(lastSeq === -1 || (typeof lastSeq === 'number' && Number.isInteger(lastSeq) && lastSeq >= 0 && lastSeq <= MAX_SEQ))) {
-    return json(res, 400, { error: `lastSeq must be -1 or an integer from 0 to ${MAX_SEQ}` })
+  const releaseUse = run.build_id !== null ? trackBuildUse(run.build_id, 'video-upload') : () => {}
+  res.once('close', releaseUse)
+  try {
+    const buf = await readBodyLimited(req, MAX_META_BYTES)
+    if (buf === null) return json(res, 413, { error: 'Body too large' })
+    let body: { lastSeq?: unknown; reason?: unknown } = {}
+    try { body = JSON.parse(buf.toString('utf-8')) as typeof body } catch { /* answered below */ }
+    const lastSeq = body.lastSeq
+    if (!(lastSeq === -1 || (typeof lastSeq === 'number' && Number.isInteger(lastSeq) && lastSeq >= 0 && lastSeq <= MAX_SEQ))) {
+      return json(res, 400, { error: `lastSeq must be -1 or an integer from 0 to ${MAX_SEQ}` })
+    }
+    if (typeof body.reason !== 'string' || !END_REASONS.has(body.reason)) return json(res, 400, { error: 'Unknown end reason' })
+    if (!findRun(params.id)) return json(res, 404, { error: 'Run not found' })
+    const video = findVideo(run.seq, idx)
+    if (!video) return json(res, 404, { error: 'No video for this flow' })
+    // Idempotent, and the first ending wins: a size-limit or storage-full the relay decided is not overwritten.
+    getDb().prepare(`
+      UPDATE flow_run_videos SET ended_at = COALESCE(ended_at, datetime('now')), end_reason = COALESCE(end_reason, ?),
+             end_last_seq = COALESCE(end_last_seq, ?)
+       WHERE run_seq = ? AND idx = ?
+    `).run(body.reason, lastSeq, run.seq, idx)
+    json(res, 200, { ok: true })
+  } finally {
+    releaseUse()
   }
-  if (typeof body.reason !== 'string' || !END_REASONS.has(body.reason)) return json(res, 400, { error: 'Unknown end reason' })
-  const video = findVideo(run.seq, idx)
-  if (!video) return json(res, 404, { error: 'No video for this flow' })
-  // Idempotent, and the first ending wins: a size-limit or storage-full the relay decided is not overwritten.
-  getDb().prepare(`
-    UPDATE flow_run_videos SET ended_at = COALESCE(ended_at, datetime('now')), end_reason = COALESCE(end_reason, ?),
-           end_last_seq = COALESCE(end_last_seq, ?)
-     WHERE run_seq = ? AND idx = ?
-  `).run(body.reason, lastSeq, run.seq, idx)
-  json(res, 200, { ok: true })
 }
 
 // ── reads (anyone who may view) ─────────────────────────────────────────────

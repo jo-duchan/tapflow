@@ -55,7 +55,7 @@ describe('removing a member who owns content', () => {
     insertUser.run(OTHER, 'other@test.local', 'Other', 'QA', makePasswordHash('other-password'))
     admin = { cookie: `tapflow_token=${signJwt({ userId: ADMIN, email: 'admin@test.local', role: 'Admin' })}` }
     const appId = db.prepare("INSERT INTO apps (name, platform) VALUES ('Demo', 'ios')").run().lastInsertRowid
-    buildId = Number(db.prepare("INSERT INTO builds (app_id, file_path, uploader_id, platform) VALUES (?, '/nowhere/demo.app.zip', ?, 'ios')").run(appId, MEMBER).lastInsertRowid)
+    buildId = Number(db.prepare("INSERT INTO builds (id, app_id, file_path, uploader_id, platform) VALUES ((SELECT high_water FROM build_id_high_water WHERE only = 1) + 1, ?, '/nowhere/demo.app.zip', ?, 'ios')").run(appId, MEMBER).lastInsertRowid)
   })
 
   const addComment = (author: number, body: string) => {

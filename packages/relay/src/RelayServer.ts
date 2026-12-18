@@ -124,7 +124,7 @@ function sniffImageFormat(buf: Buffer): 'png' | 'jpeg' | null {
 }
 import { handleVerifyReset, handleDoReset, handleSendMemberReset } from './api/passwordReset.js'
 import { EMAIL_KEY_SQL } from './lib/email.js'
-import { handleListBuilds, handleGetBuild, handleUpdateBuild, handleUploadBuild, handleScheduleBuildDeletion, handleCancelBuildDeletion, purgeExpiredBuilds } from './api/builds.js'
+import { handleListBuilds, handleGetBuild, handleUpdateBuild, handleUploadBuild, handleScheduleBuildDeletion, handleCancelBuildDeletion, handleDeleteBuild, purgeExpiredBuilds } from './api/builds.js'
 import type { BuildFileDirs } from './lib/buildDeletion.js'
 import { handleListApps, handleCreateApp, handleUpdateApp, handleDeleteApp, handleMergeApp, handleSplitApp } from './api/apps.js'
 import { handleDeviceFavourite, handlePutDevicePrefs, withDevicePrefs } from './api/devicePrefs.js'
@@ -136,7 +136,7 @@ import { handleGetSettings, handleUpdateSettings } from './api/settings.js'
 import { handleUpdateProfile } from './api/profile.js'
 import { handleUploadRecording, handleListRecordings, handleDownloadRecording, purgeExpiredRecordings } from './api/recordings.js'
 import { handleEndVideo, handleOpenVideo, handleVideoChunk, handleVideoData, handleVideoIndex, purgeRunVideos, releaseStaleVideoReservations, runVideosDirFor, videoSummaries } from './api/runVideos.js'
-import { abandonRunsOf, handleCreateRun, handleFinishRun, handleReportDevice, handleStartFlow, handleGetFlowScreenshot, handleGetRun, handleListRuns, handleReportFlow, handleUploadFlowScreenshot, purgeExpiredRuns, runScreenshotsDirFor, type RunHolders } from './api/runs.js'
+import { abandonRunsOf, forgetStartedFlowsOfStoppedRuns, handleCreateRun, handleFinishRun, handleReportDevice, handleStartFlow, handleGetFlowScreenshot, handleGetRun, handleListRuns, handleReportFlow, handleUploadFlowScreenshot, purgeExpiredRuns, runScreenshotsDirFor, type RunHolders } from './api/runs.js'
 import { handleListAgents, handleGetAgentResources } from './api/agents.js'
 import { handleDropSnapshot, handleGetSnapshot, handleGetThumbnail, handlePause, handlePutThumbnail, handleTakeSnapshot, handleUpdatePreferences } from './api/captures.js'
 import { CaptureStore, FIELD_READ_TIMEOUT_MS, type FieldRead, type Holder } from './capture/CaptureStore.js'
@@ -587,6 +587,22 @@ export class RelayServer {
     errorType: PendingErrorType
   }>()
 
+  /**
+   * Every `app:install` dispatched to an agent that has not yet reached a terminal reply, keyed by
+   * `sessionId + NUL + requestId`. Kept separately from `session.pendingInstall` because a newer install
+   * supersedes `pendingInstall` while the previous install is still running on the agent. Released on
+   * dispatch failure, terminal reply, session removal, and agent loss.
+   */
+  private readonly installsInFlight = new Map<string, {
+    sessionId: string
+    agentSocket: WebSocket
+    requester: WebSocket
+    requestId: string
+    buildId: number
+    /** Set by force delete after answering the requester so a late terminal reply is dropped. */
+    deleted?: true
+  }>()
+
   constructor(private readonly options: { port: number; listenHost?: string; publicDir?: string; uploadsDir?: string; idleTimeoutMs?: number; wsBackpressureBytes?: number; screenshotTimeoutMs?: number; uiTreeTimeoutMs?: number; trustedProxies?: string[]; corsOrigins?: string[]; tls?: { cert: string; key: string }; agentGraceMs?: number; pendingBootTtlMs?: number; bootGate?: Partial<GateTiming>; evictionGraceMs?: number; tunnel?: TunnelRuntime; tunnelPort?: number; launchDefaults?: LaunchDefaults }) {
     // 0 on both sides is two ephemeral ports, which is what the tests ask for.
     if (options.tunnelPort !== undefined && options.tunnelPort !== 0 && options.tunnelPort === options.port) {
@@ -703,6 +719,21 @@ export class RelayServer {
     this.router.get('/api/v1/builds', handleListBuilds)
     this.router.get('/api/v1/builds/:id', handleGetBuild)
     this.router.patch('/api/v1/builds/:id', handleUpdateBuild)
+    this.router.delete('/api/v1/builds/:id', (req, res, params) => handleDeleteBuild(req, res, params, {
+      dirs: this.buildFileDirs(),
+      runHolders: this.runHolders,
+      usageContext: () => ({
+        sessions: this.sessions.all(),
+        watchersOf: (sessionId) => this.sessions.watchersOf(sessionId),
+        hasInFlightInstall: (buildId) => this.hasInFlightInstall(buildId),
+      }),
+      onDeleted: (buildId, info) => {
+        this.cancelInstallsForDeletedBuild(buildId)
+        forgetStartedFlowsOfStoppedRuns()
+        const codes = info.blockers.map((b) => b.reason).join(',') || 'none'
+        logger.info(`build deleted: buildId=${buildId} actorId=${info.actorId} force=${info.force} blockers=${codes}`)
+      },
+    }))
     this.router.post('/api/v1/builds/:id/schedule-deletion', handleScheduleBuildDeletion)
     this.router.delete('/api/v1/builds/:id/schedule-deletion', handleCancelBuildDeletion)
     this.router.post('/api/v1/builds', (req, res) => handleUploadBuild(req, res, u))
@@ -959,6 +990,7 @@ export class RelayServer {
     // Same argument as the holds above: an expiry firing after `stop()` would run against a dead
     // server, and an unref'd 180s timer still outlives the test runner's process.
     for (const key of this.pendingBoots.keys()) this.forgetBoot(key)
+    this.installsInFlight.clear()
     if (this.bootGateTimer) { clearTimeout(this.bootGateTimer); this.bootGateTimer = null }
     const closeTunnel = new Promise<void>((resolve, reject) => {
       // Not listening means `start()` never reached it, or its listen failed; `close()` would reject.
@@ -1242,6 +1274,7 @@ export class RelayServer {
     // Before the removal, which takes the agent socket the unwatch goes out on.
     this.endAppLogWatch(sessionId)
     this.sessions.remove(sessionId)
+    this.forgetInstallsForSessions(new Set([sessionId]))
     this.forgetSessionState(sessionId)
     this.gateEvent({ kind: 'session-removed', sessionId })
   }
@@ -2099,6 +2132,10 @@ export class RelayServer {
       case 'input:done':
       case 'input:error':
       case 'keyboard:toggled': {
+        if (msg.type === 'app:install-done' || msg.type === 'app:install-error') {
+          const tracked = this.releaseInFlightInstall(msg.sessionId, msg.requestId, ws)
+          if (tracked?.deleted) break
+        }
         const session = this.sessions.get(msg.sessionId)
         // An error is a refusal unless it says the input may have landed: `unconfirmed`, or a reason this relay does not
         // know, which protocol's rule reads the same way (a newer agent). That one records no ack, so its outcome stays
@@ -2537,6 +2574,12 @@ export class RelayServer {
     socket.send(JSON.stringify(msg))
   }
 
+  private trySendTo(socket: WebSocket, msg: RelayOutbound): boolean {
+    if (socket.readyState !== WebSocket.OPEN) return false
+    this.sendTo(socket, msg)
+    return true
+  }
+
   /**
    * Settle every in-flight screenshot / UI-tree request belonging to these sessions. Both callers
    * are moments where the agent that was going to answer them no longer exists — it disconnected,
@@ -2550,6 +2593,7 @@ export class RelayServer {
       const session = this.sessions.get(id)
       if (session) this.dropPendingInstall(session, reason)
     }
+    this.forgetInstallsForSessions(sessionIds)
     for (const pendings of [this.pendingScreenshots, this.pendingUITrees, this.pendingReaches]) {
       for (const [reqId, pending] of pendings.entries()) {
         if (!sessionIds.has(pending.sessionId)) continue
@@ -2781,12 +2825,14 @@ export class RelayServer {
     if (sessions.length === 0) {
       // No sessions to hold, but the socket may still own a resource entry — `evictAgentSocket`
       // returns before dropping it in exactly this case.
+      this.forgetInstallsForAgent(ws)
       this.sessions.removeResources(ws)
       return false
     }
     // Not held for the window: these were addressed to a process that is gone, and a returning
     // agent is a new one that never saw them. Waiting would only delay the same failure.
     this.rejectPending(new Set(sessions.map((s) => s.id)), 'Agent disconnected')
+    this.forgetInstallsForAgent(ws)
 
     for (const s of sessions) {
       if (s.browserSocket) this.sendTo(s.browserSocket, { type: 'session:agent-away', sessionId: s.id })
@@ -2822,6 +2868,7 @@ export class RelayServer {
    *   crash followed by a recovery, which is not what happened.
    */
   private evictAgentSocket(ws: WebSocket, cause: 'disconnect' | 'replaced' = 'disconnect'): boolean {
+    this.forgetInstallsForAgent(ws)
     const agentSessions = this.sessions.getAllByAgentSocket(ws)
     if (agentSessions.length === 0) return false
     this.rejectPending(new Set(agentSessions.map((s) => s.id)), 'Agent disconnected')
@@ -4071,19 +4118,37 @@ export class RelayServer {
     this.forgetInstall(session, 'Replaced by another install on this device')
     session.pendingInstall = { ...thisBuild, requestId, waiters: [] }
     this.appLogLaunches.delete(sessionId)
-    this.sendTo(session.agentSocket, {
-      type: 'app:install',
+    const key = this.installKey(sessionId, requestId)
+    this.installsInFlight.set(key, {
       sessionId,
+      agentSocket: session.agentSocket,
+      requester: ws,
       requestId,
-      payload: {
-        // Still sent, and sent first: an agent that predates `build-download` reads only this.
-        filePath,
-        bundleId: build.bundle_id,
-        buildTicket: this.buildTickets.mint(msg.buildId, filePath),
-        buildName: path.basename(filePath),
-        buildBytes: bytes,
-      },
+      buildId: msg.buildId,
     })
+    let sent = false
+    try {
+      sent = this.trySendTo(session.agentSocket, {
+        type: 'app:install',
+        sessionId,
+        requestId,
+        payload: {
+          // Still sent, and sent first: an agent that predates `build-download` reads only this.
+          filePath,
+          bundleId: build.bundle_id,
+          buildTicket: this.buildTickets.mint(msg.buildId, filePath),
+          buildName: path.basename(filePath),
+          buildBytes: bytes,
+        },
+      })
+    } catch {
+      sent = false
+    }
+    if (!sent) {
+      this.installsInFlight.delete(key)
+      if (session.pendingInstall?.requestId === requestId) session.pendingInstall = undefined
+      return fail('agent offline')
+    }
     // What the person asked for, not what the relay made of it: the build id is what a flow can name.
     this.captures.recordInput(sessionId, captureHolder(session), msg)
     this.tellWatchersAction(sessionId, { kind: 'install' })
@@ -4176,6 +4241,74 @@ export class RelayServer {
     this.sendTo(holder, failure === null
       ? { type: 'app:install-done', sessionId: session.id, requestId }
       : { type: 'app:install-error', sessionId: session.id, requestId, message: failure })
+  }
+
+  private installKey(sessionId: string, requestId: string): string {
+    return `${sessionId}\0${requestId}`
+  }
+
+  private hasInFlightInstall(buildId: number): boolean {
+    for (const entry of this.installsInFlight.values()) {
+      if (entry.buildId === buildId && !entry.deleted) return true
+    }
+    return false
+  }
+
+  private releaseInFlightInstall(sessionId: string, requestId: string, agentSocket: WebSocket) {
+    const key = this.installKey(sessionId, requestId)
+    const entry = this.installsInFlight.get(key)
+    if (!entry || entry.agentSocket !== agentSocket) return undefined
+    this.installsInFlight.delete(key)
+    return entry
+  }
+
+  private forgetInstallsForSessions(sessionIds: Set<string>): void {
+    for (const [key, entry] of this.installsInFlight.entries()) {
+      if (sessionIds.has(entry.sessionId)) this.installsInFlight.delete(key)
+    }
+  }
+
+  private forgetInstallsForAgent(agentSocket: WebSocket): void {
+    for (const [key, entry] of this.installsInFlight.entries()) {
+      if (entry.agentSocket === agentSocket) this.installsInFlight.delete(key)
+    }
+  }
+
+  private cancelInstallsForDeletedBuild(buildId: number): void {
+    const answered = new Set<string>()
+    for (const entry of this.installsInFlight.values()) {
+      if (entry.buildId !== buildId || entry.deleted) continue
+      entry.deleted = true
+      const msg: RelayOutbound = {
+        type: 'app:install-error',
+        sessionId: entry.sessionId,
+        requestId: entry.requestId,
+        message: 'Build was deleted',
+      }
+      if (!this.trySendTo(entry.requester, msg)) {
+        const session = this.sessions.get(entry.sessionId)
+        if (session?.pendingInstall?.requestId === entry.requestId && session.browserSocket) {
+          this.sendTo(session.browserSocket, msg)
+        }
+      }
+      answered.add(this.installKey(entry.sessionId, entry.requestId))
+    }
+    for (const session of this.sessions.all()) {
+      if (session.installed?.buildId === buildId) {
+        session.installed = undefined
+      }
+      const pending = session.pendingInstall
+      if (pending?.buildId === buildId) {
+        session.pendingInstall = undefined
+        const key = this.installKey(session.id, pending.requestId)
+        if (!answered.has(key)) {
+          this.answerInstallWaiter(session, pending.requestId, 'Build was deleted')
+        }
+        for (const waiter of pending.waiters) {
+          this.answerInstallWaiter(session, waiter, 'Build was deleted')
+        }
+      }
+    }
   }
 
   /**
@@ -4693,6 +4826,9 @@ export class RelayServer {
     }
     if (found === 'expired') {
       return json(res, 410, { error: 'This build ticket expired before it was used.' })
+    }
+    if (!getDb().prepare('SELECT 1 FROM builds WHERE id = ?').get(found.buildId)) {
+      return json(res, 404, { error: 'Build not found' })
     }
 
     let size: number

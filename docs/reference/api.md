@@ -658,6 +658,45 @@ Cancel a scheduled deletion and clear `delete_after`.
 
 An unknown build gets `404`.
 
+### `DELETE /api/v1/builds/:id`
+
+Delete a build now, with its comments, comment attachments, recordings and flow run records, and their files.
+
+**Auth:** cookie · **Role:** Admin, Developer or QA
+
+```
+Query:
+  force  true|false  optional (default false)
+```
+
+**Response `204`** with no body.
+
+Without `force`, the relay refuses a build that is in use with `409` and says why:
+
+```json
+{
+  "error": "Build is in use",
+  "reason": "build-in-use",
+  "blockers": [
+    { "reason": "install-pending", "message": "Build is currently being installed on a device" }
+  ]
+}
+```
+
+| `reason` | The build is |
+|---|---|
+| `install-pending` | being installed on a device |
+| `session-active` | installed on a device someone holds |
+| `session-waiting` | installed on a device waiting for its tester to come back |
+| `session-watched` | installed on a device someone is watching |
+| `run-active` | used by a flow run that is still running |
+| `video-upload` | the subject of a run video that is still being uploaded |
+| `recording-upload` | the subject of a recording that is still being uploaded |
+
+`message` is for people and can change; check `reason` in code. With `force=true` the relay deletes the build anyway. An install of it that is still running ends with an error, and a flow run, recording or video upload for it gets `404` on its next request. An app already installed on a device keeps running.
+
+A deleted build's id is never given to a later build. Returns `400` for a `force` other than `true` or `false` and `404` for an unknown build. An API token cannot delete builds.
+
 ## Webhooks
 
 Manage the endpoints the relay notifies when a build's review status changes to **Done** or **Rejected** through [`PATCH /api/v1/builds/:id`](#patch-api-v1-builds-id), which the dashboard uses. A status sent with an upload notifies no one. Endpoints registered in `tapflow.config.json` are not listed here and cannot be changed through the API. A webhook URL is often a secret in itself, so a Viewer gets `403` from every webhook endpoint, listing included. Payloads and signature verification are covered in [Review webhooks](/operate/webhooks).

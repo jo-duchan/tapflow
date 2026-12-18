@@ -16,6 +16,7 @@ import { ReleaseAccordion } from '@/components/app-center/ReleaseAccordion'
 import { ReleaseListSkeleton } from '@/components/app-center/ReleaseListSkeleton'
 import { getApps, getBuilds, updateBuildStatus, updateBuildDetails, scheduleBuildDeletion, cancelBuildDeletion, groupByRelease, queryKeys, ForbiddenError, type BuildEdit } from '@/lib/queries'
 import { EditBuildDialog } from '@/components/app-center/EditBuildDialog'
+import { DeleteBuildDialog } from '@/components/app-center/DeleteBuildDialog'
 import type { Build } from '@/lib/types'
 import { useFocusAfterSwap } from '@/hooks/useFocusAfterSwap'
 import { SKELETON_DELAY_MS, useShownAfter } from '@/hooks/useShownAfter'
@@ -326,6 +327,39 @@ export function AppCenter() {
       setLeftNote(leaving)
     }
     statusMutation.mutate({ buildId, status })
+  }
+
+  // ── Delete build now (#435) ─────────────────────────────────────────────
+  const [deleting, setDeleting] = useState<Build | null>(null)
+  // Set when the relay answers 204/404; read after the dialog has handed focus back, to remove the row and announce.
+  const deletionPending = useRef<{ build: Build; outcome: 'deleted' | 'missing'; key: typeof buildsKey } | null>(null)
+
+  /**
+   * Ranks where focus goes while the row is still drawn: the dialog closes onto its ⋯, then the row is removed and
+   * the layout effect below sends focus on. Skipped for the last row, where the view swap puts it on the search box.
+   */
+  const handleDeleted = (build: Build, outcome: 'deleted' | 'missing') => {
+    const candidates = rankTargets(build.id)
+    if (candidates.length > 0) {
+      const leaving = { leaving: build.id, candidates, text: `${buildRowName(build)} was deleted.`, key: buildsKeyId }
+      pendingFocus.current = leaving
+      landedOn.current = null
+      setLeftNote(leaving)
+    }
+    deletionPending.current = { build, outcome, key: buildsKey }
+  }
+
+  const handleDeleteClosed = () => {
+    const pending = deletionPending.current
+    if (!pending) return
+    deletionPending.current = null
+    queryClient.setQueryData<Build[]>(pending.key, (old) => old?.filter((b) => b.id !== pending.build.id))
+    void queryClient.invalidateQueries({ queryKey: ['builds'] })
+    void queryClient.invalidateQueries({ queryKey: queryKeys.apps })
+    void queryClient.invalidateQueries({ queryKey: ['runs'] })
+    toast.success(pending.outcome === 'missing'
+      ? `${buildRowName(pending.build)} was already deleted`
+      : `Deleted ${buildRowName(pending.build)}`)
   }
 
   // ── Edit build (#1084) ──────────────────────────────────────────────────
@@ -695,6 +729,7 @@ export function AppCenter() {
                 onScheduleDeletion={handleScheduleDeletion}
                 onCancelDeletion={handleCancelDeletion}
                 onEdit={setEditing}
+                onDelete={setDeleting}
                 canWrite={canWrite}
               />
             ))}
@@ -713,6 +748,12 @@ export function AppCenter() {
           void queryClient.invalidateQueries({ queryKey: ['builds'] })
         }}
         onSave={saveEdit}
+      />
+      <DeleteBuildDialog
+        build={deleting}
+        onClose={() => setDeleting(null)}
+        onDeleted={handleDeleted}
+        onClosed={handleDeleteClosed}
       />
     </div>
   )
