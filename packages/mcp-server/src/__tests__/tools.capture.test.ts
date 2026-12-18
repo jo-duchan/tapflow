@@ -347,6 +347,36 @@ describe('MCP Flow Capture', () => {
       expect((await h.call('boot_device', { sessionId: 's1', deviceId: 'dev-1' })).isError).toBeFalsy()
     })
 
+    // CodeRabbit on #1490: after publishing, an opening awaits turning off the capture it replaced on another device. A
+    // newer opening published meanwhile must not get this device's viewport. (The chrome read itself is safe: the
+    // assignment's target is taken before its await.)
+    it('gives each capture its own device\'s viewport when two openings overlap', async () => {
+      const h = harness()
+      h.client.chrome.mockImplementation(((sid: string) => Promise.resolve(sid === 's1'
+        ? { screenWidth: 100, screenHeight: 200 } : { screenWidth: 300, screenHeight: 600 })) as never)
+      await h.call('connect_device', { sessionId: 's2', capture: true })
+      let disarmed: (v: boolean) => void = () => {}
+      h.client.observe.mockImplementation((async (sid: string, on: boolean) => {
+        if (sid === 's2' && !on) return new Promise<boolean>((r) => { disarmed = r })
+        return true
+      }) as never)
+      // A opens on s1, publishes, and waits while turning off s2's capture.
+      const a = h.call('connect_device', { sessionId: 's1', capture: true })
+      await new Promise((r) => setTimeout(r, 5))
+      // B opens on s2 meanwhile, and publishes with s2's viewport.
+      expect((await h.call('connect_device', { sessionId: 's2', capture: true })).isError).toBeFalsy()
+      disarmed(true)
+      expect((await a).isError).toBeFalsy()
+      // The capture on s2 is current; a flow with a point is written for s2's screen, not s1's.
+      await h.call('launch_app', { sessionId: 's2', buildId: 7 })
+      await new Promise((r) => setTimeout(r, 2))
+      await h.call('query_ui_tree', { sessionId: 's2' })
+      await new Promise((r) => setTimeout(r, 2))
+      await h.call('tap', { sessionId: 's2', x: 90, y: 10, screenshotWidth: 100, screenshotHeight: 200 })
+      const { body } = await h.json('capture_flow', { sessionId: 's2', name: 'p' })
+      expect(String(body['yaml'])).toMatch(/width: 300/)
+    })
+
     it('refuses a Verify, and another reset, while a reset for a capture runs', async () => {
       const h = harness()
       await h.call('connect_device', { sessionId: 's1', capture: true })

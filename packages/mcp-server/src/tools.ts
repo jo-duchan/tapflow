@@ -657,12 +657,15 @@ export function registerTools(server: McpServer, client: TapflowClient, options:
             }
             // An opening without reset may have passed the check above before another call's reset began.
             if (!reset && resettingOn !== undefined) return refuse(`connect_device: ${resettingOn} is being reset for a capture — wait for that call to answer`)
-            capture = new AgentCaptureRecorder(sessionId, platform, observing)
+            // Held locally: another opening may replace `capture` during the awaits below, and this device's viewport
+            // belongs to this recorder, not to whichever is current then (CodeRabbit, #1490).
+            const published = new AgentCaptureRecorder(sessionId, platform, observing)
+            capture = published
             release()
             clearTimeout(dropTimer)
             if (before && before.sessionId !== sessionId) await client.observe(before.sessionId, false).catch(() => false)
             // The screen the capture's points are made on, and so the one its flow is written for, whatever Verify runs on.
-            capture.viewport = viewportOf(await client.chrome(sessionId, 2_000).catch(() => null))
+            published.viewport = viewportOf(await client.chrome(sessionId, 2_000).catch(() => null))
             const note = observing
               ? 'Touches by coordinates are named by what they hit; on iOS, only in an app started after this (launch_app with arguments, or a fresh install).'
               : `This device's touches cannot be observed${why ? ` (${why})` : ' (an older relay or agent)'}: a tap by coordinates is named by the tree you read before it, or kept as a point.`
