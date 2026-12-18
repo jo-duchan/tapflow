@@ -25,9 +25,13 @@ const UIDUMP_TIMEOUT_SEC = 4
 
 // Encode text for `adb shell input text`: space → %s, literal % → \% (so a
 // user's "%s" isn't re-expanded to a space), and backslash-escape the other
-// characters the device shell would interpret. Exported for tests.
+// characters the device shell (mksh) would interpret — including `?`, `[`, `]`
+// (pathname expansion; `?` expands even alone against `/`, e.g. `/d`) and `{`, `}`
+// (mksh enables brace expansion by default). `!` is not expanded in argument
+// position by mksh (no csh history expansion, and `!(…)` / `[!…]` / `$!` are
+// already neutralized above). Exported for tests.
 export function encodeAdbInputText(text: string): string {
-  return text.replace(/[ %()<>|&;*\\"'`$#~]/g, (c) => (c === ' ' ? '%s' : `\\${c}`))
+  return text.replace(/[ %()<>|&;*\\"'`$#~?[\]{}]/g, (c) => (c === ' ' ? '%s' : `\\${c}`))
 }
 
 const NO_FILE = '__TAPFLOW_NO_FILE__'

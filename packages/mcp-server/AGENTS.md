@@ -47,7 +47,7 @@ Connects to the relay over WebSocket + REST (`TapflowClient`), registers MCP too
 
 `run_flow` replays a `@tapflowio/flow-runner` YAML flow deterministically (no LLM at replay time) over this process's existing relay connection — it shares the session joined via `connect_device`, so it never opens a second WebSocket or hits "Session busy".
 
-`query_ui_tree` returns the unified element schema (`role`/`label`/`identifier`/`placeholder`/`frame`/`enabled`/`rawRole`) via `GET /api/v1/sessions/:sessionId/ui-tree`. Frames are normalized 0-1, so a frame center multiplied by the screenshot pixel size feeds straight into `tap` — except on an iOS app drawn in landscape, where the frames are in the app's space and the screenshot is the portrait framebuffer (#1119). `run_flow` turns its points by the tree's `interfaceTurn`; these two tools do not.
+`query_ui_tree` returns the unified element schema (`role`/`label`/`identifier`/`placeholder`/`frame`/`enabled`/`rawRole`) via `GET /api/v1/sessions/:sessionId/ui-tree`. Frames are normalized 0-1 in the screenshot's space — `query_ui_tree` turns each frame by `interfaceTurn` via `toFramePoint` (#1119), so a frame center multiplied by the screenshot pixel size feeds straight into `tap` and `swipe` even on an iOS app drawn in landscape (where the screenshot stays the portrait framebuffer). The capture recorder (`recording(sessionId)?.tree`) still receives unturned app-space elements with `interfaceTurn`, because it maps pixel taps back via `fromFramePoint`.
 
 ### MCP Flow Capture (L6a): this server keeps the record, the relay keeps none
 

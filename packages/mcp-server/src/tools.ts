@@ -4,7 +4,7 @@ import os from 'os'
 import path from 'path'
 import type { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js'
 import { fromFramePoint, toFramePoint, type InterfaceTurn } from '@tapflowio/protocol/screen'
-import type { CapturePhase } from '@tapflowio/protocol'
+import type { CapturePhase, UIElementFrame } from '@tapflowio/protocol'
 import { createHash } from 'crypto'
 import { DeviceLacksError, EnvironmentStepError, InputRefusedError, activityLabel, isEligible, missingSecret, missingSecretMessage, parseFlow, reachTargetOf, refusedFlow, runFlow, unavailableButton, unavailableButtonMessage, viewportOf, waitForStableScreen, type FlowDriver, type FlowResult, type EngineOptions } from '@tapflowio/flow-runner'
 import { agentFlow, agentSteps, namedByVerify, type AgentStep } from '@tapflowio/flow-runner/browser'
@@ -91,6 +91,19 @@ function toEnvironmentError(e: unknown): unknown {
     return new EnvironmentStepError(message, { cause: e })
   }
   return e
+}
+
+/** Turn an app-space normalized frame into the portrait framebuffer's space, matching `screenshot` (#1119). */
+function toFrameRect(turn: InterfaceTurn | undefined, frame: UIElementFrame): UIElementFrame {
+  if (!turn) return frame
+  const [x1, y1] = toFramePoint(turn, [frame.x, frame.y])
+  const [x2, y2] = toFramePoint(turn, [frame.x + frame.width, frame.y + frame.height])
+  return {
+    x: Math.min(x1, x2),
+    y: Math.min(y1, y2),
+    width: Math.abs(x2 - x1),
+    height: Math.abs(y2 - y1),
+  }
 }
 
 // Adapts TapflowClient (this process's single relay connection) to the
@@ -688,7 +701,7 @@ export function registerTools(server: McpServer, client: TapflowClient, options:
       description:
         'Query the accessibility tree of the current screen: interactive, text-bearing or identified elements as ' +
         '{ role, label, identifier, placeholder, frame, enabled, rawRole, secure, focused }. placeholder is a text field\'s hint, present only ' +
-        'when it has one; a bare-text selector falls back to it after label. Frames are normalized 0-1 relative to the screen. ' +
+        'when it has one; a bare-text selector falls back to it after label. Frames are normalized 0-1 in screenshot space. ' +
         'Prefer this over a screenshot; tap an element through tap\'s element.',
       inputSchema: {
         sessionId: z.string().describe('Session ID from list_devices'),
@@ -697,8 +710,11 @@ export function registerTools(server: McpServer, client: TapflowClient, options:
     async ({ sessionId }) => {
       try {
         const read = await client.queryUITreeWithTurn(sessionId)
+        // Keep unturned app-space elements for capture recording: it maps pixel taps back via fromFramePoint.
         recording(sessionId)?.tree(read.elements, { interfaceTurn: read.interfaceTurn, ...(read.aspect !== undefined ? { aspect: read.aspect } : {}) })
-        const elements = read.elements
+        const elements = read.interfaceTurn
+          ? read.elements.map((el) => ({ ...el, frame: toFrameRect(read.interfaceTurn, el.frame) }))
+          : read.elements
         return ok(JSON.stringify({ count: elements.length, elements }, null, 2))
       } catch (e) {
         return err(`query_ui_tree failed: ${(e as Error).message}`)

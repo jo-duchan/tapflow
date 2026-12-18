@@ -4205,7 +4205,7 @@ export class AndroidAgent implements DeviceAgent, NetworkControlCapability {
       const [plain, shifted] = PUNCTUATION[code]!
       char = shift ? shifted : plain
     }
-    return this.dispatchKey(() => this.adb.sendInput(serial, 'text', char))
+    return this.dispatchKey(() => this.adb.inputText(serial, char))
   }
 
   /** `true` pressed, `false` the device cannot hold keys together (below Android 13), `null` the press errored. */
