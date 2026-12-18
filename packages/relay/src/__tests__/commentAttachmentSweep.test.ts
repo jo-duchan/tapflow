@@ -34,7 +34,7 @@ describe('a relay start removes comment images no comment refers to', () => {
       .run(commentId, filePath, 'image/png', 5)
   }
   const start = async (): Promise<void> => {
-    server = new RelayServer({ port: 0, uploadsDir })
+    server = new RelayServer({ port: 0, listenHost: '127.0.0.1', uploadsDir })
     await server.start()
   }
 
