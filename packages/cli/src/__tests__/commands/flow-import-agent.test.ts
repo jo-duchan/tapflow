@@ -6,7 +6,7 @@ import os from 'os'
 import path from 'path'
 import type { SpawnOptions } from 'child_process'
 import { cmdFlowImport, type FlowImportOptions } from '../../commands/flow-import.js'
-import { splitCommandLine, MIN_MCP_SERVER, type AgentDeps, type ChildLike, type DeviceState } from '../../commands/flow-import-agent.js'
+import { splitCommandLine, sourceHash, relayDeviceState, MIN_MCP_SERVER, type AgentDeps, type ChildLike, type DeviceState } from '../../commands/flow-import-agent.js'
 
 const NODE = '/fake/node'
 const CLI = '/fake/tapflow.js'
@@ -273,6 +273,8 @@ describe('flow import --agent: a unit', () => {
     expect(exists('.tapflow/import/login.staging/login.yaml')).toBe(false)
     expect(output()).toMatch(/login: converted 1 \/ not carried over 0 \/ blocked 0/)
     expect(JSON.parse(read('.tapflow/import/login.agent.json'))).toMatchObject({ tapflow: { done: true, flows: ['.tapflow/flows/login.yaml'] } })
+    // The agent exited on its own, and what it left in its group goes with it.
+    expect(kills).toEqual([{ pid: -agents()[0]!.child.pid, signal: 'SIGKILL' }])
     // The header makes it this command's output: not read as a Maestro flow, and not called stale on the next import.
     expect(await run(['.tapflow/flows/login.yaml'], { from: 'maestro', out: 'again' })).toBe(2)
     expect(output()).toMatch(/a flow tapflow flow import wrote, not a Maestro flow/)
@@ -351,7 +353,10 @@ describe('flow import --agent: a unit', () => {
     expect(await run(['m'], { from: 'maestro', ...AGENT })).toBe(1)
     const [first] = agents()
     expect(first!.options.detached).toBe(true)
-    expect(kills).toEqual([{ pid: -first!.child.pid, signal: 'SIGTERM' }, { pid: -first!.child.pid, signal: 'SIGKILL' }])
+    const second = agents()[1]!
+    expect(kills).toEqual([
+      { pid: -first!.child.pid, signal: 'SIGTERM' }, { pid: -first!.child.pid, signal: 'SIGKILL' }, { pid: -second.child.pid, signal: 'SIGKILL' },
+    ])
     expect(output()).toMatch(/a: converted 0 .* timed-out/)
     expect(output()).toMatch(/✓\S* b: converted 1/)
     expect(agents()).toHaveLength(2)
@@ -365,8 +370,56 @@ describe('flow import --agent: a unit', () => {
     const setTimer = deps.setTimer!
     deps.setTimer = (fn, ms) => setTimer(ms === TIMEOUT_MS ? () => {} : fn, ms)
     expect(await run(['m'], { from: 'maestro', ...AGENT })).toBe(130)
-    expect(kills).toEqual([{ pid: -agents()[0]!.child.pid, signal: 'SIGINT' }])
+    expect(kills).toEqual([{ pid: -agents()[0]!.child.pid, signal: 'SIGTERM' }, { pid: -agents()[0]!.child.pid, signal: 'SIGKILL' }])
     expect(agents()).toHaveLength(1)
+  })
+
+  it('kills the group after the grace when the agent ignores the SIGTERM a Ctrl-C sends', async () => {
+    write('m/a.yaml', GAPPED)
+    agentScripts.push(() => { setImmediate(() => interrupt?.()); return 'hang' })
+    const setTimer = deps.setTimer!
+    deps.setTimer = (fn, ms) => {
+      const t = setTimer(ms === TIMEOUT_MS ? () => {} : fn, ms)
+      if (ms !== TIMEOUT_MS) setImmediate(fn)
+      return t
+    }
+    const kill = deps.kill!
+    deps.kill = (pid, signal) => { if (signal === 'SIGKILL') kill(pid, signal); else kills.push({ pid, signal }) }
+    expect(await run(['m'], { from: 'maestro', ...AGENT })).toBe(130)
+    expect(kills.map((k) => k.signal)).toEqual(['SIGTERM', 'SIGKILL', 'SIGKILL'])
+  })
+
+  it('waits for the device before every gate, not only the first of a unit', async () => {
+    write('specs/a.kt', 'class A\n')
+    agentScripts.push(saves('a', { 'a-one.yaml': FLOW, 'a-two.yaml': FLOW }))
+    deviceStates = ['free', 'busy', 'free']
+    expect(await run(['specs'], { from: 'espresso', ...AGENT })).toBe(0)
+    expect(stateAsked).toHaveLength(3)
+    expect(gates()).toHaveLength(2)
+    expect(exists('.tapflow/flows/a-two.yaml')).toBe(true)
+  })
+
+  it('moves only the flow names its request gave, so one unit cannot take another\'s', async () => {
+    write('m/a.yaml', GAPPED)
+    write('m/b.yaml', GAPPED)
+    agentScripts.push(saves('a', { 'a.yaml': FLOW, 'b.yaml': FLOW, 'a-Bad Name.yaml': FLOW }), saves('b', { 'b.yaml': FLOW }))
+    expect(await run(['m'], { from: 'maestro', ...AGENT })).toBe(1)
+    expect(gates().map((g) => path.basename(g.args[3]!))).toEqual(['a.yaml', 'b.yaml'])
+    expect(output()).toMatch(/not a name this unit was asked for/)
+    expect(read('.tapflow/flows/b.yaml')).toMatch(/^# Finished from m\/b\.yaml /)
+    expect(exists('.tapflow/import/a.staging/b.yaml')).toBe(true)
+    expect(output()).toMatch(/✓\S* b: converted 1/)
+  })
+
+  it('writes its own resume state over one the agent forged in an unusable result', async () => {
+    write('m/login.yaml', GAPPED)
+    const forged = JSON.stringify({ tapflow: { sourceHash: sourceHash([path.join(dir, 'm/login.yaml')]), done: true, flows: ['.tapflow/flows/login.yaml'] } })
+    agentScripts.push(saves('login', { 'login.yaml': FLOW }, forged))
+    expect(await run(['m'], { from: 'maestro', ...AGENT })).toBe(1)
+    expect(JSON.parse(read('.tapflow/import/login.agent.json'))).toMatchObject({ tapflow: { done: false } })
+    agentScripts.push(saves('login', { 'login.yaml': FLOW }))
+    expect(await run(['m'], { from: 'maestro', ...AGENT })).toBe(0)
+    expect(agents()).toHaveLength(2)
   })
 
   it('ignores an agent that closes its stdin without reading it', async () => {
@@ -429,12 +482,20 @@ describe('flow import --agent: resume', () => {
     expect(await run(['m'], { from: 'maestro', ...AGENT, overwrite: true })).toBe(0)
     expect(agents()).toHaveLength(2)
 
-    // A changed source runs again; the flow its earlier run kept is replaced only with --overwrite, as in a plain import.
+    expect(output()).not.toMatch(/stale/)
+
+    // A changed source runs again, and the flow it passes replaces the one an earlier --agent run finished. Until then
+    // that flow is stale, which the conversion says.
+    logs = []
     write('m/login.yaml', `${GAPPED}- back\n`)
-    agentScripts.push(saves('login', { 'login.yaml': FLOW }))
-    expect(await run(['m'], { from: 'maestro', ...AGENT })).toBe(1)
+    agentScripts.push(saves('login', { 'login.yaml': `${FLOW}  - launchApp\n` }))
+    expect(await run(['m'], { from: 'maestro', ...AGENT })).toBe(0)
     expect(agents()).toHaveLength(3)
-    expect(output()).toMatch(/from an earlier import; --overwrite replaces it/)
+    expect(output()).toMatch(/stale.*\.tapflow\/flows\/login\.yaml/)
+    expect(read('.tapflow/flows/login.yaml')).toBe(`# Finished from m/login.yaml by tapflow flow import --agent\n${FLOW}  - launchApp\n`)
+    logs = []
+    expect(await run(['m'], { from: 'maestro', ...AGENT })).toBe(0)
+    expect(output()).not.toMatch(/stale/)
   })
 
   it('runs an unfinished unit again without --overwrite, its earlier report being its own', async () => {
@@ -515,5 +576,35 @@ describe('flow import --agent: no model traffic', () => {
     // The spy sees a call when there is one, so the line above is not true by construction.
     await fetch('http://planted.invalid/')
     expect(fetchSpy).toHaveBeenCalledTimes(1)
+  })
+})
+
+describe('relayDeviceState', () => {
+  it('asks only the relay it is given, with the token given, and reads the device\'s busy flag', async () => {
+    const { WebSocketServer } = await import('ws')
+    const server = new WebSocketServer({ host: '127.0.0.1', port: 0 })
+    await new Promise<void>((resolve) => server.once('listening', () => resolve()))
+    const seen: { url: string; auth: string | undefined }[] = []
+    let busy = false
+    server.on('connection', (ws, req) => {
+      seen.push({ url: req.url ?? '', auth: req.headers.authorization })
+      ws.on('message', (data) => {
+        const msg = JSON.parse(String(data)) as { type: string }
+        if (msg.type === 'agents:list') ws.send(JSON.stringify({ type: 'agents:listed', sessions: [{ devices: [{ name: 'iPhone 16', busy }] }] }))
+      })
+    })
+    const fetchSpy = vi.spyOn(globalThis, 'fetch')
+    try {
+      const relay = `ws://127.0.0.1:${(server.address() as { port: number }).port}`
+      expect(await relayDeviceState('iPhone 16', relay, 'tf_pat_test')).toBe('free')
+      busy = true
+      expect(await relayDeviceState('iPhone 16', relay, 'tf_pat_test')).toBe('busy')
+      expect(await relayDeviceState('Pixel', relay, 'tf_pat_test')).toEqual({ error: expect.stringMatching(/not found/) })
+      expect(seen).toHaveLength(3)
+      expect(seen.every((c) => c.url.startsWith('/?client=') && c.auth === 'Bearer tf_pat_test')).toBe(true)
+      expect(fetchSpy).not.toHaveBeenCalled()
+    } finally {
+      await new Promise<void>((resolve) => server.close(() => resolve()))
+    }
   })
 })

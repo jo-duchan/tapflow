@@ -264,7 +264,7 @@ export async function cmdFlowImport(inputs: string[], opts: FlowImportOptions, c
     return EXIT_USAGE
   }
 
-  printResults(planned, display)
+  printResults(planned, display, cwd)
   if (agent === undefined) return planned.some((p) => !p.result.report.complete) ? EXIT_INCOMPLETE : 0
 
   // Each entry flow with a gap is one unit for the agent, which reads its report; a complete one is done already.
@@ -369,7 +369,7 @@ function isThere(p: string): boolean {
   }
 }
 
-function printResults(planned: Planned[], display: (p: string) => string): void {
+function printResults(planned: Planned[], display: (p: string) => string, cwd: string): void {
   for (const { source, result, output, report, yaml } of planned) {
     const r = result.report
     if (yaml !== undefined) {
@@ -377,8 +377,11 @@ function printResults(planned: Planned[], display: (p: string) => string): void 
     } else {
       console.log(`${RED}✗${R} ${display(source)} ${DIM}— has gaps, no flow written${R}`)
       // No tapflow command deletes a file a person may have edited, but an old one would keep being replayed.
-      // A flow `--agent` finished for this source replayed after its gaps were filled, so it is not stale.
-      if (fs.existsSync(output) && importedFrom(output, display(source)) && firstLine(output) !== finishedHeader(display(source))) {
+      // A flow `--agent` finished replayed after its gaps were filled, so it is not stale while the source is still the
+      // one it was finished from, which the unit's result file records.
+      const current = firstLine(output) === finishedHeader(display(source)) &&
+        finishedHash(report) === sourceHash(r.source.files.map((f) => path.resolve(cwd, f)))
+      if (fs.existsSync(output) && importedFrom(output, display(source)) && !current) {
         console.log(`    ${YELLOW}stale${R} ${display(output)} is from an earlier import and does not reflect this source; \`flow run\` still replays it`)
       }
     }
@@ -456,6 +459,16 @@ function reportOwner(file: string): string | null | undefined {
 
 function isImported(file: string): boolean {
   return firstLine(file) !== undefined && IMPORTED_MARK.test(firstLine(file)!)
+}
+
+/** The source hash an `--agent` run recorded beside the report at `report`, if it ran. */
+function finishedHash(report: string): string | undefined {
+  try {
+    const state = (JSON.parse(fs.readFileSync(report.replace(/\.report\.json$/, '.agent.json'), 'utf-8')) as { tapflow?: { sourceHash?: unknown } } | null)?.tapflow
+    return typeof state?.sourceHash === 'string' ? state.sourceHash : undefined
+  } catch {
+    return undefined
+  }
 }
 
 /** Whether `file` is what an import of `source` wrote: its first line names that source. */

@@ -41,6 +41,11 @@ const NEGATED = new Set(['install', 'record', 'reset'])
 // Matches an Options-section line whose flag list contains a `--no-*` flag (including aliased forms like `-N, --no-foo`).
 const NEGATED_OPTION_LINE = /^\s+(?:-[^\s,]+, ?)*--no-\S/
 
+/** The run options given to `flow import` that it does not take; those `--agent` uses are cmdFlowImport's to judge. */
+export function importMisplaced(opts: object): string[] {
+  return misplaced(opts, RUN_ONLY_OPTIONS).filter((flag) => !AGENT_IMPORT_OPTIONS.has(flag.slice(2)))
+}
+
 export function misplaced(opts: object, options: Record<string, string>): string[] {
   const given = opts as Record<string, unknown>
   return Object.entries(options)
@@ -186,7 +191,7 @@ export function createCli(): CAC {
       // ignored: an option that silently does nothing reads as one that worked.
       if (subcommand === 'import') {
         // --device and --build go with --agent; without it, cmdFlowImport names them as needing it.
-        const runOnly = misplaced(opts, RUN_ONLY_OPTIONS).filter((flag) => !AGENT_IMPORT_OPTIONS.has(flag.slice(2)))
+        const runOnly = importMisplaced(opts)
         if (runOnly.length > 0) {
           console.error(`${runOnly.join(', ')} ${runOnly.length === 1 ? 'applies' : 'apply'} to \`flow run\` only`)
           process.exit(2)

@@ -407,10 +407,10 @@ tapflow flow import --from maestro .maestro/
 
 | Option | Default | Description |
 |--------|---------|-------------|
-| `--from <format>` | — | Format of the flows to convert. Required. `maestro`, or with `--agent` also `appium`, `espresso` or `xcuitest`, whose test files are given to the agent with nothing converted first. |
+| `--from <format>` | — | Format of the flows to convert. Required. `maestro`, or with `--agent` also `appium`, `espresso` or `xcuitest`, whose test files are given to the agent with nothing converted first. For these, a directory makes every source file under it that looks like a test a unit, so name the directory that holds the specs, not one with page objects or config. |
 | `--out <dir>` | `.tapflow/flows` | Where converted flows are written: inside the working directory, and not inside `.tapflow/import`. Each keeps its path relative to the inputs. |
 | `--env <KEY=VALUE>` | — | Value for `${KEY}` in the source flows. Repeat for more than one. A flow's own `env` wins over it, as in Maestro. |
-| `--overwrite` | — | Replace the flow files and reports that an earlier import of the same flows wrote. Without it, if an output already exists, the import stops before writing anything. A file you wrote yourself is never replaced. See the warning below. |
+| `--overwrite` | — | Replace the flow files and reports that an earlier import of the same flows wrote. Without it, if an output already exists, the import stops before writing anything. With `--agent`, its own reports and outputs that would not change are written again without it, and a finished flow that would land on another file is reported rather than stopping the import. `--overwrite` also runs the agent again on every flow or test file, including those already converted. A file you wrote yourself is never replaced. See the warning below. |
 | `--agent <command>` | — | Your AI agent CLI, such as `'claude -p'`, run once per flow or test file left to finish. It needs the tapflow MCP server configured. The request goes to its standard input. If the command contains `{request}`, that is replaced with the request file's path instead. macOS and Linux only. |
 | `--device <name>`, `--build <id>` | — | With `--agent`, required: the device every test is captured and replayed on, and the build to install. |
 | `--relay <url>`, `--token <token>` | as `flow run` | With `--agent`, the relay the replays and the device wait use. |

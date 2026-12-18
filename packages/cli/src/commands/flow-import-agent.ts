@@ -13,6 +13,7 @@ import {
   IMPORT_REPORT_DIR,
   commonDir,
   finishedHeader,
+  firstLine,
   importedFrom,
   insideReally,
   within,
@@ -100,7 +101,7 @@ export interface AgentDeps {
   deviceState: (device: string, relay: string | undefined, token: string | undefined) => Promise<DeviceState>
   confirm: (message: string) => Promise<boolean>
   interactive: () => boolean
-  /** Ctrl-C and SIGTERM; returns the function that stops listening. */
+  /** Ctrl-C, SIGTERM and SIGHUP; returns the function that stops listening. */
   onInterrupt: (handler: () => void) => () => void
   platform: NodeJS.Platform
   env: NodeJS.ProcessEnv
@@ -124,11 +125,11 @@ export function defaultAgentDeps(): AgentDeps {
     },
     interactive: isInteractive,
     onInterrupt: (handler) => {
-      process.on('SIGINT', handler)
-      process.on('SIGTERM', handler)
+      // SIGHUP too: the agent runs in its own process group, so a closed terminal would not reach it otherwise.
+      const signals = ['SIGINT', 'SIGTERM', 'SIGHUP'] as const
+      for (const s of signals) process.on(s, handler)
       return () => {
-        process.off('SIGINT', handler)
-        process.off('SIGTERM', handler)
+        for (const s of signals) process.off(s, handler)
       }
     },
     platform: process.platform,
@@ -140,7 +141,7 @@ export function defaultAgentDeps(): AgentDeps {
 
 /** Whether the device is held, asked of the relay `flow run` reaches (`--relay`, else its default). A WebSocket to that
  *  relay, nothing else. */
-async function relayDeviceState(device: string, relay: string | undefined, token: string | undefined): Promise<DeviceState> {
+export async function relayDeviceState(device: string, relay: string | undefined, token: string | undefined): Promise<DeviceState> {
   let client: RelayClient | undefined
   const relayUrl = relay ?? DEFAULT_RELAY
   try {
@@ -418,10 +419,10 @@ export async function runAgentUnits(units: AgentUnit[], ctx: AgentContext, parti
   }
 
   let interrupted = false
-  let running: number | undefined
+  let stopRunning: (() => void) | undefined
   const stopListening = deps.onInterrupt(() => {
     interrupted = true
-    if (running !== undefined) killGroup(deps, running, 'SIGINT')
+    stopRunning?.()
   })
   const outcomes: UnitOutcome[] = []
   try {
@@ -439,8 +440,8 @@ export async function runAgentUnits(units: AgentUnit[], ctx: AgentContext, parti
       const request = buildRequest(unit, ctx, paths, display)
       fs.writeFileSync(paths.request, request)
 
-      const run = await runAgent(ctx, paths, request, deps, (pid) => { running = pid })
-      running = undefined
+      const run = await runAgent(ctx, paths, request, deps, (stop) => { stopRunning = stop })
+      stopRunning = undefined
       if ('error' in run) {
         console.error(`✗ the agent command did not start: ${run.error}`)
         return EXIT_USAGE
@@ -454,10 +455,10 @@ export async function runAgentUnits(units: AgentUnit[], ctx: AgentContext, parti
       const converted = flows.filter((f) => f.kind === 'converted')
       const complete = !run.timedOut && result !== undefined && converted.length > 0 && converted.length === flows.length &&
         result.converted.length <= converted.length && result.notCarriedOver.length === 0 && result.blocked.length === 0
-      if (result !== undefined) {
-        const state = { sourceHash: unit.hash, done: complete, flows: converted.map((f) => f.file) }
-        fs.writeFileSync(paths.result, `${JSON.stringify({ ...(raw as object), tapflow: state }, null, 2)}\n`)
-      }
+      // Always tapflow's own state, over anything the agent wrote under that key: resume trusts only this.
+      const state = { sourceHash: unit.hash, done: complete, flows: converted.map((f) => f.file) }
+      const kept = typeof raw === 'object' && raw !== null && !Array.isArray(raw) ? raw : {}
+      fs.writeFileSync(paths.result, `${JSON.stringify({ ...kept, tapflow: state }, null, 2)}\n`)
       const outcome: UnitOutcome = { unit, timedOut: run.timedOut, result, flows, complete, minutes: (deps.now() - started) / 60_000 }
       outcomes.push(outcome)
       printUnit(outcome, ctx)
@@ -486,7 +487,7 @@ function killGroup(deps: AgentDeps, pid: number, signal: NodeJS.Signals): void {
 }
 
 async function runAgent(
-  ctx: AgentContext, paths: UnitPaths, request: string, deps: AgentDeps, onStart: (pid: number) => void,
+  ctx: AgentContext, paths: UnitPaths, request: string, deps: AgentDeps, onStart: (stop: () => void) => void,
 ): Promise<{ timedOut: boolean } | { error: string }> {
   const requestPath = ctx.display(paths.request)
   const byPath = [ctx.command, ...ctx.args].some((w) => w.includes('{request}'))
@@ -506,13 +507,18 @@ async function runAgent(
     let timedOut = false
     let killTimer: unknown
     const pid = child.pid
-    if (pid !== undefined) onStart(pid)
+    // SIGTERM first, so the agent can let go of its session; SIGKILL if its group is still there after the grace.
+    const stop = (): void => {
+      if (pid === undefined || killTimer !== undefined) return
+      killGroup(deps, pid, 'SIGTERM')
+      killTimer = deps.setTimer(() => killGroup(deps, pid, 'SIGKILL'), KILL_GRACE_MS)
+    }
+    if (pid !== undefined) onStart(stop)
     // No pid means the spawn failed, and 'error' follows.
     const timer = pid === undefined ? undefined : deps.setTimer(() => {
       timedOut = true
       console.log(`${YELLOW}timed out${R} after ${ctx.timeoutMs / 60_000} min; stopping the agent`)
-      killGroup(deps, pid, 'SIGTERM')
-      killTimer = deps.setTimer(() => killGroup(deps, pid, 'SIGKILL'), KILL_GRACE_MS)
+      stop()
     }, ctx.timeoutMs)
     child.once('error', (e) => {
       if (timer !== undefined) deps.clearTimer(timer)
@@ -521,8 +527,9 @@ async function runAgent(
     child.once('exit', () => {
       if (timer !== undefined) deps.clearTimer(timer)
       if (killTimer !== undefined) deps.clearTimer(killTimer)
-      // The leader is gone; whatever it left in its group after a timeout is not waited for.
-      if (timedOut && pid !== undefined) killGroup(deps, pid, 'SIGKILL')
+      // The leader is gone, on its own or not. Whatever it left in its group (an MCP server, a shell tool) would keep
+      // the device busy or write into staging after it is read, so it goes too.
+      if (pid !== undefined) killGroup(deps, pid, 'SIGKILL')
       resolve({ timedOut })
     })
     if (child.stdin !== null) {
@@ -542,14 +549,17 @@ async function gateUnit(unit: AgentUnit, ctx: AgentContext, paths: UnitPaths, de
     names = []
   }
   const outcomes: FlowOutcome[] = []
-  let deviceProblem: string | undefined
-  let deviceChecked = false
   let watchShown = false
   for (const name of names) {
     const file = path.join(paths.staging, name)
     const shown = ctx.display(file)
     // A link the agent left could point anywhere; only a file it wrote is replayed and moved.
     if (!fs.lstatSync(file).isFile()) continue
+    // Only the names the request gave: another name could be another unit's flow, which this one would then hold.
+    if (!unitFlowName(unit).test(name)) {
+      outcomes.push({ kind: 'exists', file: shown, dest: `not a name this unit was asked for (${path.basename(unit.id)}.yaml or ${path.basename(unit.id)}-<test>.yaml)` })
+      continue
+    }
     const text = fs.readFileSync(file, 'utf-8')
     let secrets: string[]
     try {
@@ -568,10 +578,8 @@ async function gateUnit(unit: AgentUnit, ctx: AgentContext, paths: UnitPaths, de
       outcomes.push({ kind: 'gate-not-run', file: shown, why: 'interrupted' })
       continue
     }
-    if (!deviceChecked) {
-      deviceChecked = true
-      deviceProblem = await waitForDevice(ctx, deps, interrupted)
-    }
+    // Before every gate: `flow run` refuses a busy device at once, and the gate before this one may still be letting go.
+    const deviceProblem = await waitForDevice(ctx, deps, interrupted)
     if (deviceProblem !== undefined) {
       outcomes.push({ kind: 'gate-not-run', file: shown, why: deviceProblem })
       continue
@@ -586,6 +594,12 @@ async function gateUnit(unit: AgentUnit, ctx: AgentContext, paths: UnitPaths, de
     else outcomes.push({ kind: 'gate-not-run', file: shown, why: gate.failure ?? `flow run exited ${String(gate.code)}` })
   }
   return outcomes
+}
+
+/** `<base>.yaml`, or `<base>-<test>.yaml` with the test in lowercase letters, digits and dashes. */
+function unitFlowName(unit: AgentUnit): RegExp {
+  const base = path.basename(unit.id).replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+  return new RegExp(`^${base}(?:-[a-z0-9]+(?:-[a-z0-9]+)*)?\\.ya?ml$`)
 }
 
 /** Until the agent's session has let go of the device: `undefined` once it is free, else why the gate cannot run. */
@@ -644,7 +658,10 @@ function place(file: string, name: string, text: string, unit: AgentUnit, ctx: A
   const shown = ctx.display(file)
   if (!within(ctx.cwd, dest) || !insideReally(ctx.cwd, dest)) return { kind: 'exists', file: shown, dest: `${ctx.display(dest)} (outside the working directory through a link)` }
   const ours = fs.existsSync(dest) && importedFrom(dest, unit.source)
-  if (fs.existsSync(dest) && !(ours && ctx.overwrite)) {
+  // A flow an earlier `--agent` run finished from this source is replaced by the one that has just passed the gate in
+  // its place; without that, a unit run again could never complete. A converted or hand-edited one still needs --overwrite.
+  const finished = ours && firstLine(dest) === finishedHeader(unit.source)
+  if (fs.existsSync(dest) && !(ours && (ctx.overwrite || finished))) {
     return { kind: 'exists', file: shown, dest: `${ctx.display(dest)} (${ours ? 'from an earlier import; --overwrite replaces it' : 'not written by an import of this source'})` }
   }
   fs.mkdirSync(path.dirname(dest), { recursive: true })
