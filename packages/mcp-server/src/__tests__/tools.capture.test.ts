@@ -267,6 +267,41 @@ describe('MCP Flow Capture', () => {
       expect(await listed()).toBe(0)
     })
 
+    // The reset is held until the recorder is published, not just until the reset answers (CodeRabbit, #1490).
+    it('refuses another opening while the reset-open is still publishing its capture', async () => {
+      const h = harness()
+      let armed: (v: boolean) => void = () => {}
+      h.client.observe.mockImplementationOnce(() => new Promise<boolean>((r) => { armed = r }))
+      const opening = h.call('connect_device', OPEN)
+      await new Promise((r) => setTimeout(r, 5))
+      expect(h.client.runReset).toHaveBeenCalledTimes(1)
+      expect((await h.call('connect_device', OPEN)).content[0]!.text).toContain('being reset')
+      expect((await h.call('connect_device', { sessionId: 's1', capture: true })).content[0]!.text).toContain('being reset')
+      armed(true)
+      expect((await opening).isError).toBeFalsy()
+      expect(h.client.runReset).toHaveBeenCalledTimes(1)
+      // Released once published: the next reset-open goes.
+      expect((await h.call('connect_device', OPEN)).isError).toBeFalsy()
+      expect(h.client.runReset).toHaveBeenCalledTimes(2)
+    })
+
+    it('does not publish an opening without reset over a reset that began while it was arming', async () => {
+      const h = harness()
+      let armed: (v: boolean) => void = () => {}
+      h.client.observe.mockImplementationOnce(() => new Promise<boolean>((r) => { armed = r }))
+      const plain = h.call('connect_device', { sessionId: 's1', capture: true })
+      await new Promise((r) => setTimeout(r, 5))
+      let finish: (r: { done: string[]; failed: string[] }) => void = () => {}
+      h.client.runReset.mockImplementationOnce(() => new Promise((r) => { finish = r as typeof finish }) as never)
+      const opening = h.call('connect_device', OPEN)
+      await new Promise((r) => setTimeout(r, 5))
+      armed(true)
+      expect((await plain).content[0]!.text).toContain('being reset')
+      finish({ done: ['app-reinstall'], failed: [] })
+      expect((await opening).isError).toBeFalsy()
+      expect((await h.call('list_captured_steps')).isError).toBeFalsy()
+    })
+
     it('refuses a Verify, and another reset, while a reset for a capture runs', async () => {
       const h = harness()
       await h.call('connect_device', { sessionId: 's1', capture: true })
