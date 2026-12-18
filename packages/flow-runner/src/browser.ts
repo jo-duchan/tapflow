@@ -11,7 +11,7 @@ export { runFlow, waitForStableScreen, missingSecret, missingSecretMessage, matc
 export type { FlowDriver, FlowResult, StepResult, EngineOptions, SelectorSuggestion, PinchFingers, AnchorFailure } from './engine.js'
 export { unavailableButton, unavailableButtonMessage } from './platformCheck.js'
 export type { UnavailableButton } from './platformCheck.js'
-export { DeviceLacksError, EnvironmentStepError, TransientQueryError, isEnvironmentStepFailure, markEnvironmentFailure } from './errors.js'
+export { DeviceLacksError, EnvironmentStepError, TransientQueryError, formatError, isEnvironmentStepFailure, markEnvironmentFailure } from './errors.js'
 export {
   ENVIRONMENTAL_INPUT_REASONS, InputRefusedError, InputUnconfirmedError, RelayClosedError, RelayHttpError,
   RelayUnavailableError, RequestTimeoutError, SessionEndedError, SessionLeftError, SessionUnavailableError,

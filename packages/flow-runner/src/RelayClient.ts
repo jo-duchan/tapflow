@@ -10,6 +10,7 @@ import type { ReachResult, ReachTarget } from '@tapflowio/protocol'
 import { authHeader, fetchWithToken, fixedToken, tokenRefusal, type TokenSource } from './credentials.js'
 import { SessionChannel, type RelayMsg } from './sessionChannel.js'
 import { parseUITreeResponse, reachRequest, readReachResults } from './uiTreeRead.js'
+import { formatError } from './errors.js'
 import { RelayHttpError, RelayUnavailableError } from './sessionErrors.js'
 
 export {
@@ -279,7 +280,7 @@ export class RelayClient extends SessionChannel {
         this.lastClose = null
         resolve()
       })
-      ws.once('error', (e) => reject(new RelayUnavailableError(`relay connection failed: ${(e as Error).message}`)))
+      ws.once('error', (e) => reject(new RelayUnavailableError(`relay connection failed: ${formatError(e)}`, { cause: e })))
       ws.on('message', (data, isBinary) => {
         if (isBinary) {
           // A listener's failure is its own: it must never take this socket's handler, and with it every reply.

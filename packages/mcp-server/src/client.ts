@@ -3,7 +3,7 @@ import type {
   BootRefusalReason, BrowserToRelay, CaptureObservation, ChromePayload, DeviceSummary, RunResetReport, PosturesPayload, InputErrorReason, LaunchApplied, LaunchOptions, ReachResult, ReachTarget, SessionTerminatedReason, UIElement,
   CapturePhase,
 } from '@tapflowio/protocol'
-import { AdmissionRefusedError, DeviceLacksError, EnvironmentStepError, TransientQueryError, markEnvironmentFailure, authHeader, fetchWithToken, fixedToken, lookupBuild, reachRequest, readReachResults, tokenRefusal, keyModifierBits, holdStill, MAX_HOLD_MS, type BuildLookup, type KeyModifier, type TokenSource } from '@tapflowio/flow-runner'
+import { AdmissionRefusedError, DeviceLacksError, EnvironmentStepError, TransientQueryError, formatError, markEnvironmentFailure, authHeader, fetchWithToken, fixedToken, lookupBuild, reachRequest, readReachResults, tokenRefusal, keyModifierBits, holdStill, MAX_HOLD_MS, type BuildLookup, type KeyModifier, type TokenSource } from '@tapflowio/flow-runner'
 
 // Protocol owns the wire shape; this file used to declare an identical copy under a name the
 // relay uses for a *different* shape. Kept exported as `DeviceInfo` because that is this
@@ -557,7 +557,7 @@ export class TapflowClient {
       try {
         await this.connect()
       } catch (e) {
-        this.reconnectFailure = (e as Error).message || (e as { code?: string }).code || String(e)
+        this.reconnectFailure = formatError(e)
         throw e
       }
       for (const id of this.held) this.released.set(id, how)
@@ -614,7 +614,9 @@ export class TapflowClient {
         this.reconnectFailure = null
         resolve()
       })
-      ws.once('error', reject)
+      ws.once('error', (e) => {
+        reject(e instanceof Error && e.message.trim().length > 0 ? e : new Error(formatError(e), { cause: e }))
+      })
       ws.on('message', (data, isBinary) => {
         if (isBinary) return
         try {
@@ -1639,10 +1641,12 @@ export class TapflowClient {
       res = await fetchWithToken(this.tokens, url.toString(), { ...(signal ? { signal } : {}) })
     } catch (e) {
       if (signal?.aborted) throw e
-      const cause = e instanceof Error && e.cause instanceof Error ? e.cause : e
-      // Node can aggregate failed addresses into an error with no message but a useful code.
-      const code = cause instanceof Error && 'code' in cause && typeof cause.code === 'string' ? cause.code : undefined
-      const detail = cause instanceof Error ? cause.message || code || String(e) : String(cause)
+      const cause = e instanceof Error && e.cause instanceof Error ? e.cause : undefined
+      const causeDetail = cause ? formatError(cause) : undefined
+      // `formatError` falls back to `err.name` (e.g. `Error`) or `Unknown error` when an error carries no detail;
+      // in that case fall back to the outer fetch error instead of hiding it behind a bare cause name.
+      const hasCauseDetail = cause !== undefined && causeDetail !== undefined && causeDetail !== cause.name && causeDetail !== 'Unknown error'
+      const detail = hasCauseDetail ? causeDetail : formatError(e)
       const closeDetail = this.closeDetail()
       const session = this.lifecycle.get(sessionId)
       const held = this.held.has(sessionId)
