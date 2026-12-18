@@ -1,5 +1,5 @@
 import type { UIElement } from '@tapflowio/agent-core'
-import type { TouchLanding, TouchObservation } from '@tapflowio/protocol'
+import type { ReachResult, TouchLanding, TouchObservation } from '@tapflowio/protocol'
 import { matchSelector } from '../selector.js'
 import { firstPointStep } from '../engine.js'
 import { isSecretName, type Selector, type Step, type Viewport } from '../schema.js'
@@ -32,6 +32,13 @@ export type AgentAction = (
     /** What the agent observed the touch hit, and where it went down (`capture:observation`). */
     observed?: TouchObservation
     landed?: TouchLanding
+    /**
+     * For a point: the device's reach of the element the latest tree put under it, asked just before the touch, and
+     * that tree (#1485). The tree's frames alone named a tap on an iOS picker after the tab button beneath it, which the
+     * device answers is covered. Used only when `tree` is the very read the step is matched against; the result's
+     * `point` and `frame` are in the device's frame space and are not read, only its state and `atCentre`.
+     */
+    reach?: { tree: TreeRead; result: ReachResult }
   }
   | { kind: 'swipe'; from: Point; to: Point; durationMs: number; landed?: TouchLanding }
   /**
@@ -182,7 +189,7 @@ export function agentSteps(capture: AgentCapture): AgentStep[] {
           }
         }
         if (before && !a.observed?.surface) {
-          const t = target(before.elements, a.point, undefined)
+          const t = target(before.elements, a.point, a.reach?.tree === before ? a.reach.result : undefined)
           const named = 'selector' in t ? usable(t.selector) : undefined
           out.push({ ...base, ...(hid.any ? { withheld: true as const } : {}),
             ...(named ? { step: said(named), origin: 'tree' as const } : point('fragile' in t ? t.fragile : 'no-selector')) })

@@ -364,14 +364,20 @@ function err(text: string): ToolResult {
  * its first read (`waitForStableScreen`).
  */
 const LAUNCH_SCREEN_WAIT_MS = 20_000
+// How long a point tap during a capture waits for the device's reach before tapping without it (#1485). One reach of
+// one element took ~130 ms on iOS; past this the tree's frames name the step, as they did before.
+const POINT_REACH_MS = 2_000
 
 export interface ToolOptions {
   /** `LAUNCH_SCREEN_WAIT_MS` by default; 0 skips the wait (tests that do not look at it). */
   launchScreenWaitMs?: number
+  /** How long a point tap during a capture waits for the device's reach; `POINT_REACH_MS` unless a test sets it. */
+  pointReachMs?: number
 }
 
 export function registerTools(server: McpServer, client: TapflowClient, options: ToolOptions = {}): void {
   const launchScreenWaitMs = options.launchScreenWaitMs ?? LAUNCH_SCREEN_WAIT_MS
+  const pointReachMs = options.pointReachMs ?? POINT_REACH_MS
   // MCP Flow Capture (L6a): one capture per server process, opened by `connect_device` with `capture: true` (D8).
   let capture: AgentCaptureRecorder | null = null
   let dropTimer: NodeJS.Timeout | undefined
@@ -1142,19 +1148,32 @@ export function registerTools(server: McpServer, client: TapflowClient, options:
       if (x === undefined || y === undefined || screenshotWidth === undefined || screenshotHeight === undefined) {
         return err('tap needs an element, or x, y, screenshotWidth and screenshotHeight')
       }
+      // While capturing, ask the device whether the element the last tree puts under the point is what the touch will
+      // land on, before it lands and the screen changes (#1485): the frames alone named a tap on an iOS picker after the
+      // tab button beneath it. An answer that fails or is late is no answer, and the frames decide, as before reach and
+      // as the dashboard's capture; the tap goes either way.
+      const capturing = recording(sessionId)
+      const asked = capturing?.reachQuestion(capturing.appPoint(x / screenshotWidth, y / screenshotHeight))
+      const reach = asked
+        ? await client.reach(sessionId, [reachTargetOf(asked.element)], AbortSignal.timeout(pointReachMs))
+          .then(([result]) => (result ? { tree: asked.tree, result } : undefined), () => undefined)
+        : undefined
+      // After the reach, so the tree it was asked of is the latest read at or before this tap: the one it is matched against.
       const at = Date.now()
+      const touch = (rec: AgentCaptureRecorder) => ({ kind: 'tap' as const, at, point: rec.appPoint(x / screenshotWidth, y / screenshotHeight),
+        ...(holdMs !== undefined ? { holdMs } : {}), ...(reach ? { reach } : {}) })
       try {
         const rec = recording(sessionId)
         rec?.take()
         if (holdMs !== undefined) await client.longPress(sessionId, x / screenshotWidth, y / screenshotHeight, holdMs)
         else await client.tap(sessionId, x / screenshotWidth, y / screenshotHeight)
-        rec?.add({ kind: 'tap', at, point: rec.appPoint(x / screenshotWidth, y / screenshotHeight), ...(holdMs !== undefined ? { holdMs } : {}) }, rec.take())
+        rec?.add(touch(rec), rec.take())
         return ok(JSON.stringify({ tapped: true, x, y, ...(holdMs !== undefined ? { holdMs } : {}) }))
       } catch (e) {
         // Its touch-end left, so it may have landed: kept, as the device may show it (`could not confirm`).
         const rec = recording(sessionId)
         const ends = rec?.take() ?? []
-        if (rec && ends.length) rec.addUnconfirmed({ kind: 'tap', at, point: rec.appPoint(x / screenshotWidth, y / screenshotHeight), ...(holdMs !== undefined ? { holdMs } : {}) }, ends)
+        if (rec && ends.length) rec.addUnconfirmed(touch(rec), ends)
         return err(`tap failed: ${(e as Error).message}`)
       }
     },

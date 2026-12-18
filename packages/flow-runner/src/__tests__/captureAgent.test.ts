@@ -30,6 +30,24 @@ describe('agentSteps', () => {
     expect(s).toMatchObject({ step: { type: 'tapOn', selector: { id: 'login' } }, mismatch: { id: 'forms' } })
   })
 
+  // #1485: an iOS picker drawn over the tab bar. The tree lists the picker as one element and its rows not at all, so
+  // the frames alone put the smaller tab button under a touch on a row.
+  it('keeps a point the device says is covered, rather than naming the element the tree puts under it', () => {
+    const tab = el('Forms', { frame: { x: 0.43, y: 0.911, width: 0.14, height: 0.048 } })
+    const picker = el('', { role: 'other', identifier: 'Dropdown picker', frame: { x: 0, y: 0.754, width: 1, height: 0.246 } })
+    const read = { at: 5, elements: [tab, picker] }
+    const row: [number, number] = [0.5, 0.92]
+    const covered = { state: 'occluded' as const, by: 'Dropdown picker' }
+    // Without the device's word the frames name the tab, which is the defect: the control for the case below.
+    expect(agentSteps(capture([tapAt(10, row)], [read]))[0]).toMatchObject({ step: { type: 'tapOn', selector: { text: 'Forms' } }, origin: 'tree' })
+    const [kept] = agentSteps(capture([tapAt(10, row, { reach: { tree: read, result: covered } })], [read]))
+    expect(kept).toMatchObject({ step: { type: 'tapPoint', at: row }, origin: 'coordinate', fragile: 'not-centre' })
+    // An answer asked of another read, even one that looks the same, is not this step's: the frames decide as before.
+    const other = { at: 5, elements: [tab, picker] }
+    expect(agentSteps(capture([tapAt(10, row, { reach: { tree: other, result: covered } })], [read]))[0])
+      .toMatchObject({ step: { type: 'tapOn', selector: { text: 'Forms' } }, origin: 'tree' })
+  })
+
   it('names a point by what the touch was seen to hit, then by the tree before it, then keeps the point', () => {
     const observed = { point: { x: 0.6, y: 0.82 }, moving: false, element: { identifier: 'forms', traits: 1 } }
     const steps = agentSteps(capture([
