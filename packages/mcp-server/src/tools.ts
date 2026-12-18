@@ -684,7 +684,7 @@ export function registerTools(server: McpServer, client: TapflowClient): void {
       description:
         'Query the accessibility tree of the current screen: interactive, text-bearing or identified elements as ' +
         '{ role, label, identifier, placeholder, frame, enabled, rawRole, secure, focused }. placeholder is a text field\'s hint, present only ' +
-        'when it has one; a bare-text selector falls back to it after label. Frames are normalized 0-1 in the screenshot\'s space. ' +
+        'when it has one; a bare-text selector falls back to it after label. Frames are normalized 0-1 in screenshot space. ' +
         'Prefer this over a screenshot; tap an element through tap\'s element.',
       inputSchema: {
         sessionId: z.string().describe('Session ID from list_devices'),
