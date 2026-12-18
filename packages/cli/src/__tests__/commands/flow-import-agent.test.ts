@@ -367,6 +367,21 @@ describe('flow import --agent: a unit', () => {
     expect(output()).toMatch(/shows a toast .*no check for a toast/)
   })
 
+  // 12-19 device check: a converted spec lost its alert-gone check, and only the agent's log said so.
+  it('lists the checks a converted test does not carry over, and still counts the unit converted', async () => {
+    write('m/login.yaml', GAPPED)
+    const result = JSON.stringify({
+      converted: [{ test: 'login', flow: 'login.yaml', dropped: [{ check: 'NativeAlert.waitForIsShown(false)', reason: 'a capture records no gone check' }] }],
+      notCarriedOver: [], blocked: [],
+    })
+    agentScripts.push(saves('login', { 'login.yaml': FLOW }, result))
+    expect(await run(['m'], { from: 'maestro', ...AGENT })).toBe(0)
+    expect(output()).toMatch(/converted 1 \/ not carried over 0 \/ dropped checks 1 \/ blocked 0/)
+    expect(output()).toMatch(/dropped\S* login: NativeAlert\.waitForIsShown\(false\) .*a capture records no gone check/)
+    expect(output()).toMatch(/1 source checks not carried over into converted flows/)
+    expect(read('.tapflow/import/login.request.md')).toMatch(/Under "dropped", list each assertion or step/)
+  })
+
   it('kills the agent\'s process group at the time limit, reports timed-out, and runs the next unit', async () => {
     write('m/a.yaml', GAPPED)
     write('m/b.yaml', GAPPED)
