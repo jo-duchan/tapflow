@@ -690,10 +690,10 @@ Without `force`, the relay refuses a build that is in use with `409` and says wh
 | `session-waiting` | installed on a device waiting for its tester to come back |
 | `session-watched` | installed on a device someone is watching |
 | `run-active` | used by a flow run that is still running |
-| `video-upload` | the subject of a run video that is still being uploaded |
+| `video-upload` | the subject of a run video that is still being uploaded, including for up to 120 seconds after the run finishes, while the video's last part can still arrive |
 | `recording-upload` | the subject of a recording that is still being uploaded |
 
-`message` is for people and can change; check `reason` in code. With `force=true` the relay deletes the build anyway. An install of it that is still running ends with an error, and a flow run, recording or video upload for it gets `404` on its next request. An app already installed on a device keeps running.
+A device an AI agent borrowed while its tester is away is reported with both `session-active` and `session-waiting`. `message` is for people and can change; check `reason` in code. With `force=true` the relay deletes the build anyway. An install of it that is still running ends with an error, and a flow run, recording or video upload for it gets `404` on its next request. An app already installed on a device keeps running.
 
 A deleted build's id is never given to a later build. Returns `400` for a `force` other than `true` or `false` and `404` for an unknown build. An API token cannot delete builds.
 

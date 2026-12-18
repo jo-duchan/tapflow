@@ -11,6 +11,8 @@ import { makePasswordHash } from '../api/auth'
 import { signJwt, hashPat } from '../middleware/auth'
 import { purgeExpiredBuilds } from '../api/builds'
 import { startedFlowRunCount } from '../api/runs'
+import { buildBlockers, inFlightBuildUseCount } from '../lib/buildUsage'
+import type { Session } from '../SessionManager'
 import { barrier, waitForOpen, waitForType, waitForTypeOrNull } from '@tapflowio/test-utils'
 import type { AgentRegistered, AppInstallDone, AppInstallError } from '@tapflowio/protocol'
 
@@ -208,6 +210,14 @@ describe('DELETE /api/v1/builds/:id', () => {
     openSockets.push(ws)
     await waitForOpen(ws)
     return ws
+  }
+
+  /** Waits for the relay to register an upload's build use, read in process so no request can change the build. */
+  async function waitUntilTracked(buildId: number, kind: 'video-upload' | 'recording-upload'): Promise<void> {
+    for (let i = 0; i < 200 && inFlightBuildUseCount(buildId, kind) === 0; i++) {
+      await new Promise((r) => setTimeout(r, 10))
+    }
+    expect(inFlightBuildUseCount(buildId, kind)).toBeGreaterThan(0)
   }
 
   async function registerAgent(name = `agent-${++seq}`): Promise<{ ws: WebSocket; sessionId: string }> {
@@ -562,6 +572,44 @@ describe('DELETE /api/v1/builds/:id', () => {
     expect(noteAppDone.mock.calls.some((call) => call[0] === sessionId && call[2] === reqId)).toBe(true)
   })
 
+  it('names both an active holder and a waiting tester when an AI client borrows a waiting device', () => {
+    const { buildId } = insertBuildDirect(uploadsDir, 'borrowed.app.zip')
+    const borrowed = { id: 's-borrowed', installed: { buildId }, owner: 'u2:mcp', waitingOwner: 'u1' } as unknown as Session
+    const waiting = { id: 's-waiting', installed: { buildId }, owner: null, waitingOwner: 'u3' } as unknown as Session
+    const reasons = (sessions: Session[]) => buildBlockers(buildId, { sessions, watchersOf: () => [], hasInFlightInstall: () => false })
+      .map((b) => b.reason)
+    expect(reasons([borrowed])).toEqual(['session-active', 'session-waiting'])
+    expect(reasons([waiting])).toEqual(['session-waiting'])
+  })
+
+  it('keeps a force-deleted install\'s late success from the requester after the agent reconnects', async () => {
+    const { buildId } = insertBuildDirect(uploadsDir, 'reconnect.app.zip')
+    const name = `agent-reconnect-${++seq}`
+    const device = { id: `dev-reconnect-${seq}`, name: 'iPhone 16', platform: 'ios', status: 'booted' }
+    const register = async () => {
+      const ws = await connectWs()
+      ws.send(JSON.stringify({ type: 'agent:register', platform: 'ios', agentName: name, capabilities: ['build-download'], devices: [device] }))
+      const registered = await waitForType<AgentRegistered>(ws, 'agent:registered')
+      return { ws, sessionId: registered.registeredSessions[0]!.sessionId }
+    }
+    const first = await register()
+    const browser = await joinSession(first.sessionId, { kind: 'dashboard' })
+
+    const reqId = rid()
+    sendInstall(browser, first.sessionId, buildId, reqId)
+    await waitForType<AgentInstall>(first.ws, 'app:install')
+    expect((await httpRequest(port, 'DELETE', `/api/v1/builds/${buildId}?force=true`, { Cookie: adminCookie })).status).toBe(204)
+    expect((await waitForType<AppInstallError>(browser, 'app:install-error')).message).toBe('Build was deleted')
+
+    // The same agent comes back on a new socket and finishes the install it was running.
+    const second = await register()
+    expect(second.sessionId).toBe(first.sessionId)
+    second.ws.send(JSON.stringify({ type: 'app:install-done', sessionId: first.sessionId, requestId: reqId }))
+    await barrier(second.ws)
+    await barrier(browser)
+    expect(await waitForTypeOrNull(browser, 'app:install-done', 0)).toBeNull()
+  })
+
   it('releases in-flight install tracking on session removal and on agent disconnect', async () => {
     // 1. Session removal via session:end
     const b1 = insertBuildDirect(uploadsDir, 'end.app.zip')
@@ -731,8 +779,9 @@ describe('DELETE /api/v1/builds/:id', () => {
     })).status).toBe(200)
 
     let finishOpenBody!: () => void
+    let openHandle!: http.ClientRequest
     const openReq = new Promise<HttpResult>((resolve, reject) => {
-      const req = http.request({
+      const req = openHandle = http.request({
         hostname: '127.0.0.1',
         port,
         path: `/api/v1/runs/${runId2}/flows/0/video/open`,
@@ -751,22 +800,20 @@ describe('DELETE /api/v1/builds/:id', () => {
       finishOpenBody = () => { req.end('1}') }
     })
 
-    // Wait until the relay has admitted handleOpenVideo and tracked video-upload
-    let sawVideoBlocker = false
-    for (let i = 0; i < 40; i++) {
-      const probe = await httpRequest(port, 'DELETE', `/api/v1/builds/${b2.buildId}`, { Cookie: adminCookie })
-      if (probe.status === 409 && (probe.body.blockers as { reason: string }[]).some((b) => b.reason === 'video-upload')) {
-        sawVideoBlocker = true
-        break
-      }
-      await new Promise((r) => setTimeout(r, 25))
+    try {
+      // Admission is read in process: a DELETE sent as a probe before it would delete the build.
+      await waitUntilTracked(b2.buildId, 'video-upload')
+      const blocked2 = await httpRequest(port, 'DELETE', `/api/v1/builds/${b2.buildId}`, { Cookie: adminCookie })
+      expect(blocked2.status).toBe(409)
+      expect((blocked2.body.blockers as { reason: string }[]).map((b) => b.reason)).toEqual(['video-upload'])
+
+      const forced2 = await httpRequest(port, 'DELETE', `/api/v1/builds/${b2.buildId}?force=true`, { Cookie: adminCookie })
+      expect(forced2.status).toBe(204)
+      finishOpenBody()
+    } finally {
+      // A failed assertion leaves the body unsent, and the server's close would wait on it.
+      if (!openHandle.writableEnded) openHandle.destroy()
     }
-    expect(sawVideoBlocker).toBe(true)
-
-    const forced2 = await httpRequest(port, 'DELETE', `/api/v1/builds/${b2.buildId}?force=true`, { Cookie: adminCookie })
-    expect(forced2.status).toBe(204)
-
-    finishOpenBody()
     const openRes = await openReq
     expect(openRes.status).toBe(404)
     expect(getDb().prepare('SELECT * FROM flow_run_videos').all()).toHaveLength(0)
@@ -785,8 +832,9 @@ describe('DELETE /api/v1/builds/:id', () => {
     const tail = Buffer.from(`second-chunk\r\n--${boundary}--\r\n`)
 
     let finishUpload!: () => void
+    let uploadHandle!: http.ClientRequest
     const uploadPromise = new Promise<HttpResult>((resolve, reject) => {
-      const req = http.request({
+      const req = uploadHandle = http.request({
         hostname: '127.0.0.1',
         port,
         path: `/api/v1/recordings/upload?buildId=${buildId}`,
@@ -810,24 +858,23 @@ describe('DELETE /api/v1/builds/:id', () => {
       finishUpload = () => { req.end(tail) }
     })
 
-    // Poll until the upload handler has admitted the request and registered recording-upload
-    let blocked: HttpResult | null = null
-    for (let i = 0; i < 40; i++) {
-      const probe = await httpRequest(port, 'DELETE', `/api/v1/builds/${buildId}`, { Cookie: adminCookie })
-      if (probe.status === 409) { blocked = probe; break }
-      await new Promise((r) => setTimeout(r, 25))
+    try {
+      await waitUntilTracked(buildId, 'recording-upload')
+      const blocked = await httpRequest(port, 'DELETE', `/api/v1/builds/${buildId}`, { Cookie: adminCookie })
+      expect(blocked.status).toBe(409)
+      expect((blocked.body.blockers as { reason: string }[]).map((b) => b.reason)).toEqual(['recording-upload'])
+      expect(getDb().prepare('SELECT id FROM builds WHERE id = ?').get(buildId)).toBeDefined()
+      expect(fs.existsSync(filePath)).toBe(true)
+
+      // Force delete succeeds while recording upload is mid-body
+      const forced = await httpRequest(port, 'DELETE', `/api/v1/builds/${buildId}?force=true`, { Cookie: adminCookie })
+      expect(forced.status).toBe(204)
+
+      // Complete the recording upload body → must answer 404 and leave no file and no row
+      finishUpload()
+    } finally {
+      if (!uploadHandle.writableEnded) uploadHandle.destroy()
     }
-    expect(blocked).not.toBeNull()
-    expect((blocked!.body.blockers as { reason: string }[]).map((b) => b.reason)).toEqual(['recording-upload'])
-    expect(getDb().prepare('SELECT id FROM builds WHERE id = ?').get(buildId)).toBeDefined()
-    expect(fs.existsSync(filePath)).toBe(true)
-
-    // Force delete succeeds while recording upload is mid-body
-    const forced = await httpRequest(port, 'DELETE', `/api/v1/builds/${buildId}?force=true`, { Cookie: adminCookie })
-    expect(forced.status).toBe(204)
-
-    // Complete the recording upload body → must answer 404 and leave no file and no row
-    finishUpload()
     const recRes = await uploadPromise
     expect(recRes.status).toBe(404)
     expect(getDb().prepare('SELECT * FROM recordings').all()).toHaveLength(0)

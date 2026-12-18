@@ -76,11 +76,9 @@ export function buildBlockers(buildId: number, ctx: BuildUsageContext): BuildBlo
   let watchedSessions = 0
   for (const s of ctx.sessions) {
     if (s.installed?.buildId !== buildId) continue
-    if (s.waitingOwner !== undefined) {
-      waitingSessions++
-    } else if (s.owner !== null) {
-      activeSessions++
-    }
+    // Both can hold at once: an AI client borrowing a device keeps the tester it waits for (`waitingOwner`).
+    if (s.waitingOwner !== undefined) waitingSessions++
+    if (s.owner !== null) activeSessions++
     if (ctx.watchersOf(s.id).length > 0) {
       watchedSessions++
     }

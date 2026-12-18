@@ -60,6 +60,8 @@ const APP_LOG_DROP_WARN_INTERVAL_MS = 1_000
 /** How many of an armed MCP holder's latest touches may still get an observation (L6a): far more than arrive while one is
  *  on its way (iOS's `acted` within a second of the lift). */
 const OBSERVE_SENT_KEEP = 64
+/** Force-deleted install request ids remembered for a late agent reply (`deletedInstalls`). */
+const DELETED_INSTALLS_KEPT = 256
 
 function createAppLogDropWarn(sessionId: string): () => void {
   let lastWarnAt = Number.NEGATIVE_INFINITY
@@ -603,6 +605,13 @@ export class RelayServer {
     deleted?: true
   }>()
 
+  /**
+   * Installs answered "Build was deleted" by a force delete, as `installKey`s. Kept apart from `installsInFlight`,
+   * which an agent's reconnect clears while the agent may still finish the install: its late reply arrives on the
+   * new socket and must not reach the requester as a success. Oldest dropped past `DELETED_INSTALLS_KEPT`.
+   */
+  private readonly deletedInstalls = new Set<string>()
+
   constructor(private readonly options: { port: number; listenHost?: string; publicDir?: string; uploadsDir?: string; idleTimeoutMs?: number; wsBackpressureBytes?: number; screenshotTimeoutMs?: number; uiTreeTimeoutMs?: number; trustedProxies?: string[]; corsOrigins?: string[]; tls?: { cert: string; key: string }; agentGraceMs?: number; pendingBootTtlMs?: number; bootGate?: Partial<GateTiming>; evictionGraceMs?: number; tunnel?: TunnelRuntime; tunnelPort?: number; launchDefaults?: LaunchDefaults }) {
     // 0 on both sides is two ephemeral ports, which is what the tests ask for.
     if (options.tunnelPort !== undefined && options.tunnelPort !== 0 && options.tunnelPort === options.port) {
@@ -991,6 +1000,7 @@ export class RelayServer {
     // server, and an unref'd 180s timer still outlives the test runner's process.
     for (const key of this.pendingBoots.keys()) this.forgetBoot(key)
     this.installsInFlight.clear()
+    this.deletedInstalls.clear()
     if (this.bootGateTimer) { clearTimeout(this.bootGateTimer); this.bootGateTimer = null }
     const closeTunnel = new Promise<void>((resolve, reject) => {
       // Not listening means `start()` never reached it, or its listen failed; `close()` would reject.
@@ -2134,7 +2144,10 @@ export class RelayServer {
       case 'keyboard:toggled': {
         if (msg.type === 'app:install-done' || msg.type === 'app:install-error') {
           const tracked = this.releaseInFlightInstall(msg.sessionId, msg.requestId, ws)
-          if (tracked?.deleted) {
+          // After a reconnect the in-flight entry is gone; the record is honoured only from the session's own agent.
+          const fromOwnAgent = this.sessions.get(msg.sessionId)?.agentSocket === ws
+          const remembered = fromOwnAgent && this.deletedInstalls.delete(this.installKey(msg.sessionId, msg.requestId))
+          if (tracked?.deleted || remembered) {
             // The requester was answered at the delete. A capture still learns the install ended: iOS removed the old
             // app first, so the screen is no longer the one the install started on.
             const deletedFor = this.sessions.get(msg.sessionId)
@@ -4302,7 +4315,12 @@ export class RelayServer {
           this.sendTo(session.browserSocket, msg)
         }
       }
-      answered.add(this.installKey(entry.sessionId, entry.requestId))
+      const key = this.installKey(entry.sessionId, entry.requestId)
+      answered.add(key)
+      this.deletedInstalls.add(key)
+      if (this.deletedInstalls.size > DELETED_INSTALLS_KEPT) {
+        this.deletedInstalls.delete(this.deletedInstalls.values().next().value!)
+      }
     }
     for (const session of this.sessions.all()) {
       if (session.installed?.buildId === buildId) {
