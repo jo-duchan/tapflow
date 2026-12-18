@@ -19,7 +19,8 @@ async function connect(): Promise<{ client: Client; tools: { name: string }[]; l
   const client = new Client({ name: 'test', version: '0' })
   await client.connect(b)
   const { tools } = await client.listTools()
-  return { client, tools, listBytes: JSON.stringify(tools).length }
+  // Bytes as sent, not UTF-16 units: an em dash is one unit and three bytes.
+  return { client, tools, listBytes: Buffer.byteLength(JSON.stringify(tools), 'utf8') }
 }
 
 // A word that reads as a tool name: snake_case, as every tool here is. Button names share the shape. A name
@@ -52,7 +53,9 @@ describe('agent guide', () => {
     // tap by `text` keeps the name Manual gives and spares its Verify a second reset and replay (#1431 follow-up).
     // 17,347 when `get_testing_guide` took `topic` (#1095): the argument's schema cost 108 bytes, paid for by cutting the
     // tool's description to when to call it, since the server instructions already say what the guide covers.
-    expect(listBytes + INSTRUCTIONS.length).toBeLessThanOrEqual(17_350)
+    // 17,357 in UTF-8 bytes once counted as bytes (#1488 review): every count above was UTF-16 units, 10 short of the
+    // bytes then. Cut to 17,327 by leaving `get_testing_guide`'s description to when to call it.
+    expect(listBytes + Buffer.byteLength(INSTRUCTIONS, 'utf8')).toBeLessThanOrEqual(17_350)
   })
 
   it('returns the testing guide only when asked, and keeps it bounded', async () => {

@@ -424,8 +424,9 @@ export function registerTools(server: McpServer, client: TapflowClient, options:
   register(
     'get_testing_guide',
     {
-      // What the guide covers is in the server instructions; this says only when to call it, and that the topic exists.
-      description: 'How to test with these tools. Call once before testing; topic migration for another tool\'s tests.',
+      // What the guide covers is in the server instructions, and the name says what it is; this says only when to call
+      // it, and that the topic exists.
+      description: 'Call once before testing; topic migration for another tool\'s tests.',
       inputSchema: { topic: z.enum(['migration']).optional() },
     },
     async ({ topic }) => ok(topic === 'migration' ? MIGRATION_GUIDE : TESTING_GUIDE),
