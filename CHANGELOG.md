@@ -13,6 +13,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **An AI agent can open a capture on a device reset the way its Verify will be.** `connect_device` with `capture: true`, `reset: true` and a `buildId` runs the reset `capture_flow`'s Verify and `tapflow flow run` give the device first: on iOS the app reinstalled, and every app's keychain and permission grants cleared. A capture walked from there records the permission dialog or sign-in its replay will meet, where a capture walked on a used device left it out and its Verify stopped there. Starting a test over is the same call. A reset that fails opens nothing and keeps the capture already open, though the device may be partly reset. Update the MCP server.
 - **An AI agent can ask the MCP server how to migrate tests from another tool.** `get_testing_guide` with `topic: "migration"` returns guidance for finishing a `tapflow flow import` report with gaps, or moving Appium, Espresso or XCUITest tests into flows: capture each test on the device, capture on a device in the language CI runs, what to do with a popup or loop the source handles conditionally, how to start a test over, and to report every test and assertion that did not carry over. It comes from two AI agents migrating real suites: it fixes where they went wrong (a flow captured in a language CI does not run, a restart worked around with a dummy launch argument) and writes down what they did right, so the next agent does it too. Update the MCP server.
 
 ### Changed

@@ -201,6 +201,234 @@ describe('MCP Flow Capture', () => {
     })
   })
 
+  // A capture's Verify starts from the reset a CI run gets; the agent's walk started from whatever the device held, so on
+  // iOS a granted permission or a keychain sign-in it walked past was missing from the flow (#1095 migration trial).
+  describe('opening a capture on a reset device', () => {
+    const OPEN = { sessionId: 's1', capture: true, reset: true, buildId: 7 }
+
+    it('resets the build\'s app as Verify does, then opens and arms the capture', async () => {
+      const h = harness()
+      const { res, body } = await h.json('connect_device', OPEN)
+      expect(res.isError).toBeFalsy()
+      expect(body['capture']).toMatchObject({ open: true, reset: { done: ['app-reinstall'] } })
+      expect(h.client.lookupBuild).toHaveBeenCalledWith(7)
+      expect(h.client.runReset).toHaveBeenCalledWith('s1', ['com.app'])
+      // The build is looked up first, and the capture is armed only on the reset device.
+      const order = (m: { mock: { invocationCallOrder: number[] } }) => m.mock.invocationCallOrder[0]!
+      expect(order(h.client.lookupBuild)).toBeLessThan(order(h.client.runReset))
+      expect(order(h.client.runReset)).toBeLessThan(order(h.client.observe))
+      expect(h.client.activity).toHaveBeenCalledWith('s1', 'Capture: reset the device')
+      expect((await h.call('list_captured_steps')).isError).toBeFalsy()
+    })
+
+    it('refuses reset or buildId out of their pair, and resets nothing', async () => {
+      const h = harness()
+      for (const args of [{ sessionId: 's1', capture: true, reset: true }, { sessionId: 's1', capture: true, buildId: 7 },
+        { sessionId: 's1', reset: true, buildId: 7 }, { sessionId: 's1', capture: false, reset: true, buildId: 7 }]) {
+        expect((await h.call('connect_device', args)).isError).toBe(true)
+      }
+      expect(h.client.runReset).not.toHaveBeenCalled()
+      // Refused before joining the device: nothing was done on it.
+      expect(h.client.connectDevice).not.toHaveBeenCalled()
+      // reset: false is no reset, not a refusal.
+      expect((await h.call('connect_device', { sessionId: 's1', capture: true, reset: false })).isError).toBeFalsy()
+      expect(h.client.runReset).not.toHaveBeenCalled()
+      // The same harness resets for the pair: the refusals above are not a reset that never runs.
+      expect((await h.call('connect_device', OPEN)).isError).toBeFalsy()
+      expect(h.client.runReset).toHaveBeenCalledTimes(1)
+    })
+
+    it('refuses a build it cannot reset, and an agent that cannot reset as a run does', async () => {
+      const h = harness()
+      h.client.lookupBuild.mockResolvedValueOnce({ kind: 'not-found' } as never)
+      expect((await h.call('connect_device', OPEN)).content[0]!.text).toContain('build not found')
+      expect(h.client.runReset).not.toHaveBeenCalled()
+      h.client.runReset.mockResolvedValueOnce(undefined as never)
+      const old = await h.call('connect_device', OPEN)
+      expect(old.isError).toBe(true)
+      expect(old.content[0]!.text).toContain('cannot reset it as a run does')
+      expect((await h.call('list_captured_steps')).isError).toBe(true)
+    })
+
+    it('keeps the capture already open, armed, when the reset fails or throws', async () => {
+      const h = harness()
+      await h.call('connect_device', { sessionId: 's1', capture: true })
+      await h.call('tap', { sessionId: 's1', element: { id: 'login' } })
+      const listed = async () => ((await h.json('list_captured_steps')).body as unknown as Listed).steps.length
+      expect(await listed()).toBe(1)
+      h.client.runReset.mockResolvedValueOnce({ done: [], failed: ['keychain'] } as never)
+      expect((await h.call('connect_device', OPEN)).content[0]!.text).toContain('failed for keychain')
+      h.client.runReset.mockRejectedValueOnce(new Error('agent gone'))
+      expect((await h.call('connect_device', OPEN)).content[0]!.text).toContain('agent gone')
+      expect(await listed()).toBe(1)
+      expect(h.client.observe).not.toHaveBeenCalledWith('s1', false)
+      // A reset that goes through then drops it, as any new capture does.
+      expect((await h.call('connect_device', OPEN)).isError).toBeFalsy()
+      expect(await listed()).toBe(0)
+    })
+
+    // The reset is held until the recorder is published, not just until the reset answers (CodeRabbit, #1490).
+    it('refuses another opening while the reset-open is still publishing its capture', async () => {
+      const h = harness()
+      let armed: (v: boolean) => void = () => {}
+      h.client.observe.mockImplementationOnce(() => new Promise<boolean>((r) => { armed = r }))
+      const opening = h.call('connect_device', OPEN)
+      await new Promise((r) => setTimeout(r, 5))
+      expect(h.client.runReset).toHaveBeenCalledTimes(1)
+      expect((await h.call('connect_device', OPEN)).content[0]!.text).toContain('being reset')
+      expect((await h.call('connect_device', { sessionId: 's1', capture: true })).content[0]!.text).toContain('being reset')
+      armed(true)
+      expect((await opening).isError).toBeFalsy()
+      expect(h.client.runReset).toHaveBeenCalledTimes(1)
+      // Released once published: the next reset-open goes.
+      expect((await h.call('connect_device', OPEN)).isError).toBeFalsy()
+      expect(h.client.runReset).toHaveBeenCalledTimes(2)
+    })
+
+    it('does not publish an opening without reset over a reset that began while it was arming', async () => {
+      const h = harness()
+      let armed: (v: boolean) => void = () => {}
+      h.client.observe.mockImplementationOnce(() => new Promise<boolean>((r) => { armed = r }))
+      const plain = h.call('connect_device', { sessionId: 's1', capture: true })
+      await new Promise((r) => setTimeout(r, 5))
+      let finish: (r: { done: string[]; failed: string[] }) => void = () => {}
+      h.client.runReset.mockImplementationOnce(() => new Promise((r) => { finish = r as typeof finish }) as never)
+      const opening = h.call('connect_device', OPEN)
+      await new Promise((r) => setTimeout(r, 5))
+      armed(true)
+      expect((await plain).content[0]!.text).toContain('being reset')
+      finish({ done: ['app-reinstall'], failed: [] })
+      expect((await opening).isError).toBeFalsy()
+      expect((await h.call('list_captured_steps')).isError).toBeFalsy()
+    })
+
+    // CodeRabbit on #1490: a refused opening must not cost the capture already open, nor leave its own device armed.
+    it('keeps the capture already open when an opening is refused after arming, and disarms what it armed', async () => {
+      const h = harness()
+      await h.call('connect_device', { sessionId: 's2', capture: true })
+      await h.call('tap', { sessionId: 's2', element: { id: 'login' } })
+      let armed: (v: boolean) => void = () => {}
+      h.client.observe.mockImplementationOnce(() => new Promise<boolean>((r) => { armed = r }))
+      const plain = h.call('connect_device', { sessionId: 's1', capture: true })
+      await new Promise((r) => setTimeout(r, 5))
+      let looked: (v: never) => void = () => {}
+      h.client.lookupBuild.mockImplementationOnce(() => new Promise((r) => { looked = r as typeof looked }))
+      const resetting = h.call('connect_device', { sessionId: 's2', capture: true, reset: true, buildId: 7 })
+      await new Promise((r) => setTimeout(r, 5))
+      armed(true)
+      expect((await plain).content[0]!.text).toContain('being reset')
+      looked({ kind: 'not-found' } as never)
+      expect((await resetting).isError).toBe(true)
+      // The capture on s2 is still there, with its step, and still armed; s1 was disarmed again.
+      expect(((await h.json('list_captured_steps')).body as unknown as Listed).steps).toHaveLength(1)
+      expect(h.client.observe).not.toHaveBeenCalledWith('s2', false)
+      expect(h.client.observe).toHaveBeenCalledWith('s1', false)
+    })
+
+    it('keeps a newer call\'s reservation when an older one finishes after publishing', async () => {
+      const h = harness()
+      let read: (v: null) => void = () => {}
+      h.client.chrome.mockImplementationOnce(() => new Promise((r) => { read = r as typeof read }) as never)
+      const first = h.call('connect_device', OPEN)
+      await new Promise((r) => setTimeout(r, 5))
+      let finish: (r: { done: string[]; failed: string[] }) => void = () => {}
+      h.client.runReset.mockImplementationOnce(() => new Promise((r) => { finish = r as typeof finish }) as never)
+      const second = h.call('connect_device', OPEN)
+      await new Promise((r) => setTimeout(r, 5))
+      read(null)
+      expect((await first).isError).toBeFalsy()
+      // The second call still holds the device: a Verify, another reset and a boot wait for it.
+      expect((await h.call('capture_flow', { sessionId: 's1', name: 'x' })).content[0]!.text).toContain('being reset')
+      expect((await h.call('boot_device', { sessionId: 's1', deviceId: 'dev-1' })).content[0]!.text).toContain('being reset')
+      expect(h.client.bootDevice).not.toHaveBeenCalled()
+      finish({ done: ['app-reinstall'], failed: [] })
+      expect((await second).isError).toBeFalsy()
+      // Released once the second call published: a boot goes through.
+      expect((await h.call('boot_device', { sessionId: 's1', deviceId: 'dev-1' })).isError).toBeFalsy()
+    })
+
+    // CodeRabbit on #1490: after publishing, an opening awaits turning off the capture it replaced on another device. A
+    // newer opening published meanwhile must not get this device's viewport. (The chrome read itself is safe: the
+    // assignment's target is taken before its await.)
+    it('gives each capture its own device\'s viewport when two openings overlap', async () => {
+      const h = harness()
+      h.client.chrome.mockImplementation(((sid: string) => Promise.resolve(sid === 's1'
+        ? { screenWidth: 100, screenHeight: 200 } : { screenWidth: 300, screenHeight: 600 })) as never)
+      await h.call('connect_device', { sessionId: 's2', capture: true })
+      let disarmed: (v: boolean) => void = () => {}
+      h.client.observe.mockImplementation((async (sid: string, on: boolean) => {
+        if (sid === 's2' && !on) return new Promise<boolean>((r) => { disarmed = r })
+        return true
+      }) as never)
+      // A opens on s1, publishes, and waits while turning off s2's capture.
+      const a = h.call('connect_device', { sessionId: 's1', capture: true })
+      await new Promise((r) => setTimeout(r, 5))
+      // B opens on s2 meanwhile, and publishes with s2's viewport.
+      expect((await h.call('connect_device', { sessionId: 's2', capture: true })).isError).toBeFalsy()
+      disarmed(true)
+      expect((await a).isError).toBeFalsy()
+      // The capture on s2 is current; a flow with a point is written for s2's screen, not s1's.
+      await h.call('launch_app', { sessionId: 's2', buildId: 7 })
+      await new Promise((r) => setTimeout(r, 2))
+      await h.call('query_ui_tree', { sessionId: 's2' })
+      await new Promise((r) => setTimeout(r, 2))
+      await h.call('tap', { sessionId: 's2', x: 90, y: 10, screenshotWidth: 100, screenshotHeight: 200 })
+      const { body } = await h.json('capture_flow', { sessionId: 's2', name: 'p' })
+      expect(String(body['yaml'])).toMatch(/width: 300/)
+    })
+
+    // CodeRabbit on #1490: the capture an opening replaces is the one current when it publishes, not when it started.
+    it('turns off observation on the device whose capture it actually replaces', async () => {
+      const h = harness()
+      await h.call('connect_device', { sessionId: 's1', capture: true })
+      let armed: (v: boolean) => void = () => {}
+      h.client.observe.mockImplementationOnce((() => new Promise<boolean>((r) => { armed = r })) as never)
+      const a = h.call('connect_device', { sessionId: 's2', capture: true })
+      await new Promise((r) => setTimeout(r, 5))
+      // B opens on s3 meanwhile, replacing s1's capture and disarming s1.
+      expect((await h.call('connect_device', { sessionId: 's3', capture: true })).isError).toBeFalsy()
+      armed(true)
+      expect((await a).isError).toBeFalsy()
+      // A replaced s3's capture, so s3 is the device turned off now, not s1 a second time.
+      expect(h.client.observe).toHaveBeenCalledWith('s3', false)
+      expect((h.client.observe.mock.calls as unknown as [string, boolean][]).filter(([sid, on]) => sid === 's1' && !on)).toHaveLength(1)
+    })
+
+    // CodeRabbit on #1490: an opening overtaken while it armed its device must not publish a recorder that says the device
+    // observes when the overtaker turned it off.
+    it('arms its device again when another opening turned it off meanwhile', async () => {
+      const h = harness()
+      await h.call('connect_device', { sessionId: 's1', capture: true })
+      let armed: (v: boolean) => void = () => {}
+      h.client.observe.mockImplementationOnce((() => new Promise<boolean>((r) => { armed = r })) as never)
+      // A opens again on s1 and waits while arming it.
+      const a = h.call('connect_device', { sessionId: 's1', capture: true })
+      await new Promise((r) => setTimeout(r, 5))
+      // B opens on s2, replacing s1's capture, and turns s1 off.
+      expect((await h.call('connect_device', { sessionId: 's2', capture: true })).isError).toBeFalsy()
+      armed(true)
+      expect((await a).isError).toBeFalsy()
+      // A's capture on s1 is current, so s1's last word is on.
+      const s1 = (h.client.observe.mock.calls as unknown as [string, boolean][]).filter(([sid]) => sid === 's1')
+      expect(s1.at(-1)).toEqual(['s1', true])
+    })
+
+    it('refuses a Verify, and another reset, while a reset for a capture runs', async () => {
+      const h = harness()
+      await h.call('connect_device', { sessionId: 's1', capture: true })
+      await h.call('tap', { sessionId: 's1', element: { id: 'login' } })
+      let finish: (r: { done: string[]; failed: string[] }) => void = () => {}
+      h.client.runReset.mockImplementationOnce(() => new Promise((r) => { finish = r as typeof finish }) as never)
+      const opening = h.call('connect_device', OPEN)
+      await new Promise((r) => setTimeout(r, 0))
+      expect((await h.call('capture_flow', { sessionId: 's1', name: 'x' })).content[0]!.text).toContain('being reset')
+      expect((await h.call('connect_device', OPEN)).content[0]!.text).toContain('being reset')
+      finish({ done: ['app-reinstall'], failed: [] })
+      expect((await opening).isError).toBeFalsy()
+      expect(h.client.runReset).toHaveBeenCalledTimes(1)
+    })
+  })
+
   // L6a E2E: a real agent was offered a dozen expectations per step, all but one on screen before the step.
   it('offers only expectations the step brought, by their own numbers, and counts the rest', async () => {
     const h = harness()
@@ -246,7 +474,8 @@ describe('MCP Flow Capture', () => {
     const h = harness()
     await h.call('connect_device', { sessionId: 's1', capture: true })
     await h.call('connect_device', { sessionId: 's2', capture: true })
-    expect(h.client.observe.mock.calls).toEqual([['s1', true], ['s1', false], ['s2', true]])
+    // s1 is turned off once the capture on s2 is published, so a refused opening would have left s1's capture armed.
+    expect(h.client.observe.mock.calls).toEqual([['s1', true], ['s2', true], ['s1', false]])
     // Opened again on the same device, it stays armed.
     await h.call('connect_device', { sessionId: 's2', capture: true })
     expect(h.client.observe.mock.calls.at(-1)).toEqual(['s2', true])
@@ -899,6 +1128,48 @@ describe('connect_device and the device\'s screen', () => {
     const { body } = await h.json('connect_device', { sessionId: 's1' })
     expect(h.client.bootDevice).toHaveBeenCalledWith('s1', 'dev-1')
     expect(body['watchNote']).toBeUndefined()
+  })
+
+  // A boot sent while a reset for a capture runs on the device would abandon the reset (review of the reset-open).
+  it('boots no device a reset for a capture is running on, and boots it once the reset has answered', async () => {
+    const h = harness()
+    let finish: (r: { done: string[]; failed: string[] }) => void = () => {}
+    h.client.runReset.mockImplementationOnce(() => new Promise((r) => { finish = r as typeof finish }) as never)
+    const opening = h.call('connect_device', { sessionId: 's1', capture: true, reset: true, buildId: 7 })
+    await new Promise((r) => setTimeout(r, 0))
+    joined(h, false)
+    h.client.listDevices.mockResolvedValue(listed('booted') as never)
+    await h.call('connect_device', { sessionId: 's1' })
+    expect((await h.call('connect_device', { sessionId: 's1', capture: true })).isError).toBe(true)
+    expect(h.client.bootDevice).not.toHaveBeenCalled()
+    finish({ done: ['app-reinstall'], failed: [] })
+    expect((await opening).isError).toBeFalsy()
+    // The same join boots once nothing is resetting and no capture holds it: the refusal above is the reset's, not a
+    // device that never boots.
+    await h.call('connect_device', { sessionId: 's1', capture: false })
+    await h.call('connect_device', { sessionId: 's1' })
+    expect(h.client.bootDevice).toHaveBeenCalledWith('s1', 'dev-1')
+  })
+
+  // A reset sent under a boot is abandoned. The join that asks for the reset may not wait on the boot itself: here it is
+  // told the screen streams, and an earlier join's boot is still running.
+  it('resets for a capture only once a boot an earlier join started has answered', async () => {
+    const h = harness()
+    let booted: () => void = () => {}
+    h.client.bootDevice.mockImplementationOnce(() => new Promise<void>((r) => { booted = r }))
+    joined(h, false)
+    h.client.listDevices.mockResolvedValue(listed('booted') as never)
+    const first = h.call('connect_device', { sessionId: 's1' })
+    await new Promise((r) => setTimeout(r, 0))
+    expect(h.client.bootDevice).toHaveBeenCalledTimes(1)
+    joined(h, true)
+    const opening = h.call('connect_device', { sessionId: 's1', capture: true, reset: true, buildId: 7 })
+    await new Promise((r) => setTimeout(r, 5))
+    expect(h.client.runReset).not.toHaveBeenCalled()
+    booted()
+    expect((await opening).isError).toBeFalsy()
+    expect(h.client.runReset).toHaveBeenCalledTimes(1)
+    await first
   })
 
   it('leaves a streaming device, an off one and an older relay\'s alone', async () => {
