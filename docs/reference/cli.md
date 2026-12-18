@@ -407,15 +407,15 @@ tapflow flow import --from maestro .maestro/
 
 | Option | Default | Description |
 |--------|---------|-------------|
-| `--from <format>` | — | Format of the flows to convert. Required. `maestro`, or with `--agent` also `appium`, `espresso` or `xcuitest`, whose test files are given to the agent with nothing converted first. For these, a directory makes every source file under it that looks like a test a unit, so name the directory that holds the specs, not one with page objects or config. |
+| `--from <format>` | — | Format of the flows to convert. Required. `maestro`, or with `--agent` also `appium`, `espresso` or `xcuitest`, whose test files are given to the AI agent with nothing converted first. For these, a directory makes every source file under it that looks like a test a unit, so name the directory that holds the specs, not one with page objects or config. |
 | `--out <dir>` | `.tapflow/flows` | Where converted flows are written: inside the working directory, and not inside `.tapflow/import`. Each keeps its path relative to the inputs. |
 | `--env <KEY=VALUE>` | — | Value for `${KEY}` in the source flows. Repeat for more than one. A flow's own `env` wins over it, as in Maestro. |
-| `--overwrite` | — | Replace the flow files and reports that an earlier import of the same flows wrote. Without it, if an output already exists, the import stops before writing anything. With `--agent`, its own reports and outputs that would not change are written again without it, and a finished flow that would land on another file is reported rather than stopping the import. `--overwrite` also runs the agent again on every flow with gaps and every test file, including those the agent already finished. A file you wrote yourself is never replaced. See the warning below. |
+| `--overwrite` | — | Replace the flow files and reports that an earlier import of the same flows wrote. Without it, if an output already exists, the import stops before writing anything. With `--agent`, its own reports and outputs that would not change are written again without it, and a finished flow that would land on another file is reported rather than stopping the import. `--overwrite` also runs the AI agent again on every flow with gaps and every test file, including those it already finished. A file you wrote yourself is never replaced. See the warning below. |
 | `--agent <command>` | — | Your AI agent CLI, such as `'claude -p'`, run once per flow or test file left to finish. It needs the tapflow MCP server configured. The request goes to its standard input. If the command contains `{request}`, that is replaced with the request file's path instead. macOS and Linux only. |
 | `--device <name>`, `--build <id>` | — | With `--agent`, required: the device every test is captured and replayed on, and the build to install. Each replay resets the device first, since `flow import` does not take `--no-reset`. See [Device reset](#flow-run-reset). |
-| `--relay <url>`, `--token <token>` | as `flow run` | With `--agent`, the relay the replays and the device wait use. |
-| `--agent-timeout <minutes>` | `20` | With `--agent`, how long one agent run may take before it is stopped. |
-| `--limit <n>` | — | With `--agent`, run the agent on at most this many flows or test files. Run again to go on; finished ones are skipped. |
+| `--relay <url>`, `--token <token>` | as `flow run` | With `--agent`, the relay the replays and the device wait use. Configure your AI agent's MCP server for the same relay, since the AI agent reaches the device through it. |
+| `--agent-timeout <minutes>` | `20` | With `--agent`, how long one AI agent run may take before it is stopped. |
+| `--limit <n>` | — | With `--agent`, run the AI agent on at most this many flows or test files. Run again to go on; finished ones are skipped. |
 | `--yes` | — | With `--agent`, start without asking. Without it, the import shows how many runs it will start and asks first, and stops when it cannot ask (no terminal). |
 
 A `.yaml` or `.yml` file given on the command line is one flow to convert, and so is each such file directly in a given directory. `config.yaml` is not read, so its `flows` patterns and tag filters do not narrow the import. A subflow kept beside the flows is converted as a flow of its own unless you name the flows to import. `runFlow` subflows are inlined into the flow that runs them. Every YAML file there is read as a Maestro flow, so name the directory that holds the flows rather than the repository root.
@@ -429,8 +429,8 @@ With `--overwrite`, a flow that now has a gap (a command that could not be conve
 | Exit code | Meaning |
 |-----------|---------|
 | `0` | Every flow converted |
-| `1` | At least one flow has a gap. Its report and the output say which commands. With `--agent`: at least one flow or test file is not finished (a replay failed, an agent timed out, a flow was not kept, or `--limit` left it out), or you answered no when asked to start. |
-| `2` | Usage error, a missing input, an output that already exists without `--overwrite`, a flow or report the import did not write, two outputs on one path, an output on a source file, or a write that failed. A failed write leaves the files written before it. With `--agent`, also no `--yes` when there is no terminal to ask in, and an agent command that fails to start. |
+| `1` | At least one flow has a gap. Its report and the output say which commands. With `--agent`: at least one flow or test file is not finished (a replay failed, an AI agent run timed out, a flow was not kept, or `--limit` left it out), or you answered no when asked to start. |
+| `2` | Usage error, a missing input, an output that already exists without `--overwrite`, a flow or report the import did not write, two outputs on one path, an output on a source file, or a write that failed. A failed write leaves the files written before it. With `--agent`, also no `--yes` when there is no terminal to ask in, and an AI agent command that fails to start. |
 | `130` | An `--agent` run was interrupted (Ctrl-C, SIGTERM, or the terminal closed). |
 
 ## `tapflow token set`
