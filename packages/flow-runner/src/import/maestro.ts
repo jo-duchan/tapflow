@@ -242,6 +242,10 @@ export function convertMaestroFlow(file: string, options: MaestroImportOptions =
   const header = readHeader(src, [], vars, ctx, false)
   ctx.appId = header.appId
   ctx.appIdText = header.appIdText
+  const unrunnable = noAppTarget(src)
+  if (unrunnable !== undefined) {
+    ctx.items.push({ kind: 'gap', command: '', reason: 'unreadable', text: '', detail: unrunnable, origin: { file } })
+  }
   if (src.commands === undefined) {
     ctx.items.push({ kind: 'gap', command: '', reason: 'unreadable', text: '', detail: 'no commands: a Maestro flow lists its commands after the "---" line', origin: { file } })
   } else {
@@ -346,7 +350,8 @@ function parseMaestroFile(file: string, text: string, root: string): Source {
     })
   }
   const present = docs.filter((d) => d.contents !== null)
-  // `appId: x` / `---` / commands is the usual shape; a subflow may be the command list alone.
+  // `appId: x` / `---` / commands is the usual shape. A command list alone still parses, so noAppTarget can report it as
+  // the gap it is: Maestro refuses a file with no config section.
   const [a, b] = present
   if (present.length === 1 && isSeq(a.contents)) return { file, root, text, lines, commands: { node: a.contents, doc: a } }
   if (present.length === 1 && isMap(a.contents)) return { file, root, text, lines, header: { map: a.contents, doc: a } }
@@ -482,6 +487,19 @@ function readHeader(src: Source, via: ImportCallSite[], vars: Vars, ctx: Context
     }
   }
   return out
+}
+
+/**
+ * Why Maestro would refuse to run this file, when it would. Maestro reads every flow file, a `runFlow` subflow
+ * included, through one parser that starts with the config section and fails when it names neither `appId` nor `url`
+ * (`MaestroFlowParser.parseConfig`, `YamlConfig`'s `missing_app_target`). A converted flow must not pass where Maestro
+ * would not have run at all. A `url` is a gap of its own, so only a config with neither is reported here.
+ */
+function noAppTarget(src: Source): string | undefined {
+  if (src.header === undefined) return 'no config section: Maestro runs a flow only after a config section that names its "appId", then a "---" line'
+  const keys = src.header.map.items.map((pair) => (isScalar(pair.key) ? String(pair.key.value) : String(pair.key)))
+  if (!keys.includes('appId') && !keys.includes('url')) return 'no "appId": Maestro refuses a flow whose config section names neither "appId" nor "url"'
+  return undefined
 }
 
 function headerRemoved(ctx: Context, src: Source, via: ImportCallSite[], keyNode: Node, key: string, detail: string): void {
@@ -750,6 +768,8 @@ function runFlow(rawArg: unknown, argNode: Node | null, at: At, vars: Vars, ctx:
   }
   if (!ctx.files.includes(subFile)) ctx.files.push(subFile)
   if (sub.commands === undefined) throw new Gap('unreadable', `subflow ${shown} has no commands`)
+  const unrunnable = noAppTarget(sub)
+  if (unrunnable !== undefined) throw new Gap('unreadable', `subflow ${shown}: ${unrunnable}`)
   // Maestro defines variables in the order it runs: the caller's, then what runFlow passes, then the subflow's own
   // env, so a subflow's constants win over the parent's of the same name, as its docs say.
   const subVars = layerVars(callVars, headerEnv(sub))
@@ -757,7 +777,7 @@ function runFlow(rawArg: unknown, argNode: Node | null, at: At, vars: Vars, ctx:
   // none of it is converted.
   const subAppId = sub.header === undefined ? undefined : (js(sub.header.map, sub.header.doc) as Record<string, unknown>).appId
   // Named as written, since the call's own fields do not hold these values for the detail to be put back from.
-  if (subAppId !== undefined && ctx.appId !== undefined && substitute(subAppId, subVars) !== ctx.appId) {
+  if (subAppId != null && ctx.appId !== undefined && substitute(subAppId, subVars) !== ctx.appId) {
     throw new Gap('unsupported-option', `subflow ${shown} is for ${String(subAppId)}, not ${ctx.appIdText}; tapflow drives only the app under test`)
   }
   const via = [...at.via, { file: at.origin.file, ...(at.origin.line !== undefined ? { line: at.origin.line } : {}) }]
