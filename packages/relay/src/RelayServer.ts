@@ -2134,7 +2134,13 @@ export class RelayServer {
       case 'keyboard:toggled': {
         if (msg.type === 'app:install-done' || msg.type === 'app:install-error') {
           const tracked = this.releaseInFlightInstall(msg.sessionId, msg.requestId, ws)
-          if (tracked?.deleted) break
+          if (tracked?.deleted) {
+            // The requester was answered at the delete. A capture still learns the install ended: iOS removed the old
+            // app first, so the screen is no longer the one the install started on.
+            const deletedFor = this.sessions.get(msg.sessionId)
+            if (deletedFor) this.captures.noteAppDone(deletedFor.id, captureHolder(deletedFor), msg.requestId)
+            break
+          }
         }
         const session = this.sessions.get(msg.sessionId)
         // An error is a refusal unless it says the input may have landed: `unconfirmed`, or a reason this relay does not
@@ -4114,6 +4120,11 @@ export class RelayServer {
       return fail('The relay cannot read this build file. It may have been deleted — re-upload the build.')
     }
 
+    // One entry per request id: a second install under an id still running would replace the first's entry, and a
+    // delete would then see the first build as unused while the agent is still installing it.
+    if (this.installsInFlight.has(this.installKey(sessionId, requestId))) {
+      return fail('An install with this request id is still running')
+    }
     // Whatever was on the device is uninstalled first, so the record goes now rather than when this one lands.
     this.forgetInstall(session, 'Replaced by another install on this device')
     session.pendingInstall = { ...thisBuild, requestId, waiters: [] }

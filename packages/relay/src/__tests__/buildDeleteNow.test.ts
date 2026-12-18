@@ -1,4 +1,4 @@
-import { describe, it, expect, beforeAll, afterAll, beforeEach, afterEach } from 'vitest'
+import { describe, it, expect, vi, beforeAll, afterAll, beforeEach, afterEach } from 'vitest'
 import Database from 'better-sqlite3'
 import http from 'http'
 import fs from 'fs'
@@ -494,9 +494,12 @@ describe('DELETE /api/v1/builds/:id', () => {
     await barrier(browser)
     expect(await waitForTypeOrNull(browser, 'app:install-done', 0)).toBeNull()
 
-    // Ticket minted before deletion now answers 404 on redemption
+    // Ticket minted before deletion now answers 404 on redemption, from the row check: the file is put back so the
+    // file check alone would serve it.
+    fs.writeFileSync(filePath, 'left behind')
     const dl = await httpRequest(port, 'GET', '/api/v1/build-download', { 'X-Tapflow-Build-Ticket': ticket })
     expect(dl.status).toBe(404)
+    expect(dl.body).toEqual({ error: 'Build not found' })
   })
 
   it('force delete clears session.installed so a follow-up keepIfInstalled install fails with Build not found', async () => {
@@ -510,13 +513,53 @@ describe('DELETE /api/v1/builds/:id', () => {
     agent.send(JSON.stringify({ type: 'app:install-done', sessionId, requestId: reqId }))
     await waitForType<AppInstallDone>(browser, 'app:install-done')
 
+    const installedOf = () => (server as unknown as { sessions: { get(id: string): { installed?: unknown } } }).sessions.get(sessionId)!.installed
+    expect(installedOf()).toBeDefined()
     const forced = await httpRequest(port, 'DELETE', `/api/v1/builds/${buildId}?force=true`, { Cookie: adminCookie })
     expect(forced.status).toBe(204)
+    expect(installedOf()).toBeUndefined()
 
     const followUp = rid()
     sendInstall(browser, sessionId, buildId, followUp, true)
     const err = await waitForType<AppInstallError>(browser, 'app:install-error')
     expect(err).toEqual({ type: 'app:install-error', sessionId, requestId: followUp, message: 'Build not found' })
+  })
+
+  it('refuses a second install under a request id still running, so the first build stays in use', async () => {
+    const first = insertBuildDirect(uploadsDir, 'dup-first.app.zip')
+    const second = insertBuildDirect(uploadsDir, 'dup-second.app.zip')
+    const { ws: agent, sessionId } = await registerAgent()
+    const browser = await joinSession(sessionId, { kind: 'dashboard' })
+
+    const reqId = rid()
+    sendInstall(browser, sessionId, first.buildId, reqId)
+    await waitForType<AgentInstall>(agent, 'app:install')
+    sendInstall(browser, sessionId, second.buildId, reqId)
+    const err = await waitForType<AppInstallError>(browser, 'app:install-error')
+    expect(err).toEqual({ type: 'app:install-error', sessionId, requestId: reqId, message: 'An install with this request id is still running' })
+    expect(await waitForTypeOrNull(agent, 'app:install', 50)).toBeNull()
+
+    const refused = await httpRequest(port, 'DELETE', `/api/v1/builds/${first.buildId}`, { Cookie: adminCookie })
+    expect(refused.status).toBe(409)
+    expect(refused.body.blockers).toEqual([expect.objectContaining({ reason: 'install-pending' })])
+  })
+
+  it('tells a capture the install ended when the agent answers an install whose build was force-deleted', async () => {
+    const { buildId } = insertBuildDirect(uploadsDir, 'capture-noted.app.zip')
+    const { ws: agent, sessionId } = await registerAgent()
+    const browser = await joinSession(sessionId, { kind: 'dashboard' })
+    const noteAppDone = vi.spyOn((server as unknown as { captures: { noteAppDone: (...args: unknown[]) => void } }).captures, 'noteAppDone')
+
+    const reqId = rid()
+    sendInstall(browser, sessionId, buildId, reqId)
+    await waitForType<AgentInstall>(agent, 'app:install')
+    const forced = await httpRequest(port, 'DELETE', `/api/v1/builds/${buildId}?force=true`, { Cookie: adminCookie })
+    expect(forced.status).toBe(204)
+    await waitForType<AppInstallError>(browser, 'app:install-error')
+
+    agent.send(JSON.stringify({ type: 'app:install-error', sessionId, requestId: reqId, message: 'gone' }))
+    await barrier(agent)
+    expect(noteAppDone.mock.calls.some((call) => call[0] === sessionId && call[2] === reqId)).toBe(true)
   })
 
   it('releases in-flight install tracking on session removal and on agent disconnect', async () => {

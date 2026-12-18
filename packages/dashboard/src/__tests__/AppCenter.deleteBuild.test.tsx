@@ -209,6 +209,28 @@ describe('Delete build — normal delete', () => {
     ))
   })
 
+  it('moves focus to the neighbour when a refetch dropped the row while the request ran', async () => {
+    serve([build(1, '1.0.0'), build(2, '1.0.0'), build(3, '1.0.0')])
+    const pending = responseDeferred()
+    deleteResponder = () => pending.promise
+    const { client } = renderAppCenter()
+    await screen.findByText('uploader-1')
+
+    const dialog = await openDelete(2)
+    await userEvent.click(within(dialog).getByRole('button', { name: 'Delete build' }))
+    // Another tab deleted it: the background refetch lands while this dialog is still open.
+    serve([build(1, '1.0.0'), build(3, '1.0.0')])
+    await client.refetchQueries({ queryKey: ['builds'] })
+    await waitFor(() => expect(screen.queryByText('uploader-2')).toBeNull())
+    pending.resolve(respond(404, { error: 'Build not found' }))
+
+    await waitFor(() => expect(screen.queryByRole('alertdialog')).toBeNull())
+    await waitFor(() => expect(document.activeElement).toBe(
+      screen.getByRole('combobox', { name: 'Status for ios build 3, 1.0.0' }),
+    ))
+    expect(toastSuccess).toHaveBeenCalledTimes(1)
+  })
+
   it('falls back to the search box when the last row is deleted', async () => {
     serve([build(1, '1.0.0')])
     renderAppCenter()
@@ -410,6 +432,52 @@ describe('Delete build — other failures', () => {
     expect(invalidate).toHaveBeenCalledWith({ queryKey: queryKeys.me })
     expect(deleteCalls).toEqual(['/api/v1/builds/1'])
     expect(screen.getByText('uploader-1')).toBeInTheDocument()
+  })
+
+  it('puts focus on the search box when a 403 took the row menu away and the dialog is cancelled', async () => {
+    serve([build(1, '1.0.0')])
+    deleteResponder = () => {
+      role = 'Viewer'
+      return respond(403, { error: 'Viewers have read-only access' })
+    }
+    renderAppCenter()
+    await screen.findByText('uploader-1')
+
+    const dialog = await openDelete(1)
+    await userEvent.click(within(dialog).getByRole('button', { name: 'Delete build' }))
+    await waitFor(() => expect(within(dialog).getByRole('status')).toHaveTextContent('Viewers have read-only access'))
+    await waitFor(() => expect(screen.queryByRole('button', { name: /^Actions for/, hidden: true })).toBeNull())
+
+    await userEvent.click(within(dialog).getByRole('button', { name: 'Cancel' }))
+
+    await waitFor(() => expect(screen.queryByRole('alertdialog')).toBeNull())
+    await waitFor(() => expect(document.activeElement).toBe(screen.getByLabelText('Search versions and labels')))
+  })
+
+  it('shows the 403 copy when the forbidden answer is not JSON', async () => {
+    serve([build(1, '1.0.0')])
+    deleteResponder = () => new Response('<html>Forbidden</html>', { status: 403, headers: { 'Content-Type': 'text/html' } })
+    renderAppCenter()
+    await screen.findByText('uploader-1')
+
+    const dialog = await openDelete(1)
+    await userEvent.click(within(dialog).getByRole('button', { name: 'Delete build' }))
+
+    await waitFor(() => expect(within(dialog).getByRole('status')).toHaveTextContent('You do not have permission to delete builds'))
+  })
+
+  it('treats a 409 without the relay\'s in-use reasons as a plain failure and offers no force step', async () => {
+    serve([build(1, '1.0.0')])
+    deleteResponder = () => respond(409, { error: 'Conflict', reason: 'build-in-use', blockers: [{ reason: 'run-active', message: '  ' }] })
+    renderAppCenter()
+    await screen.findByText('uploader-1')
+
+    const dialog = await openDelete(1)
+    await userEvent.click(within(dialog).getByRole('button', { name: 'Delete build' }))
+
+    await waitFor(() => expect(within(dialog).getByRole('status')).toHaveTextContent('Conflict'))
+    expect(screen.queryByRole('alertdialog', { name: 'This build is in use.' })).toBeNull()
+    expect(within(dialog).queryByRole('button', { name: 'Force delete…' })).toBeNull()
   })
 
   it('shows a network failure in the status region and keeps the dialog open', async () => {

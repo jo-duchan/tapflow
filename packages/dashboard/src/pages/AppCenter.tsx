@@ -331,35 +331,50 @@ export function AppCenter() {
 
   // ── Delete build now (#435) ─────────────────────────────────────────────
   const [deleting, setDeleting] = useState<Build | null>(null)
-  // Set when the relay answers 204/404; read after the dialog has handed focus back, to remove the row and announce.
-  const deletionPending = useRef<{ build: Build; outcome: 'deleted' | 'missing'; key: typeof buildsKey } | null>(null)
+  // Set when the relay answers 204/404: the build, and where focus may go, ranked while the row was still drawn.
+  const deletionPending = useRef<{ build: Build; outcome: 'deleted' | 'missing'; key: typeof buildsKey; candidates: TargetId[] } | null>(null)
 
-  /**
-   * Ranks where focus goes while the row is still drawn: the dialog closes onto its ⋯, then the row is removed and
-   * the layout effect below sends focus on. Skipped for the last row, where the view swap puts it on the search box.
-   */
-  const handleDeleted = (build: Build, outcome: 'deleted' | 'missing') => {
-    const candidates = rankTargets(build.id)
-    if (candidates.length > 0) {
-      const leaving = { leaving: build.id, candidates, text: `${buildRowName(build)} was deleted.`, key: buildsKeyId }
-      pendingFocus.current = leaving
-      landedOn.current = null
-      setLeftNote(leaving)
-    }
-    deletionPending.current = { build, outcome, key: buildsKey }
+  // Ranked when the dialog opens, while the row is surely drawn: a refetch can take it away while the request runs.
+  const deleteCandidates = useRef<TargetId[]>([])
+  const startDelete = (build: Build) => {
+    deleteCandidates.current = rankTargets(build.id)
+    setDeleting(build)
   }
 
-  const handleDeleteClosed = () => {
+  const handleDeleted = (build: Build, outcome: 'deleted' | 'missing') => {
+    deletionPending.current = { build, outcome, key: buildsKey, candidates: deleteCandidates.current }
+  }
+
+  /**
+   * Runs when the dialog has closed, in place of Radix's focus return. **Focus is moved here, before the row is
+   * taken out of the cache**, to the first ranked neighbour still on screen, else the search box. Handing it to the
+   * row's ⋯ and letting the layout effect above move it on lost it: a refetch can drop the row during the dialog's
+   * exit animation, while focus is still in the dialog, and the effect then drops the move. A cancel goes back to
+   * the row's ⋯, or to the search box when the row has gone meanwhile (another tab deleted it, or the role dropped
+   * to Viewer and the menu went).
+   */
+  const handleDeleteClosed = (build: Build) => {
     const pending = deletionPending.current
-    if (!pending) return
     deletionPending.current = null
+    if (!pending) {
+      const menu = document.querySelector<HTMLElement>(`[data-row-menu="${build.id}"]`)
+      ;(menu ?? searchRef.current)?.focus()
+      return
+    }
+    const name = buildRowName(pending.build)
+    const toastText = pending.outcome === 'missing' ? `${name} was already deleted` : `Deleted ${name}`
+    const controls = Array.from(listRef.current?.querySelectorAll<HTMLElement>('[data-status-trigger], [data-release-header]') ?? [])
+    const target = pending.candidates
+      .filter(candidate => candidate !== rowTarget(pending.build.id))
+      .map(candidate => controls.find(c => targetIdOf(c) === candidate))
+      .find(el => el !== undefined)
+    // The toast below says why focus moved; it is heard because the dialog has closed.
+    ;(target ?? searchRef.current)?.focus()
     queryClient.setQueryData<Build[]>(pending.key, (old) => old?.filter((b) => b.id !== pending.build.id))
     void queryClient.invalidateQueries({ queryKey: ['builds'] })
     void queryClient.invalidateQueries({ queryKey: queryKeys.apps })
     void queryClient.invalidateQueries({ queryKey: ['runs'] })
-    toast.success(pending.outcome === 'missing'
-      ? `${buildRowName(pending.build)} was already deleted`
-      : `Deleted ${buildRowName(pending.build)}`)
+    toast.success(toastText)
   }
 
   // ── Edit build (#1084) ──────────────────────────────────────────────────
@@ -729,7 +744,7 @@ export function AppCenter() {
                 onScheduleDeletion={handleScheduleDeletion}
                 onCancelDeletion={handleCancelDeletion}
                 onEdit={setEditing}
-                onDelete={setDeleting}
+                onDelete={startDelete}
                 canWrite={canWrite}
               />
             ))}

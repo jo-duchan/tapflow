@@ -100,6 +100,8 @@ export async function handleOpenVideo(
   res.once('close', releaseUse)
   try {
     const buf = await readBodyLimited(req, MAX_META_BYTES)
+    // The body is in: from here the work runs without the client, and `finally` releases the use when it ends.
+    res.off('close', releaseUse)
     if (buf === null) return json(res, 413, { error: 'Video metadata too large' })
     let meta: unknown
     try { meta = JSON.parse(buf.toString('utf-8')) } catch { meta = null }
@@ -252,6 +254,8 @@ export async function handleVideoChunk(
   res.once('close', releaseUse)
   try {
     const buf = await readBodyLimited(req, MAX_CHUNK_BYTES)
+    // The body is in: from here the work runs without the client, and `finally` releases the use when it ends.
+    res.off('close', releaseUse)
     if (buf === null) return json(res, 413, { error: 'Chunk too large', reason: 'chunk-too-large' })
     if (buf.length === 0) return json(res, 400, { error: 'Empty chunk' })
 
@@ -360,6 +364,8 @@ export async function handleEndVideo(
   res.once('close', releaseUse)
   try {
     const buf = await readBodyLimited(req, MAX_META_BYTES)
+    // The body is in: from here the work runs without the client, and `finally` releases the use when it ends.
+    res.off('close', releaseUse)
     if (buf === null) return json(res, 413, { error: 'Body too large' })
     let body: { lastSeq?: unknown; reason?: unknown } = {}
     try { body = JSON.parse(buf.toString('utf-8')) as typeof body } catch { /* answered below */ }

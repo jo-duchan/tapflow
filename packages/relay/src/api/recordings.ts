@@ -84,6 +84,8 @@ export function handleUploadRecording(
     writeDone = pipeUpload(fileStream, filePath, 'failed recording upload')
   })
   bb.on('finish', () => {
+    // The body is parsed: the file write and the row insert run without the client, and release when they end.
+    res.off('close', release)
     if (!writeDone) { release(); res.writeHead(400); res.end('No file'); return }
     writeDone
       .then(() => {

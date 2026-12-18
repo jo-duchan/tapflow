@@ -26,11 +26,11 @@ interface Props {
   onClose: () => void
   /**
    * Called once the relay answers 204 or 404, before the dialog closes. The page ranks where focus goes while the row
-   * is still in the list, and removes it only after the dialog has handed focus back.
+   * is still in the list.
    */
   onDeleted: (build: Build, outcome: 'deleted' | 'missing') => void
-  /** After the dialog has closed and handed focus back. */
-  onClosed?: () => void
+  /** After the dialog has closed. The page puts focus back (the row's ⋯, or a neighbour after a delete). */
+  onClosed: (build: Build) => void
 }
 
 /**
@@ -103,10 +103,9 @@ export function DeleteBuildDialog({ build, onClose, onDeleted, onClosed }: Props
           cancelRef.current?.focus()
         }}
         onCloseAutoFocus={(e) => {
-          // Opened from a menu item, not a trigger: focus returns to the row's ⋯, found by id in case the row moved.
+          // Opened from a menu item, not a trigger, and a delete takes the row away: the page decides where focus goes.
           e.preventDefault()
-          if (shown) document.querySelector<HTMLElement>(`[data-row-menu="${shown.id}"]`)?.focus()
-          onClosed?.()
+          if (shown) onClosed(shown)
         }}
       >
         {step === 'confirm' && (

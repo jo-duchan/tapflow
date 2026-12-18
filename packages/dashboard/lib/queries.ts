@@ -252,7 +252,7 @@ function parseBlockers(body: unknown): BuildBlocker[] {
   for (const entry of raw) {
     if (typeof entry !== 'object' || entry === null) continue
     const { reason, message } = entry as { reason?: unknown; message?: unknown }
-    if (typeof message !== 'string') continue
+    if (typeof message !== 'string' || message.trim() === '') continue
     blockers.push({ reason: typeof reason === 'string' ? reason : '', message })
   }
   return blockers
@@ -271,9 +271,17 @@ export async function deleteBuild(
   const res = await api.delete<null>(path)
   if (res.status === 204) return 'deleted'
   if (res.status === 404) return 'missing'
-  if (res.status === 403) throw new ForbiddenError(res.error ?? 'You do not have permission to do this')
-  if (res.status === 409) throw new BuildInUseError(res.error ?? 'Build is in use', parseBlockers(res.errorBody))
-  throw new Error(res.error ?? `Could not delete the build (${res.status})`)
+  // The relay's own sentence when it sent one; `res.error` is 'Request failed' for a body that was not the relay's.
+  const body = res.errorBody
+  const said = typeof body === 'object' && body !== null && 'error' in body && typeof body.error === 'string' ? body.error : null
+  if (res.status === 403) throw new ForbiddenError(said ?? 'You do not have permission to delete builds')
+  // Only the relay's in-use answer opens the force step: a 409 with no reasons (a proxy, a future refusal) would
+  // offer to force past something nobody named.
+  const blockers = res.status === 409 && typeof body === 'object' && body !== null && 'reason' in body && body.reason === 'build-in-use'
+    ? parseBlockers(body)
+    : []
+  if (blockers.length > 0) throw new BuildInUseError(said ?? 'Build is in use', blockers)
+  throw new Error(said ?? `Could not delete the build (${res.status})`)
 }
 
 export async function getBuild(buildId: string | number): Promise<Build | null> {
