@@ -10,7 +10,7 @@ import { DeviceLacksError, EnvironmentStepError, InputRefusedError, activityLabe
 import { agentFlow, agentSteps, namedByVerify, type AgentStep } from '@tapflowio/flow-runner/browser'
 import { SessionEndedError, SessionLeftError, UNCONFIRMED_INPUT_PREFIX, type TapflowClient } from './client.js'
 import { AgentCaptureRecorder, KEEP_AFTER_RELEASE_MS, recordingDriver } from './capture.js'
-import { TESTING_GUIDE } from './guide.js'
+import { MIGRATION_GUIDE, TESTING_GUIDE } from './guide.js'
 import { compactLaunchOptions, launchOptionsProblem, type LaunchApplied } from '@tapflowio/protocol/launch'
 
 // Input refusal reasons that name the environment rather than the product,
@@ -423,8 +423,13 @@ export function registerTools(server: McpServer, client: TapflowClient, options:
   // instructions ride along in every session, testing or not. See guide.ts.
   register(
     'get_testing_guide',
-    { description: 'How to test a mobile feature with these tools: cases to cover, what cannot be tested here, how to avoid false bugs, how to save a verified flow, and the report format. Call once before testing.' },
-    async () => ok(TESTING_GUIDE),
+    {
+      // What the guide covers is in the server instructions, and the name says what it is; this says only when to call
+      // it, and that the topic exists.
+      description: 'Call once before testing; topic migration for another tool\'s tests.',
+      inputSchema: { topic: z.enum(['migration']).optional() },
+    },
+    async ({ topic }) => ok(topic === 'migration' ? MIGRATION_GUIDE : TESTING_GUIDE),
   )
 
   register(

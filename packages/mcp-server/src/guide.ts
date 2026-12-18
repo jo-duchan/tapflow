@@ -7,8 +7,12 @@
 //   descriptions (the spec asks servers not to).
 // - `TESTING_GUIDE` is returned by the `get_testing_guide` tool, so it costs nothing until an agent asks for it.
 //   It recommends only what these tools can do: an untestable case is reported as untested, never described.
+// - `MIGRATION_GUIDE` is returned by `get_testing_guide` with `topic: "migration"`. Moving another tool's tests into
+//   flows is a different task from testing a feature, so a session that tests pays nothing for it, and the testing
+//   guide, at its size bound, has no room for it. It comes from two agents migrating real suites on 2026-12-18
+//   (#1095): the language and the restart are where they went wrong, the rest is what they did right unprompted.
 //
-// Both are held to a size in `__tests__/guide.test.ts`, and every tool they name must be registered.
+// All three are held to a size in `__tests__/guide.test.ts`, and every tool they name must be registered.
 
 export const INSTRUCTIONS = `tapflow drives iOS simulators and Android emulators on your team's Macs, which people also use by hand.
 - Before testing a feature or screen, call get_testing_guide once: what to cover, what these tools cannot test, and how to report.
@@ -96,3 +100,14 @@ Evidence: tree excerpt, or the screenshot at step N
 Reproduced: 2/2 from a clean state
 
 Then: Passed (only cases you ran and checked, one line each), Untested (and why), Blocked (environment), Flows (each flow with its replay result: "verified by capture_flow", or "passed 2/2" for one you edited, and the secrets it needs).`
+
+
+export const MIGRATION_GUIDE = `# Migrating tests from another tool
+
+For a \`tapflow flow import\` report with gaps, or tests written for Appium, Espresso or XCUITest. Read the testing guide's section 5 first (get_testing_guide, no topic).
+- Walk each test on the device and capture it. Never write a flow from the source alone: only capture_flow, or two run_flow passes of a flow you edited, proves it.
+- Labels follow the device's language. Capture on a device in the language CI runs, and say which one in your report.
+- A flow has no branches or loops. For something the source does only if it appears (a popup, optional, when): if it does not appear after a reset, leave it out and tell the person the flow fails if it ever does. A loop becomes the steps it took on this device, each followed by a check of the screen it led to.
+- To start a test over: connect_device with capture: true again, which drops the open capture, then run_flow with buildId and a flow of clearState then launchApp (it needs appId). launch_app alone does not restart a running app. On iOS clearState keeps permission grants and the keychain, which capture_flow's reset clears and no tool clears before a capture: if its replay stops at a permission dialog or a sign-in, report that test as blocked.
+- A check of what a text field holds has no selector that works on both platforms. Tell the person; never swap in another check silently.
+- Report every source test and assertion you could not carry over, and why.`
