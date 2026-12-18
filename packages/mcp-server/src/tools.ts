@@ -575,9 +575,9 @@ export function registerTools(server: McpServer, client: TapflowClient, options:
       inputSchema: {
         sessionId: z.string().describe('Session ID from list_devices'),
         capture: z.boolean().optional().describe('true records your actions for a flow; false ends the capture'),
-        reset: z.boolean().optional().describe('With capture: true and buildId, first reset the device as capture_flow\'s Verify will. ' +
-          'Only for a flow the person asked for: on iOS it clears every app\'s keychain and permission grants, other people\'s too'),
-        buildId: z.number().int().optional().describe('The build whose app reset reinstalls (list_builds)'),
+        reset: z.boolean().optional().describe('With capture: true and buildId, first reset the device as capture_flow\'s Verify will, ' +
+          'then install the build. Only for a flow the person asked for: on iOS it clears every app\'s keychain and permission grants, other people\'s too'),
+        buildId: z.number().int().optional().describe('The build the reset installs (list_builds)'),
       },
     },
     async ({ sessionId, capture: open, reset, buildId }) => {
@@ -631,7 +631,14 @@ export function registerTools(server: McpServer, client: TapflowClient, options:
                 // grants this reset is for, which its Verify then clears.
                 if (!done) return err('connect_device: this device\'s agent cannot reset it as a run does, so no capture was opened — update the tapflow agent, or open the capture without reset')
                 if (done.failed.length) return err(`connect_device: the device's reset failed for ${done.failed.join(', ')}, so no capture was opened — try again, or reboot the device`)
-                resetReport = { done: done.done }
+                // Then the build installed, as `flow run` installs after its reset. The reset only reinstalls an app already
+                // on the device, so on one that never had it the agent's launch_app failed (v0.36 migration check, 12-19).
+                try {
+                  await client.installApp(sessionId, buildId!)
+                } catch (e) {
+                  return err(`connect_device: the device was reset, but installing build ${buildId} failed (${(e as Error).message}), so no capture was opened — the app may not be on the device now; try again, or install_app`)
+                }
+                resetReport = { done: [...done.done, 'app-install'] }
                 // The recorder's build is left to launch_app, as without reset: a later launch of another build is what
                 // Verify then resets, and this reset of the first did not prepare it. Only an agent's misuse reaches it.
               } catch (e) {
