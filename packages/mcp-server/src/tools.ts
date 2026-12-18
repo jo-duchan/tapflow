@@ -639,7 +639,6 @@ export function registerTools(server: McpServer, client: TapflowClient, options:
             // only once this call is past every refusal below, so a refused opening leaves it as it was (CodeRabbit,
             // #1490). On another device its observation is turned off then, or that device's watchers would go on being
             // told a capture is open there (#1400); one that expired was let go, and the relay disarmed it as the holder left.
-            const before = capture
             listen()
             const platform = await platformOf(client, sessionId)
             let observing = false
@@ -660,6 +659,9 @@ export function registerTools(server: McpServer, client: TapflowClient, options:
             // Held locally: another opening may replace `capture` during the awaits below, and this device's viewport
             // belongs to this recorder, not to whichever is current then (CodeRabbit, #1490).
             const published = new AgentCaptureRecorder(sessionId, platform, observing)
+            // Read in the same step as the swap: another opening may have published during the awaits above, and the
+            // device to disarm is the one whose recorder this call replaces now (CodeRabbit, #1490).
+            const before = capture
             capture = published
             release()
             clearTimeout(dropTimer)

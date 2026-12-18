@@ -377,6 +377,23 @@ describe('MCP Flow Capture', () => {
       expect(String(body['yaml'])).toMatch(/width: 300/)
     })
 
+    // CodeRabbit on #1490: the capture an opening replaces is the one current when it publishes, not when it started.
+    it('turns off observation on the device whose capture it actually replaces', async () => {
+      const h = harness()
+      await h.call('connect_device', { sessionId: 's1', capture: true })
+      let armed: (v: boolean) => void = () => {}
+      h.client.observe.mockImplementationOnce((() => new Promise<boolean>((r) => { armed = r })) as never)
+      const a = h.call('connect_device', { sessionId: 's2', capture: true })
+      await new Promise((r) => setTimeout(r, 5))
+      // B opens on s3 meanwhile, replacing s1's capture and disarming s1.
+      expect((await h.call('connect_device', { sessionId: 's3', capture: true })).isError).toBeFalsy()
+      armed(true)
+      expect((await a).isError).toBeFalsy()
+      // A replaced s3's capture, so s3 is the device turned off now, not s1 a second time.
+      expect(h.client.observe).toHaveBeenCalledWith('s3', false)
+      expect((h.client.observe.mock.calls as unknown as [string, boolean][]).filter(([sid, on]) => sid === 's1' && !on)).toHaveLength(1)
+    })
+
     it('refuses a Verify, and another reset, while a reset for a capture runs', async () => {
       const h = harness()
       await h.call('connect_device', { sessionId: 's1', capture: true })
