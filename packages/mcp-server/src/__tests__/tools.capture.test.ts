@@ -210,13 +210,17 @@ describe('MCP Flow Capture', () => {
       const h = harness()
       const { res, body } = await h.json('connect_device', OPEN)
       expect(res.isError).toBeFalsy()
-      expect(body['capture']).toMatchObject({ open: true, reset: { done: ['app-reinstall'] } })
+      expect(body['capture']).toMatchObject({ open: true, reset: { done: ['app-reinstall', 'app-install'] } })
       expect(h.client.lookupBuild).toHaveBeenCalledWith(7)
       expect(h.client.runReset).toHaveBeenCalledWith('s1', ['com.app'])
+      // Then the build is installed, as flow run does after its reset: the reset alone reinstalls only an app the device
+      // already has, so on one that never had it launch_app failed (v0.36 migration check).
+      expect(h.client.installApp).toHaveBeenCalledWith('s1', 7)
       // The build is looked up first, and the capture is armed only on the reset device.
       const order = (m: { mock: { invocationCallOrder: number[] } }) => m.mock.invocationCallOrder[0]!
       expect(order(h.client.lookupBuild)).toBeLessThan(order(h.client.runReset))
-      expect(order(h.client.runReset)).toBeLessThan(order(h.client.observe))
+      expect(order(h.client.runReset)).toBeLessThan(order(h.client.installApp))
+      expect(order(h.client.installApp)).toBeLessThan(order(h.client.observe))
       expect(h.client.activity).toHaveBeenCalledWith('s1', 'Capture: reset the device')
       expect((await h.call('list_captured_steps')).isError).toBeFalsy()
     })
@@ -411,6 +415,17 @@ describe('MCP Flow Capture', () => {
       // A's capture on s1 is current, so s1's last word is on.
       const s1 = (h.client.observe.mock.calls as unknown as [string, boolean][]).filter(([sid]) => sid === 's1')
       expect(s1.at(-1)).toEqual(['s1', true])
+    })
+
+    it('opens nothing, and keeps the capture already open, when installing the build after the reset fails', async () => {
+      const h = harness()
+      await h.call('connect_device', { sessionId: 's1', capture: true })
+      await h.call('tap', { sessionId: 's1', element: { id: 'login' } })
+      h.client.installApp.mockRejectedValueOnce(new Error('build not found on the relay'))
+      const res = await h.call('connect_device', OPEN)
+      expect(res.isError).toBe(true)
+      expect(res.content[0]!.text).toContain('installing build 7 failed')
+      expect(((await h.json('list_captured_steps')).body as unknown as Listed).steps).toHaveLength(1)
     })
 
     it('refuses a Verify, and another reset, while a reset for a capture runs', async () => {
