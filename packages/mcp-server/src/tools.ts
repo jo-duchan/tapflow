@@ -391,6 +391,9 @@ export function registerTools(server: McpServer, client: TapflowClient, options:
   /** Which call holds `resettingOn`: only that call releases it, so one that published and is still finishing cannot
    *  release the reservation a newer call took meanwhile (CodeRabbit, #1490). */
   let resetHold: object | undefined
+  /** Captures published so far: an opening that sees it move during its awaits knows another opening ran then, which may
+   *  have turned off the device this one armed (CodeRabbit, #1490). */
+  let publications = 0
   /** Boots connect_device sent to start a running device's screen, until they answer (#1402). */
   const startingScreen = new Map<string, Promise<unknown>>()
   // Listened to from the first capture on: a server nobody captures with pays nothing per message.
@@ -640,6 +643,7 @@ export function registerTools(server: McpServer, client: TapflowClient, options:
             // #1490). On another device its observation is turned off then, or that device's watchers would go on being
             // told a capture is open there (#1400); one that expired was let go, and the relay disarmed it as the holder left.
             listen()
+            const seen = publications
             const platform = await platformOf(client, sessionId)
             let observing = false
             let why: string | undefined
@@ -663,9 +667,13 @@ export function registerTools(server: McpServer, client: TapflowClient, options:
             // device to disarm is the one whose recorder this call replaces now (CodeRabbit, #1490).
             const before = capture
             capture = published
+            publications++
             release()
             clearTimeout(dropTimer)
             if (before && before.sessionId !== sessionId) await client.observe(before.sessionId, false).catch(() => false)
+            // Another opening published while this one armed its device, and may have turned that device off as the one its
+            // capture replaced: armed again, so the recorder and the device agree. Only then, so an opening costs no extra call.
+            if (observing && publications !== seen + 1 && capture === published) await client.observe(sessionId, true).catch(() => false)
             // The screen the capture's points are made on, and so the one its flow is written for, whatever Verify runs on.
             published.viewport = viewportOf(await client.chrome(sessionId, 2_000).catch(() => null))
             const note = observing

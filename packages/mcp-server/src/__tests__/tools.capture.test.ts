@@ -394,6 +394,25 @@ describe('MCP Flow Capture', () => {
       expect((h.client.observe.mock.calls as unknown as [string, boolean][]).filter(([sid, on]) => sid === 's1' && !on)).toHaveLength(1)
     })
 
+    // CodeRabbit on #1490: an opening overtaken while it armed its device must not publish a recorder that says the device
+    // observes when the overtaker turned it off.
+    it('arms its device again when another opening turned it off meanwhile', async () => {
+      const h = harness()
+      await h.call('connect_device', { sessionId: 's1', capture: true })
+      let armed: (v: boolean) => void = () => {}
+      h.client.observe.mockImplementationOnce((() => new Promise<boolean>((r) => { armed = r })) as never)
+      // A opens again on s1 and waits while arming it.
+      const a = h.call('connect_device', { sessionId: 's1', capture: true })
+      await new Promise((r) => setTimeout(r, 5))
+      // B opens on s2, replacing s1's capture, and turns s1 off.
+      expect((await h.call('connect_device', { sessionId: 's2', capture: true })).isError).toBeFalsy()
+      armed(true)
+      expect((await a).isError).toBeFalsy()
+      // A's capture on s1 is current, so s1's last word is on.
+      const s1 = (h.client.observe.mock.calls as unknown as [string, boolean][]).filter(([sid]) => sid === 's1')
+      expect(s1.at(-1)).toEqual(['s1', true])
+    })
+
     it('refuses a Verify, and another reset, while a reset for a capture runs', async () => {
       const h = harness()
       await h.call('connect_device', { sessionId: 's1', capture: true })
