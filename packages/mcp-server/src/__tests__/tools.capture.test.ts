@@ -1004,6 +1004,27 @@ describe('connect_device and the device\'s screen', () => {
     expect(h.client.bootDevice).toHaveBeenCalledWith('s1', 'dev-1')
   })
 
+  // A reset sent under a boot is abandoned. The join that asks for the reset may not wait on the boot itself: here it is
+  // told the screen streams, and an earlier join's boot is still running.
+  it('resets for a capture only once a boot an earlier join started has answered', async () => {
+    const h = harness()
+    let booted: () => void = () => {}
+    h.client.bootDevice.mockImplementationOnce(() => new Promise<void>((r) => { booted = r }))
+    joined(h, false)
+    h.client.listDevices.mockResolvedValue(listed('booted') as never)
+    const first = h.call('connect_device', { sessionId: 's1' })
+    await new Promise((r) => setTimeout(r, 0))
+    expect(h.client.bootDevice).toHaveBeenCalledTimes(1)
+    joined(h, true)
+    const opening = h.call('connect_device', { sessionId: 's1', capture: true, reset: true, buildId: 7 })
+    await new Promise((r) => setTimeout(r, 5))
+    expect(h.client.runReset).not.toHaveBeenCalled()
+    booted()
+    expect((await opening).isError).toBeFalsy()
+    expect(h.client.runReset).toHaveBeenCalledTimes(1)
+    await first
+  })
+
   it('leaves a streaming device, an off one and an older relay\'s alone', async () => {
     for (const [streaming, status] of [[true, 'booted'], [false, 'shutdown'], [undefined, 'booted']] as const) {
       const h = harness()
