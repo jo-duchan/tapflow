@@ -107,7 +107,8 @@ the panel.
 - **Open it from a `DialogTrigger`, or return focus yourself.** Radix puts focus back on the trigger when the
   dialog closes. Opened from a plain `onClick`, a shortcut or on mount there is no trigger, so focus drops to the page unless the call site
   passes `onCloseAutoFocus` (Password reset link does). Open deeplink returns focus to the toolbar button or to
-  the control focused before ⌘K. Performance Mode Notice still needs a focus destination (tracked in #979).
+  the control focused before ⌘K. Performance Mode Notice returns focus to the control focused before it opened, else to
+  the Standard mode button when that button is on screen.
 
 ## Dialog vs AlertDialog
 
