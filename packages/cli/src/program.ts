@@ -34,6 +34,8 @@ export const IMPORT_ONLY_OPTIONS: Record<string, string> = {
   from: '--from', out: '--out', env: '--env', overwrite: '--overwrite',
 }
 const NEGATED = new Set(['install', 'record', 'reset'])
+// Matches an Options-section line whose flag list contains a `--no-*` flag (including aliased forms like `-N, --no-foo`).
+const NEGATED_OPTION_LINE = /^\s+(?:-[^\s,]+, ?)*--no-\S/
 
 export function misplaced(opts: object, options: Record<string, string>): string[] {
   const given = opts as Record<string, unknown>
@@ -140,7 +142,7 @@ export function createCli(): CAC {
   cli
     .command('logs', 'Show recent relay log entries (on the relay host)')
     .option('--relay <url>', 'Relay URL on this machine (default: http://localhost:<local.port>)')
-    .option('--lines <n>', 'Number of lines to show (default: 100)', { default: 100 })
+    .option('--lines <n>', 'Number of lines to show', { default: 100 })
     .action((opts: { relay?: string; lines?: number }) => cmdLogs(opts))
 
   cli
@@ -239,7 +241,22 @@ export function createCli(): CAC {
       process.exit(1)
     })
 
-  cli.help()
+  // cac sets `config.default = true` on every `--no-*` option so parsing yields `{ install: true }` when omitted,
+  // and `outputHelp()` prints that internal default verbatim on the negated flag (`--no-install ... (default: true)`).
+  // Strip that synthetic suffix from negated option lines so `--help` does not imply `--no-*` is enabled by default.
+  cli.help((sections) =>
+    sections.map((section) =>
+      section.title !== 'Options'
+        ? section
+        : {
+            ...section,
+            body: section.body
+              .split('\n')
+              .map((line) => (NEGATED_OPTION_LINE.test(line) ? line.replace(/ \(default: true\)$/, '') : line))
+              .join('\n'),
+          },
+    ),
+  )
   cli.version(version)
   return cli
 }
