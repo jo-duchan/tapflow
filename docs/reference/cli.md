@@ -399,7 +399,7 @@ With a token that has `builds:write` and an owner who is not a Viewer, the run i
 
 ## `tapflow flow import`
 
-Convert Maestro flows into tapflow flows. Nothing is run and no relay is needed.
+Convert Maestro flows into tapflow flows. Without `--agent`, nothing is run and no relay is needed. With `--agent`, your own AI agent CLI finishes each flow the conversion could not, and each test in an Appium, Espresso or XCUITest file, and a flow is kept only after `tapflow flow run` replays it from a reset.
 
 ```sh
 tapflow flow import --from maestro .maestro/
@@ -407,10 +407,16 @@ tapflow flow import --from maestro .maestro/
 
 | Option | Default | Description |
 |--------|---------|-------------|
-| `--from <format>` | — | Format of the flows to convert. Required. Only `maestro` for now. |
+| `--from <format>` | — | Format of the flows to convert. Required. `maestro`, or with `--agent` also `appium`, `espresso` or `xcuitest`, whose test files are given to the agent with nothing converted first. |
 | `--out <dir>` | `.tapflow/flows` | Where converted flows are written: inside the working directory, and not inside `.tapflow/import`. Each keeps its path relative to the inputs. |
 | `--env <KEY=VALUE>` | — | Value for `${KEY}` in the source flows. Repeat for more than one. A flow's own `env` wins over it, as in Maestro. |
 | `--overwrite` | — | Replace the flow files and reports that an earlier import of the same flows wrote. Without it, if an output already exists, the import stops before writing anything. A file you wrote yourself is never replaced. See the warning below. |
+| `--agent <command>` | — | Your AI agent CLI, such as `'claude -p'`, run once per flow or test file left to finish. It needs the tapflow MCP server configured. The request goes on its standard input, or to the path that replaces `{request}` in the command. macOS and Linux only. |
+| `--device <name>`, `--build <id>` | — | With `--agent`, required: the device every test is captured and replayed on, and the build to install. |
+| `--relay <url>`, `--token <token>` | as `flow run` | With `--agent`, the relay the replays and the device wait use. |
+| `--agent-timeout <minutes>` | `20` | With `--agent`, how long one agent run may take before it is stopped. |
+| `--limit <n>` | — | With `--agent`, run the agent on at most this many flows or test files. Run again to go on; finished ones are skipped. |
+| `--yes` | — | With `--agent`, start without asking. Without it, the import shows how many runs it will start and asks first, and stops when it cannot ask (no terminal). |
 
 A `.yaml` or `.yml` file given on the command line is one flow to convert, and so is each such file directly in a given directory. `config.yaml` is not read, so its `flows` patterns and tag filters do not narrow the import. A subflow kept beside the flows is converted as a flow of its own unless you name the flows to import. `runFlow` subflows are inlined into the flow that runs them. Every YAML file there is read as a Maestro flow, so name the directory that holds the flows rather than the repository root.
 

@@ -31,8 +31,12 @@ export const RUN_ONLY_OPTIONS: Record<string, string> = {
   excludeTags: '--exclude-tags', parallel: '--parallel', platform: '--platform', secret: '--secret',
 }
 export const IMPORT_ONLY_OPTIONS: Record<string, string> = {
-  from: '--from', out: '--out', env: '--env', overwrite: '--overwrite',
+  from: '--from', out: '--out', env: '--env', overwrite: '--overwrite', agent: '--agent', agentTimeout: '--agent-timeout',
+  limit: '--limit', yes: '--yes',
 }
+/** Run options `flow import --agent` takes too: the device and build its units are captured and replayed on, and the
+ *  relay and token its device wait and gates reach. */
+export const AGENT_IMPORT_OPTIONS = new Set(['device', 'build', 'relay', 'token'])
 const NEGATED = new Set(['install', 'record', 'reset'])
 // Matches an Options-section line whose flag list contains a `--no-*` flag (including aliased forms like `-N, --no-foo`).
 const NEGATED_OPTION_LINE = /^\s+(?:-[^\s,]+, ?)*--no-\S/
@@ -170,6 +174,10 @@ export function createCli(): CAC {
     .option('--out <dir>', 'import only: where converted flows are written (default: .tapflow/flows)')
     .option('--env <KEY=VALUE>', 'import only: a value for ${KEY} in the source flows (repeatable)')
     .option('--overwrite', 'import only: replace converted flows and reports that already exist')
+    .option('--agent <command>', 'import only: your AI agent CLI, run once per flow or test file left to finish (needs --device and --build)')
+    .option('--agent-timeout <minutes>', 'import only: how long one agent run may take (default: 20)')
+    .option('--limit <n>', 'import only: run the agent on at most n flows or test files')
+    .option('--yes', 'import only: run the agent without asking first')
     .action(async (subcommand: string, files: string[], opts: Omit<FlowRunOptions, 'includeTags' | 'excludeTags' | 'secret'> & FlowImportOptions & {
       build?: string | number; timeout?: string | number; admissionTimeout?: string | number; includeTags?: TagsArg; excludeTags?: TagsArg
       parallel?: string | number; secret?: TagsArg
@@ -177,7 +185,8 @@ export function createCli(): CAC {
       // cac offers every option to every subcommand, so one that belongs to the other is refused rather than
       // ignored: an option that silently does nothing reads as one that worked.
       if (subcommand === 'import') {
-        const runOnly = misplaced(opts, RUN_ONLY_OPTIONS)
+        // --device and --build go with --agent; without it, cmdFlowImport names them as needing it.
+        const runOnly = misplaced(opts, RUN_ONLY_OPTIONS).filter((flag) => !AGENT_IMPORT_OPTIONS.has(flag.slice(2)))
         if (runOnly.length > 0) {
           console.error(`${runOnly.join(', ')} ${runOnly.length === 1 ? 'applies' : 'apply'} to \`flow run\` only`)
           process.exit(2)
