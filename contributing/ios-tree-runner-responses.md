@@ -8,7 +8,8 @@ related: [simkit-internals, ios-orientation-sources]
 
 # What the iOS tree runner returns, per app state
 
-> Read this before changing `validateTreeBody` (`packages/ios-agent/src/xcuiTree.ts`), or before treating a
+> Read this before changing `validateTreeBody` (`packages/ios-agent/src/xcuiTree.ts`) or the frame check after
+> it in `XCUITreeReader.ts`, or before treating a
 > `/tree` body shape as one that "cannot happen" or "does happen". The bodies themselves are committed as
 > fixtures in `packages/ios-agent/src/__fixtures__/xcui-tree/`, and both test files fail if one is added
 > without being classified.
@@ -55,13 +56,16 @@ None of these came up in any state on either version:
 - a `Window` with zero size, or a subtree with no frames.
 
 So #432's premise does not reproduce on Xcode 26.6 or 27.1. The guard still rejects each of these, but
-only on that evidence. It defends against shapes nobody has seen, and a test built from a synthetic body
-is the only thing that exercises them.
+only on that evidence. The first three are `validateTreeBody`'s. The last is `XCUITreeReader`'s, which refuses
+a tree whose `Window` nodes are all zero-size, or that has no positive frame to take a screen size from. A
+zero-size `Window` beside a positive one is accepted. The guard defends against shapes nobody has seen, and
+a test built from a synthetic body is the only thing that exercises them.
 
 ## Why an unrecognized format is accepted with a warning
 
 A body that matches none of the expected lines (a missing `Query chain:`, a root line in an unfamiliar
-form, a `Find:` or `Output:` worded differently) is logged and accepted. When there is no `Window` node at
+form, a `Find:` or `Output:` worded differently) is logged and accepted, unless another section is evidence
+of an invalid response, such as a root `Application` with `pid: 0`. When there is no `Window` node at
 all, the largest frame becomes the screen size. Rejecting instead would mean that a wording change in the
 next Xcode breaks every iOS tree read and every `launchApp` readiness poll at once. A warning in the agent
 log is the cheaper failure.
