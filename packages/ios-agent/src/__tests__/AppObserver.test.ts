@@ -27,7 +27,7 @@ function setup(opts: { running?: boolean; deadlineMs?: number } = {}) {
  * Plays the app: answers each request it finds, the way app-observer.m does, with `body` filled in. Given `bundle`, it
  * answers only a request naming that bundle, as app-observer.m does; without one it answers any.
  */
-function app(dir: string, body: (nonce: string) => Record<string, unknown> | undefined, bundle?: string) {
+function app(dir: string, body: (nonce: string, request: string) => Record<string, unknown> | undefined, bundle?: string) {
   let last = ''
   const timer = setInterval(() => {
     // Read once, not checked first: the agent takes the request back the moment it has an answer, and a read between
@@ -38,7 +38,7 @@ function app(dir: string, body: (nonce: string) => Record<string, unknown> | und
     if (bundle !== undefined && asked !== bundle) return
     if (nonce === last) return
     last = nonce
-    const answer = body(nonce)
+    const answer = body(nonce, text)
     if (answer) writeFileSync(join(dir, `${nonce}.json`), JSON.stringify(answer), { mode: 0o600 })
   }, 1)
   return () => clearInterval(timer)
@@ -72,13 +72,15 @@ describe('asking the app', () => {
     const { observer, dir } = setup()
     await observer.prepare(UDID)
     const requests: string[] = []
-    const peek = setInterval(() => { try { requests.push(readFileSync(join(dir, 'request'), 'utf8')) } catch { /* not yet */ } }, 1)
     const other = app(dir, (nonce) => ({ nonce, bundle: 'com.other', pid: 1, keyboard: {}, field: {} }), 'com.other')
-    const asked = app(dir, (nonce) => ({ nonce, bundle: 'com.app', pid: 2, keyboard: KEYBOARD_UP, field: { reason: 'no-focus' } }), 'com.app')
+    const asked = app(dir, (nonce, request) => {
+      requests.push(request)
+      return { nonce, bundle: 'com.app', pid: 2, keyboard: KEYBOARD_UP, field: { reason: 'no-focus' } }
+    }, 'com.app')
     const read = await observer.read(UDID, 'com.app')
-    other(); asked(); clearInterval(peek)
+    other(); asked()
     expect(read).toEqual({ kind: 'answer', keyboard: KEYBOARD_UP, field: { reason: 'no-focus' } })
-    expect(requests[0]).toBe('101\ncom.app')
+    expect(requests).toEqual(['101\ncom.app'])
   })
 
   // A suspended app cannot answer: the marker it wrote on DidEnterBackground says where it is, without the wait.
