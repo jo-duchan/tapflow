@@ -79,7 +79,7 @@ const ACCEPTED_CAPTURES = XCODE_VERSIONS.flatMap((xcode) => [
   { file: `${xcode}-empty-screen.txt`, bundleId: 'dev.tapflow.empty', state: 'empty screen' },
   { file: `${xcode}-launching-splash.txt`, bundleId: 'org.wdiodemoapp', state: 'launching (splash)' },
   { file: `${xcode}-running.txt`, bundleId: 'org.wdiodemoapp', state: 'running' },
-])
+]).concat([{ file: 'xcode26.6-multiline-labels.txt', bundleId: 'com.apple.mobilesafari', state: 'multi-line labels' }])
 
 interface Spawned { udid: string; token: string; port: number; proc: FakeProc }
 

@@ -21,11 +21,16 @@ const REJECTED_CAPTURES = XCODE_VERSIONS.flatMap((xcode) => [
   { file: `${xcode}-launching-not-found.txt`, bundleId: 'org.wdiodemoapp', state: 'launching (not found yet)' },
 ])
 
-const ACCEPTED_CAPTURES = XCODE_VERSIONS.flatMap((xcode) => [
-  { file: `${xcode}-empty-screen.txt`, bundleId: 'dev.tapflow.empty', state: 'empty screen', kind: 'empty' as const },
-  { file: `${xcode}-launching-splash.txt`, bundleId: 'org.wdiodemoapp', state: 'launching (splash)', kind: 'splash' as const },
-  { file: `${xcode}-running.txt`, bundleId: 'org.wdiodemoapp', state: 'running', kind: 'running' as const },
-])
+type CaptureKind = 'empty' | 'splash' | 'running' | 'multiline'
+const ACCEPTED_CAPTURES: { file: string; bundleId: string; state: string; kind: CaptureKind }[] = [
+  ...XCODE_VERSIONS.flatMap((xcode) => [
+    { file: `${xcode}-empty-screen.txt`, bundleId: 'dev.tapflow.empty', state: 'empty screen', kind: 'empty' as const },
+    { file: `${xcode}-launching-splash.txt`, bundleId: 'org.wdiodemoapp', state: 'launching (splash)', kind: 'splash' as const },
+    { file: `${xcode}-running.txt`, bundleId: 'org.wdiodemoapp', state: 'running', kind: 'running' as const },
+  ]),
+  // Multi-line labels, read in their own describe below.
+  { file: 'xcode26.6-multiline-labels.txt', bundleId: 'com.apple.mobilesafari', state: 'multi-line labels', kind: 'multiline' },
+]
 
 describe('parseTreeText', () => {
   const els = parseTreeText(FIXTURE)
@@ -289,6 +294,73 @@ describe('parseTreeText field-boundary edge cases', () => {
   })
 })
 
+// A label with a line break is printed across lines, its continuation from the first column with no address. Captured
+// live (Xcode 26.6, iOS 26.5, Safari on a page with `<br>`, a blank line, and a label holding the tail's section names
+// and an element line), so a format change fails here.
+describe('parseTreeText multi-line labels', () => {
+  const capture = readCapture('xcode26.6-multiline-labels.txt')
+  const { body } = splitInterfaceTurn(capture)
+  const elements = parseTreeText(body)
+  const labels = elements.map((e) => e.label)
+
+  it('reads every element after a multi-line label, to the end of the screen', () => {
+    // main stopped at `Bottom', Focused` and lost everything after the button, Safari's own toolbar included.
+    expect(labels).toContain('After all')
+    expect(labels).toContain('닫기')
+    expect(elements.length).toBeGreaterThan(20)
+  })
+
+  it('keeps a label\'s line breaks, blank lines included', () => {
+    expect(elements.find((e) => e.role === 'button' && e.label.startsWith('Top'))?.label).toBe('Top\nBottom')
+    expect(labels).toContain('Alpha\n\nGamma')
+    expect(labels).toContain('이제 이러한 항목을  메뉴에서 볼 수 있습니다.\n이 옵션은 언제든지 Safari 설정에서 변경할 수 있습니다.')
+  })
+
+  it('reads a label holding the tail\'s section names and an element line as one label, not as the tree\'s end', () => {
+    expect(labels).toContain("Path to element:\nQuery chain:\nStaticText, 0x1234, {{0.0, 0.0}, {1.0, 1.0}}, label: 'fake'")
+    expect(labels).not.toContain('fake')
+  })
+
+  it('still takes the frame and flags from the element\'s own line', () => {
+    const top = elements.find((e) => e.label === 'Top\nBottom')!
+    expect(top.frame.x).toBeGreaterThan(0)
+    expect(top.rawRole).toBe('Button')
+  })
+
+  it('reads an identifier and a placeholder that run across lines the same way (synthetic)', () => {
+    const [field] = parseTreeText([
+      'Element subtree:',
+      "    Window (Main), 0x2, {{0.0, 0.0}, {400.0, 800.0}}",
+      "      TextView, 0x3, {{0.0, 0.0}, {400.0, 80.0}}, identifier: 'notes",
+      "body', placeholderValue: 'Write",
+      "here'",
+    ].join('\n'))
+    expect(field).toMatchObject({ identifier: 'notes\nbody', placeholder: 'Write\nhere' })
+  })
+
+  it('ignores a label line that looks like the root once the root has been read', () => {
+    const spoof = [
+      'Element subtree:',
+      " →Application, 0x1, pid: 42, label: 'App'",
+      '    Window (Main), 0x2, {{0.0, 0.0}, {400.0, 800.0}}',
+      "      StaticText, 0x3, {{0.0, 0.0}, {100.0, 20.0}}, label: 'one",
+      'Path to element:',
+      " →Application, 0x9, pid: 0, label: 'Other'",
+      "two'",
+      "      Button, 0x4, {{0.0, 100.0}, {100.0, 40.0}}, label: 'OK'",
+      'Path to element:',
+      " →Application, 0x1, pid: 42, label: 'App'",
+      'Query chain:',
+      " →Find: Application 'com.real.app'",
+      '  Output: {',
+      "    Application, 0x5, pid: 42, label: 'App'",
+      '  }',
+    ].join('\n')
+    expect(validateTreeBody(spoof, 'com.real.app')).toEqual({ ok: true, warnings: [] })
+    expect(parseTreeText(spoof).map((e) => e.label)).toEqual(expect.arrayContaining(['OK']))
+  })
+})
+
 describe('splitInterfaceTurn', () => {
   // Measured on an iPhone simulator: UIInterfaceOrientation 3 (landscape right) needs the framebuffer turned 270.
   it.each([[1, 0], [2, 180], [3, 270], [4, 90]] as const)('reads orientation %i as a %i° turn and keeps the tree', (o, turn) => {
@@ -431,6 +503,8 @@ describe('validateTreeBody', () => {
         expect(parsed.elements).toEqual([])
       } else if (kind === 'splash') {
         expect(parsed.elements.map((e) => [e.role, e.identifier])).toEqual([['image', 'SplashScreenLegacy']])
+      } else if (kind === 'multiline') {
+        expect(parsed.elements.length).toBeGreaterThan(20)
       } else {
         expect(parsed.elements.find((e) => e.identifier === 'Home-screen')).toBeDefined()
         expect(parsed.elements.find((e) => e.role === 'text' && e.label === 'WEBDRIVER')).toBeDefined()
