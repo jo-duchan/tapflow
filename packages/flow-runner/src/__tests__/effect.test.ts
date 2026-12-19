@@ -124,17 +124,6 @@ describe('observeEffect', () => {
     expect(observeEffect([save], [], [save])).toBeNull()
   })
 
-  // #1498: an alert that came up after the screen settled and before the confirming read was nobody's, and the next
-  // touch, its OK, took the alert's anchors as gone.
-  it('counts what came up after the settled read and is there at the confirming one', () => {
-    const login = el({ role: 'button', label: 'LOGIN', frame: at(0.6) })
-    const alert = el({ label: 'Success', frame: at(0.4) })
-    const ok = el({ role: 'button', label: 'OK', frame: at(0.5) })
-    expect(observeEffect([login], [login], [login, alert, ok])).toEqual({
-      appear: [{ text: 'Success', role: 'text' }, { text: 'OK', role: 'button' }],
-    })
-  })
-
   it('does not take a label that moved to another element as gone', () => {
     const before = [el({ label: 'Total', frame: at(0.2) })]
     const after = [el({ label: 'Total', frame: at(0.7) })]
@@ -262,22 +251,6 @@ describe('EffectWatch', () => {
     expect(watch.observe([], [toast], [toast])).toEqual({ appear: [{ id: 'toast', text: 'Saved' }] })
     expect(watch.observe([toast], [toast], [toast])).toBeNull()
     expect(watch.observe([toast], [title], [title])).toEqual({ appear: [{ text: 'Done', role: 'text' }] })
-  })
-})
-
-// #1498: the alert LOGIN brought late, after the settled read, is LOGIN's, and its OK closes it.
-describe('EffectWatch, an effect that comes up late', () => {
-  it('gives the touch what its confirming read showed first, and the next touch what it closed', () => {
-    const watch = new EffectWatch()
-    const login = el({ role: 'button', label: 'LOGIN', frame: at(0.6) })
-    const alert = el({ identifier: 'alert', label: 'Success', frame: { x: 0.1, y: 0.3, width: 0.8, height: 0.3 } })
-    const ok = el({ role: 'button', label: 'OK', frame: at(0.5) })
-    expect(watch.observe([login], [login], [login, alert, ok])).toEqual({
-      appear: [{ id: 'alert', text: 'Success' }, { text: 'OK', role: 'button' }],
-    })
-    expect(watch.observe([login, alert, ok], [login], [login], { touched: ok })).toEqual({
-      gone: [{ id: 'alert', text: 'Success' }, { text: 'OK', role: 'button' }],
-    })
   })
 })
 
