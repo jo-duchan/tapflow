@@ -1260,9 +1260,9 @@ async function executeStep(
 function heldAgainst(value: string, expected: string): string {
   const n = (s: string) => [...s].length
   if (value === '') return 'it was empty'
-  if (value.toLowerCase() === expected.toLowerCase()) return 'it held the expected value with other capitals (iOS capitalizes the first letter by itself)'
+  if (value.toLowerCase() === expected.toLowerCase()) return 'it held the expected value with other capitals (a keyboard can capitalize the first letter by itself)'
   if (expected.startsWith(value)) return `it held only the first ${n(value)} of its ${n(expected)} characters`
-  if (value.startsWith(expected)) return `it held the expected value and ${n(value) - n(expected)} characters more`
+  if (value.startsWith(expected)) { const more = n(value) - n(expected); return `it held the expected value and ${more} more character${more === 1 ? '' : 's'}` }
   return `it held a value of ${n(value)} characters`
 }
 

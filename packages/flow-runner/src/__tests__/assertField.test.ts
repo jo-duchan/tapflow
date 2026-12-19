@@ -118,7 +118,7 @@ describe('assertField — engine', () => {
   it.each([
     ['', 'it was empty'],
     ['user@ex', 'it held only the first 7 of its 16 characters'],
-    ['user@example.com.', 'it held the expected value and 1 characters more'],
+    ['user@example.com.', 'it held the expected value and 1 more character'],
     ['otp-918273', 'it held a value of 10 characters'],
   ])('never writes the field\'s value out: %j', async (held, says) => {
     const r = await run('steps:\n  - assertField: "user@example.com"\n', device([field(held)]))
