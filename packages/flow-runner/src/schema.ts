@@ -57,6 +57,10 @@ export type Step =
   | { type: 'openUrl'; url: string }
   | { type: 'assertVisible'; selector: Selector }
   | { type: 'assertNotVisible'; selector: Selector }
+  /** `assertField: { value, exact, id, timeout }` — the focused field holds `value` (#1486): what a key became on the
+   *  device, which the tree cannot show for a field whose text it hides or cuts. `exact: false` is a part of it, `id` the
+   *  field's identifier. Never a secure field's: its value does not leave the device. */
+  | { type: 'assertField'; value: string; exact?: false; id?: string; timeoutMs?: number }
   | { type: 'pressButton'; name: string }
   | { type: 'longPressOn'; selector: Selector; durationMs: number; expect?: StepExpect }
   /** `longPressOn: [x, y]` or `{ on: [x, y], durationMs }` — a point, as `tapPoint`. */
@@ -207,6 +211,31 @@ function parseAnchors(v: unknown, ctx: string, key: 'appear' | 'gone'): EffectAn
   })
 }
 
+function parseAssertField(v: unknown, ctx: string): Step {
+  if (typeof v === 'string') return { type: 'assertField', value: v }
+  if (!isRecord(v)) throw new ValidationError(`${ctx}: "assertField" must be a string or { value, exact, id, timeout }`)
+  const { value, exact, id, timeout, ...rest } = v
+  const unknownKeys = Object.keys(rest)
+  if (unknownKeys.length > 0) throw new ValidationError(`${ctx}: unknown assertField keys: ${unknownKeys.join(', ')} (expected value, exact, id, timeout)`)
+  if (typeof value !== 'string') throw new ValidationError(`${ctx}: "assertField.value" must be a string`)
+  if (exact !== undefined && typeof exact !== 'boolean') throw new ValidationError(`${ctx}: "assertField.exact" must be true or false`)
+  // Every value contains the empty string, so a part check of "" would pass on any field.
+  if (exact === false && value === '') throw new ValidationError(`${ctx}: "assertField" with exact: false needs a non-empty value`)
+  if (id !== undefined && (typeof id !== 'string' || id === '')) throw new ValidationError(`${ctx}: "assertField.id" must be a non-empty string`)
+  const step: Extract<Step, { type: 'assertField' }> = { type: 'assertField', value }
+  if (exact === false) step.exact = false
+  if (id !== undefined) step.id = id
+  if (timeout !== undefined) {
+    if (typeof timeout !== 'number' || !Number.isFinite(timeout) || !(timeout > 0) || timeout > MAX_TIMEOUT_SECONDS) {
+      throw new ValidationError(`${ctx}: "timeout" must be a positive number of seconds no greater than ${MAX_TIMEOUT_SECONDS}`)
+    }
+    const timeoutMs = Math.round(timeout * 1000)
+    if (timeoutMs <= 0) throw new ValidationError(`${ctx}: "timeout" must be at least 1ms (got ${timeout}s, which rounds to 0ms)`)
+    step.timeoutMs = timeoutMs
+  }
+  return step
+}
+
 function parseExpect(v: unknown, ctx: string): StepExpect {
   if (!isRecord(v)) throw new ValidationError(`${ctx}: "expect" must be { appear, gone }`)
   const { appear, gone, ...rest } = v
@@ -274,6 +303,7 @@ function parseAction(raw: unknown, ctx: string): Step {
       : { type: 'tapOn', selector: parseSelector(value, ctx) }
     case 'assertVisible': return { type: 'assertVisible', selector: parseSelector(value, ctx) }
     case 'assertNotVisible': return { type: 'assertNotVisible', selector: parseSelector(value, ctx) }
+    case 'assertField': return parseAssertField(value, ctx)
     case 'inputText': {
       if (isRecord(value) && !('secret' in value)) {
         const { text, replace, ...rest } = value

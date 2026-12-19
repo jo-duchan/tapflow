@@ -1,9 +1,9 @@
 ---
-title: Security & Privacy
+title: Security & privacy
 description: "Where tapflow stores your builds, streams and records, which features send data off the relay host, which connections are encrypted, how tokens and roles limit access, how long data is kept, and how to report a vulnerability."
 ---
 
-# Security & Privacy
+# Security & privacy
 
 tapflow is self-hosted: the relay keeps builds, recordings, comments and run records on a machine you run, and tapflow runs no cloud service of its own. To check tapflow against your security policy, you need to know which features send data off that machine, which connections are encrypted, what tokens and roles allow, and how long each kind of data is kept.
 

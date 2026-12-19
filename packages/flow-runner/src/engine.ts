@@ -1,7 +1,7 @@
 import type { UIElement } from '@tapflowio/agent-core'
 import type { ChromePayload, LaunchApplied, LaunchOptions, ReachResult } from '@tapflowio/protocol'
 import { EXPECTING_STEPS, type Flow, type KeyModifier, type Selector, type Step, type ScrollDirection, type Viewport } from './schema.js'
-import { describeAnchor, effectPending, EffectWatch, judgeEffect, unmetAnchors, type EffectVerdict, type StepExpect } from './effect.js'
+import { describeAnchor, effectPending, EffectWatch, observeEffect, judgeEffect, unmetAnchors, type EffectVerdict, type StepExpect } from './effect.js'
 import { matchSelector } from './selector.js'
 import { exactUntil, selectorFor, suggestSelectors, type SelectorSuggestion } from './suggest.js'
 import { DeviceLacksError, EnvironmentStepError, isEnvironmentStepFailure, markEnvironmentFailure, TransientQueryError } from './errors.js'
@@ -17,6 +17,7 @@ const SESSION_FAILURES = [
 import { buttonAvailability } from '@tapflowio/protocol/buttons'
 import { IME_ACTION, SELECT_ALL, SELECT_ALL_REFUSED, selectAllRefused, unavailableButton, unavailableButtonMessage } from './platformCheck.js'
 import { changedTwice, progress, selfChange, type Progress } from './scrollProgress.js'
+import type { FieldRead } from './uiTreeRead.js'
 
 /** Two fingers, each `[x, y]` normalized 0-1. */
 export type PinchFingers = [[number, number], [number, number]]
@@ -70,6 +71,9 @@ export interface FlowDriver {
    * the tap was not checked.
    */
   reach?(targets: UIElement[], signal?: AbortSignal): Promise<ReachResult[]>
+  /** The focused field, for `assertField` (#1486); `undefined` when this host cannot ask. Optional: a driver written
+   *  before it runs every other step, and an `assertField` fails as the environment's. */
+  readField?(signal?: AbortSignal): Promise<FieldRead | undefined>
 }
 
 export interface EngineOptions {
@@ -108,6 +112,19 @@ export interface EngineOptions {
    * run.
    */
   observeEffects?: boolean
+  /**
+   * The clock the settling waits read and sleep by: `launchApp`'s wait for the first screen, the wait for a still screen
+   * before a point touch or swipe, and with `observeEffects` the settled read after each touch and the confirming one after
+   * it. Other waits keep the real clock.
+   * The real one by default; a test passes one whose `sleep` returns at once, so it never waits in real time.
+   */
+  clock?: EngineClock
+}
+
+/** Time as the engine's waits read it: `now` in milliseconds, and a sleep that moves `now` on by `ms`, or a wait never ends. */
+export interface EngineClock {
+  now(): number
+  sleep(ms: number): Promise<void>
 }
 
 export interface StepResult {
@@ -222,6 +239,7 @@ const SCROLL_GESTURES: Record<ScrollDirection, { from: [number, number]; to: [nu
 }
 
 const delay = (ms: number) => new Promise<void>((r) => setTimeout(r, ms))
+const REAL_CLOCK: EngineClock = { now: () => Date.now(), sleep: delay }
 const round4 = (n: number): number => Math.round(n * 10000) / 10000
 
 async function captureScreenshot(driver: FlowDriver, timeoutMs: number): Promise<Uint8Array | undefined> {
@@ -290,6 +308,7 @@ function describeStep(step: Step): string {
     case 'openUrl': return `openUrl(${step.url})`
     case 'assertVisible': return `assertVisible(${describeSelector(step.selector)})`
     case 'assertNotVisible': return `assertNotVisible(${describeSelector(step.selector)})`
+    case 'assertField': return `assertField(${JSON.stringify(step.value)}${step.exact === false ? ', part' : ''}${step.id !== undefined ? `, id ${step.id}` : ''})`
     case 'pressButton': return `pressButton(${step.name})`
     case 'longPressOn': return `longPressOn(${describeSelector(step.selector)}, ${step.durationMs}ms)`
     case 'longPressPoint': return `longPressOn([${step.at.join(',')}], ${step.durationMs}ms)`
@@ -310,6 +329,8 @@ export function activityLabel(step: Step): string {
     case 'inputText': return `inputText (${[...step.text].length} chars)`
     case 'inputSecret': return 'inputText (secret)'
     case 'openUrl': return 'openUrl'
+    // What a field should hold is what the flow typed into it, so it is hidden as `inputText`'s text is.
+    case 'assertField': return `assertField (${[...step.value].length} chars)`
     // The modifiers stay: a shortcut names no secret, and the character under it is hidden as before.
     case 'pressKey': return `pressKey(${withModifiers(step.modifiers, typesCharacter(step.code) ? 'character' : step.code)})`
     default: return describeStep(step)
@@ -597,18 +618,19 @@ function stillShape(tree: UIElement[]): string {
  * land on a spring's turning point; Android's own quiet wait does not cover it, since a native-driver animation sends
  * no accessibility events. A screen that never stops (a carousel) costs the cap.
  */
-async function waitForStill(driver: FlowDriver, pollIntervalMs: number): Promise<UIElement[] | undefined> {
-  const deadline = Date.now() + STILL_CAP_MS
+async function waitForStill(driver: FlowDriver, pollIntervalMs: number, clock: EngineClock = REAL_CLOCK): Promise<UIElement[] | undefined> {
+  const deadline = clock.now() + STILL_CAP_MS
   // Scaled down with the poll interval, so a test's fast poll is not a quarter-second wait; at the default 500 ms, 250.
   const span = Math.min(STILL_SPAN_MS, pollIntervalMs / 2)
   let shape: string | undefined
   let since = 0
   for (;;) {
-    const started = Date.now()
+    const started = clock.now()
     if (started >= deadline) return undefined
     let tree: UIElement[]
     try {
-      // Bounded: a read that never returns (a driver that ignores the signal) must not hold the run.
+      // Bounded: a read that never returns (a driver that ignores the signal) must not hold the run. On real timers even
+      // under an injected clock: a clock whose sleep returns at once would end every read here before it answered.
       tree = await Promise.race([
         driver.queryUITree(AbortSignal.timeout(Math.max(1, deadline - started))),
         delay(Math.max(1, deadline - started)).then(() => { throw new Error('still: read took the whole wait') }),
@@ -618,15 +640,15 @@ async function waitForStill(driver: FlowDriver, pollIntervalMs: number): Promise
       // Anything else — a session gone, a device that cannot read its tree — leaves the step to go on as it did.
       if (!(e instanceof TransientQueryError)) return undefined
       shape = undefined
-      await delay(Math.min(pollIntervalMs, STILL_GAP_MS))
+      await clock.sleep(Math.min(pollIntervalMs, STILL_GAP_MS))
       continue
     }
     const next = stillShape(tree)
     // From when the first matching read came back to when this one was asked: a slow first read must not count
     // towards the span, or two observations 100 ms apart would pass it (CodeRabbit on #1193).
     if (next === shape && started - since >= span) return tree
-    if (next !== shape) { shape = next; since = Date.now() }
-    await delay(Math.min(pollIntervalMs, STILL_GAP_MS))
+    if (next !== shape) { shape = next; since = clock.now() }
+    await clock.sleep(Math.min(pollIntervalMs, STILL_GAP_MS))
   }
 }
 
@@ -657,12 +679,13 @@ async function confirmEffect(driver: FlowDriver, expect: StepExpect, report: Ste
     failure.anchorFailure = { reason: 'already', expect }
     throw failure
   }
-  // A check that ignores numbers is met by a label the screen before did not show; without that screen, "Cart 4" left as
-  // it was would pass for the "Cart 5" the touch should bring (review of #1148 B1). Only a point touch gets here without
-  // one: a touch by selector reads the screen to find its element.
-  if (!report.screen && expect.appear?.some((a) => a.ignoreNumbers)) {
+  // Without the screen before, a check the screen already met passes for the touch's doing: "Saved" still showing from the
+  // step before, or "Cart 4" left as it was for the "Cart 5" a check that ignores numbers looks for (review of #1148 B1,
+  // #1500). Only a touch by selector gets here without one, when the read again before a check that ignores numbers
+  // failed: a point touch is refused before it is sent.
+  if (!report.screen) {
     delete report.effect
-    throw new EnvironmentStepError('the touch was sent, but the screen before it could not be read, so a check that ignores numbers cannot tell what the touch brought')
+    throw new EnvironmentStepError('the touch was sent, but the screen before it could not be read, so what it did cannot be told from what was there already')
   }
   const baseline = report.screen
   const deadline = Date.now() + timeoutMs
@@ -700,16 +723,31 @@ const OBSERVE_CONFIRM_MS = 1_500
 
 async function observeTouch(
   driver: FlowDriver, before: UIElement[] | undefined, timeoutMs: number, pollIntervalMs: number,
-  watch: EffectWatch, opts: { hidden: string[]; touched?: UIElement },
+  watch: EffectWatch, opts: { hidden: string[]; touched?: UIElement }, clock: EngineClock = REAL_CLOCK,
 ): Promise<StepExpect | null | undefined> {
   if (!before) return undefined
   try {
     const read = (signal: AbortSignal) => driver.queryUITree(signal).then((elements) => ({ elements }))
-    const after = await waitForStableScreen(read, { timeoutMs, pollIntervalMs })
+    const after = await waitForStableScreen(read, { timeoutMs, pollIntervalMs, clock })
     if (!after) return undefined
-    await delay(OBSERVE_CONFIRM_MS)
+    await clock.sleep(OBSERVE_CONFIRM_MS)
     const confirm = await readScreen(driver, timeoutMs)
     if (!confirm) return undefined
+    // Something the confirming read shows first came up late (a sign-in's alert on a freshly booted iOS simulator) and is
+    // the touch's too: left out it was nobody's, and the next touch, its OK, took it as gone in one look and not the other,
+    // so the two agreed on neither touch (#1498). It is held to what the settled read is held to, still there a moment
+    // later, so a spinner that came up late on its way to the alert is not an effect no replay sees beside the alert.
+    // Read once more only then: a touch whose effect came up on time costs nothing more. What comes up later still is
+    // left out, which leaves the flow checking less, never failing wrongly.
+    // A number that moved between the settled read and this one changes by itself, on either call (second review of #1498).
+    const earlier = after.elements
+    if (observeEffect(earlier, confirm, confirm, { hidden: opts.hidden, earlier })?.appear) {
+      await clock.sleep(OBSERVE_CONFIRM_MS)
+      // A read that fails here leaves only the late one unconfirmed: what the first two reads agreed on is still the
+      // touch's, and dropping it left the next touch to take a toast that went by itself as its own (CodeRabbit, #1503).
+      const again = await readScreen(driver, timeoutMs).catch(() => undefined)
+      if (again) return watch.observe(before, confirm, again, { ...opts, earlier })
+    }
     return watch.observe(before, after.elements, confirm, opts)
   } catch {
     // Watching is for the person verifying; a read that fails here says nothing about the step, which the next one reads.
@@ -824,9 +862,9 @@ async function waitNotVisible(driver: FlowDriver, sel: Selector, timeoutMs: numb
  * flight still counts. A query that fails is the next
  * step's to report, as it was before. A splash that holds still for longer than `SETTLE_MS` still reads as ready.
  */
-async function waitForScreen(driver: FlowDriver, timeoutMs: number, pollIntervalMs: number): Promise<void> {
+async function waitForScreen(driver: FlowDriver, timeoutMs: number, pollIntervalMs: number, clock: EngineClock): Promise<void> {
   try {
-    await waitForStableScreen((signal) => driver.queryUITree(signal).then((elements) => ({ elements })), { timeoutMs, pollIntervalMs })
+    await waitForStableScreen((signal) => driver.queryUITree(signal).then((elements) => ({ elements })), { timeoutMs, pollIntervalMs, clock })
   } catch {
     // Not this step's to report, permanent errors included. `launchApp` never read the tree before, so failing
     // here would fail flows that use no selector on any agent whose tree is unusable — one predating the frame
@@ -844,9 +882,9 @@ async function waitForScreen(driver: FlowDriver, timeoutMs: number, pollInterval
  */
 export async function waitForStableScreen<T extends { elements: UIElement[] }>(
   read: (signal: AbortSignal) => Promise<T>,
-  { timeoutMs, pollIntervalMs = DEFAULT_POLL_INTERVAL_MS }: { timeoutMs: number; pollIntervalMs?: number },
+  { timeoutMs, pollIntervalMs = DEFAULT_POLL_INTERVAL_MS, clock = REAL_CLOCK }: { timeoutMs: number; pollIntervalMs?: number; clock?: EngineClock },
 ): Promise<T | undefined> {
-  const deadline = Date.now() + timeoutMs
+  const deadline = clock.now() + timeoutMs
   let last: T | undefined
   let shape: string | undefined
   // When this structure was first read. Not the previous read's time: iOS reads land ~550 ms apart, so requiring
@@ -854,7 +892,7 @@ export async function waitForStableScreen<T extends { elements: UIElement[] }>(
   let shapeSince = 0
   let settleBy = deadline
   for (;;) {
-    const started = Date.now()
+    const started = clock.now()
     // Bounded by the step's deadline, not the cap: the cap only decides whether to start another read. Cutting a
     // read at the cap would abort every confirming read on a device whose dump takes close to it (~2.5 s on an
     // emulator), and a screen that holds still would always wait the full cap there.
@@ -866,7 +904,7 @@ export async function waitForStableScreen<T extends { elements: UIElement[] }>(
       // A failed read neither confirms nor resets: on iOS it means "not up yet", and on Android one costs a dump.
       if (!(e instanceof TransientQueryError)) throw e
     }
-    const now = Date.now()
+    const now = clock.now()
     if (got) {
       last = got
       if (shape === undefined) settleBy = Math.min(deadline, now + SETTLE_CAP_MS)
@@ -880,7 +918,7 @@ export async function waitForStableScreen<T extends { elements: UIElement[] }>(
     }
     if (now >= settleBy) return last
     // The poll interval counts from the read's start: an Android dump alone takes ~2.5 s.
-    await delay(Math.min(Math.max(0, pollIntervalMs - (now - started)), settleBy - now))
+    await clock.sleep(Math.min(Math.max(0, pollIntervalMs - (now - started)), settleBy - now))
   }
 }
 
@@ -1142,7 +1180,7 @@ function pinchFingers(center: [number, number], scale: number): { start: PinchFi
 // Resolves to what a launch applied; every other step to nothing.
 async function executeStep(
   step: Step, flow: Flow, driver: FlowDriver, timeoutMs: number, pollIntervalMs: number,
-  secrets: EngineOptions['secrets'], report: StepReport,
+  secrets: EngineOptions['secrets'], report: StepReport, clock: EngineClock = REAL_CLOCK,
 ): Promise<LaunchApplied | void> {
   switch (step.type) {
     case 'clearState': {
@@ -1158,7 +1196,7 @@ async function executeStep(
     case 'launchApp': {
       const applied = await driver.launchApp(step.options)
       // Never throws: an app that dies on a default fails the next step, and this one's name already says which.
-      await waitForScreen(driver, timeoutMs, pollIntervalMs)
+      await waitForScreen(driver, timeoutMs, pollIntervalMs, clock)
       return applied
     }
     case 'tapOn': {
@@ -1206,6 +1244,7 @@ async function executeStep(
     case 'openUrl': return driver.openUrl(step.url)
     case 'assertVisible': return waitVisible(driver, step.selector, timeoutMs, pollIntervalMs)
     case 'assertNotVisible': return waitNotVisible(driver, step.selector, timeoutMs, pollIntervalMs)
+    case 'assertField': return waitField(driver, step, timeoutMs, pollIntervalMs, clock)
     case 'pressButton': return driver.pressButton(step.name)
     case 'longPressOn': {
       const [x, y] = await touchPoint(driver, step.selector, timeoutMs, pollIntervalMs, report, ignoresNumbers(step.expect))
@@ -1226,6 +1265,90 @@ async function executeStep(
     }
     case 'setOrientation': return driver.setOrientation(step.orientation, timeoutMs)
     case 'setPosture': return driver.setPosture(step.posture, timeoutMs)
+  }
+}
+
+/**
+ * What a field held, said only as it compares with the value expected. The field's value is never written out: a
+ * failure goes into the run record the whole team reads, CI's log and an AI agent's model, and the field can hold what
+ * the flow did not type and the screen does not show — AutoFill, a token the app put there, a person's typing.
+ */
+function heldAgainst(value: string, expected: string): string {
+  const n = (s: string) => [...s].length
+  if (value === '') return 'it was empty'
+  if (value.toLowerCase() === expected.toLowerCase()) return 'it held the expected value with other capitals (a keyboard can capitalize the first letter by itself)'
+  if (expected.startsWith(value)) return `it held only the first ${n(value)} of its ${n(expected)} characters`
+  if (value.startsWith(expected)) { const more = n(value) - n(expected); return `it held the expected value and ${more} more character${more === 1 ? '' : 's'}` }
+  return `it held a value of ${n(value)} characters`
+}
+
+/** Why a read named no field, as a failure says it. */
+const NO_FIELD: Record<string, string> = {
+  'no-focus': 'no field has focus',
+  'no-app': 'the app is not in front',
+  ambiguous: 'more than one field reads as focused',
+  secure: 'the focused field cannot be read — a web view, Flutter or a custom input, or a field that hides its text',
+  failed: 'the device could not read the focused field',
+}
+
+/**
+ * `assertField` (#1486): the focused field holds the value, polled until the timeout, because a key becomes text in
+ * the app a moment after its ack. A secure field fails at once — its value never leaves the device, so waiting cannot
+ * change the answer. Nothing to read at all (no host method, a relay or an agent older than field reads, only failed
+ * reads) is the environment's failure; a field that never held the value is the product's, naming what it held last.
+ */
+async function waitField(
+  driver: FlowDriver, step: Extract<Step, { type: 'assertField' }>, timeoutMs: number, pollIntervalMs: number,
+  clock: EngineClock,
+): Promise<void> {
+  const ask = driver.readField?.bind(driver)
+  const unreadable = 'so assertField cannot be checked'
+  if (!ask) throw new EnvironmentStepError(`this host cannot read the focused field, ${unreadable}`)
+  const waitMs = normalizeTimeoutMs(step.timeoutMs ?? timeoutMs, 'assertField timeout')
+  const deadline = clock.now() + waitMs
+  const expected = `${step.exact === false ? 'a value containing' : 'the value'} ${JSON.stringify(step.value)}`
+  let last: string | undefined
+  let answered = false
+  let lastError: TransientQueryError | undefined
+  for (;;) {
+    let read: FieldRead | undefined
+    try {
+      // Never under REACH_FLOOR_MS: one read waits on the app, and the last poll would otherwise be cut short.
+      read = await ask(AbortSignal.timeout(Math.max(REACH_FLOOR_MS, deadline - clock.now())))
+      // A driver over a device that has no field read (`SocketFlowDriver` on an older host) says so with no answer.
+      if (read === undefined) throw new EnvironmentStepError(`this host cannot read the focused field, ${unreadable}`)
+    } catch (e) {
+      if (!(e instanceof TransientQueryError)) {
+        // A refused read (403, a malformed answer) is the relay's or the agent's, never the app's.
+        throw isEnvironmentStepFailure(e) ? e : new EnvironmentStepError(`reading the focused field failed: ${(e as Error).message}`, { cause: e })
+      }
+      lastError = e
+    }
+    if (read) {
+      if (read.reason === 'relay-predates') throw new EnvironmentStepError(`this relay predates field reads, ${unreadable}: update the relay`)
+      if (read.reason === 'unsupported') throw new EnvironmentStepError(`this device's tapflow agent cannot read a field, ${unreadable}: update the agent`)
+      const f = read.field
+      if (f && (step.id === undefined || f.identifier === step.id)) {
+        if (f.secure) throw new StepFailure(`the focused field${f.identifier ? ` ${f.identifier}` : ''} hides its text, so its value is never read — check what it leads to instead`)
+        const value = f.value ?? ''
+        if (step.exact === false ? value.includes(step.value) : value === step.value) return
+        answered = true
+        last = heldAgainst(value, step.value)
+      } else if (f) {
+        answered = true
+        last = `the focused field is ${f.identifier ? `"${f.identifier}"` : f.placeholder ? `the one with placeholder "${f.placeholder}"` : 'one with no identifier'}, not "${step.id}"`
+      } else {
+        if (read.reason !== 'failed') answered = true
+        last = NO_FIELD[read.reason ?? 'failed'] ?? NO_FIELD.failed
+      }
+    }
+    const now = clock.now()
+    if (now >= deadline) {
+      const within = `within ${waitMs / 1000}s`
+      if (!answered) throw new EnvironmentStepError(withLastError(`the focused field could not be read ${within}`, lastError))
+      throw new StepFailure(`the focused field did not hold ${expected} ${within}: ${last}`)
+    }
+    await clock.sleep(Math.min(pollIntervalMs, deadline - now))
   }
 }
 
@@ -1416,16 +1539,26 @@ export async function runFlow(flow: Flow, driver: FlowDriver, options: EngineOpt
     try {
       // A point names no element to wait for, so it waits for the screen to stop moving (a piece springing back from a
       // missed drop was still travelling home when the next swipe grabbed at it; Verify, Android 16).
-      const still = touchesAPoint(step) ? await waitForStill(driver, pollIntervalMs) : undefined
-      // A point is touched without reading the screen, so its effect needs a read of its own first: the still one.
-      if (watch && (step.type === 'tapPoint' || step.type === 'longPressPoint')) report.screen = still ?? await readScreen(driver, timeoutMs)
-      const applied = await executeStep(step, flow, driver, timeoutMs, pollIntervalMs, options.secrets, report)
+      const still = touchesAPoint(step) ? await waitForStill(driver, pollIntervalMs, options.clock) : undefined
+      // A point is touched without reading the screen, so its effect needs a read of its own first: the still one. When the
+      // touch is only observed, a read that fails leaves it unwatched, as `waitForStill` lets it. A step with its own `expect`
+      // fails without the screen before: as the read's error when it throws, and as the environment's when it only timed
+      // out on transient errors (#1500).
+      if (watch && (step.type === 'tapPoint' || step.type === 'longPressPoint')) {
+        report.screen = still ?? (expect ? await readScreen(driver, timeoutMs) : await readScreen(driver, timeoutMs).catch(() => undefined))
+        // Without the screen before, a check the screen already met would pass for the touch's doing (#1500): refused
+        // before the touch, since one that cannot be judged has no reason to reach the device.
+        if (expect && !report.screen) {
+          throw new EnvironmentStepError(`the screen before this touch could not be read within ${timeoutMs / 1000}s, so what it does could not be told from what was there already: it was not sent`)
+        }
+      }
+      const applied = await executeStep(step, flow, driver, timeoutMs, pollIntervalMs, options.secrets, report, options.clock)
       if (expect) await confirmEffect(driver, expect, report, timeoutMs, pollIntervalMs)
       if (watch && options.observeEffects) {
         report.observed = await observeTouch(driver, report.screen, timeoutMs, pollIntervalMs, effects, {
           hidden: Object.values(options.secrets ?? {}),
           ...(report.touched ? { touched: report.touched } : {}),
-        })
+        }, options.clock)
       }
       // Known only once the launch answers, so the start mark carries the name without the relay's defaults.
       const name = step.type === 'launchApp' && applied ? describeLaunch(step.options, applied) : started

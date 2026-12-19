@@ -1424,6 +1424,55 @@ describe('TapflowClient', () => {
       })
     })
 
+    // #1486: `assertField` polls this, so a blip is retried and a refusal or an older relay is told apart.
+    describe('readField', () => {
+      const readWith = async (fetchImpl: typeof globalThis.fetch) => {
+        const origFetch = globalThis.fetch
+        globalThis.fetch = fetchImpl
+        try {
+          return await client.readField('sess-1')
+        } finally {
+          globalThis.fetch = origFetch
+        }
+      }
+
+      it('reads the field, dropping a secure value', async () => {
+        expect(await readWith(async () => new Response(JSON.stringify({ field: { identifier: 'pw', placeholder: '', secure: true, value: 'x' } }), { status: 200 })))
+          .toEqual({ field: { identifier: 'pw', placeholder: '', secure: true } })
+      })
+
+      it.each([502, 504])('classifies %d as transient', async (status) => {
+        await expect(readWith(async () => new Response(JSON.stringify({ error: 'temporary' }), { status }))).rejects.toBeInstanceOf(TransientQueryError)
+      })
+
+      it.each([403, 409])('fails %d as the environment', async (status) => {
+        await expect(readWith(async () => new Response(JSON.stringify({ error: 'refused' }), { status }))).rejects.toBeInstanceOf(EnvironmentStepError)
+      })
+
+      it('fails an unknown session as the environment', async () => {
+        await expect(readWith(async () => new Response(JSON.stringify({ error: 'Session not found' }), { status: 404 }))).rejects.toBeInstanceOf(EnvironmentStepError)
+      })
+
+      // The read's deadline can run out between the headers and the body: retried, as a fetch that failed is.
+      it.each([200, 404])('retries a %d whose body was cut off mid-read, never reading it as an old relay', async (status) => {
+        const body = new ReadableStream({ start(c) { c.error(new Error('The operation was aborted')) } })
+        await expect(readWith(async () => new Response(body, { status }))).rejects.toBeInstanceOf(TransientQueryError)
+      })
+
+      it('keeps a 403 whose body was cut off a refusal', async () => {
+        const body = new ReadableStream({ start(c) { c.error(new Error('terminated')) } })
+        await expect(readWith(async () => new Response(body, { status: 403 }))).rejects.toBeInstanceOf(EnvironmentStepError)
+      })
+
+      // 0.34–0.35 answer the route's 404; 0.33 and older answer the dashboard's page.
+      it.each([
+        ['a 404', async () => new Response(JSON.stringify({ error: 'Not found' }), { status: 404 })],
+        ['the dashboard page', async () => new Response('<!doctype html><html></html>', { status: 200 })],
+      ])('says a relay that answers %s predates the route', async (_, fetchImpl) => {
+        expect(await readWith(fetchImpl as typeof globalThis.fetch)).toEqual({ field: null, reason: 'relay-predates' })
+      })
+    })
+
     it.each([
       {},
       { elements: [{}] },

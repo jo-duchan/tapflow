@@ -7,12 +7,15 @@
 //   descriptions (the spec asks servers not to).
 // - `TESTING_GUIDE` is returned by the `get_testing_guide` tool, so it costs nothing until an agent asks for it.
 //   It recommends only what these tools can do: an untestable case is reported as untested, never described.
+// - `FLOWS_GUIDE` is returned with `topic: "flows"`: capturing, editing and replaying a flow, and the steps a flow
+//   has. A session asked for no flow never needs it, and the testing guide, at its size bound, keeps only the rule that
+//   must be known before (a capture resets the device) and where to look (2026-12-19).
 // - `MIGRATION_GUIDE` is returned by `get_testing_guide` with `topic: "migration"`. Moving another tool's tests into
 //   flows is a different task from testing a feature, so a session that tests pays nothing for it, and the testing
 //   guide, at its size bound, has no room for it. It comes from two agents migrating real suites on 2026-12-18
 //   (#1095): the language and the restart are where they went wrong, the rest is what they did right unprompted.
 //
-// All three are held to a size in `__tests__/guide.test.ts`, and every tool they name must be registered.
+// All four are held to a size in `__tests__/guide.test.ts`, and every tool they name must be registered.
 
 export const INSTRUCTIONS = `tapflow drives iOS simulators and Android emulators on your team's Macs, which people also use by hand.
 - Before testing a feature or screen, call get_testing_guide once: what to cover, what these tools cannot test, and how to report.
@@ -82,11 +85,8 @@ Rotation, dark mode, font size, locale and RTL, network loss or throttling, push
 - Device, session, relay, a build not installed, missing test data: that is "blocked", not a bug.
 - Without a spec, judge by the app's own consistency and platform conventions, and say so. Design opinions are suggestions, not defects.
 
-## 5. Turn the verified path into a flow, when asked
-- Only if the person asked for a flow. capture_flow resets the device, and on iOS that clears the keychain and permissions of every app on it, including apps other people use.
-- Capture it: connect_device with capture: true before you walk the path, launch_app, do it with tap (by element text) and type_text, then list_captured_steps and capture_flow. Choose the range, leave out stray steps, and expect what a step brought (each step lists only that; when it brought nothing new, all are listed warned "before", and they prove nothing). Name each password with capture_flow secrets. capture_flow resets the device as CI does and returns the YAML only after it replays passing: keep it as returned. If it refuses or a step fails, leave that step out or capture the path again; never write the flow instead. A password typed there stays a secret; type_text answers only the field and the length.
-- One flow per scenario: the happy path, and one per important negative case.
-- Edit YAML only to repair a flow (a failed CI run) or to add what a capture cannot record: assertNotVisible for what should be gone (spinner, error), a timeout for a slow step. Selectors: id, then exact label, then { role, index }; never coordinates. Wait with assertVisible, never a pause. End the capture first (connect_device with capture: false), then replay an edited flow twice with run_flow and keep it only if both pass; run_flow takes no secrets, so capture a flow that types one again rather than edit it. If it fails, fix the selector or the wait, or report the instability. Never loosen an assertion to make it pass.
+## 5. Flows, when asked
+- Only if the person asked for a flow. capture_flow resets the device, and on iOS that clears the keychain and permissions of every app on it, including apps other people use. Before you open a capture (connect_device with capture: true) or edit a flow, call get_testing_guide with topic flows: how to capture, what to edit, and the steps.
 - For a failed CI run, list_runs then get_run: it separates app failures from environment ones and suggests selectors.
 
 ## 6. Report
@@ -99,15 +99,29 @@ Actual: ... (quote labels from the tree)
 Evidence: tree excerpt, or the screenshot at step N
 Reproduced: 2/2 from a clean state
 
-Then: Passed (only cases you ran and checked, one line each), Untested (and why), Blocked (environment), Flows (each flow with its replay result: "verified by capture_flow", or "passed 2/2" for one you edited, and the secrets it needs).`
+Then: Passed (only cases you ran and checked, one line each), Untested (and why), Blocked (environment), Flows (each flow with its replay result: "verified by capture_flow", or "passed 2/2" for one you edited, and the secrets it needs).
 
+Topics (get_testing_guide topic): flows, to capture, edit and replay a flow; migration, to move another tool's tests into flows.`
+
+
+
+export const FLOWS_GUIDE = `# Flows: capture, edit, replay
+
+A flow replays the same steps and checks with no model, in CI (tapflow flow run) or with run_flow. Make one only when the person asks: capture_flow resets the device, and on iOS that clears the keychain and permissions of every app on it, including apps other people use.
+- Capture it: connect_device with capture: true before you walk the path, launch_app, do it with tap (by element text) and type_text, then list_captured_steps and capture_flow. Choose the range, leave out stray steps, and expect what a step brought (each step lists only that; when it brought nothing new, all are listed warned "before", and they prove nothing). Name each password with capture_flow secrets. capture_flow resets the device as CI does and returns the YAML only after it replays passing: keep it as returned. If it refuses or a step fails, leave that step out or capture the path again; never write the flow instead. A password typed there stays a secret; type_text answers only the field and the length.
+- One flow per scenario: the happy path, and one per important negative case.
+- Edit YAML only to repair a flow (a failed CI run) or to add what a capture cannot record: assertNotVisible for what should be gone (spinner, error), a timeout for a slow step. Selectors: id, then exact label, then { role, index }; never coordinates. Wait with assertVisible, never a pause. End the capture first (connect_device with capture: false), then replay an edited flow twice with run_flow and keep it only if both pass; run_flow takes no secrets, so capture a flow that types one again rather than edit it. If it fails, fix the selector or the wait, or report the instability. Never loosen an assertion to make it pass.
+
+## Steps
+clearState, launchApp (the build run_flow or the CI run names), tapOn, longPressOn, inputText, pressKey, imeAction (the focused field's own action key), swipe, scroll (scroll: { until: <selector> } scrolls to an element), openUrl, pressButton, pinch, setOrientation, setPosture. Checks: assertVisible and assertNotVisible (a selector can carry a timeout), and assertField.
+- assertField checks the focused field's value: assertField: "text", or { value, exact: false, id }. It reads what the device ended up with, so it proves something where the app changes or fills a field (formatting, autocapitalization, a default). A value you just typed proves only that typing worked. A password field cannot be checked: the step fails.`
 
 export const MIGRATION_GUIDE = `# Migrating tests from another tool
 
-For a \`tapflow flow import\` report with gaps, or tests written for Appium, Espresso or XCUITest. Read the testing guide's section 5 first (get_testing_guide, no topic).
+For a \`tapflow flow import\` report with gaps, or tests written for Appium, Espresso or XCUITest. Read the flows topic first (get_testing_guide topic flows).
 - Walk each test on the device and capture it. Never write a flow from the source alone: only capture_flow, or two run_flow passes of a flow you edited, proves it.
 - Labels follow the device's language. Capture on a device in the language CI runs, and say which one in your report.
 - A flow has no branches or loops. For something the source does only if it appears (a popup, optional, when): if it does not appear after a reset, leave it out and tell the person the flow fails if it ever does. A loop becomes the steps it took on this device, each followed by a check of the screen it led to.
-- To start a test over: connect_device with capture: true again, which drops the open capture, then run_flow with buildId and a flow of clearState then launchApp (it needs appId). launch_app alone does not restart a running app. On iOS clearState keeps permission grants and the keychain, which capture_flow's reset clears and no tool clears before a capture: if its replay stops at a permission dialog or a sign-in, report that test as blocked.
-- A check of what a text field holds has no selector that works on both platforms. Tell the person; never swap in another check silently.
+- To start a test, or start one over: connect_device with capture: true, reset: true and buildId, which drops the open capture and resets the device as capture_flow's Verify will and installs the build (on iOS the reset also clears the keychain and permission grants, which clearState keeps), then launch_app. launch_app alone does not restart a running app.
+- Where the source test checks a text field's value, carry it over as assertField (it reads what the device holds, on iOS after autocapitalization). Add none only because you typed. A password field cannot be checked: say so.
 - Report every source test and assertion you could not carry over, and why.`

@@ -84,11 +84,12 @@ const FRAME_RE = /\{\{(-?[\d.]+), (-?[\d.]+)\}, \{(-?[\d.]+), (-?[\d.]+)\}\}/
 // A flag may be two capitalised words: `Keyboard Focused` is printed on a text field being typed into
 // (iOS 26.5, measured), which a single-word pattern would have let the lazy match run past.
 const TRAILING_FLAGS = String.raw`(?:, [A-Z][A-Za-z]*(?: [A-Z][A-Za-z]*)*)*$`
-const IDENTIFIER_RE = new RegExp(String.raw`, identifier: '(.*?)'(?=, label: |, placeholderValue: |, value: |${TRAILING_FLAGS})`)
-const LABEL_RE = new RegExp(String.raw`, label: '(.*?)'(?=, placeholderValue: |, value: |${TRAILING_FLAGS})`)
+// `s`: a multi-line value continues onto the lines after its element's (`subtreeEntries`), so `.` must cross them.
+const IDENTIFIER_RE = new RegExp(String.raw`, identifier: '(.*?)'(?=, label: |, placeholderValue: |, value: |${TRAILING_FLAGS})`, 's')
+const LABEL_RE = new RegExp(String.raw`, label: '(.*?)'(?=, placeholderValue: |, value: |${TRAILING_FLAGS})`, 's')
 // Kept after typing: measured, a field holding "abc" still prints `placeholderValue: 'Email', value: abc`. An
 // empty field echoes the placeholder into `value` too, which is one reason `value` is not read here.
-const PLACEHOLDER_RE = new RegExp(String.raw`, placeholderValue: '(.*?)'(?=, value: |${TRAILING_FLAGS})`)
+const PLACEHOLDER_RE = new RegExp(String.raw`, placeholderValue: '(.*?)'(?=, value: |${TRAILING_FLAGS})`, 's')
 // Read from the flags at the end of the line only. Searching the whole line would take `label: 'Tap, Keyboard
 // Focused'` for a flag; a quoted field ends in `'`, so the tail cannot reach into one.
 const FLAG_TAIL_RE = new RegExp(TRAILING_FLAGS)
@@ -118,6 +119,43 @@ function parseLine(line: string): RawNode | null {
   if (flags.includes('Selected')) node.selected = true
   if (TOGGLES.has(node.type) && TOGGLE_VALUE_RE.exec(line)?.[1] === '1') node.on = true
   return node
+}
+
+// An element's own line: indented, or the root's arrow, then its type and address. A multi-line value's continuation
+// lines are printed as they are, from the first column (measured, iOS 26.5 Safari: `label: 'Top` then `Bottom', Focused`),
+// so they cannot be read for an element by the address alone — a label can hold `StaticText, 0x1234, …` itself.
+const ELEMENT_LINE_RE = /^(?: *→\s*| +)[A-Z][A-Za-z]*(?: \([^)\n]*\))?, 0x[0-9a-fA-F]+/
+
+/**
+ * The subtree's elements from `start`, each its own line joined to the lines a multi-line value continued onto, and
+ * the index the subtree ends at. It ends at the **last** `Path to element:` (else the last `Query chain:`, else the
+ * text's end): those sections follow every element, and a label can hold either line, so the first is not the end.
+ * Ending at the first line without an address dropped every element after a multi-line label, the rest of the screen
+ * included (Ice Cubes: 329 lines read as 12 elements).
+ *
+ * Not handled: a section a later Xcode might print between the elements and `Path to element:`. Its lines would join
+ * the last element (an indented `Type, 0x…` line among them would read as one). None is printed on Xcode 26.6 or 27.1,
+ * and telling a section's header from a label's line needs a format to tell them by.
+ */
+function subtreeEntries(lines: string[], start: number): { entries: string[]; end: number } {
+  let end = lines.length
+  const lastAt = (marker: string): number => {
+    for (let i = lines.length - 1; i >= start; i--) if (lines[i]!.trimEnd() === marker) return i
+    return -1
+  }
+  const tail = [lastAt('Path to element:'), lastAt('Query chain:')].find((i) => i >= 0)
+  if (tail !== undefined) end = tail
+  const entries: string[][] = []
+  for (let i = start; i < end; i++) {
+    const line = lines[i]!
+    // The root is taken by its address alone: a body with no `Element subtree:` header may print it unindented.
+    if (ELEMENT_LINE_RE.test(line) || (entries.length === 0 && /, 0x[0-9a-fA-F]+/.test(line))) entries.push([line])
+    // A blank line inside a label is part of it; before the first element there is nothing to continue.
+    else entries.at(-1)?.push(line)
+  }
+  // An entry ends in a quote, a flag or a value, so trailing whitespace is the gap before the tail, never a value's:
+  // left on, it would stop the flags and the label's closing quote from reading as the end.
+  return { entries: entries.map((e) => e.join('\n').replace(/\s+$/, '')), end }
 }
 
 const ORIENTATION_HEADER = /^TAPFLOW_INTERFACE_ORIENTATION (\d+)\r?\n/
@@ -270,18 +308,9 @@ export function validateTreeBody(body: string, bundleId: string): TreeBodyValida
     }
   }
 
-  // Walk the subtree using the exact same element-line boundary as `parseTreeTextWithAspect`.
-  let rootLine: string | undefined
-  let afterSubtreeIdx = lines.length
-  for (let i = subtreeStart; i < lines.length; i++) {
-    const line = lines[i]!
-    if (!line.trim()) continue
-    if (!/, 0x[0-9a-fA-F]+/.test(line)) {
-      afterSubtreeIdx = i
-      break
-    }
-    if (rootLine === undefined) rootLine = line
-  }
+  // The same boundary as `parseTreeTextWithAspect`.
+  const { entries, end: afterSubtreeIdx } = subtreeEntries(lines, subtreeStart)
+  const rootLine = entries[0]?.split('\n')[0]
 
   let rootNotRunning = false
   if (rootLine === undefined) {
@@ -366,14 +395,10 @@ export function parseTreeTextWithAspect(text: string): {
 } {
   const lines = text.split(/\r?\n/)
   const startIdx = lines.findIndex((l) => l.trim() === 'Element subtree:')
-  const bodyLines = startIdx >= 0 ? lines.slice(startIdx + 1) : lines
 
   const raw: RawNode[] = []
-  for (const line of bodyLines) {
-    if (!line.trim()) continue
-    // debugDescription ends with sections like "Path to element:" / "Query chain:".
-    if (!/, 0x[0-9a-fA-F]+/.test(line)) break
-    const node = parseLine(line)
+  for (const entry of subtreeEntries(lines, startIdx + 1).entries) {
+    const node = parseLine(entry)
     if (node) raw.push(node)
   }
 
@@ -390,6 +415,11 @@ export function parseTreeTextWithAspect(text: string): {
   if (!basis || basis.width <= 0 || basis.height <= 0) return { elements: [], hasWindow, hasPositiveWindow: false }
 
   const elements: UIElement[] = []
+  // An element the app lists twice is listed once (#1499): React Native puts each text in the tree a second time, as a
+  // child with the same frame and label. No selector but `index` told the two apart, and none can tell the runner which
+  // one it meant, so `reach` tied them and every tap on the text failed. Only an exact repeat of every field sent is
+  // dropped: a web link's Link and StaticText share a label and a frame and differ by role (#1420).
+  const seen = new Set<string>()
   for (const node of raw) {
     if (!node.frame || node.frame.width <= 0 || node.frame.height <= 0) continue
     const role = toRole(node.type)
@@ -420,6 +450,9 @@ export function parseTreeTextWithAspect(text: string): {
     if (node.focused && role === 'input') element.focused = true
     if (node.on) element.checked = true
     if (node.selected) element.selected = true
+    const key = JSON.stringify(element)
+    if (seen.has(key)) continue
+    seen.add(key)
     elements.push(element)
   }
   return { elements, aspect: basis.height / basis.width, hasWindow, hasPositiveWindow }

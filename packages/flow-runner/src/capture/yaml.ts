@@ -39,6 +39,10 @@ function actionValue(step: Step): unknown {
     case 'openUrl': return { openUrl: step.url }
     case 'assertVisible': return { assertVisible: selectorValue(step.selector) }
     case 'assertNotVisible': return { assertNotVisible: selectorValue(step.selector) }
+    case 'assertField': {
+      const rest = { ...(step.exact === false ? { exact: false } : {}), ...(step.id !== undefined ? { id: step.id } : {}), ...(step.timeoutMs !== undefined ? { timeout: step.timeoutMs / 1000 } : {}) }
+      return { assertField: Object.keys(rest).length > 0 ? { value: step.value, ...rest } : step.value }
+    }
     case 'pressButton': return { pressButton: step.name }
     case 'longPressOn': return { longPressOn: { on: selectorValue(step.selector), durationMs: step.durationMs } }
     case 'longPressPoint': return { longPressOn: { on: step.at, durationMs: step.durationMs } }
