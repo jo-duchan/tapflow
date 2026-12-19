@@ -1592,14 +1592,14 @@ describe('progress notifications', () => {
   it('stops the heartbeat when the tool throws, and a client that went away does not fail the call', async () => {
     const beat = manualHeartbeat()
     const h = harness({ progressHeartbeat: beat.heartbeat })
-    h.client.tap.mockImplementation(async () => { throw new Error('device gone') })
     await h.call('connect_device', { sessionId: 's1' })
     // A plain function, not vi.fn: a spy settles the promise it returns, which would hide an unhandled rejection.
     let tried = 0
     const extra = { _meta: { progressToken: 7 }, sendNotification: () => { tried++; return Promise.reject(new Error('transport closed')) } }
-    const res = await h.call('tap', { sessionId: 's1', element: { id: 'login' } }, extra).catch((e: unknown) => e)
+    // Every tool turns its own failures into a result, so a handler that rejects is reached only by input it cannot
+    // even destructure: what an unexpected throw inside any tool looks like to the wrapper.
+    await expect(h.call('run_flow', null as never, extra)).rejects.toThrow()
     expect(beat.stopped()).toBe(1)
-    expect(res).toBeDefined()
     beat.ticks[0]!()
     await new Promise((r) => setTimeout(r, 0))
     expect(tried).toBe(1)

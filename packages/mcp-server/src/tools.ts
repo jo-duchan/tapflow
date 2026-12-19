@@ -442,8 +442,8 @@ export function registerTools(server: McpServer, client: TapflowClient, options:
   /** Whether a capture is open on this session, recording or in its own Verify: what keeps typed text out of results. */
   const captured = (sessionId: string): boolean => currentCapture()?.sessionId === sessionId
   /** Each step of a replay as it starts, for whoever watches the session it runs on (A2): `run_flow`'s and a Verify's,
-   *  named alike and without anything it types (`activityLabel`), so a Verify is not read as the agent acting again. */
-  /** The same line goes to the MCP client as progress (#1496), with `prefix` naming which replay of a Verify it is. */
+   *  named alike and without anything it types (`activityLabel`), so a Verify is not read as the agent acting again.
+   *  The same line goes to the MCP client as progress (#1496), with `prefix` naming which replay of a Verify it is. */
   const stepsToWatchers = (sessionId: string, progress?: (message: string) => void, prefix = ''): NonNullable<EngineOptions['onStep']> =>
     (mark) => {
       if (mark.phase !== 'start' || !mark.label) return
