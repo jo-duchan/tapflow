@@ -310,6 +310,18 @@ describe('whether the card was read this session', () => {
     }
   })
 
+  // The card is usually read early, and the gate runs on every matching command of a long session.
+  it('stops reading at the first record that counts', () => {
+    const filler = JSON.stringify({ message: { content: [{ type: 'text', text: 'x'.repeat(1000) }] } })
+    const reads = vi.spyOn(fs, 'readSync')
+    try {
+      expect(withTranscript([READ_CARD, ...Array(100).fill(filler)], (tx) => cardWasRead(tx, CARD, { chunkBytes: 1024 }))).toBe(true)
+      expect(reads.mock.calls.length).toBeLessThan(5)
+    } finally {
+      reads.mockRestore()
+    }
+  })
+
   it('finds a record cut across chunks, multi-byte text included', () => {
     const before = JSON.stringify({ message: { content: [{ type: 'text', text: '카드를 먼저 읽는다 ✓'.repeat(20) }] } })
     for (const chunkBytes of [1, 3, 7, 64]) {

@@ -193,58 +193,69 @@ function namesCard(input, cardPath, relative, recordCwd) {
  * paid for, where a matcher assuming key order saw 6 of 34. Only lines that mention the card are
  * parsed, so a 35 MB transcript costs a substring scan and a handful of `JSON.parse` calls.
  *
- * **Read a line at a time, never as one string.** A long session's transcript passes node's string limit (~512 MB):
- * one reached 556 MB on 2026-12-19, `readFileSync(…, 'utf8')` threw `ERR_STRING_TOO_LONG`, and every comment was
- * blocked after the card had been read. The shell gates read with `jq -R`, a line at a time, and never had this.
+ * **Never read as one string.** A long session's transcript passes node's string limit (about 537 million
+ * characters): one reached 556 MB on 2026-12-19, `readFileSync(…, 'utf8')` threw `ERR_STRING_TOO_LONG`, and every
+ * comment was blocked after the card had been read. It is read in 1 MiB chunks, and only the lines that name the card
+ * are decoded. The shell gates read with `jq -R`, a line at a time, and never had this.
  */
 export function cardWasRead(transcriptPath, cardPath, { chunkBytes = 1 << 20 } = {}) {
   const cardName = path.basename(cardPath)
   const relative = path.join(path.basename(path.dirname(cardPath)), cardName)
-  let lines
-  try { lines = linesOf(transcriptPath, chunkBytes, Buffer.from(cardName)) } catch { return false }
-  for (const line of lines) {
-    let rec
-    try { rec = JSON.parse(line) } catch { continue }
-    // **An `@path` mention is not a tool call and carries no `message` at all** — it arrives as its
-    // own record with an `attachment`, 64 of them in this project's transcripts. It is the most
-    // direct way the card's content reaches the context, and reading only `message.content` blocked
-    // the person who had just supplied it.
-    const att = rec?.attachment
-    for (const p of [att?.filename, att?.content?.file?.filePath]) {
-      if (typeof p === 'string' && samePath(p, cardPath)) return true
+  try {
+    for (const line of linesOf(transcriptPath, chunkBytes, Buffer.from(cardName))) {
+      if (namesCardIn(line, cardPath, relative)) return true
     }
-    for (const c of rec?.message?.content ?? []) {
-      // The `input` test is what excludes a text block naming the card — today's non-tool blocks
-      // carry no `input` at all, so the type guard cannot currently change an answer. It stays for
-      // block shapes that do not exist yet, and is named here rather than asserted, because a
-      // fixture invented to make it fail would be testing the fixture.
-      if (c?.type === 'tool_use' && namesCard(c.input, cardPath, relative, rec?.cwd)) return true
-    }
+  } catch { return false }
+  return false
+}
+
+/** Does this transcript line, a record that mentions the card, show it put in front of the session? */
+function namesCardIn(line, cardPath, relative) {
+  let rec
+  try { rec = JSON.parse(line) } catch { return false }
+  // **An `@path` mention is not a tool call and carries no `message` at all** — it arrives as its
+  // own record with an `attachment`, 64 of them in this project's transcripts. It is the most
+  // direct way the card's content reaches the context, and reading only `message.content` blocked
+  // the person who had just supplied it.
+  const att = rec?.attachment
+  for (const p of [att?.filename, att?.content?.file?.filePath]) {
+    if (typeof p === 'string' && samePath(p, cardPath)) return true
+  }
+  for (const c of rec?.message?.content ?? []) {
+    // The `input` test is what excludes a text block naming the card — today's non-tool blocks
+    // carry no `input` at all, so the type guard cannot currently change an answer. It stays for
+    // block shapes that do not exist yet, and is named here rather than asserted, because a
+    // fixture invented to make it fail would be testing the fixture.
+    if (c?.type === 'tool_use' && namesCard(c.input, cardPath, relative, rec?.cwd)) return true
   }
   return false
 }
 
 /**
  * The lines of a file that contain `needle`, read in chunks so no string holds the whole file. Split on the newline
- * byte, which never occurs inside a multi-byte UTF-8 character, so a line cut across two chunks decodes whole.
+ * byte, which never occurs inside a multi-byte UTF-8 character, so a line cut across chunks decodes whole. A line's
+ * pieces are joined once, at its newline, so a long line costs its length rather than its length squared. A generator,
+ * so the caller stops reading at the first record that counts.
  */
-function linesOf(file, chunkBytes, needle) {
+function* linesOf(file, chunkBytes, needle) {
   const fd = fs.openSync(file, 'r')
-  const found = []
   try {
     const chunk = Buffer.alloc(chunkBytes)
-    let rest = Buffer.alloc(0)
-    const keep = (buf) => { if (buf.includes(needle)) found.push(buf.toString('utf8')) }
+    let parts = []
+    const line = (tail) => { const buf = Buffer.concat([...parts, tail]); parts = []; return buf }
     for (let n; (n = fs.readSync(fd, chunk, 0, chunkBytes, null)) > 0;) {
-      let buf = Buffer.concat([rest, chunk.subarray(0, n)])
-      for (let nl; (nl = buf.indexOf(0x0a)) >= 0; buf = buf.subarray(nl + 1)) keep(buf.subarray(0, nl))
-      rest = Buffer.from(buf)
+      let buf = chunk.subarray(0, n)
+      for (let nl; (nl = buf.indexOf(0x0a)) >= 0; buf = buf.subarray(nl + 1)) {
+        const whole = line(buf.subarray(0, nl))
+        if (whole.includes(needle)) yield whole.toString('utf8')
+      }
+      if (buf.length > 0) parts.push(Buffer.from(buf))
     }
-    keep(rest)
+    const last = line(Buffer.alloc(0))
+    if (last.includes(needle)) yield last.toString('utf8')
   } finally {
     fs.closeSync(fd)
   }
-  return found
 }
 
 /**
