@@ -732,11 +732,13 @@ async function observeTouch(
     // later, so a spinner that came up late on its way to the alert is not an effect no replay sees beside the alert.
     // Read once more only then: a touch whose effect came up on time costs nothing more. What comes up later still is
     // left out, which leaves the flow checking less, never failing wrongly.
-    if (observeEffect(after.elements, confirm, confirm, { hidden: opts.hidden })?.appear) {
+    // A number that moved between the settled read and this one changes by itself, on either call (second review of #1498).
+    const earlier = after.elements
+    if (observeEffect(earlier, confirm, confirm, { hidden: opts.hidden, earlier })?.appear) {
       await clock.sleep(OBSERVE_CONFIRM_MS)
       const again = await readScreen(driver, timeoutMs)
       if (!again) return undefined
-      return watch.observe(before, confirm, again, opts)
+      return watch.observe(before, confirm, again, { ...opts, earlier })
     }
     return watch.observe(before, after.elements, confirm, opts)
   } catch {

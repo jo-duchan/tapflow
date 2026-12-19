@@ -368,6 +368,38 @@ describe('runFlow — what a touch is expected to bring', () => {
       expect(confirms).toBe(2)
     })
 
+    // Second review of #1498: a number that moved between the settled read and the confirming one is no anchor, and
+    // no reason to read again.
+    it('does not take a number that moved between the settled read and the confirming one for a late effect', async () => {
+      const score = (n: number) => el({ role: 'text', label: `Score ${n}`, frame: { x: 0.1, y: 0.1, width: 0.3, height: 0.05 } })
+      const { observed, confirms } = await run((n) => (n <= 3 ? [login, score(12)] : [login, score(13)]))
+      expect(observed).toBeNull()
+      expect(confirms).toBe(1)
+    })
+
+    // The OK that closes the alert: both looks see it go, so the flow checks the alert and its closing (#1498).
+    it('leaves the alert\'s closing to the next touch in both looks', async () => {
+      let now = 0
+      const clock = { now: () => now, sleep: async (ms: number) => { now += ms } }
+      const driver = fakeDriver([[]])
+      const taps = () => driver.calls.filter(([c]) => c === 'tap').length
+      let reads = 0
+      driver.queryUITree = vi.fn(async () => {
+        if (taps() === 0) return [login]
+        if (taps() === 1) return ++reads <= 3 ? [login] : [login, alert, ok]
+        return [login]
+      })
+      const flow = flowOf('steps:\n  - tapOn: "LOGIN"\n  - tapOn: "OK"\n')
+      const verify = (await runFlow(flow, driver, { pollIntervalMs: 500, defaultTimeoutMs: 10_000, observeEffects: true, clock })).steps.map((s) => s.observed ?? null)
+      // Match sees each touch from the read before it to the read before the next step.
+      const watch = new EffectWatch()
+      const match = [watch.observe([login], [login, alert, ok], [login, alert, ok]), watch.observe([login, alert, ok], [login], [login], { touched: ok })]
+      expect(verify.map((v, i) => agreedEffect(v, match[i]!))).toEqual([
+        { appear: [{ text: 'OK', role: 'button' }, { text: 'Success', role: 'text' }] },
+        { gone: [{ text: 'OK', role: 'button' }, { text: 'Success', role: 'text' }] },
+      ])
+    })
+
     it('costs no read more when the effect came up before the screen settled', async () => {
       const { observed, confirms } = await run(() => [login, alert, ok])
       expect(observed).toEqual({ appear: [{ text: 'OK', role: 'button' }, { text: 'Success', role: 'text' }] })
