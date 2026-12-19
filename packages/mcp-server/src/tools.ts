@@ -379,12 +379,36 @@ export interface ToolOptions {
   pointReachMs?: number
   /** The clock capture_flow's Verify replays wait by while they watch each touch; the real one unless a test sets it. */
   engineClock?: EngineClock
+  /** Calls `tick` every `PROGRESS_HEARTBEAT_MS` until the returned stop is called; a test passes one it ticks by hand. */
+  progressHeartbeat?: (tick: () => void) => () => void
+}
+
+/** How often a tool call whose client asked for progress (#1496) is told it is still running. Under the 60 s a client
+ *  waits by default, and long enough that a quick call sends none. */
+export const PROGRESS_HEARTBEAT_MS = 10_000
+
+const heartbeatEvery = (tick: () => void): (() => void) => {
+  // periodic: mcp-progress-heartbeat
+  const timer = setInterval(tick, PROGRESS_HEARTBEAT_MS)
+  return () => clearInterval(timer)
+}
+
+/** What a tool handler's last argument carries, as far as progress needs it (the SDK's `RequestHandlerExtra`). */
+interface ProgressExtra {
+  _meta?: { progressToken?: string | number }
+  sendNotification?: (n: { method: 'notifications/progress'; params: { progressToken: string | number; progress: number; message?: string } }) => Promise<void>
 }
 
 export function registerTools(server: McpServer, client: TapflowClient, options: ToolOptions = {}): void {
   const launchScreenWaitMs = options.launchScreenWaitMs ?? LAUNCH_SCREEN_WAIT_MS
   const pointReachMs = options.pointReachMs ?? POINT_REACH_MS
   const verifyClock = options.engineClock ? { clock: options.engineClock } : {}
+  const progressHeartbeat = options.progressHeartbeat ?? heartbeatEvery
+  /** Each running call's progress reporter, by the request context the SDK handed it: set by `register` only when the
+   *  client asked for progress, so a tool calls it through `progressOf(extra)` and a call nobody watches sends nothing. */
+  const progressReporters = new WeakMap<object, (message: string) => void>()
+  const progressOf = (extra: unknown): ((message: string) => void) | undefined =>
+    typeof extra === 'object' && extra !== null ? progressReporters.get(extra) : undefined
   // MCP Flow Capture (L6a): one capture per server process, opened by `connect_device` with `capture: true` (D8).
   let capture: AgentCaptureRecorder | null = null
   let dropTimer: NodeJS.Timeout | undefined
@@ -418,9 +442,15 @@ export function registerTools(server: McpServer, client: TapflowClient, options:
   /** Whether a capture is open on this session, recording or in its own Verify: what keeps typed text out of results. */
   const captured = (sessionId: string): boolean => currentCapture()?.sessionId === sessionId
   /** Each step of a replay as it starts, for whoever watches the session it runs on (A2): `run_flow`'s and a Verify's,
-   *  named alike and without anything it types (`activityLabel`), so a Verify is not read as the agent acting again. */
-  const stepsToWatchers = (sessionId: string): NonNullable<EngineOptions['onStep']> =>
-    (mark) => { if (mark.phase === 'start' && mark.label) client.activity(sessionId, `step ${mark.index + 1}: ${mark.label}`) }
+   *  named alike and without anything it types (`activityLabel`), so a Verify is not read as the agent acting again.
+   *  The same line goes to the MCP client as progress (#1496), with `prefix` naming which replay of a Verify it is. */
+  const stepsToWatchers = (sessionId: string, progress?: (message: string) => void, prefix = ''): NonNullable<EngineOptions['onStep']> =>
+    (mark) => {
+      if (mark.phase !== 'start' || !mark.label) return
+      const line = `step ${mark.index + 1}: ${mark.label}`
+      client.activity(sessionId, line)
+      progress?.(prefix + line)
+    }
   /** The capture recording this session's actions now: open, on this session, and not in its own Verify. */
   const recording = (sessionId: string): AgentCaptureRecorder | null => {
     const c = currentCapture()
@@ -431,14 +461,40 @@ export function registerTools(server: McpServer, client: TapflowClient, options:
   // session the relay released because of it says so instead of failing for a reason it cannot name.
   const register = ((name: string, config: unknown, cb: (...args: unknown[]) => unknown) =>
     server.registerTool(name, config as never, (async (...args: unknown[]) => {
-      await client.reconnectIfClosed().catch(() => { /* the tool reports the closed socket itself */ })
-      // Only a tool whose schema has a sessionId gets its input as the first argument; a schema-less one gets the
-      // SDK's request context there, whose own `sessionId` is a transport's, not a device's.
-      const takesSession = (config as { inputSchema?: Record<string, unknown> }).inputSchema?.['sessionId'] !== undefined
-      const sessionId = takesSession ? (args[0] as { sessionId?: unknown } | undefined)?.sessionId : undefined
-      const note = name !== 'connect_device' && typeof sessionId === 'string' ? client.releasedByReconnect(sessionId) : undefined
-      if (note) return err(`${name} failed: ${note}`)
-      return cb(...args)
+      // Progress (#1496): only for a client that asked (`progressToken`, which the SDK client sends with `onprogress`).
+      // A heartbeat keeps a client that resets its timeout on progress from giving up on a call that is still running
+      // (a Verify, an install); a tool that knows its steps adds a line per step. `progress` only grows, and no `total`
+      // is sent: no tool knows its length in advance. Started before the reconnect below, whose handshake can take its
+      // whole 10 s: started after it, the first beat could come 20 s in, past a 15 s client (CodeRabbit, #1508).
+      const extra = args.at(-1) as ProgressExtra | undefined
+      const token = extra?._meta?.progressToken
+      const notify = extra?.sendNotification
+      let stop: (() => void) | undefined
+      if (token !== undefined && notify) {
+        let progress = 0
+        let last: string | undefined
+        const report = (message?: string) => {
+          if (message !== undefined) last = message
+          progress++
+          notify({ method: 'notifications/progress', params: { progressToken: token, progress, ...(last !== undefined ? { message: last } : {}) } })
+            .catch(() => { /* a client that went away gets the tool's answer, or nothing, as before */ })
+        }
+        progressReporters.set(extra as object, report)
+        stop = progressHeartbeat(() => report())
+      }
+      try {
+        await client.reconnectIfClosed().catch(() => { /* the tool reports the closed socket itself */ })
+        // Only a tool whose schema has a sessionId gets its input as the first argument; a schema-less one gets the
+        // SDK's request context there, whose own `sessionId` is a transport's, not a device's.
+        const takesSession = (config as { inputSchema?: Record<string, unknown> }).inputSchema?.['sessionId'] !== undefined
+        const sessionId = takesSession ? (args[0] as { sessionId?: unknown } | undefined)?.sessionId : undefined
+        const note = name !== 'connect_device' && typeof sessionId === 'string' ? client.releasedByReconnect(sessionId) : undefined
+        if (note) return err(`${name} failed: ${note}`)
+        return await cb(...args)
+      } finally {
+        stop?.()
+        if (extra) progressReporters.delete(extra as object)
+      }
     }) as never)) as McpServer['registerTool']
 
   // The methodology is a tool rather than server instructions so that it costs nothing until it is asked for:
@@ -858,7 +914,7 @@ export function registerTools(server: McpServer, client: TapflowClient, options:
         install: z.boolean().optional().describe('Install buildId before replaying (default: true when buildId is set)'),
       },
     },
-    async ({ sessionId, flow, path: flowPath, buildId, install }) => {
+    async ({ sessionId, flow, path: flowPath, buildId, install }, extra) => {
       try {
         if ((flow === undefined) === (flowPath === undefined)) {
           return err('run_flow needs exactly one of "flow" (inline YAML) or "path"')
@@ -919,7 +975,7 @@ export function registerTools(server: McpServer, client: TapflowClient, options:
         // The block's time is its start: a tree it reads is after it, not the screen after the step before it.
         const blockAt = Date.now()
         const result = await runFlow(parsed, driver, {
-          onStep: stepsToWatchers(sessionId),
+          onStep: stepsToWatchers(sessionId, progressOf(extra)),
           ...(platform !== undefined ? { platform } : {}),
         })
         if (rec) {
@@ -1013,7 +1069,7 @@ export function registerTools(server: McpServer, client: TapflowClient, options:
         secrets: z.array(z.object({ step: z.number().int(), name: z.string() })).optional().describe('e.g. APP_PASSWORD'),
       },
     },
-    async ({ sessionId, name, from, to, drop, expect, secrets }) => {
+    async ({ sessionId, name, from, to, drop, expect, secrets }, extra) => {
       const c = currentCapture()
       if (!c) return err('capture_flow: no capture is open — connect_device with capture: true, then use the device')
       // The recorder's own flag is enough: `connect_device` refuses to replace it while `verifyingOn` is set.
@@ -1087,7 +1143,7 @@ export function registerTools(server: McpServer, client: TapflowClient, options:
           makeFlowDriver(client, sessionId, c.buildId),
           // Each tap named as Manual's capture names it, on the reset device's screen (`namedByVerify`), and what each
           // touch did watched, as Manual's Verify watches it (`effectsByVerify`).
-          { secrets: made.flow.secrets, onStep: stepsToWatchers(sessionId), nameTouches: true, observeEffects: true, ...verifyClock, ...(platform !== undefined ? { platform } : {}) },
+          { secrets: made.flow.secrets, onStep: stepsToWatchers(sessionId, progressOf(extra), 'Verify replay 1, '), nameTouches: true, observeEffects: true, ...verifyClock, ...(platform !== undefined ? { platform } : {}) },
         )
         const resetNote = reset ? {} : { resetNote: appId ? 'The device\'s agent cannot reset it as a run does: only the app\'s data was cleared.' : 'The device\'s agent cannot reset it as a run does, and nothing was reset.' }
         if (result.status === 'passed') {
@@ -1123,7 +1179,7 @@ export function registerTools(server: McpServer, client: TapflowClient, options:
               const second = await runFlow(
                 { name, ...(appId ? { appId } : {}), ...(replayed.viewport ? { viewport: replayed.viewport } : {}), steps: replayed.steps },
                 makeFlowDriver(client, sessionId, c.buildId),
-                { secrets: replayed.secrets, onStep: stepsToWatchers(sessionId), observeEffects: true, ...verifyClock, ...(platform !== undefined ? { platform } : {}) },
+                { secrets: replayed.secrets, onStep: stepsToWatchers(sessionId, progressOf(extra), 'Verify replay 2, '), observeEffects: true, ...verifyClock, ...(platform !== undefined ? { platform } : {}) },
               )
               secondSteps = second.steps
               if (second.status === 'passed') kept = replayed
