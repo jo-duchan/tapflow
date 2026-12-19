@@ -1,5 +1,38 @@
 # @tapflowio/mcp-server
 
+## 0.36.0
+
+### Minor Changes
+
+- cdb02ef: A flow step `assertField: <value>` or `assertField: { value, exact, id, timeout }` checks what the focused field holds (#1486), polled until the timeout. `exact: false` checks a part of it, `id` the field's identifier. A failure says how what the field held differs from the value (empty, a prefix, other capitals, its length), never the value itself. A field that hides its text fails at once; a relay, agent or host that cannot read a field fails as the environment's.
+
+  The relay answers `GET /api/v1/sessions/:sessionId/field` (`UiFieldRead` in protocol) to the session's holder only, with the field's identifier, placeholder, `secure` and value, never a secure field's value, and never logged. A person's session is answered to their browser's cookie only, never to their `view` PAT. A tool on the relay's own Mac, whose session is held as `anon`, is answered when the request is local and not a browser's (no cookie, Origin or `Sec-Fetch-Site`).
+
+  `FlowDriver.readField` and `SessionDevice.readField` are optional; `RelayClient`, `SocketFlowDriver`, the MCP server's `run_flow` driver and the dashboard's Flow Capture channel implement them. `readFieldBody`, `predatesFieldRoute` and `FieldRead` are exported from both entries.
+
+- e0bc38a: `get_testing_guide` takes `topic: "flows"`: capturing, editing and replaying a flow, the steps a flow has, and `assertField`. The guide with no topic keeps what every test needs, the warning that a capture resets the device, and a topic list; `capture_flow`, `run_flow` and `get_run` point to the topic, and `run_flow`'s description no longer lists the steps.
+- dd68124: A flow an AI agent captures with `capture_flow` now carries the same checks of what each tap and long press did (`expect: { appear, gone }`) as one captured in the dashboard: its Verify watches every touch on two replays from a reset and writes what both saw. Verify always replays twice now, and each touch costs several seconds more per replay (a read until the screen holds still, then a confirming read 1.5 seconds later), more on Android, where each screen read takes a few seconds. flow-runner exports the shared rule (`agreeEffects`, `withoutSecretAnchors`, `effectsByVerify`); the dashboard's Flow Capture uses it unchanged. flow-runner's `EngineOptions` also takes an optional `clock` (`EngineClock`) for the settling waits, and `waitForStableScreen` a `clock` beside its timeout; both default to the real clock.
+- 5bc0d5f: `connect_device` takes `reset` and `buildId`: with `capture: true`, the device is first reset as `capture_flow`'s Verify resets it (on iOS every app's keychain and permission grants cleared), then the build installed, as `tapflow flow run` does, so the capture starts where its replay will. A failed reset opens nothing and keeps any open capture, though the device may be partly reset. The migration guide uses it to start a test over.
+- 2b36962: `get_testing_guide` takes an optional `topic: "migration"` and returns guidance for moving tests from another tool into flows: a `tapflow flow import` report with gaps, or Appium, Espresso or XCUITest tests. The tool's description is shorter, to keep what every session carries within its bound.
+- 81a317a: Progress notifications for a client that asks for them (#1496): a heartbeat every 10 s while any tool call runs, and a line per step for `run_flow` and `capture_flow`'s two Verify replays, worded as the watch page's and never carrying a typed value.
+
+### Patch Changes
+
+- 681ebe3: Flow Capture keeps the check for an effect that came up late, and a point touch's `expect` no longer passes without the screen before it (#1498, #1500). Verify read what a touch brought from the screen once it held still and kept only what a read 1.5 seconds later still showed, so an alert that came up between the two reads was no touch's effect, and the next touch (its OK) took the alert as gone on one replay and not the other: the two replays agreed on neither touch, and the saved flow checked neither. What the later read shows first now counts as the touch's effect once a read 1.5 seconds after it still shows it; that read is taken only when something came up late. Separately, a tap or long press on a point whose flow says what it brings passed when the screen before it could not be read and the screen after it already showed the effect; it now fails as the environment's before the touch is sent.
+- 21bf39e: While an MCP capture records, a tap by screen coordinates asks the device's reach of the element the latest UI tree puts under the point, before the touch, and a point the device says is covered is kept as a point (#1485). An iOS picker's rows are not in the tree, so a tap on one was named after the tab button beneath it.
+- d938d00: `launch_app` waits for the app's screen before it answers, so a tap right after it works. It used to answer once the launch was accepted; on an iOS 27 simulator the screen could only be read about 8 seconds later, past a tap's 5-second wait, and the first tap failed as "not readable yet". It now waits up to 20 seconds after the launch for the screen to be readable and hold still, as a flow's `launchApp` step does, and answers as before if it never is.
+- d39f65d: `query_ui_tree` now turns returned element `frame` rectangles into the screenshot's coordinate space using `interfaceTurn` (`toFramePoint`), so multiplying a frame center by the portrait screenshot dimensions aligns with `tap` and `swipe` when an iOS app is drawn in landscape (#1119).
+- 5934a75: Report the underlying address errors or error code when a WebSocket connection fails with Node's empty-message `AggregateError` (#1463). When no relay is listening on `ws://localhost:<port>`, Node's dual-stack lookup (`::1` and `127.0.0.1`) rejects with an `AggregateError` whose own `message` is empty, leaving `tapflow status`, `tapflow flow run`, `tapflow agent start`, and the MCP server printing a blank error after the colon. Adds a shared `formatError` helper in `@tapflowio/flow-runner` that extracts distinct sub-error details, `cause`, or `code` (falling back safely to `name` or a non-empty string) and uses it across the CLI, `RelayClient`, and MCP server connect paths.
+- Updated dependencies [cdb02ef]
+- Updated dependencies [681ebe3]
+- Updated dependencies [d30e58f]
+- Updated dependencies [c5757d3]
+- Updated dependencies [dd68124]
+- Updated dependencies [21bf39e]
+- Updated dependencies [5934a75]
+  - @tapflowio/flow-runner@0.36.0
+  - @tapflowio/protocol@0.36.0
+
 ## 0.35.0
 
 ### Minor Changes

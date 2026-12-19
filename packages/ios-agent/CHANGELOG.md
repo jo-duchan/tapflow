@@ -1,5 +1,21 @@
 # @tapflowio/ios-agent
 
+## 0.36.0
+
+### Minor Changes
+
+- 6b13df3: A tap on a React Native app's text works on iOS (#1499). React Native lists each text in the iOS UI tree twice, with the same label and frame, so a flow could name it only by `index`, and every tap on it failed with "was not where the screen was read (2 near it)". The tree now lists an exact repeat once, and the tree runner treats two copies with the same frame as one element when it asks where a touch lands. `index` now counts such a text once, so an `index` among matches that included one can name another element, or none: check iOS flows that use `index` on React Native screens, hand-written or saved by Flow Capture.
+
+### Patch Changes
+
+- 0af2a43: iOS screenshots now pass `--display=<screenId>` for the lit panel on multi-panel simulators such as the iPhone Duo (#1448). Previously, calling `simctl io screenshot` without `--display` could either fail (e.g. `Cannot choose between 2 displays. Specify one with --display`) or silently capture the unlit panel (producing a black image when folded), depending on the Xcode version. Requests made before the active panel is known fail fast with a clear error before invoking `simctl`, and single-panel simulators continue omitting `--display`.
+- 044eeed: Hardens the iOS UI tree reader with defensive guards against invalid `debugDescription` response shapes not yet observed on Xcode 26.6 or 27.1 (#432). Those Xcode versions already return a bare `Query chain:` that the reader rejects for every tested non-running state (not installed, stopped, backgrounded, or launching before the app is found). The reader now also rejects responses showing positive evidence of an invalid tree — a root `Application` with `pid: 0`, an empty or `pid: 0` `Query chain:` `Output:`, a recognized `Find:` line naming a different bundle ID, a parsed `Window` with no positive size, or a tree with no parseable element frames — while warning and accepting unrecognized `debugDescription` sections (and falling back to the largest element frame when no `Window` node is present) so future Xcode format changes do not break tree reads.
+- fc5b595: The iOS UI tree is read whole when a label spans several lines. The parser stopped at the first line without an element address, which is how a multi-line label's continuation is printed, so every element after it was missing. Element entries now end at the last `Path to element:` section, continuation lines join the element they belong to, and the label keeps its line breaks.
+- Updated dependencies [cdb02ef]
+  - @tapflowio/protocol@0.36.0
+  - @tapflowio/agent-core@0.36.0
+  - @tapflowio/audiotap-helper@0.3.21
+
 ## 0.35.0
 
 ### Minor Changes
