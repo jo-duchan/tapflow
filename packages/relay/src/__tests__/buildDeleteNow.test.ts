@@ -657,7 +657,7 @@ describe('DELETE /api/v1/builds/:id', () => {
     return { ws, sessionId: registered.registeredSessions[0]!.sessionId }
   }
 
-  it('keeps an install tracked across an agent reconnect, so a plain delete is refused until the agent answers', async () => {
+  it('keeps an install tracked across an agent reconnect, and records its success as installed', async () => {
     const { buildId } = insertBuildDirect(uploadsDir, 'carry.app.zip')
     const name = `agent-carry-${++seq}`
     const device = { id: `dev-carry-${seq}`, name: 'iPhone 16', platform: 'ios', status: 'booted' }
@@ -678,8 +678,66 @@ describe('DELETE /api/v1/builds/:id', () => {
 
     second.ws.send(JSON.stringify({ type: 'app:install-done', sessionId: first.sessionId, requestId: reqId }))
     await waitForType<AppInstallDone>(browser, 'app:install-done')
-    // The away notice dropped the install record, so the answer leaves nothing that holds the build.
-    expect((await httpRequest(port, 'DELETE', `/api/v1/builds/${buildId}`, { Cookie: adminCookie })).status).toBe(204)
+    // The app is on a device the browser still holds, as when no drop happened.
+    const after = await httpRequest(port, 'DELETE', `/api/v1/builds/${buildId}`, { Cookie: adminCookie })
+    expect(after.status).toBe(409)
+    expect((after.body.blockers as { reason: string }[]).map((b) => b.reason)).toEqual(['session-active'])
+  })
+
+  it('releases a reconnected install that fails, and records nothing for one a later install replaced', async () => {
+    const failed = insertBuildDirect(uploadsDir, 'carry-fail.app.zip')
+    const replaced = insertBuildDirect(uploadsDir, 'carry-old.app.zip')
+    const latest = insertBuildDirect(uploadsDir, 'carry-new.app.zip')
+    const name = `agent-carry-fail-${++seq}`
+    const device = { id: `dev-carry-fail-${seq}`, name: 'iPhone 16', platform: 'ios', status: 'booted' }
+    const first = await registerNamed(name, device)
+    const browser = await joinSession(first.sessionId, { kind: 'dashboard' })
+
+    const failId = rid()
+    sendInstall(browser, first.sessionId, failed.buildId, failId)
+    await waitForType<AgentInstall>(first.ws, 'app:install')
+    first.ws.close()
+    await waitForType(browser, 'session:agent-away')
+    const second = await registerNamed(name, device)
+    second.ws.send(JSON.stringify({ type: 'app:install-error', sessionId: first.sessionId, requestId: failId, message: 'no space' }))
+    await waitForType<AppInstallError>(browser, 'app:install-error')
+    expect((await httpRequest(port, 'DELETE', `/api/v1/builds/${failed.buildId}`, { Cookie: adminCookie })).status).toBe(204)
+
+    // An install dropped by the agent leaving, then replaced by another: its late success must not name the device's app.
+    const oldId = rid()
+    sendInstall(browser, first.sessionId, replaced.buildId, oldId)
+    await waitForType<AgentInstall>(second.ws, 'app:install')
+    second.ws.close()
+    await waitForType(browser, 'session:agent-away')
+    const third = await registerNamed(name, device)
+    const latestId = rid()
+    sendInstall(browser, first.sessionId, latest.buildId, latestId)
+    await waitForType<AgentInstall>(third.ws, 'app:install')
+    // The newer install lands first, so no pending record is left to tell the older reply apart.
+    third.ws.send(JSON.stringify({ type: 'app:install-done', sessionId: first.sessionId, requestId: latestId }))
+    await waitForType<AppInstallDone>(browser, 'app:install-done')
+    third.ws.send(JSON.stringify({ type: 'app:install-done', sessionId: first.sessionId, requestId: oldId }))
+    await waitForType<AppInstallDone>(browser, 'app:install-done')
+    expect((await httpRequest(port, 'DELETE', `/api/v1/builds/${replaced.buildId}`, { Cookie: adminCookie })).status).toBe(204)
+    const held = await httpRequest(port, 'DELETE', `/api/v1/builds/${latest.buildId}`, { Cookie: adminCookie })
+    expect((held.body.blockers as { reason: string }[]).map((b) => b.reason)).toEqual(['session-active'])
+  })
+
+  it('drops an install reply from a socket that is not the session\'s agent', async () => {
+    const { buildId } = insertBuildDirect(uploadsDir, 'foreign.app.zip')
+    const owner = await registerAgent()
+    const browser = await joinSession(owner.sessionId, { kind: 'dashboard' })
+    const reqId = rid()
+    sendInstall(browser, owner.sessionId, buildId, reqId)
+    await waitForType<AgentInstall>(owner.ws, 'app:install')
+    expect((await httpRequest(port, 'DELETE', `/api/v1/builds/${buildId}?force=true`, { Cookie: adminCookie })).status).toBe(204)
+    expect((await waitForType<AppInstallError>(browser, 'app:install-error')).message).toBe('Build was deleted')
+
+    const foreign = await registerAgent()
+    foreign.ws.send(JSON.stringify({ type: 'app:install-done', sessionId: owner.sessionId, requestId: reqId }))
+    await barrier(foreign.ws)
+    await barrier(browser)
+    expect(await waitForTypeOrNull(browser, 'app:install-done', 0)).toBeNull()
   })
 
   it('answers a force delete made while the agent is away, and drops the late success it sends after reconnecting', async () => {

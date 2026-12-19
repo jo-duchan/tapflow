@@ -602,6 +602,9 @@ export class RelayServer {
     buildId: number
     /** Set by force delete after answering the requester so a late terminal reply is dropped. */
     deleted?: true
+    /** What a success records as installed when an agent drop took the session's `pendingInstall` for this install.
+     *  Cleared by anything that would have dropped that record since: another install, a shutdown, a reset. */
+    landsAs?: InstalledBuild
   }>()
 
   constructor(private readonly options: { port: number; listenHost?: string; publicDir?: string; uploadsDir?: string; idleTimeoutMs?: number; wsBackpressureBytes?: number; screenshotTimeoutMs?: number; uiTreeTimeoutMs?: number; trustedProxies?: string[]; corsOrigins?: string[]; tls?: { cert: string; key: string }; agentGraceMs?: number; pendingBootTtlMs?: number; bootGate?: Partial<GateTiming>; evictionGraceMs?: number; tunnel?: TunnelRuntime; tunnelPort?: number; launchDefaults?: LaunchDefaults }) {
@@ -2133,8 +2136,12 @@ export class RelayServer {
       case 'input:done':
       case 'input:error':
       case 'keyboard:toggled': {
+        let landsAs: InstalledBuild | undefined
         if (msg.type === 'app:install-done' || msg.type === 'app:install-error') {
           const tracked = this.releaseInFlightInstall(msg.sessionId, msg.requestId, ws)
+          // Only the session's own agent answers an install: another socket's reply would reach the requester as its outcome.
+          if (!tracked && this.sessions.get(msg.sessionId)?.agentSocket !== ws) break
+          landsAs = tracked?.landsAs
           if (tracked?.deleted) {
             // The requester was answered at the delete. A capture still learns the install ended: iOS removed the old
             // app first, so the screen is no longer the one the install started on.
@@ -2157,7 +2164,7 @@ export class RelayServer {
         }
         if (session && (msg.type === 'app:install-done' || msg.type === 'app:install-error')) {
           const reason = typeof raw['message'] === 'string' ? raw['message'] : undefined
-          this.settleInstall(session, msg.requestId, msg.type === 'app:install-done', reason)
+          this.settleInstall(session, msg.requestId, msg.type === 'app:install-done', reason, landsAs)
         }
         // Answered, so a rebind has nothing left to answer for it.
         if (msg.type === 'device:keyboard-set-done' || msg.type === 'device:keyboard-set-error' || msg.type === 'device:run-reset-done' || msg.type === 'device:run-reset-error') {
@@ -2599,7 +2606,12 @@ export class RelayServer {
     // entry stays as well: the agent may still finish it, and the entry ends with its reply or the session.
     for (const id of sessionIds) {
       const session = this.sessions.get(id)
-      if (session) this.dropPendingInstall(session, reason)
+      if (!session) continue
+      // The agent may still finish it, and its success should still record what is on the device.
+      const pending = session.pendingInstall
+      const entry = pending && this.installsInFlight.get(this.installKey(id, pending.requestId))
+      if (pending && entry && !entry.deleted) entry.landsAs = { buildId: pending.buildId, filePath: pending.filePath }
+      this.dropPendingInstall(session, reason)
     }
     for (const pendings of [this.pendingScreenshots, this.pendingUITrees, this.pendingReaches]) {
       for (const [reqId, pending] of pendings.entries()) {
@@ -4222,23 +4234,34 @@ export class RelayServer {
    * forwarded as before and changes no record. Read whether or not a browser holds the session — an install that
    * finishes while the tester is reconnecting is exactly the one they are coming back to.
    */
-  private settleInstall(session: Session, requestId: string, done: boolean, reason?: string): void {
+  private settleInstall(session: Session, requestId: string, done: boolean, reason?: string, landsAs?: InstalledBuild): void {
     const pending = session.pendingInstall
-    if (!pending || pending.requestId !== requestId) return
+    if (!pending || pending.requestId !== requestId) {
+      // An agent drop took the record for this install, and nothing has replaced it since.
+      if (!pending && landsAs) this.recordInstalled(session, done ? landsAs : undefined)
+      return
+    }
     session.pendingInstall = undefined
-    session.installed = done ? { buildId: pending.buildId, filePath: pending.filePath } : undefined
-    const installedBundle = done ? this.bundleOfBuild(pending) : null
-    this.syncAppLogWatch(session, installedBundle ? { bundleId: installedBundle } : {})
+    this.recordInstalled(session, done ? { buildId: pending.buildId, filePath: pending.filePath } : undefined)
     for (const waiter of pending.waiters) {
       // The agent's own reason. Its reply goes out under the original id, which a reconnected viewer has let go of.
       this.answerInstallWaiter(session, waiter, done ? null : (reason ?? 'The install this was waiting on failed'))
     }
   }
 
+  private recordInstalled(session: Session, installed: InstalledBuild | undefined): void {
+    session.installed = installed
+    const installedBundle = installed ? this.bundleOfBuild(installed) : null
+    this.syncAppLogWatch(session, installedBundle ? { bundleId: installedBundle } : {})
+  }
+
   /** The device may no longer have the app the record names. */
   private forgetInstall(session: Session, reason: string): void {
     session.installed = undefined
     this.dropPendingInstall(session, reason)
+    for (const entry of this.installsInFlight.values()) {
+      if (entry.sessionId === session.id) entry.landsAs = undefined
+    }
   }
 
   /** The install in flight will not land as recorded. Its waiters are answered: each holds a viewer's install
