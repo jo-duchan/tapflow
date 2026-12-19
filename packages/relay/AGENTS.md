@@ -331,7 +331,7 @@ ids it has pictures of; each is read with `GET …/capture/snapshot/thumbnails/:
   `SNAPSHOT_READ_WAIT_MS` for reads in flight (`settleReads`).
   `ui:field:response` is consumed here and **never forwarded**: it is the field's whole contents — what the person
   typed, and any text the app or AutoFill put there — which only the capture keeps, and a flow's `assertField` reads
-  through `GET /api/v1/sessions/:sessionId/field` (#1486): answered only to the session's holder (its value can be what
+  through `GET /api/v1/sessions/:sessionId/field` (#1486): answered only to the session's holder, and only if the client that asked still holds it when the agent answers (its value can be what
   the screen does not show, a hidden field behind a PIN's boxes), with the identifier, placeholder, `secure` and value
   alone, never logged, and `unsupported` for an agent without `field-value`. A person's session is answered to their
   browser's cookie only, as the capture's reads are, never to their `view` PAT. A tool on the relay's own Mac holds its

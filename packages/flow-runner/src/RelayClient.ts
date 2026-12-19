@@ -548,7 +548,14 @@ export class RelayClient extends SessionChannel {
       throw new RelayHttpError(`${what} failed: ${(e as Error).message}`, 0, { cause: e })
     }
     if (!res.ok) {
-      const text = await res.text().catch(() => '')
+      let text: string
+      try {
+        text = await res.text()
+      } catch (e) {
+        // A body cut off says nothing about the status: a field read would take a 404 with no `Session not found` for a
+        // relay that predates its route.
+        throw new RelayHttpError(`${what} failed: ${(e as Error).message}`, 0, { cause: e })
+      }
       let message = text || `${what} failed: ${res.status}`
       try {
         const body = JSON.parse(text) as { error?: string }
@@ -561,9 +568,10 @@ export class RelayClient extends SessionChannel {
     try {
       return (await res.json()) as T
     } catch (e) {
-      // Cut off by the caller's deadline while the body was still arriving: a request that ran out of time, not a body
-      // that cannot be read, and as transient as one cut off before the headers came.
-      if (signal?.aborted) throw new RelayHttpError(`${what} failed: ${(e as Error).message}`, 0, { cause: e })
+      // Only a body that arrived and does not parse is invalid JSON. One cut off while it arrived (the caller's deadline,
+      // a dropped connection) is a request that failed, as transient as one cut off before the headers came, and never
+      // an old relay's page, which a field read takes it for.
+      if (!(e instanceof SyntaxError)) throw new RelayHttpError(`${what} failed: ${(e as Error).message}`, 0, { cause: e })
       throw new RelayHttpError(`${what} returned invalid JSON: ${(e as Error).message}`, res.status, { cause: e }, true)
     }
   }

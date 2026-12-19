@@ -1724,21 +1724,23 @@ export class TapflowClient {
       if (ended()) throw new EnvironmentStepError(`field query failed: ${this.failed(sessionId, message).message}`)
       throw new TransientQueryError(message, { cause: e })
     }
-    if (!res.ok) {
-      const error = ((await res.json().catch(() => null)) as { error?: unknown } | null)?.error
-      if (res.status === 404 && error !== 'Session not found') return { field: null, reason: 'relay-predates' }
-      const cause = this.failed(sessionId, res.status === 401 ? tokenRefusal(this.tokens) : typeof error === 'string' ? error : `field query failed: ${res.status}`)
-      if (ended() || PERMANENT_QUERY_STATUSES.has(res.status)) throw new EnvironmentStepError(`field query failed: ${cause.message}`, { cause })
-      throw new TransientQueryError(cause.message, { cause })
-    }
+    // The body is read before the status is judged: one cut off (the read's deadline, a dropped connection) is a fetch
+    // that failed, never an old relay, whose 404 or page is told apart only once it has arrived whole.
     let text: string
     try {
       text = await res.text()
     } catch (e) {
-      // The read's deadline can run out between the headers and the body: judged as a fetch that failed.
       const message = `field query failed: ${(e as Error).message}`
       if (ended()) throw new EnvironmentStepError(`field query failed: ${this.failed(sessionId, message).message}`)
       throw new TransientQueryError(message, { cause: e })
+    }
+    if (!res.ok) {
+      let error: unknown
+      try { error = (JSON.parse(text) as { error?: unknown } | null)?.error } catch { /* not JSON: a proxy's page */ }
+      if (res.status === 404 && error !== 'Session not found') return { field: null, reason: 'relay-predates' }
+      const cause = this.failed(sessionId, res.status === 401 ? tokenRefusal(this.tokens) : typeof error === 'string' ? error : `field query failed: ${res.status}`)
+      if (ended() || PERMANENT_QUERY_STATUSES.has(res.status)) throw new EnvironmentStepError(`field query failed: ${cause.message}`, { cause })
+      throw new TransientQueryError(cause.message, { cause })
     }
     let body: unknown
     try { body = JSON.parse(text) } catch { return { field: null, reason: 'relay-predates' } }

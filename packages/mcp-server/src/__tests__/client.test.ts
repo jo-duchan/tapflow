@@ -1454,9 +1454,9 @@ describe('TapflowClient', () => {
       })
 
       // The read's deadline can run out between the headers and the body: retried, as a fetch that failed is.
-      it('retries a body cut off mid-read', async () => {
+      it.each([200, 404])('retries a %d whose body was cut off mid-read, never reading it as an old relay', async (status) => {
         const body = new ReadableStream({ start(c) { c.error(new Error('The operation was aborted')) } })
-        await expect(readWith(async () => new Response(body, { status: 200 }))).rejects.toBeInstanceOf(TransientQueryError)
+        await expect(readWith(async () => new Response(body, { status }))).rejects.toBeInstanceOf(TransientQueryError)
       })
 
       // 0.34–0.35 answer the route's 404; 0.33 and older answer the dashboard's page.

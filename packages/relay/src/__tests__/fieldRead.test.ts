@@ -144,6 +144,25 @@ describe('GET /api/v1/sessions/:sessionId/field', () => {
     expect((await read(relayPort, sessionId, { ...bearer, 'sec-fetch-site': 'same-origin' })).status).toBe(403)
   })
 
+  // CodeRabbit on #1504: iOS reads the field when the app takes the request, so the answer can hold what the next
+  // holder typed after the one who asked let the session go.
+  it('answers nothing once the client that asked has let the session go while the agent read', async () => {
+    const { agent, sessionId } = await agentWith(['field-value'])
+    await hold(sessionId, 1)
+    const holderSocket = open[open.length - 1]!
+    let requestId = ''
+    const asked = new Promise<void>((resolve) => agent.on('message', (raw) => {
+      const m = JSON.parse(String(raw)) as UiFieldRequest
+      if (m.type === 'ui:field:request') { requestId = m.requestId; resolve() }
+    }))
+    const pending = get(sessionId, 1)
+    await asked
+    holderSocket.close()
+    await new Promise((r) => setTimeout(r, 100))
+    agent.send(JSON.stringify({ type: 'ui:field:response', sessionId, requestId, field: { identifier: 'e', placeholder: '', frame: { x: 0, y: 0, width: 1, height: 1 }, value: 'typed by the next holder', secure: false } }))
+    expect(await pending).toEqual({ status: 403, body: { error: 'Only the client holding this session can read its focused field' } })
+  })
+
   // The person's own `view` PAT is what their MCP server and CI hold; the capture's reads refuse it for the same reason.
   it('answers a person\'s session to their browser only, not to their own token', async () => {
     const { agent, sessionId } = await agentWith(['field-value'])

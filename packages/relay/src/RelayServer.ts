@@ -4553,9 +4553,16 @@ export class RelayServer {
       json(res, 200, { field: null, reason: 'unsupported' } satisfies UiFieldRead)
       return
     }
+    const holder = session.owner
     const read = this.readField(session.id)
     if (!read) { json(res, 502, { error: 'Agent offline' }); return }
     const { field, reason } = await read
+    // The agent answers up to FIELD_READ_TIMEOUT_MS later (iOS reads when the app takes the request), and the field may
+    // by then hold what the next holder typed: answered only while the client that asked still holds the session.
+    if (this.sessions.get(params.sessionId)?.owner !== holder) {
+      json(res, 403, { error: 'Only the client holding this session can read its focused field' })
+      return
+    }
     const body: UiFieldRead = {
       field: field
         ? { identifier: field.identifier, placeholder: field.placeholder, secure: field.secure, ...(field.value !== undefined && !field.secure ? { value: field.value } : {}) }
