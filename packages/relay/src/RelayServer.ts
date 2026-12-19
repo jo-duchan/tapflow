@@ -603,7 +603,7 @@ export class RelayServer {
     /** Set by force delete after answering the requester so a late terminal reply is dropped. */
     deleted?: true
     /** What a success records as installed when an agent drop took the session's `pendingInstall` for this install.
-     *  Cleared by anything that would have dropped that record since: another install, a shutdown, a reset. */
+     *  Cleared by anything that would have dropped that record since: another install, a shutdown, a reset, a cold ready. */
     landsAs?: InstalledBuild
   }>()
 
@@ -2064,7 +2064,12 @@ export class RelayServer {
         // so the install the viewer sends in answer to it already meets no record.
         // `pendingInstall` is left: every client installs after a ready, so none is in flight across a cold boot, and one
         // that were would settle itself with its own done or error.
-        if (facts.cold !== false) session.installed = undefined
+        if (facts.cold !== false) {
+          session.installed = undefined
+          // An install an agent drop left unanswered went to the device before it was off: its success no longer says
+          // the app is there.
+          this.forgetLandingInstalls(session.id)
+        }
         // The steps were taken on a device that has since been off; replaying them would start somewhere else.
         if (facts.cold !== false) this.captures.seal(session.id)
         if (facts.serviceTier !== undefined) this.sessions.setDeviceServiceTier(session.id, facts.serviceTier)
@@ -4259,8 +4264,12 @@ export class RelayServer {
   private forgetInstall(session: Session, reason: string): void {
     session.installed = undefined
     this.dropPendingInstall(session, reason)
+    this.forgetLandingInstalls(session.id)
+  }
+
+  private forgetLandingInstalls(sessionId: string): void {
     for (const entry of this.installsInFlight.values()) {
-      if (entry.sessionId === session.id) entry.landsAs = undefined
+      if (entry.sessionId === sessionId) entry.landsAs = undefined
     }
   }
 

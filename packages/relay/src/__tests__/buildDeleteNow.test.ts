@@ -723,6 +723,26 @@ describe('DELETE /api/v1/builds/:id', () => {
     expect((held.body.blockers as { reason: string }[]).map((b) => b.reason)).toEqual(['session-active'])
   })
 
+  it('records nothing for a reconnected install whose success arrives after a cold ready', async () => {
+    const { buildId } = insertBuildDirect(uploadsDir, 'carry-cold.app.zip')
+    const name = `agent-carry-cold-${++seq}`
+    const device = { id: `dev-carry-cold-${seq}`, name: 'iPhone 16', platform: 'ios', status: 'booted' }
+    const first = await registerNamed(name, device)
+    const browser = await joinSession(first.sessionId, { kind: 'dashboard' })
+    const reqId = rid()
+    sendInstall(browser, first.sessionId, buildId, reqId)
+    await waitForType<AgentInstall>(first.ws, 'app:install')
+    first.ws.close()
+    await waitForType(browser, 'session:agent-away')
+    const second = await registerNamed(name, device)
+
+    // The device came up from off, which erases the app, before the install's late answer.
+    second.ws.send(JSON.stringify({ type: 'device:ready', sessionId: first.sessionId, payload: { deviceId: device.id, cold: true } }))
+    second.ws.send(JSON.stringify({ type: 'app:install-done', sessionId: first.sessionId, requestId: reqId }))
+    await waitForType<AppInstallDone>(browser, 'app:install-done')
+    expect((await httpRequest(port, 'DELETE', `/api/v1/builds/${buildId}`, { Cookie: adminCookie })).status).toBe(204)
+  })
+
   it('drops an install reply from a socket that is not the session\'s agent', async () => {
     const { buildId } = insertBuildDirect(uploadsDir, 'foreign.app.zip')
     const owner = await registerAgent()
