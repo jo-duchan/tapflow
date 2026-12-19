@@ -182,6 +182,25 @@
             },
             "assertVisible": { "$ref": "#/definitions/selector" },
             "assertNotVisible": { "$ref": "#/definitions/selector" },
+            "assertField": {
+              "description": "The focused field holds a value: what the keys typed became on the device. A string is the whole value. Never a field that hides its text, whose value is not read.",
+              "oneOf": [
+                { "type": "string" },
+                {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "required": ["value"],
+                  "properties": {
+                    "value": { "type": "string" },
+                    "exact": { "type": "boolean", "default": true, "description": "false: the field's value contains this one." },
+                    "id": { "type": "string", "minLength": 1, "description": "The focused field's identifier; any other field focused fails the check." },
+                    "timeout": { "type": "number", "minimum": 0.0005, "maximum": 2147483.647, "description": "Seconds to wait for the field to hold the value (default 10)." }
+                  },
+                  "if": { "required": ["exact"], "properties": { "exact": { "const": false } } },
+                  "then": { "properties": { "value": { "minLength": 1 } } }
+                }
+              ]
+            },
             "pressButton": {
               "type": "string",
               "minLength": 1,

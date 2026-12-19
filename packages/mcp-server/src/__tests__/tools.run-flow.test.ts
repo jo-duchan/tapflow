@@ -159,6 +159,17 @@ describe('run_flow — install before replay', () => {
     expect(calls).toEqual(['clearState'])
   })
 
+  // #1486: the step reads the focused field through the driver; a driver without it fails every MCP run's assertField.
+  it('reads the focused field for assertField through the client, with the step\'s deadline', async () => {
+    const calls: string[] = []
+    const client = fakeClient(calls)
+    const readField = vi.fn(async () => ({ field: { identifier: 'email', placeholder: '', secure: false, value: 'a@b.c' } }))
+    ;(client as unknown as { readField: typeof readField }).readField = readField
+    const result = await runFlow(parseFlow('steps:\n  - assertField: "a@b.c"\n', 'f.yaml'), makeFlowDriver(client, 's1', undefined))
+    expect(result.status).toBe('passed')
+    expect(readField).toHaveBeenCalledWith('s1', expect.any(AbortSignal))
+  })
+
   it('missing buildId on launchApp is an environment failure', async () => {
     const calls: string[] = []
     const client = fakeClient(calls)

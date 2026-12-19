@@ -58,6 +58,8 @@
     { "id": "ios-net-liveness", "platforms": ["ios"], "scope": "conditional", "when": "a device is offline", "interval": "LIVENESS_INTERVAL_MS 1 s", "spawns": { "base": 0 }, "note": "Reads the filter's state file." },
     { "id": "ios-mjpeg", "platforms": ["ios"], "scope": "conditional", "when": "the MJPEG fallback streamer; no in-repo caller", "interval": "intervalMs", "spawns": { "base": 1 }, "note": "`simctl io screenshot` per frame." },
     { "id": "stream-metrics", "platforms": ["ios", "android"], "scope": "conditional", "when": "TAPFLOW_STREAM_METRICS=1", "interval": "5 s", "spawns": { "base": 0 } },
-    { "id": "cli-spinner", "platforms": ["cli"], "scope": "conditional", "when": "a CLI command waits", "interval": "spinner frame", "spawns": { "base": 0 } }
+    { "id": "cli-spinner", "platforms": ["cli"], "scope": "conditional", "when": "a CLI command waits", "interval": "spinner frame", "spawns": { "base": 0 } },
+    { "id": "mcp-progress-heartbeat", "platforms": ["mcp"], "scope": "conditional", "when": "a tool call whose MCP client asked for progress (`progressToken`), until the call returns", "interval": "PROGRESS_HEARTBEAT_MS 10 s", "spawns": { "base": 0 }, "note": "One `notifications/progress` over the client's transport; nothing on the relay or the device." },
+    { "id": "cli-import-device-wait", "platforms": ["cli"], "scope": "conditional", "when": "`flow import --agent`, after each agent run, until the device is free (at most DEVICE_FREE_TIMEOUT_MS, 2 min); an awaited loop", "interval": "DEVICE_POLL_MS 2 s", "spawns": { "base": 0 }, "note": "One WebSocket to the relay and a device listing per poll." }
   ]
 }

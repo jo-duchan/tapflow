@@ -91,6 +91,7 @@ Named imperatively from `AGENTS.md` — these describe a gate you are about to h
 |------|------|--------|
 | [simkit-internals.md](./simkit-internals.md) | reference | ios, simulator, reverse-engineering |
 | [ios-orientation-sources.md](./ios-orientation-sources.md) | reference | ios, rotation, simulator, reverse-engineering |
+| [ios-tree-runner-responses.md](./ios-tree-runner-responses.md) | reference | ios, ui-tree, xctest, measurement |
 | [simulator-audio.md](./simulator-audio.md) | rationale | audio, ios, android |
 | [ios-device-recovery.md](./ios-device-recovery.md) | rationale | ios, lifecycle, recovery |
 | [capture-lag-attached-runner.md](./capture-lag-attached-runner.md) | diagnosis | performance, ios, flow-capture, measurement |

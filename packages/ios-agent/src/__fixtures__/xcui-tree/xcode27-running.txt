@@ -1,0 +1,70 @@
+TAPFLOW_INTERFACE_ORIENTATION 1
+Attributes: Application, 0x106e5f200, pid: 92813, label: 'wdiodemoapp'
+Element subtree:
+ →Application, 0x106e5f200, pid: 92813, label: 'wdiodemoapp'
+    Window (Main), 0x106e5f840, {{0.0, 0.0}, {402.0, 874.0}}
+      Other, 0x106e5f980, {{0.0, 0.0}, {402.0, 874.0}}
+        Other, 0x106e5fc00, {{0.0, 0.0}, {402.0, 874.0}}
+          Other, 0x106e5fd40, {{0.0, 0.0}, {402.0, 874.0}}
+            Other, 0x106e5fac0, {{0.0, 0.0}, {402.0, 874.0}}
+              Other, 0x106e5d400, {{0.0, 0.0}, {402.0, 874.0}}
+                Other, 0x106e5d540, {{0.0, 0.0}, {402.0, 874.0}}
+                  Other, 0x109c60dc0, {{0.0, 0.0}, {402.0, 874.0}}
+                    Other, 0x109c61b80, {{0.0, 0.0}, {402.0, 874.0}}
+                      Other, 0x109c61180, {{0.0, 0.0}, {402.0, 874.0}}
+                        Other, 0x109c61400, {{0.0, 0.0}, {402.0, 874.0}}
+                          Other, 0x109c61040, {{0.0, 0.0}, {402.0, 874.0}}
+                            Other, 0x109c612c0, {{0.0, 0.0}, {402.0, 874.0}}
+                              Other, 0x109c61a40, {{0.0, 0.0}, {402.0, 874.0}}
+                                Other, 0x109c61540, {{0.0, 0.0}, {402.0, 874.0}}
+                                  Other, 0x109c61cc0, {{0.0, 0.0}, {402.0, 784.0}}
+                                    Other, 0x109c61e00, {{0.0, 0.0}, {402.0, 784.0}}
+                                      Other, 0x109c62080, {{0.0, 0.0}, {402.0, 784.0}}
+                                        Other, 0x109c621c0, {{0.0, 0.0}, {402.0, 784.0}}
+                                          Other, 0x109c61f40, {{0.0, 0.0}, {402.0, 784.0}}
+                                            Other, 0x109c62440, {{0.0, 0.0}, {402.0, 784.0}}
+                                              Other, 0x109c626c0, {{0.0, 0.0}, {402.0, 784.0}}, identifier: 'Home-screen'
+                                                ScrollView, 0x109c62300, {{0.0, 0.0}, {402.0, 784.0}}
+                                                  Other, 0x109c62580, {{0.0, 0.0}, {402.0, 578.7}}
+                                                    Other, 0x109c62940, {{0.0, 0.0}, {402.0, 578.7}}
+                                                      Other, 0x109c62a80, {{76.0, 100.0}, {250.0, 250.0}}
+                                                        Image, 0x109c62d00, {{76.0, 100.0}, {250.0, 250.0}}, identifier: 'assets/src/assets/webdriverio.png'
+                                                      StaticText, 0x109c62bc0, {{76.0, 370.0}, {200.3, 50.0}}, label: 'WEBDRIVER'
+                                                        StaticText, 0x109c62e40, {{76.0, 370.0}, {200.3, 50.0}}, label: 'WEBDRIVER'
+                                                      Other, 0x109c630c0, {{276.3, 370.0}, {50.0, 50.0}}
+                                                        Image, 0x109c63200, {{276.3, 370.0}, {50.0, 50.0}}, identifier: 'assets/src/assets/io.png'
+                                                      StaticText, 0x109c62f80, {{71.3, 430.0}, {259.3, 19.3}}, label: 'Demo app for the appium-boilerplate'
+                                                        StaticText, 0x109c63340, {{71.3, 430.0}, {259.3, 19.3}}, label: 'Demo app for the appium-boilerplate'
+                                                      StaticText, 0x109c635c0, {{111.0, 459.3}, {90.0, 90.0}}, label: '󰀵'
+                                                        StaticText, 0x109c63700, {{111.0, 459.3}, {90.0, 90.0}}, label: '󰀵'
+                                                      StaticText, 0x109c63480, {{201.0, 459.3}, {90.0, 90.0}}, label: '󰀲'
+                                                        StaticText, 0x109c63840, {{201.0, 459.3}, {90.0, 90.0}}, label: '󰀲'
+                                                      StaticText, 0x109c63ac0, {{172.7, 559.3}, {56.7, 19.3}}, label: 'Support'
+                                                        StaticText, 0x109c63c00, {{172.7, 559.3}, {56.7, 19.3}}, label: 'Support'
+                                                  Other, 0x109c63980, {{369.0, 62.0}, {30.0, 722.0}}, label: 'Vertical scroll bar, 1 page', value: 0%
+                                                    Other, 0x109c63d40, {{396.0, 270.3}, {3.0, 510.7}}
+                                                  Other, 0x109c63e80, {{0.0, 751.0}, {402.0, 30.0}}, label: 'Horizontal scroll bar, 1 page', value: 0%
+                                                    Other, 0x109c60640, {{3.0, 778.0}, {396.0, 3.0}}
+                                                  Other, 0x109c60780, {{369.0, 62.0}, {30.0, 722.0}}, label: 'Vertical scroll bar, 1 page', value: 0%
+                                                    Other, 0x10b224000, {{396.0, 270.3}, {3.0, 510.7}}
+                                                  Other, 0x10b224140, {{0.0, 751.0}, {402.0, 30.0}}, label: 'Horizontal scroll bar, 1 page', value: 0%
+                                                    Other, 0x10b224280, {{3.0, 778.0}, {396.0, 3.0}}
+                                      Toolbar, 0x10b2243c0, {{0.0, 0.0}, {402.0, 784.0}}, identifier: 'Toolbar', label: 'Toolbar'
+                                        Other, 0x10b224500, {{0.0, 0.0}, {402.0, 784.0}}
+                                  Other, 0x10b224640, {{0.0, 784.0}, {402.0, 90.0}}
+                                  Button, 0x10b224780, {{0.0, 796.0}, {57.3, 42.0}}, label: 'Home', Selected
+                                  Button, 0x10b2248c0, {{57.3, 796.0}, {57.7, 42.0}}, label: 'Webview'
+                                  Button, 0x10b224a00, {{115.0, 796.0}, {57.3, 42.0}}, label: 'Login'
+                                  Button, 0x10b224b40, {{172.3, 796.0}, {57.3, 42.0}}, label: 'Forms'
+                                  Button, 0x10b224c80, {{229.7, 796.0}, {57.3, 42.0}}, label: 'Swipe'
+                                  Button, 0x10b224dc0, {{287.0, 796.0}, {57.7, 42.0}}, label: 'Drag'
+                                  Button, 0x10b224f00, {{344.7, 796.0}, {57.3, 42.0}}, label: 'Menu'
+                        Toolbar, 0x10b225040, {{0.0, 0.0}, {402.0, 874.0}}, identifier: 'Toolbar', label: 'Toolbar'
+                          Other, 0x10b225180, {{0.0, 0.0}, {402.0, 874.0}}
+Path to element:
+ →Application, 0x106e5f200, pid: 92813, label: 'wdiodemoapp'
+Query chain:
+ →Find: Application 'org.wdiodemoapp'
+  Output: {
+    Application, 0x10b2252c0, pid: 92813, label: 'wdiodemoapp'
+  }

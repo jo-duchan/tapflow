@@ -89,7 +89,7 @@ If Xcode or a simulator runtime is missing, run `tapflow setup ios`. setup canno
 
 <a id="prerequisites-1"></a>
 
-The agent waits until Android has finished booting, then streams the emulator. On a Mac, by default, the frames are encoded as H.264 on the Mac rather than inside the emulator, at up to 30 frames per second (`TAPFLOW_ANDROID_FPS` changes it). When that encoder cannot run, the agent streams through its fallback path, which encodes inside the emulator.
+The agent waits until Android has finished booting, then streams the emulator. On a Mac, by default, the frames are encoded as H.264 on the Mac rather than inside the emulator, at up to 30 frames per second (`TAPFLOW_ANDROID_FPS` changes it). To stream three or more emulators at native size from one Mac, use Android Emulator 37.2.12 or later: its frames then skip the agent's process. On older emulators every frame passes through the agent, and in our measurement of three at native size the two slower ones streamed at about 15 frames per second, against about 19 on Android Emulator 37.3.10. When that encoder cannot run, the agent streams through its fallback path, which encodes inside the emulator.
 
 ### Create an AVD {#create-an-avd}
 

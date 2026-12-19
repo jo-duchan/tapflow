@@ -148,6 +148,32 @@ describe('cmdStatus', () => {
     expect(exitSpy).toHaveBeenCalledWith(1)
   })
 
+  it('prints sub-error details when ws emits an empty-message AggregateError on localhost', async () => {
+    const errV6 = Object.assign(new Error('connect ECONNREFUSED ::1:4000'), { code: 'ECONNREFUSED' })
+    const errV4 = Object.assign(new Error('connect ECONNREFUSED 127.0.0.1:4000'), { code: 'ECONNREFUSED' })
+    const agg = Object.assign(new AggregateError([errV6, errV4], ''), { code: 'ECONNREFUSED' })
+    createMockWs((h) => {
+      h.error(agg)
+    })
+
+    await expect(cmdStatus({})).rejects.toThrow('process.exit')
+    expect(exitSpy).toHaveBeenCalledWith(1)
+    const errorLine = output.find((line) => line.includes('✗')) ?? ''
+    expect(errorLine).toContain('connect ECONNREFUSED ::1:4000, connect ECONNREFUSED 127.0.0.1:4000')
+  })
+
+  it('falls back to error.code when ws emits an empty-message error without sub-errors', async () => {
+    const err = Object.assign(new Error(''), { code: 'ECONNREFUSED' })
+    createMockWs((h) => {
+      h.error(err)
+    })
+
+    await expect(cmdStatus({})).rejects.toThrow('process.exit')
+    expect(exitSpy).toHaveBeenCalledWith(1)
+    const errorLine = output.find((line) => line.includes('✗')) ?? ''
+    expect(errorLine).toContain('ECONNREFUSED')
+  })
+
   it('--relay 옵션의 URL 사용', async () => {
     createMockWs((h) => {
       h.open()

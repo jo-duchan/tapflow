@@ -1,6 +1,6 @@
 {
   "name": "@tapflowio/android-agent",
-  "version": "0.35.0",
+  "version": "0.36.0",
   "description": "Android emulator agent for tapflow — ADB control and scrcpy H.264 streaming",
   "keywords": [
     "tapflow",
@@ -53,7 +53,8 @@
     "typecheck": "tsc -b && tsc -p src/__tests__/tsconfig.json",
     "test": "vitest run",
     "lint": "eslint src",
-    "download-scrcpy-server": "node scripts/download-scrcpy-server.mjs"
+    "download-scrcpy-server": "node scripts/download-scrcpy-server.mjs",
+    "build:emulator-encoder": "./build-emulator-encoder.sh"
   },
   "dependencies": {
     "@grpc/grpc-js": "^1.14.7",

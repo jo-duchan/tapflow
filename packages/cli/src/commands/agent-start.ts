@@ -1,5 +1,6 @@
 import { z } from 'zod'
 import { AgentRegistry } from '@tapflowio/agent-core'
+import { formatError } from '@tapflowio/flow-runner'
 import { config, assertInstallDir } from '@tapflowio/relay'
 import { requestAudioPermission, isAudioSupported } from '@tapflowio/ios-agent'
 import '@tapflowio/android-agent'
@@ -124,7 +125,7 @@ export async function cmdAgentStart(opts: AgentStartOptions): Promise<void> {
       agents.push(agent)
     } catch (e) {
       spinner.stop(false)
-      const message = (e as Error).message
+      const message = formatError(e)
       // 릴레이의 1008 인증 거절(#271) — 사유만으로는 다음 행동을 모르니 발급 절차를 안내한다.
       // Every 1008 except the owner refusal: that one's fix is a new token from a *current* Admin, which
       // the relay's reason already says, and "create a PAT with the agent scope" would point at a token

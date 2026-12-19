@@ -3757,28 +3757,85 @@ describe('AndroidAgent', () => {
       })
 
       it('types a lowercase character for a letter key with no shift', () => {
-        const inputSpy = vi.spyOn(adb, 'sendInput')
+        const inputSpy = vi.spyOn(adb, 'inputText')
         inject({ type: 'input:key', requestId: 'rq-in7', payload: { code: 'KeyA', modifiers: 0 } })
-        expect(inputSpy).toHaveBeenCalledWith('emulator-5554', 'text', 'a')
+        expect(inputSpy).toHaveBeenCalledWith('emulator-5554', 'a')
       })
 
       it('types an uppercase character when shift modifier is set', () => {
-        const inputSpy = vi.spyOn(adb, 'sendInput')
+        const inputSpy = vi.spyOn(adb, 'inputText')
         inject({ type: 'input:key', requestId: 'rq-in8', payload: { code: 'KeyA', modifiers: 0x02 } })
-        expect(inputSpy).toHaveBeenCalledWith('emulator-5554', 'text', 'A')
+        expect(inputSpy).toHaveBeenCalledWith('emulator-5554', 'A')
       })
 
       it('maps a shifted digit to its symbol (Digit1 + shift → !)', () => {
-        const inputSpy = vi.spyOn(adb, 'sendInput')
+        const inputSpy = vi.spyOn(adb, 'inputText')
         inject({ type: 'input:key', requestId: 'rq-in9', payload: { code: 'Digit1', modifiers: 0x02 } })
-        expect(inputSpy).toHaveBeenCalledWith('emulator-5554', 'text', '!')
+        expect(inputSpy).toHaveBeenCalledWith('emulator-5554', '!')
+      })
+
+      // #1470: every punctuation key and shifted digit goes through `adb.inputText` so shell
+      // metacharacters are escaped before `adb shell` hands the joined line to mksh.
+      it('escapes every punctuation key and shifted digit through adb.inputText', async () => {
+        const runner = (adb as unknown as { runner: AdbRunner }).runner
+        const sendInputSpy = vi.spyOn(adb, 'sendInput')
+        const inputTextSpy = vi.spyOn(adb, 'inputText')
+        const cases: ReadonlyArray<readonly [code: string, modifiers: number, char: string, encoded: string]> = [
+          // PUNCTUATION (plain and shifted)
+          ['Minus', 0, '-', '-'],
+          ['Minus', 0x02, '_', '_'],
+          ['Equal', 0, '=', '='],
+          ['Equal', 0x02, '+', '+'],
+          ['BracketLeft', 0, '[', '\\['],
+          ['BracketLeft', 0x02, '{', '\\{'],
+          ['BracketRight', 0, ']', '\\]'],
+          ['BracketRight', 0x02, '}', '\\}'],
+          ['Backslash', 0, '\\', '\\\\'],
+          ['Backslash', 0x02, '|', '\\|'],
+          ['Semicolon', 0, ';', '\\;'],
+          ['Semicolon', 0x02, ':', ':'],
+          ['Quote', 0, "'", "\\'"],
+          ['Quote', 0x02, '"', '\\"'],
+          ['Comma', 0, ',', ','],
+          ['Comma', 0x02, '<', '\\<'],
+          ['Period', 0, '.', '.'],
+          ['Period', 0x02, '>', '\\>'],
+          ['Slash', 0, '/', '/'],
+          ['Slash', 0x02, '?', '\\?'],
+          ['Backquote', 0, '`', '\\`'],
+          ['Backquote', 0x02, '~', '\\~'],
+          // Shifted digits
+          ['Digit1', 0x02, '!', '!'],
+          ['Digit2', 0x02, '@', '@'],
+          ['Digit3', 0x02, '#', '\\#'],
+          ['Digit4', 0x02, '$', '\\$'],
+          ['Digit5', 0x02, '%', '\\%'],
+          ['Digit6', 0x02, '^', '^'],
+          ['Digit7', 0x02, '&', '\\&'],
+          ['Digit8', 0x02, '*', '\\*'],
+          ['Digit9', 0x02, '(', '\\('],
+          ['Digit0', 0x02, ')', '\\)'],
+        ]
+        for (const [i, [code, modifiers, char, encoded]] of cases.entries()) {
+          vi.mocked(runner.exec).mockClear()
+          inputTextSpy.mockClear()
+          const done = waitForType(browser, 'input:done')
+          inject({ type: 'input:key', requestId: `rq-punct-${i}`, payload: { code, modifiers } })
+          expect((await done).requestId).toBe(`rq-punct-${i}`)
+          expect(inputTextSpy, `${code} (mods=${modifiers})`).toHaveBeenCalledWith('emulator-5554', char)
+          expect(runner.exec, `${code} (mods=${modifiers})`).toHaveBeenCalledTimes(1)
+          expect(runner.exec, `${code} (mods=${modifiers})`).toHaveBeenCalledWith(
+            '-s', 'emulator-5554', 'shell', 'input', 'text', encoded,
+          )
+        }
+        expect(sendInputSpy).not.toHaveBeenCalled()
       })
 
       // followups M1: a Cmd/Ctrl chord used to be typed as the raw letter (Cmd+C → 'c'), so
       // copy/paste both silently failed. They must map to the dedicated keycodes instead.
       it('maps Cmd+C (meta) to KEYCODE_COPY, not a typed "c"', () => {
         const keyEvSpy = vi.spyOn(adb, 'sendKeyEvent')
-        const inputSpy = vi.spyOn(adb, 'sendInput')
+        const inputSpy = vi.spyOn(adb, 'inputText')
         inject({ type: 'input:key', requestId: 'rq-in10', payload: { code: 'KeyC', modifiers: 0x08 } })
         expect(keyEvSpy).toHaveBeenCalledWith('emulator-5554', 'KEYCODE_COPY')
         expect(inputSpy).not.toHaveBeenCalled()
@@ -3786,7 +3843,7 @@ describe('AndroidAgent', () => {
 
       it('maps Cmd+V to KEYCODE_PASTE and Ctrl+X to KEYCODE_CUT', () => {
         const keyEvSpy = vi.spyOn(adb, 'sendKeyEvent')
-        const inputSpy = vi.spyOn(adb, 'sendInput')
+        const inputSpy = vi.spyOn(adb, 'inputText')
         inject({ type: 'input:key', requestId: 'rq-in11', payload: { code: 'KeyV', modifiers: 0x08 } })
         inject({ type: 'input:key', requestId: 'rq-in12', payload: { code: 'KeyX', modifiers: 0x01 } })
         expect(keyEvSpy).toHaveBeenCalledWith('emulator-5554', 'KEYCODE_PASTE')
@@ -3796,24 +3853,26 @@ describe('AndroidAgent', () => {
 
       it('does not type the raw letter for a non-clipboard chord (Cmd+A)', () => {
         const keyEvSpy = vi.spyOn(adb, 'sendKeyEvent')
-        const inputSpy = vi.spyOn(adb, 'sendInput')
+        const inputSpy = vi.spyOn(adb, 'inputText')
         inject({ type: 'input:key', requestId: 'rq-in13', payload: { code: 'KeyA', modifiers: 0x08 } })
         expect(inputSpy).not.toHaveBeenCalled()
         expect(keyEvSpy).not.toHaveBeenCalled()
       })
 
       it('still types a plain letter with no chord modifier (regression)', () => {
-        const inputSpy = vi.spyOn(adb, 'sendInput')
+        const inputSpy = vi.spyOn(adb, 'inputText')
         inject({ type: 'input:key', requestId: 'rq-in14', payload: { code: 'KeyC', modifiers: 0 } })
-        expect(inputSpy).toHaveBeenCalledWith('emulator-5554', 'text', 'c')
+        expect(inputSpy).toHaveBeenCalledWith('emulator-5554', 'c')
       })
 
       it('keyboard:toggle is a client-side no-op (no adb side effect, no throw)', () => {
         const keyEvSpy = vi.spyOn(adb, 'sendKeyEvent')
-        const inputSpy = vi.spyOn(adb, 'sendInput')
+        const inputSpy = vi.spyOn(adb, 'inputText')
+        const sendInputSpy = vi.spyOn(adb, 'sendInput')
         expect(() => inject({ type: 'input:keyboard:toggle' })).not.toThrow()
         expect(keyEvSpy).not.toHaveBeenCalled()
         expect(inputSpy).not.toHaveBeenCalled()
+        expect(sendInputSpy).not.toHaveBeenCalled()
       })
     })
 
@@ -4146,11 +4205,11 @@ describe('AndroidAgent', () => {
       // #1126: any chord is held as asked on Android 13+; it used to be refused, as a request tapflow does not make.
       it('holds a chord it used to refuse (Cmd+S → Ctrl+S)', async () => {
         const combo = vi.spyOn(adb, 'sendKeyCombination').mockResolvedValue(true)
-        const sendInput = vi.spyOn(adb, 'sendInput')
+        const inputText = vi.spyOn(adb, 'inputText')
         inject({ type: 'input:key', requestId: 'rq-in23', payload: { code: 'KeyS', modifiers: 0x08 } }) // Cmd+S
         expect((await waitForType(browser, 'input:done')).requestId).toBe('rq-in23')
         expect(combo).toHaveBeenCalledWith('emulator-5554', ['113', '47'])
-        expect(sendInput).not.toHaveBeenCalled()
+        expect(inputText).not.toHaveBeenCalled()
       })
 
       it('answers unsupported for a code that is only a prototype member', async () => {
@@ -4177,10 +4236,10 @@ describe('AndroidAgent', () => {
 
       it('answers device-lacks for select-all below Android 13, and types no "a"', async () => {
         vi.spyOn(adb, 'sendKeyCombination').mockResolvedValue(false)
-        const sendInput = vi.spyOn(adb, 'sendInput')
+        const inputText = vi.spyOn(adb, 'inputText')
         inject({ type: 'input:key', requestId: 'rq-sa2', payload: { code: 'KeyA', modifiers: 0x08 } })
         expect((await waitForType(browser, 'input:error'))['reason']).toBe('device-lacks')
-        expect(sendInput).not.toHaveBeenCalled()
+        expect(inputText).not.toHaveBeenCalled()
       })
 
       // #1135: Caps Lock switches Gboard's language, as it does on a Mac and on iOS.
@@ -4222,7 +4281,7 @@ describe('AndroidAgent', () => {
       })
 
       it('answers failed when the key dispatch rejects', async () => {
-        vi.spyOn(adb, 'sendInput').mockRejectedValue(new Error('offline'))
+        vi.spyOn(adb, 'inputText').mockRejectedValue(new Error('offline'))
         const errored = waitForType(browser, 'input:error')
         inject({ type: 'input:key', requestId: 'rq-in26', payload: { code: 'KeyA', modifiers: 0 } })
         expect((await errored)['message']).toBe('the device rejected the input')
@@ -4231,11 +4290,11 @@ describe('AndroidAgent', () => {
       // #1126: both platforms judge a key by protocol's `KEY_NAMES`. A name off it is the request's to fix; it used to type
       // its own letters ("KeyQx" → "qx"), answered delivered.
       it.each(['KeyQx', 'Digit12', 'F13'])('answers unsupported for %s, a name tapflow does not know, and sends nothing', async (code) => {
-        const sendInput = vi.spyOn(adb, 'sendInput')
+        const inputText = vi.spyOn(adb, 'inputText')
         const sendKeyEvent = vi.spyOn(adb, 'sendKeyEvent')
         inject({ type: 'input:key', requestId: 'rq-unk', payload: { code, modifiers: 0 } })
         expect((await waitForType(browser, 'input:error'))['reason']).toBe('unsupported')
-        expect(sendInput).not.toHaveBeenCalled()
+        expect(inputText).not.toHaveBeenCalled()
         expect(sendKeyEvent).not.toHaveBeenCalled()
       })
 
@@ -4252,11 +4311,11 @@ describe('AndroidAgent', () => {
         ['Cmd+NumpadAdd (Meta held as Ctrl, not dropped)', 'NumpadAdd', 0x08, ['113', '157']],
       ] as const)('holds %s as asked, and types no character', async (_name, code, modifiers, keys) => {
         const combo = vi.spyOn(adb, 'sendKeyCombination').mockResolvedValue(true)
-        const sendInput = vi.spyOn(adb, 'sendInput')
+        const inputText = vi.spyOn(adb, 'inputText')
         inject({ type: 'input:key', requestId: 'rq-chord', payload: { code, modifiers } })
         expect((await waitForType(browser, 'input:done')).requestId).toBe('rq-chord')
         expect(combo).toHaveBeenCalledWith('emulator-5554', [...keys])
-        expect(sendInput).not.toHaveBeenCalled()
+        expect(inputText).not.toHaveBeenCalled()
       })
 
       it.each([
@@ -4266,11 +4325,11 @@ describe('AndroidAgent', () => {
         ['Ctrl+Enter', 'Enter', 0x01],
       ] as const)('answers device-lacks for %s below Android 13, and presses nothing', async (_name, code, modifiers) => {
         vi.spyOn(adb, 'sendKeyCombination').mockResolvedValue(false)
-        const sendInput = vi.spyOn(adb, 'sendInput')
+        const inputText = vi.spyOn(adb, 'inputText')
         const sendKeyEvent = vi.spyOn(adb, 'sendKeyEvent')
         inject({ type: 'input:key', requestId: 'rq-lacks', payload: { code, modifiers } })
         expect((await waitForType(browser, 'input:error'))['reason']).toBe('device-lacks')
-        expect(sendInput).not.toHaveBeenCalled()
+        expect(inputText).not.toHaveBeenCalled()
         expect(sendKeyEvent).not.toHaveBeenCalled()
       })
 
@@ -4285,11 +4344,11 @@ describe('AndroidAgent', () => {
 
       // Android's Num Lock is off, so the keypad digits' own key codes move the caret (Numpad7 went Home on API 34).
       it.each([['Numpad7', '7'], ['Numpad0', '0'], ['NumpadDecimal', '.']])('types %s as %s, as a Mac and iOS do', async (code, char) => {
-        const sendInput = vi.spyOn(adb, 'sendInput')
+        const inputText = vi.spyOn(adb, 'inputText')
         const sendKeyEvent = vi.spyOn(adb, 'sendKeyEvent')
         inject({ type: 'input:key', requestId: 'rq-pad', payload: { code, modifiers: 0x02 } })
         await waitForType(browser, 'input:done')
-        expect(sendInput).toHaveBeenCalledWith('emulator-5554', 'text', char)
+        expect(inputText).toHaveBeenCalledWith('emulator-5554', char)
         expect(sendKeyEvent).not.toHaveBeenCalled()
       })
 

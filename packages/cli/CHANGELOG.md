@@ -1,5 +1,47 @@
 # tapflow
 
+## 0.36.0
+
+### Minor Changes
+
+- cdb02ef: A flow step `assertField: <value>` or `assertField: { value, exact, id, timeout }` checks what the focused field holds (#1486), polled until the timeout. `exact: false` checks a part of it, `id` the field's identifier. A failure says how what the field held differs from the value (empty, a prefix, other capitals, its length), never the value itself. A field that hides its text fails at once; a relay, agent or host that cannot read a field fails as the environment's.
+
+  The relay answers `GET /api/v1/sessions/:sessionId/field` (`UiFieldRead` in protocol) to the session's holder only, with the field's identifier, placeholder, `secure` and value, never a secure field's value, and never logged. A person's session is answered to their browser's cookie only, never to their `view` PAT. A tool on the relay's own Mac, whose session is held as `anon`, is answered when the request is local and not a browser's (no cookie, Origin or `Sec-Fetch-Site`).
+
+  `FlowDriver.readField` and `SessionDevice.readField` are optional; `RelayClient`, `SocketFlowDriver`, the MCP server's `run_flow` driver and the dashboard's Flow Capture channel implement them. `readFieldBody`, `predatesFieldRoute` and `FieldRead` are exported from both entries.
+
+- d30e58f: `tapflow flow import --agent '<command>' --device <name> --build <id>` runs the given AI agent CLI once per Maestro flow with gaps, or per Appium, Espresso or XCUITest test file (`--from appium|espresso|xcuitest`, accepted only with `--agent`), and keeps a flow in `--out` only after tapflow's own `flow run` replays it with a reset and an install. Also `--agent-timeout`, `--limit` and `--yes`; a second run skips units already converted from an unchanged source. The summary lists the checks a converted test's flow does not carry over (`dropped` in the agent's result). Refused on Windows.
+
+  `RelayClient.connect` takes an optional `handshakeTimeoutMs`, so a relay that accepts the connection and never completes the WebSocket upgrade fails the connect instead of holding it.
+
+### Patch Changes
+
+- c5a900d: `tapflow flow --help` no longer displays `(default: true)` on `--no-install`, `--no-record`, and `--no-reset`, and `tapflow logs --help` no longer duplicates `(default: 100)` on `--lines` (#1481). Runtime option defaults (`install: true`, `record: true`, `reset: true`, `lines: 100`) and `--no-*` parsing are unchanged.
+- c5757d3: `tapflow flow import --from maestro` makes a flow file with no config section, or with one that names neither `appId` nor `url`, a gap, subflows included, since Maestro refuses to run such a file.
+- 5934a75: Report the underlying address errors or error code when a WebSocket connection fails with Node's empty-message `AggregateError` (#1463). When no relay is listening on `ws://localhost:<port>`, Node's dual-stack lookup (`::1` and `127.0.0.1`) rejects with an `AggregateError` whose own `message` is empty, leaving `tapflow status`, `tapflow flow run`, `tapflow agent start`, and the MCP server printing a blank error after the colon. Adds a shared `formatError` helper in `@tapflowio/flow-runner` that extracts distinct sub-error details, `cause`, or `code` (falling back safely to `name` or a non-empty string) and uses it across the CLI, `RelayClient`, and MCP server connect paths.
+- Updated dependencies [e0637f7]
+- Updated dependencies [9a0f9d3]
+- Updated dependencies [ecba2e8]
+- Updated dependencies [cdb02ef]
+- Updated dependencies [681ebe3]
+- Updated dependencies [d30e58f]
+- Updated dependencies [6b13df3]
+- Updated dependencies [0af2a43]
+- Updated dependencies [044eeed]
+- Updated dependencies [fc5b595]
+- Updated dependencies [c5757d3]
+- Updated dependencies [dd68124]
+- Updated dependencies [21bf39e]
+- Updated dependencies [37f8606]
+- Updated dependencies [6399ab6]
+- Updated dependencies [19dd362]
+- Updated dependencies [5934a75]
+  - @tapflowio/android-agent@0.36.0
+  - @tapflowio/flow-runner@0.36.0
+  - @tapflowio/relay@0.36.0
+  - @tapflowio/ios-agent@0.36.0
+  - @tapflowio/agent-core@0.36.0
+
 ## 0.35.0
 
 ### Minor Changes

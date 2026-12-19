@@ -7,7 +7,7 @@ import { AgentCaptureRecorder, KEEP_AFTER_RELEASE_MS } from '../capture.js'
 
 // MCP Flow Capture (L6a): the agent's actions recorded by this server, judged with capture_flow, verified from a reset.
 type ToolResult = { content: Array<{ type: string; text?: string }>; isError?: boolean }
-type Handler = (args: Record<string, unknown>) => Promise<ToolResult>
+type Handler = (args: Record<string, unknown>, extra?: unknown) => Promise<ToolResult>
 
 const LOGIN: UIElement = { role: 'button', label: 'Log in', identifier: 'login', enabled: true, frame: { x: 0.1, y: 0.8, width: 0.3, height: 0.05 } }
 const FORMS: UIElement = { role: 'button', label: 'Forms', identifier: 'forms', enabled: true, frame: { x: 0.5, y: 0.8, width: 0.3, height: 0.05 } }
@@ -15,7 +15,8 @@ const WELCOME: UIElement = { role: 'text', label: 'Welcome back', enabled: true,
 const field = (over: Partial<UIElement>): UIElement =>
   ({ role: 'input', label: 'Field', identifier: 'field', enabled: true, focused: true, frame: { x: 0.1, y: 0.4, width: 0.8, height: 0.05 }, ...over })
 
-function harness(opts: { observe?: () => Promise<boolean>; platform?: string } = {}) {
+// `launchScreenWaitMs` 0 unless a test looks at launch_app's wait: the fake screen holds still, and settling takes a real second.
+function harness(opts: { observe?: () => Promise<boolean>; platform?: string; launchScreenWaitMs?: number; pointReachMs?: number; progressHeartbeat?: (tick: () => void) => () => void } = {}) {
   const sends = new Set<(m: BrowserToRelay) => void>()
   const observations = new Set<(m: CaptureObservation) => void>()
   let n = 0
@@ -53,14 +54,18 @@ function harness(opts: { observe?: () => Promise<boolean>; platform?: string } =
     runReset: vi.fn(async () => ({ done: ['app-reinstall'], failed: [] })),
     screenshot: vi.fn(async () => Buffer.from('png')),
     reconnectIfClosed: vi.fn(async () => {}),
-    releasedByReconnect: vi.fn(() => undefined),
+    releasedByReconnect: vi.fn((_s: string): string | undefined => undefined),
     activity: vi.fn(),
     capturePhase: vi.fn(),
   }
   const handlers = new Map<string, Handler>()
   const server = { registerTool: (name: string, _config: unknown, handler: Handler) => { handlers.set(name, handler) } }
-  registerTools(server as unknown as McpServer, client as unknown as TapflowClient)
-  const call = (name: string, args: Record<string, unknown> = {}) => handlers.get(name)!(args)
+  // Every Verify watches each touch twice, as Manual's does: a settled read and a confirming one 1.5 s later. On a clock
+  // whose sleep returns at once, so no test waits for them in real time.
+  let now = 0
+  const engineClock = { now: () => now, sleep: async (ms: number) => { now += ms } }
+  registerTools(server as unknown as McpServer, client as unknown as TapflowClient, { launchScreenWaitMs: opts.launchScreenWaitMs ?? 0, engineClock, ...(opts.pointReachMs !== undefined ? { pointReachMs: opts.pointReachMs } : {}), ...(opts.progressHeartbeat ? { progressHeartbeat: opts.progressHeartbeat } : {}) })
+  const call = (name: string, args: Record<string, unknown> = {}, extra?: unknown) => handlers.get(name)!(args, extra)
   const json = async (name: string, args: Record<string, unknown> = {}) => {
     const res = await call(name, args)
     return { res, body: JSON.parse(res.content[0]!.text!) as Record<string, unknown> }
@@ -74,9 +79,24 @@ function harness(opts: { observe?: () => Promise<boolean>; platform?: string } =
   }
 }
 
-type Listed = { steps: Array<{ n: number; step: Record<string, unknown>; origin: string; expect?: Array<{ candidate: number; selector: Record<string, unknown> }> }>; notes?: string[] }
+type Listed = { steps: Array<{ n: number; step: Record<string, unknown>; origin: string; fragile?: string; expect?: Array<{ candidate: number; selector: Record<string, unknown> }> }>; notes?: string[] }
 
 describe('MCP Flow Capture', () => {
+  // launch_app now reads the screen until it holds still (v0.35.0 E2E). Those reads are the tool's own, like a tap's wait.
+  it('records a launch once, whatever launch_app read while waiting for the screen', async () => {
+    const h = harness({ launchScreenWaitMs: 5_000 })
+    await h.json('connect_device', { sessionId: 's1', capture: true })
+    await h.call('launch_app', { sessionId: 's1', buildId: 7 })
+    expect(h.client.queryUITree.mock.calls.length).toBeGreaterThanOrEqual(2)
+    // An action after it, reading no tree itself, closes the launch's window: a read the capture took in it would make the
+    // launch expectable, so its `expect` is what shows whether the wait's reads were recorded (review).
+    await h.call('press_button', { sessionId: 's1', button: 'home' })
+    const { body: list } = await h.json('list_captured_steps')
+    const steps = (list as unknown as Listed).steps
+    expect(steps.map((s) => [s.n, s.step.type, s.origin])).toEqual([[1, 'launchApp', 'agent'], [2, 'pressButton', 'agent']])
+    expect(steps[0]!.expect).toBeUndefined()
+  }, 10_000)
+
   it('records element taps as the agent named them, and returns the flow once it replays from a reset', async () => {
     const h = harness()
     // The app: Log in leads to Welcome, and a reset brings Log in back.
@@ -128,6 +148,306 @@ describe('MCP Flow Capture', () => {
     ])
   })
 
+  // #1485: an iOS picker drawn over the tab bar, listed as one element with no rows. The frames alone put the tab
+  // button under a touch on a row; the device says it is covered.
+  describe('a point tap over an iOS picker', () => {
+    const TAB: UIElement = { role: 'button', label: 'Forms', enabled: true, frame: { x: 0.43, y: 0.911, width: 0.14, height: 0.048 } }
+    const PICKER: UIElement = { role: 'other', label: '', identifier: 'Dropdown picker', enabled: true, frame: { x: 0, y: 0.754, width: 1, height: 0.246 } }
+    const ROW = { sessionId: 's1', x: 50, y: 184, screenshotWidth: 100, screenshotHeight: 200 }
+    const tapOnRow = async (h: ReturnType<typeof harness>) => {
+      h.show([TAB, PICKER])
+      await h.call('connect_device', { sessionId: 's1', capture: true })
+      await h.call('query_ui_tree', { sessionId: 's1' })
+      await new Promise((r) => setTimeout(r, 2))
+      await h.call('tap', ROW)
+      return ((await h.json('list_captured_steps')).body as unknown as Listed).steps.map((s) => [s.step, s.origin, s.fragile ?? null])
+    }
+
+    it('asks the device about the element under the point before tapping, and keeps the point it says is covered', async () => {
+      const h = harness()
+      h.client.reach.mockImplementation(async () => [{ state: 'occluded', by: 'Dropdown picker' }] as never)
+      expect(await tapOnRow(h)).toEqual([[{ type: 'tapPoint', at: [0.5, 0.92] }, 'coordinate', 'not-centre']])
+      expect(h.client.reach).toHaveBeenCalledTimes(1)
+      expect(h.client.reach.mock.calls[0]![1]).toEqual([expect.objectContaining({ label: 'Forms' })])
+      // Asked of the screen the touch acts on: before it lands.
+      expect(h.client.reach.mock.invocationCallOrder[0]!).toBeLessThan(h.client.tap.mock.invocationCallOrder[0]!)
+    })
+
+    it('names the element by the tree when the device cannot judge, fails, or does not answer in time, and taps anyway', async () => {
+      const unknown = harness()
+      expect(await tapOnRow(unknown)).toEqual([[{ type: 'tapOn', selector: { text: 'Forms' } }, 'tree', null]])
+      const failing = harness()
+      failing.client.reach.mockRejectedValueOnce(new Error('relay unreachable'))
+      expect(await tapOnRow(failing)).toEqual([[{ type: 'tapOn', selector: { text: 'Forms' } }, 'tree', null]])
+      expect(failing.client.tap).toHaveBeenCalledTimes(1)
+      const silent = harness({ pointReachMs: 5 })
+      silent.client.reach.mockImplementationOnce((_s: string, _t: unknown[], signal?: AbortSignal) =>
+        new Promise((_, reject) => signal?.addEventListener('abort', () => reject(new Error('aborted')))))
+      expect(await tapOnRow(silent)).toEqual([[{ type: 'tapOn', selector: { text: 'Forms' } }, 'tree', null]])
+      expect(silent.client.tap).toHaveBeenCalledTimes(1)
+    })
+
+    it('asks nothing outside a capture, or when no tree was read since the last action', async () => {
+      const plain = harness()
+      plain.show([TAB, PICKER])
+      await plain.call('query_ui_tree', { sessionId: 's1' })
+      await plain.call('tap', ROW)
+      expect(plain.client.tap).toHaveBeenCalledTimes(1)
+      expect(plain.client.reach).not.toHaveBeenCalled()
+      const stale = harness()
+      stale.client.reach.mockImplementation(async () => [{ state: 'occluded' }] as never)
+      await tapOnRow(stale)
+      expect(stale.client.reach).toHaveBeenCalledTimes(1)
+      // No read between the two taps: the answer would be dropped, so it is not asked.
+      await stale.call('tap', ROW)
+      expect(stale.client.reach).toHaveBeenCalledTimes(1)
+      expect(stale.client.tap).toHaveBeenCalledTimes(2)
+    })
+  })
+
+  // A capture's Verify starts from the reset a CI run gets; the agent's walk started from whatever the device held, so on
+  // iOS a granted permission or a keychain sign-in it walked past was missing from the flow (#1095 migration trial).
+  describe('opening a capture on a reset device', () => {
+    const OPEN = { sessionId: 's1', capture: true, reset: true, buildId: 7 }
+
+    it('resets the build\'s app as Verify does, then opens and arms the capture', async () => {
+      const h = harness()
+      const { res, body } = await h.json('connect_device', OPEN)
+      expect(res.isError).toBeFalsy()
+      expect(body['capture']).toMatchObject({ open: true, reset: { done: ['app-reinstall', 'app-install'] } })
+      expect(h.client.lookupBuild).toHaveBeenCalledWith(7)
+      expect(h.client.runReset).toHaveBeenCalledWith('s1', ['com.app'])
+      // Then the build is installed, as flow run does after its reset: the reset alone reinstalls only an app the device
+      // already has, so on one that never had it launch_app failed (v0.36 migration check).
+      expect(h.client.installApp).toHaveBeenCalledWith('s1', 7)
+      // The build is looked up first, and the capture is armed only on the reset device.
+      const order = (m: { mock: { invocationCallOrder: number[] } }) => m.mock.invocationCallOrder[0]!
+      expect(order(h.client.lookupBuild)).toBeLessThan(order(h.client.runReset))
+      expect(order(h.client.runReset)).toBeLessThan(order(h.client.installApp))
+      expect(order(h.client.installApp)).toBeLessThan(order(h.client.observe))
+      expect(h.client.activity).toHaveBeenCalledWith('s1', 'Capture: reset the device')
+      expect((await h.call('list_captured_steps')).isError).toBeFalsy()
+    })
+
+    it('refuses reset or buildId out of their pair, and resets nothing', async () => {
+      const h = harness()
+      for (const args of [{ sessionId: 's1', capture: true, reset: true }, { sessionId: 's1', capture: true, buildId: 7 },
+        { sessionId: 's1', reset: true, buildId: 7 }, { sessionId: 's1', capture: false, reset: true, buildId: 7 }]) {
+        expect((await h.call('connect_device', args)).isError).toBe(true)
+      }
+      expect(h.client.runReset).not.toHaveBeenCalled()
+      // Refused before joining the device: nothing was done on it.
+      expect(h.client.connectDevice).not.toHaveBeenCalled()
+      // reset: false is no reset, not a refusal.
+      expect((await h.call('connect_device', { sessionId: 's1', capture: true, reset: false })).isError).toBeFalsy()
+      expect(h.client.runReset).not.toHaveBeenCalled()
+      // The same harness resets for the pair: the refusals above are not a reset that never runs.
+      expect((await h.call('connect_device', OPEN)).isError).toBeFalsy()
+      expect(h.client.runReset).toHaveBeenCalledTimes(1)
+    })
+
+    it('refuses a build it cannot reset, and an agent that cannot reset as a run does', async () => {
+      const h = harness()
+      h.client.lookupBuild.mockResolvedValueOnce({ kind: 'not-found' } as never)
+      expect((await h.call('connect_device', OPEN)).content[0]!.text).toContain('build not found')
+      expect(h.client.runReset).not.toHaveBeenCalled()
+      h.client.runReset.mockResolvedValueOnce(undefined as never)
+      const old = await h.call('connect_device', OPEN)
+      expect(old.isError).toBe(true)
+      expect(old.content[0]!.text).toContain('cannot reset it as a run does')
+      expect((await h.call('list_captured_steps')).isError).toBe(true)
+    })
+
+    it('keeps the capture already open, armed, when the reset fails or throws', async () => {
+      const h = harness()
+      await h.call('connect_device', { sessionId: 's1', capture: true })
+      await h.call('tap', { sessionId: 's1', element: { id: 'login' } })
+      const listed = async () => ((await h.json('list_captured_steps')).body as unknown as Listed).steps.length
+      expect(await listed()).toBe(1)
+      h.client.runReset.mockResolvedValueOnce({ done: [], failed: ['keychain'] } as never)
+      expect((await h.call('connect_device', OPEN)).content[0]!.text).toContain('failed for keychain')
+      h.client.runReset.mockRejectedValueOnce(new Error('agent gone'))
+      expect((await h.call('connect_device', OPEN)).content[0]!.text).toContain('agent gone')
+      expect(await listed()).toBe(1)
+      expect(h.client.observe).not.toHaveBeenCalledWith('s1', false)
+      // A reset that goes through then drops it, as any new capture does.
+      expect((await h.call('connect_device', OPEN)).isError).toBeFalsy()
+      expect(await listed()).toBe(0)
+    })
+
+    // The reset is held until the recorder is published, not just until the reset answers (CodeRabbit, #1490).
+    it('refuses another opening while the reset-open is still publishing its capture', async () => {
+      const h = harness()
+      let armed: (v: boolean) => void = () => {}
+      h.client.observe.mockImplementationOnce(() => new Promise<boolean>((r) => { armed = r }))
+      const opening = h.call('connect_device', OPEN)
+      await new Promise((r) => setTimeout(r, 5))
+      expect(h.client.runReset).toHaveBeenCalledTimes(1)
+      expect((await h.call('connect_device', OPEN)).content[0]!.text).toContain('being reset')
+      expect((await h.call('connect_device', { sessionId: 's1', capture: true })).content[0]!.text).toContain('being reset')
+      armed(true)
+      expect((await opening).isError).toBeFalsy()
+      expect(h.client.runReset).toHaveBeenCalledTimes(1)
+      // Released once published: the next reset-open goes.
+      expect((await h.call('connect_device', OPEN)).isError).toBeFalsy()
+      expect(h.client.runReset).toHaveBeenCalledTimes(2)
+    })
+
+    it('does not publish an opening without reset over a reset that began while it was arming', async () => {
+      const h = harness()
+      let armed: (v: boolean) => void = () => {}
+      h.client.observe.mockImplementationOnce(() => new Promise<boolean>((r) => { armed = r }))
+      const plain = h.call('connect_device', { sessionId: 's1', capture: true })
+      await new Promise((r) => setTimeout(r, 5))
+      let finish: (r: { done: string[]; failed: string[] }) => void = () => {}
+      h.client.runReset.mockImplementationOnce(() => new Promise((r) => { finish = r as typeof finish }) as never)
+      const opening = h.call('connect_device', OPEN)
+      await new Promise((r) => setTimeout(r, 5))
+      armed(true)
+      expect((await plain).content[0]!.text).toContain('being reset')
+      finish({ done: ['app-reinstall'], failed: [] })
+      expect((await opening).isError).toBeFalsy()
+      expect((await h.call('list_captured_steps')).isError).toBeFalsy()
+    })
+
+    // CodeRabbit on #1490: a refused opening must not cost the capture already open, nor leave its own device armed.
+    it('keeps the capture already open when an opening is refused after arming, and disarms what it armed', async () => {
+      const h = harness()
+      await h.call('connect_device', { sessionId: 's2', capture: true })
+      await h.call('tap', { sessionId: 's2', element: { id: 'login' } })
+      let armed: (v: boolean) => void = () => {}
+      h.client.observe.mockImplementationOnce(() => new Promise<boolean>((r) => { armed = r }))
+      const plain = h.call('connect_device', { sessionId: 's1', capture: true })
+      await new Promise((r) => setTimeout(r, 5))
+      let looked: (v: never) => void = () => {}
+      h.client.lookupBuild.mockImplementationOnce(() => new Promise((r) => { looked = r as typeof looked }))
+      const resetting = h.call('connect_device', { sessionId: 's2', capture: true, reset: true, buildId: 7 })
+      await new Promise((r) => setTimeout(r, 5))
+      armed(true)
+      expect((await plain).content[0]!.text).toContain('being reset')
+      looked({ kind: 'not-found' } as never)
+      expect((await resetting).isError).toBe(true)
+      // The capture on s2 is still there, with its step, and still armed; s1 was disarmed again.
+      expect(((await h.json('list_captured_steps')).body as unknown as Listed).steps).toHaveLength(1)
+      expect(h.client.observe).not.toHaveBeenCalledWith('s2', false)
+      expect(h.client.observe).toHaveBeenCalledWith('s1', false)
+    })
+
+    it('keeps a newer call\'s reservation when an older one finishes after publishing', async () => {
+      const h = harness()
+      let read: (v: null) => void = () => {}
+      h.client.chrome.mockImplementationOnce(() => new Promise((r) => { read = r as typeof read }) as never)
+      const first = h.call('connect_device', OPEN)
+      await new Promise((r) => setTimeout(r, 5))
+      let finish: (r: { done: string[]; failed: string[] }) => void = () => {}
+      h.client.runReset.mockImplementationOnce(() => new Promise((r) => { finish = r as typeof finish }) as never)
+      const second = h.call('connect_device', OPEN)
+      await new Promise((r) => setTimeout(r, 5))
+      read(null)
+      expect((await first).isError).toBeFalsy()
+      // The second call still holds the device: a Verify, another reset and a boot wait for it.
+      expect((await h.call('capture_flow', { sessionId: 's1', name: 'x' })).content[0]!.text).toContain('being reset')
+      expect((await h.call('boot_device', { sessionId: 's1', deviceId: 'dev-1' })).content[0]!.text).toContain('being reset')
+      expect(h.client.bootDevice).not.toHaveBeenCalled()
+      finish({ done: ['app-reinstall'], failed: [] })
+      expect((await second).isError).toBeFalsy()
+      // Released once the second call published: a boot goes through.
+      expect((await h.call('boot_device', { sessionId: 's1', deviceId: 'dev-1' })).isError).toBeFalsy()
+    })
+
+    // CodeRabbit on #1490: after publishing, an opening awaits turning off the capture it replaced on another device. A
+    // newer opening published meanwhile must not get this device's viewport. (The chrome read itself is safe: the
+    // assignment's target is taken before its await.)
+    it('gives each capture its own device\'s viewport when two openings overlap', async () => {
+      const h = harness()
+      h.client.chrome.mockImplementation(((sid: string) => Promise.resolve(sid === 's1'
+        ? { screenWidth: 100, screenHeight: 200 } : { screenWidth: 300, screenHeight: 600 })) as never)
+      await h.call('connect_device', { sessionId: 's2', capture: true })
+      let disarmed: (v: boolean) => void = () => {}
+      h.client.observe.mockImplementation((async (sid: string, on: boolean) => {
+        if (sid === 's2' && !on) return new Promise<boolean>((r) => { disarmed = r })
+        return true
+      }) as never)
+      // A opens on s1, publishes, and waits while turning off s2's capture.
+      const a = h.call('connect_device', { sessionId: 's1', capture: true })
+      await new Promise((r) => setTimeout(r, 5))
+      // B opens on s2 meanwhile, and publishes with s2's viewport.
+      expect((await h.call('connect_device', { sessionId: 's2', capture: true })).isError).toBeFalsy()
+      disarmed(true)
+      expect((await a).isError).toBeFalsy()
+      // The capture on s2 is current; a flow with a point is written for s2's screen, not s1's.
+      await h.call('launch_app', { sessionId: 's2', buildId: 7 })
+      await new Promise((r) => setTimeout(r, 2))
+      await h.call('query_ui_tree', { sessionId: 's2' })
+      await new Promise((r) => setTimeout(r, 2))
+      await h.call('tap', { sessionId: 's2', x: 90, y: 10, screenshotWidth: 100, screenshotHeight: 200 })
+      const { body } = await h.json('capture_flow', { sessionId: 's2', name: 'p' })
+      expect(String(body['yaml'])).toMatch(/width: 300/)
+    })
+
+    // CodeRabbit on #1490: the capture an opening replaces is the one current when it publishes, not when it started.
+    it('turns off observation on the device whose capture it actually replaces', async () => {
+      const h = harness()
+      await h.call('connect_device', { sessionId: 's1', capture: true })
+      let armed: (v: boolean) => void = () => {}
+      h.client.observe.mockImplementationOnce((() => new Promise<boolean>((r) => { armed = r })) as never)
+      const a = h.call('connect_device', { sessionId: 's2', capture: true })
+      await new Promise((r) => setTimeout(r, 5))
+      // B opens on s3 meanwhile, replacing s1's capture and disarming s1.
+      expect((await h.call('connect_device', { sessionId: 's3', capture: true })).isError).toBeFalsy()
+      armed(true)
+      expect((await a).isError).toBeFalsy()
+      // A replaced s3's capture, so s3 is the device turned off now, not s1 a second time.
+      expect(h.client.observe).toHaveBeenCalledWith('s3', false)
+      expect((h.client.observe.mock.calls as unknown as [string, boolean][]).filter(([sid, on]) => sid === 's1' && !on)).toHaveLength(1)
+    })
+
+    // CodeRabbit on #1490: an opening overtaken while it armed its device must not publish a recorder that says the device
+    // observes when the overtaker turned it off.
+    it('arms its device again when another opening turned it off meanwhile', async () => {
+      const h = harness()
+      await h.call('connect_device', { sessionId: 's1', capture: true })
+      let armed: (v: boolean) => void = () => {}
+      h.client.observe.mockImplementationOnce((() => new Promise<boolean>((r) => { armed = r })) as never)
+      // A opens again on s1 and waits while arming it.
+      const a = h.call('connect_device', { sessionId: 's1', capture: true })
+      await new Promise((r) => setTimeout(r, 5))
+      // B opens on s2, replacing s1's capture, and turns s1 off.
+      expect((await h.call('connect_device', { sessionId: 's2', capture: true })).isError).toBeFalsy()
+      armed(true)
+      expect((await a).isError).toBeFalsy()
+      // A's capture on s1 is current, so s1's last word is on.
+      const s1 = (h.client.observe.mock.calls as unknown as [string, boolean][]).filter(([sid]) => sid === 's1')
+      expect(s1.at(-1)).toEqual(['s1', true])
+    })
+
+    it('opens nothing, and keeps the capture already open, when installing the build after the reset fails', async () => {
+      const h = harness()
+      await h.call('connect_device', { sessionId: 's1', capture: true })
+      await h.call('tap', { sessionId: 's1', element: { id: 'login' } })
+      h.client.installApp.mockRejectedValueOnce(new Error('build not found on the relay'))
+      const res = await h.call('connect_device', OPEN)
+      expect(res.isError).toBe(true)
+      expect(res.content[0]!.text).toContain('installing build 7 failed')
+      expect(((await h.json('list_captured_steps')).body as unknown as Listed).steps).toHaveLength(1)
+    })
+
+    it('refuses a Verify, and another reset, while a reset for a capture runs', async () => {
+      const h = harness()
+      await h.call('connect_device', { sessionId: 's1', capture: true })
+      await h.call('tap', { sessionId: 's1', element: { id: 'login' } })
+      let finish: (r: { done: string[]; failed: string[] }) => void = () => {}
+      h.client.runReset.mockImplementationOnce(() => new Promise((r) => { finish = r as typeof finish }) as never)
+      const opening = h.call('connect_device', OPEN)
+      await new Promise((r) => setTimeout(r, 0))
+      expect((await h.call('capture_flow', { sessionId: 's1', name: 'x' })).content[0]!.text).toContain('being reset')
+      expect((await h.call('connect_device', OPEN)).content[0]!.text).toContain('being reset')
+      finish({ done: ['app-reinstall'], failed: [] })
+      expect((await opening).isError).toBeFalsy()
+      expect(h.client.runReset).toHaveBeenCalledTimes(1)
+    })
+  })
+
   // L6a E2E: a real agent was offered a dozen expectations per step, all but one on screen before the step.
   it('offers only expectations the step brought, by their own numbers, and counts the rest', async () => {
     const h = harness()
@@ -173,7 +493,8 @@ describe('MCP Flow Capture', () => {
     const h = harness()
     await h.call('connect_device', { sessionId: 's1', capture: true })
     await h.call('connect_device', { sessionId: 's2', capture: true })
-    expect(h.client.observe.mock.calls).toEqual([['s1', true], ['s1', false], ['s2', true]])
+    // s1 is turned off once the capture on s2 is published, so a refused opening would have left s1's capture armed.
+    expect(h.client.observe.mock.calls).toEqual([['s1', true], ['s2', true], ['s1', false]])
     // Opened again on the same device, it stays armed.
     await h.call('connect_device', { sessionId: 's2', capture: true })
     expect(h.client.observe.mock.calls.at(-1)).toEqual(['s2', true])
@@ -283,8 +604,9 @@ describe('MCP Flow Capture', () => {
     expect(body['notes']).not.toContainEqual(expect.stringContaining('Kept the selectors'))
   })
 
-  // A tap by `text` is the name Manual's capture gives, so Verify renames nothing and replays once.
-  it('replays once when the agent tapped by text, the name a person\'s capture gives', async () => {
+  // A tap by `text` is the name Manual's capture gives, so Verify renames nothing: its second replay only looks at each
+  // touch again, as every Verify's does.
+  it('renames nothing when the agent tapped by text, the name a person\'s capture gives', async () => {
     const h = harness()
     await h.call('connect_device', { sessionId: 's1', capture: true })
     await h.call('launch_app', { sessionId: 's1', buildId: 7 })
@@ -294,8 +616,116 @@ describe('MCP Flow Capture', () => {
     const { body } = await h.json('capture_flow', { sessionId: 's1', name: 'l' })
     expect(body['verified']).toBe(true)
     expect(String(body['yaml'])).toMatch(/- tapOn: Log in\n/)
-    expect(h.client.runReset).toHaveBeenCalledTimes(1)
+    expect(h.client.runReset).toHaveBeenCalledTimes(2)
     expect(h.client.activity.mock.calls.map((c) => c[1])).not.toContain('Verify: reset the device, to replay the names')
+    expect(h.client.activity.mock.calls.map((c) => c[1])).toContain('Verify: reset the device, to look at each touch again')
+  })
+
+  // Manual and MCP Flow Capture write the same checks for the same actions (2026-12-19): each touch's `expect` is what two
+  // replays from a reset agree it did. The app: Log in leads to Welcome, with a presence count that differs between runs,
+  // and a toast only the first replay shows.
+  describe('the checks Verify writes beside each touch', () => {
+    const PRESENCE = (n: number): UIElement => ({ role: 'text', label: `${n} online`, identifier: 'presence', enabled: true, frame: { x: 0.1, y: 0.1, width: 0.3, height: 0.05 } })
+    const TOAST: UIElement = { role: 'text', label: 'Saved', enabled: true, frame: { x: 0.1, y: 0.5, width: 0.8, height: 0.05 } }
+    const app = (h: ReturnType<typeof harness>) => {
+      let replay = 0
+      const tap = h.client.tap.getMockImplementation()!
+      h.client.tap.mockImplementation(async (s: string) => {
+        await tap(s)
+        h.show(replay === 1 ? [WELCOME, FORMS, PRESENCE(3), TOAST] : [WELCOME, FORMS, PRESENCE(5)])
+      })
+      h.client.runReset.mockImplementation(async () => { replay++; h.show([LOGIN, FORMS]); return { done: ['app-reinstall'], failed: [] } })
+      return { replays: () => replay }
+    }
+    const agreed = (yaml: string) => {
+      expect(yaml).toContain('expect:')
+      expect(yaml).toContain('Welcome back')
+      // Gone after the tap, in both replays.
+      expect(yaml).toMatch(/gone:[\s\S]*Log in/)
+      // Seen by one replay only, or differently by each: not written.
+      expect(yaml).not.toContain('online')
+      expect(yaml).not.toContain('Saved')
+      expect(yaml).not.toContain('Warning: no expectation')
+    }
+
+    it('writes what both replays saw a tap do, and nothing either saw alone', async () => {
+      const h = harness()
+      const a = app(h)
+      await h.call('connect_device', { sessionId: 's1', capture: true })
+      await h.call('launch_app', { sessionId: 's1', buildId: 7 })
+      await h.call('tap', { sessionId: 's1', element: { text: 'Log in' } })
+      const { body } = await h.json('capture_flow', { sessionId: 's1', name: 'l' })
+      expect(body).toMatchObject({ verified: true, attempt: 1 })
+      expect(a.replays()).toBe(2)
+      agreed(String(body['yaml']))
+      expect(body['notes']).not.toContain('Warning: no expectation — the flow checks only that each step could be done')
+      // The YAML watchers are given is the one the agent gets.
+      const ends = h.client.capturePhase.mock.calls.map((c) => c[1] as { kind: string; yaml?: string }).filter((p) => p.kind === 'verify-end')
+      expect(ends.at(-1)!.yaml).toBe(body['yaml'])
+    })
+
+    // The second replay runs the flow with Manual's names, whose steps are new objects: paired by position, not identity.
+    it('writes them on a flow its names were replayed with', async () => {
+      const h = harness()
+      app(h)
+      await h.call('connect_device', { sessionId: 's1', capture: true })
+      await h.call('launch_app', { sessionId: 's1', buildId: 7 })
+      await h.call('tap', { sessionId: 's1', element: { id: 'login' } })
+      const { body } = await h.json('capture_flow', { sessionId: 's1', name: 'l' })
+      expect(body['verified']).toBe(true)
+      expect(String(body['yaml'])).toMatch(/- tapOn: Log in\n/)
+      expect(h.client.activity.mock.calls.map((c) => c[1])).toContain('Verify: reset the device, to replay the names')
+      agreed(String(body['yaml']))
+    })
+
+    // Log in, then Forms, which the second replay refuses, then Next, which brings "All done". Log in was watched by both
+    // replays and gets what they agree on; Next only by the first, whose look stands.
+    it('keeps the first replay\'s look from the step the second failed at, and says so without blaming the names', async () => {
+      const h = harness()
+      const NEXT: UIElement = { role: 'button', label: 'Next', identifier: 'next', enabled: true, frame: { x: 0.1, y: 0.6, width: 0.3, height: 0.05 } }
+      const DONE: UIElement = { role: 'text', label: 'All done', enabled: true, frame: { x: 0.1, y: 0.2, width: 0.8, height: 0.05 } }
+      let replay = 0
+      let taps = 0
+      const tap = h.client.tap.getMockImplementation()!
+      h.client.tap.mockImplementation(async (s: string) => {
+        taps++
+        if (replay === 2 && taps === 2) throw new Error('Input failed (malformed)')
+        await tap(s)
+        h.show(taps === 1 ? (replay === 1 ? [WELCOME, FORMS, TOAST] : [WELCOME, FORMS]) : taps === 2 ? [WELCOME, FORMS, NEXT] : [DONE, FORMS])
+      })
+      h.client.runReset.mockImplementation(async () => { replay++; taps = 0; h.show([LOGIN, FORMS]); return { done: ['app-reinstall'], failed: [] } })
+      await h.call('connect_device', { sessionId: 's1', capture: true })
+      await h.call('launch_app', { sessionId: 's1', buildId: 7 })
+      await h.call('tap', { sessionId: 's1', element: { text: 'Log in' } })
+      await h.call('tap', { sessionId: 's1', element: { text: 'Forms' } })
+      await h.call('tap', { sessionId: 's1', element: { text: 'Next' } })
+      const { body } = await h.json('capture_flow', { sessionId: 's1', name: 'l' })
+      expect(body).toMatchObject({ verified: true, attempt: 1 })
+      const yaml = String(body['yaml'])
+      // The tap both replays watched: only what they agree on.
+      expect(yaml).toContain('Welcome back')
+      expect(yaml).not.toContain('Saved')
+      // The tap after the failure: what the first replay alone saw.
+      expect(yaml).toMatch(/- tapOn: Next\n\s+expect:[\s\S]*All done/)
+      expect(body['notes']).toContainEqual('From step 4 on, each touch\'s checks are from the first replay alone: the second replay from a reset failed there')
+      expect(body['notes']).not.toContainEqual(expect.stringContaining('Kept the selectors'))
+      expect(h.client.capturePhase.mock.calls.filter((c) => (c[1] as { kind: string }).kind === 'verify-end')).toHaveLength(1)
+    })
+
+    it('keeps what a run_flow step expects, and adds nothing to it', async () => {
+      const h = harness()
+      app(h)
+      await h.call('connect_device', { sessionId: 's1', capture: true })
+      await h.call('launch_app', { sessionId: 's1', buildId: 7 })
+      const flow = 'name: t\nsteps:\n  - tapOn: "Log in"\n    expect:\n      appear: [{ text: Welcome back }]\n'
+      expect((await h.json('run_flow', { sessionId: 's1', flow })).body['status']).toBe('passed')
+      const { body } = await h.json('capture_flow', { sessionId: 's1', name: 'l' })
+      expect(body['verified']).toBe(true)
+      const yaml = String(body['yaml'])
+      expect(yaml).toContain('Welcome back')
+      expect(yaml).not.toContain('gone:')
+      expect(yaml).not.toContain('online')
+    })
   })
 
   it('keeps the selectors the agent tapped with when the replay of the names fails, and says so', async () => {
@@ -311,6 +741,8 @@ describe('MCP Flow Capture', () => {
     expect(String(body['yaml'])).toContain('id: login')
     expect(body['notes']).toContainEqual(expect.stringContaining('Kept the selectors you tapped with'))
     expect(body['notes']).toContainEqual(expect.stringContaining('at step 3'))
+    // And where the touches' checks rest on the first replay alone.
+    expect(body['notes']).toContainEqual('From step 3 on, each touch\'s checks are from the first replay alone: the second replay from a reset failed there')
     // Not the agent's to fix: nothing is noted as failed before.
     const { body: list } = await h.json('list_captured_steps')
     expect(JSON.stringify(list['notes'] ?? [])).not.toContain('Failed in an earlier Verify')
@@ -362,7 +794,6 @@ describe('MCP Flow Capture', () => {
     expect(h.client.clearState).toHaveBeenCalledTimes(4)
   })
 
-  // Two Verifies, the passing one with a replay of its names: each replay waits out a launch's settle (about 1 s).
   it('says which of the agent\'s steps a failed Verify stopped on, and notes it when that step is left out', async () => {
     const h = harness()
     await h.call('connect_device', { sessionId: 's1', capture: true })
@@ -378,7 +809,7 @@ describe('MCP Flow Capture', () => {
     const { body: passed } = await h.json('capture_flow', { sessionId: 's1', name: 'l', drop: [3] })
     expect(passed).toMatchObject({ verified: true, attempt: 2 })
     expect(passed['yaml']).toContain('dropped-after-verify-failure): #3')
-  }, 15_000)
+  })
 
   // #1400: a Verify names each step to the session's watchers as run_flow does, so the replay is not read as the agent
   // doing everything again.
@@ -470,8 +901,6 @@ describe('MCP Flow Capture', () => {
       expect(h.client.capturePhase.mock.invocationCallOrder[0]).toBeLessThan(h.client.runReset.mock.invocationCallOrder[0]!)
     })
 
-    // Three Verifies, the passing one with a replay of its names: each replay waits out a launch's settle (about 1 s),
-    // which ran this past vitest's 5 s on CI's Node 26.
     it('says nothing of a Verify refused before its reset, and closes one whose reset failed', async () => {
       const h = harness()
       await h.call('connect_device', { sessionId: 's1', capture: true })
@@ -489,7 +918,7 @@ describe('MCP Flow Capture', () => {
       h.client.capturePhase.mockClear()
       await h.json('capture_flow', { sessionId: 's1', name: 'l' })
       expect(phases(h)[0]).toEqual(['s1', { kind: 'verify-start', attempt: 1, name: 'l' }])
-    }, 15_000)
+    })
 
     it('names the failed step by its watch label, never what was typed into it', async () => {
       const h = harness()
@@ -828,6 +1257,48 @@ describe('connect_device and the device\'s screen', () => {
     expect(body['watchNote']).toBeUndefined()
   })
 
+  // A boot sent while a reset for a capture runs on the device would abandon the reset (review of the reset-open).
+  it('boots no device a reset for a capture is running on, and boots it once the reset has answered', async () => {
+    const h = harness()
+    let finish: (r: { done: string[]; failed: string[] }) => void = () => {}
+    h.client.runReset.mockImplementationOnce(() => new Promise((r) => { finish = r as typeof finish }) as never)
+    const opening = h.call('connect_device', { sessionId: 's1', capture: true, reset: true, buildId: 7 })
+    await new Promise((r) => setTimeout(r, 0))
+    joined(h, false)
+    h.client.listDevices.mockResolvedValue(listed('booted') as never)
+    await h.call('connect_device', { sessionId: 's1' })
+    expect((await h.call('connect_device', { sessionId: 's1', capture: true })).isError).toBe(true)
+    expect(h.client.bootDevice).not.toHaveBeenCalled()
+    finish({ done: ['app-reinstall'], failed: [] })
+    expect((await opening).isError).toBeFalsy()
+    // The same join boots once nothing is resetting and no capture holds it: the refusal above is the reset's, not a
+    // device that never boots.
+    await h.call('connect_device', { sessionId: 's1', capture: false })
+    await h.call('connect_device', { sessionId: 's1' })
+    expect(h.client.bootDevice).toHaveBeenCalledWith('s1', 'dev-1')
+  })
+
+  // A reset sent under a boot is abandoned. The join that asks for the reset may not wait on the boot itself: here it is
+  // told the screen streams, and an earlier join's boot is still running.
+  it('resets for a capture only once a boot an earlier join started has answered', async () => {
+    const h = harness()
+    let booted: () => void = () => {}
+    h.client.bootDevice.mockImplementationOnce(() => new Promise<void>((r) => { booted = r }))
+    joined(h, false)
+    h.client.listDevices.mockResolvedValue(listed('booted') as never)
+    const first = h.call('connect_device', { sessionId: 's1' })
+    await new Promise((r) => setTimeout(r, 0))
+    expect(h.client.bootDevice).toHaveBeenCalledTimes(1)
+    joined(h, true)
+    const opening = h.call('connect_device', { sessionId: 's1', capture: true, reset: true, buildId: 7 })
+    await new Promise((r) => setTimeout(r, 5))
+    expect(h.client.runReset).not.toHaveBeenCalled()
+    booted()
+    expect((await opening).isError).toBeFalsy()
+    expect(h.client.runReset).toHaveBeenCalledTimes(1)
+    await first
+  })
+
   it('leaves a streaming device, an off one and an older relay\'s alone', async () => {
     for (const [streaming, status] of [[true, 'booted'], [false, 'shutdown'], [undefined, 'booted']] as const) {
       const h = harness()
@@ -1063,5 +1534,116 @@ describe('connect_device and the device\'s screen', () => {
     h.client.listDevices.mockResolvedValue([{ platform: 'ios', devices: [] }] as never)
     expect((await h.json('connect_device', { sessionId: 's1' })).body['watchNote']).toMatch(/agent is not connected/)
     expect(h.client.bootDevice).not.toHaveBeenCalled()
+  })
+})
+
+// #1496: a client that asked for progress (`progressToken`) hears the call is alive, and the steps of a replay.
+describe('progress notifications', () => {
+  type Sent = { method: string; params: { progressToken: string | number; progress: number; message?: string } }
+  const progressClient = (token: string | number | null = 'p1') => {
+    const sent: Sent[] = []
+    return { sent, extra: { ...(token !== null ? { _meta: { progressToken: token } } : {}), sendNotification: vi.fn(async (n: Sent) => { sent.push(n) }) } }
+  }
+  const manualHeartbeat = () => {
+    const ticks: Array<() => void> = []
+    let stopped = 0
+    return { ticks, stopped: () => stopped, heartbeat: (tick: () => void) => { ticks.push(tick); return () => { stopped++ } } }
+  }
+
+  it('beats while a call runs, then names each step of a run_flow, and stops when the call returns', async () => {
+    const beat = manualHeartbeat()
+    const h = harness({ progressHeartbeat: beat.heartbeat })
+    let installed!: () => void
+    h.client.installApp.mockImplementation(() => new Promise<void>((r) => { installed = r }))
+    await h.call('connect_device', { sessionId: 's1' })
+    const p = progressClient()
+    const running = h.call('run_flow', { sessionId: 's1', buildId: 7, flow: 'steps:\n  - launchApp\n  - tapOn: { id: login }\n' }, p.extra)
+    await vi.waitFor(() => expect(beat.ticks).toHaveLength(1))
+    beat.ticks[0]!()
+    beat.ticks[0]!()
+    await vi.waitFor(() => expect(h.client.installApp).toHaveBeenCalled())
+    installed()
+    const res = await running
+    expect(res.isError).toBeFalsy()
+    expect(p.sent.map((n) => [n.method, n.params.progressToken, n.params.progress, n.params.message])).toEqual([
+      ['notifications/progress', 'p1', 1, undefined],
+      ['notifications/progress', 'p1', 2, undefined],
+      ['notifications/progress', 'p1', 3, 'step 1: launchApp'],
+      ['notifications/progress', 'p1', 4, 'step 2: tapOn(id="login")'],
+    ])
+    expect(p.sent.every((n) => !('total' in n.params))).toBe(true)
+    expect(beat.stopped()).toBe(1)
+    // A beat after the last step repeats the line it is on, so a client showing the message does not go blank.
+    beat.ticks[0]!()
+    expect(p.sent.at(-1)!.params).toEqual({ progressToken: 'p1', progress: 5, message: 'step 2: tapOn(id="login")' })
+  })
+
+  // CodeRabbit, #1508: the reconnect's handshake can take its whole 10 s, and a beat started after it would come 20 s in.
+  it('beats while the socket reconnects, before the tool runs, and stops when a released session ends the call', async () => {
+    const beat = manualHeartbeat()
+    const h = harness({ progressHeartbeat: beat.heartbeat })
+    let reconnected!: () => void
+    h.client.reconnectIfClosed.mockImplementation(() => new Promise<void>((r) => { reconnected = r }))
+    h.client.releasedByReconnect.mockImplementation(() => 'the relay released it')
+    const p = progressClient()
+    const running = h.call('tap', { sessionId: 's1', element: { id: 'login' } }, p.extra)
+    await vi.waitFor(() => expect(beat.ticks).toHaveLength(1))
+    beat.ticks[0]!()
+    expect(p.sent).toHaveLength(1)
+    reconnected()
+    const res = await running
+    expect(res.isError).toBe(true)
+    expect(beat.stopped()).toBe(1)
+  })
+
+  it('sends nothing, and starts no heartbeat, for a client that did not ask', async () => {
+    const beat = manualHeartbeat()
+    const h = harness({ progressHeartbeat: beat.heartbeat })
+    await h.call('connect_device', { sessionId: 's1' })
+    const p = progressClient(null)
+    const res = await h.call('run_flow', { sessionId: 's1', flow: 'steps:\n  - tapOn: { id: login }\n' }, p.extra)
+    expect(res.isError).toBeFalsy()
+    expect(beat.ticks).toHaveLength(0)
+    expect(p.extra.sendNotification).not.toHaveBeenCalled()
+  })
+
+  it('stops the heartbeat when the tool throws, and a client that went away does not fail the call', async () => {
+    const beat = manualHeartbeat()
+    const h = harness({ progressHeartbeat: beat.heartbeat })
+    await h.call('connect_device', { sessionId: 's1' })
+    // A plain function, not vi.fn: a spy settles the promise it returns, which would hide an unhandled rejection.
+    let tried = 0
+    const extra = { _meta: { progressToken: 7 }, sendNotification: () => { tried++; return Promise.reject(new Error('transport closed')) } }
+    // Every tool turns its own failures into a result, so a handler that rejects is reached only by input it cannot
+    // even destructure: what an unexpected throw inside any tool looks like to the wrapper.
+    await expect(h.call('run_flow', null as never, extra)).rejects.toThrow()
+    expect(beat.stopped()).toBe(1)
+    beat.ticks[0]!()
+    await new Promise((r) => setTimeout(r, 0))
+    expect(tried).toBe(1)
+  })
+
+  it('names which replay of a Verify each step is in, without what is typed', async () => {
+    const h = harness({ progressHeartbeat: () => () => {} })
+    await h.call('connect_device', { sessionId: 's1', capture: true })
+    await h.call('launch_app', { sessionId: 's1', buildId: 7 })
+    await h.call('tap', { sessionId: 's1', element: { id: 'login' } })
+    h.show([LOGIN, field({ identifier: 'email', secure: false })])
+    await h.call('type_text', { sessionId: 's1', text: 'qa@example.com' })
+    const p = progressClient()
+    const res = await h.call('capture_flow', { sessionId: 's1', name: 'l' }, p.extra)
+    expect(JSON.parse(res.content[0]!.text!)['verified']).toBe(true)
+    expect(p.sent.map((n) => n.params.message)).toEqual([
+      'Verify replay 1, step 1: clearState',
+      'Verify replay 1, step 2: launchApp',
+      'Verify replay 1, step 3: tapOn(id="login")',
+      'Verify replay 1, step 4: inputText (14 chars)',
+      'Verify replay 2, step 1: clearState',
+      'Verify replay 2, step 2: launchApp',
+      'Verify replay 2, step 3: tapOn("Log in")',
+      'Verify replay 2, step 4: inputText (14 chars)',
+    ])
+    expect(p.sent.map((n) => n.params.progress)).toEqual([1, 2, 3, 4, 5, 6, 7, 8])
+    expect(JSON.stringify(p.sent)).not.toContain('qa@example.com')
   })
 })

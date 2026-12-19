@@ -115,7 +115,7 @@ To replace a token, write the new one to the file. You do not need to register a
 ::: details Without a token, on the relay host
 <a id="without-a-token"></a>
 
-On the relay host itself, an MCP server connected straight to the relay's own port can connect to devices and send input without a token, but it cannot read the screen. These tools need one: `screenshot`, `query_ui_tree`, `tap` with `element`, `run_flow` steps that find an element, `capture_flow`, `list_builds`, `list_runs` and `get_run`. While a capture is open, `type_text` reads the screen to check whether the field is a secure text field. Without a token it cannot check, so the captured flow keeps the text it types only as a [secret](/ai-agents/agent-flow-capture#secrets), by name. So the [typical workflow](#typical-workflow) needs a token there too.
+On the relay host itself, an MCP server connected straight to the relay's own port can connect to devices and send input without a token, but it cannot read the screen. These tools need one: `screenshot`, `query_ui_tree`, `tap` with `element`, `run_flow` steps that find an element or check a field's value (`assertField`), `capture_flow`, `list_builds`, `list_runs` and `get_run`. While a capture is open, `type_text` reads the screen to check whether the field is a secure text field. Without a token it cannot check, so the captured flow keeps the text it types only as a [secret](/ai-agents/agent-flow-capture#secrets), by name. So the [typical workflow](#typical-workflow) needs a token there too.
 
 Anywhere else, including through a tunnel or from a container, even when the address is `localhost`, the relay refuses a connection without a token. When that refusal arrives on the MCP server's first request, the MCP server exits. Its error says which relay refused, where the token came from, and how to fix it.
 :::
@@ -164,7 +164,7 @@ While the AI agent is connected, a teammate who opens the QA Session's device li
 A request as short as "test the login screen" is enough, because the MCP server gives the AI agent guidance on what to cover: inputs, screen states, navigation and the app's lifecycle. The guidance comes in two pieces:
 
 - **Server instructions**, which the MCP server sends once when the AI agent connects: the order of the tools, reading the screen with `query_ui_tree` rather than screenshots, releasing the device when done, and what a refused boot or an unconfirmed input means.
-- **`get_testing_guide`**, a tool that the server instructions tell the AI agent to call before it tests: which cases to cover, what these tools cannot test, how to check a finding before calling it a bug, how to save a verified test as a flow, and the report format.
+- **`get_testing_guide`**, a tool that the server instructions tell the AI agent to call before it tests: which cases to cover, what these tools cannot test, how to check a finding before calling it a bug, how to save a verified test as a flow, and the report format. With `topic: "migration"`, it returns how to move tests written for another tool into flows instead.
 
 ::: details Which clients receive the server instructions
 Claude Code and VS Code add the server instructions to the AI agent's context, and Gemini CLI does in trusted folders. Codex reads only their first 512 characters. For clients that take none of them, `connect_device`'s description repeats the two rules that matter most: call `get_testing_guide` before testing, and call `disconnect_device` when done.
@@ -250,7 +250,7 @@ A `list_devices` response can also carry values set in the dashboard: `displayNa
 |------|-------------|
 | `list_builds` | List the apps and builds on the relay (where the `buildId` for `install_app` and `launch_app` comes from) |
 | `install_app` | Install a build. Waits up to 2 minutes |
-| `launch_app` | Launch an installed app. Waits up to 30 seconds. Returning does not mean the first screen is up (iOS: the process started; Android: a first frame, which can be a splash), so the AI agent should read the tree next. `arguments` and `env` (iOS only) pass [launch arguments](/automation/flows#launch-arguments). The result's `applied` names the keys the app received, [launch defaults](/reference/configuration#launch-defaults) included |
+| `launch_app` | Launch an installed app. Waits up to 30 seconds for the launch, then up to 20 seconds for the app's screen to be readable and hold still, as a flow's `launchApp` step does. It returns either way, and the screen it waited for can be a splash, so the AI agent should read the tree next to see which screen is open. `arguments` and `env` (iOS only) pass [launch arguments](/automation/flows#launch-arguments). The result's `applied` names the keys the app received, [launch defaults](/reference/configuration#launch-defaults) included |
 
 ### Flows and runs {#tools-flows}
 
@@ -261,7 +261,7 @@ A `list_devices` response can also carry values set in the dashboard: `displayNa
 | `capture_flow` | Build a flow from the steps and expectations the AI agent chooses, reset the device the same way as `tapflow flow run`, and replay the flow. Returns the YAML only if the replay passes. With a tapflow agent too old for the full reset, the result's `resetNote` says what was reset instead ([AI Agent Flow Capture](/ai-agents/agent-flow-capture)) |
 | `list_runs` | List the run records `tapflow flow run` left on the relay, newest first, 10 at a time by default (filter by status, build, flow name, CI or local) |
 | `get_run` | Read one run record: each failed flow's steps (a passed flow's step count), failure message and file path, and screenshots of up to 4 failed flows |
-| `get_testing_guide` | How to test a mobile feature with these tools: cases to cover, what cannot be tested here, how to avoid false bugs, how to save a verified flow, and the report format |
+| `get_testing_guide` | How to test a mobile feature with these tools: cases to cover, what cannot be tested here, how to avoid false bugs, how to save a verified flow, and the report format. With `topic: "migration"`, how to move tests written for another tool into flows instead |
 
 ## Related {#related}
 

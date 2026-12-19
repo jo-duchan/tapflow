@@ -3,7 +3,7 @@ import type {
   BootRefusalReason, BrowserToRelay, CaptureObservation, ChromePayload, DeviceSummary, RunResetReport, PosturesPayload, InputErrorReason, LaunchApplied, LaunchOptions, ReachResult, ReachTarget, SessionTerminatedReason, UIElement,
   CapturePhase,
 } from '@tapflowio/protocol'
-import { AdmissionRefusedError, DeviceLacksError, EnvironmentStepError, TransientQueryError, markEnvironmentFailure, authHeader, fetchWithToken, fixedToken, lookupBuild, reachRequest, readReachResults, tokenRefusal, keyModifierBits, holdStill, MAX_HOLD_MS, type BuildLookup, type KeyModifier, type TokenSource } from '@tapflowio/flow-runner'
+import { AdmissionRefusedError, DeviceLacksError, EnvironmentStepError, TransientQueryError, formatError, markEnvironmentFailure, authHeader, fetchWithToken, fixedToken, lookupBuild, reachRequest, readReachResults, readFieldBody, type FieldRead, tokenRefusal, keyModifierBits, holdStill, MAX_HOLD_MS, type BuildLookup, type KeyModifier, type TokenSource } from '@tapflowio/flow-runner'
 
 // Protocol owns the wire shape; this file used to declare an identical copy under a name the
 // relay uses for a *different* shape. Kept exported as `DeviceInfo` because that is this
@@ -557,7 +557,7 @@ export class TapflowClient {
       try {
         await this.connect()
       } catch (e) {
-        this.reconnectFailure = (e as Error).message || (e as { code?: string }).code || String(e)
+        this.reconnectFailure = formatError(e)
         throw e
       }
       for (const id of this.held) this.released.set(id, how)
@@ -614,7 +614,9 @@ export class TapflowClient {
         this.reconnectFailure = null
         resolve()
       })
-      ws.once('error', reject)
+      ws.once('error', (e) => {
+        reject(e instanceof Error && e.message.trim().length > 0 ? e : new Error(formatError(e), { cause: e }))
+      })
       ws.on('message', (data, isBinary) => {
         if (isBinary) return
         try {
@@ -1639,10 +1641,12 @@ export class TapflowClient {
       res = await fetchWithToken(this.tokens, url.toString(), { ...(signal ? { signal } : {}) })
     } catch (e) {
       if (signal?.aborted) throw e
-      const cause = e instanceof Error && e.cause instanceof Error ? e.cause : e
-      // Node can aggregate failed addresses into an error with no message but a useful code.
-      const code = cause instanceof Error && 'code' in cause && typeof cause.code === 'string' ? cause.code : undefined
-      const detail = cause instanceof Error ? cause.message || code || String(e) : String(cause)
+      const cause = e instanceof Error && e.cause instanceof Error ? e.cause : undefined
+      const causeDetail = cause ? formatError(cause) : undefined
+      // `formatError` falls back to `err.name` (e.g. `Error`) or `Unknown error` when an error carries no detail;
+      // in that case fall back to the outer fetch error instead of hiding it behind a bare cause name.
+      const hasCauseDetail = cause !== undefined && causeDetail !== undefined && causeDetail !== cause.name && causeDetail !== 'Unknown error'
+      const detail = hasCauseDetail ? causeDetail : formatError(e)
       const closeDetail = this.closeDetail()
       const session = this.lifecycle.get(sessionId)
       const held = this.held.has(sessionId)
@@ -1702,6 +1706,48 @@ export class TapflowClient {
       throw new TransientQueryError(cause.message, { cause })
     }
     return readReachResults(await res.json().catch(() => null), targets.length)
+  }
+
+  /**
+   * The focused field, for `run_flow`'s `assertField` (#1486). Failures are classed as `reach`'s are; a relay that
+   * predates the route answers `relay-predates` — its 404 is not `Session not found`, or, older still, it answers the
+   * dashboard's page, which is not JSON.
+   */
+  async readField(sessionId: string, signal?: AbortSignal): Promise<FieldRead> {
+    const httpBase = this.relayUrl.replace(/^wss?/, (p) => (p === 'wss' ? 'https' : 'http'))
+    const ended = () => { const s = this.lifecycle.get(sessionId); return !!(s?.terminated || s?.needsReboot) }
+    let res: Response
+    try {
+      res = await fetchWithToken(this.tokens, new URL(`/api/v1/sessions/${sessionId}/field`, httpBase).toString(), signal ? { signal } : {})
+    } catch (e) {
+      const cause = this.failed(sessionId, `field query failed: ${(e as Error).message}`)
+      if (ended()) throw new EnvironmentStepError(`field query failed: ${cause.message}`, { cause })
+      throw new TransientQueryError(cause.message, { cause })
+    }
+    // The body is read before the status is judged: a 200 or a 404 cut off (the read's deadline, a dropped connection) is
+    // a fetch that failed, never an old relay, whose 404 or page is told apart only once it has arrived whole. Any other
+    // status keeps its meaning without the body (a 403 stays a refusal).
+    let text = ''
+    try {
+      text = await res.text()
+    } catch (e) {
+      if (res.ok || res.status === 404) {
+        const cause = this.failed(sessionId, `field query failed: ${(e as Error).message}`)
+        if (ended()) throw new EnvironmentStepError(`field query failed: ${cause.message}`, { cause })
+        throw new TransientQueryError(cause.message, { cause })
+      }
+    }
+    if (!res.ok) {
+      let error: unknown
+      try { error = (JSON.parse(text) as { error?: unknown } | null)?.error } catch { /* not JSON: a proxy's page */ }
+      if (res.status === 404 && error !== 'Session not found') return { field: null, reason: 'relay-predates' }
+      const cause = this.failed(sessionId, res.status === 401 ? tokenRefusal(this.tokens) : typeof error === 'string' ? error : `field query failed: ${res.status}`)
+      if (ended() || PERMANENT_QUERY_STATUSES.has(res.status)) throw new EnvironmentStepError(`field query failed: ${cause.message}`, { cause })
+      throw new TransientQueryError(cause.message, { cause })
+    }
+    let body: unknown
+    try { body = JSON.parse(text) } catch { return { field: null, reason: 'relay-predates' } }
+    return readFieldBody(body)
   }
 
   async queryUITree(sessionId: string, signal?: AbortSignal): Promise<UIElement[]> {

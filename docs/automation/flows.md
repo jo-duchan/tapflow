@@ -419,13 +419,14 @@ The conversion aims never to let a step pass where Maestro's command would have 
 
 A command that cannot be converted is a gap in the report, with its file, line and source text. A flow with a gap gets no flow file. These are gaps:
 
+- A flow file with no config section, or with one that names neither `appId` nor `url`, subflows included. Maestro refuses to run such a file.
 - Commands with no tapflow step, such as `takeScreenshot`, `hideKeyboard`, `copyTextFrom`, `doubleTapOn` and `retry`, and scripts: `evalScript`, `runScript` and `assertTrue`.
 - `repeat` with `while`, `runFlow` with `when`, and `onFlowStart` / `onFlowComplete` hooks.
 - `optional: true`, since a tapflow step either runs or fails the flow.
 - Selector options with no counterpart: relative position (`below`, `above`, `leftOf`, `rightOf`), hierarchy (`childOf`, `containsChild`, `containsDescendants`), state (`enabled`, `checked`, `selected`, `focused`), size (`width`, `height`, `tolerance`), `traits`, `css` and `point`.
 - `index`, because Maestro counts matches by screen position and tapflow in tree order, so the same index could tap another element.
 - `assertNotVisible`, and `extendedWaitUntil` with `notVisible`. Maestro matches `text` and `id` ignoring case, and text also against hint text, so a narrower match could make these assertions pass while the element is on screen.
-- `launchApp` with `stopApp: false`, `clearKeychain` or `permissions`, for another app, or naming an app when the config section has no `appId`. `setOrientation` other than `PORTRAIT`. `scrollUntilVisible` with `visibilityPercentage` other than 100, or `centerElement: true`.
+- `launchApp` with `stopApp: false`, `clearKeychain` or `permissions`, or for another app. `setOrientation` other than `PORTRAIT`. `scrollUntilVisible` with `visibilityPercentage` other than 100, or `centerElement: true`.
 - `${...}` that is a JavaScript expression, a variable that is not set, or an `env` key with no value. A `runFlow` file path with `${...}`, which Maestro does not fill either. Typed text that mixes a variable with other text, which cannot be a secret, and one secret name standing for two different values in a flow.
 - A flow that would be over 10,000 steps once its `repeat`s are written out.
 

@@ -17,7 +17,7 @@ export function holderKindNoun(kind: AiClientKind): string {
 export function watchRefusalText(reason: WatchRefusal): string {
   switch (reason) {
     case 'session-not-found': return 'This session has ended.'
-    case 'not-watchable': return 'This device is not being driven by an AI agent, so it cannot be watched.'
+    case 'not-watchable': return 'No AI agent is driving this device yet. This page starts watching when one connects.'
     case 'not-permitted': return 'Sign in to the dashboard to watch a session.'
     case 'watchers-full': return 'This session already has as many viewers as it allows. Try again later.'
   }

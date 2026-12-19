@@ -979,6 +979,36 @@ describe('SimctlWrapper', () => {
         expect.stringMatching(/tapflow-.+\.jpg$/)
       )
     })
+
+    it('passes --display=<screenId> when a display is specified, including 0, and omits it when undefined', async () => {
+      const runner = mockRunner()
+      const wrapper = new SimctlWrapper(runner)
+
+      await wrapper.screenshot('dev-1', 'png', 1)
+      expect(runner.exec).toHaveBeenLastCalledWith(
+        'io', 'dev-1', 'screenshot', '--type', 'png', '--display=1',
+        expect.stringMatching(/tapflow-.+\.png$/),
+      )
+
+      await wrapper.screenshot('dev-1', 'jpeg', 3)
+      expect(runner.exec).toHaveBeenLastCalledWith(
+        'io', 'dev-1', 'screenshot', '--type', 'jpeg', '--display=3',
+        expect.stringMatching(/tapflow-.+\.jpg$/),
+      )
+
+      // Guard against truthiness checks (`if (display)`) dropping display 0.
+      await wrapper.screenshot('dev-1', 'png', 0)
+      expect(runner.exec).toHaveBeenLastCalledWith(
+        'io', 'dev-1', 'screenshot', '--type', 'png', '--display=0',
+        expect.stringMatching(/tapflow-.+\.png$/),
+      )
+
+      await wrapper.screenshot('dev-1', 'png', undefined)
+      expect(runner.exec).toHaveBeenLastCalledWith(
+        'io', 'dev-1', 'screenshot', '--type', 'png',
+        expect.stringMatching(/tapflow-.+\.png$/),
+      )
+    })
   })
 
   describe('isDeviceMissingError', () => {

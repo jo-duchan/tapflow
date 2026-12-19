@@ -1,5 +1,8 @@
 import { describe, it, expect, vi } from 'vitest'
 import { execFileSync } from 'child_process'
+import { mkdtempSync, rmSync, writeFileSync } from 'fs'
+import os from 'os'
+import path from 'path'
 import { PlatformError, ValidationError } from '@tapflowio/agent-core'
 import { AdbWrapper, DumpNoXmlError } from '../AdbWrapper'
 import type { AdbRunner } from '../adb'
@@ -941,6 +944,55 @@ describe('AdbWrapper', () => {
       const wrapper = new AdbWrapper(runner)
       await wrapper.inputText('emulator-5554', 'a(b)&c;d')
       expect(runner.exec).toHaveBeenCalledWith('-s', 'emulator-5554', 'shell', 'input', 'text', 'a\\(b\\)\\&c\\;d')
+    })
+
+    // #1470: mksh expands `?` even as a single argument (against `/`, where `/d` exists), `[...]` as
+    // a bracket glob, and `{a,b}` because `braceexpand` is enabled by default in mksh.
+    it.each([
+      ['?', '\\?'],
+      ['[', '\\['],
+      [']', '\\]'],
+      ['{', '\\{'],
+      ['}', '\\}'],
+      ['[a-z]', '\\[a-z\\]'],
+      ['{a,b}', '\\{a,b\\}'],
+      ['{"a":1,"b":2}', '\\{\\"a\\":1,\\"b\\":2\\}'],
+    ])('backslash-escapes glob and brace metacharacters (%s → %s)', async (input, encoded) => {
+      const runner = mockRunner()
+      const wrapper = new AdbWrapper(runner)
+      await wrapper.inputText('emulator-5554', input)
+      expect(runner.exec).toHaveBeenCalledWith('-s', 'emulator-5554', 'shell', 'input', 'text', encoded)
+    })
+
+    // What `input` receives, not what was passed: adb joins everything after `shell` with spaces and the device shell
+    // parses the line again (#1470). A POSIX sh in a directory with single-char entries (`a`, `d`, as Android's `/`
+    // holds `/d`) and `sys` stands in for the device's mksh, and `printf` stands in for `input`.
+    it('hands every printable ASCII character and glob/brace/injection string through /bin/sh intact', async () => {
+      const tmp = mkdtempSync(path.join(os.tmpdir(), 'tapflow-input-text-'))
+      try {
+        for (const name of ['a', 'd', 'sys']) writeFileSync(path.join(tmp, name), '')
+        const allAscii = Array.from({ length: 95 }, (_, i) => String.fromCharCode(0x20 + i))
+        const cases = [
+          ...allAscii,
+          'a?b', 's?s', '[a]', '[a-z]', '[!a]', '[^a]', 's[y]s',
+          '{a,b}', 'a{b,c}d', '{"a":1,"b":2}',
+          '!(a)', '!a', '$!', '${!a}', '$(id)', '`id`', '$HOME', '${HOME}',
+          '~', '~root', 'a=~', "'single'", '"double"', '\\backslash\\',
+          'a|b&c;d<e>f(g)h#i*j', '50% off', '%s', '-', '--help',
+        ]
+        for (const text of cases) {
+          const runner = mockRunner()
+          await new AdbWrapper(runner).inputText('emulator-5554', text)
+          const args = vi.mocked(runner.exec).mock.calls[0]
+          const deviceLine = args.slice(args.indexOf('shell') + 1).join(' ').replace(/^input /, "printf '%s\\n' ")
+          const argv = execFileSync('/bin/sh', ['-c', deviceLine], { cwd: tmp, encoding: 'utf8', timeout: 5_000 })
+            .split('\n')
+            .slice(0, -1)
+          expect(argv, `inputText(${JSON.stringify(text)})`).toEqual(['text', text.replace(/ /g, '%s')])
+        }
+      } finally {
+        rmSync(tmp, { recursive: true, force: true })
+      }
     })
 
     it('escapes a literal % so it is not re-expanded as %s (space)', async () => {

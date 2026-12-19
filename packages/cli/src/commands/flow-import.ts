@@ -8,6 +8,7 @@ import {
   type MaestroImport,
 } from '@tapflowio/flow-runner'
 import { BOLD, DIM, GREEN, R, RED, YELLOW } from '../lib/print.js'
+import { CODE_FORMATS, agentUsage, collectSpecUnits, runAgentUnits, sourceHash, unitFlowName, type AgentDeps, type AgentUnit } from './flow-import-agent.js'
 
 export interface FlowImportOptions {
   /** The source format. Only `maestro` today. cac hands an option given twice as a list. */
@@ -18,6 +19,20 @@ export interface FlowImportOptions {
   /** `KEY=VALUE`, repeatable. cac hands one occurrence as a string and several as an array. */
   env?: string | string[]
   overwrite?: boolean
+  /** `--agent '<command>'`: the person's own AI agent CLI, run once per unit the conversion could not finish. */
+  agent?: string | string[] | number | boolean
+  /** With `--agent`, the device and the build each unit is captured and gated on, as `flow run` reads them. */
+  device?: string | string[] | number
+  build?: string | string[] | number
+  /** With `--agent`, the relay and token the device wait and the gates use, as `flow run` takes them. */
+  relay?: string | string[] | number
+  token?: string | string[] | number
+  /** Minutes one agent run may take (default 20). */
+  agentTimeout?: string | string[] | number
+  /** At most this many units run. */
+  limit?: string | string[] | number
+  /** Runs without asking first; CI passes it. */
+  yes?: boolean
 }
 
 const FORMATS = ['maestro'] as const
@@ -27,9 +42,12 @@ export const DEFAULT_IMPORT_OUT = '.tapflow/flows'
  * whether to commit them; a committed report is the checklist for filling its gaps, reviewed in a PR.
  */
 export const IMPORT_REPORT_DIR = '.tapflow/import'
-// The first line `flowToYaml` writes above an imported flow. A file that starts with it is this command's output,
-// not a Maestro source, even when an input directory holds it (`flow import .`).
-const IMPORTED_MARK = /^# Converted from .* by `tapflow flow import /
+// The first line `flowToYaml` writes above an imported flow, or the one `--agent` writes above a flow it gated. A file
+// that starts with either is this command's output, not a Maestro source, even when an input directory holds it
+// (`flow import .`).
+const IMPORTED_MARK = /^# (?:Converted from .* by `tapflow flow import |Finished from .* by tapflow flow import --agent$)/
+/** The first line of a flow an agent finished and tapflow's own replay passed. */
+export const finishedHeader = (source: string): string => `# Finished from ${source} by tapflow flow import --agent`
 
 // 0 = every report is complete · 1 = at least one has a gap · 2 = a usage error, or the import stopped before or while
 // writing (an input missing, an output that collides or would replace a source, a failed write).
@@ -41,19 +59,29 @@ const EXIT_USAGE = 2
  * no gap: a partial flow could pass without the assertions it lost. The report names no tool, so a later source, or
  * an AI agent filling the gaps over MCP, reads the same thing.
  */
-export async function cmdFlowImport(inputs: string[], opts: FlowImportOptions, cwd = process.cwd()): Promise<number> {
+export async function cmdFlowImport(inputs: string[], opts: FlowImportOptions, cwd = process.cwd(), deps: Partial<AgentDeps> = {}): Promise<number> {
   // cac hands an option given twice over as a list, which would read as one value joined with a comma.
-  const repeated = (['from', 'out'] as const).filter((k) => Array.isArray(opts[k]))
+  const repeated = (['from', 'out', 'agent', 'device', 'build', 'relay', 'token', 'agentTimeout', 'limit'] as const).filter((k) => Array.isArray(opts[k]))
   if (repeated.length > 0) {
-    console.error(`flow import takes ${repeated.map((k) => `--${k}`).join(' and ')} once`)
+    console.error(`flow import takes ${repeated.map((k) => `--${k === 'agentTimeout' ? 'agent-timeout' : k}`).join(' and ')} once`)
     return EXIT_USAGE
   }
-  if (typeof opts.from !== 'string' || !(FORMATS as readonly string[]).includes(opts.from)) {
+  const codeFormat = typeof opts.from === 'string' && (CODE_FORMATS as readonly string[]).includes(opts.from)
+  if (codeFormat && opts.agent === undefined) {
+    console.error(`flow import --from ${String(opts.from)} has nothing to convert without an agent; pass --agent '<command>' with --device and --build`)
+    return EXIT_USAGE
+  }
+  if (!codeFormat && (typeof opts.from !== 'string' || !(FORMATS as readonly string[]).includes(opts.from))) {
     console.error(`flow import needs --from <format> (supported: ${FORMATS.join(', ')})`)
     return EXIT_USAGE
   }
+  const agent = agentUsage(opts, deps.platform ?? process.platform)
+  if (typeof agent === 'string') {
+    console.error(agent)
+    return EXIT_USAGE
+  }
   if (inputs.length === 0) {
-    console.error('flow import needs at least one Maestro flow file or directory')
+    console.error(codeFormat ? `flow import needs at least one ${String(opts.from)} test file or directory` : 'flow import needs at least one Maestro flow file or directory')
     return EXIT_USAGE
   }
 
@@ -62,6 +90,37 @@ export async function cmdFlowImport(inputs: string[], opts: FlowImportOptions, c
   const display = (p: string): string => {
     const rel = path.relative(cwd, p)
     return (rel === '' || path.isAbsolute(rel) ? p : rel).split(path.sep).join('/')
+  }
+
+  if (codeFormat && agent !== undefined) {
+    // Nothing is converted, so there is no `${KEY}` to fill in.
+    if (opts.env !== undefined) {
+      console.error('--env applies to --from maestro only')
+      return EXIT_USAGE
+    }
+    const out = resolveOut(opts, cwd)
+    if (typeof out === 'number') return out
+    let units: AgentUnit[]
+    try {
+      units = collectSpecUnits(inputs, String(opts.from), out, cwd, display)
+    } catch (e) {
+      console.error(`✗ ${(e as Error).message}`)
+      return EXIT_USAGE
+    }
+    // `--out e2e` and `--out .tapflow/flows/e2e` share their unit paths, as they share report paths for Maestro: a flow
+    // an earlier import finished under the other one is refused, before any unit is resumed or run.
+    for (const u of units) {
+      const rel = path.relative(out.outDir, u.outDir)
+      const twin = within(out.flowsDir, out.outDir) ? path.join(cwd, out.reportKey, rel) : path.join(out.flowsDir, out.reportKey, rel)
+      if (twin === u.outDir || !fs.existsSync(twin)) continue
+      const named = unitFlowName(u)
+      const taken = fs.readdirSync(twin).find((n) => named.test(n) && importedFrom(path.join(twin, n), u.source))
+      if (taken !== undefined) {
+        console.error(`✗ ${display(path.join(twin, taken))} was finished from ${u.source} with the same unit, ${u.id}; import to the same --out as before, or move it`)
+        return EXIT_USAGE
+      }
+    }
+    return runAgentUnits(units, { ...agent, cwd, overwrite: opts.overwrite === true, display }, deps)
   }
 
   let env: Record<string, string>
@@ -79,34 +138,9 @@ export async function cmdFlowImport(inputs: string[], opts: FlowImportOptions, c
     return EXIT_USAGE
   }
 
-  // An empty --out (an unset variable in a script) is not the default; cac reads it as 0.
-  if (opts.out === '' || opts.out === 0) {
-    console.error('flow import needs a directory after --out')
-    return EXIT_USAGE
-  }
-  const outDir = path.resolve(cwd, String(opts.out ?? DEFAULT_IMPORT_OUT))
-  const reportDir = path.resolve(cwd, IMPORT_REPORT_DIR)
-  const flowsDir = path.resolve(cwd, DEFAULT_IMPORT_OUT)
-  // A report sits at its flow's path under the report directory, so imports to two --out directories keep two reports:
-  // `.tapflow/flows/ios/login.yaml` is reported in `.tapflow/import/ios/login.report.json`, `e2e/login.yaml` in
-  // `.tapflow/import/e2e/login.report.json`. A flow written outside the working directory has no such path.
-  const reportKey = within(flowsDir, outDir) ? path.relative(flowsDir, outDir) : within(cwd, outDir) ? path.relative(cwd, outDir) : undefined
-  if (reportKey === undefined) {
-    console.error(`✗ --out ${String(opts.out)} is outside the working directory, where reports are kept in ${IMPORT_REPORT_DIR}; run the import from a directory that holds it`)
-    return EXIT_USAGE
-  }
-  // On the case-insensitive disks macOS and Windows default to, `.Tapflow/Import` is the report directory too.
-  if (within(fold(reportDir), fold(outDir))) {
-    console.error(`✗ --out ${String(opts.out)} is inside ${IMPORT_REPORT_DIR}, where the reports go; write the flows elsewhere`)
-    return EXIT_USAGE
-  }
-  // The same, for where a directory really is: a link inside the working directory can point out of it.
-  for (const [dir, what] of [[outDir, `--out ${String(opts.out ?? DEFAULT_IMPORT_OUT)}`], [reportDir, IMPORT_REPORT_DIR]] as const) {
-    if (!insideReally(cwd, dir)) {
-      console.error(`✗ ${what} leads outside the working directory, or nowhere, through a link; pass a directory inside it`)
-      return EXIT_USAGE
-    }
-  }
+  const out = resolveOut(opts, cwd)
+  if (typeof out === 'number') return out
+  const { outDir, reportDir, flowsDir, reportKey } = out
   // Every Maestro file the import reads, subflows included, and every one under an input directory: a subflow a
   // refused `runFlow` never opened is still a source. By identity rather than by path, since on a case-insensitive
   // disk or through a symlink two different paths name one file.
@@ -215,9 +249,14 @@ export async function cmdFlowImport(inputs: string[], opts: FlowImportOptions, c
     return EXIT_USAGE
   }
 
+  // With --agent the same command is run again to resume, so what an earlier run of it wrote for this same source is
+  // not a collision: its own report (the check above already refused anyone else's) is rewritten, and a converted
+  // flow that would be written byte for byte as it is stays as it is.
+  const resumable = (p: Planned, file: string): boolean => agent !== undefined && fs.existsSync(file) &&
+    (file === p.report || (p.yaml !== undefined && fs.readFileSync(file, 'utf-8') === p.yaml))
   // Every collision is named before anything is written: a converted flow is likely to have been edited since.
   if (!opts.overwrite) {
-    const taken = planned.flatMap((p) => [...(p.yaml !== undefined ? [p.output] : []), p.report]).filter((f) => fs.existsSync(f))
+    const taken = planned.flatMap((p) => [...(p.yaml !== undefined ? [p.output] : []), p.report].filter((f) => !resumable(p, f))).filter((f) => fs.existsSync(f))
     if (taken.length > 0) {
       console.error(`✗ ${taken.length === 1 ? 'this file exists' : 'these files exist'} from an earlier import; pass --overwrite to replace ${taken.length === 1 ? 'it' : 'them'}:`)
       for (const t of taken) console.error(`    ${display(t)}`)
@@ -231,9 +270,9 @@ export async function cmdFlowImport(inputs: string[], opts: FlowImportOptions, c
   const done: string[] = []
   try {
     for (const p of planned) {
-      write(p.report, `${JSON.stringify(p.result.report, null, 2)}\n`, !opts.overwrite)
+      write(p.report, `${JSON.stringify(p.result.report, null, 2)}\n`, !opts.overwrite && !resumable(p, p.report))
       done.push(display(p.report))
-      if (p.yaml !== undefined) {
+      if (p.yaml !== undefined && !(agent !== undefined && resumable(p, p.output))) {
         write(p.output, p.yaml, !opts.overwrite)
         done.push(display(p.output))
       }
@@ -243,8 +282,21 @@ export async function cmdFlowImport(inputs: string[], opts: FlowImportOptions, c
     return EXIT_USAGE
   }
 
-  printResults(planned, display)
-  return planned.some((p) => !p.result.report.complete) ? EXIT_INCOMPLETE : 0
+  printResults(planned, display, cwd)
+  if (agent === undefined) return planned.some((p) => !p.result.report.complete) ? EXIT_INCOMPLETE : 0
+
+  // Each entry flow with a gap is one unit for the agent, which reads its report; a complete one is done already.
+  const units: AgentUnit[] = planned.filter((p) => !p.result.report.complete).map((p) => {
+    const rel = path.relative(outDir, p.output).replace(/\.ya?ml$/i, '')
+    return {
+      id: path.join(reportKey, rel).split(path.sep).join('/'),
+      source: display(p.source),
+      report: display(p.report),
+      hash: sourceHash(p.result.report.source.files.map((f) => path.resolve(cwd, f))),
+      outDir: path.dirname(p.output),
+    }
+  })
+  return runAgentUnits(units, { ...agent, cwd, overwrite: opts.overwrite === true, display }, deps)
 }
 
 interface Planned {
@@ -255,13 +307,54 @@ interface Planned {
   yaml?: string
 }
 
+export interface ImportOut {
+  outDir: string
+  reportDir: string
+  flowsDir: string
+  /** Where under the report directory this --out's reports, and an agent's units, are kept. */
+  reportKey: string
+}
+
+/** `--out`, and the report directory beside it, checked to stay inside the working directory; an exit code if not. */
+function resolveOut(opts: FlowImportOptions, cwd: string): ImportOut | number {
+  // An empty --out (an unset variable in a script) is not the default; cac reads it as 0.
+  if (opts.out === '' || opts.out === 0) {
+    console.error('flow import needs a directory after --out')
+    return EXIT_USAGE
+  }
+  const outDir = path.resolve(cwd, String(opts.out ?? DEFAULT_IMPORT_OUT))
+  const reportDir = path.resolve(cwd, IMPORT_REPORT_DIR)
+  const flowsDir = path.resolve(cwd, DEFAULT_IMPORT_OUT)
+  // A report sits at its flow's path under the report directory, so imports to two --out directories keep two reports:
+  // `.tapflow/flows/ios/login.yaml` is reported in `.tapflow/import/ios/login.report.json`, `e2e/login.yaml` in
+  // `.tapflow/import/e2e/login.report.json`. A flow written outside the working directory has no such path.
+  const reportKey = within(flowsDir, outDir) ? path.relative(flowsDir, outDir) : within(cwd, outDir) ? path.relative(cwd, outDir) : undefined
+  if (reportKey === undefined) {
+    console.error(`✗ --out ${String(opts.out)} is outside the working directory, where reports are kept in ${IMPORT_REPORT_DIR}; run the import from a directory that holds it`)
+    return EXIT_USAGE
+  }
+  // On the case-insensitive disks macOS and Windows default to, `.Tapflow/Import` is the report directory too.
+  if (within(fold(reportDir), fold(outDir))) {
+    console.error(`✗ --out ${String(opts.out)} is inside ${IMPORT_REPORT_DIR}, where the reports go; write the flows elsewhere`)
+    return EXIT_USAGE
+  }
+  // The same, for where a directory really is: a link inside the working directory can point out of it.
+  for (const [dir, what] of [[outDir, `--out ${String(opts.out ?? DEFAULT_IMPORT_OUT)}`], [reportDir, IMPORT_REPORT_DIR]] as const) {
+    if (!insideReally(cwd, dir)) {
+      console.error(`✗ ${what} leads outside the working directory, or nowhere, through a link; pass a directory inside it`)
+      return EXIT_USAGE
+    }
+  }
+  return { outDir, reportDir, flowsDir, reportKey }
+}
+
 function write(file: string, text: string, createOnly: boolean): void {
   fs.mkdirSync(path.dirname(file), { recursive: true })
   fs.writeFileSync(file, text, { flag: createOnly ? 'wx' : 'w' })
 }
 
 /** Whether `p` is really inside `cwd`, after every link on the way to it, its own included. */
-function insideReally(cwd: string, p: string): boolean {
+export function insideReally(cwd: string, p: string): boolean {
   const r = real(p)
   return r !== undefined && within(fs.realpathSync(cwd), r)
 }
@@ -294,7 +387,7 @@ function isThere(p: string): boolean {
   }
 }
 
-function printResults(planned: Planned[], display: (p: string) => string): void {
+function printResults(planned: Planned[], display: (p: string) => string, cwd: string): void {
   for (const { source, result, output, report, yaml } of planned) {
     const r = result.report
     if (yaml !== undefined) {
@@ -302,7 +395,11 @@ function printResults(planned: Planned[], display: (p: string) => string): void 
     } else {
       console.log(`${RED}✗${R} ${display(source)} ${DIM}— has gaps, no flow written${R}`)
       // No tapflow command deletes a file a person may have edited, but an old one would keep being replayed.
-      if (fs.existsSync(output) && importedFrom(output, display(source))) {
+      // A flow `--agent` finished replayed after its gaps were filled, so it is not stale while the source is still the
+      // one it was finished from, which the unit's result file records.
+      const current = firstLine(output) === finishedHeader(display(source)) &&
+        finishedHash(report) === sourceHash(r.source.files.map((f) => path.resolve(cwd, f)))
+      if (fs.existsSync(output) && importedFrom(output, display(source)) && !current) {
         console.log(`    ${YELLOW}stale${R} ${display(output)} is from an earlier import and does not reflect this source; \`flow run\` still replays it`)
       }
     }
@@ -347,7 +444,7 @@ function fold(p: string): string {
   return process.platform === 'darwin' || process.platform === 'win32' ? p.toLowerCase() : p
 }
 
-function within(dir: string, p: string): boolean {
+export function within(dir: string, p: string): boolean {
   const rel = path.relative(dir, p)
   // `..cache` is a name inside `dir`; only `..` itself, or `../` and what follows it, leaves it.
   return rel === '' || (rel !== '..' && !rel.startsWith(`..${path.sep}`) && !path.isAbsolute(rel))
@@ -382,12 +479,23 @@ function isImported(file: string): boolean {
   return firstLine(file) !== undefined && IMPORTED_MARK.test(firstLine(file)!)
 }
 
-/** Whether `file` is what an import of `source` wrote: its first line names that source. */
-function importedFrom(file: string, source: string): boolean {
-  return firstLine(file)?.startsWith(`# Converted from ${source} by \`tapflow flow import `) ?? false
+/** The source hash an `--agent` run recorded beside the report at `report`, if it ran. */
+function finishedHash(report: string): string | undefined {
+  try {
+    const state = (JSON.parse(fs.readFileSync(report.replace(/\.report\.json$/, '.agent.json'), 'utf-8')) as { tapflow?: { sourceHash?: unknown } } | null)?.tapflow
+    return typeof state?.sourceHash === 'string' ? state.sourceHash : undefined
+  } catch {
+    return undefined
+  }
 }
 
-function firstLine(file: string): string | undefined {
+/** Whether `file` is what an import of `source` wrote: its first line names that source. */
+export function importedFrom(file: string, source: string): boolean {
+  const line = firstLine(file)
+  return line !== undefined && (line.startsWith(`# Converted from ${source} by \`tapflow flow import `) || line === finishedHeader(source))
+}
+
+export function firstLine(file: string): string | undefined {
   try {
     const fd = fs.openSync(file, 'r')
     try {
@@ -481,7 +589,7 @@ function collectFlowFiles(abs: string[], given: string[]): { files: string[]; ba
   return { files: [...new Set(files)], base: commonDir(dirs) }
 }
 
-function commonDir(dirs: string[]): string {
+export function commonDir(dirs: string[]): string {
   return dirs.reduce((acc, d) => {
     let cur = acc
     while (cur !== d && !d.startsWith(cur.endsWith(path.sep) ? cur : cur + path.sep)) {

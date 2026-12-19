@@ -2060,6 +2060,11 @@ export class AndroidAgent implements DeviceAgent, NetworkControlCapability {
     const video = new EmulatorVideo(client, {
       fps,
       ...(maxSize ? { maxWidth: maxSize, maxHeight: maxSize } : {}),
+      // Frames reach the encoder through a shared file instead of this event loop, on an emulator new enough to do
+      // that safely (`supportsMmapTransport`). The mark of an emulator that failed it is kept per AVD, not per serial:
+      // a serial is a port, and the next AVD booted on it has done nothing wrong.
+      mmap: process.env.TAPFLOW_ANDROID_MMAP !== '0',
+      mmapKey: state.deviceId,
       // The screen can change under a live session — a foldable swaps which physical display is
       // on. A change arriving while one is still resolving waits for a fresh pass rather than
       // being dropped: `EmulatorVideo` reports each one once and records it, so a skin-only
@@ -4200,7 +4205,7 @@ export class AndroidAgent implements DeviceAgent, NetworkControlCapability {
       const [plain, shifted] = PUNCTUATION[code]!
       char = shift ? shifted : plain
     }
-    return this.dispatchKey(() => this.adb.sendInput(serial, 'text', char))
+    return this.dispatchKey(() => this.adb.inputText(serial, char))
   }
 
   /** `true` pressed, `false` the device cannot hold keys together (below Android 13), `null` the press errored. */

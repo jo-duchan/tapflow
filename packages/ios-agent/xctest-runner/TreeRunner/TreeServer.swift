@@ -173,9 +173,7 @@ final class TreeServer {
             if n > 0 { query = typed; count = n }
         }
         if count < 0 { count = query.count }
-        var best: (element: XCUIElement, frame: CGRect, distance: Double)?
-        var runnerUp = Double.infinity
-        var onScreen = 0
+        var candidates: [(element: XCUIElement, frame: CGRect, distance: Double)] = []
         // A long list can repeat one label past the cap, so a match beyond it may be the one on screen: then nothing
         // below may say it is not there, only that it cannot judge.
         let inspected = min(count, 24)
@@ -183,21 +181,27 @@ final class TreeServer {
         for i in 0..<inspected {
             let element = query.element(boundBy: i)
             guard let frame = clipped(element.frame, to: window) else { continue }
-            onScreen += 1
             // Double, not CGFloat: Xcode 26.6 refused a CGFloat for the tuple's Double below and the runner failed to build.
             let d = Double(abs(frame.minX - want.minX) + abs(frame.minY - want.minY) + abs(frame.width - want.width) + abs(frame.height - want.height))
-            if let b = best, d >= b.distance { runnerUp = min(runnerUp, d); continue }
-            if let b = best { runnerUp = b.distance }
-            best = (element, frame, d)
+            candidates.append((element, frame, d))
         }
+        let onScreen = candidates.count
         if count > 0 && onScreen == 0 {
             return truncated ? ["state": "unknown", "reason": "too many matches to judge"] : ["state": "offscreen"]
         }
+        let nearest = candidates.sorted { $0.distance < $1.distance }
         // Not the element the client read: gone, moved past rounding, or two equally near. Read again, never guess.
-        guard let found = best, found.distance < 0.02, runnerUp - found.distance > 0.002 else {
+        // Except one element the app lists twice (#1499): React Native gives each text a child with the same type,
+        // label and frame, and the two tied here on every read, so every tap on the text failed. A touch on either lands
+        // in the same place, so that tie is one answer, not a guess; one hittable copy answers for both.
+        guard let first = nearest.first, first.distance < 0.02 else {
             return truncated ? ["state": "unknown", "reason": "too many matches to judge"] : ["state": "missing", "candidates": onScreen]
         }
-        guard found.element.isHittable else { return ["state": "occluded"] }
+        let tied = nearest.filter { $0.distance - first.distance <= 0.002 }
+        guard tied.allSatisfy({ Self.sameFrame($0.frame, first.frame) }) else {
+            return truncated ? ["state": "unknown", "reason": "too many matches to judge"] : ["state": "missing", "candidates": onScreen]
+        }
+        guard let found = tied.first(where: { $0.element.isHittable }) else { return ["state": "occluded"] }
         guard found.element.responds(to: NSSelectorFromString("hitPointCoordinate")),
               let hit = found.element.value(forKey: "hitPointCoordinate") as? XCUICoordinate else {
             return ["state": "unknown", "reason": "this Xcode gives no hit point"]
@@ -211,6 +215,12 @@ final class TreeServer {
             "atCentre": hypot(p.x - centre.x, p.y - centre.y) < 1.5,
             "frame": ["x": found.frame.minX, "y": found.frame.minY, "width": found.frame.width, "height": found.frame.height],
         ]
+    }
+
+    /// Two normalized frames the same to the tree's precision (`xcuiTree.ts` rounds to four places).
+    private static func sameFrame(_ a: CGRect, _ b: CGRect) -> Bool {
+        abs(a.minX - b.minX) < 0.0001 && abs(a.minY - b.minY) < 0.0001
+            && abs(a.width - b.width) < 0.0001 && abs(a.height - b.height) < 0.0001
     }
 
     /// `frame` clipped to `window` and normalized by it, as `xcuiTree.ts` does; nil when no part is on screen.
