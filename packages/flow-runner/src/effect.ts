@@ -101,7 +101,9 @@ const hasDigit = (text: string): boolean => /\d/.test(text)
  * - between the screen before the touch and after it, for count text only (e2e's rule): `41 items` becoming `42 items`
  *   is the list's data. Any other label that changed only in a number is the touch's effect (`tapped:row.2`).
  */
-function driftingShapes(before: readonly UIElement[], after: readonly UIElement[], confirm: readonly UIElement[]): Set<string> {
+function driftingShapes(
+  before: readonly UIElement[], after: readonly UIElement[], confirm: readonly UIElement[], earlier?: readonly UIElement[],
+): Set<string> {
   const drifting = new Set<string>()
   const moved = (from: readonly UIElement[], to: readonly UIElement[], only?: (label: string) => boolean) => {
     const labels = new Set(to.map((e) => e.label))
@@ -113,6 +115,7 @@ function driftingShapes(before: readonly UIElement[], after: readonly UIElement[
     }
   }
   moved(after, confirm)
+  if (earlier) moved(earlier, after)
   moved(before, after, (label) => COUNT_TEXT.some((re) => re.test(label)))
   return drifting
 }
@@ -226,15 +229,16 @@ const rank = (list: Ranked[]): EffectAnchor[] => {
 /**
  * What a touch was seen to do: the screen before it, the screen once it settled, and a read a moment later to confirm
  * (a spinner or a toast that was there at the first read is not an effect). `previous` is what earlier steps were seen
- * to bring, whose leaving is not by itself this one's doing; `touched` is the element the touch went to. `null` when
- * nothing that may be an anchor changed.
+ * to bring, whose leaving is not by itself this one's doing; `touched` is the element the touch went to; `earlier` is a
+ * settled read before `after`, when `after` is a later read taken as the settled one, so a number that moved between the
+ * two is still seen to change by itself (#1498). `null` when nothing that may be an anchor changed.
  */
 export function observeEffect(
   before: readonly UIElement[], after: readonly UIElement[], confirm: readonly UIElement[],
-  opts: { hidden?: readonly string[]; previous?: StepExpect | null; touched?: UIElement } = {},
+  opts: { hidden?: readonly string[]; previous?: StepExpect | null; touched?: UIElement; earlier?: readonly UIElement[] } = {},
 ): StepExpect | null {
   const hidden = opts.hidden ?? []
-  const drifting = driftingShapes(before, after, confirm)
+  const drifting = driftingShapes(before, after, confirm, opts.earlier)
   const previous = new Set((opts.previous?.appear ?? []).map((a) => JSON.stringify(a)))
   const fromBefore: Ranked[] = []
   const appear: Ranked[] = []
@@ -310,7 +314,7 @@ export class EffectWatch {
 
   observe(
     before: readonly UIElement[], after: readonly UIElement[], confirm: readonly UIElement[],
-    opts: { hidden?: readonly string[]; touched?: UIElement } = {},
+    opts: { hidden?: readonly string[]; touched?: UIElement; earlier?: readonly UIElement[] } = {},
   ): StepExpect | null {
     if (this.lastSeen) {
       const keys = new Set(this.brought.map((a) => JSON.stringify(a)))

@@ -2,6 +2,7 @@ import { describe, it, expect, vi } from 'vitest'
 import type { UIElement } from '@tapflowio/agent-core'
 import { runFlow, waitForStableScreen, type FlowDriver } from '../engine.js'
 import { parseFlow } from '../schema.js'
+import { agreedEffect, EffectWatch } from '../effect.js'
 import { InputRefusedError, InputUnconfirmedError, SessionEndedError } from '../sessionErrors.js'
 import { PlatformError } from '@tapflowio/agent-core/errors'
 import { DeviceLacksError, EnvironmentStepError, markEnvironmentFailure, TransientQueryError } from '../errors.js'
@@ -164,10 +165,33 @@ describe('runFlow — what a touch is expected to bring', () => {
         return [cart5]
       })
       const result = await runFlow(flow, driver, OPTS)
-      expect(driver.calls.some(([c]) => c === 'tap')).toBe(true)
+      expect(driver.calls.some(([c]) => c === 'tap')).toBe(false)
       expect(result.steps[0]).toMatchObject({ status: 'failed' })
-      expect(result.steps[0]!.message).toMatch(/the screen before it could not be read, so a check that ignores numbers/)
+      expect(result.steps[0]!.message).toMatch(/the screen before this touch could not be read within .*: it was not sent/)
       expect(result.steps[0]).not.toHaveProperty('anchorFailure')
+    })
+
+    // #1500: a point touch whose read before only timed out passed a check the screen already met, which says nothing
+    // about the touch. It is refused before it is sent.
+    it.each([
+      ['tapOn', {}],
+      ['longPressOn', {}],
+      ['tapOn', { observeEffects: true }],
+      ['longPressOn', { observeEffects: true }],
+    ])('fails a point %s\'s expect as the environment\'s when the screen before it could not be read (%o)', async (key, opts) => {
+      const flow = flowOf(`steps:\n  - ${key}: [0.2, 0.5]\n    expect:\n      appear: [{ text: Saved }]\n`)
+      const driver = fakeDriver([[saved]])
+      driver.queryUITree = vi.fn(async () => {
+        if (!driver.calls.some(([c]) => c === 'tap' || c === 'longPress')) throw new TransientQueryError('tree unavailable')
+        return [saved]
+      })
+      const result = await runFlow(flow, driver, { ...OPTS, ...opts })
+      expect(driver.calls.some(([c]) => c === 'tap' || c === 'longPress')).toBe(false)
+      expect(result.steps[0]).toMatchObject({ status: 'failed' })
+      expect(result.failureKind).toBe('environment')
+      expect(result.steps[0]!.message).toMatch(/the screen before this touch could not be read within .*: it was not sent/)
+      expect(result.steps[0]).not.toHaveProperty('anchorFailure')
+      expect(result.steps[0]).not.toHaveProperty('effect')
     })
 
     it('is absent on a step that passed, and on a failure that is not an anchor\'s', async () => {
@@ -308,6 +332,96 @@ describe('runFlow — what a touch is expected to bring', () => {
     const result = await runFlow(flowOf('steps:\n  - tapOn: "Save"\n'), driver, { pollIntervalMs: 500, defaultTimeoutMs: 10_000, observeEffects: true, clock })
     expect(result.steps[0]!.observed).toEqual({ appear: [{ text: 'Saved', role: 'text' }], gone: [{ text: 'Save', role: 'button' }] })
     expect(sleeps).toContain(1500)
+  })
+
+  // #1498: a sign-in's alert came up after the screen settled and before the confirming read. It was no touch's effect,
+  // and the next touch, its OK, took it as gone in one look and not in the other, so the two agreed on neither touch.
+  describe('an effect that comes up after the screen settled', () => {
+    const login = el({ role: 'button', label: 'LOGIN', frame: { x: 0.1, y: 0.6, width: 0.3, height: 0.05 } })
+    const alert = el({ role: 'text', label: 'Success', frame: { x: 0.1, y: 0.3, width: 0.8, height: 0.05 } })
+    const ok = el({ role: 'button', label: 'OK', frame: { x: 0.4, y: 0.4, width: 0.2, height: 0.05 } })
+    const spinner = el({ role: 'text', label: 'Signing in', frame: { x: 0.1, y: 0.2, width: 0.3, height: 0.05 } })
+    // The screen the n-th read after the tap shows: the settle wait's three reads see the screen as it was.
+    const run = async (shown: (n: number) => UIElement[]) => {
+      let now = 0
+      const sleeps: number[] = []
+      const clock = { now: () => now, sleep: async (ms: number) => { sleeps.push(ms); now += ms } }
+      const driver = fakeDriver([[]])
+      let reads = 0
+      driver.queryUITree = vi.fn(async () => (driver.calls.some(([c]) => c === 'tap') ? shown(++reads) : [login]))
+      const result = await runFlow(flowOf('steps:\n  - tapOn: "LOGIN"\n'), driver, { pollIntervalMs: 500, defaultTimeoutMs: 10_000, observeEffects: true, clock })
+      return { observed: result.steps[0]!.observed, confirms: sleeps.filter((ms) => ms === 1500).length }
+    }
+
+    it('is the touch\'s when it is still there a moment later, and agrees with Match\'s look', async () => {
+      const { observed, confirms } = await run((n) => (n <= 3 ? [login] : [login, alert, ok]))
+      expect(observed).toEqual({ appear: [{ text: 'OK', role: 'button' }, { text: 'Success', role: 'text' }] })
+      expect(confirms).toBe(2)
+      // Match reads the screen before the next step, where the alert already is.
+      const match = new EffectWatch().observe([login], [login, alert, ok], [login, alert, ok])
+      expect(agreedEffect(match, observed ?? null)).toEqual(observed)
+    })
+
+    it('is not when it is gone a moment later, as a spinner on its way to the alert', async () => {
+      const { observed, confirms } = await run((n) => (n <= 3 ? [login] : n === 4 ? [login, spinner] : [login, alert, ok]))
+      expect(observed).toBeNull()
+      expect(confirms).toBe(2)
+    })
+
+    // Second review of #1498: a number that moved between the settled read and the confirming one is no anchor, and
+    // no reason to read again.
+    it('does not take a number that moved between the settled read and the confirming one for a late effect', async () => {
+      const score = (n: number) => el({ role: 'text', label: `Score ${n}`, frame: { x: 0.1, y: 0.1, width: 0.3, height: 0.05 } })
+      const { observed, confirms } = await run((n) => (n <= 3 ? [login, score(12)] : [login, score(13)]))
+      expect(observed).toBeNull()
+      expect(confirms).toBe(1)
+    })
+
+    // The OK that closes the alert: both looks see it go, so the flow checks the alert and its closing (#1498).
+    it('leaves the alert\'s closing to the next touch in both looks', async () => {
+      let now = 0
+      const clock = { now: () => now, sleep: async (ms: number) => { now += ms } }
+      const driver = fakeDriver([[]])
+      const taps = () => driver.calls.filter(([c]) => c === 'tap').length
+      let reads = 0
+      driver.queryUITree = vi.fn(async () => {
+        if (taps() === 0) return [login]
+        if (taps() === 1) return ++reads <= 3 ? [login] : [login, alert, ok]
+        return [login]
+      })
+      const flow = flowOf('steps:\n  - tapOn: "LOGIN"\n  - tapOn: "OK"\n')
+      const verify = (await runFlow(flow, driver, { pollIntervalMs: 500, defaultTimeoutMs: 10_000, observeEffects: true, clock })).steps.map((s) => s.observed ?? null)
+      // Match sees each touch from the read before it to the read before the next step.
+      const watch = new EffectWatch()
+      const match = [watch.observe([login], [login, alert, ok], [login, alert, ok]), watch.observe([login, alert, ok], [login], [login], { touched: ok })]
+      expect(verify.map((v, i) => agreedEffect(v, match[i]!))).toEqual([
+        { appear: [{ text: 'OK', role: 'button' }, { text: 'Success', role: 'text' }] },
+        { gone: [{ text: 'OK', role: 'button' }, { text: 'Success', role: 'text' }] },
+      ])
+    })
+
+    // CodeRabbit on #1503: the read after a late effect failing threw away the effect the first two reads agreed on.
+    it.each([
+      ['fails', () => { throw new Error('tree dump crashed') }],
+      ['answers nothing', () => undefined],
+    ])('keeps what the first two reads agreed on when the read after a late effect %s', async (_, last) => {
+      const toast = el({ role: 'text', label: 'Saved', frame: { x: 0.1, y: 0.8, width: 0.3, height: 0.05 } })
+      const online = el({ role: 'text', label: 'Online', frame: { x: 0.6, y: 0.1, width: 0.3, height: 0.05 } })
+      const { observed, confirms } = await run((n) => {
+        if (n <= 3) return [login, toast]
+        if (n === 4) return [login, toast, online]
+        return last() as unknown as UIElement[]
+      })
+      expect(observed).toEqual(new EffectWatch().observe([login], [login, toast], [login, toast, online]))
+      expect(observed).toEqual({ appear: [{ text: 'Saved', role: 'text' }] })
+      expect(confirms).toBe(2)
+    })
+
+    it('costs no read more when the effect came up before the screen settled', async () => {
+      const { observed, confirms } = await run(() => [login, alert, ok])
+      expect(observed).toEqual({ appear: [{ text: 'OK', role: 'button' }, { text: 'Success', role: 'text' }] })
+      expect(confirms).toBe(1)
+    })
   })
 
   // CodeRabbit on #1497: the wait for a still screen before a point touch read the real clock under an injected one.
@@ -554,7 +668,7 @@ describe('runFlow — where a touch on an element lands', () => {
         return [reachable([0.1, 0.885], true)]
       })
       const result = await runFlow(flowOf(loose), driver, { pollIntervalMs: 1, defaultTimeoutMs: 30 })
-      expect(result.steps[0]!.message).toMatch(/the screen before it could not be read, so a check that ignores numbers/)
+      expect(result.steps[0]!.message).toMatch(/the screen before it could not be read, so what it did cannot be told from what was there/)
     }, 10_000)
 
     it('costs no read when the touch went through first time, with or without the key', async () => {

@@ -1,7 +1,7 @@
 import type { UIElement } from '@tapflowio/agent-core'
 import type { ChromePayload, LaunchApplied, LaunchOptions, ReachResult } from '@tapflowio/protocol'
 import { EXPECTING_STEPS, type Flow, type KeyModifier, type Selector, type Step, type ScrollDirection, type Viewport } from './schema.js'
-import { describeAnchor, effectPending, EffectWatch, judgeEffect, unmetAnchors, type EffectVerdict, type StepExpect } from './effect.js'
+import { describeAnchor, effectPending, EffectWatch, observeEffect, judgeEffect, unmetAnchors, type EffectVerdict, type StepExpect } from './effect.js'
 import { matchSelector } from './selector.js'
 import { exactUntil, selectorFor, suggestSelectors, type SelectorSuggestion } from './suggest.js'
 import { DeviceLacksError, EnvironmentStepError, isEnvironmentStepFailure, markEnvironmentFailure, TransientQueryError } from './errors.js'
@@ -672,12 +672,13 @@ async function confirmEffect(driver: FlowDriver, expect: StepExpect, report: Ste
     failure.anchorFailure = { reason: 'already', expect }
     throw failure
   }
-  // A check that ignores numbers is met by a label the screen before did not show; without that screen, "Cart 4" left as
-  // it was would pass for the "Cart 5" the touch should bring (review of #1148 B1). Only a point touch gets here without
-  // one: a touch by selector reads the screen to find its element.
-  if (!report.screen && expect.appear?.some((a) => a.ignoreNumbers)) {
+  // Without the screen before, a check the screen already met passes for the touch's doing: "Saved" still showing from the
+  // step before, or "Cart 4" left as it was for the "Cart 5" a check that ignores numbers looks for (review of #1148 B1,
+  // #1500). Only a touch by selector gets here without one, when the read again before a check that ignores numbers
+  // failed: a point touch is refused before it is sent.
+  if (!report.screen) {
     delete report.effect
-    throw new EnvironmentStepError('the touch was sent, but the screen before it could not be read, so a check that ignores numbers cannot tell what the touch brought')
+    throw new EnvironmentStepError('the touch was sent, but the screen before it could not be read, so what it did cannot be told from what was there already')
   }
   const baseline = report.screen
   const deadline = Date.now() + timeoutMs
@@ -725,6 +726,21 @@ async function observeTouch(
     await clock.sleep(OBSERVE_CONFIRM_MS)
     const confirm = await readScreen(driver, timeoutMs)
     if (!confirm) return undefined
+    // Something the confirming read shows first came up late (a sign-in's alert on a freshly booted iOS simulator) and is
+    // the touch's too: left out it was nobody's, and the next touch, its OK, took it as gone in one look and not the other,
+    // so the two agreed on neither touch (#1498). It is held to what the settled read is held to, still there a moment
+    // later, so a spinner that came up late on its way to the alert is not an effect no replay sees beside the alert.
+    // Read once more only then: a touch whose effect came up on time costs nothing more. What comes up later still is
+    // left out, which leaves the flow checking less, never failing wrongly.
+    // A number that moved between the settled read and this one changes by itself, on either call (second review of #1498).
+    const earlier = after.elements
+    if (observeEffect(earlier, confirm, confirm, { hidden: opts.hidden, earlier })?.appear) {
+      await clock.sleep(OBSERVE_CONFIRM_MS)
+      // A read that fails here leaves only the late one unconfirmed: what the first two reads agreed on is still the
+      // touch's, and dropping it left the next touch to take a toast that went by itself as its own (CodeRabbit, #1503).
+      const again = await readScreen(driver, timeoutMs).catch(() => undefined)
+      if (again) return watch.observe(before, confirm, again, { ...opts, earlier })
+    }
     return watch.observe(before, after.elements, confirm, opts)
   } catch {
     // Watching is for the person verifying; a read that fails here says nothing about the step, which the next one reads.
@@ -1433,11 +1449,16 @@ export async function runFlow(flow: Flow, driver: FlowDriver, options: EngineOpt
       // missed drop was still travelling home when the next swipe grabbed at it; Verify, Android 16).
       const still = touchesAPoint(step) ? await waitForStill(driver, pollIntervalMs, options.clock) : undefined
       // A point is touched without reading the screen, so its effect needs a read of its own first: the still one. When the
-      // touch is only observed, a read that fails leaves it unwatched, as `waitForStill` lets it. A read that throws still fails
-      // a step with its own `expect`: without the screen before, `confirmEffect` cannot tell a check the touch met from one
-      // already met. One that only times out on transient errors leaves no screen before, as on main.
+      // touch is only observed, a read that fails leaves it unwatched, as `waitForStill` lets it. A step with its own `expect`
+      // fails without the screen before: as the read's error when it throws, and as the environment's when it only timed
+      // out on transient errors (#1500).
       if (watch && (step.type === 'tapPoint' || step.type === 'longPressPoint')) {
         report.screen = still ?? (expect ? await readScreen(driver, timeoutMs) : await readScreen(driver, timeoutMs).catch(() => undefined))
+        // Without the screen before, a check the screen already met would pass for the touch's doing (#1500): refused
+        // before the touch, since one that cannot be judged has no reason to reach the device.
+        if (expect && !report.screen) {
+          throw new EnvironmentStepError(`the screen before this touch could not be read within ${timeoutMs / 1000}s, so what it does could not be told from what was there already: it was not sent`)
+        }
       }
       const applied = await executeStep(step, flow, driver, timeoutMs, pollIntervalMs, options.secrets, report, options.clock)
       if (expect) await confirmEffect(driver, expect, report, timeoutMs, pollIntervalMs)
