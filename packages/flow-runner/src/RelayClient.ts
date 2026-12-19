@@ -548,13 +548,13 @@ export class RelayClient extends SessionChannel {
       throw new RelayHttpError(`${what} failed: ${(e as Error).message}`, 0, { cause: e })
     }
     if (!res.ok) {
-      let text: string
+      let text = ''
       try {
         text = await res.text()
       } catch (e) {
-        // A body cut off says nothing about the status: a field read would take a 404 with no `Session not found` for a
-        // relay that predates its route.
-        throw new RelayHttpError(`${what} failed: ${(e as Error).message}`, 0, { cause: e })
+        // A 404 cut off before its body said `Session not found` would read as a relay older than the route, so it is a
+        // request that failed. Any other status keeps its meaning (a 401 or 403 stays a refusal) without the body.
+        if (res.status === 404) throw new RelayHttpError(`${what} failed: ${(e as Error).message}`, 0, { cause: e })
       }
       let message = text || `${what} failed: ${res.status}`
       try {

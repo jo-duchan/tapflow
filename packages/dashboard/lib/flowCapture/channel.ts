@@ -114,9 +114,14 @@ export class DashboardSessionChannel extends SessionChannel {
   async readField(sessionId: string, signal?: AbortSignal): Promise<FieldRead> {
     try {
       const res = await get(`/api/v1/sessions/${sessionId}/field`, 'field query', signal)
-      // Read before the status is judged: a body cut off is a fetch that failed, never an old relay's 404.
-      let text: string
-      try { text = await res.text() } catch (e) { throw new RelayHttpError(`field query failed: ${(e as Error).message}`, 0, { cause: e }) }
+      // Read before the status is judged: a 200 or a 404 cut off is a fetch that failed, never an old relay's answer; any
+      // other status keeps its meaning without the body.
+      let text = ''
+      try {
+        text = await res.text()
+      } catch (e) {
+        if (res.ok || res.status === 404) throw new RelayHttpError(`field query failed: ${(e as Error).message}`, 0, { cause: e })
+      }
       if (!res.ok) {
         let error: unknown
         try { error = (JSON.parse(text) as { error?: unknown } | null)?.error } catch { /* not JSON: a proxy's page */ }

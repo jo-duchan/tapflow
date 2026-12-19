@@ -98,6 +98,14 @@ describe('RelayClient.queryUITree — transient vs permanent classification', ()
     await expect(client().readField('s1')).rejects.toBeInstanceOf(TransientQueryError)
   })
 
+  it('a 401 or 403 whose body was cut off stays a refusal, the 401 naming the token', async () => {
+    const cutWith = (status: number) => async () => new Response(new ReadableStream({ start(c) { c.error(new TypeError('terminated')) } }), { status })
+    vi.spyOn(globalThis, 'fetch').mockImplementation(cutWith(403))
+    await expect(client().readField('s1')).rejects.toMatchObject({ status: 403 })
+    vi.spyOn(globalThis, 'fetch').mockImplementation(cutWith(401))
+    await expect(client().readField('s1')).rejects.toMatchObject({ status: 401, message: expect.stringContaining('the relay at') })
+  })
+
   it('carries the server error message', async () => {
     vi.spyOn(globalThis, 'fetch').mockResolvedValue(jsonResponse(502, { error: 'is the app running in the foreground?' }))
     await expect(client().queryUITree('s1')).rejects.toThrow('is the app running in the foreground?')

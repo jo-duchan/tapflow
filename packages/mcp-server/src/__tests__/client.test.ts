@@ -1459,6 +1459,11 @@ describe('TapflowClient', () => {
         await expect(readWith(async () => new Response(body, { status }))).rejects.toBeInstanceOf(TransientQueryError)
       })
 
+      it('keeps a 403 whose body was cut off a refusal', async () => {
+        const body = new ReadableStream({ start(c) { c.error(new Error('terminated')) } })
+        await expect(readWith(async () => new Response(body, { status: 403 }))).rejects.toBeInstanceOf(EnvironmentStepError)
+      })
+
       // 0.34–0.35 answer the route's 404; 0.33 and older answer the dashboard's page.
       it.each([
         ['a 404', async () => new Response(JSON.stringify({ error: 'Not found' }), { status: 404 })],

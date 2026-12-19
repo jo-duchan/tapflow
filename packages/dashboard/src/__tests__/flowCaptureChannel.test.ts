@@ -102,6 +102,14 @@ describe('DashboardSessionChannel', () => {
   })
 
   // The read's deadline can run out between the headers and the body: retried, as a fetch that failed is.
+  it('keeps a 403 field read whose body was cut off a refusal', async () => {
+    const ch = new DashboardSessionChannel(fakeTap().tap)
+    const body = new ReadableStream({ start(c) { c.error(new Error('terminated')) } })
+    const fetchMock = vi.spyOn(globalThis, 'fetch').mockResolvedValueOnce(new Response(body, { status: 403 }))
+    await expect(ch.readField('s1')).rejects.toMatchObject({ status: 403 })
+    fetchMock.mockRestore()
+  })
+
   it.each([200, 404])('retries a %d field read whose body was cut off, never reading it as an old relay', async (status) => {
     const ch = new DashboardSessionChannel(fakeTap().tap)
     const body = new ReadableStream({ start(c) { c.error(new Error('The operation was aborted')) } })

@@ -1720,19 +1720,22 @@ export class TapflowClient {
     try {
       res = await fetchWithToken(this.tokens, new URL(`/api/v1/sessions/${sessionId}/field`, httpBase).toString(), signal ? { signal } : {})
     } catch (e) {
-      const message = `field query failed: ${(e as Error).message}`
-      if (ended()) throw new EnvironmentStepError(`field query failed: ${this.failed(sessionId, message).message}`)
-      throw new TransientQueryError(message, { cause: e })
+      const cause = this.failed(sessionId, `field query failed: ${(e as Error).message}`)
+      if (ended()) throw new EnvironmentStepError(`field query failed: ${cause.message}`, { cause })
+      throw new TransientQueryError(cause.message, { cause })
     }
-    // The body is read before the status is judged: one cut off (the read's deadline, a dropped connection) is a fetch
-    // that failed, never an old relay, whose 404 or page is told apart only once it has arrived whole.
-    let text: string
+    // The body is read before the status is judged: a 200 or a 404 cut off (the read's deadline, a dropped connection) is
+    // a fetch that failed, never an old relay, whose 404 or page is told apart only once it has arrived whole. Any other
+    // status keeps its meaning without the body (a 403 stays a refusal).
+    let text = ''
     try {
       text = await res.text()
     } catch (e) {
-      const message = `field query failed: ${(e as Error).message}`
-      if (ended()) throw new EnvironmentStepError(`field query failed: ${this.failed(sessionId, message).message}`)
-      throw new TransientQueryError(message, { cause: e })
+      if (res.ok || res.status === 404) {
+        const cause = this.failed(sessionId, `field query failed: ${(e as Error).message}`)
+        if (ended()) throw new EnvironmentStepError(`field query failed: ${cause.message}`, { cause })
+        throw new TransientQueryError(cause.message, { cause })
+      }
     }
     if (!res.ok) {
       let error: unknown
