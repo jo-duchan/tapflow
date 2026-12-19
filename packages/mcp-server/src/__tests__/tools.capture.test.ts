@@ -7,7 +7,7 @@ import { AgentCaptureRecorder, KEEP_AFTER_RELEASE_MS } from '../capture.js'
 
 // MCP Flow Capture (L6a): the agent's actions recorded by this server, judged with capture_flow, verified from a reset.
 type ToolResult = { content: Array<{ type: string; text?: string }>; isError?: boolean }
-type Handler = (args: Record<string, unknown>) => Promise<ToolResult>
+type Handler = (args: Record<string, unknown>, extra?: unknown) => Promise<ToolResult>
 
 const LOGIN: UIElement = { role: 'button', label: 'Log in', identifier: 'login', enabled: true, frame: { x: 0.1, y: 0.8, width: 0.3, height: 0.05 } }
 const FORMS: UIElement = { role: 'button', label: 'Forms', identifier: 'forms', enabled: true, frame: { x: 0.5, y: 0.8, width: 0.3, height: 0.05 } }
@@ -16,7 +16,7 @@ const field = (over: Partial<UIElement>): UIElement =>
   ({ role: 'input', label: 'Field', identifier: 'field', enabled: true, focused: true, frame: { x: 0.1, y: 0.4, width: 0.8, height: 0.05 }, ...over })
 
 // `launchScreenWaitMs` 0 unless a test looks at launch_app's wait: the fake screen holds still, and settling takes a real second.
-function harness(opts: { observe?: () => Promise<boolean>; platform?: string; launchScreenWaitMs?: number; pointReachMs?: number } = {}) {
+function harness(opts: { observe?: () => Promise<boolean>; platform?: string; launchScreenWaitMs?: number; pointReachMs?: number; progressHeartbeat?: (tick: () => void) => () => void } = {}) {
   const sends = new Set<(m: BrowserToRelay) => void>()
   const observations = new Set<(m: CaptureObservation) => void>()
   let n = 0
@@ -64,8 +64,8 @@ function harness(opts: { observe?: () => Promise<boolean>; platform?: string; la
   // whose sleep returns at once, so no test waits for them in real time.
   let now = 0
   const engineClock = { now: () => now, sleep: async (ms: number) => { now += ms } }
-  registerTools(server as unknown as McpServer, client as unknown as TapflowClient, { launchScreenWaitMs: opts.launchScreenWaitMs ?? 0, engineClock, ...(opts.pointReachMs !== undefined ? { pointReachMs: opts.pointReachMs } : {}) })
-  const call = (name: string, args: Record<string, unknown> = {}) => handlers.get(name)!(args)
+  registerTools(server as unknown as McpServer, client as unknown as TapflowClient, { launchScreenWaitMs: opts.launchScreenWaitMs ?? 0, engineClock, ...(opts.pointReachMs !== undefined ? { pointReachMs: opts.pointReachMs } : {}), ...(opts.progressHeartbeat ? { progressHeartbeat: opts.progressHeartbeat } : {}) })
+  const call = (name: string, args: Record<string, unknown> = {}, extra?: unknown) => handlers.get(name)!(args, extra)
   const json = async (name: string, args: Record<string, unknown> = {}) => {
     const res = await call(name, args)
     return { res, body: JSON.parse(res.content[0]!.text!) as Record<string, unknown> }
@@ -1534,5 +1534,98 @@ describe('connect_device and the device\'s screen', () => {
     h.client.listDevices.mockResolvedValue([{ platform: 'ios', devices: [] }] as never)
     expect((await h.json('connect_device', { sessionId: 's1' })).body['watchNote']).toMatch(/agent is not connected/)
     expect(h.client.bootDevice).not.toHaveBeenCalled()
+  })
+})
+
+// #1496: a client that asked for progress (`progressToken`) hears the call is alive, and the steps of a replay.
+describe('progress notifications', () => {
+  type Sent = { method: string; params: { progressToken: string | number; progress: number; message?: string } }
+  const progressClient = (token: string | number | null = 'p1') => {
+    const sent: Sent[] = []
+    return { sent, extra: { ...(token !== null ? { _meta: { progressToken: token } } : {}), sendNotification: vi.fn(async (n: Sent) => { sent.push(n) }) } }
+  }
+  const manualHeartbeat = () => {
+    const ticks: Array<() => void> = []
+    let stopped = 0
+    return { ticks, stopped: () => stopped, heartbeat: (tick: () => void) => { ticks.push(tick); return () => { stopped++ } } }
+  }
+
+  it('beats while a call runs, then names each step of a run_flow, and stops when the call returns', async () => {
+    const beat = manualHeartbeat()
+    const h = harness({ progressHeartbeat: beat.heartbeat })
+    let installed!: () => void
+    h.client.installApp.mockImplementation(() => new Promise<void>((r) => { installed = r }))
+    await h.call('connect_device', { sessionId: 's1' })
+    const p = progressClient()
+    const running = h.call('run_flow', { sessionId: 's1', buildId: 7, flow: 'steps:\n  - launchApp\n  - tapOn: { id: login }\n' }, p.extra)
+    await vi.waitFor(() => expect(beat.ticks).toHaveLength(1))
+    beat.ticks[0]!()
+    beat.ticks[0]!()
+    await vi.waitFor(() => expect(h.client.installApp).toHaveBeenCalled())
+    installed()
+    const res = await running
+    expect(res.isError).toBeFalsy()
+    expect(p.sent.map((n) => [n.method, n.params.progressToken, n.params.progress, n.params.message])).toEqual([
+      ['notifications/progress', 'p1', 1, undefined],
+      ['notifications/progress', 'p1', 2, undefined],
+      ['notifications/progress', 'p1', 3, 'step 1: launchApp'],
+      ['notifications/progress', 'p1', 4, 'step 2: tapOn(id="login")'],
+    ])
+    expect(p.sent.every((n) => !('total' in n.params))).toBe(true)
+    expect(beat.stopped()).toBe(1)
+    // A beat after the last step repeats the line it is on, so a client showing the message does not go blank.
+    beat.ticks[0]!()
+    expect(p.sent.at(-1)!.params).toEqual({ progressToken: 'p1', progress: 5, message: 'step 2: tapOn(id="login")' })
+  })
+
+  it('sends nothing, and starts no heartbeat, for a client that did not ask', async () => {
+    const beat = manualHeartbeat()
+    const h = harness({ progressHeartbeat: beat.heartbeat })
+    await h.call('connect_device', { sessionId: 's1' })
+    const p = progressClient(null)
+    const res = await h.call('run_flow', { sessionId: 's1', flow: 'steps:\n  - tapOn: { id: login }\n' }, p.extra)
+    expect(res.isError).toBeFalsy()
+    expect(beat.ticks).toHaveLength(0)
+    expect(p.extra.sendNotification).not.toHaveBeenCalled()
+  })
+
+  it('stops the heartbeat when the tool throws, and a client that went away does not fail the call', async () => {
+    const beat = manualHeartbeat()
+    const h = harness({ progressHeartbeat: beat.heartbeat })
+    h.client.tap.mockImplementation(async () => { throw new Error('device gone') })
+    await h.call('connect_device', { sessionId: 's1' })
+    // A plain function, not vi.fn: a spy settles the promise it returns, which would hide an unhandled rejection.
+    let tried = 0
+    const extra = { _meta: { progressToken: 7 }, sendNotification: () => { tried++; return Promise.reject(new Error('transport closed')) } }
+    const res = await h.call('tap', { sessionId: 's1', element: { id: 'login' } }, extra).catch((e: unknown) => e)
+    expect(beat.stopped()).toBe(1)
+    expect(res).toBeDefined()
+    beat.ticks[0]!()
+    await new Promise((r) => setTimeout(r, 0))
+    expect(tried).toBe(1)
+  })
+
+  it('names which replay of a Verify each step is in, without what is typed', async () => {
+    const h = harness({ progressHeartbeat: () => () => {} })
+    await h.call('connect_device', { sessionId: 's1', capture: true })
+    await h.call('launch_app', { sessionId: 's1', buildId: 7 })
+    await h.call('tap', { sessionId: 's1', element: { id: 'login' } })
+    h.show([LOGIN, field({ identifier: 'email', secure: false })])
+    await h.call('type_text', { sessionId: 's1', text: 'qa@example.com' })
+    const p = progressClient()
+    const res = await h.call('capture_flow', { sessionId: 's1', name: 'l' }, p.extra)
+    expect(JSON.parse(res.content[0]!.text!)['verified']).toBe(true)
+    expect(p.sent.map((n) => n.params.message)).toEqual([
+      'Verify replay 1, step 1: clearState',
+      'Verify replay 1, step 2: launchApp',
+      'Verify replay 1, step 3: tapOn(id="login")',
+      'Verify replay 1, step 4: inputText (14 chars)',
+      'Verify replay 2, step 1: clearState',
+      'Verify replay 2, step 2: launchApp',
+      'Verify replay 2, step 3: tapOn("Log in")',
+      'Verify replay 2, step 4: inputText (14 chars)',
+    ])
+    expect(p.sent.map((n) => n.params.progress)).toEqual([1, 2, 3, 4, 5, 6, 7, 8])
+    expect(JSON.stringify(p.sent)).not.toContain('qa@example.com')
   })
 })
