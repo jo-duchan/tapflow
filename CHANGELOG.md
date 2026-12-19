@@ -9,7 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Breaking Changes
 
-- **On iOS, `index` counts a React Native app's text once** (#1499). Each text used to be in the UI tree twice, and now it is there once, so in a flow that uses `index` among matches that included such a text, an index can now name another element, or none. Flows saved by Flow Capture are not affected: a tap on such a text never passed Verify, and an expectation carries no index. Migrate: check the `index` selectors in iOS flows you wrote by hand for a React Native app, and count each text once.
+- **On iOS, `index` counts a React Native app's text once** (#1499). Each text used to be in the UI tree twice, and now it is there once, so in a flow that uses `index` among matches that included such a text, an index can now name another element, or none. This holds for flows saved by Flow Capture as well, where a captured tap's `index` counted such a text beside the element tapped (a tap on the text itself never passed Verify, and an expectation carries no index). Migrate: check the `index` selectors in iOS flows for a React Native app, written by hand or saved by Flow Capture, and count each text once.
 
 ### Security
 
