@@ -17,6 +17,7 @@ const SESSION_FAILURES = [
 import { buttonAvailability } from '@tapflowio/protocol/buttons'
 import { IME_ACTION, SELECT_ALL, SELECT_ALL_REFUSED, selectAllRefused, unavailableButton, unavailableButtonMessage } from './platformCheck.js'
 import { changedTwice, progress, selfChange, type Progress } from './scrollProgress.js'
+import type { FieldRead } from './uiTreeRead.js'
 
 /** Two fingers, each `[x, y]` normalized 0-1. */
 export type PinchFingers = [[number, number], [number, number]]
@@ -70,6 +71,9 @@ export interface FlowDriver {
    * the tap was not checked.
    */
   reach?(targets: UIElement[], signal?: AbortSignal): Promise<ReachResult[]>
+  /** The focused field, for `assertField` (#1486); `undefined` when this host cannot ask. Optional: a driver written
+   *  before it runs every other step, and an `assertField` fails as the environment's. */
+  readField?(signal?: AbortSignal): Promise<FieldRead | undefined>
 }
 
 export interface EngineOptions {
@@ -304,6 +308,7 @@ function describeStep(step: Step): string {
     case 'openUrl': return `openUrl(${step.url})`
     case 'assertVisible': return `assertVisible(${describeSelector(step.selector)})`
     case 'assertNotVisible': return `assertNotVisible(${describeSelector(step.selector)})`
+    case 'assertField': return `assertField(${JSON.stringify(step.value)}${step.exact === false ? ', part' : ''}${step.id !== undefined ? `, id ${step.id}` : ''})`
     case 'pressButton': return `pressButton(${step.name})`
     case 'longPressOn': return `longPressOn(${describeSelector(step.selector)}, ${step.durationMs}ms)`
     case 'longPressPoint': return `longPressOn([${step.at.join(',')}], ${step.durationMs}ms)`
@@ -324,6 +329,8 @@ export function activityLabel(step: Step): string {
     case 'inputText': return `inputText (${[...step.text].length} chars)`
     case 'inputSecret': return 'inputText (secret)'
     case 'openUrl': return 'openUrl'
+    // What a field should hold is what the flow typed into it, so it is hidden as `inputText`'s text is.
+    case 'assertField': return `assertField (${[...step.value].length} chars)`
     // The modifiers stay: a shortcut names no secret, and the character under it is hidden as before.
     case 'pressKey': return `pressKey(${withModifiers(step.modifiers, typesCharacter(step.code) ? 'character' : step.code)})`
     default: return describeStep(step)
@@ -1221,6 +1228,7 @@ async function executeStep(
     case 'openUrl': return driver.openUrl(step.url)
     case 'assertVisible': return waitVisible(driver, step.selector, timeoutMs, pollIntervalMs)
     case 'assertNotVisible': return waitNotVisible(driver, step.selector, timeoutMs, pollIntervalMs)
+    case 'assertField': return waitField(driver, step, timeoutMs, pollIntervalMs, clock, flowTypesSecrets(flow, secrets))
     case 'pressButton': return driver.pressButton(step.name)
     case 'longPressOn': {
       const [x, y] = await touchPoint(driver, step.selector, timeoutMs, pollIntervalMs, report, ignoresNumbers(step.expect))
@@ -1241,6 +1249,83 @@ async function executeStep(
     }
     case 'setOrientation': return driver.setOrientation(step.orientation, timeoutMs)
     case 'setPosture': return driver.setPosture(step.posture, timeoutMs)
+  }
+}
+
+/** Whether a field this flow reads could hold a secret it typed: a failure then gives what it saw only as a length. */
+function flowTypesSecrets(flow: Flow, secrets: EngineOptions['secrets']): boolean {
+  return Object.keys(secrets ?? {}).length > 0 || flow.steps.some((s) => s.type === 'inputSecret')
+}
+
+/** Why a read named no field, as a failure says it. */
+const NO_FIELD: Record<string, string> = {
+  'no-focus': 'no field has focus',
+  'no-app': 'the app is not in front',
+  ambiguous: 'more than one field reads as focused',
+  secure: 'the focused field cannot be read — a web view, Flutter or a custom input, or a field that hides its text',
+  failed: 'the device could not read the focused field',
+}
+
+/**
+ * `assertField` (#1486): the focused field holds the value, polled until the timeout, because a key becomes text in
+ * the app a moment after its ack. A secure field fails at once — its value never leaves the device, so waiting cannot
+ * change the answer. Nothing to read at all (no host method, a relay or an agent older than field reads, only failed
+ * reads) is the environment's failure; a field that never held the value is the product's, naming what it held last.
+ */
+async function waitField(
+  driver: FlowDriver, step: Extract<Step, { type: 'assertField' }>, timeoutMs: number, pollIntervalMs: number,
+  clock: EngineClock, masked: boolean,
+): Promise<void> {
+  const ask = driver.readField?.bind(driver)
+  const unreadable = 'so assertField cannot be checked'
+  if (!ask) throw new EnvironmentStepError(`this host cannot read the focused field, ${unreadable}`)
+  const waitMs = normalizeTimeoutMs(step.timeoutMs ?? timeoutMs, 'assertField timeout')
+  const deadline = clock.now() + waitMs
+  const expected = `${step.exact === false ? 'a value containing' : 'the value'} ${JSON.stringify(step.value)}`
+  // A value a secret may have been typed into is said by its length only.
+  const shown = (v: string) => (masked ? `a value of ${[...v].length} characters` : JSON.stringify(v))
+  let last: string | undefined
+  let answered = false
+  let lastError: TransientQueryError | undefined
+  for (;;) {
+    let read: FieldRead | undefined
+    try {
+      // Never under REACH_FLOOR_MS: one read waits on the app, and the last poll would otherwise be cut short.
+      read = await ask(AbortSignal.timeout(Math.max(REACH_FLOOR_MS, deadline - clock.now())))
+      // A driver over a device that has no field read (`SocketFlowDriver` on an older host) says so with no answer.
+      if (read === undefined) throw new EnvironmentStepError(`this host cannot read the focused field, ${unreadable}`)
+    } catch (e) {
+      if (!(e instanceof TransientQueryError)) {
+        // A refused read (403, a malformed answer) is the relay's or the agent's, never the app's.
+        throw isEnvironmentStepFailure(e) ? e : new EnvironmentStepError(`reading the focused field failed: ${(e as Error).message}`, { cause: e })
+      }
+      lastError = e
+    }
+    if (read) {
+      if (read.reason === 'relay-predates') throw new EnvironmentStepError(`this relay predates field reads, ${unreadable}: update the relay`)
+      if (read.reason === 'unsupported') throw new EnvironmentStepError(`this device's tapflow agent cannot read a field, ${unreadable}: update the agent`)
+      const f = read.field
+      if (f && (step.id === undefined || f.identifier === step.id)) {
+        if (f.secure) throw new StepFailure(`the focused field${f.identifier ? ` ${f.identifier}` : ''} hides its text, so its value is never read — check what it leads to instead`)
+        const value = f.value ?? ''
+        if (step.exact === false ? value.includes(step.value) : value === step.value) return
+        answered = true
+        last = `it held ${shown(value)}`
+      } else if (f) {
+        answered = true
+        last = `the focused field is ${f.identifier ? `"${f.identifier}"` : f.placeholder ? `the one with placeholder "${f.placeholder}"` : 'one with no identifier'}, not "${step.id}"`
+      } else {
+        if (read.reason !== 'failed') answered = true
+        last = NO_FIELD[read.reason ?? 'failed'] ?? NO_FIELD.failed
+      }
+    }
+    const now = clock.now()
+    if (now >= deadline) {
+      const within = `within ${waitMs / 1000}s`
+      if (!answered) throw new EnvironmentStepError(withLastError(`the focused field could not be read ${within}`, lastError))
+      throw new StepFailure(`the focused field did not hold ${expected} ${within}: ${last}`)
+    }
+    await clock.sleep(Math.min(pollIntervalMs, deadline - now))
   }
 }
 

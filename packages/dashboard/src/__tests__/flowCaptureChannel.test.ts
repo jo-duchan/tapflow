@@ -86,4 +86,18 @@ describe('DashboardSessionChannel', () => {
     await expect(ch.queryUITreeWithTurn('s1')).rejects.toMatchObject({ name: 'TransientQueryError' })
     fetchMock.mockRestore()
   })
+
+  // #1486: an `assertField` in a flow Verify replays reads the field as `RelayClient` does.
+  it('reads the focused field with the cookie, drops a secure value, and judges a failure as a tree read', async () => {
+    const ch = new DashboardSessionChannel(fakeTap().tap)
+    const fetchMock = vi.spyOn(globalThis, 'fetch')
+      .mockResolvedValueOnce(new Response(JSON.stringify({ field: { identifier: 'pw', placeholder: '', secure: true, value: 'x' } }), { status: 200 }))
+      .mockResolvedValueOnce(new Response(JSON.stringify({ error: 'Agent offline' }), { status: 502 }))
+      .mockResolvedValueOnce(new Response(JSON.stringify({ error: 'Only the client holding this session can read its focused field' }), { status: 403 }))
+    await expect(ch.readField('s1')).resolves.toEqual({ field: { identifier: 'pw', placeholder: '', secure: true } })
+    expect(fetchMock.mock.calls[0]).toEqual(['/api/v1/sessions/s1/field', { credentials: 'include' }])
+    await expect(ch.readField('s1')).rejects.toMatchObject({ name: 'TransientQueryError' })
+    await expect(ch.readField('s1')).rejects.toMatchObject({ status: 403, message: 'Only the client holding this session can read its focused field' })
+    fetchMock.mockRestore()
+  })
 })

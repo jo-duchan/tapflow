@@ -10,7 +10,7 @@ import { SessionManager, isAiClientKind } from './SessionManager.js'
 import type { AgentIdentity, InstalledBuild, Session } from './SessionManager.js'
 import type { AgentResources } from './types.js'
 import type { DeviceDetails, UIElement } from './types.js'
-import type { ReachResult, ReachTarget, RelayedTouchEnd, TouchLanding, TouchObservation } from '@tapflowio/protocol'
+import type { ReachResult, ReachTarget, RelayedTouchEnd, TouchLanding, TouchObservation, UiFieldRead } from '@tapflowio/protocol'
 import type { AdmissionRefusal, BootRefusalReason, ChromePayload, LeaseRefusalReason, InputErrorReason, KeyboardState, MacAdmission, RelayOutbound, PosturesPayload, WatchActionKind, WatchRefusal } from '@tapflowio/protocol'
 import { gestureAction, keyForWatchers, pinchAction } from './lib/watchActions.js'
 import { HostBootGate, GATE_DEFAULTS, type BooterClass, type Effect, type GateEvent, type GateTiming } from './admission/HostBootGate.js'
@@ -825,6 +825,8 @@ export class RelayServer {
       (req, res, params) => this.handleGetUITree(req, res, params))
     this.router.post('/api/v1/sessions/:sessionId/reach',
       (req, res, params) => this.handleReach(req, res, params))
+    this.router.get('/api/v1/sessions/:sessionId/field',
+      (req, res, params) => this.handleGetField(req, res, params))
   }
 
   pushLog(msg: string): void {
@@ -4522,6 +4524,41 @@ export class RelayServer {
    * An agent without `reach`, or one that answers the wrong number, gets every target `unknown`: the caller then taps
    * knowing the tap is unchecked, rather than failing a flow over an older Mac.
    */
+  /**
+   * The focused field, for a flow's `assertField` (#1486). Its value can be what nothing on screen shows (a hidden field
+   * behind a PIN's boxes), so it is answered only to the session's holder, never to any other client with `view` the
+   * tree and screenshot are open to. Never logged; a secure field's value is dropped by `handleUIFieldResponse`.
+   */
+  private async handleGetField(req: http.IncomingMessage, res: http.ServerResponse, params: Record<string, string>): Promise<void> {
+    const auth = requireViewAuth(req, res)
+    if (!auth) return
+    const session = this.sessions.get(params.sessionId)
+    if (!session) { json(res, 404, { error: 'Session not found' }); return }
+    // A tool on the relay's own Mac holds its sessions as `anon` (the handshake reads no PAT on loopback), so the holder
+    // there is told apart by being local, as the handshake tells it: not through the tunnel, and not a browser page.
+    const localTool = session.ownerUser === 'anon' && req.headers.origin === undefined
+      && resolveRequestClient(req, this.options.trustedProxies ?? []).isLocal
+    if (session.ownerUser === null || (session.ownerUser !== String(auth.userId) && !localTool)) {
+      json(res, 403, { error: 'Only the client holding this session can read its focused field' })
+      return
+    }
+    if (session.deviceStatus === 'shutdown') { json(res, 409, { error: 'Device is not booted' }); return }
+    if (!hasCapability(session.agentCapabilities, 'field-value')) {
+      json(res, 200, { field: null, reason: 'unsupported' } satisfies UiFieldRead)
+      return
+    }
+    const read = this.readField(session.id)
+    if (!read) { json(res, 502, { error: 'Agent offline' }); return }
+    const { field, reason } = await read
+    const body: UiFieldRead = {
+      field: field
+        ? { identifier: field.identifier, placeholder: field.placeholder, secure: field.secure, ...(field.value !== undefined && !field.secure ? { value: field.value } : {}) }
+        : null,
+      ...(reason !== undefined ? { reason } : {}),
+    }
+    json(res, 200, body)
+  }
+
   private async handleReach(req: http.IncomingMessage, res: http.ServerResponse, params: Record<string, string>): Promise<void> {
     if (!requireViewAuth(req, res)) return
     const { sessionId } = params

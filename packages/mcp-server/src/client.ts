@@ -3,7 +3,7 @@ import type {
   BootRefusalReason, BrowserToRelay, CaptureObservation, ChromePayload, DeviceSummary, RunResetReport, PosturesPayload, InputErrorReason, LaunchApplied, LaunchOptions, ReachResult, ReachTarget, SessionTerminatedReason, UIElement,
   CapturePhase,
 } from '@tapflowio/protocol'
-import { AdmissionRefusedError, DeviceLacksError, EnvironmentStepError, TransientQueryError, formatError, markEnvironmentFailure, authHeader, fetchWithToken, fixedToken, lookupBuild, reachRequest, readReachResults, tokenRefusal, keyModifierBits, holdStill, MAX_HOLD_MS, type BuildLookup, type KeyModifier, type TokenSource } from '@tapflowio/flow-runner'
+import { AdmissionRefusedError, DeviceLacksError, EnvironmentStepError, TransientQueryError, formatError, markEnvironmentFailure, authHeader, fetchWithToken, fixedToken, lookupBuild, reachRequest, readReachResults, readFieldBody, type FieldRead, tokenRefusal, keyModifierBits, holdStill, MAX_HOLD_MS, type BuildLookup, type KeyModifier, type TokenSource } from '@tapflowio/flow-runner'
 
 // Protocol owns the wire shape; this file used to declare an identical copy under a name the
 // relay uses for a *different* shape. Kept exported as `DeviceInfo` because that is this
@@ -1706,6 +1706,35 @@ export class TapflowClient {
       throw new TransientQueryError(cause.message, { cause })
     }
     return readReachResults(await res.json().catch(() => null), targets.length)
+  }
+
+  /**
+   * The focused field, for `run_flow`'s `assertField` (#1486). Failures are classed as `reach`'s are; a relay that
+   * predates the route answers `relay-predates` — its 404 is not `Session not found`, or, older still, it answers the
+   * dashboard's page, which is not JSON.
+   */
+  async readField(sessionId: string, signal?: AbortSignal): Promise<FieldRead> {
+    const httpBase = this.relayUrl.replace(/^wss?/, (p) => (p === 'wss' ? 'https' : 'http'))
+    const ended = () => { const s = this.lifecycle.get(sessionId); return !!(s?.terminated || s?.needsReboot) }
+    let res: Response
+    try {
+      res = await fetchWithToken(this.tokens, new URL(`/api/v1/sessions/${sessionId}/field`, httpBase).toString(), signal ? { signal } : {})
+    } catch (e) {
+      const message = `field query failed: ${(e as Error).message}`
+      if (ended()) throw new EnvironmentStepError(`field query failed: ${this.failed(sessionId, message).message}`)
+      throw new TransientQueryError(message, { cause: e })
+    }
+    if (!res.ok) {
+      const error = ((await res.json().catch(() => null)) as { error?: unknown } | null)?.error
+      if (res.status === 404 && error !== 'Session not found') return { field: null, reason: 'relay-predates' }
+      const cause = this.failed(sessionId, res.status === 401 ? tokenRefusal(this.tokens) : typeof error === 'string' ? error : `field query failed: ${res.status}`)
+      if (ended() || PERMANENT_QUERY_STATUSES.has(res.status)) throw new EnvironmentStepError(`field query failed: ${cause.message}`, { cause })
+      throw new TransientQueryError(cause.message, { cause })
+    }
+    const text = await res.text()
+    let body: unknown
+    try { body = JSON.parse(text) } catch { return { field: null, reason: 'relay-predates' } }
+    return readFieldBody(body)
   }
 
   async queryUITree(sessionId: string, signal?: AbortSignal): Promise<UIElement[]> {

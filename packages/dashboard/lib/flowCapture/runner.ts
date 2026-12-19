@@ -1005,6 +1005,12 @@ class AligningDriver extends SocketFlowDriver {
     return super.reach(targets, this.either(signal))
   }
 
+  // An edited flow's `assertField` (#1486) polls through here too, so Stop ends it rather than its timeout.
+  override readField(signal?: AbortSignal) {
+    this.signal?.throwIfAborted()
+    return super.readField(this.either(signal))
+  }
+
   // The failure picture the engine takes after a stopped step, too.
   override screenshot(signal?: AbortSignal) {
     this.signal?.throwIfAborted()

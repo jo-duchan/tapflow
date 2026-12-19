@@ -4,6 +4,7 @@ import type { UIElement } from '@tapflowio/agent-core'
 import type { FlowDriver, PinchFingers } from './engine.js'
 import type { KeyModifier } from './schema.js'
 import type { SessionChannel } from './sessionChannel.js'
+import type { FieldRead } from './uiTreeRead.js'
 import {
   ENVIRONMENTAL_INPUT_REASONS,
   InputRefusedError,
@@ -41,6 +42,8 @@ export type SessionDevice = Pick<SessionChannel,
   /** Where touches meant for `targets` land (#1125). Optional, so a device written before it still runs a flow: every
    *  touch is then unchecked, as on an agent that cannot judge. */
   reach?(sessionId: string, targets: ReachTarget[], signal?: AbortSignal): Promise<ReachResult[]>
+  /** The focused field (#1486). Optional, so a device written before it still runs a flow without `assertField`. */
+  readField?(sessionId: string, signal?: AbortSignal): Promise<FieldRead>
 }
 import { DeviceLacksError, EnvironmentStepError, markEnvironmentFailure } from './errors.js'
 
@@ -147,6 +150,13 @@ export class SocketFlowDriver implements FlowDriver {
     if (!ask) return targets.map((): ReachResult => ({ state: 'unknown', reason: 'this channel cannot ask where a touch lands' }))
     const results = await this.guard(() => ask(this.sessionId, targets.map(reachTargetOf), signal))
     return results.map((r) => (r.state === 'reachable' ? { ...r, point: fromFramePoint(this.turn, r.point) } : r))
+  }
+
+  /** The focused field (#1486); `undefined` from a device that cannot ask, which the engine reports as such. */
+  async readField(signal?: AbortSignal): Promise<FieldRead | undefined> {
+    const ask = this.client.readField?.bind(this.client)
+    if (!ask) return undefined
+    return this.guard(() => ask(this.sessionId, signal))
   }
 
   tap(x: number, y: number): Promise<void> {

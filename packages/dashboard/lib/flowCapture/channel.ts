@@ -1,7 +1,7 @@
 import type { BrowserToRelay, ReachResult, ReachTarget, RunResetItem, RunResetReport, UIElement } from '@tapflowio/protocol'
 import type { InterfaceTurn } from '@tapflowio/protocol/screen'
 import {
-  newRequestId, parseUITreeResponse, reachRequest, readReachResults, RelayClosedError, RelayHttpError, SessionChannel, type RelayMsg, type SessionDevice,
+  newRequestId, parseUITreeResponse, predatesFieldRoute, reachRequest, readFieldBody, readReachResults, type FieldRead, RelayClosedError, RelayHttpError, SessionChannel, type RelayMsg, type SessionDevice,
 } from '@tapflowio/flow-runner/browser'
 import type { CaptureTap } from './tap'
 
@@ -108,6 +108,24 @@ export class DashboardSessionChannel extends SessionChannel {
     }
     if (!res.ok) throw this.treeQueryFailure(sessionId, new RelayHttpError(`reach query failed: ${res.status}`, res.status))
     return readReachResults(await res.json().catch(() => null), targets.length)
+  }
+
+  /** The focused field, for an `assertField` step Verify replays (#1486); failures judged as `RelayClient` judges them. */
+  async readField(sessionId: string, signal?: AbortSignal): Promise<FieldRead> {
+    try {
+      const res = await get(`/api/v1/sessions/${sessionId}/field`, 'field query', signal)
+      if (!res.ok) {
+        const error = ((await res.json().catch(() => null)) as { error?: unknown } | null)?.error
+        throw new RelayHttpError(typeof error === 'string' ? error : `field query failed: ${res.status}`, res.status)
+      }
+      const text = await res.text()
+      let body: unknown
+      try { body = JSON.parse(text) } catch (e) { throw new RelayHttpError(`field query returned invalid JSON: ${(e as Error).message}`, 200, { cause: e }, true) }
+      return readFieldBody(body)
+    } catch (e) {
+      if (predatesFieldRoute(e)) return { field: null, reason: 'relay-predates' }
+      throw this.treeQueryFailure(sessionId, e)
+    }
   }
 
   /** A JPEG: the relay's default is a full-size PNG, one to three megabytes a step. */

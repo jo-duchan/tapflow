@@ -9,7 +9,7 @@ import type { InterfaceTurn } from '@tapflowio/protocol/screen'
 import type { ReachResult, ReachTarget } from '@tapflowio/protocol'
 import { authHeader, fetchWithToken, fixedToken, tokenRefusal, type TokenSource } from './credentials.js'
 import { SessionChannel, type RelayMsg } from './sessionChannel.js'
-import { parseUITreeResponse, reachRequest, readReachResults } from './uiTreeRead.js'
+import { parseUITreeResponse, predatesFieldRoute, reachRequest, readFieldBody, readReachResults, type FieldRead } from './uiTreeRead.js'
 import { formatError } from './errors.js'
 import { RelayHttpError, RelayUnavailableError } from './sessionErrors.js'
 
@@ -616,6 +616,16 @@ export class RelayClient extends SessionChannel {
       if (e instanceof RelayHttpError && e.status === 404 && e.message !== 'Session not found') {
         return targets.map(() => ({ state: 'unknown', reason: 'this relay predates reach' }))
       }
+      throw this.treeQueryFailure(sessionId, e)
+    }
+  }
+
+  /** The focused field, as a flow's `assertField` checks it (#1486); `relay-predates` from a relay without the route. */
+  async readField(sessionId: string, signal?: AbortSignal): Promise<FieldRead> {
+    try {
+      return readFieldBody(await this.getJson<unknown>(`/api/v1/sessions/${sessionId}/field`, 'field query', signal))
+    } catch (e) {
+      if (predatesFieldRoute(e)) return { field: null, reason: 'relay-predates' }
       throw this.treeQueryFailure(sessionId, e)
     }
   }

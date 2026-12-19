@@ -71,7 +71,7 @@ The cost of a broad name is ambiguity about what belongs — answered by the two
   the relay writes it and flow-runner's capture module reads it. `CapturedMessage` is derived from `BrowserToRelay`,
   not from `./validate`'s parse product, so the readers' type graph does not reach the relay-only validator. Its
   `field` entries come from `ui:field:request`/`ui:field:response` (#1135), a pair the relay makes and consumes and
-  **never forwards**: the answer is the field's whole contents, what the person typed and any text the app or AutoFill put there. `FocusedField.value` is absent on a secure field.
+  **never relays as a message**: the answer is the field's whole contents, what the person typed and any text the app or AutoFill put there. A flow's `assertField` reads it through `GET /api/v1/sessions/:sessionId/field` (`UiFieldRead`, #1486), answered only to the session's holder. `FocusedField.value` is absent on a secure field.
 
 - **The connection handshake's query parameters**, as prose rather than types — see
   [Connection handshake](#connection-handshake--what-the-upgrade-url-carries). No message carries them, but a
