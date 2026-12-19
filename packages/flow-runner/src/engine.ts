@@ -109,14 +109,15 @@ export interface EngineOptions {
    */
   observeEffects?: boolean
   /**
-   * The clock the settling waits read and sleep by: `launchApp`'s wait for the first screen, and with `observeEffects` the
-   * settled read after each touch and the confirming one after it. Other waits keep the real clock.
+   * The clock the settling waits read and sleep by: `launchApp`'s wait for the first screen, the wait for a still screen
+   * before a point touch or swipe, and with `observeEffects` the settled read after each touch and the confirming one after
+   * it. Other waits keep the real clock.
    * The real one by default; a test passes one whose `sleep` returns at once, so it never waits in real time.
    */
   clock?: EngineClock
 }
 
-/** Time as the engine's waits read it: `now` in milliseconds, and a sleep. */
+/** Time as the engine's waits read it: `now` in milliseconds, and a sleep that moves `now` on by `ms`, or a wait never ends. */
 export interface EngineClock {
   now(): number
   sleep(ms: number): Promise<void>

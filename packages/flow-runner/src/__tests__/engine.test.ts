@@ -322,6 +322,20 @@ describe('runFlow — what a touch is expected to bring', () => {
     expect(now).toBe(300)
   })
 
+  it('gives up waiting for a still screen at the cap, on the injected clock', async () => {
+    let now = 0
+    const sleeps: number[] = []
+    const clock = { now: () => now, sleep: async (ms: number) => { sleeps.push(ms); now += ms } }
+    const driver = fakeDriver([[]])
+    let reads = 0
+    // A screen that never stops changing: the wait ends at its 3 s cap and the touch goes on.
+    driver.queryUITree = vi.fn(async () => [el({ label: 'Loading', frame: { x: 0, y: (reads++ % 100) / 100, width: 0.5, height: 0.01 } })])
+    const result = await runFlow(flowOf('steps:\n  - tapOn: [0.5, 0.5]\n'), driver, { pollIntervalMs: 500, defaultTimeoutMs: 10_000, clock })
+    expect(result.status).toBe('passed')
+    expect(sleeps).toEqual(Array(30).fill(100))
+    expect(now).toBe(3000)
+  })
+
   it('watches what each touch does when asked to, for Verify to write down', async () => {
     const driver = fakeDriver([[save], [saved]])
     const result = await runFlow(flowOf('steps:\n  - tapOn: "Save"\n'), driver, { ...OPTS, observeEffects: true })
