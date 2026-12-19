@@ -501,7 +501,7 @@ export function registerTools(server: McpServer, client: TapflowClient, options:
         'carry "suggestions": lines that each tap one element on the screen it failed on. Screenshots of up to four failed flows come back as images (4 MB in all; one that is missing or over that is ' +
         'named in the text instead). A ' +
         'file path is as the runner was given it, relative to the directory it ran in (the CI job\'s, for a CI run), so ' +
-        'find that file in your checkout before editing it; then replay it with run_flow. Read-only.',
+        'find that file in your checkout before editing it (get_testing_guide topic flows); then replay it with run_flow. Read-only.',
       inputSchema: {
         runId: z.string().describe('Run id from list_runs'),
       },

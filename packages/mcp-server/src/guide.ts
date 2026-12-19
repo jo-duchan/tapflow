@@ -86,7 +86,7 @@ Rotation, dark mode, font size, locale and RTL, network loss or throttling, push
 - Without a spec, judge by the app's own consistency and platform conventions, and say so. Design opinions are suggestions, not defects.
 
 ## 5. Flows, when asked
-- Only if the person asked for a flow. capture_flow resets the device, and on iOS that clears the keychain and permissions of every app on it, including apps other people use. Call get_testing_guide with topic flows before you capture one: how to capture, what to edit, and the steps.
+- Only if the person asked for a flow. capture_flow resets the device, and on iOS that clears the keychain and permissions of every app on it, including apps other people use. Before you open a capture (connect_device with capture: true) or edit a flow, call get_testing_guide with topic flows: how to capture, what to edit, and the steps.
 - For a failed CI run, list_runs then get_run: it separates app failures from environment ones and suggests selectors.
 
 ## 6. Report

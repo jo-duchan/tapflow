@@ -87,14 +87,21 @@ describe('agent guide', () => {
     const res = await client.callTool({ name: 'get_testing_guide', arguments: { topic: 'flows' } })
     expect((res.content as { type: string; text: string }[])[0].text).toBe(FLOWS_GUIDE)
     expect(FLOWS_GUIDE.length).toBeLessThanOrEqual(3000)
-    // Moved, not copied: the capture rules live in one place.
-    expect(TESTING_GUIDE).not.toContain('list_captured_steps')
-    expect(FLOWS_GUIDE).toContain('list_captured_steps')
+    // Moved, not copied: the capture, edit and replay rules live in one place, each line checked by a phrase of its own.
+    for (const moved of ['list_captured_steps', 'One flow per scenario', 'Edit YAML only to repair', 'Never loosen an assertion', 'Selectors: id']) {
+      expect(TESTING_GUIDE).not.toContain(moved)
+      expect(FLOWS_GUIDE).toContain(moved)
+    }
     expect(FLOWS_GUIDE).toContain('assertField')
     // What must be known before a capture stays where every tester reads it.
     expect(TESTING_GUIDE).toMatch(/capture_flow resets the device/)
-    for (const text of [TESTING_GUIDE, MIGRATION_GUIDE]) expect(text).toMatch(/topic flows/)
-    for (const name of ['get_testing_guide', 'capture_flow', 'run_flow']) {
+    // Pointed to before the agent opens a capture or edits a flow, not only once it is about to save one; and the topic
+    // list closes the guide, so an agent reading only that far learns both exist.
+    expect(TESTING_GUIDE).toMatch(/Before you open a capture[^\n]*or edit a flow[^\n]*topic flows/)
+    expect(TESTING_GUIDE.trimEnd().split('\n').at(-1)).toMatch(/^Topics[^\n]*flows[^\n]*migration/)
+    expect(MIGRATION_GUIDE).toMatch(/topic flows/)
+    // get_run leads to editing a CI run's flow, the one way to the topic that captures nothing.
+    for (const name of ['get_testing_guide', 'capture_flow', 'run_flow', 'get_run']) {
       expect(tools.find((t) => t.name === name)).toMatchObject({ description: expect.stringMatching(/topic flows/) })
     }
   })
