@@ -280,6 +280,19 @@ describe('runFlow — what a touch is expected to bring', () => {
     expect(result.steps[0]!.observed).toBeUndefined()
   })
 
+  // CodeRabbit on #1497: the unwatched pass is for observing only. A flow's own expect, with no screen before, would pass
+  // a "Saved" that was already showing; it fails as it did before Verify observed.
+  it('fails a point touch with its own expect when the screen before it cannot be read', async () => {
+    const driver = fakeDriver([[]])
+    const taps = () => driver.calls.filter(([c]) => c === 'tap').length
+    driver.queryUITree = vi.fn(async () => { if (taps() === 0) throw new Error('tree dump crashed'); return [saved] })
+    for (const observeEffects of [false, true]) {
+      const result = await runFlow(flowOf('steps:\n  - tapOn: [0.2, 0.52]\n    expect:\n      appear: [{ text: "Saved" }]\n'), driver, { ...OPTS, observeEffects })
+      expect(result.status).toBe('failed')
+      expect(result.steps[0]!.message).toContain('tree dump crashed')
+    }
+  })
+
   // The settling waits read the clock they are given, so a host's tests never wait for them in real time.
   it('settles and confirms by an injected clock, with nothing waited in real time and the same result', async () => {
     let now = 0
