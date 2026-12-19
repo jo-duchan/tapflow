@@ -9,7 +9,8 @@
 // The contributor-safety assertion below is the load-bearing one. Layers 1 and 2 are "it was not
 // wired for them"; only layer 3, allowing the command outright when the card is absent, survives
 // somebody wiring it by mistake.
-import { describe, it, expect } from 'vitest'
+import { describe, it, expect, vi } from 'vitest'
+import fs from 'node:fs'
 import { spawnSync } from 'node:child_process'
 import { mkdtempSync, writeFileSync, readFileSync, rmSync, mkdirSync } from 'node:fs'
 import { tmpdir } from 'node:os'
@@ -294,6 +295,33 @@ describe('whether the card was read this session', () => {
 
   it('is false when the transcript cannot be read', () => {
     expect(cardWasRead('/nowhere/at/all.jsonl', CARD)).toBe(false)
+  })
+
+  // A 556 MB transcript (2026-12-19) passed node's string limit, and reading it whole blocked every comment after
+  // the card had been read. A file that size is too slow for a test, so the whole-file read is made to fail instead.
+  it('never reads the transcript as one string', () => {
+    const tooLong = vi.spyOn(fs, 'readFileSync').mockImplementation(() => {
+      throw Object.assign(new Error('Cannot create a string longer than 0x1fffffe8 characters'), { code: 'ERR_STRING_TOO_LONG' })
+    })
+    try {
+      expect(withTranscript([READ_CARD], sawCard)).toBe(true)
+    } finally {
+      tooLong.mockRestore()
+    }
+  })
+
+  it('finds a record cut across chunks, multi-byte text included', () => {
+    const before = JSON.stringify({ message: { content: [{ type: 'text', text: '카드를 먼저 읽는다 ✓'.repeat(20) }] } })
+    for (const chunkBytes of [1, 3, 7, 64]) {
+      expect(withTranscript([before, READ_CARD, before], (tx) => cardWasRead(tx, CARD, { chunkBytes })), `${chunkBytes}`).toBe(true)
+      expect(withTranscript([before, record('Read', { file_path: '/repo/AGENTS.md' })], (tx) => cardWasRead(tx, CARD, { chunkBytes })), `${chunkBytes}`).toBe(false)
+    }
+    // The last line has no newline after it.
+    const dir = mkdtempSync(path.join(tmpdir(), 'card-'))
+    try {
+      writeFileSync(path.join(dir, 't.jsonl'), `${before}\n${READ_CARD}`)
+      expect(cardWasRead(path.join(dir, 't.jsonl'), CARD, { chunkBytes: 5 })).toBe(true)
+    } finally { rmSync(dir, { recursive: true, force: true }) }
   })
 })
 

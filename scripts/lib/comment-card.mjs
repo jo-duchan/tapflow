@@ -192,15 +192,17 @@ function namesCard(input, cardPath, relative, recordCwd) {
  * Parses the transcript rather than matching its serialisation — the lesson `docs-aitells-gate.sh`
  * paid for, where a matcher assuming key order saw 6 of 34. Only lines that mention the card are
  * parsed, so a 35 MB transcript costs a substring scan and a handful of `JSON.parse` calls.
+ *
+ * **Read a line at a time, never as one string.** A long session's transcript passes node's string limit (~512 MB):
+ * one reached 556 MB on 2026-12-19, `readFileSync(…, 'utf8')` threw `ERR_STRING_TOO_LONG`, and every comment was
+ * blocked after the card had been read. The shell gates read with `jq -R`, a line at a time, and never had this.
  */
-export function cardWasRead(transcriptPath, cardPath) {
+export function cardWasRead(transcriptPath, cardPath, { chunkBytes = 1 << 20 } = {}) {
   const cardName = path.basename(cardPath)
   const relative = path.join(path.basename(path.dirname(cardPath)), cardName)
-  let text
-  try { text = fs.readFileSync(transcriptPath, 'utf8') } catch { return false }
-  if (!text.includes(cardName)) return false
-  for (const line of text.split('\n')) {
-    if (!line.includes(cardName)) continue
+  let lines
+  try { lines = linesOf(transcriptPath, chunkBytes, Buffer.from(cardName)) } catch { return false }
+  for (const line of lines) {
     let rec
     try { rec = JSON.parse(line) } catch { continue }
     // **An `@path` mention is not a tool call and carries no `message` at all** — it arrives as its
@@ -220,6 +222,29 @@ export function cardWasRead(transcriptPath, cardPath) {
     }
   }
   return false
+}
+
+/**
+ * The lines of a file that contain `needle`, read in chunks so no string holds the whole file. Split on the newline
+ * byte, which never occurs inside a multi-byte UTF-8 character, so a line cut across two chunks decodes whole.
+ */
+function linesOf(file, chunkBytes, needle) {
+  const fd = fs.openSync(file, 'r')
+  const found = []
+  try {
+    const chunk = Buffer.alloc(chunkBytes)
+    let rest = Buffer.alloc(0)
+    const keep = (buf) => { if (buf.includes(needle)) found.push(buf.toString('utf8')) }
+    for (let n; (n = fs.readSync(fd, chunk, 0, chunkBytes, null)) > 0;) {
+      let buf = Buffer.concat([rest, chunk.subarray(0, n)])
+      for (let nl; (nl = buf.indexOf(0x0a)) >= 0; buf = buf.subarray(nl + 1)) keep(buf.subarray(0, nl))
+      rest = Buffer.from(buf)
+    }
+    keep(rest)
+  } finally {
+    fs.closeSync(fd)
+  }
+  return found
 }
 
 /**
