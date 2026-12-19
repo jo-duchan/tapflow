@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Breaking Changes
+
+- **On iOS, `index` counts a React Native app's text once** (#1499). Each text used to be in the UI tree twice, and now it is there once, so in a flow that uses `index` among matches that included such a text, an index can now name another element, or none. This holds for flows saved by Flow Capture as well, where a captured tap's `index` counted such a text beside the element tapped (a tap on the text itself never passed Verify, and an expectation carries no index). Migrate: check the `index` selectors in iOS flows for a React Native app, written by hand or saved by Flow Capture, and count each text once.
+
 ### Security
 
 - **`semver` 7.8.6 in the Docker image** ([GHSA-rfgr-cjwv-66j6](https://github.com/advisories/GHSA-rfgr-cjwv-66j6)). It comes in through `jsonwebtoken`, which the relay uses to check sign-in tokens, and the advisory is a slow regular expression in parsing a version range. `jsonwebtoken` only compares the running Node.js version against fixed ranges, so no outside input reaches it. An npm install already resolved the patched version; the image is built from the lockfile, which pinned the old one until this release.
@@ -26,6 +30,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **A tap on a React Native app's text works on iOS** (#1499). React Native lists each text in the iOS UI tree twice, with the same label and frame. A selector could tell the two apart only by `index`, so Flow Capture named a tap on the text `index: 1`, and the replay failed every time with "was not where the screen was read (2 near it)": the device could not tell the copies apart either. The tree now lists each such element once, so a tap is named by its text, and the device treats the two copies as one element. An AI agent reading the tree sees fewer elements in such apps. Update the agent.
 - **AI Agent Flow Capture no longer names a tap on an iOS picker after the tab button beneath it** (#1485). An AI agent's tap by screen coordinates was named from the UI tree alone, and an iOS picker is listed there as one element without its rows, so a tap on a row was saved as a tap on the tab bar button under the picker: replayed, it switched tabs. While capturing, a tap by coordinates now asks the device what the touch will land on first, as Flow Capture in the dashboard does, and a point the device says is covered is kept as a point. Update the MCP server.
 - **`tapflow flow import` no longer converts a Maestro flow Maestro itself would refuse to run.** A flow file with no config section, or one whose config names neither `appId` nor `url`, used to convert, though Maestro stops on it with "Config Section Required" or "Config Field Required". Such a file is now a gap, subflows included: no flow is written for it, or for a flow that runs it, and the import exits with code 1. Other flows in the suite convert as before. Update the CLI.
 - **Punctuation typed from the dashboard keyboard on Android is now shell-escaped before reaching `adb shell input text`** (#1470). `AndroidAgent.typeCharacter` now routes through `AdbWrapper.inputText` instead of calling `sendInput` unescaped, and `encodeAdbInputText` also escapes `?`, `[`, `]`, `{`, and `}` so the device shell (`mksh`) does not drop, syntax-error, or expand punctuation keys and multi-character glob or brace patterns.
