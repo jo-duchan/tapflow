@@ -105,12 +105,26 @@ describe('assertField — engine', () => {
     expect(d.readField).toHaveBeenCalledTimes(2)
   })
 
-  it('fails as the product, naming what the field held, when it never holds the value', async () => {
+  it('fails as the product, saying how what the field held differs, when it never holds the value', async () => {
     const d = device([field('A@b.c')])
     const result = await run('steps:\n  - assertField: "a@b.c"\n', d)
     expect(result).toMatchObject({ status: 'failed', failureKind: 'product' })
-    expect(result.failureMessage).toContain('did not hold the value "a@b.c" within 3s: it held "A@b.c"')
+    expect(result.failureMessage).toContain('did not hold the value "a@b.c" within 3s: it held the expected value with other capitals')
+    expect(result.failureMessage).not.toContain('A@b.c')
     expect(d.elapsed()).toBe(3000)
+  })
+
+  // A failure reaches the run record the team reads, CI's log and a model; the field can hold what the flow never typed.
+  it.each([
+    ['', 'it was empty'],
+    ['user@ex', 'it held only the first 7 of its 16 characters'],
+    ['user@example.com.', 'it held the expected value and 1 characters more'],
+    ['otp-918273', 'it held a value of 10 characters'],
+  ])('never writes the field\'s value out: %j', async (held, says) => {
+    const r = await run('steps:\n  - assertField: "user@example.com"\n', device([field(held)]))
+    expect(r.failureMessage).toContain(says)
+    // The expected value is the flow's own and is named; what the field held is not.
+    if (held !== '') expect(r.failureMessage?.replaceAll('"user@example.com"', '')).not.toContain(held)
   })
 
   it('checks a part with exact: false', async () => {
@@ -169,8 +183,7 @@ describe('assertField — engine', () => {
     expect(r).toMatchObject({ status: 'failed', failureKind: 'environment' })
   })
 
-  // A field a secret was typed into may hold it; the failure says how long the value was, not what it was.
-  it('gives what it saw only as a length in a flow that types a secret', async () => {
+  it('gives what it saw only as a length in a flow that types a secret too', async () => {
     const r = await run('steps:\n  - inputText: { secret: PW }\n  - assertField: "x"\n', device([field('hunter2')]), { PW: 'hunter2' })
     expect(r.failureMessage).toContain('it held a value of 7 characters')
     expect(r.failureMessage).not.toContain('hunter2')
@@ -182,6 +195,8 @@ describe('the field body', () => {
     expect(readFieldBody({ field: { identifier: 'pw', placeholder: '', secure: true, value: 'x', frame: {} } })).toEqual({ field: { identifier: 'pw', placeholder: '', secure: true } })
     expect(readFieldBody({ field: null, reason: 'no-focus' })).toEqual({ field: null, reason: 'no-focus' })
     expect(readFieldBody({ field: null, reason: 'teleported' })).toEqual({ field: null, reason: 'failed' })
+    // No field and no reason says nothing about the field, so it can never fail the step as the product's.
+    expect(readFieldBody({ field: null })).toEqual({ field: null, reason: 'failed' })
   })
 
   it.each([[null], [{}], [{ field: { identifier: 1, placeholder: '', secure: false } }], [{ field: [] }]])('refuses %j', (body) => {

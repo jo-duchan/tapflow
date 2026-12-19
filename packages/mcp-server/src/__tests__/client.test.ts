@@ -1453,6 +1453,12 @@ describe('TapflowClient', () => {
         await expect(readWith(async () => new Response(JSON.stringify({ error: 'Session not found' }), { status: 404 }))).rejects.toBeInstanceOf(EnvironmentStepError)
       })
 
+      // The read's deadline can run out between the headers and the body: retried, as a fetch that failed is.
+      it('retries a body cut off mid-read', async () => {
+        const body = new ReadableStream({ start(c) { c.error(new Error('The operation was aborted')) } })
+        await expect(readWith(async () => new Response(body, { status: 200 }))).rejects.toBeInstanceOf(TransientQueryError)
+      })
+
       // 0.34–0.35 answer the route's 404; 0.33 and older answer the dashboard's page.
       it.each([
         ['a 404', async () => new Response(JSON.stringify({ error: 'Not found' }), { status: 404 })],

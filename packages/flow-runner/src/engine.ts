@@ -1228,7 +1228,7 @@ async function executeStep(
     case 'openUrl': return driver.openUrl(step.url)
     case 'assertVisible': return waitVisible(driver, step.selector, timeoutMs, pollIntervalMs)
     case 'assertNotVisible': return waitNotVisible(driver, step.selector, timeoutMs, pollIntervalMs)
-    case 'assertField': return waitField(driver, step, timeoutMs, pollIntervalMs, clock, flowTypesSecrets(flow, secrets))
+    case 'assertField': return waitField(driver, step, timeoutMs, pollIntervalMs, clock)
     case 'pressButton': return driver.pressButton(step.name)
     case 'longPressOn': {
       const [x, y] = await touchPoint(driver, step.selector, timeoutMs, pollIntervalMs, report, ignoresNumbers(step.expect))
@@ -1252,9 +1252,18 @@ async function executeStep(
   }
 }
 
-/** Whether a field this flow reads could hold a secret it typed: a failure then gives what it saw only as a length. */
-function flowTypesSecrets(flow: Flow, secrets: EngineOptions['secrets']): boolean {
-  return Object.keys(secrets ?? {}).length > 0 || flow.steps.some((s) => s.type === 'inputSecret')
+/**
+ * What a field held, said only as it compares with the value expected. The field's value is never written out: a
+ * failure goes into the run record the whole team reads, CI's log and an AI agent's model, and the field can hold what
+ * the flow did not type and the screen does not show — AutoFill, a token the app put there, a person's typing.
+ */
+function heldAgainst(value: string, expected: string): string {
+  const n = (s: string) => [...s].length
+  if (value === '') return 'it was empty'
+  if (value.toLowerCase() === expected.toLowerCase()) return 'it held the expected value with other capitals (iOS capitalizes the first letter by itself)'
+  if (expected.startsWith(value)) return `it held only the first ${n(value)} of its ${n(expected)} characters`
+  if (value.startsWith(expected)) return `it held the expected value and ${n(value) - n(expected)} characters more`
+  return `it held a value of ${n(value)} characters`
 }
 
 /** Why a read named no field, as a failure says it. */
@@ -1274,7 +1283,7 @@ const NO_FIELD: Record<string, string> = {
  */
 async function waitField(
   driver: FlowDriver, step: Extract<Step, { type: 'assertField' }>, timeoutMs: number, pollIntervalMs: number,
-  clock: EngineClock, masked: boolean,
+  clock: EngineClock,
 ): Promise<void> {
   const ask = driver.readField?.bind(driver)
   const unreadable = 'so assertField cannot be checked'
@@ -1282,8 +1291,6 @@ async function waitField(
   const waitMs = normalizeTimeoutMs(step.timeoutMs ?? timeoutMs, 'assertField timeout')
   const deadline = clock.now() + waitMs
   const expected = `${step.exact === false ? 'a value containing' : 'the value'} ${JSON.stringify(step.value)}`
-  // A value a secret may have been typed into is said by its length only.
-  const shown = (v: string) => (masked ? `a value of ${[...v].length} characters` : JSON.stringify(v))
   let last: string | undefined
   let answered = false
   let lastError: TransientQueryError | undefined
@@ -1310,7 +1317,7 @@ async function waitField(
         const value = f.value ?? ''
         if (step.exact === false ? value.includes(step.value) : value === step.value) return
         answered = true
-        last = `it held ${shown(value)}`
+        last = heldAgainst(value, step.value)
       } else if (f) {
         answered = true
         last = `the focused field is ${f.identifier ? `"${f.identifier}"` : f.placeholder ? `the one with placeholder "${f.placeholder}"` : 'one with no identifier'}, not "${step.id}"`

@@ -100,4 +100,13 @@ describe('DashboardSessionChannel', () => {
     await expect(ch.readField('s1')).rejects.toMatchObject({ status: 403, message: 'Only the client holding this session can read its focused field' })
     fetchMock.mockRestore()
   })
+
+  // The read's deadline can run out between the headers and the body: retried, as a fetch that failed is.
+  it('retries a field read whose body was cut off', async () => {
+    const ch = new DashboardSessionChannel(fakeTap().tap)
+    const body = new ReadableStream({ start(c) { c.error(new Error('The operation was aborted')) } })
+    const fetchMock = vi.spyOn(globalThis, 'fetch').mockResolvedValueOnce(new Response(body, { status: 200 }))
+    await expect(ch.readField('s1')).rejects.toMatchObject({ name: 'TransientQueryError' })
+    fetchMock.mockRestore()
+  })
 })

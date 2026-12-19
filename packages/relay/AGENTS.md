@@ -333,7 +333,10 @@ ids it has pictures of; each is read with `GET …/capture/snapshot/thumbnails/:
   typed, and any text the app or AutoFill put there — which only the capture keeps, and a flow's `assertField` reads
   through `GET /api/v1/sessions/:sessionId/field` (#1486): answered only to the session's holder (its value can be what
   the screen does not show, a hidden field behind a PIN's boxes), with the identifier, placeholder, `secure` and value
-  alone, never logged, and `unsupported` for an agent without `field-value`. It is accepted only from the
+  alone, never logged, and `unsupported` for an agent without `field-value`. A person's session is answered to their
+  browser's cookie only, as the capture's reads are, never to their `view` PAT. A tool on the relay's own Mac holds its
+  session as `anon` (the loopback handshake reads no PAT), so an `anon` session is answered to a local request that
+  is not a browser: no cookie, no Origin, no `Sec-Fetch-Site` (a browser sends no Origin on a same-origin GET). `ui:field:response` is accepted only from the
   session's own agent socket, and a secure field's `value` is dropped here whatever the agent sent. **Neither read,
   nor watching the person, is gated by the Mac's memory.** No agent that names `field-value` or `keyboard-state` starts
   anything on the Mac to answer: iOS reads from inside the app (ios-agent AGENTS.md, "App observer"), Android through a

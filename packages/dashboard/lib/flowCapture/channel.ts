@@ -110,7 +110,7 @@ export class DashboardSessionChannel extends SessionChannel {
     return readReachResults(await res.json().catch(() => null), targets.length)
   }
 
-  /** The focused field, for an `assertField` step Verify replays (#1486); failures judged as `RelayClient` judges them. */
+  /** The focused field, for an `assertField` step (#1486), which no capture writes yet; failures judged as `RelayClient` judges them. */
   async readField(sessionId: string, signal?: AbortSignal): Promise<FieldRead> {
     try {
       const res = await get(`/api/v1/sessions/${sessionId}/field`, 'field query', signal)
@@ -118,7 +118,8 @@ export class DashboardSessionChannel extends SessionChannel {
         const error = ((await res.json().catch(() => null)) as { error?: unknown } | null)?.error
         throw new RelayHttpError(typeof error === 'string' ? error : `field query failed: ${res.status}`, res.status)
       }
-      const text = await res.text()
+      let text: string
+      try { text = await res.text() } catch (e) { throw new RelayHttpError(`field query failed: ${(e as Error).message}`, 0, { cause: e }) }
       let body: unknown
       try { body = JSON.parse(text) } catch (e) { throw new RelayHttpError(`field query returned invalid JSON: ${(e as Error).message}`, 200, { cause: e }, true) }
       return readFieldBody(body)

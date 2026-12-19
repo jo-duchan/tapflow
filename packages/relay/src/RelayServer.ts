@@ -4534,11 +4534,17 @@ export class RelayServer {
     if (!auth) return
     const session = this.sessions.get(params.sessionId)
     if (!session) { json(res, 404, { error: 'Session not found' }); return }
+    const viaCookie = getAuth(req) !== null
     // A tool on the relay's own Mac holds its sessions as `anon` (the handshake reads no PAT on loopback), so the holder
-    // there is told apart by being local, as the handshake tells it: not through the tunnel, and not a browser page.
-    const localTool = session.ownerUser === 'anon' && req.headers.origin === undefined
-      && resolveRequestClient(req, this.options.trustedProxies ?? []).isLocal
-    if (session.ownerUser === null || (session.ownerUser !== String(auth.userId) && !localTool)) {
+    // there is told apart by being local, as the handshake tells it: not through the tunnel, and not a browser. A browser
+    // sends no Origin on a same-origin GET, so a page is told by its cookie and its Sec-Fetch headers, as the handshake
+    // gives a browser on loopback no trust of its own.
+    const localTool = session.ownerUser === 'anon' && !viaCookie && req.headers.origin === undefined
+      && req.headers['sec-fetch-site'] === undefined && resolveRequestClient(req, this.options.trustedProxies ?? []).isLocal
+    // A person's session is read by their browser only, as their capture is: their `view` PAT is what their MCP server
+    // and CI hold, and the field holds what they typed.
+    const personWithoutCookie = !isAiClientKind(session.holderKind) && !viaCookie
+    if (session.ownerUser === null || personWithoutCookie || (session.ownerUser !== String(auth.userId) && !localTool)) {
       json(res, 403, { error: 'Only the client holding this session can read its focused field' })
       return
     }

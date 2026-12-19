@@ -101,7 +101,8 @@ export function readFieldBody(body: unknown): UiFieldRead {
   const o = body as { field: unknown; reason?: unknown }
   const reason = o.reason === undefined ? undefined
     : (typeof o.reason === 'string' && FIELD_REASONS.has(o.reason) ? o.reason as FieldReadReason | 'unsupported' : 'failed')
-  if (o.field === null) return { field: null, ...(reason !== undefined ? { reason } : {}) }
+  // A null with no reason says nothing about the field: read as a failed read, not an answer the step can fail on.
+  if (o.field === null) return { field: null, reason: reason ?? 'failed' }
   if (typeof o.field !== 'object' || Array.isArray(o.field)) throw invalid()
   const f = o.field as Record<string, unknown>
   const { identifier, placeholder, secure, value } = f

@@ -1005,7 +1005,8 @@ class AligningDriver extends SocketFlowDriver {
     return super.reach(targets, this.either(signal))
   }
 
-  // An edited flow's `assertField` (#1486) polls through here too, so Stop ends it rather than its timeout.
+  // No captured flow holds an `assertField` (#1486) today, so nothing reaches this; kept so a Stop reaches the read
+  // if one ever does, as it reaches every other read.
   override readField(signal?: AbortSignal) {
     this.signal?.throwIfAborted()
     return super.readField(this.either(signal))

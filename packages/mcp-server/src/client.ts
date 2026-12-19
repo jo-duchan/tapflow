@@ -1731,7 +1731,15 @@ export class TapflowClient {
       if (ended() || PERMANENT_QUERY_STATUSES.has(res.status)) throw new EnvironmentStepError(`field query failed: ${cause.message}`, { cause })
       throw new TransientQueryError(cause.message, { cause })
     }
-    const text = await res.text()
+    let text: string
+    try {
+      text = await res.text()
+    } catch (e) {
+      // The read's deadline can run out between the headers and the body: judged as a fetch that failed.
+      const message = `field query failed: ${(e as Error).message}`
+      if (ended()) throw new EnvironmentStepError(`field query failed: ${this.failed(sessionId, message).message}`)
+      throw new TransientQueryError(message, { cause: e })
+    }
     let body: unknown
     try { body = JSON.parse(text) } catch { return { field: null, reason: 'relay-predates' } }
     return readFieldBody(body)

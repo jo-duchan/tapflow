@@ -61,11 +61,11 @@ describe('GET /api/v1/sessions/:sessionId/field', () => {
   }
 
   /** A client signed in as `userId` holding the session, through the tunnel port so the cookie names it. */
-  async function hold(sessionId: string, userId: number) {
+  async function hold(sessionId: string, userId: number, clientKind: 'flow-runner' | 'dashboard' = 'flow-runner') {
     const ws = new WebSocket(`ws://127.0.0.1:${tunnelPort}/?client=c${userId}-${seq}`, { headers: { cookie: cookieFor(userId) } })
     open.push(ws)
     await waitForOpen(ws)
-    ws.send(JSON.stringify({ type: 'session:start', sessionId, clientKind: 'flow-runner' }))
+    ws.send(JSON.stringify({ type: 'session:start', sessionId, clientKind }))
     await waitForType(ws, 'session:joined')
   }
 
@@ -139,5 +139,17 @@ describe('GET /api/v1/sessions/:sessionId/field', () => {
     expect(await read(relayPort, sessionId, bearer)).toEqual({ status: 200, body: { field: null, reason: 'no-focus' } })
     expect((await read(tunnelPort, sessionId, bearer)).status).toBe(403)
     expect((await read(relayPort, sessionId, { ...bearer, origin: 'http://127.0.0.1:3001' })).status).toBe(403)
+    // A browser on the Mac sends no Origin on a same-origin GET: its cookie, or its Sec-Fetch headers, tell it apart.
+    expect((await read(relayPort, sessionId, { cookie: cookieFor(2) })).status).toBe(403)
+    expect((await read(relayPort, sessionId, { ...bearer, 'sec-fetch-site': 'same-origin' })).status).toBe(403)
+  })
+
+  // The person's own `view` PAT is what their MCP server and CI hold; the capture's reads refuse it for the same reason.
+  it('answers a person\'s session to their browser only, not to their own token', async () => {
+    const { agent, sessionId } = await agentWith(['field-value'])
+    await hold(sessionId, 1, 'dashboard')
+    expect((await read(relayPort, sessionId, { authorization: `Bearer ${VIEW_PAT}` })).status).toBe(403)
+    answers(agent, sessionId, { field: null, reason: 'no-focus' })
+    expect(await get(sessionId, 1)).toEqual({ status: 200, body: { field: null, reason: 'no-focus' } })
   })
 })
