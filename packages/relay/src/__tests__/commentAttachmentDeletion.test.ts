@@ -152,8 +152,8 @@ describe('a comment image is deleted with its comment or build (#1370)', () => {
       const db = getDb()
       // Its own build: the case above deletes the shared one.
       winBuildId = String(db.prepare(`
-        INSERT INTO builds (app_id, version_name, build_number, bundle_id, file_path)
-        VALUES (1, '1.0.1', '2', 'com.example.coffee', ?)
+        INSERT INTO builds (id, app_id, version_name, build_number, bundle_id, file_path)
+        VALUES ((SELECT high_water FROM build_id_high_water WHERE only = 1) + 1, 1, '1.0.1', '2', 'com.example.coffee', ?)
       `).run(path.join(tmpDir, 'windows-build.zip')).lastInsertRowid)
       const id = db.prepare(`INSERT INTO comments (build_id, author_id, body) VALUES (?, 1, 'from windows')`).run(winBuildId).lastInsertRowid
       db.prepare('INSERT INTO comment_attachments (comment_id, file_path, mime, size) VALUES (?, ?, ?, ?)')
