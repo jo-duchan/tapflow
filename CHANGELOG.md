@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.36.0] - 2026-12-19
+
 ### Breaking Changes
 
 - **On iOS, `index` counts a React Native app's text once** (#1499). Each text used to be in the UI tree twice, and now it is there once, so in a flow that uses `index` among matches that included such a text, an index can now name another element, or none. This holds for flows saved by Flow Capture as well, where a captured tap's `index` counted such a text beside the element tapped (a tap on the text itself never passed Verify, and an expectation carries no index). Migrate: check the `index` selectors in iOS flows for a React Native app, written by hand or saved by Flow Capture, and count each text once.
@@ -1410,7 +1412,8 @@ found out by waiting.
 
 - Automatic `tapflow.config.json` creation as a side effect of `tapflow start` / `tapflow relay start`.
 
-[Unreleased]: https://github.com/jo-duchan/tapflow/compare/v0.35.0...HEAD
+[Unreleased]: https://github.com/jo-duchan/tapflow/compare/v0.36.0...HEAD
+[0.36.0]: https://github.com/jo-duchan/tapflow/compare/v0.35.0...v0.36.0
 [0.35.0]: https://github.com/jo-duchan/tapflow/compare/v0.34.0...v0.35.0
 [0.34.0]: https://github.com/jo-duchan/tapflow/compare/v0.33.0...v0.34.0
 [0.33.0]: https://github.com/jo-duchan/tapflow/compare/v0.32.0...v0.33.0

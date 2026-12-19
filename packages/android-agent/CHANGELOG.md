@@ -1,5 +1,23 @@
 # @tapflowio/android-agent
 
+## 0.36.0
+
+### Minor Changes
+
+- 9a0f9d3: On Android Emulator 37.2.12 or later, emulator frames reach the encoder through a shared file instead of the agent's event loop, so one agent can stream several emulators at native size without slowing each of them. `TAPFLOW_ANDROID_MMAP=0` turns it off; older emulators keep the previous path.
+
+### Patch Changes
+
+- e0637f7: The committed macOS `emulator-encoder` is built by `build-emulator-encoder.sh` and recorded in `emulator-encoder-shipped.json`, and a test fails when its source moves without the binary.
+
+  <!-- changelog: internal — contributor build and guard; the rebuilt binary is byte-identical to the shipped one -->
+
+- ecba2e8: Escape punctuation typed from the dashboard keyboard on Android (#1470). `AndroidAgent.typeCharacter` now routes through `AdbWrapper.inputText` instead of calling `adb shell input text` unescaped via `sendInput`, and `encodeAdbInputText` now also escapes `?`, `[`, `]`, `{`, and `}` so `mksh` does not glob or brace-expand them.
+- Updated dependencies [cdb02ef]
+  - @tapflowio/protocol@0.36.0
+  - @tapflowio/agent-core@0.36.0
+  - @tapflowio/audiotap-helper@0.3.21
+
 ## 0.35.0
 
 ### Minor Changes
