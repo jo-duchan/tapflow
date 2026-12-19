@@ -54,7 +54,7 @@ function harness(opts: { observe?: () => Promise<boolean>; platform?: string; la
     runReset: vi.fn(async () => ({ done: ['app-reinstall'], failed: [] })),
     screenshot: vi.fn(async () => Buffer.from('png')),
     reconnectIfClosed: vi.fn(async () => {}),
-    releasedByReconnect: vi.fn(() => undefined),
+    releasedByReconnect: vi.fn((_s: string): string | undefined => undefined),
     activity: vi.fn(),
     capturePhase: vi.fn(),
   }
@@ -1576,6 +1576,24 @@ describe('progress notifications', () => {
     // A beat after the last step repeats the line it is on, so a client showing the message does not go blank.
     beat.ticks[0]!()
     expect(p.sent.at(-1)!.params).toEqual({ progressToken: 'p1', progress: 5, message: 'step 2: tapOn(id="login")' })
+  })
+
+  // CodeRabbit, #1508: the reconnect's handshake can take its whole 10 s, and a beat started after it would come 20 s in.
+  it('beats while the socket reconnects, before the tool runs, and stops when a released session ends the call', async () => {
+    const beat = manualHeartbeat()
+    const h = harness({ progressHeartbeat: beat.heartbeat })
+    let reconnected!: () => void
+    h.client.reconnectIfClosed.mockImplementation(() => new Promise<void>((r) => { reconnected = r }))
+    h.client.releasedByReconnect.mockImplementation(() => 'the relay released it')
+    const p = progressClient()
+    const running = h.call('tap', { sessionId: 's1', element: { id: 'login' } }, p.extra)
+    await vi.waitFor(() => expect(beat.ticks).toHaveLength(1))
+    beat.ticks[0]!()
+    expect(p.sent).toHaveLength(1)
+    reconnected()
+    const res = await running
+    expect(res.isError).toBe(true)
+    expect(beat.stopped()).toBe(1)
   })
 
   it('sends nothing, and starts no heartbeat, for a client that did not ask', async () => {

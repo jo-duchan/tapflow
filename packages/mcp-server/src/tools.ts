@@ -461,36 +461,39 @@ export function registerTools(server: McpServer, client: TapflowClient, options:
   // session the relay released because of it says so instead of failing for a reason it cannot name.
   const register = ((name: string, config: unknown, cb: (...args: unknown[]) => unknown) =>
     server.registerTool(name, config as never, (async (...args: unknown[]) => {
-      await client.reconnectIfClosed().catch(() => { /* the tool reports the closed socket itself */ })
-      // Only a tool whose schema has a sessionId gets its input as the first argument; a schema-less one gets the
-      // SDK's request context there, whose own `sessionId` is a transport's, not a device's.
-      const takesSession = (config as { inputSchema?: Record<string, unknown> }).inputSchema?.['sessionId'] !== undefined
-      const sessionId = takesSession ? (args[0] as { sessionId?: unknown } | undefined)?.sessionId : undefined
-      const note = name !== 'connect_device' && typeof sessionId === 'string' ? client.releasedByReconnect(sessionId) : undefined
-      if (note) return err(`${name} failed: ${note}`)
       // Progress (#1496): only for a client that asked (`progressToken`, which the SDK client sends with `onprogress`).
       // A heartbeat keeps a client that resets its timeout on progress from giving up on a call that is still running
       // (a Verify, an install); a tool that knows its steps adds a line per step. `progress` only grows, and no `total`
-      // is sent: no tool knows its length in advance.
+      // is sent: no tool knows its length in advance. Started before the reconnect below, whose handshake can take its
+      // whole 10 s: started after it, the first beat could come 20 s in, past a 15 s client (CodeRabbit, #1508).
       const extra = args.at(-1) as ProgressExtra | undefined
       const token = extra?._meta?.progressToken
       const notify = extra?.sendNotification
-      if (token === undefined || !notify) return cb(...args)
-      let progress = 0
-      let last: string | undefined
-      const report = (message?: string) => {
-        if (message !== undefined) last = message
-        progress++
-        notify({ method: 'notifications/progress', params: { progressToken: token, progress, ...(last !== undefined ? { message: last } : {}) } })
-          .catch(() => { /* a client that went away gets the tool's answer, or nothing, as before */ })
+      let stop: (() => void) | undefined
+      if (token !== undefined && notify) {
+        let progress = 0
+        let last: string | undefined
+        const report = (message?: string) => {
+          if (message !== undefined) last = message
+          progress++
+          notify({ method: 'notifications/progress', params: { progressToken: token, progress, ...(last !== undefined ? { message: last } : {}) } })
+            .catch(() => { /* a client that went away gets the tool's answer, or nothing, as before */ })
+        }
+        progressReporters.set(extra as object, report)
+        stop = progressHeartbeat(() => report())
       }
-      progressReporters.set(extra as object, report)
-      const stop = progressHeartbeat(() => report())
       try {
+        await client.reconnectIfClosed().catch(() => { /* the tool reports the closed socket itself */ })
+        // Only a tool whose schema has a sessionId gets its input as the first argument; a schema-less one gets the
+        // SDK's request context there, whose own `sessionId` is a transport's, not a device's.
+        const takesSession = (config as { inputSchema?: Record<string, unknown> }).inputSchema?.['sessionId'] !== undefined
+        const sessionId = takesSession ? (args[0] as { sessionId?: unknown } | undefined)?.sessionId : undefined
+        const note = name !== 'connect_device' && typeof sessionId === 'string' ? client.releasedByReconnect(sessionId) : undefined
+        if (note) return err(`${name} failed: ${note}`)
         return await cb(...args)
       } finally {
-        stop()
-        progressReporters.delete(extra as object)
+        stop?.()
+        if (extra) progressReporters.delete(extra as object)
       }
     }) as never)) as McpServer['registerTool']
 
