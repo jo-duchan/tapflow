@@ -549,12 +549,13 @@ export class RelayClient extends SessionChannel {
     }
     if (!res.ok) {
       let text = ''
+      let bodyLost: unknown
       try {
         text = await res.text()
       } catch (e) {
-        // A 404 cut off before its body said `Session not found` would read as a relay older than the route, so it is a
-        // request that failed. Any other status keeps its meaning (a 401 or 403 stays a refusal) without the body.
-        if (res.status === 404) throw new RelayHttpError(`${what} failed: ${(e as Error).message}`, 0, { cause: e })
+        // The status keeps its meaning without the body (a 401 or 403 stays a refusal). The loss rides as the cause, for
+        // a caller that reads the body to tell answers apart: a field read's 404 (readField).
+        bodyLost = e
       }
       let message = text || `${what} failed: ${res.status}`
       try {
@@ -563,7 +564,7 @@ export class RelayClient extends SessionChannel {
       } catch { /* keep raw text */ }
       // "Unauthorized" names neither the relay nor the fix; this does, whichever step met it.
       if (res.status === 401) message = `${what} failed: ${tokenRefusal(this.tokens)}`
-      throw new RelayHttpError(message, res.status)
+      throw new RelayHttpError(message, res.status, bodyLost === undefined ? undefined : { cause: bodyLost })
     }
     try {
       return (await res.json()) as T
@@ -633,6 +634,11 @@ export class RelayClient extends SessionChannel {
     try {
       return readFieldBody(await this.getJson<unknown>(`/api/v1/sessions/${sessionId}/field`, 'field query', signal))
     } catch (e) {
+      // A 404 whose body was cut off never said `Session not found`, so it cannot tell an old relay from a missing
+      // session: a request that failed, retried, rather than "update the relay".
+      if (e instanceof RelayHttpError && e.status === 404 && e.cause !== undefined) {
+        throw this.treeQueryFailure(sessionId, new RelayHttpError(e.message, 0, { cause: e }))
+      }
       if (predatesFieldRoute(e)) return { field: null, reason: 'relay-predates' }
       throw this.treeQueryFailure(sessionId, e)
     }

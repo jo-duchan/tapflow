@@ -98,6 +98,16 @@ describe('RelayClient.queryUITree — transient vs permanent classification', ()
     await expect(client().readField('s1')).rejects.toBeInstanceOf(TransientQueryError)
   })
 
+  // CodeRabbit on #1504: the field read's rule must not reach the tree read, whose 404 fails at once as before.
+  it('a ui-tree 404 whose body was cut off still fails at once', async () => {
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async () => new Response(new ReadableStream({
+      start(c) { c.error(new TypeError('terminated')) },
+    }), { status: 404 }))
+    const err = await client().queryUITree('s1').catch((e: unknown) => e)
+    expect(err).not.toBeInstanceOf(TransientQueryError)
+    expect(err).toMatchObject({ status: 404 })
+  })
+
   it('a 401 or 403 whose body was cut off stays a refusal, the 401 naming the token', async () => {
     const cutWith = (status: number) => async () => new Response(new ReadableStream({ start(c) { c.error(new TypeError('terminated')) } }), { status })
     vi.spyOn(globalThis, 'fetch').mockImplementation(cutWith(403))
