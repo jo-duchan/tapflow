@@ -1,5 +1,5 @@
 import {
-  agreedEffect, flowSteps, flowToYaml, mentionsSecret, secretPieces, selectorHoldsSecret, withoutSecretNames, type CapturedFlow, type CapturedStep, type Flow, type FlowResult, type Selector, type Step,
+  agreeEffects, flowSteps, flowToYaml, mentionsSecret, secretPieces, selectorHoldsSecret, withoutSecretAnchors, withoutSecretNames, type CapturedFlow, type CapturedStep, type Flow, type FlowResult, type Selector, type Step,
   type EffectAnchor, type StepExpect,
 } from '@tapflowio/flow-runner/browser'
 import { checkKey, type CaptureState, type CheckKind } from './machine'
@@ -156,18 +156,9 @@ export function withEffects(flow: Omit<Flow, 'file'>, verified: FlowResult | und
   if (!verified || verified.steps.length !== flow.steps.length) return flow
   const byMatch = new Map<Step, StepExpect | null>()
   for (const m of matched) if (m.step && m.observed !== undefined) byMatch.set(m.step, m.observed)
-  return {
-    ...flow,
-    ...(verified.viewport ? { viewport: verified.viewport } : {}),
-    steps: flow.steps.map((step, i): Step => {
-      const verifySaw = verified.steps[i]?.observed ?? null
-      const seen = byMatch.has(step) ? agreedEffect(verifySaw, byMatch.get(step)!) : verifySaw
-      if (!seen) return step
-      return step.type === 'tapOn' || step.type === 'tapPoint' || step.type === 'longPressOn' || step.type === 'longPressPoint'
-        ? { ...step, expect: seen }
-        : step
-    }),
-  }
+  // Paired by identity here, then by position in the rule MCP's capture writes by too (flow-runner `agreeEffects`).
+  const { steps } = agreeEffects(flow, flow.steps.map((_, i) => verified.steps[i]?.observed ?? null), flow.steps.map((step) => byMatch.get(step)))
+  return { ...flow, ...(verified.viewport ? { viewport: verified.viewport } : {}), steps }
 }
 
 /** The flow Export shows and writes: Edit's flow with what Verify and Match both saw beside each touch. */
@@ -179,21 +170,7 @@ export function exportedFlow(state: Pick<CaptureState, 'captured' | 'removed' | 
   const flow = withEffects(flowFrom(edited, state, appId), state.verify?.result, edited.steps)
   // The exit for what Verify saw: its engine hides only the secrets this flow types, not a removed step's made value nor
   // a piece of one, which the file must not hold either.
-  const hidden = secretValues(state)
-  if (hidden.length === 0) return flow
-  const shown = (a: EffectAnchor) => ![a.id, a.text].some((v) => v !== undefined && mentionsSecret(v, hidden))
-  return { ...flow, steps: flow.steps.map((step) => ('expect' in step && step.expect ? withExpect(step, keptExpect(step.expect, shown)) : step)) }
-}
-
-function keptExpect(e: StepExpect, shown: (a: EffectAnchor) => boolean): StepExpect | undefined {
-  const appear = e.appear?.filter(shown) ?? []
-  const gone = e.gone?.filter(shown) ?? []
-  return appear.length || gone.length ? { ...(appear.length ? { appear } : {}), ...(gone.length ? { gone } : {}) } : undefined
-}
-
-function withExpect(step: Step & { expect?: StepExpect }, expect: StepExpect | undefined): Step {
-  const { expect: _was, ...rest } = step
-  return (expect ? { ...rest, expect } : rest) as Step
+  return withoutSecretAnchors(flow, secretValues(state))
 }
 
 export function yamlOf(flow: Omit<Flow, 'file'>): string {

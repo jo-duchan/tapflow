@@ -8,6 +8,8 @@ import { mentionsSecret, secretPieces, selectorHoldsSecret, stepHoldsSecret } fr
 import { centre, hitTest, recordedSelector, target, toFlowSteps, flowSteps, type CapturedStep, type FragileReason } from './match.js'
 import { LONG_PRESS_MS, type Point, type RawStep } from './segment.js'
 import { flowToYaml } from './yaml.js'
+import { agreeEffects, withoutSecretAnchors } from './effects.js'
+import type { StepExpect } from '../effect.js'
 import { exactShape } from '../suggest.js'
 
 /**
@@ -326,6 +328,40 @@ export function namedByVerify(
   return { flow: { ...flow, steps, yaml: flowToYaml(out, { comment: flow.comment }) }, renamed }
 }
 
+/**
+ * The flow with what its two Verify replays saw each touch do, as Manual's capture writes it (`agreeEffects`, #1125):
+ * the anchors both looks agree on become the touch's `expect`, so the same actions captured by a person or by an agent
+ * carry the same checks. Both replays start from a reset, as Manual's Match and Verify do; `first` ran `flow` (or the
+ * flow it was renamed from, whose steps are the same by position), `second` is the replay after it, and a step it did
+ * not watch — past where it failed, or every step when it never ran — keeps the first look. A step that already has an
+ * `expect` keeps it, and a step the agent wrote itself (`run_flow`, `agent-step`) gets none: it says what it was
+ * written to say. No anchor holding anything typed as a secret anywhere in the capture is written. The file's comment
+ * stops warning that nothing is expected once an effect is checked.
+ */
+export function effectsByVerify(
+  capture: AgentCapture, flow: AgentFlow,
+  first: readonly { observed?: StepExpect | null }[], second: readonly { observed?: StepExpect | null }[],
+  doc: { name: string; appId?: string },
+): AgentFlow {
+  const listed = agentSteps(capture)
+  const own = flow.steps.map((step, i) => {
+    const k = flow.origins[i]
+    return !('expect' in step && step.expect) && !(k != null && listed[k - 1]?.origin === 'agent-step')
+  })
+  const looks = (ran: readonly { observed?: StepExpect | null }[]) => flow.steps.map((_, i) => (own[i] ? ran[i]?.observed : undefined))
+  const seen = withoutSecretAnchors(agreeEffects({ steps: flow.steps }, looks(first), looks(second)), typedSecrets(capture.actions))
+  const steps = seen.steps
+  // Any `expect` counts, one a `run_flow` step was written with too: the flow then checks more than that each step was done.
+  const checks = steps.some((s) => 'expect' in s && s.expect !== undefined)
+  const notes = checks ? flow.notes.filter((n) => n !== NO_EXPECTATION) : flow.notes
+  const comment = [flow.comment.split('\n')[0]!, ...notes].join('\n')
+  const out = { name: doc.name, ...(doc.appId ? { appId: doc.appId } : {}), ...(flow.viewport ? { viewport: flow.viewport } : {}), steps }
+  return { ...flow, steps, notes, comment, yaml: flowToYaml(out, { comment }) }
+}
+
+/** The file's warning when nothing is checked beyond each step being done. */
+const NO_EXPECTATION = 'Warning: no expectation — the flow checks only that each step could be done'
+
 /** Steps that do something, beyond starting the app. */
 const ACTING = new Set<Step['type']>(['tapOn', 'tapPoint', 'longPressOn', 'longPressPoint', 'inputText', 'inputSecret', 'pressKey',
   'imeAction', 'swipe', 'scroll', 'openUrl', 'pressButton', 'pinch', 'setOrientation', 'setPosture'])
@@ -422,7 +458,7 @@ export function agentFlow(steps: readonly AgentStep[], j: AgentJudgement, opts: 
   if (blocks.length) notes.push(`Written by the agent (run_flow), not observed: ${blocks.length} block${blocks.length === 1 ? '' : 's'}`)
   // An expectation it already showed proves nothing about the touch, so it is not counted (`expectedFor`'s `before`).
   const realExpects = (j.expect ?? []).filter((e) => !steps[e.step - 1]!.expectable![e.candidate]!.warnings.includes('before'))
-  if (realExpects.length === 0) notes.push('Warning: no expectation — the flow checks only that each step could be done')
+  if (realExpects.length === 0) notes.push(NO_EXPECTATION)
   const acting = steps.filter((s) => s.step && ACTING.has(s.step.type)).length
   if (dropped.size >= MANY_DROPPED || (acting > 0 && dropped.size * 2 >= acting)) notes.push(`Warning: ${dropped.size} of ${n} steps left out`)
   const header = [`Captured from an AI agent's session over MCP${j.attempt ? `, verified on try ${j.attempt}` : ''}: ${n} steps recorded.`, ...notes]

@@ -108,6 +108,19 @@ export interface EngineOptions {
    * run.
    */
   observeEffects?: boolean
+  /**
+   * The clock the settling waits read and sleep by: `launchApp`'s wait for the first screen, the wait for a still screen
+   * before a point touch or swipe, and with `observeEffects` the settled read after each touch and the confirming one after
+   * it. Other waits keep the real clock.
+   * The real one by default; a test passes one whose `sleep` returns at once, so it never waits in real time.
+   */
+  clock?: EngineClock
+}
+
+/** Time as the engine's waits read it: `now` in milliseconds, and a sleep that moves `now` on by `ms`, or a wait never ends. */
+export interface EngineClock {
+  now(): number
+  sleep(ms: number): Promise<void>
 }
 
 export interface StepResult {
@@ -222,6 +235,7 @@ const SCROLL_GESTURES: Record<ScrollDirection, { from: [number, number]; to: [nu
 }
 
 const delay = (ms: number) => new Promise<void>((r) => setTimeout(r, ms))
+const REAL_CLOCK: EngineClock = { now: () => Date.now(), sleep: delay }
 const round4 = (n: number): number => Math.round(n * 10000) / 10000
 
 async function captureScreenshot(driver: FlowDriver, timeoutMs: number): Promise<Uint8Array | undefined> {
@@ -597,18 +611,19 @@ function stillShape(tree: UIElement[]): string {
  * land on a spring's turning point; Android's own quiet wait does not cover it, since a native-driver animation sends
  * no accessibility events. A screen that never stops (a carousel) costs the cap.
  */
-async function waitForStill(driver: FlowDriver, pollIntervalMs: number): Promise<UIElement[] | undefined> {
-  const deadline = Date.now() + STILL_CAP_MS
+async function waitForStill(driver: FlowDriver, pollIntervalMs: number, clock: EngineClock = REAL_CLOCK): Promise<UIElement[] | undefined> {
+  const deadline = clock.now() + STILL_CAP_MS
   // Scaled down with the poll interval, so a test's fast poll is not a quarter-second wait; at the default 500 ms, 250.
   const span = Math.min(STILL_SPAN_MS, pollIntervalMs / 2)
   let shape: string | undefined
   let since = 0
   for (;;) {
-    const started = Date.now()
+    const started = clock.now()
     if (started >= deadline) return undefined
     let tree: UIElement[]
     try {
-      // Bounded: a read that never returns (a driver that ignores the signal) must not hold the run.
+      // Bounded: a read that never returns (a driver that ignores the signal) must not hold the run. On real timers even
+      // under an injected clock: a clock whose sleep returns at once would end every read here before it answered.
       tree = await Promise.race([
         driver.queryUITree(AbortSignal.timeout(Math.max(1, deadline - started))),
         delay(Math.max(1, deadline - started)).then(() => { throw new Error('still: read took the whole wait') }),
@@ -618,15 +633,15 @@ async function waitForStill(driver: FlowDriver, pollIntervalMs: number): Promise
       // Anything else — a session gone, a device that cannot read its tree — leaves the step to go on as it did.
       if (!(e instanceof TransientQueryError)) return undefined
       shape = undefined
-      await delay(Math.min(pollIntervalMs, STILL_GAP_MS))
+      await clock.sleep(Math.min(pollIntervalMs, STILL_GAP_MS))
       continue
     }
     const next = stillShape(tree)
     // From when the first matching read came back to when this one was asked: a slow first read must not count
     // towards the span, or two observations 100 ms apart would pass it (CodeRabbit on #1193).
     if (next === shape && started - since >= span) return tree
-    if (next !== shape) { shape = next; since = Date.now() }
-    await delay(Math.min(pollIntervalMs, STILL_GAP_MS))
+    if (next !== shape) { shape = next; since = clock.now() }
+    await clock.sleep(Math.min(pollIntervalMs, STILL_GAP_MS))
   }
 }
 
@@ -700,14 +715,14 @@ const OBSERVE_CONFIRM_MS = 1_500
 
 async function observeTouch(
   driver: FlowDriver, before: UIElement[] | undefined, timeoutMs: number, pollIntervalMs: number,
-  watch: EffectWatch, opts: { hidden: string[]; touched?: UIElement },
+  watch: EffectWatch, opts: { hidden: string[]; touched?: UIElement }, clock: EngineClock = REAL_CLOCK,
 ): Promise<StepExpect | null | undefined> {
   if (!before) return undefined
   try {
     const read = (signal: AbortSignal) => driver.queryUITree(signal).then((elements) => ({ elements }))
-    const after = await waitForStableScreen(read, { timeoutMs, pollIntervalMs })
+    const after = await waitForStableScreen(read, { timeoutMs, pollIntervalMs, clock })
     if (!after) return undefined
-    await delay(OBSERVE_CONFIRM_MS)
+    await clock.sleep(OBSERVE_CONFIRM_MS)
     const confirm = await readScreen(driver, timeoutMs)
     if (!confirm) return undefined
     return watch.observe(before, after.elements, confirm, opts)
@@ -824,9 +839,9 @@ async function waitNotVisible(driver: FlowDriver, sel: Selector, timeoutMs: numb
  * flight still counts. A query that fails is the next
  * step's to report, as it was before. A splash that holds still for longer than `SETTLE_MS` still reads as ready.
  */
-async function waitForScreen(driver: FlowDriver, timeoutMs: number, pollIntervalMs: number): Promise<void> {
+async function waitForScreen(driver: FlowDriver, timeoutMs: number, pollIntervalMs: number, clock: EngineClock): Promise<void> {
   try {
-    await waitForStableScreen((signal) => driver.queryUITree(signal).then((elements) => ({ elements })), { timeoutMs, pollIntervalMs })
+    await waitForStableScreen((signal) => driver.queryUITree(signal).then((elements) => ({ elements })), { timeoutMs, pollIntervalMs, clock })
   } catch {
     // Not this step's to report, permanent errors included. `launchApp` never read the tree before, so failing
     // here would fail flows that use no selector on any agent whose tree is unusable — one predating the frame
@@ -844,9 +859,9 @@ async function waitForScreen(driver: FlowDriver, timeoutMs: number, pollInterval
  */
 export async function waitForStableScreen<T extends { elements: UIElement[] }>(
   read: (signal: AbortSignal) => Promise<T>,
-  { timeoutMs, pollIntervalMs = DEFAULT_POLL_INTERVAL_MS }: { timeoutMs: number; pollIntervalMs?: number },
+  { timeoutMs, pollIntervalMs = DEFAULT_POLL_INTERVAL_MS, clock = REAL_CLOCK }: { timeoutMs: number; pollIntervalMs?: number; clock?: EngineClock },
 ): Promise<T | undefined> {
-  const deadline = Date.now() + timeoutMs
+  const deadline = clock.now() + timeoutMs
   let last: T | undefined
   let shape: string | undefined
   // When this structure was first read. Not the previous read's time: iOS reads land ~550 ms apart, so requiring
@@ -854,7 +869,7 @@ export async function waitForStableScreen<T extends { elements: UIElement[] }>(
   let shapeSince = 0
   let settleBy = deadline
   for (;;) {
-    const started = Date.now()
+    const started = clock.now()
     // Bounded by the step's deadline, not the cap: the cap only decides whether to start another read. Cutting a
     // read at the cap would abort every confirming read on a device whose dump takes close to it (~2.5 s on an
     // emulator), and a screen that holds still would always wait the full cap there.
@@ -866,7 +881,7 @@ export async function waitForStableScreen<T extends { elements: UIElement[] }>(
       // A failed read neither confirms nor resets: on iOS it means "not up yet", and on Android one costs a dump.
       if (!(e instanceof TransientQueryError)) throw e
     }
-    const now = Date.now()
+    const now = clock.now()
     if (got) {
       last = got
       if (shape === undefined) settleBy = Math.min(deadline, now + SETTLE_CAP_MS)
@@ -880,7 +895,7 @@ export async function waitForStableScreen<T extends { elements: UIElement[] }>(
     }
     if (now >= settleBy) return last
     // The poll interval counts from the read's start: an Android dump alone takes ~2.5 s.
-    await delay(Math.min(Math.max(0, pollIntervalMs - (now - started)), settleBy - now))
+    await clock.sleep(Math.min(Math.max(0, pollIntervalMs - (now - started)), settleBy - now))
   }
 }
 
@@ -1142,7 +1157,7 @@ function pinchFingers(center: [number, number], scale: number): { start: PinchFi
 // Resolves to what a launch applied; every other step to nothing.
 async function executeStep(
   step: Step, flow: Flow, driver: FlowDriver, timeoutMs: number, pollIntervalMs: number,
-  secrets: EngineOptions['secrets'], report: StepReport,
+  secrets: EngineOptions['secrets'], report: StepReport, clock: EngineClock = REAL_CLOCK,
 ): Promise<LaunchApplied | void> {
   switch (step.type) {
     case 'clearState': {
@@ -1158,7 +1173,7 @@ async function executeStep(
     case 'launchApp': {
       const applied = await driver.launchApp(step.options)
       // Never throws: an app that dies on a default fails the next step, and this one's name already says which.
-      await waitForScreen(driver, timeoutMs, pollIntervalMs)
+      await waitForScreen(driver, timeoutMs, pollIntervalMs, clock)
       return applied
     }
     case 'tapOn': {
@@ -1416,16 +1431,21 @@ export async function runFlow(flow: Flow, driver: FlowDriver, options: EngineOpt
     try {
       // A point names no element to wait for, so it waits for the screen to stop moving (a piece springing back from a
       // missed drop was still travelling home when the next swipe grabbed at it; Verify, Android 16).
-      const still = touchesAPoint(step) ? await waitForStill(driver, pollIntervalMs) : undefined
-      // A point is touched without reading the screen, so its effect needs a read of its own first: the still one.
-      if (watch && (step.type === 'tapPoint' || step.type === 'longPressPoint')) report.screen = still ?? await readScreen(driver, timeoutMs)
-      const applied = await executeStep(step, flow, driver, timeoutMs, pollIntervalMs, options.secrets, report)
+      const still = touchesAPoint(step) ? await waitForStill(driver, pollIntervalMs, options.clock) : undefined
+      // A point is touched without reading the screen, so its effect needs a read of its own first: the still one. When the
+      // touch is only observed, a read that fails leaves it unwatched, as `waitForStill` lets it. A read that throws still fails
+      // a step with its own `expect`: without the screen before, `confirmEffect` cannot tell a check the touch met from one
+      // already met. One that only times out on transient errors leaves no screen before, as on main.
+      if (watch && (step.type === 'tapPoint' || step.type === 'longPressPoint')) {
+        report.screen = still ?? (expect ? await readScreen(driver, timeoutMs) : await readScreen(driver, timeoutMs).catch(() => undefined))
+      }
+      const applied = await executeStep(step, flow, driver, timeoutMs, pollIntervalMs, options.secrets, report, options.clock)
       if (expect) await confirmEffect(driver, expect, report, timeoutMs, pollIntervalMs)
       if (watch && options.observeEffects) {
         report.observed = await observeTouch(driver, report.screen, timeoutMs, pollIntervalMs, effects, {
           hidden: Object.values(options.secrets ?? {}),
           ...(report.touched ? { touched: report.touched } : {}),
-        })
+        }, options.clock)
       }
       // Known only once the launch answers, so the start mark carries the name without the relay's defaults.
       const name = step.type === 'launchApp' && applied ? describeLaunch(step.options, applied) : started

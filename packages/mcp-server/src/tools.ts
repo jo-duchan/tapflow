@@ -6,8 +6,8 @@ import type { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js'
 import { fromFramePoint, toFramePoint, type InterfaceTurn } from '@tapflowio/protocol/screen'
 import type { CapturePhase, UIElementFrame } from '@tapflowio/protocol'
 import { createHash } from 'crypto'
-import { DeviceLacksError, EnvironmentStepError, InputRefusedError, activityLabel, isEligible, missingSecret, missingSecretMessage, parseFlow, reachTargetOf, refusedFlow, runFlow, unavailableButton, unavailableButtonMessage, viewportOf, waitForStableScreen, type FlowDriver, type FlowResult, type EngineOptions } from '@tapflowio/flow-runner'
-import { agentFlow, agentSteps, namedByVerify, type AgentStep } from '@tapflowio/flow-runner/browser'
+import { DeviceLacksError, EnvironmentStepError, InputRefusedError, activityLabel, isEligible, missingSecret, missingSecretMessage, parseFlow, reachTargetOf, refusedFlow, runFlow, unavailableButton, unavailableButtonMessage, viewportOf, waitForStableScreen, type FlowDriver, type FlowResult, type EngineOptions, type EngineClock } from '@tapflowio/flow-runner'
+import { agentFlow, agentSteps, effectsByVerify, namedByVerify, type AgentStep } from '@tapflowio/flow-runner/browser'
 import { SessionEndedError, SessionLeftError, UNCONFIRMED_INPUT_PREFIX, type TapflowClient } from './client.js'
 import { AgentCaptureRecorder, KEEP_AFTER_RELEASE_MS, recordingDriver } from './capture.js'
 import { MIGRATION_GUIDE, TESTING_GUIDE } from './guide.js'
@@ -58,6 +58,7 @@ const CAPTURE_YAML_MAX = 256 * 1024
 const VERIFY_RESET_LABEL = 'Verify: reset the device'
 const CAPTURE_RESET_LABEL = 'Capture: reset the device'
 const VERIFY_NAMES_LABEL = 'Verify: reset the device, to replay the names'
+const VERIFY_EFFECTS_LABEL = 'Verify: reset the device, to look at each touch again'
 
 const CAPTURE_KEY_REFUSAL = 'while a capture is open, only keys that type no character are pressed; type text with type_text, so the capture can tell a password from plain text'
 
@@ -374,11 +375,14 @@ export interface ToolOptions {
   launchScreenWaitMs?: number
   /** How long a point tap during a capture waits for the device's reach; `POINT_REACH_MS` unless a test sets it. */
   pointReachMs?: number
+  /** The clock capture_flow's Verify replays wait by while they watch each touch; the real one unless a test sets it. */
+  engineClock?: EngineClock
 }
 
 export function registerTools(server: McpServer, client: TapflowClient, options: ToolOptions = {}): void {
   const launchScreenWaitMs = options.launchScreenWaitMs ?? LAUNCH_SCREEN_WAIT_MS
   const pointReachMs = options.pointReachMs ?? POINT_REACH_MS
+  const verifyClock = options.engineClock ? { clock: options.engineClock } : {}
   // MCP Flow Capture (L6a): one capture per server process, opened by `connect_device` with `capture: true` (D8).
   let capture: AgentCaptureRecorder | null = null
   let dropTimer: NodeJS.Timeout | undefined
@@ -1080,48 +1084,69 @@ export function registerTools(server: McpServer, client: TapflowClient, options:
         const result = await runFlow(
           { name, ...(appId ? { appId } : {}), ...(made.flow.viewport ? { viewport: made.flow.viewport } : {}), steps: made.flow.steps },
           makeFlowDriver(client, sessionId, c.buildId),
-          // Each tap named as Manual's capture names it, on the reset device's screen (`namedByVerify`).
-          { secrets: made.flow.secrets, onStep: stepsToWatchers(sessionId), nameTouches: true, ...(platform !== undefined ? { platform } : {}) },
+          // Each tap named as Manual's capture names it, on the reset device's screen (`namedByVerify`), and what each
+          // touch did watched, as Manual's Verify watches it (`effectsByVerify`).
+          { secrets: made.flow.secrets, onStep: stepsToWatchers(sessionId), nameTouches: true, observeEffects: true, ...verifyClock, ...(platform !== undefined ? { platform } : {}) },
         )
         const resetNote = reset ? {} : { resetNote: appId ? 'The device\'s agent cannot reset it as a run does: only the app\'s data was cleared.' : 'The device\'s agent cannot reset it as a run does, and nothing was reset.' }
         if (result.status === 'passed') {
           // The names are kept only once they have been replayed from a reset too: a name chosen on one screen cannot
-          // vouch for the screens a `scroll { until }` or a label's partial match stops at first (design review). Within
-          // this try, so watchers hear one end; a replay of the names that fails is not a failed step the agent can fix,
-          // so it goes in no `failedBefore` and the flow keeps the selectors the agent tapped with.
+          // vouch for the screens a `scroll { until }` or a label's partial match stops at first (design review). The
+          // same replay is the second look at each touch, which every Verify takes: Manual writes only what two looks
+          // from a reset agree a touch did (Match and Verify), and a capture made here carries the same checks
+          // (`effectsByVerify`). Within this try, so watchers hear one end; a replay that fails is not a failed step the
+          // agent can fix, so it goes in no `failedBefore`, the flow keeps the selectors the agent tapped with, and the
+          // touches it did not watch keep the first look.
           let kept = made.flow
-          let namesNote: string | undefined
+          const replayNotes: string[] = []
+          let secondSteps: FlowResult['steps'] = []
           const named = namedByVerify(c, made.flow, result.steps, { name, ...(appId ? { appId } : {}) })
-          if (named.renamed > 0) {
-            // A reset that throws (`device:run-reset-error`) or a replay that does is not the flow failing: it passed.
-            // The note is fixed text, since the error's own can name a selector or a value.
-            try {
-              client.activity(sessionId, VERIFY_NAMES_LABEL)
-              const again = await client.runReset(sessionId, appId ? [appId] : [])
-              if (again?.failed.length) {
-                namesNote = `Kept the selectors you tapped with: the device's reset failed for ${again.failed.join(', ')} before the flow named as a person's capture names it could be replayed`
-              } else {
-                if (again === undefined && appId) await client.clearState(sessionId, appId)
-                const second = await runFlow(
-                  { name, ...(appId ? { appId } : {}), ...(named.flow.viewport ? { viewport: named.flow.viewport } : {}), steps: named.flow.steps },
-                  makeFlowDriver(client, sessionId, c.buildId),
-                  { secrets: named.flow.secrets, onStep: stepsToWatchers(sessionId), ...(platform !== undefined ? { platform } : {}) },
-                )
-                if (second.status === 'passed') kept = named.flow
-                else {
-                  const at = second.steps.find((st) => st.status === 'failed')
-                  namesNote = `Kept the selectors you tapped with: the flow named as a person's capture names it (label first) did not pass a replay${at ? ` at step ${at.index + 1}` : ''}`
-                }
-              }
-            } catch {
-              kept = made.flow
-              namesNote = 'Kept the selectors you tapped with: the device could not be reset and the flow replayed with the names a person\'s capture would give'
-            }
+          const renamed = named.renamed > 0
+          // Fixed text, since a thrown error's own can name a selector or a value. Both notes when names changed: the
+          // selectors kept, and where the checks rest on one look.
+          const failedReplay = (names: string, effects: string) => {
+            if (renamed) replayNotes.push(`Kept the selectors you tapped with: ${names}`)
+            replayNotes.push(effects)
           }
+          const allFirst = (why: string) => `Each touch's checks are from the first replay alone: ${why}`
+          // A reset that throws (`device:run-reset-error`) or a replay that does is not the flow failing: it passed.
+          try {
+            client.activity(sessionId, renamed ? VERIFY_NAMES_LABEL : VERIFY_EFFECTS_LABEL)
+            const again = await client.runReset(sessionId, appId ? [appId] : [])
+            if (again?.failed.length) {
+              failedReplay(`the device's reset failed for ${again.failed.join(', ')} before the flow named as a person's capture names it could be replayed`,
+                allFirst(`the device's reset failed for ${again.failed.join(', ')} before the second`))
+            } else {
+              if (again === undefined && appId) await client.clearState(sessionId, appId)
+              const replayed = renamed ? named.flow : made.flow
+              const second = await runFlow(
+                { name, ...(appId ? { appId } : {}), ...(replayed.viewport ? { viewport: replayed.viewport } : {}), steps: replayed.steps },
+                makeFlowDriver(client, sessionId, c.buildId),
+                { secrets: replayed.secrets, onStep: stepsToWatchers(sessionId), observeEffects: true, ...verifyClock, ...(platform !== undefined ? { platform } : {}) },
+              )
+              secondSteps = second.steps
+              if (second.status === 'passed') kept = replayed
+              else {
+                // The touches before the failed step were watched twice and agreed on; from it on, the first look stands.
+                const at = second.steps.find((st) => st.status === 'failed')
+                failedReplay(`the flow named as a person's capture names it (label first) did not pass a replay${at ? ` at step ${at.index + 1}` : ''}`,
+                  at
+                    ? `From step ${at.index + 1} on, each touch's checks are from the first replay alone: the second replay from a reset failed there`
+                    : allFirst('the second replay from a reset stopped before its first step'))
+              }
+            }
+          } catch {
+            kept = made.flow
+            failedReplay('the device could not be reset and the flow replayed with the names a person\'s capture would give',
+              allFirst('the device could not be reset and the flow replayed a second time'))
+          }
+          // Both replays ran the same steps by position (names change a selector, never the count). The capture's screen
+          // stays the flow's `viewport`, as it was before effects were watched.
+          kept = effectsByVerify(c, kept, result.steps, secondSteps, { name, ...(appId ? { appId } : {}) })
           const yaml = kept.yaml
           end({ result: 'passed', ...(yaml.length <= CAPTURE_YAML_MAX ? { yaml } : { yamlOmitted: 'too-large' as const }) }, attempt)
           return ok(JSON.stringify({
-            verified: true, attempt: c.attempts, ...resetNote, notes: namesNote ? [...kept.notes, namesNote] : kept.notes, yaml,
+            verified: true, attempt: c.attempts, ...resetNote, notes: [...kept.notes, ...replayNotes], yaml,
           }))
         }
         const failed = result.steps.find((s) => s.status === 'failed')
@@ -1269,7 +1294,8 @@ export function registerTools(server: McpServer, client: TapflowClient, options:
   async function tapElement(sessionId: string, element: { text?: string; id?: string; label?: string; role?: string; index?: number }, holdMs: number | undefined): Promise<ToolResult> {
     const { text, ...keys } = element
     // `text` is a flow's bare string — what Manual's capture writes first (`selectorFor`), so a capture that tapped by it
-    // keeps its name and Verify replays once (#1431). A flow can write it only as a bare string, which holds nothing else.
+    // keeps its name and Verify's second replay runs the flow as it is (#1431). A flow can write it only as a bare string,
+    // which holds nothing else.
     if (text !== undefined && Object.values(keys).some((v) => v !== undefined)) {
       return err('tap: element.text stands alone, as a flow writes it; use id or label with role or index instead')
     }

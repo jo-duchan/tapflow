@@ -1,6 +1,6 @@
 import { describe, it, expect, vi } from 'vitest'
 import type { UIElement } from '@tapflowio/agent-core'
-import { runFlow, type FlowDriver } from '../engine.js'
+import { runFlow, waitForStableScreen, type FlowDriver } from '../engine.js'
 import { parseFlow } from '../schema.js'
 import { InputRefusedError, InputUnconfirmedError, SessionEndedError } from '../sessionErrors.js'
 import { PlatformError } from '@tapflowio/agent-core/errors'
@@ -269,6 +269,71 @@ describe('runFlow — what a touch is expected to bring', () => {
       { appear: [{ id: 'dialog.close', text: 'Close' }] },
       { gone: [{ id: 'dialog.close', text: 'Close' }] },
     ])
+  })
+
+  // A point touch reads the screen itself before it; a read that fails leaves it unwatched when only observed, never failed (review).
+  it('passes a point touch unwatched when the screen before it cannot be read', async () => {
+    const driver = fakeDriver([[]])
+    driver.queryUITree = vi.fn(async () => { throw new Error('tree dump crashed') })
+    const result = await runFlow(flowOf('steps:\n  - tapOn: [0.5, 0.5]\n'), driver, { ...OPTS, observeEffects: true })
+    expect(result.status).toBe('passed')
+    expect(result.steps[0]!.observed).toBeUndefined()
+  })
+
+  // CodeRabbit on #1497: the unwatched pass is for observing only. A flow's own expect, with no screen before, would pass
+  // a "Saved" that was already showing; it fails as it did before Verify observed.
+  it('fails a point touch with its own expect when the screen before it cannot be read', async () => {
+    const driver = fakeDriver([[]])
+    const taps = () => driver.calls.filter(([c]) => c === 'tap').length
+    driver.queryUITree = vi.fn(async () => { if (taps() === 0) throw new Error('tree dump crashed'); return [saved] })
+    for (const observeEffects of [false, true]) {
+      const result = await runFlow(flowOf('steps:\n  - tapOn: [0.2, 0.52]\n    expect:\n      appear: [{ text: "Saved" }]\n'), driver, { ...OPTS, observeEffects })
+      expect(result.status).toBe('failed')
+      expect(result.steps[0]!.message).toContain('tree dump crashed')
+      expect(result.failureKind).toBe('product')
+    }
+  })
+
+  // The settling waits read the clock they are given, so a host's tests never wait for them in real time.
+  it('settles and confirms by an injected clock, with nothing waited in real time and the same result', async () => {
+    let now = 0
+    const sleeps: number[] = []
+    const clock = { now: () => now, sleep: async (ms: number) => { sleeps.push(ms); now += ms } }
+    const read = vi.fn(async () => ({ elements: [saved] }))
+    expect(await waitForStableScreen(read, { timeoutMs: 10_000, clock })).toEqual({ elements: [saved] })
+    // Held still for the settle's second on the injected clock: three reads 500 ms apart.
+    expect(read).toHaveBeenCalledTimes(3)
+    expect(now).toBe(1000)
+    const driver = fakeDriver([[save], [saved]])
+    const result = await runFlow(flowOf('steps:\n  - tapOn: "Save"\n'), driver, { pollIntervalMs: 500, defaultTimeoutMs: 10_000, observeEffects: true, clock })
+    expect(result.steps[0]!.observed).toEqual({ appear: [{ text: 'Saved', role: 'text' }], gone: [{ text: 'Save', role: 'button' }] })
+    expect(sleeps).toContain(1500)
+  })
+
+  // CodeRabbit on #1497: the wait for a still screen before a point touch read the real clock under an injected one.
+  it('waits for a still screen before a point touch on the injected clock', async () => {
+    let now = 0
+    const sleeps: number[] = []
+    const clock = { now: () => now, sleep: async (ms: number) => { sleeps.push(ms); now += ms } }
+    const result = await runFlow(flowOf('steps:\n  - tapOn: [0.5, 0.5]\n'), fakeDriver([[save]]), { pollIntervalMs: 500, defaultTimeoutMs: 10_000, clock })
+    expect(result.status).toBe('passed')
+    // The same screen held for the 250 ms span, read 100 ms apart, all on the injected clock.
+    expect(sleeps).toEqual([100, 100, 100])
+    expect(now).toBe(300)
+  })
+
+  it('gives up waiting for a still screen at the cap, on the injected clock', async () => {
+    let now = 0
+    const sleeps: number[] = []
+    const clock = { now: () => now, sleep: async (ms: number) => { sleeps.push(ms); now += ms } }
+    const driver = fakeDriver([[]])
+    let reads = 0
+    // A screen that never stops changing: the wait ends at its 3 s cap and the touch goes on.
+    driver.queryUITree = vi.fn(async () => [el({ label: 'Loading', frame: { x: 0, y: (reads++ % 100) / 100, width: 0.5, height: 0.01 } })])
+    const result = await runFlow(flowOf('steps:\n  - tapOn: [0.5, 0.5]\n'), driver, { pollIntervalMs: 500, defaultTimeoutMs: 10_000, clock })
+    expect(result.status).toBe('passed')
+    expect(sleeps).toEqual(Array(30).fill(100))
+    expect(now).toBe(3000)
   })
 
   it('watches what each touch does when asked to, for Verify to write down', async () => {
