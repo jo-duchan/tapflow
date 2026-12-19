@@ -338,6 +338,23 @@ describe('parseTreeText multi-line labels', () => {
     expect(field).toMatchObject({ identifier: 'notes\nbody', placeholder: 'Write\nhere' })
   })
 
+  it('keeps an element\'s label and flags with blank or whitespace lines after it', () => {
+    const [ok] = parseTreeText([
+      'Element subtree:',
+      '    Window (Main), 0x2, {{0.0, 0.0}, {400.0, 800.0}}',
+      "      Button, 0x3, {{0.0, 0.0}, {100.0, 40.0}}, label: 'OK', Selected",
+      '   ',
+      '',
+      'Path to element:',
+    ].join('\n'))
+    expect(ok).toMatchObject({ label: 'OK', selected: true })
+  })
+
+  it('still rejects an unindented root with pid 0 when the header is missing', () => {
+    const body = ['Application, 0x1, pid: 0', '    Window, 0x2, {{0.0, 0.0}, {400.0, 800.0}}', 'Query chain:'].join('\n')
+    expect(validateTreeBody(body, 'com.real.app')).toEqual({ ok: false, rejection: { kind: 'not-running' } })
+  })
+
   it('ignores a label line that looks like the root once the root has been read', () => {
     const spoof = [
       'Element subtree:',

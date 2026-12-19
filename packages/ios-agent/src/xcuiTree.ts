@@ -132,6 +132,10 @@ const ELEMENT_LINE_RE = /^(?: *→\s*| +)[A-Z][A-Za-z]*(?: \([^)\n]*\))?, 0x[0-9
  * text's end): those sections follow every element, and a label can hold either line, so the first is not the end.
  * Ending at the first line without an address dropped every element after a multi-line label, the rest of the screen
  * included (Ice Cubes: 329 lines read as 12 elements).
+ *
+ * Not handled: a section a later Xcode might print between the elements and `Path to element:`. Its lines would join
+ * the last element (an indented `Type, 0x…` line among them would read as one). None is printed on Xcode 26.6 or 27.1,
+ * and telling a section's header from a label's line needs a format to tell them by.
  */
 function subtreeEntries(lines: string[], start: number): { entries: string[]; end: number } {
   let end = lines.length
@@ -144,11 +148,14 @@ function subtreeEntries(lines: string[], start: number): { entries: string[]; en
   const entries: string[][] = []
   for (let i = start; i < end; i++) {
     const line = lines[i]!
-    if (ELEMENT_LINE_RE.test(line)) entries.push([line])
+    // The root is taken by its address alone: a body with no `Element subtree:` header may print it unindented.
+    if (ELEMENT_LINE_RE.test(line) || (entries.length === 0 && /, 0x[0-9a-fA-F]+/.test(line))) entries.push([line])
     // A blank line inside a label is part of it; before the first element there is nothing to continue.
     else entries.at(-1)?.push(line)
   }
-  return { entries: entries.map((e) => e.join('\n').replace(/\n+$/, '')), end }
+  // An entry ends in a quote, a flag or a value, so trailing whitespace is the gap before the tail, never a value's:
+  // left on, it would stop the flags and the label's closing quote from reading as the end.
+  return { entries: entries.map((e) => e.join('\n').replace(/\s+$/, '')), end }
 }
 
 const ORIENTATION_HEADER = /^TAPFLOW_INTERFACE_ORIENTATION (\d+)\r?\n/
