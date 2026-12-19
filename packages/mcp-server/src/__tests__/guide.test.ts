@@ -3,7 +3,7 @@ import { readFileSync } from 'fs'
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js'
 import { Client } from '@modelcontextprotocol/sdk/client/index.js'
 import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js'
-import { INSTRUCTIONS, MIGRATION_GUIDE, TESTING_GUIDE } from '../guide.js'
+import { FLOWS_GUIDE, INSTRUCTIONS, MIGRATION_GUIDE, TESTING_GUIDE } from '../guide.js'
 import { registerTools } from '../tools.js'
 import { SERVER_VERSION } from '../version.js'
 import type { TapflowClient } from '../client.js'
@@ -58,6 +58,8 @@ describe('agent guide', () => {
     // 17,725 when connect_device took `reset` and `buildId` (#1095): a capture that opens on the reset its Verify replays
     // from, so a permission or keychain sign-in the agent walked past is in the flow. Raised rather than squeezed, by the
     // maintainer's call: 398 bytes, most of them the warning that the reset clears every app's keychain on iOS.
+    // 17,755 before the flows topic (2026-12-19); its pointers in get_testing_guide and capture_flow, and the enum value,
+    // are paid for by moving run_flow's step list into the topic, which the description now points to.
     expect(listBytes + Buffer.byteLength(INSTRUCTIONS, 'utf8')).toBeLessThanOrEqual(17_775)
   })
 
@@ -76,14 +78,39 @@ describe('agent guide', () => {
     expect(MIGRATION_GUIDE.length).toBeLessThanOrEqual(1500)
     expect(MIGRATION_GUIDE).not.toBe(TESTING_GUIDE)
     // The tool says the topic exists, or no agent would know to ask for it.
-    expect(tools.find((t) => t.name === 'get_testing_guide')).toMatchObject({ description: expect.stringMatching(/topic migration/) })
+    expect(tools.find((t) => t.name === 'get_testing_guide')).toMatchObject({ description: expect.stringMatching(/migration/) })
+  })
+
+  // The testing guide sits at its bound, so what only a flow needs is asked for by topic (2026-12-19), the bound left alone.
+  it('returns the flows guide for its topic, points to it from the guide and the flow tools, and keeps it bounded', async () => {
+    const { client, tools } = await connect()
+    const res = await client.callTool({ name: 'get_testing_guide', arguments: { topic: 'flows' } })
+    expect((res.content as { type: string; text: string }[])[0].text).toBe(FLOWS_GUIDE)
+    expect(FLOWS_GUIDE.length).toBeLessThanOrEqual(3000)
+    // Moved, not copied: the capture, edit and replay rules live in one place, each line checked by a phrase of its own.
+    for (const moved of ['list_captured_steps', 'One flow per scenario', 'Edit YAML only to repair', 'Never loosen an assertion', 'Selectors: id']) {
+      expect(TESTING_GUIDE).not.toContain(moved)
+      expect(FLOWS_GUIDE).toContain(moved)
+    }
+    expect(FLOWS_GUIDE).toContain('assertField')
+    // What must be known before a capture stays where every tester reads it.
+    expect(TESTING_GUIDE).toMatch(/capture_flow resets the device/)
+    // Pointed to before the agent opens a capture or edits a flow, not only once it is about to save one; and the topic
+    // list closes the guide, so an agent reading only that far learns both exist.
+    expect(TESTING_GUIDE).toMatch(/Before you open a capture[^\n]*or edit a flow[^\n]*topic flows/)
+    expect(TESTING_GUIDE.trimEnd().split('\n').at(-1)).toMatch(/^Topics[^\n]*flows[^\n]*migration/)
+    expect(MIGRATION_GUIDE).toMatch(/topic flows/)
+    // get_run leads to editing a CI run's flow, the one way to the topic that captures nothing.
+    for (const name of ['get_testing_guide', 'capture_flow', 'run_flow', 'get_run']) {
+      expect(tools.find((t) => t.name === name)).toMatchObject({ description: expect.stringMatching(/topic flows/) })
+    }
   })
 
   // A guide that sends the agent to a tool that does not exist costs a failed call and the agent's trust in the rest.
   it('names only tools that are registered', async () => {
     const { tools } = await connect()
     const registered = new Set(tools.map((t) => t.name))
-    for (const text of [INSTRUCTIONS, TESTING_GUIDE, MIGRATION_GUIDE]) {
+    for (const text of [INSTRUCTIONS, TESTING_GUIDE, FLOWS_GUIDE, MIGRATION_GUIDE]) {
       const named = toolNamesIn(text)
       expect(named.length).toBeGreaterThan(3)
       expect(named.filter((n) => !registered.has(n))).toEqual([])

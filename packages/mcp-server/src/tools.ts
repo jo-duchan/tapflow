@@ -10,7 +10,7 @@ import { DeviceLacksError, EnvironmentStepError, InputRefusedError, activityLabe
 import { agentFlow, agentSteps, effectsByVerify, namedByVerify, type AgentStep } from '@tapflowio/flow-runner/browser'
 import { SessionEndedError, SessionLeftError, UNCONFIRMED_INPUT_PREFIX, type TapflowClient } from './client.js'
 import { AgentCaptureRecorder, KEEP_AFTER_RELEASE_MS, recordingDriver } from './capture.js'
-import { MIGRATION_GUIDE, TESTING_GUIDE } from './guide.js'
+import { FLOWS_GUIDE, MIGRATION_GUIDE, TESTING_GUIDE } from './guide.js'
 import { compactLaunchOptions, launchOptionsProblem, type LaunchApplied } from '@tapflowio/protocol/launch'
 
 // Input refusal reasons that name the environment rather than the product,
@@ -503,11 +503,11 @@ export function registerTools(server: McpServer, client: TapflowClient, options:
     'get_testing_guide',
     {
       // What the guide covers is in the server instructions, and the name says what it is; this says only when to call
-      // it, and that the topic exists.
-      description: 'Call once before testing; topic migration for another tool\'s tests.',
-      inputSchema: { topic: z.enum(['migration']).optional() },
+      // it, and that the topics exist.
+      description: 'Call once before testing; topic flows before a flow, migration for another tool\'s tests.',
+      inputSchema: { topic: z.enum(['flows', 'migration']).optional() },
     },
-    async ({ topic }) => ok(topic === 'migration' ? MIGRATION_GUIDE : TESTING_GUIDE),
+    async ({ topic }) => ok(topic === 'flows' ? FLOWS_GUIDE : topic === 'migration' ? MIGRATION_GUIDE : TESTING_GUIDE),
   )
 
   register(
@@ -557,7 +557,7 @@ export function registerTools(server: McpServer, client: TapflowClient, options:
         'carry "suggestions": lines that each tap one element on the screen it failed on. Screenshots of up to four failed flows come back as images (4 MB in all; one that is missing or over that is ' +
         'named in the text instead). A ' +
         'file path is as the runner was given it, relative to the directory it ran in (the CI job\'s, for a CI run), so ' +
-        'find that file in your checkout before editing it; then replay it with run_flow. Read-only.',
+        'find that file in your checkout before editing it (get_testing_guide topic flows); then replay it with run_flow. Read-only.',
       inputSchema: {
         runId: z.string().describe('Run id from list_runs'),
       },
@@ -901,9 +901,7 @@ export function registerTools(server: McpServer, client: TapflowClient, options:
       description:
         'Replay a tapflow flow (YAML) deterministically — no LLM in the loop: one captured with capture_flow, or one you ' +
         'repaired, instead of tapping step by step. Pass the YAML inline via "flow", or a ' +
-        'file path via "path" (resolved from the MCP server process cwd). Steps: clearState / launchApp / tapOn / ' +
-        'inputText / pressKey / imeAction / swipe / scroll / openUrl / assertVisible / assertNotVisible / assertField / pressButton / ' +
-        'longPressOn / pinch / setOrientation / setPosture; scroll: { until: <selector> } scrolls to an element. launchApp launches the ' +
+        'file path via "path" (resolved from the MCP server process cwd). Steps: get_testing_guide topic flows. launchApp launches the ' +
         'buildId argument. When buildId is set, the build is installed before replaying (like `tapflow flow run --build`) ' +
         'so clearState/launchApp have the app present — pass install:false to skip. A flow whose appId differs from ' +
         "the build's bundle id is not run and returns an error naming both. Returns per-step results; on failure " +
@@ -1059,7 +1057,8 @@ export function registerTools(server: McpServer, client: TapflowClient, options:
     'capture_flow',
     {
       description:
-        'Make a flow of the captured steps by your choices, reset the device as CI does, and replay it. Returns the YAML only if it passes.',
+        'Make a flow of the captured steps by your choices, reset the device as CI does, and replay it. Returns the YAML only if it passes. ' +
+        'Read get_testing_guide topic flows first.',
       inputSchema: {
         sessionId: z.string().describe('Session to verify on'),
         name: z.string(),
