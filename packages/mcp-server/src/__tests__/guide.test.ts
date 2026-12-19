@@ -93,6 +93,14 @@ describe('agent guide', () => {
       expect(FLOWS_GUIDE).toContain(moved)
     }
     expect(FLOWS_GUIDE).toContain('assertField')
+    // A check a capture cannot record goes in through run_flow while capturing, which records it as a step Verify replays:
+    // editing the saved YAML was the only way the guide gave, and a flow with a secret cannot be replayed by run_flow
+    // (v0.36 migration trial, 12-20).
+    expect(FLOWS_GUIDE).toMatch(/cannot record \(assertField, assertNotVisible[^\n]*while capturing: run it with run_flow/)
+    expect(MIGRATION_GUIDE).toMatch(/assertField, and one that something is gone as assertNotVisible: run_flow it while capturing/)
+    expect(INSTRUCTIONS).toMatch(/check capture cannot record with run_flow while capturing/)
+    // A password keeps the name CI already sets for it.
+    expect(MIGRATION_GUIDE).toMatch(/secret[^\n]*after the environment variable the source reads it from/)
     // What must be known before a capture stays where every tester reads it.
     expect(TESTING_GUIDE).toMatch(/capture_flow resets the device/)
     // Pointed to before the agent opens a capture or edits a flow, not only once it is about to save one; and the topic

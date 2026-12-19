@@ -704,7 +704,7 @@ export function registerTools(server: McpServer, client: TapflowClient, options:
                 // The recorder's build is left to launch_app, as without reset: a later launch of another build is what
                 // Verify then resets, and this reset of the first did not prepare it. Only an agent's misuse reaches it.
               } catch (e) {
-                return err(`connect_device: the device's reset failed (${(e as Error).message}), so no capture was opened`)
+                return err(`connect_device: the device's reset failed (${(e as Error).message}), so no capture was opened — if the device is shut down, boot it with boot_device first`)
               }
             }
             // A new capture replaces the one before, whatever device it was on: it holds what was typed. It is replaced

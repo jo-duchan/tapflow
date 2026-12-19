@@ -268,6 +268,9 @@ describe('MCP Flow Capture', () => {
       expect((await h.call('connect_device', OPEN)).content[0]!.text).toContain('failed for keychain')
       h.client.runReset.mockRejectedValueOnce(new Error('agent gone'))
       expect((await h.call('connect_device', OPEN)).content[0]!.text).toContain('agent gone')
+      // A shut-down device answers only "No booted device": the next step is named (v0.36 migration trial, 12-20).
+      h.client.runReset.mockRejectedValueOnce(new Error('No booted device'))
+      expect((await h.call('connect_device', OPEN)).content[0]!.text).toMatch(/No booted device.*boot_device first/)
       expect(await listed()).toBe(1)
       expect(h.client.observe).not.toHaveBeenCalledWith('s1', false)
       // A reset that goes through then drops it, as any new capture does.

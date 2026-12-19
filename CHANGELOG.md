@@ -7,6 +7,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- **An AI agent capturing a flow adds the checks a capture cannot record while it captures.** The MCP guide (`get_testing_guide` topic `flows`, and `migration`) now tells the agent to run an `assertField`, `assertNotVisible` or a slow step's timeout with `run_flow` right after the step it checks: the capture records it there and `capture_flow`'s Verify replays it. Before, the guide said to edit the saved YAML afterwards, which a flow with a password cannot be replayed through, so `flow import --agent` dropped a source test's field and "is gone" checks. The migration guide also tells the agent to name a password's secret after the environment variable the source test reads it from.
+- `connect_device` with `reset: true` on a shut-down device now says to boot it with `boot_device` first, and `flow import --agent`'s request says so too. A unit stopped for a secret now says that `flow import` takes no `--secret` and that running again runs the agent again for that file.
+
 ## [0.36.0] - 2026-12-19
 
 ### Breaking Changes

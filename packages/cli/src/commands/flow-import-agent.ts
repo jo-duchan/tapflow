@@ -336,7 +336,7 @@ export function buildRequest(unit: AgentUnit, settings: AgentSettings, paths: Un
     '',
     'Steps:',
     '1. Call get_testing_guide with topic "migration", and follow it.',
-    `2. Find the session of the device named "${settings.device}" with list_devices. Open each capture with connect_device { sessionId, capture: true, reset: true, buildId: ${settings.build} }, and start each test over the same way.`,
+    `2. Find the session of the device named "${settings.device}" with list_devices, and boot it with boot_device if it is shut down. Open each capture with connect_device { sessionId, capture: true, reset: true, buildId: ${settings.build} }, and start each test over the same way.`,
     `3. Save only the YAML capture_flow returned, and only into this directory: ${display(paths.staging)}/`,
     `   Name the file ${base}.yaml, or ${base}-<test>.yaml for each test when the source has several, with <test> written in lowercase letters, digits and dashes (e.g. ${base}-signs-in.yaml).`,
     `4. Write ${display(paths.result)} as JSON, naming every test in the source once:`,
@@ -823,7 +823,7 @@ function printUnit(o: UnitOutcome, ctx: AgentContext): void {
     if (f.kind === 'converted') console.log(`    ${GREEN}converted${R} ${f.file}`)
     else if (f.kind === 'failed') console.log(`    ${RED}gate failed${R} ${f.file} ${DIM}${f.step}${R}`)
     else if (f.kind === 'gate-not-run') console.log(`    ${YELLOW}gate-not-run${R} ${f.file} ${DIM}${f.why}; still staged${R}`)
-    else if (f.kind === 'needs-secret') console.log(`    ${YELLOW}needs-secret${R} ${f.file} ${DIM}set ${f.names.join(', ')} in the environment and run again${R}`)
+    else if (f.kind === 'needs-secret') console.log(`    ${YELLOW}needs-secret${R} ${f.file} ${DIM}set ${f.names.join(', ')} in the environment (flow import takes no --secret) and run again: the agent runs this file again${R}`)
     else console.log(`    ${YELLOW}not moved${R} ${f.file} ${DIM}${f.dest}${R}`)
   }
   const dropped = droppedOf(o)
