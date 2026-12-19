@@ -271,7 +271,7 @@ describe('runFlow — what a touch is expected to bring', () => {
     ])
   })
 
-  // A point touch reads the screen itself before it; a read that fails leaves it unwatched, never failed (review).
+  // A point touch reads the screen itself before it; a read that fails leaves it unwatched when only observed, never failed (review).
   it('passes a point touch unwatched when the screen before it cannot be read', async () => {
     const driver = fakeDriver([[]])
     driver.queryUITree = vi.fn(async () => { throw new Error('tree dump crashed') })
@@ -290,6 +290,7 @@ describe('runFlow — what a touch is expected to bring', () => {
       const result = await runFlow(flowOf('steps:\n  - tapOn: [0.2, 0.52]\n    expect:\n      appear: [{ text: "Saved" }]\n'), driver, { ...OPTS, observeEffects })
       expect(result.status).toBe('failed')
       expect(result.steps[0]!.message).toContain('tree dump crashed')
+      expect(result.failureKind).toBe('product')
     }
   })
 
