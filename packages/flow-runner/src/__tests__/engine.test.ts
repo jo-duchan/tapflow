@@ -400,6 +400,23 @@ describe('runFlow — what a touch is expected to bring', () => {
       ])
     })
 
+    // CodeRabbit on #1503: the read after a late effect failing threw away the effect the first two reads agreed on.
+    it.each([
+      ['fails', () => { throw new Error('tree dump crashed') }],
+      ['answers nothing', () => undefined],
+    ])('keeps what the first two reads agreed on when the read after a late effect %s', async (_, last) => {
+      const toast = el({ role: 'text', label: 'Saved', frame: { x: 0.1, y: 0.8, width: 0.3, height: 0.05 } })
+      const online = el({ role: 'text', label: 'Online', frame: { x: 0.6, y: 0.1, width: 0.3, height: 0.05 } })
+      const { observed, confirms } = await run((n) => {
+        if (n <= 3) return [login, toast]
+        if (n === 4) return [login, toast, online]
+        return last() as unknown as UIElement[]
+      })
+      expect(observed).toEqual(new EffectWatch().observe([login], [login, toast], [login, toast, online]))
+      expect(observed).toEqual({ appear: [{ text: 'Saved', role: 'text' }] })
+      expect(confirms).toBe(2)
+    })
+
     it('costs no read more when the effect came up before the screen settled', async () => {
       const { observed, confirms } = await run(() => [login, alert, ok])
       expect(observed).toEqual({ appear: [{ text: 'OK', role: 'button' }, { text: 'Success', role: 'text' }] })

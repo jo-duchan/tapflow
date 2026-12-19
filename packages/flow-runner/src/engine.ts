@@ -736,9 +736,10 @@ async function observeTouch(
     const earlier = after.elements
     if (observeEffect(earlier, confirm, confirm, { hidden: opts.hidden, earlier })?.appear) {
       await clock.sleep(OBSERVE_CONFIRM_MS)
-      const again = await readScreen(driver, timeoutMs)
-      if (!again) return undefined
-      return watch.observe(before, confirm, again, { ...opts, earlier })
+      // A read that fails here leaves only the late one unconfirmed: what the first two reads agreed on is still the
+      // touch's, and dropping it left the next touch to take a toast that went by itself as its own (CodeRabbit, #1503).
+      const again = await readScreen(driver, timeoutMs).catch(() => undefined)
+      if (again) return watch.observe(before, confirm, again, { ...opts, earlier })
     }
     return watch.observe(before, after.elements, confirm, opts)
   } catch {
