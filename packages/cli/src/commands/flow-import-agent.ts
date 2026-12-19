@@ -336,7 +336,7 @@ export function buildRequest(unit: AgentUnit, settings: AgentSettings, paths: Un
     '',
     'Steps:',
     '1. Call get_testing_guide with topic "migration", and follow it.',
-    `2. Find the session of the device named "${settings.device}" with list_devices, and boot it with boot_device if it is shut down. Open each capture with connect_device { sessionId, capture: true, reset: true, buildId: ${settings.build} }, and start each test over the same way.`,
+    `2. Find the session of the device named "${settings.device}" with list_devices. Open each capture with connect_device { sessionId, capture: true, reset: true, buildId: ${settings.build} }, and start each test over the same way. If its reset fails because the device is shut down, call boot_device and open it again.`,
     `3. Save only the YAML capture_flow returned, and only into this directory: ${display(paths.staging)}/`,
     `   Name the file ${base}.yaml, or ${base}-<test>.yaml for each test when the source has several, with <test> written in lowercase letters, digits and dashes (e.g. ${base}-signs-in.yaml).`,
     `4. Write ${display(paths.result)} as JSON, naming every test in the source once:`,

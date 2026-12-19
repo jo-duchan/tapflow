@@ -96,7 +96,7 @@ describe('agent guide', () => {
     // A check a capture cannot record goes in through run_flow while capturing, which records it as a step Verify replays:
     // editing the saved YAML was the only way the guide gave, and a flow with a secret cannot be replayed by run_flow
     // (v0.36 migration trial, 12-20).
-    expect(FLOWS_GUIDE).toMatch(/cannot record \(assertField, assertNotVisible[^\n]*while capturing: run it with run_flow/)
+    expect(FLOWS_GUIDE).toMatch(/cannot record \(assertField, assertNotVisible[^\n]*while capturing: read the screen, then run it with run_flow/)
     expect(MIGRATION_GUIDE).toMatch(/assertField, and one that something is gone as assertNotVisible: run_flow it while capturing/)
     expect(INSTRUCTIONS).toMatch(/check capture cannot record with run_flow while capturing/)
     // A password keeps the name CI already sets for it.

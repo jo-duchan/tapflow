@@ -163,7 +163,7 @@ describe('flow import --agent: usage', () => {
     expect(agents()).toHaveLength(1)
     expect(read('.tapflow/import/login.request.md')).toMatch(/get_testing_guide/)
     // A shut-down device fails the capture's reset with only "No booted device" (v0.36 migration trial, 12-20).
-    expect(read('.tapflow/import/login.request.md')).toMatch(/boot it with boot_device if it is shut down/)
+    expect(read('.tapflow/import/login.request.md')).toMatch(/reset fails because the device is shut down, call boot_device and open it again/)
   })
 
   it('refuses a code-based source without --agent, and accepts it with one', async () => {
