@@ -162,6 +162,8 @@ describe('flow import --agent: usage', () => {
     expect(await run(['m'], { from: 'maestro', ...AGENT })).toBe(0)
     expect(agents()).toHaveLength(1)
     expect(read('.tapflow/import/login.request.md')).toMatch(/get_testing_guide/)
+    // A shut-down device fails the capture's reset with only "No booted device" (v0.36 migration trial, 12-20).
+    expect(read('.tapflow/import/login.request.md')).toMatch(/reset fails because the device is shut down, call boot_device and open it again/)
   })
 
   it('refuses a code-based source without --agent, and accepts it with one', async () => {
@@ -506,7 +508,7 @@ describe('flow import --agent: a unit', () => {
     agentScripts.push(saves('login', { 'login.yaml': SECRET_FLOW }))
     expect(await run(['m'], { from: 'maestro', ...AGENT })).toBe(1)
     expect(output()).toMatch(/needs-secret 1/)
-    expect(output()).toMatch(/set APP_PASSWORD in the environment/)
+    expect(output()).toMatch(/set APP_PASSWORD in the environment \(flow import takes no --secret\) and run again: the agent runs this file again/)
     expect(gates()).toEqual([])
     expect(exists('.tapflow/import/login.staging/login.yaml')).toBe(true)
 
