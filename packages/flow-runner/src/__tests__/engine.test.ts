@@ -310,6 +310,18 @@ describe('runFlow — what a touch is expected to bring', () => {
     expect(sleeps).toContain(1500)
   })
 
+  // CodeRabbit on #1497: the wait for a still screen before a point touch read the real clock under an injected one.
+  it('waits for a still screen before a point touch on the injected clock', async () => {
+    let now = 0
+    const sleeps: number[] = []
+    const clock = { now: () => now, sleep: async (ms: number) => { sleeps.push(ms); now += ms } }
+    const result = await runFlow(flowOf('steps:\n  - tapOn: [0.5, 0.5]\n'), fakeDriver([[save]]), { pollIntervalMs: 500, defaultTimeoutMs: 10_000, clock })
+    expect(result.status).toBe('passed')
+    // The same screen held for the 250 ms span, read 100 ms apart, all on the injected clock.
+    expect(sleeps).toEqual([100, 100, 100])
+    expect(now).toBe(300)
+  })
+
   it('watches what each touch does when asked to, for Verify to write down', async () => {
     const driver = fakeDriver([[save], [saved]])
     const result = await runFlow(flowOf('steps:\n  - tapOn: "Save"\n'), driver, { ...OPTS, observeEffects: true })

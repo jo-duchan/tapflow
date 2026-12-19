@@ -610,18 +610,19 @@ function stillShape(tree: UIElement[]): string {
  * land on a spring's turning point; Android's own quiet wait does not cover it, since a native-driver animation sends
  * no accessibility events. A screen that never stops (a carousel) costs the cap.
  */
-async function waitForStill(driver: FlowDriver, pollIntervalMs: number): Promise<UIElement[] | undefined> {
-  const deadline = Date.now() + STILL_CAP_MS
+async function waitForStill(driver: FlowDriver, pollIntervalMs: number, clock: EngineClock = REAL_CLOCK): Promise<UIElement[] | undefined> {
+  const deadline = clock.now() + STILL_CAP_MS
   // Scaled down with the poll interval, so a test's fast poll is not a quarter-second wait; at the default 500 ms, 250.
   const span = Math.min(STILL_SPAN_MS, pollIntervalMs / 2)
   let shape: string | undefined
   let since = 0
   for (;;) {
-    const started = Date.now()
+    const started = clock.now()
     if (started >= deadline) return undefined
     let tree: UIElement[]
     try {
-      // Bounded: a read that never returns (a driver that ignores the signal) must not hold the run.
+      // Bounded: a read that never returns (a driver that ignores the signal) must not hold the run. On real timers even
+      // under an injected clock: a clock whose sleep returns at once would end every read here before it answered.
       tree = await Promise.race([
         driver.queryUITree(AbortSignal.timeout(Math.max(1, deadline - started))),
         delay(Math.max(1, deadline - started)).then(() => { throw new Error('still: read took the whole wait') }),
@@ -631,15 +632,15 @@ async function waitForStill(driver: FlowDriver, pollIntervalMs: number): Promise
       // Anything else — a session gone, a device that cannot read its tree — leaves the step to go on as it did.
       if (!(e instanceof TransientQueryError)) return undefined
       shape = undefined
-      await delay(Math.min(pollIntervalMs, STILL_GAP_MS))
+      await clock.sleep(Math.min(pollIntervalMs, STILL_GAP_MS))
       continue
     }
     const next = stillShape(tree)
     // From when the first matching read came back to when this one was asked: a slow first read must not count
     // towards the span, or two observations 100 ms apart would pass it (CodeRabbit on #1193).
     if (next === shape && started - since >= span) return tree
-    if (next !== shape) { shape = next; since = Date.now() }
-    await delay(Math.min(pollIntervalMs, STILL_GAP_MS))
+    if (next !== shape) { shape = next; since = clock.now() }
+    await clock.sleep(Math.min(pollIntervalMs, STILL_GAP_MS))
   }
 }
 
@@ -1429,7 +1430,7 @@ export async function runFlow(flow: Flow, driver: FlowDriver, options: EngineOpt
     try {
       // A point names no element to wait for, so it waits for the screen to stop moving (a piece springing back from a
       // missed drop was still travelling home when the next swipe grabbed at it; Verify, Android 16).
-      const still = touchesAPoint(step) ? await waitForStill(driver, pollIntervalMs) : undefined
+      const still = touchesAPoint(step) ? await waitForStill(driver, pollIntervalMs, options.clock) : undefined
       // A point is touched without reading the screen, so its effect needs a read of its own first: the still one. When the
       // touch is only observed, a read that fails leaves it unwatched, as `waitForStill` lets it. A read that throws still fails
       // a step with its own `expect`: without the screen before, `confirmEffect` cannot tell a check the touch met from one
