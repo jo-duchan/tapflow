@@ -12,7 +12,6 @@ import type { AgentResources } from './types.js'
 import type { DeviceDetails, UIElement } from './types.js'
 import type { ReachResult, ReachTarget, RelayedTouchEnd, TouchLanding, TouchObservation } from '@tapflowio/protocol'
 import type { AdmissionRefusal, BootRefusalReason, ChromePayload, LeaseRefusalReason, InputErrorReason, KeyboardState, MacAdmission, RelayOutbound, PosturesPayload, WatchActionKind, WatchRefusal } from '@tapflowio/protocol'
-import { rememberBounded } from './lib/buildUsage.js'
 import { gestureAction, keyForWatchers, pinchAction } from './lib/watchActions.js'
 import { HostBootGate, GATE_DEFAULTS, type BooterClass, type Effect, type GateEvent, type GateTiming } from './admission/HostBootGate.js'
 import { defaultCap, idleToFree, planCapacity, type CapacityDevice, type CapacityPlan } from './admission/capacity.js'
@@ -61,8 +60,6 @@ const APP_LOG_DROP_WARN_INTERVAL_MS = 1_000
 /** How many of an armed MCP holder's latest touches may still get an observation (L6a): far more than arrive while one is
  *  on its way (iOS's `acted` within a second of the lift). */
 const OBSERVE_SENT_KEEP = 64
-/** Force-deleted install request ids remembered for a late agent reply (`deletedInstalls`). */
-const DELETED_INSTALLS_KEPT = 256
 
 function createAppLogDropWarn(sessionId: string): () => void {
   let lastWarnAt = Number.NEGATIVE_INFINITY
@@ -594,7 +591,8 @@ export class RelayServer {
    * Every `app:install` dispatched to an agent that has not yet reached a terminal reply, keyed by
    * `sessionId + NUL + requestId`. Kept separately from `session.pendingInstall` because a newer install
    * supersedes `pendingInstall` while the previous install is still running on the agent. Released on
-   * dispatch failure, terminal reply, session removal, and agent loss.
+   * dispatch failure, terminal reply and session removal. An agent that drops keeps its entries while its sessions are
+   * held, and a rebind moves them to the new socket: the agent may still finish the install and reply there.
    */
   private readonly installsInFlight = new Map<string, {
     sessionId: string
@@ -605,13 +603,6 @@ export class RelayServer {
     /** Set by force delete after answering the requester so a late terminal reply is dropped. */
     deleted?: true
   }>()
-
-  /**
-   * Installs answered "Build was deleted" by a force delete, as `installKey`s. Kept apart from `installsInFlight`,
-   * which an agent's reconnect clears while the agent may still finish the install: its late reply arrives on the
-   * new socket and must not reach the requester as a success. Oldest dropped past `DELETED_INSTALLS_KEPT`.
-   */
-  private readonly deletedInstalls = new Set<string>()
 
   constructor(private readonly options: { port: number; listenHost?: string; publicDir?: string; uploadsDir?: string; idleTimeoutMs?: number; wsBackpressureBytes?: number; screenshotTimeoutMs?: number; uiTreeTimeoutMs?: number; trustedProxies?: string[]; corsOrigins?: string[]; tls?: { cert: string; key: string }; agentGraceMs?: number; pendingBootTtlMs?: number; bootGate?: Partial<GateTiming>; evictionGraceMs?: number; tunnel?: TunnelRuntime; tunnelPort?: number; launchDefaults?: LaunchDefaults }) {
     // 0 on both sides is two ephemeral ports, which is what the tests ask for.
@@ -1001,7 +992,6 @@ export class RelayServer {
     // server, and an unref'd 180s timer still outlives the test runner's process.
     for (const key of this.pendingBoots.keys()) this.forgetBoot(key)
     this.installsInFlight.clear()
-    this.deletedInstalls.clear()
     if (this.bootGateTimer) { clearTimeout(this.bootGateTimer); this.bootGateTimer = null }
     const closeTunnel = new Promise<void>((resolve, reject) => {
       // Not listening means `start()` never reached it, or its listen failed; `close()` would reject.
@@ -2145,10 +2135,7 @@ export class RelayServer {
       case 'keyboard:toggled': {
         if (msg.type === 'app:install-done' || msg.type === 'app:install-error') {
           const tracked = this.releaseInFlightInstall(msg.sessionId, msg.requestId, ws)
-          // After a reconnect the in-flight entry is gone; the record is honoured only from the session's own agent.
-          const fromOwnAgent = this.sessions.get(msg.sessionId)?.agentSocket === ws
-          const remembered = fromOwnAgent && this.deletedInstalls.delete(this.installKey(msg.sessionId, msg.requestId))
-          if (tracked?.deleted || remembered) {
+          if (tracked?.deleted) {
             // The requester was answered at the delete. A capture still learns the install ended: iOS removed the old
             // app first, so the screen is no longer the one the install started on.
             const deletedFor = this.sessions.get(msg.sessionId)
@@ -2608,12 +2595,12 @@ export class RelayServer {
    */
   private rejectPending(sessionIds: Set<string>, reason: string): void {
     // An install in flight goes too, and here rather than at one caller: a restart that replaces the socket rebinds
-    // without passing through the hold. `installed` stays — the app is still on the device.
+    // without passing through the hold. `installed` stays — the app is still on the device. Its `installsInFlight`
+    // entry stays as well: the agent may still finish it, and the entry ends with its reply or the session.
     for (const id of sessionIds) {
       const session = this.sessions.get(id)
       if (session) this.dropPendingInstall(session, reason)
     }
-    this.forgetInstallsForSessions(sessionIds)
     for (const pendings of [this.pendingScreenshots, this.pendingUITrees, this.pendingReaches]) {
       for (const [reqId, pending] of pendings.entries()) {
         if (!sessionIds.has(pending.sessionId)) continue
@@ -2851,8 +2838,9 @@ export class RelayServer {
     }
     // Not held for the window: these were addressed to a process that is gone, and a returning
     // agent is a new one that never saw them. Waiting would only delay the same failure.
+    // Their installs stay tracked: an agent that comes back within the window may still finish one, and until then a
+    // delete has to see the build as in use.
     this.rejectPending(new Set(sessions.map((s) => s.id)), 'Agent disconnected')
-    this.forgetInstallsForAgent(ws)
 
     for (const s of sessions) {
       if (s.browserSocket) this.sendTo(s.browserSocket, { type: 'session:agent-away', sessionId: s.id })
@@ -2969,6 +2957,7 @@ export class RelayServer {
           // for the eviction below, which tells the browser the session ended.
           if (!device) continue
           this.sessions.rebind(s.id, ws, device, agent)
+          this.moveInstallsToSocket(s.id, ws)
           this.gateEvent({ kind: 'rebound', sessionId: s.id })
           rebound.set(s.deviceId, s.id)
           reboundOldSockets.add(old)
@@ -4136,9 +4125,9 @@ export class RelayServer {
 
     // One entry per request id: a second install under an id still running would replace the first's entry, and a
     // delete would then see the first build as unused while the agent is still installing it.
-    // A force-deleted id counts too: its agent may still reply, and that reply would be taken for this install's.
+    // A force-deleted id counts too, until its agent replies: that reply would be taken for this install's.
     const installId = this.installKey(sessionId, requestId)
-    if (this.installsInFlight.has(installId) || this.deletedInstalls.has(installId)) {
+    if (this.installsInFlight.has(installId)) {
       return fail('This install request id is already in use')
     }
     // Whatever was on the device is uninstalled first, so the record goes now rather than when this one lands.
@@ -4295,6 +4284,13 @@ export class RelayServer {
     }
   }
 
+  /** A rebound session's installs answer on the new socket, which is the only one `releaseInFlightInstall` accepts. */
+  private moveInstallsToSocket(sessionId: string, agentSocket: WebSocket): void {
+    for (const entry of this.installsInFlight.values()) {
+      if (entry.sessionId === sessionId) entry.agentSocket = agentSocket
+    }
+  }
+
   private forgetInstallsForAgent(agentSocket: WebSocket): void {
     for (const [key, entry] of this.installsInFlight.entries()) {
       if (entry.agentSocket === agentSocket) this.installsInFlight.delete(key)
@@ -4318,10 +4314,7 @@ export class RelayServer {
           this.sendTo(session.browserSocket, msg)
         }
       }
-      const key = this.installKey(entry.sessionId, entry.requestId)
-      answered.add(key)
-      // An ended session has no agent left to reply, so its records go first when the list is full.
-      rememberBounded(this.deletedInstalls, key, DELETED_INSTALLS_KEPT, (old) => !this.sessions.get(old.split('\0')[0]!))
+      answered.add(this.installKey(entry.sessionId, entry.requestId))
     }
     for (const session of this.sessions.all()) {
       if (session.installed?.buildId === buildId) {

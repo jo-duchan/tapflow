@@ -6,6 +6,7 @@ import { randomUUID } from 'crypto'
 import { spawnSync } from 'child_process'
 import busboy from 'busboy'
 import { androidSdkCandidates, findOnPath, hostExecutableName } from '@tapflowio/agent-core/utils'
+import { createLogger } from '@tapflowio/agent-core'
 import { getDb } from '../db.js'
 import { parseBinaryPlist } from '../lib/binaryPlist.js'
 import { machoHasSimulatorSlice } from '../lib/machoPlatform.js'
@@ -18,6 +19,8 @@ import { buildBlockers, type BuildBlocker, type BuildUsageContext } from '../lib
 import { settleOrphanedRuns, type RunHolders } from './runs.js'
 import { clampLabel, cleanBuildText, overrideOf, withBinary, MAX_BUILD_TEXT } from '../lib/buildVersion.js'
 import { attachIfFree, holdsUnknown, idOn, ownerOf, promote, UNKNOWN_BUNDLE_ID, type Platform } from '../lib/appBundleIds.js'
+
+const logger = createLogger('relay:builds')
 
 // ── archive kind ───────────────────────────────────────────────────────────
 
@@ -582,7 +585,12 @@ export function handleDeleteBuild(
   }
 
   deleteBuildsWithDependents([buildId], deps.dirs)
-  deps.onDeleted(buildId, { actorId: auth.userId, force, blockers })
+  // The delete has committed. A throw in the follow-up work must not answer 500 for a build that is already gone.
+  try {
+    deps.onDeleted(buildId, { actorId: auth.userId, force, blockers })
+  } catch (err) {
+    logger.error(`build ${buildId} deleted, but its follow-up work failed: ${err instanceof Error ? err.message : String(err)}`)
+  }
   res.writeHead(204)
   res.end()
 }

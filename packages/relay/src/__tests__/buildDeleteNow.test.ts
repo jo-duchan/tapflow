@@ -11,7 +11,7 @@ import { makePasswordHash } from '../api/auth'
 import { signJwt, hashPat } from '../middleware/auth'
 import { purgeExpiredBuilds } from '../api/builds'
 import { startedFlowRunCount } from '../api/runs'
-import { buildBlockers, inFlightBuildUseCount, rememberBounded } from '../lib/buildUsage'
+import { buildBlockers, inFlightBuildUseCount } from '../lib/buildUsage'
 import type { Session } from '../SessionManager'
 import { barrier, waitForOpen, waitForType, waitForTypeOrNull } from '@tapflowio/test-utils'
 import type { AgentRegistered, AppInstallDone, AppInstallError } from '@tapflowio/protocol'
@@ -572,15 +572,6 @@ describe('DELETE /api/v1/builds/:id', () => {
     expect(noteAppDone.mock.calls.some((call) => call[0] === sessionId && call[2] === reqId)).toBe(true)
   })
 
-  it('drops a record nothing can answer before the oldest one when the deleted-install list is full', () => {
-    const set = new Set(['live\0a', 'gone\0b', 'live\0c'])
-    const stale = (key: string) => key.startsWith('gone')
-    rememberBounded(set, 'live\0d', 3, stale)
-    expect([...set]).toEqual(['live\0a', 'live\0c', 'live\0d'])
-    rememberBounded(set, 'live\0e', 3, stale)
-    expect([...set]).toEqual(['live\0c', 'live\0d', 'live\0e'])
-  })
-
   it('names both an active holder and a waiting tester when an AI client borrows a waiting device', () => {
     const { buildId } = insertBuildDirect(uploadsDir, 'borrowed.app.zip')
     const borrowed = { id: 's-borrowed', installed: { buildId }, owner: 'u2:mcp', waitingOwner: 'u1' } as unknown as Session
@@ -648,10 +639,82 @@ describe('DELETE /api/v1/builds/:id', () => {
 
     expect((await httpRequest(port, 'DELETE', `/api/v1/builds/${b2.buildId}`, { Cookie: adminCookie })).status).toBe(409)
 
+    // The agent may come back within the hold and finish the install, so the build stays in use until the hold ends.
     a2.ws.close()
     await waitForType(br2, 'session:agent-away')
+    const held = await httpRequest(port, 'DELETE', `/api/v1/builds/${b2.buildId}`, { Cookie: adminCookie })
+    expect(held.status).toBe(409)
+    expect((held.body.blockers as { reason: string }[]).map((b) => b.reason)).toContain('install-pending')
 
+    await waitForType(br2, 'session:terminated')
     expect((await httpRequest(port, 'DELETE', `/api/v1/builds/${b2.buildId}`, { Cookie: adminCookie })).status).toBe(204)
+  })
+
+  async function registerNamed(name: string, device: { id: string; name: string; platform: string; status: string }) {
+    const ws = await connectWs()
+    ws.send(JSON.stringify({ type: 'agent:register', platform: 'ios', agentName: name, capabilities: ['build-download'], devices: [device] }))
+    const registered = await waitForType<AgentRegistered>(ws, 'agent:registered')
+    return { ws, sessionId: registered.registeredSessions[0]!.sessionId }
+  }
+
+  it('keeps an install tracked across an agent reconnect, so a plain delete is refused until the agent answers', async () => {
+    const { buildId } = insertBuildDirect(uploadsDir, 'carry.app.zip')
+    const name = `agent-carry-${++seq}`
+    const device = { id: `dev-carry-${seq}`, name: 'iPhone 16', platform: 'ios', status: 'booted' }
+    const first = await registerNamed(name, device)
+    const browser = await joinSession(first.sessionId, { kind: 'dashboard' })
+    const reqId = rid()
+    sendInstall(browser, first.sessionId, buildId, reqId)
+    await waitForType<AgentInstall>(first.ws, 'app:install')
+
+    first.ws.close()
+    await waitForType(browser, 'session:agent-away')
+    const second = await registerNamed(name, device)
+    expect(second.sessionId).toBe(first.sessionId)
+
+    const refused = await httpRequest(port, 'DELETE', `/api/v1/builds/${buildId}`, { Cookie: adminCookie })
+    expect(refused.status).toBe(409)
+    expect((refused.body.blockers as { reason: string }[]).map((b) => b.reason)).toContain('install-pending')
+
+    second.ws.send(JSON.stringify({ type: 'app:install-done', sessionId: first.sessionId, requestId: reqId }))
+    await waitForType<AppInstallDone>(browser, 'app:install-done')
+    // The away notice dropped the install record, so the answer leaves nothing that holds the build.
+    expect((await httpRequest(port, 'DELETE', `/api/v1/builds/${buildId}`, { Cookie: adminCookie })).status).toBe(204)
+  })
+
+  it('answers a force delete made while the agent is away, and drops the late success it sends after reconnecting', async () => {
+    const { buildId } = insertBuildDirect(uploadsDir, 'away.app.zip')
+    const name = `agent-away-${++seq}`
+    const device = { id: `dev-away-${seq}`, name: 'iPhone 16', platform: 'ios', status: 'booted' }
+    const first = await registerNamed(name, device)
+    const browser = await joinSession(first.sessionId, { kind: 'dashboard' })
+    const reqId = rid()
+    sendInstall(browser, first.sessionId, buildId, reqId)
+    await waitForType<AgentInstall>(first.ws, 'app:install')
+
+    first.ws.close()
+    await waitForType(browser, 'session:agent-away')
+    expect((await httpRequest(port, 'DELETE', `/api/v1/builds/${buildId}?force=true`, { Cookie: adminCookie })).status).toBe(204)
+    expect((await waitForType<AppInstallError>(browser, 'app:install-error')).message).toBe('Build was deleted')
+
+    const second = await registerNamed(name, device)
+    second.ws.send(JSON.stringify({ type: 'app:install-done', sessionId: first.sessionId, requestId: reqId }))
+    await barrier(second.ws)
+    await barrier(browser)
+    expect(await waitForTypeOrNull(browser, 'app:install-done', 0)).toBeNull()
+  })
+
+  it('answers 204 when the work after the delete throws, since the build is already gone', async () => {
+    const { buildId } = insertBuildDirect(uploadsDir, 'throws.app.zip')
+    const internals = server as unknown as { cancelInstallsForDeletedBuild: (id: number) => void }
+    const spy = vi.spyOn(internals, 'cancelInstallsForDeletedBuild').mockImplementation(() => { throw new Error('boom') })
+    try {
+      expect((await httpRequest(port, 'DELETE', `/api/v1/builds/${buildId}`, { Cookie: adminCookie })).status).toBe(204)
+      expect(spy).toHaveBeenCalledWith(buildId)
+      expect(getDb().prepare('SELECT id FROM builds WHERE id = ?').get(buildId)).toBeUndefined()
+    } finally {
+      spy.mockRestore()
+    }
   })
 
   it('blocks with 409 session-waiting when installed on a device waiting for a tester to return', async () => {
