@@ -225,7 +225,8 @@ const rank = (list: Ranked[]): EffectAnchor[] => {
 
 /**
  * What a touch was seen to do: the screen before it, the screen once it settled, and a read a moment later to confirm
- * (a spinner or a toast that was there at the first read is not an effect). `previous` is what earlier steps were seen
+ * (a spinner or a toast that was there at the first read and gone by the second is not an effect; what came up between
+ * the two is). `previous` is what earlier steps were seen
  * to bring, whose leaving is not by itself this one's doing; `touched` is the element the touch went to. `null` when
  * nothing that may be an anchor changed.
  */
@@ -238,7 +239,10 @@ export function observeEffect(
   const previous = new Set((opts.previous?.appear ?? []).map((a) => JSON.stringify(a)))
   const fromBefore: Ranked[] = []
   const appear: Ranked[] = []
-  for (const e of after) {
+  // What the confirming read shows first is the touch's too: an alert that came up after the screen settled, which left
+  // out would be nobody's, and the next touch (its OK) would take it as gone on one look and not the other, so the two
+  // agreed on neither touch (#1498). `rank` keeps the settled read's element where both show one.
+  for (const e of [...after, ...confirm]) {
     const who = identity(e, hidden, drifting)
     if (!who) continue
     const anchor = anchorOf(e, who, before)

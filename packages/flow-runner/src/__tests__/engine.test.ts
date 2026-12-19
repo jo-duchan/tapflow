@@ -166,8 +166,31 @@ describe('runFlow — what a touch is expected to bring', () => {
       const result = await runFlow(flow, driver, OPTS)
       expect(driver.calls.some(([c]) => c === 'tap')).toBe(true)
       expect(result.steps[0]).toMatchObject({ status: 'failed' })
-      expect(result.steps[0]!.message).toMatch(/the screen before it could not be read, so a check that ignores numbers/)
+      expect(result.steps[0]!.message).toMatch(/the screen before it could not be read, so what it did cannot be told from what was there/)
       expect(result.steps[0]).not.toHaveProperty('anchorFailure')
+    })
+
+    // #1500: a point touch whose read before only timed out passed a check the screen already met, which says nothing
+    // about the touch.
+    it.each([
+      ['tapOn', {}],
+      ['longPressOn', {}],
+      ['tapOn', { observeEffects: true }],
+      ['longPressOn', { observeEffects: true }],
+    ])('fails a point %s\'s expect as the environment\'s when the screen before it could not be read (%o)', async (key, opts) => {
+      const flow = flowOf(`steps:\n  - ${key}: [0.2, 0.5]\n    expect:\n      appear: [{ text: Saved }]\n`)
+      const driver = fakeDriver([[saved]])
+      driver.queryUITree = vi.fn(async () => {
+        if (!driver.calls.some(([c]) => c === 'tap' || c === 'longPress')) throw new TransientQueryError('tree unavailable')
+        return [saved]
+      })
+      const result = await runFlow(flow, driver, { ...OPTS, ...opts })
+      expect(driver.calls.some(([c]) => c === 'tap' || c === 'longPress')).toBe(true)
+      expect(result.steps[0]).toMatchObject({ status: 'failed' })
+      expect(result.failureKind).toBe('environment')
+      expect(result.steps[0]!.message).toMatch(/the screen before it could not be read, so what it did cannot be told from what was there/)
+      expect(result.steps[0]).not.toHaveProperty('anchorFailure')
+      expect(result.steps[0]).not.toHaveProperty('effect')
     })
 
     it('is absent on a step that passed, and on a failure that is not an anchor\'s', async () => {
@@ -554,7 +577,7 @@ describe('runFlow — where a touch on an element lands', () => {
         return [reachable([0.1, 0.885], true)]
       })
       const result = await runFlow(flowOf(loose), driver, { pollIntervalMs: 1, defaultTimeoutMs: 30 })
-      expect(result.steps[0]!.message).toMatch(/the screen before it could not be read, so a check that ignores numbers/)
+      expect(result.steps[0]!.message).toMatch(/the screen before it could not be read, so what it did cannot be told from what was there/)
     }, 10_000)
 
     it('costs no read when the touch went through first time, with or without the key', async () => {

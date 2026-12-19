@@ -672,12 +672,13 @@ async function confirmEffect(driver: FlowDriver, expect: StepExpect, report: Ste
     failure.anchorFailure = { reason: 'already', expect }
     throw failure
   }
-  // A check that ignores numbers is met by a label the screen before did not show; without that screen, "Cart 4" left as
-  // it was would pass for the "Cart 5" the touch should bring (review of #1148 B1). Only a point touch gets here without
-  // one: a touch by selector reads the screen to find its element.
-  if (!report.screen && expect.appear?.some((a) => a.ignoreNumbers)) {
+  // Without the screen before, a check the screen already met passes for the touch's doing: "Saved" still showing from the
+  // step before, or "Cart 4" left as it was for the "Cart 5" a check that ignores numbers looks for (review of #1148 B1,
+  // #1500). A point touch gets here without one when its read only timed out; a touch by selector when the read again
+  // before a check that ignores numbers failed.
+  if (!report.screen) {
     delete report.effect
-    throw new EnvironmentStepError('the touch was sent, but the screen before it could not be read, so a check that ignores numbers cannot tell what the touch brought')
+    throw new EnvironmentStepError('the touch was sent, but the screen before it could not be read, so what it did cannot be told from what was there already')
   }
   const baseline = report.screen
   const deadline = Date.now() + timeoutMs
@@ -1433,9 +1434,9 @@ export async function runFlow(flow: Flow, driver: FlowDriver, options: EngineOpt
       // missed drop was still travelling home when the next swipe grabbed at it; Verify, Android 16).
       const still = touchesAPoint(step) ? await waitForStill(driver, pollIntervalMs, options.clock) : undefined
       // A point is touched without reading the screen, so its effect needs a read of its own first: the still one. When the
-      // touch is only observed, a read that fails leaves it unwatched, as `waitForStill` lets it. A read that throws still fails
-      // a step with its own `expect`: without the screen before, `confirmEffect` cannot tell a check the touch met from one
-      // already met. One that only times out on transient errors leaves no screen before, as on main.
+      // touch is only observed, a read that fails leaves it unwatched, as `waitForStill` lets it. A step with its own `expect`
+      // fails without the screen before: as the read's error when it throws, and in `confirmEffect`, as the environment's,
+      // when it only timed out on transient errors (#1500).
       if (watch && (step.type === 'tapPoint' || step.type === 'longPressPoint')) {
         report.screen = still ?? (expect ? await readScreen(driver, timeoutMs) : await readScreen(driver, timeoutMs).catch(() => undefined))
       }
