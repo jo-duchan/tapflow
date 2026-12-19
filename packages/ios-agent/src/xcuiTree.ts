@@ -390,6 +390,11 @@ export function parseTreeTextWithAspect(text: string): {
   if (!basis || basis.width <= 0 || basis.height <= 0) return { elements: [], hasWindow, hasPositiveWindow: false }
 
   const elements: UIElement[] = []
+  // An element the app lists twice is listed once (#1499): React Native puts each text in the tree a second time, as a
+  // child with the same frame and label. No selector but `index` told the two apart, and none can tell the runner which
+  // one it meant, so `reach` tied them and every tap on the text failed. Only an exact repeat of every field sent is
+  // dropped: a web link's Link and StaticText share a label and a frame and differ by role (#1420).
+  const seen = new Set<string>()
   for (const node of raw) {
     if (!node.frame || node.frame.width <= 0 || node.frame.height <= 0) continue
     const role = toRole(node.type)
@@ -420,6 +425,9 @@ export function parseTreeTextWithAspect(text: string): {
     if (node.focused && role === 'input') element.focused = true
     if (node.on) element.checked = true
     if (node.selected) element.selected = true
+    const key = JSON.stringify(element)
+    if (seen.has(key)) continue
+    seen.add(key)
     elements.push(element)
   }
   return { elements, aspect: basis.height / basis.width, hasWindow, hasPositiveWindow }

@@ -250,6 +250,43 @@ describe('parseTreeText field-boundary edge cases', () => {
   it('returns empty when there is no usable frame basis', () => {
     expect(parseTreeText('Element subtree:\n →Application, 0x1, pid: 1, label: \'App\'')).toEqual([])
   })
+
+  // #1499: React Native lists each text twice on iOS, the second a child with the same frame and label. Nothing can
+  // tell the two apart (a selector needed `index`, and the runner's reach tied them and answered `missing`).
+  it('lists an element the app reports twice once (React Native text)', () => {
+    const els = parseTreeText(readCapture('xcode26.6-running.txt'))
+    const labels = els.map((e) => e.label)
+    expect(labels.filter((l) => l === 'WEBDRIVER')).toHaveLength(1)
+    expect(labels.filter((l) => l === 'Demo app for the appium-boilerplate')).toHaveLength(1)
+    expect(labels.filter((l) => l === 'Vertical scroll bar, 1 page')).toHaveLength(1)
+    const keys = els.map((e) => JSON.stringify(e))
+    expect(new Set(keys).size).toBe(keys.length)
+  })
+
+  it('collapses only an exact repeat, wherever it sits, and keeps the first', () => {
+    const round = (n: number) => Math.round(n * 10000) / 10000
+    const els = sample(
+      "      StaticText, 0x3, {{40.0, 100.0}, {200.0, 20.0}}, label: 'LOGIN'",
+      "        StaticText, 0x4, {{40.0, 100.0}, {200.0, 20.0}}, label: 'LOGIN'",
+      // Same label and frame, another type: a web link's Link and StaticText (#1420) are told apart by role.
+      "      Link, 0x5, {{40.0, 100.0}, {200.0, 20.0}}, label: 'LOGIN'",
+      "      StaticText, 0x6, {{40.0, 130.0}, {200.0, 20.0}}, label: 'LOGIN'",
+      "      StaticText, 0x7, {{40.0, 100.0}, {200.0, 20.0}}, label: 'Login'",
+      "      StaticText, 0x8, {{40.0, 100.0}, {200.0, 20.0}}, identifier: 'login', label: 'LOGIN'",
+      "      Button, 0x9, {{40.0, 200.0}, {200.0, 20.0}}, label: 'Go'",
+      "      Button, 0xa, {{40.0, 200.0}, {200.0, 20.0}}, label: 'Go', Selected",
+      "      Button, 0xb, {{40.0, 200.0}, {200.0, 20.0}}, label: 'Go'",
+    )
+    expect(els.map((e) => [e.rawRole, e.label, e.identifier ?? '', e.frame.y, e.selected ?? false])).toEqual([
+      ['StaticText', 'LOGIN', '', round(100 / 874), false],
+      ['Link', 'LOGIN', '', round(100 / 874), false],
+      ['StaticText', 'LOGIN', '', round(130 / 874), false],
+      ['StaticText', 'Login', '', round(100 / 874), false],
+      ['StaticText', 'LOGIN', 'login', round(100 / 874), false],
+      ['Button', 'Go', '', round(200 / 874), false],
+      ['Button', 'Go', '', round(200 / 874), true],
+    ])
+  })
 })
 
 describe('splitInterfaceTurn', () => {
