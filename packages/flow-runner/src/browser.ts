@@ -17,7 +17,7 @@ export {
   RelayUnavailableError, RequestTimeoutError, SessionEndedError, SessionLeftError, SessionUnavailableError,
 } from './sessionErrors.js'
 export { SessionChannel, newRequestId } from './sessionChannel.js'
-export { parseUITreeResponse, isUIElement, reachRequest, readReachResults, PERMANENT_QUERY_STATUSES } from './uiTreeRead.js'
+export { parseUITreeResponse, isUIElement, reachRequest, readReachResults, readFieldBody, predatesFieldRoute, PERMANENT_QUERY_STATUSES, type FieldRead } from './uiTreeRead.js'
 export type { KeyboardSetOutcome, RelayMsg, ReplayInput } from './sessionChannel.js'
 export { SocketFlowDriver, reachTargetOf } from './SocketFlowDriver.js'
 export type { SessionDevice } from './SocketFlowDriver.js'

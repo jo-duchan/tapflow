@@ -139,6 +139,8 @@ export function makeFlowDriver(client: TapflowClient, sessionId: string, buildId
       const results = await guard(() => client.reach(sessionId, targets.map(reachTargetOf), signal))
       return results.map((r) => (r.state === 'reachable' ? { ...r, point: fromFramePoint(turn, r.point) } : r))
     },
+    // `assertField` (#1486). Left out, the step would fail on every MCP run as a host that cannot read a field.
+    readField: (signal) => guard(() => client.readField(sessionId, signal)),
     // `holdMs` passed on, for `scroll { until }`'s drags (see `holdStill`).
     swipe: (from, to, durationMs, holdMs) => {
       const [fx, fy] = at(...from), [tx, ty] = at(...to)
@@ -844,7 +846,7 @@ export function registerTools(server: McpServer, client: TapflowClient, options:
         'Replay a tapflow flow (YAML) deterministically — no LLM in the loop: one captured with capture_flow, or one you ' +
         'repaired, instead of tapping step by step. Pass the YAML inline via "flow", or a ' +
         'file path via "path" (resolved from the MCP server process cwd). Steps: clearState / launchApp / tapOn / ' +
-        'inputText / pressKey / imeAction / swipe / scroll / openUrl / assertVisible / assertNotVisible / pressButton / ' +
+        'inputText / pressKey / imeAction / swipe / scroll / openUrl / assertVisible / assertNotVisible / assertField / pressButton / ' +
         'longPressOn / pinch / setOrientation / setPosture; scroll: { until: <selector> } scrolls to an element. launchApp launches the ' +
         'buildId argument. When buildId is set, the build is installed before replaying (like `tapflow flow run --build`) ' +
         'so clearState/launchApp have the app present — pass install:false to skip. A flow whose appId differs from ' +

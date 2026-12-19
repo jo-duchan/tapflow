@@ -312,7 +312,7 @@ export function namedByVerify(
     // The scroll that brought it into view, past the expectations put in after that scroll.
     for (let j = r.index - 1; j >= 0; j--) {
       const before = steps[j]!
-      if (before.type === 'assertVisible') continue
+      if (before.type === 'assertVisible' || before.type === 'assertField') continue
       const mine = flow.origins[j]
       const wrote = mine != null && listed[mine - 1]?.origin === 'agent-step'
       // `toFlowSteps` may have made it exact (`exactUntil`); the new one is exact on the reset screen where it can be.

@@ -109,5 +109,5 @@ For a \`tapflow flow import\` report with gaps, or tests written for Appium, Esp
 - Labels follow the device's language. Capture on a device in the language CI runs, and say which one in your report.
 - A flow has no branches or loops. For something the source does only if it appears (a popup, optional, when): if it does not appear after a reset, leave it out and tell the person the flow fails if it ever does. A loop becomes the steps it took on this device, each followed by a check of the screen it led to.
 - To start a test, or start one over: connect_device with capture: true, reset: true and buildId, which drops the open capture and resets the device as capture_flow's Verify will and installs the build (on iOS the reset also clears the keychain and permission grants, which clearState keeps), then launch_app. launch_app alone does not restart a running app.
-- A check of what a text field holds has no selector that works on both platforms. Tell the person; never swap in another check silently.
+- Where the source test checks a text field's value, carry it over as assertField (it reads what the device holds, on iOS after autocapitalization). Add none only because you typed. A password field cannot be checked: say so.
 - Report every source test and assertion you could not carry over, and why.`

@@ -1005,6 +1005,13 @@ class AligningDriver extends SocketFlowDriver {
     return super.reach(targets, this.either(signal))
   }
 
+  // No captured flow holds an `assertField` (#1486) today, so nothing reaches this; kept so a Stop reaches the read
+  // if one ever does, as it reaches every other read.
+  override readField(signal?: AbortSignal) {
+    this.signal?.throwIfAborted()
+    return super.readField(this.either(signal))
+  }
+
   // The failure picture the engine takes after a stopped step, too.
   override screenshot(signal?: AbortSignal) {
     this.signal?.throwIfAborted()

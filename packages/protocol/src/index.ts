@@ -707,11 +707,12 @@ export interface UiReachRequest {
 }
 
 /**
- * The keyboard-focused text field's value, for Flow Capture (#1135). The relay asks while a person it is recording has
- * stopped typing, and keeps the answer in the capture; nothing else reads it. **Never forwarded**: the answer is the
- * field's whole contents — what the person typed, and any text the app or AutoFill put there — so it goes no further
- * than the capture the relay already keeps typed text in. Sent only to an agent
- * whose capabilities include `field-value`.
+ * The keyboard-focused text field's value. The relay asks for Flow Capture (#1135), while a person it is recording has
+ * stopped typing, and keeps the answer in the capture; and for a flow's `assertField` (#1486), answering
+ * `GET /api/v1/sessions/:sessionId/field` with a `UiFieldRead`. The answer is the field's whole contents — what was
+ * typed, and any text the app or AutoFill put there — so it goes to no one else: never relayed as a message, never
+ * logged, a secure field's value dropped by the relay whatever an agent sent, and the REST read answered only to the
+ * session's own holder. Sent only to an agent whose capabilities include `field-value`.
  */
 export interface UiFieldRequest {
   type: 'ui:field:request'
@@ -2199,6 +2200,15 @@ export interface FocusedField {
 
 /** Why a field read gave no value. Open to what an agent adds: a reader treats one it does not know as `failed`. */
 export type FieldReadReason = 'no-app' | 'no-focus' | 'ambiguous' | 'secure' | 'failed'
+
+/**
+ * `GET /api/v1/sessions/:sessionId/field`'s body (#1486): the focused field as a flow's `assertField` checks it, with
+ * only what that needs. `unsupported`: the session's agent cannot read a field (it predates `field-value`).
+ */
+export interface UiFieldRead {
+  field: Pick<FocusedField, 'identifier' | 'placeholder' | 'secure' | 'value'> | null
+  reason?: FieldReadReason | 'unsupported'
+}
 
 export interface UiFieldResponse {
   type: 'ui:field:response'

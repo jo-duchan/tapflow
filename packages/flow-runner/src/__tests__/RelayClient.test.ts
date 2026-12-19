@@ -81,6 +81,41 @@ describe('RelayClient.queryUITree — transient vs permanent classification', ()
     await expect(client().reach('s1', [target], controller.signal)).rejects.toBeInstanceOf(TransientQueryError)
   })
 
+  // CodeRabbit on #1504: a body cut off with the signal still live (a dropped connection) read as invalid JSON, and a
+  // field read took that for a relay older than its route.
+  it('a body cut off with the signal live → TransientQueryError, and a field read is not told to update the relay', async () => {
+    const cut = () => new Response(new ReadableStream({
+      start(c) { c.enqueue(new TextEncoder().encode('{"field":')); c.error(new TypeError('terminated')) },
+    }), { status: 200, headers: { 'Content-Type': 'application/json' } })
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async () => cut())
+    await expect(client().readField('s1')).rejects.toBeInstanceOf(TransientQueryError)
+  })
+
+  it('a 404 whose body was cut off is not read as an old relay', async () => {
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async () => new Response(new ReadableStream({
+      start(c) { c.error(new TypeError('terminated')) },
+    }), { status: 404 }))
+    await expect(client().readField('s1')).rejects.toBeInstanceOf(TransientQueryError)
+  })
+
+  // CodeRabbit on #1504: the field read's rule must not reach the tree read, whose 404 fails at once as before.
+  it('a ui-tree 404 whose body was cut off still fails at once', async () => {
+    vi.spyOn(globalThis, 'fetch').mockImplementation(async () => new Response(new ReadableStream({
+      start(c) { c.error(new TypeError('terminated')) },
+    }), { status: 404 }))
+    const err = await client().queryUITree('s1').catch((e: unknown) => e)
+    expect(err).not.toBeInstanceOf(TransientQueryError)
+    expect(err).toMatchObject({ status: 404 })
+  })
+
+  it('a 401 or 403 whose body was cut off stays a refusal, the 401 naming the token', async () => {
+    const cutWith = (status: number) => async () => new Response(new ReadableStream({ start(c) { c.error(new TypeError('terminated')) } }), { status })
+    vi.spyOn(globalThis, 'fetch').mockImplementation(cutWith(403))
+    await expect(client().readField('s1')).rejects.toMatchObject({ status: 403 })
+    vi.spyOn(globalThis, 'fetch').mockImplementation(cutWith(401))
+    await expect(client().readField('s1')).rejects.toMatchObject({ status: 401, message: expect.stringContaining('the relay at') })
+  })
+
   it('carries the server error message', async () => {
     vi.spyOn(globalThis, 'fetch').mockResolvedValue(jsonResponse(502, { error: 'is the app running in the foreground?' }))
     await expect(client().queryUITree('s1')).rejects.toThrow('is the app running in the foreground?')
