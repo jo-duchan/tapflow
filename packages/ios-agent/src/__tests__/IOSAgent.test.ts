@@ -934,6 +934,32 @@ describe('IOSAgent', () => {
       close()
     })
 
+    it('does not count a silence from a request asked before the app was launched again', async () => {
+      const { internals, read, close } = await setup()
+      const resets = internals as unknown as { resetTreeSilences(id: string): void }
+      vi.spyOn(AppObserver.prototype, 'tree').mockImplementation(async () => {
+        resets.resetTreeSilences('dev-1')   // a launch while this request waited
+        return { kind: 'silent' }
+      })
+      await read()
+      expect(internals.treeSilences.has('dev-1')).toBe(false)
+      close()
+    })
+
+    it('starts no runner for a device shut down while the app was asked', async () => {
+      const { agent, runner, read, close } = await setup()
+      const states = (agent as unknown as { deviceStates: Map<string, { bootSeq: number }> }).deviceStates
+      vi.spyOn(AppObserver.prototype, 'tree').mockImplementation(async () => {
+        states.get(agent.sessionId!)!.bootSeq++   // a shutdown while this request waited
+        return { kind: 'silent' }
+      })
+      const answer = await read()
+      expect(answer.type).toBe('ui:tree:error')
+      expect(answer.message).toMatch(/shut down or booted again/)
+      expect(runner).not.toHaveBeenCalled()
+      close()
+    })
+
     it('keeps asking an app whose first snapshot was late, once it answers', async () => {
       const answer = { kind: 'answer' as const, nodes: [WINDOW, OK], orientation: 1, pid: 9 }
       const tree = vi.spyOn(AppObserver.prototype, 'tree')

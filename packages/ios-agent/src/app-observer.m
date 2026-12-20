@@ -283,10 +283,12 @@ static NSString *tfo_text_of(id v) {
   return nil;
 }
 
-static double tfo_finite(double d) { return isfinite(d) ? d : 0; }
+// Set by a frame with a NaN or infinite side: the tree is declined, never sent with a frame made up for it. Main queue
+// only, as the walk is.
+static BOOL g_tree_nonfinite = NO;
 
 /** One snapshot node and its children, depth first, as the runner's debugDescription lists them. NO when the tree is not
- *  one to answer (too deep, too many nodes): the agent then reads the runner. A node standing for content another
+ *  one to answer (too deep, too many nodes, a frame that is not a number): the agent then reads the runner. A node standing for content another
  *  process draws (a WKWebView's page), whose elements the snapshot does not hold, is marked `r`: the agent reads the
  *  runner when one is in view. */
 static BOOL tfo_tree_walk(NSDictionary *node, int depth, NSMutableArray *out) {
@@ -307,7 +309,10 @@ static BOOL tfo_tree_walk(NSDictionary *node, int depth, NSMutableArray *out) {
   id frame = tfo_attr(attrs, 2003);
   if (frame && CFGetTypeID((__bridge CFTypeRef)frame) == g_ax_value_type_id() && g_ax_value_type((__bridge CFTypeRef)frame) == 3) {
     TFORect r = {0, 0, 0, 0};
-    if (g_ax_value_get((__bridge CFTypeRef)frame, 3, &r)) n[@"f"] = @[@(tfo_finite(r.x)), @(tfo_finite(r.y)), @(tfo_finite(r.w)), @(tfo_finite(r.h))];
+    if (g_ax_value_get((__bridge CFTypeRef)frame, 3, &r)) {
+      if (!isfinite(r.x) || !isfinite(r.y) || !isfinite(r.w) || !isfinite(r.h)) { g_tree_nonfinite = YES; return NO; }
+      n[@"f"] = @[@(r.x), @(r.y), @(r.w), @(r.h)];
+    }
   }
   NSString *label = tfo_text_of(tfo_attr(attrs, 2001)), *ident = tfo_text_of(tfo_attr(attrs, 5019));
   NSString *placeholder = tfo_text_of(tfo_attr(attrs, 5043)), *value = tfo_text_of(tfo_attr(attrs, 2158));
@@ -355,8 +360,9 @@ static NSDictionary *tfo_tree(void) {
   if (![snap isKindOfClass:NSDictionary.class]) return @{ @"why": @"empty-snapshot" };
   NSMutableArray *nodes = [NSMutableArray array];
   BOOL whole = NO;
+  g_tree_nonfinite = NO;
   @try { whole = tfo_tree_walk(snap, 0, nodes); } @catch (NSException *e) { return @{ @"why": @"failed" }; }
-  if (!whole) return @{ @"why": @"too-large" };
+  if (!whole) return @{ @"why": g_tree_nonfinite ? @"non-finite-frame" : @"too-large" };
 
   NSInteger turnAfter = tfo_int(tfo_send(tfo_key_window(), "windowScene"), "interfaceOrientation");
   return @{ @"nodes": nodes, @"orientation": @(turnBefore == turnAfter ? turnAfter : 0) };

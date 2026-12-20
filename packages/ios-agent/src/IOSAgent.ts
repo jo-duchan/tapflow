@@ -563,6 +563,9 @@ export class IOSAgent implements DeviceAgent, NetworkControlCapability, Posturab
    * deadline, and answered in tens of milliseconds after.
    */
   private readonly treeSilences = new Map<string, { bundle: string; count: number }>()
+  /** Moved by every reset of `treeSilences` (launch, install, boot, shutdown): a silence from a request asked before one
+   *  is not counted after it. */
+  private readonly treeSilenceResets = new Map<string, number>()
   /** Devices whose tree may come from inside the app: armed and prepared at this boot, on an iOS version the mapping was
    *  checked on (`treeInAppSupported`). */
   private readonly treeInApp = new Set<string>()
@@ -2759,8 +2762,13 @@ export class IOSAgent implements DeviceAgent, NetworkControlCapability, Posturab
   private forgetInsert(deviceId: string): void {
     this.insertArmed.delete(deviceId)
     this.treeInApp.delete(deviceId)
-    this.treeSilences.delete(deviceId)
+    this.resetTreeSilences(deviceId)
     this.insertHooked.delete(deviceId)
+  }
+
+  private resetTreeSilences(deviceId: string): void {
+    this.treeSilences.delete(deviceId)
+    this.treeSilenceResets.set(deviceId, (this.treeSilenceResets.get(deviceId) ?? 0) + 1)
   }
 
   private resetPasteGaveUp(deviceId: string): void {
@@ -2994,7 +3002,7 @@ export class IOSAgent implements DeviceAgent, NetworkControlCapability, Posturab
             // AGENTS.md): without this, every tree and field read on it would answer that no app was launched.
             if (bundleId) {
               this.lastBundleIds.set(installState.deviceId, bundleId)
-              this.treeSilences.delete(installState.deviceId)
+              this.resetTreeSilences(installState.deviceId)
               this.resetPasteGaveUp(installState.deviceId)
               // Named for the observer now, not at Launch, for the same reason: an app opened from its icon is observed
               // only if it was named before it started.
@@ -3049,7 +3057,7 @@ export class IOSAgent implements DeviceAgent, NetworkControlCapability, Posturab
             this.network.markLaunched(launchState.deviceId, pid)
             // Track the foreground app so ui:tree:request can query it via XCUITest.
             this.lastBundleIds.set(launchState.deviceId, bundleId)
-            this.treeSilences.delete(launchState.deviceId)
+            this.resetTreeSilences(launchState.deviceId)
             if (this.insertArmed.has(launchState.deviceId) && typeof pid === 'number') {
               this.insertHooked.set(launchState.deviceId, { bundle: bundleId, pid })
             } else this.insertHooked.delete(launchState.deviceId)
@@ -3997,8 +4005,12 @@ export class IOSAgent implements DeviceAgent, NetworkControlCapability, Posturab
       throw new PlatformError('no app launched — launch an app before querying the UI tree')
     }
     if (!this.multiPanelDevices.has(state.deviceId)) {
+      const stale = staleFor(state)
       const fromApp = await this.readTreeInApp(state.deviceId, bundleId)
       if (fromApp) return fromApp
+      // The app was asked first, for up to its deadline: a shutdown meanwhile must not start a runner, whose
+      // `test-without-building` would boot the device again.
+      if (stale()) throw new PlatformError('the device was shut down or booted again while its UI tree was read')
     }
     const read = await this.uiTreeReader.readWithTurn(state.deviceId, bundleId)
     if (!this.multiPanelDevices.has(state.deviceId)) return read
@@ -4024,8 +4036,10 @@ export class IOSAgent implements DeviceAgent, NetworkControlCapability, Posturab
     const silences = this.treeSilences.get(deviceId)
     const count = silences?.bundle === bundleId ? silences.count : 0
     if (!this.treeInApp.has(deviceId) || count >= TREE_SILENCES_TO_RUNNER) return undefined
+    const resets = this.treeSilenceResets.get(deviceId) ?? 0
     const read = await this.appObserver.tree(deviceId, bundleId).catch(() => ({ kind: 'unanswered' as const }))
     if (read.kind === 'silent') {
+      if ((this.treeSilenceResets.get(deviceId) ?? 0) !== resets) return undefined   // asked before a relaunch
       // Counted from the map as it is now: a launch may have cleared it, or another read added to it, while this waited.
       const now = this.treeSilences.get(deviceId)
       const next = (now?.bundle === bundleId ? now.count : 0) + 1

@@ -81,15 +81,6 @@ async function main() {
   chmodSync(dir, 0o700)
 
   const prior = opts.launch ? await readAccessibility(opts.udid) : undefined
-  if (opts.launch) {
-    await writeAccessibility(opts.udid, true)
-    await simctl('terminate', opts.udid, opts.bundle).catch(() => {})
-    await execFile('xcrun', ['simctl', 'launch', opts.udid, opts.bundle], {
-      env: { ...process.env, SIMCTL_CHILD_DYLD_INSERT_LIBRARIES: DYLIB, SIMCTL_CHILD_TAPFLOW_OBSERVE_BUNDLE: opts.bundle },
-    })
-    await sleep(3000)
-  }
-
   const runner = new XCUITreeReader()
   const observed = async () => {
     const t0 = performance.now()
@@ -101,6 +92,15 @@ async function main() {
   }
   const results = []
   try {
+    // Inside the try: a launch that fails still has the setting it changed put back.
+    if (opts.launch) {
+      await writeAccessibility(opts.udid, true)
+      await simctl('terminate', opts.udid, opts.bundle).catch(() => {})
+      await execFile('xcrun', ['simctl', 'launch', opts.udid, opts.bundle], {
+        env: { ...process.env, SIMCTL_CHILD_DYLD_INSERT_LIBRARIES: DYLIB, SIMCTL_CHILD_TAPFLOW_OBSERVE_BUNDLE: opts.bundle },
+      })
+      await sleep(3000)
+    }
     for (let round = 1; round <= opts.rounds; round++) {
       const first = await observed()
       const t0 = performance.now()
@@ -109,7 +109,10 @@ async function main() {
       const second = await observed()
       const row = { round, observerMs: Math.round(first.ms), runnerMs: Math.round(runnerMs) }
       if (!first.tree || !second.tree) {
-        row.skipped = `observer ${first.read.kind}${first.read.why ? ` (${first.read.why})` : ''}`
+        const failed = first.tree ? second : first
+        const why = failed.read.kind !== 'answer' ? `${failed.read.kind}${failed.read.why ? ` (${failed.read.why})` : ''}`
+          : 'no window, or a web page in view'
+        row.skipped = `observer ${first.tree ? 'second' : 'first'} read: ${why}`
       } else if (JSON.stringify(first.tree.elements) !== JSON.stringify(second.tree.elements)) {
         row.skipped = 'screen moved between the observer reads'
       } else if (fromRunner.error) {
@@ -123,7 +126,7 @@ async function main() {
       results.push(row)
       const verdict = row.skipped ? `skipped: ${row.skipped}` : row.diffs.length === 0 ? `identical (${row.elements} elements)` : `${row.diffs.length} DIFFERENCES`
       console.log(`round ${round}: observer ${row.observerMs} ms, runner ${row.runnerMs} ms — ${verdict}`)
-      for (const d of row.diffs?.slice(0, 10) ?? []) console.log('  ', JSON.stringify(d))
+      for (const d of row.diffs ?? []) console.log('  ', JSON.stringify(d))
       if (round < opts.rounds) await sleep(opts.pauseMs)
     }
   } finally {

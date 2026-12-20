@@ -694,16 +694,17 @@ rejected ones included — is [contributing/ios-ui-tree-sources.md](../../contri
   which the runner's read is what lists — measured with Calendar's prompts), no snapshot (below), a web view's page in
   view (an `AXRemoteElement` node: its elements are in WebKit's process, and the runner lists them; one with no frame
   counts as in view), more than 5,000
-  nodes, an interface not upright or turning while the snapshot was taken (read before and after it, as the runner
+  nodes, a frame that is not a number (never made up), an interface not upright or turning while the snapshot was taken (read before and after it, as the runner
   does; where a landscape app's accessibility frames land against the runner's is not
-  measured), the app away, a device not armed at this boot, and a multi-panel device. A web view out of view (a tab
+  measured), the app away, a device not armed at this boot, and a multi-panel device. A device shut down or booted again
+  while the app was asked fails the read instead: a runner started then would boot it again. A web view out of view (a tab
   not shown) leaves the tree the observer's: the runner does not list its page either (measured on both samples).
 - **An app that let two tree requests in a row pass in silence is not asked again until it is launched or installed
   again** (`treeSilences`): silence costs a read the observer's deadline (1.5 s). An app running under Rosetta (an
   x86_64-only build, such as TheApp 1.10) never loads the arm64 observer, and is the case that reaches it. One silence
   is not enough: an app's first snapshot took 1.9 s on a loaded iOS 27.0 and answered in tens of milliseconds after. A
   request never asked (one that waited in line past the relay's 4 s, or a directory missing), or answered with another
-  request's answer or no tree, is `unanswered` and counts for nothing, and a tree that cannot be written as JSON (half a surrogate pair in a label) is answered `unencodable`
+  request's answer or no tree, is `unanswered` and counts for nothing, as does a silence from a request asked before the app was launched again, and a tree that cannot be written as JSON (half a surrogate pair in a label) is answered `unencodable`
   rather than left silent.
 - **Only on the iOS versions it was checked on** (`treeInAppSupported`: 17, 18, 26, 27 — every runtime current Xcode
   boots). A type number or a trait bit can move with a runtime and nothing on the device would say so, so a future
