@@ -80,7 +80,9 @@ export const showsTyping = (e: UIElement): boolean => e.role === 'input' || e.se
  * `appear` three times). The app's own elements the keyboard covers (a tab bar) go too: nobody can see them. Grown by a
  * key's height, not to the screen's edges, so a floating keyboard leaves the rest of the screen alone, and an app element
  * just above a docked keyboard ("Picture of the day" in the trial's tree) stays an anchor; one closer than that can be
- * missed, which is the safe direction. Android's keyboard is another window and
+ * missed, which is the safe direction. A keyboard with no `Key` at all is not found: the bar iOS may show alone while a
+ * hardware keyboard is connected (the dashboard's keyboard toggle) is unmeasured, and would be found by
+ * `SystemInputAssistantView`'s frame once a tree shows it. Android's keyboard is another window and
  * not in the app's tree, so there is nothing to find there.
  */
 export function keyboardArea(tree: readonly UIElement[]): Set<UIElement> {

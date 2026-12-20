@@ -322,6 +322,14 @@ describe('the iOS keyboard is never an anchor', () => {
     }
   })
 
+  it('does not write the keyboard as what went when a touch closed it', () => {
+    const effect = observeEffect(trial.after, trial.before, trial.before)
+    for (const a of effect?.gone ?? []) {
+      expect(KEYBOARD_IDS.includes(a.id ?? ''), JSON.stringify(a)).toBe(false)
+      expect(['Emoji', 'Dictate', 'shift', 'search', 'Typing Predictions']).not.toContain(a.text)
+    }
+  })
+
   it('takes a floating keyboard\'s neighbourhood only, not the rest of the screen', () => {
     const key = (x: number, y: number) => el({ role: 'button', rawRole: 'Key', label: 'k', frame: { x, y, width: 0.05, height: 0.04 } })
     const keys = [key(0.4, 0.5), key(0.45, 0.5), key(0.4, 0.54)]
@@ -336,7 +344,7 @@ describe('the iOS keyboard is never an anchor', () => {
     const area = keyboardArea(trial.after)
     const dictation = trial.after.find((e) => e.identifier === 'dictation')!
     expect(expectedFor(dictation, { secrets: [], keyboard: area })).toEqual({ refused: 'typing' })
-    const field = trial.after.find((e) => e.label === 'Search Wikipedia' && e.role !== 'input')
-    if (field) expect('selector' in expectedFor(field, { secrets: [], keyboard: area })).toBe(true)
+    const above = trial.after.find((e) => e.label === 'Picture of the day')!
+    expect('selector' in expectedFor(above, { secrets: [], keyboard: area })).toBe(true)
   })
 })

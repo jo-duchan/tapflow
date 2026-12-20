@@ -2,7 +2,7 @@ import { useEffect, useId, useRef, useState, type Dispatch, type KeyboardEvent, 
 import { ChevronRight, Download, ImageOff, Info, Keyboard, LoaderCircle, RotateCcw, Sparkles, Trash2 } from 'lucide-react'
 import {
   askedValues, capturedStepLabel, defaultRange, expectedFor, matchSelector, rangeWarnings, rawStepLabel, stepsBeforeRange, type CapturedStep, type Flow,
-  splitNumbers, withoutSecretNames, type RawStep, type ScreenRect, type Selector, type StepExpect,
+  keyboardArea, splitNumbers, withoutSecretNames, type RawStep, type ScreenRect, type Selector, type StepExpect,
 } from '@tapflowio/flow-runner/browser'
 import type { UIElement } from '@tapflowio/protocol'
 import { Badge } from '@/components/ui/badge'
@@ -1320,7 +1320,8 @@ function AfterPicture({ step, after, before, secrets, shown, expected, onAdd, on
   const pct = (n: number) => `${n * 100}%`
   const lit = shown ? shownOn(after.tree, after.interfaceTurn, shown) : null
   const element = picked !== null ? after.tree[picked] : undefined
-  const verdict = element ? expectedFor(element, { secrets, ...(before ? { before } : {}) }) : null
+  // The soft keyboard is refused as MCP's capture refuses it: a person picking Dictate checks the keyboard, not the touch.
+  const verdict = element ? expectedFor(element, { secrets, keyboard: keyboardArea(after.tree), ...(before ? { before } : {}) }) : null
   const already = verdict && 'selector' in verdict && expected.some((s) => sameSelector(s, verdict.selector))
   const root = useRef<HTMLDivElement>(null)
   // One thing on the picture at a time: a chip showing its element takes the offer away, as picking ends the showing.

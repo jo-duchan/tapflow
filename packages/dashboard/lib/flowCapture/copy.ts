@@ -220,7 +220,7 @@ export const copy = {
   expectAdd: 'Add',
   expectAlready: 'Already expected after this tap.',
   expectRefused: {
-    typing: 'Not offered: an input shows what was typed, and a key is the keyboard.',
+    typing: 'Not offered: an input shows what was typed, and the keyboard, with what it covers, is not what the tap did.',
     secret: 'Not offered: its text holds a secret’s value, which the flow file must not.',
     unnamed: 'Not offered: it has no text to check.',
   } as Record<string, string>,
