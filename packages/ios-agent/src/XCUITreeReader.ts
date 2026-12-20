@@ -7,7 +7,7 @@ import type { UIElement } from '@tapflowio/agent-core'
 import type { FieldReadReason, FocusedField, KeyboardState, ReachResult, ReachTarget } from '@tapflowio/protocol'
 import { toFramePoint } from '@tapflowio/protocol/screen'
 import { createLogger, PlatformError } from '@tapflowio/agent-core'
-import { parseTreeTextWithAspect, splitInterfaceTurn, validateTreeBody } from './xcuiTree.js'
+import { parseTreeTextWithAspect, splitInterfaceTurn, splitSystemAlert, validateTreeBody } from './xcuiTree.js'
 
 const logger = createLogger('ios-agent:xcui-tree')
 const execFileAsync = promisify(execFile)
@@ -404,7 +404,9 @@ export class XCUITreeReader {
     // `Output:`, mismatched bundle ID, zero-size `Window`, or no parseable element frames); warn and accept when
     // an individual section simply does not match the expected format, and warn + fall back to the largest frame
     // when no `Window` node is present. A genuinely empty screen of the requested running app still returns `[]`.
-    const { body, interfaceTurn } = splitInterfaceTurn(text)
+    const { body: withAlert, interfaceTurn } = splitInterfaceTurn(text)
+    // Split before validating: the alert's own `Query chain:` names SpringBoard, which would read as the wrong app.
+    const { body, alert } = splitSystemAlert(withAlert)
     const validation = validateTreeBody(body, bundleId)
     if (!validation.ok) {
       if (validation.rejection.kind === 'wrong-app') {
@@ -412,7 +414,7 @@ export class XCUITreeReader {
       }
       throw new PlatformError(`the screen of ${bundleId} is not readable yet — it may still be starting, or not be in front; read it again in a moment, and if it persists launch the app again`)
     }
-    const { elements, aspect, hasWindow, hasPositiveWindow } = parseTreeTextWithAspect(body)
+    const { elements, aspect, hasWindow, hasPositiveWindow } = parseTreeTextWithAspect(body, alert)
     if (aspect === undefined || (hasWindow && !hasPositiveWindow)) {
       throw new PlatformError(`the screen of ${bundleId} is not readable yet — it may still be starting, or not be in front; read it again in a moment, and if it persists launch the app again`)
     }

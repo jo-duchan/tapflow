@@ -1,7 +1,7 @@
 import { describe, it, expect } from 'vitest'
 import { readdirSync, readFileSync } from 'fs'
 import { join } from 'path'
-import { parseTreeText, parseTreeTextWithAspect, splitInterfaceTurn, validateTreeBody } from '../xcuiTree'
+import { parseTreeText, parseTreeTextWithAspect, splitInterfaceTurn, splitSystemAlert, validateTreeBody } from '../xcuiTree'
 
 // Real XCUIApplication.debugDescription captured from the resident runner
 // (io.cloudgrey.the-app main screen). This is the format-regression fixture
@@ -761,3 +761,36 @@ describe('validateTreeBody', () => {
     })
   })
 })
+
+// A-2 of #1095's replay plan: a SpringBoard alert is in no app's tree, so the runner appends it. Captured on Xcode 26.6
+// / iOS 26.5 with Maps' location prompt up (Korean device), through the runner's `/tree`.
+describe('a system alert over the app', () => {
+  const capture = readFileSync(join(import.meta.dirname, '..', '__fixtures__', 'xcode26.6-system-alert.txt'), 'utf-8')
+
+  it('is split off before the app\'s tree is judged, whose query chain names SpringBoard', () => {
+    const { body: withAlert } = splitInterfaceTurn(capture)
+    expect(validateTreeBody(withAlert, 'com.apple.Maps')).toMatchObject({ ok: false })
+    const { body, alert } = splitSystemAlert(withAlert)
+    expect(alert).toMatch(/^Attributes: Alert, /)
+    expect(validateTreeBody(body, 'com.apple.Maps')).toEqual({ ok: true, warnings: [] })
+  })
+
+  it('lists the alert\'s buttons after the app\'s elements, in the app\'s window', () => {
+    const { body: withAlert } = splitInterfaceTurn(capture)
+    const { body, alert } = splitSystemAlert(withAlert)
+    const own = parseTreeTextWithAspect(body).elements
+    const both = parseTreeTextWithAspect(body, alert)
+    expect(both.elements.slice(0, own.length)).toEqual(own)
+    const deny = both.elements.find((e) => e.label === '허용 안 함')
+    expect(deny).toMatchObject({ role: 'button', rawRole: 'Button' })
+    // {{57, 560}, {288, 48}} in a 402 × 874 window.
+    expect(deny!.frame).toEqual({ x: round(57 / 402), y: round(560 / 874), width: expect.closeTo(288 / 402, 3), height: expect.closeTo(48 / 874, 3) })
+    expect(both.aspect).toBe(parseTreeTextWithAspect(body).aspect)
+  })
+
+  it('is not taken from a label that holds the marker', () => {
+    const forged = 'Element subtree:\n →Application, 0x1, pid: 7\n    Window, 0x2, {{0.0, 0.0}, {402.0, 874.0}}\n      StaticText, 0x3, {{0.0, 0.0}, {10.0, 10.0}}, label: \'a\nTAPFLOW_SYSTEM_ALERT\nb\''
+    expect(splitSystemAlert(forged)).toEqual({ body: forged })
+  })
+})
+const round = (n: number): number => Math.round(n * 10000) / 10000

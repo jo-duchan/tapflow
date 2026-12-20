@@ -9,7 +9,8 @@ import XCTest
 // Routes:
 //   GET /health                     → the token the host passed, or "ok" without one (readiness probe)
 //   GET /tree?bundleId=<id>         → `TAPFLOW_INTERFACE_ORIENTATION <UIInterfaceOrientation or 0>`, then the app's
-//                                     XCUIApplication.debugDescription (text)
+//                                     XCUIApplication.debugDescription (text), then — while SpringBoard shows an
+//                                     alert over it — a `TAPFLOW_SYSTEM_ALERT` line and that alert's debugDescription
 //   GET /field?bundleId=<id>        → the keyboard-focused text field as JSON, or `{"reason": …}` (Flow Capture, #1135),
 //                                     with the soft keyboard beside it
 //   GET /keyboard?bundleId=<id>     → the soft keyboard as JSON: `{"shown", "rect"?, "orientation"}` (#1135)
@@ -110,7 +111,9 @@ final class TreeServer {
             let before = up ? Self.interfaceOrientation(app) : 0
             let tree = app.debugDescription
             let orientation = up && tree.contains("Element subtree:") && before == Self.interfaceOrientation(app) ? before : 0
-            return ("200 OK", "TAPFLOW_INTERFACE_ORIENTATION \(orientation)\n" + tree)
+            let alert = up ? Self.systemAlert() : nil
+            return ("200 OK", "TAPFLOW_INTERFACE_ORIENTATION \(orientation)\n" + tree
+                + (alert.map { "\n\(Self.systemAlertMarker)\n" + $0.debugDescription } ?? ""))
         }
         if path.hasPrefix("/field") {
             guard let bundleId = query(path, "bundleId"), !bundleId.isEmpty else {
@@ -134,7 +137,11 @@ final class TreeServer {
             guard app.state == .runningForeground else {
                 return ("200 OK", json(["results": targets.map { _ in ["state": "unknown", "reason": "the app is not in front"] }]))
             }
-            return ("200 OK", json(["results": targets.map { Self.reach(app, $0) }]))
+            let window = app.windows.firstMatch.frame
+            guard let alert = Self.systemAlert() else {
+                return ("200 OK", json(["results": targets.map { Self.reach(app, window: window, $0) }]))
+            }
+            return ("200 OK", json(["results": targets.map { Self.reach(app, alert: alert, window: window, $0) }]))
         }
         return ("404 Not Found", "unknown route")
     }
@@ -151,8 +158,7 @@ final class TreeServer {
      * it. `hitPointCoordinate` is private (WebDriverAgent reads it too); without it the answer is `unknown`, never the
      * centre, which is the false pass this exists to end.
      */
-    private static func reach(_ app: XCUIApplication, _ target: [String: Any]) -> [String: Any] {
-        let window = app.windows.firstMatch.frame
+    private static func reach(_ app: XCUIElement, window: CGRect, _ target: [String: Any]) -> [String: Any] {
         guard window.width > 0, window.height > 0 else { return ["state": "unknown", "reason": "no window"] }
         let f = target["frame"] as? [String: Double] ?? [:]
         let want = CGRect(x: f["x"] ?? 0, y: f["y"] ?? 0, width: f["width"] ?? 0, height: f["height"] ?? 0)
@@ -215,6 +221,35 @@ final class TreeServer {
             "atCentre": hypot(p.x - centre.x, p.y - centre.y) < 1.5,
             "frame": ["x": found.frame.minX, "y": found.frame.minY, "width": found.frame.width, "height": found.frame.height],
         ]
+    }
+
+    /// The line `/tree` puts before a SpringBoard alert's debugDescription (`xcuiTree.ts` splits on it).
+    private static let systemAlertMarker = "TAPFLOW_SYSTEM_ALERT"
+
+    /**
+     * The alert SpringBoard shows over the app — a permission prompt, a sign-in, a call — or nil. It belongs to
+     * SpringBoard, so the app's own tree never holds it, and a tap meant for an app element under it lands on it
+     * (measured on iOS 26.5: Maps' location prompt over its sheet, whose text read `reachable` through it).
+     */
+    private static let springboard = XCUIApplication(bundleIdentifier: "com.apple.springboard")
+    private static func systemAlert() -> XCUIElement? {
+        let alert = springboard.alerts.firstMatch
+        return alert.exists ? alert : nil
+    }
+
+    /// `reach` while a SpringBoard alert is up: an element of the alert is found in it; an app element whose touch
+    /// point the alert covers is `occluded`, since the touch would land on the alert.
+    private static func reach(_ app: XCUIApplication, alert: XCUIElement, window: CGRect, _ target: [String: Any]) -> [String: Any] {
+        let own = reach(alert, window: window, target)
+        if own["state"] as? String == "reachable" { return own }
+        let result = reach(app, window: window, target)
+        guard result["state"] as? String == "reachable", let point = result["point"] as? [CGFloat] else { return result }
+        let portrait = CGSize(width: min(window.width, window.height), height: max(window.width, window.height))
+        let a = alert.coordinate(withNormalizedOffset: CGVector(dx: 0, dy: 0)).screenPoint
+        let b = alert.coordinate(withNormalizedOffset: CGVector(dx: 1, dy: 1)).screenPoint
+        let p = CGPoint(x: point[0] * portrait.width, y: point[1] * portrait.height)
+        let covered = p.x >= min(a.x, b.x) && p.x <= max(a.x, b.x) && p.y >= min(a.y, b.y) && p.y <= max(a.y, b.y)
+        return covered ? ["state": "occluded"] : result
     }
 
     /// Two normalized frames the same to the tree's precision (`xcuiTree.ts` rounds to four places).

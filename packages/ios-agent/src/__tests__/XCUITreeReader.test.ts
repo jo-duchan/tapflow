@@ -276,6 +276,16 @@ describe('XCUITreeReader', () => {
     expect(await reader.read('udid-A', 'com.app')).toEqual(read.elements)
   })
 
+  // A-2 of #1095's replay plan: the alert section's query chain names SpringBoard, which must not read as the wrong app.
+  it('reads a SpringBoard alert the runner appends as part of the screen', async () => {
+    const reader = new XCUITreeReader(setup())
+    const capture = readFileSync(join(import.meta.dirname, '..', '__fixtures__', 'xcode26.6-system-alert.txt'), 'utf-8')
+    fetchMock.mockImplementation(async (url: string) =>
+      url.includes('/tree') ? ({ ok: true, text: async () => capture } as Response) : healthy(url))
+    const elements = await reader.read('udid-A', 'com.apple.Maps')
+    expect(elements.map((e) => e.label)).toEqual(expect.arrayContaining(['한 번 허용', '앱을 사용하는 동안 허용', '허용 안 함']))
+  })
+
   it('rejects a body that is only the header, as it rejects garbage', async () => {
     const reader = new XCUITreeReader(setup())
     fetchMock.mockImplementation(async (url: string) =>
