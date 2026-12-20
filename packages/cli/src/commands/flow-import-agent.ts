@@ -39,6 +39,8 @@ export const MIN_MCP_SERVER = '0.36.0'
 const DEFAULT_AGENT_TIMEOUT_MINUTES = 20
 /** Measured 2026-12-18 on iOS: about 4–5 min and 50–100 agent turns per flow. */
 const MINUTES_PER_UNIT = 5
+/** A unit replayed without the agent: its gates only. */
+const MINUTES_PER_REPLAY = 1
 /** Between a timed-out agent's SIGTERM and the SIGKILL that follows if its group is still there. */
 const KILL_GRACE_MS = 5_000
 /** How long the gate waits for the agent's session to let go of the device, and how often it asks. */
@@ -371,6 +373,13 @@ const STATE = z.object({ tapflow: z.object({
   out: z.string().optional(),
   /** sha256 of each flow file as tapflow placed it, by its path: one that still matches was not edited since. */
   placed: z.record(z.string(), z.string()).optional(),
+  /** The build the agent captured against; a rerun on another build runs the agent again. */
+  build: z.string().optional(),
+  /** Staged flows the gate gave no verdict on (a secret the environment lacked, a device it could not use), when the
+   *  agent's part was otherwise final: nothing failed, nothing collided, the agent finished and wrote its result. A rerun
+   *  replays only these, without the agent, so what the person was told to set is what the next run reads (#1095's 3rd
+   *  trial: a rerun ran the agent again, which named the secret anew and stopped again). */
+  gatePending: z.array(z.string()).optional(),
 }) })
 
 /** Why the state at a unit's paths is another import's, or `undefined` when it is this one's (or there is none). */
@@ -382,6 +391,30 @@ function foreignState(unit: AgentUnit, ctx: AgentContext): string | undefined {
   if (source !== undefined && source !== unit.source) return `its state belongs to an import of ${source}, not ${unit.source}`
   if (out !== undefined && out !== here) return `its state belongs to an import into ${out}, not ${here}`
   return undefined
+}
+
+/**
+ * The staged flows a rerun replays without the agent, or `undefined` when the agent runs: only what an earlier run of this
+ * import, source and build left with no verdict, each still a file in staging under a name the unit was asked for.
+ */
+function resumable(unit: AgentUnit, ctx: AgentContext): string[] | undefined {
+  if (ctx.overwrite) return undefined
+  const paths = unitPaths(ctx.cwd, unit.id)
+  const raw = readJson(paths.result)
+  const state = STATE.safeParse(raw)
+  if (!state.success || !RESULT.safeParse(raw).success) return undefined
+  const { sourceHash: hash, source, out, build, gatePending } = state.data.tapflow
+  if (hash !== unit.hash || source !== unit.source || out !== ctx.display(unit.outDir) || build !== ctx.build) return undefined
+  if (gatePending === undefined || gatePending.length === 0) return undefined
+  const asked = unitFlowName(unit)
+  const staged = (name: string) => { try { return fs.lstatSync(path.join(paths.staging, name)).isFile() } catch { return false } }
+  return gatePending.every((n) => asked.test(n) && staged(n)) ? gatePending : undefined
+}
+
+/** The flows an earlier run placed that are still this source's, for a rerun that keeps them. */
+function placedFlowsBefore(unit: AgentUnit, ctx: AgentContext): string[] {
+  const state = STATE.safeParse(readJson(unitPaths(ctx.cwd, unit.id).result))
+  return state.success ? state.data.tapflow.flows.filter((f) => importedFrom(path.resolve(ctx.cwd, f), unit.source)) : []
 }
 
 /** What earlier runs of a unit placed, read before its result file is removed for the new run. */
@@ -405,7 +438,8 @@ type FlowOutcome =
   | { kind: 'failed'; file: string; step: string }
   | { kind: 'gate-not-run'; file: string; why: string }
   | { kind: 'needs-secret'; file: string; names: string[] }
-  | { kind: 'exists'; file: string; dest: string }
+  /** `stray`: a file under a name the unit was not asked for, which says nothing about the flows it was asked for. */
+  | { kind: 'exists'; file: string; dest: string; stray?: true }
 
 interface UnitOutcome {
   unit: AgentUnit
@@ -464,11 +498,16 @@ export async function runAgentUnits(units: AgentUnit[], ctx: AgentContext, parti
   for (const u of skipped) console.log(`${GREEN}✓${R} ${u.id} ${DIM}— converted by an earlier run, source unchanged (--overwrite runs it again)${R}`)
   if (toRun.length === 0) return summarize([], skipped, notRun)
 
+  const resumes = new Map(toRun.map((u) => [u, resumable(u, ctx)] as const))
+  const replays = toRun.filter((u) => resumes.get(u) !== undefined).length
   console.log(`${BOLD}${toRun.length} ${toRun.length === 1 ? 'unit' : 'units'} for ${[ctx.command, ...ctx.args].join(' ')}${R} on ${ctx.device}, build ${ctx.build}:`)
-  for (const u of toRun) console.log(`    ${u.id} ${DIM}(${u.report ?? u.source})${R}`)
+  for (const u of toRun) {
+    const pending = resumes.get(u)
+    console.log(`    ${u.id} ${DIM}(${u.report ?? u.source})${pending !== undefined ? ` — replay ${pending.join(', ')} the agent left staged, without the agent (--overwrite runs it again)` : ''}${R}`)
+  }
   if (notRun.length > foreign.length) console.log(`    ${DIM}and ${notRun.length - foreign.length} not run this time (--limit ${String(ctx.limit)})${R}`)
-  const minutes = toRun.length * MINUTES_PER_UNIT
-  console.log(`About ${MINUTES_PER_UNIT} min each on iOS, one at a time: about ${minutes < 60 ? `${minutes} min` : `${Math.round(minutes / 6) / 10} h`}; each stops after ${ctx.timeoutMs / 60_000} min.`)
+  const minutes = (toRun.length - replays) * MINUTES_PER_UNIT + replays * MINUTES_PER_REPLAY
+  console.log(`About ${MINUTES_PER_UNIT} min each on iOS${replays > 0 ? ` (${MINUTES_PER_REPLAY} min each replayed without the agent)` : ''}, one at a time: about ${minutes < 60 ? `${minutes} min` : `${Math.round(minutes / 6) / 10} h`}; each stops after ${ctx.timeoutMs / 60_000} min.`)
   console.log(`${YELLOW}!${R} On iOS each reset clears every app's keychain and permission grants on ${ctx.device}, not only this app's.`)
   console.log(`${YELLOW}!${R} What a sign-in test types reaches the agent and its model provider: use test accounts only.`)
 
@@ -498,17 +537,26 @@ export async function runAgentUnits(units: AgentUnit[], ctx: AgentContext, parti
       const started = deps.now()
       const paths = unitPaths(ctx.cwd, unit.id)
       const placed = placedBefore(paths.result)
-      fs.mkdirSync(path.dirname(paths.request), { recursive: true })
-      // A unit run again starts clean: what an earlier run staged, and its result, describe a run that is over.
-      fs.rmSync(paths.staging, { recursive: true, force: true })
-      fs.rmSync(paths.result, { force: true })
-      fs.rmSync(paths.gateLog, { force: true })
-      fs.mkdirSync(paths.staging, { recursive: true })
-      const request = buildRequest(unit, ctx, paths, display)
-      fs.writeFileSync(paths.request, request)
-
-      const run = await runAgent(ctx, paths, request, deps, (stop) => { stopRunning = stop })
-      stopRunning = undefined
+      const pending = resumes.get(unit)
+      // A unit the agent finished, with only gates left, is replayed as it was staged: the agent's work is fixed, the
+      // person supplied what was missing, and the gate decides, as Manual's Verify follows its Edit. Any other unit run
+      // again starts clean: what an earlier run staged, and its result, describe a run that is over.
+      const earlier = pending !== undefined ? placedFlowsBefore(unit, ctx) : []
+      let run: { timedOut: boolean } | { error: string }
+      if (pending !== undefined) {
+        console.log(`${DIM}replaying ${pending.join(', ')} without the agent${R}`)
+        run = { timedOut: false }
+      } else {
+        fs.mkdirSync(path.dirname(paths.request), { recursive: true })
+        fs.rmSync(paths.staging, { recursive: true, force: true })
+        fs.rmSync(paths.result, { force: true })
+        fs.rmSync(paths.gateLog, { force: true })
+        fs.mkdirSync(paths.staging, { recursive: true })
+        const request = buildRequest(unit, ctx, paths, display)
+        fs.writeFileSync(paths.request, request)
+        run = await runAgent(ctx, paths, request, deps, (stop) => { stopRunning = stop })
+        stopRunning = undefined
+      }
       // What earlier runs placed is kept on every way out: the agent may have written that key itself in the meantime.
       const owner = { source: unit.source, out: display(unit.outDir) }
       const unfinished = () => fs.writeFileSync(paths.result, `${JSON.stringify({ tapflow: { sourceHash: unit.hash, done: false, flows: [], placed, ...owner } }, null, 2)}\n`)
@@ -525,18 +573,23 @@ export async function runAgentUnits(units: AgentUnit[], ctx: AgentContext, parti
       const raw = readJson(paths.result)
       const parsed = RESULT.safeParse(raw)
       const result = parsed.success ? parsed.data : undefined
-      const flows = await gateUnit(unit, ctx, paths, deps, () => interrupted, placed, (stop) => { stopRunning = stop })
+      const flows = await gateUnit(unit, ctx, paths, deps, () => interrupted, placed, (stop) => { stopRunning = stop }, pending && new Set(pending))
       stopRunning = undefined
       const converted = flows.flatMap((f) => (f.kind === 'converted' ? [f] : []))
       for (const f of converted) placed[f.file] = f.fingerprint
       // Every flow the agent reported has to be one tapflow replayed and placed under that name: another flow passing
       // in its stead says nothing about the test it was reported for.
-      const kept = new Set(converted.map((f) => f.name))
+      const kept = new Set([...converted.map((f) => f.name), ...earlier.map((f) => path.basename(f))])
       const missing = result?.converted.filter((c) => !kept.has(path.basename(c.flow))).length ?? 0
       const complete = !run.timedOut && result !== undefined && result.converted.length > 0 && missing === 0 &&
         converted.length === flows.length && result.notCarriedOver.length === 0 && result.blocked.length === 0
       // Always tapflow's own state, over anything the agent wrote under that key: resume trusts only this.
-      const state = { sourceHash: unit.hash, done: complete, flows: converted.map((f) => f.file), placed, ...owner }
+      const blocked = run.timedOut || result === undefined || flows.some((f) => f.kind === 'failed' || (f.kind === 'exists' && f.stray !== true))
+      const gatePending = blocked ? [] : flows.flatMap((f) => (f.kind === 'needs-secret' || f.kind === 'gate-not-run' ? [path.basename(f.file)] : []))
+      const state = {
+        sourceHash: unit.hash, done: complete, flows: [...new Set([...earlier, ...converted.map((f) => f.file)])], placed, ...owner,
+        build: ctx.build, ...(gatePending.length > 0 ? { gatePending } : {}),
+      }
       const agentWrote = typeof raw === 'object' && raw !== null && !Array.isArray(raw) ? raw : {}
       fs.writeFileSync(paths.result, `${JSON.stringify({ ...agentWrote, tapflow: state }, null, 2)}\n`)
       const outcome: UnitOutcome = { unit, timedOut: run.timedOut, result, flows, missing, complete, minutes: (deps.now() - started) / 60_000 }
@@ -627,11 +680,13 @@ async function runAgent(
 /** Every flow the agent left in the staging directory, replayed by `flow run` and moved into --out if it passes. */
 async function gateUnit(
   unit: AgentUnit, ctx: AgentContext, paths: UnitPaths, deps: AgentDeps, interrupted: () => boolean,
-  placed: Readonly<Record<string, string>>, onGate: (stop: () => void) => void,
+  placed: Readonly<Record<string, string>>, onGate: (stop: () => void) => void, only?: ReadonlySet<string>,
 ): Promise<FlowOutcome[]> {
   let names: string[]
   try {
-    names = fs.readdirSync(paths.staging).filter((n) => /\.ya?ml$/i.test(n) && !/\.failed\.ya?ml$/i.test(n)).sort()
+    // A rerun without the agent replays only what the earlier run left pending: a file that appeared in staging since
+    // was written by nobody this command asked.
+    names = fs.readdirSync(paths.staging).filter((n) => /\.ya?ml$/i.test(n) && !/\.failed\.ya?ml$/i.test(n) && (only === undefined || only.has(n))).sort()
   } catch {
     names = []
   }
@@ -644,7 +699,7 @@ async function gateUnit(
     if (!fs.lstatSync(file).isFile()) continue
     // Only the names the request gave: another name could be another unit's flow, which this one would then hold.
     if (!unitFlowName(unit).test(name)) {
-      outcomes.push({ kind: 'exists', file: shown, dest: `not a name this unit was asked for (${path.basename(unit.id)}.yaml or ${path.basename(unit.id)}-<test>.yaml)` })
+      outcomes.push({ kind: 'exists', file: shown, dest: `not a name this unit was asked for (${path.basename(unit.id)}.yaml or ${path.basename(unit.id)}-<test>.yaml)`, stray: true })
       continue
     }
     const text = fs.readFileSync(file, 'utf-8')
@@ -784,8 +839,9 @@ function place(file: string, name: string, text: string, unit: AgentUnit, ctx: A
 
 /**
  * Each check a converted test's flow does not carry over, with its test, counted only for flows that were replayed and
- * kept; and the tests whose list could not be read. A unit an earlier run finished is skipped and not read again, so a
- * resumed run's summary does not repeat its dropped checks: they are in its result file.
+ * kept by this run; and the tests whose list could not be read. A unit an earlier run finished is skipped and not read
+ * again, and a unit replayed without the agent counts only the flows this run kept, so a summary does not repeat an
+ * earlier run's dropped checks: they are in its result file.
  */
 function droppedOf(o: UnitOutcome): { items: { test: string; check: string; reason: string }[]; unreadable: string[] } {
   const kept = new Set(o.flows.flatMap((f) => (f.kind === 'converted' ? [f.name] : [])))
@@ -823,7 +879,7 @@ function printUnit(o: UnitOutcome, ctx: AgentContext): void {
     if (f.kind === 'converted') console.log(`    ${GREEN}converted${R} ${f.file}`)
     else if (f.kind === 'failed') console.log(`    ${RED}gate failed${R} ${f.file} ${DIM}${f.step}${R}`)
     else if (f.kind === 'gate-not-run') console.log(`    ${YELLOW}gate-not-run${R} ${f.file} ${DIM}${f.why}; still staged${R}`)
-    else if (f.kind === 'needs-secret') console.log(`    ${YELLOW}needs-secret${R} ${f.file} ${DIM}set ${f.names.join(', ')} in the environment (flow import takes no --secret) and run again: the agent runs this file again${R}`)
+    else if (f.kind === 'needs-secret') console.log(`    ${YELLOW}needs-secret${R} ${f.file} ${DIM}set ${f.names.join(', ')} in the environment (flow import takes no --secret) and run again: tapflow replays this staged flow, without the agent${R}`)
     else console.log(`    ${YELLOW}not moved${R} ${f.file} ${DIM}${f.dest}${R}`)
   }
   const dropped = droppedOf(o)
