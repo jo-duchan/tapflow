@@ -224,6 +224,19 @@ function identity(e: UIElement, hidden: readonly string[], drifting: ReadonlySet
   return text !== undefined ? { text, role: e.role } : null
 }
 
+/**
+ * Whether `e` is an element of `other` that only gained or lost an identifier: the same role, label, state and frame (to
+ * a thousandth), with an id on one side alone. SwiftUI gives a tab bar button its SF Symbol's name as an id about 2 s
+ * after the UI is up (iOS 26.5, after launchApp has settled), and the first touch saw the whole tab bar appear; a replay
+ * slower to reach that touch would find it already there. An id that changed (`heart` → `heart.fill`) is a change.
+ */
+function onlyRenamed(e: UIElement, other: readonly UIElement[]): boolean {
+  const close = (a: number, b: number) => Math.abs(a - b) < 0.001
+  return other.some((o) => !o.identifier !== !e.identifier && o.role === e.role && o.label === e.label
+    && (o.checked === true) === (e.checked === true) && (o.selected === true) === (e.selected === true)
+    && close(o.frame.x, e.frame.x) && close(o.frame.y, e.frame.y) && close(o.frame.width, e.frame.width) && close(o.frame.height, e.frame.height))
+}
+
 /** The anchor for `e` on its side of the touch: who it is, and the states that differ from the same element across. */
 function anchorOf(e: UIElement, who: EffectAnchor, other: readonly UIElement[]): EffectAnchor {
   const a: EffectAnchor = { ...who }
@@ -275,7 +288,7 @@ export function observeEffect(
   const keyboardAfter = keyboardArea(after)
   for (const e of after) {
     const who = identity(e, hidden, drifting, keyboardAfter)
-    if (!who) continue
+    if (!who || onlyRenamed(e, before)) continue
     const anchor = anchorOf(e, who, before)
     if (!isPresent(before, anchor) && isPresent(confirm, anchor)) appear.push({ anchor, e })
   }
@@ -283,7 +296,7 @@ export function observeEffect(
   const keyboardBefore = keyboardArea(before)
   for (const e of before) {
     const who = identity(e, hidden, drifting, keyboardBefore)
-    if (!who) continue
+    if (!who || onlyRenamed(e, after)) continue
     const anchor = anchorOf(e, who, after)
     if (isPresent(after, anchor) || isPresent(confirm, anchor)) continue
     ;(previous.has(JSON.stringify(anchor)) ? fromBefore : gone).push({ anchor, e })
