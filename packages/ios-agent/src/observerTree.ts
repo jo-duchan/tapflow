@@ -128,12 +128,12 @@ function overlaps(a: RawNode['frame'], b: NonNullable<RawNode['frame']>): boolea
 }
 
 /**
- * The iOS versions the mapping was checked against the runner on (`scripts/ios-tree-parity.mjs`): 26 (26.5, Xcode 26.6)
- * and 27 (27.0, Xcode 27.1). A type number, a trait bit or the requesting client can move with a runtime, and nothing on
- * the device would say so, so any other version is read by the runner until the parity run passes on it and it is
- * added here.
+ * The iOS versions the mapping was checked against the runner on (`scripts/ios-tree-parity.mjs`): 17 (17.4), 18 (18.5)
+ * and 26 (26.5) with Xcode 26.6, and 27 (27.0) with Xcode 27.1. A type number, a trait bit or the requesting client can
+ * move with a runtime, and nothing on the device would say so, so a version not checked (a future one) is read by the
+ * runner until the parity run passes on it and it is added here.
  */
-const TREE_IN_APP_MAJORS = new Set([26, 27])
+const TREE_IN_APP_MAJORS = new Set([17, 18, 26, 27])
 
 export function treeInAppSupported(osVersion: string | undefined): boolean {
   const m = osVersion?.match(/^iOS (\d+)\./)

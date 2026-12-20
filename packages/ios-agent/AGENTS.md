@@ -672,7 +672,8 @@ own tree comes from, `observerTree.ts` turns it into the runner's elements, and 
 to use it. The runner takes 0.2–0.7 s a read (Ice Cubes 718 ms) and, attached, slows the app (above); the observer
 answers in 4–40 ms on the samples and 84–101 ms on Ice Cubes, the first read after a launch up to 240 ms (iOS 26.5 and
 27.0). **The rule is that the two trees are identical, element for element, or the runner reads.** No client can tell
-which answered, and `reach` still asks the runner.
+which answered, and `reach` still asks the runner. Why this route and not another — every source measured, the
+rejected ones included — is [contributing/ios-ui-tree-sources.md](../../contributing/ios-ui-tree-sources.md).
 
 - **The snapshot is XCTest's, asked the way XCTest asks.** testmanagerd has the app run
   `-[UIApplication _accessibilityUserTestingSnapshotWithOptions:]` on its main thread with these options (seen with a spy
@@ -685,10 +686,10 @@ which answered, and `reach` still asks the runner.
 - **What makes the lists identical, each found by a fixture that differed**: the application is never an element (the
   runner prints it with no frame), frames are taken to the tenth of a point debugDescription prints before dividing,
   and CRLF becomes LF in every string, as `splitSystemAlert` does to the runner's whole body (Ice Cubes' server text).
-  A frame exactly on a twentieth (x.25, x.75) is rounded to even, as printf rounds it. The same `elementsFromRaw` then keeps, clips and dedupes both. `src/__fixtures__/observer-tree/` holds screens read
+  A frame on an exact tie in binary (x.25 and x.75 only) is rounded to even, as printf rounds it. The same `elementsFromRaw` then keeps, clips and dedupes both. `src/__fixtures__/observer-tree/` holds screens read
   observer, runner, observer, kept only when the two observer reads agreed: SwiftUI, UIKit, React Native and Ice Cubes
   on iOS 26.5 (Xcode 26.6), the samples and React Native on iOS 27.0 (Xcode 27.1), the keyboard up with a field
-  focused on both.
+  focused on both, and the same keyboard screen on iOS 17.4 and 18.5.
 - **The runner reads whatever this cannot answer exactly**, per read: an app not active (a SpringBoard alert over it,
   which the runner's read is what lists — measured with Calendar's prompts), no snapshot (below), a web view's page in
   view (an `AXRemoteElement` node: its elements are in WebKit's process, and the runner lists them; one with no frame
@@ -701,11 +702,13 @@ which answered, and `reach` still asks the runner.
   again** (`treeSilences`): silence costs a read the observer's deadline (1.5 s). An app running under Rosetta (an
   x86_64-only build, such as TheApp 1.10) never loads the arm64 observer, and is the case that reaches it. One silence
   is not enough: an app's first snapshot took 1.9 s on a loaded iOS 27.0 and answered in tens of milliseconds after. A
-  request never asked (one that waited in line past the relay's 4 s, or a directory missing) is `unanswered` and counts
-  for nothing, and a tree that cannot be written as JSON (half a surrogate pair in a label) is answered `unencodable`
+  request never asked (one that waited in line past the relay's 4 s, or a directory missing), or answered with another
+  request's answer or no tree, is `unanswered` and counts for nothing, and a tree that cannot be written as JSON (half a surrogate pair in a label) is answered `unencodable`
   rather than left silent.
-- **Only on the iOS versions it was checked on** (`treeInAppSupported`: 26 and 27). A type number or a trait bit can
-  move with a runtime and nothing on the device would say so; a new version joins once the parity run passes on it.
+- **Only on the iOS versions it was checked on** (`treeInAppSupported`: 17, 18, 26, 27 — every runtime current Xcode
+  boots). A type number or a trait bit can move with a runtime and nothing on the device would say so, so a future
+  version is read by the runner until the parity run passes on it and it is added. iOS 17.4 and 18.5 were checked on
+  the samples' tabs, a scrolled list and the keyboard up with a field focused (Xcode 26.6), and decline the web tab.
 - **The snapshot needs app accessibility**: an app launched with it on answers from about 0.6 s after the launch; one
   launched with it off has no such selector until a runner has read it (seen once on iOS 26.5: declined, the runner
   read, then answered). The runner turns the setting on while it is up and **writes

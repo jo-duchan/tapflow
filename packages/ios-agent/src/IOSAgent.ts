@@ -4024,10 +4024,13 @@ export class IOSAgent implements DeviceAgent, NetworkControlCapability, Posturab
     const silences = this.treeSilences.get(deviceId)
     const count = silences?.bundle === bundleId ? silences.count : 0
     if (!this.treeInApp.has(deviceId) || count >= TREE_SILENCES_TO_RUNNER) return undefined
-    const read = await this.appObserver.tree(deviceId, bundleId).catch(() => ({ kind: 'silent' as const }))
+    const read = await this.appObserver.tree(deviceId, bundleId).catch(() => ({ kind: 'unanswered' as const }))
     if (read.kind === 'silent') {
-      this.treeSilences.set(deviceId, { bundle: bundleId, count: count + 1 })
-      if (count + 1 >= TREE_SILENCES_TO_RUNNER) {
+      // Counted from the map as it is now: a launch may have cleared it, or another read added to it, while this waited.
+      const now = this.treeSilences.get(deviceId)
+      const next = (now?.bundle === bundleId ? now.count : 0) + 1
+      this.treeSilences.set(deviceId, { bundle: bundleId, count: next })
+      if (next >= TREE_SILENCES_TO_RUNNER) {
         logger.info(`${bundleId} did not answer ${TREE_SILENCES_TO_RUNNER} tree requests in a row: its trees come from the tree runner until it is launched again`)
       }
       return undefined

@@ -151,10 +151,12 @@ describe('a frame to the tenth of a point, as printf prints it', () => {
 })
 
 describe('the iOS versions the mapping was checked on', () => {
-  it('is 26 and 27, and any other version is the runner\'s', () => {
+  it('is 17, 18, 26 and 27, and a version not checked is the runner\'s', () => {
     expect(treeInAppSupported('iOS 26.5')).toBe(true)
     expect(treeInAppSupported('iOS 27.0')).toBe(true)
-    expect(treeInAppSupported('iOS 18.5')).toBe(false)
+    expect(treeInAppSupported('iOS 18.5')).toBe(true)
+    expect(treeInAppSupported('iOS 17.4')).toBe(true)
+    expect(treeInAppSupported('iOS 16.4')).toBe(false)
     expect(treeInAppSupported('iOS 28.0')).toBe(false)
     expect(treeInAppSupported(undefined)).toBe(false)
     expect(treeInAppSupported('watchOS 26.0')).toBe(false)
