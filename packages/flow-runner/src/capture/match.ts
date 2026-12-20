@@ -169,13 +169,27 @@ export function hitTest(tree: readonly UIElement[], point: Point): UIElement | n
  * touch at x 0.408 went to List, and the size rule — equal sizes, the later one — named Hard, which Verify then passed.
  */
 export function touchedElement(tree: readonly UIElement[], point: Point, touched?: TouchObservation): UIElement | 'overlap' | null {
-  const reported = recordedTarget(tree, touched)
-  if (reported && contains(reported, point)) return reported
   const hit = hitTest(tree, point)
+  const reported = recordedTarget(tree, touched)
+  // A report names the nearest button around the touch, often a row or a cell around a smaller hit: that hit is what the
+  // frames name and its centre takes the touch, so it stays. The report decides between elements that do not nest.
+  if (reported && contains(reported, point)) return hit && hit !== reported && holds(reported, hit) ? hit : reported
   if (!hit) return null
-  const rival = tree.some((e) => e !== hit && (e.label || e.identifier) && contains(e, point) && !within(e, hit) && !within(hit, e))
+  const rival = tree.some((e) => e !== hit && AIMED.has(e.role) && (e.label || e.identifier) && contains(e, point)
+    && !holds(e, hit) && !holds(hit, e))
   return rival ? 'overlap' : hit
 }
+
+/** What a person aims a touch at. Not `other`, `text`, `image` or `list`: an iOS scroll bar is a named `other` down the
+ *  right edge over every row (review of A-7), and a label or picture beside a control is not what a tap was for. */
+const AIMED: ReadonlySet<UIElement['role']> = new Set(['button', 'cell', 'tab', 'switch', 'checkbox', 'slider', 'input'])
+
+/** `outer` holds `inner`, to a thousandth: both agents round a frame's edges apart, so a child flush with its parent's
+ *  edge can end a hair past it (Android, 15% of flush pairs on a 1080 × 2400 grid). */
+const holds = (outer: UIElement, inner: UIElement): boolean =>
+  inner.frame.x >= outer.frame.x - 0.001 && inner.frame.y >= outer.frame.y - 0.001
+  && inner.frame.x + inner.frame.width <= outer.frame.x + outer.frame.width + 0.001
+  && inner.frame.y + inner.frame.height <= outer.frame.y + outer.frame.height + 0.001
 
 export const centre = (e: UIElement): Point => [e.frame.x + e.frame.width / 2, e.frame.y + e.frame.height / 2]
 
