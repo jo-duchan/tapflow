@@ -2,7 +2,7 @@ import type { UIElement } from '@tapflowio/agent-core'
 import type { ReachResult, TouchLanding, TouchObservation } from '@tapflowio/protocol'
 import { matchSelector } from '../selector.js'
 import { firstPointStep } from '../engine.js'
-import { isSecretName, type Selector, type Step, type Viewport } from '../schema.js'
+import { isSecretName, type InElement, type Selector, type Step, type Viewport } from '../schema.js'
 import { keyboardArea } from '../effect.js'
 import { expectedFor, type ExpectWarning } from './expected.js'
 import { mentionsSecret, secretPieces, selectorHoldsSecret, stepHoldsSecret } from './secrets.js'
@@ -161,7 +161,9 @@ export function agentSteps(capture: AgentCapture): AgentStep[] {
     switch (a.kind) {
       case 'tap': {
         const long = (a.holdMs ?? 0) >= LONG_PRESS_MS
-        const said = (selector: Selector): Step => long ? { type: 'longPressOn', selector, durationMs: a.holdMs! } : { type: 'tapOn', selector }
+        const said = (selector: Selector, inElement?: InElement): Step => long
+          ? { type: 'longPressOn', selector, durationMs: a.holdMs!, ...(inElement ? { inElement } : {}) }
+          : { type: 'tapOn', selector, ...(inElement ? { inElement } : {}) }
         const point = (fragile: FragileReason): Pick<AgentStep, 'step' | 'fragile' | 'origin'> => ({
           step: long ? { type: 'longPressPoint', at: a.point, durationMs: a.holdMs! } : { type: 'tapPoint', at: a.point },
           fragile, origin: 'coordinate',
@@ -196,7 +198,7 @@ export function agentSteps(capture: AgentCapture): AgentStep[] {
           const t = target(before.elements, a.point, a.reach?.tree === before ? a.reach.result : undefined)
           const named = 'selector' in t ? usable(t.selector) : undefined
           out.push({ ...base, ...(hid.any ? { withheld: true as const } : {}),
-            ...(named ? { step: said(named), origin: 'tree' as const } : point('fragile' in t ? t.fragile : 'no-selector')) })
+            ...(named ? { step: said(named, 'inElement' in t ? t.inElement : undefined), origin: 'tree' as const } : point('fragile' in t ? t.fragile : 'no-selector')) })
           break
         }
         out.push({ ...base, ...point('no-element') })

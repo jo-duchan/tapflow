@@ -1158,6 +1158,96 @@ describe('matchStep', () => {
 
   // A-7 of #1095's replay plan, measured on iOS 26.5 (sample-swiftui): the tab bar's List and Hard buttons overlap, and a
   // touch in both went to List, which the size rule (equal sizes, the later one) named Hard.
+  // A-3: a SwiftUI Toggle is a named switch row whose centre does nothing; the switch that acts sits unnamed at its end.
+  describe('an unnamed element inside a named one', () => {
+    const row = el({ role: 'switch', label: 'Airplane Mode', frame: { x: 0.04, y: 0.3, width: 0.92, height: 0.06 } })
+    const knob = el({ role: 'switch', label: '', frame: { x: 0.8, y: 0.31, width: 0.12, height: 0.04 } })
+    const tapAt = (x: number, y: number) => new Rec().touch([[x, y]]).steps()[0]!
+
+    it('names the tap after the element around it, at the one of its role inside', () => {
+      expect(matchStep(tapAt(0.85, 0.33), ctxOf([row, knob])).step)
+        .toEqual({ type: 'tapOn', selector: { text: 'Airplane Mode' }, inElement: { role: 'switch' } })
+      expect(reachQuestions(tapAt(0.85, 0.33), ctxOf([row, knob]))).toEqual([row])
+    })
+
+    it('keeps a long press there too', () => {
+      const raw = new Rec().touch([[0.85, 0.33]], { stepMs: 900 }).steps()[0]!
+      expect(matchStep(raw, ctxOf([row, knob])).step)
+        .toMatchObject({ type: 'longPressOn', selector: { text: 'Airplane Mode' }, inElement: { role: 'switch' } })
+    })
+
+    it('takes a fraction of the frame, to a hundredth, when the role cannot tell it apart', () => {
+      const dot = el({ role: 'other', label: '', frame: { x: 0.8, y: 0.31, width: 0.12, height: 0.04 } })
+      expect(matchStep(tapAt(0.85, 0.33), ctxOf([row, dot])).step)
+        .toEqual({ type: 'tapOn', selector: { text: 'Airplane Mode' }, inElement: { fraction: [0.89, 0.5] } })
+      const twin = el({ role: 'switch', label: '', frame: { x: 0.1, y: 0.31, width: 0.12, height: 0.04 } })
+      expect(matchStep(tapAt(0.85, 0.33), ctxOf([row, knob, twin])).step)
+        .toMatchObject({ inElement: { fraction: [0.89, 0.5] } })
+    })
+
+    it('does not borrow a name from an element holding other named ones, as a list or a screen does', () => {
+      const list = el({ role: 'list', label: 'Settings', frame: { x: 0, y: 0.1, width: 1, height: 0.8 } })
+      const other = el({ role: 'button', label: 'General', frame: { x: 0, y: 0.5, width: 1, height: 0.06 } })
+      const loose = el({ role: 'switch', label: '', frame: { x: 0.8, y: 0.21, width: 0.12, height: 0.04 } })
+      const m = matchStep(tapAt(0.85, 0.23), ctxOf([list, other, loose]))
+      expect(m.step).toMatchObject({ type: 'tapPoint' })
+      expect(m.fragile).toBe('no-selector')
+    })
+
+    it('lets a caption the element\'s own label holds sit inside it', () => {
+      const caption = el({ role: 'text', label: 'Airplane', frame: { x: 0.08, y: 0.31, width: 0.3, height: 0.04 } })
+      expect(matchStep(tapAt(0.85, 0.33), ctxOf([row, caption, knob])).step)
+        .toMatchObject({ selector: { text: 'Airplane Mode' }, inElement: { role: 'switch' } })
+      const stranger = el({ role: 'text', label: 'Off', frame: { x: 0.6, y: 0.31, width: 0.1, height: 0.04 } })
+      expect(matchStep(tapAt(0.85, 0.33), ctxOf([row, stranger, knob])).step).toMatchObject({ type: 'tapPoint' })
+    })
+
+    it('borrows from the smallest named element around it, not a section holding the row', () => {
+      const section = el({ role: 'cell', label: 'Connectivity', frame: { x: 0, y: 0.2, width: 1, height: 0.3 } })
+      expect(matchStep(tapAt(0.85, 0.33), ctxOf([section, row, knob])).step)
+        .toMatchObject({ selector: { text: 'Airplane Mode' }, inElement: { role: 'switch' } })
+    })
+
+    it('keeps the point when the element around it is named only by its place in the list', () => {
+      const again = { ...row, frame: { ...row.frame, y: 0.5 } }
+      expect(matchStep(tapAt(0.85, 0.33), ctxOf([row, knob, again])).step).toMatchObject({ type: 'tapPoint' })
+    })
+
+    it('keeps the point when the fraction, rounded, no longer lands on what was touched', () => {
+      const dot = el({ role: 'other', label: '', frame: { x: 0.85, y: 0.31, width: 0.003, height: 0.04 } })
+      expect(matchStep(tapAt(0.8515, 0.33), ctxOf([row, dot])).step).toMatchObject({ type: 'tapPoint' })
+    })
+
+    // A named copy in the touched element's own frame is not around it: borrowing its name, the replay would look for
+    // the switch inside a frame that holds only itself.
+    it('does not borrow from a named copy in the same frame', () => {
+      const copy = { ...knob, label: 'toggle', role: 'other' as const }
+      expect(matchStep(tapAt(0.85, 0.33), ctxOf([row, copy, knob])).step).toMatchObject({ type: 'tapPoint' })
+    })
+
+    it('keeps the point when the device says the element around it is covered', () => {
+      const m = matchStep(tapAt(0.85, 0.33), ctxOf([row, knob], { reach: [{ state: 'occluded', by: 'Scrim' }] }))
+      expect(m.step).toMatchObject({ type: 'tapPoint' })
+      expect(m.fragile).toBe('not-centre')
+    })
+
+    it('takes the element around it reached off its centre, since the touch goes elsewhere in it', () => {
+      const reach = [{ state: 'reachable' as const, point: [0.3, 0.33] as [number, number], atCentre: false, frame: row.frame }]
+      expect(matchStep(tapAt(0.85, 0.33), ctxOf([row, knob], { reach })).step).toMatchObject({ inElement: { role: 'switch' } })
+    })
+
+    it('writes nothing new for a named hit, and a pinch keeps its point', () => {
+      const named = { ...knob, label: 'Wi-Fi' }
+      expect(matchStep(tapAt(0.85, 0.33), ctxOf([row, named])).step).toEqual({ type: 'tapOn', selector: { text: 'Wi-Fi' } })
+      const r = new Rec()
+      r.msg({ type: 'input:pinch:start', sessionId: 's', payload: { f0: { x: 0.83, y: 0.33 }, f1: { x: 0.87, y: 0.33 } } })
+        .wait(16).msg({ type: 'input:pinch:move', sessionId: 's', payload: { f0: { x: 0.8, y: 0.33 }, f1: { x: 0.9, y: 0.33 } } })
+        .wait(300).msg({ type: 'input:pinch:end', sessionId: 's', requestId: 'p' }, true)
+      const pinch = r.steps()[0]!
+      expect(matchStep(pinch, ctxOf([row, knob])).step).toMatchObject({ type: 'pinch', on: [0.85, 0.33] })
+    })
+  })
+
   describe('a point in two overlapping elements', () => {
     const list = el({ role: 'button', label: 'List', identifier: 'tab.list', frame: { x: 0.232, y: 0.9, width: 0.196, height: 0.08 } })
     const hard = el({ role: 'button', label: 'Hard', identifier: 'tab.hard', frame: { x: 0.402, y: 0.9, width: 0.196, height: 0.08 } })

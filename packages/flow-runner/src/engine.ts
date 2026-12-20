@@ -1,8 +1,9 @@
 import type { UIElement } from '@tapflowio/agent-core'
 import type { ChromePayload, LaunchApplied, LaunchOptions, ReachResult } from '@tapflowio/protocol'
-import { EXPECTING_STEPS, type Flow, type KeyModifier, type Selector, type Step, type ScrollDirection, type Viewport } from './schema.js'
+import { EXPECTING_STEPS, type Flow, type InElement, type KeyModifier, type Selector, type Step, type ScrollDirection, type Viewport } from './schema.js'
 import { describeAnchor, effectPending, EffectWatch, observeEffect, judgeEffect, unmetAnchors, type EffectVerdict, type StepExpect } from './effect.js'
 import { matchSelector } from './selector.js'
+import { AIMED, contains, holds } from './capture/match.js'
 import { exactUntil, selectorFor, suggestSelectors, type SelectorSuggestion } from './suggest.js'
 import { DeviceLacksError, EnvironmentStepError, isEnvironmentStepFailure, markEnvironmentFailure, TransientQueryError } from './errors.js'
 import {
@@ -297,7 +298,7 @@ function describeStep(step: Step): string {
   switch (step.type) {
     case 'clearState': return step.appId ? `clearState(${step.appId})` : 'clearState'
     case 'launchApp': return describeLaunch(step.options, undefined)
-    case 'tapOn': return `tapOn(${describeSelector(step.selector)})`
+    case 'tapOn': return `tapOn(${describeSelector(step.selector)}${describeInside(step.inElement)})`
     case 'tapPoint': return `tapOn([${step.at.join(',')}])`
     case 'inputText': return `inputText("${step.text}"${step.replace ? ', replace' : ''})`
     case 'inputSecret': return `inputText(secret ${step.name}${step.replace ? ', replace' : ''})`
@@ -310,7 +311,7 @@ function describeStep(step: Step): string {
     case 'assertNotVisible': return `assertNotVisible(${describeSelector(step.selector)})`
     case 'assertField': return `assertField(${JSON.stringify(step.value)}${step.exact === false ? ', part' : ''}${step.id !== undefined ? `, id ${step.id}` : ''})`
     case 'pressButton': return `pressButton(${step.name})`
-    case 'longPressOn': return `longPressOn(${describeSelector(step.selector)}, ${step.durationMs}ms)`
+    case 'longPressOn': return `longPressOn(${describeSelector(step.selector)}${describeInside(step.inElement)}, ${step.durationMs}ms)`
     case 'longPressPoint': return `longPressOn([${step.at.join(',')}], ${step.durationMs}ms)`
     case 'pinch': return `pinch(${Array.isArray(step.on) ? `[${step.on.join(',')}]` : describeSelector(step.on)}, ×${step.scale})`
     case 'setOrientation': return `setOrientation(${step.orientation})`
@@ -587,6 +588,72 @@ async function touchPoint(
       throw e
     }
   }
+}
+
+const describeInside = (inside: InElement | undefined): string => !inside ? ''
+  : 'role' in inside ? `, at its ${inside.role}` : `, at [${inside.fraction.join(',')}]`
+
+/**
+ * Where inside the element `sel` names to touch (`at`, A-3): the element is resolved and reached as for any touch —
+ * the reach answers for the element, not the point, since no agent can be asked about a point inside one — then the
+ * point is placed in the tree the element was found in: the centre of the one element of the role inside its frame, or
+ * a fraction of its frame. That point must hit the element or something inside it, judged by the A-7 rule (an element
+ * a person aims at, holding the point and not nested with it, covers it); otherwise asked again until the selector's
+ * timeout, then failed naming the cover. A cover the tree does not name is left to the step's `expect`, as for a centre.
+ */
+async function touchInside(
+  driver: FlowDriver, sel: Selector, inside: InElement, timeoutMs: number, pollIntervalMs: number, report: StepReport, freshScreen: boolean,
+): Promise<[number, number]> {
+  const deadline = Date.now() + normalizeTimeoutMs(sel.timeoutMs ?? timeoutMs, 'selector timeout')
+  for (let first = true; ; first = false) {
+    try {
+      // Later rounds get what is left of the step's wait; the first takes the selector as written, so a failure's
+      // suggested lines are the flow's own selector.
+      await touchPoint(driver, first ? sel : { ...sel, timeoutMs: Math.max(1, deadline - Date.now()) }, timeoutMs, pollIntervalMs, report, freshScreen)
+    } catch (e) {
+      // A suggested line is the selector alone (B2): pasted as it is, it would tap the element's centre, which is what
+      // `at` is there not to do.
+      if (e instanceof StepFailure && e.suggestions) e.suggestions = e.suggestions.map((x) => ({ ...x, yaml: withInside(x.yaml, inside) }))
+      throw e
+    }
+    const el = report.touched!
+    // The read the element was found in; a refresh that failed leaves none, and one more read places the point.
+    const tree = report.screen ?? await driver.queryUITree()
+    const point = placeInside(tree, el, inside, sel)
+    // Nesting is judged against the element named, not the smallest hit: a button over the row's end can hold the
+    // whole switch it covers.
+    const cover = tree.find((e) => e !== el && !sameFrame(e.frame, el.frame) && AIMED.has(e.role) && (e.label || e.identifier)
+      && contains(e, point) && !holds(el, e) && !holds(e, el))
+    if (!cover) return point
+    if (Date.now() >= deadline) {
+      throw new StepFailure(`${describeSelector(sel)}${describeInside(inside)} is covered by ${cover.label || cover.identifier}: a touch there would land on that instead`)
+    }
+    await delay(Math.min(pollIntervalMs, Math.max(0, deadline - Date.now())))
+  }
+}
+
+/** A suggested `tapOn: <selector>` line with `at` put back beside the selector. */
+function withInside(line: string, inside: InElement): string {
+  const at = 'role' in inside ? `{ role: ${JSON.stringify(inside.role)} }` : `[${inside.fraction.join(', ')}]`
+  const m = /^(\w+): (.*)$/s.exec(line)
+  if (!m) return line
+  const [, key, sel] = m as unknown as [string, string, string]
+  return sel.startsWith('{') ? `${key}: ${sel.replace(/\s*\}$/, `, at: ${at} }`)}` : `${key}: { text: ${sel}, at: ${at} }`
+}
+
+function placeInside(tree: readonly UIElement[], el: UIElement, inside: InElement, sel: Selector): [number, number] {
+  const f = el.frame
+  if ('fraction' in inside) return [round4(f.x + inside.fraction[0] * f.width), round4(f.y + inside.fraction[1] * f.height)]
+  // Read again on every run, so the point follows the layout: right to left, a wider screen, a turn.
+  // Not the element itself, nor its copy in a read taken after the one it was found in.
+  const inner = tree.filter((e) => e !== el && !sameFrame(e.frame, f) && e.role === inside.role && holds(el, e))
+  if (inner.length !== 1) {
+    throw new StepFailure(inner.length === 0
+      ? `${describeSelector(sel)} has no ${inside.role} inside it`
+      : `${describeSelector(sel)} has ${inner.length} ${inside.role} elements inside it, and "at: { role }" needs exactly one`)
+  }
+  const c = inner[0]!.frame
+  return [round4(c.x + c.width / 2), round4(c.y + c.height / 2)]
 }
 
 /** Whether a touch's expect holds a check that ignores numbers, which needs a fresh screen before it (#1148 B1). */
@@ -1200,7 +1267,9 @@ async function executeStep(
       return applied
     }
     case 'tapOn': {
-      const [x, y] = await touchPoint(driver, step.selector, timeoutMs, pollIntervalMs, report, ignoresNumbers(step.expect))
+      const [x, y] = step.inElement
+        ? await touchInside(driver, step.selector, step.inElement, timeoutMs, pollIntervalMs, report, ignoresNumbers(step.expect))
+        : await touchPoint(driver, step.selector, timeoutMs, pollIntervalMs, report, ignoresNumbers(step.expect))
       return driver.tap(x, y)
     }
     case 'tapPoint': report.reach = 'delivered'; return driver.tap(step.at[0], step.at[1])
@@ -1247,7 +1316,9 @@ async function executeStep(
     case 'assertField': return waitField(driver, step, timeoutMs, pollIntervalMs, clock)
     case 'pressButton': return driver.pressButton(step.name)
     case 'longPressOn': {
-      const [x, y] = await touchPoint(driver, step.selector, timeoutMs, pollIntervalMs, report, ignoresNumbers(step.expect))
+      const [x, y] = step.inElement
+        ? await touchInside(driver, step.selector, step.inElement, timeoutMs, pollIntervalMs, report, ignoresNumbers(step.expect))
+        : await touchPoint(driver, step.selector, timeoutMs, pollIntervalMs, report, ignoresNumbers(step.expect))
       return driver.longPress(x, y, step.durationMs)
     }
     case 'longPressPoint': report.reach = 'delivered'; return driver.longPress(step.at[0], step.at[1], step.durationMs)

@@ -69,6 +69,44 @@
         }
       ]
     },
+    "inElement": {
+      "description": "Where inside the element to touch, when its centre is not what takes the touch: { role } is the one element of that role inside its frame, found again on every run so it follows the layout; [x, y] is a fraction of its frame (0-1), which moves when the layout does.",
+      "oneOf": [
+        { "$ref": "#/definitions/point" },
+        { "type": "object", "additionalProperties": false, "required": ["role"], "properties": { "role": { "type": "string", "minLength": 1 } } }
+      ]
+    },
+    "selectorAt": {
+      "description": "A selector with \"at\": where inside the element it names to touch.",
+      "oneOf": [
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["at"],
+          "anyOf": [{ "required": ["id"] }, { "required": ["label"] }, { "required": ["role"] }],
+          "dependencies": { "exact": ["label"] },
+          "properties": {
+            "id": { "type": "string", "minLength": 1 },
+            "label": { "type": "string", "minLength": 1 },
+            "role": { "type": "string", "minLength": 1 },
+            "index": { "type": "integer", "minimum": 0 },
+            "exact": { "const": true },
+            "timeout": { "type": "number", "minimum": 0.0005, "maximum": 2147483.647 },
+            "at": { "$ref": "#/definitions/inElement" }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["text", "at"],
+          "properties": {
+            "text": { "type": "string", "minLength": 1 },
+            "timeout": { "type": "number", "minimum": 0.0005, "maximum": 2147483.647 },
+            "at": { "$ref": "#/definitions/inElement" }
+          }
+        }
+      ]
+    },
     "point": {
       "type": "array",
       "minItems": 2,
@@ -127,8 +165,8 @@
               ]
             },
             "tapOn": {
-              "description": "Tap the element a selector names, or [x, y] to tap a point — the last resort, for a screen whose tree names nothing there.",
-              "oneOf": [{ "$ref": "#/definitions/selector" }, { "$ref": "#/definitions/point" }]
+              "description": "Tap the element a selector names (with \"at\" to tap inside it rather than at its centre), or [x, y] to tap a point — the last resort, for a screen whose tree names nothing there.",
+              "oneOf": [{ "$ref": "#/definitions/selector" }, { "$ref": "#/definitions/selectorAt" }, { "$ref": "#/definitions/point" }]
             },
             "inputText": {
               "description": "Type into the focused input; { text, replace: true } to replace what the field holds instead (on Android, 13 or later); or { secret: NAME } to type a value given to the run (tapflow flow run --secret NAME) that is never written in the flow.",
@@ -225,6 +263,7 @@
                   "required": ["on"],
                   "properties": {
                     "on": { "oneOf": [{ "$ref": "#/definitions/selector" }, { "$ref": "#/definitions/point" }] },
+                    "at": { "$ref": "#/definitions/inElement" },
                     "durationMs": { "type": "number", "exclusiveMinimum": 0, "maximum": 60000, "default": 1000 }
                   }
                 },

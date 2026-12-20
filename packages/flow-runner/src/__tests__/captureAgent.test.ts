@@ -30,6 +30,17 @@ describe('agentSteps', () => {
     expect(s).toMatchObject({ step: { type: 'tapOn', selector: { id: 'login' } }, mismatch: { id: 'forms' } })
   })
 
+  // A-3, as Manual's Match names it: a tap on the unnamed switch inside a Toggle's named row, and a held one.
+  it('names a tap on an unnamed element after the named one around it, with at', () => {
+    const row = el('Airplane Mode', { role: 'switch', frame: { x: 0.04, y: 0.3, width: 0.92, height: 0.06 } })
+    const knob = el('', { role: 'switch', frame: { x: 0.8, y: 0.31, width: 0.12, height: 0.04 } })
+    const read = { at: 5, elements: [row, knob] }
+    expect(agentSteps(capture([tapAt(10, [0.85, 0.33])], [read]))[0])
+      .toMatchObject({ step: { type: 'tapOn', selector: { text: 'Airplane Mode' }, inElement: { role: 'switch' } }, origin: 'tree' })
+    expect(agentSteps(capture([tapAt(10, [0.85, 0.33], { holdMs: 900 })], [read]))[0])
+      .toMatchObject({ step: { type: 'longPressOn', inElement: { role: 'switch' } }, origin: 'tree' })
+  })
+
   // #1485: an iOS picker drawn over the tab bar. The tree lists the picker as one element and its rows not at all, so
   // the frames alone put the smaller tab button under a touch on a row.
   it('keeps a point the device says is covered, rather than naming the element the tree puts under it', () => {
