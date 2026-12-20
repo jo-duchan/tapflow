@@ -216,6 +216,7 @@ import { XCUITreeReader } from './XCUITreeReader.js'
 import { pasteAndConfirm, PASTE_CONFIRM_MS, type PasteResult } from './pasteConfirm.js'
 import { AppObserver, fieldOf, keyboardOf, type AppTouch, type AppTouchEnd, type AppTouchReport, type ObserverRead } from './AppObserver.js'
 import { AppAccessibility } from './AppAccessibility.js'
+import { observerTreeElements, turnOfOrientation } from './observerTree.js'
 import { DispatchLog } from './DispatchLog.js'
 import { landingOf, MAX_DISPATCH_LAG_MS, KEYBOARD_INHERIT_MS, pickDispatch, SPRINGBOARD, springBoardSurface, type GestureSpan } from './touchLanding.js'
 import { DeviceChromeLoader, type ChromeData, type ChromePanel } from './DeviceChromeLoader.js'
@@ -552,6 +553,13 @@ export class IOSAgent implements DeviceAgent, NetworkControlCapability, Posturab
   private readonly appObserver: AppObserver
   /** Devices this agent armed and prepared at this boot: an app it launches there after carries its observer. */
   private readonly insertArmed = new Set<string>()
+  /**
+   * Devices whose app did not answer a tree request (#1505), with the app: its trees come from the runner until that app
+   * is launched or installed again, or the device boots again. A silent observer costs a read its whole deadline, and one
+   * that stopped answering once (an app busy on its main thread past it, an observer from before the request existed)
+   * is not asked on every read after.
+   */
+  private readonly treeFromRunner = new Map<string, string>()
   /** The app this agent launched on an armed device and the pid the launch returned, per device: when it does not answer
    *  it is still asked to insert (#1398's busy first focus) if that pid started with its observer (`startedIn`). A launch
    *  that only brought forward a process started before the app was named returns that process's pid, which has none. */
@@ -2742,6 +2750,7 @@ export class IOSAgent implements DeviceAgent, NetworkControlCapability, Posturab
   /** A device shut down (by anyone) or booted again loses the launchd environment the arm set. */
   private forgetInsert(deviceId: string): void {
     this.insertArmed.delete(deviceId)
+    this.treeFromRunner.delete(deviceId)
     this.insertHooked.delete(deviceId)
   }
 
@@ -2976,6 +2985,7 @@ export class IOSAgent implements DeviceAgent, NetworkControlCapability, Posturab
             // AGENTS.md): without this, every tree and field read on it would answer that no app was launched.
             if (bundleId) {
               this.lastBundleIds.set(installState.deviceId, bundleId)
+              this.treeFromRunner.delete(installState.deviceId)
               this.resetPasteGaveUp(installState.deviceId)
               // Named for the observer now, not at Launch, for the same reason: an app opened from its icon is observed
               // only if it was named before it started.
@@ -3030,6 +3040,7 @@ export class IOSAgent implements DeviceAgent, NetworkControlCapability, Posturab
             this.network.markLaunched(launchState.deviceId, pid)
             // Track the foreground app so ui:tree:request can query it via XCUITest.
             this.lastBundleIds.set(launchState.deviceId, bundleId)
+            this.treeFromRunner.delete(launchState.deviceId)
             if (this.insertArmed.has(launchState.deviceId) && typeof pid === 'number') {
               this.insertHooked.set(launchState.deviceId, { bundle: bundleId, pid })
             } else this.insertHooked.delete(launchState.deviceId)
@@ -3976,11 +3987,41 @@ export class IOSAgent implements DeviceAgent, NetworkControlCapability, Posturab
     if (!bundleId) {
       throw new PlatformError('no app launched — launch an app before querying the UI tree')
     }
+    if (!this.multiPanelDevices.has(state.deviceId)) {
+      const fromApp = await this.readTreeInApp(state.deviceId, bundleId)
+      if (fromApp) return fromApp
+    }
     const read = await this.uiTreeReader.readWithTurn(state.deviceId, bundleId)
     if (!this.multiPanelDevices.has(state.deviceId)) return read
     // The turn only: the aspect is of the tree's own space, which a multi-panel device's turn is not (#1116, #1196).
     const { interfaceTurn: _turn, ...rest } = read
     return rest
+  }
+
+  /**
+   * The tree from inside the app (#1505), or undefined when this read is the runner's. The app observer answers
+   * XCUITest's own snapshot in 4–100 ms where the runner takes 0.2–0.7 s and, attached, slows the app; `observerTree.ts`
+   * maps it to the runner's elements. The runner reads whatever this cannot answer exactly as it would:
+   * - **the app says so**: not active (a system alert over it, Control Center — SpringBoard draws those, and the
+   *   runner's read is what lists the alert), no snapshot (app accessibility was off when the process started), content
+   *   in another process (a web view's page), or more nodes than a screen holds;
+   * - **a turned interface**: where an accessibility frame lands in a landscape app is not measured against the runner;
+   * - **an observer not armed at this boot**, or one that did not answer: silence costs the read its deadline, so the
+   *   app is not asked again until it is launched or installed again (`treeFromRunner`);
+   * - **away**: the app is not in front, and the runner's read is what says "not readable yet".
+   */
+  private async readTreeInApp(deviceId: string, bundleId: string): Promise<{ elements: UIElement[]; interfaceTurn: 0; aspect: number } | undefined> {
+    if (!this.insertArmed.has(deviceId) || this.treeFromRunner.get(deviceId) === bundleId) return undefined
+    const read = await this.appObserver.tree(deviceId, bundleId).catch(() => ({ kind: 'silent' as const }))
+    if (read.kind === 'silent') {
+      this.treeFromRunner.set(deviceId, bundleId)
+      logger.info(`${bundleId} did not answer a tree request: its trees come from the tree runner until it is launched again`)
+      return undefined
+    }
+    if (read.kind !== 'answer') return undefined
+    if (turnOfOrientation(read.orientation) !== 0) return undefined
+    const tree = observerTreeElements(read.nodes)
+    return tree ? { elements: tree.elements, interfaceTurn: 0, aspect: tree.aspect } : undefined
   }
 
   /**

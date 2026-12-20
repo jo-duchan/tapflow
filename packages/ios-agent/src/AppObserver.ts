@@ -28,6 +28,12 @@ export type ObserverRead =
   /** The app is running and did not answer: not judged. */
   | { kind: 'silent' }
 
+export type ObserverTreeRead =
+  | { kind: 'answer'; nodes: unknown; orientation: unknown; pid: number }
+  | { kind: 'declined'; why: string; pid: number }
+  | { kind: 'away' }
+  | { kind: 'silent' }
+
 export interface ObserverHost {
   /** Whether the app has a process on the device (`launchctl list`). Asked only when no answer came at once. */
   appRunning(udid: string, bundleId: string): Promise<boolean>
@@ -189,7 +195,38 @@ export class AppObserver {
     return next
   }
 
+  /**
+   * The app's UI tree, from XCUITest's own snapshot taken inside the app (#1505), in line with the reads on this device.
+   * `answer` carries the nodes, the scene's orientation and the answering pid; `declined` is the app saying this read is
+   * the runner's (inactive under a system alert, no snapshot, content in another process), with its reason.
+   */
+  tree(udid: string, bundleId: string): Promise<ObserverTreeRead> {
+    const before = this.queues.get(udid) ?? Promise.resolve()
+    const queuedAt = Date.now()
+    const next = before.catch(() => undefined).then(async (): Promise<ObserverTreeRead> => {
+      if (Date.now() - queuedAt > this.staleQueueMs) return { kind: 'silent' }
+      const got = await this.exchange(udid, bundleId, 'tree:')
+      if (got.kind !== 'body') return got
+      const pid = got.body['pid']
+      const tree = got.body['tree'] as Record<string, unknown> | undefined
+      if (typeof pid !== 'number' || typeof tree !== 'object' || tree === null) return { kind: 'silent' }
+      if (typeof tree['why'] === 'string') return { kind: 'declined', why: tree['why'], pid }
+      return { kind: 'answer', nodes: tree['nodes'], orientation: tree['orientation'], pid }
+    })
+    this.queues.set(udid, next)
+    void next.finally(() => { if (this.queues.get(udid) === next) this.queues.delete(udid) }).catch(() => undefined)
+    return next
+  }
+
   private async ask(udid: string, bundleId: string): Promise<ObserverRead> {
+    const got = await this.exchange(udid, bundleId, '')
+    if (got.kind !== 'body') return got
+    const body = got.body
+    return { kind: 'answer', keyboard: body['keyboard'], field: body['field'], ...(body['insert'] === 1 ? { insert: true } : {}) }
+  }
+
+  /** One request, `<prefix><nonce>` and the bundle, and its answer: the body when its nonce and bundle are the ones asked. */
+  private async exchange(udid: string, bundleId: string, prefix: string): Promise<{ kind: 'body'; body: Record<string, unknown> } | { kind: 'away' } | { kind: 'silent' }> {
     if (!bundleId) return { kind: 'silent' }
     const dir = this.dir(udid)
     // Behind the home screen or another app: a suspended app cannot answer, and waiting out the deadline would only
@@ -199,7 +236,7 @@ export class AppObserver {
     // timeout to be cleared.
     await this.takeBack(dir, '')
     const nonce = this.nonce().toString()
-    const request = `${nonce}\n${bundleId}`
+    const request = `${prefix}${nonce}\n${bundleId}`
     const answer = join(dir, `${nonce}.json`)
     try {
       await writeFile(join(dir, 'request.tmp'), request, { mode: 0o600 })
@@ -219,9 +256,7 @@ export class AppObserver {
         // The request too: one left behind is answered again by a process started within 2 s, into a file nobody reads.
         await this.takeBack(dir, request)
         const body = parse(text)
-        if (body && body['nonce'] === nonce && body['bundle'] === bundleId) {
-          return { kind: 'answer', keyboard: body['keyboard'], field: body['field'], ...(body['insert'] === 1 ? { insert: true } : {}) }
-        }
+        if (body && body['nonce'] === nonce && body['bundle'] === bundleId) return { kind: 'body', body }
         return { kind: 'silent' }
       }
       if (runningNow === false) break

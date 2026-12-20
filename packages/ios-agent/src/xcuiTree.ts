@@ -58,7 +58,7 @@ const round4 = (n: number): number => Math.round(n * 10000) / 10000
 /** Down, for a far edge: `x + width` must not reach past 1 by a rounding step. */
 const floor4 = (n: number): number => Math.max(0, Math.floor(n * 10000 + 1e-9) / 10000)
 
-interface RawNode {
+export interface RawNode {
   type: string
   frame?: { x: number; y: number; width: number; height: number }
   identifier?: string
@@ -433,9 +433,20 @@ export function parseTreeTextWithAspect(text: string, alert?: string): {
     }
   }
 
+  return { ...elementsFromRaw(raw, alertRaw), hasWindow: raw.some((n) => n.type.startsWith('Window')) }
+}
+
+/**
+ * `UIElement`s from the tree's nodes in the runner's order, divided by the app's window: the runner's parse and the app
+ * observer's snapshot (`observerTree.ts`) both end here, so the two cannot differ in what they keep or how they place it.
+ */
+export function elementsFromRaw(raw: RawNode[], alertRaw: RawNode[] = []): {
+  elements: UIElement[]
+  aspect?: number
+  hasPositiveWindow: boolean
+} {
   // Screen size = the first positive-size Window frame (normalization basis, same coordinate
   // space as the tap path). Fall back to the largest positive-size frame if no positive-size Window is found.
-  const hasWindow = raw.some((n) => n.type.startsWith('Window'))
   const windowFrame = raw.find((n) => n.type.startsWith('Window') && n.frame && n.frame.width > 0 && n.frame.height > 0)?.frame
   const hasPositiveWindow = windowFrame !== undefined
   const basis = windowFrame ?? raw.reduce<RawNode['frame']>((max, n) => {
@@ -443,7 +454,7 @@ export function parseTreeTextWithAspect(text: string, alert?: string): {
     const area = n.frame.width * n.frame.height
     return !max || area > max.width * max.height ? n.frame : max
   }, undefined)
-  if (!basis || basis.width <= 0 || basis.height <= 0) return { elements: [], hasWindow, hasPositiveWindow: false }
+  if (!basis || basis.width <= 0 || basis.height <= 0) return { elements: [], hasPositiveWindow: false }
 
   const elements: UIElement[] = []
   // An element the app lists twice is listed once (#1499): React Native puts each text in the tree a second time, as a
@@ -486,5 +497,5 @@ export function parseTreeTextWithAspect(text: string, alert?: string): {
     seen.add(key)
     elements.push(element)
   }
-  return { elements, aspect: basis.height / basis.width, hasWindow, hasPositiveWindow }
+  return { elements, aspect: basis.height / basis.width, hasPositiveWindow }
 }

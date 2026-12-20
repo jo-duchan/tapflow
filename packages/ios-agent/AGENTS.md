@@ -504,7 +504,7 @@ The iOS UI tree comes from a resident **XCUITest runner** that runs *inside* the
 - **One runner per simulator, on a port the runner picks.** The host passes `TEST_RUNNER_TAPFLOW_TREE_PORT=0` and `TEST_RUNNER_TAPFLOW_TREE_TOKEN` (xcodebuild strips the prefix; without it nothing arrives). The runner prints `TAPFLOW_TREE_READY port=<n>` once it is listening, and the host reads that line from xcodebuild's stdout (so no `-quiet`, and the pipe is drained for the runner's life), then requires `/health` to answer with its token. A fixed port let a runner that lost its port still look ready, while another simulator's runner answered every request: measured, not theoretical.
 - `XCUITreeReader.ts` builds the runner (`build-for-testing`, cached under `xctest-runner/build/`, gitignored) and rebuilds when `build/tapflow-runner.stamp` no longer matches the runner sources, the checked-in project and `xcodebuild -version`. It launches one runner per device (`test-without-building`, resident), then fetches `/tree` from that device's port. Faults on one device (a refused read, a start that never answered) drop only that device's runner. `xcuiTree.ts` parses the debugDescription text into the unified schema — lists an exact repeat of an element once (React Native puts each text in the tree twice, #1499), reads a label across the lines it spans (the continuation is printed from the first column with no address, so the subtree ends at the **last** `Path to element:`, never at the first line without one — a label can hold that line too), and is kept a **pure function** so it stays unit-testable against the `xcuiTree.test.ts` fixture (Open Q9: a future Xcode format change fails there). What `/tree` returns for each app state (not installed, not running, background, launching, empty, running) on Xcode 26.6 and 27.1, and which shapes `validateTreeBody` rejects without ever having seen them, is in [contributing/ios-tree-runner-responses.md](../../contributing/ios-tree-runner-responses.md): read it before changing that guard.
 - Queries by bundleId: the reader needs the foreground app's bundleId, tracked in `IOSAgent.lastBundleIds` on `app:launch` and on a successful `app:install` (a person may open the app from its home-screen icon rather than with Launch) — deliberately outside `DeviceState`, so it survives a relay reconnect that rebuilds that map. `readUITree` throws an actionable `PlatformError` if no app has been launched — never a silent empty tree.
-- Frames: debugDescription frames are points; the parser normalizes them 0-1 against the `Window` frame (same coordinate space as the touch path).
+- Frames: debugDescription frames are points; the parser normalizes them 0-1 against the `Window` frame (same coordinate space as the touch path). A tree is read from inside the app first when it can be answered identically, and the runner reads the rest: "The UI tree from inside the app" below.
 - Lifecycle: started when an automation client (flow runner, MCP) boots the device, and kept until a person boots it (`unkeep`); otherwise on the first UI-tree or reach query, and **released once no request has been in flight for 30 s** (`RUNNER_IDLE_MS`, counted from the last request in flight, so a Match or Verify replay is not cut off). A recorded person's boot does not warm it: their keyboard and field reads come from the app observer below. **An attached runner costs the app, not only memory**: measured on Food Truck (iOS 26.5), the app lagged visibly with the runner attached and no query running, and was smooth with it gone; each `/keyboard` query also held the app 70–155 ms. Before anything new keeps it attached during a person's session, read [capture-lag-attached-runner.md](../../contributing/capture-lag-attached-runner.md). The memory was written here as about 650 MB per device; measured 2026-11-08 on iOS 26.4–26.5 it was 66–269 MB for the runner plus 46–92 MB for its xcodebuild (RSS). Killed on that device's shutdown, before an erase boot, and for every device on disconnect. `/keyboard` and `/field` stay in the runner for an agent's own checks; the agent no longer asks them.
 - `enabled`: debugDescription does not expose it, so elements default to `enabled: true`. If fidelity needs it, switch to the private snapshot API (plan Open Q9).
 - `secure` / `focused` (Flow Capture, #1125): `secure` is `type === 'SecureTextField'`, stated `true` or `false` on **every** input so that an input without it means "unknown" to a consumer deciding whether typed text may be written down. `focused` comes from `Keyboard Focused` in the line's **trailing flags only** — the whole line would match a quoted label containing those words — and only on an input: a tab prints `Selected, Focused` and is not where typing goes. Measured on iOS 26.5 / Xcode 26.6 and iOS 27.0 / Xcode 27.1, UIKit and SwiftUI alike: `SecureTextField, …, placeholderValue: 'Password', value: •••, Keyboard Focused`.
@@ -524,7 +524,8 @@ cd packages/ios-agent/xctest-runner && xcodegen generate
 
 `src/app-observer.m`, linked into `bin/libtapflow-nethook.dylib`, answers the relay's `ui:keyboard:request` and
 `ui:field:request` from **inside the app under test**, with no accessibility client: UIKit's keyboard notifications
-for the soft keyboard's frame, the responder chain for the focused field. `src/AppObserver.ts` is the host side. The
+for the soft keyboard's frame, the responder chain for the focused field; and the UI tree, as "The UI tree from inside
+the app" below describes. `src/AppObserver.ts` is the host side. The
 XCUITest runner answered these before, and an attached runner made the app lag (see the runner's lifecycle above). The
 observer answers in the runner's own shapes, so `toKeyboardState` and `toFocusedField` read both. It also types on request
 (`insert.*` files), as "Typing goes in from inside the app" above describes: the one place it writes into the app.
@@ -663,6 +664,49 @@ observer answers in the runner's own shapes, so `toKeyboardState` and `toFocused
   keyboard, and the lifecycle above. The probe is not committed; the measurements are here.
 
 ---
+
+### The UI tree from inside the app (#1505)
+
+`ui:tree:request` is answered by the app observer first: `tfo_tree` (`app-observer.m`) takes the snapshot XCUITest's
+own tree comes from, `observerTree.ts` turns it into the runner's elements, and `IOSAgent.readTreeInApp` decides whether
+to use it. The runner takes 0.2–0.7 s a read (Ice Cubes 718 ms) and, attached, slows the app (above); the observer
+answers in 4–40 ms on the samples and 84–101 ms on Ice Cubes, the first read after a launch up to 240 ms (iOS 26.5 and
+27.0). **The rule is that the two trees are identical, element for element, or the runner reads.** No client can tell
+which answered, and `reach` still asks the runner.
+
+- **The snapshot is XCTest's, asked the way XCTest asks.** testmanagerd has the app run
+  `-[UIApplication _accessibilityUserTestingSnapshotWithOptions:]` on its main thread with these options (seen with a spy
+  inside the app while the runner read), so asking it in the app does the work the runner already made the app do,
+  without the client. Wrapped in `_AXSetRequestingClient(2)`, XCTest's client type: without it the snapshot is
+  VoiceOver's, missing Contacts' avatar buttons and with U+2060 in labels the runner's do not have.
+- **The element type is attribute 5058**, `XCUIElementType`'s numbering except 1 (application) and 2 (window), with a
+  label, key or pop-up carrying the button trait reported as `Button`, as XCTest does. A rule from class names and
+  traits fitted the first 11 screens and missed 10 of 743 elements on the system apps; 5058 matched 2,214 of 2,214.
+- **What makes the lists identical, each found by a fixture that differed**: the application is never an element (the
+  runner prints it with no frame), frames are taken to the tenth of a point debugDescription prints before dividing,
+  and CRLF becomes LF in every string, as `splitSystemAlert` does to the runner's whole body (Ice Cubes' server text).
+  The same `elementsFromRaw` then keeps, clips and dedupes both. `src/__fixtures__/observer-tree/` holds screens read
+  observer, runner, observer, kept only when the two observer reads agreed: SwiftUI, UIKit, React Native and Ice Cubes
+  on iOS 26.5 (Xcode 26.6), the samples and React Native on iOS 27.0 (Xcode 27.1).
+- **The runner reads whatever this cannot answer exactly**, per read: an app not active (a SpringBoard alert over it,
+  which the runner's read is what lists — measured with Calendar's prompts), no snapshot (below), a web view's page in
+  view (an `AXRemoteElement` node: its elements are in WebKit's process, and the runner lists them), more than 5,000
+  nodes, an interface not upright (where a landscape app's accessibility frames land against the runner's is not
+  measured), the app away, a device not armed at this boot, and a multi-panel device. A web view out of view (a tab
+  not shown) leaves the tree the observer's: the runner does not list its page either (measured on both samples).
+- **An app that did not answer is not asked again until it is launched or installed again** (`treeFromRunner`): silence
+  costs a read the observer's deadline (1.5 s). An app running under Rosetta (an x86_64-only build, such as TheApp
+  1.10) never loads the arm64 observer, and is the case that reaches it.
+- **The snapshot needs app accessibility**: an app launched with it on answers from about 0.6 s after the launch; one
+  launched with it off has no such selector until a runner has read it (seen once on iOS 26.5: declined, the runner
+  read, then answered). The runner turns the setting on while it is up and **writes
+  it off when it stops, whatever it was before** (measured both ways on iOS 26.5, 2026-12-21): so in a flow run, whose
+  boot starts the runner, an app launched after the runner came up is read from inside, and one launched before is read
+  by the runner. The same write turns off what a recorded person's boot turned on, once a runner started for a query
+  goes idle.
+- **A new Xcode is checked with `scripts/ios-tree-parity.mjs`**, which reads observer, runner, observer on the screen
+  in front and prints every element that differs; the fixtures are taken the same way. Not measured yet: landscape, an
+  iPad, Food Truck.
 
 ### Where a touch landed (#1214)
 

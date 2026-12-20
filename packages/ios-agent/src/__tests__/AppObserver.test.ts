@@ -39,7 +39,8 @@ function app(dir: string, body: (nonce: string) => Record<string, unknown> | und
     if (nonce === last) return
     last = nonce
     const answer = body(nonce)
-    if (answer) writeFileSync(join(dir, `${nonce}.json`), JSON.stringify(answer), { mode: 0o600 })
+    // A tree request's first line is `tree:<nonce>`; the answer is named by the nonce alone, as app-observer.m names it.
+    if (answer) writeFileSync(join(dir, `${nonce.replace(/^tree:/, '')}.json`), JSON.stringify(answer), { mode: 0o600 })
   }, 1)
   return () => clearInterval(timer)
 }
@@ -242,6 +243,65 @@ describe('asking the app', () => {
 })
 
 // Record-time observation: the app writes a report per touch-down while the agent records a person.
+describe('asking the app for its tree (#1505)', () => {
+  it('asks with `tree:<nonce>`, which an observer from before it reads as no request', async () => {
+    const { observer, dir } = setup()
+    await observer.prepare(UDID)
+    const seen: string[] = []
+    const stop = app(dir, (line) => {
+      seen.push(line)
+      const nonce = line.replace(/^tree:/, '')
+      return { nonce, bundle: 'com.app', pid: 7, tree: { nodes: [{ y: 2 }], orientation: 1 } }
+    })
+    const read = await observer.tree(UDID, 'com.app')
+    stop()
+    expect(seen).toEqual(['tree:101'])
+    expect(read).toEqual({ kind: 'answer', nodes: [{ y: 2 }], orientation: 1, pid: 7 })
+    expect(readdirSync(dir).filter((f) => f.endsWith('.json'))).toEqual([])
+  })
+
+  it('reads the app declining as declined, with its reason', async () => {
+    const { observer, dir } = setup()
+    await observer.prepare(UDID)
+    const stop = app(dir, (line) => ({ nonce: line.replace(/^tree:/, ''), bundle: 'com.app', pid: 7, tree: { why: 'inactive' } }))
+    const read = await observer.tree(UDID, 'com.app')
+    stop()
+    expect(read).toEqual({ kind: 'declined', why: 'inactive', pid: 7 })
+  })
+
+  it('is silent when an answer carries no tree or no pid, or names another request', async () => {
+    for (const body of [
+      (n: string) => ({ nonce: n, bundle: 'com.app', pid: 7 }),
+      (n: string) => ({ nonce: n, bundle: 'com.app', tree: { nodes: [] } }),
+      (n: string) => ({ nonce: `${n}9`, bundle: 'com.app', pid: 7, tree: { nodes: [] } }),
+    ]) {
+      const { observer, dir } = setup()
+      await observer.prepare(UDID)
+      const stop = app(dir, (line) => body(line.replace(/^tree:/, '')))
+      expect(await observer.tree(UDID, 'com.app')).toEqual({ kind: 'silent' })
+      stop()
+    }
+  })
+
+  it('waits behind a read in flight: one request at a time per device', async () => {
+    const { observer, dir } = setup()
+    await observer.prepare(UDID)
+    const order: string[] = []
+    const stop = app(dir, (line) => {
+      order.push(line)
+      const nonce = line.replace(/^tree:/, '')
+      return line.startsWith('tree:')
+        ? { nonce, bundle: 'com.app', pid: 7, tree: { nodes: [], orientation: 1 } }
+        : { nonce, bundle: 'com.app', pid: 7, keyboard: KEYBOARD_UP, field: { reason: 'no-focus' } }
+    })
+    const [read, tree] = await Promise.all([observer.read(UDID, 'com.app'), observer.tree(UDID, 'com.app')])
+    stop()
+    expect(order).toEqual(['101', 'tree:102'])
+    expect(read.kind).toBe('answer')
+    expect(tree.kind).toBe('answer')
+  })
+})
+
 describe('the app\'s touch reports', () => {
   it('turns them on and off with the file the app looks for', async () => {
     const { observer, dir } = setup()
