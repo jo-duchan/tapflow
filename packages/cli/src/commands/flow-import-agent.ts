@@ -507,7 +507,10 @@ export async function runAgentUnits(units: AgentUnit[], ctx: AgentContext, parti
   }
   if (notRun.length > foreign.length) console.log(`    ${DIM}and ${notRun.length - foreign.length} not run this time (--limit ${String(ctx.limit)})${R}`)
   const minutes = (toRun.length - replays) * MINUTES_PER_UNIT + replays * MINUTES_PER_REPLAY
-  console.log(`About ${MINUTES_PER_UNIT} min each on iOS${replays > 0 ? ` (${MINUTES_PER_REPLAY} min each replayed without the agent)` : ''}, one at a time: about ${minutes < 60 ? `${minutes} min` : `${Math.round(minutes / 6) / 10} h`}; each stops after ${ctx.timeoutMs / 60_000} min.`)
+  const each = replays === toRun.length ? `About ${MINUTES_PER_REPLAY} min each replayed without the agent`
+    : `About ${MINUTES_PER_UNIT} min each on iOS${replays > 0 ? ` (${MINUTES_PER_REPLAY} min each replayed without the agent)` : ''}`
+  // The time limit is the agent's: a replay without it has none of its own here.
+  console.log(`${each}, one at a time: about ${minutes < 60 ? `${minutes} min` : `${Math.round(minutes / 6) / 10} h`}${replays < toRun.length ? `; each agent run stops after ${ctx.timeoutMs / 60_000} min` : ''}.`)
   console.log(`${YELLOW}!${R} On iOS each reset clears every app's keychain and permission grants on ${ctx.device}, not only this app's.`)
   console.log(`${YELLOW}!${R} What a sign-in test types reaches the agent and its model provider: use test accounts only.`)
 
