@@ -1,5 +1,5 @@
 import type { UIElement } from '@tapflowio/agent-core'
-import { keyboardArea, lastingId, showsTyping, tellsTime } from '../effect.js'
+import { lastingId, showsTyping, tellsTime } from '../effect.js'
 import { matchSelector } from '../selector.js'
 import type { Selector } from '../schema.js'
 import { mentionsSecret } from './secrets.js'

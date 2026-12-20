@@ -1156,6 +1156,78 @@ describe('matchStep', () => {
     expect(matchStep(tap!, ctxOf([cell, star]))).toMatchObject({ step: { type: 'tapPoint' }, fragile: 'not-centre' })
   })
 
+  // A-7 of #1095's replay plan, measured on iOS 26.5 (sample-swiftui): the tab bar's List and Hard buttons overlap, and a
+  // touch in both went to List, which the size rule (equal sizes, the later one) named Hard.
+  describe('a point in two overlapping elements', () => {
+    const list = el({ role: 'button', label: 'List', identifier: 'tab.list', frame: { x: 0.232, y: 0.9, width: 0.196, height: 0.08 } })
+    const hard = el({ role: 'button', label: 'Hard', identifier: 'tab.hard', frame: { x: 0.402, y: 0.9, width: 0.196, height: 0.08 } })
+    const tapAt = (touched?: Partial<TouchObservation>): RawStep => {
+      const raw = new Rec().touch([[0.408, 0.94]]).steps()[0]!
+      return (touched ? { ...raw, touched: { point: { x: 0.408, y: 0.94 }, moving: false, ...touched } } : raw) as RawStep
+    }
+
+    it('is named after the one the app said it hit', () => {
+      const m = matchStep(tapAt({ button: { identifier: 'tab.list', label: 'List', traits: 1, frame: list.frame } }), ctxOf([list, hard]))
+      expect(m.step).toEqual({ type: 'tapOn', selector: { text: 'List' } })
+      expect(reachQuestions(tapAt({ button: { identifier: 'tab.list', label: 'List', traits: 1, frame: list.frame } }), ctxOf([list, hard]))).toEqual([list])
+    })
+
+    it('keeps the point when the app did not say, and asks the device nothing', () => {
+      expect(matchStep(tapAt(), ctxOf([list, hard]))).toMatchObject({ step: { type: 'tapPoint', at: [0.408, 0.94] }, fragile: 'overlap' })
+      expect(reachQuestions(tapAt(), ctxOf([list, hard]))).toEqual([])
+    })
+
+    it('goes by the frames when the reported element does not hold the point', () => {
+      const elsewhere = el({ role: 'button', label: 'Form', identifier: 'tab.form', frame: { x: 0, y: 0.9, width: 0.2, height: 0.08 } })
+      expect(matchStep(tapAt({ button: { identifier: 'tab.form', label: 'Form', traits: 1 } }), ctxOf([elsewhere, list, hard])))
+        .toMatchObject({ fragile: 'overlap' })
+    })
+
+    it('is not kept from its name by an unnamed view across it', () => {
+      // A background or a selection highlight: nothing a selector could name, so nothing the touch could be named after.
+      const glow = el({ role: 'other', frame: { x: 0.3, y: 0.92, width: 0.2, height: 0.08 } })
+      expect(matchStep(tapAt(), ctxOf([glow, hard])).step).toEqual({ type: 'tapOn', selector: { text: 'Hard' } })
+    })
+
+    it('is not kept from its name by an iOS scroll bar down the edge', () => {
+      // Measured shape (effect-ios-keyboard.json): a named `other` at x 0.918–0.993 over every row.
+      // A close button at the row's end, under the bar's edge: the button is hit, and the bar is no rival for it.
+      const close = el({ role: 'button', label: 'Close', frame: { x: 0.9, y: 0.3, width: 0.06, height: 0.04 } })
+      const bar = el({ role: 'other', label: 'Vertical scroll bar, 1 page', frame: { x: 0.918, y: 0.2, width: 0.075, height: 0.71 } })
+      const [tap] = new Rec().touch([[0.93, 0.32]]).steps()
+      expect(matchStep(tap!, ctxOf([close, bar])).step).toEqual({ type: 'tapOn', selector: { text: 'Close' } })
+    })
+
+    // Measured on iOS 26.5 (SwiftUI sample, 402 × 874 pt): a Toggle's switch runs 2 pt past its row's right edge.
+    it('does not take a Toggle\'s row for a rival of the switch that overhangs it', () => {
+      const row = el({ role: 'switch', label: 'Notifications', identifier: 'form.notify', frame: { x: 20 / 402, y: 208 / 874, width: 362 / 402, height: 28 / 874 } })
+      const knob = el({ role: 'switch', label: '', frame: { x: 321 / 402, y: 208 / 874, width: 63 / 402, height: 28 / 874 } })
+      const [tap] = new Rec().touch([[0.87, 0.254]]).steps()
+      expect(matchStep(tap!, ctxOf([row, knob])).fragile).not.toBe('overlap')
+    })
+
+    it('reads a child flush with its parent\'s edge as inside it, past rounding', () => {
+      const cell = el({ role: 'cell', label: 'Settings', frame: { x: 0, y: 0.5, width: 0.5, height: 0.1 } })
+      const chevron = el({ role: 'button', label: 'More', frame: { x: 0.45, y: 0.52, width: 0.0500001, height: 0.06 } })
+      const [tap] = new Rec().touch([[0.48, 0.55]]).steps()
+      expect(matchStep(tap!, ctxOf([cell, chevron])).step).toEqual({ type: 'tapOn', selector: { text: 'More' } })
+    })
+
+    it('names the element hit inside a container the app reported', () => {
+      // Android's touch report names the clickable row; the hit is its subtitle, whose centre takes the touch.
+      const cell = el({ role: 'cell', identifier: 'cell.photos', frame: { x: 0, y: 0.3, width: 1, height: 0.1 } })
+      const subtitle = el({ role: 'text', label: '12 items', frame: { x: 0.1, y: 0.35, width: 0.3, height: 0.03 } })
+      const raw = { ...new Rec().touch([[0.2, 0.36]]).steps()[0]!, touched: { point: { x: 0.2, y: 0.36 }, moving: false,
+        button: { identifier: 'cell.photos', traits: 1 }, element: { label: '12 items', traits: 0 } } } as RawStep
+      expect(matchStep(raw, ctxOf([cell, subtitle])).step).toEqual({ type: 'tapOn', selector: { text: '12 items' } })
+    })
+
+    it('still names the smaller of two where one holds the other', () => {
+      const bar = el({ role: 'other', label: 'Tab Bar', frame: { x: 0, y: 0.88, width: 1, height: 0.12 } })
+      expect(matchStep(tapAt(), ctxOf([bar, hard])).step).toEqual({ type: 'tapOn', selector: { text: 'Hard' } })
+    })
+  })
+
   // #1125: the tree cannot see what covers an element on the device — an iOS row under the tab bar keeps its whole frame.
   describe('where the device says a touch on the element lands', () => {
     const row = el({ role: 'cell', label: 'Row 13', frame: { x: 0, y: 0.86, width: 1, height: 0.06 } })
