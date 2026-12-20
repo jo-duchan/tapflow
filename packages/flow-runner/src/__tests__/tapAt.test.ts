@@ -5,6 +5,7 @@ import { fileURLToPath } from 'url'
 import type { UIElement } from '@tapflowio/agent-core'
 import type { ReachResult } from '@tapflowio/protocol'
 import { runFlow, type FlowDriver } from '../engine.js'
+import { TransientQueryError } from '../errors.js'
 import { parseFlow } from '../schema.js'
 import { flowToYaml } from '../capture/yaml.js'
 
@@ -86,6 +87,39 @@ describe('tapOn with at — the run', () => {
     const result = await runFlow(flowOf('steps:\n  - tapOn: { label: Airplane Mode, role: switch, at: { role: switch } }\n'), driver, OPTS)
     expect(driver.taps).toEqual([[0.86, 0.33]])
     expect(result.steps[0]).toMatchObject({ status: 'passed', reach: 'verified', name: 'tapOn(label="Airplane Mode", role=switch, at its switch)' })
+  })
+
+  // CodeRabbit on #1517: a refresh read that fails leaves the element as an older read had it. The point is placed by
+  // the element where a read that succeeded shows it, never by the old frame in a newer read.
+  it('finds the element again when the read that would place the point failed, and touches where it is now', async () => {
+    const cell = (x: number) => el({ role: 'cell', label: 'Map', frame: { x, y: 0.4, width: 0.3, height: 0.1 } })
+    const cart = el({ role: 'text', label: 'Cart 2', frame: { x: 0, y: 0.05, width: 0.3, height: 0.05 } })
+    const driver = driverOf([cell(0.04), cart])
+    let reads = 0
+    driver.queryUITree = vi.fn(async () => {
+      reads++
+      if (reads === 1) return [cell(0.04), cart]
+      if (reads === 2) throw new TransientQueryError('busy')
+      return [cell(0.6), cart]
+    })
+    let asks = 0
+    driver.reach = vi.fn(async (els: UIElement[]) => {
+      if (asks++ === 0) throw new TransientQueryError('reach query failed: 502')
+      const f = els[0]!.frame
+      return [{ state: 'reachable', point: [f.x + f.width / 2, 0.45], atCentre: true, frame: f } satisfies ReachResult]
+    })
+    await runFlow(flowOf('steps:\n  - tapOn: { label: Map, at: [0.9, 0.5] }\n    expect:\n      appear: [{ text: Cart 3, role: text, ignoreNumbers: true }]\n'), driver, { pollIntervalMs: 1, defaultTimeoutMs: 300 })
+    expect(driver.taps).toEqual([[0.87, 0.45]])
+  })
+
+  // CodeRabbit on #1517: capture and replay must agree on what a duplicate of the element is, or capture writes the
+  // role form for a tree replay then finds two in.
+  it('leaves out a copy of the element that is the same box to a thousandth, as capture does', async () => {
+    const copy = el({ role: 'switch', frame: { x: 0.0392, y: 0.3, width: 0.9216, height: 0.06 } })
+    const driver = driverOf([row, copy, knob], { state: 'reachable', point: [0.5, 0.33], atCentre: true, frame: row.frame })
+    const result = await runFlow(flowOf('steps:\n  - tapOn: { label: Airplane Mode, at: { role: switch } }\n'), driver, OPTS)
+    expect(result.steps[0]).toMatchObject({ status: 'passed' })
+    expect(driver.taps).toEqual([[0.86, 0.33]])
   })
 
   // Measured on iOS 26.5 (SwiftUI sample, 402 × 874 pt): the switch runs 2 pt past its row's right edge.

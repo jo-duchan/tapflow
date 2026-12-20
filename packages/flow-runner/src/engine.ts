@@ -3,7 +3,7 @@ import type { ChromePayload, LaunchApplied, LaunchOptions, ReachResult } from '@
 import { EXPECTING_STEPS, type Flow, type InElement, type KeyModifier, type Selector, type Step, type ScrollDirection, type Viewport } from './schema.js'
 import { describeAnchor, effectPending, EffectWatch, observeEffect, judgeEffect, unmetAnchors, type EffectVerdict, type StepExpect } from './effect.js'
 import { matchSelector } from './selector.js'
-import { AIMED, contains, holds, sitsIn } from './capture/match.js'
+import { AIMED, contains, holds, sameBox, sitsIn } from './capture/match.js'
 import { exactUntil, selectorFor, suggestSelectors, type SelectorSuggestion } from './suggest.js'
 import { DeviceLacksError, EnvironmentStepError, isEnvironmentStepFailure, markEnvironmentFailure, TransientQueryError } from './errors.js'
 import {
@@ -617,11 +617,11 @@ async function touchInside(
       throw e
     }
     const el = report.touched!
-    // The read the element was found in; a refresh that failed leaves none, and one more read places the point — kept
-    // as the screen before the touch, which its `expect` is judged against.
-    if (!report.screen) report.screen = await driver.queryUITree(AbortSignal.timeout(Math.max(REACH_FLOOR_MS, deadline - Date.now())))
+    // The read the element was found in. A refresh that failed leaves none and the element as an older read had it,
+    // which may have moved: placing a point by that frame in a newer read can land outside it (CodeRabbit on #1517), so
+    // the element is found and reached again, as for a cover.
     const tree = report.screen
-    const placed = placeInside(tree, el, inside, sel)
+    const placed = tree ? placeInside(tree, el, inside, sel) : `${describeSelector(sel)}: the screen could not be read to place the touch inside it`
     // Waited out like a cover: a row's trailing control can be laid out a read after the row, or the row be reached at
     // its centre while the part `at` names is still past the screen's edge.
     let blocked: string
@@ -631,7 +631,7 @@ async function touchInside(
       // Nesting is judged against the element named, not the smallest hit: a button over the row's end can hold the
       // whole switch it covers. Strictly, with the target itself left out: a button whose centre is over the row is
       // still over it, and the switch `at` names may run past the row's edge.
-      const cover = tree.find((e) => e !== el && e !== placed.target && !sameFrame(e.frame, el.frame) && AIMED.has(e.role)
+      const cover = tree!.find((e) => e !== el && e !== placed.target && !sameBox(e, el) && AIMED.has(e.role)
         && (e.label || e.identifier) && contains(e, placed.point) && !holds(el, e) && !holds(e, el))
       if (!cover) return placed.point
       blocked = `${describeSelector(sel)}${describeInside(inside)} is covered by ${cover.label || cover.identifier}: a touch there would land on that instead`
@@ -660,7 +660,9 @@ function placeInside(
   if ('fraction' in inside) return { point: [round4(f.x + inside.fraction[0] * f.width), round4(f.y + inside.fraction[1] * f.height)] }
   // Read again on every run, so the point follows the layout: right to left, a wider screen, a turn.
   // Not the element itself, nor its copy in a read taken after the one it was found in.
-  const inner = tree.filter((e) => e !== el && !sameFrame(e.frame, f) && e.role === inside.role && sitsIn(e, el))
+  // The same duplicate rule as capture's (`sameBox`), so a tree capture wrote the role form from is one replay finds
+  // it in (CodeRabbit on #1517).
+  const inner = tree.filter((e) => e !== el && !sameBox(e, el) && e.role === inside.role && sitsIn(e, el))
   if (inner.length !== 1) {
     return inner.length === 0
       ? `${describeSelector(sel)} has no ${inside.role} inside it`

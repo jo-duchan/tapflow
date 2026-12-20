@@ -237,7 +237,8 @@ export function reachSubject(tree: UIElement[], point: Point, touched?: TouchObs
   return selectorFor(tree, hit) ? hit : insideNamed(tree, hit)?.element ?? hit
 }
 
-const sameBox = (a: UIElement, b: UIElement): boolean => holds(a, b) && holds(b, a)
+/** One element's copy in another read, or a container drawn exactly over its content: the same box to a thousandth. */
+export const sameBox = (a: UIElement, b: UIElement): boolean => holds(a, b) && holds(b, a)
 
 /**
  * A named element around an unnamed `hit`, and where in it the hit is (A-3): a SwiftUI Toggle's row is a named switch
@@ -250,7 +251,9 @@ const sameBox = (a: UIElement, b: UIElement): boolean => holds(a, b) && holds(b,
 function insideNamed(tree: UIElement[], hit: UIElement): { element: UIElement; selector: Selector; inElement: InElement } | null {
   let around: UIElement | null = null
   for (const e of tree) {
-    if (e === hit || sameBox(e, hit) || !sitsIn(hit, e) || !(e.label || e.identifier) || e.secure === true) continue
+    // A control a person aims at, never a list or a container: a list's unnamed rows leave it uncrowded, and a fraction
+    // of a list is a screen point with a name on it, moving with the scroll (CodeRabbit on #1517).
+    if (e === hit || !AIMED.has(e.role) || sameBox(e, hit) || !sitsIn(hit, e) || !(e.label || e.identifier) || e.secure === true) continue
     if (!around || e.frame.width * e.frame.height < around.frame.width * around.frame.height) around = e
   }
   if (!around) return null

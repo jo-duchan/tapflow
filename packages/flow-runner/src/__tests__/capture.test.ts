@@ -1170,6 +1170,15 @@ describe('matchStep', () => {
       expect(reachQuestions(tapAt(0.85, 0.33), ctxOf([row, knob]))).toEqual([row])
     })
 
+    // CodeRabbit on #1517: a list whose rows carry no names is not crowded, and a fraction of it moves with the scroll.
+    it('never borrows a list as the name, even one whose rows are unnamed', () => {
+      const list = el({ role: 'list', label: 'Photos', identifier: 'photos', frame: { x: 0, y: 0.1, width: 1, height: 0.8 } })
+      const cells = [0.1, 0.3, 0.5].map((y) => el({ role: 'cell', label: '', frame: { x: 0, y, width: 1, height: 0.2 } }))
+      const m = matchStep(tapAt(0.5, 0.4), ctxOf([list, ...cells]))
+      expect(m.step).not.toHaveProperty('inElement')
+      expect(m.fragile).toBe('no-selector')
+    })
+
     it('names a tap on a real Toggle\'s switch, which overhangs its row (iOS 26.5)', () => {
       const r = el({ role: 'switch', label: 'Notifications', identifier: 'form.notify', frame: { x: 20 / 402, y: 208 / 874, width: 362 / 402, height: 28 / 874 } })
       const caption = el({ role: 'text', label: 'Notifications', frame: { x: 20 / 402, y: 211.8 / 874, width: 96 / 402, height: 20.3 / 874 } })
