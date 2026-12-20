@@ -1351,8 +1351,8 @@ export function registerTools(server: McpServer, client: TapflowClient, options:
   async function tapElement(sessionId: string, element: { text?: string; id?: string; label?: string; role?: string; index?: number }, holdMs: number | undefined): Promise<ToolResult> {
     const { text, ...keys } = element
     // `text` is a flow's bare string — what Manual's capture writes first (`selectorFor`), so a capture that tapped by it
-    // keeps its name and Verify's second replay runs the flow as it is (#1431). A flow can write it only as a bare string,
-    // which holds nothing else.
+    // keeps its name and Verify's second replay runs the flow as it is (#1431). A flow writes it as a bare string or
+    // `{ text, timeout }`, which holds nothing else.
     if (text !== undefined && Object.values(keys).some((v) => v !== undefined)) {
       return err('tap: element.text stands alone, as a flow writes it; use id or label with role or index instead')
     }
@@ -1361,7 +1361,7 @@ export function registerTools(server: McpServer, client: TapflowClient, options:
     try {
       // JSON is YAML, and the parser `run_flow` uses is what says an element names nothing.
       const flow = parseFlow(JSON.stringify({ steps: [step] }), 'tap')
-      // A bare string carries no wait in a flow file, so the tool's is put on the parsed selector, as `timeout` would.
+      // The tool's wait is put on the parsed selector, as `timeout` would, so the selector recorded below is the bare text.
       const first = flow.steps[0]
       if (text !== undefined && first && (first.type === 'tapOn' || first.type === 'longPressOn')) first.selector.timeoutMs = ELEMENT_WAIT_S * 1000
       const rec = recording(sessionId)

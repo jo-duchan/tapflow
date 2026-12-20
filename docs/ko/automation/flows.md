@@ -63,11 +63,14 @@ steps:
 
 ### 셀렉터
 
-`tapOn`, `assertVisible`, `assertNotVisible`, `longPressOn`, 그리고 `pinch`의 `on`은 셀렉터로 요소를 지정합니다. 셀렉터는 세 가지 형태로 쓸 수 있습니다.
+`tapOn`, `assertVisible`, `assertNotVisible`, `longPressOn`, 그리고 `pinch`의 `on`은 셀렉터로 요소를 지정합니다. 셀렉터는 아래 형태로 쓸 수 있습니다.
 
 ```yaml
 # 문자열 하나 — 아래 순서로 해석합니다
 - tapOn: "로그인"
+
+# 같은 문자열 + 대기 시간(초), Maestro와 같은 형태
+- assertVisible: { text: "환영합니다", timeout: 20 }
 
 # 식별자로 명시
 - tapOn: { id: "com.example.app:id/login" }
@@ -100,7 +103,7 @@ steps:
 - `role` — 요소 종류(`button`·`text`·`cell`·`input` 등)로 좁힙니다. 버튼과 그 안의 텍스트가 라벨을 공유할 때 유용합니다.
 - `index` — 0부터 세는 순번으로, 남은 매칭 중 N번째를 고릅니다. 라벨·id가 없어 `role`만으로도 여럿이 잡히는 행에 씁니다.
 
-객체 형태는 `id`·`label`·`role` 중 하나는 있어야 하고, `role`·`index`는 그 집합을 더 좁힙니다.
+객체 형태는 `id`·`label`·`role` 중 하나는 있어야 하고, `role`·`index`는 그 집합을 더 좁힙니다. `{ text }`는 문자열 하나에 `timeout`만 더한 형태라 다른 키와 함께 쓸 수 없습니다. 문자열 하나와 같은 순서로 해석해 부분 라벨도 매칭되므로 값을 확인할 때는 `{ label, exact: true }`를 씁니다.
 
 `timeout`은 초 단위이며 기본값은 10초, 최대 2147483.647초(약 24.8일)입니다. 셀렉터마다 개별로 지정할 수 있습니다. 밀리초로 환산해 0이 되는 값(예: 0.0004초)은 거부됩니다.
 

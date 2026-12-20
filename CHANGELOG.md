@@ -7,12 +7,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- **A selector can be written `{ text, timeout }`**, the single-string selector with a wait, in Maestro's shape but not its matching: `assertVisible: { text: "Welcome", timeout: 20 }`. It resolves exactly like `assertVisible: "Welcome"`, partial label included, and takes no key but `timeout`; to narrow it with `role` or `index`, or to check a whole value, use `label` (with `exact: true`). Flows that parse today parse the same. A CLI or MCP server older than this release refuses a flow that uses it. Update the CLI and the MCP server.
+
 ### Changed
 
 - **An AI agent capturing a flow adds the checks a capture cannot record while it captures.** The MCP guide (`get_testing_guide` topic `flows`, and `migration`) now tells the agent to run an `assertField`, an `assertNotVisible`, or an `assertVisible` with a timeout after a slow step, with `run_flow` once it has read the screen: the capture records it there and `capture_flow`'s Verify replays it. Before, the guide said to edit the saved YAML afterwards, which a flow with a password cannot be replayed through, so `flow import --agent` dropped a source test's field and "is gone" checks. The migration guide also tells the agent to name a password's secret after the environment variable the source test reads it from.
 
 ### Fixed
 
+- **A flow with the wrong shape is told what a flow looks like.** A flow in Maestro's layout (`appId`, then `---`, then the steps), a bare list of steps, or an empty file now fails with the shape of a flow and a three-line example, instead of the YAML library's "use YAML.parseAllDocuments()". An unknown selector key now lists the forms a selector takes. In the MCP guide (`get_testing_guide` topic `flows`), the agent is told the same and that a selector's `timeout` is in seconds. In the field trial every agent's first `run_flow` failed on one of these.
 - `connect_device` with `reset: true` on a shut-down device now says to boot it with `boot_device` first, and `flow import --agent`'s request says so too. A unit stopped for a secret now says that `flow import` takes no `--secret` and that running again runs the agent again for that file.
 
 ## [0.36.0] - 2026-12-19

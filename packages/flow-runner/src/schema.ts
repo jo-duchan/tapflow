@@ -5,7 +5,7 @@ import { compactLaunchOptions, launchOptionsProblem } from '@tapflowio/protocol/
 import type { EffectAnchor, StepExpect } from './effect.js'
 
 export interface Selector {
-  // Bare-string selector: resolved as exact identifier → exact label → partial label.
+  // Bare-string selector, or `{ text, timeout }`: resolved as exact identifier → exact label → partial label → placeholder.
   text?: string
   id?: string
   label?: string
@@ -114,21 +114,31 @@ function isRecord(v: unknown): v is Record<string, unknown> {
   return typeof v === 'object' && v !== null && !Array.isArray(v)
 }
 
+const SELECTOR_FORMS = 'a string, { id, label, role, index, exact, timeout }, or { text, timeout }'
+
 export function parseSelector(v: unknown, ctx: string): Selector {
   if (typeof v === 'string') {
     if (v.length === 0) throw new ValidationError(`${ctx}: selector must not be empty`)
     return { text: v }
   }
   if (isRecord(v)) {
-    const { id, label, role, index, exact, timeout, ...rest } = v as {
-      id?: unknown; label?: unknown; role?: unknown; index?: unknown; exact?: unknown; timeout?: unknown
+    const { id, label, role, index, exact, timeout, text, ...rest } = v as {
+      id?: unknown; label?: unknown; role?: unknown; index?: unknown; exact?: unknown; timeout?: unknown; text?: unknown
     }
     const unknownKeys = Object.keys(rest)
-    if (unknownKeys.length > 0) throw new ValidationError(`${ctx}: unknown selector keys: ${unknownKeys.join(', ')}`)
-    if (id === undefined && label === undefined && role === undefined) {
-      throw new ValidationError(`${ctx}: selector needs "id", "label", or "role"`)
-    }
+    if (unknownKeys.length > 0) throw new ValidationError(`${ctx}: unknown selector keys: ${unknownKeys.join(', ')} (${SELECTOR_FORMS})`)
     const selector: Selector = {}
+    // `{ text }` is the bare string with room for a wait — the form Maestro writes and agents reach for. It stays the bare
+    // string and nothing more: every reader of `Selector.text` (matchSelector, suggest, the YAML writer) treats it so.
+    if (text !== undefined) {
+      if (typeof text !== 'string' || text.length === 0) throw new ValidationError(`${ctx}: "text" must be a non-empty string`)
+      if (id !== undefined || label !== undefined || role !== undefined || index !== undefined || exact !== undefined) {
+        throw new ValidationError(`${ctx}: "text" takes only "timeout": it is the bare string, found by id, then label, then part of a label. To narrow it with role or index, or to match a whole label, use "label" (with exact: true for a value)`)
+      }
+      selector.text = text
+    } else if (id === undefined && label === undefined && role === undefined) {
+      throw new ValidationError(`${ctx}: selector needs "id", "label", "role" or "text" (${SELECTOR_FORMS})`)
+    }
     if (id !== undefined) {
       if (typeof id !== 'string' || id.length === 0) throw new ValidationError(`${ctx}: "id" must be a non-empty string`)
       selector.id = id
@@ -162,7 +172,7 @@ export function parseSelector(v: unknown, ctx: string): Selector {
     }
     return selector
   }
-  throw new ValidationError(`${ctx}: selector must be a string or { id, label, role, index, exact, timeout }`)
+  throw new ValidationError(`${ctx}: selector must be ${SELECTOR_FORMS}`)
 }
 
 function parsePoint(v: unknown, ctx: string, key: string): [number, number] {
@@ -453,14 +463,21 @@ function parseViewport(v: unknown, file: string): Viewport {
   return { width: width as number, height: height as number }
 }
 
+const FLOW_SHAPE = 'a flow is one YAML mapping with name, appId and a "steps" list, not a list or several documents split by "---". '
+  + 'For example:\nname: sign-in\nappId: com.example.app\nsteps:\n  - launchApp\n  - tapOn: "Sign in"\n  - assertVisible: { text: "Welcome", timeout: 10 }'
+
 export function parseFlow(yamlText: string, file: string): Flow {
   let doc: unknown
   try {
     doc = parseYaml(yamlText)
   } catch (e) {
+    // Maestro's layout (`appId`, `---`, then the steps) is what an agent writes first, and the library's own words
+    // ("use YAML.parseAllDocuments()") say nothing about a flow.
+    if ((e as { code?: unknown }).code === 'MULTIPLE_DOCS') throw new ValidationError(`${file}: ${FLOW_SHAPE}`)
     throw new ValidationError(`${file}: invalid YAML — ${(e as Error).message}`)
   }
-  if (!isRecord(doc)) throw new ValidationError(`${file}: flow must be a YAML mapping with a "steps" list`)
+  if (doc === null || doc === undefined) throw new ValidationError(`${file}: the flow is empty; ${FLOW_SHAPE}`)
+  if (!isRecord(doc)) throw new ValidationError(`${file}: ${FLOW_SHAPE}`)
 
   const { name, appId, tags, viewport, steps, ...rest } = doc as { name?: unknown; appId?: unknown; tags?: unknown; viewport?: unknown; steps?: unknown }
   const unknownKeys = Object.keys(rest)
