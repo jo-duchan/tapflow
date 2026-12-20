@@ -508,13 +508,13 @@ describe('flow import --agent: a unit', () => {
     agentScripts.push(saves('login', { 'login.yaml': SECRET_FLOW }))
     expect(await run(['m'], { from: 'maestro', ...AGENT })).toBe(1)
     expect(output()).toMatch(/needs-secret 1/)
-    expect(output()).toMatch(/set APP_PASSWORD in the environment \(flow import takes no --secret\) and run again: the agent runs this file again/)
+    expect(output()).toMatch(/set APP_PASSWORD in the environment \(flow import takes no --secret\) and run again: tapflow replays this staged flow, without the agent/)
     expect(gates()).toEqual([])
     expect(exists('.tapflow/import/login.staging/login.yaml')).toBe(true)
 
     deps.env = { APP_PASSWORD: 'hunter2' }
-    agentScripts.push(saves('login', { 'login.yaml': SECRET_FLOW }))
     expect(await run(['m'], { from: 'maestro', ...AGENT })).toBe(0)
+    expect(agents()).toHaveLength(1)
     expect(gates()[0]!.args.slice(-2)).toEqual(['--secret', 'APP_PASSWORD'])
     expect(gates()[0]!.options.env).toEqual({ APP_PASSWORD: 'hunter2' })
     expect(output()).not.toMatch(/hunter2/)
@@ -640,6 +640,127 @@ describe('flow import --agent: resume', () => {
     expect(await run(['m'], { from: 'maestro', ...AGENT })).toBe(0)
     fs.rmSync(path.join(dir, '.tapflow/flows/login.yaml'))
     agentScripts.push(saves('login', { 'login.yaml': FLOW }))
+    expect(await run(['m'], { from: 'maestro', ...AGENT })).toBe(0)
+    expect(agents()).toHaveLength(2)
+  })
+})
+
+// 3rd migration trial (2026-12-20): a rerun after needs-secret ran the agent again, which named the secret anew
+// (APP_PASSWORD, then LOGIN_PASSWORD), so following the printed instruction did not end.
+describe('flow import --agent: a rerun replays what only lacked a gate, without the agent', () => {
+  const TWO = { 'login.yaml': FLOW, 'login-pw.yaml': SECRET_FLOW }
+
+  it('replays only the flow left for a secret, keeps the one already placed, and finishes the unit', async () => {
+    write('m/login.yaml', GAPPED)
+    agentScripts.push(saves('login', TWO))
+    expect(await run(['m'], { from: 'maestro', ...AGENT })).toBe(1)
+    expect(JSON.parse(read('.tapflow/import/login.agent.json')).tapflow).toMatchObject({ done: false, build: '7', gatePending: ['login-pw.yaml'] })
+
+    // A file nobody asked for, dropped into staging since, is not replayed.
+    write('.tapflow/import/login.staging/login-extra.yaml', FLOW)
+    logs = []
+    deps.env = { APP_PASSWORD: 'hunter2' }
+    expect(await run(['m'], { from: 'maestro', ...AGENT })).toBe(0)
+    expect(agents()).toHaveLength(1)
+    expect(output()).toMatch(/replay login-pw\.yaml the agent left staged, without the agent/)
+    expect(output()).toMatch(/About 1 min each replayed without the agent, one at a time: about 1 min\./)
+    expect(gates().slice(1).map((g) => path.basename(g.args[3]!))).toEqual(['login-pw.yaml'])
+    expect(exists('.tapflow/import/login.staging/login-extra.yaml')).toBe(true)
+    const state = JSON.parse(read('.tapflow/import/login.agent.json')).tapflow
+    expect(state).toMatchObject({ done: true })
+    expect(state.flows.sort()).toEqual(['.tapflow/flows/login-pw.yaml', '.tapflow/flows/login.yaml'])
+    expect(state.gatePending).toBeUndefined()
+
+    // Both are in the state, so one removed from --out is noticed and the unit runs again.
+    fs.rmSync(path.join(dir, '.tapflow/flows/login.yaml'))
+    agentScripts.push(saves('login', TWO))
+    expect(await run(['m'], { from: 'maestro', ...AGENT })).toBe(0)
+    expect(agents()).toHaveLength(2)
+  })
+
+  it('runs the agent again when a flow collided with one in --out the import did not write', async () => {
+    write('m/login.yaml', GAPPED)
+    write('.tapflow/flows/login.yaml', 'name: mine\nsteps:\n  - launchApp\n')
+    agentScripts.push(saves('login', TWO))
+    expect(await run(['m'], { from: 'maestro', ...AGENT })).toBe(1)
+    expect(output()).toMatch(/not moved/)
+    expect(JSON.parse(read('.tapflow/import/login.agent.json')).tapflow.gatePending).toBeUndefined()
+    deps.env = { APP_PASSWORD: 'hunter2' }
+    agentScripts.push(saves('login', TWO))
+    await run(['m'], { from: 'maestro', ...AGENT })
+    expect(agents()).toHaveLength(2)
+  })
+
+  it('tells a run with --overwrite to leave it out to get the replay', async () => {
+    write('m/login.yaml', GAPPED)
+    agentScripts.push(saves('login', TWO))
+    expect(await run(['m'], { from: 'maestro', ...AGENT, overwrite: true })).toBe(1)
+    expect(output()).toMatch(/and run again without --overwrite: tapflow replays this staged flow, without the agent/)
+  })
+
+  it('replays a flow whose gate could not use the device', async () => {
+    write('m/login.yaml', GAPPED)
+    agentScripts.push(saves('login', { 'login.yaml': FLOW }))
+    gate = () => ({ code: 2, stderr: '✗ cannot connect to relay\n' })
+    expect(await run(['m'], { from: 'maestro', ...AGENT })).toBe(1)
+    gate = () => ({ code: 0 })
+    expect(await run(['m'], { from: 'maestro', ...AGENT })).toBe(0)
+    expect(agents()).toHaveLength(1)
+  })
+
+  it.each([
+    ['--overwrite', () => ({ overwrite: true })],
+    ['another --build', () => ({ build: 8 })],
+    ['a changed source', () => { write('m/login.yaml', `${GAPPED}- back\n`); return {} }],
+    ['a removed staged flow', () => { fs.rmSync(path.join(dir, '.tapflow/import/login.staging/login-pw.yaml')); return {} }],
+  ] as const)('runs the agent again after %s', async (_, change) => {
+    write('m/login.yaml', GAPPED)
+    agentScripts.push(saves('login', TWO))
+    expect(await run(['m'], { from: 'maestro', ...AGENT })).toBe(1)
+    deps.env = { APP_PASSWORD: 'hunter2' }
+    const extra = change()
+    agentScripts.push(saves('login', TWO))
+    await run(['m'], { from: 'maestro', ...AGENT, ...extra })
+    expect(agents()).toHaveLength(2)
+  })
+
+  it('runs the agent again when a sibling flow failed, the agent timed out, or no result was written', async () => {
+    write('m/login.yaml', GAPPED)
+    agentScripts.push(saves('login', TWO))
+    gate = () => ({ code: 1, stderr: 'failed\n' })
+    expect(await run(['m'], { from: 'maestro', ...AGENT })).toBe(1)
+    expect(JSON.parse(read('.tapflow/import/login.agent.json')).tapflow.gatePending).toBeUndefined()
+    // Not promised a replay without the agent, which this unit will not get.
+    expect(output()).toMatch(/needs-secret\S* \S*login-pw\.yaml.*and run again: the agent runs this file again, since another of its flows did not pass/)
+    expect(output()).not.toMatch(/replays this staged flow/)
+
+    gate = () => ({ code: 0 })
+    agentScripts.push(() => { saves('login', TWO)(); return 'hang' })
+    expect(await run(['m'], { from: 'maestro', ...AGENT })).toBe(1)
+    expect(agents()).toHaveLength(2)
+    expect(JSON.parse(read('.tapflow/import/login.agent.json')).tapflow.gatePending).toBeUndefined()
+
+    agentScripts.push(() => { write('.tapflow/import/login.staging/login-pw.yaml', SECRET_FLOW) })
+    expect(await run(['m'], { from: 'maestro', ...AGENT })).toBe(1)
+    expect(agents()).toHaveLength(3)
+    expect(JSON.parse(read('.tapflow/import/login.agent.json')).tapflow.gatePending).toBeUndefined()
+  })
+
+  it('still replays when a stray file sits beside the pending flow, and a replay that fails sends the next run to the agent', async () => {
+    write('m/login.yaml', GAPPED)
+    agentScripts.push(saves('login', { ...TWO, 'notes.yaml': FLOW }))
+    expect(await run(['m'], { from: 'maestro', ...AGENT })).toBe(1)
+    expect(JSON.parse(read('.tapflow/import/login.agent.json')).tapflow.gatePending).toEqual(['login-pw.yaml'])
+
+    deps.env = { APP_PASSWORD: 'wrong' }
+    gate = () => ({ code: 1, stderr: 'assertVisible "Home": not found\n' })
+    expect(await run(['m'], { from: 'maestro', ...AGENT })).toBe(1)
+    expect(agents()).toHaveLength(1)
+    expect(JSON.parse(read('.tapflow/import/login.agent.json')).tapflow.gatePending).toBeUndefined()
+
+    gate = () => ({ code: 0 })
+    deps.env = { APP_PASSWORD: 'hunter2' }
+    agentScripts.push(saves('login', TWO))
     expect(await run(['m'], { from: 'maestro', ...AGENT })).toBe(0)
     expect(agents()).toHaveLength(2)
   })

@@ -17,8 +17,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **`flow import --agent` run again after a unit stopped only for a secret or the device replays the flows it left, without the agent.** Before, it ran the agent from scratch, and an agent that chose the secret's name (a source test that hard-codes the password) could choose another one and stop again, so setting the name it printed did not finish the import. Now a unit the agent finished, whose remaining flows lacked only a secret in the environment or a free device, is replayed from staging on the next run, under the same source and build; the confirmation lists it and estimates about a minute. A gate failure, a timeout, a changed source or build, or `--overwrite` runs the agent as before. Update the CLI.
 - **A flow with the wrong shape is told what a flow looks like.** A flow in Maestro's layout (`appId`, then `---`, then the steps), a bare list of steps, or an empty file now fails with the shape of a flow and a three-line example, instead of the YAML library's "use YAML.parseAllDocuments()". An unknown selector key now lists the forms a selector takes. In the MCP guide (`get_testing_guide` topic `flows`), the agent is told the same and that a selector's `timeout` is in seconds. In the field trial every agent's first `run_flow` failed on one of these.
-- `connect_device` with `reset: true` on a shut-down device now says to boot it with `boot_device` first, and `flow import --agent`'s request says so too. A unit stopped for a secret now says that `flow import` takes no `--secret` and that running again runs the agent again for that file.
+- `connect_device` with `reset: true` on a shut-down device now says to boot it with `boot_device` first, and `flow import --agent`'s request says so too. A unit stopped for a secret now says that `flow import` takes no `--secret`.
 
 ## [0.36.0] - 2026-12-19
 
