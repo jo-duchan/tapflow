@@ -32,7 +32,11 @@ export type ObserverTreeRead =
   | { kind: 'answer'; nodes: unknown; orientation: unknown; pid: number }
   | { kind: 'declined'; why: string; pid: number }
   | { kind: 'away' }
+  /** The app was asked and did not answer by the deadline. */
   | { kind: 'silent' }
+  /** Not asked (a read waited in line past the relay's patience, or the request could not be written), or answered with
+   *  something that is not a tree: says nothing about whether the app answers. */
+  | { kind: 'unanswered' }
 
 export interface ObserverHost {
   /** Whether the app has a process on the device (`launchctl list`). Asked only when no answer came at once. */
@@ -204,12 +208,13 @@ export class AppObserver {
     const before = this.queues.get(udid) ?? Promise.resolve()
     const queuedAt = Date.now()
     const next = before.catch(() => undefined).then(async (): Promise<ObserverTreeRead> => {
-      if (Date.now() - queuedAt > this.staleQueueMs) return { kind: 'silent' }
+      if (Date.now() - queuedAt > this.staleQueueMs) return { kind: 'unanswered' }
       const got = await this.exchange(udid, bundleId, 'tree:')
+      if (got.kind === 'unsent' || got.kind === 'foreign') return { kind: 'unanswered' }
       if (got.kind !== 'body') return got
       const pid = got.body['pid']
       const tree = got.body['tree'] as Record<string, unknown> | undefined
-      if (typeof pid !== 'number' || typeof tree !== 'object' || tree === null) return { kind: 'silent' }
+      if (typeof pid !== 'number' || typeof tree !== 'object' || tree === null) return { kind: 'unanswered' }
       if (typeof tree['why'] === 'string') return { kind: 'declined', why: tree['why'], pid }
       return { kind: 'answer', nodes: tree['nodes'], orientation: tree['orientation'], pid }
     })
@@ -220,14 +225,19 @@ export class AppObserver {
 
   private async ask(udid: string, bundleId: string): Promise<ObserverRead> {
     const got = await this.exchange(udid, bundleId, '')
+    if (got.kind === 'unsent' || got.kind === 'foreign') return { kind: 'silent' }
     if (got.kind !== 'body') return got
     const body = got.body
     return { kind: 'answer', keyboard: body['keyboard'], field: body['field'], ...(body['insert'] === 1 ? { insert: true } : {}) }
   }
 
-  /** One request, `<prefix><nonce>` and the bundle, and its answer: the body when its nonce and bundle are the ones asked. */
-  private async exchange(udid: string, bundleId: string, prefix: string): Promise<{ kind: 'body'; body: Record<string, unknown> } | { kind: 'away' } | { kind: 'silent' }> {
-    if (!bundleId) return { kind: 'silent' }
+  /**
+   * One request, `<prefix><nonce>` and the bundle, and its answer: the body when its nonce and bundle are the ones asked.
+   * `silent` only when the app was asked and the deadline passed; `unsent` when nothing was asked, `foreign` when what
+   * came back was not this request's answer.
+   */
+  private async exchange(udid: string, bundleId: string, prefix: string): Promise<{ kind: 'body'; body: Record<string, unknown> } | { kind: 'away' } | { kind: 'silent' } | { kind: 'unsent' } | { kind: 'foreign' }> {
+    if (!bundleId) return { kind: 'unsent' }
     const dir = this.dir(udid)
     // Behind the home screen or another app: a suspended app cannot answer, and waiting out the deadline would only
     // make every read there slow.
@@ -242,7 +252,7 @@ export class AppObserver {
       await writeFile(join(dir, 'request.tmp'), request, { mode: 0o600 })
       await rename(join(dir, 'request.tmp'), join(dir, 'request'))
     } catch {
-      return { kind: 'silent' }   // no directory: the device was not prepared (an older boot path)
+      return { kind: 'unsent' }   // no directory: the device was not prepared (an older boot path)
     }
     const asked = Date.now()
     const deadline = asked + this.deadlineMs
@@ -257,7 +267,7 @@ export class AppObserver {
         await this.takeBack(dir, request)
         const body = parse(text)
         if (body && body['nonce'] === nonce && body['bundle'] === bundleId) return { kind: 'body', body }
-        return { kind: 'silent' }
+        return { kind: 'foreign' }
       }
       if (runningNow === false) break
       if (Date.now() >= deadline) break

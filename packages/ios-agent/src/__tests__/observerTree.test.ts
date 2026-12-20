@@ -1,7 +1,7 @@
 import { describe, it, expect } from 'vitest'
 import { readFileSync, readdirSync } from 'node:fs'
 import { join } from 'node:path'
-import { elementType, observerTreeElements, turnOfOrientation, type ObserverTreeNode } from '../observerTree'
+import { elementType, observerTreeElements, tenth, treeInAppSupported, turnOfOrientation, type ObserverTreeNode } from '../observerTree'
 
 // The app observer's tree replaces the runner's only where the two agree element for element (#1505). Each fixture is
 // one screen read three ways, observer, runner, observer, kept only when the two observer reads agreed: the nodes the
@@ -60,6 +60,10 @@ describe('what the runner must read instead', () => {
   it('a web view out of view (a tab not shown) leaves the tree the observer\'s', () => {
     const nodes = [...base, { y: 83, r: 1, f: [0, 900, 402, 600] }]
     expect(observerTreeElements(nodes)?.elements.map((e) => e.label)).toEqual(['OK'])
+  })
+
+  it('a web view with no frame to place is taken as in view', () => {
+    expect(observerTreeElements([...base, { y: 83, r: 1 }])).toBeUndefined()
   })
 
   it('a web view in view, even partly, is the runner\'s', () => {
@@ -131,5 +135,28 @@ describe('the interface turn', () => {
     expect([1, 2, 3, 4].map(turnOfOrientation)).toEqual([0, 180, 270, 90])
     expect(turnOfOrientation(0)).toBeUndefined()
     expect(turnOfOrientation('1')).toBeUndefined()
+  })
+})
+
+describe('a frame to the tenth of a point, as printf prints it', () => {
+  it('rounds an exact tie to even, as `%.1f` does, and anything else as toFixed does', () => {
+    expect(tenth(27.25)).toBe(27.2)
+    expect(tenth(27.75)).toBe(27.8)
+    expect(tenth(26.25)).toBe(26.2)
+    expect(tenth(-27.25)).toBe(-27.2)
+    expect(tenth(0.15)).toBe(0.1)
+    expect(tenth(16.333)).toBe(16.3)
+    expect(tenth(402)).toBe(402)
+  })
+})
+
+describe('the iOS versions the mapping was checked on', () => {
+  it('is 26 and 27, and any other version is the runner\'s', () => {
+    expect(treeInAppSupported('iOS 26.5')).toBe(true)
+    expect(treeInAppSupported('iOS 27.0')).toBe(true)
+    expect(treeInAppSupported('iOS 18.5')).toBe(false)
+    expect(treeInAppSupported('iOS 28.0')).toBe(false)
+    expect(treeInAppSupported(undefined)).toBe(false)
+    expect(treeInAppSupported('watchOS 26.0')).toBe(false)
   })
 })

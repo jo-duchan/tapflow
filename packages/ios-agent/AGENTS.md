@@ -685,18 +685,27 @@ which answered, and `reach` still asks the runner.
 - **What makes the lists identical, each found by a fixture that differed**: the application is never an element (the
   runner prints it with no frame), frames are taken to the tenth of a point debugDescription prints before dividing,
   and CRLF becomes LF in every string, as `splitSystemAlert` does to the runner's whole body (Ice Cubes' server text).
-  The same `elementsFromRaw` then keeps, clips and dedupes both. `src/__fixtures__/observer-tree/` holds screens read
+  A frame exactly on a twentieth (x.25, x.75) is rounded to even, as printf rounds it. The same `elementsFromRaw` then keeps, clips and dedupes both. `src/__fixtures__/observer-tree/` holds screens read
   observer, runner, observer, kept only when the two observer reads agreed: SwiftUI, UIKit, React Native and Ice Cubes
-  on iOS 26.5 (Xcode 26.6), the samples and React Native on iOS 27.0 (Xcode 27.1).
+  on iOS 26.5 (Xcode 26.6), the samples and React Native on iOS 27.0 (Xcode 27.1), the keyboard up with a field
+  focused on both.
 - **The runner reads whatever this cannot answer exactly**, per read: an app not active (a SpringBoard alert over it,
   which the runner's read is what lists — measured with Calendar's prompts), no snapshot (below), a web view's page in
-  view (an `AXRemoteElement` node: its elements are in WebKit's process, and the runner lists them), more than 5,000
-  nodes, an interface not upright (where a landscape app's accessibility frames land against the runner's is not
+  view (an `AXRemoteElement` node: its elements are in WebKit's process, and the runner lists them; one with no frame
+  counts as in view), more than 5,000
+  nodes, an interface not upright or turning while the snapshot was taken (read before and after it, as the runner
+  does; where a landscape app's accessibility frames land against the runner's is not
   measured), the app away, a device not armed at this boot, and a multi-panel device. A web view out of view (a tab
   not shown) leaves the tree the observer's: the runner does not list its page either (measured on both samples).
-- **An app that did not answer is not asked again until it is launched or installed again** (`treeFromRunner`): silence
-  costs a read the observer's deadline (1.5 s). An app running under Rosetta (an x86_64-only build, such as TheApp
-  1.10) never loads the arm64 observer, and is the case that reaches it.
+- **An app that let two tree requests in a row pass in silence is not asked again until it is launched or installed
+  again** (`treeSilences`): silence costs a read the observer's deadline (1.5 s). An app running under Rosetta (an
+  x86_64-only build, such as TheApp 1.10) never loads the arm64 observer, and is the case that reaches it. One silence
+  is not enough: an app's first snapshot took 1.9 s on a loaded iOS 27.0 and answered in tens of milliseconds after. A
+  request never asked (one that waited in line past the relay's 4 s, or a directory missing) is `unanswered` and counts
+  for nothing, and a tree that cannot be written as JSON (half a surrogate pair in a label) is answered `unencodable`
+  rather than left silent.
+- **Only on the iOS versions it was checked on** (`treeInAppSupported`: 26 and 27). A type number or a trait bit can
+  move with a runtime and nothing on the device would say so; a new version joins once the parity run passes on it.
 - **The snapshot needs app accessibility**: an app launched with it on answers from about 0.6 s after the launch; one
   launched with it off has no such selector until a runner has read it (seen once on iOS 26.5: declined, the runner
   read, then answered). The runner turns the setting on while it is up and **writes

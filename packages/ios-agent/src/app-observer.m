@@ -274,9 +274,11 @@ static id tfo_attr(NSDictionary *attrs, int n) {
   return v ?: attrs[[NSString stringWithFormat:@"%d", n]];
 }
 
+// Copied: the app may hand over a mutable string it goes on changing on the main queue while the answer is serialized
+// on another.
 static NSString *tfo_text_of(id v) {
-  if ([v isKindOfClass:NSString.class]) return v;
-  if ([v isKindOfClass:NSAttributedString.class]) return ((NSAttributedString *)v).string;
+  if ([v isKindOfClass:NSString.class]) return [v copy];
+  if ([v isKindOfClass:NSAttributedString.class]) return [((NSAttributedString *)v).string copy];
   if ([v isKindOfClass:NSNumber.class]) return [v stringValue];
   return nil;
 }
@@ -296,7 +298,8 @@ static BOOL tfo_tree_walk(NSDictionary *node, int depth, NSMutableArray *out) {
   if ([tfo_attr(attrs, 5003) isEqual:@"AXRemoteElement"]) n[@"r"] = @1;
   n[@"d"] = @(depth);
   id type = tfo_attr(attrs, 5058);
-  n[@"y"] = [type isKindOfClass:NSNumber.class] ? type : @0;
+  // Rebuilt as an integer: the app's own NSNumber could hold a NaN, which NSJSONSerialization throws on.
+  n[@"y"] = @([type isKindOfClass:NSNumber.class] ? [type integerValue] : 0);
   // The low 32 bits only: JSON numbers past 2^53 lose their low bits in the agent, and the traits read (button 0,
   // selected 3, keyboard focus 21) are all below 32. Bit 53 (a switch) is read from the type instead.
   id traits = tfo_attr(attrs, 2004);
@@ -331,6 +334,9 @@ static NSDictionary *tfo_tree(void) {
   SEL snapshot = sel_registerName("_accessibilityUserTestingSnapshotWithOptions:");
   if (![app respondsToSelector:snapshot]) return @{ @"why": @"no-snapshot" };
   if (!tfo_ax_runtime()) return @{ @"why": @"no-runtime" };
+  // Read on both sides of the snapshot, as the runner reads it around its tree: a turn that finished during it is 0,
+  // which the agent reads as no turn and asks the runner.
+  NSInteger turnBefore = tfo_int(tfo_send(tfo_key_window(), "windowScene"), "interfaceOrientation");
   // The attributes `UIElement` is built from: label, identifier, frame, traits, type, placeholder, value, class.
   NSDictionary *opts = @{
     @"attributes": @[@2001, @5019, @2003, @2004, @5058, @5043, @2158, @5003],
@@ -352,16 +358,28 @@ static NSDictionary *tfo_tree(void) {
   @try { whole = tfo_tree_walk(snap, 0, nodes); } @catch (NSException *e) { return @{ @"why": @"failed" }; }
   if (!whole) return @{ @"why": @"too-large" };
 
-  id scene = tfo_send(tfo_key_window(), "windowScene");
-  return @{ @"nodes": nodes, @"orientation": @(tfo_int(scene, "interfaceOrientation")) };
+  NSInteger turnAfter = tfo_int(tfo_send(tfo_key_window(), "windowScene"), "interfaceOrientation");
+  return @{ @"nodes": nodes, @"orientation": @(turnBefore == turnAfter ? turnAfter : 0) };
 }
 
-/** The answer to tree request `nonce`: built on the main queue, serialized and written off it. */
+/** The answer to tree request `nonce`: built on the main queue, serialized and written off it. A tree that cannot be
+ *  written as JSON (a label holding half of a surrogate pair, which NSJSONSerialization refuses with no exception) is
+ *  answered as declined, never left unanswered: silence would send the app's reads to the runner until it is relaunched. */
 static void tfo_tree_answer(uint64_t nonce) {
   NSDictionary *tree = tfo_tree();
   NSString *path = [g_dir stringByAppendingFormat:@"/%llu.json", nonce];
-  NSDictionary *body = @{ @"nonce": [NSString stringWithFormat:@"%llu", nonce], @"bundle": g_bundle, @"pid": @(getpid()), @"tree": tree };
-  dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{ tfo_write(path, body); });
+  NSDictionary *head = @{ @"nonce": [NSString stringWithFormat:@"%llu", nonce], @"bundle": g_bundle, @"pid": @(getpid()) };
+  dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
+    NSMutableDictionary *body = [head mutableCopy];
+    body[@"tree"] = tree;
+    NSData *json = nil;
+    @try { json = [NSJSONSerialization dataWithJSONObject:body options:0 error:nil]; } @catch (NSException *e) { json = nil; }
+    if (!json) {
+      body[@"tree"] = @{ @"why": @"unencodable" };
+      json = [NSJSONSerialization dataWithJSONObject:body options:0 error:nil];
+    }
+    if (json) tfo_write_data(path, json);
+  });
 }
 
 // ── a web view's focused element (#1454) ─────────────────────────────────────

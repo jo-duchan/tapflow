@@ -64,8 +64,20 @@ export function elementType(node: ObserverTreeNode): string {
  *  descriptions carry CRLF in the snapshot and LF in the runner's tree. */
 const lines = (v: string): string => v.replace(/\r\n/g, '\n')
 
-/** debugDescription prints a frame to a tenth of a point, and the runner's frames are read from that print. */
-const tenth = (v: number): number => Number(v.toFixed(1))
+/**
+ * debugDescription prints a frame to a tenth of a point, and the runner's frames are read from that print. `toFixed`
+ * rounds as printf does except on an exact tie, which printf rounds to even (`%.1f` of 27.25 is 27.2, `toFixed` 27.3).
+ * In binary only a quarter point can be an exact tie at a tenth: x.25 and x.75.
+ */
+export function tenth(v: number): number {
+  const a = Math.abs(v)
+  if (Number.isInteger(a * 4) && !Number.isInteger(a * 2)) {
+    const below = Math.floor(a * 10)
+    const even = below % 2 === 0 ? below : below + 1
+    return Math.sign(v) * even / 10
+  }
+  return Number(v.toFixed(1))
+}
 
 function rawOf(node: ObserverTreeNode): RawNode {
   const type = elementType(node)
@@ -103,7 +115,8 @@ export function observerTreeElements(nodes: unknown): { elements: UIElement[]; a
   if (!window) return undefined
   // Content another process draws, in view: the runner lists it and this cannot. One out of view (a web view in a tab
   // not shown) the runner does not list either (measured on both samples' tabs after the web tab was opened).
-  if (list.some((n, i) => n.r === 1 && overlaps(raw[i]!.frame, window))) return undefined
+  // One with no frame to place is taken as in view.
+  if (list.some((n, i) => n.r === 1 && (!raw[i]!.frame || overlaps(raw[i]!.frame, window)))) return undefined
   const { elements, aspect, hasPositiveWindow } = elementsFromRaw(raw)
   if (!hasPositiveWindow || aspect === undefined) return undefined
   return { elements, aspect }
@@ -112,4 +125,17 @@ export function observerTreeElements(nodes: unknown): { elements: UIElement[]; a
 function overlaps(a: RawNode['frame'], b: NonNullable<RawNode['frame']>): boolean {
   if (!a) return false
   return Math.min(a.x + a.width, b.x + b.width) > Math.max(a.x, b.x) && Math.min(a.y + a.height, b.y + b.height) > Math.max(a.y, b.y)
+}
+
+/**
+ * The iOS versions the mapping was checked against the runner on (`scripts/ios-tree-parity.mjs`): 26 (26.5, Xcode 26.6)
+ * and 27 (27.0, Xcode 27.1). A type number, a trait bit or the requesting client can move with a runtime, and nothing on
+ * the device would say so, so any other version is read by the runner until the parity run passes on it and it is
+ * added here.
+ */
+const TREE_IN_APP_MAJORS = new Set([26, 27])
+
+export function treeInAppSupported(osVersion: string | undefined): boolean {
+  const m = osVersion?.match(/^iOS (\d+)\./)
+  return m !== null && m !== undefined && TREE_IN_APP_MAJORS.has(Number(m[1]))
 }

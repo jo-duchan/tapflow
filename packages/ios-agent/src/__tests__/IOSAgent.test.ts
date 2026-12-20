@@ -865,14 +865,14 @@ describe('IOSAgent', () => {
       const internals = agent as unknown as {
         lastBundleIds: Map<string, string>
         multiPanelDevices: Set<string>
-        insertArmed: Set<string>
-        treeFromRunner: Map<string, string>
+        treeInApp: Set<string>
+        treeSilences: Map<string, { bundle: string; count: number }>
         handleRelayMessage(msg: { type: string; sessionId: string; requestId?: string }): void
         sendMsg(msg: { type: string }): void
       }
       internals.lastBundleIds.set('dev-1', 'com.app')
-      if (opts.armed ?? true) internals.insertArmed.add('dev-1')
-      else internals.insertArmed.delete('dev-1')
+      if (opts.armed ?? true) internals.treeInApp.add('dev-1')
+      else internals.treeInApp.delete('dev-1')
       if (opts.multiPanel) internals.multiPanelDevices.add('dev-1')
       const sent: Array<{ type: string; requestId?: string; elements?: Array<{ label: string }>; interfaceTurn?: number; aspect?: number; message?: string }> = []
       const real = internals.sendMsg.bind(agent)
@@ -907,6 +907,7 @@ describe('IOSAgent', () => {
       ['an interface turned', { kind: 'answer', nodes: [WINDOW, OK], orientation: 3, pid: 9 }],
       ['a web view\'s page in view', { kind: 'answer', nodes: [WINDOW, OK, { y: 83, r: 1, f: [0, 100, 400, 400] }], orientation: 1, pid: 9 }],
       ['no window', { kind: 'answer', nodes: [OK], orientation: 1, pid: 9 }],
+      ['the request was never asked (a wait in line)', { kind: 'unanswered' }],
     ] as const)('reads the runner when %s, and asks the app again next time', async (_, answer) => {
       const tree = vi.spyOn(AppObserver.prototype, 'tree').mockResolvedValue(answer as never)
       const { runner, read, close } = await setup()
@@ -917,22 +918,40 @@ describe('IOSAgent', () => {
       close()
     })
 
-    it('stops asking an app that was silent, until it is launched again', async () => {
+    it('stops asking an app that was silent twice in a row, until it is launched again', async () => {
       const tree = vi.spyOn(AppObserver.prototype, 'tree').mockResolvedValue({ kind: 'silent' })
       const { internals, runner, read, close } = await setup()
       await read()
       await read()
-      expect(tree).toHaveBeenCalledTimes(1)
-      expect(runner).toHaveBeenCalledTimes(2)
-      expect(internals.treeFromRunner.get('dev-1')).toBe('com.app')
-      // Another app on the device is asked: the mark names the app that was silent.
-      internals.lastBundleIds.set('dev-1', 'com.other')
       await read()
       expect(tree).toHaveBeenCalledTimes(2)
+      expect(runner).toHaveBeenCalledTimes(3)
+      expect(internals.treeSilences.get('dev-1')).toEqual({ bundle: 'com.app', count: 2 })
+      // Another app on the device is asked: the count is the app's that was silent.
+      internals.lastBundleIds.set('dev-1', 'com.other')
+      await read()
+      expect(tree).toHaveBeenCalledTimes(3)
       close()
     })
 
-    it.each([['not armed at this boot', { armed: false }], ['a multi-panel device', { multiPanel: true }]] as const)(
+    it('keeps asking an app whose first snapshot was late, once it answers', async () => {
+      const answer = { kind: 'answer' as const, nodes: [WINDOW, OK], orientation: 1, pid: 9 }
+      const tree = vi.spyOn(AppObserver.prototype, 'tree')
+        .mockResolvedValueOnce({ kind: 'silent' })
+        .mockResolvedValueOnce(answer)
+        .mockResolvedValueOnce({ kind: 'silent' })
+        .mockResolvedValue(answer)
+      const { runner, read, close } = await setup()
+      expect((await read()).elements?.map((e) => e.label)).toEqual(['from runner'])
+      expect((await read()).elements?.map((e) => e.label)).toEqual(['OK'])
+      await read()
+      expect((await read()).elements?.map((e) => e.label)).toEqual(['OK'])
+      expect(tree).toHaveBeenCalledTimes(4)
+      expect(runner).toHaveBeenCalledTimes(2)
+      close()
+    })
+
+    it.each([['not armed at this boot, or on an iOS version not checked', { armed: false }], ['a multi-panel device', { multiPanel: true }]] as const)(
       'never asks the app on %s', async (_, opts) => {
         const tree = vi.spyOn(AppObserver.prototype, 'tree')
         const { runner, read, close } = await setup(opts)

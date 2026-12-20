@@ -269,7 +269,7 @@ describe('asking the app for its tree (#1505)', () => {
     expect(read).toEqual({ kind: 'declined', why: 'inactive', pid: 7 })
   })
 
-  it('is silent when an answer carries no tree or no pid, or names another request', async () => {
+  it('is unanswered, never silent, when an answer carries no tree or no pid, or names another request', async () => {
     for (const body of [
       (n: string) => ({ nonce: n, bundle: 'com.app', pid: 7 }),
       (n: string) => ({ nonce: n, bundle: 'com.app', tree: { nodes: [] } }),
@@ -278,9 +278,25 @@ describe('asking the app for its tree (#1505)', () => {
       const { observer, dir } = setup()
       await observer.prepare(UDID)
       const stop = app(dir, (line) => body(line.replace(/^tree:/, '')))
-      expect(await observer.tree(UDID, 'com.app')).toEqual({ kind: 'silent' })
+      expect(await observer.tree(UDID, 'com.app')).toEqual({ kind: 'unanswered' })
       stop()
     }
+  })
+
+  it('is silent only when the app was asked and the deadline passed', async () => {
+    const { observer } = setup()
+    await observer.prepare(UDID)
+    expect(await observer.tree(UDID, 'com.app')).toEqual({ kind: 'silent' })
+  })
+
+  it('is unanswered when it was never asked: no directory, or a wait in line past the relay\'s', async () => {
+    const unprepared = setup()
+    expect(await unprepared.observer.tree(UDID, 'com.app')).toEqual({ kind: 'unanswered' })
+    root = mkdtempSync(join(tmpdir(), 'observer-'))
+    const slow = new AppObserver({ appRunning: async () => true }, { root, deadlineMs: 300, pollMs: 2, staleQueueMs: 50 })
+    await slow.prepare(UDID)
+    const [, tree] = await Promise.all([slow.read(UDID, 'com.app'), slow.tree(UDID, 'com.app')])
+    expect(tree).toEqual({ kind: 'unanswered' })
   })
 
   it('waits behind a read in flight: one request at a time per device', async () => {
