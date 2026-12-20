@@ -176,7 +176,7 @@ export function touchedElement(tree: readonly UIElement[], point: Point, touched
   if (reported && contains(reported, point)) return hit && hit !== reported && holds(reported, hit) ? hit : reported
   if (!hit) return null
   const rival = tree.some((e) => e !== hit && AIMED.has(e.role) && (e.label || e.identifier) && contains(e, point)
-    && !holds(e, hit) && !holds(hit, e))
+    && !sitsIn(hit, e) && !sitsIn(e, hit))
   return rival ? 'overlap' : hit
 }
 
@@ -190,6 +190,11 @@ const holds = (outer: UIElement, inner: UIElement): boolean =>
   inner.frame.x >= outer.frame.x - 0.001 && inner.frame.y >= outer.frame.y - 0.001
   && inner.frame.x + inner.frame.width <= outer.frame.x + outer.frame.width + 0.001
   && inner.frame.y + inner.frame.height <= outer.frame.y + outer.frame.height + 0.001
+
+/** `inner` sits in `outer`: held by it, or smaller with its centre inside — a SwiftUI Toggle's switch runs 2 pt past
+ *  its row's right edge (iOS 26.5: row x 20–382, switch 321–384 of a 402-pt window), and is no rival of the row. */
+export const sitsIn = (inner: UIElement, outer: UIElement): boolean => holds(outer, inner)
+  || (inner.frame.width * inner.frame.height < outer.frame.width * outer.frame.height && contains(outer, centre(inner)))
 
 export const centre = (e: UIElement): Point => [e.frame.x + e.frame.width / 2, e.frame.y + e.frame.height / 2]
 

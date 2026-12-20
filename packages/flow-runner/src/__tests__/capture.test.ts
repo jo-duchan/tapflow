@@ -1198,6 +1198,14 @@ describe('matchStep', () => {
       expect(matchStep(tap!, ctxOf([close, bar])).step).toEqual({ type: 'tapOn', selector: { text: 'Close' } })
     })
 
+    // Measured on iOS 26.5 (SwiftUI sample, 402 × 874 pt): a Toggle's switch runs 2 pt past its row's right edge.
+    it('does not take a Toggle\'s row for a rival of the switch that overhangs it', () => {
+      const row = el({ role: 'switch', label: 'Notifications', identifier: 'form.notify', frame: { x: 20 / 402, y: 208 / 874, width: 362 / 402, height: 28 / 874 } })
+      const knob = el({ role: 'switch', label: '', frame: { x: 321 / 402, y: 208 / 874, width: 63 / 402, height: 28 / 874 } })
+      const [tap] = new Rec().touch([[0.87, 0.254]]).steps()
+      expect(matchStep(tap!, ctxOf([row, knob])).fragile).not.toBe('overlap')
+    })
+
     it('reads a child flush with its parent\'s edge as inside it, past rounding', () => {
       const cell = el({ role: 'cell', label: 'Settings', frame: { x: 0, y: 0.5, width: 0.5, height: 0.1 } })
       const chevron = el({ role: 'button', label: 'More', frame: { x: 0.45, y: 0.52, width: 0.0500001, height: 0.06 } })
