@@ -723,6 +723,9 @@ describe('flow import --agent: a rerun replays what only lacked a gate, without 
     gate = () => ({ code: 1, stderr: 'failed\n' })
     expect(await run(['m'], { from: 'maestro', ...AGENT })).toBe(1)
     expect(JSON.parse(read('.tapflow/import/login.agent.json')).tapflow.gatePending).toBeUndefined()
+    // Not promised a replay without the agent, which this unit will not get.
+    expect(output()).toMatch(/needs-secret\S* \S*login-pw\.yaml.*and run again: the agent runs this file again, since another of its flows did not pass/)
+    expect(output()).not.toMatch(/replays this staged flow/)
 
     gate = () => ({ code: 0 })
     agentScripts.push(() => { saves('login', TWO)(); return 'hang' })

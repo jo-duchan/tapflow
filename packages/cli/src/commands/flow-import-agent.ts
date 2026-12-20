@@ -450,6 +450,8 @@ interface UnitOutcome {
   missing: number
   complete: boolean
   minutes: number
+  /** Whether the next run replays the flows left without a verdict, without the agent (`gatePending` was saved). */
+  replayNext: boolean
 }
 
 export interface AgentContext extends AgentSettings {
@@ -595,7 +597,7 @@ export async function runAgentUnits(units: AgentUnit[], ctx: AgentContext, parti
       }
       const agentWrote = typeof raw === 'object' && raw !== null && !Array.isArray(raw) ? raw : {}
       fs.writeFileSync(paths.result, `${JSON.stringify({ ...agentWrote, tapflow: state }, null, 2)}\n`)
-      const outcome: UnitOutcome = { unit, timedOut: run.timedOut, result, flows, missing, complete, minutes: (deps.now() - started) / 60_000 }
+      const outcome: UnitOutcome = { unit, timedOut: run.timedOut, result, flows, missing, complete, minutes: (deps.now() - started) / 60_000, replayNext: gatePending.length > 0 }
       outcomes.push(outcome)
       printUnit(outcome, ctx)
     }
@@ -882,7 +884,7 @@ function printUnit(o: UnitOutcome, ctx: AgentContext): void {
     if (f.kind === 'converted') console.log(`    ${GREEN}converted${R} ${f.file}`)
     else if (f.kind === 'failed') console.log(`    ${RED}gate failed${R} ${f.file} ${DIM}${f.step}${R}`)
     else if (f.kind === 'gate-not-run') console.log(`    ${YELLOW}gate-not-run${R} ${f.file} ${DIM}${f.why}; still staged${R}`)
-    else if (f.kind === 'needs-secret') console.log(`    ${YELLOW}needs-secret${R} ${f.file} ${DIM}set ${f.names.join(', ')} in the environment (flow import takes no --secret) and run again: tapflow replays this staged flow, without the agent${R}`)
+    else if (f.kind === 'needs-secret') console.log(`    ${YELLOW}needs-secret${R} ${f.file} ${DIM}set ${f.names.join(', ')} in the environment (flow import takes no --secret) and run again: ${o.replayNext ? 'tapflow replays this staged flow, without the agent' : 'the agent runs this file again, since another of its flows did not pass or the agent did not finish'}${R}`)
     else console.log(`    ${YELLOW}not moved${R} ${f.file} ${DIM}${f.dest}${R}`)
   }
   const dropped = droppedOf(o)
