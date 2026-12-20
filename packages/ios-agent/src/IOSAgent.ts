@@ -52,6 +52,9 @@ class InputRejectedError extends PlatformError {}
 /** Tree requests an app may let pass in silence, in a row, before its trees come from the runner (`treeSilences`). */
 const TREE_SILENCES_TO_RUNNER = 2
 const INSERT_ANSWER_MS = 8_000
+/** The most a launch waits for app accessibility to be put back (`accessibilityBeforeLaunch`): a write can take seconds,
+ *  and an app launched without it is read by the tree runner, not refused. */
+const LAUNCH_ACCESSIBILITY_WAIT_MS = 3_000
 /**
  * The key sent after an insert request is written (F20; `TFO_INSERT_MARKER` in app-observer.m): the observer applies
  * the request when it arrives and does not pass it on. Keys travel the HID channel in order and a file does not, so
@@ -689,6 +692,12 @@ export class IOSAgent implements DeviceAgent, NetworkControlCapability, Posturab
     this.appAccessibility = options.appAccessibility ?? new AppAccessibility(
       this.simctl, process.env.VITEST ? path.join(tmpdir(), 'tapflow-test-app-accessibility') : undefined,
     )
+    // A runner's test session turns app accessibility off when it ends; put back where tapflow wants it on.
+    this.uiTreeReader.onRunnerEnded = (udid) => {
+      void this.appAccessibility.afterRunner(udid).catch((e: unknown) => {
+        logger.warn('could not turn app accessibility back on after the tree runner:', (e as Error).message)
+      })
+    }
     this.fps = options.fps ?? 30
     this.intervalMs = options.intervalMs
     this.reconnectDelays = options.reconnectDelays ?? [1000, 2000, 4000, 8000, 16000, 30000]
@@ -1607,7 +1616,7 @@ export class IOSAgent implements DeviceAgent, NetworkControlCapability, Posturab
       // observed from their next boot (design review). An MCP client arms a running device with `capture:observe`.
       // `applyObservation` can answer true for a boot overtaken in its last write (the touch watch's): the boot count
       // decides, before the marks below, which a newer boot may already have set (CodeRabbit, #1425).
-      if (!(await this.applyObservation(deviceId, observed, touchObservations, () => seq !== state.bootSeq)) || seq !== state.bootSeq) {
+      if (!(await this.applyObservation(deviceId, observed, touchObservations, () => seq !== state.bootSeq, false, warmTree)) || seq !== state.bootSeq) {
         this.abandonBoot(state, seq, sessionId, requestId); return
       }
       // A cold boot's runner is a new one (the shutdown or erase stopped the last): nothing left from a capture to replace.
@@ -1898,13 +1907,16 @@ export class IOSAgent implements DeviceAgent, NetworkControlCapability, Posturab
    * its elements wait for a new process (app accessibility is read at launch). `false` when `isStale` turned true
    * midway (a newer boot, a shutdown): whatever this turned on is turned off again.
    */
-  private async applyObservation(deviceId: string, observed: boolean, touchObservations: boolean, isStale: () => boolean, keepWatch = false): Promise<boolean> {
+  private async applyObservation(deviceId: string, observed: boolean, touchObservations: boolean, isStale: () => boolean, keepWatch = false, automation = false): Promise<boolean> {
     // A request queued behind a newer boot sets nothing: that boot has set the device, and a late `on` would leave app
     // accessibility on with no restore to come, a late `off` turn off what the boot turned on (CodeRabbit, #1243).
     if (isStale()) return false
     // Best-effort: without it a touch is recorded as before, unnamed.
-    await (observed ? this.appAccessibility.enable(deviceId) : this.appAccessibility.restore(deviceId)).catch((e: unknown) => {
-      logger.warn(`could not ${observed ? 'turn on' : 'restore'} app accessibility:`, (e as Error).message)
+    // A boot decides for itself (on for a person recorded and for an automation client, whose in-app UI tree needs it,
+    // #1505); an MCP arm adds or drops only its own reason, so disarming leaves what the boot turned on.
+    const accessible = keepWatch ? observed : observed || automation
+    await (keepWatch ? this.appAccessibility.want(deviceId, 'observe', observed) : this.appAccessibility.boot(deviceId, accessible)).catch((e: unknown) => {
+      logger.warn(`could not ${accessible ? 'turn on' : 'restore'} app accessibility:`, (e as Error).message)
     })
     // The write above can take seconds (`defaults`, up to 5 s): a shutdown or disconnect in it already stopped the
     // reports, and this must not turn them back on with nobody left to read them (CodeRabbit, #1166).
@@ -2141,6 +2153,7 @@ export class IOSAgent implements DeviceAgent, NetworkControlCapability, Posturab
     this.endTouchWatch(deviceId)
     void this.appObserver.stopTouches(deviceId).catch(() => { /* swept at the next boot's prepare */ })
     // While it still runs: the setting is written inside the device. A shutdown that fails leaves it for the next boot.
+    this.appAccessibility.forget(deviceId)
     await this.appAccessibility.restore(deviceId).catch((e: unknown) => {
       logger.warn('could not restore app accessibility before the shutdown:', (e as Error).message)
     })
@@ -3048,6 +3061,7 @@ export class IOSAgent implements DeviceAgent, NetworkControlCapability, Posturab
         this.network.target(launchState.deviceId, bundleId)
           .catch((e: unknown) => logger.warn('could not name the network target:', (e as Error).message))
           .then(() => this.observeApp(launchState.deviceId, bundleId))
+          .then(() => this.accessibilityBeforeLaunch(launchState.deviceId))
           .then(() => this.simctl.launchApp(launchState.deviceId, bundleId, options))
           .then((pid) => {
             // **After the launch, with the pid it returned.** The network control measures how long a
@@ -3454,7 +3468,9 @@ export class IOSAgent implements DeviceAgent, NetworkControlCapability, Posturab
           respond({ type: 'open-url:error', message: 'no booted device' })
           break
         }
-        this.simctl.openUrl(state.deviceId, url)
+        // A link can start the app cold, and the process keeps the accessibility it started with.
+        this.accessibilityBeforeLaunch(state.deviceId)
+          .then(() => this.simctl.openUrl(state.deviceId, url))
           .then(() => respond({ type: 'open-url:done' }))
           .catch((e: unknown) => {
             const message = e instanceof Error ? e.message : String(e)
@@ -4278,7 +4294,25 @@ export class IOSAgent implements DeviceAgent, NetworkControlCapability, Posturab
   async launchApp(bundleId: string, options?: LaunchOptions): Promise<void> {
     const problem = launchOptionsProblem(options ?? {})
     if (problem) throw new ValidationError(problem)
-    await this.simctl.launchApp(await this.soleLiveDeviceId(), bundleId, compactLaunchOptions(options))
+    const deviceId = await this.soleLiveDeviceId()
+    await this.accessibilityBeforeLaunch(deviceId)
+    await this.simctl.launchApp(deviceId, bundleId, compactLaunchOptions(options))
+  }
+
+  /**
+   * App accessibility as tapflow wants it, before a process starts that keeps whatever it starts with: a tree runner
+   * that ended since the boot turned it off (#1505). Bounded: past the wait the app launches anyway, and its tree is the
+   * runner's.
+   */
+  private async accessibilityBeforeLaunch(deviceId: string): Promise<void> {
+    let timer: ReturnType<typeof setTimeout> | undefined
+    await Promise.race([
+      this.appAccessibility.ensure(deviceId).catch((e: unknown) => {
+        logger.warn('could not check app accessibility before a launch:', (e as Error).message)
+      }),
+      new Promise<void>((resolve) => { timer = setTimeout(resolve, LAUNCH_ACCESSIBILITY_WAIT_MS); timer.unref?.() }),
+    ])
+    clearTimeout(timer)
   }
 
   /** The one booted session, or undefined when there is no unambiguous answer. Callers that can
@@ -4522,7 +4556,9 @@ export class IOSAgent implements DeviceAgent, NetworkControlCapability, Posturab
   }
 
   async openUrl(url: string): Promise<void> {
-    return this.simctl.openUrl(await this.soleLiveDeviceId(), url)
+    const deviceId = await this.soleLiveDeviceId()
+    await this.accessibilityBeforeLaunch(deviceId)
+    return this.simctl.openUrl(deviceId, url)
   }
 }
 

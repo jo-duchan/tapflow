@@ -1,6 +1,11 @@
 import { chmodSync, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'fs'
 import { join } from 'path'
 
+export type AccessibilityReason = 'boot' | 'observe'
+
+/** How long after a runner's end the setting is read again: past the 0.35–0.4 s its session's write took (measured). */
+const AFTER_RUNNER_WAIT_MS = 1000
+
 /** The device side: `SimctlWrapper`'s two calls. */
 export interface AppAccessibilityHost {
   readAppAccessibility(udid: string): Promise<boolean | null>
@@ -22,7 +27,67 @@ export class AppAccessibility {
   constructor(
     private readonly host: AppAccessibilityHost,
     private readonly root = '/private/var/tmp/tapflow-app-accessibility',
+    private readonly sleep: (ms: number) => Promise<void> = (ms) => new Promise((r) => setTimeout(r, ms)),
   ) {}
+
+  /**
+   * Why tapflow wants it on for a device, in memory: its boot (a person Flow Capture records, or an automation client:
+   * the in-app UI tree reads nothing without it, #1505) and an MCP client's `capture:observe`. Each turns only its own
+   * off, so an MCP holder disarming does not undo what the automation boot turned on. An agent that restarts has none:
+   * its markers are restored at start and the relay arms again (design review).
+   */
+  private readonly reasons = new Map<string, Set<AccessibilityReason>>()
+
+  /** A boot decides afresh: what an earlier boot or arm wanted goes with it. On, or put back. */
+  boot(udid: string, on: boolean): Promise<void> {
+    this.reasons.delete(udid)
+    return this.want(udid, 'boot', on)
+  }
+
+  /** One reason on or off; the setting follows whether any is left. */
+  want(udid: string, reason: AccessibilityReason, on: boolean): Promise<void> {
+    const set = this.reasons.get(udid) ?? new Set<AccessibilityReason>()
+    if (on) set.add(reason)
+    else set.delete(reason)
+    if (set.size > 0) this.reasons.set(udid, set)
+    else this.reasons.delete(udid)
+    return set.size > 0 ? this.enable(udid) : this.restore(udid)
+  }
+
+  /** The device is going down: nothing is wanted of it until it boots again. */
+  forget(udid: string): void {
+    this.reasons.delete(udid)
+  }
+
+  /**
+   * On again if tapflow wants it on and something turned it off: the XCUITest test session writes it off whenever a
+   * runner ends (measured, iOS 26.5). Run before every app launch, since a process keeps what it launched with; one read
+   * when nothing is wanted is skipped.
+   */
+  ensure(udid: string): Promise<void> {
+    if (!this.reasons.has(udid)) return Promise.resolve()
+    return this.serial(udid, () => this.ensureNow(udid))
+  }
+
+  /**
+   * After a runner on a device that stays up was let go: the session's write lands 0.35–0.4 s after the end, so this
+   * waits past it, puts the setting back, and checks once more (a loaded Mac may land it later). Queued with every other
+   * change to the device, so a launch's `ensure` waits behind it.
+   */
+  afterRunner(udid: string): Promise<void> {
+    if (!this.reasons.has(udid)) return Promise.resolve()
+    return this.serial(udid, async () => {
+      for (let i = 0; i < 2; i++) {
+        await this.sleep(AFTER_RUNNER_WAIT_MS)
+        await this.ensureNow(udid)
+      }
+    })
+  }
+
+  private async ensureNow(udid: string): Promise<void> {
+    if (!this.reasons.has(udid)) return
+    if ((await this.host.readAppAccessibility(udid)) !== true) await this.host.writeAppAccessibility(udid, true)
+  }
 
   // One change at a time per device: a restore that ran while an enable's write was still out would read the marker,
   // put the prior value back and drop the marker, and the late write would leave it on with nothing to undo it.

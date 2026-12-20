@@ -1130,6 +1130,33 @@ describe('IOSAgent', () => {
       browser.close()
     })
 
+    // #1505: a tree runner's end writes app accessibility off, and a process keeps what it launched with, so a launch
+    // asks for it first, a runner's end puts it back, and an MCP holder disarming leaves what an automation boot wanted.
+    it('checks app accessibility before a launch and after a runner ends, and keeps an automation boot\'s through a disarm', async () => {
+      const simctl = mockSimctl(true)
+      const { agent, browser, internals, sent } = await bootedAgent(simctl, false)
+      const order: string[] = []
+      const enable = vi.spyOn(AppAccessibility.prototype, 'enable').mockResolvedValue()
+      const restore = vi.spyOn(AppAccessibility.prototype, 'restore').mockResolvedValue()
+      const ensure = vi.spyOn(AppAccessibility.prototype, 'ensure').mockImplementation(async () => { order.push('ensure') })
+      const after = vi.spyOn(AppAccessibility.prototype, 'afterRunner').mockResolvedValue()
+      vi.mocked(simctl.launchApp).mockImplementation(async () => { order.push('launch'); return null })
+      internals.handleRelayMessage({ type: 'device:boot', sessionId: agent.sessionId!, requestId: 'rq-a', payload: { deviceId: 'dev-1', automation: true } } as never)
+      await vi.waitFor(() => expect(sent.some((m) => m.type === 'device:ready')).toBe(true), { timeout: 3000 })
+      expect(enable).toHaveBeenCalledWith('dev-1')
+      internals.handleRelayMessage({ type: 'capture:observe', sessionId: agent.sessionId!, requestId: 'o1', payload: { on: true } } as never)
+      internals.handleRelayMessage({ type: 'capture:observe', sessionId: agent.sessionId!, requestId: 'o2', payload: { on: false } } as never)
+      await vi.waitFor(() => expect(internals.observeChains.has('dev-1')).toBe(false), { timeout: 2000 })
+      expect(restore).not.toHaveBeenCalled()
+      internals.handleRelayMessage({ type: 'app:launch', sessionId: agent.sessionId!, requestId: 'l1', payload: { bundleId: 'com.app' } } as never)
+      await vi.waitFor(() => expect(order).toEqual(['ensure', 'launch']), { timeout: 2000 })
+      ;(agent as unknown as { uiTreeReader: { onRunnerEnded?: (u: string) => void } }).uiTreeReader.onRunnerEnded?.('dev-1')
+      expect(after).toHaveBeenCalledWith('dev-1')
+      for (const m of [enable, restore, ensure, after]) m.mockRestore()
+      agent.disconnect()
+      browser.close()
+    })
+
     // P1 of the record-time observation plan: SwiftUI names nothing in-app without app accessibility (measured), and a
     // running app keeps what it started with, so it is on before the ready of a recorded person's boot and put back for
     // anyone else's.
@@ -1143,10 +1170,15 @@ describe('IOSAgent', () => {
       expect(enable).toHaveBeenCalledWith('dev-1')
       expect(readyWhenEnabled).toEqual([false])
       expect(restore).not.toHaveBeenCalled()
+      // An automation client's boot turns it on too: the in-app UI tree reads nothing without it (#1505).
       internals.handleRelayMessage({ type: 'device:boot', sessionId: agent.sessionId!, requestId: 'rq-a', payload: { deviceId: 'dev-1', automation: true } } as never)
       await vi.waitFor(() => expect(sent.filter((m) => m.type === 'device:ready')).toHaveLength(2), { timeout: 3000 })
+      expect(enable).toHaveBeenCalledTimes(2)
+      expect(restore).not.toHaveBeenCalled()
+      // A person's boot that is not recorded puts it back.
+      internals.handleRelayMessage({ type: 'device:boot', sessionId: agent.sessionId!, requestId: 'rq-p', payload: { deviceId: 'dev-1' } } as never)
+      await vi.waitFor(() => expect(sent.filter((m) => m.type === 'device:ready')).toHaveLength(3), { timeout: 3000 })
       expect(restore).toHaveBeenCalledWith('dev-1')
-      expect(enable).toHaveBeenCalledTimes(1)
       enable.mockRestore(); restore.mockRestore()
       agent.disconnect()
       browser.close()
@@ -1696,7 +1728,7 @@ describe('IOSAgent', () => {
           booted.agent.disconnect()
           booted.browser.close()
         }
-        return { ...booted, simctl, send, boot, settled, install, order, recycle, restore, watch, done }
+        return { ...booted, simctl, send, boot, settled, install, order, recycle, restore, enable, watch, done }
       }
 
       it('is replaced before the next install once the capture ends, and only then', async () => {
@@ -1727,7 +1759,7 @@ describe('IOSAgent', () => {
         const t = await setup()
         await t.boot(true, 1)
         let release!: () => void
-        t.restore.mockImplementationOnce(() => new Promise<void>((r) => { release = r }))
+        t.enable.mockImplementationOnce(() => new Promise<void>((r) => { release = r }))
         t.send('capture:observe', 'o1', { on: false })
         t.send('app:install', 'i1', { filePath: '/b.zip', bundleId: 'com.app' })
         await new Promise((r) => setTimeout(r, 50))
@@ -1814,9 +1846,9 @@ describe('IOSAgent', () => {
         const t = await setup()
         await t.boot(true, 1)
         let release!: () => void
-        t.restore.mockImplementationOnce(() => new Promise<void>((r) => { release = r }))
+        t.enable.mockImplementationOnce(() => new Promise<void>((r) => { release = r }))
         t.send('capture:observe', 'o1', { on: false })
-        await vi.waitFor(() => expect(t.restore).toHaveBeenCalled(), { timeout: 2000 })
+        await vi.waitFor(() => expect(t.enable).toHaveBeenCalled(), { timeout: 2000 })
         const devices = await t.simctl.listDevices()
         vi.mocked(t.simctl.listDevices).mockResolvedValue(devices.map((d) => ({ ...d, status: 'shutdown' as const })))
         await t.boot(false, 2)
@@ -1873,7 +1905,7 @@ describe('IOSAgent', () => {
         t.recycle.mockImplementation(() => { t.order.push('recycle'); return new Promise<void>((r) => { finishRecycle = r }) })
         await t.boot(true, 1)
         let release!: () => void
-        t.restore.mockImplementationOnce(() => new Promise<void>((r) => { release = r }))
+        t.enable.mockImplementationOnce(() => new Promise<void>((r) => { release = r }))
         t.send('capture:observe', 'o1', { on: false })
         t.send('app:clear-state', 'c1', { bundleId: 'com.app' })
         await vi.waitFor(() => expect(t.sent.some((m) => m.type === 'app:clear-state-error')).toBe(true), { timeout: 2000 })
@@ -1893,7 +1925,7 @@ describe('IOSAgent', () => {
         const t = await setup({ runnerReplaceWaitMs: { reinstall: 40, clear: 40, clearBudget: 60 } })
         await t.boot(true, 1)
         let release!: () => void
-        t.restore.mockImplementationOnce(() => new Promise<void>((r) => { release = r }))
+        t.enable.mockImplementationOnce(() => new Promise<void>((r) => { release = r }))
         t.send('capture:observe', 'o1', { on: false })
         t.send('app:clear-state', 'c1', { bundleId: 'com.app' })
         await vi.waitFor(() => expect(t.sent.find((m) => m.type === 'app:clear-state-error')).toMatchObject({ message: expect.stringMatching(/too long/) }), { timeout: 2000 })
@@ -1928,11 +1960,12 @@ describe('IOSAgent', () => {
       ;(agent as unknown as { installBuild: () => Promise<void> }).installBuild = async () => {}
       internals.handleRelayMessage({ type: 'device:boot', sessionId: agent.sessionId!, requestId: 'rq-b', payload: { deviceId: 'dev-1', touchObservations: true, observed: true } } as never)
       await vi.waitFor(() => expect(sent.some((m) => m.type === 'device:ready')).toBe(true), { timeout: 3000 })
-      // Held after the boot, whose own write has run: the off's write is the one that waits.
-      const before = restore.mock.calls.length
-      restore.mockImplementationOnce(() => held)
+      // Held after the boot, whose own write has run: the off's write is the one that waits. The recorded boot's own
+      // reason keeps the setting on, so that write is an `enable`.
+      const before = enable.mock.calls.length
+      enable.mockImplementationOnce(() => held)
       internals.handleRelayMessage({ type: 'capture:observe', sessionId: agent.sessionId!, requestId: 'o1', payload: { on: false } } as never)
-      await vi.waitFor(() => expect(restore).toHaveBeenCalledTimes(before + 1), { timeout: 2000 })
+      await vi.waitFor(() => expect(enable).toHaveBeenCalledTimes(before + 1), { timeout: 2000 })
       internals.handleRelayMessage({ type: 'device:boot', sessionId: agent.sessionId!, requestId: 'rq-c', payload: { deviceId: 'dev-1', touchObservations: true } } as never)
       await vi.waitFor(() => expect(sent.filter((m) => m.type === 'device:ready')).toHaveLength(2), { timeout: 3000 })
       release()

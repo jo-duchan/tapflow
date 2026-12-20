@@ -143,6 +143,25 @@ describe('XCUITreeReader', () => {
     reader.stop()
   })
 
+  // #1505: the runner's test session writes app accessibility off when it ends, so the agent is told of every end on a
+  // device that stays up, and of none on a device going down (it would write into a device shutting down).
+  it('tells of a runner let go on a device that stays up, and not of one stopped for a shutdown or the agent\'s stop', async () => {
+    const native = setup()
+    const reader = new XCUITreeReader(native, 30)
+    const ended: string[] = []
+    reader.onRunnerEnded = (udid) => ended.push(udid)
+    await reader.read('udid-A', 'com.app')
+    await vi.waitFor(() => expect(native.terminateRunner).toHaveBeenCalledWith('udid-A'), { timeout: 1000 })
+    expect(ended).toEqual(['udid-A'])
+    await reader.read('udid-A', 'com.app')
+    await reader.recycle('udid-A')
+    expect(ended).toEqual(['udid-A', 'udid-A'])
+    reader.stopIfDevice('udid-A')
+    await reader.read('udid-B', 'com.app')
+    reader.stop()
+    expect(ended).toEqual(['udid-A', 'udid-A'])
+  })
+
   // An attached runner made a busy SwiftUI app lag with no query running (Food Truck, iOS 26.5): one started for a
   // person's Capture dialog (a tree read, a reach) is let go once nothing has been asked of it for a while.
   describe('a runner nobody kept', () => {
