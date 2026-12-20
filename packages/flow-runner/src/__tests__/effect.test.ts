@@ -22,6 +22,36 @@ describe('observeEffect', () => {
     })
   })
 
+  // Measured on iOS 26.5 (SwiftUI sample, 3 of 3; Ice Cubes too): SwiftUI gives a tab bar button its SF Symbol's name
+  // as an id about 2 s after the UI is up, after launchApp has settled. The first tap then saw the tab bar "appear".
+  it('does not take an element that only gained or lost an identifier for one that came or went', () => {
+    const tab = (id?: string) => el({ role: 'button', label: 'Form', frame: { x: 0.03, y: 0.9, width: 0.2, height: 0.06 }, ...(id ? { identifier: id } : {}) })
+    const title = el({ label: 'Saved', frame: at(0.3) })
+    expect(observeEffect([tab()], [tab('square.and.pencil'), title], [tab('square.and.pencil'), title]))
+      .toEqual({ appear: [{ text: 'Saved', role: 'text' }] })
+    expect(observeEffect([tab('square.and.pencil'), title], [tab()], [tab()])).toEqual({ gone: [{ text: 'Saved', role: 'text' }] })
+  })
+
+  // Review: the first tap after a launch is often on a tab, which selects it as the ids arrive. Its state is the effect.
+  it('keeps the state a first tap on a tab changed, without the identifiers that arrived with it', () => {
+    const tab = (label: string, x: number, selected: boolean, id?: string) =>
+      el({ role: 'button', label, frame: { x, y: 0.9, width: 0.2, height: 0.06 }, ...(selected ? { selected } : {}), ...(id ? { identifier: id } : {}) })
+    const before = [tab('Home', 0.03, true), tab('Form', 0.25, false)]
+    const after = [tab('Home', 0.03, false, 'house'), tab('Form', 0.25, true, 'square.and.pencil')]
+    const seen = observeEffect(before, after, after)!
+    expect(seen.appear).toEqual(expect.arrayContaining([{ text: 'Form', role: 'button', selected: true }, { text: 'Home', role: 'button', selected: false }]))
+    expect(seen.gone).toEqual(expect.arrayContaining([{ text: 'Home', role: 'button', selected: true }, { text: 'Form', role: 'button', selected: false }]))
+    expect([...seen.appear!, ...seen.gone!].some((a) => a.id !== undefined)).toBe(false)
+  })
+
+  it('still sees an identifier that changed, or one gained somewhere else, as the touch\'s doing', () => {
+    const heart = (id: string) => el({ role: 'button', label: 'Like', identifier: id, frame: at(0.5) })
+    expect(observeEffect([heart('heart')], [heart('heart.fill')], [heart('heart.fill')])?.appear).toEqual([{ id: 'heart.fill', text: 'Like' }])
+    const plain = el({ role: 'button', label: 'Form', frame: at(0.5) })
+    const moved = el({ role: 'button', label: 'Form', identifier: 'form', frame: at(0.7) })
+    expect(observeEffect([plain], [moved], [moved])?.appear).toEqual([{ id: 'form', text: 'Form' }])
+  })
+
   it('names what a navigation brought and took away by what the elements say', () => {
     const list = [el({ label: 'Orders', frame: at(0.05) }), el({ role: 'cell', label: 'Order from Kim', frame: at(0.3) })]
     const detail = [el({ label: 'Order details', frame: at(0.05) }), el({ role: 'button', label: 'Cancel order', frame: at(0.8) })]

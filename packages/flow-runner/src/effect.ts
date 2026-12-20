@@ -204,7 +204,9 @@ export function describeAnchor(a: EffectAnchor): string {
 }
 
 /** Who an element is, as an anchor names it, or `null` when it may not be one. */
-function identity(e: UIElement, hidden: readonly string[], drifting: ReadonlySet<string>, keyboard: ReadonlySet<UIElement>): EffectAnchor | null {
+function identity(
+  e: UIElement, hidden: readonly string[], drifting: ReadonlySet<string>, keyboard: ReadonlySet<UIElement>, withoutId = false,
+): EffectAnchor | null {
   if (e.frame.width <= 0 || e.frame.height <= 0) return null
   if (keyboard.has(e)) return null
   const cx = e.frame.x + e.frame.width / 2
@@ -213,7 +215,7 @@ function identity(e: UIElement, hidden: readonly string[], drifting: ReadonlySet
   if (showsTyping(e)) return null
   if (hidden.some((h) => h.length > 0 && (e.label.includes(h) || (e.identifier ?? '').includes(h)))) return null
   // A bare number with no id to name it is a badge or a tally (e2e's rule); with one, the id says what it counts.
-  const id = lastingId(e)
+  const id = withoutId ? undefined : lastingId(e)
   const bareNumber = /^\d+$/.test(e.label) && !id
   // A label that shows nothing (an icon font's glyph, a box in any other font) is not a name a person can check: the
   // element is anchored by its identifier, or not at all, and one a person can read takes its place.
@@ -222,6 +224,21 @@ function identity(e: UIElement, hidden: readonly string[], drifting: ReadonlySet
     ? e.label : undefined
   if (id) return text !== undefined ? { id, text } : { id }
   return text !== undefined ? { text, role: e.role } : null
+}
+
+/**
+ * Whether the identifier `e` carries is one `other` shows the same element without: the same role, label and frame (to a
+ * thousandth), with no id there. SwiftUI gives a tab bar button its SF Symbol's name as an id about 2 s after the UI is
+ * up (iOS 26.5, after launchApp has settled), and the first touch saw the whole tab bar appear; a replay slower to reach
+ * that touch would find it already there. Such an element is anchored by its label and role alone, so an id that only
+ * arrived or left is no change, while its state still is (a first tap on a tab selects it as the ids arrive). An id that
+ * changed (`heart` → `heart.fill`) is a change. An element that gained an id in place on a new screen is not counted
+ * either: the safe direction, since it only leaves an anchor out.
+ */
+function idInPlace(e: UIElement, other: readonly UIElement[]): boolean {
+  const close = (a: number, b: number) => Math.abs(a - b) < 0.001
+  return e.identifier !== undefined && e.identifier !== '' && other.some((o) => !o.identifier && o.role === e.role && o.label === e.label
+    && close(o.frame.x, e.frame.x) && close(o.frame.y, e.frame.y) && close(o.frame.width, e.frame.width) && close(o.frame.height, e.frame.height))
 }
 
 /** The anchor for `e` on its side of the touch: who it is, and the states that differ from the same element across. */
@@ -274,7 +291,7 @@ export function observeEffect(
   const appear: Ranked[] = []
   const keyboardAfter = keyboardArea(after)
   for (const e of after) {
-    const who = identity(e, hidden, drifting, keyboardAfter)
+    const who = identity(e, hidden, drifting, keyboardAfter, idInPlace(e, before))
     if (!who) continue
     const anchor = anchorOf(e, who, before)
     if (!isPresent(before, anchor) && isPresent(confirm, anchor)) appear.push({ anchor, e })
@@ -282,7 +299,7 @@ export function observeEffect(
   const gone: Ranked[] = []
   const keyboardBefore = keyboardArea(before)
   for (const e of before) {
-    const who = identity(e, hidden, drifting, keyboardBefore)
+    const who = identity(e, hidden, drifting, keyboardBefore, idInPlace(e, after))
     if (!who) continue
     const anchor = anchorOf(e, who, after)
     if (isPresent(after, anchor) || isPresent(confirm, anchor)) continue
