@@ -1,5 +1,5 @@
 import type { UIElement } from '@tapflowio/agent-core'
-import { lastingId, showsTyping, tellsTime } from '../effect.js'
+import { keyboardArea, lastingId, showsTyping, tellsTime } from '../effect.js'
 import { matchSelector } from '../selector.js'
 import type { Selector } from '../schema.js'
 import { mentionsSecret } from './secrets.js'
@@ -32,8 +32,10 @@ export type ExpectWarning =
  * never a label that contains it (`exact`) — "Total $12" must not pass on "Total $12.50" — with the element's lasting
  * id beside it when it has one, so a second element showing the same text does not answer for it.
  */
-export function expectedFor(e: UIElement, ctx: { secrets: readonly string[]; before?: readonly UIElement[] }): ExpectedVerdict {
-  if (showsTyping(e)) return { refused: 'typing' }
+export function expectedFor(
+  e: UIElement, ctx: { secrets: readonly string[]; before?: readonly UIElement[]; keyboard?: ReadonlySet<UIElement> },
+): ExpectedVerdict {
+  if (showsTyping(e) || ctx.keyboard?.has(e) === true) return { refused: 'typing' }
   if (mentionsSecret(e.label, ctx.secrets) || mentionsSecret(e.identifier ?? '', ctx.secrets)) return { refused: 'secret' }
   if (e.label.length === 0) return { refused: 'unnamed' }
   const id = lastingId(e)

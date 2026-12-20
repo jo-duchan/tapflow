@@ -105,6 +105,19 @@ describe('agentSteps', () => {
     expect(steps[1]!.expectable!.map((c) => c.selector.label)).toEqual(['Welcome back'])
   })
 
+  // #1095's trials: iOS 26.5 keyboard keys other than the letters are `Button`s, and were offered to expect.
+  it('never offers to expect the iOS keyboard\'s keys or what it covers', () => {
+    const key = (label: string, x: number) => el(label, { rawRole: 'Key', frame: { x, y: 0.7, width: 0.1, height: 0.06 } })
+    const shift = el('shift', { identifier: 'shift', rawRole: 'Button', frame: { x: 0.01, y: 0.76, width: 0.13, height: 0.06 } })
+    const space = el(' ', { identifier: 'space', rawRole: 'Key', frame: { x: 0.26, y: 0.86, width: 0.49, height: 0.06 } })
+    const dictate = el('Dictate', { identifier: 'dictation', rawRole: 'Button', frame: { x: 0.8, y: 0.92, width: 0.17, height: 0.08 } })
+    const steps = agentSteps(capture([
+      tapAt(10, [0.25, 0.82], { selector: { id: 'login' } }),
+      { kind: 'button', at: 30, name: 'home' },
+    ], [{ at: 5, elements: home }, { at: 20, elements: [welcome, key('Q', 0.01), key('W', 0.11), key('P', 0.89), space, shift, dictate] }]))
+    expect(steps[0]!.expectable!.map((c) => c.selector.label)).toEqual(['Welcome back'])
+  })
+
   it('never offers to expect an element showing one piece of a secret typed with a Tab in it (CodeRabbit, #1244)', () => {
     const shows = el('Hello hunter2', { role: 'text', frame: { x: 0.1, y: 0.3, width: 0.8, height: 0.05 } })
     const steps = agentSteps(capture([

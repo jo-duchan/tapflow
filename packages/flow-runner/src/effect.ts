@@ -72,6 +72,33 @@ const KEYBOARD_ROLES = new Set(['Key', 'Keyboard'])
 export const tellsTime = (text: string): boolean => [0, 1, 3, 4].some((i) => VOLATILE[i]!.test(text))
 /** An element nothing typed or hides: an input shows what was typed, a secure one hides it, a key is the keyboard. */
 export const showsTyping = (e: UIElement): boolean => e.role === 'input' || e.secure === true || (e.rawRole !== undefined && KEYBOARD_ROLES.has(e.rawRole))
+/**
+ * The elements an iOS screen shows on or under its soft keyboard, which no touch in the app brought or took away: every
+ * one wholly inside the keys' bounding box grown by a key's height. Only the letter keys say `Key`; shift,
+ * return, emoji, dictation and the keyboard switch are `Button`, and the prediction bar and the keyboard's own views
+ * (`inputView`, `SystemInputAssistantView`) are `Other` (iOS 26.5, #1095's 2nd and 3rd trials: they became a tap's
+ * `appear` three times). The app's own elements the keyboard covers (a tab bar) go too: nobody can see them. Grown by a
+ * key's height, not to the screen's edges, so a floating keyboard leaves the rest of the screen alone, and an app element
+ * just above a docked keyboard ("Picture of the day" in the trial's tree) stays an anchor; one closer than that can be
+ * missed, which is the safe direction. Android's keyboard is another window and
+ * not in the app's tree, so there is nothing to find there.
+ */
+export function keyboardArea(tree: readonly UIElement[]): Set<UIElement> {
+  const keys = tree.filter((e) => e.rawRole === 'Key' && e.frame.width > 0 && e.frame.height > 0)
+  if (keys.length === 0) return new Set()
+  const grow = Math.max(...keys.map((k) => k.frame.height))
+  const reach = (edge: number) => (edge < grow ? 0 : edge)
+  // Grown by a key's height, and to the screen's edge when that is closer than another key: a docked keyboard's last row
+  // (emoji, dictation) sits below its keys, against the bottom.
+  const left = reach(Math.min(...keys.map((k) => k.frame.x)) - grow)
+  const top = reach(Math.min(...keys.map((k) => k.frame.y)) - grow)
+  const right = 1 - reach(1 - (Math.max(...keys.map((k) => k.frame.x + k.frame.width)) + grow))
+  const bottom = 1 - reach(1 - (Math.max(...keys.map((k) => k.frame.y + k.frame.height)) + grow))
+  // A hair of slack for frames rounded to the screen's edge.
+  const eps = 0.002
+  return new Set(tree.filter((e) => e.frame.x >= left - eps && e.frame.y >= top - eps
+    && e.frame.x + e.frame.width <= right + eps && e.frame.y + e.frame.height <= bottom + eps))
+}
 /** An identifier the app gave the element for good, not one it minted for this run. */
 export const lastingId = (e: UIElement): string | undefined => (e.identifier && !MINTED.test(e.identifier) ? e.identifier : undefined)
 /** e2e's count text: a tally the screen shows of its own data, which another run's data changes. */
@@ -175,8 +202,9 @@ export function describeAnchor(a: EffectAnchor): string {
 }
 
 /** Who an element is, as an anchor names it, or `null` when it may not be one. */
-function identity(e: UIElement, hidden: readonly string[], drifting: ReadonlySet<string>): EffectAnchor | null {
+function identity(e: UIElement, hidden: readonly string[], drifting: ReadonlySet<string>, keyboard: ReadonlySet<UIElement>): EffectAnchor | null {
   if (e.frame.width <= 0 || e.frame.height <= 0) return null
+  if (keyboard.has(e)) return null
   const cx = e.frame.x + e.frame.width / 2
   const cy = e.frame.y + e.frame.height / 2
   if (cx < 0 || cx > 1 || cy < 0 || cy > 1) return null
@@ -242,15 +270,17 @@ export function observeEffect(
   const previous = new Set((opts.previous?.appear ?? []).map((a) => JSON.stringify(a)))
   const fromBefore: Ranked[] = []
   const appear: Ranked[] = []
+  const keyboardAfter = keyboardArea(after)
   for (const e of after) {
-    const who = identity(e, hidden, drifting)
+    const who = identity(e, hidden, drifting, keyboardAfter)
     if (!who) continue
     const anchor = anchorOf(e, who, before)
     if (!isPresent(before, anchor) && isPresent(confirm, anchor)) appear.push({ anchor, e })
   }
   const gone: Ranked[] = []
+  const keyboardBefore = keyboardArea(before)
   for (const e of before) {
-    const who = identity(e, hidden, drifting)
+    const who = identity(e, hidden, drifting, keyboardBefore)
     if (!who) continue
     const anchor = anchorOf(e, who, after)
     if (isPresent(after, anchor) || isPresent(confirm, anchor)) continue

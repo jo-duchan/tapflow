@@ -3,6 +3,7 @@ import type { ReachResult, TouchLanding, TouchObservation } from '@tapflowio/pro
 import { matchSelector } from '../selector.js'
 import { firstPointStep } from '../engine.js'
 import { isSecretName, type Selector, type Step, type Viewport } from '../schema.js'
+import { keyboardArea } from '../effect.js'
 import { expectedFor, type ExpectWarning } from './expected.js'
 import { mentionsSecret, secretPieces, selectorHoldsSecret, stepHoldsSecret } from './secrets.js'
 import { centre, hitTest, recordedSelector, target, toFlowSteps, flowSteps, type CapturedStep, type FragileReason } from './match.js'
@@ -146,9 +147,10 @@ export function agentSteps(capture: AgentCapture): AgentStep[] {
     const nextAt = actions[i + 1]?.at ?? Infinity
     const before = treeBetween(capture.trees, previousAt, a.at)
     const after = treeBetween(capture.trees, a.at, nextAt)
+    const keyboard = after ? keyboardArea(after.elements) : undefined
     const expectable = after && (a.kind === 'tap' || a.kind === 'swipe' || a.kind === 'button' || a.kind === 'launch' || a.kind === 'key')
       ? after.elements.flatMap((e) => {
-        const v = expectedFor(e, { secrets, before: before?.elements })
+        const v = expectedFor(e, { secrets, before: before?.elements, keyboard })
         return 'selector' in v ? [{ selector: v.selector, warnings: v.warnings }] : []
       })
       : undefined

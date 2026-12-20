@@ -1,6 +1,10 @@
 import { describe, it, expect } from 'vitest'
 import type { UIElement } from '@tapflowio/agent-core'
-import { agreedEffect, anchorMatches, describeAnchor, effectPending, EffectWatch, judgeEffect, observeEffect, unmetAnchors } from '../effect.js'
+import { readFileSync } from 'fs'
+import { dirname, join } from 'path'
+import { fileURLToPath } from 'url'
+import { agreedEffect, anchorMatches, describeAnchor, effectPending, EffectWatch, judgeEffect, keyboardArea, observeEffect, unmetAnchors } from '../effect.js'
+import { expectedFor } from '../capture/expected.js'
 
 const el = (over: Partial<UIElement>): UIElement => ({
   role: 'text', label: '', enabled: true, frame: { x: 0.1, y: 0.1, width: 0.3, height: 0.05 }, ...over,
@@ -287,5 +291,52 @@ describe('judgeEffect / effectPending', () => {
   it('says a screen that already looks like the effect leaves the touch nothing to show', () => {
     expect(effectPending(effect, [save])).toBe(true)
     expect(effectPending(effect, [saved])).toBe(false)
+  })
+})
+
+// #1095's 2nd and 3rd trials: on iOS 26.5 only the letter keys say `Key`, and a tap that opened the keyboard wrote
+// shift, Dictate and the return key as what it brought. The trees are the trial's own, read before and after the tap.
+describe('the iOS keyboard is never an anchor', () => {
+  const trial = JSON.parse(readFileSync(join(dirname(fileURLToPath(import.meta.url)), 'fixtures', 'effect-ios-keyboard.json'), 'utf8')) as { before: UIElement[]; after: UIElement[] }
+  const KEYBOARD_IDS = ['shift', 'dictation', 'Search', 'inputView', 'SystemInputAssistantView', 'CenterPageView', 'UIKeyboardLayoutStar Preview']
+
+  it('finds every element on or under the keyboard, and nothing above it', () => {
+    const area = keyboardArea(trial.after)
+    const ids = new Set([...area].map((e) => e.identifier))
+    for (const id of KEYBOARD_IDS) expect(ids.has(id), id).toBe(true)
+    expect([...area].some((e) => e.label === 'Emoji')).toBe(true)
+    expect([...area].some((e) => e.label === 'Typing Predictions')).toBe(true)
+    // What the screen still shows above the prediction bar is not the keyboard's.
+    expect([...area].every((e) => e.frame.y >= 0.6)).toBe(true)
+    expect([...area].some((e) => e.label === 'Picture of the day')).toBe(false)
+    expect(keyboardArea(trial.before).size).toBe(0)
+  })
+
+  it('leaves the keyboard out of what the tap brought, and keeps what it did bring in the app', () => {
+    const effect = observeEffect(trial.before, trial.after, trial.after)
+    const anchors = [...(effect?.appear ?? []), ...(effect?.gone ?? [])]
+    expect(anchors.length).toBeGreaterThan(0)
+    for (const a of anchors) {
+      expect(KEYBOARD_IDS.includes(a.id ?? ''), JSON.stringify(a)).toBe(false)
+      expect(['Emoji', 'Dictate', 'shift', 'search', 'Typing Predictions']).not.toContain(a.text)
+    }
+  })
+
+  it('takes a floating keyboard\'s neighbourhood only, not the rest of the screen', () => {
+    const key = (x: number, y: number) => el({ role: 'button', rawRole: 'Key', label: 'k', frame: { x, y, width: 0.05, height: 0.04 } })
+    const keys = [key(0.4, 0.5), key(0.45, 0.5), key(0.4, 0.54)]
+    const globe = el({ role: 'button', rawRole: 'Button', identifier: 'globe', label: 'Next keyboard', frame: { x: 0.36, y: 0.58, width: 0.05, height: 0.04 } })
+    const farAway = el({ role: 'button', label: 'Save', frame: { x: 0.05, y: 0.9, width: 0.2, height: 0.05 } })
+    const area = keyboardArea([...keys, globe, farAway])
+    expect(area.has(globe)).toBe(true)
+    expect(area.has(farAway)).toBe(false)
+  })
+
+  it('refuses a keyboard element as an expected element an agent picks', () => {
+    const area = keyboardArea(trial.after)
+    const dictation = trial.after.find((e) => e.identifier === 'dictation')!
+    expect(expectedFor(dictation, { secrets: [], keyboard: area })).toEqual({ refused: 'typing' })
+    const field = trial.after.find((e) => e.label === 'Search Wikipedia' && e.role !== 'input')
+    if (field) expect('selector' in expectedFor(field, { secrets: [], keyboard: area })).toBe(true)
   })
 })
