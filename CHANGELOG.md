@@ -9,7 +9,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
-- **A selector can be written `{ text, timeout }`**, the single-string selector with a wait, as Maestro writes it: `assertVisible: { text: "Welcome", timeout: 20 }`. It resolves exactly like `assertVisible: "Welcome"`, partial label included, and takes no key but `timeout`; to narrow it with `role` or `index`, or to check a whole value, use `label` (with `exact: true`). Flows that parse today parse the same. A CLI or MCP server older than this release refuses a flow that uses it. Update the CLI and the MCP server.
+- **A selector can be written `{ text, timeout }`**, the single-string selector with a wait, in Maestro's shape but not its matching: `assertVisible: { text: "Welcome", timeout: 20 }`. It resolves exactly like `assertVisible: "Welcome"`, partial label included, and takes no key but `timeout`; to narrow it with `role` or `index`, or to check a whole value, use `label` (with `exact: true`). Flows that parse today parse the same. A CLI or MCP server older than this release refuses a flow that uses it. Update the CLI and the MCP server.
 
 ### Changed
 

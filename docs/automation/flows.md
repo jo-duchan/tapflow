@@ -69,7 +69,7 @@ There is no fixed `sleep` step. Waiting is always condition-based. To wait for a
 # a single string — resolved in the order below
 - tapOn: "Sign in"
 
-# the same string with a wait time (seconds), as Maestro writes it
+# the same string with a wait time (seconds), in Maestro's shape but not its matching
 - assertVisible: { text: "Welcome", timeout: 20 }
 
 # explicit identifier

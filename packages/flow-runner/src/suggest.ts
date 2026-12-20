@@ -82,7 +82,7 @@ function firstVerifiedForm(tree: UIElement[], target: UIElement, sel: Selector):
     ? [{ label: target.label, exact: true }, { label: target.label, exact: true, role: target.role }]
     : [{ text: target.label }, { label: target.label }, { label: target.label, role: target.role }]
   // A placeholder is offered where an input's label is not: the label can be what was typed into the field,
-  // the placeholder never is. Bare text only, so it resolves through the same placeholder fallback.
+  // the placeholder never is. The text form only (bare or `{ text, timeout }`), so it resolves through the same placeholder fallback.
   const placeholder = target.placeholder && target.placeholder.length <= MAX_NAME ? target.placeholder : undefined
   const byPlaceholder: Form[] = placeholder ? [{ text: placeholder }] : []
   const byId: Form[] = id ? [{ id }, { id, role: target.role }] : []
