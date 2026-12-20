@@ -691,6 +691,13 @@ describe('flow import --agent: a rerun replays what only lacked a gate, without 
     expect(agents()).toHaveLength(2)
   })
 
+  it('tells a run with --overwrite to leave it out to get the replay', async () => {
+    write('m/login.yaml', GAPPED)
+    agentScripts.push(saves('login', TWO))
+    expect(await run(['m'], { from: 'maestro', ...AGENT, overwrite: true })).toBe(1)
+    expect(output()).toMatch(/and run again without --overwrite: tapflow replays this staged flow, without the agent/)
+  })
+
   it('replays a flow whose gate could not use the device', async () => {
     write('m/login.yaml', GAPPED)
     agentScripts.push(saves('login', { 'login.yaml': FLOW }))
