@@ -159,6 +159,23 @@ function subtreeEntries(lines: string[], start: number): { entries: string[]; en
 }
 
 const ORIENTATION_HEADER = /^TAPFLOW_INTERFACE_ORIENTATION (\d+)\r?\n/
+const SYSTEM_ALERT_MARKER = '\nTAPFLOW_SYSTEM_ALERT\n'
+
+/**
+ * The SpringBoard alert the runner appends after the app's tree (a permission prompt, a sign-in), split off it. The
+ * app's tree never holds one, and every other tool in #1095's benchmark taps it by name. Taken only when the section
+ * after the last marker is an `Alert`'s debugDescription, so a label holding the marker's text is never an alert. An app
+ * whose own alert text (a usage description) holds the marker and an `Alert` line can still split the real alert in two
+ * and fail its own read: only the app under test can do that, to itself.
+ */
+export function splitSystemAlert(body: string): { body: string; alert?: string } {
+  const normalized = body.replace(/\r\n/g, '\n')
+  // The last marker an `Alert` line follows: a marker line inside the alert's own text, with no such line after it, would
+  // otherwise be taken and leave SpringBoard's query chain in the app's body, which then reads as the wrong app.
+  const at = [...normalized.matchAll(/\nTAPFLOW_SYSTEM_ALERT\n(?=Attributes: Alert, 0x[0-9a-fA-F]+)/g)].at(-1)?.index
+  if (at === undefined) return { body }
+  return { body: normalized.slice(0, at), alert: normalized.slice(at + SYSTEM_ALERT_MARKER.length) }
+}
 
 /**
  * The runner's first line (`TAPFLOW_INTERFACE_ORIENTATION <UIInterfaceOrientation>`) split off the tree, as the
@@ -387,7 +404,7 @@ export function parseTreeText(text: string): UIElement[] {
  *  window, in its own upright interface, so no turn applies — or the largest framed node when no positive-size
  *  `Window` exists), whether any `Window` node was parsed (`hasWindow`), and whether a positive-size `Window` was
  *  found (`hasPositiveWindow`). */
-export function parseTreeTextWithAspect(text: string): {
+export function parseTreeTextWithAspect(text: string, alert?: string): {
   elements: UIElement[]
   aspect?: number
   hasWindow: boolean
@@ -400,6 +417,20 @@ export function parseTreeTextWithAspect(text: string): {
   for (const entry of subtreeEntries(lines, startIdx + 1).entries) {
     const node = parseLine(entry)
     if (node) raw.push(node)
+  }
+
+  // A SpringBoard alert is drawn over the same screen, its frames in the same points: divided by the app's window, and
+  // listed after the app's elements so an `index` among the app's own stays what it was.
+  const alertRaw: RawNode[] = []
+  if (alert !== undefined) {
+    const alertLines = alert.split(/\r?\n/)
+    const alertStart = alertLines.findIndex((l) => l.trim() === 'Element subtree:')
+    if (alertStart >= 0) {
+      for (const entry of subtreeEntries(alertLines, alertStart + 1).entries) {
+        const node = parseLine(entry)
+        if (node) alertRaw.push(node)
+      }
+    }
   }
 
   // Screen size = the first positive-size Window frame (normalization basis, same coordinate
@@ -420,7 +451,7 @@ export function parseTreeTextWithAspect(text: string): {
   // one it meant, so `reach` tied them and every tap on the text failed. Only an exact repeat of every field sent is
   // dropped: a web link's Link and StaticText share a label and a frame and differ by role (#1420).
   const seen = new Set<string>()
-  for (const node of raw) {
+  for (const node of [...raw, ...alertRaw]) {
     if (!node.frame || node.frame.width <= 0 || node.frame.height <= 0) continue
     const role = toRole(node.type)
     const label = node.label ?? ''
