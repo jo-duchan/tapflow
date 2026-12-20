@@ -66,6 +66,9 @@ export type FragileReason =
   /** Tapping the element's centre would not tap what the person did: a bigger element, or one partly covered — in the
    *  tree, or on the device where it can say (#1125). */
   | 'not-centre'
+  /** The point lies in two named elements, neither inside the other, and the app did not say which took it: the frames
+   *  cannot (SwiftUI's tab bar buttons overlap, and a touch in both went to the one the size rule did not pick). */
+  | 'overlap'
   /** A swipe replays its two ends at the speed it was made, not what it brought on screen. */
   | 'swipe'
   /** Typed on a device whose agent reads fields, but no read of this one was usable — typed too fast before the next
@@ -158,6 +161,22 @@ export function hitTest(tree: readonly UIElement[], point: Point): UIElement | n
   return best
 }
 
+/**
+ * The element a touch at `point` is named after. The app's own report of what it hit comes first, when that element
+ * holds the point. Without one, the smallest element under the point (`hitTest`), unless another named element holds
+ * the point too and neither holds the other: which of two overlapping elements takes a touch is the app's hit test, and
+ * the frames do not carry it. Measured on iOS 26.5 (sample-swiftui): the tab bar's List and Hard buttons overlap, a
+ * touch at x 0.408 went to List, and the size rule — equal sizes, the later one — named Hard, which Verify then passed.
+ */
+export function touchedElement(tree: readonly UIElement[], point: Point, touched?: TouchObservation): UIElement | 'overlap' | null {
+  const reported = recordedTarget(tree, touched)
+  if (reported && contains(reported, point)) return reported
+  const hit = hitTest(tree, point)
+  if (!hit) return null
+  const rival = tree.some((e) => e !== hit && (e.label || e.identifier) && contains(e, point) && !within(e, hit) && !within(hit, e))
+  return rival ? 'overlap' : hit
+}
+
 export const centre = (e: UIElement): Point => [e.frame.x + e.frame.width / 2, e.frame.y + e.frame.height / 2]
 
 /**
@@ -167,8 +186,9 @@ export const centre = (e: UIElement): Point => [e.frame.x + e.frame.width / 2, e
  * device answered, its word decides: reached at the centre, or the point is kept. Where it could not judge, the tree's
  * frames are all there is, as before reach.
  */
-export function target(tree: UIElement[], point: Point, reach: ReachResult | undefined): { selector: Selector } | { fragile: FragileReason } {
-  const hit = hitTest(tree, point)
+export function target(tree: UIElement[], point: Point, reach: ReachResult | undefined, touched?: TouchObservation): { selector: Selector } | { fragile: FragileReason } {
+  const hit = touchedElement(tree, point, touched)
+  if (hit === 'overlap') return { fragile: 'overlap' }
   if (!hit) return { fragile: 'no-element' }
   if (hitTest(tree, centre(hit)) !== hit) return { fragile: 'not-centre' }
   // Covered at its centre or wholly: the person's point may have gone to the cover, and only replaying it says so.
@@ -219,8 +239,9 @@ export function reachQuestions(raw: RawStep, ctx: Pick<MatchContext, 'tree' | 'i
   if (raw.outcome === 'refused' || raw.dropped) return []
   if (raw.kind === 'swipe') return swipeQuestions(ctx.tree)
   const p = touchedAt(raw, ctx)
-  const hit = p ? hitTest(ctx.tree, p) : null
-  return hit ? [hit] : []
+  // The element `target` will name, so the reach the host asks is about it.
+  const hit = p ? touchedElement(ctx.tree, p, raw.kind === 'tap' || raw.kind === 'longPress' ? raw.touched : undefined) : null
+  return hit && hit !== 'overlap' ? [hit] : []
 }
 
 function swipeQuestions(tree: readonly UIElement[]): UIElement[] {
@@ -300,7 +321,7 @@ function matchAction(raw: RawStep, ctx: MatchContext): CapturedStep {
   switch (raw.kind) {
     case 'tap': {
       const p = toScreen(raw.point, raw.space, ctx)
-      const t = target(ctx.tree, p, reach)
+      const t = target(ctx.tree, p, reach, raw.touched)
       const seen = { tree: ctx.tree, ...(ctx.interfaceTurn !== undefined ? { interfaceTurn: ctx.interfaceTurn } : {}) }
       return 'selector' in t
         ? { raw, step: { type: 'tapOn', selector: t.selector }, ...seen, unnamed: { type: 'tapPoint', at: p } }
@@ -309,7 +330,7 @@ function matchAction(raw: RawStep, ctx: MatchContext): CapturedStep {
     case 'longPress': {
       if (raw.durationMs > MAX_GESTURE_MS) return { raw, step: null, skipped: 'too-long' }
       const p = toScreen(raw.point, raw.space, ctx)
-      const t = target(ctx.tree, p, reach)
+      const t = target(ctx.tree, p, reach, raw.touched)
       // The screen it was made on, as a tap's: Edit shows there what a long press took away.
       const seen = { tree: ctx.tree, ...(ctx.interfaceTurn !== undefined ? { interfaceTurn: ctx.interfaceTurn } : {}) }
       return 'selector' in t
