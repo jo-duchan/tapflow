@@ -788,6 +788,15 @@ describe('a system alert over the app', () => {
     expect(both.aspect).toBe(parseTreeTextWithAspect(body).aspect)
   })
 
+  it('is split at its own marker when its text holds a marker line', () => {
+    const { body: withAlert } = splitInterfaceTurn(capture)
+    const forged = withAlert.replace(/(Attributes: Alert, [^\n]*)/, '$1\nTAPFLOW_SYSTEM_ALERT\nnot an alert')
+    expect(forged).not.toBe(withAlert)
+    const { body, alert } = splitSystemAlert(forged)
+    expect(alert).toMatch(/^Attributes: Alert, /)
+    expect(validateTreeBody(body, 'com.apple.Maps')).toEqual({ ok: true, warnings: [] })
+  })
+
   it('is not taken from a label that holds the marker', () => {
     const forged = 'Element subtree:\n →Application, 0x1, pid: 7\n    Window, 0x2, {{0.0, 0.0}, {402.0, 874.0}}\n      StaticText, 0x3, {{0.0, 0.0}, {10.0, 10.0}}, label: \'a\nTAPFLOW_SYSTEM_ALERT\nb\''
     expect(splitSystemAlert(forged)).toEqual({ body: forged })

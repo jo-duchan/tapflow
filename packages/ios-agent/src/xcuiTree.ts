@@ -170,11 +170,11 @@ const SYSTEM_ALERT_MARKER = '\nTAPFLOW_SYSTEM_ALERT\n'
  */
 export function splitSystemAlert(body: string): { body: string; alert?: string } {
   const normalized = body.replace(/\r\n/g, '\n')
-  const at = normalized.lastIndexOf(SYSTEM_ALERT_MARKER)
-  if (at < 0) return { body }
-  const alert = normalized.slice(at + SYSTEM_ALERT_MARKER.length)
-  if (!/^Attributes: Alert, 0x[0-9a-fA-F]+/.test(alert)) return { body }
-  return { body: normalized.slice(0, at), alert }
+  // The last marker an `Alert` line follows: a marker line inside the alert's own text, with no such line after it, would
+  // otherwise be taken and leave SpringBoard's query chain in the app's body, which then reads as the wrong app.
+  const at = [...normalized.matchAll(/\nTAPFLOW_SYSTEM_ALERT\n(?=Attributes: Alert, 0x[0-9a-fA-F]+)/g)].at(-1)?.index
+  if (at === undefined) return { body }
+  return { body: normalized.slice(0, at), alert: normalized.slice(at + SYSTEM_ALERT_MARKER.length) }
 }
 
 /**

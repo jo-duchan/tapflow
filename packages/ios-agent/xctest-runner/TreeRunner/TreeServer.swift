@@ -243,9 +243,11 @@ final class TreeServer {
     /// screen with a dimming layer (a node the size of the screen in its tree), so a touch outside its box reaches
     /// nothing in the app either.
     private static func reach(_ app: XCUIApplication, alert: XCUIElement, window: CGRect, _ target: [String: Any]) -> [String: Any] {
+        // Missing from the alert, even with a namesake there (an app's "OK" beside the alert's), is looked for in the app.
+        // Not handled: an app element with the alert element's label, type, identifier and frame is answered as the
+        // alert's, since a target carries no origin; telling them apart needs one carried from the tree read.
         let own = reach(alert, window: window, target)
-        let notInAlert = own["state"] as? String == "missing" && (own["candidates"] as? Int ?? 0) == 0
-        if !notInAlert { return own }
+        if own["state"] as? String != "missing" { return own }
         let result = reach(app, window: window, target)
         guard result["state"] as? String == "reachable" else { return result }
         return ["state": "occluded", "by": alert.label]
