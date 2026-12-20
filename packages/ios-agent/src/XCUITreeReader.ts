@@ -406,7 +406,10 @@ export class XCUITreeReader {
     // when no `Window` node is present. A genuinely empty screen of the requested running app still returns `[]`.
     const { body: withAlert, interfaceTurn } = splitInterfaceTurn(text)
     // Split before validating: the alert's own `Query chain:` names SpringBoard, which would read as the wrong app.
-    const { body, alert } = splitSystemAlert(withAlert)
+    // Only over an app drawn upright: whether SpringBoard reports an alert over a landscape app in the app's frame or
+    // the portrait screen's is unmeasured, and frames read in the wrong one would be turned again by `interfaceTurn`.
+    const { body, alert: anyAlert } = splitSystemAlert(withAlert)
+    const alert = interfaceTurn === undefined || interfaceTurn === 0 ? anyAlert : undefined
     const validation = validateTreeBody(body, bundleId)
     if (!validation.ok) {
       if (validation.rejection.kind === 'wrong-app') {

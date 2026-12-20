@@ -286,6 +286,18 @@ describe('XCUITreeReader', () => {
     expect(elements.map((e) => e.label)).toEqual(expect.arrayContaining(['한 번 허용', '앱을 사용하는 동안 허용', '허용 안 함']))
   })
 
+  it('leaves the alert out over an app drawn in landscape, whose frames are unmeasured there', async () => {
+    const reader = new XCUITreeReader(setup())
+    const capture = readFileSync(join(import.meta.dirname, '..', '__fixtures__', 'xcode26.6-system-alert.txt'), 'utf-8')
+      .replace('TAPFLOW_INTERFACE_ORIENTATION 1', 'TAPFLOW_INTERFACE_ORIENTATION 3')
+    fetchMock.mockImplementation(async (url: string) =>
+      url.includes('/tree') ? ({ ok: true, text: async () => capture } as Response) : healthy(url))
+    const read = await reader.readWithTurn('udid-A', 'com.apple.Maps')
+    expect(read.interfaceTurn).toBe(270)
+    expect(read.elements.map((e) => e.label)).not.toContain('허용 안 함')
+    expect(read.elements.length).toBeGreaterThan(0)
+  })
+
   it('rejects a body that is only the header, as it rejects garbage', async () => {
     const reader = new XCUITreeReader(setup())
     fetchMock.mockImplementation(async (url: string) =>

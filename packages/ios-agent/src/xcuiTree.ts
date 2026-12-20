@@ -164,7 +164,9 @@ const SYSTEM_ALERT_MARKER = '\nTAPFLOW_SYSTEM_ALERT\n'
 /**
  * The SpringBoard alert the runner appends after the app's tree (a permission prompt, a sign-in), split off it. The
  * app's tree never holds one, and every other tool in #1095's benchmark taps it by name. Taken only when the section
- * after the last marker is an `Alert`'s debugDescription, so a label holding the marker's text is never an alert.
+ * after the last marker is an `Alert`'s debugDescription, so a label holding the marker's text is never an alert. An app
+ * whose own alert text (a usage description) holds the marker and an `Alert` line can still split the real alert in two
+ * and fail its own read: only the app under test can do that, to itself.
  */
 export function splitSystemAlert(body: string): { body: string; alert?: string } {
   const normalized = body.replace(/\r\n/g, '\n')

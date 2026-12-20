@@ -237,19 +237,18 @@ final class TreeServer {
         return alert.exists ? alert : nil
     }
 
-    /// `reach` while a SpringBoard alert is up: an element of the alert is found in it; an app element whose touch
-    /// point the alert covers is `occluded`, since the touch would land on the alert.
+    /// `reach` while a SpringBoard alert is up: an element of the alert is answered from it, whatever the answer
+    /// (still animating in is `occluded` or `unknown`, not the app's `missing`); an app element the app would call
+    /// reachable is `occluded` by the alert, anywhere on the screen. The alert is modal: its window covers the whole
+    /// screen with a dimming layer (a node the size of the screen in its tree), so a touch outside its box reaches
+    /// nothing in the app either.
     private static func reach(_ app: XCUIApplication, alert: XCUIElement, window: CGRect, _ target: [String: Any]) -> [String: Any] {
         let own = reach(alert, window: window, target)
-        if own["state"] as? String == "reachable" { return own }
+        let notInAlert = own["state"] as? String == "missing" && (own["candidates"] as? Int ?? 0) == 0
+        if !notInAlert { return own }
         let result = reach(app, window: window, target)
-        guard result["state"] as? String == "reachable", let point = result["point"] as? [CGFloat] else { return result }
-        let portrait = CGSize(width: min(window.width, window.height), height: max(window.width, window.height))
-        let a = alert.coordinate(withNormalizedOffset: CGVector(dx: 0, dy: 0)).screenPoint
-        let b = alert.coordinate(withNormalizedOffset: CGVector(dx: 1, dy: 1)).screenPoint
-        let p = CGPoint(x: point[0] * portrait.width, y: point[1] * portrait.height)
-        let covered = p.x >= min(a.x, b.x) && p.x <= max(a.x, b.x) && p.y >= min(a.y, b.y) && p.y <= max(a.y, b.y)
-        return covered ? ["state": "occluded"] : result
+        guard result["state"] as? String == "reachable" else { return result }
+        return ["state": "occluded", "by": alert.label]
     }
 
     /// Two normalized frames the same to the tree's precision (`xcuiTree.ts` rounds to four places).
