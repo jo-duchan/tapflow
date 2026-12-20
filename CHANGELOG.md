@@ -15,6 +15,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Changed
 
+- **The iOS UI tree is read faster.** It now comes from inside the app, from the same accessibility snapshot the XCUITest runner reads: 4–40 ms on the sample apps and about 0.1 s on Ice Cubes, where the runner took 0.15–0.7 s, on iOS 17, 18, 26 and 27. Every flow step and MCP tool that waits on the screen reads it. The tree is the same, element for element, so flows and selectors do not change; a screen with a system alert over the app, a web page in view or a turned interface, and an app launched with app accessibility off, are still read by the runner, as is an iOS version released after this one until it has been checked. Update the iOS agent.
 - **An AI agent capturing a flow adds the checks a capture cannot record while it captures.** The MCP guide (`get_testing_guide` topic `flows`, and `migration`) now tells the agent to run an `assertField`, an `assertNotVisible`, or an `assertVisible` with a timeout after a slow step, with `run_flow` once it has read the screen: the capture records it there and `capture_flow`'s Verify replays it. Before, the guide said to edit the saved YAML afterwards, which a flow with a password cannot be replayed through, so `flow import --agent` dropped a source test's field and "is gone" checks. The migration guide also tells the agent to name a password's secret after the environment variable the source test reads it from.
 
 ### Fixed

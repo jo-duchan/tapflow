@@ -49,6 +49,8 @@ class InputRejectedError extends PlatformError {}
  * type 15 s: the read (1.5 s), the focus wait (1 s, one more read) and this must fit. Given up on, the request is taken
  * back, and nothing else is tried in the same type: a ⌘V after it would overrun them.
  */
+/** Tree requests an app may let pass in silence, in a row, before its trees come from the runner (`treeSilences`). */
+const TREE_SILENCES_TO_RUNNER = 2
 const INSERT_ANSWER_MS = 8_000
 /**
  * The key sent after an insert request is written (F20; `TFO_INSERT_MARKER` in app-observer.m): the observer applies
@@ -216,6 +218,7 @@ import { XCUITreeReader } from './XCUITreeReader.js'
 import { pasteAndConfirm, PASTE_CONFIRM_MS, type PasteResult } from './pasteConfirm.js'
 import { AppObserver, fieldOf, keyboardOf, type AppTouch, type AppTouchEnd, type AppTouchReport, type ObserverRead } from './AppObserver.js'
 import { AppAccessibility } from './AppAccessibility.js'
+import { observerTreeElements, treeInAppSupported, turnOfOrientation } from './observerTree.js'
 import { DispatchLog } from './DispatchLog.js'
 import { landingOf, MAX_DISPATCH_LAG_MS, KEYBOARD_INHERIT_MS, pickDispatch, SPRINGBOARD, springBoardSurface, type GestureSpan } from './touchLanding.js'
 import { DeviceChromeLoader, type ChromeData, type ChromePanel } from './DeviceChromeLoader.js'
@@ -552,6 +555,20 @@ export class IOSAgent implements DeviceAgent, NetworkControlCapability, Posturab
   private readonly appObserver: AppObserver
   /** Devices this agent armed and prepared at this boot: an app it launches there after carries its observer. */
   private readonly insertArmed = new Set<string>()
+  /**
+   * Tree requests (#1505) an app let pass in silence, in a row, per device: at `TREE_SILENCES_TO_RUNNER` its trees come
+   * from the runner until that app is launched or installed again, or the device boots again. A silent observer costs a
+   * read its whole deadline, so one that does not answer (an app under Rosetta, which never loads it) is not asked on
+   * every read. One silence is not enough: an app's first snapshot took 1.9 s on a loaded iOS 27.0 (Mac mini), past the
+   * deadline, and answered in tens of milliseconds after.
+   */
+  private readonly treeSilences = new Map<string, { bundle: string; count: number }>()
+  /** Moved by every reset of `treeSilences` (launch, install, boot, shutdown): a silence from a request asked before one
+   *  is not counted after it. */
+  private readonly treeSilenceResets = new Map<string, number>()
+  /** Devices whose tree may come from inside the app: armed and prepared at this boot, on an iOS version the mapping was
+   *  checked on (`treeInAppSupported`). */
+  private readonly treeInApp = new Set<string>()
   /** The app this agent launched on an armed device and the pid the launch returned, per device: when it does not answer
    *  it is still asked to insert (#1398's busy first focus) if that pid started with its observer (`startedIn`). A launch
    *  that only brought forward a process started before the app was named returns that process's pid, which has none. */
@@ -1582,6 +1599,8 @@ export class IOSAgent implements DeviceAgent, NetworkControlCapability, Posturab
       // the insert mark included: set before this check, a shutdown during the prepare would clear it and see it set again.
       if (seq !== state.bootSeq) { this.abandonBoot(state, seq, sessionId, requestId); return }
       if (armed && prepared) this.insertArmed.add(deviceId)
+      if (armed && prepared && treeInAppSupported(target.osVersion)) this.treeInApp.add(deviceId)
+      else this.treeInApp.delete(deviceId)
       // App accessibility and touch reports, before any app launches (a running app keeps what it started with): on for
       // a person Flow Capture records or an MCP client that armed it, put back for anyone else (`applyObservation`).
       // Decided at the boot for a person: one who turns capturing on mid-session, or a boot inside a replay's pause, is
@@ -2742,7 +2761,14 @@ export class IOSAgent implements DeviceAgent, NetworkControlCapability, Posturab
   /** A device shut down (by anyone) or booted again loses the launchd environment the arm set. */
   private forgetInsert(deviceId: string): void {
     this.insertArmed.delete(deviceId)
+    this.treeInApp.delete(deviceId)
+    this.resetTreeSilences(deviceId)
     this.insertHooked.delete(deviceId)
+  }
+
+  private resetTreeSilences(deviceId: string): void {
+    this.treeSilences.delete(deviceId)
+    this.treeSilenceResets.set(deviceId, (this.treeSilenceResets.get(deviceId) ?? 0) + 1)
   }
 
   private resetPasteGaveUp(deviceId: string): void {
@@ -2976,6 +3002,7 @@ export class IOSAgent implements DeviceAgent, NetworkControlCapability, Posturab
             // AGENTS.md): without this, every tree and field read on it would answer that no app was launched.
             if (bundleId) {
               this.lastBundleIds.set(installState.deviceId, bundleId)
+              this.resetTreeSilences(installState.deviceId)
               this.resetPasteGaveUp(installState.deviceId)
               // Named for the observer now, not at Launch, for the same reason: an app opened from its icon is observed
               // only if it was named before it started.
@@ -3030,6 +3057,7 @@ export class IOSAgent implements DeviceAgent, NetworkControlCapability, Posturab
             this.network.markLaunched(launchState.deviceId, pid)
             // Track the foreground app so ui:tree:request can query it via XCUITest.
             this.lastBundleIds.set(launchState.deviceId, bundleId)
+            this.resetTreeSilences(launchState.deviceId)
             if (this.insertArmed.has(launchState.deviceId) && typeof pid === 'number') {
               this.insertHooked.set(launchState.deviceId, { bundle: bundleId, pid })
             } else this.insertHooked.delete(launchState.deviceId)
@@ -3976,11 +4004,56 @@ export class IOSAgent implements DeviceAgent, NetworkControlCapability, Posturab
     if (!bundleId) {
       throw new PlatformError('no app launched — launch an app before querying the UI tree')
     }
+    if (!this.multiPanelDevices.has(state.deviceId)) {
+      const stale = staleFor(state)
+      const fromApp = await this.readTreeInApp(state.deviceId, bundleId)
+      if (fromApp) return fromApp
+      // The app was asked first, for up to its deadline: a shutdown meanwhile must not start a runner, whose
+      // `test-without-building` would boot the device again.
+      if (stale()) throw new PlatformError('the device was shut down or booted again while its UI tree was read')
+    }
     const read = await this.uiTreeReader.readWithTurn(state.deviceId, bundleId)
     if (!this.multiPanelDevices.has(state.deviceId)) return read
     // The turn only: the aspect is of the tree's own space, which a multi-panel device's turn is not (#1116, #1196).
     const { interfaceTurn: _turn, ...rest } = read
     return rest
+  }
+
+  /**
+   * The tree from inside the app (#1505), or undefined when this read is the runner's. The app observer answers
+   * XCUITest's own snapshot in 4–100 ms where the runner takes 0.2–0.7 s and, attached, slows the app; `observerTree.ts`
+   * maps it to the runner's elements. The runner reads whatever this cannot answer exactly as it would:
+   * - **the app says so**: not active (a system alert over it, Control Center — SpringBoard draws those, and the
+   *   runner's read is what lists the alert), no snapshot (app accessibility was off when the process started), content
+   *   in another process (a web view's page), or more nodes than a screen holds;
+   * - **a turned interface**: where an accessibility frame lands in a landscape app is not measured against the runner;
+   * - **an iOS version the mapping was not checked on** (`treeInAppSupported`);
+   * - **an observer not armed at this boot**, or one that did not answer twice in a row: silence costs the read its
+   *   deadline, so the app is not asked again until it is launched or installed again (`treeSilences`);
+   * - **away**: the app is not in front, and the runner's read is what says "not readable yet".
+   */
+  private async readTreeInApp(deviceId: string, bundleId: string): Promise<{ elements: UIElement[]; interfaceTurn: 0; aspect: number } | undefined> {
+    const silences = this.treeSilences.get(deviceId)
+    const count = silences?.bundle === bundleId ? silences.count : 0
+    if (!this.treeInApp.has(deviceId) || count >= TREE_SILENCES_TO_RUNNER) return undefined
+    const resets = this.treeSilenceResets.get(deviceId) ?? 0
+    const read = await this.appObserver.tree(deviceId, bundleId).catch(() => ({ kind: 'unanswered' as const }))
+    if (read.kind === 'silent') {
+      if ((this.treeSilenceResets.get(deviceId) ?? 0) !== resets) return undefined   // asked before a relaunch
+      // Counted from the map as it is now: a launch may have cleared it, or another read added to it, while this waited.
+      const now = this.treeSilences.get(deviceId)
+      const next = (now?.bundle === bundleId ? now.count : 0) + 1
+      this.treeSilences.set(deviceId, { bundle: bundleId, count: next })
+      if (next >= TREE_SILENCES_TO_RUNNER) {
+        logger.info(`${bundleId} did not answer ${TREE_SILENCES_TO_RUNNER} tree requests in a row: its trees come from the tree runner until it is launched again`)
+      }
+      return undefined
+    }
+    if (read.kind !== 'unanswered') this.treeSilences.delete(deviceId)
+    if (read.kind !== 'answer') return undefined
+    if (turnOfOrientation(read.orientation) !== 0) return undefined
+    const tree = observerTreeElements(read.nodes)
+    return tree ? { elements: tree.elements, interfaceTurn: 0, aspect: tree.aspect } : undefined
   }
 
   /**

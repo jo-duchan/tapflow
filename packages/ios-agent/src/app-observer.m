@@ -5,7 +5,8 @@
 //
 // It answers only when asked, once per request, in the XCUITest runner's own shapes (`/keyboard`, `/field`), so the
 // agent parses both the same way (`toKeyboardState`, `toFocusedField`). The protocol and its rules are in
-// packages/ios-agent/AGENTS.md, "App observer".
+// packages/ios-agent/AGENTS.md, "App observer". It also answers the UI tree (`tree:` requests, #1505), XCUITest's own
+// snapshot taken in the app: "The UI tree from inside the app" there.
 //
 // **No UIKit or CoreGraphics at link time.** Every process loads this, daemons included, and the gate runs only after
 // load: UIKit is reached at run time, after the gate, by class name, selector and the string values of its constants.
@@ -222,6 +223,169 @@ static void tfo_write_data(NSString *path, NSData *json) {
 static void tfo_write(NSString *path, NSDictionary *body) {
   NSData *json = [NSJSONSerialization dataWithJSONObject:body options:0 error:nil];
   if (json) tfo_write_data(path, json);
+}
+
+// ── the UI tree, as XCUITest's snapshot sees it (#1505) ──────────────────────
+//
+// The XCUITest runner gets its tree by having testmanagerd ask the app for `-[UIApplication
+// _accessibilityUserTestingSnapshotWithOptions:]` (UIAccessibility's own code), on the main thread, with the options
+// below; the runner's 0.2–0.7 s a read is mostly XCTest's work after that. Asked here, in the same process, it is the
+// same snapshot for 4–100 ms and no runner attached (measured, iOS 26.5 and 27.0; AGENTS.md, "The UI tree from inside
+// the app"). Three things make it the runner's tree and not VoiceOver's, each measured against the runner:
+// - **Asked as XCTest asks**: `_AXSetRequestingClient(2)` around the call, XCTest's client type (read inside this
+//   method while the runner asked). Without it automation-only elements are missing (Contacts' avatar buttons) and
+//   labels carry U+2060 word joiners the runner's do not.
+// - **The element type is attribute 5058**, UIKit's automation type in `XCUIElementType`'s numbering; 5003 is the class.
+// - **Frames are `AXValue`s**, read with AXRuntime's `AXValueGetValue` (type 3, a CGRect in screen points).
+// What runs on the main thread is the snapshot (Apple's, the same work the runner makes the app do) and the copy into
+// plain values below; the JSON and the file are written off it. Anything unexpected answers a reason and the agent reads
+// the runner instead: this never answers a partial tree.
+
+/** XCTest's requesting client type: what `AXRequestingClient()` read inside the snapshot while the runner asked. */
+#define TFO_XCTEST_CLIENT 2
+/** More nodes than this is not a screen anyone taps through: the runner reads it. Ice Cubes' server list is 282. */
+#define TFO_TREE_MAX_NODES 5000
+#define TFO_TREE_MAX_DEPTH 256
+
+static void (*g_ax_set_client)(int);
+static void (*g_ax_reset_client)(void);
+static CFTypeID (*g_ax_value_type_id)(void);
+static int (*g_ax_value_type)(CFTypeRef);
+static Boolean (*g_ax_value_get)(CFTypeRef, int, void *);
+
+static BOOL tfo_ax_runtime(void) {
+  static dispatch_once_t once;
+  dispatch_once(&once, ^{
+    void *h = dlopen("/System/Library/PrivateFrameworks/AXRuntime.framework/AXRuntime", RTLD_NOW | RTLD_NOLOAD);
+    if (!h) h = dlopen("/System/Library/PrivateFrameworks/AXRuntime.framework/AXRuntime", RTLD_NOW);
+    if (!h) return;
+    g_ax_set_client = (void (*)(int))dlsym(h, "_AXSetRequestingClient");
+    g_ax_reset_client = (void (*)(void))dlsym(h, "_AXResetRequestingClient");
+    g_ax_value_type_id = (CFTypeID (*)(void))dlsym(h, "AXValueGetTypeID");
+    g_ax_value_type = (int (*)(CFTypeRef))dlsym(h, "AXValueGetType");
+    g_ax_value_get = (Boolean (*)(CFTypeRef, int, void *))dlsym(h, "AXValueGetValue");
+  });
+  return g_ax_set_client && g_ax_reset_client && g_ax_value_type_id && g_ax_value_type && g_ax_value_get;
+}
+
+/** A snapshot attribute by number: the dictionary is keyed by the number, as an NSNumber or its string. */
+static id tfo_attr(NSDictionary *attrs, int n) {
+  id v = attrs[@(n)];
+  return v ?: attrs[[NSString stringWithFormat:@"%d", n]];
+}
+
+// Copied: the app may hand over a mutable string it goes on changing on the main queue while the answer is serialized
+// on another.
+static NSString *tfo_text_of(id v) {
+  if ([v isKindOfClass:NSString.class]) return [v copy];
+  if ([v isKindOfClass:NSAttributedString.class]) return [((NSAttributedString *)v).string copy];
+  if ([v isKindOfClass:NSNumber.class]) return [v stringValue];
+  return nil;
+}
+
+// Set by a frame with a NaN or infinite side: the tree is declined, never sent with a frame made up for it. Main queue
+// only, as the walk is.
+static BOOL g_tree_nonfinite = NO;
+
+/** One snapshot node and its children, depth first, as the runner's debugDescription lists them. NO when the tree is not
+ *  one to answer (too deep, too many nodes, a frame that is not a number): the agent then reads the runner. A node standing for content another
+ *  process draws (a WKWebView's page), whose elements the snapshot does not hold, is marked `r`: the agent reads the
+ *  runner when one is in view. */
+static BOOL tfo_tree_walk(NSDictionary *node, int depth, NSMutableArray *out) {
+  if (![node isKindOfClass:NSDictionary.class]) return YES;
+  if (depth > TFO_TREE_MAX_DEPTH || out.count >= TFO_TREE_MAX_NODES) return NO;
+  NSDictionary *attrs = node[@"UIAccessibilitySnapshotKeyAttributes"];
+  if (![attrs isKindOfClass:NSDictionary.class]) attrs = @{};
+  NSMutableDictionary *n = [NSMutableDictionary dictionary];
+  if ([tfo_attr(attrs, 5003) isEqual:@"AXRemoteElement"]) n[@"r"] = @1;
+  n[@"d"] = @(depth);
+  id type = tfo_attr(attrs, 5058);
+  // Rebuilt as an integer: the app's own NSNumber could hold a NaN, which NSJSONSerialization throws on.
+  n[@"y"] = @([type isKindOfClass:NSNumber.class] ? [type integerValue] : 0);
+  // The low 32 bits only: JSON numbers past 2^53 lose their low bits in the agent, and the traits read (button 0,
+  // selected 3, keyboard focus 21) are all below 32. Bit 53 (a switch) is read from the type instead.
+  id traits = tfo_attr(attrs, 2004);
+  n[@"t"] = @([traits isKindOfClass:NSNumber.class] ? ([traits unsignedLongLongValue] & 0xFFFFFFFFull) : 0);
+  id frame = tfo_attr(attrs, 2003);
+  if (frame && CFGetTypeID((__bridge CFTypeRef)frame) == g_ax_value_type_id() && g_ax_value_type((__bridge CFTypeRef)frame) == 3) {
+    TFORect r = {0, 0, 0, 0};
+    if (g_ax_value_get((__bridge CFTypeRef)frame, 3, &r)) {
+      if (!isfinite(r.x) || !isfinite(r.y) || !isfinite(r.w) || !isfinite(r.h)) { g_tree_nonfinite = YES; return NO; }
+      n[@"f"] = @[@(r.x), @(r.y), @(r.w), @(r.h)];
+    }
+  }
+  NSString *label = tfo_text_of(tfo_attr(attrs, 2001)), *ident = tfo_text_of(tfo_attr(attrs, 5019));
+  NSString *placeholder = tfo_text_of(tfo_attr(attrs, 5043)), *value = tfo_text_of(tfo_attr(attrs, 2158));
+  if (label.length) n[@"l"] = label;
+  if (ident.length) n[@"i"] = ident;
+  if (placeholder.length) n[@"p"] = placeholder;
+  // A value is sent for a switch only (40 Switch, 41 Toggle, 12 CheckBox): the runner reads no other, and a field's is
+  // what was typed.
+  NSInteger t = [type isKindOfClass:NSNumber.class] ? [type integerValue] : 0;
+  if (value.length && (t == 40 || t == 41 || t == 12)) n[@"v"] = value;
+  [out addObject:n];
+  NSArray *children = node[@"UIAccessibilitySnapshotKeyChildren"];
+  if (![children isKindOfClass:NSArray.class]) return YES;
+  for (NSDictionary *c in children) if (!tfo_tree_walk(c, depth + 1, out)) return NO;
+  return YES;
+}
+
+/** The tree, or `{why}` when this read is the runner's: an app not active (a system alert, Control Center: SpringBoard
+ *  draws those and the snapshot cannot see them), no snapshot (app accessibility was off when the process started, the
+ *  first moments after a launch, or another iOS), too many nodes, or anything that went wrong. */
+static NSDictionary *tfo_tree(void) {
+  if (!tfo_active()) return @{ @"why": @"inactive" };
+  id app = tfo_app();
+  SEL snapshot = sel_registerName("_accessibilityUserTestingSnapshotWithOptions:");
+  if (![app respondsToSelector:snapshot]) return @{ @"why": @"no-snapshot" };
+  if (!tfo_ax_runtime()) return @{ @"why": @"no-runtime" };
+  // Read on both sides of the snapshot, as the runner reads it around its tree: a turn that finished during it is 0,
+  // which the agent reads as no turn and asks the runner.
+  NSInteger turnBefore = tfo_int(tfo_send(tfo_key_window(), "windowScene"), "interfaceOrientation");
+  // The attributes `UIElement` is built from: label, identifier, frame, traits, type, placeholder, value, class.
+  NSDictionary *opts = @{
+    @"attributes": @[@2001, @5019, @2003, @2004, @5058, @5043, @2158, @5003],
+    @"maxDepth": @(INT_MAX), @"maxChildren": @(INT_MAX), @"maxArrayCount": @(INT_MAX),
+    @"snapshotKeyHonorModalViews": @NO, @"traverseFromParentsToChildren": @YES,
+  };
+  NSDictionary *snap = nil;
+  g_ax_set_client(TFO_XCTEST_CLIENT);
+  @try {
+    snap = ((id (*)(id, SEL, id))objc_msgSend)(app, snapshot, opts);
+  } @catch (NSException *e) {
+    snap = nil;
+  } @finally {
+    g_ax_reset_client();
+  }
+  if (![snap isKindOfClass:NSDictionary.class]) return @{ @"why": @"empty-snapshot" };
+  NSMutableArray *nodes = [NSMutableArray array];
+  BOOL whole = NO;
+  g_tree_nonfinite = NO;
+  @try { whole = tfo_tree_walk(snap, 0, nodes); } @catch (NSException *e) { return @{ @"why": @"failed" }; }
+  if (!whole) return @{ @"why": g_tree_nonfinite ? @"non-finite-frame" : @"too-large" };
+
+  NSInteger turnAfter = tfo_int(tfo_send(tfo_key_window(), "windowScene"), "interfaceOrientation");
+  return @{ @"nodes": nodes, @"orientation": @(turnBefore == turnAfter ? turnAfter : 0) };
+}
+
+/** The answer to tree request `nonce`: built on the main queue, serialized and written off it. A tree that cannot be
+ *  written as JSON (a label holding half of a surrogate pair, which NSJSONSerialization refuses with no exception) is
+ *  answered as declined, never left unanswered: silence would send the app's reads to the runner until it is relaunched. */
+static void tfo_tree_answer(uint64_t nonce) {
+  NSDictionary *tree = tfo_tree();
+  NSString *path = [g_dir stringByAppendingFormat:@"/%llu.json", nonce];
+  NSDictionary *head = @{ @"nonce": [NSString stringWithFormat:@"%llu", nonce], @"bundle": g_bundle, @"pid": @(getpid()) };
+  dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
+    NSMutableDictionary *body = [head mutableCopy];
+    body[@"tree"] = tree;
+    NSData *json = nil;
+    @try { json = [NSJSONSerialization dataWithJSONObject:body options:0 error:nil]; } @catch (NSException *e) { json = nil; }
+    if (!json) {
+      body[@"tree"] = @{ @"why": @"unencodable" };
+      json = [NSJSONSerialization dataWithJSONObject:body options:0 error:nil];
+    }
+    if (json) tfo_write_data(path, json);
+  });
 }
 
 // ── a web view's focused element (#1454) ─────────────────────────────────────
@@ -1073,7 +1237,11 @@ static void tfo_install(void) {
     NSString *text = [NSString stringWithContentsOfFile:request encoding:NSUTF8StringEncoding error:nil];
     NSArray<NSString *> *lines = [text componentsSeparatedByString:@"\n"];
     if (lines.count != 2 || ![lines[1] isEqualToString:g_bundle]) return;
-    uint64_t nonce = strtoull(lines[0].UTF8String ?: "0", NULL, 10);
+    // `tree:<nonce>` asks for the UI tree (#1505). An observer from before it reads the nonce as 0 and answers nothing,
+    // which the agent takes as silence and reads the runner.
+    BOOL tree = [lines[0] hasPrefix:@"tree:"];
+    NSString *digits = tree ? [lines[0] substringFromIndex:5] : lines[0];
+    uint64_t nonce = strtoull(digits.UTF8String ?: "0", NULL, 10);
     if (nonce == 0 || nonce == last) return;
     last = nonce;
     __block int waited = 0;
@@ -1084,7 +1252,8 @@ static void tfo_install(void) {
         dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 50 * NSEC_PER_MSEC), dispatch_get_main_queue(), answer);
         return;
       }
-      tfo_answer(nonce, waited * 50);
+      if (tree) tfo_tree_answer(nonce);
+      else tfo_answer(nonce, waited * 50);
       answer = nil;
     };
     answer();

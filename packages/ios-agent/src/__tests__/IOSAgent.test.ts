@@ -843,6 +843,151 @@ describe('IOSAgent', () => {
     })
   })
 
+  // #1505: the tree comes from inside the app, and the runner reads what the app cannot answer exactly as it would.
+  describe('the tree from inside the app', () => {
+    afterEach(() => { vi.restoreAllMocks() })
+
+    const WINDOW = { y: 2, f: [0, 0, 400, 800] }
+    const OK = { y: 9, f: [0, 0, 400, 80], l: 'OK' }
+    const RUNNER = { elements: [{ role: 'text', label: 'from runner', frame: { x: 0, y: 0, width: 1, height: 0.1 }, enabled: true }], interfaceTurn: 0 as const, aspect: 2 }
+
+    async function setup(opts: { armed?: boolean; multiPanel?: boolean } = {}) {
+      vi.spyOn(XCUITreeReader.prototype, 'warm').mockImplementation(() => {})
+      const runner = vi.spyOn(XCUITreeReader.prototype, 'readWithTurn').mockResolvedValue(RUNNER as never)
+      const browser = new WebSocket(`ws://127.0.0.1:${port}`)
+      await waitForOpen(browser)
+      const agent = new IOSAgent({ intervalMs: 50 }, mockSimctl(true))
+      await agent.connect(`ws://127.0.0.1:${port}`)
+      browser.send(JSON.stringify({ type: 'session:start', sessionId: agent.sessionId, clientKind: 'flow-runner' }))
+      await waitForType(browser, 'session:joined')
+      browser.send(JSON.stringify({ type: 'device:boot', requestId: 'rq-tree', sessionId: agent.sessionId, payload: { deviceId: 'dev-1' } }))
+      await waitForType(browser, 'device:ready')
+      const internals = agent as unknown as {
+        lastBundleIds: Map<string, string>
+        multiPanelDevices: Set<string>
+        treeInApp: Set<string>
+        treeSilences: Map<string, { bundle: string; count: number }>
+        handleRelayMessage(msg: { type: string; sessionId: string; requestId?: string }): void
+        sendMsg(msg: { type: string }): void
+      }
+      internals.lastBundleIds.set('dev-1', 'com.app')
+      if (opts.armed ?? true) internals.treeInApp.add('dev-1')
+      else internals.treeInApp.delete('dev-1')
+      if (opts.multiPanel) internals.multiPanelDevices.add('dev-1')
+      const sent: Array<{ type: string; requestId?: string; elements?: Array<{ label: string }>; interfaceTurn?: number; aspect?: number; message?: string }> = []
+      const real = internals.sendMsg.bind(agent)
+      internals.sendMsg = (msg) => { sent.push(msg as never); real(msg as never) }
+      let n = 0
+      const read = async () => {
+        const requestId = `rq-${++n}`
+        internals.handleRelayMessage({ type: 'ui:tree:request', sessionId: agent.sessionId!, requestId })
+        await vi.waitFor(() => expect(sent.some((m) => m.requestId === requestId)).toBe(true), { timeout: 2000 })
+        return sent.find((m) => m.requestId === requestId)!
+      }
+      const close = () => { agent.disconnect(); browser.close() }
+      return { agent, internals, runner, read, close }
+    }
+
+    it('answers with the app\'s tree, and the runner is not asked', async () => {
+      const tree = vi.spyOn(AppObserver.prototype, 'tree').mockResolvedValue({ kind: 'answer', nodes: [WINDOW, OK], orientation: 1, pid: 9 })
+      const { runner, read, close } = await setup()
+      const reply = await read()
+      expect(reply.type).toBe('ui:tree:response')
+      expect(reply.elements?.map((e) => e.label)).toEqual(['OK'])
+      expect(reply.interfaceTurn).toBe(0)
+      expect(reply.aspect).toBe(2)
+      expect(tree).toHaveBeenCalledWith('dev-1', 'com.app')
+      expect(runner).not.toHaveBeenCalled()
+      close()
+    })
+
+    it.each([
+      ['the app declines (a system alert over it)', { kind: 'declined', why: 'inactive', pid: 9 }],
+      ['the app is away', { kind: 'away' }],
+      ['an interface turned', { kind: 'answer', nodes: [WINDOW, OK], orientation: 3, pid: 9 }],
+      ['a web view\'s page in view', { kind: 'answer', nodes: [WINDOW, OK, { y: 83, r: 1, f: [0, 100, 400, 400] }], orientation: 1, pid: 9 }],
+      ['no window', { kind: 'answer', nodes: [OK], orientation: 1, pid: 9 }],
+      ['the request was never asked (a wait in line)', { kind: 'unanswered' }],
+    ] as const)('reads the runner when %s, and asks the app again next time', async (_, answer) => {
+      const tree = vi.spyOn(AppObserver.prototype, 'tree').mockResolvedValue(answer as never)
+      const { runner, read, close } = await setup()
+      expect((await read()).elements?.map((e) => e.label)).toEqual(['from runner'])
+      await read()
+      expect(tree).toHaveBeenCalledTimes(2)
+      expect(runner).toHaveBeenCalledTimes(2)
+      close()
+    })
+
+    it('stops asking an app that was silent twice in a row, until it is launched again', async () => {
+      const tree = vi.spyOn(AppObserver.prototype, 'tree').mockResolvedValue({ kind: 'silent' })
+      const { internals, runner, read, close } = await setup()
+      await read()
+      await read()
+      await read()
+      expect(tree).toHaveBeenCalledTimes(2)
+      expect(runner).toHaveBeenCalledTimes(3)
+      expect(internals.treeSilences.get('dev-1')).toEqual({ bundle: 'com.app', count: 2 })
+      // Another app on the device is asked: the count is the app's that was silent.
+      internals.lastBundleIds.set('dev-1', 'com.other')
+      await read()
+      expect(tree).toHaveBeenCalledTimes(3)
+      close()
+    })
+
+    it('does not count a silence from a request asked before the app was launched again', async () => {
+      const { internals, read, close } = await setup()
+      const resets = internals as unknown as { resetTreeSilences(id: string): void }
+      vi.spyOn(AppObserver.prototype, 'tree').mockImplementation(async () => {
+        resets.resetTreeSilences('dev-1')   // a launch while this request waited
+        return { kind: 'silent' }
+      })
+      await read()
+      expect(internals.treeSilences.has('dev-1')).toBe(false)
+      close()
+    })
+
+    it('starts no runner for a device shut down while the app was asked', async () => {
+      const { agent, runner, read, close } = await setup()
+      const states = (agent as unknown as { deviceStates: Map<string, { bootSeq: number }> }).deviceStates
+      vi.spyOn(AppObserver.prototype, 'tree').mockImplementation(async () => {
+        states.get(agent.sessionId!)!.bootSeq++   // a shutdown while this request waited
+        return { kind: 'silent' }
+      })
+      const answer = await read()
+      expect(answer.type).toBe('ui:tree:error')
+      expect(answer.message).toMatch(/shut down or booted again/)
+      expect(runner).not.toHaveBeenCalled()
+      close()
+    })
+
+    it('keeps asking an app whose first snapshot was late, once it answers', async () => {
+      const answer = { kind: 'answer' as const, nodes: [WINDOW, OK], orientation: 1, pid: 9 }
+      const tree = vi.spyOn(AppObserver.prototype, 'tree')
+        .mockResolvedValueOnce({ kind: 'silent' })
+        .mockResolvedValueOnce(answer)
+        .mockResolvedValueOnce({ kind: 'silent' })
+        .mockResolvedValue(answer)
+      const { runner, read, close } = await setup()
+      expect((await read()).elements?.map((e) => e.label)).toEqual(['from runner'])
+      expect((await read()).elements?.map((e) => e.label)).toEqual(['OK'])
+      await read()
+      expect((await read()).elements?.map((e) => e.label)).toEqual(['OK'])
+      expect(tree).toHaveBeenCalledTimes(4)
+      expect(runner).toHaveBeenCalledTimes(2)
+      close()
+    })
+
+    it.each([['not armed at this boot, or on an iOS version not checked', { armed: false }], ['a multi-panel device', { multiPanel: true }]] as const)(
+      'never asks the app on %s', async (_, opts) => {
+        const tree = vi.spyOn(AppObserver.prototype, 'tree')
+        const { runner, read, close } = await setup(opts)
+        await read()
+        expect(tree).not.toHaveBeenCalled()
+        expect(runner).toHaveBeenCalledTimes(1)
+        close()
+      })
+  })
+
   // Flow Capture (#1135) and the keyboard reset (#1134), driven at the agent's dispatcher as the relay sends them.
   describe('the focused field and the keyboard language', () => {
     afterEach(() => { vi.restoreAllMocks() })
