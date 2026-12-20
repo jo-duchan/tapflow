@@ -21,6 +21,14 @@ export interface Selector {
 
 export type ScrollDirection = 'up' | 'down' | 'left' | 'right'
 
+/**
+ * Where inside a touched element the touch goes (`at:`): the one element of `role` inside its frame, read again on
+ * every run so it follows the layout (right to left, a wider screen, a turn), or a fraction of its frame, `[x, y]`, for
+ * a spot nothing inside names, which moves when the layout does. Named `inElement` in code because `tapPoint.at` is a
+ * point on the screen.
+ */
+export type InElement = { role: string } | { fraction: [number, number] }
+
 /** Held with a key. The names are the flow's; the wire carries them as the HID bitmap `keyModifierBits` builds. */
 export type KeyModifier = 'shift' | 'ctrl' | 'alt' | 'meta'
 
@@ -37,7 +45,9 @@ export type Step =
   | { type: 'launchApp'; options?: LaunchOptions }
   /** `expect`, on the four touch steps: what the touch brings on screen and takes off it, which a run looks for after
    *  it (#1125). Flow Capture writes it from what Verify saw; a flow without it is checked for nothing more. */
-  | { type: 'tapOn'; selector: Selector; expect?: StepExpect }
+  /** `inElement` (`at:` in YAML): where inside the element to touch, when its centre is not what takes the touch — an
+   *  unnamed switch inside a SwiftUI Toggle's row (A-3 of #1095's replay plan). */
+  | { type: 'tapOn'; selector: Selector; inElement?: InElement; expect?: StepExpect }
   /** `tapOn: [x, y]` — a point, for a screen whose tree names nothing there. The last resort: it waits for nothing and
    *  lands wherever the layout puts that point. Its own type so every reader of `selector` stays one. */
   | { type: 'tapPoint'; at: [number, number]; expect?: StepExpect }
@@ -62,7 +72,7 @@ export type Step =
    *  field's identifier. Never a secure field's: its value does not leave the device. */
   | { type: 'assertField'; value: string; exact?: false; id?: string; timeoutMs?: number }
   | { type: 'pressButton'; name: string }
-  | { type: 'longPressOn'; selector: Selector; durationMs: number; expect?: StepExpect }
+  | { type: 'longPressOn'; selector: Selector; durationMs: number; inElement?: InElement; expect?: StepExpect }
   /** `longPressOn: [x, y]` or `{ on: [x, y], durationMs }` — a point, as `tapPoint`. */
   | { type: 'longPressPoint'; at: [number, number]; durationMs: number; expect?: StepExpect }
   | { type: 'pinch'; on: Selector | [number, number]; scale: number; durationMs: number }
@@ -181,6 +191,18 @@ function parsePoint(v: unknown, ctx: string, key: string): [number, number] {
     throw new ValidationError(`${ctx}: "${key}" must be [x, y] with normalized 0-1 coordinates`)
   }
   return [v[0] as number, v[1] as number]
+}
+
+function parseInElement(v: unknown, ctx: string): InElement {
+  if (Array.isArray(v)) return { fraction: parsePoint(v, ctx, 'at') }
+  if (isRecord(v)) {
+    const { role, ...rest } = v
+    const unknownKeys = Object.keys(rest)
+    if (unknownKeys.length > 0) throw new ValidationError(`${ctx}: unknown "at" keys: ${unknownKeys.join(', ')} (expected role)`)
+    if (typeof role !== 'string' || role.length === 0) throw new ValidationError(`${ctx}: "at.role" must be a non-empty string`)
+    return { role }
+  }
+  throw new ValidationError(`${ctx}: "at" must be [x, y], fractions of the element's frame, or { role }, the one element of that role inside it`)
 }
 
 function parseGestureMs(v: unknown, ctx: string, fallback: number): number {
@@ -308,9 +330,16 @@ function parseAction(raw: unknown, ctx: string): Step {
       return options ? { type: 'launchApp', options } : { type: 'launchApp' }
     }
     // An array is a point and anything else a selector, as `pinch.on` reads them.
-    case 'tapOn': return Array.isArray(value)
-      ? { type: 'tapPoint', at: parsePoint(value, ctx, 'tapOn') }
-      : { type: 'tapOn', selector: parseSelector(value, ctx) }
+    case 'tapOn': {
+      if (Array.isArray(value)) return { type: 'tapPoint', at: parsePoint(value, ctx, 'tapOn') }
+      // `at` rides in the selector's mapping, as people write it, and is taken off before the selector is read, so
+      // every reader of `Selector` keeps its shape. With nothing else there is no element to be inside of.
+      if (isRecord(value) && Object.hasOwn(value, 'at')) {
+        const { at, ...selector } = value
+        return { type: 'tapOn', selector: parseSelector(selector, ctx), inElement: parseInElement(at, ctx) }
+      }
+      return { type: 'tapOn', selector: parseSelector(value, ctx) }
+    }
     case 'assertVisible': return { type: 'assertVisible', selector: parseSelector(value, ctx) }
     case 'assertNotVisible': return { type: 'assertNotVisible', selector: parseSelector(value, ctx) }
     case 'assertField': return parseAssertField(value, ctx)
@@ -403,16 +432,21 @@ function parseAction(raw: unknown, ctx: string): Step {
       // A duration rides beside the selector under "on", never inside it: `{ label, durationMs }` would change how
       // a bare string matches (label only, never the identifier) to change how long it is held.
       if (isRecord(value) && Object.hasOwn(value, 'on')) {
-        const { on, durationMs, ...rest } = value
+        const { on, durationMs, at, ...rest } = value
         const unknownKeys = Object.keys(rest)
-        if (unknownKeys.length > 0) throw new ValidationError(`${ctx}: unknown longPressOn keys: ${unknownKeys.join(', ')} (expected on, durationMs)`)
+        if (unknownKeys.length > 0) throw new ValidationError(`${ctx}: unknown longPressOn keys: ${unknownKeys.join(', ')} (expected on, at, durationMs)`)
         const ms = parseGestureMs(durationMs, ctx, DEFAULT_LONG_PRESS_MS)
-        return Array.isArray(on)
-          ? { type: 'longPressPoint', at: parsePoint(on, ctx, 'on'), durationMs: ms }
-          : { type: 'longPressOn', selector: parseSelector(on, ctx), durationMs: ms }
+        if (Array.isArray(on)) {
+          if (at !== undefined) throw new ValidationError(`${ctx}: "at" places a touch inside an element, and "on" is a point`)
+          return { type: 'longPressPoint', at: parsePoint(on, ctx, 'on'), durationMs: ms }
+        }
+        const selector = parseSelector(on, ctx)
+        return at === undefined
+          ? { type: 'longPressOn', selector, durationMs: ms }
+          : { type: 'longPressOn', selector, durationMs: ms, inElement: parseInElement(at, ctx) }
       }
-      if (isRecord(value) && Object.hasOwn(value, 'durationMs')) {
-        throw new ValidationError(`${ctx}: "longPressOn" takes a duration beside the selector — put the selector under "on": { on: <selector>, durationMs }`)
+      if (isRecord(value) && (Object.hasOwn(value, 'durationMs') || Object.hasOwn(value, 'at'))) {
+        throw new ValidationError(`${ctx}: "longPressOn" takes a duration or "at" beside the selector — put the selector under "on": { on: <selector>, at, durationMs }`)
       }
       if (Array.isArray(value)) return { type: 'longPressPoint', at: parsePoint(value, ctx, 'longPressOn'), durationMs: DEFAULT_LONG_PRESS_MS }
       return { type: 'longPressOn', selector: parseSelector(value, ctx), durationMs: DEFAULT_LONG_PRESS_MS }

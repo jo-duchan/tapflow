@@ -1,7 +1,15 @@
 import { Document, isScalar, visit } from 'yaml'
-import { parseFlow, type Flow, type Selector, type Step } from '../schema.js'
+import { parseFlow, type Flow, type InElement, type Selector, type Step } from '../schema.js'
 import { UNSEEN, visible } from '../unseen.js'
 import type { EffectAnchor, StepExpect } from '../effect.js'
+
+/** `at` beside the selector's keys, so the selector is written as a mapping even where it would be a bare string. */
+function insideValue(s: Selector, inside: InElement | undefined): unknown {
+  if (!inside) return selectorValue(s)
+  const at = 'role' in inside ? { role: inside.role } : inside.fraction
+  const sel = selectorValue(s)
+  return typeof sel === 'string' ? { text: sel, at } : { ...(sel as Record<string, unknown>), at }
+}
 
 function selectorValue(s: Selector): unknown {
   // A wait has nowhere to go on a bare string; `{ text, timeout }` is the same selector with one (an agent's run_flow step).
@@ -29,7 +37,7 @@ function actionValue(step: Step): unknown {
   switch (step.type) {
     case 'clearState': return step.appId !== undefined ? { clearState: step.appId } : 'clearState'
     case 'launchApp': return step.options ? { launchApp: step.options } : 'launchApp'
-    case 'tapOn': return { tapOn: selectorValue(step.selector) }
+    case 'tapOn': return { tapOn: insideValue(step.selector, step.inElement) }
     case 'tapPoint': return { tapOn: step.at }
     case 'inputText': return { inputText: step.replace ? { text: step.text, replace: true } : step.text }
     case 'inputSecret': return { inputText: step.replace ? { secret: step.name, replace: true } : { secret: step.name } }
@@ -45,7 +53,7 @@ function actionValue(step: Step): unknown {
       return { assertField: Object.keys(rest).length > 0 ? { value: step.value, ...rest } : step.value }
     }
     case 'pressButton': return { pressButton: step.name }
-    case 'longPressOn': return { longPressOn: { on: selectorValue(step.selector), durationMs: step.durationMs } }
+    case 'longPressOn': return { longPressOn: { on: selectorValue(step.selector), ...(step.inElement ? { at: 'role' in step.inElement ? { role: step.inElement.role } : step.inElement.fraction } : {}), durationMs: step.durationMs } }
     case 'longPressPoint': return { longPressOn: { on: step.at, durationMs: step.durationMs } }
     case 'pinch': return { pinch: { on: Array.isArray(step.on) ? step.on : selectorValue(step.on), scale: step.scale, durationMs: step.durationMs } }
     case 'setOrientation': return { setOrientation: step.orientation }

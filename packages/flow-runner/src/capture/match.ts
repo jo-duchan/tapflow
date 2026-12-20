@@ -1,6 +1,6 @@
 import type { DevicePosture, ObservedElement, PointSpace, ReachResult, TouchObservation, UIElement } from '@tapflowio/protocol'
 import type { InterfaceTurn } from '@tapflowio/protocol/screen'
-import type { ScrollDirection, Selector, Step } from '../schema.js'
+import type { InElement, ScrollDirection, Selector, Step } from '../schema.js'
 import type { StepExpect } from '../effect.js'
 import { movedOnSlant, progress } from '../scrollProgress.js'
 import { matchSelector } from '../selector.js'
@@ -146,7 +146,7 @@ export function toScreen(point: Point, space: PointSpace | undefined, ctx: Pick<
   return [round4(p[0]), round4(p[1])]
 }
 
-const contains = (e: UIElement, [x, y]: Point): boolean =>
+export const contains = (e: UIElement, [x, y]: Point): boolean =>
   e.frame.width > 0 && e.frame.height > 0
   && x >= e.frame.x && x <= e.frame.x + e.frame.width && y >= e.frame.y && y <= e.frame.y + e.frame.height
 
@@ -182,17 +182,17 @@ export function touchedElement(tree: readonly UIElement[], point: Point, touched
 
 /** What a person aims a touch at. Not `other`, `text`, `image` or `list`: an iOS scroll bar is a named `other` down the
  *  right edge over every row (review of A-7), and a label or picture beside a control is not what a tap was for. */
-const AIMED: ReadonlySet<UIElement['role']> = new Set(['button', 'cell', 'tab', 'switch', 'checkbox', 'slider', 'input'])
+export const AIMED: ReadonlySet<UIElement['role']> = new Set(['button', 'cell', 'tab', 'switch', 'checkbox', 'slider', 'input'])
 
 /** `outer` holds `inner`, to a thousandth: both agents round a frame's edges apart, so a child flush with its parent's
  *  edge can end a hair past it (Android, 15% of flush pairs on a 1080 × 2400 grid). */
-const holds = (outer: UIElement, inner: UIElement): boolean =>
+export const holds = (outer: UIElement, inner: UIElement): boolean =>
   inner.frame.x >= outer.frame.x - 0.001 && inner.frame.y >= outer.frame.y - 0.001
   && inner.frame.x + inner.frame.width <= outer.frame.x + outer.frame.width + 0.001
   && inner.frame.y + inner.frame.height <= outer.frame.y + outer.frame.height + 0.001
 
 /** `inner` sits in `outer`: held by it, or smaller with its centre inside — a SwiftUI Toggle's switch runs 2 pt past
- *  its row's right edge (iOS 26.5: row x 20–382, switch 321–384 of a 402-pt window), and is no rival of the row. */
+ *  its row's right edge (iOS 26.5: row x 20–382, switch 321–384 of a 402-pt window), and is no rival of the row; `at` finds it inside the row. */
 export const sitsIn = (inner: UIElement, outer: UIElement): boolean => holds(outer, inner)
   || (inner.frame.width * inner.frame.height < outer.frame.width * outer.frame.height && contains(outer, centre(inner)))
 
@@ -205,15 +205,74 @@ export const centre = (e: UIElement): Point => [e.frame.x + e.frame.width / 2, e
  * device answered, its word decides: reached at the centre, or the point is kept. Where it could not judge, the tree's
  * frames are all there is, as before reach.
  */
-export function target(tree: UIElement[], point: Point, reach: ReachResult | undefined, touched?: TouchObservation): { selector: Selector } | { fragile: FragileReason } {
+export function target(
+  tree: UIElement[], point: Point, reach: ReachResult | undefined, touched?: TouchObservation,
+): { selector: Selector; inElement?: InElement } | { fragile: FragileReason } {
   const hit = touchedElement(tree, point, touched)
   if (hit === 'overlap') return { fragile: 'overlap' }
   if (!hit) return { fragile: 'no-element' }
   if (hitTest(tree, centre(hit)) !== hit) return { fragile: 'not-centre' }
-  // Covered at its centre or wholly: the person's point may have gone to the cover, and only replaying it says so.
-  if (reach && (reach.state === 'occluded' || (reach.state === 'reachable' && !reach.atCentre))) return { fragile: 'not-centre' }
+  // Covered: the person's point may have gone to the cover, whatever the element would be named by.
+  if (reach?.state === 'occluded') return { fragile: 'not-centre' }
   const selector = selectorFor(tree, hit)
-  return selector ? { selector } : { fragile: 'no-selector' }
+  if (!selector) {
+    // Unnamed: a named element around it, touched where the hit is (`at`, A-3). The reach was asked about that
+    // element, and the engine needs it reachable, not reached at its centre, since the touch goes elsewhere in it.
+    const inside = insideNamed(tree, hit)
+    if (!inside) return { fragile: 'no-selector' }
+    return { selector: inside.selector, inElement: inside.inElement }
+  }
+  // Covered at its centre or wholly: the person's point may have gone to the cover, and only replaying it says so.
+  if (reach?.state === 'reachable' && !reach.atCentre) return { fragile: 'not-centre' }
+  return { selector }
+}
+
+/**
+ * The element a touch's reach is asked about, for the host to ask before it replays the step: the one `target` names
+ * it by — the hit, or the named element around an unnamed hit (`at`) — or `null` for a touch that will stay a point.
+ */
+export function reachSubject(tree: UIElement[], point: Point, touched?: TouchObservation): UIElement | null {
+  const hit = touchedElement(tree, point, touched)
+  if (!hit || hit === 'overlap') return null
+  return selectorFor(tree, hit) ? hit : insideNamed(tree, hit)?.element ?? hit
+}
+
+/** One element's copy in another read, or a container drawn exactly over its content: the same box to a thousandth. */
+export const sameBox = (a: UIElement, b: UIElement): boolean => holds(a, b) && holds(b, a)
+
+/**
+ * A named element around an unnamed `hit`, and where in it the hit is (A-3): a SwiftUI Toggle's row is a named switch
+ * whose centre does nothing, the switch that acts unnamed at its end. Only a control with its own caption: the smallest
+ * named element holding the hit, holding no other named element but a caption its own label contains, so a list or a
+ * screen is never borrowed as a name — `at` in a scroll view is a screen point with a name on it. The hit's role when
+ * it is the only one of its role inside (found again at replay, so it follows the layout); otherwise the hit's centre
+ * as a fraction of the frame, to a hundredth, kept only when that point still lands on the hit. Not by index.
+ */
+function insideNamed(tree: UIElement[], hit: UIElement): { element: UIElement; selector: Selector; inElement: InElement } | null {
+  let around: UIElement | null = null
+  for (const e of tree) {
+    // A control a person aims at, never a list or a container: a list's unnamed rows leave it uncrowded, and a fraction
+    // of a list is a screen point with a name on it, moving with the scroll (CodeRabbit on #1517).
+    if (e === hit || !AIMED.has(e.role) || sameBox(e, hit) || !sitsIn(hit, e) || !(e.label || e.identifier) || e.secure === true) continue
+    if (!around || e.frame.width * e.frame.height < around.frame.width * around.frame.height) around = e
+  }
+  if (!around) return null
+  const outer = around
+  const crowded = tree.some((o) => o !== outer && o !== hit && !sameBox(o, outer) && sitsIn(o, outer)
+    && (o.identifier || (o.label && !outer.label.includes(o.label))))
+  if (crowded) return null
+  const selector = selectorFor(tree, outer)
+  if (!selector || selector.index !== undefined) return null
+  const alike = tree.filter((o) => o !== outer && !sameBox(o, outer) && o.role === hit.role && sitsIn(o, outer))
+  if (AIMED.has(hit.role) && alike.length === 1) return { element: outer, selector, inElement: { role: hit.role } }
+  const f = outer.frame
+  const [cx, cy] = centre(hit)
+  const fraction: [number, number] = [
+    Math.min(1, Math.max(0, Math.round(((cx - f.x) / f.width) * 100) / 100)),
+    Math.min(1, Math.max(0, Math.round(((cy - f.y) / f.height) * 100) / 100)),
+  ]
+  if (hitTest(tree, [f.x + fraction[0] * f.width, f.y + fraction[1] * f.height]) !== hit) return null
+  return { element: outer, selector, inElement: { fraction } }
 }
 
 /** The point a touch step was made at, on the screen as the app draws it; `null` for a step that touches no element. */
@@ -259,8 +318,8 @@ export function reachQuestions(raw: RawStep, ctx: Pick<MatchContext, 'tree' | 'i
   if (raw.kind === 'swipe') return swipeQuestions(ctx.tree)
   const p = touchedAt(raw, ctx)
   // The element `target` will name, so the reach the host asks is about it.
-  const hit = p ? touchedElement(ctx.tree, p, raw.kind === 'tap' || raw.kind === 'longPress' ? raw.touched : undefined) : null
-  return hit && hit !== 'overlap' ? [hit] : []
+  const subject = p ? reachSubject(ctx.tree, p, raw.kind === 'tap' || raw.kind === 'longPress' ? raw.touched : undefined) : null
+  return subject ? [subject] : []
 }
 
 function swipeQuestions(tree: readonly UIElement[]): UIElement[] {
@@ -343,7 +402,7 @@ function matchAction(raw: RawStep, ctx: MatchContext): CapturedStep {
       const t = target(ctx.tree, p, reach, raw.touched)
       const seen = { tree: ctx.tree, ...(ctx.interfaceTurn !== undefined ? { interfaceTurn: ctx.interfaceTurn } : {}) }
       return 'selector' in t
-        ? { raw, step: { type: 'tapOn', selector: t.selector }, ...seen, unnamed: { type: 'tapPoint', at: p } }
+        ? { raw, step: { type: 'tapOn', selector: t.selector, ...(t.inElement ? { inElement: t.inElement } : {}) }, ...seen, unnamed: { type: 'tapPoint', at: p } }
         : { raw, step: { type: 'tapPoint', at: p }, fragile: t.fragile, ...seen }
     }
     case 'longPress': {
@@ -353,7 +412,7 @@ function matchAction(raw: RawStep, ctx: MatchContext): CapturedStep {
       // The screen it was made on, as a tap's: Edit shows there what a long press took away.
       const seen = { tree: ctx.tree, ...(ctx.interfaceTurn !== undefined ? { interfaceTurn: ctx.interfaceTurn } : {}) }
       return 'selector' in t
-        ? { raw, step: { type: 'longPressOn', selector: t.selector, durationMs: raw.durationMs }, ...seen, unnamed: { type: 'longPressPoint', at: p, durationMs: raw.durationMs } }
+        ? { raw, step: { type: 'longPressOn', selector: t.selector, durationMs: raw.durationMs, ...(t.inElement ? { inElement: t.inElement } : {}) }, ...seen, unnamed: { type: 'longPressPoint', at: p, durationMs: raw.durationMs } }
         : { raw, step: { type: 'longPressPoint', at: p, durationMs: raw.durationMs }, fragile: t.fragile, ...seen }
     }
     case 'swipe':
@@ -375,7 +434,9 @@ function matchAction(raw: RawStep, ctx: MatchContext): CapturedStep {
       if (Math.abs(scale - 1) < PINCH_DEAD_ZONE) return { raw, step: null, skipped: 'no-pinch' }
       if (raw.durationMs > MAX_GESTURE_MS) return { raw, step: null, skipped: 'too-long' }
       const mid: Point = [round4((start[0][0] + start[1][0]) / 2), round4((start[0][1] + start[1][1]) / 2)]
-      const t = target(ctx.tree, mid, reach)
+      // A pinch has no `at`: its middle is placed on an element's centre, so an unnamed one keeps the point.
+      const found = target(ctx.tree, mid, reach)
+      const t = 'inElement' in found && found.inElement ? { fragile: 'no-selector' as const } : found
       const pinch = { scale: Math.round(Math.min(MAX_SCALE, Math.max(MIN_SCALE, scale)) * 100) / 100, durationMs: Math.max(1, raw.durationMs) }
       return {
         raw,
