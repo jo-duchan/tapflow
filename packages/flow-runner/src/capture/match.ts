@@ -192,7 +192,7 @@ export const holds = (outer: UIElement, inner: UIElement): boolean =>
   && inner.frame.y + inner.frame.height <= outer.frame.y + outer.frame.height + 0.001
 
 /** `inner` sits in `outer`: held by it, or smaller with its centre inside — a SwiftUI Toggle's switch runs 2 pt past
- *  its row's right edge (iOS 26.5: row x 20–382, switch 321–384 of a 402-pt window), and is no rival of the row. */
+ *  its row's right edge (iOS 26.5: row x 20–382, switch 321–384 of a 402-pt window), and is no rival of the row; `at` finds it inside the row. */
 export const sitsIn = (inner: UIElement, outer: UIElement): boolean => holds(outer, inner)
   || (inner.frame.width * inner.frame.height < outer.frame.width * outer.frame.height && contains(outer, centre(inner)))
 
@@ -250,17 +250,17 @@ const sameBox = (a: UIElement, b: UIElement): boolean => holds(a, b) && holds(b,
 function insideNamed(tree: UIElement[], hit: UIElement): { element: UIElement; selector: Selector; inElement: InElement } | null {
   let around: UIElement | null = null
   for (const e of tree) {
-    if (e === hit || sameBox(e, hit) || !holds(e, hit) || !(e.label || e.identifier) || e.secure === true) continue
+    if (e === hit || sameBox(e, hit) || !sitsIn(hit, e) || !(e.label || e.identifier) || e.secure === true) continue
     if (!around || e.frame.width * e.frame.height < around.frame.width * around.frame.height) around = e
   }
   if (!around) return null
   const outer = around
-  const crowded = tree.some((o) => o !== outer && o !== hit && !sameBox(o, outer) && holds(outer, o)
+  const crowded = tree.some((o) => o !== outer && o !== hit && !sameBox(o, outer) && sitsIn(o, outer)
     && (o.identifier || (o.label && !outer.label.includes(o.label))))
   if (crowded) return null
   const selector = selectorFor(tree, outer)
   if (!selector || selector.index !== undefined) return null
-  const alike = tree.filter((o) => o !== outer && !sameBox(o, outer) && o.role === hit.role && holds(outer, o))
+  const alike = tree.filter((o) => o !== outer && !sameBox(o, outer) && o.role === hit.role && sitsIn(o, outer))
   if (AIMED.has(hit.role) && alike.length === 1) return { element: outer, selector, inElement: { role: hit.role } }
   const f = outer.frame
   const [cx, cy] = centre(hit)

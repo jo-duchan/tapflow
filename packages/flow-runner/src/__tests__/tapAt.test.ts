@@ -88,6 +88,22 @@ describe('tapOn with at — the run', () => {
     expect(result.steps[0]).toMatchObject({ status: 'passed', reach: 'verified', name: 'tapOn(label="Airplane Mode", role=switch, at its switch)' })
   })
 
+  // Measured on iOS 26.5 (SwiftUI sample, 402 × 874 pt): the switch runs 2 pt past its row's right edge.
+  it('finds the switch of a real Toggle, which overhangs its row', async () => {
+    const r = el({ role: 'switch', label: 'Notifications', identifier: 'form.notify', frame: { x: 20 / 402, y: 208 / 874, width: 362 / 402, height: 28 / 874 } })
+    const caption = el({ role: 'text', label: 'Notifications', frame: { x: 20 / 402, y: 211.8 / 874, width: 96 / 402, height: 20.3 / 874 } })
+    const k = el({ role: 'switch', frame: { x: 321 / 402, y: 208 / 874, width: 63 / 402, height: 28 / 874 } })
+    const driver = driverOf([r, caption, k], { state: 'reachable', point: [0.5, 0.254], atCentre: true, frame: r.frame })
+    const result = await runFlow(flowOf('steps:\n  - tapOn: { label: Notifications, role: switch, at: { role: switch } }\n'), driver, OPTS)
+    expect(result.steps[0]).toMatchObject({ status: 'passed' })
+    expect(driver.taps).toEqual([[0.8769, 0.254]])
+    // Named, it is still the target, not something over the row.
+    const named = { ...k, label: 'Notifications switch' }
+    const again = driverOf([r, caption, named], { state: 'reachable', point: [0.5, 0.254], atCentre: true, frame: r.frame })
+    await runFlow(flowOf('steps:\n  - tapOn: { label: Notifications, role: switch, exact: true, at: { role: switch } }\n'), again, OPTS)
+    expect(again.taps).toEqual([[0.8769, 0.254]])
+  })
+
   // Right to left: the switch is at the row's start, and the step follows it without knowing the direction.
   it('follows the inner element wherever the layout put it', async () => {
     const rtl = el({ role: 'switch', frame: { x: 0.08, y: 0.31, width: 0.12, height: 0.04 } })

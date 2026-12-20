@@ -1170,6 +1170,14 @@ describe('matchStep', () => {
       expect(reachQuestions(tapAt(0.85, 0.33), ctxOf([row, knob]))).toEqual([row])
     })
 
+    it('names a tap on a real Toggle\'s switch, which overhangs its row (iOS 26.5)', () => {
+      const r = el({ role: 'switch', label: 'Notifications', identifier: 'form.notify', frame: { x: 20 / 402, y: 208 / 874, width: 362 / 402, height: 28 / 874 } })
+      const caption = el({ role: 'text', label: 'Notifications', frame: { x: 20 / 402, y: 211.8 / 874, width: 96 / 402, height: 20.3 / 874 } })
+      const k = el({ role: 'switch', label: '', frame: { x: 321 / 402, y: 208 / 874, width: 63 / 402, height: 28 / 874 } })
+      expect(matchStep(tapAt(0.87, 0.254), ctxOf([r, caption, k])).step)
+        .toMatchObject({ type: 'tapOn', inElement: { role: 'switch' } })
+    })
+
     it('keeps a long press there too', () => {
       const raw = new Rec().touch([[0.85, 0.33]], { stepMs: 900 }).steps()[0]!
       expect(matchStep(raw, ctxOf([row, knob])).step)

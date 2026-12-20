@@ -3,7 +3,7 @@ import type { ChromePayload, LaunchApplied, LaunchOptions, ReachResult } from '@
 import { EXPECTING_STEPS, type Flow, type InElement, type KeyModifier, type Selector, type Step, type ScrollDirection, type Viewport } from './schema.js'
 import { describeAnchor, effectPending, EffectWatch, observeEffect, judgeEffect, unmetAnchors, type EffectVerdict, type StepExpect } from './effect.js'
 import { matchSelector } from './selector.js'
-import { AIMED, contains, holds } from './capture/match.js'
+import { AIMED, contains, holds, sitsIn } from './capture/match.js'
 import { exactUntil, selectorFor, suggestSelectors, type SelectorSuggestion } from './suggest.js'
 import { DeviceLacksError, EnvironmentStepError, isEnvironmentStepFailure, markEnvironmentFailure, TransientQueryError } from './errors.js'
 import {
@@ -626,17 +626,20 @@ async function touchInside(
     // its centre while the part `at` names is still past the screen's edge.
     let blocked: string
     if (typeof placed === 'string') blocked = placed
-    else if (placed.some((v) => v < 0 || v > 1)) blocked = `${describeSelector(sel)}${describeInside(inside)} is off the screen`
+    else if (placed.point.some((v) => v < 0 || v > 1)) blocked = `${describeSelector(sel)}${describeInside(inside)} is off the screen`
     else {
       // Nesting is judged against the element named, not the smallest hit: a button over the row's end can hold the
-      // whole switch it covers.
-      const cover = tree.find((e) => e !== el && !sameFrame(e.frame, el.frame) && AIMED.has(e.role) && (e.label || e.identifier)
-        && contains(e, placed) && !holds(el, e) && !holds(e, el))
-      if (!cover) return placed
+      // whole switch it covers. Strictly, with the target itself left out: a button whose centre is over the row is
+      // still over it, and the switch `at` names may run past the row's edge.
+      const cover = tree.find((e) => e !== el && e !== placed.target && !sameFrame(e.frame, el.frame) && AIMED.has(e.role)
+        && (e.label || e.identifier) && contains(e, placed.point) && !holds(el, e) && !holds(e, el))
+      if (!cover) return placed.point
       blocked = `${describeSelector(sel)}${describeInside(inside)} is covered by ${cover.label || cover.identifier}: a touch there would land on that instead`
     }
     if (Date.now() >= deadline) throw new StepFailure(blocked)
     await delay(Math.min(pollIntervalMs, Math.max(0, deadline - Date.now())))
+    // Out of time while waiting: say what stood in the way, not that a search given no time found nothing.
+    if (Date.now() >= deadline) throw new StepFailure(blocked)
   }
 }
 
@@ -650,19 +653,21 @@ function withInside(line: string, inside: InElement): string {
 }
 
 /** Where `at` puts the touch in `tree`, or why it cannot be placed there yet. */
-function placeInside(tree: readonly UIElement[], el: UIElement, inside: InElement, sel: Selector): [number, number] | string {
+function placeInside(
+  tree: readonly UIElement[], el: UIElement, inside: InElement, sel: Selector,
+): { point: [number, number]; target?: UIElement } | string {
   const f = el.frame
-  if ('fraction' in inside) return [round4(f.x + inside.fraction[0] * f.width), round4(f.y + inside.fraction[1] * f.height)]
+  if ('fraction' in inside) return { point: [round4(f.x + inside.fraction[0] * f.width), round4(f.y + inside.fraction[1] * f.height)] }
   // Read again on every run, so the point follows the layout: right to left, a wider screen, a turn.
   // Not the element itself, nor its copy in a read taken after the one it was found in.
-  const inner = tree.filter((e) => e !== el && !sameFrame(e.frame, f) && e.role === inside.role && holds(el, e))
+  const inner = tree.filter((e) => e !== el && !sameFrame(e.frame, f) && e.role === inside.role && sitsIn(e, el))
   if (inner.length !== 1) {
     return inner.length === 0
       ? `${describeSelector(sel)} has no ${inside.role} inside it`
       : `${describeSelector(sel)} has ${inner.length} ${inside.role} elements inside it, and "at: { role }" needs exactly one`
   }
   const c = inner[0]!.frame
-  return [round4(c.x + c.width / 2), round4(c.y + c.height / 2)]
+  return { point: [round4(c.x + c.width / 2), round4(c.y + c.height / 2)], target: inner[0]! }
 }
 
 /** Whether a touch's expect holds a check that ignores numbers, which needs a fresh screen before it (#1148 B1). */
