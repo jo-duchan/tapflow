@@ -254,7 +254,7 @@
               "description": "Press a hardware button: home on both platforms; lock, power, volume_up, volume_down where the device has them; back, recent_apps on Android. A flow pressing a button the device lacks fails before it runs."
             },
             "longPressOn": {
-              "description": "Press and hold the element a selector names, or a point [x, y]. A bare selector or point holds for 1000ms; to change the time, put it under \"on\".",
+              "description": "Press and hold the element a selector names, or a point [x, y]. A bare selector or point holds for 1000ms; to change the time, or to hold inside the element with \"at\", put it under \"on\".",
               "oneOf": [
                 { "$ref": "#/definitions/selector" },
                 {
@@ -262,8 +262,17 @@
                   "additionalProperties": false,
                   "required": ["on"],
                   "properties": {
-                    "on": { "oneOf": [{ "$ref": "#/definitions/selector" }, { "$ref": "#/definitions/point" }] },
+                    "on": { "$ref": "#/definitions/selector" },
                     "at": { "$ref": "#/definitions/inElement" },
+                    "durationMs": { "type": "number", "exclusiveMinimum": 0, "maximum": 60000, "default": 1000 }
+                  }
+                },
+                {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "required": ["on"],
+                  "properties": {
+                    "on": { "$ref": "#/definitions/point" },
                     "durationMs": { "type": "number", "exclusiveMinimum": 0, "maximum": 60000, "default": 1000 }
                   }
                 },

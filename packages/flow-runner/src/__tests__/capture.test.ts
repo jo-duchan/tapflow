@@ -1225,6 +1225,12 @@ describe('matchStep', () => {
       expect(matchStep(tapAt(0.85, 0.33), ctxOf([row, copy, knob])).step).toMatchObject({ type: 'tapPoint' })
     })
 
+    it('says a covered touch is covered, even where nothing around it could name it', () => {
+      const loose = el({ role: 'switch', label: '', frame: { x: 0.8, y: 0.61, width: 0.12, height: 0.04 } })
+      const m = matchStep(tapAt(0.85, 0.63), ctxOf([loose], { reach: [{ state: 'occluded', by: 'Scrim' }] }))
+      expect(m.fragile).toBe('not-centre')
+    })
+
     it('keeps the point when the device says the element around it is covered', () => {
       const m = matchStep(tapAt(0.85, 0.33), ctxOf([row, knob], { reach: [{ state: 'occluded', by: 'Scrim' }] }))
       expect(m.step).toMatchObject({ type: 'tapPoint' })

@@ -212,17 +212,18 @@ export function target(
   if (hit === 'overlap') return { fragile: 'overlap' }
   if (!hit) return { fragile: 'no-element' }
   if (hitTest(tree, centre(hit)) !== hit) return { fragile: 'not-centre' }
+  // Covered: the person's point may have gone to the cover, whatever the element would be named by.
+  if (reach?.state === 'occluded') return { fragile: 'not-centre' }
   const selector = selectorFor(tree, hit)
   if (!selector) {
     // Unnamed: a named element around it, touched where the hit is (`at`, A-3). The reach was asked about that
     // element, and the engine needs it reachable, not reached at its centre, since the touch goes elsewhere in it.
     const inside = insideNamed(tree, hit)
     if (!inside) return { fragile: 'no-selector' }
-    if (reach && reach.state === 'occluded') return { fragile: 'not-centre' }
     return { selector: inside.selector, inElement: inside.inElement }
   }
   // Covered at its centre or wholly: the person's point may have gone to the cover, and only replaying it says so.
-  if (reach && (reach.state === 'occluded' || (reach.state === 'reachable' && !reach.atCentre))) return { fragile: 'not-centre' }
+  if (reach?.state === 'reachable' && !reach.atCentre) return { fragile: 'not-centre' }
   return { selector }
 }
 

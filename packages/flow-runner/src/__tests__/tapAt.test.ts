@@ -72,6 +72,10 @@ describe('tapOn with at — the flow file', () => {
     expect(tapOn.oneOf!.map((o) => o.$ref)).toContain('#/definitions/selectorAt')
     const longPress = steps.find((s) => s.properties?.longPressOn)!.properties!.longPressOn!
     expect(JSON.stringify(longPress)).toContain('#/definitions/inElement')
+    // The parser refuses `at` beside a point, so the schema's point branch has no `at`.
+    const branches = (longPress as { oneOf: Array<{ properties?: { on?: { $ref?: string }; at?: unknown } }> }).oneOf
+    expect(branches.find((b) => b.properties?.on?.$ref === '#/definitions/point')!.properties!.at).toBeUndefined()
+    expect(branches.find((b) => b.properties?.on?.$ref === '#/definitions/selector')!.properties!.at).toBeDefined()
     expect(JSON.stringify(schema.definitions.selector)).not.toContain('"at"')
   })
 })
@@ -153,6 +157,23 @@ describe('tapOn with at — the run', () => {
     for (const x of bare.steps[0]!.suggestions!) {
       expect(flowOf(`steps:\n  - ${x.yaml}\n`).steps[0]).toMatchObject({ inElement: { fraction: [0.9, 0.5] } })
     }
+  })
+
+  // Review: a row's trailing control can be laid out a read after the row; the step waits for it as for a cover.
+  it('waits for the element of the role to show up inside, rather than failing at the first read', async () => {
+    const driver = driverOf([row], { state: 'reachable', point: [0.5, 0.33], atCentre: true, frame: row.frame })
+    let reads = 0
+    driver.queryUITree = vi.fn(async () => (reads++ < 2 ? [row] : [row, knob]))
+    await runFlow(flowOf('steps:\n  - tapOn: { label: Airplane Mode, at: { role: switch } }\n'), driver, { pollIntervalMs: 1, defaultTimeoutMs: 500 })
+    expect(driver.taps).toEqual([[0.86, 0.33]])
+  })
+
+  it('does not touch past the screen\'s edge, and says so', async () => {
+    const card = el({ role: 'cell', label: 'Card', frame: { x: 0.1, y: 0.8, width: 0.8, height: 0.4 } })
+    const driver = driverOf([card], { state: 'reachable', point: [0.5, 0.9], atCentre: true, frame: card.frame })
+    const result = await runFlow(flowOf('steps:\n  - tapOn: { label: Card, at: [0.5, 0.9] }\n'), driver, OPTS)
+    expect(driver.taps).toEqual([])
+    expect(result.steps[0]!.message).toMatch(/is off the screen/)
   })
 
   // The reach answers for the row, whose centre is clear; the end of the row is under a floating button the tree names.
