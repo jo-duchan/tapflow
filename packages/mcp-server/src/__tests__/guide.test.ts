@@ -93,6 +93,10 @@ describe('agent guide', () => {
       expect(FLOWS_GUIDE).toContain(moved)
     }
     expect(FLOWS_GUIDE).toContain('assertField')
+    // Every agent of the 3rd migration trial first wrote Maestro's layout, and four put { text } in a selector (12-20).
+    expect(FLOWS_GUIDE).toMatch(/A flow is one mapping: name, appId, steps \(a list\) — not Maestro's appId, ---, list\./)
+    expect(FLOWS_GUIDE).toMatch(/\{ text, timeout \} is the bare string, matched in part; a value takes \{ label, exact: true \}/)
+    expect(FLOWS_GUIDE).toMatch(/timeout, in seconds; Maestro's is ms/)
     // A check a capture cannot record goes in through run_flow while capturing, which records it as a step Verify replays:
     // editing the saved YAML was the only way the guide gave, and a flow with a secret cannot be replayed by run_flow
     // (v0.36 migration trial, 12-20).

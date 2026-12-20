@@ -92,9 +92,17 @@ describe('suggestSelectors', () => {
     expect(suggestSelectors(tree, { label: 'Continue', role: 'button' })[0]!.yaml).toBe('tapOn: "Continue"')
   })
 
-  it('keeps the original timeout, which only the object form can carry', () => {
+  it('keeps the original timeout, on the text form as on the others', () => {
     const tree = [el('Pay now')]
-    expect(suggestSelectors(tree, { text: 'Pay nw', timeoutMs: 20_000 })[0]!.yaml).toBe('tapOn: { label: "Pay now", timeout: 20 }')
+    expect(suggestSelectors(tree, { text: 'Pay nw', timeoutMs: 20_000 })[0]!.yaml).toBe('tapOn: { text: "Pay now", timeout: 20 }')
+  })
+
+  it('offers a placeholder-only field by its placeholder with the timeout the step had', () => {
+    const nickname = el('', { role: 'input', placeholder: 'Nickname' })
+    const tree = [el('Help'), nickname]
+    const out = suggestSelectors(tree, { text: 'Nicknam', timeoutMs: 20_000 })
+    expect(out.map((s) => s.yaml)).toEqual(['tapOn: { text: "Nickname", timeout: 20 }'])
+    expect(resolvesTo(tree, out[0]!.yaml)).toEqual([nickname])
   })
 
   it('offers a placeholder-only field by its placeholder', () => {

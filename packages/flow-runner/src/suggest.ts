@@ -80,11 +80,11 @@ function firstVerifiedForm(tree: UIElement[], target: UIElement, sel: Selector):
   const contained = named && tree.some((e) => e !== target && e.label !== target.label && visible(e.label) && e.label.includes(target.label))
   const byLabel: Form[] = !named ? [] : contained
     ? [{ label: target.label, exact: true }, { label: target.label, exact: true, role: target.role }]
-    : [...(timeout === undefined ? [{ text: target.label }] : []), { label: target.label }, { label: target.label, role: target.role }]
+    : [{ text: target.label }, { label: target.label }, { label: target.label, role: target.role }]
   // A placeholder is offered where an input's label is not: the label can be what was typed into the field,
   // the placeholder never is. Bare text only, so it resolves through the same placeholder fallback.
   const placeholder = target.placeholder && target.placeholder.length <= MAX_NAME ? target.placeholder : undefined
-  const byPlaceholder: Form[] = placeholder && timeout === undefined ? [{ text: placeholder }] : []
+  const byPlaceholder: Form[] = placeholder ? [{ text: placeholder }] : []
   const byId: Form[] = id ? [{ id }, { id, role: target.role }] : []
   const byIndex: Form[] = [
     ...(named ? [indexed(tree, target, { label: target.label, ...(contained ? { exact: true as const } : {}), role: target.role })] : []),
@@ -107,7 +107,7 @@ function indexed(tree: UIElement[], target: UIElement, base: Form): Form | null 
 }
 
 function emit(form: Form, timeout: number | undefined): string {
-  if (form.text !== undefined) return JSON.stringify(form.text)
+  if (form.text !== undefined) return timeout === undefined ? JSON.stringify(form.text) : `{ text: ${JSON.stringify(form.text)}, timeout: ${timeout} }`
   // JSON strings are valid YAML double-quoted scalars, so quotes, colons and newlines in a label survive.
   const parts = [
     form.id !== undefined ? `id: ${JSON.stringify(form.id)}` : null,

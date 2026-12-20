@@ -63,11 +63,14 @@ There is no fixed `sleep` step. Waiting is always condition-based. To wait for a
 
 ### Selectors
 
-`tapOn`, `assertVisible`, `assertNotVisible`, `longPressOn` and the `on` of `pinch` target an element with a selector, which takes three forms.
+`tapOn`, `assertVisible`, `assertNotVisible`, `longPressOn` and the `on` of `pinch` target an element with a selector, which takes the forms below.
 
 ```yaml
 # a single string — resolved in the order below
 - tapOn: "Sign in"
+
+# the same string with a wait time (seconds), as Maestro writes it
+- assertVisible: { text: "Welcome", timeout: 20 }
 
 # explicit identifier
 - tapOn: { id: "com.example.app:id/login" }
@@ -98,7 +101,7 @@ To resolve an ambiguous match, add a disambiguator to the object form:
 - `role` — narrow by element kind (`button`, `text`, `cell`, `input`, …), e.g. when a button and its inner text share a label.
 - `index` — 0-based; pick the Nth remaining match. Useful for label-less, id-less rows where `role` alone still matches several.
 
-The object form needs at least one of `id`, `label`, or `role`; `role`/`index` refine that set.
+The object form needs at least one of `id`, `label`, or `role`; `role`/`index` refine that set. `{ text }` is the single string with room for a `timeout` and takes no other key. It resolves like the single string, partial label included, so check a value with `{ label, exact: true }`.
 
 `timeout` is in seconds and defaults to 10 (max 2147483.647, about 24.8 days). You can set it per selector. Values that round to 0ms (e.g. 0.0004s) are rejected.
 

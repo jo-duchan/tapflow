@@ -42,7 +42,7 @@
         {
           "type": "string",
           "minLength": 1,
-          "description": "Bare selector: matched as exact identifier, then exact label, then partial label."
+          "description": "Bare selector: matched as exact identifier, then exact label, then partial label, then exact placeholder."
         },
         {
           "type": "object",
@@ -56,6 +56,15 @@
             "index": { "type": "integer", "minimum": 0, "description": "0-based: pick the Nth remaining match when role/label still resolve to several." },
             "exact": { "const": true, "description": "With label: match the whole label only, never a label that contains it. For a value a flow checks, such as a total." },
             "timeout": { "type": "number", "minimum": 0.0005, "maximum": 2147483.647, "description": "Seconds to wait for the element (default 10, max 2147483.647). Minimum 0.0005: smaller values round to 0ms and the parser rejects them." }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["text"],
+          "properties": {
+            "text": { "type": "string", "minLength": 1, "description": "The bare selector with room for a wait: id, then exact label, then partial label, then placeholder. It takes nothing but timeout; to narrow with role or index, or match a whole label, use label." },
+            "timeout": { "type": "number", "minimum": 0.0005, "maximum": 2147483.647, "description": "Seconds to wait for the element (default 10)." }
           }
         }
       ]

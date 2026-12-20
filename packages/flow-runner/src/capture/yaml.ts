@@ -4,7 +4,8 @@ import { UNSEEN, visible } from '../unseen.js'
 import type { EffectAnchor, StepExpect } from '../effect.js'
 
 function selectorValue(s: Selector): unknown {
-  if (s.text !== undefined) return s.text
+  // A wait has nowhere to go on a bare string; `{ text, timeout }` is the same selector with one (an agent's run_flow step).
+  if (s.text !== undefined) return s.timeoutMs !== undefined ? { text: s.text, timeout: s.timeoutMs / 1000 } : s.text
   return {
     ...(s.id !== undefined ? { id: s.id } : {}),
     ...(s.label !== undefined ? { label: s.label } : {}),
