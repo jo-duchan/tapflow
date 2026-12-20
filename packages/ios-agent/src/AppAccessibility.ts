@@ -78,6 +78,8 @@ export class AppAccessibility {
     if (!this.reasons.has(udid)) return Promise.resolve()
     return this.serial(udid, async () => {
       for (let i = 0; i < 2; i++) {
+        // A shutdown or a boot that wants nothing may have come meanwhile: it waits behind this, so let it through.
+        if (!this.reasons.has(udid)) return
         await this.sleep(AFTER_RUNNER_WAIT_MS)
         await this.ensureNow(udid)
       }
@@ -86,7 +88,9 @@ export class AppAccessibility {
 
   private async ensureNow(udid: string): Promise<void> {
     if (!this.reasons.has(udid)) return
-    if ((await this.host.readAppAccessibility(udid)) !== true) await this.host.writeAppAccessibility(udid, true)
+    // Through `enableNow`, so a device whose marker was already restored (an agent reconnecting) is marked again and
+    // the next boot that wants nothing puts it back (pre-PR review).
+    if ((await this.host.readAppAccessibility(udid)) !== true) await this.enableNow(udid)
   }
 
   // One change at a time per device: a restore that ran while an enable's write was still out would read the marker,

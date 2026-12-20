@@ -143,11 +143,12 @@ Recorded from their public code and documentation, so a design here can be compa
 launched with**: one launched with it off has no snapshot method, and SwiftUI and React Native build no accessibility
 nodes for anything (route 1, 2 and the runner read nothing named either). It costs 13–21 MB per app.
 
-- tapflow turns it on for a person Flow Capture records and a device an MCP client armed, and puts back the value it
-  replaced (AGENTS.md, "App observer").
-- **The XCUITest runner turns it on while it is up, and writes it off when it stops, whatever it was before** (measured
-  both ways on iOS 26.5). So an app launched while a runner is up is readable from inside; and a runner stopping turns
-  off what a recorded person's boot turned on, for apps launched after it.
+- tapflow turns it on for a person Flow Capture records, a device an automation client booted, and a device an MCP
+  client armed, and puts back the value it replaced (AGENTS.md, "App observer").
+- **The XCUITest runner turns it on while it is up, and its test session writes it off whenever it ends, whatever it
+  was before**: 0.35–0.4 s after any end, the in-simulator runner killed alone included (measured on iOS 26.5). Nothing
+  in the runner can prevent it, so the agent writes it back about a second after a runner ends and checks it before
+  every launch, wherever tapflow wants it on (AGENTS.md, "The UI tree from inside the app").
 
 ## Checking a new Xcode or iOS
 

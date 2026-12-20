@@ -224,6 +224,29 @@ describe('AppAccessibility', () => {
       expect(state.value).toBe(false)
     })
 
+    // Pre-PR review: an agent reconnecting restores and removes the marker; an on written after that unmarked could never
+    // be put back.
+    it('marks the device again when it turns it back on with no marker left', async () => {
+      const { ax, state } = setup(false)
+      await ax.boot('UDID-1', true)
+      await ax.restore('UDID-1')
+      expect(ax.markedDevices()).toEqual([])
+      await ax.ensure('UDID-1')
+      expect(state.value).toBe(true)
+      expect(ax.markedDevices()).toEqual(['UDID-1'])
+      await ax.boot('UDID-1', false)
+      expect(state.value).toBe(false)
+    })
+
+    it('stops waiting after a runner once nothing wants it any more', async () => {
+      const { ax, slept } = setup(false)
+      await ax.boot('UDID-1', true)
+      const after = ax.afterRunner('UDID-1')
+      ax.forget('UDID-1')
+      await after
+      expect(slept).toEqual([])
+    })
+
     it('wants nothing of a device going down', async () => {
       const { ax, host } = setup(false)
       await ax.boot('UDID-1', true)

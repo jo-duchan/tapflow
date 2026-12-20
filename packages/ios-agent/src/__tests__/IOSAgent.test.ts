@@ -1147,12 +1147,32 @@ describe('IOSAgent', () => {
       internals.handleRelayMessage({ type: 'capture:observe', sessionId: agent.sessionId!, requestId: 'o1', payload: { on: true } } as never)
       internals.handleRelayMessage({ type: 'capture:observe', sessionId: agent.sessionId!, requestId: 'o2', payload: { on: false } } as never)
       await vi.waitFor(() => expect(internals.observeChains.has('dev-1')).toBe(false), { timeout: 2000 })
+      // Both observe messages reached the setting (each an `enable`: the boot's reason holds it on), and none restored.
+      expect(enable).toHaveBeenCalledTimes(3)
       expect(restore).not.toHaveBeenCalled()
       internals.handleRelayMessage({ type: 'app:launch', sessionId: agent.sessionId!, requestId: 'l1', payload: { bundleId: 'com.app' } } as never)
       await vi.waitFor(() => expect(order).toEqual(['ensure', 'launch']), { timeout: 2000 })
+      vi.mocked(simctl.openUrl).mockImplementation(async () => { order.push('open') })
+      internals.handleRelayMessage({ type: 'open-url', sessionId: agent.sessionId!, requestId: 'u1', payload: { url: 'app://x' } } as never)
+      await vi.waitFor(() => expect(order).toEqual(['ensure', 'launch', 'ensure', 'open']), { timeout: 2000 })
+      await agent.launchApp('com.app')
+      await agent.openUrl('app://y')
+      expect(order).toEqual(['ensure', 'launch', 'ensure', 'open', 'ensure', 'launch', 'ensure', 'open'])
       ;(agent as unknown as { uiTreeReader: { onRunnerEnded?: (u: string) => void } }).uiTreeReader.onRunnerEnded?.('dev-1')
       expect(after).toHaveBeenCalledWith('dev-1')
       for (const m of [enable, restore, ensure, after]) m.mockRestore()
+      agent.disconnect()
+      browser.close()
+    })
+
+    it('launches anyway once the wait for app accessibility runs out', async () => {
+      const simctl = mockSimctl(true)
+      const { agent, browser, sent } = await bootedAgent(simctl, false, { launchAccessibilityWaitMs: 20 })
+      const ensure = vi.spyOn(AppAccessibility.prototype, 'ensure').mockImplementation(() => new Promise<void>(() => {}))
+      await agent.launchApp('com.app')
+      expect(simctl.launchApp).toHaveBeenCalledWith('dev-1', 'com.app', undefined)
+      void sent
+      ensure.mockRestore()
       agent.disconnect()
       browser.close()
     })
@@ -2643,6 +2663,8 @@ describe('IOSAgent', () => {
       finish()
       await vi.waitFor(() => expect(sent.some((m) => m.type === 'device:boot-error' && m['requestId'] === 'rq-r')).toBe(true), { timeout: 3000 })
       expect(watch).not.toHaveBeenCalledWith('dev-1', true)
+      // A shutdown wants nothing of the device: a runner's end queued before it writes nothing after it.
+      expect((internals as unknown as { appAccessibility: { reasons: Map<string, unknown> } }).appAccessibility.reasons.has('dev-1')).toBe(false)
       watch.mockRestore(); enable.mockRestore(); restore.mockRestore()
       agent.disconnect()
       browser.close()
@@ -2700,11 +2722,14 @@ describe('IOSAgent', () => {
       ])
       const marked = vi.spyOn(AppAccessibility.prototype, 'markedDevices').mockReturnValue(['dev-1', 'dev-2'])
       const restore = vi.spyOn(AppAccessibility.prototype, 'restore').mockResolvedValue()
+      const forget = vi.spyOn(AppAccessibility.prototype, 'forget')
       const agent = new IOSAgent({ intervalMs: 50 }, simctl)
       await agent.connect(`ws://127.0.0.1:${port}`)
       await vi.waitFor(() => expect(restore).toHaveBeenCalledWith('dev-1'))
       expect(restore).not.toHaveBeenCalledWith('dev-2')
-      marked.mockRestore(); restore.mockRestore()
+      // What a boot before a reconnect wanted goes with the marker it restored (pre-PR review).
+      expect(forget).toHaveBeenCalledWith('dev-1')
+      marked.mockRestore(); restore.mockRestore(); forget.mockRestore()
       agent.disconnect()
     })
 
@@ -5963,6 +5988,7 @@ describe('IOSAgent', () => {
         const streamWs = state.streamWs
         expect(streamWs).not.toBeNull()
         const stopIfDevice = vi.spyOn(XCUITreeReader.prototype, 'stopIfDevice')
+        const forget = vi.spyOn(AppAccessibility.prototype, 'forget')
         vi.mocked(simctl.listDevices).mockResolvedValue([
           { id: 'dev-1', name: 'iPhone 15', platform: 'ios', status: 'shutdown', osVersion: 'iOS 18.3', typeId: 'type-iphone-15' },
         ])
@@ -5973,8 +5999,10 @@ describe('IOSAgent', () => {
         await vi.waitFor(() => expect(MockTouchHelper.mock.results.length).toBeGreaterThan(0))
         expect(MockTouchHelper.mock.results.at(-1)!.value.stop).toHaveBeenCalled()
         expect(stopIfDevice).toHaveBeenCalledWith('dev-1')
+        // Nothing is wanted of it until it boots again: a runner dropped later must not write into it (pre-PR review).
+        expect(forget).toHaveBeenCalledWith('dev-1')
         expect(vi.mocked(simctl.listDevices).mock.calls.at(-1)?.[0], 'the read is bounded').toBeGreaterThan(0)
-        stopIfDevice.mockRestore()
+        stopIfDevice.mockRestore(); forget.mockRestore()
         const watcher = (agent as unknown as { deviceWatcher: { reads: number; forceFrom: number } }).deviceWatcher
         expect(watcher.forceFrom).toBe(watcher.reads + 1)
         const atEnd = vi.mocked(simctl.screenshot).mock.calls.length

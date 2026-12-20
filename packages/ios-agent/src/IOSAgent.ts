@@ -296,6 +296,8 @@ export interface IOSAgentOptions {
   /** App accessibility for a recorded person's boot, and its markers. Injectable as `appObserver` is; under vitest the
    *  default keeps its markers in a directory under the OS temp folder. */
   appAccessibility?: AppAccessibility
+  /** The most a launch waits for app accessibility to be put back (`LAUNCH_ACCESSIBILITY_WAIT_MS`). */
+  launchAccessibilityWaitMs?: number
   /** Device frame loading. Under vitest the default points at directories that do not exist, so a suite never
    *  reads the developer's Xcode chrome or spends seconds rendering it. */
   chromeLoader?: DeviceChromeLoader
@@ -577,6 +579,7 @@ export class IOSAgent implements DeviceAgent, NetworkControlCapability, Posturab
    *  that only brought forward a process started before the app was named returns that process's pid, which has none. */
   private readonly insertHooked = new Map<string, { bundle: string; pid: number }>()
   private readonly appAccessibility: AppAccessibility
+  private readonly launchAccessibilityWaitMs: number
   // Apps being installed, by device, with how many installs of each are in flight: such an app cannot be in front,
   // which a read with no app named yet then says.
   private readonly installing = new Map<string, Map<string, number>>()
@@ -689,6 +692,7 @@ export class IOSAgent implements DeviceAgent, NetworkControlCapability, Posturab
     this.appLogStreamDeps = options.appLogStreamDeps ?? (process.env.VITEST ? inertAppLogStreamDeps : defaultAppLogStreamDeps)
     this.appLogWatchDeps = options.appLogWatchDeps ?? (process.env.VITEST ? inertAppLogWatchDeps : defaultAppLogWatchDeps)
     this.appLogWatchRefreshRetryMs = options.appLogWatchRefreshRetryMs ?? APP_LOG_WATCH_REFRESH_RETRY_MS
+    this.launchAccessibilityWaitMs = options.launchAccessibilityWaitMs ?? LAUNCH_ACCESSIBILITY_WAIT_MS
     this.appAccessibility = options.appAccessibility ?? new AppAccessibility(
       this.simctl, process.env.VITEST ? path.join(tmpdir(), 'tapflow-test-app-accessibility') : undefined,
     )
@@ -2090,6 +2094,8 @@ export class IOSAgent implements DeviceAgent, NetworkControlCapability, Posturab
     for (const udid of running) void this.appObserver.stopTouches(udid).catch(() => {})
     for (const udid of this.appAccessibility.markedDevices()) {
       if (!running.has(udid)) continue
+      // What a boot before the reconnect wanted goes with it; the next boot or arm decides again.
+      this.appAccessibility.forget(udid)
       void this.appAccessibility.restore(udid).catch((e: unknown) => {
         logger.warn(`could not restore app accessibility left on ${udid}:`, (e as Error).message)
       })
@@ -2912,6 +2918,7 @@ export class IOSAgent implements DeviceAgent, NetworkControlCapability, Posturab
   private endStreamOfQuitDevice(state: DeviceState, streamWs: WebSocket): void {
     const deviceId = state.deviceId
     logger.info(`simulator ${deviceId} was shut down outside tapflow — ending its screen stream`)
+    this.appAccessibility.forget(deviceId)
     state.streamReader = null
     state.captureStreamer = null
     this.stopAudioCapture(state)
@@ -4310,7 +4317,7 @@ export class IOSAgent implements DeviceAgent, NetworkControlCapability, Posturab
       this.appAccessibility.ensure(deviceId).catch((e: unknown) => {
         logger.warn('could not check app accessibility before a launch:', (e as Error).message)
       }),
-      new Promise<void>((resolve) => { timer = setTimeout(resolve, LAUNCH_ACCESSIBILITY_WAIT_MS); timer.unref?.() }),
+      new Promise<void>((resolve) => { timer = setTimeout(resolve, this.launchAccessibilityWaitMs); timer.unref?.() }),
     ])
     clearTimeout(timer)
   }
