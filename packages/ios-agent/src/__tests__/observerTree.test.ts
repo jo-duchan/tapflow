@@ -40,6 +40,14 @@ describe('the observer\'s tree against the runner\'s, on the same screen', () =>
     // A label spanning lines (Ice Cubes' server descriptions, CRLF in the snapshot).
     expect(all.some((e) => e.label.includes('\n'))).toBe(true)
   })
+
+  it('an element with no frame is read as the runner prints it, {{0, 0}, {0, 0}}, and left out as the runner\'s is', () => {
+    // The observer sends CGRectNull as zeros (app-observer.m); before that, Ice Cubes' empty SwiftUI texts declined 23 of
+    // 35 reads in #1505's benchmark. The fixture's labels are replaced ("Text n"): the screen holds real people's posts.
+    const f = fixture('ios26.5-icecubes-null-frame.json')
+    expect(f.nodes.filter((n) => n.f?.every((v) => v === 0)).length).toBeGreaterThan(0)
+    expect(observerTreeElements(f.nodes)?.elements).toEqual(f.runner.elements)
+  })
 })
 
 describe('what the runner must read instead', () => {
