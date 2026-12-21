@@ -1274,8 +1274,28 @@ describe('matchRange with the app\'s touch reports', () => {
     it('searches for a row the list has carried off the screen, and taps it with at', async () => {
       screen.elements = rowAt('form.notify', 1.2)
       await run([launchStep, tapStep, swipeUp, onRow([0.87, y0 + H / 2])])
-      expect(flowsAsSteps().at(-1)).toEqual(['scroll down', 'tapOn'])
+      expect(flowsAsSteps().slice(-2)).toEqual([['scroll down'], ['tapOn']])
       expect(lastTap()).toEqual({ type: 'tapOn', selector: { text: 'form.notify' }, inElement: { role: 'switch' } })
+    })
+
+    // #1527: a row the tree did not hold (Android prunes rows off the screen) is judged again once the search brought it
+    // on, and its switch tapped with `at`; before, the search tapped the row's centre.
+    it('judges a row the tree did not hold again once the search brought it on, and taps its switch with at', async () => {
+      screen.elements = [{ role: 'cell', label: 'Inbox', enabled: true, frame: { x: 0, y: 0.5, width: 1, height: 0.06 } }]
+      ran.beforeRun = () => { if (ran.flows.at(-1)!.steps.some((x) => (x as { type: string }).type === 'scroll')) screen.elements = rowAt('form.notify', y0) }
+      const h = await run([launchStep, tapStep, swipeUp, onRow([0.87, y0 + H / 2])])
+      expect(flowsAsSteps().slice(-2)).toEqual([['scroll down'], ['tapOn']])
+      expect(lastTap()).toEqual({ type: 'tapOn', selector: { text: 'form.notify' }, inElement: { role: 'switch' } })
+      expect((h.onStep.mock.calls.at(-1) as unknown as [{ step: unknown; tree: unknown[] }])[0]).toMatchObject({ step: { inElement: { role: 'switch' } }, tree: [{ identifier: 'form.notify' }, { role: 'switch', label: '' }] })
+    })
+
+    it('keeps an ordinary reported tap as it was when the search brought its row on', async () => {
+      const reply = { role: 'cell', label: 'Reply', enabled: true, frame: { x: 0, y: 0.5, width: 1, height: 0.06 } }
+      screen.elements = []
+      ran.beforeRun = () => { if (ran.flows.at(-1)!.steps.some((x) => (x as { type: string }).type === 'scroll')) screen.elements = [reply] }
+      const onReply = { ...tapStep, point: [0.5, 0.53], touched: { point: { x: 0.5, y: 0.53 }, moving: false, element: { label: 'Reply', traits: 1, frame: reply.frame } } } as unknown as RawStep
+      await run([launchStep, tapStep, swipeUp, onReply])
+      expect(lastTap()).toEqual({ type: 'tapOn', selector: { label: 'Reply', exact: true, role: 'button' } })
     })
 
     // Review of #1525: an ordinary tap off the screen is searched for by the report's name, never by an index the tree
@@ -1285,7 +1305,8 @@ describe('matchRange with the app\'s touch reports', () => {
       screen.elements = [reply(-0.4), reply(1.3), { role: 'cell', label: 'Inbox', enabled: true, frame: { x: 0, y: 0.5, width: 1, height: 0.06 } }]
       const onReply = { ...tapStep, point: [0.5, 0.63], touched: { point: { x: 0.5, y: 0.63 }, moving: false, element: { label: 'Reply', traits: 1, frame: { x: 0, y: 0.6, width: 1, height: 0.06 } } } } as unknown as RawStep
       await run([launchStep, tapStep, swipeUp, onReply])
-      const steps = ran.flows.at(-1)!.steps as Array<{ type: string; until?: { index?: number }; selector?: { index?: number } }>
+      // The search and the tap run apart, so the tap can be judged again on the screen the search brought (#1527).
+      const steps = ran.flows.slice(-2).flatMap((f) => f.steps) as Array<{ type: string; until?: { index?: number }; selector?: { index?: number } }>
       expect(steps.map((x) => x.type)).toEqual(['scroll', 'tapOn'])
       expect(steps[0]!.until?.index).toBeUndefined()
       expect(steps[1]!.selector?.index).toBeUndefined()
@@ -1628,7 +1649,7 @@ describe('matchRange with the app\'s touch reports', () => {
     const lease = new PauseLease(ctap)
     await matchRange(ctap, channel, lease, [launchStep, tapStep, tapStep, swipeUp, named], { start: 0, end: 5 }, null, h)
     await lease.stop()
-    expect(flowsAsSteps()).toEqual([['scroll down', 'tapOn'], ['scroll up', 'tapOn']])
+    expect(flowsAsSteps()).toEqual([['scroll down'], ['scroll up'], ['tapOn']])
     expect(log.filter((l) => l.startsWith('replay'))).toEqual(['replay launch', 'replay tap', 'replay tap', 'replay swipe'])
     // How far the swipe carried the list is not compared: the tap after it finds its element wherever it is.
     expect(compare.mock.calls.map((c) => c[0])).toEqual([tapStep])
@@ -1644,7 +1665,7 @@ describe('matchRange with the app\'s touch reports', () => {
     const lease = new PauseLease(ctap)
     await matchRange(ctap, channel, lease, [launchStep, tapStep, tapStep, leaning, named], { start: 0, end: 5 }, null, compareHooks().h)
     await lease.stop()
-    expect(flowsAsSteps()).toEqual([['scroll right', 'tapOn'], ['scroll left', 'tapOn']])
+    expect(flowsAsSteps()).toEqual([['scroll right'], ['scroll left'], ['tapOn']])
   })
 
   // P4: Android reports touches too, and in body mode a sideways device's points are the frame's; scrolled in the frame's
@@ -1661,7 +1682,7 @@ describe('matchRange with the app\'s touch reports', () => {
     await matchRange(sideways, channel, lease, [launchStep, tapStep, tapStep, swipe, named], { start: 0, end: 5 }, null, compareHooks().h)
     await lease.stop()
     chromeSpy.mockRestore()
-    expect(flowsAsSteps()).toEqual([['scroll down', 'tapOn'], ['scroll up', 'tapOn']])
+    expect(flowsAsSteps()).toEqual([['scroll down'], ['scroll up'], ['tapOn']])
   })
 
   // Review of P4: off the frame's middle, an unturned point falls outside the band `scroll` takes, and the swipe was
@@ -1768,7 +1789,7 @@ describe('matchRange with the app\'s touch reports', () => {
     const lease = new PauseLease(ctap)
     await matchRange(ctap, channel, lease, [launchStep, tapStep, tapStep, swipeUp, named], { start: 0, end: 5 }, null, compareHooks().h)
     await lease.stop()
-    expect(flowsAsSteps()).toEqual([['scroll down', 'tapOn']])
+    expect(flowsAsSteps()).toEqual([['scroll down'], ['tapOn']])
     expect(log.filter((l) => l.startsWith('replay'))).toEqual(['replay launch', 'replay tap', 'replay tap', 'replay swipe'])
   })
 
@@ -1780,7 +1801,7 @@ describe('matchRange with the app\'s touch reports', () => {
     const lease = new PauseLease(ctap)
     await matchRange(ctap, channel, lease, [launchStep, tapStep, tapStep, swipeUp, named], { start: 0, end: 5 }, null, h)
     await lease.stop()
-    expect(flowsAsSteps()).toEqual([['tapOn'], ['scroll down', 'tapOn']])
+    expect(flowsAsSteps()).toEqual([['tapOn'], ['scroll down'], ['tapOn']])
     expect(log.filter((l) => l.startsWith('replay'))).toEqual(['replay launch', 'replay tap', 'replay tap', 'replay swipe'])
     // Found after a scroll: its effect is not read against the screen from before it. Launch #0, the suite's turn #1,
     // the taps #2 and #3 (watched), the swipe #4 (not a tap), the named tap #5.
