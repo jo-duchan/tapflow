@@ -631,7 +631,8 @@ static NSDictionary *tfo_reach_one(NSDictionary *target, NSArray *nodes, NSArray
     if ([nodes[k][@"d"] integerValue] != want) continue;
     want--;
     TFORect a;
-    if ([nodes[k][@"y"] integerValue] <= 2 || !tfo_frame_of(nodes[k], &a) || a.w <= 0 || a.h <= 0) continue;
+    NSInteger ky = [nodes[k][@"y"] integerValue];
+    if (ky == 1 || ky == 2 || !tfo_frame_of(nodes[k], &a) || a.w <= 0 || a.h <= 0) continue;
     if (vx1 < a.x - 0.5 || vy1 < a.y - 0.5 || vx2 > a.x + a.w + 0.5 || vy2 > a.y + a.h + 0.5) return tfo_runner(@"clipped");
   }
   double vw = vx2 - vx1, vh = vy2 - vy1;
@@ -682,6 +683,8 @@ static void tfo_reach_answer(uint64_t nonce, int64_t waitedMs) {
   if (!tfo_active()) { send(@{ @"why": @"inactive" }); return; }
   if (![tfo_app() respondsToSelector:sel_registerName("_accessibilityUserTestingSnapshotWithOptions:")]) { send(@{ @"why": @"no-snapshot" }); return; }
   if (!tfo_ax_runtime()) { send(@{ @"why": @"no-runtime" }); return; }
+  // An iPad is not measured against the runner (a floating keyboard, split views, pointer hit tests): the runner's.
+  if (tfo_int(tfo_send((id)NSClassFromString(@"UIDevice"), "currentDevice"), "userInterfaceIdiom") != 0) { send(@{ @"why": @"not-phone" }); return; }
   // The budget counts from here: the snapshot is part of what the agent waits for.
   double started = tfo_mono_ms();
   double budget = fmax(0, 1000.0 - (double)waitedMs);
