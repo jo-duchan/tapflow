@@ -1185,6 +1185,11 @@ describe('matchStep', () => {
       const k = el({ role: 'switch', label: '', frame: { x: 321 / 402, y: 208 / 874, width: 63 / 402, height: 28 / 874 } })
       expect(matchStep(tapAt(0.87, 0.254), ctxOf([r, caption, k])).step)
         .toMatchObject({ type: 'tapOn', inElement: { role: 'switch' } })
+      // The app reports the row (`form.notify`), the nearest button around the touch: the switch it holds still names it,
+      // though it runs 2 pt past the row (E2E 12-21, the dashboard exported a tap on the row's centre, which does nothing).
+      const reported = { ...tapAt(0.87, 0.254), touched: { point: { x: 0.87, y: 0.254 }, moving: false, element: { identifier: 'form.notify', traits: 1 } } } as RawStep
+      expect(matchStep(reported, ctxOf([r, caption, k])).step)
+        .toMatchObject({ type: 'tapOn', inElement: { role: 'switch' } })
     })
 
     it('keeps a long press there too', () => {

@@ -173,7 +173,9 @@ export function touchedElement(tree: readonly UIElement[], point: Point, touched
   const reported = recordedTarget(tree, touched)
   // A report names the nearest button around the touch, often a row or a cell around a smaller hit: that hit is what the
   // frames name and its centre takes the touch, so it stays. The report decides between elements that do not nest.
-  if (reported && contains(reported, point)) return hit && hit !== reported && holds(reported, hit) ? hit : reported
+  // `sitsIn`, not `holds`: a SwiftUI Toggle's switch runs 2 pt past its row, and a capture that named the row wrote a tap
+  // on its centre, which does nothing (E2E 12-21, iOS 26.5).
+  if (reported && contains(reported, point)) return hit && hit !== reported && sitsIn(hit, reported) ? hit : reported
   if (!hit) return null
   const rival = tree.some((e) => e !== hit && AIMED.has(e.role) && (e.label || e.identifier) && contains(e, point)
     && !sitsIn(hit, e) && !sitsIn(e, hit))
@@ -493,6 +495,19 @@ function matchAction(raw: RawStep, ctx: MatchContext): CapturedStep {
  * Match replays such a tap on this element rather than at the recorded point: a list a fling left at another offset,
  * or one a tap stopped mid-glide in the recording and not in the replay, puts another row under the point.
  */
+/**
+ * The element a touch report names, unless the touch went down on a smaller element inside it: a report names the
+ * nearest button around the touch, and a SwiftUI Toggle's row, whose centre does nothing, holds the switch that acts
+ * (`touchedElement` names that one, with `at`). For a host that replays a reported tap on its element (the dashboard's
+ * Match), so it does not replay the row's centre.
+ */
+export function namedByReport(tree: readonly UIElement[], point: Point, touched: TouchObservation | undefined): UIElement | null {
+  const reported = recordedTarget(tree, touched)
+  if (!reported) return null
+  const hit = hitTest(tree, point)
+  return hit && hit !== reported && sitsIn(hit, reported) ? null : reported
+}
+
 export function recordedTarget(tree: readonly UIElement[], touched: TouchObservation | undefined): UIElement | null {
   if (!touched || touched.surface) return null
   for (const named of [touched.button, touched.element]) {

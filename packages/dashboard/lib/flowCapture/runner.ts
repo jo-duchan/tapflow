@@ -1,7 +1,7 @@
 import {
   defaultRange, dropRetried, EffectWatch, focusTap, retryCandidates, matchStep, rangeStartKeyboard, rangeStartOrientation, rangeStartTurn, reachQuestions, reachTargetOf, recordedSelector,
   recordedTurns, replaced, sameScreenShape, turnsBetween, type Direction,
-  recordedTarget, replayStep, runFlow, scrollDirectionOf, segment, selectorFor, exactUntil, SocketFlowDriver, statusBarRect,
+  namedByReport, replayStep, runFlow, scrollDirectionOf, segment, selectorFor, exactUntil, SocketFlowDriver, statusBarRect,
   diffAreas, SCREEN_DIFF_THRESHOLD, withoutAreas, type ScreenCells,
   toFlowSteps, waitForStableScreen, madeMidTransition, type CapturedStep, type Flow, type FlowResult, type KeyModifier, type MatchContext,
   type PinchFingers, type RawStep, type ScreenRect, type ScrollDirection, type Selector, type Step, type StepExpect, type StepRange,
@@ -373,7 +373,10 @@ function namedTap(raw: RawStep, tree: UIElement[], previous: RawStep | undefined
   const direction = (previous ? scrollDirectionOf(previous, turns) : null) ?? undefined
   // An iOS tree keeps rows a list has scrolled past: one whose centre is off the screen is searched for, as one the
   // tree does not hold is — `tapOn` alone would only fail it as off screen.
-  const target = recordedTarget(tree, raw.touched)
+  // Not a row around the smaller element the touch went down on (a Toggle's switch): that is replayed at its point and
+  // named by `matchStep`, with `at`, since the row's centre does nothing (E2E 12-21, iOS 26.5).
+  const at = raw.touched?.point
+  const target = at ? namedByReport(tree, [at.x, at.y], raw.touched) : null
   if (target && onScreen(target)) {
     const selector = selectorFor(tree, target)
     // The search for it is by what the export's `scroll { until }` writes (`exactUntil`), so Match and Verify stop alike.

@@ -6,7 +6,7 @@ import { isSecretName, type InElement, type Selector, type Step, type Viewport }
 import { keyboardArea } from '../effect.js'
 import { expectedFor, type ExpectWarning } from './expected.js'
 import { mentionsSecret, secretPieces, selectorHoldsSecret, stepHoldsSecret } from './secrets.js'
-import { centre, hitTest, recordedSelector, target, toFlowSteps, flowSteps, type CapturedStep, type FragileReason } from './match.js'
+import { centre, hitTest, recordedSelector, sitsIn, target, toFlowSteps, flowSteps, type CapturedStep, type FragileReason } from './match.js'
 import { LONG_PRESS_MS, type Point, type RawStep } from './segment.js'
 import { flowToYaml } from './yaml.js'
 import { agreeEffects, withoutSecretAnchors } from './effects.js'
@@ -189,7 +189,11 @@ export function agentSteps(capture: AgentCapture): AgentStep[] {
         }
         if (observed) {
           const e = before && onlyMatch(before.elements, observed)
-          if (!before || (e && hitTest(before.elements, centre(e)) === e)) {
+          // The app reports the nearest button around the touch: a row around a smaller hit (a Toggle's switch) is named
+          // by the tree, as Manual's Match names it (`touchedElement`), or its centre would be the tap and do nothing.
+          const hit = before && hitTest(before.elements, a.point)
+          const around = !!e && !!hit && hit !== e && sitsIn(hit, e)
+          if (!before || (e && !around && hitTest(before.elements, centre(e)) === e)) {
             out.push({ ...base, step: said(observed), origin: 'observed' })
             break
           }
