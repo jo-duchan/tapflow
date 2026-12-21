@@ -988,6 +988,174 @@ describe('IOSAgent', () => {
       })
   })
 
+  // #1505 PR C: reach answered inside the app where it is the runner's answer, and the runner asked for the rest.
+  describe('reach from inside the app', () => {
+    afterEach(() => { vi.restoreAllMocks() })
+
+    const T = (label: string) => ({ role: 'button', label, frame: { x: 0, y: 0, width: 1, height: 0.1 } })
+    const HIT = { state: 'reachable', point: [0.5, 0.05], atCentre: true, frame: { x: 0, y: 0, width: 1, height: 0.1 } }
+
+    async function setup(opts: { armed?: boolean; reach?: boolean; multiPanel?: boolean; silences?: number } = {}) {
+      vi.spyOn(XCUITreeReader.prototype, 'warm').mockImplementation(() => {})
+      const runner = vi.spyOn(XCUITreeReader.prototype, 'reach').mockImplementation(async (_u, _b, targets) =>
+        targets.map((t) => ({ state: 'occluded', by: `runner:${t.label}` }) as const))
+      const browser = new WebSocket(`ws://127.0.0.1:${port}`)
+      await waitForOpen(browser)
+      const agent = new IOSAgent({ intervalMs: 50 }, mockSimctl(true))
+      await agent.connect(`ws://127.0.0.1:${port}`)
+      browser.send(JSON.stringify({ type: 'session:start', sessionId: agent.sessionId, clientKind: 'flow-runner' }))
+      await waitForType(browser, 'session:joined')
+      browser.send(JSON.stringify({ type: 'device:boot', requestId: 'rq-reach', sessionId: agent.sessionId, payload: { deviceId: 'dev-1' } }))
+      await waitForType(browser, 'device:ready')
+      const internals = agent as unknown as {
+        lastBundleIds: Map<string, string>
+        multiPanelDevices: Set<string>
+        treeInApp: Set<string>
+        reachInApp: Set<string>
+        treeSilences: Map<string, { bundle: string; count: number }>
+        deviceStates: Map<string, { bootSeq: number }>
+        handleRelayMessage(msg: { type: string; sessionId: string; requestId?: string; targets?: unknown }): void
+        sendMsg(msg: { type: string }): void
+      }
+      internals.lastBundleIds.set('dev-1', 'com.app')
+      if (opts.armed ?? true) internals.treeInApp.add('dev-1')
+      else internals.treeInApp.delete('dev-1')
+      if (opts.reach ?? true) internals.reachInApp.add('dev-1')
+      else internals.reachInApp.delete('dev-1')
+      if (opts.multiPanel) internals.multiPanelDevices.add('dev-1')
+      if (opts.silences) internals.treeSilences.set('dev-1', { bundle: 'com.app', count: opts.silences })
+      const sent: Array<{ type: string; requestId?: string; results?: unknown[] }> = []
+      const real = internals.sendMsg.bind(agent)
+      internals.sendMsg = (msg) => { sent.push(msg as never); real(msg as never) }
+      let n = 0
+      const reach = async (targets: unknown[]) => {
+        const requestId = `rq-r${++n}`
+        internals.handleRelayMessage({ type: 'ui:reach:request', sessionId: agent.sessionId!, requestId, targets })
+        await vi.waitFor(() => expect(sent.some((m) => m.requestId === requestId)).toBe(true), { timeout: 2000 })
+        return sent.find((m) => m.requestId === requestId)!.results
+      }
+      const close = () => { agent.disconnect(); browser.close() }
+      return { agent, internals, runner, reach, close }
+    }
+
+    it('answers from the app, and asks the runner nothing when the app answered every target', async () => {
+      const ask = vi.spyOn(AppObserver.prototype, 'reach').mockResolvedValue({ kind: 'answer', results: [HIT, { state: 'offscreen' }], pid: 9 })
+      const { runner, reach, close } = await setup()
+      expect(await reach([T('a'), T('b')])).toEqual([{ ...HIT, atCentre: true }, { state: 'offscreen' }])
+      expect(ask).toHaveBeenCalledWith('dev-1', 'com.app', [T('a'), T('b')])
+      expect(runner).not.toHaveBeenCalled()
+      close()
+    })
+
+    it('asks the runner, in one call, only for the targets the app handed back, and merges them in order', async () => {
+      vi.spyOn(AppObserver.prototype, 'reach').mockResolvedValue({ kind: 'answer', results: [{ state: 'runner' }, HIT, { state: 'occluded' }], pid: 9 })
+      const { runner, reach, close } = await setup()
+      expect(await reach([T('a'), T('b'), T('c')])).toEqual([
+        { state: 'occluded', by: 'runner:a' }, HIT, { state: 'occluded', by: 'runner:c' },
+      ])
+      expect(runner).toHaveBeenCalledTimes(1)
+      expect(runner.mock.calls[0]![2]).toEqual([T('a'), T('c')])
+      close()
+    })
+
+    it('answers unknown for a target the runner gave no answer for, rather than another target\'s', async () => {
+      vi.spyOn(AppObserver.prototype, 'reach').mockResolvedValue({ kind: 'answer', results: [{ state: 'runner' }, { state: 'runner' }], pid: 9 })
+      const { runner, reach, close } = await setup()
+      runner.mockResolvedValue([{ state: 'offscreen' }])
+      const results = await reach([T('a'), T('b')])
+      expect(results?.[0]).toEqual({ state: 'offscreen' })
+      expect(results?.[1]).toMatchObject({ state: 'unknown' })
+      close()
+    })
+
+    it.each([
+      ['the app declines', { kind: 'declined', why: 'inactive', pid: 9 }],
+      ['the app is away', { kind: 'away' }],
+      ['the app is silent', { kind: 'silent' }],
+      ['the request was never asked', { kind: 'unanswered' }],
+      ['an answer for another number of targets', { kind: 'answer', results: [HIT], pid: 9 }],
+    ] as const)('asks the runner for every target when %s, and counts no silence against the app\'s trees', async (_, answer) => {
+      vi.spyOn(AppObserver.prototype, 'reach').mockResolvedValue(answer as never)
+      const { internals, runner, reach, close } = await setup()
+      expect(await reach([T('a'), T('b')])).toEqual([{ state: 'occluded', by: 'runner:a' }, { state: 'occluded', by: 'runner:b' }])
+      expect(runner).toHaveBeenCalledTimes(1)
+      expect(internals.treeSilences.has('dev-1')).toBe(false)
+      close()
+    })
+
+    it.each([
+      ['an observer that never said it answers reach', { reach: false }],
+      ['a device whose trees are not read in the app', { armed: false }],
+      ['a multi-panel device', { multiPanel: true }],
+      ['an app whose trees went to the runner after two silences', { silences: 2 }],
+    ] as const)('never asks the app on %s', async (_, opts) => {
+      const ask = vi.spyOn(AppObserver.prototype, 'reach')
+      const { runner, reach, close } = await setup(opts)
+      await reach([T('a')])
+      expect(ask).not.toHaveBeenCalled()
+      expect(runner).toHaveBeenCalledTimes(1)
+      close()
+    })
+
+    it('starts no runner for a device shut down while the app was asked', async () => {
+      const { agent, internals, runner, reach, close } = await setup()
+      vi.spyOn(AppObserver.prototype, 'reach').mockImplementation(async () => {
+        internals.deviceStates.get(agent.sessionId!)!.bootSeq++
+        return { kind: 'answer', results: [{ state: 'runner' }], pid: 9 }
+      })
+      expect((await reach([T('a')]))?.[0]).toMatchObject({ state: 'unknown', reason: expect.stringMatching(/shut down or booted again/) })
+      expect(runner).not.toHaveBeenCalled()
+      close()
+    })
+
+    it('starts no runner for a simulator quit outside tapflow while the app was asked', async () => {
+      const { agent, internals, runner, reach, close } = await setup()
+      vi.spyOn(AppObserver.prototype, 'reach').mockImplementation(async () => {
+        (internals.deviceStates.get(agent.sessionId!) as unknown as { booted: boolean }).booted = false
+        return { kind: 'silent' }
+      })
+      expect((await reach([T('a')]))?.[0]).toMatchObject({ state: 'unknown', reason: expect.stringMatching(/shut down or booted again/) })
+      expect(runner).not.toHaveBeenCalled()
+      close()
+    })
+
+    it('forgets at a boot that the app answered reach: the injected library is the boot\'s', async () => {
+      const { agent, internals, close } = await setup()
+      internals.handleRelayMessage({ type: 'device:boot', sessionId: agent.sessionId!, requestId: 'rq-reboot', payload: { deviceId: 'dev-1' } } as never)
+      await vi.waitFor(() => expect(internals.reachInApp.has('dev-1')).toBe(false), { timeout: 3000 })
+      close()
+    })
+
+    it('learns from a tree answer that the app answers reach', async () => {
+      vi.spyOn(AppObserver.prototype, 'tree').mockResolvedValue({ kind: 'answer', nodes: [{ y: 2, f: [0, 0, 400, 800] }], orientation: 1, pid: 9, reach: true })
+      vi.spyOn(XCUITreeReader.prototype, 'readWithTurn').mockResolvedValue({ elements: [], interfaceTurn: 0, aspect: 2 } as never)
+      const { internals, close, agent } = await setup({ reach: false })
+      internals.handleRelayMessage({ type: 'ui:tree:request', sessionId: agent.sessionId!, requestId: 'rq-tree-1' })
+      await vi.waitFor(() => expect(internals.reachInApp.has('dev-1')).toBe(true), { timeout: 2000 })
+      close()
+    })
+
+    it('forgets it when a tree answer does not say it: that process was injected before reach', async () => {
+      const tree = vi.spyOn(AppObserver.prototype, 'tree').mockResolvedValue({ kind: 'answer', nodes: [{ y: 2, f: [0, 0, 400, 800] }], orientation: 1, pid: 9 })
+      vi.spyOn(XCUITreeReader.prototype, 'readWithTurn').mockResolvedValue({ elements: [], interfaceTurn: 0, aspect: 2 } as never)
+      const { internals, close, agent } = await setup()
+      internals.handleRelayMessage({ type: 'ui:tree:request', sessionId: agent.sessionId!, requestId: 'rq-tree-1' })
+      await vi.waitFor(() => expect(tree).toHaveBeenCalled(), { timeout: 2000 })
+      await vi.waitFor(() => expect(internals.reachInApp.has('dev-1')).toBe(false), { timeout: 2000 })
+      close()
+    })
+
+    it('does not ask the app again after it let a reach request pass in silence', async () => {
+      const ask = vi.spyOn(AppObserver.prototype, 'reach').mockResolvedValue({ kind: 'silent' })
+      const { runner, reach, close } = await setup()
+      await reach([T('a')])
+      await reach([T('b')])
+      expect(ask).toHaveBeenCalledTimes(1)
+      expect(runner).toHaveBeenCalledTimes(2)
+      close()
+    })
+  })
+
   // Flow Capture (#1135) and the keyboard reset (#1134), driven at the agent's dispatcher as the relay sends them.
   describe('the focused field and the keyboard language', () => {
     afterEach(() => { vi.restoreAllMocks() })

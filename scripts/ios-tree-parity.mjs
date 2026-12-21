@@ -131,7 +131,14 @@ async function main() {
     }
   } finally {
     runner.stop()
-    if (opts.launch) await writeAccessibility(opts.udid, prior)
+    if (opts.launch) {
+      // The runner's test session writes app accessibility off 0.35–0.4 s after it ends (packages/ios-agent/AGENTS.md),
+      // and stop() does not wait for that: put the value back after it, and check it held.
+      await sleep(1500)
+      await writeAccessibility(opts.udid, prior)
+      await sleep(1000)
+      if ((await readAccessibility(opts.udid)) !== prior) await writeAccessibility(opts.udid, prior)
+    }
   }
   if (opts.out) writeFileSync(opts.out, JSON.stringify(results, null, 2))
   const compared = results.filter((r) => !r.skipped)

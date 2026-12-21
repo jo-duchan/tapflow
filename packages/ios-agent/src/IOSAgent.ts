@@ -221,6 +221,7 @@ import { XCUITreeReader } from './XCUITreeReader.js'
 import { pasteAndConfirm, PASTE_CONFIRM_MS, type PasteResult } from './pasteConfirm.js'
 import { AppObserver, fieldOf, keyboardOf, type AppTouch, type AppTouchEnd, type AppTouchReport, type ObserverRead } from './AppObserver.js'
 import { AppAccessibility } from './AppAccessibility.js'
+import { observerReachResults } from './observerReach.js'
 import { observerTreeElements, treeInAppSupported, turnOfOrientation } from './observerTree.js'
 import { DispatchLog } from './DispatchLog.js'
 import { landingOf, MAX_DISPATCH_LAG_MS, KEYBOARD_INHERIT_MS, pickDispatch, SPRINGBOARD, springBoardSurface, type GestureSpan } from './touchLanding.js'
@@ -366,7 +367,10 @@ const ORIENT_LABELS: Record<DeviceOrientation, GuestOrientation> = {
 /** Stale once the device is shut down or booted again after this call: `bootSeq` moved. */
 const staleFor = (state: DeviceState): (() => boolean) => {
   const seq = state.bootSeq
-  return () => seq !== state.bootSeq
+  // A simulator quit outside tapflow leaves the seq where it was (`endStreamOfQuitDevice`), so a device that was up and
+  // is no longer counts too.
+  const up = state.booted
+  return () => seq !== state.bootSeq || (up && !state.booted)
 }
 
 interface DeviceState {
@@ -574,6 +578,11 @@ export class IOSAgent implements DeviceAgent, NetworkControlCapability, Posturab
   /** Devices whose tree may come from inside the app: armed and prepared at this boot, on an iOS version the mapping was
    *  checked on (`treeInAppSupported`). */
   private readonly treeInApp = new Set<string>()
+  /**
+   * Devices whose app observer answers reach (#1505 PR C): one of its tree answers said so. Asked only of those, since
+   * an observer injected before it could is silent to a `reach:` request, and silence costs the deadline.
+   */
+  private readonly reachInApp = new Set<string>()
   /** The app this agent launched on an armed device and the pid the launch returned, per device: when it does not answer
    *  it is still asked to insert (#1398's busy first focus) if that pid started with its observer (`startedIn`). A launch
    *  that only brought forward a process started before the app was named returns that process's pid, which has none. */
@@ -2789,6 +2798,7 @@ export class IOSAgent implements DeviceAgent, NetworkControlCapability, Posturab
   private forgetInsert(deviceId: string): void {
     this.insertArmed.delete(deviceId)
     this.treeInApp.delete(deviceId)
+    this.reachInApp.delete(deviceId)
     this.resetTreeSilences(deviceId)
     this.insertHooked.delete(deviceId)
   }
@@ -3860,8 +3870,7 @@ export class IOSAgent implements DeviceAgent, NetworkControlCapability, Posturab
         const state = this.deviceStates.get(sessionId)
         const answer = (results: ReachResult[]) => this.sendMsg({ type: 'ui:reach:response', sessionId, requestId, results })
         if (!state) { answer(targets.map(() => ({ state: 'unknown', reason: 'no booted device' }))); break }
-        // The app the tree is read for: the last launched or installed (`lastBundleIds`), as `/tree` and `/field` are.
-        void this.uiTreeReader.reach(state.deviceId, this.lastBundleIds.get(state.deviceId) ?? '', targets)
+        void this.reachTargets(state, targets)
           .then(answer, (e: unknown) => answer(targets.map(() => ({ state: 'unknown', reason: firstLine(e) }))))
         break
       }
@@ -4051,6 +4060,38 @@ export class IOSAgent implements DeviceAgent, NetworkControlCapability, Posturab
   }
 
   /**
+   * Where touches meant for `targets` land (#1125), for the app the tree is read for: the last launched or installed
+   * (`lastBundleIds`), as `/tree` and `/field` are. Asked inside the app first (#1505 PR C) on a device whose trees it
+   * answers and whose observer answers reach: it gives the runner's answer where it can be sure of it — reachable,
+   * offscreen, missing — and hands back each target it cannot (`observerReach.ts`), which the runner then answers in one
+   * call. Never `occluded`: XCTest's hit point search goes beyond what the app can repeat. The whole request is the
+   * runner's when the app declines it (not active, turned, a web page or another window in view), is away, or is silent;
+   * a silence here does not count against the app's trees, whose own requests decide that, but reach is not asked of the
+   * app again until one of its tree answers says it answers reach.
+   */
+  private async reachTargets(state: DeviceState, targets: ReachTarget[]): Promise<ReachResult[]> {
+    const deviceId = state.deviceId
+    const bundleId = this.lastBundleIds.get(deviceId) ?? ''
+    const silences = this.treeSilences.get(deviceId)
+    const inApp = bundleId !== '' && targets.length > 0 && this.treeInApp.has(deviceId) && this.reachInApp.has(deviceId)
+      && !this.multiPanelDevices.has(deviceId) && !(silences?.bundle === bundleId && silences.count >= TREE_SILENCES_TO_RUNNER)
+    if (!inApp) return this.uiTreeReader.reach(deviceId, bundleId, targets)
+    const stale = staleFor(state)
+    const read = await this.appObserver.reach(deviceId, bundleId, targets).catch(() => ({ kind: 'unanswered' as const }))
+    // A runner started now would boot the device again (`test-without-building`), as for a tree read.
+    if (stale()) return targets.map(() => ({ state: 'unknown', reason: 'the device was shut down or booted again while it was asked' }))
+    // A silence costs the read its deadline before the runner is asked: not again until a tree answer says reach again.
+    if (read.kind === 'silent') this.reachInApp.delete(deviceId)
+    const fromApp = read.kind === 'answer' ? observerReachResults(read.results, targets.length) : targets.map(() => undefined)
+    const left = fromApp.flatMap((r, i) => (r === undefined ? [i] : []))
+    if (left.length === 0) return fromApp as ReachResult[]
+    const fromRunner = await this.uiTreeReader.reach(deviceId, bundleId, left.map((i) => targets[i]!))
+    const out = fromApp.slice()
+    left.forEach((i, n) => { out[i] = fromRunner[n] ?? { state: 'unknown', reason: 'the tree runner answered for other elements' } })
+    return out as ReachResult[]
+  }
+
+  /**
    * The tree from inside the app (#1505), or undefined when this read is the runner's. The app observer answers
    * XCUITest's own snapshot in 4–100 ms where the runner takes 0.2–0.7 s and, attached, slows the app; `observerTree.ts`
    * maps it to the runner's elements. The runner reads whatever this cannot answer exactly as it would:
@@ -4082,6 +4123,9 @@ export class IOSAgent implements DeviceAgent, NetworkControlCapability, Posturab
     }
     if (read.kind !== 'unanswered') this.treeSilences.delete(deviceId)
     if (read.kind !== 'answer') return undefined
+    // The process answering now says whether it answers reach: one injected before it did not, and stays silent to it.
+    if (read.reach) this.reachInApp.add(deviceId)
+    else this.reachInApp.delete(deviceId)
     if (turnOfOrientation(read.orientation) !== 0) return undefined
     const tree = observerTreeElements(read.nodes)
     return tree ? { elements: tree.elements, interfaceTurn: 0, aspect: tree.aspect } : undefined

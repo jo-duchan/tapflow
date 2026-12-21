@@ -40,7 +40,7 @@ function app(dir: string, body: (nonce: string) => Record<string, unknown> | und
     last = nonce
     const answer = body(nonce)
     // A tree request's first line is `tree:<nonce>`; the answer is named by the nonce alone, as app-observer.m names it.
-    if (answer) writeFileSync(join(dir, `${nonce.replace(/^tree:/, '')}.json`), JSON.stringify(answer), { mode: 0o600 })
+    if (answer) writeFileSync(join(dir, `${nonce.replace(/^(tree|reach):/, '')}.json`), JSON.stringify(answer), { mode: 0o600 })
   }, 1)
   return () => clearInterval(timer)
 }
@@ -260,6 +260,14 @@ describe('asking the app for its tree (#1505)', () => {
     expect(readdirSync(dir).filter((f) => f.endsWith('.json'))).toEqual([])
   })
 
+  it('says the observer answers reach only when its tree answer does', async () => {
+    const { observer, dir } = setup()
+    await observer.prepare(UDID)
+    const stop = app(dir, (line) => ({ nonce: line.replace(/^tree:/, ''), bundle: 'com.app', pid: 7, reach: 1, tree: { nodes: [], orientation: 1 } }))
+    expect(await observer.tree(UDID, 'com.app')).toEqual({ kind: 'answer', nodes: [], orientation: 1, pid: 7, reach: true })
+    stop()
+  })
+
   it('reads the app declining as declined, with its reason', async () => {
     const { observer, dir } = setup()
     await observer.prepare(UDID)
@@ -315,6 +323,62 @@ describe('asking the app for its tree (#1505)', () => {
     expect(order).toEqual(['101', 'tree:102'])
     expect(read.kind).toBe('answer')
     expect(tree.kind).toBe('answer')
+  })
+})
+
+// #1505 PR C: where touches meant for elements land, asked inside the app.
+describe('asking the app where touches land', () => {
+  const TARGETS = [{ role: 'button', label: 'OK', frame: { x: 0, y: 0, width: 1, height: 0.1 } }]
+
+  it('writes the targets beside the request before asking, 0600, and removes them once answered', async () => {
+    const { observer, dir } = setup()
+    await observer.prepare(UDID)
+    const seen: Array<{ line: string; targets?: string; mode?: number }> = []
+    const stop = app(dir, (line) => {
+      const nonce = line.replace(/^reach:/, '')
+      const file = join(dir, `reach.${nonce}.json`)
+      seen.push({ line, targets: existsSync(file) ? readFileSync(file, 'utf8') : undefined, mode: existsSync(file) ? statSync(file).mode & 0o777 : undefined })
+      return { nonce, bundle: 'com.app', pid: 7, reach: { results: [{ state: 'runner' }] } }
+    })
+    const read = await observer.reach(UDID, 'com.app', TARGETS)
+    stop()
+    expect(seen).toEqual([{ line: 'reach:101', targets: JSON.stringify(TARGETS), mode: 0o600 }])
+    expect(read).toEqual({ kind: 'answer', results: [{ state: 'runner' }], pid: 7 })
+    expect(readdirSync(dir).filter((f) => f.includes('.json'))).toEqual([])
+  })
+
+  it('removes the targets when the app is silent, since they hold labels', async () => {
+    const { observer, dir } = setup()
+    await observer.prepare(UDID)
+    expect(await observer.reach(UDID, 'com.app', TARGETS)).toEqual({ kind: 'silent' })
+    expect(readdirSync(dir).filter((f) => f.startsWith('reach.'))).toEqual([])
+  })
+
+  it('reads the app declining as declined, and an answer with no results or no pid as unanswered', async () => {
+    const cases: Array<[(n: string) => Record<string, unknown>, unknown]> = [
+      [(n) => ({ nonce: n, bundle: 'com.app', pid: 7, reach: { why: 'turned' } }), { kind: 'declined', why: 'turned', pid: 7 }],
+      [(n) => ({ nonce: n, bundle: 'com.app', pid: 7, reach: {} }), { kind: 'unanswered' }],
+      [(n) => ({ nonce: n, bundle: 'com.app', reach: { results: [] } }), { kind: 'unanswered' }],
+      [(n) => ({ nonce: n, bundle: 'com.app', pid: 7 }), { kind: 'unanswered' }],
+    ]
+    for (const [body, want] of cases) {
+      const { observer, dir } = setup()
+      await observer.prepare(UDID)
+      const stop = app(dir, (line) => body(line.replace(/^reach:/, '')))
+      expect(await observer.reach(UDID, 'com.app', TARGETS)).toEqual(want)
+      stop()
+    }
+  })
+
+  it('is unanswered when it was never asked: no directory, or a wait in line past the relay\'s', async () => {
+    const { observer } = setup()
+    expect(await observer.reach(UDID, 'com.app', TARGETS)).toEqual({ kind: 'unanswered' })
+    root = mkdtempSync(join(tmpdir(), 'observer-'))
+    const slow = new AppObserver({ appRunning: async () => true }, { root, deadlineMs: 300, pollMs: 2, staleQueueMs: 50 })
+    await slow.prepare(UDID)
+    const [, reach] = await Promise.all([slow.read(UDID, 'com.app'), slow.reach(UDID, 'com.app', TARGETS)])
+    expect(reach).toEqual({ kind: 'unanswered' })
+    expect(readdirSync(slow.dir(UDID)).filter((f) => f.startsWith('reach.'))).toEqual([])
   })
 })
 
