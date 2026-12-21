@@ -729,13 +729,15 @@ static void tfo_reach_answer(uint64_t nonce, int64_t waitedMs) {
   __block BOOL moved = NO;
   __block void (^slice)(void);
   slice = ^{
-    double t0 = tfo_mono_ms();
     BOOL activeNow = tfo_active();
     NSArray *windows = tfo_windows_front_to_back();
     g_ax_set_client(TFO_XCTEST_CLIENT);
     // The app ran between slices: what is judged against the snapshot is judged only while the screen is still it, or
     // a target the app removed could read as reached through an ancestor that stayed.
     if (results.count > 0 && activeNow && ![tfo_snapshot_of(tfo_app(), NO) isEqualToArray:nodes]) moved = YES;
+    // The slice's 50 ms are for targets, counted after that snapshot: a snapshot as long as a slice would otherwise
+    // leave every later slice with no target done until the budget ran out. The request's own deadline still holds.
+    double t0 = tfo_mono_ms();
     while (results.count < targets.count) {
       double t = tfo_mono_ms();
       if (t - started > budget || !activeNow || moved) { [results addObject:tfo_runner(moved ? @"moved" : @"budget")]; continue; }
