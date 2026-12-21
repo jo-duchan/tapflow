@@ -29,13 +29,23 @@ export type ObserverRead =
   | { kind: 'silent' }
 
 export type ObserverTreeRead =
-  | { kind: 'answer'; nodes: unknown; orientation: unknown; pid: number }
+  /** `reach`: this observer answers `reach` requests (#1505 PR C). Absent from one injected before it could. */
+  | { kind: 'answer'; nodes: unknown; orientation: unknown; pid: number; reach?: true }
   | { kind: 'declined'; why: string; pid: number }
   | { kind: 'away' }
   /** The app was asked and did not answer by the deadline. */
   | { kind: 'silent' }
   /** Not asked (a read waited in line past the relay's patience, or the request could not be written), or answered with
    *  something that is not a tree: says nothing about whether the app answers. */
+  | { kind: 'unanswered' }
+
+/** Where touches meant for the targets land, as the app judged them (`tfo_reach_answer`): one entry per target, each
+ *  a `ReachResult` or `{state: 'runner'}` for one the runner must answer; or the whole request declined. */
+export type ObserverReachRead =
+  | { kind: 'answer'; results: unknown[]; pid: number }
+  | { kind: 'declined'; why: string; pid: number }
+  | { kind: 'away' }
+  | { kind: 'silent' }
   | { kind: 'unanswered' }
 
 export interface ObserverHost {
@@ -216,7 +226,35 @@ export class AppObserver {
       const tree = got.body['tree'] as Record<string, unknown> | undefined
       if (typeof pid !== 'number' || typeof tree !== 'object' || tree === null) return { kind: 'unanswered' }
       if (typeof tree['why'] === 'string') return { kind: 'declined', why: tree['why'], pid }
-      return { kind: 'answer', nodes: tree['nodes'], orientation: tree['orientation'], pid }
+      return { kind: 'answer', nodes: tree['nodes'], orientation: tree['orientation'], pid, ...(got.body['reach'] === 1 ? { reach: true as const } : {}) }
+    })
+    this.queues.set(udid, next)
+    void next.finally(() => { if (this.queues.get(udid) === next) this.queues.delete(udid) }).catch(() => undefined)
+    return next
+  }
+
+  /**
+   * Where touches meant for `targets` land, judged inside the app (#1505 PR C), in line with the reads on this device.
+   * The targets go in `reach.<nonce>.json` (0600) beside the request, written before it, since a request is two lines;
+   * they hold labels, so the file goes whatever the outcome — the app removes it when it reads it, and this when the
+   * answer comes or the request is given up on.
+   */
+  reach(udid: string, bundleId: string, targets: readonly unknown[]): Promise<ObserverReachRead> {
+    const before = this.queues.get(udid) ?? Promise.resolve()
+    const queuedAt = Date.now()
+    const next = before.catch(() => undefined).then(async (): Promise<ObserverReachRead> => {
+      if (Date.now() - queuedAt > this.staleQueueMs) return { kind: 'unanswered' }
+      const body = JSON.stringify(targets)
+      const got = await this.exchange(udid, bundleId, 'reach:', (nonce) => ({ name: `reach.${nonce}.json`, body }))
+      if (got.kind === 'unsent' || got.kind === 'foreign') return { kind: 'unanswered' }
+      if (got.kind !== 'body') return got
+      const pid = got.body['pid']
+      const reach = got.body['reach'] as Record<string, unknown> | undefined
+      if (typeof pid !== 'number' || typeof reach !== 'object' || reach === null) return { kind: 'unanswered' }
+      if (typeof reach['why'] === 'string') return { kind: 'declined', why: reach['why'], pid }
+      const results = reach['results']
+      if (!Array.isArray(results)) return { kind: 'unanswered' }
+      return { kind: 'answer', results, pid }
     })
     this.queues.set(udid, next)
     void next.finally(() => { if (this.queues.get(udid) === next) this.queues.delete(udid) }).catch(() => undefined)
@@ -236,7 +274,28 @@ export class AppObserver {
    * `silent` only when the app was asked and the deadline passed; `unsent` when nothing was asked, `foreign` when what
    * came back was not this request's answer.
    */
-  private async exchange(udid: string, bundleId: string, prefix: string): Promise<{ kind: 'body'; body: Record<string, unknown> } | { kind: 'away' } | { kind: 'silent' } | { kind: 'unsent' } | { kind: 'foreign' }> {
+  private async exchange(
+    udid: string, bundleId: string, prefix: string, attach?: (nonce: string) => { name: string; body: string },
+  ): Promise<{ kind: 'body'; body: Record<string, unknown> } | { kind: 'away' } | { kind: 'silent' } | { kind: 'unsent' } | { kind: 'foreign' }> {
+    if (!attach) return this.exchangeOnce(udid, bundleId, prefix, undefined)
+    let attached: string | undefined
+    try {
+      return await this.exchangeOnce(udid, bundleId, prefix, (nonce) => {
+        const a = attach(nonce)
+        attached = join(this.dir(udid), a.name)
+        return a
+      })
+    } finally {
+      if (attached) {
+        await rm(attached, { force: true })
+        await rm(`${attached}.tmp`, { force: true })
+      }
+    }
+  }
+
+  private async exchangeOnce(
+    udid: string, bundleId: string, prefix: string, attach: ((nonce: string) => { name: string; body: string }) | undefined,
+  ): Promise<{ kind: 'body'; body: Record<string, unknown> } | { kind: 'away' } | { kind: 'silent' } | { kind: 'unsent' } | { kind: 'foreign' }> {
     if (!bundleId) return { kind: 'unsent' }
     const dir = this.dir(udid)
     // Behind the home screen or another app: a suspended app cannot answer, and waiting out the deadline would only
@@ -249,6 +308,11 @@ export class AppObserver {
     const request = `${prefix}${nonce}\n${bundleId}`
     const answer = join(dir, `${nonce}.json`)
     try {
+      if (attach) {
+        const a = attach(nonce)
+        await writeFile(join(dir, `${a.name}.tmp`), a.body, { mode: 0o600 })
+        await rename(join(dir, `${a.name}.tmp`), join(dir, a.name))
+      }
       await writeFile(join(dir, 'request.tmp'), request, { mode: 0o600 })
       await rename(join(dir, 'request.tmp'), join(dir, 'request'))
     } catch {
