@@ -534,8 +534,8 @@ static TFOHitRelation tfo_relate(id hit, NSArray *nodes, NSArray<NSNumber *> *en
   NSDictionary *h = own[0], *t = nodes[ti];
   if (tfo_same_node(h, t)) return TFOHitReaches;
   NSUInteger end = ends[ti].unsignedIntegerValue;
-  if ([h[@"l"] length] == 0 && [h[@"i"] length] == 0) {
-    // Nameless: its values match too many of the target's ancestors (Ice Cubes' sheet answered 12 wrong reachables so).
+  // The hit's own subtree, once per element per request: whether it holds the target is what makes it an ancestor.
+  NSArray *(^subtree)(void) = ^NSArray *{
     NSValue *key = [NSValue valueWithNonretainedObject:hit];
     NSArray *sub = subtrees[key];
     if (!sub) {
@@ -543,6 +543,11 @@ static TFOHitRelation tfo_relate(id hit, NSArray *nodes, NSArray<NSNumber *> *en
       subtrees[key] = sub;
       subtrees[[NSString stringWithFormat:@"keep-%p", hit]] = hit;   // the key is a pointer: kept alive for the request
     }
+    return sub;
+  };
+  if ([h[@"l"] length] == 0 && [h[@"i"] length] == 0) {
+    // Nameless: its values match too many of the target's ancestors (Ice Cubes' sheet answered 12 wrong reachables so).
+    NSArray *sub = subtree();
     if (sub.count == 0) return TFOHitUnsure;
     for (NSDictionary *n in sub) if (tfo_same_node(n, t)) return TFOHitReaches;
     for (NSUInteger k = ti + 1; k < end; k++) if (tfo_same_node(nodes[k], h)) return TFOHitInside;
@@ -551,7 +556,12 @@ static TFOHitRelation tfo_relate(id hit, NSArray *nodes, NSArray<NSNumber *> *en
   NSInteger want = [t[@"d"] integerValue] - 1;
   for (NSInteger k = (NSInteger)ti - 1; k >= 0 && want >= 0; k--) {
     if ([nodes[k][@"d"] integerValue] != want) continue;
-    if (tfo_same_node(nodes[k], h)) return TFOHitReaches;
+    if (tfo_same_node(nodes[k], h)) {
+      // Values are not identity: an overlay could carry an ancestor's label, type and frame. It is the ancestor only
+      // when what it holds includes the target; otherwise the runner judges.
+      for (NSDictionary *n in subtree()) if (tfo_same_node(n, t)) return TFOHitReaches;
+      return TFOHitUnsure;
+    }
     want--;
   }
   for (NSUInteger k = ti + 1; k < end; k++) if (tfo_same_node(nodes[k], h)) return TFOHitInside;
@@ -746,6 +756,8 @@ static void tfo_reach_answer(uint64_t nonce, int64_t waitedMs) {
       if (t - t0 > 50) break;
       NSDictionary *one = nil;
       @try { one = tfo_reach_one(targets[results.count], nodes, ends, win, windows, subtrees, started + budget); } @catch (NSException *e) { one = tfo_runner(@"failed"); }
+      // An answer finished past the budget is not kept: the limit is on answers, not on when one began.
+      if (tfo_mono_ms() > started + budget) one = tfo_runner(@"budget");
       [results addObject:one];
     }
     g_ax_reset_client();
