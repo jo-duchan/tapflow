@@ -748,7 +748,8 @@ rejected ones included — is [contributing/ios-ui-tree-sources.md](../../contri
   `reachable, atCentre` as the app did (iOS 26.5).
   Measured with `scripts/ios-reach-parity.mjs` (iOS 17.4, 18.5, 26.5, 27.0; the samples, React Native, a list under
   the tab bar, the keyboard up): no answer given in the app differed from the runner's; 13–283 ms in the app against
-  1–17 s for the runner.
+  1–17 s for the runner. On Ice Cubes (iOS 26.5), answered in the app since its frameless elements stopped declining:
+  Settings 63 answers, none differing; the launch sheet over the timeline handed every target back at the 1 s budget.
 - **A new Xcode is checked with `scripts/ios-tree-parity.mjs`** (and `scripts/ios-reach-parity.mjs` for reach), which reads observer, runner, observer on the screen
   in front and prints every element that differs; the fixtures are taken the same way. Not measured yet: landscape, an
   iPad, Food Truck.

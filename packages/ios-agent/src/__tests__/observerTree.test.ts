@@ -43,7 +43,9 @@ describe('the observer\'s tree against the runner\'s, on the same screen', () =>
 
   it('an element with no frame is read as the runner prints it, {{0, 0}, {0, 0}}, and left out as the runner\'s is', () => {
     // The observer sends CGRectNull as zeros (app-observer.m); before that, Ice Cubes' empty SwiftUI texts declined 23 of
-    // 35 reads in #1505's benchmark. The fixture's labels are replaced ("Text n"): the screen holds real people's posts.
+    // 35 reads in #1505's benchmark. This holds the TypeScript half only: a fixture cannot tell a null frame sent as zeros
+    // from a real zero rect, so the ObjC half is checked on a device with scripts/ios-tree-parity.mjs. The fixture's
+    // labels are replaced ("Text n"): the screen holds real people's posts.
     const f = fixture('ios26.5-icecubes-null-frame.json')
     expect(f.nodes.filter((n) => n.f?.every((v) => v === 0)).length).toBeGreaterThan(0)
     expect(observerTreeElements(f.nodes)?.elements).toEqual(f.runner.elements)
