@@ -1,7 +1,7 @@
 import {
   defaultRange, dropRetried, EffectWatch, focusTap, retryCandidates, matchStep, rangeStartKeyboard, rangeStartOrientation, rangeStartTurn, reachQuestions, reachTargetOf, recordedSelector,
   recordedTurns, replaced, sameScreenShape, turnsBetween, type Direction,
-  namedByReport, recordedTarget, toScreen, replayStep, runFlow, scrollDirectionOf, segment, selectorFor, exactUntil, SocketFlowDriver, statusBarRect,
+  reportedTap, toScreen, replayStep, runFlow, scrollDirectionOf, segment, selectorFor, exactUntil, SocketFlowDriver, statusBarRect,
   diffAreas, SCREEN_DIFF_THRESHOLD, withoutAreas, type ScreenCells,
   toFlowSteps, waitForStableScreen, madeMidTransition, type CapturedStep, type Flow, type FlowResult, type KeyModifier, type MatchContext,
   type PinchFingers, type RawStep, type ScreenRect, type ScrollDirection, type Selector, type Step, type StepExpect, type StepRange,
@@ -359,7 +359,9 @@ export const compared = (raw: RawStep): boolean => !raw.dropped && (COMPARED.has
  * engine's own `tapOn` — and, when the screen does not show it, after `scroll { until }` the way the swipes before it
  * went. `target` is the element on the screen now, or `null` when it has to be scrolled to.
  */
-interface NamedTap { selector: Selector; target: UIElement | null; direction?: ScrollDirection; until: Selector }
+/** `tap` is the one step that touches it, in the search, the record and a retry alike: a Toggle's carries `at`, and a
+ *  copy rebuilt from the selector alone would tap the row's centre, which does nothing (#1525). */
+interface NamedTap { selector: Selector; tap: Step; unnamed: Step; target: UIElement | null; direction?: ScrollDirection; until: Selector }
 
 const OPPOSITE: Record<ScrollDirection, ScrollDirection> = { up: 'down', down: 'up', left: 'right', right: 'left' }
 
@@ -373,21 +375,30 @@ function namedTap(raw: RawStep, tree: UIElement[], previous: RawStep | undefined
   const direction = (previous ? scrollDirectionOf(previous, turns) : null) ?? undefined
   // An iOS tree keeps rows a list has scrolled past: one whose centre is off the screen is searched for, as one the
   // tree does not hold is — `tapOn` alone would only fail it as off screen.
-  // Not a row around the control the touch went down on (a Toggle's switch): that is replayed at its point and named by
-  // `matchStep`, with `at`, since the row's centre does nothing (E2E 12-21, iOS 26.5) — searched for by the row after a
-  // swipe, it would be tapped at that centre again. The point as `matchStep` reads it: an Android report's is portrait.
-  const reported = recordedTarget(tree, raw.touched)
-  const target = namedByReport(tree, toScreen(raw.point, raw.space, turns), raw.touched)
-  // Gave way: the control it gave way to is on screen, under the point, even when the row's centre is not.
-  if (reported && !target) return undefined
-  if (target && onScreen(target)) {
-    const selector = selectorFor(tree, target)
+  // A row around the control the touch went down on (a Toggle's switch) is tapped with `at`, as `matchStep` names it,
+  // since the row's centre does nothing (E2E 12-21, iOS 26.5); placed where the touch lay in the row, so a fling that
+  // left the list elsewhere does not put another row's switch under it (#1525). The point as `matchStep` reads it: an
+  // Android report's is portrait.
+  const at = toScreen(raw.point, raw.space, turns)
+  const reported = reportedTap(tree, at, raw.touched)
+  // The point form `matchStep` keeps on every named tap, for `withoutSecretNames` to fall back to when the name holds a
+  // value typed as a secret (CodeRabbit on #1528).
+  const unnamed: Step = { type: 'tapPoint', at }
+  if (reported === 'point') return undefined
+  // Off the screen with no `at`, the report's own name is searched for, as before #1525: `selectorFor` counts the whole
+  // tree, rows scrolled past included, and an index over it would steer the search and be exported (review of #1525).
+  if (reported && (onScreen(reported.element) || reported.inElement)) {
+    const selector = selectorFor(tree, reported.element)
+    if (!selector) return undefined
+    const tap: Step = { type: 'tapOn', selector, ...(reported.inElement ? { inElement: reported.inElement } : {}) }
     // The search for it is by what the export's `scroll { until }` writes (`exactUntil`), so Match and Verify stop alike.
-    return selector ? { selector, target, until: exactUntil(selector, tree), ...(direction ? { direction } : {}) } : undefined
+    const until = exactUntil(selector, tree)
+    if (onScreen(reported.element)) return { selector, tap, unnamed, target: reported.element, until, ...(direction ? { direction } : {}) }
+    return direction ? { selector, tap, unnamed, target: null, until, direction } : undefined
   }
   // A report's name is exact already where it is a label (`recordedSelector`).
   const selector = recordedSelector(raw.touched)
-  return selector && direction ? { selector, target: null, until: selector, direction } : undefined
+  return selector && direction ? { selector, tap: { type: 'tapOn', selector }, unnamed, target: null, until: selector, direction } : undefined
 }
 
 const onScreen = (e: UIElement): boolean => {
@@ -537,7 +548,7 @@ export async function matchRange(
     return result.status === 'passed'
   }
   const runNamed = async (named: NamedTap): Promise<{ tapped: boolean; scrolled: boolean }> => {
-    const tapIt: Step = { type: 'tapOn', selector: named.selector }
+    const tapIt = named.tap
     if (named.target && await attempt([tapIt])) return { tapped: true, scrolled: false }
     // On the screen but not reached (a tab bar over the row): with a swipe before it to say which way, the search
     // brings it out from under what covers it rather than falling back to the point. An element the device never
@@ -836,7 +847,7 @@ export async function matchRange(
       }
       hooks.signal.throwIfAborted()
       // Named: on its element again, or not at all — the point is what a named tap is there not to trust.
-      if (prev.named) return (await attempt([{ type: 'tapOn', selector: prev.named.selector }])) ? 'pressed' : 'waited'
+      if (prev.named) return (await attempt([prev.named.tap])) ? 'pressed' : 'waited'
       const mark = replayedMark(prev.raw)
       if (mark) hooks.onTouch?.(mark)
       await replayStep(channel, sessionId, prev.raw, hooks.signal)
@@ -882,7 +893,7 @@ export async function matchRange(
       const { tapped, scrolled } = await runNamed(named)
       if (tapped) {
         // Not reachable marked today (a named tap is not compared), carried for the rule that each step built here is.
-        const step = asTheRecording({ raw, step: { type: 'tapOn', selector: named.selector }, tree: before!.elements, ...(notCompared ? { notCompared: true as const } : {}) }, asRecorded)
+        const step = asTheRecording({ raw, step: named.tap, unnamed: named.unnamed, tree: before!.elements, ...(notCompared ? { notCompared: true as const } : {}) }, asRecorded)
         matched.push(step)
         // What it did is read against the screen it was tapped on, which a scroll before it has moved from `before`.
         if (!scrolled) watching = { step, index: matched.length - 1, before: before!.elements, touched: named.target! }
