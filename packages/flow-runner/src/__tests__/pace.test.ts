@@ -5,6 +5,7 @@ import { runFlow, type FlowDriver } from '../engine.js'
 import { Pace } from '../pace.js'
 import { parseFlow } from '../schema.js'
 import { TransientQueryError } from '../errors.js'
+import type { FieldRead } from '../uiTreeRead.js'
 
 // #1505 E: a condition is checked again after twice the last read that succeeded, between 100 ms and `pollIntervalMs`;
 // a wait whose evidence is the time between two reads keeps the whole interval.
@@ -124,6 +125,23 @@ describe('a run checks conditions at the pace of its reads', () => {
     expect(result.steps[0]).toMatchObject({ status: 'passed', reach: 'verified' })
     expect(c.sleeps).toEqual([120, 500])
   })
+
+  // A field read can fail in milliseconds (a relay's 502): polling at the tree's pace after one would hammer the device.
+  it('waits the whole interval after a field read that failed, and the tree\'s pace after one that answered', async () => {
+    const c = clockOf()
+    const reads: Array<FieldRead | Error> = [
+      new TransientQueryError('502'), { field: { identifier: 'email', placeholder: 'Email', secure: false, value: 'a' } },
+      { field: { identifier: 'email', placeholder: 'Email', secure: false, value: 'ab' } },
+    ]
+    let i = 0
+    const driver: FlowDriver = {
+      ...deviceOf(c, 60, [[save]]),
+      readField: vi.fn(async () => { const r = reads[Math.min(i++, reads.length - 1)]!; if (r instanceof Error) throw r; return r }),
+    }
+    const result = await runFlow(flowOf('steps:\n  - assertVisible: "Save"\n  - assertField: "ab"\n'), driver, { clock: c.clock })
+    expect(result.status).toBe('passed')
+    expect(c.sleeps).toEqual([500, 120])
+  })
 })
 
 // #1505: iOS drops a touch while a pushed screen slides in, and its tree already shows the final frames, so a touch on a
@@ -191,6 +209,31 @@ describe('a touch waits out a screen that may still be sliding in', () => {
     expect(result.status).toBe('passed')
     // Two re-checks 100 ms apart, then the window from the read before the one that saw the change (at 100 ms).
     expect(c.sleeps).toEqual([100, 100, 500])
+  })
+
+  // A back press reads nothing, so the last tree is the list read before the push it undoes: held against that, the
+  // list sliding back in would look unchanged and be touched mid-pop.
+  it('waits after a step that read nothing, whose screen before it is unknown', async () => {
+    const c = clockOf()
+    const list = [at('Item', 0.2), at('Other', 0.3)]
+    const { driver } = device(c, [list])
+    const flow = flowOf('steps:\n  - tapOn: "Item"\n  - pressButton: back\n  - tapOn: "Other"\n')
+    const result = await runFlow(flow, driver, { clock: c.clock, platform: 'android' })
+    expect(result.status).toBe('passed')
+    expect(c.sleeps).toEqual([600])
+  })
+
+  // `at` keeps its own deadline across rounds: the window comes off it as off the selector's, or a cover on the first
+  // round would end the step before a second.
+  it('moves `at`\'s wait back by the window', async () => {
+    const c = clockOf()
+    const row = el({ role: 'cell', label: 'Row', frame: { x: 0.1, y: 0.5, width: 0.8, height: 0.05 } })
+    const toggle = el({ role: 'switch', frame: { x: 0.8, y: 0.505, width: 0.08, height: 0.04 } })
+    const banner = el({ role: 'button', label: 'Banner', frame: { x: 0.7, y: 0.52, width: 0.3, height: 0.02 } })
+    const { driver } = device(c, [[at('Next', 0.9)], [row, toggle, banner], [row, toggle, banner], [row, toggle]])
+    const flow = flowOf('steps:\n  - tapOn: "Next"\n  - tapOn: { text: "Row", at: { role: switch }, timeout: 0.5 }\n')
+    const result = await runFlow(flow, driver, { clock: c.clock })
+    expect(result.status).toBe('passed')
   })
 
   it('does not wait in a run with no action before the touch', async () => {

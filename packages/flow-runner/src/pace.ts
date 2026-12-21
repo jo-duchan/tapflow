@@ -55,6 +55,8 @@ export class Pace {
   private lastReadAt: number | undefined
   /** The last step that sent the device something: when it returned, and the last screen read before it returned. */
   private action: { at: number; screen: UIElement[] | undefined } | undefined
+  /** Whether a read succeeded since the last action: without one, the last tree is the screen before an earlier action. */
+  private readSinceAction = false
 
   constructor(readonly cap: number, readonly clock: EngineClock) {}
 
@@ -71,15 +73,19 @@ export class Pace {
    * of the screen after the action, which iOS already shows at its final frames while it slides in.
    */
   acted(): void {
-    this.action = { at: this.clock.now(), screen: this.lastTree }
+    // A step that reads nothing (a back press, a key, an open URL) leaves the tree an earlier step read: the screen
+    // before *that* action. A pop back to it would then read as unchanged while it slides, so its screen is unknown.
+    this.action = { at: this.clock.now(), screen: this.readSinceAction ? this.lastTree : undefined }
+    this.readSinceAction = false
   }
 
   /**
    * When a touch on an element found in `screen` may be sent, or `undefined` for now: `TRANSITION_MS` after the later of
    * the last action, when `screen` is not the one read before it (the screen as a whole, since iOS drops every touch
-   * while a push runs, a tab bar's included), and the read before the last one that found something moved (a push that began after the
-   * action: a sign-in's answer, a screen an assert waited for). No action in this run, no wait for one: a one-step run
-   * (Flow Capture's Match, an MCP tap) has none behind it.
+   * while a push runs, a tab bar's included), and the read before the last one that found something moved (a push that
+   * began after the action: a sign-in's answer, a screen an assert waited for). No action in this run, no wait for one: a
+   * one-step run (Flow Capture's Match, an MCP tap) waits only when a read in it saw the screen move (an element that
+   * showed up after a poll).
    */
   touchAt(screen: UIElement[] | undefined): number | undefined {
     let since: number | undefined
@@ -110,6 +116,7 @@ export class Pace {
               this.lastReadAt = now
               this.lastPositions = shape
               this.lastTree = tree
+              this.readSinceAction = true
               return tree
             } catch (e) {
               this.lastReadMs = undefined

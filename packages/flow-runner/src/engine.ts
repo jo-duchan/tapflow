@@ -187,6 +187,8 @@ interface StepReport {
   screen?: UIElement[]
   /** The element a selector touch went to: what tells a dialog it closed from a toast that went on its own. */
   touched?: UIElement
+  /** How long the touch waited for the screen to stop sliding in (`TRANSITION_MS`): not the selector's to spend. */
+  transitionWaitMs?: number
   effect?: StepResult['effect']
   observed?: StepExpect | null
 }
@@ -520,6 +522,7 @@ async function touchPoint(
   if (early > 0) {
     await clock.sleep(early)
     deadline += early
+    report.transitionWaitMs = (report.transitionWaitMs ?? 0) + early
     el = await resolveOne(timed, { ...sel, timeoutMs: Math.max(1, deadline - clock.now()) }, timeoutMs, pace, seen)
   }
   if (!driver.reach) {
@@ -635,8 +638,9 @@ async function touchInside(
   driver: FlowDriver, sel: Selector, inside: InElement, timeoutMs: number, pace: Pace, report: StepReport, freshScreen: boolean,
 ): Promise<[number, number]> {
   const clock = pace.clock
-  const deadline = clock.now() + normalizeTimeoutMs(sel.timeoutMs ?? timeoutMs, 'selector timeout')
+  let deadline = clock.now() + normalizeTimeoutMs(sel.timeoutMs ?? timeoutMs, 'selector timeout')
   for (let first = true; ; first = false) {
+    const waited = report.transitionWaitMs ?? 0
     try {
       // Later rounds get what is left of the step's wait; the first takes the selector as written, so a failure's
       // suggested lines are the flow's own selector.
@@ -647,6 +651,8 @@ async function touchInside(
       if (e instanceof StepFailure && e.suggestions) e.suggestions = e.suggestions.map((x) => ({ ...x, yaml: withInside(x.yaml, inside) }))
       throw e
     }
+    // The wait for a screen sliding in is not the selector's: moved back here as `touchPoint` moves its own.
+    deadline += (report.transitionWaitMs ?? 0) - waited
     const el = report.touched!
     // The read the element was found in. A refresh that failed leaves none and the element as an older read had it,
     // which may have moved: placing a point by that frame in a newer read can land outside it (CodeRabbit on #1517), so
@@ -715,11 +721,6 @@ function touchesAPoint(step: Step): boolean {
 const STILL_CAP_MS = 3000
 const STILL_SPAN_MS = 250
 const STILL_GAP_MS = 100
-
-/**
- * Where everything on the screen is, to a thousandth of it: a hundredth let a spring's slow tail read as still. Not what
- * it says: a clock or a progress label changes without moving, and would make every point step wait out the cap.
- */
 
 /**
  * Read until two reads at least a quarter of a second apart (from the first's answer to the second's asking) find
@@ -1469,7 +1470,8 @@ async function waitField(
       if (!answered) throw new EnvironmentStepError(withLastError(`the focused field could not be read ${within}`, lastError))
       throw new StepFailure(`the focused field did not hold ${expected} ${within}: ${last}`)
     }
-    await clock.sleep(Math.min(pace.gap, deadline - now))
+    // A field read that failed puts the wait back to the interval, as a tree read's does: one can fail in milliseconds.
+    await clock.sleep(Math.min(read ? pace.gap : pace.cap, deadline - now))
   }
 }
 
