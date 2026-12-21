@@ -1303,9 +1303,12 @@ describe('runFlow', () => {
 
   it('polls the tree until the element appears', async () => {
     const driver = fakeDriver([[], [], [el({ label: 'OK' })]])
-    const result = await runFlow(flowOf('steps:\n  - tapOn: "OK"\n'), driver, { ...OPTS, defaultTimeoutMs: 500 })
+    let now = 0
+    const clock = { now: () => now, sleep: async (ms: number) => { now += ms } }
+    const result = await runFlow(flowOf('steps:\n  - tapOn: "OK"\n'), driver, { ...OPTS, defaultTimeoutMs: 500, clock })
     expect(result.status).toBe('passed')
-    expect(driver.queryUITree).toHaveBeenCalledTimes(3)
+    // The read it appeared in, then once more after the transition window (#1505): it arrived just now.
+    expect(driver.queryUITree).toHaveBeenCalledTimes(4)
   })
 
   it('retries a transient query error (foreground race), then resolves', async () => {

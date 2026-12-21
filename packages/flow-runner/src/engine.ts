@@ -1,3 +1,4 @@
+import { Pace, positions } from './pace.js'
 import type { UIElement } from '@tapflowio/agent-core'
 import type { ChromePayload, LaunchApplied, LaunchOptions, ReachResult } from '@tapflowio/protocol'
 import { EXPECTING_STEPS, type Flow, type InElement, type KeyModifier, type Selector, type Step, type ScrollDirection, type Viewport } from './schema.js'
@@ -79,6 +80,12 @@ export interface FlowDriver {
 
 export interface EngineOptions {
   defaultTimeoutMs?: number
+  /**
+   * The most a step waits between two reads of the screen (default 500 ms). A check of a condition — an element shown or
+   * gone, a field's value, a touch's effect — is asked again sooner when reads are fast: twice the last read that
+   * succeeded, never under 100 ms (`Pace`, #1505 E). A wait that compares reads to learn the screen held still uses the
+   * whole interval.
+   */
   pollIntervalMs?: number
   /**
    * Capture the screen a passed flow ends on (`lastScreenshot`): the evidence that "passed" means what it says — a
@@ -114,9 +121,10 @@ export interface EngineOptions {
    */
   observeEffects?: boolean
   /**
-   * The clock the settling waits read and sleep by: `launchApp`'s wait for the first screen, the wait for a still screen
-   * before a point touch or swipe, and with `observeEffects` the settled read after each touch and the confirming one after
-   * it. Other waits keep the real clock.
+   * The clock the engine's waits read and sleep by: `launchApp`'s wait for the first screen, the wait for a still screen
+   * before a point touch or swipe, with `observeEffects` the settled read after each touch and the confirming one after
+   * it, and a selector's, an assert's, a field's and an effect's checks, which also time each read by it (#1505 E). A
+   * scroll's search keeps the real clock.
    * The real one by default; a test passes one whose `sleep` returns at once, so it never waits in real time.
    */
   clock?: EngineClock
@@ -222,6 +230,9 @@ export interface FlowResult {
    */
   deviceLacks?: true
 }
+
+/** Steps that only read the device: not an action a touch after them waits out (`Pace.acted`). */
+const CHECK_STEPS: ReadonlySet<Step['type']> = new Set(['assertVisible', 'assertNotVisible', 'assertField'])
 
 const DEFAULT_TIMEOUT_MS = 10_000
 const DEFAULT_POLL_INTERVAL_MS = 500
@@ -372,8 +383,9 @@ class StepFailure extends Error {
 async function queryOrRetry(
   driver: FlowDriver,
   deadline: number,
+  clock: EngineClock = REAL_CLOCK,
 ): Promise<{ tree: UIElement[] } | { transient: TransientQueryError }> {
-  const signal = AbortSignal.timeout(Math.max(1, deadline - Date.now()))
+  const signal = AbortSignal.timeout(Math.max(1, deadline - clock.now()))
   try {
     return { tree: await driver.queryUITree(signal) }
   } catch (e) {
@@ -418,11 +430,14 @@ function deadlineError(base: string, lastError: TransientQueryError | undefined,
   return new StepFailure(withLastError(base, lastError && cutAtDeadline.has(lastError) ? undefined : lastError))
 }
 
-async function waitForNextPoll(deadline: number, pollIntervalMs: number, base: string, lastError: TransientQueryError | undefined, sawTree: boolean): Promise<void> {
-  const remaining = deadline - Date.now()
+async function waitForNextPoll(
+  deadline: number, gapMs: number, base: string, lastError: TransientQueryError | undefined, sawTree: boolean,
+  clock: EngineClock = REAL_CLOCK,
+): Promise<void> {
+  const remaining = deadline - clock.now()
   if (remaining <= 0) throw deadlineError(base, lastError, sawTree)
-  await delay(Math.min(pollIntervalMs, remaining))
-  if (Date.now() >= deadline) throw deadlineError(base, lastError, sawTree)
+  await clock.sleep(Math.min(gapMs, remaining))
+  if (clock.now() >= deadline) throw deadlineError(base, lastError, sawTree)
 }
 
 /**
@@ -433,9 +448,10 @@ async function waitForNextPoll(deadline: number, pollIntervalMs: number, base: s
  * then the step fails saying which. A device that cannot judge gets the centre, and the step says so.
  */
 async function touchPoint(
-  driver: FlowDriver, sel: Selector, timeoutMs: number, pollIntervalMs: number, report: StepReport, freshScreen = false,
+  driver: FlowDriver, sel: Selector, timeoutMs: number, pace: Pace, report: StepReport, freshScreen = false,
 ): Promise<[number, number]> {
-  const deadline = Date.now() + normalizeTimeoutMs(sel.timeoutMs ?? timeoutMs, 'selector timeout')
+  const clock = pace.clock
+  let deadline = clock.now() + normalizeTimeoutMs(sel.timeoutMs ?? timeoutMs, 'selector timeout')
   const centre = (e: UIElement): [number, number] => [round4(e.frame.x + e.frame.width / 2), round4(e.frame.y + e.frame.height / 2)]
   // The read the element was found in is the screen before the touch, which its effect is judged against.
   // Whether the loop asked the device again without reading the screen (a blip, or a quiet answer after a blocked one):
@@ -455,7 +471,7 @@ async function touchPoint(
     let tree: UIElement[]
     try {
       // Bounded on its own: the selector's deadline may be spent by now (CodeRabbit on #1462).
-      tree = await timed.queryUITree(AbortSignal.timeout(Math.max(REACH_FLOOR_MS, deadline - Date.now())))
+      tree = await timed.queryUITree(AbortSignal.timeout(Math.max(REACH_FLOOR_MS, deadline - clock.now())))
     } catch (e) {
       if (!(e instanceof TransientQueryError)) throw e
       delete report.screen
@@ -464,7 +480,7 @@ async function touchPoint(
     seen(tree)
     const found = matchSelector(tree, sel)
     if (found.length === 1) return found[0]!
-    return resolveOne(timed, { ...sel, timeoutMs: Math.max(1, deadline - Date.now()) }, timeoutMs, pollIntervalMs, seen)
+    return resolveOne(timed, { ...sel, timeoutMs: Math.max(1, deadline - clock.now()) }, timeoutMs, pace, seen)
   }
   // Whether two points it was reached at ever disagreed. Without that, a reachable last answer means the device was too
   // slow to answer twice in time, not that anything moved: Food Truck's points agreed on every read (a reach 1.7–2.1 s,
@@ -480,8 +496,8 @@ async function touchPoint(
     get(target, prop, receiver) {
       if (prop === 'queryUITree') {
         return async (signal?: AbortSignal) => {
-          const at = Date.now()
-          try { return await target.queryUITree(signal) } finally { readMs = Date.now() - at }
+          const at = clock.now()
+          try { return await target.queryUITree(signal) } finally { readMs = clock.now() - at }
         }
       }
       const v: unknown = Reflect.get(target, prop, receiver)
@@ -494,7 +510,18 @@ async function touchPoint(
     : r.state === 'occluded' ? `${describeSelector(sel)} is covered${r.by ? ` by ${r.by}` : ''}: a touch on it would land on that instead`
     : r.state === 'offscreen' ? `${describeSelector(sel)} is not on the screen`
     : `${describeSelector(sel)} was not where the screen was read (${r.state === 'missing' ? r.candidates : 0} near it)`
-  let el = await resolveOne(timed, sel, timeoutMs, pollIntervalMs, seen)
+  let el = await resolveOne(timed, sel, timeoutMs, pace, seen)
+  // Not while the screen it was found on may still be sliding in: iOS drops the touch (`TRANSITION_MS`). Once, as one
+  // sleep: a screen that never stops (a carousel) costs one window, and Android's frames in flight are what the reach
+  // rounds below are for. The selector's wait moves back by as much, so a short timeout is not spent here, and the element
+  // is found again, since it can have moved meanwhile.
+  const touchAt = pace.touchAt(report.screen)
+  const early = touchAt === undefined ? 0 : touchAt - clock.now()
+  if (early > 0) {
+    await clock.sleep(early)
+    deadline += early
+    el = await resolveOne(timed, { ...sel, timeoutMs: Math.max(1, deadline - clock.now()) }, timeoutMs, pace, seen)
+  }
   if (!driver.reach) {
     report.reach = 'unchecked'
     report.reachNote = 'this driver cannot ask where a touch lands'
@@ -516,16 +543,16 @@ async function touchPoint(
       // Bounded by the selector's deadline, or an agent that never answers holds the step for the relay's whole reach
       // deadline (15 s and more) after the selector's ran out; never under REACH_FLOOR_MS, or an element that showed up
       // late would be left no time to be asked and tapped unchecked.
-      const asked = Date.now()
-      ;[r] = await driver.reach([el], AbortSignal.timeout(Math.max(REACH_FLOOR_MS, deadline - Date.now())))
-      answerMs = Date.now() - asked
+      const asked = clock.now()
+      ;[r] = await driver.reach([el], AbortSignal.timeout(Math.max(REACH_FLOOR_MS, deadline - clock.now())))
+      answerMs = clock.now() - asked
     } catch (e) {
       // A blip between here and the agent (a 502 while it reconnects, a 504) is polled past, as a tree read's is; one
       // that lasts to the deadline leaves the device unable to judge, and the touch goes where it went before reach.
       if (!(e instanceof TransientQueryError)) throw e
       // A failed ask leaves the screen unread whether or not it was the last (CodeRabbit on #1462).
       unread = true
-      if (Date.now() >= deadline) {
+      if (clock.now() >= deadline) {
         if (lastBlocked) throw quietFailure(lastBlocked)
         report.reach = 'unchecked'
         report.reachNote = `the device did not say where a touch lands: ${e.message}`
@@ -533,13 +560,13 @@ async function touchPoint(
         report.touched = el
         return centre(el)
       }
-      await delay(Math.min(pollIntervalMs, Math.max(0, deadline - Date.now())))
+      await clock.sleep(Math.min(pace.gap, Math.max(0, deadline - clock.now())))
       continue
     }
     if ((!r || r.state === 'unknown') && lastBlocked) {
-      if (Date.now() >= deadline) throw quietFailure(lastBlocked)
+      if (clock.now() >= deadline) throw quietFailure(lastBlocked)
       unread = true
-      await delay(Math.min(pollIntervalMs, Math.max(0, deadline - Date.now())))
+      await clock.sleep(Math.min(pace.gap, Math.max(0, deadline - clock.now())))
       continue
     }
     if (!r || r.state === 'unknown') {
@@ -575,10 +602,13 @@ async function touchPoint(
       last = undefined
       lastBlocked = r
     }
-    if (Date.now() >= deadline) throw new StepFailure(blocked(r))
-    await delay(Math.min(pollIntervalMs, Math.max(0, deadline - Date.now())))
+    if (clock.now() >= deadline) throw new StepFailure(blocked(r))
+    // A reachable answer is held against the next one, and two points that agree prove the element held still only over
+    // the time between them: that waits the whole interval. A cover or an edge is a condition, asked again at the
+    // check's gap (#1505 E).
+    await clock.sleep(Math.min(r.state === 'reachable' ? pace.cap : pace.gap, Math.max(0, deadline - clock.now())))
     try {
-      el = await resolveOne(timed, { ...sel, timeoutMs: Math.max(1, deadline - Date.now()) }, timeoutMs, pollIntervalMs, seen)
+      el = await resolveOne(timed, { ...sel, timeoutMs: Math.max(1, deadline - clock.now()) }, timeoutMs, pace, seen)
     } catch (e) {
       // The read again can run out of what the waiting left it (iOS E2E: a row under a scrim failed as "no element
       // matched … within 0.149s", and as the environment's, since that read saw no tree of its own). The element still
@@ -602,14 +632,15 @@ const describeInside = (inside: InElement | undefined): string => !inside ? ''
  * timeout, then failed naming the cover. A cover the tree does not name is left to the step's `expect`, as for a centre.
  */
 async function touchInside(
-  driver: FlowDriver, sel: Selector, inside: InElement, timeoutMs: number, pollIntervalMs: number, report: StepReport, freshScreen: boolean,
+  driver: FlowDriver, sel: Selector, inside: InElement, timeoutMs: number, pace: Pace, report: StepReport, freshScreen: boolean,
 ): Promise<[number, number]> {
-  const deadline = Date.now() + normalizeTimeoutMs(sel.timeoutMs ?? timeoutMs, 'selector timeout')
+  const clock = pace.clock
+  const deadline = clock.now() + normalizeTimeoutMs(sel.timeoutMs ?? timeoutMs, 'selector timeout')
   for (let first = true; ; first = false) {
     try {
       // Later rounds get what is left of the step's wait; the first takes the selector as written, so a failure's
       // suggested lines are the flow's own selector.
-      await touchPoint(driver, first ? sel : { ...sel, timeoutMs: Math.max(1, deadline - Date.now()) }, timeoutMs, pollIntervalMs, report, freshScreen)
+      await touchPoint(driver, first ? sel : { ...sel, timeoutMs: Math.max(1, deadline - clock.now()) }, timeoutMs, pace, report, freshScreen)
     } catch (e) {
       // A suggested line is the selector alone (B2): pasted as it is, it would tap the element's centre, which is what
       // `at` is there not to do.
@@ -636,10 +667,10 @@ async function touchInside(
       if (!cover) return placed.point
       blocked = `${describeSelector(sel)}${describeInside(inside)} is covered by ${cover.label || cover.identifier}: a touch there would land on that instead`
     }
-    if (Date.now() >= deadline) throw new StepFailure(blocked)
-    await delay(Math.min(pollIntervalMs, Math.max(0, deadline - Date.now())))
+    if (clock.now() >= deadline) throw new StepFailure(blocked)
+    await clock.sleep(Math.min(pace.gap, Math.max(0, deadline - clock.now())))
     // Out of time while waiting: say what stood in the way, not that a search given no time found nothing.
-    if (Date.now() >= deadline) throw new StepFailure(blocked)
+    if (clock.now() >= deadline) throw new StepFailure(blocked)
   }
 }
 
@@ -689,10 +720,6 @@ const STILL_GAP_MS = 100
  * Where everything on the screen is, to a thousandth of it: a hundredth let a spring's slow tail read as still. Not what
  * it says: a clock or a progress label changes without moving, and would make every point step wait out the cap.
  */
-function stillShape(tree: UIElement[]): string {
-  const k = (n: number) => Math.round(n * 1000)
-  return JSON.stringify(tree.map((e) => [e.role, e.identifier ?? '', k(e.frame.x), k(e.frame.y), k(e.frame.width), k(e.frame.height)]))
-}
 
 /**
  * Read until two reads at least a quarter of a second apart (from the first's answer to the second's asking) find
@@ -726,7 +753,7 @@ async function waitForStill(driver: FlowDriver, pollIntervalMs: number, clock: E
       await clock.sleep(Math.min(pollIntervalMs, STILL_GAP_MS))
       continue
     }
-    const next = stillShape(tree)
+    const next = positions(tree)
     // From when the first matching read came back to when this one was asked: a slow first read must not count
     // towards the span, or two observations 100 ms apart would pass it (CodeRabbit on #1193).
     if (next === shape && started - since >= span) return tree
@@ -751,7 +778,8 @@ async function readScreen(driver: FlowDriver, timeoutMs: number): Promise<UIElem
  * naming what is missing. The screen before the touch must have left it something to do — otherwise what the flow
  * expects was there already, and seeing it again proves nothing about the touch.
  */
-async function confirmEffect(driver: FlowDriver, expect: StepExpect, report: StepReport, timeoutMs: number, pollIntervalMs: number): Promise<void> {
+async function confirmEffect(driver: FlowDriver, expect: StepExpect, report: StepReport, timeoutMs: number, pace: Pace): Promise<void> {
+  const clock = pace.clock
   report.effect = 'failed'
   if (report.screen && !effectPending(expect, report.screen)) {
     const already = [
@@ -771,11 +799,11 @@ async function confirmEffect(driver: FlowDriver, expect: StepExpect, report: Ste
     throw new EnvironmentStepError('the touch was sent, but the screen before it could not be read, so what it did cannot be told from what was there already')
   }
   const baseline = report.screen
-  const deadline = Date.now() + timeoutMs
+  const deadline = clock.now() + timeoutMs
   let last: { tree: UIElement[]; verdict: Exclude<EffectVerdict, { met: true }> } | undefined
   let lastError: TransientQueryError | undefined
   for (;;) {
-    const q = await queryOrRetry(driver, deadline)
+    const q = await queryOrRetry(driver, deadline, clock)
     if ('tree' in q) {
       const verdict = judgeEffect(expect, q.tree, baseline)
       if (verdict.met) {
@@ -786,8 +814,8 @@ async function confirmEffect(driver: FlowDriver, expect: StepExpect, report: Ste
     } else {
       lastError = latestError(lastError, q.transient)
     }
-    if (Date.now() >= deadline) break
-    await delay(Math.min(pollIntervalMs, Math.max(0, deadline - Date.now())))
+    if (clock.now() >= deadline) break
+    await clock.sleep(Math.min(pace.gap, Math.max(0, deadline - clock.now())))
   }
   // No screen read means nothing was judged: an appear would fail as the product's and a gone-only expect pass against an
   // empty screen (review of #1148). Neither is what the touch did.
@@ -842,11 +870,12 @@ async function resolveOne(
   driver: FlowDriver,
   sel: Selector,
   timeoutMs: number,
-  pollIntervalMs: number,
+  pace: Pace,
   seen?: (tree: UIElement[]) => void,
 ): Promise<UIElement> {
+  const clock = pace.clock
   const waitMs = normalizeTimeoutMs(sel.timeoutMs ?? timeoutMs, 'selector timeout')
-  const deadline = Date.now() + waitMs
+  const deadline = clock.now() + waitMs
   let lastError: TransientQueryError | undefined
   let sawTree = false
   // The last screen seen, for suggestions if the step fails on it. A failure with no tree behind it is the
@@ -854,7 +883,7 @@ async function resolveOne(
   let lastTree: UIElement[] | null = null
   try {
     for (;;) {
-      const q = await queryOrRetry(driver, deadline)
+      const q = await queryOrRetry(driver, deadline, clock)
       if ('tree' in q) {
         sawTree = true
         lastTree = q.tree
@@ -870,8 +899,8 @@ async function resolveOne(
         lastError = latestError(lastError, q.transient)
       }
       const base = `no element matched ${describeSelector(sel)} within ${waitMs / 1000}s`
-      if (Date.now() >= deadline) throw deadlineError(base, lastError, sawTree)
-      await waitForNextPoll(deadline, pollIntervalMs, base, lastError, sawTree)
+      if (clock.now() >= deadline) throw deadlineError(base, lastError, sawTree)
+      await waitForNextPoll(deadline, pace.gap, base, lastError, sawTree, clock)
     }
   } catch (e) {
     if (e instanceof StepFailure && lastTree) {
@@ -882,13 +911,14 @@ async function resolveOne(
   }
 }
 
-async function waitVisible(driver: FlowDriver, sel: Selector, timeoutMs: number, pollIntervalMs: number): Promise<void> {
+async function waitVisible(driver: FlowDriver, sel: Selector, timeoutMs: number, pace: Pace): Promise<void> {
+  const clock = pace.clock
   const waitMs = normalizeTimeoutMs(sel.timeoutMs ?? timeoutMs, 'selector timeout')
-  const deadline = Date.now() + waitMs
+  const deadline = clock.now() + waitMs
   let lastError: TransientQueryError | undefined
   let sawTree = false
   for (;;) {
-    const q = await queryOrRetry(driver, deadline)
+    const q = await queryOrRetry(driver, deadline, clock)
     if ('tree' in q) {
       sawTree = true
       lastError = undefined // a successful query clears any earlier transient error
@@ -897,18 +927,19 @@ async function waitVisible(driver: FlowDriver, sel: Selector, timeoutMs: number,
       lastError = latestError(lastError, q.transient)
     }
     const base = `no element matched ${describeSelector(sel)} within ${waitMs / 1000}s`
-    if (Date.now() >= deadline) throw deadlineError(base, lastError, sawTree)
-    await waitForNextPoll(deadline, pollIntervalMs, base, lastError, sawTree)
+    if (clock.now() >= deadline) throw deadlineError(base, lastError, sawTree)
+    await waitForNextPoll(deadline, pace.gap, base, lastError, sawTree, clock)
   }
 }
 
-async function waitNotVisible(driver: FlowDriver, sel: Selector, timeoutMs: number, pollIntervalMs: number): Promise<void> {
+async function waitNotVisible(driver: FlowDriver, sel: Selector, timeoutMs: number, pace: Pace): Promise<void> {
+  const clock = pace.clock
   const waitMs = normalizeTimeoutMs(sel.timeoutMs ?? timeoutMs, 'selector timeout')
-  const deadline = Date.now() + waitMs
+  const deadline = clock.now() + waitMs
   let lastError: TransientQueryError | undefined
   let sawTree = false
   for (;;) {
-    const q = await queryOrRetry(driver, deadline)
+    const q = await queryOrRetry(driver, deadline, clock)
     if ('tree' in q) {
       sawTree = true
       lastError = undefined // a successful query clears any earlier transient error
@@ -918,8 +949,8 @@ async function waitNotVisible(driver: FlowDriver, sel: Selector, timeoutMs: numb
       lastError = latestError(lastError, q.transient)
     }
     const base = `element ${describeSelector(sel)} is still visible after ${waitMs / 1000}s`
-    if (Date.now() >= deadline) throw deadlineError(base, lastError, sawTree)
-    await waitForNextPoll(deadline, pollIntervalMs, base, lastError, sawTree)
+    if (clock.now() >= deadline) throw deadlineError(base, lastError, sawTree)
+    await waitForNextPoll(deadline, pace.gap, base, lastError, sawTree, clock)
   }
 }
 
@@ -1262,9 +1293,12 @@ function pinchFingers(center: [number, number], scale: number): { start: PinchFi
 
 // Resolves to what a launch applied; every other step to nothing.
 async function executeStep(
-  step: Step, flow: Flow, driver: FlowDriver, timeoutMs: number, pollIntervalMs: number,
-  secrets: EngineOptions['secrets'], report: StepReport, clock: EngineClock = REAL_CLOCK,
+  step: Step, flow: Flow, driver: FlowDriver, timeoutMs: number, pace: Pace,
+  secrets: EngineOptions['secrets'], report: StepReport,
 ): Promise<LaunchApplied | void> {
+  // A wait that compares reads over time keeps the whole interval; a check of a condition takes the pace's gap (#1505 E).
+  const pollIntervalMs = pace.cap
+  const clock = pace.clock
   switch (step.type) {
     case 'clearState': {
       // `parseFlow` rejects the bare form without a flow-level appId, but `runFlow` is exported and does not
@@ -1284,8 +1318,8 @@ async function executeStep(
     }
     case 'tapOn': {
       const [x, y] = step.inElement
-        ? await touchInside(driver, step.selector, step.inElement, timeoutMs, pollIntervalMs, report, ignoresNumbers(step.expect))
-        : await touchPoint(driver, step.selector, timeoutMs, pollIntervalMs, report, ignoresNumbers(step.expect))
+        ? await touchInside(driver, step.selector, step.inElement, timeoutMs, pace, report, ignoresNumbers(step.expect))
+        : await touchPoint(driver, step.selector, timeoutMs, pace, report, ignoresNumbers(step.expect))
       return driver.tap(x, y)
     }
     case 'tapPoint': report.reach = 'delivered'; return driver.tap(step.at[0], step.at[1])
@@ -1327,14 +1361,14 @@ async function executeStep(
       return driver.swipe(g.from, g.to, 300)
     }
     case 'openUrl': return driver.openUrl(step.url)
-    case 'assertVisible': return waitVisible(driver, step.selector, timeoutMs, pollIntervalMs)
-    case 'assertNotVisible': return waitNotVisible(driver, step.selector, timeoutMs, pollIntervalMs)
-    case 'assertField': return waitField(driver, step, timeoutMs, pollIntervalMs, clock)
+    case 'assertVisible': return waitVisible(driver, step.selector, timeoutMs, pace)
+    case 'assertNotVisible': return waitNotVisible(driver, step.selector, timeoutMs, pace)
+    case 'assertField': return waitField(driver, step, timeoutMs, pace)
     case 'pressButton': return driver.pressButton(step.name)
     case 'longPressOn': {
       const [x, y] = step.inElement
-        ? await touchInside(driver, step.selector, step.inElement, timeoutMs, pollIntervalMs, report, ignoresNumbers(step.expect))
-        : await touchPoint(driver, step.selector, timeoutMs, pollIntervalMs, report, ignoresNumbers(step.expect))
+        ? await touchInside(driver, step.selector, step.inElement, timeoutMs, pace, report, ignoresNumbers(step.expect))
+        : await touchPoint(driver, step.selector, timeoutMs, pace, report, ignoresNumbers(step.expect))
       return driver.longPress(x, y, step.durationMs)
     }
     case 'longPressPoint': report.reach = 'delivered'; return driver.longPress(step.at[0], step.at[1], step.durationMs)
@@ -1344,7 +1378,7 @@ async function executeStep(
         center = step.on
         report.reach = 'delivered'
       } else {
-        center = await touchPoint(driver, step.on, timeoutMs, pollIntervalMs, report)
+        center = await touchPoint(driver, step.on, timeoutMs, pace, report)
       }
       const path = pinchFingers(center, step.scale)
       if (!path) throw new StepFailure(`the pinch center [${center.join(', ')}] is too close to the edge of the screen to fit two fingers changing their spacing ×${step.scale} — pinch on a point further in`)
@@ -1385,9 +1419,9 @@ const NO_FIELD: Record<string, string> = {
  * reads) is the environment's failure; a field that never held the value is the product's, naming what it held last.
  */
 async function waitField(
-  driver: FlowDriver, step: Extract<Step, { type: 'assertField' }>, timeoutMs: number, pollIntervalMs: number,
-  clock: EngineClock,
+  driver: FlowDriver, step: Extract<Step, { type: 'assertField' }>, timeoutMs: number, pace: Pace,
 ): Promise<void> {
+  const clock = pace.clock
   const ask = driver.readField?.bind(driver)
   const unreadable = 'so assertField cannot be checked'
   if (!ask) throw new EnvironmentStepError(`this host cannot read the focused field, ${unreadable}`)
@@ -1435,7 +1469,7 @@ async function waitField(
       if (!answered) throw new EnvironmentStepError(withLastError(`the focused field could not be read ${within}`, lastError))
       throw new StepFailure(`the focused field did not hold ${expected} ${within}: ${last}`)
     }
-    await clock.sleep(Math.min(pollIntervalMs, deadline - now))
+    await clock.sleep(Math.min(pace.gap, deadline - now))
   }
 }
 
@@ -1581,6 +1615,8 @@ export function firstPointStep(flow: Pick<Flow, 'steps'>): number {
 export async function runFlow(flow: Flow, driver: FlowDriver, options: EngineOptions = {}): Promise<FlowResult> {
   const timeoutMs = normalizeTimeoutMs(options.defaultTimeoutMs ?? DEFAULT_TIMEOUT_MS, 'default timeout')
   const pollIntervalMs = options.pollIntervalMs ?? DEFAULT_POLL_INTERVAL_MS
+  const pace = new Pace(pollIntervalMs, options.clock ?? REAL_CLOCK)
+  const paced = pace.watch(driver)
   const missing = missingSecret(flow, options.secrets)
   if (missing) return refusedFlow(flow, missing.index, missingSecretMessage(missing.name), { beforeRun: true })
   if (options.platform !== undefined) {
@@ -1626,23 +1662,24 @@ export async function runFlow(flow: Flow, driver: FlowDriver, options: EngineOpt
     try {
       // A point names no element to wait for, so it waits for the screen to stop moving (a piece springing back from a
       // missed drop was still travelling home when the next swipe grabbed at it; Verify, Android 16).
-      const still = touchesAPoint(step) ? await waitForStill(driver, pollIntervalMs, options.clock) : undefined
+      const still = touchesAPoint(step) ? await waitForStill(paced, pollIntervalMs, options.clock) : undefined
       // A point is touched without reading the screen, so its effect needs a read of its own first: the still one. When the
       // touch is only observed, a read that fails leaves it unwatched, as `waitForStill` lets it. A step with its own `expect`
       // fails without the screen before: as the read's error when it throws, and as the environment's when it only timed
       // out on transient errors (#1500).
       if (watch && (step.type === 'tapPoint' || step.type === 'longPressPoint')) {
-        report.screen = still ?? (expect ? await readScreen(driver, timeoutMs) : await readScreen(driver, timeoutMs).catch(() => undefined))
+        report.screen = still ?? (expect ? await readScreen(paced, timeoutMs) : await readScreen(paced, timeoutMs).catch(() => undefined))
         // Without the screen before, a check the screen already met would pass for the touch's doing (#1500): refused
         // before the touch, since one that cannot be judged has no reason to reach the device.
         if (expect && !report.screen) {
           throw new EnvironmentStepError(`the screen before this touch could not be read within ${timeoutMs / 1000}s, so what it does could not be told from what was there already: it was not sent`)
         }
       }
-      const applied = await executeStep(step, flow, driver, timeoutMs, pollIntervalMs, options.secrets, report, options.clock)
-      if (expect) await confirmEffect(driver, expect, report, timeoutMs, pollIntervalMs)
+      const applied = await executeStep(step, flow, paced, timeoutMs, pace, options.secrets, report)
+      if (!CHECK_STEPS.has(step.type)) pace.acted()
+      if (expect) await confirmEffect(paced, expect, report, timeoutMs, pace)
       if (watch && options.observeEffects) {
-        report.observed = await observeTouch(driver, report.screen, timeoutMs, pollIntervalMs, effects, {
+        report.observed = await observeTouch(paced, report.screen, timeoutMs, pollIntervalMs, effects, {
           hidden: Object.values(options.secrets ?? {}),
           ...(report.touched ? { touched: report.touched } : {}),
         }, options.clock)
