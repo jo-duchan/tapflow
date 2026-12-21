@@ -950,7 +950,12 @@ export class IOSAgent implements DeviceAgent, NetworkControlCapability, Posturab
       this.bumpBootSeq(state, 'shut-down')
       this.cleanupDeviceState(state)
       this.deviceStates.delete(sessionId)
-      if (![...this.deviceStates.values()].some((s) => s.deviceId === state.deviceId)) this.stopGuest(state.deviceId)
+      // What its boot or arm wanted of app accessibility goes with the last session on the device, booted or still
+      // booting: left, a runner's end would keep writing it on for nobody (CodeRabbit, #1520). The marker stays.
+      if (![...this.deviceStates.values()].some((s) => s.deviceId === state.deviceId)) {
+        this.stopGuest(state.deviceId)
+        this.appAccessibility.forget(state.deviceId)
+      }
     }
     this.initDeviceStates(added.filter(({ sessionId }) => !this.deviceStates.has(sessionId)))
   }
@@ -1004,6 +1009,8 @@ export class IOSAgent implements DeviceAgent, NetworkControlCapability, Posturab
     for (const state of this.deviceStates.values()) {
       this.bumpBootSeq(state, 'relay-lost')
       this.cleanupDeviceState(state)
+      // Every session goes: what their boots and arms wanted of app accessibility goes with them (CodeRabbit, #1520).
+      this.appAccessibility.forget(state.deviceId)
     }
     this.deviceStates.clear()
     // Nobody reads the app's touch reports once this agent is gone: off, and what is on disk removed.
@@ -1039,6 +1046,7 @@ export class IOSAgent implements DeviceAgent, NetworkControlCapability, Posturab
       // and so Android, whose boot path calls its own cleanup mid-boot, can hold the same shape.
       this.bumpBootSeq(state, 'relay-lost')
       this.cleanupDeviceState(state)
+      this.appAccessibility.forget(state.deviceId)
     }
     this.deviceStates.clear()
     this.ws = null
@@ -1103,11 +1111,6 @@ export class IOSAgent implements DeviceAgent, NetworkControlCapability, Posturab
     this.stopAppLogWatcher(state)
     // Nobody records this device's touches once its session is gone: reports off, and what is on disk removed.
     if (this.endTouchWatch(state.deviceId)) void this.appObserver.stopTouches(state.deviceId).catch(() => {})
-    // What its boot or arm wanted of app accessibility goes with the session, unless another live one holds the device:
-    // left, a runner's end would keep writing it on for nobody (CodeRabbit, #1520). The marker stays for the restore.
-    if (![...this.deviceStates.values()].some((s) => s !== state && s.deviceId === state.deviceId && s.booted)) {
-      this.appAccessibility.forget(state.deviceId)
-    }
     // Drop this device out of the filter rule. The rule lives on the host and is keyed only by udid,
     // so a simulator that goes away while offline would otherwise keep its udid named there for the
     // rest of the Mac's uptime — and the next boot of that same device would come up offline with

@@ -1179,6 +1179,24 @@ describe('IOSAgent', () => {
       browser.close()
     })
 
+    // CodeRabbit on #1520: a session the relay removes takes the device's wants only when it was the last one on it, booted
+    // or still booting (whose `booted` is not yet set).
+    it('keeps what is wanted of a device while another session is on it, booted or not', async () => {
+      const { agent, browser, internals } = await bootedAgent(mockSimctl(true), false)
+      const ax = (internals as unknown as { appAccessibility: { reasons: Map<string, unknown>; want: (u: string, r: string, on: boolean) => Promise<void> } }).appAccessibility
+      const enable = vi.spyOn(AppAccessibility.prototype, 'enable').mockResolvedValue()
+      await ax.want('dev-1', 'boot', true)
+      const apply = (internals as unknown as { applyDevices: (a: unknown[], r: unknown[]) => void }).applyDevices.bind(internals)
+      apply([{ deviceId: 'dev-1', sessionId: 's-2' }], [])
+      apply([], [{ deviceId: 'dev-1', sessionId: agent.sessionId! }])
+      expect(ax.reasons.has('dev-1')).toBe(true)
+      apply([], [{ deviceId: 'dev-1', sessionId: 's-2' }])
+      expect(ax.reasons.has('dev-1')).toBe(false)
+      enable.mockRestore()
+      agent.disconnect()
+      browser.close()
+    })
+
     it('launches anyway once the wait for app accessibility runs out', async () => {
       const simctl = mockSimctl(true)
       const { agent, browser, sent } = await bootedAgent(simctl, false, { launchAccessibilityWaitMs: 20 })
