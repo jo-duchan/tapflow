@@ -10,7 +10,7 @@ import {
   recordedTarget, recordedSelector, scrollDirectionOf, replayStep, noResponseTaps, leaveOut, retryCandidates, dropRetried, madeMidTransition,
   withoutSecretNames,
   type MatchContext, type RawStep, type CapturedStep,
-  namedByReport,
+  reportedTap,
 } from '../capture/index.js'
 import type { Step } from '../schema.js'
 import type { TouchLanding, TouchObservation } from '@tapflowio/protocol'
@@ -1199,8 +1199,39 @@ describe('matchStep', () => {
       const cell = el({ role: 'cell', label: 'Settings', identifier: 'row.settings', frame })
       const button = el({ role: 'button', label: 'Settings', frame })
       const touched = { point: { x: 0.5, y: 0.34 }, moving: false, element: { identifier: 'row.settings', traits: 1 } }
-      expect(namedByReport([cell, button], [0.5, 0.34], touched)).toBe(cell)
-      expect(namedByReport([button, cell], [0.5, 0.34], touched)).toBe(cell)
+      expect(reportedTap([cell, button], [0.5, 0.34], touched)).toEqual({ element: cell })
+      expect(reportedTap([button, cell], [0.5, 0.34], touched)).toEqual({ element: cell })
+    })
+
+    // #1525: how Match replays a tap the app reported. The real Toggle frames (iOS 26.5, 402×874 pt), the row 28 pt tall.
+    describe('reportedTap', () => {
+      const H = 28 / 874
+      const rowAt = (id: string, y: number) => [
+        el({ role: 'switch', label: id, identifier: id, frame: { x: 20 / 402, y, width: 362 / 402, height: H } }),
+        el({ role: 'switch', label: '', frame: { x: 321 / 402, y, width: 63 / 402, height: H } }),
+      ]
+      const y0 = 208 / 874
+      const onRow = (id: string) => ({ point: { x: 0.87, y: y0 + H / 2 }, moving: false, element: { identifier: id, label: id, traits: 1, frame: { x: 20 / 402, y: y0, width: 362 / 402, height: H } } })
+
+      it('taps the row with at when the touch went down on its switch', () => {
+        const tree = rowAt('form.notify', y0)
+        expect(reportedTap(tree, [0.87, y0 + H / 2], onRow('form.notify'))).toEqual({ element: tree[0], inElement: { role: 'switch' } })
+      })
+
+      it('places the touch where it lay in the row, after a fling left the list two rows over', () => {
+        const c = rowAt('row.c', y0 - 2 * H)
+        const e = rowAt('row.e', y0)
+        expect(reportedTap([...c, ...e], [0.87, y0 + H / 2], onRow('row.c'))).toEqual({ element: c[0], inElement: { role: 'switch' } })
+      })
+
+      it('replays at the point when the switch gave way and cannot be named in the row', () => {
+        const tree = [...rowAt('form.notify', y0), el({ role: 'button', label: 'Info', identifier: 'info', frame: { x: 30 / 402, y: y0, width: 20 / 402, height: H } })]
+        expect(reportedTap(tree, [0.87, y0 + H / 2], onRow('form.notify'))).toBe('point')
+      })
+
+      it('is null when the tree does not hold the reported element', () => {
+        expect(reportedTap(rowAt('row.c', y0), [0.87, y0 + H / 2], onRow('row.z'))).toBeNull()
+      })
     })
 
     it('names a reported cell, not a caption that runs past it, when the touch went down on the caption', () => {

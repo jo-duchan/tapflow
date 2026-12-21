@@ -487,16 +487,24 @@ function matchAction(raw: RawStep, ctx: MatchContext): CapturedStep {
 }
 
 /**
- * The element a touch report names, unless the touch went down on a smaller control inside it (`givesWay`): a report
- * names the nearest button around the touch, and a SwiftUI Toggle's row, whose centre does nothing, holds the switch
- * that acts (`touchedElement` names that one, with `at`). For a host that replays a reported tap on its element (the
- * dashboard's Match), so it does not replay the row's centre.
+ * How a host replays a tap the app reported (the dashboard's Match, #1525): on the reported element, with `at` when the
+ * touch went down on a control inside it that gives way (a Toggle's switch, `insideNamed` naming it as `matchStep`
+ * does); `'point'` when it gave way and cannot be named so; `null` when the tree has no such element. The touch is
+ * placed where it lay in the element when it was recorded, not at the recorded screen point: a fling the replay sent
+ * leaves the list at another offset, and the point then lies on another row, whose switch does not sit in this one.
  */
-export function namedByReport(tree: readonly UIElement[], point: Point, touched: TouchObservation | undefined): UIElement | null {
-  const reported = recordedTarget(tree, touched)
-  if (!reported) return null
-  const hit = hitTest(tree, point)
-  return hit && givesWay(hit, reported) ? null : reported
+export function reportedTap(tree: readonly UIElement[], point: Point, touched: TouchObservation | undefined): { element: UIElement; inElement?: InElement } | 'point' | null {
+  const found = reportedMatch(tree, touched)
+  if (!found) return null
+  const { element, observed } = found
+  const was = observed.frame
+  const placed: Point = was && was.width > 0 && was.height > 0
+    ? [element.frame.x + ((point[0] - was.x) / was.width) * element.frame.width, element.frame.y + ((point[1] - was.y) / was.height) * element.frame.height]
+    : point
+  const hit = hitTest(tree, placed)
+  if (!hit || !givesWay(hit, element)) return { element }
+  const inside = insideNamed(tree as UIElement[], hit)
+  return inside && inside.element === element ? { element, inElement: inside.inElement } : 'point'
 }
 
 /** A reported element gives the touch to `hit`, a control a person aims at that sits in it: not a caption or an icon,
@@ -518,6 +526,11 @@ const aimedInside = (inner: UIElement, outer: UIElement): boolean => holds(outer
  * or one a tap stopped mid-glide in the recording and not in the replay, puts another row under the point.
  */
 export function recordedTarget(tree: readonly UIElement[], touched: TouchObservation | undefined): UIElement | null {
+  return reportedMatch(tree, touched)?.element ?? null
+}
+
+/** `recordedTarget`, with which of the report's elements it was found by: its frame places the touch inside it. */
+function reportedMatch(tree: readonly UIElement[], touched: TouchObservation | undefined): { element: UIElement; observed: ObservedElement } | null {
   if (!touched || touched.surface) return null
   for (const named of [touched.button, touched.element]) {
     if (!named) continue
@@ -525,7 +538,7 @@ export function recordedTarget(tree: readonly UIElement[], touched: TouchObserva
       ? sameLabel(tree.filter((e) => e.identifier === named.identifier), named)
       : named.label && !named.input ? tree.filter((e) => e.label === named.label && e.secure !== true) : []
     const nearest = nearestTo(found, named)
-    if (nearest) return nearest
+    if (nearest) return { element: nearest, observed: named }
   }
   return null
 }
