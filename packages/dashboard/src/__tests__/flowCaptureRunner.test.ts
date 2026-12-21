@@ -1253,6 +1253,8 @@ describe('matchRange with the app\'s touch reports', () => {
       expect(flowsAsSteps()).toEqual([['tapOn']])
       expect(lastTap()).toEqual({ type: 'tapOn', selector: { text: 'form.notify' }, inElement: { role: 'switch' } })
       expect((h.onStep.mock.calls.at(-1) as unknown as [{ step: unknown }])[0].step).toMatchObject({ type: 'tapOn', inElement: { role: 'switch' } })
+      // CodeRabbit on #1528: the point form a name holding a secret falls back to, as `matchStep` keeps it.
+      expect((h.onStep.mock.calls.at(-1) as unknown as [{ unnamed: unknown }])[0].unnamed).toEqual({ type: 'tapPoint', at: [0.87, Math.round((y0 + H / 2) * 1e4) / 1e4] })
     })
 
     it('finds the row where a fling left it, two rows over, and not the row now under the point', async () => {

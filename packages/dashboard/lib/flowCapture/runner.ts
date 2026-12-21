@@ -361,7 +361,7 @@ export const compared = (raw: RawStep): boolean => !raw.dropped && (COMPARED.has
  */
 /** `tap` is the one step that touches it, in the search, the record and a retry alike: a Toggle's carries `at`, and a
  *  copy rebuilt from the selector alone would tap the row's centre, which does nothing (#1525). */
-interface NamedTap { selector: Selector; tap: Step; target: UIElement | null; direction?: ScrollDirection; until: Selector }
+interface NamedTap { selector: Selector; tap: Step; unnamed: Step; target: UIElement | null; direction?: ScrollDirection; until: Selector }
 
 const OPPOSITE: Record<ScrollDirection, ScrollDirection> = { up: 'down', down: 'up', left: 'right', right: 'left' }
 
@@ -379,7 +379,11 @@ function namedTap(raw: RawStep, tree: UIElement[], previous: RawStep | undefined
   // since the row's centre does nothing (E2E 12-21, iOS 26.5); placed where the touch lay in the row, so a fling that
   // left the list elsewhere does not put another row's switch under it (#1525). The point as `matchStep` reads it: an
   // Android report's is portrait.
-  const reported = reportedTap(tree, toScreen(raw.point, raw.space, turns), raw.touched)
+  const at = toScreen(raw.point, raw.space, turns)
+  const reported = reportedTap(tree, at, raw.touched)
+  // The point form `matchStep` keeps on every named tap, for `withoutSecretNames` to fall back to when the name holds a
+  // value typed as a secret (CodeRabbit on #1528).
+  const unnamed: Step = { type: 'tapPoint', at }
   if (reported === 'point') return undefined
   // Off the screen with no `at`, the report's own name is searched for, as before #1525: `selectorFor` counts the whole
   // tree, rows scrolled past included, and an index over it would steer the search and be exported (review of #1525).
@@ -389,12 +393,12 @@ function namedTap(raw: RawStep, tree: UIElement[], previous: RawStep | undefined
     const tap: Step = { type: 'tapOn', selector, ...(reported.inElement ? { inElement: reported.inElement } : {}) }
     // The search for it is by what the export's `scroll { until }` writes (`exactUntil`), so Match and Verify stop alike.
     const until = exactUntil(selector, tree)
-    if (onScreen(reported.element)) return { selector, tap, target: reported.element, until, ...(direction ? { direction } : {}) }
-    return direction ? { selector, tap, target: null, until, direction } : undefined
+    if (onScreen(reported.element)) return { selector, tap, unnamed, target: reported.element, until, ...(direction ? { direction } : {}) }
+    return direction ? { selector, tap, unnamed, target: null, until, direction } : undefined
   }
   // A report's name is exact already where it is a label (`recordedSelector`).
   const selector = recordedSelector(raw.touched)
-  return selector && direction ? { selector, tap: { type: 'tapOn', selector }, target: null, until: selector, direction } : undefined
+  return selector && direction ? { selector, tap: { type: 'tapOn', selector }, unnamed, target: null, until: selector, direction } : undefined
 }
 
 const onScreen = (e: UIElement): boolean => {
@@ -889,7 +893,7 @@ export async function matchRange(
       const { tapped, scrolled } = await runNamed(named)
       if (tapped) {
         // Not reachable marked today (a named tap is not compared), carried for the rule that each step built here is.
-        const step = asTheRecording({ raw, step: named.tap, tree: before!.elements, ...(notCompared ? { notCompared: true as const } : {}) }, asRecorded)
+        const step = asTheRecording({ raw, step: named.tap, unnamed: named.unnamed, tree: before!.elements, ...(notCompared ? { notCompared: true as const } : {}) }, asRecorded)
         matched.push(step)
         // What it did is read against the screen it was tapped on, which a scroll before it has moved from `before`.
         if (!scrolled) watching = { step, index: matched.length - 1, before: before!.elements, touched: named.target! }
