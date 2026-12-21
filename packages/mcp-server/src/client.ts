@@ -1187,38 +1187,6 @@ export class TapflowClient {
     }
   }
 
-  /**
-   * Awaits the agent's terminal-input ack, sent on the gesture's last message.
-   *
-   * Silence used to be reported as **success**: the fallback existed for agents predating the ack
-   * protocol, and it outlived them, so a tap that never reached the device was reported as landed to a
-   * model that then moved on (#457).
-   *
-   * Two things make the fix honest.
-   *
-   * **Silence is answered with "could not confirm", never with "dropped".** `ackInput` awaits a
-   * `simctl list` / `adb` device verify on the first input after a boot or reconnect, on the same Mac
-   * the relay gates at 80% CPU — so an ack past the window can belong to an input that *did* land.
-   * Calling that a drop invites a retry, and a retry of a landed input duplicates it.
-   *
-   * **Whether silence is fatal is decided by what this session has already done**, not by a
-   * negotiated flag. If it has answered an input before, the agent demonstrably acks and later silence
-   * is a real anomaly. If it never has, this is an agent that does not ack at all and the optimistic
-   * path is correct for it. That degrades in the safe direction and needs nothing on the wire — where
-   * a capability flag would have to be advertised, kept in step across both agents, and then live
-   * forever as an inert field once every install has it.
-   *
-   * The residual gap is any session that has never had an answer — usually just its first input, but
-   * **not bounded to one**: an agent whose acks never arrive at all keeps the optimistic path
-   * indefinitely, and #457 is unchanged for it. What the gate buys is that the moment a session answers
-   * once, silence after that is reported. Closing the rest needs something that distinguishes "does not
-   * ack" from "did not ack this time", which per-input acks cannot express on their own.
-   *
-   * That gap is **closed** (#499), and this paragraph recorded it as open for a slice after it was not.
-   * The ack carried no correlator, so this predicate matched any ack for the session and one arriving after
-   * its own input had timed out was consumed by the next input's waiter — which then reported the previous
-   * input's outcome. The predicate below now requires the id, with no fallback for an absent one.
-   */
   /** When this session's last input or app command was answered, on this client's clock (`now`). */
   lastAnsweredAt(sessionId: string): number | undefined {
     return this.answeredAt.get(sessionId)
@@ -1251,6 +1219,38 @@ export class TapflowClient {
     }
   }
 
+  /**
+   * Awaits the agent's terminal-input ack, sent on the gesture's last message.
+   *
+   * Silence used to be reported as **success**: the fallback existed for agents predating the ack
+   * protocol, and it outlived them, so a tap that never reached the device was reported as landed to a
+   * model that then moved on (#457).
+   *
+   * Two things make the fix honest.
+   *
+   * **Silence is answered with "could not confirm", never with "dropped".** `ackInput` awaits a
+   * `simctl list` / `adb` device verify on the first input after a boot or reconnect, on the same Mac
+   * the relay gates at 80% CPU — so an ack past the window can belong to an input that *did* land.
+   * Calling that a drop invites a retry, and a retry of a landed input duplicates it.
+   *
+   * **Whether silence is fatal is decided by what this session has already done**, not by a
+   * negotiated flag. If it has answered an input before, the agent demonstrably acks and later silence
+   * is a real anomaly. If it never has, this is an agent that does not ack at all and the optimistic
+   * path is correct for it. That degrades in the safe direction and needs nothing on the wire — where
+   * a capability flag would have to be advertised, kept in step across both agents, and then live
+   * forever as an inert field once every install has it.
+   *
+   * The residual gap is any session that has never had an answer — usually just its first input, but
+   * **not bounded to one**: an agent whose acks never arrive at all keeps the optimistic path
+   * indefinitely, and #457 is unchanged for it. What the gate buys is that the moment a session answers
+   * once, silence after that is reported. Closing the rest needs something that distinguishes "does not
+   * ack" from "did not ack this time", which per-input acks cannot express on their own.
+   *
+   * That gap is **closed** (#499), and this paragraph recorded it as open for a slice after it was not.
+   * The ack carried no correlator, so this predicate matched any ack for the session and one arriving after
+   * its own input had timed out was consumed by the next input's waiter — which then reported the previous
+   * input's outcome. The predicate below now requires the id, with no fallback for an absent one.
+   */
   private async awaitInputAck(sessionId: string, requestId: string, extraMs = 0): Promise<void> {
     const strict = this.ackedSessions.has(sessionId)
     let msg: RelayMsg

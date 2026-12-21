@@ -31,6 +31,17 @@ function screenOf(tree: UIElement[]): string {
 }
 
 /**
+ * The last action a run sent the device, carried to the next run on the same session (#1524): when it returned, the
+ * screen read before it (absent when no read preceded it, or the input came from outside a flow run, such as an MCP
+ * point tap), and when a read last saw the screen move.
+ */
+export interface LastAction {
+  at: number
+  screen?: UIElement[]
+  movedAt?: number
+}
+
+/**
  * How long a run waits before it checks a condition again: twice the last read of the screen that succeeded, between
  * `CHECK_FLOOR_MS` and the run's `pollIntervalMs`, which stays the most it waits (#1505 E). A fixed 500 ms was sized
  * for reads of 0.2–0.7 s (iOS's XCUITest runner) and ~2.5 s (Android's one-shot dump); read from inside the app in
@@ -45,16 +56,6 @@ function screenOf(tree: UIElement[]): string {
  * after a scroll's gesture) keeps `cap`: there the time between the reads is the evidence, and at 100 ms the end of a
  * fling reads as still.
  */
-/**
- * The last action a run sent the device, carried to the next run on the same session (#1524): when it returned, the
- * screen read before it (absent when none was, or another client sent it), and when a read last saw the screen move.
- */
-export interface LastAction {
-  at: number
-  screen?: UIElement[]
-  movedAt?: number
-}
-
 export class Pace {
   private lastReadMs: number | undefined
   private lastPositions: string | undefined

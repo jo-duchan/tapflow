@@ -138,11 +138,20 @@ describe('TapflowClient', () => {
       expect(timed.lastAction('sess-1')).toEqual({ at: 3_000 })
     }, 15_000)
 
-    it('is when an app command was answered', async () => {
-      echoReply(relay, 'app:launch', { type: 'app:launch-done' })
+    it('is when an app command, typed text or an opened URL was answered', async () => {
+      echoReply(relay, 'app:launch', { type: 'app:launch-done', sessionId: 'sess-1' })
       clock = 3_000
       await timed.launchApp('sess-1', 7)
       expect(timed.lastAnsweredAt('sess-1')).toBe(3_000)
+      // Typed text and a submit tapped straight after is the commonest quick pair (review of #1524).
+      echoReply(relay, 'input:type', { type: 'input:type-done', sessionId: 'sess-1' })
+      clock = 4_000
+      await timed.typeText('sess-1', 'hello')
+      expect(timed.lastAnsweredAt('sess-1')).toBe(4_000)
+      echoReply(relay, 'open-url', { type: 'open-url:done', sessionId: 'sess-1' })
+      clock = 5_000
+      await timed.openUrl('sess-1', 'app://x')
+      expect(timed.lastAnsweredAt('sess-1')).toBe(5_000)
     })
 
     it('is the last run\'s, screen and all, unless an input was answered after it, and keeps the move it saw', () => {
