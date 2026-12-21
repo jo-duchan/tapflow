@@ -1,0 +1,262 @@
+import { describe, it, expect, vi } from 'vitest'
+import type { UIElement } from '@tapflowio/agent-core'
+import type { ReachResult } from '@tapflowio/protocol'
+import { runFlow, type FlowDriver } from '../engine.js'
+import { Pace } from '../pace.js'
+import { parseFlow } from '../schema.js'
+import { TransientQueryError } from '../errors.js'
+import type { FieldRead } from '../uiTreeRead.js'
+
+// #1505 E: a condition is checked again after twice the last read that succeeded, between 100 ms and `pollIntervalMs`;
+// a wait whose evidence is the time between two reads keeps the whole interval.
+
+const flowOf = (yaml: string) => parseFlow(yaml, 'test.yaml')
+const el = (over: Partial<UIElement>): UIElement => ({
+  role: 'button', label: '', frame: { x: 0.25, y: 0.5, width: 0.5, height: 0.1 }, enabled: true, ...over,
+})
+const save = el({ label: 'Save' })
+
+/** A clock that moves only when the engine sleeps or a read takes time, and records each sleep. */
+function clockOf() {
+  let now = 0
+  const sleeps: number[] = []
+  return { sleeps, clock: { now: () => now, sleep: async (ms: number) => { sleeps.push(ms); now += ms } }, advance: (ms: number) => { now += ms } }
+}
+
+/** A device whose reads each take `readMs` on that clock; the `n`th read answers `reads[n]`, the last one repeating. */
+function deviceOf(c: ReturnType<typeof clockOf>, readMs: number, reads: Array<UIElement[] | Error>): FlowDriver {
+  let i = 0
+  const nop = vi.fn(async () => {})
+  return {
+    queryUITree: vi.fn(async () => {
+      c.advance(readMs)
+      const r = reads[Math.min(i++, reads.length - 1)]!
+      if (r instanceof Error) throw r
+      return r
+    }),
+    tap: nop, swipe: nop, inputText: nop, pressKey: nop, openUrl: nop, launchApp: vi.fn(async () => undefined), clearState: nop,
+    screenshot: vi.fn(async () => new Uint8Array()), pressButton: nop, longPress: nop, pinch: nop, setOrientation: nop, setPosture: nop,
+  }
+}
+
+describe('Pace', () => {
+  const at = (readMs: number | 'failed' | undefined, cap = 500) => {
+    const c = clockOf()
+    const pace = new Pace(cap, c.clock)
+    if (readMs === undefined) return pace.gap
+    const driver = pace.watch(deviceOf(c, readMs === 'failed' ? 5 : readMs, [readMs === 'failed' ? new TransientQueryError('502') : []]))
+    return driver.queryUITree().then(() => pace.gap, () => pace.gap)
+  }
+
+  it('waits the whole interval before any read has been timed', () => {
+    expect(at(undefined)).toBe(500)
+  })
+
+  it('waits twice the last read, never under 100 ms and never over the interval', async () => {
+    expect(await at(60)).toBe(120)
+    expect(await at(20)).toBe(100)
+    expect(await at(300)).toBe(500)
+  })
+
+  // The 26 tests that pass `pollIntervalMs: 1` keep it: the interval is the most a check waits, not the least.
+  it('never waits longer than an interval the caller set under the floor', async () => {
+    expect(await at(60, 20)).toBe(20)
+  })
+
+  // A transient error can come back in milliseconds (a relay's 502 while the agent reconnects): timed by it, a check would
+  // ask ten times a second.
+  it('goes back to the interval after a read that failed', async () => {
+    expect(await at('failed')).toBe(500)
+  })
+
+  it('passes every other member through to the device', async () => {
+    const c = clockOf()
+    const driver = deviceOf(c, 0, [[]])
+    await new Pace(500, c.clock).watch(driver).tap(0.5, 0.5)
+    expect(driver.tap).toHaveBeenCalledWith(0.5, 0.5)
+  })
+})
+
+describe('a run checks conditions at the pace of its reads', () => {
+  it('asks again for an element after twice a fast read, on the injected clock', async () => {
+    const c = clockOf()
+    const result = await runFlow(flowOf('steps:\n  - assertVisible: "Save"\n'), deviceOf(c, 60, [[], [], [save]]), { clock: c.clock })
+    expect(result.status).toBe('passed')
+    // The first gap is the first read's: 2 × 60 ms.
+    expect(c.sleeps).toEqual([120, 120])
+  })
+
+  it('waits the interval for a slow device, as before', async () => {
+    const c = clockOf()
+    const result = await runFlow(flowOf('steps:\n  - assertNotVisible: "Save"\n'), deviceOf(c, 400, [[save], [save], []]), { clock: c.clock })
+    expect(result.status).toBe('passed')
+    expect(c.sleeps).toEqual([500, 500])
+  })
+
+  it('waits the interval after a read that failed, and the read\'s pace again after one that answered', async () => {
+    const c = clockOf()
+    const reads = [[], new TransientQueryError('502'), [], [save]]
+    const result = await runFlow(flowOf('steps:\n  - assertVisible: "Save"\n'), deviceOf(c, 60, reads), { clock: c.clock })
+    expect(result.status).toBe('passed')
+    expect(c.sleeps).toEqual([120, 500, 120])
+  })
+
+  it('asks a touch\'s effect again at the pace of its reads', async () => {
+    const c = clockOf()
+    const saved = el({ role: 'text', label: 'Saved', frame: { x: 0.1, y: 0.1, width: 0.3, height: 0.05 } })
+    const flow = flowOf('steps:\n  - tapOn: "Save"\n    expect:\n      appear: [{ text: "Saved" }]\n')
+    const result = await runFlow(flow, deviceOf(c, 60, [[save], [save], [save, saved]]), { clock: c.clock })
+    expect(result.status).toBe('passed')
+    expect(c.sleeps).toEqual([120])
+  })
+
+  // The second reach is held against the first, and two points that agree prove the element held still only over the
+  // time between them: 120 ms would read the end of a fling as still.
+  it('keeps the whole interval between two reaches that must agree, and asks a covered element again at the read\'s pace', async () => {
+    const c = clockOf()
+    const answers: ReachResult[] = [
+      { state: 'occluded', by: 'Banner' },
+      { state: 'reachable', point: [0.6, 0.55], atCentre: false, frame: save.frame },
+      { state: 'reachable', point: [0.6, 0.55], atCentre: false, frame: save.frame },
+    ]
+    let i = 0
+    const driver: FlowDriver = { ...deviceOf(c, 60, [[save]]), reach: vi.fn(async () => [answers[Math.min(i++, answers.length - 1)]!]) }
+    const result = await runFlow(flowOf('steps:\n  - tapOn: "Save"\n'), driver, { clock: c.clock })
+    expect(result.steps[0]).toMatchObject({ status: 'passed', reach: 'verified' })
+    expect(c.sleeps).toEqual([120, 500])
+  })
+
+  // A field read can fail in milliseconds (a relay's 502): polling at the tree's pace after one would hammer the device.
+  it('waits the whole interval after a field read that failed or answered that it failed, and the tree\'s pace after one that read', async () => {
+    const c = clockOf()
+    const reads: Array<FieldRead | Error> = [
+      new TransientQueryError('502'), { field: null, reason: 'failed' },
+      { field: { identifier: 'email', placeholder: 'Email', secure: false, value: 'a' } },
+      { field: { identifier: 'email', placeholder: 'Email', secure: false, value: 'ab' } },
+    ]
+    let i = 0
+    const driver: FlowDriver = {
+      ...deviceOf(c, 60, [[save]]),
+      readField: vi.fn(async () => { const r = reads[Math.min(i++, reads.length - 1)]!; if (r instanceof Error) throw r; return r }),
+    }
+    const result = await runFlow(flowOf('steps:\n  - assertVisible: "Save"\n  - assertField: "ab"\n'), driver, { clock: c.clock })
+    expect(result.status).toBe('passed')
+    expect(c.sleeps).toEqual([500, 500, 120])
+  })
+})
+
+// #1505: iOS drops a touch while a pushed screen slides in, and its tree already shows the final frames, so a touch on a
+// screen that changed waits out `TRANSITION_MS` from the change.
+describe('a touch waits out a screen that may still be sliding in', () => {
+  const at = (label: string, y: number, role: UIElement['role'] = 'button') =>
+    el({ role, label, frame: { x: 0.1, y, width: 0.8, height: 0.05 } })
+
+  /** Reads take no time; each tap is stamped with the clock. Read `n` answers `reads[n]`, the last repeating. */
+  function device(c: ReturnType<typeof clockOf>, reads: Array<UIElement[] | ((signal?: AbortSignal) => Promise<UIElement[]>)>) {
+    const taps: Array<[number, number, number]> = []
+    let i = 0
+    const driver: FlowDriver = {
+      ...deviceOf(c, 0, [[]]),
+      queryUITree: vi.fn(async (signal?: AbortSignal) => {
+        const r = reads[Math.min(i++, reads.length - 1)]!
+        return typeof r === 'function' ? r(signal) : r
+      }),
+      tap: vi.fn(async (x: number, y: number) => { taps.push([c.clock.now(), x, y]) }),
+    }
+    return { driver, taps }
+  }
+
+  it('waits after a touch that brought a new screen, and touches the element as it is found again', async () => {
+    const c = clockOf()
+    const before = [at('Display Settings', 0.2)]
+    const after = [at('Match System', 0.3, 'switch')]
+    const { driver, taps } = device(c, [before, after, [at('Match System', 0.4, 'switch')]])
+    const result = await runFlow(flowOf('steps:\n  - tapOn: "Display Settings"\n  - tapOn: "Match System"\n'), driver, { clock: c.clock })
+    expect(result.status).toBe('passed')
+    expect(c.sleeps).toEqual([600])
+    // Found again after the wait: where the screen shows it now.
+    expect(taps[1]).toEqual([600, 0.5, 0.425])
+  })
+
+  it('does not wait when the screen is the one the last action left', async () => {
+    const c = clockOf()
+    const screen = [at('Bold', 0.2), at('Italic', 0.3)]
+    const { driver } = device(c, [screen])
+    const result = await runFlow(flowOf('steps:\n  - tapOn: "Bold"\n  - tapOn: "Italic"\n'), driver, { clock: c.clock })
+    expect(result.status).toBe('passed')
+    expect(c.sleeps).toEqual([])
+  })
+
+  // A wizard's "Next" stays where it was while the page behind it is pushed: judged by the element alone, it would be
+  // touched at once and dropped. The screen as a whole changed, labels included.
+  it('waits when only what the screen says changed, and an assert in between does not count as the action', async () => {
+    const c = clockOf()
+    const page = (title: string) => [at(title, 0.1, 'text'), at('Next', 0.9)]
+    const { driver } = device(c, [page('One'), page('Two')])
+    const flow = flowOf('steps:\n  - tapOn: "Next"\n  - assertVisible: "Two"\n  - tapOn: "Next"\n')
+    const result = await runFlow(flow, driver, { clock: c.clock })
+    expect(result.status).toBe('passed')
+    expect(c.sleeps).toEqual([600])
+  })
+
+  // A push that starts after the action (a sign-in's answer): the window runs from when a read first saw things move.
+  it('waits out a change seen after the action, not only the action', async () => {
+    const c = clockOf()
+    const still = [at('Log in', 0.2), at('Profile', 0.5)]
+    const moved = [at('Log in', 0.2), at('Profile', 0.6), at('Welcome', 0.1, 'text')]
+    const { driver } = device(c, [still, still, still, moved])
+    const flow = flowOf('steps:\n  - tapOn: "Log in"\n  - assertVisible: "Welcome"\n  - tapOn: "Profile"\n')
+    const result = await runFlow(flow, driver, { pollIntervalMs: 100, clock: c.clock })
+    expect(result.status).toBe('passed')
+    // Two re-checks 100 ms apart, then the window from the read before the one that saw the change (at 100 ms).
+    expect(c.sleeps).toEqual([100, 100, 500])
+  })
+
+  // A back press reads nothing, so the last tree is the list read before the push it undoes: held against that, the
+  // list sliding back in would look unchanged and be touched mid-pop.
+  it('waits after a step that read nothing, whose screen before it is unknown', async () => {
+    const c = clockOf()
+    const list = [at('Item', 0.2), at('Other', 0.3)]
+    const { driver } = device(c, [list])
+    const flow = flowOf('steps:\n  - tapOn: "Item"\n  - pressButton: back\n  - tapOn: "Other"\n')
+    const result = await runFlow(flow, driver, { clock: c.clock, platform: 'android' })
+    expect(result.status).toBe('passed')
+    expect(c.sleeps).toEqual([600])
+  })
+
+  // `at` keeps its own deadline across rounds: the window comes off it as off the selector's, or a cover on the first
+  // round would end the step before a second.
+  it('moves `at`\'s wait back by the window', async () => {
+    const c = clockOf()
+    const row = el({ role: 'cell', label: 'Row', frame: { x: 0.1, y: 0.5, width: 0.8, height: 0.05 } })
+    const toggle = el({ role: 'switch', frame: { x: 0.8, y: 0.505, width: 0.08, height: 0.04 } })
+    const banner = el({ role: 'button', label: 'Banner', frame: { x: 0.7, y: 0.52, width: 0.3, height: 0.02 } })
+    const { driver } = device(c, [[at('Next', 0.9)], [row, toggle, banner], [row, toggle, banner], [row, toggle]])
+    const flow = flowOf('steps:\n  - tapOn: "Next"\n  - tapOn: { text: "Row", at: { role: switch }, timeout: 0.5 }\n')
+    const result = await runFlow(flow, driver, { clock: c.clock })
+    expect(result.status).toBe('passed')
+  })
+
+  it('does not wait in a run with no action before the touch', async () => {
+    const c = clockOf()
+    const { driver } = device(c, [[save]])
+    const result = await runFlow(flowOf('steps:\n  - tapOn: "Save"\n'), driver, { clock: c.clock })
+    expect(result.status).toBe('passed')
+    expect(c.sleeps).toEqual([])
+  })
+
+  // The window is not the selector's to spend: a short timeout would leave the read after it a millisecond.
+  it('moves the selector\'s wait back by the window', async () => {
+    const c = clockOf()
+    // A read that takes 5 ms of real time and fails as transient once its signal has run out, as a cut read does.
+    const slow = (tree: UIElement[]) => async (signal?: AbortSignal) => {
+      await new Promise((r) => setTimeout(r, 5))
+      if (signal?.aborted) throw new TransientQueryError('cut at the deadline')
+      return tree
+    }
+    const { driver } = device(c, [[at('Next', 0.9)], slow([at('OK', 0.5)])])
+    const flow = flowOf('steps:\n  - tapOn: "Next"\n  - tapOn: { text: "OK", timeout: 0.3 }\n')
+    const result = await runFlow(flow, driver, { clock: c.clock })
+    expect(result.status).toBe('passed')
+  })
+})
