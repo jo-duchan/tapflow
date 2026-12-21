@@ -152,6 +152,14 @@ export class XCUITreeReader {
   private readonly inFlight = new Map<string, number>()
   private readonly idle = new Map<string, ReturnType<typeof setTimeout>>()
 
+  /**
+   * Told when a runner is let go while its device stays up (idle, a fault, a recycle) — not for a device being shut down
+   * or erased, nor at the agent's stop. The test session's end writes app accessibility off on the device whatever it
+   * was (measured, iOS 26.5: 0.35–0.4 s after any end, the in-simulator runner killed alone included), which the agent
+   * puts back where it wants it on (`AppAccessibility.afterRunner`).
+   */
+  onRunnerEnded?: (udid: string) => void
+
   constructor(private readonly native: RunnerNative = defaultNative, private readonly idleMs = RUNNER_IDLE_MS) {}
 
   private begin(udid: string): void {
@@ -170,7 +178,7 @@ export class XCUITreeReader {
     clearTimeout(this.idle.get(udid))
     const timer = setTimeout(() => {
       this.idle.delete(udid)
-      if (!this.kept.has(udid) && !this.inFlight.has(udid)) this.stopIfDevice(udid)
+      if (!this.kept.has(udid) && !this.inFlight.has(udid)) this.stopRunner(udid, true)
     }, this.idleMs)
     timer.unref?.()
     this.idle.set(udid, timer)
@@ -467,7 +475,7 @@ export class XCUITreeReader {
     if (this.runners.get(udid) !== handle) return
     this.runners.delete(udid)
     this.bumpGeneration(udid)
-    this.killHandle(handle)
+    this.killHandle(handle, true)
   }
 
   /**
@@ -499,6 +507,10 @@ export class XCUITreeReader {
 
   // Stop this device's runner, or the launch starting one for it — on device shutdown and before an erase.
   stopIfDevice(udid: string): void {
+    this.stopRunner(udid, false)
+  }
+
+  private stopRunner(udid: string, deviceStaysUp: boolean): void {
     this.bumpGeneration(udid)
     this.kept.delete(udid)
     clearTimeout(this.idle.get(udid))
@@ -506,7 +518,7 @@ export class XCUITreeReader {
     const handle = this.runners.get(udid)
     if (!handle) return
     this.runners.delete(udid)
-    this.killHandle(handle)
+    this.killHandle(handle, deviceStaysUp)
   }
 
   /**
@@ -529,7 +541,7 @@ export class XCUITreeReader {
     const handle = this.runners.get(udid)
     if (handle) {
       this.runners.delete(udid)
-      this.killHandle(handle)
+      this.killHandle(handle, true)
     }
     // The launch it cancelled resolves later; left here, it would be what the next start waits on (design review).
     this.starting.delete(udid)
@@ -537,8 +549,9 @@ export class XCUITreeReader {
     if (!this.kept.has(udid)) this.releaseIfIdle(udid)
   }
 
-  private killHandle(handle: RunnerHandle): void {
+  private killHandle(handle: RunnerHandle, deviceStaysUp = false): void {
     const { proc, udid } = handle
+    if (deviceStaysUp) this.onRunnerEnded?.(udid)
     const pid = proc.pid
     // detached spawn → the child leads its own group; kill the whole group.
     try {

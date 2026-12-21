@@ -636,7 +636,9 @@ observer answers in the runner's own shapes, so `toKeyboardState` and `toFocused
   window, or UIKit's every-touch ones, is not the app acting (`_UIFlexInteraction` reaches Ended on a nav-bar tap).
   **A touch inside a web view lands on a plain `UIView`** under `WKContentView` (iOS 26.5), so the surface check walks
   the superviews; looking at the touched view alone missed every web touch.
-- **App accessibility is on for a person Flow Capture records, or a device an MCP client armed** (`AppAccessibility`, `ApplicationAccessibilityEnabled`).
+- **App accessibility is on for a person Flow Capture records, a device an automation client booted (its in-app UI
+  tree needs it, below), or a device an MCP client armed** (`AppAccessibility`, `ApplicationAccessibilityEnabled`).
+  Each is a reason kept in memory, and each drops only its own: an MCP holder disarming leaves what the boot wanted.
   Without it SwiftUI and React Native build no accessibility nodes, so the observer can name neither a SwiftUI field's
   `.accessibilityIdentifier` nor what a touch hit (measured on iOS 26.5: Food Truck, Sample SwiftUI/UIKit, a React Native
   app — nothing off, every element named on; scroll smoothness the same either way). **It costs the app 13–21 MB**
@@ -712,11 +714,14 @@ rejected ones included — is [contributing/ios-ui-tree-sources.md](../../contri
   the samples' tabs, a scrolled list and the keyboard up with a field focused (Xcode 26.6), and decline the web tab.
 - **The snapshot needs app accessibility**: an app launched with it on answers from about 0.6 s after the launch; one
   launched with it off has no such selector until a runner has read it (seen once on iOS 26.5: declined, the runner
-  read, then answered). The runner turns the setting on while it is up and **writes
-  it off when it stops, whatever it was before** (measured both ways on iOS 26.5, 2026-12-21): so in a flow run, whose
-  boot starts the runner, an app launched after the runner came up is read from inside, and one launched before is read
-  by the runner. The same write turns off what a recorded person's boot turned on, once a runner started for a query
-  goes idle.
+  read, then answered). So an automation client's boot turns it on too. **The runner's test session writes it off
+  whenever the runner ends, whatever it was before**: 0.35–0.4 s after our stop, a `kill -9` of xcodebuild, or of the
+  runner in the simulator alone (measured on iOS 26.5, 2026-12-21); a write back afterwards holds. Nothing in the
+  runner can prevent it, so the agent undoes it where it wants the setting on: `XCUITreeReader.onRunnerEnded` (every
+  end on a device that stays up — never for a shutdown or an erase, which would write into a device going down) runs
+  `AppAccessibility.afterRunner`, which waits 1 s, writes it back, and checks once more 1 s later; and every launch
+  (`app:launch`, `open-url`, `launchApp`, `openUrl`) asks `ensure` first, bounded at 3 s, since a process keeps what it
+  launched with. Measured end to end: off 0.1 s after the idle release, on again 1.7 s after it, and held.
 - **A new Xcode is checked with `scripts/ios-tree-parity.mjs`**, which reads observer, runner, observer on the screen
   in front and prints every element that differs; the fixtures are taken the same way. Not measured yet: landscape, an
   iPad, Food Truck.
