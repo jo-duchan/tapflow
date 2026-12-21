@@ -6,7 +6,7 @@ import { isSecretName, type InElement, type Selector, type Step, type Viewport }
 import { keyboardArea } from '../effect.js'
 import { expectedFor, type ExpectWarning } from './expected.js'
 import { mentionsSecret, secretPieces, selectorHoldsSecret, stepHoldsSecret } from './secrets.js'
-import { AIMED, centre, hitTest, recordedSelector, sitsIn, target, toFlowSteps, flowSteps, type CapturedStep, type FragileReason } from './match.js'
+import { centre, givesWay, hitTest, recordedSelector, target, toFlowSteps, flowSteps, type CapturedStep, type FragileReason } from './match.js'
 import { LONG_PRESS_MS, type Point, type RawStep } from './segment.js'
 import { flowToYaml } from './yaml.js'
 import { agreeEffects, withoutSecretAnchors } from './effects.js'
@@ -193,7 +193,7 @@ export function agentSteps(capture: AgentCapture): AgentStep[] {
           // named by the tree, as Manual's Match names it (`touchedElement`), or its centre would be the tap and do
           // nothing. A caption or an icon inside it is not a control, and the report stands.
           const hit = before && hitTest(before.elements, a.point)
-          const around = !!e && !!hit && hit !== e && AIMED.has(hit.role) && sitsIn(hit, e)
+          const around = !!e && !!hit && givesWay(hit, e)
           if (!before || (e && !around && hitTest(before.elements, centre(e)) === e)) {
             out.push({ ...base, step: said(observed), origin: 'observed' })
             break

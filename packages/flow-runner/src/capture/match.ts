@@ -487,6 +487,28 @@ function matchAction(raw: RawStep, ctx: MatchContext): CapturedStep {
 }
 
 /**
+ * The element a touch report names, unless the touch went down on a smaller control inside it (`givesWay`): a report
+ * names the nearest button around the touch, and a SwiftUI Toggle's row, whose centre does nothing, holds the switch
+ * that acts (`touchedElement` names that one, with `at`). For a host that replays a reported tap on its element (the
+ * dashboard's Match), so it does not replay the row's centre.
+ */
+export function namedByReport(tree: readonly UIElement[], point: Point, touched: TouchObservation | undefined): UIElement | null {
+  const reported = recordedTarget(tree, touched)
+  if (!reported) return null
+  const hit = hitTest(tree, point)
+  return hit && givesWay(hit, reported) ? null : reported
+}
+
+/** A reported element gives the touch to `hit`, a control a person aims at that sits in it: not a caption or an icon,
+ *  which leave the report standing here, and not a copy of it to a thousandth (`sameBox`, as `insideNamed`). */
+export const givesWay = (hit: UIElement, reported: UIElement): boolean =>
+  hit !== reported && AIMED.has(hit.role) && !sameBox(hit, reported) && sitsIn(hit, reported)
+
+/** `inner` is what a touch inside `outer` was for: held by it, as before, or a control a person aims at that sits in it.
+ *  A caption that runs past a reported cell is not, and the cell's name stands (review on the fix). */
+const aimedInside = (inner: UIElement, outer: UIElement): boolean => holds(outer, inner) || (AIMED.has(inner.role) && sitsIn(inner, outer))
+
+/**
  * The element of `tree` that a touch's report names (record-time observation): the button it was in, else the element
  * itself, found by identifier, else by label, and of several the one whose frame lies nearest the recorded one. `null`
  * when the report names nothing the tree has — not on this screen, scrolled out of it, or a touch on the keyboard, a
@@ -495,23 +517,6 @@ function matchAction(raw: RawStep, ctx: MatchContext): CapturedStep {
  * Match replays such a tap on this element rather than at the recorded point: a list a fling left at another offset,
  * or one a tap stopped mid-glide in the recording and not in the replay, puts another row under the point.
  */
-/**
- * The element a touch report names, unless the touch went down on a smaller element inside it: a report names the
- * nearest button around the touch, and a SwiftUI Toggle's row, whose centre does nothing, holds the switch that acts
- * (`touchedElement` names that one, with `at`). For a host that replays a reported tap on its element (the dashboard's
- * Match), so it does not replay the row's centre.
- */
-export function namedByReport(tree: readonly UIElement[], point: Point, touched: TouchObservation | undefined): UIElement | null {
-  const reported = recordedTarget(tree, touched)
-  if (!reported) return null
-  const hit = hitTest(tree, point)
-  return hit && hit !== reported && AIMED.has(hit.role) && sitsIn(hit, reported) ? null : reported
-}
-
-/** `inner` is what a touch inside `outer` was for: held by it, or a control a person aims at that sits in it. A caption,
- *  an icon or a price inside a cell is not: the cell, as the report says, is what the person touched (review on the fix). */
-const aimedInside = (inner: UIElement, outer: UIElement): boolean => holds(outer, inner) || (AIMED.has(inner.role) && sitsIn(inner, outer))
-
 export function recordedTarget(tree: readonly UIElement[], touched: TouchObservation | undefined): UIElement | null {
   if (!touched || touched.surface) return null
   for (const named of [touched.button, touched.element]) {

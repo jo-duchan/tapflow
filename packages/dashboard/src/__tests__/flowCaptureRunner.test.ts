@@ -1253,6 +1253,20 @@ describe('matchRange with the app\'s touch reports', () => {
     expect(flowsAsSteps()).toEqual([])
   })
 
+  // Review on the fix: a row whose centre is past the screen's edge still gave way to the switch on screen, and is not
+  // searched for by its name after a swipe.
+  it('replays it at its point when the row runs off the screen', async () => {
+    const row = { role: 'switch', label: 'Notifications', identifier: 'form.notify', enabled: true, frame: { x: 20 / 402, y: 0.97, width: 362 / 402, height: 0.08 } }
+    const knob = { role: 'switch', label: '', enabled: true, frame: { x: 321 / 402, y: 0.97, width: 63 / 402, height: 0.02 } }
+    screen.elements = [row, knob]
+    const onRow = { ...tapStep, point: [0.87, 0.98], touched: { point: { x: 0.87, y: 0.98 }, moving: false, element: { identifier: 'form.notify', label: 'Notifications', traits: 1, frame: row.frame } } } as unknown as RawStep
+    const { h } = compareHooks()
+    const lease = new PauseLease(ctap)
+    await matchRange(ctap, channel, lease, [launchStep, tapStep, swipeUp, onRow], { start: 0, end: 4 }, null, h)
+    await lease.stop()
+    expect(flowsAsSteps()).toEqual([])
+  })
+
   // A caption or an icon inside a reported cell is not a control: the cell, as the report says, is what was touched.
   it('still taps a reported cell by its element when the touch went down on its caption', async () => {
     const cell = { role: 'cell', label: 'Settings', identifier: 'row.settings', enabled: true, frame: { x: 0, y: 0.3, width: 1, height: 0.08 } }

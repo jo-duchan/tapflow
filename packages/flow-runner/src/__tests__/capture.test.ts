@@ -10,6 +10,7 @@ import {
   recordedTarget, recordedSelector, scrollDirectionOf, replayStep, noResponseTaps, leaveOut, retryCandidates, dropRetried, madeMidTransition,
   withoutSecretNames,
   type MatchContext, type RawStep, type CapturedStep,
+  namedByReport,
 } from '../capture/index.js'
 import type { Step } from '../schema.js'
 import type { TouchLanding, TouchObservation } from '@tapflowio/protocol'
@@ -1190,6 +1191,16 @@ describe('matchStep', () => {
       const reported = { ...tapAt(0.87, 0.254), touched: { point: { x: 0.87, y: 0.254 }, moving: false, element: { identifier: 'form.notify', traits: 1 } } } as RawStep
       expect(matchStep(reported, ctxOf([r, caption, k])).step)
         .toMatchObject({ type: 'tapOn', inElement: { role: 'switch' } })
+    })
+
+    // Review on the fix: a cell and a button drawn over it to a thousandth are one control, and the report stands.
+    it('keeps a report whose control is a copy of it to a thousandth', () => {
+      const frame = { x: 0.05, y: 0.3, width: 0.9, height: 0.08 }
+      const cell = el({ role: 'cell', label: 'Settings', identifier: 'row.settings', frame })
+      const button = el({ role: 'button', label: 'Settings', frame })
+      const touched = { point: { x: 0.5, y: 0.34 }, moving: false, element: { identifier: 'row.settings', traits: 1 } }
+      expect(namedByReport([cell, button], [0.5, 0.34], touched)).toBe(cell)
+      expect(namedByReport([button, cell], [0.5, 0.34], touched)).toBe(cell)
     })
 
     it('names a reported cell, not a caption that runs past it, when the touch went down on the caption', () => {

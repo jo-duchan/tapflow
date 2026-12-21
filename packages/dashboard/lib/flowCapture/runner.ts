@@ -378,7 +378,8 @@ function namedTap(raw: RawStep, tree: UIElement[], previous: RawStep | undefined
   // swipe, it would be tapped at that centre again. The point as `matchStep` reads it: an Android report's is portrait.
   const reported = recordedTarget(tree, raw.touched)
   const target = namedByReport(tree, toScreen(raw.point, raw.space, turns), raw.touched)
-  if (reported && onScreen(reported) && !target) return undefined
+  // Gave way: the control it gave way to is on screen, under the point, even when the row's centre is not.
+  if (reported && !target) return undefined
   if (target && onScreen(target)) {
     const selector = selectorFor(tree, target)
     // The search for it is by what the export's `scroll { until }` writes (`exactUntil`), so Match and Verify stop alike.
