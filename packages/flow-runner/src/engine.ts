@@ -1470,8 +1470,10 @@ async function waitField(
       if (!answered) throw new EnvironmentStepError(withLastError(`the focused field could not be read ${within}`, lastError))
       throw new StepFailure(`the focused field did not hold ${expected} ${within}: ${last}`)
     }
-    // A field read that failed puts the wait back to the interval, as a tree read's does: one can fail in milliseconds.
-    await clock.sleep(Math.min(read ? pace.gap : pace.cap, deadline - now))
+    // A field read that failed, thrown or answered as `failed`, puts the wait back to the interval, as a tree read's does:
+    // one can fail in milliseconds.
+    const failed = !read || (read.field === null && read.reason === 'failed')
+    await clock.sleep(Math.min(failed ? pace.cap : pace.gap, deadline - now))
   }
 }
 

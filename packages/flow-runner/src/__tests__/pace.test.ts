@@ -127,10 +127,11 @@ describe('a run checks conditions at the pace of its reads', () => {
   })
 
   // A field read can fail in milliseconds (a relay's 502): polling at the tree's pace after one would hammer the device.
-  it('waits the whole interval after a field read that failed, and the tree\'s pace after one that answered', async () => {
+  it('waits the whole interval after a field read that failed or answered that it failed, and the tree\'s pace after one that read', async () => {
     const c = clockOf()
     const reads: Array<FieldRead | Error> = [
-      new TransientQueryError('502'), { field: { identifier: 'email', placeholder: 'Email', secure: false, value: 'a' } },
+      new TransientQueryError('502'), { field: null, reason: 'failed' },
+      { field: { identifier: 'email', placeholder: 'Email', secure: false, value: 'a' } },
       { field: { identifier: 'email', placeholder: 'Email', secure: false, value: 'ab' } },
     ]
     let i = 0
@@ -140,7 +141,7 @@ describe('a run checks conditions at the pace of its reads', () => {
     }
     const result = await runFlow(flowOf('steps:\n  - assertVisible: "Save"\n  - assertField: "ab"\n'), driver, { clock: c.clock })
     expect(result.status).toBe('passed')
-    expect(c.sleeps).toEqual([500, 120])
+    expect(c.sleeps).toEqual([500, 500, 120])
   })
 })
 
