@@ -369,7 +369,7 @@ function err(text: string): ToolResult {
  */
 const LAUNCH_SCREEN_WAIT_MS = 20_000
 // How long a point tap during a capture waits for the device's reach before tapping without it (#1485). One reach of
-// one element took ~130 ms on iOS; past this the tree's frames name the step, as they did before.
+// one element took ~130 ms on iOS when the tree runner answered it (milliseconds where the app does, #1505); past this the tree's frames name the step, as they did before.
 const POINT_REACH_MS = 2_000
 
 export interface ToolOptions {

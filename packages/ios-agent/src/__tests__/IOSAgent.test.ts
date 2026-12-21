@@ -1123,6 +1123,26 @@ describe('IOSAgent', () => {
       await vi.waitFor(() => expect(internals.reachInApp.has('dev-1')).toBe(true), { timeout: 2000 })
       close()
     })
+
+    it('forgets it when a tree answer does not say it: that process was injected before reach', async () => {
+      const tree = vi.spyOn(AppObserver.prototype, 'tree').mockResolvedValue({ kind: 'answer', nodes: [{ y: 2, f: [0, 0, 400, 800] }], orientation: 1, pid: 9 })
+      vi.spyOn(XCUITreeReader.prototype, 'readWithTurn').mockResolvedValue({ elements: [], interfaceTurn: 0, aspect: 2 } as never)
+      const { internals, close, agent } = await setup()
+      internals.handleRelayMessage({ type: 'ui:tree:request', sessionId: agent.sessionId!, requestId: 'rq-tree-1' })
+      await vi.waitFor(() => expect(tree).toHaveBeenCalled(), { timeout: 2000 })
+      await vi.waitFor(() => expect(internals.reachInApp.has('dev-1')).toBe(false), { timeout: 2000 })
+      close()
+    })
+
+    it('does not ask the app again after it let a reach request pass in silence', async () => {
+      const ask = vi.spyOn(AppObserver.prototype, 'reach').mockResolvedValue({ kind: 'silent' })
+      const { runner, reach, close } = await setup()
+      await reach([T('a')])
+      await reach([T('b')])
+      expect(ask).toHaveBeenCalledTimes(1)
+      expect(runner).toHaveBeenCalledTimes(2)
+      close()
+    })
   })
 
   // Flow Capture (#1135) and the keyboard reset (#1134), driven at the agent's dispatcher as the relay sends them.

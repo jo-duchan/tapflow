@@ -33,6 +33,8 @@ describe('observerReachResults', () => {
     ['a point that is not a number', { state: 'reachable', point: [0.3, null], atCentre: true, frame: FRAME }],
     ['no frame', { state: 'reachable', point: [0.3, 0.2], atCentre: true }],
     ['a frame side missing', { state: 'reachable', point: [0.3, 0.2], atCentre: true, frame: { x: 0, y: 0, width: 1 } }],
+    ['a point off the screen', { state: 'reachable', point: [1.2, 0.2], atCentre: true, frame: FRAME }],
+    ['a frame of no width', { state: 'reachable', point: [0.3, 0.2], atCentre: true, frame: { ...FRAME, width: 0 } }],
     ['atCentre not a boolean', { state: 'reachable', point: [0.3, 0.2], atCentre: 2, frame: FRAME }],
     ['candidates not a count', { state: 'missing', candidates: -1 }],
     ['candidates absent', { state: 'missing' }],

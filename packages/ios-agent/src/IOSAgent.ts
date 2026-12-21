@@ -4063,7 +4063,8 @@ export class IOSAgent implements DeviceAgent, NetworkControlCapability, Posturab
    * offscreen, missing — and hands back each target it cannot (`observerReach.ts`), which the runner then answers in one
    * call. Never `occluded`: XCTest's hit point search goes beyond what the app can repeat. The whole request is the
    * runner's when the app declines it (not active, turned, a web page or another window in view), is away, or is silent;
-   * a silence here does not count against the app's trees, whose own requests decide that.
+   * a silence here does not count against the app's trees, whose own requests decide that, but reach is not asked of the
+   * app again until one of its tree answers says it answers reach.
    */
   private async reachTargets(state: DeviceState, targets: ReachTarget[]): Promise<ReachResult[]> {
     const deviceId = state.deviceId
@@ -4076,6 +4077,8 @@ export class IOSAgent implements DeviceAgent, NetworkControlCapability, Posturab
     const read = await this.appObserver.reach(deviceId, bundleId, targets).catch(() => ({ kind: 'unanswered' as const }))
     // A runner started now would boot the device again (`test-without-building`), as for a tree read.
     if (stale()) return targets.map(() => ({ state: 'unknown', reason: 'the device was shut down or booted again while it was asked' }))
+    // A silence costs the read its deadline before the runner is asked: not again until a tree answer says reach again.
+    if (read.kind === 'silent') this.reachInApp.delete(deviceId)
     const fromApp = read.kind === 'answer' ? observerReachResults(read.results, targets.length) : targets.map(() => undefined)
     const left = fromApp.flatMap((r, i) => (r === undefined ? [i] : []))
     if (left.length === 0) return fromApp as ReachResult[]
@@ -4117,7 +4120,9 @@ export class IOSAgent implements DeviceAgent, NetworkControlCapability, Posturab
     }
     if (read.kind !== 'unanswered') this.treeSilences.delete(deviceId)
     if (read.kind !== 'answer') return undefined
+    // The process answering now says whether it answers reach: one injected before it did not, and stays silent to it.
     if (read.reach) this.reachInApp.add(deviceId)
+    else this.reachInApp.delete(deviceId)
     if (turnOfOrientation(read.orientation) !== 0) return undefined
     const tree = observerTreeElements(read.nodes)
     return tree ? { elements: tree.elements, interfaceTurn: 0, aspect: tree.aspect } : undefined

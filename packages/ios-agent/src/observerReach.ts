@@ -19,10 +19,11 @@ function reachResultOf(entry: unknown): ReachResult | undefined {
     case 'reachable': {
       const point = e['point'], frame = e['frame'] as Record<string, unknown> | undefined
       const atCentre = e['atCentre']
-      if (!Array.isArray(point) || point.length !== 2 || !point.every(finite)) return undefined
+      // The runner's point is a fraction of the portrait screen, and its frame a clipped one of nonzero size.
+      if (!Array.isArray(point) || point.length !== 2 || !point.every((v) => finite(v) && v >= 0 && v <= 1)) return undefined
       if (typeof frame !== 'object' || frame === null) return undefined
       const { x, y, width, height } = frame
-      if (!finite(x) || !finite(y) || !finite(width) || !finite(height)) return undefined
+      if (!finite(x) || !finite(y) || !finite(width) || !finite(height) || width <= 0 || height <= 0) return undefined
       // NSNumber's BOOL arrives as 0 or 1.
       if (atCentre !== true && atCentre !== false && atCentre !== 0 && atCentre !== 1) return undefined
       return { state: 'reachable', point: [point[0] as number, point[1] as number], atCentre: atCentre === true || atCentre === 1, frame: { x, y, width, height } }

@@ -734,11 +734,17 @@ rejected ones included — is [contributing/ios-ui-tree-sources.md](../../contri
   subtree instead, since a full-screen container's values match too many ancestors). `atCentre` is the runner's: within
   1.5 pt of the unclipped frame's centre. **Handed back to the runner**, which the agent asks for those targets in one
   call: a target covered at every grid point (XCTest searches further — a dimming overlay was reached 5 pt from its
-  edge), a hit inside the target or on nothing, a point the soft keyboard may cover (the app's hit test does not see
-  the keyboard's window; until `DidHide`, the union of its begin and end frames), a system scroll bar (XCTest picks
-  another point), and what a 1 s budget did not reach (one 50 ms slice per main-queue turn). So `occluded` and
-  `unknown` are only ever the runner's. The whole request is the runner's when the app is not active, turned, shows a
-  web page or a window of another frame, or is away or silent; a reach silence does not count against its trees.
+  edge), a hit inside the target or on nothing (a window that takes the touch with no element under it, by UIKit's own
+  hit test, ends the search there rather than passing to the window behind), a target an ancestor's frame cuts (the
+  visible frame here is the window's clip alone), a point the soft keyboard may cover (the app's hit test does not see
+  the keyboard's window; until `DidHide`, the union of its begin and end frames, and the whole screen for a keyboard
+  with no docked frame), a system scroll bar (XCTest picks another point), and what a 1 s budget did not reach,
+  counted from before the snapshot and checked at every point (one 50 ms slice per main-queue turn). So `occluded` and
+  `unknown` are only ever the runner's. The whole request is the runner's when the app is not active, turned (before
+  or after the snapshot), shows a web page or a window of another frame, or is away or silent; a reach silence does
+  not count against its trees, but the app is not asked for reach again until a tree answer says it answers it. A
+  notification banner over the app is seen by neither hit test: with one over a row's centre the runner answered
+  `reachable, atCentre` as the app did (iOS 26.5).
   Measured with `scripts/ios-reach-parity.mjs` (iOS 17.4, 18.5, 26.5, 27.0; the samples, React Native, a list under
   the tab bar, the keyboard up): no answer given in the app differed from the runner's; 13–283 ms in the app against
   1–17 s for the runner.

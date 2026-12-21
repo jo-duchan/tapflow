@@ -370,9 +370,15 @@ describe('asking the app where touches land', () => {
     }
   })
 
-  it('is unanswered when it was never asked: no directory', async () => {
+  it('is unanswered when it was never asked: no directory, or a wait in line past the relay\'s', async () => {
     const { observer } = setup()
     expect(await observer.reach(UDID, 'com.app', TARGETS)).toEqual({ kind: 'unanswered' })
+    root = mkdtempSync(join(tmpdir(), 'observer-'))
+    const slow = new AppObserver({ appRunning: async () => true }, { root, deadlineMs: 300, pollMs: 2, staleQueueMs: 50 })
+    await slow.prepare(UDID)
+    const [, reach] = await Promise.all([slow.read(UDID, 'com.app'), slow.reach(UDID, 'com.app', TARGETS)])
+    expect(reach).toEqual({ kind: 'unanswered' })
+    expect(readdirSync(slow.dir(UDID)).filter((f) => f.startsWith('reach.'))).toEqual([])
   })
 })
 

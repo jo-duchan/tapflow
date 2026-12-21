@@ -499,9 +499,15 @@ static NSArray *tfo_windows_front_to_back(void) {
   return out;
 }
 
-/** The accessibility element a touch at `p` (screen points) reaches in the app, or nil. */
+/**
+ * The accessibility element a touch at `p` (screen points) reaches in the app, or nil. A window whose accessibility hit
+ * test finds nothing is passed only when UIKit's own hit test passes it too (the keyboard's text-effects window, a
+ * pass-through overlay); one that takes the touch with no element under it (a plain blocking view in an overlay window
+ * of the app's frame) ends the search with nil, which is the runner's to judge.
+ */
 static id tfo_hit(TFOPoint p, NSArray *windows) {
   SEL hit = sel_registerName("_accessibilityHitTest:withEvent:");
+  SEL uikitHit = sel_registerName("hitTest:withEvent:");
   SEL convert = sel_registerName("convertPoint:fromWindow:");
   SEL inside = sel_registerName("pointInside:withEvent:");
   for (id w in windows) {
@@ -511,6 +517,9 @@ static id tfo_hit(TFOPoint p, NSArray *windows) {
     id h = nil;
     @try { h = ((id (*)(id, SEL, TFOPoint, id))objc_msgSend)(w, hit, lp, nil); } @catch (NSException *e) { h = nil; }
     if (h) return h;
+    id v = nil;
+    @try { v = [w respondsToSelector:uikitHit] ? ((id (*)(id, SEL, TFOPoint, id))objc_msgSend)(w, uikitHit, lp, nil) : w; } @catch (NSException *e) { v = w; }
+    if (v) return nil;
   }
   return nil;
 }
@@ -554,8 +563,14 @@ static BOOL tfo_in_rect(TFOPoint p, TFORect r) { return p.x >= r.x && p.x <= r.x
 static NSDictionary *tfo_runner(NSString *why) { return @{ @"state": @"runner", @"why": why }; }
 
 /** One target, as the runner's `reach` answers it, or `runner`. */
+static double tfo_mono_ms(void) {
+  struct timespec ts;
+  clock_gettime(CLOCK_MONOTONIC, &ts);
+  return ts.tv_sec * 1000.0 + ts.tv_nsec / 1e6;
+}
+
 static NSDictionary *tfo_reach_one(NSDictionary *target, NSArray *nodes, NSArray<NSNumber *> *ends, TFORect win,
-                                   NSArray *windows, NSMutableDictionary *subtrees) {
+                                   NSArray *windows, NSMutableDictionary *subtrees, double deadlineMs) {
   if (![target isKindOfClass:NSDictionary.class]) return tfo_runner(@"target");
   NSString *ident = [target[@"identifier"] isKindOfClass:NSString.class] ? target[@"identifier"] : @"";
   NSString *label = [target[@"label"] isKindOfClass:NSString.class] ? target[@"label"] : @"";
@@ -609,8 +624,19 @@ static NSDictionary *tfo_reach_one(NSDictionary *target, NSArray *nodes, NSArray
   tfo_frame_of(nodes[ti], &r);
   double vx1 = fmax(r.x, win.x), vy1 = fmax(r.y, win.y), vx2 = fmin(r.x + r.w, win.x + win.w), vy2 = fmin(r.y + r.h, win.y + win.h);
   if (!(vx2 > vx1 && vy2 > vy1)) return tfo_runner(@"no-visible-frame");
+  // The visible frame here is clipped by the window alone. One an ancestor cuts too (a cell half out of a carousel that
+  // does not span the screen) is not measured against XCTest's, whose point may land elsewhere: the runner's.
+  NSInteger want = [nodes[ti][@"d"] integerValue] - 1;
+  for (NSInteger k = (NSInteger)ti - 1; k >= 0 && want >= 1; k--) {
+    if ([nodes[k][@"d"] integerValue] != want) continue;
+    want--;
+    TFORect a;
+    if ([nodes[k][@"y"] integerValue] <= 2 || !tfo_frame_of(nodes[k], &a) || a.w <= 0 || a.h <= 0) continue;
+    if (vx1 < a.x - 0.5 || vy1 < a.y - 0.5 || vx2 > a.x + a.w + 0.5 || vy2 > a.y + a.h + 0.5) return tfo_runner(@"clipped");
+  }
   double vw = vx2 - vx1, vh = vy2 - vy1;
-  for (int step = 0; step < 82; step++) {
+  for (int step = 0; step < 82; step++) @autoreleasepool {
+    if (tfo_mono_ms() > deadlineMs) return tfo_runner(@"budget");
     TFOPoint p = step == 0 ? (TFOPoint){vx1 + vw / 2, vy1 + vh / 2}
                            : (TFOPoint){vx1 + vw * (double)((step - 1) % 9 + 1) / 10.0, vy1 + vh * (double)((step - 1) / 9 + 1) / 10.0};
     if (g_kb_zone_on && tfo_in_rect(p, g_kb_zone)) return tfo_runner(@"keyboard");
@@ -656,12 +682,17 @@ static void tfo_reach_answer(uint64_t nonce, int64_t waitedMs) {
   if (!tfo_active()) { send(@{ @"why": @"inactive" }); return; }
   if (![tfo_app() respondsToSelector:sel_registerName("_accessibilityUserTestingSnapshotWithOptions:")]) { send(@{ @"why": @"no-snapshot" }); return; }
   if (!tfo_ax_runtime()) { send(@{ @"why": @"no-runtime" }); return; }
-  // Upright only: where XCTest's point lands for a turned interface is not measured against the runner.
+  // The budget counts from here: the snapshot is part of what the agent waits for.
+  double started = tfo_mono_ms();
+  double budget = fmax(0, 1000.0 - (double)waitedMs);
+  // Upright only, before and after the snapshot as the tree's: where XCTest's point lands for a turned interface is
+  // not measured against the runner.
   if (tfo_int(tfo_send(tfo_key_window(), "windowScene"), "interfaceOrientation") != 1) { send(@{ @"why": @"turned" }); return; }
   g_ax_set_client(TFO_XCTEST_CLIENT);
   NSArray *nodes = tfo_snapshot_of(tfo_app(), NO);
   g_ax_reset_client();
   if (!nodes) { send(@{ @"why": @"snapshot" }); return; }
+  if (tfo_int(tfo_send(tfo_key_window(), "windowScene"), "interfaceOrientation") != 1) { send(@{ @"why": @"turned" }); return; }
   // Where each node's subtree ends, from the depths.
   NSMutableArray<NSNumber *> *ends = [NSMutableArray arrayWithCapacity:nodes.count];
   for (NSUInteger k = 0; k < nodes.count; k++) {
@@ -690,27 +721,20 @@ static void tfo_reach_answer(uint64_t nonce, int64_t waitedMs) {
 
   // One slice of targets per turn of the main queue, so a long request does not hold the app; past the budget the rest
   // are the runner's. The agent waits 1.5 s, less what an app coming up already took.
-  struct timespec ts;
-  clock_gettime(CLOCK_MONOTONIC, &ts);
-  double started = ts.tv_sec * 1000.0 + ts.tv_nsec / 1e6;
-  double budget = fmax(0, 1000.0 - (double)waitedMs);
   NSMutableArray *results = [NSMutableArray arrayWithCapacity:targets.count];
   NSMutableDictionary *subtrees = [NSMutableDictionary dictionary];
   __block void (^slice)(void);
   slice = ^{
-    struct timespec now;
-    clock_gettime(CLOCK_MONOTONIC, &now);
-    double t0 = now.tv_sec * 1000.0 + now.tv_nsec / 1e6;
+    double t0 = tfo_mono_ms();
     BOOL activeNow = tfo_active();
     NSArray *windows = tfo_windows_front_to_back();
     g_ax_set_client(TFO_XCTEST_CLIENT);
     while (results.count < targets.count) {
-      clock_gettime(CLOCK_MONOTONIC, &now);
-      double t = now.tv_sec * 1000.0 + now.tv_nsec / 1e6;
+      double t = tfo_mono_ms();
       if (t - started > budget || !activeNow) { [results addObject:tfo_runner(@"budget")]; continue; }
       if (t - t0 > 50) break;
       NSDictionary *one = nil;
-      @try { one = tfo_reach_one(targets[results.count], nodes, ends, win, windows, subtrees); } @catch (NSException *e) { one = tfo_runner(@"failed"); }
+      @try { one = tfo_reach_one(targets[results.count], nodes, ends, win, windows, subtrees, started + budget); } @catch (NSException *e) { one = tfo_runner(@"failed"); }
       [results addObject:one];
     }
     g_ax_reset_client();
@@ -1549,7 +1573,14 @@ static void tfo_install(void) {
     }
   };
   for (NSString *name in @[@"UIKeyboardWillChangeFrameNotification", @"UIKeyboardWillShowNotification", @"UIKeyboardDidShowNotification"]) {
-    [nc addObserverForName:name object:nil queue:main usingBlock:^(NSNotification *n) { frame(n); g_keyboard_down = NO; g_kb_zone_on = YES; }];
+    [nc addObserverForName:name object:nil queue:main usingBlock:^(NSNotification *n) {
+      frame(n);
+      g_keyboard_down = NO;
+      g_kb_zone_on = YES;
+      // No end frame (a floating or undocked keyboard): it may be anywhere, so every point is the runner's.
+      TFORect e = tfo_rect_of(n.userInfo[@"UIKeyboardFrameEndUserInfoKey"]);
+      if (!(e.w > 0 && e.h > 0)) g_kb_zone = (TFORect){-1e9, -1e9, 2e9, 2e9};
+    }];
   }
   for (NSString *name in @[@"UIKeyboardWillHideNotification", @"UIKeyboardDidHideNotification"]) {
     [nc addObserverForName:name object:nil queue:main usingBlock:^(NSNotification *n) { frame(n); g_keyboard_down = YES; }];
