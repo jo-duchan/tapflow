@@ -311,6 +311,11 @@ static BOOL tfo_tree_walk(NSDictionary *node, int depth, NSMutableArray *out) {
   if (frame && CFGetTypeID((__bridge CFTypeRef)frame) == g_ax_value_type_id() && g_ax_value_type((__bridge CFTypeRef)frame) == 3) {
     TFORect r = {0, 0, 0, 0};
     if (g_ax_value_get((__bridge CFTypeRef)frame, 3, &r)) {
+      // CGRectNull, an element with no frame (an empty SwiftUI text in Ice Cubes), is what the runner prints as
+      // {{0.0, 0.0}, {0.0, 0.0}} (seen with ios-tree-parity.mjs, iOS 26.5): read as that, not declined (#1505; 23 of
+      // 35 reads in its benchmark declined on it). Not for a web view's page: a zero frame would read as out of view
+      // and leave its elements out; it declines as before, and the runner reads it. Any other non-finite frame still declines.
+      if (!n[@"r"] && r.x == INFINITY && r.y == INFINITY && r.w == 0 && r.h == 0) r = (TFORect){0, 0, 0, 0};
       if (!isfinite(r.x) || !isfinite(r.y) || !isfinite(r.w) || !isfinite(r.h)) { g_tree_nonfinite = YES; return NO; }
       n[@"f"] = @[@(r.x), @(r.y), @(r.w), @(r.h)];
     }

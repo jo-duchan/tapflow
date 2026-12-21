@@ -690,13 +690,14 @@ rejected ones included — is [contributing/ios-ui-tree-sources.md](../../contri
   and CRLF becomes LF in every string, as `splitSystemAlert` does to the runner's whole body (Ice Cubes' server text).
   A frame on an exact tie in binary (x.25 and x.75 only) is rounded to even, as printf rounds it. The same `elementsFromRaw` then keeps, clips and dedupes both. `src/__fixtures__/observer-tree/` holds screens read
   observer, runner, observer, kept only when the two observer reads agreed: SwiftUI, UIKit, React Native and Ice Cubes
-  on iOS 26.5 (Xcode 26.6), the samples and React Native on iOS 27.0 (Xcode 27.1), the keyboard up with a field
+  on iOS 26.5 (Xcode 26.6; Ice Cubes' labels replaced, since its screens hold real people's posts), the samples and React Native on iOS 27.0 (Xcode 27.1), the keyboard up with a field
   focused on both, and the same keyboard screen on iOS 17.4 and 18.5.
 - **The runner reads whatever this cannot answer exactly**, per read: an app not active (a SpringBoard alert over it,
   which the runner's read is what lists — measured with Calendar's prompts), no snapshot (below), a web view's page in
   view (an `AXRemoteElement` node: its elements are in WebKit's process, and the runner lists them; one with no frame
   counts as in view), more than 5,000
-  nodes, a frame that is not a number (never made up), an interface not upright or turning while the snapshot was taken (read before and after it, as the runner
+  nodes, a frame that is not a number (never made up; CGRectNull, an element with no frame, is read as the zeros the runner
+  prints for it, which both then leave out — Ice Cubes' empty texts declined 23 of 35 reads before), an interface not upright or turning while the snapshot was taken (read before and after it, as the runner
   does; where a landscape app's accessibility frames land against the runner's is not
   measured), the app away, a device not armed at this boot, and a multi-panel device. A device shut down or booted again
   while the app was asked fails the read instead: a runner started then would boot it again. A web view out of view (a tab
@@ -747,7 +748,8 @@ rejected ones included — is [contributing/ios-ui-tree-sources.md](../../contri
   `reachable, atCentre` as the app did (iOS 26.5).
   Measured with `scripts/ios-reach-parity.mjs` (iOS 17.4, 18.5, 26.5, 27.0; the samples, React Native, a list under
   the tab bar, the keyboard up): no answer given in the app differed from the runner's; 13–283 ms in the app against
-  1–17 s for the runner.
+  1–17 s for the runner. On Ice Cubes (iOS 26.5), answered in the app since its frameless elements stopped declining:
+  Settings 63 answers, none differing; the launch sheet over the timeline handed every target back at the 1 s budget.
 - **A new Xcode is checked with `scripts/ios-tree-parity.mjs`** (and `scripts/ios-reach-parity.mjs` for reach), which reads observer, runner, observer on the screen
   in front and prints every element that differs; the fixtures are taken the same way. Not measured yet: landscape, an
   iPad, Food Truck.
