@@ -498,10 +498,14 @@ export function reportedTap(tree: readonly UIElement[], point: Point, touched: T
   if (!found) return null
   const { element, observed } = found
   const was = observed.frame
-  const placed: Point = was && was.width > 0 && was.height > 0
+  // Not while a list was moving: the frame is read after the touch (Android reads it from outside the app), and a glide
+  // between the two would shift the placement by however far the list ran (review of #1525).
+  const placed: Point = was && was.width > 0 && was.height > 0 && !touched!.moving
     ? [element.frame.x + ((point[0] - was.x) / was.width) * element.frame.width, element.frame.y + ((point[1] - was.y) / was.height) * element.frame.height]
     : point
   const hit = hitTest(tree, placed)
+  // A row whose unnamed switch the tree did not carry would be its own hit here, and tapped at its centre; no tree that
+  // keeps the row and drops the switch has been seen (review of #1525, no reaching path).
   if (!hit || !givesWay(hit, element)) return { element }
   const inside = insideNamed(tree as UIElement[], hit)
   return inside && inside.element === element ? { element, inElement: inside.inElement } : 'point'

@@ -1276,6 +1276,19 @@ describe('matchRange with the app\'s touch reports', () => {
       expect(lastTap()).toEqual({ type: 'tapOn', selector: { text: 'form.notify' }, inElement: { role: 'switch' } })
     })
 
+    // Review of #1525: an ordinary tap off the screen is searched for by the report's name, never by an index the tree
+    // counted over rows the list scrolled past.
+    it('searches for an ordinary reported row off the screen by the report\'s name, not an index', async () => {
+      const reply = (y: number) => ({ role: 'cell', label: 'Reply', enabled: true, frame: { x: 0, y, width: 1, height: 0.06 } })
+      screen.elements = [reply(-0.4), reply(1.3), { role: 'cell', label: 'Inbox', enabled: true, frame: { x: 0, y: 0.5, width: 1, height: 0.06 } }]
+      const onReply = { ...tapStep, point: [0.5, 0.63], touched: { point: { x: 0.5, y: 0.63 }, moving: false, element: { label: 'Reply', traits: 1, frame: { x: 0, y: 0.6, width: 1, height: 0.06 } } } } as unknown as RawStep
+      await run([launchStep, tapStep, swipeUp, onReply])
+      const steps = ran.flows.at(-1)!.steps as Array<{ type: string; until?: { index?: number }; selector?: { index?: number } }>
+      expect(steps.map((x) => x.type)).toEqual(['scroll', 'tapOn'])
+      expect(steps[0]!.until?.index).toBeUndefined()
+      expect(steps[1]!.selector?.index).toBeUndefined()
+    })
+
     it('replays it at its point when the switch cannot be named in the row', async () => {
       screen.elements = [...rowAt('form.notify', y0), { role: 'button', label: 'Info', identifier: 'info', enabled: true, frame: { x: 30 / 402, y: y0, width: 20 / 402, height: H } }]
       await run([launchStep, tapStep, tapStep, onRow([0.87, y0 + H / 2])])

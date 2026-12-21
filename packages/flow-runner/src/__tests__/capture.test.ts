@@ -1229,6 +1229,12 @@ describe('matchStep', () => {
         expect(reportedTap(tree, [0.87, y0 + H / 2], onRow('form.notify'))).toBe('point')
       })
 
+      it('places by the screen point when the list was moving as the touch went down', () => {
+        const c = rowAt('row.c', y0 - 2 * H)
+        const e = rowAt('row.e', y0)
+        expect(reportedTap([...c, ...e], [0.87, y0 + H / 2], { ...onRow('row.c'), moving: true })).toEqual({ element: c[0] })
+      })
+
       it('is null when the tree does not hold the reported element', () => {
         expect(reportedTap(rowAt('row.c', y0), [0.87, y0 + H / 2], onRow('row.z'))).toBeNull()
       })

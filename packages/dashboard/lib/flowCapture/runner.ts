@@ -381,7 +381,9 @@ function namedTap(raw: RawStep, tree: UIElement[], previous: RawStep | undefined
   // Android report's is portrait.
   const reported = reportedTap(tree, toScreen(raw.point, raw.space, turns), raw.touched)
   if (reported === 'point') return undefined
-  if (reported) {
+  // Off the screen with no `at`, the report's own name is searched for, as before #1525: `selectorFor` counts the whole
+  // tree, rows scrolled past included, and an index over it would steer the search and be exported (review of #1525).
+  if (reported && (onScreen(reported.element) || reported.inElement)) {
     const selector = selectorFor(tree, reported.element)
     if (!selector) return undefined
     const tap: Step = { type: 'tapOn', selector, ...(reported.inElement ? { inElement: reported.inElement } : {}) }
