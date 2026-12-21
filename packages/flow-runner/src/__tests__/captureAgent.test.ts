@@ -49,6 +49,13 @@ describe('agentSteps', () => {
     const observed = { point: { x: 0.87, y: 0.254 }, moving: false, element: { identifier: 'form.notify', traits: 1 } }
     expect(agentSteps(capture([tapAt(10, [0.87, 0.254], { observed })], [{ at: 5, elements: [row, knob] }]))[0])
       .toMatchObject({ step: { type: 'tapOn', inElement: { role: 'switch' } }, origin: 'tree' })
+    // A caption inside a reported cell is not a control: the report names the tap (review on the fix).
+    const cell = el('Settings', { role: 'cell', identifier: 'row.settings', frame: { x: 0, y: 0.3, width: 1, height: 0.08 } })
+    const icon = el('', { role: 'image', frame: { x: 0.02, y: 0.32, width: 0.06, height: 0.04 } })
+    const price = el('$12.99', { role: 'text', frame: { x: 0.7, y: 0.32, width: 0.2, height: 0.04 } })
+    const onIcon = { point: { x: 0.05, y: 0.34 }, moving: false, element: { identifier: 'row.settings', traits: 1 } }
+    expect(agentSteps(capture([tapAt(10, [0.05, 0.34], { observed: onIcon })], [{ at: 5, elements: [cell, icon, price] }]))[0])
+      .toMatchObject({ step: { type: 'tapOn', selector: { id: 'row.settings' } }, origin: 'observed' })
     // A tap the app reports on a plain button is still named by the report.
     const plain = { point: { x: 0.25, y: 0.82 }, moving: false, element: { identifier: 'login', traits: 1 } }
     expect(agentSteps(capture([tapAt(10, [0.25, 0.82], { observed: plain })], [{ at: 5, elements: home }]))[0])

@@ -173,9 +173,9 @@ export function touchedElement(tree: readonly UIElement[], point: Point, touched
   const reported = recordedTarget(tree, touched)
   // A report names the nearest button around the touch, often a row or a cell around a smaller hit: that hit is what the
   // frames name and its centre takes the touch, so it stays. The report decides between elements that do not nest.
-  // `sitsIn`, not `holds`: a SwiftUI Toggle's switch runs 2 pt past its row, and a capture that named the row wrote a tap
-  // on its centre, which does nothing (E2E 12-21, iOS 26.5).
-  if (reported && contains(reported, point)) return hit && hit !== reported && sitsIn(hit, reported) ? hit : reported
+  // A control a person aims at only has to sit in it: a SwiftUI Toggle's switch runs 2 pt past its row, and a capture that
+  // named the row wrote a tap on its centre, which does nothing (E2E 12-21, iOS 26.5).
+  if (reported && contains(reported, point)) return hit && hit !== reported && aimedInside(hit, reported) ? hit : reported
   if (!hit) return null
   const rival = tree.some((e) => e !== hit && AIMED.has(e.role) && (e.label || e.identifier) && contains(e, point)
     && !sitsIn(hit, e) && !sitsIn(e, hit))
@@ -505,8 +505,12 @@ export function namedByReport(tree: readonly UIElement[], point: Point, touched:
   const reported = recordedTarget(tree, touched)
   if (!reported) return null
   const hit = hitTest(tree, point)
-  return hit && hit !== reported && sitsIn(hit, reported) ? null : reported
+  return hit && hit !== reported && AIMED.has(hit.role) && sitsIn(hit, reported) ? null : reported
 }
+
+/** `inner` is what a touch inside `outer` was for: held by it, or a control a person aims at that sits in it. A caption,
+ *  an icon or a price inside a cell is not: the cell, as the report says, is what the person touched (review on the fix). */
+const aimedInside = (inner: UIElement, outer: UIElement): boolean => holds(outer, inner) || (AIMED.has(inner.role) && sitsIn(inner, outer))
 
 export function recordedTarget(tree: readonly UIElement[], touched: TouchObservation | undefined): UIElement | null {
   if (!touched || touched.surface) return null

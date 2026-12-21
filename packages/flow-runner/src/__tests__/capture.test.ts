@@ -1192,6 +1192,13 @@ describe('matchStep', () => {
         .toMatchObject({ type: 'tapOn', inElement: { role: 'switch' } })
     })
 
+    it('names a reported cell, not a caption that runs past it, when the touch went down on the caption', () => {
+      const cell = el({ role: 'cell', label: 'Settings', identifier: 'row.settings', frame: { x: 0.05, y: 0.3, width: 0.9, height: 0.08 } })
+      const price = el({ role: 'text', label: '$12.99', frame: { x: 0.8, y: 0.32, width: 0.16, height: 0.04 } })
+      const raw = { ...tapAt(0.85, 0.34), touched: { point: { x: 0.85, y: 0.34 }, moving: false, element: { identifier: 'row.settings', traits: 1 } } } as RawStep
+      expect(matchStep(raw, ctxOf([cell, price])).step).toEqual({ type: 'tapOn', selector: { text: 'Settings' } })
+    })
+
     it('keeps a long press there too', () => {
       const raw = new Rec().touch([[0.85, 0.33]], { stepMs: 900 }).steps()[0]!
       expect(matchStep(raw, ctxOf([row, knob])).step)
