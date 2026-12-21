@@ -10,6 +10,7 @@ import {
   recordedTarget, recordedSelector, scrollDirectionOf, replayStep, noResponseTaps, leaveOut, retryCandidates, dropRetried, madeMidTransition,
   withoutSecretNames,
   type MatchContext, type RawStep, type CapturedStep,
+  namedByReport,
 } from '../capture/index.js'
 import type { Step } from '../schema.js'
 import type { TouchLanding, TouchObservation } from '@tapflowio/protocol'
@@ -1185,6 +1186,28 @@ describe('matchStep', () => {
       const k = el({ role: 'switch', label: '', frame: { x: 321 / 402, y: 208 / 874, width: 63 / 402, height: 28 / 874 } })
       expect(matchStep(tapAt(0.87, 0.254), ctxOf([r, caption, k])).step)
         .toMatchObject({ type: 'tapOn', inElement: { role: 'switch' } })
+      // The app reports the row (`form.notify`), the nearest button around the touch: the switch it holds still names it,
+      // though it runs 2 pt past the row (E2E 12-21, the dashboard exported a tap on the row's centre, which does nothing).
+      const reported = { ...tapAt(0.87, 0.254), touched: { point: { x: 0.87, y: 0.254 }, moving: false, element: { identifier: 'form.notify', traits: 1 } } } as RawStep
+      expect(matchStep(reported, ctxOf([r, caption, k])).step)
+        .toMatchObject({ type: 'tapOn', inElement: { role: 'switch' } })
+    })
+
+    // Review on the fix: a cell and a button drawn over it to a thousandth are one control, and the report stands.
+    it('keeps a report whose control is a copy of it to a thousandth', () => {
+      const frame = { x: 0.05, y: 0.3, width: 0.9, height: 0.08 }
+      const cell = el({ role: 'cell', label: 'Settings', identifier: 'row.settings', frame })
+      const button = el({ role: 'button', label: 'Settings', frame })
+      const touched = { point: { x: 0.5, y: 0.34 }, moving: false, element: { identifier: 'row.settings', traits: 1 } }
+      expect(namedByReport([cell, button], [0.5, 0.34], touched)).toBe(cell)
+      expect(namedByReport([button, cell], [0.5, 0.34], touched)).toBe(cell)
+    })
+
+    it('names a reported cell, not a caption that runs past it, when the touch went down on the caption', () => {
+      const cell = el({ role: 'cell', label: 'Settings', identifier: 'row.settings', frame: { x: 0.05, y: 0.3, width: 0.9, height: 0.08 } })
+      const price = el({ role: 'text', label: '$12.99', frame: { x: 0.8, y: 0.32, width: 0.16, height: 0.04 } })
+      const raw = { ...tapAt(0.85, 0.34), touched: { point: { x: 0.85, y: 0.34 }, moving: false, element: { identifier: 'row.settings', traits: 1 } } } as RawStep
+      expect(matchStep(raw, ctxOf([cell, price])).step).toEqual({ type: 'tapOn', selector: { text: 'Settings' } })
     })
 
     it('keeps a long press there too', () => {

@@ -41,6 +41,27 @@ describe('agentSteps', () => {
       .toMatchObject({ step: { type: 'longPressOn', inElement: { role: 'switch' } }, origin: 'tree' })
   })
 
+  // E2E 12-21 (iOS 26.5, sample-swiftui): the app reports the row it found around the touch, whose centre does nothing;
+  // the switch it holds, which runs 2 pt past the row, names the tap as Manual's Match does.
+  it('names a tap the app reports on a Toggle\'s row by the switch inside it, with at', () => {
+    const row = el('Notifications', { role: 'switch', identifier: 'form.notify', frame: { x: 20 / 402, y: 208 / 874, width: 362 / 402, height: 28 / 874 } })
+    const knob = el('', { role: 'switch', frame: { x: 321 / 402, y: 208 / 874, width: 63 / 402, height: 28 / 874 } })
+    const observed = { point: { x: 0.87, y: 0.254 }, moving: false, element: { identifier: 'form.notify', traits: 1 } }
+    expect(agentSteps(capture([tapAt(10, [0.87, 0.254], { observed })], [{ at: 5, elements: [row, knob] }]))[0])
+      .toMatchObject({ step: { type: 'tapOn', inElement: { role: 'switch' } }, origin: 'tree' })
+    // A caption inside a reported cell is not a control: the report names the tap (review on the fix).
+    const cell = el('Settings', { role: 'cell', identifier: 'row.settings', frame: { x: 0, y: 0.3, width: 1, height: 0.08 } })
+    const icon = el('', { role: 'image', frame: { x: 0.02, y: 0.32, width: 0.06, height: 0.04 } })
+    const price = el('$12.99', { role: 'text', frame: { x: 0.7, y: 0.32, width: 0.2, height: 0.04 } })
+    const onIcon = { point: { x: 0.05, y: 0.34 }, moving: false, element: { identifier: 'row.settings', traits: 1 } }
+    expect(agentSteps(capture([tapAt(10, [0.05, 0.34], { observed: onIcon })], [{ at: 5, elements: [cell, icon, price] }]))[0])
+      .toMatchObject({ step: { type: 'tapOn', selector: { id: 'row.settings' } }, origin: 'observed' })
+    // A tap the app reports on a plain button is still named by the report.
+    const plain = { point: { x: 0.25, y: 0.82 }, moving: false, element: { identifier: 'login', traits: 1 } }
+    expect(agentSteps(capture([tapAt(10, [0.25, 0.82], { observed: plain })], [{ at: 5, elements: home }]))[0])
+      .toMatchObject({ step: { type: 'tapOn', selector: { id: 'login' } }, origin: 'observed' })
+  })
+
   // #1485: an iOS picker drawn over the tab bar. The tree lists the picker as one element and its rows not at all, so
   // the frames alone put the smaller tab button under a touch on a row.
   it('keeps a point the device says is covered, rather than naming the element the tree puts under it', () => {

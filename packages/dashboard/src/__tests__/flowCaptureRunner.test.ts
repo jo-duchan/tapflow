@@ -1207,6 +1207,79 @@ describe('matchRange with the app\'s touch reports', () => {
     expect((h.onStep.mock.calls.at(-1) as unknown as [{ step: unknown }])[0].step).toMatchObject({ type: 'tapOn' })
   })
 
+  // E2E 12-21 (iOS 26.5, sample-swiftui): the app reports a Toggle's row, the nearest button around the touch, whose
+  // centre does nothing. Named by the row, Match tapped that centre and the flow exported a tap that changed nothing; the
+  // switch the touch went down on, which runs 2 pt past the row, names it instead, with `at`.
+  it('replays a tap the app reported on a row around a smaller hit at its point, to be named with at', async () => {
+    const row = { role: 'switch', label: 'Notifications', identifier: 'form.notify', enabled: true, frame: { x: 20 / 402, y: 208 / 874, width: 362 / 402, height: 28 / 874 } }
+    const knob = { role: 'switch', label: '', enabled: true, frame: { x: 321 / 402, y: 208 / 874, width: 63 / 402, height: 28 / 874 } }
+    screen.elements = [row, knob]
+    const onRow = { ...tapStep, point: [0.87, 0.254], touched: { point: { x: 0.87, y: 0.254 }, moving: false, element: { identifier: 'form.notify', label: 'Notifications', traits: 1, frame: row.frame } } } as unknown as RawStep
+    const { h } = compareHooks()
+    const lease = new PauseLease(ctap)
+    await matchRange(ctap, channel, lease, [launchStep, tapStep, tapStep, onRow], { start: 0, end: 4 }, null, h)
+    await lease.stop()
+    expect(flowsAsSteps()).toEqual([])
+    expect(log.filter((l) => l.startsWith('replay'))).toEqual(['replay launch', 'replay tap', 'replay tap', 'replay tap'])
+    // Matched at its point against the screen it was replayed on: `matchStep` names it with `at` (capture.test.ts).
+    expect(matchedWith.at(-1)).toMatchObject({ tree: [{ identifier: 'form.notify' }, { role: 'switch', label: '' }] })
+  })
+
+  // Review on the fix: after a swipe, a row that gave way was searched for by its name and tapped at its centre again.
+  it('replays it at its point after a swipe too, rather than searching for the row', async () => {
+    const row = { role: 'switch', label: 'Notifications', identifier: 'form.notify', enabled: true, frame: { x: 20 / 402, y: 208 / 874, width: 362 / 402, height: 28 / 874 } }
+    const knob = { role: 'switch', label: '', enabled: true, frame: { x: 321 / 402, y: 208 / 874, width: 63 / 402, height: 28 / 874 } }
+    screen.elements = [row, knob]
+    const onRow = { ...tapStep, point: [0.87, 0.254], touched: { point: { x: 0.87, y: 0.254 }, moving: false, element: { identifier: 'form.notify', label: 'Notifications', traits: 1, frame: row.frame } } } as unknown as RawStep
+    const { h } = compareHooks()
+    const lease = new PauseLease(ctap)
+    await matchRange(ctap, channel, lease, [launchStep, tapStep, swipeUp, onRow], { start: 0, end: 4 }, null, h)
+    await lease.stop()
+    expect(flowsAsSteps()).toEqual([])
+    expect(matchedWith.at(-1)).toMatchObject({ tree: [{ identifier: 'form.notify' }, { role: 'switch', label: '' }] })
+  })
+
+  // An Android report's point is in the device's portrait space, the tree's frames as drawn: the point is read as
+  // `matchStep` reads the step's own (review on the fix).
+  it('places the touch by the step\'s point, not the report\'s', async () => {
+    const row = { role: 'switch', label: 'Notifications', identifier: 'form.notify', enabled: true, frame: { x: 20 / 402, y: 208 / 874, width: 362 / 402, height: 28 / 874 } }
+    const knob = { role: 'switch', label: '', enabled: true, frame: { x: 321 / 402, y: 208 / 874, width: 63 / 402, height: 28 / 874 } }
+    screen.elements = [row, knob]
+    const onRow = { ...tapStep, point: [0.87, 0.254], touched: { point: { x: 0.2, y: 0.254 }, moving: false, element: { identifier: 'form.notify', label: 'Notifications', traits: 1, frame: row.frame } } } as unknown as RawStep
+    const { h } = compareHooks()
+    const lease = new PauseLease(ctap)
+    await matchRange(ctap, channel, lease, [launchStep, tapStep, tapStep, onRow], { start: 0, end: 4 }, null, h)
+    await lease.stop()
+    expect(flowsAsSteps()).toEqual([])
+  })
+
+  // Review on the fix: a row whose centre is past the screen's edge still gave way to the switch on screen, and is not
+  // searched for by its name after a swipe.
+  it('replays it at its point when the row runs off the screen', async () => {
+    const row = { role: 'switch', label: 'Notifications', identifier: 'form.notify', enabled: true, frame: { x: 20 / 402, y: 0.97, width: 362 / 402, height: 0.08 } }
+    const knob = { role: 'switch', label: '', enabled: true, frame: { x: 321 / 402, y: 0.97, width: 63 / 402, height: 0.02 } }
+    screen.elements = [row, knob]
+    const onRow = { ...tapStep, point: [0.87, 0.98], touched: { point: { x: 0.87, y: 0.98 }, moving: false, element: { identifier: 'form.notify', label: 'Notifications', traits: 1, frame: row.frame } } } as unknown as RawStep
+    const { h } = compareHooks()
+    const lease = new PauseLease(ctap)
+    await matchRange(ctap, channel, lease, [launchStep, tapStep, swipeUp, onRow], { start: 0, end: 4 }, null, h)
+    await lease.stop()
+    expect(flowsAsSteps()).toEqual([])
+  })
+
+  // A caption or an icon inside a reported cell is not a control: the cell, as the report says, is what was touched.
+  it('still taps a reported cell by its element when the touch went down on its caption', async () => {
+    const cell = { role: 'cell', label: 'Settings', identifier: 'row.settings', enabled: true, frame: { x: 0, y: 0.3, width: 1, height: 0.08 } }
+    const caption = { role: 'text', label: '$12.99', enabled: true, frame: { x: 0.7, y: 0.32, width: 0.2, height: 0.04 } }
+    screen.elements = [cell, caption]
+    const onCaption = { ...tapStep, point: [0.8, 0.34], touched: { point: { x: 0.8, y: 0.34 }, moving: false, element: { identifier: 'row.settings', label: 'Settings', traits: 1, frame: cell.frame } } } as unknown as RawStep
+    const { h } = compareHooks()
+    const lease = new PauseLease(ctap)
+    await matchRange(ctap, channel, lease, [launchStep, tapStep, tapStep, onCaption], { start: 0, end: 4 }, null, h)
+    await lease.stop()
+    expect(flowsAsSteps()).toEqual([['tapOn']])
+  })
+
   // CodeRabbit on #1433: a screen read again once it came late may show the app turned since the search; the step is
   // asked about and matched at that turn, not at the one read before the search.
   it('matches a named tap the search missed at the turn the late screen shows', async () => {

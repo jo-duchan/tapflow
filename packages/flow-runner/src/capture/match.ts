@@ -173,7 +173,9 @@ export function touchedElement(tree: readonly UIElement[], point: Point, touched
   const reported = recordedTarget(tree, touched)
   // A report names the nearest button around the touch, often a row or a cell around a smaller hit: that hit is what the
   // frames name and its centre takes the touch, so it stays. The report decides between elements that do not nest.
-  if (reported && contains(reported, point)) return hit && hit !== reported && holds(reported, hit) ? hit : reported
+  // A control a person aims at only has to sit in it: a SwiftUI Toggle's switch runs 2 pt past its row, and a capture that
+  // named the row wrote a tap on its centre, which does nothing (E2E 12-21, iOS 26.5).
+  if (reported && contains(reported, point)) return hit && hit !== reported && aimedInside(hit, reported) ? hit : reported
   if (!hit) return null
   const rival = tree.some((e) => e !== hit && AIMED.has(e.role) && (e.label || e.identifier) && contains(e, point)
     && !sitsIn(hit, e) && !sitsIn(e, hit))
@@ -483,6 +485,28 @@ function matchAction(raw: RawStep, ctx: MatchContext): CapturedStep {
     case 'imeAction': return { raw, step: { type: 'imeAction' } }
   }
 }
+
+/**
+ * The element a touch report names, unless the touch went down on a smaller control inside it (`givesWay`): a report
+ * names the nearest button around the touch, and a SwiftUI Toggle's row, whose centre does nothing, holds the switch
+ * that acts (`touchedElement` names that one, with `at`). For a host that replays a reported tap on its element (the
+ * dashboard's Match), so it does not replay the row's centre.
+ */
+export function namedByReport(tree: readonly UIElement[], point: Point, touched: TouchObservation | undefined): UIElement | null {
+  const reported = recordedTarget(tree, touched)
+  if (!reported) return null
+  const hit = hitTest(tree, point)
+  return hit && givesWay(hit, reported) ? null : reported
+}
+
+/** A reported element gives the touch to `hit`, a control a person aims at that sits in it: not a caption or an icon,
+ *  which leave the report standing here, and not a copy of it to a thousandth (`sameBox`, as `insideNamed`). */
+export const givesWay = (hit: UIElement, reported: UIElement): boolean =>
+  hit !== reported && AIMED.has(hit.role) && !sameBox(hit, reported) && sitsIn(hit, reported)
+
+/** `inner` is what a touch inside `outer` was for: held by it, as before, or a control a person aims at that sits in it.
+ *  A caption that runs past a reported cell is not, and the cell's name stands (review on the fix). */
+const aimedInside = (inner: UIElement, outer: UIElement): boolean => holds(outer, inner) || (AIMED.has(inner.role) && sitsIn(inner, outer))
 
 /**
  * The element of `tree` that a touch's report names (record-time observation): the button it was in, else the element

@@ -1,7 +1,7 @@
 import {
   defaultRange, dropRetried, EffectWatch, focusTap, retryCandidates, matchStep, rangeStartKeyboard, rangeStartOrientation, rangeStartTurn, reachQuestions, reachTargetOf, recordedSelector,
   recordedTurns, replaced, sameScreenShape, turnsBetween, type Direction,
-  recordedTarget, replayStep, runFlow, scrollDirectionOf, segment, selectorFor, exactUntil, SocketFlowDriver, statusBarRect,
+  namedByReport, recordedTarget, toScreen, replayStep, runFlow, scrollDirectionOf, segment, selectorFor, exactUntil, SocketFlowDriver, statusBarRect,
   diffAreas, SCREEN_DIFF_THRESHOLD, withoutAreas, type ScreenCells,
   toFlowSteps, waitForStableScreen, madeMidTransition, type CapturedStep, type Flow, type FlowResult, type KeyModifier, type MatchContext,
   type PinchFingers, type RawStep, type ScreenRect, type ScrollDirection, type Selector, type Step, type StepExpect, type StepRange,
@@ -373,7 +373,13 @@ function namedTap(raw: RawStep, tree: UIElement[], previous: RawStep | undefined
   const direction = (previous ? scrollDirectionOf(previous, turns) : null) ?? undefined
   // An iOS tree keeps rows a list has scrolled past: one whose centre is off the screen is searched for, as one the
   // tree does not hold is — `tapOn` alone would only fail it as off screen.
-  const target = recordedTarget(tree, raw.touched)
+  // Not a row around the control the touch went down on (a Toggle's switch): that is replayed at its point and named by
+  // `matchStep`, with `at`, since the row's centre does nothing (E2E 12-21, iOS 26.5) — searched for by the row after a
+  // swipe, it would be tapped at that centre again. The point as `matchStep` reads it: an Android report's is portrait.
+  const reported = recordedTarget(tree, raw.touched)
+  const target = namedByReport(tree, toScreen(raw.point, raw.space, turns), raw.touched)
+  // Gave way: the control it gave way to is on screen, under the point, even when the row's centre is not.
+  if (reported && !target) return undefined
   if (target && onScreen(target)) {
     const selector = selectorFor(tree, target)
     // The search for it is by what the export's `scroll { until }` writes (`exactUntil`), so Match and Verify stop alike.
@@ -673,7 +679,9 @@ export async function matchRange(
     // The chrome the channel holds, not the viewer's last render: a turn reported since is not drawn yet (CodeRabbit).
     const namedTurns = async (b: NonNullable<typeof before>) => {
       const previous = previousSent(slice, offset)
-      const frameTurn = previous?.kind === 'swipe' && previous.space === 'frame' ? frameTurnOf(await chromeNow(channel, tap)) : undefined
+      // The tap's own point too, which `namedTap` places as `matchStep` does.
+      const frameSpace = (previous?.kind === 'swipe' && previous.space === 'frame') || (raw.kind === 'tap' && raw.space === 'frame')
+      const frameTurn = frameSpace ? frameTurnOf(await chromeNow(channel, tap)) : undefined
       // The tap's read stands for the swipe's screen: `previousSent` is the step just before, and a turn between them
       // would be that step, not a swipe (#1218).
       return { ...(b.interfaceTurn !== undefined ? { interfaceTurn: b.interfaceTurn } : {}), ...(frameTurn !== undefined ? { frameTurn } : {}),
