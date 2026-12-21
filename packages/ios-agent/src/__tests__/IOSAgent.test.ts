@@ -1165,6 +1165,20 @@ describe('IOSAgent', () => {
       browser.close()
     })
 
+    // CodeRabbit on #1520: what a retired session's boot wanted would otherwise keep a runner's end writing it on.
+    it('wants nothing of a device once its session is retired', async () => {
+      const enable = vi.spyOn(AppAccessibility.prototype, 'enable').mockResolvedValue()
+      const { agent, browser, internals, sent } = await bootedAgent(mockSimctl(true), false)
+      internals.handleRelayMessage({ type: 'device:boot', sessionId: agent.sessionId!, requestId: 'rq-a', payload: { deviceId: 'dev-1', automation: true } } as never)
+      await vi.waitFor(() => expect(sent.some((m) => m.type === 'device:ready')).toBe(true), { timeout: 3000 })
+      const reasons = (internals as unknown as { appAccessibility: { reasons: Map<string, unknown> } }).appAccessibility.reasons
+      expect(reasons.has('dev-1')).toBe(true)
+      agent.disconnect()
+      expect(reasons.has('dev-1')).toBe(false)
+      enable.mockRestore()
+      browser.close()
+    })
+
     it('launches anyway once the wait for app accessibility runs out', async () => {
       const simctl = mockSimctl(true)
       const { agent, browser, sent } = await bootedAgent(simctl, false, { launchAccessibilityWaitMs: 20 })
@@ -1867,8 +1881,9 @@ describe('IOSAgent', () => {
         await t.boot(true, 1)
         let release!: () => void
         t.enable.mockImplementationOnce(() => new Promise<void>((r) => { release = r }))
+        const before = t.enable.mock.calls.length
         t.send('capture:observe', 'o1', { on: false })
-        await vi.waitFor(() => expect(t.enable).toHaveBeenCalled(), { timeout: 2000 })
+        await vi.waitFor(() => expect(t.enable).toHaveBeenCalledTimes(before + 1), { timeout: 2000 })
         const devices = await t.simctl.listDevices()
         vi.mocked(t.simctl.listDevices).mockResolvedValue(devices.map((d) => ({ ...d, status: 'shutdown' as const })))
         await t.boot(false, 2)
