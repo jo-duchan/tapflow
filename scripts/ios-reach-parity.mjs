@@ -87,7 +87,7 @@ async function main() {
     const win = Array.isArray(read.nodes) ? read.nodes.find((n) => n?.y === 2 && Array.isArray(n.f))?.f : undefined
     return { read, elements: observerTreeElements(read.nodes)?.elements, size: win ? { w: Math.min(win[2], win[3]), h: Math.max(win[2], win[3]) } : undefined }
   }
-  let compared = 0, differing = 0
+  let compared = 0, differing = 0, answered = 0
   try {
     if (opts.launch) {
       await writeAccessibility(opts.udid, true)
@@ -126,6 +126,7 @@ async function main() {
             else diffs.push({ target: targets[i], app: a, runner: fromRunner[i] })
           })
           compared++
+          answered += same + diffs.length
           if (diffs.length) differing++
           console.log(`round ${round}: ${targets.length} targets — ${same} agree, ${handed} handed to the runner, ${diffs.length} DIFFER; app ${Math.round(appMs)} ms, runner ${Math.round(runnerMs)} ms`)
           for (const d of diffs) console.log('  ', JSON.stringify(d))
@@ -135,10 +136,18 @@ async function main() {
     }
   } finally {
     runner.stop()
-    if (opts.launch) await writeAccessibility(opts.udid, prior)
+    if (opts.launch) {
+      // The runner's test session writes app accessibility off 0.35–0.4 s after it ends (packages/ios-agent/AGENTS.md),
+      // and stop() does not wait for that: put the value back after it, and check it held.
+      await sleep(1500)
+      await writeAccessibility(opts.udid, prior)
+      await sleep(1000)
+      if ((await readAccessibility(opts.udid)) !== prior) await writeAccessibility(opts.udid, prior)
+    }
   }
-  console.log(`${compared} of ${opts.rounds} rounds compared, ${differing} with differences`)
-  process.exitCode = differing > 0 ? 1 : compared === 0 ? 2 : 0
+  console.log(`${compared} of ${opts.rounds} rounds compared, ${answered} answers from the app compared, ${differing} rounds with differences`)
+  // No answer from the app compared is no evidence: every target handed back passes otherwise.
+  process.exitCode = differing > 0 ? 1 : answered === 0 ? 2 : 0
 }
 
 main().catch((e) => {

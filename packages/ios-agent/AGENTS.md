@@ -738,7 +738,8 @@ rejected ones included — is [contributing/ios-ui-tree-sources.md](../../contri
   hit test, ends the search there rather than passing to the window behind), a target an ancestor's frame cuts, the
   application and windows aside (the visible frame here is the window's clip alone), a point the soft keyboard may cover (the app's hit test does not see
   the keyboard's window; until `DidHide`, the union of its begin and end frames), a system scroll bar (XCTest picks another point), and what a 1 s budget did not reach,
-  counted from before the snapshot and checked at every point (one 50 ms slice per main-queue turn). So `occluded` and
+  counted from before the snapshot and checked at every point (one 50 ms slice per main-queue turn; a slice after the
+  first takes the snapshot again, and the rest are the runner's if the screen changed). So `occluded` and
   `unknown` are only ever the runner's. The whole request is the runner's on an iPad (not measured: a floating keyboard
   posts `DidHide`), when the app is not active, turned (before or after the snapshot), shows a web page or a window of another frame, or is away or silent; a reach silence does
   not count against its trees, but the app is not asked for reach again until a tree answer says it answers it. A

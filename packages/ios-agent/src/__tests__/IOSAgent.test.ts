@@ -1108,6 +1108,17 @@ describe('IOSAgent', () => {
       close()
     })
 
+    it('starts no runner for a simulator quit outside tapflow while the app was asked', async () => {
+      const { agent, internals, runner, reach, close } = await setup()
+      vi.spyOn(AppObserver.prototype, 'reach').mockImplementation(async () => {
+        (internals.deviceStates.get(agent.sessionId!) as unknown as { booted: boolean }).booted = false
+        return { kind: 'silent' }
+      })
+      expect((await reach([T('a')]))?.[0]).toMatchObject({ state: 'unknown', reason: expect.stringMatching(/shut down or booted again/) })
+      expect(runner).not.toHaveBeenCalled()
+      close()
+    })
+
     it('forgets at a boot that the app answered reach: the injected library is the boot\'s', async () => {
       const { agent, internals, close } = await setup()
       internals.handleRelayMessage({ type: 'device:boot', sessionId: agent.sessionId!, requestId: 'rq-reboot', payload: { deviceId: 'dev-1' } } as never)

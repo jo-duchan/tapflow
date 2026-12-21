@@ -726,15 +726,19 @@ static void tfo_reach_answer(uint64_t nonce, int64_t waitedMs) {
   // are the runner's. The agent waits 1.5 s, less what an app coming up already took.
   NSMutableArray *results = [NSMutableArray arrayWithCapacity:targets.count];
   NSMutableDictionary *subtrees = [NSMutableDictionary dictionary];
+  __block BOOL moved = NO;
   __block void (^slice)(void);
   slice = ^{
     double t0 = tfo_mono_ms();
     BOOL activeNow = tfo_active();
     NSArray *windows = tfo_windows_front_to_back();
     g_ax_set_client(TFO_XCTEST_CLIENT);
+    // The app ran between slices: what is judged against the snapshot is judged only while the screen is still it, or
+    // a target the app removed could read as reached through an ancestor that stayed.
+    if (results.count > 0 && activeNow && ![tfo_snapshot_of(tfo_app(), NO) isEqualToArray:nodes]) moved = YES;
     while (results.count < targets.count) {
       double t = tfo_mono_ms();
-      if (t - started > budget || !activeNow) { [results addObject:tfo_runner(@"budget")]; continue; }
+      if (t - started > budget || !activeNow || moved) { [results addObject:tfo_runner(moved ? @"moved" : @"budget")]; continue; }
       if (t - t0 > 50) break;
       NSDictionary *one = nil;
       @try { one = tfo_reach_one(targets[results.count], nodes, ends, win, windows, subtrees, started + budget); } @catch (NSException *e) { one = tfo_runner(@"failed"); }

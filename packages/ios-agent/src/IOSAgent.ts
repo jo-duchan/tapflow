@@ -367,7 +367,10 @@ const ORIENT_LABELS: Record<DeviceOrientation, GuestOrientation> = {
 /** Stale once the device is shut down or booted again after this call: `bootSeq` moved. */
 const staleFor = (state: DeviceState): (() => boolean) => {
   const seq = state.bootSeq
-  return () => seq !== state.bootSeq
+  // A simulator quit outside tapflow leaves the seq where it was (`endStreamOfQuitDevice`), so a device that was up and
+  // is no longer counts too.
+  const up = state.booted
+  return () => seq !== state.bootSeq || (up && !state.booted)
 }
 
 interface DeviceState {
