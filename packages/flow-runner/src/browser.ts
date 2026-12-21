@@ -9,6 +9,7 @@ export { EffectWatch, agreedEffect, describeAnchor, keyboardArea, splitNumbers }
 export { holdStill, HOLD_FRAME_MS, HOLD_WOBBLE, MAX_HOLD_MS } from './hold.js'
 export { runFlow, waitForStableScreen, missingSecret, missingSecretMessage, matchSelector, activityLabel, refusedFlow } from './engine.js'
 export type { FlowDriver, FlowResult, StepResult, EngineOptions, EngineClock, SelectorSuggestion, PinchFingers, AnchorFailure } from './engine.js'
+export type { LastAction } from './pace.js'
 export { unavailableButton, unavailableButtonMessage } from './platformCheck.js'
 export type { UnavailableButton } from './platformCheck.js'
 export { DeviceLacksError, EnvironmentStepError, TransientQueryError, formatError, isEnvironmentStepFailure, markEnvironmentFailure } from './errors.js'

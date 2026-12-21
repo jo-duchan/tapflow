@@ -3,17 +3,18 @@ import type { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js'
 import { makeFlowDriver, registerTools } from '../tools.js'
 import { SessionEndedError, SessionLeftError, type TapflowClient } from '../client.js'
 import { DeviceLacksError, EnvironmentStepError, isEnvironmentStepFailure, parseFlow, runFlow, TransientQueryError } from '@tapflowio/flow-runner'
+import type { LastAction } from '@tapflowio/flow-runner'
 
 type ToolResult = { content: unknown[]; isError?: boolean }
 type Handler = (args: Record<string, unknown>) => Promise<ToolResult>
 
 // Capture the tool handlers registered by registerTools so we can invoke run_flow directly.
-function captureTools(client: TapflowClient): Map<string, Handler> {
+function captureTools(client: TapflowClient, options: Parameters<typeof registerTools>[2] = {}): Map<string, Handler> {
   const handlers = new Map<string, Handler>()
   const server = {
     registerTool: (name: string, _config: unknown, handler: Handler) => { handlers.set(name, handler) },
   }
-  registerTools(server as unknown as McpServer, client)
+  registerTools(server as unknown as McpServer, client, options)
   return handlers
 }
 
@@ -35,10 +36,29 @@ function fakeClient(calls: string[]): TapflowClient {
     reach: vi.fn(async (_s: string, targets: unknown[]) => targets.map(() => ({ state: 'unknown', reason: 'fake client' }))),
     reconnectIfClosed: vi.fn(async () => {}),
     releasedByReconnect: vi.fn(() => undefined),
+    lastAction: vi.fn((_s: string): LastAction | undefined => undefined),
+    noteRun: vi.fn((_s: string, _l: LastAction) => {}),
     activity: vi.fn(),
     lookupBuild: vi.fn(async () => ({ kind: 'unknown', reason: 'no token' })),
   } as unknown as TapflowClient
 }
+
+// #1524: a run_flow picks up where the session's last tool call left off, as a tap does, and leaves its own last action.
+describe('run_flow — after another tool call', () => {
+  it('waits out the screen an earlier call may have opened, and leaves its last action for the next', async () => {
+    const row = { role: 'button' as const, label: 'Row', enabled: true, frame: { x: 0, y: 0.4, width: 1, height: 0.1 } }
+    const c = fakeClient([])
+    vi.mocked(c.queryUITree).mockResolvedValue([row])
+    vi.mocked(c.lastAction).mockReturnValue({ at: 0 })
+    let now = 100
+    const sleeps: number[] = []
+    const run = captureTools(c, { engineClock: { now: () => now, sleep: async (ms: number) => { sleeps.push(ms); now += ms } } }).get('run_flow') as Handler
+    const res = await run({ sessionId: 's1', flow: 'steps:\n  - tapOn: "Row"\n' })
+    expect(res.isError).toBeFalsy()
+    expect(sleeps).toEqual([500])
+    expect(vi.mocked(c.noteRun).mock.calls).toEqual([['s1', expect.objectContaining({ at: 600 })]])
+  })
+})
 
 describe('run_flow — runs only a flow for the build\'s app', () => {
   const runFlowHandler = (client: TapflowClient) => captureTools(client).get('run_flow') as Handler

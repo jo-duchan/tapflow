@@ -1,4 +1,4 @@
-import { Pace, positions } from './pace.js'
+import { Pace, positions, type LastAction } from './pace.js'
 import type { UIElement } from '@tapflowio/agent-core'
 import type { ChromePayload, LaunchApplied, LaunchOptions, ReachResult } from '@tapflowio/protocol'
 import { EXPECTING_STEPS, type Flow, type InElement, type KeyModifier, type Selector, type Step, type ScrollDirection, type Viewport } from './schema.js'
@@ -80,6 +80,12 @@ export interface FlowDriver {
 
 export interface EngineOptions {
   defaultTimeoutMs?: number
+  /**
+   * The last action an earlier run on the same session sent (its `FlowResult.lastAction`, or the time a client's own
+   * input was answered), on `clock`'s base: a touch made right after it waits out the screen it may have opened, as one
+   * in the same run does (#1524). An MCP `tap` is a run of its own on every call.
+   */
+  lastAction?: LastAction
   /**
    * The most a step waits between two reads of the screen (default 500 ms). A check of a condition — an element shown or
    * gone, a field's value, a touch's effect — is asked again sooner when reads are fast: twice the last read that
@@ -231,6 +237,11 @@ export interface FlowResult {
    * fold. Environmental, and like `failedBeforeRun` it does not make the device suspect.
    */
   deviceLacks?: true
+  /**
+   * The last action this run sent and the last move it saw, or the ones it was given (`EngineOptions.lastAction`), for
+   * the next run on the session to pick up. Not for a report: it holds a whole screen.
+   */
+  lastAction?: LastAction
 }
 
 /** Steps that only read the device: not an action a touch after them waits out (`Pace.acted`). */
@@ -1620,6 +1631,7 @@ export async function runFlow(flow: Flow, driver: FlowDriver, options: EngineOpt
   const timeoutMs = normalizeTimeoutMs(options.defaultTimeoutMs ?? DEFAULT_TIMEOUT_MS, 'default timeout')
   const pollIntervalMs = options.pollIntervalMs ?? DEFAULT_POLL_INTERVAL_MS
   const pace = new Pace(pollIntervalMs, options.clock ?? REAL_CLOCK)
+  if (options.lastAction) pace.seed(options.lastAction)
   const paced = pace.watch(driver)
   const missing = missingSecret(flow, options.secrets)
   if (missing) return refusedFlow(flow, missing.index, missingSecretMessage(missing.name), { beforeRun: true })
@@ -1733,5 +1745,7 @@ export async function runFlow(flow: Flow, driver: FlowDriver, options: EngineOpt
   if (deviceLacks) result.deviceLacks = true
   if (failureScreenshot !== undefined) result.failureScreenshot = failureScreenshot
   if (screenshotMissed) result.screenshotMissed = true
+  const last = pace.last
+  if (last) result.lastAction = last
   return result
 }

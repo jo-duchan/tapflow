@@ -212,6 +212,55 @@ describe('a touch waits out a screen that may still be sliding in', () => {
     expect(c.sleeps).toEqual([100, 100, 500])
   })
 
+  // #1524: an MCP `tap` is a run of its own on every call. Split over two runs, the touch waits as it does in one.
+  describe('across runs, from the last action an earlier run left', () => {
+    it('waits after a touch an earlier run made that brought a new screen', async () => {
+      const c = clockOf()
+      const { driver } = device(c, [[at('Display Settings', 0.2)], [at('Match System', 0.3, 'switch')]])
+      const first = await runFlow(flowOf('steps:\n  - tapOn: "Display Settings"\n'), driver, { clock: c.clock })
+      expect(first.lastAction).toMatchObject({ at: 0, screen: [{ label: 'Display Settings' }] })
+      const second = await runFlow(flowOf('steps:\n  - tapOn: "Match System"\n'), driver, { clock: c.clock, lastAction: first.lastAction! })
+      expect(second.status).toBe('passed')
+      expect(c.sleeps).toEqual([600])
+    })
+
+    it('does not wait when the screen is the one the earlier run\'s action left', async () => {
+      const c = clockOf()
+      const { driver } = device(c, [[at('Bold', 0.2), at('Italic', 0.3)]])
+      const first = await runFlow(flowOf('steps:\n  - tapOn: "Bold"\n'), driver, { clock: c.clock })
+      await runFlow(flowOf('steps:\n  - tapOn: "Italic"\n'), driver, { clock: c.clock, lastAction: first.lastAction! })
+      expect(c.sleeps).toEqual([])
+    })
+
+    it('waits out what is left of the window after an input whose screen before it is unknown', async () => {
+      const c = clockOf()
+      const { driver } = device(c, [[at('Italic', 0.3)]])
+      c.advance(200)
+      await runFlow(flowOf('steps:\n  - tapOn: "Italic"\n'), driver, { clock: c.clock, lastAction: { at: 0 } })
+      expect(c.sleeps).toEqual([400])
+    })
+
+    it('does not wait for an action long past', async () => {
+      const c = clockOf()
+      const { driver } = device(c, [[at('Italic', 0.3)]])
+      c.advance(5_000)
+      await runFlow(flowOf('steps:\n  - tapOn: "Italic"\n'), driver, { clock: c.clock, lastAction: { at: 0 } })
+      expect(c.sleeps).toEqual([])
+    })
+
+    // A sign-in's answer pushes the next screen after the run that waited for it ended: the move it saw is carried too.
+    it('waits out a change an earlier run saw after its action', async () => {
+      const c = clockOf()
+      const still = [at('Log in', 0.2), at('Profile', 0.5)]
+      const moved = [at('Log in', 0.2), at('Profile', 0.6), at('Welcome', 0.1, 'text')]
+      const { driver } = device(c, [still, still, still, moved])
+      const first = await runFlow(flowOf('steps:\n  - tapOn: "Log in"\n  - assertVisible: "Welcome"\n'), driver, { pollIntervalMs: 100, clock: c.clock })
+      expect(first.lastAction).toMatchObject({ at: 0, movedAt: 100 })
+      await runFlow(flowOf('steps:\n  - tapOn: "Profile"\n'), driver, { pollIntervalMs: 100, clock: c.clock, lastAction: first.lastAction! })
+      expect(c.sleeps).toEqual([100, 100, 500])
+    })
+  })
+
   // A back press reads nothing, so the last tree is the list read before the push it undoes: held against that, the
   // list sliding back in would look unchanged and be touched mid-pop.
   it('waits after a step that read nothing, whose screen before it is unknown', async () => {

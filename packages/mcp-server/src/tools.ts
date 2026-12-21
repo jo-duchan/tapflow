@@ -6,7 +6,7 @@ import type { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js'
 import { fromFramePoint, toFramePoint, type InterfaceTurn } from '@tapflowio/protocol/screen'
 import type { CapturePhase, UIElementFrame } from '@tapflowio/protocol'
 import { createHash } from 'crypto'
-import { DeviceLacksError, EnvironmentStepError, InputRefusedError, activityLabel, isEligible, missingSecret, missingSecretMessage, parseFlow, reachTargetOf, refusedFlow, runFlow, unavailableButton, unavailableButtonMessage, viewportOf, waitForStableScreen, type FlowDriver, type FlowResult, type EngineOptions, type EngineClock } from '@tapflowio/flow-runner'
+import { DeviceLacksError, EnvironmentStepError, InputRefusedError, activityLabel, isEligible, missingSecret, missingSecretMessage, parseFlow, reachTargetOf, refusedFlow, runFlow, unavailableButton, unavailableButtonMessage, viewportOf, waitForStableScreen, type FlowDriver, type FlowResult, type EngineOptions, type EngineClock, type LastAction } from '@tapflowio/flow-runner'
 import { agentFlow, agentSteps, effectsByVerify, namedByVerify, type AgentStep } from '@tapflowio/flow-runner/browser'
 import { SessionEndedError, SessionLeftError, UNCONFIRMED_INPUT_PREFIX, type TapflowClient } from './client.js'
 import { AgentCaptureRecorder, KEEP_AFTER_RELEASE_MS, recordingDriver } from './capture.js'
@@ -403,6 +403,15 @@ export function registerTools(server: McpServer, client: TapflowClient, options:
   const launchScreenWaitMs = options.launchScreenWaitMs ?? LAUNCH_SCREEN_WAIT_MS
   const pointReachMs = options.pointReachMs ?? POINT_REACH_MS
   const verifyClock = options.engineClock ? { clock: options.engineClock } : {}
+  /**
+   * A tool's flow run picks up the session's last action (#1524): each `tap` is a run of its own, and a touch right
+   * after another call opened a screen would otherwise not wait out the screen sliding in. Not for Verify, which
+   * starts from a reset and launch of its own. One clock for the run and the stamps it is compared with.
+   */
+  const carried = (sessionId: string): { lastAction?: LastAction; clock?: EngineClock } => {
+    const lastAction = client.lastAction(sessionId)
+    return { ...verifyClock, ...(lastAction ? { lastAction } : {}) }
+  }
   const progressHeartbeat = options.progressHeartbeat ?? heartbeatEvery
   /** Each running call's progress reporter, by the request context the SDK handed it: set by `register` only when the
    *  client asked for progress, so a tool calls it through `progressOf(extra)` and a call nobody watches sends nothing. */
@@ -977,7 +986,9 @@ export function registerTools(server: McpServer, client: TapflowClient, options:
         const result = await runFlow(parsed, driver, {
           onStep: stepsToWatchers(sessionId, progressOf(extra)),
           ...(platform !== undefined ? { platform } : {}),
+          ...carried(sessionId),
         })
+        if (result.lastAction) client.noteRun(sessionId, result.lastAction)
         if (rec) {
           rec.take()
           const passed = result.steps.findIndex((s) => s.status !== 'passed')
@@ -1366,7 +1377,8 @@ export function registerTools(server: McpServer, client: TapflowClient, options:
       if (text !== undefined && first && (first.type === 'tapOn' || first.type === 'longPressOn')) first.selector.timeoutMs = ELEMENT_WAIT_S * 1000
       const rec = recording(sessionId)
       const touch: Parameters<typeof recordingDriver>[2] = {}
-      const result = await runFlow(flow, rec ? recordingDriver(makeFlowDriver(client, sessionId), rec, touch) : makeFlowDriver(client, sessionId), {})
+      const result = await runFlow(flow, rec ? recordingDriver(makeFlowDriver(client, sessionId), rec, touch) : makeFlowDriver(client, sessionId), carried(sessionId))
+      if (result.lastAction) client.noteRun(sessionId, result.lastAction)
       const done = result.steps[0]
       // The element as the agent named it, without the wait this tool added: the flow's own step waits as any does.
       const said = flow.steps[0]

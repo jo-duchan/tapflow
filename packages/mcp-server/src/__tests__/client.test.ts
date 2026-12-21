@@ -112,6 +112,62 @@ describe('TapflowClient', () => {
     await relay.close()
   })
 
+  // #1524: an MCP `tap` is a flow run of its own, and waits from the session's last action, which this client keeps.
+  describe('the last action, for the next flow run to wait from', () => {
+    let clock = 1_000
+    let timed: TapflowClient
+    beforeEach(async () => {
+      clock = 1_000
+      timed = new TapflowClient(`ws://localhost:${relay.port}`, 'tflw_pat_test', { now: () => clock })
+      await timed.connect()
+    })
+    afterEach(() => { timed.disconnect() })
+
+    it('is when an input was answered, landed or not', async () => {
+      expect(timed.lastAction('sess-1')).toBeUndefined()
+      await timed.tap('sess-1', 1, 2)
+      expect(timed.lastAction('sess-1')).toEqual({ at: 1_000 })
+      clock = 2_000
+      relay.setInputAck('error')
+      await expect(timed.pressKey('sess-1', 'Enter')).rejects.toThrow()
+      expect(timed.lastAction('sess-1')).toEqual({ at: 2_000 })
+      // Unanswered on a session that has answered before: it may have landed.
+      clock = 3_000
+      relay.setInputAck('none')
+      await expect(timed.tap('sess-1', 1, 2)).rejects.toThrow(/could not confirm/i)
+      expect(timed.lastAction('sess-1')).toEqual({ at: 3_000 })
+    }, 15_000)
+
+    it('is when an app command was answered', async () => {
+      echoReply(relay, 'app:launch', { type: 'app:launch-done' })
+      clock = 3_000
+      await timed.launchApp('sess-1', 7)
+      expect(timed.lastAnsweredAt('sess-1')).toBe(3_000)
+    })
+
+    it('is the last run\'s, screen and all, unless an input was answered after it, and keeps the move it saw', () => {
+      const screen = [{ role: 'button' as const, label: 'A', enabled: true, frame: { x: 0, y: 0, width: 1, height: 0.1 } }]
+      timed.noteRun('sess-1', { at: 1_500, screen, movedAt: 1_400 })
+      expect(timed.lastAction('sess-1')).toEqual({ at: 1_500, screen, movedAt: 1_400 })
+      // An older run that ends later does not replace it.
+      timed.noteRun('sess-1', { at: 1_200 })
+      expect(timed.lastAction('sess-1')).toEqual({ at: 1_500, screen, movedAt: 1_400 })
+    })
+
+    it('drops the run\'s screen once an input is answered after it', async () => {
+      timed.noteRun('sess-1', { at: 500, screen: [], movedAt: 400 })
+      await timed.tap('sess-1', 1, 2)
+      expect(timed.lastAction('sess-1')).toEqual({ at: 1_000, movedAt: 400 })
+    })
+
+    it('is forgotten when the session is left', async () => {
+      await timed.tap('sess-1', 1, 2)
+      timed.noteRun('sess-1', { at: 1_000 })
+      timed.disconnectDevice('sess-1')
+      expect(timed.lastAction('sess-1')).toBeUndefined()
+    })
+  })
+
   // #1400: the relay drops a phase past its bounds whole, and a lost end leaves the Verify running on every watch page.
   describe('capturePhase', () => {
     it('cuts a name, a device and a reason to the relay\'s bounds rather than losing the frame', async () => {

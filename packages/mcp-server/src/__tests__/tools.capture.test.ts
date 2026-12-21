@@ -4,6 +4,7 @@ import type { BrowserToRelay, CaptureObservation, CapturePhase, UIElement } from
 import { registerTools } from '../tools.js'
 import type { TapflowClient } from '../client.js'
 import { AgentCaptureRecorder, KEEP_AFTER_RELEASE_MS } from '../capture.js'
+import type { LastAction } from '@tapflowio/flow-runner'
 
 // MCP Flow Capture (L6a): the agent's actions recorded by this server, judged with capture_flow, verified from a reset.
 type ToolResult = { content: Array<{ type: string; text?: string }>; isError?: boolean }
@@ -55,6 +56,8 @@ function harness(opts: { observe?: () => Promise<boolean>; platform?: string; la
     screenshot: vi.fn(async () => Buffer.from('png')),
     reconnectIfClosed: vi.fn(async () => {}),
     releasedByReconnect: vi.fn((_s: string): string | undefined => undefined),
+    lastAction: vi.fn((_s: string): LastAction | undefined => undefined),
+    noteRun: vi.fn((_s: string, _l: LastAction) => {}),
     activity: vi.fn(),
     capturePhase: vi.fn(),
   }
