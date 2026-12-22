@@ -399,7 +399,7 @@ With a token that has `builds:write` and an owner who is not a Viewer, the run i
 
 ## `tapflow flow import`
 
-Convert Maestro flows into tapflow flows. Without `--agent`, nothing is run and no relay is needed. With `--agent`, your own AI agent CLI finishes each flow the conversion could not, as well as each test in an Appium, Espresso or XCUITest file. A flow is kept only after `tapflow flow run` replays it from a reset.
+Convert Maestro flows into tapflow flows. Without `--agent`, nothing is run and no relay is needed. With `--agent`, your own AI agent CLI finishes each flow the conversion could not, as well as each Appium, Espresso or XCUITest test file. A flow is kept only after `tapflow flow run` replays it from a reset.
 
 ```sh
 tapflow flow import --from maestro .maestro/

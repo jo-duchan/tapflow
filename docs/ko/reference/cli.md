@@ -387,7 +387,7 @@ Mac에서는 한 번에 기기 하나를 부팅합니다. 부팅 중인 기기�
 
 ## `tapflow flow import`
 
-Maestro 플로우를 tapflow 플로우로 변환합니다. `--agent` 없이 쓰면 아무것도 실행하지 않으며 릴레이도 필요하지 않습니다. `--agent`를 쓰면 변환하지 못한 플로우와 Appium·Espresso·XCUITest 파일의 각 테스트를 사용자의 AI 에이전트 CLI가 마무리합니다. 플로우는 `tapflow flow run`이 기기를 초기화한 뒤 재생해 통과한 것만 남습니다.
+Maestro 플로우를 tapflow 플로우로 변환합니다. `--agent` 없이 쓰면 아무것도 실행하지 않으며 릴레이도 필요하지 않습니다. `--agent`를 쓰면 변환하지 못한 플로우와 Appium·Espresso·XCUITest 테스트 파일을 하나씩 사용자의 AI 에이전트 CLI가 마무리합니다. 플로우는 `tapflow flow run`이 기기를 초기화한 뒤 재생해 통과한 것만 남습니다.
 
 ```sh
 tapflow flow import --from maestro .maestro/
