@@ -362,7 +362,7 @@ export default withMermaid(defineConfig({
       label: '한국어',
       lang: 'ko-KR',
       description:
-        '브라우저에서 직접 테스트하고, AI 에이전트에게 MCP로 맡기고, 저장한 플로우를 CI에서 재생하세요. 시뮬레이터와 에뮬레이터는 팀이 이미 가진 Mac에서 돌아갑니다.',
+        'iOS·Android 앱을 브라우저에서 직접 테스트하고, AI 에이전트에게 MCP로 맡기고, 저장한 플로우를 CI에서 재생하세요. 시뮬레이터와 에뮬레이터는 팀이 이미 가진 Mac에서 돌아갑니다.',
       themeConfig: {
         nav: [
           { text: '문서', link: '/ko/get-started/introduction', activeMatch: docsActiveMatch(koSidebar, '/ko') },

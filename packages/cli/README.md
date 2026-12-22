@@ -95,7 +95,7 @@ On a Mac:
 ```sh
 npm install -g tapflow
 tapflow setup   # installs what the simulators and emulators need
-tapflow start   # starts the relay and an agent
+tapflow start   # starts the relay and the agents (Android only: add --platform android)
 ```
 
 Open `http://localhost:4000`, create the admin account, and upload a build. If something is missing, `tapflow doctor` says what.
@@ -119,7 +119,7 @@ For a team, run the relay on an always-on machine on your network:
 
 ```sh
 export TAPFLOW_ADMIN_PASSWORD='<at least 8 characters>'
-docker run -d -p 4000:4000 -v tapflow-data:/app/.tapflow/data \
+docker run -d --restart unless-stopped -p 4000:4000 -v tapflow-data:/app/.tapflow/data \
   -e TAPFLOW_RELAY_URL=http://<relay-host-ip>:4000 \
   -e TAPFLOW_ADMIN_EMAIL=you@example.com \
   -e TAPFLOW_ADMIN_PASSWORD \
@@ -128,16 +128,16 @@ docker run -d -p 4000:4000 -v tapflow-data:/app/.tapflow/data \
 
 The two admin variables create the first account. Sign in with them at `http://<relay-host-ip>:4000`.
 
-Then connect each Mac to it, with an [Agent-type token](https://www.tapflow.dev/operate/agents#remote-relay-authentication) that an Admin creates in **Settings → Tokens**:
+On each Mac, install and set up tapflow (the first two Quick Start commands), then connect it with an [Agent-type token](https://www.tapflow.dev/operate/agents#remote-relay-authentication) that an Admin creates in **Settings → Tokens**:
 
 ```sh
 tapflow agent start --relay ws://<relay-host-ip>:4000 --token <agent-token>
 ```
 
 - Builds, recordings and accounts are stored on the relay host. tapflow has no cloud service to send them to.
-- Browsers always sign in. An agent or tool on another machine needs a token; only one on the relay's own machine can connect without it.
+- Browsers always sign in. Agents and tools need a token, except an agent on the same machine as a relay that is not in Docker.
 - An AI agent sends the screenshots and UI trees it reads to its model. If that model runs in the cloud, that data leaves your network.
-- Whoever can reach the relay is who you are exposing, so set up HTTPS before you open it beyond a network you trust.
+- Without HTTPS, sign-ins and the device stream cross the network unencrypted. Set it up before you use the relay on a network you do not fully trust.
 
 Guides: [Docker](https://www.tapflow.dev/operate/docker) · [Self-hosting](https://www.tapflow.dev/operate/deployment) · [External access](https://www.tapflow.dev/operate/external-access) · [Security & privacy](https://www.tapflow.dev/reference/security). Found a vulnerability? See [SECURITY.md](https://github.com/jo-duchan/tapflow/blob/main/SECURITY.md).
 
