@@ -37,7 +37,8 @@ function fakeClient(calls: string[]): TapflowClient {
     reconnectIfClosed: vi.fn(async () => {}),
     releasedByReconnect: vi.fn(() => undefined),
     lastAction: vi.fn((_s: string): LastAction | undefined => undefined),
-    noteRun: vi.fn((_s: string, _l: LastAction) => {}),
+    leaveCount: vi.fn((_s: string) => 0),
+    noteRun: vi.fn((_s: string, _l: LastAction, _leaves: number) => {}),
     activity: vi.fn(),
     lookupBuild: vi.fn(async () => ({ kind: 'unknown', reason: 'no token' })),
   } as unknown as TapflowClient
@@ -56,7 +57,7 @@ describe('run_flow — after another tool call', () => {
     const res = await run({ sessionId: 's1', flow: 'steps:\n  - tapOn: "Row"\n' })
     expect(res.isError).toBeFalsy()
     expect(sleeps).toEqual([500])
-    expect(vi.mocked(c.noteRun).mock.calls).toEqual([['s1', expect.objectContaining({ at: 600 })]])
+    expect(vi.mocked(c.noteRun).mock.calls).toEqual([['s1', expect.objectContaining({ at: 600 }), 0]])
   })
 })
 

@@ -31,7 +31,8 @@ function client(reach: (target: UIElement) => ReachResult, tree: UIElement[] = [
     reconnectIfClosed: vi.fn(async () => {}),
     releasedByReconnect: vi.fn(() => undefined),
     lastAction: vi.fn((_s: string): LastAction | undefined => undefined),
-    noteRun: vi.fn((_s: string, _l: LastAction) => {}),
+    leaveCount: vi.fn((_s: string) => 0),
+    noteRun: vi.fn((_s: string, _l: LastAction, _leaves: number) => {}),
     activity: vi.fn(),
   } as unknown as TapflowClient
 }
@@ -48,7 +49,7 @@ describe('tap — after another tool call', () => {
     const res = await tapTool(c, { engineClock: { now: () => now, sleep: async (ms: number) => { sleeps.push(ms); now += ms } } })({ sessionId: 's1', element: { id: 'list.row.13' } })
     expect(res.isError).toBeFalsy()
     expect(sleeps).toEqual([500])
-    expect(vi.mocked(c.noteRun).mock.calls).toEqual([['s1', expect.objectContaining({ at: 600, screen: [ROW] })]])
+    expect(vi.mocked(c.noteRun).mock.calls).toEqual([['s1', expect.objectContaining({ at: 600, screen: [ROW] }), 0]])
   })
 
   it('does not wait with nothing done before it', async () => {

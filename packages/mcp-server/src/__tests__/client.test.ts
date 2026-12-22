@@ -156,23 +156,36 @@ describe('TapflowClient', () => {
 
     it('is the last run\'s, screen and all, unless an input was answered after it, and keeps the move it saw', () => {
       const screen = [{ role: 'button' as const, label: 'A', enabled: true, frame: { x: 0, y: 0, width: 1, height: 0.1 } }]
-      timed.noteRun('sess-1', { at: 1_500, screen, movedAt: 1_400 })
+      timed.noteRun('sess-1', { at: 1_500, screen, movedAt: 1_400 }, 0)
       expect(timed.lastAction('sess-1')).toEqual({ at: 1_500, screen, movedAt: 1_400 })
-      // An older run that ends later does not replace it.
-      timed.noteRun('sess-1', { at: 1_200 })
+      // An older run that ends later does not replace it, but a later move it saw is kept (CodeRabbit on #1530).
+      timed.noteRun('sess-1', { at: 1_200 }, 0)
       expect(timed.lastAction('sess-1')).toEqual({ at: 1_500, screen, movedAt: 1_400 })
+      timed.noteRun('sess-1', { at: 1_300, movedAt: 1_600 }, 0)
+      expect(timed.lastAction('sess-1')).toEqual({ at: 1_500, screen, movedAt: 1_600 })
     })
 
     it('drops the run\'s screen once an input is answered after it', async () => {
-      timed.noteRun('sess-1', { at: 500, screen: [], movedAt: 400 })
+      timed.noteRun('sess-1', { at: 500, screen: [], movedAt: 400 }, 0)
       await timed.tap('sess-1', 1, 2)
       expect(timed.lastAction('sess-1')).toEqual({ at: 1_000, movedAt: 400 })
     })
 
     it('is forgotten when the session is left', async () => {
       await timed.tap('sess-1', 1, 2)
-      timed.noteRun('sess-1', { at: 1_000 })
+      timed.noteRun('sess-1', { at: 1_000 }, 0)
       timed.disconnectDevice('sess-1')
+      expect(timed.lastAction('sess-1')).toBeUndefined()
+    })
+
+    it('is not written back by an input or a run the leave abandoned (CodeRabbit on #1530)', async () => {
+      relay.setInputAck('none')
+      const before = timed.leaveCount('sess-1')
+      const pending = timed.tap('sess-1', 1, 2)
+      await waitForMessage(relay, 'input:touch:end')
+      timed.disconnectDevice('sess-1')
+      await expect(pending).rejects.toThrow()
+      timed.noteRun('sess-1', { at: 1_000, screen: [] }, before)
       expect(timed.lastAction('sess-1')).toBeUndefined()
     })
   })

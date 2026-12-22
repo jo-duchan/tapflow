@@ -57,7 +57,8 @@ function harness(opts: { observe?: () => Promise<boolean>; platform?: string; la
     reconnectIfClosed: vi.fn(async () => {}),
     releasedByReconnect: vi.fn((_s: string): string | undefined => undefined),
     lastAction: vi.fn((_s: string): LastAction | undefined => undefined),
-    noteRun: vi.fn((_s: string, _l: LastAction) => {}),
+    leaveCount: vi.fn((_s: string) => 0),
+    noteRun: vi.fn((_s: string, _l: LastAction, _leaves: number) => {}),
     activity: vi.fn(),
     capturePhase: vi.fn(),
   }

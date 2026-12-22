@@ -983,12 +983,13 @@ export function registerTools(server: McpServer, client: TapflowClient, options:
         const driver = rec ? recordingDriver(base, rec) : base
         // The block's time is its start: a tree it reads is after it, not the screen after the step before it.
         const blockAt = Date.now()
+        const leaves = client.leaveCount(sessionId)
         const result = await runFlow(parsed, driver, {
           onStep: stepsToWatchers(sessionId, progressOf(extra)),
           ...(platform !== undefined ? { platform } : {}),
           ...carried(sessionId),
         })
-        if (result.lastAction) client.noteRun(sessionId, result.lastAction)
+        if (result.lastAction) client.noteRun(sessionId, result.lastAction, leaves)
         if (rec) {
           rec.take()
           const passed = result.steps.findIndex((s) => s.status !== 'passed')
@@ -1377,8 +1378,9 @@ export function registerTools(server: McpServer, client: TapflowClient, options:
       if (text !== undefined && first && (first.type === 'tapOn' || first.type === 'longPressOn')) first.selector.timeoutMs = ELEMENT_WAIT_S * 1000
       const rec = recording(sessionId)
       const touch: Parameters<typeof recordingDriver>[2] = {}
+      const leaves = client.leaveCount(sessionId)
       const result = await runFlow(flow, rec ? recordingDriver(makeFlowDriver(client, sessionId), rec, touch) : makeFlowDriver(client, sessionId), carried(sessionId))
-      if (result.lastAction) client.noteRun(sessionId, result.lastAction)
+      if (result.lastAction) client.noteRun(sessionId, result.lastAction, leaves)
       const done = result.steps[0]
       // The element as the agent named it, without the wait this tool added: the flow's own step waits as any does.
       const said = flow.steps[0]

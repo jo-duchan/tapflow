@@ -1192,10 +1192,22 @@ export class TapflowClient {
     return this.answeredAt.get(sessionId)
   }
 
-  /** What a flow run on the session left for the next one (`FlowResult.lastAction`); a later answer is kept. */
-  noteRun(sessionId: string, last: LastAction): void {
+  /** How many times this client left the session: taken before a flow run and handed back to `noteRun` with its result. */
+  leaveCount(sessionId: string): number {
+    return this.leaves.get(sessionId) ?? 0
+  }
+
+  /**
+   * What a flow run on the session left for the next one (`FlowResult.lastAction`): the later action of two, and the
+   * later move of either, since runs on one session can overlap. Dropped when the session was left during the run
+   * (`leaves` is `leaveCount` from before it), so a rejoin does not wait on what the abandoned run did (CodeRabbit on #1530).
+   */
+  noteRun(sessionId: string, last: LastAction, leaves: number): void {
+    if (this.leaveCount(sessionId) !== leaves) return
     const prev = this.runsLeft.get(sessionId)
-    if (!prev || last.at >= prev.at) this.runsLeft.set(sessionId, last)
+    const kept = !prev || last.at >= prev.at ? last : prev
+    const movedAt = Math.max(last.movedAt ?? -Infinity, prev?.movedAt ?? -Infinity)
+    this.runsLeft.set(sessionId, movedAt === -Infinity ? kept : { ...kept, movedAt })
   }
 
   /**
@@ -1210,12 +1222,14 @@ export class TapflowClient {
     return { at: answered, ...(run?.movedAt !== undefined ? { movedAt: run.movedAt } : {}) }
   }
 
-  /** `answer`, after which the session counts as just acted on, whether it settled or failed. */
+  /** `answer`, after which the session counts as just acted on, whether it settled or failed; not when the session was
+   *  left meanwhile, whose leave rejects it and must not have the stamp it cleared written back (CodeRabbit on #1530). */
   private async answered<T>(sessionId: string, answer: Promise<T>): Promise<T> {
+    const leaves = this.leaveCount(sessionId)
     try {
       return await answer
     } finally {
-      this.answeredAt.set(sessionId, this.now())
+      if (this.leaveCount(sessionId) === leaves) this.answeredAt.set(sessionId, this.now())
     }
   }
 
