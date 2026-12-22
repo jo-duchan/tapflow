@@ -4,8 +4,7 @@ Run iOS simulators and Android emulators in any browser. Your builds, streams an
 infrastructure you control — no device pool, no cloud uploads, no accounts on someone else's service.
 
 **This image is the relay only.** It serves the dashboard and brokers traffic. The agents that drive
-real simulators and emulators are macOS-native and run on your Macs, joining this relay over your
-network.
+real simulators and emulators run outside Docker, on your Macs, and join this relay over your network.
 
 ## Where to run it
 
@@ -24,12 +23,16 @@ services:
     ports:
       - "4000:4000"
     volumes:
-      - ./data:/app/.tapflow/data
+      - tapflow-data:/app/.tapflow/data
     environment:
       - TAPFLOW_RELAY_URL=http://<this-box-ip>:4000
       - TAPFLOW_ADMIN_EMAIL=you@example.com
       - TAPFLOW_ADMIN_PASSWORD=<at least 8 characters>
     restart: unless-stopped
+
+volumes:
+  tapflow-data:
+    name: tapflow-data
 ```
 
 ```sh
