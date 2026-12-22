@@ -42,7 +42,7 @@ beforeEach(() => {
 })
 afterEach(() => { vi.restoreAllMocks() })
 
-async function showMacs(overloaded: boolean) {
+async function showMacs(sessions: SessionInfo[]) {
   const user = userEvent.setup()
   render(withQuery(
     <MemoryRouter initialEntries={['/qa?id=7']}>
@@ -50,34 +50,43 @@ async function showMacs(overloaded: boolean) {
     </MemoryRouter>,
   ))
   await vi.waitFor(() => expect(deliver).not.toBeNull())
-  await act(async () => { deliver!({ type: 'agents:listed', sessions: listing(overloaded) }) })
-  const card = await screen.findByRole('button', { name: /studio-mac/ })
-  return { user, card }
+  await act(async () => { deliver!({ type: 'agents:listed', sessions }) })
+  const cards = await screen.findAllByRole('button', { name: /studio-mac/ })
+  return { user, card: cards[0], cards }
 }
 
 describe('QASession — an overloaded Mac card (#979)', () => {
   it('stays a named button that says why it cannot be picked', async () => {
-    const { card } = await showMacs(true)
+    const { card } = await showMacs(listing(true))
     expect(card).not.toBeDisabled()
     expect(card).toHaveAttribute('aria-disabled', 'true')
     expect(card).toHaveAccessibleDescription(REASON)
   })
 
   it('takes focus without a nameless wrapper stop', async () => {
-    const { user, card } = await showMacs(true)
+    const { user, card } = await showMacs(listing(true))
     await user.tab()
     expect(document.activeElement).toBe(card)
     expect(card.parentElement).not.toHaveAttribute('tabindex')
   })
 
+  it('describes two Macs with the same name by their own elements', async () => {
+    // The second key has a space, which would split `aria-describedby` into two ids.
+    const { cards } = await showMacs([...listing(true), { ...listing(true)[0], agentKey: 'mac 2' }])
+    expect(cards).toHaveLength(2)
+    for (const card of cards) expect(card).toHaveAccessibleDescription(REASON)
+    const ids = cards.map((card) => card.getAttribute('aria-describedby'))
+    expect(new Set(ids).size).toBe(2)
+  })
+
   it('does not select the Mac when it is clicked', async () => {
-    const { user, card } = await showMacs(true)
+    const { user, card } = await showMacs(listing(true))
     await user.click(card)
     expect(screen.getByRole('heading', { name: 'Select Mac' })).toBeInTheDocument()
   })
 
   it('selects a Mac that is not overloaded', async () => {
-    const { user, card } = await showMacs(false)
+    const { user, card } = await showMacs(listing(false))
     expect(card).not.toHaveAttribute('aria-disabled')
     expect(card).not.toHaveAccessibleDescription(REASON)
     await user.click(card)

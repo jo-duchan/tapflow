@@ -41,9 +41,9 @@ import {
   InterruptedSessionsBanner, ResumeWaitBanner, RestartDialog, TakeOverDialog, type InterruptedSession,
 } from '@/components/session-resume/SessionResumeNotices';
 
-/** Why this viewer stopped — a superset of the relay's termination reasons; see `DeviceViewer`'s prop. */
 const OVERLOADED_REASON = 'This Mac is currently overloaded. Try again later.';
 
+/** Why this viewer stopped — a superset of the relay's termination reasons; see `DeviceViewer`'s prop. */
 type ViewerStoppedReason = SessionTerminatedReason | 'busy-elsewhere' | 'mac-overloaded';
 
 // Keyed by the reason so a new one cannot be added without deciding what the user is told. A
@@ -574,7 +574,7 @@ function QASessionPage() {
                     // Mac the relay lets in.
                     const health = getResourceHealth(res, isStale)
                     const isOverloaded = s.admission.overloaded
-                    const overloadedId = `mac-overloaded-${s.agentName ?? 'unknown'}`.replace(/\s+/g, '-')
+                    const overloadedId = `mac-overloaded-${s.agentKey ?? 'unknown'}`.replace(/\s+/g, '-')
                     return (
                       <TooltipProvider key={s.agentName}>
                         <Tooltip>
