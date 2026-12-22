@@ -52,12 +52,15 @@ The AI agent opens a capture by passing `capture: true` to `connect_device`. Fro
 
 - Each MCP server holds only one capture at a time. When the AI agent opens a new capture, the MCP server discards the previous one, on any device.
 - A flow launches the app before its first test step, so the AI agent must launch the app at least once while capturing, with `launch_app` or with a `run_flow` that launches a build by `buildId`. Installing the app is not enough.
+- To run the test from the same state as Verify, the AI agent can add `reset: true` and a `buildId` to `capture: true`. tapflow then resets the device the same way as Verify, installs that build, and opens the capture. The AI agent still launches the app with `launch_app`. If the reset or the install fails, no capture opens, and a capture that was already open stays open. A device that is shut down must be booted with `boot_device` first. On iOS this reset clears the keychain and permission grants of every app on the device, other people's too, so the MCP server tells the AI agent to use it only for a flow you asked for.
 
 ### 2. Run the test {#walk-the-path}
 
 The AI agent runs the test as it would without a capture. The MCP server records taps, swipes, typing, keys, buttons, app launches and the steps of each flow that the AI agent runs with `run_flow`, but not installs.
 
 On the capture's device, the AI agent types text with `type_text`, after tapping the field. The MCP server refuses `press_key` with a key that types a character, and a whole `run_flow` that types text or presses such a key. Tapping the field first matters because typed text stays as plain text in the flow only when the focused field reports that it is not a secure text field ([Secrets](#secrets)).
+
+A capture records what the AI agent did, so on its own it makes no check of a field's value (`assertField`) and no `assertNotVisible` step (for an element that should be gone, such as a spinner), and gives no step its own `timeout`. The MCP server's guidance tells the AI agent to add these while it captures. The AI agent reads the screen, then runs the step with `run_flow`. The capture records that step like any other, so Verify replays it. If the step fails in that `run_flow`, the guidance tells the AI agent to leave it out of the flow and say why.
 
 ### 3. Choose the steps {#choose-steps}
 
@@ -140,14 +143,14 @@ tapflow does not write a secret's value in the flow file. The flow keeps only an
 
 ## Edit a captured flow {#edit-a-captured-flow}
 
-If the flow types a secret, the AI agent cannot check your edit, because it checks with `run_flow` and `run_flow` does not take secrets. Check the edited flow yourself with `tapflow flow run` and `--secret`, or capture the test again.
+Edit the YAML, yourself or through the AI agent, to repair a flow, for example one that failed in CI. A check that a capture does not make on its own, such as `assertField`, is added while capturing instead ([Run the test](#walk-the-path)).
 
-A capture makes no `assertNotVisible` step (for an element that should be gone, such as a spinner) and no per-step `timeout`, except in the steps of a `run_flow` that the AI agent wrote. To add either, or to repair a flow that failed in CI, edit the YAML yourself or ask the AI agent to edit it.
-
-For a flow that types no secret, then ask the AI agent to check the edited flow. The MCP server's guidance tells it to:
+After an edit, check the flow before you keep it. For a flow that types no secret, ask the AI agent to check the edited flow. The MCP server's guidance tells it to:
 
 1. End the capture by passing `capture: false` to `connect_device`. While a capture is open, the MCP server refuses a `run_flow` that types text on the capture's device.
 2. Replay the flow twice with `run_flow`, to catch a flaky step, and keep the flow only if both replays pass.
+
+If the flow types a secret, the AI agent cannot check your edit, because it checks with `run_flow` and `run_flow` does not take secrets. Check the edited flow yourself with `tapflow flow run` and `--secret`, or capture the test again.
 
 ## Platform support {#platform-support}
 
@@ -164,7 +167,7 @@ On iOS, the AI agent launches the app after it opens the capture. An iOS app rea
 
 - A capture exists only in the memory of the MCP server process. The MCP server never writes it to disk or to a log, and the relay does not store it.
 - A capture stays while the AI agent is connected to the device. The MCP server discards the capture one hour after `disconnect_device`. If the AI agent connects to the same device again within that hour, the hour starts again at the next `disconnect_device`. The MCP server also discards the capture when a new capture opens, when `capture: false` ends it, or when the MCP server process ends.
-- To add `assertNotVisible` steps or per-step timeouts, which a capture does not make, see [Edit a captured flow](#edit-a-captured-flow).
+- A capture does not make `assertField` or `assertNotVisible` steps or per-step timeouts on its own. The MCP server's guidance tells the AI agent to add them with `run_flow` while it captures ([Run the test](#walk-the-path)).
 - If the AI agent launched the app with launch arguments, the flow's `launchApp` does not include them. `list_captured_steps` shows a note about this.
 
 ## Troubleshooting {#troubleshooting}

@@ -194,7 +194,7 @@ An overlay with no accessibility information is invisible to this judgement on b
 A touch on an element also waits until 0.6 seconds after the screen last changed, as far as the runner's reads of the screen show, so a flow needs no wait of its own after a transition. This holds on both platforms. While a new screen slides in, iOS ignores touches, but the UI tree already shows the new screen's final positions. Without the wait, the touch would be sent, reported as reaching its element, and do nothing.
 
 - The screen counts as changed after a step that sent the device an action and the screen then differed, after a step whose result is not read (`pressButton: back`, a key or `openUrl`), and after a read that found things still moving.
-- A touch on a screen that has not changed does not wait. Neither does the first touch of a run, unless a read in the run saw the screen move. An MCP `tap` or `run_flow` waits from the AI agent's previous call on the device.
+- A touch on a screen that has not changed does not wait. Neither does the first touch of a run, unless a read in the run saw the screen move. An MCP `tap` or `run_flow` counts from the AI agent's previous action on the device: a `tap`, a `run_flow`, or any input or launch.
 - On an Android emulator, a tap after a screen change with no animation takes about a third of a second longer. A new activity costs nothing, because the tree shows it only after its transition.
 - A touch on a point does not take this wait. It waits for the screen to hold still instead ([Tapping a point](#tapping-a-point)).
 
