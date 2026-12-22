@@ -79,7 +79,7 @@ Ask the AI agent to list the devices it can use through tapflow. If `list_device
 
 ### Long tool calls {#long-tool-calls}
 
-Some tool calls take minutes. `boot_device` and `install_app` wait for the device, `run_flow` installs its build and runs every step, and `capture_flow` resets the device and replays the flow twice. If your client gives up on such a call before it returns, raise the client's tool call timeout in its settings.
+Some tool calls take minutes. `boot_device` and `install_app` wait for the device, `run_flow` installs its build and runs every step, and `capture_flow` resets the device and replays the flow, usually twice. If your client gives up on such a call before it returns, raise the client's tool call timeout in its settings.
 
 For a client that asks for progress, the MCP server sends a progress notification every 10 seconds until the call returns, and `run_flow` and `capture_flow` describe each step in them. A client that restarts its timeout on each notification keeps waiting.
 
