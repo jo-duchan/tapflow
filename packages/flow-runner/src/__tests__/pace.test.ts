@@ -178,6 +178,33 @@ describe('a touch waits out a screen that may still be sliding in', () => {
     expect(taps[1]).toEqual([600, 0.5, 0.425])
   })
 
+  // An emulator read is as long as the sleep: the element is found again during the window, not after it.
+  describe('finds the element again as the window ends, not after it', () => {
+    const timedRead = (c: ReturnType<typeof clockOf>, ms: number, tree: UIElement[]) => async () => { c.advance(ms); return tree }
+
+    it('starts the read again a read\'s length before the window ends', async () => {
+      const c = clockOf()
+      const after = [at('Match System', 0.3, 'switch')]
+      const { driver, taps } = device(c, [timedRead(c, 200, [at('Display Settings', 0.2)]), timedRead(c, 200, after)])
+      const result = await runFlow(flowOf('steps:\n  - tapOn: "Display Settings"\n  - tapOn: "Match System"\n'), driver, { clock: c.clock })
+      expect(result.status).toBe('passed')
+      // Tapped at 200; found at 400, window to 800: asleep 200, then the 200 ms read ends as the window does.
+      expect(c.sleeps).toEqual([200])
+      expect(taps[1]![0]).toBe(800)
+    })
+
+    it('sleeps out what is left when the read again is quicker than the last', async () => {
+      const c = clockOf()
+      const after = [at('Match System', 0.3, 'switch')]
+      const { driver, taps } = device(c, [timedRead(c, 200, [at('Display Settings', 0.2)]), timedRead(c, 200, after), timedRead(c, 50, after)])
+      const result = await runFlow(flowOf('steps:\n  - tapOn: "Display Settings"\n  - tapOn: "Match System"\n'), driver, { clock: c.clock })
+      expect(result.status).toBe('passed')
+      // The read again ends at 650: the touch still waits for 800, since iOS drops one inside the window.
+      expect(c.sleeps).toEqual([200, 150])
+      expect(taps[1]![0]).toBe(800)
+    })
+  })
+
   it('does not wait when the screen is the one the last action left', async () => {
     const c = clockOf()
     const screen = [at('Bold', 0.2), at('Italic', 0.3)]

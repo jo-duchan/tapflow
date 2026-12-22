@@ -528,13 +528,25 @@ async function touchPoint(
   // sleep: a screen that never stops (a carousel) costs one window, and Android's frames in flight are what the reach
   // rounds below are for. The selector's wait moves back by as much, so a short timeout is not spent here, and the element
   // is found again, since it can have moved meanwhile.
+  // That read starts a read's length before the window ends rather than after it: on an emulator a read is ~340 ms, as
+  // long as the sleep itself (Compose tab switch, 2026-12-22). Not skipped, though the reach rounds see a frame that moved:
+  // reach knows an element by its identifier alone, which Android rows share (`android:id/title`), and the read is also
+  // the screen before the touch that `expect`, Verify's effects and capture judge by (design review). A read quicker than
+  // the last still leaves the touch inside the window, so what is left of it is slept out after.
   const touchAt = pace.touchAt(report.screen)
   const early = touchAt === undefined ? 0 : touchAt - clock.now()
   if (early > 0) {
-    await clock.sleep(early)
-    deadline += early
-    report.transitionWaitMs = (report.transitionWaitMs ?? 0) + early
+    const ahead = Math.max(0, early - readMs)
+    await clock.sleep(ahead)
+    deadline += ahead
+    report.transitionWaitMs = (report.transitionWaitMs ?? 0) + ahead
     el = await resolveOne(timed, { ...sel, timeoutMs: Math.max(1, deadline - clock.now()) }, timeoutMs, pace, seen)
+    const rest = touchAt! - clock.now()
+    if (rest > 0) {
+      await clock.sleep(rest)
+      deadline += rest
+      report.transitionWaitMs += rest
+    }
   }
   if (!driver.reach) {
     report.reach = 'unchecked'
