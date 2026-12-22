@@ -246,6 +246,18 @@ describe('a touch waits out a screen that may still be sliding in', () => {
       expect(taps[1]).toEqual([1000, 0.5, 0.425])
     })
 
+    it('reads after the window when the device never answered where this touch lands', async () => {
+      const c = clockOf()
+      const sliding = [at('Match System', 0.35, 'switch')]
+      const moved = [at('Match System', 0.4, 'switch')]
+      const d = reaching(c, [timedRead(c, 200, [at('Display Settings', 0.2)]), timedRead(c, 200, after), timedRead(c, 200, sliding), timedRead(c, 200, moved)])
+      let asked = 0
+      const driver: FlowDriver = { ...d.driver, reach: vi.fn(async (els: UIElement[]) => { if (asked++ === 0) return els.map(reached); throw new TransientQueryError('502') }) }
+      const result = await runFlow(flowOf('steps:\n  - tapOn: "Display Settings"\n  - tapOn: { text: "Match System", timeout: 1 }\n'), driver, { clock: c.clock })
+      expect(result.steps[1]).toMatchObject({ status: 'passed', reach: 'unchecked' })
+      expect(d.taps[1]!.slice(1)).toEqual([0.5, 0.425])
+    })
+
     it('does not read after the window for an unchecked touch on an element in the same place at both reads', async () => {
       const c = clockOf()
       const unknown = (): ReachResult => ({ state: 'unknown', reason: 'covered by a view that takes no touches in the tree' })

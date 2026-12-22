@@ -589,7 +589,7 @@ async function touchPoint(
         if (lastBlocked) throw quietFailure(lastBlocked)
         report.reach = 'unchecked'
         report.reachNote = `the device did not say where a touch lands: ${e.message}`
-        el = await refresh()
+        el = readInWindow ? await resolveOne(timed, { ...sel, timeoutMs: Math.max(1, deadline - clock.now()) }, timeoutMs, pace, seen) : await refresh()
         report.touched = el
         return centre(el)
       }
