@@ -2,6 +2,7 @@ import http from 'http'
 import fs from 'fs'
 import { pipeline } from 'stream'
 import { pipeUpload, pipeRequest, removeAfterWrite, unlinkSafe, StorageFullError } from '../lib/uploads.js'
+import { trackBuildUse } from '../lib/buildUsage.js'
 import path from 'path'
 import { randomUUID } from 'crypto'
 import busboy from 'busboy'
@@ -49,6 +50,9 @@ export function handleUploadRecording(
 
   fs.mkdirSync(recordingsDir, { recursive: true })
 
+  const release = buildId !== null ? trackBuildUse(buildId, 'recording-upload') : () => {}
+  res.once('close', release)
+
   let filePath = ''
   let filename = ''
   let mime = 'video/webm'
@@ -56,7 +60,13 @@ export function handleUploadRecording(
   let sizeError = false
 
   // One file: a second part would be written to disk with no row naming it, so the TTL purge would never remove it.
-  const bb = busboy({ headers: req.headers as Record<string, string | string[]>, limits: { files: 1, fileSize: maxRecordingBytes() } })
+  let bb: ReturnType<typeof busboy>
+  try {
+    bb = busboy({ headers: req.headers as Record<string, string | string[]>, limits: { files: 1, fileSize: maxRecordingBytes() } })
+  } catch (err) {
+    release()
+    throw err
+  }
   // Set at the parser's error. A file part that starts after it is never fed its end, so it is not written.
   let failed = false
   bb.on('file', (_field, fileStream, info) => {
@@ -74,15 +84,22 @@ export function handleUploadRecording(
     writeDone = pipeUpload(fileStream, filePath, 'failed recording upload')
   })
   bb.on('finish', () => {
-    if (!writeDone) { res.writeHead(400); res.end('No file'); return }
+    // The body is parsed: the file write and the row insert run without the client, and release when they end.
+    res.off('close', release)
+    if (!writeDone) { release(); res.writeHead(400); res.end('No file'); return }
     writeDone
       .then(() => {
         if (sizeError) {
           unlinkSafe(filePath, 'oversized recording')
           return json(res, 413, { error: `A recording is at most ${maxRecordingBytes()} bytes` })
         }
-        const stat = fs.statSync(filePath)
         const db = getDb()
+        // Recheck after the async body write: a force delete may have removed the build while bytes arrived.
+        if (buildId !== null && !db.prepare('SELECT id FROM builds WHERE id = ?').get(buildId)) {
+          unlinkSafe(filePath, 'orphaned recording upload')
+          return json(res, 404, { error: 'Build not found' })
+        }
+        const stat = fs.statSync(filePath)
         db.prepare(`
           INSERT INTO recordings (filename, session_id, build_id, uploader_id, file_size, mime, expires_at)
           VALUES (?, ?, ?, ?, ?, ?, ?)
@@ -97,10 +114,12 @@ export function handleUploadRecording(
         unlinkSafe(filePath, 'failed recording upload')
         res.writeHead(500); res.end('Write failed')
       })
+      .finally(release)
   })
   bb.on('error', () => {
     failed = true
     removeAfterWrite(writeDone, filePath, 'abandoned recording upload')
+    release()
     res.writeHead(500); res.end('Upload failed')
   })
   pipeRequest(req, bb)

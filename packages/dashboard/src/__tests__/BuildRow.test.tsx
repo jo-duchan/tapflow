@@ -28,7 +28,10 @@ function makeBuild(overrides: Partial<Build> = {}): Build {
 
 function renderRow(
   build: Build,
-  handlers: Partial<Record<'onScheduleDeletion' | 'onCancelDeletion', (id: number) => void> & { onEdit: (b: Build) => void }> = {},
+  handlers: Partial<Record<'onScheduleDeletion' | 'onCancelDeletion', (id: number) => void> & {
+    onEdit: (b: Build) => void
+    onDelete: (b: Build) => void
+  }> = {},
   canWrite = true,
 ) {
   render(
@@ -40,6 +43,7 @@ function renderRow(
       onScheduleDeletion={handlers.onScheduleDeletion ?? (() => {})}
       onCancelDeletion={handlers.onCancelDeletion ?? (() => {})}
       onEdit={handlers.onEdit ?? (() => {})}
+      onDelete={handlers.onDelete ?? (() => {})}
       canWrite={canWrite}
     />,
   )
@@ -95,9 +99,9 @@ describe('BuildRow — every control names its row', () => {
     render(
       <>
         <BuildRow build={makeBuild({ id: 1, platform: 'ios', build_number: '42', version_name: '1.2.0' })} isLast={false}
-          onNavigate={() => {}} onStatusChange={() => {}} onScheduleDeletion={() => {}} onCancelDeletion={() => {}} onEdit={() => {}} canWrite />
+          onNavigate={() => {}} onStatusChange={() => {}} onScheduleDeletion={() => {}} onCancelDeletion={() => {}} onEdit={() => {}} onDelete={() => {}} canWrite />
         <BuildRow build={makeBuild({ id: 2, platform: 'android', build_number: '42', version_name: '1.2.0', delete_after: new Date(Date.now() + 86_400_000 * 3).toISOString() })} isLast
-          onNavigate={() => {}} onStatusChange={() => {}} onScheduleDeletion={() => {}} onCancelDeletion={() => {}} onEdit={() => {}} canWrite />
+          onNavigate={() => {}} onStatusChange={() => {}} onScheduleDeletion={() => {}} onCancelDeletion={() => {}} onEdit={() => {}} onDelete={() => {}} canWrite />
       </>,
     )
     expect(screen.getByRole('button', { name: 'Actions for ios build 42, 1.2.0' })).toBeTruthy()
@@ -134,6 +138,18 @@ describe('BuildRow — every control names its row', () => {
     await userEvent.click(await screen.findByRole('menuitem', { name: 'Edit build' }))
     expect(onEdit).toHaveBeenCalledWith(build)
   })
+
+  it.each([
+    ['unscheduled', null],
+    ['scheduled', new Date(Date.now() + 86_400_000).toISOString()],
+  ])('offers Delete build… in the menu for a %s build and hands it to App Center', async (_state, deleteAfter) => {
+    const onDelete = vi.fn()
+    const build = makeBuild({ delete_after: deleteAfter })
+    renderRow(build, { onDelete })
+    await openMenu()
+    await userEvent.click(await screen.findByRole('menuitem', { name: 'Delete build…' }))
+    expect(onDelete).toHaveBeenCalledWith(build)
+  })
 })
 
 // Viewer is read-only: the row still says its status and its deletion countdown, and still offers
@@ -143,7 +159,7 @@ describe('BuildRow — every control names its row', () => {
 describe('BuildRow — Viewer (canWrite false)', () => {
   const scheduled = () => makeBuild({ status_label: 'Backlog', delete_after: new Date(Date.now() + 3 * 3_600_000).toISOString() })
 
-  it('draws no status Select and no deletion button, scheduled or not', () => {
+  it('draws no status Select and no actions menu, scheduled or not', () => {
     renderRow(scheduled(), {}, false)
     expect(screen.queryByRole('combobox')).toBeNull()
     expect(screen.queryByRole('button', { name: /^Actions for/ })).toBeNull()
