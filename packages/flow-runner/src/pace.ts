@@ -31,6 +31,17 @@ function screenOf(tree: UIElement[]): string {
 }
 
 /**
+ * The last action a run sent the device, carried to the next run on the same session (#1524): when it returned, the
+ * screen read before it (absent when no read preceded it, or the input came from outside a flow run, such as an MCP
+ * point tap), and when a read last saw the screen move.
+ */
+export interface LastAction {
+  at: number
+  screen?: UIElement[]
+  movedAt?: number
+}
+
+/**
  * How long a run waits before it checks a condition again: twice the last read of the screen that succeeded, between
  * `CHECK_FLOOR_MS` and the run's `pollIntervalMs`, which stays the most it waits (#1505 E). A fixed 500 ms was sized
  * for reads of 0.2–0.7 s (iOS's XCUITest runner) and ~2.5 s (Android's one-shot dump); read from inside the app in
@@ -60,6 +71,25 @@ export class Pace {
 
   constructor(readonly cap: number, readonly clock: EngineClock) {}
 
+  /**
+   * Picks up where an earlier run on the same session left off (#1524): an MCP `tap` is a run of its own, and a tap made
+   * right after another tool call opened a screen would otherwise have no action to wait from. On `clock`'s base.
+   */
+  seed(last: LastAction): void {
+    this.action = { at: last.at, screen: last.screen }
+    if (last.movedAt !== undefined) this.movedAt = last.movedAt
+  }
+
+  /** What a later run on the session picks up: the last action, and the last move a read saw. */
+  get last(): LastAction | undefined {
+    if (!this.action && this.movedAt === undefined) return undefined
+    return {
+      at: this.action?.at ?? this.movedAt!,
+      ...(this.action?.screen ? { screen: this.action.screen } : {}),
+      ...(this.movedAt !== undefined ? { movedAt: this.movedAt } : {}),
+    }
+  }
+
   /** The wait before a condition is checked again. */
   get gap(): number {
     if (this.lastReadMs === undefined) return this.cap
@@ -84,8 +114,8 @@ export class Pace {
    * the last action, when `screen` is not the one read before it (the screen as a whole, since iOS drops every touch
    * while a push runs, a tab bar's included), and the read before the last one that found something moved (a push that
    * began after the action: a sign-in's answer, a screen an assert waited for). No action in this run, no wait for one: a
-   * one-step run (Flow Capture's Match, an MCP tap) waits only when a read in it saw the screen move (an element that
-   * showed up after a poll).
+   * one-step run (Flow Capture's Match) waits only when a read in it saw the screen move (an element that showed up after
+   * a poll). An MCP tap is given the session's last action (`seed`, #1524).
    */
   touchAt(screen: UIElement[] | undefined): number | undefined {
     let since: number | undefined
