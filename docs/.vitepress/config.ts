@@ -318,7 +318,7 @@ function docsActiveMatch(sidebar: SidebarItem[], locale = ''): string {
 
 export default withMermaid(defineConfig({
   title: 'tapflow',
-  description: 'Self-hosted iOS/Android simulator streaming for the whole team',
+  description: 'Test iOS and Android apps in the browser, let AI agents control devices through MCP, and replay saved flows in CI. Simulators and emulators run on Macs you already own.',
   cleanUrls: true,
 
   // `docs/AGENTS.md` and `docs/CLAUDE.md` are contributor rules for working on this VitePress site.
@@ -363,6 +363,8 @@ export default withMermaid(defineConfig({
     ko: {
       label: '한국어',
       lang: 'ko-KR',
+      description:
+        'iOS·Android 앱을 브라우저에서 직접 테스트하고, AI 에이전트에게 MCP로 맡기고, 저장한 플로우를 CI에서 재생하세요. 시뮬레이터와 에뮬레이터는 팀이 이미 가진 Mac에서 돌아갑니다.',
       themeConfig: {
         nav: [
           { text: '문서', link: '/ko/get-started/introduction', activeMatch: docsActiveMatch(koSidebar, '/ko') },
@@ -395,7 +397,7 @@ export default withMermaid(defineConfig({
         applicationCategory: 'DeveloperApplication',
         operatingSystem: 'macOS, Linux',
         description:
-          'Open-source, self-hosted alternative to Appetize and BrowserStack App Live. Run iOS simulators and Android emulators in the browser for your whole team — app binaries never leave your network.',
+          'Open-source, self-hosted alternative to Appetize and BrowserStack App Live. Test iOS and Android apps in the browser, let AI agents control devices through MCP, and replay saved flows in CI. Simulators and emulators run on Macs you already own.',
         url: SITE,
         license: 'https://opensource.org/licenses/MIT',
         isAccessibleForFree: true,
@@ -405,13 +407,13 @@ export default withMermaid(defineConfig({
     ],
     ['meta', { property: 'og:type', content: 'website' }],
     ['meta', { property: 'og:url', content: SITE }],
-    ['meta', { property: 'og:title', content: 'tapflow — Self-hosted simulator streaming for your whole team' }],
+    ['meta', { property: 'og:title', content: 'tapflow — Self-hosted mobile app testing for your whole team' }],
     [
       'meta',
       {
         property: 'og:description',
         content:
-          'Open-source, self-hosted alternative to Appetize and BrowserStack App Live. Run iOS & Android simulators in the browser — no data leaving your network.',
+          'Test iOS and Android apps in the browser, let AI agents control devices through MCP, and replay saved flows in CI. Simulators and emulators run on Macs you already own.',
       },
     ],
     // A 1200×630 banner made for link previews. Not demo-thumbnail.png: that one is 1920×1080, the video's
@@ -421,13 +423,13 @@ export default withMermaid(defineConfig({
     ['meta', { property: 'og:image:height', content: '630' }],
     ['meta', { property: 'og:image:alt', content: 'The tapflow logo on a blue gradient' }],
     ['meta', { name: 'twitter:card', content: 'summary_large_image' }],
-    ['meta', { name: 'twitter:title', content: 'tapflow — Self-hosted simulator streaming for your whole team' }],
+    ['meta', { name: 'twitter:title', content: 'tapflow — Self-hosted mobile app testing for your whole team' }],
     [
       'meta',
       {
         name: 'twitter:description',
         content:
-          'Open-source, self-hosted alternative to Appetize and BrowserStack App Live. Run iOS & Android simulators in the browser — no data leaving your network.',
+          'Test iOS and Android apps in the browser, let AI agents control devices through MCP, and replay saved flows in CI. Simulators and emulators run on Macs you already own.',
       },
     ],
     ['meta', { name: 'twitter:image', content: `${SITE}/og-image.jpg` }],
