@@ -96,7 +96,8 @@ tooltip with no delay. Moving the pointer onto the tooltip keeps it open.
   `Launching…` or `Installing…`, though the code writes them. A busy control that must explain itself uses
   `aria-disabled` and stays enabled, as the toolbar's posture, restart, recording, network and software keyboard
   buttons do. The overloaded Mac card does the same: its button takes `aria-disabled`, ignores the click, and points
-  `aria-describedby` at a screen-reader-only copy of the reason.
+  `aria-describedby` at a screen-reader-only copy of the reason. Its trigger is a wrapper around the button, so the
+  open tooltip does not describe the button a second time.
 
 ## Figma
 

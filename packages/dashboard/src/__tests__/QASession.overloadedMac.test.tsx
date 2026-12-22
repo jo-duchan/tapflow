@@ -79,6 +79,29 @@ describe('QASession — an overloaded Mac card (#979)', () => {
     expect(new Set(ids).size).toBe(2)
   })
 
+  it('keeps the descriptions apart when two keys differ only by a space', async () => {
+    const { cards } = await showMacs([
+      { ...listing(true)[0], agentKey: 'mac-2' }, { ...listing(true)[0], agentKey: 'mac 2' },
+    ])
+    const ids = cards.map((card) => card.getAttribute('aria-describedby'))
+    expect(new Set(ids).size).toBe(2)
+  })
+
+  it('says the reason once while the tooltip is open', async () => {
+    const { user, card } = await showMacs(listing(true))
+    await user.tab()
+    expect(await screen.findByRole('tooltip')).toHaveTextContent(REASON)
+    expect(document.activeElement).toBe(card)
+    expect(card).toHaveAccessibleDescription(REASON)
+  })
+
+  it('points at no missing tooltip when a Mac that is not overloaded takes focus', async () => {
+    const { user, card } = await showMacs(listing(false))
+    await user.tab()
+    expect(document.activeElement).toBe(card)
+    expect(card).not.toHaveAttribute('aria-describedby')
+  })
+
   it('does not select the Mac when it is clicked', async () => {
     const { user, card } = await showMacs(listing(true))
     await user.click(card)
