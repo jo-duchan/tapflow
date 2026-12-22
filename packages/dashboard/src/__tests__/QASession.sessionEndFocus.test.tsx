@@ -139,15 +139,15 @@ describe('QASession — focus when a session ends under it (#1234)', () => {
     expect(document.activeElement).toBe(screen.getByRole('button', { name: /desk-mac/ }))
   })
 
-  // A Mac short of resources is listed with its card disabled and the card's wrapper as the stop, which says why.
+  // A Mac short of resources is listed with its card `aria-disabled`, not `disabled`, so the card itself is the stop.
   it('lands on an overloaded Mac\'s card when the session ended for the Mac running short', async () => {
     await inSession()
     await listed([mac('studio-mac', [device()], true)])
     screen.getByRole('button', { name: 'Launch app' }).focus()
     await ended('mac-overloaded')
 
-    expect(document.activeElement?.getAttribute('tabindex')).toBe('0')
-    expect(document.activeElement?.contains(macCard())).toBe(true)
+    expect(document.activeElement).toBe(macCard())
+    expect(macCard()).toHaveAttribute('aria-disabled', 'true')
   })
 
   // A record left from a toolbar the agent took away belongs to that session, not to the next one. Clicks that focus

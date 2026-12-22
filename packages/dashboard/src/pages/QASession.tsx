@@ -233,10 +233,10 @@ function QASessionPage() {
   }, [build, resuming, connected, send]);
 
   // Where focus goes when a notice above the list removes itself: the list's first control, never `body`. Not a control
-  // in the notices, which are the thing going away. An overloaded Mac's card is disabled and its wrapper is the stop
-  // instead, so that counts too: a session ended for the Mac running short comes back to exactly that card.
+  // in the notices, which are the thing going away. An overloaded Mac's card is only `aria-disabled`, so it counts too:
+  // a session ended for the Mac running short comes back to exactly that card.
   const focusList = useCallback(() => {
-    const controls = listRef.current?.querySelectorAll<HTMLElement>('input, button:not([disabled]), [tabindex="0"]') ?? [];
+    const controls = listRef.current?.querySelectorAll<HTMLElement>('input, button:not([disabled])') ?? [];
     const first = searchRef.current ?? [...controls].find((el) => !el.closest('[data-resume-notices]'));
     first?.focus();
     return first !== undefined;
