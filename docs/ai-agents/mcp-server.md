@@ -77,6 +77,12 @@ Any MCP-compatible client can use tapflow. Clients that use the `mcpServers` sha
 
 Ask the AI agent to list the devices it can use through tapflow. If `list_devices` returns devices, the MCP server reached the relay. Then ask for a test, as in [Typical workflow](#typical-workflow).
 
+### Long tool calls {#long-tool-calls}
+
+Some tool calls take minutes. `boot_device` and `install_app` wait for the device, `run_flow` installs its build and runs every step, and `capture_flow` resets the device and replays the flow twice. If your client gives up on such a call before it returns, raise the client's tool call timeout in its settings.
+
+For a client that asks for progress, the MCP server sends a progress notification every 10 seconds until the call returns, and `run_flow` and `capture_flow` describe each step in them. A client that restarts its timeout on each notification keeps waiting.
+
 ## Environment variables
 
 | Variable | Description | Default |
@@ -164,7 +170,7 @@ While the AI agent is connected, a teammate who opens the QA Session's device li
 A request as short as "test the login screen" is enough, because the MCP server gives the AI agent guidance on what to cover: inputs, screen states, navigation and the app's lifecycle. The guidance comes in two pieces:
 
 - **Server instructions**, which the MCP server sends once when the AI agent connects: the order of the tools, reading the screen with `query_ui_tree` rather than screenshots, releasing the device when done, and what a refused boot or an unconfirmed input means.
-- **`get_testing_guide`**, a tool that the server instructions tell the AI agent to call before it tests: which cases to cover, what these tools cannot test, how to check a finding before calling it a bug, how to save a verified test as a flow, and the report format. With `topic: "migration"`, it returns how to move tests written for another tool into flows instead.
+- **`get_testing_guide`**, a tool that the server instructions tell the AI agent to call before it tests: which cases to cover, what these tools cannot test, how to check a finding before calling it a bug, how to save a verified test as a flow, and the report format. With `topic: "flows"`, it returns how to capture, edit and replay a flow, and the steps a flow can use. With `topic: "migration"`, it returns how to move tests written for another tool into flows.
 
 ::: details Which clients receive the server instructions
 Claude Code and VS Code add the server instructions to the AI agent's context, and Gemini CLI does in trusted folders. Codex reads only their first 512 characters. For clients that take none of them, `connect_device`'s description repeats the two rules that matter most: call `get_testing_guide` before testing, and call `disconnect_device` when done.
@@ -220,7 +226,7 @@ For when runs are recorded and what the dashboard shows, see [Flow Runs](/automa
 | Tool | Description |
 |------|-------------|
 | `list_devices` | List connected simulators and emulators, with their `sessionId`s |
-| `connect_device` | Join a session (required before controlling a device). Returns `watchUrl`, the [watch link](#watch-the-device). With `capture: true`, records what the AI agent does for a flow, and `capture: false` ends that ([AI Agent Flow Capture](/ai-agents/agent-flow-capture)) |
+| `connect_device` | Join a session (required before controlling a device). Returns `watchUrl`, the [watch link](#watch-the-device). With `capture: true`, records what the AI agent does for a flow, and `capture: false` ends that ([AI Agent Flow Capture](/ai-agents/agent-flow-capture)). With `capture: true`, `reset: true` and a `buildId`, first resets the device as the capture's Verify will and installs that build ([Open a capture](/ai-agents/agent-flow-capture#start)). If the reset or the install fails, no capture opens |
 | `disconnect_device` | Leave a session. The device keeps running and is free for others |
 | `boot_device` | Boot a simulator or emulator. Waits up to 3 minutes for it to be ready |
 | `shutdown_device` | Power the device down (frees resources; forces a cold boot next time). Waits up to 30 seconds |
@@ -238,7 +244,7 @@ A `list_devices` response can also carry values set in the dashboard: `displayNa
 
 | Tool | Description |
 |------|-------------|
-| `tap` | Tap an element (`element`: an identifier or label from `query_ui_tree`, or `text` alone, found the same way as a plain-text selector in a flow file), or a screenshot coordinate when the target has no identifier or label in the tree. An element is tapped at a point the device says a touch reaches, so a tab bar or sheet over its centre does not take the tap. If no point of the element can be reached, the tap fails and names what covers it. A device that cannot judge this, such as one with an older tapflow agent, taps the centre of the element's frame, and the result's `reach` is `unchecked`. `holdMs` presses and holds (a long press; on Android's adb fallback this needs a current agent, see [Holding an element](/automation/flows#holding-an-element)) |
+| `tap` | Tap an element (`element`: an identifier or label from `query_ui_tree`, or `text` alone, found the same way as a plain-text selector in a flow file), or a screenshot coordinate when the target has no identifier or label in the tree. An element is tapped at a point the device says a touch reaches, so a tab bar or sheet over its centre does not take the tap. If no point of the element can be reached, the tap fails and names what covers it. A device that cannot judge this, such as one with an older tapflow agent, taps the centre of the element's frame, and the result's `reach` is `unchecked`. On both platforms, a tap on an element first waits until 0.6 seconds after the screen last changed, because iOS ignores a touch while a new screen slides in. The change counts from the AI agent's previous action on the device: a `tap`, a `run_flow`, or any input or launch. No wait follows a `tap` or `run_flow` that left the screen unchanged ([Where a touch lands](/automation/flows#where-a-touch-lands)). `holdMs` presses and holds (a long press; on Android's adb fallback this needs a current agent, see [Holding an element](/automation/flows#holding-an-element)) |
 | `swipe` | Swipe between two coordinates |
 | `type_text` | Type text into the focused field |
 | `press_key` | Press a keyboard key |
@@ -261,7 +267,7 @@ A `list_devices` response can also carry values set in the dashboard: `displayNa
 | `capture_flow` | Build a flow from the steps and expectations the AI agent chooses, reset the device the same way as `tapflow flow run`, and replay the flow. Returns the YAML only if the replay passes. With a tapflow agent too old for the full reset, the result's `resetNote` says what was reset instead ([AI Agent Flow Capture](/ai-agents/agent-flow-capture)) |
 | `list_runs` | List the run records `tapflow flow run` left on the relay, newest first, 10 at a time by default (filter by status, build, flow name, CI or local) |
 | `get_run` | Read one run record: each failed flow's steps (a passed flow's step count), failure message and file path, and screenshots of up to 4 failed flows |
-| `get_testing_guide` | How to test a mobile feature with these tools: cases to cover, what cannot be tested here, how to avoid false bugs, how to save a verified flow, and the report format. With `topic: "migration"`, how to move tests written for another tool into flows instead |
+| `get_testing_guide` | How to test a mobile feature with these tools: cases to cover, what cannot be tested here, how to avoid false bugs, how to save a verified flow, and the report format. With `topic: "flows"`, how to capture, edit and replay a flow, and the steps a flow can use. With `topic: "migration"`, how to move tests written for another tool into flows |
 
 ## Related {#related}
 
