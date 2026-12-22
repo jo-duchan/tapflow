@@ -56,6 +56,9 @@ Without the volume that file lives in the container's writable layer: `docker re
 anything that *recreates* the container loses it — an image update, `docker compose down && docker
 compose up -d`, `docker rm`. A new secret logs out every user and breaks every agent connection.
 
+If your Compose file already mounts `./data:/app/.tapflow/data`, keep that line. Docker does not copy a
+host directory into a named volume, so switching to `tapflow-data` starts an empty install.
+
 **`TAPFLOW_RELAY_URL`.** The relay never reads its own address from the `Host` header — a forged one
 would send a phishing link out as a normal invitation — so with nothing set it falls back to
 `http://localhost:4000`, and an invitation mailed to a teammate opens *their* machine. The same value
