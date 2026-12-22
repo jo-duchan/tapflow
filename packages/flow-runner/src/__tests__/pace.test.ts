@@ -223,6 +223,33 @@ describe('a touch waits out a screen that may still be sliding in', () => {
       expect(taps[1]![0]).toBe(950)
     })
 
+    // The selector's 0.5 s run from 200 to 700, and the window gives 400 back first: a read inside it that misses still has
+    // the poll after it (at 900, found at 1100), as it had when the read came after the window (CodeRabbit on #1532).
+    it('keeps the polls a read inside the window that misses had after it', async () => {
+      const c = clockOf()
+      const { driver, taps } = reaching(c, [timedRead(c, 200, [at('Display Settings', 0.2)]), timedRead(c, 200, after), timedRead(c, 200, []), timedRead(c, 200, after)])
+      const result = await runFlow(flowOf('steps:\n  - tapOn: "Display Settings"\n  - tapOn: { text: "Match System", timeout: 0.5 }\n'), driver, { clock: c.clock, pollIntervalMs: 100 })
+      expect(result.status).toBe('passed')
+      expect(taps[1]![0]).toBe(1100)
+    })
+
+    // A reach that ran the selector's wait out leaves the read after the window the floor `refresh` has, not 1 ms: the
+    // read is cut off at its budget, and a 1 ms one never answers (CodeRabbit on #1532).
+    it('gives the read after the window a floor when the reach spent the selector\'s wait', async () => {
+      const c = clockOf()
+      const sliding = [at('Match System', 0.35, 'switch')]
+      const settled = async (signal?: AbortSignal) => {
+        await new Promise((r) => setTimeout(r, 20))
+        if (signal?.aborted) throw new TransientQueryError('cut off')
+        return [at('Match System', 0.4, 'switch')]
+      }
+      const slowUnknown = (): ReachResult => { c.advance(5_000); return { state: 'unknown', reason: 'no answer in time' } }
+      const { driver, taps } = reaching(c, [timedRead(c, 200, [at('Display Settings', 0.2)]), timedRead(c, 200, after), timedRead(c, 200, sliding), settled], [reached, slowUnknown])
+      const result = await runFlow(flowOf('steps:\n  - tapOn: "Display Settings"\n  - tapOn: { text: "Match System", timeout: 0.5 }\n'), driver, { clock: c.clock })
+      expect(result.steps[1]).toMatchObject({ status: 'passed', reach: 'unchecked' })
+      expect(taps[1]!.slice(1)).toEqual([0.5, 0.425])
+    })
+
     // Nothing asks where the touch lands, so the frame it goes to must be one read after the window (Android reports
     // frames in flight).
     it('reads after the window on a device that cannot say where a touch lands', async () => {

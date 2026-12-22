@@ -543,18 +543,20 @@ async function touchPoint(
   if (early > 0) {
     const ahead = driver.reach ? Math.max(0, early - readMs) : early
     const first = el.frame
+    // The whole window goes back on the selector's wait first, as when the read came after it: a read inside the window
+    // that misses (a transient) still has the polls after it that it had then (CodeRabbit on #1532).
+    deadline += early
+    report.transitionWaitMs = (report.transitionWaitMs ?? 0) + early
     await clock.sleep(ahead)
-    deadline += ahead
-    report.transitionWaitMs = (report.transitionWaitMs ?? 0) + ahead
     el = await resolveOne(timed, { ...sel, timeoutMs: Math.max(1, deadline - clock.now()) }, timeoutMs, pace, seen)
     readInWindow = ahead < early && !sameFrame(el.frame, first)
     const rest = touchAt! - clock.now()
-    if (rest > 0) {
-      await clock.sleep(rest)
-      deadline += rest
-      report.transitionWaitMs += rest
-    }
+    if (rest > 0) await clock.sleep(rest)
   }
+  // Found again after the window for a touch nothing will confirm, with at least the floor `refresh` has: the reach rounds
+  // can have spent the selector's wait, and a 1 ms read is cut off before it answers (CodeRabbit on #1532).
+  const findAfterWindow = (): Promise<UIElement> =>
+    resolveOne(timed, { ...sel, timeoutMs: Math.max(REACH_FLOOR_MS, deadline - clock.now()) }, timeoutMs, pace, seen)
   if (!driver.reach) {
     report.reach = 'unchecked'
     report.reachNote = 'this driver cannot ask where a touch lands'
@@ -589,7 +591,7 @@ async function touchPoint(
         if (lastBlocked) throw quietFailure(lastBlocked)
         report.reach = 'unchecked'
         report.reachNote = `the device did not say where a touch lands: ${e.message}`
-        el = readInWindow ? await resolveOne(timed, { ...sel, timeoutMs: Math.max(1, deadline - clock.now()) }, timeoutMs, pace, seen) : await refresh()
+        el = readInWindow ? await findAfterWindow() : await refresh()
         report.touched = el
         return centre(el)
       }
@@ -605,7 +607,7 @@ async function touchPoint(
     if (!r || r.state === 'unknown') {
       report.reach = 'unchecked'
       report.reachNote = r?.reason ?? 'no answer'
-      el = readInWindow ? await resolveOne(timed, { ...sel, timeoutMs: Math.max(1, deadline - clock.now()) }, timeoutMs, pace, seen) : await refresh()
+      el = readInWindow ? await findAfterWindow() : await refresh()
       report.touched = el
       return centre(el)
     }
