@@ -30,6 +30,38 @@ describe('agentSteps', () => {
     expect(s).toMatchObject({ step: { type: 'tapOn', selector: { id: 'login' } }, mismatch: { id: 'forms' } })
   })
 
+  // A-3, as Manual's Match names it: a tap on the unnamed switch inside a Toggle's named row, and a held one.
+  it('names a tap on an unnamed element after the named one around it, with at', () => {
+    const row = el('Airplane Mode', { role: 'switch', frame: { x: 0.04, y: 0.3, width: 0.92, height: 0.06 } })
+    const knob = el('', { role: 'switch', frame: { x: 0.8, y: 0.31, width: 0.12, height: 0.04 } })
+    const read = { at: 5, elements: [row, knob] }
+    expect(agentSteps(capture([tapAt(10, [0.85, 0.33])], [read]))[0])
+      .toMatchObject({ step: { type: 'tapOn', selector: { text: 'Airplane Mode' }, inElement: { role: 'switch' } }, origin: 'tree' })
+    expect(agentSteps(capture([tapAt(10, [0.85, 0.33], { holdMs: 900 })], [read]))[0])
+      .toMatchObject({ step: { type: 'longPressOn', inElement: { role: 'switch' } }, origin: 'tree' })
+  })
+
+  // E2E 12-21 (iOS 26.5, sample-swiftui): the app reports the row it found around the touch, whose centre does nothing;
+  // the switch it holds, which runs 2 pt past the row, names the tap as Manual's Match does.
+  it('names a tap the app reports on a Toggle\'s row by the switch inside it, with at', () => {
+    const row = el('Notifications', { role: 'switch', identifier: 'form.notify', frame: { x: 20 / 402, y: 208 / 874, width: 362 / 402, height: 28 / 874 } })
+    const knob = el('', { role: 'switch', frame: { x: 321 / 402, y: 208 / 874, width: 63 / 402, height: 28 / 874 } })
+    const observed = { point: { x: 0.87, y: 0.254 }, moving: false, element: { identifier: 'form.notify', traits: 1 } }
+    expect(agentSteps(capture([tapAt(10, [0.87, 0.254], { observed })], [{ at: 5, elements: [row, knob] }]))[0])
+      .toMatchObject({ step: { type: 'tapOn', inElement: { role: 'switch' } }, origin: 'tree' })
+    // A caption inside a reported cell is not a control: the report names the tap (review on the fix).
+    const cell = el('Settings', { role: 'cell', identifier: 'row.settings', frame: { x: 0, y: 0.3, width: 1, height: 0.08 } })
+    const icon = el('', { role: 'image', frame: { x: 0.02, y: 0.32, width: 0.06, height: 0.04 } })
+    const price = el('$12.99', { role: 'text', frame: { x: 0.7, y: 0.32, width: 0.2, height: 0.04 } })
+    const onIcon = { point: { x: 0.05, y: 0.34 }, moving: false, element: { identifier: 'row.settings', traits: 1 } }
+    expect(agentSteps(capture([tapAt(10, [0.05, 0.34], { observed: onIcon })], [{ at: 5, elements: [cell, icon, price] }]))[0])
+      .toMatchObject({ step: { type: 'tapOn', selector: { id: 'row.settings' } }, origin: 'observed' })
+    // A tap the app reports on a plain button is still named by the report.
+    const plain = { point: { x: 0.25, y: 0.82 }, moving: false, element: { identifier: 'login', traits: 1 } }
+    expect(agentSteps(capture([tapAt(10, [0.25, 0.82], { observed: plain })], [{ at: 5, elements: home }]))[0])
+      .toMatchObject({ step: { type: 'tapOn', selector: { id: 'login' } }, origin: 'observed' })
+  })
+
   // #1485: an iOS picker drawn over the tab bar. The tree lists the picker as one element and its rows not at all, so
   // the frames alone put the smaller tab button under a touch on a row.
   it('keeps a point the device says is covered, rather than naming the element the tree puts under it', () => {
@@ -103,6 +135,19 @@ describe('agentSteps', () => {
       { kind: 'button', at: 30, name: 'home' },
     ], [{ at: 5, elements: home }, { at: 20, elements: [shows, welcome] }]))
     expect(steps[1]!.expectable!.map((c) => c.selector.label)).toEqual(['Welcome back'])
+  })
+
+  // #1095's trials: iOS 26.5 keyboard keys other than the letters are `Button`s, and were offered to expect.
+  it('never offers to expect the iOS keyboard\'s keys or what it covers', () => {
+    const key = (label: string, x: number) => el(label, { rawRole: 'Key', frame: { x, y: 0.7, width: 0.1, height: 0.06 } })
+    const shift = el('shift', { identifier: 'shift', rawRole: 'Button', frame: { x: 0.01, y: 0.76, width: 0.13, height: 0.06 } })
+    const space = el(' ', { identifier: 'space', rawRole: 'Key', frame: { x: 0.26, y: 0.86, width: 0.49, height: 0.06 } })
+    const dictate = el('Dictate', { identifier: 'dictation', rawRole: 'Button', frame: { x: 0.8, y: 0.92, width: 0.17, height: 0.08 } })
+    const steps = agentSteps(capture([
+      tapAt(10, [0.25, 0.82], { selector: { id: 'login' } }),
+      { kind: 'button', at: 30, name: 'home' },
+    ], [{ at: 5, elements: home }, { at: 20, elements: [welcome, key('Q', 0.01), key('W', 0.11), key('P', 0.89), space, shift, dictate] }]))
+    expect(steps[0]!.expectable!.map((c) => c.selector.label)).toEqual(['Welcome back'])
   })
 
   it('never offers to expect an element showing one piece of a secret typed with a Tab in it (CodeRabbit, #1244)', () => {

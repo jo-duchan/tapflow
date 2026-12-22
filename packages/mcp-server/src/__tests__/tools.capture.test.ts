@@ -4,6 +4,7 @@ import type { BrowserToRelay, CaptureObservation, CapturePhase, UIElement } from
 import { registerTools } from '../tools.js'
 import type { TapflowClient } from '../client.js'
 import { AgentCaptureRecorder, KEEP_AFTER_RELEASE_MS } from '../capture.js'
+import type { LastAction } from '@tapflowio/flow-runner'
 
 // MCP Flow Capture (L6a): the agent's actions recorded by this server, judged with capture_flow, verified from a reset.
 type ToolResult = { content: Array<{ type: string; text?: string }>; isError?: boolean }
@@ -55,6 +56,9 @@ function harness(opts: { observe?: () => Promise<boolean>; platform?: string; la
     screenshot: vi.fn(async () => Buffer.from('png')),
     reconnectIfClosed: vi.fn(async () => {}),
     releasedByReconnect: vi.fn((_s: string): string | undefined => undefined),
+    lastAction: vi.fn((_s: string): LastAction | undefined => undefined),
+    leaveCount: vi.fn((_s: string) => 0),
+    noteRun: vi.fn((_s: string, _l: LastAction, _leaves: number) => {}),
     activity: vi.fn(),
     capturePhase: vi.fn(),
   }
@@ -268,6 +272,9 @@ describe('MCP Flow Capture', () => {
       expect((await h.call('connect_device', OPEN)).content[0]!.text).toContain('failed for keychain')
       h.client.runReset.mockRejectedValueOnce(new Error('agent gone'))
       expect((await h.call('connect_device', OPEN)).content[0]!.text).toContain('agent gone')
+      // A shut-down device answers only "No booted device": the next step is named (v0.36 migration trial, 12-20).
+      h.client.runReset.mockRejectedValueOnce(new Error('No booted device'))
+      expect((await h.call('connect_device', OPEN)).content[0]!.text).toMatch(/No booted device.*boot_device first/)
       expect(await listed()).toBe(1)
       expect(h.client.observe).not.toHaveBeenCalledWith('s1', false)
       // A reset that goes through then drops it, as any new capture does.

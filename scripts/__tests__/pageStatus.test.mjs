@@ -207,7 +207,6 @@ describe('the real docs', () => {
   it('finds the pages it checks', () => {
     // Without this, an empty walk would pass every check below.
     expect(pages.length).toBeGreaterThan(50)
-    expect(pages.filter((p) => readPageStatus(read(p), p)?.status === 'experimental').length).toBeGreaterThan(0)
   })
 
   it('gives a Korean page the same status as its English page', () => {
@@ -262,11 +261,24 @@ describe('the real docs', () => {
     }
     const en = config.locales.root.themeConfig.sidebar
     const ko = config.locales.ko.themeConfig.sidebar
+    expect(find(en, '/testing/app-center')?.text).toBe('App Center')
     const experimental = pages.find((p) => !p.startsWith('ko/') && readPageStatus(read(p))?.status === 'experimental')
+    // No page has been experimental since AI Agent QA and Automation QA went stable (v0.37.0), so the
+    // wiring has nothing to show on the real config: what remains is that no entry carries the badge.
+    // The next experimental page brings the positive control back.
+    if (!experimental) {
+      const all = (items) => items.flatMap((i) => [i, ...(i.items ? all(i.items) : [])])
+      const flat = (sb) => all(Array.isArray(sb) ? sb : Object.values(sb).flat())
+      expect(flat(en).length).toBeGreaterThan(40) // an empty walk would pass the two checks below
+      expect(flat(ko).length).toBeGreaterThan(40)
+      // Any experimental badge markup, not the exact form hasBadge matches: a drifted badge must not pass as none.
+      expect(flat(en).filter((i) => (i.text ?? '').includes('status-badge experimental'))).toEqual([])
+      expect(flat(ko).filter((i) => (i.text ?? '').includes('status-badge experimental'))).toEqual([])
+      return
+    }
     const link = `/${experimental.replace(/\.md$/, '')}`
     expect(hasBadge(find(en, link)?.text ?? '', 'experimental', 'Experimental')).toBe(true)
     expect(hasBadge(find(ko, `/ko${link}`)?.text ?? '', 'experimental', '실험적')).toBe(true)
-    expect(find(en, '/testing/app-center')?.text).toBe('App Center')
   })
 })
 

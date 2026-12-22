@@ -93,6 +93,18 @@ describe('agent guide', () => {
       expect(FLOWS_GUIDE).toContain(moved)
     }
     expect(FLOWS_GUIDE).toContain('assertField')
+    // Every agent of the 3rd migration trial first wrote Maestro's layout, and four put { text } in a selector (12-20).
+    expect(FLOWS_GUIDE).toMatch(/A flow is one mapping: name, appId, steps \(a list\) — not Maestro's appId, ---, list\./)
+    expect(FLOWS_GUIDE).toMatch(/\{ text, timeout \} is the bare string: an id first, then a label, then part of one; a value takes \{ label, exact: true \}/)
+    expect(FLOWS_GUIDE).toMatch(/timeout, in seconds; Maestro's is ms/)
+    // A check a capture cannot record goes in through run_flow while capturing, which records it as a step Verify replays:
+    // editing the saved YAML was the only way the guide gave, and a flow with a secret cannot be replayed by run_flow
+    // (v0.36 migration trial, 12-20).
+    expect(FLOWS_GUIDE).toMatch(/cannot record \(assertField, assertNotVisible[^\n]*while capturing: read the screen, then run it with run_flow, without buildId so the app is not reinstalled/)
+    expect(MIGRATION_GUIDE).toMatch(/assertField, and one that something is gone as assertNotVisible: run_flow it while capturing/)
+    expect(INSTRUCTIONS).toMatch(/check capture cannot record with run_flow while capturing/)
+    // A password keeps the name CI already sets for it.
+    expect(MIGRATION_GUIDE).toMatch(/secret[^\n]*after the environment variable the source reads it from/)
     // What must be known before a capture stays where every tester reads it.
     expect(TESTING_GUIDE).toMatch(/capture_flow resets the device/)
     // Pointed to before the agent opens a capture or edits a flow, not only once it is about to save one; and the topic

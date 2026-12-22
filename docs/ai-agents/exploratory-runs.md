@@ -1,7 +1,6 @@
 ---
 title: Exploratory runs in CI
 description: "Check a scenario that has no flow yet in CI, with an AI agent judging the app's screen on every run. Results can differ between runs and every run calls the model's API."
-status: experimental
 ---
 
 # Exploratory runs in CI

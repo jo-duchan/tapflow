@@ -4,14 +4,15 @@ import type { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js'
 import type { ReachResult, UIElement } from '@tapflowio/protocol'
 import { registerTools } from '../tools.js'
 import type { TapflowClient } from '../client.js'
+import type { LastAction } from '@tapflowio/flow-runner'
 
 type ToolResult = { content: unknown[]; isError?: boolean }
 type Handler = (args: Record<string, unknown>) => Promise<ToolResult>
 
-function tapTool(client: TapflowClient): Handler {
+function tapTool(client: TapflowClient, options: Parameters<typeof registerTools>[2] = {}): Handler {
   const handlers = new Map<string, Handler>()
   const server = { registerTool: (name: string, _config: unknown, handler: Handler) => { handlers.set(name, handler) } }
-  registerTools(server as unknown as McpServer, client)
+  registerTools(server as unknown as McpServer, client, options)
   return handlers.get('tap')!
 }
 const text = (res: ToolResult) => (res.content[0] as { text: string }).text
@@ -29,9 +30,35 @@ function client(reach: (target: UIElement) => ReachResult, tree: UIElement[] = [
     screenshot: vi.fn(async () => Buffer.from('png')),
     reconnectIfClosed: vi.fn(async () => {}),
     releasedByReconnect: vi.fn(() => undefined),
+    lastAction: vi.fn((_s: string): LastAction | undefined => undefined),
+    leaveCount: vi.fn((_s: string) => 0),
+    noteRun: vi.fn((_s: string, _l: LastAction, _leaves: number) => {}),
     activity: vi.fn(),
   } as unknown as TapflowClient
 }
+
+// #1524: each tap is a flow run of its own, so it waits from the session's last action, which the client keeps.
+describe('tap — after another tool call', () => {
+  const reachable = (t: UIElement): ReachResult => ({ state: 'reachable', point: [0.5, 0.9], atCentre: true, frame: t.frame })
+
+  it('waits out the screen an earlier call may have opened, and leaves its own action for the next', async () => {
+    const c = client(reachable)
+    vi.mocked(c.lastAction).mockReturnValue({ at: 0 })
+    let now = 100
+    const sleeps: number[] = []
+    const res = await tapTool(c, { engineClock: { now: () => now, sleep: async (ms: number) => { sleeps.push(ms); now += ms } } })({ sessionId: 's1', element: { id: 'list.row.13' } })
+    expect(res.isError).toBeFalsy()
+    expect(sleeps).toEqual([500])
+    expect(vi.mocked(c.noteRun).mock.calls).toEqual([['s1', expect.objectContaining({ at: 600, screen: [ROW] }), 0]])
+  })
+
+  it('does not wait with nothing done before it', async () => {
+    const c = client(reachable)
+    const sleeps: number[] = []
+    await tapTool(c, { engineClock: { now: () => 100, sleep: async (ms: number) => { sleeps.push(ms) } } })({ sessionId: 's1', element: { id: 'list.row.13' } })
+    expect(sleeps).toEqual([])
+  })
+})
 
 describe('tap — an element', () => {
   it('taps where the device reaches it, not its frame centre', async () => {

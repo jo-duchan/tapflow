@@ -4,7 +4,7 @@
 > Why we build this way → [VISION.md](./VISION.md)
 
 tapflow is currently at `v0.x`. The roadmap below reflects the path to a stable `v1.0.0`.
-Breaking changes may appear in minor versions until `v1.0.0` is tagged.
+Breaking changes may appear in minor versions until `v1.0.0` is tagged. For a stable feature (see [Three ways to use tapflow](#three-ways-to-use-tapflow)), one goes through deprecation first.
 
 **How to read this file.** ROADMAP.md owns *direction* — the phases, what each one is for,
 and what is out of scope. The *live status* of individual work items lives in
@@ -24,12 +24,12 @@ it is ready for.
 **tapflow Core** is the layer every part of tapflow shares: devices, sessions, UI trees, builds, run records, and resource management. It is a concept, not a separate package or product. There are three ways to use it, and a team can start from any of them (see [VISION.md](./VISION.md) for the why).
 
 - **Manual QA** — the browser dashboard: the team tests by hand on a real simulator or emulator. Shipping today (Phases 1–4).
-- **AI Agent QA (via MCP)** — the MCP server lets an LLM agent drive a device, in the same session a person can open and watch. Shipping today but **experimental** (Phase 5 foundation).
-- **Automation QA** — the deterministic flow runner (`tapflow flow run`), mainly in CI. Shipping today but **experimental** (Phase 5 foundation).
+- **AI Agent QA (via MCP)** — the MCP server lets an LLM agent drive a device, in the same session a person can open and watch. Shipping today (Phase 5 foundation).
+- **Automation QA** — the deterministic flow runner (`tapflow flow run`), mainly in CI. Shipping today (Phase 5 foundation).
 
-**Experimental** means the names, options and behavior can still change in a minor release, and every such change is listed in the CHANGELOG; the docs mark each experimental page with a banner. What decides each move to stable: the MCP server after [#1119](https://github.com/jo-duchan/tapflow/issues/1119) settles the `query_ui_tree` output, and the flow format and Flow Runs after the official CI recipe ([#1211](https://github.com/jo-duchan/tapflow/issues/1211)).
+All three are stable from `v0.37.0`: a name, an option or what a field means does not change in a minor release, and new ones are added beside them. A change that cannot be avoided goes through deprecation first: the old form keeps working, and the CHANGELOG names what replaces it. The official CI recipe ([#1211](https://github.com/jo-duchan/tapflow/issues/1211)) is among the improvements planned before `v1.0.0`.
 
-What sets tapflow apart is how the three connect. An agent can author a flow through the MCP tools and replay it, and a failed run is a record a person or an agent can read. **Flow Capture** turns what a person did in a QA Session into a flow, checked by replaying it on the device with no model involved (shipped in 0.33). The same for a coding agent over MCP is in the next release. It drops the cost of turning QA already done into automation to nearly zero.
+What sets tapflow apart is how the three connect. An agent can author a flow through the MCP tools and replay it, and a failed run is a record a person or an agent can read. **Flow Capture** turns what a person did in a QA Session into a flow, checked by replaying it on the device with no model involved (shipped in 0.33). AI Agent Flow Capture does the same for an AI agent over MCP (shipped in 0.34). It drops the cost of turning QA already done into automation to nearly zero.
 
 ## Current status
 
@@ -51,9 +51,9 @@ What sets tapflow apart is how the three connect. An agent can author a flow thr
 | Relay over HTTPS / WSS on a domain you own | ✅ Working |
 | Relay as a Docker image | ✅ Working |
 | macOS 26–27 with Xcode 26–27 | ✅ Supported |
-| `@tapflowio/mcp-server` (MCP tools + screenshot REST) | ✅ Working — experimental |
-| UI tree query (`query_ui_tree`) | ✅ Working — experimental |
-| Deterministic flow runner (`tapflow flow run`, `run_flow`) | ✅ Working — experimental |
+| `@tapflowio/mcp-server` (MCP tools + screenshot REST) | ✅ Working |
+| UI tree query (`query_ui_tree`) | ✅ Working |
+| Deterministic flow runner (`tapflow flow run`, `run_flow`) | ✅ Working |
 | Flow Capture (QA Session → flow YAML) | ✅ Working |
 
 The groundwork behind these (structured logging, WebSocket backpressure, the platform registry,
@@ -148,8 +148,8 @@ is deterministic.** Agents explore the app through MCP tools and generate flow f
 those flows with zero LLM calls, which keeps runs idempotent and API cost at zero. Flow files are
 a generated artifact, not a language users must learn.
 
-The foundation shipped, and both are still experimental (see [Three ways to use tapflow](#three-ways-to-use-tapflow)
-for what that means and what moves each to stable). Hardening is tracked under the
+The foundation shipped, and both are stable from `v0.37.0` (see [Three ways to use tapflow](#three-ways-to-use-tapflow)
+for what that means). Hardening is tracked under the
 [`phase-5` label](https://github.com/jo-duchan/tapflow/issues?q=is%3Aopen+label%3Aphase-5).
 
 - [x] Screenshot REST endpoint — `GET /api/v1/sessions/:sessionId/screenshot` for programmatic capture

@@ -139,6 +139,7 @@ export const copy = {
     'no-element': 'Nothing on the screen is named at this point, so the flow taps the point itself.',
     'no-selector': 'The element here cannot be named alone, so the flow taps the point itself.',
     'not-centre': 'Tapping the element’s centre would land somewhere else, so the flow taps the point itself.',
+    overlap: 'Two elements overlap here and the app did not say which one you tapped, so the flow taps the point itself.',
     swipe: 'A swipe replays its two ends at the speed it was made, not what it brought on screen.',
     'field-unread': 'The field could not be read after typing, so this is the keys as typed on a US keyboard. Check the text.',
     'keyboard-unknown': 'tapflow could not tell whether this touched a key on the on-screen keyboard or the app. Remove it if it was a key.',
@@ -220,7 +221,7 @@ export const copy = {
   expectAdd: 'Add',
   expectAlready: 'Already expected after this tap.',
   expectRefused: {
-    typing: 'Not offered: an input shows what was typed, and a key is the keyboard.',
+    typing: 'Not offered: an input shows what was typed, and the keyboard, with what it covers, is not what the tap did.',
     secret: 'Not offered: its text holds a secret’s value, which the flow file must not.',
     unnamed: 'Not offered: it has no text to check.',
   } as Record<string, string>,

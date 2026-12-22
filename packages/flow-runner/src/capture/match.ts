@@ -1,6 +1,6 @@
 import type { DevicePosture, ObservedElement, PointSpace, ReachResult, TouchObservation, UIElement } from '@tapflowio/protocol'
 import type { InterfaceTurn } from '@tapflowio/protocol/screen'
-import type { ScrollDirection, Selector, Step } from '../schema.js'
+import type { InElement, ScrollDirection, Selector, Step } from '../schema.js'
 import type { StepExpect } from '../effect.js'
 import { movedOnSlant, progress } from '../scrollProgress.js'
 import { matchSelector } from '../selector.js'
@@ -66,6 +66,9 @@ export type FragileReason =
   /** Tapping the element's centre would not tap what the person did: a bigger element, or one partly covered — in the
    *  tree, or on the device where it can say (#1125). */
   | 'not-centre'
+  /** The point lies in two named elements, neither inside the other, and the app did not say which took it: the frames
+   *  cannot (SwiftUI's tab bar buttons overlap, and a touch in both went to the one the size rule did not pick). */
+  | 'overlap'
   /** A swipe replays its two ends at the speed it was made, not what it brought on screen. */
   | 'swipe'
   /** Typed on a device whose agent reads fields, but no read of this one was usable — typed too fast before the next
@@ -143,7 +146,7 @@ export function toScreen(point: Point, space: PointSpace | undefined, ctx: Pick<
   return [round4(p[0]), round4(p[1])]
 }
 
-const contains = (e: UIElement, [x, y]: Point): boolean =>
+export const contains = (e: UIElement, [x, y]: Point): boolean =>
   e.frame.width > 0 && e.frame.height > 0
   && x >= e.frame.x && x <= e.frame.x + e.frame.width && y >= e.frame.y && y <= e.frame.y + e.frame.height
 
@@ -158,6 +161,43 @@ export function hitTest(tree: readonly UIElement[], point: Point): UIElement | n
   return best
 }
 
+/**
+ * The element a touch at `point` is named after. The app's own report of what it hit comes first, when that element
+ * holds the point. Without one, the smallest element under the point (`hitTest`), unless another named element holds
+ * the point too and neither holds the other: which of two overlapping elements takes a touch is the app's hit test, and
+ * the frames do not carry it. Measured on iOS 26.5 (sample-swiftui): the tab bar's List and Hard buttons overlap, a
+ * touch at x 0.408 went to List, and the size rule — equal sizes, the later one — named Hard, which Verify then passed.
+ */
+export function touchedElement(tree: readonly UIElement[], point: Point, touched?: TouchObservation): UIElement | 'overlap' | null {
+  const hit = hitTest(tree, point)
+  const reported = recordedTarget(tree, touched)
+  // A report names the nearest button around the touch, often a row or a cell around a smaller hit: that hit is what the
+  // frames name and its centre takes the touch, so it stays. The report decides between elements that do not nest.
+  // A control a person aims at only has to sit in it: a SwiftUI Toggle's switch runs 2 pt past its row, and a capture that
+  // named the row wrote a tap on its centre, which does nothing (E2E 12-21, iOS 26.5).
+  if (reported && contains(reported, point)) return hit && hit !== reported && aimedInside(hit, reported) ? hit : reported
+  if (!hit) return null
+  const rival = tree.some((e) => e !== hit && AIMED.has(e.role) && (e.label || e.identifier) && contains(e, point)
+    && !sitsIn(hit, e) && !sitsIn(e, hit))
+  return rival ? 'overlap' : hit
+}
+
+/** What a person aims a touch at. Not `other`, `text`, `image` or `list`: an iOS scroll bar is a named `other` down the
+ *  right edge over every row (review of A-7), and a label or picture beside a control is not what a tap was for. */
+export const AIMED: ReadonlySet<UIElement['role']> = new Set(['button', 'cell', 'tab', 'switch', 'checkbox', 'slider', 'input'])
+
+/** `outer` holds `inner`, to a thousandth: both agents round a frame's edges apart, so a child flush with its parent's
+ *  edge can end a hair past it (Android, 15% of flush pairs on a 1080 × 2400 grid). */
+export const holds = (outer: UIElement, inner: UIElement): boolean =>
+  inner.frame.x >= outer.frame.x - 0.001 && inner.frame.y >= outer.frame.y - 0.001
+  && inner.frame.x + inner.frame.width <= outer.frame.x + outer.frame.width + 0.001
+  && inner.frame.y + inner.frame.height <= outer.frame.y + outer.frame.height + 0.001
+
+/** `inner` sits in `outer`: held by it, or smaller with its centre inside — a SwiftUI Toggle's switch runs 2 pt past
+ *  its row's right edge (iOS 26.5: row x 20–382, switch 321–384 of a 402-pt window), and is no rival of the row; `at` finds it inside the row. */
+export const sitsIn = (inner: UIElement, outer: UIElement): boolean => holds(outer, inner)
+  || (inner.frame.width * inner.frame.height < outer.frame.width * outer.frame.height && contains(outer, centre(inner)))
+
 export const centre = (e: UIElement): Point => [e.frame.x + e.frame.width / 2, e.frame.y + e.frame.height / 2]
 
 /**
@@ -167,14 +207,74 @@ export const centre = (e: UIElement): Point => [e.frame.x + e.frame.width / 2, e
  * device answered, its word decides: reached at the centre, or the point is kept. Where it could not judge, the tree's
  * frames are all there is, as before reach.
  */
-export function target(tree: UIElement[], point: Point, reach: ReachResult | undefined): { selector: Selector } | { fragile: FragileReason } {
-  const hit = hitTest(tree, point)
+export function target(
+  tree: UIElement[], point: Point, reach: ReachResult | undefined, touched?: TouchObservation,
+): { selector: Selector; inElement?: InElement } | { fragile: FragileReason } {
+  const hit = touchedElement(tree, point, touched)
+  if (hit === 'overlap') return { fragile: 'overlap' }
   if (!hit) return { fragile: 'no-element' }
   if (hitTest(tree, centre(hit)) !== hit) return { fragile: 'not-centre' }
-  // Covered at its centre or wholly: the person's point may have gone to the cover, and only replaying it says so.
-  if (reach && (reach.state === 'occluded' || (reach.state === 'reachable' && !reach.atCentre))) return { fragile: 'not-centre' }
+  // Covered: the person's point may have gone to the cover, whatever the element would be named by.
+  if (reach?.state === 'occluded') return { fragile: 'not-centre' }
   const selector = selectorFor(tree, hit)
-  return selector ? { selector } : { fragile: 'no-selector' }
+  if (!selector) {
+    // Unnamed: a named element around it, touched where the hit is (`at`, A-3). The reach was asked about that
+    // element, and the engine needs it reachable, not reached at its centre, since the touch goes elsewhere in it.
+    const inside = insideNamed(tree, hit)
+    if (!inside) return { fragile: 'no-selector' }
+    return { selector: inside.selector, inElement: inside.inElement }
+  }
+  // Covered at its centre or wholly: the person's point may have gone to the cover, and only replaying it says so.
+  if (reach?.state === 'reachable' && !reach.atCentre) return { fragile: 'not-centre' }
+  return { selector }
+}
+
+/**
+ * The element a touch's reach is asked about, for the host to ask before it replays the step: the one `target` names
+ * it by — the hit, or the named element around an unnamed hit (`at`) — or `null` for a touch that will stay a point.
+ */
+export function reachSubject(tree: UIElement[], point: Point, touched?: TouchObservation): UIElement | null {
+  const hit = touchedElement(tree, point, touched)
+  if (!hit || hit === 'overlap') return null
+  return selectorFor(tree, hit) ? hit : insideNamed(tree, hit)?.element ?? hit
+}
+
+/** One element's copy in another read, or a container drawn exactly over its content: the same box to a thousandth. */
+export const sameBox = (a: UIElement, b: UIElement): boolean => holds(a, b) && holds(b, a)
+
+/**
+ * A named element around an unnamed `hit`, and where in it the hit is (A-3): a SwiftUI Toggle's row is a named switch
+ * whose centre does nothing, the switch that acts unnamed at its end. Only a control with its own caption: the smallest
+ * named element holding the hit, holding no other named element but a caption its own label contains, so a list or a
+ * screen is never borrowed as a name — `at` in a scroll view is a screen point with a name on it. The hit's role when
+ * it is the only one of its role inside (found again at replay, so it follows the layout); otherwise the hit's centre
+ * as a fraction of the frame, to a hundredth, kept only when that point still lands on the hit. Not by index.
+ */
+function insideNamed(tree: UIElement[], hit: UIElement): { element: UIElement; selector: Selector; inElement: InElement } | null {
+  let around: UIElement | null = null
+  for (const e of tree) {
+    // A control a person aims at, never a list or a container: a list's unnamed rows leave it uncrowded, and a fraction
+    // of a list is a screen point with a name on it, moving with the scroll (CodeRabbit on #1517).
+    if (e === hit || !AIMED.has(e.role) || sameBox(e, hit) || !sitsIn(hit, e) || !(e.label || e.identifier) || e.secure === true) continue
+    if (!around || e.frame.width * e.frame.height < around.frame.width * around.frame.height) around = e
+  }
+  if (!around) return null
+  const outer = around
+  const crowded = tree.some((o) => o !== outer && o !== hit && !sameBox(o, outer) && sitsIn(o, outer)
+    && (o.identifier || (o.label && !outer.label.includes(o.label))))
+  if (crowded) return null
+  const selector = selectorFor(tree, outer)
+  if (!selector || selector.index !== undefined) return null
+  const alike = tree.filter((o) => o !== outer && !sameBox(o, outer) && o.role === hit.role && sitsIn(o, outer))
+  if (AIMED.has(hit.role) && alike.length === 1) return { element: outer, selector, inElement: { role: hit.role } }
+  const f = outer.frame
+  const [cx, cy] = centre(hit)
+  const fraction: [number, number] = [
+    Math.min(1, Math.max(0, Math.round(((cx - f.x) / f.width) * 100) / 100)),
+    Math.min(1, Math.max(0, Math.round(((cy - f.y) / f.height) * 100) / 100)),
+  ]
+  if (hitTest(tree, [f.x + fraction[0] * f.width, f.y + fraction[1] * f.height]) !== hit) return null
+  return { element: outer, selector, inElement: { fraction } }
 }
 
 /** The point a touch step was made at, on the screen as the app draws it; `null` for a step that touches no element. */
@@ -219,8 +319,9 @@ export function reachQuestions(raw: RawStep, ctx: Pick<MatchContext, 'tree' | 'i
   if (raw.outcome === 'refused' || raw.dropped) return []
   if (raw.kind === 'swipe') return swipeQuestions(ctx.tree)
   const p = touchedAt(raw, ctx)
-  const hit = p ? hitTest(ctx.tree, p) : null
-  return hit ? [hit] : []
+  // The element `target` will name, so the reach the host asks is about it.
+  const subject = p ? reachSubject(ctx.tree, p, raw.kind === 'tap' || raw.kind === 'longPress' ? raw.touched : undefined) : null
+  return subject ? [subject] : []
 }
 
 function swipeQuestions(tree: readonly UIElement[]): UIElement[] {
@@ -300,20 +401,20 @@ function matchAction(raw: RawStep, ctx: MatchContext): CapturedStep {
   switch (raw.kind) {
     case 'tap': {
       const p = toScreen(raw.point, raw.space, ctx)
-      const t = target(ctx.tree, p, reach)
+      const t = target(ctx.tree, p, reach, raw.touched)
       const seen = { tree: ctx.tree, ...(ctx.interfaceTurn !== undefined ? { interfaceTurn: ctx.interfaceTurn } : {}) }
       return 'selector' in t
-        ? { raw, step: { type: 'tapOn', selector: t.selector }, ...seen, unnamed: { type: 'tapPoint', at: p } }
+        ? { raw, step: { type: 'tapOn', selector: t.selector, ...(t.inElement ? { inElement: t.inElement } : {}) }, ...seen, unnamed: { type: 'tapPoint', at: p } }
         : { raw, step: { type: 'tapPoint', at: p }, fragile: t.fragile, ...seen }
     }
     case 'longPress': {
       if (raw.durationMs > MAX_GESTURE_MS) return { raw, step: null, skipped: 'too-long' }
       const p = toScreen(raw.point, raw.space, ctx)
-      const t = target(ctx.tree, p, reach)
+      const t = target(ctx.tree, p, reach, raw.touched)
       // The screen it was made on, as a tap's: Edit shows there what a long press took away.
       const seen = { tree: ctx.tree, ...(ctx.interfaceTurn !== undefined ? { interfaceTurn: ctx.interfaceTurn } : {}) }
       return 'selector' in t
-        ? { raw, step: { type: 'longPressOn', selector: t.selector, durationMs: raw.durationMs }, ...seen, unnamed: { type: 'longPressPoint', at: p, durationMs: raw.durationMs } }
+        ? { raw, step: { type: 'longPressOn', selector: t.selector, durationMs: raw.durationMs, ...(t.inElement ? { inElement: t.inElement } : {}) }, ...seen, unnamed: { type: 'longPressPoint', at: p, durationMs: raw.durationMs } }
         : { raw, step: { type: 'longPressPoint', at: p, durationMs: raw.durationMs }, fragile: t.fragile, ...seen }
     }
     case 'swipe':
@@ -335,7 +436,9 @@ function matchAction(raw: RawStep, ctx: MatchContext): CapturedStep {
       if (Math.abs(scale - 1) < PINCH_DEAD_ZONE) return { raw, step: null, skipped: 'no-pinch' }
       if (raw.durationMs > MAX_GESTURE_MS) return { raw, step: null, skipped: 'too-long' }
       const mid: Point = [round4((start[0][0] + start[1][0]) / 2), round4((start[0][1] + start[1][1]) / 2)]
-      const t = target(ctx.tree, mid, reach)
+      // A pinch has no `at`: its middle is placed on an element's centre, so an unnamed one keeps the point.
+      const found = target(ctx.tree, mid, reach)
+      const t = 'inElement' in found && found.inElement ? { fragile: 'no-selector' as const } : found
       const pinch = { scale: Math.round(Math.min(MAX_SCALE, Math.max(MIN_SCALE, scale)) * 100) / 100, durationMs: Math.max(1, raw.durationMs) }
       return {
         raw,
@@ -384,6 +487,40 @@ function matchAction(raw: RawStep, ctx: MatchContext): CapturedStep {
 }
 
 /**
+ * How a host replays a tap the app reported (the dashboard's Match, #1525): on the reported element, with `at` when the
+ * touch went down on a control inside it that gives way (a Toggle's switch, `insideNamed` naming it as `matchStep`
+ * does); `'point'` when it gave way and cannot be named so; `null` when the tree has no such element. The touch is
+ * placed where it lay in the element when it was recorded, not at the recorded screen point: a fling the replay sent
+ * leaves the list at another offset, and the point then lies on another row, whose switch does not sit in this one.
+ */
+export function reportedTap(tree: readonly UIElement[], point: Point, touched: TouchObservation | undefined): { element: UIElement; inElement?: InElement } | 'point' | null {
+  const found = reportedMatch(tree, touched)
+  if (!found) return null
+  const { element, observed } = found
+  const was = observed.frame
+  // Not while a list was moving: the frame is read after the touch (Android reads it from outside the app), and a glide
+  // between the two would shift the placement by however far the list ran (review of #1525).
+  const placed: Point = was && was.width > 0 && was.height > 0 && !touched!.moving
+    ? [element.frame.x + ((point[0] - was.x) / was.width) * element.frame.width, element.frame.y + ((point[1] - was.y) / was.height) * element.frame.height]
+    : point
+  const hit = hitTest(tree, placed)
+  // A row whose unnamed switch the tree did not carry would be its own hit here, and tapped at its centre; no tree that
+  // keeps the row and drops the switch has been seen (review of #1525, no reaching path).
+  if (!hit || !givesWay(hit, element)) return { element }
+  const inside = insideNamed(tree as UIElement[], hit)
+  return inside && inside.element === element ? { element, inElement: inside.inElement } : 'point'
+}
+
+/** A reported element gives the touch to `hit`, a control a person aims at that sits in it: not a caption or an icon,
+ *  which leave the report standing here, and not a copy of it to a thousandth (`sameBox`, as `insideNamed`). */
+export const givesWay = (hit: UIElement, reported: UIElement): boolean =>
+  hit !== reported && AIMED.has(hit.role) && !sameBox(hit, reported) && sitsIn(hit, reported)
+
+/** `inner` is what a touch inside `outer` was for: held by it, as before, or a control a person aims at that sits in it.
+ *  A caption that runs past a reported cell is not, and the cell's name stands (review on the fix). */
+const aimedInside = (inner: UIElement, outer: UIElement): boolean => holds(outer, inner) || (AIMED.has(inner.role) && sitsIn(inner, outer))
+
+/**
  * The element of `tree` that a touch's report names (record-time observation): the button it was in, else the element
  * itself, found by identifier, else by label, and of several the one whose frame lies nearest the recorded one. `null`
  * when the report names nothing the tree has — not on this screen, scrolled out of it, or a touch on the keyboard, a
@@ -393,6 +530,11 @@ function matchAction(raw: RawStep, ctx: MatchContext): CapturedStep {
  * or one a tap stopped mid-glide in the recording and not in the replay, puts another row under the point.
  */
 export function recordedTarget(tree: readonly UIElement[], touched: TouchObservation | undefined): UIElement | null {
+  return reportedMatch(tree, touched)?.element ?? null
+}
+
+/** `recordedTarget`, with which of the report's elements it was found by: its frame places the touch inside it. */
+function reportedMatch(tree: readonly UIElement[], touched: TouchObservation | undefined): { element: UIElement; observed: ObservedElement } | null {
   if (!touched || touched.surface) return null
   for (const named of [touched.button, touched.element]) {
     if (!named) continue
@@ -400,7 +542,7 @@ export function recordedTarget(tree: readonly UIElement[], touched: TouchObserva
       ? sameLabel(tree.filter((e) => e.identifier === named.identifier), named)
       : named.label && !named.input ? tree.filter((e) => e.label === named.label && e.secure !== true) : []
     const nearest = nearestTo(found, named)
-    if (nearest) return nearest
+    if (nearest) return { element: nearest, observed: named }
   }
   return null
 }

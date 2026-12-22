@@ -67,6 +67,8 @@ const iosChrome = (...buttons: ChromeButton[]): ChromeData => ({
 })
 
 const OPTS = { pollIntervalMs: 1, defaultTimeoutMs: 20 }
+/** A clock that only moves when slept on: for a run whose touch waits out a screen change (#1505) not to wait in real time. */
+const virtualClock = () => { let now = 0; return { now: () => now, sleep: async (ms: number) => { now += ms } } }
 
 const flowOf = (yaml: string) => parseFlow(yaml, 'test.yaml')
 
@@ -1256,7 +1258,7 @@ describe('runFlow', () => {
   it('names each step for watchers without what it types', async () => {
     const marks: Record<string, unknown>[] = []
     const driver = fakeDriver([[el({ label: 'ok' })]])
-    await runFlow(flowOf('steps:\n  - inputText: "hunter2"\n  - openUrl: "myapp://reset?token=s3cret"\n  - pressKey: KeyA\n  - pressKey: NumpadComma\n  - pressKey: NumpadStar\n  - pressKey: Enter\n  - pressKey: { code: KeyQ, modifiers: [shift] }\n  - pressKey: { code: ArrowLeft, modifiers: [alt] }\n  - tapOn: "ok"\n'), driver, { ...OPTS, onStep: (m) => marks.push(m) })
+    await runFlow(flowOf('steps:\n  - inputText: "hunter2"\n  - openUrl: "myapp://reset?token=s3cret"\n  - pressKey: KeyA\n  - pressKey: NumpadComma\n  - pressKey: NumpadStar\n  - pressKey: Enter\n  - pressKey: { code: KeyQ, modifiers: [shift] }\n  - pressKey: { code: ArrowLeft, modifiers: [alt] }\n  - tapOn: "ok"\n'), driver, { ...OPTS, clock: virtualClock(), onStep: (m) => marks.push(m) })
     expect(marks.filter((m) => m['phase'] === 'start').map((m) => m['label'])).toEqual([
       'inputText (7 chars)', 'openUrl', 'pressKey(character)', 'pressKey(character)', 'pressKey(character)', 'pressKey(Enter)',
       'pressKey(shift+character)', 'pressKey(alt+ArrowLeft)', 'tapOn("ok")',
@@ -1303,9 +1305,12 @@ describe('runFlow', () => {
 
   it('polls the tree until the element appears', async () => {
     const driver = fakeDriver([[], [], [el({ label: 'OK' })]])
-    const result = await runFlow(flowOf('steps:\n  - tapOn: "OK"\n'), driver, { ...OPTS, defaultTimeoutMs: 500 })
+    let now = 0
+    const clock = { now: () => now, sleep: async (ms: number) => { now += ms } }
+    const result = await runFlow(flowOf('steps:\n  - tapOn: "OK"\n'), driver, { ...OPTS, defaultTimeoutMs: 500, clock })
     expect(result.status).toBe('passed')
-    expect(driver.queryUITree).toHaveBeenCalledTimes(3)
+    // The read it appeared in, then once more after the transition window (#1505): it arrived just now.
+    expect(driver.queryUITree).toHaveBeenCalledTimes(4)
   })
 
   it('retries a transient query error (foreground race), then resolves', async () => {
@@ -1585,7 +1590,7 @@ describe('runFlow', () => {
     // iOS a tap on a moving list only stops it, so the step passed with nothing tapped.
     it('waits for what it found to stop moving before the next step, once it has swiped', async () => {
       const driver = fakeDriver([[row('Row 1', 0.3)], [row('Row 16', 0.6)], [row('Row 16', 0.5)], [row('Row 16', 0.4)], [row('Row 16', 0.4)]])
-      const result = await runFlow(flowOf('steps:\n  - scroll: { until: "Row 16" }\n  - tapOn: "Row 16"\n'), driver, OPTS)
+      const result = await runFlow(flowOf('steps:\n  - scroll: { until: "Row 16" }\n  - tapOn: "Row 16"\n'), driver, { ...OPTS, clock: virtualClock() })
       expect(result.status).toBe('passed')
       expect(driver.calls.find((c) => c[0] === 'tap')).toEqual(['tap', 0.5, 0.425])
     })
@@ -2232,7 +2237,7 @@ describe('runFlow — hardware buttons, long press and pinch', () => {
 
   it('waits for the element, then holds its center for the step\'s time', async () => {
     const driver = fakeDriver([[], [el({ label: 'Save' })]])
-    const result = await runFlow(flowOf('steps:\n  - longPressOn: { on: "Save", durationMs: 1500 }\n'), driver, { ...OPTS, defaultTimeoutMs: 1000 })
+    const result = await runFlow(flowOf('steps:\n  - longPressOn: { on: "Save", durationMs: 1500 }\n'), driver, { ...OPTS, defaultTimeoutMs: 1000, clock: virtualClock() })
     expect(result.status).toBe('passed')
     expect(driver.calls).toEqual([['longPress', 0.5, 0.55, 1500]])
     expect(result.steps[0]!.name).toBe('longPressOn("Save", 1500ms)')
@@ -2278,7 +2283,7 @@ describe('runFlow — hardware buttons, long press and pinch', () => {
   it('names the steps for watchers', async () => {
     const marks: Record<string, unknown>[] = []
     const driver = fakeDriver([[el({ label: 'Map' })]])
-    await runFlow(flowOf('steps:\n  - pressButton: volume_up\n  - longPressOn: Map\n  - pinch: { on: Map, scale: 2 }\n  - pinch: { on: [0.5, 0.5], scale: 0.5 }\n'), driver, { ...OPTS, onStep: (m) => marks.push(m) })
+    await runFlow(flowOf('steps:\n  - pressButton: volume_up\n  - longPressOn: Map\n  - pinch: { on: Map, scale: 2 }\n  - pinch: { on: [0.5, 0.5], scale: 0.5 }\n'), driver, { ...OPTS, clock: virtualClock(), onStep: (m) => marks.push(m) })
     expect(marks.filter((m) => m['phase'] === 'start').map((m) => m['label'])).toEqual([
       'pressButton(volume_up)', 'longPressOn("Map", 1000ms)', 'pinch("Map", ×2)', 'pinch([0.5,0.5], ×0.5)',
     ])

@@ -5,7 +5,8 @@
 //
 // It answers only when asked, once per request, in the XCUITest runner's own shapes (`/keyboard`, `/field`), so the
 // agent parses both the same way (`toKeyboardState`, `toFocusedField`). The protocol and its rules are in
-// packages/ios-agent/AGENTS.md, "App observer".
+// packages/ios-agent/AGENTS.md, "App observer". It also answers the UI tree (`tree:` requests, #1505), XCUITest's own
+// snapshot taken in the app: "The UI tree from inside the app" there.
 //
 // **No UIKit or CoreGraphics at link time.** Every process loads this, daemons included, and the gate runs only after
 // load: UIKit is reached at run time, after the gate, by class name, selector and the string values of its constants.
@@ -23,6 +24,7 @@
 #include "main-bundle.h"
 
 typedef struct { double x, y, w, h; } TFORect;
+typedef struct { double x, y; } TFOPoint;
 
 static NSString *g_dir;          // /tmp/tapflow-observe-<udid>, 0700
 static NSString *g_bundle;
@@ -224,6 +226,553 @@ static void tfo_write(NSString *path, NSDictionary *body) {
   if (json) tfo_write_data(path, json);
 }
 
+// ── the UI tree, as XCUITest's snapshot sees it (#1505) ──────────────────────
+//
+// The XCUITest runner gets its tree by having testmanagerd ask the app for `-[UIApplication
+// _accessibilityUserTestingSnapshotWithOptions:]` (UIAccessibility's own code), on the main thread, with the options
+// below; the runner's 0.2–0.7 s a read is mostly XCTest's work after that. Asked here, in the same process, it is the
+// same snapshot for 4–100 ms and no runner attached (measured, iOS 26.5 and 27.0; AGENTS.md, "The UI tree from inside
+// the app"). Three things make it the runner's tree and not VoiceOver's, each measured against the runner:
+// - **Asked as XCTest asks**: `_AXSetRequestingClient(2)` around the call, XCTest's client type (read inside this
+//   method while the runner asked). Without it automation-only elements are missing (Contacts' avatar buttons) and
+//   labels carry U+2060 word joiners the runner's do not.
+// - **The element type is attribute 5058**, UIKit's automation type in `XCUIElementType`'s numbering; 5003 is the class.
+// - **Frames are `AXValue`s**, read with AXRuntime's `AXValueGetValue` (type 3, a CGRect in screen points).
+// What runs on the main thread is the snapshot (Apple's, the same work the runner makes the app do) and the copy into
+// plain values below; the JSON and the file are written off it. Anything unexpected answers a reason and the agent reads
+// the runner instead: this never answers a partial tree.
+
+/** XCTest's requesting client type: what `AXRequestingClient()` read inside the snapshot while the runner asked. */
+#define TFO_XCTEST_CLIENT 2
+/** More nodes than this is not a screen anyone taps through: the runner reads it. Ice Cubes' server list is 282. */
+#define TFO_TREE_MAX_NODES 5000
+#define TFO_TREE_MAX_DEPTH 256
+
+static void (*g_ax_set_client)(int);
+static void (*g_ax_reset_client)(void);
+static CFTypeID (*g_ax_value_type_id)(void);
+static int (*g_ax_value_type)(CFTypeRef);
+static Boolean (*g_ax_value_get)(CFTypeRef, int, void *);
+
+static BOOL tfo_ax_runtime(void) {
+  static dispatch_once_t once;
+  dispatch_once(&once, ^{
+    void *h = dlopen("/System/Library/PrivateFrameworks/AXRuntime.framework/AXRuntime", RTLD_NOW | RTLD_NOLOAD);
+    if (!h) h = dlopen("/System/Library/PrivateFrameworks/AXRuntime.framework/AXRuntime", RTLD_NOW);
+    if (!h) return;
+    g_ax_set_client = (void (*)(int))dlsym(h, "_AXSetRequestingClient");
+    g_ax_reset_client = (void (*)(void))dlsym(h, "_AXResetRequestingClient");
+    g_ax_value_type_id = (CFTypeID (*)(void))dlsym(h, "AXValueGetTypeID");
+    g_ax_value_type = (int (*)(CFTypeRef))dlsym(h, "AXValueGetType");
+    g_ax_value_get = (Boolean (*)(CFTypeRef, int, void *))dlsym(h, "AXValueGetValue");
+  });
+  return g_ax_set_client && g_ax_reset_client && g_ax_value_type_id && g_ax_value_type && g_ax_value_get;
+}
+
+/** A snapshot attribute by number: the dictionary is keyed by the number, as an NSNumber or its string. */
+static id tfo_attr(NSDictionary *attrs, int n) {
+  id v = attrs[@(n)];
+  return v ?: attrs[[NSString stringWithFormat:@"%d", n]];
+}
+
+// Copied: the app may hand over a mutable string it goes on changing on the main queue while the answer is serialized
+// on another.
+static NSString *tfo_text_of(id v) {
+  if ([v isKindOfClass:NSString.class]) return [v copy];
+  if ([v isKindOfClass:NSAttributedString.class]) return [((NSAttributedString *)v).string copy];
+  if ([v isKindOfClass:NSNumber.class]) return [v stringValue];
+  return nil;
+}
+
+// Set by a frame with a NaN or infinite side: the tree is declined, never sent with a frame made up for it. Main queue
+// only, as the walk is.
+static BOOL g_tree_nonfinite = NO;
+
+/** One snapshot node and its children, depth first, as the runner's debugDescription lists them. NO when the tree is not
+ *  one to answer (too deep, too many nodes, a frame that is not a number): the agent then reads the runner. A node standing for content another
+ *  process draws (a WKWebView's page), whose elements the snapshot does not hold, is marked `r`: the agent reads the
+ *  runner when one is in view. */
+static BOOL tfo_tree_walk(NSDictionary *node, int depth, NSMutableArray *out) {
+  if (![node isKindOfClass:NSDictionary.class]) return YES;
+  if (depth > TFO_TREE_MAX_DEPTH || out.count >= TFO_TREE_MAX_NODES) return NO;
+  NSDictionary *attrs = node[@"UIAccessibilitySnapshotKeyAttributes"];
+  if (![attrs isKindOfClass:NSDictionary.class]) attrs = @{};
+  NSMutableDictionary *n = [NSMutableDictionary dictionary];
+  if ([tfo_attr(attrs, 5003) isEqual:@"AXRemoteElement"]) n[@"r"] = @1;
+  n[@"d"] = @(depth);
+  id type = tfo_attr(attrs, 5058);
+  // Rebuilt as an integer: the app's own NSNumber could hold a NaN, which NSJSONSerialization throws on.
+  n[@"y"] = @([type isKindOfClass:NSNumber.class] ? [type integerValue] : 0);
+  // The low 32 bits only: JSON numbers past 2^53 lose their low bits in the agent, and the traits read (button 0,
+  // selected 3, keyboard focus 21) are all below 32. Bit 53 (a switch) is read from the type instead.
+  id traits = tfo_attr(attrs, 2004);
+  n[@"t"] = @([traits isKindOfClass:NSNumber.class] ? ([traits unsignedLongLongValue] & 0xFFFFFFFFull) : 0);
+  id frame = tfo_attr(attrs, 2003);
+  if (frame && CFGetTypeID((__bridge CFTypeRef)frame) == g_ax_value_type_id() && g_ax_value_type((__bridge CFTypeRef)frame) == 3) {
+    TFORect r = {0, 0, 0, 0};
+    if (g_ax_value_get((__bridge CFTypeRef)frame, 3, &r)) {
+      // CGRectNull, an element with no frame (an empty SwiftUI text in Ice Cubes), is what the runner prints as
+      // {{0.0, 0.0}, {0.0, 0.0}} (seen with ios-tree-parity.mjs, iOS 26.5): read as that, not declined (#1505; 23 of
+      // 35 reads in its benchmark declined on it). Not for a web view's page: a zero frame would read as out of view
+      // and leave its elements out; it declines as before, and the runner reads it. Any other non-finite frame still declines.
+      if (!n[@"r"] && r.x == INFINITY && r.y == INFINITY && r.w == 0 && r.h == 0) r = (TFORect){0, 0, 0, 0};
+      if (!isfinite(r.x) || !isfinite(r.y) || !isfinite(r.w) || !isfinite(r.h)) { g_tree_nonfinite = YES; return NO; }
+      n[@"f"] = @[@(r.x), @(r.y), @(r.w), @(r.h)];
+    }
+  }
+  NSString *label = tfo_text_of(tfo_attr(attrs, 2001)), *ident = tfo_text_of(tfo_attr(attrs, 5019));
+  NSString *placeholder = tfo_text_of(tfo_attr(attrs, 5043)), *value = tfo_text_of(tfo_attr(attrs, 2158));
+  if (label.length) n[@"l"] = label;
+  if (ident.length) n[@"i"] = ident;
+  if (placeholder.length) n[@"p"] = placeholder;
+  // A value is sent for a switch only (40 Switch, 41 Toggle, 12 CheckBox): the runner reads no other, and a field's is
+  // what was typed.
+  NSInteger t = [type isKindOfClass:NSNumber.class] ? [type integerValue] : 0;
+  if (value.length && (t == 40 || t == 41 || t == 12)) n[@"v"] = value;
+  [out addObject:n];
+  NSArray *children = node[@"UIAccessibilitySnapshotKeyChildren"];
+  if (![children isKindOfClass:NSArray.class]) return YES;
+  for (NSDictionary *c in children) if (!tfo_tree_walk(c, depth + 1, out)) return NO;
+  return YES;
+}
+
+/** The tree, or `{why}` when this read is the runner's: an app not active (a system alert, Control Center: SpringBoard
+ *  draws those and the snapshot cannot see them), no snapshot (app accessibility was off when the process started, the
+ *  first moments after a launch, or another iOS), too many nodes, or anything that went wrong. */
+static NSDictionary *tfo_tree(void) {
+  if (!tfo_active()) return @{ @"why": @"inactive" };
+  id app = tfo_app();
+  SEL snapshot = sel_registerName("_accessibilityUserTestingSnapshotWithOptions:");
+  if (![app respondsToSelector:snapshot]) return @{ @"why": @"no-snapshot" };
+  if (!tfo_ax_runtime()) return @{ @"why": @"no-runtime" };
+  // Read on both sides of the snapshot, as the runner reads it around its tree: a turn that finished during it is 0,
+  // which the agent reads as no turn and asks the runner.
+  NSInteger turnBefore = tfo_int(tfo_send(tfo_key_window(), "windowScene"), "interfaceOrientation");
+  // The attributes `UIElement` is built from: label, identifier, frame, traits, type, placeholder, value, class.
+  NSDictionary *opts = @{
+    @"attributes": @[@2001, @5019, @2003, @2004, @5058, @5043, @2158, @5003],
+    @"maxDepth": @(INT_MAX), @"maxChildren": @(INT_MAX), @"maxArrayCount": @(INT_MAX),
+    @"snapshotKeyHonorModalViews": @NO, @"traverseFromParentsToChildren": @YES,
+  };
+  NSDictionary *snap = nil;
+  g_ax_set_client(TFO_XCTEST_CLIENT);
+  @try {
+    snap = ((id (*)(id, SEL, id))objc_msgSend)(app, snapshot, opts);
+  } @catch (NSException *e) {
+    snap = nil;
+  } @finally {
+    g_ax_reset_client();
+  }
+  if (![snap isKindOfClass:NSDictionary.class]) return @{ @"why": @"empty-snapshot" };
+  NSMutableArray *nodes = [NSMutableArray array];
+  BOOL whole = NO;
+  g_tree_nonfinite = NO;
+  @try { whole = tfo_tree_walk(snap, 0, nodes); } @catch (NSException *e) { return @{ @"why": @"failed" }; }
+  if (!whole) return @{ @"why": g_tree_nonfinite ? @"non-finite-frame" : @"too-large" };
+
+  NSInteger turnAfter = tfo_int(tfo_send(tfo_key_window(), "windowScene"), "interfaceOrientation");
+  return @{ @"nodes": nodes, @"orientation": @(turnBefore == turnAfter ? turnAfter : 0) };
+}
+
+/** The answer to tree request `nonce`: built on the main queue, serialized and written off it. A tree that cannot be
+ *  written as JSON (a label holding half of a surrogate pair, which NSJSONSerialization refuses with no exception) is
+ *  answered as declined, never left unanswered: silence would send the app's reads to the runner until it is relaunched. */
+static void tfo_tree_answer(uint64_t nonce) {
+  NSDictionary *tree = tfo_tree();
+  NSString *path = [g_dir stringByAppendingFormat:@"/%llu.json", nonce];
+  NSDictionary *head = @{ @"nonce": [NSString stringWithFormat:@"%llu", nonce], @"bundle": g_bundle, @"pid": @(getpid()) };
+  dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
+    NSMutableDictionary *body = [head mutableCopy];
+    body[@"tree"] = tree;
+    body[@"reach"] = @1;   // this observer answers `reach:` requests (#1505 PR C)
+    NSData *json = nil;
+    @try { json = [NSJSONSerialization dataWithJSONObject:body options:0 error:nil]; } @catch (NSException *e) { json = nil; }
+    if (!json) {
+      body[@"tree"] = @{ @"why": @"unencodable" };
+      json = [NSJSONSerialization dataWithJSONObject:body options:0 error:nil];
+    }
+    if (json) tfo_write_data(path, json);
+  });
+}
+
+// ── where a touch meant for an element lands (#1505 PR C) ────────────────────
+//
+// The runner's `/reach` (TreeServer.swift `reach`), answered here where the answer is the runner's and handed back as
+// `runner` where it may not be, per target: the agent asks the runner for those. Measured against the runner on five
+// screens (iOS 26.5, the plan for #1505, "Spike 2"): every answer given here matched it. What makes it the runner's:
+// - **Found in XCTest's snapshot, as XCTest's query finds**: the snapshot `tfo_tree` takes; an identifier matches a
+//   node's identifier or its label (`matching(identifier:)` does both, measured), else the label; narrowed to the type
+//   the client read only for the runner's own names, and only when that leaves any; at most 24 counted before clipping;
+//   frames clipped to the first window unrounded, the nearest within 0.02, equal-frame ties one element (#1499).
+// - **The point XCTest's order picks**: the visible frame's centre, then a 0.1 grid row by row, each point hit-tested in
+//   the app's windows front to back. Reachable where the element hit is the target or contains it — compared by value
+//   through the same snapshot (a nameless container's values match too many: its subtree is read instead).
+// - **Never `occluded`**: XCTest searches beyond the grid (a dimming overlay was reached 5 pt from its edge where every
+//   grid point was covered), so a target covered at every point is the runner's. So is one whose hit landed inside it or
+//   on nothing, a point the soft keyboard may cover (the app's hit test does not see the keyboard's window), a system
+//   scroll bar (XCTest picks another point), and every target past the time budget.
+// The whole request is declined, as the tree is, when the app is not active, turned, holds a web page in view or a
+// window of another frame, or the snapshot is not a tree to answer.
+
+static TFORect g_kb_zone;        // where the soft keyboard is or may be: the union of the last begin and end frames
+static BOOL g_kb_zone_on;        // from its first show until DidHide (WillHide comes before it leaves the screen)
+
+/** The runner's `elementTypes`: the names `reach` narrows by. Any other name is looked up across every type. */
+static NSSet<NSString *> *tfo_reach_narrowed(void) {
+  static NSSet *set;
+  static dispatch_once_t once;
+  dispatch_once(&once, ^{
+    set = [NSSet setWithArray:@[@"Button", @"Key", @"Link", @"StaticText", @"Image", @"Icon", @"Cell", @"Switch", @"Toggle",
+      @"CheckBox", @"Slider", @"TextField", @"SecureTextField", @"SearchField", @"TextView", @"TabBar", @"TabGroup", @"Table",
+      @"CollectionView", @"ScrollView", @"NavigationBar", @"WebView", @"Other"]];
+  });
+  return set;
+}
+
+/** The type the runner prints for a node: observerTree.ts `elementType`, which matched 2,214 of 2,214 elements. */
+static NSString *tfo_type_name(NSDictionary *n) {
+  static NSArray<NSString *> *names;
+  static dispatch_once_t once;
+  dispatch_once(&once, ^{
+    names = [(@"Any Other Application Group Window Sheet Drawer Alert Dialog Button RadioButton RadioGroup CheckBox "
+      "DisclosureTriangle PopUpButton ComboBox MenuButton ToolbarButton Popover Keyboard Key NavigationBar TabBar TabGroup "
+      "Toolbar StatusBar Table TableRow TableColumn Outline OutlineRow Browser CollectionView Slider PageIndicator "
+      "ProgressIndicator ActivityIndicator SegmentedControl Picker PickerWheel Switch Toggle Link Image Icon SearchField "
+      "ScrollView ScrollBar StaticText TextField SecureTextField DatePicker TextView Menu MenuItem MenuBar MenuBarItem Map "
+      "WebView IncrementArrow DecrementArrow Timeline RatingIndicator ValueIndicator SplitGroup Splitter RelevanceIndicator "
+      "ColorWell HelpTag Matte DockItem Ruler RulerMarker Grid LevelIndicator Cell LayoutArea LayoutItem Handle Stepper Tab "
+      "TouchBar StatusItem") componentsSeparatedByString:@" "];
+  });
+  NSInteger y = [n[@"y"] integerValue];
+  NSString *name = y >= 0 && y < (NSInteger)names.count ? names[y] : @"Other";
+  if (y == 1) name = @"Application";
+  if (y == 2) name = @"Window";
+  if ([name isEqualToString:@"Any"]) name = @"Other";
+  if (([n[@"t"] unsignedLongLongValue] & 1) && ([name isEqualToString:@"StaticText"] || [name isEqualToString:@"Key"] || [name isEqualToString:@"PopUpButton"])) name = @"Button";
+  return name;
+}
+
+static BOOL tfo_frame_of(NSDictionary *n, TFORect *out) {
+  NSArray *f = n[@"f"];
+  if (![f isKindOfClass:NSArray.class] || f.count != 4) return NO;
+  *out = (TFORect){[f[0] doubleValue], [f[1] doubleValue], [f[2] doubleValue], [f[3] doubleValue]};
+  return YES;
+}
+
+/** One element, by value: what a node from the hit element's own snapshot and a node of the app's can be compared by. */
+static BOOL tfo_same_node(NSDictionary *a, NSDictionary *b) {
+  if (![(a[@"l"] ?: @"") isEqualToString:(b[@"l"] ?: @"")] || ![(a[@"i"] ?: @"") isEqualToString:(b[@"i"] ?: @"")]) return NO;
+  if ([a[@"y"] integerValue] != [b[@"y"] integerValue]) return NO;
+  TFORect p, q;
+  BOOL hp = tfo_frame_of(a, &p), hq = tfo_frame_of(b, &q);
+  if (hp != hq) return NO;
+  return !hp || (fabs(p.x - q.x) < 0.5 && fabs(p.y - q.y) < 0.5 && fabs(p.w - q.w) < 0.5 && fabs(p.h - q.h) < 0.5);
+}
+
+/** `o`'s snapshot as XCTest asks for it, flattened as the tree is; `shallow` for its own node only. nil when it has none. */
+static NSArray *tfo_snapshot_of(id o, BOOL shallow) {
+  SEL snapshot = sel_registerName("_accessibilityUserTestingSnapshotWithOptions:");
+  if (![o respondsToSelector:snapshot]) return nil;
+  NSDictionary *opts = @{
+    @"attributes": @[@2001, @5019, @2003, @2004, @5058, @5003],
+    @"maxDepth": shallow ? @0 : @(INT_MAX), @"maxChildren": shallow ? @0 : @(INT_MAX), @"maxArrayCount": @(INT_MAX),
+    @"snapshotKeyHonorModalViews": @NO, @"traverseFromParentsToChildren": @YES,
+  };
+  NSDictionary *snap = nil;
+  @try { snap = ((id (*)(id, SEL, id))objc_msgSend)(o, snapshot, opts); } @catch (NSException *e) { snap = nil; }
+  if (![snap isKindOfClass:NSDictionary.class]) return nil;
+  NSMutableArray *nodes = [NSMutableArray array];
+  BOOL whole = NO;
+  @try { whole = tfo_tree_walk(snap, 0, nodes); } @catch (NSException *e) { whole = NO; }
+  return whole && nodes.count ? nodes : nil;
+}
+
+/** The app's windows that can be hit, front to back: by level, and within a level the later of a scene's windows first. */
+static NSArray *tfo_windows_front_to_back(void) {
+  Class sceneClass = NSClassFromString(@"UIWindowScene");
+  NSMutableArray *out = [NSMutableArray array];
+  for (id scene in tfo_send(tfo_app(), "connectedScenes")) {
+    if (![scene isKindOfClass:sceneClass]) continue;
+    for (id w in [tfo_send(scene, "windows") reverseObjectEnumerator]) {
+      if (tfo_bool(w, "isHidden")) continue;
+      double level = tfo_double(w, "windowLevel");
+      NSUInteger k = 0;
+      while (k < out.count && tfo_double(out[k], "windowLevel") >= level) k++;
+      [out insertObject:w atIndex:k];
+    }
+  }
+  return out;
+}
+
+/**
+ * The accessibility element a touch at `p` (screen points) reaches in the app, or nil. A window whose accessibility hit
+ * test finds nothing is passed only when UIKit's own hit test passes it too (the keyboard's text-effects window, a
+ * pass-through overlay); one that takes the touch with no element under it (a plain blocking view in an overlay window
+ * of the app's frame) ends the search with nil, which is the runner's to judge.
+ */
+static id tfo_hit(TFOPoint p, NSArray *windows) {
+  SEL hit = sel_registerName("_accessibilityHitTest:withEvent:");
+  SEL uikitHit = sel_registerName("hitTest:withEvent:");
+  SEL convert = sel_registerName("convertPoint:fromWindow:");
+  SEL inside = sel_registerName("pointInside:withEvent:");
+  for (id w in windows) {
+    if (![w respondsToSelector:hit] || ![w respondsToSelector:convert] || ![w respondsToSelector:inside]) continue;
+    TFOPoint lp = ((TFOPoint (*)(id, SEL, TFOPoint, id))objc_msgSend)(w, convert, p, nil);
+    if (!((BOOL (*)(id, SEL, TFOPoint, id))objc_msgSend)(w, inside, lp, nil)) continue;
+    id h = nil;
+    @try { h = ((id (*)(id, SEL, TFOPoint, id))objc_msgSend)(w, hit, lp, nil); } @catch (NSException *e) { h = nil; }
+    if (h) return h;
+    id v = nil;
+    @try { v = [w respondsToSelector:uikitHit] ? ((id (*)(id, SEL, TFOPoint, id))objc_msgSend)(w, uikitHit, lp, nil) : w; } @catch (NSException *e) { v = w; }
+    if (v) return nil;
+  }
+  return nil;
+}
+
+typedef NS_ENUM(int, TFOHitRelation) { TFOHitReaches, TFOHitInside, TFOHitUnsure, TFOHitElsewhere };
+
+/** How the element hit relates to the target `nodes[ti]` (subtree ending at `ends[ti]`). */
+static TFOHitRelation tfo_relate(id hit, NSArray *nodes, NSArray<NSNumber *> *ends, NSUInteger ti, NSMutableDictionary *subtrees) {
+  if (!hit) return TFOHitUnsure;
+  NSArray *own = tfo_snapshot_of(hit, YES);
+  if (!own) return TFOHitUnsure;
+  NSDictionary *h = own[0], *t = nodes[ti];
+  if (tfo_same_node(h, t)) return TFOHitReaches;
+  NSUInteger end = ends[ti].unsignedIntegerValue;
+  // The hit's own subtree, once per element per request: whether it holds the target is what makes it an ancestor.
+  NSArray *(^subtree)(void) = ^NSArray *{
+    NSValue *key = [NSValue valueWithNonretainedObject:hit];
+    NSArray *sub = subtrees[key];
+    if (!sub) {
+      sub = tfo_snapshot_of(hit, NO) ?: @[];
+      subtrees[key] = sub;
+      subtrees[[NSString stringWithFormat:@"keep-%p", hit]] = hit;   // the key is a pointer: kept alive for the request
+    }
+    return sub;
+  };
+  if ([h[@"l"] length] == 0 && [h[@"i"] length] == 0) {
+    // Nameless: its values match too many of the target's ancestors (Ice Cubes' sheet answered 12 wrong reachables so).
+    NSArray *sub = subtree();
+    if (sub.count == 0) return TFOHitUnsure;
+    for (NSDictionary *n in sub) if (tfo_same_node(n, t)) return TFOHitReaches;
+    for (NSUInteger k = ti + 1; k < end; k++) if (tfo_same_node(nodes[k], h)) return TFOHitInside;
+    return TFOHitElsewhere;
+  }
+  NSInteger want = [t[@"d"] integerValue] - 1;
+  for (NSInteger k = (NSInteger)ti - 1; k >= 0 && want >= 0; k--) {
+    if ([nodes[k][@"d"] integerValue] != want) continue;
+    if (tfo_same_node(nodes[k], h)) {
+      // Values are not identity: an overlay could carry an ancestor's label, type and frame. It is the ancestor only
+      // when what it holds includes the target; otherwise the runner judges.
+      for (NSDictionary *n in subtree()) if (tfo_same_node(n, t)) return TFOHitReaches;
+      return TFOHitUnsure;
+    }
+    want--;
+  }
+  for (NSUInteger k = ti + 1; k < end; k++) if (tfo_same_node(nodes[k], h)) return TFOHitInside;
+  return TFOHitElsewhere;
+}
+
+static BOOL tfo_in_rect(TFOPoint p, TFORect r) { return p.x >= r.x && p.x <= r.x + r.w && p.y >= r.y && p.y <= r.y + r.h; }
+
+static NSDictionary *tfo_runner(NSString *why) { return @{ @"state": @"runner", @"why": why }; }
+
+/** One target, as the runner's `reach` answers it, or `runner`. */
+static double tfo_mono_ms(void) {
+  struct timespec ts;
+  clock_gettime(CLOCK_MONOTONIC, &ts);
+  return ts.tv_sec * 1000.0 + ts.tv_nsec / 1e6;
+}
+
+static NSDictionary *tfo_reach_one(NSDictionary *target, NSArray *nodes, NSArray<NSNumber *> *ends, TFORect win,
+                                   NSArray *windows, NSMutableDictionary *subtrees, double deadlineMs) {
+  if (![target isKindOfClass:NSDictionary.class]) return tfo_runner(@"target");
+  NSString *ident = [target[@"identifier"] isKindOfClass:NSString.class] ? target[@"identifier"] : @"";
+  NSString *label = [target[@"label"] isKindOfClass:NSString.class] ? target[@"label"] : @"";
+  NSString *raw = [target[@"rawRole"] isKindOfClass:NSString.class] ? target[@"rawRole"] : nil;
+  NSDictionary *f = [target[@"frame"] isKindOfClass:NSDictionary.class] ? target[@"frame"] : @{};
+  double wx = [f[@"x"] doubleValue], wy = [f[@"y"] doubleValue], ww = [f[@"width"] doubleValue], wh = [f[@"height"] doubleValue];
+  if ([raw isEqualToString:@"ScrollBar"]) return tfo_runner(@"scroll-bar");
+  // The application is not one of its own descendants.
+  NSMutableArray<NSNumber *> *all = [NSMutableArray array], *typed = [NSMutableArray array];
+  BOOL narrow = raw && [tfo_reach_narrowed() containsObject:raw];
+  for (NSUInteger k = 1; k < nodes.count; k++) {
+    NSDictionary *n = nodes[k];
+    NSString *l = n[@"l"] ?: @"", *i = n[@"i"] ?: @"";
+    BOOL match = ident.length ? ([i isEqualToString:ident] || [l isEqualToString:ident]) : [l isEqualToString:label];
+    if (!match) continue;
+    [all addObject:@(k)];
+    if (narrow && [tfo_type_name(n) isEqualToString:raw]) [typed addObject:@(k)];
+  }
+  NSArray<NSNumber *> *query = typed.count ? typed : all;
+  if (query.count > 24) return tfo_runner(@"too-many");
+  NSMutableArray *candidates = [NSMutableArray array];
+  for (NSNumber *k in query) {
+    TFORect r;
+    if (!tfo_frame_of(nodes[k.unsignedIntegerValue], &r)) continue;
+    double x1 = fmax(0, (r.x - win.x) / win.w), y1 = fmax(0, (r.y - win.y) / win.h);
+    double x2 = fmin(1, (r.x + r.w - win.x) / win.w), y2 = fmin(1, (r.y + r.h - win.y) / win.h);
+    if (!(x2 > x1 && y2 > y1)) continue;
+    double d = fabs(x1 - wx) + fabs(y1 - wy) + fabs(x2 - x1 - ww) + fabs(y2 - y1 - wh);
+    [candidates addObject:@{ @"k": k, @"d": @(d), @"c": @[@(x1), @(y1), @(x2 - x1), @(y2 - y1)] }];
+  }
+  if (query.count > 0 && candidates.count == 0) return @{ @"state": @"offscreen" };
+  // Stable, as Swift's sort is not promised to be: equal distances keep the query's order, which only a tie can see.
+  NSArray *nearest = [candidates sortedArrayWithOptions:NSSortStable usingComparator:^NSComparisonResult(NSDictionary *a, NSDictionary *b) {
+    return [a[@"d"] compare:b[@"d"]];
+  }];
+  NSDictionary *first = nearest.firstObject;
+  if (!first || [first[@"d"] doubleValue] >= 0.02) return @{ @"state": @"missing", @"candidates": @(candidates.count) };
+  NSArray *c0 = first[@"c"];
+  NSMutableArray *tied = [NSMutableArray array];
+  for (NSDictionary *x in nearest) {
+    if ([x[@"d"] doubleValue] - [first[@"d"] doubleValue] > 0.002) continue;
+    NSArray *c = x[@"c"];
+    for (int q = 0; q < 4; q++) if (fabs([c[q] doubleValue] - [c0[q] doubleValue]) >= 0.0001) return @{ @"state": @"missing", @"candidates": @(candidates.count) };
+    [tied addObject:x];
+  }
+  // The runner answers the first hittable copy; a copy this cannot call reachable may be it.
+  NSDictionary *x = tied.firstObject;
+  NSUInteger ti = [x[@"k"] unsignedIntegerValue];
+  if ([tfo_type_name(nodes[ti]) isEqualToString:@"ScrollBar"]) return tfo_runner(@"scroll-bar");
+  TFORect r;
+  tfo_frame_of(nodes[ti], &r);
+  double vx1 = fmax(r.x, win.x), vy1 = fmax(r.y, win.y), vx2 = fmin(r.x + r.w, win.x + win.w), vy2 = fmin(r.y + r.h, win.y + win.h);
+  if (!(vx2 > vx1 && vy2 > vy1)) return tfo_runner(@"no-visible-frame");
+  // The visible frame here is clipped by the window alone. One an ancestor cuts too (a cell half out of a carousel that
+  // does not span the screen) is not measured against XCTest's, whose point may land elsewhere: the runner's.
+  NSInteger want = [nodes[ti][@"d"] integerValue] - 1;
+  for (NSInteger k = (NSInteger)ti - 1; k >= 0 && want >= 1; k--) {
+    if ([nodes[k][@"d"] integerValue] != want) continue;
+    want--;
+    TFORect a;
+    NSInteger ky = [nodes[k][@"y"] integerValue];
+    if (ky == 1 || ky == 2 || !tfo_frame_of(nodes[k], &a) || a.w <= 0 || a.h <= 0) continue;
+    if (vx1 < a.x - 0.5 || vy1 < a.y - 0.5 || vx2 > a.x + a.w + 0.5 || vy2 > a.y + a.h + 0.5) return tfo_runner(@"clipped");
+  }
+  double vw = vx2 - vx1, vh = vy2 - vy1;
+  for (int step = 0; step < 82; step++) @autoreleasepool {
+    if (tfo_mono_ms() > deadlineMs) return tfo_runner(@"budget");
+    TFOPoint p = step == 0 ? (TFOPoint){vx1 + vw / 2, vy1 + vh / 2}
+                           : (TFOPoint){vx1 + vw * (double)((step - 1) % 9 + 1) / 10.0, vy1 + vh * (double)((step - 1) / 9 + 1) / 10.0};
+    if (g_kb_zone_on && tfo_in_rect(p, g_kb_zone)) return tfo_runner(@"keyboard");
+    TFOHitRelation rel = tfo_relate(tfo_hit(p, windows), nodes, ends, ti, subtrees);
+    if (rel == TFOHitInside) return tfo_runner(@"inside");
+    if (rel == TFOHitUnsure) return tfo_runner(@"unsure");
+    if (rel == TFOHitElsewhere) continue;
+    double pw = fmin(win.w, win.h), ph = fmax(win.w, win.h);
+    double cx = r.x + r.w / 2, cy = r.y + r.h / 2;
+    return @{
+      @"state": @"reachable",
+      @"point": @[@(p.x / pw), @(p.y / ph)],
+      @"atCentre": @(hypot(p.x - cx, p.y - cy) < 1.5),
+      @"frame": @{ @"x": c0[0], @"y": c0[1], @"width": c0[2], @"height": c0[3] },
+    };
+  }
+  return tfo_runner(@"covered");
+}
+
+/** Where each target in `reach.<nonce>.json` lands, or `{why}` for the whole request (the runner's then). */
+static void tfo_reach_answer(uint64_t nonce, int64_t waitedMs) {
+  NSString *digits = [NSString stringWithFormat:@"%llu", nonce];
+  NSString *path = [g_dir stringByAppendingFormat:@"/%@.json", digits];
+  NSDictionary *head = @{ @"nonce": digits, @"bundle": g_bundle, @"pid": @(getpid()) };
+  void (^send)(NSDictionary *) = ^(NSDictionary *reach) {
+    NSMutableDictionary *body = [head mutableCopy];
+    body[@"reach"] = reach;
+    dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
+      NSData *json = nil;
+      @try { json = [NSJSONSerialization dataWithJSONObject:body options:0 error:nil]; } @catch (NSException *e) { json = nil; }
+      if (!json) json = [NSJSONSerialization dataWithJSONObject:@{ @"nonce": digits, @"bundle": g_bundle, @"pid": @(getpid()), @"reach": @{ @"why": @"unencodable" } } options:0 error:nil];
+      if (json) tfo_write_data(path, json);
+    });
+  };
+  // The targets hold labels a person may have typed: read once and removed, whatever comes of the request.
+  NSString *targetsPath = [g_dir stringByAppendingFormat:@"/reach.%@.json", digits];
+  NSData *data = [NSData dataWithContentsOfFile:targetsPath];
+  unlink(targetsPath.fileSystemRepresentation);
+  NSArray *targets = nil;
+  if (data) @try { targets = [NSJSONSerialization JSONObjectWithData:data options:0 error:nil]; } @catch (NSException *e) { targets = nil; }
+  if (![targets isKindOfClass:NSArray.class]) { send(@{ @"why": @"no-targets" }); return; }
+
+  if (!tfo_active()) { send(@{ @"why": @"inactive" }); return; }
+  if (![tfo_app() respondsToSelector:sel_registerName("_accessibilityUserTestingSnapshotWithOptions:")]) { send(@{ @"why": @"no-snapshot" }); return; }
+  if (!tfo_ax_runtime()) { send(@{ @"why": @"no-runtime" }); return; }
+  // An iPad is not measured against the runner (a floating keyboard, split views, pointer hit tests): the runner's.
+  if (tfo_int(tfo_send((id)NSClassFromString(@"UIDevice"), "currentDevice"), "userInterfaceIdiom") != 0) { send(@{ @"why": @"not-phone" }); return; }
+  // The budget counts from here: the snapshot is part of what the agent waits for.
+  double started = tfo_mono_ms();
+  double budget = fmax(0, 1000.0 - (double)waitedMs);
+  // Upright only, before and after the snapshot as the tree's: where XCTest's point lands for a turned interface is
+  // not measured against the runner.
+  if (tfo_int(tfo_send(tfo_key_window(), "windowScene"), "interfaceOrientation") != 1) { send(@{ @"why": @"turned" }); return; }
+  g_ax_set_client(TFO_XCTEST_CLIENT);
+  NSArray *nodes = tfo_snapshot_of(tfo_app(), NO);
+  g_ax_reset_client();
+  if (!nodes) { send(@{ @"why": @"snapshot" }); return; }
+  if (tfo_int(tfo_send(tfo_key_window(), "windowScene"), "interfaceOrientation") != 1) { send(@{ @"why": @"turned" }); return; }
+  // Where each node's subtree ends, from the depths.
+  NSMutableArray<NSNumber *> *ends = [NSMutableArray arrayWithCapacity:nodes.count];
+  for (NSUInteger k = 0; k < nodes.count; k++) {
+    NSInteger d = [nodes[k][@"d"] integerValue];
+    NSUInteger e = k + 1;
+    while (e < nodes.count && [nodes[e][@"d"] integerValue] > d) e++;
+    [ends addObject:@(e)];
+  }
+  // The first window is the runner's (`windows.firstMatch`). Another of a different frame (an overlay window) was not
+  // measured to match, nor is a web page in view, whose elements are in WebKit's process.
+  TFORect win = {0, 0, 0, 0};
+  BOOL haveWin = NO;
+  for (NSDictionary *n in nodes) {
+    if ([n[@"y"] integerValue] != 2) continue;
+    TFORect r;
+    if (!tfo_frame_of(n, &r)) continue;
+    if (!haveWin) { if (r.w > 0 && r.h > 0) { win = r; haveWin = YES; } continue; }
+    if (fabs(r.x - win.x) >= 0.5 || fabs(r.y - win.y) >= 0.5 || fabs(r.w - win.w) >= 0.5 || fabs(r.h - win.h) >= 0.5) { send(@{ @"why": @"windows" }); return; }
+  }
+  if (!haveWin) { send(@{ @"why": @"no-window" }); return; }
+  for (NSDictionary *n in nodes) {
+    if (![n[@"r"] isEqual:@1]) continue;
+    TFORect r;
+    if (!tfo_frame_of(n, &r) || (r.x < win.x + win.w && r.x + r.w > win.x && r.y < win.y + win.h && r.y + r.h > win.y)) { send(@{ @"why": @"web" }); return; }
+  }
+
+  // One slice of targets per turn of the main queue, so a long request does not hold the app; past the budget the rest
+  // are the runner's. The agent waits 1.5 s, less what an app coming up already took.
+  NSMutableArray *results = [NSMutableArray arrayWithCapacity:targets.count];
+  NSMutableDictionary *subtrees = [NSMutableDictionary dictionary];
+  __block BOOL moved = NO;
+  __block void (^slice)(void);
+  slice = ^{
+    BOOL activeNow = tfo_active();
+    NSArray *windows = tfo_windows_front_to_back();
+    g_ax_set_client(TFO_XCTEST_CLIENT);
+    // The app ran between slices: what is judged against the snapshot is judged only while the screen is still it and
+    // still upright, or a target the app removed could read as reached through an ancestor that stayed.
+    if (results.count > 0 && activeNow
+        && (tfo_int(tfo_send(tfo_key_window(), "windowScene"), "interfaceOrientation") != 1
+            || ![tfo_snapshot_of(tfo_app(), NO) isEqualToArray:nodes])) moved = YES;
+    // The slice's 50 ms are for targets, counted after that snapshot: a snapshot as long as a slice would otherwise
+    // leave every later slice with no target done until the budget ran out. The request's own deadline still holds.
+    double t0 = tfo_mono_ms();
+    while (results.count < targets.count) {
+      double t = tfo_mono_ms();
+      if (t - started > budget || !activeNow || moved) { [results addObject:tfo_runner(moved ? @"moved" : @"budget")]; continue; }
+      if (t - t0 > 50) break;
+      NSDictionary *one = nil;
+      @try { one = tfo_reach_one(targets[results.count], nodes, ends, win, windows, subtrees, started + budget); } @catch (NSException *e) { one = tfo_runner(@"failed"); }
+      // An answer finished past the budget is not kept: the limit is on answers, not on when one began.
+      if (tfo_mono_ms() > started + budget) one = tfo_runner(@"budget");
+      [results addObject:one];
+    }
+    g_ax_reset_client();
+    if (results.count < targets.count) { dispatch_async(dispatch_get_main_queue(), slice); return; }
+    send(@{ @"results": results });
+    slice = nil;
+  };
+  slice();
+}
+
 // ── a web view's focused element (#1454) ─────────────────────────────────────
 
 /** The WKWebView `r` is or sits in, a few views up, or nil. */
@@ -382,7 +931,6 @@ static void tfo_mark_background(BOOL away) {
  * Nothing it writes is a value: a text field is named by its identifier only (its label can be what was typed), and a
  * touch on the keyboard, a web view or Flutter is written as the surface it landed on and nothing more.
  */
-typedef struct { double x, y; } TFOPoint;
 static IMP g_send_event;
 static void tfo_take_inserts(double markerAt, BOOL ordered);
 static void tfo_after_keys(double markerAt);
@@ -1042,13 +1590,32 @@ static void tfo_install(void) {
   void (^frame)(NSNotification *) = ^(NSNotification *n) {
     NSValue *end = n.userInfo[@"UIKeyboardFrameEndUserInfoKey"];
     if (end) { g_keyboard = tfo_rect_of(end); g_have_keyboard = YES; }
+    // Where the keyboard is or is on its way between, for reach: the union of where it starts and ends.
+    TFORect a = tfo_rect_of(n.userInfo[@"UIKeyboardFrameBeginUserInfoKey"]), b = tfo_rect_of(end);
+    BOOL ha = a.w > 0 && a.h > 0, hb = b.w > 0 && b.h > 0;
+    if (ha && hb) {
+      double x1 = fmin(a.x, b.x), y1 = fmin(a.y, b.y);
+      g_kb_zone = (TFORect){x1, y1, fmax(a.x + a.w, b.x + b.w) - x1, fmax(a.y + a.h, b.y + b.h) - y1};
+    } else if (ha || hb) {
+      g_kb_zone = ha ? a : b;
+    }
   };
   for (NSString *name in @[@"UIKeyboardWillChangeFrameNotification", @"UIKeyboardWillShowNotification", @"UIKeyboardDidShowNotification"]) {
-    [nc addObserverForName:name object:nil queue:main usingBlock:^(NSNotification *n) { frame(n); g_keyboard_down = NO; }];
+    [nc addObserverForName:name object:nil queue:main usingBlock:^(NSNotification *n) {
+      frame(n);
+      g_keyboard_down = NO;
+      g_kb_zone_on = YES;
+      // No end frame (a floating or undocked keyboard): it may be anywhere, so every point is the runner's.
+      TFORect e = tfo_rect_of(n.userInfo[@"UIKeyboardFrameEndUserInfoKey"]);
+      if (!(e.w > 0 && e.h > 0)) g_kb_zone = (TFORect){-1e9, -1e9, 2e9, 2e9};
+    }];
   }
   for (NSString *name in @[@"UIKeyboardWillHideNotification", @"UIKeyboardDidHideNotification"]) {
     [nc addObserverForName:name object:nil queue:main usingBlock:^(NSNotification *n) { frame(n); g_keyboard_down = YES; }];
   }
+  // WillHide comes as the keyboard starts to leave, still on the screen for its animation: reach treats it as there until
+  // it has gone.
+  [nc addObserverForName:@"UIKeyboardDidHideNotification" object:nil queue:main usingBlock:^(NSNotification *n) { g_kb_zone_on = NO; }];
   [nc addObserverForName:@"UIApplicationDidEnterBackgroundNotification" object:nil queue:main
               usingBlock:^(NSNotification *n) { tfo_mark_background(YES); }];
   [nc addObserverForName:@"UIApplicationWillEnterForegroundNotification" object:nil queue:main
@@ -1073,7 +1640,14 @@ static void tfo_install(void) {
     NSString *text = [NSString stringWithContentsOfFile:request encoding:NSUTF8StringEncoding error:nil];
     NSArray<NSString *> *lines = [text componentsSeparatedByString:@"\n"];
     if (lines.count != 2 || ![lines[1] isEqualToString:g_bundle]) return;
-    uint64_t nonce = strtoull(lines[0].UTF8String ?: "0", NULL, 10);
+    // `tree:<nonce>` asks for the UI tree (#1505). An observer from before it reads the nonce as 0 and answers nothing,
+    // which the agent takes as silence and reads the runner.
+    // `reach:<nonce>` asks where touches meant for the targets in `reach.<nonce>.json` land (#1505 PR C); an observer
+    // from before it is silent the same way, and the agent asks it only of an app whose tree answer said `reach`.
+    BOOL tree = [lines[0] hasPrefix:@"tree:"];
+    BOOL reach = [lines[0] hasPrefix:@"reach:"];
+    NSString *digits = tree ? [lines[0] substringFromIndex:5] : reach ? [lines[0] substringFromIndex:6] : lines[0];
+    uint64_t nonce = strtoull(digits.UTF8String ?: "0", NULL, 10);
     if (nonce == 0 || nonce == last) return;
     last = nonce;
     __block int waited = 0;
@@ -1084,7 +1658,9 @@ static void tfo_install(void) {
         dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 50 * NSEC_PER_MSEC), dispatch_get_main_queue(), answer);
         return;
       }
-      tfo_answer(nonce, waited * 50);
+      if (tree) tfo_tree_answer(nonce);
+      else if (reach) tfo_reach_answer(nonce, waited * 50);
+      else tfo_answer(nonce, waited * 50);
       answer = nil;
     };
     answer();

@@ -1,7 +1,6 @@
 ---
 title: Flow Reference
 description: "The YAML flow format that tapflow flow run replays with no AI model: file structure, step types, selectors, running flows and their exit codes, converting Maestro flows with tapflow flow import, and the link for watching a run."
-status: experimental
 ---
 
 # Flow Reference
@@ -36,6 +35,8 @@ steps:
 
 Coordinates are normalized 0–1 everywhere. Selectors point at screen elements directly, so you will rarely write coordinates into a flow. Coordinates are measured on the screen as the app draws it. When the app is drawn in landscape, `[0.5, 0.1]` is the top center of the landscape screen.
 
+A key, a step or a form of a value added in a later release is refused by an older `tapflow` or MCP server before anything runs. The error names the step or key it cannot read, or says that key's value has the wrong type (an older version reads `inputText: { secret: PASSWORD }` as a value that should be a string). Before you use one, update `tapflow` wherever your flows run, CI included, and the MCP server if an AI agent runs them.
+
 ## Steps
 
 These steps cover most scenarios.
@@ -44,7 +45,7 @@ These steps cover most scenarios.
 |------|------|----------|
 | `clearState` | keyword or `clearState: <bundleId>` | Resets the app data. The keyword form uses the top-level `appId`. |
 | `launchApp` | keyword or `launchApp: { arguments, env }` | Launches the build under test and waits for its screen to settle: the role, label and id of every UI tree element unchanged for a second, so a splash screen is not taken for the first screen. A screen with no UI tree elements, such as a game, moves on after that second too. A screen whose labels keep changing moves on 3 seconds after it was first read, and one that cannot be read at all after the default per-selector wait. The wait never fails the step. A splash that stays unchanged for longer than a second can still be taken for the first screen. To pass launch arguments, see [Launch arguments](#launch-arguments). |
-| `tapOn` | selector or `[x, y]` | Taps the matched element where the device says a touch reaches it ([Where a touch lands](#where-a-touch-lands)), or a point. See [Tapping a point](#tapping-a-point). With an `expect` beside it, checks that the screen changes as it says after the tap ([Expected effects](#expected-effects)). |
+| `tapOn` | selector or `[x, y]` | Taps the matched element where the device says a touch reaches it ([Where a touch lands](#where-a-touch-lands)), or a point. See [Tapping a point](#tapping-a-point). To tap a spot inside the element, such as the switch at the end of a row, add `at` ([Tapping inside an element](#tapping-inside-an-element)). With an `expect` beside it, checks that the screen changes as it says after the tap ([Expected effects](#expected-effects)). |
 | `inputText` | string, `{ text, replace: true }` or `{ secret: NAME }` | Types text into the focused input field. With `replace: true` the text replaces what the field holds instead of being added to it; on Android that needs Android 13 or later, and an older device fails the step. On iOS the text is put into a native text field from inside the app, and the app's own input rules apply as they do to a paste: text a field refuses, such as more characters than it takes, fails the step with nothing typed. Other fields, such as one in a web view, are typed by pasting. A field in an app tapflow did not start, such as one opened from the home screen, may be typed by pasting too. To avoid that, start the flow with `clearState` before `launchApp`, since `launchApp` alone does not restart an app that is already running ([Resetting state](#resetting-state)). If a field refuses the paste, text of digits only is typed one key at a time, and any other text, or a step with `replace: true`, fails. For a value that must not be written in the flow file, such as a password, see [Secrets](#secrets). |
 | `pressKey` | key name or `{ code, modifiers }` | Presses a keyboard key (`Enter`, `Backspace`, `Escape`, …). For a key combination, list the keys to hold from `shift`, `ctrl`, `alt` and `meta`, as in `{ code: ArrowLeft, modifiers: [shift] }`. On Android, holding keys together needs Android 13 or later; so does `CapsLock`, which switches the keyboard's language. On an older device copy, paste and cut (`ctrl` or `meta` with C, V or X) still work, and `shift` on a key it does not change, such as `Space` or `Enter`, is left out; any other combination fails as the device's limit, not the app's. |
 | `imeAction` | keyword | Presses the focused field's own action, the key at the corner of the on-screen keyboard: Done, Next, Search or Go. Use it rather than `pressKey: Enter` when the app acts on that key, since an Android app that checks which action it received ignores Enter. Android 11 or later. |
@@ -53,8 +54,9 @@ These steps cover most scenarios.
 | `openUrl` | URL string | Opens a deep link or URL. |
 | `assertVisible` | selector | Waits until the element appears; fails if it does not. |
 | `assertNotVisible` | selector | Waits until the element disappears; fails if it does not. |
+| `assertField` | string or `{ value, exact, id, timeout }` | Checks the value of the input field that has focus. See [Checking a field's value](#checking-a-field). |
 | `pressButton` | button name | Presses a hardware button. See [Hardware buttons](#hardware-buttons). |
-| `longPressOn` | selector, `[x, y]` or `{ on, durationMs? }` | Presses the matched element where a touch reaches it, or a point, and holds it, 1000 ms by default, at most 60000. To change the time, put the selector or point under `on`. Takes an `expect` as `tapOn` does. |
+| `longPressOn` | selector, `[x, y]` or `{ on, durationMs? }` | Presses the matched element where a touch reaches it, or a point, and holds it, 1000 ms by default, at most 60000. To change the time, put the selector or point under `on`. Takes `at` beside `on`, and an `expect`, as `tapOn` does. |
 | `pinch` | `{ on, scale, durationMs? }` | Two fingers about the center of an element or a point. See [Pinch](#pinch). |
 | `setOrientation` | `portrait` or `landscape` | Turns the device upright or sideways. See [Orientation and posture](#orientation-and-posture). |
 | `setPosture` | `folded` or `unfolded` | Folds or unfolds a foldable device. See [Orientation and posture](#orientation-and-posture). |
@@ -63,11 +65,14 @@ There is no fixed `sleep` step. Waiting is always condition-based. To wait for a
 
 ### Selectors
 
-`tapOn`, `assertVisible`, `assertNotVisible`, `longPressOn` and the `on` of `pinch` target an element with a selector, which takes three forms.
+`tapOn`, `assertVisible`, `assertNotVisible`, `longPressOn` and the `on` of `pinch` target an element with a selector, which takes the forms below.
 
 ```yaml
 # a single string — resolved in the order below
 - tapOn: "Sign in"
+
+# the same string with a wait time (seconds), in Maestro's shape but not its matching
+- assertVisible: { text: "Welcome", timeout: 20 }
 
 # explicit identifier
 - tapOn: { id: "com.example.app:id/login" }
@@ -98,9 +103,11 @@ To resolve an ambiguous match, add a disambiguator to the object form:
 - `role` — narrow by element kind (`button`, `text`, `cell`, `input`, …), e.g. when a button and its inner text share a label.
 - `index` — 0-based; pick the Nth remaining match. Useful for label-less, id-less rows where `role` alone still matches several.
 
-The object form needs at least one of `id`, `label`, or `role`; `role`/`index` refine that set.
+The object form needs at least one of `id`, `label`, or `role`; `role`/`index` refine that set. `{ text }` is the single string with room for a `timeout` and takes no other key. It resolves like the single string, partial label included, so check a value with `{ label, exact: true }`.
 
 `timeout` is in seconds and defaults to 10 (max 2147483.647, about 24.8 days). You can set it per selector. Values that round to 0ms (e.g. 0.0004s) are rejected.
+
+A system alert over the app, such as a permission prompt or a sign-in, is part of the UI tree, so a selector finds its buttons by their label, as in `tapOn: "Don't Allow"`. While it is up, an app element under it counts as covered ([Where a touch lands](#where-a-touch-lands)). On iOS, an alert over an app drawn in landscape is not in the tree, so its buttons cannot be selected, while app elements under it still count as covered. On Android, the tree shows a dialog in front of the app.
 
 ### Scrolling to an element {#scrolling-to-an-element}
 
@@ -136,6 +143,23 @@ On an Android device streaming over the adb fallback, a hold needs android-agent
 
 `durationMs` goes beside the selector, never inside it. `{ label: "Message", durationMs: 2500 }` is refused, because turning a bare string into `label:` would also change how it matches: `label:` does not look at identifiers.
 
+### Tapping inside an element {#tapping-inside-an-element}
+
+Some controls have no label or identifier of their own. A SwiftUI Toggle is a row with a label whose center does nothing, and the switch that acts sits at the row's end with neither. Select the row, and say where inside it to touch with `at`. In `tapOn`, `at` goes in the selector's object form, beside `id`, `label`, `role` or `text`. In `longPressOn`, it goes beside `on`.
+
+```yaml
+- tapOn: { label: "Airplane Mode", at: { role: switch } }
+- tapOn: { label: "Volume", at: [0.9, 0.5] }
+- longPressOn: { on: "Message", at: [0.1, 0.5], durationMs: 1500 }
+```
+
+- `at: { role }` touches the center of the one element of that role inside the selected element. It is found again on every run, so it follows the layout in a right-to-left language, on a wider screen and after a rotation.
+- `at: [x, y]` is a fraction of the selected element's frame, 0–1, for a spot that no element inside it marks. The fraction stays the same when the layout changes, so the control you meant can move away from it. Use `at: { role }` when a role reaches the control.
+- The step checks again until the selector's `timeout`, then fails saying why, when the element has no element of that role inside it or more than one (it never picks one), when the element is off the screen, or when the point lies under a control outside the element that takes touches.
+- A point `on` cannot take `at`, and `pinch` has no `at`.
+- Flow Capture writes `at`, in the dashboard and through MCP alike, when the element tapped has no label or identifier and sits inside a control that has one.
+- A `tapflow` CLI or MCP server older than this feature refuses a flow that uses `at`. Update the `tapflow` your CI uses as well.
+
 ### Tapping a point {#tapping-a-point}
 
 A place the UI tree has no name for (a game, a map, a canvas) cannot be reached with a selector. Give a point instead. Points are 0–1 on the screen as the app draws it, so on a landscape screen they are landscape.
@@ -162,10 +186,18 @@ steps:
 
 - An element wholly covered by another that takes touches is checked again until the selector's `timeout`, then the step fails with `is covered by …: a touch on it would land on that instead`.
 - An element off the screen, or one that keeps moving, fails the step saying so.
+- An app element under a system alert counts as covered by the alert until the alert is dismissed.
 - iOS uses XCUITest's judgement and Android the drawing order of the accessibility tree. On Android, an element covered only by elements not marked as taking touches cannot be judged.
 - When the device cannot judge (older agents and relays included), the center is pressed as before and the step is recorded `unchecked`. `tapflow flow run` says so even under a flow that passed, on a line that starts `! 1 touch not checked to land on its element`, and [Flow Runs](/automation/runs) and Verify show the same.
 
 An overlay with no accessibility information is invisible to this judgement on both platforms, such as a translucent scrim built from a UIView that is not an accessibility element. A tap it takes still counts as reaching the element. [Expected effects](#expected-effects) below can catch such a tap, because the screen does not change as the step expects. Give an overlay that blocks touches an accessibility identifier, and the device can then judge what it covers.
+
+A touch on an element also waits until 0.6 seconds after the screen last changed, as far as the runner's reads of the screen show, so a flow needs no wait of its own after a transition. This holds on both platforms. While a new screen slides in, iOS ignores touches, but the UI tree already shows the new screen's final positions. Without the wait, the touch would be sent, reported as reaching its element, and do nothing.
+
+- The screen counts as changed after a step that sent the device an action and the screen then differed, after a step whose result is not read (`pressButton: back`, a key or `openUrl`), and after a read that found things still moving.
+- A touch on a screen that has not changed does not wait. Neither does the first touch of a run, unless a read in the run saw the screen move. An MCP `tap` or `run_flow` counts from the AI agent's previous action on the device: a `tap`, a `run_flow`, or any input or launch.
+- On an Android emulator, a tap after a screen change with no animation takes about a third of a second longer. A new activity costs nothing, because the tree shows it only after its transition.
+- A touch on a point does not take this wait. It waits for the screen to hold still instead ([Tapping a point](#tapping-a-point)).
 
 ### Expected effects {#expected-effects}
 
@@ -188,9 +220,28 @@ A tap that landed elsewhere, or one a hidden overlay took, was sent but changed 
 - An element is named by `id` or `text`, narrowed by `role`, `checked` (a switch or checkbox that is on) and `selected`. `text` must equal the label exactly.
 - With `ignoreNumbers: true`, an element under `appear` that has a `text` matches that text with any numbers in place of its own. The touch must then show one such text, as it reads, on more elements than the screen before it did: `Cart 4` becoming `Cart 5` passes, and `Cart 4` left as it was fails. Use it for a number that differs from run to run, such as a count kept on a server. An element without an `id` can also be met by another text of the same shape changing by itself in that time, such as a carousel's `Step 2 of 5`. When the screen before a touch on a point could not be read, the step fails as an environment failure.
 - Flow Capture writes `expect` from what both Match's replay and Verify's run saw a touch do. Seen twice minutes apart, a number that changes by itself usually reads differently. A touch Match did not watch keeps what Verify saw: a tap the dialog added, or any tap after a Match that was stopped partway.
-- It leaves out input fields, password fields, keyboard keys and labels holding a secret's value, and text that changes by itself: a time, a date, a number of four digits or more, a time such as "5 min ago" or "250ms", a label that is only a number and has no identifier, a count such as "41 items" whose number the touch moved, and text whose number changed in the 1.5 seconds after the screen settled. Text that shows nothing is left out too, such as an icon drawn by an icon font (a box in any other font) or a zero-width space; such an element is named by its identifier if it has one. It picks elements with an identifier and near the top of the screen first, up to 4 of each.
+- It leaves out input fields, password fields, the on-screen keyboard, whatever it covers entirely and sometimes an element right above it, and labels holding a secret's value, and text that changes by itself: a time, a date, a number of four digits or more, a time such as "5 min ago" or "250ms", a label that is only a number and has no identifier, a count such as "41 items" whose number the touch moved, and text whose number changed in the 1.5 seconds after the screen settled. Text that shows nothing is left out too, such as an icon drawn by an icon font (a box in any other font) or a zero-width space; such an element is named by its identifier if it has one. It picks elements with an identifier and near the top of the screen first, up to 4 of each.
 - Without `expect`, the runner does not check how the screen changed after the touch. A flow you write by hand can go on checking results with `assertVisible`.
 - A flow with `expect` cannot be read by a `tapflow` from before this feature, nor one with `ignoreNumbers` by a `tapflow` from before that key. Update the `tapflow` your CI uses as well.
+
+### Checking a field's value {#checking-a-field}
+
+`assertField` checks what the input field that has focus holds. The UI tree hides or truncates a field's text, so the value is read from the field itself, on both iOS and Android. Use it after `inputText`, or where the app fills in or reformats a value, such as a phone number it formats as you type.
+
+```yaml
+- tapOn: { id: "phone" }
+- inputText: "5551234567"
+- assertField: "(555) 123-4567"
+- assertField: { value: "123", exact: false, id: "phone", timeout: 5 }
+```
+
+- By default the field must hold exactly the value, capitals included. With `exact: false`, it passes when it contains the value, which then cannot be empty.
+- With `id`, the field that has focus must have that identifier.
+- The field is read again until it holds the value or the run's default selector wait (`--timeout`) runs out, because a typed key reaches the field a moment after it is sent. `timeout`, in seconds, sets that wait for one step.
+- A secure text field fails the step at once, because its value never leaves the device. Check what the field leads to instead.
+- A field the device does not report as a focused text input, as can happen in a web view or a custom input, reads as no field having focus, and the step fails when the wait runs out.
+- A failure never prints the field's value, because the field can hold text the flow did not type, and the failure goes into the run record and CI's log. It says how the value compares instead: the field is empty, holds only the start of the value, differs only in capitals, has extra characters, or only how long the value is. A field with another identifier, no field with focus, or an app that is not in front is named as such.
+- When the `tapflow` CLI, the relay or the device's agent is too old to read fields, the step fails as an environment failure, not the app's ([Exit codes](#exit-codes)).
 
 ### Secrets {#secrets}
 
@@ -393,7 +444,7 @@ tapflow flow import --from maestro .maestro/
 
 | Maestro | Becomes |
 |---------|---------|
-| `launchApp` (with `clearState: true`, `arguments`) | `launchApp`, after `clearState` when it cleared state. Maestro allows every permission when it launches; tapflow does not, so a permission prompt fails the next step. |
+| `launchApp` (with `clearState: true`, `arguments`) | `launchApp`, after `clearState` when it cleared state. Maestro allows every permission when it launches, and tapflow does not. After `flow run`'s device reset the app asks again on every run, so add a `tapOn` on the prompt's button where the prompt appears, with the button's whole label, such as `tapOn: { label: "Allow While Using App", exact: true }` ([Selectors](#selectors)). With `--no-reset`, a permission granted in an earlier run is not asked for again. On iOS, a prompt over an app drawn in landscape cannot be selected, so tap its button by a point there ([Tapping a point](#tapping-a-point)). |
 | `clearState`, `tapOn`, `longPressOn`, `assertVisible`, `scroll`, `setOrientation: PORTRAIT` | The step of the same name. `longPressOn` holds for 3000 ms, as Maestro does. |
 | `inputText` | `inputText`. Text that is a whole `${NAME}` becomes `inputText: { secret: NAME }`, so its value is in neither the flow nor the report. See [Secrets](#secrets). The secret is named after where the value comes from: `--env` or a variable never set keeps its own name, and a value written in an `env` keeps the name it was set under. |
 | `openLink` | `openUrl` |
@@ -467,6 +518,12 @@ The report is written to `.tapflow/import/`, at the flow file's path with `.repo
 When a report has other gaps, a secret is listed as a gap too (`unresolved-variable`). An AI agent finishes such a flow and replays it with `run_flow`, which takes no secrets, so the AI agent types that value with `type_text`.
 
 When a flow has a gap but an earlier import wrote its flow file, that file is left in place, and the output says `flow run` still replays it.
+
+### Finishing a flow with an AI agent {#import-with-agent}
+
+A flow with gaps can be finished by your own AI agent. With `--agent`, `flow import` runs your AI agent CLI, such as `claude -p`, once for each flow it could not convert. With `--from appium`, `espresso` or `xcuitest`, it runs the AI agent once for each test file instead, with nothing converted first. The AI agent runs the test on a device through the tapflow MCP server and captures it as a flow. tapflow then replays each flow from a reset, with no AI model, and keeps only the flows that pass.
+
+`--device` and `--build` are required, and the AI agent CLI needs the tapflow MCP server configured. The import asks before it starts the runs (`--yes` skips the question), and works on macOS and Linux only. For every option, see [`tapflow flow import`](/reference/cli#tapflow-flow-import).
 
 ## Relationship to run_flow
 

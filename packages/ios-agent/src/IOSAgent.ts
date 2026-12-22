@@ -49,7 +49,12 @@ class InputRejectedError extends PlatformError {}
  * type 15 s: the read (1.5 s), the focus wait (1 s, one more read) and this must fit. Given up on, the request is taken
  * back, and nothing else is tried in the same type: a ⌘V after it would overrun them.
  */
+/** Tree requests an app may let pass in silence, in a row, before its trees come from the runner (`treeSilences`). */
+const TREE_SILENCES_TO_RUNNER = 2
 const INSERT_ANSWER_MS = 8_000
+/** The most a launch waits for app accessibility to be put back (`accessibilityBeforeLaunch`): a write can take seconds,
+ *  and an app launched without it is read by the tree runner, not refused. */
+const LAUNCH_ACCESSIBILITY_WAIT_MS = 3_000
 /**
  * The key sent after an insert request is written (F20; `TFO_INSERT_MARKER` in app-observer.m): the observer applies
  * the request when it arrives and does not pass it on. Keys travel the HID channel in order and a file does not, so
@@ -216,6 +221,8 @@ import { XCUITreeReader } from './XCUITreeReader.js'
 import { pasteAndConfirm, PASTE_CONFIRM_MS, type PasteResult } from './pasteConfirm.js'
 import { AppObserver, fieldOf, keyboardOf, type AppTouch, type AppTouchEnd, type AppTouchReport, type ObserverRead } from './AppObserver.js'
 import { AppAccessibility } from './AppAccessibility.js'
+import { observerReachResults } from './observerReach.js'
+import { observerTreeElements, treeInAppSupported, turnOfOrientation } from './observerTree.js'
 import { DispatchLog } from './DispatchLog.js'
 import { landingOf, MAX_DISPATCH_LAG_MS, KEYBOARD_INHERIT_MS, pickDispatch, SPRINGBOARD, springBoardSurface, type GestureSpan } from './touchLanding.js'
 import { DeviceChromeLoader, type ChromeData, type ChromePanel } from './DeviceChromeLoader.js'
@@ -290,6 +297,8 @@ export interface IOSAgentOptions {
   /** App accessibility for a recorded person's boot, and its markers. Injectable as `appObserver` is; under vitest the
    *  default keeps its markers in a directory under the OS temp folder. */
   appAccessibility?: AppAccessibility
+  /** The most a launch waits for app accessibility to be put back (`LAUNCH_ACCESSIBILITY_WAIT_MS`). */
+  launchAccessibilityWaitMs?: number
   /** Device frame loading. Under vitest the default points at directories that do not exist, so a suite never
    *  reads the developer's Xcode chrome or spends seconds rendering it. */
   chromeLoader?: DeviceChromeLoader
@@ -358,7 +367,10 @@ const ORIENT_LABELS: Record<DeviceOrientation, GuestOrientation> = {
 /** Stale once the device is shut down or booted again after this call: `bootSeq` moved. */
 const staleFor = (state: DeviceState): (() => boolean) => {
   const seq = state.bootSeq
-  return () => seq !== state.bootSeq
+  // A simulator quit outside tapflow leaves the seq where it was (`endStreamOfQuitDevice`), so a device that was up and
+  // is no longer counts too.
+  const up = state.booted
+  return () => seq !== state.bootSeq || (up && !state.booted)
 }
 
 interface DeviceState {
@@ -552,11 +564,31 @@ export class IOSAgent implements DeviceAgent, NetworkControlCapability, Posturab
   private readonly appObserver: AppObserver
   /** Devices this agent armed and prepared at this boot: an app it launches there after carries its observer. */
   private readonly insertArmed = new Set<string>()
+  /**
+   * Tree requests (#1505) an app let pass in silence, in a row, per device: at `TREE_SILENCES_TO_RUNNER` its trees come
+   * from the runner until that app is launched or installed again, or the device boots again. A silent observer costs a
+   * read its whole deadline, so one that does not answer (an app under Rosetta, which never loads it) is not asked on
+   * every read. One silence is not enough: an app's first snapshot took 1.9 s on a loaded iOS 27.0 (Mac mini), past the
+   * deadline, and answered in tens of milliseconds after.
+   */
+  private readonly treeSilences = new Map<string, { bundle: string; count: number }>()
+  /** Moved by every reset of `treeSilences` (launch, install, boot, shutdown): a silence from a request asked before one
+   *  is not counted after it. */
+  private readonly treeSilenceResets = new Map<string, number>()
+  /** Devices whose tree may come from inside the app: armed and prepared at this boot, on an iOS version the mapping was
+   *  checked on (`treeInAppSupported`). */
+  private readonly treeInApp = new Set<string>()
+  /**
+   * Devices whose app observer answers reach (#1505 PR C): one of its tree answers said so. Asked only of those, since
+   * an observer injected before it could is silent to a `reach:` request, and silence costs the deadline.
+   */
+  private readonly reachInApp = new Set<string>()
   /** The app this agent launched on an armed device and the pid the launch returned, per device: when it does not answer
    *  it is still asked to insert (#1398's busy first focus) if that pid started with its observer (`startedIn`). A launch
    *  that only brought forward a process started before the app was named returns that process's pid, which has none. */
   private readonly insertHooked = new Map<string, { bundle: string; pid: number }>()
   private readonly appAccessibility: AppAccessibility
+  private readonly launchAccessibilityWaitMs: number
   // Apps being installed, by device, with how many installs of each are in flight: such an app cannot be in front,
   // which a read with no app named yet then says.
   private readonly installing = new Map<string, Map<string, number>>()
@@ -669,9 +701,16 @@ export class IOSAgent implements DeviceAgent, NetworkControlCapability, Posturab
     this.appLogStreamDeps = options.appLogStreamDeps ?? (process.env.VITEST ? inertAppLogStreamDeps : defaultAppLogStreamDeps)
     this.appLogWatchDeps = options.appLogWatchDeps ?? (process.env.VITEST ? inertAppLogWatchDeps : defaultAppLogWatchDeps)
     this.appLogWatchRefreshRetryMs = options.appLogWatchRefreshRetryMs ?? APP_LOG_WATCH_REFRESH_RETRY_MS
+    this.launchAccessibilityWaitMs = options.launchAccessibilityWaitMs ?? LAUNCH_ACCESSIBILITY_WAIT_MS
     this.appAccessibility = options.appAccessibility ?? new AppAccessibility(
       this.simctl, process.env.VITEST ? path.join(tmpdir(), 'tapflow-test-app-accessibility') : undefined,
     )
+    // A runner's test session turns app accessibility off when it ends; put back where tapflow wants it on.
+    this.uiTreeReader.onRunnerEnded = (udid) => {
+      void this.appAccessibility.afterRunner(udid).catch((e: unknown) => {
+        logger.warn('could not turn app accessibility back on after the tree runner:', (e as Error).message)
+      })
+    }
     this.fps = options.fps ?? 30
     this.intervalMs = options.intervalMs
     this.reconnectDelays = options.reconnectDelays ?? [1000, 2000, 4000, 8000, 16000, 30000]
@@ -920,7 +959,12 @@ export class IOSAgent implements DeviceAgent, NetworkControlCapability, Posturab
       this.bumpBootSeq(state, 'shut-down')
       this.cleanupDeviceState(state)
       this.deviceStates.delete(sessionId)
-      if (![...this.deviceStates.values()].some((s) => s.deviceId === state.deviceId)) this.stopGuest(state.deviceId)
+      // What its boot or arm wanted of app accessibility goes with the last session on the device, booted or still
+      // booting: left, a runner's end would keep writing it on for nobody (CodeRabbit, #1520). The marker stays.
+      if (![...this.deviceStates.values()].some((s) => s.deviceId === state.deviceId)) {
+        this.stopGuest(state.deviceId)
+        this.appAccessibility.forget(state.deviceId)
+      }
     }
     this.initDeviceStates(added.filter(({ sessionId }) => !this.deviceStates.has(sessionId)))
   }
@@ -974,6 +1018,8 @@ export class IOSAgent implements DeviceAgent, NetworkControlCapability, Posturab
     for (const state of this.deviceStates.values()) {
       this.bumpBootSeq(state, 'relay-lost')
       this.cleanupDeviceState(state)
+      // Every session goes: what their boots and arms wanted of app accessibility goes with them (CodeRabbit, #1520).
+      this.appAccessibility.forget(state.deviceId)
     }
     this.deviceStates.clear()
     // Nobody reads the app's touch reports once this agent is gone: off, and what is on disk removed.
@@ -1009,6 +1055,7 @@ export class IOSAgent implements DeviceAgent, NetworkControlCapability, Posturab
       // and so Android, whose boot path calls its own cleanup mid-boot, can hold the same shape.
       this.bumpBootSeq(state, 'relay-lost')
       this.cleanupDeviceState(state)
+      this.appAccessibility.forget(state.deviceId)
     }
     this.deviceStates.clear()
     this.ws = null
@@ -1582,13 +1629,15 @@ export class IOSAgent implements DeviceAgent, NetworkControlCapability, Posturab
       // the insert mark included: set before this check, a shutdown during the prepare would clear it and see it set again.
       if (seq !== state.bootSeq) { this.abandonBoot(state, seq, sessionId, requestId); return }
       if (armed && prepared) this.insertArmed.add(deviceId)
+      if (armed && prepared && treeInAppSupported(target.osVersion)) this.treeInApp.add(deviceId)
+      else this.treeInApp.delete(deviceId)
       // App accessibility and touch reports, before any app launches (a running app keeps what it started with): on for
       // a person Flow Capture records or an MCP client that armed it, put back for anyone else (`applyObservation`).
       // Decided at the boot for a person: one who turns capturing on mid-session, or a boot inside a replay's pause, is
       // observed from their next boot (design review). An MCP client arms a running device with `capture:observe`.
       // `applyObservation` can answer true for a boot overtaken in its last write (the touch watch's): the boot count
       // decides, before the marks below, which a newer boot may already have set (CodeRabbit, #1425).
-      if (!(await this.applyObservation(deviceId, observed, touchObservations, () => seq !== state.bootSeq)) || seq !== state.bootSeq) {
+      if (!(await this.applyObservation(deviceId, observed, touchObservations, () => seq !== state.bootSeq, false, warmTree)) || seq !== state.bootSeq) {
         this.abandonBoot(state, seq, sessionId, requestId); return
       }
       // A cold boot's runner is a new one (the shutdown or erase stopped the last): nothing left from a capture to replace.
@@ -1879,13 +1928,16 @@ export class IOSAgent implements DeviceAgent, NetworkControlCapability, Posturab
    * its elements wait for a new process (app accessibility is read at launch). `false` when `isStale` turned true
    * midway (a newer boot, a shutdown): whatever this turned on is turned off again.
    */
-  private async applyObservation(deviceId: string, observed: boolean, touchObservations: boolean, isStale: () => boolean, keepWatch = false): Promise<boolean> {
+  private async applyObservation(deviceId: string, observed: boolean, touchObservations: boolean, isStale: () => boolean, keepWatch = false, automation = false): Promise<boolean> {
     // A request queued behind a newer boot sets nothing: that boot has set the device, and a late `on` would leave app
     // accessibility on with no restore to come, a late `off` turn off what the boot turned on (CodeRabbit, #1243).
     if (isStale()) return false
     // Best-effort: without it a touch is recorded as before, unnamed.
-    await (observed ? this.appAccessibility.enable(deviceId) : this.appAccessibility.restore(deviceId)).catch((e: unknown) => {
-      logger.warn(`could not ${observed ? 'turn on' : 'restore'} app accessibility:`, (e as Error).message)
+    // A boot decides for itself (on for a person recorded and for an automation client, whose in-app UI tree needs it,
+    // #1505); an MCP arm adds or drops only its own reason, so disarming leaves what the boot turned on.
+    const accessible = keepWatch ? observed : observed || automation
+    await (keepWatch ? this.appAccessibility.want(deviceId, 'observe', observed) : this.appAccessibility.boot(deviceId, accessible)).catch((e: unknown) => {
+      logger.warn(`could not ${accessible ? 'turn on' : 'restore'} app accessibility:`, (e as Error).message)
     })
     // The write above can take seconds (`defaults`, up to 5 s): a shutdown or disconnect in it already stopped the
     // reports, and this must not turn them back on with nobody left to read them (CodeRabbit, #1166).
@@ -2059,6 +2111,8 @@ export class IOSAgent implements DeviceAgent, NetworkControlCapability, Posturab
     for (const udid of running) void this.appObserver.stopTouches(udid).catch(() => {})
     for (const udid of this.appAccessibility.markedDevices()) {
       if (!running.has(udid)) continue
+      // What a boot before the reconnect wanted goes with it; the next boot or arm decides again.
+      this.appAccessibility.forget(udid)
       void this.appAccessibility.restore(udid).catch((e: unknown) => {
         logger.warn(`could not restore app accessibility left on ${udid}:`, (e as Error).message)
       })
@@ -2122,6 +2176,7 @@ export class IOSAgent implements DeviceAgent, NetworkControlCapability, Posturab
     this.endTouchWatch(deviceId)
     void this.appObserver.stopTouches(deviceId).catch(() => { /* swept at the next boot's prepare */ })
     // While it still runs: the setting is written inside the device. A shutdown that fails leaves it for the next boot.
+    this.appAccessibility.forget(deviceId)
     await this.appAccessibility.restore(deviceId).catch((e: unknown) => {
       logger.warn('could not restore app accessibility before the shutdown:', (e as Error).message)
     })
@@ -2742,7 +2797,15 @@ export class IOSAgent implements DeviceAgent, NetworkControlCapability, Posturab
   /** A device shut down (by anyone) or booted again loses the launchd environment the arm set. */
   private forgetInsert(deviceId: string): void {
     this.insertArmed.delete(deviceId)
+    this.treeInApp.delete(deviceId)
+    this.reachInApp.delete(deviceId)
+    this.resetTreeSilences(deviceId)
     this.insertHooked.delete(deviceId)
+  }
+
+  private resetTreeSilences(deviceId: string): void {
+    this.treeSilences.delete(deviceId)
+    this.treeSilenceResets.set(deviceId, (this.treeSilenceResets.get(deviceId) ?? 0) + 1)
   }
 
   private resetPasteGaveUp(deviceId: string): void {
@@ -2873,6 +2936,7 @@ export class IOSAgent implements DeviceAgent, NetworkControlCapability, Posturab
   private endStreamOfQuitDevice(state: DeviceState, streamWs: WebSocket): void {
     const deviceId = state.deviceId
     logger.info(`simulator ${deviceId} was shut down outside tapflow — ending its screen stream`)
+    this.appAccessibility.forget(deviceId)
     state.streamReader = null
     state.captureStreamer = null
     this.stopAudioCapture(state)
@@ -2976,6 +3040,7 @@ export class IOSAgent implements DeviceAgent, NetworkControlCapability, Posturab
             // AGENTS.md): without this, every tree and field read on it would answer that no app was launched.
             if (bundleId) {
               this.lastBundleIds.set(installState.deviceId, bundleId)
+              this.resetTreeSilences(installState.deviceId)
               this.resetPasteGaveUp(installState.deviceId)
               // Named for the observer now, not at Launch, for the same reason: an app opened from its icon is observed
               // only if it was named before it started.
@@ -3021,6 +3086,7 @@ export class IOSAgent implements DeviceAgent, NetworkControlCapability, Posturab
         this.network.target(launchState.deviceId, bundleId)
           .catch((e: unknown) => logger.warn('could not name the network target:', (e as Error).message))
           .then(() => this.observeApp(launchState.deviceId, bundleId))
+          .then(() => this.accessibilityBeforeLaunch(launchState.deviceId))
           .then(() => this.simctl.launchApp(launchState.deviceId, bundleId, options))
           .then((pid) => {
             // **After the launch, with the pid it returned.** The network control measures how long a
@@ -3030,6 +3096,7 @@ export class IOSAgent implements DeviceAgent, NetworkControlCapability, Posturab
             this.network.markLaunched(launchState.deviceId, pid)
             // Track the foreground app so ui:tree:request can query it via XCUITest.
             this.lastBundleIds.set(launchState.deviceId, bundleId)
+            this.resetTreeSilences(launchState.deviceId)
             if (this.insertArmed.has(launchState.deviceId) && typeof pid === 'number') {
               this.insertHooked.set(launchState.deviceId, { bundle: bundleId, pid })
             } else this.insertHooked.delete(launchState.deviceId)
@@ -3426,7 +3493,9 @@ export class IOSAgent implements DeviceAgent, NetworkControlCapability, Posturab
           respond({ type: 'open-url:error', message: 'no booted device' })
           break
         }
-        this.simctl.openUrl(state.deviceId, url)
+        // A link can start the app cold, and the process keeps the accessibility it started with.
+        this.accessibilityBeforeLaunch(state.deviceId)
+          .then(() => this.simctl.openUrl(state.deviceId, url))
           .then(() => respond({ type: 'open-url:done' }))
           .catch((e: unknown) => {
             const message = e instanceof Error ? e.message : String(e)
@@ -3801,8 +3870,7 @@ export class IOSAgent implements DeviceAgent, NetworkControlCapability, Posturab
         const state = this.deviceStates.get(sessionId)
         const answer = (results: ReachResult[]) => this.sendMsg({ type: 'ui:reach:response', sessionId, requestId, results })
         if (!state) { answer(targets.map(() => ({ state: 'unknown', reason: 'no booted device' }))); break }
-        // The app the tree is read for: the last launched or installed (`lastBundleIds`), as `/tree` and `/field` are.
-        void this.uiTreeReader.reach(state.deviceId, this.lastBundleIds.get(state.deviceId) ?? '', targets)
+        void this.reachTargets(state, targets)
           .then(answer, (e: unknown) => answer(targets.map(() => ({ state: 'unknown', reason: firstLine(e) }))))
         break
       }
@@ -3976,11 +4044,91 @@ export class IOSAgent implements DeviceAgent, NetworkControlCapability, Posturab
     if (!bundleId) {
       throw new PlatformError('no app launched — launch an app before querying the UI tree')
     }
+    if (!this.multiPanelDevices.has(state.deviceId)) {
+      const stale = staleFor(state)
+      const fromApp = await this.readTreeInApp(state.deviceId, bundleId)
+      if (fromApp) return fromApp
+      // The app was asked first, for up to its deadline: a shutdown meanwhile must not start a runner, whose
+      // `test-without-building` would boot the device again.
+      if (stale()) throw new PlatformError('the device was shut down or booted again while its UI tree was read')
+    }
     const read = await this.uiTreeReader.readWithTurn(state.deviceId, bundleId)
     if (!this.multiPanelDevices.has(state.deviceId)) return read
     // The turn only: the aspect is of the tree's own space, which a multi-panel device's turn is not (#1116, #1196).
     const { interfaceTurn: _turn, ...rest } = read
     return rest
+  }
+
+  /**
+   * Where touches meant for `targets` land (#1125), for the app the tree is read for: the last launched or installed
+   * (`lastBundleIds`), as `/tree` and `/field` are. Asked inside the app first (#1505 PR C) on a device whose trees it
+   * answers and whose observer answers reach: it gives the runner's answer where it can be sure of it — reachable,
+   * offscreen, missing — and hands back each target it cannot (`observerReach.ts`), which the runner then answers in one
+   * call. Never `occluded`: XCTest's hit point search goes beyond what the app can repeat. The whole request is the
+   * runner's when the app declines it (not active, turned, a web page or another window in view), is away, or is silent;
+   * a silence here does not count against the app's trees, whose own requests decide that, but reach is not asked of the
+   * app again until one of its tree answers says it answers reach.
+   */
+  private async reachTargets(state: DeviceState, targets: ReachTarget[]): Promise<ReachResult[]> {
+    const deviceId = state.deviceId
+    const bundleId = this.lastBundleIds.get(deviceId) ?? ''
+    const silences = this.treeSilences.get(deviceId)
+    const inApp = bundleId !== '' && targets.length > 0 && this.treeInApp.has(deviceId) && this.reachInApp.has(deviceId)
+      && !this.multiPanelDevices.has(deviceId) && !(silences?.bundle === bundleId && silences.count >= TREE_SILENCES_TO_RUNNER)
+    if (!inApp) return this.uiTreeReader.reach(deviceId, bundleId, targets)
+    const stale = staleFor(state)
+    const read = await this.appObserver.reach(deviceId, bundleId, targets).catch(() => ({ kind: 'unanswered' as const }))
+    // A runner started now would boot the device again (`test-without-building`), as for a tree read.
+    if (stale()) return targets.map(() => ({ state: 'unknown', reason: 'the device was shut down or booted again while it was asked' }))
+    // A silence costs the read its deadline before the runner is asked: not again until a tree answer says reach again.
+    if (read.kind === 'silent') this.reachInApp.delete(deviceId)
+    const fromApp = read.kind === 'answer' ? observerReachResults(read.results, targets.length) : targets.map(() => undefined)
+    const left = fromApp.flatMap((r, i) => (r === undefined ? [i] : []))
+    if (left.length === 0) return fromApp as ReachResult[]
+    const fromRunner = await this.uiTreeReader.reach(deviceId, bundleId, left.map((i) => targets[i]!))
+    const out = fromApp.slice()
+    left.forEach((i, n) => { out[i] = fromRunner[n] ?? { state: 'unknown', reason: 'the tree runner answered for other elements' } })
+    return out as ReachResult[]
+  }
+
+  /**
+   * The tree from inside the app (#1505), or undefined when this read is the runner's. The app observer answers
+   * XCUITest's own snapshot in 4–100 ms where the runner takes 0.2–0.7 s and, attached, slows the app; `observerTree.ts`
+   * maps it to the runner's elements. The runner reads whatever this cannot answer exactly as it would:
+   * - **the app says so**: not active (a system alert over it, Control Center — SpringBoard draws those, and the
+   *   runner's read is what lists the alert), no snapshot (app accessibility was off when the process started), content
+   *   in another process (a web view's page), or more nodes than a screen holds;
+   * - **a turned interface**: where an accessibility frame lands in a landscape app is not measured against the runner;
+   * - **an iOS version the mapping was not checked on** (`treeInAppSupported`);
+   * - **an observer not armed at this boot**, or one that did not answer twice in a row: silence costs the read its
+   *   deadline, so the app is not asked again until it is launched or installed again (`treeSilences`);
+   * - **away**: the app is not in front, and the runner's read is what says "not readable yet".
+   */
+  private async readTreeInApp(deviceId: string, bundleId: string): Promise<{ elements: UIElement[]; interfaceTurn: 0; aspect: number } | undefined> {
+    const silences = this.treeSilences.get(deviceId)
+    const count = silences?.bundle === bundleId ? silences.count : 0
+    if (!this.treeInApp.has(deviceId) || count >= TREE_SILENCES_TO_RUNNER) return undefined
+    const resets = this.treeSilenceResets.get(deviceId) ?? 0
+    const read = await this.appObserver.tree(deviceId, bundleId).catch(() => ({ kind: 'unanswered' as const }))
+    if (read.kind === 'silent') {
+      if ((this.treeSilenceResets.get(deviceId) ?? 0) !== resets) return undefined   // asked before a relaunch
+      // Counted from the map as it is now: a launch may have cleared it, or another read added to it, while this waited.
+      const now = this.treeSilences.get(deviceId)
+      const next = (now?.bundle === bundleId ? now.count : 0) + 1
+      this.treeSilences.set(deviceId, { bundle: bundleId, count: next })
+      if (next >= TREE_SILENCES_TO_RUNNER) {
+        logger.info(`${bundleId} did not answer ${TREE_SILENCES_TO_RUNNER} tree requests in a row: its trees come from the tree runner until it is launched again`)
+      }
+      return undefined
+    }
+    if (read.kind !== 'unanswered') this.treeSilences.delete(deviceId)
+    if (read.kind !== 'answer') return undefined
+    // The process answering now says whether it answers reach: one injected before it did not, and stays silent to it.
+    if (read.reach) this.reachInApp.add(deviceId)
+    else this.reachInApp.delete(deviceId)
+    if (turnOfOrientation(read.orientation) !== 0) return undefined
+    const tree = observerTreeElements(read.nodes)
+    return tree ? { elements: tree.elements, interfaceTurn: 0, aspect: tree.aspect } : undefined
   }
 
   /**
@@ -4205,7 +4353,25 @@ export class IOSAgent implements DeviceAgent, NetworkControlCapability, Posturab
   async launchApp(bundleId: string, options?: LaunchOptions): Promise<void> {
     const problem = launchOptionsProblem(options ?? {})
     if (problem) throw new ValidationError(problem)
-    await this.simctl.launchApp(await this.soleLiveDeviceId(), bundleId, compactLaunchOptions(options))
+    const deviceId = await this.soleLiveDeviceId()
+    await this.accessibilityBeforeLaunch(deviceId)
+    await this.simctl.launchApp(deviceId, bundleId, compactLaunchOptions(options))
+  }
+
+  /**
+   * App accessibility as tapflow wants it, before a process starts that keeps whatever it starts with: a tree runner
+   * that ended since the boot turned it off (#1505). Bounded: past the wait the app launches anyway, and its tree is the
+   * runner's.
+   */
+  private async accessibilityBeforeLaunch(deviceId: string): Promise<void> {
+    let timer: ReturnType<typeof setTimeout> | undefined
+    await Promise.race([
+      this.appAccessibility.ensure(deviceId).catch((e: unknown) => {
+        logger.warn('could not check app accessibility before a launch:', (e as Error).message)
+      }),
+      new Promise<void>((resolve) => { timer = setTimeout(resolve, this.launchAccessibilityWaitMs); timer.unref?.() }),
+    ])
+    clearTimeout(timer)
   }
 
   /** The one booted session, or undefined when there is no unambiguous answer. Callers that can
@@ -4449,7 +4615,9 @@ export class IOSAgent implements DeviceAgent, NetworkControlCapability, Posturab
   }
 
   async openUrl(url: string): Promise<void> {
-    return this.simctl.openUrl(await this.soleLiveDeviceId(), url)
+    const deviceId = await this.soleLiveDeviceId()
+    await this.accessibilityBeforeLaunch(deviceId)
+    return this.simctl.openUrl(deviceId, url)
   }
 }
 
