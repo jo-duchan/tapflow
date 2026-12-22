@@ -1,7 +1,6 @@
 ---
 title: Flow Reference
 description: "The YAML flow format that tapflow flow run replays with no AI model: file structure, step types, selectors, running flows and their exit codes, converting Maestro flows with tapflow flow import, and the link for watching a run."
-status: experimental
 ---
 
 # Flow Reference
@@ -35,6 +34,8 @@ steps:
 | `steps` | Yes | The list of steps, run top to bottom. |
 
 Coordinates are normalized 0–1 everywhere. Selectors point at screen elements directly, so you will rarely write coordinates into a flow. Coordinates are measured on the screen as the app draws it. When the app is drawn in landscape, `[0.5, 0.1]` is the top center of the landscape screen.
+
+A key, a step or a form of a value added in a later release is refused by an older `tapflow` or MCP server before anything runs. The error names the step or key it cannot read, or says that key's value has the wrong type (an older version reads `inputText: { secret: PASSWORD }` as a value that should be a string). Before you use one, update `tapflow` wherever your flows run, CI included, and the MCP server if an AI agent runs them.
 
 ## Steps
 

@@ -1,7 +1,6 @@
 ---
 title: AI 에이전트 Flow Capture
 description: AI 에이전트가 기기에서 진행한 테스트를 재사용 가능한 플로우로 저장할 수 있습니다. tapflow는 기기를 초기화하고 AI 모델 없이 플로우를 재생하며 재생이 통과해야만 플로우를 반환합니다.
-status: experimental
 ---
 
 # AI 에이전트 Flow Capture

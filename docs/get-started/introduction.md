@@ -15,8 +15,6 @@ There are three ways to test with tapflow, and you can start with any of them.
 - [AI Agent QA](/ai-agents): an AI agent controls a device through MCP.
 - [Automation QA](/automation): saved test flows run automatically, without an AI model.
 
-Most AI Agent QA and Automation QA pages are marked Experimental. Manual QA pages are not.
-
 <VideoPlayer src="/media/tapflow-demo.mp4" poster="/demo-thumbnail.png" />
 
 ## Why tapflow

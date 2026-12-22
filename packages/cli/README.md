@@ -1,11 +1,11 @@
 <div align="center">
   <img src="https://raw.githubusercontent.com/jo-duchan/tapflow/main/docs/public/readme-hero.jpg" alt="tapflow — Quality for everyone." />
 
-  <h3>A self-hosted Appetize / BrowserStack alternative for mobile QA teams</h3>
+  <h3>Self-hosted mobile app testing for the whole team — manually, with AI agents, or in CI</h3>
 
   <p>
-    Run iOS simulators and Android emulators in any browser — no toolchain setup, no device pool, no cloud uploads.<br />
-    Your builds, streams, and recordings stay on infrastructure you control.
+    Run iOS simulators and Android emulators on Macs you already own. Your team can test apps directly in the browser, let AI agents control devices through MCP, and turn both manual and AI-driven tests into reusable flows that run in CI without an AI model.<br />
+    Builds, streams, and recordings stay on infrastructure you control.
   </p>
 
   <p>
@@ -89,7 +89,7 @@ Browser (your team)  ←─ WebSocket ─→  Relay Server  ←─ WebSocket (ou
 
 ## What tapflow is not
 
-tapflow doesn't replace native mobile development tools. Mobile developers still use Xcode, Android Studio, and their build tooling. tapflow makes the *running* simulators and emulators accessible to the rest of the team through a browser, and it is not a device farm. It does include automation — a deterministic flow runner, and an MCP server for LLM agents — but wiring in external automation frameworks like WebDriverAgent or Appium is out of scope; tapflow ships its own minimal runner instead.
+tapflow doesn't replace native mobile development tools. Mobile developers still use Xcode, Android Studio, and their build tooling. tapflow makes the *running* simulators and emulators available to the rest of the team in a browser, to AI agents over MCP, and to CI, and it is not a device farm. It ships its own flow runner instead of wiring in external automation frameworks like WebDriverAgent or Appium.
 
 Where this is heading is laid out in [VISION.md](https://github.com/jo-duchan/tapflow/blob/main/VISION.md): three ways to use one shared layer, and work that moves from something done once to something every build runs.
 
@@ -168,8 +168,8 @@ What's included:
 - **Mac resource monitoring** — CPU & RAM per agent, to spot overloaded hosts before assigning sessions.
 - **Team management** — invite links, roles (Admin / Developer / QA / Viewer), and Personal Access Tokens.
 - **Flow Capture** — save the taps, swipes and typing from a QA Session as a flow YAML, replayed on the device to check it before you export it.
-- **Flow runner** — `tapflow flow run` replays a YAML flow with condition-based waits and a JUnit report, and calls no LLM at replay time. Experimental.
-- **MCP Server** — `@tapflowio/mcp-server` lets Claude Code and other LLM agents control simulators as native tools. Experimental.
+- **Flow runner** — `tapflow flow run` replays a YAML flow with condition-based waits and a JUnit report, and calls no LLM at replay time.
+- **MCP Server** — `@tapflowio/mcp-server` lets Claude Code and other AI agents control simulators and emulators as native tools, and save a test they ran as a flow.
 
 <span id="latency-note"></span>
 > <sup>1</sup> On a real LAN, decode-to-present measures in the low tens of milliseconds (p50 ~11–17 ms with the WASM software decoder; faster with WebCodecs on HTTPS); end-to-end "glass-to-glass" latency adds your network's round trip on top. See the [streaming latency log](https://github.com/jo-duchan/tapflow/blob/main/contributing/streaming-latency-log.md) for the full measurements, conditions, and known limitations.
