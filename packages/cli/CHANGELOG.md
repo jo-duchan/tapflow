@@ -1,5 +1,34 @@
 # tapflow
 
+## 0.37.0
+
+### Patch Changes
+
+- 0b4850e: `flow import --agent` run again after a unit stopped only for a secret or the device replays the staged flows it left, without running the agent again, so the secret's name the run printed is the one the next run reads. A gate failure, a timeout, a changed source or build, or `--overwrite` still runs the agent.
+- 44bae00: The MCP guide tells an agent to add a check a capture cannot record (`assertField`, `assertNotVisible`, an `assertVisible` with a timeout after a slow step) with `run_flow` while capturing, where `capture_flow` records and replays it, rather than by editing the saved YAML. The migration guide names a password's secret after the source test's environment variable. `connect_device`'s reset failure on a shut-down device and `flow import --agent`'s request say to boot it with `boot_device`, and the needs-secret line says `flow import` takes no `--secret` and that running again runs the agent again.
+- c457f0e: AI Agent QA and Automation QA are stable: the MCP server, the flow format, `tapflow flow run` and Flow Runs no longer carry an Experimental label, so a tool, an argument, a flow key or what a field means no longer changes in a minor release. The `tapflow` package description now covers manual, AI agent and CI testing.
+- Updated dependencies [2d9725b]
+- Updated dependencies [c1c5428]
+- Updated dependencies [8f25ce5]
+- Updated dependencies [876a989]
+- Updated dependencies [8f54ad1]
+- Updated dependencies [130e3ec]
+- Updated dependencies [26945e5]
+- Updated dependencies [08742ac]
+- Updated dependencies [2fbf6d0]
+- Updated dependencies [8bee11e]
+- Updated dependencies [46f48d5]
+- Updated dependencies [66b9493]
+- Updated dependencies [d8af1a4]
+- Updated dependencies [0c88806]
+- Updated dependencies [bfe923d]
+- Updated dependencies [c457f0e]
+  - @tapflowio/flow-runner@0.37.0
+  - @tapflowio/relay@0.37.0
+  - @tapflowio/ios-agent@0.37.0
+  - @tapflowio/android-agent@0.37.0
+  - @tapflowio/agent-core@0.37.0
+
 ## 0.36.0
 
 ### Minor Changes

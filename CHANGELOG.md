@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.37.0] - 2026-12-22
+
 ### Added
 
 - **On iOS, a system alert over the app is part of its screen.** A permission prompt, a sign-in or any other alert iOS draws over the app was missing from the UI tree, so a flow could only dismiss it by a point on the screen. Its title, message and buttons now come after the app's own elements, so a flow can write `tapOn: "Don't Allow"` and Flow Capture names a tap on it by its label. Not yet over an app drawn in landscape. Android already showed a dialog in front. Update the iOS agent.
@@ -1442,7 +1444,8 @@ found out by waiting.
 
 - Automatic `tapflow.config.json` creation as a side effect of `tapflow start` / `tapflow relay start`.
 
-[Unreleased]: https://github.com/jo-duchan/tapflow/compare/v0.36.0...HEAD
+[Unreleased]: https://github.com/jo-duchan/tapflow/compare/v0.37.0...HEAD
+[0.37.0]: https://github.com/jo-duchan/tapflow/compare/v0.36.0...v0.37.0
 [0.36.0]: https://github.com/jo-duchan/tapflow/compare/v0.35.0...v0.36.0
 [0.35.0]: https://github.com/jo-duchan/tapflow/compare/v0.34.0...v0.35.0
 [0.34.0]: https://github.com/jo-duchan/tapflow/compare/v0.33.0...v0.34.0
