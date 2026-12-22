@@ -1,7 +1,6 @@
 ---
 title: Flow Runs
 description: "See tapflow flow run's records on the dashboard's Flow Runs page: CI and local runs apart, each flow's result, the screen it failed on or ended on and a video of the whole flow, and a link to watch the device while a run is in progress."
-status: experimental
 ---
 
 # Flow Runs

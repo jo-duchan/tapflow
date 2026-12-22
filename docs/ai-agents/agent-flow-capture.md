@@ -1,7 +1,6 @@
 ---
 title: AI Agent Flow Capture
 description: Save a test that an AI agent ran on a device as a reusable flow. tapflow resets the device, replays the flow without an AI model, and returns it only if it passes.
-status: experimental
 ---
 
 # AI Agent Flow Capture

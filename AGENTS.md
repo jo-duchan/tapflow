@@ -25,8 +25,8 @@ Remove friction. Anyone on the team can open a browser and test the app on a rea
 and resource management. It is a concept, not a package. A team can start from any of the three:
 
 - **Manual QA**: CI uploads a build → the team tests in the browser. The most mature path.
-- **AI Agent QA** (experimental): an LLM agent drives a device through `@tapflowio/mcp-server`.
-- **Automation QA** (experimental): the flow runner replays YAML flows deterministically, mainly in CI.
+- **AI Agent QA**: an LLM agent drives a device through `@tapflowio/mcp-server`.
+- **Automation QA**: the flow runner replays YAML flows deterministically, mainly in CI.
 
 Don't design for a single entry point. Every change keeps the hard line in [VISION.md](./VISION.md):
 replay calls no model, tapflow saves agent or model output as a flow only after a deterministic replay passes, and

@@ -282,8 +282,9 @@ function parseExpect(v: unknown, ctx: string): StepExpect {
 
 /**
  * A step, with what its touch is expected to bring beside the action: `- tapOn: "Save"` / `  expect: { appear: [...] }`
- * (#1125). One more key than a step had before, so a CLI older than it refuses the file — accepted: flows are
- * experimental, and a second file per flow would be the cost on every flow from then on.
+ * (#1125). One more key than a step had before, so a CLI older than it refuses the file. That is the cost of every key
+ * added to a stable format, and the Flow Reference says so: a CLI that skipped an unknown key would run the step without
+ * what it was written to check, and a second file per flow would be the cost on every flow from then on.
  */
 function parseStep(raw: unknown, ctx: string): Step {
   if (isRecord(raw) && Object.hasOwn(raw, 'expect')) {

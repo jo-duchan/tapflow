@@ -1,7 +1,6 @@
 ---
 title: MCP Server
 description: "Install @tapflowio/mcp-server so an AI agent can test your app on tapflow's devices, and watch the device it drives in a browser."
-status: experimental
 ---
 
 # MCP Server

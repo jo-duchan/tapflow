@@ -1,7 +1,6 @@
 ---
 title: MCP 서버
 description: "@tapflowio/mcp-server를 설치하면 AI 에이전트가 tapflow 기기에서 앱을 테스트할 수 있고 AI 에이전트가 조작하는 기기를 브라우저에서 지켜볼 수 있습니다."
-status: experimental
 ---
 
 # MCP 서버

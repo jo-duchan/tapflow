@@ -15,8 +15,6 @@ tapflow로 테스트하는 방법은 세 가지이며 어느 방법부터 시작
 - [AI 에이전트 QA](/ko/ai-agents): AI 에이전트가 MCP로 기기를 조작합니다.
 - [자동화 QA](/ko/automation): 저장한 테스트 플로우를 AI 모델 없이 자동으로 실행합니다.
 
-AI 에이전트 QA와 자동화 QA 페이지 대부분에는 실험적 배지가 붙어 있습니다. 수동 QA 페이지에는 붙어 있지 않습니다.
-
 <VideoPlayer src="/media/tapflow-demo.mp4" poster="/demo-thumbnail.png" />
 
 ## tapflow를 사용하는 이유 {#왜-tapflow인가요}
