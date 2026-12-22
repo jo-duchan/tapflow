@@ -181,12 +181,21 @@ describe('a touch waits out a screen that may still be sliding in', () => {
   // An emulator read is as long as the sleep: the element is found again during the window, not after it.
   describe('finds the element again as the window ends, not after it', () => {
     const timedRead = (c: ReturnType<typeof clockOf>, ms: number, tree: UIElement[]) => async () => { c.advance(ms); return tree }
+    const reached = (e: UIElement): ReachResult => ({ state: 'reachable', point: [e.frame.x + e.frame.width / 2, e.frame.y + e.frame.height / 2], atCentre: true, frame: e.frame })
+    /** `device`, able to say where a touch lands: the `n`th reach answers `answers[n]` (a function of the element), the last repeating. */
+    function reaching(c: ReturnType<typeof clockOf>, reads: Parameters<typeof device>[1], answers: Array<(e: UIElement) => ReachResult> = [reached]) {
+      const d = device(c, reads)
+      let i = 0
+      const reach = vi.fn(async (els: UIElement[]) => els.map((e) => answers[Math.min(i++, answers.length - 1)]!(e)))
+      return { ...d, driver: { ...d.driver, reach } as FlowDriver }
+    }
+    const flow = flowOf('steps:\n  - tapOn: "Display Settings"\n  - tapOn: "Match System"\n')
+    const after = [at('Match System', 0.3, 'switch')]
 
     it('starts the read again a read\'s length before the window ends', async () => {
       const c = clockOf()
-      const after = [at('Match System', 0.3, 'switch')]
-      const { driver, taps } = device(c, [timedRead(c, 200, [at('Display Settings', 0.2)]), timedRead(c, 200, after)])
-      const result = await runFlow(flowOf('steps:\n  - tapOn: "Display Settings"\n  - tapOn: "Match System"\n'), driver, { clock: c.clock })
+      const { driver, taps } = reaching(c, [timedRead(c, 200, [at('Display Settings', 0.2)]), timedRead(c, 200, after)])
+      const result = await runFlow(flow, driver, { clock: c.clock })
       expect(result.status).toBe('passed')
       // Tapped at 200; found at 400, window to 800: asleep 200, then the 200 ms read ends as the window does.
       expect(c.sleeps).toEqual([200])
@@ -195,13 +204,67 @@ describe('a touch waits out a screen that may still be sliding in', () => {
 
     it('sleeps out what is left when the read again is quicker than the last', async () => {
       const c = clockOf()
-      const after = [at('Match System', 0.3, 'switch')]
-      const { driver, taps } = device(c, [timedRead(c, 200, [at('Display Settings', 0.2)]), timedRead(c, 200, after), timedRead(c, 50, after)])
-      const result = await runFlow(flowOf('steps:\n  - tapOn: "Display Settings"\n  - tapOn: "Match System"\n'), driver, { clock: c.clock })
+      const { driver, taps } = reaching(c, [timedRead(c, 200, [at('Display Settings', 0.2)]), timedRead(c, 200, after), timedRead(c, 50, after)])
+      const result = await runFlow(flow, driver, { clock: c.clock })
       expect(result.status).toBe('passed')
       // The read again ends at 650: the touch still waits for 800, since iOS drops one inside the window.
       expect(c.sleeps).toEqual([200, 150])
       expect(taps[1]![0]).toBe(800)
+    })
+
+    // The selector's 0.4 s run from 400 to 800; the window adds the 200 and the 150 asleep, so the cover is asked about
+    // again at 900 and the tap lands at 950, inside the wait the window gave back.
+    it('gives the selector back what was slept after the read too', async () => {
+      const c = clockOf()
+      const covered = (): ReachResult => ({ state: 'occluded', by: 'Banner' })
+      const { driver, taps } = reaching(c, [timedRead(c, 200, [at('Display Settings', 0.2)]), timedRead(c, 200, after), timedRead(c, 50, after)], [reached, covered, reached])
+      const result = await runFlow(flowOf('steps:\n  - tapOn: "Display Settings"\n  - tapOn: { text: "Match System", timeout: 0.4 }\n'), driver, { clock: c.clock })
+      expect(result.status).toBe('passed')
+      expect(taps[1]![0]).toBe(950)
+    })
+
+    // Nothing asks where the touch lands, so the frame it goes to must be one read after the window (Android reports
+    // frames in flight).
+    it('reads after the window on a device that cannot say where a touch lands', async () => {
+      const c = clockOf()
+      const { driver, taps } = device(c, [timedRead(c, 200, [at('Display Settings', 0.2)]), timedRead(c, 200, after), timedRead(c, 200, [at('Match System', 0.4, 'switch')])])
+      const result = await runFlow(flow, driver, { clock: c.clock })
+      expect(result.status).toBe('passed')
+      expect(c.sleeps).toEqual([400])
+      expect(taps[1]).toEqual([1000, 0.5, 0.425])
+    })
+
+    it('reads after the window when the device cannot say where this touch lands', async () => {
+      const c = clockOf()
+      const unknown = (): ReachResult => ({ state: 'unknown', reason: 'covered by a view that takes no touches in the tree' })
+      const sliding = [at('Match System', 0.35, 'switch')]
+      const moved = [at('Match System', 0.4, 'switch')]
+      const { driver, taps } = reaching(c, [timedRead(c, 200, [at('Display Settings', 0.2)]), timedRead(c, 200, after), timedRead(c, 200, sliding), timedRead(c, 200, moved)], [reached, unknown])
+      const result = await runFlow(flow, driver, { clock: c.clock })
+      expect(result.steps[1]).toMatchObject({ status: 'passed', reach: 'unchecked' })
+      // The read in the window found it elsewhere than the first (0.3, then 0.35): read again after it, where it came to rest.
+      expect(taps[1]).toEqual([1000, 0.5, 0.425])
+    })
+
+    it('does not read after the window for an unchecked touch on an element in the same place at both reads', async () => {
+      const c = clockOf()
+      const unknown = (): ReachResult => ({ state: 'unknown', reason: 'covered by a view that takes no touches in the tree' })
+      const { driver, taps } = reaching(c, [timedRead(c, 200, [at('Display Settings', 0.2)]), timedRead(c, 200, after)], [reached, unknown])
+      const result = await runFlow(flow, driver, { clock: c.clock })
+      expect(result.steps[1]).toMatchObject({ status: 'passed', reach: 'unchecked' })
+      expect(driver.queryUITree).toHaveBeenCalledTimes(3)
+      expect(taps[1]).toEqual([800, 0.5, 0.325])
+    })
+
+    it('does not read once more for an unchecked touch when a reach round already had it read after the window', async () => {
+      const c = clockOf()
+      const elsewhere = (e: UIElement): ReachResult => ({ state: 'reachable', point: [0.5, 0.45], atCentre: true, frame: { ...e.frame, y: 0.425 } })
+      const unknown = (): ReachResult => ({ state: 'unknown', reason: 'covered by a view that takes no touches in the tree' })
+      const { driver } = reaching(c, [timedRead(c, 200, [at('Display Settings', 0.2)]), timedRead(c, 200, after), timedRead(c, 200, [at('Match System', 0.35, 'switch')])], [reached, elsewhere, unknown])
+      const result = await runFlow(flow, driver, { clock: c.clock })
+      expect(result.steps[1]).toMatchObject({ status: 'passed', reach: 'unchecked' })
+      // Display Settings, Match System, found again in the window, and after the reach that saw it elsewhere: four, not five.
+      expect(driver.queryUITree).toHaveBeenCalledTimes(4)
     })
   })
 

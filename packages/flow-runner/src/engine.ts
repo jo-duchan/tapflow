@@ -532,15 +532,22 @@ async function touchPoint(
   // long as the sleep itself (Compose tab switch, 2026-12-22). Not skipped, though the reach rounds see a frame that moved:
   // reach knows an element by its identifier alone, which Android rows share (`android:id/title`), and the read is also
   // the screen before the touch that `expect`, Verify's effects and capture judge by (design review). A read quicker than
-  // the last still leaves the touch inside the window, so what is left of it is slept out after.
+  // the last still leaves the touch inside the window, so what is left of it is slept out after. On Android that read can
+  // catch a frame in flight, which the reach rounds then ask about; a device that cannot be asked reads after the window,
+  // as does a step the reach rounds leave unchecked when that read found the element somewhere the first did not
+  // (`readInWindow`, review of A): one in the same place at both reads is not sliding, and the read after the window is
+  // ~340 ms on an emulator (a reach `unknown`, a Compose button under a wrapper, paid it twice).
   const touchAt = pace.touchAt(report.screen)
   const early = touchAt === undefined ? 0 : touchAt - clock.now()
+  let readInWindow = false
   if (early > 0) {
-    const ahead = Math.max(0, early - readMs)
+    const ahead = driver.reach ? Math.max(0, early - readMs) : early
+    const first = el.frame
     await clock.sleep(ahead)
     deadline += ahead
     report.transitionWaitMs = (report.transitionWaitMs ?? 0) + ahead
     el = await resolveOne(timed, { ...sel, timeoutMs: Math.max(1, deadline - clock.now()) }, timeoutMs, pace, seen)
+    readInWindow = ahead < early && !sameFrame(el.frame, first)
     const rest = touchAt! - clock.now()
     if (rest > 0) {
       await clock.sleep(rest)
@@ -598,7 +605,7 @@ async function touchPoint(
     if (!r || r.state === 'unknown') {
       report.reach = 'unchecked'
       report.reachNote = r?.reason ?? 'no answer'
-      el = await refresh()
+      el = readInWindow ? await resolveOne(timed, { ...sel, timeoutMs: Math.max(1, deadline - clock.now()) }, timeoutMs, pace, seen) : await refresh()
       report.touched = el
       return centre(el)
     }
@@ -635,6 +642,7 @@ async function touchPoint(
     await clock.sleep(Math.min(r.state === 'reachable' ? pace.cap : pace.gap, Math.max(0, deadline - clock.now())))
     try {
       el = await resolveOne(timed, { ...sel, timeoutMs: Math.max(1, deadline - clock.now()) }, timeoutMs, pace, seen)
+      readInWindow = false
     } catch (e) {
       // The read again can run out of what the waiting left it (iOS E2E: a row under a scrim failed as "no element
       // matched … within 0.149s", and as the environment's, since that read saw no tree of its own). The element still
