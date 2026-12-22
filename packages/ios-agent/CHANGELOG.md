@@ -1,5 +1,21 @@
 # @tapflowio/ios-agent
 
+## 0.37.0
+
+### Minor Changes
+
+- 8bee11e: A system alert iOS draws over the app (a permission prompt, a sign-in) is now part of the UI tree, listed after the app's own elements, so a flow can tap its buttons by label. While one is up, an app element is reported as covered by it instead of reached, since the alert takes every touch.
+- 46f48d5: The iOS UI tree is read from inside the app under test, from the same accessibility snapshot the XCUITest runner reads, in tens of milliseconds where the runner took 0.2–0.7 s. The tree is the runner's, element for element; the runner still reads a screen with a system alert over the app, a web page in view, a turned interface, and any app that cannot answer, such as one launched with app accessibility off.
+
+### Patch Changes
+
+- 08742ac: On iOS, where a tap meant for an element would land is now answered from inside the app for most elements, so a flow step or an MCP tap on a screen whose tree the app answers starts no XCUITest runner and leaves none attached to slow the app. Asked about every element on a screen at once, the app took 13–283 ms where the runner took 1–17 s, its start included. The answer is the runner's where the app gives it; an element the app cannot judge exactly as the runner would (covered at every point it tries, under the soft keyboard, a scroll bar) is still asked of the runner, as is every element on a screen whose tree the runner reads.
+- 2fbf6d0: On iOS, app accessibility stays on after the UI tree runner stops. The runner's test session turns the device's app accessibility setting off whenever it ends, so a recorded or MCP-armed device lost element names and touch targets from the next app launch. The agent now turns it back on about a second after a runner ends and checks it before every launch. A `flow run` or MCP boot turns it on too, so the in-app UI tree reads from the first launch; it costs the app 13–21 MB, and a later boot by a person who is not recorded puts the setting back.
+- 66b9493: The iOS UI tree is read from inside the app on a SwiftUI screen holding an element with no frame (an empty text), which before sent the whole read, and where a tap lands, to the XCUITest runner: 23 of 35 reads in an eight-step Ice Cubes flow, which now runs in 25–28 s instead of 43 s (iOS 26.5). The element is read as the zeros the runner prints for it, and left out of both trees alike; a web view's page with no frame is still read by the runner, as before.
+  - @tapflowio/protocol@0.37.0
+  - @tapflowio/agent-core@0.37.0
+  - @tapflowio/audiotap-helper@0.3.22
+
 ## 0.36.0
 
 ### Minor Changes

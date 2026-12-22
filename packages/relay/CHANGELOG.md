@@ -1,5 +1,22 @@
 # @tapflowio/relay
 
+## 0.37.0
+
+### Minor Changes
+
+- 26945e5: `tapOn` and `longPressOn` take `at`: where inside the element the selector names to touch. `at: { role }` is the one element of that role inside its frame, found again on every run; `at: [x, y]` is a fraction of its frame. Flow Capture writes it, in the dashboard and through MCP, when the element tapped has no name of its own and a named control around it does (a SwiftUI Toggle's switch).
+
+### Patch Changes
+
+- 2d9725b: A captured tap on a SwiftUI Toggle's switch is written with `at`, so the flow flips it. The app reports the Toggle's row as what the touch hit, and the switch sits at the row's end, 2 pt past it, so the dashboard's Flow Capture and an AI agent's capture over MCP named the row and wrote a tap on its centre, which does nothing. A report around a smaller control the touch went down on (a switch, a button) now gives way to that control, named with `at`; a caption or an icon that runs past a reported cell still leaves the cell's name.
+- c1c5428: Flow Capture no longer names a tap after the wrong one of two overlapping elements. A tap is named after the element the app reported it hit; when the app did not report one and two named elements overlap at the point, the tap is kept as its point and marked fragile.
+- 8f25ce5: Flow Capture no longer reads an identifier that only arrived or left, on an element in the same place with the same name, as a change; it checks that element by its name and role, state included. SwiftUI gives a tab bar button its symbol's name as an identifier about two seconds after the screen is up, and the first tap after a launch wrote the whole tab bar into its `expect`. An identifier that changed is still a change.
+- 876a989: Flow Capture on iOS no longer writes the soft keyboard into a tap's `expect`. Only the letter keys are marked as keys in the iOS 26 UI tree, so shift, return, emoji, dictation and the prediction bar became anchors; every element on or under the keyboard, the app's elements it covers entirely included, is now left out of what a touch brought and of the expected elements offered in the dashboard and to an AI agent.
+- d8af1a4: Flow Capture's Match taps a Toggle's switch on the right row after a fling. The tap was replayed at its recorded point, which a fling of another length had put on another row; it is now replayed on the row the app reported, searched for after a swipe, with `at` on its switch, placed where the touch lay in the row.
+- 0c88806: Flow Capture's Match taps a Toggle's switch on a row it had to scroll to find. When the screen read before the tap did not hold the row (Android leaves rows off the screen out), the search tapped the row's centre; the tap is now judged again once the search brings the row on, and the switch is tapped with `at`.
+  - @tapflowio/protocol@0.37.0
+  - @tapflowio/agent-core@0.37.0
+
 ## 0.36.0
 
 ### Minor Changes
