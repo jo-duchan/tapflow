@@ -1,7 +1,6 @@
 ---
 title: CI에서 플로우 실행
 description: "CI에서 빌드마다 저장한 플로우를 tapflow flow run으로 재생합니다. 재생할 때 AI 모델은 호출하지 않으며 플로우는 Flow Capture나 AI 에이전트로 만들거나 직접 작성할 수 있습니다."
-status: experimental
 ---
 
 # CI에서 플로우 실행

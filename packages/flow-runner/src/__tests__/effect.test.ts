@@ -1,6 +1,10 @@
 import { describe, it, expect } from 'vitest'
 import type { UIElement } from '@tapflowio/agent-core'
-import { agreedEffect, anchorMatches, describeAnchor, effectPending, EffectWatch, judgeEffect, observeEffect, unmetAnchors } from '../effect.js'
+import { readFileSync } from 'fs'
+import { dirname, join } from 'path'
+import { fileURLToPath } from 'url'
+import { agreedEffect, anchorMatches, describeAnchor, effectPending, EffectWatch, judgeEffect, keyboardArea, observeEffect, unmetAnchors } from '../effect.js'
+import { expectedFor } from '../capture/expected.js'
 
 const el = (over: Partial<UIElement>): UIElement => ({
   role: 'text', label: '', enabled: true, frame: { x: 0.1, y: 0.1, width: 0.3, height: 0.05 }, ...over,
@@ -16,6 +20,36 @@ describe('observeEffect', () => {
       appear: [{ id: 'wifi', text: 'Wi-Fi', checked: true }],
       gone: [{ id: 'wifi', text: 'Wi-Fi', checked: false }],
     })
+  })
+
+  // Measured on iOS 26.5 (SwiftUI sample, 3 of 3; Ice Cubes too): SwiftUI gives a tab bar button its SF Symbol's name
+  // as an id about 2 s after the UI is up, after launchApp has settled. The first tap then saw the tab bar "appear".
+  it('does not take an element that only gained or lost an identifier for one that came or went', () => {
+    const tab = (id?: string) => el({ role: 'button', label: 'Form', frame: { x: 0.03, y: 0.9, width: 0.2, height: 0.06 }, ...(id ? { identifier: id } : {}) })
+    const title = el({ label: 'Saved', frame: at(0.3) })
+    expect(observeEffect([tab()], [tab('square.and.pencil'), title], [tab('square.and.pencil'), title]))
+      .toEqual({ appear: [{ text: 'Saved', role: 'text' }] })
+    expect(observeEffect([tab('square.and.pencil'), title], [tab()], [tab()])).toEqual({ gone: [{ text: 'Saved', role: 'text' }] })
+  })
+
+  // Review: the first tap after a launch is often on a tab, which selects it as the ids arrive. Its state is the effect.
+  it('keeps the state a first tap on a tab changed, without the identifiers that arrived with it', () => {
+    const tab = (label: string, x: number, selected: boolean, id?: string) =>
+      el({ role: 'button', label, frame: { x, y: 0.9, width: 0.2, height: 0.06 }, ...(selected ? { selected } : {}), ...(id ? { identifier: id } : {}) })
+    const before = [tab('Home', 0.03, true), tab('Form', 0.25, false)]
+    const after = [tab('Home', 0.03, false, 'house'), tab('Form', 0.25, true, 'square.and.pencil')]
+    const seen = observeEffect(before, after, after)!
+    expect(seen.appear).toEqual(expect.arrayContaining([{ text: 'Form', role: 'button', selected: true }, { text: 'Home', role: 'button', selected: false }]))
+    expect(seen.gone).toEqual(expect.arrayContaining([{ text: 'Home', role: 'button', selected: true }, { text: 'Form', role: 'button', selected: false }]))
+    expect([...seen.appear!, ...seen.gone!].some((a) => a.id !== undefined)).toBe(false)
+  })
+
+  it('still sees an identifier that changed, or one gained somewhere else, as the touch\'s doing', () => {
+    const heart = (id: string) => el({ role: 'button', label: 'Like', identifier: id, frame: at(0.5) })
+    expect(observeEffect([heart('heart')], [heart('heart.fill')], [heart('heart.fill')])?.appear).toEqual([{ id: 'heart.fill', text: 'Like' }])
+    const plain = el({ role: 'button', label: 'Form', frame: at(0.5) })
+    const moved = el({ role: 'button', label: 'Form', identifier: 'form', frame: at(0.7) })
+    expect(observeEffect([plain], [moved], [moved])?.appear).toEqual([{ id: 'form', text: 'Form' }])
   })
 
   it('names what a navigation brought and took away by what the elements say', () => {
@@ -287,5 +321,60 @@ describe('judgeEffect / effectPending', () => {
   it('says a screen that already looks like the effect leaves the touch nothing to show', () => {
     expect(effectPending(effect, [save])).toBe(true)
     expect(effectPending(effect, [saved])).toBe(false)
+  })
+})
+
+// #1095's 2nd and 3rd trials: on iOS 26.5 only the letter keys say `Key`, and a tap that opened the keyboard wrote
+// shift, Dictate and the return key as what it brought. The trees are the trial's own, read before and after the tap.
+describe('the iOS keyboard is never an anchor', () => {
+  const trial = JSON.parse(readFileSync(join(dirname(fileURLToPath(import.meta.url)), 'fixtures', 'effect-ios-keyboard.json'), 'utf8')) as { before: UIElement[]; after: UIElement[] }
+  const KEYBOARD_IDS = ['shift', 'dictation', 'Search', 'inputView', 'SystemInputAssistantView', 'CenterPageView', 'UIKeyboardLayoutStar Preview']
+
+  it('finds every element on or under the keyboard, and nothing above it', () => {
+    const area = keyboardArea(trial.after)
+    const ids = new Set([...area].map((e) => e.identifier))
+    for (const id of KEYBOARD_IDS) expect(ids.has(id), id).toBe(true)
+    expect([...area].some((e) => e.label === 'Emoji')).toBe(true)
+    expect([...area].some((e) => e.label === 'Typing Predictions')).toBe(true)
+    // What the screen still shows above the prediction bar is not the keyboard's.
+    expect([...area].every((e) => e.frame.y >= 0.6)).toBe(true)
+    expect([...area].some((e) => e.label === 'Picture of the day')).toBe(false)
+    expect(keyboardArea(trial.before).size).toBe(0)
+  })
+
+  it('leaves the keyboard out of what the tap brought, and keeps what it did bring in the app', () => {
+    const effect = observeEffect(trial.before, trial.after, trial.after)
+    const anchors = [...(effect?.appear ?? []), ...(effect?.gone ?? [])]
+    expect(anchors.length).toBeGreaterThan(0)
+    for (const a of anchors) {
+      expect(KEYBOARD_IDS.includes(a.id ?? ''), JSON.stringify(a)).toBe(false)
+      expect(['Emoji', 'Dictate', 'shift', 'search', 'Typing Predictions']).not.toContain(a.text)
+    }
+  })
+
+  it('does not write the keyboard as what went when a touch closed it', () => {
+    const effect = observeEffect(trial.after, trial.before, trial.before)
+    for (const a of effect?.gone ?? []) {
+      expect(KEYBOARD_IDS.includes(a.id ?? ''), JSON.stringify(a)).toBe(false)
+      expect(['Emoji', 'Dictate', 'shift', 'search', 'Typing Predictions']).not.toContain(a.text)
+    }
+  })
+
+  it('takes a floating keyboard\'s neighbourhood only, not the rest of the screen', () => {
+    const key = (x: number, y: number) => el({ role: 'button', rawRole: 'Key', label: 'k', frame: { x, y, width: 0.05, height: 0.04 } })
+    const keys = [key(0.4, 0.5), key(0.45, 0.5), key(0.4, 0.54)]
+    const globe = el({ role: 'button', rawRole: 'Button', identifier: 'globe', label: 'Next keyboard', frame: { x: 0.36, y: 0.58, width: 0.05, height: 0.04 } })
+    const farAway = el({ role: 'button', label: 'Save', frame: { x: 0.05, y: 0.9, width: 0.2, height: 0.05 } })
+    const area = keyboardArea([...keys, globe, farAway])
+    expect(area.has(globe)).toBe(true)
+    expect(area.has(farAway)).toBe(false)
+  })
+
+  it('refuses a keyboard element as an expected element an agent picks', () => {
+    const area = keyboardArea(trial.after)
+    const dictation = trial.after.find((e) => e.identifier === 'dictation')!
+    expect(expectedFor(dictation, { secrets: [], keyboard: area })).toEqual({ refused: 'typing' })
+    const above = trial.after.find((e) => e.label === 'Picture of the day')!
+    expect('selector' in expectedFor(above, { secrets: [], keyboard: area })).toBe(true)
   })
 })

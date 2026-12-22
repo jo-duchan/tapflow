@@ -2,10 +2,11 @@ import type { UIElement } from '@tapflowio/agent-core'
 import type { ReachResult, TouchLanding, TouchObservation } from '@tapflowio/protocol'
 import { matchSelector } from '../selector.js'
 import { firstPointStep } from '../engine.js'
-import { isSecretName, type Selector, type Step, type Viewport } from '../schema.js'
+import { isSecretName, type InElement, type Selector, type Step, type Viewport } from '../schema.js'
+import { keyboardArea } from '../effect.js'
 import { expectedFor, type ExpectWarning } from './expected.js'
 import { mentionsSecret, secretPieces, selectorHoldsSecret, stepHoldsSecret } from './secrets.js'
-import { centre, hitTest, recordedSelector, target, toFlowSteps, flowSteps, type CapturedStep, type FragileReason } from './match.js'
+import { centre, givesWay, hitTest, recordedSelector, target, toFlowSteps, flowSteps, type CapturedStep, type FragileReason } from './match.js'
 import { LONG_PRESS_MS, type Point, type RawStep } from './segment.js'
 import { flowToYaml } from './yaml.js'
 import { agreeEffects, withoutSecretAnchors } from './effects.js'
@@ -146,9 +147,10 @@ export function agentSteps(capture: AgentCapture): AgentStep[] {
     const nextAt = actions[i + 1]?.at ?? Infinity
     const before = treeBetween(capture.trees, previousAt, a.at)
     const after = treeBetween(capture.trees, a.at, nextAt)
+    const keyboard = after ? keyboardArea(after.elements) : undefined
     const expectable = after && (a.kind === 'tap' || a.kind === 'swipe' || a.kind === 'button' || a.kind === 'launch' || a.kind === 'key')
       ? after.elements.flatMap((e) => {
-        const v = expectedFor(e, { secrets, before: before?.elements })
+        const v = expectedFor(e, { secrets, before: before?.elements, keyboard })
         return 'selector' in v ? [{ selector: v.selector, warnings: v.warnings }] : []
       })
       : undefined
@@ -159,7 +161,9 @@ export function agentSteps(capture: AgentCapture): AgentStep[] {
     switch (a.kind) {
       case 'tap': {
         const long = (a.holdMs ?? 0) >= LONG_PRESS_MS
-        const said = (selector: Selector): Step => long ? { type: 'longPressOn', selector, durationMs: a.holdMs! } : { type: 'tapOn', selector }
+        const said = (selector: Selector, inElement?: InElement): Step => long
+          ? { type: 'longPressOn', selector, durationMs: a.holdMs!, ...(inElement ? { inElement } : {}) }
+          : { type: 'tapOn', selector, ...(inElement ? { inElement } : {}) }
         const point = (fragile: FragileReason): Pick<AgentStep, 'step' | 'fragile' | 'origin'> => ({
           step: long ? { type: 'longPressPoint', at: a.point, durationMs: a.holdMs! } : { type: 'tapPoint', at: a.point },
           fragile, origin: 'coordinate',
@@ -185,7 +189,12 @@ export function agentSteps(capture: AgentCapture): AgentStep[] {
         }
         if (observed) {
           const e = before && onlyMatch(before.elements, observed)
-          if (!before || (e && hitTest(before.elements, centre(e)) === e)) {
+          // The app reports the nearest button around the touch: a row around a smaller control (a Toggle's switch) is
+          // named by the tree, as Manual's Match names it (`touchedElement`), or its centre would be the tap and do
+          // nothing. A caption or an icon inside it is not a control, and the report stands.
+          const hit = before && hitTest(before.elements, a.point)
+          const around = !!e && !!hit && givesWay(hit, e)
+          if (!before || (e && !around && hitTest(before.elements, centre(e)) === e)) {
             out.push({ ...base, step: said(observed), origin: 'observed' })
             break
           }
@@ -194,7 +203,7 @@ export function agentSteps(capture: AgentCapture): AgentStep[] {
           const t = target(before.elements, a.point, a.reach?.tree === before ? a.reach.result : undefined)
           const named = 'selector' in t ? usable(t.selector) : undefined
           out.push({ ...base, ...(hid.any ? { withheld: true as const } : {}),
-            ...(named ? { step: said(named), origin: 'tree' as const } : point('fragile' in t ? t.fragile : 'no-selector')) })
+            ...(named ? { step: said(named, 'inElement' in t ? t.inElement : undefined), origin: 'tree' as const } : point('fragile' in t ? t.fragile : 'no-selector')) })
           break
         }
         out.push({ ...base, ...point('no-element') })

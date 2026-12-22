@@ -3,7 +3,7 @@ import type {
   BootRefusalReason, BrowserToRelay, CaptureObservation, ChromePayload, DeviceSummary, RunResetReport, PosturesPayload, InputErrorReason, LaunchApplied, LaunchOptions, ReachResult, ReachTarget, SessionTerminatedReason, UIElement,
   CapturePhase,
 } from '@tapflowio/protocol'
-import { AdmissionRefusedError, DeviceLacksError, EnvironmentStepError, TransientQueryError, formatError, markEnvironmentFailure, authHeader, fetchWithToken, fixedToken, lookupBuild, reachRequest, readReachResults, readFieldBody, type FieldRead, tokenRefusal, keyModifierBits, holdStill, MAX_HOLD_MS, type BuildLookup, type KeyModifier, type TokenSource } from '@tapflowio/flow-runner'
+import { AdmissionRefusedError, DeviceLacksError, EnvironmentStepError, TransientQueryError, formatError, markEnvironmentFailure, authHeader, fetchWithToken, fixedToken, lookupBuild, reachRequest, readReachResults, readFieldBody, type FieldRead, tokenRefusal, keyModifierBits, holdStill, MAX_HOLD_MS, type BuildLookup, type KeyModifier, type TokenSource, type LastAction } from '@tapflowio/flow-runner'
 
 // Protocol owns the wire shape; this file used to declare an identical copy under a name the
 // relay uses for a *different* shape. Kept exported as `DeviceInfo` because that is this
@@ -512,6 +512,16 @@ export class TapflowClient {
    *  swipe owns its record and clears only that one, so a swipe left behind by a replaced socket cannot clear the
    *  record of a newer swipe on the same session (CodeRabbit on #1190). */
   private readonly openTouches = new Map<string, { x: number; y: number }>()
+  /**
+   * When each session's last input or app command was answered, landed or not (#1524): an MCP `tap` is a flow run of
+   * its own, and a touch right after another tool call opened a screen waits from this, as one in the same run waits
+   * from the step before it. Kept here because every input this process sends passes through this client, so no tool
+   * list has to be kept beside it; the answer, not the send, since flow-runner times its window from when an action
+   * returned. A failed input counts too: one that could not be confirmed may have landed.
+   */
+  private readonly answeredAt = new Map<string, number>()
+  private readonly runsLeft = new Map<string, LastAction>()
+  private readonly now: () => number
 
   /** How long an opening handshake may take. Without it a relay host that accepts the connection and never answers
    *  (asleep, a dropped route) would hold the tool call that reconnects for as long as the OS keeps the socket. */
@@ -520,9 +530,10 @@ export class TapflowClient {
   constructor(
     private readonly relayUrl: string,
     token: string | TokenSource,
-    opts: { handshakeTimeoutMs?: number } = {},
+    opts: { handshakeTimeoutMs?: number; now?: () => number } = {},
   ) {
     this.handshakeTimeoutMs = opts.handshakeTimeoutMs ?? 10_000
+    this.now = opts.now ?? Date.now
     this.tokens = typeof token === 'string' ? fixedToken(token, relayUrl) : token
   }
 
@@ -916,11 +927,11 @@ export class TapflowClient {
   async runReset(sessionId: string, apps: string[]): Promise<RunResetReport | undefined> {
     const requestId = randomUUID()
     this.send({ type: 'device:run-reset', sessionId, requestId, payload: { apps } })
-    const msg = await this.waitFor(
+    const msg = await this.answered(sessionId, this.waitFor(
       (m) => (m['type'] === 'device:run-reset-done' || m['type'] === 'device:run-reset-error') && m['requestId'] === requestId,
       RUN_RESET_DEADLINE_MS,
       sessionId,
-    )
+    ))
     if (msg['type'] === 'device:run-reset-done') return msg['report'] as RunResetReport
     if (msg['reason'] === 'unsupported') return undefined
     throw this.failed(sessionId, (msg['message'] as string) ?? 'The device could not be reset')
@@ -1071,6 +1082,8 @@ export class TapflowClient {
     this.leaves.set(sessionId, (this.leaves.get(sessionId) ?? 0) + 1)
     this.held.delete(sessionId)
     this.released.delete(sessionId)
+    this.answeredAt.delete(sessionId)
+    this.runsLeft.delete(sessionId)
     this.settleSessionWaiters(sessionId, () => leftError(sessionId))
   }
 
@@ -1102,14 +1115,14 @@ export class TapflowClient {
   async bootDevice(sessionId: string, deviceId: string): Promise<void> {
     const requestId = randomUUID()
     this.send({ type: 'device:boot', sessionId, requestId, payload: { deviceId } })
-    const msg = await this.waitFor(
+    const msg = await this.answered(sessionId, this.waitFor(
       (m) =>
         (m['type'] === 'device:ready' || m['type'] === 'device:boot-error') &&
         m['sessionId'] === sessionId &&
         correlatesWith(m, requestId),
       BOOT_DEADLINE_MS,
       sessionId,
-    )
+    ))
     // A stranded boot arrives here as the relay's correlated `device:boot-error` (#885), after the
     // `session:rebound` that set `needsReboot` — so `failed()` carries the rebound cause and the
     // tools guard reads it as environmental. Against an older relay nothing answers it and the
@@ -1174,6 +1187,52 @@ export class TapflowClient {
     }
   }
 
+  /** When this session's last input or app command was answered, on this client's clock (`now`). */
+  lastAnsweredAt(sessionId: string): number | undefined {
+    return this.answeredAt.get(sessionId)
+  }
+
+  /** How many times this client left the session: taken before a flow run and handed back to `noteRun` with its result. */
+  leaveCount(sessionId: string): number {
+    return this.leaves.get(sessionId) ?? 0
+  }
+
+  /**
+   * What a flow run on the session left for the next one (`FlowResult.lastAction`): the later action of two, and the
+   * later move of either, since runs on one session can overlap. Dropped when the session was left during the run
+   * (`leaves` is `leaveCount` from before it), so a rejoin does not wait on what the abandoned run did (CodeRabbit on #1530).
+   */
+  noteRun(sessionId: string, last: LastAction, leaves: number): void {
+    if (this.leaveCount(sessionId) !== leaves) return
+    const prev = this.runsLeft.get(sessionId)
+    const kept = !prev || last.at >= prev.at ? last : prev
+    const movedAt = Math.max(last.movedAt ?? -Infinity, prev?.movedAt ?? -Infinity)
+    this.runsLeft.set(sessionId, movedAt === -Infinity ? kept : { ...kept, movedAt })
+  }
+
+  /**
+   * The last action on the session, for the next flow run to wait from (`EngineOptions.lastAction`, #1524): the last
+   * run's, screen and all, unless an input answered after it (a point tap, a typed text, a launch, or a run's own touch
+   * that failed after it left), whose screen before it nobody read. The move a run saw is carried either way.
+   */
+  lastAction(sessionId: string): LastAction | undefined {
+    const run = this.runsLeft.get(sessionId)
+    const answered = this.answeredAt.get(sessionId)
+    if (answered === undefined || (run && run.at >= answered)) return run
+    return { at: answered, ...(run?.movedAt !== undefined ? { movedAt: run.movedAt } : {}) }
+  }
+
+  /** `answer`, after which the session counts as just acted on, whether it settled or failed; not when the session was
+   *  left meanwhile, whose leave rejects it and must not have the stamp it cleared written back (CodeRabbit on #1530). */
+  private async answered<T>(sessionId: string, answer: Promise<T>): Promise<T> {
+    const leaves = this.leaveCount(sessionId)
+    try {
+      return await answer
+    } finally {
+      if (this.leaveCount(sessionId) === leaves) this.answeredAt.set(sessionId, this.now())
+    }
+  }
+
   /**
    * Awaits the agent's terminal-input ack, sent on the gesture's last message.
    *
@@ -1210,7 +1269,7 @@ export class TapflowClient {
     const strict = this.ackedSessions.has(sessionId)
     let msg: RelayMsg
     try {
-      msg = await this.waitFor(
+      msg = await this.answered(sessionId, this.waitFor(
         // **No fallback for an absent id.** #499 is what `sessionId` + type alone cost: an ack that missed
         // its own deadline was consumed by the next input's waiter, which then reported the previous input's
         // outcome — including reporting an unanswered input as landed. Accepting an id-less ack here would
@@ -1221,7 +1280,7 @@ export class TapflowClient {
           m['sessionId'] === sessionId && m['requestId'] === requestId,
         2_000 + extraMs,
         sessionId,
-      )
+      ))
     } catch (e) {
       if (!(e instanceof Error)) throw e
       // Already the most specific thing anyone can say about this input, and it names the session. Wrapping
@@ -1368,13 +1427,13 @@ export class TapflowClient {
     this.send({ type: 'input:type', sessionId, requestId, payload: { text, ...(replace ? { replace: true } : {}) } })
     let msg: Record<string, unknown>
     try {
-      msg = await this.waitFor(
+      msg = await this.answered(sessionId, this.waitFor(
         (m) =>
           (m['type'] === 'input:type-done' || m['type'] === 'input:type-error') &&
           m['sessionId'] === sessionId && m['requestId'] === requestId,
         15_000,
         sessionId,
-      )
+      ))
     } catch (e) {
       // The text left before the answer was lost, so it may have landed: unconfirmed, as `awaitInputAck` says of the
       // other inputs, so `run_flow` and a capture read it the way they read the agent's own `unconfirmed` (CodeRabbit,
@@ -1497,7 +1556,7 @@ export class TapflowClient {
     )
     this.send({ type: 'input:rotate', sessionId, payload: { orientation } })
     try {
-      await turned
+      await this.answered(sessionId, turned)
     } catch (e) {
       if (e instanceof RequestTimeoutError) throw new EnvironmentStepError(this.failed(sessionId, `setOrientation: the device did not report ${orientation} within ${timeoutMs / 1000}s`).message)
       throw e
@@ -1532,7 +1591,7 @@ export class TapflowClient {
     )
     this.send({ type: 'input:posture', sessionId, payload: { postureId: target } })
     try {
-      await arrived
+      await this.answered(sessionId, arrived)
     } catch (e) {
       if (e instanceof RequestTimeoutError) throw new EnvironmentStepError(this.failed(sessionId, `setPosture: the device did not report ${posture} within ${timeoutMs / 1000}s`).message)
       throw e
@@ -1558,13 +1617,13 @@ export class TapflowClient {
     // reply lands first, which is the class #499 is about.
     const requestId = randomUUID()
     this.send({ type: 'open-url', sessionId, requestId, payload: { url } })
-    const msg = await this.waitFor(
+    const msg = await this.answered(sessionId, this.waitFor(
       (m) =>
         (m['type'] === 'open-url:done' || m['type'] === 'open-url:error') &&
         m['requestId'] === requestId,
       15_000,
       sessionId,
-    )
+    ))
     if (msg['type'] === 'open-url:error') {
       throw this.failed(sessionId, (msg['message'] as string) ?? 'Open URL failed')
     }
@@ -1573,13 +1632,13 @@ export class TapflowClient {
   async clearState(sessionId: string, bundleId: string): Promise<void> {
     const requestId = randomUUID()
     this.send({ type: 'app:clear-state', sessionId, requestId, payload: { bundleId } })
-    const msg = await this.waitFor(
+    const msg = await this.answered(sessionId, this.waitFor(
       (m) =>
         (m['type'] === 'app:clear-state-done' || m['type'] === 'app:clear-state-error') &&
         m['requestId'] === requestId,
       30_000,
       sessionId,
-    )
+    ))
     if (msg['type'] === 'app:clear-state-error') {
       throw this.failed(sessionId, (msg['message'] as string) ?? 'Clear state failed')
     }
@@ -1588,13 +1647,13 @@ export class TapflowClient {
   async installApp(sessionId: string, buildId: number): Promise<void> {
     const requestId = randomUUID()
     this.send({ type: 'app:install', sessionId, requestId, buildId })
-    const msg = await this.waitFor(
+    const msg = await this.answered(sessionId, this.waitFor(
       (m) =>
         (m['type'] === 'app:install-done' || m['type'] === 'app:install-error') &&
         m['requestId'] === requestId,
       INSTALL_DEADLINE_MS,
       sessionId,
-    )
+    ))
     if (msg['type'] === 'app:install-error') {
       throw this.failed(sessionId, (msg['message'] as string) ?? 'Install failed')
     }
@@ -1607,13 +1666,13 @@ export class TapflowClient {
     }
     const requestId = randomUUID()
     this.send({ type: 'app:launch', sessionId, requestId, buildId, ...options })
-    const msg = await this.waitFor(
+    const msg = await this.answered(sessionId, this.waitFor(
       (m) =>
         (m['type'] === 'app:launch-done' || m['type'] === 'app:launch-error') &&
         m['requestId'] === requestId,
       LAUNCH_DEADLINE_MS,
       sessionId,
-    )
+    ))
     if (msg['type'] === 'app:launch-error') {
       const err = this.failed(sessionId, (msg['message'] as string) ?? 'Launch failed')
       throw msg['reason'] === 'agent-outdated' ? markEnvironmentFailure(err) : err

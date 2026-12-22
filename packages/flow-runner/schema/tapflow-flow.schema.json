@@ -42,7 +42,7 @@
         {
           "type": "string",
           "minLength": 1,
-          "description": "Bare selector: matched as exact identifier, then exact label, then partial label."
+          "description": "Bare selector: matched as exact identifier, then exact label, then partial label, then exact placeholder."
         },
         {
           "type": "object",
@@ -56,6 +56,53 @@
             "index": { "type": "integer", "minimum": 0, "description": "0-based: pick the Nth remaining match when role/label still resolve to several." },
             "exact": { "const": true, "description": "With label: match the whole label only, never a label that contains it. For a value a flow checks, such as a total." },
             "timeout": { "type": "number", "minimum": 0.0005, "maximum": 2147483.647, "description": "Seconds to wait for the element (default 10, max 2147483.647). Minimum 0.0005: smaller values round to 0ms and the parser rejects them." }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["text"],
+          "properties": {
+            "text": { "type": "string", "minLength": 1, "description": "The bare selector with room for a wait: id, then exact label, then partial label, then placeholder. It takes nothing but timeout; to narrow with role or index, or match a whole label, use label." },
+            "timeout": { "type": "number", "minimum": 0.0005, "maximum": 2147483.647, "description": "Seconds to wait for the element (default 10)." }
+          }
+        }
+      ]
+    },
+    "inElement": {
+      "description": "Where inside the element to touch, when its centre is not what takes the touch: { role } is the one element of that role inside its frame, found again on every run so it follows the layout; [x, y] is a fraction of its frame (0-1), which moves when the layout does.",
+      "oneOf": [
+        { "$ref": "#/definitions/point" },
+        { "type": "object", "additionalProperties": false, "required": ["role"], "properties": { "role": { "type": "string", "minLength": 1 } } }
+      ]
+    },
+    "selectorAt": {
+      "description": "A selector with \"at\": where inside the element it names to touch.",
+      "oneOf": [
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["at"],
+          "anyOf": [{ "required": ["id"] }, { "required": ["label"] }, { "required": ["role"] }],
+          "dependencies": { "exact": ["label"] },
+          "properties": {
+            "id": { "type": "string", "minLength": 1 },
+            "label": { "type": "string", "minLength": 1 },
+            "role": { "type": "string", "minLength": 1 },
+            "index": { "type": "integer", "minimum": 0 },
+            "exact": { "const": true },
+            "timeout": { "type": "number", "minimum": 0.0005, "maximum": 2147483.647 },
+            "at": { "$ref": "#/definitions/inElement" }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["text", "at"],
+          "properties": {
+            "text": { "type": "string", "minLength": 1 },
+            "timeout": { "type": "number", "minimum": 0.0005, "maximum": 2147483.647 },
+            "at": { "$ref": "#/definitions/inElement" }
           }
         }
       ]
@@ -118,8 +165,8 @@
               ]
             },
             "tapOn": {
-              "description": "Tap the element a selector names, or [x, y] to tap a point — the last resort, for a screen whose tree names nothing there.",
-              "oneOf": [{ "$ref": "#/definitions/selector" }, { "$ref": "#/definitions/point" }]
+              "description": "Tap the element a selector names (with \"at\" to tap inside it rather than at its centre), or [x, y] to tap a point — the last resort, for a screen whose tree names nothing there.",
+              "oneOf": [{ "$ref": "#/definitions/selector" }, { "$ref": "#/definitions/selectorAt" }, { "$ref": "#/definitions/point" }]
             },
             "inputText": {
               "description": "Type into the focused input; { text, replace: true } to replace what the field holds instead (on Android, 13 or later); or { secret: NAME } to type a value given to the run (tapflow flow run --secret NAME) that is never written in the flow.",
@@ -207,7 +254,7 @@
               "description": "Press a hardware button: home on both platforms; lock, power, volume_up, volume_down where the device has them; back, recent_apps on Android. A flow pressing a button the device lacks fails before it runs."
             },
             "longPressOn": {
-              "description": "Press and hold the element a selector names, or a point [x, y]. A bare selector or point holds for 1000ms; to change the time, put it under \"on\".",
+              "description": "Press and hold the element a selector names, or a point [x, y]. A bare selector or point holds for 1000ms; to change the time, or to hold inside the element with \"at\", put it under \"on\".",
               "oneOf": [
                 { "$ref": "#/definitions/selector" },
                 {
@@ -215,7 +262,17 @@
                   "additionalProperties": false,
                   "required": ["on"],
                   "properties": {
-                    "on": { "oneOf": [{ "$ref": "#/definitions/selector" }, { "$ref": "#/definitions/point" }] },
+                    "on": { "$ref": "#/definitions/selector" },
+                    "at": { "$ref": "#/definitions/inElement" },
+                    "durationMs": { "type": "number", "exclusiveMinimum": 0, "maximum": 60000, "default": 1000 }
+                  }
+                },
+                {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "required": ["on"],
+                  "properties": {
+                    "on": { "$ref": "#/definitions/point" },
                     "durationMs": { "type": "number", "exclusiveMinimum": 0, "maximum": 60000, "default": 1000 }
                   }
                 },

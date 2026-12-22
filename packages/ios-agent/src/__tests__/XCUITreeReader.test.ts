@@ -143,6 +143,25 @@ describe('XCUITreeReader', () => {
     reader.stop()
   })
 
+  // #1505: the runner's test session writes app accessibility off when it ends, so the agent is told of every end on a
+  // device that stays up, and of none on a device going down (it would write into a device shutting down).
+  it('tells of a runner let go on a device that stays up, and not of one stopped for a shutdown or the agent\'s stop', async () => {
+    const native = setup()
+    const reader = new XCUITreeReader(native, 30)
+    const ended: string[] = []
+    reader.onRunnerEnded = (udid) => ended.push(udid)
+    await reader.read('udid-A', 'com.app')
+    await vi.waitFor(() => expect(native.terminateRunner).toHaveBeenCalledWith('udid-A'), { timeout: 1000 })
+    expect(ended).toEqual(['udid-A'])
+    await reader.read('udid-A', 'com.app')
+    await reader.recycle('udid-A')
+    expect(ended).toEqual(['udid-A', 'udid-A'])
+    reader.stopIfDevice('udid-A')
+    await reader.read('udid-B', 'com.app')
+    reader.stop()
+    expect(ended).toEqual(['udid-A', 'udid-A'])
+  })
+
   // An attached runner made a busy SwiftUI app lag with no query running (Food Truck, iOS 26.5): one started for a
   // person's Capture dialog (a tree read, a reach) is let go once nothing has been asked of it for a while.
   describe('a runner nobody kept', () => {
@@ -274,6 +293,28 @@ describe('XCUITreeReader', () => {
     // #1196: the aspect of the window the frames were divided by goes out with them.
     expect(read.aspect).toBeGreaterThan(0)
     expect(await reader.read('udid-A', 'com.app')).toEqual(read.elements)
+  })
+
+  // A-2 of #1095's replay plan: the alert section's query chain names SpringBoard, which must not read as the wrong app.
+  it('reads a SpringBoard alert the runner appends as part of the screen', async () => {
+    const reader = new XCUITreeReader(setup())
+    const capture = readFileSync(join(import.meta.dirname, '..', '__fixtures__', 'xcode26.6-system-alert.txt'), 'utf-8')
+    fetchMock.mockImplementation(async (url: string) =>
+      url.includes('/tree') ? ({ ok: true, text: async () => capture } as Response) : healthy(url))
+    const elements = await reader.read('udid-A', 'com.apple.Maps')
+    expect(elements.map((e) => e.label)).toEqual(expect.arrayContaining(['한 번 허용', '앱을 사용하는 동안 허용', '허용 안 함']))
+  })
+
+  it('leaves the alert out over an app drawn in landscape, whose frames are unmeasured there', async () => {
+    const reader = new XCUITreeReader(setup())
+    const capture = readFileSync(join(import.meta.dirname, '..', '__fixtures__', 'xcode26.6-system-alert.txt'), 'utf-8')
+      .replace('TAPFLOW_INTERFACE_ORIENTATION 1', 'TAPFLOW_INTERFACE_ORIENTATION 3')
+    fetchMock.mockImplementation(async (url: string) =>
+      url.includes('/tree') ? ({ ok: true, text: async () => capture } as Response) : healthy(url))
+    const read = await reader.readWithTurn('udid-A', 'com.apple.Maps')
+    expect(read.interfaceTurn).toBe(270)
+    expect(read.elements.map((e) => e.label)).not.toContain('허용 안 함')
+    expect(read.elements.length).toBeGreaterThan(0)
   })
 
   it('rejects a body that is only the header, as it rejects garbage', async () => {

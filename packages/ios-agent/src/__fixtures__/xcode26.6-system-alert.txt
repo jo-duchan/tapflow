@@ -1,0 +1,213 @@
+TAPFLOW_INTERFACE_ORIENTATION 1
+Attributes: Application, 0x118214c80, pid: 55131, label: '지도'
+Element subtree:
+ →Application, 0x118214c80, pid: 55131, label: '지도'
+    Window (Main), 0x118214dc0, {{0.0, 0.0}, {402.0, 874.0}}, identifier: 'Maps.Application'
+      Other, 0x118214f00, {{0.0, 0.0}, {402.0, 874.0}}
+        Other, 0x118215040, {{0.0, 0.0}, {402.0, 874.0}}
+          Other, 0x118215180, {{-402.0, -874.0}, {1206.0, 2622.0}}
+          Other, 0x1182152c0, {{0.0, 0.0}, {402.0, 874.0}}
+            Other, 0x118215400, {{0.0, 0.0}, {402.0, 874.0}}
+              Other, 0x118215540, {{0.0, 0.0}, {402.0, 874.0}}
+                Map, 0x118215680, {{0.0, 0.0}, {402.0, 874.0}}
+                  Other, 0x1182157c0, {{179.9, 154.6}, {30.0, 30.0}}, identifier: 'VKPointFeature', label: '춘천'
+                  Other, 0x118215900, {{105.9, 167.8}, {30.0, 30.0}}, identifier: 'VKPointFeature', label: '양주'
+                  Other, 0x118215a40, {{302.8, 172.1}, {30.0, 30.0}}, identifier: 'VKPointFeature', label: '강릉'
+                  Other, 0x118215b80, {{83.2, 184.7}, {30.0, 30.0}}, identifier: 'VKPointFeature', label: '고양'
+                  Other, 0x118215cc0, {{98.4, 197.6}, {30.0, 30.0}}, identifier: 'VKPointFeature', label: '서울'
+                  Other, 0x118215e00, {{328.3, 202.7}, {30.0, 30.0}}, identifier: 'VKPointFeature', label: '동해'
+                  Other, 0x118215f40, {{69.5, 212.3}, {30.0, 30.0}}, identifier: 'VKPointFeature', label: '인천'
+                  Other, 0x118216080, {{114.5, 217.2}, {30.0, 30.0}}, identifier: 'VKPointFeature', label: '성남'
+                  Other, 0x1182161c0, {{200.0, 227.7}, {30.0, 30.0}}, identifier: 'VKPointFeature', label: '원주'
+                  Other, 0x118216300, {{147.7, 237.2}, {30.0, 30.0}}, identifier: 'VKPointFeature', label: '이천'
+                  Other, 0x118216440, {{104.1, 238.5}, {30.0, 30.0}}, identifier: 'VKPointFeature', label: '수원'
+                  Other, 0x118216580, {{109.4, 253.6}, {30.0, 30.0}}, identifier: 'VKPointFeature', label: '오산'
+                  Other, 0x1182166c0, {{113.2, 274.9}, {30.0, 30.0}}, identifier: 'VKPointFeature', label: '평택'
+                  Other, 0x118216800, {{200.6, 275.2}, {30.0, 30.0}}, identifier: 'VKPointFeature', label: '충주'
+                  Other, 0x118216940, {{113.3, 298.6}, {30.0, 30.0}}, identifier: 'VKPointFeature', label: '천안'
+                  Other, 0x118216a80, {{153.5, 322.9}, {30.0, 30.0}}, identifier: 'VKPointFeature', label: '청주'
+                  Other, 0x118216bc0, {{132.4, 343.4}, {30.0, 30.0}}, identifier: 'VKPointFeature', label: '세종시'
+                  Other, 0x118216d00, {{193.1, 346.5}, {30.0, 30.0}}, identifier: 'VKPointFeature', label: '대한민국'
+                  Other, 0x118216e40, {{142.6, 360.9}, {30.0, 30.0}}, identifier: 'VKPointFeature', label: '대전'
+                  Other, 0x118216f80, {{245.5, 391.6}, {30.0, 30.0}}, identifier: 'VKPointFeature', label: '구미'
+                  Other, 0x1182170c0, {{72.8, 411.8}, {30.0, 30.0}}, identifier: 'VKPointFeature', label: '군산'
+                  Other, 0x118217200, {{272.9, 422.1}, {30.0, 30.0}}, identifier: 'VKPointFeature', label: '대구'
+                  Other, 0x118217340, {{117.0, 430.8}, {30.0, 30.0}}, identifier: 'VKPointFeature', label: '전주'
+                  Other, 0x118217480, {{349.4, 468.6}, {30.0, 30.0}}, identifier: 'VKPointFeature', label: '울산'
+                Other, 0x1182175c0, {{0.0, 0.0}, {402.0, 874.0}}, identifier: 'AnnotationContainer'
+            Other, 0x118217700, {{0.0, 0.0}, {402.0, 62.0}}
+            Other, 0x118217840, {{0.0, 0.0}, {402.0, 874.0}}, identifier: 'ChromeOverlayController'
+              Other, 0x118217980, {{16.0, 78.0}, {370.0, 400.3}}, identifier: 'IOSChromeViewController<0x106210000>.IOSFloatingControlsViewController<0x106295200>'
+                Other, 0x118217ac0, {{338.0, 382.3}, {48.0, 96.0}}
+                  Other, 0x118217c00, {{338.0, 382.3}, {48.0, 96.0}}
+                    Other, 0x118217d40, {{338.0, 382.3}, {48.0, 96.0}}
+                      Other, 0x118217e80, {{338.0, 382.3}, {48.0, 96.0}}
+                        Other, 0x11817d900, {{338.0, 382.3}, {48.0, 96.0}}
+                          Other, 0x1181f4140, {{338.0, 382.3}, {48.0, 96.0}}
+                            Other, 0x1181f4500, {{338.0, 382.3}, {48.0, 96.0}}
+                              Button, 0x1181f48c0, {{338.0, 382.3}, {48.0, 48.0}}, identifier: 'SettingsButton.Explore', label: '지도 모드'
+                              Button, 0x1181f70c0, {{338.0, 430.3}, {48.0, 48.0}}, identifier: 'UserLocationButton', label: '추적', value: 끔
+                    Other, 0x1181f7200, {{338.0, 382.3}, {48.0, 96.0}}
+                      Other, 0x1181f7340, {{338.0, 382.3}, {48.0, 96.0}}
+                        Other, 0x1181f7840, {{338.0, 382.3}, {48.0, 96.0}}
+                          Other, 0x1181f7980, {{338.0, 382.3}, {48.0, 96.0}}
+                            Other, 0x1181f7480, {{338.0, 382.3}, {48.0, 96.0}}
+                          Other, 0x1181f75c0, {{338.0, 382.3}, {48.0, 96.0}}
+            Other, 0x1181f7700, {{0.0, 0.0}, {402.0, 874.0}}, identifier: 'IOSChromeViewController<0x106210000>.ControlContainerViewController<0x1063bce00>'
+              Other, 0x1181f4a00, {{0.0, 62.0}, {402.0, 426.3}}, identifier: 'ControlContainerViewController.OverlayView'
+            Other, 0x1181f4b40, {{0.0, 62.0}, {338.0, 778.0}}, identifier: 'ChromeViewController.Viewport'
+      Other, 0x1181f4dc0, {{0.0, 0.0}, {402.0, 874.0}}
+        Other, 0x1181f5f40, {{-402.0, -874.0}, {1206.0, 2622.0}}
+        Other, 0x1181f6e40, {{8.0, 488.3}, {386.0, 377.7}}
+          Button, 0x1181f6f80, {{154.9, 483.5}, {92.2, 24.0}}, identifier: 'Card grabber', label: '카드 제어기', value: 절반 화면
+          Other, 0x1181f6bc0, {{8.0, 488.3}, {386.0, 377.7}}
+            Other, 0x1181f6d00, {{8.0, 488.3}, {386.0, 377.7}}
+              Other, 0x1181f6940, {{8.0, 488.3}, {386.0, 377.7}}
+                Other, 0x1181f6a80, {{8.0, 488.3}, {386.0, 73.0}}
+                  Other, 0x1181f66c0, {{8.0, 488.3}, {386.0, 73.0}}, identifier: 'MapsSearchBar'
+                    Image, 0x1181f6800, {{8.0, 488.3}, {386.0, 73.0}}
+                    Other, 0x1181f6080, {{8.0, 488.3}, {386.0, 73.0}}
+                      SearchField, 0x1181f61c0, {{23.4, 503.7}, {305.3, 42.2}}, identifier: 'MapsSearchTextField', label: 'Apple 지도', placeholderValue: 'Apple 지도'
+                        Button, 0x1181f6580, {{296.7, 514.2}, {16.6, 21.1}}, identifier: 'Dictate', label: '받아쓰기'
+                        Image, 0x1181f6440, {{34.9, 515.2}, {19.8, 18.6}}, identifier: 'magnifyingglass', label: '검색'
+                        Button, 0x1181f6300, {{296.7, 514.2}, {16.6, 21.1}}, identifier: 'Dictate', label: '받아쓰기'
+                  Button, 0x1181f4f00, {{336.4, 503.7}, {42.2, 42.2}}, identifier: 'userProfileButton', label: '프로필'
+                Other, 0x1181f5cc0, {{8.0, 488.3}, {386.0, 377.7}}
+                  Other, 0x1181f5e00, {{8.0, 488.3}, {386.0, 377.7}}, identifier: 'HomeView'
+                    CollectionView, 0x1181f5a40, {{8.0, 488.3}, {386.0, 377.7}}, label: '위치'
+                      Other, 0x1181f5b80, {{8.0, 488.3}, {386.0, 377.7}}
+                        Other, 0x1181f57c0, {{8.0, 488.3}, {386.0, 119.8}}
+                      Other, 0x1181f5900, {{8.0, 488.3}, {386.0, 377.7}}
+                      Cell, 0x1181f5540, {{27.2, 561.3}, {347.6, 42.2}}
+                        Other, 0x1181f5680, {{27.2, 561.3}, {347.6, 42.2}}
+                        Other, 0x1181f5400, {{27.2, 561.3}, {347.6, 42.2}}
+                          Other, 0x1181f5040, {{27.2, 561.3}, {347.6, 42.2}}
+                            Button, 0x1181f52c0, {{27.2, 570.9}, {50.6, 23.0}}, identifier: 'SectionHeader', label: '장소'
+                      Cell, 0x1181f5180, {{8.0, 603.5}, {386.0, 121.0}}, identifier: 'PinnedItemSection'
+                        Other, 0x1181f4c80, {{8.0, 603.5}, {386.0, 121.0}}
+                          Other, 0x1181f4780, {{8.0, 603.5}, {386.0, 121.0}}
+                            ScrollView, 0x1181f4640, {{8.0, 603.5}, {386.0, 121.0}}
+                              Other, 0x1181f43c0, {{8.0, 603.5}, {386.0, 121.0}}
+                                ScrollView, 0x1181f4280, {{8.0, 603.5}, {386.0, 121.0}}
+                                  Other, 0x1181f4000, {{23.4, 603.5}, {265.0, 121.0}}
+                                    Other, 0x118109180, {{23.4, 603.5}, {264.7, 120.8}}
+                                      Button, 0x118109400, {{23.4, 603.5}, {83.2, 120.8}}, identifier: 'PinnedTile', label: '집, 추가'
+                                        Image, 0x118109540, {{23.4, 603.5}, {83.2, 83.2}}, identifier: 'IconImage'
+                                        StaticText, 0x118109680, {{59.5, 694.3}, {10.9, 15.0}}, identifier: 'TitleLabel', label: '집'
+                                        StaticText, 0x1181097c0, {{54.1, 709.3}, {21.8, 15.0}}, identifier: 'SubtitleLabel', label: '추가'
+                                      Button, 0x118109a40, {{114.3, 603.5}, {82.9, 120.8}}, identifier: 'PinnedTile', label: '직장, 추가'
+                                        Image, 0x118109b80, {{114.3, 603.5}, {82.9, 83.2}}, identifier: 'IconImage'
+                                        StaticText, 0x11810b200, {{144.8, 694.3}, {21.8, 15.0}}, identifier: 'TitleLabel', label: '직장'
+                                        StaticText, 0x11810aa80, {{144.8, 709.3}, {21.8, 15.0}}, identifier: 'SubtitleLabel', label: '추가'
+                                      Button, 0x11810abc0, {{204.8, 603.5}, {83.2, 105.8}}, identifier: 'PinnedTile', label: '추가'
+                                        Image, 0x11810ae40, {{204.8, 603.5}, {83.2, 83.2}}, identifier: 'IconImage'
+                                        StaticText, 0x11810af80, {{235.6, 694.3}, {21.8, 15.0}}, identifier: 'TitleLabel', label: '추가'
+                            Other, 0x11810b0c0, {{0.0, 0.0}, {0.0, 0.0}}, identifier: 'GridPaginationButtons'
+                      Other, 0x11810ad00, {{8.0, 724.5}, {386.0, 293.5}}
+                      Cell, 0x11810a440, {{27.2, 724.5}, {347.6, 61.5}}
+                        Other, 0x11810a800, {{27.2, 724.5}, {347.6, 61.5}}
+                        Other, 0x11810a940, {{27.2, 724.5}, {347.6, 61.5}}
+                          Other, 0x11810a580, {{27.2, 724.5}, {347.6, 61.5}}
+                            Button, 0x11810a6c0, {{27.2, 753.3}, {137.9, 23.0}}, identifier: 'SectionHeader', label: '사용자의 가이드'
+                      Cell, 0x118109cc0, {{8.0, 786.0}, {386.0, 232.0}}, identifier: 'UserGuidesSection'
+                        Other, 0x118109e00, {{8.0, 786.0}, {386.0, 232.0}}
+                          Other, 0x11810a300, {{8.0, 786.0}, {386.0, 232.0}}
+                            ScrollView, 0x11810a080, {{8.0, 786.0}, {386.0, 232.0}}
+                              Other, 0x11810a1c0, {{8.0, 786.0}, {386.0, 231.7}}
+                                ScrollView, 0x118109f40, {{8.0, 786.0}, {386.0, 231.7}}
+                                  Other, 0x11810b480, {{23.4, 786.0}, {173.8, 231.7}}
+                                    Other, 0x11810b5c0, {{23.4, 786.0}, {173.8, 231.7}}
+                                      Other, 0x11810b700, {{23.4, 786.0}, {173.8, 231.7}}, identifier: 'GuideTile.User'
+                                        Other, 0x11810b840, {{23.4, 786.0}, {173.8, 112.0}}
+                                        Button, 0x11810be80, {{158.8, 797.5}, {26.9, 26.9}}, identifier: 'MoreButton', label: '더 보기'
+                                          Button, 0x11810bd40, {{0.0, 0.0}, {0.0, 0.0}}
+                                            Image, 0x11810bc00, {{158.8, 797.5}, {26.9, 26.9}}, identifier: 'ellipsis', label: '더 보기'
+                                        Button, 0x11810bac0, {{23.4, 905.7}, {173.8, 112.0}}, identifier: 'TitleLabel-SubtitleLabel', label: '즐겨찾기, 0개의 장소'
+                                          StaticText, 0x11810b980, {{38.7, 965.5}, {56.7, 19.5}}, identifier: 'TitleLabel', label: '즐겨찾기'
+                                          StaticText, 0x118108c80, {{38.7, 987.0}, {62.7, 17.3}}, identifier: 'SubtitleLabel', label: '0개의 장소'
+                            Other, 0x118108a00, {{0.0, 0.0}, {0.0, 0.0}}, identifier: 'GridPaginationButtons'
+                      Other, 0x118108b40, {{362.3, 561.3}, {28.8, 252.0}}, label: '수직 스크롤 막대, 3페이지', value: 0%
+                        Other, 0x118108dc0, {{388.2, 856.4}, {2.9, 6.7}}
+                      Other, 0x118108f00, {{60.7, 834.3}, {280.6, 28.8}}, label: '수평 스크롤 막대, 1페이지', value: 0%
+                        Other, 0x11810b340, {{384.4, 860.2}, {6.7, 2.9}}
+                      Other, 0x118109900, {{362.3, 561.3}, {28.8, 252.0}}, label: '수직 스크롤 막대, 3페이지', value: 0%
+                        Other, 0x1181092c0, {{388.2, 856.4}, {2.9, 6.7}}
+                      Other, 0x118109040, {{60.7, 834.3}, {280.6, 28.8}}, label: '수평 스크롤 막대, 1페이지', value: 0%
+                        Other, 0x118110000, {{384.4, 860.2}, {6.7, 2.9}}
+          Other, 0x118110140, {{8.0, 488.3}, {386.0, 377.7}}
+            Other, 0x118110280, {{8.0, 488.3}, {386.0, 377.7}}
+              Other, 0x1181103c0, {{8.0, 488.3}, {386.0, 377.7}}
+                Other, 0x118110500, {{8.0, 488.3}, {386.0, 377.7}}
+                  Other, 0x118110640, {{8.0, 488.3}, {386.0, 377.7}}
+                    Other, 0x118110780, {{8.0, 488.3}, {386.0, 377.7}}
+                Other, 0x1181108c0, {{8.0, 488.3}, {386.0, 377.7}}
+                  Other, 0x118110a00, {{8.0, 488.3}, {386.0, 377.7}}
+Path to element:
+ →Application, 0x118214c80, pid: 55131, label: '지도'
+Query chain:
+ →Find: Application 'com.apple.Maps'
+  Output: {
+    Application, 0x118110b40, pid: 55131, label: '지도'
+  }
+
+TAPFLOW_SYSTEM_ALERT
+Attributes: Alert, 0x1181e5f40, {{41.0, 278.0}, {320.0, 346.0}}, label: '‘지도’ 앱이 사용자의 위치를 사용하도록 허용하겠습니까?'
+Element subtree:
+ →Alert, 0x1181e5f40, {{41.0, 278.0}, {320.0, 346.0}}, label: '‘지도’ 앱이 사용자의 위치를 사용하도록 허용하겠습니까?'
+    Other, 0x1181e6080, {{41.0, 278.0}, {320.0, 346.0}}
+      Other, 0x1181e61c0, {{41.0, 278.0}, {320.0, 346.0}}
+        Other, 0x1181e6300, {{41.0, 278.0}, {320.0, 346.0}}
+        Other, 0x1181e6440, {{41.0, 278.0}, {320.0, 346.0}}
+          ScrollView, 0x1181e6580, {{41.0, 278.0}, {320.0, 154.0}}
+            Other, 0x1181e66c0, {{41.0, 278.0}, {320.0, 154.0}}
+              StaticText, 0x1181e6800, {{71.0, 300.0}, {260.0, 42.3}}, label: '‘지도’ 앱이 사용자의 위치를 사용하도록 허용하겠습니까?'
+              StaticText, 0x1181e6940, {{71.0, 349.7}, {260.0, 78.0}}, label: '사용자의 위치는 지도에서 위치를 표시하고, 경로를 가져오며, 이동 시간을 예측하고, 검색 결과를 향상하고, 가능한 경우 지도에서 관련 광고를 표시하는 데 사용됩니다.'
+            Other, 0x1181e6a80, {{41.0, 430.0}, {320.0, 2.0}}
+            Other, 0x1181e6bc0, {{328.0, 278.0}, {30.0, 154.0}}, label: '수직 스크롤 막대, 2페이지', value: 0%
+              Other, 0x1181e6d00, {{355.0, 239.0}, {3.0, 36.0}}
+            Other, 0x1181e6e40, {{41.0, 399.0}, {320.0, 30.0}}, label: '수평 스크롤 막대, 1페이지', value: 0%
+              Other, 0x1181e6f80, {{2.0, 426.0}, {36.0, 3.0}}
+            Other, 0x1181e70c0, {{328.0, 278.0}, {30.0, 154.0}}, label: '수직 스크롤 막대, 2페이지', value: 0%
+              Other, 0x1181e7200, {{355.0, 239.0}, {3.0, 36.0}}
+            Other, 0x1181e7340, {{41.0, 399.0}, {320.0, 30.0}}, label: '수평 스크롤 막대, 1페이지', value: 0%
+              Other, 0x1181e7480, {{2.0, 426.0}, {36.0, 3.0}}
+          ScrollView, 0x1181e75c0, {{41.0, 432.0}, {320.0, 192.0}}
+            Other, 0x1181e7700, {{41.0, 432.0}, {320.0, 192.0}}
+              Other, 0x1181e7840, {{57.0, 448.0}, {288.0, 160.0}}
+                Button, 0x1181e7980, {{57.0, 448.0}, {288.0, 48.0}}, label: '한 번 허용'
+                Button, 0x1181e7ac0, {{57.0, 504.0}, {288.0, 48.0}}, label: '앱을 사용하는 동안 허용'
+                Button, 0x1181e7c00, {{57.0, 560.0}, {288.0, 48.0}}, label: '허용 안 함'
+            Other, 0x1181e7d40, {{328.0, 432.0}, {30.0, 192.0}}, label: '수직 스크롤 막대, 1페이지', value: 0%
+              Other, 0x1181e7e80, {{355.0, 522.0}, {3.0, 7.0}}
+            Other, 0x1181ec000, {{41.0, 591.0}, {320.0, 30.0}}, label: '수평 스크롤 막대, 1페이지', value: 0%
+              Other, 0x1181ec140, {{131.0, 618.0}, {7.0, 3.0}}
+            Other, 0x1181ec280, {{328.0, 432.0}, {30.0, 192.0}}, label: '수직 스크롤 막대, 1페이지', value: 0%
+              Other, 0x1181ec3c0, {{355.0, 522.0}, {3.0, 7.0}}
+            Other, 0x1181ec500, {{41.0, 591.0}, {320.0, 30.0}}, label: '수평 스크롤 막대, 1페이지', value: 0%
+              Other, 0x1181ec640, {{131.0, 618.0}, {7.0, 3.0}}
+    Other, 0x1181ec780, {{41.0, 278.0}, {320.0, 346.0}}
+      Other, 0x1181ec8c0, {{41.0, 278.0}, {320.0, 346.0}}
+        Other, 0x1181eca00, {{41.0, 278.0}, {320.0, 346.0}}
+          Other, 0x1181ecb40, {{41.0, 278.0}, {320.0, 346.0}}
+            Other, 0x1181ecc80, {{41.0, 278.0}, {320.0, 346.0}}
+              Other, 0x1181ecdc0, {{41.0, 278.0}, {402.0, 874.0}}
+          Other, 0x1181ecf00, {{41.0, 278.0}, {320.0, 346.0}}
+            Other, 0x1181ed040, {{41.0, 278.0}, {402.0, 874.0}}
+Path to element:
+ →Application, 0x118154140, pid: 54763, label: ' '
+  ↳Window (Main), 0x1181e57c0, {{0.0, 0.0}, {402.0, 874.0}}
+   ↳Other, 0x1181e5b80, {{0.0, 0.0}, {402.0, 874.0}}
+    ↳Alert, 0x1181e5f40, {{41.0, 278.0}, {320.0, 346.0}}, label: '‘지도’ 앱이 사용자의 위치를 사용하도록 허용하겠습니까?'
+Query chain:
+ →Find: Application 'com.apple.springboard'
+  Output: {
+    Application, 0x11829ed00, pid: 54763, label: ' '
+  }
+  ↪︎Find: Descendants matching type Alert
+    Output: {
+      Alert, 0x11829bac0, {{41.0, 278.0}, {320.0, 346.0}}, label: '‘지도’ 앱이 사용자의 위치를 사용하도록 허용하겠습니까?'
+    }
+    ↪︎Find: First Match
+      Output: {
+        Alert, 0x11827aa80, {{41.0, 278.0}, {320.0, 346.0}}, label: '‘지도’ 앱이 사용자의 위치를 사용하도록 허용하겠습니까?'
+      }

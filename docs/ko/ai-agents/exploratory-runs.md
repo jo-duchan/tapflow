@@ -1,7 +1,6 @@
 ---
 title: CI에서 탐색적 실행
 description: "아직 플로우가 없는 시나리오를 CI에서 확인합니다. AI 에이전트가 매번 모델로 화면을 판정하므로 결과가 실행마다 달라질 수 있고 모델 API를 호출합니다."
-status: experimental
 ---
 
 # CI에서 탐색적 실행

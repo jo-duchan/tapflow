@@ -16,7 +16,9 @@ function setup(device: boolean | null) {
     readAppAccessibility: vi.fn(async () => state.value),
     writeAppAccessibility: vi.fn(async (_u: string, v: boolean | null) => { state.value = v }),
   }
-  return { ax: new AppAccessibility(host, join(root, 'markers')), host, state }
+  const slept: number[] = []
+  const sleep = vi.fn(async (ms: number) => { slept.push(ms) })
+  return { ax: new AppAccessibility(host, join(root, 'markers'), sleep), host, state, slept }
 }
 
 describe('AppAccessibility', () => {
@@ -137,5 +139,122 @@ describe('AppAccessibility', () => {
   it('lists nothing before any marker was written', () => {
     const { ax } = setup(false)
     expect(ax.markedDevices()).toEqual([])
+  })
+
+  // #1505: the XCUITest test session writes it off whenever a runner ends, whatever it was (measured, iOS 26.5).
+  describe('kept on through a tree runner', () => {
+    it('puts it back after a runner ends, waiting past the session\'s own write and checking again', async () => {
+      const { ax, state, slept } = setup(false)
+      await ax.boot('UDID-1', true)
+      state.value = false
+      const after = ax.afterRunner('UDID-1')
+      await after
+      expect(state.value).toBe(true)
+      expect(slept).toEqual([1000, 1000])
+      // A second off landing between the two checks is caught by the second.
+      let reads = 0
+      const { ax: ax2, host: host2, state: state2 } = setup(false)
+      await ax2.boot('UDID-1', true)
+      host2.readAppAccessibility.mockImplementation(async () => { reads++; if (reads === 2) state2.value = false; return state2.value })
+      state2.value = false
+      await ax2.afterRunner('UDID-1')
+      expect(state2.value).toBe(true)
+    })
+
+    it('does nothing for a device tapflow does not want it on for', async () => {
+      const { ax, host, slept } = setup(false)
+      await ax.afterRunner('UDID-1')
+      await ax.ensure('UDID-1')
+      expect(host.readAppAccessibility).not.toHaveBeenCalled()
+      expect(slept).toEqual([])
+      await ax.boot('UDID-1', true)
+      await ax.boot('UDID-1', false)
+      host.readAppAccessibility.mockClear()
+      await ax.afterRunner('UDID-1')
+      expect(host.readAppAccessibility).not.toHaveBeenCalled()
+    })
+
+    it('turns it on before a launch when a runner left it off, and writes nothing when it is on', async () => {
+      const { ax, host, state } = setup(false)
+      await ax.boot('UDID-1', true)
+      host.writeAppAccessibility.mockClear()
+      await ax.ensure('UDID-1')
+      expect(host.writeAppAccessibility).not.toHaveBeenCalled()
+      state.value = false
+      await ax.ensure('UDID-1')
+      expect(state.value).toBe(true)
+    })
+
+    it('makes a launch wait for the put-back in flight', async () => {
+      const { host, state } = setup(false)
+      let wake!: () => void
+      const sleep = vi.fn(() => new Promise<void>((r) => { wake = r }))
+      const held = new AppAccessibility(host, join(root, 'markers'), sleep)
+      await held.boot('UDID-1', true)
+      state.value = false
+      void held.afterRunner('UDID-1')
+      let launched = false
+      const launch = held.ensure('UDID-1').then(() => { launched = true })
+      await new Promise((r) => setTimeout(r, 10))
+      expect(launched).toBe(false)
+      wake(); await new Promise((r) => setTimeout(r, 0)); wake()
+      await launch
+      expect(state.value).toBe(true)
+    })
+
+    it('keeps it on while any reason wants it: an MCP holder disarming leaves the boot\'s', async () => {
+      const { ax, state } = setup(false)
+      await ax.boot('UDID-1', true)
+      await ax.want('UDID-1', 'observe', true)
+      await ax.want('UDID-1', 'observe', false)
+      expect(state.value).toBe(true)
+      await ax.boot('UDID-1', false)
+      expect(state.value).toBe(false)
+      // An arm alone, disarmed, puts it back.
+      await ax.want('UDID-1', 'observe', true)
+      expect(state.value).toBe(true)
+      await ax.want('UDID-1', 'observe', false)
+      expect(state.value).toBe(false)
+    })
+
+    it('lets a boot decide afresh: an arm from before it does not hold it on', async () => {
+      const { ax, state } = setup(false)
+      await ax.want('UDID-1', 'observe', true)
+      await ax.boot('UDID-1', false)
+      expect(state.value).toBe(false)
+    })
+
+    // Pre-PR review: an agent reconnecting restores and removes the marker; an on written after that unmarked could never
+    // be put back.
+    it('marks the device again when it turns it back on with no marker left', async () => {
+      const { ax, state } = setup(false)
+      await ax.boot('UDID-1', true)
+      await ax.restore('UDID-1')
+      expect(ax.markedDevices()).toEqual([])
+      await ax.ensure('UDID-1')
+      expect(state.value).toBe(true)
+      expect(ax.markedDevices()).toEqual(['UDID-1'])
+      await ax.boot('UDID-1', false)
+      expect(state.value).toBe(false)
+    })
+
+    it('stops waiting after a runner once nothing wants it any more', async () => {
+      const { ax, slept } = setup(false)
+      await ax.boot('UDID-1', true)
+      const after = ax.afterRunner('UDID-1')
+      ax.forget('UDID-1')
+      await after
+      expect(slept).toEqual([])
+    })
+
+    it('wants nothing of a device going down', async () => {
+      const { ax, host } = setup(false)
+      await ax.boot('UDID-1', true)
+      ax.forget('UDID-1')
+      host.readAppAccessibility.mockClear()
+      await ax.afterRunner('UDID-1')
+      await ax.ensure('UDID-1')
+      expect(host.readAppAccessibility).not.toHaveBeenCalled()
+    })
   })
 })

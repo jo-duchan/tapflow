@@ -1,7 +1,6 @@
 ---
 title: 플로우 실행 기록 (Flow Runs)
 description: "대시보드 Flow Runs 페이지에서 tapflow flow run의 실행 기록을 봅니다. CI 실행과 로컬 실행을 나눠 보고, 플로우별 결과와 실패하거나 끝난 화면, 플로우 전체의 영상을 확인하고, 진행 중인 실행의 기기를 지켜볼 수 있습니다."
-status: experimental
 ---
 
 # 플로우 실행 기록 (Flow Runs)

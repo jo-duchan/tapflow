@@ -1163,8 +1163,6 @@ Errors are plain text. `400` for an invalid file name. `404` when the recording 
 
 ## Runs {#runs}
 
-<Badge type="warning" text="Experimental" />
-
 When `tapflow flow run` has an API-type token whose owner is not a Viewer, it writes a record of each run ([Recording runs](/automation/runs#recording)). The dashboard's [Flow Runs](/automation/runs) page reads these records, and the read endpoints below let you build your own CI dashboard on them.
 
 Only the user who created a run can write to it. A run created with a PAT takes writes from that PAT only. A run created with the cookie takes writes from that user's cookie or any of that user's PATs with `builds:write`. The write endpoints return these errors:
@@ -1406,8 +1404,6 @@ Return the flow's screenshot.
 A flow with no screenshot gets `404`.
 
 ## Flow run videos {#run-videos}
-
-<Badge type="warning" text="Experimental" />
 
 Each flow's video, uploaded by the runner as the flow runs. The runner opens a video (`open`), sends numbered chunks (`chunks`) and ends it (`end`). The dashboard reads the chunk list (`index`) and fetches the file, which also answers byte ranges.
 
