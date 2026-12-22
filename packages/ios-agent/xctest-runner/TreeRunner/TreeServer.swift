@@ -9,7 +9,8 @@ import XCTest
 // Routes:
 //   GET /health                     → the token the host passed, or "ok" without one (readiness probe)
 //   GET /tree?bundleId=<id>         → `TAPFLOW_INTERFACE_ORIENTATION <UIInterfaceOrientation or 0>`, then the app's
-//                                     XCUIApplication.debugDescription (text)
+//                                     XCUIApplication.debugDescription (text), then — while SpringBoard shows an
+//                                     alert over it — a `TAPFLOW_SYSTEM_ALERT` line and that alert's debugDescription
 //   GET /field?bundleId=<id>        → the keyboard-focused text field as JSON, or `{"reason": …}` (Flow Capture, #1135),
 //                                     with the soft keyboard beside it
 //   GET /keyboard?bundleId=<id>     → the soft keyboard as JSON: `{"shown", "rect"?, "orientation"}` (#1135)
@@ -110,7 +111,9 @@ final class TreeServer {
             let before = up ? Self.interfaceOrientation(app) : 0
             let tree = app.debugDescription
             let orientation = up && tree.contains("Element subtree:") && before == Self.interfaceOrientation(app) ? before : 0
-            return ("200 OK", "TAPFLOW_INTERFACE_ORIENTATION \(orientation)\n" + tree)
+            let alert = up ? Self.systemAlert() : nil
+            return ("200 OK", "TAPFLOW_INTERFACE_ORIENTATION \(orientation)\n" + tree
+                + (alert.map { "\n\(Self.systemAlertMarker)\n" + $0.debugDescription } ?? ""))
         }
         if path.hasPrefix("/field") {
             guard let bundleId = query(path, "bundleId"), !bundleId.isEmpty else {
@@ -134,7 +137,11 @@ final class TreeServer {
             guard app.state == .runningForeground else {
                 return ("200 OK", json(["results": targets.map { _ in ["state": "unknown", "reason": "the app is not in front"] }]))
             }
-            return ("200 OK", json(["results": targets.map { Self.reach(app, $0) }]))
+            let window = app.windows.firstMatch.frame
+            guard let alert = Self.systemAlert() else {
+                return ("200 OK", json(["results": targets.map { Self.reach(app, window: window, $0) }]))
+            }
+            return ("200 OK", json(["results": targets.map { Self.reach(app, alert: alert, window: window, $0) }]))
         }
         return ("404 Not Found", "unknown route")
     }
@@ -142,30 +149,37 @@ final class TreeServer {
     /**
      * Where a touch meant for `target` lands (#1125), judged by XCTest, not by the frame's centre, which a tab bar or a
      * scrim can cover: measured, a SwiftUI row under the tab bar is hittable at (0.10, 0.885) while its centre is the
-     * Hard tab's button. The element is found again by identifier, else label, and the candidate whose frame — clipped
-     * to the window and normalized as the tree's are (`xcuiTree.ts`) — is nearest the one the client read.
+     * Hard tab's button. The element is found again by identifier, else label, narrowed to the type it was read as,
+     * and the candidate whose frame — clipped to the window and normalized as the tree's are (`xcuiTree.ts`) — is
+     * nearest the one the client read.
      *
      * The point is `hitPointCoordinate.screenPoint` over the portrait screen: measured on a landscape app, that point is
      * in the portrait screen's space, not the window's, which is the space a touch is sent in — so a client never turns
      * it. `hitPointCoordinate` is private (WebDriverAgent reads it too); without it the answer is `unknown`, never the
      * centre, which is the false pass this exists to end.
      */
-    private static func reach(_ app: XCUIApplication, _ target: [String: Any]) -> [String: Any] {
-        let window = app.windows.firstMatch.frame
+    private static func reach(_ app: XCUIElement, window: CGRect, _ target: [String: Any]) -> [String: Any] {
         guard window.width > 0, window.height > 0 else { return ["state": "unknown", "reason": "no window"] }
         let f = target["frame"] as? [String: Double] ?? [:]
         let want = CGRect(x: f["x"] ?? 0, y: f["y"] ?? 0, width: f["width"] ?? 0, height: f["height"] ?? 0)
-        let all = app.descendants(matching: .any)
-        let query: XCUIElementQuery
-        if let id = target["identifier"] as? String, !id.isEmpty {
-            query = all.matching(identifier: id)
-        } else {
-            query = all.matching(NSPredicate(format: "label == %@", target["label"] as? String ?? ""))
+        let find = { (all: XCUIElementQuery) -> XCUIElementQuery in
+            if let id = target["identifier"] as? String, !id.isEmpty { return all.matching(identifier: id) }
+            return all.matching(NSPredicate(format: "label == %@", target["label"] as? String ?? ""))
         }
-        let count = query.count
-        var best: (element: XCUIElement, frame: CGRect, distance: Double)?
-        var runnerUp = Double.infinity
-        var onScreen = 0
+        // A web link is two elements with one label and one frame, a Link and its StaticText (#1420): found by label
+        // alone they tie at distance 0 and the answer is always `missing`. The type the client read separates them.
+        // Only for a name in the table, and back to every type when that finds nothing, so a type XCTest reports under
+        // another name than the tree's debugDescription answers as it did before.
+        // `count` resolves the query each time it is read, so the typed one is counted once and kept.
+        var query = find(app.descendants(matching: .any))
+        var count = -1
+        if let raw = target["rawRole"] as? String, let type = Self.elementTypes[raw] {
+            let typed = find(app.descendants(matching: type))
+            let n = typed.count
+            if n > 0 { query = typed; count = n }
+        }
+        if count < 0 { count = query.count }
+        var candidates: [(element: XCUIElement, frame: CGRect, distance: Double)] = []
         // A long list can repeat one label past the cap, so a match beyond it may be the one on screen: then nothing
         // below may say it is not there, only that it cannot judge.
         let inspected = min(count, 24)
@@ -173,21 +187,27 @@ final class TreeServer {
         for i in 0..<inspected {
             let element = query.element(boundBy: i)
             guard let frame = clipped(element.frame, to: window) else { continue }
-            onScreen += 1
             // Double, not CGFloat: Xcode 26.6 refused a CGFloat for the tuple's Double below and the runner failed to build.
             let d = Double(abs(frame.minX - want.minX) + abs(frame.minY - want.minY) + abs(frame.width - want.width) + abs(frame.height - want.height))
-            if let b = best, d >= b.distance { runnerUp = min(runnerUp, d); continue }
-            if let b = best { runnerUp = b.distance }
-            best = (element, frame, d)
+            candidates.append((element, frame, d))
         }
+        let onScreen = candidates.count
         if count > 0 && onScreen == 0 {
             return truncated ? ["state": "unknown", "reason": "too many matches to judge"] : ["state": "offscreen"]
         }
+        let nearest = candidates.sorted { $0.distance < $1.distance }
         // Not the element the client read: gone, moved past rounding, or two equally near. Read again, never guess.
-        guard let found = best, found.distance < 0.02, runnerUp - found.distance > 0.002 else {
+        // Except one element the app lists twice (#1499): React Native gives each text a child with the same type,
+        // label and frame, and the two tied here on every read, so every tap on the text failed. A touch on either lands
+        // in the same place, so that tie is one answer, not a guess; one hittable copy answers for both.
+        guard let first = nearest.first, first.distance < 0.02 else {
             return truncated ? ["state": "unknown", "reason": "too many matches to judge"] : ["state": "missing", "candidates": onScreen]
         }
-        guard found.element.isHittable else { return ["state": "occluded"] }
+        let tied = nearest.filter { $0.distance - first.distance <= 0.002 }
+        guard tied.allSatisfy({ Self.sameFrame($0.frame, first.frame) }) else {
+            return truncated ? ["state": "unknown", "reason": "too many matches to judge"] : ["state": "missing", "candidates": onScreen]
+        }
+        guard let found = tied.first(where: { $0.element.isHittable }) else { return ["state": "occluded"] }
         guard found.element.responds(to: NSSelectorFromString("hitPointCoordinate")),
               let hit = found.element.value(forKey: "hitPointCoordinate") as? XCUICoordinate else {
             return ["state": "unknown", "reason": "this Xcode gives no hit point"]
@@ -203,6 +223,42 @@ final class TreeServer {
         ]
     }
 
+    /// The line `/tree` puts before a SpringBoard alert's debugDescription (`xcuiTree.ts` splits on it).
+    private static let systemAlertMarker = "TAPFLOW_SYSTEM_ALERT"
+
+    /**
+     * The alert SpringBoard shows over the app — a permission prompt, a sign-in, a call — or nil. It belongs to
+     * SpringBoard, so the app's own tree never holds it, and a tap meant for an app element under it lands on it
+     * (measured on iOS 26.5: Maps' location prompt over its sheet, whose text read `reachable` through it).
+     */
+    private static let springboard = XCUIApplication(bundleIdentifier: "com.apple.springboard")
+    private static func systemAlert() -> XCUIElement? {
+        let alert = springboard.alerts.firstMatch
+        return alert.exists ? alert : nil
+    }
+
+    /// `reach` while a SpringBoard alert is up: an element of the alert is answered from it, whatever the answer
+    /// (still animating in is `occluded` or `unknown`, not the app's `missing`); an app element the app would call
+    /// reachable is `occluded` by the alert, anywhere on the screen. The alert is modal: its window covers the whole
+    /// screen with a dimming layer (a node the size of the screen in its tree), so a touch outside its box reaches
+    /// nothing in the app either.
+    private static func reach(_ app: XCUIApplication, alert: XCUIElement, window: CGRect, _ target: [String: Any]) -> [String: Any] {
+        // Missing from the alert, even with a namesake there (an app's "OK" beside the alert's), is looked for in the app.
+        // Not handled: an app element with the alert element's label, type, identifier and frame is answered as the
+        // alert's, since a target carries no origin; telling them apart needs one carried from the tree read.
+        let own = reach(alert, window: window, target)
+        if own["state"] as? String != "missing" { return own }
+        let result = reach(app, window: window, target)
+        guard result["state"] as? String == "reachable" else { return result }
+        return ["state": "occluded", "by": alert.label]
+    }
+
+    /// Two normalized frames the same to the tree's precision (`xcuiTree.ts` rounds to four places).
+    private static func sameFrame(_ a: CGRect, _ b: CGRect) -> Bool {
+        abs(a.minX - b.minX) < 0.0001 && abs(a.minY - b.minY) < 0.0001
+            && abs(a.width - b.width) < 0.0001 && abs(a.height - b.height) < 0.0001
+    }
+
     /// `frame` clipped to `window` and normalized by it, as `xcuiTree.ts` does; nil when no part is on screen.
     private static func clipped(_ frame: CGRect, to window: CGRect) -> CGRect? {
         let x1 = max(0, (frame.minX - window.minX) / window.width), y1 = max(0, (frame.minY - window.minY) / window.height)
@@ -210,6 +266,16 @@ final class TreeServer {
         guard x2 > x1, y2 > y1 else { return nil }
         return CGRect(x: x1, y: y1, width: x2 - x1, height: y2 - y1)
     }
+
+    /// The tree's type names (`xcuiTree.ts`, read from debugDescription) that `reach` narrows by. Partial on purpose:
+    /// a name not here is looked up across every type, as before.
+    private static let elementTypes: [String: XCUIElement.ElementType] = [
+        "Button": .button, "Key": .key, "Link": .link, "StaticText": .staticText, "Image": .image, "Icon": .icon,
+        "Cell": .cell, "Switch": .switch, "Toggle": .toggle, "CheckBox": .checkBox, "Slider": .slider,
+        "TextField": .textField, "SecureTextField": .secureTextField, "SearchField": .searchField, "TextView": .textView,
+        "TabBar": .tabBar, "TabGroup": .tabGroup, "Table": .table, "CollectionView": .collectionView,
+        "ScrollView": .scrollView, "NavigationBar": .navigationBar, "WebView": .webView, "Other": .other,
+    ]
 
     private static let textInputTypes: [XCUIElement.ElementType] = [.textField, .secureTextField, .searchField, .textView]
 

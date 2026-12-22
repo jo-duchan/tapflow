@@ -1,7 +1,6 @@
 ---
 title: MCP Server
 description: "Install @tapflowio/mcp-server so an AI agent can test your app on tapflow's devices, and watch the device it drives in a browser."
-status: experimental
 ---
 
 # MCP Server
@@ -77,6 +76,12 @@ Any MCP-compatible client can use tapflow. Clients that use the `mcpServers` sha
 
 Ask the AI agent to list the devices it can use through tapflow. If `list_devices` returns devices, the MCP server reached the relay. Then ask for a test, as in [Typical workflow](#typical-workflow).
 
+### Long tool calls {#long-tool-calls}
+
+Some tool calls take minutes. `boot_device` and `install_app` wait for the device, `run_flow` installs its build and runs every step, and `capture_flow` resets the device and replays the flow, usually twice. If your client gives up on such a call before it returns, raise the client's tool call timeout in its settings.
+
+For a client that asks for progress, the MCP server sends a progress notification every 10 seconds until the call returns, and `run_flow` and `capture_flow` describe each step in them. A client that restarts its timeout on each notification keeps waiting.
+
 ## Environment variables
 
 | Variable | Description | Default |
@@ -115,7 +120,7 @@ To replace a token, write the new one to the file. You do not need to register a
 ::: details Without a token, on the relay host
 <a id="without-a-token"></a>
 
-On the relay host itself, an MCP server connected straight to the relay's own port can connect to devices and send input without a token, but it cannot read the screen. These tools need one: `screenshot`, `query_ui_tree`, `tap` with `element`, `run_flow` steps that find an element, `capture_flow`, `list_builds`, `list_runs` and `get_run`. While a capture is open, `type_text` reads the screen to check whether the field is a secure text field. Without a token it cannot check, so the captured flow keeps the text it types only as a [secret](/ai-agents/agent-flow-capture#secrets), by name. So the [typical workflow](#typical-workflow) needs a token there too.
+On the relay host itself, an MCP server connected straight to the relay's own port can connect to devices and send input without a token, but it cannot read the screen. These tools need one: `screenshot`, `query_ui_tree`, `tap` with `element`, `run_flow` steps that find an element or check a field's value (`assertField`), `capture_flow`, `list_builds`, `list_runs` and `get_run`. While a capture is open, `type_text` reads the screen to check whether the field is a secure text field. Without a token it cannot check, so the captured flow keeps the text it types only as a [secret](/ai-agents/agent-flow-capture#secrets), by name. So the [typical workflow](#typical-workflow) needs a token there too.
 
 Anywhere else, including through a tunnel or from a container, even when the address is `localhost`, the relay refuses a connection without a token. When that refusal arrives on the MCP server's first request, the MCP server exits. Its error says which relay refused, where the token came from, and how to fix it.
 :::
@@ -146,7 +151,7 @@ Once it is registered, ask the AI agent something like "test the login screen". 
 get_testing_guide  → read what to cover and how to report (once, before testing)
 list_devices       → get available devices and sessionIds
 connect_device     → connect to the device and get the watch link
-boot_device        → boot the device and wait until it is ready (skip if already booted)
+boot_device        → boot the device and wait until it is ready (only if it is off)
 install_app        → install the build (its buildId from list_builds)
 launch_app         → launch the app
 query_ui_tree      → read the screen (screenshot only for something visual)
@@ -155,7 +160,7 @@ query_ui_tree      → check the result → repeat
 disconnect_device  → release the device for others
 ```
 
-The guidance tells the AI agent to skip `boot_device` when `list_devices` already returns `"status": "booted"` for the device. To save the test as a flow, the AI agent opens a capture first, with `connect_device` and `capture: true`, then runs the test, and ends with `list_captured_steps` and `capture_flow` before `disconnect_device`. See [AI Agent Flow Capture](/ai-agents/agent-flow-capture).
+The guidance tells the AI agent to call `boot_device` only when the device is off. If the device is already running, `connect_device` starts its screen for the watch link. If it cannot, its result has a `watchNote` that says what to do, usually to call `boot_device`. This needs the relay and MCP server from this release. With an older relay, `connect_device` does neither, and the AI agent has to call `boot_device` on a running device too for the watch page to show it. To save the test as a flow, the AI agent opens a capture first, with `connect_device` and `capture: true`, then runs the test, and ends with `list_captured_steps` and `capture_flow` before `disconnect_device`. See [AI Agent Flow Capture](/ai-agents/agent-flow-capture).
 
 While the AI agent is connected, a teammate who opens the QA Session's device list sees the device as in use, with **AI agent is driving it** as the reason. Once the AI agent releases the device with `disconnect_device`, others can use it.
 
@@ -164,7 +169,7 @@ While the AI agent is connected, a teammate who opens the QA Session's device li
 A request as short as "test the login screen" is enough, because the MCP server gives the AI agent guidance on what to cover: inputs, screen states, navigation and the app's lifecycle. The guidance comes in two pieces:
 
 - **Server instructions**, which the MCP server sends once when the AI agent connects: the order of the tools, reading the screen with `query_ui_tree` rather than screenshots, releasing the device when done, and what a refused boot or an unconfirmed input means.
-- **`get_testing_guide`**, a tool that the server instructions tell the AI agent to call before it tests: which cases to cover, what these tools cannot test, how to check a finding before calling it a bug, how to save a verified test as a flow, and the report format.
+- **`get_testing_guide`**, a tool that the server instructions tell the AI agent to call before it tests: which cases to cover, what these tools cannot test, how to check a finding before calling it a bug, how to save a verified test as a flow, and the report format. With `topic: "flows"`, it returns how to capture, edit and replay a flow, and the steps a flow can use. With `topic: "migration"`, it returns how to move tests written for another tool into flows.
 
 ::: details Which clients receive the server instructions
 Claude Code and VS Code add the server instructions to the AI agent's context, and Gemini CLI does in trusted folders. Codex reads only their first 512 characters. For clients that take none of them, `connect_device`'s description repeats the two rules that matter most: call `get_testing_guide` before testing, and call `disconnect_device` when done.
@@ -174,14 +179,15 @@ Claude Code and VS Code add the server instructions to the AI agent's context, a
 
 When the AI agent starts testing, it is instructed to give you a link to watch the device it drives, live. If you do not get one, ask it for the `watchUrl`.
 
-A teammate can watch if they are signed in to the dashboard and their browser can open the link's address ([How the link address is chosen](#watch-link-address)). Up to four watch pages (browser tabs) can be open on one device at a time. The dashboard has no list of watch pages, so the link is the only way in. Watching is read-only, with no sound.
+A teammate can watch if they are signed in to the dashboard and their browser can open the link's address ([How the link address is chosen](#watch-link-address)). Up to four watch pages (browser tabs) can be open on one device at a time. The dashboard has no list of watch pages, so the link is the only way in. Watching is read-only, with no sound. Everyone watching sees a verified flow's YAML, which holds typed text and opened URLs as they are. A secret appears in it only by name ([Secrets](/ai-agents/agent-flow-capture#secrets)).
 
 **Agent activity** beside the device lists what the AI agent does, in the order it happens:
 
 - Each tap or swipe is also drawn on the device in blue as it arrives. A swipe draws a line from where it started to where it lifted.
 - Typed text shows only as a count of characters. An opened URL and a pressed character key are listed without their value.
 - When a flow runs through `run_flow` or `tapflow flow run`, or `capture_flow` replays a captured flow to verify it, each step is a row with the actions taken in it underneath. Steps start open and can be collapsed.
-- The log keeps the latest 100 entries and is not stored, so it starts when you open the page.
+- While the AI agent captures a flow, its own actions are grouped in **Test** rows, and each `capture_flow` replay is a **Verify · try N** row with the flow's name and the result. When the replay passes, the row offers the flow's YAML with **Copy YAML** and **Download**, unless the YAML is too large to send. When it fails, the row names the step it stopped at, or says the reset failed, and offers no YAML. A Test row closes when a Verify follows it. If the device's tapflow agent is older than 0.34, Test rows start at the first replay.
+- The log keeps the latest 100 entries and is not stored, so it starts when you open the page. A Verify row's result and YAML stay until you close the page.
 
 If the AI agent's connection drops, the page keeps the last frame and waits for it to come back. It also waits when the AI agent's client was closed without `disconnect_device`. The watch ends when the AI agent releases the device (`disconnect_device`) or someone else, a teammate or another AI agent, starts using the device. The last frame and the log then stay until you close the page.
 
@@ -219,7 +225,7 @@ For when runs are recorded and what the dashboard shows, see [Flow Runs](/automa
 | Tool | Description |
 |------|-------------|
 | `list_devices` | List connected simulators and emulators, with their `sessionId`s |
-| `connect_device` | Join a session (required before controlling a device). Returns `watchUrl`, the [watch link](#watch-the-device). With `capture: true`, records what the AI agent does for a flow, and `capture: false` ends that ([AI Agent Flow Capture](/ai-agents/agent-flow-capture)) |
+| `connect_device` | Join a session (required before controlling a device). Returns `watchUrl`, the [watch link](#watch-the-device). With `capture: true`, records what the AI agent does for a flow, and `capture: false` ends that ([AI Agent Flow Capture](/ai-agents/agent-flow-capture)). With `capture: true`, `reset: true` and a `buildId`, first resets the device as the capture's Verify will and installs that build ([Open a capture](/ai-agents/agent-flow-capture#start)). If the reset or the install fails, no capture opens |
 | `disconnect_device` | Leave a session. The device keeps running and is free for others |
 | `boot_device` | Boot a simulator or emulator. Waits up to 3 minutes for it to be ready |
 | `shutdown_device` | Power the device down (frees resources; forces a cold boot next time). Waits up to 30 seconds |
@@ -237,7 +243,7 @@ A `list_devices` response can also carry values set in the dashboard: `displayNa
 
 | Tool | Description |
 |------|-------------|
-| `tap` | Tap an element (`element`: an identifier or label from `query_ui_tree`), or a screenshot coordinate when the target has no identifier or label in the tree. An element is tapped at a point the device says a touch reaches, so a tab bar or sheet over its centre does not take the tap. If no point of the element can be reached, the tap fails and names what covers it. A device that cannot judge this, such as one with an older tapflow agent, taps the centre of the element's frame, and the result's `reach` is `unchecked`. `holdMs` presses and holds (a long press; on Android's adb fallback this needs a current agent, see [Holding an element](/automation/flows#holding-an-element)) |
+| `tap` | Tap an element (`element`: an identifier or label from `query_ui_tree`, or `text` alone, found the same way as a plain-text selector in a flow file), or a screenshot coordinate when the target has no identifier or label in the tree. An element is tapped at a point the device says a touch reaches, so a tab bar or sheet over its centre does not take the tap. If no point of the element can be reached, the tap fails and names what covers it. A device that cannot judge this, such as one with an older tapflow agent, taps the centre of the element's frame, and the result's `reach` is `unchecked`. On both platforms, a tap on an element first waits until 0.6 seconds after the screen last changed, because iOS ignores a touch while a new screen slides in. The change counts from the AI agent's previous action on the device: a `tap`, a `run_flow`, or any input or launch. No wait follows a `tap` or `run_flow` that left the screen unchanged ([Where a touch lands](/automation/flows#where-a-touch-lands)). `holdMs` presses and holds (a long press; on Android's adb fallback this needs a current agent, see [Holding an element](/automation/flows#holding-an-element)) |
 | `swipe` | Swipe between two coordinates |
 | `type_text` | Type text into the focused field |
 | `press_key` | Press a keyboard key |
@@ -249,7 +255,7 @@ A `list_devices` response can also carry values set in the dashboard: `displayNa
 |------|-------------|
 | `list_builds` | List the apps and builds on the relay (where the `buildId` for `install_app` and `launch_app` comes from) |
 | `install_app` | Install a build. Waits up to 2 minutes |
-| `launch_app` | Launch an installed app. Waits up to 15 seconds. Returning does not mean the first screen is up (iOS: the process started; Android: a first frame, which can be a splash), so the AI agent should read the tree next. `arguments` and `env` (iOS only) pass [launch arguments](/automation/flows#launch-arguments). The result's `applied` names the keys the app received, [launch defaults](/reference/configuration#launch-defaults) included |
+| `launch_app` | Launch an installed app. Waits up to 30 seconds for the launch, then up to 20 seconds for the app's screen to be readable and hold still, as a flow's `launchApp` step does. It returns either way, and the screen it waited for can be a splash, so the AI agent should read the tree next to see which screen is open. `arguments` and `env` (iOS only) pass [launch arguments](/automation/flows#launch-arguments). The result's `applied` names the keys the app received, [launch defaults](/reference/configuration#launch-defaults) included |
 
 ### Flows and runs {#tools-flows}
 
@@ -260,7 +266,7 @@ A `list_devices` response can also carry values set in the dashboard: `displayNa
 | `capture_flow` | Build a flow from the steps and expectations the AI agent chooses, reset the device the same way as `tapflow flow run`, and replay the flow. Returns the YAML only if the replay passes. With a tapflow agent too old for the full reset, the result's `resetNote` says what was reset instead ([AI Agent Flow Capture](/ai-agents/agent-flow-capture)) |
 | `list_runs` | List the run records `tapflow flow run` left on the relay, newest first, 10 at a time by default (filter by status, build, flow name, CI or local) |
 | `get_run` | Read one run record: each failed flow's steps (a passed flow's step count), failure message and file path, and screenshots of up to 4 failed flows |
-| `get_testing_guide` | How to test a mobile feature with these tools: cases to cover, what cannot be tested here, how to avoid false bugs, how to save a verified flow, and the report format |
+| `get_testing_guide` | How to test a mobile feature with these tools: cases to cover, what cannot be tested here, how to avoid false bugs, how to save a verified flow, and the report format. With `topic: "flows"`, how to capture, edit and replay a flow, and the steps a flow can use. With `topic: "migration"`, how to move tests written for another tool into flows |
 
 ## Related {#related}
 

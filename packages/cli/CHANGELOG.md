@@ -1,5 +1,132 @@
 # tapflow
 
+## 0.37.0
+
+### Patch Changes
+
+- 0b4850e: `flow import --agent` run again after a unit stopped only for a secret or the device replays the staged flows it left, without running the agent again, so the secret's name the run printed is the one the next run reads. A gate failure, a timeout, a changed source or build, or `--overwrite` still runs the agent.
+- 44bae00: The MCP guide tells an agent to add a check a capture cannot record (`assertField`, `assertNotVisible`, an `assertVisible` with a timeout after a slow step) with `run_flow` while capturing, where `capture_flow` records and replays it, rather than by editing the saved YAML. The migration guide names a password's secret after the source test's environment variable. `connect_device`'s reset failure on a shut-down device and `flow import --agent`'s request say to boot it with `boot_device`, and the needs-secret line says `flow import` takes no `--secret` and what running again does: with the same source and `--build`, a flow that lacked only a secret is replayed as the agent left it, without the agent, unless `--overwrite` is given or another flow from the same file did not pass.
+- c457f0e: AI Agent QA and Automation QA are stable: the MCP server, the flow format, `tapflow flow run` and Flow Runs no longer carry an Experimental label, so a tool, an argument, a flow key or what a field means no longer changes in a minor release. The `tapflow` package description now covers manual, AI agent and CI testing.
+- Updated dependencies [2d9725b]
+- Updated dependencies [c1c5428]
+- Updated dependencies [8f25ce5]
+- Updated dependencies [876a989]
+- Updated dependencies [8f54ad1]
+- Updated dependencies [130e3ec]
+- Updated dependencies [26945e5]
+- Updated dependencies [08742ac]
+- Updated dependencies [2fbf6d0]
+- Updated dependencies [8bee11e]
+- Updated dependencies [46f48d5]
+- Updated dependencies [66b9493]
+- Updated dependencies [d8af1a4]
+- Updated dependencies [0c88806]
+- Updated dependencies [bfe923d]
+- Updated dependencies [c457f0e]
+  - @tapflowio/flow-runner@0.37.0
+  - @tapflowio/relay@0.37.0
+  - @tapflowio/ios-agent@0.37.0
+  - @tapflowio/android-agent@0.37.0
+  - @tapflowio/agent-core@0.37.0
+
+## 0.36.0
+
+### Minor Changes
+
+- cdb02ef: A flow step `assertField: <value>` or `assertField: { value, exact, id, timeout }` checks what the focused field holds (#1486), polled until the timeout. `exact: false` checks a part of it, `id` the field's identifier. A failure says how what the field held differs from the value (empty, a prefix, other capitals, its length), never the value itself. A field that hides its text fails at once; a relay, agent or host that cannot read a field fails as the environment's.
+
+  The relay answers `GET /api/v1/sessions/:sessionId/field` (`UiFieldRead` in protocol) to the session's holder only, with the field's identifier, placeholder, `secure` and value, never a secure field's value, and never logged. A person's session is answered to their browser's cookie only, never to their `view` PAT. A tool on the relay's own Mac, whose session is held as `anon`, is answered when the request is local and not a browser's (no cookie, Origin or `Sec-Fetch-Site`).
+
+  `FlowDriver.readField` and `SessionDevice.readField` are optional; `RelayClient`, `SocketFlowDriver`, the MCP server's `run_flow` driver and the dashboard's Flow Capture channel implement them. `readFieldBody`, `predatesFieldRoute` and `FieldRead` are exported from both entries.
+
+- d30e58f: `tapflow flow import --agent '<command>' --device <name> --build <id>` runs the given AI agent CLI once per Maestro flow with gaps, or per Appium, Espresso or XCUITest test file (`--from appium|espresso|xcuitest`, accepted only with `--agent`), and keeps a flow in `--out` only after tapflow's own `flow run` replays it with a reset and an install. Also `--agent-timeout`, `--limit` and `--yes`; a second run skips units already converted from an unchanged source. The summary lists the checks a converted test's flow does not carry over (`dropped` in the agent's result). Refused on Windows.
+
+  `RelayClient.connect` takes an optional `handshakeTimeoutMs`, so a relay that accepts the connection and never completes the WebSocket upgrade fails the connect instead of holding it.
+
+### Patch Changes
+
+- c5a900d: `tapflow flow --help` no longer displays `(default: true)` on `--no-install`, `--no-record`, and `--no-reset`, and `tapflow logs --help` no longer duplicates `(default: 100)` on `--lines` (#1481). Runtime option defaults (`install: true`, `record: true`, `reset: true`, `lines: 100`) and `--no-*` parsing are unchanged.
+- c5757d3: `tapflow flow import --from maestro` makes a flow file with no config section, or with one that names neither `appId` nor `url`, a gap, subflows included, since Maestro refuses to run such a file.
+- 5934a75: Report the underlying address errors or error code when a WebSocket connection fails with Node's empty-message `AggregateError` (#1463). When no relay is listening on `ws://localhost:<port>`, Node's dual-stack lookup (`::1` and `127.0.0.1`) rejects with an `AggregateError` whose own `message` is empty, leaving `tapflow status`, `tapflow flow run`, `tapflow agent start`, and the MCP server printing a blank error after the colon. Adds a shared `formatError` helper in `@tapflowio/flow-runner` that extracts distinct sub-error details, `cause`, or `code` (falling back safely to `name` or a non-empty string) and uses it across the CLI, `RelayClient`, and MCP server connect paths.
+- Updated dependencies [e0637f7]
+- Updated dependencies [9a0f9d3]
+- Updated dependencies [ecba2e8]
+- Updated dependencies [cdb02ef]
+- Updated dependencies [681ebe3]
+- Updated dependencies [d30e58f]
+- Updated dependencies [6b13df3]
+- Updated dependencies [0af2a43]
+- Updated dependencies [044eeed]
+- Updated dependencies [fc5b595]
+- Updated dependencies [c5757d3]
+- Updated dependencies [dd68124]
+- Updated dependencies [21bf39e]
+- Updated dependencies [37f8606]
+- Updated dependencies [6399ab6]
+- Updated dependencies [19dd362]
+- Updated dependencies [5934a75]
+  - @tapflowio/android-agent@0.36.0
+  - @tapflowio/flow-runner@0.36.0
+  - @tapflowio/relay@0.36.0
+  - @tapflowio/ios-agent@0.36.0
+  - @tapflowio/agent-core@0.36.0
+
+## 0.35.0
+
+### Minor Changes
+
+- b7f5f3c: A flow's `expect.appear` element with a `text` takes `ignoreNumbers: true`: the text matches with any numbers in place of its own, and the touch must show one such text, as it reads, on more elements than the screen before it did (#1148). Flow Capture's Edit sets it by clicking a number in a check's chip, so a check whose number differs between Match and Verify is kept instead of left out; a run's page offers the line with the key before the lines to remove. Refused on a `gone` check. A `tapflow` from 0.34.0 or earlier refuses a flow that uses it.
+- 939abde: A step that failed on its `expect` carries `anchorFailure` (#1148): `not-shown` with every anchor still missing at the timeout, or `already` when the screen looked that way before the touch, and the step's whole `expect`. `tapflow flow run` sends it with the run record, the relay keeps it whole or not at all, and a run's page names each element and gives the lines to remove from the flow file, as Flow Capture writes them (`anchorsToYaml`). A step whose `expect` could not read the screen at all after the touch now fails as the environment's, instead of failing an `appear` as the app's or passing a `gone`.
+
+### Patch Changes
+
+- a478691: Allow the rathole tunnel client to run on Linux (x64 and arm64) relay hosts instead of hardcoding the macOS client binary, while preserving macOS x86_64/Rosetta 2 support and reporting a clear error on unsupported platforms or architectures (#1318).
+- Updated dependencies [f7fdf51]
+- Updated dependencies [f2dd932]
+- Updated dependencies [d48ea4e]
+- Updated dependencies [268f292]
+- Updated dependencies [4d054fc]
+- Updated dependencies [83095ef]
+- Updated dependencies [e84794e]
+- Updated dependencies [ab12c09]
+- Updated dependencies [7e7326e]
+- Updated dependencies [8e2531d]
+- Updated dependencies [452dba2]
+- Updated dependencies [7b9b377]
+- Updated dependencies [b7f5f3c]
+- Updated dependencies [8af457e]
+- Updated dependencies [2085121]
+- Updated dependencies [e0e7eff]
+- Updated dependencies [2048d88]
+- Updated dependencies [6327de8]
+- Updated dependencies [ce729bf]
+- Updated dependencies [41163f3]
+- Updated dependencies [853ee4c]
+- Updated dependencies [acf10db]
+- Updated dependencies [fb018ac]
+- Updated dependencies [2202964]
+- Updated dependencies [dcfda22]
+- Updated dependencies [4c4bccb]
+- Updated dependencies [a6d177c]
+- Updated dependencies [c063081]
+- Updated dependencies [570cd1a]
+- Updated dependencies [3896e3f]
+- Updated dependencies [6e1e7e7]
+- Updated dependencies [d3b39ac]
+- Updated dependencies [3a6dbcf]
+- Updated dependencies [2d826f4]
+- Updated dependencies [b34cf1d]
+- Updated dependencies [939abde]
+- Updated dependencies [83740a2]
+- Updated dependencies [45a3370]
+- Updated dependencies [a5534c7]
+- Updated dependencies [97aeb4c]
+  - @tapflowio/android-agent@0.35.0
+  - @tapflowio/ios-agent@0.35.0
+  - @tapflowio/flow-runner@0.35.0
+  - @tapflowio/relay@0.35.0
+  - @tapflowio/agent-core@0.35.0
+
 ## 0.34.0
 
 ### Minor Changes

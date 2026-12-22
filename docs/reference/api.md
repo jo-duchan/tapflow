@@ -658,6 +658,45 @@ Cancel a scheduled deletion and clear `delete_after`.
 
 An unknown build gets `404`.
 
+### `DELETE /api/v1/builds/:id`
+
+Delete a build now, with its comments, comment attachments, recordings and flow run records, and their files.
+
+**Auth:** cookie · **Role:** Admin, Developer or QA
+
+```
+Query:
+  force  true|false  optional (default false)
+```
+
+**Response `204`** with no body.
+
+Without `force`, the relay refuses a build that is in use with `409` and says why:
+
+```json
+{
+  "error": "Build is in use",
+  "reason": "build-in-use",
+  "blockers": [
+    { "reason": "install-pending", "message": "Build is currently being installed on a device" }
+  ]
+}
+```
+
+| `reason` | The build is |
+|---|---|
+| `install-pending` | being installed on a device |
+| `session-active` | installed on a device someone holds |
+| `session-waiting` | installed on a device waiting for its tester to come back |
+| `session-watched` | installed on a device someone is watching |
+| `run-active` | used by a flow run that is still running |
+| `video-upload` | the subject of a run video that is still being uploaded, including for up to 120 seconds after the run finishes, while the video's last part can still arrive |
+| `recording-upload` | the subject of a recording that is still being uploaded |
+
+A device an AI agent borrowed while its tester is away is reported with both `session-active` and `session-waiting`. `message` is for people and can change; check `reason` in code. With `force=true` the relay deletes the build anyway. An install of it that is still running ends with an error, and a flow run, recording or video upload for it gets `404` on its next request. An app already installed on a device keeps running.
+
+A deleted build's id is never given to a later build. Returns `400` for a `force` other than `true` or `false` and `404` for an unknown build. An API token cannot delete builds.
+
 ## Webhooks
 
 Manage the endpoints the relay notifies when a build's review status changes to **Done** or **Rejected** through [`PATCH /api/v1/builds/:id`](#patch-api-v1-builds-id), which the dashboard uses. A status sent with an upload notifies no one. Endpoints registered in `tapflow.config.json` are not listed here and cannot be changed through the API. A webhook URL is often a secret in itself, so a Viewer gets `403` from every webhook endpoint, listing included. Payloads and signature verification are covered in [Review webhooks](/operate/webhooks).
@@ -1124,8 +1163,6 @@ Errors are plain text. `400` for an invalid file name. `404` when the recording 
 
 ## Runs {#runs}
 
-<Badge type="warning" text="Experimental" />
-
 When `tapflow flow run` has an API-type token whose owner is not a Viewer, it writes a record of each run ([Recording runs](/automation/runs#recording)). The dashboard's [Flow Runs](/automation/runs) page reads these records, and the read endpoints below let you build your own CI dashboard on them.
 
 Only the user who created a run can write to it. A run created with a PAT takes writes from that PAT only. A run created with the cookie takes writes from that user's cookie or any of that user's PATs with `builds:write`. The write endpoints return these errors:
@@ -1233,6 +1270,7 @@ Each step (JSON):
   reachNote    string   optional  Kept only when reach is "unchecked"
   effect       string   optional  "confirmed" | "failed". Dropped when it is another value
   suggestions  array    optional  Kept only on a failed step, at most 3: [{ yaml, element: { role, label, identifier? } }]. A suggestion is dropped unless yaml starts with "tapOn: " and is at most 600 characters, and role, label and identifier are at most 50, 200 and 200 characters
+  anchorFailure  object  optional  Kept only on a failed step: { reason, missing?, expect }. reason is "not-shown", with missing holding the anchors still missing, or "already", without it. missing and expect are { appear?, gone? }, each a list of 1 to 8 anchors { id?, text?, role?, checked?, selected?, ignoreNumbers? } that each have id or text. ignoreNumbers is true or absent, and only on an appear anchor with text. Dropped whole when it holds another key, an id or text over 200 characters, or a missing anchor that expect does not have
 ```
 
 **Response `200`**
@@ -1366,8 +1404,6 @@ Return the flow's screenshot.
 A flow with no screenshot gets `404`.
 
 ## Flow run videos {#run-videos}
-
-<Badge type="warning" text="Experimental" />
 
 Each flow's video, uploaded by the runner as the flow runs. The runner opens a video (`open`), sends numbered chunks (`chunks`) and ends it (`end`). The dashboard reads the chunk list (`index`) and fetches the file, which also answers byte ranges.
 

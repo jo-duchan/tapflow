@@ -1,9 +1,9 @@
 ---
-title: Performance & Latency
+title: Performance & latency
 description: "What tapflow's streaming measurements cover and under which conditions: the two latency metrics, bandwidth, decode latency over a real LAN, what has not been measured, known limitations, and how to reproduce the numbers."
 ---
 
-# Performance & Latency
+# Performance & latency
 
 tapflow's streaming measurements cover parts of the path from the agent to the browser: how much bandwidth the stream used, and how long the browser took to handle a frame once it arrived. Each number comes with the conditions it was taken under. The network's own delay on a LAN, and the time from a touch to the changed screen in the browser, have not been measured. To take the same measurements yourself, see [Reproduce it](#reproduce).
 

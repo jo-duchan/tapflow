@@ -81,7 +81,7 @@ describe('flow run records', () => {
     const file = path.join(uploadsDir, 'builds', 'coffee.zip')
     fs.writeFileSync(file, 'zip')
     buildId = Number(db.prepare(`
-      INSERT INTO builds (app_id, version_name, build_number, bundle_id, file_path) VALUES (1, '1.0.0', '7', 'com.example.coffee', ?)
+      INSERT INTO builds (id, app_id, version_name, build_number, bundle_id, file_path) VALUES ((SELECT high_water FROM build_id_high_water WHERE only = 1) + 1, 1, '1.0.0', '7', 'com.example.coffee', ?)
     `).run(file).lastInsertRowid)
     server = new RelayServer({ port: 0, listenHost: '127.0.0.1', uploadsDir })
     await server.start()
@@ -412,6 +412,61 @@ describe('flow run records', () => {
       { yaml: 'tapOn: { id: "login" }', element: { role: 'button', label: 'Log in', identifier: 'login' } },
       ok('Sign up'),
     ])
+  })
+
+  // #1148: a failed step's anchors, whole or not at all — Run detail tells a person to remove these lines from the flow,
+  // and a cut text or a dropped key is a line the file does not have.
+  describe('anchorFailure', () => {
+    const post = async (anchorFailure: unknown, status = 'failed') => {
+      const id = await create()
+      const step = { index: 0, name: 'tapOn("Save")', status, durationMs: 900, message: 'did not appear', effect: 'failed', anchorFailure }
+      await call('POST', `/api/v1/runs/${id}/flows/0`, bearer(PAT_CI), { status: 'failed', durationMs: 900, steps: [step] })
+      const r = await call('GET', `/api/v1/runs/${id}`, bearer(PAT_VIEW))
+      return (r.body.flows[0].steps as { anchorFailure?: unknown; message?: string }[])[0]!
+    }
+    const expect2 = { appear: [{ text: 'Saved', role: 'text' }, { text: 'Online' }], gone: [{ id: 'save.button', checked: false, selected: true }] }
+
+    // #1148 B1.
+    it('keeps an appear check that ignores numbers, and drops a false one the way the flow loader does', async () => {
+      const cart = { text: 'Cart 3', role: 'text', ignoreNumbers: true }
+      const notShown = { reason: 'not-shown', missing: { appear: [cart] }, expect: { appear: [cart] } }
+      expect((await post(notShown)).anchorFailure).toEqual(notShown)
+      const off = { reason: 'not-shown', missing: { appear: [{ text: 'Cart 3', ignoreNumbers: false }] }, expect: { appear: [{ text: 'Cart 3', ignoreNumbers: false }] } }
+      expect((await post(off)).anchorFailure).toEqual({ reason: 'not-shown', missing: { appear: [{ text: 'Cart 3' }] }, expect: { appear: [{ text: 'Cart 3' }] } })
+    })
+
+    it('keeps a not-shown failure and an already one as sent', async () => {
+      const notShown = { reason: 'not-shown', missing: { appear: [{ text: 'Online' }] }, expect: expect2 }
+      expect((await post(notShown)).anchorFailure).toEqual(notShown)
+      expect((await post({ reason: 'already', expect: expect2 })).anchorFailure).toEqual({ reason: 'already', expect: expect2 })
+    })
+
+    it.each([
+      ['an unknown reason', { reason: 'flaky', expect: expect2 }],
+      ['not an object', 'not-shown'],
+      ['no expect', { reason: 'already' }],
+      ['an empty expect', { reason: 'already', expect: {} }],
+      ['an empty side', { reason: 'already', expect: { appear: [] } }],
+      ['a not-shown with nothing missing', { reason: 'not-shown', missing: {}, expect: expect2 }],
+      ['a missing anchor the expect does not have', { reason: 'not-shown', missing: { appear: [{ text: 'Other' }] }, expect: expect2 }],
+      ['a missing anchor more times than the expect has it', { reason: 'not-shown', missing: { appear: [{ text: 'Online' }, { text: 'Online' }] }, expect: expect2 }],
+      ['an anchor with neither text nor id', { reason: 'already', expect: { appear: [{ role: 'text' }] } }],
+      ['an anchor with a key it does not know', { reason: 'already', expect: { appear: [{ text: 'Saved', digits: 'any' }] } }],
+      ['an anchor whose text is over 200', { reason: 'already', expect: { appear: [{ text: 'x'.repeat(201) }] } }],
+      ['a state that is not a boolean', { reason: 'already', expect: { appear: [{ text: 'On', checked: 'yes' }] } }],
+      ['a side over 8 anchors', { reason: 'already', expect: { appear: Array.from({ length: 9 }, (_, i) => ({ text: `A${i}` })) } }],
+      ['ignoreNumbers on a gone check', { reason: 'already', expect: { gone: [{ text: 'Cart 2', ignoreNumbers: true }] } }],
+      ['ignoreNumbers without a text', { reason: 'already', expect: { appear: [{ id: 'cart', ignoreNumbers: true }] } }],
+      ['ignoreNumbers that is not a boolean', { reason: 'already', expect: { appear: [{ text: 'Cart 3', ignoreNumbers: 'yes' }] } }],
+    ])('drops %s, and keeps the step', async (_, anchorFailure) => {
+      const step = await post(anchorFailure)
+      expect(step).not.toHaveProperty('anchorFailure')
+      expect(step.message).toBe('did not appear')
+    })
+
+    it('keeps one only on a failed step', async () => {
+      expect(await post({ reason: 'already', expect: expect2 }, 'passed')).not.toHaveProperty('anchorFailure')
+    })
   })
 
   it('refuses writes after the runner finished the run', async () => {

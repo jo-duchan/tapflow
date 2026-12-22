@@ -1,8 +1,9 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 import { EventEmitter } from 'events'
-import { mkdtempSync, mkdirSync, writeFileSync, rmSync } from 'fs'
+import { mkdtempSync, mkdirSync, readdirSync, readFileSync, writeFileSync, rmSync } from 'fs'
 import { tmpdir } from 'os'
 import { join } from 'path'
+import { PlatformError } from '@tapflowio/agent-core'
 import { XCUITreeReader, computeRunnerStamp, toFocusedField, toKeyboardState, type RunnerNative } from '../XCUITreeReader'
 
 type FakeProc = EventEmitter & {
@@ -31,13 +32,54 @@ function fakeProc(): FakeProc {
   return p
 }
 
-const TREE = [
-  "Attributes: Application, 0x1, pid: 1, label: 'App'",
-  'Element subtree:',
-  " →Application, 0x1, pid: 1, label: 'App'",
-  '    Window (Main), 0x2, {{0.0, 0.0}, {100.0, 200.0}}',
-  "      Button, 0x3, {{0.0, 0.0}, {50.0, 20.0}}, identifier: 'ok', label: 'OK'",
-].join('\n')
+function treeFor(bundleId: string, opts: {
+  pid?: number
+  label?: string
+  subtreeLines?: string[]
+  queryTarget?: boolean
+  outputLines?: string[]
+} = {}): string {
+  const pid = opts.pid ?? 1
+  const labelPart = opts.label === undefined ? `, label: 'App'` : opts.label ? `, label: '${opts.label}'` : ''
+  const appLine = `Application, 0x1, pid: ${pid}${labelPart}`
+  const subtree = opts.subtreeLines ?? [
+    '    Window (Main), 0x2, {{0.0, 0.0}, {100.0, 200.0}}',
+    "      Button, 0x3, {{0.0, 0.0}, {50.0, 20.0}}, identifier: 'ok', label: 'OK'",
+  ]
+  const output = opts.outputLines ?? [`    ${appLine}`]
+  return [
+    `Attributes: ${appLine}`,
+    'Element subtree:',
+    ` →${appLine}`,
+    ...subtree,
+    'Path to element:',
+    ` →${appLine}`,
+    'Query chain:',
+    ` →Find: ${opts.queryTarget ? 'Target ' : ''}Application '${bundleId}'`,
+    '  Output: {',
+    ...output,
+    '  }',
+  ].join('\n')
+}
+
+const TREE = treeFor('com.app')
+const REAL_FIXTURE = readFileSync(join(import.meta.dirname, '..', '__fixtures__', 'the-app-tree.txt'), 'utf-8')
+const CAPTURE_DIR = join(import.meta.dirname, '..', '__fixtures__', 'xcui-tree')
+const readCapture = (file: string): string => readFileSync(join(CAPTURE_DIR, file), 'utf-8')
+const XCODE_VERSIONS = ['xcode26.6', 'xcode27'] as const
+
+const REJECTED_CAPTURES = XCODE_VERSIONS.flatMap((xcode) => [
+  { file: `${xcode}-not-installed.txt`, bundleId: 'dev.tapflow.does-not-exist', state: 'not installed' },
+  { file: `${xcode}-not-running.txt`, bundleId: 'org.wdiodemoapp', state: 'installed, not running' },
+  { file: `${xcode}-background.txt`, bundleId: 'org.wdiodemoapp', state: 'in background' },
+  { file: `${xcode}-launching-not-found.txt`, bundleId: 'org.wdiodemoapp', state: 'launching (not found yet)' },
+])
+
+const ACCEPTED_CAPTURES = XCODE_VERSIONS.flatMap((xcode) => [
+  { file: `${xcode}-empty-screen.txt`, bundleId: 'dev.tapflow.empty', state: 'empty screen' },
+  { file: `${xcode}-launching-splash.txt`, bundleId: 'org.wdiodemoapp', state: 'launching (splash)' },
+  { file: `${xcode}-running.txt`, bundleId: 'org.wdiodemoapp', state: 'running' },
+]).concat([{ file: 'xcode26.6-multiline-labels.txt', bundleId: 'com.apple.mobilesafari', state: 'multi-line labels' }])
 
 interface Spawned { udid: string; token: string; port: number; proc: FakeProc }
 
@@ -75,7 +117,8 @@ describe('XCUITreeReader', () => {
       if (!s) throw Object.assign(new TypeError('fetch failed'), { cause: { code: 'ECONNREFUSED' } })
       return { ok: true, text: async () => s.token } as Response
     }
-    return { ok: true, text: async () => TREE } as Response
+    const bundleId = new URL(url).searchParams.get('bundleId') ?? 'com.app'
+    return { ok: true, text: async () => treeFor(bundleId) } as Response
   }
   const setup = (overrides: Partial<RunnerNative> = {}, announce?: (s: Spawned) => void) => {
     const made = makeNative(overrides, announce)
@@ -100,6 +143,25 @@ describe('XCUITreeReader', () => {
     reader.stop()
   })
 
+  // #1505: the runner's test session writes app accessibility off when it ends, so the agent is told of every end on a
+  // device that stays up, and of none on a device going down (it would write into a device shutting down).
+  it('tells of a runner let go on a device that stays up, and not of one stopped for a shutdown or the agent\'s stop', async () => {
+    const native = setup()
+    const reader = new XCUITreeReader(native, 30)
+    const ended: string[] = []
+    reader.onRunnerEnded = (udid) => ended.push(udid)
+    await reader.read('udid-A', 'com.app')
+    await vi.waitFor(() => expect(native.terminateRunner).toHaveBeenCalledWith('udid-A'), { timeout: 1000 })
+    expect(ended).toEqual(['udid-A'])
+    await reader.read('udid-A', 'com.app')
+    await reader.recycle('udid-A')
+    expect(ended).toEqual(['udid-A', 'udid-A'])
+    reader.stopIfDevice('udid-A')
+    await reader.read('udid-B', 'com.app')
+    reader.stop()
+    expect(ended).toEqual(['udid-A', 'udid-A'])
+  })
+
   // An attached runner made a busy SwiftUI app lag with no query running (Food Truck, iOS 26.5): one started for a
   // person's Capture dialog (a tree read, a reach) is let go once nothing has been asked of it for a while.
   describe('a runner nobody kept', () => {
@@ -122,7 +184,7 @@ describe('XCUITreeReader', () => {
       let release!: () => void
       const slow = new Promise<void>((r) => { release = r })
       fetchMock.mockImplementation(async (url: string) => {
-        if (url.includes('/tree') && url.includes('slow')) { await slow; return { ok: true, text: async () => TREE } as Response }
+        if (url.includes('/tree') && url.includes('slow')) { await slow; return { ok: true, text: async () => treeFor('com.slow') } as Response }
         return healthy(url)
       })
       const reader = new XCUITreeReader(native, 30)
@@ -151,7 +213,7 @@ describe('XCUITreeReader', () => {
       let release!: () => void
       const slow = new Promise<void>((r) => { release = r })
       fetchMock.mockImplementation(async (url: string) => {
-        if (url.includes('/tree') && url.includes('slow')) { await slow; return { ok: true, text: async () => TREE } as Response }
+        if (url.includes('/tree') && url.includes('slow')) { await slow; return { ok: true, text: async () => treeFor('com.slow') } as Response }
         return healthy(url)
       })
       const reader = new XCUITreeReader(native, 30)
@@ -233,6 +295,28 @@ describe('XCUITreeReader', () => {
     expect(await reader.read('udid-A', 'com.app')).toEqual(read.elements)
   })
 
+  // A-2 of #1095's replay plan: the alert section's query chain names SpringBoard, which must not read as the wrong app.
+  it('reads a SpringBoard alert the runner appends as part of the screen', async () => {
+    const reader = new XCUITreeReader(setup())
+    const capture = readFileSync(join(import.meta.dirname, '..', '__fixtures__', 'xcode26.6-system-alert.txt'), 'utf-8')
+    fetchMock.mockImplementation(async (url: string) =>
+      url.includes('/tree') ? ({ ok: true, text: async () => capture } as Response) : healthy(url))
+    const elements = await reader.read('udid-A', 'com.apple.Maps')
+    expect(elements.map((e) => e.label)).toEqual(expect.arrayContaining(['한 번 허용', '앱을 사용하는 동안 허용', '허용 안 함']))
+  })
+
+  it('leaves the alert out over an app drawn in landscape, whose frames are unmeasured there', async () => {
+    const reader = new XCUITreeReader(setup())
+    const capture = readFileSync(join(import.meta.dirname, '..', '__fixtures__', 'xcode26.6-system-alert.txt'), 'utf-8')
+      .replace('TAPFLOW_INTERFACE_ORIENTATION 1', 'TAPFLOW_INTERFACE_ORIENTATION 3')
+    fetchMock.mockImplementation(async (url: string) =>
+      url.includes('/tree') ? ({ ok: true, text: async () => capture } as Response) : healthy(url))
+    const read = await reader.readWithTurn('udid-A', 'com.apple.Maps')
+    expect(read.interfaceTurn).toBe(270)
+    expect(read.elements.map((e) => e.label)).not.toContain('허용 안 함')
+    expect(read.elements.length).toBeGreaterThan(0)
+  })
+
   it('rejects a body that is only the header, as it rejects garbage', async () => {
     const reader = new XCUITreeReader(setup())
     fetchMock.mockImplementation(async (url: string) =>
@@ -247,6 +331,388 @@ describe('XCUITreeReader', () => {
     const reader = new XCUITreeReader(setup())
     await expect(reader.read('udid-A', 'com.app')).rejects.toThrow(/not readable yet/)
     reader.stop()
+  })
+
+  // #432: the empty-tree guard must confirm the response belongs to the requested running app, not pass a
+  // well-formed debugDescription for another bundleId or a stopped/windowless app that silently parses to [].
+  describe('response validation (#432)', () => {
+    const respondWith = (body: string) => {
+      fetchMock.mockImplementation(async (url: string) =>
+        url.includes('/health') ? healthy(url) : ({ ok: true, text: async () => body } as Response),
+      )
+    }
+
+    describe('real runner captures (Xcode 26.6 / iOS 26.5 and Xcode 27.1 / iOS 27.0)', () => {
+      it('covers every captured fixture in __fixtures__/xcui-tree', () => {
+        const onDisk = readdirSync(CAPTURE_DIR).filter((f) => f.endsWith('.txt')).sort()
+        const tested = [...REJECTED_CAPTURES, ...ACCEPTED_CAPTURES].map((c) => c.file).sort()
+        expect(tested).toEqual(onDisk)
+      })
+
+      it.each(REJECTED_CAPTURES)('throws PlatformError for $file ($state)', async ({ file, bundleId }) => {
+        respondWith(readCapture(file))
+        const reader = new XCUITreeReader(setup())
+        const err = await reader.readWithTurn('udid-A', bundleId).catch((e: unknown) => e)
+        expect(err).toBeInstanceOf(PlatformError)
+        expect((err as Error).message).toMatch(/not readable yet/)
+        reader.stop()
+      })
+
+      it.each(XCODE_VERSIONS.map((xcode) => `${xcode}-empty-screen.txt`))(
+        'returns [] without error for %s (genuinely empty screen of a running app)',
+        async (file) => {
+          respondWith(readCapture(file))
+          const reader = new XCUITreeReader(setup())
+          const read = await reader.readWithTurn('udid-A', 'dev.tapflow.empty')
+          expect(read.elements).toEqual([])
+          expect(read.interfaceTurn).toBe(0)
+          expect(read.aspect).toBeCloseTo(874 / 402, 4)
+          expect(await reader.read('udid-A', 'dev.tapflow.empty')).toEqual([])
+          reader.stop()
+        },
+      )
+
+      it.each(XCODE_VERSIONS.map((xcode) => `${xcode}-launching-splash.txt`))(
+        'returns the splash image element for %s',
+        async (file) => {
+          respondWith(readCapture(file))
+          const reader = new XCUITreeReader(setup())
+          const read = await reader.readWithTurn('udid-A', 'org.wdiodemoapp')
+          expect(read.interfaceTurn).toBe(0)
+          expect(read.aspect).toBeGreaterThan(0)
+          expect(read.elements.map((e) => [e.role, e.identifier])).toEqual([['image', 'SplashScreenLegacy']])
+          reader.stop()
+        },
+      )
+
+      it.each(XCODE_VERSIONS.map((xcode) => `${xcode}-running.txt`))(
+        'returns parsed elements for %s without warnings',
+        async (file) => {
+          const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+          try {
+            respondWith(readCapture(file))
+            const reader = new XCUITreeReader(setup())
+            const read = await reader.readWithTurn('udid-A', 'org.wdiodemoapp')
+            expect(read.interfaceTurn).toBe(0)
+            expect(read.aspect).toBeCloseTo(874 / 402, 4)
+            expect(read.elements.find((e) => e.identifier === 'Home-screen')).toBeDefined()
+            expect(read.elements.find((e) => e.role === 'text' && e.label === 'WEBDRIVER')).toBeDefined()
+            expect(read.elements.find((e) => e.role === 'button' && e.label === 'Home')?.selected).toBe(true)
+            expect(warn).not.toHaveBeenCalled()
+            reader.stop()
+          } finally {
+            warn.mockRestore()
+          }
+        },
+      )
+
+      it('returns parsed elements for the-app-tree.txt', async () => {
+        respondWith(`TAPFLOW_INTERFACE_ORIENTATION 1\n${REAL_FIXTURE}`)
+        const reader = new XCUITreeReader(setup())
+        const read = await reader.readWithTurn('udid-A', 'io.cloudgrey.the-app')
+        expect(read.interfaceTurn).toBe(0)
+        expect(read.aspect).toBeCloseTo(874 / 402, 4)
+        expect(read.elements.find((e) => e.identifier === 'Echo Box')?.label).toBe('Echo Box')
+        reader.stop()
+      })
+
+      it.each([
+        ...ACCEPTED_CAPTURES,
+        ...REJECTED_CAPTURES,
+        { file: '../the-app-tree.txt', bundleId: 'io.cloudgrey.the-app', state: 'the-app running' },
+      ])('throws PlatformError naming both bundleIds when $file ($state) is returned for another app', async ({ file, bundleId }) => {
+        const body = file.startsWith('../') ? REAL_FIXTURE : readCapture(file)
+        respondWith(body)
+        const reader = new XCUITreeReader(setup())
+        const err = await reader.read('udid-A', 'com.other.app').catch((e: unknown) => e)
+        expect(err).toBeInstanceOf(PlatformError)
+        expect((err as Error).message).toContain('com.other.app')
+        expect((err as Error).message).toContain(bundleId)
+        reader.stop()
+      })
+
+      it('throws PlatformError on prefix/substring bundleId mismatches against a real capture', async () => {
+        respondWith(readCapture('xcode27-running.txt'))
+        const reader = new XCUITreeReader(setup())
+        await expect(reader.read('udid-A', 'org.wdio')).rejects.toThrow(/org\.wdiodemoapp/)
+        await expect(reader.read('udid-A', 'org.wdiodemoapp.beta')).rejects.toThrow(/org\.wdiodemoapp/)
+        reader.stop()
+      })
+    })
+
+    // Synthetic guard cases for output shapes not emitted by Xcode 26.6 / 27.1 today, kept to defend
+    // against future XCTest / runner format regressions.
+    describe('defensive guard (synthetic future-regression cases)', () => {
+      it('accepts Target Application query chains, unlabeled apps, and SpringBoard Window trees', async () => {
+        respondWith(treeFor('com.apple.springboard', {
+          pid: 42,
+          label: '',
+          queryTarget: true,
+          subtreeLines: [
+            '    Window, 0x2, {{0.0, 0.0}, {402.0, 874.0}}',
+            "      Icon, 0x3, {{20.0, 80.0}, {60.0, 60.0}}, identifier: 'Safari', label: 'Safari'",
+          ],
+        }))
+        const reader = new XCUITreeReader(setup())
+        const els = await reader.read('udid-A', 'com.apple.springboard')
+        expect(els.map((e) => e.label)).toEqual(['Safari'])
+        reader.stop()
+      })
+
+      it('throws PlatformError on a synthetic pid: 0 stub (with or without a Window frame)', async () => {
+        respondWith(treeFor('com.not.running', { pid: 0, label: '', subtreeLines: [] }))
+        const reader = new XCUITreeReader(setup())
+        const err = await reader.read('udid-A', 'com.not.running').catch((e: unknown) => e)
+        expect(err).toBeInstanceOf(PlatformError)
+        expect((err as Error).message).toMatch(/not readable yet/)
+
+        respondWith(treeFor('com.not.running', { pid: 0 }))
+        await expect(reader.read('udid-A', 'com.not.running')).rejects.toThrow(PlatformError)
+        reader.stop()
+      })
+
+      it('throws PlatformError when a parsed Window has no positive size or when no element frame can be parsed at all', async () => {
+        const reader = new XCUITreeReader(setup())
+
+        // No element frames at all.
+        respondWith(treeFor('com.app.starting', { pid: 73331, subtreeLines: [] }))
+        const err = await reader.read('udid-A', 'com.app.starting').catch((e: unknown) => e)
+        expect(err).toBeInstanceOf(PlatformError)
+        expect((err as Error).message).toMatch(/not readable yet/)
+
+        // Only zero-size non-Window element frames.
+        respondWith(treeFor('com.app.zero-other', {
+          pid: 73331,
+          subtreeLines: ['      Other, 0x2, {{0.0, 0.0}, {0.0, 0.0}}'],
+        }))
+        await expect(reader.read('udid-A', 'com.app.zero-other')).rejects.toThrow(PlatformError)
+
+        // Zero-size Window only.
+        respondWith(treeFor('com.app.hidden', {
+          pid: 73331,
+          subtreeLines: ['    Window (Main), 0x2, {{0.0, 0.0}, {0.0, 0.0}}'],
+        }))
+        await expect(reader.read('udid-A', 'com.app.hidden')).rejects.toThrow(PlatformError)
+
+        // Window without a frame at all, even when another element has a frame.
+        respondWith(treeFor('com.app.frameless-window', {
+          pid: 73331,
+          subtreeLines: [
+            '    Window (Main), 0x2',
+            "      Button, 0x3, {{10.0, 10.0}, {100.0, 40.0}}, label: 'OK'",
+          ],
+        }))
+        await expect(reader.read('udid-A', 'com.app.frameless-window')).rejects.toThrow(PlatformError)
+
+        // Framed Application with only a zero-size Window.
+        const appLine = 'Application, 0x1, {{0.0, 0.0}, {400.0, 800.0}}, pid: 73331'
+        respondWith([
+          `Attributes: ${appLine}`,
+          'Element subtree:',
+          ` →${appLine}`,
+          '    Window (Main), 0x2, {{0.0, 0.0}, {0.0, 0.0}}',
+          'Path to element:',
+          ` →${appLine}`,
+          'Query chain:',
+          " →Find: Application 'com.app.zero-window'",
+          '  Output: {',
+          `    ${appLine}`,
+          '  }',
+        ].join('\n'))
+        await expect(reader.read('udid-A', 'com.app.zero-window')).rejects.toThrow(PlatformError)
+        reader.stop()
+      })
+
+      it('logs a warning and falls back to the largest element frame when no Window node is present', async () => {
+        const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+        try {
+          const reader = new XCUITreeReader(setup())
+
+          // Other framed elements present, no Window node.
+          respondWith(treeFor('com.app.no-window', {
+            pid: 73331,
+            subtreeLines: [
+              "    Other, 0x2, {{0.0, 0.0}, {400.0, 800.0}}, label: 'Root'",
+              "      Button, 0x3, {{20.0, 40.0}, {100.0, 40.0}}, identifier: 'go', label: 'Go'",
+            ],
+          }))
+          const read = await reader.readWithTurn('udid-A', 'com.app.no-window')
+          expect(read.aspect).toBeCloseTo(2, 4)
+          expect(read.elements.find((e) => e.identifier === 'go')?.frame).toEqual({
+            x: 0.05,
+            y: 0.05,
+            width: 0.25,
+            height: 0.05,
+          })
+          expect(warn).toHaveBeenCalledWith(expect.stringContaining('Window'))
+
+          // Framed Application with no Window node also warns and falls back to its frame.
+          warn.mockClear()
+          const appLine = 'Application, 0x1, {{0.0, 0.0}, {400.0, 800.0}}, pid: 73331'
+          respondWith([
+            `Attributes: ${appLine}`,
+            'Element subtree:',
+            ` →${appLine}`,
+            'Path to element:',
+            ` →${appLine}`,
+            'Query chain:',
+            " →Find: Application 'com.app.windowless'",
+            '  Output: {',
+            `    ${appLine}`,
+            '  }',
+          ].join('\n'))
+          const appOnly = await reader.readWithTurn('udid-A', 'com.app.windowless')
+          expect(appOnly.elements).toEqual([])
+          expect(appOnly.aspect).toBeCloseTo(2, 4)
+          expect(warn).toHaveBeenCalledWith(expect.stringContaining('Window'))
+          reader.stop()
+        } finally {
+          warn.mockRestore()
+        }
+      })
+
+      it('throws PlatformError when Query chain Output is empty or has pid: 0', async () => {
+        const reader = new XCUITreeReader(setup())
+        respondWith(treeFor('com.app.missing', { pid: 73331, outputLines: [] }))
+        await expect(reader.read('udid-A', 'com.app.missing')).rejects.toThrow(PlatformError)
+
+        respondWith(treeFor('com.app.missing', { pid: 73331, outputLines: ['    Application, pid: 0'] }))
+        await expect(reader.read('udid-A', 'com.app.missing')).rejects.toThrow(PlatformError)
+        reader.stop()
+      })
+
+      it.each([
+        ['slightly altered Find line', [
+          "Attributes: Application, 0x1, pid: 10, label: 'App'",
+          'Element subtree:',
+          " →Application, 0x1, pid: 10, label: 'App'",
+          '    Window (Main), 0x2, {{0.0, 0.0}, {100.0, 200.0}}',
+          "      Button, 0x3, {{0.0, 0.0}, {50.0, 20.0}}, identifier: 'ok', label: 'OK'",
+          'Query chain:',
+          ' →Find: Application (bundleId: com.app)',
+          '  Output: {',
+          "    Application, 0x1, pid: 10, label: 'App'",
+          '  }',
+        ].join('\n')],
+        ['missing Query chain', [
+          "Attributes: Application, 0x1, pid: 1, label: 'App'",
+          'Element subtree:',
+          " →Application, 0x1, pid: 1, label: 'App'",
+          '    Window (Main), 0x2, {{0.0, 0.0}, {100.0, 200.0}}',
+          "      Button, 0x3, {{0.0, 0.0}, {50.0, 20.0}}, identifier: 'ok', label: 'OK'",
+        ].join('\n')],
+        ['unrecognized Output line', [
+          "Attributes: Application, 0x1, pid: 10, label: 'App'",
+          'Element subtree:',
+          " →Application, 0x1, pid: 10, label: 'App'",
+          '    Window (Main), 0x2, {{0.0, 0.0}, {100.0, 200.0}}',
+          "      Button, 0x3, {{0.0, 0.0}, {50.0, 20.0}}, identifier: 'ok', label: 'OK'",
+          'Query chain:',
+          " →Find: Application 'com.app'",
+          '  Output: [Application pid=10]',
+        ].join('\n')],
+        ['missing Output block after Find', [
+          "Attributes: Application, 0x1, pid: 10, label: 'App'",
+          'Element subtree:',
+          " →Application, 0x1, pid: 10, label: 'App'",
+          '    Window (Main), 0x2, {{0.0, 0.0}, {100.0, 200.0}}',
+          "      Button, 0x3, {{0.0, 0.0}, {50.0, 20.0}}, identifier: 'ok', label: 'OK'",
+          'Query chain:',
+          " →Find: Application 'com.app'",
+        ].join('\n')],
+        ['unrecognized root element format', [
+          'Element subtree:',
+          '    Window (Main), 0x2, {{0.0, 0.0}, {100.0, 200.0}}',
+          "      Button, 0x3, {{0.0, 0.0}, {50.0, 20.0}}, identifier: 'ok', label: 'OK'",
+          'Query chain:',
+          " →Find: Application 'com.app'",
+          '  Output: {',
+          "    Application, 0x1, pid: 10, label: 'App'",
+          '  }',
+        ].join('\n')],
+        ['root Application missing pid field', [
+          'Element subtree:',
+          " →Application, 0x1, label: 'App'",
+          '    Window (Main), 0x2, {{0.0, 0.0}, {100.0, 200.0}}',
+          "      Button, 0x3, {{0.0, 0.0}, {50.0, 20.0}}, identifier: 'ok', label: 'OK'",
+          'Query chain:',
+          " →Find: Application 'com.app'",
+          '  Output: {',
+          "    Application, 0x1, pid: 10, label: 'App'",
+          '  }',
+        ].join('\n')],
+        ['non-Application entry in Output', [
+          "Attributes: Application, 0x1, pid: 10, label: 'App'",
+          'Element subtree:',
+          " →Application, 0x1, pid: 10, label: 'App'",
+          '    Window (Main), 0x2, {{0.0, 0.0}, {100.0, 200.0}}',
+          "      Button, 0x3, {{0.0, 0.0}, {50.0, 20.0}}, identifier: 'ok', label: 'OK'",
+          'Query chain:',
+          " →Find: Application 'com.app'",
+          '  Output: {',
+          '    Window (Main), 0x2, {{0.0, 0.0}, {100.0, 200.0}}',
+          '  }',
+        ].join('\n')],
+      ])('logs a warning and accepts the tree when a section has an unrecognized format: %s', async (_, body) => {
+        const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+        try {
+          respondWith(body)
+          const reader = new XCUITreeReader(setup())
+          const els = await reader.read('udid-A', 'com.app')
+          expect(els.find((e) => e.identifier === 'ok')?.label).toBe('OK')
+          expect(warn).toHaveBeenCalledTimes(1)
+          reader.stop()
+        } finally {
+          warn.mockRestore()
+        }
+      })
+
+      it('still rejects when an unrecognized Find line is paired with empty Output or pid: 0', async () => {
+        const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+        try {
+          const reader = new XCUITreeReader(setup())
+          respondWith([
+            'Element subtree:',
+            " →Application, 0x1, pid: 10, label: 'App'",
+            '    Window (Main), 0x2, {{0.0, 0.0}, {100.0, 200.0}}',
+            'Query chain:',
+            ' →Find: Application (bundleId: com.app)',
+            '  Output: {}',
+          ].join('\n'))
+          await expect(reader.read('udid-A', 'com.app')).rejects.toThrow(PlatformError)
+
+          respondWith([
+            'Element subtree:',
+            " →Application, 0x1, pid: 0, label: 'App'",
+            '    Window (Main), 0x2, {{0.0, 0.0}, {100.0, 200.0}}',
+          ].join('\n'))
+          await expect(reader.read('udid-A', 'com.app')).rejects.toThrow(PlatformError)
+
+          // Missing Query chain paired with a zero-size Window rejects without logging an "accepting tree" warning.
+          respondWith([
+            'Element subtree:',
+            " →Application, 0x1, pid: 10, label: 'App'",
+            '    Window (Main), 0x2, {{0.0, 0.0}, {0.0, 0.0}}',
+          ].join('\n'))
+          await expect(reader.read('udid-A', 'com.app')).rejects.toThrow(PlatformError)
+          expect(warn).not.toHaveBeenCalled()
+          reader.stop()
+        } finally {
+          warn.mockRestore()
+        }
+      })
+
+      it.each([
+        ['empty body', ''],
+        ['stray Application error text without Element subtree', 'Could not snapshot Application, pid: 1'],
+        ['Element subtree with no elements', 'Element subtree:\n\nPath to element:\nQuery chain:\n →Find: Application \'com.app\''],
+      ])('throws PlatformError for invalid response with no usable tree: %s', async (_, body) => {
+        respondWith(body)
+        const reader = new XCUITreeReader(setup())
+        await expect(reader.read('udid-A', 'com.app')).rejects.toThrow(PlatformError)
+        reader.stop()
+      })
+    })
   })
 
   describe('one runner per device', () => {
@@ -385,7 +851,8 @@ describe('XCUITreeReader', () => {
       try {
         fetchMock.mockImplementation(async (url: string) => {
           if (url.includes('/health')) throw new Error('ECONNREFUSED')
-          return { ok: true, text: async () => TREE } as Response
+          const bundleId = new URL(url).searchParams.get('bundleId') ?? 'com.app'
+    return { ok: true, text: async () => treeFor(bundleId) } as Response
         })
         const reader = new XCUITreeReader(setup())
         const read = reader.read('udid-A', 'com.app')
@@ -515,6 +982,77 @@ describe('XCUITreeReader', () => {
       finish()
       await new Promise((r) => setTimeout(r, 0))
       expect(native.spawn).not.toHaveBeenCalled()
+    })
+  })
+
+  // #1297: on iOS 27 a runner started while MCP Flow Capture observed the device could not read the app once the capture
+  // ended and the app was reinstalled. The agent replaces it before that reinstall, and waits for the new one.
+  describe('recycle', () => {
+    it('replaces the device\'s runner and resolves once the new one answers', async () => {
+      const native = setup()
+      const reader = new XCUITreeReader(native)
+      await reader.read('udid-A', 'com.app')
+      await reader.recycle('udid-A')
+      expect(native.terminateRunner).toHaveBeenCalledWith('udid-A')
+      expect(native.spawn).toHaveBeenCalledTimes(2)
+      // The next read uses the new one: no third start.
+      await reader.read('udid-A', 'com.app')
+      expect(native.spawn).toHaveBeenCalledTimes(2)
+      reader.stop()
+    })
+
+    it('keeps a kept device kept, and lets any other\'s replacement go once idle', async () => {
+      const native = setup()
+      const reader = new XCUITreeReader(native, 30)
+      reader.warm('udid-A')
+      await reader.read('udid-A', 'com.app')
+      await reader.read('udid-B', 'com.app')
+      await reader.recycle('udid-A')
+      await reader.recycle('udid-B')
+      expect(native.spawn).toHaveBeenCalledTimes(4)
+      await vi.waitFor(() => expect(vi.mocked(native.terminateRunner).mock.calls.filter((c: unknown[]) => c[0] === 'udid-B')).toHaveLength(2), { timeout: 1000 })
+      await new Promise((r) => setTimeout(r, 90))
+      expect(vi.mocked(native.terminateRunner).mock.calls.filter((c: unknown[]) => c[0] === 'udid-A')).toHaveLength(1)
+      reader.stop()
+    })
+
+    it('starts nothing for a device whose runner was already let go', async () => {
+      const native = setup()
+      const reader = new XCUITreeReader(native)
+      await reader.recycle('udid-A')
+      expect(native.spawn).not.toHaveBeenCalled()
+      reader.stop()
+    })
+
+    it('leaves another device\'s runner alone', async () => {
+      const native = setup()
+      const reader = new XCUITreeReader(native)
+      await reader.read('udid-A', 'com.app')
+      await reader.read('udid-B', 'com.app')
+      await reader.recycle('udid-A')
+      expect(native.terminateRunner).not.toHaveBeenCalledWith('udid-B')
+      await reader.read('udid-B', 'com.app')
+      expect(native.spawn).toHaveBeenCalledTimes(3)
+      reader.stop()
+    })
+
+    // The read that began the cancelled launch fails as one a shutdown cancels does (`stopIfDevice`); its caller reads
+    // again. What matters is that the cancelled launch spawns nothing and one new runner serves the device.
+    it('cancels a launch still being built, and starts one new runner', async () => {
+      let finishBuild!: () => void
+      const build = vi.fn(() => new Promise<void>((r) => { finishBuild = r }))
+      const native = setup({ builtStamp: vi.fn(() => undefined), build })
+      const reader = new XCUITreeReader(native)
+      const read = reader.read('udid-A', 'com.app').then(() => 'read', (e: unknown) => (e as Error).message)
+      await vi.waitFor(() => expect(build).toHaveBeenCalled())
+      const recycled = reader.recycle('udid-A')
+      finishBuild()
+      await recycled
+      expect(await read).toMatch(/cancelled/)
+      expect(native.spawn).toHaveBeenCalledTimes(1)
+      await reader.read('udid-A', 'com.app')
+      expect(native.spawn).toHaveBeenCalledTimes(1)
+      reader.stop()
     })
   })
 

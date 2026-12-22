@@ -10,6 +10,8 @@ import { useBuildLoader } from '@/hooks/useBuildLoader';
 import { useAgentSession } from '@/hooks/useAgentSession';
 import { useDeviceSelector } from '@/hooks/useDeviceSelector';
 import { useAuth } from '@/hooks/useAuth';
+import { useFocusAfterSwap } from '@/hooks/useFocusAfterSwap';
+import { useFocusWithin } from '@/hooks/useFocusWithin';
 import { DeviceCardActions } from '@/components/device/DeviceCardActions';
 import { shownName } from '@/lib/deviceGroups';
 import { DeviceViewer } from '@/components/DeviceViewer';
@@ -106,7 +108,7 @@ function QASessionPage() {
   const [takeOver, setTakeOver] = useState<DeviceSummary | null>(null);
   const takeOverCardRef = useRef<HTMLElement | null>(null);
   const searchRef = useRef<HTMLInputElement>(null);
-  const listRef = useRef<HTMLDivElement>(null);
+  const appCrumbRef = useRef<HTMLButtonElement>(null);
   const onListedRef = useRef<(sessions: SessionInfo[]) => void>(() => {});
 
   const { build } = useBuildLoader(buildId);
@@ -120,6 +122,16 @@ function QASessionPage() {
     startDevice, resetDevice, handleBack, handleBackToMacs, handleSessionEnded,
     resumed, send,
   } = useAgentSession(os, (listed) => onListedRef.current(listed));
+
+  const listRef = useRef<HTMLDivElement>(null);
+  // **Picking a Mac swaps its list for that Mac's devices, and the card that had focus goes with it** (#1234), so focus
+  // fell to `body`, the top of the page. The device list's first control, its search, takes it instead. The viewer is
+  // left out: before its stream arrives the only thing in it that takes focus is the Steps chip, which is no control and
+  // is replaced when the stream arrives, so focus would be moved there only to drop again.
+  const { ref: listSwapRef, onFocus: onListFocus } = useFocusAfterSwap<HTMLDivElement>(selectedAgent ? 'devices' : 'macs');
+  // A session that ends takes the whole viewer with it, the app log box and the toolbar's menus included. Its end is
+  // where focus is decided, not its removal: see `useFocusWithin`.
+  const viewerFocus = useFocusWithin();
 
   const selectedSession = agentGroups.find((s) => s.agentName === selectedAgent);
   const me = useAuth().user;
@@ -175,8 +187,8 @@ function QASessionPage() {
     beginDevice(d, false);
   }, [stopResuming, beginDevice]);
 
-  const leaveDevice = useCallback(() => { handleBack(); clearSessionUrl(); stopResuming(); }, [handleBack, clearSessionUrl, stopResuming]);
-  const leaveMac = useCallback(() => { handleBackToMacs(); clearSessionUrl(); stopResuming(); }, [handleBackToMacs, clearSessionUrl, stopResuming]);
+  const leaveDevice = useCallback(() => { viewerFocus.forget(); handleBack(); clearSessionUrl(); stopResuming(); }, [viewerFocus, handleBack, clearSessionUrl, stopResuming]);
+  const leaveMac = useCallback(() => { viewerFocus.forget(); handleBackToMacs(); clearSessionUrl(); stopResuming(); }, [viewerFocus, handleBackToMacs, clearSessionUrl, stopResuming]);
 
   // Read in the listing handler rather than in an effect over `sessions`: what follows from a listing is a reaction to
   // that message, and it sets state.
@@ -221,12 +233,31 @@ function QASessionPage() {
   }, [build, resuming, connected, send]);
 
   // Where focus goes when a notice above the list removes itself: the list's first control, never `body`. Not a control
-  // in the notices, which are the thing going away.
+  // in the notices, which are the thing going away. An overloaded Mac's card is disabled and its wrapper is the stop
+  // instead, so that counts too: a session ended for the Mac running short comes back to exactly that card.
   const focusList = useCallback(() => {
-    const controls = listRef.current?.querySelectorAll<HTMLElement>('input, button:not([disabled])') ?? [];
+    const controls = listRef.current?.querySelectorAll<HTMLElement>('input, button:not([disabled]), [tabindex="0"]') ?? [];
     const first = searchRef.current ?? [...controls].find((el) => !el.closest('[data-resume-notices]'));
     first?.focus();
-  }, []);
+    return first !== undefined;
+  }, [listRef]);
+
+  // Going up to the Mac list when no Mac is listed: a single-Mac team whose agent went away, which the relay stops
+  // listing while it holds the session. The breadcrumb's app entry is on the page in every state and is where going up
+  // leads from here. Asked of the list, not of `body`: a breadcrumb entry going back still holds focus at this point,
+  // and is replaced only when the header renders.
+  const focusListOrApp = useCallback(() => {
+    if (!focusList()) appCrumbRef.current?.focus();
+  }, [focusList]);
+
+  // **The breadcrumb entry that goes back stops being a button once used**, so it drops its own focus. It sits in the
+  // header, outside the region above, so it says where focus goes itself: the list it went back to. Only when it had
+  // focus, which a mouse click in Safari or Firefox does not give it.
+  const backFromCrumb = useCallback((crumb: HTMLElement, leave: () => void) => {
+    const hadFocus = document.activeElement === crumb;
+    flushSync(leave);
+    if (hadFocus) focusListOrApp();
+  }, [focusListOrApp]);
 
   const interrupted: InterruptedSession[] = interruptedSessions(sessions, os);
   const resumeInterrupted = useCallback((s: InterruptedSession) => {
@@ -254,17 +285,31 @@ function QASessionPage() {
   const onSessionEnded = useCallback((reason: ViewerStoppedReason) => {
     // A resume that met the session still held: not an end, the wait the URL entry would have shown. Back to the list
     // with the session as the target again, read as held by another of this tester's tabs.
+    // Asked before the viewer goes: focus in it, or lost from it while the agent was away, moves to the Mac list the
+    // session ended back to. Focus the tester put anywhere else stays there.
+    // So does focus on whatever the end itself removes, such as the breadcrumb's build and Mac entries, which stop being
+    // buttons once no Mac is picked.
+    const owesFocus = viewerFocus.has();
+    const before = document.activeElement;
+    viewerFocus.forget();
     if (reason === 'busy-elsewhere' && resumed && activeSessionId) {
       const now = Date.now();
-      handleSessionEnded();
-      setResumeTarget({ sessionId: activeSessionId, deviceId, since: now, ownTabSince: now });
-      return;
+      flushSync(() => {
+        handleSessionEnded();
+        setResumeTarget({ sessionId: activeSessionId, deviceId, since: now, ownTabSince: now });
+      });
+    } else {
+      const notice = SESSION_ENDED_NOTICE[reason];
+      toast.error(notice.title, { description: notice.description });
+      flushSync(() => {
+        handleSessionEnded();
+        clearSessionUrl();
+      });
     }
-    const notice = SESSION_ENDED_NOTICE[reason];
-    toast.error(notice.title, { description: notice.description });
-    handleSessionEnded();
-    clearSessionUrl();
-  }, [handleSessionEnded, clearSessionUrl, resumed, activeSessionId, deviceId]);
+    const removed = before !== null && before !== document.body && !before.isConnected;
+    if (!owesFocus && !removed) return;
+    focusListOrApp();
+  }, [handleSessionEnded, clearSessionUrl, resumed, activeSessionId, deviceId, viewerFocus, focusListOrApp]);
 
   const { setNode: setBreadcrumb } = useBreadcrumb();
   useEffect(() => {
@@ -275,7 +320,7 @@ function QASessionPage() {
           <BreadcrumbList>
             <BreadcrumbItem>
               <BreadcrumbLink asChild>
-                <button onClick={() => navigate(`/app-center?appId=${build.app_id}`)}>
+                <button ref={appCrumbRef} onClick={() => navigate(`/app-center?appId=${build.app_id}`)}>
                   {build.name}
                 </button>
               </BreadcrumbLink>
@@ -284,7 +329,7 @@ function QASessionPage() {
             <BreadcrumbItem>
               {selectedAgent ? (
                 <BreadcrumbLink asChild>
-                  <button onClick={leaveMac}>{buildLabel(build)}</button>
+                  <button onClick={(e) => backFromCrumb(e.currentTarget, leaveMac)}>{buildLabel(build)}</button>
                 </BreadcrumbLink>
               ) : (
                 <BreadcrumbPage>{buildLabel(build)}</BreadcrumbPage>
@@ -296,7 +341,7 @@ function QASessionPage() {
                 <BreadcrumbItem>
                   {activeSessionId ? (
                     <BreadcrumbLink asChild>
-                      <button onClick={leaveDevice}>{selectedAgent}</button>
+                      <button onClick={(e) => backFromCrumb(e.currentTarget, leaveDevice)}>{selectedAgent}</button>
                     </BreadcrumbLink>
                   ) : (
                     <BreadcrumbPage>{selectedAgent}</BreadcrumbPage>
@@ -322,7 +367,7 @@ function QASessionPage() {
       </div>
     );
     return () => setBreadcrumb(null);
-  }, [build, selectedAgent, activeSessionId, deviceLabel, navigate, leaveDevice, leaveMac, setBreadcrumb]);
+  }, [build, selectedAgent, activeSessionId, deviceLabel, navigate, leaveDevice, leaveMac, backFromCrumb, setBreadcrumb]);
 
   return (
     <div className="flex h-full min-h-0 gap-6 p-6">
@@ -349,7 +394,7 @@ function QASessionPage() {
             </div>
           )}
           {activeSessionId ? (
-            <div className="min-h-full flex items-center justify-center py-6 px-8 min-w-max">
+            <div className="min-h-full flex items-center justify-center py-6 px-8 min-w-max" onFocus={viewerFocus.onFocus}>
               <DeviceViewer
                 // Keyed, so a different session is a different mount: the viewer's per-mount records (the reset already
                 // sent, the installs kept) belong to one session.
@@ -366,7 +411,9 @@ function QASessionPage() {
                 capturingSteps={me?.flowCapture}
               />
             </div>
-          ) : selectedAgent ? (
+          ) : (
+            <div ref={listSwapRef} onFocus={onListFocus}>
+            {selectedAgent ? (
             <div className="flex flex-col gap-5">
               {/* No back button here: the breadcrumb's build entry returns to the Macs, as every other page goes
                   back through the breadcrumb. */}
@@ -632,6 +679,8 @@ function QASessionPage() {
                   })}
                 </div>
               )}
+            </div>
+            )}
             </div>
           )}
         </div>

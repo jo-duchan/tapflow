@@ -56,6 +56,20 @@ happened to show. Each cites where it holds.
    the case 020 warns about, not a precedent. A view references nothing and is dropped and recreated when its table
    gains a column. Dropping a column is a decision of its own. A column nothing reads: `builds.label` (the upload
    still writes it).
+6. **One `users` row is not a person**: `placeholder = 1` (migration 025, at most one by a partial unique index) is
+   the author a removed member's comments move to (#1327), since `comments.author_id` is NOT NULL and `comments`
+   cannot be rebuilt (rule 5). A team route that lists members, or acts on one by an id taken from the request, adds
+   `placeholder = 0`; an id from a session cannot name the row, since it has no password. Find the row itself only by
+   the flag, never by its address. Rules and reasons: `lib/removedMember.ts`.
+7. **A build id is never handed out twice** (migration 026, #435). `build_id_high_water` holds the highest id ever
+   inserted, and the upload inserts `high_water + 1` explicitly. The trigger `builds_id_never_reused` aborts any
+   `INSERT INTO builds` whose id is at or below the mark, with `build id already used`. That includes a manual SQL
+   fix and a row copied back from a backup. To put such a row back, give it a new id the way the upload does:
+   `(SELECT high_water + 1 FROM build_id_high_water)`, and move its comments, recordings and runs to that id. Leaving
+   the id out does not work: SQLite then picks `MAX(id) + 1`, which is at or below the mark once the newest builds were
+   deleted. Lowering the mark is safe only when no build ever had an id above the new value, because the next upload
+   would hand that id out again. On an install that existed before 026, the mark starts at the highest id still
+   present, so an id purged before the upgrade can be handed out once more.
 
 iOS build format: `.app.zip` **or** `.tar.gz`/`.tgz` (EAS `eas build` simulator artifacts). `.ipa` uploads return 400. `.tar.gz` is stored natively (no re-zip) so the `.app`'s exec bits / symlinks survive to install time; `tar` extraction happens on the macOS agent.
 - Auto-extracts `CFBundleIdentifier`, `CFBundleShortVersionString`, `CFBundleVersion`, `CFBundleDisplayName`/`CFBundleName` from the top-level `*.app/Info.plist` (zip: `unzip -p`; tar: `tar -xzOf`).
@@ -233,8 +247,17 @@ announced `'device-updates'` on `agent:registered`. `handleAgentDevices` diffs i
   off its other sessions — an agent that registered with no devices has none to read, and its first device would
   otherwise come out with no agent name, no capabilities, and no way for the next restart to rebind it.
 - **A listed device is refreshed by `refreshDevice`, not `agentFields`.** Name, form factor, and a version the list
-  still carries. `deviceStatus` and `deviceServiceTier` come from `device:ready` and shutdowns and the lease reads
-  them, so a list read in between must not move them. `REFRESHED_FIELDS` is held against `deviceFields` by a test.
+  still carries. `deviceServiceTier` comes from `device:ready` and shutdowns, so a list read in between must not move
+  it. `REFRESHED_FIELDS` is held against `deviceFields` by a test.
+- **Its status is taken from the list only while the relay is not tracking the device itself** (`applyListedStatus`,
+  #1410): no boot pending, no ready stream (`readySent`; a stream socket registered before `device:ready` does not
+  count), no eviction within its grace, and only `booted` or `shutdown`. Otherwise a
+  device started or quit outside tapflow kept the status it registered with, so a quit one's boot was charged warm and
+  one started by hand could be leased and reset. A listed `shutdown` clears what `device:shutdown-done` does. The agent
+  sends a status change and resends its list every 10 reads, so a status dropped here is offered again. An agent whose
+  device went down under a stream has to say so, or the relay keeps counting it as streaming: Android reports the dead stream with an
+  uncorrelated `device:boot-error`, iOS closes the socket once simctl lists the simulator shut down (its capture helper
+  exits when the device does; before, it sent the last picture for good and nothing ended).
 - **A device that left is removed only if nobody holds it.** One in use is marked `deviceGone`, left out of the
   listing and the lease, and removed by the heartbeat (`sweepGoneDevices`) once `goneAndVacant`: an idle shutdown
   sends `device:shutdown` and keeps the session, so no single place sees a session stop being held. Removal goes
@@ -244,8 +267,8 @@ announced `'device-updates'` on `agent:registered`. `handleAgentDevices` diffs i
   holder, keep the session from being swept.
 - **Only the socket that registered last takes a list** (`latestAgentSocket`). A re-register evicts the sockets it
   finds through their sessions, so one that registered with no devices lingers until the heartbeat.
-- The two-reads-in-a-row rule for a missing device lives in the agent (`DeviceListWatcher`): the agent sends only on
-  change, so the relay never hears the second absence.
+- The two-reads-in-a-row rule for a missing device lives in the agent (`DeviceListWatcher`): the agent sends on
+  change (and a resend carries the device as last sent), so the relay never hears the second absence.
 
 Device prefs and favourites (`api/devicePrefs.ts`, migration 021) are laid over `agents:listed` by
 `withDevicePrefs`, keyed by `SessionInfo.agentKey` (`agentId ?? agentName`) and the device id. **Nothing is removed
@@ -280,7 +303,8 @@ ids it has pictures of; each is read with `GET …/capture/snapshot/thumbnails/:
 - **Recorded after the send, never before.** One `captures.recordInput` call follows each `agentSocket.send` in the
   input, app-command, clipboard and network paths, so a refused input is not recorded. `CaptureStore` never throws into
   that path. The agent's ack is recorded too (`recordAck`), so a refused or failed input reads differently from one that
-  landed, and so is each chrome change (a turn or fold: points on either side are in different frames) — its geometry
+  landed — except an error that may have landed (`unconfirmed`, or a reason this relay does not know: `mayHaveLanded`),
+  which records none, so the step replays rather than being skipped as refused, and so is each chrome change (a turn or fold: points on either side are in different frames) — its geometry
   only: the bezel and button images are emptied (`withoutImages`), keeping `framePng` as a key since it marks iOS chrome.
 - **Who is recorded**: a holder that declared `clientKind: 'dashboard'`, whose user is a real user id (not `anon` or
   `unidentified:*` — nobody could read that back with a cookie), and whose own setting is on (`users.flow_capture`,
@@ -315,7 +339,13 @@ ids it has pictures of; each is read with `GET …/capture/snapshot/thumbnails/:
   the person is still recorded when it comes. A snapshot first reads a field still being typed in and waits up to
   `SNAPSHOT_READ_WAIT_MS` for reads in flight (`settleReads`).
   `ui:field:response` is consumed here and **never forwarded**: it is the field's whole contents — what the person
-  typed, and any text the app or AutoFill put there — which only the capture keeps. It is accepted only from the
+  typed, and any text the app or AutoFill put there — which only the capture keeps, and a flow's `assertField` reads
+  through `GET /api/v1/sessions/:sessionId/field` (#1486): answered only to the session's holder, and only if the client that asked still holds it when the agent answers (its value can be what
+  the screen does not show, a hidden field behind a PIN's boxes), with the identifier, placeholder, `secure` and value
+  alone, never logged, and `unsupported` for an agent without `field-value`. A person's session is answered to their
+  browser's cookie only, as the capture's reads are, never to their `view` PAT. A tool on the relay's own Mac holds its
+  session as `anon` (the loopback handshake reads no PAT), so an `anon` session is answered to a local request that
+  is not a browser: no cookie, no Origin, no `Sec-Fetch-Site` (a browser sends no Origin on a same-origin GET). `ui:field:response` is accepted only from the
   session's own agent socket, and a secure field's `value` is dropped here whatever the agent sent. **Neither read,
   nor watching the person, is gated by the Mac's memory.** No agent that names `field-value` or `keyboard-state` starts
   anything on the Mac to answer: iOS reads from inside the app (ios-agent AGENTS.md, "App observer"), Android through a
@@ -399,7 +429,7 @@ Files live in `run-videos/` beside `uploads/`.
 
 전체 목록 및 설명: [`docs/reference/configuration.md`](../../docs/reference/configuration.md)
 
-설치 디렉토리: `lib/dataDir.ts`의 `resolveInstallDir()`이 `TAPFLOW_HOME` → 현재 폴더가 이미 설치 → `~/.tapflow` 순으로 정한다. 설정 파일 안의 상대 경로(`local.dataDir`, `tls.certPath`)는 **그 파일이 있는 폴더 기준**이고, `TAPFLOW_DATA_DIR`만 셸 기준이다. 데이터는 설치 디렉토리 안에서 `.tapflow/data` → `.tapflow-data` → `data`(새 기본값) 순으로 찾는다. `jwt-secret` 하나만 든 데이터 폴더는 설치로 치지 않는다 — 예전 CLI가 실행한 자리마다 남긴 흔적이고, 릴레이는 부팅 때 항상 `tapflow.db`를 만든다.
+설치 디렉토리: `lib/dataDir.ts`의 `resolveInstallDir()`이 `TAPFLOW_HOME` → 현재 폴더가 이미 설치 → `~/.tapflow` 순으로 정한다. 설정 파일 안의 상대 경로(`local.dataDir`, `tls.certPath`)는 **그 파일이 있는 폴더 기준**이고, `TAPFLOW_DATA_DIR`만 셸 기준이다. 데이터는 설치 디렉토리 안에서 `.tapflow/data` → `.tapflow-data` → `data`(새 기본값) 순으로 찾는다. `jwt-secret` 하나만 든 데이터 폴더는 설치로 치지 않는다 — 예전 CLI가 실행한 자리마다 남긴 흔적이고, 릴레이는 부팅 때 항상 `tapflow.db`를 만든다. 릴레이는 데이터 폴더를 **새로 만들 때만** `*` 한 줄짜리 `.gitignore`를 함께 둔다(`ensureDataDir`). 레포 안에 생긴 데이터 폴더의 DB와 `jwt-secret`이 커밋되지 않게 하려는 것이다. #1415에서 둘 다 커밋됐다. 이미 있는 폴더에는 쓰지 않는다. 일부러 추적하는 폴더라면 이후 추가되는 파일이 조용히 빠지기 때문이다. 설치 판정에서 이 `.gitignore`는 데이터로 치지 않는다.
 
 JWT 시크릿은 `getJwtSecret()`으로 **처음 쓸 때** 만든다. `RelayServer.start()`가 부팅 때 한 번 호출하므로 로그와 실패 시점은 전과 같고, 릴레이를 띄우지 않는 CLI 명령은 아무 데도 시크릿을 남기지 않는다. `JWT_SECRET` 길이 검증만 import 시점에 그대로 둔다(파일을 만들지 않으므로 부작용이 없다).
 
@@ -447,6 +477,11 @@ JWT 시크릿은 `getJwtSecret()`으로 **처음 쓸 때** 만든다. `RelayServ
   to `::` takes the `::1` that `localhost` tries first. Either takes the test's connections, which showed up as stray
   404s and `not found` bodies in rolesMatrix and teamAccounts on a Mac running other local servers. Only the relay and
   the test both on 127.0.0.1 makes the other bind fail (`relayListenHost.test.ts`).
+  Both halves are checked: `vitest.relayLoopback.ts` (root, a setup file every package gets through
+  `vitest.shared.ts`) refuses a relay started in a test worker that would bind anything else, at the bind itself
+  (a relay a test spawns as a child process, as cli's `smoke.test.ts` does, is out of its reach), and
+  `scripts/__tests__/testRelayDialsLoopback.test.mjs` refuses a `localhost` dial written at a call site. The
+  second is spelling only. Not caught on CI otherwise: a runner has no other server on the port, so it stays green.
 
 ---
 

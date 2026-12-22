@@ -2,6 +2,7 @@ import { randomBytes } from 'node:crypto'
 import { chmod, lstat, mkdir, readFile, readdir, rename, rm, unlink, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import type { FieldReadReason, FocusedField, KeyboardState, ObservedElement, TouchObservation } from '@tapflowio/protocol'
+import { fromFramePoint } from '@tapflowio/protocol/screen'
 import { toFocusedField, toKeyboardState } from './XCUITreeReader.js'
 
 /**
@@ -20,15 +21,38 @@ import { toFocusedField, toKeyboardState } from './XCUITreeReader.js'
  * here; one whose nonce or bundle is not the one asked is dropped.
  */
 export type ObserverRead =
-  | { kind: 'answer'; keyboard: unknown; field: unknown }
+  /** `insert`: this observer types on request (#1404), as `insert` does. Absent from one injected before it could. */
+  | { kind: 'answer'; keyboard: unknown; field: unknown; insert?: boolean }
   /** The app left the foreground (its background marker) or has no process: the runner's "not in front". */
   | { kind: 'away' }
   /** The app is running and did not answer: not judged. */
   | { kind: 'silent' }
 
+export type ObserverTreeRead =
+  /** `reach`: this observer answers `reach` requests (#1505 PR C). Absent from one injected before it could. */
+  | { kind: 'answer'; nodes: unknown; orientation: unknown; pid: number; reach?: true }
+  | { kind: 'declined'; why: string; pid: number }
+  | { kind: 'away' }
+  /** The app was asked and did not answer by the deadline. */
+  | { kind: 'silent' }
+  /** Not asked (a read waited in line past the relay's patience, or the request could not be written), or answered with
+   *  something that is not a tree: says nothing about whether the app answers. */
+  | { kind: 'unanswered' }
+
+/** Where touches meant for the targets land, as the app judged them (`tfo_reach_answer`): one entry per target, each
+ *  a `ReachResult` or `{state: 'runner'}` for one the runner must answer; or the whole request declined. */
+export type ObserverReachRead =
+  | { kind: 'answer'; results: unknown[]; pid: number }
+  | { kind: 'declined'; why: string; pid: number }
+  | { kind: 'away' }
+  | { kind: 'silent' }
+  | { kind: 'unanswered' }
+
 export interface ObserverHost {
   /** Whether the app has a process on the device (`launchctl list`). Asked only when no answer came at once. */
   appRunning(udid: string, bundleId: string): Promise<boolean>
+  /** The pid of the app's process now, or null. Without it, no process is taken as the one a launch recorded. */
+  appPid?(udid: string, bundleId: string): Promise<number | null>
 }
 
 export interface AppObserverOptions {
@@ -47,8 +71,9 @@ export interface AppObserverOptions {
 
 /** An answer this old has no reader: its request was taken back. Holds a non-secure value, so it does not stay. */
 const STRAY_ANSWER_MS = 5_000
-/** The longest an answer can trail its request: a request under 2 s old answered at start, after up to 1 s of waiting. */
-const LATE_ANSWER_MS = 3_000
+/** The longest an answer can trail its request: a request under 2 s old answered at start, after up to 1 s of waiting,
+ *  then a web view's page asked for at least 100 ms more (app-observer.m `TFO_WEB_ANSWER_MIN_MS`). */
+const LATE_ANSWER_MS = 3_500
 /** A read queued longer than this is one the relay (`FIELD_READ_TIMEOUT_MS`, 5 s) has given up on. */
 const STALE_QUEUE_MS = 4_000
 /**
@@ -59,6 +84,21 @@ const STALE_QUEUE_MS = 4_000
  * on the home screen, kept the home-screen taps before the icon tap.
  */
 const PROCESS_CHECK_MS = 50
+
+/** An insert request or claim this old was given up on by an agent that went away: it holds the text, so it goes. */
+const STRAY_INSERT_MS = 30_000
+
+/** What `insert` came to. `answered`: the app's word. `not-taken`: taken back before the app claimed it, so nothing was
+ *  typed. `claimed`: the app took it and did not answer in time, so it may still be typed — never sent again. */
+export type InsertOutcome =
+  | { kind: 'answered'; result: 'inserted' | 'refused' | 'unsupported'; landed?: 'exact' | 'changed' | 'unchanged' }
+  | { kind: 'not-taken' }
+  | { kind: 'claimed' }
+  /** Never sent: the request could not be written, or its marker key could not follow it. Nothing reached the app. */
+  | { kind: 'not-sent' }
+
+const INSERT_RESULTS = new Set(['inserted', 'refused', 'unsupported'])
+const INSERT_LANDED = new Set(['exact', 'changed', 'unchanged'])
 
 const randomNonce = (): bigint => (randomBytes(8).readBigUInt64BE() >> 1n) + 1n
 
@@ -169,8 +209,94 @@ export class AppObserver {
     return next
   }
 
+  /**
+   * The app's UI tree, from XCUITest's own snapshot taken inside the app (#1505), in line with the reads on this device.
+   * `answer` carries the nodes, the scene's orientation and the answering pid; `declined` is the app saying this read is
+   * the runner's (inactive under a system alert, no snapshot, content in another process), with its reason.
+   */
+  tree(udid: string, bundleId: string): Promise<ObserverTreeRead> {
+    const before = this.queues.get(udid) ?? Promise.resolve()
+    const queuedAt = Date.now()
+    const next = before.catch(() => undefined).then(async (): Promise<ObserverTreeRead> => {
+      if (Date.now() - queuedAt > this.staleQueueMs) return { kind: 'unanswered' }
+      const got = await this.exchange(udid, bundleId, 'tree:')
+      if (got.kind === 'unsent' || got.kind === 'foreign') return { kind: 'unanswered' }
+      if (got.kind !== 'body') return got
+      const pid = got.body['pid']
+      const tree = got.body['tree'] as Record<string, unknown> | undefined
+      if (typeof pid !== 'number' || typeof tree !== 'object' || tree === null) return { kind: 'unanswered' }
+      if (typeof tree['why'] === 'string') return { kind: 'declined', why: tree['why'], pid }
+      return { kind: 'answer', nodes: tree['nodes'], orientation: tree['orientation'], pid, ...(got.body['reach'] === 1 ? { reach: true as const } : {}) }
+    })
+    this.queues.set(udid, next)
+    void next.finally(() => { if (this.queues.get(udid) === next) this.queues.delete(udid) }).catch(() => undefined)
+    return next
+  }
+
+  /**
+   * Where touches meant for `targets` land, judged inside the app (#1505 PR C), in line with the reads on this device.
+   * The targets go in `reach.<nonce>.json` (0600) beside the request, written before it, since a request is two lines;
+   * they hold labels, so the file goes whatever the outcome — the app removes it when it reads it, and this when the
+   * answer comes or the request is given up on.
+   */
+  reach(udid: string, bundleId: string, targets: readonly unknown[]): Promise<ObserverReachRead> {
+    const before = this.queues.get(udid) ?? Promise.resolve()
+    const queuedAt = Date.now()
+    const next = before.catch(() => undefined).then(async (): Promise<ObserverReachRead> => {
+      if (Date.now() - queuedAt > this.staleQueueMs) return { kind: 'unanswered' }
+      const body = JSON.stringify(targets)
+      const got = await this.exchange(udid, bundleId, 'reach:', (nonce) => ({ name: `reach.${nonce}.json`, body }))
+      if (got.kind === 'unsent' || got.kind === 'foreign') return { kind: 'unanswered' }
+      if (got.kind !== 'body') return got
+      const pid = got.body['pid']
+      const reach = got.body['reach'] as Record<string, unknown> | undefined
+      if (typeof pid !== 'number' || typeof reach !== 'object' || reach === null) return { kind: 'unanswered' }
+      if (typeof reach['why'] === 'string') return { kind: 'declined', why: reach['why'], pid }
+      const results = reach['results']
+      if (!Array.isArray(results)) return { kind: 'unanswered' }
+      return { kind: 'answer', results, pid }
+    })
+    this.queues.set(udid, next)
+    void next.finally(() => { if (this.queues.get(udid) === next) this.queues.delete(udid) }).catch(() => undefined)
+    return next
+  }
+
   private async ask(udid: string, bundleId: string): Promise<ObserverRead> {
-    if (!bundleId) return { kind: 'silent' }
+    const got = await this.exchange(udid, bundleId, '')
+    if (got.kind === 'unsent' || got.kind === 'foreign') return { kind: 'silent' }
+    if (got.kind !== 'body') return got
+    const body = got.body
+    return { kind: 'answer', keyboard: body['keyboard'], field: body['field'], ...(body['insert'] === 1 ? { insert: true } : {}) }
+  }
+
+  /**
+   * One request, `<prefix><nonce>` and the bundle, and its answer: the body when its nonce and bundle are the ones asked.
+   * `silent` only when the app was asked and the deadline passed; `unsent` when nothing was asked, `foreign` when what
+   * came back was not this request's answer.
+   */
+  private async exchange(
+    udid: string, bundleId: string, prefix: string, attach?: (nonce: string) => { name: string; body: string },
+  ): Promise<{ kind: 'body'; body: Record<string, unknown> } | { kind: 'away' } | { kind: 'silent' } | { kind: 'unsent' } | { kind: 'foreign' }> {
+    if (!attach) return this.exchangeOnce(udid, bundleId, prefix, undefined)
+    let attached: string | undefined
+    try {
+      return await this.exchangeOnce(udid, bundleId, prefix, (nonce) => {
+        const a = attach(nonce)
+        attached = join(this.dir(udid), a.name)
+        return a
+      })
+    } finally {
+      if (attached) {
+        await rm(attached, { force: true })
+        await rm(`${attached}.tmp`, { force: true })
+      }
+    }
+  }
+
+  private async exchangeOnce(
+    udid: string, bundleId: string, prefix: string, attach: ((nonce: string) => { name: string; body: string }) | undefined,
+  ): Promise<{ kind: 'body'; body: Record<string, unknown> } | { kind: 'away' } | { kind: 'silent' } | { kind: 'unsent' } | { kind: 'foreign' }> {
+    if (!bundleId) return { kind: 'unsent' }
     const dir = this.dir(udid)
     // Behind the home screen or another app: a suspended app cannot answer, and waiting out the deadline would only
     // make every read there slow.
@@ -179,13 +305,18 @@ export class AppObserver {
     // timeout to be cleared.
     await this.takeBack(dir, '')
     const nonce = this.nonce().toString()
-    const request = `${nonce}\n${bundleId}`
+    const request = `${prefix}${nonce}\n${bundleId}`
     const answer = join(dir, `${nonce}.json`)
     try {
+      if (attach) {
+        const a = attach(nonce)
+        await writeFile(join(dir, `${a.name}.tmp`), a.body, { mode: 0o600 })
+        await rename(join(dir, `${a.name}.tmp`), join(dir, a.name))
+      }
       await writeFile(join(dir, 'request.tmp'), request, { mode: 0o600 })
       await rename(join(dir, 'request.tmp'), join(dir, 'request'))
     } catch {
-      return { kind: 'silent' }   // no directory: the device was not prepared (an older boot path)
+      return { kind: 'unsent' }   // no directory: the device was not prepared (an older boot path)
     }
     const asked = Date.now()
     const deadline = asked + this.deadlineMs
@@ -199,10 +330,8 @@ export class AppObserver {
         // The request too: one left behind is answered again by a process started within 2 s, into a file nobody reads.
         await this.takeBack(dir, request)
         const body = parse(text)
-        if (body && body['nonce'] === nonce && body['bundle'] === bundleId) {
-          return { kind: 'answer', keyboard: body['keyboard'], field: body['field'] }
-        }
-        return { kind: 'silent' }
+        if (body && body['nonce'] === nonce && body['bundle'] === bundleId) return { kind: 'body', body }
+        return { kind: 'foreign' }
       }
       if (runningNow === false) break
       if (Date.now() >= deadline) break
@@ -226,14 +355,81 @@ export class AppObserver {
     return (await this.host.appRunning(udid, bundleId).catch(() => true)) ? { kind: 'silent' } : { kind: 'away' }
   }
 
+  /**
+   * Ask the app to insert `text` into its focused field (#1404), in line with the reads on this device. The request is
+   * `insert.<bundle>.<nonce>`; app-observer.m claims it by renaming it before doing anything, so a take-back here (an
+   * unlink of the same name) and the claim cannot both succeed: given up on, the request was either never applied
+   * (`not-taken`) or is the app's (`claimed`). The text is on disk until the claim, 0600 in the 0700 directory.
+   *
+   * The app applies it when `signal` reaches it — the agent's marker key, sent after the request is written, so it is
+   * handled after every key sent before it. `signal` answering false (no channel) takes the request back at once.
+   */
+  insert(udid: string, bundleId: string, text: string, replace: boolean, deadlineMs: number, signal: () => boolean): Promise<InsertOutcome> {
+    const before = this.queues.get(udid) ?? Promise.resolve()
+    const next = before.catch(() => undefined).then(() => this.askInsert(udid, bundleId, text, replace, deadlineMs, signal))
+    this.queues.set(udid, next)
+    void next.finally(() => { if (this.queues.get(udid) === next) this.queues.delete(udid) }).catch(() => undefined)
+    return next
+  }
+
+  private async askInsert(udid: string, bundleId: string, text: string, replace: boolean, deadlineMs: number, signal: () => boolean): Promise<InsertOutcome> {
+    // A bundle id names the file: one that could leave the directory is not asked.
+    if (!bundleId || /[/\\\0]/.test(bundleId)) return { kind: 'not-sent' }
+    const dir = this.dir(udid)
+    await this.takeBack(dir, '')
+    const nonce = this.nonce().toString()
+    const name = join(dir, `insert.${bundleId}.${nonce}`)
+    const answer = join(dir, `${nonce}.json`)
+    try {
+      await writeFile(`${name}.tmp`, JSON.stringify({ text, replace }), { mode: 0o600 })
+      await rename(`${name}.tmp`, name)
+    } catch {
+      await rm(`${name}.tmp`, { force: true })
+      return { kind: 'not-sent' }
+    }
+    if (!signal()) {
+      await unlink(name).catch(() => undefined)
+      return { kind: 'not-sent' }
+    }
+    const deadline = Date.now() + deadlineMs
+    const read = async (): Promise<InsertOutcome | undefined> => {
+      const body = parse((await readFile(answer, 'utf8').catch(() => undefined)) ?? '')
+      if (!body) return undefined
+      await unlink(answer).catch(() => undefined)
+      const outcome = body['insert'] as Record<string, unknown> | undefined
+      if (body['nonce'] !== nonce || body['bundle'] !== bundleId || typeof outcome !== 'object' || outcome === null) return undefined
+      const result = outcome['result'], landed = outcome['landed']
+      if (typeof result !== 'string' || !INSERT_RESULTS.has(result)) return undefined
+      return {
+        kind: 'answered', result: result as 'inserted' | 'refused' | 'unsupported',
+        ...(typeof landed === 'string' && INSERT_LANDED.has(landed) ? { landed: landed as 'exact' | 'changed' | 'unchanged' } : {}),
+      }
+    }
+    while (Date.now() < deadline) {
+      const got = await read()
+      if (got) return got
+      await new Promise((r) => setTimeout(r, this.pollMs))
+    }
+    // Taken back: the unlink wins only if the app has not claimed it.
+    const takenBack = await unlink(name).then(() => true, () => false)
+    if (takenBack) return { kind: 'not-taken' }
+    // Claimed: an answer that came just now still counts; one later has no reader and is removed.
+    const late = await read()
+    if (late) return late
+    setTimeout(() => { void unlink(answer).catch(() => undefined) }, this.lateAnswerMs).unref()
+    return { kind: 'claimed' }
+  }
+
   /** Remove `request` if it is still ours, and any answer older than a few seconds that nobody came for. */
   private async takeBack(dir: string, ours: string): Promise<void> {
     const request = join(dir, 'request')
     if ((await readFile(request, 'utf8').catch(() => undefined)) === ours) await unlink(request).catch(() => undefined)
     for (const name of await readdir(dir).catch(() => [] as string[])) {
-      if (!/\.json(\.tmp)?$/.test(name)) continue
+      // An insert request in flight is never swept here: only one an agent left behind long ago, since it holds text.
+      const insert = /^(insert|claimed)\./.test(name)
+      if (!insert && !/\.json(\.tmp)?$/.test(name)) continue
       const st = await lstat(join(dir, name)).catch(() => undefined)
-      if (st && Date.now() - st.mtimeMs > STRAY_ANSWER_MS) await unlink(join(dir, name)).catch(() => undefined)
+      if (st && Date.now() - st.mtimeMs > (insert ? STRAY_INSERT_MS : STRAY_ANSWER_MS)) await unlink(join(dir, name)).catch(() => undefined)
     }
   }
 
@@ -250,6 +446,23 @@ export class AppObserver {
       return !st || st.mtimeMs <= at
     }
     return !(await this.host.appRunning(udid, bundleId))
+  }
+
+  /**
+   * Whether the app's process now is `pid` and it started with this bundle's observer in it: the `started.<pid>` file
+   * app-observer.m writes from its constructor, a plain file naming the bundle. The pid now, because the file only says
+   * the pid once had an observer: a launch that failed after an earlier one leaves the earlier record, and the app
+   * reopened from its icon then runs as another process (CodeRabbit). `prepare` empties the directory at each boot, so
+   * an app still running from before a boot of a device already up goes to the paste — the safe side; keeping the files
+   * would trust what a previous boot left (adversarial review).
+   */
+  async startedIn(udid: string, bundleId: string, pid: number): Promise<boolean> {
+    const now = await this.host.appPid?.(udid, bundleId).catch(() => null)
+    if (now !== pid) return false
+    const file = join(this.dir(udid), `started.${pid}`)
+    const st = await lstat(file).catch(() => undefined)
+    if (!st?.isFile()) return false
+    return (await readFile(file, 'utf8').catch(() => undefined)) === bundleId
   }
 
   private async markedAway(dir: string, bundleId: string): Promise<boolean> {
@@ -297,6 +510,8 @@ function touchOf(body: Record<string, unknown> | undefined): AppTouch | undefine
   const observation: TouchObservation = { point: { x: point['x'], y: point['y'] }, moving: body['moving'] === true }
   const tapCount = body['tapCount']
   if (typeof tapCount === 'number' && Number.isInteger(tapCount) && tapCount > 0) observation.tapCount = tapCount
+  const turn = turnOf(observation.point, body['windowPoint'])
+  if (turn !== undefined) observation.interfaceTurn = turn
   const surface = body['surface']
   if (surface === 'keyboard' || surface === 'web' || surface === 'flutter') {
     observation.surface = surface
@@ -307,6 +522,24 @@ function touchOf(body: Record<string, unknown> | undefined): AppTouch | undefine
     if (button) observation.button = button
   }
   return { seq: body['seq'], at: body['at'], ...(num(body['down']) && body['down'] > 0 ? { down: body['down'] } : {}), bundle: body['bundle'], observation }
+}
+
+// Two points a hundredth and a half apart are one: both are the same touch, normalised by bounds in whole points.
+const TURN_TOLERANCE = 0.015
+
+/**
+ * The app's turn at a touch (#1428): the one quarter turn that carries the touch in the portrait framebuffer (`point`)
+ * to the same touch in the app's window (`windowPoint`), as `UiTreeResponse.interfaceTurn` says it. None when no turn
+ * does, as for a window that does not fill the screen, or more than one does, as near the middle of the screen.
+ */
+function turnOf(point: { x: number; y: number }, inWindow: unknown): TouchObservation['interfaceTurn'] {
+  const w = inWindow as Record<string, unknown> | undefined
+  if (typeof w !== 'object' || w === null || !num(w['x']) || !num(w['y'])) return undefined
+  const fits = ([0, 90, 180, 270] as const).filter((t) => {
+    const [x, y] = fromFramePoint(t, [point.x, point.y])
+    return Math.abs(x - (w['x'] as number)) < TURN_TOLERANCE && Math.abs(y - (w['y'] as number)) < TURN_TOLERANCE
+  })
+  return fits.length === 1 ? fits[0] : undefined
 }
 
 function touchEndOf(body: Record<string, unknown> | undefined): AppTouchEnd | undefined {

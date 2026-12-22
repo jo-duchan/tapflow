@@ -1,6 +1,6 @@
 import type { BrowserToRelay, CaptureObservation, UIElement } from '@tapflowio/protocol'
 import { fromFramePoint, type InterfaceTurn } from '@tapflowio/protocol/screen'
-import type { AgentAction, AgentCapture, TreeRead } from '@tapflowio/flow-runner/browser'
+import { reachSubject, type AgentAction, type AgentCapture, type TreeRead } from '@tapflowio/flow-runner/browser'
 import type { FlowDriver, Viewport } from '@tapflowio/flow-runner'
 
 /** How long a capture outlives the device it was made on (D8): an upper bound, not a promise. It holds what was typed,
@@ -91,6 +91,20 @@ export class AgentCaptureRecorder implements AgentCapture {
   /** A pixel of the screenshot (the device's framebuffer, as `tap` and `swipe` take it) in the app's space. */
   appPoint(x: number, y: number): [number, number] {
     return fromFramePoint(this.turn, [x, y])
+  }
+
+  /**
+   * What to ask the device's reach of before a point tap (#1485): the element the tap will be named by in the latest
+   * tree (`reachSubject`: the one under the point, or the named element around an unnamed one), and that read. None when no tree was read since the last action, as `agentSteps` would then have no tree to match the
+   * step against and would drop the answer. After a `run_flow` block, timed at its start, the latest read may be one its
+   * engine made before its last touch; `agentSteps` matches against that same read, and an answer from a changed screen
+   * can only turn a name into a point (`target` never names on the device's word), so it is asked as is.
+   */
+  reachQuestion(point: [number, number]): { tree: TreeRead; element: UIElement } | undefined {
+    const tree = this.trees.at(-1)
+    if (!tree || tree.at <= (this.actions.at(-1)?.at ?? -Infinity)) return undefined
+    const element = reachSubject(tree.elements, point)
+    return element ? { tree, element } : undefined
   }
 
   /** Record an action; a touch is paired with the touch-ends its tool sent (the last of them is the gesture's). */

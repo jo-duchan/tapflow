@@ -4,6 +4,7 @@ import type { UIElement } from '@tapflowio/agent-core'
 import type { FlowDriver, PinchFingers } from './engine.js'
 import type { KeyModifier } from './schema.js'
 import type { SessionChannel } from './sessionChannel.js'
+import type { FieldRead } from './uiTreeRead.js'
 import {
   ENVIRONMENTAL_INPUT_REASONS,
   InputRefusedError,
@@ -41,8 +42,10 @@ export type SessionDevice = Pick<SessionChannel,
   /** Where touches meant for `targets` land (#1125). Optional, so a device written before it still runs a flow: every
    *  touch is then unchecked, as on an agent that cannot judge. */
   reach?(sessionId: string, targets: ReachTarget[], signal?: AbortSignal): Promise<ReachResult[]>
+  /** The focused field (#1486). Optional, so a device written before it still runs a flow without `assertField`. */
+  readField?(sessionId: string, signal?: AbortSignal): Promise<FieldRead>
 }
-import { EnvironmentStepError, markEnvironmentFailure } from './errors.js'
+import { DeviceLacksError, EnvironmentStepError, markEnvironmentFailure } from './errors.js'
 
 // Relay, agent or session level, as opposed to a product failure the flow is
 // testing for. SessionLeftError joins the set: a client that walked away from
@@ -125,6 +128,8 @@ export class SocketFlowDriver implements FlowDriver {
     try {
       return await fn()
     } catch (e) {
+      // A key this device cannot press (#1126), as a posture on one that does not fold: the device is not at fault.
+      if (e instanceof InputRefusedError && e.reason === 'device-lacks') throw new DeviceLacksError(e.message, { cause: e })
       if (isEnvironmentFailure(e)) throw markEnvironmentFailure(e as Error)
       throw e
     }
@@ -147,6 +152,13 @@ export class SocketFlowDriver implements FlowDriver {
     return results.map((r) => (r.state === 'reachable' ? { ...r, point: fromFramePoint(this.turn, r.point) } : r))
   }
 
+  /** The focused field (#1486); `undefined` from a device that cannot ask, which the engine reports as such. */
+  async readField(signal?: AbortSignal): Promise<FieldRead | undefined> {
+    const ask = this.client.readField?.bind(this.client)
+    if (!ask) return undefined
+    return this.guard(() => ask(this.sessionId, signal))
+  }
+
   tap(x: number, y: number): Promise<void> {
     const [fx, fy] = this.point(x, y)
     this.sent({ kind: 'tap', point: [fx, fy] })
@@ -160,8 +172,8 @@ export class SocketFlowDriver implements FlowDriver {
     return this.guard(() => this.client.swipe(this.sessionId, f, t, durationMs, holdMs))
   }
 
-  inputText(text: string): Promise<void> {
-    return this.guard(() => this.client.typeText(this.sessionId, text))
+  inputText(text: string, replace?: boolean): Promise<void> {
+    return this.guard(() => this.client.typeText(this.sessionId, text, replace))
   }
 
   pressKey(code: string, modifiers?: KeyModifier[]): Promise<void> {

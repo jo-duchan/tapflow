@@ -91,6 +91,8 @@ Named imperatively from `AGENTS.md` — these describe a gate you are about to h
 |------|------|--------|
 | [simkit-internals.md](./simkit-internals.md) | reference | ios, simulator, reverse-engineering |
 | [ios-orientation-sources.md](./ios-orientation-sources.md) | reference | ios, rotation, simulator, reverse-engineering |
+| [ios-tree-runner-responses.md](./ios-tree-runner-responses.md) | reference | ios, ui-tree, xctest, measurement |
+| [ios-ui-tree-sources.md](./ios-ui-tree-sources.md) | reference | ios, ui-tree, accessibility, xctest, measurement |
 | [simulator-audio.md](./simulator-audio.md) | rationale | audio, ios, android |
 | [ios-device-recovery.md](./ios-device-recovery.md) | rationale | ios, lifecycle, recovery |
 | [capture-lag-attached-runner.md](./capture-lag-attached-runner.md) | diagnosis | performance, ios, flow-capture, measurement |
@@ -124,6 +126,7 @@ Named imperatively from `AGENTS.md` — these describe a gate you are about to h
 | [runtime-platform-registration.md](./runtime-platform-registration.md) | rationale | agent-core, architecture, extensibility |
 | [agent-keep-awake.md](./agent-keep-awake.md) | rationale | macos, performance, power |
 | [agent-event-loop-blocking.md](./agent-event-loop-blocking.md) | diagnosis | performance, streaming, agent-core, measurement |
+| [periodic-work.md](./periodic-work.md) | rules | performance, agent-core, ios, android, relay, measurement |
 | [simulator-boot-contention.md](./simulator-boot-contention.md) | diagnosis | performance, capacity, resource-management, ios, android |
 
 ### Beyond the code

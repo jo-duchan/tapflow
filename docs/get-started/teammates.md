@@ -87,3 +87,4 @@ If you forget your password, ask an Admin. The Admin clicks **Reset pwd** in **S
 - [AI Agent QA](/ai-agents): if someone sent you a link to watch an AI agent test on a device, this explains what it is.
 - [Flow Capture](/testing/flow-capture): save what you tested in a QA Session as a flow, and what the replay checks.
 - [Sign-in & accounts](/troubleshooting/accounts): what to do when an invite or password-reset link has expired.
+- [Ask an AI about tapflow](/get-started/ask-ai): get answers from your own AI tool instead of searching the docs.

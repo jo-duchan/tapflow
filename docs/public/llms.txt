@@ -11,8 +11,6 @@
 > - AI Agent QA: an AI agent drives a device through @tapflowio/mcp-server
 > - Automation QA: `tapflow flow run` replays saved YAML flows with no AI model calls, mainly in CI
 >
-> A page marked (experimental) below may still change in a minor release, and each change is listed in the CHANGELOG.
->
 > Every page below is also served as its source markdown at the same URL with a `.md` suffix, and all of them concatenated are at https://www.tapflow.dev/llms-full.txt. Korean translations of every page live under `/ko/` with the same paths and the same content.
 >
 > Read the page you need rather than the concatenation. A tool that truncates or summarises a large fetch loses the end of `llms-full.txt`, which is where the reference pages are — the CLI, the REST API and every configuration key.
@@ -22,6 +20,7 @@
 - [Introduction](https://www.tapflow.dev/get-started/introduction): What tapflow is, who does what (an operator sets up the relay and a Mac; teammates need only a browser, plus Tailscale if the team uses it), the key concepts (relay, agent, dashboard, App Center, build, QA Session, roles), architecture diagrams, and the three ways to use tapflow (Manual QA, AI Agent QA and Automation QA).
 - [Quick Start](https://www.tapflow.dev/get-started/quick-start): Operator tutorial from install to the first tap: prerequisites, tapflow setup, optional tapflow init, tapflow start and its banner, the admin account, uploading your build, Start QA, picking a Mac and device, Launch app, and inviting a teammate with the dashboard's LAN address.
 - [For teammates](https://www.tapflow.dev/get-started/teammates): For a teammate who received an invite link: accept it, save the dashboard address, pick a build in App Center, start a QA Session, leave comments, what each role (Viewer / QA / Developer / Admin) may do, and profile settings.
+- [Ask an AI about tapflow](https://www.tapflow.dev/get-started/ask-ai): Asking your own AI tool about tapflow: a prompt that uses this index without an install, opening a coding agent in the install directory `tapflow init` prepared, and what to check before acting on an answer.
 
 ## Manual QA
 
@@ -42,16 +41,16 @@
 ## AI Agent QA
 
 - [AI Agent QA](https://www.tapflow.dev/ai-agents): Overview of having an AI agent such as Claude Code test your app on iOS simulators and Android emulators over MCP: connecting an AI agent, testing and watching, saving the test as a flow, and running in CI.
-- [MCP Server](https://www.tapflow.dev/ai-agents/mcp-server): Install and configure @tapflowio/mcp-server. Supports Claude Code, Codex, Cursor, and any MCP-compatible client. Available tools: list_builds, list_devices, connect_device, disconnect_device, boot_device, shutdown_device, screenshot, query_ui_tree, tap, swipe, type_text, press_key, press_button, install_app, launch_app, run_flow, list_runs, get_run, get_testing_guide, list_captured_steps, capture_flow. connect_device returns a dashboard link for watching the device live. (experimental)
-- [AI Agent Flow Capture](https://www.tapflow.dev/ai-agents/agent-flow-capture): Save a test that an AI agent ran on a device as a reusable flow. tapflow resets the device, replays the flow without an AI model, and returns it only if it passes. (experimental)
-- [Exploratory Runs in CI](https://www.tapflow.dev/ai-agents/exploratory-runs): Run a scenario that has no flow yet in CI, with an AI agent (claude CLI + MCP) judging the screen on every run. Results can differ between runs and every run calls the model's API. Prerequisites and a GitHub Actions step. (experimental)
+- [MCP Server](https://www.tapflow.dev/ai-agents/mcp-server): Install and configure @tapflowio/mcp-server. Supports Claude Code, Codex, Cursor, and any MCP-compatible client. Available tools: list_builds, list_devices, connect_device, disconnect_device, boot_device, shutdown_device, screenshot, query_ui_tree, tap, swipe, type_text, press_key, press_button, install_app, launch_app, run_flow, list_runs, get_run, get_testing_guide, list_captured_steps, capture_flow. connect_device returns a dashboard link for watching the device live.
+- [AI Agent Flow Capture](https://www.tapflow.dev/ai-agents/agent-flow-capture): Save a test that an AI agent ran on a device as a reusable flow. tapflow resets the device, replays the flow without an AI model, and returns it only if it passes.
+- [Exploratory Runs in CI](https://www.tapflow.dev/ai-agents/exploratory-runs): Run a scenario that has no flow yet in CI, with an AI agent (claude CLI + MCP) judging the screen on every run. Results can differ between runs and every run calls the model's API. Prerequisites and a GitHub Actions step.
 
 ## Automation QA
 
 - [Automation QA](https://www.tapflow.dev/automation): Overview of replaying saved YAML flows with `tapflow flow run` and no AI model, mostly in CI: where flows come from (Flow Capture in Manual QA, AI Agent Flow Capture, by hand, or converted from Maestro), the results on Flow Runs, and running in CI.
-- [Flow Reference](https://www.tapflow.dev/automation/flows): The YAML flow format that `tapflow flow run` replays with no AI model: file structure, every step type, selectors, running flows and their exit codes, converting Maestro flows with `tapflow flow import` and its report, the link for watching a run, and how it differs from the `run_flow` MCP tool. (experimental)
-- [Flow Runs](https://www.tapflow.dev/automation/runs): The dashboard page for `tapflow flow run`'s records — CI and local runs apart, each flow's result, steps, the screen it failed on or ended on and a video of the whole flow, product vs environment failures, and a link to watch a run in progress. (experimental)
-- [Run Flows in CI](https://www.tapflow.dev/automation/ci): Replay saved flows on every build in CI with `tapflow flow run`, which calls no AI model (a GitHub Actions job that uploads the build and runs the flows), and get those flows from Flow Capture, an AI agent or by hand. (experimental)
+- [Flow Reference](https://www.tapflow.dev/automation/flows): The YAML flow format that `tapflow flow run` replays with no AI model: file structure, every step type, selectors, running flows and their exit codes, converting Maestro flows with `tapflow flow import` and its report, the link for watching a run, and how it differs from the `run_flow` MCP tool.
+- [Flow Runs](https://www.tapflow.dev/automation/runs): The dashboard page for `tapflow flow run`'s records — CI and local runs apart, each flow's result, steps, the screen it failed on or ended on and a video of the whole flow, product vs environment failures, and a link to watch a run in progress.
+- [Run Flows in CI](https://www.tapflow.dev/automation/ci): Replay saved flows on every build in CI with `tapflow flow run`, which calls no AI model (a GitHub Actions job that uploads the build and runs the flows), and get those flows from Flow Capture, an AI agent or by hand.
 
 ## Operate
 

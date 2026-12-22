@@ -1,7 +1,6 @@
 ---
 title: AI Agent Flow Capture
 description: Save a test that an AI agent ran on a device as a reusable flow. tapflow resets the device, replays the flow without an AI model, and returns it only if it passes.
-status: experimental
 ---
 
 # AI Agent Flow Capture
@@ -19,10 +18,12 @@ The replay passes only when both of these hold:
 - **Element-based steps find their element.** When the AI agent taps an element that the replay can find again, tapflow saves the tap with that element's selector. During the replay, the step waits for that element, up to 10 seconds by default (`--timeout` in `tapflow flow run`).
 - **Each expectation appears.** An expectation is an element that the AI agent chose to check after a step, such as a "Welcome back" title after signing in. tapflow adds each one to the flow as an `assertVisible` step.
 
+tapflow also adds checks of its own, the same way as [Flow Capture](/testing/flow-capture) in the dashboard. Verify replays the flow twice from a reset ([Verify](#verify)), and each tap and long press that changed the screen the same way in both replays gets an expected effect (`expect`): an element it brought, or one it took away, such as an alert closed by its OK button. Later runs fail when the tap no longer changes the screen that way ([Expected effects](/automation/flows#expected-effects)).
+
 The replay does not check:
 
 - **Which element a coordinate-based step touched.** A tap on an element that the replay cannot find again, and a swipe that tapflow cannot turn into a scroll, are saved as screen coordinates. The replay sends them without checking what they hit.
-- **What the steps changed, when no expectation shows it.** If a flow has no expectation, or every expectation was already on screen before its step, the replay does not confirm what the steps changed. The flow then carries a warning ([Read the header comment](#header-comment)).
+- **What the steps changed, when neither an expectation nor an expected effect shows it.** If a flow has neither, or every expectation was already on screen before its step, the replay does not confirm what the steps changed. The flow then carries a warning ([Read the header comment](#header-comment)).
 
 ## How to use {#how-to-use}
 
@@ -50,12 +51,15 @@ The AI agent opens a capture by passing `capture: true` to `connect_device`. Fro
 
 - Each MCP server holds only one capture at a time. When the AI agent opens a new capture, the MCP server discards the previous one, on any device.
 - A flow launches the app before its first test step, so the AI agent must launch the app at least once while capturing, with `launch_app` or with a `run_flow` that launches a build by `buildId`. Installing the app is not enough.
+- To run the test from the same state as Verify, the AI agent can add `reset: true` and a `buildId` to `capture: true`. tapflow then resets the device the same way as Verify, installs that build, and opens the capture. The AI agent still launches the app with `launch_app`. If the reset or the install fails, no capture opens, and a capture that was already open stays open. A device that is shut down must be booted with `boot_device` first. On iOS this reset clears the keychain and permission grants of every app on the device, other people's too, so the MCP server tells the AI agent to use it only for a flow you asked for.
 
 ### 2. Run the test {#walk-the-path}
 
 The AI agent runs the test as it would without a capture. The MCP server records taps, swipes, typing, keys, buttons, app launches and the steps of each flow that the AI agent runs with `run_flow`, but not installs.
 
 On the capture's device, the AI agent types text with `type_text`, after tapping the field. The MCP server refuses `press_key` with a key that types a character, and a whole `run_flow` that types text or presses such a key. Tapping the field first matters because typed text stays as plain text in the flow only when the focused field reports that it is not a secure text field ([Secrets](#secrets)).
+
+A capture records what the AI agent did, so on its own it makes no check of a field's value (`assertField`) and no `assertNotVisible` step (for an element that should be gone, such as a spinner), and gives no step its own `timeout`. The MCP server's guidance tells the AI agent to add these while it captures. The AI agent reads the screen, then runs the step with `run_flow`. The capture records that step like any other, so Verify replays it. If the step fails in that `run_flow`, the guidance tells the AI agent to leave it out of the flow and say why.
 
 ### 3. Choose the steps {#choose-steps}
 
@@ -65,7 +69,7 @@ For each step, `list_captured_steps` offers the elements that appeared after the
 
 ### 4. Verify {#verify}
 
-`capture_flow` makes the flow from the chosen steps and verifies it. It resets the device the same way as `tapflow flow run` ([Flow Capture's reset](/testing/flow-capture#range)), then replays the flow on the same engine as CI. If the replay passes, the AI agent gets the YAML. If the replay fails, the AI agent gets the number of the failed step and the reason. The [watch page](/ai-agents/mcp-server#watch-the-device) of the device the replay runs on lists the reset and then each step of the replay as it starts.
+`capture_flow` makes the flow from the chosen steps and verifies it. It resets the device the same way as `tapflow flow run` ([Flow Capture's reset](/testing/flow-capture#range)), then replays the flow on the same engine as CI. If the replay passes, the AI agent gets the YAML. The YAML gives each tapped element a selector the same way as [Flow Capture](/testing/flow-capture) in the dashboard, on the screen of the reset device. If the AI agent tapped by `text`, that selector is usually the same one. If it tapped by an identifier or a label, the selector usually differs. tapflow then resets the device and replays the flow once more, with the new selectors when they differ, before it returns the YAML. Both replays watch what each tap and long press changes, and what both saw becomes that step's expected effect. If the second replay fails, the YAML keeps the AI agent's selectors, the expected effects of the touches from the failed step on come from the first replay alone, and the result says so. Watching adds several seconds to each touch in each replay, more on Android, where each screen read takes a few seconds. Steps of a `run_flow` that the AI agent ran keep the selectors it wrote. If the first replay fails, the AI agent gets the number of the failed step and the reason. The [watch page](/ai-agents/mcp-server#watch-the-device) of the device the replay runs on lists the reset and then each step of the replay as it starts, under a Verify row with the result. A passing Verify row also offers the YAML to copy or download while the page is open. If the replay runs on another device, the capture device's watch page shows the Verify row and its result too, without the steps.
 
 The reset also brings a device back online if [network control](/testing/network-control) took it offline. On iOS, it also sets the keyboard back to its first language. If the tapflow agent that runs the device is too old for the full reset, tapflow clears only the app's data before the replay, and the result of `capture_flow` notes that only the app's data was cleared. Update the tapflow agent to get the full reset.
 
@@ -104,8 +108,7 @@ steps:
       id: password
   - inputText:
       secret: APP_PASSWORD
-  - tapOn:
-      id: sign_in
+  - tapOn: Sign in
   - assertVisible:
       label: Welcome back
       exact: true
@@ -122,7 +125,7 @@ steps:
 | `Left out, a step holding a typed secret: ...` | A step that tapflow left out because it contains a secret's value |
 | `The touch was seen to hit another element than the agent named: ...` | The device saw the touch hit another element than the one the AI agent targeted, and the UI tree read before the tap had found each of the two elements alone. The flow keeps the AI agent's target. A hidden overlay may cover it. |
 | `Written by the agent (run_flow), not observed: N blocks` | The number of step blocks that the AI agent wrote itself and ran with `run_flow` |
-| `Warning: no expectation — the flow checks only that each step could be done` | The flow has no expectation, or only expectations that were on screen before their step. The replay does not confirm what the steps changed |
+| `Warning: no expectation — the flow checks only that each step could be done` | The flow has no expectation and no expected effect, or only expectations that were on screen before their step. The replay does not confirm what the steps changed |
 | `Warning: N of M steps left out` | The AI agent left out N steps with `drop`. The warning appears when N is three or more, or at least half of the recorded actions. Steps outside the range are not counted |
 
 The comment is for reviewers. `tapflow flow run` and `run_flow` ignore it.
@@ -139,14 +142,14 @@ tapflow does not write a secret's value in the flow file. The flow keeps only an
 
 ## Edit a captured flow {#edit-a-captured-flow}
 
-If the flow types a secret, the AI agent cannot check your edit, because it checks with `run_flow` and `run_flow` does not take secrets. Check the edited flow yourself with `tapflow flow run` and `--secret`, or capture the test again.
+Edit the YAML, yourself or through the AI agent, to repair a flow, for example one that failed in CI. A check that a capture does not make on its own, such as `assertField`, is added while capturing instead ([Run the test](#walk-the-path)).
 
-A capture makes no `assertNotVisible` step (for an element that should be gone, such as a spinner) and no per-step `timeout`, except in the steps of a `run_flow` that the AI agent wrote. To add either, or to repair a flow that failed in CI, edit the YAML yourself or ask the AI agent to edit it.
-
-For a flow that types no secret, then ask the AI agent to check the edited flow. The MCP server's guidance tells it to:
+After an edit, check the flow before you keep it. For a flow that types no secret, ask the AI agent to check the edited flow. The MCP server's guidance tells it to:
 
 1. End the capture by passing `capture: false` to `connect_device`. While a capture is open, the MCP server refuses a `run_flow` that types text on the capture's device.
 2. Replay the flow twice with `run_flow`, to catch a flaky step, and keep the flow only if both replays pass.
+
+If the flow types a secret, the AI agent cannot check your edit, because it checks with `run_flow` and `run_flow` does not take secrets. Check the edited flow yourself with `tapflow flow run` and `--secret`, or capture the test again.
 
 ## Platform support {#platform-support}
 
@@ -163,7 +166,7 @@ On iOS, the AI agent launches the app after it opens the capture. An iOS app rea
 
 - A capture exists only in the memory of the MCP server process. The MCP server never writes it to disk or to a log, and the relay does not store it.
 - A capture stays while the AI agent is connected to the device. The MCP server discards the capture one hour after `disconnect_device`. If the AI agent connects to the same device again within that hour, the hour starts again at the next `disconnect_device`. The MCP server also discards the capture when a new capture opens, when `capture: false` ends it, or when the MCP server process ends.
-- To add `assertNotVisible` steps or per-step timeouts, which a capture does not make, see [Edit a captured flow](#edit-a-captured-flow).
+- A capture does not make `assertField` or `assertNotVisible` steps or per-step timeouts on its own. The MCP server's guidance tells the AI agent to add them with `run_flow` while it captures ([Run the test](#walk-the-path)).
 - If the AI agent launched the app with launch arguments, the flow's `launchApp` does not include them. `list_captured_steps` shows a note about this.
 
 ## Troubleshooting {#troubleshooting}

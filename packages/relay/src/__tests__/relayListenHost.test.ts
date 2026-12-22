@@ -10,6 +10,11 @@ import { initDb, closeDb } from '../db'
 // the tests make to 127.0.0.1: a stray 404 or "not found" from someone else's server. Tests pass `listenHost:
 // '127.0.0.1'` so that bind fails instead. Mutations: ignore `listenHost` in start() (the second case fails); make
 // it the default (the first case fails).
+//
+// Only the first case may bind the default: `vitest.relayLoopback.ts` (root, loaded through `vitest.shared.ts`)
+// refuses any other test relay that would, and names that case and this file as its one exemption. The third case
+// proves the refusal runs. Mutations: drop the setup file from `vitest.shared.ts`, or widen the exemption to the
+// whole file (the third case fails either way).
 
 function bind(port: number): Promise<string> {
   const intruder = http.createServer()
@@ -48,5 +53,14 @@ describe('the address a relay listens on', () => {
     const { address, port } = server.address() as { address: string; port: number }
     expect(address).toBe('127.0.0.1')
     expect(await bind(port)).toBe('EADDRINUSE')
+  })
+
+  it('refuses any other test relay that would bind every interface', async () => {
+    server = new RelayServer({ port: 0 })
+    await expect(server.start()).rejects.toThrow(/listenHost: '127\.0\.0\.1'/)
+    // start() set its purge timers before it reached listen. stop() clears them first, then rejects because
+    // nothing is listening, so it is stopped here rather than in afterEach.
+    await expect(server.stop()).rejects.toThrow(/not running/)
+    server = null
   })
 })

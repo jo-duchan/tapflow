@@ -7,14 +7,17 @@ description: 운영자를 위한 튜토리얼입니다. Mac 한 대에 tapflow�
 
 # 빠른 시작
 
-Mac 한 대에 tapflow를 설치하고 브라우저에서 빌드 화면을 탭합니다. 마지막 단계에서는 같은 빌드를 테스트할 팀원을 초대합니다. 팀원에게 초대 링크를 받았다면 [팀원 시작 가이드](/ko/get-started/teammates)로 이동하세요.
+Mac 한 대에 tapflow를 설치하고 브라우저에서 앱을 테스트합니다. 마지막 단계에서는 팀원을 초대해 같은 빌드를 테스트하게 할 수 있습니다.
+
+팀원에게 이미 초대 링크를 받았다면 [팀원 시작 가이드](/ko/get-started/teammates)로 이동하세요.
 
 ::: info 시작하기 전에
-- **Apple silicon(M 시리즈) Mac**: tapflow의 iOS 구성 요소는 Apple silicon용으로만 빌드하므로 iOS 시뮬레이터에 필요합니다. Android 에뮬레이터는 Intel Mac에서도 실행되지만 tapflow는 해당 환경에서 테스트하지 않았습니다. tapflow를 테스트한 macOS와 Xcode 버전은 [시스템 요구사항](/ko/operate/requirements)을 참고하세요.
-- **Node.js 22 이상**
-- **Mac의 관리자 비밀번호**: `tapflow setup`이 Homebrew와 JDK를 설치할 때와 Xcode 설정을 마무리할 때 sudo 비밀번호를 묻습니다.
-- **Apple 계정(iOS만 해당)**: App Store 또는 Apple 개발자 사이트에서 Xcode를 다운로드하려면 로그인해야 합니다.
-- **테스트할 빌드**: iOS는 시뮬레이터용 `.app.zip` 또는 `.tar.gz`/`.tgz`, Android는 `.apk`가 필요합니다. 실제 기기용 `.ipa`는 업로드할 수 없습니다. 네이티브 코드가 있는 APK를 Apple silicon Mac의 에뮬레이터에 설치하려면 ABI에 `arm64-v8a`가 있어야 합니다([자세히](/ko/troubleshooting/builds#install-failed-no-matching-abis-—-apk-not-compatible-with-apple-silicon-emulator)). 아직 빌드가 없다면 앱 개발자에게 시뮬레이터 또는 에뮬레이터용 빌드를 요청하세요.
+- **Apple silicon(M 시리즈) Mac**: iOS에 필요합니다. Intel Mac에서는 tapflow로 iOS 시뮬레이터를 실행할 수 없습니다. Android 에뮬레이터는 Intel Mac에서도 실행되지만 tapflow는 그 환경에서 테스트하지 않았습니다.
+- **tapflow를 테스트한 macOS 버전**: tapflow는 버전을 확인하지 않습니다. 다만 테스트한 macOS와 Xcode 버전은 [시스템 요구사항](/ko/operate/requirements)에 있는 버전뿐입니다.
+- **[Node.js](https://nodejs.org/) 22 이상**: tapflow를 설치하기 전에 설치하세요.
+- **Apple 계정(iOS만 해당)**: App Store 또는 Apple 개발자 사이트에서 Xcode를 다운로드할 때 필요합니다. Xcode가 없으면 2단계에서 `tapflow setup`이 App Store를 열어 줄지 묻습니다.
+- **Mac의 관리자 비밀번호**: `tapflow setup`이 Homebrew와 JDK를 설치할 때와 Xcode 설정을 마무리할 때 묻습니다.
+- **테스트할 앱 빌드**: iOS는 시뮬레이터용 `.app.zip`, `.tar.gz`, `.tgz`, Android는 `.apk`가 필요합니다. 실제 기기용 `.ipa`는 업로드할 수 없습니다. 네이티브 코드가 있는 APK를 Apple silicon Mac의 에뮬레이터에 설치하려면 ABI에 `arm64-v8a`가 있어야 합니다([자세히](/ko/troubleshooting/builds#install-failed-no-matching-abis-—-apk-not-compatible-with-apple-silicon-emulator)). 아직 빌드가 없다면 앱 개발자에게 시뮬레이터 또는 에뮬레이터용 빌드를 요청하세요.
 :::
 
 <a id="_1-tapflow-설치"></a>
@@ -41,32 +44,35 @@ pnpm add -g tapflow
 
 ## 2. 환경 준비 {#_2-set-up-the-environment}
 
-시뮬레이터와 에뮬레이터를 실행할 Mac에서 필요한 구성 요소를 한 번에 설치합니다. 한 플랫폼만 설정하려면 대신 `tapflow setup ios` 또는 `tapflow setup android`를 실행하세요.
-
-인자 없이 실행하면 `tapflow setup`은 iOS를 준비하고 Android 도구가 아직 설치되지 않은 경우 <strong>Also set up Android? (adb not found)</strong>를 묻습니다. Homebrew, JDK, iOS 시뮬레이터 런타임, 네트워크 필터를 설치하기 전, sudo가 필요한 Xcode 단계와 오디오 권한 요청 전, Android 에뮬레이터를 만들기 전에도 묻습니다. adb가 이미 설치되어 있으면 묻지 않고 Android도 준비합니다. Android를 준비할 때 Android SDK 도구와 패키지는 묻지 않고 설치하며 SDK 라이선스에도 자동으로 동의합니다.
+시뮬레이터와 에뮬레이터를 실행할 Mac에서 다음 명령을 실행하세요.
 
 ```sh
 tapflow setup
 ```
 
-`tapflow setup`은 Xcode 자체를 설치할 수 없습니다. Xcode 설치 단계에서 Enter를 눌러 App Store를 열고 Xcode를 설치한 다음 Enter를 다시 누르면 설정이 이어집니다. Xcode는 [Apple 개발자 사이트](https://developer.apple.com/xcode/)에서도 다운로드할 수 있습니다. iOS 설정 중에 macOS에서 두 가지 요청을 표시할 수 있습니다.
+인자 없이 실행하면 iOS를 준비합니다. Android 도구가 이미 설치되어 있으면 Android도 함께 준비하고 없으면 <strong>Also set up Android? (adb not found)</strong>를 묻습니다. 한 플랫폼만 설정하려면 대신 `tapflow setup ios` 또는 `tapflow setup android`를 실행하세요.
 
-- **오디오 녹음 권한**: 기기의 소리를 브라우저로 보내는 데 필요합니다. **Allow**를 클릭하세요.
-- **시스템 확장 승인**: iOS 네트워크 제어에 사용하는 네트워크 필터는 시스템 확장이므로 macOS에서 승인을 요청합니다. 승인하지 않으면 설정이 `SETUP INCOMPLETE`로 끝나고 남은 작업을 표시합니다. 승인하지 않아도 네트워크 제어를 제외한 모든 기능은 작동합니다.
+Android를 준비할 때는 Android SDK 도구와 패키지를 묻지 않고 설치하고 라이선스에도 자동으로 동의합니다. 반면 Homebrew, JDK, iOS 시뮬레이터 런타임, 네트워크 필터 설치와 관리자 권한이 필요한 Xcode 단계, 오디오 권한 요청, Android 에뮬레이터 생성 전에는 먼저 묻습니다.
 
-설정이 끝나면 `tapflow doctor`를 실행해 확인하세요. 새 터미널을 열라는 안내가 나오면 먼저 새 터미널을 여세요. 각 단계에서 하는 일은 [환경 준비](/ko/operate/environment-setup)를 참고하세요.
+**Xcode 설치:** `tapflow setup`은 Xcode 자체를 설치할 수 없습니다. 안내가 나오면 Enter를 눌러 App Store를 열고 Xcode를 설치한 다음 Enter를 다시 누르면 설정이 이어집니다. Xcode는 [Apple 개발자 사이트](https://developer.apple.com/xcode/)에서도 다운로드할 수 있습니다.
+
+**macOS 권한 승인:** iOS 설정 중에 macOS가 오디오 녹음 허용을 요청할 수 있습니다. 기기의 소리를 브라우저로 보내는 데 필요하므로 **Allow**를 클릭하세요. iOS 네트워크 제어에 쓰는 시스템 확장인 네트워크 필터의 승인을 요청할 수도 있습니다. 네트워크 필터를 승인하지 않으면 설정이 `SETUP INCOMPLETE`로 끝나고 빠진 항목을 알려 줍니다. 네트워크 제어를 제외한 나머지 기능은 그대로 작동합니다.
+
+설정이 끝나면 `tapflow doctor`를 실행해 환경을 확인하세요. 새 터미널을 열라는 안내가 나오면 먼저 새 터미널을 여세요. 각 단계에서 하는 일은 [환경 준비](/ko/operate/environment-setup)를 참고하세요.
 
 <a id="_3-tapflow-설정-선택"></a>
 
 ## 3. tapflow 설정(선택) {#_3-configure-tapflow-optional}
 
-모든 팀원이 이 Mac과 같은 네트워크에 있다면 이 단계를 건너뛰어도 됩니다. 이 경우 `tapflow start`는 설정 파일 없이 기본값으로 실행됩니다. 외부 접속용 터널은 사용하지 않고 일반 HTTP를 사용하며 Lean 모드는 꺼져 있습니다. Lean 모드를 사용하면 시뮬레이터와 에뮬레이터가 각각 사용하는 메모리가 줄어 Mac에서 더 많이 실행할 수 있습니다. 일반 HTTP는 로그인 정보를 암호화하지 않고 보내므로 완전히 신뢰할 수 없는 네트워크라면 `init`이 스트리밍 성능을 물을 때 **Smooth**(HTTPS)를 선택하세요. 직접 관리하는 도메인이나 기존 인증서가 필요합니다([보안](/ko/reference/security#lan-first-architecture) 참고).
+모든 팀원이 이 Mac과 같은 네트워크에 있고 그 네트워크를 신뢰한다면 이 단계를 건너뛰어도 됩니다. 이 경우 `tapflow start`는 설정 파일 없이 기본값으로 실행됩니다. 외부 접속용 터널은 사용하지 않고 일반 HTTP를 사용하며 Lean 모드는 꺼져 있습니다. Lean 모드를 사용하면 시뮬레이터와 에뮬레이터가 각각 사용하는 메모리가 줄어 Mac에서 더 많이 실행할 수 있습니다. 일반 HTTP는 로그인 정보를 암호화하지 않고 보내므로 온전히 신뢰할 수 없는 네트워크라면 `init`이 스트리밍 성능을 물을 때 **Smooth**(HTTPS)를 선택하세요. 직접 관리하는 도메인이나 기존 인증서가 필요합니다([보안](/ko/reference/security#lan-first-architecture) 참고).
 
 ```sh
 tapflow init
 ```
 
 `tapflow init`은 터널, 스트리밍 성능, Lean 모드를 묻고 답변을 `tapflow.config.json`에 기록합니다. 스트리밍 성능(일반 HTTP 또는 HTTPS)은 터널을 사용하지 않기로 선택한 경우에만 묻고 Lean 모드는 기기를 실행할 수 있는 머신에서만 묻습니다. `tapflow.config.json`이 이미 있으면 파일을 유지하고 아무것도 묻지 않습니다. 포트와 SMTP 같은 다른 설정도 `tapflow.config.json`이나 환경 변수에 넣고 시크릿은 데이터 디렉터리의 `.env`에 넣습니다. [tapflow 설정](/ko/operate/configure)을 참고하세요.
+
+`tapflow init`은 코딩 에이전트용 지침도 남깁니다. 이 지침이 있으면 [코딩 에이전트에게 설치한 tapflow에 대해 물어볼 수 있습니다](/ko/get-started/ask-ai#ask-from-your-install).
 
 <a id="_4-릴레이-에이전트-시작"></a>
 
@@ -78,7 +84,9 @@ tapflow init
 tapflow start
 ```
 
-먼저 설치, 설정, 데이터 경로를 출력하고 릴레이와 에이전트가 준비되면 아래와 같은 배너를 표시합니다. `ios` 에이전트가 먼저 시작하며 Xcode가 필요합니다. `adb`가 `PATH`에 있으면 `android` 에이전트도 시작합니다. Android만 설정했다면 `tapflow start --platform android`를 실행하세요. Xcode가 없으면 `ios` 에이전트가 실패하고 `android` 에이전트가 연결되기 전에 `start`가 종료됩니다.
+Android만 설정했다면 대신 `tapflow start --platform android`를 실행하세요. Xcode가 없으면 `ios` 에이전트가 실패하고 `android` 에이전트가 연결되기 전에 `start`가 종료됩니다.
+
+먼저 설치, 설정, 데이터 경로를 출력하고 릴레이와 에이전트가 준비되면 아래와 같은 배너를 표시합니다. `ios` 에이전트가 먼저 시작하며 Xcode가 필요합니다. `adb`가 `PATH`에 있으면 `android` 에이전트도 시작합니다.
 
 ```text
   →  Relay started on http://localhost:4000
@@ -149,11 +157,13 @@ tapflow는 파일에서 bundle ID, 버전, 빌드 번호를 읽어 빌드를 해
 
 설치가 끝나면 툴바에 **Launch app** 버튼(재생 아이콘)이 나타납니다. 버튼을 클릭해 앱을 여세요.
 
-기기 화면에서 클릭은 탭으로, 드래그는 스와이프로 전달됩니다. 글자를 입력하려면 기기 화면을 한 번 클릭한 뒤 입력하세요. 앱이 반응하면 설정이 끝난 것입니다. 그 밖에 할 수 있는 동작은 [기기 조작](/ko/testing/device-controls)을 참고하세요.
+기기 화면을 클릭하면 탭, 클릭한 채 끌면 스와이프입니다. 글자를 입력하려면 화면을 한 번 클릭하고 입력하세요. 앱이 이 동작에 반응하면 준비가 끝났습니다. 다른 조작은 [기기 조작](/ko/testing/device-controls)을 참고하세요.
 
 ## 9. 팀원 초대 {#invite-a-teammate}
 
-팀원은 초대 링크 하나로 가입하고 브라우저에서 테스트할 수 있습니다. 팀원에게는 브라우저만 있으면 됩니다. 팀에서 Tailscale로 tapflow에 접속한다면 팀원 컴퓨터에도 Tailscale이 필요합니다.
+팀원은 초대 링크로 가입하고 브라우저에서 바로 앱 빌드를 테스트할 수 있습니다. 따로 설치할 것은 없지만 팀에서 Tailscale로 접속한다면 팀원도 각자 컴퓨터에 Tailscale을 설치해야 합니다.
+
+3단계에서 HTTPS를 선택했다면 링크를 만들기 전에 `relay.url`을 포트를 포함한 도메인으로 설정하고(예: `wss://tapflow.example.com:4000`, [설정 파일](/ko/reference/configuration) 참고) 실행 중인 `tapflow start`를 재시작하세요. 인증서는 도메인용이라 보통 이 Mac의 LAN 주소에는 맞지 않으므로 링크가 도메인을 써야 합니다.
 
 1. 대시보드 사이드바에서 **Settings** 아래의 **Team**을 엽니다. Admin에게만 표시됩니다.
 2. **Invite member**를 클릭한 뒤 **Email**을 입력하고 **Role**을 선택합니다. 역할은 기본으로 **QA**입니다.
@@ -167,9 +177,7 @@ tapflow는 파일에서 bundle ID, 버전, 빌드 번호를 읽어 빌드를 해
 3. 이 Mac에서 `localhost`로 대시보드를 연 경우 이 Mac의 LAN 주소.
 4. 그 밖의 경우 대시보드를 연 주소.
 
-3단계에서 HTTPS를 선택했다면 링크가 도메인을 써야 합니다. 인증서는 도메인용이라 보통 이 Mac의 LAN 주소에는 맞지 않습니다. **Generate invite link**를 클릭하기 전에 `relay.url`을 포트를 포함한 도메인으로 설정하고(예: `wss://tapflow.example.com:4000`, [설정 파일](/ko/reference/configuration) 참고) `tapflow start`를 다시 시작하세요.
-
-초대 이메일의 링크는 대화상자의 링크와 주소가 다를 수 있습니다([배포 옵션](/ko/operate/deployment#internal-access-same-network) 참고). 이메일 링크가 `localhost`를 가리키면 팀원이 열 수 없으므로 대화상자의 링크를 보내세요.
+초대 이메일의 링크는 대화상자의 링크와 주소가 다를 수 있습니다([배포 방식 선택](/ko/operate/deployment#internal-access-same-network) 참고). 이메일 링크가 `localhost`를 가리키면 팀원이 열 수 없으므로 대화상자의 링크를 보내세요.
 
 네트워크 밖에 있는 팀원이 릴레이에 접속하려면 터널이 필요합니다. [외부 접속](/ko/operate/external-access)을 참고하세요. 각 역할이 할 수 있는 일과 팀원 관리 방법은 [팀·역할·토큰](/ko/operate/team-and-roles)을 참고하세요.
 
@@ -181,7 +189,7 @@ tapflow는 파일에서 bundle ID, 버전, 빌드 번호를 읽어 빌드를 해
 - [자동화 QA](/ko/automation): 저장한 플로우를 CI에서 AI 모델 없이 재생하는 방법을 안내합니다.
 - [CI에서 빌드 올리기](/ko/operate/ci-distribution): 빌드를 직접 올리는 대신 CI에서 올리는 방법을 안내합니다.
 - [배포 방식 선택](/ko/operate/deployment): 별도 호스트에서 릴레이를 실행하거나 Mac을 추가하는 방법을 안내합니다.
-- [문제 해결](/ko/troubleshooting): 설치나 연결이 진행되지 않을 때 `tapflow doctor` 출력과 함께 증상을 확인할 수 있도록 안내합니다.
+- [문제 해결](/ko/troubleshooting): 설치나 연결이 진행되지 않을 때 증상을 찾아 `tapflow doctor` 출력과 비교하세요.
 
 <!-- 다른 페이지로 옮겨 간 섹션의 예전 id. 화면에 보이지 않고, 이 id로 들어오면 data-moved-to로
      보낸다(theme/MovedAnchors.vue). docsMoves가 모든 대상이 있는지 검사한다. -->

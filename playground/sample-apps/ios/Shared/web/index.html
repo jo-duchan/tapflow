@@ -15,7 +15,24 @@
   <button id="web.button" onclick="tapped('web.button')">Web button</button>
   <input id="web.input" aria-label="Web input" placeholder="Type here" onfocus="tapped('web.input')">
   <a id="web.link" href="#" onclick="tapped('web.link'); return false;">Web link</a>
+  <!-- Secrets, marked the ways a page does: what the app observer must never read as plain text (#1454). -->
+  <input id="web.password" type="password" aria-label="Web password" placeholder="Password" onfocus="tapped('web.password')">
+  <input id="web.pin" autocomplete="current-password" aria-label="Web PIN" placeholder="PIN" onfocus="tapped('web.pin')">
+  <input id="web.masked" style="-webkit-text-security: disc" aria-label="Web masked" placeholder="Masked" onfocus="tapped('web.masked')">
+  <input id="web.card" type="tel" name="card_pin" aria-label="Web card PIN" placeholder="Card PIN" onfocus="tapped('web.card')">
+  <!-- A web component: its input reports the host as the document's active element. -->
+  <shadow-field></shadow-field>
   <script>
+    customElements.define('shadow-field', class extends HTMLElement {
+      connectedCallback() {
+        const input = document.createElement('input')
+        input.setAttribute('aria-label', 'Shadow input')
+        input.placeholder = 'Shadow'
+        input.style.cssText = 'font: inherit; display: block; margin: 12px 0; padding: 8px;'
+        input.addEventListener('focus', () => tapped('web.shadow'))
+        this.attachShadow({ mode: 'open' }).appendChild(input)
+      }
+    })
     // iOS posts through WKWebView's message handler, Android through the app's JavaScript interface.
     function tapped(id) {
       if (window.webkit && window.webkit.messageHandlers) window.webkit.messageHandlers.tapped.postMessage(id);

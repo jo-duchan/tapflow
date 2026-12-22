@@ -1,8 +1,9 @@
 import { randomUUID } from 'node:crypto'
 import type {
   BootRefusalReason, BrowserToRelay, CaptureObservation, ChromePayload, DeviceSummary, RunResetReport, PosturesPayload, InputErrorReason, LaunchApplied, LaunchOptions, ReachResult, ReachTarget, SessionTerminatedReason, UIElement,
+  CapturePhase,
 } from '@tapflowio/protocol'
-import { AdmissionRefusedError, DeviceLacksError, EnvironmentStepError, TransientQueryError, markEnvironmentFailure, authHeader, fetchWithToken, fixedToken, lookupBuild, reachRequest, readReachResults, tokenRefusal, keyModifierBits, holdStill, MAX_HOLD_MS, type BuildLookup, type KeyModifier, type TokenSource } from '@tapflowio/flow-runner'
+import { AdmissionRefusedError, DeviceLacksError, EnvironmentStepError, TransientQueryError, formatError, markEnvironmentFailure, authHeader, fetchWithToken, fixedToken, lookupBuild, reachRequest, readReachResults, readFieldBody, type FieldRead, tokenRefusal, keyModifierBits, holdStill, MAX_HOLD_MS, type BuildLookup, type KeyModifier, type TokenSource, type LastAction } from '@tapflowio/flow-runner'
 
 // Protocol owns the wire shape; this file used to declare an identical copy under a name the
 // relay uses for a *different* shape. Kept exported as `DeviceInfo` because that is this
@@ -346,6 +347,12 @@ const BOOT_DEADLINE_MS = 180_000
  * how a guard stops being written.
  */
 const INSTALL_DEADLINE_MS = 120_000
+/**
+ * How long `launch_app` waits for the agent. The same as flow-runner's (`sessionChannel.ts`): on iOS 27 the first
+ * `simctl launch` after a boot alone took 8.6–12.0 s (3/3, Mac mini), and with the agent's own work on top a 15 s wait
+ * refused launches that went on to succeed (seen 3 times in an afternoon of MCP Flow Capture runs).
+ */
+const LAUNCH_DEADLINE_MS = 30_000
 
 /** A run reset's wait: the agent's own budget (60 s) and a reinstall's longest step, as the dashboard's dialog waits. */
 const RUN_RESET_DEADLINE_MS = 150_000
@@ -383,6 +390,28 @@ export const REASON_ADVICE: Record<InputErrorReason, string> = {
   // actionable: the relay refused the frame at its door, before any agent saw it. Every other reason
   // leaves partial delivery open, which is why none of them says "retry" without a hedge.
   'not-session-owner': 'You do not hold this session, so the input was refused and nothing reached the device. Call connect_device for it first, then send the input again — the accompanying message says whether the session is idle or held by someone else. If the join is refused it is in use; pick another device.',
+  // Also every reason this build does not know (`resolveReason`): a newer agent said something this one cannot name.
+  unconfirmed: 'Check the device state (screenshot or ui_tree) before sending it again: it may already have happened, or happen late, and sending it twice may do it twice.',
+  // Nothing was sent (#1126): an Android device below 13 cannot hold keys together.
+  'device-lacks': 'This device cannot press that key or key combination, and nothing was sent. Do not retry it here: do without the combination, or use another device (Android 13 or later holds key combinations).',
+  // F8: where iOS still types by pasting (#1404), this field refuses paste, so the chord was not sent. A capture's press_key takes only
+  // edit and navigation keys (CAPTURE_KEYS), so keys are offered outside one only.
+  'field-refused': 'The focused field refuses pasted text, and nothing was typed. Outside a Flow Capture, type its digits one key at a time with press_key (Digit0-Digit9). KeyA-KeyZ type lowercase letters only, and as the device keyboard layout makes them; other characters cannot be typed this way. During a capture there is no other way to type into this field: report it.',
+  // #1404: the app's own input rules (a length limit, a character filter) refused the text, as they would a paste.
+  'input-rejected': 'The app refused this text by its own input rules (a length limit or a character filter), and nothing was typed. Do not retry it or type it another way: the app would refuse it again, or take only part of it.',
+}
+
+/** How a failure this client could not confirm begins. `tools.ts` classifies a message by it (an environment failure,
+ *  and a capture's "may not have landed"), so every such message starts with it: the ack that never came, and an agent
+ *  answering `unconfirmed` or a reason this build does not know. */
+export const UNCONFIRMED_INPUT_PREFIX = 'Could not confirm the input reached the device'
+
+/** A reason as this build reads it: present means a non-empty string; absent is `channel-unavailable` (an agent predating
+ *  the field, or a failure it gives no reason for), and one this build does not know is `unconfirmed` (protocol's rule).
+ *  `Object.hasOwn`, not `in`: a reason of `toString` would otherwise read as known. */
+export function resolveReason(reason: unknown): { key: InputErrorReason; unknown?: string } {
+  if (typeof reason !== 'string' || reason === '') return { key: 'channel-unavailable' }
+  return Object.hasOwn(REASON_ADVICE, reason) ? { key: reason as InputErrorReason } : { key: 'unconfirmed', unknown: reason }
 }
 
 /** Advice for a reason, including the one this build cannot name.
@@ -392,14 +421,9 @@ export const REASON_ADVICE: Record<InputErrorReason, string> = {
  *  an agent outside this repo predating the field still sends none, and that population is what the required
  *  declaration exists to correct rather than something it can retroactively fix. */
 export function reasonAdvice(reason: string | undefined): string {
-  // Absent or unrecognised resolves to `channel-unavailable`, per the protocol's conservative rule.
-  // `Object.hasOwn`, not `in`: a reason of `toString` would otherwise return a function.
-  const key: InputErrorReason =
-    reason !== undefined && Object.hasOwn(REASON_ADVICE, reason)
-      ? (reason as InputErrorReason)
-      : 'channel-unavailable'
-  return REASON_ADVICE[key]
+  return REASON_ADVICE[resolveReason(reason).key]
 }
+
 
 export class TapflowClient {
   private ws: WebSocket | null = null
@@ -488,6 +512,16 @@ export class TapflowClient {
    *  swipe owns its record and clears only that one, so a swipe left behind by a replaced socket cannot clear the
    *  record of a newer swipe on the same session (CodeRabbit on #1190). */
   private readonly openTouches = new Map<string, { x: number; y: number }>()
+  /**
+   * When each session's last input or app command was answered, landed or not (#1524): an MCP `tap` is a flow run of
+   * its own, and a touch right after another tool call opened a screen waits from this, as one in the same run waits
+   * from the step before it. Kept here because every input this process sends passes through this client, so no tool
+   * list has to be kept beside it; the answer, not the send, since flow-runner times its window from when an action
+   * returned. A failed input counts too: one that could not be confirmed may have landed.
+   */
+  private readonly answeredAt = new Map<string, number>()
+  private readonly runsLeft = new Map<string, LastAction>()
+  private readonly now: () => number
 
   /** How long an opening handshake may take. Without it a relay host that accepts the connection and never answers
    *  (asleep, a dropped route) would hold the tool call that reconnects for as long as the OS keeps the socket. */
@@ -496,9 +530,10 @@ export class TapflowClient {
   constructor(
     private readonly relayUrl: string,
     token: string | TokenSource,
-    opts: { handshakeTimeoutMs?: number } = {},
+    opts: { handshakeTimeoutMs?: number; now?: () => number } = {},
   ) {
     this.handshakeTimeoutMs = opts.handshakeTimeoutMs ?? 10_000
+    this.now = opts.now ?? Date.now
     this.tokens = typeof token === 'string' ? fixedToken(token, relayUrl) : token
   }
 
@@ -533,7 +568,7 @@ export class TapflowClient {
       try {
         await this.connect()
       } catch (e) {
-        this.reconnectFailure = (e as Error).message || (e as { code?: string }).code || String(e)
+        this.reconnectFailure = formatError(e)
         throw e
       }
       for (const id of this.held) this.released.set(id, how)
@@ -590,7 +625,9 @@ export class TapflowClient {
         this.reconnectFailure = null
         resolve()
       })
-      ws.once('error', reject)
+      ws.once('error', (e) => {
+        reject(e instanceof Error && e.message.trim().length > 0 ? e : new Error(formatError(e), { cause: e }))
+      })
       ws.on('message', (data, isBinary) => {
         if (isBinary) return
         try {
@@ -696,6 +733,13 @@ export class TapflowClient {
    */
   private failed(sessionId: string, message: string, note = this.sessionNote(sessionId)): Error {
     return new Error(note ? `${message} — ${note}` : message)
+  }
+
+  /** An input the agent answered and could not confirm (#1398): begins with `UNCONFIRMED_INPUT_PREFIX`, quotes the
+   *  agent, and names a reason this build does not know, so a log says the agent is newer than this server. */
+  private unconfirmed(sessionId: string, prose: string, unknown: string | undefined): Error {
+    const said = unknown === undefined ? '' : ` with a reason this build does not know ("${unknown}")`
+    return this.failed(sessionId, `${UNCONFIRMED_INPUT_PREFIX}: the agent answered${said}: ${prose}. ${REASON_ADVICE.unconfirmed}`)
   }
 
   /** Settle every waiter tagged with this session, backwards so the splice cannot skip one.
@@ -883,11 +927,11 @@ export class TapflowClient {
   async runReset(sessionId: string, apps: string[]): Promise<RunResetReport | undefined> {
     const requestId = randomUUID()
     this.send({ type: 'device:run-reset', sessionId, requestId, payload: { apps } })
-    const msg = await this.waitFor(
+    const msg = await this.answered(sessionId, this.waitFor(
       (m) => (m['type'] === 'device:run-reset-done' || m['type'] === 'device:run-reset-error') && m['requestId'] === requestId,
       RUN_RESET_DEADLINE_MS,
       sessionId,
-    )
+    ))
     if (msg['type'] === 'device:run-reset-done') return msg['report'] as RunResetReport
     if (msg['reason'] === 'unsupported') return undefined
     throw this.failed(sessionId, (msg['message'] as string) ?? 'The device could not be reset')
@@ -947,7 +991,8 @@ export class TapflowClient {
   }
 
   /** @returns where a person can watch this session in the dashboard — see `watchUrlFor`. */
-  async connectDevice(sessionId: string): Promise<{ watchUrl: string }> {
+  /** `streaming` is the relay's word on whether the device's screen is streaming now: absent from an older relay. */
+  async connectDevice(sessionId: string): Promise<{ watchUrl: string; streaming?: boolean }> {
     // Nothing here reads the stream (binary is dropped on arrival; screenshots are REST), so the relay sends none.
     this.send({ type: 'session:start', sessionId, clientKind: 'mcp', stream: false })
     const msg = await this.waitFor(
@@ -991,7 +1036,8 @@ export class TapflowClient {
       const detail = reason ? `${prose} (${reason})` : prose
       throw new Error(ended ? `${detail} — the relay ended this session (${ended})` : detail)
     }
-    return { watchUrl: this.watchUrlFor(sessionId, msg['watchUrl']) }
+    const streaming = msg['streaming']
+    return { watchUrl: this.watchUrlFor(sessionId, msg['watchUrl']), ...(typeof streaming === 'boolean' ? { streaming } : {}) }
   }
 
   /**
@@ -1036,7 +1082,28 @@ export class TapflowClient {
     this.leaves.set(sessionId, (this.leaves.get(sessionId) ?? 0) + 1)
     this.held.delete(sessionId)
     this.released.delete(sessionId)
+    this.answeredAt.delete(sessionId)
+    this.runsLeft.delete(sessionId)
     this.settleSessionWaiters(sessionId, () => leftError(sessionId))
+  }
+
+  /** Whether this client holds the session now: joined, not left, not ended by the relay, and on a socket still open.
+   *  Neither `held` nor a termination is cleared until the next reconnect or join, so both are asked about directly. */
+  holds(sessionId: string): boolean {
+    return this.held.has(sessionId) && this.lifecycle.get(sessionId)?.terminated === undefined
+      && this.ws?.readyState === WebSocket.OPEN
+  }
+
+  /** Why `holds` is false, as the error to fail with: the relay's own reason when it ended the session. */
+  notHeld(sessionId: string): Error {
+    const terminated = this.lifecycle.get(sessionId)?.terminated
+    if (terminated) {
+      return new SessionEndedError(
+        `The relay ended session ${sessionId} (${terminated}). Call list_devices to see which sessions are live.`,
+        terminated,
+      )
+    }
+    return this.failed(sessionId, `This client no longer holds session ${sessionId}: call connect_device again.`)
   }
 
   // Correlated by `requestId` when the reply carries one, and by `sessionId` + type when it does not.
@@ -1048,14 +1115,14 @@ export class TapflowClient {
   async bootDevice(sessionId: string, deviceId: string): Promise<void> {
     const requestId = randomUUID()
     this.send({ type: 'device:boot', sessionId, requestId, payload: { deviceId } })
-    const msg = await this.waitFor(
+    const msg = await this.answered(sessionId, this.waitFor(
       (m) =>
         (m['type'] === 'device:ready' || m['type'] === 'device:boot-error') &&
         m['sessionId'] === sessionId &&
         correlatesWith(m, requestId),
       BOOT_DEADLINE_MS,
       sessionId,
-    )
+    ))
     // A stranded boot arrives here as the relay's correlated `device:boot-error` (#885), after the
     // `session:rebound` that set `needsReboot` — so `failed()` carries the rebound cause and the
     // tools guard reads it as environmental. Against an older relay nothing answers it and the
@@ -1120,6 +1187,52 @@ export class TapflowClient {
     }
   }
 
+  /** When this session's last input or app command was answered, on this client's clock (`now`). */
+  lastAnsweredAt(sessionId: string): number | undefined {
+    return this.answeredAt.get(sessionId)
+  }
+
+  /** How many times this client left the session: taken before a flow run and handed back to `noteRun` with its result. */
+  leaveCount(sessionId: string): number {
+    return this.leaves.get(sessionId) ?? 0
+  }
+
+  /**
+   * What a flow run on the session left for the next one (`FlowResult.lastAction`): the later action of two, and the
+   * later move of either, since runs on one session can overlap. Dropped when the session was left during the run
+   * (`leaves` is `leaveCount` from before it), so a rejoin does not wait on what the abandoned run did (CodeRabbit on #1530).
+   */
+  noteRun(sessionId: string, last: LastAction, leaves: number): void {
+    if (this.leaveCount(sessionId) !== leaves) return
+    const prev = this.runsLeft.get(sessionId)
+    const kept = !prev || last.at >= prev.at ? last : prev
+    const movedAt = Math.max(last.movedAt ?? -Infinity, prev?.movedAt ?? -Infinity)
+    this.runsLeft.set(sessionId, movedAt === -Infinity ? kept : { ...kept, movedAt })
+  }
+
+  /**
+   * The last action on the session, for the next flow run to wait from (`EngineOptions.lastAction`, #1524): the last
+   * run's, screen and all, unless an input answered after it (a point tap, a typed text, a launch, or a run's own touch
+   * that failed after it left), whose screen before it nobody read. The move a run saw is carried either way.
+   */
+  lastAction(sessionId: string): LastAction | undefined {
+    const run = this.runsLeft.get(sessionId)
+    const answered = this.answeredAt.get(sessionId)
+    if (answered === undefined || (run && run.at >= answered)) return run
+    return { at: answered, ...(run?.movedAt !== undefined ? { movedAt: run.movedAt } : {}) }
+  }
+
+  /** `answer`, after which the session counts as just acted on, whether it settled or failed; not when the session was
+   *  left meanwhile, whose leave rejects it and must not have the stamp it cleared written back (CodeRabbit on #1530). */
+  private async answered<T>(sessionId: string, answer: Promise<T>): Promise<T> {
+    const leaves = this.leaveCount(sessionId)
+    try {
+      return await answer
+    } finally {
+      if (this.leaveCount(sessionId) === leaves) this.answeredAt.set(sessionId, this.now())
+    }
+  }
+
   /**
    * Awaits the agent's terminal-input ack, sent on the gesture's last message.
    *
@@ -1156,7 +1269,7 @@ export class TapflowClient {
     const strict = this.ackedSessions.has(sessionId)
     let msg: RelayMsg
     try {
-      msg = await this.waitFor(
+      msg = await this.answered(sessionId, this.waitFor(
         // **No fallback for an absent id.** #499 is what `sessionId` + type alone cost: an ack that missed
         // its own deadline was consumed by the next input's waiter, which then reported the previous input's
         // outcome — including reporting an unanswered input as landed. Accepting an id-less ack here would
@@ -1167,7 +1280,7 @@ export class TapflowClient {
           m['sessionId'] === sessionId && m['requestId'] === requestId,
         2_000 + extraMs,
         sessionId,
-      )
+      ))
     } catch (e) {
       if (!(e instanceof Error)) throw e
       // Already the most specific thing anyone can say about this input, and it names the session. Wrapping
@@ -1228,7 +1341,9 @@ export class TapflowClient {
     if (msg['type'] === 'input:error') {
       const reason = msg['reason'] as string | undefined
       const prose = (msg['message'] as string) ?? 'Input failed'
-      throw this.failed(sessionId, `${prose}${reason ? ` (${reason})` : ''} — ${reasonAdvice(reason)}`)
+      const { key, unknown } = resolveReason(reason)
+      if (key === 'unconfirmed') throw this.unconfirmed(sessionId, prose, unknown)
+      throw this.failed(sessionId, `${prose}${reason ? ` (${reason})` : ''} — ${REASON_ADVICE[key]}`)
     }
   }
 
@@ -1306,26 +1421,46 @@ export class TapflowClient {
 
   // Awaits the agent's ack so a following input (e.g. pressKey Enter) is sent
   // only after the text has landed — the paste/adb write runs async agent-side.
-  async typeText(sessionId: string, text: string): Promise<void> {
+  /** `replace` from a flow's `inputText` under run_flow only; `type_text` takes no such argument (#1404). */
+  async typeText(sessionId: string, text: string, replace?: boolean): Promise<void> {
     const requestId = randomUUID()
-    this.send({ type: 'input:type', sessionId, requestId, payload: { text } })
-    const msg = await this.waitFor(
-      (m) =>
-        (m['type'] === 'input:type-done' || m['type'] === 'input:type-error') &&
-        m['sessionId'] === sessionId && m['requestId'] === requestId,
-      15_000,
-      sessionId,
-    )
+    this.send({ type: 'input:type', sessionId, requestId, payload: { text, ...(replace ? { replace: true } : {}) } })
+    let msg: Record<string, unknown>
+    try {
+      msg = await this.answered(sessionId, this.waitFor(
+        (m) =>
+          (m['type'] === 'input:type-done' || m['type'] === 'input:type-error') &&
+          m['sessionId'] === sessionId && m['requestId'] === requestId,
+        15_000,
+        sessionId,
+      ))
+    } catch (e) {
+      // The text left before the answer was lost, so it may have landed: unconfirmed, as `awaitInputAck` says of the
+      // other inputs, so `run_flow` and a capture read it the way they read the agent's own `unconfirmed` (CodeRabbit,
+      // #1413). Rebuilt as `awaitInputAck` rebuilds it, the note first when there is one.
+      if (e instanceof RequestTimeoutError || e instanceof RelayClosedError) {
+        const note = this.sessionNote(sessionId)
+        const cause = e instanceof RelayClosedError
+          ? (note ? `${note}; ` : '') + `the relay connection dropped before the answer arrived${e.closeDetail}`
+          : (note ?? 'the typing went unanswered for 15 s')
+        throw new Error(`${UNCONFIRMED_INPUT_PREFIX}: ${cause}. ${REASON_ADVICE.unconfirmed}`, { cause: e })
+      }
+      throw e
+    }
     if (msg['type'] === 'input:type-error') {
       // The reason is read here for the same purpose as on `input:error`: the prose is the producer's and
-      // says what happened, the reason is the contract and says what to do. Agents send none — their
+      // says what happened, the reason is the contract and says what to do. Agents mostly send none — their
       // failures are a rejected `adb` or pasteboard write — so this stays prose-only for them. The relay
       // sets it, and without reading it here `not-session-owner` was unreachable for one of the five
       // requests it can refuse: the only reason that promises nothing reached the device, delivered as a
-      // string the caller would have had to branch on (#492).
+      // string the caller would have had to branch on (#492). The iOS agent sends `unconfirmed` for a paste it
+      // could not see land (#1398), which reads as the ack that never came: the same prefix, so `tools.ts`
+      // classifies it as the environment's and a capture counts it among the inputs it could not confirm.
       const reason = msg['reason'] as string | undefined
       const prose = (msg['message'] as string) ?? 'Type text failed'
-      throw this.failed(sessionId, reason ? `${prose} (${reason}) — ${reasonAdvice(reason)}` : prose)
+      const { key, unknown } = resolveReason(reason)
+      if (key === 'unconfirmed') throw this.unconfirmed(sessionId, prose, unknown)
+      throw this.failed(sessionId, reason ? `${prose} (${reason}) — ${REASON_ADVICE[key]}` : prose)
     }
   }
 
@@ -1421,7 +1556,7 @@ export class TapflowClient {
     )
     this.send({ type: 'input:rotate', sessionId, payload: { orientation } })
     try {
-      await turned
+      await this.answered(sessionId, turned)
     } catch (e) {
       if (e instanceof RequestTimeoutError) throw new EnvironmentStepError(this.failed(sessionId, `setOrientation: the device did not report ${orientation} within ${timeoutMs / 1000}s`).message)
       throw e
@@ -1456,7 +1591,7 @@ export class TapflowClient {
     )
     this.send({ type: 'input:posture', sessionId, payload: { postureId: target } })
     try {
-      await arrived
+      await this.answered(sessionId, arrived)
     } catch (e) {
       if (e instanceof RequestTimeoutError) throw new EnvironmentStepError(this.failed(sessionId, `setPosture: the device did not report ${posture} within ${timeoutMs / 1000}s`).message)
       throw e
@@ -1482,13 +1617,13 @@ export class TapflowClient {
     // reply lands first, which is the class #499 is about.
     const requestId = randomUUID()
     this.send({ type: 'open-url', sessionId, requestId, payload: { url } })
-    const msg = await this.waitFor(
+    const msg = await this.answered(sessionId, this.waitFor(
       (m) =>
         (m['type'] === 'open-url:done' || m['type'] === 'open-url:error') &&
         m['requestId'] === requestId,
       15_000,
       sessionId,
-    )
+    ))
     if (msg['type'] === 'open-url:error') {
       throw this.failed(sessionId, (msg['message'] as string) ?? 'Open URL failed')
     }
@@ -1497,13 +1632,13 @@ export class TapflowClient {
   async clearState(sessionId: string, bundleId: string): Promise<void> {
     const requestId = randomUUID()
     this.send({ type: 'app:clear-state', sessionId, requestId, payload: { bundleId } })
-    const msg = await this.waitFor(
+    const msg = await this.answered(sessionId, this.waitFor(
       (m) =>
         (m['type'] === 'app:clear-state-done' || m['type'] === 'app:clear-state-error') &&
         m['requestId'] === requestId,
       30_000,
       sessionId,
-    )
+    ))
     if (msg['type'] === 'app:clear-state-error') {
       throw this.failed(sessionId, (msg['message'] as string) ?? 'Clear state failed')
     }
@@ -1512,13 +1647,13 @@ export class TapflowClient {
   async installApp(sessionId: string, buildId: number): Promise<void> {
     const requestId = randomUUID()
     this.send({ type: 'app:install', sessionId, requestId, buildId })
-    const msg = await this.waitFor(
+    const msg = await this.answered(sessionId, this.waitFor(
       (m) =>
         (m['type'] === 'app:install-done' || m['type'] === 'app:install-error') &&
         m['requestId'] === requestId,
       INSTALL_DEADLINE_MS,
       sessionId,
-    )
+    ))
     if (msg['type'] === 'app:install-error') {
       throw this.failed(sessionId, (msg['message'] as string) ?? 'Install failed')
     }
@@ -1531,13 +1666,13 @@ export class TapflowClient {
     }
     const requestId = randomUUID()
     this.send({ type: 'app:launch', sessionId, requestId, buildId, ...options })
-    const msg = await this.waitFor(
+    const msg = await this.answered(sessionId, this.waitFor(
       (m) =>
         (m['type'] === 'app:launch-done' || m['type'] === 'app:launch-error') &&
         m['requestId'] === requestId,
-      15_000,
+      LAUNCH_DEADLINE_MS,
       sessionId,
-    )
+    ))
     if (msg['type'] === 'app:launch-error') {
       const err = this.failed(sessionId, (msg['message'] as string) ?? 'Launch failed')
       throw msg['reason'] === 'agent-outdated' ? markEnvironmentFailure(err) : err
@@ -1565,10 +1700,12 @@ export class TapflowClient {
       res = await fetchWithToken(this.tokens, url.toString(), { ...(signal ? { signal } : {}) })
     } catch (e) {
       if (signal?.aborted) throw e
-      const cause = e instanceof Error && e.cause instanceof Error ? e.cause : e
-      // Node can aggregate failed addresses into an error with no message but a useful code.
-      const code = cause instanceof Error && 'code' in cause && typeof cause.code === 'string' ? cause.code : undefined
-      const detail = cause instanceof Error ? cause.message || code || String(e) : String(cause)
+      const cause = e instanceof Error && e.cause instanceof Error ? e.cause : undefined
+      const causeDetail = cause ? formatError(cause) : undefined
+      // `formatError` falls back to `err.name` (e.g. `Error`) or `Unknown error` when an error carries no detail;
+      // in that case fall back to the outer fetch error instead of hiding it behind a bare cause name.
+      const hasCauseDetail = cause !== undefined && causeDetail !== undefined && causeDetail !== cause.name && causeDetail !== 'Unknown error'
+      const detail = hasCauseDetail ? causeDetail : formatError(e)
       const closeDetail = this.closeDetail()
       const session = this.lifecycle.get(sessionId)
       const held = this.held.has(sessionId)
@@ -1628,6 +1765,48 @@ export class TapflowClient {
       throw new TransientQueryError(cause.message, { cause })
     }
     return readReachResults(await res.json().catch(() => null), targets.length)
+  }
+
+  /**
+   * The focused field, for `run_flow`'s `assertField` (#1486). Failures are classed as `reach`'s are; a relay that
+   * predates the route answers `relay-predates` — its 404 is not `Session not found`, or, older still, it answers the
+   * dashboard's page, which is not JSON.
+   */
+  async readField(sessionId: string, signal?: AbortSignal): Promise<FieldRead> {
+    const httpBase = this.relayUrl.replace(/^wss?/, (p) => (p === 'wss' ? 'https' : 'http'))
+    const ended = () => { const s = this.lifecycle.get(sessionId); return !!(s?.terminated || s?.needsReboot) }
+    let res: Response
+    try {
+      res = await fetchWithToken(this.tokens, new URL(`/api/v1/sessions/${sessionId}/field`, httpBase).toString(), signal ? { signal } : {})
+    } catch (e) {
+      const cause = this.failed(sessionId, `field query failed: ${(e as Error).message}`)
+      if (ended()) throw new EnvironmentStepError(`field query failed: ${cause.message}`, { cause })
+      throw new TransientQueryError(cause.message, { cause })
+    }
+    // The body is read before the status is judged: a 200 or a 404 cut off (the read's deadline, a dropped connection) is
+    // a fetch that failed, never an old relay, whose 404 or page is told apart only once it has arrived whole. Any other
+    // status keeps its meaning without the body (a 403 stays a refusal).
+    let text = ''
+    try {
+      text = await res.text()
+    } catch (e) {
+      if (res.ok || res.status === 404) {
+        const cause = this.failed(sessionId, `field query failed: ${(e as Error).message}`)
+        if (ended()) throw new EnvironmentStepError(`field query failed: ${cause.message}`, { cause })
+        throw new TransientQueryError(cause.message, { cause })
+      }
+    }
+    if (!res.ok) {
+      let error: unknown
+      try { error = (JSON.parse(text) as { error?: unknown } | null)?.error } catch { /* not JSON: a proxy's page */ }
+      if (res.status === 404 && error !== 'Session not found') return { field: null, reason: 'relay-predates' }
+      const cause = this.failed(sessionId, res.status === 401 ? tokenRefusal(this.tokens) : typeof error === 'string' ? error : `field query failed: ${res.status}`)
+      if (ended() || PERMANENT_QUERY_STATUSES.has(res.status)) throw new EnvironmentStepError(`field query failed: ${cause.message}`, { cause })
+      throw new TransientQueryError(cause.message, { cause })
+    }
+    let body: unknown
+    try { body = JSON.parse(text) } catch { return { field: null, reason: 'relay-predates' } }
+    return readFieldBody(body)
   }
 
   async queryUITree(sessionId: string, signal?: AbortSignal): Promise<UIElement[]> {
@@ -1695,6 +1874,18 @@ export class TapflowClient {
     const cut = [...label.trim()].slice(0, 200).join('')
     if (!cut) return
     try { this.send({ type: 'session:activity', sessionId, label: cut }) } catch { /* not connected: nothing to tell */ }
+  }
+
+  /** Tells the session's watchers where a capture's Verify is (#1400). Fire and forget, as `activity`. */
+  capturePhase(sessionId: string, phase: CapturePhase): void {
+    // Cut to the relay's bounds, which drops the whole frame past them: a step label can quote a 600-character text,
+    // and a lost end would leave the Verify running on every watcher's page.
+    const cut = (s: string, n: number) => [...s].slice(0, n).join('')
+    const on = phase.on !== undefined ? { on: cut(phase.on, 200) } : {}
+    const p: CapturePhase = phase.kind === 'verify-start'
+      ? { ...phase, ...on, name: cut(phase.name, 200) }
+      : { ...phase, ...on, ...(phase.reason !== undefined ? { reason: cut(phase.reason, 500) } : {}) }
+    try { this.send({ type: 'session:capture-phase', sessionId, phase: p }) } catch { /* not connected: nothing to tell */ }
   }
 
   /** Run records `tapflow flow run` left on the relay, newest first (B3). Read-only. */

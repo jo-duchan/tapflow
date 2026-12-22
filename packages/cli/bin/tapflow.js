@@ -21,7 +21,7 @@ if (process.argv.slice(2).length === 0) {
   console.log(`${GREEN}${BOLD}  │  ✓  ${title.padEnd(width - 5)}│${R}`)
   console.log(`${GREEN}${BOLD}  └${bar}┘${R}`)
   console.log()
-  console.log(`${DIM}     Self-hosted iOS/Android simulator streaming for QA teams.${R}`)
+  console.log(`${DIM}     Self-hosted iOS and Android app testing for the whole team.${R}`)
   console.log()
   console.log(`${DIM}     Commands:${R}`)
   console.log(`${DIM}       tapflow doctor        check system prerequisites${R}`)

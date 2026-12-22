@@ -1,6 +1,6 @@
 {
   "name": "@tapflowio/ios-agent",
-  "version": "0.34.0",
+  "version": "0.37.0",
   "description": "iOS simulator agent for tapflow — xcrun simctl control and screen streaming",
   "keywords": [
     "tapflow",
@@ -62,6 +62,7 @@
     "lint": "eslint src",
     "build:nethook": "./build-nethook.sh",
     "build:guest-helper": "./build-guest-helper.sh",
+    "build:swift-helpers": "./build-swift-helpers.sh",
     "test:netfilter": "./ios-netfilter/run-tests.sh"
   },
   "dependencies": {

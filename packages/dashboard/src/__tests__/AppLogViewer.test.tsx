@@ -1,3 +1,4 @@
+import { useRef } from 'react'
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest'
 import { act, fireEvent, render, screen } from '@testing-library/react'
 import { AppLogViewer } from '@/components/device/shared/AppLogViewer'
@@ -347,5 +348,68 @@ describe('AppLogViewer', () => {
     launched()
     expect(output()).toHaveAttribute('tabindex', '0')
     expect(output()).not.toHaveAttribute('aria-live')
+  })
+
+  describe('focus when the log box closes under it (#1234)', () => {
+    function WithReturnTarget({ feed }: { feed: AppLogFeed }) {
+      const targetRef = useRef<HTMLButtonElement>(null)
+      return (
+        <div>
+          <button ref={targetRef} type="button">Launch app</button>
+          <button type="button">Elsewhere</button>
+          <AppLogViewer feed={feed} supported returnFocusTo={targetRef} />
+        </div>
+      )
+    }
+
+    it.each([
+      ['the App logs toggle', () => screen.getByRole('button', { name: 'App logs' })],
+      ['the Copy button', () => screen.getByRole('button', { name: 'Copy' })],
+      ['the scrollable log body', () => output()],
+    ])('moves focus from %s to returnFocusTo when the box closes', (_label, focusedElement) => {
+      const feed = makeFeed()
+      render(<WithReturnTarget feed={feed} />)
+      act(() => feed.handle({ kind: 'launch' }))
+      act(() => feed.handle({ kind: 'text', text: 'hello\n' }))
+      flushFrames()
+
+      const el = focusedElement()
+      el.focus()
+      expect(el).toHaveFocus()
+
+      act(() => feed.handle({ kind: 'clear' }))
+      expect(screen.queryByRole('region', { name: 'App logs' })).toBeNull()
+      expect(screen.getByRole('button', { name: 'Launch app' })).toHaveFocus()
+    })
+
+    it('moves focus from the previous scroll box or Copy button to the toggle when a new launch resets the log', () => {
+      const feed = makeFeed()
+      render(<WithReturnTarget feed={feed} />)
+      act(() => feed.handle({ kind: 'launch' }))
+      act(() => feed.handle({ kind: 'text', text: 'first\n' }))
+      flushFrames()
+
+      const copy = screen.getByRole('button', { name: 'Copy' })
+      copy.focus()
+      expect(copy).toHaveFocus()
+
+      act(() => feed.handle({ kind: 'launch' }))
+      expect(screen.getByRole('button', { name: 'App logs' })).toHaveFocus()
+    })
+
+    it('does not steal focus when focus is outside the box as it closes', () => {
+      const feed = makeFeed()
+      render(<WithReturnTarget feed={feed} />)
+      act(() => feed.handle({ kind: 'launch' }))
+      act(() => feed.handle({ kind: 'text', text: 'hello\n' }))
+      flushFrames()
+
+      const elsewhere = screen.getByRole('button', { name: 'Elsewhere' })
+      elsewhere.focus()
+      expect(elsewhere).toHaveFocus()
+
+      act(() => feed.handle({ kind: 'clear' }))
+      expect(elsewhere).toHaveFocus()
+    })
   })
 })

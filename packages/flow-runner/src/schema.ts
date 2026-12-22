@@ -5,7 +5,7 @@ import { compactLaunchOptions, launchOptionsProblem } from '@tapflowio/protocol/
 import type { EffectAnchor, StepExpect } from './effect.js'
 
 export interface Selector {
-  // Bare-string selector: resolved as exact identifier → exact label → partial label.
+  // Bare-string selector, or `{ text, timeout }`: resolved as exact identifier → exact label → partial label → placeholder.
   text?: string
   id?: string
   label?: string
@@ -20,6 +20,14 @@ export interface Selector {
 }
 
 export type ScrollDirection = 'up' | 'down' | 'left' | 'right'
+
+/**
+ * Where inside a touched element the touch goes (`at:`): the one element of `role` inside its frame, read again on
+ * every run so it follows the layout (right to left, a wider screen, a turn), or a fraction of its frame, `[x, y]`, for
+ * a spot nothing inside names, which moves when the layout does. Named `inElement` in code because `tapPoint.at` is a
+ * point on the screen.
+ */
+export type InElement = { role: string } | { fraction: [number, number] }
 
 /** Held with a key. The names are the flow's; the wire carries them as the HID bitmap `keyModifierBits` builds. */
 export type KeyModifier = 'shift' | 'ctrl' | 'alt' | 'meta'
@@ -37,7 +45,9 @@ export type Step =
   | { type: 'launchApp'; options?: LaunchOptions }
   /** `expect`, on the four touch steps: what the touch brings on screen and takes off it, which a run looks for after
    *  it (#1125). Flow Capture writes it from what Verify saw; a flow without it is checked for nothing more. */
-  | { type: 'tapOn'; selector: Selector; expect?: StepExpect }
+  /** `inElement` (`at:` in YAML): where inside the element to touch, when its centre is not what takes the touch — an
+   *  unnamed switch inside a SwiftUI Toggle's row (A-3 of #1095's replay plan). */
+  | { type: 'tapOn'; selector: Selector; inElement?: InElement; expect?: StepExpect }
   /** `tapOn: [x, y]` — a point, for a screen whose tree names nothing there. The last resort: it waits for nothing and
    *  lands wherever the layout puts that point. Its own type so every reader of `selector` stays one. */
   | { type: 'tapPoint'; at: [number, number]; expect?: StepExpect }
@@ -57,8 +67,12 @@ export type Step =
   | { type: 'openUrl'; url: string }
   | { type: 'assertVisible'; selector: Selector }
   | { type: 'assertNotVisible'; selector: Selector }
+  /** `assertField: { value, exact, id, timeout }` — the focused field holds `value` (#1486): what a key became on the
+   *  device, which the tree cannot show for a field whose text it hides or cuts. `exact: false` is a part of it, `id` the
+   *  field's identifier. Never a secure field's: its value does not leave the device. */
+  | { type: 'assertField'; value: string; exact?: false; id?: string; timeoutMs?: number }
   | { type: 'pressButton'; name: string }
-  | { type: 'longPressOn'; selector: Selector; durationMs: number; expect?: StepExpect }
+  | { type: 'longPressOn'; selector: Selector; durationMs: number; inElement?: InElement; expect?: StepExpect }
   /** `longPressOn: [x, y]` or `{ on: [x, y], durationMs }` — a point, as `tapPoint`. */
   | { type: 'longPressPoint'; at: [number, number]; durationMs: number; expect?: StepExpect }
   | { type: 'pinch'; on: Selector | [number, number]; scale: number; durationMs: number }
@@ -110,21 +124,31 @@ function isRecord(v: unknown): v is Record<string, unknown> {
   return typeof v === 'object' && v !== null && !Array.isArray(v)
 }
 
+const SELECTOR_FORMS = 'a string, { id, label, role, index, exact, timeout }, or { text, timeout }'
+
 export function parseSelector(v: unknown, ctx: string): Selector {
   if (typeof v === 'string') {
     if (v.length === 0) throw new ValidationError(`${ctx}: selector must not be empty`)
     return { text: v }
   }
   if (isRecord(v)) {
-    const { id, label, role, index, exact, timeout, ...rest } = v as {
-      id?: unknown; label?: unknown; role?: unknown; index?: unknown; exact?: unknown; timeout?: unknown
+    const { id, label, role, index, exact, timeout, text, ...rest } = v as {
+      id?: unknown; label?: unknown; role?: unknown; index?: unknown; exact?: unknown; timeout?: unknown; text?: unknown
     }
     const unknownKeys = Object.keys(rest)
-    if (unknownKeys.length > 0) throw new ValidationError(`${ctx}: unknown selector keys: ${unknownKeys.join(', ')}`)
-    if (id === undefined && label === undefined && role === undefined) {
-      throw new ValidationError(`${ctx}: selector needs "id", "label", or "role"`)
-    }
+    if (unknownKeys.length > 0) throw new ValidationError(`${ctx}: unknown selector keys: ${unknownKeys.join(', ')} (${SELECTOR_FORMS})`)
     const selector: Selector = {}
+    // `{ text }` is the bare string with room for a wait — the form Maestro writes and agents reach for. It stays the bare
+    // string and nothing more: every reader of `Selector.text` (matchSelector, suggest, the YAML writer) treats it so.
+    if (text !== undefined) {
+      if (typeof text !== 'string' || text.length === 0) throw new ValidationError(`${ctx}: "text" must be a non-empty string`)
+      if (id !== undefined || label !== undefined || role !== undefined || index !== undefined || exact !== undefined) {
+        throw new ValidationError(`${ctx}: "text" takes only "timeout": it is the bare string, found by id, then label, then part of a label. To narrow it with role or index, or to match a whole label, use "label" (with exact: true for a value)`)
+      }
+      selector.text = text
+    } else if (id === undefined && label === undefined && role === undefined) {
+      throw new ValidationError(`${ctx}: selector needs "id", "label", "role" or "text" (${SELECTOR_FORMS})`)
+    }
     if (id !== undefined) {
       if (typeof id !== 'string' || id.length === 0) throw new ValidationError(`${ctx}: "id" must be a non-empty string`)
       selector.id = id
@@ -158,7 +182,7 @@ export function parseSelector(v: unknown, ctx: string): Selector {
     }
     return selector
   }
-  throw new ValidationError(`${ctx}: selector must be a string or { id, label, role, index, exact, timeout }`)
+  throw new ValidationError(`${ctx}: selector must be ${SELECTOR_FORMS}`)
 }
 
 function parsePoint(v: unknown, ctx: string, key: string): [number, number] {
@@ -167,6 +191,18 @@ function parsePoint(v: unknown, ctx: string, key: string): [number, number] {
     throw new ValidationError(`${ctx}: "${key}" must be [x, y] with normalized 0-1 coordinates`)
   }
   return [v[0] as number, v[1] as number]
+}
+
+function parseInElement(v: unknown, ctx: string): InElement {
+  if (Array.isArray(v)) return { fraction: parsePoint(v, ctx, 'at') }
+  if (isRecord(v)) {
+    const { role, ...rest } = v
+    const unknownKeys = Object.keys(rest)
+    if (unknownKeys.length > 0) throw new ValidationError(`${ctx}: unknown "at" keys: ${unknownKeys.join(', ')} (expected role)`)
+    if (typeof role !== 'string' || role.length === 0) throw new ValidationError(`${ctx}: "at.role" must be a non-empty string`)
+    return { role }
+  }
+  throw new ValidationError(`${ctx}: "at" must be [x, y], fractions of the element's frame, or { role }, the one element of that role inside it`)
 }
 
 function parseGestureMs(v: unknown, ctx: string, fallback: number): number {
@@ -180,25 +216,56 @@ function parseGestureMs(v: unknown, ctx: string, fallback: number): number {
 /** The steps a touch's expected effect may ride on. */
 export const EXPECTING_STEPS = new Set<Step['type']>(['tapOn', 'tapPoint', 'longPressOn', 'longPressPoint'])
 
-const ANCHOR_KEYS = new Set(['id', 'text', 'role', 'checked', 'selected'])
+const ANCHOR_KEYS = new Set(['id', 'text', 'role', 'checked', 'selected', 'ignoreNumbers'])
 
-function parseAnchors(v: unknown, ctx: string, key: string): EffectAnchor[] {
+function parseAnchors(v: unknown, ctx: string, key: 'appear' | 'gone'): EffectAnchor[] {
   if (!Array.isArray(v) || v.length === 0) throw new ValidationError(`${ctx}: "expect.${key}" must be a non-empty list`)
   return v.map((a, i) => {
     const at = `${ctx}: expect.${key}[${i}]`
-    if (!isRecord(a)) throw new ValidationError(`${at}: must be a mapping of id, text, role, checked, selected`)
+    if (!isRecord(a)) throw new ValidationError(`${at}: must be a mapping of id, text, role, checked, selected, ignoreNumbers`)
     const unknownKeys = Object.keys(a).filter((k) => !ANCHOR_KEYS.has(k))
-    if (unknownKeys.length > 0) throw new ValidationError(`${at}: unknown keys: ${unknownKeys.join(', ')} (expected id, text, role, checked, selected)`)
+    if (unknownKeys.length > 0) throw new ValidationError(`${at}: unknown keys: ${unknownKeys.join(', ')} (expected id, text, role, checked, selected, ignoreNumbers)`)
     for (const k of ['id', 'text', 'role'] as const) {
       if (a[k] !== undefined && (typeof a[k] !== 'string' || a[k] === '')) throw new ValidationError(`${at}: "${k}" must be a non-empty string`)
     }
-    for (const k of ['checked', 'selected'] as const) {
+    for (const k of ['checked', 'selected', 'ignoreNumbers'] as const) {
       if (a[k] !== undefined && typeof a[k] !== 'boolean') throw new ValidationError(`${at}: "${k}" must be true or false`)
     }
     // An anchor naming nothing would match every element, so a "gone" one could never pass and an "appear" one always would.
     if (a.id === undefined && a.text === undefined) throw new ValidationError(`${at}: needs an id or a text`)
-    return a as EffectAnchor
+    const { ignoreNumbers, ...anchor } = a
+    if (ignoreNumbers !== true) return anchor as EffectAnchor
+    // On a gone check a shape would fail the very touch it is for: "Cart 2" going leaves "Cart 3", which has its shape.
+    if (key === 'gone') throw new ValidationError(`${at}: "ignoreNumbers" is for an appear check only`)
+    if (anchor.text === undefined) throw new ValidationError(`${at}: "ignoreNumbers" needs a text`)
+    // `false` is the default and is dropped, so an anchor reads back the same whether a person wrote it or not.
+    return { ...anchor, ignoreNumbers: true } as EffectAnchor
   })
+}
+
+function parseAssertField(v: unknown, ctx: string): Step {
+  if (typeof v === 'string') return { type: 'assertField', value: v }
+  if (!isRecord(v)) throw new ValidationError(`${ctx}: "assertField" must be a string or { value, exact, id, timeout }`)
+  const { value, exact, id, timeout, ...rest } = v
+  const unknownKeys = Object.keys(rest)
+  if (unknownKeys.length > 0) throw new ValidationError(`${ctx}: unknown assertField keys: ${unknownKeys.join(', ')} (expected value, exact, id, timeout)`)
+  if (typeof value !== 'string') throw new ValidationError(`${ctx}: "assertField.value" must be a string`)
+  if (exact !== undefined && typeof exact !== 'boolean') throw new ValidationError(`${ctx}: "assertField.exact" must be true or false`)
+  // Every value contains the empty string, so a part check of "" would pass on any field.
+  if (exact === false && value === '') throw new ValidationError(`${ctx}: "assertField" with exact: false needs a non-empty value`)
+  if (id !== undefined && (typeof id !== 'string' || id === '')) throw new ValidationError(`${ctx}: "assertField.id" must be a non-empty string`)
+  const step: Extract<Step, { type: 'assertField' }> = { type: 'assertField', value }
+  if (exact === false) step.exact = false
+  if (id !== undefined) step.id = id
+  if (timeout !== undefined) {
+    if (typeof timeout !== 'number' || !Number.isFinite(timeout) || !(timeout > 0) || timeout > MAX_TIMEOUT_SECONDS) {
+      throw new ValidationError(`${ctx}: "timeout" must be a positive number of seconds no greater than ${MAX_TIMEOUT_SECONDS}`)
+    }
+    const timeoutMs = Math.round(timeout * 1000)
+    if (timeoutMs <= 0) throw new ValidationError(`${ctx}: "timeout" must be at least 1ms (got ${timeout}s, which rounds to 0ms)`)
+    step.timeoutMs = timeoutMs
+  }
+  return step
 }
 
 function parseExpect(v: unknown, ctx: string): StepExpect {
@@ -215,8 +282,9 @@ function parseExpect(v: unknown, ctx: string): StepExpect {
 
 /**
  * A step, with what its touch is expected to bring beside the action: `- tapOn: "Save"` / `  expect: { appear: [...] }`
- * (#1125). One more key than a step had before, so a CLI older than it refuses the file — accepted: flows are
- * experimental, and a second file per flow would be the cost on every flow from then on.
+ * (#1125). One more key than a step had before, so a CLI older than it refuses the file. That is the cost of every key
+ * added to a stable format, and the Flow Reference says so: a CLI that skipped an unknown key would run the step without
+ * what it was written to check, and a second file per flow would be the cost on every flow from then on.
  */
 function parseStep(raw: unknown, ctx: string): Step {
   if (isRecord(raw) && Object.hasOwn(raw, 'expect')) {
@@ -263,11 +331,19 @@ function parseAction(raw: unknown, ctx: string): Step {
       return options ? { type: 'launchApp', options } : { type: 'launchApp' }
     }
     // An array is a point and anything else a selector, as `pinch.on` reads them.
-    case 'tapOn': return Array.isArray(value)
-      ? { type: 'tapPoint', at: parsePoint(value, ctx, 'tapOn') }
-      : { type: 'tapOn', selector: parseSelector(value, ctx) }
+    case 'tapOn': {
+      if (Array.isArray(value)) return { type: 'tapPoint', at: parsePoint(value, ctx, 'tapOn') }
+      // `at` rides in the selector's mapping, as people write it, and is taken off before the selector is read, so
+      // every reader of `Selector` keeps its shape. With nothing else there is no element to be inside of.
+      if (isRecord(value) && Object.hasOwn(value, 'at')) {
+        const { at, ...selector } = value
+        return { type: 'tapOn', selector: parseSelector(selector, ctx), inElement: parseInElement(at, ctx) }
+      }
+      return { type: 'tapOn', selector: parseSelector(value, ctx) }
+    }
     case 'assertVisible': return { type: 'assertVisible', selector: parseSelector(value, ctx) }
     case 'assertNotVisible': return { type: 'assertNotVisible', selector: parseSelector(value, ctx) }
+    case 'assertField': return parseAssertField(value, ctx)
     case 'inputText': {
       if (isRecord(value) && !('secret' in value)) {
         const { text, replace, ...rest } = value
@@ -357,16 +433,21 @@ function parseAction(raw: unknown, ctx: string): Step {
       // A duration rides beside the selector under "on", never inside it: `{ label, durationMs }` would change how
       // a bare string matches (label only, never the identifier) to change how long it is held.
       if (isRecord(value) && Object.hasOwn(value, 'on')) {
-        const { on, durationMs, ...rest } = value
+        const { on, durationMs, at, ...rest } = value
         const unknownKeys = Object.keys(rest)
-        if (unknownKeys.length > 0) throw new ValidationError(`${ctx}: unknown longPressOn keys: ${unknownKeys.join(', ')} (expected on, durationMs)`)
+        if (unknownKeys.length > 0) throw new ValidationError(`${ctx}: unknown longPressOn keys: ${unknownKeys.join(', ')} (expected on, at, durationMs)`)
         const ms = parseGestureMs(durationMs, ctx, DEFAULT_LONG_PRESS_MS)
-        return Array.isArray(on)
-          ? { type: 'longPressPoint', at: parsePoint(on, ctx, 'on'), durationMs: ms }
-          : { type: 'longPressOn', selector: parseSelector(on, ctx), durationMs: ms }
+        if (Array.isArray(on)) {
+          if (at !== undefined) throw new ValidationError(`${ctx}: "at" places a touch inside an element, and "on" is a point`)
+          return { type: 'longPressPoint', at: parsePoint(on, ctx, 'on'), durationMs: ms }
+        }
+        const selector = parseSelector(on, ctx)
+        return at === undefined
+          ? { type: 'longPressOn', selector, durationMs: ms }
+          : { type: 'longPressOn', selector, durationMs: ms, inElement: parseInElement(at, ctx) }
       }
-      if (isRecord(value) && Object.hasOwn(value, 'durationMs')) {
-        throw new ValidationError(`${ctx}: "longPressOn" takes a duration beside the selector — put the selector under "on": { on: <selector>, durationMs }`)
+      if (isRecord(value) && (Object.hasOwn(value, 'durationMs') || Object.hasOwn(value, 'at'))) {
+        throw new ValidationError(`${ctx}: "longPressOn" takes a duration or "at" beside the selector — put the selector under "on": { on: <selector>, at, durationMs }`)
       }
       if (Array.isArray(value)) return { type: 'longPressPoint', at: parsePoint(value, ctx, 'longPressOn'), durationMs: DEFAULT_LONG_PRESS_MS }
       return { type: 'longPressOn', selector: parseSelector(value, ctx), durationMs: DEFAULT_LONG_PRESS_MS }
@@ -417,14 +498,21 @@ function parseViewport(v: unknown, file: string): Viewport {
   return { width: width as number, height: height as number }
 }
 
+const FLOW_SHAPE = 'a flow is one YAML mapping with name, appId and a "steps" list, not a list or several documents split by "---". '
+  + 'For example:\nname: sign-in\nappId: com.example.app\nsteps:\n  - launchApp\n  - tapOn: "Sign in"\n  - assertVisible: { text: "Welcome", timeout: 10 }'
+
 export function parseFlow(yamlText: string, file: string): Flow {
   let doc: unknown
   try {
     doc = parseYaml(yamlText)
   } catch (e) {
+    // Maestro's layout (`appId`, `---`, then the steps) is what an agent writes first, and the library's own words
+    // ("use YAML.parseAllDocuments()") say nothing about a flow.
+    if ((e as { code?: unknown }).code === 'MULTIPLE_DOCS') throw new ValidationError(`${file}: ${FLOW_SHAPE}`)
     throw new ValidationError(`${file}: invalid YAML — ${(e as Error).message}`)
   }
-  if (!isRecord(doc)) throw new ValidationError(`${file}: flow must be a YAML mapping with a "steps" list`)
+  if (doc === null || doc === undefined) throw new ValidationError(`${file}: the flow is empty; ${FLOW_SHAPE}`)
+  if (!isRecord(doc)) throw new ValidationError(`${file}: ${FLOW_SHAPE}`)
 
   const { name, appId, tags, viewport, steps, ...rest } = doc as { name?: unknown; appId?: unknown; tags?: unknown; viewport?: unknown; steps?: unknown }
   const unknownKeys = Object.keys(rest)

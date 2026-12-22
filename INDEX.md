@@ -64,6 +64,7 @@ Committed *why* behind non-obvious decisions. Read the relevant one **before** c
 | [capture-lag-attached-runner.md](./contributing/capture-lag-attached-runner.md) | diagnosis | Why a person's iOS device has no XCUITest runner attached — an idle runner lagged the app; measure Manual QA on and off |
 | [agent-keep-awake.md](./contributing/agent-keep-awake.md) | rationale | Why the agent holds a `caffeinate` assertion during a session — idle throttle drops the emulator to ~4-5 fps |
 | [agent-event-loop-blocking.md](./contributing/agent-event-loop-blocking.md) | diagnosis | Why the agents never run a child process synchronously on a timer — a stream that stutters at a steady interval, and how to find the call |
+| [periodic-work.md](./contributing/periodic-work.md) | rules | Every timer and poll in the Node packages, what one run starts, and the always-on process budget a test holds |
 | [relay-heartbeat.md](./contributing/relay-heartbeat.md) | rationale | Why the relay runs a ping/pong heartbeat — dead sockets otherwise linger to the TCP timeout |
 | [relay-resource-rejection.md](./contributing/relay-resource-rejection.md) | rationale | Why the relay rejects new sessions above a CPU/RAM threshold, evaluated relay-side |
 | [relay-backpressure-frame-drop.md](./contributing/relay-backpressure-frame-drop.md) | rationale | Why the relay silently drops frames on `bufferedAmount` backpressure — bounds memory |
@@ -73,6 +74,8 @@ Committed *why* behind non-obvious decisions. Read the relevant one **before** c
 | [relay-secret-loading.md](./contributing/relay-secret-loading.md) | rationale | Why the relay loads `.env` before evaluating its module-singleton config |
 | [simkit-internals.md](./contributing/simkit-internals.md) | reference | SimulatorKit reverse-engineering notes — binary layout, symbols, touch/button injection |
 | [ios-orientation-sources.md](./contributing/ios-orientation-sources.md) | reference | Where an iOS simulator's physical orientation can be read and written, per host Xcode — and the sources that only give the interface orientation |
+| [ios-ui-tree-sources.md](./contributing/ios-ui-tree-sources.md) | reference | Every route measured for reading an iOS app's UI tree (the XCUITest runner, in-app walks, an in-simulator accessibility client, XCTest's snapshot in the app), the rejected ones and why, and how app accessibility is turned on and off |
+| [ios-tree-runner-responses.md](./contributing/ios-tree-runner-responses.md) | reference | What the XCUITest tree runner's `/tree` returns per app state on Xcode 26.6 and 27.1, and which shapes the UI-tree guard rejects without having seen them |
 | [measurement.md](./contributing/measurement.md) | reference | Every performance metric emitter — how to enable it, its output, what it means |
 | [downscale-tuning.md](./contributing/downscale-tuning.md) | reference | Encode-resolution downscale lever — QA fidelity vs decode/bandwidth, recommended default |
 | [frame-envelope.md](./contributing/frame-envelope.md) | reference | Frame envelope wire format (TFFE v1) — 22-byte per-frame timestamp header, magic-byte backward compat |

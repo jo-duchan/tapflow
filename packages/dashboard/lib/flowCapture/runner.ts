@@ -1,6 +1,7 @@
 import {
-  defaultRange, dropRetried, EffectWatch, focusTap, retryCandidates, matchStep, rangeStartKeyboard, rangeStartOrientation, reachQuestions, reachTargetOf, recordedSelector,
-  recordedTarget, replayStep, runFlow, scrollDirectionOf, segment, selectorFor, SocketFlowDriver, statusBarRect,
+  defaultRange, dropRetried, EffectWatch, focusTap, retryCandidates, matchStep, rangeStartKeyboard, rangeStartOrientation, rangeStartTurn, reachQuestions, reachTargetOf, recordedSelector,
+  recordedTurns, replaced, sameScreenShape, turnsBetween, type Direction,
+  reportedTap, toScreen, replayStep, runFlow, scrollDirectionOf, segment, selectorFor, exactUntil, SocketFlowDriver, statusBarRect,
   diffAreas, SCREEN_DIFF_THRESHOLD, withoutAreas, type ScreenCells,
   toFlowSteps, waitForStableScreen, madeMidTransition, type CapturedStep, type Flow, type FlowResult, type KeyModifier, type MatchContext,
   type PinchFingers, type RawStep, type ScreenRect, type ScrollDirection, type Selector, type Step, type StepExpect, type StepRange,
@@ -179,6 +180,8 @@ async function chromeNow(channel: DashboardSessionChannel, tap: CaptureTap): Pro
  *  pass, as two rotates in a row do (review). */
 export const ROTATE_SETTLE_MS = 8_000
 const ROTATE_POLL_MS = 200
+/** How long Match waits, after the device turned, for the app to draw itself turned before it touches it (#1428). */
+export const APP_TURN_WAIT_MS = 2_000
 
 /** The time a wait is counted on, given so a test can run an 8 s wait without spending it (AGENTS.md "Test Hygiene"). */
 export interface Clock {
@@ -266,7 +269,15 @@ export const RETRY_LOOK_AGAIN_MS = 1_500
  */
 export const LOOK_AGAIN = { forMs: 3_000, everyMs: 150 }
 
+/** The step as recorded, not as `replaced` carried it: Edit and its review find a step in the recording by identity
+ *  (`reviewTaps`, put-back), and putting it back puts back what the person did. */
+function asTheRecording(step: CapturedStep, recorded: RawStep): CapturedStep {
+  return step.raw === recorded ? step : { ...step, raw: recorded }
+}
+
 const TYPING = new Set<RawStep['kind']>(['text', 'type', 'paste', 'key'])
+/** Steps placed by a recorded point, which a turn can carry somewhere else. */
+const TURNED_POINTS = new Set<RawStep['kind']>(['tap', 'longPress', 'swipe', 'holdDrag', 'pinch'])
 /** Steps whose picture is the screen they left: what typing or a keyboard's action did is the point of looking, and the
  *  screen before it shows a field still empty. A tap keeps the screen before, which shows what it is about to touch. */
 const SHOWN_AFTER = new Set<RawStep['kind']>([...TYPING, 'imeAction'])
@@ -348,7 +359,11 @@ export const compared = (raw: RawStep): boolean => !raw.dropped && (COMPARED.has
  * engine's own `tapOn` — and, when the screen does not show it, after `scroll { until }` the way the swipes before it
  * went. `target` is the element on the screen now, or `null` when it has to be scrolled to.
  */
-interface NamedTap { selector: Selector; target: UIElement | null; direction?: ScrollDirection }
+/** `tap` is the one step that touches it, in the search, the record and a retry alike: a Toggle's carries `at`, and a
+ *  copy rebuilt from the selector alone would tap the row's centre, which does nothing (#1525). */
+/** `judged` when the tree it was named on held the reported element, so whether a control inside it takes the touch is
+ *  known (`reportedTap`); a search for one it did not hold judges the tap again once the row is on (#1527). */
+interface NamedTap { selector: Selector; tap: Step; unnamed: Step; target: UIElement | null; direction?: ScrollDirection; until: Selector; judged: boolean }
 
 const OPPOSITE: Record<ScrollDirection, ScrollDirection> = { up: 'down', down: 'up', left: 'right', right: 'left' }
 
@@ -357,18 +372,35 @@ const OPPOSITE: Record<ScrollDirection, ScrollDirection> = { up: 'down', down: '
  * tree's frames are not the touch's), the element cannot be named alone, or it is off the screen with no swipe before
  * it to say which way it lies.
  */
-function namedTap(raw: RawStep, tree: UIElement[], previous: RawStep | undefined, turns: Pick<MatchContext, 'interfaceTurn' | 'frameTurn'>): NamedTap | undefined {
+function namedTap(raw: RawStep, tree: UIElement[], previous: RawStep | undefined, turns: Pick<MatchContext, 'interfaceTurn' | 'frameTurn' | 'screenAspect'>): NamedTap | undefined {
   if (raw.kind !== 'tap' || raw.dropped || raw.outcome === 'refused' || turns.interfaceTurn) return undefined
   const direction = (previous ? scrollDirectionOf(previous, turns) : null) ?? undefined
   // An iOS tree keeps rows a list has scrolled past: one whose centre is off the screen is searched for, as one the
   // tree does not hold is — `tapOn` alone would only fail it as off screen.
-  const target = recordedTarget(tree, raw.touched)
-  if (target && onScreen(target)) {
-    const selector = selectorFor(tree, target)
-    return selector ? { selector, target, ...(direction ? { direction } : {}) } : undefined
+  // A row around the control the touch went down on (a Toggle's switch) is tapped with `at`, as `matchStep` names it,
+  // since the row's centre does nothing (E2E 12-21, iOS 26.5); placed where the touch lay in the row, so a fling that
+  // left the list elsewhere does not put another row's switch under it (#1525). The point as `matchStep` reads it: an
+  // Android report's is portrait.
+  const at = toScreen(raw.point, raw.space, turns)
+  const reported = reportedTap(tree, at, raw.touched)
+  // The point form `matchStep` keeps on every named tap, for `withoutSecretNames` to fall back to when the name holds a
+  // value typed as a secret (CodeRabbit on #1528).
+  const unnamed: Step = { type: 'tapPoint', at }
+  if (reported === 'point') return undefined
+  // Off the screen with no `at`, the report's own name is searched for, as before #1525: `selectorFor` counts the whole
+  // tree, rows scrolled past included, and an index over it would steer the search and be exported (review of #1525).
+  if (reported && (onScreen(reported.element) || reported.inElement)) {
+    const selector = selectorFor(tree, reported.element)
+    if (!selector) return undefined
+    const tap: Step = { type: 'tapOn', selector, ...(reported.inElement ? { inElement: reported.inElement } : {}) }
+    // The search for it is by what the export's `scroll { until }` writes (`exactUntil`), so Match and Verify stop alike.
+    const until = exactUntil(selector, tree)
+    if (onScreen(reported.element)) return { selector, tap, unnamed, judged: true, target: reported.element, until, ...(direction ? { direction } : {}) }
+    return direction ? { selector, tap, unnamed, judged: true, target: null, until, direction } : undefined
   }
+  // A report's name is exact already where it is a label (`recordedSelector`).
   const selector = recordedSelector(raw.touched)
-  return selector && direction ? { selector, target: null, direction } : undefined
+  return selector && direction ? { selector, tap: { type: 'tapOn', selector }, unnamed, judged: reported !== null, target: null, until: selector, direction } : undefined
 }
 
 const onScreen = (e: UIElement): boolean => {
@@ -393,11 +425,13 @@ function previousSent(slice: RawStep[], offset: number): RawStep | undefined {
 
 /** Whether `slice[offset]` is a swipe whose next sent step is a tap the app named: that tap is found by its element,
  *  so how far this swipe carried the list is not compared — a fling's length differs between any two runs. */
-function swipeBeforeNamedTap(slice: RawStep[], offset: number, frameTurn?: 0 | 90 | 180 | 270): boolean {
-  // One `scroll` cannot make (slanted, off the middle) leaves a tap whose element is not on the screen to its point
+function swipeBeforeNamedTap(slice: RawStep[], offset: number, frameTurn?: 0 | 90 | 180 | 270, screenAspect?: number): boolean {
+  // One `scroll` cannot make (off the middle, or as far across as along) leaves a tap whose element is not on the screen to its point
   // (`namedTap`), with no search to stand in for the picture.
   // On the screen, as `namedTap` reads it: an Android body mode swipe is in the frame's space (`frameTurnOf`).
-  if (slice[offset]?.kind !== 'swipe' || scrollDirectionOf(slice[offset]!, frameTurn !== undefined ? { frameTurn } : {}) === null) return false
+  if (slice[offset]?.kind !== 'swipe' || scrollDirectionOf(slice[offset]!, {
+    ...(frameTurn !== undefined ? { frameTurn } : {}), ...(screenAspect !== undefined ? { screenAspect } : {}),
+  }) === null) return false
   for (let i = offset + 1; i < slice.length; i++) {
     const s = slice[i]!
     if (s.dropped) continue
@@ -450,10 +484,59 @@ export async function matchRange(
   const alignment = new KeyboardAlignment(channel, sessionId, keyboard)
   await alignment.align()
   const orientation = rangeStartOrientation(steps, range)
-  if (orientation) await channel.setOrientation(sessionId, orientation, 10_000)
+  // Held exactly as the range began, not only the same way (#1428): a recorded iOS point is in the portrait framebuffer,
+  // and `toScreen` reads it at the turn the replay's tree says. Recorded with the notch to one side and replayed with it to
+  // the other, every point was 180° across. A quarter turn at a time, each seen in the chrome, from where the reset left
+  // it; where that is not known, or a turn is not seen, the way it was held as before.
+  const appTurns = recordedTurns(steps)
+  const startTurn = rangeStartTurn(steps, range)
+  // An app that does not turn upside down stays in the landscape it came through, and only an app that is running does:
+  // the last quarter to upside down waits until the app is up and turned to the person's landscape (design review).
+  let lastQuarter: Direction | undefined
+  const turnBy = async (quarters: readonly Direction[]): Promise<boolean> => {
+    for (const direction of quarters) {
+      const from = heldTurn(await chromeNow(channel, tap))
+      await channel.replayInputs(sessionId, [{ at: 0, msg: { type: 'input:rotate', sessionId, payload: { direction } } }], hooks.signal)
+      if (!(await chromeAfterTurn(channel, tap, from, { direction }, hooks.signal, clock))) { heldUnknown = true; return false }
+    }
+    return true
+  }
+  // The app's turn before the range's first turn, if it said one: past that turn it is another turn's (review).
+  const firstTurn = steps.slice(range.start, range.end).findIndex((s) => s.kind === 'rotate' && s.outcome !== 'refused')
+  const startAppTurn = appTurns.slice(range.start, firstTurn < 0 ? range.end : range.start + firstTurn).find((t) => t !== undefined)
+  const heldNow = heldUnknown ? undefined : heldTurn(await chromeNow(channel, tap))
+  let restored = false
+  if (startTurn !== undefined && (heldNow === 0 || heldNow === 90 || heldNow === 180 || heldNow === 270)) {
+    const quarters = turnsBetween(heldNow, startTurn, startAppTurn)
+    if (startTurn === 180 && quarters.length === 2) lastQuarter = quarters.pop()
+    restored = await turnBy(quarters)
+    if (!restored) lastQuarter = undefined
+  }
+  if (!restored && orientation) await channel.setOrientation(sessionId, orientation, 10_000)
+  // Turned since the last touch: the next one waits for the app to draw itself turned, as the person did (#1428).
+  let turnedSince = restored
   if (slice[0]?.kind !== 'launch') await channel.launchApp(sessionId, tap.buildId)
 
   const read = (signal: AbortSignal) => channel.queryUITreeWithTurn(sessionId, signal)
+  // Read again until the app's turn is `want`, or, not knowing it, until two reads agree, for up to `APP_TURN_WAIT_MS`.
+  // A tree that says no turn (Android, a multi-panel iPhone) has nothing to wait for.
+  const appTurned = async <T extends { interfaceTurn?: InterfaceTurn }>(first: T, want: InterfaceTurn | undefined): Promise<T> => {
+    if (first.interfaceTurn === undefined) return first
+    const until = clock.now() + APP_TURN_WAIT_MS
+    let now = first
+    let previous: InterfaceTurn | undefined
+    while (want !== undefined ? now.interfaceTurn !== want : now.interfaceTurn !== previous) {
+      if (clock.now() >= until) break
+      previous = now.interfaceTurn
+      await clock.sleep(ROTATE_POLL_MS)
+      hooks.signal.throwIfAborted()
+      const again = (await read(hooks.signal).catch(() => null)) as T | null
+      // A read that failed agrees with nothing: two reads that came back must (CodeRabbit on #1433).
+      if (!again) previous = undefined
+      now = again ?? now
+    }
+    return now
+  }
   // The engine Verify runs, for the taps the app named: found and tapped as `flow run` would.
   const driver = new AligningDriver(channel, sessionId, tap.buildId, alignment, hooks.onTouch, hooks.signal)
   // Whether the element was tapped, and whether a search ran — taken as having moved the screen away from the read
@@ -466,22 +549,37 @@ export async function matchRange(
     if (result.status === 'failed' && result.failureKind === 'environment') throw new Error(result.failureMessage ?? 'The session ended.')
     return result.status === 'passed'
   }
-  const runNamed = async (named: NamedTap): Promise<{ tapped: boolean; scrolled: boolean }> => {
-    const tapIt: Step = { type: 'tapOn', selector: named.selector }
-    if (named.target && await attempt([tapIt])) return { tapped: true, scrolled: false }
+  /** `again` judges the tap once more on the screen a search brought the element onto (#1527): a row the tree did not
+   *  hold, or held off the screen, cannot say before then whether its switch takes the touch, and is tapped with `at`
+   *  when it does. Only a tap with `at` replaces the one the search began with, so an ordinary tap is what it was. */
+  type Again = () => Promise<{ tap: Step; tree: UIElement[]; shot: Uint8Array | null } | undefined>
+  const runNamed = async (named: NamedTap, again: Again): Promise<{ tapped: boolean; scrolled: boolean; tap: Step; tree?: UIElement[]; shot?: Uint8Array | null }> => {
+    const tapIt = named.tap
+    if (named.target && await attempt([tapIt])) return { tapped: true, scrolled: false, tap: tapIt }
     // On the screen but not reached (a tab bar over the row): with a swipe before it to say which way, the search
     // brings it out from under what covers it rather than falling back to the point. An element the device never
     // reaches however the list moves would be searched to both ends of the list first; none is known, and Stop ends it.
-    if (!named.direction) return { tapped: false, scrolled: false }
+    if (!named.direction) return { tapped: false, scrolled: false, tap: tapIt }
     // Back the other way only here: this replay sent the recorded swipe, and a fling longer than the recording's
     // carries the element past. The exported flow needs no such retry: where `toFlowSteps` turns the swipe into
     // `scroll { until }`, the scroll takes the swipe's place and starts where the swipe started, where the person's
     // direction is right; where it does not, the swipe and the tap are exported as they are. Verify runs that flow
     // before Export either way, so a wrong direction fails visibly there.
     for (const direction of [named.direction!, OPPOSITE[named.direction!]]) {
-      if (await attempt([{ type: 'scroll', direction, until: named.selector }, tapIt])) return { tapped: true, scrolled: true }
+      // Judged already: the search and the tap in one run, as before #1527 — a settled read more per search costs 2–5 s on
+      // an emulator (review of #1527).
+      if (named.judged) {
+        if (await attempt([{ type: 'scroll', direction, until: named.until }, tapIt])) return { tapped: true, scrolled: true, tap: tapIt }
+        continue
+      }
+      if (!(await attempt([{ type: 'scroll', direction, until: named.until }]))) continue
+      const judged = await again()
+      // A label two rows carry may come back with an index over the rows now on screen (review of #1527); no sample app
+      // reaches it, and the index then names the row nearest where the touch was recorded.
+      const tap = judged && 'inElement' in judged.tap ? judged.tap : tapIt
+      if (await attempt([tap])) return { tapped: true, scrolled: true, tap, ...(tap === tapIt ? {} : { tree: judged!.tree, shot: judged!.shot }) }
     }
-    return { tapped: false, scrolled: true }
+    return { tapped: false, scrolled: true, tap: tapIt }
   }
   const matched: CapturedStep[] = []
   // What each touch did, seen from the screen before it to the screen the next step is read on (#1125). Kept beside the
@@ -515,7 +613,11 @@ export async function matchRange(
   // The turn goes into the flow too: the reset, Verify and a run all start upright, so a range held sideways would
   // replay its first steps on a screen laid out the other way (design review of #1139). After the clear and launch the
   // range may open with, so the flow does not read as starting without a launch and get a second one.
-  let turnPending = orientation === 'landscape'
+  // Upside down is no orientation a flow can name: its run starts upright.
+  // An app that does not turn upside down was drawn in the landscape it came through, and the run must start there too.
+  let turnPending = startTurn !== undefined && restored
+    ? startTurn === 90 || startTurn === 270 || (startTurn === 180 && (startAppTurn === 90 || startAppTurn === 270))
+    : orientation === 'landscape'
   // The step after a turn the replay put in, or after an install it left out, begins on a screen the recording did not:
   // not compared.
   let unlike = false
@@ -523,8 +625,9 @@ export async function matchRange(
   // it did nothing (`tapDidNothing`). Once per tap.
   // `closed`: its watch, kept when a tap left unsent came between, whose own iteration closed nothing (CodeRabbit, #1176).
   let lastTap: { raw: RawStep; step: CapturedStep; named?: NamedTap; shot: Uint8Array; closed?: typeof watching } | undefined
-  for (const [offset, raw] of slice.entries()) {
+  for (const [offset, asRecorded] of slice.entries()) {
     hooks.signal.throwIfAborted()
+    let raw = asRecorded
     let skipCompare = unlike
     unlike = false
     if (turnPending && !STARTS_A_FLOW.has(raw.kind)) {
@@ -549,6 +652,38 @@ export async function matchRange(
     // touch is waiting for the screen it left. After the reset the app is not running, and that read went unanswered
     // until its 15 s deadline, every Match (measured, Sample SwiftUI on iOS 26.5).
     let before = raw.kind === 'launch' && !watching ? undefined : await waitForStableScreen(read, { timeoutMs: SETTLE_TIMEOUT_MS })
+    // The person touched once the app had turned, and so does the replay: a tree read as the device turned can still be the
+    // app the old way, and is as still as the new one (a landscape is laid out alike at either side).
+    const recordedTurn = appTurns[range.start + offset]
+    if (turnedSince && (before || lastQuarter) && raw.kind !== 'launch') {
+      turnedSince = false
+      // Before the last quarter to upside down the device is a quarter short of it, and an app that follows it is there
+      // too (CodeRabbit on #1433); one that does not turn upside down is in that landscape already, the person's.
+      const short = lastQuarter && recordedTurn === 180 ? (lastQuarter === 'clockwise' ? 90 : 270) : recordedTurn
+      if (before) before = await appTurned(before, short)
+      // Sent with no tree too: it reads the chrome, and a recorded turn replayed before it would start from the wrong
+      // turn (CodeRabbit on #1433).
+      if (lastQuarter) {
+        const quarter = lastQuarter
+        lastQuarter = undefined
+        if (await turnBy([quarter])) {
+          const again = await waitForStableScreen(read, { timeoutMs: SETTLE_TIMEOUT_MS })
+          if (again) before = await appTurned(again, recordedTurn)
+        }
+      }
+    }
+    // Still turned another way than the person's (an app that does not follow the device): the step's points carried to
+    // the same place in the app, so it touches and is matched on what the person touched. Every use below takes it.
+    raw = replaced(raw, recordedTurn, before?.interfaceTurn)
+    const turnedAwayIn = (turn: InterfaceTurn | undefined): boolean => recordedTurn !== undefined && turn !== undefined && !sameScreenShape(recordedTurn, turn)
+    let turnedAway = turnedAwayIn(before?.interfaceTurn)
+    // Every read of the screen after this one takes the point with it: the app may have turned since, and the point is
+    // carried from the recording to the turn it now shows (CodeRabbit on #1433, three reads that each missed it).
+    const readAgain = async (): Promise<void> => {
+      before = (await waitForStableScreen(read, { timeoutMs: SETTLE_TIMEOUT_MS })) ?? before
+      raw = replaced(asRecorded, recordedTurn, before?.interfaceTurn)
+      turnedAway = turnedAwayIn(before?.interfaceTurn)
+    }
     await closeWatch(before)
     const closedAtTop = lastClosed
     // Typing into a field the person focused before the range began: tapped first, and the tap goes into the flow.
@@ -572,8 +707,13 @@ export async function matchRange(
     // The chrome the channel holds, not the viewer's last render: a turn reported since is not drawn yet (CodeRabbit).
     const namedTurns = async (b: NonNullable<typeof before>) => {
       const previous = previousSent(slice, offset)
-      const frameTurn = previous?.kind === 'swipe' && previous.space === 'frame' ? frameTurnOf(await chromeNow(channel, tap)) : undefined
-      return { ...(b.interfaceTurn !== undefined ? { interfaceTurn: b.interfaceTurn } : {}), ...(frameTurn !== undefined ? { frameTurn } : {}) }
+      // The tap's own point too, which `namedTap` places as `matchStep` does.
+      const frameSpace = (previous?.kind === 'swipe' && previous.space === 'frame') || (raw.kind === 'tap' && raw.space === 'frame')
+      const frameTurn = frameSpace ? frameTurnOf(await chromeNow(channel, tap)) : undefined
+      // The tap's read stands for the swipe's screen: `previousSent` is the step just before, and a turn between them
+      // would be that step, not a swipe (#1218).
+      return { ...(b.interfaceTurn !== undefined ? { interfaceTurn: b.interfaceTurn } : {}), ...(frameTurn !== undefined ? { frameTurn } : {}),
+        ...(b.aspect !== undefined ? { screenAspect: b.aspect } : {}) }
     }
     let named = before ? namedTap(raw, before.elements, previousSent(slice, offset), await namedTurns(before)) : undefined
     // After the focus tap and its settle: a typed step's picture was taken at its first key, with the field focused.
@@ -599,7 +739,7 @@ export async function matchRange(
       // Past a keyboard toggle, which has no step: the review looks past it too (`noResponseTaps`; CodeRabbit, #1176).
       const next = slice.slice(offset + 1).find((s) => !s.dropped && s.kind !== 'keyboardToggle')
       if (next && (TYPING.has(next.kind) || next.kind === 'keyboardKey')) return false
-      const step = matchStep(raw, { tree: before?.elements ?? [], postures: tap.postures().postures, platform: tap.platform })
+      const step = asTheRecording(matchStep(raw, { tree: before?.elements ?? [], postures: tap.postures().postures, platform: tap.platform }), asRecorded)
       matched.push(step)
       hooks.onStep(step)
       // The tap before it is still the one the next step may press again (`retriedTap`): nothing was sent between.
@@ -611,7 +751,7 @@ export async function matchRange(
     // tap should bring are the alert. Not past a focus tap, which acted on the screen since.
     const rereadLate = async (): Promise<void> => {
       cameLate = false
-      before = (await waitForStableScreen(read, { timeoutMs: SETTLE_TIMEOUT_MS })) ?? before
+      await readAgain()
       if (closedAtTop && !focus) {
         watching = closedAtTop
         await closeWatch(before)
@@ -684,7 +824,7 @@ export async function matchRange(
       }
       if (retry === 'pressed' && prevTap) {
         URL.revokeObjectURL(differs.nowUrl)
-        before = (await waitForStableScreen(read, { timeoutMs: SETTLE_TIMEOUT_MS })) ?? before
+        await readAgain()
         // What the tap did is what the second press did: watched again, so Edit's "after this tap" and the expectations
         // a flow gets are the screen it made. The current step is still replayed as it was chosen before (named or not).
         const reopen = lastClosed?.step === prevTap.step ? lastClosed : prevTap.closed
@@ -724,7 +864,7 @@ export async function matchRange(
       }
       hooks.signal.throwIfAborted()
       // Named: on its element again, or not at all — the point is what a named tap is there not to trust.
-      if (prev.named) return (await attempt([{ type: 'tapOn', selector: prev.named.selector }])) ? 'pressed' : 'waited'
+      if (prev.named) return (await attempt([prev.named.tap])) ? 'pressed' : 'waited'
       const mark = replayedMark(prev.raw)
       if (mark) hooks.onTouch?.(mark)
       await replayStep(channel, sessionId, prev.raw, hooks.signal)
@@ -732,7 +872,7 @@ export async function matchRange(
     }
     // A turned app replays its taps at their points (`namedTap`), so the swipe before one is compared as any other.
     const swipeTurn = raw.kind === 'swipe' && raw.space === 'frame' ? frameTurnOf(await chromeNow(channel, tap)) : undefined
-    if (compared(raw) && !skipCompare && !named && (!!before?.interfaceTurn || !swipeBeforeNamedTap(slice, offset, swipeTurn))) await compareNow()
+    if (compared(raw) && !skipCompare && !named && (!!before?.interfaceTurn || !swipeBeforeNamedTap(slice, offset, swipeTurn, before?.aspect))) await compareNow()
     // Read while the screen was late, the tree may not hold what the person tapped (an alert's OK under a spinner): read
     // again, and named from that, the tap goes to its element rather than to a point on a screen that has moved.
     if (midTransition && await leftUnsent()) continue
@@ -747,15 +887,17 @@ export async function matchRange(
     const after = SHOWN_AFTER.has(raw.kind) && !(raw.kind === 'text' && (raw.fieldRead === 'secure' || raw.askValue))
     let shot = after ? null : await shoot()
     const chrome = await chromeNow(channel, tap)
-    const turns = {
+    // Read off `before` each time: a screen read again once it came late may show the app turned since, and the point
+    // carried with it (CodeRabbit on #1433).
+    const turnsNow = () => ({
       ...(before?.interfaceTurn !== undefined ? { interfaceTurn: before.interfaceTurn } : {}),
       ...(frameTurnOf(chrome) !== undefined ? { frameTurn: frameTurnOf(chrome) } : {}),
-    }
+    })
     // Asked of the screen the step is about to act on, which is the one it is matched against (#1125). A device that
     // cannot answer leaves the step to the tree's frames, as before reach; the next read reports a session that ended.
     // A tap the app named is placed by the engine on its element, not at the recorded point.
     const ask = async (on: UIElement[]) => {
-      const qs = reachQuestions(raw, { tree: on, ...turns })
+      const qs = reachQuestions(raw, { tree: on, ...turnsNow() })
       const answers = qs.length > 0 ? await channel.reach(sessionId, qs.map(reachTargetOf), hooks.signal).catch(() => undefined) : undefined
       return { questions: qs, reach: answers }
     }
@@ -765,10 +907,20 @@ export async function matchRange(
     // Nothing to type into, and no field to tap: say what to do about it rather than what the device refused.
     const unfocused = raw.kind === 'text' && !focus && !!before && !before.elements.some((e) => e.focused)
     if (named) {
-      const { tapped, scrolled } = await runNamed(named)
+      const searched = raw
+      const { tapped, scrolled, tap, tree, shot: judgedShot } = await runNamed(named, async () => {
+        const now = await waitForStableScreen(read, { timeoutMs: SETTLE_TIMEOUT_MS }).catch(() => null)
+        // Stop during the read sends no tap after it (review of #1527).
+        hooks.signal.throwIfAborted()
+        const judged = now ? namedTap(searched, now.elements, undefined, await namedTurns(now)) : undefined
+        // Its picture with it: Edit draws the step's elements on the step's picture (review of #1527).
+        return judged && now ? { tap: judged.tap, tree: now.elements, shot: await shoot() } : undefined
+      })
+      if (tree) shot = judgedShot ?? null
       if (tapped) {
         // Not reachable marked today (a named tap is not compared), carried for the rule that each step built here is.
-        const step: CapturedStep = { raw, step: { type: 'tapOn', selector: named.selector }, tree: before!.elements, ...(notCompared ? { notCompared: true as const } : {}) }
+        // Named on the screen it was tapped on when the search judged it again there.
+        const step = asTheRecording({ raw, step: tap, unnamed: named.unnamed, tree: tree ?? before!.elements, ...(notCompared ? { notCompared: true as const } : {}) }, asRecorded)
         matched.push(step)
         // What it did is read against the screen it was tapped on, which a scroll before it has moved from `before`.
         if (!scrolled) watching = { step, index: matched.length - 1, before: before!.elements, touched: named.target! }
@@ -781,7 +933,7 @@ export async function matchRange(
       // screen the search left, read again, and asked of the device as any other tap is.
       // A read that fails keeps the screen from before the search: an older tree is still a tree to match against.
       if (scrolled) {
-        before = (await waitForStableScreen(read, { timeoutMs: SETTLE_TIMEOUT_MS })) ?? before
+        await readAgain()
         shot = await shoot()
       }
       if (!skipCompare) await compareNow()
@@ -799,7 +951,7 @@ export async function matchRange(
     })
     const ctx: MatchContext = {
       tree: before?.elements ?? [],
-      ...turns,
+      ...turnsNow(),
       // From the read the tree came in, so the two cannot be of different screens (#1196).
       ...(before?.aspect !== undefined ? { screenAspect: before.aspect } : {}),
       ...(reach ? { reach } : {}),
@@ -823,13 +975,17 @@ export async function matchRange(
       const turned = await chromeAfterTurn(channel, tap, heldTurn(chrome), turnAskedFor(raw), hooks.signal, clock)
       // Never shown in time: where it landed is unknown, as after a reset not yet seen upright (CodeRabbit on #1221).
       if (!turned) { heldUnknown = true; turnLeftOut = true }
+      else turnedSince = true
       const o = turned ? chromeOrientation(turned) : undefined
       if (o) ctx.orientationAfter = o
     }
-    const matchedStep = matchStep(raw, ctx)
+    const matchedStep = asTheRecording(matchStep(raw, ctx), asRecorded)
     // What it did when it was recorded is not known: kept, and marked for the person to judge in Edit.
     const marked: CapturedStep = midTransition && actedWhenRecorded !== true && !matchedStep.fragile
       ? { ...matchedStep, fragile: 'mid-transition' }
+      // Upright where the person had it sideways, or the other way: laid out again, no point in one is the same element
+      // in the other, and only the person can say which they meant.
+      : turnedAway && TURNED_POINTS.has(raw.kind) && !matchedStep.fragile ? { ...matchedStep, fragile: 'turned' }
       : matchedStep
     const step: CapturedStep = notCompared ? { ...marked, notCompared: true } : marked
     matched.push(step)
@@ -895,6 +1051,13 @@ class AligningDriver extends SocketFlowDriver {
     return super.reach(targets, this.either(signal))
   }
 
+  // No captured flow holds an `assertField` (#1486) today, so nothing reaches this; kept so a Stop reaches the read
+  // if one ever does, as it reaches every other read.
+  override readField(signal?: AbortSignal) {
+    this.signal?.throwIfAborted()
+    return super.readField(this.either(signal))
+  }
+
   // The failure picture the engine takes after a stopped step, too.
   override screenshot(signal?: AbortSignal) {
     this.signal?.throwIfAborted()
@@ -934,9 +1097,11 @@ class AligningDriver extends SocketFlowDriver {
     return super.pinch(start, end, durationMs)
   }
 
-  override async inputText(text: string): Promise<void> {
+  // `replace` passed on (#1404): dropped, a captured `replace: true` would be typed after what a field that refuses
+  // select-all holds.
+  override async inputText(text: string, replace?: boolean): Promise<void> {
     await this.alignment.align()
-    return super.inputText(text)
+    return super.inputText(text, replace)
   }
 
   override async pressKey(code: string, modifiers?: KeyModifier[]): Promise<void> {

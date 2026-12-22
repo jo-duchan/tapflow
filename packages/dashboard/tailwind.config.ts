@@ -47,6 +47,11 @@ const config: Config = {
           border: 'hsl(var(--warning-border))',
           solid: 'hsl(var(--warning-solid))',
         },
+        machine: {
+          DEFAULT: 'hsl(var(--machine))',
+          foreground: 'hsl(var(--machine-foreground))',
+          solid: 'hsl(var(--machine-solid))',
+        },
         card: {
           DEFAULT: 'hsl(var(--card))',
           foreground: 'hsl(var(--card-foreground))',

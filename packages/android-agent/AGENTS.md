@@ -54,7 +54,25 @@ It also toggles **airplane mode** per device (#607) — the Android half of the 
   input or automation feature depends on it — `PointerControl` is backend-agnostic, buttons and keys go through adb on
   every backend, and `mcp-server` / `flow-runner` never see the backend. Removing it is a separate decision (real-
   device support, and what the fallback becomes), not settled.
-- **gRPC backend (emulator default)**: `EmulatorGrpcClient` connects to the emulator's gRPC endpoint (`-grpc <port>`, default 8554, unsecured localhost) and reads `streamScreenshot` RGBA8888 frames → `EmulatorVideo` pipes them to the `emulator-encoder` Swift helper (Mac VideoToolbox: baseline, B-frames off, BT.709, force-IDR on demand), **bypassing the emulator's slow guest software H.264 encoder**. Mirrors the ios-agent VideoToolbox path so both platforms share one encode pipeline. The screenshot stream is frame-driven (no frames while static), so no static-skip is needed.
+- **gRPC backend (emulator default)**: `EmulatorGrpcClient` connects to the emulator's gRPC endpoint (`-grpc <port>`, default 8554, unsecured localhost) and reads `streamScreenshot` RGBA8888 frames → `EmulatorVideo` pipes them (or, on emulator ≥ 37.2.12, only their size: the MMAP transport below) to the `emulator-encoder` Swift helper (Mac VideoToolbox: baseline, B-frames off, BT.709, force-IDR on demand), **bypassing the emulator's slow guest software H.264 encoder**. Mirrors the ios-agent VideoToolbox path so both platforms share one encode pipeline. The screenshot stream is frame-driven (no frames while static), so no static-skip is needed. `bin/emulator-encoder` is a committed prebuilt whose flags live in `build-emulator-encoder.sh`: after changing either that script or `src/emulator-encoder.swift`, run `pnpm --filter @tapflowio/android-agent build:emulator-encoder`, which rebuilds and records `emulator-encoder-shipped.json`. `scripts/__tests__/emulatorEncoderArtifactFresh.test.mjs` fails when the source or the script moved without the binary, or the binary without a record.
+- **MMAP transport (gRPC, emulator ≥ 37.2.12)**: the frames skip Node. `EmulatorVideo` asks `streamScreenshot` for
+  `ImageTransport{MMAP, file://…}`; the emulator writes each frame into a file the agent created (`os.tmpdir()`, `wx+`,
+  0600, sparse at the box) and the reply carries only its size, which Node forwards as `[0x02][w][h]`. The encoder maps
+  the same file (`--mmap <path>`), keeps only the newest of the size messages waiting, and copies each frame out with a
+  memcmp check against tears. Measured with 3 emulators at native on 37.3.10: the event loop 86% → 5% busy, the two slower devices 15 → 19 fps; 2
+  emulators, or the 1280 tier, kept up inline too. The worst event-loop stall in a 20 s block rose once (5.4 → 13.4 ms); a follow-up traced MMAP's stalls to the host waking processes late under CPU saturation, not to this path (streaming-latency-log, 2026-12-17).
+  Four rules hold it up, each from a measured failure:
+  - **Never 0×0, and never below 37.2.12.** Older emulators write the frame through an uninitialised pointer whenever
+    the handle fails to open or map; a 0×0 request always does, and crashed the emulator within a second (upstream
+    issue 537802959, fixed in 37.2.12). Native asks a 4096² box (`mmapBox`), which the emulator fits down to the panel.
+  - **A silent failure is checked for, not assumed away.** 37.3.10 answers a bad handle (missing, too small, a
+    symlink) with empty-pixel replies and no error. A sentinel at the file's head that survives the first frame means
+    nothing was written; that, and any other failure before the first frame, retries inline once before scrcpy.
+  - **An empty `image` is the normal MMAP reply,** so the stream skips inactive-display frames by their 0×0 size, not
+    by their bytes.
+  - **An emulator whose MMAP attempt fails before its first frame, or whose stream dies within 10 s of starting, is
+    kept inline** for the agent's life, keyed by AVD — for the version the gate gets wrong. A transient failure costs
+    that AVD the transport until the agent restarts, which is the price of never retrying a heap-corrupting one. `TAPFLOW_ANDROID_MMAP=0` turns the whole path off.
 - **scrcpy backend (real devices + fallback)**: `ScrcpySession` → `ScrcpyVideo` pushes the scrcpy server to the device, runs it, and receives an H.264 Annex B stream over TCP. Two connections in order — video socket (1st) + control socket (2nd) — before the server begins streaming. `ScrcpyControl` keeps the control socket open. Pin `OMX.google.h264.encoder` (pure software) on a `google_apis/arm64-v8a` (android-34) image — the config it was verified on, not re-verified on the android-35 image `tapflow setup android` installs; the default `c2.android.avc.encoder` (Codec 2.0) shows silent stalls under GPU load that the pump can't detect, and `google_apis_playstore` is untested (see `contributing/android-video-streaming-diagnosis.md`). This guest-encoder constraint applies to scrcpy only — the gRPC path never touches it.
 - **Touch** (`PointerControl`): a backend-agnostic pointer interface satisfied structurally by both `EmulatorGrpcClient` (gRPC) and `ScrcpyControl` (scrcpy) — identical method shapes (sync for scrcpy, async for gRPC), so input handlers stay backend-agnostic. Falls back to `AndroidTouchHelper` (`adb input tap/swipe`) when neither video backend is active — and for **buttons on every backend**, which makes it the adb path that actually runs in production. `adb input tap` has no duration, so a touch held past `HELD_TOUCH_MS` without moving is replayed as a same-point `input swipe` lasting as long as it was held — adb's long press. Sending it as a tap answered a flow's `longPressOn` with `delivered` while the app saw a tap. The hold is replayed after the end arrives, so its ack comes that much later; both clients wait the hold on top of their ack window.
 - **Cancel** (`input:touch:cancel`, #1115) goes through `closeGesture` like an end, so the record is gone before anything awaits and the client's end that follows finds nothing. Per backend: **gRPC** has no cancel in its touch API, so `EmulatorGrpcClient.touchCancel` marks the slot a palm with a raw evdev event (`streamInputEvent`, `ABS_MT_TOOL_TYPE=MT_TOOL_PALM`), which Android's input reader turns into `ACTION_CANCEL` (Android 11+), then releases it and puts it back to a finger — one unit on the touch queue, the release sent even when the palm is refused, and a failed put-back redone before the next press (a slot left a palm cancels every later touch while each is acked delivered). Measured on a Pixel 6 (Android 14). **scrcpy** sends `ACTION_CANCEL` then `ACTION_UP` (its server forgets a pointer only on an up; not measured on a device). **adb** drops the accumulated gesture, so nothing is replayed.
@@ -225,6 +243,22 @@ config is read once per connection (`avdInfo`): its form factor, and its version
 (`osVersionFromConfig`), so an emulator that is not running is grouped by version too. A running emulator's
 `getprop` answer wins.
 
+**An AVD adb did not place is `shutdown` only when no emulator process holds it** (#1410). The relay takes a re-read's
+status, and a `shutdown` for a running emulator would let a lease take it and reset it. adb alone cannot rule that
+out: it can keep a crashed emulator's `offline` line until its server restarts, and it does not list an emulator
+started outside tapflow until that one is up. So each re-read runs one `pgrep -lf qemu-system` (`runningAvds`,
+bounded, asynchronous) and reads each line's whole AVD argument, `-avd Name` or `@Name` (`emulator @Name` reaches qemu
+in that form, measured): an AVD no process holds is `shutdown`, one a process holds is `unknown`. Only exit 1 means
+none is running, and a qemu line naming no AVD makes the whole answer "cannot tell". **The process read comes after
+the adb read**: an emulator adb listed was running when adb read, so a later process read finds it. **All of this holds
+only while the processes can be read.** When they cannot, the adb-only rule from before applies: `unknown` for the off
+AVDs while adb is unsure, otherwise `shutdown`, including for an emulator started outside tapflow that adb does not
+list yet. `probeEmulator`, which Full reset
+and the audio tap ask, takes the `@Name` form too: without it an emulator started that way read as gone. When the processes cannot be read, a read that could not
+place every emulator says `unknown` for the AVDs it found off, as before. Measured on a MacBook (2026-12-11): the
+`pgrep` takes 10–20 ms with 789 processes, and with a crashed emulator's `offline` line left behind the relay listed
+the AVD `shutdown` at the next read.
+
 App logs use `adb logcat --uid=... -v raw` after a successful app launch, so a process that reuses the launched PID
 cannot leak another app's logs. Capture is skipped when another installed package shares that UID. The launch reply is
 sent before UID and process discovery; those lookups use bounded ADB calls and stop after five seconds. Once capture
@@ -243,5 +277,6 @@ the viewer drops delayed output from an older launch. The agent starts capture o
 - Do not open only the video socket in `ScrcpySession.start()` and skip the control socket — violates the scrcpy protocol and the server will not start streaming.
 - Do not break the `PointerControl` / `AndroidTouchHelper` interfaces to add low-latency touch — replace only the internal implementation. (Both did gain members for input-ack truthfulness — `isReady()`, and outcomes instead of `void` — which is a different reason and is documented above.)
 - Do not pollute the `agent-core` `DeviceAgent` interface with Android-specific methods.
+- Do not add a timer, a poll or a recursive `setTimeout` loop, or another process to one that exists, without its entry in [periodic-work.json](../../contributing/periodic-work.json): a marker, what one run starts, and for an always-on one the budget line. A test holds the file to the code: [periodic-work.md](../../contributing/periodic-work.md).
 - Do not run a child process synchronously on a timer or a poll (`spawnSync`, `execFileSync`); the resource report did, every 5 s. `EmulatorLauncher.probeEmulator` still does while a wipe settles: [agent-event-loop-blocking.md](../../contributing/agent-event-loop-blocking.md).
 - Do not "correct" stream colors toward the Android emulator window (e.g. patching SPS VUI `transfer_characteristics` / colour metadata). Verified 2026-06-02 (scrcpy stream; the gRPC path also encodes BT.709 / limited-range): the stream is correctly signaled and the browser renders it faithfully — tapflow stays **closer to the design source** while the emulator window **over-saturates**. Measured flat `#FF8000`: source G=128 → tapflow G=119 → emulator G=108 (black/white/pure-RGB identical across all three). This fidelity is intended; see `docs/troubleshooting/android-emulator.md` (#colors-look-different-from-the-emulator-less-saturated).

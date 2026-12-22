@@ -145,6 +145,15 @@
 - 이유: 용어는 독자가 그 용어로 무언가를 하는 자리에서 정의한다(정보 설계 원칙). 검색으로 바로 들어온 독자도 그 자리에서 읽는다.
 - 예외: 섹션의 거의 모든 페이지가 쓰는 개념이면 개요에서 한 번 정의하고 각 페이지는 링크해도 된다.
 
+### 정의 한 문장에 사실을 쉼표로 몰아넣기
+- 맥락: Introduction의 Key concepts. 2026-12-19 영어 원어민 디자이너가 Get started 두 페이지를 읽고 고친 것이다.
+- 원문: "**Relay** — the tapflow server between the browser and the agents. It serves the dashboard, stores accounts and uploaded builds, and carries the device screen and your input. A team runs one, on a Mac, a Linux server or in Docker, on the same LAN as the Macs that run the devices."
+- 문제: 정의, 하는 일, 어디서 몇 개 돌리나가 한 덩어리다. 마지막 문장은 쉼표로 이은 전치사구 세 개라 무엇이 조건(같은 LAN)이고 무엇이 선택지(Mac, Linux, Docker)인지 독자가 풀어야 한다. "between", "carries"처럼 관계를 압축한 말은 무엇을 하는지 말하지 않는다.
+- 개선: 정의 한 문장(무엇이고 무엇을 하나)으로 열고, 배치와 조건은 같은 항목의 다음 문단으로 내린다. 권장은 권장으로 쓴다("Keep it on the same local network (LAN) as …, so taps, swipes and the stream don't lag."). 디자이너 원문의 "must"는 코드가 강제하지 않아 권장으로 바꿨다. 예: "the central server that connects the browser dashboard to the tapflow agents. … Each team runs one relay on a Mac, a Linux server or in Docker. Keep it on the same local network (LAN) as the Macs that run the devices, so taps, swipes and the stream don't lag."
+- 이유: 용어 목록의 독자는 처음 보는 이름을 훑으며 "이게 뭐지"만 먼저 묻는다. 정의와 운영 조건이 섞이면 그 답을 찾으려고 전부 읽어야 한다. 원어민 리뷰는 같은 페이지의 세 쓰임 목록에서도 "drive a device", "replay with no AI model"을 "control a device", "run automatically, without an AI model"로 바꿨다. 압축한 동사보다 독자가 겪는 동작이 먼저 읽힌다.
+- 예외: 레퍼런스 표의 한 칸은 압축이 맞다. 정의가 한 가지 사실뿐이면 문단을 나누지 않는다.
+- 지켜야 할 의미: 원어민 리뷰도 사실은 바꿀 수 있다. 같은 리뷰가 "Intel Macs are not supported"(Android는 테스트하지 않았을 뿐), "Only one session can use a device at a time"(지켜보기는 같은 기기를 함께 본다)로 쓴 곳은 문장 구조만 받고 사실은 소스대로 두었다. 다듬은 문장도 사실 표와 대조한다.
+
 ## 번역될 영어
 
 ### 관계절과 모호한 동사

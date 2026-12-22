@@ -86,4 +86,35 @@ describe('DashboardSessionChannel', () => {
     await expect(ch.queryUITreeWithTurn('s1')).rejects.toMatchObject({ name: 'TransientQueryError' })
     fetchMock.mockRestore()
   })
+
+  // #1486: an `assertField` in a flow Verify replays reads the field as `RelayClient` does.
+  it('reads the focused field with the cookie, drops a secure value, and judges a failure as a tree read', async () => {
+    const ch = new DashboardSessionChannel(fakeTap().tap)
+    const fetchMock = vi.spyOn(globalThis, 'fetch')
+      .mockResolvedValueOnce(new Response(JSON.stringify({ field: { identifier: 'pw', placeholder: '', secure: true, value: 'x' } }), { status: 200 }))
+      .mockResolvedValueOnce(new Response(JSON.stringify({ error: 'Agent offline' }), { status: 502 }))
+      .mockResolvedValueOnce(new Response(JSON.stringify({ error: 'Only the client holding this session can read its focused field' }), { status: 403 }))
+    await expect(ch.readField('s1')).resolves.toEqual({ field: { identifier: 'pw', placeholder: '', secure: true } })
+    expect(fetchMock.mock.calls[0]).toEqual(['/api/v1/sessions/s1/field', { credentials: 'include' }])
+    await expect(ch.readField('s1')).rejects.toMatchObject({ name: 'TransientQueryError' })
+    await expect(ch.readField('s1')).rejects.toMatchObject({ status: 403, message: 'Only the client holding this session can read its focused field' })
+    fetchMock.mockRestore()
+  })
+
+  // The read's deadline can run out between the headers and the body: retried, as a fetch that failed is.
+  it('keeps a 403 field read whose body was cut off a refusal', async () => {
+    const ch = new DashboardSessionChannel(fakeTap().tap)
+    const body = new ReadableStream({ start(c) { c.error(new Error('terminated')) } })
+    const fetchMock = vi.spyOn(globalThis, 'fetch').mockResolvedValueOnce(new Response(body, { status: 403 }))
+    await expect(ch.readField('s1')).rejects.toMatchObject({ status: 403 })
+    fetchMock.mockRestore()
+  })
+
+  it.each([200, 404])('retries a %d field read whose body was cut off, never reading it as an old relay', async (status) => {
+    const ch = new DashboardSessionChannel(fakeTap().tap)
+    const body = new ReadableStream({ start(c) { c.error(new Error('The operation was aborted')) } })
+    const fetchMock = vi.spyOn(globalThis, 'fetch').mockResolvedValueOnce(new Response(body, { status }))
+    await expect(ch.readField('s1')).rejects.toMatchObject({ name: 'TransientQueryError' })
+    fetchMock.mockRestore()
+  })
 })

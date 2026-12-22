@@ -28,6 +28,8 @@ const edit: CaptureState = reduce(
   { type: 'step-after', index: 1, after: afterScreen },
 )
 const total = { id: 'cart.total', label: 'Total ₩32,000', exact: true as const }
+// The rings a shown element is drawn with, by position ("left,top"): drawn on their own layer, over the picture.
+const rings = () => [...document.querySelectorAll<HTMLElement>('[data-lit-rings] > [data-lit]')].map((r) => `${r.style.left},${r.style.top}`)
 
 describe('what the flow gets', () => {
   it('writes an expected element as an exact assertVisible right after its tap, and drops the last verification', () => {
@@ -110,6 +112,19 @@ describe('Edit, a tap and the screen it left', () => {
     expect(screen.getByText(/It was on the screen before this tap too/)).toBeInTheDocument()
   })
 
+  // #1095's trials: on iOS only the letter keys say `Key`, and Dictate is a button on the keyboard.
+  it('refuses a button on the iOS keyboard as MCP\'s capture does', () => {
+    const key = (label: string, x: number) => el(label, { role: 'button', rawRole: 'Key', frame: { x, y: 0.7, width: 0.1, height: 0.06 } })
+    const dictate = el('Dictate', { role: 'button', identifier: 'dictation', rawRole: 'Button', frame: { x: 0.8, y: 0.92, width: 0.17, height: 0.08 } })
+    const withKeyboard = reduce(edit, { type: 'step-after', index: 1, after: { ...afterScreen, tree: [...afterScreen.tree, key('Q', 0.01), key('P', 0.89), { ...key(' ', 0.26), identifier: 'space', frame: { x: 0.26, y: 0.86, width: 0.49, height: 0.06 } }, dictate] } })
+    draw(withKeyboard)
+    pick(1)
+    fireEvent.mouseDown(screen.getByRole('tab', { name: 'After this tap' }))
+    fireEvent.click(screen.getByRole('button', { name: 'Expect “Dictate”' }))
+    expect(screen.getByText(/the keyboard, with what it covers/)).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: 'Add' })).not.toBeInTheDocument()
+  })
+
   // Review of 1b-3c's design pass: Escape takes back the offer, not the dialog, and focus stays on the element.
   it('closes an offer with Escape and keeps focus on the element it was about', () => {
     draw(edit)
@@ -131,10 +146,10 @@ describe('Edit, a tap and the screen it left', () => {
     fireEvent.click(within(row(1)).getByRole('button', { name: 'Show “Total ₩32,000” on the screen after this tap' }))
     pick(1)
     expect(screen.getByRole('tab', { name: 'After this tap' })).toHaveAttribute('aria-selected', 'true')
-    expect(screen.getByRole('button', { name: 'Expect “Total ₩32,000”' })).toHaveClass('z-10')
+    expect(rings()).toEqual(['10%,40%'])
     fireEvent.mouseDown(screen.getByRole('tab', { name: 'At this tap' }))
     fireEvent.mouseDown(screen.getByRole('tab', { name: 'After this tap' }))
-    expect(screen.getByRole('button', { name: 'Expect “Total ₩32,000”' })).not.toHaveClass('z-10')
+    expect(rings()).toEqual([])
   })
 
   it('uses line tabs, whose press moves the label and not the underline', () => {
@@ -162,10 +177,9 @@ describe('Edit, a tap and the screen it left', () => {
     fireEvent.click(within(row(1)).getByRole('button', { name: 'Show “Total ₩32,000” on the screen after this tap' }))
     expect(screen.getByRole('tab', { name: 'After this tap' })).toHaveAttribute('aria-selected', 'true')
     // Design review: + Add leaves the element shown, so the whole screen can be picked from again.
-    expect(screen.getByRole('button', { name: 'Expect “Order complete”' })).not.toHaveClass('z-10')
-    expect(screen.getByRole('button', { name: 'Expect “Total ₩32,000”' })).toHaveClass('z-10')
+    expect(rings()).toEqual(['10%,40%'])
     fireEvent.click(within(row(1)).getByRole('button', { name: 'Add what this tap should bring' }))
-    expect(screen.getByRole('button', { name: 'Expect “Total ₩32,000”' })).not.toHaveClass('z-10')
+    expect(rings()).toEqual([])
   })
 
   // Review of 1b-3c: the control pressed goes away; focus must not fall to the page.

@@ -34,7 +34,7 @@ When tapflow can send email (SMTP is set up in [Configuration](/reference/config
 The **Members** list in **Settings → Team** shows each member's nickname, email, role and join date. Only an Admin sees this page.
 
 - **Change a role**: pick another role in the member's row. The new role applies at once, without the member signing in again.
-- **Remove**: deletes the account. The member is signed out everywhere, every token they own is revoked, and their open device sessions and the agents connected with their tokens are disconnected. You cannot remove yourself.
+- **Remove**: deletes the account. The member is signed out everywhere, every token they own is revoked, and their open device sessions and the agents connected with their tokens are disconnected. What they made stays: their builds and recordings are kept without an uploader name, and their comments are shown as written by **Removed member**. You cannot remove yourself.
 - **Reset pwd**: creates a password reset link and shows it in a dialog to copy and send. When SMTP is set up, the member also gets it by email. The link works once, for 2 hours, and creating a new one turns off the earlier one. When the member uses it, their tokens are revoked, CI and agents included, as described below.
 
 Nothing changes for the member until they use the reset link. When they set a new password with it, they are signed out everywhere and every PAT they own is revoked, including those in CI and on agents. The same happens when an Admin resets their own password with a link. Changing a password in **Settings → Default** keeps the tokens.

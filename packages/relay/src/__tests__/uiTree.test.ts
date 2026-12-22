@@ -221,7 +221,9 @@ describe('GET /api/v1/sessions/:sessionId/ui-tree', () => {
     agent.close()
   })
 
-  it('TC6: agent that ignores ui:tree:request (older version) → 504 after uiTreeTimeoutMs', async () => {
+  // #1399: what goes unanswered is a tree reader still starting after a launch, not an agent without the query, so the
+  // answer says to read again and never to update the agent.
+  it('TC6: an agent that does not answer in time → 504 after uiTreeTimeoutMs, saying to read again', async () => {
     const { agent, sessionId } = await setupAgent()
 
     const res = await httpGet(
@@ -230,6 +232,10 @@ describe('GET /api/v1/sessions/:sessionId/ui-tree', () => {
       { Cookie: makeAuthCookie() },
     )
     expect(res.status).toBe(504)
+    const { error } = JSON.parse(res.body.toString()) as { error: string }
+    expect(error).toContain('within 0.3 s')
+    expect(error).toMatch(/read again/)
+    expect(error).not.toMatch(/update the agent/i)
 
     agent.close()
   })

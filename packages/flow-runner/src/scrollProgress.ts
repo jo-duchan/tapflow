@@ -28,7 +28,9 @@ const TOL = 0.01
 
 const identity = (e: UIElement): string => JSON.stringify([e.role, e.identifier ?? '', e.label])
 
-interface Shift { dx: number; dy: number }
+/** How far a group of the same identity moved, and of its pairs how many moved on a slant and how many along one axis
+ *  only, each by its own move: one pair jittering just past a hundredth would otherwise carry the rest (CodeRabbit). */
+interface Shift { dx: number; dy: number; slanted: number; straight: number }
 
 /**
  * Elements of the same identity in both reads, paired up: a shift when there are as many of them in both and every
@@ -62,7 +64,10 @@ function compare(before: UIElement[], after: UIElement[]): { shifts: Shift[]; ch
     const dx = b[0]!.frame.x - a[0]!.frame.x
     const dy = b[0]!.frame.y - a[0]!.frame.y
     const together = a.every((e, i) => Math.abs(b[i]!.frame.x - e.frame.x - dx) < TOL && Math.abs(b[i]!.frame.y - e.frame.y - dy) < TOL)
-    if (together) shifts.push({ dx, dy })
+    if (together) {
+      const moves = a.map((e, i) => [Math.abs(b[i]!.frame.x - e.frame.x) >= TOL, Math.abs(b[i]!.frame.y - e.frame.y) >= TOL])
+      shifts.push({ dx, dy, slanted: moves.filter(([x, y]) => x && y).length, straight: moves.filter(([x, y]) => x !== y).length })
+    }
     else changed.push(...a.map((e) => e.frame), ...b.map((e) => e.frame))
   }
   for (const [k, next] of now) if (!was.has(k)) changed.push(...next.map((e) => e.frame))
@@ -89,6 +94,15 @@ export function progress(before: UIElement[], after: UIElement[], axis: Axis, si
   const sideways = shifts.some((s) => Math.abs(across(s)) >= TOL)
   if (!sideways && changed.every((f) => explained(f, volatile))) return 'still'
   return 'ambiguous'
+}
+
+/** Whether the content moved on a slant, across and along at once, as no one-axis scroll moves it: more of what travelled
+ *  went both ways than one. Counted by element, so a collapsing header's title sliding up and over while ten rows
+ *  scroll straight is not it (review of #1218). */
+export function movedOnSlant(before: UIElement[], after: UIElement[]): boolean {
+  const { shifts } = compare(before, after)
+  const count = (of: (s: Shift) => number) => shifts.reduce((n, s) => n + of(s), 0)
+  return count((s) => s.slanted) > count((s) => s.straight)
 }
 
 /**

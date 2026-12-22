@@ -25,8 +25,8 @@ Remove friction. Anyone on the team can open a browser and test the app on a rea
 and resource management. It is a concept, not a package. A team can start from any of the three:
 
 - **Manual QA**: CI uploads a build → the team tests in the browser. The most mature path.
-- **AI Agent QA** (experimental): an LLM agent drives a device through `@tapflowio/mcp-server`.
-- **Automation QA** (experimental): the flow runner replays YAML flows deterministically, mainly in CI.
+- **AI Agent QA**: an LLM agent drives a device through `@tapflowio/mcp-server`.
+- **Automation QA**: the flow runner replays YAML flows deterministically, mainly in CI.
 
 Don't design for a single entry point. Every change keeps the hard line in [VISION.md](./VISION.md):
 replay calls no model, tapflow saves agent or model output as a flow only after a deterministic replay passes, and
@@ -45,6 +45,10 @@ For the product direction and philosophy behind these — start anywhere, replay
 ## Core Principles
 
 - **Evidence-based**: verify a root cause with code, logs, or tests before fixing — no guess-driven changes.
+  A behavior you saw and could not explain or reproduce is written down rather than dropped: maintainers keep
+  an anomaly log in `.work/` (conventions: [.work/CLAUDE.md](./.work/CLAUDE.md), "anomalies/"). Check it first
+  when something unexplained shows up, and before E2E or repro work, so an open record's collectors are running before
+  the behavior can recur.
 - **Minimal changes**: stay within the requested scope; follow the file's existing conventions. Scope
   is decided by [what a reviewer has to hold in their head](#an-adjacent-defect-is-fixed-here-unless-it-needs-its-own-decision),
   not by which file a line sits in.
@@ -331,6 +335,14 @@ in real time. Both shapes cost a CI cycle or more: #1220's `AdbWrapper` tests co
 clock, so a runner that spent 1 ms got `timeout 9` instead of `10` — green locally, red on CI — and #1221's rotate
 waits spent 8 real seconds per test until the clock was injected, after which the six ran in 7 ms.
 
+### A timer or poll goes in the periodic-work ledger
+
+Each repeating task came in as "it only runs every few seconds", and nothing showed what they cost together. Every
+`setInterval`, unbounded poll and recursive `setTimeout` loop in a Node package carries `// periodic: <id>` and an entry in
+[contributing/periodic-work.json](./contributing/periodic-work.json), and an always-on one that starts processes
+moves the budget at its top. `scripts/__tests__/periodicWorkLedger.test.mjs` holds the file to the code; what it
+cannot see is in [contributing/periodic-work.md](./contributing/periodic-work.md).
+
 ### Dev Server Hygiene
 Same rule, different processes. **Anything you start with `pnpm dev` you stop before the session ends:**
 ```bash
@@ -353,10 +365,14 @@ A dashboard change names **`@tapflowio/relay`**, never `@tapflowio/dashboard`. T
 
 Reach for `pnpm.overrides` last: try `pnpm update <pkg>` first, which usually takes the patch with no
 permanent entry to maintain, because the problem is normally a stale lockfile rather than a
-forbidding range. **The block is empty, and that is the finished state rather than a gap**: it held
+forbidding range. **An empty block is the finished state rather than a gap**: it held
 fourteen entries on 2026-08-06 and eight on 2026-09-03, and on both dates every one of them was
 inert. They were retired once the audit could say so — deleting them and resolving cold moved no
-resolved version, and every package they named was already at or above its advisory floor.
+resolved version, and every package they named was already at or above its advisory floor. **One
+entry is back, on purpose: `vitepress>vite`**, which keeps vite 6.4.6 under vitepress for GHSA-p4f5-76q4-ffq7
+because vitepress 1.6.4 declares `^5.4.14` and 5.x has no patch. The audit calls it RETIRE, and is
+wrong: its floors are per major line, and vite's 5.x line has none. The reason and the removal condition are in
+[security-bumps.md](./contributing/security-bumps.md).
 `pnpm overrides:audit` judges whatever is there — still needed, correct, reaching production — so run
 it before adding the first one back, and when one is added, plan to remove it. **Derive the
 override key from the GHSA advisory, never from the Dependabot alert**, and scope both the key and

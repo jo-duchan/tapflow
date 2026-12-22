@@ -25,8 +25,8 @@ const mocks = vi.hoisted(() => ({
 
 vi.mock('@tapflowio/flow-runner', async (importOriginal) => ({
   // The real tap and token resolution: these tests feed it frames and tokens and check what reaches the relay.
-  ...(({ VideoTap, resolveToken, tokenRefusal, fetchWithToken, fixedToken, isEligible, lookupBuild, parseTagList, retryAdmission, admissionRefusalOf, AdmissionRefusedError, parseServiceTier, refusedFlow, unavailableButton, unavailableButtonMessage, missingSecret, missingSecretMessage }) => ({
-    VideoTap, resolveToken, tokenRefusal, fetchWithToken, fixedToken, isEligible, lookupBuild, parseTagList, retryAdmission, admissionRefusalOf, AdmissionRefusedError, parseServiceTier, refusedFlow, unavailableButton, unavailableButtonMessage, missingSecret, missingSecretMessage,
+  ...(({ VideoTap, resolveToken, tokenRefusal, fetchWithToken, fixedToken, isEligible, lookupBuild, parseTagList, retryAdmission, admissionRefusalOf, AdmissionRefusedError, parseServiceTier, formatError, refusedFlow, unavailableButton, unavailableButtonMessage, missingSecret, missingSecretMessage }) => ({
+    VideoTap, resolveToken, tokenRefusal, fetchWithToken, fixedToken, isEligible, lookupBuild, parseTagList, retryAdmission, admissionRefusalOf, AdmissionRefusedError, parseServiceTier, formatError, refusedFlow, unavailableButton, unavailableButtonMessage, missingSecret, missingSecretMessage,
   }))(
     await importOriginal<typeof import('@tapflowio/flow-runner')>(),
   ),
@@ -179,6 +179,19 @@ describe('cmdFlowRun exit codes (#543)', () => {
       expect(secretArg(undefined)).toBeUndefined()
       expect(secretArg('PASSWORD')).toEqual(['PASSWORD'])
       expect(secretArg(['A', 'B'])).toEqual(['A', 'B'])
+    })
+
+    it('prints sub-error details when relay connect rejects with an empty-message AggregateError', async () => {
+      const errV6 = Object.assign(new Error('connect ECONNREFUSED ::1:4000'), { code: 'ECONNREFUSED' })
+      const errV4 = Object.assign(new Error('connect ECONNREFUSED 127.0.0.1:4000'), { code: 'ECONNREFUSED' })
+      const agg = Object.assign(new AggregateError([errV6, errV4], ''), { code: 'ECONNREFUSED' })
+      mocks.connect.mockRejectedValueOnce(agg)
+
+      await run([flowFile('a.yaml')])
+      expect(process.exitCode).toBe(2)
+      expect(console.error).toHaveBeenCalledWith(
+        expect.stringContaining('cannot connect to relay at ws://localhost:4000: connect ECONNREFUSED ::1:4000, connect ECONNREFUSED 127.0.0.1:4000'),
+      )
     })
   })
 
@@ -424,6 +437,19 @@ describe('cmdFlowRun records the run on the relay (A3)', () => {
     expect(errLines()).toContain('  try: tapOn: "Sign in"')
     const report = relay.calls.find((c) => c.url.endsWith('/flows/0'))!.body as { steps: { suggestions?: unknown[] }[] }
     expect(report.steps[0]!.suggestions).toEqual([suggestion])
+  })
+
+  // #1148: which anchors a step failed on goes with the step to the record, for Run detail to name them.
+  it('records a step\'s anchor failure with it', async () => {
+    const relay = fakeRelay()
+    const anchorFailure = { reason: 'not-shown', missing: { appear: [{ text: 'Online' }] }, expect: { appear: [{ text: 'Saved' }, { text: 'Online' }] } }
+    mocks.runFlow.mockResolvedValue({
+      ...resultOf('failed', 'product'),
+      steps: [{ index: 0, name: 'tapOn("Save")', status: 'failed', durationMs: 5, message: 'did not appear', effect: 'failed', anchorFailure }],
+    })
+    await cmdFlowRun([file], { token: 'tflw_pat_x' })
+    const report = relay.calls.find((c) => c.url.endsWith('/flows/0'))!.body as { steps: { anchorFailure?: unknown }[] }
+    expect(report.steps[0]!.anchorFailure).toEqual(anchorFailure)
   })
 
   // A run asks the device for JPEG, and an older agent answers PNG: the failure's file is named by what it holds, so

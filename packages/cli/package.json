@@ -1,7 +1,7 @@
 {
   "name": "tapflow",
-  "version": "0.34.0",
-  "description": "Self-hosted iOS/Android simulator streaming for the whole team",
+  "version": "0.37.0",
+  "description": "Open-source, self-hosted iOS and Android app testing for the whole team, on your own Macs. Manual testing in the browser, AI agent testing through MCP, and automated regression testing in CI.",
   "keywords": [
     "ios",
     "android",

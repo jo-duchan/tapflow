@@ -7,14 +7,17 @@ description: The operator's tutorial. Install tapflow on one Mac, create the adm
 
 # Quick Start
 
-Install tapflow on one Mac and tap your own build's screen in the browser. The last step invites a teammate to test the same build. If someone on your team sent you an invite link, go to [For teammates](/get-started/teammates) instead.
+Install tapflow on one Mac and test your app in the browser. In the last step, you can invite teammates to test the same build.
+
+If someone on your team has already sent you an invite link, go to [For teammates](/get-started/teammates) instead.
 
 ::: info Before you begin
-- **An Apple silicon (M-series) Mac**: required for iOS simulators, because tapflow's iOS components are built for Apple silicon only. Android emulators also run on an Intel Mac, but tapflow is not tested there. See [Requirements](/operate/requirements) for the macOS and Xcode versions tapflow is tested on.
-- **Node.js 22 or later**
-- **The Mac's administrator password**: `tapflow setup` asks for your sudo password when it installs Homebrew and the JDK, and while it finishes setting up Xcode.
-- **An Apple account (iOS only)**: you sign in with one to download Xcode, from the App Store or from Apple's developer site.
-- **A build to test**: a simulator `.app.zip` or `.tar.gz`/`.tgz` for iOS, an `.apk` for Android. A device `.ipa` cannot be uploaded. An APK with native code needs `arm64-v8a` among its ABIs to install on an emulator on an Apple silicon Mac ([details](/troubleshooting/builds#install-failed-no-matching-abis-—-apk-not-compatible-with-apple-silicon-emulator)). If you have no build yet, ask your app's developers for a simulator or emulator build.
+- **An Apple silicon (M-series) Mac** — required for iOS. An Intel Mac cannot run iOS simulators with tapflow. Android emulators also run on an Intel Mac, but tapflow is not tested there.
+- **A macOS version tapflow is tested on** — tapflow does not check the version, but only the macOS and Xcode versions in [Requirements](/operate/requirements) are tested.
+- **[Node.js](https://nodejs.org/) 22 or later** — install it before you install tapflow.
+- **An Apple account (iOS only)** — needed to download Xcode from the App Store or from Apple's developer site. If Xcode isn't installed, `tapflow setup` offers to open the App Store in step 2.
+- **Your Mac's administrator password** — `tapflow setup` asks for it when it installs Homebrew and the JDK, and while it finishes setting up Xcode.
+- **An app build to test** — a simulator `.app.zip`, `.tar.gz` or `.tgz` for iOS, or an `.apk` for Android. Device `.ipa` files cannot be uploaded. An APK with native code needs `arm64-v8a` among its ABIs to install on an emulator on an Apple silicon Mac ([details](/troubleshooting/builds#install-failed-no-matching-abis-—-apk-not-compatible-with-apple-silicon-emulator)). If you don't have a build yet, ask your app's developers for a simulator or emulator build.
 :::
 
 ## 1. Install tapflow {#_1-install-tapflow}
@@ -37,30 +40,33 @@ pnpm add -g tapflow
 
 ## 2. Set up the environment {#_2-set-up-the-environment}
 
-On the Mac that will run the simulators and emulators, install what they need in one step. To set up one platform only, run `tapflow setup ios` or `tapflow setup android` instead.
-
-Without an argument, setup prepares iOS, and asks **Also set up Android? (adb not found)** when the Android tools are not installed yet. It asks before installing Homebrew, the JDK, an iOS simulator runtime and the network filter, before the Xcode steps that need sudo, before requesting audio permission, and before creating Android emulators. When adb is already installed, Android is included without the question. Once Android is included, the Android SDK tools and packages are installed without asking, and their licenses are accepted for you.
+On the Mac that will run your simulators and emulators, run:
 
 ```sh
 tapflow setup
 ```
 
-Setup cannot install Xcode itself. When it gets there, press Enter to open the App Store, install Xcode, then press Enter again and setup carries on. Xcode is also available from [Apple's developer site](https://developer.apple.com/xcode/). During the iOS steps, macOS may show two prompts:
+Without an argument, setup prepares iOS. It also includes Android when the Android tools are already installed, and asks **Also set up Android? (adb not found)** when they are missing. To set up one platform only, run `tapflow setup ios` or `tapflow setup android` instead.
 
-- **Audio recording permission**: needed to send the device's sound to the browser. Click **Allow**.
-- **System extension approval**: the network filter used for iOS network control is a system extension, and macOS asks you to approve it. Without the approval setup ends with `SETUP INCOMPLETE` and names what is left. Everything except network control works without it.
+When Android is included, the Android SDK tools and packages are installed and their licenses accepted for you. Setup asks before it installs Homebrew, the JDK, an iOS simulator runtime and the network filter, before the Xcode steps that need administrator access, before it requests audio permission, and before it creates Android emulators.
 
-When setup finishes, run `tapflow doctor` to confirm. If setup tells you to open a new terminal, do that first. See [Environment setup](/operate/environment-setup) for what each step does.
+**Install Xcode:** setup cannot install Xcode itself. When prompted, press Enter to open the App Store, install Xcode, then press Enter again to continue. You can also download Xcode from [Apple's developer site](https://developer.apple.com/xcode/).
+
+**Approve macOS permissions:** during the iOS steps, macOS may ask you to allow audio recording, which lets tapflow send the device's sound to the browser. Click **Allow**. It may also ask you to approve the network filter, a system extension that iOS network control needs. If you don't approve it, setup ends with `SETUP INCOMPLETE` and tells you what is missing. Everything else still works, but network control is unavailable.
+
+When setup finishes, run `tapflow doctor` to check your environment. If setup tells you to open a new terminal, do that first. For details on each step, see [Environment setup](/operate/environment-setup).
 
 ## 3. Configure tapflow (optional) {#_3-configure-tapflow-optional}
 
-You can skip this step when every teammate is on the same network as this Mac. `tapflow start` then runs with the defaults and no configuration file: no tunnel for access from outside, plain HTTP, and Lean mode off. Lean mode makes each simulator and emulator use less memory, so the Mac holds more of them. Plain HTTP sends sign-ins unencrypted, so on a network you do not fully trust, choose **Smooth** (HTTPS) when `init` asks about streaming performance. It needs a domain you control or an existing certificate (see [Security](/reference/security#lan-first-architecture)).
+You can skip this step when every teammate is on the same network as this Mac and you trust that network. `tapflow start` then runs with the defaults and no configuration file: no tunnel for access from outside, plain HTTP, and Lean mode off. Lean mode makes each simulator and emulator use less memory, so the Mac holds more of them. Plain HTTP sends sign-ins unencrypted, so on a network you do not fully trust, choose **Smooth** (HTTPS) when `init` asks about streaming performance. It needs a domain you control or an existing certificate (see [Security](/reference/security#lan-first-architecture)).
 
 ```sh
 tapflow init
 ```
 
 `tapflow init` asks about a tunnel, streaming performance and Lean mode, and writes the answers to `tapflow.config.json`. It asks about streaming performance (plain HTTP or HTTPS) only when you choose no tunnel, and about Lean mode only on a machine that can run devices. If `tapflow.config.json` already exists, it is kept and nothing is asked. Other settings, such as the port and SMTP, also go in `tapflow.config.json` or in environment variables, and secrets in the data directory's `.env`. See [Configure tapflow](/operate/configure).
+
+`tapflow init` also writes instructions for coding agents, so you can [ask one about your install](/get-started/ask-ai#ask-from-your-install).
 
 ## 4. Start the relay and agent {#_4-start-the-relay-agent}
 
@@ -70,7 +76,9 @@ On the same Mac, run:
 tapflow start
 ```
 
-It prints the install, config and data paths first, then a banner like the one below once the relay and the agents are ready. The `ios` agent starts first and needs Xcode, and the `android` agent starts too when `adb` is on `PATH`. If you set up Android only, run `tapflow start --platform android`: without Xcode the `ios` agent fails, and `start` ends before the `android` agent connects.
+If you set up Android only, run `tapflow start --platform android` instead: without Xcode the `ios` agent fails, and `start` ends before the `android` agent connects.
+
+It prints the install, config and data paths first, then a banner like the one below once the relay and the agents are ready. The `ios` agent starts first and needs Xcode, and the `android` agent starts too when `adb` is on `PATH`.
 
 ```text
   →  Relay started on http://localhost:4000
@@ -140,11 +148,13 @@ Once the device is up, the build installs on its own. The info card beside the d
 
 When the install finishes, the **Launch app** button (a play icon) appears in the toolbar. Click it to open your app.
 
-Now a click on the device screen is a tap, and a drag is a swipe. To type, click the device screen once and then type. If your app responds, the setup is done. See [Device controls](/testing/device-controls) for everything else you can do.
+Click the device screen to tap, or click and drag to swipe. To type, click the screen once and start typing. If your app responds to these actions, you're all set. For more controls, see [Device controls](/testing/device-controls).
 
 ## 9. Invite a teammate {#invite-a-teammate}
 
-With one invite link, a teammate can sign up and test in their browser. Teammates need only a browser. If your team reaches tapflow through Tailscale, their computers need Tailscale too.
+With an invite link, teammates can sign up and test app builds directly in their browser. They need nothing installed, unless your team connects through Tailscale. Then each teammate must also install Tailscale on their computer.
+
+If you chose HTTPS in step 3, set `relay.url` to your domain with its port (for example `wss://tapflow.example.com:4000`, see [Configuration](/reference/configuration)) and restart `tapflow start` before you create the link. The link must use your domain, because the certificate is for the domain and usually does not cover this Mac's LAN address.
 
 1. In the dashboard sidebar, open **Team** under **Settings**. Only Admins see it.
 2. Click **Invite member**, then enter **Email** and choose **Role**. The role defaults to **QA**.
@@ -158,8 +168,6 @@ The part before `/invite` (for example `http://192.168.0.10:4000`) is also the d
 3. This Mac's LAN address, when you opened the dashboard on this Mac at `localhost`.
 4. Otherwise, the address you opened the dashboard at.
 
-If you chose HTTPS in step 3, the link must use your domain, because the certificate is for the domain and usually does not cover this Mac's LAN address. Set `relay.url` to the domain with its port (for example `wss://tapflow.example.com:4000`, see [Configuration](/reference/configuration)) and restart `tapflow start` before you click **Generate invite link**.
-
 The emailed invitation can use a different address from the dialog's (see [Deployment options](/operate/deployment#internal-access-same-network)). If its link points at `localhost`, your teammate cannot open it, so send them the link from the dialog instead.
 
 A teammate outside your network needs a tunnel to reach the relay; see [External access](/operate/external-access). What each role may do, and managing members, is in [Team, roles & tokens](/operate/team-and-roles).
@@ -172,7 +180,7 @@ A teammate outside your network needs a tunnel to reach the relay; see [External
 - [Automation QA](/automation): replay saved flows in CI with no AI model.
 - [Upload from CI](/operate/ci-distribution): let CI upload builds instead of doing it by hand.
 - [Deployment options](/operate/deployment): run the relay on its own host, or add more Macs.
-- [Troubleshooting](/troubleshooting): when an install or a connection gets stuck, find the symptom here, along with your `tapflow doctor` output.
+- [Troubleshooting](/troubleshooting): when an install or a connection gets stuck, find the symptom there and compare it with your `tapflow doctor` output.
 
 <!-- Old ids of sections that moved to other pages. Not shown; a visit to one is sent on to its
      data-moved-to (theme/MovedAnchors.vue), and docsMoves checks every target exists. -->

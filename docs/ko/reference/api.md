@@ -658,6 +658,45 @@ Body (JSON):
 
 알 수 없는 빌드에는 `404`를 반환합니다.
 
+### `DELETE /api/v1/builds/:id`
+
+빌드를 즉시 삭제합니다. 댓글, 댓글 첨부 파일, 녹화, 플로우 실행 기록과 그 파일도 함께 삭제됩니다.
+
+**인증:** 쿠키 · **역할:** Admin, Developer, QA
+
+```
+Query:
+  force  true|false  선택 (기본값 false)
+```
+
+**응답 `204`** 본문 없음.
+
+`force`가 없으면 릴레이는 사용 중인 빌드의 삭제를 `409`로 거부하고 이유를 알려 줍니다.
+
+```json
+{
+  "error": "Build is in use",
+  "reason": "build-in-use",
+  "blockers": [
+    { "reason": "install-pending", "message": "Build is currently being installed on a device" }
+  ]
+}
+```
+
+| `reason` | 빌드 상태 |
+|---|---|
+| `install-pending` | 기기에 설치 중 |
+| `session-active` | 누군가 사용 중인 기기에 설치됨 |
+| `session-waiting` | 테스터가 돌아오기를 기다리는 기기에 설치됨 |
+| `session-watched` | 누군가 지켜보는 기기에 설치됨 |
+| `run-active` | 아직 실행 중인 플로우 실행이 사용 중 |
+| `video-upload` | 실행 영상이 아직 업로드 중. 실행이 끝난 뒤에도 영상의 마지막 부분이 올 수 있어 최대 120초 동안 포함됨 |
+| `recording-upload` | 녹화가 아직 업로드 중 |
+
+테스터가 자리를 비운 사이 AI 에이전트가 빌려 쓰는 기기는 `session-active`와 `session-waiting`이 함께 옵니다. `message`는 사람이 읽는 문장이라 바뀔 수 있습니다. 코드에서는 `reason`을 확인하세요. `force=true`이면 릴레이는 사용 중이어도 빌드를 삭제합니다. 진행 중인 설치는 오류로 끝나고, 그 빌드의 플로우 실행, 녹화, 영상 업로드는 다음 요청에서 `404`를 받습니다. 기기에 이미 설치된 앱은 계속 실행됩니다.
+
+삭제된 빌드의 id는 이후 빌드에 다시 쓰이지 않습니다. `force`가 `true`나 `false`가 아니면 `400`을, 알 수 없는 빌드에는 `404`를 반환합니다. API 토큰으로는 빌드를 삭제할 수 없습니다.
+
 ## 웹훅 {#웹훅-webhooks}
 
 빌드의 리뷰 상태가 **Done**이나 **Rejected**로 바뀔 때 릴레이가 알림을 보내는 엔드포인트를 관리합니다. 대시보드에서 사용하는 [`PATCH /api/v1/builds/:id`](#patch-api-v1-builds-id)로 상태를 변경할 때 알림을 보냅니다. 업로드할 때 보낸 상태로는 알림을 보내지 않습니다. `tapflow.config.json`에 등록한 엔드포인트는 여기에 표시되지 않으며 API로 변경할 수 없습니다. 웹훅 URL 자체가 시크릿인 경우가 많으므로 Viewer가 웹훅 엔드포인트를 사용하면 목록 조회를 포함해 모두 `403`을 반환합니다. 페이로드와 서명 검증은 [리뷰 웹훅](/ko/operate/webhooks)을 참고하세요.
@@ -1128,8 +1167,6 @@ Query:
 
 ## 실행 기록 {#runs}
 
-<Badge type="warning" text="실험적" />
-
 `tapflow flow run`에 소유자가 Viewer가 아닌 API 유형 토큰이 있으면 실행마다 기록을 작성합니다([기록 남기기](/ko/automation/runs#recording)). 대시보드의 [플로우 실행 기록 (Flow Runs)](/ko/automation/runs) 페이지는 이 기록을 읽으며 아래 조회 엔드포인트를 사용하면 기록을 바탕으로 자체 CI 대시보드를 만들 수 있습니다.
 
 실행을 생성한 계정만 실행에 쓸 수 있습니다. PAT로 생성한 실행에는 그 PAT로만 쓸 수 있습니다. 쿠키로 생성한 실행에는 그 계정의 쿠키나 `builds:write`가 있는 그 계정의 PAT로 쓸 수 있습니다. 쓰기 엔드포인트는 다음 오류를 반환합니다.
@@ -1237,6 +1274,7 @@ Each step (JSON):
   reachNote    string   선택  reach가 "unchecked"일 때만 저장합니다
   effect       string   선택  "confirmed" | "failed". 다른 값이면 저장하지 않습니다
   suggestions  array    선택  실패한 단계에만 최대 3개를 저장합니다: [{ yaml, element: { role, label, identifier? } }]. yaml이 "tapOn: "으로 시작하고 최대 600자이며, role, label, identifier가 각각 최대 50자, 200자, 200자인 경우에만 제안을 저장합니다
+  anchorFailure  object  선택  실패한 단계에만 저장합니다: { reason, missing?, expect }. reason은 "not-shown"(missing에 끝까지 빠진 요소) 또는 "already"(missing 없음)입니다. missing과 expect는 { appear?, gone? } 모양입니다. 각 목록은 id나 text가 있는 요소 { id?, text?, role?, checked?, selected?, ignoreNumbers? } 1~8개입니다. ignoreNumbers는 true이거나 없으며 text가 있는 appear 요소에만 붙습니다. 다른 키가 있거나 id나 text가 200자를 넘거나 missing의 요소가 expect에 없으면 통째로 저장하지 않습니다
 ```
 
 **응답 `200`**
@@ -1370,8 +1408,6 @@ Query:
 스크린샷이 없는 플로우에는 `404`를 반환합니다.
 
 ## 플로우 실행 영상 {#run-videos}
-
-<Badge type="warning" text="실험적" />
 
 러너는 플로우가 실행되는 동안 각 플로우의 영상을 업로드합니다. 러너가 영상을 열고(`open`) 번호가 매겨진 청크를 보낸 뒤(`chunks`) 영상을 종료합니다(`end`). 대시보드는 청크 목록을 읽고(`index`) 파일을 가져옵니다. 파일은 바이트 범위 요청에도 응답합니다.
 
