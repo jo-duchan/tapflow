@@ -112,3 +112,4 @@ The screen arrives as an H.264 video stream. If the browser cannot decode it (us
 
 - [Quick Start](/get-started/quick-start): install tapflow on a Mac as the operator and follow it through to the first tap on your build.
 - [For teammates](/get-started/teammates): start here if someone on your team sent you a tapflow address or invite link.
+- [Ask an AI about tapflow](/get-started/ask-ai): get answers from your own AI tool, with or without an install.

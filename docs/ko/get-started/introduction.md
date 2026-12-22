@@ -109,3 +109,4 @@ flowchart TD
 
 - [빠른 시작](/ko/get-started/quick-start): 운영자로서 Mac에 tapflow를 설치하고 빌드 화면을 처음 탭하기까지의 과정을 안내합니다.
 - [팀원 시작 가이드](/ko/get-started/teammates): 팀원에게 tapflow 주소나 초대 링크를 받았다면 이 가이드부터 보세요.
+- [AI에게 tapflow 물어보기](/ko/get-started/ask-ai): 설치하지 않았어도 평소 쓰는 AI 도구에 tapflow에 대해 물어보는 방법을 안내합니다.

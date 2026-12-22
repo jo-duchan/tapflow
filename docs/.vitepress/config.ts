@@ -54,6 +54,7 @@ const enSidebar = [
       { text: 'Introduction', link: '/get-started/introduction' },
       { text: 'Quick Start', link: '/get-started/quick-start' },
       { text: 'For teammates', link: '/get-started/teammates' },
+      { text: 'Ask an AI about tapflow', link: '/get-started/ask-ai' },
     ],
   },
   {
@@ -179,6 +180,7 @@ const koSidebar = [
       { text: '소개', link: '/ko/get-started/introduction' },
       { text: '빠른 시작', link: '/ko/get-started/quick-start' },
       { text: '팀원 시작 가이드', link: '/ko/get-started/teammates' },
+      { text: 'AI에게 tapflow 물어보기', link: '/ko/get-started/ask-ai' },
     ],
   },
   {

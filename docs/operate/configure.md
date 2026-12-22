@@ -147,7 +147,7 @@ Every key of `tapflow.config.json` and the environment variable for each is in [
 
 ## Asking a coding agent about tapflow {#asking-a-coding-agent-about-tapflow}
 
-The tapflow section `init` writes into `AGENTS.md` tells a coding agent to answer from [the documentation index](https://www.tapflow.dev/llms.txt) rather than from memory, how to read any page as Markdown, which files hold this install's secrets, and to compare `tapflow --version` with the changelog. Open your coding agent in the install directory (`cd ~/.tapflow`), and it can also read the configuration and run `tapflow doctor`, `tapflow status` and `tapflow logs`.
+The tapflow section `init` writes into `AGENTS.md` tells a coding agent to answer from [the documentation index](https://www.tapflow.dev/llms.txt) rather than from memory, which files hold this install's secrets, and to compare `tapflow --version` with the changelog. To use it, open your coding agent in the install directory ([Ask an AI about tapflow](/get-started/ask-ai#ask-from-your-install)).
 
 `init` replaces only what is between the markers, so keep your own notes outside them. If the install directory already has a `CLAUDE.md` without `@AGENTS.md`, `init` tells you to add that line rather than editing your file.
 

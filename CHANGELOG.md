@@ -15,6 +15,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - The banner `tapflow` prints with no command now says self-hosted iOS and Android app testing for the whole team, instead of simulator streaming for QA teams.
 
+### Fixed
+
+- **The section `tapflow init` writes into `AGENTS.md` says the docs follow the latest release.** It told coding agents that the docs follow the latest source. Run `tapflow init` again to refresh it; your configuration is kept.
+
 ## [0.37.0] - 2026-12-22
 
 ### Added

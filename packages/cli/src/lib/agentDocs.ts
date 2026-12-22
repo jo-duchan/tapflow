@@ -7,7 +7,7 @@ import path from 'path'
  * agent answers tapflow questions from the docs instead of its training data.
  *
  * It holds pointers and nothing else. The block itself only changes when `init` runs again, while
- * the docs it points at are rebuilt from source on every merge — so a command list or a config key
+ * the docs it points at are redeployed with every release — so a command list or a config key
  * written here would be the one part that goes stale, and it is loaded into every session the
  * operator starts in this directory, where length costs them tokens.
  */
@@ -28,7 +28,7 @@ something, rather than guessing. https://www.tapflow.dev/llms-full.txt is every 
 use it only when you can read a whole file, because a tool that truncates a large fetch loses the
 reference pages, which are at the end.
 
-**The docs follow the latest source, so they can describe a release this machine does not have.**
+**The docs follow the latest release, which can be newer than the one on this machine.**
 Compare \`tapflow --version\` with
 https://raw.githubusercontent.com/jo-duchan/tapflow/main/CHANGELOG.md, newest first — anything under
 \`[Unreleased]\` has not shipped.
