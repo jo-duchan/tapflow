@@ -609,6 +609,21 @@ function maxUnpackedBytes(): number {
 }
 
 /**
+ * The name checks both archive validators share. A backslash counts as a separator and a drive letter as absolute,
+ * because Info-ZIP reads a name from a DOS-host zip that way; no `.tar.gz` build has either, so tar is held to it too.
+ */
+function archiveEntryNameError(name: string): string | null {
+  if (name.startsWith('/') || name.startsWith('\\') || /^[A-Za-z]:[\\/]/.test(name)
+    || name.split(/[\\/]/).some((seg) => seg === '..')) {
+    return 'Archive contains an unsafe path (absolute or ".." escape) and was rejected.'
+  }
+  if (isOptionLike(name)) {
+    return 'Archive contains a top-level entry whose name starts with "-" and was rejected.'
+  }
+  return null
+}
+
+/**
  * 업로드된 .tar.gz 를 설치 전에 검증한다 (R7). tar 바이너리가 이름을 해석하므로
  * PAX/GNU long-name 우회가 없다. 문제 시 에러 문구, 정상 시 null.
  * - 손상/비-gzip: tar -tzf 실패
@@ -624,13 +639,8 @@ export async function validateTarGz(tarPath: string): Promise<string | null> {
 
   const names = (list.stdout as string).split('\n').filter(Boolean)
   for (const raw of names) {
-    const name = raw.replace(/^\.\//, '')
-    if (name.startsWith('/') || name.split('/').some((seg) => seg === '..')) {
-      return 'Archive contains an unsafe path (absolute or ".." escape) and was rejected.'
-    }
-    if (isOptionLike(name)) {
-      return 'Archive contains a top-level entry whose name starts with "-" and was rejected.'
-    }
+    const nameError = archiveEntryNameError(raw.replace(/^\.\//, ''))
+    if (nameError) return nameError
   }
 
   // 엔트리 타입 검사: ls -l 스타일 첫 문자 l(symlink)/h(hardlink) 거부.
@@ -695,13 +705,8 @@ export function validateZip(zipPath: string): string | null {
   let total = 0
   for (const entry of entries) {
     for (const name of entry.names) {
-      if (name.startsWith('/') || name.startsWith('\\') || /^[A-Za-z]:/.test(name)
-        || name.split(/[\\/]/).some((seg) => seg === '..')) {
-        return 'Archive contains an unsafe path (absolute or ".." escape) and was rejected.'
-      }
-      if (isOptionLike(name)) {
-        return 'Archive contains a top-level entry whose name starts with "-" and was rejected.'
-      }
+      const nameError = archiveEntryNameError(name)
+      if (nameError) return nameError
     }
     const type = entry.mode & S_IFMT
     if (type !== 0 && type !== S_IFREG && type !== S_IFDIR) {

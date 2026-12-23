@@ -1,5 +1,4 @@
 import { describe, it, expect, beforeAll, afterAll, beforeEach, afterEach } from 'vitest'
-import http from 'http'
 import fs from 'fs'
 import os from 'os'
 import path from 'path'
@@ -7,10 +6,12 @@ import { RelayServer } from '../RelayServer'
 import { initDb, getDb, closeDb } from '../db'
 import { makePasswordHash } from '../api/auth'
 import { signJwt } from '../middleware/auth'
-import { findAppDir, validateZip } from '../api/builds'
+import { findAppDir, validateTarGz, validateZip } from '../api/builds'
 import { readZipEntries } from '../lib/zipEntries'
 import { writeZipFixture, type ZipFixtureEntry, type ZipFixtureOptions } from './helpers/zipFixture'
 import { assertArchiveTools } from './helpers/archivePrereqs'
+import { postMultipart } from './helpers/multipart'
+import { writeRawTarGz } from './helpers/tarFixture'
 
 // `.app.zip` uploads were stored with no check at all, while a `.tar.gz` went through `validateTarGz` (reported in
 // GHSA-qf34 by @fazralbs). These hold the zip side to the same rules: no unsafe paths, no links, a size cap.
@@ -61,6 +62,18 @@ describe('validateZip', () => {
     'Demo.app\\..\\..\\escape.txt',
   ])('refuses the unsafe path %s', (name) => {
     expect(validateZip(zip([...APP, { name, data: 'x' }]))).toMatch(/unsafe path/)
+  })
+
+  // One name check serves both validators, so a `.tar.gz` is held to the same separators.
+  it('holds a .tar.gz to the same name rules', async () => {
+    const p = path.join(dir, `t${n++}.tar.gz`)
+    fs.writeFileSync(p, writeRawTarGz([{ name: 'Demo.app\\..\\..\\escape.txt', data: Buffer.from('x') }]))
+    expect(await validateTarGz(p)).toMatch(/unsafe path/)
+  })
+
+  it('accepts a single-letter folder name followed by a colon, which is no drive', () => {
+    expect(validateZip(zip([...APP, { name: 'Demo.app/a:b.txt', data: 'x' }, { name: 'X:notes/', unixMode: 0o040755 }])))
+      .toBeNull()
   })
 
   it('refuses an unsafe path carried only in the Unicode Path extra field', () => {
@@ -233,25 +246,8 @@ describe('validateZip', () => {
 
 // ── the upload route ─────────────────────────────────────────────────────────
 
-function postZip(port: number, filename: string, data: Buffer, cookie: string): Promise<{ status: number; body: { error?: string } }> {
-  const boundary = 'ZIPCHECK'
-  const body = Buffer.concat([
-    Buffer.from(`--${boundary}\r\nContent-Disposition: form-data; name="file"; filename="${filename}"\r\nContent-Type: application/zip\r\n\r\n`),
-    data,
-    Buffer.from(`\r\n--${boundary}--\r\n`),
-  ])
-  return new Promise((resolve, reject) => {
-    const req = http.request(
-      { hostname: '127.0.0.1', port, path: '/api/v1/builds', method: 'POST', headers: { 'Content-Type': `multipart/form-data; boundary=${boundary}`, 'Content-Length': body.length, Cookie: cookie } },
-      (res) => {
-        const chunks: Buffer[] = []
-        res.on('data', (c: Buffer) => chunks.push(c))
-        res.on('end', () => resolve({ status: res.statusCode!, body: JSON.parse(Buffer.concat(chunks).toString() || '{}') }))
-      },
-    )
-    req.on('error', reject)
-    req.end(body)
-  })
+function postZip(port: number, filename: string, data: Buffer, cookie: string) {
+  return postMultipart<{ error?: string }>(port, '/api/v1/builds', [{ name: 'file', filename, contentType: 'application/zip', data }], cookie)
 }
 
 describe('POST /api/v1/builds — .app.zip validation', () => {
