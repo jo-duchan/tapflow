@@ -18,7 +18,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Fixed
 
 - **The section `tapflow init` writes into `AGENTS.md` says the docs follow the latest release.** It told coding agents that the docs follow the latest source. Run `tapflow init` again to refresh it; your configuration is kept.
-- **When macOS keeps `tapflow` off the local network, the error says where to allow it.** From a program that macOS has not let onto the local network, such as an AI agent that runs the MCP server, a relay on another computer failed with only `connect EHOSTUNREACH` and the addresses. The CLI and the MCP server now add System Settings > Privacy & Security > Local Network to that error.
+- **When macOS keeps `tapflow` off the local network, the error says where to allow it.** From a program that macOS has not let onto the local network, such as an AI agent that runs the MCP server, a relay on another computer failed with only `connect EHOSTUNREACH` and the addresses. When they cannot connect to the relay, the CLI and the MCP server now add System Settings > Privacy & Security > Local Network to that error.
 
 ## [0.37.0] - 2026-12-22
 

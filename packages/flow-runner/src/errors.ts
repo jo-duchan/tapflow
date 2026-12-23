@@ -136,19 +136,6 @@ function collectErrorDetails(
 }
 
 /**
- * macOS 15 and later can keep a program off the local network, and all it gets is `EHOSTUNREACH`, the error of a host
- * that is off: measured from node, while curl reached the same relay. Apple allows tools run from Terminal or over SSH
- * by itself (TN3179), so this meets the ones another app starts, such as an editor's terminal or an AI agent's MCP server.
- */
-const LOCAL_NETWORK_HINT = '. If that computer is on and reachable, macOS may be keeping this program off your local network: '
-  + 'check System Settings > Privacy & Security > Local Network'
-
-/** This module also runs in a browser, where there is no `process`. */
-function hostPlatform(): string | undefined {
-  return typeof process === 'undefined' ? undefined : process.platform
-}
-
-/**
  * Extracts a readable, non-empty diagnostic message from any thrown value.
  *
  * Node's dual-stack `localhost` connect (`::1` and `127.0.0.1`) rejects with an `AggregateError`
@@ -156,12 +143,11 @@ function hostPlatform(): string | undefined {
  * `connect ECONNREFUSED ::1:4000`, `connect ECONNREFUSED 127.0.0.1:4000`) and `code` holds
  * `'ECONNREFUSED'`. Reading `.message` directly leaves a blank error after the colon.
  */
-export function formatError(err: unknown, platform: string | undefined = hostPlatform()): string {
+export function formatError(err: unknown): string {
   const out: string[] = []
   const unique = new Set<string>()
   if (collectErrorDetails(err, new Set(), out, unique, { remaining: MAX_ERROR_VISITS }) && out.length > 0) {
-    const blocked = platform === 'darwin' && typeof err === 'object' && err !== null && readProp(err, 'code') === 'EHOSTUNREACH'
-    return out.join(', ') + (blocked ? LOCAL_NETWORK_HINT : '')
+    return out.join(', ')
   }
 
   if (typeof err === 'object' && err !== null) {
@@ -171,4 +157,28 @@ export function formatError(err: unknown, platform: string | undefined = hostPla
 
   const fallback = safeString(err)
   return fallback.trim().length > 0 ? fallback : 'Unknown error'
+}
+
+/** The code of every address tried: an `AggregateError`'s own `code` is only the first one's. */
+function connectCodes(err: unknown, budget = MAX_ERROR_VISITS): string[] {
+  if (typeof err !== 'object' || err === null || budget <= 0) return []
+  const errors = readProp(err, 'errors')
+  if (Array.isArray(errors) && errors.length > 0) return errors.map((e) => nonEmptyString(readProp(e, 'code')) ?? '')
+  const code = nonEmptyString(readProp(err, 'code'))
+  return code === undefined ? connectCodes(readProp(err, 'cause'), budget - 1) : [code]
+}
+
+/**
+ * `formatError` for a first connection to the relay. macOS 15 and later can keep a program off the local network, and
+ * all it gets is `EHOSTUNREACH`, the error of a host that is off: measured from node, while curl reached the same relay.
+ * Apple allows tools run from Terminal or over SSH by itself (TN3179); one that another app starts, such as an AI
+ * agent's MCP server, can be blocked. Not for a reconnect: the program that had a connection is not blocked.
+ */
+export function describeConnectError(err: unknown, platform: string = process.platform): string {
+  const text = formatError(err)
+  const codes = connectCodes(err)
+  // A refusal comes from the host itself, so the network is open and the relay is what is missing.
+  if (platform !== 'darwin' || !codes.includes('EHOSTUNREACH') || codes.includes('ECONNREFUSED')) return text
+  return `${text}. If that computer is on and reachable, macOS 15 or later may be keeping this program off your local network: `
+    + 'check System Settings > Privacy & Security > Local Network'
 }

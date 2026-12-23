@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest'
-import { formatError } from '../errors.js'
+import { describeConnectError, formatError } from '../errors.js'
 
 describe('formatError', () => {
   it('returns non-empty Error messages verbatim', () => {
@@ -126,29 +126,33 @@ describe('formatError', () => {
     }
     expect(formatError(hostile)).toBe('Unknown error')
   })
+})
 
-  describe('a host that cannot be reached', () => {
-    const unreachable = (host: string) => Object.assign(new Error(`connect EHOSTUNREACH ${host}:4000`), { code: 'EHOSTUNREACH' })
-    const hint = 'System Settings > Privacy & Security > Local Network'
+describe('describeConnectError', () => {
+  const fail = (code: string, host: string) => Object.assign(new Error(`connect ${code} ${host}:4000`), { code })
+  // Node gives the aggregate the code of the first address it tried.
+  const all = (...errors: Array<Error & { code: string }>) => Object.assign(new AggregateError(errors, ''), { code: errors[0]!.code })
+  const hint = 'System Settings > Privacy & Security > Local Network'
+  const v6 = 'fe80::1'
+  const v4 = '192.168.0.9'
 
-    it('names the macOS local network setting once, after every address', () => {
-      const agg = Object.assign(new AggregateError([unreachable('fe80::1'), unreachable('192.168.0.9')], ''), { code: 'EHOSTUNREACH' })
-      const text = formatError(agg, 'darwin')
-      expect(text).toMatch(/^connect EHOSTUNREACH fe80::1:4000, connect EHOSTUNREACH 192\.168\.0\.9:4000\. /)
-      expect(text.split(hint)).toHaveLength(2)
-      expect(formatError(unreachable('192.168.0.9'), 'darwin')).toContain(hint)
-    })
+  it.each([
+    ['one address', fail('EHOSTUNREACH', v4)],
+    ['every address', all(fail('EHOSTUNREACH', v6), fail('EHOSTUNREACH', v4))],
+    ['an address after one that failed otherwise', all(fail('ETIMEDOUT', v6), fail('EHOSTUNREACH', v4))],
+    ['an error that quotes it', new Error('relay connection failed: connect EHOSTUNREACH', { cause: fail('EHOSTUNREACH', v4) })],
+  ])('names the macOS setting once when the unreachable host is %s', (_name, err) => {
+    const text = describeConnectError(err, 'darwin')
+    expect(text.startsWith(`${formatError(err)}. `)).toBe(true)
+    expect(text.split(hint)).toHaveLength(2)
+  })
 
-    it('does not repeat it when an error that quotes the text is formatted again', () => {
-      const inner = unreachable('192.168.0.9')
-      const wrapped = new Error(`relay connection failed: ${formatError(inner, 'darwin')}`, { cause: inner })
-      expect(formatError(wrapped, 'darwin').split(hint)).toHaveLength(2)
-    })
-
-    it('says nothing of it on another platform or for another error', () => {
-      const refused = Object.assign(new Error('connect ECONNREFUSED 192.168.0.9:4000'), { code: 'ECONNREFUSED' })
-      expect(formatError(unreachable('192.168.0.9'), 'linux')).toBe('connect EHOSTUNREACH 192.168.0.9:4000')
-      expect(formatError(refused, 'darwin')).toBe('connect ECONNREFUSED 192.168.0.9:4000')
-    })
+  it.each([
+    ['another platform', fail('EHOSTUNREACH', v4), 'linux'],
+    ['a refused connection', fail('ECONNREFUSED', v4), 'darwin'],
+    ['a host that refused on one address', all(fail('EHOSTUNREACH', v6), fail('ECONNREFUSED', v4)), 'darwin'],
+    ['an error with no code', new Error('relay handshake timed out'), 'darwin'],
+  ])('is formatError alone for %s', (_name, err, platform) => {
+    expect(describeConnectError(err, platform)).toBe(formatError(err))
   })
 })
