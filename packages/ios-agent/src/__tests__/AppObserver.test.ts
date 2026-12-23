@@ -697,3 +697,72 @@ describe('inserting through the app', () => {
     expect(existsSync(fresh)).toBe(true)
   })
 })
+
+// An app that let a tree request pass in silence (#1505): waited for in the background, while its reads go to the runner.
+describe('waiting for a silent app to answer', () => {
+  const request = (dir: string) => { try { return readFileSync(join(dir, 'request'), 'utf8') } catch { return undefined } }
+
+  /** A clock that moves only when the wait sleeps; `each` runs at every look, as the app or another read would. */
+  async function waiting(each: (turn: number, dir: string, observer: AppObserver, stop: AbortController) => unknown, expiryMs = 1_000) {
+    root = mkdtempSync(join(tmpdir(), 'observer-'))
+    let t = 0
+    let turn = 0
+    let n = 100n
+    const stop = new AbortController()
+    const observer: AppObserver = new AppObserver({ appRunning: async () => true }, {
+      root, deadlineMs: 60, pollMs: 2, awaitPollMs: 50, nonce: () => ++n, now: () => t,
+      sleep: async (ms) => { t += ms; await each(++turn, dir, observer, stop) },
+    })
+    const dir = observer.dir(UDID)
+    await observer.prepare(UDID)
+    const end = await observer.awaitAnswer(UDID, 'com.app', stop.signal, expiryMs)
+    return { end, at: t, dir }
+  }
+  const answer = (dir: string, nonce: string, bundle = 'com.app') =>
+    writeFileSync(join(dir, `${nonce}.json`), JSON.stringify({ nonce, bundle, pid: 1, tree: { why: 'inactive' } }))
+
+  it('leaves one tree request for the app, and ends when the app answers it', async () => {
+    const seen: Array<string | undefined> = []
+    const { end, at, dir } = await waiting((turn, d) => {
+      seen.push(request(d))
+      if (turn === 4) answer(d, '101')
+    })
+    expect(end).toBe('answered')
+    expect(at).toBe(200)
+    expect(seen).toEqual(Array(4).fill('tree:101\ncom.app'))
+    expect(readdirSync(dir)).toEqual([])
+  })
+
+  it('expires, and takes its request back', async () => {
+    const { end, at, dir } = await waiting((turn, d) => { if (turn === 2) answer(d, '101', 'com.other') })
+    expect(end).toBe('expired')
+    expect(at).toBe(1_000)
+    expect(readdirSync(dir)).toEqual([])
+  })
+
+  it('stops when told to, and takes its request back', async () => {
+    const { end, dir } = await waiting((turn, _d, _o, stop) => { if (turn === 3) stop.abort() })
+    expect(end).toBe('stopped')
+    expect(readdirSync(dir)).toEqual([])
+  })
+
+  it('does not write over a read in flight, and asks again behind it', async () => {
+    let read: Promise<ObserverRead> | undefined
+    const during: Array<string | undefined> = []
+    let after: string | undefined
+    const { end } = await waiting(async (turn, d, observer) => {
+      if (turn === 1) {
+        read = observer.read(UDID, 'com.app')
+        await vi.waitFor(() => expect(request(d)).toBe('102\ncom.app'), { interval: 1 })
+        const timer = setInterval(() => during.push(request(d)), 1)
+        void read.finally(() => clearInterval(timer))
+      }
+      if (turn === 2) { after = request(d); answer(d, '101') }
+    })
+    expect(end).toBe('answered')
+    expect((await read)?.kind).toBe('silent')
+    expect(during.length).toBeGreaterThan(0)
+    expect(during.filter((r) => r !== undefined && r !== '102\ncom.app')).toEqual([])
+    expect(after).toBe('tree:101\ncom.app')
+  })
+})

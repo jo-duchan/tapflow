@@ -66,7 +66,11 @@ export interface AppObserverOptions {
   staleQueueMs?: number
   /** How long an answer is waited for before the device is also asked whether the app has a process at all. */
   processCheckMs?: number
+  /** How often `awaitAnswer` looks for its answer. */
+  awaitPollMs?: number
   nonce?: () => bigint
+  now?: () => number
+  sleep?: (ms: number) => Promise<void>
 }
 
 /** An answer this old has no reader: its request was taken back. Holds a non-secure value, so it does not stay. */
@@ -84,6 +88,8 @@ const STALE_QUEUE_MS = 4_000
  * on the home screen, kept the home-screen taps before the icon tap.
  */
 const PROCESS_CHECK_MS = 50
+/** Nothing waits on `awaitAnswer`, so it looks less often than a read does. */
+const AWAIT_POLL_MS = 50
 
 /** An insert request or claim this old was given up on by an agent that went away: it holds the text, so it goes. */
 const STRAY_INSERT_MS = 30_000
@@ -109,7 +115,10 @@ export class AppObserver {
   private readonly lateAnswerMs: number
   private readonly staleQueueMs: number
   private readonly processCheckMs: number
+  private readonly awaitPollMs: number
   private readonly nonce: () => bigint
+  private readonly now: () => number
+  private readonly sleep: (ms: number) => Promise<void>
   // One request at a time per device: the observer answers the request it reads, and a second written before the
   // first is answered would replace it — a keyboard probe and a field read are often asked together.
   private readonly queues = new Map<string, Promise<unknown>>()
@@ -122,7 +131,11 @@ export class AppObserver {
     this.lateAnswerMs = opts.lateAnswerMs ?? LATE_ANSWER_MS
     this.staleQueueMs = opts.staleQueueMs ?? STALE_QUEUE_MS
     this.processCheckMs = opts.processCheckMs ?? PROCESS_CHECK_MS
+    this.awaitPollMs = opts.awaitPollMs ?? AWAIT_POLL_MS
     this.nonce = opts.nonce ?? randomNonce
+    this.now = opts.now ?? Date.now
+    // Unref'd: only `awaitAnswer` sleeps with it, and an agent that is done does not stay up for that.
+    this.sleep = opts.sleep ?? ((ms) => new Promise((r) => { setTimeout(r, ms).unref() }))
   }
 
   dir(udid: string): string {
@@ -228,6 +241,52 @@ export class AppObserver {
       if (typeof tree['why'] === 'string') return { kind: 'declined', why: tree['why'], pid }
       return { kind: 'answer', nodes: tree['nodes'], orientation: tree['orientation'], pid, ...(got.body['reach'] === 1 ? { reach: true as const } : {}) }
     })
+    this.queues.set(udid, next)
+    void next.finally(() => { if (this.queues.get(udid) === next) this.queues.delete(udid) }).catch(() => undefined)
+    return next
+  }
+
+  /**
+   * Wait for an app that let a tree request pass in silence to answer one, for up to `expiryMs`, while its reads go
+   * elsewhere. A busy app answers the request it finds once its main thread is free, so its answer is what says it can be
+   * asked again: no guess at how long it needs (after a launch with app accessibility on, 1.6–2.2 s on iOS 27.0 against
+   * 0.5–1.0 s on 26.5, measured idle). The answer itself is dropped: the screen has moved on.
+   *
+   * It holds up no other read. Those are written over its request, so it writes the request again behind them, in line.
+   */
+  async awaitAnswer(udid: string, bundleId: string, signal: AbortSignal, expiryMs: number): Promise<'answered' | 'expired' | 'stopped'> {
+    const dir = this.dir(udid)
+    const nonce = this.nonce().toString()
+    const request = `tree:${nonce}\n${bundleId}`
+    const answer = join(dir, `${nonce}.json`)
+    const until = this.now() + expiryMs
+    try {
+      while (!signal.aborted) {
+        const text = await readFile(answer, 'utf8').catch(() => undefined)
+        const body = text === undefined ? undefined : parse(text)
+        if (body && body['nonce'] === nonce && body['bundle'] === bundleId) return 'answered'
+        if (this.now() >= until) return 'expired'
+        if ((await readFile(join(dir, 'request'), 'utf8').catch(() => undefined)) !== request) {
+          await this.inLine(udid, async () => {
+            if (signal.aborted) return
+            await writeFile(join(dir, 'request.tmp'), request, { mode: 0o600 })
+            await rename(join(dir, 'request.tmp'), join(dir, 'request'))
+          }).catch(() => undefined)   // no directory: nothing can answer, and it expires
+        }
+        await this.sleep(this.awaitPollMs)
+      }
+      return 'stopped'
+    } finally {
+      // In line, so a read's request is not taken for this one's between its write and its answer.
+      await this.inLine(udid, () => this.takeBack(dir, request)).catch(() => undefined)
+      await unlink(answer).catch(() => undefined)
+      setTimeout(() => { void unlink(answer).catch(() => undefined) }, this.lateAnswerMs).unref()
+    }
+  }
+
+  /** `work` behind the requests already in line on this device, and ahead of the ones that come after. */
+  private inLine<T>(udid: string, work: () => Promise<T>): Promise<T> {
+    const next = (this.queues.get(udid) ?? Promise.resolve()).catch(() => undefined).then(work)
     this.queues.set(udid, next)
     void next.finally(() => { if (this.queues.get(udid) === next) this.queues.delete(udid) }).catch(() => undefined)
     return next
