@@ -127,6 +127,15 @@ describe('validateZip', () => {
       .toMatch(/Corrupt or invalid \.app\.zip/)
   })
 
+  it('reports a central directory that runs past where the end record starts as corrupt', () => {
+    const p = zip(APP)
+    const bytes = fs.readFileSync(p)
+    const sizeAt = bytes.length - 22 + 12
+    bytes.writeUInt32LE(bytes.readUInt32LE(sizeAt) + 10, sizeAt)
+    fs.writeFileSync(p, bytes)
+    expect(validateZip(p)).toMatch(/Corrupt or invalid \.app\.zip/)
+  })
+
   it('reads an archive comment, including one that contains an end-of-central-directory signature', () => {
     expect(validateZip(zip(APP, { comment: 'built by CI' }))).toBeNull()
     expect(validateZip(zip(APP, { comment: 'PK\u0005\u0006 looks like a record' }))).toBeNull()
