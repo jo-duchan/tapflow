@@ -75,9 +75,11 @@ tapflow flow run playground/sample-apps/flows/gestures.yaml --build <id>
 After `pnpm build` and `build.sh`, with a simulator or emulator nobody is using (the run resets it):
 
 ```sh
-export TAPFLOW_TOKEN=$(playground/sample-apps/ci-stack.sh /tmp/flows-stack ios "<device>" 4100)
-node playground/sample-apps/check-flows.mjs --platform ios --device "<device>" --relay ws://localhost:4100
-kill $(cat /tmp/flows-stack/pids)
+if TAPFLOW_TOKEN=$(playground/sample-apps/ci-stack.sh /tmp/flows-stack ios "<device>" 4100); then
+  export TAPFLOW_TOKEN
+  node playground/sample-apps/check-flows.mjs --platform ios --device "<device>" --relay ws://localhost:4100
+  kill $(cat /tmp/flows-stack/pids)
+fi
 ```
 
 `check-flows.mjs` prints the flows it skips and why, and refuses to start when a file under `flows/` is not in its lists.

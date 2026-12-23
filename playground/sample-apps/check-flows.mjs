@@ -24,7 +24,7 @@ const { values: opts } = parseArgs({
 })
 const token = process.env.TAPFLOW_TOKEN
 const APPS = { ios: ['sample-uikit.app.zip', 'sample-swiftui.app.zip'], android: ['sample-compose.apk'] }
-if (!token || !opts.device || !APPS[opts.platform]) {
+if (!token || !opts.device || !Object.hasOwn(APPS, opts.platform ?? '')) {
   console.error('needs TAPFLOW_TOKEN, --platform ios|android and --device <name>')
   process.exit(2)
 }
