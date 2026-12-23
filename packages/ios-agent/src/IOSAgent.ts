@@ -1035,7 +1035,6 @@ export class IOSAgent implements DeviceAgent, NetworkControlCapability, Posturab
       void this.appObserver.stopTouches(deviceId).catch(() => {})
     }
     for (const deviceId of [...this.guests.keys()]) this.stopGuest(deviceId)
-    for (const deviceId of [...this.treeSilent.keys()]) this.resetTreeSilences(deviceId)
     this.uiTreeReader.stop()
     // The liveness watcher outlives every device it was started for, so it is stopped here with the
     // other things that tick. It is `unref`'d, which is why nobody noticed it had no caller.
@@ -4102,7 +4101,6 @@ export class IOSAgent implements DeviceAgent, NetworkControlCapability, Posturab
 
   /** Ask the app no more until it answers: see `treeSilent`. */
   private awaitTreeAnswer(deviceId: string, bundleId: string): void {
-    if (this._stopping) return   // a read still in flight at a disconnect
     const now = this.treeSilent.get(deviceId)
     if (now?.bundle === bundleId) return   // another read's silence got here first
     now?.wait.abort()
