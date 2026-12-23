@@ -700,15 +700,15 @@ describe('inserting through the app', () => {
 
 // The first tree after a launch: the app is still coming up, and the runner could not read it sooner.
 describe('the first tree of a launched process', () => {
-  async function first(opts: { answerAt?: number; started?: string; pid?: number; running?: boolean[]; away?: boolean }) {
+  async function first(opts: { answerAt?: number; started?: string; pid?: number; running?: boolean[]; away?: number }) {
     root = mkdtempSync(join(tmpdir(), 'observer-'))
     const running = [...(opts.running ?? [])]
     const observer = new AppObserver({ appRunning: async () => running.shift() ?? true },
-      { root, deadlineMs: 60, launchDeadlineMs: 400, pollMs: 2, processCheckMs: 10 })
+      { root, deadlineMs: 60, launchDeadlineMs: 400, launchRecheckMs: 60, pollMs: 2, processCheckMs: 10 })
     await observer.prepare(UDID)
     const dir = observer.dir(UDID)
     if (opts.started) writeFileSync(join(dir, 'started.7'), opts.started)
-    if (opts.away) setTimeout(() => writeFileSync(join(dir, 'background'), 'com.app'), 30)
+    if (opts.away) setTimeout(() => writeFileSync(join(dir, 'background'), 'com.app'), opts.away)
     let late: ReturnType<typeof setTimeout> | undefined
     const from = Date.now()
     const stop = opts.answerAt === undefined ? () => {} : app(dir, (nonce) => {
@@ -743,14 +743,30 @@ describe('the first tree of a launched process', () => {
     expect(ms).toBeGreaterThanOrEqual(390)
   })
 
-  it('ends when the app crashed as it came up, or went behind the home screen', async () => {
-    const crashed = await first({ pid: 7, started: 'com.app', running: [true, false] })
-    expect(crashed.kind).toBe('away')
-    expect(crashed.ms).toBeLessThan(300)
-    rmSync(root, { recursive: true, force: true })
-    const away = await first({ pid: 7, started: 'com.app', away: true })
-    expect(away.kind).toBe('away')
-    expect(away.ms).toBeLessThan(300)
+  it.each([
+    ['crashed as it came up', { running: [true, false] }],
+    ['crashed later in the wait', { running: [true, true, false] }],
+    ['went behind the home screen', { away: 30 }],
+    ['went behind it later in the wait', { away: 100 }],
+  ])('ends when the app %s', async (_, opts) => {
+    const { kind, ms } = await first({ pid: 7, started: 'com.app', ...opts })
+    expect(kind).toBe('away')
+    expect(ms).toBeLessThan(300)
+  })
+
+  // Two reads in line together: the second waits behind the first, and is not the first when its turn comes.
+  it('is one read a process: the next has the usual deadline, a new process its own', async () => {
+    root = mkdtempSync(join(tmpdir(), 'observer-'))
+    const observer = new AppObserver({ appRunning: async () => true }, { root, deadlineMs: 40, launchDeadlineMs: 200, pollMs: 2, processCheckMs: 10 })
+    await observer.prepare(UDID)
+    for (const pid of [7, 8]) writeFileSync(join(observer.dir(UDID), `started.${pid}`), 'com.app')
+    const ends: number[] = []
+    const from = Date.now()
+    await Promise.all([7, 7, 8].map((pid) => observer.tree(UDID, 'com.app', pid).then(() => ends.push(Date.now() - from))))
+    const took = ends.map((e, i) => e - (ends[i - 1] ?? 0))
+    expect(took[0]).toBeGreaterThanOrEqual(195)
+    expect(took[1]).toBeLessThan(150)
+    expect(took[2]).toBeGreaterThanOrEqual(195)
   })
 })
 

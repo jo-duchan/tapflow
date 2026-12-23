@@ -963,47 +963,19 @@ describe('IOSAgent', () => {
       close()
     })
 
-    it('names the launched process to the reads until one of them gets a tree from it', async () => {
-      const simctl = mockSimctl(true)
+    it('names the process it launched to that app\'s reads, and no other\'s', async () => {
       const tree = vi.spyOn(AppObserver.prototype, 'tree').mockResolvedValue({ kind: 'answer', nodes: [WINDOW, OK], orientation: 1, pid: 9 })
-      vi.spyOn(AppObserver.prototype, 'awaitAnswer').mockReturnValue(new Promise(() => {}))
+      const simctl = mockSimctl(true)
       const { agent, internals, read, close } = await setup({}, simctl)
       ;(agent as unknown as { insertArmed: Set<string> }).insertArmed.add('dev-1')
-      const pids = () => tree.mock.calls.map((c) => c[2])
-      const launch = async (pid: number, bundleId = 'com.app') => {
-        const before = vi.mocked(simctl.launchApp).mock.calls.length
-        vi.mocked(simctl.launchApp).mockResolvedValue(pid)
-        internals.handleRelayMessage({ type: 'app:launch', sessionId: agent.sessionId!, requestId: `l-${before}`, payload: { bundleId } } as never)
-        await vi.waitFor(() => expect(sentLaunch(`l-${before}`)).toBe(true), { timeout: 2000 })
-      }
-      const seen: Array<{ type: string; requestId?: string }> = []
-      const real = internals.sendMsg
-      internals.sendMsg = (m) => { seen.push(m as never); real(m) }
-      const sentLaunch = (id: string) => seen.some((m) => m.requestId === id && m.type === 'app:launch-done')
-
-      await launch(41)
-      tree.mockResolvedValueOnce({ kind: 'away' })   // no tree yet: still the first
+      vi.mocked(simctl.launchApp).mockResolvedValue(41)
+      const launched = (agent as unknown as { insertHooked: Map<string, unknown> }).insertHooked
+      internals.handleRelayMessage({ type: 'app:launch', sessionId: agent.sessionId!, requestId: 'l-1', payload: { bundleId: 'com.app' } } as never)
+      await vi.waitFor(() => expect(launched.has('dev-1')).toBe(true), { timeout: 2000 })
       await read()
-      await read()
-      await read()
-      expect(pids()).toEqual([41, 41, undefined])
-      // Brought to the front, not started: it has given its first tree.
-      await launch(41)
-      await read()
-      expect(pids()[3]).toBeUndefined()
-      // Silent through the longer wait: the next reads have the usual one.
-      await launch(42)
-      tree.mockResolvedValueOnce({ kind: 'silent' })
-      await read()
-      expect(pids()[4]).toBe(42)
-      ;(internals as unknown as { treeSilent: Map<string, unknown> }).treeSilent.clear()
-      await read()
-      expect(pids()[5]).toBeUndefined()
-      // Another app than the launched one.
-      await launch(43)
       internals.lastBundleIds.set('dev-1', 'com.other')
       await read()
-      expect(pids()[6]).toBeUndefined()
+      expect(tree.mock.calls.map((c) => c[2])).toEqual([41, undefined])
       close()
     })
 
