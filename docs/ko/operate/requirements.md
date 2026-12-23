@@ -25,14 +25,14 @@ tapflow 에이전트는 시뮬레이터와 에뮬레이터를 시작하고 릴�
 ### iOS(Mac) {#ios}
 
 - Apple silicon Mac이 필요합니다. 에이전트의 iOS 보조 프로그램은 arm64용으로만 빌드되므로 Intel Mac에서는 tapflow로 iOS 시뮬레이터를 실행할 수 없습니다. Intel 지원은 [#464](https://github.com/jo-duchan/tapflow/issues/464)에서 추적하고 있으며 일정은 정해지지 않았습니다.
-- Xcode와 iOS 시뮬레이터 런타임을 설치해야 합니다.
+- Xcode와 iOS 시뮬레이터 런타임을 설치해야 합니다. 런타임은 iOS 17 이상을 선택하세요. [네트워크 제어](/ko/testing/network-control)에 쓰는 것처럼 시뮬레이터 안에서 실행되는 tapflow 구성 요소 일부가 iOS 17 이상용으로 빌드되기 때문입니다. 사용 중인 Xcode에서 실행할 수 있는 iOS 버전은 Apple의 [Xcode 시스템 요구사항](https://developer.apple.com/xcode/system-requirements/) 표에 있는 **Simulator** 열에서 확인할 수 있습니다. tapflow는 iPhone과 iPad 시뮬레이터를 실행하지만 모든 iOS 버전에서 테스트하지는 않았습니다.
 - tapflow는 macOS 26과 27에서 Xcode 26과 27로 테스트합니다. 에이전트는 버전을 확인하지 않지만 다른 버전은 테스트하지 않으므로 새 버전이 나오면 tapflow가 지원할 때까지 테스트한 버전을 계속 사용하세요.
 
 ### Android(Mac) {#android}
 
 - tapflow는 Apple silicon Mac에서 테스트합니다. Intel Mac에서 Android 실행은 테스트하지 않았습니다.
 - Android SDK와 `adb`, `emulator` 도구가 필요합니다. tapflow는 `ANDROID_HOME`, `ANDROID_SDK_ROOT`, `~/Library/Android/sdk`와 `PATH`에서 SDK를 찾습니다.
-- Android Virtual Device(AVD)가 필요합니다. `tapflow setup android`는 android-35 `google_apis` 이미지로 AVD를 만듭니다. Apple silicon에서는 `arm64-v8a` 이미지를 사용합니다.
+- Android Virtual Device(AVD)가 필요합니다. `tapflow setup android`는 android-35 `google_apis` 이미지로 AVD를 만듭니다. Apple silicon에서는 `arm64-v8a` 이미지를 사용합니다. 다른 Android 버전이나 다른 휴대폰, 태블릿, 폴더블에서 테스트하려면 `google_apis` 이미지로 [AVD를 만드세요](/ko/operate/agents#create-an-avd). 모든 Android 버전에서 테스트하지는 않았습니다.
 
 ### Windows(Android 전용) {#windows}
 
