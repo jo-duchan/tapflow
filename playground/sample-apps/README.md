@@ -83,8 +83,9 @@ fi
 ```
 
 The block is for a terminal: read the last line, since its exit code says nothing about the flows. In CI, give the start,
-the check and the `kill` a step each, and let the last one always run. [`flows-ios.yml`](../../.github/workflows/flows-ios.yml)
-has no such step because its runner is thrown away.
+the check and the `kill` a step each, and run the last one whenever the start succeeded, even if the check failed. A start
+that was refused leaves the pids of the stack already there, which is not yours to stop.
+[`flows-ios.yml`](../../.github/workflows/flows-ios.yml) has no such step because its runner is thrown away.
 
 `check-flows.mjs` prints the flows it skips and why, and refuses to start when a file under `flows/` is not in its lists.
 
