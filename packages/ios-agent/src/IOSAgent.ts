@@ -4190,29 +4190,30 @@ export class IOSAgent implements DeviceAgent, NetworkControlCapability, Posturab
           expectedBytes: remote.buildBytes ?? 0,
         })
       }
-      // **The uninstall waits until there is a build to put back.** It used to run first, which was
-      // survivable while the only thing between it and the install was a local extract — this change
-      // put a *network transfer* in that gap. An expired ticket, a dropped link, a timeout or a
-      // short transfer would then leave the simulator with the old app gone and no new one: a tester
-      // loses the build they were using, to an install that never had a chance of finishing.
+      // **The uninstall waits until there is an app to put back.** It used to run first, and a network
+      // transfer then sat in the gap: an expired ticket, a dropped link, a timeout or a short transfer
+      // left the simulator with the old app gone and no new one, so a tester lost the build they were
+      // using to an install that never had a chance of finishing. The extraction is in the gap's place
+      // for the same reason: an archive that does not extract, or holds no usable `.app`, is refused
+      // with the old app still there.
+      const appPath = await this.appToInstall(source, tmpDir)
       if (bundleId) {
         await this.simctl.uninstallApp(udid, bundleId).catch(() => { /* 미설치 상태면 무시 */ })
       }
-      return await this.installFrom(udid, source, tmpDir)
+      await this.simctl.installApp(udid, appPath)
     } finally {
       // Async for the same reason as the extraction: a large .app is a lot of files to unlink.
       await fs.promises.rm(tmpDir, { recursive: true, force: true })
     }
   }
 
-  /** Extraction + `simctl install`, given a file this machine can actually open. */
-  private async installFrom(udid: string, filePath: string, tmpDir: string): Promise<void> {
+  /** What `simctl install` is given for a file this machine can open: the `.app` extracted from an archive into
+   *  `tmpDir`, or the file itself. */
+  private async appToInstall(filePath: string, tmpDir: string): Promise<string> {
     const lower = filePath.toLowerCase()
     const isTar = lower.endsWith('.tar.gz') || lower.endsWith('.tgz')
     const isZip = lower.endsWith('.zip')
-    if (!isTar && !isZip) {
-      return this.simctl.installApp(udid, filePath)
-    }
+    if (!isTar && !isZip) return filePath
 
     // A subdirectory of the caller's, which owns the cleanup: a downloaded archive already sits in
     // `tmpDir`, and extracting beside it would put the two in one listing.
@@ -4243,13 +4244,15 @@ export class IOSAgent implements DeviceAgent, NetworkControlCapability, Posturab
       )
     }
 
+    // `lstat`, not `stat`: a top-level `Foo.app` that is a symlink would hand `simctl` a folder outside the extraction.
+    // The relay refuses links in uploads, and this holds for builds stored before it did (GHSA-qf34).
     const entries = fs.readdirSync(outDir)
-    const appDir = entries.find(e => e.endsWith('.app') && fs.statSync(path.join(outDir, e)).isDirectory())
+    const appDir = entries.find(e => e.endsWith('.app') && fs.lstatSync(path.join(outDir, e)).isDirectory())
     if (!appDir) {
       throw new ValidationError('No .app directory found in the archive. Upload a .app.zip or .tar.gz that contains a .app directory.')
     }
 
-    await this.simctl.installApp(udid, path.join(outDir, appDir))
+    return path.join(outDir, appDir)
   }
 
   // DeviceAgent interface — delegate to SimctlWrapper

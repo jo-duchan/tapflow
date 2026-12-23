@@ -75,6 +75,7 @@ iOS build format: `.app.zip` **or** `.tar.gz`/`.tgz` (EAS `eas build` simulator 
 - Auto-extracts `CFBundleIdentifier`, `CFBundleShortVersionString`, `CFBundleVersion`, `CFBundleDisplayName`/`CFBundleName` from the top-level `*.app/Info.plist` (zip: `unzip -p`; tar: `tar -xzOf`).
 - Validates simulator slices by reading `LC_BUILD_VERSION`'s platform from the executable's Mach-O header (`lib/machoPlatform.ts`, #1338), so it runs on every OS, Linux and Docker included. A CPU check cannot do it: a device slice and an Apple Silicon simulator slice are both arm64. A file it cannot read, or a slice without `LC_BUILD_VERSION` (a deployment target below iOS 12, even from a current Xcode), skips the check and the install reports the problem instead.
 - `.tar.gz` uploads are validated before storage (`validateTarGz`): rejects path traversal (`..`/absolute), symlink/hardlink entries, corrupt gzip, and gzip bombs (`TAPFLOW_MAX_UNPACKED_BYTES`, default upload cap ×4). `tar` resolves PAX/GNU long names so header parsing can't be bypassed.
+- `.app.zip` uploads get the same refusals (`validateZip`), read from the central directory in-process (`lib/zipEntries.ts`), because the Docker image's BusyBox `unzip` shows no mode bits. Its size check uses the declared sizes: the relay never inflates a whole zip.
 
 ## HOW
 
