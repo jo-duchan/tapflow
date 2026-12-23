@@ -82,6 +82,10 @@ if TAPFLOW_TOKEN=$(playground/sample-apps/ci-stack.sh /tmp/flows-stack ios "<dev
 fi
 ```
 
+The block is for a terminal: read the last line, since its exit code says nothing about the flows. In CI, give the start,
+the check and the `kill` a step each, and let the last one always run. [`flows-ios.yml`](../../.github/workflows/flows-ios.yml)
+has no such step because its runner is thrown away.
+
 `check-flows.mjs` prints the flows it skips and why, and refuses to start when a file under `flows/` is not in its lists.
 
 ## Reading a result
