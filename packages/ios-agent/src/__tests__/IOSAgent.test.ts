@@ -1001,6 +1001,26 @@ describe('IOSAgent', () => {
       close()
     })
 
+    it('counts a comeback from what a read answered while the app was waited for', async () => {
+      const wait = waits()
+      const tree = vi.spyOn(AppObserver.prototype, 'tree').mockResolvedValue({ kind: 'silent' })
+      const { agent, internals, read, close } = await setup()
+      const counts = internals as unknown as { treeComebacks: Map<string, { bundle: string; count: number }> }
+      counts.treeComebacks.set('dev-1', { bundle: 'com.app', count: 2 })
+      // Asked before the silence, and answered after it.
+      let late = (_: unknown) => {}
+      tree.mockImplementationOnce(() => new Promise((r) => { late = r as never }))
+      internals.handleRelayMessage({ type: 'ui:tree:request', sessionId: agent.sessionId!, requestId: 'rq-late' })
+      await vi.waitFor(() => expect(tree).toHaveBeenCalledTimes(1))
+      await read()
+      expect(wait).toHaveLength(1)
+      late({ kind: 'declined', why: 'inactive', pid: 9 })
+      await vi.waitFor(() => expect(counts.treeComebacks.has('dev-1')).toBe(false))
+      wait[0]!.end('answered')
+      await vi.waitFor(() => expect(counts.treeComebacks.get('dev-1')?.count).toBe(1))
+      close()
+    })
+
     it('starts no wait for a read still in flight when the agent disconnects', async () => {
       const wait = waits()
       let silent = (_: { kind: 'silent' }) => {}

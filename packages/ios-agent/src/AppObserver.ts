@@ -265,6 +265,7 @@ export class AppObserver {
     const until = this.now() + expiryMs
     let wroteAt = -Infinity
     try {
+      // periodic: ios-tree-answer-wait
       while (!signal.aborted) {
         const text = await readFile(answer, 'utf8').catch(() => undefined)
         const body = text === undefined ? undefined : parse(text)

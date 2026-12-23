@@ -4107,8 +4107,7 @@ export class IOSAgent implements DeviceAgent, NetworkControlCapability, Posturab
     const entry = { bundle: bundleId, wait: new AbortController() }
     this.treeSilent.set(deviceId, entry)
     const back = this.treeComebacks.get(deviceId)
-    const comebacks = back?.bundle === bundleId ? back.count : 0
-    if (comebacks >= TREE_COMEBACKS) {
+    if (back?.bundle === bundleId && back.count >= TREE_COMEBACKS) {
       logger.info(`${bundleId} answers tree requests too late to be read inside it: its trees come from the tree runner until it is launched again`)
       return
     }
@@ -4117,7 +4116,11 @@ export class IOSAgent implements DeviceAgent, NetworkControlCapability, Posturab
         // Behind the home screen it could not answer, which says nothing of whether it can.
         const again = end === 'answered' || (end === 'expired' && await this.appObserver.isAway(deviceId, bundleId).catch(() => false))
         if (this.treeSilent.get(deviceId) !== entry) return
-        if (end === 'answered') this.treeComebacks.set(deviceId, { bundle: bundleId, count: comebacks + 1 })
+        if (end === 'answered') {
+          // Counted from the map as it is now: a read asked before the silence may have been answered since.
+          const at = this.treeComebacks.get(deviceId)
+          this.treeComebacks.set(deviceId, { bundle: bundleId, count: (at?.bundle === bundleId ? at.count : 0) + 1 })
+        }
         if (again) this.treeSilent.delete(deviceId)
         else logger.info(`${bundleId} did not answer a tree request in ${TREE_ANSWER_EXPIRY_MS / 1000} s: its trees come from the tree runner until it is launched again`)
       })
