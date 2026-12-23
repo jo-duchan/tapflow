@@ -79,8 +79,9 @@ export interface AppObserverOptions {
 
 /**
  * How long the first tree after a launch is awaited once the app's observer has loaded, which says the app will answer
- * when it is up. The XCUITest runner cannot answer sooner: it reads the same app. Ice Cubes on a MacBook (iOS 26.5)
- * answers 2.0-2.6 s after it was asked, and giving up at 1.5 s for the runner took 3.4 s and more. With the process
+ * when it is up. The XCUITest runner reads the same app and waits for it too. Ice Cubes on a MacBook (iOS 26.5)
+ * answers 2.0-2.6 s after it was asked, and giving up at 1.5 s for the runner took 3.4 s and more. On a Mac mini (iOS
+ * 27.0, the sample apps) the first tree took 3.7 s on average at 1.5 s, 3.2 s at this and 3.1 s at 8 s. With the process
  * check that follows a silence (about 0.33 s) it stays under `STALE_QUEUE_MS`, past which the reads behind it go unasked.
  */
 const LAUNCH_DEADLINE_MS = 3_600
