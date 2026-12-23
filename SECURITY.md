@@ -81,6 +81,13 @@ personal access tokens, uploaded builds and recordings, and live device control 
 boot). The adversary we design against is an unauthenticated party who can reach an externally
 exposed relay.
 
+**Anyone who can upload a build is trusted to run code on the agent Macs.** That is an Admin,
+Developer or QA member, or such a member's token with `builds:write`. Installing a build runs the
+app on the agent Mac, and a simulator app runs as an ordinary process of the Mac's user, with access
+to that user's files: we checked this on Xcode 26.6 with iOS 26.5. The relay still checks every
+uploaded archive, so a malformed or oversized build is refused at upload instead of failing on the
+agent Mac.
+
 Single-Mac loopback use is the low-friction default and is treated as trusted. The hardening below
 is calibrated for the moment that local-only assumption breaks.
 
@@ -147,7 +154,8 @@ Because tapflow is self-hosted, security responsibility is **shared**. Vulnerabi
 own code are **in scope**:
 
 - Authentication / authorization flaws — PAT handling, scope enforcement, session access control.
-- Remote code execution, path traversal, or injection in the relay, REST API, or agents.
+- Remote code execution, path traversal, or injection in the relay, REST API, or agents, by someone
+  who cannot upload builds (see the next list for those who can).
 - One team's builds, recordings, or device streams being exposed to another.
 - The MCP server (`@tapflowio/mcp-server`) exposing more control than intended.
 - Secrets or tokens leaking through logs, errors, or API responses.
@@ -158,6 +166,9 @@ The following are **out of scope** — your deployment's responsibility, not a f
 - Running tapflow on an untrusted network without TLS in front of it.
 - Misconfiguration of your own environment variables, secrets, or OS permissions.
 - Issues that require an already-compromised host or physical access to the Mac.
+- Effects on an agent Mac that need permission to upload builds, since installing a build already
+  runs its code there ([Threat model](#threat-model)). Hardening of that path is still welcome as a
+  normal issue.
 
 If you're unsure whether something is in scope, **report it anyway** — we'd rather hear it.
 

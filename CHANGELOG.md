@@ -20,6 +20,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **The section `tapflow init` writes into `AGENTS.md` says the docs follow the latest release.** It told coding agents that the docs follow the latest source. Run `tapflow init` again to refresh it; your configuration is kept.
 - **When macOS keeps `tapflow` off the local network, the error says where to allow it.** From a program that macOS has not let onto the local network, such as an AI agent that runs the MCP server, a relay on another computer failed with only `connect EHOSTUNREACH` and the addresses. When they cannot connect to the relay, the CLI and the MCP server now add System Settings > Privacy & Security > Local Network to that error.
 
+### Security
+
+- **An `.app.zip` build is checked at upload the way a `.tar.gz` already was.** The relay stored a zip build without looking inside it, so a link, a path outside the `.app` or an unpacked size over the limit reached the agent Mac and failed there or was installed. The relay now refuses an `.app.zip` that holds a symbolic link or special file, an absolute path or `..`, or more than `TAPFLOW_MAX_UNPACKED_BYTES` unpacked, as it does a `.tar.gz`. If your build has a symbolic link in it, zip it with `zip -r` without `-y`, which stores the file the link points to. The iOS agent also no longer installs a `.app` that is a link to a folder elsewhere, which covers builds uploaded before this release. This is hardening: anyone who can upload a build can already run code on the agent Mac by installing it, so it is not handled as a vulnerability (see `SECURITY.md`). Update the relay and the iOS agent. Thanks to @fazralbs for the report.
+
 ## [0.37.0] - 2026-12-22
 
 ### Added
