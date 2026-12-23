@@ -69,12 +69,12 @@
     "@tapflowio/agent-core": "workspace:*",
     "@tapflowio/protocol": "workspace:*",
     "@tapflowio/audiotap-helper": "workspace:*",
-    "ws": "^8.23.1"
+    "ws": "^8.23.3"
   },
   "devDependencies": {
     "@tapflowio/relay": "workspace:*",
     "@tapflowio/test-utils": "workspace:*",
-    "@types/node": "^22.20.7",
+    "@types/node": "^22.20.8",
     "@types/ws": "^8.18.2",
     "typescript": "^5.0.0",
     "vitest": "^4.1.12"
