@@ -136,6 +136,19 @@ function collectErrorDetails(
 }
 
 /**
+ * macOS 15 and later can keep a program off the local network, and all it gets is `EHOSTUNREACH`, the error of a host
+ * that is off: measured from node, while curl reached the same relay. Apple allows tools run from Terminal or over SSH
+ * by itself (TN3179), so this meets the ones another app starts, such as an editor's terminal or an AI agent's MCP server.
+ */
+const LOCAL_NETWORK_HINT = '. If that computer is on and reachable, macOS may be keeping this program off your local network: '
+  + 'check System Settings > Privacy & Security > Local Network'
+
+/** This module also runs in a browser, where there is no `process`. */
+function hostPlatform(): string | undefined {
+  return typeof process === 'undefined' ? undefined : process.platform
+}
+
+/**
  * Extracts a readable, non-empty diagnostic message from any thrown value.
  *
  * Node's dual-stack `localhost` connect (`::1` and `127.0.0.1`) rejects with an `AggregateError`
@@ -143,11 +156,12 @@ function collectErrorDetails(
  * `connect ECONNREFUSED ::1:4000`, `connect ECONNREFUSED 127.0.0.1:4000`) and `code` holds
  * `'ECONNREFUSED'`. Reading `.message` directly leaves a blank error after the colon.
  */
-export function formatError(err: unknown): string {
+export function formatError(err: unknown, platform: string | undefined = hostPlatform()): string {
   const out: string[] = []
   const unique = new Set<string>()
   if (collectErrorDetails(err, new Set(), out, unique, { remaining: MAX_ERROR_VISITS }) && out.length > 0) {
-    return out.join(', ')
+    const blocked = platform === 'darwin' && typeof err === 'object' && err !== null && readProp(err, 'code') === 'EHOSTUNREACH'
+    return out.join(', ') + (blocked ? LOCAL_NETWORK_HINT : '')
   }
 
   if (typeof err === 'object' && err !== null) {
