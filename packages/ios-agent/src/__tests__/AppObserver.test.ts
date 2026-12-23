@@ -761,6 +761,27 @@ describe('the first tree of a launched process', () => {
     expect(ms).toBeLessThan(300)
   })
 
+  it('asks for the process one at a time, however slow the answer', async () => {
+    root = mkdtempSync(join(tmpdir(), 'observer-'))
+    let asking = 0
+    let most = 0
+    let asked = 0
+    const appPid = async () => {
+      asked++
+      most = Math.max(most, ++asking)
+      await new Promise((r) => setTimeout(r, 60))
+      asking--
+      return 7
+    }
+    const observer = new AppObserver({ appRunning: async () => true, appPid },
+      { root, deadlineMs: 20, launchDeadlineMs: 300, launchRecheckMs: 20, pollMs: 2, processCheckMs: 10 })
+    await observer.prepare(UDID)
+    writeFileSync(join(observer.dir(UDID), 'started.7'), 'com.app')
+    await observer.tree(UDID, 'com.app', 7)
+    expect(most).toBe(1)
+    expect(asked).toBeGreaterThan(1)
+  })
+
   // Two reads in line together: the second waits behind the first, and is not the first when its turn comes.
   it('is one read a process: the next has the usual deadline, a new process its own', async () => {
     root = mkdtempSync(join(tmpdir(), 'observer-'))

@@ -418,6 +418,7 @@ export class AppObserver {
     const asked = Date.now()
     let deadline = asked + this.deadlineMs
     let recheckAt = Infinity
+    let rechecking = false
     // Whether the app has a process, asked once an answer is late; a failed ask counts as running, so it is not judged away.
     let running: Promise<boolean> | undefined
     let runningNow: boolean | undefined
@@ -442,10 +443,15 @@ export class AppObserver {
       if (Date.now() >= recheckAt) {
         recheckAt = Date.now() + this.launchRecheckMs
         if (await this.markedAway(dir, bundleId)) { runningNow = false; break }
-        void this.host.appPid?.(udid, bundleId).then((pid) => {
-          if (pid === null) runningNow = false
-          else if (pid !== launchedPid) deadline = 0
-        }, () => { /* not known: waited for as before */ })
+        // One at a time: a lookup can outlast the interval on a busy host (CodeRabbit, #1546).
+        if (!rechecking) {
+          rechecking = true
+          void this.host.appPid?.(udid, bundleId).then((pid) => {
+            rechecking = false
+            if (pid === null) runningNow = false
+            else if (pid !== launchedPid) deadline = 0
+          }, () => { rechecking = false /* not known: waited for as before */ })
+        }
       }
       if (!running && Date.now() - asked >= this.processCheckMs) {
         // An app sent to the background since the check before the request: its marker is as good as no process.
