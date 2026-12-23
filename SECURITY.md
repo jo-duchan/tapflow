@@ -85,8 +85,8 @@ exposed relay.
 Developer or QA member, or such a member's token with `builds:write`. Installing a build runs the
 app on the agent Mac, and a simulator app runs as an ordinary process of the Mac's user, with access
 to that user's files: we checked this on Xcode 26.6 with iOS 26.5. The relay still checks every
-uploaded archive, so a malformed or oversized build is refused at upload instead of failing on the
-agent Mac.
+uploaded iOS build archive, so a malformed or oversized build is refused at upload instead of
+failing on the agent Mac.
 
 Single-Mac loopback use is the low-friction default and is treated as trusted. The hardening below
 is calibrated for the moment that local-only assumption breaks.

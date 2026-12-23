@@ -36,6 +36,8 @@ const CENTRAL_LEN = 46
 const ZIP64_EXTRA = 0x0001
 const UNICODE_PATH_EXTRA = 0x7075
 const FLAG_UTF8 = 0x800
+/** Far above any build's directory (a React Native build's is a few MB), and below what an upload could make it ask for. */
+const MAX_CENTRAL_DIRECTORY_BYTES = 64 * 1024 * 1024
 
 function fail(why: string): never {
   throw new ZipFormatError(why)
@@ -63,7 +65,8 @@ export function readZipEntries(zipPath: string): ZipEntry[] {
     const tail = readAt(fd, tailStart, tailLen)
 
     // Scanned from the end, and a candidate counts only when its comment length reaches the end of the file exactly:
-    // the comment is free text and can contain the signature itself.
+    // the comment is free text and can contain the signature itself. Info-ZIP also accepts bytes after the record; no
+    // writer a build comes from adds them, so such an archive is refused.
     let eocd = -1
     for (let i = tailLen - EOCD_LEN; i >= 0; i--) {
       if (tail.readUInt32LE(i) === EOCD_SIG && i + EOCD_LEN + tail.readUInt16LE(i + 20) === tailLen) {
@@ -92,14 +95,22 @@ export function readZipEntries(zipPath: string): ZipEntry[] {
       cdOffset = safe(record.readBigUInt64LE(48))
       cdEnd = recordPos
     }
-    // Offsets are from the start of the file. An archive with bytes prepended (a self-extractor stub) shifts them, and
-    // lands here or on a bad signature below: refused as corrupt, which no simulator build is.
-    if (cdOffset + cdSize > cdEnd) fail('central directory out of range')
+    // The directory must end exactly where the next record starts. Info-ZIP reads a gap there as bytes prepended to the
+    // archive (a self-extractor stub) and shifts every offset by it, so it would read a different directory from this
+    // one. Every writer a build comes from leaves no gap.
+    if (cdOffset + cdSize !== cdEnd) fail('central directory does not end at the end record')
+    if (cdSize > MAX_CENTRAL_DIRECTORY_BYTES) fail('central directory too large')
+    // Checked before the directory is read whole: an end record pointing at the start of a large upload would
+    // otherwise allocate and read all of it first.
+    if (cdSize > 0 && readAt(fd, cdOffset, 4).readUInt32LE(0) !== CENTRAL_SIG) fail('bad central directory header')
     const cd = readAt(fd, cdOffset, cdSize)
 
+    // **Every header, not `count` of them.** Info-ZIP reads headers for as long as their signatures continue and holds
+    // the count to them only modulo 65536 (archives past 65535 entries written without Zip64). A parser that stopped at
+    // a count written low passed a link that `unzip` still created.
     const entries: ZipEntry[] = []
     let p = 0
-    for (let n = 0; n < count; n++) {
+    while (p < cd.length) {
       if (p + CENTRAL_LEN > cd.length || cd.readUInt32LE(p) !== CENTRAL_SIG) fail('bad central directory header')
       const flags = cd.readUInt16LE(p + 8)
       const compressed32 = cd.readUInt32LE(p + 20)
@@ -151,6 +162,7 @@ export function readZipEntries(zipPath: string): ZipEntry[] {
       entries.push({ names, uncompressedSize, mode: external >>> 16 })
       p = next
     }
+    if (entries.length % 0x10000 !== count % 0x10000) fail('entry count does not match the end record')
     return entries
   } finally {
     fs.closeSync(fd)

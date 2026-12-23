@@ -136,6 +136,43 @@ describe('validateZip', () => {
     expect(validateZip(p)).toMatch(/Corrupt or invalid \.app\.zip/)
   })
 
+  // Info-ZIP reads central headers for as long as their signatures continue, and the end record's count only has to
+  // match modulo 65536 (archives past 65535 entries without Zip64). A count written low hid a link from a parser that
+  // stopped at it, while `unzip` still created the link.
+  it('reads every central header, not only as many as the end record counts', () => {
+    const p = zip([...APP, { name: 'Demo.app/link', data: '/etc', unixMode: 0o120777 }])
+    const bytes = fs.readFileSync(p)
+    const end = bytes.length - 22
+    bytes.writeUInt16LE(1, end + 8)
+    bytes.writeUInt16LE(1, end + 10)
+    fs.writeFileSync(p, bytes)
+    expect(validateZip(p)).toMatch(/Corrupt or invalid \.app\.zip|symbolic link/)
+  })
+
+  it('reports bytes prepended before the archive as corrupt, since unzip would read a shifted directory', () => {
+    const p = zip(APP)
+    fs.writeFileSync(p, Buffer.concat([Buffer.alloc(64, 0x20), fs.readFileSync(p)]))
+    expect(validateZip(p)).toMatch(/Corrupt or invalid \.app\.zip/)
+  })
+
+  it('reports bytes between the directory and the end record as corrupt', () => {
+    const p = zip(APP)
+    const bytes = fs.readFileSync(p)
+    const end = bytes.length - 22
+    fs.writeFileSync(p, Buffer.concat([bytes.subarray(0, end), Buffer.alloc(46, 0x20), bytes.subarray(end)]))
+    expect(validateZip(p)).toMatch(/Corrupt or invalid \.app\.zip/)
+  })
+
+  it('refuses an end record that points the directory at the start of the file before reading it', () => {
+    const p = zip(APP)
+    const bytes = fs.readFileSync(p)
+    const end = bytes.length - 22
+    bytes.writeUInt32LE(end, end + 12)
+    bytes.writeUInt32LE(0, end + 16)
+    fs.writeFileSync(p, bytes)
+    expect(validateZip(p)).toMatch(/Corrupt or invalid \.app\.zip/)
+  })
+
   it('reads an archive comment, including one that contains an end-of-central-directory signature', () => {
     expect(validateZip(zip(APP, { comment: 'built by CI' }))).toBeNull()
     expect(validateZip(zip(APP, { comment: 'PK\u0005\u0006 looks like a record' }))).toBeNull()
