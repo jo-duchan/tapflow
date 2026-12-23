@@ -4216,8 +4216,10 @@ export class IOSAgent implements DeviceAgent, NetworkControlCapability, Posturab
       )
     }
 
+    // `lstat`, not `stat`: a top-level `Foo.app` that is a symlink would hand `simctl` a folder outside the extraction.
+    // The relay refuses links in uploads, and this holds for builds stored before it did (GHSA-qf34).
     const entries = fs.readdirSync(outDir)
-    const appDir = entries.find(e => e.endsWith('.app') && fs.statSync(path.join(outDir, e)).isDirectory())
+    const appDir = entries.find(e => e.endsWith('.app') && fs.lstatSync(path.join(outDir, e)).isDirectory())
     if (!appDir) {
       throw new ValidationError('No .app directory found in the archive. Upload a .app.zip or .tar.gz that contains a .app directory.')
     }

@@ -570,6 +570,21 @@ describe('IOSAgent', () => {
       expect((simctl.installApp as ReturnType<typeof vi.fn>).mock.calls[0][1]).toMatch(/\/ZipApp\.app$/)
     })
 
+    it('installBuild does not take a top-level .app that is a symlink out of the extraction', async () => {
+      const simctl = mockSimctl()
+      const agent = new IOSAgent({}, simctl) as unknown as WithInstallBuild
+      const src = fs.mkdtempSync(path.join(os.tmpdir(), 'tapflow-arch-link-'))
+      const outside = path.join(src, 'outside')
+      fs.mkdirSync(outside)
+      fs.writeFileSync(path.join(outside, 'Info.plist'), '<plist><dict/></plist>')
+      fs.symlinkSync(outside, path.join(src, 'Evil.app'))
+      const out = path.join(src, 'Evil.app.zip')
+      // -y stores the link itself rather than the folder it points to.
+      expect(spawnSync('zip', ['-y', out, 'Evil.app'], { cwd: src }).status).toBe(0)
+      await expect(agent.installBuild('dev-1', out)).rejects.toThrow(/No \.app directory found in the archive/)
+      expect(simctl.installApp).not.toHaveBeenCalled()
+    })
+
     it('installBuild rejects a tar.gz with no .app directory', async () => {
       const simctl = mockSimctl()
       const agent = new IOSAgent({}, simctl) as unknown as WithInstallBuild

@@ -9,6 +9,7 @@ import { androidSdkCandidates, findOnPath, hostExecutableName } from '@tapflowio
 import { createLogger } from '@tapflowio/agent-core'
 import { getDb } from '../db.js'
 import { parseBinaryPlist } from '../lib/binaryPlist.js'
+import { readZipEntries } from '../lib/zipEntries.js'
 import { machoHasSimulatorSlice } from '../lib/machoPlatform.js'
 import { assertCanWrite, requireAuth, requireBuildAuth } from '../middleware/auth.js'
 import { json, readJson } from '../router.js'
@@ -668,6 +669,51 @@ export async function validateTarGz(tarPath: string): Promise<string | null> {
   })
 }
 
+const S_IFMT = 0o170000
+const S_IFREG = 0o100000
+const S_IFDIR = 0o040000
+
+/**
+ * The `.app.zip` counterpart of `validateTarGz`: the same refusals, read from the central directory (`zipEntries.ts`
+ * says why not through `unzip`). Error text on failure, null when the archive is fine.
+ *
+ * - **Links and special files.** Only a file type of regular, directory or none (Python's `zipfile` writes a bare
+ *   permission) passes, whatever host the entry names. Refusing every link costs no real build: on 2026-12-23 four
+ *   real `.app.zip` uploads (two React Native, Apple's FoodTruck, Ice Cubes zipped by `ditto`) held 0 symlinks.
+ * - **Size is the declared one.** The relay never inflates a whole zip (its `unzip -p` reads are capped), so this is
+ *   here to refuse an oversized build at upload rather than on the agent Mac, not to stop a bomb aimed at the relay.
+ */
+export function validateZip(zipPath: string): string | null {
+  let entries
+  try {
+    entries = readZipEntries(zipPath)
+  } catch {
+    return 'Corrupt or invalid .app.zip archive.'
+  }
+
+  const cap = maxUnpackedBytes()
+  let total = 0
+  for (const entry of entries) {
+    for (const name of entry.names) {
+      if (name.startsWith('/') || name.startsWith('\\') || /^[A-Za-z]:/.test(name)
+        || name.split(/[\\/]/).some((seg) => seg === '..')) {
+        return 'Archive contains an unsafe path (absolute or ".." escape) and was rejected.'
+      }
+      if (isOptionLike(name)) {
+        return 'Archive contains a top-level entry whose name starts with "-" and was rejected.'
+      }
+    }
+    const type = entry.mode & S_IFMT
+    if (type !== 0 && type !== S_IFREG && type !== S_IFDIR) {
+      return 'Archive contains a symbolic link or special file and was rejected. '
+        + 'Remove it from the .app, or zip with `zip -r` (without -y), which stores the file a link points to.'
+    }
+    total += entry.uncompressedSize
+    if (total > cap) return 'Archive exceeds the maximum unpacked size limit.'
+  }
+  return null
+}
+
 export function handleUploadBuild(
   req: http.IncomingMessage,
   res: http.ServerResponse,
@@ -762,13 +808,11 @@ export function handleUploadBuild(
     let aaptFound = true // only updated in the android branch — ios doesn't use aapt
 
     if (isIos) {
-      // .tar.gz 는 설치 전에 traversal/symlink/bomb/손상을 걸러낸다 (R7).
-      if (kind === 'ios-tar') {
-        const tarError = await validateTarGz(savedPath)
-        if (tarError) {
-          unlinkSafe(savedPath, 'rejected upload')
-          return json(res, 400, { error: tarError })
-        }
+      // Both archive kinds are checked for traversal, links and size before anything reads them (R7, GHSA-qf34).
+      const archiveError = kind === 'ios-tar' ? await validateTarGz(savedPath) : validateZip(savedPath)
+      if (archiveError) {
+        unlinkSafe(savedPath, 'rejected upload')
+        return json(res, 400, { error: archiveError })
       }
 
       const info = extractAppInfo(savedPath)
