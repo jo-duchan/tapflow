@@ -30,7 +30,7 @@ jobs:
         xcode: ['26.6']
     name: Xcode ${{ matrix.xcode }}
     runs-on: ${{ matrix.runner }}
-    timeout-minutes: 45
+    timeout-minutes: 65
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
         with:
@@ -86,8 +86,8 @@ jobs:
           xcrun simctl create tf-flows "iPhone 17" "$runtime"
 
       # The runner has 3 cores. In the first trial a new simulator's first boot and the build of the UI-tree runner
-      # overlapped the first flows, and the agent's event loop stood still for up to 174 s at a time. The agent finds
-      # this build and has only its stamp left to write.
+      # overlapped the first flows, and the agent's event loop stood still for up to 174 s at a time. The agent
+      # builds it again on its first read, since only it writes the stamp, but from these products that takes seconds.
       - name: Build the UI-tree runner
         run: |
           set -euo pipefail
@@ -114,6 +114,7 @@ jobs:
           top -l 1 -o cpu -n 12 -stats command,cpu,mem | tail -13
 
       - name: Replay the flows
+        timeout-minutes: 25
         env:
           # A hosted runner has 7 GB, and the default limit would refuse to open a session on it.
           TAPFLOW_RESOURCE_THRESHOLD_PERCENT: 99

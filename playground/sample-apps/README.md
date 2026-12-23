@@ -80,6 +80,8 @@ node playground/sample-apps/check-flows.mjs --platform ios --device "<device>" -
 kill $(cat /tmp/flows-stack/pids)
 ```
 
+`check-flows.mjs` prints the flows it skips and why, and refuses to start when a file under `flows/` is not in its lists.
+
 ## Reading a result
 
 Groups are scored apart. `basic` is what a tester expects to work; `hard` and `web` are there to fail
