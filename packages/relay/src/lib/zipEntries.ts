@@ -77,23 +77,37 @@ export function readZipEntries(zipPath: string): ZipEntry[] {
     if (eocd < 0) fail('no end-of-central-directory record')
     const eocdPos = tailStart + eocd
 
-    let count = tail.readUInt16LE(eocd + 10)
-    let cdSize = tail.readUInt32LE(eocd + 12)
-    let cdOffset = tail.readUInt32LE(eocd + 16)
+    const count32 = tail.readUInt16LE(eocd + 10)
+    const cdSize32 = tail.readUInt32LE(eocd + 12)
+    const cdOffset32 = tail.readUInt32LE(eocd + 16)
+    let count = count32
+    let cdSize = cdSize32
+    let cdOffset = cdOffset32
     let cdEnd = eocdPos
-    if (count === 0xffff || cdSize === 0xffffffff || cdOffset === 0xffffffff) {
+    if (count32 === 0xffff || cdSize32 === 0xffffffff || cdOffset32 === 0xffffffff) {
       const locatorPos = eocdPos - ZIP64_LOCATOR_LEN
-      if (locatorPos < 0) fail('no Zip64 locator')
-      const locator = readAt(fd, locatorPos, ZIP64_LOCATOR_LEN)
-      if (locator.readUInt32LE(0) !== ZIP64_LOCATOR_SIG) fail('no Zip64 locator')
-      const recordPos = safe(locator.readBigUInt64LE(8))
-      if (recordPos + ZIP64_EOCD_LEN > locatorPos) fail('Zip64 record out of range')
-      const record = readAt(fd, recordPos, ZIP64_EOCD_LEN)
-      if (record.readUInt32LE(0) !== ZIP64_EOCD_SIG) fail('no Zip64 end-of-central-directory record')
-      count = safe(record.readBigUInt64LE(32))
-      cdSize = safe(record.readBigUInt64LE(40))
-      cdOffset = safe(record.readBigUInt64LE(48))
-      cdEnd = recordPos
+      const locator = locatorPos >= 0 ? readAt(fd, locatorPos, ZIP64_LOCATOR_LEN) : null
+      if (locator?.readUInt32LE(0) === ZIP64_LOCATOR_SIG) {
+        const recordPos = safe(locator.readBigUInt64LE(8))
+        if (recordPos + ZIP64_EOCD_LEN > locatorPos) fail('Zip64 record out of range')
+        const record = readAt(fd, recordPos, ZIP64_EOCD_LEN)
+        if (record.readUInt32LE(0) !== ZIP64_EOCD_SIG) fail('no Zip64 end-of-central-directory record')
+        // A Zip64 value replaces only a field holding the marker, as in Info-ZIP, which keeps a 32-bit value that is
+        // not the marker. One that disagrees would have the two read different directories, so it is refused.
+        const pick = (v32: number, marker: number, v64: bigint): number => {
+          const v = safe(v64)
+          if (v32 !== marker && v32 !== v) fail('Zip64 record disagrees with the end record')
+          return v
+        }
+        count = pick(count32, 0xffff, record.readBigUInt64LE(32))
+        cdSize = pick(cdSize32, 0xffffffff, record.readBigUInt64LE(40))
+        cdOffset = pick(cdOffset32, 0xffffffff, record.readBigUInt64LE(48))
+        cdEnd = recordPos
+      } else if (cdSize32 === 0xffffffff || cdOffset32 === 0xffffffff) {
+        fail('no Zip64 locator')
+      }
+      // Otherwise only the count is the marker and nothing follows it: exactly 65535 entries, which Python's
+      // `zipfile` writes without Zip64. The count is held to the headers modulo 65536 below, which covers it.
     }
     // The directory must end exactly where the next record starts. Info-ZIP reads a gap there as bytes prepended to the
     // archive (a self-extractor stub) and shifts every offset by it, so it would read a different directory from this

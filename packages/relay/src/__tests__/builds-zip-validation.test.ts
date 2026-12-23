@@ -201,6 +201,34 @@ describe('validateZip', () => {
     expect(validateZip(zip([...APP, { name: 'Demo.app/big', data: 'x', declaredSize: 500 }], { zip64: 'full' })))
       .toMatch(/maximum unpacked size/)
   })
+
+  // Info-ZIP takes a Zip64 value only for a field whose 32-bit value is the overflow marker, and keeps the 32-bit
+  // value otherwise. Python writes the marker only in the count, with real size and offset beside it.
+  it('takes a Zip64 value only where the end record holds the marker, and refuses one that disagrees', () => {
+    const p = zip([...APP, { name: 'Demo.app/link', data: '/etc', unixMode: 0o120777 }], { zip64: 'full' })
+    const bytes = fs.readFileSync(p)
+    const end = bytes.length - 22
+    const record = bytes.readUInt32LE(bytes.length - 22 - 20 + 8)
+    const cdSize = Number(bytes.readBigUInt64LE(record + 40))
+    const cdOffset = Number(bytes.readBigUInt64LE(record + 48))
+
+    bytes.writeUInt32LE(cdSize, end + 12)
+    bytes.writeUInt32LE(cdOffset, end + 16)
+    fs.writeFileSync(p, bytes)
+    expect(validateZip(p)).toMatch(/symbolic link/)
+
+    bytes.writeUInt32LE(cdOffset + 46, end + 16)
+    fs.writeFileSync(p, bytes)
+    expect(validateZip(p)).toMatch(/Corrupt or invalid \.app\.zip/)
+  })
+
+  it('reads an archive of exactly 65535 entries, whose count is the marker with no Zip64 record (Python)', () => {
+    const many: ZipFixtureEntry[] = [...APP]
+    while (many.length < 0xffff) many.push({ name: `Demo.app/f${many.length}` })
+    const p = zip(many)
+    expect(readZipEntries(p)).toHaveLength(0xffff)
+    expect(validateZip(p)).toBeNull()
+  })
 })
 
 // ── the upload route ─────────────────────────────────────────────────────────
