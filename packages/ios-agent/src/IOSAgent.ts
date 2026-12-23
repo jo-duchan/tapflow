@@ -49,8 +49,11 @@ class InputRejectedError extends PlatformError {}
  * type 15 s: the read (1.5 s), the focus wait (1 s, one more read) and this must fit. Given up on, the request is taken
  * back, and nothing else is tried in the same type: a ⌘V after it would overrun them.
  */
-/** Tree requests an app may let pass in silence, in a row, before its trees come from the runner (`treeSilences`). */
-const TREE_SILENCES_TO_RUNNER = 2
+/** How long an app that let a tree request pass in silence is waited for before it is taken as one that never answers. */
+const TREE_ANSWER_EXPIRY_MS = 30_000
+/** Times in a row an app may answer the wait and then let the next read pass in silence, before it is taken as one whose
+ *  screen always takes longer than a read waits. */
+const TREE_COMEBACKS = 3
 const INSERT_ANSWER_MS = 8_000
 /** The most a launch waits for app accessibility to be put back (`accessibilityBeforeLaunch`): a write can take seconds,
  *  and an app launched without it is read by the tree runner, not refused. */
@@ -565,14 +568,18 @@ export class IOSAgent implements DeviceAgent, NetworkControlCapability, Posturab
   /** Devices this agent armed and prepared at this boot: an app it launches there after carries its observer. */
   private readonly insertArmed = new Set<string>()
   /**
-   * Tree requests (#1505) an app let pass in silence, in a row, per device: at `TREE_SILENCES_TO_RUNNER` its trees come
-   * from the runner until that app is launched or installed again, or the device boots again. A silent observer costs a
-   * read its whole deadline, so one that does not answer (an app under Rosetta, which never loads it) is not asked on
-   * every read. One silence is not enough: an app's first snapshot took 1.9 s on a loaded iOS 27.0 (Mac mini), past the
-   * deadline, and answered in tens of milliseconds after.
+   * The app per device that let a tree request (#1505) pass in silence: its trees come from the runner until it answers
+   * one (`AppObserver.awaitAnswer`, in the background), or it is launched or installed again, or the device boots again.
+   * A silent observer costs a read its whole deadline, so no read asks it meanwhile. An app that is only busy comes back
+   * by itself; one that never answers (an app under Rosetta, which never loads the observer) stays here, given up on
+   * after `TREE_ANSWER_EXPIRY_MS`, and costs one deadline a launch. Two silences used to end it for good, and on iOS
+   * 27.0 a launch alone made both: 56 of 60 flow runs read every tree from the runner (Mac mini, measured).
    */
-  private readonly treeSilences = new Map<string, { bundle: string; count: number }>()
-  /** Moved by every reset of `treeSilences` (launch, install, boot, shutdown): a silence from a request asked before one
+  private readonly treeSilent = new Map<string, { bundle: string; wait: AbortController }>()
+  /** Waits the app answered since it last answered a read: an answer in the background says the app is alive, not that it
+   *  is fast enough for a read. */
+  private readonly treeComebacks = new Map<string, { bundle: string; count: number }>()
+  /** Moved by every reset of `treeSilent` (launch, install, boot, shutdown): a silence from a request asked before one
    *  is not counted after it. */
   private readonly treeSilenceResets = new Map<string, number>()
   /** Devices whose tree may come from inside the app: armed and prepared at this boot, on an iOS version the mapping was
@@ -2804,7 +2811,9 @@ export class IOSAgent implements DeviceAgent, NetworkControlCapability, Posturab
   }
 
   private resetTreeSilences(deviceId: string): void {
-    this.treeSilences.delete(deviceId)
+    this.treeSilent.get(deviceId)?.wait.abort()
+    this.treeSilent.delete(deviceId)
+    this.treeComebacks.delete(deviceId)
     this.treeSilenceResets.set(deviceId, (this.treeSilenceResets.get(deviceId) ?? 0) + 1)
   }
 
@@ -4072,9 +4081,8 @@ export class IOSAgent implements DeviceAgent, NetworkControlCapability, Posturab
   private async reachTargets(state: DeviceState, targets: ReachTarget[]): Promise<ReachResult[]> {
     const deviceId = state.deviceId
     const bundleId = this.lastBundleIds.get(deviceId) ?? ''
-    const silences = this.treeSilences.get(deviceId)
     const inApp = bundleId !== '' && targets.length > 0 && this.treeInApp.has(deviceId) && this.reachInApp.has(deviceId)
-      && !this.multiPanelDevices.has(deviceId) && !(silences?.bundle === bundleId && silences.count >= TREE_SILENCES_TO_RUNNER)
+      && !this.multiPanelDevices.has(deviceId) && this.treeSilent.get(deviceId)?.bundle !== bundleId
     if (!inApp) return this.uiTreeReader.reach(deviceId, bundleId, targets)
     const stale = staleFor(state)
     const read = await this.appObserver.reach(deviceId, bundleId, targets).catch(() => ({ kind: 'unanswered' as const }))
@@ -4091,6 +4099,34 @@ export class IOSAgent implements DeviceAgent, NetworkControlCapability, Posturab
     return out as ReachResult[]
   }
 
+  /** Ask the app no more until it answers: see `treeSilent`. */
+  private awaitTreeAnswer(deviceId: string, bundleId: string): void {
+    const now = this.treeSilent.get(deviceId)
+    if (now?.bundle === bundleId) return   // another read's silence got here first
+    now?.wait.abort()
+    const entry = { bundle: bundleId, wait: new AbortController() }
+    this.treeSilent.set(deviceId, entry)
+    const back = this.treeComebacks.get(deviceId)
+    if (back?.bundle === bundleId && back.count >= TREE_COMEBACKS) {
+      logger.info(`${bundleId} answers tree requests too late to be read inside it: its trees come from the tree runner until it is launched again`)
+      return
+    }
+    void this.appObserver.awaitAnswer(deviceId, bundleId, entry.wait.signal, TREE_ANSWER_EXPIRY_MS)
+      .then(async (end) => {
+        // Behind the home screen it could not answer, which says nothing of whether it can.
+        const again = end === 'answered' || (end === 'expired' && await this.appObserver.isAway(deviceId, bundleId).catch(() => false))
+        if (this.treeSilent.get(deviceId) !== entry) return
+        if (end === 'answered') {
+          // Counted from the map as it is now: a read asked before the silence may have been answered since.
+          const at = this.treeComebacks.get(deviceId)
+          this.treeComebacks.set(deviceId, { bundle: bundleId, count: (at?.bundle === bundleId ? at.count : 0) + 1 })
+        }
+        if (again) this.treeSilent.delete(deviceId)
+        else logger.info(`${bundleId} did not answer a tree request in ${TREE_ANSWER_EXPIRY_MS / 1000} s: its trees come from the tree runner until it is launched again`)
+      })
+      .catch((e: unknown) => logger.error('waiting for the app\'s tree failed:', e))
+  }
+
   /**
    * The tree from inside the app (#1505), or undefined when this read is the runner's. The app observer answers
    * XCUITest's own snapshot in 4–100 ms where the runner takes 0.2–0.7 s and, attached, slows the app; `observerTree.ts`
@@ -4100,28 +4136,19 @@ export class IOSAgent implements DeviceAgent, NetworkControlCapability, Posturab
    *   in another process (a web view's page), or more nodes than a screen holds;
    * - **a turned interface**: where an accessibility frame lands in a landscape app is not measured against the runner;
    * - **an iOS version the mapping was not checked on** (`treeInAppSupported`);
-   * - **an observer not armed at this boot**, or one that did not answer twice in a row: silence costs the read its
-   *   deadline, so the app is not asked again until it is launched or installed again (`treeSilences`);
+   * - **an observer not armed at this boot**, or one that let a request pass in silence, until it answers (`treeSilent`);
    * - **away**: the app is not in front, and the runner's read is what says "not readable yet".
    */
   private async readTreeInApp(deviceId: string, bundleId: string): Promise<{ elements: UIElement[]; interfaceTurn: 0; aspect: number } | undefined> {
-    const silences = this.treeSilences.get(deviceId)
-    const count = silences?.bundle === bundleId ? silences.count : 0
-    if (!this.treeInApp.has(deviceId) || count >= TREE_SILENCES_TO_RUNNER) return undefined
+    if (!this.treeInApp.has(deviceId) || this.treeSilent.get(deviceId)?.bundle === bundleId) return undefined
     const resets = this.treeSilenceResets.get(deviceId) ?? 0
     const read = await this.appObserver.tree(deviceId, bundleId).catch(() => ({ kind: 'unanswered' as const }))
     if (read.kind === 'silent') {
       if ((this.treeSilenceResets.get(deviceId) ?? 0) !== resets) return undefined   // asked before a relaunch
-      // Counted from the map as it is now: a launch may have cleared it, or another read added to it, while this waited.
-      const now = this.treeSilences.get(deviceId)
-      const next = (now?.bundle === bundleId ? now.count : 0) + 1
-      this.treeSilences.set(deviceId, { bundle: bundleId, count: next })
-      if (next >= TREE_SILENCES_TO_RUNNER) {
-        logger.info(`${bundleId} did not answer ${TREE_SILENCES_TO_RUNNER} tree requests in a row: its trees come from the tree runner until it is launched again`)
-      }
+      this.awaitTreeAnswer(deviceId, bundleId)
       return undefined
     }
-    if (read.kind !== 'unanswered') this.treeSilences.delete(deviceId)
+    if (read.kind !== 'unanswered') this.treeComebacks.delete(deviceId)
     if (read.kind !== 'answer') return undefined
     // The process answering now says whether it answers reach: one injected before it did not, and stays silent to it.
     if (read.reach) this.reachInApp.add(deviceId)
