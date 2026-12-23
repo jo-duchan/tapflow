@@ -4,11 +4,13 @@ name: iOS flows
 # Xcode version is what most often breaks them. Xcode 27.1 is not here: on its hosted image the simulator had not
 # finished booting and settling after 44 minutes.
 #
-# TRIAL: runs on pushes to its own branch only, five times at once on separate VMs, to learn how steady it is.
-# `workflow_dispatch` works only once the file is on main. The schedule replaces this trigger if the trial holds.
+# This checks regressions, not the setup users run: relay, agent, simulator and CLI all share one 3-core VM here, while
+# a team's CI job only sends the run to a Mac that stays on. `check-flows.mjs` prints each flow's exit code: 1 where 0
+# was expected is a product failure, 2 is the environment.
 on:
-  push:
-    branches: [test/nightly-flows]
+  schedule:
+    - cron: '30 19 * * *' # 04:30 in Korea
+  workflow_dispatch:
 
 concurrency:
   group: flows-ios-${{ github.ref }}
@@ -19,13 +21,14 @@ permissions:
 
 jobs:
   flows:
+    # A schedule also fires in forks that enabled Actions.
+    if: github.event_name == 'workflow_dispatch' || github.repository == 'jo-duchan/tapflow'
     strategy:
       fail-fast: false
       matrix:
         runner: [macos-26]
         xcode: ['26.6']
-        try: [1, 2, 3, 4, 5]
-    name: Xcode ${{ matrix.xcode }} (${{ matrix.try }})
+    name: Xcode ${{ matrix.xcode }}
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 45
     steps:
@@ -133,6 +136,6 @@ jobs:
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         if: always()
         with:
-          name: flows-xcode-${{ matrix.xcode }}-${{ matrix.try }}
+          name: flows-xcode-${{ matrix.xcode }}
           path: ${{ runner.temp }}/out
           retention-days: 14
