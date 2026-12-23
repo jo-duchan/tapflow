@@ -51,6 +51,9 @@ class InputRejectedError extends PlatformError {}
  */
 /** How long an app that let a tree request pass in silence is waited for before it is taken as one that never answers. */
 const TREE_ANSWER_EXPIRY_MS = 30_000
+/** Times in a row an app may answer the wait and then let the next read pass in silence, before it is taken as one whose
+ *  screen always takes longer than a read waits. */
+const TREE_COMEBACKS = 3
 const INSERT_ANSWER_MS = 8_000
 /** The most a launch waits for app accessibility to be put back (`accessibilityBeforeLaunch`): a write can take seconds,
  *  and an app launched without it is read by the tree runner, not refused. */
@@ -573,6 +576,9 @@ export class IOSAgent implements DeviceAgent, NetworkControlCapability, Posturab
    * 27.0 a launch alone made both: 56 of 60 flow runs read every tree from the runner (Mac mini, measured).
    */
   private readonly treeSilent = new Map<string, { bundle: string; wait: AbortController }>()
+  /** Waits the app answered since it last answered a read: an answer in the background says the app is alive, not that it
+   *  is fast enough for a read. */
+  private readonly treeComebacks = new Map<string, { bundle: string; count: number }>()
   /** Moved by every reset of `treeSilent` (launch, install, boot, shutdown): a silence from a request asked before one
    *  is not counted after it. */
   private readonly treeSilenceResets = new Map<string, number>()
@@ -2808,6 +2814,7 @@ export class IOSAgent implements DeviceAgent, NetworkControlCapability, Posturab
   private resetTreeSilences(deviceId: string): void {
     this.treeSilent.get(deviceId)?.wait.abort()
     this.treeSilent.delete(deviceId)
+    this.treeComebacks.delete(deviceId)
     this.treeSilenceResets.set(deviceId, (this.treeSilenceResets.get(deviceId) ?? 0) + 1)
   }
 
@@ -4095,16 +4102,24 @@ export class IOSAgent implements DeviceAgent, NetworkControlCapability, Posturab
 
   /** Ask the app no more until it answers: see `treeSilent`. */
   private awaitTreeAnswer(deviceId: string, bundleId: string): void {
+    if (this._stopping) return   // a read still in flight at a disconnect
     const now = this.treeSilent.get(deviceId)
     if (now?.bundle === bundleId) return   // another read's silence got here first
     now?.wait.abort()
     const entry = { bundle: bundleId, wait: new AbortController() }
     this.treeSilent.set(deviceId, entry)
+    const back = this.treeComebacks.get(deviceId)
+    const comebacks = back?.bundle === bundleId ? back.count : 0
+    if (comebacks >= TREE_COMEBACKS) {
+      logger.info(`${bundleId} answers tree requests too late to be read inside it: its trees come from the tree runner until it is launched again`)
+      return
+    }
     void this.appObserver.awaitAnswer(deviceId, bundleId, entry.wait.signal, TREE_ANSWER_EXPIRY_MS)
       .then(async (end) => {
         // Behind the home screen it could not answer, which says nothing of whether it can.
         const again = end === 'answered' || (end === 'expired' && await this.appObserver.isAway(deviceId, bundleId).catch(() => false))
         if (this.treeSilent.get(deviceId) !== entry) return
+        if (end === 'answered') this.treeComebacks.set(deviceId, { bundle: bundleId, count: comebacks + 1 })
         if (again) this.treeSilent.delete(deviceId)
         else logger.info(`${bundleId} did not answer a tree request in ${TREE_ANSWER_EXPIRY_MS / 1000} s: its trees come from the tree runner until it is launched again`)
       })
@@ -4132,6 +4147,7 @@ export class IOSAgent implements DeviceAgent, NetworkControlCapability, Posturab
       this.awaitTreeAnswer(deviceId, bundleId)
       return undefined
     }
+    if (read.kind !== 'unanswered') this.treeComebacks.delete(deviceId)
     if (read.kind !== 'answer') return undefined
     // The process answering now says whether it answers reach: one injected before it did not, and stays silent to it.
     if (read.reach) this.reachInApp.add(deviceId)

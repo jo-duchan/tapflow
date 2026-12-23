@@ -707,7 +707,9 @@ rejected ones included — is [contributing/ios-ui-tree-sources.md](../../contri
   it in the background (`AppObserver.awaitAnswer`, up to `TREE_ANSWER_EXPIRY_MS`): a busy app answers it once its main
   thread is free, and that answer is what brings its reads back, not a guessed delay. A launch, an install or a boot ends
   the wait. An app that never answers in that time stays the runner's until then: one under Rosetta (an x86_64-only build,
-  such as TheApp 1.10) never loads the arm64 observer. One behind the home screen at the end is asked again. Two silences used
+  such as TheApp 1.10) never loads the arm64 observer. One behind the home screen at the end is asked again.
+  One that answers the wait but then lets the next read pass, `TREE_COMEBACKS` times with no read answered between, has a
+  screen slower than a read waits, and stays the runner's too. Two silences used
   to give an app up until its next launch, and on iOS 27.0 a launch alone made both: with app accessibility on, the first
   tree takes 1.6-2.2 s there against 0.5-1.0 s on 26.5 (idle Mac mini M2), and later ones 12-76 ms. A
   request never asked (one that waited in line past the relay's 4 s, or a directory missing), or answered with another

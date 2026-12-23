@@ -746,6 +746,24 @@ describe('waiting for a silent app to answer', () => {
     expect(readdirSync(dir)).toEqual([])
   })
 
+  it('writes its request again each second, for a process that starts while it waits', async () => {
+    const inodes: number[] = []
+    await waiting((_turn, d) => { inodes.push(statSync(join(d, 'request')).ino) }, 2_500)
+    expect(inodes.filter((ino, i) => i > 0 && ino !== inodes[i - 1])).toHaveLength(2)
+  })
+
+  it('does not ask again when the app answered while the request waited in line', async () => {
+    let after: string | undefined = 'not looked'
+    const { end } = await waiting(async (turn, d, observer) => {
+      if (turn !== 1) { after = request(d); return }
+      void observer.read(UDID, 'com.app')
+      await vi.waitFor(() => expect(request(d)).toBe('102\ncom.app'), { interval: 1 })
+      setTimeout(() => answer(d, '101'), 10)   // inside the read's 60 ms, so before the queued write
+    })
+    expect(end).toBe('answered')
+    expect(after).toBeUndefined()
+  })
+
   it('does not write over a read in flight, and asks again behind it', async () => {
     let read: Promise<ObserverRead> | undefined
     const during: Array<string | undefined> = []

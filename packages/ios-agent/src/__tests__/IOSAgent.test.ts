@@ -977,6 +977,44 @@ describe('IOSAgent', () => {
       close()
     })
 
+    it('stops coming back to an app that answers the wait but never a read', async () => {
+      const wait = waits()
+      const tree = vi.spyOn(AppObserver.prototype, 'tree').mockResolvedValue({ kind: 'silent' })
+      const { internals, read, close } = await setup()
+      const comeBack = async (i: number) => {
+        await read()
+        wait[i]!.end('answered')
+        await vi.waitFor(() => expect(internals.treeSilent.has('dev-1')).toBe(false))
+      }
+      await comeBack(0)
+      await comeBack(1)
+      // A read it answers starts the count again.
+      tree.mockResolvedValueOnce({ kind: 'declined', why: 'inactive', pid: 9 })
+      await read()
+      await comeBack(2)
+      await comeBack(3)
+      await comeBack(4)
+      await read()   // silent a fourth time: no wait is started
+      await read()
+      expect(wait).toHaveLength(5)
+      expect(tree).toHaveBeenCalledTimes(7)
+      close()
+    })
+
+    it('starts no wait for a read still in flight when the agent disconnects', async () => {
+      const wait = waits()
+      let silent = (_: { kind: 'silent' }) => {}
+      const tree = vi.spyOn(AppObserver.prototype, 'tree').mockImplementation(() => new Promise((r) => { silent = r }))
+      const { agent, internals, close } = await setup()
+      internals.handleRelayMessage({ type: 'ui:tree:request', sessionId: agent.sessionId!, requestId: 'rq-late' })
+      await vi.waitFor(() => expect(tree).toHaveBeenCalled())
+      close()
+      silent({ kind: 'silent' })
+      await new Promise((r) => setImmediate(r))
+      expect(wait).toEqual([])
+      expect(internals.treeSilent.has('dev-1')).toBe(false)
+    })
+
     it('ends the wait at a launch, and when the agent disconnects', async () => {
       const wait = waits()
       vi.spyOn(AppObserver.prototype, 'tree').mockResolvedValue({ kind: 'silent' })

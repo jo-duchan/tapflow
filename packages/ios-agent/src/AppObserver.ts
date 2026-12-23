@@ -90,6 +90,9 @@ const STALE_QUEUE_MS = 4_000
 const PROCESS_CHECK_MS = 50
 /** Nothing waits on `awaitAnswer`, so it looks less often than a read does. */
 const AWAIT_POLL_MS = 50
+/** `awaitAnswer`'s request is written again this often: a process that starts meanwhile answers one only while it is
+ *  under 2 s old (app-observer.m, `tfo_install`). A process that has answered it already drops the repeat. */
+const AWAIT_REWRITE_MS = 1_000
 
 /** An insert request or claim this old was given up on by an agent that went away: it holds the text, so it goes. */
 const STRAY_INSERT_MS = 30_000
@@ -260,15 +263,18 @@ export class AppObserver {
     const request = `tree:${nonce}\n${bundleId}`
     const answer = join(dir, `${nonce}.json`)
     const until = this.now() + expiryMs
+    let wroteAt = -Infinity
     try {
       while (!signal.aborted) {
         const text = await readFile(answer, 'utf8').catch(() => undefined)
         const body = text === undefined ? undefined : parse(text)
         if (body && body['nonce'] === nonce && body['bundle'] === bundleId) return 'answered'
         if (this.now() >= until) return 'expired'
-        if ((await readFile(join(dir, 'request'), 'utf8').catch(() => undefined)) !== request) {
+        if (this.now() - wroteAt >= AWAIT_REWRITE_MS || (await readFile(join(dir, 'request'), 'utf8').catch(() => undefined)) !== request) {
           await this.inLine(udid, async () => {
-            if (signal.aborted) return
+            // Answered while this waited in line: written again now, it would cost the app a second snapshot.
+            if (signal.aborted || await lstat(answer).catch(() => undefined)) return
+            wroteAt = this.now()
             await writeFile(join(dir, 'request.tmp'), request, { mode: 0o600 })
             await rename(join(dir, 'request.tmp'), join(dir, 'request'))
           }).catch(() => undefined)   // no directory: nothing can answer, and it expires
