@@ -20,6 +20,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **The section `tapflow init` writes into `AGENTS.md` says the docs follow the latest release.** It told coding agents that the docs follow the latest source. Run `tapflow init` again to refresh it; your configuration is kept.
 - **When macOS keeps `tapflow` off the local network, the error says where to allow it.** From a program that macOS has not let onto the local network, such as an AI agent that runs the MCP server, a relay on another computer failed with only `connect EHOSTUNREACH` and the addresses. When they cannot connect to the relay, the CLI and the MCP server now add System Settings > Privacy & Security > Local Network to that error.
 - **On iOS 27, the UI tree is read fast again shortly after an app launches.** An app that was slow to answer twice right after its launch had every later read done by the slower XCUITest runner until it was launched again, and on iOS 27 that was most launches. The app is now left one request in the background, and its reads go back inside the app as soon as it answers.
+- **On iOS, the first screen after `launchApp` is read sooner.** An app that needed more than 1.5 s to come up had its first UI tree read by the slower XCUITest runner, which had to wait for the same app. The agent now waits for the app itself, for up to 3.6 s: on Ice Cubes the first tree comes about 2.4 s after the launch instead of 3.7 s, and 2.7 s instead of 4.3 s when it opens with a permission prompt (MacBook, iOS 26.5).
 
 ### Security
 

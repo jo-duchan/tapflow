@@ -698,6 +698,108 @@ describe('inserting through the app', () => {
   })
 })
 
+// The first tree after a launch: the app is still coming up, and the runner could not read it sooner.
+describe('the first tree of a launched process', () => {
+  async function first(opts: { answerAt?: number; started?: string; pid?: number; pids?: (number | null)[]; away?: number }) {
+    root = mkdtempSync(join(tmpdir(), 'observer-'))
+    const pids = [...(opts.pids ?? [])]
+    const observer = new AppObserver({ appRunning: async () => true, appPid: async () => (pids.length ? pids.shift()! : 7) },
+      { root, deadlineMs: 60, launchDeadlineMs: 400, launchRecheckMs: 60, pollMs: 2, processCheckMs: 10 })
+    await observer.prepare(UDID)
+    const dir = observer.dir(UDID)
+    if (opts.started) writeFileSync(join(dir, 'started.7'), opts.started)
+    if (opts.away) setTimeout(() => writeFileSync(join(dir, 'background'), 'com.app'), opts.away)
+    let late: ReturnType<typeof setTimeout> | undefined
+    const from = Date.now()
+    const stop = opts.answerAt === undefined ? () => {} : app(dir, (nonce) => {
+      const n = nonce.replace('tree:', '')
+      late = setTimeout(() => writeFileSync(join(dir, `${n}.json`), JSON.stringify({ nonce: n, bundle: 'com.app', pid: 7, tree: { nodes: [], orientation: 1 } })), opts.answerAt)
+      return undefined
+    })
+    const read = await observer.tree(UDID, 'com.app', opts.pid)
+    stop()
+    clearTimeout(late)
+    return { kind: read.kind, ms: Date.now() - from }
+  }
+
+  it('is awaited past the usual deadline when the process loaded its observer', async () => {
+    expect((await first({ pid: 7, started: 'com.app', answerAt: 150 })).kind).toBe('answer')
+  })
+
+  it.each([
+    ['a process that never loaded it', { pid: 7 }],
+    ['another app\'s record under that pid', { pid: 7, started: 'com.other' }],
+    ['another process than the launched one', { pid: 8, started: 'com.app' }],
+    ['a read that is not the first', { started: 'com.app' }],
+  ])('has the usual deadline for %s', async (_, opts) => {
+    const { kind, ms } = await first({ ...opts, answerAt: 250 })
+    expect(kind).toBe('silent')
+    expect(ms).toBeLessThan(230)
+  })
+
+  it('expires when the app never answers', async () => {
+    const { kind, ms } = await first({ pid: 7, started: 'com.app' })
+    expect(kind).toBe('silent')
+    expect(ms).toBeGreaterThanOrEqual(390)
+  })
+
+  it.each([
+    ['crashed as it came up', { pids: [null] }],
+    ['crashed later in the wait', { pids: [7, null] }],
+    ['went behind the home screen', { away: 30 }],
+    ['went behind it later in the wait', { away: 100 }],
+  ])('ends when the app %s', async (_, opts) => {
+    const { kind, ms } = await first({ pid: 7, started: 'com.app', ...opts })
+    expect(kind).toBe('away')
+    expect(ms).toBeLessThan(300)
+  })
+
+  // Its `started` file outlives it, and the app reopened from its icon is another process.
+  it('ends as silent when another process of the app runs', async () => {
+    const { kind, ms } = await first({ pid: 7, started: 'com.app', pids: [8] })
+    expect(kind).toBe('silent')
+    expect(ms).toBeLessThan(300)
+  })
+
+  it('asks for the process one at a time, however slow the answer', async () => {
+    root = mkdtempSync(join(tmpdir(), 'observer-'))
+    let asking = 0
+    let most = 0
+    let asked = 0
+    const appPid = async () => {
+      asked++
+      most = Math.max(most, ++asking)
+      await new Promise((r) => setTimeout(r, 60))
+      asking--
+      return 7
+    }
+    const observer = new AppObserver({ appRunning: async () => true, appPid },
+      { root, deadlineMs: 20, launchDeadlineMs: 300, launchRecheckMs: 20, pollMs: 2, processCheckMs: 10 })
+    await observer.prepare(UDID)
+    writeFileSync(join(observer.dir(UDID), 'started.7'), 'com.app')
+    await observer.tree(UDID, 'com.app', 7)
+    expect(most).toBe(1)
+    expect(asked).toBeGreaterThan(1)
+  })
+
+  // Two reads in line together: the second waits behind the first, and is not the first when its turn comes.
+  it('is one read a process: the next has the usual deadline, a new process its own', async () => {
+    root = mkdtempSync(join(tmpdir(), 'observer-'))
+    const order = [7, 7, 8, 7]
+    const ends: number[] = []
+    const observer = new AppObserver({ appRunning: async () => true, appPid: async () => order[ends.length]! }, { root, deadlineMs: 40, launchDeadlineMs: 200, pollMs: 2, processCheckMs: 10 })
+    await observer.prepare(UDID)
+    for (const pid of [7, 8]) writeFileSync(join(observer.dir(UDID), `started.${pid}`), 'com.app')
+    const from = Date.now()
+    await Promise.all(order.map((pid) => observer.tree(UDID, 'com.app', pid).then(() => ends.push(Date.now() - from))))
+    const took = ends.map((e, i) => e - (ends[i - 1] ?? 0))
+    expect(took[0]).toBeGreaterThanOrEqual(195)
+    expect(took[1]).toBeLessThan(150)
+    expect(took[2]).toBeGreaterThanOrEqual(195)
+    expect(took[3]).toBeLessThan(150)
+  })
+})
+
 // An app that let a tree request pass in silence (#1505): waited for in the background, while its reads go to the runner.
 describe('waiting for a silent app to answer', () => {
   const request = (dir: string) => { try { return readFileSync(join(dir, 'request'), 'utf8') } catch { return undefined } }
