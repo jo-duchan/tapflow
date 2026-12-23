@@ -1,9 +1,10 @@
 name: iOS flows
 
-# Replay the sample apps' flows on a real simulator, on every Xcode the docs say tapflow is tested with. Capture and
-# input go through Xcode's private frameworks, so the Xcode version is what most often breaks them.
+# Replay the sample apps' flows on a real simulator. Capture and input go through Xcode's private frameworks, so the
+# Xcode version is what most often breaks them. Xcode 27.1 is not here: on its hosted image the simulator had not
+# finished booting and settling after 44 minutes.
 #
-# TRIAL: runs on pushes to its own branch only, to learn whether a hosted runner's VM can capture and take touches.
+# TRIAL: runs on pushes to its own branch only, five times at once on separate VMs, to learn how steady it is.
 # `workflow_dispatch` works only once the file is on main. The schedule replaces this trigger if the trial holds.
 on:
   push:
@@ -21,10 +22,10 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - { runner: macos-26, xcode: '26.6' }
-          - { runner: xcode-27, xcode: '27.1' }
-    name: Xcode ${{ matrix.xcode }}
+        runner: [macos-26]
+        xcode: ['26.6']
+        try: [1, 2, 3, 4, 5]
+    name: Xcode ${{ matrix.xcode }} (${{ matrix.try }})
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 45
     steps:
@@ -93,6 +94,8 @@ jobs:
             -destination "platform=iOS Simulator,id=$udid" -derivedDataPath build -quiet
 
       - name: Boot the simulator and let its first boot settle
+        # Below the job's limit: a job that hits its own limit left no log to read.
+        timeout-minutes: 25
         run: |
           set -euo pipefail
           xcrun simctl bootstatus tf-flows -b | tail -1
@@ -130,6 +133,6 @@ jobs:
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         if: always()
         with:
-          name: flows-xcode-${{ matrix.xcode }}
+          name: flows-xcode-${{ matrix.xcode }}-${{ matrix.try }}
           path: ${{ runner.temp }}/out
           retention-days: 14
