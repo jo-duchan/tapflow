@@ -12,7 +12,10 @@ proven without looking at the screen.
 | `expected/` | What each app's screens should expose, per screen and group |
 | `build.sh` | Builds the iOS targets and the Android app into `playground/test-builds/` (gitignored); `ios` or `android` builds one |
 | `measure.ts` | Uploads a build, drives it through the relay, prints recall and round trip per group |
-| `flows/` | Flows that drive the Gestures tab: `gestures.yaml` (long press, pinch, the home button) on every app, `android-back.yaml` on Android |
+| `flows/` | Flows for every app: `gestures.yaml` (long press, pinch, the home button), `orientation.yaml` and `form.yaml` (typing), plus `android-back.yaml` on Android and `posture.yaml` on a foldable |
+| `flows/must-fail/` | Flows that have to exit `1`. One that passes is a false pass |
+| `check-flows.mjs` | Replays the flows through a running relay and compares each exit code with the one it has to give |
+| `ci-stack.sh` | Starts a relay and one agent in a directory of their own, for `check-flows.mjs` in CI |
 
 Only source is committed. Nothing built here is, for the same reasons as `packages/ios-agent/netprobe`. The one
 binary is `android/gradle/wrapper/gradle-wrapper.jar`, which every Gradle project commits so it builds without a
@@ -65,6 +68,16 @@ button on this tab sets `app.back` instead of closing the app.
 
 ```sh
 tapflow flow run playground/sample-apps/flows/gestures.yaml --build <id>
+```
+
+## Check every flow
+
+After `pnpm build` and `build.sh`, with a simulator or emulator nobody is using (the run resets it):
+
+```sh
+export TAPFLOW_TOKEN=$(playground/sample-apps/ci-stack.sh /tmp/flows-stack ios "<device>" 4100)
+node playground/sample-apps/check-flows.mjs --platform ios --device "<device>" --relay ws://localhost:4100
+kill $(cat /tmp/flows-stack/pids)
 ```
 
 ## Reading a result
