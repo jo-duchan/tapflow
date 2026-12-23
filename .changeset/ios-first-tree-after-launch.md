@@ -1,0 +1,5 @@
+---
+"@tapflowio/ios-agent": patch
+---
+
+On iOS, the first UI tree after a launch waits for the app to answer from inside, for up to 4 s, instead of going to the slower XCUITest runner after 1.5 s. The runner reads the same app and could not answer sooner. On Ice Cubes the first tree comes 2.4 s after the launch instead of 3.7 s (MacBook, iOS 26.5).

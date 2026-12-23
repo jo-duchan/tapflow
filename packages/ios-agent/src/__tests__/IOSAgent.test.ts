@@ -896,12 +896,12 @@ describe('IOSAgent', () => {
     const OK = { y: 9, f: [0, 0, 400, 80], l: 'OK' }
     const RUNNER = { elements: [{ role: 'text', label: 'from runner', frame: { x: 0, y: 0, width: 1, height: 0.1 }, enabled: true }], interfaceTurn: 0 as const, aspect: 2 }
 
-    async function setup(opts: { armed?: boolean; multiPanel?: boolean } = {}) {
+    async function setup(opts: { armed?: boolean; multiPanel?: boolean } = {}, simctl = mockSimctl(true)) {
       vi.spyOn(XCUITreeReader.prototype, 'warm').mockImplementation(() => {})
       const runner = vi.spyOn(XCUITreeReader.prototype, 'readWithTurn').mockResolvedValue(RUNNER as never)
       const browser = new WebSocket(`ws://127.0.0.1:${port}`)
       await waitForOpen(browser)
-      const agent = new IOSAgent({ intervalMs: 50 }, mockSimctl(true))
+      const agent = new IOSAgent({ intervalMs: 50 }, simctl)
       await agent.connect(`ws://127.0.0.1:${port}`)
       browser.send(JSON.stringify({ type: 'session:start', sessionId: agent.sessionId, clientKind: 'flow-runner' }))
       await waitForType(browser, 'session:joined')
@@ -941,7 +941,7 @@ describe('IOSAgent', () => {
       expect(reply.elements?.map((e) => e.label)).toEqual(['OK'])
       expect(reply.interfaceTurn).toBe(0)
       expect(reply.aspect).toBe(2)
-      expect(tree).toHaveBeenCalledWith('dev-1', 'com.app')
+      expect(tree).toHaveBeenCalledWith('dev-1', 'com.app', undefined)
       expect(runner).not.toHaveBeenCalled()
       close()
     })
@@ -960,6 +960,50 @@ describe('IOSAgent', () => {
       await read()
       expect(tree).toHaveBeenCalledTimes(2)
       expect(runner).toHaveBeenCalledTimes(2)
+      close()
+    })
+
+    it('names the launched process to the reads until one of them gets a tree from it', async () => {
+      const simctl = mockSimctl(true)
+      const tree = vi.spyOn(AppObserver.prototype, 'tree').mockResolvedValue({ kind: 'answer', nodes: [WINDOW, OK], orientation: 1, pid: 9 })
+      vi.spyOn(AppObserver.prototype, 'awaitAnswer').mockReturnValue(new Promise(() => {}))
+      const { agent, internals, read, close } = await setup({}, simctl)
+      ;(agent as unknown as { insertArmed: Set<string> }).insertArmed.add('dev-1')
+      const pids = () => tree.mock.calls.map((c) => c[2])
+      const launch = async (pid: number, bundleId = 'com.app') => {
+        const before = vi.mocked(simctl.launchApp).mock.calls.length
+        vi.mocked(simctl.launchApp).mockResolvedValue(pid)
+        internals.handleRelayMessage({ type: 'app:launch', sessionId: agent.sessionId!, requestId: `l-${before}`, payload: { bundleId } } as never)
+        await vi.waitFor(() => expect(sentLaunch(`l-${before}`)).toBe(true), { timeout: 2000 })
+      }
+      const seen: Array<{ type: string; requestId?: string }> = []
+      const real = internals.sendMsg
+      internals.sendMsg = (m) => { seen.push(m as never); real(m) }
+      const sentLaunch = (id: string) => seen.some((m) => m.requestId === id && m.type === 'app:launch-done')
+
+      await launch(41)
+      tree.mockResolvedValueOnce({ kind: 'away' })   // no tree yet: still the first
+      await read()
+      await read()
+      await read()
+      expect(pids()).toEqual([41, 41, undefined])
+      // Brought to the front, not started: it has given its first tree.
+      await launch(41)
+      await read()
+      expect(pids()[3]).toBeUndefined()
+      // Silent through the longer wait: the next reads have the usual one.
+      await launch(42)
+      tree.mockResolvedValueOnce({ kind: 'silent' })
+      await read()
+      expect(pids()[4]).toBe(42)
+      ;(internals as unknown as { treeSilent: Map<string, unknown> }).treeSilent.clear()
+      await read()
+      expect(pids()[5]).toBeUndefined()
+      // Another app than the launched one.
+      await launch(43)
+      internals.lastBundleIds.set('dev-1', 'com.other')
+      await read()
+      expect(pids()[6]).toBeUndefined()
       close()
     })
 

@@ -576,6 +576,9 @@ export class IOSAgent implements DeviceAgent, NetworkControlCapability, Posturab
    * 27.0 a launch alone made both: 56 of 60 flow runs read every tree from the runner (Mac mini, measured).
    */
   private readonly treeSilent = new Map<string, { bundle: string; wait: AbortController }>()
+  /** The process the agent launched last on each device and has no tree from yet: its first one is awaited longer
+   *  (`AppObserver.tree`). */
+  private readonly treeFirst = new Map<string, { bundle: string; pid: number }>()
   /** Waits the app answered since it last answered a read: an answer in the background says the app is alive, not that it
    *  is fast enough for a read. */
   private readonly treeComebacks = new Map<string, { bundle: string; count: number }>()
@@ -2814,6 +2817,7 @@ export class IOSAgent implements DeviceAgent, NetworkControlCapability, Posturab
     this.treeSilent.get(deviceId)?.wait.abort()
     this.treeSilent.delete(deviceId)
     this.treeComebacks.delete(deviceId)
+    this.treeFirst.delete(deviceId)
     this.treeSilenceResets.set(deviceId, (this.treeSilenceResets.get(deviceId) ?? 0) + 1)
   }
 
@@ -3106,6 +3110,10 @@ export class IOSAgent implements DeviceAgent, NetworkControlCapability, Posturab
             // Track the foreground app so ui:tree:request can query it via XCUITest.
             this.lastBundleIds.set(launchState.deviceId, bundleId)
             this.resetTreeSilences(launchState.deviceId)
+            // The same pid again: the app was running and only came to the front.
+            if (typeof pid === 'number' && this.insertHooked.get(launchState.deviceId)?.pid !== pid) {
+              this.treeFirst.set(launchState.deviceId, { bundle: bundleId, pid })
+            }
             if (this.insertArmed.has(launchState.deviceId) && typeof pid === 'number') {
               this.insertHooked.set(launchState.deviceId, { bundle: bundleId, pid })
             } else this.insertHooked.delete(launchState.deviceId)
@@ -4142,7 +4150,10 @@ export class IOSAgent implements DeviceAgent, NetworkControlCapability, Posturab
   private async readTreeInApp(deviceId: string, bundleId: string): Promise<{ elements: UIElement[]; interfaceTurn: 0; aspect: number } | undefined> {
     if (!this.treeInApp.has(deviceId) || this.treeSilent.get(deviceId)?.bundle === bundleId) return undefined
     const resets = this.treeSilenceResets.get(deviceId) ?? 0
-    const read = await this.appObserver.tree(deviceId, bundleId).catch(() => ({ kind: 'unanswered' as const }))
+    const first = this.treeFirst.get(deviceId)
+    const read = await this.appObserver.tree(deviceId, bundleId, first?.bundle === bundleId ? first.pid : undefined)
+      .catch(() => ({ kind: 'unanswered' as const }))
+    if ((read.kind === 'answer' || read.kind === 'declined' || read.kind === 'silent') && this.treeFirst.get(deviceId) === first) this.treeFirst.delete(deviceId)
     if (read.kind === 'silent') {
       if ((this.treeSilenceResets.get(deviceId) ?? 0) !== resets) return undefined   // asked before a relaunch
       this.awaitTreeAnswer(deviceId, bundleId)

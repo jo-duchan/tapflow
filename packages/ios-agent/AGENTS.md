@@ -702,6 +702,11 @@ rejected ones included — is [contributing/ios-ui-tree-sources.md](../../contri
   measured), the app away, a device not armed at this boot, and a multi-panel device. A device shut down or booted again
   while the app was asked fails the read instead: a runner started then would boot it again. A web view out of view (a tab
   not shown) leaves the tree the observer's: the runner does not list its page either (measured on both samples).
+- **The first tree after a launch is awaited longer (`LAUNCH_DEADLINE_MS`, 4 s) once the launched process has loaded its
+  observer** (`started.<pid>`): it will answer when it is up, and the runner reads the same app, so handing over early only
+  adds the runner's read. Ice Cubes on a MacBook answers 2.0 s after it is asked; giving up at 1.5 s gave the first tree at
+  3.7 s. A process without the file (Rosetta) has the usual 1.5 s, and one that crashed meanwhile is found by one more
+  process check.
 - **An app that let a tree request pass in silence is not asked by a read again until it answers** (`treeSilent`):
   silence costs a read the observer's deadline (1.5 s). Meanwhile its trees are the runner's, and one request is left for
   it in the background (`AppObserver.awaitAnswer`, up to `TREE_ANSWER_EXPIRY_MS`): a busy app answers it once its main

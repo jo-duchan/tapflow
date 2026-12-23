@@ -698,6 +698,62 @@ describe('inserting through the app', () => {
   })
 })
 
+// The first tree after a launch: the app is still coming up, and the runner could not read it sooner.
+describe('the first tree of a launched process', () => {
+  async function first(opts: { answerAt?: number; started?: string; pid?: number; running?: boolean[]; away?: boolean }) {
+    root = mkdtempSync(join(tmpdir(), 'observer-'))
+    const running = [...(opts.running ?? [])]
+    const observer = new AppObserver({ appRunning: async () => running.shift() ?? true },
+      { root, deadlineMs: 60, launchDeadlineMs: 400, pollMs: 2, processCheckMs: 10 })
+    await observer.prepare(UDID)
+    const dir = observer.dir(UDID)
+    if (opts.started) writeFileSync(join(dir, 'started.7'), opts.started)
+    if (opts.away) setTimeout(() => writeFileSync(join(dir, 'background'), 'com.app'), 30)
+    let late: ReturnType<typeof setTimeout> | undefined
+    const from = Date.now()
+    const stop = opts.answerAt === undefined ? () => {} : app(dir, (nonce) => {
+      const n = nonce.replace('tree:', '')
+      late = setTimeout(() => writeFileSync(join(dir, `${n}.json`), JSON.stringify({ nonce: n, bundle: 'com.app', pid: 7, tree: { nodes: [], orientation: 1 } })), opts.answerAt)
+      return undefined
+    })
+    const read = await observer.tree(UDID, 'com.app', opts.pid)
+    stop()
+    clearTimeout(late)
+    return { kind: read.kind, ms: Date.now() - from }
+  }
+
+  it('is awaited past the usual deadline when the process loaded its observer', async () => {
+    expect((await first({ pid: 7, started: 'com.app', answerAt: 150 })).kind).toBe('answer')
+  })
+
+  it.each([
+    ['a process that never loaded it', { pid: 7 }],
+    ['another app\'s record under that pid', { pid: 7, started: 'com.other' }],
+    ['another process than the launched one', { pid: 8, started: 'com.app' }],
+    ['a read that is not the first', { started: 'com.app' }],
+  ])('has the usual deadline for %s', async (_, opts) => {
+    const { kind, ms } = await first({ ...opts, answerAt: 250 })
+    expect(kind).toBe('silent')
+    expect(ms).toBeLessThan(230)
+  })
+
+  it('expires when the app never answers', async () => {
+    const { kind, ms } = await first({ pid: 7, started: 'com.app' })
+    expect(kind).toBe('silent')
+    expect(ms).toBeGreaterThanOrEqual(390)
+  })
+
+  it('ends when the app crashed as it came up, or went behind the home screen', async () => {
+    const crashed = await first({ pid: 7, started: 'com.app', running: [true, false] })
+    expect(crashed.kind).toBe('away')
+    expect(crashed.ms).toBeLessThan(300)
+    rmSync(root, { recursive: true, force: true })
+    const away = await first({ pid: 7, started: 'com.app', away: true })
+    expect(away.kind).toBe('away')
+    expect(away.ms).toBeLessThan(300)
+  })
+})
+
 // An app that let a tree request pass in silence (#1505): waited for in the background, while its reads go to the runner.
 describe('waiting for a silent app to answer', () => {
   const request = (dir: string) => { try { return readFileSync(join(dir, 'request'), 'utf8') } catch { return undefined } }
