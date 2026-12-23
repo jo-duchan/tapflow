@@ -1,4 +1,4 @@
-import { fetchWithToken, formatError, resolveToken, tokenRefusal, type TokenSource } from '@tapflowio/flow-runner'
+import { fetchWithToken, describeConnectError, resolveToken, tokenRefusal, type TokenSource } from '@tapflowio/flow-runner'
 import { TapflowClient } from './client.js'
 
 /**
@@ -21,7 +21,7 @@ export async function startClient(env: NodeJS.ProcessEnv, stderr: (line: string)
   try {
     await client.connect()
   } catch (e) {
-    stderr(`Failed to connect to relay at ${relayUrl}: ${formatError(e)}`)
+    stderr(`Failed to connect to relay at ${relayUrl}: ${describeConnectError(e)}`)
     return null
   }
 

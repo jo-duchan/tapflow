@@ -1,0 +1,11 @@
+# Typing: the text has to reach the field that was tapped, and the field has to read back what was typed.
+# The same YAML on every sample app. Run with --build.
+name: Form
+steps:
+  - launchApp
+  - tapOn: "Form"
+  - tapOn: { id: form.email }
+  - inputText: "qa@example.com"
+  - assertField: { value: "qa@example.com", exact: true, id: form.email }
+  - tapOn: { id: form.submit }
+  - assertVisible: { label: "tapped:form.submit", exact: true }

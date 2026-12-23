@@ -452,7 +452,7 @@ describe('IOSAgent', () => {
       await relay.close()
     })
 
-    // Mutation: write the download to a random temp name. `installFrom` branches on the extension,
+    // Mutation: write the download to a random temp name. `appToInstall` branches on the extension,
     // so a zip would go straight to `simctl` unopened — the comment beside that branch says exactly
     // this, and nothing held it.
     it('keeps the upload filename, because the extension decides how it installs', async () => {
@@ -568,6 +568,51 @@ describe('IOSAgent', () => {
       const zipPath = makeSimAppArchive('ZipApp', '.app.zip')
       await agent.installBuild('dev-1', zipPath)
       expect((simctl.installApp as ReturnType<typeof vi.fn>).mock.calls[0][1]).toMatch(/\/ZipApp\.app$/)
+    })
+
+    it('installBuild does not take a top-level .app that is a symlink out of the extraction', async () => {
+      const simctl = mockSimctl()
+      const agent = new IOSAgent({}, simctl) as unknown as WithInstallBuild
+      const src = fs.mkdtempSync(path.join(os.tmpdir(), 'tapflow-arch-link-'))
+      const outside = path.join(src, 'outside')
+      fs.mkdirSync(outside)
+      fs.writeFileSync(path.join(outside, 'Info.plist'), '<plist><dict/></plist>')
+      fs.symlinkSync(outside, path.join(src, 'Evil.app'))
+      const out = path.join(src, 'Evil.app.zip')
+      // -y stores the link itself rather than the folder it points to.
+      expect(spawnSync('zip', ['-y', out, 'Evil.app'], { cwd: src }).status).toBe(0)
+      await expect(agent.installBuild('dev-1', out)).rejects.toThrow(/No \.app directory found in the archive/)
+      expect(simctl.installApp).not.toHaveBeenCalled()
+    })
+
+    // The app being replaced stays until there is an app to put in its place: an archive that does not extract, or
+    // holds no usable `.app`, used to fail only after the uninstall and leave the simulator with neither.
+    // Mutation: uninstall before extracting. `uninstallApp` is then called for both.
+    it('installBuild keeps the installed app when the archive is refused', async () => {
+      const simctl = mockSimctl()
+      const agent = new IOSAgent({}, simctl) as unknown as WithInstallBuild
+      const src = fs.mkdtempSync(path.join(os.tmpdir(), 'tapflow-arch-keep-'))
+      const corrupt = path.join(src, 'corrupt.app.zip')
+      fs.writeFileSync(corrupt, Buffer.from('not a zip'))
+      fs.mkdirSync(path.join(src, 'outside'))
+      fs.symlinkSync(path.join(src, 'outside'), path.join(src, 'Evil.app'))
+      const linked = path.join(src, 'Evil.app.zip')
+      expect(spawnSync('zip', ['-y', linked, 'Evil.app'], { cwd: src }).status).toBe(0)
+
+      for (const archive of [corrupt, linked]) {
+        await expect(agent.installBuild('dev-1', archive, 'com.example.demo')).rejects.toThrow(ValidationError)
+      }
+      expect(simctl.uninstallApp).not.toHaveBeenCalled()
+      expect(simctl.installApp).not.toHaveBeenCalled()
+    })
+
+    it('installBuild uninstalls the previous app after extracting and before installing', async () => {
+      const simctl = mockSimctl()
+      const agent = new IOSAgent({}, simctl) as unknown as WithInstallBuild
+      await agent.installBuild('dev-1', makeSimAppArchive('OrderApp', '.app.zip'), 'com.example.demo')
+      const uninstall = (simctl.uninstallApp as ReturnType<typeof vi.fn>).mock.invocationCallOrder[0]
+      const install = (simctl.installApp as ReturnType<typeof vi.fn>).mock.invocationCallOrder[0]
+      expect(uninstall).toBeLessThan(install)
     })
 
     it('installBuild rejects a tar.gz with no .app directory', async () => {
@@ -866,7 +911,7 @@ describe('IOSAgent', () => {
         lastBundleIds: Map<string, string>
         multiPanelDevices: Set<string>
         treeInApp: Set<string>
-        treeSilences: Map<string, { bundle: string; count: number }>
+        treeSilent: Map<string, { bundle: string; wait: AbortController }>
         handleRelayMessage(msg: { type: string; sessionId: string; requestId?: string }): void
         sendMsg(msg: { type: string }): void
       }
@@ -918,20 +963,136 @@ describe('IOSAgent', () => {
       close()
     })
 
-    it('stops asking an app that was silent twice in a row, until it is launched again', async () => {
-      const tree = vi.spyOn(AppObserver.prototype, 'tree').mockResolvedValue({ kind: 'silent' })
+    /** Stands in for the wait: `end(...)` is what the app did. The signal is the one the agent stops it by. */
+    function waits() {
+      const all: Array<{ bundle: string; signal: AbortSignal; end: (how: 'answered' | 'expired' | 'stopped') => void }> = []
+      vi.spyOn(AppObserver.prototype, 'awaitAnswer').mockImplementation((_u, bundle, signal) =>
+        new Promise((end) => { all.push({ bundle, signal, end }) }))
+      return all
+    }
+
+    it('reads the runner after a silence, without asking the app, until the app answers', async () => {
+      const wait = waits()
+      const tree = vi.spyOn(AppObserver.prototype, 'tree').mockResolvedValueOnce({ kind: 'silent' })
+        .mockResolvedValue({ kind: 'answer', nodes: [WINDOW, OK], orientation: 1, pid: 9 })
       const { internals, runner, read, close } = await setup()
       await read()
       await read()
       await read()
-      expect(tree).toHaveBeenCalledTimes(2)
+      expect(tree).toHaveBeenCalledTimes(1)
       expect(runner).toHaveBeenCalledTimes(3)
-      expect(internals.treeSilences.get('dev-1')).toEqual({ bundle: 'com.app', count: 2 })
-      // Another app on the device is asked: the count is the app's that was silent.
+      expect(wait.map((w) => w.bundle)).toEqual(['com.app'])
+      wait[0]!.end('answered')
+      await vi.waitFor(() => expect(internals.treeSilent.has('dev-1')).toBe(false))
+      expect((await read()).elements?.map((e) => e.label)).toEqual(['OK'])
+      expect(runner).toHaveBeenCalledTimes(3)
+      close()
+    })
+
+    it.each([
+      ['in front: it is not asked again', false, 1],
+      ['behind the home screen, where it could not answer: it is asked again', true, 2],
+    ] as const)('takes an app that never answered, %s', async (_, away, asked) => {
+      const wait = waits()
+      const isAway = vi.spyOn(AppObserver.prototype, 'isAway').mockResolvedValue(away)
+      const tree = vi.spyOn(AppObserver.prototype, 'tree').mockResolvedValue({ kind: 'silent' })
+      const { internals, read, close } = await setup()
+      await read()
+      wait[0]!.end('expired')
+      await vi.waitFor(() => expect(isAway).toHaveBeenCalled())
+      await vi.waitFor(() => expect(internals.treeSilent.has('dev-1')).toBe(!away))
+      await read()
+      expect(tree).toHaveBeenCalledTimes(asked)
+      close()
+    })
+
+    it('asks another app on the device, and drops the wait for the first when that one is silent too', async () => {
+      const wait = waits()
+      const tree = vi.spyOn(AppObserver.prototype, 'tree').mockResolvedValue({ kind: 'silent' })
+      const { internals, read, close } = await setup()
+      await read()
       internals.lastBundleIds.set('dev-1', 'com.other')
       await read()
-      expect(tree).toHaveBeenCalledTimes(3)
+      expect(tree).toHaveBeenCalledTimes(2)
+      expect(wait.map((w) => [w.bundle, w.signal.aborted])).toEqual([['com.app', true], ['com.other', false]])
+      // The first app's wait ending now says nothing about the second.
+      wait[0]!.end('answered')
+      await new Promise((r) => setImmediate(r))
+      expect(internals.treeSilent.get('dev-1')?.bundle).toBe('com.other')
       close()
+    })
+
+    it('stops coming back to an app that answers the wait but never a read', async () => {
+      const wait = waits()
+      const tree = vi.spyOn(AppObserver.prototype, 'tree').mockResolvedValue({ kind: 'silent' })
+      const { internals, read, close } = await setup()
+      const comeBack = async (i: number) => {
+        await read()
+        wait[i]!.end('answered')
+        await vi.waitFor(() => expect(internals.treeSilent.has('dev-1')).toBe(false))
+      }
+      await comeBack(0)
+      await comeBack(1)
+      // A read it answers starts the count again.
+      tree.mockResolvedValueOnce({ kind: 'declined', why: 'inactive', pid: 9 })
+      await read()
+      await comeBack(2)
+      await comeBack(3)
+      await comeBack(4)
+      await read()   // silent a fourth time: no wait is started
+      await read()
+      expect(wait).toHaveLength(5)
+      expect(tree).toHaveBeenCalledTimes(7)
+      close()
+    })
+
+    it('counts a comeback from what a read answered while the app was waited for', async () => {
+      const wait = waits()
+      const tree = vi.spyOn(AppObserver.prototype, 'tree').mockResolvedValue({ kind: 'silent' })
+      const { agent, internals, read, close } = await setup()
+      const counts = internals as unknown as { treeComebacks: Map<string, { bundle: string; count: number }> }
+      counts.treeComebacks.set('dev-1', { bundle: 'com.app', count: 2 })
+      // Asked before the silence, and answered after it.
+      let late = (_: unknown) => {}
+      tree.mockImplementationOnce(() => new Promise((r) => { late = r as never }))
+      internals.handleRelayMessage({ type: 'ui:tree:request', sessionId: agent.sessionId!, requestId: 'rq-late' })
+      await vi.waitFor(() => expect(tree).toHaveBeenCalledTimes(1))
+      await read()
+      expect(wait).toHaveLength(1)
+      late({ kind: 'declined', why: 'inactive', pid: 9 })
+      await vi.waitFor(() => expect(counts.treeComebacks.has('dev-1')).toBe(false))
+      wait[0]!.end('answered')
+      await vi.waitFor(() => expect(counts.treeComebacks.get('dev-1')?.count).toBe(1))
+      close()
+    })
+
+    it('starts no wait for a read still in flight when the agent disconnects', async () => {
+      const wait = waits()
+      let silent = (_: { kind: 'silent' }) => {}
+      const tree = vi.spyOn(AppObserver.prototype, 'tree').mockImplementation(() => new Promise((r) => { silent = r }))
+      const { agent, internals, close } = await setup()
+      internals.handleRelayMessage({ type: 'ui:tree:request', sessionId: agent.sessionId!, requestId: 'rq-late' })
+      await vi.waitFor(() => expect(tree).toHaveBeenCalled())
+      close()
+      silent({ kind: 'silent' })
+      await new Promise((r) => setImmediate(r))
+      expect(wait).toEqual([])
+      expect(internals.treeSilent.has('dev-1')).toBe(false)
+    })
+
+    it('ends the wait at a launch, and when the agent disconnects', async () => {
+      const wait = waits()
+      vi.spyOn(AppObserver.prototype, 'tree').mockResolvedValue({ kind: 'silent' })
+      const { internals, read, close } = await setup()
+      const resets = internals as unknown as { resetTreeSilences(id: string): void }
+      await read()
+      resets.resetTreeSilences('dev-1')   // what a launch, an install and a boot call
+      expect(wait[0]!.signal.aborted).toBe(true)
+      expect(internals.treeSilent.has('dev-1')).toBe(false)
+      await read()
+      expect(wait[1]!.signal.aborted).toBe(false)
+      close()
+      expect(wait[1]!.signal.aborted).toBe(true)
     })
 
     it('does not count a silence from a request asked before the app was launched again', async () => {
@@ -942,7 +1103,7 @@ describe('IOSAgent', () => {
         return { kind: 'silent' }
       })
       await read()
-      expect(internals.treeSilences.has('dev-1')).toBe(false)
+      expect(internals.treeSilent.has('dev-1')).toBe(false)
       close()
     })
 
@@ -957,23 +1118,6 @@ describe('IOSAgent', () => {
       expect(answer.type).toBe('ui:tree:error')
       expect(answer.message).toMatch(/shut down or booted again/)
       expect(runner).not.toHaveBeenCalled()
-      close()
-    })
-
-    it('keeps asking an app whose first snapshot was late, once it answers', async () => {
-      const answer = { kind: 'answer' as const, nodes: [WINDOW, OK], orientation: 1, pid: 9 }
-      const tree = vi.spyOn(AppObserver.prototype, 'tree')
-        .mockResolvedValueOnce({ kind: 'silent' })
-        .mockResolvedValueOnce(answer)
-        .mockResolvedValueOnce({ kind: 'silent' })
-        .mockResolvedValue(answer)
-      const { runner, read, close } = await setup()
-      expect((await read()).elements?.map((e) => e.label)).toEqual(['from runner'])
-      expect((await read()).elements?.map((e) => e.label)).toEqual(['OK'])
-      await read()
-      expect((await read()).elements?.map((e) => e.label)).toEqual(['OK'])
-      expect(tree).toHaveBeenCalledTimes(4)
-      expect(runner).toHaveBeenCalledTimes(2)
       close()
     })
 
@@ -995,7 +1139,7 @@ describe('IOSAgent', () => {
     const T = (label: string) => ({ role: 'button', label, frame: { x: 0, y: 0, width: 1, height: 0.1 } })
     const HIT = { state: 'reachable', point: [0.5, 0.05], atCentre: true, frame: { x: 0, y: 0, width: 1, height: 0.1 } }
 
-    async function setup(opts: { armed?: boolean; reach?: boolean; multiPanel?: boolean; silences?: number } = {}) {
+    async function setup(opts: { armed?: boolean; reach?: boolean; multiPanel?: boolean; silent?: boolean } = {}) {
       vi.spyOn(XCUITreeReader.prototype, 'warm').mockImplementation(() => {})
       const runner = vi.spyOn(XCUITreeReader.prototype, 'reach').mockImplementation(async (_u, _b, targets) =>
         targets.map((t) => ({ state: 'occluded', by: `runner:${t.label}` }) as const))
@@ -1012,7 +1156,7 @@ describe('IOSAgent', () => {
         multiPanelDevices: Set<string>
         treeInApp: Set<string>
         reachInApp: Set<string>
-        treeSilences: Map<string, { bundle: string; count: number }>
+        treeSilent: Map<string, { bundle: string; wait: AbortController }>
         deviceStates: Map<string, { bootSeq: number }>
         handleRelayMessage(msg: { type: string; sessionId: string; requestId?: string; targets?: unknown }): void
         sendMsg(msg: { type: string }): void
@@ -1023,7 +1167,7 @@ describe('IOSAgent', () => {
       if (opts.reach ?? true) internals.reachInApp.add('dev-1')
       else internals.reachInApp.delete('dev-1')
       if (opts.multiPanel) internals.multiPanelDevices.add('dev-1')
-      if (opts.silences) internals.treeSilences.set('dev-1', { bundle: 'com.app', count: opts.silences })
+      if (opts.silent) internals.treeSilent.set('dev-1', { bundle: 'com.app', wait: new AbortController() })
       const sent: Array<{ type: string; requestId?: string; results?: unknown[] }> = []
       const real = internals.sendMsg.bind(agent)
       internals.sendMsg = (msg) => { sent.push(msg as never); real(msg as never) }
@@ -1079,7 +1223,7 @@ describe('IOSAgent', () => {
       const { internals, runner, reach, close } = await setup()
       expect(await reach([T('a'), T('b')])).toEqual([{ state: 'occluded', by: 'runner:a' }, { state: 'occluded', by: 'runner:b' }])
       expect(runner).toHaveBeenCalledTimes(1)
-      expect(internals.treeSilences.has('dev-1')).toBe(false)
+      expect(internals.treeSilent.has('dev-1')).toBe(false)
       close()
     })
 
@@ -1087,7 +1231,7 @@ describe('IOSAgent', () => {
       ['an observer that never said it answers reach', { reach: false }],
       ['a device whose trees are not read in the app', { armed: false }],
       ['a multi-panel device', { multiPanel: true }],
-      ['an app whose trees went to the runner after two silences', { silences: 2 }],
+      ['an app that has not answered since a silent tree request', { silent: true }],
     ] as const)('never asks the app on %s', async (_, opts) => {
       const ask = vi.spyOn(AppObserver.prototype, 'reach')
       const { runner, reach, close } = await setup(opts)

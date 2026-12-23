@@ -22,6 +22,7 @@ import {
   admissionRefusalOf,
   leasedSessionOf,
   parseServiceTier,
+  describeConnectError,
   formatError,
   type AdmissionReason,
   type BootOutcome,
@@ -583,7 +584,7 @@ export async function cmdFlowRun(files: string[], opts: FlowRunOptions): Promise
     try {
       await client.connect()
     } catch (e) {
-      envFail(`cannot connect to relay at ${relayUrl}: ${formatError(e)}`)
+      envFail(`cannot connect to relay at ${relayUrl}: ${describeConnectError(e)}`)
     }
     // An older relay drops a lease without a word, which would read as a wait that never ends.
     if (parallel !== undefined && !(await client.canLease())) envFail('this relay cannot choose devices for --parallel — update it, or run without --parallel')

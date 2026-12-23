@@ -702,12 +702,18 @@ rejected ones included — is [contributing/ios-ui-tree-sources.md](../../contri
   measured), the app away, a device not armed at this boot, and a multi-panel device. A device shut down or booted again
   while the app was asked fails the read instead: a runner started then would boot it again. A web view out of view (a tab
   not shown) leaves the tree the observer's: the runner does not list its page either (measured on both samples).
-- **An app that let two tree requests in a row pass in silence is not asked again until it is launched or installed
-  again** (`treeSilences`): silence costs a read the observer's deadline (1.5 s). An app running under Rosetta (an
-  x86_64-only build, such as TheApp 1.10) never loads the arm64 observer, and is the case that reaches it. One silence
-  is not enough: an app's first snapshot took 1.9 s on a loaded iOS 27.0 and answered in tens of milliseconds after. A
+- **An app that let a tree request pass in silence is not asked by a read again until it answers** (`treeSilent`):
+  silence costs a read the observer's deadline (1.5 s). Meanwhile its trees are the runner's, and one request is left for
+  it in the background (`AppObserver.awaitAnswer`, up to `TREE_ANSWER_EXPIRY_MS`): a busy app answers it once its main
+  thread is free, and that answer is what brings its reads back, not a guessed delay. A launch, an install or a boot ends
+  the wait. An app that never answers in that time stays the runner's until then: one under Rosetta (an x86_64-only build,
+  such as TheApp 1.10) never loads the arm64 observer. One behind the home screen at the end is asked again.
+  One that answers the wait but then lets the next read pass, `TREE_COMEBACKS` times with no read answered between, has a
+  screen slower than a read waits, and stays the runner's too. Two silences used
+  to give an app up until its next launch, and on iOS 27.0 a launch alone made both: with app accessibility on, the first
+  tree takes 1.6-2.2 s there against 0.5-1.0 s on 26.5 (idle Mac mini M2), and later ones 12-76 ms. A
   request never asked (one that waited in line past the relay's 4 s, or a directory missing), or answered with another
-  request's answer or no tree, is `unanswered` and counts for nothing, as does a silence from a request asked before the app was launched again, and a tree that cannot be written as JSON (half a surrogate pair in a label) is answered `unencodable`
+  request's answer or no tree, is `unanswered` and starts no wait, nor does a silence from a request asked before the app was launched again, and a tree that cannot be written as JSON (half a surrogate pair in a label) is answered `unencodable`
   rather than left silent.
 - **Only on the iOS versions it was checked on** (`treeInAppSupported`: 17, 18, 26, 27 — every runtime current Xcode
   boots). A type number or a trait bit can move with a runtime and nothing on the device would say so, so a future

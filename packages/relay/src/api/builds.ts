@@ -9,6 +9,7 @@ import { androidSdkCandidates, findOnPath, hostExecutableName } from '@tapflowio
 import { createLogger } from '@tapflowio/agent-core'
 import { getDb } from '../db.js'
 import { parseBinaryPlist } from '../lib/binaryPlist.js'
+import { readZipEntries } from '../lib/zipEntries.js'
 import { machoHasSimulatorSlice } from '../lib/machoPlatform.js'
 import { assertCanWrite, requireAuth, requireBuildAuth } from '../middleware/auth.js'
 import { json, readJson } from '../router.js'
@@ -608,6 +609,21 @@ function maxUnpackedBytes(): number {
 }
 
 /**
+ * The name checks both archive validators share. A backslash counts as a separator and a drive letter as absolute,
+ * because Info-ZIP reads a name from a DOS-host zip that way; no `.tar.gz` build has either, so tar is held to it too.
+ */
+function archiveEntryNameError(name: string): string | null {
+  if (name.startsWith('/') || name.startsWith('\\') || /^[A-Za-z]:[\\/]/.test(name)
+    || name.split(/[\\/]/).some((seg) => seg === '..')) {
+    return 'Archive contains an unsafe path (absolute or ".." escape) and was rejected.'
+  }
+  if (isOptionLike(name)) {
+    return 'Archive contains a top-level entry whose name starts with "-" and was rejected.'
+  }
+  return null
+}
+
+/**
  * 업로드된 .tar.gz 를 설치 전에 검증한다 (R7). tar 바이너리가 이름을 해석하므로
  * PAX/GNU long-name 우회가 없다. 문제 시 에러 문구, 정상 시 null.
  * - 손상/비-gzip: tar -tzf 실패
@@ -623,13 +639,8 @@ export async function validateTarGz(tarPath: string): Promise<string | null> {
 
   const names = (list.stdout as string).split('\n').filter(Boolean)
   for (const raw of names) {
-    const name = raw.replace(/^\.\//, '')
-    if (name.startsWith('/') || name.split('/').some((seg) => seg === '..')) {
-      return 'Archive contains an unsafe path (absolute or ".." escape) and was rejected.'
-    }
-    if (isOptionLike(name)) {
-      return 'Archive contains a top-level entry whose name starts with "-" and was rejected.'
-    }
+    const nameError = archiveEntryNameError(raw.replace(/^\.\//, ''))
+    if (nameError) return nameError
   }
 
   // 엔트리 타입 검사: ls -l 스타일 첫 문자 l(symlink)/h(hardlink) 거부.
@@ -666,6 +677,46 @@ export async function validateTarGz(tarPath: string): Promise<string | null> {
     input.on('error', () => finish('Corrupt or invalid .tar.gz archive.'))
     input.pipe(gunzip)
   })
+}
+
+const S_IFMT = 0o170000
+const S_IFREG = 0o100000
+const S_IFDIR = 0o040000
+
+/**
+ * The `.app.zip` counterpart of `validateTarGz`: the same refusals, read from the central directory (`zipEntries.ts`
+ * says why not through `unzip`). Error text on failure, null when the archive is fine.
+ *
+ * - **Links and special files.** Only a file type of regular, directory or none (Python's `zipfile` writes a bare
+ *   permission) passes, whatever host the entry names. Refusing every link costs no real build: on 2026-12-23 four
+ *   real `.app.zip` uploads (two React Native, Apple's FoodTruck, Ice Cubes zipped by `ditto`) held 0 symlinks.
+ * - **Size is the declared one.** The relay never inflates a whole zip (its `unzip -p` reads are capped), so this is
+ *   here to refuse an oversized build at upload rather than on the agent Mac, not to stop a bomb aimed at the relay.
+ */
+export function validateZip(zipPath: string): string | null {
+  let entries
+  try {
+    entries = readZipEntries(zipPath)
+  } catch {
+    return 'Corrupt or invalid .app.zip archive.'
+  }
+
+  const cap = maxUnpackedBytes()
+  let total = 0
+  for (const entry of entries) {
+    for (const name of entry.names) {
+      const nameError = archiveEntryNameError(name)
+      if (nameError) return nameError
+    }
+    const type = entry.mode & S_IFMT
+    if (type !== 0 && type !== S_IFREG && type !== S_IFDIR) {
+      return 'Archive contains a symbolic link or special file and was rejected. '
+        + 'Remove it from the .app, or zip with `zip -r` (without -y), which stores the file a link points to.'
+    }
+    total += entry.uncompressedSize
+    if (total > cap) return 'Archive exceeds the maximum unpacked size limit.'
+  }
+  return null
 }
 
 export function handleUploadBuild(
@@ -762,13 +813,11 @@ export function handleUploadBuild(
     let aaptFound = true // only updated in the android branch — ios doesn't use aapt
 
     if (isIos) {
-      // .tar.gz 는 설치 전에 traversal/symlink/bomb/손상을 걸러낸다 (R7).
-      if (kind === 'ios-tar') {
-        const tarError = await validateTarGz(savedPath)
-        if (tarError) {
-          unlinkSafe(savedPath, 'rejected upload')
-          return json(res, 400, { error: tarError })
-        }
+      // Both archive kinds are checked for traversal, links and size before anything reads them (R7, GHSA-qf34).
+      const archiveError = kind === 'ios-tar' ? await validateTarGz(savedPath) : validateZip(savedPath)
+      if (archiveError) {
+        unlinkSafe(savedPath, 'rejected upload')
+        return json(res, 400, { error: archiveError })
       }
 
       const info = extractAppInfo(savedPath)

@@ -2,7 +2,7 @@ import readline from 'readline'
 import { password, isCancel } from '@clack/prompts'
 import { config } from '@tapflowio/relay'
 import {
-  CredentialFileError, PAT_PATTERN, credentialsPath, listCredentials, originOf, readCredential, writeCredential,
+  CredentialFileError, PAT_PATTERN, credentialsPath, describeConnectError, listCredentials, originOf, readCredential, writeCredential,
 } from '@tapflowio/flow-runner'
 import { isInteractive } from '../lib/interactive.js'
 import { DIM, GREEN, R, RED, YELLOW } from '../lib/print.js'
@@ -73,8 +73,7 @@ async function checkToken(fetchImpl: typeof fetch, origin: string, token: string
       signal: AbortSignal.timeout(10_000),
     })
   } catch (e) {
-    const cause = (e as Error & { cause?: { code?: string; message?: string } }).cause
-    return { ok: false, reason: `could not reach the relay at ${origin} (${cause?.code ?? cause?.message ?? (e as Error).message})` }
+    return { ok: false, reason: `could not reach the relay at ${origin} (${describeConnectError((e as Error).cause ?? e)})` }
   }
   await res.body?.cancel().catch(() => {})
   if (res.ok) return { ok: true }
