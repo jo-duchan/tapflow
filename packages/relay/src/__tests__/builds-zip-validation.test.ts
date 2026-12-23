@@ -149,6 +149,16 @@ describe('validateZip', () => {
     expect(validateZip(p)).toMatch(/Corrupt or invalid \.app\.zip|symbolic link/)
   })
 
+  it('reports an end record that counts more entries than the directory holds as corrupt', () => {
+    const p = zip(APP)
+    const bytes = fs.readFileSync(p)
+    const end = bytes.length - 22
+    bytes.writeUInt16LE(5, end + 8)
+    bytes.writeUInt16LE(5, end + 10)
+    fs.writeFileSync(p, bytes)
+    expect(validateZip(p)).toMatch(/Corrupt or invalid \.app\.zip/)
+  })
+
   it('reports bytes prepended before the archive as corrupt, since unzip would read a shifted directory', () => {
     const p = zip(APP)
     fs.writeFileSync(p, Buffer.concat([Buffer.alloc(64, 0x20), fs.readFileSync(p)]))
