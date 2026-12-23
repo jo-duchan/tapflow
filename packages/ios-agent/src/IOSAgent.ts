@@ -4142,7 +4142,9 @@ export class IOSAgent implements DeviceAgent, NetworkControlCapability, Posturab
   private async readTreeInApp(deviceId: string, bundleId: string): Promise<{ elements: UIElement[]; interfaceTurn: 0; aspect: number } | undefined> {
     if (!this.treeInApp.has(deviceId) || this.treeSilent.get(deviceId)?.bundle === bundleId) return undefined
     const resets = this.treeSilenceResets.get(deviceId) ?? 0
-    const read = await this.appObserver.tree(deviceId, bundleId).catch(() => ({ kind: 'unanswered' as const }))
+    const launched = this.insertHooked.get(deviceId)
+    const read = await this.appObserver.tree(deviceId, bundleId, launched?.bundle === bundleId ? launched.pid : undefined)
+      .catch(() => ({ kind: 'unanswered' as const }))
     if (read.kind === 'silent') {
       if ((this.treeSilenceResets.get(deviceId) ?? 0) !== resets) return undefined   // asked before a relaunch
       this.awaitTreeAnswer(deviceId, bundleId)

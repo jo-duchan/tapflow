@@ -205,7 +205,7 @@ check is what makes typing correct; the wait only makes it succeed more often:**
   read before repeating.
 - **The budget is the clients'.** mcp-server and flow-runner wait 15 s for a type. Each window can overrun by one read,
   and a silent read costs its 1.5 s deadline plus a `launchctl` check, so the two windows take about 9-11 s at worst,
-  plus the pasteboard calls. On a loaded host a client can time out first and report its own timeout.
+  plus the pasteboard calls. A type sent while a launch's first tree is awaited also waits in line for that. On a loaded host a client can time out first and report its own timeout.
 - **An unconfirmed type carries `reason: 'unconfirmed'`** (`PasteUnconfirmedError`), and only it: every other type
   failure (a rejected pasteboard write, a dropped chord) still has none, which clients read as nothing delivered. Without
   it flow-runner read "could not confirm" as a refusal (`channel-unavailable`), and a capture's replay sent a
@@ -702,8 +702,13 @@ rejected ones included — is [contributing/ios-ui-tree-sources.md](../../contri
   measured), the app away, a device not armed at this boot, and a multi-panel device. A device shut down or booted again
   while the app was asked fails the read instead: a runner started then would boot it again. A web view out of view (a tab
   not shown) leaves the tree the observer's: the runner does not list its page either (measured on both samples).
+- **The first tree after a launch is awaited longer (`LAUNCH_DEADLINE_MS`, 3.6 s) once the launched process has loaded its
+  observer** (`started.<pid>`): it will answer when it is up, and the runner reads the same app, so handing over early only
+  adds the runner's read. Ice Cubes on a MacBook answers 2.0-2.6 s after it is asked; giving up at 1.5 s gave the first tree
+  3.7 s after the launch instead of 2.4 s. A process without the file (Rosetta) has the usual 1.5 s, and one that crashed or was sent
+  away meanwhile is found by a check each second.
 - **An app that let a tree request pass in silence is not asked by a read again until it answers** (`treeSilent`):
-  silence costs a read the observer's deadline (1.5 s). Meanwhile its trees are the runner's, and one request is left for
+  silence costs a read the observer's deadline (1.5 s, longer for the first after a launch). Meanwhile its trees are the runner's, and one request is left for
   it in the background (`AppObserver.awaitAnswer`, up to `TREE_ANSWER_EXPIRY_MS`): a busy app answers it once its main
   thread is free, and that answer is what brings its reads back, not a guessed delay. A launch, an install or a boot ends
   the wait. An app that never answers in that time stays the runner's until then: one under Rosetta (an x86_64-only build,

@@ -896,12 +896,12 @@ describe('IOSAgent', () => {
     const OK = { y: 9, f: [0, 0, 400, 80], l: 'OK' }
     const RUNNER = { elements: [{ role: 'text', label: 'from runner', frame: { x: 0, y: 0, width: 1, height: 0.1 }, enabled: true }], interfaceTurn: 0 as const, aspect: 2 }
 
-    async function setup(opts: { armed?: boolean; multiPanel?: boolean } = {}) {
+    async function setup(opts: { armed?: boolean; multiPanel?: boolean } = {}, simctl = mockSimctl(true)) {
       vi.spyOn(XCUITreeReader.prototype, 'warm').mockImplementation(() => {})
       const runner = vi.spyOn(XCUITreeReader.prototype, 'readWithTurn').mockResolvedValue(RUNNER as never)
       const browser = new WebSocket(`ws://127.0.0.1:${port}`)
       await waitForOpen(browser)
-      const agent = new IOSAgent({ intervalMs: 50 }, mockSimctl(true))
+      const agent = new IOSAgent({ intervalMs: 50 }, simctl)
       await agent.connect(`ws://127.0.0.1:${port}`)
       browser.send(JSON.stringify({ type: 'session:start', sessionId: agent.sessionId, clientKind: 'flow-runner' }))
       await waitForType(browser, 'session:joined')
@@ -941,7 +941,7 @@ describe('IOSAgent', () => {
       expect(reply.elements?.map((e) => e.label)).toEqual(['OK'])
       expect(reply.interfaceTurn).toBe(0)
       expect(reply.aspect).toBe(2)
-      expect(tree).toHaveBeenCalledWith('dev-1', 'com.app')
+      expect(tree).toHaveBeenCalledWith('dev-1', 'com.app', undefined)
       expect(runner).not.toHaveBeenCalled()
       close()
     })
@@ -960,6 +960,22 @@ describe('IOSAgent', () => {
       await read()
       expect(tree).toHaveBeenCalledTimes(2)
       expect(runner).toHaveBeenCalledTimes(2)
+      close()
+    })
+
+    it('names the process it launched to that app\'s reads, and no other\'s', async () => {
+      const tree = vi.spyOn(AppObserver.prototype, 'tree').mockResolvedValue({ kind: 'answer', nodes: [WINDOW, OK], orientation: 1, pid: 9 })
+      const simctl = mockSimctl(true)
+      const { agent, internals, read, close } = await setup({}, simctl)
+      ;(agent as unknown as { insertArmed: Set<string> }).insertArmed.add('dev-1')
+      vi.mocked(simctl.launchApp).mockResolvedValue(41)
+      const launched = (agent as unknown as { insertHooked: Map<string, unknown> }).insertHooked
+      internals.handleRelayMessage({ type: 'app:launch', sessionId: agent.sessionId!, requestId: 'l-1', payload: { bundleId: 'com.app' } } as never)
+      await vi.waitFor(() => expect(launched.has('dev-1')).toBe(true), { timeout: 2000 })
+      await read()
+      internals.lastBundleIds.set('dev-1', 'com.other')
+      await read()
+      expect(tree.mock.calls.map((c) => c[2])).toEqual([41, undefined])
       close()
     })
 

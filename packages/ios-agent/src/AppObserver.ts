@@ -59,6 +59,10 @@ export interface AppObserverOptions {
   root?: string
   /** How long to wait for an answer. The observer itself waits up to 1 s for an app still coming up to be active. */
   deadlineMs?: number
+  /** The same, for the first tree of a process the agent launched and whose observer loaded (`tree`). */
+  launchDeadlineMs?: number
+  /** How often an app awaited that long is checked to be still there. */
+  launchRecheckMs?: number
   pollMs?: number
   /** How long after giving up an answer that lands late is removed. */
   lateAnswerMs?: number
@@ -72,6 +76,17 @@ export interface AppObserverOptions {
   now?: () => number
   sleep?: (ms: number) => Promise<void>
 }
+
+/**
+ * How long the first tree after a launch is awaited once the app's observer has loaded, which says the app will answer
+ * when it is up. The XCUITest runner reads the same app and waits for it too. Ice Cubes on a MacBook (iOS 26.5)
+ * answers 2.0-2.6 s after it was asked, and giving up at 1.5 s for the runner took 3.4 s and more. On a Mac mini (iOS
+ * 27.0, the sample apps) the first tree took 3.7 s on average at 1.5 s, 3.2 s at this and 3.1 s at 8 s. With the process
+ * check that follows a silence (about 0.33 s) it stays under `STALE_QUEUE_MS`, past which the reads behind it go unasked.
+ */
+const LAUNCH_DEADLINE_MS = 3_600
+/** How often an app awaited that long is checked to be still running and in front. */
+const LAUNCH_RECHECK_MS = 1_000
 
 /** An answer this old has no reader: its request was taken back. Holds a non-secure value, so it does not stay. */
 const STRAY_ANSWER_MS = 5_000
@@ -114,6 +129,8 @@ const randomNonce = (): bigint => (randomBytes(8).readBigUInt64BE() >> 1n) + 1n
 export class AppObserver {
   private readonly root: string
   private readonly deadlineMs: number
+  private readonly launchDeadlineMs: number
+  private readonly launchRecheckMs: number
   private readonly pollMs: number
   private readonly lateAnswerMs: number
   private readonly staleQueueMs: number
@@ -125,11 +142,16 @@ export class AppObserver {
   // One request at a time per device: the observer answers the request it reads, and a second written before the
   // first is answered would replace it — a keyboard probe and a field read are often asked together.
   private readonly queues = new Map<string, Promise<unknown>>()
+  /** The processes per device whose first tree is behind them, answered or given up on, since its boot. All of them, not
+   *  the last: launching an app that still runs brings the same process forward (CodeRabbit, #1546). */
+  private readonly firstTreeDone = new Map<string, Set<number>>()
   private readonly touchTakes = new Map<string, Promise<AppTouchReport[]>>()
 
   constructor(private readonly host: ObserverHost, opts: AppObserverOptions = {}) {
     this.root = opts.root ?? '/tmp'
     this.deadlineMs = opts.deadlineMs ?? 1_500
+    this.launchDeadlineMs = opts.launchDeadlineMs ?? LAUNCH_DEADLINE_MS
+    this.launchRecheckMs = opts.launchRecheckMs ?? LAUNCH_RECHECK_MS
     this.pollMs = opts.pollMs ?? 5
     this.lateAnswerMs = opts.lateAnswerMs ?? LATE_ANSWER_MS
     this.staleQueueMs = opts.staleQueueMs ?? STALE_QUEUE_MS
@@ -153,6 +175,7 @@ export class AppObserver {
    * directory (a symlink) is removed rather than followed.
    */
   async prepare(udid: string): Promise<void> {
+    this.firstTreeDone.delete(udid)
     const dir = this.dir(udid)
     const st = await lstat(dir).catch(() => undefined)
     if (st && (!st.isDirectory() || st.isSymbolicLink())) await rm(dir, { force: true, recursive: true })
@@ -229,13 +252,20 @@ export class AppObserver {
    * The app's UI tree, from XCUITest's own snapshot taken inside the app (#1505), in line with the reads on this device.
    * `answer` carries the nodes, the scene's orientation and the answering pid; `declined` is the app saying this read is
    * the runner's (inactive under a system alert, no snapshot, content in another process), with its reason.
+   *
+   * `launchedPid`: the process the agent launched. Its first tree is awaited longer when its observer loaded.
    */
-  tree(udid: string, bundleId: string): Promise<ObserverTreeRead> {
+  tree(udid: string, bundleId: string, launchedPid?: number): Promise<ObserverTreeRead> {
     const before = this.queues.get(udid) ?? Promise.resolve()
     const queuedAt = Date.now()
     const next = before.catch(() => undefined).then(async (): Promise<ObserverTreeRead> => {
       if (Date.now() - queuedAt > this.staleQueueMs) return { kind: 'unanswered' }
-      const got = await this.exchange(udid, bundleId, 'tree:')
+      // Judged here, behind the reads in line: one of them may have been the first.
+      const first = launchedPid !== undefined && !this.firstTreeDone.get(udid)?.has(launchedPid) ? launchedPid : undefined
+      const got = await this.exchange(udid, bundleId, 'tree:', undefined, first)
+      if (first !== undefined && (got.kind === 'body' || got.kind === 'silent')) {
+        this.firstTreeDone.set(udid, (this.firstTreeDone.get(udid) ?? new Set()).add(first))
+      }
       if (got.kind === 'unsent' || got.kind === 'foreign') return { kind: 'unanswered' }
       if (got.kind !== 'body') return got
       const pid = got.body['pid']
@@ -341,9 +371,9 @@ export class AppObserver {
    * came back was not this request's answer.
    */
   private async exchange(
-    udid: string, bundleId: string, prefix: string, attach?: (nonce: string) => { name: string; body: string },
+    udid: string, bundleId: string, prefix: string, attach?: (nonce: string) => { name: string; body: string }, launchedPid?: number,
   ): Promise<{ kind: 'body'; body: Record<string, unknown> } | { kind: 'away' } | { kind: 'silent' } | { kind: 'unsent' } | { kind: 'foreign' }> {
-    if (!attach) return this.exchangeOnce(udid, bundleId, prefix, undefined)
+    if (!attach) return this.exchangeOnce(udid, bundleId, prefix, undefined, launchedPid)
     let attached: string | undefined
     try {
       return await this.exchangeOnce(udid, bundleId, prefix, (nonce) => {
@@ -361,6 +391,7 @@ export class AppObserver {
 
   private async exchangeOnce(
     udid: string, bundleId: string, prefix: string, attach: ((nonce: string) => { name: string; body: string }) | undefined,
+    launchedPid?: number,
   ): Promise<{ kind: 'body'; body: Record<string, unknown> } | { kind: 'away' } | { kind: 'silent' } | { kind: 'unsent' } | { kind: 'foreign' }> {
     if (!bundleId) return { kind: 'unsent' }
     const dir = this.dir(udid)
@@ -385,7 +416,9 @@ export class AppObserver {
       return { kind: 'unsent' }   // no directory: the device was not prepared (an older boot path)
     }
     const asked = Date.now()
-    const deadline = asked + this.deadlineMs
+    let deadline = asked + this.deadlineMs
+    let recheckAt = Infinity
+    let rechecking = false
     // Whether the app has a process, asked once an answer is late; a failed ask counts as running, so it is not judged away.
     let running: Promise<boolean> | undefined
     let runningNow: boolean | undefined
@@ -400,13 +433,33 @@ export class AppObserver {
         return { kind: 'foreign' }
       }
       if (runningNow === false) break
-      if (Date.now() >= deadline) break
+      if (Date.now() >= deadline) {
+        if (recheckAt !== Infinity || launchedPid === undefined || !(await this.observerIn(dir, bundleId, launchedPid))) break
+        deadline = asked + this.launchDeadlineMs
+        recheckAt = Date.now()
+      }
+      // An app that crashes as it comes up, or is sent away, is not worth the longer wait. Nor is another process of it
+      // (reopened from its icon): the `started` file speaks for the launched one only (CodeRabbit, #1546).
+      if (Date.now() >= recheckAt) {
+        recheckAt = Date.now() + this.launchRecheckMs
+        if (await this.markedAway(dir, bundleId)) { runningNow = false; break }
+        // One at a time: a lookup can outlast the interval on a busy host (CodeRabbit, #1546).
+        if (!rechecking) {
+          rechecking = true
+          void this.host.appPid?.(udid, bundleId).then((pid) => {
+            rechecking = false
+            if (pid === null) runningNow = false
+            else if (pid !== launchedPid) deadline = 0
+          }, () => { rechecking = false /* not known: waited for as before */ })
+        }
+      }
       if (!running && Date.now() - asked >= this.processCheckMs) {
         // An app sent to the background since the check before the request: its marker is as good as no process.
         if (await this.markedAway(dir, bundleId)) { runningNow = false; break }
         running = this.host.appRunning(udid, bundleId).catch(() => true)
         void running.then((r) => { runningNow = r })
       }
+      // periodic: ios-first-tree-wait
       await new Promise((r) => setTimeout(r, this.pollMs))
     }
     // Given up on: the request is taken back, so an app that starts later does not answer it into a file nobody reads,
@@ -525,7 +578,12 @@ export class AppObserver {
   async startedIn(udid: string, bundleId: string, pid: number): Promise<boolean> {
     const now = await this.host.appPid?.(udid, bundleId).catch(() => null)
     if (now !== pid) return false
-    const file = join(this.dir(udid), `started.${pid}`)
+    return this.observerIn(this.dir(udid), bundleId, pid)
+  }
+
+  /** Whether process `pid` loaded this bundle's observer, by its `started.<pid>` file. */
+  private async observerIn(dir: string, bundleId: string, pid: number): Promise<boolean> {
+    const file = join(dir, `started.${pid}`)
     const st = await lstat(file).catch(() => undefined)
     if (!st?.isFile()) return false
     return (await readFile(file, 'utf8').catch(() => undefined)) === bundleId
