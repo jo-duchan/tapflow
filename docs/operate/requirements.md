@@ -21,14 +21,14 @@ The tapflow agent starts the simulators and emulators and streams them to the re
 ### iOS (Mac) {#ios}
 
 - An Apple silicon Mac. The agent's iOS helper programs are built for arm64 only, so an Intel Mac cannot run iOS simulators with tapflow. Intel support is tracked in [#464](https://github.com/jo-duchan/tapflow/issues/464) and not scheduled.
-- Xcode, with an iOS simulator runtime installed.
+- Xcode, with an iOS simulator runtime installed. Choose a runtime for iOS 17 or later: parts of tapflow that run inside the simulator, such as the one [network control](/testing/network-control) uses, are built for iOS 17 or later. The iOS versions your Xcode can run are in the **Simulator** column of Apple's [Xcode system requirements](https://developer.apple.com/xcode/system-requirements/). tapflow runs iPhone and iPad simulators, but is not tested on every iOS version.
 - tapflow is tested on macOS 26 and 27 with Xcode 26 and 27. The agent does not check the version, but other versions are not tested, so when a new one comes out, stay on a tested version until tapflow supports it.
 
 ### Android (Mac) {#android}
 
 - tapflow is tested on Apple silicon Macs. Android on an Intel Mac is not tested.
 - The Android SDK, with `adb` and the `emulator` tool. tapflow looks for it in `ANDROID_HOME`, `ANDROID_SDK_ROOT`, `~/Library/Android/sdk` and on `PATH`.
-- An Android Virtual Device (AVD). `tapflow setup android` creates AVDs from the android-35 `google_apis` image, `arm64-v8a` on Apple silicon.
+- An Android Virtual Device (AVD). `tapflow setup android` creates AVDs from the android-35 `google_apis` image, `arm64-v8a` on Apple silicon. To test on another Android version, or on another phone, tablet or foldable, [create an AVD](/operate/agents#create-an-avd) from a `google_apis` image. tapflow is not tested on every Android version.
 
 ### Windows (Android only) {#windows}
 
