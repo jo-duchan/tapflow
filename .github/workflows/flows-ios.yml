@@ -81,6 +81,32 @@ jobs:
           echo "SDK $sdk, runtime $runtime"
           xcrun simctl create tf-flows "iPhone 17" "$runtime"
 
+      # The runner has 3 cores. In the first trial a new simulator's first boot and the build of the UI-tree runner
+      # overlapped the first flows, and the agent's event loop stood still for up to 174 s at a time. The agent finds
+      # this build and has only its stamp left to write.
+      - name: Build the UI-tree runner
+        run: |
+          set -euo pipefail
+          udid=$(xcrun simctl list devices -j | jq -er '[.devices[][] | select(.name == "tf-flows")][0].udid')
+          cd packages/ios-agent/xctest-runner
+          xcodebuild build-for-testing -project TapflowTreeRunner.xcodeproj -scheme TreeRunner \
+            -destination "platform=iOS Simulator,id=$udid" -derivedDataPath build -quiet
+
+      - name: Boot the simulator and let its first boot settle
+        run: |
+          set -euo pipefail
+          xcrun simctl bootstatus tf-flows -b | tail -1
+          calm=0
+          for i in $(seq 60); do
+            idle=$(top -l 2 -n 0 -s 5 | awk '/CPU usage/ { v = $7 } END { print int(v) }')
+            echo "$(date -u +%T) idle ${idle}%"
+            if [ "$idle" -ge 50 ]; then calm=$((calm + 1)); else calm=0; fi
+            [ "$calm" -ge 3 ] && exit 0
+            sleep 5
+          done
+          echo "::warning::the simulator never settled; the flows run on a busy machine"
+          top -l 1 -o cpu -n 12 -stats command,cpu,mem | tail -13
+
       - name: Replay the flows
         env:
           # A hosted runner has 7 GB, and the default limit would refuse to open a session on it.
