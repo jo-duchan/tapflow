@@ -122,6 +122,11 @@ describe('validateZip', () => {
     expect(validateZip(p)).toMatch(/Corrupt or invalid \.app\.zip/)
   })
 
+  it('reports a size overflow marker with no Zip64 field to replace it as corrupt', () => {
+    expect(validateZip(zip([...APP, { name: 'Demo.app/big', data: 'x', declaredSize: 0xffffffff }])))
+      .toMatch(/Corrupt or invalid \.app\.zip/)
+  })
+
   it('reads an archive comment, including one that contains an end-of-central-directory signature', () => {
     expect(validateZip(zip(APP, { comment: 'built by CI' }))).toBeNull()
     expect(validateZip(zip(APP, { comment: 'PK\u0005\u0006 looks like a record' }))).toBeNull()
@@ -133,6 +138,7 @@ describe('validateZip', () => {
       expect(readZipEntries(p).map((e) => e.names[0])).toEqual([
         'Demo.app/', 'Demo.app/Info.plist', 'Demo.app/Demo', 'Demo.app/link',
       ])
+      expect(readZipEntries(p).map((e) => e.uncompressedSize)).toEqual([0, Buffer.byteLength(PLIST), 4, 4])
       expect(validateZip(p)).toMatch(/symbolic link/)
     }
     process.env.TAPFLOW_MAX_UNPACKED_BYTES = '100'
