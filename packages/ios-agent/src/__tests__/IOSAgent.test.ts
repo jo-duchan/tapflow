@@ -452,7 +452,7 @@ describe('IOSAgent', () => {
       await relay.close()
     })
 
-    // Mutation: write the download to a random temp name. `installFrom` branches on the extension,
+    // Mutation: write the download to a random temp name. `appToInstall` branches on the extension,
     // so a zip would go straight to `simctl` unopened — the comment beside that branch says exactly
     // this, and nothing held it.
     it('keeps the upload filename, because the extension decides how it installs', async () => {
@@ -583,6 +583,36 @@ describe('IOSAgent', () => {
       expect(spawnSync('zip', ['-y', out, 'Evil.app'], { cwd: src }).status).toBe(0)
       await expect(agent.installBuild('dev-1', out)).rejects.toThrow(/No \.app directory found in the archive/)
       expect(simctl.installApp).not.toHaveBeenCalled()
+    })
+
+    // The app being replaced stays until there is an app to put in its place: an archive that does not extract, or
+    // holds no usable `.app`, used to fail only after the uninstall and leave the simulator with neither.
+    // Mutation: uninstall before extracting. `uninstallApp` is then called for both.
+    it('installBuild keeps the installed app when the archive is refused', async () => {
+      const simctl = mockSimctl()
+      const agent = new IOSAgent({}, simctl) as unknown as WithInstallBuild
+      const src = fs.mkdtempSync(path.join(os.tmpdir(), 'tapflow-arch-keep-'))
+      const corrupt = path.join(src, 'corrupt.app.zip')
+      fs.writeFileSync(corrupt, Buffer.from('not a zip'))
+      fs.mkdirSync(path.join(src, 'outside'))
+      fs.symlinkSync(path.join(src, 'outside'), path.join(src, 'Evil.app'))
+      const linked = path.join(src, 'Evil.app.zip')
+      expect(spawnSync('zip', ['-y', linked, 'Evil.app'], { cwd: src }).status).toBe(0)
+
+      for (const archive of [corrupt, linked]) {
+        await expect(agent.installBuild('dev-1', archive, 'com.example.demo')).rejects.toThrow(ValidationError)
+      }
+      expect(simctl.uninstallApp).not.toHaveBeenCalled()
+      expect(simctl.installApp).not.toHaveBeenCalled()
+    })
+
+    it('installBuild uninstalls the previous app after extracting and before installing', async () => {
+      const simctl = mockSimctl()
+      const agent = new IOSAgent({}, simctl) as unknown as WithInstallBuild
+      await agent.installBuild('dev-1', makeSimAppArchive('OrderApp', '.app.zip'), 'com.example.demo')
+      const uninstall = (simctl.uninstallApp as ReturnType<typeof vi.fn>).mock.invocationCallOrder[0]
+      const install = (simctl.installApp as ReturnType<typeof vi.fn>).mock.invocationCallOrder[0]
+      expect(uninstall).toBeLessThan(install)
     })
 
     it('installBuild rejects a tar.gz with no .app directory', async () => {
