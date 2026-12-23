@@ -142,8 +142,9 @@ export class AppObserver {
   // One request at a time per device: the observer answers the request it reads, and a second written before the
   // first is answered would replace it — a keyboard probe and a field read are often asked together.
   private readonly queues = new Map<string, Promise<unknown>>()
-  /** The process per device whose first tree is behind it, answered or given up on. */
-  private readonly firstTreeDone = new Map<string, number>()
+  /** The processes per device whose first tree is behind them, answered or given up on, since its boot. All of them, not
+   *  the last: launching an app that still runs brings the same process forward (CodeRabbit, #1546). */
+  private readonly firstTreeDone = new Map<string, Set<number>>()
   private readonly touchTakes = new Map<string, Promise<AppTouchReport[]>>()
 
   constructor(private readonly host: ObserverHost, opts: AppObserverOptions = {}) {
@@ -174,6 +175,7 @@ export class AppObserver {
    * directory (a symlink) is removed rather than followed.
    */
   async prepare(udid: string): Promise<void> {
+    this.firstTreeDone.delete(udid)
     const dir = this.dir(udid)
     const st = await lstat(dir).catch(() => undefined)
     if (st && (!st.isDirectory() || st.isSymbolicLink())) await rm(dir, { force: true, recursive: true })
@@ -259,9 +261,11 @@ export class AppObserver {
     const next = before.catch(() => undefined).then(async (): Promise<ObserverTreeRead> => {
       if (Date.now() - queuedAt > this.staleQueueMs) return { kind: 'unanswered' }
       // Judged here, behind the reads in line: one of them may have been the first.
-      const first = launchedPid !== undefined && this.firstTreeDone.get(udid) !== launchedPid ? launchedPid : undefined
+      const first = launchedPid !== undefined && !this.firstTreeDone.get(udid)?.has(launchedPid) ? launchedPid : undefined
       const got = await this.exchange(udid, bundleId, 'tree:', undefined, first)
-      if (first !== undefined && (got.kind === 'body' || got.kind === 'silent')) this.firstTreeDone.set(udid, first)
+      if (first !== undefined && (got.kind === 'body' || got.kind === 'silent')) {
+        this.firstTreeDone.set(udid, (this.firstTreeDone.get(udid) ?? new Set()).add(first))
+      }
       if (got.kind === 'unsent' || got.kind === 'foreign') return { kind: 'unanswered' }
       if (got.kind !== 'body') return got
       const pid = got.body['pid']
@@ -413,7 +417,6 @@ export class AppObserver {
     }
     const asked = Date.now()
     let deadline = asked + this.deadlineMs
-    let comingUp = launchedPid
     let recheckAt = Infinity
     // Whether the app has a process, asked once an answer is late; a failed ask counts as running, so it is not judged away.
     let running: Promise<boolean> | undefined
@@ -430,16 +433,19 @@ export class AppObserver {
       }
       if (runningNow === false) break
       if (Date.now() >= deadline) {
-        if (comingUp === undefined || !(await this.observerIn(dir, bundleId, comingUp))) break
-        comingUp = undefined
+        if (recheckAt !== Infinity || launchedPid === undefined || !(await this.observerIn(dir, bundleId, launchedPid))) break
         deadline = asked + this.launchDeadlineMs
         recheckAt = Date.now()
       }
-      // An app that crashes as it comes up, or is sent away, is not worth the longer wait.
+      // An app that crashes as it comes up, or is sent away, is not worth the longer wait. Nor is another process of it
+      // (reopened from its icon): the `started` file speaks for the launched one only (CodeRabbit, #1546).
       if (Date.now() >= recheckAt) {
         recheckAt = Date.now() + this.launchRecheckMs
         if (await this.markedAway(dir, bundleId)) { runningNow = false; break }
-        void this.host.appRunning(udid, bundleId).catch(() => true).then((r) => { if (!r) runningNow = false })
+        void this.host.appPid?.(udid, bundleId).then((pid) => {
+          if (pid === null) runningNow = false
+          else if (pid !== launchedPid) deadline = 0
+        }, () => { /* not known: waited for as before */ })
       }
       if (!running && Date.now() - asked >= this.processCheckMs) {
         // An app sent to the background since the check before the request: its marker is as good as no process.
@@ -447,6 +453,7 @@ export class AppObserver {
         running = this.host.appRunning(udid, bundleId).catch(() => true)
         void running.then((r) => { runningNow = r })
       }
+      // periodic: ios-first-tree-wait
       await new Promise((r) => setTimeout(r, this.pollMs))
     }
     // Given up on: the request is taken back, so an app that starts later does not answer it into a file nobody reads,
