@@ -1,7 +1,7 @@
 import { spawnSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
 import {
-  createReadStream, createWriteStream, existsSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, writeFileSync,
+  createReadStream, createWriteStream, existsSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, statSync, writeFileSync,
 } from 'node:fs'
 import { homedir, tmpdir } from 'node:os'
 import { posix as posixPath } from 'node:path'
@@ -247,14 +247,7 @@ export async function checkAndFixAndroidSdkLinux(
   const missing = missingSdkPackagesLinux(deps, sdk)
   if (sdkmanager && missing.length === 0) {
     const reg = await applyLinuxShellEnv(deps, sdk)
-    const needsLiveShellRefresh = Boolean(reg && !reg.added && !reg.skipped && deps.which('adb') === null)
-    const detail = reg?.added
-      ? newShellHint(reg.file)
-      : reg?.skipped
-        ? `ANDROID_HOME/PATH is not configured in ${reg.file} — add it, or re-run tapflow setup android in a terminal.`
-        : needsLiveShellRefresh
-          ? newShellHint(reg!.file)
-          : undefined
+    const detail = shellEnvDetailFor(deps, reg, sdk)
     return {
       result: {
         label: `Android SDK ready: ${sdk}`,
@@ -308,11 +301,7 @@ export async function checkAndFixAndroidSdkLinux(
     return { result: { label: 'Android SDK', ok: false, detail }, sdk, ok: false }
   }
   const reg = await applyLinuxShellEnv(deps, sdk)
-  const envNote = reg?.added
-    ? ` ${newShellHint(reg.file)}`
-    : reg?.skipped
-      ? ` ANDROID_HOME/PATH was not added to ${reg.file}.`
-      : ''
+  const envNote = shellEnvNoteFor(reg, sdk)
   return {
     result: {
       label: 'Android SDK installed',
@@ -341,17 +330,29 @@ export function shellQuoteSingle(value: string): string {
   return `'${value.replace(/'/g, `'\\''`)}'`
 }
 
-function linuxShellEnvBlock(sdk: string): string {
-  return (
-    `${ANDROID_ENV_MARKER_START}\n` +
-    `export ANDROID_HOME=${shellQuoteSingle(sdk)}\n` +
-    `export PATH="$ANDROID_HOME/platform-tools:$ANDROID_HOME/emulator:$PATH"\n` +
-    `${ANDROID_ENV_MARKER_END}\n`
-  )
+/** The two export lines the rc block (or a hand-edited startup file) needs. */
+function linuxShellEnvLines(sdk: string): string {
+  return `export ANDROID_HOME=${shellQuoteSingle(sdk)}\n` +
+    `export PATH="$ANDROID_HOME/platform-tools:$ANDROID_HOME/emulator:$PATH"`
 }
 
-/** Insert the marker block, or replace the existing block when it names a different SDK path. */
-function withLinuxShellEnvBlock(existing: string, sdk: string): string {
+function linuxShellEnvBlock(sdk: string): string {
+  return `${ANDROID_ENV_MARKER_START}\n${linuxShellEnvLines(sdk)}\n${ANDROID_ENV_MARKER_END}\n`
+}
+
+/** What to tell the person when their shell's rc is not one tapflow manages (only .bashrc and .zshrc are). */
+function manualShellEnvDetail(sdk: string): string {
+  return `No supported shell rc file found (only ~/.bashrc and ~/.zshrc are managed) — add these lines to your shell's startup file:\n${linuxShellEnvLines(sdk)}`
+}
+
+/** The warning for an rc whose tapflow block has a start marker but no end: rewriting it would drop the user's lines. */
+function incompleteBlockDetail(file: string): string {
+  return `${file} has ${ANDROID_ENV_MARKER_START} without its closing ${ANDROID_ENV_MARKER_END} — add the end marker or remove both marker lines by hand, then re-run tapflow setup android. The file was left unchanged.`
+}
+
+/** Insert the marker block, or replace the existing block when it names a different SDK path.
+ *  Returns null when the start marker is there without its end: no safe span to replace, so the rc is left alone. */
+function withLinuxShellEnvBlock(existing: string, sdk: string): string | null {
   const block = linuxShellEnvBlock(sdk)
   const start = existing.indexOf(ANDROID_ENV_MARKER_START)
   if (start === -1) {
@@ -359,20 +360,20 @@ function withLinuxShellEnvBlock(existing: string, sdk: string): string {
     return `${existing}${sep}${block}`
   }
   const endMarker = existing.indexOf(ANDROID_ENV_MARKER_END, start)
-  let end = existing.length
-  if (endMarker !== -1) {
-    const nl = existing.indexOf('\n', endMarker)
-    end = nl === -1 ? existing.length : nl + 1
-  }
+  if (endMarker === -1) return null
+  const nl = existing.indexOf('\n', endMarker)
+  const end = nl === -1 ? existing.length : nl + 1
   return `${existing.slice(0, start)}${block}${existing.slice(end)}`
 }
 
-/** Writes ANDROID_HOME and the SDK's tool folders into the user's shell rc, as the macOS path does. */
-export function registerLinuxShellEnv(deps: LinuxSetupDeps, sdk: string): { added: boolean; file: string } | null {
+/** Writes ANDROID_HOME and the SDK's tool folders into the user's shell rc, as the macOS path does.
+ *  The rc is left untouched, with `error` set, when its marker block is incomplete. */
+export function registerLinuxShellEnv(deps: LinuxSetupDeps, sdk: string): { added: boolean; file: string; error?: string } | null {
   const file = linuxShellRcFile(deps)
   if (!file) return null
   const existing = deps.readText(file)
   const next = withLinuxShellEnvBlock(existing, sdk)
+  if (next === null) return { added: false, file, error: incompleteBlockDetail(file) }
   if (next === existing) return { added: false, file }
   deps.write(file, next)
   return { added: true, file }
@@ -382,6 +383,27 @@ export interface LinuxShellEnvOutcome {
   added: boolean
   file: string
   skipped: boolean
+  /** Set when the rc was left untouched: its marker block is incomplete and needs fixing by hand. */
+  error?: string
+}
+
+/** What the SDK result tells the person about the rc: added, left alone, or the lines to add by hand. */
+function shellEnvDetailFor(deps: LinuxSetupDeps, reg: LinuxShellEnvOutcome | null, sdk: string): string | undefined {
+  if (!reg) return manualShellEnvDetail(sdk)
+  if (reg.added) return newShellHint(reg.file)
+  if (reg.error) return reg.error
+  if (reg.skipped) return `ANDROID_HOME/PATH is not configured in ${reg.file} — add it, or re-run tapflow setup android in a terminal.`
+  // The block is already correct; only a live shell that predates it needs the refresh hint.
+  return deps.which('adb') === null ? newShellHint(reg.file) : undefined
+}
+
+/** The same, as a note appended to the installed-SDK result. */
+function shellEnvNoteFor(reg: LinuxShellEnvOutcome | null, sdk: string): string {
+  if (!reg) return ` ${manualShellEnvDetail(sdk)}`
+  if (reg.added) return ` ${newShellHint(reg.file)}`
+  if (reg.error) return ` ${reg.error}`
+  if (reg.skipped) return ` ANDROID_HOME/PATH was not added to ${reg.file}.`
+  return ''
 }
 
 /** Asks before editing the rc file, and leaves it alone in non-interactive runs. */
@@ -390,13 +412,19 @@ export async function applyLinuxShellEnv(deps: LinuxSetupDeps, sdk: string): Pro
   if (!file) return null
   const existing = deps.readText(file)
   const next = withLinuxShellEnvBlock(existing, sdk)
+  if (next === null) return { added: false, file, skipped: true, error: incompleteBlockDetail(file) }
   if (next === existing) return { added: false, file, skipped: false }
   if (!deps.interactive()) return { added: false, file, skipped: true }
   const question = existing.includes(ANDROID_ENV_MARKER_START)
     ? `Update ANDROID_HOME in ${file} to ${sdk}?`
     : `Add ANDROID_HOME and PATH to ${file}?`
   if (!(await deps.confirm(question))) return { added: false, file, skipped: true }
-  deps.write(file, next)
+  // Re-read after the prompt: the rc may have been edited while the question was open.
+  const current = deps.readText(file)
+  const updated = withLinuxShellEnvBlock(current, sdk)
+  if (updated === null) return { added: false, file, skipped: true, error: incompleteBlockDetail(file) }
+  if (updated === current) return { added: false, file, skipped: false }
+  deps.write(file, updated)
   return { added: true, file, skipped: false }
 }
 
@@ -516,6 +544,31 @@ export function checkAccelLinux(deps: LinuxSetupDeps, sdk: string): SetupStepRes
   return { label: 'Hardware acceleration', ok: false, warn: true, detail: `${line ? `${line}. ` : ''}${KVM_GUIDANCE}` }
 }
 
+// ── atomic file replacement ────────────────────────────────────────────────
+
+/** Replace `file` with `text` atomically: a temp file beside it (same filesystem) renamed over it,
+ *  so a crash mid-write cannot leave the user's rc truncated. An existing file keeps its mode. */
+export function writeFileAtomic(file: string, text: string): void {
+  const tmp = posixPath.join(posixPath.dirname(file), `.${posixPath.basename(file)}.tapflow-${process.pid}`)
+  let mode: number | null = null
+  try {
+    mode = statSync(file).mode & 0o777
+  } catch {
+    // A file that does not exist yet gets the process umask's mode.
+  }
+  try {
+    writeFileSync(tmp, text, mode === null ? undefined : { mode })
+    renameSync(tmp, file)
+  } catch (e) {
+    try {
+      rmSync(tmp, { force: true })
+    } catch {
+      // Nothing to clean up.
+    }
+    throw e
+  }
+}
+
 // ── entry point ────────────────────────────────────────────────────────────
 
 export async function runSetupAndroidLinux(deps: LinuxSetupDeps = realLinuxDeps()): Promise<SetupStepResult[]> {
@@ -578,6 +631,7 @@ export function realLinuxDeps(): LinuxSetupDeps {
     },
     log: (line) => console.log(line),
     readText: (file) => (existsSync(file) ? readFileSync(file, 'utf8') : ''),
-    write: (file, text) => writeFileSync(file, text),
+    // Atomic, so a crash mid-write cannot truncate the user's rc.
+    write: writeFileAtomic,
   }
 }

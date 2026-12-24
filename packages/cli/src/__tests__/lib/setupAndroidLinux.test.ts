@@ -1,10 +1,12 @@
 import { describe, it, expect } from 'vitest'
 import { posix as p } from 'node:path'
+import { mkdtempSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
 import {
   KVM_GUIDANCE,
-  checkAccelLinux, checkAndFixAndroidSdkLinux, checkAndFixAvdLinux, checkAndFixJdkLinux,
-  findUsableJdkLinux, linuxSdkDir, linuxSystemImage, missingSdkPackagesLinux, registerLinuxShellEnv,
-  runSetupAndroidLinux, sdkToolEnvLinux, shellQuoteSingle,
+  applyLinuxShellEnv, checkAccelLinux, checkAndFixAndroidSdkLinux, checkAndFixAvdLinux, checkAndFixJdkLinux,
+  findUsableJdkLinux, linuxSdkDir, linuxSystemImage, missingSdkPackagesLinux, realLinuxDeps, registerLinuxShellEnv,
+  runSetupAndroidLinux, sdkToolEnvLinux, shellQuoteSingle, writeFileAtomic,
   type LinuxSetupDeps,
 } from '../../lib/setup-android-linux.js'
 import {
@@ -399,6 +401,52 @@ describe('Linux setup android: shell environment', () => {
     expect(result).toMatchObject({ ok: true, state: 'found' })
     expect(result.detail).toContain(newShellHint(BASHRC))
   })
+
+  it('leaves an rc with a start marker but no end marker untouched and reports it', async () => {
+    const pc = fakePc({ files: [BASHRC] })
+    const broken = `${ANDROID_ENV_MARKER_START}\nexport ANDROID_HOME="/old/sdk"\n`
+    pc.contents.set(BASHRC, broken)
+    const reg = registerLinuxShellEnv(pc.deps, SDK)
+    expect(reg).toEqual({ added: false, file: BASHRC, error: expect.stringContaining('without its closing') })
+    expect(pc.contents.get(BASHRC)).toBe(broken)
+
+    const applied = await applyLinuxShellEnv(pc.deps, SDK)
+    expect(applied).toMatchObject({ added: false, skipped: true, error: expect.stringContaining('without its closing') })
+    expect(pc.contents.get(BASHRC)).toBe(broken)
+    expect(pc.prompts).toEqual([])
+  })
+
+  it('reports the manual lines when the shell rc is not one tapflow manages', async () => {
+    const pc = fakePc({ files: [...PARTIAL_SDK, SDKMANAGER, AVDMANAGER, p.join(IMAGE_DIR, 'system.img')], env: { SHELL: '/usr/bin/fish' } })
+    const results = await runSetupAndroidLinux(pc.deps)
+    expect(results[1]).toMatchObject({ ok: true })
+    expect(results[1]!.detail).toContain('add these lines to your shell')
+    expect(results[1]!.detail).toContain(`ANDROID_HOME='${SDK}'`)
+  })
+
+  it('re-reads the rc after the confirm prompt and preserves an edit made meanwhile', async () => {
+    const pc = fakePc({ files: [BASHRC] })
+    pc.contents.set(BASHRC, 'export BEFORE=1\n')
+    let firstRead = true
+    pc.deps.readText = (f) => {
+      // The first read happens before the prompt; the edit only exists from the second read on.
+      if (f === BASHRC && firstRead) {
+        firstRead = false
+        return 'export BEFORE=1\n'
+      }
+      return pc.contents.get(f) ?? ''
+    }
+    pc.deps.confirm = async () => {
+      // An edit that lands while the question is on screen.
+      pc.contents.set(BASHRC, 'export BEFORE=1\nexport EDITED_WHILE_PROMPTED=1\n')
+      return true
+    }
+    const reg = await applyLinuxShellEnv(pc.deps, SDK)
+    expect(reg).toEqual({ added: true, file: BASHRC, skipped: false })
+    const text = pc.contents.get(BASHRC)!
+    expect(text).toContain('export EDITED_WHILE_PROMPTED=1')
+    expect(text).toContain(`export ANDROID_HOME='${SDK}'`)
+  })
 })
 
 describe('Linux setup android: AVDs', () => {
@@ -529,5 +577,73 @@ describe('Linux setup android: helpers', () => {
     expect(missingSdkPackagesLinux(partial.deps, SDK)).toContain('system-images;android-35;google_apis;x86_64')
     const complete = fakePc({ files: [...PARTIAL_SDK, SDKMANAGER, p.join(image, 'system.img')] })
     expect(missingSdkPackagesLinux(complete.deps, SDK)).not.toContain('system-images;android-35;google_apis;x86_64')
+  })
+})
+
+describe('Linux setup android: atomic rc writes', () => {
+  it('replaces a file via a temp file on the same filesystem, with no leftovers', () => {
+    const dir = mkdtempSync(p.join(tmpdir(), 'tapflow-atomic-'))
+    try {
+      const file = p.join(dir, '.bashrc')
+      writeFileSync(file, 'export BEFORE=1\n')
+      writeFileAtomic(file, `export BEFORE=1\nexport ANDROID_HOME='${SDK}'\n`)
+      expect(readFileSync(file, 'utf8')).toBe(`export BEFORE=1\nexport ANDROID_HOME='${SDK}'\n`)
+      // The temp file was renamed over the target, not copied: the inode changed and nothing is left behind.
+      expect(readdirSync(dir)).toEqual(['.bashrc'])
+    } finally {
+      rmSync(dir, { recursive: true, force: true })
+    }
+  })
+
+  it('keeps the mode of an existing file and leaves a new file to the umask', () => {
+    const dir = mkdtempSync(p.join(tmpdir(), 'tapflow-atomic-'))
+    try {
+      const file = p.join(dir, '.zshrc')
+      writeFileSync(file, 'old', { mode: 0o600 })
+      writeFileAtomic(file, 'new')
+      expect(statSync(file).mode & 0o777).toBe(0o600)
+
+      const fresh = p.join(dir, '.bashrc')
+      writeFileAtomic(fresh, 'new')
+      // The temp file was created with default permissions before the rename.
+      expect(statSync(fresh).mode & 0o777).toBe(0o666 & ~process.umask())
+    } finally {
+      rmSync(dir, { recursive: true, force: true })
+    }
+  })
+
+  it('cleans up its temp file when the write fails, and the target keeps its old content', () => {
+    const dir = mkdtempSync(p.join(tmpdir(), 'tapflow-atomic-'))
+    try {
+      const file = p.join(dir, '.bashrc')
+      writeFileSync(file, 'old content\n')
+      // An unwritable target directory makes the temp-file write throw before the rename.
+      const broken = p.join(dir, 'nope', '.bashrc')
+      expect(() => writeFileAtomic(broken, 'text')).toThrow()
+      expect(readdirSync(dir)).toEqual(['.bashrc'])
+      expect(readFileSync(file, 'utf8')).toBe('old content\n')
+    } finally {
+      rmSync(dir, { recursive: true, force: true })
+    }
+  })
+
+  it('writes the real rc through the atomic path', () => {
+    const dir = mkdtempSync(p.join(tmpdir(), 'tapflow-atomic-'))
+    try {
+      const file = p.join(dir, '.bashrc')
+      writeFileSync(file, '')
+      const pc = fakePc()
+      pc.deps.home = dir
+      pc.deps.readText = (f) => (f === file ? readFileSync(file, 'utf8') : '')
+      pc.deps.write = (f, text) => writeFileAtomic(f, text)
+      expect(registerLinuxShellEnv(pc.deps, SDK)).toEqual({ added: true, file: file })
+      expect(readFileSync(file, 'utf8')).toContain(ANDROID_ENV_MARKER_START)
+    } finally {
+      rmSync(dir, { recursive: true, force: true })
+    }
+  })
+
+  it('is what the real deps write the rc with', () => {
+    expect(realLinuxDeps().write).toBe(writeFileAtomic)
   })
 })
