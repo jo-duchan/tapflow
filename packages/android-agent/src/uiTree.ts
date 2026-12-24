@@ -62,13 +62,14 @@ const CLICKS = (a: Record<string, string>): boolean => a['clickable'] === 'true'
 
 /**
  * The node whose text titles the row that the unnamed switch or checkbox at `i` belongs to, or undefined. Its row is
- * itself when it takes the touch (a Compose `toggleable`), else the nearest node that does (a settings row, whose switch
- * takes none). Only a row that is for this one control: another thing to press, check, scroll or type into inside it and
+ * itself when it takes the touch or holds the text (a Compose `toggleable`, and a `selectable` that is selected, which
+ * takes none any more), else the nearest node that takes one (a settings row, whose switch does not). Only a row that is for this one control: another thing to press, check, scroll or type into inside it and
  * the text may be about that (an alarm's card opens the alarm, and has its own switch).
  */
 function rowTitle(nodes: readonly RawNode[], i: number): number | undefined {
   let row = i
-  if (!CLICKS(nodes[i]!.attrs)) {
+  const texts = (n: RawNode) => !!n.attrs['text']?.trim()
+  if (!CLICKS(nodes[i]!.attrs) && !nodes.slice(i + 1, nodes[i]!.end).some(texts)) {
     do row = nodes[row]!.parent
     while (row >= 0 && !CLICKS(nodes[row]!.attrs))
     if (row < 0 || nodes[row]!.attrs['checkable'] === 'true') return undefined
@@ -78,9 +79,10 @@ function rowTitle(nodes: readonly RawNode[], i: number): number | undefined {
     if (k === i) continue
     const a = nodes[k]!.attrs
     if (CLICKS(a) || a['checkable'] === 'true' || a['scrollable'] === 'true' || a['password'] === 'true' || toRole(a['class'] ?? '') === 'input') return undefined
-    if (title === undefined && a['text']?.trim()) title = k
+    if (title === undefined && texts(nodes[k]!)) title = k
   }
-  // A dump that left the title out would have the row go by its summary.
+  // A dump leaves out what is off the screen, and a settings row without its title would go by its summary. Only the
+  // framework's id says which text is one: elsewhere this is the first text of the row that shows.
   return title !== undefined && nodes[title]!.attrs['resource-id'] !== 'android:id/summary' ? title : undefined
 }
 
@@ -160,6 +162,7 @@ export function parseUiAutomatorTree(xml: string, screen?: { width: number; heig
     if (x2 <= x1 || y2 <= y1) continue
 
     const label = attrs['text'] || attrs['content-desc'] || ''
+    // `Reach.java`'s `kept` is this rule on the device: change both, or a node only this one keeps cannot be pressed.
     const interactive =
       attrs['clickable'] === 'true' ||
       attrs['long-clickable'] === 'true' ||

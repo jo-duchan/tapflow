@@ -417,6 +417,7 @@ describe('turnOn / turnOff — a row whose title is another element (Android set
     ['an id the titles share', 'turnOn: { id: "android:id/title" }', [text('Wi-Fi', 0.3, { identifier: 'android:id/title' }), row('Wi-Fi', 0.3, false)[1]!]],
     ['a bare text that is that id', 'turnOn: "android:id/title"', [text('Wi-Fi', 0.3, { identifier: 'android:id/title' }), row('Wi-Fi', 0.3, false)[1]!]],
     ['the title of two rows', 'turnOn: "Sound"', [...row('Sound', 0.3, false), ...row('Sound', 0.5, false)]],
+    ['a title that a row the agent could not title has too', 'turnOn: "Sound"', [text('Sound', 0.3), el({ checked: false, frame: { x: 0.8, y: 0.3, width: 0.12, height: 0.04 } }), ...row('Sound', 0.5, false)]],
     ['a summary', 'turnOn: "1:00 PM"', [...row('24-hour', 0.3, false), text('1:00 PM', 0.34)]],
     ['a title and an index, which counts as tapOn does', 'turnOn: { label: "Bold text", index: 0 }', row('Bold text', 0.3, false)],
     ['the title as text, by role', 'turnOn: { label: "Bold text", role: text }', row('Bold text', 0.3, false)],
@@ -446,6 +447,10 @@ describe('turnOn / turnOff — a row whose title is another element (Android set
     expect((await run(moved(false), 'turnOn: "B"')).status).toBe('failed')
     const gone = rig((_n, p) => p === undefined ? [HEAD, ...row('B', 0.3, false), ...row('A', 0.4, true)] : [HEAD, ...row('A', 0.3, true)])
     expect((await run(gone, 'turnOn: "B"')).status).toBe('failed')
+    // The same with a page above it that did not move.
+    const above = [HEAD, text('One', 0.1), text('Two', 0.15), text('Three', 0.2)]
+    const under = rig((_n, p) => p === undefined ? [...above, ...row('B', 0.3, false), ...row('A', 0.4, true)] : [...above, ...row('A', 0.3, true)])
+    expect((await run(under, 'turnOn: "B"')).status).toBe('failed')
   })
 
   it.each([['says the state', 'Sound is on'], ['is no longer sent', undefined]])('passes when the title %s after the press', async (_, title) => {
@@ -460,6 +465,19 @@ describe('turnOn / turnOff — a row whose title is another element (Android set
       ? [HEAD, text('Volume', 0.7), ...row('Wi-Fi', 0.3, false)]
       : [text('Networks', 0.05), text('Saved', 0.8), ...row('Notify me', 0.3, true)])
     expect((await run(r, 'turnOn: "Wi-Fi"')).status).toBe('failed')
+  })
+
+  it.each([ID, undefined])('nor on a page that kept only the back button (id %s)', async (identifier) => {
+    const page = (head: string, title: string, on: boolean) => [text('Navigate up', 0.02), text(head, 0.05), ...row(title, 0.3, on, { identifier })]
+    expect((await run(rig((_n, p) => p === undefined ? page('Network', 'Wi-Fi', false) : page('Saved', 'Notify me', true)), 'turnOn: "Wi-Fi"')).status).toBe('failed')
+  })
+
+  it.each([
+    ['moved', [text('A banner', 0.1), ...row('Sound is on', 0.4, true, { identifier: 'app:id/sound' })]],
+    ['now reads as another row did', [HEAD, ...row('Sound is on', 0.3, true, { identifier: 'app:id/sound' }), ...row('On', 0.5, true, { identifier: 'app:id/x' })]],
+  ])('believes an id of the app\'s own when the title changed and %s', async (_, after) => {
+    const r = rig((_n, p) => p === undefined ? [HEAD, ...row('Sound is off', 0.3, false, { identifier: 'app:id/sound' }), ...row('Sound is on', 0.5, true, { identifier: 'app:id/x' })] : after)
+    expect((await run(r, 'turnOn: { id: "app:id/sound" }')).status).toBe('passed')
   })
 
   it('suggests the row by its title, for a turn and not for a tap', async () => {

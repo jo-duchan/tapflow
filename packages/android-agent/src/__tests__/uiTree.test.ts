@@ -338,6 +338,12 @@ describe('rowLabel — the title of the row an unnamed control belongs to', () =
     expect(titles(wrap(compose))).toEqual(['Toggle row'])
   })
 
+  it('stays when a selected radio row stops taking touches, and is not the text of what is around it', () => {
+    const radio = node({ checkable: 'true', checked: 'true', bounds: '[0,1000][1080,1140]' }, text('Radio row', { 'resource-id': '' }))
+    expect(titles(wrap(radio))).toEqual(['Radio row'])
+    expect(titles(wrap(row(text('Heading') + radio, { bounds: '[0,900][1080,2000]' })))).toEqual(['Radio row'])
+  })
+
   it.each([
     ['the control has a name', row(text('Dark theme') + box({ 'content-desc': 'Dark theme' }))],
     ['the row has another control', row(text('A') + box() + box({ bounds: '[700,1030][820,1110]' }))],

@@ -6,14 +6,14 @@ import type { Selector } from './schema.js'
 export const isControl = (e: UIElement): boolean => e.checked !== undefined || e.role === 'switch' || e.role === 'checkbox'
 
 /**
- * The switches and checkboxes of the rows that `named`, what a name found, is the title of (`UIElement.rowLabel`). None
- * when a control has the name itself, or when the matches read differently: "time" in "Date & time" and "Set time
- * automatically" names no one row, and taking the one that has a switch would be a guess.
+ * The switches and checkboxes of the rows titled (`UIElement.rowLabel`) by what a name found, `named`. None when it found
+ * more than those titles, and taking the one that has a switch would be a guess: "time" in "Date & time" and "Set time
+ * automatically", a control with the name itself, or the same text on a row whose switch the agent could not title.
  */
 function rowControls(tree: readonly UIElement[], named: readonly UIElement[]): UIElement[] {
   const title = named[0]?.label
-  if (!title || named.some((e) => isControl(e) || e.label !== title)) return []
-  return tree.filter((e) => isControl(e) && e.rowLabel === title)
+  const rows = title ? tree.filter((e) => isControl(e) && e.rowLabel === title) : []
+  return named.length > rows.length ? [] : rows
 }
 
 // Selector resolution: explicit id → identifier only; explicit label → exact then partial (exact only with `exact`); bare text →

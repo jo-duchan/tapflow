@@ -804,6 +804,9 @@ function controlIn(tree: readonly UIElement[], el: UIElement, sel: Selector): UI
 /** What a `turnOn` / `turnOff` pressed, to know it by on the screens read after. */
 interface Pressed { el: UIElement; control: UIElement; screen: readonly UIElement[] }
 
+/** Android's and AndroidX's own ids for the switch in a settings row: the same in every row of every app. */
+const ROW_SWITCH_ID = /^android:id\/|:id\/switchWidget$/
+
 /**
  * `was`, on a later screen. Not by the selector: a press that opened a page leaves "the first switch" to be that page's,
  * a label that says its state no longer matches and "Wi-Fi" falls back to "Wi-Fi calling", and an index moves as
@@ -818,13 +821,14 @@ function foundAgain(tree: readonly UIElement[], was: UIElement, before: readonly
   const others = before.filter((e) => kind(e) && !sameBox(e, was))
   const now = tree.filter(kind)
   const alone = (es: UIElement[]) => es.length > 0 && es.every((e) => sameBox(e, es[0]!)) ? es[0] : undefined
-  // Not when its row is titled otherwise: every settings switch has one id, so alone on two pages it is two switches.
+  // Not one that every settings row's switch has, when the row is titled otherwise: alone on two pages, that is two
+  // switches. An id of the app's own is believed whatever the title says, since a title can say the state.
   const other = (e: UIElement) => !!was.rowLabel && !!e.rowLabel && e.rowLabel !== was.rowLabel
   const byId = alone(now)
-  if (was.identifier && others.length === 0 && byId && !other(byId)) return byId
+  if (was.identifier && others.length === 0 && byId && !(ROW_SWITCH_ID.test(was.identifier) && other(byId))) return byId
   const named = (e: UIElement) => e.label === was.label
   if (was.label && !others.some(named) && alone(now.filter(named))) return alone(now.filter(named))
-  // By its row's title likewise, but only to find it: a title that is gone or reads otherwise does not say it is not here.
+  // By its row's title likewise. One that is gone says nothing; one that reads otherwise may say the state (`retitled`).
   const titled = (e: UIElement) => e.rowLabel === was.rowLabel
   if (was.rowLabel && !others.some(titled) && alone(now.filter(titled))) return alone(now.filter(titled))
   const here = now.find((e) => sameFrame(e.frame, was.frame))
@@ -837,13 +841,15 @@ function foundAgain(tree: readonly UIElement[], was: UIElement, before: readonly
 
 /**
  * Whether the control now where `was` stood is it, its row's title saying its state ("Sound is off" to "Sound is on"),
- * rather than another row's or another page's: its title was no other row's, and most of what else had a name stayed put.
+ * rather than another page's: its title was no other row's, and more than half of what else had a name stayed put. Not
+ * half: a back button stays on every page. A row that came from off the screen into this one's place, with all above it
+ * unmoved, still reads as it.
  */
 function retitled(tree: readonly UIElement[], here: UIElement, was: UIElement, before: readonly UIElement[]): boolean {
   if (before.some((e) => e.rowLabel === here.rowLabel && !sameBox(e, was))) return false
   const rest = before.filter((e) => e.label !== '' && e.label !== was.rowLabel)
   const stayed = rest.filter((o) => tree.some((e) => e.label === o.label && sameFrame(e.frame, o.frame)))
-  return stayed.length * 2 >= rest.length
+  return stayed.length * 2 > rest.length
 }
 
 /** The control that was pressed, on a later screen: by itself if its id is its own, else through the element selected. */
