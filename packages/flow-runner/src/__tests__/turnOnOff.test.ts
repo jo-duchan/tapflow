@@ -284,6 +284,7 @@ describe('turnOn / turnOff — a pass that is not one', () => {
     ['the one switch left with an id that rows shared', 'turnOff: { id: sw, index: 0 }', [0.2, 0.3].map((y) => el({ identifier: 'sw', checked: true, frame: { x: 0.8, y, width: 0.12, height: 0.04 } })), [el({ identifier: 'sw', checked: false, frame: { x: 0.8, y: 0.6, width: 0.12, height: 0.04 } })]],
     ['another with the shared id whose label only contains it', 'turnOff: Wi-Fi', [el({ identifier: 'sw', label: 'Wi-Fi', checked: true }), el({ identifier: 'sw', label: 'Sound', checked: true, frame: ROW })], [el({ identifier: 'sw', label: 'Wi-Fi calling', checked: false })]],
     ['a second one with its id, come up above it', 'turnOff: { id: sw }', [el({ identifier: 'sw', checked: true })], [el({ identifier: 'sw', checked: false, frame: { x: 0.8, y: 0.1, width: 0.12, height: 0.04 } }), el({ identifier: 'sw', checked: false, frame: { x: 0.8, y: 0.6, width: 0.12, height: 0.04 } })]],
+    ['one of another label in its place, when its id has come to be shared', 'turnOff: { id: sw }', [el({ identifier: 'sw', label: 'Wi-Fi', checked: true })], [el({ identifier: 'sw', label: 'Sound', checked: false }), el({ identifier: 'sw', label: 'Light', checked: false, frame: ROW })]],
     ['another whose label only contains it', 'turnOff: Wi-Fi', [el({ label: 'Wi-Fi', checked: true })], [el({ label: 'Wi-Fi calling', checked: false })]],
   ])('does not read %s as the one it pressed', async (_, step, before, after) => {
     const r = rig((_, at) => (at === undefined ? before : after))
@@ -302,6 +303,7 @@ describe('turnOn / turnOff — a pass that is not one', () => {
     ['whose label says its state, among rows of one id', 'turnOn: Wi-Fi', [row('Wi-Fi, off', 0.2, false), row('Sound, off', 0.3, false)], [row('Wi-Fi, on', 0.2, true), row('Sound, off', 0.3, false)]],
     ['that a sorted list moved, by its label', 'turnOn: { id: row, index: 1 }', [row('Sound', 0.2, false), row('Wi-Fi', 0.3, false)], [row('Wi-Fi', 0.2, true), row('Sound', 0.3, false)]],
     ['that stays where it was as others with its id come up', 'turnOn: { id: row }', [row('', 0.2, false)], [row('', 0.2, true), row('', 0.3, false)]],
+    ['that stays where it was as another of its name comes up', 'turnOn: Enabled', [el({ label: 'Enabled', checked: false })], [el({ label: 'Enabled', checked: false, frame: ROW }), el({ label: 'Enabled', checked: true })]],
   ])('knows one %s', async (_, step, before, after) => {
     const r = rig((_now, at) => (at === undefined ? before : after))
     const result = await run(r, step)
