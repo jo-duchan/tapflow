@@ -169,6 +169,12 @@ describe('turnOn / turnOff — refused without a press', () => {
     expect(r.taps).toEqual([])
   })
 
+  it('gives the wait for it to be enabled and the wait for a touch to reach it one timeout between them', async () => {
+    const r = rig((now) => wifi(false, { enabled: now > 1500 }), () => ({ state: 'occluded', by: 'Tab Bar' }) as ReachResult)
+    expect((await run(r, 'turnOn: { id: wifi }')).failureMessage).toContain('is covered by Tab Bar')
+    expect(r.at()).toBeLessThan(2600)
+  })
+
   it('does not press one that came to be so while the touch waited', async () => {
     // Off when it is first read, on by the time the slide-in has passed.
     const last: LastAction = { at: 0, screen: [] }
@@ -224,6 +230,7 @@ describe('turnOn / turnOff — a pass that is not one', () => {
   it.each<[string, string, UIElement[], UIElement[]]>([
     ['the first switch of the page the press opened', 'turnOff: { role: switch, index: 0 }', [el({ checked: true })], [el({ checked: false, frame: { x: 0.8, y: 0.6, width: 0.12, height: 0.04 } })]],
     ['its only switch, with no index', 'turnOff: { role: switch }', [el({ checked: true })], [el({ checked: false, frame: { x: 0.8, y: 0.6, width: 0.12, height: 0.04 } })]],
+    ['the unnamed switch of a row whose label only contains it', 'turnOff: Wi-Fi', toggle(true), [el({ label: 'Wi-Fi calling', frame: ROW, checked: false }), el({ checked: false })]],
     ['another whose label only contains it', 'turnOff: Wi-Fi', [el({ label: 'Wi-Fi', checked: true })], [el({ label: 'Wi-Fi calling', checked: false })]],
   ])('does not read %s as the one it pressed', async (_, step, before, after) => {
     const r = rig((_, at) => (at === undefined ? before : after))

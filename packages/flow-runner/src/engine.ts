@@ -847,6 +847,8 @@ async function turn(driver: FlowDriver, written: Selector, want: boolean, timeou
         continue
       } else if (!control.enabled) blocked = `${name} is disabled, so it cannot be turned ${onOff(want)}`
       else {
+        // What stood in the way before no longer does: a failure from here says its own reason.
+        blocked = undefined
         const waited = report.transitionWaitMs ?? 0
         const [x, y] = control === el
           ? await touchPoint(driver, left(), timeoutMs, pace, report, true)
