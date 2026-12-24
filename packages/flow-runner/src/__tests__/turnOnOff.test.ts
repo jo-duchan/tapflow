@@ -283,6 +283,7 @@ describe('turnOn / turnOff — a pass that is not one', () => {
     ['the unnamed switch of a row whose label only contains it', 'turnOff: Wi-Fi', toggle(true), [el({ label: 'Wi-Fi calling', frame: ROW, checked: false }), el({ checked: false })]],
     ['the one switch left with an id that rows shared', 'turnOff: { id: sw, index: 0 }', [0.2, 0.3].map((y) => el({ identifier: 'sw', checked: true, frame: { x: 0.8, y, width: 0.12, height: 0.04 } })), [el({ identifier: 'sw', checked: false, frame: { x: 0.8, y: 0.6, width: 0.12, height: 0.04 } })]],
     ['another with the shared id whose label only contains it', 'turnOff: Wi-Fi', [el({ identifier: 'sw', label: 'Wi-Fi', checked: true }), el({ identifier: 'sw', label: 'Sound', checked: true, frame: ROW })], [el({ identifier: 'sw', label: 'Wi-Fi calling', checked: false })]],
+    ['a second one with its id, come up above it', 'turnOff: { id: sw }', [el({ identifier: 'sw', checked: true })], [el({ identifier: 'sw', checked: false, frame: { x: 0.8, y: 0.1, width: 0.12, height: 0.04 } }), el({ identifier: 'sw', checked: false, frame: { x: 0.8, y: 0.6, width: 0.12, height: 0.04 } })]],
     ['another whose label only contains it', 'turnOff: Wi-Fi', [el({ label: 'Wi-Fi', checked: true })], [el({ label: 'Wi-Fi calling', checked: false })]],
   ])('does not read %s as the one it pressed', async (_, step, before, after) => {
     const r = rig((_, at) => (at === undefined ? before : after))
@@ -294,6 +295,18 @@ describe('turnOn / turnOff — a pass that is not one', () => {
   it('knows it by its id when its label says its state', async () => {
     const r = rig((_, at) => [el({ identifier: 'wifi', label: at === undefined ? 'Wi-Fi, off' : 'Wi-Fi, on', checked: at !== undefined })])
     expect((await run(r, 'turnOn: "Wi-Fi, off"')).status).toBe('passed')
+  })
+
+  const row = (label: string, y: number, checked: boolean) => el({ identifier: 'row', label, checked, frame: { x: 0, y, width: 1, height: 0.05 } })
+  it.each<[string, string, UIElement[], UIElement[]]>([
+    ['whose label says its state, among rows of one id', 'turnOn: Wi-Fi', [row('Wi-Fi, off', 0.2, false), row('Sound, off', 0.3, false)], [row('Wi-Fi, on', 0.2, true), row('Sound, off', 0.3, false)]],
+    ['that a sorted list moved, by its label', 'turnOn: { id: row, index: 1 }', [row('Sound', 0.2, false), row('Wi-Fi', 0.3, false)], [row('Wi-Fi', 0.2, true), row('Sound', 0.3, false)]],
+    ['that stays where it was as others with its id come up', 'turnOn: { id: row }', [row('', 0.2, false)], [row('', 0.2, true), row('', 0.3, false)]],
+  ])('knows one %s', async (_, step, before, after) => {
+    const r = rig((_now, at) => (at === undefined ? before : after))
+    const result = await run(r, step)
+    expect(result.failureMessage).toBeUndefined()
+    expect(r.taps).toHaveLength(1)
   })
 
   it('takes a state that went missing for unknown, never for off, and names the agent', async () => {
@@ -317,6 +330,12 @@ describe('turnOn / turnOff — a pass that is not one', () => {
     // A page arrives at 500 ms drawing its default, off; the stored value, on, is in 900 ms later.
     const r = rig((now) => [el({ checked: now < 500 ? false : now > 1400 && r.taps.length === 0, frame: { x: 0.8, y: now < 500 ? 0.1 : 0.31, width: 0.12, height: 0.04 } }), bar(now)])
     expect((await run(r, 'turnOff: { role: switch }', { lastAction: { at: 0, screen: [] } })).status).toBe('passed')
+    expect(r.taps).toHaveLength(1)
+  })
+
+  it.each([['named', (l: string, c: boolean) => [el({ label: l, checked: c })]], ['unnamed, in a named row', (l: string, c: boolean) => [el({ label: l, checked: c, frame: ROW }), el({ checked: c })]]])('nor one of another name that came up in its place: %s', async (_, page) => {
+    const r = rig((now) => [...(now < 900 ? page('Wi-Fi', false) : page('Bluetooth', now > 1400 && r.taps.length === 0)), bar(now)])
+    expect((await run(r, 'turnOff: { role: switch, index: 0 }', { lastAction: { at: 0, screen: [] } })).status).toBe('passed')
     expect(r.taps).toHaveLength(1)
   })
 

@@ -790,30 +790,38 @@ function controlIn(tree: readonly UIElement[], el: UIElement, sel: Selector): UI
 interface Pressed { el: UIElement; control: UIElement; screen: readonly UIElement[] }
 
 /**
- * The control that was pressed, on a later screen. The selector alone can find another there: a press that opened a page
- * leaves "the first switch" to be that page's, a label that says its state no longer matches and "Wi-Fi" falls back to
- * "Wi-Fi calling", and an index moves as switches appear. So it must be the same kind with the same id, or without an id
- * the same label; and where neither says which one it is, or an index did, in the same place. An id says which one only
- * if no other had it on the screen that was pressed: Android's rows share theirs (`android:id/switch_widget`), and one
- * left alone on the next page is not the one pressed. An id that was alone on both pages is taken for the same control.
+ * `was`, on a later screen. Not by the selector: a press that opened a page leaves "the first switch" to be that page's,
+ * a label that says its state no longer matches and "Wi-Fi" falls back to "Wi-Fi calling", and an index moves as
+ * switches appear. An id or a label that one element alone had on the screen pressed, and one alone has now, finds it
+ * wherever it went; on another page that is a different control with the same name, which nothing here can tell.
+ * Otherwise it is the one in the same place: Android's rows share an id (`android:id/switch_widget`), and one left alone
+ * on the next page is not the one pressed. There its label must be the same too, unless the rows it shares its id with
+ * all stayed as they were, so that only its own label says something else now ("Wi-Fi, off" to "Wi-Fi, on").
  */
-function pressedAgain(tree: UIElement[], sel: Selector, was: Pressed): UIElement | undefined {
-  const kind = (a: UIElement, b: UIElement) => a.role === b.role && a.rawRole === b.rawRole && (a.identifier ?? '') === (b.identifier ?? '')
-  const ownId = (e: UIElement) => !!e.identifier && was.screen.filter((o) => kind(o, e) && !sameBox(o, e)).length === 0
-  // An id of its own finds it whatever its label says now.
-  if (ownId(was.control)) {
-    const byId = tree.filter((e) => kind(e, was.control))
-    if (byId.length === 1) return byId[0]
+function foundAgain(tree: readonly UIElement[], was: UIElement, before: readonly UIElement[]): UIElement | undefined {
+  const kind = (e: UIElement) => e.role === was.role && e.rawRole === was.rawRole && (e.identifier ?? '') === (was.identifier ?? '')
+  const others = before.filter((e) => kind(e) && !sameBox(e, was))
+  const now = tree.filter(kind)
+  const alone = (es: UIElement[]) => es.length > 0 && es.every((e) => sameBox(e, es[0]!)) ? es[0] : undefined
+  if (was.identifier && others.length === 0 && alone(now)) return alone(now)
+  const named = (e: UIElement) => e.label === was.label
+  if (was.label && !others.some(named) && alone(now.filter(named))) return alone(now.filter(named))
+  const here = now.find((e) => sameFrame(e.frame, was.frame))
+  if (!here || named(here)) return here
+  const stayed = others.length > 0 && others.every((o) => now.some((e) => e.label === o.label && sameFrame(e.frame, o.frame)))
+  return was.identifier && stayed ? here : undefined
+}
+
+/** The control that was pressed, on a later screen: by itself if its id is its own, else through the element selected. */
+function pressedAgain(tree: UIElement[], was: Pressed): UIElement | undefined {
+  if (was.el === was.control || was.control.identifier) {
+    const found = foundAgain(tree, was.control, was.screen)
+    if (found || was.el === was.control) return found
   }
-  const same = (a: UIElement, b: UIElement) => kind(a, b) && (a.label === b.label || !!b.identifier)
-  const placed = sel.index !== undefined || (!was.el.identifier && !was.el.label)
-  for (const el of matchSelector(tree, sel)) {
-    if (!same(el, was.el) || (!placed && el.label !== was.el.label && !ownId(was.el)) || (placed && !sameFrame(el.frame, was.el.frame))) continue
-    // The state is what is being asked, so a control that lost its own is still it.
-    const control = was.el === was.control ? el : tree.find((e) => e !== el && sitsIn(e, el) && same(e, was.control))
-    if (control && same(control, was.control)) return control
-  }
-  return undefined
+  const el = foundAgain(tree, was.el, was.screen)
+  // The state is what is being asked, so a control that lost its own is still it.
+  return el && tree.find((e) => e !== el && sitsIn(e, el) && e.role === was.control.role && e.rawRole === was.control.rawRole
+    && (e.identifier ?? '') === (was.control.identifier ?? '') && (!!e.identifier || e.label === was.control.label))
 }
 
 /**
@@ -823,7 +831,7 @@ function pressedAgain(tree: UIElement[], sel: Selector, was: Pressed): UIElement
 const HELD_MS = 2 * TRANSITION_MS
 
 const sameControl = (a: UIElement, b: UIElement): boolean =>
-  a.role === b.role && (a.identifier ?? '') === (b.identifier ?? '') && sameFrame(a.frame, b.frame)
+  a.role === b.role && (a.identifier ?? '') === (b.identifier ?? '') && a.label === b.label && sameFrame(a.frame, b.frame)
 
 /**
  * `turnOn` / `turnOff`: leave the control on, or off. One that is so already is not pressed; one that is not is pressed
@@ -840,7 +848,7 @@ async function turn(driver: FlowDriver, written: Selector, want: boolean, timeou
   let deadline = clock.now() + waitMs
   let blocked: string | undefined
   // The control since it was first read in the state asked for, and what waiting on it may still add to the deadline.
-  let held: { el: UIElement; since: number } | undefined
+  let held: { el: UIElement; control: UIElement; since: number } | undefined
   let credit = HELD_MS
   // When a read made while waiting here found the screen moved. `movedAt` is the read before that one, a whole wait ago:
   // near enough for a touch, but a page that came up at the end of the wait would be believed the moment it showed.
@@ -864,7 +872,7 @@ async function turn(driver: FlowDriver, written: Selector, want: boolean, timeou
         const now = clock.now()
         if (!first && last?.movedAt !== movedAt) changedAt = now
         movedAt = last?.movedAt
-        if (!held || !sameControl(held.el, control)) held = { el: control, since: now }
+        if (!held || !sameControl(held.control, control) || !sameControl(held.el, el)) held = { el, control, since: now }
         const quiet = last ? Math.max(last.at, last.movedAt ?? 0, changedAt) + TRANSITION_MS : now
         const early = Math.min(quiet, held.since + HELD_MS) - now
         if (early <= 0) {
@@ -923,7 +931,7 @@ async function confirmTurned(driver: FlowDriver, sel: Selector, was: Pressed, wa
   for (;;) {
     const q = await queryOrRetry(driver, deadline, clock)
     if ('tree' in q) {
-      last = { found: pressedAgain(q.tree, sel, was) }
+      last = { found: pressedAgain(q.tree, was) }
       if (last.found?.checked === want) return
     } else {
       lastError = latestError(lastError, q.transient)
@@ -933,7 +941,7 @@ async function confirmTurned(driver: FlowDriver, sel: Selector, was: Pressed, wa
   }
   const within = `within ${waitMs / 1000}s`
   if (!last) throw new EnvironmentStepError(withLastError(`${name} was pressed, but the screen could not be read ${within} to see whether it turned ${onOff(want)}`, lastError), { cause: lastError })
-  if (!last.found) throw new StepFailure(`${name} was pressed, but could not be found again on the screen after it, so whether it turned ${onOff(want)} is not known: select it by id if it has one`)
+  if (!last.found) throw new StepFailure(`${name} was pressed, but could not be found again on the screen after it, so whether it turned ${onOff(want)} is not known: if it has an id no other element has, select it by that`)
   if (last.found.checked === undefined) throw new StepFailure(`${name} was pressed, but no longer says whether it is on or off: an older agent does not report off, so update the agent`)
   throw new StepFailure(`${name} was pressed, but did not turn ${onOff(want)} ${within}`)
 }
