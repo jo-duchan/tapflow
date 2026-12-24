@@ -87,15 +87,16 @@ tapflow setup android
 |--------|-------------|
 | `[platform]` | `ios` 또는 `android`. 생략하면 macOS에서는 iOS를, `adb`를 찾으면 Android를 설정합니다. macOS 또는 Windows에서 `adb`가 없으면 대화형 터미널에서 Android도 설정할지 묻습니다. |
 
-Homebrew, JDK, iOS 시뮬레이터 런타임, 네트워크 필터를 설치하기 전, sudo가 필요한 Xcode 단계와 오디오 권한 요청 전, Android 에뮬레이터를 만들기 전에 묻고 대화형 터미널에서만 설치합니다(stdin과 stdout이 모두 터미널인 경우). Android SDK 도구와 패키지는 묻지 않고 설치하며 라이선스에도 자동으로 동의합니다. 그 밖의 환경에서는 아무것도 설치하지 않고 빠진 항목을 나열합니다. macOS와 Linux에서는 Homebrew가 없으면 먼저 설치하며 Windows에서는 Homebrew를 사용하지 않습니다.
+Homebrew, JDK, iOS 시뮬레이터 런타임, 네트워크 필터를 설치하기 전, sudo가 필요한 Xcode 단계와 오디오 권한 요청 전, Android 에뮬레이터를 만들기 전에 묻고 대화형 터미널에서만 설치합니다(stdin과 stdout이 모두 터미널인 경우). Android SDK 도구와 패키지는 묻지 않고 설치하며 라이선스에도 자동으로 동의합니다. 그 밖의 환경에서는 아무것도 설치하지 않고 빠진 항목을 나열합니다. Mac에서는 Homebrew가 없으면 먼저 설치하며 Windows에서는 Homebrew를 사용하지 않습니다.
 
 - **iOS**: Xcode의 App Store 페이지를 열고 기다린 뒤 Xcode를 선택하고 라이선스에 동의하며 최초 실행을 마칩니다(`sudo`). 이어서 iOS 시뮬레이터 런타임을 다운로드하고 오디오 녹음 권한을 요청하며 네트워크 필터를 설치합니다.
-- **Android(macOS, Linux)**: JDK를 설치하고 `~/Library/Android/sdk`에 SDK를 설치합니다. SDK에는 명령줄 도구, platform-tools, 에뮬레이터, 시스템 이미지가 포함되며 Android Studio는 포함되지 않습니다. 이어서 `tapflow-compact`, `tapflow-phone`, `tapflow-large`, `tapflow-tablet` AVD를 만듭니다. AVD가 하나라도 이미 있으면 만들지 않습니다.
+- **Android(macOS)**: JDK를 설치하고 `~/Library/Android/sdk`에 SDK를 설치합니다. SDK에는 명령줄 도구, platform-tools, 에뮬레이터, 시스템 이미지가 포함되며 Android Studio는 포함되지 않습니다. 이어서 `tapflow-compact`, `tapflow-phone`, `tapflow-large`, `tapflow-tablet` AVD를 만듭니다. AVD가 하나라도 이미 있으면 만들지 않습니다.
 - **Android(Windows)**: SDK는 `%LOCALAPPDATA%\Android\Sdk`에 설치합니다. `ANDROID_HOME` 또는 `ANDROID_SDK_ROOT`가 설정되어 있으면 그 경로에 설치하며 SDK가 이미 있으면 빠진 패키지만 설치합니다. 사용자 환경에 `ANDROID_HOME`과 SDK 도구 폴더를 추가하고 사용자 PATH의 `%VARIABLE%` 항목은 그대로 둡니다. 환경 변수 쓰기에 실패하면 직접 설정할 내용을 안내합니다. 직접 만든 AVD가 있고 `tapflow-*` AVD는 없으면 AVD를 만들지 않습니다. `tapflow-*` AVD가 있으면 빠진 AVD를 만들지 묻습니다. 마지막으로 에뮬레이터의 하드웨어 가속 여부를 안내합니다. Windows on Arm에서는 에뮬레이터가 실행되지 않는다고 안내하고 아무것도 다운로드하지 않습니다.
+- **Android(Linux)**: setup이 지원하지 않습니다. SDK를 직접 설치하세요([시스템 요구사항](/ko/operate/requirements#linux)).
 
 네트워크 필터 설치에 동의하면 [`tapflow migrate net-filter`](#tapflow-migrate-net-filter)와 같은 방식으로 설치하며 macOS 승인도 받습니다. 대화형 터미널이 아니면 설치하지 않고 `SETUP INCOMPLETE`로 설정을 마칩니다. 나중에 설치하거나 설치를 거절한 뒤 다시 설치하려면 그 명령을 실행하세요.
 
-macOS와 Linux에서는 setup이 `ANDROID_HOME`을 설정하고 SDK 도구 폴더를 `PATH`에 추가하므로, `tapflow doctor`를 실행하기 전에 새 터미널을 열거나 `exec $SHELL`을 실행하세요. Windows에서는 새 터미널을 여세요.
+Mac에서는 setup이 `ANDROID_HOME`을 설정하고 SDK 도구 폴더를 `PATH`에 추가하므로, `tapflow doctor`를 실행하기 전에 새 터미널을 열거나 `exec $SHELL`을 실행하세요. Windows에서는 새 터미널을 여세요.
 
 모든 단계가 준비되면 `0`으로 종료하고 `SETUP INCOMPLETE`를 출력하면 `1`로 종료합니다. 이 기준은 `doctor`보다 엄격합니다. 설정하도록 요청받았으나 마치지 못한 단계는 `doctor`에서 경고만 하더라도 실패로 셉니다. 감지된 플랫폼이 없으면 경고하고 `0`으로 종료합니다.
 

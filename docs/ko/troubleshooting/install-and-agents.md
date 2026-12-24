@@ -105,7 +105,7 @@ tapflow boot "iPhone 16 Pro"
 
   Windows에서는 환경 변수의 사용자 `Path`에 SDK의 `platform-tools` 디렉터리를 추가한 뒤 새 터미널을 여세요.
 
-- `adb not found. Run: tapflow setup android`는 실패입니다. doctor가 `PATH`와 Android SDK 모두에서 `adb`를 찾지 못했습니다. `tapflow setup android`를 실행하세요.
+- `adb not found. Run: tapflow setup android`는 실패입니다. doctor가 `PATH`와 Android SDK 모두에서 `adb`를 찾지 못했습니다. `tapflow setup android`를 실행하세요. Linux에서는 이 명령이 동작하지 않으므로 SDK를 직접 설치하세요([시스템 요구사항 → Linux](/ko/operate/requirements#linux)).
 
 ## `tapflow init`이 CONFIG KEPT를 출력함 {#tapflow-init-says-config-kept}
 

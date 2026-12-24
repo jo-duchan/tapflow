@@ -1,11 +1,11 @@
 ---
 title: 시스템 요구사항
-description: "릴레이 호스트, 기기를 실행하는 머신, 팀원의 브라우저에 필요한 환경을 안내합니다. Node.js 22, iOS용 Apple silicon Mac과 Xcode, Android용 Android SDK(Mac 또는 Windows PC)와 tapflow를 테스트한 macOS 및 Xcode 버전을 다룹니다."
+description: "릴레이 호스트, 기기를 실행하는 머신, 팀원의 브라우저에 필요한 환경을 안내합니다. Node.js 22, iOS용 Apple silicon Mac과 Xcode, Android용 Android SDK(Mac, Windows PC 또는 Linux)와 tapflow를 테스트한 macOS 및 Xcode 버전을 다룹니다."
 ---
 
 # 시스템 요구사항
 
-tapflow는 세 부분으로 구성됩니다. 세 부분을 한 머신에서 실행해도 되고 각각 다른 머신에서 실행해도 됩니다. 대시보드를 제공하는 tapflow 서버인 릴레이, 기기를 실행하는 머신(Mac 또는 Android만 쓰는 Windows PC)의 tapflow 에이전트, 팀원이 대시보드를 여는 브라우저입니다.
+tapflow는 세 부분으로 구성됩니다. 세 부분을 한 머신에서 실행해도 되고 각각 다른 머신에서 실행해도 됩니다. 대시보드를 제공하는 tapflow 서버인 릴레이, 기기를 실행하는 머신(Mac 또는 Android만 쓰는 Windows나 Linux 머신)의 tapflow 에이전트, 팀원이 대시보드를 여는 브라우저입니다.
 
 <a id="릴레이-서버"></a>
 
@@ -20,7 +20,7 @@ tapflow는 세 부분으로 구성됩니다. 세 부분을 한 머신에서 실�
 
 ## 기기를 실행하는 머신 {#agent}
 
-tapflow 에이전트는 시뮬레이터와 에뮬레이터를 시작하고 릴레이로 스트리밍합니다. 어느 머신이든 Node.js 22 이상이 필요합니다. Mac에서는 iOS와 Android를 함께 실행할 수 있고 Windows PC에서는 Android만 실행합니다.
+tapflow 에이전트는 시뮬레이터와 에뮬레이터를 시작하고 릴레이로 스트리밍합니다. 어느 머신이든 Node.js 22 이상이 필요합니다. Mac에서는 iOS와 Android를 함께 실행할 수 있고 Windows나 Linux 머신에서는 Android만 실행합니다.
 
 ### iOS(Mac) {#ios}
 
@@ -42,6 +42,15 @@ Android 에뮬레이터만 사용한다면 Windows에서도 에이전트를 실�
 - `tapflow setup android`는 JDK, Android SDK, AVD를 설치하고 하드웨어 가속을 확인합니다. AVD는 `x86_64` 시스템 이미지를 사용합니다.
 - `tapflow doctor`는 `ANDROID_HOME`, `ANDROID_SDK_ROOT`, `%LOCALAPPDATA%\Android\Sdk`에서 SDK를 찾습니다.
 - Mac에서 Android 스트림에 사용하는 인코더는 Windows에서 실행되지 않으므로 에이전트는 Windows에서 대체 경로로 스트리밍합니다. Windows에서 에뮬레이터를 시작하고 스트리밍하는 과정은 검증되지 않았습니다.
+
+### Linux(Android 전용) {#linux}
+
+Linux에서도 에이전트로 Android 에뮬레이터를 실행할 수 있지만 테스트하지 않은 환경입니다.
+
+- `tapflow setup android`는 Linux에서 동작하지 않습니다. Android SDK의 명령줄 도구(latest), platform-tools(`adb`), build-tools, 에뮬레이터, 시스템 이미지를 직접 설치하고 AVD를 만드세요.
+- `adb`를 `PATH`에 추가하세요. `PATH`에 없으면 `tapflow agent start`가 Android를 감지하지 못합니다.
+- tapflow는 `ANDROID_HOME`, `ANDROID_SDK_ROOT`, `~/Android/Sdk`에서 SDK를 찾습니다. 다른 위치에 설치했다면 `ANDROID_HOME`을 설정하세요.
+- Windows에서처럼 Mac에서 Android 스트림에 사용하는 인코더가 실행되지 않으므로 에이전트는 대체 경로로 스트리밍합니다. Linux에서 에뮬레이터를 시작하고 스트리밍하는 과정은 검증되지 않았습니다.
 
 <a id="대시보드"></a>
 

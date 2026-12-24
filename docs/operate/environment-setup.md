@@ -5,7 +5,7 @@ description: "Check a Mac with tapflow doctor and install what is missing with t
 
 # Environment Setup
 
-A Mac that runs devices for tapflow needs Xcode for iOS simulators and the Android SDK for Android emulators. `tapflow doctor` shows what is in place and what is missing, and `tapflow setup` installs most of what is missing. This page describes a Mac. On a Windows PC, `tapflow setup android` and `tapflow doctor android` work too ([Requirements → Windows](/operate/requirements#windows)), and setup writes the SDK settings to your user environment instead of a shell file.
+A Mac that runs devices for tapflow needs Xcode for iOS simulators and the Android SDK for Android emulators. `tapflow doctor` shows what is in place and what is missing, and `tapflow setup` installs most of what is missing. This page describes a Mac. On a Windows PC, `tapflow setup android` and `tapflow doctor android` work too ([Requirements → Windows](/operate/requirements#windows)), and setup writes the SDK settings to your user environment instead of a shell file. On Linux, only `tapflow doctor android` works, so install the Android SDK yourself ([Requirements → Linux](/operate/requirements#linux)).
 
 ## Check with tapflow doctor {#tapflow-doctor}
 

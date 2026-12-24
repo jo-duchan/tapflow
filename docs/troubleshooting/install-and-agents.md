@@ -95,7 +95,7 @@ The `adb` line can warn or fail:
 
   On Windows, add the SDK's `platform-tools` directory to your user `Path` in Environment Variables, then open a new terminal.
 
-- `adb not found. Run: tapflow setup android` is a failure: doctor found `adb` neither on `PATH` nor in the Android SDK. Run `tapflow setup android`.
+- `adb not found. Run: tapflow setup android` is a failure: doctor found `adb` neither on `PATH` nor in the Android SDK. Run `tapflow setup android`. That does not work on Linux, so install the SDK yourself there ([Requirements → Linux](/operate/requirements#linux)).
 
 ## `tapflow init` says CONFIG KEPT {#tapflow-init-says-config-kept}
 

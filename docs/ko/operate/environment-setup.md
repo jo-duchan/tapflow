@@ -5,7 +5,7 @@ description: "tapflow doctor로 Mac의 환경을 확인하고 tapflow setup으�
 
 # 환경 준비
 
-tapflow에서 기기를 실행하는 Mac에는 iOS 시뮬레이터용 Xcode와 Android 에뮬레이터용 Android SDK가 필요합니다. `tapflow doctor`로 설치된 항목과 빠진 항목을 확인할 수 있으며 `tapflow setup`은 빠진 항목 대부분을 설치합니다. 이 페이지는 Mac 기준입니다. Windows PC에서도 `tapflow setup android`와 `tapflow doctor android`를 쓸 수 있으며([시스템 요구사항 → Windows](/ko/operate/requirements#windows)), setup은 SDK 설정을 셸 파일 대신 사용자 환경 변수에 씁니다.
+tapflow에서 기기를 실행하는 Mac에는 iOS 시뮬레이터용 Xcode와 Android 에뮬레이터용 Android SDK가 필요합니다. `tapflow doctor`로 설치된 항목과 빠진 항목을 확인할 수 있으며 `tapflow setup`은 빠진 항목 대부분을 설치합니다. 이 페이지는 Mac 기준입니다. Windows PC에서도 `tapflow setup android`와 `tapflow doctor android`를 쓸 수 있으며([시스템 요구사항 → Windows](/ko/operate/requirements#windows)), setup은 SDK 설정을 셸 파일 대신 사용자 환경 변수에 씁니다. Linux에서는 `tapflow doctor android`만 쓸 수 있으므로 Android SDK를 직접 설치하세요([시스템 요구사항 → Linux](/ko/operate/requirements#linux)).
 
 ## tapflow doctor로 확인 {#tapflow-doctor}
 
