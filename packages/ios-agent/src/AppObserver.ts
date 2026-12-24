@@ -112,6 +112,17 @@ const AWAIT_REWRITE_MS = 1_000
 /** An insert request or claim this old was given up on by an agent that went away: it holds the text, so it goes. */
 const STRAY_INSERT_MS = 30_000
 
+/** How long a finger on a switch is kept down for the app to take hold of it. An app on the efficiency cores alone took
+ *  0.05-0.22 s, and up to 0.78 s while it was also opening a screen (iOS 26.5). */
+const SWITCH_EXPIRY_MS = 2_000
+/** How long after the finger went down the app has to say it got the touch. Counted from the down, since a person's
+ *  contact is already part of it: past 0.5 s a touch on anything but a switch is a long press. */
+const LIFT_ANSWER_BY_MS = 400
+/** An app is left unasked after a silence only when it had this long to answer. */
+const LIFT_SILENT_MS = 200
+/** The app's time for a touch-down is worked out from the event's time since boot: it can read a little before ours. */
+const SWITCH_DOWN_SLACK_MS = 10
+
 /** What `insert` came to. `answered`: the app's word. `not-taken`: taken back before the app claimed it, so nothing was
  *  typed. `claimed`: the app took it and did not answer in time, so it may still be typed — never sent again. */
 export type InsertOutcome =
@@ -145,6 +156,8 @@ export class AppObserver {
   /** The processes per device whose first tree is behind them, answered or given up on, since its boot. All of them, not
    *  the last: launching an app that still runs brings the same process forward (CodeRabbit, #1546). */
   private readonly firstTreeDone = new Map<string, Set<number>>()
+  /** The app per device that answers `lift`, as its last tree said. */
+  private readonly answersLift = new Map<string, string>()
   private readonly touchTakes = new Map<string, Promise<AppTouchReport[]>>()
 
   constructor(private readonly host: ObserverHost, opts: AppObserverOptions = {}) {
@@ -159,7 +172,7 @@ export class AppObserver {
     this.awaitPollMs = opts.awaitPollMs ?? AWAIT_POLL_MS
     this.nonce = opts.nonce ?? randomNonce
     this.now = opts.now ?? Date.now
-    // Unref'd: only `awaitAnswer` sleeps with it, and an agent that is done does not stay up for that.
+    // Unref'd: only `awaitAnswer` and `awaitSwitch` sleep with it, and an agent that is done does not stay up for them.
     this.sleep = opts.sleep ?? ((ms) => new Promise((r) => { setTimeout(r, ms).unref() }))
   }
 
@@ -176,6 +189,7 @@ export class AppObserver {
    */
   async prepare(udid: string): Promise<void> {
     this.firstTreeDone.delete(udid)
+    this.answersLift.delete(udid)
     const dir = this.dir(udid)
     const st = await lstat(dir).catch(() => undefined)
     if (st && (!st.isDirectory() || st.isSymbolicLink())) await rm(dir, { force: true, recursive: true })
@@ -203,6 +217,54 @@ export class AppObserver {
     await rm(join(dir, 'touches'), { force: true })
     for (const name of await readdir(dir).catch(() => [] as string[])) {
       if (TOUCH_FILE.test(name) || /^touch-\d+(-end)?\.json\.tmp$/.test(name)) await rm(join(dir, name), { force: true })
+    }
+  }
+
+  /**
+   * Resolves when the finger that went down at `downAt` may lift. `UISwitch` flips only when its own recogniser began
+   * before the lift, and a busy app begins it after `MIN_CONTACT_MS`: the tap was then delivered and ignored (#1537).
+   *
+   * The app is asked whether it got the touch, since one that busy may not have; not in line with the reads, which would
+   * keep the finger down for a tree. Any touch but one on a switch lifts on that answer (`none`), a system alert's too.
+   * Asked only of an app whose last tree said it answers this, until it lets one pass (gone, or stuck): `unseen`.
+   */
+  async awaitSwitch(
+    udid: string, bundleId: string, downAt: number, stillDown: () => boolean = () => true,
+  ): Promise<'none' | 'held' | 'expired' | 'unseen'> {
+    const dir = this.dir(udid)
+    if (this.answersLift.get(udid) !== bundleId || await this.markedAway(dir, bundleId)) return 'none'
+    const nonce = this.nonce().toString()
+    const request = `${nonce}\n${bundleId}\n${downAt}`
+    const answer = join(dir, `${nonce}.json`)
+    const asked = this.now()
+    try {
+      await writeFile(join(dir, 'lift.tmp'), request, { mode: 0o600 })
+      await rename(join(dir, 'lift.tmp'), join(dir, 'lift'))
+      // periodic: ios-lift-wait
+      for (;;) {
+        // The answer first: the app writes `switch` before it answers, so none by then is no switch.
+        const answered = await lstat(answer).then(() => true, () => false)
+        const on = parse(await readFile(join(dir, 'switch'), 'utf8').catch(() => ''))
+        // Lifted meanwhile (the next touch, a cancel): the app's silence says nothing, as the next ask replaced this one.
+        if (!stillDown()) return 'none'
+        const waited = this.now() - asked
+        if (typeof on?.['down'] === 'number' && on['down'] >= downAt - SWITCH_DOWN_SLACK_MS) {
+          if (on['held'] === true) return 'held'
+          if (waited >= SWITCH_EXPIRY_MS) return 'expired'
+        } else if (answered) {
+          return 'none'
+        } else if (this.now() - downAt >= LIFT_ANSWER_BY_MS) {
+          if (waited >= LIFT_SILENT_MS) this.answersLift.delete(udid)
+          return 'unseen'
+        }
+        await this.sleep(this.pollMs)
+      }
+    } catch {
+      return 'none'   // no directory: the device was not prepared
+    } finally {
+      // Taken back, or a process started later answers it. An answer still on its way is swept by a later read.
+      void readFile(join(dir, 'lift'), 'utf8').then((now) => { if (now === request) return unlink(join(dir, 'lift')) }).catch(() => undefined)
+      void unlink(answer).catch(() => undefined)
     }
   }
 
@@ -271,6 +333,7 @@ export class AppObserver {
       const pid = got.body['pid']
       const tree = got.body['tree'] as Record<string, unknown> | undefined
       if (typeof pid !== 'number' || typeof tree !== 'object' || tree === null) return { kind: 'unanswered' }
+      if (got.body['lift'] === 1) this.answersLift.set(udid, bundleId)
       if (typeof tree['why'] === 'string') return { kind: 'declined', why: tree['why'], pid }
       return { kind: 'answer', nodes: tree['nodes'], orientation: tree['orientation'], pid, ...(got.body['reach'] === 1 ? { reach: true as const } : {}) }
     })

@@ -218,6 +218,21 @@ describe('FoldableInput lifecycle', () => {
     input.stop()
     await expect(held).resolves.toBe(false)
     expect(guest.stop).not.toHaveBeenCalled()
+    // The helper stays, so the finger is lifted there.
+    expect(guest.touch.mock.calls.map((c) => c[1])).toEqual(['d', 'u'])
     expect(input.touchStart(0.5, 0.5)).toBe(false)
+  })
+
+  it('keeps the up back until what it was asked to wait for is done', async () => {
+    vi.useFakeTimers()
+    const { input, guest } = make({ minContactMs: 50 })
+    input.touchStart(0.5, 0.5)
+    let release!: () => void
+    const ended = input.touchEndAfterMinContact(() => new Promise<void>((r) => { release = r }))
+    await vi.advanceTimersByTimeAsync(1000)
+    expect(guest.touch.mock.calls.map((c) => c[1])).toEqual(['d'])
+    release()
+    await expect(ended).resolves.toBe(true)
+    expect(guest.touch.mock.calls.map((c) => c[1])).toEqual(['d', 'u'])
   })
 })

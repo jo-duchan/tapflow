@@ -1564,6 +1564,51 @@ describe('IOSAgent', () => {
       browser.close()
     })
 
+    // #1537: a tap's lift waits for the switch it is on; a drag's lift follows its last move at once.
+    it('asks the app about the switch under a tap before lifting it, and not under a drag', async () => {
+      const wait = vi.spyOn(AppObserver.prototype, 'awaitSwitch').mockResolvedValue('held')
+      const { agent, browser, internals } = await bootedAgent(mockSimctl(true), true, { touchClock: () => 5_000 })
+      const state = [...(agent as unknown as { deviceStates: Map<string, { touchHelper: object }> }).deviceStates.values()][0]!
+      const holds: Array<((stillDown: () => boolean) => Promise<unknown>) | undefined> = []
+      state.touchHelper = Object.create(state.touchHelper, { touchEndAfterMinContact: { value: (hold?: (stillDown: () => boolean) => Promise<unknown>) => { holds.push(hold); return Promise.resolve(true) } } }) as object
+      const touch = (type: string, requestId?: string) => internals.handleRelayMessage({ type: `input:touch:${type}`, sessionId: agent.sessionId!, requestId, payload: { x: 0.4, y: 0.5 } } as never)
+      internals.lastBundleIds.set('dev-1', 'com.app')
+      touch('start'); touch('end', 'tap')
+      touch('start'); touch('move'); touch('end', 'drag')
+      touch('start'); touch('end', 'tap-after-drag')
+      internals.lastBundleIds.delete('dev-1')
+      touch('start'); touch('end', 'no-app')
+      expect(holds.map((h) => h !== undefined)).toEqual([true, false, true, false])
+      const stillDown = () => true
+      await holds[0]!(stillDown)
+      expect(wait).toHaveBeenCalledWith('dev-1', 'com.app', 5_000, stillDown)
+      wait.mockRestore()
+      agent.disconnect()
+      browser.close()
+    })
+
+    it('says a recorded touch went up when its lift was written, not when the client asked for it', async () => {
+      let clock = 1_000
+      const { agent, browser, internals } = await bootedAgent(mockSimctl(true), true, { touchClock: () => clock })
+      const state = [...(agent as unknown as { deviceStates: Map<string, { touchHelper: object }> }).deviceStates.values()][0]!
+      let lifted!: (sent: boolean) => void
+      state.touchHelper = Object.create(state.touchHelper, { touchEndAfterMinContact: { value: () => new Promise<boolean>((r) => { lifted = r }) } }) as object
+      const watch = { starts: [] as Array<{ down: number; up?: number }> }
+      ;(agent as unknown as { touchWatch: Map<string, unknown> }).touchWatch.set('dev-1', watch)
+      const internal = agent as unknown as { reportTouch: () => Promise<void>; landTouch: () => Promise<void> }
+      vi.spyOn(internal, 'reportTouch').mockResolvedValue()
+      vi.spyOn(internal, 'landTouch').mockResolvedValue()
+      internals.handleRelayMessage({ type: 'input:touch:start', sessionId: agent.sessionId!, payload: { x: 0.4, y: 0.5 } } as never)
+      internals.handleRelayMessage({ type: 'input:touch:end', sessionId: agent.sessionId!, requestId: 'held' } as never)
+      expect(watch.starts[0]).toMatchObject({ down: 1_000 })
+      expect(watch.starts[0]!.up).toBeUndefined()
+      clock = 1_300
+      lifted(true)
+      await vi.waitFor(() => expect(watch.starts[0]!.up).toBe(1_300))
+      agent.disconnect()
+      browser.close()
+    })
+
     // Record-time observation: the app's report of each touch-down goes to the relay, named by the gesture's id.
     it('pairs the app\'s report of a touch-down with the gesture and sends it, for a recorded boot on a relay that keeps them', async () => {
       const watch = vi.spyOn(AppObserver.prototype, 'watchTouches').mockResolvedValue()

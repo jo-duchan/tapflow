@@ -385,6 +385,7 @@ static void tfo_tree_answer(uint64_t nonce) {
     NSMutableDictionary *body = [head mutableCopy];
     body[@"tree"] = tree;
     body[@"reach"] = @1;   // this observer answers `reach:` requests (#1505 PR C)
+    body[@"lift"] = @1;    // and `lift` (#1537)
     NSData *json = nil;
     @try { json = [NSJSONSerialization dataWithJSONObject:body options:0 error:nil]; } @catch (NSException *e) { json = nil; }
     if (!json) {
@@ -1291,6 +1292,86 @@ static void tfo_warm_later(id window) {
   });
 }
 
+// ── a switch the finger is on (#1537) ────────────────────────────────────────
+
+/*
+ * `UISwitch` flips only when its own long-press recogniser (on `UISwitchModernVisualElement`) began before the finger
+ * lifted. The agent lifts after 50 ms, and an app whose main thread is busy begins it later: the touch is delivered, and
+ * nothing flips. Measured on iOS 26.5, 51 touches: every one lifted after it began flipped, none lifted before did. So a
+ * touch-down on an enabled switch is written to `switch` before it is delivered, and again once the recogniser began,
+ * and the agent lifts then (`AppObserver.awaitSwitch`). Only when, never which switch.
+ *
+ * An app that busy may not have got the touch-down when the agent would lift, so the agent asks (`lift`: a nonce, the
+ * bundle, when the finger went down) and is answered once that touch has come, or once the main queue has turned a few
+ * times without it: a touch on a system alert never comes here.
+ */
+#define TFO_SWITCH_POLL_MS 4
+#define TFO_SWITCH_WATCH_MS 3000   // past the agent's own expiry
+
+static double g_last_down;   // the last touch-down this app got, by the event's own time
+#define TFO_LIFT_TURNS 3
+#define TFO_LIFT_TURN_MS 8
+#define TFO_DOWN_SLACK_MS 10   // `SWITCH_DOWN_SLACK_MS` in AppObserver.ts
+
+static void tfo_lift_answer(NSString *nonce, double down, int turns) {
+  if (g_last_down < down - TFO_DOWN_SLACK_MS && turns > 0) {
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, TFO_LIFT_TURN_MS * NSEC_PER_MSEC), dispatch_get_main_queue(), ^{ tfo_lift_answer(nonce, down, turns - 1); });
+    return;
+  }
+  tfo_write([g_dir stringByAppendingFormat:@"/%@.json", nonce], @{ @"nonce": nonce, @"bundle": g_bundle });
+}
+
+/** The `lift` request, when it is this app's and not answered yet. On the main queue. */
+static void tfo_lift_request(void) {
+  static uint64_t last;
+  NSString *text = [NSString stringWithContentsOfFile:[g_dir stringByAppendingPathComponent:@"lift"] encoding:NSUTF8StringEncoding error:nil];
+  NSArray<NSString *> *lines = [text componentsSeparatedByString:@"\n"];
+  if (lines.count != 3 || ![lines[1] isEqualToString:g_bundle]) return;
+  uint64_t nonce = strtoull(lines[0].UTF8String ?: "0", NULL, 10);
+  if (nonce == 0 || nonce == last) return;
+  last = nonce;
+  tfo_lift_answer([NSString stringWithFormat:@"%llu", nonce], lines[2].doubleValue, TFO_LIFT_TURNS);
+}
+
+static void tfo_switch_write(double down, BOOL held) {
+  tfo_write([g_dir stringByAppendingPathComponent:@"switch"], @{ @"down": @(down), @"held": @(held) });
+}
+
+static void tfo_switch_watch(id touch, id recogniser, double down, int left) {
+  if (tfo_int(recogniser, "state") != 0) { tfo_switch_write(down, YES); return; }   // UIGestureRecognizerStatePossible
+  if (left <= 0 || tfo_int(touch, "phase") >= 3) return;                            // lifted or cancelled
+  dispatch_after(dispatch_time(DISPATCH_TIME_NOW, TFO_SWITCH_POLL_MS * NSEC_PER_MSEC), dispatch_get_main_queue(), ^{
+    tfo_switch_watch(touch, recogniser, down, left - 1);
+  });
+}
+
+/** The recogniser a touch must begin for the enabled switch it is on to flip, or nil. */
+static id tfo_switch_recogniser(id touch) {
+  Class press = NSClassFromString(@"UILongPressGestureRecognizer"), sw = NSClassFromString(@"UISwitch");
+  if (!press || !sw) return nil;
+  for (id g in tfo_send(touch, "gestureRecognizers")) {
+    if (![g isKindOfClass:press]) continue;
+    id view = tfo_send(g, "view");
+    if (![NSStringFromClass([view class]) hasPrefix:@"UISwitch"]) continue;
+    for (id v = view; v; v = tfo_send(v, "superview")) if ([v isKindOfClass:sw]) return tfo_bool(v, "isEnabled") ? g : nil;
+  }
+  return nil;
+}
+
+static void tfo_switch_down(id event) {
+  for (id t in tfo_send(event, "allTouches")) {
+    if (tfo_int(t, "phase") != 0) continue;   // UITouchPhaseBegan
+    double down = tfo_event_ms(t, tfo_now_ms());
+    if (down <= 0) continue;
+    id g = tfo_switch_recogniser(t);
+    if (g) tfo_switch_write(down, NO);
+    g_last_down = down;
+    if (!g) continue;
+    dispatch_async(dispatch_get_main_queue(), ^{ tfo_switch_watch(t, g, down, TFO_SWITCH_WATCH_MS / TFO_SWITCH_POLL_MS); });
+    return;
+  }
+}
+
 /**
  * `-[UIApplication sendEvent:]`, wrapped: what was moving is read before the event is delivered (the touch stops the
  * scroll), what was hit after (on the next turn of the main queue, so delivery waits for nothing: the hit test costs
@@ -1365,6 +1446,7 @@ static void tfo_send_event(id app, SEL cmd, id event) {
       [began addObject:@[ @(seq), window, view ?: NSNull.null, @(f.x / fb.w), @(f.y / fb.h), @(p.x / wb.w), @(p.y / wb.h), @(moving), @(at), @(tapCount), @(down) ]];
     }
   }
+  if (g_dir) tfo_switch_down(event);
   ((void (*)(id, SEL, id))g_send_event)(app, cmd, event);
   for (NSArray *b in began) {
     dispatch_async(dispatch_get_main_queue(), ^{
@@ -1637,6 +1719,7 @@ static void tfo_install(void) {
   static uint64_t last = 0;
   NSString *request = [g_dir stringByAppendingPathComponent:@"request"];
   void (^handle)(void) = ^{
+    tfo_lift_request();
     NSString *text = [NSString stringWithContentsOfFile:request encoding:NSUTF8StringEncoding error:nil];
     NSArray<NSString *> *lines = [text componentsSeparatedByString:@"\n"];
     if (lines.count != 2 || ![lines[1] isEqualToString:g_bundle]) return;

@@ -886,3 +886,89 @@ describe('waiting for a silent app to answer', () => {
     expect(after).toBe('tree:101\ncom.app')
   })
 })
+
+// #1537: `UISwitch` flips only when its recogniser began before the lift. The app is asked whether it got the touch, and
+// says in `switch` when the switch under it took hold.
+describe('awaiting the switch under a finger', () => {
+  const DOWN = 1_000_000
+
+  /** `step(n)` runs at the n-th sleep, on a clock that moves only by sleeping. The app's tree said `lift` unless told. */
+  async function awaiting(step: (n: number, dir: string, answer: () => void) => void, opts: { lift?: boolean; bundle?: string; contact?: number; stillDown?: () => boolean } = {}) {
+    root = mkdtempSync(join(tmpdir(), 'observer-'))
+    let t = DOWN + (opts.contact ?? 50), n = 0
+    let nonce = 100n
+    let asked: string | undefined
+    const answer = () => writeFileSync(join(observer.dir(UDID), `${asked!.split('\n')[0]}.json`), '{}')
+    const observer = new AppObserver({ appRunning: async () => true }, {
+      root, pollMs: 5, deadlineMs: 300, nonce: () => ++nonce, now: () => t,
+      sleep: async (ms) => { t += ms; asked ??= readFileSync(join(observer.dir(UDID), 'lift'), 'utf8'); step(++n, observer.dir(UDID), answer) },
+    })
+    await observer.prepare(UDID)
+    const stop = app(observer.dir(UDID), (id) => ({ nonce: id.replace('tree:', ''), bundle: 'com.app', pid: 1, tree: { nodes: [] }, ...(opts.lift === false ? {} : { lift: 1 }) }))
+    await observer.tree(UDID, 'com.app')
+    stop()
+    const wait = () => { const from = t; return observer.awaitSwitch(UDID, opts.bundle ?? 'com.app', DOWN, opts.stillDown).then((outcome) => ({ outcome, waited: t - from })) }
+    return { got: await wait(), asked, wait, dir: observer.dir(UDID) }
+  }
+  const say = (dir: string, down: number, held: boolean) => writeFileSync(join(dir, 'switch'), JSON.stringify({ down, held }))
+
+  it('asks with the bundle and when the finger went down, and lifts once the app has the touch and it is on no switch', async () => {
+    const { got, asked, dir } = await awaiting((n, _dir, answer) => { if (n === 2) answer() })
+    expect(got).toEqual({ outcome: 'none', waited: 10 })
+    expect(asked?.split('\n').slice(1)).toEqual(['com.app', String(DOWN)])
+    // Taken back with its answer: a process that starts later would answer it.
+    await vi.waitFor(() => expect(readdirSync(dir)).toEqual([]))
+  })
+
+  it('does not take the switch an earlier touch was on for this one', async () => {
+    const { got } = await awaiting((n, dir, answer) => { if (n === 1) { say(dir, DOWN - 60, true); answer() } })
+    expect(got).toEqual({ outcome: 'none', waited: 5 })
+  })
+
+  it('waits until the switch has taken hold, past the answer and however long past the minimum contact', async () => {
+    const { got } = await awaiting((n, dir, answer) => {
+      if (n === 20) { say(dir, DOWN - 4, false); answer() }
+      if (n === 100) say(dir, DOWN - 4, true)
+    })
+    expect(got).toEqual({ outcome: 'held', waited: 500 })
+  })
+
+  it('gives up on a switch at its expiry', async () => {
+    const { got } = await awaiting((n, dir) => { if (n === 1) say(dir, DOWN, false) })
+    expect(got).toEqual({ outcome: 'expired', waited: 2_000 })
+  })
+
+  it('lifts before a touch turns into a long press when the app never says it got it, and does not ask that app again', async () => {
+    const { got, wait } = await awaiting(() => {})
+    expect(got).toEqual({ outcome: 'unseen', waited: 350 })
+    expect(await wait()).toEqual({ outcome: 'none', waited: 0 })
+  })
+
+  it('counts a person\'s own contact towards that, and does not hold an app\'s silence against it when there was no time', async () => {
+    expect((await awaiting(() => {}, { contact: 160 })).got).toEqual({ outcome: 'unseen', waited: 240 })
+    rmSync(root, { recursive: true, force: true })
+    const { got } = await awaiting((n, _dir, answer) => { if (n === 1) answer() }, { contact: 380 })
+    expect(got).toEqual({ outcome: 'none', waited: 5 })
+    rmSync(root, { recursive: true, force: true })
+    const late = await awaiting(() => {}, { contact: 380 })
+    expect(late.got).toEqual({ outcome: 'unseen', waited: 20 })
+    expect(await late.wait()).toEqual({ outcome: 'unseen', waited: 0 })   // asked again
+  })
+
+  it('stops once the finger was lifted without it, and goes on asking that app', async () => {
+    let down = true
+    const { got, wait } = await awaiting((n, dir) => { if (n === 1) say(dir, DOWN, false); if (n === 3) down = false }, { stillDown: () => down })
+    expect(got).toEqual({ outcome: 'none', waited: 15 })
+    down = true
+    expect((await wait()).outcome).toBe('expired')
+  })
+
+  it('does not ask an app whose tree did not say it answers, or another app', async () => {
+    for (const opts of [{ lift: false }, { bundle: 'com.other' }]) {
+      const { got, asked } = await awaiting(() => {}, opts)
+      expect(got).toEqual({ outcome: 'none', waited: 0 })
+      expect(asked).toBeUndefined()
+      rmSync(root, { recursive: true, force: true })
+    }
+  })
+})
