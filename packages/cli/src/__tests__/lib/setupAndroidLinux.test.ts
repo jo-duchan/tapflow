@@ -1,7 +1,24 @@
-import { describe, it, expect } from 'vitest'
+import { describe, it, expect, vi } from 'vitest'
 import { posix as p } from 'node:path'
 import { mkdtempSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
+
+let failNextTempWrite: ((file: string) => void) | null = null
+vi.mock('node:fs', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('node:fs')>()
+  return {
+    ...actual,
+    writeFileSync: ((file: Parameters<typeof actual.writeFileSync>[0], data: Parameters<typeof actual.writeFileSync>[1], options?: Parameters<typeof actual.writeFileSync>[2]) => {
+      if (failNextTempWrite && typeof file === 'string' && file.includes('.tapflow-')) {
+        const hook = failNextTempWrite
+        failNextTempWrite = null
+        actual.writeFileSync(file, 'partial', options)
+        hook(file)
+      }
+      return actual.writeFileSync(file, data, options)
+    }) as typeof actual.writeFileSync,
+  }
+})
 import {
   KVM_GUIDANCE,
   applyLinuxShellEnv, checkAccelLinux, checkAndFixAndroidSdkLinux, checkAndFixAvdLinux, checkAndFixJdkLinux,
@@ -420,8 +437,32 @@ describe('Linux setup android: shell environment', () => {
     const pc = fakePc({ files: [...PARTIAL_SDK, SDKMANAGER, AVDMANAGER, p.join(IMAGE_DIR, 'system.img')], env: { SHELL: '/usr/bin/fish' } })
     const results = await runSetupAndroidLinux(pc.deps)
     expect(results[1]).toMatchObject({ ok: true })
-    expect(results[1]!.detail).toContain('add these lines to your shell')
+    expect(results[1]!.detail).toContain('bash/zsh lines')
+    expect(results[1]!.detail).toContain('translate them')
     expect(results[1]!.detail).toContain(`ANDROID_HOME='${SDK}'`)
+  })
+
+  it('refuses to overwrite a managed block changed concurrently during confirmation', async () => {
+    const pc = fakePc({ files: [BASHRC] })
+    const initial = `${ANDROID_ENV_MARKER_START}\nexport ANDROID_HOME='/old/sdk'\nexport PATH="$ANDROID_HOME/platform-tools:$ANDROID_HOME/emulator:$PATH"\n${ANDROID_ENV_MARKER_END}\n`
+    const other = `${ANDROID_ENV_MARKER_START}\nexport ANDROID_HOME='/other/sdk'\nexport PATH="$ANDROID_HOME/platform-tools:$ANDROID_HOME/emulator:$PATH"\n${ANDROID_ENV_MARKER_END}\n`
+    pc.contents.set(BASHRC, initial)
+    let firstRead = true
+    pc.deps.readText = (f) => {
+      if (f === BASHRC && firstRead) {
+        firstRead = false
+        return initial
+      }
+      return pc.contents.get(f) ?? ''
+    }
+    pc.deps.confirm = async () => {
+      pc.contents.set(BASHRC, other)
+      return true
+    }
+    const reg = await applyLinuxShellEnv(pc.deps, SDK)
+    expect(reg).toMatchObject({ added: false, file: BASHRC, skipped: true })
+    expect(reg?.error).toContain('changed its tapflow Android SDK block')
+    expect(pc.contents.get(BASHRC)).toBe(other)
   })
 
   it('re-reads the rc after the confirm prompt and preserves an edit made meanwhile', async () => {
@@ -601,12 +642,19 @@ describe('Linux setup android: atomic rc writes', () => {
       const file = p.join(dir, '.zshrc')
       writeFileSync(file, 'old', { mode: 0o600 })
       writeFileAtomic(file, 'new')
-      expect(statSync(file).mode & 0o777).toBe(0o600)
+      expect(readFileSync(file, 'utf8')).toBe('new')
+      if (process.platform !== 'win32') {
+        expect(statSync(file).mode & 0o777).toBe(0o600)
+      }
 
       const fresh = p.join(dir, '.bashrc')
       writeFileAtomic(fresh, 'new')
+      expect(readFileSync(fresh, 'utf8')).toBe('new')
       // The temp file was created with default permissions before the rename.
-      expect(statSync(fresh).mode & 0o777).toBe(0o666 & ~process.umask())
+      if (process.platform !== 'win32') {
+        expect(statSync(fresh).mode & 0o777).toBe(0o666 & ~process.umask())
+      }
+      expect(readdirSync(dir).sort()).toEqual(['.bashrc', '.zshrc'])
     } finally {
       rmSync(dir, { recursive: true, force: true })
     }
@@ -617,12 +665,15 @@ describe('Linux setup android: atomic rc writes', () => {
     try {
       const file = p.join(dir, '.bashrc')
       writeFileSync(file, 'old content\n')
-      // An unwritable target directory makes the temp-file write throw before the rename.
-      const broken = p.join(dir, 'nope', '.bashrc')
-      expect(() => writeFileAtomic(broken, 'text')).toThrow()
+      // Fail after partial bytes have been written to the temp file for the existing target.
+      failNextTempWrite = () => {
+        throw new Error('simulated disk full')
+      }
+      expect(() => writeFileAtomic(file, 'new content\n')).toThrow('simulated disk full')
       expect(readdirSync(dir)).toEqual(['.bashrc'])
       expect(readFileSync(file, 'utf8')).toBe('old content\n')
     } finally {
+      failNextTempWrite = null
       rmSync(dir, { recursive: true, force: true })
     }
   })

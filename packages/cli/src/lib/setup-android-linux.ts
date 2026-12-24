@@ -342,12 +342,23 @@ function linuxShellEnvBlock(sdk: string): string {
 
 /** What to tell the person when their shell's rc is not one tapflow manages (only .bashrc and .zshrc are). */
 function manualShellEnvDetail(sdk: string): string {
-  return `No supported shell rc file found (only ~/.bashrc and ~/.zshrc are managed) — add these lines to your shell's startup file:\n${linuxShellEnvLines(sdk)}`
+  return `No supported shell rc file found (only ~/.bashrc and ~/.zshrc are managed) — add these bash/zsh lines to your shell's startup file (translate them if your shell uses different syntax, e.g. csh or fish):\n${linuxShellEnvLines(sdk)}`
 }
 
 /** The warning for an rc whose tapflow block has a start marker but no end: rewriting it would drop the user's lines. */
 function incompleteBlockDetail(file: string): string {
   return `${file} has ${ANDROID_ENV_MARKER_START} without its closing ${ANDROID_ENV_MARKER_END} — add the end marker or remove both marker lines by hand, then re-run tapflow setup android. The file was left unchanged.`
+}
+
+/** Return the existing managed marker block text, or null when absent or incomplete. */
+function linuxShellEnvBlockIn(existing: string): string | null {
+  const start = existing.indexOf(ANDROID_ENV_MARKER_START)
+  if (start === -1) return null
+  const endMarker = existing.indexOf(ANDROID_ENV_MARKER_END, start)
+  if (endMarker === -1) return null
+  const nl = existing.indexOf('\n', endMarker)
+  const end = nl === -1 ? existing.length : nl + 1
+  return existing.slice(start, end)
 }
 
 /** Insert the marker block, or replace the existing block when it names a different SDK path.
@@ -415,6 +426,7 @@ export async function applyLinuxShellEnv(deps: LinuxSetupDeps, sdk: string): Pro
   if (next === null) return { added: false, file, skipped: true, error: incompleteBlockDetail(file) }
   if (next === existing) return { added: false, file, skipped: false }
   if (!deps.interactive()) return { added: false, file, skipped: true }
+  const beforeBlock = linuxShellEnvBlockIn(existing)
   const question = existing.includes(ANDROID_ENV_MARKER_START)
     ? `Update ANDROID_HOME in ${file} to ${sdk}?`
     : `Add ANDROID_HOME and PATH to ${file}?`
@@ -424,6 +436,14 @@ export async function applyLinuxShellEnv(deps: LinuxSetupDeps, sdk: string): Pro
   const updated = withLinuxShellEnvBlock(current, sdk)
   if (updated === null) return { added: false, file, skipped: true, error: incompleteBlockDetail(file) }
   if (updated === current) return { added: false, file, skipped: false }
+  if (linuxShellEnvBlockIn(current) !== beforeBlock) {
+    return {
+      added: false,
+      file,
+      skipped: true,
+      error: `${file} changed its tapflow Android SDK block while waiting for confirmation — the file was left unchanged. Re-run tapflow setup android to apply the update.`,
+    }
+  }
   deps.write(file, updated)
   return { added: true, file, skipped: false }
 }
