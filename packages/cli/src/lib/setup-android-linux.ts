@@ -1,7 +1,7 @@
 import { spawnSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
 import {
-  createReadStream, createWriteStream, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, renameSync, rmSync, statSync, writeFileSync,
+  createReadStream, createWriteStream, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, statSync, writeFileSync,
 } from 'node:fs'
 import { homedir, tmpdir } from 'node:os'
 import { posix as posixPath } from 'node:path'
@@ -236,6 +236,16 @@ export function sdkToolEnvLinux(deps: LinuxSetupDeps, sdk: string, jdk: JdkFound
   return env
 }
 
+/** Shown before any JDK prompt on an arm64 host without an emulator: Google ships no Linux arm64 emulator package. */
+function arm64EmulatorUnavailableResult(): SetupStepResult {
+  return {
+    label: 'Android SDK',
+    ok: false,
+    detail:
+      "Google's Android SDK repository does not ship an emulator package for Linux arm64 (only linux_x64, macOS, and Windows), so `tapflow setup android` cannot install the emulator on this architecture. Use an x64 Linux host or connect a physical Android device with `adb`.",
+  }
+}
+
 export async function checkAndFixAndroidSdkLinux(
   deps: LinuxSetupDeps,
   jdk: JdkFound | null,
@@ -261,16 +271,7 @@ export async function checkAndFixAndroidSdkLinux(
     }
   }
   if (deps.arch === 'arm64' && missing.includes('emulator')) {
-    return {
-      result: {
-        label: 'Android SDK',
-        ok: false,
-        detail:
-          "Google's Android SDK repository does not ship an emulator package for Linux arm64 (only linux_x64, macOS, and Windows), so `tapflow setup android` cannot install the emulator on this architecture. Use an x64 Linux host or connect a physical Android device with `adb`.",
-      },
-      sdk,
-      ok: false,
-    }
+    return { result: arm64EmulatorUnavailableResult(), sdk, ok: false }
   }
   if (!jdk) {
     return { result: { label: 'Android SDK', ok: false, detail: 'Install a JDK first (Android SDK tools need Java).' }, sdk, ok: false }
@@ -387,19 +388,6 @@ function withLinuxShellEnvBlock(existing: string, sdk: string): string | null {
   const nl = existing.indexOf('\n', endMarker)
   const end = nl === -1 ? existing.length : nl + 1
   return `${existing.slice(0, start)}${block}${existing.slice(end)}`
-}
-
-/** Writes ANDROID_HOME and the SDK's tool folders into the user's shell rc, as the macOS path does.
- *  The rc is left untouched, with `error` set, when its marker block is incomplete. */
-export function registerLinuxShellEnv(deps: LinuxSetupDeps, sdk: string): { added: boolean; file: string; error?: string } | null {
-  const file = linuxShellRcFile(deps)
-  if (!file) return null
-  const existing = deps.readText(file)
-  const next = withLinuxShellEnvBlock(existing, sdk)
-  if (next === null) return { added: false, file, error: incompleteBlockDetail(file) }
-  if (next === existing) return { added: false, file }
-  deps.write(file, next)
-  return { added: true, file }
 }
 
 export interface LinuxShellEnvOutcome {
@@ -578,19 +566,38 @@ export function checkAccelLinux(deps: LinuxSetupDeps, sdk: string): SetupStepRes
 
 // ── atomic file replacement ────────────────────────────────────────────────
 
-/** Replace `file` with `text` atomically: a temp file beside it (same filesystem) renamed over it,
- *  so a crash mid-write cannot leave the user's rc truncated. An existing file keeps its mode. */
+/** Follow a symlinked rc to its target so the link itself is preserved; a new path is used as-is. */
+function resolveWriteTarget(file: string): string {
+  try {
+    return realpathSync(file)
+  } catch (e) {
+    if ((e as NodeJS.ErrnoException).code !== 'ENOENT') throw e
+  }
+  let link = false
+  try {
+    link = lstatSync(file).isSymbolicLink()
+  } catch (e) {
+    if ((e as NodeJS.ErrnoException).code !== 'ENOENT') throw e
+  }
+  if (link) throw new Error(`refusing to replace the dangling symlink ${file}`)
+  return file
+}
+
+/** Replace `file` with `text` atomically: a temp file beside the resolved target (same filesystem)
+ *  renamed over it, so a crash mid-write cannot leave the user's rc truncated. A symlink is followed
+ *  to its target, so the link itself stays in place, and an existing target keeps its mode. */
 export function writeFileAtomic(file: string, text: string): void {
-  const tmp = posixPath.join(posixPath.dirname(file), `.${posixPath.basename(file)}.tapflow-${process.pid}`)
+  const target = resolveWriteTarget(file)
+  const tmp = posixPath.join(posixPath.dirname(target), `.${posixPath.basename(target)}.tapflow-${process.pid}`)
   let mode: number | null = null
   try {
-    mode = statSync(file).mode & 0o777
+    mode = statSync(target).mode & 0o777
   } catch {
     // A file that does not exist yet gets the process umask's mode.
   }
   try {
     writeFileSync(tmp, text, mode === null ? undefined : { mode })
-    renameSync(tmp, file)
+    renameSync(tmp, target)
   } catch (e) {
     try {
       rmSync(tmp, { force: true })
@@ -605,6 +612,10 @@ export function writeFileAtomic(file: string, text: string): void {
 
 export async function runSetupAndroidLinux(deps: LinuxSetupDeps = realLinuxDeps()): Promise<SetupStepResult[]> {
   const results: SetupStepResult[] = []
+  // Stop before the JDK prompt on an arm64 host that would need the emulator package Google does not ship.
+  if (deps.arch === 'arm64' && !deps.exists(emulatorOf(linuxSdkDir(deps)))) {
+    return [arm64EmulatorUnavailableResult()]
+  }
   const { result: jdkResult, jdk } = await checkAndFixJdkLinux(deps)
   results.push(jdkResult)
   const sdkStep = await checkAndFixAndroidSdkLinux(deps, jdk)

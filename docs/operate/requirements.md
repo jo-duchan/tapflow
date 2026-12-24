@@ -43,9 +43,9 @@ If you use only Android emulators, the agent can also run on Windows. Windows is
 
 If you use only Android emulators, the agent can also run on Linux. Linux is community-supported: the maintainers do not test on it.
 
-- `tapflow setup android` installs a JDK, the Android SDK and the AVDs, and checks KVM hardware acceleration. It needs `unzip` to extract the command-line tools.
+- An x64 PC. Google's Android SDK does not ship an emulator package for Linux arm64, so `tapflow setup android` stops on arm64 unless the emulator is already installed.
+- `tapflow setup android` installs a JDK, the Android SDK and the AVDs, and checks KVM hardware acceleration. It needs `unzip` to extract the command-line tools. The AVDs use an `x86_64` system image.
 - The SDK goes to `ANDROID_HOME`, `ANDROID_SDK_ROOT`, or `~/Android/Sdk` when neither is set. `tapflow doctor` looks in the same places.
-- The AVDs use an `x86_64` system image on x64 and an `arm64-v8a` image on arm64.
 - KVM is needed for useful emulator acceleration. Setup reports whether it is available and what to check when it is not.
 - The encoder a Mac uses for the Android stream does not run on Linux, so the agent streams through its fallback path there. Starting and streaming an emulator on Linux has not been verified.
 

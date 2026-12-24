@@ -47,9 +47,9 @@ Android 에뮬레이터만 사용한다면 Windows에서도 에이전트를 실�
 
 Android 에뮬레이터만 사용한다면 Linux에서도 에이전트를 실행할 수 있습니다. Linux는 커뮤니티에서 지원하며 tapflow 메인테이너는 Linux에서 테스트하지 않습니다.
 
-- `tapflow setup android`는 JDK, Android SDK, AVD를 설치하고 KVM 하드웨어 가속을 확인합니다. 명령줄 도구의 압축을 풀려면 `unzip`이 필요합니다.
+- x64 PC가 필요합니다. Google의 Android SDK는 Linux arm64용 에뮬레이터 패키지를 제공하지 않으므로 `tapflow setup android`는 에뮬레이터가 이미 설치되어 있지 않으면 arm64에서 중단합니다.
+- `tapflow setup android`는 JDK, Android SDK, AVD를 설치하고 KVM 하드웨어 가속을 확인합니다. 명령줄 도구의 압축을 풀려면 `unzip`이 필요합니다. AVD는 `x86_64` 시스템 이미지를 사용합니다.
 - SDK는 `ANDROID_HOME`, `ANDROID_SDK_ROOT`가 설정되어 있으면 그 경로에, 둘 다 없으면 `~/Android/Sdk`에 설치합니다. `tapflow doctor`도 같은 위치를 찾습니다.
-- AVD는 x64에서 `x86_64` 시스템 이미지를, arm64에서 `arm64-v8a` 이미지를 사용합니다.
 - 에뮬레이터 가속이 제대로 동작하려면 KVM이 필요합니다. setup은 KVM 사용 가능 여부를 안내하고, 쓸 수 없을 때는 확인할 항목을 알려 줍니다.
 - Mac에서 Android 스트림에 사용하는 인코더는 Linux에서도 실행되지 않으므로 에이전트는 대체 경로로 스트리밍합니다. Linux에서 에뮬레이터를 시작하고 스트리밍하는 과정은 검증되지 않았습니다.
 

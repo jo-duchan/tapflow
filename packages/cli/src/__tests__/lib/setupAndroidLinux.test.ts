@@ -1,6 +1,6 @@
 import { describe, it, expect, vi } from 'vitest'
 import { posix as p } from 'node:path'
-import { existsSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs'
+import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 
 let failNextTempWrite: ((file: string) => void) | null = null
@@ -22,7 +22,7 @@ vi.mock('node:fs', async (importOriginal) => {
 import {
   KVM_GUIDANCE,
   applyLinuxShellEnv, checkAccelLinux, checkAndFixAndroidSdkLinux, checkAndFixAvdLinux, checkAndFixJdkLinux,
-  findUsableJdkLinux, linuxSdkDir, linuxSystemImage, missingSdkPackagesLinux, realLinuxDeps, registerLinuxShellEnv,
+  findUsableJdkLinux, linuxSdkDir, linuxSystemImage, missingSdkPackagesLinux, realLinuxDeps,
   runSetupAndroidLinux, sdkToolEnvLinux, shellQuoteSingle, writeFileAtomic,
   type LinuxSetupDeps,
 } from '../../lib/setup-android-linux.js'
@@ -122,6 +122,7 @@ function fakePc(opts: {
           if (args.includes('build-tools;35.0.0')) files.add(p.join(SDK, 'build-tools', '35.0.0', 'aapt'))
           if (args.includes('platforms;android-35')) files.add(p.join(SDK, 'platforms', 'android-35', 'android.jar'))
           if (line.includes('system-images;android-35;google_apis;x86_64')) files.add(p.join(IMAGE_DIR, 'system.img'))
+          if (line.includes('system-images;android-35;google_apis;arm64-v8a')) files.add(p.join(SDK, 'system-images', 'android-35', 'google_apis', 'arm64-v8a', 'system.img'))
         }
         return ok()
       }
@@ -352,21 +353,21 @@ describe('Linux setup android: the JDK', () => {
 })
 
 describe('Linux setup android: shell environment', () => {
-  it('writes the same marker block once, and is idempotent', () => {
+  it('writes the same marker block once, and is idempotent', async () => {
     const pc = fakePc()
-    expect(registerLinuxShellEnv(pc.deps, SDK)).toEqual({ added: true, file: BASHRC })
+    expect(await applyLinuxShellEnv(pc.deps, SDK)).toEqual({ added: true, file: BASHRC, skipped: false })
     const block = pc.contents.get(BASHRC)!
     expect(block).toContain(ANDROID_ENV_MARKER_START)
     expect(block).toContain('export PATH="$ANDROID_HOME/platform-tools:$ANDROID_HOME/emulator:$PATH"')
-    expect(registerLinuxShellEnv(pc.deps, SDK)).toEqual({ added: false, file: BASHRC })
+    expect(await applyLinuxShellEnv(pc.deps, SDK)).toEqual({ added: false, file: BASHRC, skipped: false })
     expect(pc.contents.get(BASHRC)).toBe(block)
   })
 
-  it('uses ~/.zshrc for zsh and writes nothing for another shell', () => {
+  it('uses ~/.zshrc for zsh and writes nothing for another shell', async () => {
     const zsh = fakePc({ env: { SHELL: '/bin/zsh' } })
-    expect(registerLinuxShellEnv(zsh.deps, SDK)).toEqual({ added: true, file: `${HOME}/.zshrc` })
+    expect(await applyLinuxShellEnv(zsh.deps, SDK)).toEqual({ added: true, file: `${HOME}/.zshrc`, skipped: false })
     const fish = fakePc({ env: { SHELL: '/usr/bin/fish' } })
-    expect(registerLinuxShellEnv(fish.deps, SDK)).toBeNull()
+    expect(await applyLinuxShellEnv(fish.deps, SDK)).toBeNull()
     expect(fish.contents.size).toBe(0)
   })
 
@@ -384,16 +385,16 @@ describe('Linux setup android: shell environment', () => {
     expect(result.detail).toContain('not configured')
   })
 
-  it('quotes paths as POSIX single-quoted literals so $ and backticks are not expanded', () => {
+  it('quotes paths as POSIX single-quoted literals so $ and backticks are not expanded', async () => {
     const tricky = `/home/$USER/Android/` + '`sdk`' + `'s/Sdk`
     const pc = fakePc()
-    expect(registerLinuxShellEnv(pc.deps, tricky)).toEqual({ added: true, file: BASHRC })
+    expect(await applyLinuxShellEnv(pc.deps, tricky)).toEqual({ added: true, file: BASHRC, skipped: false })
     const text = pc.contents.get(BASHRC)!
     expect(text).toContain(`export ANDROID_HOME='/home/$USER/Android/` + '`sdk`' + `'\\''s/Sdk'`)
     expect(shellQuoteSingle("a'b")).toBe(`'a'\\''b'`)
   })
 
-  it('replaces a marker block pointing at another SDK path and keeps surrounding lines', () => {
+  it('replaces a marker block pointing at another SDK path and keeps surrounding lines', async () => {
     const pc = fakePc()
     const before = 'export BEFORE=1\n'
     const after = 'export AFTER=1\n'
@@ -401,14 +402,14 @@ describe('Linux setup android: shell environment', () => {
       `/home/isaac/.bashrc`,
       `${before}${ANDROID_ENV_MARKER_START}\nexport ANDROID_HOME="/old/sdk"\nexport PATH="$ANDROID_HOME/platform-tools:$ANDROID_HOME/emulator:$PATH"\n${ANDROID_ENV_MARKER_END}\n${after}`,
     )
-    expect(registerLinuxShellEnv(pc.deps, SDK)).toEqual({ added: true, file: BASHRC })
+    expect(await applyLinuxShellEnv(pc.deps, SDK)).toEqual({ added: true, file: BASHRC, skipped: false })
     const text = pc.contents.get(BASHRC)!
     expect(text).toContain(before)
     expect(text).toContain(after)
     expect(text).toContain(`export ANDROID_HOME='${SDK}'`)
     expect(text).not.toContain('/old/sdk')
     // Running again with the same path is a no-op.
-    expect(registerLinuxShellEnv(pc.deps, SDK)).toEqual({ added: false, file: BASHRC })
+    expect(await applyLinuxShellEnv(pc.deps, SDK)).toEqual({ added: false, file: BASHRC, skipped: false })
   })
 
   it('shows a new-shell hint when the rc block exists but adb is not in the live PATH', async () => {
@@ -423,10 +424,6 @@ describe('Linux setup android: shell environment', () => {
     const pc = fakePc({ files: [BASHRC] })
     const broken = `${ANDROID_ENV_MARKER_START}\nexport ANDROID_HOME="/old/sdk"\n`
     pc.contents.set(BASHRC, broken)
-    const reg = registerLinuxShellEnv(pc.deps, SDK)
-    expect(reg).toEqual({ added: false, file: BASHRC, error: expect.stringContaining('without its closing') })
-    expect(pc.contents.get(BASHRC)).toBe(broken)
-
     const applied = await applyLinuxShellEnv(pc.deps, SDK)
     expect(applied).toMatchObject({ added: false, skipped: true, error: expect.stringContaining('without its closing') })
     expect(pc.contents.get(BASHRC)).toBe(broken)
@@ -678,7 +675,7 @@ describe('Linux setup android: atomic rc writes', () => {
     }
   })
 
-  it('writes the real rc through the atomic path', () => {
+  it('writes the real rc through the atomic path', async () => {
     const dir = mkdtempSync(p.join(tmpdir(), 'tapflow-atomic-'))
     try {
       const file = p.join(dir, '.bashrc')
@@ -687,8 +684,30 @@ describe('Linux setup android: atomic rc writes', () => {
       pc.deps.home = dir
       pc.deps.readText = (f) => (f === file ? readFileSync(file, 'utf8') : '')
       pc.deps.write = (f, text) => writeFileAtomic(f, text)
-      expect(registerLinuxShellEnv(pc.deps, SDK)).toEqual({ added: true, file: file })
+      expect(await applyLinuxShellEnv(pc.deps, SDK)).toEqual({ added: true, file: file, skipped: false })
       expect(readFileSync(file, 'utf8')).toContain(ANDROID_ENV_MARKER_START)
+    } finally {
+      rmSync(dir, { recursive: true, force: true })
+    }
+  })
+
+  it('follows a symlinked rc to its target, keeping the symlink in place', () => {
+    const dir = mkdtempSync(p.join(tmpdir(), 'tapflow-atomic-'))
+    try {
+      const dotfiles = p.join(dir, 'dotfiles')
+      const target = p.join(dotfiles, '.bashrc')
+      const link = p.join(dir, '.bashrc')
+      mkdirSync(dotfiles)
+      writeFileSync(target, 'export BEFORE=1\n', { mode: 0o640 })
+      symlinkSync(target, link)
+      writeFileAtomic(link, 'export AFTER=1\n')
+      expect(lstatSync(link).isSymbolicLink()).toBe(true)
+      expect(readFileSync(link, 'utf8')).toBe('export AFTER=1\n')
+      expect(readFileSync(target, 'utf8')).toBe('export AFTER=1\n')
+      if (process.platform !== 'win32') {
+        expect(statSync(target).mode & 0o777).toBe(0o640)
+      }
+      expect(readdirSync(dotfiles)).toEqual(['.bashrc'])
     } finally {
       rmSync(dir, { recursive: true, force: true })
     }
@@ -700,7 +719,29 @@ describe('Linux setup android: atomic rc writes', () => {
 })
 
 describe('arm64 and temp directory handling', () => {
-  it('stops up front on Linux arm64 when the emulator is missing, without prompting or installing', async () => {
+  it('stops the entry point on arm64 without a pre-supplied JDK, before any JDK prompt or download', async () => {
+    const pc = fakePc({ files: [], interactive: true })
+    pc.deps.arch = 'arm64'
+    const results = await runSetupAndroidLinux(pc.deps)
+    expect(results).toHaveLength(1)
+    expect(results[0]).toMatchObject({ label: 'Android SDK', ok: false })
+    expect(results[0]!.detail).toContain('arm64')
+    expect(pc.prompts).toEqual([])
+    expect(pc.downloads).toEqual([])
+    expect(pc.calls).toEqual([])
+  })
+
+  it('continues on arm64 when an emulator is already installed', async () => {
+    const pc = fakePc({ files: [...PARTIAL_SDK] })
+    pc.deps.arch = 'arm64'
+    const results = await runSetupAndroidLinux(pc.deps)
+    expect(results.every((r) => r.ok)).toBe(true)
+    const install = pc.calls.find((c) => c.file === SDKMANAGER && !c.args.includes('--licenses'))!
+    expect(install.args).toContain('system-images;android-35;google_apis;arm64-v8a')
+    expect(pc.avds).toEqual(['tapflow-compact', 'tapflow-phone', 'tapflow-large', 'tapflow-tablet'])
+  })
+
+  it('stops checkAndFixAndroidSdkLinux up front on Linux arm64 when the emulator is missing, without prompting or installing', async () => {
     const pc = fakePc()
     pc.deps.arch = 'arm64'
     let confirmed = false

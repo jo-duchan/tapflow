@@ -70,7 +70,7 @@ tapflow setup android
 
 setup은 사용하는 셸에 따라 `~/.zshrc` 또는 `~/.bashrc`에 두 가지 설정도 씁니다. `ANDROID_HOME`을 SDK로 설정하고 SDK의 `platform-tools`와 `emulator` 디렉터리를 `PATH`에 추가합니다. 다른 셸을 사용한다면 직접 추가하세요. setup을 실행한 터미널에는 설정이 반영되지 않으므로 새 터미널을 열거나 `exec $SHELL`을 실행한 뒤 `tapflow doctor`로 확인하세요.
 
-Linux에서는 Homebrew 없이 같은 순서로 `tapflow setup android`를 진행합니다. JDK를 찾거나 압축을 풀고, SDK 디렉터리로 `ANDROID_HOME`, `ANDROID_SDK_ROOT` 또는 `~/Android/Sdk`를 쓰며, 마지막에 KVM 하드웨어 가속을 확인합니다. 명령줄 도구의 압축을 풀려면 `unzip`이 필요합니다. AVD는 arm64에서 `arm64-v8a`, x64에서 `x86_64` 이미지를 사용합니다.
+Linux에서는 Homebrew 없이 같은 순서로 `tapflow setup android`를 진행합니다. JDK를 찾거나 압축을 풀고, SDK 디렉터리로 `ANDROID_HOME`, `ANDROID_SDK_ROOT` 또는 `~/Android/Sdk`를 쓰며, 마지막에 KVM 하드웨어 가속을 확인합니다. 명령줄 도구의 압축을 풀려면 `unzip`이 필요합니다. x64 호스트가 필요합니다. Google의 Android SDK는 Linux arm64용 에뮬레이터 패키지를 제공하지 않으므로 에뮬레이터가 이미 설치되어 있지 않으면 arm64에서 설정을 중단하며, AVD는 `x86_64` 시스템 이미지를 사용합니다. 셸이 bash나 zsh이면 setup이 먼저 묻고 나서 `ANDROID_HOME`과 SDK 도구 폴더를 `~/.bashrc` 또는 `~/.zshrc`에 추가하고, 다른 셸이면 직접 추가할 줄을 안내합니다.
 
 Windows PC에서는 `tapflow setup android`가 SDK를 `%LOCALAPPDATA%\Android\Sdk`에 설치합니다. `ANDROID_HOME` 또는 `ANDROID_SDK_ROOT`가 설정되어 있으면 그 경로를 쓰고, SDK 설정을 셸 파일 대신 사용자 환경 변수에 쓰며, 마지막에 하드웨어 가속을 확인합니다. [시스템 요구사항 → Windows](/ko/operate/requirements#windows)를 참고하세요.
 

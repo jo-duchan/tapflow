@@ -47,7 +47,7 @@ Teammates with the QA, Developer or Admin role can also upload builds. Builds ca
   Each team runs one relay on a Mac, a Linux server or in Docker. Keep it on the same local network (LAN) as the Macs that run the devices, so taps, swipes and the stream don't lag.
 - **Agent** — the tapflow process that runs iOS simulators and Android emulators and streams their screens to the relay.
 
-  It usually runs on a Mac. For Android-only setups, it can also run on Windows, which is community-supported (see [Requirements](/operate/requirements#windows)).
+  It usually runs on a Mac. For Android-only setups, it can also run on Windows or Linux, both community-supported (see [Requirements → Windows](/operate/requirements#windows) and [Requirements → Linux](/operate/requirements#linux)).
   ::: aside
   In this documentation, "agent" always means the tapflow agent. AI tools such as Claude Code are called "AI agents" to tell them apart.
   :::
