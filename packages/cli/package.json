@@ -61,14 +61,14 @@
     "@tapflowio/ios-agent": "workspace:*",
     "@tapflowio/relay": "workspace:*",
     "cac": "^6.7.14",
-    "ws": "^8.23.1",
+    "ws": "^8.23.3",
     "zod": "^4.6.7"
   },
   "devDependencies": {
     "@tapflowio/protocol": "workspace:*",
-    "@types/node": "^22.20.7",
+    "@types/node": "^22.20.8",
     "@types/ws": "^8.18.2",
-    "tsx": "^4.23.15",
+    "tsx": "^4.23.16",
     "typescript": "^5.0.0",
     "vitest": "^4.1.12"
   }
