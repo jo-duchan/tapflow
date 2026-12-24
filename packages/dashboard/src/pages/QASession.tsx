@@ -242,8 +242,8 @@ function QASessionPage() {
 
   // Going up to the Mac list when no Mac is listed: a single-Mac team whose agent went away, which the relay stops
   // listing while it holds the session. The breadcrumb's app entry is on the page in every state and is where going up
-  // leads from here. Asked of the list, not of `body`: a breadcrumb entry going back still holds focus at this point,
-  // and is replaced only when the header renders.
+  // leads from here. Asked of the list, not of `body`: focus is on `body` here either way, because what held it, the
+  // viewer or a breadcrumb entry, has gone.
   const focusListOrApp = useCallback(() => {
     if (!focusList()) appCrumbRef.current?.focus();
   }, [focusList]);
@@ -310,7 +310,11 @@ function QASessionPage() {
   }, [handleSessionEnded, clearSessionUrl, resumed, activeSessionId, deviceId, viewerFocus, focusListOrApp]);
 
   const { setNode: setBreadcrumb } = useBreadcrumb();
-  useEffect(() => {
+  // A layout effect, so the header re-renders inside the `flushSync` of `onSessionEnded` and `backFromCrumb`. From a
+  // passive effect the entry a session end removes can still be on the page when `onSessionEnded` asks whether it went,
+  // and focus is then lost with it. The pages that set theirs passively clear it after this runs, so this relies on
+  // `build` not being there on the first render.
+  useLayoutEffect(() => {
     if (!build) return;
     setBreadcrumb(
       <div className="flex items-center gap-3">

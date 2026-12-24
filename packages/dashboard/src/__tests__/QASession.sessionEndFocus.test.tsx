@@ -245,6 +245,18 @@ describe('QASession — focus when a session ends under it (#1234)', () => {
     expect(document.activeElement).toBe(macCard())
   })
 
+  // No Mac card mounts here, so no tooltip's own update brings the header's along: the entry goes in time only if the
+  // page renders the header inside the end's `flushSync`.
+  it.each(['studio-mac', '1.0 · build 1'])('moves focus from the %s entry to the app entry when no Mac is listed', async (name) => {
+    await inSession()
+    await listed([])
+    screen.getByRole('button', { name }).focus()
+    await ended('agent-disconnected')
+
+    expect(screen.queryByRole('button', { name })).toBeNull()
+    expect(document.activeElement).toBe(screen.getByRole('button', { name: 'Demo' }))
+  })
+
   it('leaves focus on the breadcrumb\'s app entry, which the end does not remove', async () => {
     await inSession()
     const app = screen.getByRole('button', { name: 'Demo' })
