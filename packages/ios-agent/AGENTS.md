@@ -595,6 +595,22 @@ observer answers in the runner's own shapes, so `toKeyboardState` and `toFocused
   or textarea answers its value, as a UIKit field does. Contenteditable (an editable body included), a frame's
   element, a closed shadow root's host (a custom element, or a `div`-like one with no tabindex), other input types, a field under 2 points (a code editor's hidden textarea) and a page silent
   past the bound (500 ms, less what an app coming up already waited) keep `secure`.
+- **A tap's lift waits for the switch under it** (#1537). `UISwitch` flips only when its own `UILongPressGestureRecognizer`
+  began before the lift: 51 touches on iOS 26.5, no exception. A busy app begins it after `MIN_CONTACT_MS`, and the tap is
+  delivered and ignored; a longer fixed contact only moves the point where that happens, and slows every tap. So after the minimum
+  contact the agent writes `lift` (nonce, bundle, when the finger went down) and the app answers `<nonce>.json` once it has that
+  touch, or after three turns of its main queue without it (a system alert's touch never comes to the app). Before a
+  touch-down on an enabled switch is delivered the app writes `switch`, and again with `held` once the recogniser began.
+  `AppObserver.awaitSwitch` lifts on the answer when there is no switch, on `held` when there is, and gives up at 2 s.
+  - **Asked, not only told.** With the `switch` file alone, 4 of 6 taps on a slowed app were still ignored: at 50 ms it had not
+    got the touch-down either, so there was nothing to wait for.
+  - **No answer lifts 400 ms after the down**, or a tap on anything else would become a long press (0.5 s); counted from the
+    down, since a person's own contact is part of it. A tap sent into a slowed
+    app while it is still opening a screen can still be ignored there (2 of 3, 100 ms after the push).
+  - Only an app whose tree answer said `lift` is asked, and not again after it let one pass, until its next tree. Never a
+    finger that moved: a drag's lift follows its last move at once.
+  - Slowed to the efficiency cores (`taskpolicy -b`): a UIKit switch 8/8 and Ice Cubes' in a flow 16/16, 0/8 and 0/8 without.
+    At normal speed 0-1 ms more on a switch, 5-8 ms on anything else, 32 ms on a permission prompt.
 - **Touch reports, while a person is recorded or an MCP client armed them** (record-time observation). The observer wraps `-[UIApplication
   sendEvent:]` (the original IMP kept, so other SDKs' wrappers chain) and, while a `touches` file is in the directory,
   writes `touch-<seq>.json` per touch-down: whether a list under it was still moving (`isDecelerating`, or the private

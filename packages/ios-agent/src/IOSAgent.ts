@@ -213,7 +213,7 @@ import { ensureHelperApp, launchAudioHelper, isAudioSupported } from '@tapflowio
 import { enumerateSimPids } from './SimProcessTree.js'
 import { MjpegStreamer } from './MjpegStreamer.js'
 import { TouchHelper } from './TouchHelper.js'
-import type { InputChannel } from './InputChannel.js'
+import type { InputChannel, LiftHold } from './InputChannel.js'
 import { FoldableInput } from './FoldableInput.js'
 import { GuestHelper, defaultGuestHelperNative, type GuestHelperNative } from './GuestHelper.js'
 import { PanelState, FOLD_SETTLE_MS, type PanelReading, type Rotation } from './PanelState.js'
@@ -392,6 +392,8 @@ interface DeviceState {
   deviceId: string
   /** The device's input channel — `TouchHelper` or `FoldableInput`, chosen in `createInputChannel` only. */
   touchHelper: InputChannel | null
+  /** When the finger now down, or last down, went down, while it has not moved. */
+  stillSince: number | null
   // Device-booted flag for truthful input acks — set on device:boot, cleared on shutdown; false after a reconnect until the ack path re-verifies once via simctl.
   booted: boolean
   streamWs: WebSocket | null
@@ -984,6 +986,7 @@ export class IOSAgent implements DeviceAgent, NetworkControlCapability, Posturab
         sessionId,
         deviceId,
         touchHelper: null,
+        stillSince: null,
         booted: false,
         streamWs: null,
         appLogStream: null,
@@ -1977,6 +1980,21 @@ export class IOSAgent implements DeviceAgent, NetworkControlCapability, Posturab
       return false
     }
     return true
+  }
+
+  /**
+   * What a tap's lift waits for past its minimum contact: the app having the touch, and taking hold of the switch under
+   * it. Not for a finger that moved, whose lift must follow its last move at once (a fling's speed).
+   */
+  private switchHold(state: DeviceState): LiftHold | undefined {
+    const down = state.stillSince
+    const bundle = this.lastBundleIds.get(state.deviceId)
+    if (down == null || !bundle) return undefined
+    return async (stillDown) => {
+      if (await this.appObserver.awaitSwitch(state.deviceId, bundle, down, stillDown) === 'expired') {
+        logger.warn(`${bundle} did not take hold of the switch a tap is on; lifted anyway, so it may not have changed`)
+      }
+    }
   }
 
   /**
@@ -3189,6 +3207,7 @@ export class IOSAgent implements DeviceAgent, NetworkControlCapability, Posturab
         // before a later reading, and the pairing would refuse the gesture's own report as one from before it began.
         const down = this.touchClock()
         state.touchHelper?.touchStart(x, y)
+        state.stillSince = down
         this.noteDown(state.deviceId, x, y, down)
         break
       }
@@ -3196,6 +3215,7 @@ export class IOSAgent implements DeviceAgent, NetworkControlCapability, Posturab
         const state = this.deviceStates.get(msg.sessionId)
         if (!state?.touchHelper) break
         const { x, y } = msg.payload as { x: number; y: number }
+        state.stillSince = null
         state.touchHelper.touchMove(x, y)
         break
       }
@@ -3211,12 +3231,15 @@ export class IOSAgent implements DeviceAgent, NetworkControlCapability, Posturab
         // touch's minimum contact). The refusal is read then too, from the helper the state holds *then*:
         // one replaced during the wait (a chrome reload, a reboot) is up and owns nothing, which is
         // `no-gesture`, where the stopped one it replaced would say the channel is gone.
-        void (helper ? helper.touchEndAfterMinContact() : Promise.resolve(false))
-          .then((sent) => this.ackInput(state, sent ? 'delivered' : this.refusalReason(state.touchHelper, 'continuation'), requestId))
         // The gesture ending is the one that started last.
         const start = this.touchWatch.get(state.deviceId)?.starts.at(-1)
+        void (helper ? helper.touchEndAfterMinContact(this.switchHold(state)) : Promise.resolve(false))
+          .then((sent) => {
+            // When the finger went up, not when the client asked: the next touch is placed by the gap since.
+            if (start) start.up ??= this.touchClock()
+            return this.ackInput(state, sent ? 'delivered' : this.refusalReason(state.touchHelper, 'continuation'), requestId)
+          })
         if (start) {
-          start.up ??= this.touchClock()
           void this.reportTouch(msg.sessionId, state.deviceId, requestId, { x: start.x, y: start.y, at: start.down, span: start })
           void this.landTouch(msg.sessionId, state.deviceId, requestId, start).catch((e: unknown) => {
             logger.warn('could not place a touch:', (e as Error).message)
