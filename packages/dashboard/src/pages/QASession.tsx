@@ -626,8 +626,11 @@ function QASessionPage() {
                     const health = getResourceHealth(res, isStale)
                     const isOverloaded = s.admission.overloaded
                     const overloadedId = `mac-overloaded-${i}`
+                    // Keyed by the relay's identity for the Mac, not its name: two Macs can share a name, and a shared key
+                    // gave one Mac's card, with keyboard focus in it, to the other when the list reordered. Picking a Mac
+                    // still goes by name.
                     return (
-                      <TooltipProvider key={s.agentName}>
+                      <TooltipProvider key={s.agentKey ?? i}>
                         <Tooltip>
                           {/* An overloaded Mac keeps its button enabled and says `aria-disabled`: a `disabled` button takes
                               no focus and shows no tooltip, so the reason needed a focusable `span` with no role or name.
