@@ -219,6 +219,16 @@ describe('turnOn / turnOff — refused without a press', () => {
     expect(r.taps).toEqual([])
   })
 
+  it('a covered switch in a row that is itself reached fails naming the cover, and a blip in asking does not stop it', async () => {
+    const reach = (inner: () => ReachResult) => (e: UIElement) =>
+      (e.label ? { state: 'reachable', point: [0.5, 0.33], atCentre: true, frame: e.frame } as ReachResult : inner())
+    const r = rig((_, at) => toggle(at !== undefined), reach(() => ({ state: 'occluded', by: 'Help' }) as ReachResult))
+    expect((await run(r, 'turnOn: Wi-Fi')).failureMessage).toContain('is covered by Help')
+    expect(r.taps).toEqual([])
+    const blip = rig((_, at) => toggle(at !== undefined), reach(() => { throw new TransientQueryError('502') }))
+    expect((await run(blip, 'turnOn: Wi-Fi')).status).toBe('passed')
+  })
+
   it('gives the wait for it to be enabled and the wait for a touch to reach it one timeout between them', async () => {
     const r = rig((now) => wifi(false, { enabled: now > 1500 }), () => ({ state: 'occluded', by: 'Tab Bar' }) as ReachResult)
     expect((await run(r, 'turnOn: { id: wifi }')).failureMessage).toContain('is covered by Tab Bar')
@@ -266,8 +276,9 @@ describe('turnOn / turnOff — a pass that is not one', () => {
     r.driver.tap = async (x, y) => { tappedNext = r.at(); return tap(x, y) }
     const result = await run(r, 'turnOn: { id: wifi }', { lastAction: { at: 0, screen: [] } })
     expect(result.lastAction).toMatchObject({ at: 0, screen: [] })
-    await run(r, 'tapOn: Next', { lastAction: { at: r.at(), screen: [] } })
-    expect(tappedNext).toBeGreaterThanOrEqual(TRANSITION_MS)
+    const actionAt = r.at()
+    await run(r, 'tapOn: Next', { lastAction: { at: actionAt, screen: [] } })
+    expect(tappedNext).toBeGreaterThanOrEqual(actionAt + TRANSITION_MS)
   })
 
   it('counts its own press as the last action from the press, with the screen before it', async () => {
@@ -307,6 +318,15 @@ describe('turnOn / turnOff — a pass that is not one', () => {
     expect((await run(r, 'turnOn: Wi-Fi')).failureMessage).toContain('did not turn on')
     const gone = rig((_, at) => (at === undefined ? [...pref('Wi-Fi', 0.2, true), ...pref('Sound', 0.3, false)] : pref('Sound', 0.2, false)))
     expect((await run(gone, 'turnOff: Wi-Fi')).failureMessage).toContain('could not be found again')
+  })
+
+  it('reads the switch it pressed when another came up in the row before it', async () => {
+    const extra = (checked: boolean) => el({ checked, frame: { x: 0.5, y: 0.31, width: 0.12, height: 0.04 } })
+    const card = el({ role: 'cell', identifier: 'card', frame: ROW })
+    const stuck = rig((_, at) => (at === undefined ? [card, el({ checked: false })] : [card, extra(true), el({ checked: false })]))
+    expect((await run(stuck, 'turnOn: { id: card }')).failureMessage).toContain('did not turn on')
+    const works = rig((_, at) => (at === undefined ? [card, el({ checked: false })] : [card, extra(false), el({ checked: true })]))
+    expect((await run(works, 'turnOn: { id: card }')).status).toBe('passed')
   })
 
   it.each<[string, string, UIElement[], UIElement[]]>([

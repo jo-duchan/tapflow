@@ -715,13 +715,28 @@ async function touchInside(
       // still over it, and the switch `at` names may run past the row's edge.
       const cover = tree!.find((e) => e !== el && e !== placed.target && !sameBox(e, el) && AIMED.has(e.role)
         && (e.label || e.identifier) && contains(e, placed.point) && !holds(el, e) && !holds(e, el))
-      if (!cover) return placed.point
-      blocked = `${describeSelector(sel)}${describeInside(inside)} is covered by ${cover.label || cover.identifier}: a touch there would land on that instead`
+      // The control is an element of its own, so the device is asked about it too: the row answers for its centre, and
+      // what lies over the switch inside the row reads in the tree as one of the row's parts, as a wrapper of it does.
+      const over = !cover && 'control' in inside && placed.target ? await coverOf(driver, placed.target) : undefined
+      if (!cover && over === undefined) return placed.point
+      const by = cover ? cover.label || cover.identifier : over
+      blocked = `${describeSelector(sel)}${describeInside(inside)} is covered${by ? ` by ${by}` : ''}: a touch there would land on that instead`
     }
     if (clock.now() >= deadline) throw new StepFailure(blocked)
     await clock.sleep(Math.min(pace.gap, Math.max(0, deadline - clock.now())))
     // Out of time while waiting: say what stood in the way, not that a search given no time found nothing.
     if (clock.now() >= deadline) throw new StepFailure(blocked)
+  }
+}
+
+/** What the device says covers `el` ('' when it does not name it), or undefined when nothing does or it cannot say. */
+async function coverOf(driver: FlowDriver, el: UIElement): Promise<string | undefined> {
+  try {
+    const r = (await driver.reach?.([el], AbortSignal.timeout(REACH_FLOOR_MS)))?.[0]
+    return r?.state === 'occluded' ? r.by ?? '' : undefined
+  } catch (e) {
+    if (!(e instanceof TransientQueryError)) throw e
+    return undefined
   }
 }
 
@@ -822,8 +837,10 @@ function pressedAgain(tree: UIElement[], was: Pressed): UIElement | undefined {
   if (byId) return byId
   const el = foundAgain(tree, was.el, was.screen)
   // The state is what is being asked, so a control that lost its own is still it.
-  return el && tree.find((e) => e !== el && sitsIn(e, el) && e.role === was.control.role && e.rawRole === was.control.rawRole
+  const inside = tree.filter((e) => el && e !== el && sitsIn(e, el) && e.role === was.control.role && e.rawRole === was.control.rawRole
     && (e.identifier ?? '') === (was.control.identifier ?? '') && (!!e.identifier || e.label === was.control.label))
+  // A press can bring up another like it in the row, before it in the tree: then the one in its place.
+  return inside.every((e) => sameBox(e, inside[0]!)) ? inside[0] : inside.find((e) => sameFrame(e.frame, was.control.frame))
 }
 
 /**
