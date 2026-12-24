@@ -69,8 +69,7 @@ final class Hit {
     String under = null;
     Rect r = new Rect();
     for (AccessibilityWindowInfo w : windows) {
-      w.getBoundsInScreen(r);
-      if (top == null && r.contains(x, y)) top = w;
+      if (top == null && Reach.takesTouchAt(w, x, y)) top = w;
       if (under == null && w.getType() == AccessibilityWindowInfo.TYPE_APPLICATION) {
         AccessibilityNodeInfo root = w.getRoot();
         if (root != null && root.getPackageName() != null) under = root.getPackageName().toString();

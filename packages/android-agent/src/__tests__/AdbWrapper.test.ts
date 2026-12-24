@@ -1574,6 +1574,13 @@ describe('parseImeWindow', () => {
     expect(parseImeWindow('    isVisible=true\n')).toEqual({ shown: true })
   })
 
+  it('names no rectangle for a region of two: the app is between the strips of a floating toolbar', async () => {
+    const { parseImeWindow } = await import('../AdbWrapper')
+    // As Gboard's toolbar prints it on Android 15.
+    const out = '    touchable region=SkRegion((21,961,169,1521)(0,2337,1080,2400))\n    isVisible=true\n'
+    expect(parseImeWindow(out)).toEqual({ shown: true })
+  })
+
   it('reads nothing it cannot recognise', async () => {
     const { parseImeWindow } = await import('../AdbWrapper')
     expect(parseImeWindow('')).toBeNull()

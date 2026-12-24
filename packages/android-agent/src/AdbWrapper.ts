@@ -975,8 +975,8 @@ export class AdbWrapper {
 
   /**
    * Whether the soft keyboard is up, and where it takes touches, from `dumpsys window InputMethod` (#1135): about
-   * 30 ms (measured), outside the dump queue. The touchable region is the jar's input-method window bounds exactly
-   * (measured); a hidden keyboard reads `isVisible=false`. `null` when the output cannot be read.
+   * 30 ms (measured), outside the dump queue. A docked keyboard's touchable region is the jar's input-method window
+   * bounds exactly (measured); a hidden keyboard reads `isVisible=false`. `null` when the output cannot be read.
    */
   async imeWindow(serial: string): Promise<ImeWindow | null> {
     const out = await this.runner.exec('-s', serial, 'shell', 'dumpsys', 'window', 'InputMethod').catch(() => null)
@@ -1313,6 +1313,8 @@ export function parseImeWindow(out: string): ImeWindow | null {
   const t = /imeInputTarget in display# \d+ Window\{\S+ u\d+ ([\w.]+)\//.exec(out) ?? /imeLayeringTarget in display# \d+ Window\{\S+ u\d+ ([\w.]+)\//.exec(out)
   const target = t ? { target: t[1]! } : {}
   if (visible[1] === 'false') return { shown: false, ...target }
+  // One rectangle only. Gboard's floating toolbar takes two (a strip at the side, one along the bottom), and the box
+  // around them holds the app between: named the keyboard's, a touch there would be left out of a recording.
   const r = /touchable region=SkRegion\(\((\d+),(\d+),(\d+),(\d+)\)\)/.exec(out)
   if (!r) return { shown: true, ...target }
   const [l, tp, rt, b] = r.slice(1).map(Number) as [number, number, number, number]
