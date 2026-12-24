@@ -1273,7 +1273,7 @@ Each step (JSON):
   reach        string   선택  "verified" | "delivered" | "unchecked". 다른 값이면 저장하지 않습니다
   reachNote    string   선택  reach가 "unchecked"일 때만 저장합니다
   effect       string   선택  "confirmed" | "failed". 다른 값이면 저장하지 않습니다
-  suggestions  array    선택  실패한 단계에만 최대 3개를 저장합니다: [{ yaml, element: { role, label, identifier? } }]. yaml이 "tapOn: "으로 시작하고 최대 600자이며, role, label, identifier가 각각 최대 50자, 200자, 200자인 경우에만 제안을 저장합니다
+  suggestions  array    선택  실패한 단계에만 최대 3개를 저장합니다: [{ yaml, element: { role, label, identifier? } }]. yaml이 "tapOn: ", "turnOn: ", "turnOff: " 중 하나로 시작하고 최대 600자이며, role, label, identifier가 각각 최대 50자, 200자, 200자인 경우에만 제안을 저장합니다
   anchorFailure  object  선택  실패한 단계에만 저장합니다: { reason, missing?, expect }. reason은 "not-shown"(missing에 끝까지 빠진 요소) 또는 "already"(missing 없음)입니다. missing과 expect는 { appear?, gone? } 모양입니다. 각 목록은 id나 text가 있는 요소 { id?, text?, role?, checked?, selected?, ignoreNumbers? } 1~8개입니다. ignoreNumbers는 true이거나 없으며 text가 있는 appear 요소에만 붙습니다. 다른 키가 있거나 id나 text가 200자를 넘거나 missing의 요소가 expect에 없으면 통째로 저장하지 않습니다
 ```
 
@@ -1675,7 +1675,7 @@ Query:
 
 텍스트 필드(`role: "input"`)에는 `secure`가 있습니다. 비밀번호처럼 입력값을 가리는 보안 입력 필드에서는 `true`이며 그 외에는 `false`입니다. 텍스트를 가린다고 보고하는 다른 요소에도 `secure: true`가 있습니다. 텍스트 필드에 `secure`가 없으면 에이전트가 구분하지 못한 것이므로 비밀번호 필드로 취급하세요. 현재 입력을 받는 필드에는 `focused: true`가 있습니다.
 
-켜진 스위치나 체크박스에는 `checked: true`가 있고 선택된 탭, 세그먼트, 행에는 `selected: true`가 있습니다. 그렇지 않은 경우와 이 값을 읽지 않는 에이전트에서는 두 필드를 모두 생략합니다.
+스위치나 체크박스에는 `checked`가 있습니다. 켜져 있으면 `true`, 꺼져 있으면 `false`입니다. `checked`가 없는 요소는 켜고 끄는 요소가 아니거나 에이전트가 상태를 읽지 못한 것입니다. 0.37 이하 에이전트는 꺼진 스위치에서도 `checked`를 생략합니다. 선택된 탭, 세그먼트, 행에는 `selected: true`가 있고 그 외에는 생략합니다.
 
 ### `POST /api/v1/sessions/:sessionId/reach`
 

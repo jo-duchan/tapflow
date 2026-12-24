@@ -157,8 +157,11 @@ export function parseUiAutomatorTree(xml: string, screen?: { width: number; heig
       // takes focus once a key event leaves touch mode. Neither is where typing goes.
       if (attrs['focused'] === 'true') element.focused = true
     }
-    // What a tap on a switch, a checkbox or a tab changed, where nothing else in the tree does (#1125): only when true.
+    // What a tap on a switch, a checkbox or a tab changed, where nothing else in the tree does (#1125). Off is said only of
+    // a node that can be checked: `checked="false"` is on every node, a label's too. A checkbox in between (mixed) reads
+    // as off, since the dump has no third value.
     if (attrs['checked'] === 'true') element.checked = true
+    else if (attrs['checkable'] === 'true') element.checked = false
     if (attrs['selected'] === 'true') element.selected = true
     elements.push(element)
   }

@@ -46,6 +46,7 @@ These steps cover most scenarios.
 | `clearState` | keyword or `clearState: <bundleId>` | Resets the app data. The keyword form uses the top-level `appId`. |
 | `launchApp` | keyword or `launchApp: { arguments, env }` | Launches the build under test and waits for its screen to settle: the role, label and id of every UI tree element unchanged for a second, so a splash screen is not taken for the first screen. A screen with no UI tree elements, such as a game, moves on after that second too. A screen whose labels keep changing moves on 3 seconds after it was first read, and one that cannot be read at all after the default per-selector wait. The wait never fails the step. A splash that stays unchanged for longer than a second can still be taken for the first screen. To pass launch arguments, see [Launch arguments](#launch-arguments). |
 | `tapOn` | selector or `[x, y]` | Taps the matched element where the device says a touch reaches it ([Where a touch lands](#where-a-touch-lands)), or a point. See [Tapping a point](#tapping-a-point). To tap a spot inside the element, such as the switch at the end of a row, add `at` ([Tapping inside an element](#tapping-inside-an-element)). With an `expect` beside it, checks that the screen changes as it says after the tap ([Expected effects](#expected-effects)). |
+| `turnOn` / `turnOff` | selector | Leaves a switch or checkbox on, or off. Presses it only when it is not in that state yet, and fails if it does not change. See [Switches and checkboxes](#switches-and-checkboxes). |
 | `inputText` | string, `{ text, replace: true }` or `{ secret: NAME }` | Types text into the focused input field. With `replace: true` the text replaces what the field holds instead of being added to it; on Android that needs Android 13 or later, and an older device fails the step. On iOS the text is put into a native text field from inside the app, and the app's own input rules apply as they do to a paste: text a field refuses, such as more characters than it takes, fails the step with nothing typed. Other fields, such as one in a web view, are typed by pasting. A field in an app tapflow did not start, such as one opened from the home screen, may be typed by pasting too. To avoid that, start the flow with `clearState` before `launchApp`, since `launchApp` alone does not restart an app that is already running ([Resetting state](#resetting-state)). If a field refuses the paste, text of digits only is typed one key at a time, and any other text, or a step with `replace: true`, fails. For a value that must not be written in the flow file, such as a password, see [Secrets](#secrets). |
 | `pressKey` | key name or `{ code, modifiers }` | Presses a keyboard key (`Enter`, `Backspace`, `Escape`, …). For a key combination, list the keys to hold from `shift`, `ctrl`, `alt` and `meta`, as in `{ code: ArrowLeft, modifiers: [shift] }`. On Android, holding keys together needs Android 13 or later; so does `CapsLock`, which switches the keyboard's language. On an older device copy, paste and cut (`ctrl` or `meta` with C, V or X) still work, and `shift` on a key it does not change, such as `Space` or `Enter`, is left out; any other combination fails as the device's limit, not the app's. |
 | `imeAction` | keyword | Presses the focused field's own action, the key at the corner of the on-screen keyboard: Done, Next, Search or Go. Use it rather than `pressKey: Enter` when the app acts on that key, since an Android app that checks which action it received ignores Enter. Android 11 or later. |
@@ -65,7 +66,7 @@ There is no fixed `sleep` step. Waiting is always condition-based. To wait for a
 
 ### Selectors
 
-`tapOn`, `assertVisible`, `assertNotVisible`, `longPressOn` and the `on` of `pinch` target an element with a selector, which takes the forms below.
+`tapOn`, `turnOn`, `turnOff`, `assertVisible`, `assertNotVisible`, `longPressOn` and the `on` of `pinch` target an element with a selector, which takes the forms below.
 
 ```yaml
 # a single string — resolved in the order below
@@ -94,9 +95,9 @@ A bare-string selector resolves in the order **exact identifier → exact label 
 
 A placeholder is the hint text an empty input field shows. An input field with neither a label nor an identifier can be found by its placeholder. Because the placeholder is the last stage, an element whose label is the same text matches first. A placeholder never matches in part. On iOS the field can still be found by its placeholder after a value is typed into it. Android's UI tree carries no placeholder, so on Android this stage never matches. A `label:` selector looks at labels only. When no label is exactly the same, `label:` falls back to a label that contains the text; add `exact: true` to match only an element whose whole label is the same. Use it to check a value such as a total or a count: without it, "Total $32.00" also passes on "Total $32.001". `exact` takes a `label` and nothing else.
 
-If the selector of a `tapOn`, a `longPressOn` or a `pinch` matches more than one element, the step fails immediately and lists the candidates. It never picks the first one implicitly, so an ambiguous selector fails visibly instead of quietly tapping the wrong place. `assertVisible` checks presence only, so it passes when at least one element matches.
+If the selector of a `tapOn`, a `longPressOn` or a `pinch` matches more than one element, or that of a `turnOn` or `turnOff` more than one switch or checkbox, the step fails immediately and lists the candidates. It never picks the first one implicitly, so an ambiguous selector fails visibly instead of quietly tapping the wrong place. `assertVisible` checks presence only, so it passes when at least one element matches.
 
-When a `tapOn`, `longPressOn` or `pinch` fails because its selector matched nothing or more than one element, the runner prints up to three lines to try instead, taken from the screen at the moment it failed: `try: tapOn: "Sign in"`. The line is written as a `tapOn` whatever the step was, so use its selector in your own step. Each one is a selector checked to tap exactly that one element on that screen, and it is kept in the [run record](#run-records) too. An input field is suggested by its `id` or its placeholder, never its label, so what was typed into it is not shown. An image is suggested only when its name matches the selector's, ignoring case, spacing and punctuation, because an image's name is usually an asset name rather than text on the screen. A failed `assertVisible` gets no suggestions: the expected text being missing can mean the app changed, and swapping in similar text would hide the regression.
+When one of these steps fails because its selector matched nothing or more than one element, the runner prints up to three lines to try instead, taken from the screen at the moment it failed: `try: tapOn: "Sign in"`. The line is written as a `tapOn` for a `longPressOn` or `pinch` too, so use its selector in your own step. Each one is a selector checked to tap exactly that one element on that screen, and it is kept in the [run record](#run-records) too. An input field is suggested by its `id` or its placeholder, never its label, so what was typed into it is not shown. An image is suggested only when its name matches the selector's, ignoring case, spacing and punctuation, because an image's name is usually an asset name rather than text on the screen. A failed `assertVisible` gets no suggestions: the expected text being missing can mean the app changed, and swapping in similar text would hide the regression.
 
 To resolve an ambiguous match, add a disambiguator to the object form:
 
@@ -145,7 +146,7 @@ On an Android device streaming over the adb fallback, a hold needs android-agent
 
 ### Tapping inside an element {#tapping-inside-an-element}
 
-Some controls have no label or identifier of their own. A SwiftUI Toggle is a row with a label whose center does nothing, and the switch that acts sits at the row's end with neither. Select the row, and say where inside it to touch with `at`. In `tapOn`, `at` goes in the selector's object form, beside `id`, `label`, `role` or `text`. In `longPressOn`, it goes beside `on`.
+Some controls have no label or identifier of their own. A SwiftUI Toggle is a row with a label whose center does nothing, and the switch that acts sits at the row's end with neither. Select the row, and say where inside it to touch with `at`. In `tapOn`, `at` goes in the selector's object form, beside `id`, `label`, `role` or `text`. In `longPressOn`, it goes beside `on`. To leave a switch on or off rather than flip it, use [`turnOn` or `turnOff`](#switches-and-checkboxes), which need no `at`.
 
 ```yaml
 - tapOn: { label: "Airplane Mode", at: { role: switch } }
@@ -159,6 +160,26 @@ Some controls have no label or identifier of their own. A SwiftUI Toggle is a ro
 - A point `on` cannot take `at`, and `pinch` has no `at`.
 - Flow Capture writes `at`, in the dashboard and through MCP alike, when the element tapped has no label or identifier and sits inside a control that has one.
 - A `tapflow` CLI or MCP server older than this feature refuses a flow that uses `at`. Update the `tapflow` your CI uses as well.
+
+### Switches and checkboxes {#switches-and-checkboxes}
+
+A `tapOn` flips a switch whatever state it is in, so a flow written to turn it on turns it off when it starts out on. `turnOn` and `turnOff` name the state you want instead, and the step passes only when the switch or checkbox is in it.
+
+```yaml
+- turnOn: "Wi-Fi"
+- turnOff: { id: "settings.notifications" }
+- turnOn: { role: switch, index: 1 }
+```
+
+- One that is already in that state is not pressed. The step's name in the results then ends with `already on` or `already off`.
+- Otherwise it is pressed once, and the screen is read until the state changes or the selector's `timeout` runs out. It is never pressed twice, because on a slow app the second press would undo the first.
+- When the selector matches an element with one switch or checkbox inside it, such as the row of a SwiftUI Toggle, that one is pressed, so `at` is not needed. With more than one inside, the step fails and asks you to select one.
+- When a name matches both a switch and the text beside it, the switch is used. On Android, the text and the switch are often separate elements and only the text has the name. The step then fails without pressing, so select the switch by its `id`, or by `role` and `index`.
+- An element that does not report on or off fails without being pressed. An iOS or Android agent from before this feature does not report off, so with one `turnOff` fails even after it has turned the switch off. Update the agent on the Mac.
+- An older `tapflow` refuses a flow with these steps. Update the `tapflow` your CI uses as well.
+- `turnOn` and `turnOff` do not take `expect`. To check what else the switch changed, add an `assertVisible` after it.
+
+`checked`, which [`expect`](#expected-effects) takes, is a condition: it checks the state a tap left. `turnOn` and `turnOff` are actions that also check their own result.
 
 ### Tapping a point {#tapping-a-point}
 
@@ -182,7 +203,7 @@ steps:
 
 ### Where a touch lands {#where-a-touch-lands}
 
-`tapOn`, `longPressOn` and a `pinch` on a selector do not press the center of the element's frame. They first ask the device where on the element a touch reaches it, and press there. When a tab bar, a floating button or a translucent scrim covers part of the element, the visible part is pressed. The same point has to come back twice in a row, so a list still settling from a scroll is waited for.
+`tapOn`, `turnOn`, `turnOff`, `longPressOn` and a `pinch` on a selector do not press the center of the element's frame. They first ask the device where on the element a touch reaches it, and press there. When a tab bar, a floating button or a translucent scrim covers part of the element, the visible part is pressed. The same point has to come back twice in a row, so a list still settling from a scroll is waited for.
 
 - An element wholly covered by another that takes touches is checked again until the selector's `timeout`, then the step fails with `is covered by …: a touch on it would land on that instead`.
 - An element off the screen, or one that keeps moving, fails the step saying so.

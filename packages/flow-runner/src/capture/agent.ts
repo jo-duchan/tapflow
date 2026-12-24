@@ -372,7 +372,7 @@ export function effectsByVerify(
 const NO_EXPECTATION = 'Warning: no expectation — the flow checks only that each step could be done'
 
 /** Steps that do something, beyond starting the app. */
-const ACTING = new Set<Step['type']>(['tapOn', 'tapPoint', 'longPressOn', 'longPressPoint', 'inputText', 'inputSecret', 'pressKey',
+const ACTING = new Set<Step['type']>(['tapOn', 'turnOn', 'turnOff', 'tapPoint', 'longPressOn', 'longPressPoint', 'inputText', 'inputSecret', 'pressKey',
   'imeAction', 'swipe', 'scroll', 'openUrl', 'pressButton', 'pinch', 'setOrientation', 'setPosture'])
 
 /** As many steps left out as this, or half of those that act, is called out in the file. */

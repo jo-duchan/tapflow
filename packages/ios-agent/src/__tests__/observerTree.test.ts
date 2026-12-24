@@ -116,9 +116,11 @@ describe('the element type', () => {
 describe('a node\'s state', () => {
   const tree = (node: ObserverTreeNode) => observerTreeElements([{ y: 2, f: [0, 0, 400, 800] }, node])!.elements[0]
 
-  it('a switch is checked only by its value 1', () => {
+  it('a switch is on at 1, off at 0 and unknown at anything else', () => {
     expect(tree({ y: 40, f: [0, 0, 40, 20], l: 'Wi-Fi', v: '1' })?.checked).toBe(true)
-    expect(tree({ y: 40, f: [0, 0, 40, 20], l: 'Wi-Fi', v: '0' })?.checked).toBeUndefined()
+    expect(tree({ y: 40, f: [0, 0, 40, 20], l: 'Wi-Fi', v: '0' })?.checked).toBe(false)
+    expect(tree({ y: 40, f: [0, 0, 40, 20], l: 'Wi-Fi', v: '2' })?.checked).toBeUndefined()
+    expect(tree({ y: 40, f: [0, 0, 40, 20], l: 'Wi-Fi' })?.checked).toBeUndefined()
     expect(tree({ y: 9, f: [0, 0, 40, 20], l: 'Go', v: '1' })?.checked).toBeUndefined()
   })
 

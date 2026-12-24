@@ -1,6 +1,10 @@
 import type { UIElement } from '@tapflowio/agent-core'
 import type { Selector } from './schema.js'
 
+/** Something a person turns on and off, whether or not its state is known. By state as well as role: a Compose switch's
+ *  class is a plain View. */
+export const isControl = (e: UIElement): boolean => e.checked !== undefined || e.role === 'switch' || e.role === 'checkbox'
+
 // Selector resolution: explicit id → identifier only; explicit label → exact then partial (exact only with `exact`); bare text →
 // exact identifier, then exact label, then partial label, then exact placeholder. The placeholder comes last
 // so it only answers a selector that found nothing before it existed — a flow that resolved by label keeps
@@ -35,6 +39,10 @@ export function matchSelector(tree: UIElement[], sel: Selector): UIElement[] {
   if (sel.index !== undefined) {
     const el = pool[sel.index]
     return el ? [el] : []
+  }
+  if (sel.controlsOnly && pool.length > 1) {
+    const controls = pool.filter(isControl)
+    if (controls.length > 0) return controls
   }
   return pool
 }

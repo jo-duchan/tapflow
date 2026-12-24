@@ -1269,7 +1269,7 @@ Each step (JSON):
   reach        string   optional  "verified" | "delivered" | "unchecked". Dropped when it is another value
   reachNote    string   optional  Kept only when reach is "unchecked"
   effect       string   optional  "confirmed" | "failed". Dropped when it is another value
-  suggestions  array    optional  Kept only on a failed step, at most 3: [{ yaml, element: { role, label, identifier? } }]. A suggestion is dropped unless yaml starts with "tapOn: " and is at most 600 characters, and role, label and identifier are at most 50, 200 and 200 characters
+  suggestions  array    optional  Kept only on a failed step, at most 3: [{ yaml, element: { role, label, identifier? } }]. A suggestion is dropped unless yaml starts with "tapOn: ", "turnOn: " or "turnOff: " and is at most 600 characters, and role, label and identifier are at most 50, 200 and 200 characters
   anchorFailure  object  optional  Kept only on a failed step: { reason, missing?, expect }. reason is "not-shown", with missing holding the anchors still missing, or "already", without it. missing and expect are { appear?, gone? }, each a list of 1 to 8 anchors { id?, text?, role?, checked?, selected?, ignoreNumbers? } that each have id or text. ignoreNumbers is true or absent, and only on an appear anchor with text. Dropped whole when it holds another key, an id or text over 200 characters, or a missing anchor that expect does not have
 ```
 
@@ -1671,7 +1671,7 @@ Every element has `role`, `label`, `frame` and `enabled`. The iOS agent always r
 
 Text fields (`role: "input"`) carry `secure`: `true` for a field that hides what is typed, such as a password, and `false` otherwise. Any other element that reports hiding its text has `secure: true` too. A text field without `secure` means the agent could not tell, so treat it as a password field. The field that is taking typing now has `focused: true`.
 
-A switch or checkbox that is on has `checked: true`, and a selected tab, segment or row has `selected: true`. Both are left out otherwise, and by an agent that does not read them.
+A switch or checkbox has `checked`: `true` when it is on and `false` when it is off. An element without `checked` has no known state: it does not turn on and off, or the agent could not read it. Agents up to 0.37 leave `checked` out for a switch that is off too. A selected tab, segment or row has `selected: true`, which is left out otherwise.
 
 ### `POST /api/v1/sessions/:sessionId/reach`
 

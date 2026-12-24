@@ -402,7 +402,7 @@ describe('flow run records', () => {
         { yaml: `tapOn: "${'x'.repeat(700)}"`, element: { role: 'button', label: 'x' } },
         { yaml: 'assertVisible: "Sign in"', element: { role: 'button', label: 'Sign in' } },
         { yaml: 'tapOn: { id: "login" }', element: { role: 'button', label: 'Log in', identifier: 'login', extra: 1 } },
-        ok('Sign up'), ok('Sign out'),
+        { yaml: 'turnOn: "Wi-Fi"', element: { role: 'switch', label: 'Wi-Fi' } }, ok('Sign out'),
       ],
     }
     await call('POST', `/api/v1/runs/${id}/flows/0`, bearer(PAT_CI), { status: 'failed', durationMs: 900, steps: [step] })
@@ -410,7 +410,7 @@ describe('flow run records', () => {
     expect((r.body.flows[0].steps as { suggestions?: unknown }[])[0]!.suggestions).toEqual([
       ok('Sign in'),
       { yaml: 'tapOn: { id: "login" }', element: { role: 'button', label: 'Log in', identifier: 'login' } },
-      ok('Sign up'),
+      { yaml: 'turnOn: "Wi-Fi"', element: { role: 'switch', label: 'Wi-Fi' } },
     ])
   })
 

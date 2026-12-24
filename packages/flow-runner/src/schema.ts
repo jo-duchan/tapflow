@@ -17,6 +17,10 @@ export interface Selector {
    *  (a total, a count) is wrong when it is only part of what is shown: "Total $12" is not "Total $12.50". */
   exact?: true
   timeoutMs?: number
+  /** Set by the engine for `turnOn` / `turnOff`, never written in a flow: of several matches, only the switches and
+   *  checkboxes count. A SwiftUI Toggle's name is on its row and on the text in it, and only one of them turns on. Not
+   *  with `index`, which counts what it counts in a `tapOn`. */
+  controlsOnly?: true
 }
 
 export type ScrollDirection = 'up' | 'down' | 'left' | 'right'
@@ -48,6 +52,10 @@ export type Step =
   /** `inElement` (`at:` in YAML): where inside the element to touch, when its centre is not what takes the touch — an
    *  unnamed switch inside a SwiftUI Toggle's row (A-3 of #1095's replay plan). */
   | { type: 'tapOn'; selector: Selector; inElement?: InElement; expect?: StepExpect }
+  /** Leaves a switch or checkbox on, or off: pressed once when it is not so yet, not at all when it is, and read again
+   *  until it is. A target, as `setOrientation`, so a flow run twice does the same; a `tapOn` flips whatever was there.
+   *  Not `check`: that reads as an assertion in a test, and `checked` is already the state's name. */
+  | { type: 'turnOn' | 'turnOff'; selector: Selector }
   /** `tapOn: [x, y]` — a point, for a screen whose tree names nothing there. The last resort: it waits for nothing and
    *  lands wherever the layout puts that point. Its own type so every reader of `selector` stays one. */
   | { type: 'tapPoint'; at: [number, number]; expect?: StepExpect }
@@ -298,6 +306,12 @@ function parseStep(raw: unknown, ctx: string): Step {
   return parseAction(raw, ctx)
 }
 
+/** What other tools call a step we name otherwise. */
+const STEP_HINTS: Readonly<Record<string, string>> = Object.assign(Object.create(null) as Record<string, string>, {
+  check: ' (to turn a switch or checkbox on, use turnOn)',
+  uncheck: ' (to turn a switch or checkbox off, use turnOff)',
+})
+
 function parseAction(raw: unknown, ctx: string): Step {
   if (typeof raw === 'string') {
     if (raw === 'clearState') return { type: 'clearState' }
@@ -340,6 +354,10 @@ function parseAction(raw: unknown, ctx: string): Step {
         return { type: 'tapOn', selector: parseSelector(selector, ctx), inElement: parseInElement(at, ctx) }
       }
       return { type: 'tapOn', selector: parseSelector(value, ctx) }
+    }
+    case 'turnOn': case 'turnOff': {
+      if (Array.isArray(value)) throw new ValidationError(`${ctx}: "${key}" needs an element, not a point: a point has no on or off to read`)
+      return { type: key, selector: parseSelector(value, ctx) }
     }
     case 'assertVisible': return { type: 'assertVisible', selector: parseSelector(value, ctx) }
     case 'assertNotVisible': return { type: 'assertNotVisible', selector: parseSelector(value, ctx) }
@@ -477,7 +495,7 @@ function parseAction(raw: unknown, ctx: string): Step {
       return { type: 'setPosture', posture: value }
     }
     default:
-      throw new ValidationError(`${ctx}: unknown step "${key}"`)
+      throw new ValidationError(`${ctx}: unknown step "${key}"${STEP_HINTS[key!] ?? ''}`)
   }
 }
 

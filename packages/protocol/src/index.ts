@@ -277,11 +277,12 @@ export interface UIElement {
   /** The element has text-input focus — where typing goes now. Not view or button focus: iOS also marks a
    *  focused button and Android a focused host view, and neither receives the text. Present only when true. */
   focused?: boolean
-  /** A switch or checkbox that is on (iOS a switch's `value: 1`, Android `checked`). Present only when true, and only
-   *  from an agent that reads it, so an absent one is off or unknown. What a tap on it changed, where nothing else in
-   *  the tree does (#1125, a tap's expected effect). */
+  /** Whether a switch or checkbox is on (iOS a switch's `value`, Android `checked` on a checkable node). Absent means
+   *  unknown, never off: an element with no such state, or an agent from before `false` was sent, which left it out of
+   *  one that is off. Android's mixed checkbox reads as off: its dump has no third value. What a tap on it changed, where nothing else in the tree does (#1125, a tap's expected effect), and
+   *  what `turnOn` / `turnOff` read. */
   checked?: boolean
-  /** Selected: a tab, a segment, a row (iOS `Selected`, Android `selected`). Present only when true, as `checked`. */
+  /** Selected: a tab, a segment, a row (iOS `Selected`, Android `selected`). Present only when true. */
   selected?: boolean
 }
 

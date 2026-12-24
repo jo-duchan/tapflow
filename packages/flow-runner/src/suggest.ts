@@ -1,14 +1,14 @@
 import { parse as parseYaml } from 'yaml'
 import type { UIElement } from '@tapflowio/agent-core'
 import { parseSelector, type Selector } from './schema.js'
-import { matchSelector } from './selector.js'
+import { isControl, matchSelector } from './selector.js'
 import { visible } from './unseen.js'
 
 /**
  * A `tapOn` line to try instead of one that matched nothing or several (B2). No LLM: the tree the runner failed to
  * match, ranked against the selector.
  *
- * **Only for `tapOn`.** An `assertVisible` that misses is as often the app being wrong as the flow, and a near match
+ * **Only for a step that touches** (`turn` writes its own name over the `tapOn`). An `assertVisible` that misses is as often the app being wrong as the flow, and a near match
  * offered as a fix would let a regression be "fixed" into a pass — by a person, or by an agent reading `get_run`.
  */
 export interface SelectorSuggestion {
@@ -31,7 +31,7 @@ type Form = { text?: string; id?: string; label?: string; exact?: true; role?: s
 export function suggestSelectors(tree: UIElement[], sel: Selector): SelectorSuggestion[] {
   const wanted = { text: sel.text, id: sel.id, label: sel.label }
   const ranked = tree
-    .map((e, order) => ({ e, order, score: onScreen(e) ? scoreElement(e, wanted) : 0 }))
+    .map((e, order) => ({ e, order, score: onScreen(e) && (!sel.controlsOnly || isControl(e)) ? scoreElement(e, wanted) : 0 }))
     // An image only by the same name. Its label is usually an asset name ("donut", "topping/zigzag-blue-thumb"), not
     // text anyone sees, so a near one is noise — and seen on Food Truck, a missing "Donuts" card suggested the donut
     // icon in an order row, which opens that order.
