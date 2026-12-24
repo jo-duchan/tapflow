@@ -285,6 +285,7 @@ describe('turnOn / turnOff — a pass that is not one', () => {
     ['another with the shared id whose label only contains it', 'turnOff: Wi-Fi', [el({ identifier: 'sw', label: 'Wi-Fi', checked: true }), el({ identifier: 'sw', label: 'Sound', checked: true, frame: ROW })], [el({ identifier: 'sw', label: 'Wi-Fi calling', checked: false })]],
     ['a second one with its id, come up above it', 'turnOff: { id: sw }', [el({ identifier: 'sw', checked: true })], [el({ identifier: 'sw', checked: false, frame: { x: 0.8, y: 0.1, width: 0.12, height: 0.04 } }), el({ identifier: 'sw', checked: false, frame: { x: 0.8, y: 0.6, width: 0.12, height: 0.04 } })]],
     ['one of another label in its place, when its id has come to be shared', 'turnOff: { id: sw }', [el({ identifier: 'sw', label: 'Wi-Fi', checked: true })], [el({ identifier: 'sw', label: 'Sound', checked: false }), el({ identifier: 'sw', label: 'Light', checked: false, frame: ROW })]],
+    ['a row that took its place as it moved and changed its label', 'turnOff: Wi-Fi', [el({ identifier: 'row', label: 'Wi-Fi', checked: true }), el({ identifier: 'row', label: 'Sound', checked: false, frame: ROW })], [el({ identifier: 'row', label: 'Sound', checked: false }), el({ identifier: 'row', label: 'Wi-Fi, saving', checked: true, frame: ROW })]],
     ['another whose label only contains it', 'turnOff: Wi-Fi', [el({ label: 'Wi-Fi', checked: true })], [el({ label: 'Wi-Fi calling', checked: false })]],
   ])('does not read %s as the one it pressed', async (_, step, before, after) => {
     const r = rig((_, at) => (at === undefined ? before : after))
@@ -299,7 +300,20 @@ describe('turnOn / turnOff — a pass that is not one', () => {
   })
 
   const row = (label: string, y: number, checked: boolean) => el({ identifier: 'row', label, checked, frame: { x: 0, y, width: 1, height: 0.05 } })
+  /** Android's settings row: named, with a switch that has every row's id and no name. */
+  const pref = (label: string, y: number, checked: boolean) => [el({ role: 'cell', label, frame: { x: 0, y, width: 1, height: 0.05 } }), el({ identifier: 'switch_widget', checked, frame: { x: 0.8, y: y + 0.01, width: 0.12, height: 0.03 } })]
+  it('reads the switch of the row it pressed, not the one of the row now in its place', async () => {
+    const r = rig((_, at) => (at === undefined ? [...pref('Wi-Fi', 0.2, false), ...pref('Sound', 0.3, true)] : [...pref('Sound', 0.2, true), ...pref('Wi-Fi', 0.3, false)]))
+    expect((await run(r, 'turnOn: Wi-Fi')).failureMessage).toContain('did not turn on')
+    const gone = rig((_, at) => (at === undefined ? [...pref('Wi-Fi', 0.2, true), ...pref('Sound', 0.3, false)] : pref('Sound', 0.2, false)))
+    expect((await run(gone, 'turnOff: Wi-Fi')).failureMessage).toContain('could not be found again')
+  })
+
   it.each<[string, string, UIElement[], UIElement[]]>([
+    ['in a row that moved down the list', 'turnOff: Wi-Fi', [...pref('Wi-Fi', 0.2, true), ...pref('Sound', 0.3, true)], [...pref('Sound', 0.2, true), ...pref('Wi-Fi', 0.3, false)]],
+    ['with an id of its own, in a row that says its state', 'turnOn: "Wi-Fi, off"', [el({ role: 'cell', label: 'Wi-Fi, off', frame: ROW }), el({ identifier: 'wifi_switch', checked: false })], [el({ role: 'cell', label: 'Wi-Fi, on', frame: ROW }), el({ identifier: 'wifi_switch', checked: true })]],
+    ['whose label says its state, as it pushes the row below down', 'turnOn: Wi-Fi', [row('Wi-Fi, off', 0.2, false), row('Sound, off', 0.3, false)], [row('Wi-Fi, on', 0.2, true), row('Sound, off', 0.4, false)]],
+    ['whose label says its state, as another\'s does', 'turnOn: { id: row, index: 0 }', [row('OFF', 0.2, false), row('ON', 0.3, true)], [row('ON', 0.2, true), row('ON', 0.3, true)]],
     ['whose label says its state, among rows of one id', 'turnOn: Wi-Fi', [row('Wi-Fi, off', 0.2, false), row('Sound, off', 0.3, false)], [row('Wi-Fi, on', 0.2, true), row('Sound, off', 0.3, false)]],
     ['that a sorted list moved, by its label', 'turnOn: { id: row, index: 1 }', [row('Sound', 0.2, false), row('Wi-Fi', 0.3, false)], [row('Wi-Fi', 0.2, true), row('Sound', 0.3, false)]],
     ['that stays where it was as others with its id come up', 'turnOn: { id: row }', [row('', 0.2, false)], [row('', 0.2, true), row('', 0.3, false)]],

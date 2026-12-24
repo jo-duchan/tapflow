@@ -796,7 +796,7 @@ interface Pressed { el: UIElement; control: UIElement; screen: readonly UIElemen
  * wherever it went; on another page that is a different control with the same name, which nothing here can tell.
  * Otherwise it is the one in the same place: Android's rows share an id (`android:id/switch_widget`), and one left alone
  * on the next page is not the one pressed. There its label must be the same too, unless the rows it shares its id with
- * all stayed as they were, so that only its own label says something else now ("Wi-Fi, off" to "Wi-Fi, on").
+ * are all still there under theirs, so that only its own label says something else now ("Wi-Fi, off" to "Wi-Fi, on").
  */
 function foundAgain(tree: readonly UIElement[], was: UIElement, before: readonly UIElement[]): UIElement | undefined {
   const kind = (e: UIElement) => e.role === was.role && e.rawRole === was.rawRole && (e.identifier ?? '') === (was.identifier ?? '')
@@ -808,16 +808,18 @@ function foundAgain(tree: readonly UIElement[], was: UIElement, before: readonly
   if (was.label && !others.some(named) && alone(now.filter(named))) return alone(now.filter(named))
   const here = now.find((e) => sameFrame(e.frame, was.frame))
   if (!here || named(here)) return here
-  const stayed = others.length > 0 && others.every((o) => now.some((e) => e.label === o.label && sameFrame(e.frame, o.frame)))
-  return was.identifier && stayed ? here : undefined
+  const stayed = others.every((o) => now.some((e) => e.label === o.label && sameFrame(e.frame, o.frame)))
+  const pushed = others.every((o) => o.label !== here.label && now.some((e) => e.label === o.label))
+  return was.identifier && others.length > 0 && (stayed || pushed) ? here : undefined
 }
 
 /** The control that was pressed, on a later screen: by itself if its id is its own, else through the element selected. */
 function pressedAgain(tree: UIElement[], was: Pressed): UIElement | undefined {
-  if (was.el === was.control || was.control.identifier) {
-    const found = foundAgain(tree, was.control, was.screen)
-    if (found || was.el === was.control) return found
-  }
+  if (was.el === was.control) return foundAgain(tree, was.control, was.screen)
+  // Never by its place first: in a list that moved, that is the switch of another row.
+  const shared = was.screen.some((e) => e.identifier === was.control.identifier && !sameBox(e, was.control))
+  const byId = was.control.identifier && !shared ? foundAgain(tree, was.control, was.screen) : undefined
+  if (byId) return byId
   const el = foundAgain(tree, was.el, was.screen)
   // The state is what is being asked, so a control that lost its own is still it.
   return el && tree.find((e) => e !== el && sitsIn(e, el) && e.role === was.control.role && e.rawRole === was.control.rawRole
