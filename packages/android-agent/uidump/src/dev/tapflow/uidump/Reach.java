@@ -81,6 +81,9 @@ final class Reach {
     for (AccessibilityNodeInfo n : all) {
       String nid = n.getViewIdResourceName();
       if (!id.isEmpty() ? !id.equals(nid) : !label.equals(labelOf(n))) continue;
+      // Not one the tree leaves out: Compose puts a node for the role inside a row that takes the touch, in the row's own
+      // frame, and the two read as equally near (measured, `Modifier.toggleable(role = ...)`).
+      if (id.isEmpty() && label.isEmpty() && !kept(n)) continue;
       candidates++;
       Rect r = new Rect();
       n.getBoundsInScreen(r);
@@ -203,6 +206,11 @@ final class Reach {
       AccessibilityNodeInfo c = node.getChild(i);
       if (c != null) collect(c, out);
     }
+  }
+
+  /** Whether uiTree.ts sends a node with no label and no id: only one that something can be done to. */
+  private static boolean kept(AccessibilityNodeInfo n) {
+    return n.isClickable() || n.isLongClickable() || n.isCheckable() || n.isScrollable() || n.isPassword();
   }
 
   /** As uiTree.ts names a node: its text, else its content description. */

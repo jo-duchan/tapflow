@@ -31,7 +31,7 @@ type Form = { text?: string; id?: string; label?: string; exact?: true; role?: s
 export function suggestSelectors(tree: UIElement[], sel: Selector): SelectorSuggestion[] {
   const wanted = { text: sel.text, id: sel.id, label: sel.label }
   const ranked = tree
-    .map((e, order) => ({ e, order, score: onScreen(e) && (!sel.controlsOnly || isControl(e)) ? scoreElement(e, wanted) : 0 }))
+    .map((e, order) => ({ e, order, score: onScreen(e) && (!sel.controlsOnly || isControl(e)) ? scoreElement(e, wanted, titleOf(e, sel)) : 0 }))
     // An image only by the same name. Its label is usually an asset name ("donut", "topping/zigzag-blue-thumb"), not
     // text anyone sees, so a near one is noise — and seen on Food Truck, a missing "Donuts" card suggested the donut
     // icon in an order row, which opens that order.
@@ -44,12 +44,15 @@ export function suggestSelectors(tree: UIElement[], sel: Selector): SelectorSugg
     if (!yaml) continue
     out.push({
       yaml: `tapOn: ${yaml}`,
-      element: { role: e.role, label: e.role === 'input' || e.secure === true ? '' : e.label, ...(e.identifier ? { identifier: e.identifier } : {}) },
+      element: { role: e.role, label: e.role === 'input' || e.secure === true ? '' : e.label || (titleOf(e, sel) ?? ''), ...(e.identifier ? { identifier: e.identifier } : {}) },
     })
     if (out.length === MAX_SUGGESTIONS) break
   }
   return out
 }
+
+/** The row title `turnOn` / `turnOff` can find an unnamed control by. No other step finds one by it. */
+const titleOf = (e: UIElement, sel: Selector): string | undefined => (sel.controlsOnly && e.label === '' ? e.rowLabel : undefined)
 
 /**
  * A selector that taps exactly `target` on this screen, or `null` when none does — the same verified forms a
@@ -71,23 +74,24 @@ function firstVerifiedForm(tree: UIElement[], target: UIElement, sel: Selector):
   // A secure element's label can be what was typed into it, whatever its role (an Android password node of another
   // class), so it is never a name to select by. Nor one a person cannot read: an icon font's glyph (a tab bar's
   // `\uE88A`) selects the element but reads as a box in the flow (`visible`).
-  const named = target.role !== 'input' && target.secure !== true && visible(target.label) && target.label.length <= MAX_NAME
+  const name = target.label || (titleOf(target, sel) ?? '')
+  const named = target.role !== 'input' && target.secure !== true && visible(name) && name.length <= MAX_NAME
   const id = target.identifier && target.identifier.length <= MAX_NAME ? target.identifier : undefined
 
   // A label that another one on this screen contains ("Row 2" in "Row 20", "Save" in "Save draft") is named exactly: a
   // bare text or `{ label }` falls back to a partial match where the exact one is missing, and taps the other element
   // instead of failing. Otherwise the plain forms, which read as the screen does.
-  const contained = named && tree.some((e) => e !== target && e.label !== target.label && visible(e.label) && e.label.includes(target.label))
+  const contained = named && tree.some((e) => e !== target && e.label !== name && visible(e.label) && e.label.includes(name))
   const byLabel: Form[] = !named ? [] : contained
-    ? [{ label: target.label, exact: true }, { label: target.label, exact: true, role: target.role }]
-    : [{ text: target.label }, { label: target.label }, { label: target.label, role: target.role }]
+    ? [{ label: name, exact: true }, { label: name, exact: true, role: target.role }]
+    : [{ text: name }, { label: name }, { label: name, role: target.role }]
   // A placeholder is offered where an input's label is not: the label can be what was typed into the field,
   // the placeholder never is. The text form only (bare or `{ text, timeout }`), so it resolves through the same placeholder fallback.
   const placeholder = target.placeholder && target.placeholder.length <= MAX_NAME ? target.placeholder : undefined
   const byPlaceholder: Form[] = placeholder ? [{ text: placeholder }] : []
   const byId: Form[] = id ? [{ id }, { id, role: target.role }] : []
   const byIndex: Form[] = [
-    ...(named ? [indexed(tree, target, { label: target.label, ...(contained ? { exact: true as const } : {}), role: target.role })] : []),
+    ...(named ? [indexed(tree, target, { label: name, ...(contained ? { exact: true as const } : {}), role: target.role })] : []),
     ...(id ? [indexed(tree, target, { id, role: target.role })] : []),
   ].filter((f): f is Form => f !== null)
 
@@ -96,7 +100,7 @@ function firstVerifiedForm(tree: UIElement[], target: UIElement, sel: Selector):
     : [...byLabel, ...byId, ...byPlaceholder, ...byIndex]
   for (const form of order) {
     const yaml = emit(form, timeout)
-    if (resolvesTo(tree, yaml) === target) return yaml
+    if (resolvesTo(tree, yaml, sel.controlsOnly) === target) return yaml
   }
   return null
 }
@@ -121,14 +125,14 @@ function emit(form: Form, timeout: number | undefined): string {
 }
 
 /** The one element the line taps, through the flow schema's own parser, or null. */
-function resolvesTo(tree: UIElement[], yaml: string): UIElement | null {
+function resolvesTo(tree: UIElement[], yaml: string, controlsOnly?: boolean): UIElement | null {
   let selector: Selector
   try {
     selector = parseSelector((parseYaml(`v: ${yaml}`) as { v: unknown }).v, 'suggestion')
   } catch {
     return null
   }
-  const hit = matchSelector(tree, selector)
+  const hit = matchSelector(tree, controlsOnly ? { ...selector, controlsOnly: true } : selector)
   return hit.length === 1 ? hit[0]! : null
 }
 
@@ -138,8 +142,9 @@ function onScreen(e: UIElement): boolean {
   return e.frame.width > 0 && e.frame.height > 0 && cx >= 0 && cx <= 1 && cy >= 0 && cy <= 1
 }
 
-function scoreElement(e: UIElement, wanted: { text?: string; id?: string; label?: string }): number {
+function scoreElement(e: UIElement, wanted: { text?: string; id?: string; label?: string }, title?: string): number {
   const scores: number[] = []
+  if (title) scores.push(similarity(wanted.text ?? wanted.label ?? '', title))
   if (wanted.text !== undefined) {
     scores.push(similarity(wanted.text, e.label), similarity(wanted.text, e.identifier ?? ''), similarity(wanted.text, e.placeholder ?? ''))
   }

@@ -1665,7 +1665,7 @@ Query:
 
 제한 시간은 15초입니다.
 
-모든 요소에 `role`, `label`, `frame`, `enabled`가 있습니다. iOS 에이전트가 읽는 트리에는 요소의 활성화 여부가 없으므로 iOS 에이전트는 항상 `enabled: true`로 보고합니다. `identifier`, `placeholder`(텍스트 필드의 플레이스홀더, iOS 전용), `rawRole`(플랫폼 자체의 클래스 이름), `secure`, `focused`, `checked`, `selected`는 적용되지 않으면 생략합니다.
+모든 요소에 `role`, `label`, `frame`, `enabled`가 있습니다. iOS 에이전트가 읽는 트리에는 요소의 활성화 여부가 없으므로 iOS 에이전트는 항상 `enabled: true`로 보고합니다. `identifier`, `placeholder`(텍스트 필드의 플레이스홀더, iOS 전용), `rawRole`(플랫폼 자체의 클래스 이름), `secure`, `focused`, `checked`, `selected`, `rowLabel`은 적용되지 않으면 생략합니다.
 
 `frame`은 화면 크기를 기준으로 한 0~1의 비율이며 앱이 그린 화면에서 측정합니다.
 
@@ -1676,6 +1676,8 @@ Query:
 텍스트 필드(`role: "input"`)에는 `secure`가 있습니다. 비밀번호처럼 입력값을 가리는 보안 입력 필드에서는 `true`이며 그 외에는 `false`입니다. 텍스트를 가린다고 보고하는 다른 요소에도 `secure: true`가 있습니다. 텍스트 필드에 `secure`가 없으면 에이전트가 구분하지 못한 것이므로 비밀번호 필드로 취급하세요. 현재 입력을 받는 필드에는 `focused: true`가 있습니다.
 
 스위치나 체크박스에는 `checked`가 있습니다. 켜져 있으면 `true`, 꺼져 있으면 `false`입니다. `checked`가 없는 요소는 켜고 끄는 요소가 아니거나 에이전트가 상태를 읽지 못한 것입니다. 0.37 이하 에이전트는 꺼진 스위치에서도 `checked`를 생략합니다. 선택된 탭, 세그먼트, 행에는 `selected: true`가 있고 그 외에는 생략합니다.
+
+Android에서 `label`이 빈 스위치나 체크박스에는 그 컨트롤이 속한 행의 제목인 `rowLabel`이 있을 수 있습니다. `turnOn`과 `turnOff`가 이 값으로 컨트롤을 찾고, 다른 단계는 쓰지 않습니다.
 
 ### `POST /api/v1/sessions/:sessionId/reach`
 

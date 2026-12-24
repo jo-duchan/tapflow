@@ -406,6 +406,7 @@ const AGENT_CONSUMED = {
       focused: z.boolean().optional().catch(undefined),
       checked: z.boolean().optional().catch(undefined),
       selected: z.boolean().optional().catch(undefined),
+      rowLabel: z.string().optional().catch(undefined),
     })).default([]),
     // Optional and forgiving: a value this relay does not know drops the field, not the frame. A closed enum
     // would refuse the whole tree for one unknown turn, and the caller would wait out the 15 s deadline for a
