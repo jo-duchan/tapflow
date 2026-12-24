@@ -389,3 +389,83 @@ describe('turnOn / turnOff — a pass that is not one', () => {
     expect(result.failureMessage).toContain('was pressed, but the screen could not be read')
   })
 })
+
+describe('turnOn / turnOff — a row whose title is another element (Android settings, a Compose toggleable)', () => {
+  const ID = 'android:id/switch_widget'
+  const text = (label: string, y: number, over: Partial<UIElement> = {}): UIElement => el({ role: 'text', label, frame: { x: 0.05, y, width: 0.4, height: 0.03 }, ...over })
+  const row = (title: string, y: number, on: boolean, over: Partial<UIElement> = {}): UIElement[] =>
+    [text(title, y), el({ identifier: ID, rowLabel: title, checked: on, frame: { x: 0.8, y, width: 0.12, height: 0.04 }, ...over })]
+  const HEAD = text('Settings', 0.05)
+  const at = (r: Rig) => r.taps.map(([, y]) => Math.round(y * 100) / 100)
+
+  it.each([['its title', 'turnOn: "Bold text"'], ['a part of it', 'turnOn: "Bold"'], ['its title and role', 'turnOn: { label: "Bold text", role: switch }'], ['its exact title', 'turnOn: { label: "Bold text", exact: true }']])(
+    'finds the switch by %s, and presses that one', async (_, step) => {
+      const r = rig((_n, p) => [HEAD, ...row('Contrast', 0.3, false), ...row('Bold text', 0.5, p !== undefined)])
+      expect((await run(r, step)).status).toBe('passed')
+      expect(at(r)).toEqual([0.52])
+    })
+
+  it('does not press one that is already on', async () => {
+    const r = rig(() => [HEAD, ...row('Bold text', 0.5, true)])
+    expect((await run(r, 'turnOn: "Bold text"')).status).toBe('passed')
+    expect(r.taps).toEqual([])
+  })
+
+  it.each([
+    ['part of several different texts', 'turnOn: "time"', [text('Date & time', 0.1), ...row('Set time automatically', 0.3, false), text('Used to set time zone', 0.5)]],
+    ['part of several different texts, the row\'s title first', 'turnOn: "time"', [...row('Set time automatically', 0.3, false), text('Used to set time zone', 0.5)]],
+    ['an id the titles share', 'turnOn: { id: "android:id/title" }', [text('Wi-Fi', 0.3, { identifier: 'android:id/title' }), row('Wi-Fi', 0.3, false)[1]!]],
+    ['a bare text that is that id', 'turnOn: "android:id/title"', [text('Wi-Fi', 0.3, { identifier: 'android:id/title' }), row('Wi-Fi', 0.3, false)[1]!]],
+    ['the title of two rows', 'turnOn: "Sound"', [...row('Sound', 0.3, false), ...row('Sound', 0.5, false)]],
+    ['a summary', 'turnOn: "1:00 PM"', [...row('24-hour', 0.3, false), text('1:00 PM', 0.34)]],
+    ['a title and an index, which counts as tapOn does', 'turnOn: { label: "Bold text", index: 0 }', row('Bold text', 0.3, false)],
+    ['the title as text, by role', 'turnOn: { label: "Bold text", role: text }', row('Bold text', 0.3, false)],
+  ])('presses nothing for %s', async (_, step, tree) => {
+    const r = rig(() => tree)
+    expect((await run(r, step)).status).toBe('failed')
+    expect(r.taps).toEqual([])
+  })
+
+  it('takes the control that has the name itself over a row titled so', async () => {
+    const r = rig((_n, p) => [...row('Wi-Fi', 0.3, false), el({ label: 'Wi-Fi', checked: p !== undefined, frame: { x: 0.8, y: 0.7, width: 0.1, height: 0.04 } })])
+    expect((await run(r, 'turnOn: "Wi-Fi"')).status).toBe('passed')
+    expect(at(r)).toEqual([0.72])
+  })
+
+  it('leaves tapOn on the title', async () => {
+    const r = rig(() => row('Bold text', 0.3, false))
+    expect((await run(r, 'tapOn: "Bold text"')).status).toBe('passed')
+    expect(r.taps[0]![0]).toBeCloseTo(0.25)
+  })
+
+  it('reads the row it pressed when the list moved, and not the one that took its place', async () => {
+    const moved = (on: boolean) => rig((_n, p) => p === undefined
+      ? [HEAD, ...row('A', 0.3, true), ...row('B', 0.4, false)]
+      : [HEAD, ...row('New', 0.3, true), ...row('A', 0.4, true), ...row('B', 0.5, on)])
+    expect((await run(moved(true), 'turnOn: "B"')).status).toBe('passed')
+    expect((await run(moved(false), 'turnOn: "B"')).status).toBe('failed')
+    const gone = rig((_n, p) => p === undefined ? [HEAD, ...row('B', 0.3, false), ...row('A', 0.4, true)] : [HEAD, ...row('A', 0.3, true)])
+    expect((await run(gone, 'turnOn: "B"')).status).toBe('failed')
+  })
+
+  it.each([['says the state', 'Sound is on'], ['is no longer sent', undefined]])('passes when the title %s after the press', async (_, title) => {
+    const r = rig((_n, p) => p === undefined
+      ? [HEAD, text('Volume', 0.7), ...row('Sound is off', 0.3, false, { identifier: undefined })]
+      : [HEAD, text('Volume', 0.7), text(title ?? 'Sound is off', 0.3), row('', 0.3, true, { identifier: undefined, rowLabel: title })[1]!])
+    expect((await run(r, 'turnOn: "Sound is off"')).status).toBe('passed')
+  })
+
+  it('does not take the switch of a page the press opened, in the same place, for the one pressed', async () => {
+    const r = rig((_n, p) => p === undefined
+      ? [HEAD, text('Volume', 0.7), ...row('Wi-Fi', 0.3, false)]
+      : [text('Networks', 0.05), text('Saved', 0.8), ...row('Notify me', 0.3, true)])
+    expect((await run(r, 'turnOn: "Wi-Fi"')).status).toBe('failed')
+  })
+
+  it('suggests the row by its title, for a turn and not for a tap', async () => {
+    const tree = [HEAD, ...row('Contrast', 0.3, false), ...row('Bold text', 0.5, false)]
+    const lines = async (step: string) => (await run(rig(() => tree), step)).steps[0]!.suggestions?.map((s) => [s.yaml, s.element.role, s.element.label])
+    expect(await lines('turnOn: "Bold txet"')).toEqual([['turnOn: "Bold text"', 'switch', 'Bold text']])
+    expect(await lines('tapOn: "Bold txet"')).toEqual([['tapOn: "Bold text"', 'text', 'Bold text']])
+  })
+})

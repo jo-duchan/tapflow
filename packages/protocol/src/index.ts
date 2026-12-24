@@ -284,6 +284,11 @@ export interface UIElement {
   checked?: boolean
   /** Selected: a tab, a segment, a row (iOS `Selected`, Android `selected`). Present only when true. */
   selected?: boolean
+  /** The title of the row a switch or checkbox belongs to, when the control has no name of its own and the row holds
+   *  nothing else to press (Android: a settings row, a Compose `toggleable` row). Apart from `label` for the reason
+   *  `placeholder` is: it is another element's text, and a `tapOn` by it must go on finding that one element. Read by
+   *  `turnOn` / `turnOff` only. Absent when there is none, or when the agent cannot be sure. */
+  rowLabel?: string
 }
 
 /**

@@ -1661,7 +1661,7 @@ Return the UI elements on the session device's current screen.
 
 The timeout is 15 seconds.
 
-Every element has `role`, `label`, `frame` and `enabled`. The iOS agent always reports `enabled: true`, because the tree it reads does not say whether an element is enabled. `identifier`, `placeholder` (a text field's placeholder, iOS only), `rawRole` (the platform's own class name), `secure`, `focused`, `checked` and `selected` are left out when they do not apply.
+Every element has `role`, `label`, `frame` and `enabled`. The iOS agent always reports `enabled: true`, because the tree it reads does not say whether an element is enabled. `identifier`, `placeholder` (a text field's placeholder, iOS only), `rawRole` (the platform's own class name), `secure`, `focused`, `checked`, `selected` and `rowLabel` are left out when they do not apply.
 
 `frame` is a 0–1 fraction of the screen size, measured on the screen as the app draws it.
 
@@ -1672,6 +1672,8 @@ Every element has `role`, `label`, `frame` and `enabled`. The iOS agent always r
 Text fields (`role: "input"`) carry `secure`: `true` for a field that hides what is typed, such as a password, and `false` otherwise. Any other element that reports hiding its text has `secure: true` too. A text field without `secure` means the agent could not tell, so treat it as a password field. The field that is taking typing now has `focused: true`.
 
 A switch or checkbox has `checked`: `true` when it is on and `false` when it is off. An element without `checked` has no known state: it does not turn on and off, or the agent could not read it. Agents up to 0.37 leave `checked` out for a switch that is off too. A selected tab, segment or row has `selected: true`, which is left out otherwise.
+
+On Android, a switch or checkbox with an empty `label` can have `rowLabel`, the title of the row it belongs to. `turnOn` and `turnOff` find the control by it. No other step does.
 
 ### `POST /api/v1/sessions/:sessionId/reach`
 

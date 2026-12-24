@@ -818,14 +818,32 @@ function foundAgain(tree: readonly UIElement[], was: UIElement, before: readonly
   const others = before.filter((e) => kind(e) && !sameBox(e, was))
   const now = tree.filter(kind)
   const alone = (es: UIElement[]) => es.length > 0 && es.every((e) => sameBox(e, es[0]!)) ? es[0] : undefined
-  if (was.identifier && others.length === 0 && alone(now)) return alone(now)
+  // Not when its row is titled otherwise: every settings switch has one id, so alone on two pages it is two switches.
+  const other = (e: UIElement) => !!was.rowLabel && !!e.rowLabel && e.rowLabel !== was.rowLabel
+  const byId = alone(now)
+  if (was.identifier && others.length === 0 && byId && !other(byId)) return byId
   const named = (e: UIElement) => e.label === was.label
   if (was.label && !others.some(named) && alone(now.filter(named))) return alone(now.filter(named))
+  // By its row's title likewise, but only to find it: a title that is gone or reads otherwise does not say it is not here.
+  const titled = (e: UIElement) => e.rowLabel === was.rowLabel
+  if (was.rowLabel && !others.some(titled) && alone(now.filter(titled))) return alone(now.filter(titled))
   const here = now.find((e) => sameFrame(e.frame, was.frame))
+  if (here && named(here) && other(here)) return retitled(tree, here, was, before) ? here : undefined
   if (!here || named(here)) return here
   const stayed = others.every((o) => now.some((e) => e.label === o.label && sameFrame(e.frame, o.frame)))
   const pushed = others.every((o) => o.label !== here.label && now.some((e) => e.label === o.label))
   return was.identifier && others.length > 0 && (stayed || pushed) ? here : undefined
+}
+
+/**
+ * Whether the control now where `was` stood is it, its row's title saying its state ("Sound is off" to "Sound is on"),
+ * rather than another row's or another page's: its title was no other row's, and most of what else had a name stayed put.
+ */
+function retitled(tree: readonly UIElement[], here: UIElement, was: UIElement, before: readonly UIElement[]): boolean {
+  if (before.some((e) => e.rowLabel === here.rowLabel && !sameBox(e, was))) return false
+  const rest = before.filter((e) => e.label !== '' && e.label !== was.rowLabel)
+  const stayed = rest.filter((o) => tree.some((e) => e.label === o.label && sameFrame(e.frame, o.frame)))
+  return stayed.length * 2 >= rest.length
 }
 
 /** The control that was pressed, on a later screen: by itself if its id is its own, else through the element selected. */
