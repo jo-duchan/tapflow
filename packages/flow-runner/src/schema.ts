@@ -17,6 +17,10 @@ export interface Selector {
    *  (a total, a count) is wrong when it is only part of what is shown: "Total $12" is not "Total $12.50". */
   exact?: true
   timeoutMs?: number
+  /** Set by the engine for `turnOn` / `turnOff`, never written in a flow: of several matches, only the switches and
+   *  checkboxes count. A SwiftUI Toggle's name is on its row and on the text in it, and only one of them turns on. Not
+   *  with `index`, which counts what it counts in a `tapOn`. */
+  controlsOnly?: true
 }
 
 export type ScrollDirection = 'up' | 'down' | 'left' | 'right'

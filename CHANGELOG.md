@@ -9,10 +9,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 
+- **Flows can turn a switch or checkbox on or off with `turnOn` and `turnOff`.** A `tapOn` flips a switch from whatever it was. These steps name the state instead: they press only when the switch is not in it yet, check that it changed, and fail when it did not. They work on a switch with no name of its own (`turnOn: { role: switch, index: 1 }`) and on the row of a SwiftUI Toggle without `at`. Update both the `tapflow` your CI uses and the agent on the Mac: an older `tapflow` refuses a flow with these steps, and with an older agent they fail on a switch that is off.
 - **A build can be deleted right away from the dashboard or with `DELETE /api/v1/builds/:id`** (#435). Choose **Delete build…** in a build's ⋯ menu. A build that is being installed, is installed on a device someone holds, waits for or watches, or is used by a running flow run or an upload is refused with the reasons; **Force delete…** and a second confirmation delete it anyway, and the operations using it may then fail. A deleted build's id is never reused: migration `026_build_id_high_water` adds a table and two triggers to the relay database. The TTL purge and app deletion behave as before.
 
 ### Changed
 
+- **The UI tree says when a switch or checkbox is off.** `query_ui_tree` and `GET /api/v1/sessions/:sessionId/ui-tree` now give it `checked: false`. Before, `checked` was there only when it was on, so an off switch looked the same as an element with no state. An element without `checked` has no known state.
 - The banner `tapflow` prints with no command now says self-hosted iOS and Android app testing for the whole team, instead of simulator streaming for QA teams.
 
 ### Fixed

@@ -106,6 +106,22 @@ describe('turnOn / turnOff — the press', () => {
     expect(r.taps).toEqual([[0.86, 0.33]])
   })
 
+  it('takes a name the row and the text in it both carry, as a SwiftUI Toggle\'s is: only one of them turns on', async () => {
+    const text = el({ role: 'text', label: 'Wi-Fi', frame: { x: 0.05, y: 0.31, width: 0.2, height: 0.03 } })
+    const r = rig((_, at) => [...toggle(at !== undefined), text])
+    expect((await run(r, 'turnOn: Wi-Fi')).status).toBe('passed')
+    expect(r.taps).toEqual([[0.86, 0.33]])
+    // A tap means whichever it says, so it still has to say.
+    expect((await run(rig(() => [...toggle(false), text]), 'tapOn: Wi-Fi')).failureMessage).toContain('2 elements match')
+  })
+
+  it('still refuses two switches of one name, and suggests only what can be turned on', async () => {
+    const r = rig(() => [...wifi(false, { label: 'Enabled', identifier: 'a' }), el({ identifier: 'b', label: 'Enabled', checked: false, frame: { x: 0.8, y: 0.5, width: 0.1, height: 0.04 } }), el({ role: 'text', label: 'Enabled', frame: { x: 0, y: 0.5, width: 0.2, height: 0.04 } })])
+    const result = await run(r, 'turnOn: Enabled')
+    expect(result.failureMessage).toContain('2 elements match')
+    expect(result.steps[0]!.suggestions!.map((s) => s.element.role)).toEqual(['switch', 'switch'])
+  })
+
   it('finds the one inside by its state, not its role: a Compose switch is a plain view', async () => {
     const r = rig((_, at) => [el({ role: 'other', identifier: 'row', frame: ROW }), el({ role: 'other', checked: at !== undefined }), el({ role: 'other', label: 'x', frame: { x: 0.05, y: 0.31, width: 0.1, height: 0.02 } })])
     expect((await run(r, 'turnOn: { id: row }')).status).toBe('passed')

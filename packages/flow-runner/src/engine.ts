@@ -3,7 +3,7 @@ import type { UIElement } from '@tapflowio/agent-core'
 import type { ChromePayload, LaunchApplied, LaunchOptions, ReachResult } from '@tapflowio/protocol'
 import { EXPECTING_STEPS, type Flow, type InElement, type KeyModifier, type Selector, type Step, type ScrollDirection, type Viewport } from './schema.js'
 import { describeAnchor, effectPending, EffectWatch, observeEffect, judgeEffect, unmetAnchors, type EffectVerdict, type StepExpect } from './effect.js'
-import { matchSelector } from './selector.js'
+import { isControl, matchSelector } from './selector.js'
 import { AIMED, contains, holds, sameBox, sitsIn } from './capture/match.js'
 import { exactUntil, selectorFor, suggestSelectors, type SelectorSuggestion } from './suggest.js'
 import { DeviceLacksError, EnvironmentStepError, isEnvironmentStepFailure, markEnvironmentFailure, TransientQueryError } from './errors.js'
@@ -758,10 +758,6 @@ const centreOf = ({ frame: f }: UIElement): [number, number] => [round4(f.x + f.
 
 const onOff = (on: boolean): string => (on ? 'on' : 'off')
 
-/** Something a person turns on and off, whether or not its state is known. By state as well as role: a Compose switch's
- *  class is a plain View. */
-const isControl = (e: UIElement): boolean => e.checked !== undefined || e.role === 'switch' || e.role === 'checkbox'
-
 /**
  * The switch or checkbox that `el` is, or the one inside it — a SwiftUI Toggle's row is a named switch whose centre does
  * nothing, with the one that acts unnamed at its end — or why there is none to press. Never a guess: several inside, a
@@ -818,8 +814,9 @@ function pressedAgain(tree: UIElement[], sel: Selector, was: Pressed): UIElement
  * Finding it, waiting for a state, for it to be enabled and for a touch to reach it share the selector's one wait; the
  * read after the press has its own, as an `expect` does.
  */
-async function turn(driver: FlowDriver, sel: Selector, want: boolean, timeoutMs: number, pace: Pace, report: StepReport): Promise<void> {
+async function turn(driver: FlowDriver, written: Selector, want: boolean, timeoutMs: number, pace: Pace, report: StepReport): Promise<void> {
   const clock = pace.clock
+  const sel: Selector = { ...written, controlsOnly: true }
   const waitMs = normalizeTimeoutMs(sel.timeoutMs ?? timeoutMs, 'selector timeout')
   const name = describeSelector(sel)
   let deadline = clock.now() + waitMs
