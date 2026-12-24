@@ -4,11 +4,11 @@ import {
   KVM_GUIDANCE,
   checkAccelLinux, checkAndFixAndroidSdkLinux, checkAndFixAvdLinux, checkAndFixJdkLinux,
   findUsableJdkLinux, linuxSdkDir, linuxSystemImage, missingSdkPackagesLinux, registerLinuxShellEnv,
-  runSetupAndroidLinux, sdkToolEnvLinux,
+  runSetupAndroidLinux, sdkToolEnvLinux, shellQuoteSingle,
   type LinuxSetupDeps,
 } from '../../lib/setup-android-linux.js'
 import {
-  ANDROID_ENV_MARKER_START, SDKMANAGER_INSTALL_ATTEMPTS, adoptiumApiUrl, newShellHint, parseAdoptiumAssets,
+  ANDROID_ENV_MARKER_END, ANDROID_ENV_MARKER_START, SDKMANAGER_INSTALL_ATTEMPTS, adoptiumApiUrl, newShellHint, parseAdoptiumAssets,
   parseCmdlineToolsArchive, parseJavaMajor,
   type JdkFound, type RunOptions, type RunResult,
 } from '../../lib/setup-android-common.js'
@@ -132,7 +132,7 @@ function fakePc(opts: {
     confirm: async (m) => { prompts.push(m); return answers.length ? answers.shift()! : true },
     log: () => {},
     readText: (f) => contents.get(f) ?? '',
-    append: (f, text) => { contents.set(f, (contents.get(f) ?? '') + text); files.add(f) },
+    write: (f, text) => { contents.set(f, text); files.add(f) },
   }
   return { deps, files, contents, calls, downloads, prompts, avds }
 }
@@ -173,7 +173,7 @@ describe('Linux setup android: a partial SDK without Android Studio pieces', () 
     expect(pc.avds).toEqual(['tapflow-compact', 'tapflow-phone', 'tapflow-large', 'tapflow-tablet'])
     // Shell rc gets the marker block, and the result says to open a new terminal.
     expect(pc.contents.get(BASHRC)).toContain(ANDROID_ENV_MARKER_START)
-    expect(pc.contents.get(BASHRC)).toContain(`export ANDROID_HOME="${SDK}"`)
+    expect(pc.contents.get(BASHRC)).toContain(`export ANDROID_HOME='${SDK}'`)
     expect(results[1]!.detail).toContain('open a new terminal')
   })
 
@@ -185,11 +185,11 @@ describe('Linux setup android: a partial SDK without Android Studio pieces', () 
     pc.avds.push('Pixel_8')
     const results = await runSetupAndroidLinux(pc.deps)
 
-    // The rc was empty, so the env block is added and the SDK step reports repaired, not found.
+    // The rc was empty, so the env block is added (after asking) and the SDK step reports repaired, not found.
     expect(results[1]).toMatchObject({ ok: true, state: 'repaired' })
+    expect(pc.prompts).toEqual([`Add ANDROID_HOME and PATH to ${BASHRC}?`])
     expect(results.every((r) => r.ok)).toBe(true)
     expect(pc.downloads).toEqual([])
-    expect(pc.prompts).toEqual([])
     expect(pc.calls.some((c) => c.file === SDKMANAGER || c.file === AVDMANAGER)).toBe(false)
   })
 
@@ -351,9 +351,50 @@ describe('Linux setup android: shell environment', () => {
     expect(fish.contents.size).toBe(0)
   })
 
+  it('leaves the rc untouched when a complete SDK is found in a non-interactive run', async () => {
+    const pc = fakePc({
+      files: [...PARTIAL_SDK, SDKMANAGER, AVDMANAGER, p.join(IMAGE_DIR, 'system.img')],
+      interactive: false,
+      which: (name) => (name === 'java' ? JAVA17 : name === 'adb' ? p.join(SDK, 'platform-tools', 'adb') : null),
+    })
+    pc.contents.set(BASHRC, 'export FOO=bar\n')
+    const { result } = await checkAndFixAndroidSdkLinux(pc.deps, { javaHome: null, javaExe: JAVA17, major: 17 })
+    expect(result).toMatchObject({ ok: true, state: 'found' })
+    expect(pc.contents.get(BASHRC)).toBe('export FOO=bar\n')
+    expect(pc.prompts).toEqual([])
+    expect(result.detail).toContain('not configured')
+  })
+
+  it('quotes paths as POSIX single-quoted literals so $ and backticks are not expanded', () => {
+    const tricky = `/home/$USER/Android/` + '`sdk`' + `'s/Sdk`
+    const pc = fakePc()
+    expect(registerLinuxShellEnv(pc.deps, tricky)).toEqual({ added: true, file: BASHRC })
+    const text = pc.contents.get(BASHRC)!
+    expect(text).toContain(`export ANDROID_HOME='/home/$USER/Android/` + '`sdk`' + `'\\''s/Sdk'`)
+    expect(shellQuoteSingle("a'b")).toBe(`'a'\\''b'`)
+  })
+
+  it('replaces a marker block pointing at another SDK path and keeps surrounding lines', () => {
+    const pc = fakePc()
+    const before = 'export BEFORE=1\n'
+    const after = 'export AFTER=1\n'
+    pc.contents.set(
+      `/home/isaac/.bashrc`,
+      `${before}${ANDROID_ENV_MARKER_START}\nexport ANDROID_HOME="/old/sdk"\nexport PATH="$ANDROID_HOME/platform-tools:$ANDROID_HOME/emulator:$PATH"\n${ANDROID_ENV_MARKER_END}\n${after}`,
+    )
+    expect(registerLinuxShellEnv(pc.deps, SDK)).toEqual({ added: true, file: BASHRC })
+    const text = pc.contents.get(BASHRC)!
+    expect(text).toContain(before)
+    expect(text).toContain(after)
+    expect(text).toContain(`export ANDROID_HOME='${SDK}'`)
+    expect(text).not.toContain('/old/sdk')
+    // Running again with the same path is a no-op.
+    expect(registerLinuxShellEnv(pc.deps, SDK)).toEqual({ added: false, file: BASHRC })
+  })
+
   it('shows a new-shell hint when the rc block exists but adb is not in the live PATH', async () => {
     const pc = fakePc({ files: [...PARTIAL_SDK, SDKMANAGER, AVDMANAGER, p.join(IMAGE_DIR, 'system.img'), BASHRC] })
-    pc.contents.set(BASHRC, `${ANDROID_ENV_MARKER_START}\nexport ANDROID_HOME="x"\n`)
+    pc.contents.set(BASHRC, `${ANDROID_ENV_MARKER_START}\nexport ANDROID_HOME='${SDK}'\nexport PATH="$ANDROID_HOME/platform-tools:$ANDROID_HOME/emulator:$PATH"\n${ANDROID_ENV_MARKER_END}\n`)
     const { result } = await checkAndFixAndroidSdkLinux(pc.deps, { javaHome: null, javaExe: JAVA17, major: 17 })
     expect(result).toMatchObject({ ok: true, state: 'found' })
     expect(result.detail).toContain(newShellHint(BASHRC))
@@ -362,7 +403,8 @@ describe('Linux setup android: shell environment', () => {
 
 describe('Linux setup android: AVDs', () => {
   it('finishes a tapflow AVD set an earlier run left half made, leaving the existing ones alone', async () => {
-    const pc = fakePc({ files: [...PARTIAL_SDK, SDKMANAGER, AVDMANAGER, p.join(IMAGE_DIR, 'system.img')] })
+    const pc = fakePc({ files: [...PARTIAL_SDK, SDKMANAGER, AVDMANAGER, p.join(IMAGE_DIR, 'system.img'), BASHRC] })
+    pc.contents.set(BASHRC, `${ANDROID_ENV_MARKER_START}\nexport ANDROID_HOME='${SDK}'\nexport PATH="$ANDROID_HOME/platform-tools:$ANDROID_HOME/emulator:$PATH"\n${ANDROID_ENV_MARKER_END}\n`)
     pc.avds.push('tapflow-compact', 'tapflow-phone')
     const results = await runSetupAndroidLinux(pc.deps)
 

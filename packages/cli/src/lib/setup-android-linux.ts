@@ -1,7 +1,7 @@
 import { spawnSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
 import {
-  appendFileSync, createReadStream, createWriteStream, existsSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync,
+  createReadStream, createWriteStream, existsSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, writeFileSync,
 } from 'node:fs'
 import { homedir, tmpdir } from 'node:os'
 import { posix as posixPath } from 'node:path'
@@ -43,7 +43,7 @@ export const LINUX_JDK_MAJOR = ANDROID_JDK_MAJOR
 /** Everything that touches the machine, plus the shell rc helpers the Linux path needs. */
 export interface LinuxSetupDeps extends AndroidSetupDeps {
   readText: (file: string) => string
-  append: (file: string, text: string) => void
+  write: (file: string, text: string) => void
 }
 
 // ── locations ──────────────────────────────────────────────────────────────
@@ -246,9 +246,15 @@ export async function checkAndFixAndroidSdkLinux(
   let sdkmanager = cmdlineToolsReady(deps, sdk) ? sdkmanagerOf(sdk) : null
   const missing = missingSdkPackagesLinux(deps, sdk)
   if (sdkmanager && missing.length === 0) {
-    const reg = registerLinuxShellEnv(deps, sdk)
-    const needsLiveShellRefresh = Boolean(reg && !reg.added && deps.which('adb') === null)
-    const detail = reg && (reg.added || needsLiveShellRefresh) ? newShellHint(reg.file) : undefined
+    const reg = await applyLinuxShellEnv(deps, sdk)
+    const needsLiveShellRefresh = Boolean(reg && !reg.added && !reg.skipped && deps.which('adb') === null)
+    const detail = reg?.added
+      ? newShellHint(reg.file)
+      : reg?.skipped
+        ? `ANDROID_HOME/PATH is not configured in ${reg.file} — add it, or re-run tapflow setup android in a terminal.`
+        : needsLiveShellRefresh
+          ? newShellHint(reg!.file)
+          : undefined
     return {
       result: {
         label: `Android SDK ready: ${sdk}`,
@@ -301,8 +307,12 @@ export async function checkAndFixAndroidSdkLinux(
       : `Still missing after install: ${leftover.join(', ')}`
     return { result: { label: 'Android SDK', ok: false, detail }, sdk, ok: false }
   }
-  const reg = registerLinuxShellEnv(deps, sdk)
-  const envNote = reg?.added ? ` ${newShellHint(reg.file)}` : ''
+  const reg = await applyLinuxShellEnv(deps, sdk)
+  const envNote = reg?.added
+    ? ` ${newShellHint(reg.file)}`
+    : reg?.skipped
+      ? ` ANDROID_HOME/PATH was not added to ${reg.file}.`
+      : ''
   return {
     result: {
       label: 'Android SDK installed',
@@ -317,24 +327,77 @@ export async function checkAndFixAndroidSdkLinux(
 
 // ── user environment ───────────────────────────────────────────────────────
 
-/** Writes ANDROID_HOME and the SDK's tool folders into the user's shell rc, as the macOS path does. */
-export function registerLinuxShellEnv(deps: LinuxSetupDeps, sdk: string): { added: boolean; file: string } | null {
+function linuxShellRcFile(deps: LinuxSetupDeps): string | null {
   const shell = deps.env['SHELL'] ?? ''
-  const file = shell.includes('zsh')
+  return shell.includes('zsh')
     ? posixPath.join(deps.home, '.zshrc')
     : shell.includes('bash')
       ? posixPath.join(deps.home, '.bashrc')
       : null
-  if (!file) return null
-  const existing = deps.exists(file) ? deps.readText(file) : ''
-  if (existing.includes(ANDROID_ENV_MARKER_START)) return { added: false, file }
-  const block =
-    `\n${ANDROID_ENV_MARKER_START}\n` +
-    `export ANDROID_HOME="${sdk}"\n` +
+}
+
+/** POSIX single-quote a value so `$`, backticks and whitespace are inert in bash and zsh. */
+export function shellQuoteSingle(value: string): string {
+  return `'${value.replace(/'/g, `'\\''`)}'`
+}
+
+function linuxShellEnvBlock(sdk: string): string {
+  return (
+    `${ANDROID_ENV_MARKER_START}\n` +
+    `export ANDROID_HOME=${shellQuoteSingle(sdk)}\n` +
     `export PATH="$ANDROID_HOME/platform-tools:$ANDROID_HOME/emulator:$PATH"\n` +
     `${ANDROID_ENV_MARKER_END}\n`
-  deps.append(file, block)
+  )
+}
+
+/** Insert the marker block, or replace the existing block when it names a different SDK path. */
+function withLinuxShellEnvBlock(existing: string, sdk: string): string {
+  const block = linuxShellEnvBlock(sdk)
+  const start = existing.indexOf(ANDROID_ENV_MARKER_START)
+  if (start === -1) {
+    const sep = existing.length === 0 ? '' : existing.endsWith('\n') ? '\n' : '\n\n'
+    return `${existing}${sep}${block}`
+  }
+  const endMarker = existing.indexOf(ANDROID_ENV_MARKER_END, start)
+  let end = existing.length
+  if (endMarker !== -1) {
+    const nl = existing.indexOf('\n', endMarker)
+    end = nl === -1 ? existing.length : nl + 1
+  }
+  return `${existing.slice(0, start)}${block}${existing.slice(end)}`
+}
+
+/** Writes ANDROID_HOME and the SDK's tool folders into the user's shell rc, as the macOS path does. */
+export function registerLinuxShellEnv(deps: LinuxSetupDeps, sdk: string): { added: boolean; file: string } | null {
+  const file = linuxShellRcFile(deps)
+  if (!file) return null
+  const existing = deps.readText(file)
+  const next = withLinuxShellEnvBlock(existing, sdk)
+  if (next === existing) return { added: false, file }
+  deps.write(file, next)
   return { added: true, file }
+}
+
+export interface LinuxShellEnvOutcome {
+  added: boolean
+  file: string
+  skipped: boolean
+}
+
+/** Asks before editing the rc file, and leaves it alone in non-interactive runs. */
+export async function applyLinuxShellEnv(deps: LinuxSetupDeps, sdk: string): Promise<LinuxShellEnvOutcome | null> {
+  const file = linuxShellRcFile(deps)
+  if (!file) return null
+  const existing = deps.readText(file)
+  const next = withLinuxShellEnvBlock(existing, sdk)
+  if (next === existing) return { added: false, file, skipped: false }
+  if (!deps.interactive()) return { added: false, file, skipped: true }
+  const question = existing.includes(ANDROID_ENV_MARKER_START)
+    ? `Update ANDROID_HOME in ${file} to ${sdk}?`
+    : `Add ANDROID_HOME and PATH to ${file}?`
+  if (!(await deps.confirm(question))) return { added: false, file, skipped: true }
+  deps.write(file, next)
+  return { added: true, file, skipped: false }
 }
 
 // ── AVDs ───────────────────────────────────────────────────────────────────
@@ -515,6 +578,6 @@ export function realLinuxDeps(): LinuxSetupDeps {
     },
     log: (line) => console.log(line),
     readText: (file) => (existsSync(file) ? readFileSync(file, 'utf8') : ''),
-    append: (file, text) => appendFileSync(file, text),
+    write: (file, text) => writeFileSync(file, text),
   }
 }
