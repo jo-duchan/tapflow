@@ -115,4 +115,15 @@ describe('QASession — an overloaded Mac card (#979)', () => {
     await user.click(card)
     expect(screen.queryByRole('heading', { name: 'Select Mac' })).not.toBeInTheDocument()
   })
+
+  it('keeps keyboard focus on the same Mac when the list reorders two Macs with the same name', async () => {
+    const overloaded = { ...listing(true)[0], agentKey: 'mac-1' }
+    const free = { ...listing(false)[0], agentKey: 'mac-2' }
+    const { user } = await showMacs([overloaded, free])
+    await user.tab()
+    expect(document.activeElement).toHaveAttribute('aria-disabled', 'true')
+    await act(async () => { deliver!({ type: 'agents:listed', sessions: [free, overloaded] }) })
+    expect(document.activeElement).toHaveAttribute('aria-disabled', 'true')
+    expect(document.activeElement).toHaveAccessibleDescription(REASON)
+  })
 })
