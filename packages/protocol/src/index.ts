@@ -279,7 +279,7 @@ export interface UIElement {
   focused?: boolean
   /** Whether a switch or checkbox is on (iOS a switch's `value`, Android `checked` on a checkable node). Absent means
    *  unknown, never off: an element with no such state, or an agent from before `false` was sent, which left it out of
-   *  one that is off. What a tap on it changed, where nothing else in the tree does (#1125, a tap's expected effect), and
+   *  one that is off. Android's mixed checkbox reads as off: its dump has no third value. What a tap on it changed, where nothing else in the tree does (#1125, a tap's expected effect), and
    *  what `turnOn` / `turnOff` read. */
   checked?: boolean
   /** Selected: a tab, a segment, a row (iOS `Selected`, Android `selected`). Present only when true. */
