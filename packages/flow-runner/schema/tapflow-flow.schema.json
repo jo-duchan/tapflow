@@ -168,6 +168,14 @@
               "description": "Tap the element a selector names (with \"at\" to tap inside it rather than at its centre), or [x, y] to tap a point — the last resort, for a screen whose tree names nothing there.",
               "oneOf": [{ "$ref": "#/definitions/selector" }, { "$ref": "#/definitions/selectorAt" }, { "$ref": "#/definitions/point" }]
             },
+            "turnOn": {
+              "description": "Leave a switch or checkbox on: pressed once when it is off, not at all when it is on already. Fails when it does not turn on. Names the control, or an element with one control inside it.",
+              "$ref": "#/definitions/selector"
+            },
+            "turnOff": {
+              "description": "Leave a switch or checkbox off: pressed once when it is on, not at all when it is off already. Fails when it does not turn off. Names the control, or an element with one control inside it.",
+              "$ref": "#/definitions/selector"
+            },
             "inputText": {
               "description": "Type into the focused input; { text, replace: true } to replace what the field holds instead (on Android, 13 or later); or { secret: NAME } to type a value given to the run (tapflow flow run --secret NAME) that is never written in the flow.",
               "oneOf": [

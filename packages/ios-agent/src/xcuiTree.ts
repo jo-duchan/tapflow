@@ -67,7 +67,8 @@ export interface RawNode {
   /** Text-input focus: the line's trailing flags carry `Keyboard Focused`. A bare `Focused` is not it — a focused
    *  button prints that too (`Selected, Focused` on a tab), and typing does not go there. */
   focused?: boolean
-  /** A switch's `value: 1` (its `0`/`1` is the only value read: a field's echoes its placeholder, and text is not state). */
+  /** A switch's `value`, `1` or `0`, and nothing for any other (a mixed one). The only value read: a field's echoes its
+   *  placeholder, and text is not state. */
   on?: boolean
   /** The trailing `Selected` flag: a tab, a segment, a selected row. */
   selected?: boolean
@@ -117,7 +118,8 @@ function parseLine(line: string): RawNode | null {
   const flags = tail.split(', ')
   if (flags.includes('Keyboard Focused')) node.focused = true
   if (flags.includes('Selected')) node.selected = true
-  if (TOGGLES.has(node.type) && TOGGLE_VALUE_RE.exec(line)?.[1] === '1') node.on = true
+  const value = TOGGLES.has(node.type) ? TOGGLE_VALUE_RE.exec(line)?.[1] : undefined
+  if (value !== undefined) node.on = value === '1'
   return node
 }
 
@@ -490,7 +492,7 @@ export function elementsFromRaw(raw: RawNode[], alertRaw: RawNode[] = []): {
     // Stated on every input so that a missing value means "unknown" (see `UIElement.secure`).
     if (role === 'input') element.secure = node.type === 'SecureTextField'
     if (node.focused && role === 'input') element.focused = true
-    if (node.on) element.checked = true
+    if (node.on !== undefined) element.checked = node.on
     if (node.selected) element.selected = true
     const key = JSON.stringify(element)
     if (seen.has(key)) continue

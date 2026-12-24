@@ -1194,7 +1194,8 @@
     },
     "enabled": true,
     "identifier": "form.notify",
-    "rawRole": "Switch"
+    "rawRole": "Switch",
+    "checked": false
    },
    {
     "role": "slider",

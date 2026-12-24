@@ -106,6 +106,9 @@ function str(v: unknown, max: number): string | null {
   return v.length > max ? v.slice(0, max) : v
 }
 
+/** The steps a suggested line can be: flow-runner's `suggestSelectors`, and `turnOn` / `turnOff` with its line. */
+const SUGGESTED_STEP = /^(tapOn|turnOn|turnOff): /
+
 /**
  * A failed `tapOn`'s suggested lines (B2), kept whole or not at all: unlike a message, a cut YAML line is a different
  * selector — `"Pay now la` matches by part — so one over its cap is dropped, never shortened.
@@ -121,7 +124,7 @@ function suggestions(v: unknown): { yaml: string; element: { role: string; label
     const role = whole(s.element.role, 50)
     const label = whole(s.element.label, MAX_SUGGESTION_FIELD)
     const identifier = s.element.identifier === undefined ? undefined : whole(s.element.identifier, MAX_SUGGESTION_FIELD)
-    if (!yaml || !yaml.startsWith('tapOn: ') || role === null || label === null || identifier === null) continue
+    if (!yaml || !SUGGESTED_STEP.test(yaml) || role === null || label === null || identifier === null) continue
     out.push({ yaml, element: { role, label, ...(identifier ? { identifier } : {}) } })
   }
   return out

@@ -38,6 +38,7 @@ function actionValue(step: Step): unknown {
     case 'clearState': return step.appId !== undefined ? { clearState: step.appId } : 'clearState'
     case 'launchApp': return step.options ? { launchApp: step.options } : 'launchApp'
     case 'tapOn': return { tapOn: insideValue(step.selector, step.inElement) }
+    case 'turnOn': case 'turnOff': return { [step.type]: selectorValue(step.selector) }
     case 'tapPoint': return { tapOn: step.at }
     case 'inputText': return { inputText: step.replace ? { text: step.text, replace: true } : step.text }
     case 'inputSecret': return { inputText: step.replace ? { secret: step.name, replace: true } : { secret: step.name } }
@@ -58,6 +59,8 @@ function actionValue(step: Step): unknown {
     case 'pinch': return { pinch: { on: Array.isArray(step.on) ? step.on : selectorValue(step.on), scale: step.scale, durationMs: step.durationMs } }
     case 'setOrientation': return { setOrientation: step.orientation }
     case 'setPosture': return { setPosture: step.posture }
+    // The return type is `unknown`, so a step left out here would be written as nothing without a word.
+    default: throw new Error(`no YAML for step ${JSON.stringify(step satisfies never)}`)
   }
 }
 

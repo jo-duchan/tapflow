@@ -93,7 +93,7 @@ function rawOf(node: ObserverTreeNode): RawNode {
   const traits = typeof node.t === 'number' ? node.t : 0
   if ((traits & TRAIT_KEYBOARD_FOCUSED) !== 0) raw.focused = true
   if ((traits & TRAIT_SELECTED) !== 0) raw.selected = true
-  if (TOGGLES.has(type) && node.v === '1') raw.on = true
+  if (TOGGLES.has(type) && (node.v === '1' || node.v === '0')) raw.on = node.v === '1'
   return raw
 }
 

@@ -1,0 +1,237 @@
+import { describe, it, expect } from 'vitest'
+import { readFileSync } from 'fs'
+import { join } from 'path'
+import type { UIElement } from '@tapflowio/agent-core'
+import type { ReachResult } from '@tapflowio/protocol'
+import { runFlow, type EngineClock, type EngineOptions, type FlowDriver } from '../engine.js'
+import { TransientQueryError } from '../errors.js'
+import { TRANSITION_MS, type LastAction } from '../pace.js'
+import { parseFlow } from '../schema.js'
+import { flowToYaml } from '../capture/yaml.js'
+
+const el = (over: Partial<UIElement>): UIElement => ({ role: 'switch', label: '', frame: { x: 0.8, y: 0.31, width: 0.12, height: 0.04 }, enabled: true, ...over })
+const ROW = { x: 0.04, y: 0.3, width: 0.92, height: 0.06 }
+/** A SwiftUI Toggle: a named row that is a switch, and the unnamed switch that acts at its end. */
+const toggle = (on: boolean): UIElement[] => [el({ label: 'Wi-Fi', frame: ROW, checked: on }), el({ checked: on })]
+const wifi = (on: boolean | undefined, over: Partial<UIElement> = {}): UIElement[] => [el({ identifier: 'wifi', label: 'Wi-Fi', ...(on === undefined ? {} : { checked: on }), ...over })]
+
+type Screen = UIElement[] | Error
+interface Rig { driver: FlowDriver; taps: Array<[number, number]>; clock: EngineClock; at: () => number }
+
+/** A device whose screen is a function of the time and of when it was pressed, on a clock that only the run moves. */
+function rig(screen: (now: number, pressedAt: number | undefined) => Screen, reach?: (e: UIElement) => ReachResult): Rig {
+  let now = 0
+  let pressedAt: number | undefined
+  const taps: Array<[number, number]> = []
+  const driver = {
+    queryUITree: async () => {
+      const s = screen(now, pressedAt)
+      now += 5
+      if (s instanceof Error) throw s
+      return s
+    },
+    tap: async (x: number, y: number) => { taps.push([x, y]); pressedAt = now },
+    launchApp: async () => {}, openUrl: async () => {}, screenshot: async () => Buffer.from('PNG'),
+    ...(reach ? { reach: async ([e]: UIElement[]) => [reach(e!)] } : {}),
+  } as unknown as FlowDriver
+  return { driver, taps, clock: { now: () => now, sleep: async (ms) => { now += ms } }, at: () => now }
+}
+
+const run = (r: Rig, step: string, options: EngineOptions = {}) =>
+  runFlow(parseFlow(`steps:\n${step.split('\n').map((s) => `  - ${s}`).join('\n')}\n`, 't.yaml'), r.driver, { clock: r.clock, defaultTimeoutMs: 2000, ...options })
+
+describe('turnOn / turnOff — the flow file', () => {
+  it('takes any selector, and is written back as it was read', () => {
+    const yaml = 'steps:\n  - turnOn: Wi-Fi\n  - turnOff: { id: wifi, timeout: 3 }\n  - turnOn: { role: switch, index: 1 }\n'
+    const { steps } = parseFlow(yaml, 't.yaml')
+    expect(steps).toEqual([
+      { type: 'turnOn', selector: { text: 'Wi-Fi' } },
+      { type: 'turnOff', selector: { id: 'wifi', timeoutMs: 3000 } },
+      { type: 'turnOn', selector: { role: 'switch', index: 1 } },
+    ])
+    expect(parseFlow(flowToYaml({ name: 'f', steps }), 't.yaml').steps).toEqual(steps)
+  })
+
+  it.each([
+    ['a point', 'turnOn: [0.5, 0.5]', /"turnOn" needs an element, not a point/],
+    ['at', 'turnOn: { label: Wi-Fi, at: { role: switch } }', /unknown selector keys: at/],
+    ['checked', 'turnOff: { id: wifi, checked: false }', /unknown selector keys: checked/],
+    ['check', 'check: Wi-Fi', /unknown step "check" \(to turn a switch or checkbox on, use turnOn\)/],
+    ['uncheck', 'uncheck: Wi-Fi', /use turnOff/],
+    ['a step named like an object member', 'constructor: x', /unknown step "constructor"$/],
+  ])('refuses %s', (_, step, message) => {
+    expect(() => parseFlow(`steps:\n  - ${step}\n`, 't.yaml')).toThrow(message)
+  })
+
+  it('refuses expect beside it: what it brings is the state it checks', () => {
+    expect(() => parseFlow('steps:\n  - turnOn: Wi-Fi\n    expect: { appear: [{ text: On }] }\n', 't.yaml')).toThrow(/"expect" goes only on a touch step/)
+  })
+
+  it('is in the JSON schema', () => {
+    const schema = JSON.parse(readFileSync(join(import.meta.dirname, '..', '..', 'schema', 'tapflow-flow.schema.json'), 'utf8')) as { definitions: { step: { oneOf: Array<{ properties?: Record<string, { $ref?: string }> }> } } }
+    const props = schema.definitions.step.oneOf.find((s) => s.properties?.tapOn)!.properties!
+    expect([props.turnOn?.$ref, props.turnOff?.$ref]).toEqual(['#/definitions/selector', '#/definitions/selector'])
+  })
+})
+
+describe('turnOn / turnOff — the press', () => {
+  it.each([['turnOn', true], ['turnOff', false]] as const)('%s presses nothing when it is so already, and says so', async (step, on) => {
+    const r = rig(() => wifi(on))
+    const result = await run(r, `${step}: { id: wifi }`)
+    expect(result.status).toBe('passed')
+    expect(r.taps).toEqual([])
+    expect(result.steps[0]!.name).toMatch(on ? /: already on$/ : /: already off$/)
+    expect(result.steps[0]!.reach).toBeUndefined()
+  })
+
+  it.each([['turnOn', true], ['turnOff', false]] as const)('%s presses once and waits for the state, however late', async (step, on) => {
+    const r = rig((now, at) => wifi(at !== undefined && now - at > 900 ? on : !on))
+    const result = await run(r, `${step}: { id: wifi }`)
+    expect(result.status).toBe('passed')
+    expect(r.taps).toEqual([[0.86, 0.33]])
+    expect(result.steps[0]!.name).not.toContain('already')
+  })
+
+  it('fails when the state does not change, having pressed once: a second press would undo a late first', async () => {
+    const r = rig(() => wifi(false))
+    const result = await run(r, 'turnOn: { id: wifi }')
+    expect(result.failureMessage).toContain('was pressed, but did not turn on within 2s')
+    expect(result.failureKind).toBe('product')
+    expect(r.taps).toHaveLength(1)
+  })
+
+  it('presses the switch inside a SwiftUI Toggle, not the row centre, which does nothing', async () => {
+    const r = rig((_, at) => toggle(at !== undefined))
+    expect((await run(r, 'turnOn: { label: Wi-Fi, role: switch }')).status).toBe('passed')
+    expect(r.taps).toEqual([[0.86, 0.33]])
+  })
+
+  it('finds the one inside by its state, not its role: a Compose switch is a plain view', async () => {
+    const r = rig((_, at) => [el({ role: 'other', identifier: 'row', frame: ROW }), el({ role: 'other', checked: at !== undefined }), el({ role: 'other', label: 'x', frame: { x: 0.05, y: 0.31, width: 0.1, height: 0.02 } })])
+    expect((await run(r, 'turnOn: { id: row }')).status).toBe('passed')
+    expect(r.taps).toEqual([[0.86, 0.33]])
+  })
+
+  it('presses an unnamed switch picked by index, while turning it on brings more below it', async () => {
+    const at = (y: number, checked: boolean) => el({ checked, frame: { x: 0.8, y, width: 0.12, height: 0.04 } })
+    const r = rig((_, t) => (t === undefined ? [at(0.2, true), at(0.3, false)] : [at(0.2, true), at(0.3, true), at(0.4, false)]))
+    expect((await run(r, 'turnOn: { role: switch, index: 1 }')).status).toBe('passed')
+    expect(r.taps).toEqual([[0.86, 0.32]])
+  })
+})
+
+describe('turnOn / turnOff — refused without a press', () => {
+  const card = (over: Partial<UIElement>) => el({ role: 'cell', identifier: 'card', frame: { x: 0, y: 0.2, width: 1, height: 0.3 }, ...over })
+  const second = (over: Partial<UIElement>) => el({ frame: { x: 0.8, y: 0.4, width: 0.12, height: 0.04 }, ...over })
+  it.each<[string, string, UIElement[], RegExp]>([
+    ['text, which is neither on nor off', 'turnOff: Wi-Fi', [el({ role: 'text', label: 'Wi-Fi' })], /does not say whether it is on or off, so it was not pressed/],
+    ['a switch an older agent leaves without a state', 'turnOff: { id: wifi }', wifi(undefined), /update the agent/],
+    ['two inside', 'turnOn: { id: card }', [card({}), el({ checked: false }), second({ checked: false })], /has 2 switches or checkboxes inside it/],
+    ['two inside, one of unknown state', 'turnOn: { id: card }', [card({}), el({ checked: true }), second({})], /has 2 switches or checkboxes inside it/],
+    ['a card whose own state is not that of the button in it', 'turnOn: { id: card }', [card({ role: 'other', checked: false }), el({ checked: true })], /is off while the control inside it is on/],
+    ['a disabled one', 'turnOn: { id: wifi }', wifi(false, { enabled: false }), /is disabled, so it cannot be turned on/],
+  ])('%s', async (_, step, tree, message) => {
+    const r = rig(() => tree)
+    const result = await run(r, step)
+    expect(result.failureMessage).toMatch(message)
+    expect(result.failureKind).toBe('product')
+    expect(r.taps).toEqual([])
+    // One wait for all of it, not one each.
+    expect(r.at()).toBeLessThan(2600)
+  })
+
+  it('waits for a disabled one to be enabled', async () => {
+    const r = rig((now, at) => wifi(at !== undefined, { enabled: now > 800 }))
+    expect((await run(r, 'turnOn: { id: wifi }')).status).toBe('passed')
+    expect(r.taps).toHaveLength(1)
+  })
+
+  it('a covered one fails naming the cover', async () => {
+    const r = rig(() => wifi(false), () => ({ state: 'occluded', by: 'Tab Bar' }) as ReachResult)
+    const result = await run(r, 'turnOn: { id: wifi }')
+    expect(result.failureMessage).toContain('is covered by Tab Bar')
+    expect(r.taps).toEqual([])
+  })
+
+  it('does not press one that came to be so while the touch waited', async () => {
+    // Off when it is first read, on by the time the slide-in has passed.
+    const last: LastAction = { at: 0, screen: [] }
+    const r = rig((now) => wifi(now > 300))
+    const result = await run(r, 'turnOn: { id: wifi }', { lastAction: last })
+    expect(result.steps[0]!.name).toMatch(/already on$/)
+    expect(r.taps).toEqual([])
+  })
+
+  it('suggests lines under its own name', async () => {
+    const r = rig(() => wifi(false, { label: 'Notifications' }))
+    const result = await run(r, 'turnOff: Notificatons')
+    expect(result.steps[0]!.suggestions?.map((s) => s.yaml)).toEqual(['turnOff: "Notifications"'])
+  })
+})
+
+describe('turnOn / turnOff — a pass that is not one', () => {
+  it('does not take a page still sliding in, or not yet loaded, for the answer: the state must hold past the window', async () => {
+    // The page draws its default, off, and the stored value, on, comes 400 ms after the tap that opened it.
+    const r = rig((now, at) => (at === undefined ? [el({ role: 'button', label: 'Settings' })] : wifi(r.taps.length < 2 && now - at > 400)))
+    const result = await run(r, 'tapOn: Settings\nturnOff: { id: wifi }')
+    expect(result.status).toBe('passed')
+    expect(r.taps).toHaveLength(2)
+    expect(result.steps[1]!.name).not.toContain('already')
+  })
+
+  it('nor the screen before the last action, when that is what it still shows', async () => {
+    const before = [el({ checked: false })]
+    const r = rig((now) => (now < 300 ? before : [el({ checked: r.taps.length === 0 })]))
+    await run(r, 'turnOff: { role: switch }', { lastAction: { at: 0, screen: before } })
+    expect(r.taps).toHaveLength(1)
+  })
+
+  it('leaves the last action as it was when it pressed nothing, so the next touch still waits the page out', async () => {
+    let tappedNext = 0
+    const page = [...wifi(true), el({ role: 'button', label: 'Next', frame: { x: 0, y: 0.8, width: 0.5, height: 0.05 } })]
+    const r = rig(() => page)
+    const tap = r.driver.tap.bind(r.driver)
+    r.driver.tap = async (x, y) => { tappedNext = r.at(); return tap(x, y) }
+    const result = await run(r, 'turnOn: { id: wifi }', { lastAction: { at: 0, screen: [] } })
+    expect(result.lastAction).toMatchObject({ at: 0, screen: [] })
+    await run(r, 'tapOn: Next', { lastAction: { at: r.at(), screen: [] } })
+    expect(tappedNext).toBeGreaterThanOrEqual(TRANSITION_MS)
+  })
+
+  it('counts its own press as the last action from the press, with the screen before it', async () => {
+    const r = rig((now, at) => wifi(at !== undefined && now - at > 700))
+    const result = await run(r, 'turnOn: { id: wifi }')
+    expect(result.lastAction!.at).toBeLessThan(r.at() - 600)
+    expect(result.lastAction!.screen![0]!.checked).toBe(false)
+  })
+
+  it.each<[string, string, UIElement[], UIElement[]]>([
+    ['the first switch of the page the press opened', 'turnOff: { role: switch, index: 0 }', [el({ checked: true })], [el({ checked: false, frame: { x: 0.8, y: 0.6, width: 0.12, height: 0.04 } })]],
+    ['its only switch, with no index', 'turnOff: { role: switch }', [el({ checked: true })], [el({ checked: false, frame: { x: 0.8, y: 0.6, width: 0.12, height: 0.04 } })]],
+    ['another whose label only contains it', 'turnOff: Wi-Fi', [el({ label: 'Wi-Fi', checked: true })], [el({ label: 'Wi-Fi calling', checked: false })]],
+  ])('does not read %s as the one it pressed', async (_, step, before, after) => {
+    const r = rig((_, at) => (at === undefined ? before : after))
+    const result = await run(r, step)
+    expect(result.failureMessage).toContain('could not be found again on the screen after it')
+    expect(r.taps).toHaveLength(1)
+  })
+
+  it('knows it by its id when its label says its state', async () => {
+    const r = rig((_, at) => [el({ identifier: 'wifi', label: at === undefined ? 'Wi-Fi, off' : 'Wi-Fi, on', checked: at !== undefined })])
+    expect((await run(r, 'turnOn: "Wi-Fi, off"')).status).toBe('passed')
+  })
+
+  it('takes a state that went missing for unknown, never for off, and names the agent', async () => {
+    const r = rig((_, at) => wifi(at === undefined ? true : undefined))
+    const result = await run(r, 'turnOff: { id: wifi }')
+    expect(result.failureMessage).toMatch(/was pressed, but no longer says whether it is on or off: an older agent does not report off/)
+    expect(r.taps).toHaveLength(1)
+  })
+
+  it('is the environment\'s failure when no screen could be read after the press', async () => {
+    const r = rig((_, at) => (at === undefined ? wifi(false) : new TransientQueryError('502')))
+    const result = await run(r, 'turnOn: { id: wifi }')
+    expect(result.failureKind).toBe('environment')
+    expect(result.failureMessage).toContain('was pressed, but the screen could not be read')
+  })
+})
