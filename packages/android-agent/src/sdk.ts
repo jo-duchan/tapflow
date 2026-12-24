@@ -48,11 +48,14 @@ function resolveSdkTool(subdir: string, name: string): string | null {
 }
 
 function notFound(what: string): ValidationError {
+  const example = process.platform === 'win32'
+    ? 'setx ANDROID_HOME "%LOCALAPPDATA%\\Android\\Sdk"'
+    : process.platform === 'linux'
+      ? 'export ANDROID_HOME=$HOME/Android/Sdk'
+      : 'export ANDROID_HOME=$HOME/Library/Android/sdk'
   return new ValidationError(
     `${what} not found in ${androidSdkCandidates().join(', ')} or on PATH.\n` +
-    (process.platform === 'win32'
-      ? 'Set ANDROID_HOME to your Android SDK. Example: setx ANDROID_HOME "%LOCALAPPDATA%\\Android\\Sdk"'
-      : 'Set ANDROID_HOME to your Android SDK. Example: export ANDROID_HOME=$HOME/Library/Android/sdk'),
+    `Set ANDROID_HOME to your Android SDK. Example: ${example}`,
   )
 }
 

@@ -141,7 +141,7 @@ tapflow 릴레이
 tapflow 에이전트 (iOS · Android)
 ```
 
-MCP 서버는 AI 에이전트를 실행하는 컴퓨터에서 로컬 프로세스로 동작하며 자체 호스팅 릴레이와 통신합니다. 릴레이는 요청을 아래쪽의 tapflow 에이전트에 전달합니다. tapflow 에이전트는 시뮬레이터와 에뮬레이터를 실행하는 프로세스이며 보통 Mac에서 실행합니다. Windows에서는 Android 에뮬레이터만 실행할 수 있으며 이 구성은 메인테이너가 테스트하지 않습니다([시스템 요구사항](/ko/operate/requirements#windows)).
+MCP 서버는 AI 에이전트를 실행하는 컴퓨터에서 로컬 프로세스로 동작하며 자체 호스팅 릴레이와 통신합니다. 릴레이는 요청을 아래쪽의 tapflow 에이전트에 전달합니다. tapflow 에이전트는 시뮬레이터와 에뮬레이터를 실행하는 프로세스이며 보통 Mac에서 실행합니다. Linux나 Windows에서는 Android 에뮬레이터만 실행할 수 있으며 이 구성은 메인테이너가 테스트하지 않습니다([시스템 요구사항](/ko/operate/requirements#linux)).
 
 ::: aside
 tapflow 문서에서 수식어 없이 "에이전트"라고 쓰면 tapflow 에이전트를 뜻합니다.

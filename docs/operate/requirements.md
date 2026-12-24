@@ -1,11 +1,11 @@
 ---
 title: Requirements
-description: "What the relay host, the machine that runs the devices and a teammate's browser need: Node.js 22, an Apple silicon Mac with Xcode for iOS, the Android SDK on a Mac or a Windows PC for Android, and the macOS and Xcode versions tapflow is tested on."
+description: "What the relay host, the machine that runs the devices and a teammate's browser need: Node.js 22, an Apple silicon Mac with Xcode for iOS, the Android SDK on a Mac, Linux or Windows PC for Android, and the macOS and Xcode versions tapflow is tested on."
 ---
 
 # Requirements
 
-tapflow has three parts, and they can run on separate machines or on one: the relay (the tapflow server that serves the dashboard), the tapflow agent on the machine that runs the devices (a Mac, or a Windows PC for Android only), and the browser a teammate opens the dashboard in.
+tapflow has three parts, and they can run on separate machines or on one: the relay (the tapflow server that serves the dashboard), the tapflow agent on the machine that runs the devices (a Mac, or a Linux or Windows PC for Android only), and the browser a teammate opens the dashboard in.
 
 ## Relay {#relay-server}
 
@@ -16,7 +16,7 @@ tapflow has three parts, and they can run on separate machines or on one: the re
 
 ## The machine that runs the devices {#agent}
 
-The tapflow agent starts the simulators and emulators and streams them to the relay. It needs Node.js 22 or later on any machine. A Mac can run iOS and Android together; a Windows PC runs Android only.
+The tapflow agent starts the simulators and emulators and streams them to the relay. It needs Node.js 22 or later on any machine. A Mac can run iOS and Android together; a Linux or Windows PC runs Android only.
 
 ### iOS (Mac) {#ios}
 
@@ -38,6 +38,16 @@ If you use only Android emulators, the agent can also run on Windows. Windows is
 - `tapflow setup android` installs a JDK, the Android SDK and the AVDs, and checks hardware acceleration. The AVDs use an `x86_64` system image.
 - `tapflow doctor` looks for the SDK in `ANDROID_HOME`, `ANDROID_SDK_ROOT` and `%LOCALAPPDATA%\Android\Sdk`.
 - The encoder a Mac uses for the Android stream does not run on Windows, so the agent streams through its fallback path there. Starting and streaming an emulator on Windows has not been verified.
+
+### Linux (Android only) {#linux}
+
+If you use only Android emulators, the agent can also run on Linux. Linux is community-supported: the maintainers do not test on it.
+
+- `tapflow setup android` installs a JDK, the Android SDK and the AVDs, and checks KVM hardware acceleration. It needs `unzip` to extract the command-line tools.
+- The SDK goes to `ANDROID_HOME`, `ANDROID_SDK_ROOT`, or `~/Android/Sdk` when neither is set. `tapflow doctor` looks in the same places.
+- The AVDs use an `x86_64` system image on x64 and an `arm64-v8a` image on arm64.
+- KVM is needed for useful emulator acceleration. Setup reports whether it is available and what to check when it is not.
+- The encoder a Mac uses for the Android stream does not run on Linux, so the agent streams through its fallback path there. Starting and streaming an emulator on Linux has not been verified.
 
 ## Browser {#dashboard}
 

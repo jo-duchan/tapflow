@@ -163,3 +163,26 @@ describe('Android SDK resolution on Windows', () => {
     expect(() => getAdbPath()).toThrow(/setx ANDROID_HOME/)
   })
 })
+
+describe('Android SDK resolution on Linux', () => {
+  beforeEach(() => {
+    vi.spyOn(process, 'platform', 'get').mockReturnValue('linux')
+    vi.stubEnv('ADB_PATH', '')
+    vi.stubEnv('ANDROID_HOME', '')
+    vi.stubEnv('ANDROID_SDK_ROOT', '')
+    vi.stubEnv('PATH', '/usr/bin:/bin')
+    vi.mocked(statSync).mockReset()
+    vi.mocked(accessSync).mockReset()
+  })
+
+  afterEach(() => {
+    vi.restoreAllMocks()
+    vi.unstubAllEnvs()
+  })
+
+  it('gives a Linux example in the error', () => {
+    onDisk()
+
+    expect(() => getAdbPath()).toThrow(/Example: export ANDROID_HOME=\$HOME\/Android\/Sdk/)
+  })
+})

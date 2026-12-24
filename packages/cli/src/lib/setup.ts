@@ -15,6 +15,7 @@ import { terminalApprovalDeps } from './approval-prompt.js'
 import { isInteractive } from './interactive.js'
 import { findXcodeApp, selectedXcodeApp, DEFAULT_XCODE_APP } from './xcode.js'
 import { runSetupAndroidWindows, realWindowsDeps } from './setup-android-windows.js'
+import { runSetupAndroidLinux, realLinuxDeps } from './setup-android-linux.js'
 
 // SetupStepResult = DoctorCheck + optional state (found/created/repaired); ok is untouched so doctor is unaffected.
 export type SetupStepState = 'found' | 'created' | 'repaired'
@@ -82,8 +83,11 @@ function hasIosDevice(): boolean {
 
 export async function runSetupAndroid(): Promise<SetupStepResult[]> {
   // Windows has no Homebrew: winget/Temurin zip, Google's cmdline-tools zip, then the same SDK
-  // packages and AVD set as below (setup-android-windows.ts). macOS and Linux are unchanged.
+  // packages and AVD set as below (setup-android-windows.ts). Linux has no Homebrew either, and no
+  // winget: Temurin tar.gz, Google's Linux cmdline-tools zip, and a KVM check (setup-android-linux.ts).
+  // macOS (and any other platform) keeps the Homebrew path below.
   if (process.platform === 'win32') return runSetupAndroidWindows(realWindowsDeps())
+  if (process.platform === 'linux') return runSetupAndroidLinux(realLinuxDeps())
   const results: SetupStepResult[] = []
   const brew = await checkAndFixHomebrew()
   results.push(brew)

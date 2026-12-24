@@ -5,7 +5,7 @@ description: "tapflow doctor로 Mac의 환경을 확인하고 tapflow setup으�
 
 # 환경 준비
 
-tapflow에서 기기를 실행하는 Mac에는 iOS 시뮬레이터용 Xcode와 Android 에뮬레이터용 Android SDK가 필요합니다. `tapflow doctor`로 설치된 항목과 빠진 항목을 확인할 수 있으며 `tapflow setup`은 빠진 항목 대부분을 설치합니다. 이 페이지는 Mac 기준입니다. Windows PC에서도 `tapflow setup android`와 `tapflow doctor android`를 쓸 수 있으며([시스템 요구사항 → Windows](/ko/operate/requirements#windows)), setup은 SDK 설정을 셸 파일 대신 사용자 환경 변수에 씁니다.
+tapflow에서 기기를 실행하는 Mac에는 iOS 시뮬레이터용 Xcode와 Android 에뮬레이터용 Android SDK가 필요합니다. `tapflow doctor`로 설치된 항목과 빠진 항목을 확인할 수 있으며 `tapflow setup`은 빠진 항목 대부분을 설치합니다. 이 페이지는 Mac 기준입니다. Linux나 Windows PC에서도 `tapflow setup android`와 `tapflow doctor android`를 쓸 수 있으며([시스템 요구사항 → Linux](/ko/operate/requirements#linux), [시스템 요구사항 → Windows](/ko/operate/requirements#windows)), setup은 SDK 설정을 Linux에서는 `~/.bashrc` 또는 `~/.zshrc`에 쓰고 Windows에서는 사용자 환경 변수에 씁니다.
 
 ## tapflow doctor로 확인 {#tapflow-doctor}
 
@@ -69,6 +69,10 @@ tapflow setup android
 4. **AVD**: AVD가 하나도 없으면 먼저 묻고 폼 팩터마다 하나씩 최대 네 개를 만듭니다. `tapflow-compact`, `tapflow-phone`, `tapflow-large`, `tapflow-tablet`입니다. AVD가 하나라도 있으면 만들지 않습니다.
 
 setup은 사용하는 셸에 따라 `~/.zshrc` 또는 `~/.bashrc`에 두 가지 설정도 씁니다. `ANDROID_HOME`을 SDK로 설정하고 SDK의 `platform-tools`와 `emulator` 디렉터리를 `PATH`에 추가합니다. 다른 셸을 사용한다면 직접 추가하세요. setup을 실행한 터미널에는 설정이 반영되지 않으므로 새 터미널을 열거나 `exec $SHELL`을 실행한 뒤 `tapflow doctor`로 확인하세요.
+
+Linux에서는 Homebrew 없이 같은 순서로 `tapflow setup android`를 진행합니다. JDK를 찾거나 압축을 풀고, SDK 디렉터리로 `ANDROID_HOME`, `ANDROID_SDK_ROOT` 또는 `~/Android/Sdk`를 쓰며, 마지막에 KVM 하드웨어 가속을 확인합니다. 명령줄 도구의 압축을 풀려면 `unzip`이 필요합니다. AVD는 arm64에서 `arm64-v8a`, x64에서 `x86_64` 이미지를 사용합니다.
+
+Windows PC에서는 `tapflow setup android`가 SDK를 `%LOCALAPPDATA%\Android\Sdk`에 설치합니다. `ANDROID_HOME` 또는 `ANDROID_SDK_ROOT`가 설정되어 있으면 그 경로를 쓰고, SDK 설정을 셸 파일 대신 사용자 환경 변수에 쓰며, 마지막에 하드웨어 가속을 확인합니다. [시스템 요구사항 → Windows](/ko/operate/requirements#windows)를 참고하세요.
 
 <a id="디바이스-부팅은-자동입니다"></a>
 

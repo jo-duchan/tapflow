@@ -137,7 +137,7 @@ tapflow relay
 tapflow agent (iOS · Android)
 ```
 
-The MCP server runs as a local process on the AI agent's computer and talks to your self-hosted relay. The relay passes the requests on to the tapflow agent at the bottom. The tapflow agent is the process that runs the simulators and emulators, usually on a Mac. On Windows it can run Android emulators only, a setup the maintainers do not test ([Requirements](/operate/requirements#windows)).
+The MCP server runs as a local process on the AI agent's computer and talks to your self-hosted relay. The relay passes the requests on to the tapflow agent at the bottom. The tapflow agent is the process that runs the simulators and emulators, usually on a Mac. On Linux or Windows it can run Android emulators only, a setup the maintainers do not test ([Requirements](/operate/requirements#linux)).
 
 ::: aside
 In these docs, "agent" alone means the tapflow agent.
