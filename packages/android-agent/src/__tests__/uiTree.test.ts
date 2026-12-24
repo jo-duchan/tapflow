@@ -352,6 +352,7 @@ describe('rowLabel — the title of the row an unnamed control belongs to', () =
     ['the row has a field to type into', row(text('A') + box() + node({ class: 'android.widget.EditText', bounds: '[700,1030][820,1110]' }))],
     ['the row has a password', row(text('A') + box() + node({ password: 'true', bounds: '[700,1030][820,1110]' }))],
     ['the row scrolls, so it is a screen', row(node({ class: 'android.widget.ScrollView', scrollable: 'true', bounds: '[0,1000][1080,1140]' }, text('A') + box()))],
+    ['the row itself scrolls', row(text('Heading') + box(), { scrollable: 'true' })],
     ['the row can be checked itself', row(text('A') + box(), { checkable: 'true', 'content-desc': 'card' })],
     ['the control takes the touch and the row does something else (an alarm)', row(text('8:30') + box({ clickable: 'true' }))],
     ['nothing around it takes a touch', text('A') + box()],

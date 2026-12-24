@@ -74,6 +74,8 @@ function rowTitle(nodes: readonly RawNode[], i: number): number | undefined {
     while (row >= 0 && !CLICKS(nodes[row]!.attrs))
     if (row < 0 || nodes[row]!.attrs['checkable'] === 'true') return undefined
   }
+  // What scrolls is a screen or a list, not a row, and its first text a heading.
+  if (nodes[row]!.attrs['scrollable'] === 'true') return undefined
   let title: number | undefined
   for (let k = row + 1; k < nodes[row]!.end; k++) {
     if (k === i) continue
