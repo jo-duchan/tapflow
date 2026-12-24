@@ -21,7 +21,8 @@ import org.json.JSONObject;
  * Nothing on Android answers "which node takes a touch at this point", so the answer is read from the accessibility
  * tree, by rules each measured against a real tap on the sample apps (occluded-elements plan, measurements 3–5):
  *
- *   - What is on top: windows that take touches there (`takesTouchAt`), by layer, then within a parent the higher drawing order, and on a tie the later child.
+ *   - What is on top: windows that take touches there (`takesTouchAt`), by layer, then within a parent the higher
+ *     drawing order, and on a tie the later child.
  *     Compose reports 0 for every sibling and orders its children by z (a `zIndex` badge declared first came first);
  *     classic Views report their real drawing order (an elevated badge added first read 4 over the list's 1).
  *   - A point is clear when nothing but the element, its ancestors and its descendants is above it there, and no
@@ -136,7 +137,7 @@ final class Reach {
   private static Verdict at(int x, int y, AccessibilityNodeInfo target, Set<AccessibilityNodeInfo> ancestors, List<AccessibilityWindowInfo> windows) {
     List<AccessibilityNodeInfo> stack = new ArrayList<>();
     for (AccessibilityWindowInfo w : windows) {
-      // The target's own window by its bounds: what a window above takes is decided by that window, in its turn.
+      // The target's own window by its bounds, so the target is found; a hole in that window's region is not judged.
       if (w.getId() == target.getWindowId() ? !inBounds(w, x, y) : !takesTouchAt(w, x, y)) continue;
       AccessibilityNodeInfo wroot = w.getRoot();
       if (wroot != null) under(wroot, x, y, stack);
@@ -160,9 +161,9 @@ final class Reach {
 
   /**
    * Whether a window takes the touches at a point, where Android says so (11 and later), else whether the point is in
-   * its bounds. A window can be far larger than what it takes: Gboard's floating toolbar is a 148 px strip in a window
-   * whose empty containers span the screen, and a button beside it read as covered while a tap reached it (measured,
-   * Android 15).
+   * its bounds. The bounds are the box around the region that takes touches. Gboard's floating toolbar takes a strip at
+   * the side and one along the bottom, so the box also holds the app between them: a button beside the toolbar read as
+   * covered by the window's empty containers while a tap reached it (measured, Android 15).
    */
   static boolean takesTouchAt(AccessibilityWindowInfo w, int x, int y) {
     if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
