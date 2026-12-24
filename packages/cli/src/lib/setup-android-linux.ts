@@ -1,7 +1,7 @@
 import { spawnSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
 import {
-  createReadStream, createWriteStream, existsSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, statSync, writeFileSync,
+  createReadStream, createWriteStream, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, renameSync, rmSync, statSync, writeFileSync,
 } from 'node:fs'
 import { homedir, tmpdir } from 'node:os'
 import { posix as posixPath } from 'node:path'
@@ -258,6 +258,18 @@ export async function checkAndFixAndroidSdkLinux(
       },
       sdk,
       ok: true,
+    }
+  }
+  if (deps.arch === 'arm64' && missing.includes('emulator')) {
+    return {
+      result: {
+        label: 'Android SDK',
+        ok: false,
+        detail:
+          "Google's Android SDK repository does not ship an emulator package for Linux arm64 (only linux_x64, macOS, and Windows), so `tapflow setup android` cannot install the emulator on this architecture. Use an x64 Linux host or connect a physical Android device with `adb`.",
+      },
+      sdk,
+      ok: false,
     }
   }
   if (!jdk) {
@@ -613,11 +625,7 @@ export function realLinuxDeps(): LinuxSetupDeps {
     mkdirp: (p) => { mkdirSync(p, { recursive: true }) },
     rename: renameSync,
     remove: (p) => { rmSync(p, { recursive: true, force: true }) },
-    tempDir: () => {
-      const dir = posixPath.join(tmpdir(), `tapflow-setup-${process.pid}-${Date.now()}`)
-      mkdirSync(dir, { recursive: true })
-      return dir
-    },
+    tempDir: () => mkdtempSync(posixPath.join(tmpdir(), 'tapflow-setup-')),
     run: (file, args, opts = {}) => {
       const r = spawnSync(file, args, {
         env: opts.env ?? process.env,

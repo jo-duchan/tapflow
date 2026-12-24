@@ -1,6 +1,6 @@
 import { describe, it, expect, vi } from 'vitest'
 import { posix as p } from 'node:path'
-import { mkdtempSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 
 let failNextTempWrite: ((file: string) => void) | null = null
@@ -696,5 +696,40 @@ describe('Linux setup android: atomic rc writes', () => {
 
   it('is what the real deps write the rc with', () => {
     expect(realLinuxDeps().write).toBe(writeFileAtomic)
+  })
+})
+
+describe('arm64 and temp directory handling', () => {
+  it('stops up front on Linux arm64 when the emulator is missing, without prompting or installing', async () => {
+    const pc = fakePc()
+    pc.deps.arch = 'arm64'
+    let confirmed = false
+    pc.deps.confirm = async () => {
+      confirmed = true
+      return true
+    }
+    const { result, ok } = await checkAndFixAndroidSdkLinux(pc.deps, { javaHome: '/jdk', javaExe: '/jdk/bin/java', major: 21 })
+    expect(ok).toBe(false)
+    expect(result.ok).toBe(false)
+    expect(result.detail).toContain('arm64')
+    expect(result.detail).toContain('linux_x64')
+    expect(confirmed).toBe(false)
+    expect(pc.calls).toEqual([])
+  })
+
+  it('creates unique temp directories via mkdtempSync in realLinuxDeps', () => {
+    const deps = realLinuxDeps()
+    const a = deps.tempDir()
+    const b = deps.tempDir()
+    try {
+      expect(a).not.toBe(b)
+      expect(a).toContain('tapflow-setup-')
+      expect(b).toContain('tapflow-setup-')
+      expect(existsSync(a)).toBe(true)
+      expect(existsSync(b)).toBe(true)
+    } finally {
+      rmSync(a, { recursive: true, force: true })
+      rmSync(b, { recursive: true, force: true })
+    }
   })
 })
