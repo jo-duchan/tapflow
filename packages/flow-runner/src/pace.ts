@@ -15,8 +15,9 @@ export const CHECK_FLOOR_MS = 100
  * screen was received and ignored, and one tapped 531–661 ms after it flipped. Counted from when the action returned, so
  * about 450 ms there; Callstack's e2e waits 500 ms for the same reason ("iOS reports the final frame the moment a
  * transition starts, Android the frame in flight"). The switch now changes whenever the app answers the hold (iOS agent),
- * but a navigation bar's back button still needs the wait: tapped within 100 ms of the push it is dropped, and in an app
- * slowed threefold it took 450 ms 0 times in 4, 600 ms once and 1000 ms all 4 (Ice Cubes, iOS 26.5, 2026-12-24).
+ * but a navigation bar's back button still needs the wait: a tap within 100 ms of the push is dropped, and in an app
+ * held to background priority one landed 0 times in 4 after 450 ms, once after 600 ms and all 4 times after 1000 ms (Ice
+ * Cubes, iOS 26.5, 2026-12-24).
  */
 export const TRANSITION_MS = 600
 

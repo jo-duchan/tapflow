@@ -1,4 +1,4 @@
-import { describe, it, expect } from 'vitest'
+import { afterEach, describe, it, expect, vi } from 'vitest'
 import { readFileSync } from 'fs'
 import { join } from 'path'
 import type { UIElement } from '@tapflowio/agent-core'
@@ -39,6 +39,25 @@ function rig(screen: (now: number, pressedAt: number | undefined) => Screen, rea
 
 const run = (r: Rig, step: string, options: EngineOptions = {}) =>
   runFlow(parseFlow(`steps:\n${step.split('\n').map((s) => `  - ${s}`).join('\n')}\n`, 't.yaml'), r.driver, { clock: r.clock, defaultTimeoutMs: 2000, ...options })
+
+/** Makes every read take `readMs`, and cuts one off that was given less, as a real driver's signal does. */
+function slow(r: Rig, readMs: number): Rig {
+  const given = new WeakMap<AbortSignal, number>()
+  vi.spyOn(AbortSignal, 'timeout').mockImplementation((ms) => {
+    const { signal } = new AbortController()
+    given.set(signal, ms)
+    return signal
+  })
+  const read = r.driver.queryUITree.bind(r.driver)
+  r.driver.queryUITree = async (signal) => {
+    const ms = (signal && given.get(signal)) ?? Infinity
+    await r.clock.sleep(Math.min(ms, readMs))
+    if (ms < readMs) throw new TransientQueryError('aborted due to timeout')
+    return read(signal)
+  }
+  return r
+}
+afterEach(() => { vi.restoreAllMocks() })
 
 describe('turnOn / turnOff — the flow file', () => {
   it('takes any selector, and is written back as it was read', () => {
@@ -140,6 +159,13 @@ describe('turnOn / turnOff — the press', () => {
     const r = rig((_, at) => { if (at === undefined) reads++; return wifi(at !== undefined) })
     expect((await run(r, 'turnOn: { id: wifi }')).status).toBe('passed')
     expect(reads).toBe(1)
+  })
+
+  it.each([['one to press', false], ['one that is so already', true]])('gives a slow device time to read %s again after the wait for the page', async (_, on) => {
+    const r = slow(rig((_now, at) => wifi(on || at !== undefined)), 2500)
+    const result = await run(r, 'turnOn: { id: wifi, timeout: 2.6 }', { lastAction: { at: 2400, screen: [] } })
+    expect(result.failureMessage).toBeUndefined()
+    expect(r.taps).toHaveLength(on ? 0 : 1)
   })
 
   it('presses an unnamed switch picked by index, while turning it on brings more below it', async () => {
