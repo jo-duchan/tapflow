@@ -110,7 +110,7 @@ function str(v: unknown, max: number): string | null {
 const SUGGESTED_STEP = /^(tapOn|turnOn|turnOff): /
 
 /**
- * A failed `tapOn`'s suggested lines (B2), kept whole or not at all: unlike a message, a cut YAML line is a different
+ * A failed `tapOn`, `turnOn` or `turnOff`'s suggested lines (B2), kept whole or not at all: unlike a message, a cut YAML line is a different
  * selector — `"Pay now la` matches by part — so one over its cap is dropped, never shortened.
  */
 function suggestions(v: unknown): { yaml: string; element: { role: string; label: string; identifier?: string } }[] {

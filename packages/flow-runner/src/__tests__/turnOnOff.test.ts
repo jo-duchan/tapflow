@@ -128,6 +128,20 @@ describe('turnOn / turnOff — the press', () => {
     expect(r.taps).toEqual([[0.86, 0.33]])
   })
 
+  it('presses the switch of the one SwiftUI Toggle in a cell, which the tree has as two', async () => {
+    const cell = el({ role: 'cell', identifier: 'c', frame: { x: 0, y: 0.29, width: 1, height: 0.08 } })
+    const r = rig((_, at) => [cell, ...toggle(at !== undefined)])
+    expect((await run(r, 'turnOn: { id: c }')).status).toBe('passed')
+    expect(r.taps).toEqual([[0.86, 0.33]])
+  })
+
+  it('does not search again for one it has just found: on a slow device what is left of the wait cuts that off', async () => {
+    let reads = 0
+    const r = rig((_, at) => { if (at === undefined) reads++; return wifi(at !== undefined) })
+    expect((await run(r, 'turnOn: { id: wifi }')).status).toBe('passed')
+    expect(reads).toBe(1)
+  })
+
   it('presses an unnamed switch picked by index, while turning it on brings more below it', async () => {
     const at = (y: number, checked: boolean) => el({ checked, frame: { x: 0.8, y, width: 0.12, height: 0.04 } })
     const r = rig((_, t) => (t === undefined ? [at(0.2, true), at(0.3, false)] : [at(0.2, true), at(0.3, true), at(0.4, false)]))
@@ -154,6 +168,16 @@ describe('turnOn / turnOff — refused without a press', () => {
     expect(r.taps).toEqual([])
     // One wait for all of it, not one each.
     expect(r.at()).toBeLessThan(2600)
+  })
+
+  it('decides on the screen read last: one that came on while the device could not be asked is not pressed off', async () => {
+    let asked = 0
+    const r = rig((now, at) => wifi(at === undefined && now > 60), (e) => {
+      if (asked++ === 0) throw new TransientQueryError('502')
+      return { state: 'reachable', point: [0.86, 0.33], atCentre: true, frame: e.frame } as ReachResult
+    })
+    expect((await run(r, 'turnOn: { id: wifi }')).status).toBe('passed')
+    expect(r.taps).toEqual([])
   })
 
   it('waits for a disabled one to be enabled', async () => {
@@ -231,6 +255,8 @@ describe('turnOn / turnOff — a pass that is not one', () => {
     ['the first switch of the page the press opened', 'turnOff: { role: switch, index: 0 }', [el({ checked: true })], [el({ checked: false, frame: { x: 0.8, y: 0.6, width: 0.12, height: 0.04 } })]],
     ['its only switch, with no index', 'turnOff: { role: switch }', [el({ checked: true })], [el({ checked: false, frame: { x: 0.8, y: 0.6, width: 0.12, height: 0.04 } })]],
     ['the unnamed switch of a row whose label only contains it', 'turnOff: Wi-Fi', toggle(true), [el({ label: 'Wi-Fi calling', frame: ROW, checked: false }), el({ checked: false })]],
+    ['the one switch left with an id that rows shared', 'turnOff: { id: sw, index: 0 }', [0.2, 0.3].map((y) => el({ identifier: 'sw', checked: true, frame: { x: 0.8, y, width: 0.12, height: 0.04 } })), [el({ identifier: 'sw', checked: false, frame: { x: 0.8, y: 0.6, width: 0.12, height: 0.04 } })]],
+    ['another with the shared id whose label only contains it', 'turnOff: Wi-Fi', [el({ identifier: 'sw', label: 'Wi-Fi', checked: true }), el({ identifier: 'sw', label: 'Sound', checked: true, frame: ROW })], [el({ identifier: 'sw', label: 'Wi-Fi calling', checked: false })]],
     ['another whose label only contains it', 'turnOff: Wi-Fi', [el({ label: 'Wi-Fi', checked: true })], [el({ label: 'Wi-Fi calling', checked: false })]],
   ])('does not read %s as the one it pressed', async (_, step, before, after) => {
     const r = rig((_, at) => (at === undefined ? before : after))
@@ -249,6 +275,30 @@ describe('turnOn / turnOff — a pass that is not one', () => {
     const result = await run(r, 'turnOff: { id: wifi }')
     expect(result.failureMessage).toMatch(/was pressed, but no longer says whether it is on or off: an older agent does not report off/)
     expect(r.taps).toHaveLength(1)
+  })
+
+  // A progress bar, a carousel: each read finds something moved, so waiting for the screen to go quiet never ends.
+  const bar = (now: number) => el({ role: 'image', label: 'bar', frame: { x: 0, y: 0, width: 0.1 + (now % 977) / 1200, height: 0.02 } })
+  it('believes one that holds still on a screen that never does, and ends', async () => {
+    const r = rig((now) => [...wifi(true), bar(now)])
+    const result = await run(r, 'turnOn: { id: wifi }', { lastAction: { at: -300, screen: [] } })
+    expect(result.steps[0]!.name).toMatch(/already on$/)
+    expect(r.taps).toEqual([])
+    expect(r.at()).toBeLessThan(2 * TRANSITION_MS + 200)
+  })
+
+  it('counts that from when this one showed, not one read before it elsewhere', async () => {
+    // A page arrives at 500 ms drawing its default, off; the stored value, on, is in 900 ms later.
+    const r = rig((now) => [el({ checked: now < 500 ? false : now > 1400 && r.taps.length === 0, frame: { x: 0.8, y: now < 500 ? 0.1 : 0.31, width: 0.12, height: 0.04 } }), bar(now)])
+    expect((await run(r, 'turnOff: { role: switch }', { lastAction: { at: 0, screen: [] } })).status).toBe('passed')
+    expect(r.taps).toHaveLength(1)
+  })
+
+  it('gives up on one that itself never holds still, near its timeout', async () => {
+    const r = rig((now) => wifi(true, { frame: { x: 0.1 + (now % 977) / 1200, y: 0.3, width: 0.1, height: 0.04 } }))
+    const result = await run(r, 'turnOn: { id: wifi }', { lastAction: { at: 0, screen: [] } })
+    expect(result.failureMessage).toContain('is on, but kept changing or moving')
+    expect(r.at()).toBeLessThan(2000 + 3 * TRANSITION_MS + 200)
   })
 
   it('is the environment\'s failure when no screen could be read after the press', async () => {
