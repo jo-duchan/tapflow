@@ -47,15 +47,16 @@ export function keyModifierBits(modifiers: readonly KeyModifier[] = []): number 
 export type Step =
   | { type: 'clearState'; appId?: string }
   | { type: 'launchApp'; options?: LaunchOptions }
-  /** `expect`, on the four touch steps: what the touch brings on screen and takes off it, which a run looks for after
-   *  it (#1125). Flow Capture writes it from what Verify saw; a flow without it is checked for nothing more. */
+  /** `expect`, on the steps in `EXPECTING_STEPS`: what the touch brings on screen and takes off it, which a run looks
+   *  for after it (#1125). Flow Capture writes it from what Verify saw; a flow without it is checked for nothing more. */
   /** `inElement` (`at:` in YAML): where inside the element to touch, when its centre is not what takes the touch — an
    *  unnamed switch inside a SwiftUI Toggle's row (A-3 of #1095's replay plan). */
   | { type: 'tapOn'; selector: Selector; inElement?: InElement; expect?: StepExpect }
   /** Leaves a switch or checkbox on, or off: pressed once when it is not so yet, not at all when it is, and read again
    *  until it is. A target, as `setOrientation`, so a flow run twice does the same; a `tapOn` flips whatever was there.
-   *  Not `check`: that reads as an assertion in a test, and `checked` is already the state's name. */
-  | { type: 'turnOn' | 'turnOff'; selector: Selector }
+   *  Not `check`: that reads as an assertion in a test, and `checked` is already the state's name. Its `expect` is
+   *  what else the press brings, and is not judged when there was no press. */
+  | { type: 'turnOn' | 'turnOff'; selector: Selector; expect?: StepExpect }
   /** `tapOn: [x, y]` — a point, for a screen whose tree names nothing there. The last resort: it waits for nothing and
    *  lands wherever the layout puts that point. Its own type so every reader of `selector` stays one. */
   | { type: 'tapPoint'; at: [number, number]; expect?: StepExpect }
@@ -224,7 +225,7 @@ function parseGestureMs(v: unknown, ctx: string, fallback: number): number {
 }
 
 /** The steps a touch's expected effect may ride on. */
-export const EXPECTING_STEPS = new Set<Step['type']>(['tapOn', 'tapPoint', 'longPressOn', 'longPressPoint'])
+export const EXPECTING_STEPS = new Set<Step['type']>(['tapOn', 'turnOn', 'turnOff', 'tapPoint', 'longPressOn', 'longPressPoint'])
 
 const ANCHOR_KEYS = new Set(['id', 'text', 'role', 'checked', 'selected', 'ignoreNumbers'])
 
@@ -301,7 +302,7 @@ function parseStep(raw: unknown, ctx: string): Step {
     const { expect, ...action } = raw
     const step = parseAction(action, ctx)
     if (!EXPECTING_STEPS.has(step.type)) {
-      throw new ValidationError(`${ctx}: "expect" goes only on a touch step (tapOn, longPressOn), not on ${Object.keys(action)[0] ?? 'nothing'}`)
+      throw new ValidationError(`${ctx}: "expect" goes only on a touch step (tapOn, turnOn, turnOff, longPressOn), not on ${Object.keys(action)[0] ?? 'nothing'}`)
     }
     return { ...step, expect: parseExpect(expect, ctx) } as Step
   }

@@ -1,5 +1,6 @@
 # turnOn and turnOff name the state to leave, so the second turnOn has to press nothing. The app sets its status each
 # time the switch changes, and Submit sets another one in between, so the status says whether the switch was pressed.
+# `expect` is judged on a press alone: the second turnOn has one that is not on screen, and passes.
 # `checked` reads the switch's state and presses nothing, so the status stays Submit's after it too.
 # The same YAML on every sample app, by id: on Android only the text beside the switch has the name. Run with --build.
 name: Switches
@@ -8,13 +9,14 @@ steps:
   - tapOn: "Form"
   - assertVisible: { id: form.notify, checked: false }
   - turnOn: { id: form.notify }
-  - assertVisible: { label: "tapped:form.notify", exact: true }
+    expect: { appear: [{ text: "tapped:form.notify" }, { id: form.notify, checked: true }] }
   - tapOn: { id: form.submit }
   - assertVisible: { label: "tapped:form.submit", exact: true }
   - turnOn: { id: form.notify }
+    expect: { appear: [{ text: "tapped:form.notify" }] }
   - assertVisible: { label: "tapped:form.submit", exact: true }
   - assertVisible: { id: form.notify, checked: true }
   - assertVisible: { label: "tapped:form.submit", exact: true }
   - turnOff: { id: form.notify }
-  - assertVisible: { label: "tapped:form.notify", exact: true }
+    expect: { appear: [{ text: "tapped:form.notify" }], gone: [{ text: "tapped:form.submit" }] }
   - assertVisible: { id: form.notify, checked: false }
