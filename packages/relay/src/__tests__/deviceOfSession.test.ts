@@ -98,6 +98,10 @@ describe('the client id in the upgrade URL', () => {
     const server = new RelayServer({ port: 0, listenHost: '127.0.0.1' })
     await server.start()
     const port = (server.address() as { port: number }).port
+    // The old parse threw after the 101 had gone out, so the client still opened: what tells the two apart is the throw.
+    const uncaught: unknown[] = []
+    const onUncaught = (e: unknown) => { uncaught.push(e) }
+    process.on('uncaughtException', onUncaught)
     try {
       for (const target of ['//', '///', '//?client=x', '//:']) {
         const ws = new WebSocket(`ws://127.0.0.1:${port}${target}`)
@@ -110,7 +114,9 @@ describe('the client id in the upgrade URL', () => {
       agent.send(JSON.stringify({ type: 'agent:register', platform: 'ios', agentName: 'upgradePath-1', devices: [] }))
       await waitForType(agent, 'agent:registered')
       agent.close()
+      expect(uncaught).toEqual([])
     } finally {
+      process.off('uncaughtException', onUncaught)
       await server.stop()
       closeDb()
       fs.rmSync(tmpDir, { recursive: true })
