@@ -116,7 +116,8 @@ final class Hit {
     if (!secret && n.getText() != null && n.getText().length() > 0) o.put("t", n.getText().toString());
     if (!secret && n.getContentDescription() != null && n.getContentDescription().length() > 0) o.put("d", n.getContentDescription().toString());
     int k = (n.isClickable() ? 1 : 0) | (n.isLongClickable() ? 2 : 0) | (n.isEditable() ? 4 : 0)
-        | (n.isPassword() ? 8 : 0) | (n.isScrollable() ? 16 : 0) | (n.isCheckable() ? 32 : 0);
+        | (n.isPassword() ? 8 : 0) | (n.isScrollable() ? 16 : 0) | (n.isCheckable() ? 32 : 0)
+        | (n.isChecked() ? 64 : 0) | (n.isEnabled() ? 0 : 128);
     if (k != 0) o.put("k", k);
     Rect b = new Rect();
     n.getBoundsInScreen(b);

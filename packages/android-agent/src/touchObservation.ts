@@ -25,7 +25,7 @@ export interface HitNode {
   t?: string
   /** Content description. */
   d?: string
-  /** Flags: 1 clickable, 2 long-clickable, 4 editable, 8 password, 16 scrollable, 32 checkable. */
+  /** Flags: 1 clickable, 2 long-clickable, 4 editable, 8 password, 16 scrollable, 32 checkable, 64 checked, 128 disabled. */
   k?: number
   /** Bounds in screen pixels: left, top, right, bottom. */
   b: [number, number, number, number]
@@ -48,7 +48,7 @@ export interface HitAnswer {
   branch?: HitNode[]
 }
 
-const K_CLICKABLE = 1, K_LONG_CLICKABLE = 2, K_EDITABLE = 4, K_PASSWORD = 8, K_SCROLLABLE = 16
+const K_CLICKABLE = 1, K_LONG_CLICKABLE = 2, K_EDITABLE = 4, K_PASSWORD = 8, K_SCROLLABLE = 16, K_CHECKABLE = 32, K_CHECKED = 64, K_DISABLED = 128
 
 export function parseHit(out: string | null | undefined): HitAnswer | null {
   if (!out) return null
@@ -85,7 +85,7 @@ export type Seen =
   | { kind: 'elsewhere' }
   | {
     kind: 'app'
-    observation: Pick<TouchObservation, 'surface' | 'element' | 'button'>
+    observation: Pick<TouchObservation, 'surface' | 'element' | 'button' | 'checked'>
     /** Some node on the branch takes touches (clickable, long-clickable, editable): a tap there drew nothing and still
      *  may have acted, so it is never `acted: false`. */
     takes: boolean
@@ -144,14 +144,32 @@ export function seenAt(hit: HitAnswer, appPackage: string): Seen | null {
   if (surface) return { kind: 'app', observation: { surface }, takes, scrollable, opaque: true }
   const opaque = classes.some(isOwnSurface)
 
-  const observation: Pick<TouchObservation, 'element' | 'button'> = {}
+  const observation: Pick<TouchObservation, 'element' | 'button' | 'checked'> = {}
   for (const n of branch) {
     const named = observedOf(n, hit)
     if (!named) continue
     observation.element ??= named
     if (named.traits & 1) { observation.button = named; break }
   }
+  const checked = checkedAt(branch)
+  if (checked !== undefined) observation.checked = checked
   return { kind: 'app', observation, takes, scrollable, opaque }
+}
+
+/**
+ * Whether the control the finger is on was on: the deepest node on the branch that can be checked, unless one inside it
+ * takes the touch itself (a button in a checkable row). A View's switch in a clickable row is checkable and not
+ * clickable, so it is found before the row. `checked` alone says nothing: it is false on every node, a label's too.
+ *
+ * Unknown where a touch does not flip what it read: a disabled control, and one of a choice (a radio button, a list
+ * dialog's row), which a second press leaves on. Compose's `selectable` is one too and has no class to tell it by.
+ */
+function checkedAt(branch: readonly HitNode[]): boolean | undefined {
+  for (const { c = '', k = 0 } of branch) {
+    if (k & K_CHECKABLE) return (k & K_DISABLED) || /RadioButton|CheckedTextView/.test(c) ? undefined : (k & K_CHECKED) !== 0
+    if (k & (K_CLICKABLE | K_LONG_CLICKABLE | K_EDITABLE)) return undefined
+  }
+  return undefined
 }
 
 /** A node as an `ObservedElement`, or `null` for one the tree would not let a selector find by name. */

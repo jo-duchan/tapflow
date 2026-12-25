@@ -707,6 +707,7 @@ function touchOf(body: Record<string, unknown> | undefined): AppTouch | undefine
     const button = elementOf(body['button'])
     if (element) observation.element = element
     if (button) observation.button = button
+    if (typeof body['on'] === 'boolean') observation.checked = body['on']
   }
   return { seq: body['seq'], at: body['at'], ...(num(body['down']) && body['down'] > 0 ? { down: body['down'] } : {}), bundle: body['bundle'], observation }
 }
