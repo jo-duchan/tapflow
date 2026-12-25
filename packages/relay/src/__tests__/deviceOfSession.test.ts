@@ -6,7 +6,7 @@ import { WebSocket } from 'ws'
 import { RelayServer, DEVICE_NOT_SESSIONS, clientClaimOf } from '../RelayServer'
 import { initDb, closeDb } from '../db'
 import { waitForOpen, waitForType, waitForTypeOrNull } from '@tapflowio/test-utils'
-import type { AgentRegistered, DeviceBootError, DeviceShutdownError } from '@tapflowio/protocol'
+import type { AgentRegistered, DeviceBoot, DeviceBootError, DeviceShutdown, DeviceShutdownError } from '@tapflowio/protocol'
 
 // A `device:boot` or `device:shutdown` is judged by its `sessionId`, and the agent acts on its `payload.deviceId`.
 // The relay holds the two together: a holder of one session must not reach another device on the same agent.
@@ -72,10 +72,10 @@ describe('boot and shutdown act only on the device of their session', () => {
 
   it("still forwards a boot and a shutdown that name the session's own device", async () => {
     const { agent, holder, sessionA } = await setup()
-    const boot = waitForType<{ payload: { deviceId: string } }>(agent, 'device:boot')
+    const boot = waitForType<DeviceBoot>(agent, 'device:boot')
     holder.send(JSON.stringify({ type: 'device:boot', sessionId: sessionA, requestId: 'rq-3', payload: { deviceId: 'devA' } }))
     expect((await boot).payload.deviceId).toBe('devA')
-    const shutdown = waitForType<{ payload: { deviceId: string } }>(agent, 'device:shutdown')
+    const shutdown = waitForType<DeviceShutdown>(agent, 'device:shutdown')
     holder.send(JSON.stringify({ type: 'device:shutdown', sessionId: sessionA, requestId: 'rq-4', payload: { deviceId: 'devA' } }))
     expect((await shutdown).payload.deviceId).toBe('devA')
     agent.close(); holder.close()
