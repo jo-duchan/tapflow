@@ -1179,6 +1179,155 @@ describe('AdbWrapper', () => {
       const wrapper = new AdbWrapper(runner)
       await expect(wrapper.clearAppData('emulator-5554', 'unknown.pkg')).rejects.toThrow(PlatformError)
     })
+
+    // Android 14 kills the app's next launch when its data is cleared while its screens are still up (AdbWrapper's
+    // `closeBeforeClear`). Each reply is the lines the device printed, Pixel_9_tapflow, Android 14.
+    describe('closing the app first', () => {
+      const APP = 'com.example.app'
+      const HOME = `  * Task{e1 #1 type=home A=10170:com.google.launcher U=0 visible=true sz=1}
+    * Hist  #0: ActivityRecord{e2 u0 com.google.launcher/.Launcher t1}
+  Window #0 Window{e3 u0 com.google.launcher/com.google.launcher.Launcher}:
+`
+      const task = (pkg: string) => `  * Task{a1 #504 type=standard A=10194:${pkg} U=0 visible=false sz=1}\n`
+      const activity = (pkg: string) => `    * Hist  #0: ActivityRecord{a2 u0 ${pkg}/.MainActivity t504 f} isExiting}\n`
+      const window = (pkg: string) => `  Window #8 Window{a3 u0 ${pkg}/${pkg}.MainActivity EXITING}:\n`
+      const OPEN = HOME + task(APP) + activity(APP) + window(APP)
+
+      /** Answers the reads in turn, the last one from then on, on a clock only the waits move. */
+      function device(...reads: (string | Error)[]) {
+        const ran: string[] = []
+        const bounds: number[] = []
+        let list = ''
+        let clock = 0
+        const runner = mockRunner()
+        vi.mocked(runner.exec).mockImplementation(async (...args: string[]) => {
+          const cmd = args.slice(3).join(' ')
+          const what = cmd.includes('dumpsys') ? 'read' : cmd
+          ran.push(what)
+          if (what === 'read') list = cmd
+          if (what !== 'read') return cmd.startsWith('pm clear') ? 'Success\n' : ''
+          const reply = reads.length > 1 ? reads.shift()! : reads[0]!
+          if (reply instanceof Error) throw reply
+          return reply
+        })
+        // From here on each call takes `took` ms, cut off by its bound as `execFile`'s timeout does.
+        const slow = (took: number) => {
+          runner.execBounded = async (ms, ...args) => {
+            bounds.push(ms)
+            clock += Math.min(took, ms)
+            if (took > ms) throw new Error('Command failed: adb')
+            return runner.exec(...args)
+          }
+        }
+        const wrapper = new AdbWrapper(runner, () => clock, async (ms) => { clock += ms })
+        return { ran, bounds, slow, list: () => list, clear: () => wrapper.clearAppData('emulator-5554', APP), waited: () => clock }
+      }
+      const STOP = `am force-stop ${APP}`
+      const CLEAR = `pm clear ${APP}`
+
+      it('clears only once its activities and then its windows are gone', async () => {
+        const d = device(OPEN, OPEN, HOME + task(APP) + window(APP), HOME)
+        await d.clear()
+        expect(d.ran).toEqual(['read', STOP, 'read', 'read', 'read', CLEAR, 'read'])
+      })
+
+      it('waits for an activity that has no window left', async () => {
+        const d = device(OPEN, HOME + task(APP) + activity(APP), HOME)
+        await d.clear()
+        expect(d.ran).toEqual(['read', STOP, 'read', 'read', CLEAR, 'read'])
+      })
+
+      it('reads once and stops nothing when the app is not open', async () => {
+        const d = device(HOME)
+        await d.clear()
+        expect(d.ran).toEqual(['read', CLEAR])
+        expect(d.waited()).toBe(0)
+      })
+
+      // A permission dialog is another app's activity in the app's own task: a force-stop leaves the task, and the clear
+      // removes it after it has returned.
+      it('returns only once a task another app\'s screen kept is gone', async () => {
+        const kept = HOME + task(APP) + activity('com.google.android.permissioncontroller')
+        const d = device(kept + activity(APP), kept, kept, HOME)
+        await d.clear()
+        expect(d.ran).toEqual(['read', STOP, 'read', CLEAR, 'read', 'read'])
+      })
+
+      it('does not take another package, or the last focused task, for the app', async () => {
+        const others = [`${APP}2`, `${APP}.debug`, `x.${APP}`, 'com.exampleXapp'].map((p) => task(p) + activity(p) + window(p)).join('')
+        const d = device(`${HOME}${others}      mLastFocusedRootTask=Task{a1 #504 type=standard A=10194:${APP}}\n`)
+        await d.clear()
+        expect(d.ran).toEqual(['read', CLEAR])
+      })
+
+      const warned = async (run: () => Promise<void>) => {
+        const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+        try {
+          await run()
+          return warn.mock.calls.flat().join(' ')
+        } finally {
+          warn.mockRestore()
+        }
+      }
+
+      it('clears an app that never closes, after waiting for each no longer than its limit', async () => {
+        const d = device(OPEN)
+        expect(await warned(d.clear)).toContain('its next launch may be killed: it is still open')
+        expect(d.ran).toContain(CLEAR)
+        expect(d.waited()).toBeGreaterThanOrEqual(5_000)
+        expect(d.waited()).toBeLessThan(5_200)
+      })
+
+      // A run reset gives the whole clear 10 s, and the slowest device is where the reads take longest.
+      it('keeps to the same limits when every call is slow, and still says the app was open', async () => {
+        const d = device(OPEN)
+        d.slow(700)
+        const said = await warned(d.clear)
+        expect(d.ran).toContain(CLEAR)
+        expect(d.waited()).toBeLessThan(5_200)
+        expect(Math.max(...d.bounds)).toBeLessThanOrEqual(3_000)
+        expect(said).toContain('it is still open')
+        expect(said).not.toContain('Command failed')
+      })
+
+      it('reads again after a read that failed, rather than clearing while the app still closes', async () => {
+        const d = device(OPEN, new Error('device offline'), OPEN, HOME)
+        await d.clear()
+        expect(d.ran).toEqual(['read', STOP, 'read', 'read', 'read', CLEAR, 'read'])
+      })
+
+      it.each([
+        ['a task alone', task(APP)],
+        ['an activity in another task', activity(APP)],
+        ['a window alone', window(APP)],
+        ['the task of a singleInstance activity', task(`${APP}:12345`)],
+        ['a task with no affinity', `  * Task{a1 #504 type=standard I=${APP}/.MainActivity U=0 sz=1}\n`],
+      ])('takes %s for an open app', async (_, line) => {
+        const d = device(HOME + line, HOME)
+        await d.clear()
+        expect(d.ran).toEqual(['read', STOP, 'read', CLEAR, 'read'])
+      })
+
+      // The replies above are already filtered; this is the device's own filter over what dumpsys prints around the lines.
+      it('asks the device for every task, activity and window line, and nothing else', async () => {
+        const d = device(HOME)
+        await d.clear()
+        const activities = `ACTIVITY MANAGER ACTIVITIES\n${task(APP)}${activity(APP)}      packageName=${APP}\n      mLastFocusedRootTask=Task{a1 #504 A=10194:${APP}}\n`
+        const windows = `WINDOW MANAGER WINDOWS\n${window(APP)}    mOwnerUid=10194 package=${APP}\n`
+        const sh = (act: string, win: string) => execFileSync('sh', ['-c', `dumpsys() { if [ "$1" = activity ]; then printf %s "$ACT"; else printf %s "$WIN"; fi; }; ${d.list()}`],
+          { encoding: 'utf8', env: { ...process.env, ACT: act, WIN: win } })
+        expect(sh(activities, windows)).toBe(task(APP) + activity(APP) + window(APP))
+        // grep exits 1 when it finds nothing, and adb would pass that on as a failure.
+        expect(sh('', '')).toBe('')
+      })
+
+      it.each([['fails', new Error('device offline')], ['lists no screen at all', 'Can\'t find service: activity\n'], ['lists only the windows', window('com.google.launcher')], ['lists only the tasks', task('com.google.launcher')]])(
+        'still clears when the read %s, and says the launch may be killed', async (_, reply) => {
+          const d = device(reply)
+          expect(await warned(d.clear)).toContain('its next launch may be killed')
+          expect(d.ran).toEqual(['read', CLEAR])
+        })
+    })
   })
 
   // A package name is placed after `adb shell`, where the device shell parses the joined line again, and it arrives

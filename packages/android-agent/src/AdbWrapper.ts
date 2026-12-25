@@ -78,6 +78,20 @@ export class DumpNoXmlError extends PlatformError {
   }
 }
 
+// How long a clear waits for the app's screens to close before it, and for its task to go after it. Both usually end within
+// a read or two (0.4 s in all, Android 14); the limits are for an app that never lets go, which is cleared anyway.
+const CLOSE_BEFORE_CLEAR_MS = 3_000
+const TASK_GONE_AFTER_CLEAR_MS = 2_000
+const APP_SCREENS_POLL_MS = 50
+/**
+ * Every task, activity and window on the device, a line each. Only these lines: an app's name stays in others, such as
+ * `mLastFocusedRootTask`, after it closed. `true` because grep exits 1 when it finds nothing, which adb passes on.
+ */
+const LIST_SCREENS = "dumpsys activity activities | grep -E '^ +[*] (Task[{]|Hist )'; dumpsys window windows | grep -E '^ +Window #'; true"
+
+/** What an app has on screen or still closing. */
+interface AppScreens { task: boolean; screens: boolean }
+
 export class AdbWrapper {
   // avdId ("avd:<name>") → ADB serial ("emulator-5554")
   private readonly serialMap = new Map<string, string>()
@@ -103,6 +117,7 @@ export class AdbWrapper {
     private readonly runner: AdbRunner = defaultRunner,
     /** The clock the dump's budget is counted on: tests give a fixed one (#1220's flake, AGENTS.md "Test Hygiene"). */
     private readonly now: () => number = Date.now,
+    private readonly sleep: (ms: number) => Promise<void> = (ms) => new Promise((r) => setTimeout(r, ms)),
   ) {
     this.focusedServers = runner.spawnPiped
       // Quoted: adb joins the arguments and the device shell splits them, so an unquoted `FocusedServer <nonce>` was two
@@ -333,10 +348,78 @@ export class AdbWrapper {
   // output must be checked — a silent no-op would break flow-runner clearState.
   async clearAppData(serial: string, packageName: string): Promise<void> {
     requirePackageName(packageName)
+    const wasOpen = await this.closeBeforeClear(serial, packageName)
     const out = await this.runner.exec('-s', serial, 'shell', 'pm', 'clear', packageName)
     if (!out.includes('Success')) {
       throw new PlatformError(`pm clear failed for ${packageName}: ${out.trim() || 'unknown error'}`)
     }
+    // Another app's screen can sit in this app's task, a permission dialog for one. A force-stop leaves that task, and
+    // the clear removes it, killing the app's processes, only after it has returned. maestro-runner measured launches
+    // killed that way (d80da60); 24 launches here, straight after a clear under such a dialog, were not.
+    if (wasOpen) await this.waitForScreens(serial, packageName, this.now() + TASK_GONE_AFTER_CLEAR_MS, (s) => !s.task)
+  }
+
+  /**
+   * Close an open app before its data is cleared, or Android 14 can kill its next launch: `pm clear` removes the app's
+   * task, and while a screen of it has not stopped yet, `ActivityTaskSupervisor` puts off killing the package's processes
+   * by a second ("Destroy timeout of remove-task"). A launch just before that second ends is killed with them and never
+   * started again, and the app stays on its splash screen (measured: 9 of 9 launches 0.95-1.0 s after the clear). Nothing
+   * in dumpsys shows the kill is pending, so it cannot be waited out after the clear. With the app's screens gone first
+   * they no longer set it, and a force-stop alone is not enough: they are still closing when it returns. Another app's
+   * screen in the task still can, which is what the wait after the clear is for. Android 15 cancels the kill once the
+   * process has died (its source).
+   *
+   * Never fails the clear. False when the app had nothing open, or that could not be read.
+   */
+  private async closeBeforeClear(serial: string, packageName: string): Promise<boolean> {
+    // One limit for all of it: a run reset gives a whole clear 10 s.
+    const deadline = this.now() + CLOSE_BEFORE_CLEAR_MS
+    try {
+      const open = await this.appScreens(serial, packageName, CLOSE_BEFORE_CLEAR_MS)
+      if (!open.task && !open.screens) return false
+      await this.execWithin(Math.max(1, deadline - this.now()), '-s', serial, 'shell', 'am', 'force-stop', packageName)
+    } catch (e) {
+      logger.warn(`${serial}: could not close ${packageName} before clearing its data, so its next launch may be killed: ${(e as Error).message.slice(0, 200)}`)
+      return false
+    }
+    await this.waitForScreens(serial, packageName, deadline, (s) => !s.screens)
+    return true
+  }
+
+  /** Read until `done`, or give up at `deadline` with a warning: the clear and the launch go ahead either way. A read that
+   *  fails is tried again, since going ahead on one is the race this waits out. */
+  private async waitForScreens(serial: string, packageName: string, deadline: number, done: (s: AppScreens) => boolean): Promise<void> {
+    let seen = false
+    let failed = 'no time left to look'
+    for (let left = deadline - this.now(); left > 0; left = deadline - this.now()) {
+      try {
+        if (done(await this.appScreens(serial, packageName, left))) return
+        seen = true
+      } catch (e) {
+        failed = (e as Error).message.slice(0, 200)
+      }
+      await this.sleep(APP_SCREENS_POLL_MS)
+    }
+    // A read cut off by the deadline is not why, once one before it saw the app.
+    logger.warn(`${serial}: could not see ${packageName} close around clearing its data, so its next launch may be killed: ${seen ? 'it is still open' : failed}`)
+  }
+
+  private async appScreens(serial: string, packageName: string, timeoutMs: number): Promise<AppScreens> {
+    const lines = (await this.execWithin(timeoutMs, '-s', serial, 'shell', LIST_SCREENS)).split('\n')
+    // The home screen, the status bar: a device always has a task and a window, so without either this cannot read the list.
+    if (!lines.some((l) => /^ +\* Task\{/.test(l)) || !lines.some((l) => /^ +Window #/.test(l))) {
+      throw new PlatformError('the device did not list its screens')
+    }
+    const pkg = packageName.replaceAll('.', '\\.')
+    // `A=` is the task's affinity: the package, `:<hash>` after it for a singleInstance activity. An empty affinity prints
+    // `I=` and the activity instead. One with a name of its own is missed, and the clear then returns without waiting for it.
+    const task = new RegExp(`^ +\\* Task\\{.* (A=\\d+:${pkg}[ :}]|I=${pkg}/)`)
+    const screen = new RegExp(`^ +(\\* Hist .*ActivityRecord|Window #\\d+ Window)\\{\\S+ u\\d+ ${pkg}/`)
+    return { task: lines.some((l) => task.test(l)), screens: lines.some((l) => screen.test(l)) }
+  }
+
+  private execWithin(timeoutMs: number, ...args: string[]): Promise<string> {
+    return this.runner.execBounded?.(timeoutMs, ...args) ?? this.runner.exec(...args)
   }
 
   /** `clearAppData` for an app that may not be installed: nothing installed is nothing to clear. `pm path` prints
