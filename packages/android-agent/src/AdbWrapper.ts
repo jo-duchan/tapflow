@@ -369,6 +369,9 @@ export class AdbWrapper {
    * screen in the task still can, which is what the wait after the clear is for. Android 15 cancels the kill once the
    * process has died (its source).
    *
+   * All of it for user 0, whose data and task `pm clear` removes. The app open in a work profile is not waited for; the
+   * clear itself still stops it there (Android 14), and leaves its data.
+   *
    * Never fails the clear. False when the app had nothing open, or that could not be read.
    */
   private async closeBeforeClear(serial: string, packageName: string): Promise<boolean> {
@@ -377,7 +380,7 @@ export class AdbWrapper {
     try {
       const open = await this.appScreens(serial, packageName, CLOSE_BEFORE_CLEAR_MS)
       if (!open.task && !open.screens) return false
-      await this.execWithin(Math.max(1, deadline - this.now()), '-s', serial, 'shell', 'am', 'force-stop', packageName)
+      await this.execWithin(Math.max(1, deadline - this.now()), '-s', serial, 'shell', 'am', 'force-stop', '--user', '0', packageName)
     } catch (e) {
       logger.warn(`${serial}: could not close ${packageName} before clearing its data, so its next launch may be killed: ${(e as Error).message.slice(0, 200)}`)
       return false
@@ -404,6 +407,7 @@ export class AdbWrapper {
     logger.warn(`${serial}: could not see ${packageName} close around clearing its data, so its next launch may be killed: ${seen ? 'it is still open' : failed}`)
   }
 
+  /** What the app has open as user 0. */
   private async appScreens(serial: string, packageName: string, timeoutMs: number): Promise<AppScreens> {
     const lines = (await this.execWithin(timeoutMs, '-s', serial, 'shell', LIST_SCREENS)).split('\n')
     // The home screen, the status bar: a device always has a task and a window, so without either this cannot read the list.
@@ -413,8 +417,8 @@ export class AdbWrapper {
     const pkg = packageName.replaceAll('.', '\\.')
     // `A=` is the task's affinity: the package, `:<hash>` after it for a singleInstance activity. An empty affinity prints
     // `I=` and the activity instead. One with a name of its own is missed, and the clear then returns without waiting for it.
-    const task = new RegExp(`^ +\\* Task\\{.* (A=\\d+:${pkg}[ :}]|I=${pkg}/)`)
-    const screen = new RegExp(`^ +(\\* Hist .*ActivityRecord|Window #\\d+ Window)\\{\\S+ u\\d+ ${pkg}/`)
+    const task = new RegExp(`^ +\\* Task\\{(?!.* U=[1-9]).* (A=\\d+:${pkg}[ :}]|I=${pkg}/)`)
+    const screen = new RegExp(`^ +(\\* Hist .*ActivityRecord|Window #\\d+ Window)\\{\\S+ u0 ${pkg}/`)
     return { task: lines.some((l) => task.test(l)), screens: lines.some((l) => screen.test(l)) }
   }
 

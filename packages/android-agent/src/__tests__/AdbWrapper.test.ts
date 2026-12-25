@@ -1222,7 +1222,7 @@ describe('AdbWrapper', () => {
         const wrapper = new AdbWrapper(runner, () => clock, async (ms) => { clock += ms })
         return { ran, bounds, slow, list: () => list, clear: () => wrapper.clearAppData('emulator-5554', APP), waited: () => clock }
       }
-      const STOP = `am force-stop ${APP}`
+      const STOP = `am force-stop --user 0 ${APP}`
       const CLEAR = `pm clear ${APP}`
 
       it('clears only once its activities and then its windows are gone', async () => {
@@ -1258,6 +1258,19 @@ describe('AdbWrapper', () => {
         const d = device(`${HOME}${others}      mLastFocusedRootTask=Task{a1 #504 type=standard A=10194:${APP}}\n`)
         await d.clear()
         expect(d.ran).toEqual(['read', CLEAR])
+      })
+
+      // `pm clear` removes the data and task of user 0 only, so the app in a work profile needs no stop or wait of ours.
+      it('neither stops nor waits for the app in another profile', async () => {
+        const asUser10 = (line: string) => line.replace('A=10194', 'A=1010194').replace('U=0', 'U=10').replace(' u0 ', ' u10 ')
+        const profile = [task(APP), `  * Task{a1 #504 type=standard I=${APP}/.MainActivity U=0 sz=1}\n`, activity(APP), window(APP)].map(asUser10).join('')
+        const only = device(HOME + profile)
+        await only.clear()
+        expect(only.ran).toEqual(['read', CLEAR])
+        const both = device(OPEN + profile, HOME + profile)
+        await both.clear()
+        expect(both.ran).toEqual(['read', STOP, 'read', CLEAR, 'read'])
+        expect(both.waited()).toBe(0)
       })
 
       const warned = async (run: () => Promise<void>) => {
