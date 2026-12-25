@@ -873,8 +873,10 @@ function pressedAgain(tree: UIElement[], was: Pressed): UIElement | undefined {
  */
 const HELD_MS = 2 * TRANSITION_MS
 
+// `rowLabel` too: Android settings switches share an id and have no label, so only their rows tell two of them apart.
 const sameControl = (a: UIElement, b: UIElement): boolean =>
-  a.role === b.role && (a.identifier ?? '') === (b.identifier ?? '') && a.label === b.label && sameFrame(a.frame, b.frame)
+  a.role === b.role && (a.identifier ?? '') === (b.identifier ?? '') && a.label === b.label
+  && (a.rowLabel ?? '') === (b.rowLabel ?? '') && sameFrame(a.frame, b.frame)
 
 /**
  * Whether a control read in the state asked for may be believed, for a step that has not pressed it: a `turnOn` that
@@ -1017,10 +1019,12 @@ async function waitChecked(driver: FlowDriver, written: Selector, want: boolean,
   let lastError: TransientQueryError | undefined
   let sawTree = false
   let base = `no element matched ${name} ${within}`
+  // Until when a control already seen so is read again, past the deadline if need be, as `turn` reads it: a slow
+  // device's read would otherwise be cut off by the wait for its own answer to hold, and one failed read would end it.
+  // Set when the wait is granted, not at each read: a failed one resets `readMs`, which the floor is worked out from.
+  let reread = 0
   for (let first = true; ; first = false) {
-    // A control already seen so is read once more past the deadline, as `turn` reads it: a slow device's read would
-    // otherwise be cut off by the wait for its own answer to hold.
-    const until = settled.holding ? Math.max(deadline, clock.now() + readFloor(pace)) : deadline
+    const until = settled.holding ? Math.max(deadline, reread) : deadline
     const q = await queryOrRetry(driver, until, clock)
     if ('tree' in q) {
       sawTree = true
@@ -1035,6 +1039,7 @@ async function waitChecked(driver: FlowDriver, written: Selector, want: boolean,
         if (given === undefined) throw new StepFailure(base)
         deadline += given
         await clock.sleep(early)
+        reread = clock.now() + readFloor(pace)
         continue
       }
       settled.lost()
@@ -1044,9 +1049,13 @@ async function waitChecked(driver: FlowDriver, written: Selector, want: boolean,
             : `no element matched ${name} ${within}`
     } else {
       lastError = latestError(lastError, q.transient)
+      if (settled.holding) base = `${name} was ${onOff(want)}, but the screen could not be read again to see whether it stays so`
     }
-    if (clock.now() >= deadline) throw deadlineError(base, lastError, sawTree)
-    await waitForNextPoll(deadline, pace.gap, base, lastError, sawTree, clock)
+    // Seen so and never read again is the environment's failure: nothing the app showed was wrong.
+    const limit = settled.holding ? until : deadline
+    const judged = sawTree && !settled.holding
+    if (clock.now() >= limit) throw deadlineError(base, lastError, judged)
+    await waitForNextPoll(limit, pace.gap, base, lastError, judged, clock)
   }
 }
 

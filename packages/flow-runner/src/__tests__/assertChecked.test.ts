@@ -147,6 +147,28 @@ describe('assertVisible with checked — what it waits out', () => {
     expect(await check(OFF, () => new TransientQueryError('agent away'))).toMatchObject({ status: 'failed', kind: 'environment' })
   })
 
+  it('reads again when the read that would confirm a late state fails, and blames the environment when none comes back', async () => {
+    const late = (down: (now: number) => boolean) => (now: number) => (down(now) ? new TransientQueryError('502') : now > 1900 ? wifi(true) : [])
+    let blips = 0
+    const once = await check(ON, late((now) => now > 2000 && blips++ === 0))
+    expect(blips).toBeGreaterThan(0)
+    expect(once.status).toBe('passed')
+    const gone = await check(ON, late((now) => now > 2000))
+    expect(gone).toMatchObject({ status: 'failed', kind: 'environment' })
+    expect(gone.message).toContain('was on, but the screen could not be read again')
+    expect(gone.at).toBeLessThan(6000)
+  })
+
+  it('does not count the time another row\'s switch held in the same place', async () => {
+    const row = (rowLabel: string, on: boolean) => el({ identifier: 'android:id/switch_widget', rowLabel, checked: on })
+    // Bluetooth's page, then Wi-Fi's: drawn on, and off once its stored value is in.
+    const screen = (now: number) => [
+      now < 1100 ? row('Bluetooth', true) : row('Wi-Fi', now < 1500),
+      el({ role: 'image', label: 'carousel', frame: { x: (now % 900) / 1000, y: 0.6, width: 0.1, height: 0.1 } }),
+    ]
+    expect((await check('assertVisible: { role: switch, index: 0, checked: true }', screen, { lastAction: { at: 0, screen: [] } })).status).toBe('failed')
+  })
+
   it('leaves the last action as it was, as any check does', async () => {
     const flow = parseFlow(`steps:\n  - ${OFF}\n`, 't.yaml')
     let now = 0

@@ -95,7 +95,7 @@ A bare-string selector resolves in the order **exact identifier → exact label 
 
 A placeholder is the hint text an empty input field shows. An input field with neither a label nor an identifier can be found by its placeholder. Because the placeholder is the last stage, an element whose label is the same text matches first. A placeholder never matches in part. On iOS the field can still be found by its placeholder after a value is typed into it. Android's UI tree carries no placeholder, so on Android this stage never matches. A `label:` selector looks at labels only. When no label is exactly the same, `label:` falls back to a label that contains the text; add `exact: true` to match only an element whose whole label is the same. Use it to check a value such as a total or a count: without it, "Total $32.00" also passes on "Total $32.001". `exact` takes a `label` and nothing else.
 
-If the selector of a `tapOn`, a `longPressOn` or a `pinch` matches more than one element, or that of a `turnOn` or `turnOff` more than one switch or checkbox, the step fails immediately and lists the candidates. It never picks the first one implicitly, so an ambiguous selector fails visibly instead of quietly tapping the wrong place. `assertVisible` checks presence only, so it passes when at least one element matches.
+If the selector of a `tapOn`, a `longPressOn` or a `pinch` matches more than one element, or that of a `turnOn` or `turnOff` more than one switch or checkbox, the step fails immediately and lists the candidates. It never picks the first one implicitly, so an ambiguous selector fails visibly instead of quietly tapping the wrong place. Without `checked`, `assertVisible` checks presence only, so it passes when at least one element matches. With [`checked`](#checking-a-switch), it needs exactly one switch or checkbox.
 
 When one of these steps fails because its selector matched nothing or more than one element, the runner prints up to three lines to try instead, taken from the screen at the moment it failed: `try: tapOn: "Sign in"`. The line is written as a `tapOn` for a `longPressOn` or `pinch` too, so use its selector in your own step. Each one is a selector checked to tap exactly that one element on that screen, and it is kept in the [run record](#run-records) too. An input field is suggested by its `id` or its placeholder, never its label, so what was typed into it is not shown. An image is suggested only when its name matches the selector's, ignoring case, spacing and punctuation, because an image's name is usually an asset name rather than text on the screen. A failed `assertVisible` gets no suggestions: the expected text being missing can mean the app changed, and swapping in similar text would hide the regression.
 
@@ -188,11 +188,11 @@ To check a switch or checkbox without pressing it, add `checked` to `assertVisib
 - assertVisible: { text: "Notifications", checked: false }
 ```
 
-- The step finds the switch or checkbox the same way as `turnOn`, and fails if it is not in that state before the selector's `timeout` runs out.
+- The step finds the switch or checkbox the same way as `turnOn`, and fails if it is not in that state before the selector's `timeout` runs out. If the selector matches several, the step keeps reading until the `timeout` for only one to remain.
 - Right after the screen changes, a switch can show its default before the app loads the saved value. So after a change, the step keeps reading the screen for 0.6 seconds before it passes, or for 1.2 seconds on a screen that never stops moving.
 - An element that does not report on or off fails, with `checked: false` too. A partly selected checkbox reads as off on Android and has no known state on iOS.
 - `assertNotVisible` does not take `checked`. To check that a switch is off, use `assertVisible` with `checked: false`.
-- An older `tapflow` refuses a flow that uses `checked` here.
+- An older `tapflow` refuses a flow that uses `checked` here. An iOS or Android agent from before `turnOn` was added does not report off, so with one `checked: false` always fails. Update the agent on the Mac.
 
 The `checked` in an [`expect`](#expected-effects) checks the state a tap left, as part of that tap's step.
 
@@ -495,7 +495,7 @@ tapflow flow import --from maestro .maestro/
 
 Other `${NAME}` values are filled in from the flow's `env` or from `--env`. The one expression read is Maestro's default, `${NAME || 'value'}` in an `env` value.
 
-The conversion aims never to let a step pass where Maestro's command would have failed, so some selectors are made stricter and some are not converted. The known exceptions are the timing below and `scrollUntilVisible` stopping at an element that is partly cut off:
+The conversion aims never to let a step pass where Maestro's command would have failed, so some selectors are made stricter and some are not converted. The known exceptions are the timing below, `scrollUntilVisible` stopping at an element that is partly cut off, and `checked: true` on the title or id of a row, which tapflow checks on the switch in that row and Maestro on the title or row itself:
 
 - Every selector waits 17 s, as long as Maestro looks for an element, unless the command gives its own `timeout`, whatever `flow run --timeout` says. Maestro counts that time from the last command that changed the screen, so assertions in a row share it there, while each converted assertion gets its own.
 - `text` becomes `label` with `exact: true`. Maestro's text also matches hint text and ignores case, so an element found by its hint or in another case fails on replay. The step's report item says so.

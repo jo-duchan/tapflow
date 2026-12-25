@@ -51,7 +51,8 @@ export function suggestSelectors(tree: UIElement[], sel: Selector): SelectorSugg
   return out
 }
 
-/** The row title `turnOn` / `turnOff` can find an unnamed control by. No other step finds one by it. */
+/** The row title `turnOn` / `turnOff` can find an unnamed control by. `assertVisible` with `checked` finds one by it too, and is given no
+ *  suggestions, as no assert is. */
 const titleOf = (e: UIElement, sel: Selector): string | undefined => (sel.controlsOnly && e.label === '' ? e.rowLabel : undefined)
 
 /**

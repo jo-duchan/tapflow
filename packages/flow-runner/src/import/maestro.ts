@@ -18,8 +18,8 @@ import type { GapReason, ImportCallSite, ImportItem, ImportOrigin, ImportReport 
  *
  * A converted step aims never to pass where Maestro's command would have failed. Where the two match or wait
  * differently, the conversion is made stricter, so a difference fails on replay, or the command is a gap. The known
- * exceptions, accepted and documented in flows.md, are each selector's own wait and `scrollUntilVisible` stopping at
- * an element cut off at an edge.
+ * exceptions, accepted and documented in flows.md, are each selector's own wait, `scrollUntilVisible` stopping at
+ * an element cut off at an edge, and `checked` read from the switch a row's title or id leads to (`takeChecked`).
  *
  * Maestro is read, not run: `runFlow` subflows and a `repeat` with a fixed count are inlined, and `${NAME}` is
  * substituted here, once. Typed text is the exception: `inputText: ${NAME}` becomes a secret, so a password never
@@ -1188,7 +1188,8 @@ function convertSelector(arg: unknown, command: string, at: At, negative: boolea
 /**
  * `checked` off a selector that is only looked for, where tapflow's `assertVisible` has it. Not on a tap or a scroll,
  * where it picks one of several matches and tapflow's selectors have none. tapflow's fails on an element that says
- * neither on nor off, so it can only be stricter than Maestro's.
+ * neither on nor off, so it is stricter than Maestro's but for one case: `checked: true` on a row's title or id reads the
+ * switch in that row, where Maestro reads the named element's own state and finds it off. Kept: it is what the flow asks.
  */
 function takeChecked(arg: unknown): { rest: unknown; checked: { checked?: boolean } } {
   if (!isRecord(arg) || !Object.hasOwn(arg, 'checked')) return { rest: arg, checked: {} }
