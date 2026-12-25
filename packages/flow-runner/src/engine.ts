@@ -891,12 +891,16 @@ class SettledState {
   private held: { el: UIElement; control: UIElement; since: number } | undefined
   /** What waiting on it may still add to the step's deadline. */
   private credit = HELD_MS
-  // When a read made while waiting here found the screen moved. `movedAt` is the read before that one, a whole wait ago:
-  // near enough for a touch, but a page that came up at the end of the wait would be believed the moment it showed.
+  // When a read this step made found the screen moved, its first included. `movedAt` is the read before that one, a whole
+  // wait or a whole slow read ago: near enough for a touch, but a page that came up at the end of it would be believed the
+  // moment it showed.
   private movedAt: number | undefined
   private changedAt = 0
 
-  constructor(private readonly pace: Pace) {}
+  /** Made before the step's first read, so that what that read finds moved counts. */
+  constructor(private readonly pace: Pace) {
+    this.movedAt = pace.last?.movedAt
+  }
 
   /** Whether the last read had it so: the next one is of a control already seen. */
   get holding(): boolean {
@@ -908,11 +912,11 @@ class SettledState {
     this.held = undefined
   }
 
-  /** `el`'s `control` was just read so. How long until it is believed, 0 or less when it is. `first`: the step's first read. */
-  early(el: UIElement, control: UIElement, first: boolean): number {
+  /** `el`'s `control` was just read so. How long until it is believed, 0 or less when it is. */
+  early(el: UIElement, control: UIElement): number {
     const last = this.pace.last
     const now = this.pace.clock.now()
-    if (!first && last?.movedAt !== this.movedAt) this.changedAt = now
+    if (last?.movedAt !== this.movedAt) this.changedAt = now
     this.movedAt = last?.movedAt
     if (!this.held || !sameControl(this.held.control, control) || !sameControl(this.held.el, el)) this.held = { el, control, since: now }
     const quiet = last ? Math.max(last.at, last.movedAt ?? 0, this.changedAt) + TRANSITION_MS : now
@@ -953,7 +957,7 @@ async function turn(driver: FlowDriver, written: Selector, want: boolean, timeou
       if (typeof control === 'string' || control.checked !== want) settled.lost()
       if (typeof control === 'string') blocked = control
       else if (control.checked === want) {
-        const early = settled.early(el, control, first)
+        const early = settled.early(el, control)
         if (early <= 0) {
           delete report.reach
           delete report.reachNote
@@ -1023,7 +1027,7 @@ async function waitChecked(driver: FlowDriver, written: Selector, want: boolean,
   // device's read would otherwise be cut off by the wait for its own answer to hold, and one failed read would end it.
   // Set when the wait is granted, not at each read: a failed one resets `readMs`, which the floor is worked out from.
   let reread = 0
-  for (let first = true; ; first = false) {
+  for (;;) {
     const until = settled.holding ? Math.max(deadline, reread) : deadline
     const q = await queryOrRetry(driver, until, clock)
     if ('tree' in q) {
@@ -1032,7 +1036,7 @@ async function waitChecked(driver: FlowDriver, written: Selector, want: boolean,
       const found = matchSelector(q.tree, sel)
       const control = found.length === 1 ? controlIn(q.tree, found[0]!, sel, 'check') : undefined
       if (typeof control === 'object' && control.checked === want) {
-        const early = settled.early(found[0]!, control, first)
+        const early = settled.early(found[0]!, control)
         if (early <= 0) return
         base = keptChanging(name, want)
         const given = settled.grant(early, deadline)

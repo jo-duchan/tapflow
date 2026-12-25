@@ -176,7 +176,7 @@ A `tapOn` flips a switch whatever state it is in, so a flow written to turn it o
 - When the selector matches an element with one switch or checkbox inside it, such as the row of a SwiftUI Toggle, that one is pressed, so `at` is not needed. With more than one inside, the step fails and asks you to select one.
 - When a name matches both a switch and the text beside it, the switch is used. On Android, often only the text has the name. In a row that a tap anywhere on turns on or off, such as those in the Settings app, the switch is found by the row's title, so `turnOn: "Bold text"` works there, as long as the screen reports the row's title. Where the text only sits beside a switch that takes its own tap, several switches share a row, or the same text is also elsewhere on the screen, the step fails without pressing. Select the switch by its `id`, or by `role` and `index`.
 - An element that does not report on or off fails without being pressed. An iOS or Android agent from before this feature does not report off, so with one `turnOff` fails even after it has turned the switch off. Update the agent on the Mac.
-- An older `tapflow` refuses a flow with these steps. Update the `tapflow` your CI uses as well.
+- An older `tapflow` or MCP server refuses a flow with these steps. Update the `tapflow` your CI uses as well.
 - `turnOn` and `turnOff` do not take `expect`. To check what else the switch changed, add an `assertVisible` after it.
 
 ### Checking a switch {#checking-a-switch}
@@ -192,7 +192,7 @@ To check a switch or checkbox without pressing it, add `checked` to `assertVisib
 - Right after the screen changes, a switch can show its default before the app loads the saved value. So after a change, the step keeps reading the screen for 0.6 seconds before it passes, or for 1.2 seconds on a screen that never stops moving.
 - An element that does not report on or off fails, with `checked: false` too. A partly selected checkbox reads as off on Android and has no known state on iOS.
 - `assertNotVisible` does not take `checked`. To check that a switch is off, use `assertVisible` with `checked: false`.
-- An older `tapflow` refuses a flow that uses `checked` here. An iOS or Android agent from before `turnOn` was added does not report off, so with one `checked: false` always fails. Update the agent on the Mac.
+- An older `tapflow` or MCP server refuses a flow that uses `checked` here. An iOS or Android agent from before `turnOn` was added does not report off, so with one `checked: false` always fails. Update the agent on the Mac.
 
 The `checked` in an [`expect`](#expected-effects) checks the state a tap left, as part of that tap's step.
 

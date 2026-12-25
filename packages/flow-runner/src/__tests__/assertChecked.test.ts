@@ -117,6 +117,24 @@ describe('assertVisible with checked — what it waits out', () => {
     expect(r.message).toContain('is on, and did not turn off')
   })
 
+  it('a default in the first read of the page, when that read alone outlasts the window', async () => {
+    let tappedAt: number | undefined
+    let now = 0
+    // Sampled as the read ends: the page came up 100 ms before that, and its stored value is in 300 ms after it did.
+    const driver = {
+      queryUITree: async () => {
+        now += tappedAt === undefined ? 5 : 900
+        if (tappedAt === undefined || now < tappedAt + 800) return [el({ role: 'button', label: 'Settings' })]
+        return wifi(now >= tappedAt + 1100)
+      },
+      tap: async () => { tappedAt = now },
+      screenshot: async () => Buffer.from('PNG'),
+    } as unknown as FlowDriver
+    const r = await runFlow(parseFlow(`steps:\n  - tapOn: Settings\n  - ${OFF}\n`, 't.yaml'), driver, { clock: { now: () => now, sleep: async (ms) => { now += ms } }, defaultTimeoutMs: 2000 })
+    expect(r.status).toBe('failed')
+    expect(r.failureMessage).toContain('is on, and did not turn off')
+  })
+
   it('believes one that was so all along once the window after the last action is over', async () => {
     const r = await check(OFF, () => wifi(false), { lastAction: { at: 0, screen: [] } })
     expect(r.status).toBe('passed')
