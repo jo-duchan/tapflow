@@ -639,6 +639,13 @@ function isHttpsRelay(port: number): Promise<boolean> {
         try { data = JSON.parse(Buffer.concat(body).toString('utf8')) } catch { /* not JSON: not a relay */ }
         resolve(ok && isRelayStatusBody(data))
       })
+      // A server that truncates the response — headers with a larger
+      // `Content-Length`, a few bytes, then a closed socket — never fires
+      // `end`, so without settling here the probe would stay pending
+      // forever. For a complete response `close` fires after `end`, and a
+      // promise resolves only once, so the answer above stands.
+      res.on('error', () => resolve(false))
+      res.on('close', () => resolve(false))
     })
     req.on('error', () => resolve(false))
   })

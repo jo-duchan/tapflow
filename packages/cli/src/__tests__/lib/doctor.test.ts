@@ -3,6 +3,18 @@ import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 vi.mock('node:child_process')
 vi.mock('node:fs')
 vi.mock('node:net')
+// The HTTPS retry of the port probe is isolated from the machine: the default
+// below answers like a closed port, so tests that do not run a TLS server of
+// their own cannot read a real relay that happens to run there. The TLS tests
+// switch it to the real `get` for their local servers.
+const httpsGetMock = vi.hoisted(() => vi.fn())
+vi.mock('node:https', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('node:https')>()
+  return {
+    ...actual,
+    get: ((...args: Parameters<typeof actual.get>) => httpsGetMock(...args)) as typeof actual.get,
+  }
+})
 const lean = vi.hoisted(() => ({ applied: [] as string[], tiers: {} as Record<string, string> }))
 vi.mock('@tapflowio/ios-agent', () => ({
   LeanStore: vi.fn(function () { return { applied: () => lean.applied, currentTier: (udid: string) => ({ name: lean.tiers[udid] ?? 'lean', keep: [] }) } }),
@@ -14,6 +26,7 @@ import type { Stats } from 'node:fs'
 import { createServer } from 'node:net'
 import type { AddressInfo } from 'node:net'
 import { createServer as createHttpsServer, type Server as HttpsServer } from 'node:https'
+import { EventEmitter } from 'node:events'
 import { homedir } from 'node:os'
 import { join, win32 } from 'node:path'
 import { runDoctorChecks } from '../../lib/doctor.js'
@@ -121,6 +134,11 @@ describe('runDoctorChecks', () => {
     vi.resetAllMocks()
     mockExistsSync.mockReturnValue(false)
     mockPortAvailable(true)
+    httpsGetMock.mockImplementation(() => {
+      const req = new EventEmitter()
+      queueMicrotask(() => req.emit('error', new Error('ECONNREFUSED (stubbed https probe)')))
+      return req
+    })
   })
   afterEach(() => {
     vi.restoreAllMocks()
@@ -295,6 +313,9 @@ describe('runDoctorChecks', () => {
     await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', () => resolve()))
     const port = (server.address() as AddressInfo).port
     vi.stubGlobal('fetch', vi.fn().mockRejectedValue(new TypeError('fetch failed')))
+    const actualHttps = await vi.importActual<typeof import('node:https')>('node:https')
+    httpsGetMock.mockImplementation(((url: never, opts: never, cb: never) =>
+      actualHttps.get(url, opts, cb)) as never)
 
     try {
       const result = await runDoctorChecks(undefined, { port })
@@ -303,6 +324,39 @@ describe('runDoctorChecks', () => {
       expect(portCheck?.warn).toBe(true)
       expect(portCheck?.detail).toBe(`A tapflow relay is already running on port ${port}.`)
       expect(requested).toEqual(['/api/v1/auth/status'])
+    } finally {
+      server.closeAllConnections()
+      await new Promise<void>((resolve) => server.close(() => resolve()))
+    }
+  })
+
+  it('잘린 HTTPS 응답에는 doctor가 중단되지 않고 kill 힌트를 유지 (#1343)', async () => {
+    vi.spyOn(process, 'platform', 'get').mockReturnValue('linux')
+    mockPortAvailable(false)
+    mockExecSync.mockImplementation(() => { throw new Error('not found') })
+    vi.stubGlobal('fetch', vi.fn().mockRejectedValue(new TypeError('fetch failed')))
+
+    // A TLS server that states `Content-Length: 100`, writes a few bytes and
+    // then closes the socket: the response `end` never fires, so before the
+    // `error`/`close` settling the probe stayed pending forever. It must
+    // resolve as "not a relay", keeping the kill hint.
+    const actualHttps = await vi.importActual<typeof import('node:https')>('node:https')
+    httpsGetMock.mockImplementation(((url: never, opts: never, cb: never) =>
+      actualHttps.get(url, opts, cb)) as never)
+    const server: HttpsServer = createHttpsServer({ key: TLS_KEY, cert: TLS_CERT }, (req, res) => {
+      res.writeHead(200, { 'content-type': 'application/json', 'content-length': '100' })
+      res.write('{"initialized":false,')
+      res.destroy()
+    })
+    await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', () => resolve()))
+    const port = (server.address() as AddressInfo).port
+
+    try {
+      const result = await runDoctorChecks(undefined, { port })
+      const portCheck = result.common.find((c) => c.label === `Port ${port}`)
+      expect(portCheck?.ok).toBe(false)
+      expect(portCheck?.warn).toBeUndefined()
+      expect(portCheck?.detail).toBe(`Port ${port} is already in use. Run: lsof -ti:${port} | xargs kill`)
     } finally {
       server.closeAllConnections()
       await new Promise<void>((resolve) => server.close(() => resolve()))
@@ -692,6 +746,11 @@ describe('Network hook symbols (#629)', () => {
     vi.resetAllMocks()
     // The common checks probe a port; without this they hang on an unmocked `createServer`.
     mockPortAvailable(true)
+    httpsGetMock.mockImplementation(() => {
+      const req = new EventEmitter()
+      queueMicrotask(() => req.emit('error', new Error('ECONNREFUSED (stubbed https probe)')))
+      return req
+    })
   })
   afterEach(() => { vi.restoreAllMocks(); vi.unstubAllEnvs() })
 
