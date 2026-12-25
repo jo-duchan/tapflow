@@ -280,14 +280,14 @@ export interface UIElement {
   /** Whether a switch or checkbox is on (iOS a switch's `value`, Android `checked` on a checkable node). Absent means
    *  unknown, never off: an element with no such state, or an agent from before `false` was sent, which left it out of
    *  one that is off. Android's mixed checkbox reads as off: its dump has no third value. What a tap on it changed, where nothing else in the tree does (#1125, a tap's expected effect), and
-   *  what `turnOn` / `turnOff` read. */
+   *  what `turnOn` / `turnOff` and `assertVisible` with `checked` read. */
   checked?: boolean
   /** Selected: a tab, a segment, a row (iOS `Selected`, Android `selected`). Present only when true. */
   selected?: boolean
   /** The title (its first text) of the row a switch or checkbox belongs to, when the control has no name of its own and the row holds
    *  nothing else to press (Android: a settings row, a Compose `toggleable` row). Apart from `label` for the reason
    *  `placeholder` is: it is another element's text, and a `tapOn` by it must go on finding that one element. Read by
-   *  `turnOn` / `turnOff` only. Absent when there is none, or when the agent cannot be sure. */
+   *  `turnOn` / `turnOff` and `assertVisible` with `checked` only. Absent when there is none, or when the agent cannot be sure. */
   rowLabel?: string
 }
 

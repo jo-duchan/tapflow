@@ -23,7 +23,7 @@ function rowControls(tree: readonly UIElement[], named: readonly UIElement[]): U
 // ("Search", "Name"). role then narrows by element kind, and index
 // (0-based) picks one of the remaining matches — so a label shared by e.g. a button and its inner text
 // can be disambiguated with { label, role: button }, and a label-less row with { role: cell, index }.
-// `controlsOnly` (turnOn / turnOff) adds the switch of a row whose title is what the name found: see `rowControls`.
+// `controlsOnly` (turnOn / turnOff, assertVisible with checked) adds the switch of a row whose title is what the name found: see `rowControls`.
 export function matchSelector(tree: UIElement[], sel: Selector): UIElement[] {
   let pool: UIElement[]
   let byName = sel.id === undefined

@@ -1,0 +1,7 @@
+# Has to fail with exit code 1: the switch is on screen, but on. A pass here is a false pass.
+name: Wrong switch state
+steps:
+  - launchApp
+  - tapOn: "Form"
+  - turnOn: { id: form.notify }
+  - assertVisible: { id: form.notify, checked: false, timeout: 3 }

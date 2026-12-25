@@ -352,6 +352,25 @@ describe('turnOn / turnOff — a pass that is not one', () => {
     expect(r.taps).toHaveLength(1)
   })
 
+  it('presses a switch whose first read, longer than the window, caught its page just opened with the default drawn', async () => {
+    let now = 0
+    let opened: number | undefined
+    let turned = false
+    const driver = {
+      queryUITree: async () => {
+        now += opened === undefined ? 5 : 900
+        if (opened === undefined) return [el({ role: 'button', label: 'Settings' })]
+        // Up 800 ms after the tap, off; on once its stored value is in, 300 ms later.
+        return now < opened + 800 ? [el({ role: 'button', label: 'Settings' })] : wifi(now >= opened + 1100 && !turned)
+      },
+      tap: async () => { if (opened === undefined) opened = now; else turned = true },
+      screenshot: async () => Buffer.from('PNG'),
+    } as unknown as FlowDriver
+    const r = await runFlow(parseFlow('steps:\n  - tapOn: Settings\n  - turnOff: { id: wifi }\n', 't.yaml'), driver, { clock: { now: () => now, sleep: async (ms) => { now += ms } }, defaultTimeoutMs: 6000 })
+    expect(r.status).toBe('passed')
+    expect(turned).toBe(true)
+  })
+
   // A progress bar, a carousel: each read finds something moved, so waiting for the screen to go quiet never ends.
   const bar = (now: number) => el({ role: 'image', label: 'bar', frame: { x: 0, y: 0, width: 0.1 + (now % 977) / 1200, height: 0.02 } })
   it('believes one that holds still on a screen that never does, and ends', async () => {

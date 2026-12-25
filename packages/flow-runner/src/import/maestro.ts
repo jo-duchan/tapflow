@@ -18,8 +18,8 @@ import type { GapReason, ImportCallSite, ImportItem, ImportOrigin, ImportReport 
  *
  * A converted step aims never to pass where Maestro's command would have failed. Where the two match or wait
  * differently, the conversion is made stricter, so a difference fails on replay, or the command is a gap. The known
- * exceptions, accepted and documented in flows.md, are each selector's own wait and `scrollUntilVisible` stopping at
- * an element cut off at an edge.
+ * exceptions, accepted and documented in flows.md, are each selector's own wait, `scrollUntilVisible` stopping at
+ * an element cut off at an edge, and `checked` read from the switch a row's title or id leads to (`takeChecked`).
  *
  * Maestro is read, not run: `runFlow` subflows and a `repeat` with a fixed count are inlined, and `${NAME}` is
  * substituted here, once. Typed text is the exception: `inputText: ${NAME}` becomes a secret, so a password never
@@ -884,8 +884,9 @@ function convertCommand(name: string, rawArg: unknown, at: At, vars: Vars, ctx: 
       return
     }
     case 'assertVisible': {
-      const { selector, detail } = convertSelector(arg, name, at, false)
-      step(ctx, at, { type: 'assertVisible', selector: withTimeout(selector, LOOKUP_TIMEOUT_MS) }, detail)
+      const { rest, checked } = takeChecked(arg)
+      const { selector, detail } = convertSelector(rest, name, at, false)
+      step(ctx, at, { type: 'assertVisible', selector: withTimeout(selector, LOOKUP_TIMEOUT_MS), ...checked }, detail)
       return
     }
     case 'assertNotVisible': {
@@ -900,8 +901,14 @@ function convertCommand(name: string, rawArg: unknown, at: At, vars: Vars, ctx: 
       rejectKeys(rest, name)
       if ((visible === undefined) === (notVisible === undefined)) throw new Gap('unreadable', '"extendedWaitUntil" needs exactly one of "visible" or "notVisible"')
       if (label !== undefined) removed(at, name, LABEL_DETAIL)
-      const { selector, detail } = convertSelector(visible ?? notVisible, name, at, notVisible !== undefined)
-      step(ctx, at, { type: visible !== undefined ? 'assertVisible' : 'assertNotVisible', selector: withTimeout(selector, timeout ?? LOOKUP_TIMEOUT_MS) }, detail)
+      if (visible === undefined) {
+        const { selector, detail } = convertSelector(notVisible, name, at, true)
+        step(ctx, at, { type: 'assertNotVisible', selector: withTimeout(selector, timeout ?? LOOKUP_TIMEOUT_MS) }, detail)
+        return
+      }
+      const { rest: seen, checked } = takeChecked(visible)
+      const { selector, detail } = convertSelector(seen, name, at, false)
+      step(ctx, at, { type: 'assertVisible', selector: withTimeout(selector, timeout ?? LOOKUP_TIMEOUT_MS), ...checked }, detail)
       return
     }
     case 'scrollUntilVisible': return scrollUntilVisible(arg, at, ctx)
@@ -1176,6 +1183,19 @@ function convertSelector(arg: unknown, command: string, at: At, negative: boolea
   if (label !== undefined) removed(at, command, LABEL_DETAIL)
   const detail = asWritten ? TEXT_AS_WRITTEN_DETAIL : text !== undefined ? TEXT_DETAIL : undefined
   return { selector, ...(detail !== undefined ? { detail } : {}) }
+}
+
+/**
+ * `checked` off a selector that is only looked for, where tapflow's `assertVisible` has it. Not on a tap or a scroll,
+ * where it picks one of several matches and tapflow's selectors have none. tapflow's fails on an element that says
+ * neither on nor off, so it is stricter than Maestro's but for one case: `checked: true` on a row's title or id reads the
+ * switch in that row, where Maestro reads the named element's own state and finds it off. Kept: it is what the flow asks.
+ */
+function takeChecked(arg: unknown): { rest: unknown; checked: { checked?: boolean } } {
+  if (!isRecord(arg) || !Object.hasOwn(arg, 'checked')) return { rest: arg, checked: {} }
+  const { checked, ...rest } = arg
+  const on = flag(checked, 'checked')
+  return { rest, checked: on === undefined ? {} : { checked: on } }
 }
 
 function withTimeout(sel: Selector, timeout: unknown): Selector {

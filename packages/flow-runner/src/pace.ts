@@ -67,6 +67,11 @@ export class Pace {
   /** When the read before the last one that found something moved came back: the change came after it. */
   private movedAt: number | undefined
   private lastReadAt: number | undefined
+  /**
+   * When the last read that found something moved came back itself. `movedAt` is a whole gap and read earlier: near
+   * enough for a touch, but a page that came up at the end of them would have its switches believed as it showed.
+   */
+  private shown: number | undefined
   /** The last step that sent the device something: when it returned, and the last screen read before it returned. */
   private action: { at: number; screen: UIElement[] | undefined } | undefined
   /** Whether a read succeeded since the last action: without one, the last tree is the screen before an earlier action. */
@@ -91,6 +96,11 @@ export class Pace {
       ...(this.action?.screen ? { screen: this.action.screen } : {}),
       ...(this.movedAt !== undefined ? { movedAt: this.movedAt } : {}),
     }
+  }
+
+  /** When a read last showed a screen that had moved, in this run: what a switch's state is believed from (`SettledState`). */
+  get shownAt(): number | undefined {
+    return this.shown
   }
 
   /** How long the last read of the screen that succeeded took; 0 before one, or after one that failed. */
@@ -150,7 +160,17 @@ export class Pace {
               const shape = positions(tree)
               // From the read before, not this one: the change is somewhere between them, and a read right after an action
               // that saw it would otherwise start the window a whole read late (measured on Ice Cubes, 2.3 s over 24 steps).
-              if (this.lastPositions !== undefined && shape !== this.lastPositions) this.movedAt = this.lastReadAt
+              if (this.lastPositions !== undefined) {
+                if (shape !== this.lastPositions) {
+                  this.movedAt = this.lastReadAt
+                  this.shown = now
+                }
+              } else if (this.action && !(this.action.screen && positions(this.action.screen) === shape)) {
+                // A run's first read, and not laid out as the screen before the last action: the page can have come up in
+                // it, or just before it in an earlier run. However old the action is, since a slow page outlasts its
+                // window; a page long open costs each such run's first check of a switch one window and one more read.
+                this.shown = now
+              }
               this.lastReadAt = now
               this.lastPositions = shape
               this.lastTree = tree

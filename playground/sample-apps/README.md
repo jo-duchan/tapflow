@@ -12,7 +12,7 @@ proven without looking at the screen.
 | `expected/` | What each app's screens should expose, per screen and group |
 | `build.sh` | Builds the iOS targets and the Android app into `playground/test-builds/` (gitignored); `ios` or `android` builds one |
 | `measure.ts` | Uploads a build, drives it through the relay, prints recall and round trip per group |
-| `flows/` | Flows for every app: `gestures.yaml` (long press, pinch, the home button), `orientation.yaml`, `form.yaml` (typing) and `switches.yaml` (`turnOn` and `turnOff`), plus `android-back.yaml` on Android and `posture.yaml` on a foldable |
+| `flows/` | Flows for every app: `gestures.yaml` (long press, pinch, the home button), `orientation.yaml`, `form.yaml` (typing) and `switches.yaml` (`turnOn`, `turnOff` and `assertVisible` with `checked`), plus `android-back.yaml` on Android and `posture.yaml` on a foldable |
 | `flows/must-fail/` | Flows that have to exit `1`. One that passes is a false pass |
 | `check-flows.mjs` | Replays the flows through a running relay and compares each exit code with the one it has to give |
 | `ci-stack.sh` | Starts a relay and one agent in a directory of their own, for `check-flows.mjs` in CI |

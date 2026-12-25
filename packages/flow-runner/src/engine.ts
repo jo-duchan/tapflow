@@ -336,7 +336,7 @@ function describeStep(step: Step): string {
     case 'swipe': return `swipe(${step.from} → ${step.to})`
     case 'scroll': return step.until ? `scroll(${step.direction} until ${describeSelector(step.until)})` : `scroll(${step.direction})`
     case 'openUrl': return `openUrl(${step.url})`
-    case 'assertVisible': return `assertVisible(${describeSelector(step.selector)})`
+    case 'assertVisible': return `assertVisible(${describeSelector(step.selector)}${step.checked === undefined ? '' : `, ${onOff(step.checked)}`})`
     case 'assertNotVisible': return `assertNotVisible(${describeSelector(step.selector)})`
     case 'assertField': return `assertField(${JSON.stringify(step.value)}${step.exact === false ? ', part' : ''}${step.id !== undefined ? `, id ${step.id}` : ''})`
     case 'pressButton': return `pressButton(${step.name})`
@@ -784,19 +784,19 @@ const onOff = (on: boolean): string => (on ? 'on' : 'off')
  * state is not known are all refused. A control of unknown state counts, or on an agent that leaves `checked` out of one
  * that is off, a card with two switches would seem to hold only the one that is on.
  */
-function controlIn(tree: readonly UIElement[], el: UIElement, sel: Selector): UIElement | string {
+function controlIn(tree: readonly UIElement[], el: UIElement, sel: Selector, to: 'press' | 'check' = 'press'): UIElement | string {
   const name = describeSelector(sel)
   const all = tree.filter((e) => e !== el && isControl(e) && sitsIn(e, el) && !(isControl(el) && sameBox(e, el)))
   const distinct = all.filter((e, i) => !all.slice(0, i).some((o) => sameBox(o, e) && o.checked === e.checked))
   // A row that is a switch with the switch it holds is one Toggle, as when the row itself is what was selected.
   const inside = distinct.filter((e) => !distinct.some((o) => !sameBox(o, e) && o.checked === e.checked && holds(e, o)))
-  if (inside.length > 1) return `${name} has ${inside.length} switches or checkboxes inside it, so which one to press is not known: select the one you mean`
+  if (inside.length > 1) return `${name} has ${inside.length} switches or checkboxes inside it, so which one to ${to} is not known: select the one you mean`
   const control = inside[0] ?? el
   if (control.checked === undefined) {
-    return `${name} does not say whether it is on or off, so it was not pressed: select the switch or checkbox itself, and if it is one, update the agent (an older one does not report off)`
+    return `${name} does not say whether it is on or off, so it ${to === 'press' ? 'was not pressed' : 'cannot be checked'}: select the switch or checkbox itself, and if it is one, update the agent (an older one does not report off)`
   }
   if (el.checked !== undefined && el.checked !== control.checked) {
-    return `${name} is ${onOff(el.checked)} while the control inside it is ${onOff(control.checked)}, so which one to press is not known: select the one you mean`
+    return `${name} is ${onOff(el.checked)} while the control inside it is ${onOff(control.checked)}, so which one to ${to} is not known: select the one you mean`
   }
   return control
 }
@@ -873,8 +873,54 @@ function pressedAgain(tree: UIElement[], was: Pressed): UIElement | undefined {
  */
 const HELD_MS = 2 * TRANSITION_MS
 
+// `rowLabel` too: Android settings switches share an id and have no label, so only their rows tell two of them apart.
 const sameControl = (a: UIElement, b: UIElement): boolean =>
-  a.role === b.role && (a.identifier ?? '') === (b.identifier ?? '') && a.label === b.label && sameFrame(a.frame, b.frame)
+  a.role === b.role && (a.identifier ?? '') === (b.identifier ?? '') && a.label === b.label
+  && (a.rowLabel ?? '') === (b.rowLabel ?? '') && sameFrame(a.frame, b.frame)
+
+/**
+ * Whether a control read in the state asked for may be believed, for a step that has not pressed it: a `turnOn` that
+ * finds it on, an `assertVisible` with `checked`. A page just opened can still show the one before it, or its switch
+ * before the stored value is in, and nothing sent after it waits out the last change as a touch does. So the screen must
+ * have been quiet for `TRANSITION_MS` since the last action, whatever it shows, not as `touchAt` counts: a screen that has
+ * not changed yet is the one to doubt. One where something always moves (a carousel, a progress bar) never goes quiet,
+ * so there the control itself holding still for `HELD_MS` is what ends it.
+ */
+class SettledState {
+  /** The control since it was first read so. */
+  private held: { el: UIElement; control: UIElement; since: number } | undefined
+  /** What waiting on it may still add to the step's deadline. */
+  private credit = HELD_MS
+
+  constructor(private readonly pace: Pace) {}
+
+  /** Whether the last read had it so: the next one is of a control already seen. */
+  get holding(): boolean {
+    return this.held !== undefined
+  }
+
+  /** It was read otherwise, or not found. */
+  lost(): void {
+    this.held = undefined
+  }
+
+  /** `el`'s `control` was just read so. How long until it is believed, 0 or less when it is. */
+  early(el: UIElement, control: UIElement): number {
+    const last = this.pace.last
+    const now = this.pace.clock.now()
+    if (!this.held || !sameControl(this.held.control, control) || !sameControl(this.held.el, el)) this.held = { el, control, since: now }
+    const quiet = last ? Math.max(last.at, last.movedAt ?? 0, this.pace.shownAt ?? 0) + TRANSITION_MS : now
+    return Math.min(quiet, this.held.since + HELD_MS) - now
+  }
+
+  /** How much a wait of `early` moves `deadline` back, or `undefined` when the time and what may be added are both spent. */
+  grant(early: number, deadline: number): number | undefined {
+    if (this.pace.clock.now() >= deadline && this.credit <= 0) return undefined
+    const given = Math.min(early, this.credit)
+    this.credit -= given
+    return given
+  }
+}
 
 /**
  * `turnOn` / `turnOff`: leave the control on, or off. One that is so already is not pressed; one that is not is pressed
@@ -890,43 +936,26 @@ async function turn(driver: FlowDriver, written: Selector, want: boolean, timeou
   const name = describeSelector(sel)
   let deadline = clock.now() + waitMs
   let blocked: string | undefined
-  // The control since it was first read in the state asked for, and what waiting on it may still add to the deadline.
-  let held: { el: UIElement; control: UIElement; since: number } | undefined
-  let credit = HELD_MS
-  // When a read made while waiting here found the screen moved. `movedAt` is the read before that one, a whole wait ago:
-  // near enough for a touch, but a page that came up at the end of the wait would be believed the moment it showed.
-  let movedAt: number | undefined
-  let changedAt = 0
+  const settled = new SettledState(pace)
   for (let first = true; ; first = false) {
     if (!first && clock.now() >= deadline && blocked) throw new StepFailure(blocked)
     const left = (floor = 1): Selector => ({ ...sel, timeoutMs: Math.max(floor, deadline - clock.now()) })
     try {
       let tree: UIElement[] = []
-      const el = await resolveOne(driver, first ? sel : left(held ? readFloor(pace) : 1), timeoutMs, pace, (t) => { tree = t })
+      const el = await resolveOne(driver, first ? sel : left(settled.holding ? readFloor(pace) : 1), timeoutMs, pace, (t) => { tree = t })
       const control = controlIn(tree, el, sel)
-      if (typeof control === 'string' || control.checked !== want) held = undefined
+      if (typeof control === 'string' || control.checked !== want) settled.lost()
       if (typeof control === 'string') blocked = control
       else if (control.checked === want) {
-        // Nothing will be pressed, so nothing waits out the last change as a touch does: a page just opened can still
-        // show the one before it, or its switch before the stored value is in. Since the last action whatever the screen
-        // shows, not `touchAt`: a screen that has not changed yet is the one to doubt. One where something always moves
-        // (a carousel, a progress bar) never goes quiet, so there the control itself holding still is what ends it.
-        const last = pace.last
-        const now = clock.now()
-        if (!first && last?.movedAt !== movedAt) changedAt = now
-        movedAt = last?.movedAt
-        if (!held || !sameControl(held.control, control) || !sameControl(held.el, el)) held = { el, control, since: now }
-        const quiet = last ? Math.max(last.at, last.movedAt ?? 0, changedAt) + TRANSITION_MS : now
-        const early = Math.min(quiet, held.since + HELD_MS) - now
+        const early = settled.early(el, control)
         if (early <= 0) {
           delete report.reach
           delete report.reachNote
           report.already = true
           return
         }
-        if (now >= deadline && credit <= 0) throw new StepFailure(`${name} is ${onOff(want)}, but kept changing or moving, so whether it stays so is not known`)
-        const given = Math.min(early, credit)
-        credit -= given
+        const given = settled.grant(early, deadline)
+        if (given === undefined) throw new StepFailure(keptChanging(name, want))
         deadline += given
         blocked = undefined
         await clock.sleep(early)
@@ -962,6 +991,70 @@ async function turn(driver: FlowDriver, written: Selector, want: boolean, timeou
       throw e
     }
     await clock.sleep(Math.min(pace.gap, Math.max(0, deadline - clock.now())))
+  }
+}
+
+/** What a selector matched when it matched several, for the failure to name. What a field holds is left out; a
+ *  switch with no name of its own (an Android settings row's) goes by its row's. */
+const candidates = (matches: UIElement[]): string =>
+  matches.slice(0, 5).map((m) => `${m.role} "${m.role === 'input' || m.secure === true ? '' : m.label || (m.rowLabel ?? '')}"${m.identifier ? ` id=${m.identifier}` : ''}${m.placeholder ? ` placeholder="${m.placeholder}"` : ''}`).join(' | ')
+
+const keptChanging = (name: string, on: boolean): string => `${name} is ${onOff(on)}, but kept changing or moving, so whether it stays so is not known`
+
+/**
+ * `assertVisible` with `checked`: the switch or checkbox `written` names is on, or off. Found as `turnOn` finds it, so an
+ * element whose state is not known never passes, and believed as `turnOn` believes one it does not press. Everything else
+ * (none, several, no state, the other state) is read again until the timeout, and the last of them is the failure: two
+ * pages can both be in the tree while one slides over the other.
+ */
+async function waitChecked(driver: FlowDriver, written: Selector, want: boolean, timeoutMs: number, pace: Pace): Promise<void> {
+  const clock = pace.clock
+  const sel: Selector = { ...written, controlsOnly: true }
+  const waitMs = normalizeTimeoutMs(sel.timeoutMs ?? timeoutMs, 'selector timeout')
+  const name = describeSelector(sel)
+  const within = `within ${waitMs / 1000}s`
+  let deadline = clock.now() + waitMs
+  const settled = new SettledState(pace)
+  let lastError: TransientQueryError | undefined
+  let sawTree = false
+  let base = `no element matched ${name} ${within}`
+  // Until when a control already seen so is read again, past the deadline if need be, as `turn` reads it: a slow
+  // device's read would otherwise be cut off by the wait for its own answer to hold, and one failed read would end it.
+  // Set when the wait is granted, not at each read: a failed one resets `readMs`, which the floor is worked out from.
+  let reread = 0
+  for (;;) {
+    const until = settled.holding ? Math.max(deadline, reread) : deadline
+    const q = await queryOrRetry(driver, until, clock)
+    if ('tree' in q) {
+      sawTree = true
+      lastError = undefined
+      const found = matchSelector(q.tree, sel)
+      const control = found.length === 1 ? controlIn(q.tree, found[0]!, sel, 'check') : undefined
+      if (typeof control === 'object' && control.checked === want) {
+        const early = settled.early(found[0]!, control)
+        if (early <= 0) return
+        base = keptChanging(name, want)
+        const given = settled.grant(early, deadline)
+        if (given === undefined) throw new StepFailure(base)
+        deadline += given
+        await clock.sleep(early)
+        reread = clock.now() + readFloor(pace)
+        continue
+      }
+      settled.lost()
+      base = typeof control === 'string' ? control
+        : control ? `${name} is ${onOff(!want)}, and did not turn ${onOff(want)} ${within}`
+          : found.length > 1 ? `${found.length} elements match ${name}, so which one to check is not known: add an index or a more specific role/label (candidates: ${candidates(found)})`
+            : `no element matched ${name} ${within}`
+    } else {
+      lastError = latestError(lastError, q.transient)
+      if (settled.holding) base = `${name} was ${onOff(want)}, but the screen could not be read again to see whether it stays so`
+    }
+    // Seen so and never read again is the environment's failure: nothing the app showed was wrong.
+    const limit = settled.holding ? until : deadline
+    const judged = sawTree && !settled.holding
+    if (clock.now() >= limit) throw deadlineError(base, lastError, judged)
+    await waitForNextPoll(limit, pace.gap, base, lastError, judged, clock)
   }
 }
 
@@ -1173,8 +1266,7 @@ async function resolveOne(
         const matches = matchSelector(q.tree, sel)
         if (matches.length === 1) return matches[0]
         if (matches.length > 1) {
-          const described = matches.slice(0, 5).map((m) => `${m.role} "${m.role === 'input' || m.secure === true ? '' : m.label}"${m.identifier ? ` id=${m.identifier}` : ''}${m.placeholder ? ` placeholder="${m.placeholder}"` : ''}`).join(' | ')
-          throw new StepFailure(`${matches.length} elements match ${describeSelector(sel)} — add an index or a more specific role/label (candidates: ${described})`)
+          throw new StepFailure(`${matches.length} elements match ${describeSelector(sel)} — add an index or a more specific role/label (candidates: ${candidates(matches)})`)
         }
       } else {
         lastError = latestError(lastError, q.transient)
@@ -1646,7 +1738,9 @@ async function executeStep(
       return driver.swipe(g.from, g.to, 300)
     }
     case 'openUrl': return driver.openUrl(step.url)
-    case 'assertVisible': return waitVisible(driver, step.selector, timeoutMs, pace)
+    case 'assertVisible': return step.checked === undefined
+      ? waitVisible(driver, step.selector, timeoutMs, pace)
+      : waitChecked(driver, step.selector, step.checked, timeoutMs, pace)
     case 'assertNotVisible': return waitNotVisible(driver, step.selector, timeoutMs, pace)
     case 'assertField': return waitField(driver, step, timeoutMs, pace)
     case 'pressButton': return driver.pressButton(step.name)

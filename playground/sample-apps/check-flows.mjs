@@ -34,6 +34,7 @@ const PASS = ['gestures.yaml', 'orientation.yaml', 'form.yaml', 'switches.yaml']
 const MUST_FAIL = {
   'must-fail/missing-element.yaml': 'no element matched id="form.does-not-exist"',
   'must-fail/untouched-button.yaml': 'no element matched label="tapped:form.submit"',
+  'must-fail/wrong-switch-state.yaml': 'id="form.notify" is on, and did not turn off',
 }
 const SKIP = { 'posture.yaml': 'needs a foldable' }
 if (opts.platform === 'android') PASS.push('android-back.yaml')
