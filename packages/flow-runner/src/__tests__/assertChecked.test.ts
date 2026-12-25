@@ -1,0 +1,157 @@
+import { describe, it, expect } from 'vitest'
+import { readFileSync } from 'fs'
+import { join } from 'path'
+import type { UIElement } from '@tapflowio/agent-core'
+import { runFlow, type EngineOptions, type FlowDriver } from '../engine.js'
+import { TransientQueryError } from '../errors.js'
+import { TRANSITION_MS } from '../pace.js'
+import { parseFlow } from '../schema.js'
+import { flowToYaml } from '../capture/yaml.js'
+
+const el = (over: Partial<UIElement>): UIElement => ({ role: 'switch', label: '', frame: { x: 0.8, y: 0.31, width: 0.12, height: 0.04 }, enabled: true, ...over })
+const ROW = { x: 0.04, y: 0.3, width: 0.92, height: 0.06 }
+const wifi = (on: boolean | undefined): UIElement[] => [el({ identifier: 'wifi', label: 'Wi-Fi', ...(on === undefined ? {} : { checked: on }) })]
+
+/** Runs `step` on a device whose screen is a function of the time, on a clock that only the run moves. */
+async function check(step: string, screen: (now: number) => UIElement[] | Error, options: EngineOptions = {}) {
+  let now = 0
+  const taps: number[] = []
+  const driver = {
+    queryUITree: async () => {
+      const s = screen(now)
+      now += 5
+      if (s instanceof Error) throw s
+      return s
+    },
+    tap: async () => { taps.push(now) },
+    screenshot: async () => Buffer.from('PNG'),
+  } as unknown as FlowDriver
+  const flow = parseFlow(`steps:\n${step.split('\n').map((s) => `  - ${s}`).join('\n')}\n`, 't.yaml')
+  const result = await runFlow(flow, driver, { clock: { now: () => now, sleep: async (ms) => { now += ms } }, defaultTimeoutMs: 2000, ...options })
+  return { status: result.status, message: result.failureMessage ?? '', kind: result.failureKind, name: result.steps.at(-1)!.name, taps, at: now }
+}
+
+const OFF = 'assertVisible: { id: wifi, checked: false }'
+const ON = 'assertVisible: { id: wifi, checked: true }'
+
+describe('assertVisible with checked — the flow file', () => {
+  it('takes any selector, and is written back as it was read', () => {
+    const yaml = 'steps:\n  - assertVisible: { text: Wi-Fi, checked: true }\n  - assertVisible: { id: wifi, timeout: 3, checked: false }\n  - assertVisible: { role: switch, index: 1, checked: false }\n'
+    const { steps } = parseFlow(yaml, 't.yaml')
+    expect(steps).toEqual([
+      { type: 'assertVisible', selector: { text: 'Wi-Fi' }, checked: true },
+      { type: 'assertVisible', selector: { id: 'wifi', timeoutMs: 3000 }, checked: false },
+      { type: 'assertVisible', selector: { role: 'switch', index: 1 }, checked: false },
+    ])
+    expect(parseFlow(flowToYaml({ name: 'f', steps }), 't.yaml').steps).toEqual(steps)
+  })
+
+  it.each([
+    ['a state that is not one', 'assertVisible: { id: wifi, checked: "on" }', /"checked" must be true or false/],
+    ['a state of nothing', 'assertVisible: { checked: true }', /selector needs/],
+    ['assertNotVisible', 'assertNotVisible: { id: wifi, checked: true }', /use assertVisible with checked: false/],
+    ['a tap', 'tapOn: { id: wifi, checked: true }', /unknown selector keys: checked/],
+    ['a scroll', 'scroll: { until: { id: wifi, checked: true } }', /unknown selector keys: checked/],
+  ])('refuses %s', (_, step, message) => {
+    expect(() => parseFlow(`steps:\n  - ${step}\n`, 't.yaml')).toThrow(message)
+  })
+
+  it('is in the JSON schema for assertVisible alone', () => {
+    const schema = JSON.parse(readFileSync(join(import.meta.dirname, '..', '..', 'schema', 'tapflow-flow.schema.json'), 'utf8')) as {
+      definitions: { selectorChecked: { oneOf: Array<{ properties: Record<string, unknown> }> }; step: { oneOf: Array<{ properties?: Record<string, { $ref?: string; oneOf?: Array<{ $ref: string }> }> }> } }
+    }
+    const props = schema.definitions.step.oneOf.find((s) => s.properties?.tapOn)!.properties!
+    expect(props.assertVisible!.oneOf!.map((o) => o.$ref)).toEqual(['#/definitions/selector', '#/definitions/selectorChecked'])
+    expect(props.assertNotVisible!.$ref).toBe('#/definitions/selector')
+    expect(schema.definitions.selectorChecked.oneOf.every((o) => 'checked' in o.properties)).toBe(true)
+  })
+})
+
+describe('assertVisible with checked — the state', () => {
+  it.each([[OFF, false], [ON, true]])('%s passes on it, fails on the other, and presses nothing', async (step, on) => {
+    const met = await check(step, () => wifi(on))
+    expect(met).toMatchObject({ status: 'passed', taps: [], name: `assertVisible(id="wifi", ${on ? 'on' : 'off'})` })
+    const not = await check(step, () => wifi(!on))
+    expect(not).toMatchObject({ status: 'failed', kind: 'product', taps: [] })
+    expect(not.message).toContain(on ? 'is off, and did not turn on within 2s' : 'is on, and did not turn off within 2s')
+  })
+
+  it('waits for a state that comes late', async () => {
+    expect((await check(ON, (now) => wifi(now > 1200))).status).toBe('passed')
+  })
+
+  it.each([
+    ['text', el({ role: 'text', identifier: 'wifi', label: 'Wi-Fi' })],
+    ['a switch of an agent that does not report off', wifi(undefined)[0]!],
+  ])('never takes no state for off: %s', async (_, e) => {
+    const r = await check(OFF, () => [e])
+    expect(r.status).toBe('failed')
+    expect(r.message).toContain('does not say whether it is on or off, so it cannot be checked')
+  })
+
+  it('reads the switch in a SwiftUI Toggle\'s row, whose name the row and its text both carry', async () => {
+    const screen = [el({ label: 'Wi-Fi', frame: ROW, checked: false }), el({ checked: false }), el({ role: 'text', label: 'Wi-Fi', frame: { x: 0.05, y: 0.31, width: 0.2, height: 0.03 } })]
+    expect((await check('assertVisible: { text: Wi-Fi, checked: false }', () => screen)).status).toBe('passed')
+  })
+
+  it('reads an Android switch by its row\'s title', async () => {
+    const screen = [el({ role: 'text', label: 'Bold text', frame: ROW }), el({ rowLabel: 'Bold text', checked: true })]
+    expect((await check('assertVisible: { text: Bold text, checked: true }', () => screen)).status).toBe('passed')
+  })
+
+  it('leaves an assertVisible with no checked as it was: any match passes, at once', async () => {
+    const r = await check('assertVisible: Wi-Fi', () => [...wifi(undefined), el({ role: 'text', label: 'Wi-Fi' })], { lastAction: { at: 0, screen: [] } })
+    expect(r).toMatchObject({ status: 'passed', at: 5 })
+  })
+})
+
+describe('assertVisible with checked — what it waits out', () => {
+  it('a default drawn before the stored value: the page opens off and is on 400 ms later', async () => {
+    let opened = 0
+    const screen = (now: number) => {
+      if (!opened) { opened = now; return [el({ role: 'button', label: 'Settings' })] }
+      return wifi(now - opened > 400)
+    }
+    const r = await check(`tapOn: Settings\n${OFF}`, screen)
+    expect(r.status).toBe('failed')
+    expect(r.message).toContain('is on, and did not turn off')
+  })
+
+  it('believes one that was so all along once the window after the last action is over', async () => {
+    const r = await check(OFF, () => wifi(false), { lastAction: { at: 0, screen: [] } })
+    expect(r.status).toBe('passed')
+    expect(r.at).toBeGreaterThanOrEqual(TRANSITION_MS)
+    expect(r.at).toBeLessThan(TRANSITION_MS + 100)
+  })
+
+  it('believes one that holds still on a screen that never does', async () => {
+    const r = await check(OFF, (now) => [...wifi(false), el({ role: 'image', label: 'carousel', frame: { x: (now % 900) / 1000, y: 0.6, width: 0.1, height: 0.1 } })], { lastAction: { at: 0, screen: [] } })
+    expect(r.status).toBe('passed')
+  })
+
+  it('two of the name while one page slides over the other, and fails on two that stay', async () => {
+    const two = [...wifi(true), el({ identifier: 'wifi', label: 'Wi-Fi', checked: true, frame: { x: 0.8, y: 0.6, width: 0.12, height: 0.04 } })]
+    expect((await check(ON, (now) => (now < 300 ? two : wifi(true)))).status).toBe('passed')
+    const r = await check(ON, () => two)
+    expect(r).toMatchObject({ status: 'failed', kind: 'product' })
+    expect(r.message).toContain('2 elements match id="wifi"')
+  })
+
+  it('names the last thing in the way, not the first', async () => {
+    const r = await check(OFF, (now) => (now < 300 ? [] : wifi(true)))
+    expect(r.message).toContain('is on, and did not turn off')
+    expect((await check(OFF, () => [])).message).toContain('no element matched id="wifi" within 2s')
+  })
+
+  it('is the environment\'s failure when no screen could be read', async () => {
+    expect(await check(OFF, () => new TransientQueryError('agent away'))).toMatchObject({ status: 'failed', kind: 'environment' })
+  })
+
+  it('leaves the last action as it was, as any check does', async () => {
+    const flow = parseFlow(`steps:\n  - ${OFF}\n`, 't.yaml')
+    let now = 0
+    const driver = { queryUITree: async () => wifi(false), screenshot: async () => Buffer.from('') } as unknown as FlowDriver
+    const result = await runFlow(flow, driver, { clock: { now: () => now, sleep: async (ms) => { now += ms } }, lastAction: { at: 0, screen: [] } })
+    expect(result.lastAction).toMatchObject({ at: 0, screen: [] })
+  })
+})

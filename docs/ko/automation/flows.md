@@ -53,7 +53,7 @@ steps:
 | `swipe` | `{ from, to, durationMs? }` | 두 지점 사이를 스와이프합니다. 좌표는 0~1. `durationMs`는 밀리초 단위 숫자이며 기본값 300, 최대 2147483647입니다. 소수(예: 250.5)도 허용됩니다. |
 | `scroll` | 키워드, `scroll: <방향>` 또는 `{ direction, until }` | 화면을 스크롤합니다. 인자 없는 형태는 아래로 스크롤합니다. `until`을 주면 그 요소가 화면에 나올 때까지 스크롤합니다. [요소까지 스크롤](#scrolling-to-an-element)을 참고하세요. |
 | `openUrl` | URL 문자열 | 딥 링크나 URL을 엽니다. |
-| `assertVisible` | 셀렉터 | 요소가 나타날 때까지 기다립니다. 나타나지 않으면 실패합니다. |
+| `assertVisible` | 셀렉터 | 요소가 나타날 때까지 기다립니다. 나타나지 않으면 실패합니다. `checked`를 더하면 스위치나 체크박스가 켜지거나 꺼질 때까지 기다립니다. [스위치 상태 확인](#checking-a-switch)을 참고하세요. |
 | `assertNotVisible` | 셀렉터 | 요소가 사라질 때까지 기다립니다. 사라지지 않으면 실패합니다. |
 | `assertField` | 문자열 또는 `{ value, exact, id, timeout }` | 포커스된 입력 필드의 값을 확인합니다. [필드 값 확인](#checking-a-field)을 참고하세요. |
 | `pressButton` | 버튼 이름 | 하드웨어 버튼을 누릅니다. [하드웨어 버튼](#hardware-buttons)을 보세요. |
@@ -181,7 +181,22 @@ adb fallback으로 스트리밍하는 Android 기기에서 길게 누르려면 �
 - 이전 버전의 `tapflow`는 이 단계가 있는 플로우를 거부합니다. CI에서 쓰는 `tapflow`도 업데이트하세요.
 - `turnOn`과 `turnOff`에는 `expect`를 쓸 수 없습니다. 스위치를 바꾼 뒤 화면의 다른 부분도 바뀌었는지 확인하려면 다음 단계에 `assertVisible`을 추가하세요.
 
-[`expect`](#expected-effects)에 쓰는 `checked`는 탭한 뒤의 상태를 확인하는 조건입니다. `turnOn`과 `turnOff`는 상태를 바꾸고 결과까지 확인하는 동작입니다.
+### 스위치 상태 확인 {#checking-a-switch}
+
+스위치나 체크박스를 누르지 않고 상태만 확인하려면 `assertVisible`에 `checked`를 더합니다. 켜짐은 `true`, 꺼짐은 `false`입니다.
+
+```yaml
+- assertVisible: { id: "wifi", checked: true }
+- assertVisible: { text: "Notifications", checked: false }
+```
+
+- 스위치나 체크박스를 찾는 방법은 `turnOn`과 같습니다. 셀렉터의 `timeout`이 지날 때까지 그 상태가 되지 않으면 실패합니다.
+- 화면이 막 바뀌었을 때는 앱이 저장된 값을 불러오기 전이라 스위치가 기본값으로 보일 수 있습니다. 그래서 화면이 바뀐 뒤 0.6초 동안, 계속 움직이는 화면이면 1.2초 동안 상태를 더 확인하고 통과합니다.
+- 켜짐이나 꺼짐을 알리지 않는 요소는 `checked: false`로 확인해도 실패합니다. 일부만 선택된 체크박스는 Android에서는 꺼짐으로 읽히고 iOS에서는 상태를 알 수 없습니다.
+- `assertNotVisible`에는 `checked`를 쓸 수 없습니다. 스위치가 꺼져 있는지 확인하려면 `assertVisible`에 `checked: false`를 쓰세요.
+- 이전 버전의 `tapflow`는 여기에 `checked`를 쓴 플로우를 거부합니다.
+
+[`expect`](#expected-effects)에 쓰는 `checked`는 탭한 뒤의 상태를 그 탭 단계 안에서 확인합니다.
 
 ### 좌표 탭 {#tapping-a-point}
 
@@ -499,7 +514,7 @@ tapflow flow import --from maestro .maestro/
 - tapflow에 대응하는 단계가 없는 명령(`takeScreenshot`, `hideKeyboard`, `copyTextFrom`, `doubleTapOn`, `retry` 등)과 스크립트(`evalScript`, `runScript`, `assertTrue`)
 - `while`을 쓰는 `repeat`, `when`을 쓰는 `runFlow`, `onFlowStart`·`onFlowComplete` 훅
 - `optional: true`. tapflow의 단계는 실행되거나 플로우를 실패시키거나 둘 중 하나입니다.
-- 대응하는 기능이 없는 셀렉터 옵션: 상대 위치(`below`, `above`, `leftOf`, `rightOf`), 계층(`childOf`, `containsChild`, `containsDescendants`), 상태(`enabled`, `checked`, `selected`, `focused`), 크기(`width`, `height`, `tolerance`), `traits`, `css`, `point`
+- 대응하는 기능이 없는 셀렉터 옵션: 상대 위치(`below`, `above`, `leftOf`, `rightOf`), 계층(`childOf`, `containsChild`, `containsDescendants`), 상태(`enabled`, `selected`, `focused`, 그리고 `assertVisible`과 `extendedWaitUntil`의 `visible`이 아닌 곳에 쓴 `checked`), 크기(`width`, `height`, `tolerance`), `traits`, `css`, `point`
 - `index`. Maestro는 화면 위치 순으로, tapflow는 트리 순서로 매치를 세기 때문에 같은 인덱스가 다른 요소를 누를 수 있습니다.
 - `assertNotVisible`, 그리고 `notVisible`을 쓰는 `extendedWaitUntil`. Maestro는 `text`와 `id`를 대소문자를 무시하고 비교하고 text는 hint 텍스트와도 비교하므로, 더 좁게 매칭하면 요소가 화면에 있는데도 이 검증이 통과할 수 있습니다.
 - `stopApp: false`, `clearKeychain`, `permissions`를 쓰거나 다른 앱을 여는 `launchApp`. `PORTRAIT`가 아닌 `setOrientation`. 100이 아닌 `visibilityPercentage`나 `centerElement: true`를 쓰는 `scrollUntilVisible`

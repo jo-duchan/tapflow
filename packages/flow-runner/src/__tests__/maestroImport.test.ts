@@ -638,4 +638,14 @@ describe('Maestro\'s own Wikipedia suite, imported as written', () => {
     expect(gaps(r).map((g) => g.reason)).toEqual(['unsupported-option', 'conditional', 'unsupported-option', 'script', 'script', 'script'])
     expect(r.report.assertions).toEqual({ source: 3, converted: 2 })
   })
+
+  it('carries checked over on a check, and leaves it a gap where it picks what to touch', () => {
+    const r = one('- assertVisible:\n    id: wifi\n    checked: false\n- extendedWaitUntil:\n    visible:\n      id: wifi\n      checked: "true"\n    timeout: 3000\n')
+    expect(r.flow!.steps).toEqual([
+      { type: 'assertVisible', selector: { id: 'wifi', timeoutMs: 17000 }, checked: false },
+      { type: 'assertVisible', selector: { id: 'wifi', timeoutMs: 3000 }, checked: true },
+    ])
+    const no = one('- tapOn:\n    id: wifi\n    checked: false\n- assertVisible:\n    id: wifi\n    checked: maybe\n- assertNotVisible:\n    id: wifi\n    checked: true\n')
+    expect(gaps(no).map((g) => [g.command, g.reason])).toEqual([['tapOn', 'selector'], ['assertVisible', 'unsupported-option'], ['assertNotVisible', 'selector']])
+  })
 })

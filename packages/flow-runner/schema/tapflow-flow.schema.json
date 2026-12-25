@@ -107,6 +107,37 @@
         }
       ]
     },
+    "selectorChecked": {
+      "description": "A selector with \"checked\": whether the switch or checkbox it names is on.",
+      "oneOf": [
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["checked"],
+          "anyOf": [{ "required": ["id"] }, { "required": ["label"] }, { "required": ["role"] }],
+          "dependencies": { "exact": ["label"] },
+          "properties": {
+            "id": { "type": "string", "minLength": 1 },
+            "label": { "type": "string", "minLength": 1 },
+            "role": { "type": "string", "minLength": 1 },
+            "index": { "type": "integer", "minimum": 0 },
+            "exact": { "const": true },
+            "timeout": { "type": "number", "minimum": 0.0005, "maximum": 2147483.647 },
+            "checked": { "type": "boolean" }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["text", "checked"],
+          "properties": {
+            "text": { "type": "string", "minLength": 1 },
+            "timeout": { "type": "number", "minimum": 0.0005, "maximum": 2147483.647 },
+            "checked": { "type": "boolean" }
+          }
+        }
+      ]
+    },
     "point": {
       "type": "array",
       "minItems": 2,
@@ -235,7 +266,10 @@
                 "durationMs": { "type": "number", "exclusiveMinimum": 0, "maximum": 2147483647, "default": 300 }
               }
             },
-            "assertVisible": { "$ref": "#/definitions/selector" },
+            "assertVisible": {
+              "description": "Wait until the element is on screen. With \"checked\", until the switch or checkbox it names is on (true) or off (false), without pressing it.",
+              "oneOf": [{ "$ref": "#/definitions/selector" }, { "$ref": "#/definitions/selectorChecked" }]
+            },
             "assertNotVisible": { "$ref": "#/definitions/selector" },
             "assertField": {
               "description": "The focused field holds a value: what the keys typed became on the device. A string is the whole value. Never a field that hides its text, whose value is not read.",

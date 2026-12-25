@@ -73,7 +73,9 @@ export type Step =
   /** With `until`, scrolls until that element is on screen rather than once — what a swipe was for, not how far it went. */
   | { type: 'scroll'; direction: ScrollDirection; until?: Selector }
   | { type: 'openUrl'; url: string }
-  | { type: 'assertVisible'; selector: Selector }
+  /** `checked`: the switch or checkbox the selector names is on (`true`) or off (`false`), found and read as `turnOn` does
+   *  but never pressed. On the step, not in `Selector`: a scroll or a tap to "the one that is on" is not a thing a flow says. */
+  | { type: 'assertVisible'; selector: Selector; checked?: boolean }
   | { type: 'assertNotVisible'; selector: Selector }
   /** `assertField: { value, exact, id, timeout }` — the focused field holds `value` (#1486): what a key became on the
    *  device, which the tree cannot show for a field whose text it hides or cuts. `exact: false` is a part of it, `id` the
@@ -359,8 +361,22 @@ function parseAction(raw: unknown, ctx: string): Step {
       if (Array.isArray(value)) throw new ValidationError(`${ctx}: "${key}" needs an element, not a point: a point has no on or off to read`)
       return { type: key, selector: parseSelector(value, ctx) }
     }
-    case 'assertVisible': return { type: 'assertVisible', selector: parseSelector(value, ctx) }
-    case 'assertNotVisible': return { type: 'assertNotVisible', selector: parseSelector(value, ctx) }
+    case 'assertVisible': {
+      // Taken off the mapping before the selector is read, as `tapOn`'s `at` is.
+      if (isRecord(value) && Object.hasOwn(value, 'checked')) {
+        const { checked, ...selector } = value
+        if (typeof checked !== 'boolean') throw new ValidationError(`${ctx}: "checked" must be true or false`)
+        return { type: 'assertVisible', selector: parseSelector(selector, ctx), checked }
+      }
+      return { type: 'assertVisible', selector: parseSelector(value, ctx) }
+    }
+    case 'assertNotVisible': {
+      // "Not there" and "there, but off" would be one answer.
+      if (isRecord(value) && Object.hasOwn(value, 'checked')) {
+        throw new ValidationError(`${ctx}: "assertNotVisible" does not take "checked": to check that a switch is off, use assertVisible with checked: false`)
+      }
+      return { type: 'assertNotVisible', selector: parseSelector(value, ctx) }
+    }
     case 'assertField': return parseAssertField(value, ctx)
     case 'inputText': {
       if (isRecord(value) && !('secret' in value)) {

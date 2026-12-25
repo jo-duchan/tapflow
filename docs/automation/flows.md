@@ -53,7 +53,7 @@ These steps cover most scenarios.
 | `swipe` | `{ from, to, durationMs? }` | Swipes between two points. Coordinates are 0–1. `durationMs` is milliseconds as a number, default 300, max 2147483647. Fractional values (e.g. 250.5) are accepted. |
 | `scroll` | keyword, `scroll: <direction>` or `{ direction, until }` | Scrolls the screen. The bare keyword scrolls down. With `until`, it scrolls until that element is on screen. See [Scrolling to an element](#scrolling-to-an-element). |
 | `openUrl` | URL string | Opens a deep link or URL. |
-| `assertVisible` | selector | Waits until the element appears; fails if it does not. |
+| `assertVisible` | selector | Waits until the element appears; fails if it does not. With `checked`, waits until a switch or checkbox is on or off. See [Checking a switch](#checking-a-switch). |
 | `assertNotVisible` | selector | Waits until the element disappears; fails if it does not. |
 | `assertField` | string or `{ value, exact, id, timeout }` | Checks the value of the input field that has focus. See [Checking a field's value](#checking-a-field). |
 | `pressButton` | button name | Presses a hardware button. See [Hardware buttons](#hardware-buttons). |
@@ -179,7 +179,22 @@ A `tapOn` flips a switch whatever state it is in, so a flow written to turn it o
 - An older `tapflow` refuses a flow with these steps. Update the `tapflow` your CI uses as well.
 - `turnOn` and `turnOff` do not take `expect`. To check what else the switch changed, add an `assertVisible` after it.
 
-`checked`, which [`expect`](#expected-effects) takes, is a condition: it checks the state a tap left. `turnOn` and `turnOff` are actions that also check their own result.
+### Checking a switch {#checking-a-switch}
+
+To check a switch or checkbox without pressing it, add `checked` to `assertVisible`: `true` for on, `false` for off.
+
+```yaml
+- assertVisible: { id: "wifi", checked: true }
+- assertVisible: { text: "Notifications", checked: false }
+```
+
+- The step finds the switch or checkbox the same way as `turnOn`, and fails if it is not in that state before the selector's `timeout` runs out.
+- Right after the screen changes, a switch can show its default before the app loads the saved value. So after a change, the step keeps reading the screen for 0.6 seconds before it passes, or for 1.2 seconds on a screen that never stops moving.
+- An element that does not report on or off fails, with `checked: false` too. A partly selected checkbox reads as off on Android and has no known state on iOS.
+- `assertNotVisible` does not take `checked`. To check that a switch is off, use `assertVisible` with `checked: false`.
+- An older `tapflow` refuses a flow that uses `checked` here.
+
+The `checked` in an [`expect`](#expected-effects) checks the state a tap left, as part of that tap's step.
 
 ### Tapping a point {#tapping-a-point}
 
@@ -495,7 +510,7 @@ A command that cannot be converted is a gap in the report, with its file, line a
 - Commands with no tapflow step, such as `takeScreenshot`, `hideKeyboard`, `copyTextFrom`, `doubleTapOn` and `retry`, and scripts: `evalScript`, `runScript` and `assertTrue`.
 - `repeat` with `while`, `runFlow` with `when`, and `onFlowStart` / `onFlowComplete` hooks.
 - `optional: true`, since a tapflow step either runs or fails the flow.
-- Selector options with no counterpart: relative position (`below`, `above`, `leftOf`, `rightOf`), hierarchy (`childOf`, `containsChild`, `containsDescendants`), state (`enabled`, `checked`, `selected`, `focused`), size (`width`, `height`, `tolerance`), `traits`, `css` and `point`.
+- Selector options with no counterpart: relative position (`below`, `above`, `leftOf`, `rightOf`), hierarchy (`childOf`, `containsChild`, `containsDescendants`), state (`enabled`, `selected`, `focused`, and `checked` anywhere but in `assertVisible` and the `visible` of `extendedWaitUntil`), size (`width`, `height`, `tolerance`), `traits`, `css` and `point`.
 - `index`, because Maestro counts matches by screen position and tapflow in tree order, so the same index could tap another element.
 - `assertNotVisible`, and `extendedWaitUntil` with `notVisible`. Maestro matches `text` and `id` ignoring case, and text also against hint text, so a narrower match could make these assertions pass while the element is on screen.
 - `launchApp` with `stopApp: false`, `clearKeychain` or `permissions`, or for another app. `setOrientation` other than `PORTRAIT`. `scrollUntilVisible` with `visibilityPercentage` other than 100, or `centerElement: true`.

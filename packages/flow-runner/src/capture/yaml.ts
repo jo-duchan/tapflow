@@ -11,6 +11,13 @@ function insideValue(s: Selector, inside: InElement | undefined): unknown {
   return typeof sel === 'string' ? { text: sel, at } : { ...(sel as Record<string, unknown>), at }
 }
 
+/** `checked` beside the selector's keys, a mapping for the same reason. */
+function checkedValue(s: Selector, checked: boolean | undefined): unknown {
+  const sel = selectorValue(s)
+  if (checked === undefined) return sel
+  return typeof sel === 'string' ? { text: sel, checked } : { ...(sel as Record<string, unknown>), checked }
+}
+
 function selectorValue(s: Selector): unknown {
   // A wait has nowhere to go on a bare string; `{ text, timeout }` is the same selector with one (an agent's run_flow step).
   if (s.text !== undefined) return s.timeoutMs !== undefined ? { text: s.text, timeout: s.timeoutMs / 1000 } : s.text
@@ -47,7 +54,7 @@ function actionValue(step: Step): unknown {
     case 'swipe': return { swipe: { from: step.from, to: step.to, durationMs: step.durationMs } }
     case 'scroll': return { scroll: step.until ? { direction: step.direction, until: selectorValue(step.until) } : step.direction }
     case 'openUrl': return { openUrl: step.url }
-    case 'assertVisible': return { assertVisible: selectorValue(step.selector) }
+    case 'assertVisible': return { assertVisible: checkedValue(step.selector, step.checked) }
     case 'assertNotVisible': return { assertNotVisible: selectorValue(step.selector) }
     case 'assertField': {
       const rest = { ...(step.exact === false ? { exact: false } : {}), ...(step.id !== undefined ? { id: step.id } : {}), ...(step.timeoutMs !== undefined ? { timeout: step.timeoutMs / 1000 } : {}) }
