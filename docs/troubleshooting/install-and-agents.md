@@ -93,6 +93,13 @@ The `adb` line can warn or fail:
   export PATH=$PATH:$ANDROID_HOME/platform-tools
   ```
 
+  On Linux, the default SDK is `~/Android/Sdk`:
+
+  ```sh
+  export ANDROID_HOME=$HOME/Android/Sdk
+  export PATH=$PATH:$ANDROID_HOME/platform-tools
+  ```
+
   On Windows, add the SDK's `platform-tools` directory to your user `Path` in Environment Variables, then open a new terminal.
 
 - `adb not found. Run: tapflow setup android` is a failure: doctor found `adb` neither on `PATH` nor in the Android SDK. Run `tapflow setup android`.

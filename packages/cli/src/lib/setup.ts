@@ -15,13 +15,13 @@ import { terminalApprovalDeps } from './approval-prompt.js'
 import { isInteractive } from './interactive.js'
 import { findXcodeApp, selectedXcodeApp, DEFAULT_XCODE_APP } from './xcode.js'
 import { runSetupAndroidWindows, realWindowsDeps } from './setup-android-windows.js'
+import { runSetupAndroidLinux, realLinuxDeps } from './setup-android-linux.js'
+import { ANDROID_ENV_MARKER_END, ANDROID_ENV_MARKER_START, newShellHint } from './setup-android-common.js'
 
 // SetupStepResult = DoctorCheck + optional state (found/created/repaired); ok is untouched so doctor is unaffected.
 export type SetupStepState = 'found' | 'created' | 'repaired'
 export type SetupStepResult = DoctorCheck & { state?: SetupStepState }
 
-const PATH_MARKER_START = '# >>> tapflow android sdk >>>'
-const PATH_MARKER_END = '# <<< tapflow android sdk <<<'
 // SDK를 표준 경로에 자기완결로 고정한다(cmdline-tools·platform-tools·emulator·system-image 모두 이 아래).
 const ANDROID_SDK_DIR = join(homedir(), 'Library', 'Android', 'sdk')
 const XCODE_APPSTORE = 'https://apps.apple.com/app/xcode/id497799835'
@@ -82,8 +82,11 @@ function hasIosDevice(): boolean {
 
 export async function runSetupAndroid(): Promise<SetupStepResult[]> {
   // Windows has no Homebrew: winget/Temurin zip, Google's cmdline-tools zip, then the same SDK
-  // packages and AVD set as below (setup-android-windows.ts). macOS and Linux are unchanged.
+  // packages and AVD set as below (setup-android-windows.ts). Linux has no Homebrew either, and no
+  // winget: Temurin tar.gz, Google's Linux cmdline-tools zip, and a KVM check (setup-android-linux.ts).
+  // macOS (and any other platform) keeps the Homebrew path below.
   if (process.platform === 'win32') return runSetupAndroidWindows(realWindowsDeps())
+  if (process.platform === 'linux') return runSetupAndroidLinux(realLinuxDeps())
   const results: SetupStepResult[] = []
   const brew = await checkAndFixHomebrew()
   results.push(brew)
@@ -594,12 +597,6 @@ async function checkAndFixAndroidSdk(brewAvailable: boolean, javaOk: boolean): P
   }
 }
 
-// env가 rc에 있지만 현재 쉘엔 반영 안 된 경우의 안내. cmdSetup이 이 문구('new terminal')를 감지해 배너 뒤에 강조한다.
-function newShellHint(file: string): string {
-  const shell = file.endsWith('.zshrc') ? 'zsh' : file.endsWith('.bashrc') ? 'bash' : '$SHELL'
-  return `ANDROID_HOME/PATH is configured in ${file} — open a new terminal (or run: exec ${shell}) to use them.`
-}
-
 // 부팅하지 않는다 — AVD가 준비됐는지만 보장(없으면 폼팩터별 AVD 생성). 시스템 이미지는 SDK 단계에서 설치됨.
 async function checkAndFixAvd(sdkOk: boolean): Promise<SetupStepResult> {
   if (!sdkOk) {
@@ -690,14 +687,14 @@ function registerAndroidEnv(): { added: boolean; file: string } | null {
   const file = shellRcPath()
   if (!file) return null
   const existing = existsSync(file) ? readFileSync(file, 'utf8') : ''
-  if (existing.includes(PATH_MARKER_START)) {
+  if (existing.includes(ANDROID_ENV_MARKER_START)) {
     return { added: false, file }
   }
   const block =
-    `\n${PATH_MARKER_START}\n` +
+    `\n${ANDROID_ENV_MARKER_START}\n` +
     `export ANDROID_HOME="${ANDROID_SDK_DIR}"\n` +
     `export PATH="$ANDROID_HOME/platform-tools:$ANDROID_HOME/emulator:$PATH"\n` +
-    `${PATH_MARKER_END}\n`
+    `${ANDROID_ENV_MARKER_END}\n`
   appendFileSync(file, block)
   return { added: true, file }
 }

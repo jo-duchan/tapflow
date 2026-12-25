@@ -45,7 +45,7 @@ QA, Developer, Admin 역할의 팀원도 빌드를 올릴 수 있습니다. CI�
   팀마다 Mac, Linux 서버 또는 Docker에서 릴레이 하나를 운영합니다. 조작과 화면이 느려지지 않도록 기기를 실행하는 Mac과 같은 로컬 네트워크(LAN)에 두세요.
 - **에이전트**는 iOS 시뮬레이터와 Android 에뮬레이터를 실행하고 그 화면을 릴레이로 스트리밍하는 tapflow 프로세스입니다.
 
-  보통 Mac에서 실행합니다. Android만 쓴다면 Windows에서도 실행할 수 있으며 Windows는 커뮤니티에서 지원합니다([시스템 요구사항](/ko/operate/requirements#windows) 참고).
+  보통 Mac에서 실행합니다. Android만 쓴다면 Windows나 Linux에서도 실행할 수 있으며 둘 다 커뮤니티에서 지원합니다([시스템 요구사항 → Windows](/ko/operate/requirements#windows), [시스템 요구사항 → Linux](/ko/operate/requirements#linux) 참고).
   ::: aside
   이 문서에서 "에이전트"는 항상 tapflow 에이전트를 뜻합니다. Claude Code 같은 AI 도구는 구분해서 "AI 에이전트"라고 부릅니다.
   :::

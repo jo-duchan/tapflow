@@ -5,7 +5,7 @@ description: "Check a Mac with tapflow doctor and install what is missing with t
 
 # Environment Setup
 
-A Mac that runs devices for tapflow needs Xcode for iOS simulators and the Android SDK for Android emulators. `tapflow doctor` shows what is in place and what is missing, and `tapflow setup` installs most of what is missing. This page describes a Mac. On a Windows PC, `tapflow setup android` and `tapflow doctor android` work too ([Requirements → Windows](/operate/requirements#windows)), and setup writes the SDK settings to your user environment instead of a shell file.
+A Mac that runs devices for tapflow needs Xcode for iOS simulators and the Android SDK for Android emulators. `tapflow doctor` shows what is in place and what is missing, and `tapflow setup` installs most of what is missing. This page describes a Mac. On Linux or a Windows PC, `tapflow setup android` and `tapflow doctor android` work too ([Requirements → Linux](/operate/requirements#linux), [Requirements → Windows](/operate/requirements#windows)); setup writes the SDK settings to `~/.bashrc` or `~/.zshrc` on Linux and to your user environment on Windows.
 
 ## Check with tapflow doctor {#tapflow-doctor}
 
@@ -69,6 +69,10 @@ Run in a terminal, setup asks before most installs and then runs them. Both its 
 4. **AVDs**: if there is no AVD at all, asks and then creates up to four, one per form factor: `tapflow-compact`, `tapflow-phone`, `tapflow-large` and `tapflow-tablet`. If any AVD already exists, it creates none.
 
 setup also writes two settings to `~/.zshrc` or `~/.bashrc`, whichever your shell uses: it sets `ANDROID_HOME` to the SDK, and adds the SDK's `platform-tools` and `emulator` directories to `PATH`. With another shell, add them yourself. The terminal you ran setup in does not pick them up, so open a new one (or run `exec $SHELL`), then run `tapflow doctor` to check.
+
+On Linux, `tapflow setup android` follows the same steps without Homebrew: it finds or unpacks a JDK, uses `ANDROID_HOME`, `ANDROID_SDK_ROOT` or `~/Android/Sdk` as the SDK directory, and checks KVM hardware acceleration at the end. Setup needs `unzip` to extract the command-line tools. It needs an x64 host: Google's Android SDK does not ship an emulator package for Linux arm64, so setup stops on arm64 unless the emulator is already installed, and the AVDs use an `x86_64` system image. When your shell is bash or zsh, setup asks before adding `ANDROID_HOME` and the SDK's tool folders to `~/.bashrc` or `~/.zshrc`; for another shell it prints the lines to add by hand.
+
+On a Windows PC, `tapflow setup android` installs the SDK at `%LOCALAPPDATA%\Android\Sdk`, or at `ANDROID_HOME` or `ANDROID_SDK_ROOT` when one is set, writes the SDK settings to your user environment instead of a shell file, and checks hardware acceleration at the end. See [Requirements → Windows](/operate/requirements#windows).
 
 ## Devices start when a session opens {#booting-is-automatic}
 

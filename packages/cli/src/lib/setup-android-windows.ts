@@ -10,6 +10,18 @@ import { confirm, isCancel } from '@clack/prompts'
 import { findOnPath } from '@tapflowio/agent-core/utils'
 import { isInteractive } from './interactive.js'
 import type { SetupStepResult } from './setup.js'
+import {
+  ANDROID_AVD_IMAGE_API, ANDROID_BUILD_TOOLS, ANDROID_JDK_MAJOR, ANDROID_JDK_MIN_MAJOR, ANDROID_REPOSITORY_XML,
+  ANDROID_AVD_SPECS, LICENSE_INPUT, SDKMANAGER_INSTALL_ATTEMPTS,
+  adoptiumApiUrl, androidSystemImage, parseAdoptiumAssets, parseCmdlineToolsArchive, parseDeviceIds, parseJavaMajor,
+  type AdoptiumPackage, type AndroidSetupDeps, type JdkFound, type RepoArchive, type RunOptions, type RunResult,
+} from './setup-android-common.js'
+
+export {
+  ANDROID_REPOSITORY_XML, ANDROID_AVD_SPECS as WINDOWS_AVD_SPECS, SDKMANAGER_INSTALL_ATTEMPTS,
+  adoptiumApiUrl, parseAdoptiumAssets, parseCmdlineToolsArchive, parseDeviceIds, parseJavaMajor,
+  type AdoptiumPackage, type JdkFound, type RepoArchive, type RunOptions, type RunResult,
+}
 
 // `tapflow setup android` on Windows, without Android Studio (#1100 follow-up).
 //
@@ -30,59 +42,16 @@ import type { SetupStepResult } from './setup.js'
 // Nothing here needs administrator rights. winget may raise its own UAC prompt for the JDK MSI; the
 // zip path never does. Windows features (WHPX, Hyper-V) are reported, never changed.
 
-export const WINDOWS_JDK_MIN_MAJOR = 17
-export const WINDOWS_JDK_MAJOR = 21
+export const WINDOWS_JDK_MIN_MAJOR = ANDROID_JDK_MIN_MAJOR
+export const WINDOWS_JDK_MAJOR = ANDROID_JDK_MAJOR
 export const WINGET_JDK_ID = `EclipseAdoptium.Temurin.${WINDOWS_JDK_MAJOR}.JDK`
-export const ANDROID_REPOSITORY_XML = 'https://dl.google.com/android/repository/repository2-3.xml'
-const ANDROID_REPOSITORY_BASE = 'https://dl.google.com/android/repository/'
 
 /** Same packages as the macOS path (setup.ts), plus the platform the system image targets. */
-export const WINDOWS_AVD_IMAGE_API = 'android-35'
-export const WINDOWS_BUILD_TOOLS = '35.0.0'
-
-/** The macOS path's AVD set, reused so a team sees the same device names on both hosts. */
-export const WINDOWS_AVD_SPECS: { name: string; deviceCandidates: string[] }[] = [
-  { name: 'tapflow-compact', deviceCandidates: ['pixel_5', 'pixel_4a', 'pixel_4'] },
-  { name: 'tapflow-phone', deviceCandidates: ['pixel_7', 'pixel_6', 'pixel'] },
-  { name: 'tapflow-large', deviceCandidates: ['pixel_7_pro', 'pixel_6_pro', 'pixel_4_xl'] },
-  { name: 'tapflow-tablet', deviceCandidates: ['pixel_tablet', 'pixel_c', 'Nexus 10'] },
-]
-
-export interface RunResult {
-  status: number | null
-  stdout: string
-  stderr: string
-}
-
-export interface RunOptions {
-  env?: NodeJS.ProcessEnv
-  input?: string
-  /** Stream the tool's output to the terminal (installs); otherwise capture it. */
-  inherit?: boolean
-}
+export const WINDOWS_AVD_IMAGE_API = ANDROID_AVD_IMAGE_API
+export const WINDOWS_BUILD_TOOLS = ANDROID_BUILD_TOOLS
 
 /** Everything that touches the machine, so the flow can be tested on any host. */
-export interface WindowsSetupDeps {
-  env: NodeJS.ProcessEnv
-  arch: string
-  home: string
-  /** The per-machine home for downloaded tools: `~/.tapflow`, as the tunnel binaries' cache. */
-  toolsHome: () => string
-  exists: (p: string) => boolean
-  readdir: (p: string) => string[]
-  mkdirp: (p: string) => void
-  rename: (from: string, to: string) => void
-  remove: (p: string) => void
-  tempDir: () => string
-  run: (file: string, args: string[], opts?: RunOptions) => RunResult
-  which: (name: string) => string | null
-  fetchText: (url: string) => Promise<string>
-  download: (url: string, dest: string) => Promise<void>
-  fileHash: (file: string, algorithm: 'sha1' | 'sha256') => Promise<string>
-  interactive: () => boolean
-  confirm: (message: string) => Promise<boolean>
-  log: (line: string) => void
-}
+export type WindowsSetupDeps = AndroidSetupDeps
 
 // ── command lines ──────────────────────────────────────────────────────────
 
@@ -135,7 +104,7 @@ export function managedJdkRoot(deps: Pick<WindowsSetupDeps, 'toolsHome'>): strin
 }
 
 export function windowsSystemImage(arch: string): string {
-  return `system-images;${WINDOWS_AVD_IMAGE_API};google_apis;${arch === 'arm64' ? 'arm64-v8a' : 'x86_64'}`
+  return androidSystemImage(arch)
 }
 
 const sdkmanagerOf = (sdk: string) => winPath.join(sdk, 'cmdline-tools', 'latest', 'bin', 'sdkmanager.bat')
@@ -146,21 +115,11 @@ const emulatorOf = (sdk: string) => winPath.join(sdk, 'emulator', 'emulator.exe'
 
 // ── JDK ────────────────────────────────────────────────────────────────────
 
-/** The major version `java -version` reports (`"17.0.18"` → 17, `"1.8.0_402"` → 8), or null. */
-export function parseJavaMajor(versionOutput: string): number | null {
-  const m = versionOutput.match(/version "(\d+)(?:\.(\d+))?/)
-  if (!m) return null
-  const first = Number(m[1])
-  return first === 1 && m[2] ? Number(m[2]) : first
-}
-
 function javaMajorAt(deps: WindowsSetupDeps, javaExe: string): number | null {
   const r = deps.run(javaExe, ['-version'])
   // `java -version` writes to stderr.
   return parseJavaMajor(`${r.stderr}\n${r.stdout}`)
 }
-
-export interface JdkFound { javaHome: string | null; javaExe: string; major: number }
 
 /** A usable JDK (17+): JAVA_HOME first, then `java` on PATH, then one tapflow downloaded earlier. */
 export function findUsableJdk(deps: WindowsSetupDeps): JdkFound | null {
@@ -203,27 +162,8 @@ function wingetJdkHomes(deps: WindowsSetupDeps): string[] {
   return homes
 }
 
-export interface AdoptiumPackage { link: string; checksum: string; name: string }
-
-export function adoptiumApiUrl(arch: string): string {
-  const a = arch === 'arm64' ? 'aarch64' : 'x64'
-  return `https://api.adoptium.net/v3/assets/latest/${WINDOWS_JDK_MAJOR}/hotspot?architecture=${a}&image_type=jdk&os=windows&vendor=eclipse`
-}
-
-/** The zip package in an Adoptium `assets/latest` answer. */
-export function parseAdoptiumAssets(json: string): AdoptiumPackage | null {
-  let data: unknown
-  try { data = JSON.parse(json) } catch { return null }
-  if (!Array.isArray(data)) return null
-  for (const asset of data as { binary?: { package?: Partial<AdoptiumPackage> } }[]) {
-    const p = asset.binary?.package
-    if (p?.link && p.checksum && p.name?.endsWith('.zip')) return { link: p.link, checksum: p.checksum, name: p.name }
-  }
-  return null
-}
-
 async function installJdkFromZip(deps: WindowsSetupDeps): Promise<JdkFound | null> {
-  const pkg = parseAdoptiumAssets(await deps.fetchText(adoptiumApiUrl(deps.arch)))
+  const pkg = parseAdoptiumAssets(await deps.fetchText(adoptiumApiUrl(deps.arch, 'windows')), '.zip')
   if (!pkg) return null
   const work = deps.tempDir()
   // One cleanup for the workspace's whole life: a rejected download or hash leaves no partial archive behind.
@@ -306,35 +246,8 @@ export function extractZip(deps: WindowsSetupDeps, zip: string, destDir: string)
 
 // ── cmdline-tools ──────────────────────────────────────────────────────────
 
-export interface RepoArchive { url: string; sha1: string; size: number; revision: string }
-
-/** The Windows archive of `cmdline-tools;latest` in Google's repository2 manifest. */
-export function parseCmdlineToolsArchive(xml: string): RepoArchive | null {
-  const start = xml.indexOf('<remotePackage path="cmdline-tools;latest"')
-  if (start < 0) return null
-  const end = xml.indexOf('</remotePackage>', start)
-  const pkg = xml.slice(start, end < 0 ? undefined : end)
-  const major = pkg.match(/<major>(\d+)<\/major>/)?.[1]
-  const minor = pkg.match(/<minor>(\d+)<\/minor>/)?.[1]
-  for (const a of pkg.split('<archive>').slice(1)) {
-    if (!/<host-os>windows<\/host-os>/.test(a)) continue
-    const url = a.match(/<url>([^<]+)<\/url>/)?.[1]
-    const sha1 = a.match(/<checksum type="sha1">([0-9a-f]{40})<\/checksum>/)?.[1]
-    const size = a.match(/<size>(\d+)<\/size>/)?.[1]
-    if (url && sha1) {
-      return {
-        url: /^https?:/.test(url) ? url : ANDROID_REPOSITORY_BASE + url,
-        sha1,
-        size: Number(size ?? 0),
-        revision: major ? `${major}.${minor ?? 0}` : 'latest',
-      }
-    }
-  }
-  return null
-}
-
 async function installCmdlineTools(deps: WindowsSetupDeps, sdk: string): Promise<string | null> {
-  const archive = parseCmdlineToolsArchive(await deps.fetchText(ANDROID_REPOSITORY_XML))
+  const archive = parseCmdlineToolsArchive(await deps.fetchText(ANDROID_REPOSITORY_XML), 'windows')
   if (!archive) throw new Error('cmdline-tools for Windows not found in the Android repository manifest')
   // Downloaded and unpacked beside its destination, so the final move is a rename on one volume
   // (an SDK on D: with %TEMP% on C: would fail with EXDEV).
@@ -413,11 +326,6 @@ export function sdkToolEnv(deps: WindowsSetupDeps, sdk: string, jdk: JdkFound | 
   }
   return env
 }
-
-const LICENSE_INPUT = 'y\n'.repeat(50)
-
-/** A dropped sdkmanager download (common on a large system image) is retried this many times. */
-export const SDKMANAGER_INSTALL_ATTEMPTS = 3
 
 export async function checkAndFixAndroidSdkWindows(
   deps: WindowsSetupDeps,
@@ -547,10 +455,6 @@ export function listAvdsWindows(deps: WindowsSetupDeps, sdk: string): string[] |
   return r.stdout.split(/\r?\n/).map((l) => l.trim()).filter((l) => l && !l.startsWith('INFO') && !l.startsWith('WARNING'))
 }
 
-export function parseDeviceIds(out: string): string[] {
-  return [...out.matchAll(/id:\s*\d+\s+or\s+"([^"]+)"/g)].map((m) => m[1]).filter((id): id is string => Boolean(id))
-}
-
 export async function checkAndFixAvdWindows(deps: WindowsSetupDeps, sdk: string, sdkOk: boolean, jdk: JdkFound | null): Promise<SetupStepResult> {
   if (!sdkOk) return { label: 'AVD', ok: false, detail: 'Set up the Android SDK first.' }
   const avds = listAvdsWindows(deps, sdk)
@@ -563,10 +467,10 @@ export async function checkAndFixAvdWindows(deps: WindowsSetupDeps, sdk: string,
   // set an earlier run left incomplete is offered to be finished: only the names still missing are made,
   // so the AVDs that exist are never overwritten. The AVDs already there make the step pass either way —
   // declining, or a name avdmanager cannot make, must not leave setup incomplete on every run after.
-  const missingOurs = WINDOWS_AVD_SPECS.filter((s) => !avds.includes(s.name))
+  const missingOurs = ANDROID_AVD_SPECS.filter((s) => !avds.includes(s.name))
   const finishing = avds.length > 0
-  if (finishing && (missingOurs.length === 0 || missingOurs.length === WINDOWS_AVD_SPECS.length)) return ready
-  const todo = finishing ? missingOurs : WINDOWS_AVD_SPECS
+  if (finishing && (missingOurs.length === 0 || missingOurs.length === ANDROID_AVD_SPECS.length)) return ready
+  const todo = finishing ? missingOurs : ANDROID_AVD_SPECS
   const stop = (fail: SetupStepResult): SetupStepResult => (finishing ? { ...ready, detail: fail.detail } : fail)
   const situation = finishing ? `Not created yet: ${todo.map((s) => s.name).join(', ')}.` : 'No AVD found.'
   const manualHint = 'Create an AVD with avdmanager.bat (see Android docs).'
@@ -578,8 +482,8 @@ export async function checkAndFixAvdWindows(deps: WindowsSetupDeps, sdk: string,
   const env = sdkToolEnv(deps, sdk, jdk)
   // Read before asking: a spec whose device ids this avdmanager does not offer cannot be made on any run.
   const available = parseDeviceIds(runTool(deps, avdmanager, ['list', 'device'], { env }).stdout)
-  const creatable: { spec: (typeof WINDOWS_AVD_SPECS)[number]; device: string }[] = []
-  const unavailable: (typeof WINDOWS_AVD_SPECS)[number][] = []
+  const creatable: { spec: (typeof ANDROID_AVD_SPECS)[number]; device: string }[] = []
+  const unavailable: (typeof ANDROID_AVD_SPECS)[number][] = []
   for (const spec of todo) {
     const device = spec.deviceCandidates.find((d) => available.includes(d))
     if (device) creatable.push({ spec, device })

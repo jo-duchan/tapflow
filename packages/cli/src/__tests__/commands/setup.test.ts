@@ -234,6 +234,39 @@ describe('cmdSetup', () => {
     expect(errLines.join('\n')).toMatch(/no supported platform/i)
   })
 
+  it('인자 없음 + linux + adb 없음 + TTY + Android 수락 → android만', async () => {
+    setTTY(true)
+    vi.spyOn(process, 'platform', 'get').mockReturnValue('linux')
+    mockResolveAdb.mockReturnValue(null)
+    mockConfirm.mockResolvedValue(true as never)
+
+    await cmdSetup()
+    expect(mockConfirm).toHaveBeenCalledWith({ message: 'Also set up Android? (adb not found)' })
+    expect(mockRunSetupIos).not.toHaveBeenCalled()
+    expect(mockRunSetupAndroid).toHaveBeenCalled()
+  })
+
+  it('인자 없음 + linux + adb 없음 + TTY + Android 거절 → 0개', async () => {
+    setTTY(true)
+    vi.spyOn(process, 'platform', 'get').mockReturnValue('linux')
+    mockResolveAdb.mockReturnValue(null)
+    mockConfirm.mockResolvedValue(false as never)
+
+    await cmdSetup()
+    expect(mockRunSetupIos).not.toHaveBeenCalled()
+    expect(mockRunSetupAndroid).not.toHaveBeenCalled()
+    expect(errLines.join('\n')).toMatch(/no supported platform/i)
+  })
+
+  it('Linux env hint uses the POSIX `exec $SHELL` wording', async () => {
+    vi.spyOn(process, 'platform', 'get').mockReturnValue('linux')
+    mockRunSetupAndroid.mockResolvedValue([
+      { label: 'Android SDK installed', ok: true, detail: 'SDK at /x. ANDROID_HOME/PATH is configured in /home/dev/.bashrc — open a new terminal to use them.' },
+    ])
+    await cmdSetup('android')
+    expect(logLines.join('\n')).toContain('exec $SHELL')
+  })
+
   it('알 수 없는 platform → warn + exit(1)', async () => {
     await expect(cmdSetup('windows')).rejects.toThrow('process.exit')
     expect(exitSpy).toHaveBeenCalledWith(1)
