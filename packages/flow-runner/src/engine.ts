@@ -891,16 +891,8 @@ class SettledState {
   private held: { el: UIElement; control: UIElement; since: number } | undefined
   /** What waiting on it may still add to the step's deadline. */
   private credit = HELD_MS
-  // When a read this step made found the screen moved, its first included. `movedAt` is the read before that one, a whole
-  // wait or a whole slow read ago: near enough for a touch, but a page that came up at the end of it would be believed the
-  // moment it showed.
-  private movedAt: number | undefined
-  private changedAt = 0
 
-  /** Made before the step's first read, so that what that read finds moved counts. */
-  constructor(private readonly pace: Pace) {
-    this.movedAt = pace.last?.movedAt
-  }
+  constructor(private readonly pace: Pace) {}
 
   /** Whether the last read had it so: the next one is of a control already seen. */
   get holding(): boolean {
@@ -916,10 +908,8 @@ class SettledState {
   early(el: UIElement, control: UIElement): number {
     const last = this.pace.last
     const now = this.pace.clock.now()
-    if (last?.movedAt !== this.movedAt) this.changedAt = now
-    this.movedAt = last?.movedAt
     if (!this.held || !sameControl(this.held.control, control) || !sameControl(this.held.el, el)) this.held = { el, control, since: now }
-    const quiet = last ? Math.max(last.at, last.movedAt ?? 0, this.changedAt) + TRANSITION_MS : now
+    const quiet = last ? Math.max(last.at, last.movedAt ?? 0, this.pace.shownAt ?? 0) + TRANSITION_MS : now
     return Math.min(quiet, this.held.since + HELD_MS) - now
   }
 

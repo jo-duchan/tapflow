@@ -135,6 +135,35 @@ describe('assertVisible with checked — what it waits out', () => {
     expect(r.failureMessage).toContain('is on, and did not turn off')
   })
 
+  // `opens` ms after the tap the page is up with the switch drawn off; it is on 400 ms after that.
+  const opening = async (steps: string, opens: number, readMs: number, options: EngineOptions = {}, tapped?: number) => {
+    let now = 0
+    let tappedAt = tapped
+    const driver = {
+      queryUITree: async () => {
+        now += readMs
+        if (tappedAt === undefined || now < tappedAt + opens) return [el({ role: 'button', label: 'Settings' })]
+        return [...wifi(now >= tappedAt + opens + 400), el({ role: 'text', label: 'Page', frame: ROW })]
+      },
+      tap: async () => { tappedAt = now },
+      screenshot: async () => Buffer.from('PNG'),
+    } as unknown as FlowDriver
+    return runFlow(parseFlow(`steps:\n${steps}`, 't.yaml'), driver, { clock: { now: () => now, sleep: async (ms) => { now += ms } }, defaultTimeoutMs: 4000, ...options })
+  }
+
+  it('a default when the step before was the one that saw the page come up', async () => {
+    const passed: string[] = []
+    for (const readMs of [50, 150, 340, 700]) for (let opens = 0; opens <= 2000; opens += 50) {
+      const r = await opening(`  - tapOn: Settings\n  - assertVisible: Page\n  - ${OFF}\n`, opens, readMs)
+      if (r.status === 'passed') passed.push(`${readMs} ms reads, up after ${opens} ms`)
+    }
+    expect(passed).toEqual([])
+  })
+
+  it.each([['whose screen is known', { at: 0, screen: [el({ role: 'button', label: 'Settings' })] }], ['whose screen is not', { at: 0 }]])('a default in a slow first read after an earlier run\'s action, %s', async (_, lastAction) => {
+    expect((await opening(`  - ${OFF}\n`, 800, 900, { lastAction }, 0)).status).toBe('failed')
+  })
+
   it('believes one that was so all along once the window after the last action is over', async () => {
     const r = await check(OFF, () => wifi(false), { lastAction: { at: 0, screen: [] } })
     expect(r.status).toBe('passed')
