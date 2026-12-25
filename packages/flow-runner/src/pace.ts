@@ -165,8 +165,10 @@ export class Pace {
                   this.movedAt = this.lastReadAt
                   this.shown = now
                 }
-              } else if (this.action && at < this.action.at + TRANSITION_MS && !(this.action.screen && positions(this.action.screen) === shape)) {
-                // A run's first read, begun inside the window of an earlier run's action: the page can have come up in it.
+              } else if (this.action && !(this.action.screen && positions(this.action.screen) === shape)) {
+                // A run's first read, and not of the screen before the last action: the page can have come up in it, or
+                // just before it in an earlier run. However old the action is, since a slow page outlasts its window; one
+                // long open costs a check of a switch one window, once.
                 this.shown = now
               }
               this.lastReadAt = now

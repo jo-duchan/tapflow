@@ -994,6 +994,10 @@ async function turn(driver: FlowDriver, written: Selector, want: boolean, timeou
   }
 }
 
+/** What a selector matched when it matched several, for the failure to name. What a field holds is left out. */
+const candidates = (matches: UIElement[]): string =>
+  matches.slice(0, 5).map((m) => `${m.role} "${m.role === 'input' || m.secure === true ? '' : m.label}"${m.identifier ? ` id=${m.identifier}` : ''}${m.placeholder ? ` placeholder="${m.placeholder}"` : ''}`).join(' | ')
+
 const keptChanging = (name: string, on: boolean): string => `${name} is ${onOff(on)}, but kept changing or moving, so whether it stays so is not known`
 
 /**
@@ -1039,7 +1043,7 @@ async function waitChecked(driver: FlowDriver, written: Selector, want: boolean,
       settled.lost()
       base = typeof control === 'string' ? control
         : control ? `${name} is ${onOff(!want)}, and did not turn ${onOff(want)} ${within}`
-          : found.length > 1 ? `${found.length} elements match ${name}, so which one to check is not known: add an index or a more specific role/label`
+          : found.length > 1 ? `${found.length} elements match ${name}, so which one to check is not known: add an index or a more specific role/label (candidates: ${candidates(found)})`
             : `no element matched ${name} ${within}`
     } else {
       lastError = latestError(lastError, q.transient)
@@ -1261,8 +1265,7 @@ async function resolveOne(
         const matches = matchSelector(q.tree, sel)
         if (matches.length === 1) return matches[0]
         if (matches.length > 1) {
-          const described = matches.slice(0, 5).map((m) => `${m.role} "${m.role === 'input' || m.secure === true ? '' : m.label}"${m.identifier ? ` id=${m.identifier}` : ''}${m.placeholder ? ` placeholder="${m.placeholder}"` : ''}`).join(' | ')
-          throw new StepFailure(`${matches.length} elements match ${describeSelector(sel)} — add an index or a more specific role/label (candidates: ${described})`)
+          throw new StepFailure(`${matches.length} elements match ${describeSelector(sel)} — add an index or a more specific role/label (candidates: ${candidates(matches)})`)
         }
       } else {
         lastError = latestError(lastError, q.transient)

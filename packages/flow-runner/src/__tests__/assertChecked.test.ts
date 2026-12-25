@@ -4,7 +4,7 @@ import { join } from 'path'
 import type { UIElement } from '@tapflowio/agent-core'
 import { runFlow, type EngineOptions, type FlowDriver } from '../engine.js'
 import { TransientQueryError } from '../errors.js'
-import { TRANSITION_MS } from '../pace.js'
+import { TRANSITION_MS, type LastAction } from '../pace.js'
 import { parseFlow } from '../schema.js'
 import { flowToYaml } from '../capture/yaml.js'
 
@@ -164,6 +164,42 @@ describe('assertVisible with checked — what it waits out', () => {
     expect((await opening(`  - ${OFF}\n`, 800, 900, { lastAction }, 0)).status).toBe('failed')
   })
 
+  // A run on its own clock, `start` ms after the tap an earlier run made; the screen is sampled as each read ends.
+  const later = async (start: number, readMs: number, opens: number, loads: number, lastAction: LastAction, failFirst = false) => {
+    let now = start
+    let reads = 0
+    const driver = {
+      queryUITree: async () => {
+        now += readMs
+        if (failFirst && reads++ === 0) throw new TransientQueryError('agent away')
+        return now < opens ? [el({ role: 'button', label: 'Settings' })] : wifi(now >= loads)
+      },
+      screenshot: async () => Buffer.from('PNG'),
+    } as unknown as FlowDriver
+    const r = await runFlow(parseFlow(`steps:\n  - ${OFF}\n`, 't.yaml'), driver, { clock: { now: () => now, sleep: async (ms) => { now += ms } }, defaultTimeoutMs: 4000, lastAction })
+    return { status: r.status, took: now - start }
+  }
+  const TAPPED: LastAction = { at: 0, screen: [el({ role: 'button', label: 'Settings' })] }
+
+  it('a default in a slow first read begun after the window of an earlier run\'s action', async () => {
+    expect((await later(650, 900, 1450, 1750, TAPPED)).status).toBe('failed')
+  })
+
+  it('a default on a page an earlier run saw come up just before it ended', async () => {
+    expect((await later(910, 5, 900, 1200, { ...TAPPED, movedAt: 100 })).status).toBe('failed')
+  })
+
+  it('a default in the first read that came back, after one that failed slowly', async () => {
+    expect((await later(10, 700, 1850, 2300, TAPPED, true)).status).toBe('failed')
+  })
+
+  it('waits one window on a page long open that no read of this run saw before, and none on the screen the action left', async () => {
+    const r = await later(60_000, 150, 500, Infinity, TAPPED)
+    expect(r.status).toBe('passed')
+    expect(r.took).toBeLessThanOrEqual(TRANSITION_MS + 2 * 150)
+    expect(await later(60_000, 150, 500, Infinity, { at: 0, screen: wifi(false) })).toEqual({ status: 'passed', took: 150 })
+  })
+
   it('believes one that was so all along once the window after the last action is over', async () => {
     const r = await check(OFF, () => wifi(false), { lastAction: { at: 0, screen: [] } })
     expect(r.status).toBe('passed')
@@ -182,6 +218,7 @@ describe('assertVisible with checked — what it waits out', () => {
     const r = await check(ON, () => two)
     expect(r).toMatchObject({ status: 'failed', kind: 'product' })
     expect(r.message).toContain('2 elements match id="wifi"')
+    expect(r.message).toContain('(candidates: switch "Wi-Fi" id=wifi | switch "Wi-Fi" id=wifi)')
   })
 
   it('names the last thing in the way, not the first', async () => {
