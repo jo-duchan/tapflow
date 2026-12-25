@@ -726,6 +726,8 @@ describe('arm64 and temp directory handling', () => {
     expect(results).toHaveLength(1)
     expect(results[0]).toMatchObject({ label: 'Android SDK', ok: false })
     expect(results[0]!.detail).toContain('arm64')
+    expect(results[0]!.detail).toContain(`Use an x64 Linux host. On arm64, setup continues only when an emulator is already installed at ${SDK}/emulator/emulator.`)
+    expect(results[0]!.detail).not.toMatch(/physical|adb/)
     expect(pc.prompts).toEqual([])
     expect(pc.downloads).toEqual([])
     expect(pc.calls).toEqual([])
