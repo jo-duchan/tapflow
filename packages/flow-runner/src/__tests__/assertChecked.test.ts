@@ -196,6 +196,7 @@ describe('assertVisible with checked — what it waits out', () => {
   it('waits one window on a page long open that no read of this run saw before, and none on the screen the action left', async () => {
     const r = await later(60_000, 150, 500, Infinity, TAPPED)
     expect(r.status).toBe('passed')
+    expect(r.took).toBeGreaterThanOrEqual(TRANSITION_MS)
     expect(r.took).toBeLessThanOrEqual(TRANSITION_MS + 2 * 150)
     expect(await later(60_000, 150, 500, Infinity, { at: 0, screen: wifi(false) })).toEqual({ status: 'passed', took: 150 })
   })
@@ -219,6 +220,11 @@ describe('assertVisible with checked — what it waits out', () => {
     expect(r).toMatchObject({ status: 'failed', kind: 'product' })
     expect(r.message).toContain('2 elements match id="wifi"')
     expect(r.message).toContain('(candidates: switch "Wi-Fi" id=wifi | switch "Wi-Fi" id=wifi)')
+  })
+
+  it('names several switches that have only their rows\' titles by those', async () => {
+    const row = (y: number): UIElement => el({ rowLabel: 'Wi-Fi', checked: true, frame: { x: 0.8, y, width: 0.12, height: 0.04 } })
+    expect((await check('assertVisible: { role: switch, checked: true }', () => [row(0.3), row(0.6)])).message).toContain('(candidates: switch "Wi-Fi" | switch "Wi-Fi")')
   })
 
   it('names the last thing in the way, not the first', async () => {

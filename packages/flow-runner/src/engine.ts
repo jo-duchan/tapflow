@@ -994,9 +994,10 @@ async function turn(driver: FlowDriver, written: Selector, want: boolean, timeou
   }
 }
 
-/** What a selector matched when it matched several, for the failure to name. What a field holds is left out. */
+/** What a selector matched when it matched several, for the failure to name. What a field holds is left out; a
+ *  switch with no name of its own (an Android settings row's) goes by its row's. */
 const candidates = (matches: UIElement[]): string =>
-  matches.slice(0, 5).map((m) => `${m.role} "${m.role === 'input' || m.secure === true ? '' : m.label}"${m.identifier ? ` id=${m.identifier}` : ''}${m.placeholder ? ` placeholder="${m.placeholder}"` : ''}`).join(' | ')
+  matches.slice(0, 5).map((m) => `${m.role} "${m.role === 'input' || m.secure === true ? '' : m.label || (m.rowLabel ?? '')}"${m.identifier ? ` id=${m.identifier}` : ''}${m.placeholder ? ` placeholder="${m.placeholder}"` : ''}`).join(' | ')
 
 const keptChanging = (name: string, on: boolean): string => `${name} is ${onOff(on)}, but kept changing or moving, so whether it stays so is not known`
 
