@@ -929,7 +929,7 @@ static void tfo_mark_background(BOOL away) {
  * iOS 26.5 (P0 of the record-time observation plan): with app accessibility on, SwiftUI, UIKit and React Native name
  * the element; a tap on a gliding list reads `isDecelerating`, one on the bounce at its end only `_isBouncing`.
  *
- * Nothing it writes is a value: a text field is named by its identifier only (its label can be what was typed), and a
+ * Nothing it writes is a value, but for whether a switch was on: a text field is named by its identifier only (its label can be what was typed), and a
  * touch on the keyboard, a web view or Flutter is written as the surface it landed on and nothing more.
  */
 static IMP g_send_event;
@@ -1223,7 +1223,7 @@ static NSDictionary *tfo_element(id e, id window) {
   return d;
 }
 
-static void tfo_touch_answer(uint64_t seq, id window, id view, TFOPoint fixed, TFOPoint inWindow, BOOL moving, double at, double down, NSInteger tapCount) {
+static void tfo_touch_answer(uint64_t seq, id window, id view, TFOPoint fixed, TFOPoint inWindow, BOOL moving, double at, double down, NSInteger tapCount, NSNumber *on) {
   NSMutableDictionary *out = [@{
     @"seq": @(seq), @"at": @(at), @"down": @(down), @"bundle": g_bundle, @"moving": @(moving), @"tapCount": @(tapCount),
     @"point": @{ @"x": @(fixed.x), @"y": @(fixed.y) }, @"windowPoint": @{ @"x": @(inWindow.x), @"y": @(inWindow.y) },
@@ -1258,6 +1258,7 @@ static void tfo_touch_answer(uint64_t seq, id window, id view, TFOPoint fixed, T
     // named by its identifier only, as the input is.
     if (button && tfo_text_input(e)) button = button[@"identifier"] ? @{ @"identifier": button[@"identifier"], @"traits": button[@"traits"] } : nil;
     if (button) out[@"button"] = button;
+    if (on) out[@"on"] = on;
   }
   // Serialised here, written off the main queue (0.3–0.8 ms measured): only bytes cross, nothing the app may still change.
   NSString *path = [g_dir stringByAppendingFormat:@"/touch-%llu.json", seq];
@@ -1358,6 +1359,20 @@ static id tfo_switch_recogniser(id touch) {
   return nil;
 }
 
+/**
+ * Whether the switch under a touch is on, or nil when the view it hit is in none, or in a disabled one, which the touch
+ * does not flip. `UISwitch.isOn`, not the accessibility
+ * value: SwiftUI's element for a `Toggle` is its whole row and carries the value there too, where a tap changes nothing
+ * (measured on iOS 26.4; the switch itself, 22 of 22 right). Read before the event is delivered, with or without app
+ * accessibility.
+ */
+static NSNumber *tfo_switch_on(id view) {
+  Class sw = NSClassFromString(@"UISwitch");
+  if (!sw) return nil;
+  for (id v = view; v; v = tfo_send(v, "superview")) if ([v isKindOfClass:sw]) return tfo_bool(v, "isEnabled") ? @(tfo_bool(v, "isOn")) : nil;
+  return nil;
+}
+
 static void tfo_switch_down(id event) {
   for (id t in tfo_send(event, "allTouches")) {
     if (tfo_int(t, "phase") != 0) continue;   // UITouchPhaseBegan
@@ -1443,7 +1458,8 @@ static void tfo_send_event(id app, SEL cmd, id event) {
       double down = tfo_event_ms(t, at);
       NSInteger tapCount = tfo_int(t, "tapCount");
       tfo_open(seq, at, (uintptr_t)(__bridge void *)t, tapCount);
-      [began addObject:@[ @(seq), window, view ?: NSNull.null, @(f.x / fb.w), @(f.y / fb.h), @(p.x / wb.w), @(p.y / wb.h), @(moving), @(at), @(tapCount), @(down) ]];
+      id on = tfo_switch_on(view) ?: (id)NSNull.null;
+      [began addObject:@[ @(seq), window, view ?: NSNull.null, @(f.x / fb.w), @(f.y / fb.h), @(p.x / wb.w), @(p.y / wb.h), @(moving), @(at), @(tapCount), @(down), on ]];
     }
   }
   if (g_dir) tfo_switch_down(event);
@@ -1451,7 +1467,7 @@ static void tfo_send_event(id app, SEL cmd, id event) {
   for (NSArray *b in began) {
     dispatch_async(dispatch_get_main_queue(), ^{
       tfo_touch_answer([b[0] unsignedLongLongValue], b[1], b[2] == NSNull.null ? nil : b[2], (TFOPoint){ [b[3] doubleValue], [b[4] doubleValue] },
-                       (TFOPoint){ [b[5] doubleValue], [b[6] doubleValue] }, [b[7] boolValue], [b[8] doubleValue], [b[10] doubleValue], [b[9] integerValue]);
+                       (TFOPoint){ [b[5] doubleValue], [b[6] doubleValue] }, [b[7] boolValue], [b[8] doubleValue], [b[10] doubleValue], [b[9] integerValue], b[11] == NSNull.null ? nil : b[11]);
     });
   }
 }

@@ -477,6 +477,20 @@ describe('the app\'s touch reports', () => {
     expect(touches.map((t) => t.observation.interfaceTurn)).toEqual([270, 90, 0, 270, undefined, undefined, undefined, undefined])
   })
 
+  it('takes whether the switch under the touch was on, with or without an element, and never on a surface', async () => {
+    const { observer, dir } = setup()
+    await observer.prepare(UDID)
+    const write = (seq: number, body: Record<string, unknown>) => writeFileSync(join(dir, `touch-${seq}.json`), JSON.stringify({ seq, at: 1000 + seq, bundle: 'com.app', point: { x: 0.5, y: 0.4 }, moving: false, ...body }))
+    write(1, { on: true, element: { label: 'Wi-Fi', traits: 1 } })
+    write(2, { on: false })
+    write(3, { element: { label: 'Wi-Fi', traits: 1 } })
+    write(4, { on: 1 })
+    write(5, { on: true, surface: 'web' })
+    const touches = await observer.takeTouches(UDID) as AppTouch[]
+    expect(touches.map((t) => t.observation.checked)).toEqual([true, false, undefined, undefined, undefined])
+    expect(touches.map((t) => 'checked' in t.observation)).toEqual([true, true, false, false, false])
+  })
+
   it('reads each report once, oldest first, and keeps only what the protocol carries', async () => {
     const { observer, dir } = setup()
     await observer.prepare(UDID)

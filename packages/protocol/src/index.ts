@@ -2288,6 +2288,15 @@ export interface TouchObservation {
    * tap before it (the icon's, which no app reports) can be told from. Absent from an older agent.
    */
   seq?: number
+  /**
+   * Whether the switch or checkbox the finger went down on was on, read before the touch could change it. A fact about
+   * the touch, not about `element`, which is absent for a control the app gave no name. Absent is unknown, never off: a
+   * touch on a row's text beside the control, a disabled control, a radio button, a control the platform does not say is
+   * one (on iOS anything but a `UISwitch`, which a SwiftUI `Toggle` is), a touch on a `surface`, an older agent. On
+   * Android a checkbox in between (mixed) reads off, and `true` can also be a selected item (Compose's `selectable`,
+   * which no fact tells from a switch): a press leaves that one on, so `true` alone does not say the touch turned it off.
+   */
+  checked?: boolean
 }
 
 /** An element as the app's accessibility names it. `label` is absent for a text input, whose label can be its text. */

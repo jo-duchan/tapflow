@@ -616,7 +616,10 @@ observer answers in the runner's own shapes, so `toKeyboardState` and `toFocused
   writes `touch-<seq>.json` per touch-down: whether a list under it was still moving (`isDecelerating`, or the private
   `_isBouncing` at the end of a list, read **before** the event is delivered, since the touch stops the scroll), and the
   accessibility element and nearest button it hit (identifier, label — never a text input's — traits, frame), or only
-  the surface for the keyboard, a web view or Flutter. The agent pairs each with the gesture it delivered (point and
+  the surface for the keyboard, a web view or Flutter. **Whether the switch under the finger was on** (`on`, sent as the
+  observation's `checked`) is `UISwitch.isOn` of the touched view's ancestor, read before delivery, not the element's
+  accessibility value: SwiftUI gives a `Toggle`'s whole row that value, and a tap on the row's text changes nothing
+  (iOS 26.4). It needs no app accessibility; a disabled switch and a control that is no `UISwitch` get none. The agent pairs each with the gesture it delivered (point and
   time, both on this Mac) and sends `capture:touched`, only to a relay that asked (`touchObservations` on the boot, or its `capture:observe`).
   **The time is when the touch happened (`down`), not when the app got it (`at`).** `down` is `UITouch.timestamp` (the
   HID event's) carried onto the realtime clock; it lands within 5 ms of the agent's own down (MacBook iOS 26.5 and Mac

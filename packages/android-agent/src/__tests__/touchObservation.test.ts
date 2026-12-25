@@ -63,6 +63,33 @@ describe('seenAt', () => {
     expect(JSON.stringify(custom)).not.toContain('qa@wdio.dev')
   })
 
+  // Flags as `Hit.java` writes them: 1 clickable, 2 long-clickable, 4 editable, 32 checkable, 64 checked, 128 disabled.
+  it.each<[string, HitNode[], boolean | undefined]>([
+    ['a Compose switch that is on', [node('android.view.View', { k: 1 | 32 | 64 }), node('android.view.View')], true],
+    ['one that is off', [node('android.view.View', { k: 1 | 32 }), node('android.view.View')], false],
+    ['a View switch in a clickable row, itself not clickable', [node('android.widget.Switch', { k: 32 | 64 }), node('android.widget.LinearLayout', { k: 1 })], true],
+    ['the text of a row that is the checkable thing', [node('android.widget.TextView', { t: 'Bold' }), node('android.view.View', { k: 1 | 32 })], false],
+    ['the text of a clickable row beside a switch', [node('android.widget.TextView', { t: 'Bold' }), node('android.widget.LinearLayout', { k: 1 })], undefined],
+    ['a button inside a checkable row', [node('android.widget.ImageButton', { k: 1 }), node('android.view.View', { k: 1 | 32 | 64 })], undefined],
+    ['a long-pressable or editable node inside one', [node('android.view.View', { k: 2 }), node('android.view.View', { k: 4 | 32 })], undefined],
+    ['a node marked checked that is not checkable', [node('android.widget.TextView', { k: 64 })], undefined],
+    ['a disabled switch in a clickable row', [node('android.widget.Switch', { k: 32 | 64 | 128 }), node('android.widget.LinearLayout', { k: 1 })], undefined],
+    ['a selected radio button, which a press leaves on', [node('android.widget.RadioButton', { k: 1 | 32 | 64 })], undefined],
+    ['a row of a list dialog', [node('android.widget.CheckedTextView', { k: 32 | 64 })], undefined],
+    ['the inner of two nested', [node('android.widget.CheckBox', { k: 32 }), node('android.view.View', { k: 1 | 32 | 64 })], false],
+  ])('says whether the control under the finger was on: %s', (_, branch, checked) => {
+    const seen = seenAt(hitOf(branch), APP)
+    expect(seen).toMatchObject({ kind: 'app' })
+    const { observation } = seen as { observation: { checked?: boolean } }
+    expect(observation.checked).toBe(checked)
+    expect('checked' in observation).toBe(checked !== undefined)
+  })
+
+  it('says it of a control with no name, which is reported as no element', () => {
+    expect(seenAt(hitOf([node('android.widget.Switch', { k: 1 | 32 })]), APP)).toMatchObject({ observation: { checked: false } })
+    expect((seenAt(hitOf([node('android.widget.Switch', { k: 1 | 32 })]), APP) as { observation: object }).observation).toEqual({ checked: false })
+  })
+
   it('leaves out the window decor ids, and cuts a long name', () => {
     const seen = seenAt(hitOf([node('android.widget.FrameLayout', { id: 'android:id/content' }), node('android.widget.TextView', { t: 'x'.repeat(300) })]), APP)
     expect(seen).toMatchObject({ observation: { element: { label: 'x'.repeat(256) } } })
