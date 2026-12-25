@@ -6,16 +6,22 @@ import { randomUUID } from 'crypto'
 import { spawnSync } from 'child_process'
 import busboy from 'busboy'
 import { androidSdkCandidates, findOnPath, hostExecutableName } from '@tapflowio/agent-core/utils'
+import { createLogger } from '@tapflowio/agent-core'
 import { getDb } from '../db.js'
 import { parseBinaryPlist } from '../lib/binaryPlist.js'
+import { readZipEntries } from '../lib/zipEntries.js'
 import { machoHasSimulatorSlice } from '../lib/machoPlatform.js'
 import { assertCanWrite, requireAuth, requireBuildAuth } from '../middleware/auth.js'
 import { json, readJson } from '../router.js'
-import { pipeUpload, unlinkSafe, StorageFullError } from '../lib/uploads.js'
+import { pipeUpload, pipeRequest, removeAfterWrite, unlinkSafe, StorageFullError } from '../lib/uploads.js'
 import { deliverWebhooks } from '../lib/webhooks.js'
 import { deleteBuildsWithDependents, type BuildFileDirs } from '../lib/buildDeletion.js'
+import { buildBlockers, type BuildBlocker, type BuildUsageContext } from '../lib/buildUsage.js'
+import { settleOrphanedRuns, type RunHolders } from './runs.js'
 import { clampLabel, cleanBuildText, overrideOf, withBinary, MAX_BUILD_TEXT } from '../lib/buildVersion.js'
 import { attachIfFree, holdsUnknown, idOn, ownerOf, promote, UNKNOWN_BUNDLE_ID, type Platform } from '../lib/appBundleIds.js'
+
+const logger = createLogger('relay:builds')
 
 // ── archive kind ───────────────────────────────────────────────────────────
 
@@ -123,6 +129,15 @@ export function parseInfoPlist(plistBuf: Buffer, toXml: (buf: Buffer) => string 
 // 넉넉히 잡는다. 초과 시엔 각 호출부가 fail-closed(거절)로 처리한다.
 const ARCHIVE_READ_MAXBUFFER = 256 * 1024 * 1024 // 256 MB
 
+/** The `.app` folder name is read from the archive and handed to `tar`/`unzip` as an argument after the archive path.
+ *  A name starting with `-` is read there as an option, and two of them run a program: macOS bsdtar's
+ *  `--use-compress-program` and GNU tar's `--checkpoint-action=exec=…` (BusyBox tar has neither). Info-ZIP unzip
+ *  also takes `-x`/`-d` after the archive. `--` closes that for tar; unzip has no `--`, so both finders refuse such
+ *  a name too, and no real build is named that way. */
+function isOptionLike(name: string): boolean {
+  return name.startsWith('-')
+}
+
 /** zip 내 루트 수준 *.app 디렉토리 이름을 찾는다. 없으면 null. */
 function findAppDirInZip(zipPath: string): string | null {
   const list = spawnSync('unzip', ['-l', zipPath], { encoding: 'utf8', maxBuffer: ARCHIVE_READ_MAXBUFFER })
@@ -134,7 +149,7 @@ function findAppDirInZip(zipPath: string): string | null {
   if (!m) return null
   // 루트 레벨만 (슬래시 미포함)
   const candidate = m[1]
-  return candidate.includes('/') ? null : candidate
+  return candidate.includes('/') || isOptionLike(candidate) ? null : candidate
 }
 
 /** .app.zip에서 앱 메타데이터를 추출한다. 구조 오류 시 null. */
@@ -159,14 +174,14 @@ function findAppDirInTar(tarPath: string): string | null {
   // 최상위 "Foo.app/..." 만 — 프레임워크 내부 중첩 .app/Info.plist 오탐 방지.
   const re = /^(?:\.\/)?([^/]+\.app)\//m
   const m = re.exec(list.stdout as string)
-  return m ? m[1] : null
+  return m && !isOptionLike(m[1]) ? m[1] : null
 }
 
-/** tar.gz 안 특정 엔트리를 stdout Buffer 로 읽는다. 실패 시 null. */
-function readTarEntry(tarPath: string, entry: string): Buffer | null {
+/** tar.gz 안 특정 엔트리를 stdout Buffer 로 읽는다. 실패 시 null. Exported for tests. */
+export function readTarEntry(tarPath: string, entry: string): Buffer | null {
   // 아카이브가 "./Foo.app/..." 형태일 수 있어 두 후보를 시도한다.
   for (const name of [entry, `./${entry}`]) {
-    const r = spawnSync('tar', ['-xzOf', tarPath, name], { maxBuffer: ARCHIVE_READ_MAXBUFFER })
+    const r = spawnSync('tar', ['-xzOf', tarPath, '--', name], { maxBuffer: ARCHIVE_READ_MAXBUFFER })
     if (r.status === 0 && r.stdout && (r.stdout as Buffer).length) return r.stdout as Buffer
   }
   return null
@@ -185,7 +200,8 @@ export function extractAppTarInfo(tarPath: string): AppInfo | null {
 
 // ── archive-agnostic dispatch ───────────────────────────────────────────────
 
-function findAppDir(filePath: string): string | null {
+/** Exported for tests. */
+export function findAppDir(filePath: string): string | null {
   return buildFileKind(filePath) === 'ios-tar' ? findAppDirInTar(filePath) : findAppDirInZip(filePath)
 }
 
@@ -527,6 +543,59 @@ export function handleCancelBuildDeletion(
   json(res, 200, { ok: true })
 }
 
+export interface DeleteBuildDeps {
+  dirs: BuildFileDirs
+  runHolders: RunHolders
+  usageContext: () => BuildUsageContext
+  onDeleted: (buildId: number, info: { actorId: number; force: boolean; blockers: BuildBlocker[] }) => void
+}
+
+/**
+ * Immediate single-build deletion (#435). Cookie-only write access, synchronous check-and-delete so no
+ * concurrent request in this process can interleave between blocker checks and the delete transaction.
+ */
+export function handleDeleteBuild(
+  req: http.IncomingMessage,
+  res: http.ServerResponse,
+  params: Record<string, string>,
+  deps: DeleteBuildDeps,
+): void {
+  const auth = requireAuth(req, res)
+  if (!auth || !assertCanWrite(res, auth.userId)) return
+
+  if (!/^\d+$/.test(params.id)) return json(res, 400, { error: 'Invalid build id' })
+  const buildId = Number(params.id)
+  if (!Number.isSafeInteger(buildId) || buildId <= 0) return json(res, 400, { error: 'Invalid build id' })
+
+  const u = new URL(req.url ?? '/', 'http://x')
+  const forceParams = u.searchParams.getAll('force')
+  if (forceParams.length > 1) return json(res, 400, { error: 'force must be true or false' })
+  const forceRaw = forceParams[0]
+  if (forceRaw !== undefined && forceRaw !== 'true' && forceRaw !== 'false') {
+    return json(res, 400, { error: 'force must be true or false' })
+  }
+  const force = forceRaw === 'true'
+
+  settleOrphanedRuns(deps.runHolders)
+  const existing = getDb().prepare('SELECT id FROM builds WHERE id = ?').get(buildId) as { id: number } | undefined
+  if (!existing) return json(res, 404, { error: 'Build not found' })
+
+  const blockers = buildBlockers(buildId, deps.usageContext())
+  if (blockers.length > 0 && !force) {
+    return json(res, 409, { error: 'Build is in use', reason: 'build-in-use', blockers })
+  }
+
+  deleteBuildsWithDependents([buildId], deps.dirs)
+  // The delete has committed. A throw in the follow-up work must not answer 500 for a build that is already gone.
+  try {
+    deps.onDeleted(buildId, { actorId: auth.userId, force, blockers })
+  } catch (err) {
+    logger.error(`build ${buildId} deleted, but its follow-up work failed: ${err instanceof Error ? err.message : String(err)}`)
+  }
+  res.writeHead(204)
+  res.end()
+}
+
 // 업로드 크기 상한(바이트). 기본 500 MB, TAPFLOW_MAX_BUILD_BYTES로 조정 가능.
 function maxBuildUploadBytes(): number {
   const v = Number(process.env.TAPFLOW_MAX_BUILD_BYTES)
@@ -537,6 +606,21 @@ function maxBuildUploadBytes(): number {
 function maxUnpackedBytes(): number {
   const v = Number(process.env.TAPFLOW_MAX_UNPACKED_BYTES)
   return Number.isFinite(v) && v > 0 ? v : maxBuildUploadBytes() * 4
+}
+
+/**
+ * The name checks both archive validators share. A backslash counts as a separator and a drive letter as absolute,
+ * because Info-ZIP reads a name from a DOS-host zip that way; no `.tar.gz` build has either, so tar is held to it too.
+ */
+function archiveEntryNameError(name: string): string | null {
+  if (name.startsWith('/') || name.startsWith('\\') || /^[A-Za-z]:[\\/]/.test(name)
+    || name.split(/[\\/]/).some((seg) => seg === '..')) {
+    return 'Archive contains an unsafe path (absolute or ".." escape) and was rejected.'
+  }
+  if (isOptionLike(name)) {
+    return 'Archive contains a top-level entry whose name starts with "-" and was rejected.'
+  }
+  return null
 }
 
 /**
@@ -555,10 +639,8 @@ export async function validateTarGz(tarPath: string): Promise<string | null> {
 
   const names = (list.stdout as string).split('\n').filter(Boolean)
   for (const raw of names) {
-    const name = raw.replace(/^\.\//, '')
-    if (name.startsWith('/') || name.split('/').some((seg) => seg === '..')) {
-      return 'Archive contains an unsafe path (absolute or ".." escape) and was rejected.'
-    }
+    const nameError = archiveEntryNameError(raw.replace(/^\.\//, ''))
+    if (nameError) return nameError
   }
 
   // 엔트리 타입 검사: ls -l 스타일 첫 문자 l(symlink)/h(hardlink) 거부.
@@ -597,6 +679,46 @@ export async function validateTarGz(tarPath: string): Promise<string | null> {
   })
 }
 
+const S_IFMT = 0o170000
+const S_IFREG = 0o100000
+const S_IFDIR = 0o040000
+
+/**
+ * The `.app.zip` counterpart of `validateTarGz`: the same refusals, read from the central directory (`zipEntries.ts`
+ * says why not through `unzip`). Error text on failure, null when the archive is fine.
+ *
+ * - **Links and special files.** Only a file type of regular, directory or none (Python's `zipfile` writes a bare
+ *   permission) passes, whatever host the entry names. Refusing every link costs no real build: on 2026-12-23 four
+ *   real `.app.zip` uploads (two React Native, Apple's FoodTruck, Ice Cubes zipped by `ditto`) held 0 symlinks.
+ * - **Size is the declared one.** The relay never inflates a whole zip (its `unzip -p` reads are capped), so this is
+ *   here to refuse an oversized build at upload rather than on the agent Mac, not to stop a bomb aimed at the relay.
+ */
+export function validateZip(zipPath: string): string | null {
+  let entries
+  try {
+    entries = readZipEntries(zipPath)
+  } catch {
+    return 'Corrupt or invalid .app.zip archive.'
+  }
+
+  const cap = maxUnpackedBytes()
+  let total = 0
+  for (const entry of entries) {
+    for (const name of entry.names) {
+      const nameError = archiveEntryNameError(name)
+      if (nameError) return nameError
+    }
+    const type = entry.mode & S_IFMT
+    if (type !== 0 && type !== S_IFREG && type !== S_IFDIR) {
+      return 'Archive contains a symbolic link or special file and was rejected. '
+        + 'Remove it from the .app, or zip with `zip -r` (without -y), which stores the file a link points to.'
+    }
+    total += entry.uncompressedSize
+    if (total > cap) return 'Archive exceeds the maximum unpacked size limit.'
+  }
+  return null
+}
+
 export function handleUploadBuild(
   req: http.IncomingMessage,
   res: http.ServerResponse,
@@ -614,10 +736,16 @@ export function handleUploadBuild(
 
   bb.on('field', (name, val) => { fields[name] = val })
 
+  // Set at the parser's error. A file part that starts after it is never fed its end, so it is not written.
+  let failed = false
   bb.on('file', (_field, stream, info) => {
     // busboy destroys a file's stream with an error when the body ends inside it, and a stream with no
     // `'error'` listener throws. The response is `bb`'s own `'error'` handler's job.
     stream.on('error', () => {})
+    // Answered already: busboy reports a malformed part header and parses on, so a part after it can start.
+    if (failed) { stream.resume(); return }
+    // One file a build. A second part replaced the first in this state, so the first stayed on disk with no row.
+    if (savedPath || fileError) { stream.resume(); return }
     // No filename when busboy took the part for a file only by its `application/octet-stream` type. An empty
     // name is an unknown kind, so it is refused below like any other unsupported file.
     originalName = info.filename ?? ''
@@ -685,13 +813,11 @@ export function handleUploadBuild(
     let aaptFound = true // only updated in the android branch — ios doesn't use aapt
 
     if (isIos) {
-      // .tar.gz 는 설치 전에 traversal/symlink/bomb/손상을 걸러낸다 (R7).
-      if (kind === 'ios-tar') {
-        const tarError = await validateTarGz(savedPath)
-        if (tarError) {
-          unlinkSafe(savedPath, 'rejected upload')
-          return json(res, 400, { error: tarError })
-        }
+      // Both archive kinds are checked for traversal, links and size before anything reads them (R7, GHSA-qf34).
+      const archiveError = kind === 'ios-tar' ? await validateTarGz(savedPath) : validateZip(savedPath)
+      if (archiveError) {
+        unlinkSafe(savedPath, 'rejected upload')
+        return json(res, 400, { error: archiveError })
       }
 
       const info = extractAppInfo(savedPath)
@@ -730,21 +856,34 @@ export function handleUploadBuild(
     const filePath = savedPath
     // Routing can add an ID and widen the app's platform before the build row goes in; one transaction, so a failed
     // insert leaves no ID behind on an app that never got the build.
-    const outcome = db.transaction(() => {
-      const route = routeUploadToApp(db, {
-        appId: fields.app_id ? Number(fields.app_id) : null,
-        bundleId, appName, platform,
-        isAndroidArtifact: !isIos, // from the uploaded file kind, not the caller-supplied platform field
-      })
-      if (route.kind !== 'ok') return route
-      const result = db.prepare(`
-        INSERT INTO builds (app_id, version_name, build_number, version_name_override, build_number_override,
-                            bundle_id, status_label, file_path, label, version_label, uploader_id, platform)
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-      `).run(route.appId, versionName, buildNumber, overrideOf(versionInput, versionName), overrideOf(buildInput, buildNumber),
-        bundleId, status, filePath, label, label, auth.userId, platform)
-      return { kind: 'inserted' as const, buildId: result.lastInsertRowid }
-    })()
+    // This listener is async, so a throw here is an unhandled rejection and the CLI exits the relay on one. The
+    // insert can throw: uploader_id is a FK, and an Admin may remove the uploader while a long upload is still
+    // arriving, which #1327 made possible for anyone who has uploaded before. Same answer as comments.ts.
+    let outcome
+    try {
+      outcome = db.transaction(() => {
+        const route = routeUploadToApp(db, {
+          appId: fields.app_id ? Number(fields.app_id) : null,
+          bundleId, appName, platform,
+          isAndroidArtifact: !isIos, // from the uploaded file kind, not the caller-supplied platform field
+        })
+        if (route.kind !== 'ok') return route
+        // Allocate id explicitly from build_id_high_water inside this transaction so deleted build ids
+        // are never reused (enforced by migration 026's AFTER INSERT trigger).
+        const result = db.prepare(`
+          INSERT INTO builds (id, app_id, version_name, build_number, version_name_override, build_number_override,
+                              bundle_id, status_label, file_path, label, version_label, uploader_id, platform)
+          VALUES ((SELECT high_water FROM build_id_high_water WHERE only = 1) + 1, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+        `).run(route.appId, versionName, buildNumber, overrideOf(versionInput, versionName), overrideOf(buildInput, buildNumber),
+          bundleId, status, filePath, label, label, auth.userId, platform)
+        return { kind: 'inserted' as const, buildId: result.lastInsertRowid }
+      })()
+    } catch (err) {
+      // Logged: the catch also takes a routing or SQLite failure, which the 500 alone would hide.
+      console.warn('[tapflow] build insert failed', (err as Error).message)
+      unlinkSafe(savedPath, 'failed build insert')
+      return json(res, 500, { error: 'Could not save the build' })
+    }
     if (outcome.kind === 'app-not-found') {
       unlinkSafe(savedPath, 'app not found')
       return json(res, 404, { error: 'App not found' })
@@ -765,8 +904,12 @@ export function handleUploadBuild(
     json(res, 201, withBinary(build))
   })
 
-  bb.on('error', () => json(res, 500, { error: 'Upload failed' }))
-  req.pipe(bb)
+  bb.on('error', () => {
+    failed = true
+    removeAfterWrite(writePromise, savedPath, 'abandoned build upload')
+    json(res, 500, { error: 'Upload failed' })
+  })
+  pipeRequest(req, bb)
 }
 
 // Fall back to 7 when the env var is missing or malformed; a NaN here would make

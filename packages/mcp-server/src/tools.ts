@@ -4,12 +4,13 @@ import os from 'os'
 import path from 'path'
 import type { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js'
 import { fromFramePoint, toFramePoint, type InterfaceTurn } from '@tapflowio/protocol/screen'
+import type { CapturePhase, UIElementFrame } from '@tapflowio/protocol'
 import { createHash } from 'crypto'
-import { EnvironmentStepError, isEligible, missingSecret, missingSecretMessage, parseFlow, reachTargetOf, refusedFlow, runFlow, unavailableButton, unavailableButtonMessage, viewportOf, type FlowDriver, type FlowResult } from '@tapflowio/flow-runner'
-import { agentFlow, agentSteps, type AgentStep } from '@tapflowio/flow-runner/browser'
-import { SessionEndedError, SessionLeftError, type TapflowClient } from './client.js'
+import { DeviceLacksError, EnvironmentStepError, InputRefusedError, activityLabel, isEligible, missingSecret, missingSecretMessage, parseFlow, reachTargetOf, refusedFlow, runFlow, unavailableButton, unavailableButtonMessage, viewportOf, waitForStableScreen, type FlowDriver, type FlowResult, type EngineOptions, type EngineClock, type LastAction } from '@tapflowio/flow-runner'
+import { agentFlow, agentSteps, effectsByVerify, namedByVerify, type AgentStep } from '@tapflowio/flow-runner/browser'
+import { SessionEndedError, SessionLeftError, UNCONFIRMED_INPUT_PREFIX, type TapflowClient } from './client.js'
 import { AgentCaptureRecorder, KEEP_AFTER_RELEASE_MS, recordingDriver } from './capture.js'
-import { TESTING_GUIDE } from './guide.js'
+import { FLOWS_GUIDE, MIGRATION_GUIDE, TESTING_GUIDE } from './guide.js'
 import { compactLaunchOptions, launchOptionsProblem, type LaunchApplied } from '@tapflowio/protocol/launch'
 
 // Input refusal reasons that name the environment rather than the product,
@@ -23,6 +24,7 @@ const ENVIRONMENTAL_REASONS = new Set([
   'channel-starting',
   'dispatch-failed',
   'not-session-owner',
+  'device-lacks',
 ])
 
 // Session lifecycle notes TapflowClient.failed() appends when the relay has
@@ -34,10 +36,12 @@ const SESSION_NOTE_MARKERS = [
   'the agent reconnected and cleared its device binding',
 ]
 
-// TapflowClient rebuilds timeout/disconnect input failures as prose instead of
-// a typed error, so they carry no class to branch on — but the prefix is the
-// contract this package's own tests hold (see client.test.ts), not free prose.
-const UNCONFIRMED_INPUT_PREFIX = 'Could not confirm the input reached the device'
+// TapflowClient rebuilds timeout/disconnect input failures, and an agent's
+// `unconfirmed` answer or a reason this build does not know, as prose instead of
+// a typed error, so they carry no class to branch on — but the prefix
+// (`UNCONFIRMED_INPUT_PREFIX`, from the client that writes it) is the contract
+// this package's own tests hold (see client.test.ts), not free prose. No
+// `unconfirmed` in the reason set or regex below: the prefix is checked first.
 /** How long a tap on an element waits for it, in seconds: a screen the agent just read, so shorter than a flow's 10 s. */
 const ELEMENT_WAIT_S = 5
 /**
@@ -46,6 +50,16 @@ const ELEMENT_WAIT_S = 5
  * through `type_text`, which reads the field first and keeps a password out of the file (CodeRabbit, #1248).
  */
 const CAPTURE_KEYS = new Set(['Enter', 'Return', 'Backspace', 'Delete', 'Escape', 'Tab', 'ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight', 'Home', 'End', 'PageUp', 'PageDown'])
+/** The largest YAML a Verify's end carries to watchers, in UTF-16 units: the relay's own cap (`CAPTURE_YAML_MAX` in
+ *  protocol's validate entry, which this package does not import). Past it the end says `yamlOmitted` instead. */
+const CAPTURE_YAML_MAX = 256 * 1024
+
+/** The first row a Verify shows its watchers: the reset it starts with. */
+const VERIFY_RESET_LABEL = 'Verify: reset the device'
+const CAPTURE_RESET_LABEL = 'Capture: reset the device'
+const VERIFY_NAMES_LABEL = 'Verify: reset the device, to replay the names'
+const VERIFY_EFFECTS_LABEL = 'Verify: reset the device, to look at each touch again'
+
 const CAPTURE_KEY_REFUSAL = 'while a capture is open, only keys that type no character are pressed; type text with type_text, so the capture can tell a password from plain text'
 
 function toEnvironmentError(e: unknown): unknown {
@@ -62,8 +76,12 @@ function toEnvironmentError(e: unknown): unknown {
   if (message.startsWith(UNCONFIRMED_INPUT_PREFIX)) {
     return new EnvironmentStepError(message, { cause: e })
   }
-  const reason = /\((not-booted|channel-unavailable|channel-starting|dispatch-failed|not-session-owner|unsupported|malformed|no-gesture)\)/.exec(message)?.[1]
+  const reason = /\((not-booted|channel-unavailable|channel-starting|dispatch-failed|not-session-owner|device-lacks|field-refused|unsupported|malformed|no-gesture)\)/.exec(message)?.[1]
   if (reason !== undefined) {
+    // The field refuses paste (F8): flow-runner's class, so the engine types it again as keys, as under `tapflow run`.
+    if (reason === 'field-refused') return new InputRefusedError('field-refused', e instanceof Error ? e : new Error(message))
+    // The device cannot press it (#1126): the same class flow-runner's driver throws, so the result says so.
+    if (reason === 'device-lacks') return new DeviceLacksError(message, { cause: e })
     // Environmental reasons retype without changing a word the operator reads;
     // product reasons (unsupported, malformed, no-gesture) pass through.
     if (ENVIRONMENTAL_REASONS.has(reason)) {
@@ -75,6 +93,19 @@ function toEnvironmentError(e: unknown): unknown {
     return new EnvironmentStepError(message, { cause: e })
   }
   return e
+}
+
+/** Turn an app-space normalized frame into the portrait framebuffer's space, matching `screenshot` (#1119). */
+function toFrameRect(turn: InterfaceTurn | undefined, frame: UIElementFrame): UIElementFrame {
+  if (!turn) return frame
+  const [x1, y1] = toFramePoint(turn, [frame.x, frame.y])
+  const [x2, y2] = toFramePoint(turn, [frame.x + frame.width, frame.y + frame.height])
+  return {
+    x: Math.min(x1, x2),
+    y: Math.min(y1, y2),
+    width: Math.abs(x2 - x1),
+    height: Math.abs(y2 - y1),
+  }
 }
 
 // Adapts TapflowClient (this process's single relay connection) to the
@@ -108,12 +139,14 @@ export function makeFlowDriver(client: TapflowClient, sessionId: string, buildId
       const results = await guard(() => client.reach(sessionId, targets.map(reachTargetOf), signal))
       return results.map((r) => (r.state === 'reachable' ? { ...r, point: fromFramePoint(turn, r.point) } : r))
     },
+    // `assertField` (#1486). Left out, the step would fail on every MCP run as a host that cannot read a field.
+    readField: (signal) => guard(() => client.readField(sessionId, signal)),
     // `holdMs` passed on, for `scroll { until }`'s drags (see `holdStill`).
     swipe: (from, to, durationMs, holdMs) => {
       const [fx, fy] = at(...from), [tx, ty] = at(...to)
       return guard(() => client.swipe(sessionId, fx, fy, tx, ty, durationMs, holdMs))
     },
-    inputText: async (text) => guard(() => client.typeText(sessionId, text)),
+    inputText: async (text, replace) => guard(() => client.typeText(sessionId, text, replace)),
     // Names the modifiers for the reason `launchApp` names its options below: a function that drops the second
     // parameter still satisfies `FlowDriver.pressKey`, and would press Cmd+A as a plain A with nothing failing.
     pressKey: async (code, modifiers) => guard(() => client.pressKey(sessionId, code, modifiers)),
@@ -182,12 +215,87 @@ export function makeFlowDriver(client: TapflowClient, sessionId: string, buildId
 
 /** The platform of the agent holding `sessionId`, or undefined when the listing does not say — then nothing is
  *  checked against the platform, as before. */
+/** What to call a session's device on another session's watch page; the session id when the relay cannot say. */
+async function deviceNameOf(client: TapflowClient, sessionId: string): Promise<string> {
+  try {
+    const agents = await client.listDevices()
+    return agents.flatMap((a) => a.devices).find((d) => d.sessionId === sessionId)?.name ?? sessionId
+  } catch {
+    return sessionId
+  }
+}
+
 async function platformOf(client: TapflowClient, sessionId: string): Promise<string | undefined> {
   try {
     const agents = await client.listDevices()
     return agents.find((a) => a.devices.some((d) => d.sessionId === sessionId))?.platform
   } catch {
     return undefined
+  }
+}
+
+/** What `connect_device` says when the device's screen is not streaming and it did not start it. */
+const WATCH_WAITS = 'The watch page shows the device only once it is booted: call boot_device, even on a device that is already running.'
+/** Where connect_device chose not to boot: telling the agent to would only move the boot one call later. */
+const WATCH_WAITS_CAPTURE = 'The watch page shows this device once it is booted again; it was not booted now, so as not to restart it under an open capture or a Verify.'
+const WATCH_WAITS_AWAY = 'The device\'s agent is not connected, so its screen cannot start: call boot_device once the agent is back.'
+/** How long connect_device waits for that boot: a booted device answers in seconds, and a tool call held longer may be
+ *  cut off by the MCP host with the session already joined. Only this call stops waiting: the boot's own waiter keeps
+ *  boot_device's deadline, so a late answer still lands where it belongs, and a later boot_device takes the boot over. */
+const RUNNING_BOOT_DEADLINE_MS = 30_000
+
+/**
+ * Starts the screen of a device the agent found running (#1402). The stream starts on a boot, and an agent that joins a
+ * running device and skips boot_device (as the guide used to say) never sends one, so its watchers wait on a screen
+ * that will not come. A boot of a running device restarts its stream and helpers and starts nothing (IOSAgent's
+ * `cold` check, AndroidAgent's `launched`), and the relay charges it to nobody (`settleLastBoot`). An off device is
+ * left off: booting one spends the Mac's memory, which stays the agent's call. As far as the relay knows, that is: it
+ * learns of a device started or quit outside tapflow from the agent's next device list, up to about 30 s later (#1410;
+ * longer on Android while a re-read cannot place every emulator), and until then this boot may start a device that was
+ * just quit. Returns what to tell the agent, if anything.
+ */
+async function startRunningScreen(
+  client: TapflowClient, sessionId: string, mayBoot: () => boolean, starting: Map<string, Promise<unknown>>,
+): Promise<string | undefined> {
+  // A device started outside tapflow in the last ~30 s still reads as off here, and the agent is told to boot it.
+  let listed: Awaited<ReturnType<TapflowClient['listDevices']>>
+  try {
+    listed = await client.listDevices()
+  } catch (e) {
+    // A listing lost with the socket took the session with it.
+    if (!client.holds(sessionId)) throw e
+    return WATCH_WAITS
+  }
+  // Asked again after the listing's await, before any answer: a disconnect_device or the relay's session:terminated may
+  // have come meanwhile, and a session left or ended is no connection, with or without a note.
+  if (!client.holds(sessionId)) throw client.notHeld(sessionId)
+  const device = listed.flatMap((a) => a.devices).find((d) => d.sessionId === sessionId)
+  // The listing leaves out a session whose agent is away, and the relay refuses a boot there with `agent offline`.
+  if (device === undefined) return WATCH_WAITS_AWAY
+  if (device.status !== 'booted') return WATCH_WAITS
+  // Asked again after the listing's await, synchronously before the boot is sent: a capture may have opened on this
+  // device, or a Verify started, meanwhile.
+  if (!mayBoot()) return WATCH_WAITS_CAPTURE
+  // One boot per device at a time: a second connect_device waits on the first's rather than superseding it, so a Verify
+  // that waits for the boot in the map (capture_flow, before its reset) waits for the only one the agent is running.
+  let boot = starting.get(sessionId)
+  if (boot === undefined) {
+    const sent = client.bootDevice(sessionId, device.id)
+    boot = sent
+    starting.set(sessionId, sent)
+    void sent.then(() => undefined, () => undefined).then(() => { if (starting.get(sessionId) === sent) starting.delete(sessionId) })
+  }
+  let timer: NodeJS.Timeout | undefined
+  const out = new Promise<'out'>((resolve) => { timer = setTimeout(() => resolve('out'), RUNNING_BOOT_DEADLINE_MS) })
+  try {
+    if (await Promise.race([boot, out]) === 'out') return `${WATCH_WAITS} Starting its screen is taking longer than ${RUNNING_BOOT_DEADLINE_MS / 1000} s.`
+    return undefined
+  } catch (e) {
+    // A session this client no longer holds is not a connection with a note: it is no connection.
+    if (e instanceof SessionEndedError || !client.holds(sessionId)) throw e
+    return `${WATCH_WAITS} Starting its screen did not finish: ${(e as Error).message}`
+  } finally {
+    clearTimeout(timer)
   }
 }
 
@@ -250,13 +358,83 @@ function err(text: string): ToolResult {
   return { content: [{ type: 'text', text }], isError: true }
 }
 
-export function registerTools(server: McpServer, client: TapflowClient): void {
+/**
+ * How long `launch_app` waits, after the launch, for the app's screen to be read and hold still, as `run_flow`'s
+ * `launchApp` does. Measured (Mac mini, iOS 27.0): the screen was readable ~8 s after the launch answered, and a tap
+ * right after it failed its 5 s wait as "not readable yet"; with this wait launch_app took 10.7–14.2 s and the tap
+ * passed 4/4. An Android emulator settled ~2 s after the launch (Galaxy S23, API 35). 20 s leaves a slower Mac room.
+ * Added to the launch's own `LAUNCH_DEADLINE_MS` (30 s, client.ts), the worst case is 50 s, still under the 60 s tool
+ * timeout an MCP host may hold (#549). Only a screen that never settles pays it; one that does pays at most 3 s past
+ * its first read (`waitForStableScreen`).
+ */
+const LAUNCH_SCREEN_WAIT_MS = 20_000
+// How long a point tap during a capture waits for the device's reach before tapping without it (#1485). One reach of
+// one element took ~130 ms on iOS when the tree runner answered it (milliseconds where the app does, #1505); past this the tree's frames name the step, as they did before.
+const POINT_REACH_MS = 2_000
+
+export interface ToolOptions {
+  /** `LAUNCH_SCREEN_WAIT_MS` by default; 0 skips the wait (tests that do not look at it). */
+  launchScreenWaitMs?: number
+  /** How long a point tap during a capture waits for the device's reach; `POINT_REACH_MS` unless a test sets it. */
+  pointReachMs?: number
+  /** The clock capture_flow's Verify replays wait by while they watch each touch; the real one unless a test sets it. */
+  engineClock?: EngineClock
+  /** Calls `tick` every `PROGRESS_HEARTBEAT_MS` until the returned stop is called; a test passes one it ticks by hand. */
+  progressHeartbeat?: (tick: () => void) => () => void
+}
+
+/** How often a tool call whose client asked for progress (#1496) is told it is still running. Under the 60 s a client
+ *  waits by default, and long enough that a quick call sends none. */
+export const PROGRESS_HEARTBEAT_MS = 10_000
+
+const heartbeatEvery = (tick: () => void): (() => void) => {
+  // periodic: mcp-progress-heartbeat
+  const timer = setInterval(tick, PROGRESS_HEARTBEAT_MS)
+  return () => clearInterval(timer)
+}
+
+/** What a tool handler's last argument carries, as far as progress needs it (the SDK's `RequestHandlerExtra`). */
+interface ProgressExtra {
+  _meta?: { progressToken?: string | number }
+  sendNotification?: (n: { method: 'notifications/progress'; params: { progressToken: string | number; progress: number; message?: string } }) => Promise<void>
+}
+
+export function registerTools(server: McpServer, client: TapflowClient, options: ToolOptions = {}): void {
+  const launchScreenWaitMs = options.launchScreenWaitMs ?? LAUNCH_SCREEN_WAIT_MS
+  const pointReachMs = options.pointReachMs ?? POINT_REACH_MS
+  const verifyClock = options.engineClock ? { clock: options.engineClock } : {}
+  /**
+   * A tool's flow run picks up the session's last action (#1524): each `tap` is a run of its own, and a touch right
+   * after another call opened a screen would otherwise not wait out the screen sliding in. Not for Verify, which
+   * starts from a reset and launch of its own. One clock for the run and the stamps it is compared with.
+   */
+  const carried = (sessionId: string): { lastAction?: LastAction; clock?: EngineClock } => {
+    const lastAction = client.lastAction(sessionId)
+    return { ...verifyClock, ...(lastAction ? { lastAction } : {}) }
+  }
+  const progressHeartbeat = options.progressHeartbeat ?? heartbeatEvery
+  /** Each running call's progress reporter, by the request context the SDK handed it: set by `register` only when the
+   *  client asked for progress, so a tool calls it through `progressOf(extra)` and a call nobody watches sends nothing. */
+  const progressReporters = new WeakMap<object, (message: string) => void>()
+  const progressOf = (extra: unknown): ((message: string) => void) | undefined =>
+    typeof extra === 'object' && extra !== null ? progressReporters.get(extra) : undefined
   // MCP Flow Capture (L6a): one capture per server process, opened by `connect_device` with `capture: true` (D8).
   let capture: AgentCaptureRecorder | null = null
   let dropTimer: NodeJS.Timeout | undefined
   /** The device a Verify is resetting and replaying on, which can be another than the capture's (same platform). Held by
    *  the tools rather than the recorder: a recorder replaced mid-Verify would carry no trace of it (CodeRabbit, #1248). */
   let verifyingOn: string | undefined
+  /** The device a capture is being opened on with `reset`, until its reset answers. Like `verifyingOn`, it keeps a Verify
+   *  or a second reset from running on a device that is being reset under it (the reset can take minutes). */
+  let resettingOn: string | undefined
+  /** Which call holds `resettingOn`: only that call releases it, so one that published and is still finishing cannot
+   *  release the reservation a newer call took meanwhile (CodeRabbit, #1490). */
+  let resetHold: object | undefined
+  /** Captures published so far: an opening that sees it move during its awaits knows another opening ran then, which may
+   *  have turned off the device this one armed (CodeRabbit, #1490). */
+  let publications = 0
+  /** Boots connect_device sent to start a running device's screen, until they answer (#1402). */
+  const startingScreen = new Map<string, Promise<unknown>>()
   // Listened to from the first capture on: a server nobody captures with pays nothing per message.
   let listening = false
   const listen = () => {
@@ -272,6 +450,16 @@ export function registerTools(server: McpServer, client: TapflowClient): void {
   }
   /** Whether a capture is open on this session, recording or in its own Verify: what keeps typed text out of results. */
   const captured = (sessionId: string): boolean => currentCapture()?.sessionId === sessionId
+  /** Each step of a replay as it starts, for whoever watches the session it runs on (A2): `run_flow`'s and a Verify's,
+   *  named alike and without anything it types (`activityLabel`), so a Verify is not read as the agent acting again.
+   *  The same line goes to the MCP client as progress (#1496), with `prefix` naming which replay of a Verify it is. */
+  const stepsToWatchers = (sessionId: string, progress?: (message: string) => void, prefix = ''): NonNullable<EngineOptions['onStep']> =>
+    (mark) => {
+      if (mark.phase !== 'start' || !mark.label) return
+      const line = `step ${mark.index + 1}: ${mark.label}`
+      client.activity(sessionId, line)
+      progress?.(prefix + line)
+    }
   /** The capture recording this session's actions now: open, on this session, and not in its own Verify. */
   const recording = (sessionId: string): AgentCaptureRecorder | null => {
     const c = currentCapture()
@@ -282,22 +470,53 @@ export function registerTools(server: McpServer, client: TapflowClient): void {
   // session the relay released because of it says so instead of failing for a reason it cannot name.
   const register = ((name: string, config: unknown, cb: (...args: unknown[]) => unknown) =>
     server.registerTool(name, config as never, (async (...args: unknown[]) => {
-      await client.reconnectIfClosed().catch(() => { /* the tool reports the closed socket itself */ })
-      // Only a tool whose schema has a sessionId gets its input as the first argument; a schema-less one gets the
-      // SDK's request context there, whose own `sessionId` is a transport's, not a device's.
-      const takesSession = (config as { inputSchema?: Record<string, unknown> }).inputSchema?.['sessionId'] !== undefined
-      const sessionId = takesSession ? (args[0] as { sessionId?: unknown } | undefined)?.sessionId : undefined
-      const note = name !== 'connect_device' && typeof sessionId === 'string' ? client.releasedByReconnect(sessionId) : undefined
-      if (note) return err(`${name} failed: ${note}`)
-      return cb(...args)
+      // Progress (#1496): only for a client that asked (`progressToken`, which the SDK client sends with `onprogress`).
+      // A heartbeat keeps a client that resets its timeout on progress from giving up on a call that is still running
+      // (a Verify, an install); a tool that knows its steps adds a line per step. `progress` only grows, and no `total`
+      // is sent: no tool knows its length in advance. Started before the reconnect below, whose handshake can take its
+      // whole 10 s: started after it, the first beat could come 20 s in, past a 15 s client (CodeRabbit, #1508).
+      const extra = args.at(-1) as ProgressExtra | undefined
+      const token = extra?._meta?.progressToken
+      const notify = extra?.sendNotification
+      let stop: (() => void) | undefined
+      if (token !== undefined && notify) {
+        let progress = 0
+        let last: string | undefined
+        const report = (message?: string) => {
+          if (message !== undefined) last = message
+          progress++
+          notify({ method: 'notifications/progress', params: { progressToken: token, progress, ...(last !== undefined ? { message: last } : {}) } })
+            .catch(() => { /* a client that went away gets the tool's answer, or nothing, as before */ })
+        }
+        progressReporters.set(extra as object, report)
+        stop = progressHeartbeat(() => report())
+      }
+      try {
+        await client.reconnectIfClosed().catch(() => { /* the tool reports the closed socket itself */ })
+        // Only a tool whose schema has a sessionId gets its input as the first argument; a schema-less one gets the
+        // SDK's request context there, whose own `sessionId` is a transport's, not a device's.
+        const takesSession = (config as { inputSchema?: Record<string, unknown> }).inputSchema?.['sessionId'] !== undefined
+        const sessionId = takesSession ? (args[0] as { sessionId?: unknown } | undefined)?.sessionId : undefined
+        const note = name !== 'connect_device' && typeof sessionId === 'string' ? client.releasedByReconnect(sessionId) : undefined
+        if (note) return err(`${name} failed: ${note}`)
+        return await cb(...args)
+      } finally {
+        stop?.()
+        if (extra) progressReporters.delete(extra as object)
+      }
     }) as never)) as McpServer['registerTool']
 
   // The methodology is a tool rather than server instructions so that it costs nothing until it is asked for:
   // instructions ride along in every session, testing or not. See guide.ts.
   register(
     'get_testing_guide',
-    { description: 'How to test a mobile feature with these tools: cases to cover, what cannot be tested here, how to avoid false bugs, how to save a verified flow, and the report format. Call once before testing.' },
-    async () => ok(TESTING_GUIDE),
+    {
+      // What the guide covers is in the server instructions, and the name says what it is; this says only when to call
+      // it, and that the topics exist.
+      description: 'Call once before testing; topic flows before a flow, migration for another tool\'s tests.',
+      inputSchema: { topic: z.enum(['flows', 'migration']).optional() },
+    },
+    async ({ topic }) => ok(topic === 'flows' ? FLOWS_GUIDE : topic === 'migration' ? MIGRATION_GUIDE : TESTING_GUIDE),
   )
 
   register(
@@ -343,11 +562,11 @@ export function registerTools(server: McpServer, client: TapflowClient): void {
     {
       description:
         'Read one recorded flow run: each failed flow\'s steps (a passed flow\'s step count, stepCount), failure message, ' +
-        'whether the failure was the app ("product") or the environment, and the flow file\'s path. A failed tapOn step may ' +
+        'whether the failure was the app ("product") or the environment, and the flow file\'s path. A failed tapOn, turnOn or turnOff step may ' +
         'carry "suggestions": lines that each tap one element on the screen it failed on. Screenshots of up to four failed flows come back as images (4 MB in all; one that is missing or over that is ' +
         'named in the text instead). A ' +
         'file path is as the runner was given it, relative to the directory it ran in (the CI job\'s, for a CI run), so ' +
-        'find that file in your checkout before editing it; then replay it with run_flow. Read-only.',
+        'find that file in your checkout before editing it (get_testing_guide topic flows); then replay it with run_flow. Read-only.',
       inputSchema: {
         runId: z.string().describe('Run id from list_runs'),
       },
@@ -427,37 +646,121 @@ export function registerTools(server: McpServer, client: TapflowClient): void {
       inputSchema: {
         sessionId: z.string().describe('Session ID from list_devices'),
         capture: z.boolean().optional().describe('true records your actions for a flow; false ends the capture'),
+        reset: z.boolean().optional().describe('With capture: true and buildId, first reset the device as capture_flow\'s Verify will, ' +
+          'then install the build. Only for a flow the person asked for: on iOS it clears every app\'s keychain and permission grants, other people\'s too'),
+        buildId: z.number().int().optional().describe('The build the reset installs (list_builds)'),
       },
     },
-    async ({ sessionId, capture: open }) => {
+    async ({ sessionId, capture: open, reset, buildId }) => {
+      if (reset === true || buildId !== undefined) {
+        if (open !== true || reset !== true || buildId === undefined) {
+          return err('connect_device: reset needs capture: true and buildId, and buildId is only for reset')
+        }
+      }
       try {
-        const { watchUrl } = await client.connectDevice(sessionId)
+        const { watchUrl, streaming } = await client.connectDevice(sessionId)
+        // Before the capture's observation and chrome below: a boot clears the chrome and re-arms observation. Not on a
+        // return to an open capture's device, where a boot restarts the observer and helpers mid-recording, nor on the
+        // device a Verify is replaying on.
+        const back = open === undefined && currentCapture()?.sessionId === sessionId
+        const watchNote = streaming !== false ? undefined
+          // Nor on one being reset for a capture: a boot sent under that reset would abandon it.
+          : back || verifyingOn === sessionId || resettingOn === sessionId ? WATCH_WAITS_CAPTURE
+          // A new capture is refused below while any Verify runs, and a boot for it would restart the device for nothing.
+          // An ordinary rejoin asks `back` again: an overlapping capture-opening call may have published its recorder here.
+          : await startRunningScreen(client, sessionId, () => verifyingOn !== sessionId && !(open && verifyingOn !== undefined)
+            && resettingOn !== sessionId && !(open && resettingOn !== undefined)
+            && !(open === undefined && currentCapture()?.sessionId === sessionId), startingScreen)
+        const watch = watchNote ? { watchNote } : {}
         if (open) {
           // On any device: a recorder replacing the one being verified would let a second capture_flow reset and replay
           // beside it (CodeRabbit, #1248).
           if (verifyingOn !== undefined) {
             return err(`connect_device: a capture is being verified on ${verifyingOn} — wait for capture_flow to answer, then open a new one`)
           }
-          // A new capture drops the one before, whatever device it was on: it holds what was typed.
-          capture = null
-          listen()
-          clearTimeout(dropTimer)
-          const platform = await platformOf(client, sessionId)
-          let observing = false
-          let why: string | undefined
-          try { observing = await client.observe(sessionId, true) } catch (e) { why = (e as Error).message }
-          // Again with no await before the assignment: a second connect_device and a capture_flow on its recorder may
-          // have run during the ones above.
-          if (verifyingOn !== undefined) {
-            return err(`connect_device: a capture is being verified on ${verifyingOn} — wait for capture_flow to answer, then open a new one`)
+          if (resettingOn !== undefined) return err(`connect_device: ${resettingOn} is being reset for a capture — wait for that call to answer`)
+          // The reset runs before the capture before this one is dropped: a refused reset leaves it open and armed, rather
+          // than its device armed with no recorder, whose watchers would go on being told a capture is open (#1400).
+          // Held until the recorder is published, not just until the reset answers: another reset starting during the awaits
+          // between would publish over this one while both calls reported an open capture (CodeRabbit, #1490).
+          const hold = {}
+          const release = () => { if (resetHold === hold) { resettingOn = undefined; resetHold = undefined } }
+          if (reset) { resettingOn = sessionId; resetHold = hold }
+          try {
+            let resetReport: { done: string[] } | undefined
+            if (reset) {
+              try {
+                const build = await client.lookupBuild(buildId!)
+                if (build.kind !== 'found' || !build.bundleId) {
+                  return err(`connect_device: cannot reset the app of build ${buildId} (${build.kind === 'unknown' ? build.reason : build.kind === 'not-found' ? 'build not found' : 'no bundle id'}), so no capture was opened`)
+                }
+                // A boot connect_device sent to start this device's screen would abandon a reset sent under it.
+                await startingScreen.get(sessionId)?.catch(() => undefined)
+                client.activity(sessionId, CAPTURE_RESET_LABEL)
+                const done = await client.runReset(sessionId, [build.bundleId])
+                // An agent too old to reset as a run does answers nothing: a capture opened anyway would keep the keychain and
+                // grants this reset is for, which its Verify then clears.
+                if (!done) return err('connect_device: this device\'s agent cannot reset it as a run does, so no capture was opened — update the tapflow agent, or open the capture without reset')
+                if (done.failed.length) return err(`connect_device: the device's reset failed for ${done.failed.join(', ')}, so no capture was opened — try again, or reboot the device`)
+                // Then the build installed, as `flow run` installs after its reset. The reset only reinstalls an app already
+                // on the device, so on one that never had it the agent's launch_app failed (v0.36 migration check, 12-19).
+                try {
+                  await client.installApp(sessionId, buildId!)
+                } catch (e) {
+                  return err(`connect_device: the device was reset, but installing build ${buildId} failed (${(e as Error).message}), so no capture was opened — the app may not be on the device now; try again, or install_app`)
+                }
+                resetReport = { done: [...done.done, 'app-install'] }
+                // The recorder's build is left to launch_app, as without reset: a later launch of another build is what
+                // Verify then resets, and this reset of the first did not prepare it. Only an agent's misuse reaches it.
+              } catch (e) {
+                return err(`connect_device: the device's reset failed (${(e as Error).message}), so no capture was opened — if the device is shut down, boot it with boot_device first`)
+              }
+            }
+            // A new capture replaces the one before, whatever device it was on: it holds what was typed. It is replaced
+            // only once this call is past every refusal below, so a refused opening leaves it as it was (CodeRabbit,
+            // #1490). On another device its observation is turned off then, or that device's watchers would go on being
+            // told a capture is open there (#1400); one that expired was let go, and the relay disarmed it as the holder left.
+            listen()
+            const seen = publications
+            const platform = await platformOf(client, sessionId)
+            let observing = false
+            let why: string | undefined
+            try { observing = await client.observe(sessionId, true) } catch (e) { why = (e as Error).message }
+            // Refused here, this call armed this device for nothing: disarmed again unless a capture is open on it.
+            const refuse = (message: string) => {
+              if (observing && currentCapture()?.sessionId !== sessionId) void client.observe(sessionId, false).catch(() => false)
+              return err(message)
+            }
+            // Again with no await before the assignment: a second connect_device and a capture_flow on its recorder may
+            // have run during the ones above.
+            if (verifyingOn !== undefined) {
+              return refuse(`connect_device: a capture is being verified on ${verifyingOn} — wait for capture_flow to answer, then open a new one`)
+            }
+            // An opening without reset may have passed the check above before another call's reset began.
+            if (!reset && resettingOn !== undefined) return refuse(`connect_device: ${resettingOn} is being reset for a capture — wait for that call to answer`)
+            // Held locally: another opening may replace `capture` during the awaits below, and this device's viewport
+            // belongs to this recorder, not to whichever is current then (CodeRabbit, #1490).
+            const published = new AgentCaptureRecorder(sessionId, platform, observing)
+            // Read in the same step as the swap: another opening may have published during the awaits above, and the
+            // device to disarm is the one whose recorder this call replaces now (CodeRabbit, #1490).
+            const before = capture
+            capture = published
+            publications++
+            release()
+            clearTimeout(dropTimer)
+            if (before && before.sessionId !== sessionId) await client.observe(before.sessionId, false).catch(() => false)
+            // Another opening published while this one armed its device, and may have turned that device off as the one its
+            // capture replaced: armed again, so the recorder and the device agree. Only then, so an opening costs no extra call.
+            if (observing && publications !== seen + 1 && capture === published) await client.observe(sessionId, true).catch(() => false)
+            // The screen the capture's points are made on, and so the one its flow is written for, whatever Verify runs on.
+            published.viewport = viewportOf(await client.chrome(sessionId, 2_000).catch(() => null))
+            const note = observing
+              ? 'Touches by coordinates are named by what they hit; on iOS, only in an app started after this (launch_app with arguments, or a fresh install).'
+              : `This device's touches cannot be observed${why ? ` (${why})` : ' (an older relay or agent)'}: a tap by coordinates is named by the tree you read before it, or kept as a point.`
+            return ok(JSON.stringify({ connected: true, sessionId, watchUrl, ...watch, capture: { open: true, observing, note, ...(resetReport ? { reset: resetReport } : {}) } }))
+          } finally {
+            release()
           }
-          capture = new AgentCaptureRecorder(sessionId, platform, observing)
-          // The screen the capture's points are made on, and so the one its flow is written for, whatever Verify runs on.
-          capture.viewport = viewportOf(await client.chrome(sessionId, 2_000).catch(() => null))
-          const note = observing
-            ? 'Touches by coordinates are named by what they hit; on iOS, only in an app started after this (launch_app with arguments, or a fresh install).'
-            : `This device's touches cannot be observed${why ? ` (${why})` : ' (an older relay or agent)'}: a tap by coordinates is named by the tree you read before it, or kept as a point.`
-          return ok(JSON.stringify({ connected: true, sessionId, watchUrl, capture: { open: true, observing, note } }))
         }
         // `capture: false` ends the open capture: what it held (typed text included) goes, and run_flow types again — an
         // edited flow is replayed this way (CodeRabbit, #1258). Never while a Verify of it runs.
@@ -469,14 +772,18 @@ export function registerTools(server: McpServer, client: TapflowClient): void {
             clearTimeout(dropTimer)
             await client.observe(c.sessionId, false).catch(() => false)
           }
-          return ok(JSON.stringify({ connected: true, sessionId, watchUrl, capture: { open: false, ended: c !== null } }))
+          return ok(JSON.stringify({ connected: true, sessionId, watchUrl, ...watch, capture: { open: false, ended: c !== null } }))
         }
         // Back on the capture's device: it is held again, so the hour after a release starts over at the next.
         if (currentCapture()?.sessionId === sessionId) {
           capture!.hold()
           clearTimeout(dropTimer)
+          // The relay disarmed observation as this holder left or its socket dropped: arm it again, so a touch is named by
+          // what it hit and the device's watchers are told a capture is open (#1400). The same holder arming twice is no
+          // change there.
+          if (capture!.observing) await client.observe(sessionId, true).catch(() => false)
         }
-        return ok(JSON.stringify({ connected: true, sessionId, watchUrl }))
+        return ok(JSON.stringify({ connected: true, sessionId, watchUrl, ...watch }))
       } catch (e) {
         return err(`connect_device failed: ${(e as Error).message}`)
       }
@@ -518,6 +825,8 @@ export function registerTools(server: McpServer, client: TapflowClient): void {
       },
     },
     async ({ sessionId, deviceId }) => {
+      // A boot under a reset for a capture would abandon the reset.
+      if (resettingOn === sessionId) return err(`boot_device: ${sessionId} is being reset for a capture — wait for that connect_device to answer`)
       try {
         await client.bootDevice(sessionId, deviceId)
         return ok(JSON.stringify({ booted: true, sessionId, deviceId }))
@@ -554,8 +863,9 @@ export function registerTools(server: McpServer, client: TapflowClient): void {
     {
       description:
         'Query the accessibility tree of the current screen: interactive, text-bearing or identified elements as ' +
-        '{ role, label, identifier, placeholder, frame, enabled, rawRole, secure, focused }. placeholder is a text field\'s hint, present only ' +
-        'when it has one; a bare-text selector falls back to it after label. Frames are normalized 0-1 relative to the screen. ' +
+        '{ role, label, identifier, placeholder, frame, enabled, rawRole, secure, focused, checked, selected, rowLabel }. placeholder is a text field\'s hint, present only ' +
+        'when it has one; a bare-text selector falls back to it after label. rowLabel: an unnamed switch\'s row title, for ' +
+        'turnOn / turnOff only. Frames are normalized 0-1 in screenshot space. ' +
         'Prefer this over a screenshot; tap an element through tap\'s element.',
       inputSchema: {
         sessionId: z.string().describe('Session ID from list_devices'),
@@ -564,8 +874,11 @@ export function registerTools(server: McpServer, client: TapflowClient): void {
     async ({ sessionId }) => {
       try {
         const read = await client.queryUITreeWithTurn(sessionId)
+        // Keep unturned app-space elements for capture recording: it maps pixel taps back via fromFramePoint.
         recording(sessionId)?.tree(read.elements, { interfaceTurn: read.interfaceTurn, ...(read.aspect !== undefined ? { aspect: read.aspect } : {}) })
-        const elements = read.elements
+        const elements = read.interfaceTurn
+          ? read.elements.map((el) => ({ ...el, frame: toFrameRect(read.interfaceTurn, el.frame) }))
+          : read.elements
         return ok(JSON.stringify({ count: elements.length, elements }, null, 2))
       } catch (e) {
         return err(`query_ui_tree failed: ${(e as Error).message}`)
@@ -598,9 +911,7 @@ export function registerTools(server: McpServer, client: TapflowClient): void {
       description:
         'Replay a tapflow flow (YAML) deterministically — no LLM in the loop: one captured with capture_flow, or one you ' +
         'repaired, instead of tapping step by step. Pass the YAML inline via "flow", or a ' +
-        'file path via "path" (resolved from the MCP server process cwd). Steps: clearState / launchApp / tapOn / ' +
-        'inputText / pressKey / imeAction / swipe / scroll / openUrl / assertVisible / assertNotVisible / pressButton / ' +
-        'longPressOn / pinch / setOrientation / setPosture; scroll: { until: <selector> } scrolls to an element. launchApp launches the ' +
+        'file path via "path" (resolved from the MCP server process cwd). Steps: get_testing_guide topic flows. launchApp launches the ' +
         'buildId argument. When buildId is set, the build is installed before replaying (like `tapflow flow run --build`) ' +
         'so clearState/launchApp have the app present — pass install:false to skip. A flow whose appId differs from ' +
         "the build's bundle id is not run and returns an error naming both. Returns per-step results; on failure " +
@@ -613,7 +924,7 @@ export function registerTools(server: McpServer, client: TapflowClient): void {
         install: z.boolean().optional().describe('Install buildId before replaying (default: true when buildId is set)'),
       },
     },
-    async ({ sessionId, flow, path: flowPath, buildId, install }) => {
+    async ({ sessionId, flow, path: flowPath, buildId, install }, extra) => {
       try {
         if ((flow === undefined) === (flowPath === undefined)) {
           return err('run_flow needs exactly one of "flow" (inline YAML) or "path"')
@@ -673,11 +984,13 @@ export function registerTools(server: McpServer, client: TapflowClient): void {
         const driver = rec ? recordingDriver(base, rec) : base
         // The block's time is its start: a tree it reads is after it, not the screen after the step before it.
         const blockAt = Date.now()
-        // Each step as it starts, for whoever watches this session (A2); named without anything it types.
+        const leaves = client.leaveCount(sessionId)
         const result = await runFlow(parsed, driver, {
-          onStep: (mark) => { if (mark.phase === 'start' && mark.label) client.activity(sessionId, `step ${mark.index + 1}: ${mark.label}`) },
+          onStep: stepsToWatchers(sessionId, progressOf(extra)),
           ...(platform !== undefined ? { platform } : {}),
+          ...carried(sessionId),
         })
+        if (result.lastAction) client.noteRun(sessionId, result.lastAction, leaves)
         if (rec) {
           rec.take()
           const passed = result.steps.findIndex((s) => s.status !== 'passed')
@@ -757,7 +1070,8 @@ export function registerTools(server: McpServer, client: TapflowClient): void {
     'capture_flow',
     {
       description:
-        'Make a flow of the captured steps by your choices, reset the device as CI does, and replay it. Returns the YAML only if it passes.',
+        'Make a flow of the captured steps by your choices, reset the device as CI does, and replay it. Returns the YAML only if it passes. ' +
+        'Read get_testing_guide topic flows first.',
       inputSchema: {
         sessionId: z.string().describe('Session to verify on'),
         name: z.string(),
@@ -768,15 +1082,26 @@ export function registerTools(server: McpServer, client: TapflowClient): void {
         secrets: z.array(z.object({ step: z.number().int(), name: z.string() })).optional().describe('e.g. APP_PASSWORD'),
       },
     },
-    async ({ sessionId, name, from, to, drop, expect, secrets }) => {
+    async ({ sessionId, name, from, to, drop, expect, secrets }, extra) => {
       const c = currentCapture()
       if (!c) return err('capture_flow: no capture is open — connect_device with capture: true, then use the device')
       // The recorder's own flag is enough: `connect_device` refuses to replace it while `verifyingOn` is set.
       if (c.verifying) return err('capture_flow: a Verify of this capture is already running')
+      if (resettingOn !== undefined) return err(`capture_flow: ${resettingOn} is being reset for a new capture — wait for that connect_device to answer`)
       // Taken before the first await, and given back on every way out: a second call in between would reset and replay
       // beside this one (CodeRabbit, #1248). Nothing the agent does meanwhile is recorded, nor anything the Verify sends.
       c.verifying = true
       verifyingOn = sessionId
+      // Watchers are told where the Verify is once it is past every refusal (#1400): on the session it replays on, and
+      // on the capture's when that is another, since that is the page the person was given. Every start gets an end,
+      // here or in `finally`; one lost with the socket is closed by the page itself.
+      let tell: ((phase: CapturePhase) => void) | undefined
+      let ended = false
+      const end = (outcome: Omit<Extract<CapturePhase, { kind: 'verify-end' }>, 'kind' | 'attempt' | 'on'>, attempt: number) => {
+        ended = true
+        tell?.({ kind: 'verify-end', attempt, ...outcome })
+      }
+      let attempt = c.attempts + 1
       try {
         const platform = await platformOf(client, sessionId)
         if (c.platform !== undefined && platform !== undefined && platform !== c.platform) {
@@ -802,10 +1127,26 @@ export function registerTools(server: McpServer, client: TapflowClient): void {
         if (c.buildId === undefined && made.flow.steps.some((st) => st.type === 'launchApp')) {
           return err('capture_flow: the flow launches the app, and no build was launched while capturing — launch it with launch_app first, so Verify knows which')
         }
+        // Numbered as the result will be. A reset that fails is not a try in the result's count, so the next start shows
+        // the same number again: what the agent is told and what its watchers see stay the same.
+        attempt = c.attempts + 1
+        const on = sessionId === c.sessionId ? undefined : await deviceNameOf(client, sessionId)
+        const captureSession = c.sessionId
+        tell = (phase) => {
+          client.capturePhase(sessionId, phase)
+          if (on !== undefined) client.capturePhase(captureSession, { ...phase, on })
+        }
+        tell({ kind: 'verify-start', attempt, name })
+        // Named before it starts, so its watchers see the reset's clear-state under the Verify rather than under whatever
+        // the agent did last. An older relay drops the phases, and this label is then the Verify's only mark.
+        client.activity(sessionId, VERIFY_RESET_LABEL)
+        // A boot connect_device sent to start this device's screen would abandon a reset sent under it.
+        await startingScreen.get(sessionId)?.catch(() => undefined)
         const reset = await client.runReset(sessionId, appId ? [appId] : [])
         // A reset that left something (Android's `pm clear` timing out reports `app-data` failed) may leave a sign-in a
         // replay passes on: not a start a CI run gets (CodeRabbit, #1248).
         if (reset?.failed.length) {
+          end({ result: 'failed', stage: 'reset', reason: `the device's reset failed for ${reset.failed.join(', ')}` }, attempt)
           return err(`capture_flow: the device's reset failed for ${reset.failed.join(', ')}, so the flow was not verified — try again, or reboot the device`)
         }
         if (reset === undefined && appId) await client.clearState(sessionId, appId)
@@ -813,13 +1154,77 @@ export function registerTools(server: McpServer, client: TapflowClient): void {
         const result = await runFlow(
           { name, ...(appId ? { appId } : {}), ...(made.flow.viewport ? { viewport: made.flow.viewport } : {}), steps: made.flow.steps },
           makeFlowDriver(client, sessionId, c.buildId),
-          { secrets: made.flow.secrets, ...(platform !== undefined ? { platform } : {}) },
+          // Each tap named as Manual's capture names it, on the reset device's screen (`namedByVerify`), and what each
+          // touch did watched, as Manual's Verify watches it (`effectsByVerify`).
+          { secrets: made.flow.secrets, onStep: stepsToWatchers(sessionId, progressOf(extra), 'Verify replay 1, '), nameTouches: true, observeEffects: true, ...verifyClock, ...(platform !== undefined ? { platform } : {}) },
         )
         const resetNote = reset ? {} : { resetNote: appId ? 'The device\'s agent cannot reset it as a run does: only the app\'s data was cleared.' : 'The device\'s agent cannot reset it as a run does, and nothing was reset.' }
         if (result.status === 'passed') {
-          return ok(JSON.stringify({ verified: true, attempt: c.attempts, ...resetNote, notes: made.flow.notes, yaml: made.flow.yaml }))
+          // The names are kept only once they have been replayed from a reset too: a name chosen on one screen cannot
+          // vouch for the screens a `scroll { until }` or a label's partial match stops at first (design review). The
+          // same replay is the second look at each touch, which every Verify takes: Manual writes only what two looks
+          // from a reset agree a touch did (Match and Verify), and a capture made here carries the same checks
+          // (`effectsByVerify`). Within this try, so watchers hear one end; a replay that fails is not a failed step the
+          // agent can fix, so it goes in no `failedBefore`, the flow keeps the selectors the agent tapped with, and the
+          // touches it did not watch keep the first look.
+          let kept = made.flow
+          const replayNotes: string[] = []
+          let secondSteps: FlowResult['steps'] = []
+          const named = namedByVerify(c, made.flow, result.steps, { name, ...(appId ? { appId } : {}) })
+          const renamed = named.renamed > 0
+          // Fixed text, since a thrown error's own can name a selector or a value. Both notes when names changed: the
+          // selectors kept, and where the checks rest on one look.
+          const failedReplay = (names: string, effects: string) => {
+            if (renamed) replayNotes.push(`Kept the selectors you tapped with: ${names}`)
+            replayNotes.push(effects)
+          }
+          const allFirst = (why: string) => `Each touch's checks are from the first replay alone: ${why}`
+          // A reset that throws (`device:run-reset-error`) or a replay that does is not the flow failing: it passed.
+          try {
+            client.activity(sessionId, renamed ? VERIFY_NAMES_LABEL : VERIFY_EFFECTS_LABEL)
+            const again = await client.runReset(sessionId, appId ? [appId] : [])
+            if (again?.failed.length) {
+              failedReplay(`the device's reset failed for ${again.failed.join(', ')} before the flow named as a person's capture names it could be replayed`,
+                allFirst(`the device's reset failed for ${again.failed.join(', ')} before the second`))
+            } else {
+              if (again === undefined && appId) await client.clearState(sessionId, appId)
+              const replayed = renamed ? named.flow : made.flow
+              const second = await runFlow(
+                { name, ...(appId ? { appId } : {}), ...(replayed.viewport ? { viewport: replayed.viewport } : {}), steps: replayed.steps },
+                makeFlowDriver(client, sessionId, c.buildId),
+                { secrets: replayed.secrets, onStep: stepsToWatchers(sessionId, progressOf(extra), 'Verify replay 2, '), observeEffects: true, ...verifyClock, ...(platform !== undefined ? { platform } : {}) },
+              )
+              secondSteps = second.steps
+              if (second.status === 'passed') kept = replayed
+              else {
+                // The touches before the failed step were watched twice and agreed on; from it on, the first look stands.
+                const at = second.steps.find((st) => st.status === 'failed')
+                failedReplay(`the flow named as a person's capture names it (label first) did not pass a replay${at ? ` at step ${at.index + 1}` : ''}`,
+                  at
+                    ? `From step ${at.index + 1} on, each touch's checks are from the first replay alone: the second replay from a reset failed there`
+                    : allFirst('the second replay from a reset stopped before its first step'))
+              }
+            }
+          } catch {
+            kept = made.flow
+            failedReplay('the device could not be reset and the flow replayed with the names a person\'s capture would give',
+              allFirst('the device could not be reset and the flow replayed a second time'))
+          }
+          // Both replays ran the same steps by position (names change a selector, never the count). The capture's screen
+          // stays the flow's `viewport`, as it was before effects were watched.
+          kept = effectsByVerify(c, kept, result.steps, secondSteps, { name, ...(appId ? { appId } : {}) })
+          const yaml = kept.yaml
+          end({ result: 'passed', ...(yaml.length <= CAPTURE_YAML_MAX ? { yaml } : { yamlOmitted: 'too-large' as const }) }, attempt)
+          return ok(JSON.stringify({
+            verified: true, attempt: c.attempts, ...resetNote, notes: [...kept.notes, ...replayNotes], yaml,
+          }))
         }
         const failed = result.steps.find((s) => s.status === 'failed')
+        const failedStep = failed ? made.flow.steps[failed.index] : undefined
+        // The step as watchers already saw it named, never `failed.name` or the message, which can carry what was typed.
+        end(failed && failedStep
+          ? { result: 'failed', stage: 'step', step: failed.index + 1, reason: activityLabel(failedStep) + (result.failureKind === 'environment' ? ' (the device or session, not the app)' : '') }
+          : { result: 'failed', stage: 'error', reason: 'the replay stopped before a step failed' }, attempt)
         const k = failed ? made.flow.origins[failed.index] : null
         if (k) c.failedBefore.add(k)
         return ok(JSON.stringify({
@@ -832,6 +1237,8 @@ export function registerTools(server: McpServer, client: TapflowClient): void {
       } catch (e) {
         return err(`capture_flow failed: ${(e as Error).message}`)
       } finally {
+        // The error's own text stays out: it can name a selector or a value a watcher is not shown.
+        if (!ended) end({ result: 'failed', stage: 'error', reason: 'Verify stopped with an error' }, attempt)
         c.take()
         c.verifying = false
         verifyingOn = undefined
@@ -895,11 +1302,12 @@ export function registerTools(server: McpServer, client: TapflowClient): void {
       inputSchema: {
         sessionId: z.string().describe('Session ID from list_devices'),
         element: z.object({
+          text: z.string().optional(),
           id: z.string().optional(),
           label: z.string().optional(),
           role: z.string().optional(),
           index: z.number().int().optional(),
-        }).optional().describe('identifier, else label; role or index picks one of several'),
+        }).optional().describe('text first (alone, as a flow writes it), else id or label; role or index picks one'),
         x: z.number().optional().describe('Pixel x in the screenshot'),
         y: z.number().optional().describe('Pixel y, 0 = top'),
         screenshotWidth: z.number().int().optional().describe('From the screenshot tool'),
@@ -917,19 +1325,32 @@ export function registerTools(server: McpServer, client: TapflowClient): void {
       if (x === undefined || y === undefined || screenshotWidth === undefined || screenshotHeight === undefined) {
         return err('tap needs an element, or x, y, screenshotWidth and screenshotHeight')
       }
+      // While capturing, ask the device whether the element the last tree puts under the point is what the touch will
+      // land on, before it lands and the screen changes (#1485): the frames alone named a tap on an iOS picker after the
+      // tab button beneath it. An answer that fails or is late is no answer, and the frames decide, as before reach and
+      // as the dashboard's capture; the tap goes either way.
+      const capturing = recording(sessionId)
+      const asked = capturing?.reachQuestion(capturing.appPoint(x / screenshotWidth, y / screenshotHeight))
+      const reach = asked
+        ? await client.reach(sessionId, [reachTargetOf(asked.element)], AbortSignal.timeout(pointReachMs))
+          .then(([result]) => (result ? { tree: asked.tree, result } : undefined), () => undefined)
+        : undefined
+      // After the reach, so the tree it was asked of is the latest read at or before this tap: the one it is matched against.
       const at = Date.now()
+      const touch = (rec: AgentCaptureRecorder) => ({ kind: 'tap' as const, at, point: rec.appPoint(x / screenshotWidth, y / screenshotHeight),
+        ...(holdMs !== undefined ? { holdMs } : {}), ...(reach ? { reach } : {}) })
       try {
         const rec = recording(sessionId)
         rec?.take()
         if (holdMs !== undefined) await client.longPress(sessionId, x / screenshotWidth, y / screenshotHeight, holdMs)
         else await client.tap(sessionId, x / screenshotWidth, y / screenshotHeight)
-        rec?.add({ kind: 'tap', at, point: rec.appPoint(x / screenshotWidth, y / screenshotHeight), ...(holdMs !== undefined ? { holdMs } : {}) }, rec.take())
+        rec?.add(touch(rec), rec.take())
         return ok(JSON.stringify({ tapped: true, x, y, ...(holdMs !== undefined ? { holdMs } : {}) }))
       } catch (e) {
         // Its touch-end left, so it may have landed: kept, as the device may show it (`could not confirm`).
         const rec = recording(sessionId)
         const ends = rec?.take() ?? []
-        if (rec && ends.length) rec.addUnconfirmed({ kind: 'tap', at, point: rec.appPoint(x / screenshotWidth, y / screenshotHeight), ...(holdMs !== undefined ? { holdMs } : {}) }, ends)
+        if (rec && ends.length) rec.addUnconfirmed(touch(rec), ends)
         return err(`tap failed: ${(e as Error).message}`)
       }
     },
@@ -940,15 +1361,27 @@ export function registerTools(server: McpServer, client: TapflowClient): void {
    * element, taps where the device reaches it, fails naming what covers it, and says when the device could not judge.
    * The frame centre the agent would have computed is what a tab bar or a scrim covers.
    */
-  async function tapElement(sessionId: string, element: { id?: string; label?: string; role?: string; index?: number }, holdMs: number | undefined): Promise<ToolResult> {
-    const selector = { ...element, timeout: ELEMENT_WAIT_S }
+  async function tapElement(sessionId: string, element: { text?: string; id?: string; label?: string; role?: string; index?: number }, holdMs: number | undefined): Promise<ToolResult> {
+    const { text, ...keys } = element
+    // `text` is a flow's bare string — what Manual's capture writes first (`selectorFor`), so a capture that tapped by it
+    // keeps its name and Verify's second replay runs the flow as it is (#1431). A flow writes it as a bare string or
+    // `{ text, timeout }`, which holds nothing else.
+    if (text !== undefined && Object.values(keys).some((v) => v !== undefined)) {
+      return err('tap: element.text stands alone, as a flow writes it; use id or label with role or index instead')
+    }
+    const selector = text !== undefined ? text : { ...keys, timeout: ELEMENT_WAIT_S }
     const step = holdMs === undefined ? { tapOn: selector } : { longPressOn: { on: selector, durationMs: holdMs } }
     try {
       // JSON is YAML, and the parser `run_flow` uses is what says an element names nothing.
       const flow = parseFlow(JSON.stringify({ steps: [step] }), 'tap')
+      // The tool's wait is put on the parsed selector, as `timeout` would, so the selector recorded below is the bare text.
+      const first = flow.steps[0]
+      if (text !== undefined && first && (first.type === 'tapOn' || first.type === 'longPressOn')) first.selector.timeoutMs = ELEMENT_WAIT_S * 1000
       const rec = recording(sessionId)
       const touch: Parameters<typeof recordingDriver>[2] = {}
-      const result = await runFlow(flow, rec ? recordingDriver(makeFlowDriver(client, sessionId), rec, touch) : makeFlowDriver(client, sessionId), {})
+      const leaves = client.leaveCount(sessionId)
+      const result = await runFlow(flow, rec ? recordingDriver(makeFlowDriver(client, sessionId), rec, touch) : makeFlowDriver(client, sessionId), carried(sessionId))
+      if (result.lastAction) client.noteRun(sessionId, result.lastAction, leaves)
       const done = result.steps[0]
       // The element as the agent named it, without the wait this tool added: the flow's own step waits as any does.
       const said = flow.steps[0]
@@ -1053,7 +1486,16 @@ export function registerTools(server: McpServer, client: TapflowClient): void {
           const at = Date.now()
           // Kept when the ack fails too: the text may have reached the field, and a secret not kept is one a later
           // name holding it would write (CodeRabbit, #1248).
-          try { await client.typeText(sessionId, text) } finally { rec.add({ kind: 'type', at, text, ...(field !== undefined ? { field } : {}) }) }
+          // One the agent could not confirm is counted among the capture's unconfirmed inputs (#1398): it may land late, or not at all.
+          const typed = { kind: 'type' as const, at, text, ...(field !== undefined ? { field } : {}) }
+          try {
+            await client.typeText(sessionId, text)
+          } catch (e) {
+            if (e instanceof Error && e.message.startsWith(UNCONFIRMED_INPUT_PREFIX)) rec.addUnconfirmed(typed, [])
+            else rec.add(typed)
+            throw e
+          }
+          rec.add(typed)
           // Not echoed: what is typed while capturing may be a password, and a result stays in the model's context. The
           // field it went into is, so typing can be checked without the value: its id, `(no id)` for a focused field with
           // none, `null` when the read found no focused field, and nothing when the read failed.
@@ -1140,9 +1582,9 @@ export function registerTools(server: McpServer, client: TapflowClient): void {
   register(
     'launch_app',
     {
-      description: 'Launch an installed app on the device. Requires connect_device first. Waits up to 15 seconds. ' +
-        'Returning does not mean the app\'s first screen is up (iOS: the process started; Android: a first frame, which can be a splash): before a tap or ' +
-        'swipe by coordinates, call query_ui_tree or screenshot until the screen you expect is there.',
+      description: 'Launch an installed app on the device. Requires connect_device first. Waits up to 30 seconds for the launch, then up to 20 ' +
+        'for the app\'s screen to be read and hold still, and returns either way. That screen can be a splash: before a ' +
+        'tap or swipe by coordinates, call query_ui_tree or screenshot until the screen you expect is there.',
       inputSchema: {
         sessionId: z.string().describe('Session ID from list_devices'),
         buildId: z.number().int().describe('Build ID from the tapflow relay builds API'),
@@ -1164,6 +1606,13 @@ export function registerTools(server: McpServer, client: TapflowClient): void {
           rec.add({ kind: 'launch', at })
           rec.buildId = buildId
           if (args !== undefined || env !== undefined) rec.launchOptions = true
+        }
+        // The launch answers before the screen can be read (iOS 27: ~8 s later), so a tap right after it failed. Waited
+        // here as run_flow's launchApp waits, and never failed on: a screen still unread answers as before, and the
+        // description tells the agent to read before touching. Not in `makeFlowDriver`, whose engine waits already.
+        if (launchScreenWaitMs > 0) {
+          await waitForStableScreen((signal) => client.queryUITree(sessionId, signal).then((elements) => ({ elements })), { timeoutMs: launchScreenWaitMs })
+            .catch(() => undefined)
         }
         return ok(JSON.stringify({ launched: true, buildId, ...(applied ? { applied } : {}) }))
       } catch (e) {

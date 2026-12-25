@@ -64,7 +64,7 @@ import type {
   InputPinchEnd, InputPinchMove, InputPinchStart, InputPosture, InputRotate, InputTouchCancel, InputTouchEnd, InputTouchMove,
   InputTouchStart, InputType, InputTypeDone, InputTypeError, KeyboardToggled, OpenUrl, OpenUrlDone,
   OpenUrlError, ScreenshotDone, ScreenshotError, SessionChrome, SessionDeviceInfo, SessionEnd,
-  SessionActivity, SessionLeave, SessionStart, StreamRegister, UiTreeError, UiTreeResponse, UiReachResponse, UiFieldResponse, UiKeyboardResponse, CaptureTouched, CaptureLanded, DeviceKeyboardSet, DeviceKeyboardSetDone, DeviceKeyboardSetError,
+  SessionActivity, SessionCapturePhase, SessionLeave, SessionStart, StreamRegister, UiTreeError, UiTreeResponse, UiReachResponse, UiFieldResponse, UiKeyboardResponse, CaptureTouched, CaptureLanded, DeviceKeyboardSet, DeviceKeyboardSetDone, DeviceKeyboardSetError,
   DeviceRunReset, DeviceRunResetDone, DeviceRunResetError, CaptureObserve,
   WatchStart, WatchStop,
 } from '../index.js'
@@ -92,6 +92,10 @@ const RUN_RESET_ITEMS = [
   'app-uninstall', 'app-files', 'app-data', 'app-reinstall', 'keychain', 'privacy-services', 'pasteboard', 'location', 'network', 'orientation',
 ] as const
 const appIds = z.array(z.string().min(1).max(255)).max(32)
+/** The largest Verify YAML a `session:capture-phase` may carry, in UTF-16 units (`String.length`). mcp-server keeps its
+ *  own copy of this number (`CAPTURE_YAML_MAX` in tools.ts) because it does not import this relay-only entry. */
+export const CAPTURE_YAML_MAX = 256 * 1024
+
 const runResetRequest = z.object({ uninstall: appIds, clear: appIds })
 /** An item this reader does not know is dropped rather than failing the report: a newer agent may reset more. */
 const runResetItems = z.array(z.unknown()).transform((items) => items.filter((i): i is RunResetItem => (RUN_RESET_ITEMS as readonly unknown[]).includes(i)))
@@ -166,6 +170,24 @@ const BROWSER_INBOUND = {
   'watch:stop': z.object({ type: z.literal('watch:stop'), sessionId }),
   // Capped here as well as cut by the clients: an over-long frame is dropped whole, never answered.
   'session:activity': z.object({ type: z.literal('session:activity'), sessionId, label: z.string().min(1).max(200) }),
+  // A YAML over the cap loses itself, never the end that carries it: a dropped end would leave its Verify open on
+  // every watcher's page. The sender keeps under the cap and says so with `yamlOmitted` (#1400).
+  'session:capture-phase': z.object({
+    type: z.literal('session:capture-phase'), sessionId,
+    phase: z.discriminatedUnion('kind', [
+      z.object({ kind: z.literal('verify-start'), attempt: z.number().int().positive(), name: z.string().max(200), on: z.string().max(200).optional() }),
+      z.object({
+        kind: z.literal('verify-end'), attempt: z.number().int().positive(), on: z.string().max(200).optional(),
+        result: z.enum(['passed', 'failed']),
+        stage: z.enum(['reset', 'step', 'error']).optional(),
+        step: z.number().int().positive().optional(),
+        reason: z.string().max(500).optional(),
+        // `.length`, as the sender measures it: zod's `.max()` counts code points, so astral characters would pass double.
+        yaml: z.string().refine((y) => y.length <= CAPTURE_YAML_MAX).optional().catch(undefined),
+        yamlOmitted: z.literal('too-large').optional(),
+      }),
+    ]),
+  }),
   'session:end': z.object({ type: z.literal('session:end'), sessionId }),
   'session:leave': z.object({ type: z.literal('session:leave'), sessionId }),
   'device:boot': z.object({
@@ -261,7 +283,7 @@ const BROWSER_INBOUND = {
     payload: z.object({ code: z.string(), modifiers: z.number().optional() }),
   }),
   'input:type': z.object({
-    type: z.literal('input:type'), sessionId, requestId, payload: z.object({ text: z.string() }),
+    type: z.literal('input:type'), sessionId, requestId, payload: z.object({ text: z.string(), replace: z.boolean().optional() }),
   }),
   'input:button': z.object({
     type: z.literal('input:button'), sessionId, requestId,
@@ -384,6 +406,7 @@ const AGENT_CONSUMED = {
       focused: z.boolean().optional().catch(undefined),
       checked: z.boolean().optional().catch(undefined),
       selected: z.boolean().optional().catch(undefined),
+      rowLabel: z.string().optional().catch(undefined),
     })).default([]),
     // Optional and forgiving: a value this relay does not know drops the field, not the frame. A closed enum
     // would refuse the whole tree for one unknown turn, and the caller would wait out the 15 s deadline for a
@@ -436,6 +459,7 @@ const AGENT_CONSUMED = {
       tapCount: z.number().int().positive().optional().catch(undefined),
       acted: z.boolean().optional().catch(undefined),
       seq: z.number().int().positive().optional().catch(undefined),
+      interfaceTurn: z.union([z.literal(0), z.literal(90), z.literal(180), z.literal(270)]).optional().catch(undefined),
     }),
   }),
   // A landing the relay cannot read is none: Capture judges that touch as before (#1214).
@@ -755,6 +779,7 @@ type _NetworkSet = Assert<V<'network:set', NetworkSet>>
 type _WatchStart = Assert<V<'watch:start', WatchStart>>
 type _WatchStop = Assert<V<'watch:stop', WatchStop>>
 type _SessionActivity = Assert<V<'session:activity', SessionActivity>>
+type _SessionCapturePhase = Assert<V<'session:capture-phase', SessionCapturePhase>>
 
 type _AgentRegister = Assert<V<'agent:register', AgentRegister>>
 type _AgentResources = Assert<V<'agent:resources', AgentResourceReport>>

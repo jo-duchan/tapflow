@@ -224,6 +224,66 @@ export async function cancelBuildDeletion(id: number): Promise<void> {
   if (!res.ok) throw new Error(`Failed to cancel scheduled deletion (${res.status})`)
 }
 
+/** One reason the relay refused to delete a build (409 `blockers[]`). */
+export interface BuildBlocker {
+  reason: string
+  message: string
+}
+
+/**
+ * A build the relay refused to delete because something is using it (409). Carries the relay's blockers so the dialog
+ * can say exactly what is in the way instead of a generic failure.
+ */
+export class BuildInUseError extends Error {
+  readonly blockers: BuildBlocker[]
+
+  constructor(message: string, blockers: BuildBlocker[]) {
+    super(message)
+    this.name = 'BuildInUseError'
+    this.blockers = blockers
+  }
+}
+
+function parseBlockers(body: unknown): BuildBlocker[] {
+  if (typeof body !== 'object' || body === null || !('blockers' in body)) return []
+  const raw = (body as { blockers: unknown }).blockers
+  if (!Array.isArray(raw)) return []
+  const blockers: BuildBlocker[] = []
+  for (const entry of raw) {
+    if (typeof entry !== 'object' || entry === null) continue
+    const { reason, message } = entry as { reason?: unknown; message?: unknown }
+    if (typeof message !== 'string' || message.trim() === '') continue
+    blockers.push({ reason: typeof reason === 'string' ? reason : '', message })
+  }
+  return blockers
+}
+
+/**
+ * Deletes a build for good. `'missing'` is a 404: another tab or the TTL purge already removed it, and callers treat it
+ * as done. A 409 throws `BuildInUseError` with the relay's blockers; a 403 throws `ForbiddenError` so the page can
+ * re-read the caller's role.
+ */
+export async function deleteBuild(
+  id: number,
+  { force = false }: { force?: boolean } = {},
+): Promise<'deleted' | 'missing'> {
+  const path = `/api/v1/builds/${id}${force ? '?force=true' : ''}`
+  const res = await api.delete<null>(path)
+  if (res.status === 204) return 'deleted'
+  if (res.status === 404) return 'missing'
+  // The relay's own sentence when it sent one; `res.error` is 'Request failed' for a body that was not the relay's.
+  const body = res.errorBody
+  const said = typeof body === 'object' && body !== null && 'error' in body && typeof body.error === 'string' ? body.error : null
+  if (res.status === 403) throw new ForbiddenError(said ?? 'You do not have permission to delete builds')
+  // Only the relay's in-use answer opens the force step: a 409 with no reasons (a proxy, a future refusal) would
+  // offer to force past something nobody named.
+  const blockers = res.status === 409 && typeof body === 'object' && body !== null && 'reason' in body && body.reason === 'build-in-use'
+    ? parseBlockers(body)
+    : []
+  if (blockers.length > 0) throw new BuildInUseError(said ?? 'Build is in use', blockers)
+  throw new Error(said ?? `Could not delete the build (${res.status})`)
+}
+
 export async function getBuild(buildId: string | number): Promise<Build | null> {
   const res = await fetch(`/api/v1/builds/${buildId}`, { credentials: 'include' })
   return res.ok ? res.json() : null

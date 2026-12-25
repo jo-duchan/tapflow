@@ -14,7 +14,7 @@ describe('POST /api/v1/tokens — scope', () => {
 
   const createToken = (role: string, body: Record<string, unknown>) => {
     const cookie = `tapflow_token=${signJwt({ userId: role === 'Admin' ? 1 : 2, email: `${role}@test.local`, role })}`
-    return fetch(`http://localhost:${port}/api/v1/tokens`, {
+    return fetch(`http://127.0.0.1:${port}/api/v1/tokens`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', cookie },
       body: JSON.stringify(body),
@@ -34,7 +34,7 @@ describe('POST /api/v1/tokens — scope', () => {
     const db = getDb()
     db.prepare("INSERT INTO users (id, email, display_name, role, password_hash) VALUES (1, 'admin@test.local', 'Admin', 'Admin', 'x')").run()
     db.prepare("INSERT INTO users (id, email, display_name, role, password_hash) VALUES (2, 'QA@test.local', 'QA', 'QA', 'x')").run()
-    server = new RelayServer({ port: 0 })
+    server = new RelayServer({ port: 0, listenHost: '127.0.0.1' })
     await server.start()
     port = (server.address() as { port: number }).port
   })
@@ -140,13 +140,13 @@ describe('POST /api/v1/tokens — scope', () => {
   // #271 follow-up — 대시보드 agent 커맨드용 릴레이 LAN 주소 조회
   describe('GET /api/v1/relay/host', () => {
     it('인증 없으면 401', async () => {
-      const res = await fetch(`http://localhost:${port}/api/v1/relay/host`)
+      const res = await fetch(`http://127.0.0.1:${port}/api/v1/relay/host`)
       expect(res.status).toBe(401)
     })
 
     it('인증 시 lanHost(IPv4 또는 null)와 실제 포트를 반환한다', async () => {
       const cookie = `tapflow_token=${signJwt({ userId: 1, email: 'admin@test.local', role: 'Admin' })}`
-      const res = await fetch(`http://localhost:${port}/api/v1/relay/host`, { headers: { cookie } })
+      const res = await fetch(`http://127.0.0.1:${port}/api/v1/relay/host`, { headers: { cookie } })
       expect(res.status).toBe(200)
       const body = await res.json() as { lanHost: string | null; port: number }
       expect(body.port).toBe(port)

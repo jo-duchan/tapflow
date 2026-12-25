@@ -8,7 +8,7 @@ import type { DeviceBoot, ServiceTier } from '@tapflowio/protocol'
  * own answer (`device:ready.payload.cold`) comes after, and corrects this one in the gate when they differ.
  *
  * `deviceStatus` is what the relay last heard: the agent's list at registration, then `booted` on every ready and
- * `shutdown` on every shutdown. Only `'full-erase'` restarts a running device; `'app-only'`, which the dashboard
+ * `shutdown` on every shutdown, and a later list's status for a device the relay is not tracking itself (#1410). Only `'full-erase'` restarts a running device; `'app-only'`, which the dashboard
  * sends on every boot, does not.
  *
  * **A running device on another service tier than the boot asks for is cold too**: the agent restarts it onto the

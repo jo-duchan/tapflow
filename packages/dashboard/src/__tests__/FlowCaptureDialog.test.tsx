@@ -530,6 +530,22 @@ describe('VerifyScreen', () => {
     fireEvent.click(save)
     expect(screen.getByText('A run checks that "Saved" appears, save goes after this touch.')).toBeInTheDocument()
   })
+
+  // #1148: what the file checks is what Verify and Match both saw, less what the person took out; Verify's look alone
+  // named checks the file did not hold.
+  it('says the checks the file holds, not all Verify saw, and when it holds none', () => {
+    const props = { tap: { surface: () => null } as never, touch: null, total: 2, onExport: vi.fn(), onBack: vi.fn(), primaryRef: { current: null } }
+    const saw = { appear: [{ text: 'Saved', role: 'text' }, { id: 'presence', text: 'Online' }] }
+    const passed = { ...initialState, phase: 'verifying' as const, verify: { status: 'passed' as const, done: 2, live: [], result: { status: 'passed', steps: [
+      { index: 0, name: 'tapOn("Save")', status: 'passed', durationMs: 900, reach: 'verified', observed: saw },
+      { index: 1, name: 'tapOn("Back")', status: 'passed', durationMs: 900, reach: 'verified', observed: saw },
+    ] } as never } }
+    render(<VerifyScreen state={passed} {...props} written={[{ appear: [{ text: 'Saved', role: 'text' }] }, undefined]} />)
+    fireEvent.click(screen.getByRole('button', { name: /tapOn\("Save"\)/ }))
+    expect(screen.getByText('A run checks that "Saved" appears after this touch.')).toBeInTheDocument()
+    fireEvent.click(screen.getByRole('button', { name: /tapOn\("Back"\)/ }))
+    expect(screen.getByText('A run does not check what this touch changes.')).toBeInTheDocument()
+  })
 })
 
 // #1139: Match and Verify start from a run's reset, and say what it did.

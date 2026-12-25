@@ -79,7 +79,7 @@ describe('serveStatic stays inside publicDir', () => {
     // accepts it.
     fs.mkdirSync(path.join(root, 'public-evil'))
     fs.writeFileSync(path.join(root, 'public-evil', 'secret.txt'), SECRET)
-    server = new RelayServer({ port: 0, publicDir: pub })
+    server = new RelayServer({ port: 0, listenHost: '127.0.0.1', publicDir: pub })
     await server.start()
     port = (server.address() as { port: number }).port
   })

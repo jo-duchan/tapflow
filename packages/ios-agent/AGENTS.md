@@ -24,7 +24,7 @@ It also takes **one** simulator off the network and puts it back (#607), which o
 
 - Assume macOS only. Throw a clear error on non-macOS environments.
 - Wrap all xcrun/simctl calls in dedicated functions so they can be swapped with mocks in tests.
-- Capture frames via SimulatorKit IOSurface and stream H.264 (default) or JPEG frames as WebSocket binary messages (≤30 fps).
+- Capture frames via SimulatorKit IOSurface and stream H.264 (default) or JPEG frames as WebSocket binary messages (capped near the stream fps: ~31 at the default 30).
 - `connect` only registers devices with the relay — it never boots one. Booting is on-demand via `device:boot` (dashboard / MCP). The `deviceFilter` option (CLI `--device`) narrows which devices are exposed to the relay (parity with android-agent), not a boot target.
 - **`device:ready` means the device is up, not that the boot was accepted.** `simctl boot` returns on
   *initiation* and the device reaches `Booted` seconds later — measured 7.6s on an iPhone 17 Pro / iOS 26.5 —
@@ -98,6 +98,123 @@ measured**: an app whose main thread is stalled past the wait plus that pbcopy w
 heavy layout) would paste the restored contents and the input would still answer done. The text is written inside the
 guard, so a write that fails after the device took it is put back too, and a sentinel a `clipboard:read` gave up
 restoring is not put back.
+
+### Typing goes in from inside the app; the paste is the fallback (#1404)
+
+`input:type` first asks the app observer (below) to insert the text itself: `typeByInsert` (`IOSAgent.ts`),
+`AppObserver.insert`, `tfo_insert` (`app-observer.m`). Every hole the paste left had one cause, the pasteboard and ⌘V: a
+paste handled late is refused (#1398) and, the pasteboard being restored first, would paste the old contents; a field
+that refuses paste drops it (#1445); a select-all key such a field drops too; a secret sits on the pasteboard while it
+is typed. Measured on iOS 26.5 before building it (both samples): `insertText:` fires UIKit's `editingChanged` and
+`textDidChange` and updates a SwiftUI binding, applies no smart quotes or dashes, and **skips the delegate's
+`shouldChangeCharactersIn`** — a delegate length limit let eight characters into a four-character field.
+
+- **As a paste does**: `replace` selects the whole text in the app,
+  and the delegate is asked with the selection and the whole text before anything changes — iOS 26's plural
+  `shouldChangeCharactersInRanges:` first (a delegate written against it may implement only that one), then the
+  singular. A delegate that says no and leaves the field unchanged is the app's refusal, `input-rejected` (product,
+  never typed another way); one that says no and changed the field put the text in itself (a formatter), which counts.
+- **Confirmed where it happened**: the field's text against what the selection replacement predicts (`exact`), or
+  changed at all or a `textDidChange` during the call (`changed`: an app that reformats, or clears on submit), or
+  neither (`unchanged` → `unconfirmed`). Never the value or the text in the answer; a secure field is compared in the app.
+- **After the keys' text, and told to the keyboard**: a key reaches `sendEvent:` first and becomes text later, in the
+  keyboard's task queue (`UIKeyboardImpl.activeInstance.taskQueue`, private), so the marker's inserts are queued behind
+  it (`tfo_after_keys`); with no such queue (another iOS) they answer `unsupported` and are pasted, which the same queue
+  orders. The change is wrapped in the field's `inputDelegate` `selection/textWillChange:` and `…DidChange:`, as a
+  paste's is: a Korean keyboard keeps its composition outside the field's marked text and replaced the character before
+  the caret with the next letter. Measured on iOS 26.5 with a Korean hardware layout, `KeyA KeyB`, `x`, `KeyC`: applied
+  at the marker, `x뮻`; behind the queue without telling the keyboard, `뮤뮻`; both, `뮤xㅊ`, as the paste gives. A
+  field with marked text (a composition the field does show) is still pasted to.
+- **When it is used**: an app known, and a read that answers with `insert: 1` (an observer injected at an earlier boot
+  does not, and is pasted to) — or a read the app is too busy to answer, when this agent launched that app on a device
+  it armed and prepared at this boot and the pid its launch returned wrote `started.<pid>` naming the bundle from the
+  observer's constructor (`insertHooked`, `AppObserver.startedIn`), which is #1398's busy first focus; the app applies
+  it when its main thread is free. The pid file, not the launch alone: a launch with no arguments only brings forward a
+  process already running, and one started before the app was named (opened from the home screen) has no observer,
+  so it would wait out the insert and fail where the paste worked (CodeRabbit, #1452). An app launched before the arm, or on a device shut down and booted again outside tapflow (the
+  arm's environment goes with the shutdown), is pasted to. A request that could not be written, or whose marker could
+  not be sent, reached nothing and is pasted at once. The field must be a UIKit text class as first responder whose class does not
+  implement `paste:` in the app's own bundle. A read that finds no focus is asked again for up to 1 s: a tap's focus can trail its ack (the
+  sample's No menu field read no focus at once and itself 100 ms later). Still none after it, the type fails at once
+  with nothing typed: with no first responder the marker key is not delivered (iOS 27.0, a tap that missed its field),
+  and the paste answered done there with nothing typed. Anything else answers `unsupported` at once
+  and is pasted in the same request.
+- **In order with keys, by a marker key**: the request file is not applied when it appears. The agent sends a marker
+  key after writing it (F20, `INSERT_MARKER_USAGE`), and the observer applies the request when that key reaches the
+  app's `sendEvent:` and swallows it. Keys travel the HID channel in order and a file does not: before the marker, a
+  flow's select-all sent just before `replace` was handled after the insert and selected what it typed (`99`, replace
+  `1234`, then `5` gave `5`; with the marker, `12345`). A hardware key's event reads type 4 there, not
+  `UIEventTypePresses` (3), so it is recognised by its presses (iOS 26.5); only presses that changed count, and the
+  event is passed on when another key changed with it. A marker applies only requests written before it went down:
+  one that arrives late (an app busy past the agent's wait) would otherwise type the next request into the old field.
+  The soft keyboard is hidden first, as for the paste: a key sent while it is up can be dropped.
+- **At most once**: the request `insert.<bundle>.<nonce>` is claimed by renaming it to `claimed.<bundle>.<nonce>`
+  before anything is done, on the main queue; given up on after `INSERT_ANSWER_MS` (8 s), the agent unlinks the
+  request name. Only one of the two can succeed: taken back is "nothing typed", claimed is "may still land", and
+  **neither is followed by a paste** (the paste's own windows after it would overrun the clients' 15 s). A request older
+  than 10 s, or than the app's process, is never claimed (a crashed agent's would otherwise be typed at the next
+  marker); requests are never swept with answers, and are swept after 30 s when an agent left one behind — they hold
+  the text.
+- **The text on disk**: 0600 in the 0700 directory, from the write until the claim (milliseconds when the app is idle),
+  unlinked by the app right after reading. The paste it replaces left the same text on the device pasteboard, where any
+  app could read it.
+
+### Typing checks the field, because iOS 27 refuses a late paste (#1398)
+
+On iOS 27 the first `input:type` after an app launched answered done with the field empty, 6 of 6 cold trials (Mac
+mini, Xcode 27.1, iOS 27.0). Diagnosed on the device, in order: restoring the pasteboard was not it (the field stayed
+empty with the restore off and the text still on the pasteboard), and a lost first key was not it (a key sent first
+changed nothing). `pasted`'s log names the cause: the app's first focus on a field keeps its main thread busy for
+1-12 s while its keyboard scene comes up, the chord is handled that late, and the app's first paste needs a fresh
+authentication — `AuthMessageAuthentic` then `AuthenticationMessageTooOld`, "Operation not authorized". Every later
+paste in that process passes without the check, which is why the second type always landed. `simctl privacy` has no
+pasteboard service, and granting one would hide the prompt the app shows real users anyway.
+
+So `pasteAndConfirm` (`pasteConfirm.ts`) reads the field through the app observer before and after the chord. **The
+check is what makes typing correct; the wait only makes it succeed more often:**
+- **Before the chord**, a silent app is waited for, up to `APP_READY_WAIT_MS` (4 s; the app answered after 1.0-3.5 s,
+  once 11.8 s). With the wait, the first type landed 5 of 5 when the app answered within it. An app that answered
+  nothing, before the chord or after it, is not waited for again until it answers or is launched again
+  (`pasteGaveUp`), or every type into an app started before the observer was named would spend the wait. One that
+  answered while its paste was watched is observed, and stays waited for.
+- **After the chord**, a readable field must change within `PASTE_CONFIRM_MS`, or the input fails with "could not
+  confirm". When the app was silent before the chord, the text is looked for instead, since there is no value to compare,
+  and that can be wrong both ways: a field that reformats what is typed reads as not landed, and one that already held
+  the text reads as landed. An app silent after the chord fails too, whether or not it answered before it (twice in
+  twelve trials the app stayed busy that long and the field was empty). A field that already held exactly the text is
+  left unchecked when it does not change: a capture replay's `replace` selects all and pastes, so a paste that landed
+  changes nothing there. A secure field, no focus, or an app not in front is left unchecked and answers done, unless the field refuses paste
+  (below).
+- **A field that refuses paste gets no chord** (F8). One whose `canPerformAction(paste:)` is false drops the ⌘V
+  (measured on iOS 26.5 with the UIKit sample's Code and No menu fields: the field stayed empty, and before this the
+  type failed as unconfirmed, "it may still land", or passed unread). The observer answers `paste` and
+  `pasteboardHasText` for a UIKit text field, secure ones included, and a read before the chord with `paste: false` and
+  `pasteboardHasText: true` is answered `reason: 'field-refused'` (`PasteRefusedError`) without sending it. Both are
+  needed: UIKit also says no to paste with nothing on the pasteboard, which is the agent's text not yet seen by the app,
+  and an observer older than the fields sends neither. Decided from an answer before the chord only, never from silence; a refusal read after it (an app busy past the
+  wait, or a field that refuses paste once filled) is `not-landed`, since the chord was sent. flow-runner then
+  types a text of digits one key at a time. Asked on every field read, not only a paste's: the request is two lines,
+  and a third would go unanswered by the observer in a device booted before it (the dylib is injected at boot).
+- **The observer finds the focused field even when it refuses every action.** It asks UIKit for the first responder by
+  sending an action to nil, and UIKit passes over a responder that says no to the action, so a field that refuses all
+  of them (React Native's `contextMenuHidden`) was missed for its superview: the read named no field and a type into it
+  answered done with the field empty. When that finds no text field, the key window's views are searched for the first
+  responder (`isFirstResponder`, up to 5,000 views).
+- **The chord is sent once.** A paste handled late still lands (2.6 s after the chord, measured), so a second chord
+  could type the text twice. What to do after "could not confirm" is the caller's: the MCP server's instructions say to
+  read before repeating.
+- **The budget is the clients'.** mcp-server and flow-runner wait 15 s for a type. Each window can overrun by one read,
+  and a silent read costs its 1.5 s deadline plus a `launchctl` check, so the two windows take about 9-11 s at worst,
+  plus the pasteboard calls. A type sent while a launch's first tree is awaited also waits in line for that. On a loaded host a client can time out first and report its own timeout.
+- **An unconfirmed type carries `reason: 'unconfirmed'`** (`PasteUnconfirmedError`), and only it: every other type
+  failure (a rejected pasteboard write, a dropped chord) still has none, which clients read as nothing delivered. Without
+  it flow-runner read "could not confirm" as a refusal (`channel-unavailable`), and a capture's replay sent a
+  key-recorded step's keys on top of a paste that may still land. Now it is flow-runner's `InputUnconfirmedError`
+  (no key fallback; the environment's failure, as a lost ack is) and the MCP server's "Could not confirm the input
+  reached the device" (a capture counts it among the inputs it could not confirm).
+
+A paste that lands needs no settle time before the restore: the app has read the pasteboard. `PASTE_SETTLE_MS` (the section above) is
+for the unchecked cases.
 
 ### The keyboard language a device was left in (#1134)
 
@@ -180,8 +297,22 @@ For a relay that announced `'device-updates'`, `DeviceListWatcher` (agent-core) 
 `--device` filter, form factors and the multi-panel exclusion cannot differ between them. **A re-read only adds to
 what it knows about device types**: it asks `integratedPanelCounts` only about a type it has not seen, because that
 call reads a plist it cannot open as one panel, and asking again could drop a Duo in use onto the Indigo path. A
-connect still re-reads every type, as before. `agent:devices-applied` is the one relay message with no `sessionId`,
+connect still re-reads every type, as before. The form-factor lookup is likewise asked only about a type it has not
+asked about, answered or not: a watchOS or tvOS type never gets a form factor, and asking by "has none" looked the
+types up again on every read. `agent:devices-applied` is the one relay message with no `sessionId`,
 so it is handled before the filter that drops those.
+
+**A simulator quit outside tapflow ends its screen stream** (#1410). **The framebuffer surface outlives the device**:
+a capture helper that never asked went on sending the last picture after the shutdown (measured 75 s and counting,
+about 3.3 MB/s of JPEG, iOS 26.4), so the agent, the relay and every viewer took a dead device for a live one, and the
+relay ignored the list's `shutdown` because the device was streaming. So the helper reads its SimDevice's `state`
+before its first frame and once a second after, and exits when it is not booted. `pump` restarts it, the restart
+exits before a frame, and after a run with no frame `pump` asks simctl: a device listed `shutdown` has its stream
+ended, what runs against it stopped as on tapflow's own shutdown, its socket closed — which the relay takes as the
+stream gone — and the list sent at the next read (`DeviceListWatcher.sendNext`), since the `shutdown` listed while the
+socket was open was dropped. A failed read or a status still changing (`Shutting Down` reads `unknown`) keeps
+restarting. Measured end to end: the helper exits within a second of `simctl shutdown`, the stream ends when simctl
+lists the device down (about 4 s), and the relay lists it `shutdown` at the next read.
 
 App logs use a `simctl spawn ... log stream --level debug` child after a successful app launch, scoped by the launched
 host PID and installed app executable path so a recycled PID from another app cannot match. The `DeviceState` owns it;
@@ -195,6 +326,7 @@ only to a relay advertising `'app-logs'`.
 - Do not expose iOS-specific methods as public API if they are not in the `DeviceAgent` interface.
 - Do not reintroduce SCStream/ScreenCaptureKit — geometry coordinate mismatches cause double-frame issues.
 - Do not stream JPEG frames over WebRTC DataChannel — the channel silently closes on large messages (~236KB+; details in "WebSocket Binary streaming — transport choice" below).
+- Do not add a timer, a poll or a recursive `setTimeout` loop, or another process to one that exists, without its entry in [periodic-work.json](../../contributing/periodic-work.json): a marker, what one run starts, and for an always-on one the budget line. A test holds the file to the code: [periodic-work.md](../../contributing/periodic-work.md).
 - Do not run a child process synchronously on a timer or a poll (`execFileSync`, `spawnSync`). The audio poll and the resource report each did, and a drag stuttered at their interval: [agent-event-loop-blocking.md](../../contributing/agent-event-loop-blocking.md).
 
 ---
@@ -326,10 +458,7 @@ and indeed changes nothing; and killing it mid-gesture leaves `isReady()` true �
 genuinely up — while the terminal frame is still refused, after which a fresh gesture works, so no
 touch is left held.
 
-Compile (output to `bin/`):
-```bash
-cd packages/ios-agent && swiftc src/touch-helper.swift -o bin/touch-helper
-```
+Build: `pnpm --filter @tapflowio/ios-agent build:swift-helpers touch-helper` (see "The committed Swift helpers" below).
 
 ---
 
@@ -339,7 +468,7 @@ cd packages/ios-agent && swiftc src/touch-helper.swift -o bin/touch-helper
 screencapture-helper <fps> <udid|booted> [jpeg|h264] [--panel <w>x<h>]
 ```
 
-Reads the `com.apple.framebuffer.display` port directly via SimulatorKit IOSurface callbacks. The 3rd arg picks the codec (default `jpeg`); `h264` uses VideoToolbox (`VTCompressionSession`, baseline, B-frames off, periodic IDR, BT.709).
+Reads the `com.apple.framebuffer.display` port directly via SimulatorKit IOSurface callbacks. `fps` must be above 0 and at most 240 (the send interval is 1/fps less 1 ms). The 3rd arg picks the codec (default `jpeg`); `h264` uses VideoToolbox (`VTCompressionSession`, baseline, B-frames off, periodic IDR, BT.709), with low-latency rate control at native size only (`maxSize == 0`, #1444): it took 5–7 ms off a tap's answer there and nothing at the 1280 tier. Its stream uses long-term references and declares reorder=0 itself; the measurements and the decoder checks are beside `createH264Session`.
 
 Output framing (length-prefixed):
 - **jpeg**: `[4-byte BE len][JPEG bytes] ...`
@@ -358,13 +487,9 @@ When the Swift binary interface changes, **always update both locations simultan
 1. `src/screencapture-helper.swift` — argument parsing changes
 2. `src/ScreenCaptureStreamer.ts` — `args` array + frame parsing
 
-Requires a TypeScript dist rebuild after compilation:
-```bash
-cd packages/ios-agent
-swiftc src/screencapture-helper.swift -O -o bin/screencapture-helper \
-  -framework CoreVideo -framework ImageIO -framework VideoToolbox -framework CoreMedia -framework Metal
-pnpm build
-```
+Build: `pnpm --filter @tapflowio/ios-agent build:swift-helpers screencapture-helper` (see "The committed Swift
+helpers" below). In a checkout the agent runs a build of the edited source by itself, so a change can be tried
+before `bin/` is rebuilt.
 
 ---
 
@@ -375,11 +500,11 @@ The iOS UI tree comes from a resident **XCUITest runner** that runs *inside* the
 - Source: `xctest-runner/` — xcodegen `project.yml` → **committed `.xcodeproj`** (no xcodegen at runtime).
   - `TreeHost` — minimal host app the UI-test target attaches to.
   - `TreeRunner` — the UI-test target: `TreeServer.swift` opens an `NWListener` HTTP server; `TreeServerTest.swift` starts it and blocks so the process stays resident.
-- Protocol: `GET /health` → the token the host passed (readiness, and proof the runner is ours); `GET /tree?bundleId=<id>` → the app's `XCUIApplication.debugDescription` (text); `GET /field?bundleId=<id>` → the keyboard-focused text field as JSON (Flow Capture, #1135), or `{reason}` when there is none, more than one, or no app. **The tree's `value:` is not a field's value**: debugDescription prints it unquoted and cuts it at 18 characters (measured), so `/field` reads `XCUIElement.value` itself — whole, commas and Hangul still composing included, 40–90 ms against the tree's 0.2–0.5 s. A secure field's value never leaves the runner (it reads `•••`, and its length is a secret too), and an empty UIKit field, which echoes its placeholder as its value, comes back empty. `XCUITreeReader.readField` parses it and never logs the body. `GET /reach?bundleId=<id>&targets=<base64 JSON>` (#1125) answers where a touch meant for each element lands: the element is found again by identifier or label and the nearest clipped frame, `isHittable` decides covered, and the private `hitPointCoordinate` gives the point — **in the device's portrait coordinates even for a landscape app** (measured: (0.4805, 0.5) tapped there hit the row), so it is sent to the touch path as it is. Apple's hit test does not see an overlay with no accessibility node (a plain UIView scrim reads hittable, by design); a Capture flow's `expect` is what catches the tap it takes. ~130 ms per element, measured on Xcode 26.6 and 27.1. The simulator shares `localhost` with the host (WDA pattern), so the host reaches the in-simulator server directly.
+- Protocol: `GET /health` → the token the host passed (readiness, and proof the runner is ours); `GET /tree?bundleId=<id>` → the app's `XCUIApplication.debugDescription` (text), then, while SpringBoard shows an alert (a permission prompt, a sign-in), a `TAPFLOW_SYSTEM_ALERT` line and that alert's debugDescription — no app's tree holds it, and every tool in #1095's benchmark taps it by name; `splitSystemAlert` takes it off before the app's body is validated (its query chain names SpringBoard) and its elements are listed after the app's, divided by the app's window. Asking whether one is up costs 23–28 ms a read (iOS 26.5, measured); reading one, about 0.4 s; `GET /field?bundleId=<id>` → the keyboard-focused text field as JSON (Flow Capture, #1135), or `{reason}` when there is none, more than one, or no app. **The tree's `value:` is not a field's value**: debugDescription prints it unquoted and cuts it at 18 characters (measured), so `/field` reads `XCUIElement.value` itself — whole, commas and Hangul still composing included, 40–90 ms against the tree's 0.2–0.5 s. A secure field's value never leaves the runner (it reads `•••`, and its length is a secret too), and an empty UIKit field, which echoes its placeholder as its value, comes back empty. `XCUITreeReader.readField` parses it and never logs the body. `GET /reach?bundleId=<id>&targets=<base64 JSON>` (#1125) answers where a touch meant for each element lands: the element is found again by identifier or label, narrowed to the type the client read it as (`rawRole`; a web link is a `Link` and a `StaticText` with one label and frame, #1420), and the nearest clipped frame (two tied with the same frame are one element listed twice, React Native's text, #1499, and a hittable copy answers), `isHittable` decides covered, and the private `hitPointCoordinate` gives the point — **in the device's portrait coordinates even for a landscape app** (measured: (0.4805, 0.5) tapped there hit the row), so it is sent to the touch path as it is. Apple's hit test does not see an overlay with no accessibility node (a plain UIView scrim reads hittable, by design); a Capture flow's `expect` is what catches the tap it takes. **Nor does it see a SpringBoard alert**: an app element under Maps' location prompt read `reachable, atCentre` (iOS 26.5), so while one is up an element is looked for in the alert first (its answer stands unless it is `missing`, so an app's "OK" beside the alert's is still looked for in the app), and an app element is `occluded` by it anywhere on the screen: the alert is modal, its window covering the screen with a dimming layer. Unmeasured: an app drawn in landscape under an alert, so the alert is left out of the tree there (`readTree`); reach still answers `occluded` for the app's elements. ~130 ms per element, measured on Xcode 26.6 and 27.1. The app observer answers most targets first ("The UI tree from inside the app", below); the runner answers what it hands back. The simulator shares `localhost` with the host (WDA pattern), so the host reaches the in-simulator server directly.
 - **One runner per simulator, on a port the runner picks.** The host passes `TEST_RUNNER_TAPFLOW_TREE_PORT=0` and `TEST_RUNNER_TAPFLOW_TREE_TOKEN` (xcodebuild strips the prefix; without it nothing arrives). The runner prints `TAPFLOW_TREE_READY port=<n>` once it is listening, and the host reads that line from xcodebuild's stdout (so no `-quiet`, and the pipe is drained for the runner's life), then requires `/health` to answer with its token. A fixed port let a runner that lost its port still look ready, while another simulator's runner answered every request: measured, not theoretical.
-- `XCUITreeReader.ts` builds the runner (`build-for-testing`, cached under `xctest-runner/build/`, gitignored) and rebuilds when `build/tapflow-runner.stamp` no longer matches the runner sources, the checked-in project and `xcodebuild -version`. It launches one runner per device (`test-without-building`, resident), then fetches `/tree` from that device's port. Faults on one device (a refused read, a start that never answered) drop only that device's runner. `xcuiTree.ts` parses the debugDescription text into the unified schema — kept a **pure function** so it stays unit-testable against the `xcuiTree.test.ts` fixture (Open Q9: a future Xcode format change fails there).
+- `XCUITreeReader.ts` builds the runner (`build-for-testing`, cached under `xctest-runner/build/`, gitignored) and rebuilds when `build/tapflow-runner.stamp` no longer matches the runner sources, the checked-in project and `xcodebuild -version`. It launches one runner per device (`test-without-building`, resident), then fetches `/tree` from that device's port. Faults on one device (a refused read, a start that never answered) drop only that device's runner. `xcuiTree.ts` parses the debugDescription text into the unified schema — lists an exact repeat of an element once (React Native puts each text in the tree twice, #1499), reads a label across the lines it spans (the continuation is printed from the first column with no address, so the subtree ends at the **last** `Path to element:`, never at the first line without one — a label can hold that line too), and is kept a **pure function** so it stays unit-testable against the `xcuiTree.test.ts` fixture (Open Q9: a future Xcode format change fails there). What `/tree` returns for each app state (not installed, not running, background, launching, empty, running) on Xcode 26.6 and 27.1, and which shapes `validateTreeBody` rejects without ever having seen them, is in [contributing/ios-tree-runner-responses.md](../../contributing/ios-tree-runner-responses.md): read it before changing that guard.
 - Queries by bundleId: the reader needs the foreground app's bundleId, tracked in `IOSAgent.lastBundleIds` on `app:launch` and on a successful `app:install` (a person may open the app from its home-screen icon rather than with Launch) — deliberately outside `DeviceState`, so it survives a relay reconnect that rebuilds that map. `readUITree` throws an actionable `PlatformError` if no app has been launched — never a silent empty tree.
-- Frames: debugDescription frames are points; the parser normalizes them 0-1 against the `Window` frame (same coordinate space as the touch path).
+- Frames: debugDescription frames are points; the parser normalizes them 0-1 against the `Window` frame (same coordinate space as the touch path). A tree is read from inside the app first when it can be answered identically, and the runner reads the rest: "The UI tree from inside the app" below.
 - Lifecycle: started when an automation client (flow runner, MCP) boots the device, and kept until a person boots it (`unkeep`); otherwise on the first UI-tree or reach query, and **released once no request has been in flight for 30 s** (`RUNNER_IDLE_MS`, counted from the last request in flight, so a Match or Verify replay is not cut off). A recorded person's boot does not warm it: their keyboard and field reads come from the app observer below. **An attached runner costs the app, not only memory**: measured on Food Truck (iOS 26.5), the app lagged visibly with the runner attached and no query running, and was smooth with it gone; each `/keyboard` query also held the app 70–155 ms. Before anything new keeps it attached during a person's session, read [capture-lag-attached-runner.md](../../contributing/capture-lag-attached-runner.md). The memory was written here as about 650 MB per device; measured 2026-11-08 on iOS 26.4–26.5 it was 66–269 MB for the runner plus 46–92 MB for its xcodebuild (RSS). Killed on that device's shutdown, before an erase boot, and for every device on disconnect. `/keyboard` and `/field` stay in the runner for an agent's own checks; the agent no longer asks them.
 - `enabled`: debugDescription does not expose it, so elements default to `enabled: true`. If fidelity needs it, switch to the private snapshot API (plan Open Q9).
 - `secure` / `focused` (Flow Capture, #1125): `secure` is `type === 'SecureTextField'`, stated `true` or `false` on **every** input so that an input without it means "unknown" to a consumer deciding whether typed text may be written down. `focused` comes from `Keyboard Focused` in the line's **trailing flags only** — the whole line would match a quoted label containing those words — and only on an input: a tab prints `Selected, Focused` and is not where typing goes. Measured on iOS 26.5 / Xcode 26.6 and iOS 27.0 / Xcode 27.1, UIKit and SwiftUI alike: `SecureTextField, …, placeholderValue: 'Password', value: •••, Keyboard Focused`.
@@ -399,9 +524,11 @@ cd packages/ios-agent/xctest-runner && xcodegen generate
 
 `src/app-observer.m`, linked into `bin/libtapflow-nethook.dylib`, answers the relay's `ui:keyboard:request` and
 `ui:field:request` from **inside the app under test**, with no accessibility client: UIKit's keyboard notifications
-for the soft keyboard's frame, the responder chain for the focused field. `src/AppObserver.ts` is the host side. The
+for the soft keyboard's frame, the responder chain for the focused field; and the UI tree, as "The UI tree from inside
+the app" below describes. `src/AppObserver.ts` is the host side. The
 XCUITest runner answered these before, and an attached runner made the app lag (see the runner's lifecycle above). The
-observer answers in the runner's own shapes, so `toKeyboardState` and `toFocusedField` read both.
+observer answers in the runner's own shapes, so `toKeyboardState` and `toFocusedField` read both. It also types on request
+(`insert.*` files), as "Typing goes in from inside the app" above describes: the one place it writes into the app.
 
 - **It rides on the network layer's injection, not its target.** `DYLD_INSERT_LIBRARIES` is set at every boot by
   `SimulatorNetwork.arm()` (with or without the host system extension), so the code is in every process; it activates
@@ -453,11 +580,37 @@ observer answers in the runner's own shapes, so `toKeyboardState` and `toFocused
   or opened from its icon) gets up to 1 s to become active before it answers, and a request written before it was
   watching is answered at start if it is under 2 s old; on iOS 27 a cold launch can outlast the agent's 1.5 s, which
   reads as unknown.
-- **A field read is trusted as not secure only from UIKit's text classes** (`UITextField`, `UITextView` and their
+- **A field read is trusted as not secure only from UIKit's text classes, and from a web view's page** (below) (`UITextField`, `UITextView` and their
   subclasses: SwiftUI's `UIKitTextField`, React Native's `RCTUITextField`). Any other first responder — a WKWebView, whose
   field lives in another process (it read `secure: false` on a password input), Flutter, a custom `UITextInput` —
   answers `reason: secure`, which flow-runner turns into a secret step. So does any field read while the app is not
   active: typing then goes elsewhere, a system sign-in alert's password field among them.
+- **A web view's page is asked what it has focused** (#1454). Its responder is the WKWebView whether or not an input in it
+  has focus (iOS 26.5), so `secure` alone answered a type with nothing focused as done, the field empty. The observer asks
+  `document.activeElement` in the default client content world (the page's scripts cannot see or override it) and
+  answers from the completion handler, never blocking the main thread. It looks through open shadow roots, since a web
+  component's input reports its host. Nothing editable is `no-focus`. A secret is `secure` when any sign says so: type
+  `password`, a password, one-time-code or card `autocomplete`, CSS or font masking, or a name or id like pin, otp or
+  cvc, since a wrong guess must err toward secret (its value would otherwise be captured as plain text). A text input
+  or textarea answers its value, as a UIKit field does. Contenteditable (an editable body included), a frame's
+  element, a closed shadow root's host (a custom element, or a `div`-like one with no tabindex), other input types, a field under 2 points (a code editor's hidden textarea) and a page silent
+  past the bound (500 ms, less what an app coming up already waited) keep `secure`.
+- **A tap's lift waits for the switch under it** (#1537). `UISwitch` flips only when its own `UILongPressGestureRecognizer`
+  began before the lift: 51 touches on iOS 26.5, no exception. A busy app begins it after `MIN_CONTACT_MS`, and the tap is
+  delivered and ignored; a longer fixed contact only moves the point where that happens, and slows every tap. So after the minimum
+  contact the agent writes `lift` (nonce, bundle, when the finger went down) and the app answers `<nonce>.json` once it has that
+  touch, or after three turns of its main queue without it (a system alert's touch never comes to the app). Before a
+  touch-down on an enabled switch is delivered the app writes `switch`, and again with `held` once the recogniser began.
+  `AppObserver.awaitSwitch` lifts on the answer when there is no switch, on `held` when there is, and gives up at 2 s.
+  - **Asked, not only told.** With the `switch` file alone, 4 of 6 taps on a slowed app were still ignored: at 50 ms it had not
+    got the touch-down either, so there was nothing to wait for.
+  - **No answer lifts 400 ms after the down**, or a tap on anything else would become a long press (0.5 s); counted from the
+    down, since a person's own contact is part of it. A tap sent into a slowed
+    app while it is still opening a screen can still be ignored there (2 of 3, 100 ms after the push).
+  - Only an app whose tree answer said `lift` is asked, and not again after it let one pass, until its next tree. Never a
+    finger that moved: a drag's lift follows its last move at once.
+  - Slowed to the efficiency cores (`taskpolicy -b`): a UIKit switch 8/8 and Ice Cubes' in a flow 16/16, 0/8 and 0/8 without.
+    At normal speed 0-1 ms more on a switch, 5-8 ms on anything else, 32 ms on a permission prompt.
 - **Touch reports, while a person is recorded or an MCP client armed them** (record-time observation). The observer wraps `-[UIApplication
   sendEvent:]` (the original IMP kept, so other SDKs' wrappers chain) and, while a `touches` file is in the directory,
   writes `touch-<seq>.json` per touch-down: whether a list under it was still moving (`isDecelerating`, or the private
@@ -499,7 +652,9 @@ observer answers in the runner's own shapes, so `toKeyboardState` and `toFocused
   window, or UIKit's every-touch ones, is not the app acting (`_UIFlexInteraction` reaches Ended on a nav-bar tap).
   **A touch inside a web view lands on a plain `UIView`** under `WKContentView` (iOS 26.5), so the surface check walks
   the superviews; looking at the touched view alone missed every web touch.
-- **App accessibility is on for a person Flow Capture records, or a device an MCP client armed** (`AppAccessibility`, `ApplicationAccessibilityEnabled`).
+- **App accessibility is on for a person Flow Capture records, a device an automation client booted (its in-app UI
+  tree needs it, below), or a device an MCP client armed** (`AppAccessibility`, `ApplicationAccessibilityEnabled`).
+  Each is a reason kept in memory, and each drops only its own: an MCP holder disarming leaves what the boot wanted.
   Without it SwiftUI and React Native build no accessibility nodes, so the observer can name neither a SwiftUI field's
   `.accessibilityIdentifier` nor what a touch hit (measured on iOS 26.5: Food Truck, Sample SwiftUI/UIKit, a React Native
   app — nothing off, every element named on; scroll smoothness the same either way). **It costs the app 13–21 MB**
@@ -527,6 +682,104 @@ observer answers in the runner's own shapes, so `toKeyboardState` and `toFocused
   keyboard, and the lifecycle above. The probe is not committed; the measurements are here.
 
 ---
+
+### The UI tree from inside the app (#1505)
+
+`ui:tree:request` is answered by the app observer first: `tfo_tree` (`app-observer.m`) takes the snapshot XCUITest's
+own tree comes from, `observerTree.ts` turns it into the runner's elements, and `IOSAgent.readTreeInApp` decides whether
+to use it. The runner takes 0.2–0.7 s a read (Ice Cubes 718 ms) and, attached, slows the app (above); the observer
+answers in 4–40 ms on the samples and 84–101 ms on Ice Cubes, the first read after a launch up to 240 ms (iOS 26.5 and
+27.0). **The rule is that the two trees are identical, element for element, or the runner reads.** No client can tell
+which answered; `reach` is answered the same way, below. Why this route and not another — every source measured, the
+rejected ones included — is [contributing/ios-ui-tree-sources.md](../../contributing/ios-ui-tree-sources.md).
+
+- **The snapshot is XCTest's, asked the way XCTest asks.** testmanagerd has the app run
+  `-[UIApplication _accessibilityUserTestingSnapshotWithOptions:]` on its main thread with these options (seen with a spy
+  inside the app while the runner read), so asking it in the app does the work the runner already made the app do,
+  without the client. Wrapped in `_AXSetRequestingClient(2)`, XCTest's client type: without it the snapshot is
+  VoiceOver's, missing Contacts' avatar buttons and with U+2060 in labels the runner's do not have.
+- **The element type is attribute 5058**, `XCUIElementType`'s numbering except 1 (application) and 2 (window), with a
+  label, key or pop-up carrying the button trait reported as `Button`, as XCTest does. A rule from class names and
+  traits fitted the first 11 screens and missed 10 of 743 elements on the system apps; 5058 matched 2,214 of 2,214.
+- **What makes the lists identical, each found by a fixture that differed**: the application is never an element (the
+  runner prints it with no frame), frames are taken to the tenth of a point debugDescription prints before dividing,
+  and CRLF becomes LF in every string, as `splitSystemAlert` does to the runner's whole body (Ice Cubes' server text).
+  A frame on an exact tie in binary (x.25 and x.75 only) is rounded to even, as printf rounds it. The same `elementsFromRaw` then keeps, clips and dedupes both. `src/__fixtures__/observer-tree/` holds screens read
+  observer, runner, observer, kept only when the two observer reads agreed: SwiftUI, UIKit, React Native and Ice Cubes
+  on iOS 26.5 (Xcode 26.6; Ice Cubes' labels replaced, since its screens hold real people's posts), the samples and React Native on iOS 27.0 (Xcode 27.1), the keyboard up with a field
+  focused on both, and the same keyboard screen on iOS 17.4 and 18.5.
+- **The runner reads whatever this cannot answer exactly**, per read: an app not active (a SpringBoard alert over it,
+  which the runner's read is what lists — measured with Calendar's prompts), no snapshot (below), a web view's page in
+  view (an `AXRemoteElement` node: its elements are in WebKit's process, and the runner lists them; one with no frame
+  counts as in view), more than 5,000
+  nodes, a frame that is not a number (never made up; CGRectNull, an element with no frame, is read as the zeros the runner
+  prints for it, which both then leave out — Ice Cubes' empty texts declined 23 of 35 reads before), an interface not upright or turning while the snapshot was taken (read before and after it, as the runner
+  does; where a landscape app's accessibility frames land against the runner's is not
+  measured), the app away, a device not armed at this boot, and a multi-panel device. A device shut down or booted again
+  while the app was asked fails the read instead: a runner started then would boot it again. A web view out of view (a tab
+  not shown) leaves the tree the observer's: the runner does not list its page either (measured on both samples).
+- **The first tree after a launch is awaited longer (`LAUNCH_DEADLINE_MS`, 3.6 s) once the launched process has loaded its
+  observer** (`started.<pid>`): it will answer when it is up, and the runner reads the same app, so handing over early only
+  adds the runner's read. Ice Cubes on a MacBook answers 2.0-2.6 s after it is asked; giving up at 1.5 s gave the first tree
+  3.7 s after the launch instead of 2.4 s. A process without the file (Rosetta) has the usual 1.5 s, and one that crashed or was sent
+  away meanwhile is found by a check each second.
+- **An app that let a tree request pass in silence is not asked by a read again until it answers** (`treeSilent`):
+  silence costs a read the observer's deadline (1.5 s, longer for the first after a launch). Meanwhile its trees are the runner's, and one request is left for
+  it in the background (`AppObserver.awaitAnswer`, up to `TREE_ANSWER_EXPIRY_MS`): a busy app answers it once its main
+  thread is free, and that answer is what brings its reads back, not a guessed delay. A launch, an install or a boot ends
+  the wait. An app that never answers in that time stays the runner's until then: one under Rosetta (an x86_64-only build,
+  such as TheApp 1.10) never loads the arm64 observer. One behind the home screen at the end is asked again.
+  One that answers the wait but then lets the next read pass, `TREE_COMEBACKS` times with no read answered between, has a
+  screen slower than a read waits, and stays the runner's too. Two silences used
+  to give an app up until its next launch, and on iOS 27.0 a launch alone made both: with app accessibility on, the first
+  tree takes 1.6-2.2 s there against 0.5-1.0 s on 26.5 (idle Mac mini M2), and later ones 12-76 ms. A
+  request never asked (one that waited in line past the relay's 4 s, or a directory missing), or answered with another
+  request's answer or no tree, is `unanswered` and starts no wait, nor does a silence from a request asked before the app was launched again, and a tree that cannot be written as JSON (half a surrogate pair in a label) is answered `unencodable`
+  rather than left silent.
+- **Only on the iOS versions it was checked on** (`treeInAppSupported`: 17, 18, 26, 27 — every runtime current Xcode
+  boots). A type number or a trait bit can move with a runtime and nothing on the device would say so, so a future
+  version is read by the runner until the parity run passes on it and it is added. iOS 17.4 and 18.5 were checked on
+  the samples' tabs, a scrolled list and the keyboard up with a field focused (Xcode 26.6), and decline the web tab.
+- **The snapshot needs app accessibility**: an app launched with it on answers from about 0.6 s after the launch; one
+  launched with it off has no such selector until a runner has read it (seen once on iOS 26.5: declined, the runner
+  read, then answered). So an automation client's boot turns it on too. **The runner's test session writes it off
+  whenever the runner ends, whatever it was before**: 0.35–0.4 s after our stop, a `kill -9` of xcodebuild, or of the
+  runner in the simulator alone (measured on iOS 26.5, 2026-12-21); a write back afterwards holds. Nothing in the
+  runner can prevent it, so the agent undoes it where it wants the setting on: `XCUITreeReader.onRunnerEnded` (every
+  end on a device that stays up — never for a shutdown or an erase, which would write into a device going down) runs
+  `AppAccessibility.afterRunner`, which waits 1 s, writes it back, and checks once more 1 s later; and every launch
+  (`app:launch`, `open-url`, `launchApp`, `openUrl`) asks `ensure` first, bounded at 3 s, since a process keeps what it
+  launched with. Measured end to end: off 0.1 s after the idle release, on again 1.7 s after it, and held.
+- **Reach is answered in the app too, target by target, where the answer is the runner's** (`tfo_reach_answer`,
+  `IOSAgent.reachTargets`, `observerReach.ts`). Asked only on a device whose trees the app answers and whose observer
+  said so in a tree answer (`reach: 1`; one injected before it is silent to `reach:`). Targets go in `reach.<nonce>.json`
+  beside the request, removed by the app when read and by the agent whatever the outcome (labels). In the app: the
+  runner's `find` on the same snapshot — an identifier matches a node's identifier **or label** (`matching(identifier:)`
+  does both, measured), else the label; narrowed only by the runner's own type names; at most 24, counted before
+  clipping; unrounded frames over the first window, 0.02 / 0.002 / 0.0001 as the runner — then XCTest's points, the
+  visible frame's centre and a 0.1 grid row by row, hit-tested in the app's windows front to back, reachable where the
+  element hit is the target or contains it (compared by value through its own shallow snapshot; a nameless hit's
+  subtree instead, since a full-screen container's values match too many ancestors). `atCentre` is the runner's: within
+  1.5 pt of the unclipped frame's centre. **Handed back to the runner**, which the agent asks for those targets in one
+  call: a target covered at every grid point (XCTest searches further — a dimming overlay was reached 5 pt from its
+  edge), a hit inside the target or on nothing (a window that takes the touch with no element under it, by UIKit's own
+  hit test, ends the search there rather than passing to the window behind), a target an ancestor's frame cuts, the
+  application and windows aside (the visible frame here is the window's clip alone), a point the soft keyboard may cover (the app's hit test does not see
+  the keyboard's window; until `DidHide`, the union of its begin and end frames), a system scroll bar (XCTest picks another point), and what a 1 s budget did not reach,
+  counted from before the snapshot and checked at every point (one 50 ms slice per main-queue turn; a slice after the
+  first takes the snapshot again, and the rest are the runner's if the screen changed). So `occluded` and
+  `unknown` are only ever the runner's. The whole request is the runner's on an iPad (not measured: a floating keyboard
+  posts `DidHide`), when the app is not active, turned (before or after the snapshot), shows a web page or a window of another frame, or is away or silent; a reach silence does
+  not count against its trees, but the app is not asked for reach again until a tree answer says it answers it. A
+  notification banner over the app is seen by neither hit test: with one over a row's centre the runner answered
+  `reachable, atCentre` as the app did (iOS 26.5).
+  Measured with `scripts/ios-reach-parity.mjs` (iOS 17.4, 18.5, 26.5, 27.0; the samples, React Native, a list under
+  the tab bar, the keyboard up): no answer given in the app differed from the runner's; 13–283 ms in the app against
+  1–17 s for the runner. On Ice Cubes (iOS 26.5), answered in the app since its frameless elements stopped declining:
+  Settings 63 answers, none differing; the launch sheet over the timeline handed every target back at the 1 s budget.
+- **A new Xcode is checked with `scripts/ios-tree-parity.mjs`** (and `scripts/ios-reach-parity.mjs` for reach), which reads observer, runner, observer on the screen
+  in front and prints every element that differs; the fixtures are taken the same way. Not measured yet: landscape, an
+  iPad, Food Truck.
 
 ### Where a touch landed (#1214)
 
@@ -604,12 +857,7 @@ No macOS Accessibility permission required.
 - `show`: `setHardwareKeyboardEnabled(false)` — disconnects the hardware keyboard → software keyboard appears on text field focus
 - `hide`: `setHardwareKeyboardEnabled(true)` — connects the hardware keyboard → software keyboard hides immediately
 
-Compile (output to `bin/`):
-```bash
-swiftc packages/ios-agent/src/keyboard-helper.swift \
-  -o packages/ios-agent/bin/keyboard-helper \
-  -sdk "$(xcrun --show-sdk-path --sdk macosx)"
-```
+Build: `pnpm --filter @tapflowio/ios-agent build:swift-helpers keyboard-helper` (see "The committed Swift helpers" below).
 
 ---
 
@@ -630,30 +878,79 @@ for the physical model; anything else that maps this helper onto a physical orie
 
 Unlike the legacy `osascript` approach (bringing Simulator.app to the foreground and pressing Cmd+Arrow), this sets the absolute orientation directly, so it works regardless of the current state.
 
-Compile (output to `bin/`):
-```bash
-swiftc packages/ios-agent/src/rotation-helper.swift \
-  -o packages/ios-agent/bin/rotation-helper \
-  -sdk "$(xcrun --show-sdk-path --sdk macosx)"
-```
+Build: `pnpm --filter @tapflowio/ios-agent build:swift-helpers rotation-helper` (see "The committed Swift helpers" below).
 
 ---
 
-### IOSurface capture — timer-driven strategy
+### The committed Swift helpers
 
-IOSurface callbacks alone do not deliver frames when the screen is static, so a `DispatchSourceTimer` on
-`captureQueue` emits at the stream's fps and reads `latestSurface` each tick (`screencapture-helper.swift`).
+`touch-helper`, `keyboard-helper`, `rotation-helper` and `screencapture-helper` are committed to `bin/` and npm
+ships them as they are; the published package has no Swift source. **After changing one's `.swift`, rebuild and
+commit the binary**: `build-swift-helpers.sh` (`pnpm --filter @tapflowio/ios-agent build:swift-helpers [name ...]`,
+all four with no name) builds with each helper's flags, which live only there, and re-records
+`swift-helpers-shipped.json`. `scripts/__tests__/swiftHelpersArtifactFresh.test.mjs` fails when a source or the
+script moved and the binary did not, the same guard as `guest-helper`'s and the network hook's. The script is a
+source of all four, so changing a flag means rebuilding all four.
 
-**Do not look the surface up in the frame callback.** The frame callback fires for every frame the simulator draws
-(60 a second or more while anything moves), and walking the descriptors there cost ~3 points of a core while a video
-played (callbacks alone 4.0%, callbacks that return at once 0.7%, measured). The answer does not change: the simulator
-draws each panel into one surface in place, and four rotations and an appearance change left the same surface id and
-size, with one surfaces-changed callback at registration (iOS 26). So `updateLatestSurface` runs on the
-surfaces-changed callback, on a `panel` selection, and once a second from the timer as a fallback for a runtime that
-swaps a surface without saying so. The frame callback only feeds capture-wait, and only under
-`TAPFLOW_STREAM_METRICS=1`.
+- **Built from relative paths, in `packages/ios-agent`.** The bytes depend on the source path and the output's
+  basename (swiftc names the module after it): built from an absolute path, the same source gave a
+  screencapture-helper differing in 81 bytes. The script's output for the other three matched the committed
+  binaries byte for byte when it was introduced.
+- **`ScreenCaptureStreamer` never writes `bin/`.** In a checkout it runs the shipped binary while the sources hash
+  to what the record holds, and otherwise builds the edited source with the script into `.build/swift-helpers/<hash>/`
+  (gitignored), once per change. It used to compare mtimes and compile over `bin/`, which a checkout's mtimes
+  decided either way and which left the committed binary rewritten by whatever toolchain ran the agent. The other
+  three are not built at run time.
 
-The helper is compiled with `-O` (`ScreenCaptureStreamer.ts`); unoptimised it cost ~2 points of a core more.
+---
+
+### IOSurface capture — frame-callback sends, timer keeps alive
+
+A changed frame is sent from the simulator's frame callback as soon as it is drawn, rate-limited to the stream's fps;
+a change inside the interval goes out at the interval's end through a one-shot deadline. A `DispatchSourceTimer` on
+`captureQueue` still runs at the fps, because IOSurface callbacks do not come while the screen is static: it sends
+keep-alive, does the once-a-second surface walk and boot check, and sends anything the deadline missed
+(`screencapture-helper.swift`, `trySend`).
+
+**Why** (#195): with the timer alone, a change on a still screen — a tap's response — waited 0–33 ms for the next
+tick, mean ~15 ms. Measured with `scripts/ios-tap-to-frame.mjs` (procedure in
+[`contributing/measurement.md`](../../contributing/measurement.md#tap-to-frame-ios)), sending from the callback took
+7–9 ms off a tap's answer (back button −9.2, a row −7.4; block intervals 4.6–13.9 and 2.9–12.2 ms, ~103 samples
+each, iOS 26.5), not the full 15 ms: the simulator sometimes draws a change with no frame callback and calls back on the next
+draw. The hardware encoder's own 14–23 ms at native size was then the larger share; low-latency rate control (see the helper interface below) took 5–7 ms more off it.
+Cost, measured the same night as three AB pairs of 60 s each with metrics off: helper CPU while scrolling 5.4–8.5%
+before and 6.0–9.0% after (paired differences −2.0 to +0.5 points, inside the noise), 0.3–0.6% on a still screen
+either way; 30.0 → 30.8 fps under continuous motion, the ~31 cap below, with ~3% more bandwidth. Tear-guard retries,
+from the tap-to-frame runs' metrics (6000–8100 frames an arm, two runs), 6.0–8.0% of frames before and 6.8–9.3% after,
+`exhausted` 0 in all: a copy right after a draw races less (6 in 2794), one at the interval's end a little more.
+
+Rules that hold it together, each from the design review or a measurement:
+
+- **Every encode goes through `trySend`**, the frame callback, the deadline, the tick, a forced keyframe and a panel
+  switch alike, so no path sends two frames inside one interval. The interval is measured from `lastEncodeNs`, which
+  nothing resets; a panel switch resets only static-skip (`lastSeed`) and keep-alive (`lastSentNs`). The interval is
+  1 ms short of 1/fps (cap ~31 fps at 30): draws land on a ~16.7 ms grid, and an exact comparison refused a draw
+  33.2 ms after the last send and made it wait a whole draw.
+- **The deadline is one reused one-shot timer**, rescheduled, never `asyncAfter`, which cannot be cancelled. Its
+  handler re-judges from scratch, and the tick re-judges too, so a deadline that never fires costs a tick, not a frame.
+  A design that let the 30 fps tick collect changes inside the interval was rejected: a send from the callback moves
+  the last-send time off the tick grid, and the ticks then alternate 33 and 66 ms under continuous motion.
+- **Both callbacks are dispatched onto `captureQueue` in the order they come**, so a frame drawn after the surfaces
+  changed is sent from the new surface, never ahead of the walk to it. No assumption is made about which thread the
+  simulator calls them on.
+- **Do not look the surface up in the frame callback.** It fires for every frame drawn (60 a second or more while
+  anything moves), and walking the descriptors there cost ~3 points of a core while a video played (callbacks alone
+  4.0%, callbacks that return at once 0.7%, measured). The answer does not change: the simulator draws each panel into
+  one surface in place, and four rotations and an appearance change left the same surface id and size, with one
+  surfaces-changed callback at registration (iOS 26). So `updateLatestSurface` runs on the surfaces-changed callback,
+  on a `panel` selection, and once a second from the timer; the frame callback reads only the known surface's seed.
+- **`encodeH264` waits for the previous frame before reusing its buffers** (`VTCompressionSessionCompleteFrames`).
+  The encoder retains the buffer it was handed but does not stop the next copy writing into it; at a 33 ms gap the
+  wait returns at once. And it reports failure, so a frame is marked sent only once it was.
+- **Static-skip compares against the generation the copy holds** (`lastCopiedSeed`), not the seed read before it,
+  unless the copy ran out of retries: then its seed was read after copying and the screen is left marked changed.
+
+The helper is compiled with `-O` (`build-swift-helpers.sh`); unoptimised it cost ~2 points of a core more.
 
 ---
 
@@ -671,9 +968,9 @@ or no Metal) is memcpy'd, frame by frame; the helper logs each reason once.
 
 **Why** (not obvious from the code):
 - The simulator draws into a **single IOSurface in place** (the static-skip seed relies on that),
-  asynchronously to our 30fps timer. Reading it mid-draw bakes a **horizontal tear** — top = old
+  asynchronously to our capture. Reading it mid-draw bakes a **horizontal tear** — top = old
   frame, bottom = new — into the encoded frame. It shows on **every tier and decoder** (native:
-  VTEncode reads the surface directly; downscale: vImage reads it) and recovers on the next frame,
+  VTEncode reads the surface directly; downscale: the scaler reads it) and recovers on the next frame,
   so it reads as "intermittent scroll tearing." Measured during heavy scroll: **~40% of frames
   raced** a write; all resolved within the retry budget.
 - `IOSurfaceLock(.readOnly)` (and `CVPixelBufferLockBaseAddress`, which calls it) is **cooperative**
@@ -683,10 +980,13 @@ or no Metal) is memcpy'd, frame by frame; the helper logs each reason once.
 - This is distinct from the relay/agent **keyframe-aware backpressure** fix (orphan P-frames under
   drop): that is a transport-drop artifact; this is a source-pixel tear. Both can look like scroll
   tearing; they need separate fixes.
-- Reuse safety: downscale reads the snapshot synchronously (vImage) before the next tick; native hands it to VTEncode, and a hardware encode of one frame is expected to be far shorter than the 33 ms
-  frame interval, so the in-flight encode does not overlap the next copy (an expectation, not a measurement of the
-  encode on its own). `TAPFLOW_STREAM_METRICS=1` logs the retry/exhausted counts
-  (and the per-frame `capture-wait` poll gap) — formats and the full instrumentation surface are in
+- Reuse safety: downscale reads the snapshot before the next send — VideoToolbox's pixel transfer has written its
+  destination when it returns (no API says otherwise and `frameScale.test.ts` checks it), vImage is synchronous;
+  native hands it to VTEncode,
+  which takes 14–23 ms to return a frame at native size (measured, iOS 26.5), and `encodeH264` waits for the previous
+  frame to finish before the next copy (`VTCompressionSessionCompleteFrames`), so the copy never rewrites pixels the
+  encoder is still reading. `TAPFLOW_STREAM_METRICS=1` logs the retry/exhausted counts
+  (and `capture-wait`, how long a change waits to be encoded) — formats and the full instrumentation surface are in
   [`contributing/measurement.md`](../../contributing/measurement.md).
 
 ---

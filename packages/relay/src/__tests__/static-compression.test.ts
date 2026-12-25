@@ -50,7 +50,7 @@ describe('static asset compression', () => {
     fs.writeFileSync(path.join(pub, 'assets', 'gzip-only.js'), 'GZIP_RAW')
     fs.writeFileSync(path.join(pub, 'assets', 'gzip-only.js.gz'), 'GZIP_ONLY_BYTES')
     fs.writeFileSync(path.join(pub, 'index.html'), '<!doctype html>')
-    server = new RelayServer({ port: 0, publicDir: pub })
+    server = new RelayServer({ port: 0, listenHost: '127.0.0.1', publicDir: pub })
     await server.start()
     port = (server.address() as { port: number }).port
   })

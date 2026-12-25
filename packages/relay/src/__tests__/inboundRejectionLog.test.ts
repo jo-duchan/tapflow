@@ -34,7 +34,7 @@ describe('the rejection log is throttled per socket', () => {
   let warn: ReturnType<typeof vi.spyOn>
 
   beforeEach(async () => {
-    server = new RelayServer({ port: 0 })
+    server = new RelayServer({ port: 0, listenHost: '127.0.0.1' })
     await server.start()
     port = (server.address() as { port: number }).port
     warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
@@ -50,7 +50,7 @@ describe('the rejection log is throttled per socket', () => {
 
   /** A socket that has sent `n` malformed frames and waited for the relay to have handled them. */
   async function spam(n: number): Promise<WebSocket> {
-    const ws = new WebSocket(`ws://localhost:${port}`)
+    const ws = new WebSocket(`ws://127.0.0.1:${port}`)
     await waitForOpen(ws)
     for (let i = 0; i < n; i++) {
       ws.send(JSON.stringify({ type: 'session:start', sessionId: 7 }))

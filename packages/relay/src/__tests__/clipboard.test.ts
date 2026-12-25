@@ -32,7 +32,7 @@ describe('clipboard bridge relay routing', () => {
   })
 
   beforeEach(async () => {
-    server = new RelayServer({ port: 0 })
+    server = new RelayServer({ port: 0, listenHost: '127.0.0.1' })
     await server.start()
     port = (server.address() as { port: number }).port
   })
@@ -42,7 +42,7 @@ describe('clipboard bridge relay routing', () => {
   })
 
   async function setup() {
-    const agent = new WebSocket(`ws://localhost:${port}`)
+    const agent = new WebSocket(`ws://127.0.0.1:${port}`)
     await waitForOpen(agent)
     agent.send(JSON.stringify({
       type: 'agent:register', platform: 'ios', agentName: 'clipboard-1',
@@ -51,7 +51,7 @@ describe('clipboard bridge relay routing', () => {
     const reply = await waitForType<AgentRegistered>(agent, 'agent:registered')
     const sessionId = reply.registeredSessions[0]!.sessionId
 
-    const browser = new WebSocket(`ws://localhost:${port}`)
+    const browser = new WebSocket(`ws://127.0.0.1:${port}`)
     await waitForOpen(browser)
     browser.send(JSON.stringify({ type: 'session:start', sessionId }))
     await waitForType(browser, 'session:joined')
@@ -62,7 +62,7 @@ describe('clipboard bridge relay routing', () => {
   // is told before it sends anything. Without it the dashboard would be back to inferring
   // support from silence, which cannot distinguish an old agent from a slow one.
   it('echoes the agent capabilities on session:joined', async () => {
-    const agent = new WebSocket(`ws://localhost:${port}`)
+    const agent = new WebSocket(`ws://127.0.0.1:${port}`)
     await waitForOpen(agent)
     agent.send(JSON.stringify({
       type: 'agent:register', platform: 'ios', agentName: 'clipboard-1',
@@ -72,7 +72,7 @@ describe('clipboard bridge relay routing', () => {
     const reply = await waitForType<AgentRegistered>(agent, 'agent:registered')
     const sessionId = reply.registeredSessions[0]!.sessionId
 
-    const browser = new WebSocket(`ws://localhost:${port}`)
+    const browser = new WebSocket(`ws://127.0.0.1:${port}`)
     await waitForOpen(browser)
     browser.send(JSON.stringify({ type: 'session:start', sessionId }))
     const joined = await waitForType(browser, 'session:joined')
@@ -87,7 +87,7 @@ describe('clipboard bridge relay routing', () => {
     const { agent, browser, sessionId } = await setup()   // registers without capabilities
     browser.close()
 
-    const b2 = new WebSocket(`ws://localhost:${port}`)
+    const b2 = new WebSocket(`ws://127.0.0.1:${port}`)
     await waitForOpen(b2)
     b2.send(JSON.stringify({ type: 'session:start', sessionId }))
     const joined = await waitForType(b2, 'session:joined')
@@ -225,7 +225,7 @@ describe('clipboard bridge relay routing', () => {
   it('another agent cannot inject clipboard:data into someone else\'s session', async () => {
     const { agent, browser, sessionId } = await setup()
 
-    const rogue = new WebSocket(`ws://localhost:${port}`)
+    const rogue = new WebSocket(`ws://127.0.0.1:${port}`)
     await waitForOpen(rogue)
     rogue.send(JSON.stringify({
       type: 'agent:register', platform: 'ios', agentName: 'clipboard-2',

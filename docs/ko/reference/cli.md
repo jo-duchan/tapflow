@@ -42,7 +42,7 @@ npm update -g tapflow
 | `flow run` | `ws://localhost:4000`. `relay.url`과 `TAPFLOW_RELAY_URL` 모두 읽지 않습니다. |
 | `token set`, `token status` | `TAPFLOW_RELAY_URL`, 없으면 `ws://localhost:4000`. `relay.url`은 읽지 않습니다. |
 
-설정에 `tls` 섹션이 있으면 `status`는 이 컴퓨터에 `wss://`를 사용합니다. `admin init`과 `logs`는 `ws://` 주소를 `http://`로, `wss://` 주소를 `https://`로 바꿉니다.
+설정에 `tls` 섹션이 있으면 `status`는 이 컴퓨터에 `wss://`를 사용합니다. `admin init`과 `logs`는 `ws://` 주소를 `http://`로, `wss://` 주소를 `https://`로 바꿉니다. 이 컴퓨터를 사용할 때(`logs`는 항상, `admin init`은 `relay.url`이 없을 때) 설정에 `tls` 섹션이 있으면 `https://localhost:<port>`, 없으면 `http://localhost:<port>`를 사용합니다.
 
 ## `tapflow doctor`
 
@@ -87,7 +87,7 @@ tapflow setup android
 |--------|-------------|
 | `[platform]` | `ios` 또는 `android`. 생략하면 macOS에서는 iOS를, `adb`를 찾으면 Android를 설정합니다. macOS 또는 Windows에서 `adb`가 없으면 대화형 터미널에서 Android도 설정할지 묻습니다. |
 
-각 항목을 설치하기 전에 묻고 대화형 터미널에서만 설치합니다(stdin과 stdout이 모두 터미널인 경우). 그 밖의 환경에서는 아무것도 설치하지 않고 빠진 항목을 나열합니다. macOS와 Linux에서는 Homebrew가 없으면 먼저 설치하며 Windows에서는 Homebrew를 사용하지 않습니다.
+Homebrew, JDK, iOS 시뮬레이터 런타임, 네트워크 필터를 설치하기 전, sudo가 필요한 Xcode 단계와 오디오 권한 요청 전, Android 에뮬레이터를 만들기 전에 묻고 대화형 터미널에서만 설치합니다(stdin과 stdout이 모두 터미널인 경우). Android SDK 도구와 패키지는 묻지 않고 설치하며 라이선스에도 자동으로 동의합니다. 그 밖의 환경에서는 아무것도 설치하지 않고 빠진 항목을 나열합니다. macOS와 Linux에서는 Homebrew가 없으면 먼저 설치하며 Windows에서는 Homebrew를 사용하지 않습니다.
 
 - **iOS**: Xcode의 App Store 페이지를 열고 기다린 뒤 Xcode를 선택하고 라이선스에 동의하며 최초 실행을 마칩니다(`sudo`). 이어서 iOS 시뮬레이터 런타임을 다운로드하고 오디오 녹음 권한을 요청하며 네트워크 필터를 설치합니다.
 - **Android(macOS, Linux)**: JDK를 설치하고 `~/Library/Android/sdk`에 SDK를 설치합니다. SDK에는 명령줄 도구, platform-tools, 에뮬레이터, 시스템 이미지가 포함되며 Android Studio는 포함되지 않습니다. 이어서 `tapflow-compact`, `tapflow-phone`, `tapflow-large`, `tapflow-tablet` AVD를 만듭니다. AVD가 하나라도 이미 있으면 만들지 않습니다.
@@ -161,7 +161,7 @@ tapflow admin init
 
 릴레이가 실행 중이어야 합니다. 명령이 이메일과 최소 8자의 비밀번호를 물으므로 대화형 터미널이 필요합니다. CI처럼 대화형 터미널이 없으면 `1`로 종료합니다.
 
-릴레이는 자신의 컴퓨터(localhost)에서 보낸 요청에만 첫 계정을 만들므로 릴레이 호스트에서 명령을 실행하세요. 릴레이가 요청을 거부하면 `403`으로 응답하며 다른 컴퓨터에서 요청해 거부한 경우에도 CLI는 `Already initialized`를 출력합니다. 릴레이 호스트의 `relay.url`이 다른 주소를 가리키면 `--relay http://localhost:<port>`를 지정하세요. HTTPS로 서비스하는 릴레이에서는 이 명령으로 계정을 만들 수 없습니다. `relay.url`이 없으면 이 컴퓨터에 일반 HTTP를 보내는데 그 릴레이는 HTTP에 응답하지 않습니다. `--relay https://localhost:<port>`를 지정하면 인증서에 `localhost`가 없어 인증서 검증에 실패합니다. 릴레이의 도메인 주소는 이 컴퓨터가 아니므로 릴레이가 요청을 거부합니다. 대신 릴레이 호스트의 브라우저에서 `https://localhost:<port>/setup`을 열고 인증서 이름 불일치 경고를 확인한 뒤 계속 진행하세요. CLI가 없는 Docker 컨테이너에서는 [Docker 컨테이너에서 첫 Admin 계정 만들기](/ko/reference/configuration#create-the-first-admin-account-in-a-docker-container-tapflow-admin-email)를 참고하세요.
+릴레이는 자신의 컴퓨터(localhost)에서 보낸 요청에만 첫 계정을 만들므로 릴레이 호스트에서 명령을 실행하세요. 릴레이가 요청을 거부하면 `403`으로 응답하며 다른 컴퓨터에서 요청해 거부한 경우에도 CLI는 `Already initialized`를 출력합니다. 릴레이 호스트의 `relay.url`이 다른 주소를 가리키면 설정에 `tls` 섹션이 있을 때(릴레이가 HTTPS로만 서비스함) `--relay https://localhost:<port>`를, 없으면 `--relay http://localhost:<port>`를 지정하세요. `tls` 섹션이 있는 릴레이의 기본 주소는 `https://localhost:<port>`이지만 `relay.url`이 비어 있을 때만 적용되며, `relay.url`이 있으면 그 값을 그대로 사용합니다. 루프백 주소(`localhost`, `127.0.0.1`, `[::1]`)에서는 릴레이의 인증서를 검증하지 않고, 그 밖의 주소는 검증합니다. 릴레이의 도메인 주소는 이 컴퓨터가 아니므로 릴레이가 요청을 거부합니다. CLI가 없는 Docker 컨테이너에서는 [Docker 컨테이너에서 첫 Admin 계정 만들기](/ko/reference/configuration#create-the-first-admin-account-in-a-docker-container-tapflow-admin-email)를 참고하세요.
 
 ```text
 ◇  Admin email
@@ -320,14 +320,12 @@ tapflow logs
 
 | 옵션 | 기본값 | 설명 |
 |--------|---------|-------------|
-| `--relay <url>` | `http://localhost:<local.port>` | 이 컴퓨터의 릴레이. 릴레이가 다른 포트에서 실행 중이면 설정하세요. `relay.url`은 읽지 않습니다. |
+| `--relay <url>` | `http://localhost:<local.port>`, 설정에 `tls` 섹션이 있으면 `https://localhost:<local.port>` | 이 컴퓨터의 릴레이. 릴레이가 다른 포트에서 실행 중이면 설정하세요. `relay.url`은 읽지 않습니다. |
 | `--lines <n>` | `100` | 표시할 항목 수, 최대 500개 |
 
-릴레이는 자신의 호스트에만 이 항목을 표시하므로 릴레이 호스트에서 명령을 실행하세요. HTTPS로 서비스하는 릴레이의 로그는 읽을 수 없습니다. 기본으로 일반 HTTP를 보내는데 그 릴레이는 HTTP에 응답하지 않고, `--relay https://localhost:<port>`를 지정하면 인증서에 `localhost`가 없어 인증서 검증에 실패합니다. 대신 터미널이나 서비스 출력을 읽으세요. 다른 컴퓨터에서 실행하면 `403` 응답을 받고 CLI가 릴레이 호스트에서 대신 실행할 명령을 안내합니다. Docker에서는 컨테이너 밖의 CLI를 다른 컴퓨터로 간주하므로 `docker compose logs relay`를 사용하세요. 릴레이에 연결할 수 없거나 릴레이가 거부하면 `1`로 종료합니다.
+릴레이는 자신의 호스트에만 이 항목을 표시하므로 릴레이 호스트에서 명령을 실행하세요. HTTPS로 서비스하는 릴레이에는 `https://localhost:<port>`로 연결하며, 루프백 주소(`localhost`, `127.0.0.1`, `[::1]`)에서는 릴레이의 인증서를 검증하지 않고 그 밖의 주소는 검증합니다. 다른 컴퓨터에서 실행하면 `403` 응답을 받고 CLI가 릴레이 호스트에서 대신 실행할 명령을 안내합니다. Docker에서는 컨테이너 밖의 CLI를 다른 컴퓨터로 간주하므로 `docker compose logs relay`를 사용하세요. 릴레이에 연결할 수 없거나 릴레이가 거부하면 `1`로 종료합니다.
 
 ## `tapflow flow run`
-
-<Badge type="warning" text="실험적" />
 
 AI 모델 없이 저장한 플로우 파일을 재생합니다. 작성 방법은 [플로우 레퍼런스](/ko/automation/flows)를 참고하세요.
 
@@ -387,7 +385,7 @@ Mac에서는 한 번에 기기 하나를 부팅합니다. 부팅 중인 기기�
 
 ## `tapflow flow import`
 
-Maestro 플로우를 tapflow 플로우로 변환합니다. 아무것도 실행하지 않으며 릴레이도 필요하지 않습니다.
+Maestro 플로우를 tapflow 플로우로 변환합니다. `--agent` 없이 쓰면 아무것도 실행하지 않으며 릴레이도 필요하지 않습니다. `--agent`를 쓰면 변환하지 못한 플로우와 Appium·Espresso·XCUITest 테스트 파일을 하나씩 사용자의 AI 에이전트 CLI가 마무리합니다. 플로우는 `tapflow flow run`이 기기를 초기화한 뒤 재생해 통과한 것만 남습니다.
 
 ```sh
 tapflow flow import --from maestro .maestro/
@@ -395,10 +393,16 @@ tapflow flow import --from maestro .maestro/
 
 | 옵션 | 기본값 | 설명 |
 |--------|---------|-------------|
-| `--from <format>` | — | 변환할 플로우의 형식. 필수입니다. 현재는 `maestro`만 지원합니다. |
+| `--from <format>` | — | 변환할 플로우의 형식. 필수입니다. `maestro`이며, `--agent`와 함께라면 `appium`, `espresso`, `xcuitest`도 받습니다. 이 셋은 변환 없이 테스트 파일을 그대로 AI 에이전트에게 넘깁니다. 이때 디렉터리를 주면 그 아래에서 테스트처럼 보이는 소스 파일이 모두 단위가 되므로 페이지 객체나 설정이 아닌 스펙이 든 디렉터리를 지정하세요. |
 | `--out <dir>` | `.tapflow/flows` | 변환한 플로우를 작성할 위치. 작업 디렉터리 안이어야 하며 `.tapflow/import` 안은 안 됩니다. 각 플로우는 입력을 기준으로 한 상대 경로를 유지합니다. |
 | `--env <KEY=VALUE>` | — | 원본 플로우의 `${KEY}`에 사용할 값. 값이 여러 개면 반복해 지정하세요. Maestro와 마찬가지로 플로우 자체의 `env`가 우선합니다. |
-| `--overwrite` | — | 같은 플로우를 이전에 가져올 때 작성한 플로우 파일과 보고서를 교체합니다. 이 옵션 없이 출력 파일이 이미 있으면 아무것도 쓰기 전에 가져오기를 중단합니다. 직접 작성한 파일은 교체하지 않습니다. 아래 경고를 참고하세요. |
+| `--overwrite` | — | 같은 플로우를 이전에 가져올 때 작성한 플로우 파일과 보고서를 교체합니다. 이 옵션 없이 출력 파일이 이미 있으면 아무것도 쓰기 전에 가져오기를 중단합니다. `--agent`와 함께라면 이 옵션 없이도 가져오기가 쓴 보고서와 내용이 바뀌지 않는 출력은 다시 쓰고 AI 에이전트가 마친 플로우가 다른 파일과 겹치면 가져오기를 멈추지 않고 보고합니다. `--overwrite`를 주면 변환하지 못한 명령이 있는 플로우와 모든 테스트 파일에 AI 에이전트를 다시 실행합니다. AI 에이전트가 이미 마친 것도 포함합니다. 이 옵션이 없을 때 AI 에이전트가 작업을 마쳤고 남은 플로우가 시크릿이나 기기 때문에만 끝나지 못했다면 원본과 `--build`가 같은 한 에이전트를 다시 실행하지 않고 에이전트가 남긴 그대로 재생합니다. 직접 작성한 파일은 교체하지 않습니다. 아래 경고를 참고하세요. |
+| `--agent <command>` | — | 마무리할 플로우나 테스트 파일마다 한 번씩 실행할 AI 에이전트 CLI(예: `'claude -p'`). tapflow MCP 서버가 설정돼 있어야 합니다. 요청은 표준 입력으로 보냅니다. 명령에 `{request}`가 있으면 대신 그 자리에 요청 파일의 경로를 넣습니다. macOS와 Linux에서만 동작합니다. |
+| `--device <name>`, `--build <id>` | — | `--agent`와 함께 쓸 때 필수입니다. 모든 테스트를 캡처하고 재생할 기기와 설치할 빌드입니다. `flow import`는 `--no-reset`을 받지 않으므로 재생할 때마다 기기를 먼저 초기화합니다. [기기 초기화](#flow-run-reset)를 참고하세요. |
+| `--relay <url>`, `--token <token>` | `flow run`과 같음 | `--agent`와 함께 쓸 때 재생과 기기 대기에 쓸 릴레이입니다. AI 에이전트는 자신의 MCP 서버를 거쳐 기기에 닿으므로 그 MCP 서버도 같은 릴레이로 설정하세요. `--token`은 그 MCP 서버에 전달되지 않으니 릴레이에 토큰이 필요하면 MCP 서버에도 토큰을 따로 설정하세요. |
+| `--agent-timeout <minutes>` | `20` | `--agent`와 함께 쓸 때 AI 에이전트 실행 한 번에 허용하는 시간. 넘으면 중단합니다. |
+| `--limit <n>` | — | `--agent`와 함께 쓸 때 AI 에이전트를 실행할 플로우나 테스트 파일의 최대 개수. 다시 실행하면 끝난 것은 건너뛰고 이어서 진행합니다. 에이전트 없이 재생하는 것도 개수에 들어갑니다. |
+| `--yes` | — | `--agent`와 함께 쓸 때 묻지 않고 시작합니다. 이 옵션이 없으면 시작할 실행 수를 보여 주고 먼저 묻습니다. 물을 수 없으면(터미널이 없으면) 멈춥니다. |
 
 명령줄에 지정한 `.yaml` 또는 `.yml` 파일은 각각 변환할 플로우 하나로 취급합니다. 지정한 디렉터리 바로 아래의 같은 형식 파일도 각각 플로우로 취급합니다. `config.yaml`은 읽지 않으므로 `flows` 패턴과 태그 필터로 가져올 범위를 좁히지 않습니다. 가져올 플로우를 직접 지정하지 않으면 플로우 옆에 둔 서브플로우도 독립된 플로우로 변환합니다. `runFlow` 서브플로우는 호출하는 플로우에 인라인으로 포함합니다. 디렉터리의 모든 YAML 파일을 Maestro 플로우로 읽으므로 저장소 루트가 아니라 플로우가 있는 디렉터리를 지정하세요.
 
@@ -411,8 +415,9 @@ tapflow flow import --from maestro .maestro/
 | 종료 코드 | 의미 |
 |-----------|---------|
 | `0` | 모든 플로우를 변환했습니다. |
-| `1` | 하나 이상의 플로우에 변환하지 못한 명령이 있습니다. 보고서와 출력에서 명령을 확인할 수 있습니다. |
-| `2` | 사용 오류, 누락된 입력, `--overwrite` 없이 이미 존재하는 출력, 가져오기에서 작성하지 않은 플로우나 보고서, 같은 경로의 출력 두 개, 원본 파일과 같은 경로의 출력 또는 쓰기 실패입니다. 쓰기에 실패하면 그 전에 작성한 파일은 남습니다. |
+| `1` | 하나 이상의 플로우에 변환하지 못한 명령이 있습니다. 보고서와 출력에서 명령을 확인할 수 있습니다. `--agent`와 함께라면 마치지 못한 플로우나 테스트 파일이 하나 이상 있거나(재생 실패, AI 에이전트 시간 초과, 남기지 못한 플로우, `--limit`으로 제외) 시작할지 묻는 질문에 아니요로 답한 경우입니다. |
+| `2` | 사용 오류, 누락된 입력, `--overwrite` 없이 이미 존재하는 출력, 가져오기에서 작성하지 않은 플로우나 보고서, 같은 경로의 출력 두 개, 원본 파일과 같은 경로의 출력 또는 쓰기 실패입니다. 쓰기에 실패하면 그 전에 작성한 파일은 남습니다. `--agent`와 함께라면 물어볼 터미널이 없는데 `--yes`를 주지 않은 경우와 AI 에이전트 명령을 시작하지 못한 경우도 해당합니다. |
+| `130` | `--agent` 실행이 중단되었습니다(Ctrl-C, SIGTERM 또는 터미널 종료). |
 
 ## `tapflow token set`
 

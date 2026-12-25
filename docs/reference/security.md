@@ -1,9 +1,9 @@
 ---
-title: Security & Privacy
+title: Security & privacy
 description: "Where tapflow stores your builds, streams and records, which features send data off the relay host, which connections are encrypted, how tokens and roles limit access, how long data is kept, and how to report a vulnerability."
 ---
 
-# Security & Privacy
+# Security & privacy
 
 tapflow is self-hosted: the relay keeps builds, recordings, comments and run records on a machine you run, and tapflow runs no cloud service of its own. To check tapflow against your security policy, you need to know which features send data off that machine, which connections are encrypted, what tokens and roles allow, and how long each kind of data is kept.
 
@@ -43,10 +43,10 @@ browser ──▶ relay ◀── agent (on the Mac that runs the devices)
 
 With [VPS + rathole](/operate/external-access#vps-rathole), Caddy decrypts browser traffic on the VPS, and in the setup tapflow creates, rathole carries it to the relay host unencrypted. Anyone who can see the traffic between the VPS and the relay host can read it, sign-ins included. If that must not happen, use Tailscale, which encrypts traffic over the tailnet from the teammate's computer to the relay host.
 
-A client that connects over loopback, from the relay host itself, can use the device WebSocket without signing in. Two HTTP endpoints work only over loopback, without sign-in: first-account setup (`POST /api/v1/auth/init`) and the relay logs (`GET /api/v1/logs`). From another host they are refused even after sign-in. Every other HTTP endpoint requires sign-in over loopback too, except the few that need none anywhere (see [Authentication](#pat-based-authentication)).
+A client that connects over loopback, from the relay host itself, can use the device WebSocket without signing in. A browser is not such a client: a web page open on the relay host could come from any site, so the dashboard signs in on loopback as well, and the relay refuses a socket from a page on another site. Two HTTP endpoints work only over loopback, without sign-in: first-account setup (`POST /api/v1/auth/init`) and the relay logs (`GET /api/v1/logs`). They also need the request addressed to `localhost`, `127.0.0.1` or `::1`, and refuse a request from a page on another site. From another host they are refused even after sign-in. Every other HTTP endpoint requires sign-in over loopback too, except the few that need none anywhere (see [Authentication](#pat-based-authentication)).
 
 ::: warning A proxy on the relay host
-A reverse proxy or tunnel client on the relay host also connects over loopback. Pointed at the relay port, it makes every client it forwards count as local, so they can use devices without signing in. Point it at the tunnel port, a separate port where every connection counts as remote, as [Proxies and tunnels on the relay host](/reference/configuration#proxies-and-tunnels) describes. A proxy that stays on the relay port must be listed in `TAPFLOW_TRUSTED_PROXIES` and send `X-Forwarded-For`. List only proxies you run: the relay believes `X-Forwarded-For` from any address in that list.
+A reverse proxy or tunnel client on the relay host also connects over loopback. Pointed at the relay port, it makes every client it forwards count as local, so a tool or script it forwards can use devices without signing in. A browser still has to sign in. Point it at the tunnel port, a separate port where every connection counts as remote, as [Proxies and tunnels on the relay host](/reference/configuration#proxies-and-tunnels) describes. A proxy that stays on the relay port must be listed in `TAPFLOW_TRUSTED_PROXIES` and send `X-Forwarded-For`. List only proxies you run: the relay believes `X-Forwarded-For` from any address in that list.
 :::
 
 ## Authentication {#pat-based-authentication}
@@ -73,7 +73,7 @@ Roles decide what a member can change. The relay reads the role from the databas
 
 The full list per role is in [Team, roles & tokens](/operate/team-and-roles#roles).
 
-Changes to access also reach open device sessions. Removing a member closes the connections opened with their sign-in or their tokens. Revoking a token closes the connections opened with that token. Demoting an Admin closes the agent connections that use the Agent-type tokens they created. All of these happen at once. A connection whose token or sign-in expires closes within 30 seconds. Connections over loopback carry no credential and are not checked.
+Changes to access also reach open device sessions. Removing a member closes the connections opened with their sign-in or their tokens. Revoking a token closes the connections opened with that token. Demoting an Admin closes the agent connections that use the Agent-type tokens they created. All of these happen at once. A connection whose token or sign-in expires closes within 30 seconds. A connection over loopback is checked the same way when it signed in, as the dashboard does; a tool there carries no credential and is not checked.
 
 Webhook destinations may be private LAN addresses by design, so anyone who can manage webhooks can make the relay send a fixed build-status event to a host on your LAN. The response is not shown to them. Give the Developer and QA roles with that in mind.
 
@@ -86,7 +86,7 @@ The relay deletes some data on a schedule and keeps the rest until someone delet
 | Data | Kept until |
 |---|---|
 | Builds | Someone deletes the app, or schedules the build's deletion, which takes effect 7 days later by default (`TAPFLOW_BUILD_TTL_DAYS`). Deleting a build also deletes its recordings, comments and flow run records. |
-| Comments | The comment or its build is deleted. The attached image file stays on disk, and members and tokens with the `view` scope can still download it ([#1370](https://github.com/jo-duchan/tapflow/issues/1370)). |
+| Comments | The comment or its build is deleted, and its attached image file is removed from disk with it, so its `/uploads/` URL stops answering ([#1370](https://github.com/jo-duchan/tapflow/issues/1370)). |
 | Session recordings | 72 hours after upload. Every signed-in member can download one until then. A download attempt after expiry deletes the file at once. |
 | Flow run records without a build | 7 days after the run started. A run's screenshots go with its record. |
 | Flow run videos | A passed flow's video: 3 days by default. A failed flow's video: until its run is deleted. When videos reach the storage cap or the disk runs low, the relay deletes passed flows' videos first, oldest first, then the others. Admins set the period and the cap in **Settings**. |

@@ -10,6 +10,8 @@ import { useBuildLoader } from '@/hooks/useBuildLoader';
 import { useAgentSession } from '@/hooks/useAgentSession';
 import { useDeviceSelector } from '@/hooks/useDeviceSelector';
 import { useAuth } from '@/hooks/useAuth';
+import { useFocusAfterSwap } from '@/hooks/useFocusAfterSwap';
+import { useFocusWithin } from '@/hooks/useFocusWithin';
 import { DeviceCardActions } from '@/components/device/DeviceCardActions';
 import { shownName } from '@/lib/deviceGroups';
 import { DeviceViewer } from '@/components/DeviceViewer';
@@ -40,6 +42,8 @@ import { announceEndedSessions, classifyResume, interruptedSessions, minutesLeft
 import {
   InterruptedSessionsBanner, ResumeWaitBanner, RestartDialog, TakeOverDialog, type InterruptedSession,
 } from '@/components/session-resume/SessionResumeNotices';
+
+const OVERLOADED_REASON = 'This Mac is currently overloaded. Try again later.';
 
 /** Why this viewer stopped — a superset of the relay's termination reasons; see `DeviceViewer`'s prop. */
 type ViewerStoppedReason = SessionTerminatedReason | 'busy-elsewhere' | 'mac-overloaded';
@@ -104,7 +108,7 @@ function QASessionPage() {
   const [takeOver, setTakeOver] = useState<DeviceSummary | null>(null);
   const takeOverCardRef = useRef<HTMLElement | null>(null);
   const searchRef = useRef<HTMLInputElement>(null);
-  const listRef = useRef<HTMLDivElement>(null);
+  const appCrumbRef = useRef<HTMLButtonElement>(null);
   const onListedRef = useRef<(sessions: SessionInfo[]) => void>(() => {});
 
   const { build } = useBuildLoader(buildId);
@@ -118,6 +122,16 @@ function QASessionPage() {
     startDevice, resetDevice, handleBack, handleBackToMacs, handleSessionEnded,
     resumed, send,
   } = useAgentSession(os, (listed) => onListedRef.current(listed));
+
+  const listRef = useRef<HTMLDivElement>(null);
+  // **Picking a Mac swaps its list for that Mac's devices, and the card that had focus goes with it** (#1234), so focus
+  // fell to `body`, the top of the page. The device list's first control, its search, takes it instead. The viewer is
+  // left out: before its stream arrives the only thing in it that takes focus is the Steps chip, which is no control and
+  // is replaced when the stream arrives, so focus would be moved there only to drop again.
+  const { ref: listSwapRef, onFocus: onListFocus } = useFocusAfterSwap<HTMLDivElement>(selectedAgent ? 'devices' : 'macs');
+  // A session that ends takes the whole viewer with it, the app log box and the toolbar's menus included. Its end is
+  // where focus is decided, not its removal: see `useFocusWithin`.
+  const viewerFocus = useFocusWithin();
 
   const selectedSession = agentGroups.find((s) => s.agentName === selectedAgent);
   const me = useAuth().user;
@@ -173,8 +187,8 @@ function QASessionPage() {
     beginDevice(d, false);
   }, [stopResuming, beginDevice]);
 
-  const leaveDevice = useCallback(() => { handleBack(); clearSessionUrl(); stopResuming(); }, [handleBack, clearSessionUrl, stopResuming]);
-  const leaveMac = useCallback(() => { handleBackToMacs(); clearSessionUrl(); stopResuming(); }, [handleBackToMacs, clearSessionUrl, stopResuming]);
+  const leaveDevice = useCallback(() => { viewerFocus.forget(); handleBack(); clearSessionUrl(); stopResuming(); }, [viewerFocus, handleBack, clearSessionUrl, stopResuming]);
+  const leaveMac = useCallback(() => { viewerFocus.forget(); handleBackToMacs(); clearSessionUrl(); stopResuming(); }, [viewerFocus, handleBackToMacs, clearSessionUrl, stopResuming]);
 
   // Read in the listing handler rather than in an effect over `sessions`: what follows from a listing is a reaction to
   // that message, and it sets state.
@@ -219,12 +233,31 @@ function QASessionPage() {
   }, [build, resuming, connected, send]);
 
   // Where focus goes when a notice above the list removes itself: the list's first control, never `body`. Not a control
-  // in the notices, which are the thing going away.
+  // in the notices, which are the thing going away. An overloaded Mac's card is only `aria-disabled`, so it counts too:
+  // a session ended for the Mac running short comes back to exactly that card.
   const focusList = useCallback(() => {
     const controls = listRef.current?.querySelectorAll<HTMLElement>('input, button:not([disabled])') ?? [];
     const first = searchRef.current ?? [...controls].find((el) => !el.closest('[data-resume-notices]'));
     first?.focus();
-  }, []);
+    return first !== undefined;
+  }, [listRef]);
+
+  // Going up to the Mac list when no Mac is listed: a single-Mac team whose agent went away, which the relay stops
+  // listing while it holds the session. The breadcrumb's app entry is on the page in every state and is where going up
+  // leads from here. Asked of the list, not of `body`: focus is on `body` here either way, because what held it, the
+  // viewer or a breadcrumb entry, has gone.
+  const focusListOrApp = useCallback(() => {
+    if (!focusList()) appCrumbRef.current?.focus();
+  }, [focusList]);
+
+  // **The breadcrumb entry that goes back stops being a button once used**, so it drops its own focus. It sits in the
+  // header, outside the region above, so it says where focus goes itself: the list it went back to. Only when it had
+  // focus, which a mouse click in Safari or Firefox does not give it.
+  const backFromCrumb = useCallback((crumb: HTMLElement, leave: () => void) => {
+    const hadFocus = document.activeElement === crumb;
+    flushSync(leave);
+    if (hadFocus) focusListOrApp();
+  }, [focusListOrApp]);
 
   const interrupted: InterruptedSession[] = interruptedSessions(sessions, os);
   const resumeInterrupted = useCallback((s: InterruptedSession) => {
@@ -252,20 +285,38 @@ function QASessionPage() {
   const onSessionEnded = useCallback((reason: ViewerStoppedReason) => {
     // A resume that met the session still held: not an end, the wait the URL entry would have shown. Back to the list
     // with the session as the target again, read as held by another of this tester's tabs.
+    // Asked before the viewer goes: focus in it, or lost from it while the agent was away, moves to the Mac list the
+    // session ended back to. Focus the tester put anywhere else stays there.
+    // So does focus on whatever the end itself removes, such as the breadcrumb's build and Mac entries, which stop being
+    // buttons once no Mac is picked.
+    const owesFocus = viewerFocus.has();
+    const before = document.activeElement;
+    viewerFocus.forget();
     if (reason === 'busy-elsewhere' && resumed && activeSessionId) {
       const now = Date.now();
-      handleSessionEnded();
-      setResumeTarget({ sessionId: activeSessionId, deviceId, since: now, ownTabSince: now });
-      return;
+      flushSync(() => {
+        handleSessionEnded();
+        setResumeTarget({ sessionId: activeSessionId, deviceId, since: now, ownTabSince: now });
+      });
+    } else {
+      const notice = SESSION_ENDED_NOTICE[reason];
+      toast.error(notice.title, { description: notice.description });
+      flushSync(() => {
+        handleSessionEnded();
+        clearSessionUrl();
+      });
     }
-    const notice = SESSION_ENDED_NOTICE[reason];
-    toast.error(notice.title, { description: notice.description });
-    handleSessionEnded();
-    clearSessionUrl();
-  }, [handleSessionEnded, clearSessionUrl, resumed, activeSessionId, deviceId]);
+    const removed = before !== null && before !== document.body && !before.isConnected;
+    if (!owesFocus && !removed) return;
+    focusListOrApp();
+  }, [handleSessionEnded, clearSessionUrl, resumed, activeSessionId, deviceId, viewerFocus, focusListOrApp]);
 
   const { setNode: setBreadcrumb } = useBreadcrumb();
-  useEffect(() => {
+  // A layout effect, so the header re-renders inside the `flushSync` of `onSessionEnded` and `backFromCrumb`. From a
+  // passive effect the entry a session end removes can still be on the page when `onSessionEnded` asks whether it went,
+  // and focus is then lost with it. The pages that set theirs passively clear it after this runs, so this relies on
+  // `build` not being there on the first render.
+  useLayoutEffect(() => {
     if (!build) return;
     setBreadcrumb(
       <div className="flex items-center gap-3">
@@ -273,7 +324,7 @@ function QASessionPage() {
           <BreadcrumbList>
             <BreadcrumbItem>
               <BreadcrumbLink asChild>
-                <button onClick={() => navigate(`/app-center?appId=${build.app_id}`)}>
+                <button ref={appCrumbRef} onClick={() => navigate(`/app-center?appId=${build.app_id}`)}>
                   {build.name}
                 </button>
               </BreadcrumbLink>
@@ -282,7 +333,7 @@ function QASessionPage() {
             <BreadcrumbItem>
               {selectedAgent ? (
                 <BreadcrumbLink asChild>
-                  <button onClick={leaveMac}>{buildLabel(build)}</button>
+                  <button onClick={(e) => backFromCrumb(e.currentTarget, leaveMac)}>{buildLabel(build)}</button>
                 </BreadcrumbLink>
               ) : (
                 <BreadcrumbPage>{buildLabel(build)}</BreadcrumbPage>
@@ -294,7 +345,7 @@ function QASessionPage() {
                 <BreadcrumbItem>
                   {activeSessionId ? (
                     <BreadcrumbLink asChild>
-                      <button onClick={leaveDevice}>{selectedAgent}</button>
+                      <button onClick={(e) => backFromCrumb(e.currentTarget, leaveDevice)}>{selectedAgent}</button>
                     </BreadcrumbLink>
                   ) : (
                     <BreadcrumbPage>{selectedAgent}</BreadcrumbPage>
@@ -320,7 +371,7 @@ function QASessionPage() {
       </div>
     );
     return () => setBreadcrumb(null);
-  }, [build, selectedAgent, activeSessionId, deviceLabel, navigate, leaveDevice, leaveMac, setBreadcrumb]);
+  }, [build, selectedAgent, activeSessionId, deviceLabel, navigate, leaveDevice, leaveMac, backFromCrumb, setBreadcrumb]);
 
   return (
     <div className="flex h-full min-h-0 gap-6 p-6">
@@ -347,7 +398,7 @@ function QASessionPage() {
             </div>
           )}
           {activeSessionId ? (
-            <div className="min-h-full flex items-center justify-center py-6 px-8 min-w-max">
+            <div className="min-h-full flex items-center justify-center py-6 px-8 min-w-max" onFocus={viewerFocus.onFocus}>
               <DeviceViewer
                 // Keyed, so a different session is a different mount: the viewer's per-mount records (the reset already
                 // sent, the installs kept) belong to one session.
@@ -364,7 +415,9 @@ function QASessionPage() {
                 capturingSteps={me?.flowCapture}
               />
             </div>
-          ) : selectedAgent ? (
+          ) : (
+            <div ref={listSwapRef} onFocus={onListFocus}>
+            {selectedAgent ? (
             <div className="flex flex-col gap-5">
               {/* No back button here: the breadcrumb's build entry returns to the Macs, as every other page goes
                   back through the breadcrumb. */}
@@ -561,7 +614,7 @@ function QASessionPage() {
                 </p>
               ) : (
                 <div className="grid grid-cols-1 lg:grid-cols-2 2xl:grid-cols-3 gap-2">
-                  {agentGroups.map((s: SessionInfo) => {
+                  {agentGroups.map((s: SessionInfo, i) => {
                     const res = s.resources
                     const isStale = res ? Date.now() - res.reportedAt > RESOURCE_STALE_MS : false // eslint-disable-line react-hooks/purity
                     const deviceCount = s.devices.filter((d) => d.platform === os).length
@@ -572,21 +625,27 @@ function QASessionPage() {
                     // Mac the relay lets in.
                     const health = getResourceHealth(res, isStale)
                     const isOverloaded = s.admission.overloaded
+                    const overloadedId = `mac-overloaded-${i}`
+                    // Keyed by the relay's identity for the Mac, not its name: two Macs can share a name, and a shared key
+                    // gave one Mac's card, with keyboard focus in it, to the other when the list reordered. Picking a Mac
+                    // still goes by name.
                     return (
-                      <TooltipProvider key={s.agentName}>
+                      <TooltipProvider key={s.agentKey ?? i}>
                         <Tooltip>
+                          {/* An overloaded Mac keeps its button enabled and says `aria-disabled`: a `disabled` button takes
+                              no focus and shows no tooltip, so the reason needed a focusable `span` with no role or name.
+                              The reason is also an always-present description, since the tooltip's own
+                              `aria-describedby` exists only while it is open and it never opens on touch. The trigger is
+                              a wrapper, so Radix adds that one there and the button does not say the reason twice. */}
                           <TooltipTrigger asChild>
-                            <span
-                              tabIndex={isOverloaded ? 0 : undefined}
-                              className={isOverloaded ? 'cursor-not-allowed' : undefined}
-                            >
+                            <div className="flex">
                               <button
-                                disabled={isOverloaded}
-                                aria-disabled={isOverloaded}
-                                onClick={() => setSelectedAgent(s.agentName ?? null)}
+                                aria-disabled={isOverloaded || undefined}
+                                aria-describedby={isOverloaded ? overloadedId : undefined}
+                                onClick={isOverloaded ? undefined : () => setSelectedAgent(s.agentName ?? null)}
                                 className={cn(
                                   'flex flex-col gap-3 rounded-lg border p-3 text-left transition-colors min-h-[100px] w-full',
-                                  isOverloaded ? 'pointer-events-none' : 'hover:bg-accent',
+                                  isOverloaded ? 'cursor-not-allowed' : 'hover:bg-accent',
                                 )}
                               >
                                 <div className="flex items-start justify-between gap-2">
@@ -618,17 +677,20 @@ function QASessionPage() {
                                   </div>
                                 )}
                               </button>
-                            </span>
+                            </div>
                           </TooltipTrigger>
                           {isOverloaded && (
-                            <TooltipContent>This Mac is currently overloaded. Try again later.</TooltipContent>
+                            <TooltipContent>{OVERLOADED_REASON}</TooltipContent>
                           )}
                         </Tooltip>
+                        {isOverloaded && <span id={overloadedId} className="sr-only">{OVERLOADED_REASON}</span>}
                       </TooltipProvider>
                     )
                   })}
                 </div>
               )}
+            </div>
+            )}
             </div>
           )}
         </div>

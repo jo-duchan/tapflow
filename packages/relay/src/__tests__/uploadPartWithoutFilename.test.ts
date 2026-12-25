@@ -54,7 +54,7 @@ describe('POST /api/v1/builds — a file part with no filename', () => {
     getDb().prepare('INSERT INTO users (email, display_name, role, password_hash) VALUES (?, ?, ?, ?)')
       .run('admin@example.com', 'Admin', 'Admin', makePasswordHash('password123'))
     cookie = `tapflow_token=${signJwt({ userId: 1, email: 'admin@example.com', role: 'Admin' })}`
-    server = new RelayServer({ port: 0, uploadsDir })
+    server = new RelayServer({ port: 0, listenHost: '127.0.0.1', uploadsDir })
     await server.start()
     port = (server.address() as { port: number }).port
   })

@@ -1,5 +1,5 @@
 import type { UIElement } from '@tapflowio/agent-core'
-import type { ReachResult, ReachTarget } from '@tapflowio/protocol'
+import type { FieldReadReason, ReachResult, ReachTarget, UiFieldRead } from '@tapflowio/protocol'
 import { interfaceTurnOf, type InterfaceTurn } from '@tapflowio/protocol/screen'
 import { RelayHttpError } from './sessionErrors.js'
 
@@ -22,6 +22,7 @@ export function isUIElement(value: unknown): value is UIElement {
   if (record.identifier !== undefined && typeof record.identifier !== 'string') return false
   if (record.rawRole !== undefined && typeof record.rawRole !== 'string') return false
   if (record.placeholder !== undefined && typeof record.placeholder !== 'string') return false
+  if (record.rowLabel !== undefined && typeof record.rowLabel !== 'string') return false
   if (record.secure !== undefined && typeof record.secure !== 'boolean') return false
   if (record.focused !== undefined && typeof record.focused !== 'boolean') return false
   const x = rect.x
@@ -82,4 +83,36 @@ export function readReachResults(body: unknown, count: number): ReachResult[] {
       default: return unknown('unreadable reach answer')
     }
   })
+}
+
+/**
+ * What `FlowDriver.readField` answers (#1486): the relay's `GET /sessions/:id/field`, or `relay-predates` for a relay
+ * older than that route, which a host tells from the route's 404 (`Not found`, not `Session not found`) or the
+ * dashboard's `index.html` an older one still answers an unknown `/api/` GET with.
+ */
+export type FieldRead = UiFieldRead | { field: null; reason: 'relay-predates' }
+
+const FIELD_REASONS: ReadonlySet<string> = new Set<FieldReadReason | 'unsupported'>(['no-app', 'no-focus', 'ambiguous', 'secure', 'failed', 'unsupported'])
+
+/** A field body as the four fields a check reads. A reason this build does not know is `failed`: a read that said
+ *  nothing usable. A secure field's value is dropped here too, whatever the relay sent. */
+export function readFieldBody(body: unknown): UiFieldRead {
+  const invalid = () => new RelayHttpError('field query returned an invalid response shape', 200, undefined, true)
+  if (typeof body !== 'object' || body === null || Array.isArray(body) || !('field' in body)) throw invalid()
+  const o = body as { field: unknown; reason?: unknown }
+  const reason = o.reason === undefined ? undefined
+    : (typeof o.reason === 'string' && FIELD_REASONS.has(o.reason) ? o.reason as FieldReadReason | 'unsupported' : 'failed')
+  // A null with no reason says nothing about the field: read as a failed read, not an answer the step can fail on.
+  if (o.field === null) return { field: null, reason: reason ?? 'failed' }
+  if (typeof o.field !== 'object' || Array.isArray(o.field)) throw invalid()
+  const f = o.field as Record<string, unknown>
+  const { identifier, placeholder, secure, value } = f
+  if (typeof identifier !== 'string' || typeof placeholder !== 'string' || typeof secure !== 'boolean' || (value !== undefined && typeof value !== 'string')) throw invalid()
+  return { field: { identifier, placeholder, secure, ...(typeof value === 'string' && !secure ? { value } : {}) } }
+}
+
+/** Whether a failed field read is a relay older than the route: its 404 is not the route's `Session not found`, and
+ *  one older still answers the dashboard's page with 200, which is not JSON. */
+export function predatesFieldRoute(e: unknown): boolean {
+  return e instanceof RelayHttpError && ((e.status === 404 && e.message !== 'Session not found') || (e.status === 200 && /invalid JSON/.test(e.message)))
 }

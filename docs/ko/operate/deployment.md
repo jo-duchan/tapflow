@@ -21,7 +21,7 @@ description: "릴레이를 실행할 곳과 기기를 실행할 Mac을 선택합
 | [별도 릴레이](#team-separate-relay-server) | 여러 Mac에서 기기를 실행하거나 상시 가동하는 Mac 또는 Linux 호스트에 릴레이를 두려고 할 때 | `tapflow relay start`를 실행한 뒤 각 Mac에서 `tapflow agent start` 실행 |
 | [Docker로 실행](#relay-in-docker) | Linux 서버나 NAS의 컨테이너에 릴레이를 두려고 할 때 | `docker compose up -d` |
 
-구성을 선택할 때 두 가지 제한 사항을 살펴보세요. 사무실 밖 팀원을 위해 rathole 터널을 쓰려면 릴레이 호스트가 Mac이어야 합니다([외부 접속](/ko/operate/external-access)). Docker 이미지는 터널이나 프록시를 시작하지 않으므로 터널이나 프록시는 컨테이너와 따로 실행해야 합니다([Docker로 배포](/ko/operate/docker#tunnel-or-proxy)). 어떤 구성이든 릴레이를 [HTTPS](/ko/operate/https)로 제공하면 팀원이 더 부드러운 스트림을 받습니다.
+Docker를 선택할 때는 Docker 이미지가 터널이나 프록시를 시작하지 않으므로 터널이나 프록시는 컨테이너와 따로 실행해야 합니다([Docker로 배포](/ko/operate/docker#tunnel-or-proxy)). 어떤 구성이든 릴레이를 [HTTPS](/ko/operate/https)로 제공하면 팀원이 더 부드러운 스트림을 받습니다.
 
 ## Mac 한 대 {#local-single-mac}
 
@@ -69,8 +69,8 @@ tapflow start
 
 새 릴레이에는 계정이 없습니다. 릴레이 호스트의 브라우저에서 `http://localhost:4000`(포트가 `4000`이 아니면 릴레이 포트)을 열거나 터미널에서 `tapflow admin init`을 실행해 첫 Admin 계정을 만드세요. 다른 컴퓨터의 브라우저에서는 첫 계정을 만들 수 없습니다.
 
-- **`tls` 블록으로 인증서를 설정한 릴레이**는 HTTPS 요청에만 응답합니다. 인증서에 `localhost`가 아니라 도메인이 들어 있으므로 `https://localhost:4000`을 열면 경고가 나옵니다. 경고를 수락하세요. `tapflow admin init`은 인증서를 검증하므로 인증서에 없는 이름인 `localhost`로 연결하면 실패합니다. 그래서 브라우저가 없는 호스트에서는 인증서를 추가하기 전에 계정을 만드세요.
-- <strong>`tapflow admin init`</strong>은 이메일과 비밀번호를 입력받으므로 프로비저닝 스크립트에서 실행할 수 없습니다. `relay.url`이 설정되어 있거나 릴레이가 다른 포트를 사용하면 `--relay http://localhost:<port>`를 추가하세요.
+- **`tls` 블록으로 인증서를 설정한 릴레이**는 HTTPS 요청에만 응답합니다. 인증서에 `localhost`가 아니라 도메인이 들어 있으므로 `https://localhost:4000`을 열면 경고가 나옵니다. 경고를 수락하세요. 브라우저가 없는 호스트에서는 `tapflow admin init`을 쓰세요. 루프백 주소로 연결할 때는 인증서를 검증하지 않으므로 인증서를 추가하기 전이든 후든 실행할 수 있습니다.
+- <strong>`tapflow admin init`</strong>은 이메일과 비밀번호를 입력받으므로 프로비저닝 스크립트에서 실행할 수 없습니다. `relay.url`이 설정되어 있거나 릴레이가 다른 포트를 사용하면 `--relay http://localhost:<port>`를 추가하세요. `tls` 블록이 있는 릴레이라면 `--relay https://localhost:<port>`를 추가하세요.
 - **Docker**에서는 대신 환경 변수로 계정을 만듭니다([Docker로 배포](/ko/operate/docker#start-the-relay)).
 
 ## 같은 네트워크의 팀원 {#internal-access-same-network}
@@ -80,8 +80,11 @@ tapflow start
 팀원은 별도 설치 없이 브라우저에서 `http://<relay LAN address>:4000`을 엽니다. 릴레이가 HTTPS를 사용하면 배너의 `https://` 주소를 엽니다. 배너에는 이 주소가 출력되지 않지만 **Settings → Team**에서 만든 초대 링크의 주소는 아래 순서로 정해지며 위에서부터 처음 해당하는 주소를 씁니다([빠른 시작](/ko/get-started/quick-start#invite-a-teammate)).
 
 1. 터널의 공개 주소가 있으면 그 주소
-2. `relay.url`(`TAPFLOW_RELAY_URL`)이 `localhost`가 아닌 주소로 설정되어 있으면 그 주소
+2. `relay.url`(`TAPFLOW_RELAY_URL`)이 루프백 주소(`localhost`, `127.x`, `::1`)가 아닌 주소로 설정되어 있으면 그 주소
 3. 릴레이 호스트에서 `localhost`로 대시보드를 열었다면 릴레이 호스트의 LAN 주소
+4. 그 밖의 경우에는 대시보드를 연 주소
+
+릴레이가 HTTPS를 사용하고 터널이 없으며 `relay.url`이 없거나 루프백 주소일 때 `localhost`로 연 대시보드에서 링크를 만들면 3번에 따라 LAN 주소가 쓰입니다. 도메인 이름용 인증서는 보통 이 주소에 맞지 않습니다. 대신 인증서의 도메인으로 대시보드를 열면 4번에 따라 링크도 그 도메인을 씁니다. 또는 `relay.url`을 그 도메인으로 설정하고 릴레이를 다시 시작하세요. 이메일로 보내는 초대는 터널 주소를 쓰고 터널이 없으면 `relay.url`의 주소를 루프백 주소여도 그대로 씁니다. 이때 `ws://`와 `wss://`는 `http://`와 `https://`로 바꿉니다. 둘 다 없으면 `localhost`를 씁니다. 릴레이가 HTTPS를 사용하면 Tailscale에서 감지한 주소처럼 `http://`로 시작하는 터널 주소는 쓰지 않으므로 이메일은 `relay.url`이나 `localhost`를 씁니다.
 
 LAN 주소를 직접 찾으려면 릴레이 호스트에서 확인하세요. Mac에서는 **System Settings → Network**에서 확인할 수 있습니다.
 

@@ -1,6 +1,6 @@
 import path from 'path'
 import { getDb } from '../db.js'
-import { unlinkSafe } from './uploads.js'
+import { unlinkSafe, storedAttachmentName } from './uploads.js'
 import { resolveBuildFile } from './buildFiles.js'
 
 /** Where a build's dependents keep their files. All three are this install's, not the stored paths'. */
@@ -51,6 +51,12 @@ export function deleteBuildsWithDependents(
     SELECT v.file FROM flow_run_videos v JOIN flow_runs r ON r.seq = v.run_seq
     WHERE r.build_id IN (${ph}) AND v.evicted_at IS NULL`)
 
+  // A build's comments go with it (ON DELETE CASCADE), and their attachment rows with them, but the
+  // image files did not: they stayed on disk and downloadable at their /uploads URL (#1370).
+  const commentAttachments = select<{ file_path: string }>((ph) => `
+    SELECT ca.file_path FROM comment_attachments ca JOIN comments c ON c.id = ca.comment_id
+    WHERE c.build_id IN (${ph})`)
+
   db.transaction(() => {
     for (const chunk of chunks) {
       const ph = chunk.map(() => '?').join(',')
@@ -62,6 +68,11 @@ export function deleteBuildsWithDependents(
     alsoInTransaction()
   })()
 
+  for (const { file_path } of commentAttachments) {
+    // Under this install's uploads directory, like the build files above: the stored path is the one
+    // the row was written with, and the data directory can move.
+    unlinkSafe(path.join(dirs.uploadsDir, 'comments', storedAttachmentName(file_path)), 'comment attachment')
+  }
   for (const { filename } of recordings) unlinkSafe(path.join(dirs.recordingsDir, filename), 'recording')
   for (const { screenshot_file } of screenshots) unlinkSafe(path.join(dirs.runScreenshotsDir, screenshot_file), 'run screenshot')
   for (const { file } of videos) unlinkSafe(path.join(dirs.runVideosDir, file), 'run video')

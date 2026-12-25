@@ -11,44 +11,64 @@ tapflow is an open-source tool that lets anyone on your team test iOS and Androi
 
 There are three ways to test with tapflow, and you can start with any of them.
 
-- [Manual QA](/testing): teammates drive a device in the browser.
-- [AI Agent QA](/ai-agents): an AI agent drives a device over MCP.
-- [Automation QA](/automation): saved flows replay with no AI model.
+- [Manual QA](/testing): teammates control a device directly from their browser.
+- [AI Agent QA](/ai-agents): an AI agent controls a device through MCP.
+- [Automation QA](/automation): saved test flows run automatically, without an AI model.
 
 <VideoPlayer src="/media/tapflow-demo.mp4" poster="/demo-thumbnail.png" />
 
 ## Why tapflow
 
-| Solution | Problem |
-|----------|---------|
-| Appetize / BrowserStack | Subscription fees, and app builds are uploaded to their cloud |
+| Other options | Their problems |
+|---------------|----------------|
+| Appetize / BrowserStack | A paid cloud service, and app builds are uploaded to it |
 | Physical devices | Purchase cost, loss, management overhead |
-| Xcode / Android Studio directly | Every team member needs a development setup: a Mac with Xcode for iOS, Android Studio for Android |
+| Running simulators and emulators locally | Every team member needs a development setup for each platform: Xcode on a Mac for iOS, the Android SDK for Android |
 
 ## Operators and teammates {#who-does-what}
 
-Two kinds of people use tapflow. One operator installs it, and the rest of the team needs nothing installed.
+Only one person needs to set up tapflow and the Macs that run the devices. Everyone else joins through a browser.
+
+If your team connects through Tailscale, each teammate must also install Tailscale on their computer.
 
 | Who | What they do | Start here |
 |---|---|---|
-| Operator | Installs and runs tapflow on a Mac. Creates the admin account, uploads builds and invites the team. | [Quick Start](/get-started/quick-start) |
-| Teammates (PO, PM, designers, backend engineers, QA) | Open the address the operator sent, sign in and test builds in the browser. | [For teammates](/get-started/teammates) |
+| Operator | Installs and configures tapflow, sets up the Mac that runs the devices, and creates the first Admin account. An Admin then invites the team. | [Quick Start](/get-started/quick-start) |
+| Teammates (PO, PM, designers, backend engineers, QA) | Accept an invite, create an account, and test app builds in their browser. | [For teammates](/get-started/teammates) |
+
+::: aside
+Teammates with the QA, Developer or Admin role can also upload builds. Builds can also be uploaded from CI.
+:::
 
 ## Key concepts
 
-- **Relay** — the server between the dashboard and the agents. It serves the dashboard, stores accounts and uploaded builds, and carries the device screen and your input between the browser and an agent. A team runs one.
-- **Agent** — the tapflow process that runs iOS simulators and Android emulators and sends their screens to the relay. It usually runs on a Mac. For Android alone it can also run on Windows (see [Requirements](/operate/requirements#windows)).
+- **Relay** — the central server that connects the browser dashboard to the tapflow agents. It serves the dashboard, manages accounts and uploaded builds, and streams device screens and user input.
+
+  Each team runs one relay on a Mac, a Linux server or in Docker. Keep it on the same local network (LAN) as the Macs that run the devices, so taps, swipes and the stream don't lag.
+- **Agent** — the tapflow process that runs iOS simulators and Android emulators and streams their screens to the relay.
+
+  It usually runs on a Mac. For Android-only setups, it can also run on Windows, which is community-supported (see [Requirements](/operate/requirements#windows)).
   ::: aside
-  "Agent" always means the tapflow agent, and an AI tool such as Claude Code that drives a device over MCP is called an "AI agent".
+  In this documentation, "agent" always means the tapflow agent. AI tools such as Claude Code are called "AI agents" to tell them apart.
   :::
-- **Dashboard** — the tapflow screens you open in a browser. The relay serves it, so there is nothing separate to deploy.
-- **Build** — the app file you test, built for a simulator or emulator: `.app.zip` or `.tar.gz`/`.tgz` for iOS, `.apk` for Android. A device `.ipa` does not work. Builds are uploaded to **App Center**, the build list in the dashboard.
+- **Dashboard** — the web interface where your team manages builds and tests apps in a browser.
+
+  The relay serves it directly, so there is nothing separate to deploy.
+- **Build** — the app package you upload to tapflow to test on a simulator or emulator.
+
+  Supported formats are a simulator `.app.zip`, `.tar.gz` or `.tgz` for iOS, and an `.apk` for Android. Device `.ipa` files are not supported. Uploaded builds appear in **App Center**, the build library in the dashboard.
   ::: aside
   tapflow's App Center is unrelated to Microsoft App Center.
   :::
-- **MCP server** — `@tapflowio/mcp-server`, the program an AI agent uses to drive tapflow's devices. See [AI Agent QA](/ai-agents).
-- **Flow** — a YAML file that lists steps in order, such as taps, typing and the elements that should be on screen. It replays with no AI model. A flow can be saved from Manual QA or by an AI agent, or written by hand. See [Automation QA](/automation).
-- **Session** — one device in use by a person, an AI agent or a flow run. Nobody else can pick a device while a session holds it. In Manual QA, the browser screen where you drive the device is called a QA Session.
+- **MCP server** — the program (`@tapflowio/mcp-server`) that connects AI agents to tapflow's devices through MCP.
+
+  It lets an AI agent control a device while it tests. See [AI Agent QA](/ai-agents).
+- **Flow** — a reusable test scenario written in YAML. It lists the steps to perform, such as tapping buttons, typing text and checking which elements appear on screen.
+
+  A flow can be saved from Manual QA or by an AI agent, or written by hand, and it replays without an AI model. See [Automation QA](/automation).
+- **Session** — a period in which one person, AI agent or flow run controls a device.
+
+  While a session holds the device, nobody else can start controlling it. In Manual QA, the browser screen where you control the device is called a QA Session.
 
 ## How it works
 
@@ -66,34 +86,30 @@ flowchart LR
     R <--> A
 ```
 
-As the team grows, the relay runs on its own host and more agent Macs connect to it.
+Teammates open the dashboard in a browser, pick a build in App Center and start a QA Session. Their clicks and keystrokes go through the relay to the device, and the device's screen streams back to the browser.
+
+As the team grows, the relay can run on its own host on the same LAN, and more Macs that run the devices connect to it. tapflow does not support a relay on a cloud service. Each agent opens the connection to the relay, so the Macs that run the devices need no inbound firewall rules.
 
 ```mermaid
 flowchart TD
     B["Browser (Team)"]
-    R["Relay host<br/>Mac or Linux, same LAN"]
-    A1["Agent Mac 1<br/>iOS · Android"]
-    A2["Agent Mac 2<br/>iOS · Android"]
-    More["Agent Mac N<br/>iOS · Android"]
+    R["Relay host<br/>Mac, Linux or Docker<br/>same LAN"]
+    A1["Mac 1 that runs devices<br/>iOS · Android"]
+    A2["Mac 2 that runs devices<br/>iOS · Android"]
+    More["Mac N that runs devices<br/>iOS · Android"]
 
-    B <-->|WebSocket| R
-    R <-->|WebSocket outbound| A1
-    R <-->|WebSocket outbound| A2
-    R -.->|WebSocket outbound| More
+    B <-->|HTTP · WebSocket| R
+    A1 -->|connects to| R
+    A2 -->|connects to| R
+    More -.->|connects to| R
 ```
 
-1. An agent connects outbound to the relay, so an agent Mac needs no inbound firewall rules.
-2. Teammates open the dashboard in a browser, pick a build in App Center and start a QA Session.
-3. Clicks and keystrokes reach the device in real time; the screen streams back to the browser.
-
-::: info Streaming format by platform
-- **iOS** Simulator: H.264 stream at up to 30 fps (JPEG on older browsers)
-- **Android** Emulator: H.264 stream at 30 fps by default
-
-Visual quality and latency may differ between the two. The resolution follows how the person who starts the session reaches the relay, and each browser picks its own decoder. See [Stream quality](/operate/streaming-quality).
+::: info Browser support
+The screen arrives as an H.264 video stream. If the browser cannot decode it (usually because WebGL2 is unavailable), an iOS simulator falls back to a JPEG stream, and an Android emulator cannot be shown. See [Requirements](/operate/requirements#dashboard).
 :::
 
 ## Next steps {#next-steps}
 
 - [Quick Start](/get-started/quick-start): install tapflow on a Mac as the operator and follow it through to the first tap on your build.
 - [For teammates](/get-started/teammates): start here if someone on your team sent you a tapflow address or invite link.
+- [Ask an AI about tapflow](/get-started/ask-ai): get answers from your own AI tool, with or without an install.

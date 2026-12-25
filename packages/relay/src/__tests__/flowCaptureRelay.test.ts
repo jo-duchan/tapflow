@@ -85,11 +85,11 @@ describe('Flow Capture through the relay', () => {
   beforeEach(async () => {
     seq++
     getDb().prepare('UPDATE users SET flow_capture = 1').run()
-    server = new RelayServer({ port: 0, tunnelPort: 0, idleTimeoutMs: IDLE, agentGraceMs: 5_000 })
+    server = new RelayServer({ port: 0, listenHost: '127.0.0.1', tunnelPort: 0, idleTimeoutMs: IDLE, agentGraceMs: 5_000 })
     await server.start()
     relayPort = (server.address() as net.AddressInfo).port
     tunnelPort = (server.tunnelAddress() as net.AddressInfo).port
-    agent = new WebSocket(`ws://localhost:${relayPort}`)
+    agent = new WebSocket(`ws://127.0.0.1:${relayPort}`)
     open.push(agent)
     await waitForOpen(agent)
     agent.send(JSON.stringify({
@@ -107,7 +107,7 @@ describe('Flow Capture through the relay', () => {
   describe('the field typed into (#1135) and the keyboard language (#1134)', () => {
     /** An agent that answers field reads and takes keyboard resets; the session under test becomes its device. */
     async function capableAgent(): Promise<WebSocket> {
-      const ws = new WebSocket(`ws://localhost:${relayPort}`)
+      const ws = new WebSocket(`ws://127.0.0.1:${relayPort}`)
       open.push(ws)
       await waitForOpen(ws)
       ws.send(JSON.stringify({
@@ -373,7 +373,7 @@ describe('Flow Capture through the relay', () => {
       await tap(alice, 'r1')
       agent.send(JSON.stringify({ type: 'capture:touched', sessionId, requestId: 'nobody', observation }))
       // Another Mac's agent, naming this session: only the session's own agent says what its device's touches hit.
-      const other = new WebSocket(`ws://localhost:${relayPort}`)
+      const other = new WebSocket(`ws://127.0.0.1:${relayPort}`)
       open.push(other)
       await waitForOpen(other)
       other.send(JSON.stringify({ type: 'agent:register', platform: 'ios', agentName: `other-agent-${seq}`, devices: [{ id: 'dev-9', name: 'iPhone 17', platform: 'ios', status: 'booted' }] }))
@@ -386,14 +386,14 @@ describe('Flow Capture through the relay', () => {
     })
 
     // P2a: the app's verdict arrives as a second report for the gesture; a field the relay cannot read is dropped alone.
-    it('keeps the verdict, tap count and seq, and drops a field it cannot read rather than the report', async () => {
+    it('keeps the verdict, tap count, seq and the app\'s turn, and drops a field it cannot read rather than the report', async () => {
       const alice = await browser(1)
       await join(alice)
       await tap(alice, 'r1')
-      agent.send(JSON.stringify({ type: 'capture:touched', sessionId, requestId: 'r1', observation: { ...observation, tapCount: 2, acted: true, seq: 1 } }))
-      agent.send(JSON.stringify({ type: 'capture:touched', sessionId, requestId: 'r1', observation: { ...observation, tapCount: 0, acted: 'yes', seq: 0 } }))
+      agent.send(JSON.stringify({ type: 'capture:touched', sessionId, requestId: 'r1', observation: { ...observation, tapCount: 2, acted: true, seq: 1, interfaceTurn: 270 } }))
+      agent.send(JSON.stringify({ type: 'capture:touched', sessionId, requestId: 'r1', observation: { ...observation, tapCount: 0, acted: 'yes', seq: 0, interfaceTurn: 45 } }))
       await expect.poll(async () => (await snapshot(1))!.entries.filter((e) => e.kind === 'touched').map((e) => (e as { touched: unknown }).touched))
-        .toEqual([{ ...observation, tapCount: 2, acted: true, seq: 1 }, observation])
+        .toEqual([{ ...observation, tapCount: 2, acted: true, seq: 1, interfaceTurn: 270 }, observation])
     })
 
     // #1214: where a touch went down, from the session's own agent, for a gesture the capture recorded.
@@ -403,7 +403,7 @@ describe('Flow Capture through the relay', () => {
       await tap(alice, 'r1')
       agent.send(JSON.stringify({ type: 'capture:landed', sessionId, requestId: 'nobody', landed: { on: 'home' } }))
       agent.send(JSON.stringify({ type: 'capture:landed', sessionId, requestId: 'r1', landed: { on: 'nowhere' } }))
-      const other = new WebSocket(`ws://localhost:${relayPort}`)
+      const other = new WebSocket(`ws://127.0.0.1:${relayPort}`)
       open.push(other)
       await waitForOpen(other)
       other.send(JSON.stringify({ type: 'agent:register', platform: 'ios', agentName: `other-agent-l-${seq}`, devices: [{ id: 'dev-9', name: 'iPhone 17', platform: 'ios', status: 'booted' }] }))
@@ -552,14 +552,27 @@ describe('Flow Capture through the relay', () => {
     expect(await untilGone(1)).toBeNull()
   })
 
-  it('records a refused input as refused', async () => {
+  // #1126: `device-lacks` sends nothing, so it is a refusal Match leaves out, not an input that may have landed.
+  it.each(['dispatch-failed', 'device-lacks'])('records an input refused %s as refused', async (reason) => {
     const tab = await browser(1)
     await join(tab)
     tab.send(JSON.stringify({ type: 'input:key', sessionId, requestId: 'k1', payload: { code: 'KeyA', modifiers: 0 } }))
     const key = await waitForType<{ type: string; requestId: string }>(agent, 'input:key')
-    agent.send(JSON.stringify({ type: 'input:error', sessionId, requestId: key.requestId, reason: 'failed', message: 'no' }))
+    agent.send(JSON.stringify({ type: 'input:error', sessionId, requestId: key.requestId, reason, message: 'no' }))
     await waitForType(tab, 'input:error')
     expect((await snapshot(1))!.entries.at(-1)).toMatchObject({ kind: 'ack', requestId: 'k1', ok: false })
+  })
+
+  // #1398's follow-up: an input the agent could not confirm, or a reason this relay does not know (a newer agent), may
+  // have landed. Recorded as refused, Match and Verify would skip it; with no ack its outcome stays unknown and it replays.
+  it.each(['unconfirmed', 'invented-in-a-later-release'])('records no ack for an input that came back %s', async (reason) => {
+    const tab = await browser(1)
+    await join(tab)
+    tab.send(JSON.stringify({ type: 'input:key', sessionId, requestId: 'k2', payload: { code: 'KeyA', modifiers: 0 } }))
+    const key = await waitForType<{ type: string; requestId: string }>(agent, 'input:key')
+    agent.send(JSON.stringify({ type: 'input:error', sessionId, requestId: key.requestId, reason, message: 'no' }))
+    await waitForType(tab, 'input:error')
+    expect((await snapshot(1))!.entries.filter((e) => e.kind === 'ack')).toEqual([])
   })
 
   it('reads back only with the owner\'s cookie: not another person\'s, not the owner\'s own PAT', async () => {

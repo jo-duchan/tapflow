@@ -216,25 +216,67 @@ export async function restore(translated, page, src = repoSources) {
     if (isAnchorBlock(o, b)) before.set(k, [...(before.get(k) ?? []), slice(o, b)])
     else k++
   })
-  // The translation's own <a id> blocks are dropped in favour of KO's, except ones whose id KO never had: those
-  // came with a change to EN and stay where the translator put them.
-  const oIds = new Set([...old.matchAll(/<a id="([^"]+)"/g)].map((m) => m[1]))
-  const isNewAnchor = (b) => [...slice(n, b).matchAll(/<a id="([^"]+)"/g)].some((m) => !oIds.has(m[1]))
-  const kept = n.blocks.filter((b, i) => !nSpecial.has(i) && (!isAnchorBlock(n, b) || isNewAnchor(b)))
-  const content = kept.map((b) => slice(n, b))
+  // The translation's own <a id> blocks are dropped in favour of KO's, except ones EN gained since HEAD and KO
+  // does not have yet: those stay where the translator put them. "KO never had it" is not the test: the translator
+  // sees only EN, so it copies EN's legacy ids (`_2-sign-in` where KO has `_2-로그인`), and those are not new.
+  const idsIn = (t) => [...t.matchAll(/<a id="([^"]+)"/g)].map((m) => m[1])
+  const oIds = new Set(idsIn(old))
+  const enHeadIds = new Set(idsIn(src.enHead(page)))
+  const isNewId = (id) => !oIds.has(id) && !enHeadIds.has(id)
+  const kept = []
+  const keptText = new Map()
+  // Where each dropped translation anchor stood: the index in `content` of the block after it. An EN id the
+  // translator copied marks the paragraph EN puts it before, which is where KO's matching anchor belongs. An
+  // anchor block holding both a new id and a copied one (EN added a line under a legacy anchor) keeps only the new.
+  const copied = new Map()
+  n.blocks.forEach((b, i) => {
+    if (nSpecial.has(i)) return
+    if (!isAnchorBlock(n, b)) { kept.push(b); return }
+    const lines = slice(n, b).split('\n')
+    for (const id of idsIn(slice(n, b))) if (!isNewId(id) && !copied.has(id)) copied.set(id, kept.length)
+    const own = lines.filter((l) => !/<a id="/.test(l) || idsIn(l).some(isNewId))
+    if (own.some((l) => l.trim())) { keptText.set(b, own.join('\n')); kept.push(b) }
+  })
+  const content = kept.map((b) => keptText.get(b) ?? slice(n, b))
+  // A kept anchor-only block (one EN gained) is in `kept` but is not content: a copied anchor just before it belongs
+  // before the content block after it, so two KO anchors split only by a new one still agree on their place.
+  const contentAt = (i) => { while (i < kept.length && isAnchorBlock(n, kept[i])) i++; return i }
   let place = before
-  // Position k means the same block only if the page kept its shape: same block count and EN headings in the
-  // same order. Otherwise (blocks gained or lost, sections reordered) each anchor is placed by section.
+  // Position k is a guess at the same block: same block count and EN headings in the same order. It is wrong when
+  // EN reordered paragraphs inside a section, so wherever the translation carries an anchor (copied below), that
+  // position wins; position k is used only for the rest. Otherwise (blocks gained or lost, sections reordered)
+  // each remaining anchor is placed by section.
   const sameShape = content.length === k && enOld.map((h) => h.id).join('\n') === enNow.map((h) => h.id).join('\n')
-  if (before.size && !sameShape) {
-    // The page changed shape, so position k no longer means the same block. Put each KO anchor before
-    // the heading that followed it at HEAD, found again through EN (KO heading j -> EN id at HEAD -> EN now -> the
-    // translated heading at that index); one with no heading after it goes to the end.
+  if (before.size && (!sameShape || copied.size)) {
+    // A KO anchor the translation also carries (its own id, or its EN counterpart at HEAD: the anchor before the
+    // same block, when EN and KO at HEAD have the same sequence of block types) goes where the translation has it.
+    // Any other keeps position k when the shape held, or goes before the heading that followed it at HEAD, found
+    // again through EN (KO heading j -> EN id at HEAD -> EN now -> the translated heading at that index); one with
+    // no heading after it goes to the end.
+    const eh = await parse(src.enHead(page), `${page}.md`)
+    const ehSpecial = special(eh.blocks)
+    const enBefore = new Map()
+    const types = (p, sp) => p.blocks.filter((b, i) => !sp.has(i) && !isAnchorBlock(p, b)).map((b) => b.type).join(' ')
+    let ek = 0
+    eh.blocks.forEach((b, i) => {
+      if (ehSpecial.has(i)) return
+      if (isAnchorBlock(eh, b)) enBefore.set(ek, [...(enBefore.get(ek) ?? []), ...idsIn(slice(eh, b))])
+      else ek++
+    })
+    const parallel = types(eh, ehSpecial) === types(o, oSpecial)
     place = new Map()
     let kk = 0
     o.blocks.forEach((b, i) => {
       if (oSpecial.has(i)) return
       if (!isAnchorBlock(o, b)) { kk++; return }
+      // Every marker must agree: KO's own ids and the EN counterparts may sit at different places in the
+      // translation (two anchors swapped, or a block whose anchors EN split apart). Picking one would move an anchor
+      // silently, and apply cannot see it because the ids and the count still match, so stop and say where.
+      const marks = [...idsIn(slice(o, b)), ...(parallel ? (enBefore.get(kk) ?? []) : [])].filter((id) => copied.has(id))
+      const spots = [...new Set(marks.map((id) => contentAt(copied.get(id))))]
+      if (spots.length > 1) throw new Error(`${page}: the translation puts the anchors of the <a id> block at KO line ${b.start + 1} (${marks.join(', ')}) in different places; place them by hand`)
+      if (spots.length) { place.set(spots[0], [...(place.get(spots[0]) ?? []), slice(o, b)]); return }
+      if (sameShape) { place.set(kk, [...(place.get(kk) ?? []), slice(o, b)]); return }
       const j = o.headings.findIndex((h) => h.line >= b.end)
       const at = j === -1 ? -1 : enNow.findIndex((e) => e.id === enOld[j].id)
       const idx = at === -1 ? content.length : kept.findIndex((c) => c.start === n.headings[at].line)

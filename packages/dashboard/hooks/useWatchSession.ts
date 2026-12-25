@@ -3,6 +3,7 @@ import type { WatchEndReason, WatchRefusal } from '@tapflowio/protocol'
 import { useRelay } from '@/hooks/useRelay'
 import { CODEC_AUDIO, HEADER_SIZE, parseEnvelopeHeader, type BinaryFrameHandler } from '@/lib/envelope'
 import { MAX_ACTIONS, isMark, touchOfAction, type WatchedAction } from '@/lib/watchActions'
+import { applyPhase, interrupt, type WatchedVerify } from '@/lib/watchVerify'
 import type { MachineTouch } from '@/lib/touchMarks'
 import type { BrowserInbound, ChromePayload, DeviceSummary, PosturesPayload } from '@/lib/types'
 
@@ -23,6 +24,10 @@ export type WatchPhase =
  * watching socket anyway; this is the half that does not depend on it.
  *
  * `watch:start` goes again on every reconnect: a new socket is a new watcher to the relay.
+ *
+ * **Refused as `not-watchable` is a wait, not an end.** The agent hands its person the link on `connect_device`, and the
+ * page may be open before that, from an earlier connect. While waiting it reads the listing every 3 s, and asks again
+ * once the listing names an AI holder for the session (v0.35.0 E2E: it stayed refused until reloaded).
  */
 export function useWatchSession(sessionId: string) {
   const [phase, setPhase] = useState<WatchPhase>({ kind: 'connecting' })
@@ -38,9 +43,18 @@ export function useWatchSession(sessionId: string) {
   /** What the holder did since this page started watching (A2), newest first; and its latest touch, to draw. */
   const [actions, setActions] = useState<WatchedAction[]>([])
   const [touch, setTouch] = useState<MachineTouch | null>(null)
+  /** An MCP capture's Verifies (#1400), outside the 100-action cap: a passing one's YAML stays while the page is open. */
+  const [verifies, setVerifies] = useState<WatchedVerify[]>([])
+  /** The holder has had a Flow Capture open while this page watched: its actions are Test from the first one. Kept once
+   *  set, so a capture that closes does not take apart the rows it made. */
+  const [captured, setCaptured] = useState(false)
   const nextId = useRef(0)
+  /** Refused only because no AI client holds the session yet: the page asks again once the listing names one. */
+  const waiting = phase.kind === 'refused' && phase.reason === 'not-watchable'
 
   const handleMessage = useCallback((msg: BrowserInbound) => {
+    // A Verify nothing will end now: the holder's end may have been lost with its socket, or never sent.
+    const interruptOpen = () => { const id = nextId.current++; setVerifies((prev) => interrupt(prev, id, Date.now())) }
     // The relay's `device:ready` replay carries no `sessionId`; everything else names one.
     if (msg.type === 'agents:listed') {
       const found = msg.sessions.flatMap((s) => s.devices).find((d) => d.sessionId === sessionId)
@@ -51,11 +65,12 @@ export function useWatchSession(sessionId: string) {
       return
     }
     if ('sessionId' in msg && msg.sessionId !== undefined && msg.sessionId !== sessionId) return
-    if (msg.type === 'watch:started') setPhase({ kind: 'watching' })
+    // A renewed watch after a drop: the relay keeps no phases, so an end sent while this page was away never comes.
+    if (msg.type === 'watch:started') { setPhase({ kind: 'watching' }); if (msg.capturing) setCaptured(true); interruptOpen() }
     else if (msg.type === 'watch:refused') setPhase({ kind: 'refused', reason: msg.reason })
-    else if (msg.type === 'watch:ended') setPhase({ kind: 'ended', reason: msg.reason })
-    else if (msg.type === 'watch:holder-left') setHolderLeft(true)
-    else if (msg.type === 'session:agent-away') setAgentAway(true)
+    else if (msg.type === 'watch:ended') { setPhase({ kind: 'ended', reason: msg.reason }); interruptOpen() }
+    else if (msg.type === 'watch:holder-left') { setHolderLeft(true); interruptOpen() }
+    else if (msg.type === 'session:agent-away') { setAgentAway(true); interruptOpen() }
     else if (msg.type === 'session:rebound') { setAgentAway(false); setDeviceReady(false) }
     // Neither of these says the holder is back: a foldable re-sends its chrome on a screen change, and the
     // device stays booted while the holder is away. Only the listing does — see `agents:listed` above.
@@ -68,6 +83,11 @@ export function useWatchSession(sessionId: string) {
       setActions((prev) => [entry, ...prev].slice(0, MAX_ACTIONS))
       // On this page's clock, not the relay's `at`: the motion is played from when the page learned of it.
       if (isMark(msg.action)) setTouch(touchOfAction(entry.id, msg.action, performance.now()))
+    }
+    else if (msg.type === 'watch:capturing') { if (msg.capturing) setCaptured(true) }
+    else if (msg.type === 'watch:capture-phase') {
+      const id = nextId.current++
+      setVerifies((prev) => applyPhase(prev, msg.phase, id, msg.at))
     }
   }, [sessionId])
 
@@ -85,20 +105,38 @@ export function useWatchSession(sessionId: string) {
 
   const { send, connected } = useRelay(handleMessage, handleBinaryFrame)
 
-  // **Final once ended or refused.** A reconnect after the watch ended must not quietly start a new one —
-  // the relay ended it because the session became someone else's, and a fresh `watch:start` would be
-  // refused at best and, against an older relay, silently dropped.
+  // **Final once ended or refused** — except refused as `not-watchable`, a wait (above). A reconnect after the watch
+  // ended must not quietly start a new one — the relay ended it because the session became someone else's, and a fresh
+  // `watch:start` would be refused at best and, against an older relay, silently dropped.
   const finalRef = useRef(false)
-  useEffect(() => { finalRef.current = phase.kind === 'ended' || phase.kind === 'refused' }, [phase])
+  useEffect(() => { finalRef.current = phase.kind === 'ended' || (phase.kind === 'refused' && !waiting) }, [phase, waiting])
   useEffect(() => {
     if (!connected) return
     send({ type: 'agents:list' })
-    if (!finalRef.current) send({ type: 'watch:start', sessionId })
-    // Also how a holder that dropped and came back is noticed — the relay pushes nothing on a re-join — so
-    // the disconnect notice can outlast the return by up to this interval. Accepted: it is the true signal.
-    const id = setInterval(() => send({ type: 'agents:list' }), 10_000)
-    return () => clearInterval(id)
+    if (finalRef.current) return
+    // Asking while waiting is the same ask as below: `connecting`, so the listing just requested, which the relay answers
+    // first, does not ask a second time.
+    setPhase((p) => p.kind === 'refused' ? { kind: 'connecting' } : p)
+    send({ type: 'watch:start', sessionId })
   }, [connected, send, sessionId])
+  // Also how a holder that dropped and came back is noticed — the relay pushes nothing on a re-join — so the disconnect
+  // notice can outlast the return by up to this interval. Accepted: it is the true signal. Sooner while waiting: the
+  // person opened the page to see the agent, and the relay pushes nothing when one connects either.
+  useEffect(() => {
+    if (!connected) return
+    const id = setInterval(() => send({ type: 'agents:list' }), waiting ? 3_000 : 10_000)
+    return () => clearInterval(id)
+  }, [connected, send, waiting])
+  // Back to `connecting` as it asks, so a listing that comes before the answer does not ask twice. Refused again (the
+  // client left meanwhile) is the wait again, and only a later listing that names a holder asks again: the one already
+  // asked on would ask at once, and against a relay that keeps refusing, without end.
+  const askedOn = useRef<DeviceSummary | null>(null)
+  useEffect(() => {
+    if (!connected || !waiting || !device?.holder || askedOn.current === device) return
+    askedOn.current = device
+    setPhase({ kind: 'connecting' })
+    send({ type: 'watch:start', sessionId })
+  }, [connected, waiting, device, send, sessionId])
 
-  return { phase, device, chrome, postures, deviceReady, holderLeft, agentAway, connected, binaryFrameHandlerRef, actions, touch }
+  return { phase, device, chrome, postures, deviceReady, holderLeft, agentAway, connected, binaryFrameHandlerRef, actions, verifies, captured, touch }
 }

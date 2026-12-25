@@ -127,7 +127,7 @@ describe('team accounts', () => {
     vi.mocked(sendMail).mockClear()
     mail.result = true
     config.relay.url = 'https://relay.example.com'
-    server = new RelayServer({ port: 0 })
+    server = new RelayServer({ port: 0, listenHost: '127.0.0.1' })
     await server.start()
     port = (server.address() as { port: number }).port
   })
@@ -191,7 +191,7 @@ describe('team accounts', () => {
     it('names, at start, the accounts that differ only in case', async () => {
       getDb().prepare("INSERT INTO users (id, email, display_name, role, password_hash) VALUES (3, 'Alice@test.local', 'A', 'QA', 'h')").run()
       const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
-      const second = new RelayServer({ port: 0 })
+      const second = new RelayServer({ port: 0, listenHost: '127.0.0.1' })
       try {
         await second.start()
         expect(warn.mock.calls.flat().join(' ')).toMatch(/Accounts (2,3|3,2) differ only in letter case or spaces \(alice@test\.local\)/)

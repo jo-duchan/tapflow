@@ -44,7 +44,7 @@ describe('MCP capture observation through the relay', () => {
   }
 
   async function registerAgent(capabilities: string[], name = `observe-agent-${seq}`): Promise<WebSocket> {
-    const ws = new WebSocket(`ws://localhost:${relayPort}`)
+    const ws = new WebSocket(`ws://127.0.0.1:${relayPort}`)
     open.push(ws)
     await waitForOpen(ws)
     ws.send(JSON.stringify({
@@ -94,7 +94,7 @@ describe('MCP capture observation through the relay', () => {
 
   beforeEach(async () => {
     seq++
-    server = new RelayServer({ port: 0, tunnelPort: 0, idleTimeoutMs: 60_000, agentGraceMs: 5_000 })
+    server = new RelayServer({ port: 0, listenHost: '127.0.0.1', tunnelPort: 0, idleTimeoutMs: 60_000, agentGraceMs: 5_000 })
     await server.start()
     relayPort = (server.address() as net.AddressInfo).port
     tunnelPort = (server.tunnelAddress() as net.AddressInfo).port
@@ -244,7 +244,7 @@ describe('MCP capture observation through the relay', () => {
     await observe(mcp, true)
     await waitForType(agent, 'capture:observe')
     // The same agent re-registering (a restart) gets the session back, and with it what was armed.
-    const again = new WebSocket(`ws://localhost:${relayPort}`)
+    const again = new WebSocket(`ws://127.0.0.1:${relayPort}`)
     open.push(again)
     await waitForOpen(again)
     again.send(JSON.stringify({
@@ -353,7 +353,7 @@ describe('MCP capture observation through the relay', () => {
   // CodeRabbit, #1243: a person's boot waiting at the gate is sent later, to whoever holds the device then. The same
   // person taking it over MCP and saying `off` meanwhile must not be overridden by the recording it was received under.
   it('sends a waiting person\'s boot observed by the MCP holder that took the device meanwhile', async () => {
-    const mac = new WebSocket(`ws://localhost:${relayPort}`)
+    const mac = new WebSocket(`ws://127.0.0.1:${relayPort}`)
     open.push(mac)
     await waitForOpen(mac)
     mac.send(JSON.stringify({
@@ -409,7 +409,7 @@ describe('MCP capture observation through the relay', () => {
     const refused = waitForType<{ type: string; requestId: string }>(mcp, 'capture:observe-error')
     mcp.send(JSON.stringify({ type: 'capture:observe', sessionId, requestId: 'o-off', payload: { on: false } }))
     expect(await refused).toMatchObject({ requestId: 'o-off' })
-    const again = new WebSocket(`ws://localhost:${relayPort}`)
+    const again = new WebSocket(`ws://127.0.0.1:${relayPort}`)
     open.push(again)
     await waitForOpen(again)
     let rearmed = false

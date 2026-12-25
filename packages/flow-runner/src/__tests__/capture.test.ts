@@ -6,10 +6,11 @@ import type { UIElement } from '@tapflowio/agent-core'
 import type { KeyboardState } from '@tapflowio/protocol'
 import type { CaptureEntry, CapturedMessage } from '@tapflowio/protocol/capture'
 import {
-  askedValues, segment, defaultRange, rangeWarnings, stepsBeforeRange, matchStep, reachQuestions, toFlowSteps, flowSteps, flowToYaml, rawStepLabel, capturedStepLabel,
+  askedValues, segment, defaultRange, rangeWarnings, stepsBeforeRange, matchStep, reachQuestions, toFlowSteps, flowSteps, flowToYaml, anchorsToYaml, rawStepLabel, capturedStepLabel,
   recordedTarget, recordedSelector, scrollDirectionOf, replayStep, noResponseTaps, leaveOut, retryCandidates, dropRetried, madeMidTransition,
   withoutSecretNames,
   type MatchContext, type RawStep, type CapturedStep,
+  reportedTap,
 } from '../capture/index.js'
 import type { Step } from '../schema.js'
 import type { TouchLanding, TouchObservation } from '@tapflowio/protocol'
@@ -1156,6 +1157,250 @@ describe('matchStep', () => {
     expect(matchStep(tap!, ctxOf([cell, star]))).toMatchObject({ step: { type: 'tapPoint' }, fragile: 'not-centre' })
   })
 
+  // A-7 of #1095's replay plan, measured on iOS 26.5 (sample-swiftui): the tab bar's List and Hard buttons overlap, and a
+  // touch in both went to List, which the size rule (equal sizes, the later one) named Hard.
+  // A-3: a SwiftUI Toggle is a named switch row whose centre does nothing; the switch that acts sits unnamed at its end.
+  describe('an unnamed element inside a named one', () => {
+    const row = el({ role: 'switch', label: 'Airplane Mode', frame: { x: 0.04, y: 0.3, width: 0.92, height: 0.06 } })
+    const knob = el({ role: 'switch', label: '', frame: { x: 0.8, y: 0.31, width: 0.12, height: 0.04 } })
+    const tapAt = (x: number, y: number) => new Rec().touch([[x, y]]).steps()[0]!
+
+    it('names the tap after the element around it, at the one of its role inside', () => {
+      expect(matchStep(tapAt(0.85, 0.33), ctxOf([row, knob])).step)
+        .toEqual({ type: 'tapOn', selector: { text: 'Airplane Mode' }, inElement: { role: 'switch' } })
+      expect(reachQuestions(tapAt(0.85, 0.33), ctxOf([row, knob]))).toEqual([row])
+    })
+
+    // CodeRabbit on #1517: a list whose rows carry no names is not crowded, and a fraction of it moves with the scroll.
+    it('never borrows a list as the name, even one whose rows are unnamed', () => {
+      const list = el({ role: 'list', label: 'Photos', identifier: 'photos', frame: { x: 0, y: 0.1, width: 1, height: 0.8 } })
+      const cells = [0.1, 0.3, 0.5].map((y) => el({ role: 'cell', label: '', frame: { x: 0, y, width: 1, height: 0.2 } }))
+      const m = matchStep(tapAt(0.5, 0.4), ctxOf([list, ...cells]))
+      expect(m.step).not.toHaveProperty('inElement')
+      expect(m.fragile).toBe('no-selector')
+    })
+
+    it('names a tap on a real Toggle\'s switch, which overhangs its row (iOS 26.5)', () => {
+      const r = el({ role: 'switch', label: 'Notifications', identifier: 'form.notify', frame: { x: 20 / 402, y: 208 / 874, width: 362 / 402, height: 28 / 874 } })
+      const caption = el({ role: 'text', label: 'Notifications', frame: { x: 20 / 402, y: 211.8 / 874, width: 96 / 402, height: 20.3 / 874 } })
+      const k = el({ role: 'switch', label: '', frame: { x: 321 / 402, y: 208 / 874, width: 63 / 402, height: 28 / 874 } })
+      expect(matchStep(tapAt(0.87, 0.254), ctxOf([r, caption, k])).step)
+        .toMatchObject({ type: 'tapOn', inElement: { role: 'switch' } })
+      // The app reports the row (`form.notify`), the nearest button around the touch: the switch it holds still names it,
+      // though it runs 2 pt past the row (E2E 12-21, the dashboard exported a tap on the row's centre, which does nothing).
+      const reported = { ...tapAt(0.87, 0.254), touched: { point: { x: 0.87, y: 0.254 }, moving: false, element: { identifier: 'form.notify', traits: 1 } } } as RawStep
+      expect(matchStep(reported, ctxOf([r, caption, k])).step)
+        .toMatchObject({ type: 'tapOn', inElement: { role: 'switch' } })
+    })
+
+    // Review on the fix: a cell and a button drawn over it to a thousandth are one control, and the report stands.
+    it('keeps a report whose control is a copy of it to a thousandth', () => {
+      const frame = { x: 0.05, y: 0.3, width: 0.9, height: 0.08 }
+      const cell = el({ role: 'cell', label: 'Settings', identifier: 'row.settings', frame })
+      const button = el({ role: 'button', label: 'Settings', frame })
+      const touched = { point: { x: 0.5, y: 0.34 }, moving: false, element: { identifier: 'row.settings', traits: 1 } }
+      expect(reportedTap([cell, button], [0.5, 0.34], touched)).toEqual({ element: cell })
+      expect(reportedTap([button, cell], [0.5, 0.34], touched)).toEqual({ element: cell })
+    })
+
+    // #1525: how Match replays a tap the app reported. The real Toggle frames (iOS 26.5, 402×874 pt), the row 28 pt tall.
+    describe('reportedTap', () => {
+      const H = 28 / 874
+      const rowAt = (id: string, y: number) => [
+        el({ role: 'switch', label: id, identifier: id, frame: { x: 20 / 402, y, width: 362 / 402, height: H } }),
+        el({ role: 'switch', label: '', frame: { x: 321 / 402, y, width: 63 / 402, height: H } }),
+      ]
+      const y0 = 208 / 874
+      const onRow = (id: string) => ({ point: { x: 0.87, y: y0 + H / 2 }, moving: false, element: { identifier: id, label: id, traits: 1, frame: { x: 20 / 402, y: y0, width: 362 / 402, height: H } } })
+
+      it('taps the row with at when the touch went down on its switch', () => {
+        const tree = rowAt('form.notify', y0)
+        expect(reportedTap(tree, [0.87, y0 + H / 2], onRow('form.notify'))).toEqual({ element: tree[0], inElement: { role: 'switch' } })
+      })
+
+      it('places the touch where it lay in the row, after a fling left the list two rows over', () => {
+        const c = rowAt('row.c', y0 - 2 * H)
+        const e = rowAt('row.e', y0)
+        expect(reportedTap([...c, ...e], [0.87, y0 + H / 2], onRow('row.c'))).toEqual({ element: c[0], inElement: { role: 'switch' } })
+      })
+
+      it('replays at the point when the switch gave way and cannot be named in the row', () => {
+        const tree = [...rowAt('form.notify', y0), el({ role: 'button', label: 'Info', identifier: 'info', frame: { x: 30 / 402, y: y0, width: 20 / 402, height: H } })]
+        expect(reportedTap(tree, [0.87, y0 + H / 2], onRow('form.notify'))).toBe('point')
+      })
+
+      it('places by the screen point when the list was moving as the touch went down', () => {
+        const c = rowAt('row.c', y0 - 2 * H)
+        const e = rowAt('row.e', y0)
+        expect(reportedTap([...c, ...e], [0.87, y0 + H / 2], { ...onRow('row.c'), moving: true })).toEqual({ element: c[0] })
+      })
+
+      it('is null when the tree does not hold the reported element', () => {
+        expect(reportedTap(rowAt('row.c', y0), [0.87, y0 + H / 2], onRow('row.z'))).toBeNull()
+      })
+    })
+
+    it('names a reported cell, not a caption that runs past it, when the touch went down on the caption', () => {
+      const cell = el({ role: 'cell', label: 'Settings', identifier: 'row.settings', frame: { x: 0.05, y: 0.3, width: 0.9, height: 0.08 } })
+      const price = el({ role: 'text', label: '$12.99', frame: { x: 0.8, y: 0.32, width: 0.16, height: 0.04 } })
+      const raw = { ...tapAt(0.85, 0.34), touched: { point: { x: 0.85, y: 0.34 }, moving: false, element: { identifier: 'row.settings', traits: 1 } } } as RawStep
+      expect(matchStep(raw, ctxOf([cell, price])).step).toEqual({ type: 'tapOn', selector: { text: 'Settings' } })
+    })
+
+    it('keeps a long press there too', () => {
+      const raw = new Rec().touch([[0.85, 0.33]], { stepMs: 900 }).steps()[0]!
+      expect(matchStep(raw, ctxOf([row, knob])).step)
+        .toMatchObject({ type: 'longPressOn', selector: { text: 'Airplane Mode' }, inElement: { role: 'switch' } })
+    })
+
+    it('takes a fraction of the frame, to a hundredth, when the role cannot tell it apart', () => {
+      const dot = el({ role: 'other', label: '', frame: { x: 0.8, y: 0.31, width: 0.12, height: 0.04 } })
+      expect(matchStep(tapAt(0.85, 0.33), ctxOf([row, dot])).step)
+        .toEqual({ type: 'tapOn', selector: { text: 'Airplane Mode' }, inElement: { fraction: [0.89, 0.5] } })
+      const twin = el({ role: 'switch', label: '', frame: { x: 0.1, y: 0.31, width: 0.12, height: 0.04 } })
+      expect(matchStep(tapAt(0.85, 0.33), ctxOf([row, knob, twin])).step)
+        .toMatchObject({ inElement: { fraction: [0.89, 0.5] } })
+    })
+
+    it('does not borrow a name from an element holding other named ones, as a list or a screen does', () => {
+      const list = el({ role: 'list', label: 'Settings', frame: { x: 0, y: 0.1, width: 1, height: 0.8 } })
+      const other = el({ role: 'button', label: 'General', frame: { x: 0, y: 0.5, width: 1, height: 0.06 } })
+      const loose = el({ role: 'switch', label: '', frame: { x: 0.8, y: 0.21, width: 0.12, height: 0.04 } })
+      const m = matchStep(tapAt(0.85, 0.23), ctxOf([list, other, loose]))
+      expect(m.step).toMatchObject({ type: 'tapPoint' })
+      expect(m.fragile).toBe('no-selector')
+    })
+
+    it('lets a caption the element\'s own label holds sit inside it', () => {
+      const caption = el({ role: 'text', label: 'Airplane', frame: { x: 0.08, y: 0.31, width: 0.3, height: 0.04 } })
+      expect(matchStep(tapAt(0.85, 0.33), ctxOf([row, caption, knob])).step)
+        .toMatchObject({ selector: { text: 'Airplane Mode' }, inElement: { role: 'switch' } })
+      const stranger = el({ role: 'text', label: 'Off', frame: { x: 0.6, y: 0.31, width: 0.1, height: 0.04 } })
+      expect(matchStep(tapAt(0.85, 0.33), ctxOf([row, stranger, knob])).step).toMatchObject({ type: 'tapPoint' })
+    })
+
+    it('borrows from the smallest named element around it, not a section holding the row', () => {
+      const section = el({ role: 'cell', label: 'Connectivity', frame: { x: 0, y: 0.2, width: 1, height: 0.3 } })
+      expect(matchStep(tapAt(0.85, 0.33), ctxOf([section, row, knob])).step)
+        .toMatchObject({ selector: { text: 'Airplane Mode' }, inElement: { role: 'switch' } })
+    })
+
+    it('keeps the point when the element around it is named only by its place in the list', () => {
+      const again = { ...row, frame: { ...row.frame, y: 0.5 } }
+      expect(matchStep(tapAt(0.85, 0.33), ctxOf([row, knob, again])).step).toMatchObject({ type: 'tapPoint' })
+    })
+
+    it('keeps the point when the fraction, rounded, no longer lands on what was touched', () => {
+      const dot = el({ role: 'other', label: '', frame: { x: 0.85, y: 0.31, width: 0.003, height: 0.04 } })
+      expect(matchStep(tapAt(0.8515, 0.33), ctxOf([row, dot])).step).toMatchObject({ type: 'tapPoint' })
+    })
+
+    // A named copy in the touched element's own frame is not around it: borrowing its name, the replay would look for
+    // the switch inside a frame that holds only itself.
+    it('does not borrow from a named copy in the same frame', () => {
+      const copy = { ...knob, label: 'toggle', role: 'other' as const }
+      expect(matchStep(tapAt(0.85, 0.33), ctxOf([row, copy, knob])).step).toMatchObject({ type: 'tapPoint' })
+    })
+
+    it('says a covered touch is covered, even where nothing around it could name it', () => {
+      const loose = el({ role: 'switch', label: '', frame: { x: 0.8, y: 0.61, width: 0.12, height: 0.04 } })
+      const m = matchStep(tapAt(0.85, 0.63), ctxOf([loose], { reach: [{ state: 'occluded', by: 'Scrim' }] }))
+      expect(m.fragile).toBe('not-centre')
+    })
+
+    it('keeps the point when the device says the element around it is covered', () => {
+      const m = matchStep(tapAt(0.85, 0.33), ctxOf([row, knob], { reach: [{ state: 'occluded', by: 'Scrim' }] }))
+      expect(m.step).toMatchObject({ type: 'tapPoint' })
+      expect(m.fragile).toBe('not-centre')
+    })
+
+    it('takes the element around it reached off its centre, since the touch goes elsewhere in it', () => {
+      const reach = [{ state: 'reachable' as const, point: [0.3, 0.33] as [number, number], atCentre: false, frame: row.frame }]
+      expect(matchStep(tapAt(0.85, 0.33), ctxOf([row, knob], { reach })).step).toMatchObject({ inElement: { role: 'switch' } })
+    })
+
+    it('writes nothing new for a named hit, and a pinch keeps its point', () => {
+      const named = { ...knob, label: 'Wi-Fi' }
+      expect(matchStep(tapAt(0.85, 0.33), ctxOf([row, named])).step).toEqual({ type: 'tapOn', selector: { text: 'Wi-Fi' } })
+      const r = new Rec()
+      r.msg({ type: 'input:pinch:start', sessionId: 's', payload: { f0: { x: 0.83, y: 0.33 }, f1: { x: 0.87, y: 0.33 } } })
+        .wait(16).msg({ type: 'input:pinch:move', sessionId: 's', payload: { f0: { x: 0.8, y: 0.33 }, f1: { x: 0.9, y: 0.33 } } })
+        .wait(300).msg({ type: 'input:pinch:end', sessionId: 's', requestId: 'p' }, true)
+      const pinch = r.steps()[0]!
+      expect(matchStep(pinch, ctxOf([row, knob])).step).toMatchObject({ type: 'pinch', on: [0.85, 0.33] })
+    })
+  })
+
+  describe('a point in two overlapping elements', () => {
+    const list = el({ role: 'button', label: 'List', identifier: 'tab.list', frame: { x: 0.232, y: 0.9, width: 0.196, height: 0.08 } })
+    const hard = el({ role: 'button', label: 'Hard', identifier: 'tab.hard', frame: { x: 0.402, y: 0.9, width: 0.196, height: 0.08 } })
+    const tapAt = (touched?: Partial<TouchObservation>): RawStep => {
+      const raw = new Rec().touch([[0.408, 0.94]]).steps()[0]!
+      return (touched ? { ...raw, touched: { point: { x: 0.408, y: 0.94 }, moving: false, ...touched } } : raw) as RawStep
+    }
+
+    it('is named after the one the app said it hit', () => {
+      const m = matchStep(tapAt({ button: { identifier: 'tab.list', label: 'List', traits: 1, frame: list.frame } }), ctxOf([list, hard]))
+      expect(m.step).toEqual({ type: 'tapOn', selector: { text: 'List' } })
+      expect(reachQuestions(tapAt({ button: { identifier: 'tab.list', label: 'List', traits: 1, frame: list.frame } }), ctxOf([list, hard]))).toEqual([list])
+    })
+
+    it('keeps the point when the app did not say, and asks the device nothing', () => {
+      expect(matchStep(tapAt(), ctxOf([list, hard]))).toMatchObject({ step: { type: 'tapPoint', at: [0.408, 0.94] }, fragile: 'overlap' })
+      expect(reachQuestions(tapAt(), ctxOf([list, hard]))).toEqual([])
+    })
+
+    it('goes by the frames when the reported element does not hold the point', () => {
+      const elsewhere = el({ role: 'button', label: 'Form', identifier: 'tab.form', frame: { x: 0, y: 0.9, width: 0.2, height: 0.08 } })
+      expect(matchStep(tapAt({ button: { identifier: 'tab.form', label: 'Form', traits: 1 } }), ctxOf([elsewhere, list, hard])))
+        .toMatchObject({ fragile: 'overlap' })
+    })
+
+    it('is not kept from its name by an unnamed view across it', () => {
+      // A background or a selection highlight: nothing a selector could name, so nothing the touch could be named after.
+      const glow = el({ role: 'other', frame: { x: 0.3, y: 0.92, width: 0.2, height: 0.08 } })
+      expect(matchStep(tapAt(), ctxOf([glow, hard])).step).toEqual({ type: 'tapOn', selector: { text: 'Hard' } })
+    })
+
+    it('is not kept from its name by an iOS scroll bar down the edge', () => {
+      // Measured shape (effect-ios-keyboard.json): a named `other` at x 0.918–0.993 over every row.
+      // A close button at the row's end, under the bar's edge: the button is hit, and the bar is no rival for it.
+      const close = el({ role: 'button', label: 'Close', frame: { x: 0.9, y: 0.3, width: 0.06, height: 0.04 } })
+      const bar = el({ role: 'other', label: 'Vertical scroll bar, 1 page', frame: { x: 0.918, y: 0.2, width: 0.075, height: 0.71 } })
+      const [tap] = new Rec().touch([[0.93, 0.32]]).steps()
+      expect(matchStep(tap!, ctxOf([close, bar])).step).toEqual({ type: 'tapOn', selector: { text: 'Close' } })
+    })
+
+    // Measured on iOS 26.5 (SwiftUI sample, 402 × 874 pt): a Toggle's switch runs 2 pt past its row's right edge.
+    it('does not take a Toggle\'s row for a rival of the switch that overhangs it', () => {
+      const row = el({ role: 'switch', label: 'Notifications', identifier: 'form.notify', frame: { x: 20 / 402, y: 208 / 874, width: 362 / 402, height: 28 / 874 } })
+      const knob = el({ role: 'switch', label: '', frame: { x: 321 / 402, y: 208 / 874, width: 63 / 402, height: 28 / 874 } })
+      const [tap] = new Rec().touch([[0.87, 0.254]]).steps()
+      expect(matchStep(tap!, ctxOf([row, knob])).fragile).not.toBe('overlap')
+    })
+
+    it('reads a child flush with its parent\'s edge as inside it, past rounding', () => {
+      const cell = el({ role: 'cell', label: 'Settings', frame: { x: 0, y: 0.5, width: 0.5, height: 0.1 } })
+      const chevron = el({ role: 'button', label: 'More', frame: { x: 0.45, y: 0.52, width: 0.0500001, height: 0.06 } })
+      const [tap] = new Rec().touch([[0.48, 0.55]]).steps()
+      expect(matchStep(tap!, ctxOf([cell, chevron])).step).toEqual({ type: 'tapOn', selector: { text: 'More' } })
+    })
+
+    it('names the element hit inside a container the app reported', () => {
+      // Android's touch report names the clickable row; the hit is its subtitle, whose centre takes the touch.
+      const cell = el({ role: 'cell', identifier: 'cell.photos', frame: { x: 0, y: 0.3, width: 1, height: 0.1 } })
+      const subtitle = el({ role: 'text', label: '12 items', frame: { x: 0.1, y: 0.35, width: 0.3, height: 0.03 } })
+      const raw = { ...new Rec().touch([[0.2, 0.36]]).steps()[0]!, touched: { point: { x: 0.2, y: 0.36 }, moving: false,
+        button: { identifier: 'cell.photos', traits: 1 }, element: { label: '12 items', traits: 0 } } } as RawStep
+      expect(matchStep(raw, ctxOf([cell, subtitle])).step).toEqual({ type: 'tapOn', selector: { text: '12 items' } })
+    })
+
+    it('still names the smaller of two where one holds the other', () => {
+      const bar = el({ role: 'other', label: 'Tab Bar', frame: { x: 0, y: 0.88, width: 1, height: 0.12 } })
+      expect(matchStep(tapAt(), ctxOf([bar, hard])).step).toEqual({ type: 'tapOn', selector: { text: 'Hard' } })
+    })
+  })
+
   // #1125: the tree cannot see what covers an element on the device — an iOS row under the tab bar keeps its whole frame.
   describe('where the device says a touch on the element lands', () => {
     const row = el({ role: 'cell', label: 'Row 13', frame: { x: 0, y: 0.86, width: 1, height: 0.06 } })
@@ -1350,7 +1595,7 @@ describe('toFlowSteps', () => {
     const [swipe, tap] = new Rec().touch([[0.5, 0.8], [0.5, 0.3]]).touch([[0.5, 0.55]]).steps()
     const flow = toFlowSteps([matchStep(swipe!, ctxOf(list(8))), matchStep(tap!, ctxOf(scrolledTo30))])
     expect(flow.steps.map((s) => s.step)).toEqual([
-      { type: 'scroll', direction: 'down', until: { text: 'Item 30' } },
+      { type: 'scroll', direction: 'down', until: { label: 'Item 30', exact: true } },
       { type: 'tapOn', selector: { text: 'Item 30' } },
     ])
     expect(flow.steps[0]!.auto).toBe(true)
@@ -1521,6 +1766,151 @@ describe('toFlowSteps', () => {
       expect(flow.steps.map((s) => s.step?.type)).toEqual(['swipe', 'tapOn'])
     })
 
+    // #1218, iOS 26.4 held sideways: a list filling the screen is wider than tall, so read by its frame it scrolled
+    // sideways and a vertical scroll in it stayed a swipe. Its rows say otherwise once they are counted.
+    describe('a full-screen list on a screen turned sideways', () => {
+      const aspect = 0.46
+      const table = el({ role: 'list', identifier: 'list.table', frame: { x: 0, y: 0.066, width: 1, height: 0.934 } })
+      // iOS lists each row twice, as its cell and as the button inside it, in one frame.
+      const rows = (first: number, top: number) => Array.from({ length: 8 }, (_, i) => {
+        const frame = { x: 0, y: top + i * 0.133, width: 1, height: 0.133 }
+        return [el({ role: 'cell', frame: { ...frame } }), el({ role: 'button', label: `Row ${first + i}`, identifier: `list.row.${first + i}`, frame: { ...frame } })]
+      }).flat().filter((e) => e.frame.y < 1)
+      const flowOf = (floating: UIElement[]) => {
+        const [swipe, tap] = new Rec().touch([[0.5, 0.8], [0.62, 0.3]]).touch([[0.15, 0.75]]).steps()
+        return toFlowSteps([
+          matchStep(swipe!, ctxOf([table, ...rows(0, 0.066), ...floating], { screenAspect: aspect })),
+          matchStep(tap!, ctxOf([table, ...rows(6, -0.07), ...floating], { screenAspect: aspect })),
+        ])
+      }
+
+      it('is vertical by its rows, though cell and button share a frame', () => {
+        expect(flowOf([]).steps[0]!.step).toMatchObject({ type: 'scroll', direction: 'down' })
+      })
+
+      // What else the tree held: a dimming overlay over the bottom rows, a label and a button floating over the list, the
+      // tab bar. Most of the items stand in one column; the one off it no longer sends the list to its frame.
+      it('is vertical by most of its items, past a button floating off their column', () => {
+        const floating = [
+          el({ role: 'image', label: 'AdditionalDimmingOverlay', frame: { x: 0, y: 0.684, width: 1, height: 0.316 } }),
+          el({ role: 'text', label: 'Decor', identifier: 'list.decor', frame: { x: 0.445, y: 0.318, width: 0.11, height: 0.113 } }),
+          el({ role: 'button', label: 'Add', identifier: 'list.fab', frame: { x: 0.846, y: 0.654, width: 0.066, height: 0.142 } }),
+          el({ role: 'tab', label: 'Tab Bar', frame: { x: 0, y: 0.837, width: 1, height: 0.163 } }),
+        ]
+        expect(flowOf(floating).steps[0]!.step).toMatchObject({ type: 'scroll', direction: 'down' })
+      })
+    })
+
+    // Review of #1218: with no slant limit, a pan on a slant across a sheet scrollable both ways read as down, through
+    // the list it began in, and `scroll` would never have reached the column to the right.
+    it('keeps a swipe that moved the content on a slant as a swipe', () => {
+      const [swipe, tap] = new Rec().touch([[0.65, 0.6], [0.35, 0.35]]).touch([[0.8, 0.85]]).steps()
+      const sheet = el({ role: 'list', frame: { x: 0, y: 0, width: 1, height: 1 } })
+      const grid = (dx: number, dy: number) => Array.from({ length: 12 * 6 }, (_, k) => {
+        const r = Math.floor(k / 6), c = k % 6
+        return el({ role: 'cell', label: `R${r}C${c}`, frame: { x: c * 0.25 + dx, y: r * 0.1 + dy, width: 0.25, height: 0.1 } })
+      }).filter((e) => e.frame.x < 1 && e.frame.y < 1 && e.frame.x + e.frame.width > 0 && e.frame.y + e.frame.height > 0)
+      const flow = toFlowSteps([
+        matchStep(swipe!, ctxOf([sheet, ...grid(0, 0)], { screenAspect: 2.17 })),
+        matchStep(tap!, ctxOf([sheet, ...grid(-0.25, -0.2)], { screenAspect: 2.17 })),
+      ])
+      expect(flow.steps.map((s) => s.step?.type)).toEqual(['swipe', 'tapOn'])
+    })
+
+    // Re-review of #1218: a collapsing header's title slides up and over while the rows scroll straight. One element on a
+    // slant is not the content panned on one.
+    it('takes a scroll for one, though a collapsing title moved on a slant', () => {
+      const [swipe, tap] = new Rec().touch([[0.5, 0.8], [0.5, 0.4]]).touch([[0.5, 0.75]]).steps()
+      const table = el({ role: 'list', frame: { x: 0, y: 0, width: 1, height: 1 } })
+      const items = (first: number, top: number) => Array.from({ length: 12 }, (_, i) => el({ role: 'cell', label: `Item ${first + i}`, frame: { x: 0, y: top + i * 0.1, width: 1, height: 0.1 } }))
+        .filter((e) => e.frame.y < 1 && e.frame.y + e.frame.height > 0)
+      const title = (x: number, y: number) => el({ role: 'text', label: 'Profile', frame: { x, y, width: 0.3, height: 0.05 } })
+      const flow = toFlowSteps([
+        matchStep(swipe!, ctxOf([table, title(0.08, 0.2), ...items(0, 0.3)])),
+        matchStep(tap!, ctxOf([table, title(0.18, 0.04), ...items(4, -0.1)])),
+      ])
+      expect(flow.steps[0]!.step).toMatchObject({ type: 'scroll', direction: 'down' })
+    })
+
+    // Counted by element, not by group: unlabelled cells are one group of the same identity, however many rows they are,
+    // and two things sliding on a slant over them (a title, an avatar) are two.
+    it('takes a scroll for one, though two things slid on a slant over a group of unlabelled rows', () => {
+      const [swipe, tap] = new Rec().touch([[0.5, 0.8], [0.5, 0.4]]).touch([[0.5, 0.75]]).steps()
+      const table = el({ role: 'list', frame: { x: 0, y: 0, width: 1, height: 1 } })
+      const cells = (top: number) => Array.from({ length: 7 }, (_, i) => el({ role: 'cell', frame: { x: 0, y: top + i * 0.1, width: 1, height: 0.1 } }))
+      const header = (x: number, y: number) => [
+        el({ role: 'text', label: 'Profile', frame: { x, y, width: 0.3, height: 0.05 } }),
+        el({ role: 'image', label: 'Avatar', frame: { x: x + 0.3, y, width: 0.1, height: 0.05 } }),
+      ]
+      const target = el({ role: 'button', label: 'Sign out', frame: { x: 0.1, y: 0.72, width: 0.8, height: 0.06 } })
+      const flow = toFlowSteps([
+        matchStep(swipe!, ctxOf([table, ...header(0.08, 0.2), ...cells(0.3)])),
+        matchStep(tap!, ctxOf([table, ...header(0.18, 0.04), ...cells(-0.1), target])),
+      ])
+      expect(flow.steps[0]!.step).toMatchObject({ type: 'scroll', direction: 'down' })
+    })
+
+    // CodeRabbit on #1429: a group's pairs move together within a hundredth of each other, so one jittering a little past
+    // it does not make the rest slanted: each pair is judged by its own move.
+    it('takes a scroll for one, though the first of a group of unlabelled rows jittered sideways', () => {
+      const [swipe, tap] = new Rec().touch([[0.5, 0.8], [0.5, 0.4]]).touch([[0.5, 0.75]]).steps()
+      const table = el({ role: 'list', frame: { x: 0, y: 0, width: 1, height: 1 } })
+      const cells = (top: number, jitter: (i: number) => number) => Array.from({ length: 7 }, (_, i) =>
+        el({ role: 'cell', frame: { x: jitter(i), y: top + i * 0.1, width: 1, height: 0.1 } }))
+      const target = el({ role: 'button', label: 'Sign out', frame: { x: 0.1, y: 0.72, width: 0.8, height: 0.06 } })
+      const flow = toFlowSteps([
+        matchStep(swipe!, ctxOf([table, ...cells(0.3, () => 0)])),
+        matchStep(tap!, ctxOf([table, ...cells(-0.1, (i) => (i === 0 ? 0.012 : 0.004)), target])),
+      ])
+      expect(flow.steps[0]!.step).toMatchObject({ type: 'scroll', direction: 'down' })
+    })
+
+    // The other way round: unlabelled tiles are one group too, and six of them panned on a slant outnumber two labels that
+    // went straight up, however the group is weighed.
+    it('keeps a swipe where a group of unlabelled tiles moved on a slant past two that went straight', () => {
+      const [swipe, tap] = new Rec().touch([[0.5, 0.8], [0.45, 0.4]]).touch([[0.5, 0.75]]).steps()
+      const sheet = el({ role: 'list', frame: { x: 0, y: 0, width: 1, height: 1 } })
+      const tiles = (dx: number, dy: number) => Array.from({ length: 6 }, (_, k) =>
+        el({ role: 'image', frame: { x: 0.1 + (k % 3) * 0.3 + dx, y: 0.3 + Math.floor(k / 3) * 0.2 + dy, width: 0.2, height: 0.15 } }))
+      const labels = (dy: number) => [
+        el({ role: 'text', label: 'North', frame: { x: 0.02, y: 0.4 + dy, width: 0.06, height: 0.03 } }),
+        el({ role: 'text', label: 'South', frame: { x: 0.02, y: 0.6 + dy, width: 0.06, height: 0.03 } }),
+      ]
+      const target = el({ role: 'button', label: 'Here', frame: { x: 0.4, y: 0.72, width: 0.2, height: 0.06 } })
+      const flow = toFlowSteps([
+        matchStep(swipe!, ctxOf([sheet, ...tiles(0, 0), ...labels(0)])),
+        matchStep(tap!, ctxOf([sheet, ...tiles(-0.05, -0.2), ...labels(-0.2), target])),
+      ])
+      expect(flow.steps.map((s) => s.step?.type)).toEqual(['swipe', 'tapOn'])
+    })
+
+    // Review of #1218: a majority read where the old rule fell to the frame had to be a clear one. A row of four filter
+    // chips over three cards outnumbers the cards' column by one, and the list was read as sideways.
+    it('is read by its frame where neither way holds a clear majority: chips over a column of cards', () => {
+      const [swipe, tap] = new Rec().touch([[0.5, 0.75], [0.5, 0.45]]).touch([[0.5, 0.7]]).steps()
+      const feed = el({ role: 'list', frame: { x: 0, y: 0.1, width: 1, height: 0.8 } })
+      const chips = ['All', 'New', 'Hot', 'Top'].map((label, i) => el({ role: 'button', label, frame: { x: 0.03 + i * 0.24, y: 0.12, width: 0.2, height: 0.04 } }))
+      const card = (n: number, y: number) => el({ role: 'button', label: `Card ${n}`, frame: { x: 0.03, y, width: 0.94, height: 0.2 } })
+      const flow = toFlowSteps([
+        matchStep(swipe!, ctxOf([feed, ...chips, card(1, 0.2), card(2, 0.42), card(3, 0.64)])),
+        matchStep(tap!, ctxOf([feed, card(2, 0.12), card(3, 0.34), card(4, 0.56), card(5, 0.78)])),
+      ])
+      expect(flow.steps[0]!.step).toMatchObject({ type: 'scroll', direction: 'down' })
+    })
+
+    // Re-review of #1218: the same chips over a longer column of cards, held sideways, where the frame says sideways.
+    it('is vertical for a column of cards under a row of chips, held sideways', () => {
+      const [swipe, tap] = new Rec().touch([[0.5, 0.8], [0.55, 0.35]]).touch([[0.5, 0.6]]).steps()
+      const feed = el({ role: 'list', frame: { x: 0, y: 0.066, width: 1, height: 0.934 } })
+      const chips = ['All', 'New', 'Hot', 'Top'].map((label, i) => el({ role: 'button', label, frame: { x: 0.03 + i * 0.12, y: 0.08, width: 0.1, height: 0.05 } }))
+      const cards = (first: number, top: number) => Array.from({ length: 6 }, (_, i) => el({ role: 'button', label: `Card ${first + i}`, frame: { x: 0.03, y: top + i * 0.14, width: 0.94, height: 0.12 } }))
+      const flow = toFlowSteps([
+        matchStep(swipe!, ctxOf([feed, ...chips, ...cards(0, 0.15)], { screenAspect: 0.46 })),
+        matchStep(tap!, ctxOf([feed, ...cards(3, 0.15)], { screenAspect: 0.46 })),
+      ])
+      expect(flow.steps[0]!.step).toMatchObject({ type: 'scroll', direction: 'down' })
+    })
+
     it('is vertical for one item in a frame wider than tall in parts of the screen but taller in pixels', () => {
       const [swipe, tap] = new Rec().touch([[0.5, 0.6], [0.5, 0.3]]).touch([[0.5, 0.55]]).steps()
       const box = el({ role: 'list', frame: { x: 0, y: 0.2, width: 1, height: 0.6 } })
@@ -1539,6 +1929,19 @@ describe('toFlowSteps', () => {
     expect(flow.steps.map((s) => s.step?.type)).toEqual(['swipe', 'tapOn'])
   })
 
+  // Design review of the exact search: rows whose labels contain the tapped one's ("Item 30" for "Item 3") made the
+  // element read as already there, so the swipe was kept and replayed at a length nothing reproduces.
+  it('does not take a label that contains the tapped one as the element already in view', () => {
+    // A fling past a whole screen: nothing in common, so the swipe counts as a scroll by beginning inside the list.
+    const page = el({ role: 'list', frame: { x: 0, y: 0, width: 1, height: 1 } })
+    const rows = (from: number) => Array.from({ length: 6 }, (_, i) => el({ role: 'cell', label: `Item ${from + i}`, frame: { x: 0, y: 0.1 + i * 0.1, width: 1, height: 0.1 } }))
+    // The tap's screen holds no label containing "Item 3", so its name stays the plain text.
+    const [swipe, tap] = new Rec().touch([[0.5, 0.3], [0.5, 0.8]]).touch([[0.5, 0.35]]).steps()
+    const flow = toFlowSteps([matchStep(swipe!, ctxOf([page, ...rows(30)])), matchStep(tap!, ctxOf([page, ...rows(1)]))])
+    expect(flow.steps[1]!.step).toEqual({ type: 'tapOn', selector: { text: 'Item 3' } })
+    expect(flow.steps[0]!.step).toEqual({ type: 'scroll', direction: 'up', until: { label: 'Item 3', exact: true } })
+  })
+
   it('keeps a swipe whose tapped element was on screen already: a pager, not a scroll', () => {
     const cont = el({ label: 'Continue', frame: { x: 0.3, y: 0.85, width: 0.4, height: 0.08 } })
     const [swipe, tap] = new Rec().touch([[0.8, 0.5], [0.2, 0.5]]).touch([[0.5, 0.89]]).steps()
@@ -1550,7 +1953,15 @@ describe('toFlowSteps', () => {
   it('takes a swipe that leans, as one made with a mouse does, as the scroll it was', () => {
     const [swipe, tap] = new Rec().touch([[0.225, 0.724], [0.41, 0.286]]).touch([[0.5, 0.55]]).steps()
     const flow = toFlowSteps([matchStep(swipe!, ctxOf(list(8))), matchStep(tap!, ctxOf(scrolledTo30))])
-    expect(flow.steps[0]!.step).toEqual({ type: 'scroll', direction: 'down', until: { text: 'Item 30' } })
+    expect(flow.steps[0]!.step).toEqual({ type: 'scroll', direction: 'down', until: { label: 'Item 30', exact: true } })
+  })
+
+  // #1218: on a sideways screen a swipe 0.2 across and 0.3 up went further across in pixels. Across a vertical list it
+  // is not that list's scroll; read in fractions, it was one, and became `scroll down`.
+  it('reads a swipe on a sideways screen by its pixels, not across a list it did not scroll', () => {
+    const [swipe, tap] = new Rec().touch([[0.4, 0.7], [0.6, 0.4]]).touch([[0.5, 0.55]]).steps()
+    const flow = toFlowSteps([matchStep(swipe!, ctxOf(list(8), { screenAspect: 0.45 })), matchStep(tap!, ctxOf(scrolledTo30))])
+    expect(flow.steps[0]!.step?.type).toBe('swipe')
   })
 
   // #1125, iOS E2E: Row 13 was in the tree under the tab bar when the swipe began, so the swipe stayed a swipe, replayed
@@ -1573,7 +1984,7 @@ describe('toFlowSteps', () => {
         { state: 'reachable' as const, point: [0.5, 0.95] as [number, number], atCentre: true, frame: bar.frame },
       ]
       const flow = toFlowSteps([matchStep(swipe!, ctxOf([...list(3), under, bar], { reach })), matchStep(tap!, ctxOf([row13]))])
-      expect(flow.steps[0]!.step).toEqual({ type: 'scroll', direction: 'down', until: { text: 'Row 13' } })
+      expect(flow.steps[0]!.step).toEqual({ type: 'scroll', direction: 'down', until: { label: 'Row 13', exact: true } })
     })
 
     it('stays a swipe where the device cannot judge, as the tree alone said before', () => {
@@ -1587,7 +1998,7 @@ describe('toFlowSteps', () => {
       const [swipe, tap] = steps()
       const cut = el({ role: 'cell', label: 'Row 13', frame: { x: 0, y: 0.97, width: 1, height: 0.06 } })
       const flow = toFlowSteps([matchStep(swipe!, ctxOf([...list(3), cut])), matchStep(tap!, ctxOf([row13]))])
-      expect(flow.steps[0]!.step).toEqual({ type: 'scroll', direction: 'down', until: { text: 'Row 13' } })
+      expect(flow.steps[0]!.step).toEqual({ type: 'scroll', direction: 'down', until: { label: 'Row 13', exact: true } })
     })
   })
 
@@ -1656,7 +2067,7 @@ describe('withoutSecretNames: a name holding a secret, said without it (#1248\'s
   it('replays a scroll to a secret\'s element as the swipe it was', () => {
     const [swipe, tap] = new Rec().touch([[0.5, 0.7], [0.5, 0.4]]).touch([[0.5, 0.55]]).steps()
     const flow = toFlowSteps([matchStep(swipe!, ctxOf(list(8))), matchStep(tap!, ctxOf(scrolledTo30))])
-    expect(flow.steps[0]!.step).toMatchObject({ type: 'scroll', until: { text: 'Item 30' } })
+    expect(flow.steps[0]!.step).toMatchObject({ type: 'scroll', until: { label: 'Item 30', exact: true } })
     const out = flow.steps.map((s) => withoutSecretNames(s, ['m 30']))
     expect(out.map((s) => [s.step?.type, s.fragile, s.auto])).toEqual([['swipe', 'secret-name', undefined], ['tapPoint', 'secret-name', undefined]])
   })
@@ -1668,6 +2079,36 @@ describe('withoutSecretNames: a name holding a secret, said without it (#1248\'s
     const m = matchStep(tap!, ctxOf([copy]))
     expect(withoutSecretNames(m, ['other'])).toBe(m)
     expect(withoutSecretNames(m, [])).toBe(m)
+  })
+})
+
+// #1148: Run detail tells a person which lines to remove, so they must be the lines `flowToYaml` wrote.
+describe('anchorsToYaml', () => {
+  const flowWith = (expect: Record<string, unknown>) => flowToYaml({ name: 'f', steps: [{ type: 'tapOn', selector: { text: 'Save' }, expect }] } as never)
+
+  it('writes anchors as they stand in a captured flow, block style', () => {
+    const appear = [{ text: 'Online', role: 'text' }, { text: '3 new', role: 'text' }]
+    const lines = anchorsToYaml(appear)
+    expect(lines).toBe('- text: Online\n  role: text\n- text: 3 new\n  role: text')
+    expect(flowWith({ appear })).toContain(lines.split('\n').map((l) => `        ${l}`).join('\n'))
+  })
+
+  // #1148 B1: the line Run detail offers in place of one, and a flow that holds it reads back the same.
+  it('writes a check that ignores numbers with its key, and a flow holding one reads back', () => {
+    const appear = [{ text: 'Cart 3', role: 'text', ignoreNumbers: true }]
+    const lines = anchorsToYaml(appear as never)
+    expect(lines).toBe('- text: Cart 3\n  role: text\n  ignoreNumbers: true')
+    expect(flowWith({ appear })).toContain(lines.split('\n').map((l) => `        ${l}`).join('\n'))
+  })
+
+  it('writes a whole expect, or one side of it, as the block to remove', () => {
+    expect(anchorsToYaml({ expect: { gone: [{ id: 'save.button' }] } })).toBe('expect:\n  gone:\n    - id: save.button')
+    expect(anchorsToYaml({ appear: [{ text: 'Saved', checked: true }] })).toBe('appear:\n  - text: Saved\n    checked: true')
+  })
+
+  it('escapes what no one can see, and quotes what would not read back as text', () => {
+    expect(anchorsToYaml([{ text: 'a\u200Bb' }])).toBe('- text: "a\\u200Bb"')
+    expect(anchorsToYaml([{ text: '42' }])).toBe('- text: "42"')
   })
 })
 
@@ -1900,7 +2341,7 @@ describe('touch reports', () => {
     it('turns a swipe before a left-out tap into a scroll to the tap after it', () => {
       const swipe: CapturedStep = { raw: new Rec().touch([[0.5, 0.8], [0.5, 0.5], [0.5, 0.2]]).steps()[0]!, step: { type: 'swipe', from: [0.5, 0.8], to: [0.5, 0.2], durationMs: 300 }, tree: before }
       const out = toFlowSteps(leaveOut([swipe, { raw: tapRaw({ acted: false }), step: tapOn('Title'), tree: after }, { raw: tapRaw({ acted: true }), step: tapOn('Row 9'), tree: after }], [1]))
-      expect(out.steps[0]!.step).toEqual({ type: 'scroll', direction: 'down', until: { label: 'Row 9' } })
+      expect(out.steps[0]!.step).toEqual({ type: 'scroll', direction: 'down', until: { label: 'Row 9', exact: true } })
     })
     it('leaves them out before the flow is made, so a swipe for one alone stays a swipe', () => {
       // The row was not on the screen the swipe started from: the swipe brought it, so it is a scroll to the row.
@@ -2049,10 +2490,29 @@ describe('touch reports', () => {
     })
   })
 
+  // #1218: the axis is the one the swipe moved further along in pixels (`screenAspect`, height ÷ width), however it
+  // leans; whether it scrolled is the screen's to show (`toFlowSteps`). In fractions an upright phone's swipe 0.3 across
+  // and 0.2 down read as horizontal, and a sideways screen's 0.2 across and 0.3 down as vertical.
+  it('says which way a swipe goes by the axis it moved further along, in pixels', () => {
+    const swipe = (from: [number, number], to: [number, number]) => new Rec().touch([from, to]).steps()[0]!
+    // Upright iPhone (2.17): 0.3 across and 0.2 up is 0.43 widths up.
+    expect(scrollDirectionOf(swipe([0.35, 0.6], [0.65, 0.4]), { screenAspect: 2.17 })).toBe('down')
+    // Sideways (0.45): 0.2 across and 0.3 up is 0.135 widths up.
+    expect(scrollDirectionOf(swipe([0.6, 0.65], [0.4, 0.35]), { screenAspect: 0.45 })).toBe('right')
+    // Upside down the axis is the same and the way reverses.
+    expect(scrollDirectionOf(swipe([0.6, 0.65], [0.4, 0.35]), { screenAspect: 0.45, interfaceTurn: 180 })).toBe('left')
+    // A leaning scroll is still one: 40° off vertical on an iPad (1.44).
+    expect(scrollDirectionOf(swipe([0.42, 0.65], [0.58, 0.35]), { screenAspect: 1.44 })).toBe('down')
+    // The middle the engine swipes across is judged on the axis chosen in pixels: on a sideways screen this one goes
+    // across, low on the screen, which `scroll` cannot make; by fractions it read as vertical, through the middle.
+    expect(scrollDirectionOf(swipe([0.4, 0.88], [0.6, 0.63]), { screenAspect: 0.45 })).toBeNull()
+  })
+
   it('says which way a swipe scrolls, as `scroll` does', () => {
-    const [up, slanted] = new Rec().touch([[0.5, 0.8], [0.5, 0.5], [0.5, 0.3]]).wait(300).touch([[0.2, 0.8], [0.4, 0.6], [0.6, 0.4]]).steps()
+    const [up, edge] = new Rec().touch([[0.5, 0.8], [0.5, 0.5], [0.5, 0.3]]).wait(300).touch([[0.05, 0.8], [0.1, 0.55], [0.15, 0.3]]).steps()
     expect(scrollDirectionOf(up!, {})).toBe('down')
-    expect(scrollDirectionOf(slanted!, {})).toBeNull()
+    // Up the left edge, away from the middle `scroll` swipes across.
+    expect(scrollDirectionOf(edge!, {})).toBeNull()
   })
 })
 
@@ -2199,5 +2659,31 @@ describe('the default range by where touches landed', () => {
     read(r, HOME).touch([[0.3, 0.4]]).landed('home').landed('app')
     const step = r.steps()[1]!
     expect('landed' in step ? step.landed : undefined).toEqual({ on: 'home' })
+  })
+})
+
+// Edit shows a check that a touch took away ("gone") on the screen the touch was made on (bundle ③): the step keeps that
+// screen's tree, a long press's too, and the app's turn, since a turned iOS app's tree is not the picture's.
+describe('the screen a touch was made on', () => {
+  const save = el({ role: 'button', label: 'Save', frame: { x: 0.3, y: 0.5, width: 0.4, height: 0.08 } })
+
+  it('keeps the tree and the turn on a tap', () => {
+    const [tap] = new Rec().touch([[0.5, 0.54]]).steps()
+    const m = matchStep(tap!, ctxOf([save], { interfaceTurn: 90 }))
+    expect(m.tree).toContain(save)
+    expect(m.interfaceTurn).toBe(90)
+  })
+
+  it('keeps them on a long press, named or by its point', () => {
+    const [hold] = new Rec().touch([[0.5, 0.54]], { holdMs: 900 }).steps()
+    const named = matchStep(hold!, ctxOf([save], { interfaceTurn: 0 }))
+    expect(named.step?.type).toBe('longPressOn')
+    expect(named.tree).toContain(save)
+    expect(named.interfaceTurn).toBe(0)
+    const [miss] = new Rec().touch([[0.05, 0.05]], { holdMs: 900 }).steps()
+    const point = matchStep(miss!, ctxOf([save]))
+    expect(point.step?.type).toBe('longPressPoint')
+    expect(point.tree).toContain(save)
+    expect(point.interfaceTurn).toBeUndefined()
   })
 })

@@ -399,4 +399,4 @@ jobs:
           repository: ${{ env.IMAGE }}
           readme-filepath: ./docker/hub-overview.md
           short-description: >-
-            Relay server for tapflow — self-hosted iOS & Android simulator streaming for your whole team
+            Relay server for tapflow: self-hosted iOS & Android app testing for your whole team

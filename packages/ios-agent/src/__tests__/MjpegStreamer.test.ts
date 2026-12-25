@@ -115,4 +115,30 @@ describe('MjpegStreamer', () => {
     await new Promise((r) => setTimeout(r, 100))
     expect(screenshot.mock.calls.length).toBe(calls)
   })
+
+  it('passes the active display id on a multi-panel device and skips ticks until one is known', async () => {
+    vi.useFakeTimers()
+    let activeDisplay: number | undefined
+    const simctl = mockSimctl()
+    const streamer = new MjpegStreamer(simctl, 'dev-1', 100, () => activeDisplay)
+
+    const reader = streamer.start().getReader()
+    await vi.advanceTimersByTimeAsync(200)
+    expect(simctl.screenshot).not.toHaveBeenCalled()
+
+    activeDisplay = 1
+    await vi.advanceTimersByTimeAsync(100)
+    expect(simctl.screenshot).toHaveBeenLastCalledWith('dev-1', 'jpeg', 1)
+
+    activeDisplay = 3
+    await vi.advanceTimersByTimeAsync(100)
+    expect(simctl.screenshot).toHaveBeenLastCalledWith('dev-1', 'jpeg', 3)
+
+    // Guard against truthiness checks dropping display 0.
+    activeDisplay = 0
+    await vi.advanceTimersByTimeAsync(100)
+    expect(simctl.screenshot).toHaveBeenLastCalledWith('dev-1', 'jpeg', 0)
+
+    await reader.cancel()
+  })
 })

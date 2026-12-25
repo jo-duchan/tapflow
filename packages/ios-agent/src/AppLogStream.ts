@@ -147,6 +147,7 @@ export class AppLogStream {
       }
       this.flush()
     })
+    // periodic: ios-applog-pid
     this.pidCheckTimer = setInterval(() => {
       if (!this.targetIsAlive(pid)) this.finishForTargetExit()
     }, APP_LOG_PID_POLL_INTERVAL_MS)
@@ -220,6 +221,7 @@ export class AppLogStream {
         // Keep the child pipe paused until the WebSocket accepts more data.
         this.process.stdout?.pause()
         if (!this.drainTimer) {
+          // periodic: applog-drain
           this.drainTimer = setInterval(() => this.flush(), 20)
           this.drainTimer.unref()
         }

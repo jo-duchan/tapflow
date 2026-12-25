@@ -1,7 +1,7 @@
 import type { BrowserToRelay, ReachResult, ReachTarget, RunResetItem, RunResetReport, UIElement } from '@tapflowio/protocol'
 import type { InterfaceTurn } from '@tapflowio/protocol/screen'
 import {
-  newRequestId, parseUITreeResponse, reachRequest, readReachResults, RelayClosedError, RelayHttpError, SessionChannel, type RelayMsg, type SessionDevice,
+  newRequestId, parseUITreeResponse, predatesFieldRoute, reachRequest, readFieldBody, readReachResults, type FieldRead, RelayClosedError, RelayHttpError, SessionChannel, type RelayMsg, type SessionDevice,
 } from '@tapflowio/flow-runner/browser'
 import type { CaptureTap } from './tap'
 
@@ -108,6 +108,32 @@ export class DashboardSessionChannel extends SessionChannel {
     }
     if (!res.ok) throw this.treeQueryFailure(sessionId, new RelayHttpError(`reach query failed: ${res.status}`, res.status))
     return readReachResults(await res.json().catch(() => null), targets.length)
+  }
+
+  /** The focused field, for an `assertField` step (#1486), which no capture writes yet; failures judged as `RelayClient` judges them. */
+  async readField(sessionId: string, signal?: AbortSignal): Promise<FieldRead> {
+    try {
+      const res = await get(`/api/v1/sessions/${sessionId}/field`, 'field query', signal)
+      // Read before the status is judged: a 200 or a 404 cut off is a fetch that failed, never an old relay's answer; any
+      // other status keeps its meaning without the body.
+      let text = ''
+      try {
+        text = await res.text()
+      } catch (e) {
+        if (res.ok || res.status === 404) throw new RelayHttpError(`field query failed: ${(e as Error).message}`, 0, { cause: e })
+      }
+      if (!res.ok) {
+        let error: unknown
+        try { error = (JSON.parse(text) as { error?: unknown } | null)?.error } catch { /* not JSON: a proxy's page */ }
+        throw new RelayHttpError(typeof error === 'string' ? error : `field query failed: ${res.status}`, res.status)
+      }
+      let body: unknown
+      try { body = JSON.parse(text) } catch (e) { throw new RelayHttpError(`field query returned invalid JSON: ${(e as Error).message}`, 200, { cause: e }, true) }
+      return readFieldBody(body)
+    } catch (e) {
+      if (predatesFieldRoute(e)) return { field: null, reason: 'relay-predates' }
+      throw this.treeQueryFailure(sessionId, e)
+    }
   }
 
   /** A JPEG: the relay's default is a full-size PNG, one to three megabytes a step. */

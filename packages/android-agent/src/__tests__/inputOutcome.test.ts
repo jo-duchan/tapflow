@@ -13,6 +13,7 @@ describe('wireReason — internal reasons onto the wire\'s closed set', () => {
     ['unsupported', 'unsupported'],
     ['malformed', 'malformed'],
     ['no-gesture', 'no-gesture'],
+    ['device-lacks', 'device-lacks'],
     // The one collapse left: a consumer's move is the same as for the target, so a separate wire
     // reason would add a surface without adding a decision.
     ['no-session', 'channel-unavailable'],
@@ -37,6 +38,7 @@ describe('wireReason — internal reasons onto the wire\'s closed set', () => {
       unsupported: true,
       malformed: true,
       'no-gesture': true,
+      'device-lacks': true,
       'no-session': true,
     }
     expect(expected.map(([internal]) => internal).sort()).toEqual(Object.keys(required).sort())
@@ -54,7 +56,7 @@ describe('wireReason — internal reasons onto the wire\'s closed set', () => {
     // Asserted over `wireReason`'s real outputs, not over the expectation table, so the claim rests
     // on the code rather than on this file agreeing with itself.
     const produced = (Object.keys({
-      'not-booted': 0, 'channel-down': 0, failed: 0, unsupported: 0, malformed: 0, 'no-gesture': 0, 'no-session': 0,
+      'not-booted': 0, 'channel-down': 0, failed: 0, unsupported: 0, malformed: 0, 'no-gesture': 0, 'device-lacks': 0, 'no-session': 0,
     }) as Array<Exclude<InputOutcome, 'delivered'>>).map(wireReason)
     expect(produced).not.toContain('channel-starting')
   })

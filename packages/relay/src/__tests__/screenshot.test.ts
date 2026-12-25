@@ -32,7 +32,7 @@ function httpGet(
 ): Promise<{ status: number; headers: http.IncomingHttpHeaders; body: Buffer }> {
   return new Promise((resolve, reject) => {
     const req = http.request(
-      { hostname: 'localhost', port, path: urlPath, method: 'GET', headers },
+      { hostname: '127.0.0.1', port, path: urlPath, method: 'GET', headers },
       (res) => {
         const chunks: Buffer[] = []
         res.on('data', (c: Buffer) => chunks.push(c))
@@ -64,7 +64,7 @@ describe('GET /api/v1/sessions/:sessionId/screenshot', () => {
   })
 
   beforeEach(async () => {
-    server = new RelayServer({ port: 0, screenshotTimeoutMs: 300 })
+    server = new RelayServer({ port: 0, listenHost: '127.0.0.1', screenshotTimeoutMs: 300 })
     await server.start()
     port = (server.address() as { port: number }).port
   })
@@ -74,7 +74,7 @@ describe('GET /api/v1/sessions/:sessionId/screenshot', () => {
   })
 
   async function setupAgent(devices = [{ id: 'dev-1', name: 'iPhone', platform: 'ios', status: 'booted' }]) {
-    const agent = new WebSocket(`ws://localhost:${port}`)
+    const agent = new WebSocket(`ws://127.0.0.1:${port}`)
     await waitForOpen(agent)
     agent.send(JSON.stringify({ type: 'agent:register', platform: 'ios', agentName: 'screenshot-1', devices }))
     const reply = await new Promise<AgentRegistered>((resolve) =>
@@ -382,7 +382,7 @@ describe('GET /api/v1/sessions/:sessionId/screenshot', () => {
   it('screenshot:request는 relay가 agent에게만 전달 (browser WS로 브로드캐스트되지 않음)', async () => {
     const { agent, sessionId } = await setupAgent()
 
-    const browser = new WebSocket(`ws://localhost:${port}`)
+    const browser = new WebSocket(`ws://127.0.0.1:${port}`)
     await waitForOpen(browser)
     browser.send(JSON.stringify({ type: 'session:start', sessionId }))
     await waitForType(browser, 'session:joined')
@@ -422,7 +422,7 @@ describe('GET /api/v1/sessions/:sessionId/screenshot', () => {
 
   it('TC9: re-register eviction rejects an in-flight screenshot immediately (502, not a 504 timeout)', async () => {
     const devices = [{ id: 'dev-1', name: 'iPhone', platform: 'ios', status: 'booted' }]
-    const agent1 = new WebSocket(`ws://localhost:${port}`)
+    const agent1 = new WebSocket(`ws://127.0.0.1:${port}`)
     await waitForOpen(agent1)
     agent1.send(JSON.stringify({ type: 'agent:register', agentName: 'screenshot-1', agentId: 'uuid-1', platform: 'ios', devices }))
     const reply = await waitForType<AgentRegistered>(agent1, 'agent:registered')
@@ -433,7 +433,7 @@ describe('GET /api/v1/sessions/:sessionId/screenshot', () => {
     agent1.on('message', (data) => {
       const msg = JSON.parse(data.toString()) as AgentSocketInbound
       if (msg.type === 'screenshot:request') {
-        agent2 = new WebSocket(`ws://localhost:${port}`)
+        agent2 = new WebSocket(`ws://127.0.0.1:${port}`)
         agent2.on('open', () =>
           agent2!.send(JSON.stringify({ type: 'agent:register', agentName: 'screenshot-2', agentId: 'uuid-1', platform: 'ios', devices })),
         )

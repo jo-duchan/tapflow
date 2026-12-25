@@ -73,7 +73,7 @@ describe('POST /api/v1/auth/login — rate limiting', () => {
       getDb().prepare('INSERT INTO users (email, display_name, role, password_hash) VALUES (?, ?, ?, ?)')
         .run(email, 'Admin', 'Admin', makePasswordHash('correct-password'))
     }
-    server = new RelayServer({ port: 0 })
+    server = new RelayServer({ port: 0, listenHost: '127.0.0.1' })
     await server.start()
     port = (server.address() as { port: number }).port
   })

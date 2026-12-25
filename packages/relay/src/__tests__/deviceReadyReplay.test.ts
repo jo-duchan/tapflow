@@ -30,7 +30,7 @@ describe('device:ready replay tracks the session, not the device (#440)', () => 
   })
 
   beforeEach(async () => {
-    server = new RelayServer({ port: 0 })
+    server = new RelayServer({ port: 0, listenHost: '127.0.0.1' })
     await server.start()
     port = (server.address() as { port: number }).port
   })
@@ -40,7 +40,7 @@ describe('device:ready replay tracks the session, not the device (#440)', () => 
   /** Registers one device and returns its session. `status` is what the agent reports to the relay
    *  at register time — 'booted' is an ordinary state for a simulator nobody shut down. */
   async function registerAgent(status: 'booted' | 'shutdown') {
-    const agent = new WebSocket(`ws://localhost:${port}`)
+    const agent = new WebSocket(`ws://127.0.0.1:${port}`)
     await waitForOpen(agent)
     agent.send(JSON.stringify({
       type: 'agent:register', platform: 'ios', agentName: 'deviceReadyReplay-1',
@@ -51,7 +51,7 @@ describe('device:ready replay tracks the session, not the device (#440)', () => 
   }
 
   async function joinAs(sessionId: string) {
-    const browser = new WebSocket(`ws://localhost:${port}`)
+    const browser = new WebSocket(`ws://127.0.0.1:${port}`)
     await waitForOpen(browser)
     browser.send(JSON.stringify({ type: 'session:start', sessionId }))
     await waitForType<SessionJoined>(browser, 'session:joined')
@@ -86,7 +86,7 @@ describe('device:ready replay tracks the session, not the device (#440)', () => 
     agent.send(JSON.stringify({ type: 'session:deviceInfo', sessionId, payload: { deviceName: 'A', osVersion: '18.0' } }))
     await barrier(agent)
 
-    const browser = new WebSocket(`ws://localhost:${port}`)
+    const browser = new WebSocket(`ws://127.0.0.1:${port}`)
     await waitForOpen(browser)
 
     // Both waits are created **before** the send, and that is load-bearing rather than style: the
@@ -163,7 +163,7 @@ describe('device:ready replay tracks the session, not the device (#440)', () => 
     agent.send(JSON.stringify({ type: 'device:ready', sessionId, payload: { deviceId: 'devA' } }))
     await barrier(agent)
 
-    const streamWs = new WebSocket(`ws://localhost:${port}`)
+    const streamWs = new WebSocket(`ws://127.0.0.1:${port}`)
     await waitForOpen(streamWs)
     streamWs.send(JSON.stringify({ type: 'stream:register', sessionId }))
     await waitForType<StreamRegistered>(streamWs, 'stream:registered')
@@ -184,7 +184,7 @@ describe('device:ready replay tracks the session, not the device (#440)', () => 
     // every device look shut down.
     const { agent, sessionId } = await registerAgent('booted')
 
-    const browser = new WebSocket(`ws://localhost:${port}`)
+    const browser = new WebSocket(`ws://127.0.0.1:${port}`)
     await waitForOpen(browser)
     browser.send(JSON.stringify({ type: 'agents:list' }))
     const listed = await waitForType<AgentsListed>(browser, 'agents:listed')

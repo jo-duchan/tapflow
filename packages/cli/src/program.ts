@@ -31,9 +31,20 @@ export const RUN_ONLY_OPTIONS: Record<string, string> = {
   excludeTags: '--exclude-tags', parallel: '--parallel', platform: '--platform', secret: '--secret',
 }
 export const IMPORT_ONLY_OPTIONS: Record<string, string> = {
-  from: '--from', out: '--out', env: '--env', overwrite: '--overwrite',
+  from: '--from', out: '--out', env: '--env', overwrite: '--overwrite', agent: '--agent', agentTimeout: '--agent-timeout',
+  limit: '--limit', yes: '--yes',
 }
+/** Run options `flow import --agent` takes too: the device and build its units are captured and replayed on, and the
+ *  relay and token its device wait and gates reach. */
+export const AGENT_IMPORT_OPTIONS = new Set(['device', 'build', 'relay', 'token'])
 const NEGATED = new Set(['install', 'record', 'reset'])
+// Matches an Options-section line whose flag list contains a `--no-*` flag (including aliased forms like `-N, --no-foo`).
+const NEGATED_OPTION_LINE = /^\s+(?:-[^\s,]+, ?)*--no-\S/
+
+/** The run options given to `flow import` that it does not take; those `--agent` uses are cmdFlowImport's to judge. */
+export function importMisplaced(opts: object): string[] {
+  return misplaced(opts, RUN_ONLY_OPTIONS).filter((flag) => !AGENT_IMPORT_OPTIONS.has(flag.slice(2)))
+}
 
 export function misplaced(opts: object, options: Record<string, string>): string[] {
   const given = opts as Record<string, unknown>
@@ -140,7 +151,7 @@ export function createCli(): CAC {
   cli
     .command('logs', 'Show recent relay log entries (on the relay host)')
     .option('--relay <url>', 'Relay URL on this machine (default: http://localhost:<local.port>)')
-    .option('--lines <n>', 'Number of lines to show (default: 100)', { default: 100 })
+    .option('--lines <n>', 'Number of lines to show', { default: 100 })
     .action((opts: { relay?: string; lines?: number }) => cmdLogs(opts))
 
   cli
@@ -168,6 +179,10 @@ export function createCli(): CAC {
     .option('--out <dir>', 'import only: where converted flows are written (default: .tapflow/flows)')
     .option('--env <KEY=VALUE>', 'import only: a value for ${KEY} in the source flows (repeatable)')
     .option('--overwrite', 'import only: replace converted flows and reports that already exist')
+    .option('--agent <command>', 'import only: your AI agent CLI, run once per flow or test file left to finish (needs --device and --build)')
+    .option('--agent-timeout <minutes>', 'import only: how long one agent run may take (default: 20)')
+    .option('--limit <n>', 'import only: run the agent on at most n flows or test files')
+    .option('--yes', 'import only: run the agent without asking first')
     .action(async (subcommand: string, files: string[], opts: Omit<FlowRunOptions, 'includeTags' | 'excludeTags' | 'secret'> & FlowImportOptions & {
       build?: string | number; timeout?: string | number; admissionTimeout?: string | number; includeTags?: TagsArg; excludeTags?: TagsArg
       parallel?: string | number; secret?: TagsArg
@@ -175,7 +190,8 @@ export function createCli(): CAC {
       // cac offers every option to every subcommand, so one that belongs to the other is refused rather than
       // ignored: an option that silently does nothing reads as one that worked.
       if (subcommand === 'import') {
-        const runOnly = misplaced(opts, RUN_ONLY_OPTIONS)
+        // --device and --build go with --agent; without it, cmdFlowImport names them as needing it.
+        const runOnly = importMisplaced(opts)
         if (runOnly.length > 0) {
           console.error(`${runOnly.join(', ')} ${runOnly.length === 1 ? 'applies' : 'apply'} to \`flow run\` only`)
           process.exit(2)
@@ -239,7 +255,22 @@ export function createCli(): CAC {
       process.exit(1)
     })
 
-  cli.help()
+  // cac sets `config.default = true` on every `--no-*` option so parsing yields `{ install: true }` when omitted,
+  // and `outputHelp()` prints that internal default verbatim on the negated flag (`--no-install ... (default: true)`).
+  // Strip that synthetic suffix from negated option lines so `--help` does not imply `--no-*` is enabled by default.
+  cli.help((sections) =>
+    sections.map((section) =>
+      section.title !== 'Options'
+        ? section
+        : {
+            ...section,
+            body: section.body
+              .split('\n')
+              .map((line) => (NEGATED_OPTION_LINE.test(line) ? line.replace(/ \(default: true\)$/, '') : line))
+              .join('\n'),
+          },
+    ),
+  )
   cli.version(version)
   return cli
 }

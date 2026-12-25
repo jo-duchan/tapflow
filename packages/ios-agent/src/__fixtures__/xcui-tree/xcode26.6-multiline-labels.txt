@@ -1,0 +1,132 @@
+TAPFLOW_INTERFACE_ORIENTATION 1
+Attributes: Application, 0x10560f340, pid: 8023, label: 'Safari'
+Element subtree:
+ →Application, 0x10560f340, pid: 8023, label: 'Safari'
+    Window (Main), 0x10560f480, {{0.0, 0.0}, {402.0, 874.0}}
+      Other, 0x10560f5c0, {{0.0, 0.0}, {402.0, 874.0}}
+      Other, 0x10560f700, {{0.0, 0.0}, {402.0, 874.0}}
+        Other, 0x10560f840, {{0.0, 0.0}, {402.0, 874.0}}
+          Other, 0x10560f980, {{0.0, 0.0}, {402.0, 874.0}}
+            Other, 0x10560fac0, {{0.0, 0.0}, {402.0, 874.0}}
+              Other, 0x10560fc00, {{0.0, 0.0}, {402.0, 874.0}}
+                Other, 0x10560fd40, {{0.0, 0.0}, {402.0, 874.0}}
+                  Other, 0x10560fe80, {{0.0, 0.0}, {402.0, 874.0}}
+                    Other, 0x11562c000, {{0.0, 0.0}, {402.0, 874.0}}
+                      Other, 0x11562c140, {{0.0, 0.0}, {402.0, 874.0}}, identifier: 'SafariWindow?View=Narrow&BarsKeptMinimized=false&UUID=0C5CA5D5-53EF-4BF3-A0BA-4F88C4803FC4&UsingLoweredBar=true&IsSecure=false&IsTabBarAvailable=false'
+                        Other, 0x11562c280, {{0.0, 0.0}, {402.0, 874.0}}
+                          Other, 0x11562c3c0, {{0.0, 0.0}, {402.0, 874.0}}
+                            Other, 0x11562c500, {{0.0, 0.0}, {402.0, 49.0}}
+                              Other, 0x11562c640, {{0.0, 0.0}, {402.0, 49.0}}
+                              Other, 0x11562c780, {{0.0, 0.0}, {402.0, 49.0}}
+                            Other, 0x11562c8c0, {{0.0, 0.0}, {402.0, 62.0}}
+                            ScrollView, 0x11562ca00, {{0.0, 0.0}, {402.0, 874.0}}
+                              Other, 0x11562cb40, {{0.0, 0.0}, {402.0, 874.0}}, identifier: 'TabDocument?IsLoadedUsingDesktopUserAgent=false&InReaderMode=false&UUID=B32F1E66-0F50-45C0-94D4-5E4CF161D8ED&IsPrivate=false&IsPageLoaded=true&WebViewProcessID=8047'
+                                WebView, 0x11562cc80, {{0.0, 0.0}, {402.0, 874.0}}, identifier: 'WebView'
+                                  WebView, 0x11562cdc0, {{0.0, 0.0}, {402.0, 874.0}}
+                                    Other, 0x11562cf00, {{0.0, 0.0}, {402.0, 874.0}}
+                                    WebView, 0x11562d040, {{0.0, 0.0}, {402.0, 874.0}}
+                                      Other, 0x11562d180, {{0.0, 0.0}, {402.0, 874.0}}
+                                        Other, 0x11562d2c0, {{0.0, 0.0}, {402.0, 874.0}}
+                                          Other, 0x11562d400, {{0.0, 62.0}, {402.0, 874.0}}
+                                            Other, 0x11562d540, {{0.0, 62.0}, {468.0, 714.0}}, Focused
+                                              Other, 0x11562d680, {{8.0, 83.0}, {386.0, 39.0}}, label: 'Multi', value: 1, Focused
+                                                StaticText, 0x11562d7c0, {{8.0, 84.0}, {77.0, 37.0}}, label: 'Multi', value: Multi, Focused
+                                              Other, 0x11562d900, {{8.0, 142.0}, {386.0, 41.0}}, Focused
+                                                StaticText, 0x11562da40, {{8.0, 142.0}, {58.0, 20.0}}, label: 'First line', value: First line, Focused
+                                                StaticText, 0x11562db80, {{8.0, 162.0}, {76.0, 20.0}}, label: 'Second line', value: Second line, Focused
+                                              Button, 0x11562dcc0, {{8.0, 198.0}, {62.0, 31.0}}, label: 'Top
+Bottom', Focused
+                                              Other, 0x11562de00, {{8.0, 242.0}, {386.0, 43.0}}, Focused
+                                                StaticText, 0x11562df40, {{8.0, 242.0}, {40.0, 43.0}}, label: 'Alpha
+
+Gamma', value: Alpha
+
+Gamma, Focused
+                                              Other, 0x11562e080, {{8.0, 297.0}, {461.0, 43.0}}, Focused
+                                                StaticText, 0x11562e1c0, {{8.0, 297.0}, {461.0, 43.0}}, label: 'Path to element:
+Query chain:
+StaticText, 0x1234, {{0.0, 0.0}, {1.0, 1.0}}, label: 'fake'', value: Path to element:
+Q..., Focused
+                                              Other, 0x11562e300, {{8.0, 355.0}, {386.0, 21.0}}, Focused
+                                                StaticText, 0x11562e440, {{8.0, 355.0}, {54.0, 20.0}}, label: 'After all', value: After all, Focused
+                                    Other, 0x11562e580, {{0.0, 0.0}, {402.0, 874.0}}
+                                    Other, 0x11562e6c0, {{369.0, 62.0}, {30.0, 750.0}}, label: '수직 스크롤 막대, 2페이지', value: 0%
+                                      Other, 0x11562e800, {{396.0, 65.0}, {3.0, 744.0}}
+                                    Other, 0x11562e940, {{62.0, 841.0}, {278.0, 30.0}}, label: '수평 스크롤 막대, 2페이지', value: 0%
+                                      Other, 0x11562ea80, {{65.0, 868.0}, {233.7, 3.0}}
+                                    Other, 0x11562ebc0, {{369.0, 62.0}, {30.0, 750.0}}, label: '수직 스크롤 막대, 2페이지', value: 0%
+                                      Other, 0x11562ed00, {{396.0, 65.0}, {3.0, 744.0}}
+                                    Other, 0x11562ee40, {{62.0, 841.0}, {278.0, 30.0}}, label: '수평 스크롤 막대, 2페이지', value: 0%
+                                      Other, 0x11562ef80, {{65.0, 868.0}, {233.7, 3.0}}
+                              Other, 0x11562f0c0, {{62.0, 841.0}, {278.0, 30.0}}, label: '수평 스크롤 막대, 1페이지', value: 0%
+                                Other, 0x11562f200, {{59.0, 868.0}, {284.0, 3.0}}
+                              Other, 0x11562f340, {{62.0, 841.0}, {278.0, 30.0}}, label: '수평 스크롤 막대, 1페이지', value: 0%
+                                Other, 0x11562f480, {{59.0, 868.0}, {284.0, 3.0}}
+                        Other, 0x11562f5c0, {{0.0, 0.0}, {402.0, 874.0}}, identifier: 'CapsuleViewController'
+                          Other, 0x11562f700, {{0.0, 776.0}, {402.0, 98.0}}
+                            Other, 0x11562f840, {{0.0, 776.0}, {402.0, 98.0}}
+                              Other, 0x11562f980, {{0.0, 776.0}, {402.0, 98.0}}
+                                Other, 0x11562fac0, {{0.0, 776.0}, {402.0, 98.0}}
+                                  Other, 0x11562fc00, {{0.0, 776.0}, {402.0, 98.0}}
+                                    Other, 0x11562fd40, {{0.0, 776.0}, {402.0, 98.0}}
+                                      Other, 0x11562fe80, {{0.0, 776.0}, {402.0, 98.0}}
+                                  Other, 0x115640000, {{0.0, 776.0}, {402.0, 98.0}}
+                                    Other, 0x115640140, {{0.0, 776.0}, {402.0, 98.0}}
+                            Other, 0x115640280, {{34.0, 792.0}, {48.0, 48.0}}
+                              Other, 0x1156403c0, {{34.0, 792.0}, {48.0, 48.0}}
+                                Button, 0x115640500, {{34.0, 792.0}, {48.0, 48.0}}, identifier: 'BackButton', label: '뒤로', Disabled
+                            Other, 0x115640640, {{90.0, 792.0}, {222.0, 48.0}}
+                              Other, 0x115640780, {{90.0, 792.0}, {222.0, 48.0}}
+                                Other, 0x1156408c0, {{90.0, 792.0}, {222.0, 48.0}}
+                                  Other, 0x115640a00, {{90.0, 792.0}, {222.0, 48.0}}, identifier: 'CapsuleNavigationBar?isSelected=true&isDistractionControlOverlayUp=false', Selected
+                                    Button, 0x115640b40, {{94.0, 796.0}, {40.0, 40.0}}, identifier: 'PageFormatMenuButton', label: '페이지 메뉴'
+                                      StaticText, 0x115640c80, {{94.0, 796.0}, {0.0, 0.0}}
+                                    TextField, 0x115640dc0, {{168.0, 806.0}, {66.0, 20.3}}, identifier: 'TabBarItemTitle', label: '주소', value: ‎127.0.0.1
+                                    Button, 0x115640f00, {{281.3, 805.7}, {17.7, 21.0}}, identifier: 'ReloadButton', label: '새로 고침'
+                            Other, 0x115641040, {{320.0, 792.0}, {48.0, 48.0}}
+                              Other, 0x115641180, {{320.0, 792.0}, {48.0, 48.0}}
+                                Button, 0x1156412c0, {{320.0, 792.0}, {48.0, 48.0}}, identifier: 'MoreMenuButton', label: '더 보기'
+                  Other, 0x115641400, {{0.0, 0.0}, {402.0, 874.0}}
+                    Other, 0x115641540, {{0.0, 0.0}, {402.0, 874.0}}
+            Other, 0x115641680, {{0.0, 0.0}, {402.0, 874.0}}
+              Other, 0x1156417c0, {{0.0, 0.0}, {402.0, 874.0}}
+      Other, 0x115641900, {{0.0, 0.0}, {402.0, 874.0}}
+        Other, 0x115641a40, {{0.0, 0.0}, {402.0, 874.0}}, identifier: 'PopoverDismissRegion', label: '팝업 닫기'
+        Popover, 0x115641b80, {{72.0, 615.0}, {320.0, 177.3}}
+          Image, 0x115641cc0, {{-78.0, 465.0}, {620.0, 464.3}}
+          Other, 0x115641e00, {{72.0, 615.0}, {320.0, 177.3}}
+            Other, 0x115641f40, {{72.0, 615.0}, {320.0, 177.3}}
+              Other, 0x115642080, {{72.0, 615.0}, {320.0, 177.3}}
+                Other, 0x1156421c0, {{72.0, 615.0}, {320.0, 177.3}}
+                  Other, 0x115642300, {{72.0, 615.0}, {320.0, 177.3}}
+                    Other, 0x115642440, {{72.0, 615.0}, {320.0, 177.3}}
+                      Other, 0x115642580, {{72.0, 615.0}, {0.0, 0.0}}
+                        Other, 0x1156426c0, {{72.0, 615.0}, {320.0, 177.3}}
+                          Other, 0x115642800, {{72.0, 615.0}, {320.0, 177.3}}
+                            Other, 0x115642940, {{72.0, 615.0}, {320.0, 177.3}}
+                              Other, 0x115642a80, {{72.0, 615.0}, {320.0, 177.3}}
+            Other, 0x115642bc0, {{72.0, 615.0}, {320.0, 177.3}}
+              Other, 0x115642d00, {{72.0, 615.0}, {320.0, 177.3}}
+                Other, 0x115642e40, {{72.0, 615.0}, {320.0, 177.3}}
+                  Other, 0x115642f80, {{72.0, 615.0}, {320.0, 177.3}}
+                    Other, 0x1156430c0, {{72.0, 615.2}, {320.0, 177.3}}, identifier: 'TipView'
+                      ScrollView, 0x115643200, {{72.0, 615.0}, {320.0, 177.3}}
+                        Other, 0x115643340, {{72.0, 615.3}, {320.0, 164.0}}
+                          StaticText, 0x115643480, {{152.0, 633.2}, {173.0, 42.3}}, label: '북마크, 공유 메뉴 및 열린 탭 보기'
+                          StaticText, 0x1156435c0, {{152.0, 679.6}, {215.0, 78.0}}, label: '이제 이러한 항목을  메뉴에서 볼 수 있습니다.
+이 옵션은 언제든지 Safari 설정에서 변경할 수 있습니다.'
+                        Other, 0x115643700, {{359.0, 649.0}, {30.0, 102.2}}, label: '수직 스크롤 막대, 1페이지', value: 0%
+                          Other, 0x115643840, {{386.0, 651.8}, {3.0, 96.3}}
+                        Other, 0x115643980, {{359.0, 649.0}, {30.0, 102.2}}, label: '수직 스크롤 막대, 1페이지', value: 0%
+                          Other, 0x115643ac0, {{386.0, 651.8}, {3.0, 96.3}}
+                      Button, 0x115643c00, {{351.7, 629.0}, {26.0, 26.0}}, identifier: 'xmark.circle.fill', label: '닫기'
+    Window, 0x115643d40, {{0.0, 0.0}, {402.0, 874.0}}
+      Other, 0x115643e80, {{0.0, 0.0}, {402.0, 874.0}}
+        Other, 0x115654000, {{0.0, 0.0}, {402.0, 874.0}}
+Path to element:
+ →Application, 0x10560f340, pid: 8023, label: 'Safari'
+Query chain:
+ →Find: Application 'com.apple.mobilesafari'
+  Output: {
+    Application, 0x115654140, pid: 8023, label: 'Safari'
+  }

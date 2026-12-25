@@ -31,7 +31,7 @@ describe('socket test helpers are order-proof (#452)', () => {
   })
 
   beforeEach(async () => {
-    server = new RelayServer({ port: 0 })
+    server = new RelayServer({ port: 0, listenHost: '127.0.0.1' })
     await server.start()
     port = (server.address() as { port: number }).port
   })
@@ -39,7 +39,7 @@ describe('socket test helpers are order-proof (#452)', () => {
   afterEach(async () => { await server.stop() })
 
   async function connected() {
-    const ws = new WebSocket(`ws://localhost:${port}`)
+    const ws = new WebSocket(`ws://127.0.0.1:${port}`)
     await waitForOpen(ws)
     return ws
   }
@@ -130,7 +130,7 @@ describe('socket test helpers are order-proof (#452)', () => {
     ws.send(JSON.stringify({ type: 'agents:list' }))
     await sentinel(ws)
 
-    const agent = new WebSocket(`ws://localhost:${port}`)
+    const agent = new WebSocket(`ws://127.0.0.1:${port}`)
     await waitForOpen(agent)
     agent.send(JSON.stringify({
       type: 'agent:register', platform: 'ios', agentName: 'socketHelpers-1',

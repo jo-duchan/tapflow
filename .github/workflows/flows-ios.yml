@@ -1,0 +1,142 @@
+name: iOS flows
+
+# Replay the sample apps' flows on a real simulator. Capture and input go through Xcode's private frameworks, so the
+# Xcode version is what most often breaks them. Xcode 27.1 is not here: on its hosted image the simulator had not
+# finished booting and settling after 44 minutes.
+#
+# This checks regressions, not the setup users run: relay, agent, simulator and CLI all share one 3-core VM here, while
+# a team's CI job only sends the run to a Mac that stays on. `check-flows.mjs` prints each flow's exit code: 1 where 0
+# was expected is a product failure, 2 is the environment.
+on:
+  schedule:
+    - cron: '30 19 * * *' # 04:30 in Korea
+  workflow_dispatch:
+
+concurrency:
+  group: flows-ios-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  flows:
+    # A schedule also fires in forks that enabled Actions.
+    if: github.event_name == 'workflow_dispatch' || github.repository == 'jo-duchan/tapflow'
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [macos-26]
+        xcode: ['26.6']
+    name: Xcode ${{ matrix.xcode }}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 65
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+
+      - uses: pnpm/action-setup@fc06bc1257f339d1d5d8b3a19a8cae5388b55320 # v5.0.0
+
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version-file: .nvmrc
+          cache: pnpm
+
+      # The image carries several Xcodes, and tapflow uses the selected one.
+      - name: Select Xcode
+        env:
+          XCODE: ${{ matrix.xcode }}
+        run: |
+          set -euo pipefail
+          sudo xcode-select -s "/Applications/Xcode_$XCODE.app"
+          xcodebuild -version
+          sw_vers -productVersion
+          sysctl -n hw.memsize machdep.cpu.brand_string
+
+      # Pinned with its digest, as in ci.yml's `test-swift`.
+      - name: Install xcodegen (pinned)
+        env:
+          XCODEGEN_VERSION: 2.46.0
+          XCODEGEN_SHA256: 4d9e34b62172d645eed6457cac13fc222569974098ef4ee9c3368bedf0196806
+        run: |
+          set -euo pipefail
+          curl -fsSL -o /tmp/xcodegen.zip \
+            "https://github.com/yonaskolb/XcodeGen/releases/download/$XCODEGEN_VERSION/xcodegen.zip"
+          echo "$XCODEGEN_SHA256  /tmp/xcodegen.zip" | shasum -a 256 -c -
+          unzip -q /tmp/xcodegen.zip -d /tmp/xcodegen
+          sudo /tmp/xcodegen/xcodegen/install.sh
+
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm build
+      - run: playground/sample-apps/build.sh ios
+
+      - name: Create the simulator
+        run: |
+          set -euo pipefail
+          # The newest iPhone runtime no newer than the selected Xcode's SDK. The image also carries newer ones, and
+          # iOS 27.1 there is for the iPhone Duo alone.
+          sdk=$(xcrun --sdk iphonesimulator --show-sdk-version)
+          runtime=$(xcrun simctl list runtimes -j | jq -er --arg sdk "$sdk" '
+            def v: split(".") | map(tonumber) | .[0:2];
+            [.runtimes[] | select(.isAvailable and .platform == "iOS" and (.version | v) <= ($sdk | v))
+              | select(any(.supportedDeviceTypes[]; .name == "iPhone 17"))]
+            | max_by(.version | v) | .identifier')
+          echo "SDK $sdk, runtime $runtime"
+          xcrun simctl create tf-flows "iPhone 17" "$runtime"
+
+      # The runner has 3 cores. In the first trial a new simulator's first boot and the build of the UI-tree runner
+      # overlapped the first flows, and the agent's event loop stood still for up to 174 s at a time. The agent
+      # builds it again on its first read, since only it writes the stamp, but from these products that takes seconds.
+      - name: Build the UI-tree runner
+        run: |
+          set -euo pipefail
+          udid=$(xcrun simctl list devices -j | jq -er '[.devices[][] | select(.name == "tf-flows")][0].udid')
+          cd packages/ios-agent/xctest-runner
+          xcodebuild build-for-testing -project TapflowTreeRunner.xcodeproj -scheme TreeRunner \
+            -destination "platform=iOS Simulator,id=$udid" -derivedDataPath build -quiet
+
+      - name: Boot the simulator and let its first boot settle
+        # Below the job's limit: a job that hits its own limit left no log to read.
+        timeout-minutes: 25
+        run: |
+          set -euo pipefail
+          xcrun simctl bootstatus tf-flows -b | tail -1
+          calm=0
+          for i in $(seq 60); do
+            idle=$(top -l 2 -n 0 -s 5 | awk '/CPU usage/ { v = $7 } END { print int(v) }')
+            echo "$(date -u +%T) idle ${idle}%"
+            if [ "$idle" -ge 50 ]; then calm=$((calm + 1)); else calm=0; fi
+            [ "$calm" -ge 3 ] && exit 0
+            sleep 5
+          done
+          echo "::warning::the simulator never settled; the flows run on a busy machine"
+          top -l 1 -o cpu -n 12 -stats command,cpu,mem | tail -13
+
+      - name: Replay the flows
+        timeout-minutes: 25
+        env:
+          # A hosted runner has 7 GB, and the default limit would refuse to open a session on it.
+          TAPFLOW_RESOURCE_THRESHOLD_PERCENT: 99
+        run: |
+          set -euo pipefail
+          TAPFLOW_TOKEN=$(playground/sample-apps/ci-stack.sh "$RUNNER_TEMP/stack" ios tf-flows 4100)
+          echo "::add-mask::$TAPFLOW_TOKEN"
+          export TAPFLOW_TOKEN
+          node playground/sample-apps/check-flows.mjs --platform ios --device tf-flows \
+            --relay ws://localhost:4100 --out "$RUNNER_TEMP/out"
+
+      # Logs and failure screenshots only: the stack directory also holds the throwaway relay's credentials.
+      - name: Collect logs
+        if: always()
+        run: |
+          mkdir -p "$RUNNER_TEMP/out"
+          cp "$RUNNER_TEMP"/stack/*.log "$RUNNER_TEMP/out/" || true
+          memory_pressure | tail -1 || true
+
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        if: always()
+        with:
+          name: flows-xcode-${{ matrix.xcode }}
+          path: ${{ runner.temp }}/out
+          retention-days: 14

@@ -21,7 +21,7 @@ Whichever setup you choose, keep the relay on the same LAN as the Macs that run 
 | [Separate relay](#team-separate-relay-server) | Several Macs run devices, or the relay should run on an always-on Mac or Linux host | `tapflow relay start`, then `tapflow agent start` on each Mac |
 | [Relay in Docker](#relay-in-docker) | The relay should run in a container on a Linux server or NAS | `docker compose up -d` |
 
-Two limits matter when you choose: a rathole tunnel for teammates outside the office needs a relay host that is a Mac ([External access](/operate/external-access)), and the Docker image starts no tunnel or proxy, so you run one next to the container ([Deploy with Docker](/operate/docker#tunnel-or-proxy)). Any setup can serve the dashboard over [HTTPS](/operate/https) for a smoother stream.
+When you choose Docker, note that the Docker image starts no tunnel or proxy, so you run one next to the container ([Deploy with Docker](/operate/docker#tunnel-or-proxy)). Any setup can serve the dashboard over [HTTPS](/operate/https) for a smoother stream.
 
 ## Single Mac {#local-single-mac}
 
@@ -65,8 +65,8 @@ The official image contains the relay only, with no CLI and no agent. The agents
 
 A new relay has no accounts. Create the first Admin account on the relay host, in a browser at `http://localhost:4000` (with your relay's port, if not `4000`) or with `tapflow admin init` in a terminal. A browser on another computer cannot create it.
 
-- **A relay with a `tls` block** answers only HTTPS. Open `https://localhost:4000` and accept the certificate warning, which appears because the certificate names your domain, not `localhost`. On a host with no browser, create the account before you add the certificate: `tapflow admin init` checks the certificate, and it does not name `localhost`.
-- **`tapflow admin init`** asks for an email and a password, so it cannot run from a provisioning script. If `relay.url` is set, or the relay uses another port, add `--relay http://localhost:<port>`.
+- **A relay with a `tls` block** answers only HTTPS. Open `https://localhost:4000` and accept the certificate warning, which appears because the certificate names your domain, not `localhost`. On a host with no browser, `tapflow admin init` works before or after you add the certificate, because it does not check the certificate over a loopback address.
+- **`tapflow admin init`** asks for an email and a password, so it cannot run from a provisioning script. If `relay.url` is set, or the relay uses another port, add `--relay https://localhost:<port>` for a relay with a `tls` block, and `--relay http://localhost:<port>` otherwise.
 - **In Docker**, environment variables create the account instead ([Deploy with Docker](/operate/docker#start-the-relay)).
 
 ## Teammates on the same network {#internal-access-same-network}
@@ -74,8 +74,11 @@ A new relay has no accounts. Create the first Admin account on the relay host, i
 Teammates open `http://<relay LAN address>:4000` in a browser, with nothing to install, or the `https://` address on the banner when the relay serves HTTPS. The banner does not print that address, but an invite link created under **Settings → Team** starts with the first of these that applies ([Quick Start](/get-started/quick-start#invite-a-teammate)):
 
 1. The tunnel's public address, when there is one.
-2. `relay.url` (`TAPFLOW_RELAY_URL`), when it is set to an address other than `localhost`.
+2. `relay.url` (`TAPFLOW_RELAY_URL`), when it is set to an address other than a loopback one (`localhost`, `127.x`, `::1`).
 3. The relay host's LAN address, when you opened the dashboard at `localhost` on the relay host.
+4. Otherwise, the address you opened the dashboard at.
+
+When the relay serves HTTPS with no tunnel, and `relay.url` is unset or a loopback address, a link created from a dashboard opened at `localhost` gets the LAN address (case 3), which a certificate for a domain name usually does not cover. Open the dashboard at the certificate's domain instead, and the link uses that domain (case 4), or set `relay.url` to the domain and restart the relay. An invitation sent by email uses the tunnel's address, or with no tunnel, the address in `relay.url`, even a loopback one (`ws://` and `wss://` become `http://` and `https://`), and `localhost` when neither is set. When the relay serves HTTPS, a tunnel address that starts with `http://`, such as one detected from Tailscale, is not used, so the email falls back to `relay.url` or `localhost`.
 
 To find the LAN address yourself, look on the relay host, in **System Settings → Network** on a Mac.
 

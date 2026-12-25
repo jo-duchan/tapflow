@@ -25,9 +25,13 @@ const UIDUMP_TIMEOUT_SEC = 4
 
 // Encode text for `adb shell input text`: space → %s, literal % → \% (so a
 // user's "%s" isn't re-expanded to a space), and backslash-escape the other
-// characters the device shell would interpret. Exported for tests.
+// characters the device shell (mksh) would interpret — including `?`, `[`, `]`
+// (pathname expansion; `?` expands even alone against `/`, e.g. `/d`) and `{`, `}`
+// (mksh enables brace expansion by default). `!` is not expanded in argument
+// position by mksh (no csh history expansion, and `!(…)` / `[!…]` / `$!` are
+// already neutralized above). Exported for tests.
 export function encodeAdbInputText(text: string): string {
-  return text.replace(/[ %()<>|&;*\\"'`$#~]/g, (c) => (c === ' ' ? '%s' : `\\${c}`))
+  return text.replace(/[ %()<>|&;*\\"'`$#~?[\]{}]/g, (c) => (c === ' ' ? '%s' : `\\${c}`))
 }
 
 const NO_FILE = '__TAPFLOW_NO_FILE__'
@@ -148,7 +152,7 @@ export class AdbWrapper {
   async listDevices(): Promise<Device[]> {
     const [avdNames, bootedMap] = await Promise.all([
       this.runner.listAvds(),
-      this.getBootedAvdMap(),
+      this.getBootedAvdMap().then((r) => r.booted),
     ])
 
     // Sync serial map. An emulator started outside tapflow takes a serial another had, launcher and all, and reaches
@@ -178,17 +182,29 @@ export class AdbWrapper {
     // Bounded, unlike the boot path: the watcher runs one read at a time, so a read stuck on a wedged emulator's
     // console or an offline device's shell would otherwise stop every later re-read for the life of the agent.
     const run = (...args: string[]) => this.runner.execBounded?.(PEEK_CALL_TIMEOUT_MS, ...args) ?? this.runner.exec(...args)
-    const [avdNames, bootedMap] = await Promise.all([
+    const [avdNames, { booted, unsure }] = await Promise.all([
       this.runner.listAvds(),
       this.getBootedAvdMap(run),
     ])
-    return this.describe(avdNames, bootedMap, run)
+    // **After** adb, not beside it: an emulator adb listed was running when adb read, so a process read taken later
+    // finds it unless it has since exited. Taken first, one that started in between reads as off (CodeRabbit on #1418).
+    const running = await (this.runner.runningAvds?.(PEEK_CALL_TIMEOUT_MS) ?? Promise.resolve(null))
+    // The relay takes a re-read's status as the device's (#1410), so an AVD adb did not place is `shutdown` only when
+    // no emulator process holds it. Asked on every read, not only when adb is unsure: an emulator started outside
+    // tapflow is running before adb lists it, and a `shutdown` there would send a lease to start it a second time.
+    // When the processes could not be read, a read that could not place every emulator says `unknown` for the AVDs it
+    // found off, as it did before: one may be the emulator it could not name, running, and a `shutdown` there would
+    // offer someone's device to a lease.
+    const offStatus = (avdName: string): 'shutdown' | 'unknown' =>
+      running ? (running.has(avdName) ? 'unknown' : 'shutdown') : unsure ? 'unknown' : 'shutdown'
+    return this.describe(avdNames, booted, run, offStatus)
   }
 
   private async describe(
     avdNames: string[],
     bootedMap: Map<string, string>,
     run: (...args: string[]) => Promise<string> = (...args) => this.runner.exec(...args),
+    offStatus: (avdName: string) => 'shutdown' | 'unknown' = () => 'shutdown',
   ): Promise<Device[]> {
     const serialOf = new Map([...bootedMap].map(([serial, avdName]) => [avdName, serial]))
     const devices: Device[] = []
@@ -207,7 +223,7 @@ export class AdbWrapper {
         id: avdId,
         name: avdName,
         platform: 'android',
-        status: isBooted ? 'booted' : 'shutdown',
+        status: isBooted ? 'booted' : offStatus(avdName),
         osVersion,
       })
     }
@@ -217,15 +233,23 @@ export class AdbWrapper {
 
   private async getBootedAvdMap(
     run: (...args: string[]) => Promise<string> = (...args) => this.runner.exec(...args),
-  ): Promise<Map<string, string>> {
+  ): Promise<{ booted: Map<string, string>; unsure: boolean }> {
     const result = new Map<string, string>()
+    // Whether an emulator may be running that the map leaves out: adb could not list, one was listed in another state
+    // than `device` (offline, still starting), or its AVD name could not be read.
+    // adb can keep a crashed emulator's `offline` line until its server restarts; `peekDevices` asks the emulator
+    // processes, so that line leaves only the AVDs it cannot rule out `unknown`.
+    let unsure = false
     try {
       const output = await run('devices')
-      const serials = output
+      const listed = output
         .split('\n')
         .slice(1)
         .map((l) => l.split('\t'))
-        .filter(([serial, state]) => serial?.startsWith('emulator-') && state?.trim() === 'device')
+        .filter(([serial]) => serial?.startsWith('emulator-'))
+      if (listed.some(([, state]) => state?.trim() !== 'device')) unsure = true
+      const serials = listed
+        .filter(([, state]) => state?.trim() === 'device')
         .map(([serial]) => serial.trim())
 
       await Promise.all(
@@ -234,10 +258,11 @@ export class AdbWrapper {
             .then((o) => o.split('\n')[0].trim())
             .catch(() => null)
           if (avdName) result.set(serial, avdName)
+          else unsure = true
         }),
       )
-    } catch { /* adb server not running */ }
-    return result
+    } catch { unsure = true /* adb server not running */ }
+    return { booted: result, unsure }
   }
 
   async getScreenSize(serial: string): Promise<{ width: number; height: number }> {
@@ -307,6 +332,7 @@ export class AdbWrapper {
   // pm clear prints "Failed" with exit code 0 (e.g. unknown package), so the
   // output must be checked — a silent no-op would break flow-runner clearState.
   async clearAppData(serial: string, packageName: string): Promise<void> {
+    requirePackageName(packageName)
     const out = await this.runner.exec('-s', serial, 'shell', 'pm', 'clear', packageName)
     if (!out.includes('Success')) {
       throw new PlatformError(`pm clear failed for ${packageName}: ${out.trim() || 'unknown error'}`)
@@ -316,8 +342,11 @@ export class AdbWrapper {
   /** `clearAppData` for an app that may not be installed: nothing installed is nothing to clear. `pm path` prints
    *  `package:<path>` for an installed package, and exits 1 with no output for one that is not. **Only that is "not
    *  installed"**: an offline device or a PackageManager not yet serving fails too, and reading those as nothing to
-   *  clear would report a reset that never happened. */
+   *  clear would report a reset that never happened. A name that cannot be a package is not installed either, and
+   *  returns before it reaches the device shell: a run reset lets through ids such as `com.example.my-app`, which
+   *  `pm path` used to answer as not installed. */
   async clearAppDataIfInstalled(serial: string, packageName: string): Promise<void> {
+    if (!PACKAGE_NAME.test(packageName)) return
     let path: string
     try {
       path = await this.runner.exec('-s', serial, 'shell', 'pm', 'path', packageName)
@@ -440,6 +469,7 @@ export class AdbWrapper {
     defaultsOnly = false,
     onStart?: (deviceTime: string | undefined) => void
   ): Promise<LaunchOptions | undefined> {
+    requirePackageName(packageName)
     // Resolved once and reused by whichever launch follows, so a default that falls back costs no second resolve.
     let resolved: { component: string | undefined } | undefined
     if (hasLaunchOptions(options)) {
@@ -463,6 +493,7 @@ export class AdbWrapper {
   }
 
   async getAppUid(serial: string, packageName: string, timeoutMs = 2_000): Promise<number | null> {
+    requirePackageName(packageName)
     const args = ['-s', serial, 'shell', 'cmd', 'package', 'list', 'packages', '-U', packageName]
     const output = this.runner.execBounded
       ? await this.runner.execBounded(timeoutMs, ...args)
@@ -944,8 +975,8 @@ export class AdbWrapper {
 
   /**
    * Whether the soft keyboard is up, and where it takes touches, from `dumpsys window InputMethod` (#1135): about
-   * 30 ms (measured), outside the dump queue. The touchable region is the jar's input-method window bounds exactly
-   * (measured); a hidden keyboard reads `isVisible=false`. `null` when the output cannot be read.
+   * 30 ms (measured), outside the dump queue. A docked keyboard's touchable region is the jar's input-method window
+   * bounds exactly (measured); a hidden keyboard reads `isVisible=false`. `null` when the output cannot be read.
    */
   async imeWindow(serial: string): Promise<ImeWindow | null> {
     const out = await this.runner.exec('-s', serial, 'shell', 'dumpsys', 'window', 'InputMethod').catch(() => null)
@@ -1223,6 +1254,17 @@ function deliverableDefaults(packageName: string, options: LaunchOptions, compon
 /** What the jar's `Focused read` prints: device pixels, in the display's space. */
 /** An Android package name: nothing a device shell would read as more than one word. */
 const PACKAGE_NAME = /^[A-Za-z][A-Za-z0-9_]*(\.[A-Za-z0-9_]+)+$/
+
+/** For a package name that reaches `adb shell` from outside the device: `app:clear-state` (a flow's `clearState`,
+ *  MCP), or an uploaded APK's manifest, through its launch, the app log watch a launch starts, and the data clear
+ *  before its install. adb joins what follows `shell` with spaces and the device shell parses the line again,
+ *  so `com.x; touch f` ran `touch f` as `shell`. Refused rather than quoted: no real package needs quoting, and a
+ *  ValidationError says what was wrong where a quoted name would only fail later as "unknown package". Names this
+ *  wrapper reads back from the device (Lean mode's `pm list`) do not pass through here, and `android` would not pass. */
+function requirePackageName(name: string): void {
+  if (!PACKAGE_NAME.test(name)) throw new ValidationError(`Not an Android package name: ${JSON.stringify(name)}`)
+}
+
 const FRAMESTATS_TIMEOUT_MS = 3_000
 const REHOLD_AFTER_MS = 3_000
 
@@ -1271,6 +1313,8 @@ export function parseImeWindow(out: string): ImeWindow | null {
   const t = /imeInputTarget in display# \d+ Window\{\S+ u\d+ ([\w.]+)\//.exec(out) ?? /imeLayeringTarget in display# \d+ Window\{\S+ u\d+ ([\w.]+)\//.exec(out)
   const target = t ? { target: t[1]! } : {}
   if (visible[1] === 'false') return { shown: false, ...target }
+  // One rectangle only. Gboard's floating toolbar takes two (a strip at the side, one along the bottom), and the box
+  // around them holds the app between: named the keyboard's, a touch there would be left out of a recording.
   const r = /touchable region=SkRegion\(\((\d+),(\d+),(\d+),(\d+)\)\)/.exec(out)
   if (!r) return { shown: true, ...target }
   const [l, tp, rt, b] = r.slice(1).map(Number) as [number, number, number, number]

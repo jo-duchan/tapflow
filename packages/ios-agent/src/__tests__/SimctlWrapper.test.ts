@@ -1,6 +1,6 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest'
 import { SimctlWrapper, isDeviceMissingError } from '../SimctlWrapper'
-import type { SimctlRunner, SimctlExecOpts } from '../simctl'
+import { OutputTooLargeError, type SimctlRunner, type SimctlExecOpts } from '../simctl'
 
 vi.mock('child_process', () => ({
   // The callback is last whether or not an options object comes before it.
@@ -800,6 +800,19 @@ describe('SimctlWrapper', () => {
     })
   })
 
+  describe('appPid', () => {
+    it('reads the pid of the app\'s running job, and null for one not running or not listed', async () => {
+      const runner = mockRunner({ spawn: '123\t0\tUIKitApplication:com.app[1a2b][rb-legacy]\n-\t0\tUIKitApplication:com.gone[3c][rb-legacy]\n' })
+      const simctl = new SimctlWrapper(runner)
+      expect(await simctl.appPid('device-1', 'com.app')).toBe(123)
+      expect(await simctl.appPid('device-1', 'com.gone')).toBeNull()
+      expect(await simctl.appPid('device-1', 'com.none')).toBeNull()
+      const [opts, ...args] = vi.mocked(runner.execWithOpts).mock.calls[0]!
+      expect(args).toEqual(['spawn', 'device-1', 'launchctl', 'list'])
+      expect(opts.timeoutMs).toBeGreaterThan(0)
+    })
+  })
+
   // P1: app accessibility for a recorded person, read and written inside the device.
   describe('app accessibility', () => {
     it('reads on, off, and never set', async () => {
@@ -966,6 +979,36 @@ describe('SimctlWrapper', () => {
         expect.stringMatching(/tapflow-.+\.jpg$/)
       )
     })
+
+    it('passes --display=<screenId> when a display is specified, including 0, and omits it when undefined', async () => {
+      const runner = mockRunner()
+      const wrapper = new SimctlWrapper(runner)
+
+      await wrapper.screenshot('dev-1', 'png', 1)
+      expect(runner.exec).toHaveBeenLastCalledWith(
+        'io', 'dev-1', 'screenshot', '--type', 'png', '--display=1',
+        expect.stringMatching(/tapflow-.+\.png$/),
+      )
+
+      await wrapper.screenshot('dev-1', 'jpeg', 3)
+      expect(runner.exec).toHaveBeenLastCalledWith(
+        'io', 'dev-1', 'screenshot', '--type', 'jpeg', '--display=3',
+        expect.stringMatching(/tapflow-.+\.jpg$/),
+      )
+
+      // Guard against truthiness checks (`if (display)`) dropping display 0.
+      await wrapper.screenshot('dev-1', 'png', 0)
+      expect(runner.exec).toHaveBeenLastCalledWith(
+        'io', 'dev-1', 'screenshot', '--type', 'png', '--display=0',
+        expect.stringMatching(/tapflow-.+\.png$/),
+      )
+
+      await wrapper.screenshot('dev-1', 'png', undefined)
+      expect(runner.exec).toHaveBeenLastCalledWith(
+        'io', 'dev-1', 'screenshot', '--type', 'png',
+        expect.stringMatching(/tapflow-.+\.png$/),
+      )
+    })
   })
 
   describe('isDeviceMissingError', () => {
@@ -1113,6 +1156,71 @@ describe('SimctlWrapper', () => {
       vi.mocked(runner.execWithOpts).mockRejectedValue(new Error('Command failed: xcrun simctl pbcopy UDID'))
       await expect(new SimctlWrapper(runner).setPasteboard('dev-1', 'x'))
         .rejects.toThrow(/did not respond/)
+    })
+
+    // The device's pasteboard daemon starts on demand and simctl gives up on it after about 1 s; on iOS 27 a cold start
+    // took up to 2.0 s, and Flow Capture's Verify refused 7 of 10 such starts. The call that timed out started it.
+    describe('a pasteboard daemon still starting', () => {
+      const coldStart = () => new Error(
+        'An error was encountered processing the command (domain=NSPOSIXErrorDomain, code=60):\nOperation timed out',
+      )
+
+      it('writes again until it answers, at most three tries', async () => {
+        const runner = mockRunner()
+        vi.mocked(runner.execWithOpts).mockRejectedValueOnce(coldStart()).mockRejectedValueOnce(coldStart())
+        await new SimctlWrapper(runner).setPasteboard('dev-1', 'x')
+        expect(runner.execWithOpts).toHaveBeenCalledTimes(3)
+        for (const [opts, ...args] of vi.mocked(runner.execWithOpts).mock.calls) {
+          expect(args).toEqual(['pbcopy', 'dev-1'])
+          expect(opts.input).toBe('x')
+        }
+      })
+
+      it('reads again too', async () => {
+        const runner = mockRunner()
+        vi.mocked(runner.execWithOpts).mockRejectedValueOnce(coldStart()).mockResolvedValueOnce('on the device')
+        await expect(new SimctlWrapper(runner).getPasteboard('dev-1')).resolves.toBe('on the device')
+        expect(runner.execWithOpts).toHaveBeenCalledTimes(2)
+      })
+
+      it('gives up after the third, with what simctl said', async () => {
+        const runner = mockRunner()
+        vi.mocked(runner.execWithOpts).mockRejectedValue(coldStart())
+        await expect(new SimctlWrapper(runner).setPasteboard('dev-1', 'x')).rejects.toThrow(/Could not write the device clipboard: .*code=60/)
+        expect(runner.execWithOpts).toHaveBeenCalledTimes(3)
+      })
+
+      // Our own timeout has already spent 5 s, and any other error is not a daemon starting: neither is tried again.
+      it('tries once for any other failure', async () => {
+        for (const e of [
+          new Error('simctl pbcopy timed out'),
+          new Error('An error was encountered processing the command (domain=NSPOSIXErrorDomain, code=2):'),
+          new Error('An error was encountered processing the command (domain=NSPOSIXErrorDomain, code=600):'),
+          new Error('An error was encountered processing the command (domain=com.apple.CoreSimulator.SimError, code=60):'),
+        ]) {
+          const runner = mockRunner()
+          vi.mocked(runner.execWithOpts).mockRejectedValue(e)
+          await expect(new SimctlWrapper(runner).setPasteboard('dev-1', 'x')).rejects.toThrow(/Could not write the device clipboard/)
+          expect(runner.execWithOpts).toHaveBeenCalledTimes(1)
+        }
+      })
+
+      // The run reset's clear races its own deadline; once that has passed, a late try would empty what the run copied.
+      it('stops trying when the caller says so', async () => {
+        const runner = mockRunner()
+        vi.mocked(runner.execWithOpts).mockRejectedValue(coldStart())
+        let goOn = true
+        vi.mocked(runner.execWithOpts).mockImplementationOnce(async () => { goOn = false; throw coldStart() })
+        await expect(new SimctlWrapper(runner).setPasteboard('dev-1', '', () => goOn)).rejects.toThrow(/code=60/)
+        expect(runner.execWithOpts).toHaveBeenCalledTimes(1)
+      })
+
+      it('does not read again past the size ceiling', async () => {
+        const runner = mockRunner()
+        vi.mocked(runner.execWithOpts).mockRejectedValue(new OutputTooLargeError('stdout maxBuffer length exceeded'))
+        await expect(new SimctlWrapper(runner).getPasteboard('dev-1')).rejects.toThrow()
+        expect(runner.execWithOpts).toHaveBeenCalledTimes(1)
+      })
     })
 
     it('wraps write failures too, not just reads', async () => {

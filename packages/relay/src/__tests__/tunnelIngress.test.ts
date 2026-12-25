@@ -87,7 +87,7 @@ describe('RelayServer tunnel listener', () => {
     let tunnelPort: number
 
     const start = async (options: { trustedProxies?: string[] } = {}) => {
-      server = new RelayServer({ port: 0, tunnelPort: 0, ...options })
+      server = new RelayServer({ port: 0, listenHost: '127.0.0.1', tunnelPort: 0, ...options })
       await server.start()
       relayPort = (server.address() as net.AddressInfo).port
       tunnelPort = (server.tunnelAddress() as net.AddressInfo).port
@@ -272,17 +272,17 @@ describe('RelayServer tunnel listener', () => {
   })
 
   it('releases both ports on stop()', async () => {
-    const server = new RelayServer({ port: 0, tunnelPort: 0 })
+    const server = new RelayServer({ port: 0, listenHost: '127.0.0.1', tunnelPort: 0 })
     await server.start()
     const relayPort = (server.address() as net.AddressInfo).port
     const tunnelPort = (server.tunnelAddress() as net.AddressInfo).port
     await server.stop()
-    expect(await canListen(relayPort, '::')).toBe(true)
+    expect(await canListen(relayPort, '127.0.0.1')).toBe(true)
     expect(await canListen(tunnelPort, '127.0.0.1')).toBe(true)
   })
 
   it('opens no tunnel listener unless asked', async () => {
-    const server = new RelayServer({ port: 0 })
+    const server = new RelayServer({ port: 0, listenHost: '127.0.0.1' })
     await server.start()
     try {
       expect(server.tunnelAddress()).toBeNull()
@@ -300,10 +300,10 @@ describe('RelayServer tunnel listener', () => {
     await new Promise<void>((resolve) => holder.listen({ port: 0, host: '127.0.0.1' }, resolve))
     const taken = (holder.address() as net.AddressInfo).port
     const relayPort = await freePort()
-    const server = new RelayServer({ port: relayPort, tunnelPort: taken })
+    const server = new RelayServer({ port: relayPort, listenHost: '127.0.0.1', tunnelPort: taken })
     try {
       await expect(server.start()).rejects.toThrow(new RegExp(`${taken}.*TAPFLOW_TUNNEL_PORT`))
-      expect(await canListen(relayPort, '::')).toBe(true)
+      expect(await canListen(relayPort, '127.0.0.1')).toBe(true)
     } finally {
       await new Promise<void>((resolve) => holder.close(() => resolve()))
     }

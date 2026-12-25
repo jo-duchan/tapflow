@@ -154,10 +154,11 @@ describe.each(Object.entries(DOCS))('docs/%s cli.md matches the registered CLI',
     // 18 and 27 since `token set` / `token status` (2026-10-14): one command, so its shared `--relay` counts once;
     // 29 since `flow run --include-tags` / `--exclude-tags` (2026-10-23); 30 since `flow run --admission-timeout`, 32 since
     // `--service-tier` / `--keep` (2026-10-23); 33 since `flow run --no-reset` (2026-10-24); 35 since `--parallel` / `--platform` (2026-10-25);
-    // 36 since `flow run --secret` (2026-11-08); 19 and 40 since `flow import` and its `--from` / `--out` / `--env` / `--overwrite`.
+    // 36 since `flow run --secret` (2026-11-08); 19 and 40 since `flow import` and its `--from` / `--out` / `--env` / `--overwrite`;
+    // 44 since `flow import --agent` / `--agent-timeout` / `--limit` / `--yes` (2026-12-18).
     const code = codeSurface(cli)
     expect(code.invocations.size).toBe(19)
-    expect([...code.flags.values()].reduce((n, s) => n + s.size, 0)).toBe(40)
+    expect([...code.flags.values()].reduce((n, s) => n + s.size, 0)).toBe(44)
     expect(docSurface(markdown).invocations.size).toBe(19)
 
     expect(parity(cli, markdown)).toEqual({ undocumented: [], nonexistent: [] })

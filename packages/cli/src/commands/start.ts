@@ -1,6 +1,7 @@
 import { RelayServer, initDb, config, loadLaunchDefaults, install, configFound, assertInstallDir, createCertProvider, startTlsBackgroundTasks, buildCorsOrigins, proxyWithoutPublicUrlWarning, resolveRelayDisplayHost, resolveTunnelPort, isInitialized } from '@tapflowio/relay'
 import type { TunnelRuntime } from '@tapflowio/relay'
 import { AgentRegistry } from '@tapflowio/agent-core'
+import { describeConnectError } from '@tapflowio/flow-runner'
 import path from 'path'
 import { requestAudioPermission, isAudioSupported } from '@tapflowio/ios-agent'
 import '@tapflowio/android-agent'
@@ -177,9 +178,9 @@ export async function cmdStart(opts: StartOptions): Promise<void> {
       // The signal handler owns the exit code and is waiting for the tunnel; a failed connect must not exit under it.
       if (shuttingDown) return
       if (agents.length > 0) {
-        console.log(`  ⚠  ${platform}: ${(e as Error).message}`)
+        console.log(`  ⚠  ${platform}: ${describeConnectError(e)}`)
       } else {
-        banner('error', `${platform.toUpperCase()} CONNECTION FAILED`, [(e as Error).message])
+        banner('error', `${platform.toUpperCase()} CONNECTION FAILED`, [describeConnectError(e)])
         process.exit(1)
       }
     }

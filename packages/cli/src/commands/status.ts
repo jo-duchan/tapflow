@@ -2,6 +2,7 @@ import { WebSocket } from 'ws'
 import type { SessionInfo } from '@tapflowio/protocol'
 import { config, assertInstallDir } from '@tapflowio/relay'
 import { isLocalhostWss } from '@tapflowio/agent-core/utils'
+import { describeConnectError } from '@tapflowio/flow-runner'
 import { DIM, BOLD, GREEN, YELLOW, RED, R } from '../lib/print.js'
 
 export async function cmdStatus(opts: { relay?: string }): Promise<void> {
@@ -71,8 +72,8 @@ export async function cmdStatus(opts: { relay?: string }): Promise<void> {
       clearTimeout(timeout)
       reject(err)
     })
-  }).catch((err: Error) => {
-    console.error(`\n  ${RED}✗${R}  ${err.message}\n`)
+  }).catch((err: unknown) => {
+    console.error(`\n  ${RED}✗${R}  ${describeConnectError(err)}\n`)
     process.exit(1)
   })
 }

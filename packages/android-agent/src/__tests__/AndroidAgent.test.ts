@@ -289,7 +289,7 @@ describe('AndroidAgent', () => {
   })
 
   beforeEach(async () => {
-    relay = new RelayServer({ port: 0 })
+    relay = new RelayServer({ port: 0, listenHost: '127.0.0.1' })
     await relay.start()
     port = (relay.address() as { port: number }).port
   })
@@ -302,13 +302,13 @@ describe('AndroidAgent', () => {
     it('sends agent:register with platform:android', async () => {
       const adb = mockAdb()
       const agent = new AndroidAgent({}, adb)
-      const relayWs = new WebSocket(`ws://localhost:${port}`)
+      const relayWs = new WebSocket(`ws://127.0.0.1:${port}`)
       await waitForOpen(relayWs)
 
       const registerPromise = waitForType(relayWs, 'agent:register')
         .catch(() => null) // relay processes it internally — listen via agents:list instead
 
-      await agent.connect(`ws://localhost:${port}`)
+      await agent.connect(`ws://127.0.0.1:${port}`)
       relayWs.send(JSON.stringify({ type: 'agents:list' }))
       const listed = await waitForType(relayWs, 'agents:listed')
       const sessions = listed['sessions'] as Array<{ agentName: string; devices: unknown[] }>
@@ -327,9 +327,9 @@ describe('AndroidAgent', () => {
     it('registers each AVD with the form factor its config gives', async () => {
       const avdFormFactor = vi.fn((name: string) => (name === 'Pixel_8_API_34' ? 'tablet' as const : undefined))
       const agent = new AndroidAgent({ avdFormFactor }, mockAdb())
-      const relayWs = new WebSocket(`ws://localhost:${port}`)
+      const relayWs = new WebSocket(`ws://127.0.0.1:${port}`)
       await waitForOpen(relayWs)
-      await agent.connect(`ws://localhost:${port}`)
+      await agent.connect(`ws://127.0.0.1:${port}`)
       relayWs.send(JSON.stringify({ type: 'agents:list' }))
       const listed = await waitForType(relayWs, 'agents:listed')
       const sessions = listed['sessions'] as Array<{ devices: Array<{ formFactor?: string }> }>
@@ -342,7 +342,7 @@ describe('AndroidAgent', () => {
     it('registers one session per device', async () => {
       const adb = mockAdb()
       const agent = new AndroidAgent({}, adb)
-      await agent.connect(`ws://localhost:${port}`)
+      await agent.connect(`ws://127.0.0.1:${port}`)
       expect(agent.sessionId).toBeTruthy()
       agent.disconnect()
     })
@@ -351,7 +351,7 @@ describe('AndroidAgent', () => {
       const adb = mockAdb()
       const sleepBlocker = { acquire: vi.fn(), release: vi.fn() }
       const agent = new AndroidAgent({ sleepBlocker }, adb)
-      await agent.connect(`ws://localhost:${port}`)
+      await agent.connect(`ws://127.0.0.1:${port}`)
       expect(sleepBlocker.acquire).toHaveBeenCalled()
       expect(sleepBlocker.release).not.toHaveBeenCalled()
       agent.disconnect()
@@ -379,7 +379,7 @@ describe('AndroidAgent', () => {
     it('takes one sample at a time', async () => {
       const agent = new AndroidAgent({}, mockAdb())
       const { internals, releases, reports } = holdSamples(agent)
-      await agent.connect(`ws://localhost:${port}`) // its own report is the one in flight
+      await agent.connect(`ws://127.0.0.1:${port}`) // its own report is the one in flight
       await vi.waitFor(() => expect(releases).toHaveLength(1))
       await internals.reportResources()
       expect(releases).toHaveLength(1)
@@ -391,7 +391,7 @@ describe('AndroidAgent', () => {
     it('sends nothing for a sample that lands after its socket closed, and sends one that lands while open', async () => {
       const stale = new AndroidAgent({}, mockAdb())
       const held = holdSamples(stale)
-      await stale.connect(`ws://localhost:${port}`)
+      await stale.connect(`ws://127.0.0.1:${port}`)
       await vi.waitFor(() => expect(held.releases).toHaveLength(1))
       stale.disconnect()
       held.releases[0]()
@@ -400,7 +400,7 @@ describe('AndroidAgent', () => {
 
       const live = new AndroidAgent({}, mockAdb())
       const open = holdSamples(live)
-      await live.connect(`ws://localhost:${port}`)
+      await live.connect(`ws://127.0.0.1:${port}`)
       await vi.waitFor(() => expect(open.releases).toHaveLength(1))
       open.releases[0]()
       await vi.waitFor(() => expect(open.reports()).toBe(1))
@@ -412,9 +412,9 @@ describe('AndroidAgent', () => {
     it('sends device:booting then device:ready', async () => {
       const adb = mockAdb(false)
       const agent = new AndroidAgent({}, adb)
-      await agent.connect(`ws://localhost:${port}`)
+      await agent.connect(`ws://127.0.0.1:${port}`)
 
-      const browser = new WebSocket(`ws://localhost:${port}`)
+      const browser = new WebSocket(`ws://127.0.0.1:${port}`)
       await waitForOpen(browser)
 
       browser.send(JSON.stringify({ type: 'session:start', sessionId: agent.sessionId }))
@@ -443,9 +443,9 @@ describe('AndroidAgent', () => {
       { booted: true, cold: false },
     ])('reports cold=$cold on device:ready when the emulator was booted=$booted', async ({ booted, cold }) => {
       const agent = new AndroidAgent({}, mockAdb(booted))
-      await agent.connect(`ws://localhost:${port}`)
+      await agent.connect(`ws://127.0.0.1:${port}`)
 
-      const browser = new WebSocket(`ws://localhost:${port}`)
+      const browser = new WebSocket(`ws://127.0.0.1:${port}`)
       await waitForOpen(browser)
       browser.send(JSON.stringify({ type: 'session:start', sessionId: agent.sessionId }))
       await waitForType(browser, 'session:joined')
@@ -487,8 +487,8 @@ describe('AndroidAgent', () => {
           return ''
         })
         const agent = new AndroidAgent({}, adb)
-        await agent.connect(`ws://localhost:${port}`)
-        const browser = new WebSocket(`ws://localhost:${port}`)
+        await agent.connect(`ws://127.0.0.1:${port}`)
+        const browser = new WebSocket(`ws://127.0.0.1:${port}`)
         await waitForOpen(browser)
         browser.send(JSON.stringify({ type: 'session:start', sessionId: agent.sessionId }))
         await waitForType(browser, 'session:joined')
@@ -507,8 +507,8 @@ describe('AndroidAgent', () => {
         const agent = new AndroidAgent({}, adb)
         // The wiring itself: this suite streams over scrcpy, which stands an emulator up whatever the boot asked.
         const prepare = vi.spyOn(agent as unknown as { prepareBody(s: unknown, serial: string, upright: boolean): Promise<void> }, 'prepareBody')
-        await agent.connect(`ws://localhost:${port}`)
-        const browser = new WebSocket(`ws://localhost:${port}`)
+        await agent.connect(`ws://127.0.0.1:${port}`)
+        const browser = new WebSocket(`ws://127.0.0.1:${port}`)
         await waitForOpen(browser)
         browser.send(JSON.stringify({ type: 'session:start', sessionId: agent.sessionId }))
         await waitForType(browser, 'session:joined')
@@ -549,8 +549,8 @@ describe('AndroidAgent', () => {
           return ''
         })
         const agent = new AndroidAgent({ runResetCmdTimeoutMs: 50 }, adb)
-        await agent.connect(`ws://localhost:${port}`)
-        const browser = new WebSocket(`ws://localhost:${port}`)
+        await agent.connect(`ws://127.0.0.1:${port}`)
+        const browser = new WebSocket(`ws://127.0.0.1:${port}`)
         await waitForOpen(browser)
         browser.send(JSON.stringify({ type: 'session:start', sessionId: agent.sessionId }))
         await waitForType(browser, 'session:joined')
@@ -582,8 +582,8 @@ describe('AndroidAgent', () => {
           return ''
         })
         const agent = new AndroidAgent({ runResetCmdTimeoutMs: 2_000 }, adb)
-        await agent.connect(`ws://localhost:${port}`)
-        const browser = new WebSocket(`ws://localhost:${port}`)
+        await agent.connect(`ws://127.0.0.1:${port}`)
+        const browser = new WebSocket(`ws://127.0.0.1:${port}`)
         await waitForOpen(browser)
         browser.send(JSON.stringify({ type: 'session:start', sessionId: agent.sessionId }))
         await waitForType(browser, 'session:joined')
@@ -618,8 +618,8 @@ describe('AndroidAgent', () => {
         const order: string[] = []
         vi.spyOn(adb, 'openUrl').mockImplementation(async () => { order.push('open-url') })
         const agent = new AndroidAgent({ runResetCmdTimeoutMs: 500 }, adb)
-        await agent.connect(`ws://localhost:${port}`)
-        const browser = new WebSocket(`ws://localhost:${port}`)
+        await agent.connect(`ws://127.0.0.1:${port}`)
+        const browser = new WebSocket(`ws://127.0.0.1:${port}`)
         await waitForOpen(browser)
         browser.send(JSON.stringify({ type: 'session:start', sessionId: agent.sessionId }))
         await waitForType(browser, 'session:joined')
@@ -676,8 +676,8 @@ describe('AndroidAgent', () => {
 
     async function boot(adb: AdbWrapper, lean: boolean) {
       agent = new AndroidAgent({ lean }, adb)
-      await agent.connect(`ws://localhost:${port}`)
-      browser = new WebSocket(`ws://localhost:${port}`)
+      await agent.connect(`ws://127.0.0.1:${port}`)
+      browser = new WebSocket(`ws://127.0.0.1:${port}`)
       await waitForOpen(browser)
       browser.send(JSON.stringify({ type: 'session:start', sessionId: agent.sessionId }))
       await waitForType(browser, 'session:joined')
@@ -766,8 +766,8 @@ describe('AndroidAgent', () => {
 
     async function session(a: AdbWrapper) {
       agent = new AndroidAgent({}, a)
-      await agent.connect(`ws://localhost:${port}`)
-      browser = new WebSocket(`ws://localhost:${port}`)
+      await agent.connect(`ws://127.0.0.1:${port}`)
+      browser = new WebSocket(`ws://127.0.0.1:${port}`)
       await waitForOpen(browser)
       browser.send(JSON.stringify({ type: 'session:start', sessionId: agent.sessionId }))
       await waitForType(browser, 'session:joined')
@@ -1401,7 +1401,7 @@ describe('AndroidAgent', () => {
       }
 
       async function boot(agent: AndroidAgent, resetMode?: 'app-only' | 'full-erase') {
-        const browser = new WebSocket(`ws://localhost:${port}`)
+        const browser = new WebSocket(`ws://127.0.0.1:${port}`)
         await waitForOpen(browser)
         browser.send(JSON.stringify({ type: 'session:start', sessionId: agent.sessionId }))
         await waitForType(browser, 'session:joined')
@@ -1428,7 +1428,7 @@ describe('AndroidAgent', () => {
 
       it('launches with wipeData when the toggle was armed', async () => {
         const agent = new AndroidAgent({}, mockAdb(false))
-        await agent.connect(`ws://localhost:${port}`)
+        await agent.connect(`ws://127.0.0.1:${port}`)
         const browser = await boot(agent, 'full-erase')
         await waitForType(browser, 'device:ready')
 
@@ -1441,7 +1441,7 @@ describe('AndroidAgent', () => {
       // boot, which is the worse of the two failures — it erases devices nobody asked it to.
       it('does not wipe an ordinary boot', async () => {
         const agent = new AndroidAgent({}, mockAdb(false))
-        await agent.connect(`ws://localhost:${port}`)
+        await agent.connect(`ws://127.0.0.1:${port}`)
         const browser = await boot(agent)
         await waitForType(browser, 'device:ready')
 
@@ -1452,7 +1452,7 @@ describe('AndroidAgent', () => {
 
       it('passes app-only through as no wipe', async () => {
         const agent = new AndroidAgent({}, mockAdb(false))
-        await agent.connect(`ws://localhost:${port}`)
+        await agent.connect(`ws://127.0.0.1:${port}`)
         const browser = await boot(agent, 'app-only')
         await waitForType(browser, 'device:ready')
 
@@ -1466,7 +1466,7 @@ describe('AndroidAgent', () => {
         const adb = mockAdb(true)
         const shutdown = vi.spyOn(adb, 'shutdown').mockResolvedValue(undefined)
         const agent = new AndroidAgent({}, adb)
-        await agent.connect(`ws://localhost:${port}`)
+        await agent.connect(`ws://127.0.0.1:${port}`)
         const browser = await boot(agent, 'full-erase')
         const ready = await waitForType(browser, 'device:ready')
 
@@ -1486,7 +1486,7 @@ describe('AndroidAgent', () => {
         const adb = mockAdb(true)
         const shutdown = vi.spyOn(adb, 'shutdown').mockResolvedValue(undefined)
         const agent = new AndroidAgent({}, adb)
-        await agent.connect(`ws://localhost:${port}`)
+        await agent.connect(`ws://127.0.0.1:${port}`)
         const browser = await boot(agent)
         await waitForType(browser, 'device:ready')
 
@@ -1504,7 +1504,7 @@ describe('AndroidAgent', () => {
         const adb = mockAdb(true)
         vi.spyOn(adb, 'shutdown').mockResolvedValue(undefined)
         const agent = new AndroidAgent({}, adb)
-        await agent.connect(`ws://localhost:${port}`)
+        await agent.connect(`ws://127.0.0.1:${port}`)
 
         const l = launcherOf(agent)
         const order: string[] = []
@@ -1529,7 +1529,7 @@ describe('AndroidAgent', () => {
         const adb = mockAdb(false)          // no serial: adb reports nothing booted
         const shutdown = vi.spyOn(adb, 'shutdown').mockResolvedValue(undefined)
         const agent = new AndroidAgent({}, adb)
-        await agent.connect(`ws://localhost:${port}`)
+        await agent.connect(`ws://127.0.0.1:${port}`)
         const browser = await boot(agent, 'full-erase')
         await waitForType(browser, 'device:ready')
 
@@ -1544,7 +1544,7 @@ describe('AndroidAgent', () => {
         const adb = mockAdb(false)
         const shutdown = vi.spyOn(adb, 'shutdown').mockResolvedValue(undefined)
         const agent = new AndroidAgent({}, adb)
-        await agent.connect(`ws://localhost:${port}`)
+        await agent.connect(`ws://127.0.0.1:${port}`)
         const browser = await boot(agent, 'full-erase')
         await waitForType(browser, 'device:ready')
 
@@ -1561,7 +1561,7 @@ describe('AndroidAgent', () => {
       it('fails the boot when it cannot tell whether an emulator is running', async () => {
         vi.mocked(probeEmulator).mockReturnValue({ state: 'unknown' })
         const agent = new AndroidAgent({}, mockAdb(false))
-        await agent.connect(`ws://localhost:${port}`)
+        await agent.connect(`ws://127.0.0.1:${port}`)
         const browser = await boot(agent, 'full-erase')
         const err = await waitForType(browser, 'device:boot-error')
 
@@ -1576,7 +1576,7 @@ describe('AndroidAgent', () => {
       it('does not consult the probe on an ordinary boot', async () => {
         vi.mocked(probeEmulator).mockReturnValue({ state: 'unknown' })
         const agent = new AndroidAgent({}, mockAdb(false))
-        await agent.connect(`ws://localhost:${port}`)
+        await agent.connect(`ws://127.0.0.1:${port}`)
         const browser = await boot(agent)
         await waitForType(browser, 'device:ready')
 
@@ -1594,7 +1594,7 @@ describe('AndroidAgent', () => {
         const adb = mockAdb(true)
         vi.spyOn(adb, 'shutdown').mockResolvedValue(undefined)
         const agent = new AndroidAgent({}, adb)
-        await agent.connect(`ws://localhost:${port}`)
+        await agent.connect(`ws://127.0.0.1:${port}`)
         launcherOf(agent).waitForExit.mockRejectedValue(new Error('still running after 30s'))
 
         const browser = await boot(agent, 'full-erase')
@@ -1628,8 +1628,8 @@ describe('AndroidAgent', () => {
 
     async function joinedAgent(adb: AdbWrapper) {
       const agent = new AndroidAgent({}, adb)
-      await agent.connect(`ws://localhost:${port}`)
-      const browser = new WebSocket(`ws://localhost:${port}`)
+      await agent.connect(`ws://127.0.0.1:${port}`)
+      const browser = new WebSocket(`ws://127.0.0.1:${port}`)
       await waitForOpen(browser)
       browser.send(JSON.stringify({ type: 'session:start', sessionId: agent.sessionId }))
       await waitForType(browser, 'session:joined')
@@ -1793,8 +1793,8 @@ describe('AndroidAgent', () => {
       // whole default 5s test budget — one attempt landing in it stops every later one, since
       // `_scheduleReconnect` runs only from `connect()`'s `.catch`. It passed locally and timed out on CI.
       const agent = new AndroidAgent({ reconnectDelays: [20], handshakeTimeoutMs: 1_000 }, adb)
-      await agent.connect(`ws://localhost:${port}`)
-      const browser = new WebSocket(`ws://localhost:${port}`)
+      await agent.connect(`ws://127.0.0.1:${port}`)
+      const browser = new WebSocket(`ws://127.0.0.1:${port}`)
       await waitForOpen(browser)
       const sessionId = agent.sessionId
       browser.send(JSON.stringify({ type: 'session:start', sessionId }))
@@ -1814,9 +1814,9 @@ describe('AndroidAgent', () => {
       // neighbour ever sees the replacement. Same shape as the iOS twin of this test.
       browser.close()
       await relay.stop()
-      relay = new RelayServer({ port })
+      relay = new RelayServer({ port, listenHost: '127.0.0.1' })
       await relay.start()
-      const rejoined = new WebSocket(`ws://localhost:${port}`)
+      const rejoined = new WebSocket(`ws://127.0.0.1:${port}`)
       await waitForOpen(rejoined)
       let joined = null
       for (let i = 0; i < 60 && joined === null; i++) {
@@ -2069,8 +2069,8 @@ describe('AndroidAgent', () => {
     describe('lifecycle replies echo the boot/shutdown correlator', () => {
       async function joined(adb: AdbWrapper) {
         const agent = new AndroidAgent({}, adb)
-        await agent.connect(`ws://localhost:${port}`)
-        const browser = new WebSocket(`ws://localhost:${port}`)
+        await agent.connect(`ws://127.0.0.1:${port}`)
+        const browser = new WebSocket(`ws://127.0.0.1:${port}`)
         await waitForOpen(browser)
         browser.send(JSON.stringify({ type: 'session:start', sessionId: agent.sessionId }))
         await waitForType(browser, 'session:joined')
@@ -2145,9 +2145,9 @@ describe('AndroidAgent', () => {
     it('sends session:chrome with buttons (no framePng)', async () => {
       const adb = mockAdb(false)
       const agent = new AndroidAgent({}, adb)
-      await agent.connect(`ws://localhost:${port}`)
+      await agent.connect(`ws://127.0.0.1:${port}`)
 
-      const browser = new WebSocket(`ws://localhost:${port}`)
+      const browser = new WebSocket(`ws://127.0.0.1:${port}`)
       await waitForOpen(browser)
 
       browser.send(JSON.stringify({ type: 'session:start', sessionId: agent.sessionId }))
@@ -2175,9 +2175,9 @@ describe('AndroidAgent', () => {
     it('second boot request cancels first via bootSeq', async () => {
       const adb = mockAdb(false)
       const agent = new AndroidAgent({}, adb)
-      await agent.connect(`ws://localhost:${port}`)
+      await agent.connect(`ws://127.0.0.1:${port}`)
 
-      const browser = new WebSocket(`ws://localhost:${port}`)
+      const browser = new WebSocket(`ws://127.0.0.1:${port}`)
       await waitForOpen(browser)
       browser.send(JSON.stringify({ type: 'session:start', sessionId: agent.sessionId }))
       await waitForType(browser, 'session:joined')
@@ -2199,9 +2199,9 @@ describe('AndroidAgent', () => {
     it('sends app:install-error for .app.zip (iOS build)', async () => {
       const adb = mockAdb(true)
       const agent = new AndroidAgent({}, adb)
-      await agent.connect(`ws://localhost:${port}`)
+      await agent.connect(`ws://127.0.0.1:${port}`)
 
-      const browser = new WebSocket(`ws://localhost:${port}`)
+      const browser = new WebSocket(`ws://127.0.0.1:${port}`)
       await waitForOpen(browser)
       browser.send(JSON.stringify({ type: 'session:start', sessionId: agent.sessionId }))
       await waitForType(browser, 'session:joined')
@@ -2215,7 +2215,7 @@ describe('AndroidAgent', () => {
       await waitForType(browser, 'device:ready')
 
       // relay resolves build from DB — simulate agent receiving the install message directly
-      const agentWs = new WebSocket(`ws://localhost:${port}`)
+      const agentWs = new WebSocket(`ws://127.0.0.1:${port}`)
       await waitForOpen(agentWs)
       // We can't easily test relay→agent path without a DB entry; test the response routing
       // by checking that .app.zip guard works at agent level via the relay message handler
@@ -2242,9 +2242,9 @@ describe('AndroidAgent', () => {
     it('refuses an iOS build by the name the relay reports, not the path it would download to', async () => {
       const adb = mockAdb(true)
       const agent = new AndroidAgent({}, adb)
-      await agent.connect(`ws://localhost:${port}`)
+      await agent.connect(`ws://127.0.0.1:${port}`)
 
-      const browser = new WebSocket(`ws://localhost:${port}`)
+      const browser = new WebSocket(`ws://127.0.0.1:${port}`)
       await waitForOpen(browser)
       browser.send(JSON.stringify({ type: 'session:start', sessionId: agent.sessionId }))
       await waitForType(browser, 'session:joined')
@@ -2272,9 +2272,9 @@ describe('AndroidAgent', () => {
     it('installs from the path when it has no relay url to fetch from', async () => {
       const adb = mockAdb(true)
       const agent = new AndroidAgent({}, adb)
-      await agent.connect(`ws://localhost:${port}`)
+      await agent.connect(`ws://127.0.0.1:${port}`)
 
-      const browser = new WebSocket(`ws://localhost:${port}`)
+      const browser = new WebSocket(`ws://127.0.0.1:${port}`)
       await waitForOpen(browser)
       browser.send(JSON.stringify({ type: 'session:start', sessionId: agent.sessionId }))
       await waitForType(browser, 'session:joined')
@@ -2313,8 +2313,8 @@ describe('AndroidAgent', () => {
       vi.spyOn(adb, 'hasSystemUpdates').mockResolvedValue(true)
       const rollback = vi.spyOn(adb, 'uninstallSystemUpdates').mockResolvedValue(undefined)
       const agent = new AndroidAgent({}, adb)
-      await agent.connect(`ws://localhost:${port}`)
-      const browser = new WebSocket(`ws://localhost:${port}`)
+      await agent.connect(`ws://127.0.0.1:${port}`)
+      const browser = new WebSocket(`ws://127.0.0.1:${port}`)
       await waitForOpen(browser)
       browser.send(JSON.stringify({ type: 'session:start', sessionId: agent.sessionId }))
       await waitForType(browser, 'session:joined')
@@ -2349,8 +2349,8 @@ describe('AndroidAgent', () => {
       vi.spyOn(adb, 'hasSystemUpdates').mockResolvedValue(true)
       const rollback = vi.spyOn(adb, 'uninstallSystemUpdates').mockResolvedValue(undefined)
       const agent = new AndroidAgent({}, adb)
-      await agent.connect(`ws://localhost:${port}`)
-      const browser = new WebSocket(`ws://localhost:${port}`)
+      await agent.connect(`ws://127.0.0.1:${port}`)
+      const browser = new WebSocket(`ws://127.0.0.1:${port}`)
       await waitForOpen(browser)
       browser.send(JSON.stringify({ type: 'session:start', sessionId: agent.sessionId }))
       await waitForType(browser, 'session:joined')
@@ -2385,10 +2385,10 @@ describe('AndroidAgent', () => {
     it('rejects second browser joining the same session', async () => {
       const adb = mockAdb()
       const agent = new AndroidAgent({}, adb)
-      await agent.connect(`ws://localhost:${port}`)
+      await agent.connect(`ws://127.0.0.1:${port}`)
 
-      const b1 = new WebSocket(`ws://localhost:${port}`)
-      const b2 = new WebSocket(`ws://localhost:${port}`)
+      const b1 = new WebSocket(`ws://127.0.0.1:${port}`)
+      const b2 = new WebSocket(`ws://127.0.0.1:${port}`)
       await Promise.all([waitForOpen(b1), waitForOpen(b2)])
 
       b1.send(JSON.stringify({ type: 'session:start', sessionId: agent.sessionId }))
@@ -2429,9 +2429,9 @@ describe('AndroidAgent', () => {
       scrcpyStreamController = null
 
       agent = new AndroidAgent({}, mockAdb(true))
-      await agent.connect(`ws://localhost:${port}`)
+      await agent.connect(`ws://127.0.0.1:${port}`)
 
-      browser = new WebSocket(`ws://localhost:${port}`)
+      browser = new WebSocket(`ws://127.0.0.1:${port}`)
       await waitForOpen(browser)
       browser.send(JSON.stringify({ type: 'session:start', sessionId: agent.sessionId }))
       await waitForType(browser, 'session:joined')
@@ -2676,7 +2676,7 @@ describe('AndroidAgent', () => {
   describe('reconnect', () => {
     it('disconnect() sets _stopping and cancels pending reconnect timer', async () => {
       const agent = new AndroidAgent({}, mockAdb())
-      await agent.connect(`ws://localhost:${port}`)
+      await agent.connect(`ws://127.0.0.1:${port}`)
 
       internals(agent)._reconnectTimer = setTimeout(() => {}, 10000)
 
@@ -2688,7 +2688,7 @@ describe('AndroidAgent', () => {
 
     it('_scheduleReconnect() is no-op when _stopping is true', async () => {
       const agent = new AndroidAgent({}, mockAdb())
-      await agent.connect(`ws://localhost:${port}`)
+      await agent.connect(`ws://127.0.0.1:${port}`)
 
       internals(agent)._stopping = true
       internals(agent)._scheduleReconnect()
@@ -2704,7 +2704,7 @@ describe('AndroidAgent', () => {
     it('logs the close code and ping age when the relay connection drops', async () => {
       const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
       const agent = new AndroidAgent({ reconnectDelays: [60_000] }, mockAdb())
-      await agent.connect(`ws://localhost:${port}`)
+      await agent.connect(`ws://127.0.0.1:${port}`)
       internals(agent).ws!.terminate()
       await vi.waitFor(() => {
         const lines = warn.mock.calls.map((c) => String(c[0]))
@@ -2718,7 +2718,7 @@ describe('AndroidAgent', () => {
     it('reports the relay ping and socket error of the socket that closed, not an earlier one', async () => {
       const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
       const agent = new AndroidAgent({ reconnectDelays: [0] }, mockAdb())
-      await agent.connect(`ws://localhost:${port}`)
+      await agent.connect(`ws://127.0.0.1:${port}`)
       const first = internals(agent).ws!
       first.emit('ping', Buffer.alloc(0))
       first.emit('error', Object.assign(new Error('reset'), { code: 'ECONNRESET' }))
@@ -2738,7 +2738,7 @@ describe('AndroidAgent', () => {
 
     it('reconnects automatically when connection drops and relay is available', async () => {
       const agent = new AndroidAgent({ reconnectDelays: [0] }, mockAdb())
-      await agent.connect(`ws://localhost:${port}`)
+      await agent.connect(`ws://127.0.0.1:${port}`)
 
       const oldWs = internals(agent).ws!
       oldWs.terminate()
@@ -2777,9 +2777,9 @@ describe('AndroidAgent', () => {
 
       adb = mockAdb(true)
       agent = new AndroidAgent({}, adb)
-      await agent.connect(`ws://localhost:${port}`)
+      await agent.connect(`ws://127.0.0.1:${port}`)
 
-      browser = new WebSocket(`ws://localhost:${port}`)
+      browser = new WebSocket(`ws://127.0.0.1:${port}`)
       await waitForOpen(browser)
       browser.send(JSON.stringify({ type: 'session:start', sessionId: agent.sessionId }))
       await waitForType(browser, 'session:joined')
@@ -3708,35 +3708,36 @@ describe('AndroidAgent', () => {
 
       // Android below 13 has no `keycombination`. Falling back to the bare key would move the caret
       // when the tester asked to select, which is the bug itself, so nothing is pressed.
-      it('answers unsupported, and presses nothing, where the device cannot hold a modifier', async () => {
+      it('answers device-lacks, and presses nothing, where the device cannot hold a modifier', async () => {
         vi.spyOn(adb, 'sendKeyCombination').mockResolvedValue(false)
         const keyEvSpy = vi.spyOn(adb, 'sendKeyEvent')
         const errored = waitForType(browser, 'input:error')
         inject({ type: 'input:key', requestId: 'rq-in6d', payload: { code: 'ArrowLeft', modifiers: 0x02 } })
         const e = await errored
         expect(e.requestId).toBe('rq-in6d')
-        expect(e.reason).toBe('unsupported')
+        expect(e.reason).toBe('device-lacks')
         expect(keyEvSpy).not.toHaveBeenCalled()
       })
 
-      it.each(['Home', 'End', 'PageUp', 'PageDown'])('treats %s as a caret key: unsupported, not pressed bare', async (code) => {
+      it.each(['Home', 'End', 'PageUp', 'PageDown'])('treats %s as a caret key: device-lacks, not pressed bare', async (code) => {
         vi.spyOn(adb, 'sendKeyCombination').mockResolvedValue(false)
         const keyEvSpy = vi.spyOn(adb, 'sendKeyEvent')
         const errored = waitForType(browser, 'input:error')
         inject({ type: 'input:key', requestId: `rq-caret-${code}`, payload: { code, modifiers: 0x02 } })
-        expect((await errored).reason).toBe('unsupported')
+        expect((await errored).reason).toBe('device-lacks')
         expect(keyEvSpy).not.toHaveBeenCalled()
       })
 
-      // A modifier changes only what a caret key means. Shift+Space is still a space, so where the
-      // device cannot hold Shift it is pressed bare, as it always was — not dropped with an error.
-      it('presses a non-caret key bare where the device cannot hold a modifier (Shift+Space)', async () => {
-        vi.spyOn(adb, 'sendKeyCombination').mockResolvedValue(false)
+      // Shift+Space is a space. Held together, Gboard switches language on Android 13+ (the Caps Lock path relies on it),
+      // so it is pressed bare on every version and the combination is never tried.
+      it('presses Shift+Space as a bare space, never as the language-switching combination', async () => {
+        const combo = vi.spyOn(adb, 'sendKeyCombination').mockResolvedValue(true)
         const keyEvSpy = vi.spyOn(adb, 'sendKeyEvent')
         const acked = waitForType(browser, 'input:done')
         inject({ type: 'input:key', requestId: 'rq-in6h', payload: { code: 'Space', modifiers: 0x02 } })
         expect((await acked).requestId).toBe('rq-in6h')
         expect(keyEvSpy).toHaveBeenCalledWith('emulator-5554', '62')
+        expect(combo).not.toHaveBeenCalled()
       })
 
       // Cmd+Enter was always the bare Enter that submits a field; Ctrl+Enter may not be.
@@ -3756,28 +3757,85 @@ describe('AndroidAgent', () => {
       })
 
       it('types a lowercase character for a letter key with no shift', () => {
-        const inputSpy = vi.spyOn(adb, 'sendInput')
+        const inputSpy = vi.spyOn(adb, 'inputText')
         inject({ type: 'input:key', requestId: 'rq-in7', payload: { code: 'KeyA', modifiers: 0 } })
-        expect(inputSpy).toHaveBeenCalledWith('emulator-5554', 'text', 'a')
+        expect(inputSpy).toHaveBeenCalledWith('emulator-5554', 'a')
       })
 
       it('types an uppercase character when shift modifier is set', () => {
-        const inputSpy = vi.spyOn(adb, 'sendInput')
+        const inputSpy = vi.spyOn(adb, 'inputText')
         inject({ type: 'input:key', requestId: 'rq-in8', payload: { code: 'KeyA', modifiers: 0x02 } })
-        expect(inputSpy).toHaveBeenCalledWith('emulator-5554', 'text', 'A')
+        expect(inputSpy).toHaveBeenCalledWith('emulator-5554', 'A')
       })
 
       it('maps a shifted digit to its symbol (Digit1 + shift → !)', () => {
-        const inputSpy = vi.spyOn(adb, 'sendInput')
+        const inputSpy = vi.spyOn(adb, 'inputText')
         inject({ type: 'input:key', requestId: 'rq-in9', payload: { code: 'Digit1', modifiers: 0x02 } })
-        expect(inputSpy).toHaveBeenCalledWith('emulator-5554', 'text', '!')
+        expect(inputSpy).toHaveBeenCalledWith('emulator-5554', '!')
+      })
+
+      // #1470: every punctuation key and shifted digit goes through `adb.inputText` so shell
+      // metacharacters are escaped before `adb shell` hands the joined line to mksh.
+      it('escapes every punctuation key and shifted digit through adb.inputText', async () => {
+        const runner = (adb as unknown as { runner: AdbRunner }).runner
+        const sendInputSpy = vi.spyOn(adb, 'sendInput')
+        const inputTextSpy = vi.spyOn(adb, 'inputText')
+        const cases: ReadonlyArray<readonly [code: string, modifiers: number, char: string, encoded: string]> = [
+          // PUNCTUATION (plain and shifted)
+          ['Minus', 0, '-', '-'],
+          ['Minus', 0x02, '_', '_'],
+          ['Equal', 0, '=', '='],
+          ['Equal', 0x02, '+', '+'],
+          ['BracketLeft', 0, '[', '\\['],
+          ['BracketLeft', 0x02, '{', '\\{'],
+          ['BracketRight', 0, ']', '\\]'],
+          ['BracketRight', 0x02, '}', '\\}'],
+          ['Backslash', 0, '\\', '\\\\'],
+          ['Backslash', 0x02, '|', '\\|'],
+          ['Semicolon', 0, ';', '\\;'],
+          ['Semicolon', 0x02, ':', ':'],
+          ['Quote', 0, "'", "\\'"],
+          ['Quote', 0x02, '"', '\\"'],
+          ['Comma', 0, ',', ','],
+          ['Comma', 0x02, '<', '\\<'],
+          ['Period', 0, '.', '.'],
+          ['Period', 0x02, '>', '\\>'],
+          ['Slash', 0, '/', '/'],
+          ['Slash', 0x02, '?', '\\?'],
+          ['Backquote', 0, '`', '\\`'],
+          ['Backquote', 0x02, '~', '\\~'],
+          // Shifted digits
+          ['Digit1', 0x02, '!', '!'],
+          ['Digit2', 0x02, '@', '@'],
+          ['Digit3', 0x02, '#', '\\#'],
+          ['Digit4', 0x02, '$', '\\$'],
+          ['Digit5', 0x02, '%', '\\%'],
+          ['Digit6', 0x02, '^', '^'],
+          ['Digit7', 0x02, '&', '\\&'],
+          ['Digit8', 0x02, '*', '\\*'],
+          ['Digit9', 0x02, '(', '\\('],
+          ['Digit0', 0x02, ')', '\\)'],
+        ]
+        for (const [i, [code, modifiers, char, encoded]] of cases.entries()) {
+          vi.mocked(runner.exec).mockClear()
+          inputTextSpy.mockClear()
+          const done = waitForType(browser, 'input:done')
+          inject({ type: 'input:key', requestId: `rq-punct-${i}`, payload: { code, modifiers } })
+          expect((await done).requestId).toBe(`rq-punct-${i}`)
+          expect(inputTextSpy, `${code} (mods=${modifiers})`).toHaveBeenCalledWith('emulator-5554', char)
+          expect(runner.exec, `${code} (mods=${modifiers})`).toHaveBeenCalledTimes(1)
+          expect(runner.exec, `${code} (mods=${modifiers})`).toHaveBeenCalledWith(
+            '-s', 'emulator-5554', 'shell', 'input', 'text', encoded,
+          )
+        }
+        expect(sendInputSpy).not.toHaveBeenCalled()
       })
 
       // followups M1: a Cmd/Ctrl chord used to be typed as the raw letter (Cmd+C → 'c'), so
       // copy/paste both silently failed. They must map to the dedicated keycodes instead.
       it('maps Cmd+C (meta) to KEYCODE_COPY, not a typed "c"', () => {
         const keyEvSpy = vi.spyOn(adb, 'sendKeyEvent')
-        const inputSpy = vi.spyOn(adb, 'sendInput')
+        const inputSpy = vi.spyOn(adb, 'inputText')
         inject({ type: 'input:key', requestId: 'rq-in10', payload: { code: 'KeyC', modifiers: 0x08 } })
         expect(keyEvSpy).toHaveBeenCalledWith('emulator-5554', 'KEYCODE_COPY')
         expect(inputSpy).not.toHaveBeenCalled()
@@ -3785,7 +3843,7 @@ describe('AndroidAgent', () => {
 
       it('maps Cmd+V to KEYCODE_PASTE and Ctrl+X to KEYCODE_CUT', () => {
         const keyEvSpy = vi.spyOn(adb, 'sendKeyEvent')
-        const inputSpy = vi.spyOn(adb, 'sendInput')
+        const inputSpy = vi.spyOn(adb, 'inputText')
         inject({ type: 'input:key', requestId: 'rq-in11', payload: { code: 'KeyV', modifiers: 0x08 } })
         inject({ type: 'input:key', requestId: 'rq-in12', payload: { code: 'KeyX', modifiers: 0x01 } })
         expect(keyEvSpy).toHaveBeenCalledWith('emulator-5554', 'KEYCODE_PASTE')
@@ -3795,24 +3853,26 @@ describe('AndroidAgent', () => {
 
       it('does not type the raw letter for a non-clipboard chord (Cmd+A)', () => {
         const keyEvSpy = vi.spyOn(adb, 'sendKeyEvent')
-        const inputSpy = vi.spyOn(adb, 'sendInput')
+        const inputSpy = vi.spyOn(adb, 'inputText')
         inject({ type: 'input:key', requestId: 'rq-in13', payload: { code: 'KeyA', modifiers: 0x08 } })
         expect(inputSpy).not.toHaveBeenCalled()
         expect(keyEvSpy).not.toHaveBeenCalled()
       })
 
       it('still types a plain letter with no chord modifier (regression)', () => {
-        const inputSpy = vi.spyOn(adb, 'sendInput')
+        const inputSpy = vi.spyOn(adb, 'inputText')
         inject({ type: 'input:key', requestId: 'rq-in14', payload: { code: 'KeyC', modifiers: 0 } })
-        expect(inputSpy).toHaveBeenCalledWith('emulator-5554', 'text', 'c')
+        expect(inputSpy).toHaveBeenCalledWith('emulator-5554', 'c')
       })
 
       it('keyboard:toggle is a client-side no-op (no adb side effect, no throw)', () => {
         const keyEvSpy = vi.spyOn(adb, 'sendKeyEvent')
-        const inputSpy = vi.spyOn(adb, 'sendInput')
+        const inputSpy = vi.spyOn(adb, 'inputText')
+        const sendInputSpy = vi.spyOn(adb, 'sendInput')
         expect(() => inject({ type: 'input:keyboard:toggle' })).not.toThrow()
         expect(keyEvSpy).not.toHaveBeenCalled()
         expect(inputSpy).not.toHaveBeenCalled()
+        expect(sendInputSpy).not.toHaveBeenCalled()
       })
     })
 
@@ -4142,12 +4202,14 @@ describe('AndroidAgent', () => {
     // `handleKeyInput` resolves without sending anything in two branches. Judging by "did it throw"
     // reproduced the very lie this change removes.
     describe('input — key outcomes', () => {
-      it('answers unsupported for a chord it deliberately does not send', async () => {
-        const sendKeyEvent = vi.spyOn(adb, 'sendKeyEvent')
-        const errored = waitForType(browser, 'input:error')
+      // #1126: any chord is held as asked on Android 13+; it used to be refused, as a request tapflow does not make.
+      it('holds a chord it used to refuse (Cmd+S → Ctrl+S)', async () => {
+        const combo = vi.spyOn(adb, 'sendKeyCombination').mockResolvedValue(true)
+        const inputText = vi.spyOn(adb, 'inputText')
         inject({ type: 'input:key', requestId: 'rq-in23', payload: { code: 'KeyS', modifiers: 0x08 } }) // Cmd+S
-        expect((await errored)['message']).toContain('not supported')
-        expect(sendKeyEvent).not.toHaveBeenCalled()
+        expect((await waitForType(browser, 'input:done')).requestId).toBe('rq-in23')
+        expect(combo).toHaveBeenCalledWith('emulator-5554', ['113', '47'])
+        expect(inputText).not.toHaveBeenCalled()
       })
 
       it('answers unsupported for a code that is only a prototype member', async () => {
@@ -4172,12 +4234,12 @@ describe('AndroidAgent', () => {
         expect(combo).toHaveBeenCalledWith('emulator-5554', ['113', '29'])
       })
 
-      it('answers unsupported for select-all below Android 13, and types no "a"', async () => {
+      it('answers device-lacks for select-all below Android 13, and types no "a"', async () => {
         vi.spyOn(adb, 'sendKeyCombination').mockResolvedValue(false)
-        const sendInput = vi.spyOn(adb, 'sendInput')
+        const inputText = vi.spyOn(adb, 'inputText')
         inject({ type: 'input:key', requestId: 'rq-sa2', payload: { code: 'KeyA', modifiers: 0x08 } })
-        expect((await waitForType(browser, 'input:error'))['message']).toContain('not supported')
-        expect(sendInput).not.toHaveBeenCalled()
+        expect((await waitForType(browser, 'input:error'))['reason']).toBe('device-lacks')
+        expect(inputText).not.toHaveBeenCalled()
       })
 
       // #1135: Caps Lock switches Gboard's language, as it does on a Mac and on iOS.
@@ -4188,10 +4250,10 @@ describe('AndroidAgent', () => {
         expect(combo).toHaveBeenCalledWith('emulator-5554', ['59', '62'])
       })
 
-      it('answers unsupported for Caps Lock below Android 13', async () => {
+      it('answers device-lacks for Caps Lock below Android 13', async () => {
         vi.spyOn(adb, 'sendKeyCombination').mockResolvedValue(false)
         inject({ type: 'input:key', requestId: 'rq-cl2', payload: { code: 'CapsLock', modifiers: 0 } })
-        expect((await waitForType(browser, 'input:error'))['message']).toContain('not supported')
+        expect((await waitForType(browser, 'input:error'))['reason']).toBe('device-lacks')
       })
 
       it('answers failed when the Caps Lock combination errors', async () => {
@@ -4219,10 +4281,91 @@ describe('AndroidAgent', () => {
       })
 
       it('answers failed when the key dispatch rejects', async () => {
-        vi.spyOn(adb, 'sendInput').mockRejectedValue(new Error('offline'))
+        vi.spyOn(adb, 'inputText').mockRejectedValue(new Error('offline'))
         const errored = waitForType(browser, 'input:error')
         inject({ type: 'input:key', requestId: 'rq-in26', payload: { code: 'KeyA', modifiers: 0 } })
         expect((await errored)['message']).toBe('the device rejected the input')
+      })
+
+      // #1126: both platforms judge a key by protocol's `KEY_NAMES`. A name off it is the request's to fix; it used to type
+      // its own letters ("KeyQx" → "qx"), answered delivered.
+      it.each(['KeyQx', 'Digit12', 'F13'])('answers unsupported for %s, a name tapflow does not know, and sends nothing', async (code) => {
+        const inputText = vi.spyOn(adb, 'inputText')
+        const sendKeyEvent = vi.spyOn(adb, 'sendKeyEvent')
+        inject({ type: 'input:key', requestId: 'rq-unk', payload: { code, modifiers: 0 } })
+        expect((await waitForType(browser, 'input:error'))['reason']).toBe('unsupported')
+        expect(inputText).not.toHaveBeenCalled()
+        expect(sendKeyEvent).not.toHaveBeenCalled()
+      })
+
+      it.each([
+        ['Ctrl+Z', 'KeyZ', 0x01, ['113', '54']],
+        ['Alt+X', 'KeyX', 0x04, ['57', '52']],
+        ['Ctrl+Shift+Z', 'KeyZ', 0x01 | 0x02, ['113', '59', '54']],
+        ['Ctrl+1', 'Digit1', 0x01, ['113', '8']],
+        ['Ctrl+/', 'Slash', 0x01, ['113', '76']],
+        ['right Ctrl+S', 'KeyS', 0x10, ['113', '47']],
+        ['Ctrl+Numpad1 (as Ctrl+1: Num Lock is off)', 'Numpad1', 0x01, ['113', '8']],
+        ['Cmd+NumpadDecimal (as Ctrl+period, not Ctrl+Delete)', 'NumpadDecimal', 0x08, ['113', '56']],
+        // A key mapped since #1126 holds Meta as Ctrl; only the keys that always dropped it (Cmd+Enter) still do.
+        ['Cmd+NumpadAdd (Meta held as Ctrl, not dropped)', 'NumpadAdd', 0x08, ['113', '157']],
+      ] as const)('holds %s as asked, and types no character', async (_name, code, modifiers, keys) => {
+        const combo = vi.spyOn(adb, 'sendKeyCombination').mockResolvedValue(true)
+        const inputText = vi.spyOn(adb, 'inputText')
+        inject({ type: 'input:key', requestId: 'rq-chord', payload: { code, modifiers } })
+        expect((await waitForType(browser, 'input:done')).requestId).toBe('rq-chord')
+        expect(combo).toHaveBeenCalledWith('emulator-5554', [...keys])
+        expect(inputText).not.toHaveBeenCalled()
+      })
+
+      it.each([
+        ['Ctrl+S', 'KeyS', 0x01],
+        ['Alt+X', 'KeyX', 0x04],
+        ['Shift+Tab', 'Tab', 0x02],
+        ['Ctrl+Enter', 'Enter', 0x01],
+      ] as const)('answers device-lacks for %s below Android 13, and presses nothing', async (_name, code, modifiers) => {
+        vi.spyOn(adb, 'sendKeyCombination').mockResolvedValue(false)
+        const inputText = vi.spyOn(adb, 'inputText')
+        const sendKeyEvent = vi.spyOn(adb, 'sendKeyEvent')
+        inject({ type: 'input:key', requestId: 'rq-lacks', payload: { code, modifiers } })
+        expect((await waitForType(browser, 'input:error'))['reason']).toBe('device-lacks')
+        expect(inputText).not.toHaveBeenCalled()
+        expect(sendKeyEvent).not.toHaveBeenCalled()
+      })
+
+      it('still copies with Ctrl+C below Android 13, on its own key', async () => {
+        const combo = vi.spyOn(adb, 'sendKeyCombination').mockResolvedValue(false)
+        const sendKeyEvent = vi.spyOn(adb, 'sendKeyEvent')
+        inject({ type: 'input:key', requestId: 'rq-copy', payload: { code: 'KeyC', modifiers: 0x01 } })
+        await waitForType(browser, 'input:done')
+        expect(sendKeyEvent).toHaveBeenCalledWith('emulator-5554', 'KEYCODE_COPY')
+        expect(combo).not.toHaveBeenCalled()
+      })
+
+      // Android's Num Lock is off, so the keypad digits' own key codes move the caret (Numpad7 went Home on API 34).
+      it.each([['Numpad7', '7'], ['Numpad0', '0'], ['NumpadDecimal', '.']])('types %s as %s, as a Mac and iOS do', async (code, char) => {
+        const inputText = vi.spyOn(adb, 'inputText')
+        const sendKeyEvent = vi.spyOn(adb, 'sendKeyEvent')
+        inject({ type: 'input:key', requestId: 'rq-pad', payload: { code, modifiers: 0x02 } })
+        await waitForType(browser, 'input:done')
+        expect(inputText).toHaveBeenCalledWith('emulator-5554', char)
+        expect(sendKeyEvent).not.toHaveBeenCalled()
+      })
+
+      it.each([['NumpadAdd', '157'], ['ShiftLeft', '59'], ['MetaRight', '118'], ['NumpadEnter', '160']])('presses %s, a key it used to refuse', async (code, keycode) => {
+        const sendKeyEvent = vi.spyOn(adb, 'sendKeyEvent')
+        inject({ type: 'input:key', requestId: 'rq-key', payload: { code, modifiers: 0 } })
+        await waitForType(browser, 'input:done')
+        expect(sendKeyEvent).toHaveBeenCalledWith('emulator-5554', keycode)
+      })
+
+      it('switches the keyboard language for Lang1 (한/영), as for Caps Lock, and answers device-lacks for Lang2', async () => {
+        const combo = vi.spyOn(adb, 'sendKeyCombination').mockResolvedValue(true)
+        inject({ type: 'input:key', requestId: 'rq-l1', payload: { code: 'Lang1', modifiers: 0 } })
+        await waitForType(browser, 'input:done')
+        expect(combo).toHaveBeenCalledWith('emulator-5554', ['59', '62'])
+        inject({ type: 'input:key', requestId: 'rq-l2', payload: { code: 'Lang2', modifiers: 0 } })
+        expect((await waitForType(browser, 'input:error'))['reason']).toBe('device-lacks')
       })
 
       it('still answers input:done for a key it does send', async () => {
@@ -4671,7 +4814,7 @@ describe('AndroidAgent', () => {
     }
 
     async function bootDevice(): Promise<void> {
-      browser = new WebSocket(`ws://localhost:${port}`)
+      browser = new WebSocket(`ws://127.0.0.1:${port}`)
       await waitForOpen(browser)
       browser.send(JSON.stringify({ type: 'session:start', sessionId: agent.sessionId }))
       await waitForType(browser, 'session:joined')
@@ -4695,7 +4838,7 @@ describe('AndroidAgent', () => {
       adb = mockAdb(true)
       vi.spyOn(adb, 'getScreenSize').mockResolvedValue({ width: 1080, height: 2400 })
       agent = new AndroidAgent({}, adb)
-      await agent.connect(`ws://localhost:${port}`)
+      await agent.connect(`ws://127.0.0.1:${port}`)
     })
 
     afterEach(async () => {
@@ -4783,7 +4926,7 @@ describe('AndroidAgent', () => {
         grpcClipboardText = 'left by the last run'
         grpcClipboardApplyDelayMs = 150
         try {
-          browser = new WebSocket(`ws://localhost:${port}`)
+          browser = new WebSocket(`ws://127.0.0.1:${port}`)
           await waitForOpen(browser)
           browser.send(JSON.stringify({ type: 'session:start', sessionId: agent.sessionId }))
           await waitForType(browser, 'session:joined')
@@ -4800,7 +4943,7 @@ describe('AndroidAgent', () => {
 
       // Same gate as iOS: the viewer only enables the bridge when this arrives.
       it('advertises the clipboard capability all the way to the viewer', async () => {
-        browser = new WebSocket(`ws://localhost:${port}`)
+        browser = new WebSocket(`ws://127.0.0.1:${port}`)
         await waitForOpen(browser)
         browser.send(JSON.stringify({ type: 'session:start', sessionId: agent.sessionId }))
         const joined = await waitForType<SessionJoined>(browser, 'session:joined')
@@ -4811,7 +4954,7 @@ describe('AndroidAgent', () => {
       // `-wipe-data` launch flag have to arrive together. Advertising it without the flag puts a
       // control on screen that erases nothing and then disarms, which reads as "done".
       it('advertises the full-reset capability all the way to the viewer', async () => {
-        browser = new WebSocket(`ws://localhost:${port}`)
+        browser = new WebSocket(`ws://127.0.0.1:${port}`)
         await waitForOpen(browser)
         browser.send(JSON.stringify({ type: 'session:start', sessionId: agent.sessionId }))
         const joined = await waitForType<SessionJoined>(browser, 'session:joined')
@@ -4822,7 +4965,7 @@ describe('AndroidAgent', () => {
       // before the handler exists puts a control on screen that does nothing — the failure #447
       // exists to document, two tests above in this same file.
       it('advertises the network-control capability all the way to the viewer', async () => {
-        browser = new WebSocket(`ws://localhost:${port}`)
+        browser = new WebSocket(`ws://127.0.0.1:${port}`)
         await waitForOpen(browser)
         browser.send(JSON.stringify({ type: 'session:start', sessionId: agent.sessionId }))
         const joined = await waitForType<SessionJoined>(browser, 'session:joined')
@@ -4928,45 +5071,38 @@ describe('AndroidAgent', () => {
         await vi.waitFor(() => expect(restoreDone).toBe(true), { timeout: 3000 })
       }, 15_000)
 
-      it('reports a parked sentinel when the copy failed after the marker went down', async () => {
-        grpcClipboardText = 'ORIGINAL'
+      // #421: the agent presses the fallback chord itself inside the per-device clipboard queue
+      // when reading the original fails before parking a sentinel, and omits `sentinelParked`.
+      it('presses the fallback chord inside the queue when reading the original fails', async () => {
         await bootDevice()
         await vi.waitFor(() => expect(getState().grpcClient).not.toBeNull(), { timeout: 1000 })
-        vi.spyOn(adb, 'sendKeyEvent').mockResolvedValue(undefined)
+        grpcClipboardError = new Error('UNAVAILABLE: no connection')
+        const keys = vi.spyOn(adb, 'sendKeyEvent').mockResolvedValue(undefined)
 
         browser.send(JSON.stringify({
-          type: 'clipboard:read', sessionId: agent.sessionId, requestId: 'sp1', payload: { press: 'copy' },
+          type: 'clipboard:read', sessionId: agent.sessionId, requestId: 'fb1', payload: { press: 'copy' },
         }))
         const err = await waitForType(browser, 'clipboard:error')
-        expect((err.payload as { sentinelParked: boolean }).sentinelParked).toBe(true)
+        expect(err.requestId).toBe('fb1')
+        expect(err.payload).toEqual({ unsupported: false })
+        expect(keys).toHaveBeenCalledTimes(1)
+        expect(keys).toHaveBeenCalledWith('emulator-5554', 'KEYCODE_COPY')
       }, 10_000)
 
-      // The flag describes the DEVICE, not the operation that answers: the chord the viewer would
-      // press in response travels as `input:key`, outside the queue that keeps operations apart.
-      it('reports a sentinel parked by a different in-flight operation', async () => {
+      it('does not press a second chord after the sentinel went down', async () => {
         grpcClipboardText = 'ORIGINAL'
         await bootDevice()
         await vi.waitFor(() => expect(getState().grpcClient).not.toBeNull(), { timeout: 1000 })
-        vi.spyOn(adb, 'sendKeyEvent').mockResolvedValue(undefined)
+        const keys = vi.spyOn(adb, 'sendKeyEvent').mockResolvedValue(undefined)
 
         browser.send(JSON.stringify({
-          type: 'clipboard:read', sessionId: agent.sessionId, requestId: 'hold', payload: { press: 'copy' },
-        }))
-        await vi.waitFor(() => expect(grpcClipboardText.startsWith('\u200Btapflow-clipboard-')).toBe(true), { timeout: 2000 })
-
-        // Rejected up front, before the queue — so it answers while the read above still holds.
-        browser.send(JSON.stringify({
-          type: 'clipboard:write', sessionId: agent.sessionId, requestId: 'big',
-          payload: { text: 'x'.repeat(1024 * 1024 + 1) },   // MAX_CLIPBOARD_BYTES + 1
+          type: 'clipboard:read', sessionId: agent.sessionId, requestId: 'fb2', payload: { press: 'copy' },
         }))
         const err = await waitForType(browser, 'clipboard:error')
-        expect(err.requestId).toBe('big')
-        expect((err.payload as { sentinelParked: boolean }).sentinelParked).toBe(true)
-
-        // Let the read finish before leaving: it still holds the device queue, and the next test
-        // would otherwise wait out its deadline and restore.
-        await vi.waitFor(() => expect(grpcClipboardText).toBe('ORIGINAL'), { timeout: 5000 })
-      }, 20_000)
+        expect(err.payload).toEqual({ unsupported: false })
+        // Pressed once for the bridged attempt; never a fallback second press while restoring.
+        expect(keys).toHaveBeenCalledTimes(1)
+      }, 10_000)
 
       // Only reachable if the per-device queue fails, but the queue is the sole thing standing
       // between these and a corrupted clipboard, so the discrimination itself is pinned.
@@ -5144,11 +5280,8 @@ describe('AndroidAgent', () => {
         expect(err.requestId).toBe('a9')
         expect(err.message).toContain('UNAVAILABLE')
         // A transient gRPC fault is NOT "unsupported": the backend has a clipboard channel, it
-        // just failed this time. This request carries no `press`, so nothing was ever parked and
-        // the viewer is free to fall back to the chord.
-        const payload = err.payload as { unsupported: boolean; sentinelParked: boolean }
-        expect(payload.unsupported).toBe(false)
-        expect(payload.sentinelParked).toBe(false)
+        // just failed this time. And without `press`, no fallback keyevent is pressed.
+        expect(err.payload).toEqual({ unsupported: false })
       })
 
       // R8: the scrcpy backend (real devices, and the gRPC fallback) has no clipboard
@@ -5159,15 +5292,43 @@ describe('AndroidAgent', () => {
         await bootDevice()
         await vi.waitFor(() => expect(getState().scrcpySession).not.toBeNull(), { timeout: 1000 })
         expect(getState().grpcClient).toBeNull()
+        const keys = vi.spyOn(adb, 'sendKeyEvent').mockResolvedValue(undefined)
 
         browser.send(JSON.stringify({ type: 'clipboard:read', sessionId: agent.sessionId, requestId: 'a10' }))
         const err = await waitForType(browser, 'clipboard:error')
         expect(err.requestId).toBe('a10')
         expect(err.message).toMatch(/gRPC backend/i)
         expect(err.message).not.toMatch(/no booted device/i)
-        // Flagged so the viewer can safely press the plain chord: a backend without a
-        // clipboard channel can never leave a sentinel on the device.
-        expect((err.payload as { unsupported: boolean }).unsupported).toBe(true)
+        expect(err.payload).toEqual({ unsupported: true })
+        // Press-less read must not press any keyevent on scrcpy.
+        expect(keys).not.toHaveBeenCalled()
+      })
+
+      // #421: on scrcpy, the viewer no longer sends a fallback copy/cut chord over `input:key`,
+      // so the agent presses KEYCODE_COPY / KEYCODE_CUT inside the queue when `press` is asked for.
+      it('presses the copy/cut chord on scrcpy when clipboard:read asks for press', async () => {
+        grpcStartError = new Error('emulator -grpc not available')
+        await bootDevice()
+        await vi.waitFor(() => expect(getState().scrcpySession).not.toBeNull(), { timeout: 1000 })
+        expect(getState().grpcClient).toBeNull()
+        const keys = vi.spyOn(adb, 'sendKeyEvent').mockResolvedValue(undefined)
+
+        browser.send(JSON.stringify({
+          type: 'clipboard:read', sessionId: agent.sessionId, requestId: 'a10c', payload: { press: 'copy' },
+        }))
+        const errCopy = await waitForType(browser, 'clipboard:error')
+        expect(errCopy.requestId).toBe('a10c')
+        expect(errCopy.payload).toEqual({ unsupported: true })
+        expect(keys).toHaveBeenCalledWith('emulator-5554', 'KEYCODE_COPY')
+
+        keys.mockClear()
+        browser.send(JSON.stringify({
+          type: 'clipboard:read', sessionId: agent.sessionId, requestId: 'a10x', payload: { press: 'cut' },
+        }))
+        const errCut = await waitForType(browser, 'clipboard:error')
+        expect(errCut.requestId).toBe('a10x')
+        expect(errCut.payload).toEqual({ unsupported: true })
+        expect(keys).toHaveBeenCalledWith('emulator-5554', 'KEYCODE_CUT')
       })
     })
 
@@ -5319,7 +5480,7 @@ describe('connect — error paths', () => {
   async function startServer(onConnection: (ws: WebSocket) => void): Promise<void> {
     server = new WebSocketServer({ port: 0 })
     await new Promise<void>((r) => server.once('listening', r))
-    url = `ws://localhost:${(server.address() as { port: number }).port}`
+    url = `ws://127.0.0.1:${(server.address() as { port: number }).port}`
     server.on('connection', (ws) => onConnection(ws as unknown as WebSocket))
   }
 

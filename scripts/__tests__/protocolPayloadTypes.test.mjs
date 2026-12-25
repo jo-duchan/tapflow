@@ -187,9 +187,11 @@ describe('wire payload types are declared once, in @tapflowio/protocol', () => {
 
   it('guards the payload shapes by name, so a shape cannot silently leave', () => {
     const byName = new Set(guarded.values())
+    // `ClipboardErrorPayload` dropped out of this ≥2-field set when #421 removed `sentinelParked`
+    // and left only `{ unsupported?: boolean }` (single-field shapes are deliberately unguarded above).
     for (const name of [
       'ChromeData', 'ChromeButton', 'ChromeRect', 'AndroidButton', 'AndroidChrome',
-      'AgentResources', 'SessionInfo', 'DeviceSummary', 'DeviceDetails', 'ClipboardErrorPayload',
+      'AgentResources', 'SessionInfo', 'DeviceSummary', 'DeviceDetails',
     ]) {
       expect(byName, name).toContain(name)
     }

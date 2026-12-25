@@ -1,11 +1,12 @@
 import http from 'http'
 import fs from 'fs'
 import path from 'path'
+import { randomUUID } from 'crypto'
 import busboy from 'busboy'
 import { getDb } from '../db.js'
 import { currentRole, requireAuth, requireBuildAuth } from '../middleware/auth.js'
 import { json } from '../router.js'
-import { pipeUpload, unlinkSafe, StorageFullError } from '../lib/uploads.js'
+import { pipeUpload, pipeRequest, removeAfterWrite, unlinkSafe, storedAttachmentName, StorageFullError } from '../lib/uploads.js'
 import { isWholeImage } from '../lib/imageCheck.js'
 
 export function handleListComments(req: http.IncomingMessage, res: http.ServerResponse): void {
@@ -44,7 +45,7 @@ export function handleListComments(req: http.IncomingMessage, res: http.ServerRe
       ...c,
       attachments: (attachMap.get(c.id) ?? []).map((a) => ({
         id: a.id,
-        file_path: `/uploads/comments/${path.basename(a.file_path)}`,
+        file_path: `/uploads/comments/${storedAttachmentName(a.file_path)}`,
         mime: a.mime,
       })),
     }))
@@ -77,17 +78,23 @@ export function handleCreateComment(
 
   bb.on('field', (name, val) => { fields[name] = val })
 
+  // Set at the parser's error. A file part that starts after it is never fed its end, so it is not written.
+  let failed = false
   bb.on('file', (_field, stream, info) => {
     // busboy destroys a file's stream with an error when the body ends inside it, and a stream with no
     // `'error'` listener throws. The response is `bb`'s own `'error'` handler's job.
     stream.on('error', () => {})
+    // Answered already: busboy reports a malformed part header and parses on, so a part after it can start.
+    if (failed) { stream.resume(); return }
     const allowed = ['image/png', 'image/jpeg', 'image/webp']
     if (!allowed.includes(info.mimeType)) { stream.resume(); return }
     // One attachment a comment. A second part replaced the first in this state, so the first stayed on disk with no
     // row and nothing to remove it.
     if (attachmentPath) { stream.resume(); return }
     const ext = { 'image/png': '.png', 'image/jpeg': '.jpg', 'image/webp': '.webp' }[info.mimeType]!
-    const fileName = `${Date.now()}${ext}`
+    // `Date.now()` collided for two uploads of the same type in the same millisecond, and since deleting a
+    // comment now removes its file, one deletion could take the other comment's image with it.
+    const fileName = `${randomUUID()}${ext}`
     attachmentPath = path.join(uploadsDir, 'comments', fileName)
     attachmentMime = info.mimeType
     fs.mkdirSync(path.dirname(attachmentPath), { recursive: true })
@@ -156,20 +163,26 @@ export function handleCreateComment(
       `).get(commentId)
 
       json(res, 201, comment)
-    } catch {
+    } catch (err) {
+      console.warn('[tapflow] comment insert failed', (err as Error).message)
       if (attachmentPath) unlinkSafe(attachmentPath, 'failed comment attachment')
       if (!res.headersSent) json(res, 500, { error: 'Could not save the comment' })
     }
   })
 
-  bb.on('error', () => json(res, 500, { error: 'Upload failed' }))
-  req.pipe(bb)
+  bb.on('error', () => {
+    failed = true
+    removeAfterWrite(writePromise, attachmentPath, 'abandoned comment attachment')
+    json(res, 500, { error: 'Upload failed' })
+  })
+  pipeRequest(req, bb)
 }
 
 export function handleDeleteComment(
   req: http.IncomingMessage,
   res: http.ServerResponse,
-  params: Record<string, string>
+  params: Record<string, string>,
+  uploadsDir: string
 ): void {
   const auth = requireAuth(req, res)
   if (!auth) return
@@ -186,6 +199,57 @@ export function handleDeleteComment(
     return json(res, 403, { error: 'Forbidden' })
   }
 
+  // The row takes its attachment rows with it (ON DELETE CASCADE), but not the file they point at: it
+  // would stay on disk and stay downloadable at its /uploads URL (#1370). Read the paths first, delete
+  // the row, then the files, as `deleteBuildsWithDependents` does.
+  const attachments = db
+    .prepare('SELECT file_path FROM comment_attachments WHERE comment_id = ?')
+    .all(params.id) as { file_path: string }[]
+
   db.prepare('DELETE FROM comments WHERE id = ?').run(params.id)
+  for (const attachment of attachments) {
+    // Resolved under this install's uploads directory, not the stored path: the data directory can move,
+    // and then the absolute path a row was written with points at a file that is no longer there.
+    unlinkSafe(path.join(uploadsDir, 'comments', storedAttachmentName(attachment.file_path)), 'comment attachment')
+  }
   json(res, 204, null)
+}
+
+/**
+ * Deletes files in `uploads/comments/` that no attachment row names: images of comments deleted before #1370,
+ * and a write that a crash cut off before its row. `/uploads/` serves any file that exists, so these stayed
+ * downloadable by URL, and the older names were millisecond timestamps.
+ *
+ * An upload writes its file before it inserts its row (`handleCreateComment`), so a file with no row may be one being
+ * uploaded right now: by this process if the sweep ran while serving, or by another relay on the same data dir when a
+ * second `tapflow start` reaches this before failing to bind its port. Files written in the last hour are left alone.
+ * Run at startup, before this relay serves a request; run videos insert the row first and are swept on the daily tick.
+ *
+ * Matched by file name (`storedAttachmentName`), as the delete paths and the list URL are: a row's path prefix may
+ * be another machine's.
+ */
+const ORPHAN_MIN_AGE_MS = 60 * 60 * 1000
+
+export function sweepOrphanCommentAttachments(uploadsDir: string, now: () => number = Date.now): void {
+  const dir = path.join(uploadsDir, 'comments')
+  let names: string[]
+  try {
+    names = fs.readdirSync(dir)
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code !== 'ENOENT') {
+      console.warn('[tapflow] could not read comment attachments to sweep', (err as Error).message)
+    }
+    return
+  }
+  const live = new Set(
+    (getDb().prepare('SELECT file_path FROM comment_attachments').all() as { file_path: string }[])
+      .map((r) => storedAttachmentName(r.file_path))
+  )
+  for (const name of names) {
+    if (live.has(name)) continue
+    const file = path.join(dir, name)
+    let mtimeMs: number
+    try { mtimeMs = fs.statSync(file).mtimeMs } catch { continue }
+    if (now() - mtimeMs >= ORPHAN_MIN_AGE_MS) unlinkSafe(file, 'orphaned comment attachment')
+  }
 }

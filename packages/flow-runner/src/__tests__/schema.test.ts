@@ -3,6 +3,7 @@ import { readFileSync } from 'fs'
 import { dirname, join } from 'path'
 import { fileURLToPath } from 'url'
 import { keyModifierBits, parseFlow } from '../schema.js'
+import { flowToYaml } from '../capture/yaml.js'
 
 describe('parseFlow', () => {
   it('parses the full step vocabulary', () => {
@@ -408,9 +409,25 @@ describe('expect', () => {
     expect(() => parse('  - tapOn: "Save"\n    expect: {}\n')).toThrow(/needs appear or gone/)
   })
 
+  // #1148 B1.
+  it('takes ignoreNumbers on an appear check with a text, and drops false', () => {
+    const one = parse('  - tapOn: "+"\n    expect:\n      appear: [{ text: Cart 3, role: text, ignoreNumbers: true }]\n')
+    expect(one.steps[0]).toMatchObject({ expect: { appear: [{ text: 'Cart 3', role: 'text', ignoreNumbers: true }] } })
+    const off = parse('  - tapOn: "+"\n    expect:\n      appear: [{ text: Cart 3, ignoreNumbers: false }]\n')
+    expect(off.steps[0]).toMatchObject({ expect: { appear: [{ text: 'Cart 3' }] } })
+    expect((off.steps[0] as { expect: { appear: object[] } }).expect.appear[0]).not.toHaveProperty('ignoreNumbers')
+  })
+
+  it('refuses ignoreNumbers on a gone check, without a text, or as anything but a boolean', () => {
+    expect(() => parse('  - tapOn: "+"\n    expect: { gone: [{ text: Cart 2, ignoreNumbers: true }] }\n')).toThrow(/for an appear check only/)
+    expect(() => parse('  - tapOn: "+"\n    expect: { appear: [{ id: cart, ignoreNumbers: true }] }\n')).toThrow(/"ignoreNumbers" needs a text/)
+    expect(() => parse('  - tapOn: "+"\n    expect: { appear: [{ text: Cart 3, ignoreNumbers: "yes" }] }\n')).toThrow(/"ignoreNumbers" must be true or false/)
+  })
+
   it('is described to editors with the keys the loader takes', () => {
     const schema = JSON.parse(readFileSync(join(dirname(fileURLToPath(import.meta.url)), '..', '..', 'schema', 'tapflow-flow.schema.json'), 'utf8'))
-    expect(Object.keys(schema.definitions.expectAnchor.properties).sort()).toEqual(['checked', 'id', 'role', 'selected', 'text'])
+    expect(Object.keys(schema.definitions.expectAnchor.properties).sort()).toEqual(['checked', 'id', 'ignoreNumbers', 'role', 'selected', 'text'])
+    expect(Object.keys(schema.definitions.appearAnchor.properties).sort()).toEqual(['checked', 'id', 'ignoreNumbers', 'role', 'selected', 'text'])
     expect(Object.keys(schema.definitions.expect.properties).sort()).toEqual(['appear', 'gone'])
     const step = schema.definitions.step.oneOf.find((s: { properties?: Record<string, unknown> }) => s.properties?.tapOn)
     expect(step.properties.expect).toEqual({ $ref: '#/definitions/expect' })
@@ -502,3 +519,50 @@ describe('parseFlow — exact', () => {
   })
 })
 
+
+// 3rd migration trial (2026-12-20): four of five agents wrote `assertVisible: { text, timeout }`, Maestro's form, and
+// were told only "unknown selector keys: text"; every one first wrote Maestro's layout and got the YAML library's words.
+describe('parseFlow — { text } and the shape of a flow', () => {
+  const flow = (sel: string) => `name: f\nappId: a\nsteps:\n  - assertVisible: ${sel}\n`
+  it('reads { text, timeout } as the bare string with a wait', () => {
+    expect(parseFlow(flow('{ text: "Welcome", timeout: 10 }'), 'f.yaml').steps[0]).toEqual({ type: 'assertVisible', selector: { text: 'Welcome', timeoutMs: 10_000 } })
+    expect(parseFlow(flow('{ text: "Welcome" }'), 'f.yaml').steps[0]).toEqual({ type: 'assertVisible', selector: { text: 'Welcome' } })
+  })
+  it.each(['id: "x"', 'label: "x"', 'role: button', 'index: 0', 'exact: true'])('refuses text beside %s, naming label', (extra) => {
+    expect(() => parseFlow(flow(`{ text: "Welcome", ${extra} }`), 'f.yaml')).toThrow(/"text" takes only "timeout".*use "label"/)
+  })
+  it('refuses an empty text', () => {
+    expect(() => parseFlow(flow('{ text: "" }'), 'f.yaml')).toThrow(/"text" must be a non-empty string/)
+  })
+  it('lists the forms a selector takes when a key is unknown or none names an element', () => {
+    expect(() => parseFlow(flow('{ name: "x" }'), 'f.yaml')).toThrow(/unknown selector keys: name \(a string, \{ id, label, role, index, exact, timeout \}, or \{ text, timeout \}\)/)
+    expect(() => parseFlow(flow('{ timeout: 5 }'), 'f.yaml')).toThrow(/selector needs "id", "label", "role" or "text"/)
+  })
+  it('answers Maestro\'s layout, a bare list and an empty file with the shape of a flow', () => {
+    const shape = /a flow is one YAML mapping with name, appId and a "steps" list.*For example:\nname: sign-in/s
+    expect(() => parseFlow('appId: a\n---\n- launchApp\n', 'f.yaml')).toThrow(shape)
+    expect(() => parseFlow('- launchApp\n', 'f.yaml')).toThrow(shape)
+    expect(() => parseFlow('# nothing\n', 'f.yaml')).toThrow(/the flow is empty; a flow is one YAML mapping/)
+    expect(() => parseFlow('steps: [\n', 'f.yaml')).toThrow(/invalid YAML —/)
+  })
+  it('parses its own example', () => {
+    const msg = (() => { try { parseFlow('- x\n', 'f.yaml') } catch (e) { return (e as Error).message } return '' })()
+    const example = msg.slice(msg.indexOf('For example:\n') + 'For example:\n'.length)
+    expect(parseFlow(example, 'example.yaml').steps).toHaveLength(3)
+  })
+  // An agent's run_flow step is written to the saved flow as given; a bare string would drop the wait.
+  it('writes { text, timeout } back with its wait, and a bare text as a string', () => {
+    const steps = parseFlow(flow('{ text: "Welcome", timeout: 10 }') + '  - tapOn: "Go"\n', 'f.yaml').steps
+    const yaml = flowToYaml({ name: 'f', steps })
+    expect(yaml).toMatch(/assertVisible:\s*\n?\s*text: Welcome\n\s*timeout: 10/)
+    expect(yaml).toMatch(/tapOn: Go/)
+    expect(parseFlow(yaml, 'f.yaml').steps).toEqual(steps)
+  })
+  it('is accepted by the JSON schema as text with timeout only', () => {
+    const schema = JSON.parse(readFileSync(join(dirname(fileURLToPath(import.meta.url)), '..', '..', 'schema', 'tapflow-flow.schema.json'), 'utf8'))
+    const branch = schema.definitions.selector.oneOf[2]
+    expect(branch.required).toEqual(['text'])
+    expect(Object.keys(branch.properties).sort()).toEqual(['text', 'timeout'])
+    expect(branch.additionalProperties).toBe(false)
+  })
+})

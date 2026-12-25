@@ -82,7 +82,7 @@ function WatchView({ sessionId }: { sessionId: string }) {
       {!refused && (
         <>
           <Separator orientation="vertical" className="hidden h-auto lg:block" />
-          <AgentActivity actions={watch.actions} driver={driver} live={!over} />
+          <AgentActivity actions={watch.actions} verifies={watch.verifies} captured={watch.captured} driver={driver} live={!over} />
         </>
       )}
     </div>

@@ -1,8 +1,9 @@
 import { describe, it, expect, vi } from 'vitest'
 import type { UIElement } from '@tapflowio/agent-core'
-import { runFlow, type FlowDriver } from '../engine.js'
+import { runFlow, waitForStableScreen, type FlowDriver } from '../engine.js'
 import { parseFlow } from '../schema.js'
-import { InputRefusedError, SessionEndedError } from '../sessionErrors.js'
+import { agreedEffect, EffectWatch } from '../effect.js'
+import { InputRefusedError, InputUnconfirmedError, SessionEndedError } from '../sessionErrors.js'
 import { PlatformError } from '@tapflowio/agent-core/errors'
 import { DeviceLacksError, EnvironmentStepError, markEnvironmentFailure, TransientQueryError } from '../errors.js'
 import type { PinchFingers } from '../engine.js'
@@ -66,6 +67,8 @@ const iosChrome = (...buttons: ChromeButton[]): ChromeData => ({
 })
 
 const OPTS = { pollIntervalMs: 1, defaultTimeoutMs: 20 }
+/** A clock that only moves when slept on: for a run whose touch waits out a screen change (#1505) not to wait in real time. */
+const virtualClock = () => { let now = 0; return { now: () => now, sleep: async (ms: number) => { now += ms } } }
 
 const flowOf = (yaml: string) => parseFlow(yaml, 'test.yaml')
 
@@ -98,6 +101,140 @@ describe('runFlow — what a touch is expected to bring', () => {
     const result = await runFlow(flow, driver, OPTS)
     expect(result.status).toBe('failed')
     expect(result.steps[0]!.message).toMatch(/already looked as this touch leaves it \("Saved" was showing\)/)
+  })
+
+  // #1148: which anchors failed and why, as data, for Run detail to name them and say what to remove.
+  describe('anchorFailure', () => {
+    const online = { role: 'text' as const, label: 'Online', enabled: true, frame: { x: 0.1, y: 0.2, width: 0.3, height: 0.05 } }
+    const twoAppear = 'steps:\n  - tapOn: "Save"\n    expect:\n      appear: [{ text: "Saved" }, { text: "Online" }]\n      gone: [{ text: "Save", role: button }]\n'
+
+    it('names every anchor the last screen read did not show, not only the first, keeping the message', async () => {
+      const result = await runFlow(flowOf(twoAppear), fakeDriver([[save]]), OPTS)
+      expect(result.steps[0]!.anchorFailure).toEqual({
+        reason: 'not-shown',
+        missing: { appear: [{ text: 'Saved' }, { text: 'Online' }], gone: [{ text: 'Save', role: 'button' }] },
+        expect: { appear: [{ text: 'Saved' }, { text: 'Online' }], gone: [{ text: 'Save', role: 'button' }] },
+      })
+      expect(result.steps[0]!.message).toMatch(/^the touch was sent, but "Saved" did not appear within/)
+    })
+
+    it('leaves out a side whose anchors all held', async () => {
+      const result = await runFlow(flowOf(twoAppear), fakeDriver([[save], [saved]]), OPTS)
+      expect(result.steps[0]!.anchorFailure).toEqual({
+        reason: 'not-shown', missing: { appear: [{ text: 'Online' }] },
+        expect: { appear: [{ text: 'Saved' }, { text: 'Online' }], gone: [{ text: 'Save', role: 'button' }] },
+      })
+    })
+
+    it('names what did not go away', async () => {
+      const flow = flowOf('steps:\n  - tapOn: "Save"\n    expect:\n      gone: [{ text: "Save", role: button }]\n')
+      const result = await runFlow(flow, fakeDriver([[save, online]]), OPTS)
+      expect(result.steps[0]!.anchorFailure).toEqual({
+        reason: 'not-shown', missing: { gone: [{ text: 'Save', role: 'button' }] }, expect: { gone: [{ text: 'Save', role: 'button' }] },
+      })
+      expect(result.steps[0]!.message).toMatch(/"Save" did not go away/)
+    })
+
+    it('says the screen already looked that way, with the whole expect and nothing missing', async () => {
+      const flow = flowOf('steps:\n  - tapOn: "Save"\n    expect:\n      appear: [{ text: "Saved" }]\n')
+      const result = await runFlow(flow, fakeDriver([[save, saved]]), OPTS)
+      expect(result.steps[0]!.anchorFailure).toEqual({ reason: 'already', expect: { appear: [{ text: 'Saved' }] } })
+    })
+
+    // #1148 B1.
+    it('passes a check that ignores numbers when the touch moves the number, and fails one it leaves as it was', async () => {
+      const plus = { role: 'button' as const, label: '+', enabled: true, frame: { x: 0.1, y: 0.5, width: 0.3, height: 0.05 } }
+      const cart = (n: number) => ({ role: 'text' as const, label: `Cart ${n}`, enabled: true, frame: { x: 0.1, y: 0.1, width: 0.3, height: 0.05 } })
+      const flow = flowOf('steps:\n  - tapOn: "+"\n    expect:\n      appear: [{ text: Cart 3, role: text, ignoreNumbers: true }]\n')
+      const moved = await runFlow(flow, fakeDriver([[plus, cart(4)], [plus, cart(5)]]), OPTS)
+      expect(moved.steps[0]).toMatchObject({ status: 'passed', effect: 'confirmed' })
+      const stuck = await runFlow(flow, fakeDriver([[plus, cart(4)]]), OPTS)
+      expect(stuck.steps[0]!.anchorFailure).toEqual({
+        reason: 'not-shown',
+        missing: { appear: [{ text: 'Cart 3', role: 'text', ignoreNumbers: true }] },
+        expect: { appear: [{ text: 'Cart 3', role: 'text', ignoreNumbers: true }] },
+      })
+      expect(stuck.steps[0]!.message).toMatch(/"Cart 3" \(any number\) did not appear/)
+    })
+
+    it('fails a check that ignores numbers as the environment\'s when the screen before a point touch could not be read', async () => {
+      const flow = flowOf('steps:\n  - tapOn: [0.2, 0.5]\n    expect:\n      appear: [{ text: Cart 3, ignoreNumbers: true }]\n')
+      const cart5 = { role: 'text' as const, label: 'Cart 5', enabled: true, frame: { x: 0.1, y: 0.1, width: 0.3, height: 0.05 } }
+      const driver = fakeDriver([[cart5]])
+      // Every read before the touch fails; the ones after it succeed and show text of the check's shape.
+      driver.queryUITree = vi.fn(async () => {
+        if (!driver.calls.some(([c]) => c === 'tap')) throw new TransientQueryError('tree unavailable')
+        return [cart5]
+      })
+      const result = await runFlow(flow, driver, OPTS)
+      expect(driver.calls.some(([c]) => c === 'tap')).toBe(false)
+      expect(result.steps[0]).toMatchObject({ status: 'failed' })
+      expect(result.steps[0]!.message).toMatch(/the screen before this touch could not be read within .*: it was not sent/)
+      expect(result.steps[0]).not.toHaveProperty('anchorFailure')
+    })
+
+    // #1500: a point touch whose read before only timed out passed a check the screen already met, which says nothing
+    // about the touch. It is refused before it is sent.
+    it.each([
+      ['tapOn', {}],
+      ['longPressOn', {}],
+      ['tapOn', { observeEffects: true }],
+      ['longPressOn', { observeEffects: true }],
+    ])('fails a point %s\'s expect as the environment\'s when the screen before it could not be read (%o)', async (key, opts) => {
+      const flow = flowOf(`steps:\n  - ${key}: [0.2, 0.5]\n    expect:\n      appear: [{ text: Saved }]\n`)
+      const driver = fakeDriver([[saved]])
+      driver.queryUITree = vi.fn(async () => {
+        if (!driver.calls.some(([c]) => c === 'tap' || c === 'longPress')) throw new TransientQueryError('tree unavailable')
+        return [saved]
+      })
+      const result = await runFlow(flow, driver, { ...OPTS, ...opts })
+      expect(driver.calls.some(([c]) => c === 'tap' || c === 'longPress')).toBe(false)
+      expect(result.steps[0]).toMatchObject({ status: 'failed' })
+      expect(result.failureKind).toBe('environment')
+      expect(result.steps[0]!.message).toMatch(/the screen before this touch could not be read within .*: it was not sent/)
+      expect(result.steps[0]).not.toHaveProperty('anchorFailure')
+      expect(result.steps[0]).not.toHaveProperty('effect')
+    })
+
+    it('is absent on a step that passed, and on a failure that is not an anchor\'s', async () => {
+      const passed = await runFlow(flowOf(withExpect), fakeDriver([[save], [save], [saved]]), { pollIntervalMs: 1, defaultTimeoutMs: 200 })
+      expect(passed.steps[0]).not.toHaveProperty('anchorFailure')
+      const notFound = await runFlow(flowOf(withExpect), fakeDriver([[online]]), OPTS)
+      expect(notFound.steps[0]!.status).toBe('failed')
+      expect(notFound.steps[0]).not.toHaveProperty('anchorFailure')
+    })
+
+    // Review of #1148 (F5): a check that never read the screen judged nothing. It failed an appear as the product's, and
+    // passed a gone-only one with `effect: 'failed'`.
+    it.each([
+      ['appear', 'appear: [{ text: "Saved" }]'],
+      ['gone', 'gone: [{ text: "Save", role: button }]'],
+    ])('fails as the environment\'s when no screen could be read after the touch (%s)', async (_, side) => {
+      const driver = fakeDriver([[save]])
+      vi.mocked(driver.queryUITree).mockImplementation(async () => {
+        if (driver.calls.some(([c]) => c === 'tap')) throw new TransientQueryError('app not in foreground')
+        return [save]
+      })
+      const result = await runFlow(flowOf(`steps:\n  - tapOn: "Save"\n    expect:\n      ${side}\n`), driver, OPTS)
+      expect(result).toMatchObject({ status: 'failed', failureKind: 'environment' })
+      expect(result.steps[0]!.message).toMatch(/could not be read.*app not in foreground/)
+      expect(result.steps[0]).not.toHaveProperty('anchorFailure')
+      expect(result.steps[0]).not.toHaveProperty('effect')
+    })
+
+    it('judges by the last screen it read when a later read failed', async () => {
+      const driver = fakeDriver([[save]])
+      let after = 0
+      vi.mocked(driver.queryUITree).mockImplementation(async () => {
+        if (!driver.calls.some(([c]) => c === 'tap')) return [save]
+        after += 1
+        if (after === 1) return [saved]
+        throw new TransientQueryError('busy')
+      })
+      const result = await runFlow(flowOf(twoAppear), driver, OPTS)
+      expect(result).toMatchObject({ status: 'failed', failureKind: 'product' })
+      expect(result.steps[0]!.anchorFailure).toMatchObject({ reason: 'not-shown', missing: { appear: [{ text: 'Online' }] } })
+    })
   })
 
   it('checks nothing more on a touch whose flow says nothing about it', async () => {
@@ -160,6 +297,161 @@ describe('runFlow — what a touch is expected to bring', () => {
     ])
   })
 
+  // A point touch reads the screen itself before it; a read that fails leaves it unwatched when only observed, never failed (review).
+  it('passes a point touch unwatched when the screen before it cannot be read', async () => {
+    const driver = fakeDriver([[]])
+    driver.queryUITree = vi.fn(async () => { throw new Error('tree dump crashed') })
+    const result = await runFlow(flowOf('steps:\n  - tapOn: [0.5, 0.5]\n'), driver, { ...OPTS, observeEffects: true })
+    expect(result.status).toBe('passed')
+    expect(result.steps[0]!.observed).toBeUndefined()
+  })
+
+  // CodeRabbit on #1497: the unwatched pass is for observing only. A flow's own expect, with no screen before, would pass
+  // a "Saved" that was already showing; it fails as it did before Verify observed.
+  it('fails a point touch with its own expect when the screen before it cannot be read', async () => {
+    const driver = fakeDriver([[]])
+    const taps = () => driver.calls.filter(([c]) => c === 'tap').length
+    driver.queryUITree = vi.fn(async () => { if (taps() === 0) throw new Error('tree dump crashed'); return [saved] })
+    for (const observeEffects of [false, true]) {
+      const result = await runFlow(flowOf('steps:\n  - tapOn: [0.2, 0.52]\n    expect:\n      appear: [{ text: "Saved" }]\n'), driver, { ...OPTS, observeEffects })
+      expect(result.status).toBe('failed')
+      expect(result.steps[0]!.message).toContain('tree dump crashed')
+      expect(result.failureKind).toBe('product')
+    }
+  })
+
+  // The settling waits read the clock they are given, so a host's tests never wait for them in real time.
+  it('settles and confirms by an injected clock, with nothing waited in real time and the same result', async () => {
+    let now = 0
+    const sleeps: number[] = []
+    const clock = { now: () => now, sleep: async (ms: number) => { sleeps.push(ms); now += ms } }
+    const read = vi.fn(async () => ({ elements: [saved] }))
+    expect(await waitForStableScreen(read, { timeoutMs: 10_000, clock })).toEqual({ elements: [saved] })
+    // Held still for the settle's second on the injected clock: three reads 500 ms apart.
+    expect(read).toHaveBeenCalledTimes(3)
+    expect(now).toBe(1000)
+    const driver = fakeDriver([[save], [saved]])
+    const result = await runFlow(flowOf('steps:\n  - tapOn: "Save"\n'), driver, { pollIntervalMs: 500, defaultTimeoutMs: 10_000, observeEffects: true, clock })
+    expect(result.steps[0]!.observed).toEqual({ appear: [{ text: 'Saved', role: 'text' }], gone: [{ text: 'Save', role: 'button' }] })
+    expect(sleeps).toContain(1500)
+  })
+
+  // #1498: a sign-in's alert came up after the screen settled and before the confirming read. It was no touch's effect,
+  // and the next touch, its OK, took it as gone in one look and not in the other, so the two agreed on neither touch.
+  describe('an effect that comes up after the screen settled', () => {
+    const login = el({ role: 'button', label: 'LOGIN', frame: { x: 0.1, y: 0.6, width: 0.3, height: 0.05 } })
+    const alert = el({ role: 'text', label: 'Success', frame: { x: 0.1, y: 0.3, width: 0.8, height: 0.05 } })
+    const ok = el({ role: 'button', label: 'OK', frame: { x: 0.4, y: 0.4, width: 0.2, height: 0.05 } })
+    const spinner = el({ role: 'text', label: 'Signing in', frame: { x: 0.1, y: 0.2, width: 0.3, height: 0.05 } })
+    // The screen the n-th read after the tap shows: the settle wait's three reads see the screen as it was.
+    const run = async (shown: (n: number) => UIElement[]) => {
+      let now = 0
+      const sleeps: number[] = []
+      const clock = { now: () => now, sleep: async (ms: number) => { sleeps.push(ms); now += ms } }
+      const driver = fakeDriver([[]])
+      let reads = 0
+      driver.queryUITree = vi.fn(async () => (driver.calls.some(([c]) => c === 'tap') ? shown(++reads) : [login]))
+      const result = await runFlow(flowOf('steps:\n  - tapOn: "LOGIN"\n'), driver, { pollIntervalMs: 500, defaultTimeoutMs: 10_000, observeEffects: true, clock })
+      return { observed: result.steps[0]!.observed, confirms: sleeps.filter((ms) => ms === 1500).length }
+    }
+
+    it('is the touch\'s when it is still there a moment later, and agrees with Match\'s look', async () => {
+      const { observed, confirms } = await run((n) => (n <= 3 ? [login] : [login, alert, ok]))
+      expect(observed).toEqual({ appear: [{ text: 'OK', role: 'button' }, { text: 'Success', role: 'text' }] })
+      expect(confirms).toBe(2)
+      // Match reads the screen before the next step, where the alert already is.
+      const match = new EffectWatch().observe([login], [login, alert, ok], [login, alert, ok])
+      expect(agreedEffect(match, observed ?? null)).toEqual(observed)
+    })
+
+    it('is not when it is gone a moment later, as a spinner on its way to the alert', async () => {
+      const { observed, confirms } = await run((n) => (n <= 3 ? [login] : n === 4 ? [login, spinner] : [login, alert, ok]))
+      expect(observed).toBeNull()
+      expect(confirms).toBe(2)
+    })
+
+    // Second review of #1498: a number that moved between the settled read and the confirming one is no anchor, and
+    // no reason to read again.
+    it('does not take a number that moved between the settled read and the confirming one for a late effect', async () => {
+      const score = (n: number) => el({ role: 'text', label: `Score ${n}`, frame: { x: 0.1, y: 0.1, width: 0.3, height: 0.05 } })
+      const { observed, confirms } = await run((n) => (n <= 3 ? [login, score(12)] : [login, score(13)]))
+      expect(observed).toBeNull()
+      expect(confirms).toBe(1)
+    })
+
+    // The OK that closes the alert: both looks see it go, so the flow checks the alert and its closing (#1498).
+    it('leaves the alert\'s closing to the next touch in both looks', async () => {
+      let now = 0
+      const clock = { now: () => now, sleep: async (ms: number) => { now += ms } }
+      const driver = fakeDriver([[]])
+      const taps = () => driver.calls.filter(([c]) => c === 'tap').length
+      let reads = 0
+      driver.queryUITree = vi.fn(async () => {
+        if (taps() === 0) return [login]
+        if (taps() === 1) return ++reads <= 3 ? [login] : [login, alert, ok]
+        return [login]
+      })
+      const flow = flowOf('steps:\n  - tapOn: "LOGIN"\n  - tapOn: "OK"\n')
+      const verify = (await runFlow(flow, driver, { pollIntervalMs: 500, defaultTimeoutMs: 10_000, observeEffects: true, clock })).steps.map((s) => s.observed ?? null)
+      // Match sees each touch from the read before it to the read before the next step.
+      const watch = new EffectWatch()
+      const match = [watch.observe([login], [login, alert, ok], [login, alert, ok]), watch.observe([login, alert, ok], [login], [login], { touched: ok })]
+      expect(verify.map((v, i) => agreedEffect(v, match[i]!))).toEqual([
+        { appear: [{ text: 'OK', role: 'button' }, { text: 'Success', role: 'text' }] },
+        { gone: [{ text: 'OK', role: 'button' }, { text: 'Success', role: 'text' }] },
+      ])
+    })
+
+    // CodeRabbit on #1503: the read after a late effect failing threw away the effect the first two reads agreed on.
+    it.each([
+      ['fails', () => { throw new Error('tree dump crashed') }],
+      ['answers nothing', () => undefined],
+    ])('keeps what the first two reads agreed on when the read after a late effect %s', async (_, last) => {
+      const toast = el({ role: 'text', label: 'Saved', frame: { x: 0.1, y: 0.8, width: 0.3, height: 0.05 } })
+      const online = el({ role: 'text', label: 'Online', frame: { x: 0.6, y: 0.1, width: 0.3, height: 0.05 } })
+      const { observed, confirms } = await run((n) => {
+        if (n <= 3) return [login, toast]
+        if (n === 4) return [login, toast, online]
+        return last() as unknown as UIElement[]
+      })
+      expect(observed).toEqual(new EffectWatch().observe([login], [login, toast], [login, toast, online]))
+      expect(observed).toEqual({ appear: [{ text: 'Saved', role: 'text' }] })
+      expect(confirms).toBe(2)
+    })
+
+    it('costs no read more when the effect came up before the screen settled', async () => {
+      const { observed, confirms } = await run(() => [login, alert, ok])
+      expect(observed).toEqual({ appear: [{ text: 'OK', role: 'button' }, { text: 'Success', role: 'text' }] })
+      expect(confirms).toBe(1)
+    })
+  })
+
+  // CodeRabbit on #1497: the wait for a still screen before a point touch read the real clock under an injected one.
+  it('waits for a still screen before a point touch on the injected clock', async () => {
+    let now = 0
+    const sleeps: number[] = []
+    const clock = { now: () => now, sleep: async (ms: number) => { sleeps.push(ms); now += ms } }
+    const result = await runFlow(flowOf('steps:\n  - tapOn: [0.5, 0.5]\n'), fakeDriver([[save]]), { pollIntervalMs: 500, defaultTimeoutMs: 10_000, clock })
+    expect(result.status).toBe('passed')
+    // The same screen held for the 250 ms span, read 100 ms apart, all on the injected clock.
+    expect(sleeps).toEqual([100, 100, 100])
+    expect(now).toBe(300)
+  })
+
+  it('gives up waiting for a still screen at the cap, on the injected clock', async () => {
+    let now = 0
+    const sleeps: number[] = []
+    const clock = { now: () => now, sleep: async (ms: number) => { sleeps.push(ms); now += ms } }
+    const driver = fakeDriver([[]])
+    let reads = 0
+    // A screen that never stops changing: the wait ends at its 3 s cap and the touch goes on.
+    driver.queryUITree = vi.fn(async () => [el({ label: 'Loading', frame: { x: 0, y: (reads++ % 100) / 100, width: 0.5, height: 0.01 } })])
+    const result = await runFlow(flowOf('steps:\n  - tapOn: [0.5, 0.5]\n'), driver, { pollIntervalMs: 500, defaultTimeoutMs: 10_000, clock })
+    expect(result.status).toBe('passed')
+    expect(sleeps).toEqual(Array(30).fill(100))
+    expect(now).toBe(3000)
+  })
+
   it('watches what each touch does when asked to, for Verify to write down', async () => {
     const driver = fakeDriver([[save], [saved]])
     const result = await runFlow(flowOf('steps:\n  - tapOn: "Save"\n'), driver, { ...OPTS, observeEffects: true })
@@ -168,6 +460,38 @@ describe('runFlow — what a touch is expected to bring', () => {
 })
 
 // #1125: a point is a fraction of the screen, and on a screen of another size the layout under it differs.
+// MCP Flow Capture's Verify names an agent's taps as Manual's capture names a person's, on the reset device's screen.
+describe('runFlow — naming what a touch went to', () => {
+  const tab = el({ label: 'List', identifier: 'list.bullet', frame: { x: 0.1, y: 0.9, width: 0.2, height: 0.06 } })
+  const icon = el({ role: 'image', label: 'List', identifier: 'list.bullet', frame: { x: 0.17, y: 0.91, width: 0.06, height: 0.03 } })
+
+  it('names a tap and a long press by the form Flow Capture would write, on the screen the step found it in', async () => {
+    const login = el({ label: 'Log in', identifier: 'login' })
+    const result = await runFlow(flowOf('steps:\n  - tapOn: { id: login }\n  - longPressOn: { on: { id: login }, durationMs: 800 }\n'),
+      fakeDriver([[login]]), { ...OPTS, nameTouches: true })
+    expect(result.steps.map((st) => st.named)).toEqual([{ text: 'Log in' }, { text: 'Log in' }])
+  })
+
+  // iOS 27 SwiftUI: a tab button carries its SF Symbol's name as an id on some launches only; its icon always does.
+  it('names a tab button by its label and role where its icon shares its label and id', async () => {
+    const result = await runFlow(flowOf('steps:\n  - tapOn: { id: list.bullet, role: button }\n'), fakeDriver([[tab, icon]]), { ...OPTS, nameTouches: true })
+    expect(result.steps[0]!.named).toEqual({ label: 'List', role: 'button' })
+    // And what a scroll to it searches by, exact on the same screen.
+    expect(result.steps[0]!.namedUntil).toEqual({ label: 'List', role: 'button', exact: true })
+  })
+
+  it('names nothing unless asked, and nothing for a point', async () => {
+    const off = await runFlow(flowOf('steps:\n  - tapOn: { id: list.bullet, role: button }\n'), fakeDriver([[tab, icon]]), OPTS)
+    expect(off.steps[0]!.named).toBeUndefined()
+    const point = await runFlow(flowOf('steps:\n  - tapOn: [0.5, 0.5]\n'), fakeDriver([[tab]]), { ...OPTS, nameTouches: true })
+    expect(point.steps[0]!.named).toBeUndefined()
+    // Only a tap and a long press are named: Flow Capture names no other step by its element.
+    const pinch = await runFlow(flowOf('steps:\n  - pinch: { on: { id: list.bullet, role: button }, scale: 2 }\n'), fakeDriver([[tab, icon]]), { ...OPTS, nameTouches: true })
+    expect(pinch.steps[0]!.status).toBe('passed')
+    expect(pinch.steps[0]!.named).toBeUndefined()
+  })
+})
+
 describe('runFlow — the screen a flow\'s points were made on', () => {
   const iphone = (logicalWidth: number, logicalHeight: number) => ({ ...iosChrome(), logicalWidth, logicalHeight })
   const pointed = 'viewport: { width: 402, height: 874 }\nsteps:\n  - launchApp\n  - tapOn: [0.5, 0.5]\n'
@@ -256,6 +580,114 @@ describe('runFlow — where a touch on an element lands', () => {
     lasting.reach = vi.fn(async () => { throw blip })
     const late = await runFlow(flowOf('steps:\n  - tapOn: "Row 13"\n'), lasting, OPTS)
     expect(late.steps[0]).toMatchObject({ status: 'passed', reach: 'unchecked', reachNote: 'the device did not say where a touch lands: reach query failed: 502' })
+  })
+
+  // Review of #1148 B1: a check that ignores numbers is judged against the screen before the touch. Retries that ask the
+  // device again without reading the screen leave that screen old, and a count the step before moved meanwhile would
+  // pass for this touch's doing.
+  describe('the screen before a touch whose check ignores numbers', () => {
+    const cart = (n: number) => el({ role: 'text', label: `Cart ${n}`, frame: { x: 0, y: 0.1, width: 0.3, height: 0.05 } })
+    const loose = 'steps:\n  - tapOn: "Row 13"\n    expect:\n      appear: [{ text: Cart 3, role: text, ignoreNumbers: true }]\n'
+
+    it('is read again after retries that left it unread, so a count that moved before the touch does not pass it', async () => {
+      const driver = withReach(reachable([0.1, 0.885]))
+      let reads = 0
+      // The first read finds "Cart 4"; by the next, the step before's late answer has made it "Cart 5". The tap changes nothing.
+      driver.queryUITree = vi.fn(async () => (reads++ === 0 ? [row, cart(4)] : [row, cart(5)]))
+      let asks = 0
+      driver.reach = vi.fn(async () => {
+        if (asks++ < 2) throw new TransientQueryError('reach query failed: 502')
+        return [reachable([0.1, 0.885], true)]
+      })
+      const result = await runFlow(flowOf(loose), driver, { pollIntervalMs: 1, defaultTimeoutMs: 200 })
+      expect(result.steps[0]).toMatchObject({ status: 'failed', reach: 'verified' })
+      expect(result.steps[0]!.anchorFailure).toMatchObject({ reason: 'not-shown' })
+    })
+
+    // CodeRabbit on #1462: one ask that hangs to the deadline leaves the screen as old as it, too.
+    it('is read again when the one ask the device got ran out the deadline', async () => {
+      const driver = withReach(reachable([0.1, 0.885]))
+      let reads = 0
+      driver.queryUITree = vi.fn(async () => (reads++ === 0 ? [row, cart(4)] : [row, cart(5)]))
+      driver.reach = vi.fn(async (_e: UIElement[], signal?: AbortSignal) => new Promise<ReachResult[]>((_, reject) => {
+        signal?.addEventListener('abort', () => reject(new TransientQueryError('reach query failed: aborted')))
+      }))
+      const result = await runFlow(flowOf(loose), driver, { pollIntervalMs: 1, defaultTimeoutMs: 30 })
+      expect(driver.reach).toHaveBeenCalledTimes(1)
+      expect(result.steps[0]).toMatchObject({ status: 'failed', reach: 'unchecked' })
+      expect(result.steps[0]!.anchorFailure).toMatchObject({ reason: 'not-shown' })
+    })
+
+    // CodeRabbit on #1462: the read again comes after the point was confirmed, and the row can move in between.
+    it('asks again where the element is when the read again shows it moved, and touches it there', async () => {
+      const moved = el({ label: 'Row 13', frame: { x: 0, y: 0.5, width: 1, height: 0.06 } })
+      const driver = withReach(reachable([0.1, 0.885]))
+      let reads = 0
+      driver.queryUITree = vi.fn(async () => (reads++ === 0 ? [row, cart(4)] : [moved, cart(4)]))
+      let asks = 0
+      driver.reach = vi.fn(async (els: UIElement[]) => {
+        if (asks++ < 1) throw new TransientQueryError('reach query failed: 502')
+        const f = els[0]!.frame
+        return [{ state: 'reachable', point: [0.5, f.y + 0.03], atCentre: true, frame: f } satisfies ReachResult]
+      })
+      await runFlow(flowOf(loose), driver, { pollIntervalMs: 1, defaultTimeoutMs: 200 })
+      expect(driver.reach).toHaveBeenCalledTimes(3)
+      expect(driver.calls).toEqual([['tap', 0.5, 0.53]])
+    })
+
+    // CodeRabbit on #1462, round 3: the device can still reach the old element at its old frame when the screen read
+    // again no longer shows it exactly once, and the step tapped it as verified.
+    it.each([
+      ['gone', [] as UIElement[], /no element matched/],
+      ['matched twice', [el({ label: 'Row 13', frame: { x: 0, y: 0.2, width: 1, height: 0.06 } })], /2 elements match/],
+    ])('finds it again when the read again shows it %s, and does not touch the old one', async (_case, extra, message) => {
+      const driver = withReach(reachable([0.1, 0.885]))
+      let reads = 0
+      driver.queryUITree = vi.fn(async () => (reads++ === 0 ? [row, cart(4)] : extra.length ? [row, ...extra, cart(4)] : [cart(4)]))
+      let asks = 0
+      driver.reach = vi.fn(async () => {
+        if (asks++ < 1) throw new TransientQueryError('reach query failed: 502')
+        return [reachable([0.5, 0.909], true)]
+      })
+      const result = await runFlow(flowOf(loose), driver, { pollIntervalMs: 1, defaultTimeoutMs: 50 })
+      expect(driver.calls).toEqual([])
+      expect(result.steps[0]).toMatchObject({ status: 'failed' })
+      expect(result.steps[0]!.message).toMatch(message)
+    })
+
+    it('gives the read again a bound of its own, and fails as the environment\'s when it runs out', async () => {
+      const driver = withReach(reachable([0.1, 0.885]))
+      let reads = 0
+      driver.queryUITree = vi.fn(async (signal?: AbortSignal) => {
+        if (reads++ === 0) return [row, cart(4)]
+        return new Promise<UIElement[]>((_, reject) => {
+          signal?.addEventListener('abort', () => reject(new TransientQueryError('ui-tree query failed: aborted')))
+        })
+      })
+      let asks = 0
+      driver.reach = vi.fn(async () => {
+        if (asks++ < 1) throw new TransientQueryError('reach query failed: 502')
+        return [reachable([0.1, 0.885], true)]
+      })
+      const result = await runFlow(flowOf(loose), driver, { pollIntervalMs: 1, defaultTimeoutMs: 30 })
+      expect(result.steps[0]!.message).toMatch(/the screen before it could not be read, so what it did cannot be told from what was there/)
+    }, 10_000)
+
+    it('costs no read when the touch went through first time, with or without the key', async () => {
+      const readsBeforeTap = async (yaml: string) => {
+        const driver = withReach(reachable([0.1, 0.885], true))
+        let before = 0
+        driver.queryUITree = vi.fn(async () => {
+          const tapped = driver.calls.some(([c]) => c === 'tap')
+          if (!tapped) before++
+          return tapped ? [row, cart(5)] : [row, cart(4)]
+        })
+        const result = await runFlow(flowOf(yaml), driver, { pollIntervalMs: 1, defaultTimeoutMs: 200 })
+        expect(result.steps[0]).toMatchObject({ status: 'passed' })
+        return before
+      }
+      expect(await readsBeforeTap(loose)).toBe(await readsBeforeTap(loose.replace('Cart 3, role: text, ignoreNumbers: true', 'Cart 5, role: text')))
+    })
   })
 
   // Review of #1147: an agent that never answers held the step for the relay's whole reach deadline (15 s and more).
@@ -826,7 +1258,7 @@ describe('runFlow', () => {
   it('names each step for watchers without what it types', async () => {
     const marks: Record<string, unknown>[] = []
     const driver = fakeDriver([[el({ label: 'ok' })]])
-    await runFlow(flowOf('steps:\n  - inputText: "hunter2"\n  - openUrl: "myapp://reset?token=s3cret"\n  - pressKey: KeyA\n  - pressKey: NumpadComma\n  - pressKey: NumpadStar\n  - pressKey: Enter\n  - pressKey: { code: KeyQ, modifiers: [shift] }\n  - pressKey: { code: ArrowLeft, modifiers: [alt] }\n  - tapOn: "ok"\n'), driver, { ...OPTS, onStep: (m) => marks.push(m) })
+    await runFlow(flowOf('steps:\n  - inputText: "hunter2"\n  - openUrl: "myapp://reset?token=s3cret"\n  - pressKey: KeyA\n  - pressKey: NumpadComma\n  - pressKey: NumpadStar\n  - pressKey: Enter\n  - pressKey: { code: KeyQ, modifiers: [shift] }\n  - pressKey: { code: ArrowLeft, modifiers: [alt] }\n  - tapOn: "ok"\n'), driver, { ...OPTS, clock: virtualClock(), onStep: (m) => marks.push(m) })
     expect(marks.filter((m) => m['phase'] === 'start').map((m) => m['label'])).toEqual([
       'inputText (7 chars)', 'openUrl', 'pressKey(character)', 'pressKey(character)', 'pressKey(character)', 'pressKey(Enter)',
       'pressKey(shift+character)', 'pressKey(alt+ArrowLeft)', 'tapOn("ok")',
@@ -873,9 +1305,12 @@ describe('runFlow', () => {
 
   it('polls the tree until the element appears', async () => {
     const driver = fakeDriver([[], [], [el({ label: 'OK' })]])
-    const result = await runFlow(flowOf('steps:\n  - tapOn: "OK"\n'), driver, { ...OPTS, defaultTimeoutMs: 500 })
+    let now = 0
+    const clock = { now: () => now, sleep: async (ms: number) => { now += ms } }
+    const result = await runFlow(flowOf('steps:\n  - tapOn: "OK"\n'), driver, { ...OPTS, defaultTimeoutMs: 500, clock })
     expect(result.status).toBe('passed')
-    expect(driver.queryUITree).toHaveBeenCalledTimes(3)
+    // The read it appeared in, then once more after the transition window (#1505): it arrived just now.
+    expect(driver.queryUITree).toHaveBeenCalledTimes(4)
   })
 
   it('retries a transient query error (foreground race), then resolves', async () => {
@@ -1063,6 +1498,19 @@ describe('runFlow', () => {
     const row = (label: string, y: number) => el({ label, role: 'cell', frame: { x: 0, y, width: 1, height: 0.05 } })
     const swipes = (driver: ReturnType<typeof fakeDriver>) => driver.calls.filter((c) => c[0] === 'swipe')
 
+    // #1218's E2E: a label matched in part stopped the search on Row 20 and the tap after it matched Row 20 and Row 21.
+    it('stops an exact label search only where that label is, past one that contains it', async () => {
+      const screens = [[row('Row 1', 0.3)], [row('Row 20', 0.3), row('Row 21', 0.4)], [row('Row 2', 0.3)]]
+      const exact = listDriver(screens)
+      const result = await runFlow(flowOf('steps:\n  - scroll: { until: { label: "Row 2", exact: true } }\n'), exact, OPTS)
+      expect(result.status).toBe('passed')
+      expect(swipes(exact)).toHaveLength(2)
+      // The bare text it replaces stopped one screen early: what Flow Capture wrote before.
+      const bare = listDriver(screens)
+      await runFlow(flowOf('steps:\n  - scroll: { until: "Row 2" }\n'), bare, OPTS)
+      expect(swipes(bare)).toHaveLength(1)
+    })
+
     it('sends no swipe when the element is already on screen', async () => {
       const driver = fakeDriver([[row('Row 16', 0.5)]])
       const result = await runFlow(flowOf('steps:\n  - scroll: { until: "Row 16" }\n'), driver, OPTS)
@@ -1142,7 +1590,7 @@ describe('runFlow', () => {
     // iOS a tap on a moving list only stops it, so the step passed with nothing tapped.
     it('waits for what it found to stop moving before the next step, once it has swiped', async () => {
       const driver = fakeDriver([[row('Row 1', 0.3)], [row('Row 16', 0.6)], [row('Row 16', 0.5)], [row('Row 16', 0.4)], [row('Row 16', 0.4)]])
-      const result = await runFlow(flowOf('steps:\n  - scroll: { until: "Row 16" }\n  - tapOn: "Row 16"\n'), driver, OPTS)
+      const result = await runFlow(flowOf('steps:\n  - scroll: { until: "Row 16" }\n  - tapOn: "Row 16"\n'), driver, { ...OPTS, clock: virtualClock() })
       expect(result.status).toBe('passed')
       expect(driver.calls.find((c) => c[0] === 'tap')).toEqual(['tap', 0.5, 0.425])
     })
@@ -1789,7 +2237,7 @@ describe('runFlow — hardware buttons, long press and pinch', () => {
 
   it('waits for the element, then holds its center for the step\'s time', async () => {
     const driver = fakeDriver([[], [el({ label: 'Save' })]])
-    const result = await runFlow(flowOf('steps:\n  - longPressOn: { on: "Save", durationMs: 1500 }\n'), driver, { ...OPTS, defaultTimeoutMs: 1000 })
+    const result = await runFlow(flowOf('steps:\n  - longPressOn: { on: "Save", durationMs: 1500 }\n'), driver, { ...OPTS, defaultTimeoutMs: 1000, clock: virtualClock() })
     expect(result.status).toBe('passed')
     expect(driver.calls).toEqual([['longPress', 0.5, 0.55, 1500]])
     expect(result.steps[0]!.name).toBe('longPressOn("Save", 1500ms)')
@@ -1835,7 +2283,7 @@ describe('runFlow — hardware buttons, long press and pinch', () => {
   it('names the steps for watchers', async () => {
     const marks: Record<string, unknown>[] = []
     const driver = fakeDriver([[el({ label: 'Map' })]])
-    await runFlow(flowOf('steps:\n  - pressButton: volume_up\n  - longPressOn: Map\n  - pinch: { on: Map, scale: 2 }\n  - pinch: { on: [0.5, 0.5], scale: 0.5 }\n'), driver, { ...OPTS, onStep: (m) => marks.push(m) })
+    await runFlow(flowOf('steps:\n  - pressButton: volume_up\n  - longPressOn: Map\n  - pinch: { on: Map, scale: 2 }\n  - pinch: { on: [0.5, 0.5], scale: 0.5 }\n'), driver, { ...OPTS, clock: virtualClock(), onStep: (m) => marks.push(m) })
     expect(marks.filter((m) => m['phase'] === 'start').map((m) => m['label'])).toEqual([
       'pressButton(volume_up)', 'longPressOn("Map", 1000ms)', 'pinch("Map", ×2)', 'pinch([0.5,0.5], ×0.5)',
     ])
@@ -1871,12 +2319,18 @@ describe('runFlow — a button the device lacks', () => {
       expect(driver.calls).toEqual([['pressKey', 'KeyA'], ['inputText', '안녕']])
     })
 
-    it('fails the step as the environment\'s, typing nothing, when the device cannot select', async () => {
+    // An agent before #1126 refuses as `unsupported`, one after as `device-lacks` (as the refusal, or as the
+    // `DeviceLacksError` a driver made of it): either way the device cannot, and a run keeps it for the next flow.
+    it.each([
+      ['unsupported', () => new InputRefusedError('unsupported', new PlatformError('not supported'))],
+      ['device-lacks', () => new InputRefusedError('device-lacks', new PlatformError('cannot'))],
+      ['a driver\'s DeviceLacksError', () => new DeviceLacksError('cannot', { cause: new InputRefusedError('device-lacks', new PlatformError('cannot')) })],
+    ] as const)('fails the step as the environment\'s, typing nothing, when the device cannot select (%s)', async (_name, refusal) => {
       for (const flow of [replaceFlow, 'steps:\n  - inputText: { secret: PASSWORD, replace: true }\n']) {
         const driver = fakeDriver([[]])
-        vi.mocked(driver.pressKey).mockRejectedValue(new InputRefusedError('unsupported', new PlatformError('not supported')))
+        vi.mocked(driver.pressKey).mockRejectedValue(refusal())
         const result = await runFlow(flowOf(flow), driver, { ...OPTS, platform: 'android', secrets: { PASSWORD: 'pw' } })
-        expect(result).toMatchObject({ status: 'failed', failureKind: 'environment' })
+        expect(result).toMatchObject({ status: 'failed', failureKind: 'environment', deviceLacks: true })
         expect(result.failureMessage).toMatch(/cannot select what a field holds/)
         expect(result).not.toHaveProperty('failedBeforeRun')
         expect(driver.inputText).not.toHaveBeenCalled()
@@ -2055,10 +2509,98 @@ describe('points and secrets', () => {
     expect(result.failureMessage).toBe('inputText(secret PASSWORD): typing the secret PASSWORD failed: session s1 ended: the device was shut down')
   })
 
+  // #1398: the agent's prose stays out (an older agent's could quote the text), the uncertainty does not.
+  it('says a secret it could not confirm may have landed, without the agent\'s words', async () => {
+    const driver = fakeDriver([[]])
+    vi.mocked(driver.inputText).mockRejectedValueOnce(new InputUnconfirmedError('type text was not confirmed: hunter2 — it may have reached the device'))
+    const result = await runFlow(flowOf('steps:\n  - inputText: { secret: PASSWORD }\n'), driver, { ...OPTS, secrets: { PASSWORD: 'hunter2' } })
+    expect(result.failureMessage).toBe('inputText(secret PASSWORD): typing the secret PASSWORD failed (not confirmed; it may still have landed)')
+  })
+
   it('refuses it with no secrets at all, as run_flow runs', async () => {
     const driver = fakeDriver([[]])
     const result = await runFlow(flowOf('steps:\n  - inputText: { secret: TAPFLOW_TOKEN }\n'), driver, OPTS)
     expect(driver.calls).toEqual([])
     expect(result.failedBeforeRun).toBe(true)
+  })
+})
+
+// #1404: the step's `replace` reaches the driver, so an agent that types from inside the app can select there too.
+describe('inputText replace', () => {
+  it('passes replace to the driver with the text', async () => {
+    const driver = fakeDriver([[]])
+    await runFlow(flowOf('steps:\n  - inputText: { text: "12", replace: true }\n  - inputText: "3"\n'), driver, OPTS)
+    expect(vi.mocked(driver.inputText).mock.calls).toEqual([['12', true], ['3', false]])
+  })
+})
+
+// F8: iOS types by pasting, and a field that refuses paste (an OTP field) gets nothing; the agent says so before sending
+// the chord (`field-refused`), so typing the digits as keys cannot type them twice.
+describe('a field that refuses pasted text', () => {
+  const refused = () => new InputRefusedError('field-refused', new PlatformError('type text was refused by the device (field-refused): the focused field refuses pasted text'))
+
+  it('types digits one key at a time, and passes', async () => {
+    const driver = fakeDriver([[]])
+    vi.mocked(driver.inputText).mockRejectedValueOnce(refused())
+    const result = await runFlow(flowOf('steps:\n  - inputText: "0429"\n'), driver, OPTS)
+    expect(result.status).toBe('passed')
+    expect(driver.calls).toEqual([['pressKey', 'Digit0'], ['pressKey', 'Digit4'], ['pressKey', 'Digit2'], ['pressKey', 'Digit9']])
+  })
+
+  // Pre-PR E2E (iOS 26.5): keys after ⌘A appended, `991234` and `91234`, with the step passed.
+  it('fails a replace at once, as the product\'s, without typing keys', async () => {
+    const driver = fakeDriver([[]])
+    vi.mocked(driver.inputText).mockRejectedValueOnce(refused())
+    const result = await runFlow(flowOf('steps:\n  - inputText: { text: "12", replace: true }\n'), driver, OPTS)
+    expect(result.status).toBe('failed')
+    expect(result.failureKind).toBe('product')
+    expect(result.failureMessage).toContain('cannot be replaced one key at a time')
+    expect(driver.calls.filter(([op]) => op === 'pressKey').map(([, code]) => code)).toEqual(['KeyA'])
+  })
+
+  // A letter comes out as the device's input method makes it (#1134), so it is not typed as a key.
+  it('fails at once, as the product\'s, when the text is not only digits', async () => {
+    const driver = fakeDriver([[]])
+    vi.mocked(driver.inputText).mockRejectedValueOnce(refused())
+    const result = await runFlow(flowOf('steps:\n  - inputText: "ab12"\n'), driver, OPTS)
+    expect(result.status).toBe('failed')
+    expect(result.failureKind).toBe('product')
+    expect(result.failureMessage).toContain('only digits are typed one key at a time')
+    expect(driver.calls.filter(([op]) => op === 'pressKey')).toEqual([])
+  })
+
+  it('leaves other refusals as they were: no keys', async () => {
+    const driver = fakeDriver([[]])
+    vi.mocked(driver.inputText).mockRejectedValueOnce(new InputRefusedError('unsupported', new PlatformError('not supported')))
+    const result = await runFlow(flowOf('steps:\n  - inputText: "1234"\n'), driver, OPTS)
+    expect(result.status).toBe('failed')
+    expect(driver.calls.filter(([op]) => op === 'pressKey')).toEqual([])
+  })
+
+  it('types a secret\'s digits, and says why it failed without them', async () => {
+    const driver = fakeDriver([[]])
+    vi.mocked(driver.inputText).mockRejectedValueOnce(refused())
+    const passed = await runFlow(flowOf('steps:\n  - inputText: { secret: PIN }\n'), driver, { ...OPTS, secrets: { PIN: '7391' } })
+    expect(passed.status).toBe('passed')
+    expect(driver.calls.map(([, code]) => code)).toEqual(['Digit7', 'Digit3', 'Digit9', 'Digit1'])
+
+    const words = fakeDriver([[]])
+    vi.mocked(words.inputText).mockRejectedValueOnce(refused())
+    const failed = await runFlow(flowOf('steps:\n  - inputText: { secret: PIN }\n'), words, { ...OPTS, secrets: { PIN: 'hunter2' } })
+    expect(failed.failureMessage).toBe('inputText(secret PIN): typing the secret PIN failed: the focused field refuses pasted text, and only digits are typed one key at a time')
+  })
+
+  // A session failure names its request, and the request is the key: one digit of the secret.
+  it('keeps the key out of a secret\'s failure part way, and its class', async () => {
+    const driver = fakeDriver([[]])
+    vi.mocked(driver.inputText).mockRejectedValueOnce(refused())
+    vi.mocked(driver.pressKey)
+      .mockImplementationOnce(async () => {})
+      .mockRejectedValueOnce(markEnvironmentFailure(new SessionEndedError('pressKey Digit3 failed: the relay ended session s1', 'unknown')))
+    const result = await runFlow(flowOf('steps:\n  - inputText: { secret: PIN }\n'), driver, { ...OPTS, secrets: { PIN: '7391' } })
+    // The session note stays (CodeRabbit on #1445); the key it named does not.
+    expect(result.failureMessage).toBe('inputText(secret PIN): typing the secret PIN failed: the focused field refuses pasted text, and typing it one key at a time failed: a key press failed: the relay ended session s1')
+    expect(result.failureMessage).not.toMatch(/Digit|7391|3/)
+    expect(result.failureKind).toBe('environment')
   })
 })

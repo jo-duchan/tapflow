@@ -69,7 +69,7 @@ describe('upload size-limit handling', () => {
     // Nested, because recordings go beside uploads (`<uploads>/../recordings`), not under the system tmp root.
     uploadsDir = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'tapflow-uploads-')), 'uploads')
     fs.mkdirSync(uploadsDir)
-    server = new RelayServer({ port: 0, uploadsDir })
+    server = new RelayServer({ port: 0, listenHost: '127.0.0.1', uploadsDir })
     await server.start()
     port = (server.address() as { port: number }).port
   })

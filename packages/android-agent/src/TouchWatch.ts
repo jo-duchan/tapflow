@@ -105,6 +105,7 @@ export class TouchWatch {
     this.now = deps.now ?? (() => performance.now())
     this.sleep = deps.sleep ?? ((ms) => new Promise((resolve) => setTimeout(resolve, ms)))
     void deps.hold(serial, true).catch(() => {})
+    // periodic: android-touch-keepalive
     this.keepAlive = setInterval(() => { void deps.ping(serial).catch(() => {}) }, deps.keepAliveMs ?? KEEP_ALIVE_MS)
     this.keepAlive.unref?.()
   }

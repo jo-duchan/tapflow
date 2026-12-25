@@ -1,11 +1,19 @@
 const BASE = import.meta.env.VITE_API_BASE ?? ''
 
+export interface ApiResult<T> {
+  data: T | null
+  status: number
+  error?: string
+  /** The parsed error body, for refusals that carry fields beyond `error` (a build's 409 blockers). */
+  errorBody?: unknown
+}
+
 async function request<T>(
   method: string,
   path: string,
   body?: unknown,
   headers?: Record<string, string>
-): Promise<{ data: T | null; status: number; error?: string }> {
+): Promise<ApiResult<T>> {
   const res = await fetch(`${BASE}${path}`, {
     method,
     credentials: 'include',
@@ -15,8 +23,13 @@ async function request<T>(
 
   if (res.status === 204) return { data: null, status: 204 }
 
-  const json = await res.json().catch(() => null)
-  if (!res.ok) return { data: null, status: res.status, error: json?.error ?? 'Request failed' }
+  const json: unknown = await res.json().catch(() => null)
+  if (!res.ok) {
+    const error = typeof json === 'object' && json !== null && 'error' in json && typeof json.error === 'string'
+      ? json.error
+      : 'Request failed'
+    return { data: null, status: res.status, error, errorBody: json ?? null }
+  }
   return { data: json as T, status: res.status }
 }
 

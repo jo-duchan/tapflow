@@ -69,7 +69,7 @@ Byte sizes in these tables are binary: 1 MB is 1,048,576 bytes, and 1 GB is 1,02
 | `TAPFLOW_TRUSTED_PROXIES` | — | empty | Comma-separated IPs of trusted reverse proxies (e.g. `127.0.0.1,::1`). Set it when the relay runs behind a same-host reverse proxy, so it reads the real client IP from `X-Forwarded-For` instead of the proxy's address. Empty turns forwarded-header parsing off. |
 | `TAPFLOW_BUILD_TTL_DAYS` | — | `7` | Days a build is kept after its deletion is scheduled, before its files and record are purged. Deletion is scheduled by hand; marking a build **Done** does not delete it. |
 | `TAPFLOW_MAX_BUILD_BYTES` | — | `524288000` (500 MB) | Maximum build upload size (bytes). |
-| `TAPFLOW_MAX_UNPACKED_BYTES` | — | 4× the upload limit | Maximum unpacked size of an iOS `.tar.gz` build (bytes). |
+| `TAPFLOW_MAX_UNPACKED_BYTES` | — | 4× the upload limit | Maximum unpacked size of an iOS build (bytes). A `.tar.gz` is measured as it unpacks; an `.app.zip` is judged by the sizes its entries declare. |
 | `TAPFLOW_MAX_COMMENT_BYTES` | — | `5242880` (5 MB) | Maximum size of a comment's image attachment (bytes). |
 | `TAPFLOW_MAX_RECORDING_BYTES` | — | `2147483648` (2 GB) | Maximum size of a session recording file (bytes). A recording whose file is larger is not kept. The dashboard records a session into one file, roughly 1 GB an hour. |
 | `TAPFLOW_MIN_FREE_DISK_BYTES` | — | `1073741824` (1 GB) | Minimum free space an upload must leave on the disk (bytes). A build, recording, comment attachment, profile or team image, or flow run screenshot that would take the disk below this is refused with `507`, and what was written is removed. By default the database is on the same disk, so uploads that filled it would stop sign-in and writes too. `0` turns the check off. |
@@ -154,6 +154,7 @@ These variables are set on the **agent** (`tapflow agent start` or `tapflow star
 | `TAPFLOW_MAX_SIZE_EXTERNAL` | `1000` | Cap (px) for external connections when `TAPFLOW_MAX_SIZE` is unset. |
 | `TAPFLOW_IOS_MAX_SIZE` / `TAPFLOW_ANDROID_MAX_SIZE` | per connection | Per-platform override of `TAPFLOW_MAX_SIZE`. |
 | `TAPFLOW_ANDROID_FPS` | `30` | Android emulator capture frame rate (gRPC). |
+| `TAPFLOW_ANDROID_MMAP` | on | On Android Emulator 37.2.12 or later, the emulator writes its frames to a file the encoder reads, so they do not pass through the agent's process. `0` sends them through the agent on every emulator, as older emulators always do. |
 | `TAPFLOW_ANDROID_BACKEND` | by device | `grpc` or `scrcpy` (the fallback). When unset, emulators use gRPC. |
 | `TAPFLOW_ANDROID_GRPC_PORT` | `8554` | First port tried for the gRPC port of an emulator tapflow boots. The first free port from here, stepping by 2, is used. |
 | `TAPFLOW_AUDIO` | on | `off` turns device audio streaming off. See [Audio](/testing/audio). |

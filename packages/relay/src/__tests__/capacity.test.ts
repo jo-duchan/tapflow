@@ -76,7 +76,7 @@ describe('TAPFLOW_MAX_AUTOMATED_DEVICES', () => {
     else process.env['TAPFLOW_MAX_AUTOMATED_DEVICES'] = value
     const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
     try {
-      const cap = (new RelayServer({ port: 0 }) as unknown as { automatedCapOverride: number | null }).automatedCapOverride
+      const cap = (new RelayServer({ port: 0, listenHost: '127.0.0.1' }) as unknown as { automatedCapOverride: number | null }).automatedCapOverride
       return { cap, warned: warn.mock.calls.map((c) => c.join(' ')).join('\n') }
     } finally {
       warn.mockRestore()

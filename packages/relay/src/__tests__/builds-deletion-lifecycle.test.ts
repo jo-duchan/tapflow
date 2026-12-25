@@ -19,8 +19,8 @@ function insertAppAndBuild(filePath: string): number {
   db.prepare(`INSERT INTO apps (name, platform) VALUES ('Coffee', 'ios')`).run()
   const app = db.prepare('SELECT id FROM apps ORDER BY id DESC LIMIT 1').get() as { id: number }
   const r = db.prepare(`
-    INSERT INTO builds (app_id, version_name, build_number, bundle_id, file_path)
-    VALUES (?, '1.0.0', '1', 'com.example.coffee', ?)
+    INSERT INTO builds (id, app_id, version_name, build_number, bundle_id, file_path)
+    VALUES ((SELECT high_water FROM build_id_high_water WHERE only = 1) + 1, ?, '1.0.0', '1', 'com.example.coffee', ?)
   `).run(app.id, filePath)
   return Number(r.lastInsertRowid)
 }
@@ -180,7 +180,7 @@ describe('builds deletion lifecycle: HTTP endpoints', () => {
   beforeEach(async () => {
     buildId = insertAppAndBuild('/tmp/http.zip')
     uploadsDir = fs.mkdtempSync(path.join(os.tmpdir(), 'tapflow-da-up-'))
-    server = new RelayServer({ port: 0, uploadsDir })
+    server = new RelayServer({ port: 0, listenHost: '127.0.0.1', uploadsDir })
     await server.start()
     port = (server.address() as { port: number }).port
   })

@@ -43,7 +43,7 @@ describe('RelayServer — a trusted proxy that sends no X-Forwarded-For', () => 
   afterEach(async () => { await server?.stop(); server = null; vi.restoreAllMocks() })
 
   async function start(trustedProxies: string[]) {
-    server = new RelayServer({ port: 0, trustedProxies })
+    server = new RelayServer({ port: 0, listenHost: '127.0.0.1', trustedProxies })
     await server.start()
     return (server.address() as { port: number }).port
   }

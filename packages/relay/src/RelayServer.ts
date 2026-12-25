@@ -10,7 +10,7 @@ import { SessionManager, isAiClientKind } from './SessionManager.js'
 import type { AgentIdentity, InstalledBuild, Session } from './SessionManager.js'
 import type { AgentResources } from './types.js'
 import type { DeviceDetails, UIElement } from './types.js'
-import type { ReachResult, ReachTarget, RelayedTouchEnd, TouchLanding, TouchObservation } from '@tapflowio/protocol'
+import type { ReachResult, ReachTarget, RelayedTouchEnd, TouchLanding, TouchObservation, UiFieldRead } from '@tapflowio/protocol'
 import type { AdmissionRefusal, BootRefusalReason, ChromePayload, LeaseRefusalReason, InputErrorReason, KeyboardState, MacAdmission, RelayOutbound, PosturesPayload, WatchActionKind, WatchRefusal } from '@tapflowio/protocol'
 import { gestureAction, keyForWatchers, pinchAction } from './lib/watchActions.js'
 import { HostBootGate, GATE_DEFAULTS, type BooterClass, type Effect, type GateEvent, type GateTiming } from './admission/HostBootGate.js'
@@ -24,12 +24,12 @@ import type { ParsedInbound, ParseFailure, ParseResult } from '@tapflowio/protoc
 import { Router, json, readBodyLimited } from './router.js'
 import { readReachTargets, REACH_BODY_MAX_BYTES, REACH_MS_PER_TARGET } from './lib/reach.js'
 import { requireViewAuth, requireAuth, getAuth, verifyPat, touchPat, findPat, findUser } from './middleware/auth.js'
-import { AGENT_SCOPE, VIEW_SCOPE, WS_ACCESS_CHANGED_REASON, WS_AGENT_OWNER_REASON, WS_SCOPE_REASON, classifyConnection, isAffectedBy, revalidatePrincipal, type AuthChange, type SocketPrincipal } from './lib/connectionAuth.js'
+import { AGENT_SCOPE, VIEW_SCOPE, WS_ACCESS_CHANGED_REASON, WS_AGENT_OWNER_REASON, WS_ORIGIN_REASON, WS_SCOPE_REASON, classifyConnection, isAffectedBy, revalidatePrincipal, type AuthChange, type SocketPrincipal } from './lib/connectionAuth.js'
 import { isTunnelIngress, markTunnelIngress, proxiedWithoutForwardedFor, resolveClientAddress, resolveRequestClient } from './lib/clientAddress.js'
 import { BuildTicketStore } from './lib/buildTickets.js'
 import { resolveBuildFile } from './lib/buildFiles.js'
 import { resolveCorsHeaders } from './lib/cors.js'
-import { isCsrfBlocked } from './lib/csrf.js'
+import { isCsrfBlocked, isCrossSiteWebSocket, isLoopbackAddressed } from './lib/csrf.js'
 import { pickLanAddress, runningInContainer } from './lib/lanAddress.js'
 import { containerWithoutAgentUrlWarning, containerWithoutPublicUrlWarning } from './lib/proxyConfig.js'
 import { config, getJwtSecret, type LaunchDefaults } from './lib/config.js'
@@ -124,39 +124,38 @@ function sniffImageFormat(buf: Buffer): 'png' | 'jpeg' | null {
 }
 import { handleVerifyReset, handleDoReset, handleSendMemberReset } from './api/passwordReset.js'
 import { EMAIL_KEY_SQL } from './lib/email.js'
-import { handleListBuilds, handleGetBuild, handleUpdateBuild, handleUploadBuild, handleScheduleBuildDeletion, handleCancelBuildDeletion, purgeExpiredBuilds } from './api/builds.js'
+import { handleListBuilds, handleGetBuild, handleUpdateBuild, handleUploadBuild, handleScheduleBuildDeletion, handleCancelBuildDeletion, handleDeleteBuild, purgeExpiredBuilds } from './api/builds.js'
 import type { BuildFileDirs } from './lib/buildDeletion.js'
 import { handleListApps, handleCreateApp, handleUpdateApp, handleDeleteApp, handleMergeApp, handleSplitApp } from './api/apps.js'
 import { handleDeviceFavourite, handlePutDevicePrefs, withDevicePrefs } from './api/devicePrefs.js'
 import { handleListWebhooks, handleCreateWebhook, handleUpdateWebhook, handleDeleteWebhook } from './api/webhooks.js'
-import { handleListComments, handleCreateComment, handleDeleteComment } from './api/comments.js'
+import { handleListComments, handleCreateComment, handleDeleteComment, sweepOrphanCommentAttachments } from './api/comments.js'
 import { handleListMembers, handleInvite, handleUpdateMember, handleDeleteMember } from './api/team.js'
 import { handleListTokens, handleCreateToken, handleRevokeToken } from './api/tokens.js'
 import { handleGetSettings, handleUpdateSettings } from './api/settings.js'
 import { handleUpdateProfile } from './api/profile.js'
 import { handleUploadRecording, handleListRecordings, handleDownloadRecording, purgeExpiredRecordings } from './api/recordings.js'
 import { handleEndVideo, handleOpenVideo, handleVideoChunk, handleVideoData, handleVideoIndex, purgeRunVideos, releaseStaleVideoReservations, runVideosDirFor, videoSummaries } from './api/runVideos.js'
-import { abandonRunsOf, handleCreateRun, handleFinishRun, handleReportDevice, handleStartFlow, handleGetFlowScreenshot, handleGetRun, handleListRuns, handleReportFlow, handleUploadFlowScreenshot, purgeExpiredRuns, runScreenshotsDirFor, type RunHolders } from './api/runs.js'
+import { abandonRunsOf, forgetStartedFlowsOfStoppedRuns, handleCreateRun, handleFinishRun, handleReportDevice, handleStartFlow, handleGetFlowScreenshot, handleGetRun, handleListRuns, handleReportFlow, handleUploadFlowScreenshot, purgeExpiredRuns, runScreenshotsDirFor, type RunHolders } from './api/runs.js'
 import { handleListAgents, handleGetAgentResources } from './api/agents.js'
 import { handleDropSnapshot, handleGetSnapshot, handleGetThumbnail, handlePause, handlePutThumbnail, handleTakeSnapshot, handleUpdatePreferences } from './api/captures.js'
 import { CaptureStore, FIELD_READ_TIMEOUT_MS, type FieldRead, type Holder } from './capture/CaptureStore.js'
 import { FlowCapturePreference } from './capture/preference.js'
 
 /**
- * `fs.existsSync` with the same answer, asked asynchronously.
+ * Async regular-file check for the static and upload paths.
  *
- * The static and upload paths used the synchronous call, once for the file and twice more when
- * the precompressed siblings were probed. Every request paid for it, and the cost is the event
- * loop standing still for the length of the call — the one thing a server serving a dashboard
- * must not do while other requests are in flight.
+ * These paths previously used `fs.existsSync` — once for the file and twice more when
+ * precompressed siblings were probed — blocking the event loop while other requests waited.
  *
- * A path that cannot be stat-ed is "not there", not an error: the file is simply not on disk,
- * and the caller answers that with a 404.
+ * Only regular files (`stats.isFile()`) count as servable: a directory path (e.g. `/assets/`
+ * or `/uploads/builds`) would otherwise pass the check, write HTTP 200, and fail `EISDIR`
+ * when `createReadStream` opens it — skipping `serveStatic`'s `<dir>/index.html` and SPA
+ * fallback and destroying `serveUpload`'s socket instead of returning 404.
  */
 async function fileExists(filePath: string): Promise<boolean> {
   try {
-    await fs.promises.stat(filePath)
-    return true
+    return (await fs.promises.stat(filePath)).isFile()
   } catch {
     return false
   }
@@ -261,6 +260,25 @@ export function ownerKeyFor(
 /** Who drives a session, as Flow Capture judges it: the kind the client declared and the person behind it. */
 function captureHolder(session: Session): Holder {
   return { kind: session.holderKind, user: session.ownerUser }
+}
+
+/** Every reason this build knows: exhaustive, so a new one is a compile error here rather than an unknown one. */
+const INPUT_ERROR_REASONS: Record<InputErrorReason, true> = {
+  'not-booted': true, 'channel-unavailable': true, 'channel-starting': true, 'dispatch-failed': true,
+  unsupported: true, malformed: true, 'no-gesture': true, 'not-session-owner': true, unconfirmed: true,
+  // Nothing was sent (#1126), so it never may have landed: an ack is recorded and Match leaves the input out.
+  'device-lacks': true,
+  // Nothing was sent either (F8): the field refuses paste, and iOS did not send the chord.
+  'field-refused': true,
+  // Nothing typed either (#1404): the app's own input rules refused the text.
+  'input-rejected': true,
+}
+
+/** An input error that says the input may have reached the device: `unconfirmed`, or a present reason this build does
+ *  not know, which protocol's rule reads as `unconfirmed`. Present means a non-empty string; absent is a refusal. */
+function mayHaveLanded(reason: unknown): boolean {
+  if (typeof reason !== 'string' || reason === '') return false
+  return reason === 'unconfirmed' || !Object.hasOwn(INPUT_ERROR_REASONS, reason)
 }
 
 /** One line per rejecting socket per second, at most. See `RelayServer.logInboundRejection`. */
@@ -569,7 +587,27 @@ export class RelayServer {
     errorType: PendingErrorType
   }>()
 
-  constructor(private readonly options: { port: number; publicDir?: string; uploadsDir?: string; idleTimeoutMs?: number; wsBackpressureBytes?: number; screenshotTimeoutMs?: number; uiTreeTimeoutMs?: number; trustedProxies?: string[]; corsOrigins?: string[]; tls?: { cert: string; key: string }; agentGraceMs?: number; pendingBootTtlMs?: number; bootGate?: Partial<GateTiming>; evictionGraceMs?: number; tunnel?: TunnelRuntime; tunnelPort?: number; launchDefaults?: LaunchDefaults }) {
+  /**
+   * Every `app:install` dispatched to an agent that has not yet reached a terminal reply, keyed by
+   * `sessionId + NUL + requestId`. Kept separately from `session.pendingInstall` because a newer install
+   * supersedes `pendingInstall` while the previous install is still running on the agent. Released on
+   * dispatch failure, terminal reply and session removal. An agent that drops keeps its entries while its sessions are
+   * held, and a rebind moves them to the new socket: the agent may still finish the install and reply there.
+   */
+  private readonly installsInFlight = new Map<string, {
+    sessionId: string
+    agentSocket: WebSocket
+    requester: WebSocket
+    requestId: string
+    buildId: number
+    /** Set by force delete after answering the requester so a late terminal reply is dropped. */
+    deleted?: true
+    /** What a success records as installed when an agent drop took the session's `pendingInstall` for this install.
+     *  Cleared by anything that would have dropped that record since: another install, a shutdown, a reset, a cold ready. */
+    landsAs?: InstalledBuild
+  }>()
+
+  constructor(private readonly options: { port: number; listenHost?: string; publicDir?: string; uploadsDir?: string; idleTimeoutMs?: number; wsBackpressureBytes?: number; screenshotTimeoutMs?: number; uiTreeTimeoutMs?: number; trustedProxies?: string[]; corsOrigins?: string[]; tls?: { cert: string; key: string }; agentGraceMs?: number; pendingBootTtlMs?: number; bootGate?: Partial<GateTiming>; evictionGraceMs?: number; tunnel?: TunnelRuntime; tunnelPort?: number; launchDefaults?: LaunchDefaults }) {
     // 0 on both sides is two ephemeral ports, which is what the tests ask for.
     if (options.tunnelPort !== undefined && options.tunnelPort !== 0 && options.tunnelPort === options.port) {
       throw new Error(`The tunnel port (${options.tunnelPort}) must differ from the relay port. Set TAPFLOW_TUNNEL_PORT to another port.`)
@@ -685,6 +723,21 @@ export class RelayServer {
     this.router.get('/api/v1/builds', handleListBuilds)
     this.router.get('/api/v1/builds/:id', handleGetBuild)
     this.router.patch('/api/v1/builds/:id', handleUpdateBuild)
+    this.router.delete('/api/v1/builds/:id', (req, res, params) => handleDeleteBuild(req, res, params, {
+      dirs: this.buildFileDirs(),
+      runHolders: this.runHolders,
+      usageContext: () => ({
+        sessions: this.sessions.all(),
+        watchersOf: (sessionId) => this.sessions.watchersOf(sessionId),
+        hasInFlightInstall: (buildId) => this.hasInFlightInstall(buildId),
+      }),
+      onDeleted: (buildId, info) => {
+        this.cancelInstallsForDeletedBuild(buildId)
+        forgetStartedFlowsOfStoppedRuns()
+        const codes = info.blockers.map((b) => b.reason).join(',') || 'none'
+        logger.info(`build deleted: buildId=${buildId} actorId=${info.actorId} force=${info.force} blockers=${codes}`)
+      },
+    }))
     this.router.post('/api/v1/builds/:id/schedule-deletion', handleScheduleBuildDeletion)
     this.router.delete('/api/v1/builds/:id/schedule-deletion', handleCancelBuildDeletion)
     this.router.post('/api/v1/builds', (req, res) => handleUploadBuild(req, res, u))
@@ -704,7 +757,7 @@ export class RelayServer {
     // comments
     this.router.get('/api/v1/comments', handleListComments)
     this.router.post('/api/v1/comments', (req, res) => handleCreateComment(req, res, u))
-    this.router.delete('/api/v1/comments/:id', handleDeleteComment)
+    this.router.delete('/api/v1/comments/:id', (req, res, params) => handleDeleteComment(req, res, params, u))
 
     // team
     this.router.get('/api/v1/team/members', handleListMembers)
@@ -765,7 +818,7 @@ export class RelayServer {
     // output. Same locality rule and proxy list as `auth/init` and the WebSocket handshake, so the tunnel
     // listener is remote here too.
     this.router.get('/api/v1/logs', (req, res) => {
-      if (!resolveRequestClient(req, this.options.trustedProxies ?? []).isLocal) {
+      if (!resolveRequestClient(req, this.options.trustedProxies ?? []).isLocal || !isLoopbackAddressed(req.headers)) {
         return json(res, 403, { error: LOGS_FORBIDDEN_MESSAGE })
       }
       const url = new URL(req.url ?? '/', `http://localhost`)
@@ -807,6 +860,8 @@ export class RelayServer {
       (req, res, params) => this.handleGetUITree(req, res, params))
     this.router.post('/api/v1/sessions/:sessionId/reach',
       (req, res, params) => this.handleReach(req, res, params))
+    this.router.get('/api/v1/sessions/:sessionId/field',
+      (req, res, params) => this.handleGetField(req, res, params))
   }
 
   pushLog(msg: string): void {
@@ -824,6 +879,7 @@ export class RelayServer {
     this.warnDuplicateEmails()
     this.warnUnmatchedLaunchDefaults()
     purgeExpiredRecordings(this.recordingsDir)
+    // periodic: relay-purge
     this.purgeRecordingsTimer = setInterval(() => purgeExpiredRecordings(this.recordingsDir), 24 * 60 * 60 * 1000)
     this.purgeRecordingsTimer.unref()
 
@@ -831,6 +887,7 @@ export class RelayServer {
       getDb().prepare(`DELETE FROM agent_resources WHERE recorded_at < strftime('%Y-%m-%dT%H:%M:%fZ', 'now', '-30 days')`).run()
     }
     purgeOldResources()
+    // periodic: relay-purge
     this.purgeOldResourcesTimer = setInterval(purgeOldResources, 24 * 60 * 60 * 1000)
     this.purgeOldResourcesTimer.unref()
 
@@ -843,14 +900,19 @@ export class RelayServer {
     }
     // Before the first purge or write: no write in flight survived the last process.
     releaseStaleVideoReservations()
+    // Here and never on the daily tick: a comment's file is written before its row (see the function).
+    sweepOrphanCommentAttachments(this.uploadsDir)
     purgeBuildsAndRuns()
+    // periodic: relay-purge
     this.purgeBuildsTimer = setInterval(purgeBuildsAndRuns, 24 * 60 * 60 * 1000)
     this.purgeBuildsTimer.unref()
 
+    // periodic: relay-flush-resources
     this.flushResourcesTimer = setInterval(() => this.flushResourceBuffers(), 60_000)
     this.flushResourcesTimer.unref()
 
     this.lastSweepAt = Date.now()
+    // periodic: relay-heartbeat
     this.heartbeatTimer = setInterval(() => { this.noteLateSweep(); this.runHeartbeat() }, HEARTBEAT_MS)
     this.heartbeatTimer.unref()
     this.releaseStallWatch ??= acquireLoopStallWatch()
@@ -874,7 +936,14 @@ export class RelayServer {
       })
       // Bind dual-stack (IPv4 + IPv6). A bare listen(port) binds IPv6-only on some
       // macOS/node setups, so LAN agents connecting over IPv4 (ws://<ipv4>:port) time out.
-      this.httpServer.listen({ port: this.options.port, host: '::', ipv6Only: false }, () => resolve())
+      // `listenHost` is for tests: on macOS another process may still bind 127.0.0.1 on a port held
+      // dual-stack, and then takes every connection to 127.0.0.1 (a stray 404 from someone else's server).
+      // A relay bound to 127.0.0.1 itself makes that second bind fail with EADDRINUSE.
+      const { listenHost } = this.options
+      this.httpServer.listen(
+        listenHost ? { port: this.options.port, host: listenHost } : { port: this.options.port, host: '::', ipv6Only: false },
+        () => resolve(),
+      )
     }).then(() => this.listenTunnel())
   }
 
@@ -927,6 +996,7 @@ export class RelayServer {
     // Same argument as the holds above: an expiry firing after `stop()` would run against a dead
     // server, and an unref'd 180s timer still outlives the test runner's process.
     for (const key of this.pendingBoots.keys()) this.forgetBoot(key)
+    this.installsInFlight.clear()
     if (this.bootGateTimer) { clearTimeout(this.bootGateTimer); this.bootGateTimer = null }
     const closeTunnel = new Promise<void>((resolve, reject) => {
       // Not listening means `start()` never reached it, or its listen failed; `close()` would reject.
@@ -1078,7 +1148,7 @@ export class RelayServer {
         }, now)
         // A socket that has not introduced itself yet takes what a fresh handshake would give it now.
         if (reason === null && role === undefined && pat) {
-          const again = classifyConnection({ isLocal: false, hasCookieAuth: false, patScopes: pat.scopes, patOwnerRole: pat.ownerRole })
+          const again = classifyConnection({ isLocal: false, fromBrowser: false, hasCookieAuth: false, patScopes: pat.scopes, patOwnerRole: pat.ownerRole })
           if (again.action === 'accept') {
             this.firstMessageGrants.set(ws, again.role === 'browser'
               ? { mayBrowse: true, mayRegisterAgent: false }
@@ -1210,6 +1280,7 @@ export class RelayServer {
     // Before the removal, which takes the agent socket the unwatch goes out on.
     this.endAppLogWatch(sessionId)
     this.sessions.remove(sessionId)
+    this.forgetInstallsForSessions(new Set([sessionId]))
     this.forgetSessionState(sessionId)
     this.gateEvent({ kind: 'session-removed', sessionId })
   }
@@ -1362,6 +1433,12 @@ export class RelayServer {
       trustedProxies: this.options.trustedProxies ?? [],
       viaTunnel,
     })
+    // Before any credential is read. `isCrossSiteWebSocket` has the rule.
+    if (isCrossSiteWebSocket(request.headers, this.corsAllowed)) {
+      this.logConnectionRejection(addr, WS_ORIGIN_REASON, undefined)
+      refuseUnread(ws, request.socket, WS_ORIGIN_REASON)
+      return
+    }
 
     // **Everything that reads the database is inside this try.** `getAuth` and `verifyPat` both query,
     // and this handler runs synchronously in the `connection` event: a throw here is uncaught and takes
@@ -1377,6 +1454,7 @@ export class RelayServer {
       const pat = !isLocal && !cookie ? verifyPat(request) : null
       decision = classifyConnection({
         isLocal,
+        fromBrowser: request.headers.origin !== undefined,
         hasCookieAuth: cookie !== null,
         patScopes: pat?.scopes ?? null,
         patOwnerRole: pat?.ownerRole ?? null,
@@ -1389,14 +1467,12 @@ export class RelayServer {
       // Only an accepted token was used; a refused one keeps its "last used".
       if (pat) touchPat(pat.patId)
       userId = cookie?.userId ?? pat?.userId
-      // A loopback cookie is not re-judged later — `principals` below records remote sockets only — so a
-      // watch on loopback lasts until the socket closes even if that user is removed. The same is true of
-      // everything else such a socket does; watching adds nothing to it.
       this.mayWatch.set(ws, cookie !== null || (!isLocal && pat !== null && pat.scopes.includes(VIEW_SCOPE)))
-      if (!isLocal) {
-        if (cookie) this.principals.set(ws, { via: 'cookie', userId: cookie.userId, jwtExp: cookie.exp, pwv: cookie.pwv })
-        else if (pat) this.principals.set(ws, { via: 'pat', userId: pat.userId, patId: pat.patId })
-      }
+      // A cookie is re-judged on loopback too: a browser there gets no loopback trust (`fromBrowser`), so its
+      // sign-in is all it stands on, and a removed member or an expired session ends its socket as it would
+      // remotely. A local tool with no credential has nothing to re-judge.
+      if (cookie) this.principals.set(ws, { via: 'cookie', userId: cookie.userId, jwtExp: cookie.exp, pwv: cookie.pwv })
+      else if (!isLocal && pat) this.principals.set(ws, { via: 'pat', userId: pat.userId, patId: pat.patId })
       if (decision.role === 'first-message') {
         this.firstMessageGrants.set(ws, { mayBrowse: decision.mayBrowse, mayRegisterAgent: decision.mayRegisterAgent })
       } else if (pat?.scopes.includes(AGENT_SCOPE)) {
@@ -1780,6 +1856,16 @@ export class RelayServer {
         if (session && label && this.ownsSession(ws, session)) this.tellWatchersAction(session.id, { kind: 'label', label })
         break
       }
+      case 'session:capture-phase': {
+        // An MCP Verify's start and end (#1400), for watchers only, and stored nowhere. Only from a holder that joined
+        // as `mcp`: a passed end offers a YAML as replayed, and a dashboard or flow-runner holder never replays one.
+        // Like a label, its content is the sender's word; the YAML is logged nowhere.
+        const session = this.sessions.get(msg.sessionId)
+        if (session && session.holderKind === 'mcp' && this.ownsSession(ws, session)) {
+          this.tellWatchers(session.id, { type: 'watch:capture-phase', sessionId: session.id, at: Date.now(), phase: msg.phase })
+        }
+        break
+      }
       case 'watch:start':      this.handleWatchStart(ws, msg); break
       // Unanswered, like `session:leave`: nobody waits on it, and closing the socket does the same.
       case 'watch:stop': {
@@ -1914,6 +2000,10 @@ export class RelayServer {
         this.gateEvent({ kind: 'boot-error', sessionId: msg.sessionId, requestId: msg.requestId })
         const session = this.sessions.get(msg.sessionId)
         if (session) this.undoLastBoot(session, msg.requestId)
+        // An uncorrelated one is a stream that died mid-session and could not be restarted (Android, #426): the stream
+        // is gone, and left raised this would keep the relay from taking a listed status for the device (#1410). A
+        // correlated one is left alone: it may answer a boot that a newer, ready one replaced.
+        if (session && msg.requestId === undefined) this.sessions.setReadySent(session.id, false)
         if (session?.browserSocket?.readyState === WebSocket.OPEN) {
           // `reason` is the relay's word that the Mac is busy, and clients wait out any frame carrying one. An agent's
           // boot failure is a failure, so a `reason` an agent put on it does not reach them.
@@ -1976,7 +2066,12 @@ export class RelayServer {
         // so the install the viewer sends in answer to it already meets no record.
         // `pendingInstall` is left: every client installs after a ready, so none is in flight across a cold boot, and one
         // that were would settle itself with its own done or error.
-        if (facts.cold !== false) session.installed = undefined
+        if (facts.cold !== false) {
+          session.installed = undefined
+          // An install an agent drop left unanswered went to the device before it was off: its success no longer says
+          // the app is there.
+          this.forgetLandingInstalls(session.id)
+        }
         // The steps were taken on a device that has since been off; replaying them would start somewhere else.
         if (facts.cold !== false) this.captures.seal(session.id)
         if (facts.serviceTier !== undefined) this.sessions.setDeviceServiceTier(session.id, facts.serviceTier)
@@ -2048,8 +2143,26 @@ export class RelayServer {
       case 'input:done':
       case 'input:error':
       case 'keyboard:toggled': {
+        let landsAs: InstalledBuild | undefined
+        if (msg.type === 'app:install-done' || msg.type === 'app:install-error') {
+          const tracked = this.releaseInFlightInstall(msg.sessionId, msg.requestId, ws)
+          // Only the session's own agent answers an install: another socket's reply would reach the requester as its outcome.
+          if (!tracked && this.sessions.get(msg.sessionId)?.agentSocket !== ws) break
+          landsAs = tracked?.landsAs
+          if (tracked?.deleted) {
+            // The requester was answered at the delete. A capture still learns the install ended: iOS removed the old
+            // app first, so the screen is no longer the one the install started on.
+            const deletedFor = this.sessions.get(msg.sessionId)
+            if (deletedFor) this.captures.noteAppDone(deletedFor.id, captureHolder(deletedFor), msg.requestId)
+            break
+          }
+        }
         const session = this.sessions.get(msg.sessionId)
-        if (session && (msg.type === 'input:done' || msg.type === 'input:error' || msg.type === 'input:type-done' || msg.type === 'input:type-error')) {
+        // An error is a refusal unless it says the input may have landed: `unconfirmed`, or a reason this relay does not
+        // know, which protocol's rule reads the same way (a newer agent). That one records no ack, so its outcome stays
+        // unknown and Match replays it rather than skipping it as refused (#1398's follow-up).
+        if (session && (msg.type === 'input:done' || msg.type === 'input:error' || msg.type === 'input:type-done' || msg.type === 'input:type-error')
+          && !(msg.type.endsWith('error') && mayHaveLanded(raw['reason']))) {
           this.captures.recordAck(session.id, captureHolder(session), msg.requestId, msg.type.endsWith('-done') || msg.type === 'input:done')
         }
         // A failed install counts too: iOS removes the old app first, so the screen it leaves is the home screen.
@@ -2058,7 +2171,7 @@ export class RelayServer {
         }
         if (session && (msg.type === 'app:install-done' || msg.type === 'app:install-error')) {
           const reason = typeof raw['message'] === 'string' ? raw['message'] : undefined
-          this.settleInstall(session, msg.requestId, msg.type === 'app:install-done', reason)
+          this.settleInstall(session, msg.requestId, msg.type === 'app:install-done', reason, landsAs)
         }
         // Answered, so a rebind has nothing left to answer for it.
         if (msg.type === 'device:keyboard-set-done' || msg.type === 'device:keyboard-set-error' || msg.type === 'device:run-reset-done' || msg.type === 'device:run-reset-error') {
@@ -2290,7 +2403,7 @@ export class RelayServer {
         // An `off` from the holder is kept even while its agent is away: the agent coming back must not be armed again
         // for a capture its client ended (pre-PR review).
         const held = this.sessions.get(msg.sessionId)
-        if (!target.ok && !msg.payload.on && held?.observe && this.ownsSession(ws, held)) held.observe = undefined
+        if (!target.ok && !msg.payload.on && held?.observe && this.ownsSession(ws, held)) this.setObserve(held, undefined)
         if (!target.ok || target.session.holderKind !== 'mcp' || target.session.owner === null) {
           this.sendTo(ws, {
             type: 'capture:observe-error', sessionId: msg.sessionId, requestId: msg.requestId,
@@ -2305,9 +2418,9 @@ export class RelayServer {
           // Armed again by the same holder keeps the touches it sent: their observations may still be on the way. Not
           // armed for an agent that cannot take it: its boots would then observe after `observing: false` said they
           // would not, and nothing would turn it off (pre-PR review).
-          if (session.observe?.owner !== owner) session.observe = { owner, sent: [] }
+          if (session.observe?.owner !== owner) this.setObserve(session, { owner, sent: [] })
         } else {
-          session.observe = undefined
+          this.setObserve(session, undefined)
         }
         if (observing) {
           session.agentSocket.send(JSON.stringify(msg))
@@ -2482,6 +2595,12 @@ export class RelayServer {
     socket.send(JSON.stringify(msg))
   }
 
+  private trySendTo(socket: WebSocket, msg: RelayOutbound): boolean {
+    if (socket.readyState !== WebSocket.OPEN) return false
+    this.sendTo(socket, msg)
+    return true
+  }
+
   /**
    * Settle every in-flight screenshot / UI-tree request belonging to these sessions. Both callers
    * are moments where the agent that was going to answer them no longer exists — it disconnected,
@@ -2490,10 +2609,16 @@ export class RelayServer {
    */
   private rejectPending(sessionIds: Set<string>, reason: string): void {
     // An install in flight goes too, and here rather than at one caller: a restart that replaces the socket rebinds
-    // without passing through the hold. `installed` stays — the app is still on the device.
+    // without passing through the hold. `installed` stays — the app is still on the device. Its `installsInFlight`
+    // entry stays as well: the agent may still finish it, and the entry ends with its reply or the session.
     for (const id of sessionIds) {
       const session = this.sessions.get(id)
-      if (session) this.dropPendingInstall(session, reason)
+      if (!session) continue
+      // The agent may still finish it, and its success should still record what is on the device.
+      const pending = session.pendingInstall
+      const entry = pending && this.installsInFlight.get(this.installKey(id, pending.requestId))
+      if (pending && entry && !entry.deleted) entry.landsAs = { buildId: pending.buildId, filePath: pending.filePath }
+      this.dropPendingInstall(session, reason)
     }
     for (const pendings of [this.pendingScreenshots, this.pendingUITrees, this.pendingReaches]) {
       for (const [reqId, pending] of pendings.entries()) {
@@ -2726,11 +2851,14 @@ export class RelayServer {
     if (sessions.length === 0) {
       // No sessions to hold, but the socket may still own a resource entry — `evictAgentSocket`
       // returns before dropping it in exactly this case.
+      this.forgetInstallsForAgent(ws)
       this.sessions.removeResources(ws)
       return false
     }
     // Not held for the window: these were addressed to a process that is gone, and a returning
     // agent is a new one that never saw them. Waiting would only delay the same failure.
+    // Their installs stay tracked: an agent that comes back within the window may still finish one, and until then a
+    // delete has to see the build as in use.
     this.rejectPending(new Set(sessions.map((s) => s.id)), 'Agent disconnected')
 
     for (const s of sessions) {
@@ -2767,6 +2895,7 @@ export class RelayServer {
    *   crash followed by a recovery, which is not what happened.
    */
   private evictAgentSocket(ws: WebSocket, cause: 'disconnect' | 'replaced' = 'disconnect'): boolean {
+    this.forgetInstallsForAgent(ws)
     const agentSessions = this.sessions.getAllByAgentSocket(ws)
     if (agentSessions.length === 0) return false
     this.rejectPending(new Set(agentSessions.map((s) => s.id)), 'Agent disconnected')
@@ -2847,6 +2976,7 @@ export class RelayServer {
           // for the eviction below, which tells the browser the session ended.
           if (!device) continue
           this.sessions.rebind(s.id, ws, device, agent)
+          this.moveInstallsToSocket(s.id, ws)
           this.gateEvent({ kind: 'rebound', sessionId: s.id })
           rebound.set(s.deviceId, s.id)
           reboundOldSockets.add(old)
@@ -2922,6 +3052,36 @@ export class RelayServer {
   }
 
   /**
+   * A listed status, for a device started or quit outside tapflow (#1410): otherwise `deviceStatus` stays what the
+   * register said, so a quit device's boot was charged warm and a started one was offered to a lease. Taken only while
+   * the relay is not tracking the device itself — no boot it is waiting on, no stream, no eviction within its grace —
+   * since a read taken just before one of those would undo it. A dropped status is not lost: the agent sends the list
+   * again every few minutes (`DeviceListWatcher`). `unknown` (iOS booting or shutting down, an Android read that
+   * could not place every emulator) is never taken.
+   *
+   * A quit device forgets what the relay knew of it, as `device:shutdown-done` does: its last boot (kept, a device that
+   * automation booted, quit outside tapflow and then started by a person would read as automation's and be leased), an
+   * eviction that never answered, its tier, the install (the device may be erased before it is started again), and a
+   * person's idle countdown, which has nothing left to shut down. Also when the status already reads `shutdown`: an
+   * eviction and `device:booting` both write that before the device has gone, and a warm boot that failed leaves it.
+   */
+  private applyListedStatus(s: Session, listed: string, now: number): void {
+    if (listed !== 'booted' && listed !== 'shutdown') return
+    if (listed === 'booted' && s.deviceStatus === 'booted') return
+    if (s.lastBootPending !== undefined || s.readySent) return
+    if (s.evictingAt !== undefined && now - s.evictingAt < this.evictionGraceMs) return
+    this.sessions.updateDeviceStatus(s.id, listed)
+    if (listed === 'shutdown') {
+      s.lastBoot = undefined
+      s.lastBootExpired = undefined
+      s.evictingAt = undefined
+      this.sessions.setDeviceServiceTier(s.id, undefined)
+      this.forgetInstall(s, 'The device shut down')
+      this.sessions.settleShutdown(s.id)
+    }
+  }
+
+  /**
    * A registered agent's device list, sent when it changed (#1085). Diffed against this socket's sessions: a new
    * device gets a session, a listed one has its name, form factor and version refreshed, and one that left is removed
    * — unless someone is on it, in which case it is kept and marked, and the heartbeat removes it once nobody is
@@ -2946,10 +3106,12 @@ export class RelayServer {
     const current = this.sessions.getAllByAgentSocket(ws)
     const removed: Array<{ deviceId: string; sessionId: string }> = []
     let kept = 0
+    const now = Date.now()
     for (const s of current) {
       const report = devices.get(s.deviceId)
       if (report) {
         this.sessions.refreshDevice(s.id, report)
+        this.applyListedStatus(s, report.status, now)
         continue
       }
       s.deviceGone = true
@@ -3280,7 +3442,9 @@ export class RelayServer {
     // deliberately instead of inferring anything from a timeout.
     this.sendTo(ws, {
       type: 'session:joined', sessionId: msg.sessionId, capabilities: session.agentCapabilities ?? [],
-      ...(isAiClientKind(msg.clientKind) ? this.watchUrlField(msg.sessionId) : {}),
+      // `readySent` is the stream's own readiness (#440), and an agent that went away took its stream with it even
+      // while that flag waits for the rebind to lower it.
+      ...(isAiClientKind(msg.clientKind) ? { ...this.watchUrlField(msg.sessionId), streaming: session.readySent && !agentAway } : {}),
     })
     // Who holds it decides whether the app is watched at all (`syncAppLogWatch`).
     this.syncAppLogWatch(session)
@@ -3373,7 +3537,7 @@ export class RelayServer {
     if (this.sessions.addWatcher(session.id, ws, session.owner) === 'full') {
       return refuse('watchers-full', 'This session already has as many watchers as it allows.')
     }
-    this.sendTo(ws, { type: 'watch:started', sessionId: session.id })
+    this.sendTo(ws, { type: 'watch:started', sessionId: session.id, capturing: session.observe !== undefined })
     // The same replay a re-joining viewer gets, for the same reason: a watch can begin mid-session.
     if (session.agentSocket.readyState !== WebSocket.OPEN) {
       this.sendTo(ws, { type: 'session:agent-away', sessionId: session.id })
@@ -3978,23 +4142,48 @@ export class RelayServer {
       return fail('The relay cannot read this build file. It may have been deleted — re-upload the build.')
     }
 
+    // One entry per request id: a second install under an id still running would replace the first's entry, and a
+    // delete would then see the first build as unused while the agent is still installing it.
+    // A force-deleted id counts too, until its agent replies: that reply would be taken for this install's.
+    const installId = this.installKey(sessionId, requestId)
+    if (this.installsInFlight.has(installId)) {
+      return fail('This install request id is already in use')
+    }
     // Whatever was on the device is uninstalled first, so the record goes now rather than when this one lands.
     this.forgetInstall(session, 'Replaced by another install on this device')
     session.pendingInstall = { ...thisBuild, requestId, waiters: [] }
     this.appLogLaunches.delete(sessionId)
-    this.sendTo(session.agentSocket, {
-      type: 'app:install',
+    const key = this.installKey(sessionId, requestId)
+    this.installsInFlight.set(key, {
       sessionId,
+      agentSocket: session.agentSocket,
+      requester: ws,
       requestId,
-      payload: {
-        // Still sent, and sent first: an agent that predates `build-download` reads only this.
-        filePath,
-        bundleId: build.bundle_id,
-        buildTicket: this.buildTickets.mint(msg.buildId, filePath),
-        buildName: path.basename(filePath),
-        buildBytes: bytes,
-      },
+      buildId: msg.buildId,
     })
+    let sent = false
+    try {
+      sent = this.trySendTo(session.agentSocket, {
+        type: 'app:install',
+        sessionId,
+        requestId,
+        payload: {
+          // Still sent, and sent first: an agent that predates `build-download` reads only this.
+          filePath,
+          bundleId: build.bundle_id,
+          buildTicket: this.buildTickets.mint(msg.buildId, filePath),
+          buildName: path.basename(filePath),
+          buildBytes: bytes,
+        },
+      })
+    } catch {
+      sent = false
+    }
+    if (!sent) {
+      this.installsInFlight.delete(key)
+      if (session.pendingInstall?.requestId === requestId) session.pendingInstall = undefined
+      return fail('agent offline')
+    }
     // What the person asked for, not what the relay made of it: the build id is what a flow can name.
     this.captures.recordInput(sessionId, captureHolder(session), msg)
     this.tellWatchersAction(sessionId, { kind: 'install' })
@@ -4052,23 +4241,38 @@ export class RelayServer {
    * forwarded as before and changes no record. Read whether or not a browser holds the session — an install that
    * finishes while the tester is reconnecting is exactly the one they are coming back to.
    */
-  private settleInstall(session: Session, requestId: string, done: boolean, reason?: string): void {
+  private settleInstall(session: Session, requestId: string, done: boolean, reason?: string, landsAs?: InstalledBuild): void {
     const pending = session.pendingInstall
-    if (!pending || pending.requestId !== requestId) return
+    if (!pending || pending.requestId !== requestId) {
+      // An agent drop took the record for this install, and nothing has replaced it since.
+      if (!pending && landsAs) this.recordInstalled(session, done ? landsAs : undefined)
+      return
+    }
     session.pendingInstall = undefined
-    session.installed = done ? { buildId: pending.buildId, filePath: pending.filePath } : undefined
-    const installedBundle = done ? this.bundleOfBuild(pending) : null
-    this.syncAppLogWatch(session, installedBundle ? { bundleId: installedBundle } : {})
+    this.recordInstalled(session, done ? { buildId: pending.buildId, filePath: pending.filePath } : undefined)
     for (const waiter of pending.waiters) {
       // The agent's own reason. Its reply goes out under the original id, which a reconnected viewer has let go of.
       this.answerInstallWaiter(session, waiter, done ? null : (reason ?? 'The install this was waiting on failed'))
     }
   }
 
+  private recordInstalled(session: Session, installed: InstalledBuild | undefined): void {
+    session.installed = installed
+    const installedBundle = installed ? this.bundleOfBuild(installed) : null
+    this.syncAppLogWatch(session, installedBundle ? { bundleId: installedBundle } : {})
+  }
+
   /** The device may no longer have the app the record names. */
   private forgetInstall(session: Session, reason: string): void {
     session.installed = undefined
     this.dropPendingInstall(session, reason)
+    this.forgetLandingInstalls(session.id)
+  }
+
+  private forgetLandingInstalls(sessionId: string): void {
+    for (const entry of this.installsInFlight.values()) {
+      if (entry.sessionId === sessionId) entry.landsAs = undefined
+    }
   }
 
   /** The install in flight will not land as recorded. Its waiters are answered: each holds a viewer's install
@@ -4087,6 +4291,81 @@ export class RelayServer {
     this.sendTo(holder, failure === null
       ? { type: 'app:install-done', sessionId: session.id, requestId }
       : { type: 'app:install-error', sessionId: session.id, requestId, message: failure })
+  }
+
+  private installKey(sessionId: string, requestId: string): string {
+    return `${sessionId}\0${requestId}`
+  }
+
+  private hasInFlightInstall(buildId: number): boolean {
+    for (const entry of this.installsInFlight.values()) {
+      if (entry.buildId === buildId && !entry.deleted) return true
+    }
+    return false
+  }
+
+  private releaseInFlightInstall(sessionId: string, requestId: string, agentSocket: WebSocket) {
+    const key = this.installKey(sessionId, requestId)
+    const entry = this.installsInFlight.get(key)
+    if (!entry || entry.agentSocket !== agentSocket) return undefined
+    this.installsInFlight.delete(key)
+    return entry
+  }
+
+  private forgetInstallsForSessions(sessionIds: Set<string>): void {
+    for (const [key, entry] of this.installsInFlight.entries()) {
+      if (sessionIds.has(entry.sessionId)) this.installsInFlight.delete(key)
+    }
+  }
+
+  /** A rebound session's installs answer on the new socket, which is the only one `releaseInFlightInstall` accepts. */
+  private moveInstallsToSocket(sessionId: string, agentSocket: WebSocket): void {
+    for (const entry of this.installsInFlight.values()) {
+      if (entry.sessionId === sessionId) entry.agentSocket = agentSocket
+    }
+  }
+
+  private forgetInstallsForAgent(agentSocket: WebSocket): void {
+    for (const [key, entry] of this.installsInFlight.entries()) {
+      if (entry.agentSocket === agentSocket) this.installsInFlight.delete(key)
+    }
+  }
+
+  private cancelInstallsForDeletedBuild(buildId: number): void {
+    const answered = new Set<string>()
+    for (const entry of this.installsInFlight.values()) {
+      if (entry.buildId !== buildId || entry.deleted) continue
+      entry.deleted = true
+      const msg: RelayOutbound = {
+        type: 'app:install-error',
+        sessionId: entry.sessionId,
+        requestId: entry.requestId,
+        message: 'Build was deleted',
+      }
+      if (!this.trySendTo(entry.requester, msg)) {
+        const session = this.sessions.get(entry.sessionId)
+        if (session?.pendingInstall?.requestId === entry.requestId && session.browserSocket) {
+          this.sendTo(session.browserSocket, msg)
+        }
+      }
+      answered.add(this.installKey(entry.sessionId, entry.requestId))
+    }
+    for (const session of this.sessions.all()) {
+      if (session.installed?.buildId === buildId) {
+        session.installed = undefined
+      }
+      const pending = session.pendingInstall
+      if (pending?.buildId === buildId) {
+        session.pendingInstall = undefined
+        const key = this.installKey(session.id, pending.requestId)
+        if (!answered.has(key)) {
+          this.answerInstallWaiter(session, pending.requestId, 'Build was deleted')
+        }
+        for (const waiter of pending.waiters) {
+          this.answerInstallWaiter(session, waiter, 'Build was deleted')
+        }
+      }
+    }
   }
 
   /**
@@ -4264,7 +4543,11 @@ export class RelayServer {
     return new Promise<void>((resolve) => {
       const timer = setTimeout(() => {
         this.pendingUITrees.delete(requestId)
-        json(res, 504, { error: 'UI tree query timed out — the agent may not support ui:tree:request (update the agent), or the screen never went idle' })
+        // Read again, never "update the agent" (#1399): every agent has answered `ui:tree:request` since #133
+        // (2026-07). What runs past this deadline is an iOS tree runner still starting (3 s cold, 8-9 s right after a
+        // boot, longer on a loaded Mac, far longer on its first build; it waits up to 90 s after that), alone or with
+        // an app that never settles. A ready reader on an unsettled screen answers inside it, with an error (502).
+        json(res, 504, { error: `UI tree query got no answer within ${this.uiTreeTimeoutMs / 1000} s. Right after a boot or a launch the agent's tree reader can still be starting, and an app that never settles delays it too, so read again in a few seconds.` })
         resolve()
       }, this.uiTreeTimeoutMs)
 
@@ -4378,11 +4661,22 @@ export class RelayServer {
     this.sendTo(session.browserSocket, { type: 'capture:observation', sessionId: session.id, requestId, ...what })
   }
 
+  /** Arms or disarms observation, and tells the session's watchers when that opens or closes a capture (#1400): their
+   *  page sets the holder's actions apart as Test only while one is open. Nothing is kept for them; a watch that starts
+   *  later reads `session.observe` in `watch:started`. */
+  private setObserve(session: Session, observe: Session['observe']): void {
+    const was = session.observe !== undefined
+    session.observe = observe
+    if (was !== (observe !== undefined)) {
+      this.tellWatchers(session.id, { type: 'watch:capturing', sessionId: session.id, capturing: observe !== undefined })
+    }
+  }
+
   /** The armed MCP holder is gone (it left, its socket closed, someone else joined, the session went): observation is
    *  turned off on the device, since app accessibility stays on otherwise, and nothing more is passed on (L6a). */
   private disarmObserve(session: Session): void {
     if (!session.observe) return
-    session.observe = undefined
+    this.setObserve(session, undefined)
     if (hasCapability(session.agentCapabilities, 'capture-observe') && session.agentSocket.readyState === WebSocket.OPEN) {
       this.sendTo(session.agentSocket, { type: 'capture:observe', sessionId: session.id, requestId: randomUUID(), payload: { on: false } })
       if (session.bootArmed) session.bootArmed.said = false
@@ -4418,6 +4712,54 @@ export class RelayServer {
    * An agent without `reach`, or one that answers the wrong number, gets every target `unknown`: the caller then taps
    * knowing the tap is unchecked, rather than failing a flow over an older Mac.
    */
+  /**
+   * The focused field, for a flow's `assertField` (#1486). Its value can be what nothing on screen shows (a hidden field
+   * behind a PIN's boxes), so it is answered only to the session's holder, never to any other client with `view` the
+   * tree and screenshot are open to. Never logged; a secure field's value is dropped by `handleUIFieldResponse`.
+   */
+  private async handleGetField(req: http.IncomingMessage, res: http.ServerResponse, params: Record<string, string>): Promise<void> {
+    const auth = requireViewAuth(req, res)
+    if (!auth) return
+    const session = this.sessions.get(params.sessionId)
+    if (!session) { json(res, 404, { error: 'Session not found' }); return }
+    const viaCookie = getAuth(req) !== null
+    // A tool on the relay's own Mac holds its sessions as `anon` (the handshake reads no PAT on loopback), so the holder
+    // there is told apart by being local, as the handshake tells it: not through the tunnel, and not a browser. A browser
+    // sends no Origin on a same-origin GET, so a page is told by its cookie and its Sec-Fetch headers, as the handshake
+    // gives a browser on loopback no trust of its own.
+    const localTool = session.ownerUser === 'anon' && !viaCookie && req.headers.origin === undefined
+      && req.headers['sec-fetch-site'] === undefined && resolveRequestClient(req, this.options.trustedProxies ?? []).isLocal
+    // A person's session is read by their browser only, as their capture is: their `view` PAT is what their MCP server
+    // and CI hold, and the field holds what they typed.
+    const personWithoutCookie = !isAiClientKind(session.holderKind) && !viaCookie
+    if (session.ownerUser === null || personWithoutCookie || (session.ownerUser !== String(auth.userId) && !localTool)) {
+      json(res, 403, { error: 'Only the client holding this session can read its focused field' })
+      return
+    }
+    if (session.deviceStatus === 'shutdown') { json(res, 409, { error: 'Device is not booted' }); return }
+    if (!hasCapability(session.agentCapabilities, 'field-value')) {
+      json(res, 200, { field: null, reason: 'unsupported' } satisfies UiFieldRead)
+      return
+    }
+    const holder = session.owner
+    const read = this.readField(session.id)
+    if (!read) { json(res, 502, { error: 'Agent offline' }); return }
+    const { field, reason } = await read
+    // The agent answers up to FIELD_READ_TIMEOUT_MS later (iOS reads when the app takes the request), and the field may
+    // by then hold what the next holder typed: answered only while the client that asked still holds the session.
+    if (this.sessions.get(params.sessionId)?.owner !== holder) {
+      json(res, 403, { error: 'Only the client holding this session can read its focused field' })
+      return
+    }
+    const body: UiFieldRead = {
+      field: field
+        ? { identifier: field.identifier, placeholder: field.placeholder, secure: field.secure, ...(field.value !== undefined && !field.secure ? { value: field.value } : {}) }
+        : null,
+      ...(reason !== undefined ? { reason } : {}),
+    }
+    json(res, 200, body)
+  }
+
   private async handleReach(req: http.IncomingMessage, res: http.ServerResponse, params: Record<string, string>): Promise<void> {
     if (!requireViewAuth(req, res)) return
     const { sessionId } = params
@@ -4590,6 +4932,9 @@ export class RelayServer {
     if (found === 'expired') {
       return json(res, 410, { error: 'This build ticket expired before it was used.' })
     }
+    if (!getDb().prepare('SELECT 1 FROM builds WHERE id = ?').get(found.buildId)) {
+      return json(res, 404, { error: 'Build not found' })
+    }
 
     let size: number
     try {
@@ -4653,7 +4998,7 @@ export class RelayServer {
       res.writeHead(404); res.end('Not found'); return
     }
 
-    // Next.js static export: try exact path, then path/index.html (trailingSlash)
+    // Try exact file, then <path>/index.html, then SPA fallback → index.html
     let exists = await fileExists(filePath)
     if (!exists) {
       const withIndex = path.join(filePath, 'index.html')
@@ -4674,12 +5019,13 @@ export class RelayServer {
     const contentType = MIME_TYPES[path.extname(filePath)] ?? 'text/html'
     const headers: Record<string, string> = { 'Content-Type': contentType }
 
+    // HTML entry points (including SPA fallbacks for missing or directory paths under /assets/)
+    // must revalidate on every load so updates are picked up immediately.
     // Content-hashed build assets never change → cache them forever.
-    // HTML entry points must revalidate on every load so updates are picked up immediately.
-    if (urlPath.startsWith('/assets/')) {
-      headers['Cache-Control'] = 'public, max-age=31536000, immutable'
-    } else if (filePath.endsWith('index.html')) {
+    if (filePath.endsWith('index.html')) {
       headers['Cache-Control'] = 'no-cache'
+    } else if (urlPath.startsWith('/assets/')) {
+      headers['Cache-Control'] = 'public, max-age=31536000, immutable'
     }
 
     // Serve precompressed siblings (.br or .gz) when accepted (precompressed → no runtime CPU on the stream path).

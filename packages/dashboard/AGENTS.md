@@ -16,6 +16,7 @@ Before any design or frontend work, read **[DESIGN.md](./DESIGN.md)** and follow
 For a component that has a spec in [`design/components/`](./design/components/), read it as well — DESIGN.md's component list links each one and marks the rest `pending`.
 Changing a `cva` axis of a component with a spec means updating that spec in the same change; `scripts/__tests__/designSpecMatchesCva.test.mjs` fails until you do. A `pending` component has nothing to update.
 Before any work in the Figma files — the library or the product screens, by hand or through the Figma MCP — read **[design/figma.md](./design/figma.md)**: how the two files are organised, the order a library change goes in, and the Plugin API behaviour that has broken screens before.
+Code and Figma each change first sometimes, and each list says what the other side still owes. A change to a screen, a component or a token adds a line to **[design/sync/to-figma.md](./design/sync/to-figma.md)** in the same PR. A PR that brings in an open line of **[design/sync/to-code.md](./design/sync/to-code.md)** checks it off there. Lines are checked off, never deleted.
 
 ## WHAT
 
@@ -29,7 +30,7 @@ The audience is the whole team (PO, PM, designers, backend, QA) — not just QA.
 
 - **App sidebar**: `GET /api/v1/apps` → selecting an app manages state via `?appId=N` URL parameter.
 - **Release Accordion**: `GET /api/v1/builds?app_id=N` → grouped by `version_name` (`groupByRelease()`). No dedicated `releases` table — UI grouping uses `version_name` metadata.
-- **Build card**: shows `build_number`, the label (`version_label`), an **Edited** badge when the version or build number differs from `binary` (what the file says), `platform`, `status_label`, uploader, `uploaded_at`. Inline status dropdown, and a ⋯ menu with **Edit build** and scheduling or cancelling deletion. **"Start QA" CTA** → `/app-center/build?id={build_id}`.
+- **Build card**: shows `build_number`, the label (`version_label`), an **Edited** badge when the version or build number differs from `binary` (what the file says), `platform`, `status_label`, uploader, `uploaded_at`. Inline status dropdown, and a ⋯ menu with **Edit build**, scheduling or cancelling deletion, and **Delete build…** (#435: deletes now; a build in use is refused with the relay's reasons and can be force-deleted after two more confirmations). **"Start QA" CTA** → `/app-center/build?id={build_id}`.
 - **Edit build** (#1084) is one dialog in `AppCenter`, not one per row: a version edit moves the row into another release, which React draws as a new row, and a dialog inside the old one would vanish and drop focus. The save writes the cache and opens the target release before the dialog closes; the refetch waits for the dialog's focus hand-back (`onClosed`), or it can take the row away while the dialog still holds focus.
 - **Viewer is read-only**: `AppCenter` reads the role once (`useAuth`) and passes `canWrite` down. For a Viewer the build card draws no status dropdown or ⋯ menu, and **Add App** / **Upload build** stay as plain buttons whose click raises a toast instead of opening a dialog. The relay enforces the same rule (`assertCanWrite`), so this only decides what is offered.
 - **Upload**: `UploadBuildDialog` — iOS `.app.zip` or `.tar.gz`/`.tgz` (EAS simulator build) / Android `.apk`. `version_name` / `build_number` are read from the file; an optional **Label** and a folded **Override version** (Version, Build number) are sent when filled in. The dialog closes on submit and the answer is a toast, so each field carries the relay's 100-character bound.
@@ -154,7 +155,7 @@ fifth is refused with the reason (`watchRefusalText`).
 is in the middle of. The relay refuses those from a watching socket too; this is the half that does not depend
 on it. A watch that ended or was refused stays so across a reconnect (`AISession.test.tsx`).
 
-**What the holder does is told to its watchers (A2), and only them**: `watch:action`, built by the relay from the input and app commands it passed on, plus the holder's own `session:activity` step names. The page keeps the last 100 (`useWatchSession`), shows them as steps that open onto their actions (`AgentActivity`, Trace's look rebuilt as a disclosure — Trace is Base UI), keeps the last picture and the log after the watch ends, and draws the agent's latest tap, swipe or pinch through the screens' `overlay` (`TouchMarksLayer` with a `touch`, placed per platform: iOS through `iosScreenLayout`, Android in the screen's own space, or as it is when the holder sent the frame's own points) — see "Touches are drawn by one model" below. The run video's replay passes a `timeline` instead: the runner's recorded touches on the playback clock (below). Typing arrives as a count and an opened URL without the URL — never add a field that carries either.
+**What the holder does is told to its watchers (A2), and only them**: `watch:action`, built by the relay from the input and app commands it passed on, plus the holder's own `session:activity` step names. The page keeps the last 100 (`useWatchSession`), shows them as steps that open onto their actions (`AgentActivity`, Trace's look rebuilt as a disclosure — Trace is Base UI), keeps the last picture and the log after the watch ends, and draws the agent's latest tap, swipe or pinch through the screens' `overlay` (`TouchMarksLayer` with a `touch`, placed per platform: iOS through `iosScreenLayout`, Android in the screen's own space, or as it is when the holder sent the frame's own points) — see "Touches are drawn by one model" below. The run video's replay passes a `timeline` instead: the runner's recorded touches on the playback clock (below). Typing arrives as a count and an opened URL without the URL — never add a field that carries either. **The one exception is a passing MCP Verify's YAML** (`watch:capture-phase`, #1400), decided 2026-12-10: its secrets are already only a name (`inputText: { secret: NAME }`), and it is the file a watcher downloads to commit. `useWatchSession` keeps the Verifies apart from the 100 actions, so the YAML stays while the page is open; `AgentActivity` cuts the log into Test and Verify rows by the ids both share (`lib/watchVerify.ts`), from the first action once the relay says a capture is open (`watch:started.capturing`, `watch:capturing`, kept once seen) and from the first Verify otherwise, and closes a Verify nothing will end (holder left, agent away, watch ended, another started) as ended without a result.
 
 ### Touches are drawn by one model, and the colour says which surface
 
@@ -524,8 +525,9 @@ observed rather than stored is the point** — there is no clear edge to get wro
 
 Copy lives here rather than in the agents because `message` on the wire is free prose each agent owns
 and cannot be localised; `reason` is the contract. `message` rides along as the description, where its
-diagnostic detail (`unknown key code: KeyFoo`) belongs. Absent or unrecognised reasons resolve to
-`channel-unavailable` — absence means *unknown*, never *fine*.
+diagnostic detail (`unknown key code: KeyFoo`) belongs. An absent reason resolves to `channel-unavailable` —
+absence means *unknown*, never *fine* — and an unrecognised one to `unconfirmed` (#1398): a newer agent said
+something this build cannot name, so the copy says the input may or may not have landed rather than "rejoin".
 
 Suppressed entirely while the agent is away. An absent agent cannot send this, so in that state the
 *relay* answers every terminal input itself (`agent offline`, `channel-unavailable` since #492); a

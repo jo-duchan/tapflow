@@ -1,0 +1,1192 @@
+{
+ "source": "iOS 26.5 simulator, Wikipedia, query_ui_tree before and after tapping \"Search Wikipedia\" (3rd migration trial, 2026-12-20)",
+ "before": [
+  {
+   "role": "other",
+   "label": "",
+   "identifier": "Explore",
+   "frame": {
+    "x": 0,
+    "y": 0.0709,
+    "width": 1,
+    "height": 0.1304
+   },
+   "enabled": true,
+   "rawRole": "NavigationBar"
+  },
+  {
+   "role": "text",
+   "label": "Wikipedia, scroll to top of Explore",
+   "frame": {
+    "x": 0.0498,
+    "y": 0.0824,
+    "width": 0.3116,
+    "height": 0.0274
+   },
+   "enabled": true,
+   "rawRole": "StaticText"
+  },
+  {
+   "role": "button",
+   "label": "wikipedia",
+   "frame": {
+    "x": 0.0498,
+    "y": 0.0824,
+    "width": 0.3116,
+    "height": 0.0274
+   },
+   "enabled": true,
+   "rawRole": "Button"
+  },
+  {
+   "role": "button",
+   "label": "Tabs",
+   "frame": {
+    "x": 0.7231,
+    "y": 0.0755,
+    "width": 0.0963,
+    "height": 0.0412
+   },
+   "enabled": true,
+   "rawRole": "Button"
+  },
+  {
+   "role": "button",
+   "label": "Profile",
+   "identifier": "profile-button",
+   "frame": {
+    "x": 0.859,
+    "y": 0.0755,
+    "width": 0.0912,
+    "height": 0.0412
+   },
+   "enabled": true,
+   "rawRole": "Button"
+  },
+  {
+   "role": "input",
+   "label": "Search Wikipedia",
+   "frame": {
+    "x": 0.0398,
+    "y": 0.1339,
+    "width": 0.9203,
+    "height": 0.0503
+   },
+   "enabled": true,
+   "rawRole": "SearchField",
+   "placeholder": "Search Wikipedia",
+   "secure": false
+  },
+  {
+   "role": "image",
+   "label": "Search",
+   "identifier": "magnifyingglass",
+   "frame": {
+    "x": 0.0697,
+    "y": 0.1476,
+    "width": 0.0514,
+    "height": 0.022
+   },
+   "enabled": true,
+   "rawRole": "Image"
+  },
+  {
+   "role": "other",
+   "label": "Vertical scroll bar, 1 page",
+   "frame": {
+    "x": 0.9179,
+    "y": 0.2014,
+    "width": 0.0746,
+    "height": 0.7036
+   },
+   "enabled": true,
+   "rawRole": "Other"
+  },
+  {
+   "role": "other",
+   "label": "Horizontal scroll bar, 1 page",
+   "frame": {
+    "x": 0,
+    "y": 0.8673,
+    "width": 1,
+    "height": 0.0343
+   },
+   "enabled": true,
+   "rawRole": "Other"
+  },
+  {
+   "role": "tab",
+   "label": "Tab Bar",
+   "frame": {
+    "x": 0,
+    "y": 0.905,
+    "width": 1,
+    "height": 0.095
+   },
+   "enabled": true,
+   "rawRole": "TabBar"
+  },
+  {
+   "role": "button",
+   "label": "Explore",
+   "frame": {
+    "x": 0.0622,
+    "y": 0.9096,
+    "width": 0.1915,
+    "height": 0.0617
+   },
+   "enabled": true,
+   "rawRole": "Button",
+   "selected": true
+  },
+  {
+   "role": "image",
+   "label": "",
+   "identifier": "tabbar-explore",
+   "frame": {
+    "x": 0.1269,
+    "y": 0.9184,
+    "width": 0.0621,
+    "height": 0.0286
+   },
+   "enabled": true,
+   "rawRole": "Image"
+  },
+  {
+   "role": "button",
+   "label": "Places",
+   "frame": {
+    "x": 0.2333,
+    "y": 0.9096,
+    "width": 0.1915,
+    "height": 0.0617
+   },
+   "enabled": true,
+   "rawRole": "Button"
+  },
+  {
+   "role": "image",
+   "label": "",
+   "identifier": "tabbar-nearby",
+   "frame": {
+    "x": 0.3055,
+    "y": 0.9188,
+    "width": 0.0497,
+    "height": 0.0274
+   },
+   "enabled": true,
+   "rawRole": "Image"
+  },
+  {
+   "role": "button",
+   "label": "Saved",
+   "frame": {
+    "x": 0.4042,
+    "y": 0.9096,
+    "width": 0.1915,
+    "height": 0.0617
+   },
+   "enabled": true,
+   "rawRole": "Button"
+  },
+  {
+   "role": "image",
+   "label": "",
+   "identifier": "tabbar-save",
+   "frame": {
+    "x": 0.4789,
+    "y": 0.9188,
+    "width": 0.0422,
+    "height": 0.0274
+   },
+   "enabled": true,
+   "rawRole": "Image"
+  },
+  {
+   "role": "button",
+   "label": "History",
+   "frame": {
+    "x": 0.5751,
+    "y": 0.9096,
+    "width": 0.1915,
+    "height": 0.0617
+   },
+   "enabled": true,
+   "rawRole": "Button"
+  },
+  {
+   "role": "image",
+   "label": "",
+   "identifier": "tabbar-recent",
+   "frame": {
+    "x": 0.6423,
+    "y": 0.9196,
+    "width": 0.0596,
+    "height": 0.0262
+   },
+   "enabled": true,
+   "rawRole": "Image"
+  },
+  {
+   "role": "button",
+   "label": "Search",
+   "frame": {
+    "x": 0.7463,
+    "y": 0.9096,
+    "width": 0.1915,
+    "height": 0.0617
+   },
+   "enabled": true,
+   "rawRole": "Button"
+  },
+  {
+   "role": "image",
+   "label": "",
+   "identifier": "search",
+   "frame": {
+    "x": 0.8159,
+    "y": 0.9207,
+    "width": 0.0522,
+    "height": 0.024
+   },
+   "enabled": true,
+   "rawRole": "Image"
+  }
+ ],
+ "after": [
+  {
+   "role": "other",
+   "label": "",
+   "identifier": "Explore",
+   "frame": {
+    "x": 0,
+    "y": 0.0709,
+    "width": 1,
+    "height": 0.0686
+   },
+   "enabled": true,
+   "rawRole": "NavigationBar"
+  },
+  {
+   "role": "input",
+   "label": "Search Wikipedia",
+   "frame": {
+    "x": 0.0398,
+    "y": 0.0801,
+    "width": 0.7835,
+    "height": 0.0503
+   },
+   "enabled": true,
+   "rawRole": "SearchField",
+   "placeholder": "Search Wikipedia",
+   "secure": false
+  },
+  {
+   "role": "image",
+   "label": "Search",
+   "identifier": "magnifyingglass",
+   "frame": {
+    "x": 0.0697,
+    "y": 0.0938,
+    "width": 0.0514,
+    "height": 0.0221
+   },
+   "enabled": true,
+   "rawRole": "Image"
+  },
+  {
+   "role": "button",
+   "label": "Close",
+   "frame": {
+    "x": 0.8507,
+    "y": 0.0801,
+    "width": 0.1094,
+    "height": 0.0503
+   },
+   "enabled": true,
+   "rawRole": "Button"
+  },
+  {
+   "role": "cell",
+   "label": "",
+   "frame": {
+    "x": 0,
+    "y": 0,
+    "width": 1,
+    "height": 0.5354
+   },
+   "enabled": true,
+   "rawRole": "Cell"
+  },
+  {
+   "role": "button",
+   "label": "overflow",
+   "frame": {
+    "x": 0.8905,
+    "y": 0,
+    "width": 0.1095,
+    "height": 0.032
+   },
+   "enabled": true,
+   "rawRole": "Button"
+  },
+  {
+   "role": "text",
+   "label": "Featured article",
+   "frame": {
+    "x": 0.0398,
+    "y": 0,
+    "width": 0.281,
+    "height": 0.0102
+   },
+   "enabled": true,
+   "rawRole": "StaticText"
+  },
+  {
+   "role": "text",
+   "label": "From English Wikipedia",
+   "frame": {
+    "x": 0.0398,
+    "y": 0.0149,
+    "width": 0.398,
+    "height": 0.0205
+   },
+   "enabled": true,
+   "rawRole": "StaticText"
+  },
+  {
+   "role": "cell",
+   "label": "",
+   "frame": {
+    "x": 0.0398,
+    "y": 0.0584,
+    "width": 0.9203,
+    "height": 0.4599
+   },
+   "enabled": true,
+   "rawRole": "Cell"
+  },
+  {
+   "role": "text",
+   "label": "In Memory of Theo Faiss",
+   "frame": {
+    "x": 0.0771,
+    "y": 0.3009,
+    "width": 0.5572,
+    "height": 0.0263
+   },
+   "enabled": true,
+   "rawRole": "StaticText"
+  },
+  {
+   "role": "text",
+   "label": "1921 reliefs by Edith Maryon",
+   "frame": {
+    "x": 0.0771,
+    "y": 0.3341,
+    "width": 0.4776,
+    "height": 0.0205
+   },
+   "enabled": true,
+   "rawRole": "StaticText"
+  },
+  {
+   "role": "button",
+   "label": "Save for later",
+   "frame": {
+    "x": 0.0473,
+    "y": 0.4611,
+    "width": 0.3283,
+    "height": 0.0549
+   },
+   "enabled": true,
+   "rawRole": "Button"
+  },
+  {
+   "role": "text",
+   "label": "Save for later",
+   "frame": {
+    "x": 0.1286,
+    "y": 0.4794,
+    "width": 0.2064,
+    "height": 0.0183
+   },
+   "enabled": true,
+   "rawRole": "StaticText"
+  },
+  {
+   "role": "text",
+   "label": "In Memory of Theo Faiss is the name of two related 1921 reliefs by the English sculptor Edith Maryon. A close associate of Anthroposophical Society leader Rudolf Steiner, Maryon made the work to commemorate the seven-year-old Theo Faiss, who was killed by an overturned horse-drawn wagon in 1914. Faiss had been well liked by the community in Dornach, Switzerland—the centre of Steiner's spiritual movement and the place where the Society was building the Goetheanum, a structure designed by Steiner, as its headquarters. In",
+   "frame": {
+    "x": 0.0771,
+    "y": 0.3684,
+    "width": 0.8408,
+    "height": 0.0892
+   },
+   "enabled": true,
+   "rawRole": "StaticText"
+  },
+  {
+   "role": "other",
+   "label": "Vertical scroll bar, 1 page",
+   "frame": {
+    "x": 0.8781,
+    "y": 0.0584,
+    "width": 0.0746,
+    "height": 0.4599
+   },
+   "enabled": true,
+   "rawRole": "Other"
+  },
+  {
+   "role": "other",
+   "label": "Horizontal scroll bar, 1 page",
+   "frame": {
+    "x": 0.0398,
+    "y": 0.4805,
+    "width": 0.9203,
+    "height": 0.0343
+   },
+   "enabled": true,
+   "rawRole": "Other"
+  },
+  {
+   "role": "image",
+   "label": "",
+   "identifier": "AdditionalDimmingOverlay",
+   "frame": {
+    "x": 0,
+    "y": 0,
+    "width": 1,
+    "height": 0.199
+   },
+   "enabled": true,
+   "rawRole": "Image"
+  },
+  {
+   "role": "cell",
+   "label": "",
+   "frame": {
+    "x": 0,
+    "y": 0.5755,
+    "width": 1,
+    "height": 0.4245
+   },
+   "enabled": true,
+   "rawRole": "Cell"
+  },
+  {
+   "role": "button",
+   "label": "overflow",
+   "frame": {
+    "x": 0.8905,
+    "y": 0.5778,
+    "width": 0.1095,
+    "height": 0.0572
+   },
+   "enabled": true,
+   "rawRole": "Button"
+  },
+  {
+   "role": "text",
+   "label": "Picture of the day",
+   "frame": {
+    "x": 0.0398,
+    "y": 0.5927,
+    "width": 0.3159,
+    "height": 0.0205
+   },
+   "enabled": true,
+   "rawRole": "StaticText"
+  },
+  {
+   "role": "text",
+   "label": "From Wikimedia Commons",
+   "frame": {
+    "x": 0.0398,
+    "y": 0.6178,
+    "width": 0.4577,
+    "height": 0.0206
+   },
+   "enabled": true,
+   "rawRole": "StaticText"
+  },
+  {
+   "role": "cell",
+   "label": "",
+   "frame": {
+    "x": 0.0398,
+    "y": 0.6613,
+    "width": 0.9203,
+    "height": 0.3387
+   },
+   "enabled": true,
+   "rawRole": "Cell"
+  },
+  {
+   "role": "other",
+   "label": "Vertical scroll bar, 1 page",
+   "frame": {
+    "x": 0.8781,
+    "y": 0.6613,
+    "width": 0.0746,
+    "height": 0.3387
+   },
+   "enabled": true,
+   "rawRole": "Other"
+  },
+  {
+   "role": "other",
+   "label": "Vertical scroll bar, 5 pages",
+   "frame": {
+    "x": 0.9179,
+    "y": 0.1396,
+    "width": 0.0746,
+    "height": 0.7654
+   },
+   "enabled": true,
+   "rawRole": "Other"
+  },
+  {
+   "role": "other",
+   "label": "Horizontal scroll bar, 1 page",
+   "frame": {
+    "x": 0,
+    "y": 0.8673,
+    "width": 1,
+    "height": 0.0343
+   },
+   "enabled": true,
+   "rawRole": "Other"
+  },
+  {
+   "role": "other",
+   "label": "Activate to dismiss",
+   "frame": {
+    "x": 0,
+    "y": 0,
+    "width": 1,
+    "height": 0.905
+   },
+   "enabled": true,
+   "rawRole": "Other"
+  },
+  {
+   "role": "text",
+   "label": "No recent searches yet",
+   "frame": {
+    "x": 0.0398,
+    "y": 0.1579,
+    "width": 0.4104,
+    "height": 0.0205
+   },
+   "enabled": true,
+   "rawRole": "StaticText"
+  },
+  {
+   "role": "tab",
+   "label": "Tab Bar",
+   "frame": {
+    "x": 0,
+    "y": 0.905,
+    "width": 1,
+    "height": 0.095
+   },
+   "enabled": true,
+   "rawRole": "TabBar"
+  },
+  {
+   "role": "button",
+   "label": "Explore",
+   "frame": {
+    "x": 0.0622,
+    "y": 0.9096,
+    "width": 0.1915,
+    "height": 0.0617
+   },
+   "enabled": true,
+   "rawRole": "Button",
+   "selected": true
+  },
+  {
+   "role": "image",
+   "label": "",
+   "identifier": "tabbar-explore",
+   "frame": {
+    "x": 0.1269,
+    "y": 0.9184,
+    "width": 0.0621,
+    "height": 0.0286
+   },
+   "enabled": true,
+   "rawRole": "Image"
+  },
+  {
+   "role": "button",
+   "label": "Places",
+   "frame": {
+    "x": 0.2333,
+    "y": 0.9096,
+    "width": 0.1915,
+    "height": 0.0617
+   },
+   "enabled": true,
+   "rawRole": "Button"
+  },
+  {
+   "role": "image",
+   "label": "",
+   "identifier": "tabbar-nearby",
+   "frame": {
+    "x": 0.3055,
+    "y": 0.9188,
+    "width": 0.0497,
+    "height": 0.0274
+   },
+   "enabled": true,
+   "rawRole": "Image"
+  },
+  {
+   "role": "button",
+   "label": "Saved",
+   "frame": {
+    "x": 0.4042,
+    "y": 0.9096,
+    "width": 0.1915,
+    "height": 0.0617
+   },
+   "enabled": true,
+   "rawRole": "Button"
+  },
+  {
+   "role": "image",
+   "label": "",
+   "identifier": "tabbar-save",
+   "frame": {
+    "x": 0.4789,
+    "y": 0.9188,
+    "width": 0.0422,
+    "height": 0.0274
+   },
+   "enabled": true,
+   "rawRole": "Image"
+  },
+  {
+   "role": "button",
+   "label": "History",
+   "frame": {
+    "x": 0.5751,
+    "y": 0.9096,
+    "width": 0.1915,
+    "height": 0.0617
+   },
+   "enabled": true,
+   "rawRole": "Button"
+  },
+  {
+   "role": "image",
+   "label": "",
+   "identifier": "tabbar-recent",
+   "frame": {
+    "x": 0.6423,
+    "y": 0.9196,
+    "width": 0.0596,
+    "height": 0.0262
+   },
+   "enabled": true,
+   "rawRole": "Image"
+  },
+  {
+   "role": "button",
+   "label": "Search",
+   "frame": {
+    "x": 0.7463,
+    "y": 0.9096,
+    "width": 0.1915,
+    "height": 0.0617
+   },
+   "enabled": true,
+   "rawRole": "Button"
+  },
+  {
+   "role": "image",
+   "label": "",
+   "identifier": "search",
+   "frame": {
+    "x": 0.8159,
+    "y": 0.9207,
+    "width": 0.0522,
+    "height": 0.024
+   },
+   "enabled": true,
+   "rawRole": "Image"
+  },
+  {
+   "role": "other",
+   "label": "",
+   "identifier": "inputView",
+   "frame": {
+    "x": 0,
+    "y": 0.6167,
+    "width": 1,
+    "height": 0.3833
+   },
+   "enabled": true,
+   "rawRole": "Other"
+  },
+  {
+   "role": "other",
+   "label": "",
+   "identifier": "SystemInputAssistantView",
+   "frame": {
+    "x": 0,
+    "y": 0.6167,
+    "width": 1,
+    "height": 0.0503
+   },
+   "enabled": true,
+   "rawRole": "Other"
+  },
+  {
+   "role": "other",
+   "label": "",
+   "identifier": "CenterPageView",
+   "frame": {
+    "x": 0,
+    "y": 0.6167,
+    "width": 1,
+    "height": 0.0503
+   },
+   "enabled": true,
+   "rawRole": "Other"
+  },
+  {
+   "role": "other",
+   "label": "Typing Predictions",
+   "frame": {
+    "x": 0,
+    "y": 0.6167,
+    "width": 1,
+    "height": 0.0503
+   },
+   "enabled": true,
+   "rawRole": "Other"
+  },
+  {
+   "role": "other",
+   "label": "",
+   "identifier": "UIKeyboardLayoutStar Preview",
+   "frame": {
+    "x": 0,
+    "y": 0.667,
+    "width": 1,
+    "height": 0.2666
+   },
+   "enabled": true,
+   "rawRole": "Other"
+  },
+  {
+   "role": "button",
+   "label": "Q",
+   "frame": {
+    "x": 0.0117,
+    "y": 0.6751,
+    "width": 0.0977,
+    "height": 0.0617
+   },
+   "enabled": true,
+   "rawRole": "Key"
+  },
+  {
+   "role": "button",
+   "label": "W",
+   "frame": {
+    "x": 0.1095,
+    "y": 0.6751,
+    "width": 0.0987,
+    "height": 0.0617
+   },
+   "enabled": true,
+   "rawRole": "Key"
+  },
+  {
+   "role": "button",
+   "label": "E",
+   "frame": {
+    "x": 0.2082,
+    "y": 0.6751,
+    "width": 0.0977,
+    "height": 0.0617
+   },
+   "enabled": true,
+   "rawRole": "Key"
+  },
+  {
+   "role": "button",
+   "label": "R",
+   "frame": {
+    "x": 0.306,
+    "y": 0.6751,
+    "width": 0.0987,
+    "height": 0.0617
+   },
+   "enabled": true,
+   "rawRole": "Key"
+  },
+  {
+   "role": "button",
+   "label": "T",
+   "frame": {
+    "x": 0.4047,
+    "y": 0.6751,
+    "width": 0.0977,
+    "height": 0.0617
+   },
+   "enabled": true,
+   "rawRole": "Key"
+  },
+  {
+   "role": "button",
+   "label": "Y",
+   "frame": {
+    "x": 0.5025,
+    "y": 0.6751,
+    "width": 0.0987,
+    "height": 0.0617
+   },
+   "enabled": true,
+   "rawRole": "Key"
+  },
+  {
+   "role": "button",
+   "label": "U",
+   "frame": {
+    "x": 0.6012,
+    "y": 0.6751,
+    "width": 0.0978,
+    "height": 0.0617
+   },
+   "enabled": true,
+   "rawRole": "Key"
+  },
+  {
+   "role": "button",
+   "label": "I",
+   "frame": {
+    "x": 0.699,
+    "y": 0.6751,
+    "width": 0.0987,
+    "height": 0.0617
+   },
+   "enabled": true,
+   "rawRole": "Key"
+  },
+  {
+   "role": "button",
+   "label": "O",
+   "frame": {
+    "x": 0.7978,
+    "y": 0.6751,
+    "width": 0.0977,
+    "height": 0.0617
+   },
+   "enabled": true,
+   "rawRole": "Key"
+  },
+  {
+   "role": "button",
+   "label": "P",
+   "frame": {
+    "x": 0.8955,
+    "y": 0.6751,
+    "width": 0.0987,
+    "height": 0.0617
+   },
+   "enabled": true,
+   "rawRole": "Key"
+  },
+  {
+   "role": "button",
+   "label": "A",
+   "frame": {
+    "x": 0.0604,
+    "y": 0.7368,
+    "width": 0.0978,
+    "height": 0.0618
+   },
+   "enabled": true,
+   "rawRole": "Key"
+  },
+  {
+   "role": "button",
+   "label": "S",
+   "frame": {
+    "x": 0.1585,
+    "y": 0.7368,
+    "width": 0.0987,
+    "height": 0.0618
+   },
+   "enabled": true,
+   "rawRole": "Key"
+  },
+  {
+   "role": "button",
+   "label": "D",
+   "frame": {
+    "x": 0.257,
+    "y": 0.7368,
+    "width": 0.0977,
+    "height": 0.0618
+   },
+   "enabled": true,
+   "rawRole": "Key"
+  },
+  {
+   "role": "button",
+   "label": "F",
+   "frame": {
+    "x": 0.355,
+    "y": 0.7368,
+    "width": 0.0987,
+    "height": 0.0618
+   },
+   "enabled": true,
+   "rawRole": "Key"
+  },
+  {
+   "role": "button",
+   "label": "G",
+   "frame": {
+    "x": 0.4535,
+    "y": 0.7368,
+    "width": 0.0977,
+    "height": 0.0618
+   },
+   "enabled": true,
+   "rawRole": "Key"
+  },
+  {
+   "role": "button",
+   "label": "H",
+   "frame": {
+    "x": 0.5515,
+    "y": 0.7368,
+    "width": 0.0987,
+    "height": 0.0618
+   },
+   "enabled": true,
+   "rawRole": "Key"
+  },
+  {
+   "role": "button",
+   "label": "J",
+   "frame": {
+    "x": 0.65,
+    "y": 0.7368,
+    "width": 0.0977,
+    "height": 0.0618
+   },
+   "enabled": true,
+   "rawRole": "Key"
+  },
+  {
+   "role": "button",
+   "label": "K",
+   "frame": {
+    "x": 0.748,
+    "y": 0.7368,
+    "width": 0.0987,
+    "height": 0.0618
+   },
+   "enabled": true,
+   "rawRole": "Key"
+  },
+  {
+   "role": "button",
+   "label": "L",
+   "frame": {
+    "x": 0.8465,
+    "y": 0.7368,
+    "width": 0.0977,
+    "height": 0.0618
+   },
+   "enabled": true,
+   "rawRole": "Key"
+  },
+  {
+   "role": "button",
+   "label": "shift",
+   "identifier": "shift",
+   "frame": {
+    "x": 0.0117,
+    "y": 0.7986,
+    "width": 0.1276,
+    "height": 0.0618
+   },
+   "enabled": true,
+   "rawRole": "Button",
+   "selected": true
+  },
+  {
+   "role": "button",
+   "label": "Z",
+   "frame": {
+    "x": 0.1585,
+    "y": 0.7986,
+    "width": 0.0987,
+    "height": 0.0618
+   },
+   "enabled": true,
+   "rawRole": "Key"
+  },
+  {
+   "role": "button",
+   "label": "X",
+   "frame": {
+    "x": 0.257,
+    "y": 0.7986,
+    "width": 0.0977,
+    "height": 0.0618
+   },
+   "enabled": true,
+   "rawRole": "Key"
+  },
+  {
+   "role": "button",
+   "label": "C",
+   "frame": {
+    "x": 0.355,
+    "y": 0.7986,
+    "width": 0.0987,
+    "height": 0.0618
+   },
+   "enabled": true,
+   "rawRole": "Key"
+  },
+  {
+   "role": "button",
+   "label": "V",
+   "frame": {
+    "x": 0.4535,
+    "y": 0.7986,
+    "width": 0.0977,
+    "height": 0.0618
+   },
+   "enabled": true,
+   "rawRole": "Key"
+  },
+  {
+   "role": "button",
+   "label": "B",
+   "frame": {
+    "x": 0.5515,
+    "y": 0.7986,
+    "width": 0.0987,
+    "height": 0.0618
+   },
+   "enabled": true,
+   "rawRole": "Key"
+  },
+  {
+   "role": "button",
+   "label": "N",
+   "frame": {
+    "x": 0.65,
+    "y": 0.7986,
+    "width": 0.0977,
+    "height": 0.0618
+   },
+   "enabled": true,
+   "rawRole": "Key"
+  },
+  {
+   "role": "button",
+   "label": "M",
+   "frame": {
+    "x": 0.748,
+    "y": 0.7986,
+    "width": 0.0987,
+    "height": 0.0618
+   },
+   "enabled": true,
+   "rawRole": "Key"
+  },
+  {
+   "role": "button",
+   "label": "delete",
+   "identifier": "delete",
+   "frame": {
+    "x": 0.8657,
+    "y": 0.7986,
+    "width": 0.1285,
+    "height": 0.0618
+   },
+   "enabled": true,
+   "rawRole": "Key"
+  },
+  {
+   "role": "button",
+   "label": "numbers",
+   "identifier": "more",
+   "frame": {
+    "x": 0.0117,
+    "y": 0.8604,
+    "width": 0.2455,
+    "height": 0.0617
+   },
+   "enabled": true,
+   "rawRole": "Key"
+  },
+  {
+   "role": "button",
+   "label": " ",
+   "identifier": "space",
+   "frame": {
+    "x": 0.257,
+    "y": 0.8604,
+    "width": 0.4907,
+    "height": 0.0617
+   },
+   "enabled": true,
+   "rawRole": "Key"
+  },
+  {
+   "role": "button",
+   "label": "search",
+   "identifier": "Search",
+   "frame": {
+    "x": 0.748,
+    "y": 0.8604,
+    "width": 0.2462,
+    "height": 0.0617
+   },
+   "enabled": true,
+   "rawRole": "Button"
+  },
+  {
+   "role": "button",
+   "label": "Emoji",
+   "frame": {
+    "x": 0.0211,
+    "y": 0.9219,
+    "width": 0.1694,
+    "height": 0.0781
+   },
+   "enabled": true,
+   "rawRole": "Button"
+  },
+  {
+   "role": "button",
+   "label": "Dictate",
+   "identifier": "dictation",
+   "frame": {
+    "x": 0.8095,
+    "y": 0.9215,
+    "width": 0.1693,
+    "height": 0.0785
+   },
+   "enabled": true,
+   "rawRole": "Button"
+  }
+ ]
+}

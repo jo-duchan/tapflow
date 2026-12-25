@@ -69,7 +69,7 @@ description: "릴레이와 명령, 에이전트가 읽는 tapflow.config.json �
 | `TAPFLOW_TRUSTED_PROXIES` | — | 비어 있음 | 신뢰할 수 있는 역방향 프록시의 IP를 쉼표로 구분한 목록입니다(예: `127.0.0.1,::1`). 릴레이와 같은 호스트의 역방향 프록시 뒤에서 릴레이를 실행할 때 설정하세요. 릴레이가 프록시 주소 대신 `X-Forwarded-For`에서 실제 클라이언트 IP를 읽습니다. 비워 두면 전달된 헤더를 파싱하지 않습니다. |
 | `TAPFLOW_BUILD_TTL_DAYS` | — | `7` | 빌드 삭제를 예약한 뒤 파일과 레코드를 완전히 삭제하기까지 보관하는 일수입니다. 삭제는 직접 예약하며 빌드를 **Done**으로 표시해도 삭제하지 않습니다. |
 | `TAPFLOW_MAX_BUILD_BYTES` | — | `524288000` (500 MB) | 빌드 업로드의 최대 크기(바이트)입니다. |
-| `TAPFLOW_MAX_UNPACKED_BYTES` | — | 업로드 제한의 4배 | iOS `.tar.gz` 빌드의 압축을 푼 뒤 최대 크기(바이트)입니다. |
+| `TAPFLOW_MAX_UNPACKED_BYTES` | — | 업로드 제한의 4배 | iOS 빌드의 압축을 푼 뒤 최대 크기(바이트)입니다. `.tar.gz`는 실제로 풀면서 잽니다. `.app.zip`은 파일 안에 적힌 크기의 합으로 판단합니다. |
 | `TAPFLOW_MAX_COMMENT_BYTES` | — | `5242880` (5 MB) | 댓글에 첨부하는 이미지의 최대 크기(바이트)입니다. |
 | `TAPFLOW_MAX_RECORDING_BYTES` | — | `2147483648` (2 GB) | 세션 녹화 파일의 최대 크기(바이트)입니다. 파일이 이보다 큰 녹화는 보관하지 않습니다. 대시보드는 세션을 파일 하나에 녹화하며 시간당 약 1 GB를 사용합니다. |
 | `TAPFLOW_MIN_FREE_DISK_BYTES` | — | `1073741824` (1 GB) | 업로드 후 디스크에 남아야 하는 최소 여유 공간(바이트)입니다. 빌드, 녹화, 댓글 첨부 파일, 프로필 또는 팀 이미지, 플로우 실행 스크린샷을 저장할 때 여유 공간이 이 값보다 작아지면 `507`로 거부하고 이미 쓴 데이터는 삭제합니다. 기본으로 데이터베이스가 같은 디스크에 있으므로 업로드로 디스크가 가득 차면 로그인과 쓰기도 중단됩니다. `0`으로 설정하면 검사하지 않습니다. |
@@ -155,6 +155,7 @@ Compose 파일이나 릴레이 자체 `.env`에서 변수를 전달하는 방법
 | `TAPFLOW_MAX_SIZE_EXTERNAL` | `1000` | `TAPFLOW_MAX_SIZE`를 설정하지 않았을 때 외부 연결에 적용하는 상한(px)입니다. |
 | `TAPFLOW_IOS_MAX_SIZE` / `TAPFLOW_ANDROID_MAX_SIZE` | 연결별로 다름 | 플랫폼별로 `TAPFLOW_MAX_SIZE`를 덮어씁니다. |
 | `TAPFLOW_ANDROID_FPS` | `30` | Android 에뮬레이터 캡처 프레임 속도입니다(gRPC). |
+| `TAPFLOW_ANDROID_MMAP` | 켜짐 | Android Emulator 37.2.12 이상에서는 에뮬레이터가 프레임을 인코더가 읽는 파일에 써서, 프레임이 에이전트 프로세스를 거치지 않습니다. `0`이면 모든 에뮬레이터에서 프레임이 에이전트를 거칩니다. 그보다 오래된 에뮬레이터는 항상 이렇게 동작합니다. |
 | `TAPFLOW_ANDROID_BACKEND` | 기기별로 다름 | `grpc` 또는 `scrcpy`(대체 경로)입니다. 설정하지 않으면 에뮬레이터는 gRPC를 사용합니다. |
 | `TAPFLOW_ANDROID_GRPC_PORT` | `8554` | tapflow가 부팅하는 에뮬레이터의 gRPC 포트로 처음 시도하는 포트입니다. 이 포트부터 2씩 증가시키며 처음으로 비어 있는 포트를 사용합니다. |
 | `TAPFLOW_AUDIO` | 켜짐 | `off`로 설정하면 기기 오디오 스트리밍을 끕니다. [오디오](/ko/testing/audio)를 참고하세요. |

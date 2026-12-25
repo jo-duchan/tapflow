@@ -28,6 +28,7 @@ export async function renewalTick(provider: CertProvider, opts: CertRenewalOptio
 /** 주기 갱신 타이머를 시작하고 정지 함수를 반환한다. */
 export function startCertRenewal(provider: CertProvider, opts: CertRenewalOptions = {}): () => void {
   const interval = opts.intervalMs ?? DEFAULT_INTERVAL_MS
+  // periodic: relay-cert-renewal
   const timer = setInterval(() => {
     void renewalTick(provider, opts)
   }, interval)

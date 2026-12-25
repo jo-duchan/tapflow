@@ -55,7 +55,7 @@ In the request and response shapes, `integer` is a whole number, and `number` ma
 
 ## Error responses
 
-Errors return JSON in the form `{ "error": "..." }`. The exceptions answer in plain text: a recording download's errors, a recording upload's `400` and `500`, and the `403` and `404` of files under `/uploads/`. A `416` has no body. Three errors from a flow run video upload add a `reason` field ([`POST .../video/chunks/:seq`](#post-api-v1-runs-id-flows-idx-video-chunks-seq)).
+Errors return JSON in the form `{ "error": "..." }`. The exceptions answer in plain text: a recording download's errors, a recording upload's `400` for a missing file and its `500` when the upload cannot be read or written, and the `403` and `404` of files under `/uploads/`. A `416` has no body. Three errors from a flow run video upload add a `reason` field ([`POST .../video/chunks/:seq`](#post-api-v1-runs-id-flows-idx-video-chunks-seq)).
 
 | Status | Meaning | Example |
 |--------|---------|---------|
@@ -399,7 +399,7 @@ Delete an app and all its builds, with their comments, recordings and run record
 { "ok": true }
 ```
 
-The build files, recordings, run screenshots and run videos are removed from disk. Files attached to comments stay on disk. Returns `404 { "error": "App not found" }` when the app does not exist.
+The build files, recordings, run screenshots, run videos and the images attached to its comments are removed from disk. Returns `404 { "error": "App not found" }` when the app does not exist.
 
 ### `POST /api/v1/apps/:id/merge`
 
@@ -658,6 +658,45 @@ Cancel a scheduled deletion and clear `delete_after`.
 
 An unknown build gets `404`.
 
+### `DELETE /api/v1/builds/:id`
+
+Delete a build now, with its comments, comment attachments, recordings and flow run records, and their files.
+
+**Auth:** cookie · **Role:** Admin, Developer or QA
+
+```
+Query:
+  force  true|false  optional (default false)
+```
+
+**Response `204`** with no body.
+
+Without `force`, the relay refuses a build that is in use with `409` and says why:
+
+```json
+{
+  "error": "Build is in use",
+  "reason": "build-in-use",
+  "blockers": [
+    { "reason": "install-pending", "message": "Build is currently being installed on a device" }
+  ]
+}
+```
+
+| `reason` | The build is |
+|---|---|
+| `install-pending` | being installed on a device |
+| `session-active` | installed on a device someone holds |
+| `session-waiting` | installed on a device waiting for its tester to come back |
+| `session-watched` | installed on a device someone is watching |
+| `run-active` | used by a flow run that is still running |
+| `video-upload` | the subject of a run video that is still being uploaded, including for up to 120 seconds after the run finishes, while the video's last part can still arrive |
+| `recording-upload` | the subject of a recording that is still being uploaded |
+
+A device an AI agent borrowed while its tester is away is reported with both `session-active` and `session-waiting`. `message` is for people and can change; check `reason` in code. With `force=true` the relay deletes the build anyway. An install of it that is still running ends with an error, and a flow run, recording or video upload for it gets `404` on its next request. An app already installed on a device keeps running.
+
+A deleted build's id is never given to a later build. Returns `400` for a `force` other than `true` or `false` and `404` for an unknown build. An API token cannot delete builds.
+
 ## Webhooks
 
 Manage the endpoints the relay notifies when a build's review status changes to **Done** or **Rejected** through [`PATCH /api/v1/builds/:id`](#patch-api-v1-builds-id), which the dashboard uses. A status sent with an upload notifies no one. Endpoints registered in `tapflow.config.json` are not listed here and cannot be changed through the API. A webhook URL is often a secret in itself, so a Viewer gets `403` from every webhook endpoint, listing included. Payloads and signature verification are covered in [Review webhooks](/operate/webhooks).
@@ -813,7 +852,7 @@ Delete a comment.
 
 **Response `204`** (no body)
 
-Only the comment's author or an Admin can delete it. Anyone else gets `403`. An unknown comment gets `404`. The attachment's file stays on disk under `/uploads/`.
+Only the comment's author or an Admin can delete it. Anyone else gets `403`. An unknown comment gets `404`. The attachment's file is removed from disk too, so its `/uploads/` URL stops answering.
 
 ## Team
 
@@ -1062,7 +1101,7 @@ Upload a screen recording.
 Content-Type: multipart/form-data
 Query:
   sessionId  string   optional
-  buildId    integer  optional
+  buildId    integer  optional  (non-negative)
 File:
   file       file     required (any field name, sent with a file name, a video such as WebM or MP4)
 ```
@@ -1077,9 +1116,11 @@ The relay takes one file per request. A recording can be listed and downloaded f
 
 Errors:
 
+- `400` when `buildId` is not a non-negative integer (`-1` or `1.5`), and `404` when no build has that id. Both come before the relay stores anything. An empty `buildId=` is treated as if it were left out.
 - `400` (plain text) when there is no file.
 - `413` when the file is over the limit, 2 GB by default (`TAPFLOW_MAX_RECORDING_BYTES`).
 - `507` when the relay host's disk is too full to store the file.
+- `500` (plain text) when the relay cannot read or store the upload.
 
 ### `GET /api/v1/recordings`
 
@@ -1121,8 +1162,6 @@ Download a recording file.
 Errors are plain text. `400` for an invalid file name. `404` when the recording does not exist or has expired. A download attempt on an expired recording deletes it.
 
 ## Runs {#runs}
-
-<Badge type="warning" text="Experimental" />
 
 When `tapflow flow run` has an API-type token whose owner is not a Viewer, it writes a record of each run ([Recording runs](/automation/runs#recording)). The dashboard's [Flow Runs](/automation/runs) page reads these records, and the read endpoints below let you build your own CI dashboard on them.
 
@@ -1230,7 +1269,8 @@ Each step (JSON):
   reach        string   optional  "verified" | "delivered" | "unchecked". Dropped when it is another value
   reachNote    string   optional  Kept only when reach is "unchecked"
   effect       string   optional  "confirmed" | "failed". Dropped when it is another value
-  suggestions  array    optional  Kept only on a failed step, at most 3: [{ yaml, element: { role, label, identifier? } }]. A suggestion is dropped unless yaml starts with "tapOn: " and is at most 600 characters, and role, label and identifier are at most 50, 200 and 200 characters
+  suggestions  array    optional  Kept only on a failed step, at most 3: [{ yaml, element: { role, label, identifier? } }]. A suggestion is dropped unless yaml starts with "tapOn: ", "turnOn: " or "turnOff: " and is at most 600 characters, and role, label and identifier are at most 50, 200 and 200 characters
+  anchorFailure  object  optional  Kept only on a failed step: { reason, missing?, expect }. reason is "not-shown", with missing holding the anchors still missing, or "already", without it. missing and expect are { appear?, gone? }, each a list of 1 to 8 anchors { id?, text?, role?, checked?, selected?, ignoreNumbers? } that each have id or text. ignoreNumbers is true or absent, and only on an appear anchor with text. Dropped whole when it holds another key, an id or text over 200 characters, or a missing anchor that expect does not have
 ```
 
 **Response `200`**
@@ -1364,8 +1404,6 @@ Return the flow's screenshot.
 A flow with no screenshot gets `404`.
 
 ## Flow run videos {#run-videos}
-
-<Badge type="warning" text="Experimental" />
 
 Each flow's video, uploaded by the runner as the flow runs. The runner opens a video (`open`), sends numbered chunks (`chunks`) and ends it (`end`). The dashboard reads the chunk list (`index`) and fetches the file, which also answers byte ranges.
 
@@ -1623,7 +1661,7 @@ Return the UI elements on the session device's current screen.
 
 The timeout is 15 seconds.
 
-Every element has `role`, `label`, `frame` and `enabled`. The iOS agent always reports `enabled: true`, because the tree it reads does not say whether an element is enabled. `identifier`, `placeholder` (a text field's placeholder, iOS only), `rawRole` (the platform's own class name), `secure`, `focused`, `checked` and `selected` are left out when they do not apply.
+Every element has `role`, `label`, `frame` and `enabled`. The iOS agent always reports `enabled: true`, because the tree it reads does not say whether an element is enabled. `identifier`, `placeholder` (a text field's placeholder, iOS only), `rawRole` (the platform's own class name), `secure`, `focused`, `checked`, `selected` and `rowLabel` are left out when they do not apply.
 
 `frame` is a 0–1 fraction of the screen size, measured on the screen as the app draws it.
 
@@ -1633,7 +1671,9 @@ Every element has `role`, `label`, `frame` and `enabled`. The iOS agent always r
 
 Text fields (`role: "input"`) carry `secure`: `true` for a field that hides what is typed, such as a password, and `false` otherwise. Any other element that reports hiding its text has `secure: true` too. A text field without `secure` means the agent could not tell, so treat it as a password field. The field that is taking typing now has `focused: true`.
 
-A switch or checkbox that is on has `checked: true`, and a selected tab, segment or row has `selected: true`. Both are left out otherwise, and by an agent that does not read them.
+A switch or checkbox has `checked`: `true` when it is on and `false` when it is off. An element without `checked` has no known state: it does not turn on and off, or the agent could not read it. Agents up to 0.37 leave `checked` out for a switch that is off too. A selected tab, segment or row has `selected: true`, which is left out otherwise.
+
+On Android, a switch or checkbox with an empty `label` can have `rowLabel`, the title of the row it belongs to. `turnOn` and `turnOff` find the control by it. No other step does.
 
 ### `POST /api/v1/sessions/:sessionId/reach`
 

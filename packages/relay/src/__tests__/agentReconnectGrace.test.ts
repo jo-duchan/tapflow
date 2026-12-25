@@ -37,7 +37,7 @@ describe('a session outlives its agent socket long enough to be reclaimed (#426)
   })
 
   beforeEach(async () => {
-    server = new RelayServer({ port: 0, agentGraceMs: GRACE })
+    server = new RelayServer({ port: 0, listenHost: '127.0.0.1', agentGraceMs: GRACE })
     await server.start()
     port = (server.address() as { port: number }).port
   })
@@ -48,7 +48,7 @@ describe('a session outlives its agent socket long enough to be reclaimed (#426)
   type Device = { id: string; name: string; platform: string; status: string }
 
   async function register(devices: Device[] = [DEV_A], agentId = 'mac-1') {
-    const agent = new WebSocket(`ws://localhost:${port}`)
+    const agent = new WebSocket(`ws://127.0.0.1:${port}`)
     await waitForOpen(agent)
     agent.send(JSON.stringify({
       type: 'agent:register', agentId, agentName: 'the-mac', platform: 'ios',
@@ -60,7 +60,7 @@ describe('a session outlives its agent socket long enough to be reclaimed (#426)
   }
 
   async function join(sessionId: string) {
-    const browser = new WebSocket(`ws://localhost:${port}`)
+    const browser = new WebSocket(`ws://127.0.0.1:${port}`)
     await waitForOpen(browser)
     browser.send(JSON.stringify({ type: 'session:start', sessionId }))
     const joined = await waitForType<SessionJoined>(browser, 'session:joined')
@@ -357,10 +357,10 @@ describe('a session outlives its agent socket long enough to be reclaimed (#426)
     // `stop()` terminates every socket, and each close would arm a fresh hold — after the clearing
     // that was meant to prevent exactly this. The timer then outlives the server and fires against
     // a `SessionManager` nobody owns any more.
-    const own = new RelayServer({ port: 0, agentGraceMs: 60_000 })
+    const own = new RelayServer({ port: 0, listenHost: '127.0.0.1', agentGraceMs: 60_000 })
     await own.start()
     const ownPort = (own.address() as { port: number }).port
-    const agent = new WebSocket(`ws://localhost:${ownPort}`)
+    const agent = new WebSocket(`ws://127.0.0.1:${ownPort}`)
     await waitForOpen(agent)
     agent.send(JSON.stringify({
       type: 'agent:register', agentName: 'agentReconnectGrace-1', agentId: 'mac-1', platform: 'ios', devices: [DEV_A],
@@ -388,7 +388,7 @@ describe('a session outlives its agent socket long enough to be reclaimed (#426)
       try {
         // The window is private and has no observable short of waiting one out, which is the whole
         // problem with these values — a broken one expires before anything can watch for it.
-        const ms = (new RelayServer({ port: 0 }) as unknown as { agentGraceMs: number }).agentGraceMs
+        const ms = (new RelayServer({ port: 0, listenHost: '127.0.0.1' }) as unknown as { agentGraceMs: number }).agentGraceMs
         const warned = warn.mock.calls.map((c) => c.join(' ')).join('\n')
         return { ms, warned }
       } finally {
@@ -435,7 +435,7 @@ describe('a session outlives its agent socket long enough to be reclaimed (#426)
 
   it('leaves another agent alone', async () => {
     const ios = await register([DEV_A], 'mac-1')
-    const other = new WebSocket(`ws://localhost:${port}`)
+    const other = new WebSocket(`ws://127.0.0.1:${port}`)
     await waitForOpen(other)
     other.send(JSON.stringify({
       type: 'agent:register', agentId: 'mac-2', agentName: 'other-mac', platform: 'android',

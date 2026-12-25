@@ -29,5 +29,11 @@ The file is packages/android-agent/proto/emulator_controller.proto.
 
     Copyright (C) 2018 The Android Open Source Project
 
+The flow-runner tests include flow files from Maestro's Wikipedia workspace
+(https://github.com/mobile-dev-inc/maestro, e2e/workspaces/wikipedia),
+licensed under the Apache License, Version 2.0. Copyright mobile.dev, Inc.
+They are test inputs in packages/flow-runner/src/__tests__/fixtures/maestro-wikipedia
+and are not published in any package.
+
 You may obtain a copy of the Apache License at:
 https://www.apache.org/licenses/LICENSE-2.0

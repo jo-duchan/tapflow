@@ -47,7 +47,7 @@ describe('a recording download whose file fails to read after the headers are se
     fs.writeFileSync(path.join(recordingsDir, 'a.webm'), 'webm')
     const expires = new Date(Date.now() + 3_600_000).toISOString().replace('T', ' ').slice(0, 19)
     getDb().prepare("INSERT INTO recordings (filename, file_size, mime, expires_at) VALUES ('a.webm', 4, 'video/webm', ?)").run(expires)
-    server = new RelayServer({ port: 0, uploadsDir })
+    server = new RelayServer({ port: 0, listenHost: '127.0.0.1', uploadsDir })
     await server.start()
     port = (server.address() as net.AddressInfo).port
   })

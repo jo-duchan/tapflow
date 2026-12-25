@@ -1,7 +1,6 @@
 ---
 title: Run flows in CI
 description: "Replay saved flows on every build in CI with tapflow flow run, which calls no AI model, and get those flows from Flow Capture, an AI agent or by hand."
-status: experimental
 ---
 
 # Run flows in CI

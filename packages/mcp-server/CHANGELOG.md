@@ -1,5 +1,153 @@
 # @tapflowio/mcp-server
 
+## 0.37.0
+
+### Minor Changes
+
+- 26945e5: `tapOn` and `longPressOn` take `at`: where inside the element the selector names to touch. `at: { role }` is the one element of that role inside its frame, found again on every run; `at: [x, y]` is a fraction of its frame. Flow Capture writes it, in the dashboard and through MCP, when the element tapped has no name of its own and a named control around it does (a SwiftUI Toggle's switch).
+
+### Patch Changes
+
+- 2d9725b: A captured tap on a SwiftUI Toggle's switch is written with `at`, so the flow flips it. The app reports the Toggle's row as what the touch hit, and the switch sits at the row's end, 2 pt past it, so the dashboard's Flow Capture and an AI agent's capture over MCP named the row and wrote a tap on its centre, which does nothing. A report around a smaller control the touch went down on (a switch, a button) now gives way to that control, named with `at`; a caption or an icon that runs past a reported cell still leaves the cell's name.
+- 8f25ce5: Flow Capture no longer reads an identifier that only arrived or left, on an element in the same place with the same name, as a change; it checks that element by its name and role, state included. SwiftUI gives a tab bar button its symbol's name as an identifier about two seconds after the screen is up, and the first tap after a launch wrote the whole tab bar into its `expect`. An identifier that changed is still a change.
+- 876a989: Flow Capture on iOS no longer writes the soft keyboard into a tap's `expect`. Only the letter keys are marked as keys in the iOS 26 UI tree, so shift, return, emoji, dictation and the prediction bar became anchors; every element on or under the keyboard, the app's elements it covers entirely included, is now left out of what a touch brought and of the expected elements offered in the dashboard and to an AI agent.
+- 130e3ec: A selector can be written `{ text, timeout }`: the single-string selector with a wait, in Maestro's shape but not its matching. It resolves exactly as the string does and takes no other key. A flow in Maestro's layout, a bare list or an empty file now fails with the shape of a flow and an example, an unknown selector key lists the forms a selector takes, and the MCP flows guide says both, with a selector's `timeout` in seconds.
+- bfe923d: An MCP `tap` made right after another tool call opened a screen waits until that screen can take it. Each `tap` and `run_flow` was a flow run of its own, so the wait a flow makes after a step that changed the screen (0.6 s, for iOS, which drops a touch while a pushed screen slides in) had no earlier step to count from, and a tap sent within about half a second of the call that opened the screen could be ignored. The MCP server now keeps the session's last action between calls and the run waits from it; a tap after another `tap` or `run_flow`, on a screen that did not change, still does not wait; after any other input (a tap by point, typed text, a key, a launch) it waits out what is left of the 0.6 s, since nothing read the screen before that input. Embedders of the flow engine can do the same with `EngineOptions.lastAction` and `FlowResult.lastAction`.
+- 44bae00: The MCP guide tells an agent to add a check a capture cannot record (`assertField`, `assertNotVisible`, an `assertVisible` with a timeout after a slow step) with `run_flow` while capturing, where `capture_flow` records and replays it, rather than by editing the saved YAML. The migration guide names a password's secret after the source test's environment variable. `connect_device`'s reset failure on a shut-down device and `flow import --agent`'s request say to boot it with `boot_device`, and the needs-secret line says `flow import` takes no `--secret` and what running again does: with the same source and `--build`, a flow that lacked only a secret is replayed as the agent left it, without the agent, unless `--overwrite` is given or another flow from the same file did not pass.
+- c457f0e: AI Agent QA and Automation QA are stable: the MCP server, the flow format, `tapflow flow run` and Flow Runs no longer carry an Experimental label, so a tool, an argument, a flow key or what a field means no longer changes in a minor release. The `tapflow` package description now covers manual, AI agent and CI testing.
+- Updated dependencies [2d9725b]
+- Updated dependencies [c1c5428]
+- Updated dependencies [8f25ce5]
+- Updated dependencies [876a989]
+- Updated dependencies [8f54ad1]
+- Updated dependencies [130e3ec]
+- Updated dependencies [26945e5]
+- Updated dependencies [d8af1a4]
+- Updated dependencies [bfe923d]
+- Updated dependencies [c457f0e]
+  - @tapflowio/flow-runner@0.37.0
+  - @tapflowio/protocol@0.37.0
+
+## 0.36.0
+
+### Minor Changes
+
+- cdb02ef: A flow step `assertField: <value>` or `assertField: { value, exact, id, timeout }` checks what the focused field holds (#1486), polled until the timeout. `exact: false` checks a part of it, `id` the field's identifier. A failure says how what the field held differs from the value (empty, a prefix, other capitals, its length), never the value itself. A field that hides its text fails at once; a relay, agent or host that cannot read a field fails as the environment's.
+
+  The relay answers `GET /api/v1/sessions/:sessionId/field` (`UiFieldRead` in protocol) to the session's holder only, with the field's identifier, placeholder, `secure` and value, never a secure field's value, and never logged. A person's session is answered to their browser's cookie only, never to their `view` PAT. A tool on the relay's own Mac, whose session is held as `anon`, is answered when the request is local and not a browser's (no cookie, Origin or `Sec-Fetch-Site`).
+
+  `FlowDriver.readField` and `SessionDevice.readField` are optional; `RelayClient`, `SocketFlowDriver`, the MCP server's `run_flow` driver and the dashboard's Flow Capture channel implement them. `readFieldBody`, `predatesFieldRoute` and `FieldRead` are exported from both entries.
+
+- e0bc38a: `get_testing_guide` takes `topic: "flows"`: capturing, editing and replaying a flow, the steps a flow has, and `assertField`. The guide with no topic keeps what every test needs, the warning that a capture resets the device, and a topic list; `capture_flow`, `run_flow` and `get_run` point to the topic, and `run_flow`'s description no longer lists the steps.
+- dd68124: A flow an AI agent captures with `capture_flow` now carries the same checks of what each tap and long press did (`expect: { appear, gone }`) as one captured in the dashboard: its Verify watches every touch on two replays from a reset and writes what both saw. Verify always replays twice now, and each touch costs several seconds more per replay (a read until the screen holds still, then a confirming read 1.5 seconds later), more on Android, where each screen read takes a few seconds. flow-runner exports the shared rule (`agreeEffects`, `withoutSecretAnchors`, `effectsByVerify`); the dashboard's Flow Capture uses it unchanged. flow-runner's `EngineOptions` also takes an optional `clock` (`EngineClock`) for the settling waits, and `waitForStableScreen` a `clock` beside its timeout; both default to the real clock.
+- 5bc0d5f: `connect_device` takes `reset` and `buildId`: with `capture: true`, the device is first reset as `capture_flow`'s Verify resets it (on iOS every app's keychain and permission grants cleared), then the build installed, as `tapflow flow run` does, so the capture starts where its replay will. A failed reset opens nothing and keeps any open capture, though the device may be partly reset. The migration guide uses it to start a test over.
+- 2b36962: `get_testing_guide` takes an optional `topic: "migration"` and returns guidance for moving tests from another tool into flows: a `tapflow flow import` report with gaps, or Appium, Espresso or XCUITest tests. The tool's description is shorter, to keep what every session carries within its bound.
+- 81a317a: Progress notifications for a client that asks for them (#1496): a heartbeat every 10 s while any tool call runs, and a line per step for `run_flow` and `capture_flow`'s two Verify replays, worded as the watch page's and never carrying a typed value.
+
+### Patch Changes
+
+- 681ebe3: Flow Capture keeps the check for an effect that came up late, and a point touch's `expect` no longer passes without the screen before it (#1498, #1500). Verify read what a touch brought from the screen once it held still and kept only what a read 1.5 seconds later still showed, so an alert that came up between the two reads was no touch's effect, and the next touch (its OK) took the alert as gone on one replay and not the other: the two replays agreed on neither touch, and the saved flow checked neither. What the later read shows first now counts as the touch's effect once a read 1.5 seconds after it still shows it; that read is taken only when something came up late. Separately, a tap or long press on a point whose flow says what it brings passed when the screen before it could not be read and the screen after it already showed the effect; it now fails as the environment's before the touch is sent.
+- 21bf39e: While an MCP capture records, a tap by screen coordinates asks the device's reach of the element the latest UI tree puts under the point, before the touch, and a point the device says is covered is kept as a point (#1485). An iOS picker's rows are not in the tree, so a tap on one was named after the tab button beneath it.
+- d938d00: `launch_app` waits for the app's screen before it answers, so a tap right after it works. It used to answer once the launch was accepted; on an iOS 27 simulator the screen could only be read about 8 seconds later, past a tap's 5-second wait, and the first tap failed as "not readable yet". It now waits up to 20 seconds after the launch for the screen to be readable and hold still, as a flow's `launchApp` step does, and answers as before if it never is.
+- d39f65d: `query_ui_tree` now turns returned element `frame` rectangles into the screenshot's coordinate space using `interfaceTurn` (`toFramePoint`), so multiplying a frame center by the portrait screenshot dimensions aligns with `tap` and `swipe` when an iOS app is drawn in landscape (#1119).
+- 5934a75: Report the underlying address errors or error code when a WebSocket connection fails with Node's empty-message `AggregateError` (#1463). When no relay is listening on `ws://localhost:<port>`, Node's dual-stack lookup (`::1` and `127.0.0.1`) rejects with an `AggregateError` whose own `message` is empty, leaving `tapflow status`, `tapflow flow run`, `tapflow agent start`, and the MCP server printing a blank error after the colon. Adds a shared `formatError` helper in `@tapflowio/flow-runner` that extracts distinct sub-error details, `cause`, or `code` (falling back safely to `name` or a non-empty string) and uses it across the CLI, `RelayClient`, and MCP server connect paths.
+- Updated dependencies [cdb02ef]
+- Updated dependencies [681ebe3]
+- Updated dependencies [d30e58f]
+- Updated dependencies [c5757d3]
+- Updated dependencies [dd68124]
+- Updated dependencies [21bf39e]
+- Updated dependencies [5934a75]
+  - @tapflowio/flow-runner@0.36.0
+  - @tapflowio/protocol@0.36.0
+
+## 0.35.0
+
+### Minor Changes
+
+- 41163f3: iOS types through the app observer (#1404): the text is inserted into the focused field from inside the app, after the field's delegate is asked as a paste asks it (iOS 26's plural `shouldChangeCharactersInRanges:` first), and the result is checked there; the pasteboard and ⌘V remain for responders the observer does not type into (web views, Flutter) and for a device booted with an older observer. A request the app did not take in time is taken back and never followed by a paste. New input error reason `input-rejected` (the field's rules refused the text; nothing typed; a product failure, never typed another way). `input:type` gains an optional `replace`, sent by flow-runner and the MCP server's `run_flow` for `inputText` with `replace: true`, so the observer selects in the app.
+- 853ee4c: iOS typing into a field that refuses pasted text (many one-time-code fields) was answered done with nothing typed, since the field drops the paste. It is now answered with a new input error reason, `field-refused`, without sending the paste. flow-runner types a text of digits only one key at a time in its place, and fails any other text, or a `replace`, as the app's failure (exit code 1). The MCP server's `run_flow` does the same, and `type_text` advises `press_key` for digits outside a Flow Capture. The app observer now finds a focused field that refuses every edit-menu action (React Native's `contextMenuHidden`), which it missed. A CLI or MCP server from 0.34.0 or earlier reads the new reason as `channel-unavailable`.
+- c6edee0: `tap` takes `element: { text }`, alone: an element found as a flow file's plain-text selector finds it, the form Flow Capture writes first. A capture tapped by it usually keeps its selector, so `capture_flow` usually replays once instead of twice.
+- a5534c7: The session watch page groups an AI agent's MCP Flow Capture into its own actions and each Verify, with the Verify's result, and offers a passing Verify's YAML to copy or download while the page stays open. New messages `session:capture-phase` (MCP holder to relay), `watch:capture-phase` and `watch:capturing` (relay to watchers), and `watch:started.capturing`; the relay passes phases on to the session's watchers and stores nothing.
+
+  An agent that comes back to the device it is capturing on (`connect_device` again, after a dropped connection) has its touches observed again, and opening a capture on another device turns observation off on the first.
+
+### Patch Changes
+
+- f2dd932: `pressKey` with modifiers on Android presses the keys it was given, or fails as the device's limit (#1126). Android 13 and later hold a key combination as asked; below 13 a combination is refused with the new input error reason `device-lacks`, which flow-runner reads as a `DeviceLacksError` (environment, device kept), instead of being pressed without its modifiers. The exceptions, on every version: copy, paste and cut keep their own keys, and Shift on a key it does not change (Space, Enter below 13; Space on 13+, where Gboard takes Shift+Space as its language switch) is left out. `@tapflowio/protocol/keys` exports `KEY_NAMES`, the key names both agents know: a name off it is `unsupported` on either platform. Android now presses the keypad (its digits and point type the character, as on a Mac and iOS, since Android's Num Lock is off) and the modifier keys, and Lang1 switches the keyboard's language as Caps Lock does.
+- 268f292: MCP Flow Capture names each element an agent tapped as the dashboard's Flow Capture does (label first, then identifier), on the screen its Verify found the element in after the reset, and replays the renamed flow before returning it; the agent's selectors are kept if that replay fails. The engine's new `nameTouches` option gives each passed `tapOn` and `longPressOn` that name (`StepResult.named`). On iOS 27 SwiftUI gives a tab button its SF Symbol's name as an identifier on some launches only, so an agent's flow tapping by it failed on a later run.
+- 2234912: `capture_flow` names its reset and each step of its Verify replay on the session's watch page, as `run_flow` names its steps, so the replay no longer reads as the agent repeating its actions. Typed text appears only as a character count, and a secret only as `inputText (secret)`.
+- 2085121: Typing the iOS agent could not confirm is reported as unconfirmed, not as refused. The agent now answers it with the new input reason `unconfirmed`: the text was sent and may still land. flow-runner reports it as "not confirmed" and counts it as the environment's failure, as it does a lost acknowledgement. Flow Capture's Match and Verify no longer type the recorded keys on top of a paste that may still land, which could type the text twice. The MCP server tells the AI agent to check the screen before typing again. `run_flow` now counts the failure as the environment's, as the CLI does, where it counted it as the app's. An MCP capture now counts that typing among the inputs it could not confirm, and so does typing whose answer never arrived (a timeout or a dropped connection); `run_flow` counts that one as the environment's too.
+
+  A reason a client does not recognise now reads as `unconfirmed` rather than `channel-unavailable`. An unrecognised reason comes from a newer agent, and the advice to reconnect was wrong for most reasons a later release adds. An absent reason still reads as `channel-unavailable`. An MCP server from an earlier release, used with this iOS agent, adds the `channel-unavailable` advice ("reconnect the session") to the could-not-confirm message.
+
+- 694c48d: `launch_app` waits up to 30 seconds for the app to launch, as `tapflow flow run` does, instead of 15. On iOS 27 the first launch after a boot alone can take about 12 seconds, and the shorter wait reported launches that went on to succeed as timed out.
+- 97aeb4c: The session watch page shows a device the AI agent found already running (#1402). The relay tells an AI holder in `session:joined` whether the device is streaming (`streaming`), and `connect_device` boots a running device that is not, so its stream starts; a device the relay knows to be off is still left for `boot_device`. When that boot is refused or takes longer than 30 s, `connect_device` still connects and adds a `watchNote` saying what to do.
+- Updated dependencies [f2dd932]
+- Updated dependencies [268f292]
+- Updated dependencies [83095ef]
+- Updated dependencies [e84794e]
+- Updated dependencies [ab12c09]
+- Updated dependencies [7e7326e]
+- Updated dependencies [8e2531d]
+- Updated dependencies [b7f5f3c]
+- Updated dependencies [2085121]
+- Updated dependencies [41163f3]
+- Updated dependencies [853ee4c]
+- Updated dependencies [939abde]
+- Updated dependencies [a5534c7]
+- Updated dependencies [97aeb4c]
+  - @tapflowio/protocol@0.35.0
+  - @tapflowio/flow-runner@0.35.0
+
+## 0.34.0
+
+### Minor Changes
+
+- 7c2671d: MCP Flow Capture (L6a): `connect_device` takes `capture: true`, and two new tools turn what the agent did on the device into a flow. `list_captured_steps` numbers the captured steps, says how each is named (the agent's element, what the touch was seen to hit, the tree, or a fragile point) and what each may expect; `capture_flow` builds a flow from the agent's choices only, resets the device as a CI run does (`device:run-reset`), replays it, and returns the YAML only when the replay passes. Text typed while capturing is a secret unless the field was read as not secure, and is never echoed back. flow-runner's `agentFlow` reports each written step's origin and writes `viewport` for a flow that touches a point; `firstPointStep` and `viewportOf` are exported.
+
+### Patch Changes
+
+- a86e16f: The QA session's app log follows the app, not the Launch button. The relay asks an agent naming `app-log-watch` to watch the installed app (`app:logs:watch` / `app:logs:unwatch`) for a person holding the device, never for an MCP client or a flow run. The agent keeps the watch across boots and installs and streams the app however it is opened: iOS by its executable's path (one `log stream` outlives each run and a reinstall), Android by its uid with each line's pid. It marks each run with `app:log:run` (`started`, `running` for an app already up, `exited`). The viewer keeps one log for the session with a separator line per run; only an install and a clear state empty it. Agents and relays without the feature keep the per-launch stream.
+- 14a2bff: Backfills: #1197
+
+  Depend on `ws` 8.23.0, which fixes a memory exhaustion by a peer that floods Ping frames and stops reading.
+
+- d683890: MCP Flow Capture follow-ups from a real agent session. The testing guide now has agents make new flows by capturing them and keep a captured flow on `capture_flow`'s own replay from a reset; YAML is edited only to repair a flow or add what a capture cannot record, and an edited flow is kept after two passing `run_flow` replays. `list_captured_steps` offers only the expectations a step brought and counts the ones already on screen (`alreadyShown`), or all of them, warned, when it brought nothing new. `connect_device` with `capture: false` ends the open capture, so an edited flow can be replayed with `run_flow`. While capturing, `type_text` also answers the field it typed into (`into`, `secure`), never the text. On iOS, a tree read while the app is still starting says to read again instead of asking whether the app is running.
+- b06df9c: An MCP client can turn on record-time touch observation for the device it holds, without a boot, and get back what the agent observed for each touch it sent (`capture:observe`, `capture:observation`). The relay forwards the request to an agent naming `capture-observe`, keeps observation on across that client's own boots and the agent coming back, turns it off when the client goes, and keeps none of what was observed. MCP Flow Capture (`connect_device` with `capture: true`) uses it, in this release.
+
+  <!-- changelog: internal — nothing in this release sends `capture:observe`; the MCP capture tools that use it come in a later PR of L6a, with their own changelog entry. -->
+
+- b5980b6: The testing guide asks an AI agent to capture a flow only when the person asks for one, because `capture_flow` resets the device (on iOS, the keychain and permissions of every app on a shared simulator). This is guidance; the server does not enforce it.
+- b6015e1: The MCP server reconnects to the relay on the next tool call after the connection closes, instead of answering every tool with "Not connected to relay" until the MCP client restarts it. A tool aimed at a device session held before the close says to call `connect_device` again, since the relay ends those sessions when the connection closes.
+- 4217e4e: Include the network error and session recovery advice when a screenshot request cannot connect to the relay. Preserve the original error as its cause and keep caller cancellation unchanged.
+- ad8b4df: `tapflow flow run` asks the device for JPEG screenshots, which the Android agent now makes with macOS `sips`, so a large screen's screenshot stays under the relay's 5 MB limit. A flow whose screenshot was still not kept says why on the Flow Runs page; the relay records it as `screenshotNote`.
+- b21f873: `pnpm build` on Windows can finish. The dashboard's copy into the relay's `public/` directory, the relay's copy of its SQL migrations, and the MCP server's executable bit on `tapflow-mcp` run through a small Node helper, because npm and pnpm execute package scripts with `cmd.exe`, which has no `rm`, `cp`, `mkdir` or `chmod`. Linux and macOS behaviour is unchanged.
+- Updated dependencies [6b18b4a]
+- Updated dependencies [a86e16f]
+- Updated dependencies [14a2bff]
+- Updated dependencies [5d611f4]
+- Updated dependencies [beae76d]
+- Updated dependencies [cd2a99f]
+- Updated dependencies [956bc93]
+- Updated dependencies [dc06fad]
+- Updated dependencies [54fb477]
+- Updated dependencies [31f10ca]
+- Updated dependencies [cf26fe5]
+- Updated dependencies [eb484d9]
+- Updated dependencies [d0e49ea]
+- Updated dependencies [f5ff022]
+- Updated dependencies [fcdbba0]
+- Updated dependencies [0cf0505]
+- Updated dependencies [02c27e2]
+- Updated dependencies [e7ba642]
+- Updated dependencies [b06df9c]
+- Updated dependencies [7c2671d]
+- Updated dependencies [ad8b4df]
+- Updated dependencies [b1f532e]
+  - @tapflowio/protocol@0.34.0
+  - @tapflowio/flow-runner@0.34.0
+
 ## 0.33.0
 
 ### Minor Changes

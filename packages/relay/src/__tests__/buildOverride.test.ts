@@ -82,7 +82,7 @@ describe('build version overrides and labels (#1084)', () => {
   beforeEach(async () => {
     getDb().exec('DELETE FROM builds; DELETE FROM app_bundle_ids; DELETE FROM apps')
     uploadsDir = fs.mkdtempSync(path.join(os.tmpdir(), 'tapflow-override-up-'))
-    server = new RelayServer({ port: 0, uploadsDir })
+    server = new RelayServer({ port: 0, listenHost: '127.0.0.1', uploadsDir })
     await server.start()
     port = (server.address() as { port: number }).port
   })
@@ -181,7 +181,9 @@ describe('build version overrides and labels (#1084)', () => {
 
   it('keeps NULL the only way to say "not overridden"', () => {
     getDb().prepare("INSERT INTO apps (name, platform) VALUES ('x', 'ios')").run()
-    getDb().prepare("INSERT INTO builds (app_id, file_path, platform) VALUES ((SELECT max(id) FROM apps), '/x', 'ios')").run()
+    getDb().prepare(
+      "INSERT INTO builds (id, app_id, file_path, platform) VALUES ((SELECT high_water FROM build_id_high_water WHERE only = 1) + 1, (SELECT max(id) FROM apps), '/x', 'ios')",
+    ).run()
     expect(() => getDb().prepare("UPDATE builds SET version_name_override = '  '").run()).toThrow(/CHECK/)
     expect(() => getDb().prepare("UPDATE builds SET build_number_override = ''").run()).toThrow(/CHECK/)
   })

@@ -81,6 +81,14 @@ personal access tokens, uploaded builds and recordings, and live device control 
 boot). The adversary we design against is an unauthenticated party who can reach an externally
 exposed relay.
 
+**Anyone who can upload a build is trusted to run code on the agent Macs.** That is an Admin,
+Developer or QA member, or such a member's token with `builds:write`. Installing a build runs the
+app on the agent Mac, and a simulator app runs as an ordinary process of the Mac's user, with access
+to that user's files: we checked this on Xcode 26.6 with iOS 26.5. The relay still checks every
+uploaded iOS build archive, so a malformed or oversized build is refused at upload instead of
+failing on the agent Mac. For an `.app.zip`, oversized means the size its entries declare: the
+relay does not unpack a zip to measure it.
+
 Single-Mac loopback use is the low-friction default and is treated as trusted. The hardening below
 is calibrated for the moment that local-only assumption breaks.
 
@@ -93,7 +101,9 @@ What the relay enforces, from a defender's point of view:
 - **Tunnel traffic is never treated as local.** Tunnel clients (rathole, `tailscale serve`) run on the
   relay's machine and connect from loopback on someone else's behalf, so they connect to a separate
   loopback-only tunnel port where every connection must authenticate. Only the relay port exempts
-  loopback, for the agent and CLI on the same machine.
+  loopback, for the agent and CLI on the same machine, and never for a browser: a page open on that
+  machine may come from any site, so a socket that sends an `Origin` must sign in, and the
+  loopback-only HTTP endpoints also require a loopback `Host`, and a loopback `Origin` if one is sent.
 - **Remote agents present an `agent`-scope token**, issued by an admin, rather than being trusted by
   IP address. IP heuristics quietly become allow-all behind a Docker bridge or a reverse proxy, so
   they are not used as an authentication boundary.
@@ -112,7 +122,7 @@ What the relay enforces, from a defender's point of view:
   connect the same way. So the proxy must send `X-Forwarded-For`. The relay states this rule at start
   and logs a warning when a listed proxy sends proxy headers without it.
 - **Request hygiene**: CORS is limited to configured origins on authenticated paths rather than a
-  blanket wildcard, state-changing requests carry a same-origin guard, and invitation links are built
+  blanket wildcard, state-changing requests and WebSocket handshakes carry a same-origin guard, and invitation links are built
   from a configured base URL rather than a request header.
 - **Uploads are contained and authenticated**, oversized uploads are rejected, and partial files are
   cleaned up.
@@ -145,7 +155,8 @@ Because tapflow is self-hosted, security responsibility is **shared**. Vulnerabi
 own code are **in scope**:
 
 - Authentication / authorization flaws — PAT handling, scope enforcement, session access control.
-- Remote code execution, path traversal, or injection in the relay, REST API, or agents.
+- Remote code execution, path traversal, or injection in the relay, REST API, or agents, by someone
+  who cannot upload builds (see the next list for those who can).
 - One team's builds, recordings, or device streams being exposed to another.
 - The MCP server (`@tapflowio/mcp-server`) exposing more control than intended.
 - Secrets or tokens leaking through logs, errors, or API responses.
@@ -156,6 +167,9 @@ The following are **out of scope** — your deployment's responsibility, not a f
 - Running tapflow on an untrusted network without TLS in front of it.
 - Misconfiguration of your own environment variables, secrets, or OS permissions.
 - Issues that require an already-compromised host or physical access to the Mac.
+- Effects on an agent Mac that need permission to upload builds, since installing a build already
+  runs its code there ([Threat model](#threat-model)). Hardening of that path is still welcome as a
+  normal issue.
 
 If you're unsure whether something is in scope, **report it anyway** — we'd rather hear it.
 

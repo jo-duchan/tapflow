@@ -55,7 +55,7 @@ describe('an unmatched /api/ request is a JSON 404', () => {
     const pub = path.join(root, 'public')
     fs.mkdirSync(pub, { recursive: true })
     fs.writeFileSync(path.join(pub, 'index.html'), 'INDEX_HTML')
-    server = new RelayServer({ port: 0, publicDir: pub })
+    server = new RelayServer({ port: 0, listenHost: '127.0.0.1', publicDir: pub })
     await server.start()
     port = (server.address() as { port: number }).port
   })

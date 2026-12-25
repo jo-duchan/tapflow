@@ -7,7 +7,7 @@ import type { UIElement } from '@tapflowio/agent-core'
 import type { FieldReadReason, FocusedField, KeyboardState, ReachResult, ReachTarget } from '@tapflowio/protocol'
 import { toFramePoint } from '@tapflowio/protocol/screen'
 import { createLogger, PlatformError } from '@tapflowio/agent-core'
-import { parseTreeTextWithAspect, splitInterfaceTurn } from './xcuiTree.js'
+import { parseTreeTextWithAspect, splitInterfaceTurn, splitSystemAlert, validateTreeBody } from './xcuiTree.js'
 
 const logger = createLogger('ios-agent:xcui-tree')
 const execFileAsync = promisify(execFile)
@@ -152,6 +152,14 @@ export class XCUITreeReader {
   private readonly inFlight = new Map<string, number>()
   private readonly idle = new Map<string, ReturnType<typeof setTimeout>>()
 
+  /**
+   * Told when a runner is let go while its device stays up (idle, a fault, a recycle) — not for a device being shut down
+   * or erased, nor at the agent's stop. The test session's end writes app accessibility off on the device whatever it
+   * was (measured, iOS 26.5: 0.35–0.4 s after any end, the in-simulator runner killed alone included), which the agent
+   * puts back where it wants it on (`AppAccessibility.afterRunner`).
+   */
+  onRunnerEnded?: (udid: string) => void
+
   constructor(private readonly native: RunnerNative = defaultNative, private readonly idleMs = RUNNER_IDLE_MS) {}
 
   private begin(udid: string): void {
@@ -170,7 +178,7 @@ export class XCUITreeReader {
     clearTimeout(this.idle.get(udid))
     const timer = setTimeout(() => {
       this.idle.delete(udid)
-      if (!this.kept.has(udid) && !this.inFlight.has(udid)) this.stopIfDevice(udid)
+      if (!this.kept.has(udid) && !this.inFlight.has(udid)) this.stopRunner(udid, true)
     }, this.idleMs)
     timer.unref?.()
     this.idle.set(udid, timer)
@@ -395,17 +403,39 @@ export class XCUITreeReader {
       if (refused(e)) this.dropRunner(udid, handle)
       throw new PlatformError(`UI tree query failed: ${(e as Error).message}`)
     }
-    // Guard against a garbage / wrong-bundleId body silently parsing to an empty
-    // tree — consumers must see an error, never a false "screen has no elements".
-    // Load-bearing for launch readiness too: while a launched app is still starting the runner answers a "not found"
-    // query chain, and this error is what tells flow-runner's `launchApp` the screen is not up yet (see agent-core's
-    // `DeviceAgent.launchApp`). Turning it into an empty tree would make every launch read as ready at once.
-    const { body, interfaceTurn } = splitInterfaceTurn(text)
-    if (!body.includes('Element subtree:') && !body.includes('Application,')) {
+    // Guard against a garbage, not-running, zero-window, or wrong-bundleId body silently parsing to an empty
+    // tree (#432) — consumers must see an error, never a false "screen has no elements".
+    // Load-bearing for launch readiness too: while a launched app is still starting the runner answers a bare
+    // "not found" query chain, and this error is what tells flow-runner's `launchApp` the screen is not up yet
+    // (see agent-core's `DeviceAgent.launchApp`). Because `debugDescription` is not a stable API across Xcode
+    // releases, reject only on positive evidence of an invalid response (missing subtree, `pid: 0`, empty/pid-0
+    // `Output:`, mismatched bundle ID, zero-size `Window`, or no parseable element frames); warn and accept when
+    // an individual section simply does not match the expected format, and warn + fall back to the largest frame
+    // when no `Window` node is present. A genuinely empty screen of the requested running app still returns `[]`.
+    const { body: withAlert, interfaceTurn } = splitInterfaceTurn(text)
+    // Split before validating: the alert's own `Query chain:` names SpringBoard, which would read as the wrong app.
+    // Only over an app drawn upright: whether SpringBoard reports an alert over a landscape app in the app's frame or
+    // the portrait screen's is unmeasured, and frames read in the wrong one would be turned again by `interfaceTurn`.
+    const { body, alert: anyAlert } = splitSystemAlert(withAlert)
+    const alert = interfaceTurn === undefined || interfaceTurn === 0 ? anyAlert : undefined
+    const validation = validateTreeBody(body, bundleId)
+    if (!validation.ok) {
+      if (validation.rejection.kind === 'wrong-app') {
+        throw new PlatformError(`the screen of ${bundleId} is not readable yet — tree runner returned ${validation.rejection.actualBundleId} instead`)
+      }
       throw new PlatformError(`the screen of ${bundleId} is not readable yet — it may still be starting, or not be in front; read it again in a moment, and if it persists launch the app again`)
     }
-    const { elements, aspect } = parseTreeTextWithAspect(body)
-    return { elements, ...(interfaceTurn !== undefined ? { interfaceTurn } : {}), ...(aspect !== undefined ? { aspect } : {}) }
+    const { elements, aspect, hasWindow, hasPositiveWindow } = parseTreeTextWithAspect(body, alert)
+    if (aspect === undefined || (hasWindow && !hasPositiveWindow)) {
+      throw new PlatformError(`the screen of ${bundleId} is not readable yet — it may still be starting, or not be in front; read it again in a moment, and if it persists launch the app again`)
+    }
+    if (validation.warnings.length > 0) {
+      logger.warn(`UI tree for ${bundleId} did not match expected format (${validation.warnings.join('; ')}) — accepting tree`)
+    }
+    if (!hasWindow) {
+      logger.warn(`UI tree for ${bundleId} had no Window node — falling back to largest element frame`)
+    }
+    return { elements, ...(interfaceTurn !== undefined ? { interfaceTurn } : {}), aspect }
   }
 
   /**
@@ -445,7 +475,7 @@ export class XCUITreeReader {
     if (this.runners.get(udid) !== handle) return
     this.runners.delete(udid)
     this.bumpGeneration(udid)
-    this.killHandle(handle)
+    this.killHandle(handle, true)
   }
 
   /**
@@ -477,6 +507,10 @@ export class XCUITreeReader {
 
   // Stop this device's runner, or the launch starting one for it — on device shutdown and before an erase.
   stopIfDevice(udid: string): void {
+    this.stopRunner(udid, false)
+  }
+
+  private stopRunner(udid: string, deviceStaysUp: boolean): void {
     this.bumpGeneration(udid)
     this.kept.delete(udid)
     clearTimeout(this.idle.get(udid))
@@ -484,11 +518,40 @@ export class XCUITreeReader {
     const handle = this.runners.get(udid)
     if (!handle) return
     this.runners.delete(udid)
-    this.killHandle(handle)
+    this.killHandle(handle, deviceStaysUp)
   }
 
-  private killHandle(handle: RunnerHandle): void {
+  /**
+   * Replace this device's runner — the one serving it, or the launch starting one — with a new one, and resolve once the
+   * new one answers (#1297). A device with neither is left as it is. What the reader holds for the device stays: a kept runner's replacement is kept too, any
+   * other is let go once idle, as a read's would be.
+   *
+   * For a runner that must not serve past the state it started in. Measured on iOS 27.0 (Mac mini, Xcode 27.1): a runner
+   * started while MCP Flow Capture observed the device could not read the app once the capture ended and the app was
+   * reinstalled or its data cleared (5/5 "not readable yet"); a plain relaunch it still read, and a new runner read all
+   * of it. Why XCTest loses it there is not known. iOS 26.5 did not show it.
+   */
+  async recycle(udid: string): Promise<void> {
+    // Nothing serving it (a person's runner let go when idle): the next read starts a new one anyway, and starting one
+    // here would attach a runner to a session that asked for none (pre-PR review).
+    if (!this.runners.has(udid) && !this.starting.has(udid)) return
+    this.bumpGeneration(udid)
+    clearTimeout(this.idle.get(udid))
+    this.idle.delete(udid)
+    const handle = this.runners.get(udid)
+    if (handle) {
+      this.runners.delete(udid)
+      this.killHandle(handle, true)
+    }
+    // The launch it cancelled resolves later; left here, it would be what the next start waits on (design review).
+    this.starting.delete(udid)
+    await this.ensureRunner(udid)
+    if (!this.kept.has(udid)) this.releaseIfIdle(udid)
+  }
+
+  private killHandle(handle: RunnerHandle, deviceStaysUp = false): void {
     const { proc, udid } = handle
+    if (deviceStaysUp) this.onRunnerEnded?.(udid)
     const pid = proc.pid
     // detached spawn → the child leads its own group; kill the whole group.
     try {

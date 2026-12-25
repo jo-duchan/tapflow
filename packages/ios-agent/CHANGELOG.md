@@ -1,5 +1,134 @@
 # @tapflowio/ios-agent
 
+## 0.37.0
+
+### Minor Changes
+
+- 8bee11e: A system alert iOS draws over the app (a permission prompt, a sign-in) is now part of the UI tree, listed after the app's own elements, so a flow can tap its buttons by label. While one is up, an app element is reported as covered by it instead of reached, since the alert takes every touch.
+- 46f48d5: The iOS UI tree is read from inside the app under test, from the same accessibility snapshot the XCUITest runner reads, in tens of milliseconds where the runner took 0.2–0.7 s. The tree is the runner's, element for element; the runner still reads a screen with a system alert over the app, a web page in view, a turned interface, and any app that cannot answer, such as one launched with app accessibility off.
+
+### Patch Changes
+
+- 08742ac: On iOS, where a tap meant for an element would land is now answered from inside the app for most elements, so a flow step or an MCP tap on a screen whose tree the app answers starts no XCUITest runner and leaves none attached to slow the app. Asked about every element on a screen at once, the app took 13–283 ms where the runner took 1–17 s, its start included. The answer is the runner's where the app gives it; an element the app cannot judge exactly as the runner would (covered at every point it tries, under the soft keyboard, a scroll bar) is still asked of the runner, as is every element on a screen whose tree the runner reads.
+- 2fbf6d0: On iOS, app accessibility stays on after the UI tree runner stops. The runner's test session turns the device's app accessibility setting off whenever it ends, so a recorded or MCP-armed device lost element names and touch targets from the next app launch. The agent now turns it back on about a second after a runner ends and checks it before every launch. A `flow run` or MCP boot turns it on too, so the in-app UI tree reads from the first launch; it costs the app 13–21 MB, and a later boot by a person who is not recorded puts the setting back.
+- 66b9493: The iOS UI tree is read from inside the app on a SwiftUI screen holding an element with no frame (an empty text), which before sent the whole read, and where a tap lands, to the XCUITest runner: 23 of 35 reads in an eight-step Ice Cubes flow, which now runs in 25–28 s instead of 43 s (iOS 26.5). The element is read as the zeros the runner prints for it, and left out of both trees alike; a web view's page with no frame is still read by the runner, as before.
+  - @tapflowio/protocol@0.37.0
+  - @tapflowio/agent-core@0.37.0
+  - @tapflowio/audiotap-helper@0.3.22
+
+## 0.36.0
+
+### Minor Changes
+
+- 6b13df3: A tap on a React Native app's text works on iOS (#1499). React Native lists each text in the iOS UI tree twice, with the same label and frame, so a flow could name it only by `index`, and every tap on it failed with "was not where the screen was read (2 near it)". The tree now lists an exact repeat once, and the tree runner treats two copies with the same frame as one element when it asks where a touch lands. `index` now counts such a text once, so an `index` among matches that included one can name another element, or none: check iOS flows that use `index` on React Native screens, hand-written or saved by Flow Capture.
+
+### Patch Changes
+
+- 0af2a43: iOS screenshots now pass `--display=<screenId>` for the lit panel on multi-panel simulators such as the iPhone Duo (#1448). Previously, calling `simctl io screenshot` without `--display` could either fail (e.g. `Cannot choose between 2 displays. Specify one with --display`) or silently capture the unlit panel (producing a black image when folded), depending on the Xcode version. Requests made before the active panel is known fail fast with a clear error before invoking `simctl`, and single-panel simulators continue omitting `--display`.
+- 044eeed: Hardens the iOS UI tree reader with defensive guards against invalid `debugDescription` response shapes not yet observed on Xcode 26.6 or 27.1 (#432). Those Xcode versions already return a bare `Query chain:` that the reader rejects for every tested non-running state (not installed, stopped, backgrounded, or launching before the app is found). The reader now also rejects responses showing positive evidence of an invalid tree — a root `Application` with `pid: 0`, an empty or `pid: 0` `Query chain:` `Output:`, a recognized `Find:` line naming a different bundle ID, a parsed `Window` with no positive size, or a tree with no parseable element frames — while warning and accepting unrecognized `debugDescription` sections (and falling back to the largest element frame when no `Window` node is present) so future Xcode format changes do not break tree reads.
+- fc5b595: The iOS UI tree is read whole when a label spans several lines. The parser stopped at the first line without an element address, which is how a multi-line label's continuation is printed, so every element after it was missing. Element entries now end at the last `Path to element:` section, continuation lines join the element they belong to, and the label keeps its line breaks.
+- Updated dependencies [cdb02ef]
+  - @tapflowio/protocol@0.36.0
+  - @tapflowio/agent-core@0.36.0
+  - @tapflowio/audiotap-helper@0.3.21
+
+## 0.35.0
+
+### Minor Changes
+
+- 41163f3: iOS types through the app observer (#1404): the text is inserted into the focused field from inside the app, after the field's delegate is asked as a paste asks it (iOS 26's plural `shouldChangeCharactersInRanges:` first), and the result is checked there; the pasteboard and ⌘V remain for responders the observer does not type into (web views, Flutter) and for a device booted with an older observer. A request the app did not take in time is taken back and never followed by a paste. New input error reason `input-rejected` (the field's rules refused the text; nothing typed; a product failure, never typed another way). `input:type` gains an optional `replace`, sent by flow-runner and the MCP server's `run_flow` for `inputText` with `replace: true`, so the observer selects in the app.
+- 853ee4c: iOS typing into a field that refuses pasted text (many one-time-code fields) was answered done with nothing typed, since the field drops the paste. It is now answered with a new input error reason, `field-refused`, without sending the paste. flow-runner types a text of digits only one key at a time in its place, and fails any other text, or a `replace`, as the app's failure (exit code 1). The MCP server's `run_flow` does the same, and `type_text` advises `press_key` for digits outside a Flow Capture. The app observer now finds a focused field that refuses every edit-menu action (React Native's `contextMenuHidden`), which it missed. A CLI or MCP server from 0.34.0 or earlier reads the new reason as `channel-unavailable`.
+
+### Patch Changes
+
+- f2dd932: `pressKey` with modifiers on Android presses the keys it was given, or fails as the device's limit (#1126). Android 13 and later hold a key combination as asked; below 13 a combination is refused with the new input error reason `device-lacks`, which flow-runner reads as a `DeviceLacksError` (environment, device kept), instead of being pressed without its modifiers. The exceptions, on every version: copy, paste and cut keep their own keys, and Shift on a key it does not change (Space, Enter below 13; Space on 13+, where Gboard takes Shift+Space as its language switch) is left out. `@tapflowio/protocol/keys` exports `KEY_NAMES`, the key names both agents know: a name off it is `unsupported` on either platform. Android now presses the keypad (its digits and point type the character, as on a Mac and iOS, since Android's Num Lock is off) and the modifier keys, and Lang1 switches the keyboard's language as Caps Lock does.
+- ab12c09: Flow Capture matches a range recorded on an iPhone held sideways at the turn it was recorded at (#1428). Match turned the device to a landscape, which on iOS is always the notch-left one, so a range recorded with the notch on the right had every tap and swipe matched 180° across. It now turns the device, on Android as well, a quarter at a time to where the range began, waits for the app to draw itself turned before touching it, and where the app does not turn with the device, places each point where the person touched it in the app; a point laid out again (upright where it was sideways) is marked `turned` in Edit. `TouchObservation` gains an optional `interfaceTurn`: the app's turn at the touch, which the iOS agent reads off the touch in the app's window and the framebuffer.
+- 8e2531d: Move the clipboard copy/cut fallback chord from the viewer into each agent's per-device clipboard queue (#421), and remove `sentinelParked` from `ClipboardErrorPayload` and `useClipboardBridge`.
+
+  - `IOSAgent` and `AndroidAgent` now press the plain copy/cut chord inside `clipboardQueue` whenever a `clipboard:read` with `press` fails before parking a sentinel (a failed read of the original clipboard on iOS or Android gRPC, or Android's unsupported scrcpy backend).
+  - `useClipboardBridge` no longer sends a fallback copy/cut `input:key` on `clipboard:error`, eliminating the in-flight race where a concurrent clipboard operation on the same device could park a sentinel and restore over the copy. The `unsupported` paste fallback on `clipboard:write` stays in place so scrcpy devices keep pasting on-device in the viewer without pasting stale clipboard text in headless callers.
+  - **Upgrade note:** Update the agents alongside the relay to preserve the copy fallback. On a mixed-version setup with this release's relay and dashboard paired with an older agent, neither side presses the fallback chord, so a failed bridged copy has no fallback.
+
+- 7b9b377: The relay takes a device's status from the agent's device list while it is not tracking that device itself, so a simulator or emulator started or quit outside tapflow is seen within about 30 s (#1410). The device list watcher sends a status change and resends the list every 5 minutes. An Android re-read reports an emulator adb did not place as `shutdown` only when no emulator process holds its AVD, and `unknown` otherwise; when the processes cannot be read, it decides by adb alone as before. The Android emulator probe recognises an emulator started as `emulator @Name`, which a Full reset used to read as stopped. The iOS capture helper exits when its simulator shuts down, where it used to send the last picture for good, and the agent then ends that simulator's stream, so the relay stops treating it as streaming.
+- 2085121: Typing the iOS agent could not confirm is reported as unconfirmed, not as refused. The agent now answers it with the new input reason `unconfirmed`: the text was sent and may still land. flow-runner reports it as "not confirmed" and counts it as the environment's failure, as it does a lost acknowledgement. Flow Capture's Match and Verify no longer type the recorded keys on top of a paste that may still land, which could type the text twice. The MCP server tells the AI agent to check the screen before typing again. `run_flow` now counts the failure as the environment's, as the CLI does, where it counted it as the app's. An MCP capture now counts that typing among the inputs it could not confirm, and so does typing whose answer never arrived (a timeout or a dropped connection); `run_flow` counts that one as the environment's too.
+
+  A reason a client does not recognise now reads as `unconfirmed` rather than `channel-unavailable`. An unrecognised reason comes from a newer agent, and the advice to reconnect was wrong for most reasons a later release adds. An absent reason still reads as `channel-unavailable`. An MCP server from an earlier release, used with this iOS agent, adds the `channel-unavailable` advice ("reconnect the session") to the could-not-confirm message.
+
+- e0e7eff: The `capture-wait` metric (`TAPFLOW_STREAM_METRICS=1`) now times a change from the first one not yet encoded rather than the latest, and reports `unobserved` frames, so it shows the 0–33 ms a tap's response waits for the next frame instead of reading ~4.5 ms under motion (#195).
+
+  <!-- changelog: internal — a contributor measurement log line, documented in contributing/measurement.md; no user-facing behaviour changes -->
+
+- 2048d88: The iOS agent no longer reruns `simctl list devicetypes` on every device-list re-read when the Mac has a watchOS or tvOS simulator. It now asks once about each device type, including types that have no form factor. agent-core exports `RESOURCE_REPORT_INTERVAL_MS`, the interval both agents already used for resource reports.
+- 6327de8: The iOS screen stream on LAN HTTP and external connections, which is downscaled, scales each frame on VideoToolbox's pixel transfer instead of the CPU (#1444). While scrolling, the capture helper used 15–28% of a CPU core per device at 1280, depending on the screen, and now uses 3–6%, close to a native-size stream. The CPU scaler stays as the fallback. A frame that cannot be scaled is now dropped instead of sent at the wrong size.
+- ce729bf: The iOS screen stream sends a changed frame as soon as the simulator draws it, instead of at the next 30 fps tick, still capped at the stream's frame rate. A tap's answer leaves the agent 7–9 ms sooner on average (#195).
+- acf10db: A flow can tap a link in an iOS web view (#1420). The tree runner's reach looked an element up again by label alone, and a web link is a Link and a StaticText with one label and frame, so the step always failed as `was not where the screen was read (2 near it)`. It now narrows the lookup to the element type the client read, falling back to every type when that finds nothing.
+- fb018ac: The four committed macOS Swift helpers are built by `build-swift-helpers.sh` and recorded in `swift-helpers-shipped.json`, and a test fails when a source moves without its binary. In a checkout the screen capture helper is rebuilt into a gitignored directory when its source differs from the shipped binary, decided by content rather than mtime, and `bin/` is never rewritten at run time (#1444).
+
+  <!-- changelog: internal — contributor build and guard; an installed package has no Swift source and runs the shipped binaries as before, and the rebuilt screencapture-helper differs from the last one only in path-derived bytes -->
+
+- 2202964: Typing on iOS checks that the text reached the field. On iOS 27 the first text typed into an app after it launched was dropped while the agent answered done: the app's main thread was busy bringing up its keyboard, and by the time it handled the paste, iOS refused it as too old. The agent now waits up to 4 s for a busy app before pasting, then reads the field. If the field does not show the text within 3 s, or the app never answers, typing fails with "could not confirm" instead of reporting success. A secure field cannot be read, so it is typed as before without the check.
+- dcfda22: The iOS screen stream at native size (localhost and LAN HTTPS) is encoded with VideoToolbox's low-latency rate control, so a tap's answer leaves the agent 5–7 ms sooner on average (#1444). The downscaled tiers (LAN HTTP, external) keep the default encoder, where it measured no gain. `TAPFLOW_IOS_MAX_SIZE=0` now means native even when `TAPFLOW_MAX_SIZE` is set.
+- 4c4bccb: On iOS, typing into a web view with no input focused fails instead of passing (#1454). A web view answered as one field whether or not an input in it had focus, so `inputText` there reported done with nothing typed. The app observer now asks the page what it has focused: nothing editable fails the step as "no text field has focus", a text input or textarea is read like a native field (so a paste into it is confirmed), and a secret stays secret: a password, one-time-code or card field by type or autofill hint, a field masked by CSS or a font, or one whose name or id says pin, otp or cvc. Inputs inside a web component's open shadow root are read too. Flow Capture now records typing into a web text field as the text it read, where it used to ask for the value as a secret.
+- a6d177c: On iOS 27 a clipboard read or write tries again, up to three times in all, when the simulator's pasteboard service is still starting. The service starts on demand and simctl gave up on it after about a second, so a device reset (Flow Capture's Verify, `tapflow flow run`) could fail at its pasteboard item, and typing could empty the clipboard instead of putting it back.
+- c063081: On iOS 27, a UI tree reader started while an AI agent's Flow Capture was on could not read the app once the capture ended and the app was reinstalled or its data cleared ("not readable yet", #1297). The agent now replaces that reader before the next install, data clear or reset on the device (a boot's reset included) and waits for the new one, so the first of those after a capture can take up to about 30 seconds longer (15 for a data clear).
+- Updated dependencies [f2dd932]
+- Updated dependencies [ab12c09]
+- Updated dependencies [8e2531d]
+- Updated dependencies [7b9b377]
+- Updated dependencies [2085121]
+- Updated dependencies [2048d88]
+- Updated dependencies [41163f3]
+- Updated dependencies [853ee4c]
+- Updated dependencies [a5534c7]
+- Updated dependencies [97aeb4c]
+  - @tapflowio/protocol@0.35.0
+  - @tapflowio/agent-core@0.35.0
+  - @tapflowio/audiotap-helper@0.3.20
+
+## 0.34.0
+
+### Patch Changes
+
+- a86e16f: The QA session's app log follows the app, not the Launch button. The relay asks an agent naming `app-log-watch` to watch the installed app (`app:logs:watch` / `app:logs:unwatch`) for a person holding the device, never for an MCP client or a flow run. The agent keeps the watch across boots and installs and streams the app however it is opened: iOS by its executable's path (one `log stream` outlives each run and a reinstall), Android by its uid with each line's pid. It marks each run with `app:log:run` (`started`, `running` for an app already up, `exited`). The viewer keeps one log for the session with a separator line per run; only an install and a clear state empty it. Agents and relays without the feature keep the per-launch stream.
+- 14a2bff: Backfills: #1197
+
+  Depend on `ws` 8.23.0, which fixes a memory exhaustion by a peer that floods Ping frames and stops reading.
+
+- beae76d: A UI tree carries the aspect of the space its frames are fractions of (`aspect` on `ui:tree:response` and the `/ui-tree` body), and Flow Capture reads a list's frame by it, so a list in landscape or on an iPad is told the way it scrolls.
+- cf26fe5: Flow Capture knows where each recorded touch went down on iOS too (`capture:landed`, #1214), read from UIKit's dispatch log in the simulator's system log, with nothing injected: the app, the home screen, a system surface (status bar, Notification Center, Control Center, a banner), a prompt the app raised, Spotlight or another app. A device already running when the session began is read too. The default range now lets a landing outrank the reads, so another app's sheet that iOS reads as "not the app" stays when the app follows it.
+- d0e49ea: Stream active app logs to the QA session viewer on supported agents.
+- 6912cb1: The four build-extraction errors from `installBuild` reach the English dashboard in English: a missing extractor, a failing `unzip` or `tar`, and an archive with no `.app` directory. The `.app` wording is the relay's own, and the tool's first stderr line is still appended (#1339).
+- 4903ac1: <!-- changelog: internal — fixes the iOS app log stream added in this unreleased cycle (#1132); the Unreleased "App logs are visible" entry already describes the feature as it now behaves -->
+
+  The iOS app log no longer starts with `log stream`'s own header ("Filtering the log data using …" and the column title), and a launch first ends any app log stream an earlier agent left running in that simulator, which otherwise ran until the simulator shut down (#1235).
+
+- 6d8010b: The first touch in an iOS app process is paired with the app's report of it even when the report is late (#1296). The first touch installs the observer's hooks and runs the screen's first hit test, and on a loaded iOS 27.0 simulator the app wrote its report 762 ms after the touch, past the 500 ms the agent waited. The agent now waits up to 1.5 s. Nothing waits on it: the input is answered first. Reports are now paired by when the touch happened (`UITouch.timestamp`) rather than when the app received it, which for a first touch came after the down of a second tap 150 ms behind it, so two quick taps at the same spot each keep their own report.
+- 8c99d56: <!-- changelog: internal — no user-reachable path: the watch's teardown always clears the device's reports (stopTouches) and the next watch is set before reports are written; the drain only crossed tests sharing a spied AppObserver. -->
+
+  The iOS agent's touch-report waits stop reading once the device's watch has ended, instead of reading once more after a disconnect or shutdown.
+
+- d683890: MCP Flow Capture follow-ups from a real agent session. The testing guide now has agents make new flows by capturing them and keep a captured flow on `capture_flow`'s own replay from a reset; YAML is edited only to repair a flow or add what a capture cannot record, and an edited flow is kept after two passing `run_flow` replays. `list_captured_steps` offers only the expectations a step brought and counts the ones already on screen (`alreadyShown`), or all of them, warned, when it brought nothing new. `connect_device` with `capture: false` ends the open capture, so an edited flow can be replayed with `run_flow`. While capturing, `type_text` also answers the field it typed into (`into`, `secure`), never the text. On iOS, a tree read while the app is still starting says to read again instead of asking whether the app is running.
+- b06df9c: An MCP client can turn on record-time touch observation for the device it holds, without a boot, and get back what the agent observed for each touch it sent (`capture:observe`, `capture:observation`). The relay forwards the request to an agent naming `capture-observe`, keeps observation on across that client's own boots and the agent coming back, turns it off when the client goes, and keeps none of what was observed. MCP Flow Capture (`connect_device` with `capture: true`) uses it, in this release.
+
+  <!-- changelog: internal — nothing in this release sends `capture:observe`; the MCP capture tools that use it come in a later PR of L6a, with their own changelog entry. -->
+
+- Updated dependencies [6b18b4a]
+- Updated dependencies [a86e16f]
+- Updated dependencies [14a2bff]
+- Updated dependencies [beae76d]
+- Updated dependencies [31f10ca]
+- Updated dependencies [cf26fe5]
+- Updated dependencies [eb484d9]
+- Updated dependencies [d0e49ea]
+- Updated dependencies [f5ff022]
+- Updated dependencies [0cf0505]
+- Updated dependencies [b06df9c]
+- Updated dependencies [ad8b4df]
+- Updated dependencies [b21f873]
+  - @tapflowio/protocol@0.34.0
+  - @tapflowio/agent-core@0.34.0
+  - @tapflowio/audiotap-helper@0.3.19
+
 ## 0.33.0
 
 ### Minor Changes

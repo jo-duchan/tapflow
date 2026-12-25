@@ -213,7 +213,7 @@ describe('probeEmulator', () => {
     vi.mocked(spawnSync).mockReturnValue({ status: 1, stdout: '', error: undefined } as never)
     probeEmulator('Pixel')
     const pattern = (vi.mocked(spawnSync).mock.calls[0]?.[1] as string[])[1]!
-    expect(pattern).toContain('[[:space:]]-avd[[:space:]]Pixel([[:space:]]|$)')
+    expect(pattern).toContain('[[:space:]](-avd[[:space:]]|@)Pixel([[:space:]]|$)')
   })
 
   it('reports the pid it found', () => {

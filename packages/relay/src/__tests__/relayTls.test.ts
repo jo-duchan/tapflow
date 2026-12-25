@@ -31,7 +31,7 @@ describe('RelayServer TLS termination', () => {
   })
 
   it('tls 옵션이 있으면 https로 서빙하고 wss 핸드셰이크가 된다', async () => {
-    const server = new RelayServer({ port: 0, tls: { cert, key } })
+    const server = new RelayServer({ port: 0, listenHost: '127.0.0.1', tls: { cert, key } })
     await server.start()
     const port = portOf(server)
     try {
@@ -55,7 +55,7 @@ describe('RelayServer TLS termination', () => {
   })
 
   it('tls 옵션이 없으면 http(ws)로 서빙한다 (기존 동작 보존)', async () => {
-    const server = new RelayServer({ port: 0 })
+    const server = new RelayServer({ port: 0, listenHost: '127.0.0.1' })
     await server.start()
     const port = portOf(server)
     try {
@@ -69,7 +69,7 @@ describe('RelayServer TLS termination', () => {
   })
 
   it('updateTlsContext는 https 서버에서 throw하지 않는다 (갱신 핫적용)', async () => {
-    const server = new RelayServer({ port: 0, tls: { cert, key } })
+    const server = new RelayServer({ port: 0, listenHost: '127.0.0.1', tls: { cert, key } })
     await server.start()
     try {
       expect(() => server.updateTlsContext({ cert, key })).not.toThrow()
@@ -81,7 +81,7 @@ describe('RelayServer TLS termination', () => {
   // rathole forwards raw TCP, so a TLS relay behind it was already answering TLS through the tunnel. The
   // tunnel listener keeps that, and a socket arriving there is still remote.
   it('serves TLS on the tunnel port too, and treats a socket there as remote', async () => {
-    const server = new RelayServer({ port: 0, tunnelPort: 0, tls: { cert, key } })
+    const server = new RelayServer({ port: 0, listenHost: '127.0.0.1', tunnelPort: 0, tls: { cert, key } })
     await server.start()
     const tunnelPort = (server.tunnelAddress() as { port: number }).port
     try {

@@ -1,7 +1,7 @@
 {
   "name": "tapflow",
-  "version": "0.33.0",
-  "description": "Self-hosted iOS/Android simulator streaming for the whole team",
+  "version": "0.37.0",
+  "description": "Open-source, self-hosted iOS and Android app testing for the whole team, on your own Macs. Manual testing in the browser, AI agent testing through MCP, and automated regression testing in CI.",
   "keywords": [
     "ios",
     "android",
@@ -61,14 +61,14 @@
     "@tapflowio/ios-agent": "workspace:*",
     "@tapflowio/relay": "workspace:*",
     "cac": "^6.7.14",
-    "ws": "^8.23.1",
+    "ws": "^8.23.3",
     "zod": "^4.6.7"
   },
   "devDependencies": {
     "@tapflowio/protocol": "workspace:*",
-    "@types/node": "^22.20.7",
+    "@types/node": "^22.20.8",
     "@types/ws": "^8.18.2",
-    "tsx": "^4.23.15",
+    "tsx": "^4.23.16",
     "typescript": "^5.0.0",
     "vitest": "^4.1.12"
   }

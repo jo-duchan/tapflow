@@ -1,5 +1,8 @@
 import { describe, it, expect, vi } from 'vitest'
 import { execFileSync } from 'child_process'
+import { mkdtempSync, rmSync, writeFileSync } from 'fs'
+import os from 'os'
+import path from 'path'
 import { PlatformError, ValidationError } from '@tapflowio/agent-core'
 import { AdbWrapper, DumpNoXmlError } from '../AdbWrapper'
 import type { AdbRunner } from '../adb'
@@ -11,6 +14,8 @@ function mockRunner(responses: {
   osVersion?: string
   screenSize?: string
   uiDump?: string
+  /** The AVDs an emulator process holds; null when that cannot be told; absent for a runner without the method. */
+  running?: string[] | null
 } = {}): AdbRunner {
   return {
     exec: vi.fn(async (...args: string[]) => {
@@ -33,6 +38,9 @@ function mockRunner(responses: {
     }),
     execBinary: vi.fn().mockResolvedValue(Buffer.from('PNG')),
     listAvds: vi.fn().mockResolvedValue(responses.avds ?? []),
+    ...(responses.running === undefined ? {} : {
+      runningAvds: vi.fn().mockResolvedValue(responses.running === null ? null : new Set(responses.running)),
+    }),
   }
 }
 
@@ -60,6 +68,72 @@ describe('AdbWrapper', () => {
       expect(await wrapper.listDevices()).toEqual(peeked)
       expect(wrapper.getSerial('avd:Pixel_9')).toBeUndefined()
       expect(wrapper.getSerial('avd:Pixel_8_API_34')).toBe('emulator-5554')
+    })
+  })
+
+  // #1410: the relay takes a re-read's status, so one that could not place every emulator must not say `shutdown`.
+  describe('peekDevices when it cannot place every emulator', () => {
+    const avds = ['Pixel_8_API_34', 'Pixel_9']
+    it('says unknown for the AVDs it found off when an emulator\'s name could not be read', async () => {
+      const runner = mockRunner({ avds, devices: 'List of devices attached\nemulator-5554\tdevice\n' })
+      const peeked = await new AdbWrapper(runner).peekDevices()
+      expect(peeked.map((d) => d.status)).toEqual(['unknown', 'unknown'])
+    })
+    it('says unknown when an emulator is listed offline', async () => {
+      const runner = mockRunner({ avds, avdName: 'Pixel_8_API_34', devices: 'List of devices attached\nemulator-5554\tdevice\nemulator-5556\toffline\n' })
+      expect((await new AdbWrapper(runner).peekDevices()).map((d) => d.status)).toEqual(['booted', 'unknown'])
+    })
+    it('says unknown when adb cannot list', async () => {
+      const runner = mockRunner({ avds })
+      ;(runner.exec as ReturnType<typeof vi.fn>).mockRejectedValue(new Error('adb server not running'))
+      expect((await new AdbWrapper(runner).peekDevices()).map((d) => d.status)).toEqual(['unknown', 'unknown'])
+    })
+    // With the emulator processes read, adb's doubt no longer reaches an AVD no process holds.
+    const statuses = async (r: Parameters<typeof mockRunner>[0]) => (await new AdbWrapper(mockRunner({ avds, ...r })).peekDevices()).map((d) => d.status)
+    const OFFLINE = 'List of devices attached\nemulator-5554\tdevice\nemulator-5556\toffline\n'
+    it('says shutdown for an AVD no emulator process holds, despite an offline line', async () => {
+      expect(await statuses({ avdName: 'Pixel_8_API_34', devices: OFFLINE, running: ['Pixel_8_API_34'] })).toEqual(['booted', 'shutdown'])
+    })
+    it('says unknown for an AVD a process holds that adb did not place', async () => {
+      expect(await statuses({ avdName: 'Pixel_8_API_34', devices: OFFLINE, running: ['Pixel_8_API_34', 'Pixel_9'] })).toEqual(['booted', 'unknown'])
+    })
+    it('says shutdown for every AVD when adb cannot list and no emulator runs', async () => {
+      const runner = mockRunner({ avds, running: [] })
+      ;(runner.exec as ReturnType<typeof vi.fn>).mockRejectedValue(new Error('adb server not running'))
+      expect((await new AdbWrapper(runner).peekDevices()).map((d) => d.status)).toEqual(['shutdown', 'shutdown'])
+    })
+    it('says unknown for a running AVD whose name adb could not read, and shutdown for the rest', async () => {
+      expect(await statuses({ devices: 'List of devices attached\nemulator-5554\tdevice\n', running: ['Pixel_8_API_34'] })).toEqual(['unknown', 'shutdown'])
+    })
+    it('falls back to adb\'s doubt when the processes cannot be read', async () => {
+      expect(await statuses({ avdName: 'Pixel_8_API_34', devices: OFFLINE, running: null })).toEqual(['booted', 'unknown'])
+      expect(await statuses({ avdName: 'Pixel_8_API_34', devices: 'List of devices attached\nemulator-5554\tdevice\n', running: null })).toEqual(['booted', 'shutdown'])
+    })
+    it('says unknown for an emulator started outside tapflow that adb does not list yet', async () => {
+      expect(await statuses({ devices: 'List of devices attached\n', running: ['Pixel_9'] })).toEqual(['shutdown', 'unknown'])
+    })
+    it('reads the processes after adb, so an emulator adb saw was already running when they are read', async () => {
+      const order: string[] = []
+      const runner = mockRunner({ avds, devices: OFFLINE, avdName: 'Pixel_8_API_34', running: [] })
+      const exec = runner.exec as ReturnType<typeof vi.fn>
+      const inner = exec.getMockImplementation() as (...args: string[]) => Promise<string>
+      exec.mockImplementation(async (...args: string[]) => {
+        const out = await inner(...args)
+        if (args[0] === 'devices') order.push('adb devices')
+        return out
+      })
+      ;(runner.runningAvds as ReturnType<typeof vi.fn>).mockImplementation(async () => { order.push('processes'); return new Set() })
+      await new AdbWrapper(runner).peekDevices()
+      expect(order).toEqual(['adb devices', 'processes'])
+    })
+    it('asks the processes with the re-read\'s bound', async () => {
+      const runner = mockRunner({ avds, running: [] })
+      await new AdbWrapper(runner).peekDevices()
+      expect(runner.runningAvds).toHaveBeenCalledWith(10_000)
+    })
+    it('still says shutdown to a boot\'s listDevices', async () => {
+      const runner = mockRunner({ avds, devices: 'List of devices attached\nemulator-5554\tdevice\n' })
+      expect((await new AdbWrapper(runner).listDevices()).map((d) => d.status)).toEqual(['shutdown', 'shutdown'])
     })
   })
 
@@ -872,6 +946,55 @@ describe('AdbWrapper', () => {
       expect(runner.exec).toHaveBeenCalledWith('-s', 'emulator-5554', 'shell', 'input', 'text', 'a\\(b\\)\\&c\\;d')
     })
 
+    // #1470: mksh expands `?` even as a single argument (against `/`, where `/d` exists), `[...]` as
+    // a bracket glob, and `{a,b}` because `braceexpand` is enabled by default in mksh.
+    it.each([
+      ['?', '\\?'],
+      ['[', '\\['],
+      [']', '\\]'],
+      ['{', '\\{'],
+      ['}', '\\}'],
+      ['[a-z]', '\\[a-z\\]'],
+      ['{a,b}', '\\{a,b\\}'],
+      ['{"a":1,"b":2}', '\\{\\"a\\":1,\\"b\\":2\\}'],
+    ])('backslash-escapes glob and brace metacharacters (%s → %s)', async (input, encoded) => {
+      const runner = mockRunner()
+      const wrapper = new AdbWrapper(runner)
+      await wrapper.inputText('emulator-5554', input)
+      expect(runner.exec).toHaveBeenCalledWith('-s', 'emulator-5554', 'shell', 'input', 'text', encoded)
+    })
+
+    // What `input` receives, not what was passed: adb joins everything after `shell` with spaces and the device shell
+    // parses the line again (#1470). A POSIX sh in a directory with single-char entries (`a`, `d`, as Android's `/`
+    // holds `/d`) and `sys` stands in for the device's mksh, and `printf` stands in for `input`.
+    it('hands every printable ASCII character and glob/brace/injection string through /bin/sh intact', async () => {
+      const tmp = mkdtempSync(path.join(os.tmpdir(), 'tapflow-input-text-'))
+      try {
+        for (const name of ['a', 'd', 'sys']) writeFileSync(path.join(tmp, name), '')
+        const allAscii = Array.from({ length: 95 }, (_, i) => String.fromCharCode(0x20 + i))
+        const cases = [
+          ...allAscii,
+          'a?b', 's?s', '[a]', '[a-z]', '[!a]', '[^a]', 's[y]s',
+          '{a,b}', 'a{b,c}d', '{"a":1,"b":2}',
+          '!(a)', '!a', '$!', '${!a}', '$(id)', '`id`', '$HOME', '${HOME}',
+          '~', '~root', 'a=~', "'single'", '"double"', '\\backslash\\',
+          'a|b&c;d<e>f(g)h#i*j', '50% off', '%s', '-', '--help',
+        ]
+        for (const text of cases) {
+          const runner = mockRunner()
+          await new AdbWrapper(runner).inputText('emulator-5554', text)
+          const args = vi.mocked(runner.exec).mock.calls[0]
+          const deviceLine = args.slice(args.indexOf('shell') + 1).join(' ').replace(/^input /, "printf '%s\\n' ")
+          const argv = execFileSync('/bin/sh', ['-c', deviceLine], { cwd: tmp, encoding: 'utf8', timeout: 5_000 })
+            .split('\n')
+            .slice(0, -1)
+          expect(argv, `inputText(${JSON.stringify(text)})`).toEqual(['text', text.replace(/ /g, '%s')])
+        }
+      } finally {
+        rmSync(tmp, { recursive: true, force: true })
+      }
+    })
+
     it('escapes a literal % so it is not re-expanded as %s (space)', async () => {
       const runner = mockRunner()
       const wrapper = new AdbWrapper(runner)
@@ -1055,6 +1178,62 @@ describe('AdbWrapper', () => {
         args.includes('clear') ? 'Failed\n' : '')
       const wrapper = new AdbWrapper(runner)
       await expect(wrapper.clearAppData('emulator-5554', 'unknown.pkg')).rejects.toThrow(PlatformError)
+    })
+  })
+
+  // A package name is placed after `adb shell`, where the device shell parses the joined line again, and it arrives
+  // from `app:clear-state` (a flow, MCP) and an uploaded APK's manifest (launch, app log watch, the clear before an
+  // install). Unchecked, `com.x; touch f` ran `touch f` on the device as `shell`. Mutation: drop the check in any one
+  // method — its row reaches the runner.
+  describe('package names that are more than one word to the device shell', () => {
+    const hostile = [
+      'com.example.app; touch /data/local/tmp/p',
+      'com.example.app && id',
+      'com.example.app | id',
+      'com.example.app$(id)',
+      'com.example.app`id`',
+      'com.example.app\nid',
+      "com.example.app'",
+      'com.example app',
+      '',
+    ]
+    const calls = {
+      clearAppData: (w: AdbWrapper, p: string) => w.clearAppData('emulator-5554', p),
+      getAppUid: (w: AdbWrapper, p: string) => w.getAppUid('emulator-5554', p),
+      launchApp: (w: AdbWrapper, p: string) => w.launchApp('emulator-5554', p),
+      'launchApp with arguments': (w: AdbWrapper, p: string) => w.launchApp('emulator-5554', p, { arguments: { a: '1' } }),
+    }
+    const reached = (runner: AdbRunner, name: string) =>
+      vi.mocked(runner.exec).mock.calls.some((args) => args.some((a) => a.includes(name)))
+
+    for (const [method, call] of Object.entries(calls)) {
+      it.each(hostile)(`${method} refuses %j before it reaches adb`, async (name) => {
+        const runner = mockRunner()
+        await expect(call(new AdbWrapper(runner), name)).rejects.toBeInstanceOf(ValidationError)
+        expect(runner.exec).not.toHaveBeenCalled()
+      })
+
+      // The control for the rows above: the same call with a real name does reach adb, so their silence is the
+      // check's doing and not a call that never runs.
+      it.each(['com.example_1.app2', 'com.Example.App'])(`${method} still runs the real package name %s`, async (name) => {
+        const runner = mockRunner()
+        await call(new AdbWrapper(runner), name).catch(() => {})
+        expect(reached(runner, name)).toBe(true)
+      })
+    }
+
+    // A run reset's ids pass `RESETTABLE_APP_ID`, which allows `-`: such an id is no Android app, so nothing to clear —
+    // as `pm path` used to answer — rather than a failed reset. Still never sent to the device shell.
+    it.each([...hostile, 'com.example.my-app', 'myapp'])('clearAppDataIfInstalled treats %j as not installed', async (name) => {
+      const runner = mockRunner()
+      await expect(new AdbWrapper(runner).clearAppDataIfInstalled('emulator-5554', name)).resolves.toBeUndefined()
+      expect(runner.exec).not.toHaveBeenCalled()
+    })
+
+    it('clearAppDataIfInstalled still asks pm about a real package name', async () => {
+      const runner = mockRunner()
+      await new AdbWrapper(runner).clearAppDataIfInstalled('emulator-5554', 'com.Example.App')
+      expect(runner.exec).toHaveBeenCalledWith('-s', 'emulator-5554', 'shell', 'pm', 'path', 'com.Example.App')
     })
   })
 
@@ -1393,6 +1572,13 @@ describe('parseImeWindow', () => {
   it('reads a shown keyboard with no region as shown, rect unknown', async () => {
     const { parseImeWindow } = await import('../AdbWrapper')
     expect(parseImeWindow('    isVisible=true\n')).toEqual({ shown: true })
+  })
+
+  it('names no rectangle for a region of two: the app is between the strips of a floating toolbar', async () => {
+    const { parseImeWindow } = await import('../AdbWrapper')
+    // As Gboard's toolbar prints it on Android 15.
+    const out = '    touchable region=SkRegion((21,961,169,1521)(0,2337,1080,2400))\n    isVisible=true\n'
+    expect(parseImeWindow(out)).toEqual({ shown: true })
   })
 
   it('reads nothing it cannot recognise', async () => {

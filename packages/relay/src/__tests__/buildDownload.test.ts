@@ -13,7 +13,7 @@ import http from 'http'
 import os from 'os'
 import path from 'path'
 import { RelayServer } from '../RelayServer'
-import { initDb, closeDb } from '../db'
+import { initDb, getDb, closeDb } from '../db'
 import { BuildTicketStore, TICKET_TTL_MS } from '../lib/buildTickets'
 
 /** The warn tests need a directory but never start a server, so they get their own. */
@@ -88,6 +88,9 @@ describe('GET /api/v1/build-download', () => {
     buildFile = path.join(tmpDir, 'demo.app.zip')
     fs.writeFileSync(buildFile, BODY)
     initDb(path.join(tmpDir, 'test.db'))
+    const db = getDb()
+    db.prepare(`INSERT INTO apps (id, name, platform) VALUES (1, 'Demo', 'ios')`).run()
+    db.prepare(`INSERT INTO builds (id, app_id, file_path, platform) VALUES (1, 1, ?, 'ios')`).run(buildFile)
   })
 
   afterAll(() => {
@@ -96,7 +99,7 @@ describe('GET /api/v1/build-download', () => {
   })
 
   beforeEach(async () => {
-    server = new RelayServer({ port: 0, uploadsDir: tmpDir })
+    server = new RelayServer({ port: 0, listenHost: '127.0.0.1', uploadsDir: tmpDir })
     await server.start()
     port = (server.address() as { port: number }).port
   })
@@ -204,7 +207,7 @@ describe('the relay warns once about an agent that cannot download', () => {
   let restore: () => void
 
   beforeEach(() => {
-    server = new RelayServer({ port: 0, uploadsDir: tmpDirForWarn })
+    server = new RelayServer({ port: 0, listenHost: '127.0.0.1', uploadsDir: tmpDirForWarn })
     warned = []
     const original = console.warn
     console.warn = (...args: unknown[]) => { warned.push(args.map(String).join(' ')) }

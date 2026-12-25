@@ -1,6 +1,6 @@
 'use client';
 
-import { useMemo, useState } from 'react';
+import { useMemo, useRef, useState } from 'react';
 import { ScanLine } from 'lucide-react';
 import { cn } from '@/lib/utils';
 import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from '@/components/ui/tooltip';
@@ -10,6 +10,7 @@ import { shouldAutoShowPerfNotice, PERF_NOTICE_KEY } from '@/lib/perfNotice';
 import type { BootRefusalReason } from '@tapflowio/protocol';
 import { AppLogViewer } from './AppLogViewer';
 import type { AppLogFeed } from '@/lib/appLogs';
+import type { FocusFallback } from '@/hooks/useFocusAfterSwap';
 
 // init wizard와 같은 프로파일 용어로 — 디코더 jargon(WebCodecs/WASM) 대신.
 const MODE_LABEL: Record<string, string | null> = {
@@ -23,6 +24,8 @@ interface SimulatorInfoCardProps {
   fps: number;
   appLogFeed?: AppLogFeed;
   appLogsSupported?: boolean;
+  /** Where focus moves when the app log box closes while focus is inside it (#1234). */
+  appLogReturnFocus?: FocusFallback;
   connected: boolean;
   deviceReady: boolean;
   bootError: string | null;
@@ -81,6 +84,7 @@ export function SimulatorInfoCard(props: SimulatorInfoCardProps) {
   // Decode path is a stable per-browser capability; compute once, not per device card.
   const mode = useMemo(() => performanceMode(), []);
   const modeLabel = MODE_LABEL[mode];
+  const standardButtonRef = useRef<HTMLButtonElement | null>(null);
   // Read once, as the initial state: the notice either opens with the card or not at all.
   const [noticeOpen, setNoticeOpen] = useState(() => {
     let dismissed = false;
@@ -156,6 +160,7 @@ export function SimulatorInfoCard(props: SimulatorInfoCardProps) {
           <div className={CHIP}>
             {mode === 'standard' ? (
               <button
+                ref={standardButtonRef}
                 type="button"
                 onClick={() => setNoticeOpen(true)}
                 className="text-foreground/70 hover:text-foreground underline-offset-2 hover:underline"
@@ -192,7 +197,11 @@ export function SimulatorInfoCard(props: SimulatorInfoCardProps) {
       {/* Below the status line and outside it: that region announces each sentence, and a log would be read out line
           by line. No handler ref, no viewer (a caller with no log feed). */}
       {joined && props.appLogFeed && (
-        <AppLogViewer feed={props.appLogFeed} supported={props.appLogsSupported ?? false} />
+        <AppLogViewer
+          feed={props.appLogFeed}
+          supported={props.appLogsSupported ?? false}
+          returnFocusTo={props.appLogReturnFocus}
+        />
       )}
 
       {props.servicesOff && (
@@ -204,7 +213,11 @@ export function SimulatorInfoCard(props: SimulatorInfoCardProps) {
         <p className="text-[12px] text-muted-foreground leading-relaxed break-words">{props.note}</p>
       )}
 
-      <PerformanceModeNotice open={noticeOpen} onOpenChange={handleNoticeOpenChange} />
+      <PerformanceModeNotice
+        open={noticeOpen}
+        onOpenChange={handleNoticeOpenChange}
+        returnFocusTo={() => standardButtonRef.current}
+      />
     </div>
   );
 }

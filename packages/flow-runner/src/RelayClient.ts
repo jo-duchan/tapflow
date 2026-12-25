@@ -9,7 +9,8 @@ import type { InterfaceTurn } from '@tapflowio/protocol/screen'
 import type { ReachResult, ReachTarget } from '@tapflowio/protocol'
 import { authHeader, fetchWithToken, fixedToken, tokenRefusal, type TokenSource } from './credentials.js'
 import { SessionChannel, type RelayMsg } from './sessionChannel.js'
-import { parseUITreeResponse, reachRequest, readReachResults } from './uiTreeRead.js'
+import { parseUITreeResponse, predatesFieldRoute, reachRequest, readFieldBody, readReachResults, type FieldRead } from './uiTreeRead.js'
+import { formatError } from './errors.js'
 import { RelayHttpError, RelayUnavailableError } from './sessionErrors.js'
 
 export {
@@ -266,20 +267,22 @@ export class RelayClient extends SessionChannel {
     this.clientId = opts.clientId ?? randomUUID()
   }
 
-  connect(): Promise<void> {
+  /** `handshakeTimeoutMs` bounds the WebSocket upgrade, so a relay that takes the TCP connection and never answers
+   *  fails the connect instead of holding it open. */
+  connect(opts: { handshakeTimeoutMs?: number } = {}): Promise<void> {
     return new Promise((resolve, reject) => {
       const auth = authHeader(this.tokens)
       const headers = auth.Authorization ? auth : undefined
       // One identity for the run — see `mcp-server`'s twin.
       const url = new URL(this.relayUrl)
       url.searchParams.set('client', this.clientId)
-      const ws = new WebSocket(url.toString(), { headers })
+      const ws = new WebSocket(url.toString(), { headers, ...(opts.handshakeTimeoutMs !== undefined ? { handshakeTimeout: opts.handshakeTimeoutMs } : {}) })
       ws.once('open', () => {
         this.ws = ws
         this.lastClose = null
         resolve()
       })
-      ws.once('error', (e) => reject(new RelayUnavailableError(`relay connection failed: ${(e as Error).message}`)))
+      ws.once('error', (e) => reject(new RelayUnavailableError(`relay connection failed: ${formatError(e)}`, { cause: e })))
       ws.on('message', (data, isBinary) => {
         if (isBinary) {
           // A listener's failure is its own: it must never take this socket's handler, and with it every reply.
@@ -545,7 +548,15 @@ export class RelayClient extends SessionChannel {
       throw new RelayHttpError(`${what} failed: ${(e as Error).message}`, 0, { cause: e })
     }
     if (!res.ok) {
-      const text = await res.text().catch(() => '')
+      let text = ''
+      let bodyLost: unknown
+      try {
+        text = await res.text()
+      } catch (e) {
+        // The status keeps its meaning without the body (a 401 or 403 stays a refusal). The loss rides as the cause, for
+        // a caller that reads the body to tell answers apart: a field read's 404 (readField).
+        bodyLost = e
+      }
       let message = text || `${what} failed: ${res.status}`
       try {
         const body = JSON.parse(text) as { error?: string }
@@ -553,14 +564,15 @@ export class RelayClient extends SessionChannel {
       } catch { /* keep raw text */ }
       // "Unauthorized" names neither the relay nor the fix; this does, whichever step met it.
       if (res.status === 401) message = `${what} failed: ${tokenRefusal(this.tokens)}`
-      throw new RelayHttpError(message, res.status)
+      throw new RelayHttpError(message, res.status, bodyLost === undefined ? undefined : { cause: bodyLost })
     }
     try {
       return (await res.json()) as T
     } catch (e) {
-      // Cut off by the caller's deadline while the body was still arriving: a request that ran out of time, not a body
-      // that cannot be read, and as transient as one cut off before the headers came.
-      if (signal?.aborted) throw new RelayHttpError(`${what} failed: ${(e as Error).message}`, 0, { cause: e })
+      // Only a body that arrived and does not parse is invalid JSON. One cut off while it arrived (the caller's deadline,
+      // a dropped connection) is a request that failed, as transient as one cut off before the headers came, and never
+      // an old relay's page, which a field read takes it for.
+      if (!(e instanceof SyntaxError)) throw new RelayHttpError(`${what} failed: ${(e as Error).message}`, 0, { cause: e })
       throw new RelayHttpError(`${what} returned invalid JSON: ${(e as Error).message}`, res.status, { cause: e }, true)
     }
   }
@@ -613,6 +625,21 @@ export class RelayClient extends SessionChannel {
       if (e instanceof RelayHttpError && e.status === 404 && e.message !== 'Session not found') {
         return targets.map(() => ({ state: 'unknown', reason: 'this relay predates reach' }))
       }
+      throw this.treeQueryFailure(sessionId, e)
+    }
+  }
+
+  /** The focused field, as a flow's `assertField` checks it (#1486); `relay-predates` from a relay without the route. */
+  async readField(sessionId: string, signal?: AbortSignal): Promise<FieldRead> {
+    try {
+      return readFieldBody(await this.getJson<unknown>(`/api/v1/sessions/${sessionId}/field`, 'field query', signal))
+    } catch (e) {
+      // A 404 whose body was cut off never said `Session not found`, so it cannot tell an old relay from a missing
+      // session: a request that failed, retried, rather than "update the relay".
+      if (e instanceof RelayHttpError && e.status === 404 && e.cause !== undefined) {
+        throw this.treeQueryFailure(sessionId, new RelayHttpError(e.message, 0, { cause: e }))
+      }
+      if (predatesFieldRoute(e)) return { field: null, reason: 'relay-predates' }
       throw this.treeQueryFailure(sessionId, e)
     }
   }

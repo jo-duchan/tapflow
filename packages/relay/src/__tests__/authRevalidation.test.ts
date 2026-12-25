@@ -10,6 +10,7 @@ import { WebSocket } from 'ws'
 import { RelayServer } from '../RelayServer'
 import { initDb, closeDb, getDb } from '../db'
 import { hashPat, passwordVersion, signJwt } from '../middleware/auth'
+import { hashToken } from '../lib/tokenHash'
 import { makePasswordHash } from '../lib/adminAccount'
 import { getJwtSecret } from '../lib/config'
 import { WS_AGENT_OWNER_REASON, WS_REJECT_REASON, WS_SCOPE_REASON, WS_TOKEN_GONE_REASON, WS_ACCESS_CHANGED_REASON } from '../lib/connectionAuth'
@@ -118,7 +119,7 @@ describe('open sockets are re-validated', () => {
     for (const [id, role] of [[1, 'Admin'], [2, 'Admin'], [3, 'Admin'], [4, 'Developer']] as const) {
       db.prepare("INSERT INTO users (id, email, display_name, role, password_hash) VALUES (?, ?, 'U', ?, 'x')").run(id, `u${id}@test.local`, role)
     }
-    server = new RelayServer({ port: 0, tunnelPort: 0, agentGraceMs: 60_000 })
+    server = new RelayServer({ port: 0, listenHost: '127.0.0.1', tunnelPort: 0, agentGraceMs: 60_000 })
     await server.start()
     relayPort = (server.address() as net.AddressInfo).port
     tunnelPort = (server.tunnelAddress() as net.AddressInfo).port
@@ -232,13 +233,13 @@ describe('open sockets are re-validated', () => {
     const before = getDb().prepare('SELECT role, password_hash, display_name FROM users WHERE id = 2').get()
     const invite = crypto.randomBytes(16).toString('hex')
     // Differently capitalized, as a second invitation made before the address was a member could be.
-    getDb().prepare("INSERT INTO invitations (token, email, role, expires_at) VALUES (?, 'U2@Test.local', 'QA', datetime('now', '+1 day'))").run(invite)
+    getDb().prepare("INSERT INTO invitations (token, email, role, expires_at) VALUES (?, 'U2@Test.local', 'QA', datetime('now', '+1 day'))").run(hashToken(invite))
     const boundary = 'revalidate-boundary'
     const r = await request(relayPort, 'POST', '/api/v1/invitations/accept', {}, multipart(boundary, { token: invite, password: 'password123' }), `multipart/form-data; boundary=${boundary}`)
     expect(r.status).toBe(409)
     expect(r.headers['set-cookie']).toBeUndefined()
     expect(getDb().prepare('SELECT role, password_hash, display_name FROM users WHERE id = 2').get()).toEqual(before)
-    expect(getDb().prepare('SELECT used_at FROM invitations WHERE token = ?').get(invite)).toEqual({ used_at: null })
+    expect(getDb().prepare('SELECT used_at FROM invitations WHERE token = ?').get(hashToken(invite))).toEqual({ used_at: null })
     expect(await stillOpen(agent)).toBe(true)
   })
 
@@ -257,6 +258,19 @@ describe('open sockets are re-validated', () => {
     const exp = Math.floor(Date.now() / 1000) + 1
     const shortLived = jwt.sign({ userId: 4, email: 'u4@test.local', role: 'Developer', exp, pwv: passwordVersion('x') }, getJwtSecret())
     const browser = await remote({ cookie: `tapflow_token=${shortLived}` })
+    while (Math.floor(Date.now() / 1000) < exp) await new Promise((r) => setTimeout(r, 50))
+    expect(await stillOpen(browser)).toBe(true)
+    const closed = closedWithin(browser)
+    runHeartbeat()
+    expect(await closed).toEqual({ code: 1008, reason: WS_REJECT_REASON })
+  })
+
+  it('the heartbeat closes a loopback cookie socket whose session expired since it connected', async () => {
+    const exp = Math.floor(Date.now() / 1000) + 1
+    const shortLived = jwt.sign({ userId: 4, email: 'u4@test.local', role: 'Developer', exp, pwv: passwordVersion('x') }, getJwtSecret())
+    const browser = new WebSocket(`ws://127.0.0.1:${relayPort}`, { headers: { cookie: `tapflow_token=${shortLived}`, origin: `http://127.0.0.1:${relayPort}` } })
+    sockets.push(browser)
+    await waitForOpen(browser)
     while (Math.floor(Date.now() / 1000) < exp) await new Promise((r) => setTimeout(r, 50))
     expect(await stillOpen(browser)).toBe(true)
     const closed = closedWithin(browser)
@@ -406,7 +420,7 @@ describe('open sockets are re-validated', () => {
     const expired = seedToken(4, 'agent')
     getDb().prepare('UPDATE personal_access_tokens SET expires_at = ? WHERE id = ?').run(new Date(Date.now() - 60_000).toISOString(), expired.id)
     const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
-    const second = new RelayServer({ port: 0 })
+    const second = new RelayServer({ port: 0, listenHost: '127.0.0.1' })
     try {
       await second.start()
       expect(warn.mock.calls.flat().join(' ')).toMatch(/1 agent token\(s\) belong to a member who is no longer an Admin/)

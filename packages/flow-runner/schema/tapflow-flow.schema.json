@@ -42,7 +42,7 @@
         {
           "type": "string",
           "minLength": 1,
-          "description": "Bare selector: matched as exact identifier, then exact label, then partial label."
+          "description": "Bare selector: matched as exact identifier, then exact label, then partial label, then exact placeholder."
         },
         {
           "type": "object",
@@ -56,6 +56,53 @@
             "index": { "type": "integer", "minimum": 0, "description": "0-based: pick the Nth remaining match when role/label still resolve to several." },
             "exact": { "const": true, "description": "With label: match the whole label only, never a label that contains it. For a value a flow checks, such as a total." },
             "timeout": { "type": "number", "minimum": 0.0005, "maximum": 2147483.647, "description": "Seconds to wait for the element (default 10, max 2147483.647). Minimum 0.0005: smaller values round to 0ms and the parser rejects them." }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["text"],
+          "properties": {
+            "text": { "type": "string", "minLength": 1, "description": "The bare selector with room for a wait: id, then exact label, then partial label, then placeholder. It takes nothing but timeout; to narrow with role or index, or match a whole label, use label." },
+            "timeout": { "type": "number", "minimum": 0.0005, "maximum": 2147483.647, "description": "Seconds to wait for the element (default 10)." }
+          }
+        }
+      ]
+    },
+    "inElement": {
+      "description": "Where inside the element to touch, when its centre is not what takes the touch: { role } is the one element of that role inside its frame, found again on every run so it follows the layout; [x, y] is a fraction of its frame (0-1), which moves when the layout does.",
+      "oneOf": [
+        { "$ref": "#/definitions/point" },
+        { "type": "object", "additionalProperties": false, "required": ["role"], "properties": { "role": { "type": "string", "minLength": 1 } } }
+      ]
+    },
+    "selectorAt": {
+      "description": "A selector with \"at\": where inside the element it names to touch.",
+      "oneOf": [
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["at"],
+          "anyOf": [{ "required": ["id"] }, { "required": ["label"] }, { "required": ["role"] }],
+          "dependencies": { "exact": ["label"] },
+          "properties": {
+            "id": { "type": "string", "minLength": 1 },
+            "label": { "type": "string", "minLength": 1 },
+            "role": { "type": "string", "minLength": 1 },
+            "index": { "type": "integer", "minimum": 0 },
+            "exact": { "const": true },
+            "timeout": { "type": "number", "minimum": 0.0005, "maximum": 2147483.647 },
+            "at": { "$ref": "#/definitions/inElement" }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["text", "at"],
+          "properties": {
+            "text": { "type": "string", "minLength": 1 },
+            "timeout": { "type": "number", "minimum": 0.0005, "maximum": 2147483.647 },
+            "at": { "$ref": "#/definitions/inElement" }
           }
         }
       ]
@@ -118,8 +165,16 @@
               ]
             },
             "tapOn": {
-              "description": "Tap the element a selector names, or [x, y] to tap a point — the last resort, for a screen whose tree names nothing there.",
-              "oneOf": [{ "$ref": "#/definitions/selector" }, { "$ref": "#/definitions/point" }]
+              "description": "Tap the element a selector names (with \"at\" to tap inside it rather than at its centre), or [x, y] to tap a point — the last resort, for a screen whose tree names nothing there.",
+              "oneOf": [{ "$ref": "#/definitions/selector" }, { "$ref": "#/definitions/selectorAt" }, { "$ref": "#/definitions/point" }]
+            },
+            "turnOn": {
+              "description": "Leave a switch or checkbox on: pressed once when it is off, not at all when it is on already. Fails when it does not turn on. Names the control, or an element with one control inside it.",
+              "$ref": "#/definitions/selector"
+            },
+            "turnOff": {
+              "description": "Leave a switch or checkbox off: pressed once when it is on, not at all when it is off already. Fails when it does not turn off. Names the control, or an element with one control inside it.",
+              "$ref": "#/definitions/selector"
             },
             "inputText": {
               "description": "Type into the focused input; { text, replace: true } to replace what the field holds instead (on Android, 13 or later); or { secret: NAME } to type a value given to the run (tapflow flow run --secret NAME) that is never written in the flow.",
@@ -182,13 +237,32 @@
             },
             "assertVisible": { "$ref": "#/definitions/selector" },
             "assertNotVisible": { "$ref": "#/definitions/selector" },
+            "assertField": {
+              "description": "The focused field holds a value: what the keys typed became on the device. A string is the whole value. Never a field that hides its text, whose value is not read.",
+              "oneOf": [
+                { "type": "string" },
+                {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "required": ["value"],
+                  "properties": {
+                    "value": { "type": "string" },
+                    "exact": { "type": "boolean", "default": true, "description": "false: the field's value contains this one." },
+                    "id": { "type": "string", "minLength": 1, "description": "The focused field's identifier; any other field focused fails the check." },
+                    "timeout": { "type": "number", "minimum": 0.0005, "maximum": 2147483.647, "description": "Seconds to wait for the field to hold the value (default 10)." }
+                  },
+                  "if": { "required": ["exact"], "properties": { "exact": { "const": false } } },
+                  "then": { "properties": { "value": { "minLength": 1 } } }
+                }
+              ]
+            },
             "pressButton": {
               "type": "string",
               "minLength": 1,
               "description": "Press a hardware button: home on both platforms; lock, power, volume_up, volume_down where the device has them; back, recent_apps on Android. A flow pressing a button the device lacks fails before it runs."
             },
             "longPressOn": {
-              "description": "Press and hold the element a selector names, or a point [x, y]. A bare selector or point holds for 1000ms; to change the time, put it under \"on\".",
+              "description": "Press and hold the element a selector names, or a point [x, y]. A bare selector or point holds for 1000ms; to change the time, or to hold inside the element with \"at\", put it under \"on\".",
               "oneOf": [
                 { "$ref": "#/definitions/selector" },
                 {
@@ -196,7 +270,17 @@
                   "additionalProperties": false,
                   "required": ["on"],
                   "properties": {
-                    "on": { "oneOf": [{ "$ref": "#/definitions/selector" }, { "$ref": "#/definitions/point" }] },
+                    "on": { "$ref": "#/definitions/selector" },
+                    "at": { "$ref": "#/definitions/inElement" },
+                    "durationMs": { "type": "number", "exclusiveMinimum": 0, "maximum": 60000, "default": 1000 }
+                  }
+                },
+                {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "required": ["on"],
+                  "properties": {
+                    "on": { "$ref": "#/definitions/point" },
                     "durationMs": { "type": "number", "exclusiveMinimum": 0, "maximum": 60000, "default": 1000 }
                   }
                 },
@@ -232,7 +316,7 @@
       "minProperties": 1,
       "description": "Beside tapOn or longPressOn: what the touch brings on screen and takes off it. A run fails when the screen does not change so, or already looked so before the touch. Flow Capture writes it from what Verify saw.",
       "properties": {
-        "appear": { "type": "array", "minItems": 1, "items": { "$ref": "#/definitions/expectAnchor" }, "description": "Elements the screen before the touch did not show, all shown after it." },
+        "appear": { "type": "array", "minItems": 1, "items": { "$ref": "#/definitions/appearAnchor" }, "description": "Elements the screen before the touch did not show, all shown after it." },
         "gone": { "type": "array", "minItems": 1, "items": { "$ref": "#/definitions/expectAnchor" }, "description": "Elements no longer shown after the touch: no element on the screen matches." }
       }
     },
@@ -245,7 +329,23 @@
         "text": { "type": "string", "minLength": 1, "description": "The element's label, exactly." },
         "role": { "type": "string", "minLength": 1 },
         "checked": { "type": "boolean", "description": "A switch or checkbox that is on (true) or off (false)." },
-        "selected": { "type": "boolean" }
+        "selected": { "type": "boolean" },
+        "ignoreNumbers": { "const": false, "description": "Only on an appear check; false is the default, accepted as absent." }
+      }
+    },
+    "appearAnchor": {
+      "type": "object",
+      "additionalProperties": false,
+      "anyOf": [{ "required": ["id"] }, { "required": ["text"] }],
+      "if": { "properties": { "ignoreNumbers": { "const": true } }, "required": ["ignoreNumbers"] },
+      "then": { "required": ["text"] },
+      "properties": {
+        "id": { "type": "string", "minLength": 1, "description": "The element's identifier." },
+        "text": { "type": "string", "minLength": 1, "description": "The element's label, exactly, unless ignoreNumbers is true." },
+        "role": { "type": "string", "minLength": 1 },
+        "checked": { "type": "boolean", "description": "A switch or checkbox that is on (true) or off (false)." },
+        "selected": { "type": "boolean" },
+        "ignoreNumbers": { "type": "boolean", "description": "Match the text with any numbers in place of its own, and pass when the touch shows such text the screen before it did not: a count kept on a server, a toast holding one." }
       }
     }
   }

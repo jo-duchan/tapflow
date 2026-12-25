@@ -139,11 +139,13 @@ export const copy = {
     'no-element': 'Nothing on the screen is named at this point, so the flow taps the point itself.',
     'no-selector': 'The element here cannot be named alone, so the flow taps the point itself.',
     'not-centre': 'Tapping the element’s centre would land somewhere else, so the flow taps the point itself.',
+    overlap: 'Two elements overlap here and the app did not say which one you tapped, so the flow taps the point itself.',
     swipe: 'A swipe replays its two ends at the speed it was made, not what it brought on screen.',
     'field-unread': 'The field could not be read after typing, so this is the keys as typed on a US keyboard. Check the text.',
     'keyboard-unknown': 'tapflow could not tell whether this touched a key on the on-screen keyboard or the app. Remove it if it was a key.',
     'mid-transition': 'Tapped while the screen was still changing from the tap before it, so it may now land on the new screen. Remove it if it was a stray second tap.',
     'secret-name': 'This step named text you made a secret, so the flow replays it by position instead.',
+    turned: 'The app was turned another way here than when you recorded, so this may land on something else. Check it, or remove it.',
   } satisfies Record<FragileReason, string>,
   skipReasons: {
     refused: 'The device refused this input.',
@@ -193,12 +195,33 @@ export const copy = {
   expectedLeftOut: 'Struck out: it shows a secret’s value, so the flow leaves it out.',
   expectedLeftOutLabel: (label: string) => `Show “${label}” on the screen after this tap — left out of the flow, it shows a secret’s value`,
   expectedCount: (n: number) => `${n} expected`,
+  // #1148: the checks tapflow added from what a tap changed in Match, in the same row as what the person expects.
+  /** A check's element by its text or id, with the state it must be in, worded as a run's report words it (`describeAnchor`). */
+  checkName: (a: { id?: string; text?: string; checked?: boolean; selected?: boolean; ignoreNumbers?: boolean }) => {
+    const states = [...(a.ignoreNumbers ? ['any number'] : []), ...(a.checked === undefined ? [] : [a.checked ? 'on' : 'off']), ...(a.selected === undefined ? [] : [a.selected ? 'selected' : 'not selected'])]
+    return `“${a.text ?? a.id ?? ''}”${states.length ? ` (${states.join(', ')})` : ''}`
+  },
+  checkChip: (kind: 'appear' | 'gone', name: string) => (kind === 'appear' ? name : `${name} gone`),
+  // #1148 B1: the numbers of an appear check, which a person sets to match any number.
+  ignoreNumbers: (text: string) => `Ignore the numbers in “${text}”`,
+  numbersHint: 'Checks match numbers exactly. If a number can differ from run to run, such as a count kept on a server, click it to match any number.',
+  ignoreNumbersTip: 'Match any number: passes when one reading of this text, such as with a new count, is on more elements after this tap than before.',
+  numbersIgnoredTip: (text: string) => `Numbers ignored. Click to match “${text}” exactly.`,
+  showCheck: (name: string) => `Show ${name} on the screen after this tap, added by tapflow`,
+  showGoneCheck: (name: string) => `Show ${name} on the screen before this tap, where it still was, added by tapflow`,
+  shownNotFound: 'Not found on this screen.',
+  shownTurned: 'The app was turned here, so this picture cannot show where it is.',
+  removeCheck: (kind: 'appear' | 'gone', name: string) => `Remove the check that ${name} ${kind === 'appear' ? 'shows' : 'is gone'}`,
+  restoreChecks: (n: number) => `Restore ${n} removed check${n === 1 ? '' : 's'}`,
+  checksAbout: 'Blue: added by tapflow from what this tap changed. Remove any that change by themselves, like a status. Verify keeps only what it sees too.',
+  checksUnwatched: 'Match could not read the screen after this tap, so Verify adds its checks.',
+  nothingChecked: 'Nothing is checked after this tap.',
   expectTitle: (label: string) => `Expect “${label}” after this tap`,
   expectMatches: (n: number) => `Matches ${n} ${n === 1 ? 'element' : 'elements'} here`,
   expectAdd: 'Add',
   expectAlready: 'Already expected after this tap.',
   expectRefused: {
-    typing: 'Not offered: an input shows what was typed, and a key is the keyboard.',
+    typing: 'Not offered: an input shows what was typed, and the keyboard, with what it covers, is not what the tap did.',
     secret: 'Not offered: its text holds a secret’s value, which the flow file must not.',
     unnamed: 'Not offered: it has no text to check.',
   } as Record<string, string>,
@@ -226,6 +249,7 @@ export const copy = {
   touchChangedNothing: 'Nothing on the screen changed after this touch, so a run cannot check that it lands. If it should have changed something, something may be covering what it touches.',
   /** What a run looks for after this touch, written into the flow (#1125). */
   touchEffect: (line: string) => `A run checks that ${line} after this touch.`,
+  touchNotChecked: 'A run does not check what this touch changes.',
   /** A touch the device could not judge (#1125): it went to the element's centre, which something may cover. */
   uncheckedTouch: (note: string | undefined) =>
     `Not checked to land on its element${note ? ` (${note})` : ''}, so it touched the centre, which something on screen may cover.`,

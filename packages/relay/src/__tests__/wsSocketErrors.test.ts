@@ -66,7 +66,7 @@ describe('RelayServer — an error on one WebSocket', () => {
   it.each([['an invalid frame header', RSV1_FRAME], ['a text frame that is not UTF-8', BAD_UTF8_FRAME]])(
     'survives %s, and keeps serving',
     async (_name, frame) => {
-      server = new RelayServer({ port: 0 })
+      server = new RelayServer({ port: 0, listenHost: '127.0.0.1' })
       await server.start()
       const port = (server.address() as { port: number }).port
       await sendRawFrame(port, frame)

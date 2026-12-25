@@ -1,5 +1,7 @@
 import fs from 'fs'
+import type http from 'http'
 import path from 'path'
+import type { Writable } from 'stream'
 
 /** Free space every upload leaves on the disk it writes to, so the database and sign-in keep working. */
 const DEFAULT_MIN_FREE_DISK_BYTES = 1024 * 1024 * 1024
@@ -36,6 +38,48 @@ export function assertDiskRoom(dir: string, bytes = 0): void {
 
 // 업로드 정리: 파일을 삭제하되 이미 없으면(ENOENT) 조용히 넘기고, 그 외 에러만 경고한다.
 // builds/comments 업로드 핸들러가 거부·만료된 파일을 정리할 때 공유한다.
+/**
+ * The file name in a stored comment attachment path. A row keeps the absolute path it was written with, so the
+ * prefix may be another machine's: a moved data dir, or a relay on Windows restored on macOS or Linux, where POSIX
+ * `basename` would return `C:\\…\\x.png` whole. `win32` splits on both separators.
+ */
+export function storedAttachmentName(storedPath: string): string {
+  return path.win32.basename(storedPath)
+}
+
+/**
+ * `req.pipe(parser)`, plus telling the parser when the request closes before its body has ended.
+ *
+ * `pipe` passes on only an `'end'`, so a client that went away mid-upload (the dashboard's Cancel, a closed tab, a
+ * killed CI job) left busboy waiting for the rest for good: the part being written stayed on disk and its write
+ * stream held a descriptor. Destroying busboy fails the file stream it is feeding, and `pipeUpload` then closes
+ * the writer and removes the file. busboy also emits `'error'`, where each route removes a file already written.
+ */
+export function pipeRequest(req: http.IncomingMessage, parser: Writable): void {
+  // A parser that has reported an error was already answered for: busboy emits 'Malformed part header' itself,
+  // without destroying, so destroying it here emitted 'error' again, and the route's second answer threw
+  // ERR_HTTP_HEADERS_SENT out of the relay. That route needs no sign-in on invitations.
+  let errored = false
+  parser.on('error', () => { errored = true })
+  req.on('close', () => {
+    // Not `req.complete`: that is true once every byte has arrived, and a client that leaves while a slow write
+    // holds the parser back drops the bytes not yet read, so 'end' never comes.
+    if (!req.readableEnded && !errored) parser.destroy(new Error('Upload aborted'))
+  })
+  req.pipe(parser)
+}
+
+/**
+ * For a parser's `'error'`: removes `filePath` once its write has settled. A file part that had already finished
+ * is otherwise left with no row naming it, since `'finish'` never comes. Waiting keeps the removal from racing a
+ * write still in progress; a failed write has already removed the file, and the second removal finds nothing.
+ */
+export function removeAfterWrite(written: Promise<void> | null, filePath: string, label: string): void {
+  if (!filePath) return
+  const remove = () => unlinkSafe(filePath, label)
+  void (written ?? Promise.resolve()).then(remove, remove)
+}
+
 export function unlinkSafe(filePath: string, label: string): void {
   try {
     fs.unlinkSync(filePath)

@@ -122,14 +122,14 @@ describe('parseUiAutomatorDump', () => {
   })
 
   // #1125: what a tap on a switch or a tab changed, where nothing else in the tree does — its expected effect.
-  it('reads a checked switch and a selected tab, and nothing for the rest', () => {
+  it('reads a switch that is on or off and a selected tab, and nothing for a node that cannot be checked', () => {
     const xml = wrap([
       `<node ${attrs({ class: 'android.widget.Switch', 'resource-id': 'form.notify', checkable: 'true', checked: 'true', clickable: 'true', bounds: '[880,950][1030,1040]' })} />`,
       `<node ${attrs({ class: 'android.widget.Switch', 'resource-id': 'form.other', checkable: 'true', clickable: 'true', bounds: '[880,1050][1030,1140]' })} />`,
       `<node ${attrs({ class: 'android.view.View', 'resource-id': 'tab.form', selected: 'true', focusable: 'true', bounds: '[0,2127][255,2337]' })} />`,
     ].join('\n'))
-    expect(parseUiAutomatorDump(xml).map((e) => [e.identifier, e.checked ?? false, e.selected ?? false])).toEqual([
-      ['form.notify', true, false], ['form.other', false, false], ['tab.form', false, true],
+    expect(parseUiAutomatorDump(xml).map((e) => [e.identifier, e.checked, e.selected ?? false])).toEqual([
+      ['form.notify', true, false], ['form.other', false, false], ['tab.form', undefined, true],
     ])
   })
 
@@ -309,5 +309,69 @@ describe('parseUiAutomatorTree aspect', () => {
     const read = parseUiAutomatorTree(dialog, { width: 1080, height: 2424 })
     expect(read.aspect).toBeCloseTo(2424 / 1080, 4)
     expect(read.elements).toEqual(parseUiAutomatorDump(dialog, { width: 1080, height: 2424 }))
+  })
+})
+
+describe('rowLabel — the title of the row an unnamed control belongs to', () => {
+  const node = (over: Record<string, string>, inner = ''): string => inner ? `<node ${attrs(over)}>${inner}</node>` : `<node ${attrs(over)} />`
+  const text = (t: string, over: Record<string, string> = {}) => node({ class: 'android.widget.TextView', text: t, 'resource-id': 'android:id/title', bounds: '[60,1020][600,1080]', ...over })
+  const summary = (t: string) => text(t, { 'resource-id': 'android:id/summary', bounds: '[60,1090][600,1130]' })
+  const box = (over: Record<string, string> = {}, inner = '') => node({ class: 'android.widget.Switch', 'resource-id': 'android:id/switch_widget', checkable: 'true', bounds: '[900,1030][1020,1110]', ...over }, inner)
+  /** A settings row, as `date.xml` has it: the row takes the touch, the switch in a frame of its own does not. */
+  const row = (inner: string, over: Record<string, string> = {}) => node({ class: 'android.widget.LinearLayout', clickable: 'true', bounds: '[0,1000][1080,1140]', ...over }, inner)
+  const frame = (inner: string) => node({ class: 'android.widget.LinearLayout', 'resource-id': 'android:id/widget_frame', bounds: '[880,1000][1080,1140]' }, inner)
+  const titles = (xml: string) => parseUiAutomatorDump(xml).filter((e) => e.checked !== undefined).map((e) => e.rowLabel)
+
+  it('is the title of a settings row, not its summary, and leaves every label as it was', () => {
+    const els = parseUiAutomatorDump(wrap(row(text('Bold text') + summary('For reading') + frame(box()))))
+    expect(els.filter((e) => e.rowLabel !== undefined)).toEqual([expect.objectContaining({ role: 'switch', label: '', rowLabel: 'Bold text' })])
+    expect(els.map((e) => e.label).filter(Boolean)).toEqual(['Bold text', 'For reading'])
+  })
+
+  it('is each row\'s own, and a box before its text is titled too', () => {
+    const at = (y: number) => ({ bounds: `[0,${y}][1080,${y + 140}]` })
+    expect(titles(wrap(row(text('One') + frame(box()), at(1000)) + row(box() + text('Two &amp; three'), at(1140))))).toEqual(['One', 'Two & three'])
+  })
+
+  it('is the text inside a control that is its own row, as a Compose toggleable is', () => {
+    const compose = node({ checkable: 'true', clickable: 'true', bounds: '[0,433][1080,580]' }, text('Toggle row', { 'resource-id': '' }) + text('Its summary', { 'resource-id': '' }) + node({ bounds: '[0,433][1080,580]' }))
+    expect(titles(wrap(compose))).toEqual(['Toggle row'])
+  })
+
+  it('stays when a selected radio row stops taking touches, and is not the text of what is around it', () => {
+    const radio = node({ checkable: 'true', checked: 'true', bounds: '[0,1000][1080,1140]' }, text('Radio row', { 'resource-id': '' }))
+    expect(titles(wrap(radio))).toEqual(['Radio row'])
+    expect(titles(wrap(row(text('Heading') + radio, { bounds: '[0,900][1080,2000]' })))).toEqual(['Radio row'])
+  })
+
+  it.each([
+    ['the control has a name', row(text('Dark theme') + box({ 'content-desc': 'Dark theme' }))],
+    ['the row has another control', row(text('A') + box() + box({ bounds: '[700,1030][820,1110]' }))],
+    ['the row has something else to press', row(text('A') + box() + node({ class: 'android.widget.ImageView', clickable: 'true', bounds: '[700,1030][820,1110]' }))],
+    ['the row has something to hold', row(text('A') + box() + node({ 'long-clickable': 'true', bounds: '[700,1030][820,1110]' }))],
+    ['the row has a field to type into', row(text('A') + box() + node({ class: 'android.widget.EditText', bounds: '[700,1030][820,1110]' }))],
+    ['the row has a password', row(text('A') + box() + node({ password: 'true', bounds: '[700,1030][820,1110]' }))],
+    ['the row scrolls, so it is a screen', row(node({ class: 'android.widget.ScrollView', scrollable: 'true', bounds: '[0,1000][1080,1140]' }, text('A') + box()))],
+    ['the row itself scrolls', row(text('Heading') + box(), { scrollable: 'true' })],
+    ['the row can be checked itself', row(text('A') + box(), { checkable: 'true', 'content-desc': 'card' })],
+    ['the control takes the touch and the row does something else (an alarm)', row(text('8:30') + box({ clickable: 'true' }))],
+    ['nothing around it takes a touch', text('A') + box()],
+    ['the row has no text', row(node({ class: 'android.widget.ImageView', 'content-desc': 'icon', bounds: '[60,1020][100,1080]' }) + box())],
+    ['the text is blank', row(text(' ') + box())],
+    ['the title is not in the dump', row(summary('For reading') + box())],
+    ['the title has scrolled off the screen', row(text('A', { bounds: '[60,-90][600,-30]' }) + text('For reading', { 'resource-id': 'app:id/note' }) + box())],
+  ])('is absent when %s', (_, inner) => {
+    const got = titles(wrap(inner))
+    expect(got.length).toBeGreaterThan(0)
+    expect(got.every((t) => t === undefined)).toBe(true)
+  })
+
+  it('is absent, and the elements are still there, when the dump is cut short', () => {
+    const whole = wrap(row(text('Bold text') + box()))
+    const cut = whole.slice(0, whole.lastIndexOf('</node>'))
+    expect(titles(whole)).toEqual(['Bold text'])
+    expect(titles(cut)).toEqual([undefined])
+    expect(parseUiAutomatorDump(cut).map((e) => e.label)).toEqual(parseUiAutomatorDump(whole).map((e) => e.label))
+    expect(titles(whole.replace('</node>', '</node></node>'))).toEqual([undefined])
   })
 })

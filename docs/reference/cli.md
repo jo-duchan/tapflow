@@ -42,7 +42,7 @@ Commands that talk to a relay do not all pick its address the same way. `--relay
 | `flow run` | `ws://localhost:4000`. Neither `relay.url` nor `TAPFLOW_RELAY_URL` is read. |
 | `token set`, `token status` | `TAPFLOW_RELAY_URL`, else `ws://localhost:4000`. `relay.url` is not read. |
 
-`status` uses `wss://` for this machine when the config has a `tls` section. `admin init` and `logs` turn a `ws://` address into `http://` and `wss://` into `https://`.
+`status` uses `wss://` for this machine when the config has a `tls` section. `admin init` and `logs` turn a `ws://` address into `http://` and `wss://` into `https://`. When they fall back to this machine (`logs` always does; `admin init` only without `relay.url`), the address is `https://localhost:<port>` if the config has a `tls` section and `http://localhost:<port>` otherwise.
 
 ## `tapflow doctor`
 
@@ -88,7 +88,7 @@ tapflow setup android
 |--------|-------------|
 | `[platform]` | `ios` or `android`. Omitted: iOS on macOS, Android when `adb` is found. On macOS or Windows without `adb`, an interactive terminal is asked whether to set up Android too. |
 
-Setup asks before each install, and only in an interactive terminal (stdin and stdout both terminals). Anywhere else it installs nothing and lists what is missing. On macOS and Linux it installs Homebrew first when it is missing; on Windows it does not use Homebrew.
+Setup asks before installing Homebrew, the JDK, an iOS simulator runtime and the network filter, before the Xcode steps that need sudo, before requesting audio permission, and before creating Android emulators, and installs only in an interactive terminal (stdin and stdout both terminals). The Android SDK tools and packages are installed without asking, and their licenses accepted. Anywhere else it installs nothing and lists what is missing. On macOS and Linux it installs Homebrew first when it is missing; on Windows it does not use Homebrew.
 
 - **iOS**: opens the App Store page for Xcode and waits, then selects Xcode, accepts the license and runs its first launch (`sudo`), downloads an iOS simulator runtime, asks for the audio recording permission, and installs the network filter.
 - **Android on macOS and Linux**: installs a JDK, installs an SDK at `~/Library/Android/sdk` (command-line tools, platform-tools, the emulator and a system image, without Android Studio), and creates the AVDs `tapflow-compact`, `tapflow-phone`, `tapflow-large` and `tapflow-tablet`. When any AVD already exists, it creates none.
@@ -164,7 +164,7 @@ tapflow admin init
 
 The relay must be running. The command asks for an email and a password of at least 8 characters, so it needs an interactive terminal; without one (in CI, for example) it exits with `1`.
 
-The relay creates the first account only for a request from its own machine (localhost), so run the command on the relay host. A relay that refuses the request answers `403`, and the CLI then prints `Already initialized` even when the refusal was because the request came from another machine. On a relay host whose `relay.url` names another address, pass `--relay http://localhost:<port>`. The command cannot create the account on a relay that serves HTTPS: without `relay.url` it sends plain HTTP to this machine, which that relay does not answer; `--relay https://localhost:<port>` fails the certificate check, because the certificate does not name `localhost`; and the relay's own domain is not this machine, so the relay refuses it. Open `https://localhost:<port>/setup` in a browser on the relay host instead, past the name warning. In a Docker container, which has no CLI, use [Create the first Admin account in a Docker container](/reference/configuration#create-the-first-admin-account-in-a-docker-container-tapflow-admin-email).
+The relay creates the first account only for a request from its own machine (localhost), so run the command on the relay host. A relay that refuses the request answers `403`, and the CLI then prints `Already initialized` even when the refusal was because the request came from another machine. On a relay host whose `relay.url` names another address, pass `--relay https://localhost:<port>` when the config has a `tls` section (the relay serves HTTPS only), and `--relay http://localhost:<port>` otherwise. The default address is `https://localhost:<port>` for a relay with a `tls` section, but only when `relay.url` is empty: a `relay.url` is always used as it is. Over a loopback address (`localhost`, `127.0.0.1` or `[::1]`) the command does not check the relay's certificate; any other address is checked. Do not use the relay's own domain from this machine: it is not this machine, so the relay refuses it. In a Docker container, which has no CLI, use [Create the first Admin account in a Docker container](/reference/configuration#create-the-first-admin-account-in-a-docker-container-tapflow-admin-email).
 
 ```text
 ◇  Admin email
@@ -332,14 +332,12 @@ tapflow logs
 
 | Option | Default | Description |
 |--------|---------|-------------|
-| `--relay <url>` | `http://localhost:<local.port>` | The relay on this machine. Set it when the relay runs on another port. `relay.url` is not read. |
+| `--relay <url>` | `http://localhost:<local.port>`, or `https://localhost:<local.port>` when the config has a `tls` section | The relay on this machine. Set it when the relay runs on another port. `relay.url` is not read. |
 | `--lines <n>` | `100` | Number of entries to show, at most 500 |
 
-The relay shows these entries only to its own host, so run the command there. It cannot read a relay that serves HTTPS: by default it sends plain HTTP, which that relay does not answer, and `--relay https://localhost:<port>` fails the certificate check, because the certificate does not name `localhost`. Read the terminal or service output instead. From another machine it gets `403`, and the CLI says what to run on the relay host instead. Under Docker, a CLI outside the container counts as another machine; use `docker compose logs relay`. Exits with `1` when the relay cannot be reached or refuses.
+The relay shows these entries only to its own host, so run the command there. On a relay that serves HTTPS it connects to `https://localhost:<port>` and, over a loopback address (`localhost`, `127.0.0.1` or `[::1]`), does not check the relay's certificate; any other address is checked. From another machine it gets `403`, and the CLI says what to run on the relay host instead. Under Docker, a CLI outside the container counts as another machine; use `docker compose logs relay`. Exits with `1` when the relay cannot be reached or refuses.
 
 ## `tapflow flow run`
-
-<Badge type="warning" text="Experimental" />
 
 Replay saved flow files with no AI model. How to write them is in the [Flow Reference](/automation/flows).
 
@@ -399,7 +397,7 @@ With a token that has `builds:write` and an owner who is not a Viewer, the run i
 
 ## `tapflow flow import`
 
-Convert Maestro flows into tapflow flows. Nothing is run and no relay is needed.
+Convert Maestro flows into tapflow flows. Without `--agent`, nothing is run and no relay is needed. With `--agent`, your own AI agent CLI finishes each flow the conversion could not, as well as each Appium, Espresso or XCUITest test file. A flow is kept only after `tapflow flow run` replays it from a reset.
 
 ```sh
 tapflow flow import --from maestro .maestro/
@@ -407,10 +405,16 @@ tapflow flow import --from maestro .maestro/
 
 | Option | Default | Description |
 |--------|---------|-------------|
-| `--from <format>` | — | Format of the flows to convert. Required. Only `maestro` for now. |
+| `--from <format>` | — | Format of the flows to convert. Required. `maestro`, or with `--agent` also `appium`, `espresso` or `xcuitest`, whose test files are given to the AI agent with nothing converted first. For these, a directory makes every source file under it that looks like a test a unit, so name the directory that holds the specs, not one with page objects or config. |
 | `--out <dir>` | `.tapflow/flows` | Where converted flows are written: inside the working directory, and not inside `.tapflow/import`. Each keeps its path relative to the inputs. |
 | `--env <KEY=VALUE>` | — | Value for `${KEY}` in the source flows. Repeat for more than one. A flow's own `env` wins over it, as in Maestro. |
-| `--overwrite` | — | Replace the flow files and reports that an earlier import of the same flows wrote. Without it, if an output already exists, the import stops before writing anything. A file you wrote yourself is never replaced. See the warning below. |
+| `--overwrite` | — | Replace the flow files and reports that an earlier import of the same flows wrote. Without it, if an output already exists, the import stops before writing anything. With `--agent`, its own reports and outputs that would not change are written again without it, and a finished flow that would land on another file is reported rather than stopping the import. `--overwrite` also runs the AI agent again on every flow with gaps and every test file, including those it already finished. Without it, when the AI agent finished a flow or test file and its only unfinished flows waited for a secret or for the device, the next run with the same source and `--build` replays those flows as the agent left them, without running the agent. A file you wrote yourself is never replaced. See the warning below. |
+| `--agent <command>` | — | Your AI agent CLI, such as `'claude -p'`, run once per flow or test file left to finish. It needs the tapflow MCP server configured. The request goes to its standard input. If the command contains `{request}`, that is replaced with the request file's path instead. macOS and Linux only. |
+| `--device <name>`, `--build <id>` | — | With `--agent`, required: the device every test is captured and replayed on, and the build to install. Each replay resets the device first, since `flow import` does not take `--no-reset`. See [Device reset](#flow-run-reset). |
+| `--relay <url>`, `--token <token>` | as `flow run` | With `--agent`, the relay the replays and the device wait use. Configure your AI agent's MCP server for the same relay, since the AI agent reaches the device through that server. `--token` does not reach the MCP server, so when the relay needs a token, configure one there too. |
+| `--agent-timeout <minutes>` | `20` | With `--agent`, how long one AI agent run may take before it is stopped. |
+| `--limit <n>` | — | With `--agent`, run the AI agent on at most this many flows or test files. Run again to go on; finished ones are skipped. One replayed without the agent counts too. |
+| `--yes` | — | With `--agent`, start without asking. Without it, the import shows how many runs it will start and asks first, and stops when it cannot ask (no terminal). |
 
 A `.yaml` or `.yml` file given on the command line is one flow to convert, and so is each such file directly in a given directory. `config.yaml` is not read, so its `flows` patterns and tag filters do not narrow the import. A subflow kept beside the flows is converted as a flow of its own unless you name the flows to import. `runFlow` subflows are inlined into the flow that runs them. Every YAML file there is read as a Maestro flow, so name the directory that holds the flows rather than the repository root.
 
@@ -423,8 +427,9 @@ With `--overwrite`, a flow that now has a gap (a command that could not be conve
 | Exit code | Meaning |
 |-----------|---------|
 | `0` | Every flow converted |
-| `1` | At least one flow has a gap. Its report and the output say which commands. |
-| `2` | Usage error, a missing input, an output that already exists without `--overwrite`, a flow or report the import did not write, two outputs on one path, an output on a source file, or a write that failed. A failed write leaves the files written before it. |
+| `1` | At least one flow has a gap. Its report and the output say which commands. With `--agent`: at least one flow or test file is not finished (a replay failed, an AI agent run timed out, a flow was not kept, or `--limit` left it out), or you answered no when asked to start. |
+| `2` | Usage error, a missing input, an output that already exists without `--overwrite`, a flow or report the import did not write, two outputs on one path, an output on a source file, or a write that failed. A failed write leaves the files written before it. With `--agent`, also no `--yes` when there is no terminal to ask in, and an AI agent command that fails to start. |
+| `130` | An `--agent` run was interrupted (Ctrl-C, SIGTERM, or the terminal closed). |
 
 ## `tapflow token set`
 

@@ -1,0 +1,8 @@
+# Has to fail with exit code 1: the flow taps one control and claims another was used. A pass here is a false pass.
+name: Untouched button
+steps:
+  - launchApp
+  - tapOn: "Gestures"
+  - tapOn: { id: gesture.hold }
+  - assertVisible: { label: "tapped:gesture.hold.short", exact: true }
+  - assertVisible: { label: "tapped:form.submit", exact: true, timeout: 3 }

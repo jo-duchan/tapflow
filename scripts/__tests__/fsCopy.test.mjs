@@ -119,6 +119,22 @@ describe('CLI', () => {
     }
   })
 
+  it('runs rm with multiple paths and ignores missing targets', () => {
+    const dir = scratch()
+    try {
+      mkdirSync(join(dir, 'dist'), { recursive: true })
+      mkdirSync(join(dir, '.next', 'cache'), { recursive: true })
+      writeFileSync(join(dir, 'dist', 'index.html'), 'hi')
+      writeFileSync(join(dir, '.next', 'cache', 'stale'), 'old')
+      const result = run(['rm', 'dist', '.next', 'never-existed'], dir)
+      expect(result.status, result.stderr).toBe(0)
+      expect(existsSync(join(dir, 'dist'))).toBe(false)
+      expect(existsSync(join(dir, '.next'))).toBe(false)
+    } finally {
+      rmSync(dir, { recursive: true, force: true })
+    }
+  })
+
   it('exits non-zero on a missing command or a missing source', () => {
     const dir = scratch()
     try {
@@ -152,5 +168,21 @@ describe('package build scripts call the helper, not Unix shell commands', () =>
     for (const [name, build] of [['dashboard', dashboard], ['relay', relay], ['mcp-server', mcp]]) {
       expect(build, `${name} build still contains a Unix-only command: ${build}`).not.toMatch(UNIX)
     }
+  })
+
+  it('dashboard and root clean scripts remove legacy .next via fs-copy.mjs', () => {
+    // Command-position check: `rm` appears as an argument to `fs-copy.mjs`, not as a shell binary.
+    const UNIX_CMD = /(?:^|&&|\|\||;)\s*(?:rm|cp|mkdir|mv|chmod)\s/
+    const dashboardClean = JSON.parse(readFileSync(join(REPO, 'packages', 'dashboard', 'package.json'), 'utf8')).scripts.clean
+    const rootClean = JSON.parse(readFileSync(join(REPO, 'package.json'), 'utf8')).scripts.clean
+
+    expect(dashboardClean).toContain('node ../../scripts/fs-copy.mjs rm')
+    expect(dashboardClean).toMatch(/(?:^|\s)\.next(?:\s|$)/)
+    expect(dashboardClean).toMatch(/(?:^|\s)dist(?:\s|$)/)
+    expect(dashboardClean).not.toMatch(UNIX_CMD)
+
+    expect(rootClean).toContain('pnpm -r --if-present clean')
+    expect(rootClean).toContain('node scripts/fs-copy.mjs rm packages/relay/public')
+    expect(rootClean).not.toMatch(UNIX_CMD)
   })
 })

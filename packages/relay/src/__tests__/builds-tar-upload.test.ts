@@ -1,5 +1,4 @@
 import { describe, it, expect, beforeAll, afterAll, beforeEach, afterEach } from 'vitest'
-import http from 'http'
 import fs from 'fs'
 import os from 'os'
 import path from 'path'
@@ -10,6 +9,7 @@ import { signJwt } from '../middleware/auth'
 import { makeAppTarGz, writeRawTarGz } from './helpers/tarFixture'
 import { assertArchiveTools } from './helpers/archivePrereqs'
 import { makeAppZip } from './helpers/zipFixture'
+import { postMultipart } from './helpers/multipart'
 import { fatMacho, thinMacho, PLATFORM_IOS, PLATFORM_IOSSIMULATOR } from './helpers/machoFixture'
 
 const XML_PLIST = `<?xml version="1.0" encoding="UTF-8"?>
@@ -20,38 +20,10 @@ const XML_PLIST = `<?xml version="1.0" encoding="UTF-8"?>
   <key>CFBundleDisplayName</key><string>EAS App</string>
 </dict></plist>`
 
-function multipartBody(boundary: string, parts: { name: string; filename?: string; contentType?: string; data: Buffer | string }[]): Buffer {
-  const chunks: Buffer[] = []
-  for (const p of parts) {
-    chunks.push(Buffer.from(`--${boundary}\r\n`))
-    let disp = `Content-Disposition: form-data; name="${p.name}"`
-    if (p.filename) disp += `; filename="${p.filename}"`
-    chunks.push(Buffer.from(disp + '\r\n'))
-    if (p.contentType) chunks.push(Buffer.from(`Content-Type: ${p.contentType}\r\n`))
-    chunks.push(Buffer.from('\r\n'))
-    chunks.push(Buffer.isBuffer(p.data) ? p.data : Buffer.from(p.data))
-    chunks.push(Buffer.from('\r\n'))
-  }
-  chunks.push(Buffer.from(`--${boundary}--\r\n`))
-  return Buffer.concat(chunks)
-}
-
 type UploadResult = { status: number; body: { error?: string; bundle_id?: string; version_name?: string; build_number?: string; platform?: string } }
 
 function postTar(port: number, boundary: string, filename: string, data: Buffer, cookie: string): Promise<UploadResult> {
-  const body = multipartBody(boundary, [{ name: 'file', filename, contentType: 'application/gzip', data }])
-  return new Promise((resolve, reject) => {
-    const req = http.request(
-      { hostname: '127.0.0.1', port, path: '/api/v1/builds', method: 'POST', headers: { 'Content-Type': `multipart/form-data; boundary=${boundary}`, 'Content-Length': body.length, Cookie: cookie } },
-      (res) => {
-        const chunks: Buffer[] = []
-        res.on('data', (c: Buffer) => chunks.push(c))
-        res.on('end', () => resolve({ status: res.statusCode!, body: JSON.parse(Buffer.concat(chunks).toString() || '{}') }))
-      },
-    )
-    req.on('error', reject)
-    req.end(body)
-  })
+  return postMultipart(port, '/api/v1/builds', [{ name: 'file', filename, contentType: 'application/gzip', data }], cookie, boundary)
 }
 
 describe('POST /api/v1/builds — .tar.gz (EAS simulator) ingest', () => {
@@ -81,7 +53,7 @@ describe('POST /api/v1/builds — .tar.gz (EAS simulator) ingest', () => {
 
   beforeEach(async () => {
     uploadsDir = fs.mkdtempSync(path.join(os.tmpdir(), 'tapflow-targz-up-'))
-    server = new RelayServer({ port: 0, uploadsDir })
+    server = new RelayServer({ port: 0, listenHost: '127.0.0.1', uploadsDir })
     await server.start()
     port = (server.address() as { port: number }).port
   })
@@ -110,22 +82,10 @@ describe('POST /api/v1/builds — .tar.gz (EAS simulator) ingest', () => {
   // The build's platform decides which of its app's IDs it gets (#1086), so a caller's field does not choose it.
   it('takes the platform from the file, not from a `platform` field', async () => {
     const tarPath = makeAppTarGz(fixtureDir, 'FieldApp', XML_PLIST)
-    const body = multipartBody('T9', [
+    const r: UploadResult = await postMultipart(port, '/api/v1/builds', [
       { name: 'platform', data: 'android' },
       { name: 'file', filename: 'FieldApp.tar.gz', contentType: 'application/gzip', data: fs.readFileSync(tarPath) },
-    ])
-    const r = await new Promise<UploadResult>((resolve, reject) => {
-      const req = http.request(
-        { hostname: '127.0.0.1', port, path: '/api/v1/builds', method: 'POST', headers: { 'Content-Type': 'multipart/form-data; boundary=T9', 'Content-Length': body.length, Cookie: cookie } },
-        (res) => {
-          const chunks: Buffer[] = []
-          res.on('data', (c: Buffer) => chunks.push(c))
-          res.on('end', () => resolve({ status: res.statusCode!, body: JSON.parse(Buffer.concat(chunks).toString() || '{}') }))
-        },
-      )
-      req.on('error', reject)
-      req.end(body)
-    })
+    ], cookie, 'T9')
     expect(r.status).toBe(201)
     expect(r.body.platform).toBe('ios')
   })

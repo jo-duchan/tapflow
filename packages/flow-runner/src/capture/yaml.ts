@@ -1,9 +1,19 @@
 import { Document, isScalar, visit } from 'yaml'
-import { parseFlow, type Flow, type Selector, type Step } from '../schema.js'
+import { parseFlow, type Flow, type InElement, type Selector, type Step } from '../schema.js'
 import { UNSEEN, visible } from '../unseen.js'
+import type { EffectAnchor, StepExpect } from '../effect.js'
+
+/** `at` beside the selector's keys, so the selector is written as a mapping even where it would be a bare string. */
+function insideValue(s: Selector, inside: InElement | undefined): unknown {
+  if (!inside) return selectorValue(s)
+  const at = 'role' in inside ? { role: inside.role } : inside.fraction
+  const sel = selectorValue(s)
+  return typeof sel === 'string' ? { text: sel, at } : { ...(sel as Record<string, unknown>), at }
+}
 
 function selectorValue(s: Selector): unknown {
-  if (s.text !== undefined) return s.text
+  // A wait has nowhere to go on a bare string; `{ text, timeout }` is the same selector with one (an agent's run_flow step).
+  if (s.text !== undefined) return s.timeoutMs !== undefined ? { text: s.text, timeout: s.timeoutMs / 1000 } : s.text
   return {
     ...(s.id !== undefined ? { id: s.id } : {}),
     ...(s.label !== undefined ? { label: s.label } : {}),
@@ -27,7 +37,8 @@ function actionValue(step: Step): unknown {
   switch (step.type) {
     case 'clearState': return step.appId !== undefined ? { clearState: step.appId } : 'clearState'
     case 'launchApp': return step.options ? { launchApp: step.options } : 'launchApp'
-    case 'tapOn': return { tapOn: selectorValue(step.selector) }
+    case 'tapOn': return { tapOn: insideValue(step.selector, step.inElement) }
+    case 'turnOn': case 'turnOff': return { [step.type]: selectorValue(step.selector) }
     case 'tapPoint': return { tapOn: step.at }
     case 'inputText': return { inputText: step.replace ? { text: step.text, replace: true } : step.text }
     case 'inputSecret': return { inputText: step.replace ? { secret: step.name, replace: true } : { secret: step.name } }
@@ -38,12 +49,18 @@ function actionValue(step: Step): unknown {
     case 'openUrl': return { openUrl: step.url }
     case 'assertVisible': return { assertVisible: selectorValue(step.selector) }
     case 'assertNotVisible': return { assertNotVisible: selectorValue(step.selector) }
+    case 'assertField': {
+      const rest = { ...(step.exact === false ? { exact: false } : {}), ...(step.id !== undefined ? { id: step.id } : {}), ...(step.timeoutMs !== undefined ? { timeout: step.timeoutMs / 1000 } : {}) }
+      return { assertField: Object.keys(rest).length > 0 ? { value: step.value, ...rest } : step.value }
+    }
     case 'pressButton': return { pressButton: step.name }
-    case 'longPressOn': return { longPressOn: { on: selectorValue(step.selector), durationMs: step.durationMs } }
+    case 'longPressOn': return { longPressOn: { on: selectorValue(step.selector), ...(step.inElement ? { at: 'role' in step.inElement ? { role: step.inElement.role } : step.inElement.fraction } : {}), durationMs: step.durationMs } }
     case 'longPressPoint': return { longPressOn: { on: step.at, durationMs: step.durationMs } }
     case 'pinch': return { pinch: { on: Array.isArray(step.on) ? step.on : selectorValue(step.on), scale: step.scale, durationMs: step.durationMs } }
     case 'setOrientation': return { setOrientation: step.orientation }
     case 'setPosture': return { setPosture: step.posture }
+    // The return type is `unknown`, so a step left out here would be written as nothing without a word.
+    default: throw new Error(`no YAML for step ${JSON.stringify(step satisfies never)}`)
   }
 }
 
@@ -88,9 +105,31 @@ export function flowToYaml(flow: Omit<Flow, 'file'>, opts: { comment?: string } 
     ...(flow.viewport ? { viewport: flow.viewport } : {}),
     steps: flow.steps.map(stepValue),
   })
+  // A comment above the file says where it came from (MCP Flow Capture's provenance, L6a); the read-back ignores it.
+  if (opts.comment) doc.commentBefore = opts.comment.split('\n').map((l) => ` ${l}`).join('\n')
+  const text = render(doc, JSON.stringify(flow))
+  const back = parseFlow(text, 'captured.yaml')
+  if (canonical(back.steps) !== canonical(flow.steps) || canonical(back.viewport) !== canonical(flow.viewport)
+    || (flow.name !== undefined && back.name !== flow.name) || canonical(back.tags ?? []) !== canonical(flow.tags ?? [])) {
+    throw new Error('the captured flow does not read back as the same steps — this is a bug in Flow Capture')
+  }
+  return text
+}
+
+/**
+ * Anchors, one side of an `expect` or a whole one, as the lines Flow Capture writes them in a flow (#1148): what Run
+ * detail tells a person to find and remove. Block style and the same escaping as `flowToYaml`, so the lines are the
+ * ones in the file rather than an equivalent a person must match by eye.
+ */
+export function anchorsToYaml(value: EffectAnchor[] | StepExpect | { expect: StepExpect }): string {
+  return render(new Document(value), JSON.stringify(value)).trimEnd()
+}
+
+/** `doc` laid out with every string no one can see written escaped. `values` is the content's text, to pick a
+ *  placeholder found nowhere in it. */
+function render(doc: Document, values: string): string {
   // Stands in for an escaped string while the library lays the file out: letters only, so it is written as it is, and
   // found in no string of the flow, so only it is replaced.
-  const values = JSON.stringify(flow)
   let stem = 'tapflowEscaped'
   while (values.includes(stem)) stem += 'X'
   const placeholder = (i: number): string => `${stem}${i}x`
@@ -107,14 +146,7 @@ export function flowToYaml(flow: Omit<Flow, 'file'>, opts: { comment?: string } 
       node.value = placeholder(escaped.length - 1)
     },
   })
-  // A comment above the file says where it came from (MCP Flow Capture's provenance, L6a); the read-back ignores it.
-  if (opts.comment) doc.commentBefore = opts.comment.split('\n').map((l) => ` ${l}`).join('\n')
   let text = doc.toString({ lineWidth: 0 })
   escaped.forEach((q, i) => { text = text.replace(placeholder(i), () => q) })
-  const back = parseFlow(text, 'captured.yaml')
-  if (canonical(back.steps) !== canonical(flow.steps) || canonical(back.viewport) !== canonical(flow.viewport)
-    || (flow.name !== undefined && back.name !== flow.name) || canonical(back.tags ?? []) !== canonical(flow.tags ?? [])) {
-    throw new Error('the captured flow does not read back as the same steps — this is a bug in Flow Capture')
-  }
   return text
 }
