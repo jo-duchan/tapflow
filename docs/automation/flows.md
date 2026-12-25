@@ -46,7 +46,7 @@ These steps cover most scenarios.
 | `clearState` | keyword or `clearState: <bundleId>` | Resets the app data. The keyword form uses the top-level `appId`. |
 | `launchApp` | keyword or `launchApp: { arguments, env }` | Launches the build under test and waits for its screen to settle: the role, label and id of every UI tree element unchanged for a second, so a splash screen is not taken for the first screen. A screen with no UI tree elements, such as a game, moves on after that second too. A screen whose labels keep changing moves on 3 seconds after it was first read, and one that cannot be read at all after the default per-selector wait. The wait never fails the step. A splash that stays unchanged for longer than a second can still be taken for the first screen. To pass launch arguments, see [Launch arguments](#launch-arguments). |
 | `tapOn` | selector or `[x, y]` | Taps the matched element where the device says a touch reaches it ([Where a touch lands](#where-a-touch-lands)), or a point. See [Tapping a point](#tapping-a-point). To tap a spot inside the element, such as the switch at the end of a row, add `at` ([Tapping inside an element](#tapping-inside-an-element)). With an `expect` beside it, checks that the screen changes as it says after the tap ([Expected effects](#expected-effects)). |
-| `turnOn` / `turnOff` | selector | Leaves a switch or checkbox on, or off. Presses it only when it is not in that state yet, and fails if it does not change. See [Switches and checkboxes](#switches-and-checkboxes). |
+| `turnOn` / `turnOff` | selector | Leaves a switch or checkbox on, or off. Presses it only when it is not in that state yet, and fails if it does not change. Takes an `expect`, as `tapOn` does. See [Switches and checkboxes](#switches-and-checkboxes). |
 | `inputText` | string, `{ text, replace: true }` or `{ secret: NAME }` | Types text into the focused input field. With `replace: true` the text replaces what the field holds instead of being added to it; on Android that needs Android 13 or later, and an older device fails the step. On iOS the text is put into a native text field from inside the app, and the app's own input rules apply as they do to a paste: text a field refuses, such as more characters than it takes, fails the step with nothing typed. Other fields, such as one in a web view, are typed by pasting. A field in an app tapflow did not start, such as one opened from the home screen, may be typed by pasting too. To avoid that, start the flow with `clearState` before `launchApp`, since `launchApp` alone does not restart an app that is already running ([Resetting state](#resetting-state)). If a field refuses the paste, text of digits only is typed one key at a time, and any other text, or a step with `replace: true`, fails. For a value that must not be written in the flow file, such as a password, see [Secrets](#secrets). |
 | `pressKey` | key name or `{ code, modifiers }` | Presses a keyboard key (`Enter`, `Backspace`, `Escape`, …). For a key combination, list the keys to hold from `shift`, `ctrl`, `alt` and `meta`, as in `{ code: ArrowLeft, modifiers: [shift] }`. On Android, holding keys together needs Android 13 or later; so does `CapsLock`, which switches the keyboard's language. On an older device copy, paste and cut (`ctrl` or `meta` with C, V or X) still work, and `shift` on a key it does not change, such as `Space` or `Enter`, is left out; any other combination fails as the device's limit, not the app's. |
 | `imeAction` | keyword | Presses the focused field's own action, the key at the corner of the on-screen keyboard: Done, Next, Search or Go. Use it rather than `pressKey: Enter` when the app acts on that key, since an Android app that checks which action it received ignores Enter. Android 11 or later. |
@@ -177,7 +177,14 @@ A `tapOn` flips a switch whatever state it is in, so a flow written to turn it o
 - When a name matches both a switch and the text beside it, the switch is used. On Android, often only the text has the name. In a row that a tap anywhere on turns on or off, such as those in the Settings app, the switch is found by the row's title, so `turnOn: "Bold text"` works there, as long as the screen reports the row's title. Where the text only sits beside a switch that takes its own tap, several switches share a row, or the same text is also elsewhere on the screen, the step fails without pressing. Select the switch by its `id`, or by `role` and `index`.
 - An element that does not report on or off fails without being pressed. An iOS or Android agent from before this feature does not report off, so with one `turnOff` fails even after it has turned the switch off. Update the agent on the Mac.
 - An older `tapflow` or MCP server refuses a flow with these steps. Update the `tapflow` your CI uses as well.
-- `turnOn` and `turnOff` do not take `expect`. To check what else the switch changed, add an `assertVisible` after it.
+- To check what else the press changes, such as the settings a switch reveals, put an [`expect`](#expected-effects) beside the step. It waits for the run's default selector wait, or for the selector's `timeout` when that is longer.
+- When the switch is already in that state, nothing is pressed, so `expect` is not checked. The step's name then ends with `expect not checked`, after `already on` or `already off`. For something that must be on the screen either way, add an `assertVisible` after the step.
+
+```yaml
+- turnOn: { id: "wifi" }
+  expect:
+    appear: [{ text: "Available networks" }]
+```
 
 ### Checking a switch {#checking-a-switch}
 
@@ -194,7 +201,7 @@ To check a switch or checkbox without pressing it, add `checked` to `assertVisib
 - `assertNotVisible` does not take `checked`. To check that a switch is off, use `assertVisible` with `checked: false`.
 - An older `tapflow` or MCP server refuses a flow that uses `checked` here. An iOS or Android agent from before `turnOn` was added does not report off, so with one `checked: false` always fails. Update the agent on the Mac.
 
-The `checked` in an [`expect`](#expected-effects) checks the state a tap left, as part of that tap's step.
+The `checked` in an [`expect`](#expected-effects) checks the state a touch left, as part of that touch's step.
 
 ### Tapping a point {#tapping-a-point}
 
@@ -237,7 +244,7 @@ A touch on an element also waits until 0.6 seconds after the screen last changed
 
 ### Expected effects {#expected-effects}
 
-A tap that landed elsewhere, or one a hidden overlay took, was sent but changed nothing. With `expect` beside `tapOn` or `longPressOn`, the run checks that the screen changes as it says after the touch.
+A tap that landed elsewhere, or one a hidden overlay took, was sent but changed nothing. With `expect` beside `tapOn`, `turnOn`, `turnOff` or `longPressOn`, the run checks that the screen changes as it says after the touch.
 
 ```yaml
 - tapOn: "Save"
@@ -251,7 +258,7 @@ A tap that landed elsewhere, or one a hidden overlay took, was sent but changed 
     appear: [{ id: "wifi", checked: true }]
 ```
 
-- Every element under `appear` must be shown, and none under `gone` may remain. The screen is read again for the run's default selector wait (`--timeout`, 10 seconds by default), then the step fails as a product failure, naming what was missing. If no read of the screen succeeds in that time, the step fails as an environment failure instead. A run's page lists everything that was missing, with the lines to remove when an element changes by itself, or to change when only its number does ([A run's page](/automation/runs#run-detail)).
+- Every element under `appear` must be shown, and none under `gone` may remain. The screen is read again for the run's default selector wait (`--timeout`, 10 seconds by default; for `turnOn` and `turnOff`, the selector's `timeout` when that is longer), then the step fails as a product failure, naming what was missing. If no read of the screen succeeds in that time, the step fails as an environment failure instead. A run's page lists everything that was missing, with the lines to remove when an element changes by itself, or to change when only its number does ([A run's page](/automation/runs#run-detail)).
 - A screen that already looked that way before the touch fails the step, because nothing shows the touch did anything. That keeps data left by an earlier run from passing it.
 - An element is named by `id` or `text`, narrowed by `role`, `checked` (a switch or checkbox that is on) and `selected`. `text` must equal the label exactly.
 - With `ignoreNumbers: true`, an element under `appear` that has a `text` matches that text with any numbers in place of its own. The touch must then show one such text, as it reads, on more elements than the screen before it did: `Cart 4` becoming `Cart 5` passes, and `Cart 4` left as it was fails. Use it for a number that differs from run to run, such as a count kept on a server. An element without an `id` can also be met by another text of the same shape changing by itself in that time, such as a carousel's `Step 2 of 5`. When the screen before a touch on a point could not be read, the step fails as an environment failure.

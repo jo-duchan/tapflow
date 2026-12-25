@@ -431,7 +431,7 @@ describe('expect', () => {
     expect(Object.keys(schema.definitions.expect.properties).sort()).toEqual(['appear', 'gone'])
     const step = schema.definitions.step.oneOf.find((s: { properties?: Record<string, unknown> }) => s.properties?.tapOn)
     expect(step.properties.expect).toEqual({ $ref: '#/definitions/expect' })
-    expect(step.then.anyOf).toEqual([{ required: ['tapOn'] }, { required: ['longPressOn'] }])
+    expect(step.then.anyOf).toEqual(['tapOn', 'turnOn', 'turnOff', 'longPressOn'].map((k) => ({ required: [k] })))
   })
 
   it('leaves a step with two actions refused as before', () => {

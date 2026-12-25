@@ -35,6 +35,7 @@ const MUST_FAIL = {
   'must-fail/missing-element.yaml': 'no element matched id="form.does-not-exist"',
   'must-fail/untouched-button.yaml': 'no element matched label="tapped:form.submit"',
   'must-fail/wrong-switch-state.yaml': 'id="form.notify" is on, and did not turn off',
+  'must-fail/wrong-switch-effect.yaml': 'the touch was sent, but "tapped:form.submit" did not appear',
 }
 const SKIP = { 'posture.yaml': 'needs a foldable' }
 if (opts.platform === 'android') PASS.push('android-back.yaml')

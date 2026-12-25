@@ -248,7 +248,7 @@ export interface FlowResult {
 
 /** Steps that only read the device: not an action a touch after them waits out (`Pace.acted`). */
 const CHECK_STEPS: ReadonlySet<Step['type']> = new Set(['assertVisible', 'assertNotVisible', 'assertField'])
-/** Steps that call `Pace.acted` themselves: they read the screen again after their touch, or make none. */
+/** Steps that call `Pace.acted` and judge their `expect` themselves: they read the screen again after their touch, or make none. */
 const SELF_PACED: ReadonlySet<Step['type']> = new Set(['turnOn', 'turnOff'])
 
 const DEFAULT_TIMEOUT_MS = 10_000
@@ -927,9 +927,10 @@ class SettledState {
  * once and read until it is. Never twice: an app slow to answer would have the second press undo the first.
  *
  * Finding it, waiting for a state, for it to be enabled and for a touch to reach it share the selector's one wait; the
- * read after the press has its own, as an `expect` does.
+ * read after the press has its own, as an `expect` does. An `expect` is judged there too, and only when it was pressed:
+ * it says what a touch brings, and one found so already was not touched.
  */
-async function turn(driver: FlowDriver, written: Selector, want: boolean, timeoutMs: number, pace: Pace, report: StepReport): Promise<void> {
+async function turn(driver: FlowDriver, written: Selector, want: boolean, timeoutMs: number, pace: Pace, report: StepReport, expect?: StepExpect): Promise<void> {
   const clock = pace.clock
   const sel: Selector = { ...written, controlsOnly: true }
   const waitMs = normalizeTimeoutMs(sel.timeoutMs ?? timeoutMs, 'selector timeout')
@@ -951,6 +952,9 @@ async function turn(driver: FlowDriver, written: Selector, want: boolean, timeou
         if (early <= 0) {
           delete report.reach
           delete report.reachNote
+          // Read for a press an earlier round was about to make: with none made, nothing on it is this step's doing.
+          delete report.screen
+          delete report.touched
           report.already = true
           return
         }
@@ -976,7 +980,8 @@ async function turn(driver: FlowDriver, written: Selector, want: boolean, timeou
         if (at && now && typeof now !== 'string' && now.checked !== want && now.enabled && (now === at) === (control === el)) {
           await driver.tap(x, y)
           pace.acted()
-          return await confirmTurned(driver, sel, { el: at, control: now, screen: report.screen! }, want, waitMs, pace)
+          return await confirmTurned(driver, sel, { el: at, control: now, screen: report.screen! }, want, waitMs, pace,
+            expect && { expect, effectMs: Math.max(waitMs, timeoutMs), report })
         }
         blocked = typeof now === 'string' ? now : `${name} kept changing, so it was not pressed`
       }
@@ -1058,23 +1063,48 @@ async function waitChecked(driver: FlowDriver, written: Selector, want: boolean,
   }
 }
 
-async function confirmTurned(driver: FlowDriver, sel: Selector, was: Pressed, want: boolean, waitMs: number, pace: Pace): Promise<void> {
+/**
+ * After the press: read until the control is as asked, and until the screen shows what the step's `expect` says. Both are
+ * judged on every read, each once: a toast can be gone before a slow switch turns. The state is said first, since
+ * without it the rest is not this step's doing. `effectMs` is the longer of the run's wait and the selector's: a switch
+ * given 30 s to turn is given as long for what comes with it.
+ */
+async function confirmTurned(
+  driver: FlowDriver, sel: Selector, was: Pressed, want: boolean, waitMs: number, pace: Pace,
+  effect?: { expect: StepExpect; effectMs: number; report: StepReport },
+): Promise<void> {
   const clock = pace.clock
-  const deadline = clock.now() + waitMs
+  const pressed = clock.now()
   const name = describeSelector(sel)
+  let turned = false
   let last: { found: UIElement | undefined } | undefined
   let lastError: TransientQueryError | undefined
+  const pending = effect !== undefined && effectPending(effect.expect, was.screen)
+  let shown = effect === undefined
+  let unmet: UnmetEffect | undefined
+  const until = () => pressed + (turned && effect ? effect.effectMs : waitMs)
   for (;;) {
-    const q = await queryOrRetry(driver, deadline, clock)
+    const q = await queryOrRetry(driver, until(), clock)
     if ('tree' in q) {
-      last = { found: pressedAgain(q.tree, was) }
-      if (last.found?.checked === want) return
+      if (!turned) {
+        last = { found: pressedAgain(q.tree, was) }
+        turned = last.found?.checked === want
+      }
+      if (effect && pending && !shown) {
+        const verdict = judgeEffect(effect.expect, q.tree, was.screen)
+        if (verdict.met) shown = true
+        else unmet = { tree: q.tree, verdict }
+      }
+      if (turned && effect) effect.report.effect = shown ? 'confirmed' : 'failed'
+      if (turned && shown) return
+      if (turned && effect && !pending) throw effectAlready(effect.expect)
     } else {
       lastError = latestError(lastError, q.transient)
     }
-    if (clock.now() >= deadline) break
-    await clock.sleep(Math.min(pace.gap, Math.max(0, deadline - clock.now())))
+    if (clock.now() >= until()) break
+    await clock.sleep(Math.min(pace.gap, Math.max(0, until() - clock.now())))
   }
+  if (turned && effect && unmet) throw effectNotShown(effect.expect, unmet, was.screen, effect.effectMs)
   const within = `within ${waitMs / 1000}s`
   if (!last) throw new EnvironmentStepError(withLastError(`${name} was pressed, but the screen could not be read ${within} to see whether it turned ${onOff(want)}`, lastError), { cause: lastError })
   if (!last.found) throw new StepFailure(`${name} was pressed, but could not be found again on the screen after it, so whether it turned ${onOff(want)} is not known: if it has an id no other element has, select it by that`)
@@ -1155,15 +1185,7 @@ async function readScreen(driver: FlowDriver, timeoutMs: number): Promise<UIElem
 async function confirmEffect(driver: FlowDriver, expect: StepExpect, report: StepReport, timeoutMs: number, pace: Pace): Promise<void> {
   const clock = pace.clock
   report.effect = 'failed'
-  if (report.screen && !effectPending(expect, report.screen)) {
-    const already = [
-      ...(expect.appear ?? []).map((a) => `${describeAnchor(a)} was showing`),
-      ...(expect.gone ?? []).map((a) => `${describeAnchor(a)} was gone`),
-    ]
-    const failure = new StepFailure(`the screen already looked as this touch leaves it (${already.join(', ')}), so nothing shows the touch did anything — the screen before it is not the one the flow was made on`)
-    failure.anchorFailure = { reason: 'already', expect }
-    throw failure
-  }
+  if (report.screen && !effectPending(expect, report.screen)) throw effectAlready(expect)
   // Without the screen before, a check the screen already met passes for the touch's doing: "Saved" still showing from the
   // step before, or "Cart 4" left as it was for the "Cart 5" a check that ignores numbers looks for (review of #1148 B1,
   // #1500). Only a touch by selector gets here without one, when the read again before a check that ignores numbers
@@ -1174,7 +1196,7 @@ async function confirmEffect(driver: FlowDriver, expect: StepExpect, report: Ste
   }
   const baseline = report.screen
   const deadline = clock.now() + timeoutMs
-  let last: { tree: UIElement[]; verdict: Exclude<EffectVerdict, { met: true }> } | undefined
+  let last: UnmetEffect | undefined
   let lastError: TransientQueryError | undefined
   for (;;) {
     const q = await queryOrRetry(driver, deadline, clock)
@@ -1197,10 +1219,26 @@ async function confirmEffect(driver: FlowDriver, expect: StepExpect, report: Ste
     delete report.effect
     throw new EnvironmentStepError(withLastError(`the touch was sent, but the screen could not be read within ${timeoutMs / 1000}s to check what it did`, lastError), { cause: lastError })
   }
-  const { verdict } = last
-  const failure = new StepFailure(`the touch was sent, but ${describeAnchor(verdict.missing)} ${verdict.kind === 'appear' ? 'did not appear' : 'did not go away'} within ${timeoutMs / 1000}s, as it did when the flow was made`)
-  failure.anchorFailure = { reason: 'not-shown', missing: unmetAnchors(expect, last.tree, baseline), expect }
-  throw failure
+  throw effectNotShown(expect, last, baseline, timeoutMs)
+}
+
+/** The last screen read after a touch, and what it still lacked. */
+interface UnmetEffect { tree: UIElement[]; verdict: Exclude<EffectVerdict, { met: true }> }
+
+function effectAlready(expect: StepExpect): StepFailure {
+  const already = [
+    ...(expect.appear ?? []).map((a) => `${describeAnchor(a)} was showing`),
+    ...(expect.gone ?? []).map((a) => `${describeAnchor(a)} was gone`),
+  ]
+  const failure = new StepFailure(`the screen already looked as this touch leaves it (${already.join(', ')}), so nothing shows the touch did anything — the screen before it is not the one the flow was made on`)
+  failure.anchorFailure = { reason: 'already', expect }
+  return failure
+}
+
+function effectNotShown(expect: StepExpect, { tree, verdict }: UnmetEffect, baseline: readonly UIElement[], waitMs: number): StepFailure {
+  const failure = new StepFailure(`the touch was sent, but ${describeAnchor(verdict.missing)} ${verdict.kind === 'appear' ? 'did not appear' : 'did not go away'} within ${waitMs / 1000}s, as it did when the flow was made`)
+  failure.anchorFailure = { reason: 'not-shown', missing: unmetAnchors(expect, tree, baseline), expect }
+  return failure
 }
 
 /** How long after the screen settles a touch's effect is read again: what is gone by then was not its effect. */
@@ -1697,8 +1735,8 @@ async function executeStep(
         : await touchPoint(driver, step.selector, timeoutMs, pace, report, ignoresNumbers(step.expect))
       return driver.tap(x, y)
     }
-    case 'turnOn': return turn(driver, step.selector, true, timeoutMs, pace, report)
-    case 'turnOff': return turn(driver, step.selector, false, timeoutMs, pace, report)
+    case 'turnOn': return turn(driver, step.selector, true, timeoutMs, pace, report, step.expect)
+    case 'turnOff': return turn(driver, step.selector, false, timeoutMs, pace, report, step.expect)
     case 'tapPoint': report.reach = 'delivered'; return driver.tap(step.at[0], step.at[1])
     case 'inputText':
       // Selected first, so the text takes the field's place: pasting over a selection replaces it, and a Backspace is
@@ -2062,7 +2100,8 @@ export async function runFlow(flow: Flow, driver: FlowDriver, options: EngineOpt
       }
       const applied = await executeStep(step, flow, paced, timeoutMs, pace, options.secrets, report)
       if (!CHECK_STEPS.has(step.type) && !SELF_PACED.has(step.type)) pace.acted()
-      if (expect) await confirmEffect(paced, expect, report, timeoutMs, pace)
+      if (expect && !SELF_PACED.has(step.type)) await confirmEffect(paced, expect, report, timeoutMs, pace)
+      // A turn too, though capture writes none yet: what it brought must not be taken for a later touch's.
       if (watch && options.observeEffects) {
         report.observed = await observeTouch(paced, report.screen, timeoutMs, pollIntervalMs, effects, {
           hidden: Object.values(options.secrets ?? {}),
@@ -2071,7 +2110,7 @@ export async function runFlow(flow: Flow, driver: FlowDriver, options: EngineOpt
       }
       // Known only once the launch answers, so the start mark carries the name without the relay's defaults.
       const name = step.type === 'launchApp' && applied ? describeLaunch(step.options, applied)
-        : report.already ? `${started}: already ${onOff(step.type === 'turnOn')}` : started
+        : report.already ? `${started}: already ${onOff(step.type === 'turnOn')}${expect ? ', expect not checked' : ''}` : started
       const named = options.nameTouches && (step.type === 'tapOn' || step.type === 'longPressOn') && report.screen && report.touched
         ? selectorFor(report.screen, report.touched) : null
       const namedUntil = named && report.screen ? exactUntil(named, report.screen) : undefined

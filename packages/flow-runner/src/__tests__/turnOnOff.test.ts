@@ -82,14 +82,21 @@ describe('turnOn / turnOff — the flow file', () => {
     expect(() => parseFlow(`steps:\n  - ${step}\n`, 't.yaml')).toThrow(message)
   })
 
-  it('refuses expect beside it: what it brings is the state it checks', () => {
-    expect(() => parseFlow('steps:\n  - turnOn: Wi-Fi\n    expect: { appear: [{ text: On }] }\n', 't.yaml')).toThrow(/"expect" goes only on a touch step/)
+  it('takes expect beside it, and is written back as it was read', () => {
+    const { steps } = parseFlow('steps:\n  - turnOn: Wi-Fi\n    expect: { appear: [{ text: Networks }] }\n  - turnOff: { id: wifi }\n    expect: { gone: [{ text: Networks }] }\n', 't.yaml')
+    expect(steps).toEqual([
+      { type: 'turnOn', selector: { text: 'Wi-Fi' }, expect: { appear: [{ text: 'Networks' }] } },
+      { type: 'turnOff', selector: { id: 'wifi' }, expect: { gone: [{ text: 'Networks' }] } },
+    ])
+    expect(parseFlow(flowToYaml({ name: 'f', steps }), 't.yaml').steps).toEqual(steps)
   })
 
   it('is in the JSON schema', () => {
-    const schema = JSON.parse(readFileSync(join(import.meta.dirname, '..', '..', 'schema', 'tapflow-flow.schema.json'), 'utf8')) as { definitions: { step: { oneOf: Array<{ properties?: Record<string, { $ref?: string }> }> } } }
+    const schema = JSON.parse(readFileSync(join(import.meta.dirname, '..', '..', 'schema', 'tapflow-flow.schema.json'), 'utf8')) as { definitions: { step: { oneOf: Array<{ properties?: Record<string, { $ref?: string }>; then?: { anyOf: Array<{ required: string[] }> } }> } } }
     const props = schema.definitions.step.oneOf.find((s) => s.properties?.tapOn)!.properties!
     expect([props.turnOn?.$ref, props.turnOff?.$ref]).toEqual(['#/definitions/selector', '#/definitions/selector'])
+    const step = schema.definitions.step.oneOf.find((s) => s.properties?.tapOn)!
+    expect(step.then!.anyOf.flatMap((x) => x.required).sort()).toEqual(['longPressOn', 'tapOn', 'turnOff', 'turnOn'])
   })
 })
 
@@ -406,6 +413,103 @@ describe('turnOn / turnOff — a pass that is not one', () => {
     const result = await run(r, 'turnOn: { id: wifi }')
     expect(result.failureKind).toBe('environment')
     expect(result.failureMessage).toContain('was pressed, but the screen could not be read')
+  })
+})
+
+describe('turnOn / turnOff — with expect', () => {
+  const text = (label: string): UIElement => el({ role: 'text', label, frame: { x: 0.05, y: 0.5, width: 0.4, height: 0.03 } })
+  const NETWORKS = 'turnOn: { id: wifi }\n    expect: { appear: [{ text: Networks }] }'
+  const steps = (r: Rig, yaml: string, options: EngineOptions = {}) =>
+    runFlow(parseFlow(`steps:\n  - ${yaml}\n`, 't.yaml'), r.driver, { clock: r.clock, defaultTimeoutMs: 2000, ...options })
+  /** The switch turns `flips` ms after the press, and `also` is on the screen as `when` says, from the press. */
+  const reveals = (flips: number, also: string, when: (since: number) => boolean) =>
+    rig((now, at) => [...wifi(at !== undefined && now - at >= flips), ...(at !== undefined && when(now - at) ? [text(also)] : [])])
+
+  it('passes once the switch turned and the rest came, the later of the two', async () => {
+    for (const [flips, comes] of [[0, 900], [900, 0]] as const) {
+      const r = reveals(flips, 'Networks', (t) => t >= comes)
+      const result = await steps(r, NETWORKS)
+      expect(result.steps[0]).toMatchObject({ status: 'passed', effect: 'confirmed' })
+      expect(r.taps).toHaveLength(1)
+      expect(r.at()).toBeGreaterThanOrEqual(900)
+    }
+  })
+
+  it('counts a toast that came and went before the switch turned', async () => {
+    const r = reveals(1200, 'Networks', (t) => t < 500)
+    expect((await steps(r, NETWORKS)).steps[0]).toMatchObject({ status: 'passed', effect: 'confirmed' })
+  })
+
+  it('fails naming what did not come, when the switch did turn', async () => {
+    const result = await steps(reveals(0, 'Networks', () => false), NETWORKS)
+    expect(result.failureMessage).toMatch(/the touch was sent, but .*Networks.* did not appear within 2s/)
+    expect(result.failureKind).toBe('product')
+    expect(result.steps[0]).toMatchObject({ effect: 'failed', anchorFailure: { reason: 'not-shown', missing: { appear: [{ text: 'Networks' }] } } })
+  })
+
+  it.each([['came', true], ['did not either', false]])('says the switch did not turn first, when the rest %s', async (_, comes) => {
+    const result = await steps(reveals(Infinity, 'Networks', () => comes), NETWORKS)
+    expect(result.failureMessage).toContain('was pressed, but did not turn on within 2s')
+    expect(result.steps[0]!.effect).toBeUndefined()
+    expect(result.steps[0]!.anchorFailure).toBeUndefined()
+  })
+
+  it('judges what goes, and the switch\'s own state', async () => {
+    const r = rig((_, at) => [...wifi(at === undefined), ...(at === undefined ? [text('Networks')] : [])])
+    expect((await steps(r, 'turnOff: { id: wifi }\n    expect: { appear: [{ id: wifi, checked: false }], gone: [{ text: Networks }] }')).steps[0]).toMatchObject({ status: 'passed', effect: 'confirmed' })
+  })
+
+  it('fails when the screen looked so before the press, as a tap does', async () => {
+    const r = rig((_, at) => [...wifi(at !== undefined), text('Networks')])
+    const result = await steps(r, NETWORKS)
+    expect(result.failureMessage).toContain('the screen already looked as this touch leaves it')
+    expect(result.steps[0]!.anchorFailure?.reason).toBe('already')
+  })
+
+  it('says the switch did not turn first, when the screen looked so before the press too', async () => {
+    const result = await steps(rig(() => [...wifi(false), text('Networks')]), NETWORKS)
+    expect(result.failureMessage).toContain('was pressed, but did not turn on within 2s')
+    expect(result.steps[0]!.anchorFailure).toBeUndefined()
+  })
+
+  it('keeps the switch turned once it was, when the rest comes on a page without it', async () => {
+    const r = rig((now, at) => (at === undefined ? wifi(false) : now - at < 500 ? wifi(true) : [text('Networks')]))
+    expect((await steps(r, NETWORKS)).steps[0]).toMatchObject({ status: 'passed', effect: 'confirmed' })
+  })
+
+  it('says off for a turnOff that pressed nothing', async () => {
+    const result = await steps(rig(() => wifi(false)), 'turnOff: { id: wifi }\n    expect: { gone: [{ text: Networks }] }')
+    expect(result.steps[0]!.name).toBe('turnOff(id="wifi"): already off, expect not checked')
+  })
+
+  it('waits for the rest as long as the selector was given, when that is longer than the run\'s wait', async () => {
+    const yaml = (timeout: string) => `turnOn: { id: wifi${timeout} }\n    expect: { appear: [{ text: Networks }] }`
+    expect((await steps(reveals(0, 'Networks', (t) => t >= 3000), yaml(', timeout: 4'))).status).toBe('passed')
+    expect((await steps(reveals(0, 'Networks', (t) => t >= 1500), yaml(', timeout: 1'))).status).toBe('passed')
+    expect((await steps(reveals(0, 'Networks', (t) => t >= 3000), yaml(''))).status).toBe('failed')
+  })
+
+  it.each([['not on the screen', []], ['on it already', [text('Networks')]]])('does not judge the rest when it pressed nothing, and says so: %s', async (_, also) => {
+    const r = rig(() => [...wifi(true), ...also])
+    const result = await steps(r, NETWORKS, { observeEffects: true })
+    expect(result.steps[0]).toMatchObject({ status: 'passed', name: 'turnOn(id="wifi"): already on, expect not checked' })
+    expect(result.steps[0]).not.toHaveProperty('effect')
+    expect(result.steps[0]).not.toHaveProperty('observed')
+    expect(r.taps).toEqual([])
+  })
+
+  it('nor when it came to be so while the touch waited, though the screen before a press had been read', async () => {
+    const r = rig((now) => wifi(now > 300))
+    const result = await steps(r, NETWORKS, { lastAction: { at: 0, screen: [] }, observeEffects: true })
+    expect(result.steps[0]!.name).toMatch(/already on, expect not checked$/)
+    expect(result.steps[0]).not.toHaveProperty('observed')
+    expect(r.taps).toEqual([])
+  })
+
+  it('is watched as a tap is, so what it brought is not taken for a later touch\'s', async () => {
+    const r = reveals(0, 'Networks', () => true)
+    const result = await steps(r, 'turnOn: { id: wifi }', { observeEffects: true })
+    expect(result.steps[0]!.observed?.appear).toContainEqual({ text: 'Networks', role: 'text' })
   })
 })
 
