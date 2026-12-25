@@ -236,13 +236,15 @@ export function sdkToolEnvLinux(deps: LinuxSetupDeps, sdk: string, jdk: JdkFound
   return env
 }
 
-/** Shown before any JDK prompt on an arm64 host without an emulator: Google ships no Linux arm64 emulator package. */
+/** Shown before any JDK prompt on an arm64 host without an emulator: Google ships no Linux arm64 emulator package.
+ *  It names only what the docs cover (an x64 host, or an emulator already in the SDK): a physical device over adb
+ *  is not a documented path on Linux. */
 function arm64EmulatorUnavailableResult(): SetupStepResult {
   return {
     label: 'Android SDK',
     ok: false,
     detail:
-      "Google's Android SDK repository does not ship an emulator package for Linux arm64 (only linux_x64, macOS, and Windows), so `tapflow setup android` cannot install the emulator on this architecture. Use an x64 Linux host or connect a physical Android device with `adb`.",
+      "Google's Android SDK repository does not ship an emulator package for Linux arm64 (only linux_x64, macOS, and Windows), so `tapflow setup android` cannot install the emulator on this architecture. Use an x64 Linux host. On arm64, setup continues only when an emulator is already installed in the SDK.",
   }
 }
 
