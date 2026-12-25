@@ -29,7 +29,7 @@ if (!token || !opts.device || !Object.hasOwn(APPS, opts.platform ?? '')) {
   process.exit(2)
 }
 
-const PASS = ['gestures.yaml', 'orientation.yaml', 'form.yaml']
+const PASS = ['gestures.yaml', 'orientation.yaml', 'form.yaml', 'switches.yaml']
 /** Each with the text its log has to hold. */
 const MUST_FAIL = {
   'must-fail/missing-element.yaml': 'no element matched id="form.does-not-exist"',
