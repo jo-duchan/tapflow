@@ -1036,6 +1036,32 @@ describe('loadSnapshot: a tap made again', () => {
     expect(pixelsChanged(a, glyph, [{ x: 0, y: 0.5, width: 1, height: 0.1 }])).toBe(0)
   })
 
+  it('cannot tell two pictures of nothing apart, so says neither changed nor unchanged', async () => {
+    const { picturesDiff } = await import('@/lib/flowCapture/screenCompare')
+    const picture = (drawn: boolean, clock = false) => {
+      const data = new Uint8ClampedArray(160 * 347 * 4).fill(0)
+      const put = (x: number, y: number) => { data[(y * 160 + x) * 4] = 200 }
+      if (drawn) put(80, 200)
+      if (clock) put(20, 5)
+      return { width: 160, height: 347, data, close: () => {} }
+    }
+    const diffOf = async (a: ReturnType<typeof picture>, b: ReturnType<typeof picture>) => {
+      const bitmaps = [a, b]
+      vi.stubGlobal('createImageBitmap', async () => bitmaps.shift())
+      const context = vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockImplementation((() => {
+        let drawn: ReturnType<typeof picture>
+        return { drawImage: (image: ReturnType<typeof picture>) => { drawn = image }, getImageData: () => drawn }
+      }) as never)
+      try { return await picturesDiff(new Blob(), new Blob(), [{ x: 0, y: 0, width: 1, height: 0.06 }]) } finally { context.mockRestore(); vi.unstubAllGlobals() }
+    }
+    expect(await diffOf(picture(true), picture(true))).toBe(0)
+    expect(await diffOf(picture(false), picture(false))).toBeNull()
+    expect(await diffOf(picture(true), picture(false))).toBeNull()
+    expect(await diffOf(picture(false), picture(true))).toBeNull()
+    // The clock alone is no screen.
+    expect(await diffOf(picture(false, true), picture(false, true))).toBeNull()
+  })
+
   // Review of P2c: Match's 1% "same screen" read a stepper's digit as alike. Measured on af948002: the pair scores 0.
   it('takes a picture as unchanged only when not a cell differs', async () => {
     const { unchanged } = await import('@/lib/flowCapture/screenCompare')

@@ -79,8 +79,17 @@ export function pixelsChanged(a: Pixels, b: Pixels, masks: readonly ScreenRect[]
 /** More than JPEG noise between two pictures of one screen (44 measured), less than any drawn change. */
 export const PIXEL_TOLERANCE = 64
 
+/** One colour all over, outside `masks`: a viewer with no video frame yet records its empty canvas, and two of those are
+ *  the same picture whatever the screens were (iOS 26.4: two switch taps left out as retried). */
+export function showsNothing(p: Pixels, masks: readonly ScreenRect[]): boolean {
+  const flat = new Uint8ClampedArray(p.data.length)
+  const middle = (Math.floor(p.height / 2) * p.width + Math.floor(p.width / 2)) * 4
+  for (let i = 0; i < flat.length; i++) flat[i] = p.data[middle + (i % 4)]!
+  return pixelsChanged({ ...p, data: flat }, p, masks) === 0
+}
+
 /** Pixels changed between two pictures outside `masks` (`pixelsChanged`), or `null` when either cannot be read or laid
- *  on the other. */
+ *  on the other, or shows nothing. */
 export async function picturesDiff(a: Blob, b: Blob, masks: ScreenRect[]): Promise<number | null> {
   if (typeof createImageBitmap !== 'function') return null
   const [first, second] = await Promise.all([createImageBitmap(a).catch(() => null), createImageBitmap(b).catch(() => null)])
@@ -88,7 +97,7 @@ export async function picturesDiff(a: Blob, b: Blob, masks: ScreenRect[]): Promi
     if (!first || !second || !sameShape(first, second)) return null
     const pa = pixelsOf(first, first.width, first.height)
     const pb = pixelsOf(second, first.width, first.height)
-    if (!pa || !pb) return null
+    if (!pa || !pb || showsNothing(pa, masks) || showsNothing(pb, masks)) return null
     return pixelsChanged(pa, pb, masks)
   } finally {
     first?.close()

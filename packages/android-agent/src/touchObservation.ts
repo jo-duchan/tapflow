@@ -1,5 +1,5 @@
 import type { ObservedElement, TouchLanding, TouchObservation } from '@tapflowio/protocol'
-import { DECOR_IDS, toRole } from './uiTree.js'
+import { DECOR_IDS, rowTitle, toRole, type RawNode } from './uiTree.js'
 
 /**
  * Record-time observation on Android (Flow Capture P4): the facts iOS's app observer reports from inside the app,
@@ -46,6 +46,9 @@ export interface HitAnswer {
   /** The package of the topmost application window anywhere: the app a soft keyboard is typing into. */
   under?: string
   branch?: HitNode[]
+  /** Under an unnamed switch or checkbox: its row's nodes in document order, each with its parent's index (-1 for the
+   *  row), and which of them is the control. */
+  row?: { at: number; n: Array<HitNode & { p: number }> }
 }
 
 const K_CLICKABLE = 1, K_LONG_CLICKABLE = 2, K_EDITABLE = 4, K_PASSWORD = 8, K_SCROLLABLE = 16, K_CHECKABLE = 32, K_CHECKED = 64, K_DISABLED = 128
@@ -63,17 +66,25 @@ export function parseHit(out: string | null | undefined): HitAnswer | null {
   if (num(o['type'])) hit.type = o['type']
   if (typeof o['pkg'] === 'string') hit.pkg = o['pkg']
   if (typeof o['under'] === 'string') hit.under = o['under']
-  if (Array.isArray(o['branch'])) {
-    hit.branch = o['branch'].flatMap((n: unknown): HitNode[] => {
-      if (!n || typeof n !== 'object') return []
-      const r = n as Record<string, unknown>
-      const b = r['b']
-      if (!Array.isArray(b) || b.length !== 4 || !b.every(num)) return []
-      const node: HitNode = { b: b as HitNode['b'] }
-      for (const key of ['c', 'id', 't', 'd'] as const) if (typeof r[key] === 'string') node[key] = r[key] as string
-      if (num(r['k'])) node.k = r['k']
-      return [node]
+  const nodeOf = (n: unknown): HitNode | null => {
+    if (!n || typeof n !== 'object') return null
+    const r = n as Record<string, unknown>
+    const b = r['b']
+    if (!Array.isArray(b) || b.length !== 4 || !b.every(num)) return null
+    const node: HitNode = { b: b as HitNode['b'] }
+    for (const key of ['c', 'id', 't', 'd'] as const) if (typeof r[key] === 'string') node[key] = r[key] as string
+    if (num(r['k'])) node.k = r['k']
+    return node
+  }
+  if (Array.isArray(o['branch'])) hit.branch = o['branch'].flatMap((n: unknown): HitNode[] => { const node = nodeOf(n); return node ? [node] : [] })
+  const row = o['row'] as { at?: unknown; n?: unknown } | null | undefined
+  if (row && typeof row === 'object' && Array.isArray(row.n)) {
+    // Whole or not at all: with a node missing, the indexes would point at others.
+    const n = row.n.flatMap((v: unknown, i): Array<HitNode & { p: number }> => {
+      const node = nodeOf(v), p = (v as { p?: unknown } | null)?.p
+      return node && num(p) && Number.isInteger(p) && (i === 0 ? p === -1 : p >= 0 && p < i) ? [{ ...node, p }] : []
     })
+    if (n.length === row.n.length && num(row.at) && n[row.at]) hit.row = { at: row.at, n }
   }
   return hit
 }
@@ -85,7 +96,7 @@ export type Seen =
   | { kind: 'elsewhere' }
   | {
     kind: 'app'
-    observation: Pick<TouchObservation, 'surface' | 'element' | 'button' | 'checked'>
+    observation: Pick<TouchObservation, 'surface' | 'element' | 'button' | 'checked' | 'rowLabel'>
     /** Some node on the branch takes touches (clickable, long-clickable, editable): a tap there drew nothing and still
      *  may have acted, so it is never `acted: false`. */
     takes: boolean
@@ -144,7 +155,7 @@ export function seenAt(hit: HitAnswer, appPackage: string): Seen | null {
   if (surface) return { kind: 'app', observation: { surface }, takes, scrollable, opaque: true }
   const opaque = classes.some(isOwnSurface)
 
-  const observation: Pick<TouchObservation, 'element' | 'button' | 'checked'> = {}
+  const observation: Pick<TouchObservation, 'element' | 'button' | 'checked' | 'rowLabel'> = {}
   for (const n of branch) {
     const named = observedOf(n, hit)
     if (!named) continue
@@ -153,6 +164,8 @@ export function seenAt(hit: HitAnswer, appPackage: string): Seen | null {
   }
   const checked = checkedAt(branch)
   if (checked !== undefined) observation.checked = checked
+  const title = rowLabelAt(hit)
+  if (title) observation.rowLabel = title
   return { kind: 'app', observation, takes, scrollable, opaque }
 }
 
@@ -170,6 +183,27 @@ function checkedAt(branch: readonly HitNode[]): boolean | undefined {
     if (k & (K_CLICKABLE | K_LONG_CLICKABLE | K_EDITABLE)) return undefined
   }
   return undefined
+}
+
+/** The title the tree would give the unnamed control under the finger (`UIElement.rowLabel`), by the tree's own rule. */
+function rowLabelAt({ row, w, h }: HitAnswer): string | undefined {
+  // What an editable node holds never leaves the device, so its row is judged with a text missing: no title.
+  if (!row || row.n.some((n) => (n.k ?? 0) & K_EDITABLE)) return undefined
+  const nodes: RawNode[] = row.n.map(({ c = '', id = '', t = '', k = 0, p, b: [x1, y1, x2, y2] }, i) => {
+    const flag = (bit: number) => String((k & bit) !== 0)
+    let end = i + 1
+    while (end < row.n.length && row.n[end]!.p >= i) end++
+    return {
+      attrs: {
+        class: c, 'resource-id': id, text: t, clickable: flag(K_CLICKABLE), 'long-clickable': flag(K_LONG_CLICKABLE),
+        checkable: flag(K_CHECKABLE), scrollable: flag(K_SCROLLABLE), password: flag(K_PASSWORD),
+      },
+      bounds: { x1, y1, x2, y2 }, parent: p, end,
+    }
+  })
+  const title = rowTitle(nodes, row.at)
+  // Off the screen, the tree does not have it either.
+  return title !== undefined && frameOf(row.n[title]!.b, w, h) ? row.n[title]!.t!.slice(0, OBSERVED_TEXT_MAX) : undefined
 }
 
 /** A node as an `ObservedElement`, or `null` for one the tree would not let a selector find by name. */
