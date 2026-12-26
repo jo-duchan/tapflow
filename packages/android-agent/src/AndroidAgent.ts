@@ -576,6 +576,8 @@ export class AndroidAgent implements DeviceAgent, NetworkControlCapability {
   private readonly touchWatches = new Map<string, TouchWatch>()
   /** The relay takes `capture:landed` (#1214): said at registration, as `device-updates` is. */
   private relayTakesLandings = false
+  /** The relay takes `capture:missed`, said the same way. */
+  private relayTakesMissed = false
   /** The app under test per device, as last installed or launched here: the only app whose touches are reported. Kept
    *  across sessions, as iOS's `lastBundleIds`: a person may open the app from its icon. */
   private readonly appPackages = new Map<string, string>()
@@ -751,6 +753,7 @@ export class AndroidAgent implements DeviceAgent, NetworkControlCapability {
           if (Array.isArray(msg.features) && msg.features.includes('device-updates')) this.deviceWatcher.start(offered)
           // A relay from before #1214 logs every `capture:landed` as unknown: sent only to one that said it takes them.
           this.relayTakesLandings = Array.isArray(msg.features) && msg.features.includes('touch-landings')
+          this.relayTakesMissed = Array.isArray(msg.features) && msg.features.includes('touch-missed')
           this.lastPingAt = null
           this.lastSocketError = undefined
           ws.on('ping', () => { this.lastPingAt = Date.now() })
@@ -2429,6 +2432,7 @@ export class AndroidAgent implements DeviceAgent, NetworkControlCapability {
       hold: (sr, on) => this.adb.holdConnection(sr, on),
       send: (m) => this.sendMsg(m),
       ...(this.relayTakesLandings ? { landings: { send: (m) => this.sendMsg(m), home: (sr) => this.adb.homePackage(sr) } } : {}),
+      ...(this.relayTakesMissed ? { missed: (m) => this.sendMsg(m) } : {}),
     }, serial, () => this.appPackages.get(avdId)))
   }
 

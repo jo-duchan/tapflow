@@ -48,6 +48,7 @@ interface RecordedTouch {
   at: number
   /** Where it went down, when the agent said (#1214). */
   landed?: TouchLanding
+  missed?: true
 }
 
 /** A key that types a character, as flow-runner's `keyChar` judges one: what continues a typed run. */
@@ -480,6 +481,18 @@ export class CaptureStore {
       if (!capture || !touch || touch.landed || !this.recording(sessionId, holder, capture)) return
       touch.landed = landed
       this.append(capture, { at: this.now(), kind: 'landed', requestId, landed })
+    } catch { /* see recordInput */ }
+  }
+
+  /** What a recorded tap hit could not be read in time (`capture:missed`). Kept only for a gesture this capture
+   *  recorded, and once. */
+  recordMissed(sessionId: string, holder: Holder, requestId: string): void {
+    try {
+      const capture = this.captures.get(sessionId)
+      const touch = capture?.touches.get(requestId)
+      if (!capture || !touch || touch.missed || !this.recording(sessionId, holder, capture)) return
+      touch.missed = true
+      this.append(capture, { at: this.now(), kind: 'missed', requestId })
     } catch { /* see recordInput */ }
   }
 

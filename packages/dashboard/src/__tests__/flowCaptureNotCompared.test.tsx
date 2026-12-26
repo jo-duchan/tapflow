@@ -20,6 +20,9 @@ const captured: CapturedFlow = {
     tap('Menu'),
     tap('Truck', { notCompared: true }),
     tap('Forecast', { fragile: 'not-centre', notCompared: true }),
+    tap('Late', { raw: { ...raw('tap'), missed: true } as RawStep }),
+    tap('Second', { raw: { ...raw('tap'), missed: true } as RawStep, unsureTarget: true }),
+    tap('Unread', { raw: { ...raw('tap'), missed: true } as RawStep, skipped: 'retried' }),
     tap('Hold', { skipped: 'hold-drag', notCompared: true }),
   ],
 }
@@ -61,5 +64,16 @@ describe('Edit, a step whose screen was not compared', () => {
     const text = rowOf('Menu').textContent ?? ''
     expect(text).not.toContain(copy.fragile)
     expect(text).not.toContain(copy.notComparedReason)
+  })
+  it('says on every tap that was not read in time to check it, and marks only the one named weakly', () => {
+    draw()
+    const quiet = rowOf('Late').textContent ?? ''
+    expect(quiet).toContain(copy.missedReason)
+    expect(quiet).not.toContain(copy.fragile)
+    const marked = rowOf('Second').textContent ?? ''
+    expect(marked).toContain(copy.missedReason)
+    expect(marked).toContain(copy.fragile)
+    expect(rowOf('Unread').textContent).not.toContain(copy.missedReason)
+    expect(rowOf('Menu').textContent).not.toContain(copy.missedReason)
   })
 })

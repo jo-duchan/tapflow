@@ -986,7 +986,7 @@ function EditRow({
   // A step left out says only why; any other says each thing to check, its own fragile reason first (#1178).
   const reasons = step.skipped
     ? [copy.skipReasons[step.skipped]]
-    : [step.fragile ? copy.fragileReasons[step.fragile] : null, step.notCompared ? copy.notComparedReason : null, !step.fragile && step.auto ? copy.autoReason : null]
+    : [step.fragile ? copy.fragileReasons[step.fragile] : null, step.notCompared ? copy.notComparedReason : null, 'missed' in step.raw && step.raw.missed ? copy.missedReason : null, !step.fragile && step.auto ? copy.autoReason : null]
         .filter((r): r is string => r !== null)
   return (
     // Figma 394:1041 (List Item): 12 px in on the left, 8 px elsewhere; the head row centred on the 28 px buttons; the
@@ -1006,7 +1006,7 @@ function EditRow({
         </button>
         {!canExpect && expected.filter((sel) => !leftOut(sel)).length > 0 && <Badge variant="outline" className="shrink-0">{copy.expectedCount(expected.filter((sel) => !leftOut(sel)).length)}</Badge>}
         {byPosition(step) && <Badge variant="outline" className="shrink-0 border-dashed text-muted-foreground" title={copy.byPositionHint}>{copy.byPosition}</Badge>}
-        {!step.skipped && (step.fragile || step.notCompared) && <Badge variant="outline" className="shrink-0">{copy.fragile}</Badge>}
+        {!step.skipped && (step.fragile || step.notCompared || step.unsureTarget) && <Badge variant="outline" className="shrink-0">{copy.fragile}</Badge>}
         {step.auto && <Badge variant="outline" className="shrink-0">{copy.auto}</Badge>}
         {step.skipped && <Badge variant="outline" className="shrink-0">{copy.skipped}</Badge>}
         {(secretName || typed) && (

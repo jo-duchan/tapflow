@@ -42,6 +42,8 @@ export type CaptureEntry =
   /** Where a gesture went down, from the agent (#1214): `requestId` is its `input:touch:end`'s. Absent for a touch the
    *  agent could not place, and from an agent that sends none — a reader falls back per touch. */
   | { at: number; kind: 'landed'; requestId: string; landed: TouchLanding }
+  /** The agent could not read in time what a tap hit (`capture:missed`): `requestId` is its `input:touch:end`'s. */
+  | { at: number; kind: 'missed'; requestId: string }
 
 export interface CaptureSnapshot {
   id: string

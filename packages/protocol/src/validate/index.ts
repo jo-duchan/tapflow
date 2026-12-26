@@ -64,7 +64,7 @@ import type {
   InputPinchEnd, InputPinchMove, InputPinchStart, InputPosture, InputRotate, InputTouchCancel, InputTouchEnd, InputTouchMove,
   InputTouchStart, InputType, InputTypeDone, InputTypeError, KeyboardToggled, OpenUrl, OpenUrlDone,
   OpenUrlError, ScreenshotDone, ScreenshotError, SessionChrome, SessionDeviceInfo, SessionEnd,
-  SessionActivity, SessionCapturePhase, SessionLeave, SessionStart, StreamRegister, UiTreeError, UiTreeResponse, UiReachResponse, UiFieldResponse, UiKeyboardResponse, CaptureTouched, CaptureLanded, DeviceKeyboardSet, DeviceKeyboardSetDone, DeviceKeyboardSetError,
+  SessionActivity, SessionCapturePhase, SessionLeave, SessionStart, StreamRegister, UiTreeError, UiTreeResponse, UiReachResponse, UiFieldResponse, UiKeyboardResponse, CaptureMissed, CaptureTouched, CaptureLanded, DeviceKeyboardSet, DeviceKeyboardSetDone, DeviceKeyboardSetError,
   DeviceRunReset, DeviceRunResetDone, DeviceRunResetError, CaptureObserve,
   WatchStart, WatchStop,
 } from '../index.js'
@@ -472,6 +472,7 @@ const AGENT_CONSUMED = {
       id: z.string().min(1).max(256).optional().catch(undefined),
     }),
   }),
+  'capture:missed': z.object({ type: z.literal('capture:missed'), sessionId, requestId }),
   // Unknown, not hidden, when the agent's answer cannot be read: a capture then judges the taps around it as unknown.
   'ui:keyboard:response': z.object({
     type: z.literal('ui:keyboard:response'), sessionId, requestId,
@@ -795,6 +796,7 @@ type _UiFieldResponse = Assert<V<'ui:field:response', UiFieldResponse>>
 type _UiKeyboardResponse = Assert<V<'ui:keyboard:response', UiKeyboardResponse>>
 type _CaptureTouched = Assert<V<'capture:touched', CaptureTouched>>
 type _CaptureLanded = Assert<V<'capture:landed', CaptureLanded>>
+type _CaptureMissed = Assert<V<'capture:missed', CaptureMissed>>
 
 type _StreamRegister = Assert<V<'stream:register', StreamRegister>>
 
