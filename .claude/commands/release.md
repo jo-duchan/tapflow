@@ -271,6 +271,7 @@ model: claude-opus-5
   일부러 깨뜨려 재봤다: 없는 태그 → 바닥 판정으로 exit 1, 낡은 태그 → `latest points elsewhere`로 exit 1,
   없는 패키지 → `no document`, 발행된 적 없는 버전 → `absent`, tarball이 404 → `no tarball`. 정상 실행은 `all 9 packages published,
   latest points at them, and their tarballs are served`로 exit 0.
-- **마지막으로 빈 폴더에 실제로 설치해 본다.** `npm install --ignore-scripts --prefer-online tapflow@X.Y.Z @tapflowio/mcp-server@X.Y.Z`가
-  성공하고 `node_modules`의 버전이 맞으면 "설치할 수 있다"고 보고한다. 보안 수정이 든 릴리스는 이때 설치한 relay로 수정을
-  확인하고, advisory는 그 뒤에 공개한다.
+- **마지막으로 빈 폴더에 실제로 설치하고 relay를 띄워 본다.** `npm install --prefer-online tapflow@X.Y.Z @tapflowio/mcp-server@X.Y.Z`가
+  성공하고, `node_modules`의 버전이 맞고, 설치한 relay가 임시 `TAPFLOW_HOME`과 빈 포트에서 뜨면 "설치할 수 있다"고 보고한다.
+  `--ignore-scripts`는 쓰지 않는다. `better-sqlite3`의 실행 파일이 빠져 설치는 성공해도 relay가 뜨지 않는다(v0.38.0으로 확인).
+  보안 수정이 든 릴리스는 이 relay로 수정을 확인하고, advisory는 그 뒤에 공개한다.
