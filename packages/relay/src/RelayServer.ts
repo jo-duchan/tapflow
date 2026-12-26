@@ -61,6 +61,16 @@ const APP_LOG_DROP_WARN_INTERVAL_MS = 1_000
  *  on its way (iOS's `acted` within a second of the lift). */
 const OBSERVE_SENT_KEEP = 64
 
+/** A `device:boot` or `device:shutdown` that names a device other than its session's. */
+export const DEVICE_NOT_SESSIONS = "This session is for another device: boot and shut down a device through its own session (list_devices gives each device's session id)."
+
+/** The `client` id a connection claims in its upgrade URL's query. Read from the query alone, because `new URL` throws on a
+ *  request target such as `//` (it parses as an empty host), and a throw in the `connection` handler ends the relay. */
+export function clientClaimOf(url: string | undefined): string | null {
+  const q = url === undefined ? -1 : url.indexOf('?')
+  return q === -1 || url === undefined ? null : new URLSearchParams(url.slice(q + 1)).get('client')
+}
+
 function createAppLogDropWarn(sessionId: string): () => void {
   let lastWarnAt = Number.NEGATIVE_INFINITY
   let dropped = 0
@@ -1487,8 +1497,8 @@ export class RelayServer {
     this.wsExternal.set(ws, isExternalAddress(addr))
     // Read from the upgrade URL because a browser cannot set WebSocket headers, and because it has to be
     // known **per connection** rather than per join: the dashboard socket that sends the unmount teardown
-    // never joins anything. `new URL` against a dummy base — `request.url` is path-relative.
-    const claimed = new URL(request.url ?? '/', 'http://relay').searchParams.get('client')
+    // never joins anything.
+    const claimed = clientClaimOf(request.url)
     // **The PAT counts as a principal, and a first version dropped it.** `getAuth` reads the cookie only,
     // so every agent, `mcp-server` and `flow-runner` connection would have been `anon:` — and the whole
     // point of pairing the claim with a user is that a leaked client id is useless to anyone else. Two
@@ -2282,6 +2292,18 @@ export class RelayServer {
             sessionId: msg.sessionId,
             ...(msg.requestId === undefined ? {} : { requestId: msg.requestId }),
             message: target.message,
+          })
+          break
+        }
+        // **The device is the session's, never the frame's.** The gates above judge `sessionId` alone, and the agent
+        // acts on `payload.deviceId`: a caller allowed to shut down its own session could otherwise name another
+        // device on the same agent, held by someone else, and power it off.
+        if (msg.payload.deviceId !== target.session.deviceId) {
+          this.sendTo(ws, {
+            type: 'device:shutdown-error',
+            sessionId: msg.sessionId,
+            ...(msg.requestId === undefined ? {} : { requestId: msg.requestId }),
+            message: DEVICE_NOT_SESSIONS,
           })
           break
         }
@@ -3163,6 +3185,12 @@ export class RelayServer {
         requestId: msg.requestId,
         message: boot.message,
       })
+      return
+    }
+    // The device is the session's, never the frame's: `dispatchTarget` judges `sessionId` alone and the agent boots, or
+    // with `full-erase` wipes, the `payload.deviceId` it receives. Same rule as `device:shutdown`.
+    if (msg.payload.deviceId !== boot.session.deviceId) {
+      this.sendTo(ws, { type: 'device:boot-error', sessionId: msg.sessionId, requestId: msg.requestId, message: DEVICE_NOT_SESSIONS })
       return
     }
     // Tag the boot with whether the viewer is external (public IP) so the agent can pick the
