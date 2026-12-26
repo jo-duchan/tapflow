@@ -18,9 +18,9 @@
     "helperBytes": 79264
   },
   "screencapture-helper": {
-    "sources": "291ec71d51bbaf49aaaa7832270d1d141bdbaa6b99cde6b5cb584e6885a744fb",
+    "sources": "f8809b0bb48934cfa088a9ec9d5dbf5dd3ada327ce7bbafa22a5ca52e666364d",
     "sourceFileCount": 2,
-    "helper": "d86441649819b483be05997e8f6d1f86e032f56505a039f26f0ba78a98ef6553",
-    "helperBytes": 205032
+    "helper": "e935f87996a45d6895a46518e982df27fde7829fb0d614d8166e7fbc5f38218b",
+    "helperBytes": 223256
   }
 }

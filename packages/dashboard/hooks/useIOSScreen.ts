@@ -3,6 +3,7 @@ import type { MutableRefObject } from 'react'
 import { useDecoderStream } from '@/hooks/useDecoderStream'
 import type { BinaryFrameHandler } from '@/lib/envelope'
 import type { PerfHook } from '@/components/perf/types'
+import { nativeFrameSize } from '@/lib/nativeFrameSize'
 import type { ChromeData } from '@/lib/types'
 
 /** How long fps reads 0, over a picture already painted, before the viewer says it is waiting. */
@@ -58,6 +59,7 @@ export function useIOSScreen({ chrome, binaryFrameHandlerRef, perfHookRef, fps, 
   // chrome from the agent (`framelessChrome`) is handed the real one if it arrives, and the surface would
   // otherwise stay covering the whole canvas, frame included.
   const decoderSurfaceRef = useRef<HTMLElement | null>(null)
+  const chromeRef = useRef(chrome)
   const placeSurface = (surface: HTMLElement) => {
     const c = canvasRef.current
     if (!c) return
@@ -69,6 +71,7 @@ export function useIOSScreen({ chrome, binaryFrameHandlerRef, perfHookRef, fps, 
     surface.style.maskImage = c.style.maskImage
   }
   useLayoutEffect(() => {
+    chromeRef.current = chrome
     if (decoderSurfaceRef.current) placeSurface(decoderSurfaceRef.current)
   }, [chrome])
 
@@ -90,6 +93,8 @@ export function useIOSScreen({ chrome, binaryFrameHandlerRef, perfHookRef, fps, 
       setCanvasReady(true)
     },
     onDecoderReady: (d) => {
+      // By the latest chrome, asked per frame: the real one can arrive after the first frame.
+      d.setVisibleSize?.((decoded) => nativeFrameSize(decoded, chromeRef.current))
       // Display the decoder surface directly over the chrome; the canvas stays behind,
       // mirrored, so the existing recording/screenshot paths (which read canvasRef) keep working.
       const surface = d.surface
