@@ -79,6 +79,8 @@ before** it saw focused, each tree read, a `run_flow` as one block of the agent'
   extra attempt); if that fails, the flow keeps the selectors the agent tapped with and a note says so, and nothing goes
   into `failedBefore`, since the agent cannot fix it. `list_captured_steps` shows the agent's selectors: the names come
   with Verify. Manual's rule writes bare text first, so a tap by `element.text` usually keeps its name; a tap by id or label is usually renamed, and the second replay runs the renamed flow. `text` stands alone because a flow writes it as a bare string or `{ text, timeout }`, which take nothing else, and the tool's wait is put on the parsed selector and left out of what is recorded, so a captured tap is written as the bare string.
+- **`capture_flow` notes when it resets the capture's own device** (`noteReset`), before the reset: the agent's next
+  read shows the reset app, and paired with its last tap it would write a `turnOff` for a list item that never turned off.
 - **Every Verify watches each touch twice, as Manual's does** (2026-12-19: the same actions captured either way carry the
   same checks). Both replays run with `observeEffects`; the second, from a reset too, always runs — the renamed flow when
   names changed, the flow itself otherwise — and flow-runner's `effectsByVerify` writes what both saw as each touch's

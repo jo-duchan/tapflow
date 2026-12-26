@@ -66,6 +66,7 @@ export function withoutSecretNames(s: CapturedStep, secrets: readonly string[]):
   const { auto: _auto, unnamed, ...rest } = s
   return unnamed && !stepHoldsSecret(unnamed, secrets)
     // A reason it was fragile already is kept: it says what to check (a stray second tap), and the point says the rest.
-    ? { ...rest, step: unnamed, fragile: rest.fragile ?? 'secret-name' }
+    // Not one about the name that is gone.
+    ? { ...rest, step: unnamed, fragile: rest.fragile && rest.fragile !== 'state-name' ? rest.fragile : 'secret-name' }
     : { ...rest, step: null, skipped: 'holds-secret' }
 }

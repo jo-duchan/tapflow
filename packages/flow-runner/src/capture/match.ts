@@ -3,7 +3,8 @@ import type { InterfaceTurn } from '@tapflowio/protocol/screen'
 import type { InElement, ScrollDirection, Selector, Step } from '../schema.js'
 import type { StepExpect } from '../effect.js'
 import { movedOnSlant, progress } from '../scrollProgress.js'
-import { matchSelector } from '../selector.js'
+import { isControl, matchSelector } from '../selector.js'
+import { controlSelector, controlSelectors, sameFrame } from '../controls.js'
 import { visible } from '../unseen.js'
 import { exactUntil, selectorFor } from '../suggest.js'
 import { modifierNames } from './keys.js'
@@ -83,6 +84,12 @@ export type FragileReason =
   /** The app was drawn upright where the person had it sideways, or the other way round (#1428): laid out again, so the
    *  recorded point is not the same element. An app that does not turn with the device. */
   | 'turned'
+  /** A tap on a switch Match could not bring back to the state it was in when it was tapped, so what the tap leaves on
+   *  replay may be the opposite of what the person's did. */
+  | 'switch-state'
+  /** A `turnOn` / `turnOff` whose switch only its name finds, and the name says its state ("Off", then "On"): a run that
+   *  starts in the other state does not find it. */
+  | 'state-name'
   /** Its name held a value typed as a secret, so it is said by its point, or as the swipe it was (`withoutSecretNames`). */
   | 'secret-name'
 
@@ -104,6 +111,9 @@ export interface CapturedStep {
    *  middle, the swipe a `scroll { until }` was — for when the name turns out to hold a secret's value, which can be
    *  known only after Match (a value made a secret in Edit). See `withoutSecretNames`. */
   unnamed?: Step
+  /** On a tap that was seen to turn a switch: the `turnOn` / `turnOff` it is written as. `toFlowSteps` puts it in `step`'s
+   *  place, `step` being how the same touch is said when this one cannot be written (`withTurn`). */
+  turn?: TurnStep
   /** The tree the step was matched against, kept for the scroll rule in `toFlowSteps`, and for Edit to show on the step's
    *  picture an element a touch took away (a "gone" check). */
   tree?: UIElement[]
@@ -119,6 +129,18 @@ export interface CapturedStep {
    *  Export writes only what Verify saw it do as well (`agreedEffect`), since a number that changes by itself usually
    *  reads differently minutes apart (#1125). Absent where the replay could not read the screen after it. */
   observed?: StepExpect | null
+}
+
+export type TurnStep = Extract<Step, { type: 'turnOn' | 'turnOff' }>
+
+/** Reasons that are about how a touch is named: a `turnOn` / `turnOff` has a name of its own. */
+const NAMING = new Set<FragileReason>(['no-element', 'no-selector', 'not-centre', 'overlap'])
+
+/** `s`, a tap, as the `turnOn` / `turnOff` it was seen to be. */
+export function withTurn<S extends CapturedStep>(s: S, turn: TurnStep, byState = false): S {
+  const { fragile, ...rest } = s
+  const why = fragile && !NAMING.has(fragile) ? fragile : byState ? 'state-name' : undefined
+  return { ...rest, ...(why ? { fragile: why } : {}), turn } as S
 }
 
 const MAX_GESTURE_MS = 60_000
@@ -496,19 +518,104 @@ function matchAction(raw: RawStep, ctx: MatchContext): CapturedStep {
 export function reportedTap(tree: readonly UIElement[], point: Point, touched: TouchObservation | undefined): { element: UIElement; inElement?: InElement } | 'point' | null {
   const found = reportedMatch(tree, touched)
   if (!found) return null
-  const { element, observed } = found
-  const was = observed.frame
-  // Not while a list was moving: the frame is read after the touch (Android reads it from outside the app), and a glide
-  // between the two would shift the placement by however far the list ran (review of #1525).
-  const placed: Point = was && was.width > 0 && was.height > 0 && !touched!.moving
-    ? [element.frame.x + ((point[0] - was.x) / was.width) * element.frame.width, element.frame.y + ((point[1] - was.y) / was.height) * element.frame.height]
-    : point
+  const { element } = found
+  const placed = placedIn(found, point, touched!)
   const hit = hitTest(tree, placed)
   // A row whose unnamed switch the tree did not carry would be its own hit here, and tapped at its centre; no tree that
   // keeps the row and drops the switch has been seen (review of #1525, no reaching path).
   if (!hit || !givesWay(hit, element)) return { element }
   const inside = insideNamed(tree as UIElement[], hit)
   return inside && inside.element === element ? { element, inElement: inside.inElement } : 'point'
+}
+
+/** Where a touch recorded at `point` lies now, by where it lay in the element the app reported. */
+function placedIn({ element, observed }: NonNullable<ReturnType<typeof reportedMatch>>, point: Point, touched: TouchObservation): Point {
+  const was = observed.frame
+  // Not while a list was moving: the frame is read after the touch (Android reads it from outside the app), and a glide
+  // between the two would shift the placement by however far the list ran (review of #1525).
+  return was && was.width > 0 && was.height > 0 && !touched.moving
+    ? [element.frame.x + ((point[0] - was.x) / was.width) * element.frame.width, element.frame.y + ((point[1] - was.y) / was.height) * element.frame.height]
+    : point
+}
+
+/**
+ * The switch or checkbox a touch at `point` went down on, on this screen, and how a flow names it; `null` when none
+ * there says its state, or two that do not nest hold the point. A touch on a row's caption is
+ * not on its switch, though it may turn it: nothing was reported of the switch then.
+ *
+ * Nor one the report cannot tell from another row's: an Android settings switch is reported by an id every row's has and
+ * no title, so once the list rests elsewhere the nearest is a guess, and a turn would name that row with certainty.
+ * Only where it was, then. `selector` is `null` when the control is known and nothing names it alone.
+ */
+export function switchAt(tree: UIElement[], point: Point, touched?: TouchObservation): { control: UIElement; selector: Selector | null } | null {
+  const found = reportedMatch(tree, touched)
+  if (found && !found.observed.label && found.observed.identifier
+    && (RESOURCE_ID.test(found.observed.identifier) || tree.filter((e) => e.identifier === found.observed.identifier).length > 1)
+    && !(found.observed.frame && sameFrame(found.observed.frame, found.element.frame))) return null
+  const p = found ? placedIn(found, point, touched!) : point
+  const under = tree.filter((e) => isControl(e) && contains(e, p))
+    .sort((a, b) => a.frame.width * a.frame.height - b.frame.width * b.frame.height)
+  const control = under[0]
+  if (!control || control.checked === undefined || under.some((e) => !sitsIn(control, e))) return null
+  return { control, selector: controlSelector(tree, control) }
+}
+
+/**
+ * How a flow names `control`, found on already where the tap turned it on, so that no press shows it in its other state:
+ * the app's report of the touch does, by the label it had then under the same id. A name that is another now says the
+ * state. Where the report has no name for it, an id is taken over a name that may say the state, but not one that rows
+ * can share (`RESOURCE_ID`): that switch, and one with only a row's title (not reported), keep their name, unmarked.
+ */
+export function namedAsRecorded(tree: UIElement[], control: UIElement, touched?: TouchObservation): { selector: Selector; byState?: true } | null {
+  const said = [touched?.element, touched?.button].filter((o) => o?.label)
+  // Whatever `controlSelector` may name it by: itself, or what a person aims at around it.
+  const ours = (e: UIElement) => e === control || (AIMED.has(e.role) && sitsIn(control, e))
+  const reported = (e: UIElement) => (e.label && ours(e) ? said.find((o) => o!.identifier && o!.identifier === e.identifier) : undefined)
+  const as = (change: (e: UIElement) => UIElement) => {
+    const then = tree.map(change)
+    return controlSelectors(tree, control, { tree: then, control: then[tree.indexOf(control)]! })
+  }
+  if (tree.some(reported)) return as((e) => { const was = reported(e); return was ? { ...e, label: was.label! } : e })
+  // A name the report has too is a name it had in both states. Any other is as good as gone.
+  const same = (e: UIElement) => said.some((o) => o!.label === (e.label || e.rowLabel))
+  const kept = as((e) => (ours(e) && !same(e) ? { ...e, label: '', rowLabel: undefined } : e))
+  const selector = kept && !RESOURCE_ID.test(kept.selector.id ?? '') ? kept.selector : controlSelector(tree, control)
+  return selector && { selector }
+}
+
+/**
+ * Which taps turned a switch, by index, and which way: the opposite of the state the app reported it in just before
+ * (`TouchObservation.checked`). Read from the recording, never from a replay, whose switch can start the other way (a
+ * setting kept on a server). That each really turns it so is for the replay to see.
+ *
+ * Not one the app did not respond to, nor two on one switch within a second that both found it the same: the first had
+ * not shown yet, and whether it was dropped or late is not known. Further apart, both ask for the same state, as an app
+ * that sends the state wanted does.
+ */
+export function switchTurns(steps: readonly RawStep[]): Map<number, boolean> {
+  const out = new Map<number, boolean>()
+  let previous: number | undefined
+  for (const [i, s] of steps.entries()) {
+    if (s.dropped || s.outcome === 'refused') continue
+    const before = previous
+    previous = undefined
+    if (s.kind !== 'tap' || s.touched?.checked === undefined || s.touched.moving || s.touched.acted === false) continue
+    out.set(i, !s.touched.checked)
+    previous = i
+    const a = before === undefined ? undefined : steps[before]!
+    if (a?.kind === 'tap' && a.touched?.checked === s.touched.checked && sameTarget(a, s)
+      && (s.at - a.at < RETRY_MIN_GAP_MS || (s.touched.tapCount ?? 1) >= 2)) {
+      out.delete(before!)
+      out.delete(i)
+    }
+  }
+  return out
+}
+
+function sameTarget(a: Extract<RawStep, { kind: 'tap' }>, b: Extract<RawStep, { kind: 'tap' }>): boolean {
+  if (Math.hypot(a.point[0] - b.point[0], a.point[1] - b.point[1]) <= SAME_SPOT) return true
+  const sa = recordedSelector(a.touched), sb = recordedSelector(b.touched)
+  return sa !== null && sb !== null && JSON.stringify(sa) === JSON.stringify(sb)
 }
 
 /** A reported element gives the touch to `hit`, a control a person aims at that sits in it: not a caption or an icon,
@@ -816,6 +923,7 @@ function insideList(before: readonly UIElement[], after: readonly UIElement[] | 
  *   the screen the swipe started from (absent, or there but in `notInView`: an iOS tree carries the rows under a tab
  *   bar, #1125), and the swipe could be the engine's own (across the middle): a pager swiped to a page whose
  *   button every page has must stay a swipe and a tap.
+ * - **A tap seen to turn a switch is written as `turnOn` / `turnOff`** (`CapturedStep.turn`).
  * - **A flow begins with a launch**: one is added when the range has none (`launchAdded`).
  * - **Each secret gets a name**: `PASSWORD` for a field that says it hides its text, `SECRET` for one that could not
  *   say, numbered from the second.
@@ -825,14 +933,18 @@ export function toFlowSteps(matched: readonly CapturedStep[]): CapturedFlow {
   for (let i = 0; i + 1 < steps.length; i++) {
     const swipe = steps[i]!
     const next = steps.slice(i + 1).find((s) => s.step !== null)
-    if (swipe.step?.type !== 'swipe' || next?.step?.type !== 'tapOn' || !swipe.tree) continue
+    const touch = next?.turn ?? next?.step
+    if (swipe.step?.type !== 'swipe' || !next || !touch || !swipe.tree) continue
+    if (touch.type !== 'tapOn' && touch.type !== 'turnOn' && touch.type !== 'turnOff') continue
     const direction = scrollDirection(swipe.step.from, swipe.step.to, swipe.screenAspect)
     const hidden = new Set(swipe.notInView ?? [])
     // What the scroll searches by, exact where that finds the tap's element (`exactUntil`); in view by the same test, or
     // Row 20 on the swipe's screen would count "Row 2" as already there.
-    const until = next.tree ? exactUntil(next.step.selector, next.tree) : next.step.selector
+    const until = next.tree ? exactUntil(touch.selector, next.tree) : touch.selector
     const inView = matchSelector(swipe.tree, until).some((e) => !hidden.has(swipe.tree!.indexOf(e)))
     if (!direction || inView) continue
+    // A turn's name can be one only a turn resolves (a switch by its row's title and a role): no scroll would stop at it.
+    if (next.turn && next.tree && matchSelector(next.tree, until).length === 0) continue
     // Only a swipe that scrolled. A drag-and-drop that completed a puzzle brought a Retry on a new screen, and as a
     // scroll its piece was never dragged and Verify searched the puzzle for Retry (iOS, wdio demo app). Scrolled is what
     // was on screen before it travelling with the finger by the tap after it, or — a fling past a whole screen leaves
@@ -854,6 +966,9 @@ export function toFlowSteps(matched: readonly CapturedStep[]): CapturedFlow {
     steps[i] = { raw: swipe.raw, step: { type: 'scroll', direction, until }, auto: true, unnamed: swipe.step,
       ...(swipe.notCompared ? { notCompared: true as const } : {}) }
   }
+
+  // A tap seen to turn a switch, as that: after the scrolls, whose steps are looked for by index above.
+  for (const [i, { turn, ...s }] of steps.entries()) if (turn && s.step) steps[i] = { ...s, step: turn, unnamed: s.unnamed ?? s.step }
 
   const secrets: Record<string, string> = {}
   const used = new Map<string, number>()

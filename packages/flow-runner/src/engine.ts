@@ -3,8 +3,9 @@ import type { UIElement } from '@tapflowio/agent-core'
 import type { ChromePayload, LaunchApplied, LaunchOptions, ReachResult } from '@tapflowio/protocol'
 import { EXPECTING_STEPS, type Flow, type InElement, type KeyModifier, type Selector, type Step, type ScrollDirection, type Viewport } from './schema.js'
 import { describeAnchor, effectPending, EffectWatch, observeEffect, judgeEffect, unmetAnchors, type EffectVerdict, type StepExpect } from './effect.js'
-import { isControl, matchSelector } from './selector.js'
+import { matchSelector } from './selector.js'
 import { AIMED, contains, holds, sameBox, sitsIn } from './capture/match.js'
+import { controlIn, controlSelectors, onOff, pressedAgain, REACH_AGREE, sameFrame, type Pressed } from './controls.js'
 import { exactUntil, selectorFor, suggestSelectors, type SelectorSuggestion } from './suggest.js'
 import { DeviceLacksError, EnvironmentStepError, isEnvironmentStepFailure, markEnvironmentFailure, TransientQueryError } from './errors.js'
 import {
@@ -108,7 +109,7 @@ export interface EngineOptions {
    */
   platform?: string
   /**
-   * Name each element a `tapOn` or `longPressOn` touched the way Flow Capture names a person's touch (`selectorFor`), on
+   * Name each element a `tapOn`, a `longPressOn`, or a `turnOn` / `turnOff` that pressed touched the way Flow Capture names a person's touch (`selectorFor`), on
    * the screen the step found it in (`StepResult.named`). For MCP Flow Capture's Verify, which names an agent's taps from
    * a reset device as Manual's Match does; the names are replayed before a flow is saved with them.
    */
@@ -162,14 +163,19 @@ export interface StepResult {
   /** On a step with an `expect`: `confirmed`, the screen changed as it did when the flow was made; `failed`, it did not,
    *  and the step failed on it. */
   effect?: 'confirmed' | 'failed'
-  /** With `nameTouches`, on a passed `tapOn` or `longPressOn`: the element it touched, named as Flow Capture names one on
+  /** With `nameTouches`, on a passed `tapOn` or `longPressOn`, or a `turnOn` / `turnOff` that pressed: the element it touched, named as Flow Capture names one on
    *  the screen the step found it in. Absent when no form selects that element alone there. */
   named?: Selector
+  /** With `named`, on a `turnOn` / `turnOff`: the name says the control's state, and no other finds it in both. */
+  namedByState?: true
   /** With `named`: what a `scroll { until }` before this step searches by, `exactUntil` of the name on the same screen. */
   namedUntil?: Selector
   /** With `observeEffects`, on a touch step: what the touch was seen to do, `null` when nothing that may be an anchor
    *  changed. Absent when the screen could not be read around it. */
   observed?: StepExpect | null
+  /** On a `turnOn` / `turnOff` whose press reached the device, passed or failed: one that fails after it must not be
+   *  touched again by a host with another way to make the touch (Flow Capture's Match). */
+  pressed?: true
   /** On a step that failed on its `expect` (#1148): which anchors, and why, for a page to name them and say what to
    *  remove from the flow. Absent on any other failure, an environment one included. */
   anchorFailure?: AnchorFailure
@@ -197,6 +203,10 @@ interface StepReport {
   transitionWaitMs?: number
   /** A `turnOn` / `turnOff` that found it so already, and pressed nothing. */
   already?: true
+  /** A `turnOn` / `turnOff` that pressed its control, whatever came of it. */
+  pressed?: true
+  /** The screen that showed it turned, and the control on it: what tells a name that says the state. */
+  turned?: { tree: UIElement[]; control: UIElement }
   effect?: StepResult['effect']
   observed?: StepExpect | null
 }
@@ -757,7 +767,7 @@ function placeInside(
   const f = el.frame
   if ('fraction' in inside) return { point: [round4(f.x + inside.fraction[0] * f.width), round4(f.y + inside.fraction[1] * f.height)] }
   if ('control' in inside) {
-    const control = controlIn(tree, el, sel)
+    const control = controlIn(tree, el, describeSelector(sel))
     return typeof control === 'string' ? control : { point: centreOf(control), target: control }
   }
   // Read again on every run, so the point follows the layout: right to left, a wider screen, a turn.
@@ -774,98 +784,6 @@ function placeInside(
 }
 
 const centreOf = ({ frame: f }: UIElement): [number, number] => [round4(f.x + f.width / 2), round4(f.y + f.height / 2)]
-
-const onOff = (on: boolean): string => (on ? 'on' : 'off')
-
-/**
- * The switch or checkbox that `el` is, or the one inside it — a SwiftUI Toggle's row is a named switch whose centre does
- * nothing, with the one that acts unnamed at its end — or why there is none to press. Never a guess: several inside, a
- * row whose own state is not that of the control in it (a selectable card holding a favourite button), and one whose
- * state is not known are all refused. A control of unknown state counts, or on an agent that leaves `checked` out of one
- * that is off, a card with two switches would seem to hold only the one that is on.
- */
-function controlIn(tree: readonly UIElement[], el: UIElement, sel: Selector, to: 'press' | 'check' = 'press'): UIElement | string {
-  const name = describeSelector(sel)
-  const all = tree.filter((e) => e !== el && isControl(e) && sitsIn(e, el) && !(isControl(el) && sameBox(e, el)))
-  const distinct = all.filter((e, i) => !all.slice(0, i).some((o) => sameBox(o, e) && o.checked === e.checked))
-  // A row that is a switch with the switch it holds is one Toggle, as when the row itself is what was selected.
-  const inside = distinct.filter((e) => !distinct.some((o) => !sameBox(o, e) && o.checked === e.checked && holds(e, o)))
-  if (inside.length > 1) return `${name} has ${inside.length} switches or checkboxes inside it, so which one to ${to} is not known: select the one you mean`
-  const control = inside[0] ?? el
-  if (control.checked === undefined) {
-    return `${name} does not say whether it is on or off, so it ${to === 'press' ? 'was not pressed' : 'cannot be checked'}: select the switch or checkbox itself, and if it is one, update the agent (an older one does not report off)`
-  }
-  if (el.checked !== undefined && el.checked !== control.checked) {
-    return `${name} is ${onOff(el.checked)} while the control inside it is ${onOff(control.checked)}, so which one to ${to} is not known: select the one you mean`
-  }
-  return control
-}
-
-/** What a `turnOn` / `turnOff` pressed, to know it by on the screens read after. */
-interface Pressed { el: UIElement; control: UIElement; screen: readonly UIElement[] }
-
-/** Android's and AndroidX's own ids for the switch in a settings row: the same in every row of every app. */
-const ROW_SWITCH_ID = /^android:id\/|:id\/switchWidget$/
-
-/**
- * `was`, on a later screen. Not by the selector: a press that opened a page leaves "the first switch" to be that page's,
- * a label that says its state no longer matches and "Wi-Fi" falls back to "Wi-Fi calling", and an index moves as
- * switches appear. An id or a label that one element alone had on the screen pressed, and one alone has now, finds it
- * wherever it went; on another page that is a different control with the same name, which nothing here can tell.
- * Otherwise it is the one in the same place: Android's rows share an id (`android:id/switch_widget`), and one left alone
- * on the next page is not the one pressed. There its label must be the same too, unless the rows it shares its id with
- * are all still there under theirs, so that only its own label says something else now ("Wi-Fi, off" to "Wi-Fi, on").
- */
-function foundAgain(tree: readonly UIElement[], was: UIElement, before: readonly UIElement[]): UIElement | undefined {
-  const kind = (e: UIElement) => e.role === was.role && e.rawRole === was.rawRole && (e.identifier ?? '') === (was.identifier ?? '')
-  const others = before.filter((e) => kind(e) && !sameBox(e, was))
-  const now = tree.filter(kind)
-  const alone = (es: UIElement[]) => es.length > 0 && es.every((e) => sameBox(e, es[0]!)) ? es[0] : undefined
-  // Not one that every settings row's switch has, when the row is titled otherwise: alone on two pages, that is two
-  // switches. An id of the app's own is believed whatever the title says, since a title can say the state.
-  const other = (e: UIElement) => !!was.rowLabel && !!e.rowLabel && e.rowLabel !== was.rowLabel
-  const byId = alone(now)
-  if (was.identifier && others.length === 0 && byId && !(ROW_SWITCH_ID.test(was.identifier) && other(byId))) return byId
-  const named = (e: UIElement) => e.label === was.label
-  if (was.label && !others.some(named) && alone(now.filter(named))) return alone(now.filter(named))
-  // By its row's title likewise. One that is gone says nothing; one that reads otherwise may say the state (`retitled`).
-  const titled = (e: UIElement) => e.rowLabel === was.rowLabel
-  if (was.rowLabel && !others.some(titled) && alone(now.filter(titled))) return alone(now.filter(titled))
-  const here = now.find((e) => sameFrame(e.frame, was.frame))
-  if (here && named(here) && other(here)) return retitled(tree, here, was, before) ? here : undefined
-  if (!here || named(here)) return here
-  const stayed = others.every((o) => now.some((e) => e.label === o.label && sameFrame(e.frame, o.frame)))
-  const pushed = others.every((o) => o.label !== here.label && now.some((e) => e.label === o.label))
-  return was.identifier && others.length > 0 && (stayed || pushed) ? here : undefined
-}
-
-/**
- * Whether the control now where `was` stood is it, its row's title saying its state ("Sound is off" to "Sound is on"),
- * rather than another page's: its title was no other row's, and more than half of what else had a name stayed put. Not
- * half: a back button stays on every page. A row that came from off the screen into this one's place, with all above it
- * unmoved, still reads as it.
- */
-function retitled(tree: readonly UIElement[], here: UIElement, was: UIElement, before: readonly UIElement[]): boolean {
-  if (before.some((e) => e.rowLabel === here.rowLabel && !sameBox(e, was))) return false
-  const rest = before.filter((e) => e.label !== '' && e.label !== was.rowLabel)
-  const stayed = rest.filter((o) => tree.some((e) => e.label === o.label && sameFrame(e.frame, o.frame)))
-  return stayed.length * 2 > rest.length
-}
-
-/** The control that was pressed, on a later screen: by itself if its id is its own, else through the element selected. */
-function pressedAgain(tree: UIElement[], was: Pressed): UIElement | undefined {
-  if (was.el === was.control) return foundAgain(tree, was.control, was.screen)
-  // Never by its place first: in a list that moved, that is the switch of another row.
-  const shared = was.screen.some((e) => e.identifier === was.control.identifier && !sameBox(e, was.control))
-  const byId = was.control.identifier && !shared ? foundAgain(tree, was.control, was.screen) : undefined
-  if (byId) return byId
-  const el = foundAgain(tree, was.el, was.screen)
-  // The state is what is being asked, so a control that lost its own is still it.
-  const inside = tree.filter((e) => el && e !== el && sitsIn(e, el) && e.role === was.control.role && e.rawRole === was.control.rawRole
-    && (e.identifier ?? '') === (was.control.identifier ?? '') && (!!e.identifier || e.label === was.control.label))
-  // A press can bring up another like it in the row, before it in the tree: then the one in its place.
-  return inside.every((e) => sameBox(e, inside[0]!)) ? inside[0] : inside.find((e) => sameFrame(e.frame, was.control.frame))
-}
 
 /**
  * How long a control must hold the state asked for, in one place, to be believed on a screen that never stops moving.
@@ -944,7 +862,7 @@ async function turn(driver: FlowDriver, written: Selector, want: boolean, timeou
     try {
       let tree: UIElement[] = []
       const el = await resolveOne(driver, first ? sel : left(settled.holding ? readFloor(pace) : 1), timeoutMs, pace, (t) => { tree = t })
-      const control = controlIn(tree, el, sel)
+      const control = controlIn(tree, el, describeSelector(sel))
       if (typeof control === 'string' || control.checked !== want) settled.lost()
       if (typeof control === 'string') blocked = control
       else if (control.checked === want) {
@@ -976,12 +894,13 @@ async function turn(driver: FlowDriver, written: Selector, want: boolean, timeou
         deadline += (report.transitionWaitMs ?? 0) - waited
         // Asked again of the screen the point was placed on: it can have changed while the touch waited.
         const at = report.touched
-        const now = report.screen && at ? controlIn(report.screen, at, sel) : undefined
+        const now = report.screen && at ? controlIn(report.screen, at, describeSelector(sel)) : undefined
         if (at && now && typeof now !== 'string' && now.checked !== want && now.enabled && (now === at) === (control === el)) {
           await driver.tap(x, y)
+          report.pressed = true
           pace.acted()
-          return await confirmTurned(driver, sel, { el: at, control: now, screen: report.screen! }, want, waitMs, pace,
-            expect && { expect, effectMs: Math.max(waitMs, timeoutMs), report })
+          return await confirmTurned(driver, sel, { el: at, control: now, screen: report.screen! }, want, waitMs, pace, report,
+            expect && { expect, effectMs: Math.max(waitMs, timeoutMs) })
         }
         blocked = typeof now === 'string' ? now : `${name} kept changing, so it was not pressed`
       }
@@ -1003,6 +922,17 @@ async function turn(driver: FlowDriver, written: Selector, want: boolean, timeou
  *  switch with no name of its own (an Android settings row's) goes by its row's. */
 const candidates = (matches: UIElement[]): string =>
   matches.slice(0, 5).map((m) => `${m.role} "${m.role === 'input' || m.secure === true ? '' : m.label || (m.rowLabel ?? '')}"${m.identifier ? ` id=${m.identifier}` : ''}${m.placeholder ? ` placeholder="${m.placeholder}"` : ''}`).join(' | ')
+
+/** With `nameTouches`: the element a step touched, named as Flow Capture names a person's touch of that kind. */
+function nameOf(step: Step, screen: UIElement[], touched: UIElement, turned: StepReport['turned']): { selector: Selector; byState?: true } | null {
+  if (step.type === 'tapOn' || step.type === 'longPressOn') {
+    const selector = selectorFor(screen, touched)
+    return selector && { selector }
+  }
+  if ((step.type !== 'turnOn' && step.type !== 'turnOff') || !turned) return null
+  const control = controlIn(screen, touched, '')
+  return typeof control === 'string' ? null : controlSelectors(screen, control, turned)
+}
 
 const keptChanging = (name: string, on: boolean): string => `${name} is ${onOff(on)}, but kept changing or moving, so whether it stays so is not known`
 
@@ -1034,7 +964,7 @@ async function waitChecked(driver: FlowDriver, written: Selector, want: boolean,
       sawTree = true
       lastError = undefined
       const found = matchSelector(q.tree, sel)
-      const control = found.length === 1 ? controlIn(q.tree, found[0]!, sel, 'check') : undefined
+      const control = found.length === 1 ? controlIn(q.tree, found[0]!, describeSelector(sel), 'check') : undefined
       if (typeof control === 'object' && control.checked === want) {
         const early = settled.early(found[0]!, control)
         if (early <= 0) return
@@ -1070,8 +1000,8 @@ async function waitChecked(driver: FlowDriver, written: Selector, want: boolean,
  * given 30 s to turn is given as long for what comes with it.
  */
 async function confirmTurned(
-  driver: FlowDriver, sel: Selector, was: Pressed, want: boolean, waitMs: number, pace: Pace,
-  effect?: { expect: StepExpect; effectMs: number; report: StepReport },
+  driver: FlowDriver, sel: Selector, was: Pressed, want: boolean, waitMs: number, pace: Pace, report: StepReport,
+  effect?: { expect: StepExpect; effectMs: number },
 ): Promise<void> {
   const clock = pace.clock
   const pressed = clock.now()
@@ -1089,13 +1019,14 @@ async function confirmTurned(
       if (!turned) {
         last = { found: pressedAgain(q.tree, was) }
         turned = last.found?.checked === want
+        if (turned) report.turned = { tree: q.tree, control: last.found! }
       }
       if (effect && pending && !shown) {
         const verdict = judgeEffect(effect.expect, q.tree, was.screen)
         if (verdict.met) shown = true
         else unmet = { tree: q.tree, verdict }
       }
-      if (turned && effect) effect.report.effect = shown ? 'confirmed' : 'failed'
+      if (turned && effect) report.effect = shown ? 'confirmed' : 'failed'
       if (turned && shown) return
       if (turned && effect && !pending) throw effectAlready(effect.expect)
     } else {
@@ -1487,14 +1418,7 @@ const SPANS_SCROLL_AXIS: Record<ScrollDirection, (f: UIElement['frame']) => bool
 
 /** How long `scrollUntil` waits for the list it flung to stop under the element it found. */
 const SETTLE_MATCH_MS = 2_000
-/** How near two reach answers must be to count as the same point: under one thousandth of the screen. */
-const REACH_AGREE = 0.001
 
-/** The same frame to within `REACH_AGREE` on every edge: the tree and both agents' reach clip and normalize alike. */
-function sameFrame(a: UIElement['frame'], b: UIElement['frame']): boolean {
-  return Math.abs(a.x - b.x) < REACH_AGREE && Math.abs(a.y - b.y) < REACH_AGREE
-    && Math.abs(a.width - b.width) < REACH_AGREE && Math.abs(a.height - b.height) < REACH_AGREE
-}
 /** The least a reach is given, however little of the selector's deadline is left: one takes 130–230 ms on iOS (measured). */
 const REACH_FLOOR_MS = 2_000
 /** The least a read of an element already seen is given: a slow device's own read (Android's dump, ~2.5 s) with room to spare. */
@@ -2079,6 +2003,7 @@ export async function runFlow(flow: Flow, driver: FlowDriver, options: EngineOpt
     const touched = () => ({
       ...(report.reach ? { reach: report.reach } : {}), ...(report.reachNote ? { reachNote: report.reachNote } : {}),
       ...(report.effect ? { effect: report.effect } : {}), ...(report.observed !== undefined ? { observed: report.observed } : {}),
+      ...(report.pressed ? { pressed: report.pressed } : {}),
     })
     const expect = EXPECTING_STEPS.has(step.type) ? (step as { expect?: StepExpect }).expect : undefined
     const watch = EXPECTING_STEPS.has(step.type) && (expect !== undefined || options.observeEffects === true)
@@ -2101,7 +2026,7 @@ export async function runFlow(flow: Flow, driver: FlowDriver, options: EngineOpt
       const applied = await executeStep(step, flow, paced, timeoutMs, pace, options.secrets, report)
       if (!CHECK_STEPS.has(step.type) && !SELF_PACED.has(step.type)) pace.acted()
       if (expect && !SELF_PACED.has(step.type)) await confirmEffect(paced, expect, report, timeoutMs, pace)
-      // A turn too, though capture writes none yet: what it brought must not be taken for a later touch's.
+      // A turn too: what it brought must not be taken for a later touch's.
       if (watch && options.observeEffects) {
         report.observed = await observeTouch(paced, report.screen, timeoutMs, pollIntervalMs, effects, {
           hidden: Object.values(options.secrets ?? {}),
@@ -2111,11 +2036,10 @@ export async function runFlow(flow: Flow, driver: FlowDriver, options: EngineOpt
       // Known only once the launch answers, so the start mark carries the name without the relay's defaults.
       const name = step.type === 'launchApp' && applied ? describeLaunch(step.options, applied)
         : report.already ? `${started}: already ${onOff(step.type === 'turnOn')}${expect ? ', expect not checked' : ''}` : started
-      const named = options.nameTouches && (step.type === 'tapOn' || step.type === 'longPressOn') && report.screen && report.touched
-        ? selectorFor(report.screen, report.touched) : null
-      const namedUntil = named && report.screen ? exactUntil(named, report.screen) : undefined
+      const named = options.nameTouches && report.screen && report.touched ? nameOf(step, report.screen, report.touched, report.turned) : null
+      const namedUntil = named && report.screen ? exactUntil(named.selector, report.screen) : undefined
       steps.push({ index, name, status: 'passed', durationMs: Date.now() - stepStart, ...touched(),
-        ...(named ? { named } : {}), ...(namedUntil ? { namedUntil } : {}) })
+        ...(named ? { named: named.selector, ...(named.byState ? { namedByState: true as const } : {}) } : {}), ...(namedUntil ? { namedUntil } : {}) })
       options.onStep?.({ index, name, phase: 'end', status: 'passed' })
     } catch (e) {
       const name = started

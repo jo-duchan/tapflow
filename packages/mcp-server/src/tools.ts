@@ -1015,7 +1015,7 @@ export function registerTools(server: McpServer, client: TapflowClient, options:
     return {
       n,
       // A step with no step of its own is typed text kept as a secret, or one left out for holding one (`withheld`).
-      step: s.step ?? (s.withheld ? null : { type: 'inputSecret', name: '(named in capture_flow secrets)' }),
+      step: (s.step && s.turn) ?? s.step ?? (s.withheld ? null : { type: 'inputSecret', name: '(named in capture_flow secrets)' }),
       origin: s.origin,
       ...(s.fragile ? { fragile: s.fragile } : {}),
       ...(s.mismatch ? { touchHit: s.mismatch } : {}),
@@ -1142,6 +1142,7 @@ export function registerTools(server: McpServer, client: TapflowClient, options:
         client.activity(sessionId, VERIFY_RESET_LABEL)
         // A boot connect_device sent to start this device's screen would abandon a reset sent under it.
         await startingScreen.get(sessionId)?.catch(() => undefined)
+        if (sessionId === c.sessionId) c.noteReset()
         const reset = await client.runReset(sessionId, appId ? [appId] : [])
         // A reset that left something (Android's `pm clear` timing out reports `app-data` failed) may leave a sign-in a
         // replay passes on: not a start a CI run gets (CodeRabbit, #1248).
