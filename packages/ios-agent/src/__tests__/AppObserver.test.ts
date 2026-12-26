@@ -23,6 +23,13 @@ function setup(opts: { running?: boolean; deadlineMs?: number } = {}) {
   return { observer, dir, asked }
 }
 
+/** An answer as app-observer.m writes one: whole, or not there. Written in place, the agent's poll can read it empty,
+ *  which it takes for no answer of its own (CI on #1571's merge: `unanswered` for `declined`). */
+function writeAnswer(path: string, body: unknown) {
+  writeFileSync(`${path}.tmp`, JSON.stringify(body), { mode: 0o600 })
+  renameSync(`${path}.tmp`, path)
+}
+
 /**
  * Plays the app: answers each request it finds, the way app-observer.m does, with `body` filled in. Given `bundle`, it
  * answers only a request naming that bundle, as app-observer.m does; without one it answers any.
@@ -40,7 +47,7 @@ function app(dir: string, body: (nonce: string) => Record<string, unknown> | und
     last = nonce
     const answer = body(nonce)
     // A tree request's first line is `tree:<nonce>`; the answer is named by the nonce alone, as app-observer.m names it.
-    if (answer) writeFileSync(join(dir, `${nonce.replace(/^(tree|reach):/, '')}.json`), JSON.stringify(answer), { mode: 0o600 })
+    if (answer) writeAnswer(join(dir, `${nonce.replace(/^(tree|reach):/, '')}.json`), answer)
   }, 1)
   return () => clearInterval(timer)
 }
@@ -590,7 +597,7 @@ describe('inserting through the app', () => {
         try { renameSync(join(dir, name), claimed) } catch { continue }
         seen.push(JSON.parse(readFileSync(claimed, 'utf8')) as Record<string, unknown>)
         rmSync(claimed, { force: true })
-        if (outcome) writeFileSync(join(dir, `${m[1]}.json`), JSON.stringify({ nonce: m[1], bundle, pid: 1, insert: outcome }), { mode: 0o600 })
+        if (outcome) writeAnswer(join(dir, `${m[1]}.json`), { nonce: m[1], bundle, pid: 1, insert: outcome })
       }
     }, 1)
     return () => clearInterval(timer)
@@ -727,7 +734,7 @@ describe('the first tree of a launched process', () => {
     const from = Date.now()
     const stop = opts.answerAt === undefined ? () => {} : app(dir, (nonce) => {
       const n = nonce.replace('tree:', '')
-      late = setTimeout(() => writeFileSync(join(dir, `${n}.json`), JSON.stringify({ nonce: n, bundle: 'com.app', pid: 7, tree: { nodes: [], orientation: 1 } })), opts.answerAt)
+      late = setTimeout(() => writeAnswer(join(dir, `${n}.json`), { nonce: n, bundle: 'com.app', pid: 7, tree: { nodes: [], orientation: 1 } }), opts.answerAt)
       return undefined
     })
     const read = await observer.tree(UDID, 'com.app', opts.pid)
@@ -835,7 +842,7 @@ describe('waiting for a silent app to answer', () => {
     return { end, at: t, dir }
   }
   const answer = (dir: string, nonce: string, bundle = 'com.app') =>
-    writeFileSync(join(dir, `${nonce}.json`), JSON.stringify({ nonce, bundle, pid: 1, tree: { why: 'inactive' } }))
+    writeAnswer(join(dir, `${nonce}.json`), { nonce, bundle, pid: 1, tree: { why: 'inactive' } })
 
   it('leaves one tree request for the app, and ends when the app answers it', async () => {
     const seen: Array<string | undefined> = []
