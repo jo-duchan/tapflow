@@ -390,10 +390,10 @@ describe('Flow Capture through the relay', () => {
       const alice = await browser(1)
       await join(alice)
       await tap(alice, 'r1')
-      agent.send(JSON.stringify({ type: 'capture:touched', sessionId, requestId: 'r1', observation: { ...observation, tapCount: 2, acted: true, seq: 1, interfaceTurn: 270, checked: false } }))
-      agent.send(JSON.stringify({ type: 'capture:touched', sessionId, requestId: 'r1', observation: { ...observation, tapCount: 0, acted: 'yes', seq: 0, interfaceTurn: 45, checked: 'on' } }))
+      agent.send(JSON.stringify({ type: 'capture:touched', sessionId, requestId: 'r1', observation: { ...observation, tapCount: 2, acted: true, seq: 1, interfaceTurn: 270, checked: false, rowLabel: 'Wi-Fi' } }))
+      agent.send(JSON.stringify({ type: 'capture:touched', sessionId, requestId: 'r1', observation: { ...observation, tapCount: 0, acted: 'yes', seq: 0, interfaceTurn: 45, checked: 'on', rowLabel: 'x'.repeat(1025) } }))
       await expect.poll(async () => (await snapshot(1))!.entries.filter((e) => e.kind === 'touched').map((e) => (e as { touched: unknown }).touched))
-        .toEqual([{ ...observation, tapCount: 2, acted: true, seq: 1, interfaceTurn: 270, checked: false }, observation])
+        .toEqual([{ ...observation, tapCount: 2, acted: true, seq: 1, interfaceTurn: 270, checked: false, rowLabel: 'Wi-Fi' }, observation])
     })
 
     // #1214: where a touch went down, from the session's own agent, for a gesture the capture recorded.

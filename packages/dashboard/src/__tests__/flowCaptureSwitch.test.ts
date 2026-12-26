@@ -336,3 +336,151 @@ describe('a tap on a switch whose name says its state', () => {
     expect(matched.at(-1)!.fragile).toBe('state-name')
   })
 })
+
+// PR 5: Android settings rows, whose switches share an id. The list rests elsewhere than when it was recorded.
+describe('a switch in a list that rests elsewhere', () => {
+  const at = (y: number) => ({ x: 0.8, y: y + 0.01, width: 0.12, height: 0.04 })
+  class List extends Device {
+    /** Which rows are on. */
+    readonly set: Set<string>
+    constructor(readonly rows: string[], on: string[], readonly id = 'android:id/switch_widget', readonly titled = true, readonly top = 0.3) { super(false, 'switch'); this.set = new Set(on) }
+    override tree(): UIElement[] {
+      return this.rows.flatMap((title, i) => [
+        el({ role: 'text', label: title, identifier: 'android:id/title', frame: { x: 0.05, y: this.top + 0.01 + i * 0.1, width: 0.3, height: 0.04 } }),
+        el({ identifier: this.id, checked: this.set.has(title), frame: at(this.top + i * 0.1), ...(this.titled ? { rowLabel: title } : {}) }),
+      ])
+    }
+    override press(p: unknown): void {
+      this.presses++
+      const row = this.rows[Math.floor(((p as number[])[1]! - this.top) / 0.1)]!
+      if (!this.set.delete(row)) this.set.add(row)
+    }
+  }
+  const reported = (id: string, checked: boolean, rowLabel?: string) =>
+    tapOn(checked, false, { element: { identifier: id, traits: 0, frame: at(0.3) }, ...(rowLabel ? { rowLabel } : {}) })
+  const watched = () => ({ compare: vi.fn(async () => null), onDiverged: vi.fn() })
+
+  it('turns the row that was touched, not the one now under the point', async () => {
+    const list = new List(['Vibrate', 'Wi-Fi'], ['Vibrate'])
+    device = list
+    const { flow, matched } = await match([launch, reported('android:id/switch_widget', false, 'Wi-Fi')])
+    expect(flow).toEqual([{ type: 'turnOn', selector: wifi }])
+    expect(matched.at(-1)!.fragile).toBeUndefined()
+    expect([...list.set]).toEqual(['Vibrate', 'Wi-Fi'])
+  })
+  it.each([
+    ['its title is on no row now', ['Vibrate', 'Sound'], 'Wi-Fi'],
+    ['its title is on two', ['Wi-Fi', 'Wi-Fi'], 'Wi-Fi'],
+    ['the report has no title', ['Vibrate', 'Wi-Fi'], undefined],
+  ])('names none, compares the screen and marks the point when %s', async (_why, rows, title) => {
+    device = new List(rows, [])
+    const hooks = watched()
+    const touched = reported('android:id/switch_widget', false, title)
+    if (!title) (touched as { touched: { element: { frame: object } } }).touched.element.frame = at(0.35)
+    const { flow, matched } = await match([launch, touched], hooks)
+    expect(flow).toEqual([{ type: 'tapPoint', at: KNOB }])
+    expect(matched.at(-1)!.fragile).toBe('no-selector')
+    expect(hooks.compare).toHaveBeenCalled()
+  })
+  it.each([['is found further on', true], ['is nowhere', false]])('searched for past a heading that reads as its title, never taps the heading: the row %s', async (_why, there) => {
+    const list = new List(['Wi-Fi'], [])
+    const rows = list.tree.bind(list)
+    const heading = el({ role: 'text', label: 'Wi-Fi', frame: { x: 0.05, y: 0.1, width: 0.3, height: 0.04 } })
+    const pressed: number[] = []
+    // The row comes on once the search has looked at the page twice; the heading goes with the page it is on.
+    let reads = 0
+    list.tree = () => (there && ++reads > 6 ? rows() : [heading])
+    list.press = (p) => { pressed.push((p as number[])[1]!); if (there) list.set.add('Wi-Fi') }
+    device = list
+    const swipe = { ...base, kind: 'swipe', from: [0.5, 0.8], to: [0.5, 0.3], durationMs: 300 } as unknown as RawStep
+    const { matched } = await match([launch, swipe, reported('android:id/switch_widget', false, 'Wi-Fi')], watched())
+    expect(pressed.some((y) => y < 0.2)).toBe(false)
+    const last = matched.at(-1)!
+    if (there) expect(last.turn).toEqual({ type: 'turnOn', selector: wifi })
+    else expect(last).toMatchObject({ step: { type: 'tapPoint' }, fragile: 'no-element' })
+  })
+  it('compares the screen when an id of the app\'s own has moved, and not when it is where it was', async () => {
+    for (const [top, times] of [[0.3, 0], [0.5, 1]] as const) {
+      device = new List(['Wi-Fi'], [], 'com.app:id/toggle', false, top)
+      const hooks = watched()
+      const { flow } = await match([launch, reported('com.app:id/toggle', false)], hooks)
+      expect(flow).toEqual([{ type: 'turnOn', selector: { id: 'com.app:id/toggle' } }])
+      expect(hooks.compare).toHaveBeenCalledTimes(times)
+    }
+  })
+  it('compares it once when the tap by that id then fails', async () => {
+    const list = new List(['Wi-Fi'], [], 'com.app:id/toggle', false, 0.5)
+    device = list
+    const hooks = watched()
+    vi.spyOn(channel, 'reach').mockImplementation(async (_s, targets) => targets.map(() => ({ state: 'occluded', by: 'a bar' })) as never)
+    const { matched } = await match([launch, reported('com.app:id/toggle', true)], hooks)
+    vi.restoreAllMocks()
+    expect(matched.at(-1)!.step).toMatchObject({ type: 'tapPoint' })
+    expect(hooks.compare).toHaveBeenCalledTimes(1)
+  }, 20_000)
+})
+
+// CodeRabbit on #1572: a tap named on the page the tap before it left up, when that tap did nothing or was late.
+describe('a named tap whose screen came only after the tap before it was looked at again', () => {
+  it.each([['pressed again', true], ['late by itself', false]])('is named on the screen that came: %s', async (_why, again) => {
+    vi.stubGlobal('URL', Object.assign(URL, { createObjectURL: () => 'blob:x', revokeObjectURL: () => {} }))
+    const button = (label: string, identifier: string, y: number) => el({ role: 'button', label, identifier, frame: { x: 0.1, y, width: 0.8, height: 0.04 } })
+    let came = false
+    let opened = 0
+    const pressed: number[] = []
+    const page = new Device(false, 'stuck')
+    page.tree = () => came ? [button('Old', 'com.app:id/other', 0.2), button('New', 'com.app:id/go', 0.5)] : [button('Old', 'com.app:id/go', 0.5)]
+    page.press = (p) => { const y = (p as number[])[1]!; if (y > 0.8) came = again && ++opened === 2; else pressed.push(y) }
+    device = page
+    const open = { ...base, kind: 'tap', point: [0.5, 0.9] } as unknown as RawStep
+    const first = { ...base, kind: 'tap', point: [0.5, 0.7] } as unknown as RawStep
+    const go = tapOn(undefined, false, { element: { identifier: 'com.app:id/go', traits: 0, frame: { x: 0.1, y: 0.3, width: 0.8, height: 0.04 } } })
+    let asked = 0
+    const compare = vi.fn(async (raw: RawStep) => {
+      if (raw !== go) return null
+      if (asked++ === 0) return { diff: 0.2, nowUrl: 'blob:now', masks: [], areas: [], mostly: false, cells: { cols: 1, rows: 1, differs: [] } }
+      if (!again) came = true
+      return null
+    })
+    const { flow } = await match([launch, first, open, go], { compare, onDiverged: vi.fn(), tapDidNothing: vi.fn(async () => again) })
+    expect(asked).toBe(2)
+    expect(pressed.at(-1)).toBeCloseTo(0.52)
+    expect(flow.at(-1)).toMatchObject({ type: 'tapOn', selector: expect.objectContaining({ text: 'New' }) })
+  })
+
+  /** `go` is on the page and cannot be reached, so it falls back to its point; `open` works at its second press. */
+  const covered = async (frameY: number, stillDiffers: boolean) => {
+    const drawn: number[] = []
+    vi.stubGlobal('URL', Object.assign(URL, { createObjectURL: (b: Blob) => { drawn.push(b.size); return 'blob:x' }, revokeObjectURL: () => {} }))
+    let opened = 0
+    const at = (y: number) => ({ x: 0.1, y, width: 0.8, height: 0.04 })
+    const page = new Device(false, 'stuck')
+    // Once open, the button is in the place it was recorded in.
+    page.tree = () => [el({ role: 'button', identifier: 'com.app:id/go', frame: at(opened > 1 ? 0.31 : frameY) })]
+    page.press = (p) => { if ((p as number[])[1]! > 0.8) opened++ }
+    device = page
+    vi.spyOn(channel, 'screenshot').mockImplementation(async () => new Uint8Array(opened > 1 ? 2 : 1) as never)
+    vi.spyOn(channel, 'reach').mockImplementation(async (_s, targets) => targets.map(() => ({ state: 'occluded', by: 'a sheet' })) as never)
+    const step = (y: number) => ({ ...base, kind: 'tap', point: [0.5, y] }) as unknown as RawStep
+    const go = tapOn(undefined, false, { element: { identifier: 'com.app:id/go', traits: 0, frame: at(0.31) } })
+    let asked = 0
+    const compare = vi.fn(async (raw: RawStep) => raw === go && (asked++ === 0 || stillDiffers)
+      ? { diff: 0.2, nowUrl: 'blob:now', masks: [], areas: [], mostly: false, cells: { cols: 1, rows: 1, differs: [] } } : null)
+    const onDiverged = vi.fn()
+    const { matched } = await match([launch, step(0.7), step(0.9), go], { compare, onDiverged, tapDidNothing: vi.fn(async () => true) })
+    vi.restoreAllMocks()
+    expect(opened).toBe(2)
+    expect(matched.at(-1)!.step?.type).toBe('tapPoint')
+    return { asked, onDiverged, drawn }
+  }
+  it('asks the person once, though the tap then named in its place fails', async () => {
+    const { asked, onDiverged } = await covered(0.5, true)
+    expect(onDiverged).toHaveBeenCalledTimes(1)
+    expect(asked).toBe(2)
+  }, 20_000)
+  it('pictures the step on the screen the second press brought, when only its own failure had it compared', async () => {
+    const { asked, drawn } = await covered(0.31, false)
+    expect(asked).toBe(2)
+    expect(drawn.at(-1)).toBe(2)
+  }, 20_000)
+})

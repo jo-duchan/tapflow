@@ -19,7 +19,7 @@ import org.json.JSONObject;
  * type, the package of the app window under it (for a touch on the soft keyboard), and the branch of nodes under the
  * point from the deepest up — each one's class, id, name and touch flags. Which of them is the element, the button, an
  * input or a surface is decided by the agent with `uiTree.ts`'s rules, so the two cannot drift. A text field's and a
- * password's text never leave here.
+ * password's text never leave here. Under a switch or checkbox with no name, its row goes along, for the title.
  *
  * Measured on Pixel_9_tapflow Android 14 (m4, `.work` P4 plan): 26–42 ms p50 including the connection, every one of 192
  * under 100 ms; no frame cost to the app (Compose, Views, React Native). Without FLAG_RETRIEVE_INTERACTIVE_WINDOWS, set
@@ -30,6 +30,8 @@ final class Hit {
 
   /** Deepest first; a branch deeper than this is cut at the top, which names nothing anyway (decor views). */
   private static final int MAX_BRANCH = 64;
+  /** A row of more nodes than this is not sent: cut short, it could give a title the whole row would not. */
+  private static final int MAX_ROW = 64;
   private static final long WINDOWS_WAIT_NS = 300_000_000L;
 
   static String answer(UiAutomation automation, String line, long receivedNs) throws Exception {
@@ -102,8 +104,53 @@ final class Hit {
     }
     JSONArray nodes = new JSONArray();
     for (int i = branch.size() - 1; i >= 0 && nodes.length() < MAX_BRANCH; i--) nodes.put(node(branch.get(i)));
+    JSONObject row = row(branch);
+    if (row != null) out.put("row", row);
     // When the branch was read: a read the touch's up may already have changed is not used (the agent's deadline).
     return out.put("branch", nodes).put("done", System.nanoTime()).toString();
+  }
+
+  /**
+   * The row of the unnamed switch or checkbox the finger is on: every node of the nearest one around it that takes the
+   * touch (itself, where it does), in document order with its parent's index, and which one the control is. The title is
+   * chosen by the agent, with the tree's own rule (`uiTree.ts` `rowTitle`). Null when there is none, or it is too big.
+   */
+  private static JSONObject row(List<AccessibilityNodeInfo> branch) throws Exception {
+    int i = branch.size() - 1;
+    // As `checkedAt`: not past a node that takes the touch itself.
+    while (i >= 0 && !branch.get(i).isCheckable()) {
+      if (clicks(branch.get(i)) || branch.get(i).isEditable()) return null;
+      i--;
+    }
+    if (i < 0 || named(branch.get(i))) return null;
+    AccessibilityNodeInfo control = branch.get(i);
+    int top = i;
+    while (top >= 0 && !clicks(branch.get(top))) top--;
+    JSONArray nodes = new JSONArray();
+    int[] at = {-1};
+    if (!collect(branch.get(top < 0 ? i : top), -1, control, nodes, at) || at[0] < 0) return null;
+    return new JSONObject().put("at", at[0]).put("n", nodes);
+  }
+
+  private static boolean clicks(AccessibilityNodeInfo n) {
+    return n.isClickable() || n.isLongClickable();
+  }
+
+  private static boolean named(AccessibilityNodeInfo n) {
+    return (n.getText() != null && n.getText().length() > 0) || (n.getContentDescription() != null && n.getContentDescription().length() > 0);
+  }
+
+  /** False once there are more than `MAX_ROW`. Leaves out what is not visible, as the dumper does. */
+  private static boolean collect(AccessibilityNodeInfo n, int parent, AccessibilityNodeInfo control, JSONArray out, int[] at) throws Exception {
+    if (out.length() >= MAX_ROW) return false;
+    int mine = out.length();
+    if (n.equals(control)) at[0] = mine;
+    out.put(node(n).put("p", parent));
+    for (int i = 0; i < n.getChildCount(); i++) {
+      AccessibilityNodeInfo c = n.getChild(i);
+      if (c != null && c.isVisibleToUser() && !collect(c, mine, control, out, at)) return false;
+    }
+    return true;
   }
 
   private static JSONObject node(AccessibilityNodeInfo n) throws Exception {

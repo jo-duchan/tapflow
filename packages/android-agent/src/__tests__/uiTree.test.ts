@@ -1,5 +1,6 @@
 import { describe, it, expect } from 'vitest'
 import { dumpRootFloats, parseUiAutomatorDump, parseUiAutomatorTree } from '../uiTree.js'
+import { parseHit, seenAt, type HitNode } from '../touchObservation.js'
 
 const attrs = (over: Record<string, string> = {}): string => {
   const base: Record<string, string> = {
@@ -312,6 +313,38 @@ describe('parseUiAutomatorTree aspect', () => {
   })
 })
 
+/** What `Hit.java` would send for a touch on each control of a dump, put through `seenAt`. */
+function titlesFromHits(xml: string): Array<string | undefined> {
+  const nodes: Array<HitNode & { p: number }> = []
+  const open: number[] = []
+  for (const tag of xml.matchAll(/<node\b([^>]*?)(\/?)>|<\/node>/g)) {
+    if (tag[1] === undefined) { open.pop(); continue }
+    const a = Object.fromEntries([...tag[1].matchAll(/([\w-]+)="([^"]*)"/g)].map((m) => [m[1], m[2]!.replaceAll('&amp;', '&')]))
+    const on = (k: string, bit: number) => (a[k] === 'true' ? bit : 0)
+    const secret = a['password'] === 'true' || /EditText/.test(a['class'] ?? '')
+    nodes.push({
+      c: a['class'], id: a['resource-id'], ...(secret ? {} : { t: a['text'], d: a['content-desc'] }), p: open.at(-1) ?? -1,
+      k: on('clickable', 1) | on('long-clickable', 2) | (/EditText/.test(a['class'] ?? '') ? 4 : 0) | on('password', 8) | on('scrollable', 16) | on('checkable', 32) | on('checked', 64),
+      b: a['bounds']!.match(/-?\d+/g)!.map(Number) as HitNode['b'],
+    })
+    if (!tag[2]) open.push(nodes.length - 1)
+  }
+  const within = (i: number, top: number): boolean => i === top || (i > top && within(nodes[i]!.p, top))
+  return nodes.flatMap((n, i) => {
+    if (!(n.k! & 32)) return []
+    const branch: HitNode[] = []
+    for (let k = i; k >= 0; k = nodes[k]!.p) branch.push(nodes[k]!)
+    let top = i
+    while (top >= 0 && !(nodes[top]!.k! & 3)) top = nodes[top]!.p
+    if (top < 0) top = i
+    const inRow = nodes.flatMap((_, k) => (within(k, top) ? [k] : []))
+    const row = n.t || n.d ? undefined : { at: inRow.indexOf(i), n: inRow.map((k) => ({ ...nodes[k]!, p: k === top ? -1 : inRow.indexOf(nodes[k]!.p) })) }
+    const hit = parseHit(JSON.stringify({ rx: 1, done: 2, w: 1080, h: 2400, type: 1, pkg: 'app', branch, row }))!
+    const seen = seenAt(hit, 'app')
+    return [seen?.kind === 'app' ? seen.observation.rowLabel : undefined]
+  })
+}
+
 describe('rowLabel — the title of the row an unnamed control belongs to', () => {
   const node = (over: Record<string, string>, inner = ''): string => inner ? `<node ${attrs(over)}>${inner}</node>` : `<node ${attrs(over)} />`
   const text = (t: string, over: Record<string, string> = {}) => node({ class: 'android.widget.TextView', text: t, 'resource-id': 'android:id/title', bounds: '[60,1020][600,1080]', ...over })
@@ -320,7 +353,13 @@ describe('rowLabel — the title of the row an unnamed control belongs to', () =
   /** A settings row, as `date.xml` has it: the row takes the touch, the switch in a frame of its own does not. */
   const row = (inner: string, over: Record<string, string> = {}) => node({ class: 'android.widget.LinearLayout', clickable: 'true', bounds: '[0,1000][1080,1140]', ...over }, inner)
   const frame = (inner: string) => node({ class: 'android.widget.LinearLayout', 'resource-id': 'android:id/widget_frame', bounds: '[880,1000][1080,1140]' }, inner)
-  const titles = (xml: string) => parseUiAutomatorDump(xml).filter((e) => e.checked !== undefined).map((e) => e.rowLabel)
+  /** Each control's title in the tree, held to the one a touch on it is reported with (`Hit.row`, as the jar sends it). */
+  const titles = (xml: string) => {
+    const got = parseUiAutomatorDump(xml).filter((e) => e.checked !== undefined).map((e) => e.rowLabel)
+    // A dump cut short has no counterpart: a row is sent whole or not at all.
+    if (xml.match(/<node\b[^>]*[^/]>/g)?.length === xml.match(/<\/node>/g)?.length) expect(titlesFromHits(xml)).toEqual(got)
+    return got
+  }
 
   it('is the title of a settings row, not its summary, and leaves every label as it was', () => {
     const els = parseUiAutomatorDump(wrap(row(text('Bold text') + summary('For reading') + frame(box()))))

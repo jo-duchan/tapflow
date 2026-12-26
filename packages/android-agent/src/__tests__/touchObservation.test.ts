@@ -30,6 +30,33 @@ describe('parseHit', () => {
 })
 
 describe('seenAt', () => {
+  describe('the title of an unnamed control\'s row', () => {
+    const row = (over: Array<Partial<HitNode> & { p: number }>) => ({ at: 2, n: [
+      { ...node('android.widget.LinearLayout', { k: 1 }), p: -1 }, { ...node('android.widget.TextView', { t: 'Wi-Fi', id: 'android:id/title' }), p: 0 },
+      { ...node('android.widget.Switch', { id: 'android:id/switch_widget', k: 32 }), p: 0 }, ...over.map((o) => ({ ...node('android.view.View'), ...o })),
+    ] })
+    const branch = [node('android.widget.Switch', { id: 'android:id/switch_widget', k: 32 }), node('android.widget.LinearLayout', { k: 1 })]
+    const titled = (r: unknown) => { const seen = seenAt(parseHit(JSON.stringify(hitOf(branch, { row: r as NonNullable<HitAnswer['row']> })))!, APP); return seen?.kind === 'app' ? seen.observation.rowLabel : 'elsewhere' }
+
+    it('is said beside what the control is named by', () => {
+      expect(titled(row([]))).toBe('Wi-Fi')
+      expect(titled(undefined)).toBeUndefined()
+    })
+    it('is said whole or not at all, since a cut one could be another row\'s', () => {
+      const of = (length: number) => { const r = row([]); r.n[1]!.t = 'x'.repeat(length); return titled(r) }
+      expect(of(1024)).toBe('x'.repeat(1024))
+      expect(of(1025)).toBeUndefined()
+    })
+    it('is not said of a row holding something typed into, whose text stays on the device', () => {
+      expect(titled(row([{ k: 4, p: 0 }]))).toBeUndefined()
+    })
+    it('is not read from a row with a node that cannot be read, or a parent that comes after it', () => {
+      expect(titled(row([{ b: [1] as unknown as HitNode['b'], p: 0 }]))).toBeUndefined()
+      expect(titled(row([{ p: 9 }]))).toBeUndefined()
+      expect(titled({ ...row([]), at: 7 })).toBeUndefined()
+    })
+  })
+
   it('names a Compose button by the test tag above it, as the tree names it', () => {
     const seen = seenAt(parseHit(SUBMIT)!, APP)
     expect(seen).toEqual({
