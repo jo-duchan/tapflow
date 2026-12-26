@@ -5,7 +5,7 @@ import { WebGLVideoRenderer } from '../WebGLVideoRenderer'
 /** Minimal renderer seam — satisfied by WebGLVideoRenderer, mockable in tests. */
 export interface FrameRenderer {
   /** Takes ownership of `frame` and closes it — callers must not close it. */
-  drawFrame(frame: VideoFrame): { width: number; height: number } | null
+  drawFrame(frame: VideoFrame, visibleSize?: (decoded: DecoderSize) => DecoderSize): DecoderSize | null
   dispose(): void
 }
 
@@ -31,6 +31,7 @@ export class WebCodecsDecoder implements Decoder {
   private decodedCb?: (presentTime: number, sample?: DecodeSample) => void
   private lastSample?: DecodeSample
   private readonly presented = new Set<() => void>()
+  private visibleSize?: (decoded: DecoderSize) => DecoderSize
 
   constructor(createRenderer: (canvas: HTMLCanvasElement) => FrameRenderer = defaultRenderer) {
     this.canvas = document.createElement('canvas')
@@ -41,6 +42,7 @@ export class WebCodecsDecoder implements Decoder {
   get surface(): HTMLCanvasElement { return this.canvas }
   get size(): DecoderSize | null { return this._size }
 
+  setVisibleSize(of: (decoded: DecoderSize) => DecoderSize): void { this.visibleSize = of }
   onResize(cb: (size: DecoderSize) => void): void { this.resizeCb = cb }
   onDecodedFrame(cb: (presentTime: number, sample?: DecodeSample) => void): void {
     this.decodedCb = cb
@@ -62,7 +64,7 @@ export class WebCodecsDecoder implements Decoder {
   }
 
   private render(frame: VideoFrame): void {
-    const size = this.renderer.drawFrame(frame)
+    const size = this.renderer.drawFrame(frame, this.visibleSize)
     if (!size) return
     this.decodedCb?.(performance.now(), this.lastSample)
     this.lastSample = undefined

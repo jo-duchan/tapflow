@@ -37,10 +37,10 @@ const frame = () => ({ displayWidth: 1, displayHeight: 1, close: vi.fn() }) as u
 function emitFrame() { MockVideoDecoder.instances[0].init.output(frame()) }
 
 function mockRenderer(size: DecoderSize | null = { width: 640, height: 480 }): {
-  drawFrame: Mock<(frame: VideoFrame) => DecoderSize | null>; dispose: Mock<() => void>
+  drawFrame: Mock<(frame: VideoFrame, visibleSize?: (decoded: DecoderSize) => DecoderSize) => DecoderSize | null>; dispose: Mock<() => void>
 } {
   return {
-    drawFrame: vi.fn<(frame: VideoFrame) => DecoderSize | null>(() => size),
+    drawFrame: vi.fn<(frame: VideoFrame, visibleSize?: (decoded: DecoderSize) => DecoderSize) => DecoderSize | null>(() => size),
     dispose: vi.fn<() => void>(),
   }
 }
@@ -106,6 +106,16 @@ describe('WebCodecsDecoder — 프레임 출력 시 렌더/size/onResize', () =>
     feedReady(d)
     emitFrame(); emitFrame()
     expect(onResize).toHaveBeenCalledTimes(2)
+  })
+
+  it('hands the renderer what says how much of a frame is picture', () => {
+    const renderer = mockRenderer({ width: 1179, height: 2556 })
+    const d = new WebCodecsDecoder(() => renderer)
+    const visible = (size: DecoderSize) => ({ ...size, width: 1179 })
+    d.setVisibleSize(visible)
+    feedReady(d)
+    emitFrame()
+    expect(renderer.drawFrame.mock.lastCall?.[1]).toBe(visible)
   })
 
   it('drawFrame이 null이면 size/onResize를 갱신하지 않는다', () => {

@@ -26,9 +26,9 @@ const chrome = {
   screenCornerRadius: 40, logicalWidth: 390, logicalHeight: 844, buttons: [],
 } as unknown as React.ComponentProps<typeof IOSDeviceScreen>['chrome']
 
-function Harness() {
-  const screen = useIOSScreen({ chrome, binaryFrameHandlerRef: { current: undefined }, fps: 0, frameCount: { current: 0 } })
-  return <IOSDeviceScreen screen={screen} chrome={chrome} turn={iosTurn(undefined, false)} joined fps={0} />
+function Harness({ of = chrome }: { of?: typeof chrome }) {
+  const screen = useIOSScreen({ chrome: of, binaryFrameHandlerRef: { current: undefined }, fps: 0, frameCount: { current: 0 } })
+  return <IOSDeviceScreen screen={screen} chrome={of} turn={iosTurn(undefined, false)} joined fps={0} />
 }
 
 // Animation frames advance only when a test says so.
@@ -98,5 +98,18 @@ describe('useIOSScreen — the recording/screenshot mirror', () => {
     tick()
     expect(listeners.size).toBe(0)
     expect(drawImage).not.toHaveBeenCalled()
+  })
+})
+
+describe('useIOSScreen — a padded frame', () => {
+  it('tells the decoder the size of the screen by the latest chrome', () => {
+    let visible: ((s: Size) => Size) | undefined
+    const { d } = decoder(true)
+    d.setVisibleSize = (of) => { visible = of }
+    const view = render(<Harness />)
+    act(() => { captured.onDecoderReady?.(d) })
+    expect(visible?.({ width: 1180, height: 2556 })).toEqual({ width: 1180, height: 2556 }) // 390×844 pt is not this screen
+    view.rerender(<Harness of={{ ...chrome, logicalWidth: 393, logicalHeight: 852 }} />)
+    expect(visible?.({ width: 1180, height: 2556 })).toEqual({ width: 1179, height: 2556 })
   })
 })

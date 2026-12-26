@@ -36,6 +36,12 @@ export interface Decoder {
   readonly surface: HTMLCanvasElement | HTMLVideoElement
   /** Latest decoded frame size; null until the first frame. */
   readonly size: DecoderSize | null
+  /**
+   * Says how much of a frame is picture, asked per frame with the decoded size. What is past it, at the right or the
+   * bottom, is not drawn, and `size` and `surface` are of the answer. Optional: iOS pads an odd screen (`nativeFrameSize`)
+   * only on the native tier, which WebCodecs decodes.
+   */
+  setVisibleSize?(of: (decoded: DecoderSize) => DecoderSize): void
   /** Registers a callback fired once per size change (first frame, rotation). */
   onResize(cb: (size: DecoderSize) => void): void
   /**

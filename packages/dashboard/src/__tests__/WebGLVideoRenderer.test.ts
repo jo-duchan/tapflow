@@ -82,6 +82,20 @@ describe('WebGLVideoRenderer — drawFrame', () => {
     expect(calls.drawArrays).toBeDefined()
   })
 
+  it('draws a padded frame 1:1 from the top left into a canvas of its visible size, so the padding is cut', () => {
+    const { gl, calls } = mockGL()
+    const canvas = mockCanvas(gl)
+    const r = new WebGLVideoRenderer(canvas)
+    r.init()
+    expect(r.drawFrame(mockFrame(1180, 1180), () => ({ width: 1179, height: 1179 }))).toEqual({ width: 1179, height: 1179 })
+    expect([canvas.width, canvas.height]).toEqual([1179, 1179])
+    // GL's y runs up from the bottom: -1 puts the extra row below the canvas, not above it.
+    expect(calls.viewport).toEqual([[0, -1, 1180, 1180]])
+    // The same canvas with the frame no longer padded: the viewport follows the frame, not the canvas.
+    r.drawFrame(mockFrame(1179, 1179))
+    expect(calls.viewport.at(-1)).toEqual([0, 0, 1179, 1179])
+  })
+
   it('init 전 drawFrame은 frame.close 후 null 반환(throw 안 함)', () => {
     const r = new WebGLVideoRenderer(mockCanvas(mockGL().gl)) // init 미호출
     const frame = mockFrame(100, 200)

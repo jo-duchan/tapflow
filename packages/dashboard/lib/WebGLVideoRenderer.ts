@@ -87,6 +87,7 @@ function initGLState(canvas: HTMLCanvasElement): GLState | null {
  */
 export class WebGLVideoRenderer {
   private state: GLState | null = null
+  private viewport = ''
 
   constructor(private readonly canvas: HTMLCanvasElement) {}
 
@@ -96,18 +97,28 @@ export class WebGLVideoRenderer {
   }
 
   // Uploads VideoFrame directly to GPU texture (no CPU copy) and renders.
-  // Returns the frame dimensions on success so callers can track videoSize.
-  drawFrame(frame: VideoFrame): { width: number; height: number } | null {
+  // Returns the drawn dimensions on success so callers can track videoSize: the frame's, or what `visibleSize` says of
+  // it is picture. The frame is still drawn at its own size, 1:1, with its top left at the canvas's, so what is past
+  // the canvas is cut off and nothing is rescaled.
+  drawFrame(
+    frame: VideoFrame,
+    visibleSize?: (decoded: { width: number; height: number }) => { width: number; height: number },
+  ): { width: number; height: number } | null {
     const s = this.state
     if (!s) { frame.close(); return null }
 
     const fw = frame.displayWidth
     const fh = frame.displayHeight
     try {
-      if (this.canvas.width !== fw || this.canvas.height !== fh) {
-        this.canvas.width = fw
-        this.canvas.height = fh
-        s.gl.viewport(0, 0, fw, fh)
+      const { width, height } = visibleSize?.({ width: fw, height: fh }) ?? { width: fw, height: fh }
+      if (this.canvas.width !== width || this.canvas.height !== height) {
+        this.canvas.width = width
+        this.canvas.height = height
+      }
+      const viewport = `${fw}x${fh}/${height}`
+      if (this.viewport !== viewport) {
+        this.viewport = viewport
+        s.gl.viewport(0, height - fh, fw, fh) // GL counts from the bottom: this puts the frame's top at the canvas's
       }
 
       s.gl.activeTexture(s.gl.TEXTURE0)
@@ -119,7 +130,7 @@ export class WebGLVideoRenderer {
       s.gl.bindVertexArray(null)
       s.gl.bindTexture(s.gl.TEXTURE_2D, null)
 
-      return { width: fw, height: fh }
+      return { width, height }
     } finally {
       frame.close() // always release the GPU frame, even if a GL call throws
     }
