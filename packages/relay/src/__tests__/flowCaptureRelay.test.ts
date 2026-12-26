@@ -414,6 +414,25 @@ describe('Flow Capture through the relay', () => {
         .toEqual([expect.objectContaining({ kind: 'landed', requestId: 'r1', landed: { on: 'alert', id: 'com.apple.springboard' } })])
     })
 
+    it('keeps that a recorded tap was not read in time, once and from the session\'s own agent only', async () => {
+      const alice = await browser(1)
+      await join(alice)
+      await tap(alice, 'r1')
+      await tap(alice, 'r2')
+      const other = new WebSocket(`ws://127.0.0.1:${relayPort}`)
+      open.push(other)
+      await waitForOpen(other)
+      other.send(JSON.stringify({ type: 'agent:register', platform: 'ios', agentName: `other-agent-m-${seq}`, devices: [{ id: 'dev-9', name: 'iPhone 17', platform: 'ios', status: 'booted' }] }))
+      await waitForType(other, 'agent:registered')
+      other.send(JSON.stringify({ type: 'capture:missed', sessionId, requestId: 'r2' }))
+      // Answered after the message above, so that one has been read by now.
+      other.send(JSON.stringify({ type: 'agent:devices', devices: [] }))
+      await waitForType(other, 'agent:devices-applied')
+      for (const requestId of ['nobody', 'r1', 'r1']) agent.send(JSON.stringify({ type: 'capture:missed', sessionId, requestId }))
+      await tap(alice, 'r3')
+      expect((await snapshot(1))!.entries.filter((e) => e.kind === 'missed')).toEqual([expect.objectContaining({ kind: 'missed', requestId: 'r1' })])
+    })
+
     it('tells the agent it keeps them, on every boot', async () => {
       const alice = await browser(1)
       await join(alice)

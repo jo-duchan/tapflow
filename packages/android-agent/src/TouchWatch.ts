@@ -1,4 +1,4 @@
-import type { CaptureLanded, CaptureTouched, TouchObservation } from '@tapflowio/protocol'
+import type { CaptureLanded, CaptureMissed, CaptureTouched, TouchObservation } from '@tapflowio/protocol'
 import { performance } from 'perf_hooks'
 import { createLogger } from '@tapflowio/agent-core'
 import { AFTER_NS, judgeTouch, landingOf, parseFramestats, parseHit, seenAt } from './touchObservation.js'
@@ -14,6 +14,8 @@ export interface TouchWatchDeps {
   /** Where each touch went down (#1214), for a relay that takes `capture:landed`; absent, none is sent. `home` is the
    *  launcher's package, or `null` when it cannot be read. */
   landings?: { send: (msg: CaptureLanded) => void; home: (serial: string) => Promise<string | null> }
+  /** A tap whose hit was not read in time, for a relay that takes `capture:missed`; absent, none is sent. */
+  missed?: (msg: CaptureMissed) => void
   /** Monotonic milliseconds, the clock `hit`'s `writtenAt` is on. */
   now?: () => number
   sleep?: (ms: number) => Promise<void>
@@ -237,17 +239,23 @@ export class TouchWatch {
     const res = await g.hit
     const hit = parseHit(res?.answer)
     if (this.stopped) return
-    if (!res || !hit || g.offsetNs === undefined) { this.lost = true; return }
+    // Said, not only dropped: the person can check a step named without it. Not of a touch with no app under test, whose
+    // report would not have come either.
+    const missed = () => {
+      this.lost = true
+      if (!moved && g.pkg) this.deps.missed?.({ type: 'capture:missed', sessionId, requestId })
+    }
+    if (!res || !hit || g.offsetNs === undefined) return missed()
     const offsetNs = g.offsetNs
     const device = (ms: number) => Math.round(ms * MS + offsetNs)
     const downNs = device(g.downAt), upNs = device(g.upAt!)
-    if (hit.done === undefined || hit.done > Math.min(downNs + LONG_PRESS_MS * MS, upNs)) { this.lost = true; return }
+    if (hit.done === undefined || hit.done > Math.min(downNs + LONG_PRESS_MS * MS, upNs)) return missed()
     const pkg = g.pkg
     if (!pkg) return
     const seen = seenAt(hit, pkg)
     // Known to be elsewhere (the launcher, another app): not the app's touch, so nothing is lost by it.
     if (seen?.kind === 'elsewhere') return
-    if (!seen) { this.lost = true; return }
+    if (!seen) return missed()
     const wait = g.upAt! + AFTER_NS / MS + SETTLE_MS - this.now()
     if (wait > 0) await this.sleep(wait)
     if (this.stopped) return

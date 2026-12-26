@@ -132,6 +132,7 @@ export const copy = {
   stepDetails: (label: string) => `Details of ${label}`,
   fragile: 'fragile',
   notComparedReason: 'Its screen was not compared: you chose Continue anyway when most of it was different.',
+  missedReason: 'tapflow could not read what this tap touched. Check the step.',
   auto: 'auto',
   skipped: 'not in the flow',
   secret: 'secret',

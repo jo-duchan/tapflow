@@ -1,4 +1,4 @@
-import type { CaptureLanded, CaptureTouched } from '@tapflowio/protocol'
+import type { CaptureLanded, CaptureMissed, CaptureTouched } from '@tapflowio/protocol'
 import { describe, expect, it, vi } from 'vitest'
 import { TouchWatch } from '../TouchWatch.js'
 
@@ -12,7 +12,7 @@ const framestats = (pid: number, completedHostMs: number[]) =>
   `** Graphics info for pid ${pid} [${APP}] **\n\n---PROFILEDATA---\n${HEADER}\n`
   + completedHostMs.map((t) => `0,0,${t * MS + OFFSET - 20 * MS},0,${t * MS + OFFSET}`).join('\n') + '\n---PROFILEDATA---\n'
 
-interface Answer { pkg?: string; type?: number; branch?: unknown[]; readAfterMs?: number; none?: boolean; delayMs?: number }
+interface Answer { pkg?: string; type?: number; branch?: unknown[]; readAfterMs?: number; none?: boolean; noWindow?: boolean; delayMs?: number }
 
 /**
  * A watch on a fake clock: `hit` answers as the jar would, its branch read `readAfterMs` after the request (on the
@@ -23,6 +23,7 @@ function rig(opts: { answers?: Answer[]; frames?: number[] | (() => number[]); p
   const sent: CaptureTouched[] = []
   /** Landings (#1214), and the order both kinds were sent in. */
   const landed: CaptureLanded[] = []
+  const missed: CaptureMissed[] = []
   const order: string[] = []
   const holds: boolean[] = []
   const answers = [...(opts.answers ?? [])]
@@ -37,7 +38,7 @@ function rig(opts: { answers?: Answer[]; frames?: number[] | (() => number[]); p
       return {
         writtenAt: now,
         answer: JSON.stringify({
-          rx, done: rx + (a.readAfterMs ?? 14) * MS, w: 1000, h: 2000, type: a.type ?? 1, pkg: a.pkg ?? APP, under: APP,
+          rx, done: rx + (a.readAfterMs ?? 14) * MS, w: 1000, h: 2000, ...(a.noWindow ? {} : { type: a.type ?? 1 }), pkg: a.pkg ?? APP, under: APP,
           branch: a.branch ?? [{ c: 'android.widget.Button', id: 'form.submit', t: 'Submit', k: 1, b: [100, 200, 300, 400] }],
         }),
       }
@@ -46,6 +47,7 @@ function rig(opts: { answers?: Answer[]; frames?: number[] | (() => number[]); p
     ping: vi.fn(async () => {}),
     hold: vi.fn(async (_serial: string, on: boolean) => { holds.push(on) }),
     send: (m: CaptureTouched) => { sent.push(m); order.push('touched') },
+    missed: (m: CaptureMissed) => { missed.push(m) },
     ...('home' in opts ? { landings: { send: (m: CaptureLanded) => { landed.push(m); order.push('landed') }, home: async () => opts.home ?? null } } : {}),
   }
   const pkg = 'pkg' in opts ? opts.pkg : APP
@@ -57,7 +59,7 @@ function rig(opts: { answers?: Answer[]; frames?: number[] | (() => number[]); p
     return id
   }
   const advance = (ms: number) => { now += ms }
-  return { watch, sent, landed, order, holds, deps, tap, advance, clock: () => now }
+  return { watch, sent, missed, landed, order, holds, deps, tap, advance, clock: () => now }
 }
 
 describe('TouchWatch', () => {
@@ -398,6 +400,53 @@ describe('TouchWatch', () => {
     watch.stop()
     await watch.settled()
     expect(sent).toEqual([])
+  })
+})
+
+describe('TouchWatch, a tap whose hit was not read in time', () => {
+  it.each([
+    ['read after the up', { readAfterMs: 120 }],
+    ['never answered', { none: true }],
+    ['answered with no window to judge by', { noWindow: true }],
+  ] as Array<[string, Answer]>)('says so once when the hit was %s, and reports nothing', async (_why, answer) => {
+    const { watch, sent, missed, tap } = rig({ answers: [answer] })
+    tap(0.2, 0.15, 100, 'rq-1')
+    await watch.settled()
+    expect(sent).toEqual([])
+    expect(missed).toEqual([{ type: 'capture:missed', sessionId: 's1', requestId: 'rq-1' }])
+  })
+
+  it('says nothing for a tap it reported, one outside the app, or one with no app under test', async () => {
+    const { watch, sent, missed, tap } = rig({ frames: [1_200], answers: [{}, { pkg: 'com.google.android.apps.nexuslauncher', type: 1 }] })
+    tap(0.2, 0.15)
+    tap(0.6, 0.6)
+    await watch.settled()
+    expect(sent).toHaveLength(1)
+    expect(missed).toEqual([])
+    const none = rig({ pkg: undefined, answers: [{ readAfterMs: 120 }] })
+    none.tap(0.2, 0.15)
+    await none.watch.settled()
+    expect(none.missed).toEqual([])
+  })
+
+  it('says nothing for a swipe, a cancelled touch, or one still waiting when the watch stops', async () => {
+    const swipe = rig({ answers: [{ readAfterMs: 900 }] })
+    swipe.watch.down(0.5, 0.8, { x: 0.5, y: 0.8 })
+    swipe.advance(100)
+    swipe.watch.move(0.5, 0.3)
+    swipe.watch.up('s1', 'rq-swipe')
+    await swipe.watch.settled()
+    expect(swipe.missed).toEqual([])
+    const cancelled = rig({ answers: [{ none: true }] })
+    cancelled.watch.down(0.5, 0.8, { x: 0.5, y: 0.8 })
+    cancelled.watch.cancel()
+    await cancelled.watch.settled()
+    expect(cancelled.missed).toEqual([])
+    const stopped = rig({ answers: [{ none: true }] })
+    stopped.tap(0.2, 0.15)
+    stopped.watch.stop()
+    await stopped.watch.settled()
+    expect(stopped.missed).toEqual([])
   })
 })
 

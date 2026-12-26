@@ -544,10 +544,11 @@ export interface AgentRegistered {
 /** Values of `AgentRegistered.features`. An agent meeting one it does not know ignores it.
  *  `'device-updates'`: the relay takes `agent:devices` and answers `agent:devices-applied`.
  *  `'touch-landings'`: the relay takes `capture:landed` (#1214).
+ *  `'touch-missed'`: the relay takes `capture:missed`.
  *  `'app-logs'`: the relay takes `app:log` and forwards it to the session's holder (#1132).
  *  `'app-log-watch'`: the relay sends `app:logs:watch` / `app:logs:unwatch` and takes `app:log` with a `watchId` and
  *  `app:log:run`, so the app's output is shown however it was opened, not only after a Launch. */
-export type RelayAgentFeature = 'device-updates' | 'touch-landings' | 'app-logs' | 'app-log-watch'
+export type RelayAgentFeature = 'device-updates' | 'touch-landings' | 'touch-missed' | 'app-logs' | 'app-log-watch'
 
 /** The relay's answer to `agent:devices`: the sessions it made for devices that appeared, and the ones it removed
  *  for devices that left. Not correlated: the agent sends at most one list at a time per socket, and a list lost
@@ -2365,6 +2366,20 @@ export interface CaptureLanded {
   landed: TouchLanding
 }
 
+/**
+ * Agent → relay: what the tap `requestId` (its `input:touch:end`'s) hit could not be read in time, so no
+ * `capture:touched` comes for it. Its own message, not an empty observation: an observation says the touch was on the
+ * app, and this one can have been anywhere (an icon on the home screen), so nothing may place a touch by it. A hold that did not move sends it
+ * too; Flow Capture keeps it for taps. Not sent for a touch that moved, was cancelled, or was seen to be outside the app. Android only: iOS reads a touch inside the
+ * app as it goes down. Sent only to a relay whose `agent:registered` named `'touch-missed'`, and kept for a person's
+ * recording: an MCP holder is not told.
+ */
+export interface CaptureMissed {
+  type: 'capture:missed'
+  sessionId: string
+  requestId: string
+}
+
 export type AgentToRelay =
   | AgentRegister
   | AgentDevices
@@ -2378,6 +2393,7 @@ export type AgentToRelay =
   | UiKeyboardResponse
   | CaptureTouched
   | CaptureLanded
+  | CaptureMissed
 
 // ── stream socket → relay ────────────────────────────────────────────────────
 

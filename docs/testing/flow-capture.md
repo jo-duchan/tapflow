@@ -104,6 +104,8 @@ Badges flag steps that need a look:
 | **not in the flow** | Something a flow cannot express, such as switching the network, cut, showing or hiding the on-screen keyboard, or a long press of more than 60 seconds. The card says why. |
 | **by position** | The step finds its element by its place among similar elements. |
 
+On Android, tapflow reads what a tap touched before you lift your finger. The read can fail, or come too late on a quick tap or a busy Mac, and the card then says **tapflow could not read what this tap touched. Check the step.** Make sure the step names the element you tapped. The step is also marked **fragile** when it taps a recorded point, finds its element by its place, or taps a switch or checkbox.
+
 Keys tapped on the on-screen keyboard become one typing step for the field. A Done or Search key that closed the keyboard becomes an `imeAction` step.
 
 A typing step into a secure text field keeps only a secret's name. Check the other typing steps for values that must not go into the file ([Secrets](#secrets)).

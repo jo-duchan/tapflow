@@ -174,6 +174,8 @@ describe('MCP capture observation through the relay', () => {
     // A requestId this holder never sent (another holder's, or forged) is not passed on.
     agent.send(touched('not-mine', 'Forged'))
     agent.send(touched('mine', 'Login'))
+    // Not passed on: the next observation is the landing.
+    agent.send(JSON.stringify({ type: 'capture:missed', sessionId, requestId: 'mine' }))
     agent.send(JSON.stringify({ type: 'capture:landed', sessionId, requestId: 'mine', landed: { on: 'app' } }))
     const first = await waitForType<{ type: string; requestId: string; touched?: { element?: { label?: string } } }>(mcp, 'capture:observation')
     expect(first).toMatchObject({ requestId: 'mine', touched: { element: { label: 'Login' } } })

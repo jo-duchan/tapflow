@@ -103,6 +103,10 @@ export interface CapturedStep {
    *  or in an earlier Match of the same capture (#1178). Set by the dashboard's Match; nothing here reads it. Apart from
    *  `fragile`, which holds one reason, since a step can be both. */
   notCompared?: true
+  /** A tap whose hit was not read in time (`RawStep.missed`), named where that matters most: by its place among elements
+   *  alike, or on a switch or checkbox, whose state then went unread too. Edit marks it; any other missed tap only says
+   *  so. Apart from `fragile` for the reason `notCompared` is. */
+  unsureTarget?: true
   /** Typed into a field that hides its text, or one whose kind could not be read: kept out of the flow as a secret. */
   secret?: { value: string; known: boolean }
   /** Turned into a step that says what the person meant (`scroll { until }`). */
@@ -417,6 +421,11 @@ export function matchStep(raw: RawStep, ctx: MatchContext): CapturedStep {
   return 'keyboard' in raw && raw.keyboard === 'unknown' && matched.step ? { ...matched, fragile: 'keyboard-unknown' } : matched
 }
 
+/** Whether a tap nobody read the hit of is on something the tree alone names weakly (`CapturedStep.unsureTarget`). */
+function unsureTarget(tree: UIElement[], p: Point, selector: Selector): boolean {
+  return selector.index !== undefined || tree.some((e) => isControl(e) && contains(e, p))
+}
+
 function matchAction(raw: RawStep, ctx: MatchContext): CapturedStep {
   if (raw.outcome === 'refused') return { raw, step: null, skipped: 'refused' }
   if (raw.dropped) return { raw, step: null, skipped: raw.dropped }
@@ -428,7 +437,7 @@ function matchAction(raw: RawStep, ctx: MatchContext): CapturedStep {
       const t = target(ctx.tree, p, reach, raw.touched)
       const seen = { tree: ctx.tree, ...(ctx.interfaceTurn !== undefined ? { interfaceTurn: ctx.interfaceTurn } : {}) }
       return 'selector' in t
-        ? { raw, step: { type: 'tapOn', selector: t.selector, ...(t.inElement ? { inElement: t.inElement } : {}) }, ...seen, unnamed: { type: 'tapPoint', at: p } }
+        ? { raw, step: { type: 'tapOn', selector: t.selector, ...(t.inElement ? { inElement: t.inElement } : {}) }, ...seen, unnamed: { type: 'tapPoint', at: p }, ...(raw.missed && unsureTarget(ctx.tree, p, t.selector) ? { unsureTarget: true as const } : {}) }
         : { raw, step: { type: 'tapPoint', at: p }, fragile: t.fragile, ...seen }
     }
     case 'longPress': {

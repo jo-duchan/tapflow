@@ -1832,6 +1832,7 @@ export class RelayServer {
       case 'ui:keyboard:response': this.handleUIKeyboardResponse(ws, msg); break
       case 'capture:touched':    this.handleCaptureTouched(ws, msg); break
       case 'capture:landed':     this.handleCaptureLanded(ws, msg); break
+      case 'capture:missed':     this.handleCaptureMissed(ws, msg); break
       case 'agents:list': {
         this.sendTo(ws, {
           type: 'agents:listed',
@@ -3021,7 +3022,7 @@ export class RelayServer {
     // which only held while every device got a session — now that some are rebound, the arrays have
     // different lengths and index alignment would hand the agent someone else's session id.
     const registeredSessions = devices.map((d) => ({ deviceId: d.id, sessionId: byDeviceId.get(d.id)! }))
-    this.sendTo(ws, { type: 'agent:registered', registeredSessions, features: ['device-updates', 'touch-landings', 'app-logs', 'app-log-watch'] })
+    this.sendTo(ws, { type: 'agent:registered', registeredSessions, features: ['device-updates', 'touch-landings', 'touch-missed', 'app-logs', 'app-log-watch'] })
 
     // After the state is final: the browser answers this with `device:boot` on the same session id.
     for (const sessionId of rebound.values()) {
@@ -4646,6 +4647,14 @@ export class RelayServer {
     if (!session || session.agentSocket !== ws) return
     this.captures.recordLanded(session.id, captureHolder(session), msg.requestId, msg.landed)
     this.passObservation(session, msg.requestId, { landed: msg.landed })
+  }
+
+  /** What a recorded tap hit was not read in time. Only the session's own agent says so. Not passed to an MCP holder,
+   *  whose record already names such a tap from the tree it read before it. */
+  private handleCaptureMissed(ws: WebSocket, msg: Inbound<'capture:missed'>): void {
+    const session = this.sessions.get(msg.sessionId)
+    if (!session || session.agentSocket !== ws) return
+    this.captures.recordMissed(session.id, captureHolder(session), msg.requestId)
   }
 
   /** Whether the session's holder is the MCP client that armed observation (L6a). */
