@@ -3,7 +3,7 @@ import {
   recordedTurns, replaced, sameScreenShape, turnsBetween, type Direction,
   reportedTap, toScreen, replayStep, runFlow, scrollDirectionOf, segment, selectorFor, exactUntil, SocketFlowDriver, statusBarRect,
   diffAreas, SCREEN_DIFF_THRESHOLD, withoutAreas, type ScreenCells,
-  switchAt, switchTurns, withTurn, type FragileReason, type TurnStep,
+  centre, namedAsRecorded, switchAt, switchTurns, withTurn, type FragileReason, type TurnStep,
   toFlowSteps, waitForStableScreen, madeMidTransition, type CapturedStep, type Flow, type FlowResult, type KeyModifier, type MatchContext,
   type PinchFingers, type RawStep, type ScreenRect, type ScrollDirection, type Selector, type Step, type StepExpect, type StepRange,
 } from '@tapflowio/flow-runner/browser'
@@ -369,8 +369,12 @@ interface NamedTap { selector: Selector; tap: Step; unnamed: Step; target: UIEle
 const pictureUrl = (shot: Uint8Array | null | undefined): string | undefined =>
   shot ? URL.createObjectURL(new Blob([shot as BlobPart], { type: 'image/jpeg' })) : undefined
 
-/** A switch's tap as Match made it (`turnSwitch`): the screen it was pressed on, and the step it is when it was seen to turn. */
-interface Turned { before: UIElement[]; touched: UIElement; shot?: Uint8Array | null; turn?: TurnStep; restored?: TurnStep; fragile?: FragileReason }
+/** The picture of the screen a step's elements are from: none, rather than another screen's, when it could not be taken. */
+const pictureOf = (turned: Turned | undefined, shot: Uint8Array | null): Uint8Array | null => (turned?.shot === undefined ? shot : turned.shot)
+
+/** A switch's tap as Match made it (`turnSwitch`): the screen it was pressed on, and the step it is when it was seen to
+ *  turn. `shot` is there, `null` when it could not be taken, only when `before` is not the screen read before the tap. */
+interface Turned { before: UIElement[]; touched: UIElement; shot?: Uint8Array | null; turn?: TurnStep; restored?: TurnStep; fragile?: FragileReason; byState?: boolean; restoredByState?: boolean }
 
 const OPPOSITE: Record<ScrollDirection, ScrollDirection> = { up: 'down', down: 'up', left: 'right', right: 'left' }
 
@@ -562,18 +566,19 @@ export async function matchRange(
     if (result.status === 'failed' && result.failureKind === 'environment') throw new Error(result.failureMessage ?? 'The session ended.')
     return result.status === 'passed'
   }
-  const runTurn = async (turn: TurnStep): Promise<'already' | 'turned' | 'pressed' | 'not-pressed'> => {
+  const runTurn = async (turn: TurnStep): Promise<{ did: 'already' | 'turned' | 'pressed' | 'not-pressed'; selector?: Selector; byState?: boolean }> => {
     const result = await runFlow({ name: 'match', steps: [turn] }, driver, {
-      platform: tap.platform, clock, ...(sentAt !== undefined ? { lastAction: { at: sentAt } } : {}),
+      platform: tap.platform, clock, nameTouches: true, ...(sentAt !== undefined ? { lastAction: { at: sentAt } } : {}),
     })
-    const pressed = result.steps[0]?.pressed === true
+    const ran = result.steps[0]
+    const pressed = ran?.pressed === true
     if (pressed) acted()
     hooks.signal.throwIfAborted()
-    if (result.status === 'passed') return pressed ? 'turned' : 'already'
+    if (result.status === 'passed') return { did: pressed ? 'turned' : 'already', ...(ran?.named ? { selector: ran.named, byState: ran.namedByState === true } : {}) }
     // Before the session's failure: the press was made, and the next read reports a session that ended.
-    if (pressed) return 'pressed'
+    if (pressed) return { did: 'pressed' }
     if (result.failureKind === 'environment') throw new Error(result.failureMessage ?? 'The session ended.')
-    return 'not-pressed'
+    return { did: 'not-pressed' }
   }
   /**
    * A tap that turned a switch when it was recorded (`switchTurns`), replayed as the `turnOn` / `turnOff` it was, to
@@ -592,28 +597,43 @@ export async function matchRange(
     const on = switchAt(tree, at, touched)
     // Left to the ordinary tap from here on, one found where the recorded tap left it goes the other way: marked (`asTurned`).
     alreadyThere = on?.control.checked === want
-    const selector = on?.selector
-    if (!on || !selector) return undefined
+    if (!on?.selector) return undefined
+    let selector = on.selector
+    let byState = false
     const step = (to: boolean): TurnStep => ({ type: to ? 'turnOn' : 'turnOff', selector })
+    // Named again by what the press showed: a name that says the state is not there to find it by once it has turned.
+    const press = async (to: boolean) => {
+      const ran = await runTurn(step(to))
+      if (ran.selector) { selector = ran.selector; byState = ran.byState === true }
+      return ran.did
+    }
     const seen = { before: tree, touched: on.control }
     if (want) {
-      const did = await runTurn(step(true))
-      return did === 'not-pressed' ? undefined : did === 'pressed' ? seen : { ...seen, turn: step(true) }
+      const did = await press(true)
+      const named = did === 'already' ? namedAsRecorded(tree, on.control, touched) : null
+      if (named) { selector = named.selector; byState = named.byState === true }
+      return did === 'not-pressed' ? undefined : did === 'pressed' ? seen : { ...seen, turn: step(true), byState }
     }
-    const did = on.control.checked ? await runTurn(step(false)) : 'already'
+    const did = on.control.checked ? await press(false) : 'already'
     if (did === 'not-pressed') return undefined
-    if (did !== 'already') return did === 'turned' ? { ...seen, turn: step(false) } : seen
-    const back = await runTurn(step(true))
+    if (did !== 'already') return did === 'turned' ? { ...seen, turn: step(false), byState } : seen
+    const back = await press(true)
+    const restored = step(true)
+    const restoredByState = byState
     if (back === 'not-pressed') return undefined
     if (back === 'pressed') return { ...seen, fragile: 'switch-state' }
     const now = await waitForStableScreen(read, { timeoutMs: SETTLE_TIMEOUT_MS })
     hooks.signal.throwIfAborted()
     const shot = await channel.screenshot(sessionId, hooks.signal).catch(() => null)
     hooks.signal.throwIfAborted()
-    const then = { ...(now ? { before: now.elements, touched: on.control } : seen), shot }
-    const off = await runTurn(step(false))
-    if (off === 'turned') return { ...then, turn: step(false) }
-    return { ...then, ...(back === 'turned' ? { restored: step(true) } : {}), ...(off === 'pressed' ? {} : { fragile: 'switch-state' as const }) }
+    // The picture of the screen its elements are from: without those, both are the ones from before.
+    const then = now ? { before: now.elements, touched: on.control, shot } : seen
+    // Its name went with the state: by the one it has now, where it was.
+    const again = byState && now ? switchAt(now.elements, centre(on.control)) : null
+    if (again?.selector && again.control.identifier === on.control.identifier) selector = again.selector
+    const off = await press(false)
+    if (off === 'turned') return { ...then, turn: step(false), byState }
+    return { ...then, ...(back === 'turned' ? { restored, restoredByState } : {}), ...(off === 'pressed' ? {} : { fragile: 'switch-state' as const }) }
   }
   /** `again` judges the tap once more on the screen a search brought the element onto (#1527): a row the tree did not
    *  hold, or held off the screen, cannot say before then whether its switch takes the touch, and is tapped with `at`
@@ -669,13 +689,13 @@ export async function matchRange(
       const { at, endAt, outcome, messages } = step.raw
       const back: CapturedStep = {
         raw: { at, endAt, outcome, messages, kind: 'tap', point: 'point' in step.raw ? step.raw.point : [0, 0] }, step: turned.restored,
-        ...(step.tree ? { tree: step.tree } : {}),
+        ...(step.tree ? { tree: step.tree } : {}), ...(turned.restoredByState ? { fragile: 'state-name' as const } : {}),
       }
       matched.push(back)
       hooks.onStep(back, pictureUrl(shot), true)
     }
     const on = { ...step, tree: turned.before }
-    if (turned.turn) return withTurn(on, turned.turn)
+    if (turned.turn) return withTurn(on, turned.turn, turned.byState)
     return turned.fragile && !on.fragile ? { ...on, fragile: turned.fragile } : on
   }
   // What each touch did, seen from the screen before it to the screen the next step is read on (#1125). Kept beside the
@@ -1029,7 +1049,7 @@ export async function matchRange(
         else if (!scrolled) watching = { step, index: matched.length - 1, before: before!.elements, touched: named.target! }
         // Not after a search: the screen it was tapped on is not the one pictured before the search.
         if (!scrolled && shot && !turned) lastTap = { raw, step, named, shot }
-        hooks.onStep(step, pictureUrl(turned?.shot ?? shot))
+        hooks.onStep(step, pictureUrl(pictureOf(turned, shot)))
         continue
       }
       // Not found either way: the picture is what is left to judge by, and the point is replayed as recorded — on the
@@ -1104,7 +1124,7 @@ export async function matchRange(
       watching = { step, index: matched.length - 1, before: before.elements, ...(questions[0] ? { touched: questions[0] } : {}) }
     }
     if (raw.kind === 'tap' && shot && !turned) lastTap = { raw, step, shot }
-    hooks.onStep(step, pictureUrl(turned?.shot ?? shot))
+    hooks.onStep(step, pictureUrl(pictureOf(turned, shot)))
   }
   // The last touch has no next step to read after it.
   if (watching) await closeWatch(await waitForStableScreen(read, { timeoutMs: SETTLE_TIMEOUT_MS }))

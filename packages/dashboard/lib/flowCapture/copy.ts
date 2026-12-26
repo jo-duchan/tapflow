@@ -147,6 +147,7 @@ export const copy = {
     'secret-name': 'This step named text you made a secret, so the flow replays it by position instead.',
     turned: 'The app was turned another way here than when you recorded, so this may land on something else. Check it, or remove it.',
     'switch-state': 'This was in the other state when you tapped it, and tapflow could not put it back before the tap, so the tap may turn it the other way. Check it, or remove it.',
+    'state-name': 'This switch is known only by a name that says whether it is on, so a run that starts in the other state will not find it. Give it an id in the app, or check that each run starts in the same state.',
   } satisfies Record<FragileReason, string>,
   skipReasons: {
     refused: 'The device refused this input.',

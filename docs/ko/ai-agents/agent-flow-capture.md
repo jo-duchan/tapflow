@@ -71,7 +71,7 @@ AI 에이전트는 기록한 단계 중 플로우에 넣을 단계를 선택합�
 
 `capture_flow`는 선택한 단계로 플로우를 만들고 검증합니다. `tapflow flow run`과 같은 방식으로 기기를 초기화한 뒤([Flow Capture의 초기화](/ko/testing/flow-capture#range)) CI와 같은 엔진으로 플로우를 재생합니다. 재생이 통과하면 AI 에이전트가 YAML을 받습니다. YAML은 탭한 요소마다 대시보드의 [Flow Capture](/ko/testing/flow-capture)와 같은 방식으로, 초기화한 기기의 화면을 기준으로 셀렉터를 정합니다. AI 에이전트가 `text`로 탭했다면 이 셀렉터는 대개 탭할 때 쓴 셀렉터와 같습니다. 식별자나 라벨로 탭했다면 대개 다릅니다. tapflow는 YAML을 반환하기 전에 기기를 다시 초기화하고 플로우를 한 번 더 재생합니다. 셀렉터가 달라졌다면 이 재생에서 새 셀렉터를 씁니다. 두 재생 모두 탭과 길게 누르기가 화면을 어떻게 바꾸는지 지켜보며 두 번 모두 본 변화가 그 단계의 터치 뒤 화면 확인이 됩니다. 두 번째 재생이 실패하면 YAML에는 AI 에이전트의 셀렉터가 남고 실패한 단계부터는 터치 뒤 화면 확인을 첫 재생만으로 정하며 결과에 그 사실이 적힙니다. 지켜보는 동안 재생마다 터치 하나에 몇 초가 더 걸립니다. 화면을 한 번 읽는 데 몇 초가 걸리는 Android에서는 더 오래 걸립니다. AI 에이전트가 `run_flow`로 실행한 단계에는 직접 쓴 셀렉터가 그대로 남습니다. 첫 재생이 실패하면 AI 에이전트가 실패한 단계의 번호와 원인을 받습니다. 재생하는 기기의 [지켜보기 페이지](/ko/ai-agents/mcp-server#watch-the-device)에는 초기화와 재생의 각 단계가 시작되는 대로 Verify 행 아래에 결과와 함께 표시됩니다. 통과한 Verify 행에서는 페이지를 열어 두는 동안 YAML을 복사하거나 내려받을 수 있습니다. 다른 기기에서 재생하면 캡처 중인 기기의 지켜보기 페이지에도 단계 없이 Verify 행과 결과가 표시됩니다.
 
-스위치나 체크박스를 켜거나 끈 탭은 탭 직전과 직후에 읽은 UI 트리에서 상태가 바뀐 것이 보이면 `turnOn`이나 `turnOff`로 기록합니다([스위치와 체크박스](/ko/automation/flows#switches-and-checkboxes)). 0.38 이상의 tapflow 에이전트가 필요하며 CI가 쓰는 `tapflow`도 이 단계를 지원하는 버전이어야 합니다.
+스위치나 체크박스를 켜거나 끈 탭은 탭 직전과 직후에 읽은 UI 트리에서 상태가 바뀐 것이 보이고, 그 스위치가 AI 에이전트가 고른 요소이거나 그 요소 안에 있거나 그 요소를 감싸고 있으면 `turnOn`이나 `turnOff`로 기록합니다([스위치와 체크박스](/ko/automation/flows#switches-and-checkboxes)). 0.38 이상의 tapflow 에이전트가 필요하며 CI가 쓰는 `tapflow`도 이 단계를 지원하는 버전이어야 합니다.
 
 [네트워크 제어](/ko/testing/network-control)로 기기를 오프라인 상태로 만들었다면 초기화할 때 다시 온라인 상태로 바꿉니다. iOS에서는 키보드도 첫 번째 언어로 되돌립니다. 기기를 실행하는 tapflow 에이전트가 전체 초기화를 지원하지 않는 이전 버전이면 tapflow는 재생 전에 앱 데이터만 지우고 `capture_flow` 결과에 앱 데이터만 지웠다고 표시합니다. 전체 초기화를 사용하려면 tapflow 에이전트를 업데이트하세요.
 
@@ -122,7 +122,7 @@ steps:
 | `Outside the range (a–b): ...` | 선택한 범위 밖의 단계입니다. |
 | `Left out by the agent: ...` | AI 에이전트가 제외한 단계입니다. |
 | `Left out after they failed in an earlier Verify (dropped-after-verify-failure): ...` | 이전 검증에서 실패해 AI 에이전트가 제외한 단계입니다. |
-| `Fragile: #N reason` | 캡처에서 좌표 기반 단계로 저장한 탭이나 스와이프의 번호(#N)와, 요소로 저장하지 못한 이유입니다. AI 에이전트가 `run_flow`에 작성한 좌표 기반 단계는 표시하지 않습니다. |
+| `Fragile: #N reason` | 캡처에서 좌표 기반 단계로 저장한 탭이나 스와이프의 번호(#N)와, 요소로 저장하지 못한 이유입니다. `state-name`은 상태를 말하는 이름으로만 찾을 수 있는 스위치의 `turnOn`이나 `turnOff`이며, 반대 상태로 시작한 실행에서는 그 스위치를 찾지 못합니다. AI 에이전트가 `run_flow`에 작성한 좌표 기반 단계는 표시하지 않습니다. |
 | `Not named by an element whose name holds a typed secret: ...` | 요소에 시크릿 값이 표시되어 tapflow가 다른 방법으로 대상을 찾은 탭입니다. |
 | `Left out, a step holding a typed secret: ...` | 시크릿 값이 들어 있어 tapflow가 제외한 단계입니다. |
 | `The touch was seen to hit another element than the agent named: ...` | 기기에서 확인한 터치 대상이 AI 에이전트가 지정한 요소와 다르며, 탭 전에 읽은 UI 트리에서 두 대상이 각각 하나의 요소로 특정됐습니다. 플로우에는 AI 에이전트가 지정한 대상이 유지됩니다. 숨겨진 오버레이가 대상을 가리고 있을 수 있습니다. |

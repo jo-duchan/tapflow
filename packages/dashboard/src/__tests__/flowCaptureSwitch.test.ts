@@ -8,7 +8,7 @@ let device: Device
 vi.mock('@tapflowio/flow-runner/browser', async (importOriginal) => ({
   ...(await importOriginal<typeof import('@tapflowio/flow-runner/browser')>()),
   rangeStartOrientation: () => undefined,
-  waitForStableScreen: async () => ({ elements: device.tree() }),
+  waitForStableScreen: async () => (device.unread() ? null : { elements: device.tree() }),
   replayStep: async (_c: unknown, _s: string, raw: RawStep) => { device.raw.push(raw.kind); if (raw.kind === 'tap') device.press(raw.point) },
 }))
 const { matchRange, PauseLease } = await import('@/lib/flowCapture/runner')
@@ -31,9 +31,20 @@ class Device {
   twin = false
   constructor(public on: boolean, readonly kind: Kind, readonly named = true, readonly dialogOn?: boolean) {}
   dialog = false
+  /** The settle read after the switch was put back on fails. */
+  settleFails = false
+  /** The picture after it was put back on fails. */
+  pictureFails = false
+  /** What says the switch's state: its own name, beside an id, or its row's title, with no id of its own. */
+  says?: 'name' | 'title'
+  unread(): boolean { return this.settleFails && this.presses === 1 }
   tree(): UIElement[] {
     if (!this.shown) return [el({ role: 'cell', label: 'Inbox', frame: { x: 0, y: 0.5, width: 1, height: 0.06 } })]
-    const label = this.named ? { label: 'Wi-Fi', identifier: 'wifi' } : { rowLabel: 'Wi-Fi', identifier: 'android:id/switch_widget' }
+    if (this.says === 'title') {
+      const rowLabel = this.on ? 'Sound is on' : 'Sound is off'
+      return [el({ rowLabel, identifier: 'android:id/switch_widget', checked: this.on }), ...[rowLabel, 'Settings', 'Volume', 'Ringtone'].map((label, i) => el({ role: 'text', label, frame: { x: 0.05, y: 0.31 + i * 0.1, width: 0.3, height: 0.04 } }))]
+    }
+    const label = this.says ? { label: this.on ? 'On' : 'Off', identifier: 'wifi' } : this.named ? { label: 'Wi-Fi', identifier: 'wifi' } : { rowLabel: 'Wi-Fi', identifier: 'android:id/switch_widget' }
     const title = el({ role: 'text', label: 'Wi-Fi', frame: { x: 0.05, y: 0.31, width: 0.3, height: 0.04 } })
     if (this.below) return [title, el({ ...label, checked: this.on })].map((e) => ({ ...e, frame: { ...e.frame, y: e.frame.y + 1 } }))
     const twin = this.twin ? [title, el({ ...label, checked: false })].map((e) => ({ ...e, frame: { ...e.frame, y: 0.7 } })) : []
@@ -53,7 +64,10 @@ const channel = {
   queryUITreeWithTurn: async () => ({ elements: device.tree() }),
   tap: async (_s: string, x: number, y: number) => { device.press([x, y]) },
   swipe: async () => { device.shown = true; device.below = false },
-  screenshot: async () => new Uint8Array([device.on ? 1 : 0]),
+  screenshot: async () => {
+    if (device.pictureFails && device.presses === 1) throw new Error('no picture')
+    return new Uint8Array(device.on ? 2 : 1)
+  },
   reach: async (_s: string, targets: UIElement[]) => targets.map((t) => device.dialog
     ? { state: 'occluded', by: 'Turn on Wi-Fi?' }
     : { state: 'reachable', atCentre: true, point: [t.frame.x + t.frame.width / 2, t.frame.y + t.frame.height / 2], frame: t.frame }),
@@ -225,5 +239,70 @@ describe('a tap on a switch right after another touch', () => {
     expect(matched.at(-1)!.turn).toEqual({ type: 'turnOn', selector: wifi })
     expect(device.presses).toBe(2)
     expect(device.on).toBe(true)
+  })
+})
+
+// CodeRabbit, #1571: a step's elements are drawn on its picture, so the two are of one screen or there is no picture.
+describe('the picture of a switch that was put back on', () => {
+  const states = async (set: (d: Device) => void) => {
+    device = new Device(false, 'switch')
+    set(device)
+    const made: Blob[] = []
+    vi.spyOn(URL, 'createObjectURL').mockImplementation((b) => { made.push(b as Blob); return `blob:${made.length - 1}` })
+    const { matched, onStep } = await match([launch, tapOn(true, true)])
+    const url = onStep.mock.calls.at(-1)![1] as string | undefined
+    const shown = url === undefined ? undefined : made[Number(url.slice(5))]!.size === 2
+    return { tree: matched.at(-1)!.tree!.find((e) => e.role === 'switch')!.checked, shown }
+  }
+  it('is of the screen its elements are', async () => {
+    expect(await states(() => {})).toEqual({ tree: true, shown: true })
+  })
+  it('is the one from before when the screen after could not be read', async () => {
+    expect(await states((d) => { d.settleFails = true })).toEqual({ tree: false, shown: false })
+  })
+  it('is none when only the picture failed', async () => {
+    expect(await states((d) => { d.pictureFails = true })).toEqual({ tree: true, shown: undefined })
+  })
+})
+
+describe('a tap on a switch whose name says its state', () => {
+  const said = (was: boolean) => tapOn(was, false)
+  it.each([[false, false, 'turnOn', 1], [true, true, 'turnOff', 1], [true, false, 'turnOff', 2]] as const)('recorded %s, now %s: is named by its id', async (was, now, type, presses) => {
+    device = new Device(now, 'switch')
+    device.says = 'name'
+    const { flow, matched } = await match([launch, said(was)])
+    expect(flow).toEqual([{ type, selector: { id: 'wifi' } }])
+    expect(matched.at(-1)!.fragile).toBeUndefined()
+    expect(device.presses).toBe(presses)
+  })
+  it('recorded off, on by now: is named by its id when the report had it under another name', async () => {
+    device = new Device(true, 'switch')
+    device.says = 'name'
+    const element = { identifier: 'wifi', label: 'Off', traits: 0, frame: { x: 0.8, y: 0.31, width: 0.12, height: 0.04 } }
+    const { flow } = await match([launch, tapOn(false, false, { element } as Partial<TouchObservation>)])
+    expect(flow).toEqual([{ type: 'turnOn', selector: { id: 'wifi' } }])
+    expect(device.presses).toBe(0)
+  })
+  it('is put back on and turned off again by the title it has each time', async () => {
+    device = new Device(false, 'switch')
+    device.says = 'title'
+    const { flow, matched } = await match([launch, said(true)])
+    expect(flow).toEqual([{ type: 'turnOff', selector: { label: 'Sound is on', exact: true } }])
+    expect(matched.at(-1)!.fragile).toBe('state-name')
+    expect([device.presses, device.on]).toEqual([2, false])
+  })
+  it('marks the step that put it back too, when that one stays', async () => {
+    device = new Device(false, 'choice')
+    device.says = 'title'
+    const { matched } = await match([launch, said(true)])
+    expect(matched.at(-2)).toMatchObject({ step: { type: 'turnOn', selector: { label: 'Sound is off' } }, fragile: 'state-name' })
+    expect(device.on).toBe(true)
+  })
+  it('is marked when its row\'s title is all that names it', async () => {
+    device = new Device(false, 'switch')
+    device.says = 'title'
+    const { flow, matched } = await match([launch, said(false)])
+    expect(flow).toEqual([{ type: 'turnOn', selector: { label: 'Sound is off', exact: true } }])
+    expect(matched.at(-1)!.fragile).toBe('state-name')
   })
 })

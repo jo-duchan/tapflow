@@ -5,7 +5,7 @@ import { EXPECTING_STEPS, type Flow, type InElement, type KeyModifier, type Sele
 import { describeAnchor, effectPending, EffectWatch, observeEffect, judgeEffect, unmetAnchors, type EffectVerdict, type StepExpect } from './effect.js'
 import { matchSelector } from './selector.js'
 import { AIMED, contains, holds, sameBox, sitsIn } from './capture/match.js'
-import { controlIn, controlSelector, onOff, pressedAgain, REACH_AGREE, sameFrame, type Pressed } from './controls.js'
+import { controlIn, controlSelectors, onOff, pressedAgain, REACH_AGREE, sameFrame, type Pressed } from './controls.js'
 import { exactUntil, selectorFor, suggestSelectors, type SelectorSuggestion } from './suggest.js'
 import { DeviceLacksError, EnvironmentStepError, isEnvironmentStepFailure, markEnvironmentFailure, TransientQueryError } from './errors.js'
 import {
@@ -166,6 +166,8 @@ export interface StepResult {
   /** With `nameTouches`, on a passed `tapOn` or `longPressOn`, or a `turnOn` / `turnOff` that pressed: the element it touched, named as Flow Capture names one on
    *  the screen the step found it in. Absent when no form selects that element alone there. */
   named?: Selector
+  /** With `named`, on a `turnOn` / `turnOff`: the name says the control's state, and no other finds it in both. */
+  namedByState?: true
   /** With `named`: what a `scroll { until }` before this step searches by, `exactUntil` of the name on the same screen. */
   namedUntil?: Selector
   /** With `observeEffects`, on a touch step: what the touch was seen to do, `null` when nothing that may be an anchor
@@ -203,6 +205,8 @@ interface StepReport {
   already?: true
   /** A `turnOn` / `turnOff` that pressed its control, whatever came of it. */
   pressed?: true
+  /** The screen that showed it turned, and the control on it: what tells a name that says the state. */
+  turned?: { tree: UIElement[]; control: UIElement }
   effect?: StepResult['effect']
   observed?: StepExpect | null
 }
@@ -895,8 +899,8 @@ async function turn(driver: FlowDriver, written: Selector, want: boolean, timeou
           await driver.tap(x, y)
           report.pressed = true
           pace.acted()
-          return await confirmTurned(driver, sel, { el: at, control: now, screen: report.screen! }, want, waitMs, pace,
-            expect && { expect, effectMs: Math.max(waitMs, timeoutMs), report })
+          return await confirmTurned(driver, sel, { el: at, control: now, screen: report.screen! }, want, waitMs, pace, report,
+            expect && { expect, effectMs: Math.max(waitMs, timeoutMs) })
         }
         blocked = typeof now === 'string' ? now : `${name} kept changing, so it was not pressed`
       }
@@ -920,11 +924,14 @@ const candidates = (matches: UIElement[]): string =>
   matches.slice(0, 5).map((m) => `${m.role} "${m.role === 'input' || m.secure === true ? '' : m.label || (m.rowLabel ?? '')}"${m.identifier ? ` id=${m.identifier}` : ''}${m.placeholder ? ` placeholder="${m.placeholder}"` : ''}`).join(' | ')
 
 /** With `nameTouches`: the element a step touched, named as Flow Capture names a person's touch of that kind. */
-function nameOf(step: Step, screen: UIElement[], touched: UIElement): Selector | null {
-  if (step.type === 'tapOn' || step.type === 'longPressOn') return selectorFor(screen, touched)
-  if (step.type !== 'turnOn' && step.type !== 'turnOff') return null
+function nameOf(step: Step, screen: UIElement[], touched: UIElement, turned: StepReport['turned']): { selector: Selector; byState?: true } | null {
+  if (step.type === 'tapOn' || step.type === 'longPressOn') {
+    const selector = selectorFor(screen, touched)
+    return selector && { selector }
+  }
+  if ((step.type !== 'turnOn' && step.type !== 'turnOff') || !turned) return null
   const control = controlIn(screen, touched, '')
-  return typeof control === 'string' ? null : controlSelector(screen, control)
+  return typeof control === 'string' ? null : controlSelectors(screen, control, turned)
 }
 
 const keptChanging = (name: string, on: boolean): string => `${name} is ${onOff(on)}, but kept changing or moving, so whether it stays so is not known`
@@ -993,8 +1000,8 @@ async function waitChecked(driver: FlowDriver, written: Selector, want: boolean,
  * given 30 s to turn is given as long for what comes with it.
  */
 async function confirmTurned(
-  driver: FlowDriver, sel: Selector, was: Pressed, want: boolean, waitMs: number, pace: Pace,
-  effect?: { expect: StepExpect; effectMs: number; report: StepReport },
+  driver: FlowDriver, sel: Selector, was: Pressed, want: boolean, waitMs: number, pace: Pace, report: StepReport,
+  effect?: { expect: StepExpect; effectMs: number },
 ): Promise<void> {
   const clock = pace.clock
   const pressed = clock.now()
@@ -1012,13 +1019,14 @@ async function confirmTurned(
       if (!turned) {
         last = { found: pressedAgain(q.tree, was) }
         turned = last.found?.checked === want
+        if (turned) report.turned = { tree: q.tree, control: last.found! }
       }
       if (effect && pending && !shown) {
         const verdict = judgeEffect(effect.expect, q.tree, was.screen)
         if (verdict.met) shown = true
         else unmet = { tree: q.tree, verdict }
       }
-      if (turned && effect) effect.report.effect = shown ? 'confirmed' : 'failed'
+      if (turned && effect) report.effect = shown ? 'confirmed' : 'failed'
       if (turned && shown) return
       if (turned && effect && !pending) throw effectAlready(effect.expect)
     } else {
@@ -2028,10 +2036,10 @@ export async function runFlow(flow: Flow, driver: FlowDriver, options: EngineOpt
       // Known only once the launch answers, so the start mark carries the name without the relay's defaults.
       const name = step.type === 'launchApp' && applied ? describeLaunch(step.options, applied)
         : report.already ? `${started}: already ${onOff(step.type === 'turnOn')}${expect ? ', expect not checked' : ''}` : started
-      const named = options.nameTouches && report.screen && report.touched ? nameOf(step, report.screen, report.touched) : null
-      const namedUntil = named && report.screen ? exactUntil(named, report.screen) : undefined
+      const named = options.nameTouches && report.screen && report.touched ? nameOf(step, report.screen, report.touched, report.turned) : null
+      const namedUntil = named && report.screen ? exactUntil(named.selector, report.screen) : undefined
       steps.push({ index, name, status: 'passed', durationMs: Date.now() - stepStart, ...touched(),
-        ...(named ? { named } : {}), ...(namedUntil ? { namedUntil } : {}) })
+        ...(named ? { named: named.selector, ...(named.byState ? { namedByState: true as const } : {}) } : {}), ...(namedUntil ? { namedUntil } : {}) })
       options.onStep?.({ index, name, phase: 'end', status: 'passed' })
     } catch (e) {
       const name = started

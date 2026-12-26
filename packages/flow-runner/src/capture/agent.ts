@@ -1,13 +1,13 @@
 import type { UIElement } from '@tapflowio/agent-core'
 import type { ReachResult, TouchLanding, TouchObservation } from '@tapflowio/protocol'
 import { matchSelector } from '../selector.js'
-import { pressedAgain } from '../controls.js'
+import { controlSelectors, pressedAgain } from '../controls.js'
 import { firstPointStep } from '../engine.js'
 import { isSecretName, type InElement, type Selector, type Step, type Viewport } from '../schema.js'
 import { keyboardArea } from '../effect.js'
 import { expectedFor, type ExpectWarning } from './expected.js'
 import { mentionsSecret, secretPieces, selectorHoldsSecret, stepHoldsSecret } from './secrets.js'
-import { centre, givesWay, hitTest, recordedSelector, switchAt, target, toFlowSteps, flowSteps, withTurn, type CapturedStep, type FragileReason, type TurnStep } from './match.js'
+import { AIMED, centre, givesWay, hitTest, recordedSelector, sitsIn, switchAt, target, toFlowSteps, flowSteps, withTurn, type CapturedStep, type FragileReason, type TurnStep } from './match.js'
 import { LONG_PRESS_MS, type Point, type RawStep } from './segment.js'
 import { flowToYaml } from './yaml.js'
 import { agreeEffects, withoutSecretAnchors } from './effects.js'
@@ -122,17 +122,22 @@ function treeBetween(trees: readonly TreeRead[], after: number, at: number): Tre
 /**
  * A tap seen to turn a switch, as the step that says so: the switch under it read one way before and the other after.
  * Seen, both ways: a list item already chosen reads as a switch that is on does (Compose `selectable`), and tapping it
- * again leaves it on. A screen read before the switch answered leaves the tap a tap.
+ * again leaves it on. A screen read before the switch answered leaves the tap a tap, and so does a switch apart from the
+ * element the agent asked for: the step stays the agent's (`mismatch`).
  */
-function turnOf(a: Extract<AgentAction, { kind: 'tap' }>, before: UIElement[], after: UIElement[]): TurnStep | null {
+function turnOf(a: Extract<AgentAction, { kind: 'tap' }>, before: UIElement[], after: UIElement[]): { turn: TurnStep; byState?: true } | null {
   const said = a.observed
   if (said?.acted === false) return null
   const on = switchAt(before, a.point, said)
   // The app's word is of the moment of the touch; a tree that says otherwise is of another.
   if (!on?.selector || (said?.checked !== undefined && said.checked !== on.control.checked)) return null
+  const asked = a.selector && onlyMatch(before, a.selector)
+  // Inside it, its caption: not a button drawn over a row that is a switch (a question's Allow).
+  if (asked && !sitsIn(on.control, asked) && (!sitsIn(asked, on.control) || AIMED.has(asked.role))) return null
   const now = pressedAgain(after, { el: on.control, control: on.control, screen: before })
   if (now?.checked === undefined || now.checked === on.control.checked) return null
-  return { type: now.checked ? 'turnOn' : 'turnOff', selector: on.selector }
+  const name = controlSelectors(before, on.control, { tree: after, control: now })
+  return name && { turn: { type: now.checked ? 'turnOn' : 'turnOff', selector: name.selector }, ...(name.byState ? { byState: true as const } : {}) }
 }
 
 /** The one element a selector finds in a tree, or none. */
@@ -267,7 +272,7 @@ export function agentSteps(capture: AgentCapture): AgentStep[] {
     const last = out.at(-1)
     if (a.kind === 'tap' && last && before && after && (last.step?.type === 'tapOn' || last.step?.type === 'tapPoint')) {
       const turn = turnOf(a, before.elements, after.elements)
-      if (turn && !stepHoldsSecret(turn, secrets)) out[out.length - 1] = withTurn(last, turn)
+      if (turn && !stepHoldsSecret(turn.turn, secrets)) out[out.length - 1] = withTurn(last, turn.turn, turn.byState)
     }
   }
   // The exit: whatever made it, no step leaves holding a typed secret. Each case above names around one where it can;

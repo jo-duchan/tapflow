@@ -1,10 +1,10 @@
 import { describe, it, expect } from 'vitest'
 import type { TouchObservation, UIElement } from '@tapflowio/protocol'
 import {
-  agentFlow, agentSteps, capturedStepLabel, matchStep, namedByVerify, switchAt, switchTurns, toFlowSteps, withoutSecretNames, withTurn,
+  agentFlow, agentSteps, capturedStepLabel, matchStep, namedAsRecorded, namedByVerify, switchAt, switchTurns, toFlowSteps, withoutSecretNames, withTurn,
   type AgentAction, type AgentCapture, type RawStep,
 } from '../capture/index.js'
-import { controlSelector } from '../controls.js'
+import { controlSelector, controlSelectors } from '../controls.js'
 import { runFlow, type FlowDriver } from '../engine.js'
 
 // Flow Capture writes a tap that turned a switch as `turnOn` / `turnOff`: which taps those are, and what the step is named by.
@@ -20,6 +20,11 @@ const toggle = (label: string, on: boolean, y = 0.3): UIElement[] => [
 const settingsRow = (title: string, on: boolean, y: number): UIElement[] => [
   el({ role: 'text', label: title, identifier: 'android:id/title', frame: { x: 0.06, y: y + 0.01, width: 0.4, height: 0.04 } }),
   el({ identifier: 'android:id/switch_widget', rowLabel: title, checked: on, frame: at(y) }),
+]
+/** A settings page whose one row's title says the state of its switch, which has no id of its own. */
+const soundPage = (on: boolean): UIElement[] => [
+  ...settingsRow(on ? 'Sound is on' : 'Sound is off', on, 0.3),
+  ...['Settings', 'Volume', 'Ringtone'].map((label, i) => el({ role: 'text', label, frame: { x: 0.06, y: 0.5 + i * 0.1, width: 0.4, height: 0.04 } })),
 ]
 const KNOB: [number, number] = [0.86, 0.33]
 const observed = (checked: boolean | undefined, over: Partial<TouchObservation> = {}): TouchObservation =>
@@ -52,6 +57,42 @@ describe('controlSelector', () => {
     const card = el({ role: 'cell', label: 'Card', frame: { x: 0, y: 0.2, width: 1, height: 0.5 } })
     const two = [card, el({ checked: true }), el({ checked: true, frame: at(0.5) })]
     expect(controlSelector(two, two[1]!)).toBeNull()
+  })
+})
+
+describe('controlSelector, given the screen after the press', () => {
+  const own = (label: string, on: boolean, over: Partial<UIElement> = {}) => el({ identifier: 'com.app:id/sound', label, checked: on, ...over })
+  const both = (before: UIElement[], after: UIElement[]) => controlSelectors(before, before[0]!, { tree: after, control: after[0]! })
+
+  it('keeps a name the switch still has, and takes the id over one that says its state', () => {
+    expect(both([own('Sound', false)], [own('Sound', true)])).toEqual({ selector: { label: 'Sound', exact: true } })
+    expect(both([own('Off', false)], [own('On', true)])).toEqual({ selector: { id: 'com.app:id/sound' } })
+    // Another switch reads "Off" by then: the name still finds something, and not this one.
+    expect(both([own('Off', false)], [own('On', true), own('Off', false, { identifier: 'com.app:id/other', frame: at(0.5) })])).toEqual({ selector: { id: 'com.app:id/sound' } })
+  })
+
+  it('says so when only the name that says its state is left', () => {
+    expect(both([own('Off', false, { identifier: undefined })], [own('On', true, { identifier: undefined })])).toEqual({ selector: { label: 'Off', exact: true }, byState: true })
+    const row = (title: string, on: boolean) => [...settingsRow(title, on, 0.3)].reverse()
+    expect(both(row('Sound is off', false), row('Sound is on', true))).toEqual({ selector: { label: 'Sound is off', exact: true }, byState: true })
+  })
+
+  it('does not doubt a name because a second one came up with it', () => {
+    expect(both([own('Wi-Fi', false)], [own('Wi-Fi', true), own('Wi-Fi', false, { identifier: 'x', frame: at(0.5) })])).toEqual({ selector: { label: 'Wi-Fi', exact: true } })
+  })
+})
+
+describe('namedAsRecorded', () => {
+  const now = [el({ identifier: 'wifi', label: 'On', checked: true })]
+  const said = (o: object) => observed(false, { element: { traits: 0, ...o } } as Partial<TouchObservation>)
+  it('takes the id once the report had the switch under another name, and keeps one that stayed', () => {
+    expect(namedAsRecorded(now, now[0]!, said({ identifier: 'wifi', label: 'Off' }))).toEqual({ selector: { id: 'wifi' } })
+    expect(namedAsRecorded(now, now[0]!, said({ identifier: 'wifi', label: 'On' }))).toEqual({ selector: { label: 'On', exact: true } })
+  })
+  it('doubts nothing on a report of something else, or none', () => {
+    for (const t of [undefined, observed(false), said({ identifier: 'other', label: 'Off' }), said({ label: 'Off' })]) {
+      expect(namedAsRecorded(now, now[0]!, t)).toEqual({ selector: { label: 'On', exact: true } })
+    }
   })
 })
 
@@ -169,6 +210,15 @@ describe('a scroll before a turn', () => {
   })
 })
 
+describe('a turn named by its state', () => {
+  it('is marked for the secret, not the state, once a secret in the name puts it back to its point', () => {
+    const point = { raw: tap(1000), step: { type: 'tapPoint' as const, at: KNOB }, unnamed: { type: 'tapPoint' as const, at: KNOB } }
+    const { steps } = toFlowSteps([withTurn(point, { type: 'turnOn', selector: { label: 'HomeNet is off', exact: true } }, true)])
+    expect(steps[0]).toMatchObject({ step: { type: 'turnOn' }, fragile: 'state-name' })
+    expect(withoutSecretNames(steps[0]!, ['HomeNet'])).toMatchObject({ step: { type: 'tapPoint' }, fragile: 'secret-name' })
+  })
+})
+
 describe('agentSteps — a tap that turned a switch', () => {
   const act = (atMs: number, over: Partial<Extract<AgentAction, { kind: 'tap' }>> = {}): AgentAction => ({ kind: 'tap', at: atMs, point: KNOB, ...over })
   const read = (atMs: number, elements: UIElement[]) => ({ at: atMs, elements })
@@ -209,6 +259,44 @@ describe('agentSteps — a tap that turned a switch', () => {
     expect(s.step).not.toBeNull()
   })
 
+  // CodeRabbit, #1571: the agent's selector is the step's, whatever the touch was seen to hit.
+  it('leaves the agent\'s own element alone when the touch turned a switch over it', () => {
+    const login = el({ role: 'button', label: 'Login', identifier: 'login', frame: { x: 0.1, y: 0.7, width: 0.3, height: 0.05 } })
+    const own = (state: boolean) => [login, el({ identifier: 'wifi', label: 'Wi-Fi', checked: state })]
+    const by = (selector: { id: string } | { label: string }, over: object = {}) => only({ actions: [act(10, { selector, ...over })], trees: [read(5, own(false)), read(20, own(true))] })
+    const hit = { observed: observed(false, { element: { identifier: 'wifi', label: 'Wi-Fi', traits: 0 } } as Partial<TouchObservation>) }
+    expect(by({ id: 'login' }, hit)).toMatchObject({ step: { type: 'tapOn', selector: { id: 'login' } }, mismatch: {} })
+    expect(by({ id: 'login' }, hit)).not.toHaveProperty('turn')
+    // Nor when no report says so.
+    expect(by({ id: 'login' })).not.toHaveProperty('turn')
+    expect(by({ id: 'wifi' }, hit).turn?.type).toBe('turnOn')
+  })
+
+  it('is the turn of a switch in the row the agent named, and of a row around the text it named', () => {
+    const row = (state: boolean) => [el({ role: 'cell', label: 'Wi-Fi row', frame: { x: 0, y: 0.3, width: 1, height: 0.06 } }), el({ checked: state, identifier: 'wifi' })]
+    expect(only({ actions: [act(10, { selector: { label: 'Wi-Fi row' } })], trees: [read(5, row(false)), read(20, row(true))] }).turn?.type).toBe('turnOn')
+    const compose = (state: boolean) => [el({ identifier: 'form.notify', frame: { x: 0, y: 0.3, width: 1, height: 0.06 }, checked: state }), el({ role: 'text', label: 'Notify', frame: { x: 0.8, y: 0.31, width: 0.1, height: 0.04 } })]
+    expect(only({ actions: [act(10, { selector: { label: 'Notify' } })], trees: [read(5, compose(false)), read(20, compose(true))] }).turn?.type).toBe('turnOn')
+  })
+
+  it('leaves the agent\'s tap on a button that came up over a row that is a switch', () => {
+    const page = (state: boolean) => [
+      el({ identifier: 'form.notify', label: 'Notifications', frame: { x: 0, y: 0.3, width: 1, height: 0.1 }, checked: state }),
+      el({ role: 'button', label: 'Allow', frame: { x: 0.8, y: 0.31, width: 0.12, height: 0.04 } }),
+    ]
+    const s = only({ actions: [act(10, { selector: { label: 'Allow' } })], trees: [read(5, page(false)), read(20, page(true))] })
+    expect(s).toMatchObject({ step: { type: 'tapOn', selector: { label: 'Allow' } } })
+    expect(s).not.toHaveProperty('turn')
+  })
+
+  it('is named by its id when its name says its state, and marked when it has none', () => {
+    const own = (state: boolean, identifier?: string) => [el({ ...(identifier ? { identifier } : {}), label: state ? 'On' : 'Off', checked: state })]
+    expect(only({ actions: [act(10)], trees: [read(5, own(false, 'wifi')), read(20, own(true, 'wifi'))] })).toMatchObject({ turn: { type: 'turnOn', selector: { id: 'wifi' } } })
+    expect(only({ actions: [act(10)], trees: [read(5, soundPage(false)), read(20, soundPage(true))] })).toMatchObject({ turn: { selector: { label: 'Sound is off' } }, fragile: 'state-name' })
+    // With nothing else to know it by, the switch after is not known to be the one pressed.
+    expect(only({ actions: [act(10)], trees: [read(5, own(false)), read(20, own(true))] })).not.toHaveProperty('turn')
+  })
+
   it('reaches the flow, and is named again by Verify when it pressed', () => {
     const own = (state: boolean) => [el({ identifier: 'wifi', label: state ? 'On' : 'Off', checked: state })]
     const c: AgentCapture = { actions: [{ kind: 'launch', at: 0 }, act(10)], trees: [read(5, own(false)), read(20, own(true))] }
@@ -218,6 +306,20 @@ describe('agentSteps — a tap that turned a switch', () => {
     const k = made.flow.steps.findIndex((s) => s.type === 'turnOn')
     const named = namedByVerify(c, made.flow, [{ index: k, status: 'passed', named: { id: 'wifi' } }], { name: 'f' })
     expect(named.flow.steps[k]).toEqual({ type: 'turnOn', selector: { id: 'wifi' } })
+  })
+})
+
+describe('runFlow — how a turn names a switch whose name says its state', () => {
+  const own = (on: boolean) => [el({ identifier: 'wifi', label: on ? 'On' : 'Off', checked: on })]
+  it.each([
+    ['its id', own, 'Off', { named: { id: 'wifi' } }],
+    ['the name, marked, with no id of its own', soundPage, 'Sound is off', { named: { label: 'Sound is off', exact: true }, namedByState: true }],
+  ] as const)('by %s', async (_what, page, label, want) => {
+    let on = false, now = 0
+    const driver = { queryUITree: async () => { now += 5; return page(on) }, tap: async () => { on = !on }, screenshot: async () => Buffer.from('') } as unknown as FlowDriver
+    const r = await runFlow({ name: 'f', steps: [{ type: 'turnOn', selector: { label } }] }, driver, { clock: { now: () => now, sleep: async (ms: number) => { now += ms } }, defaultTimeoutMs: 2000, nameTouches: true })
+    expect(r.steps[0]).toMatchObject({ status: 'passed', pressed: true, ...want })
+    expect('namedByState' in r.steps[0]!).toBe('namedByState' in want)
   })
 })
 

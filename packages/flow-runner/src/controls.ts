@@ -117,6 +117,30 @@ const MAX_NAME = 200
  * by position, and never by the id every settings row's switch has.
  */
 export function controlSelector(tree: UIElement[], control: UIElement): Selector | null {
+  return controlForms(tree, control)[0] ?? null
+}
+
+/**
+ * `controlSelector`, once the press has shown the switch in its other state: the first form that still finds it there.
+ * A name can say the state ("Off" to "On"), and a flow that named the switch by it would find nothing when a run starts
+ * in the other one. Only a name seen to go is passed over for the id: a list's rows can share an id, and one alone on
+ * this screen may be another row's on the next. `byState` when every form goes with the state, which leaves the first.
+ */
+export function controlSelectors(tree: UIElement[], control: UIElement, after: { tree: UIElement[]; control: UIElement }): { selector: Selector; byState?: true } | null {
+  const forms = controlForms(tree, control)
+  // Finds it, alone or not: a second one with its name that the press brought up is no change of name.
+  const stays = forms.find((form) => matchSelector(after.tree, { ...form, controlsOnly: true }).some((e) => reaches(after.tree, e, after.control)))
+  return stays ? { selector: stays } : forms[0] ? { selector: forms[0], byState: true } : null
+}
+
+const reaches = (tree: UIElement[], found: UIElement, control: UIElement): boolean => {
+  const reached = controlIn(tree, found, '')
+  return typeof reached !== 'string' && (reached === control || sameBox(reached, control))
+}
+
+/** Every form that finds `control` alone on this screen, best first. */
+function controlForms(tree: UIElement[], control: UIElement): Selector[] {
+  const out: Selector[] = []
   const around = tree
     .filter((e) => e !== control && !sameBox(e, control) && AIMED.has(e.role) && e.role !== 'input' && (e.label || e.identifier) && sitsIn(control, e))
     .sort((a, b) => a.frame.width * a.frame.height - b.frame.width * b.frame.height)[0]
@@ -130,10 +154,8 @@ export function controlSelector(tree: UIElement[], control: UIElement): Selector
     ]
     for (const form of forms) {
       const found = matchSelector(tree, { ...form, controlsOnly: true })
-      if (found.length !== 1) continue
-      const reached = controlIn(tree, found[0]!, '')
-      if (typeof reached !== 'string' && (reached === control || sameBox(reached, control))) return form
+      if (found.length === 1 && reaches(tree, found[0]!, control)) out.push(form)
     }
   }
-  return null
+  return out
 }

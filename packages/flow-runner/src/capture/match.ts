@@ -4,7 +4,7 @@ import type { InElement, ScrollDirection, Selector, Step } from '../schema.js'
 import type { StepExpect } from '../effect.js'
 import { movedOnSlant, progress } from '../scrollProgress.js'
 import { isControl, matchSelector } from '../selector.js'
-import { controlSelector, sameFrame } from '../controls.js'
+import { controlSelector, controlSelectors, sameFrame } from '../controls.js'
 import { visible } from '../unseen.js'
 import { exactUntil, selectorFor } from '../suggest.js'
 import { modifierNames } from './keys.js'
@@ -87,6 +87,9 @@ export type FragileReason =
   /** A tap on a switch Match could not bring back to the state it was in when it was tapped, so what the tap leaves on
    *  replay may be the opposite of what the person's did. */
   | 'switch-state'
+  /** A `turnOn` / `turnOff` whose switch only its name finds, and the name says its state ("Off", then "On"): a run that
+   *  starts in the other state does not find it. */
+  | 'state-name'
   /** Its name held a value typed as a secret, so it is said by its point, or as the swipe it was (`withoutSecretNames`). */
   | 'secret-name'
 
@@ -134,9 +137,10 @@ export type TurnStep = Extract<Step, { type: 'turnOn' | 'turnOff' }>
 const NAMING = new Set<FragileReason>(['no-element', 'no-selector', 'not-centre', 'overlap'])
 
 /** `s`, a tap, as the `turnOn` / `turnOff` it was seen to be. */
-export function withTurn<S extends CapturedStep>(s: S, turn: TurnStep): S {
+export function withTurn<S extends CapturedStep>(s: S, turn: TurnStep, byState = false): S {
   const { fragile, ...rest } = s
-  return { ...rest, ...(fragile && !NAMING.has(fragile) ? { fragile } : {}), turn } as S
+  const why = fragile && !NAMING.has(fragile) ? fragile : byState ? 'state-name' : undefined
+  return { ...rest, ...(why ? { fragile: why } : {}), turn } as S
 }
 
 const MAX_GESTURE_MS = 60_000
@@ -554,6 +558,20 @@ export function switchAt(tree: UIElement[], point: Point, touched?: TouchObserva
   const control = under[0]
   if (!control || control.checked === undefined || under.some((e) => !sitsIn(control, e))) return null
   return { control, selector: controlSelector(tree, control) }
+}
+
+/**
+ * How a flow names `control`, found on already where the tap turned it on, so that no press shows it in its other state:
+ * the app's report of the touch does, by the label it had then under the same id. A name that is another now says the
+ * state. A row's title is not reported, nor is anything known of a control with no id: those keep their name, unmarked.
+ */
+export function namedAsRecorded(tree: UIElement[], control: UIElement, touched?: TouchObservation): { selector: Selector; byState?: true } | null {
+  const said = [touched?.element, touched?.button].filter((o) => o?.identifier && o.label)
+  const then = tree.map((e) => {
+    const was = e.label && isControl(e) && (e === control || sitsIn(control, e)) ? said.find((o) => o!.identifier === e.identifier) : undefined
+    return was ? { ...e, label: was.label! } : e
+  })
+  return controlSelectors(tree, control, { tree: then, control: then[tree.indexOf(control)]! })
 }
 
 /**
