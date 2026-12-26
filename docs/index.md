@@ -3,8 +3,8 @@ layout: home
 
 hero:
   name: tapflow
-  text: 'Self-hosted simulator <span style="white-space: nowrap">streaming for your whole team</span>'
-  tagline: Run iOS & Android simulators in the browser — no complicated setup, no device management, no data leaving your network.
+  text: 'Self-hosted mobile app testing <span style="white-space: nowrap">for your whole team</span>'
+  tagline: Test iOS and Android apps in the browser, let AI agents control devices through MCP, and replay saved flows in CI. Simulators and emulators run on Macs you already own.
   actions:
     - theme: brand
       text: Set up tapflow

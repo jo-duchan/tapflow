@@ -562,7 +562,7 @@ export function registerTools(server: McpServer, client: TapflowClient, options:
     {
       description:
         'Read one recorded flow run: each failed flow\'s steps (a passed flow\'s step count, stepCount), failure message, ' +
-        'whether the failure was the app ("product") or the environment, and the flow file\'s path. A failed tapOn step may ' +
+        'whether the failure was the app ("product") or the environment, and the flow file\'s path. A failed tapOn, turnOn or turnOff step may ' +
         'carry "suggestions": lines that each tap one element on the screen it failed on. Screenshots of up to four failed flows come back as images (4 MB in all; one that is missing or over that is ' +
         'named in the text instead). A ' +
         'file path is as the runner was given it, relative to the directory it ran in (the CI job\'s, for a CI run), so ' +
@@ -863,8 +863,9 @@ export function registerTools(server: McpServer, client: TapflowClient, options:
     {
       description:
         'Query the accessibility tree of the current screen: interactive, text-bearing or identified elements as ' +
-        '{ role, label, identifier, placeholder, frame, enabled, rawRole, secure, focused }. placeholder is a text field\'s hint, present only ' +
-        'when it has one; a bare-text selector falls back to it after label. Frames are normalized 0-1 in screenshot space. ' +
+        '{ role, label, identifier, placeholder, frame, enabled, rawRole, secure, focused, checked, selected, rowLabel }. placeholder is a text field\'s hint, if any; ' +
+        'a bare-text selector falls back to it after label. rowLabel: an unnamed switch\'s row title, for ' +
+        'turnOn / turnOff and assertVisible checked. Frames are normalized 0-1 in screenshot space. ' +
         'Prefer this over a screenshot; tap an element through tap\'s element.',
       inputSchema: {
         sessionId: z.string().describe('Session ID from list_devices'),
@@ -1014,7 +1015,7 @@ export function registerTools(server: McpServer, client: TapflowClient, options:
     return {
       n,
       // A step with no step of its own is typed text kept as a secret, or one left out for holding one (`withheld`).
-      step: s.step ?? (s.withheld ? null : { type: 'inputSecret', name: '(named in capture_flow secrets)' }),
+      step: (s.step && s.turn) ?? s.step ?? (s.withheld ? null : { type: 'inputSecret', name: '(named in capture_flow secrets)' }),
       origin: s.origin,
       ...(s.fragile ? { fragile: s.fragile } : {}),
       ...(s.mismatch ? { touchHit: s.mismatch } : {}),
@@ -1141,6 +1142,7 @@ export function registerTools(server: McpServer, client: TapflowClient, options:
         client.activity(sessionId, VERIFY_RESET_LABEL)
         // A boot connect_device sent to start this device's screen would abandon a reset sent under it.
         await startingScreen.get(sessionId)?.catch(() => undefined)
+        if (sessionId === c.sessionId) c.noteReset()
         const reset = await client.runReset(sessionId, appId ? [appId] : [])
         // A reset that left something (Android's `pm clear` timing out reports `app-data` failed) may leave a sign-in a
         // replay passes on: not a start a CI run gets (CodeRabbit, #1248).

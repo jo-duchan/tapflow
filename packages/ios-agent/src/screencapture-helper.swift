@@ -89,18 +89,26 @@ let maxSize: Int = {
 }()
 
 // Target encode dimensions: scale so the longest side ≤ maxSize, preserving aspect, then round down to a
-// multiple of 16. Only the native tier (maxSize=0) returns the source dims unchanged; every downscale tier
+// multiple of 16. The native tier (maxSize=0) keeps the source dims, an odd one rounded up to even; every downscale tier
 // 16-aligns even when no scaling is needed (longest ≤ maxSize). 16-alignment matches the H.264 macroblock
 // so coded == display: the WASM (tinyh264) decoder used on plain-HTTP LAN doesn't apply frame-cropping, so
 // a non-16 size would leave a green padding edge (mirrors android emulator-encoder).
+//
+// Even, because low-latency H.264 refuses an odd size: the session is made and every frame then fails with -12905, so
+// an iPhone 16 (1179x2556), 14 Pro, 15, 15 Pro, X, Xs or 11 Pro (1125 wide) had no picture (measured, macOS 26.5). The
+// default encoder takes 1179 but encodes 1178, rescaling the whole picture, which blurs one-pixel lines. So the copy
+// repeats its last column or row (`GPUSurfaceCopier`), every source pixel is encoded as it was, and the viewer leaves
+// the repeated one out (`nativeFrameSize`): 4:2:0 crops in steps of 2, so the stream itself cannot say 1179.
+// BEGIN target-dims — compiled on its own by src/__tests__/gpuCopy.test.ts; reads only `maxSize`.
 func targetDims(_ w: Int, _ h: Int) -> (Int, Int) {
-    guard maxSize > 0 else { return (w, h) }  // native (secure-context WebCodecs path) — no WASM, cropping is fine
+    guard maxSize > 0 else { return (w + w % 2, h + h % 2) }  // native (secure-context WebCodecs path) — no WASM, cropping is fine
     let longest = max(w, h)
     let scale = longest > maxSize ? Double(maxSize) / Double(longest) : 1.0
     let tw = max(16, Int((Double(w) * scale).rounded()) & ~15)
     let th = max(16, Int((Double(h) * scale).rounded()) & ~15)
     return (tw, th)
 }
+// END target-dims
 
 // MARK: - Framework loading
 
@@ -301,14 +309,43 @@ var didForceInitialIDR = false
 // Only ever touched on captureQueue, so no lock is needed.
 var pendingForceKeyFrame = false
 let h264Timescale = Int32(max(1, Int(fps)))
+// Which session a callback is about (its refcon), so a late one from a replaced session is not held against the new one.
+var h264Generation = 0
+var h264DeliveredGeneration = 0   // the last session that produced a frame; written on VT's thread, like firstFrameSent
+var h264LowLatency = false        // the session is a low-latency one
+var h264Refusals = 0              // frames this session refused before it produced any
+var lowLatencyRefused = false     // low-latency mode took no frame at this source size; asked again at another size
+var lastEncoderStatus: OSStatus = noErr
+var encoderStatusesLogged = Set<OSStatus>()
+var sizeMismatchLogged = false
 
-let h264OutputCallback: VTCompressionOutputCallback = { _, _, status, _, sampleBuffer in
+// A session can be made and then refuse every frame, which the creation status does not say: an odd size did, and the
+// only sign was the watchdog's "no frames produced". So a refusal is logged with its status, and a low-latency session
+// that has produced nothing after three gives way to the default encoder. Three, so that one passing failure does not
+// cost the stream its low latency; the timer resends while a keyframe is owed, so they take about 0.1 s. captureQueue.
+func h264FrameFailed(_ status: OSStatus, generation: Int, owesKeyframe: Bool = true) {
+    lastEncoderStatus = status
+    if encoderStatusesLogged.insert(status).inserted {
+        fputs("warn: H.264 encoder refused a frame (\(status)) at \(h264Width)x\(h264Height)\n", stderr)
+    }
+    guard generation == h264Generation else { return }
+    // The frame may have been the keyframe a viewer asked for: ask again (review finding). The callback cannot tell.
+    if owesKeyframe { pendingForceKeyFrame = true }
+    guard h264LowLatency, h264DeliveredGeneration != generation else { return }
+    h264Refusals += 1
+    guard h264Refusals >= 3, let session = h264Session else { return }
+    fputs("warn: low-latency H.264 produced no frame (\(status)), using the default encoder\n", stderr)
+    lowLatencyRefused = true
+    VTCompressionSessionInvalidate(session)
+    h264Session = nil
+}
+
+let h264OutputCallback: VTCompressionOutputCallback = { refcon, _, status, _, sampleBuffer in
+    let generation = Int(bitPattern: refcon)
     guard status == noErr, let sample = sampleBuffer, CMSampleBufferDataIsReady(sample) else {
-        // A frame that failed after the encoder accepted it may have been the keyframe a viewer asked for: ask again
-        // (review finding). Not on a frame dropped with noErr: the encoder keeps its references whole, and a keyframe
-        // for every real-time drop would add load exactly when it is short. Runs on VT's thread; the flag is
-        // captureQueue's.
-        if status != noErr { captureQueue.async { pendingForceKeyFrame = true } }
+        // Not on a frame dropped with noErr: the encoder keeps its references whole, and a keyframe for every
+        // real-time drop would add load exactly when it is short. Runs on VT's thread; the state is captureQueue's.
+        if status != noErr { captureQueue.async { h264FrameFailed(status, generation: generation) } }
         return
     }
 
@@ -362,6 +399,7 @@ let h264OutputCallback: VTCompressionOutputCallback = { _, _, status, _, sampleB
     }
 
     firstFrameSent = true
+    h264DeliveredGeneration = generation
     writeFrameWithFlags(out, flags: keyframe ? 0x01 : 0x00)
 }
 
@@ -382,17 +420,21 @@ func createH264Session(width: Int, height: Int, lowLatency: Bool) -> (OSStatus, 
         codecType: kCMVideoCodecType_H264,
         encoderSpecification: spec, imageBufferAttributes: nil,
         compressedDataAllocator: nil,
-        outputCallback: h264OutputCallback, refcon: nil,
+        outputCallback: h264OutputCallback, refcon: UnsafeMutableRawPointer(bitPattern: h264Generation),
         compressionSessionOut: &session)
     return (status, session)
 }
 
 func setupH264Session(width: Int, height: Int) -> Bool {
-    var (status, session) = createH264Session(width: width, height: height, lowLatency: maxSize == 0)
-    if maxSize == 0 && (status != noErr || session == nil) {
+    h264Generation += 1
+    h264Refusals = 0
+    h264LowLatency = maxSize == 0 && !lowLatencyRefused
+    var (status, session) = createH264Session(width: width, height: height, lowLatency: h264LowLatency)
+    if h264LowLatency && (status != noErr || session == nil) {
         // An encoder without low-latency mode is expected to refuse the specification here (not seen on a host yet);
-        // the default encoder still streams. A session that is created and then fails to encode is not caught.
+        // the default encoder still streams. One that is created and then refuses its frames is h264FrameFailed's.
         fputs("info: low-latency H.264 unavailable (\(status)), using the default encoder\n", stderr)
+        h264LowLatency = false
         (status, session) = createH264Session(width: width, height: height, lowLatency: false)
     }
     guard status == noErr, let s = session else {
@@ -553,8 +595,9 @@ final class GPUSurfaceCopier {
         self.queue = queue
     }
 
-    /// Copies `surface` into `buffer` on the GPU and waits for it. False when either is not 32-bit BGRA of the same
-    /// size, a row stride is not what Metal can wrap, or Metal will not do it; the caller then copies on the CPU.
+    /// Copies `surface` into `buffer` on the GPU and waits for it. A buffer one pixel wider or taller has the last
+    /// column or row repeated into it (`targetDims`). False when either is not 32-bit BGRA, the sizes differ by more,
+    /// a row stride is not what Metal can wrap, or Metal will not do it; the caller then copies on the CPU.
     func copy(_ surface: IOSurface, into buffer: CVPixelBuffer) -> Bool {
         let width = IOSurfaceGetWidth(surface), height = IOSurfaceGetHeight(surface)
         // Metal does not refuse a misaligned stride, it aborts the process (measured: a 468-byte row). A 1398-pixel
@@ -563,14 +606,23 @@ final class GPUSurfaceCopier {
         guard IOSurfaceGetPixelFormat(surface) == kCVPixelFormatType_32BGRA,
               CVPixelBufferGetPixelFormatType(buffer) == kCVPixelFormatType_32BGRA
         else { lastFailure = "pixel format \(IOSurfaceGetPixelFormat(surface))"; return false }
-        guard CVPixelBufferGetWidth(buffer) == width, CVPixelBufferGetHeight(buffer) == height
+        let padX = CVPixelBufferGetWidth(buffer) - width, padY = CVPixelBufferGetHeight(buffer) - height
+        guard (0...1).contains(padX), (0...1).contains(padY)
         else { lastFailure = "size \(width)x\(height)"; return false }
         guard IOSurfaceGetBytesPerRow(surface) % align == 0, CVPixelBufferGetBytesPerRow(buffer) % align == 0
         else { lastFailure = "row stride \(IOSurfaceGetBytesPerRow(surface))/\(CVPixelBufferGetBytesPerRow(buffer)) bytes"; return false }
-        guard let src = sourceTexture(surface, width, height), let dst = targetTexture(buffer, width, height),
+        guard let src = sourceTexture(surface, width, height), let dst = targetTexture(buffer, width + padX, height + padY),
               let commands = queue.makeCommandBuffer(), let blit = commands.makeBlitCommandEncoder()
         else { lastFailure = "texture or command buffer not created"; return false }
-        blit.copy(from: src, to: dst)
+        func copy(x: Int, y: Int, _ w: Int, _ h: Int, toX: Int, toY: Int) {
+            blit.copy(from: src, sourceSlice: 0, sourceLevel: 0, sourceOrigin: MTLOrigin(x: x, y: y, z: 0),
+                      sourceSize: MTLSize(width: w, height: h, depth: 1),
+                      to: dst, destinationSlice: 0, destinationLevel: 0, destinationOrigin: MTLOrigin(x: toX, y: toY, z: 0))
+        }
+        copy(x: 0, y: 0, width, height, toX: 0, toY: 0)
+        if padX == 1 { copy(x: width - 1, y: 0, 1, height, toX: width, toY: 0) }
+        if padY == 1 { copy(x: 0, y: height - 1, width, 1, toX: 0, toY: height) }
+        if padX == 1 && padY == 1 { copy(x: width - 1, y: height - 1, 1, 1, toX: width, toY: height) }
         blit.endEncoding()
         commands.commit()
         // No timeout of our own: Metal ends a hung command buffer itself with a GPU-timeout error, and a semaphore
@@ -605,15 +657,29 @@ final class GPUSurfaceCopier {
         return texture
     }
 }
+
+/// The same copy on the CPU, the last column or row repeated the same way. The caller has locked `buffer`.
+func copyOnCPU(_ surface: IOSurface, to base: UnsafeMutableRawPointer, stride: Int, width: Int, height: Int) {
+    IOSurfaceLock(surface, .readOnly, nil)
+    defer { IOSurfaceUnlock(surface, .readOnly, nil) }
+    let w = IOSurfaceGetWidth(surface), h = IOSurfaceGetHeight(surface)
+    let srcStride = IOSurfaceGetBytesPerRow(surface), srcBase = IOSurfaceGetBaseAddress(surface)
+    for y in 0..<height {
+        let row = base + y * stride, from = srcBase + min(y, h - 1) * srcStride
+        memcpy(row, from, w * 4)
+        if width > w { memcpy(row + w * 4, from + (w - 1) * 4, 4) }
+    }
+}
 // END gpu-copy
 
 let gpuCopier = GPUSurfaceCopier()
 var gpuFailuresLogged = Set<String>()  // each reason once, so a later, different one is still heard
 if gpuCopier == nil { fputs("info: no Metal device — copying frames on the CPU\n", stderr) }
 
-func copySurfaceStable(_ surface: IOSurface) -> CVPixelBuffer? {
-    let w = IOSurfaceGetWidth(surface)
-    let h = IOSurfaceGetHeight(surface)
+// `evenSize` repeats the last column or row of an odd surface, for an encode at native size (`targetDims`).
+func copySurfaceStable(_ surface: IOSurface, evenSize: Bool = false) -> CVPixelBuffer? {
+    let sw = IOSurfaceGetWidth(surface), sh = IOSurfaceGetHeight(surface)
+    let w = evenSize ? sw + sw % 2 : sw, h = evenSize ? sh + sh % 2 : sh
     if srcCopyBuffer == nil || w != srcCopyW || h != srcCopyH {
         var pb: CVPixelBuffer?
         CVPixelBufferCreate(kCFAllocatorDefault, w, h, kCVPixelFormatType_32BGRA,
@@ -641,14 +707,7 @@ func copySurfaceStable(_ surface: IOSurface) -> CVPixelBuffer? {
 
     for attempt in 0...3 {
         let seed0 = IOSurfaceGetSeed(surface)
-        IOSurfaceLock(surface, .readOnly, nil)
-        let srcStride = IOSurfaceGetBytesPerRow(surface)
-        let srcBase = IOSurfaceGetBaseAddress(surface)
-        let rowBytes = min(srcStride, dstStride)
-        for row in 0..<h {
-            memcpy(dstBase + row * dstStride, srcBase + row * srcStride, rowBytes)
-        }
-        IOSurfaceUnlock(surface, .readOnly, nil)
+        copyOnCPU(surface, to: dstBase, stride: dstStride, width: w, height: h)
         if IOSurfaceGetSeed(surface) == seed0 { lastCopiedSeed = seed0; lastCopyCoherent = true; return dst }  // no write during the copy → coherent
         if attempt < 3 { tearRetries += 1 } else { tearExhausted += 1 }  // racing; retry or give up
     }
@@ -667,9 +726,10 @@ func encodeH264(_ surface: IOSurface) -> Bool {
     if h264Session == nil || w != h264SrcWidth || h != h264SrcHeight {
         if let old = h264Session { VTCompressionSessionInvalidate(old); h264Session = nil }
         didForceInitialIDR = false
+        if w != h264SrcWidth || h != h264SrcHeight { lowLatencyRefused = false }
         guard setupH264Session(width: tw, height: th) else { return false }
         h264SrcWidth = w; h264SrcHeight = h
-        scaleTarget = tw != w || th != h ? (tw, th) : nil
+        scaleTarget = maxSize > 0 && (tw != w || th != h) ? (tw, th) : nil
         scaledBuffer = scaleTarget.map { makeScaledBuffer($0.width, $0.height) } ?? nil
     }
     guard let session = h264Session else { return false }
@@ -685,8 +745,17 @@ func encodeH264(_ surface: IOSurface) -> Bool {
 
     // Encode a tear-free CPU snapshot, not the live surface (see copySurfaceStable). scaleToTarget
     // then downscales the snapshot, or returns it as-is at native size.
-    guard let srcCopy = copySurfaceStable(surface) else { return false }
+    guard let srcCopy = copySurfaceStable(surface, evenSize: maxSize == 0) else { return false }
     guard let frameBuffer = scaleToTarget(srcCopy) else { return false }
+    // VideoToolbox takes a 1179-wide buffer in an 1180-wide session without an error and stretches it, blurring one-pixel
+    // lines. So a copy that was not padded sends nothing, where it would otherwise only look slightly worse.
+    guard CVPixelBufferGetWidth(frameBuffer) == h264Width, CVPixelBufferGetHeight(frameBuffer) == h264Height else {
+        if !sizeMismatchLogged {
+            sizeMismatchLogged = true
+            fputs("error: frame is \(CVPixelBufferGetWidth(frameBuffer))x\(CVPixelBufferGetHeight(frameBuffer)), the encoder expects \(h264Width)x\(h264Height)\n", stderr)
+        }
+        return false
+    }
 
     let pts = CMTime(value: h264FrameIndex, timescale: h264Timescale)
     h264FrameIndex += 1
@@ -704,9 +773,9 @@ func encodeH264(_ surface: IOSurface) -> Bool {
         frameProperties: frameProps, sourceFrameRefcon: nil, infoFlagsOut: nil)
     // A keyframe asked for and not encoded is still owed: the retry would otherwise go out as a P-frame, and a viewer
     // that asked for it waits for the periodic IDR (review finding).
-    if status != noErr && frameProps != nil {
-        pendingForceKeyFrame = true
-        didForceInitialIDR = hadInitialIDR
+    if status != noErr {
+        if frameProps != nil { didForceInitialIDR = hadInitialIDR }
+        h264FrameFailed(status, generation: h264Generation, owesKeyframe: frameProps != nil)
     }
     return status == noErr
 }
@@ -1001,7 +1070,8 @@ if latestSurface == nil {
 // This lets ScreenCaptureStreamer surface the error so the agent can clean up.
 DispatchQueue.global().asyncAfter(deadline: .now() + 8) {
     guard !firstFrameSent else { return }
-    fputs("error: no frames produced within 8s — framebuffer may be unavailable\n", stderr)
+    let why = lastEncoderStatus == noErr ? "framebuffer may be unavailable" : "the H.264 encoder refused them (\(lastEncoderStatus))"
+    fputs("error: no frames produced within 8s — \(why)\n", stderr)
     exit(1)
 }
 

@@ -13,7 +13,7 @@ import http from 'http'
 import os from 'os'
 import path from 'path'
 import { RelayServer } from '../RelayServer'
-import { initDb, closeDb } from '../db'
+import { initDb, getDb, closeDb } from '../db'
 import { BuildTicketStore, TICKET_TTL_MS } from '../lib/buildTickets'
 
 /** The warn tests need a directory but never start a server, so they get their own. */
@@ -88,6 +88,9 @@ describe('GET /api/v1/build-download', () => {
     buildFile = path.join(tmpDir, 'demo.app.zip')
     fs.writeFileSync(buildFile, BODY)
     initDb(path.join(tmpDir, 'test.db'))
+    const db = getDb()
+    db.prepare(`INSERT INTO apps (id, name, platform) VALUES (1, 'Demo', 'ios')`).run()
+    db.prepare(`INSERT INTO builds (id, app_id, file_path, platform) VALUES (1, 1, ?, 'ios')`).run(buildFile)
   })
 
   afterAll(() => {

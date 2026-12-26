@@ -21,6 +21,8 @@ type Touch = Extract<AgentAction, { kind: 'tap' } | { kind: 'swipe' }>
 export class AgentCaptureRecorder implements AgentCapture {
   readonly actions: AgentAction[] = []
   readonly trees: TreeRead[] = []
+  /** When a Verify reset this capture's device: a tree read after it says nothing of what was done before it. */
+  readonly resets: number[] = []
   /** The app's interface turn from the latest tree, to carry a screenshot pixel into the app's space as a flow's points
    *  are. Undefined (Android, an older agent) turns nothing. */
   turn: InterfaceTurn | undefined
@@ -52,6 +54,11 @@ export class AgentCaptureRecorder implements AgentCapture {
     readonly observing: boolean,
     private readonly now: () => number = Date.now,
   ) {}
+
+  /** A Verify is about to reset the device the capture is on. */
+  noteReset(): void {
+    this.resets.push(this.now())
+  }
 
   /** The `client.onSend` listener. */
   noteSent(msg: BrowserToRelay): void {

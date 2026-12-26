@@ -16,7 +16,7 @@ async function detectPlatforms(): Promise<string[]> {
   if (process.platform === 'darwin') platforms.push('ios')
   if (resolveAdb() !== null) {
     platforms.push('android')
-  } else if ((process.platform === 'darwin' || process.platform === 'win32') && isInteractive()) {
+  } else if ((process.platform === 'darwin' || process.platform === 'win32' || process.platform === 'linux') && isInteractive()) {
     const also = await confirm({ message: 'Also set up Android? (adb not found)' })
     if (!isCancel(also) && also) platforms.push('android')
   }

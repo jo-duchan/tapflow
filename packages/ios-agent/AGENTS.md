@@ -205,7 +205,7 @@ check is what makes typing correct; the wait only makes it succeed more often:**
   read before repeating.
 - **The budget is the clients'.** mcp-server and flow-runner wait 15 s for a type. Each window can overrun by one read,
   and a silent read costs its 1.5 s deadline plus a `launchctl` check, so the two windows take about 9-11 s at worst,
-  plus the pasteboard calls. On a loaded host a client can time out first and report its own timeout.
+  plus the pasteboard calls. A type sent while a launch's first tree is awaited also waits in line for that. On a loaded host a client can time out first and report its own timeout.
 - **An unconfirmed type carries `reason: 'unconfirmed'`** (`PasteUnconfirmedError`), and only it: every other type
   failure (a rejected pasteboard write, a dropped chord) still has none, which clients read as nothing delivered. Without
   it flow-runner read "could not confirm" as a refusal (`channel-unavailable`), and a capture's replay sent a
@@ -468,7 +468,7 @@ Build: `pnpm --filter @tapflowio/ios-agent build:swift-helpers touch-helper` (se
 screencapture-helper <fps> <udid|booted> [jpeg|h264] [--panel <w>x<h>]
 ```
 
-Reads the `com.apple.framebuffer.display` port directly via SimulatorKit IOSurface callbacks. `fps` must be above 0 and at most 240 (the send interval is 1/fps less 1 ms). The 3rd arg picks the codec (default `jpeg`); `h264` uses VideoToolbox (`VTCompressionSession`, baseline, B-frames off, periodic IDR, BT.709), with low-latency rate control at native size only (`maxSize == 0`, #1444): it took 5–7 ms off a tap's answer there and nothing at the 1280 tier. Its stream uses long-term references and declares reorder=0 itself; the measurements and the decoder checks are beside `createH264Session`.
+Reads the `com.apple.framebuffer.display` port directly via SimulatorKit IOSurface callbacks. `fps` must be above 0 and at most 240 (the send interval is 1/fps less 1 ms). The 3rd arg picks the codec (default `jpeg`); `h264` uses VideoToolbox (`VTCompressionSession`, baseline, B-frames off, periodic IDR, BT.709), with low-latency rate control at native size only (`maxSize == 0`, #1444): it took 5–7 ms off a tap's answer there and nothing at the 1280 tier. Its stream uses long-term references and declares reorder=0 itself; the measurements and the decoder checks are beside `createH264Session`. **An odd screen (iPhone 16's 1179×2556; 1125 wide on X, Xs, 11 Pro) is encoded one pixel larger, its last column repeated** (`targetDims`): low-latency mode makes the session and then refuses every frame of an odd size (-12905), and the default encoder rescales it to 1178, blurring one-pixel lines. The stream cannot say 1179 (4:2:0 crops by 2), so the viewer works it out from the chrome and leaves the extra column out (`nativeFrameSize`, dashboard; with no chrome it stays). A low-latency session that refuses its first three frames gives way to the default encoder, and the refusal's status is logged (`h264FrameFailed`); check a new encoder setting on an odd screen too, since an iPhone 17 Pro (1206) hid this one.
 
 Output framing (length-prefixed):
 - **jpeg**: `[4-byte BE len][JPEG bytes] ...`
@@ -595,12 +595,31 @@ observer answers in the runner's own shapes, so `toKeyboardState` and `toFocused
   or textarea answers its value, as a UIKit field does. Contenteditable (an editable body included), a frame's
   element, a closed shadow root's host (a custom element, or a `div`-like one with no tabindex), other input types, a field under 2 points (a code editor's hidden textarea) and a page silent
   past the bound (500 ms, less what an app coming up already waited) keep `secure`.
+- **A tap's lift waits for the switch under it** (#1537). `UISwitch` flips only when its own `UILongPressGestureRecognizer`
+  began before the lift: 51 touches on iOS 26.5, no exception. A busy app begins it after `MIN_CONTACT_MS`, and the tap is
+  delivered and ignored; a longer fixed contact only moves the point where that happens, and slows every tap. So after the minimum
+  contact the agent writes `lift` (nonce, bundle, when the finger went down) and the app answers `<nonce>.json` once it has that
+  touch, or after three turns of its main queue without it (a system alert's touch never comes to the app). Before a
+  touch-down on an enabled switch is delivered the app writes `switch`, and again with `held` once the recogniser began.
+  `AppObserver.awaitSwitch` lifts on the answer when there is no switch, on `held` when there is, and gives up at 2 s.
+  - **Asked, not only told.** With the `switch` file alone, 4 of 6 taps on a slowed app were still ignored: at 50 ms it had not
+    got the touch-down either, so there was nothing to wait for.
+  - **No answer lifts 400 ms after the down**, or a tap on anything else would become a long press (0.5 s); counted from the
+    down, since a person's own contact is part of it. A tap sent into a slowed
+    app while it is still opening a screen can still be ignored there (2 of 3, 100 ms after the push).
+  - Only an app whose tree answer said `lift` is asked, and not again after it let one pass, until its next tree. Never a
+    finger that moved: a drag's lift follows its last move at once.
+  - Slowed to the efficiency cores (`taskpolicy -b`): a UIKit switch 8/8 and Ice Cubes' in a flow 16/16, 0/8 and 0/8 without.
+    At normal speed 0-1 ms more on a switch, 5-8 ms on anything else, 32 ms on a permission prompt.
 - **Touch reports, while a person is recorded or an MCP client armed them** (record-time observation). The observer wraps `-[UIApplication
   sendEvent:]` (the original IMP kept, so other SDKs' wrappers chain) and, while a `touches` file is in the directory,
   writes `touch-<seq>.json` per touch-down: whether a list under it was still moving (`isDecelerating`, or the private
   `_isBouncing` at the end of a list, read **before** the event is delivered, since the touch stops the scroll), and the
   accessibility element and nearest button it hit (identifier, label — never a text input's — traits, frame), or only
-  the surface for the keyboard, a web view or Flutter. The agent pairs each with the gesture it delivered (point and
+  the surface for the keyboard, a web view or Flutter. **Whether the switch under the finger was on** (`on`, sent as the
+  observation's `checked`) is `UISwitch.isOn` of the touched view's ancestor, read before delivery, not the element's
+  accessibility value: SwiftUI gives a `Toggle`'s whole row that value, and a tap on the row's text changes nothing
+  (iOS 26.4). It needs no app accessibility; a disabled switch and a control that is no `UISwitch` get none. The agent pairs each with the gesture it delivered (point and
   time, both on this Mac) and sends `capture:touched`, only to a relay that asked (`touchObservations` on the boot, or its `capture:observe`).
   **The time is when the touch happened (`down`), not when the app got it (`at`).** `down` is `UITouch.timestamp` (the
   HID event's) carried onto the realtime clock; it lands within 5 ms of the agent's own down (MacBook iOS 26.5 and Mac
@@ -702,12 +721,23 @@ rejected ones included — is [contributing/ios-ui-tree-sources.md](../../contri
   measured), the app away, a device not armed at this boot, and a multi-panel device. A device shut down or booted again
   while the app was asked fails the read instead: a runner started then would boot it again. A web view out of view (a tab
   not shown) leaves the tree the observer's: the runner does not list its page either (measured on both samples).
-- **An app that let two tree requests in a row pass in silence is not asked again until it is launched or installed
-  again** (`treeSilences`): silence costs a read the observer's deadline (1.5 s). An app running under Rosetta (an
-  x86_64-only build, such as TheApp 1.10) never loads the arm64 observer, and is the case that reaches it. One silence
-  is not enough: an app's first snapshot took 1.9 s on a loaded iOS 27.0 and answered in tens of milliseconds after. A
+- **The first tree after a launch is awaited longer (`LAUNCH_DEADLINE_MS`, 3.6 s) once the launched process has loaded its
+  observer** (`started.<pid>`): it will answer when it is up, and the runner reads the same app, so handing over early only
+  adds the runner's read. Ice Cubes on a MacBook answers 2.0-2.6 s after it is asked; giving up at 1.5 s gave the first tree
+  3.7 s after the launch instead of 2.4 s. A process without the file (Rosetta) has the usual 1.5 s, and one that crashed or was sent
+  away meanwhile is found by a check each second.
+- **An app that let a tree request pass in silence is not asked by a read again until it answers** (`treeSilent`):
+  silence costs a read the observer's deadline (1.5 s, longer for the first after a launch). Meanwhile its trees are the runner's, and one request is left for
+  it in the background (`AppObserver.awaitAnswer`, up to `TREE_ANSWER_EXPIRY_MS`): a busy app answers it once its main
+  thread is free, and that answer is what brings its reads back, not a guessed delay. A launch, an install or a boot ends
+  the wait. An app that never answers in that time stays the runner's until then: one under Rosetta (an x86_64-only build,
+  such as TheApp 1.10) never loads the arm64 observer. One behind the home screen at the end is asked again.
+  One that answers the wait but then lets the next read pass, `TREE_COMEBACKS` times with no read answered between, has a
+  screen slower than a read waits, and stays the runner's too. Two silences used
+  to give an app up until its next launch, and on iOS 27.0 a launch alone made both: with app accessibility on, the first
+  tree takes 1.6-2.2 s there against 0.5-1.0 s on 26.5 (idle Mac mini M2), and later ones 12-76 ms. A
   request never asked (one that waited in line past the relay's 4 s, or a directory missing), or answered with another
-  request's answer or no tree, is `unanswered` and counts for nothing, as does a silence from a request asked before the app was launched again, and a tree that cannot be written as JSON (half a surrogate pair in a label) is answered `unencodable`
+  request's answer or no tree, is `unanswered` and starts no wait, nor does a silence from a request asked before the app was launched again, and a tree that cannot be written as JSON (half a surrogate pair in a label) is answered `unencodable`
   rather than left silent.
 - **Only on the iOS versions it was checked on** (`treeInAppSupported`: 17, 18, 26, 27 — every runtime current Xcode
   boots). A type number or a trait bit can move with a runtime and nothing on the device would say so, so a future

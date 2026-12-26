@@ -1,5 +1,5 @@
 import { createLogger } from '@tapflowio/agent-core'
-import { MIN_CONTACT_MS, type InputChannel } from './InputChannel.js'
+import { HeldLift, MIN_CONTACT_MS, type InputChannel, type LiftHold } from './InputChannel.js'
 import type { GuestHelper } from './GuestHelper.js'
 
 const logger = createLogger('ios-agent:foldable-input')
@@ -47,7 +47,7 @@ export class FoldableInput implements InputChannel {
   private gesture: Gesture | null = null
   private touchStartedAt = 0
   private stopped = false
-  private heldEnd: { timer: ReturnType<typeof setTimeout>; resolve: (sent: boolean) => void } | null = null
+  private readonly heldLift = new HeldLift(() => this.touchEnd())
 
   constructor(private readonly deps: FoldableInputDeps) {}
 
@@ -56,7 +56,10 @@ export class FoldableInput implements InputChannel {
   }
 
   stop(): void {
-    this.releaseHeldEnd(false)
+    // The guest helper outlives this channel, so a held-back up is written now: nothing else would lift that finger. Its
+    // caller is told it was not, as the channel is gone.
+    if (this.heldLift.pending) this.touchEnd()
+    this.heldLift.settle(false)
     this.stopped = true
     this.gesture = null
   }
@@ -79,7 +82,7 @@ export class FoldableInput implements InputChannel {
   }
 
   touchStart(x: number, y: number): boolean {
-    if (this.heldEnd) this.releaseHeldEnd(this.touchEnd())
+    this.heldLift.liftNow()
     const opened = this.open([x, y], nearEdge(x, y))
     this.touchStartedAt = Date.now()
     return opened !== null && this.deps.guest()!.touch(opened.screen, 'd', x, y, opened.edge)
@@ -104,27 +107,19 @@ export class FoldableInput implements InputChannel {
    * down (#1115). The end that follows finds no gesture and writes nothing. A held-back up is sent at once instead.
    */
   touchCancel(): boolean {
-    if (this.heldEnd) { this.releaseHeldEnd(this.touchEnd()); return true }
+    if (this.heldLift.pending) { this.heldLift.liftNow(); return true }
     if (this.gesture?.points.length !== 2) return false
     return this.touchEnd()
   }
 
   /** TouchHelper's minimum contact, for the same reason (a client sends down and up back to back). */
-  touchEndAfterMinContact(): Promise<boolean> {
-    const wait = this.touchStartedAt + (this.deps.minContactMs ?? MIN_CONTACT_MS) - Date.now()
-    if (wait <= 0 || this.stopped) return Promise.resolve(this.touchEnd())
-    if (this.heldEnd) this.releaseHeldEnd(this.touchEnd())
-    return new Promise((resolve) => {
-      const timer = setTimeout(() => {
-        this.heldEnd = null
-        resolve(this.touchEnd())
-      }, wait)
-      this.heldEnd = { timer, resolve }
-    })
+  touchEndAfterMinContact(hold?: LiftHold): Promise<boolean> {
+    if (this.stopped) return Promise.resolve(this.touchEnd())
+    return this.heldLift.after(this.touchStartedAt + (this.deps.minContactMs ?? MIN_CONTACT_MS) - Date.now(), hold)
   }
 
   pinchStart(x1: number, y1: number, x2: number, y2: number): boolean {
-    if (this.heldEnd) this.releaseHeldEnd(this.touchEnd())
+    this.heldLift.liftNow()
     // The pinch command carries no edge flag: a two-finger touch is not a system swipe.
     const opened = this.open([x1, y1, x2, y2], false)
     return opened !== null && this.deps.guest()!.pinch(opened.screen, 'd', x1, y1, x2, y2)
@@ -188,14 +183,6 @@ export class FoldableInput implements InputChannel {
     if (this.stopped || !guest || guest.inputState() !== 'ready') return false
     void send(guest).then((ok) => { if (!ok) logger.warn(`guest-helper did not take the ${what}`) })
     return true
-  }
-
-  private releaseHeldEnd(sent: boolean): void {
-    const held = this.heldEnd
-    if (!held) return
-    this.heldEnd = null
-    clearTimeout(held.timer)
-    held.resolve(sent)
   }
 }
 

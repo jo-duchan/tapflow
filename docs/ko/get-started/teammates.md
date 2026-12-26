@@ -87,3 +87,4 @@ Viewer가 **Upload build** 또는 **Add App**을 클릭하면 QA 또는 Develope
 - [AI 에이전트 QA](/ko/ai-agents): AI 에이전트가 기기에서 테스트하는 모습을 지켜보기 링크를 받았다면 그것이 무엇인지 설명합니다.
 - [Flow Capture](/ko/testing/flow-capture): QA 세션에서 테스트한 내용을 플로우로 저장하는 방법과 재생할 때 확인하는 내용을 안내합니다.
 - [로그인과 계정](/ko/troubleshooting/accounts): 초대 링크나 비밀번호 재설정 링크가 만료되었을 때 대처하는 방법을 안내합니다.
+- [AI에게 tapflow 물어보기](/ko/get-started/ask-ai): 문서를 찾아보는 대신 평소 쓰는 AI 도구에 물어보는 방법을 안내합니다.

@@ -1,5 +1,31 @@
 # @tapflowio/ios-agent
 
+## 0.38.0
+
+### Minor Changes
+
+- cb17f53: Flows can turn a switch or checkbox on or off with `turnOn` and `turnOff`: pressed only when it is not in that state yet, and failed when it does not change. The UI tree now gives a switch or checkbox that is off `checked: false`, which it used to leave out; an element without `checked` has no known state.
+
+### Patch Changes
+
+- f96b32f: On iOS, an app that is slow to answer after a launch goes back to the fast in-app UI tree as soon as it answers. It used to stay on the slower XCUITest runner until it was launched again, which on iOS 27 happened to most launches.
+- fba8923: On iOS, the first UI tree after a launch waits for the app to answer from inside, for up to 3.6 s, instead of going to the slower XCUITest runner after 1.5 s. The runner reads the same app, so it had to wait for it too. On Ice Cubes the first tree comes 2.4 s after the launch instead of 3.7 s (MacBook, iOS 26.5).
+- 91ee147: The live screen of an iPhone with an odd screen width (iPhone 16, 15, 15 Pro, 14 Pro, 11 Pro, Xs, X) shows again over HTTPS or localhost. Low-latency H.264, on since 0.35.0 at native size, refuses every frame of an odd size, so the viewer stayed on "Waiting for first frame...". The agent now encodes such a screen one pixel larger with its last column repeated, and the viewer leaves that column out, so nothing is rescaled. If low-latency mode refuses its first frames for another reason, the agent uses the default encoder and logs the encoder's status.
+- 5b5e55d: On iOS, a tap on a switch is no longer ignored when the app is busy. A `UISwitch` changes only if its gesture recogniser began before the finger lifted, and a busy app begins it after the 50 ms a tap lasted. The agent now asks the app, and lifts once the switch has taken the touch, for up to 2 s; any other tap lifts as soon as the app has it (5-8 ms more at normal speed). It asks an app whose UI tree has been read, as a flow does; a tap sent while a busy app is still opening a screen can still be ignored.
+- 09a22cb: A recorded touch's report (`capture:touched`) says whether the switch or checkbox the finger went down on was on, read before the touch changed it. Flow Capture writes `turnOn` and `turnOff` from it.
+
+  <!-- changelog: internal — a field on the recording's touch report; Flow Capture writing turnOn and turnOff from it has the entry -->
+
+- 4e73104: An `.app.zip` build is checked at upload, as a `.tar.gz` already was: the relay refuses one that holds a symbolic link or special file, or an absolute path or `..`, and one whose entries declare more than `TAPFLOW_MAX_UNPACKED_BYTES` in total (a declared size; a `.tar.gz` is measured as it unpacks). The iOS agent no longer installs a `.app` that is a link to a folder elsewhere, and an install whose archive does not extract or holds no usable `.app` leaves the app it was replacing in place. Thanks to @fazralbs for the report.
+- Updated dependencies [5956865]
+- Updated dependencies [cb17f53]
+- Updated dependencies [bfe340f]
+- Updated dependencies [09a22cb]
+- Updated dependencies [be79033]
+  - @tapflowio/protocol@0.38.0
+  - @tapflowio/agent-core@0.38.0
+  - @tapflowio/audiotap-helper@0.3.23
+
 ## 0.37.0
 
 ### Minor Changes

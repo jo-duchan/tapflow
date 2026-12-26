@@ -81,7 +81,7 @@ describe('flow run records', () => {
     const file = path.join(uploadsDir, 'builds', 'coffee.zip')
     fs.writeFileSync(file, 'zip')
     buildId = Number(db.prepare(`
-      INSERT INTO builds (app_id, version_name, build_number, bundle_id, file_path) VALUES (1, '1.0.0', '7', 'com.example.coffee', ?)
+      INSERT INTO builds (id, app_id, version_name, build_number, bundle_id, file_path) VALUES ((SELECT high_water FROM build_id_high_water WHERE only = 1) + 1, 1, '1.0.0', '7', 'com.example.coffee', ?)
     `).run(file).lastInsertRowid)
     server = new RelayServer({ port: 0, listenHost: '127.0.0.1', uploadsDir })
     await server.start()
@@ -402,7 +402,7 @@ describe('flow run records', () => {
         { yaml: `tapOn: "${'x'.repeat(700)}"`, element: { role: 'button', label: 'x' } },
         { yaml: 'assertVisible: "Sign in"', element: { role: 'button', label: 'Sign in' } },
         { yaml: 'tapOn: { id: "login" }', element: { role: 'button', label: 'Log in', identifier: 'login', extra: 1 } },
-        ok('Sign up'), ok('Sign out'),
+        { yaml: 'turnOn: "Wi-Fi"', element: { role: 'switch', label: 'Wi-Fi' } }, ok('Sign out'),
       ],
     }
     await call('POST', `/api/v1/runs/${id}/flows/0`, bearer(PAT_CI), { status: 'failed', durationMs: 900, steps: [step] })
@@ -410,7 +410,7 @@ describe('flow run records', () => {
     expect((r.body.flows[0].steps as { suggestions?: unknown }[])[0]!.suggestions).toEqual([
       ok('Sign in'),
       { yaml: 'tapOn: { id: "login" }', element: { role: 'button', label: 'Log in', identifier: 'login' } },
-      ok('Sign up'),
+      { yaml: 'turnOn: "Wi-Fi"', element: { role: 'switch', label: 'Wi-Fi' } },
     ])
   })
 

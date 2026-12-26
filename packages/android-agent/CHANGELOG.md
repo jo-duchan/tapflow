@@ -1,5 +1,35 @@
 # @tapflowio/android-agent
 
+## 0.38.0
+
+### Minor Changes
+
+- 5956865: On Android, `turnOn` and `turnOff` find an unnamed switch or checkbox by the title of its row, as in the Settings app and a Compose `toggleable` row. The UI tree gives such a control `rowLabel`. A `tapOn` by the same name still finds the title alone. A step on an unnamed Compose row, selected by `role` and `index`, no longer fails with `was not where the screen was read`.
+- cb17f53: Flows can turn a switch or checkbox on or off with `turnOn` and `turnOff`: pressed only when it is not in that state yet, and failed when it does not change. The UI tree now gives a switch or checkbox that is off `checked: false`, which it used to leave out; an element without `checked` has no known state.
+- bfe340f: On Android, Flow Capture says when it could not read what a tap touched, instead of naming the step from the screen alone without a word. Edit asks you to check the step, and marks it fragile when it taps a point, finds its element by its place, or taps a switch or checkbox. New agent → relay message `capture:missed`, sent only to a relay that names `touch-missed`.
+
+### Patch Changes
+
+- ec2cb8a: Clearing an open app's data no longer makes Android 14 kill the app's next launch: the agent closes the app and waits until its screens are gone before `pm clear`.
+- 811cb03: On Android 11 and later, an element beside Gboard's floating toolbar is no longer reported as covered. The bounds of the toolbar's window span most of the screen, so a tap on a button next to it failed with `is covered by FrameLayout 'Show emoji keyboard'`, and Flow Capture recorded a touch there as one on the keyboard. Only the part of a window that takes touches (`AccessibilityWindowInfo.getRegionInScreen`) counts now.
+- 98750ec: `tapflow setup android` works on Linux (x64 only) like it does on Windows: it finds or installs a JDK, installs the Android SDK in `ANDROID_HOME`, `ANDROID_SDK_ROOT` or `~/Android/Sdk`, creates the AVDs, and reports whether KVM hardware acceleration is available. On arm64 it stops unless an emulator is already installed, since Google's Android SDK does not ship an emulator package for Linux arm64. Plain `tapflow setup` offers Android on Linux when `adb` is missing, and the Android agent's "not found" error suggests the Linux SDK path. Linux is community-supported; starting and streaming an Android emulator on Linux has not been verified yet.
+- 09a22cb: A recorded touch's report (`capture:touched`) says whether the switch or checkbox the finger went down on was on, read before the touch changed it. Flow Capture writes `turnOn` and `turnOff` from it.
+
+  <!-- changelog: internal — a field on the recording's touch report; Flow Capture writing turnOn and turnOff from it has the entry -->
+
+- be79033: On Android, Flow Capture finds the switch a recorded tap touched by the title of its row, instead of taking the nearest switch with the same identifier when the list stopped at another place. When it cannot tell which one it was, the tap keeps its recorded point and is marked fragile.
+
+  Two taps on one element are no longer taken for a tap and its retry when their recorded pictures are blank, or when the app reported the switch in different states.
+
+- Updated dependencies [5956865]
+- Updated dependencies [cb17f53]
+- Updated dependencies [bfe340f]
+- Updated dependencies [09a22cb]
+- Updated dependencies [be79033]
+  - @tapflowio/protocol@0.38.0
+  - @tapflowio/agent-core@0.38.0
+  - @tapflowio/audiotap-helper@0.3.23
+
 ## 0.37.0
 
 ### Patch Changes

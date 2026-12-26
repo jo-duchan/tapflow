@@ -44,5 +44,6 @@ export function rawStepLabel(raw: RawStep): string {
 
 /** A captured step's name: the flow step's watcher label once matched, the raw action's before. */
 export function capturedStepLabel(c: CapturedStep): string {
-  return c.step ? activityLabel(c.step) : rawStepLabel(c.raw)
+  const step = c.step && (c.turn ?? c.step)
+  return step ? activityLabel(step) : rawStepLabel(c.raw)
 }

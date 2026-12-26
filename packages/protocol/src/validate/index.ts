@@ -64,7 +64,7 @@ import type {
   InputPinchEnd, InputPinchMove, InputPinchStart, InputPosture, InputRotate, InputTouchCancel, InputTouchEnd, InputTouchMove,
   InputTouchStart, InputType, InputTypeDone, InputTypeError, KeyboardToggled, OpenUrl, OpenUrlDone,
   OpenUrlError, ScreenshotDone, ScreenshotError, SessionChrome, SessionDeviceInfo, SessionEnd,
-  SessionActivity, SessionCapturePhase, SessionLeave, SessionStart, StreamRegister, UiTreeError, UiTreeResponse, UiReachResponse, UiFieldResponse, UiKeyboardResponse, CaptureTouched, CaptureLanded, DeviceKeyboardSet, DeviceKeyboardSetDone, DeviceKeyboardSetError,
+  SessionActivity, SessionCapturePhase, SessionLeave, SessionStart, StreamRegister, UiTreeError, UiTreeResponse, UiReachResponse, UiFieldResponse, UiKeyboardResponse, CaptureMissed, CaptureTouched, CaptureLanded, DeviceKeyboardSet, DeviceKeyboardSetDone, DeviceKeyboardSetError,
   DeviceRunReset, DeviceRunResetDone, DeviceRunResetError, CaptureObserve,
   WatchStart, WatchStop,
 } from '../index.js'
@@ -406,6 +406,7 @@ const AGENT_CONSUMED = {
       focused: z.boolean().optional().catch(undefined),
       checked: z.boolean().optional().catch(undefined),
       selected: z.boolean().optional().catch(undefined),
+      rowLabel: z.string().optional().catch(undefined),
     })).default([]),
     // Optional and forgiving: a value this relay does not know drops the field, not the frame. A closed enum
     // would refuse the whole tree for one unknown turn, and the caller would wait out the 15 s deadline for a
@@ -458,6 +459,8 @@ const AGENT_CONSUMED = {
       tapCount: z.number().int().positive().optional().catch(undefined),
       acted: z.boolean().optional().catch(undefined),
       seq: z.number().int().positive().optional().catch(undefined),
+      checked: z.boolean().optional().catch(undefined),
+      rowLabel: z.string().max(1024).optional().catch(undefined),
       interfaceTurn: z.union([z.literal(0), z.literal(90), z.literal(180), z.literal(270)]).optional().catch(undefined),
     }),
   }),
@@ -469,6 +472,7 @@ const AGENT_CONSUMED = {
       id: z.string().min(1).max(256).optional().catch(undefined),
     }),
   }),
+  'capture:missed': z.object({ type: z.literal('capture:missed'), sessionId, requestId }),
   // Unknown, not hidden, when the agent's answer cannot be read: a capture then judges the taps around it as unknown.
   'ui:keyboard:response': z.object({
     type: z.literal('ui:keyboard:response'), sessionId, requestId,
@@ -792,6 +796,7 @@ type _UiFieldResponse = Assert<V<'ui:field:response', UiFieldResponse>>
 type _UiKeyboardResponse = Assert<V<'ui:keyboard:response', UiKeyboardResponse>>
 type _CaptureTouched = Assert<V<'capture:touched', CaptureTouched>>
 type _CaptureLanded = Assert<V<'capture:landed', CaptureLanded>>
+type _CaptureMissed = Assert<V<'capture:missed', CaptureMissed>>
 
 type _StreamRegister = Assert<V<'stream:register', StreamRegister>>
 

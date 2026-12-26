@@ -3,8 +3,8 @@ layout: home
 
 hero:
   name: tapflow
-  text: '팀 전체를 위한<br>셀프호스팅 시뮬레이터 스트리밍'
-  tagline: 복잡한 세팅 없이, 기기 관리 없이, 외부 데이터 유출 걱정 없이 — 팀 누구나 iOS·Android 시뮬레이터를 브라우저에서 바로 실행하세요.
+  text: '팀 전체를 위한<br>셀프호스팅 모바일 앱 테스트'
+  tagline: iOS·Android 앱을 브라우저에서 직접 테스트하고, AI 에이전트에게 MCP로 맡기고, 저장한 플로우를 CI에서 재생하세요. 시뮬레이터와 에뮬레이터는 팀이 이미 가진 Mac에서 돌아갑니다.
   actions:
     - theme: brand
       text: tapflow 설치하기

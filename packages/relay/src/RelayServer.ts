@@ -61,6 +61,16 @@ const APP_LOG_DROP_WARN_INTERVAL_MS = 1_000
  *  on its way (iOS's `acted` within a second of the lift). */
 const OBSERVE_SENT_KEEP = 64
 
+/** A `device:boot` or `device:shutdown` that names a device other than its session's. */
+export const DEVICE_NOT_SESSIONS = "This session is for another device: boot and shut down a device through its own session (list_devices gives each device's session id)."
+
+/** The `client` id a connection claims in its upgrade URL's query. Read from the query alone, because `new URL` throws on a
+ *  request target such as `//` (it parses as an empty host), and a throw in the `connection` handler ends the relay. */
+export function clientClaimOf(url: string | undefined): string | null {
+  const q = url === undefined ? -1 : url.indexOf('?')
+  return q === -1 || url === undefined ? null : new URLSearchParams(url.slice(q + 1)).get('client')
+}
+
 function createAppLogDropWarn(sessionId: string): () => void {
   let lastWarnAt = Number.NEGATIVE_INFINITY
   let dropped = 0
@@ -124,7 +134,7 @@ function sniffImageFormat(buf: Buffer): 'png' | 'jpeg' | null {
 }
 import { handleVerifyReset, handleDoReset, handleSendMemberReset } from './api/passwordReset.js'
 import { EMAIL_KEY_SQL } from './lib/email.js'
-import { handleListBuilds, handleGetBuild, handleUpdateBuild, handleUploadBuild, handleScheduleBuildDeletion, handleCancelBuildDeletion, purgeExpiredBuilds } from './api/builds.js'
+import { handleListBuilds, handleGetBuild, handleUpdateBuild, handleUploadBuild, handleScheduleBuildDeletion, handleCancelBuildDeletion, handleDeleteBuild, purgeExpiredBuilds } from './api/builds.js'
 import type { BuildFileDirs } from './lib/buildDeletion.js'
 import { handleListApps, handleCreateApp, handleUpdateApp, handleDeleteApp, handleMergeApp, handleSplitApp } from './api/apps.js'
 import { handleDeviceFavourite, handlePutDevicePrefs, withDevicePrefs } from './api/devicePrefs.js'
@@ -136,7 +146,7 @@ import { handleGetSettings, handleUpdateSettings } from './api/settings.js'
 import { handleUpdateProfile } from './api/profile.js'
 import { handleUploadRecording, handleListRecordings, handleDownloadRecording, purgeExpiredRecordings } from './api/recordings.js'
 import { handleEndVideo, handleOpenVideo, handleVideoChunk, handleVideoData, handleVideoIndex, purgeRunVideos, releaseStaleVideoReservations, runVideosDirFor, videoSummaries } from './api/runVideos.js'
-import { abandonRunsOf, handleCreateRun, handleFinishRun, handleReportDevice, handleStartFlow, handleGetFlowScreenshot, handleGetRun, handleListRuns, handleReportFlow, handleUploadFlowScreenshot, purgeExpiredRuns, runScreenshotsDirFor, type RunHolders } from './api/runs.js'
+import { abandonRunsOf, forgetStartedFlowsOfStoppedRuns, handleCreateRun, handleFinishRun, handleReportDevice, handleStartFlow, handleGetFlowScreenshot, handleGetRun, handleListRuns, handleReportFlow, handleUploadFlowScreenshot, purgeExpiredRuns, runScreenshotsDirFor, type RunHolders } from './api/runs.js'
 import { handleListAgents, handleGetAgentResources } from './api/agents.js'
 import { handleDropSnapshot, handleGetSnapshot, handleGetThumbnail, handlePause, handlePutThumbnail, handleTakeSnapshot, handleUpdatePreferences } from './api/captures.js'
 import { CaptureStore, FIELD_READ_TIMEOUT_MS, type FieldRead, type Holder } from './capture/CaptureStore.js'
@@ -587,6 +597,26 @@ export class RelayServer {
     errorType: PendingErrorType
   }>()
 
+  /**
+   * Every `app:install` dispatched to an agent that has not yet reached a terminal reply, keyed by
+   * `sessionId + NUL + requestId`. Kept separately from `session.pendingInstall` because a newer install
+   * supersedes `pendingInstall` while the previous install is still running on the agent. Released on
+   * dispatch failure, terminal reply and session removal. An agent that drops keeps its entries while its sessions are
+   * held, and a rebind moves them to the new socket: the agent may still finish the install and reply there.
+   */
+  private readonly installsInFlight = new Map<string, {
+    sessionId: string
+    agentSocket: WebSocket
+    requester: WebSocket
+    requestId: string
+    buildId: number
+    /** Set by force delete after answering the requester so a late terminal reply is dropped. */
+    deleted?: true
+    /** What a success records as installed when an agent drop took the session's `pendingInstall` for this install.
+     *  Cleared by anything that would have dropped that record since: another install, a shutdown, a reset, a cold ready. */
+    landsAs?: InstalledBuild
+  }>()
+
   constructor(private readonly options: { port: number; listenHost?: string; publicDir?: string; uploadsDir?: string; idleTimeoutMs?: number; wsBackpressureBytes?: number; screenshotTimeoutMs?: number; uiTreeTimeoutMs?: number; trustedProxies?: string[]; corsOrigins?: string[]; tls?: { cert: string; key: string }; agentGraceMs?: number; pendingBootTtlMs?: number; bootGate?: Partial<GateTiming>; evictionGraceMs?: number; tunnel?: TunnelRuntime; tunnelPort?: number; launchDefaults?: LaunchDefaults }) {
     // 0 on both sides is two ephemeral ports, which is what the tests ask for.
     if (options.tunnelPort !== undefined && options.tunnelPort !== 0 && options.tunnelPort === options.port) {
@@ -703,6 +733,21 @@ export class RelayServer {
     this.router.get('/api/v1/builds', handleListBuilds)
     this.router.get('/api/v1/builds/:id', handleGetBuild)
     this.router.patch('/api/v1/builds/:id', handleUpdateBuild)
+    this.router.delete('/api/v1/builds/:id', (req, res, params) => handleDeleteBuild(req, res, params, {
+      dirs: this.buildFileDirs(),
+      runHolders: this.runHolders,
+      usageContext: () => ({
+        sessions: this.sessions.all(),
+        watchersOf: (sessionId) => this.sessions.watchersOf(sessionId),
+        hasInFlightInstall: (buildId) => this.hasInFlightInstall(buildId),
+      }),
+      onDeleted: (buildId, info) => {
+        this.cancelInstallsForDeletedBuild(buildId)
+        forgetStartedFlowsOfStoppedRuns()
+        const codes = info.blockers.map((b) => b.reason).join(',') || 'none'
+        logger.info(`build deleted: buildId=${buildId} actorId=${info.actorId} force=${info.force} blockers=${codes}`)
+      },
+    }))
     this.router.post('/api/v1/builds/:id/schedule-deletion', handleScheduleBuildDeletion)
     this.router.delete('/api/v1/builds/:id/schedule-deletion', handleCancelBuildDeletion)
     this.router.post('/api/v1/builds', (req, res) => handleUploadBuild(req, res, u))
@@ -961,6 +1006,7 @@ export class RelayServer {
     // Same argument as the holds above: an expiry firing after `stop()` would run against a dead
     // server, and an unref'd 180s timer still outlives the test runner's process.
     for (const key of this.pendingBoots.keys()) this.forgetBoot(key)
+    this.installsInFlight.clear()
     if (this.bootGateTimer) { clearTimeout(this.bootGateTimer); this.bootGateTimer = null }
     const closeTunnel = new Promise<void>((resolve, reject) => {
       // Not listening means `start()` never reached it, or its listen failed; `close()` would reject.
@@ -1244,6 +1290,7 @@ export class RelayServer {
     // Before the removal, which takes the agent socket the unwatch goes out on.
     this.endAppLogWatch(sessionId)
     this.sessions.remove(sessionId)
+    this.forgetInstallsForSessions(new Set([sessionId]))
     this.forgetSessionState(sessionId)
     this.gateEvent({ kind: 'session-removed', sessionId })
   }
@@ -1450,8 +1497,8 @@ export class RelayServer {
     this.wsExternal.set(ws, isExternalAddress(addr))
     // Read from the upgrade URL because a browser cannot set WebSocket headers, and because it has to be
     // known **per connection** rather than per join: the dashboard socket that sends the unmount teardown
-    // never joins anything. `new URL` against a dummy base — `request.url` is path-relative.
-    const claimed = new URL(request.url ?? '/', 'http://relay').searchParams.get('client')
+    // never joins anything.
+    const claimed = clientClaimOf(request.url)
     // **The PAT counts as a principal, and a first version dropped it.** `getAuth` reads the cookie only,
     // so every agent, `mcp-server` and `flow-runner` connection would have been `anon:` — and the whole
     // point of pairing the claim with a user is that a leaked client id is useless to anyone else. Two
@@ -1795,6 +1842,7 @@ export class RelayServer {
       case 'ui:keyboard:response': this.handleUIKeyboardResponse(ws, msg); break
       case 'capture:touched':    this.handleCaptureTouched(ws, msg); break
       case 'capture:landed':     this.handleCaptureLanded(ws, msg); break
+      case 'capture:missed':     this.handleCaptureMissed(ws, msg); break
       case 'agents:list': {
         this.sendTo(ws, {
           type: 'agents:listed',
@@ -2029,7 +2077,12 @@ export class RelayServer {
         // so the install the viewer sends in answer to it already meets no record.
         // `pendingInstall` is left: every client installs after a ready, so none is in flight across a cold boot, and one
         // that were would settle itself with its own done or error.
-        if (facts.cold !== false) session.installed = undefined
+        if (facts.cold !== false) {
+          session.installed = undefined
+          // An install an agent drop left unanswered went to the device before it was off: its success no longer says
+          // the app is there.
+          this.forgetLandingInstalls(session.id)
+        }
         // The steps were taken on a device that has since been off; replaying them would start somewhere else.
         if (facts.cold !== false) this.captures.seal(session.id)
         if (facts.serviceTier !== undefined) this.sessions.setDeviceServiceTier(session.id, facts.serviceTier)
@@ -2101,6 +2154,20 @@ export class RelayServer {
       case 'input:done':
       case 'input:error':
       case 'keyboard:toggled': {
+        let landsAs: InstalledBuild | undefined
+        if (msg.type === 'app:install-done' || msg.type === 'app:install-error') {
+          const tracked = this.releaseInFlightInstall(msg.sessionId, msg.requestId, ws)
+          // Only the session's own agent answers an install: another socket's reply would reach the requester as its outcome.
+          if (!tracked && this.sessions.get(msg.sessionId)?.agentSocket !== ws) break
+          landsAs = tracked?.landsAs
+          if (tracked?.deleted) {
+            // The requester was answered at the delete. A capture still learns the install ended: iOS removed the old
+            // app first, so the screen is no longer the one the install started on.
+            const deletedFor = this.sessions.get(msg.sessionId)
+            if (deletedFor) this.captures.noteAppDone(deletedFor.id, captureHolder(deletedFor), msg.requestId)
+            break
+          }
+        }
         const session = this.sessions.get(msg.sessionId)
         // An error is a refusal unless it says the input may have landed: `unconfirmed`, or a reason this relay does not
         // know, which protocol's rule reads the same way (a newer agent). That one records no ack, so its outcome stays
@@ -2115,7 +2182,7 @@ export class RelayServer {
         }
         if (session && (msg.type === 'app:install-done' || msg.type === 'app:install-error')) {
           const reason = typeof raw['message'] === 'string' ? raw['message'] : undefined
-          this.settleInstall(session, msg.requestId, msg.type === 'app:install-done', reason)
+          this.settleInstall(session, msg.requestId, msg.type === 'app:install-done', reason, landsAs)
         }
         // Answered, so a rebind has nothing left to answer for it.
         if (msg.type === 'device:keyboard-set-done' || msg.type === 'device:keyboard-set-error' || msg.type === 'device:run-reset-done' || msg.type === 'device:run-reset-error') {
@@ -2225,6 +2292,18 @@ export class RelayServer {
             sessionId: msg.sessionId,
             ...(msg.requestId === undefined ? {} : { requestId: msg.requestId }),
             message: target.message,
+          })
+          break
+        }
+        // **The device is the session's, never the frame's.** The gates above judge `sessionId` alone, and the agent
+        // acts on `payload.deviceId`: a caller allowed to shut down its own session could otherwise name another
+        // device on the same agent, held by someone else, and power it off.
+        if (msg.payload.deviceId !== target.session.deviceId) {
+          this.sendTo(ws, {
+            type: 'device:shutdown-error',
+            sessionId: msg.sessionId,
+            ...(msg.requestId === undefined ? {} : { requestId: msg.requestId }),
+            message: DEVICE_NOT_SESSIONS,
           })
           break
         }
@@ -2539,6 +2618,12 @@ export class RelayServer {
     socket.send(JSON.stringify(msg))
   }
 
+  private trySendTo(socket: WebSocket, msg: RelayOutbound): boolean {
+    if (socket.readyState !== WebSocket.OPEN) return false
+    this.sendTo(socket, msg)
+    return true
+  }
+
   /**
    * Settle every in-flight screenshot / UI-tree request belonging to these sessions. Both callers
    * are moments where the agent that was going to answer them no longer exists — it disconnected,
@@ -2547,10 +2632,16 @@ export class RelayServer {
    */
   private rejectPending(sessionIds: Set<string>, reason: string): void {
     // An install in flight goes too, and here rather than at one caller: a restart that replaces the socket rebinds
-    // without passing through the hold. `installed` stays — the app is still on the device.
+    // without passing through the hold. `installed` stays — the app is still on the device. Its `installsInFlight`
+    // entry stays as well: the agent may still finish it, and the entry ends with its reply or the session.
     for (const id of sessionIds) {
       const session = this.sessions.get(id)
-      if (session) this.dropPendingInstall(session, reason)
+      if (!session) continue
+      // The agent may still finish it, and its success should still record what is on the device.
+      const pending = session.pendingInstall
+      const entry = pending && this.installsInFlight.get(this.installKey(id, pending.requestId))
+      if (pending && entry && !entry.deleted) entry.landsAs = { buildId: pending.buildId, filePath: pending.filePath }
+      this.dropPendingInstall(session, reason)
     }
     for (const pendings of [this.pendingScreenshots, this.pendingUITrees, this.pendingReaches]) {
       for (const [reqId, pending] of pendings.entries()) {
@@ -2783,11 +2874,14 @@ export class RelayServer {
     if (sessions.length === 0) {
       // No sessions to hold, but the socket may still own a resource entry — `evictAgentSocket`
       // returns before dropping it in exactly this case.
+      this.forgetInstallsForAgent(ws)
       this.sessions.removeResources(ws)
       return false
     }
     // Not held for the window: these were addressed to a process that is gone, and a returning
     // agent is a new one that never saw them. Waiting would only delay the same failure.
+    // Their installs stay tracked: an agent that comes back within the window may still finish one, and until then a
+    // delete has to see the build as in use.
     this.rejectPending(new Set(sessions.map((s) => s.id)), 'Agent disconnected')
 
     for (const s of sessions) {
@@ -2824,6 +2918,7 @@ export class RelayServer {
    *   crash followed by a recovery, which is not what happened.
    */
   private evictAgentSocket(ws: WebSocket, cause: 'disconnect' | 'replaced' = 'disconnect'): boolean {
+    this.forgetInstallsForAgent(ws)
     const agentSessions = this.sessions.getAllByAgentSocket(ws)
     if (agentSessions.length === 0) return false
     this.rejectPending(new Set(agentSessions.map((s) => s.id)), 'Agent disconnected')
@@ -2904,6 +2999,7 @@ export class RelayServer {
           // for the eviction below, which tells the browser the session ended.
           if (!device) continue
           this.sessions.rebind(s.id, ws, device, agent)
+          this.moveInstallsToSocket(s.id, ws)
           this.gateEvent({ kind: 'rebound', sessionId: s.id })
           rebound.set(s.deviceId, s.id)
           reboundOldSockets.add(old)
@@ -2948,7 +3044,7 @@ export class RelayServer {
     // which only held while every device got a session — now that some are rebound, the arrays have
     // different lengths and index alignment would hand the agent someone else's session id.
     const registeredSessions = devices.map((d) => ({ deviceId: d.id, sessionId: byDeviceId.get(d.id)! }))
-    this.sendTo(ws, { type: 'agent:registered', registeredSessions, features: ['device-updates', 'touch-landings', 'app-logs', 'app-log-watch'] })
+    this.sendTo(ws, { type: 'agent:registered', registeredSessions, features: ['device-updates', 'touch-landings', 'touch-missed', 'app-logs', 'app-log-watch'] })
 
     // After the state is final: the browser answers this with `device:boot` on the same session id.
     for (const sessionId of rebound.values()) {
@@ -3089,6 +3185,12 @@ export class RelayServer {
         requestId: msg.requestId,
         message: boot.message,
       })
+      return
+    }
+    // The device is the session's, never the frame's: `dispatchTarget` judges `sessionId` alone and the agent boots, or
+    // with `full-erase` wipes, the `payload.deviceId` it receives. Same rule as `device:shutdown`.
+    if (msg.payload.deviceId !== boot.session.deviceId) {
+      this.sendTo(ws, { type: 'device:boot-error', sessionId: msg.sessionId, requestId: msg.requestId, message: DEVICE_NOT_SESSIONS })
       return
     }
     // Tag the boot with whether the viewer is external (public IP) so the agent can pick the
@@ -4069,23 +4171,48 @@ export class RelayServer {
       return fail('The relay cannot read this build file. It may have been deleted — re-upload the build.')
     }
 
+    // One entry per request id: a second install under an id still running would replace the first's entry, and a
+    // delete would then see the first build as unused while the agent is still installing it.
+    // A force-deleted id counts too, until its agent replies: that reply would be taken for this install's.
+    const installId = this.installKey(sessionId, requestId)
+    if (this.installsInFlight.has(installId)) {
+      return fail('This install request id is already in use')
+    }
     // Whatever was on the device is uninstalled first, so the record goes now rather than when this one lands.
     this.forgetInstall(session, 'Replaced by another install on this device')
     session.pendingInstall = { ...thisBuild, requestId, waiters: [] }
     this.appLogLaunches.delete(sessionId)
-    this.sendTo(session.agentSocket, {
-      type: 'app:install',
+    const key = this.installKey(sessionId, requestId)
+    this.installsInFlight.set(key, {
       sessionId,
+      agentSocket: session.agentSocket,
+      requester: ws,
       requestId,
-      payload: {
-        // Still sent, and sent first: an agent that predates `build-download` reads only this.
-        filePath,
-        bundleId: build.bundle_id,
-        buildTicket: this.buildTickets.mint(msg.buildId, filePath),
-        buildName: path.basename(filePath),
-        buildBytes: bytes,
-      },
+      buildId: msg.buildId,
     })
+    let sent = false
+    try {
+      sent = this.trySendTo(session.agentSocket, {
+        type: 'app:install',
+        sessionId,
+        requestId,
+        payload: {
+          // Still sent, and sent first: an agent that predates `build-download` reads only this.
+          filePath,
+          bundleId: build.bundle_id,
+          buildTicket: this.buildTickets.mint(msg.buildId, filePath),
+          buildName: path.basename(filePath),
+          buildBytes: bytes,
+        },
+      })
+    } catch {
+      sent = false
+    }
+    if (!sent) {
+      this.installsInFlight.delete(key)
+      if (session.pendingInstall?.requestId === requestId) session.pendingInstall = undefined
+      return fail('agent offline')
+    }
     // What the person asked for, not what the relay made of it: the build id is what a flow can name.
     this.captures.recordInput(sessionId, captureHolder(session), msg)
     this.tellWatchersAction(sessionId, { kind: 'install' })
@@ -4143,23 +4270,38 @@ export class RelayServer {
    * forwarded as before and changes no record. Read whether or not a browser holds the session — an install that
    * finishes while the tester is reconnecting is exactly the one they are coming back to.
    */
-  private settleInstall(session: Session, requestId: string, done: boolean, reason?: string): void {
+  private settleInstall(session: Session, requestId: string, done: boolean, reason?: string, landsAs?: InstalledBuild): void {
     const pending = session.pendingInstall
-    if (!pending || pending.requestId !== requestId) return
+    if (!pending || pending.requestId !== requestId) {
+      // An agent drop took the record for this install, and nothing has replaced it since.
+      if (!pending && landsAs) this.recordInstalled(session, done ? landsAs : undefined)
+      return
+    }
     session.pendingInstall = undefined
-    session.installed = done ? { buildId: pending.buildId, filePath: pending.filePath } : undefined
-    const installedBundle = done ? this.bundleOfBuild(pending) : null
-    this.syncAppLogWatch(session, installedBundle ? { bundleId: installedBundle } : {})
+    this.recordInstalled(session, done ? { buildId: pending.buildId, filePath: pending.filePath } : undefined)
     for (const waiter of pending.waiters) {
       // The agent's own reason. Its reply goes out under the original id, which a reconnected viewer has let go of.
       this.answerInstallWaiter(session, waiter, done ? null : (reason ?? 'The install this was waiting on failed'))
     }
   }
 
+  private recordInstalled(session: Session, installed: InstalledBuild | undefined): void {
+    session.installed = installed
+    const installedBundle = installed ? this.bundleOfBuild(installed) : null
+    this.syncAppLogWatch(session, installedBundle ? { bundleId: installedBundle } : {})
+  }
+
   /** The device may no longer have the app the record names. */
   private forgetInstall(session: Session, reason: string): void {
     session.installed = undefined
     this.dropPendingInstall(session, reason)
+    this.forgetLandingInstalls(session.id)
+  }
+
+  private forgetLandingInstalls(sessionId: string): void {
+    for (const entry of this.installsInFlight.values()) {
+      if (entry.sessionId === sessionId) entry.landsAs = undefined
+    }
   }
 
   /** The install in flight will not land as recorded. Its waiters are answered: each holds a viewer's install
@@ -4178,6 +4320,81 @@ export class RelayServer {
     this.sendTo(holder, failure === null
       ? { type: 'app:install-done', sessionId: session.id, requestId }
       : { type: 'app:install-error', sessionId: session.id, requestId, message: failure })
+  }
+
+  private installKey(sessionId: string, requestId: string): string {
+    return `${sessionId}\0${requestId}`
+  }
+
+  private hasInFlightInstall(buildId: number): boolean {
+    for (const entry of this.installsInFlight.values()) {
+      if (entry.buildId === buildId && !entry.deleted) return true
+    }
+    return false
+  }
+
+  private releaseInFlightInstall(sessionId: string, requestId: string, agentSocket: WebSocket) {
+    const key = this.installKey(sessionId, requestId)
+    const entry = this.installsInFlight.get(key)
+    if (!entry || entry.agentSocket !== agentSocket) return undefined
+    this.installsInFlight.delete(key)
+    return entry
+  }
+
+  private forgetInstallsForSessions(sessionIds: Set<string>): void {
+    for (const [key, entry] of this.installsInFlight.entries()) {
+      if (sessionIds.has(entry.sessionId)) this.installsInFlight.delete(key)
+    }
+  }
+
+  /** A rebound session's installs answer on the new socket, which is the only one `releaseInFlightInstall` accepts. */
+  private moveInstallsToSocket(sessionId: string, agentSocket: WebSocket): void {
+    for (const entry of this.installsInFlight.values()) {
+      if (entry.sessionId === sessionId) entry.agentSocket = agentSocket
+    }
+  }
+
+  private forgetInstallsForAgent(agentSocket: WebSocket): void {
+    for (const [key, entry] of this.installsInFlight.entries()) {
+      if (entry.agentSocket === agentSocket) this.installsInFlight.delete(key)
+    }
+  }
+
+  private cancelInstallsForDeletedBuild(buildId: number): void {
+    const answered = new Set<string>()
+    for (const entry of this.installsInFlight.values()) {
+      if (entry.buildId !== buildId || entry.deleted) continue
+      entry.deleted = true
+      const msg: RelayOutbound = {
+        type: 'app:install-error',
+        sessionId: entry.sessionId,
+        requestId: entry.requestId,
+        message: 'Build was deleted',
+      }
+      if (!this.trySendTo(entry.requester, msg)) {
+        const session = this.sessions.get(entry.sessionId)
+        if (session?.pendingInstall?.requestId === entry.requestId && session.browserSocket) {
+          this.sendTo(session.browserSocket, msg)
+        }
+      }
+      answered.add(this.installKey(entry.sessionId, entry.requestId))
+    }
+    for (const session of this.sessions.all()) {
+      if (session.installed?.buildId === buildId) {
+        session.installed = undefined
+      }
+      const pending = session.pendingInstall
+      if (pending?.buildId === buildId) {
+        session.pendingInstall = undefined
+        const key = this.installKey(session.id, pending.requestId)
+        if (!answered.has(key)) {
+          this.answerInstallWaiter(session, pending.requestId, 'Build was deleted')
+        }
+        for (const waiter of pending.waiters) {
+          this.answerInstallWaiter(session, waiter, 'Build was deleted')
+        }
+      }
+    }
   }
 
   /**
@@ -4458,6 +4675,14 @@ export class RelayServer {
     if (!session || session.agentSocket !== ws) return
     this.captures.recordLanded(session.id, captureHolder(session), msg.requestId, msg.landed)
     this.passObservation(session, msg.requestId, { landed: msg.landed })
+  }
+
+  /** What a recorded tap hit was not read in time. Only the session's own agent says so. Not passed to an MCP holder,
+   *  whose record already names such a tap from the tree it read before it. */
+  private handleCaptureMissed(ws: WebSocket, msg: Inbound<'capture:missed'>): void {
+    const session = this.sessions.get(msg.sessionId)
+    if (!session || session.agentSocket !== ws) return
+    this.captures.recordMissed(session.id, captureHolder(session), msg.requestId)
   }
 
   /** Whether the session's holder is the MCP client that armed observation (L6a). */
@@ -4743,6 +4968,9 @@ export class RelayServer {
     }
     if (found === 'expired') {
       return json(res, 410, { error: 'This build ticket expired before it was used.' })
+    }
+    if (!getDb().prepare('SELECT 1 FROM builds WHERE id = ?').get(found.buildId)) {
+      return json(res, 404, { error: 'Build not found' })
     }
 
     let size: number

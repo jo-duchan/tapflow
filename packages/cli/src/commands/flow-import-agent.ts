@@ -6,7 +6,7 @@ import { fileURLToPath } from 'url'
 import type { Readable, Writable } from 'stream'
 import { confirm, isCancel } from '@clack/prompts'
 import { z } from 'zod'
-import { parseFlow, RelayClient, resolveToken, formatError } from '@tapflowio/flow-runner'
+import { parseFlow, RelayClient, resolveToken, describeConnectError, formatError } from '@tapflowio/flow-runner'
 import { BOLD, DIM, GREEN, R, RED, YELLOW } from '../lib/print.js'
 import { isInteractive } from '../lib/interactive.js'
 import {
@@ -157,7 +157,7 @@ export async function relayDeviceState(
     try {
       await client.connect({ handshakeTimeoutMs })
     } catch (e) {
-      return { error: `cannot ask the relay at ${relayUrl} whether "${device}" is free: ${formatError(e)}` }
+      return { error: `cannot ask the relay at ${relayUrl} whether "${device}" is free: ${describeConnectError(e)}` }
     }
     const matches = (await client.listDevices()).flatMap((s) => s.devices).filter((d) => d.name === device)
     if (matches.length === 0) return { error: `device "${device}" not found on the relay` }

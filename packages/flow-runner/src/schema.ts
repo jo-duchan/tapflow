@@ -17,6 +17,10 @@ export interface Selector {
    *  (a total, a count) is wrong when it is only part of what is shown: "Total $12" is not "Total $12.50". */
   exact?: true
   timeoutMs?: number
+  /** Set by the engine for `turnOn` / `turnOff` and an `assertVisible` with `checked`, never written in a flow: of several matches, only the switches and
+   *  checkboxes count. A SwiftUI Toggle's name is on its row and on the text in it, and only one of them turns on. Not
+   *  with `index`, which counts what it counts in a `tapOn`. */
+  controlsOnly?: true
 }
 
 export type ScrollDirection = 'up' | 'down' | 'left' | 'right'
@@ -43,11 +47,16 @@ export function keyModifierBits(modifiers: readonly KeyModifier[] = []): number 
 export type Step =
   | { type: 'clearState'; appId?: string }
   | { type: 'launchApp'; options?: LaunchOptions }
-  /** `expect`, on the four touch steps: what the touch brings on screen and takes off it, which a run looks for after
-   *  it (#1125). Flow Capture writes it from what Verify saw; a flow without it is checked for nothing more. */
+  /** `expect`, on the steps in `EXPECTING_STEPS`: what the touch brings on screen and takes off it, which a run looks
+   *  for after it (#1125). Flow Capture writes it from what Verify saw; a flow without it is checked for nothing more. */
   /** `inElement` (`at:` in YAML): where inside the element to touch, when its centre is not what takes the touch — an
    *  unnamed switch inside a SwiftUI Toggle's row (A-3 of #1095's replay plan). */
   | { type: 'tapOn'; selector: Selector; inElement?: InElement; expect?: StepExpect }
+  /** Leaves a switch or checkbox on, or off: pressed once when it is not so yet, not at all when it is, and read again
+   *  until it is. A target, as `setOrientation`, so a flow run twice does the same; a `tapOn` flips whatever was there.
+   *  Not `check`: that reads as an assertion in a test, and `checked` is already the state's name. Its `expect` is
+   *  what else the press brings, and is not judged when there was no press. */
+  | { type: 'turnOn' | 'turnOff'; selector: Selector; expect?: StepExpect }
   /** `tapOn: [x, y]` — a point, for a screen whose tree names nothing there. The last resort: it waits for nothing and
    *  lands wherever the layout puts that point. Its own type so every reader of `selector` stays one. */
   | { type: 'tapPoint'; at: [number, number]; expect?: StepExpect }
@@ -65,7 +74,9 @@ export type Step =
   /** With `until`, scrolls until that element is on screen rather than once — what a swipe was for, not how far it went. */
   | { type: 'scroll'; direction: ScrollDirection; until?: Selector }
   | { type: 'openUrl'; url: string }
-  | { type: 'assertVisible'; selector: Selector }
+  /** `checked`: the switch or checkbox the selector names is on (`true`) or off (`false`), found and read as `turnOn` does
+   *  but never pressed. On the step, not in `Selector`: a scroll or a tap to "the one that is on" is not a thing a flow says. */
+  | { type: 'assertVisible'; selector: Selector; checked?: boolean }
   | { type: 'assertNotVisible'; selector: Selector }
   /** `assertField: { value, exact, id, timeout }` — the focused field holds `value` (#1486): what a key became on the
    *  device, which the tree cannot show for a field whose text it hides or cuts. `exact: false` is a part of it, `id` the
@@ -214,7 +225,7 @@ function parseGestureMs(v: unknown, ctx: string, fallback: number): number {
 }
 
 /** The steps a touch's expected effect may ride on. */
-export const EXPECTING_STEPS = new Set<Step['type']>(['tapOn', 'tapPoint', 'longPressOn', 'longPressPoint'])
+export const EXPECTING_STEPS = new Set<Step['type']>(['tapOn', 'turnOn', 'turnOff', 'tapPoint', 'longPressOn', 'longPressPoint'])
 
 const ANCHOR_KEYS = new Set(['id', 'text', 'role', 'checked', 'selected', 'ignoreNumbers'])
 
@@ -291,12 +302,18 @@ function parseStep(raw: unknown, ctx: string): Step {
     const { expect, ...action } = raw
     const step = parseAction(action, ctx)
     if (!EXPECTING_STEPS.has(step.type)) {
-      throw new ValidationError(`${ctx}: "expect" goes only on a touch step (tapOn, longPressOn), not on ${Object.keys(action)[0] ?? 'nothing'}`)
+      throw new ValidationError(`${ctx}: "expect" goes only on a touch step (tapOn, turnOn, turnOff, longPressOn), not on ${Object.keys(action)[0] ?? 'nothing'}`)
     }
     return { ...step, expect: parseExpect(expect, ctx) } as Step
   }
   return parseAction(raw, ctx)
 }
+
+/** What other tools call a step we name otherwise. */
+const STEP_HINTS: Readonly<Record<string, string>> = Object.assign(Object.create(null) as Record<string, string>, {
+  check: ' (to turn a switch or checkbox on, use turnOn)',
+  uncheck: ' (to turn a switch or checkbox off, use turnOff)',
+})
 
 function parseAction(raw: unknown, ctx: string): Step {
   if (typeof raw === 'string') {
@@ -341,8 +358,26 @@ function parseAction(raw: unknown, ctx: string): Step {
       }
       return { type: 'tapOn', selector: parseSelector(value, ctx) }
     }
-    case 'assertVisible': return { type: 'assertVisible', selector: parseSelector(value, ctx) }
-    case 'assertNotVisible': return { type: 'assertNotVisible', selector: parseSelector(value, ctx) }
+    case 'turnOn': case 'turnOff': {
+      if (Array.isArray(value)) throw new ValidationError(`${ctx}: "${key}" needs an element, not a point: a point has no on or off to read`)
+      return { type: key, selector: parseSelector(value, ctx) }
+    }
+    case 'assertVisible': {
+      // Taken off the mapping before the selector is read, as `tapOn`'s `at` is.
+      if (isRecord(value) && Object.hasOwn(value, 'checked')) {
+        const { checked, ...selector } = value
+        if (typeof checked !== 'boolean') throw new ValidationError(`${ctx}: "checked" must be true or false`)
+        return { type: 'assertVisible', selector: parseSelector(selector, ctx), checked }
+      }
+      return { type: 'assertVisible', selector: parseSelector(value, ctx) }
+    }
+    case 'assertNotVisible': {
+      // "Not there" and "there, but off" would be one answer.
+      if (isRecord(value) && Object.hasOwn(value, 'checked')) {
+        throw new ValidationError(`${ctx}: "assertNotVisible" does not take "checked": to check that a switch is off, use assertVisible with checked: false`)
+      }
+      return { type: 'assertNotVisible', selector: parseSelector(value, ctx) }
+    }
     case 'assertField': return parseAssertField(value, ctx)
     case 'inputText': {
       if (isRecord(value) && !('secret' in value)) {
@@ -477,7 +512,7 @@ function parseAction(raw: unknown, ctx: string): Step {
       return { type: 'setPosture', posture: value }
     }
     default:
-      throw new ValidationError(`${ctx}: unknown step "${key}"`)
+      throw new ValidationError(`${ctx}: unknown step "${key}"${STEP_HINTS[key!] ?? ''}`)
   }
 }
 

@@ -2900,6 +2900,30 @@ describe('AndroidAgent', () => {
         await vi.waitFor(() => expect(hit).toHaveBeenCalledWith('emulator-5554', 0.25, 0.75))
       })
 
+      it('says a tap was not read in time to a relay that takes it, and to no other', async () => {
+        vi.spyOn(adb, 'holdConnection').mockResolvedValue(undefined)
+        const hit = vi.spyOn(adb, 'hitTest').mockResolvedValue(null)
+        vi.spyOn(adb, 'pingFocusedServer').mockResolvedValue(undefined)
+        const inside = agent as unknown as { appPackages: Map<string, string>; relayTakesMissed: boolean; sendMsg: (m: unknown) => void; touchWatches: Map<string, { settled(): Promise<void> }> }
+        const send = vi.spyOn(inside, 'sendMsg')
+        const missed = () => send.mock.calls.map(([m]) => m as { type: string; requestId?: string }).filter((m) => m.type === 'capture:missed').map((m) => m.requestId)
+        const tap = async (requestId: string) => {
+          inside.appPackages.set('avd:Pixel_8_API_34', 'dev.tapflow.a')
+          hit.mockClear()
+          inject({ type: 'input:touch:start', payload: { x: 0.25, y: 0.75 } })
+          inject({ type: 'input:touch:end', requestId })
+          expect(hit).toHaveBeenCalledTimes(1)
+          await inside.touchWatches.get('avd:Pixel_8_API_34')!.settled()
+        }
+        await bootWith({ observed: true, touchObservations: true })
+        await tap('rq-new')
+        expect(missed()).toEqual(['rq-new'])
+        inside.relayTakesMissed = false
+        await bootWith({ observed: true, touchObservations: true })
+        await tap('rq-old')
+        expect(missed()).toEqual(['rq-new'])
+      })
+
       // Design review: a stream restart while a held up waits replaces the channel, and the old one's up fails, but the
       // pointer stays down on the emulator, which outlives the client: the channel that serves now lets it go.
       it('lets the pointer go on the channel that serves now when a held up failed on a replaced one', async () => {

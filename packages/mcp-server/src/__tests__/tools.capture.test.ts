@@ -982,6 +982,51 @@ describe('MCP Flow Capture', () => {
     expect(steps.map((s) => [s.step, s.origin])).toEqual([[{ type: 'tapOn', selector: { id: 'login' } }, 'agent-step']])
   })
 
+  // A tap that turned a switch is written as the state it left (`turnOn` / `turnOff`), and replayed so.
+  describe('a tap on a switch', () => {
+    const wifi = (checked: boolean): UIElement => ({ role: 'switch', label: 'Wi-Fi', identifier: 'wifi', enabled: true, checked, frame: { x: 0.7, y: 0.3, width: 0.2, height: 0.05 } })
+    const pause = () => new Promise((r) => setTimeout(r, 2))
+    /** The app, started `on` by a reset; `press` is what a tap makes of its state. */
+    async function captured(start: boolean, reset: boolean, press: (on: boolean) => boolean) {
+      const h = harness()
+      let on = start
+      const draw = () => h.show([wifi(on), FORMS])
+      const tap = h.client.tap.getMockImplementation()!
+      h.client.tap.mockImplementation(async (s: string) => { await tap(s); on = press(on); draw() })
+      h.client.runReset.mockImplementation(async () => { on = reset; draw(); return { done: ['app-reinstall'], failed: [] } })
+      draw()
+      await h.json('connect_device', { sessionId: 's1', capture: true })
+      await h.call('launch_app', { sessionId: 's1', buildId: 7 })
+      await h.call('query_ui_tree', { sessionId: 's1' })
+      await pause()
+      await h.call('tap', { sessionId: 's1', element: { id: 'wifi' } })
+      await pause()
+      await h.call('query_ui_tree', { sessionId: 's1' })
+      const listed = async () => ((await h.json('list_captured_steps')).body as unknown as Listed).steps[1]!.step
+      return { h, listed, taps: () => h.client.tap.mock.calls.length }
+    }
+
+    it('is listed and saved as turnOn', async () => {
+      const { h, listed } = await captured(false, false, (on) => !on)
+      expect(await listed()).toEqual({ type: 'turnOn', selector: { label: 'Wi-Fi', exact: true } })
+      const { body } = await h.json('capture_flow', { sessionId: 's1', name: 'wifi' })
+      expect(body).toMatchObject({ verified: true })
+      expect(body['yaml']).toMatch(/turnOn:/)
+      expect(body['yaml']).not.toMatch(/tapOn:/)
+    })
+
+    it('stays a tap on a list item already chosen, whatever the agent reads after a Verify reset the app', async () => {
+      const { h, listed } = await captured(true, false, () => true)
+      expect(await listed()).toMatchObject({ type: 'tapOn' })
+      // The Verify resets the app and fails; the agent looks at the screen it left.
+      h.client.tap.mockImplementationOnce(async () => { throw new Error('refused') })
+      expect((await h.json('capture_flow', { sessionId: 's1', name: 'choice' })).body).toMatchObject({ verified: false })
+      await pause()
+      await h.call('query_ui_tree', { sessionId: 's1' })
+      expect(await listed()).toMatchObject({ type: 'tapOn' })
+    })
+  })
+
   it('takes only keys that type no character while capturing, from press_key and run_flow alike', async () => {
     const h = harness()
     await h.call('connect_device', { sessionId: 's1', capture: true })

@@ -2,7 +2,7 @@ import { spawn, type ChildProcess } from 'child_process'
 import { join } from 'path'
 import { createLogger } from '@tapflowio/agent-core'
 import { killWithSigkillFallback } from './childProcessKill.js'
-import { MIN_CONTACT_MS, type InputChannel } from './InputChannel.js'
+import { HeldLift, MIN_CONTACT_MS, type InputChannel, type LiftHold } from './InputChannel.js'
 
 const logger = createLogger('ios-agent:touch-helper')
 
@@ -48,13 +48,13 @@ export class TouchHelper implements InputChannel {
   private readyTimer: ReturnType<typeof setTimeout> | null = null
   private spawns: number[] = []
   private readyWaiters: Array<(ready: boolean) => void> = []
-  // When the current touch went down, and the up held back until it has lasted `MIN_CONTACT_MS`.
+  // When the current touch went down.
   private touchStartedAt = 0
   // A single-finger touch is down in `gestureProc`: set when its open is delivered, cleared by its end, its cancel or a
   // pinch. Not `ownsGesture()`, which stays true after a gesture ended until the next one opens — a cancel written then
   // would reach a helper with nothing down.
   private touchDown = false
-  private heldEnd: { timer: ReturnType<typeof setTimeout>; resolve: (sent: boolean) => void } | null = null
+  private readonly heldLift = new HeldLift(() => this.touchEnd())
 
   constructor(
     private readonly udid: string,
@@ -68,7 +68,7 @@ export class TouchHelper implements InputChannel {
 
   stop(): void {
     // A held-back up is answered, not dropped: its caller is waiting on it to ack the tap.
-    this.releaseHeldEnd(false)
+    this.heldLift.settle(false)
     this.stopped = true
     this.settleReadyWaiters(false)
     this.clearReadyDeadline()
@@ -162,7 +162,7 @@ export class TouchHelper implements InputChannel {
    * touch is never left down.
    */
   touchCancel(): boolean {
-    this.releaseHeldEnd(false)
+    this.heldLift.settle(false)
     if (!this.touchDown) return false
     this.touchDown = false
     const sent = this.continueGesture(this.coordFrame(13, this.lastX, this.lastY))
@@ -174,26 +174,9 @@ export class TouchHelper implements InputChannel {
    * `touchEnd`, once the touch has lasted `MIN_CONTACT_MS`. What a terminal frame from a client goes
    * through; the answer is the same `touchEnd` gives, so an ack keeps meaning what it meant.
    */
-  touchEndAfterMinContact(): Promise<boolean> {
-    const wait = this.touchStartedAt + this.minContactMs - Date.now()
-    if (wait <= 0 || this.stopped) return Promise.resolve(this.touchEnd())
-    // A second up for the same touch replaces nothing: answer the earlier one now, as a fresh up would.
-    if (this.heldEnd) this.releaseHeldEnd(this.touchEnd())
-    return new Promise((resolve) => {
-      const timer = setTimeout(() => {
-        this.heldEnd = null
-        resolve(this.touchEnd())
-      }, wait)
-      this.heldEnd = { timer, resolve }
-    })
-  }
-
-  private releaseHeldEnd(sent: boolean): void {
-    const held = this.heldEnd
-    if (!held) return
-    this.heldEnd = null
-    clearTimeout(held.timer)
-    held.resolve(sent)
+  touchEndAfterMinContact(hold?: LiftHold): Promise<boolean> {
+    if (this.stopped) return Promise.resolve(this.touchEnd())
+    return this.heldLift.after(this.touchStartedAt + this.minContactMs - Date.now(), hold)
   }
 
   pressButton(usagePage: number, usage: number): boolean {
@@ -288,7 +271,7 @@ export class TouchHelper implements InputChannel {
     // A new gesture while the last touch's up is still held back: that up goes first, now, so the two
     // cannot overlap — a down written over an open touch moves it rather than taps, and an up landing
     // inside a pinch lifts a finger the pinch is using.
-    if (this.heldEnd) this.releaseHeldEnd(this.touchEnd())
+    this.heldLift.liftNow()
     const sent = this.sendSelfContained(buf)
     // Only a *delivered* open owns the gesture. Recording unconditionally looks equivalent and is
     // not: during the start-up window the open is refused while `this.proc` is a healthy process

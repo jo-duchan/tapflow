@@ -65,6 +65,9 @@ type Touch = {
   /** Where the agent saw it go down (#1214): the app, the home screen, a system surface, a prompt the app raised, or
    *  another app. Absent from an agent that does not say, or where it could not; the reads judge such a touch. */
   landed?: TouchLanding
+  /** On a tap: the agent could not read in time what it hit (`capture:missed`). Says nothing of where it went down, so
+   *  the range's start is never judged by it: an icon's tap on the home screen can be one. */
+  missed?: true
 }
 
 /** A step the agent placed on the home screen (#1214): the launcher's own surface, or Spotlight, which searches from it
@@ -307,16 +310,18 @@ function withTouches(steps: RawStep[], entries: readonly CaptureEntry[]): RawSte
   for (const e of entries) if (e.kind === 'touched') reports.set(e.requestId, e.touched)
   // One landing per gesture: the relay keeps the first (#1214).
   for (const e of entries) if (e.kind === 'landed' && !landings.has(e.requestId)) landings.set(e.requestId, e.landed)
-  if (reports.size === 0 && landings.size === 0) return steps
+  const missed = new Set(entries.flatMap((e) => (e.kind === 'missed' ? [e.requestId] : [])))
+  if (reports.size === 0 && landings.size === 0 && missed.size === 0) return steps
   return steps.map((s) => {
     if (!TOUCH_KINDS.has(s.kind)) return s
     const end = s.messages.find((m) => m.msg.type === 'input:touch:end')?.msg
     const id = end && 'requestId' in end && end.requestId ? end.requestId : undefined
     const touched = id ? reports.get(id) : undefined
     const landed = id ? landings.get(id) : undefined
-    if (!touched && !landed) return s
+    const unread = s.kind === 'tap' && !touched && id !== undefined && missed.has(id)
+    if (!touched && !landed && !unread) return s
     const stopped = s.kind === 'tap' && touched?.moving === true && s.outcome !== 'refused'
-    return { ...s, ...(touched ? { touched } : {}), ...(landed ? { landed } : {}), ...(stopped ? { dropped: 'stopped-scroll' as const } : {}) }
+    return { ...s, ...(touched ? { touched } : {}), ...(landed ? { landed } : {}), ...(unread ? { missed: true as const } : {}), ...(stopped ? { dropped: 'stopped-scroll' as const } : {}) }
   })
 }
 

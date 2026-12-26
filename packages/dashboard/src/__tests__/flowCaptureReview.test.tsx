@@ -188,7 +188,7 @@ describe('the review, as reviewed', () => {
 
   it('draws no region landmark for an open release', () => {
     render(<ReleaseAccordion versionName="1.0" builds={[]} isOpen onToggle={vi.fn()} onNavigate={vi.fn()} onStatusChange={vi.fn()}
-      onScheduleDeletion={vi.fn()} onCancelDeletion={vi.fn()} onEdit={vi.fn()} canWrite />)
+      onScheduleDeletion={vi.fn()} onCancelDeletion={vi.fn()} onEdit={vi.fn()} onDelete={vi.fn()} canWrite />)
     expect(screen.getByRole('button', { name: /1\.0/ })).toHaveAttribute('aria-expanded', 'true')
     expect(screen.queryByRole('region')).not.toBeInTheDocument()
   })

@@ -165,7 +165,7 @@ tapflow 전용 디렉터리에 새로 설치하면 데이터를 `<install>/data`
 
 ## 코딩 에이전트에게 tapflow 질문하기 {#asking-a-coding-agent-about-tapflow}
 
-`init`이 `AGENTS.md`에 기록하는 tapflow 섹션은 코딩 에이전트에게 기억에 의존하지 말고 [문서 색인](https://www.tapflow.dev/llms.txt)을 참고해 답하라고 지시합니다. 또한 페이지를 Markdown으로 읽는 방법과 이 설치의 시크릿이 들어 있는 파일을 알려 주고 `tapflow --version`을 변경 이력과 비교하라고 지시합니다. 설치 디렉터리에서 코딩 에이전트를 열면(`cd ~/.tapflow`) 설정도 읽고 `tapflow doctor`, `tapflow status`, `tapflow logs`도 실행할 수 있습니다.
+`init`이 `AGENTS.md`에 기록하는 tapflow 섹션은 코딩 에이전트에게 기억에 의존하지 말고 [문서 색인](https://www.tapflow.dev/llms.txt)을 참고해 답하라고 지시합니다. 이 설치의 시크릿이 들어 있는 파일도 알려 주고, `tapflow --version`을 변경 이력과 비교하라고 지시합니다. 사용하려면 설치 디렉터리에서 코딩 에이전트를 여세요([AI에게 tapflow 물어보기](/ko/get-started/ask-ai#ask-from-your-install)).
 
 `init`은 마커 사이의 내용만 교체하므로 직접 작성한 메모는 마커 밖에 두세요. 설치 디렉터리에 이미 `CLAUDE.md`가 있고 `@AGENTS.md`가 없다면 `init`은 파일을 편집하는 대신 그 줄을 추가하라고 알립니다.
 

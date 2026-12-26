@@ -1,10 +1,11 @@
-import { Pace, positions, type LastAction } from './pace.js'
+import { Pace, positions, TRANSITION_MS, type LastAction } from './pace.js'
 import type { UIElement } from '@tapflowio/agent-core'
 import type { ChromePayload, LaunchApplied, LaunchOptions, ReachResult } from '@tapflowio/protocol'
 import { EXPECTING_STEPS, type Flow, type InElement, type KeyModifier, type Selector, type Step, type ScrollDirection, type Viewport } from './schema.js'
 import { describeAnchor, effectPending, EffectWatch, observeEffect, judgeEffect, unmetAnchors, type EffectVerdict, type StepExpect } from './effect.js'
 import { matchSelector } from './selector.js'
 import { AIMED, contains, holds, sameBox, sitsIn } from './capture/match.js'
+import { controlIn, controlSelectors, onOff, pressedAgain, REACH_AGREE, sameFrame, type Pressed } from './controls.js'
 import { exactUntil, selectorFor, suggestSelectors, type SelectorSuggestion } from './suggest.js'
 import { DeviceLacksError, EnvironmentStepError, isEnvironmentStepFailure, markEnvironmentFailure, TransientQueryError } from './errors.js'
 import {
@@ -108,7 +109,7 @@ export interface EngineOptions {
    */
   platform?: string
   /**
-   * Name each element a `tapOn` or `longPressOn` touched the way Flow Capture names a person's touch (`selectorFor`), on
+   * Name each element a `tapOn`, a `longPressOn`, or a `turnOn` / `turnOff` that pressed touched the way Flow Capture names a person's touch (`selectorFor`), on
    * the screen the step found it in (`StepResult.named`). For MCP Flow Capture's Verify, which names an agent's taps from
    * a reset device as Manual's Match does; the names are replayed before a flow is saved with them.
    */
@@ -162,14 +163,19 @@ export interface StepResult {
   /** On a step with an `expect`: `confirmed`, the screen changed as it did when the flow was made; `failed`, it did not,
    *  and the step failed on it. */
   effect?: 'confirmed' | 'failed'
-  /** With `nameTouches`, on a passed `tapOn` or `longPressOn`: the element it touched, named as Flow Capture names one on
+  /** With `nameTouches`, on a passed `tapOn` or `longPressOn`, or a `turnOn` / `turnOff` that pressed: the element it touched, named as Flow Capture names one on
    *  the screen the step found it in. Absent when no form selects that element alone there. */
   named?: Selector
+  /** With `named`, on a `turnOn` / `turnOff`: the name says the control's state, and no other finds it in both. */
+  namedByState?: true
   /** With `named`: what a `scroll { until }` before this step searches by, `exactUntil` of the name on the same screen. */
   namedUntil?: Selector
   /** With `observeEffects`, on a touch step: what the touch was seen to do, `null` when nothing that may be an anchor
    *  changed. Absent when the screen could not be read around it. */
   observed?: StepExpect | null
+  /** On a `turnOn` / `turnOff` whose press reached the device, passed or failed: one that fails after it must not be
+   *  touched again by a host with another way to make the touch (Flow Capture's Match). */
+  pressed?: true
   /** On a step that failed on its `expect` (#1148): which anchors, and why, for a page to name them and say what to
    *  remove from the flow. Absent on any other failure, an environment one included. */
   anchorFailure?: AnchorFailure
@@ -195,6 +201,12 @@ interface StepReport {
   touched?: UIElement
   /** How long the touch waited for the screen to stop sliding in (`TRANSITION_MS`): not the selector's to spend. */
   transitionWaitMs?: number
+  /** A `turnOn` / `turnOff` that found it so already, and pressed nothing. */
+  already?: true
+  /** A `turnOn` / `turnOff` that pressed its control, whatever came of it. */
+  pressed?: true
+  /** The screen that showed it turned, and the control on it: what tells a name that says the state. */
+  turned?: { tree: UIElement[]; control: UIElement }
   effect?: StepResult['effect']
   observed?: StepExpect | null
 }
@@ -246,6 +258,8 @@ export interface FlowResult {
 
 /** Steps that only read the device: not an action a touch after them waits out (`Pace.acted`). */
 const CHECK_STEPS: ReadonlySet<Step['type']> = new Set(['assertVisible', 'assertNotVisible', 'assertField'])
+/** Steps that call `Pace.acted` and judge their `expect` themselves: they read the screen again after their touch, or make none. */
+const SELF_PACED: ReadonlySet<Step['type']> = new Set(['turnOn', 'turnOff'])
 
 const DEFAULT_TIMEOUT_MS = 10_000
 const DEFAULT_POLL_INTERVAL_MS = 500
@@ -323,6 +337,7 @@ function describeStep(step: Step): string {
     case 'clearState': return step.appId ? `clearState(${step.appId})` : 'clearState'
     case 'launchApp': return describeLaunch(step.options, undefined)
     case 'tapOn': return `tapOn(${describeSelector(step.selector)}${describeInside(step.inElement)})`
+    case 'turnOn': case 'turnOff': return `${step.type}(${describeSelector(step.selector)})`
     case 'tapPoint': return `tapOn([${step.at.join(',')}])`
     case 'inputText': return `inputText("${step.text}"${step.replace ? ', replace' : ''})`
     case 'inputSecret': return `inputText(secret ${step.name}${step.replace ? ', replace' : ''})`
@@ -331,7 +346,7 @@ function describeStep(step: Step): string {
     case 'swipe': return `swipe(${step.from} → ${step.to})`
     case 'scroll': return step.until ? `scroll(${step.direction} until ${describeSelector(step.until)})` : `scroll(${step.direction})`
     case 'openUrl': return `openUrl(${step.url})`
-    case 'assertVisible': return `assertVisible(${describeSelector(step.selector)})`
+    case 'assertVisible': return `assertVisible(${describeSelector(step.selector)}${step.checked === undefined ? '' : `, ${onOff(step.checked)}`})`
     case 'assertNotVisible': return `assertNotVisible(${describeSelector(step.selector)})`
     case 'assertField': return `assertField(${JSON.stringify(step.value)}${step.exact === false ? ', part' : ''}${step.id !== undefined ? `, id ${step.id}` : ''})`
     case 'pressButton': return `pressButton(${step.name})`
@@ -459,9 +474,12 @@ async function waitForNextPoll(
  * and the tap passed. A reach must agree twice running before it is used: a list still settling from a swipe moves the
  * point between reads. Covered, off screen or not the element read: the selector is resolved again until its timeout,
  * then the step fails saying which. A device that cannot judge gets the centre, and the step says so.
+ *
+ * `found` is the element when the caller has just found it in `report.screen`: searching again with what that left of
+ * the wait would be cut off before a slow device answers, and call an element just seen missing.
  */
 async function touchPoint(
-  driver: FlowDriver, sel: Selector, timeoutMs: number, pace: Pace, report: StepReport, freshScreen = false,
+  driver: FlowDriver, sel: Selector, timeoutMs: number, pace: Pace, report: StepReport, freshScreen = false, found?: UIElement,
 ): Promise<[number, number]> {
   const clock = pace.clock
   let deadline = clock.now() + normalizeTimeoutMs(sel.timeoutMs ?? timeoutMs, 'selector timeout')
@@ -502,7 +520,7 @@ async function touchPoint(
   // How long the last reach and the last read of the screen took: either can be what ran the step out of time (Food
   // Truck: a reach 1.7–2.1 s, a read up to 3.4 s), and the message names both.
   let answerMs = 0
-  let readMs = 0
+  let readMs = found ? pace.readMs : 0
   // The last tree query alone, not the whole selector wait: an element that showed up late after quick reads would
   // otherwise read as one slow read (CodeRabbit on #1163). A query cut off by the deadline counts as long as it ran.
   const timed = new Proxy(driver, {
@@ -523,7 +541,7 @@ async function touchPoint(
     : r.state === 'occluded' ? `${describeSelector(sel)} is covered${r.by ? ` by ${r.by}` : ''}: a touch on it would land on that instead`
     : r.state === 'offscreen' ? `${describeSelector(sel)} is not on the screen`
     : `${describeSelector(sel)} was not where the screen was read (${r.state === 'missing' ? r.candidates : 0} near it)`
-  let el = await resolveOne(timed, sel, timeoutMs, pace, seen)
+  let el = found ?? await resolveOne(timed, sel, timeoutMs, pace, seen)
   // Not while the screen it was found on may still be sliding in: iOS drops the touch (`TRANSITION_MS`). Once, as one
   // sleep: a screen that never stops (a carousel) costs one window, and Android's frames in flight are what the reach
   // rounds below are for. The selector's wait moves back by as much, so a short timeout is not spent here, and the element
@@ -548,7 +566,7 @@ async function touchPoint(
     deadline += early
     report.transitionWaitMs = (report.transitionWaitMs ?? 0) + early
     await clock.sleep(ahead)
-    el = await resolveOne(timed, { ...sel, timeoutMs: Math.max(1, deadline - clock.now()) }, timeoutMs, pace, seen)
+    el = await resolveOne(timed, { ...sel, timeoutMs: Math.max(found ? readFloor(pace) : 1, deadline - clock.now()) }, timeoutMs, pace, seen)
     readInWindow = ahead < early && !sameFrame(el.frame, first)
     const rest = touchAt! - clock.now()
     if (rest > 0) await clock.sleep(rest)
@@ -621,7 +639,8 @@ async function touchPoint(
         const now = await refresh()
         if (sameFrame(now.frame, el.frame)) {
           report.reach = 'verified'
-          report.touched = el
+          // As the screen read last has it: its state can have changed while the device was asked.
+          report.touched = now
           return [round4(r.point[0]), round4(r.point[1])]
         }
         // The screen read again shows it elsewhere: the point confirmed is no longer its, so ask again where the element
@@ -656,7 +675,10 @@ async function touchPoint(
   }
 }
 
-const describeInside = (inside: InElement | undefined): string => !inside ? ''
+/** Where in an element to touch: what `at` says, or for `turnOn` / `turnOff` the control `controlIn` finds in it. */
+type Inside = InElement | { control: true }
+
+const describeInside = (inside: Inside | undefined): string => !inside || 'control' in inside ? ''
   : 'role' in inside ? `, at its ${inside.role}` : `, at [${inside.fraction.join(',')}]`
 
 /**
@@ -668,7 +690,7 @@ const describeInside = (inside: InElement | undefined): string => !inside ? ''
  * timeout, then failed naming the cover. A cover the tree does not name is left to the step's `expect`, as for a centre.
  */
 async function touchInside(
-  driver: FlowDriver, sel: Selector, inside: InElement, timeoutMs: number, pace: Pace, report: StepReport, freshScreen: boolean,
+  driver: FlowDriver, sel: Selector, inside: Inside, timeoutMs: number, pace: Pace, report: StepReport, freshScreen: boolean, found?: UIElement,
 ): Promise<[number, number]> {
   const clock = pace.clock
   let deadline = clock.now() + normalizeTimeoutMs(sel.timeoutMs ?? timeoutMs, 'selector timeout')
@@ -677,7 +699,7 @@ async function touchInside(
     try {
       // Later rounds get what is left of the step's wait; the first takes the selector as written, so a failure's
       // suggested lines are the flow's own selector.
-      await touchPoint(driver, first ? sel : { ...sel, timeoutMs: Math.max(1, deadline - clock.now()) }, timeoutMs, pace, report, freshScreen)
+      await touchPoint(driver, first ? sel : { ...sel, timeoutMs: Math.max(1, deadline - clock.now()) }, timeoutMs, pace, report, freshScreen, first ? found : undefined)
     } catch (e) {
       // A suggested line is the selector alone (B2): pasted as it is, it would tap the element's centre, which is what
       // `at` is there not to do.
@@ -703,8 +725,12 @@ async function touchInside(
       // still over it, and the switch `at` names may run past the row's edge.
       const cover = tree!.find((e) => e !== el && e !== placed.target && !sameBox(e, el) && AIMED.has(e.role)
         && (e.label || e.identifier) && contains(e, placed.point) && !holds(el, e) && !holds(e, el))
-      if (!cover) return placed.point
-      blocked = `${describeSelector(sel)}${describeInside(inside)} is covered by ${cover.label || cover.identifier}: a touch there would land on that instead`
+      // The control is an element of its own, so the device is asked about it too: the row answers for its centre, and
+      // what lies over the switch inside the row reads in the tree as one of the row's parts, as a wrapper of it does.
+      const over = !cover && 'control' in inside && placed.target ? await coverOf(driver, placed.target) : undefined
+      if (!cover && over === undefined) return placed.point
+      const by = cover ? cover.label || cover.identifier : over
+      blocked = `${describeSelector(sel)}${describeInside(inside)} is covered${by ? ` by ${by}` : ''}: a touch there would land on that instead`
     }
     if (clock.now() >= deadline) throw new StepFailure(blocked)
     await clock.sleep(Math.min(pace.gap, Math.max(0, deadline - clock.now())))
@@ -713,8 +739,20 @@ async function touchInside(
   }
 }
 
+/** What the device says covers `el` ('' when it does not name it), or undefined when nothing does or it cannot say. */
+async function coverOf(driver: FlowDriver, el: UIElement): Promise<string | undefined> {
+  try {
+    const r = (await driver.reach?.([el], AbortSignal.timeout(REACH_FLOOR_MS)))?.[0]
+    return r?.state === 'occluded' ? r.by ?? '' : undefined
+  } catch (e) {
+    if (!(e instanceof TransientQueryError)) throw e
+    return undefined
+  }
+}
+
 /** A suggested `tapOn: <selector>` line with `at` put back beside the selector. */
-function withInside(line: string, inside: InElement): string {
+function withInside(line: string, inside: Inside): string {
+  if ('control' in inside) return line
   const at = 'role' in inside ? `{ role: ${JSON.stringify(inside.role)} }` : `[${inside.fraction.join(', ')}]`
   const m = /^(\w+): (.*)$/s.exec(line)
   if (!m) return line
@@ -724,10 +762,14 @@ function withInside(line: string, inside: InElement): string {
 
 /** Where `at` puts the touch in `tree`, or why it cannot be placed there yet. */
 function placeInside(
-  tree: readonly UIElement[], el: UIElement, inside: InElement, sel: Selector,
+  tree: readonly UIElement[], el: UIElement, inside: Inside, sel: Selector,
 ): { point: [number, number]; target?: UIElement } | string {
   const f = el.frame
   if ('fraction' in inside) return { point: [round4(f.x + inside.fraction[0] * f.width), round4(f.y + inside.fraction[1] * f.height)] }
+  if ('control' in inside) {
+    const control = controlIn(tree, el, describeSelector(sel))
+    return typeof control === 'string' ? control : { point: centreOf(control), target: control }
+  }
   // Read again on every run, so the point follows the layout: right to left, a wider screen, a turn.
   // Not the element itself, nor its copy in a read taken after the one it was found in.
   // The same duplicate rule as capture's (`sameBox`), so a tree capture wrote the role form from is one replay finds
@@ -738,8 +780,267 @@ function placeInside(
       ? `${describeSelector(sel)} has no ${inside.role} inside it`
       : `${describeSelector(sel)} has ${inner.length} ${inside.role} elements inside it, and "at: { role }" needs exactly one`
   }
-  const c = inner[0]!.frame
-  return { point: [round4(c.x + c.width / 2), round4(c.y + c.height / 2)], target: inner[0]! }
+  return { point: centreOf(inner[0]!), target: inner[0]! }
+}
+
+const centreOf = ({ frame: f }: UIElement): [number, number] => [round4(f.x + f.width / 2), round4(f.y + f.height / 2)]
+
+/**
+ * How long a control must hold the state asked for, in one place, to be believed on a screen that never stops moving.
+ * Twice the window: a page still on its way when it was first read arrives within the first, and has the second to load.
+ */
+const HELD_MS = 2 * TRANSITION_MS
+
+// `rowLabel` too: Android settings switches share an id and have no label, so only their rows tell two of them apart.
+const sameControl = (a: UIElement, b: UIElement): boolean =>
+  a.role === b.role && (a.identifier ?? '') === (b.identifier ?? '') && a.label === b.label
+  && (a.rowLabel ?? '') === (b.rowLabel ?? '') && sameFrame(a.frame, b.frame)
+
+/**
+ * Whether a control read in the state asked for may be believed, for a step that has not pressed it: a `turnOn` that
+ * finds it on, an `assertVisible` with `checked`. A page just opened can still show the one before it, or its switch
+ * before the stored value is in, and nothing sent after it waits out the last change as a touch does. So the screen must
+ * have been quiet for `TRANSITION_MS` since the last action, whatever it shows, not as `touchAt` counts: a screen that has
+ * not changed yet is the one to doubt. One where something always moves (a carousel, a progress bar) never goes quiet,
+ * so there the control itself holding still for `HELD_MS` is what ends it.
+ */
+class SettledState {
+  /** The control since it was first read so. */
+  private held: { el: UIElement; control: UIElement; since: number } | undefined
+  /** What waiting on it may still add to the step's deadline. */
+  private credit = HELD_MS
+
+  constructor(private readonly pace: Pace) {}
+
+  /** Whether the last read had it so: the next one is of a control already seen. */
+  get holding(): boolean {
+    return this.held !== undefined
+  }
+
+  /** It was read otherwise, or not found. */
+  lost(): void {
+    this.held = undefined
+  }
+
+  /** `el`'s `control` was just read so. How long until it is believed, 0 or less when it is. */
+  early(el: UIElement, control: UIElement): number {
+    const last = this.pace.last
+    const now = this.pace.clock.now()
+    if (!this.held || !sameControl(this.held.control, control) || !sameControl(this.held.el, el)) this.held = { el, control, since: now }
+    const quiet = last ? Math.max(last.at, last.movedAt ?? 0, this.pace.shownAt ?? 0) + TRANSITION_MS : now
+    return Math.min(quiet, this.held.since + HELD_MS) - now
+  }
+
+  /** How much a wait of `early` moves `deadline` back, or `undefined` when the time and what may be added are both spent. */
+  grant(early: number, deadline: number): number | undefined {
+    if (this.pace.clock.now() >= deadline && this.credit <= 0) return undefined
+    const given = Math.min(early, this.credit)
+    this.credit -= given
+    return given
+  }
+}
+
+/**
+ * `turnOn` / `turnOff`: leave the control on, or off. One that is so already is not pressed; one that is not is pressed
+ * once and read until it is. Never twice: an app slow to answer would have the second press undo the first.
+ *
+ * Finding it, waiting for a state, for it to be enabled and for a touch to reach it share the selector's one wait; the
+ * read after the press has its own, as an `expect` does. An `expect` is judged there too, and only when it was pressed:
+ * it says what a touch brings, and one found so already was not touched.
+ */
+async function turn(driver: FlowDriver, written: Selector, want: boolean, timeoutMs: number, pace: Pace, report: StepReport, expect?: StepExpect): Promise<void> {
+  const clock = pace.clock
+  const sel: Selector = { ...written, controlsOnly: true }
+  const waitMs = normalizeTimeoutMs(sel.timeoutMs ?? timeoutMs, 'selector timeout')
+  const name = describeSelector(sel)
+  let deadline = clock.now() + waitMs
+  let blocked: string | undefined
+  const settled = new SettledState(pace)
+  for (let first = true; ; first = false) {
+    if (!first && clock.now() >= deadline && blocked) throw new StepFailure(blocked)
+    const left = (floor = 1): Selector => ({ ...sel, timeoutMs: Math.max(floor, deadline - clock.now()) })
+    try {
+      let tree: UIElement[] = []
+      const el = await resolveOne(driver, first ? sel : left(settled.holding ? readFloor(pace) : 1), timeoutMs, pace, (t) => { tree = t })
+      const control = controlIn(tree, el, describeSelector(sel))
+      if (typeof control === 'string' || control.checked !== want) settled.lost()
+      if (typeof control === 'string') blocked = control
+      else if (control.checked === want) {
+        const early = settled.early(el, control)
+        if (early <= 0) {
+          delete report.reach
+          delete report.reachNote
+          // Read for a press an earlier round was about to make: with none made, nothing on it is this step's doing.
+          delete report.screen
+          delete report.touched
+          report.already = true
+          return
+        }
+        const given = settled.grant(early, deadline)
+        if (given === undefined) throw new StepFailure(keptChanging(name, want))
+        deadline += given
+        blocked = undefined
+        await clock.sleep(early)
+        continue
+      } else if (!control.enabled) blocked = `${name} is disabled, so it cannot be turned ${onOff(want)}`
+      else {
+        // What stood in the way before no longer does: a failure from here says its own reason.
+        blocked = undefined
+        report.screen = tree
+        const waited = report.transitionWaitMs ?? 0
+        const [x, y] = control === el
+          ? await touchPoint(driver, left(), timeoutMs, pace, report, true, el)
+          : await touchInside(driver, left(), { control: true }, timeoutMs, pace, report, true, el)
+        deadline += (report.transitionWaitMs ?? 0) - waited
+        // Asked again of the screen the point was placed on: it can have changed while the touch waited.
+        const at = report.touched
+        const now = report.screen && at ? controlIn(report.screen, at, describeSelector(sel)) : undefined
+        if (at && now && typeof now !== 'string' && now.checked !== want && now.enabled && (now === at) === (control === el)) {
+          await driver.tap(x, y)
+          report.pressed = true
+          pace.acted()
+          return await confirmTurned(driver, sel, { el: at, control: now, screen: report.screen! }, want, waitMs, pace, report,
+            expect && { expect, effectMs: Math.max(waitMs, timeoutMs) })
+        }
+        blocked = typeof now === 'string' ? now : `${name} kept changing, so it was not pressed`
+      }
+    } catch (e) {
+      // Out of time while waiting for something else: that is what stood in the way, not a search given no time.
+      if (blocked && clock.now() >= deadline) throw new StepFailure(blocked)
+      // Named for this step. Only the first search's: a later one writes what was left of the wait into its lines.
+      if (e instanceof StepFailure && e.suggestions) {
+        if (first) e.suggestions = e.suggestions.map((s) => ({ ...s, yaml: s.yaml.replace(/^tapOn: /, want ? 'turnOn: ' : 'turnOff: ') }))
+        else delete e.suggestions
+      }
+      throw e
+    }
+    await clock.sleep(Math.min(pace.gap, Math.max(0, deadline - clock.now())))
+  }
+}
+
+/** What a selector matched when it matched several, for the failure to name. What a field holds is left out; a
+ *  switch with no name of its own (an Android settings row's) goes by its row's. */
+const candidates = (matches: UIElement[]): string =>
+  matches.slice(0, 5).map((m) => `${m.role} "${m.role === 'input' || m.secure === true ? '' : m.label || (m.rowLabel ?? '')}"${m.identifier ? ` id=${m.identifier}` : ''}${m.placeholder ? ` placeholder="${m.placeholder}"` : ''}`).join(' | ')
+
+/** With `nameTouches`: the element a step touched, named as Flow Capture names a person's touch of that kind. */
+function nameOf(step: Step, screen: UIElement[], touched: UIElement, turned: StepReport['turned']): { selector: Selector; byState?: true } | null {
+  if (step.type === 'tapOn' || step.type === 'longPressOn') {
+    const selector = selectorFor(screen, touched)
+    return selector && { selector }
+  }
+  if ((step.type !== 'turnOn' && step.type !== 'turnOff') || !turned) return null
+  const control = controlIn(screen, touched, '')
+  return typeof control === 'string' ? null : controlSelectors(screen, control, turned)
+}
+
+const keptChanging = (name: string, on: boolean): string => `${name} is ${onOff(on)}, but kept changing or moving, so whether it stays so is not known`
+
+/**
+ * `assertVisible` with `checked`: the switch or checkbox `written` names is on, or off. Found as `turnOn` finds it, so an
+ * element whose state is not known never passes, and believed as `turnOn` believes one it does not press. Everything else
+ * (none, several, no state, the other state) is read again until the timeout, and the last of them is the failure: two
+ * pages can both be in the tree while one slides over the other.
+ */
+async function waitChecked(driver: FlowDriver, written: Selector, want: boolean, timeoutMs: number, pace: Pace): Promise<void> {
+  const clock = pace.clock
+  const sel: Selector = { ...written, controlsOnly: true }
+  const waitMs = normalizeTimeoutMs(sel.timeoutMs ?? timeoutMs, 'selector timeout')
+  const name = describeSelector(sel)
+  const within = `within ${waitMs / 1000}s`
+  let deadline = clock.now() + waitMs
+  const settled = new SettledState(pace)
+  let lastError: TransientQueryError | undefined
+  let sawTree = false
+  let base = `no element matched ${name} ${within}`
+  // Until when a control already seen so is read again, past the deadline if need be, as `turn` reads it: a slow
+  // device's read would otherwise be cut off by the wait for its own answer to hold, and one failed read would end it.
+  // Set when the wait is granted, not at each read: a failed one resets `readMs`, which the floor is worked out from.
+  let reread = 0
+  for (;;) {
+    const until = settled.holding ? Math.max(deadline, reread) : deadline
+    const q = await queryOrRetry(driver, until, clock)
+    if ('tree' in q) {
+      sawTree = true
+      lastError = undefined
+      const found = matchSelector(q.tree, sel)
+      const control = found.length === 1 ? controlIn(q.tree, found[0]!, describeSelector(sel), 'check') : undefined
+      if (typeof control === 'object' && control.checked === want) {
+        const early = settled.early(found[0]!, control)
+        if (early <= 0) return
+        base = keptChanging(name, want)
+        const given = settled.grant(early, deadline)
+        if (given === undefined) throw new StepFailure(base)
+        deadline += given
+        await clock.sleep(early)
+        reread = clock.now() + readFloor(pace)
+        continue
+      }
+      settled.lost()
+      base = typeof control === 'string' ? control
+        : control ? `${name} is ${onOff(!want)}, and did not turn ${onOff(want)} ${within}`
+          : found.length > 1 ? `${found.length} elements match ${name}, so which one to check is not known: add an index or a more specific role/label (candidates: ${candidates(found)})`
+            : `no element matched ${name} ${within}`
+    } else {
+      lastError = latestError(lastError, q.transient)
+      if (settled.holding) base = `${name} was ${onOff(want)}, but the screen could not be read again to see whether it stays so`
+    }
+    // Seen so and never read again is the environment's failure: nothing the app showed was wrong.
+    const limit = settled.holding ? until : deadline
+    const judged = sawTree && !settled.holding
+    if (clock.now() >= limit) throw deadlineError(base, lastError, judged)
+    await waitForNextPoll(limit, pace.gap, base, lastError, judged, clock)
+  }
+}
+
+/**
+ * After the press: read until the control is as asked, and until the screen shows what the step's `expect` says. Both are
+ * judged on every read, each once: a toast can be gone before a slow switch turns. The state is said first, since
+ * without it the rest is not this step's doing. `effectMs` is the longer of the run's wait and the selector's: a switch
+ * given 30 s to turn is given as long for what comes with it.
+ */
+async function confirmTurned(
+  driver: FlowDriver, sel: Selector, was: Pressed, want: boolean, waitMs: number, pace: Pace, report: StepReport,
+  effect?: { expect: StepExpect; effectMs: number },
+): Promise<void> {
+  const clock = pace.clock
+  const pressed = clock.now()
+  const name = describeSelector(sel)
+  let turned = false
+  let last: { found: UIElement | undefined } | undefined
+  let lastError: TransientQueryError | undefined
+  const pending = effect !== undefined && effectPending(effect.expect, was.screen)
+  let shown = effect === undefined
+  let unmet: UnmetEffect | undefined
+  const until = () => pressed + (turned && effect ? effect.effectMs : waitMs)
+  for (;;) {
+    const q = await queryOrRetry(driver, until(), clock)
+    if ('tree' in q) {
+      if (!turned) {
+        last = { found: pressedAgain(q.tree, was) }
+        turned = last.found?.checked === want
+        if (turned) report.turned = { tree: q.tree, control: last.found! }
+      }
+      if (effect && pending && !shown) {
+        const verdict = judgeEffect(effect.expect, q.tree, was.screen)
+        if (verdict.met) shown = true
+        else unmet = { tree: q.tree, verdict }
+      }
+      if (turned && effect) report.effect = shown ? 'confirmed' : 'failed'
+      if (turned && shown) return
+      if (turned && effect && !pending) throw effectAlready(effect.expect)
+    } else {
+      lastError = latestError(lastError, q.transient)
+    }
+    if (clock.now() >= until()) break
+    await clock.sleep(Math.min(pace.gap, Math.max(0, until() - clock.now())))
+  }
+  if (turned && effect && unmet) throw effectNotShown(effect.expect, unmet, was.screen, effect.effectMs)
+  const within = `within ${waitMs / 1000}s`
+  if (!last) throw new EnvironmentStepError(withLastError(`${name} was pressed, but the screen could not be read ${within} to see whether it turned ${onOff(want)}`, lastError), { cause: lastError })
+  if (!last.found) throw new StepFailure(`${name} was pressed, but could not be found again on the screen after it, so whether it turned ${onOff(want)} is not known: if it has an id no other element has, select it by that`)
+  if (last.found.checked === undefined) throw new StepFailure(`${name} was pressed, but no longer says whether it is on or off: an older agent does not report off, so update the agent`)
+  throw new StepFailure(`${name} was pressed, but did not turn ${onOff(want)} ${within}`)
 }
 
 /** Whether a touch's expect holds a check that ignores numbers, which needs a fresh screen before it (#1148 B1). */
@@ -815,15 +1116,7 @@ async function readScreen(driver: FlowDriver, timeoutMs: number): Promise<UIElem
 async function confirmEffect(driver: FlowDriver, expect: StepExpect, report: StepReport, timeoutMs: number, pace: Pace): Promise<void> {
   const clock = pace.clock
   report.effect = 'failed'
-  if (report.screen && !effectPending(expect, report.screen)) {
-    const already = [
-      ...(expect.appear ?? []).map((a) => `${describeAnchor(a)} was showing`),
-      ...(expect.gone ?? []).map((a) => `${describeAnchor(a)} was gone`),
-    ]
-    const failure = new StepFailure(`the screen already looked as this touch leaves it (${already.join(', ')}), so nothing shows the touch did anything — the screen before it is not the one the flow was made on`)
-    failure.anchorFailure = { reason: 'already', expect }
-    throw failure
-  }
+  if (report.screen && !effectPending(expect, report.screen)) throw effectAlready(expect)
   // Without the screen before, a check the screen already met passes for the touch's doing: "Saved" still showing from the
   // step before, or "Cart 4" left as it was for the "Cart 5" a check that ignores numbers looks for (review of #1148 B1,
   // #1500). Only a touch by selector gets here without one, when the read again before a check that ignores numbers
@@ -834,7 +1127,7 @@ async function confirmEffect(driver: FlowDriver, expect: StepExpect, report: Ste
   }
   const baseline = report.screen
   const deadline = clock.now() + timeoutMs
-  let last: { tree: UIElement[]; verdict: Exclude<EffectVerdict, { met: true }> } | undefined
+  let last: UnmetEffect | undefined
   let lastError: TransientQueryError | undefined
   for (;;) {
     const q = await queryOrRetry(driver, deadline, clock)
@@ -857,10 +1150,26 @@ async function confirmEffect(driver: FlowDriver, expect: StepExpect, report: Ste
     delete report.effect
     throw new EnvironmentStepError(withLastError(`the touch was sent, but the screen could not be read within ${timeoutMs / 1000}s to check what it did`, lastError), { cause: lastError })
   }
-  const { verdict } = last
-  const failure = new StepFailure(`the touch was sent, but ${describeAnchor(verdict.missing)} ${verdict.kind === 'appear' ? 'did not appear' : 'did not go away'} within ${timeoutMs / 1000}s, as it did when the flow was made`)
-  failure.anchorFailure = { reason: 'not-shown', missing: unmetAnchors(expect, last.tree, baseline), expect }
-  throw failure
+  throw effectNotShown(expect, last, baseline, timeoutMs)
+}
+
+/** The last screen read after a touch, and what it still lacked. */
+interface UnmetEffect { tree: UIElement[]; verdict: Exclude<EffectVerdict, { met: true }> }
+
+function effectAlready(expect: StepExpect): StepFailure {
+  const already = [
+    ...(expect.appear ?? []).map((a) => `${describeAnchor(a)} was showing`),
+    ...(expect.gone ?? []).map((a) => `${describeAnchor(a)} was gone`),
+  ]
+  const failure = new StepFailure(`the screen already looked as this touch leaves it (${already.join(', ')}), so nothing shows the touch did anything — the screen before it is not the one the flow was made on`)
+  failure.anchorFailure = { reason: 'already', expect }
+  return failure
+}
+
+function effectNotShown(expect: StepExpect, { tree, verdict }: UnmetEffect, baseline: readonly UIElement[], waitMs: number): StepFailure {
+  const failure = new StepFailure(`the touch was sent, but ${describeAnchor(verdict.missing)} ${verdict.kind === 'appear' ? 'did not appear' : 'did not go away'} within ${waitMs / 1000}s, as it did when the flow was made`)
+  failure.anchorFailure = { reason: 'not-shown', missing: unmetAnchors(expect, tree, baseline), expect }
+  return failure
 }
 
 /** How long after the screen settles a touch's effect is read again: what is gone by then was not its effect. */
@@ -926,8 +1235,7 @@ async function resolveOne(
         const matches = matchSelector(q.tree, sel)
         if (matches.length === 1) return matches[0]
         if (matches.length > 1) {
-          const described = matches.slice(0, 5).map((m) => `${m.role} "${m.role === 'input' || m.secure === true ? '' : m.label}"${m.identifier ? ` id=${m.identifier}` : ''}${m.placeholder ? ` placeholder="${m.placeholder}"` : ''}`).join(' | ')
-          throw new StepFailure(`${matches.length} elements match ${describeSelector(sel)} — add an index or a more specific role/label (candidates: ${described})`)
+          throw new StepFailure(`${matches.length} elements match ${describeSelector(sel)} — add an index or a more specific role/label (candidates: ${candidates(matches)})`)
         }
       } else {
         lastError = latestError(lastError, q.transient)
@@ -1110,16 +1418,11 @@ const SPANS_SCROLL_AXIS: Record<ScrollDirection, (f: UIElement['frame']) => bool
 
 /** How long `scrollUntil` waits for the list it flung to stop under the element it found. */
 const SETTLE_MATCH_MS = 2_000
-/** How near two reach answers must be to count as the same point: under one thousandth of the screen. */
-const REACH_AGREE = 0.001
 
-/** The same frame to within `REACH_AGREE` on every edge: the tree and both agents' reach clip and normalize alike. */
-function sameFrame(a: UIElement['frame'], b: UIElement['frame']): boolean {
-  return Math.abs(a.x - b.x) < REACH_AGREE && Math.abs(a.y - b.y) < REACH_AGREE
-    && Math.abs(a.width - b.width) < REACH_AGREE && Math.abs(a.height - b.height) < REACH_AGREE
-}
 /** The least a reach is given, however little of the selector's deadline is left: one takes 130–230 ms on iOS (measured). */
 const REACH_FLOOR_MS = 2_000
+/** The least a read of an element already seen is given: a slow device's own read (Android's dump, ~2.5 s) with room to spare. */
+const readFloor = (pace: Pace): number => Math.max(REACH_FLOOR_MS, 2 * pace.readMs)
 /** The most targets one reach carries: the relay's limit (`MAX_TARGETS` in relay's `lib/reach.ts`). */
 const MAX_REACH_TARGETS = 64
 
@@ -1356,6 +1659,8 @@ async function executeStep(
         : await touchPoint(driver, step.selector, timeoutMs, pace, report, ignoresNumbers(step.expect))
       return driver.tap(x, y)
     }
+    case 'turnOn': return turn(driver, step.selector, true, timeoutMs, pace, report, step.expect)
+    case 'turnOff': return turn(driver, step.selector, false, timeoutMs, pace, report, step.expect)
     case 'tapPoint': report.reach = 'delivered'; return driver.tap(step.at[0], step.at[1])
     case 'inputText':
       // Selected first, so the text takes the field's place: pasting over a selection replaces it, and a Backspace is
@@ -1395,7 +1700,9 @@ async function executeStep(
       return driver.swipe(g.from, g.to, 300)
     }
     case 'openUrl': return driver.openUrl(step.url)
-    case 'assertVisible': return waitVisible(driver, step.selector, timeoutMs, pace)
+    case 'assertVisible': return step.checked === undefined
+      ? waitVisible(driver, step.selector, timeoutMs, pace)
+      : waitChecked(driver, step.selector, step.checked, timeoutMs, pace)
     case 'assertNotVisible': return waitNotVisible(driver, step.selector, timeoutMs, pace)
     case 'assertField': return waitField(driver, step, timeoutMs, pace)
     case 'pressButton': return driver.pressButton(step.name)
@@ -1420,6 +1727,8 @@ async function executeStep(
     }
     case 'setOrientation': return driver.setOrientation(step.orientation, timeoutMs)
     case 'setPosture': return driver.setPosture(step.posture, timeoutMs)
+    // Returning nothing is a pass here, so the compiler has to be the one to notice a step left out.
+    default: throw new Error(`no such step: ${JSON.stringify(step satisfies never)}`)
   }
 }
 
@@ -1694,6 +2003,7 @@ export async function runFlow(flow: Flow, driver: FlowDriver, options: EngineOpt
     const touched = () => ({
       ...(report.reach ? { reach: report.reach } : {}), ...(report.reachNote ? { reachNote: report.reachNote } : {}),
       ...(report.effect ? { effect: report.effect } : {}), ...(report.observed !== undefined ? { observed: report.observed } : {}),
+      ...(report.pressed ? { pressed: report.pressed } : {}),
     })
     const expect = EXPECTING_STEPS.has(step.type) ? (step as { expect?: StepExpect }).expect : undefined
     const watch = EXPECTING_STEPS.has(step.type) && (expect !== undefined || options.observeEffects === true)
@@ -1714,8 +2024,9 @@ export async function runFlow(flow: Flow, driver: FlowDriver, options: EngineOpt
         }
       }
       const applied = await executeStep(step, flow, paced, timeoutMs, pace, options.secrets, report)
-      if (!CHECK_STEPS.has(step.type)) pace.acted()
-      if (expect) await confirmEffect(paced, expect, report, timeoutMs, pace)
+      if (!CHECK_STEPS.has(step.type) && !SELF_PACED.has(step.type)) pace.acted()
+      if (expect && !SELF_PACED.has(step.type)) await confirmEffect(paced, expect, report, timeoutMs, pace)
+      // A turn too: what it brought must not be taken for a later touch's.
       if (watch && options.observeEffects) {
         report.observed = await observeTouch(paced, report.screen, timeoutMs, pollIntervalMs, effects, {
           hidden: Object.values(options.secrets ?? {}),
@@ -1723,12 +2034,12 @@ export async function runFlow(flow: Flow, driver: FlowDriver, options: EngineOpt
         }, options.clock)
       }
       // Known only once the launch answers, so the start mark carries the name without the relay's defaults.
-      const name = step.type === 'launchApp' && applied ? describeLaunch(step.options, applied) : started
-      const named = options.nameTouches && (step.type === 'tapOn' || step.type === 'longPressOn') && report.screen && report.touched
-        ? selectorFor(report.screen, report.touched) : null
-      const namedUntil = named && report.screen ? exactUntil(named, report.screen) : undefined
+      const name = step.type === 'launchApp' && applied ? describeLaunch(step.options, applied)
+        : report.already ? `${started}: already ${onOff(step.type === 'turnOn')}${expect ? ', expect not checked' : ''}` : started
+      const named = options.nameTouches && report.screen && report.touched ? nameOf(step, report.screen, report.touched, report.turned) : null
+      const namedUntil = named && report.screen ? exactUntil(named.selector, report.screen) : undefined
       steps.push({ index, name, status: 'passed', durationMs: Date.now() - stepStart, ...touched(),
-        ...(named ? { named } : {}), ...(namedUntil ? { namedUntil } : {}) })
+        ...(named ? { named: named.selector, ...(named.byState ? { namedByState: true as const } : {}) } : {}), ...(namedUntil ? { namedUntil } : {}) })
       options.onStep?.({ index, name, phase: 'end', status: 'passed' })
     } catch (e) {
       const name = started

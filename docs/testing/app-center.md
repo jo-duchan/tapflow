@@ -132,6 +132,12 @@ When the countdown ends, the build is deleted with its comments, recordings and 
 
 Until the build is deleted, **Cancel scheduled deletion** in the same menu cancels it. Scheduled deletion does not depend on the review status.
 
+## Delete a build now {#delete-a-build-now}
+
+To remove a build right away, choose **Delete build…** from the **⋯** menu on its row and confirm. The build is deleted with its comments, recordings and flow run records, and this cannot be undone.
+
+If the build is in use, for example installed on a device someone is testing or used by a running flow run, the dialog lists what is using it and deletes nothing. You can wait and try again, or choose **Force delete…** and then **Force delete build** to delete it anyway. An install or flow run that is still using the build may then fail. An app already installed on a device keeps running.
+
 ## Platform support {#platform-support}
 
 | | iOS | Android |

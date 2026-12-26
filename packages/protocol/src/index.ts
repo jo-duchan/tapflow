@@ -277,12 +277,18 @@ export interface UIElement {
   /** The element has text-input focus — where typing goes now. Not view or button focus: iOS also marks a
    *  focused button and Android a focused host view, and neither receives the text. Present only when true. */
   focused?: boolean
-  /** A switch or checkbox that is on (iOS a switch's `value: 1`, Android `checked`). Present only when true, and only
-   *  from an agent that reads it, so an absent one is off or unknown. What a tap on it changed, where nothing else in
-   *  the tree does (#1125, a tap's expected effect). */
+  /** Whether a switch or checkbox is on (iOS a switch's `value`, Android `checked` on a checkable node). Absent means
+   *  unknown, never off: an element with no such state, or an agent from before `false` was sent, which left it out of
+   *  one that is off. Android's mixed checkbox reads as off: its dump has no third value. What a tap on it changed, where nothing else in the tree does (#1125, a tap's expected effect), and
+   *  what `turnOn` / `turnOff` and `assertVisible` with `checked` read. */
   checked?: boolean
-  /** Selected: a tab, a segment, a row (iOS `Selected`, Android `selected`). Present only when true, as `checked`. */
+  /** Selected: a tab, a segment, a row (iOS `Selected`, Android `selected`). Present only when true. */
   selected?: boolean
+  /** The title (its first text) of the row a switch or checkbox belongs to, when the control has no name of its own and the row holds
+   *  nothing else to press (Android: a settings row, a Compose `toggleable` row). Apart from `label` for the reason
+   *  `placeholder` is: it is another element's text, and a `tapOn` by it must go on finding that one element. Read by
+   *  `turnOn` / `turnOff` and `assertVisible` with `checked` only. Absent when there is none, or when the agent cannot be sure. */
+  rowLabel?: string
 }
 
 /**
@@ -538,10 +544,11 @@ export interface AgentRegistered {
 /** Values of `AgentRegistered.features`. An agent meeting one it does not know ignores it.
  *  `'device-updates'`: the relay takes `agent:devices` and answers `agent:devices-applied`.
  *  `'touch-landings'`: the relay takes `capture:landed` (#1214).
+ *  `'touch-missed'`: the relay takes `capture:missed`.
  *  `'app-logs'`: the relay takes `app:log` and forwards it to the session's holder (#1132).
  *  `'app-log-watch'`: the relay sends `app:logs:watch` / `app:logs:unwatch` and takes `app:log` with a `watchId` and
  *  `app:log:run`, so the app's output is shown however it was opened, not only after a Launch. */
-export type RelayAgentFeature = 'device-updates' | 'touch-landings' | 'app-logs' | 'app-log-watch'
+export type RelayAgentFeature = 'device-updates' | 'touch-landings' | 'touch-missed' | 'app-logs' | 'app-log-watch'
 
 /** The relay's answer to `agent:devices`: the sessions it made for devices that appeared, and the ones it removed
  *  for devices that left. Not correlated: the agent sends at most one list at a time per socket, and a list lost
@@ -2282,6 +2289,22 @@ export interface TouchObservation {
    * tap before it (the icon's, which no app reports) can be told from. Absent from an older agent.
    */
   seq?: number
+  /**
+   * Whether the switch or checkbox the finger went down on was on, read before the touch could change it. A fact about
+   * the touch, not about `element`, which is absent for a control the app gave no name. Absent is unknown, never off: a
+   * touch on a row's text beside the control, a disabled control, a radio button, a control the platform does not say is
+   * one (on iOS anything but a `UISwitch`, which a SwiftUI `Toggle` is), a touch on a `surface`, an older agent. On
+   * Android a checkbox in between (mixed) reads off, and `true` can also be a selected item (Compose's `selectable`,
+   * which no fact tells from a switch): a press leaves that one on, so `true` alone does not say the touch turned it off.
+   */
+  checked?: boolean
+  /**
+   * The title of the row the switch or checkbox under the finger belongs to, where it has no name of its own: what
+   * `UIElement.rowLabel` says of it in the tree, by the same rule. A fact about the touch, as `checked` is. It tells a
+   * settings row's switch from the next row's, which has the same identifier. Android only; absent where the row has no
+   * title or one too long to send whole, on iOS and from an older agent.
+   */
+  rowLabel?: string
 }
 
 /** An element as the app's accessibility names it. `label` is absent for a text input, whose label can be its text. */
@@ -2343,6 +2366,20 @@ export interface CaptureLanded {
   landed: TouchLanding
 }
 
+/**
+ * Agent → relay: what the tap `requestId` (its `input:touch:end`'s) hit could not be read in time, so no
+ * `capture:touched` comes for it. Its own message, not an empty observation: an observation says the touch was on the
+ * app, and this one can have been anywhere (an icon on the home screen), so nothing may place a touch by it. A hold that did not move sends it
+ * too; Flow Capture keeps it for taps. Not sent for a touch that moved, was cancelled, or was seen to be outside the app. Android only: iOS reads a touch inside the
+ * app as it goes down. Sent only to a relay whose `agent:registered` named `'touch-missed'`, and kept for a person's
+ * recording: an MCP holder is not told.
+ */
+export interface CaptureMissed {
+  type: 'capture:missed'
+  sessionId: string
+  requestId: string
+}
+
 export type AgentToRelay =
   | AgentRegister
   | AgentDevices
@@ -2356,6 +2393,7 @@ export type AgentToRelay =
   | UiKeyboardResponse
   | CaptureTouched
   | CaptureLanded
+  | CaptureMissed
 
 // ── stream socket → relay ────────────────────────────────────────────────────
 

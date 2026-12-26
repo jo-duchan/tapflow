@@ -62,7 +62,7 @@ describe('flow run videos', () => {
     db.prepare(`INSERT INTO apps (id, name, platform) VALUES (1, 'Coffee', 'ios')`).run()
     const file = path.join(uploadsDir, 'builds', 'coffee.zip')
     fs.writeFileSync(file, 'zip')
-    buildId = Number(db.prepare(`INSERT INTO builds (app_id, version_name, build_number, bundle_id, file_path) VALUES (1, '1.0', '1', 'com.example.coffee', ?)`).run(file).lastInsertRowid)
+    buildId = Number(db.prepare(`INSERT INTO builds (id, app_id, version_name, build_number, bundle_id, file_path) VALUES ((SELECT high_water FROM build_id_high_water WHERE only = 1) + 1, 1, '1.0', '1', 'com.example.coffee', ?)`).run(file).lastInsertRowid)
     server = new RelayServer({ port: 0, listenHost: '127.0.0.1', uploadsDir })
     await server.start()
     port = (server.address() as { port: number }).port

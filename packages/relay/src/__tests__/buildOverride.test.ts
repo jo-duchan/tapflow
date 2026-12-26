@@ -181,7 +181,9 @@ describe('build version overrides and labels (#1084)', () => {
 
   it('keeps NULL the only way to say "not overridden"', () => {
     getDb().prepare("INSERT INTO apps (name, platform) VALUES ('x', 'ios')").run()
-    getDb().prepare("INSERT INTO builds (app_id, file_path, platform) VALUES ((SELECT max(id) FROM apps), '/x', 'ios')").run()
+    getDb().prepare(
+      "INSERT INTO builds (id, app_id, file_path, platform) VALUES ((SELECT high_water FROM build_id_high_water WHERE only = 1) + 1, (SELECT max(id) FROM apps), '/x', 'ios')",
+    ).run()
     expect(() => getDb().prepare("UPDATE builds SET version_name_override = '  '").run()).toThrow(/CHECK/)
     expect(() => getDb().prepare("UPDATE builds SET build_number_override = ''").run()).toThrow(/CHECK/)
   })

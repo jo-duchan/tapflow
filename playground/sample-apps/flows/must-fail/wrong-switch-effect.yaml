@@ -1,0 +1,7 @@
+# Has to fail with exit code 1: the switch turns on, but nothing it does shows this text. A pass here is a false pass.
+name: Wrong switch effect
+steps:
+  - launchApp
+  - tapOn: "Form"
+  - turnOn: { id: form.notify }
+    expect: { appear: [{ text: "tapped:form.submit" }] }

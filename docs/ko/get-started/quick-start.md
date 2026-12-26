@@ -72,6 +72,8 @@ tapflow init
 
 `tapflow init`은 터널, 스트리밍 성능, Lean 모드를 묻고 답변을 `tapflow.config.json`에 기록합니다. 스트리밍 성능(일반 HTTP 또는 HTTPS)은 터널을 사용하지 않기로 선택한 경우에만 묻고 Lean 모드는 기기를 실행할 수 있는 머신에서만 묻습니다. `tapflow.config.json`이 이미 있으면 파일을 유지하고 아무것도 묻지 않습니다. 포트와 SMTP 같은 다른 설정도 `tapflow.config.json`이나 환경 변수에 넣고 시크릿은 데이터 디렉터리의 `.env`에 넣습니다. [tapflow 설정](/ko/operate/configure)을 참고하세요.
 
+`tapflow init`은 코딩 에이전트용 지침도 남깁니다. 이 지침이 있으면 [코딩 에이전트에게 설치한 tapflow에 대해 물어볼 수 있습니다](/ko/get-started/ask-ai#ask-from-your-install).
+
 <a id="_4-릴레이-에이전트-시작"></a>
 
 ## 4. 릴레이와 에이전트 시작 {#_4-start-the-relay-agent}

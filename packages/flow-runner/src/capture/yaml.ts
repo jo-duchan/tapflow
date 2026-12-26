@@ -11,6 +11,13 @@ function insideValue(s: Selector, inside: InElement | undefined): unknown {
   return typeof sel === 'string' ? { text: sel, at } : { ...(sel as Record<string, unknown>), at }
 }
 
+/** `checked` beside the selector's keys, a mapping for the same reason. */
+function checkedValue(s: Selector, checked: boolean | undefined): unknown {
+  const sel = selectorValue(s)
+  if (checked === undefined) return sel
+  return typeof sel === 'string' ? { text: sel, checked } : { ...(sel as Record<string, unknown>), checked }
+}
+
 function selectorValue(s: Selector): unknown {
   // A wait has nowhere to go on a bare string; `{ text, timeout }` is the same selector with one (an agent's run_flow step).
   if (s.text !== undefined) return s.timeoutMs !== undefined ? { text: s.text, timeout: s.timeoutMs / 1000 } : s.text
@@ -38,6 +45,7 @@ function actionValue(step: Step): unknown {
     case 'clearState': return step.appId !== undefined ? { clearState: step.appId } : 'clearState'
     case 'launchApp': return step.options ? { launchApp: step.options } : 'launchApp'
     case 'tapOn': return { tapOn: insideValue(step.selector, step.inElement) }
+    case 'turnOn': case 'turnOff': return { [step.type]: selectorValue(step.selector) }
     case 'tapPoint': return { tapOn: step.at }
     case 'inputText': return { inputText: step.replace ? { text: step.text, replace: true } : step.text }
     case 'inputSecret': return { inputText: step.replace ? { secret: step.name, replace: true } : { secret: step.name } }
@@ -46,7 +54,7 @@ function actionValue(step: Step): unknown {
     case 'swipe': return { swipe: { from: step.from, to: step.to, durationMs: step.durationMs } }
     case 'scroll': return { scroll: step.until ? { direction: step.direction, until: selectorValue(step.until) } : step.direction }
     case 'openUrl': return { openUrl: step.url }
-    case 'assertVisible': return { assertVisible: selectorValue(step.selector) }
+    case 'assertVisible': return { assertVisible: checkedValue(step.selector, step.checked) }
     case 'assertNotVisible': return { assertNotVisible: selectorValue(step.selector) }
     case 'assertField': {
       const rest = { ...(step.exact === false ? { exact: false } : {}), ...(step.id !== undefined ? { id: step.id } : {}), ...(step.timeoutMs !== undefined ? { timeout: step.timeoutMs / 1000 } : {}) }
@@ -58,6 +66,8 @@ function actionValue(step: Step): unknown {
     case 'pinch': return { pinch: { on: Array.isArray(step.on) ? step.on : selectorValue(step.on), scale: step.scale, durationMs: step.durationMs } }
     case 'setOrientation': return { setOrientation: step.orientation }
     case 'setPosture': return { setPosture: step.posture }
+    // The return type is `unknown`, so a step left out here would be written as nothing without a word.
+    default: throw new Error(`no YAML for step ${JSON.stringify(step satisfies never)}`)
   }
 }
 

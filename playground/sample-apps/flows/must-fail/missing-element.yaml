@@ -1,0 +1,6 @@
+# Has to fail with exit code 1: the element is on no screen of the app. A pass here is a false pass.
+name: Missing element
+steps:
+  - launchApp
+  - tapOn: "Form"
+  - assertVisible: { id: form.does-not-exist, timeout: 3 }

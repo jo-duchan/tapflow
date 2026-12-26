@@ -386,14 +386,14 @@ describe('Flow Capture through the relay', () => {
     })
 
     // P2a: the app's verdict arrives as a second report for the gesture; a field the relay cannot read is dropped alone.
-    it('keeps the verdict, tap count, seq and the app\'s turn, and drops a field it cannot read rather than the report', async () => {
+    it('keeps the verdict, tap count, seq, the app\'s turn and a switch\'s state, and drops a field it cannot read rather than the report', async () => {
       const alice = await browser(1)
       await join(alice)
       await tap(alice, 'r1')
-      agent.send(JSON.stringify({ type: 'capture:touched', sessionId, requestId: 'r1', observation: { ...observation, tapCount: 2, acted: true, seq: 1, interfaceTurn: 270 } }))
-      agent.send(JSON.stringify({ type: 'capture:touched', sessionId, requestId: 'r1', observation: { ...observation, tapCount: 0, acted: 'yes', seq: 0, interfaceTurn: 45 } }))
+      agent.send(JSON.stringify({ type: 'capture:touched', sessionId, requestId: 'r1', observation: { ...observation, tapCount: 2, acted: true, seq: 1, interfaceTurn: 270, checked: false, rowLabel: 'Wi-Fi' } }))
+      agent.send(JSON.stringify({ type: 'capture:touched', sessionId, requestId: 'r1', observation: { ...observation, tapCount: 0, acted: 'yes', seq: 0, interfaceTurn: 45, checked: 'on', rowLabel: 'x'.repeat(1025) } }))
       await expect.poll(async () => (await snapshot(1))!.entries.filter((e) => e.kind === 'touched').map((e) => (e as { touched: unknown }).touched))
-        .toEqual([{ ...observation, tapCount: 2, acted: true, seq: 1, interfaceTurn: 270 }, observation])
+        .toEqual([{ ...observation, tapCount: 2, acted: true, seq: 1, interfaceTurn: 270, checked: false, rowLabel: 'Wi-Fi' }, observation])
     })
 
     // #1214: where a touch went down, from the session's own agent, for a gesture the capture recorded.
@@ -412,6 +412,25 @@ describe('Flow Capture through the relay', () => {
       agent.send(JSON.stringify({ type: 'capture:landed', sessionId, requestId: 'r1', landed: { on: 'alert', id: 'com.apple.springboard' } }))
       await expect.poll(async () => (await snapshot(1))!.entries.filter((e) => e.kind === 'landed'))
         .toEqual([expect.objectContaining({ kind: 'landed', requestId: 'r1', landed: { on: 'alert', id: 'com.apple.springboard' } })])
+    })
+
+    it('keeps that a recorded tap was not read in time, once and from the session\'s own agent only', async () => {
+      const alice = await browser(1)
+      await join(alice)
+      await tap(alice, 'r1')
+      await tap(alice, 'r2')
+      const other = new WebSocket(`ws://127.0.0.1:${relayPort}`)
+      open.push(other)
+      await waitForOpen(other)
+      other.send(JSON.stringify({ type: 'agent:register', platform: 'ios', agentName: `other-agent-m-${seq}`, devices: [{ id: 'dev-9', name: 'iPhone 17', platform: 'ios', status: 'booted' }] }))
+      await waitForType(other, 'agent:registered')
+      other.send(JSON.stringify({ type: 'capture:missed', sessionId, requestId: 'r2' }))
+      // Answered after the message above, so that one has been read by now.
+      other.send(JSON.stringify({ type: 'agent:devices', devices: [] }))
+      await waitForType(other, 'agent:devices-applied')
+      for (const requestId of ['nobody', 'r1', 'r1']) agent.send(JSON.stringify({ type: 'capture:missed', sessionId, requestId }))
+      await tap(alice, 'r3')
+      expect((await snapshot(1))!.entries.filter((e) => e.kind === 'missed')).toEqual([expect.objectContaining({ kind: 'missed', requestId: 'r1' })])
     })
 
     it('tells the agent it keeps them, on every boot', async () => {

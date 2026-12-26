@@ -723,6 +723,19 @@ describe('minimum contact', () => {
     await expect(ended).resolves.toBe(true)
   })
 
+  it('keeps the up back until what it was asked to wait for is done', async () => {
+    const { helper, proc } = await setupHelper()
+    vi.useFakeTimers()
+    helper.touchStart(0.5, 0.5)
+    let release!: () => void
+    const ended = helper.touchEndAfterMinContact(() => new Promise<void>((r) => { release = r }))
+    await vi.advanceTimersByTimeAsync(1000)
+    expect(types(proc)).toEqual([1])
+    release()
+    await expect(ended).resolves.toBe(true)
+    expect(types(proc)).toEqual([1, 3])
+  })
+
   it('writes a held-back up before the next touch goes down', async () => {
     const { helper, proc } = await setupHelper()
     vi.useFakeTimers()

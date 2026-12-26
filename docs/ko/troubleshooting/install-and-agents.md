@@ -103,6 +103,13 @@ tapflow boot "iPhone 16 Pro"
   export PATH=$PATH:$ANDROID_HOME/platform-tools
   ```
 
+  Linux에서 기본 SDK 위치는 `~/Android/Sdk`입니다.
+
+  ```sh
+  export ANDROID_HOME=$HOME/Android/Sdk
+  export PATH=$PATH:$ANDROID_HOME/platform-tools
+  ```
+
   Windows에서는 환경 변수의 사용자 `Path`에 SDK의 `platform-tools` 디렉터리를 추가한 뒤 새 터미널을 여세요.
 
 - `adb not found. Run: tapflow setup android`는 실패입니다. doctor가 `PATH`와 Android SDK 모두에서 `adb`를 찾지 못했습니다. `tapflow setup android`를 실행하세요.

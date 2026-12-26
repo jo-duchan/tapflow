@@ -107,6 +107,37 @@
         }
       ]
     },
+    "selectorChecked": {
+      "description": "A selector with \"checked\": whether the switch or checkbox it names is on.",
+      "oneOf": [
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["checked"],
+          "anyOf": [{ "required": ["id"] }, { "required": ["label"] }, { "required": ["role"] }],
+          "dependencies": { "exact": ["label"] },
+          "properties": {
+            "id": { "type": "string", "minLength": 1 },
+            "label": { "type": "string", "minLength": 1 },
+            "role": { "type": "string", "minLength": 1 },
+            "index": { "type": "integer", "minimum": 0 },
+            "exact": { "const": true },
+            "timeout": { "type": "number", "minimum": 0.0005, "maximum": 2147483.647 },
+            "checked": { "type": "boolean" }
+          }
+        },
+        {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["text", "checked"],
+          "properties": {
+            "text": { "type": "string", "minLength": 1 },
+            "timeout": { "type": "number", "minimum": 0.0005, "maximum": 2147483.647 },
+            "checked": { "type": "boolean" }
+          }
+        }
+      ]
+    },
     "point": {
       "type": "array",
       "minItems": 2,
@@ -126,7 +157,7 @@
           "minProperties": 1,
           "maxProperties": 2,
           "if": { "required": ["expect"] },
-          "then": { "minProperties": 2, "anyOf": [{ "required": ["tapOn"] }, { "required": ["longPressOn"] }] },
+          "then": { "minProperties": 2, "anyOf": [{ "required": ["tapOn"] }, { "required": ["turnOn"] }, { "required": ["turnOff"] }, { "required": ["longPressOn"] }] },
           "else": { "maxProperties": 1 },
           "properties": {
             "expect": { "$ref": "#/definitions/expect" },
@@ -167,6 +198,14 @@
             "tapOn": {
               "description": "Tap the element a selector names (with \"at\" to tap inside it rather than at its centre), or [x, y] to tap a point — the last resort, for a screen whose tree names nothing there.",
               "oneOf": [{ "$ref": "#/definitions/selector" }, { "$ref": "#/definitions/selectorAt" }, { "$ref": "#/definitions/point" }]
+            },
+            "turnOn": {
+              "description": "Leave a switch or checkbox on: pressed once when it is off, not at all when it is on already. Fails when it does not turn on. Names the control, or an element with one control inside it.",
+              "$ref": "#/definitions/selector"
+            },
+            "turnOff": {
+              "description": "Leave a switch or checkbox off: pressed once when it is on, not at all when it is off already. Fails when it does not turn off. Names the control, or an element with one control inside it.",
+              "$ref": "#/definitions/selector"
             },
             "inputText": {
               "description": "Type into the focused input; { text, replace: true } to replace what the field holds instead (on Android, 13 or later); or { secret: NAME } to type a value given to the run (tapflow flow run --secret NAME) that is never written in the flow.",
@@ -227,7 +266,10 @@
                 "durationMs": { "type": "number", "exclusiveMinimum": 0, "maximum": 2147483647, "default": 300 }
               }
             },
-            "assertVisible": { "$ref": "#/definitions/selector" },
+            "assertVisible": {
+              "description": "Wait until the element is on screen. With \"checked\", until the switch or checkbox it names is on (true) or off (false), without pressing it.",
+              "oneOf": [{ "$ref": "#/definitions/selector" }, { "$ref": "#/definitions/selectorChecked" }]
+            },
             "assertNotVisible": { "$ref": "#/definitions/selector" },
             "assertField": {
               "description": "The focused field holds a value: what the keys typed became on the device. A string is the whole value. Never a field that hides its text, whose value is not read.",
@@ -306,7 +348,7 @@
       "type": "object",
       "additionalProperties": false,
       "minProperties": 1,
-      "description": "Beside tapOn or longPressOn: what the touch brings on screen and takes off it. A run fails when the screen does not change so, or already looked so before the touch. Flow Capture writes it from what Verify saw.",
+      "description": "Beside tapOn, turnOn, turnOff or longPressOn: what the touch brings on screen and takes off it. A run fails when the screen does not change so, or already looked so before the touch. Not checked when turnOn or turnOff found the switch so already and pressed nothing. Flow Capture writes it from what Verify saw.",
       "properties": {
         "appear": { "type": "array", "minItems": 1, "items": { "$ref": "#/definitions/appearAnchor" }, "description": "Elements the screen before the touch did not show, all shown after it." },
         "gone": { "type": "array", "minItems": 1, "items": { "$ref": "#/definitions/expectAnchor" }, "description": "Elements no longer shown after the touch: no element on the screen matches." }

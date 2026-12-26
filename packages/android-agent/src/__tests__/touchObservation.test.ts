@@ -30,6 +30,33 @@ describe('parseHit', () => {
 })
 
 describe('seenAt', () => {
+  describe('the title of an unnamed control\'s row', () => {
+    const row = (over: Array<Partial<HitNode> & { p: number }>) => ({ at: 2, n: [
+      { ...node('android.widget.LinearLayout', { k: 1 }), p: -1 }, { ...node('android.widget.TextView', { t: 'Wi-Fi', id: 'android:id/title' }), p: 0 },
+      { ...node('android.widget.Switch', { id: 'android:id/switch_widget', k: 32 }), p: 0 }, ...over.map((o) => ({ ...node('android.view.View'), ...o })),
+    ] })
+    const branch = [node('android.widget.Switch', { id: 'android:id/switch_widget', k: 32 }), node('android.widget.LinearLayout', { k: 1 })]
+    const titled = (r: unknown) => { const seen = seenAt(parseHit(JSON.stringify(hitOf(branch, { row: r as NonNullable<HitAnswer['row']> })))!, APP); return seen?.kind === 'app' ? seen.observation.rowLabel : 'elsewhere' }
+
+    it('is said beside what the control is named by', () => {
+      expect(titled(row([]))).toBe('Wi-Fi')
+      expect(titled(undefined)).toBeUndefined()
+    })
+    it('is said whole or not at all, since a cut one could be another row\'s', () => {
+      const of = (length: number) => { const r = row([]); r.n[1]!.t = 'x'.repeat(length); return titled(r) }
+      expect(of(1024)).toBe('x'.repeat(1024))
+      expect(of(1025)).toBeUndefined()
+    })
+    it('is not said of a row holding something typed into, whose text stays on the device', () => {
+      expect(titled(row([{ k: 4, p: 0 }]))).toBeUndefined()
+    })
+    it('is not read from a row with a node that cannot be read, or a parent that comes after it', () => {
+      expect(titled(row([{ b: [1] as unknown as HitNode['b'], p: 0 }]))).toBeUndefined()
+      expect(titled(row([{ p: 9 }]))).toBeUndefined()
+      expect(titled({ ...row([]), at: 7 })).toBeUndefined()
+    })
+  })
+
   it('names a Compose button by the test tag above it, as the tree names it', () => {
     const seen = seenAt(parseHit(SUBMIT)!, APP)
     expect(seen).toEqual({
@@ -61,6 +88,33 @@ describe('seenAt', () => {
     // Editable whatever its class: its description can be the value.
     const custom = seenAt(hitOf([node('com.example.CodeInputView', { d: 'qa@wdio.dev', k: 4 })]), APP)
     expect(JSON.stringify(custom)).not.toContain('qa@wdio.dev')
+  })
+
+  // Flags as `Hit.java` writes them: 1 clickable, 2 long-clickable, 4 editable, 32 checkable, 64 checked, 128 disabled.
+  it.each<[string, HitNode[], boolean | undefined]>([
+    ['a Compose switch that is on', [node('android.view.View', { k: 1 | 32 | 64 }), node('android.view.View')], true],
+    ['one that is off', [node('android.view.View', { k: 1 | 32 }), node('android.view.View')], false],
+    ['a View switch in a clickable row, itself not clickable', [node('android.widget.Switch', { k: 32 | 64 }), node('android.widget.LinearLayout', { k: 1 })], true],
+    ['the text of a row that is the checkable thing', [node('android.widget.TextView', { t: 'Bold' }), node('android.view.View', { k: 1 | 32 })], false],
+    ['the text of a clickable row beside a switch', [node('android.widget.TextView', { t: 'Bold' }), node('android.widget.LinearLayout', { k: 1 })], undefined],
+    ['a button inside a checkable row', [node('android.widget.ImageButton', { k: 1 }), node('android.view.View', { k: 1 | 32 | 64 })], undefined],
+    ['a long-pressable or editable node inside one', [node('android.view.View', { k: 2 }), node('android.view.View', { k: 4 | 32 })], undefined],
+    ['a node marked checked that is not checkable', [node('android.widget.TextView', { k: 64 })], undefined],
+    ['a disabled switch in a clickable row', [node('android.widget.Switch', { k: 32 | 64 | 128 }), node('android.widget.LinearLayout', { k: 1 })], undefined],
+    ['a selected radio button, which a press leaves on', [node('android.widget.RadioButton', { k: 1 | 32 | 64 })], undefined],
+    ['a row of a list dialog', [node('android.widget.CheckedTextView', { k: 32 | 64 })], undefined],
+    ['the inner of two nested', [node('android.widget.CheckBox', { k: 32 }), node('android.view.View', { k: 1 | 32 | 64 })], false],
+  ])('says whether the control under the finger was on: %s', (_, branch, checked) => {
+    const seen = seenAt(hitOf(branch), APP)
+    expect(seen).toMatchObject({ kind: 'app' })
+    const { observation } = seen as { observation: { checked?: boolean } }
+    expect(observation.checked).toBe(checked)
+    expect('checked' in observation).toBe(checked !== undefined)
+  })
+
+  it('says it of a control with no name, which is reported as no element', () => {
+    expect(seenAt(hitOf([node('android.widget.Switch', { k: 1 | 32 })]), APP)).toMatchObject({ observation: { checked: false } })
+    expect((seenAt(hitOf([node('android.widget.Switch', { k: 1 | 32 })]), APP) as { observation: object }).observation).toEqual({ checked: false })
   })
 
   it('leaves out the window decor ids, and cuts a long name', () => {

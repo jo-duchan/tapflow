@@ -65,6 +65,12 @@ class Rec {
     this.entries.push({ at: this.t + 10, kind: 'touched', requestId, touched: { point: { x: 0, y: 0 }, ...touched } })
     return this
   }
+  /** The agent could not read what the last touch hit. */
+  missed(): this {
+    const end = [...this.entries].reverse().find((e) => e.kind === 'input' && e.msg.type === 'input:touch:end')
+    this.entries.push({ at: this.t + 10, kind: 'missed', requestId: end && end.kind === 'input' && 'requestId' in end.msg ? end.msg.requestId! : '' })
+    return this
+  }
   /** Where the agent saw the last touch go down (#1214), keyed by its end as the relay keeps it. */
   landed(on: TouchLanding['on'], id?: string): this {
     const end = [...this.entries].reverse().find((e) => e.kind === 'input' && e.msg.type === 'input:touch:end')
@@ -2685,5 +2691,57 @@ describe('the screen a touch was made on', () => {
     expect(point.step?.type).toBe('longPressPoint')
     expect(point.tree).toContain(save)
     expect(point.interfaceTurn).toBeUndefined()
+  })
+})
+
+describe('a tap whose hit was not read in time (`capture:missed`)', () => {
+  const missedTap = (tree: UIElement[], at: [number, number] = [0.5, 0.22]) => matchStep(new Rec().touch([at]).missed().steps()[0]!, ctxOf(tree))
+  const row = (y: number, over: Partial<UIElement> = {}) => el({ label: 'Row', frame: { x: 0.1, y, width: 0.8, height: 0.05 }, ...over })
+
+  it('is said on the tap alone, never on a swipe or a long press', () => {
+    const kinds = new Rec().touch([[0.5, 0.2]]).missed().wait(2_000).touch([[0.5, 0.8], [0.5, 0.6], [0.5, 0.3]]).missed()
+      .wait(2_000).touch([[0.5, 0.2]], { holdMs: 900 }).missed().steps()
+    expect(kinds.map((s) => [s.kind, 'missed' in s && s.missed === true])).toEqual([['tap', true], ['swipe', false], ['longPress', false]])
+  })
+
+  it('gives way to a report of the same tap', () => {
+    const tap = new Rec().touch([[0.5, 0.2]]).missed().touched({ moving: false }).steps()[0]!
+    expect(tap).not.toHaveProperty('missed')
+    expect(tap).toHaveProperty('touched')
+  })
+
+  // An icon's tap on the home screen can be one: nothing about where the app begins may follow from it.
+  it('does not move where the range starts', () => {
+    const steps = (missed: boolean) => {
+      const r = new Rec().install().wait(2_000).touch([[0.3, 0.3]])
+      if (missed) r.missed()
+      return r.wait(2_000).touch([[0.5, 0.5]]).steps()
+    }
+    expect(defaultRange(steps(true))).toEqual(defaultRange(steps(false)))
+    expect(rangeWarnings(steps(true), defaultRange(steps(true)))).toEqual(rangeWarnings(steps(false), defaultRange(steps(false))))
+  })
+
+  it('leaves an icon\'s tap told by the app\'s first touch out of the range', () => {
+    const steps = (missed: boolean) => {
+      const r = new Rec().install().wait(2_000)
+      r.entries.push({ at: r.t, kind: 'keyboard', requestedAt: r.t - 50, keyboard: { shown: false, onHome: true }, settled: true })
+      r.wait(500).touch([[0.3, 0.3]])
+      if (missed) r.missed()
+      r.entries.push({ at: r.t + 400, kind: 'keyboard', requestedAt: r.t + 100, keyboard: { shown: false, onHome: false }, settled: true })
+      return r.wait(2_000).touch([[0.5, 0.5]]).touched({ moving: false, seq: 1 }).steps()
+    }
+    expect(defaultRange(steps(false)).start).toBe(2)
+    expect(defaultRange(steps(true)).start).toBe(2)
+  })
+
+  it('is marked where it is named by its place, or on a switch, and nowhere else', () => {
+    expect(missedTap([row(0.2), row(0.4)])).toMatchObject({ step: { type: 'tapOn', selector: { index: 0 } }, unsureTarget: true })
+    expect(missedTap([row(0.2, { role: 'switch', label: 'Wi-Fi', checked: false })])).toMatchObject({ step: { type: 'tapOn' }, unsureTarget: true })
+    const plain = missedTap([row(0.2, { label: 'Continue' }), row(0.4, { role: 'switch', label: 'Wi-Fi', checked: false })])
+    expect(plain).toMatchObject({ step: { type: 'tapOn' }, raw: { missed: true } })
+    expect(plain).not.toHaveProperty('unsureTarget')
+    // The same taps, read in time or by an agent that does not say: as before.
+    const read = matchStep(new Rec().touch([[0.5, 0.22]]).steps()[0]!, ctxOf([row(0.2), row(0.4)]))
+    expect(read).not.toHaveProperty('unsureTarget')
   })
 })

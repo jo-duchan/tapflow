@@ -69,10 +69,10 @@ const MAX_EXEMPT_LINES = { root: 1, cli: 6 }
 // which would make the assertion above vacuously true.
 const MIN_CLI_LINK_TARGETS = 41
 
-// The compared span measured 247 lines on both sides. This floor sits well below that on purpose:
+// The compared span measured 167 lines on both sides. This floor sits well below that on purpose:
 // deleting a section from both READMEs is ordinary correct work and must not fail here. It exists to
 // catch an extraction that silently emptied the comparison, not to pin the document's length.
-const MIN_COMPARED_LINES = 200
+const MIN_COMPARED_LINES = 120
 
 /**
  * Split a README into the span that is compared and the regions marked exempt.

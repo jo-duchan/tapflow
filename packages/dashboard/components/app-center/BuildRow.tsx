@@ -37,6 +37,8 @@ interface Props {
   onCancelDeletion: (buildId: number) => void;
   /** Opens Edit build, which App Center holds: a version edit moves the row, and a dialog inside it would go too. */
   onEdit: (build: Build) => void;
+  /** Opens Delete build, also held by App Center: the delete removes the row and its focus target. */
+  onDelete: (build: Build) => void;
   /** False for Viewer. The status Select and the ⋯ menu are then not rendered at all: the
    *  status and deletion badges already say the state, and a control that can only be refused is
    *  one more stop in the tab order with nothing behind it. */
@@ -54,6 +56,7 @@ export function BuildRow({
   onScheduleDeletion,
   onCancelDeletion,
   onEdit,
+  onDelete,
   canWrite,
   statusDescribedBy,
 }: Props) {
@@ -216,6 +219,11 @@ export function BuildRow({
                 Schedule deletion
               </DropdownMenuItem>
             )}
+            <DropdownMenuSeparator />
+            <DropdownMenuItem onSelect={() => onDelete(build)}
+              className="text-destructive focus:bg-destructive/10 focus:text-destructive">
+              Delete build…
+            </DropdownMenuItem>
           </DropdownMenuContent>
         </DropdownMenu>
         </>)}

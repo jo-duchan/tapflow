@@ -61,11 +61,21 @@ happened to show. Each cites where it holds.
    cannot be rebuilt (rule 5). A team route that lists members, or acts on one by an id taken from the request, adds
    `placeholder = 0`; an id from a session cannot name the row, since it has no password. Find the row itself only by
    the flag, never by its address. Rules and reasons: `lib/removedMember.ts`.
+7. **A build id is never handed out twice** (migration 026, #435). `build_id_high_water` holds the highest id ever
+   inserted, and the upload inserts `high_water + 1` explicitly. The trigger `builds_id_never_reused` aborts any
+   `INSERT INTO builds` whose id is at or below the mark, with `build id already used`. That includes a manual SQL
+   fix and a row copied back from a backup. To put such a row back, give it a new id the way the upload does:
+   `(SELECT high_water + 1 FROM build_id_high_water)`, and move its comments, recordings and runs to that id. Leaving
+   the id out does not work: SQLite then picks `MAX(id) + 1`, which is at or below the mark once the newest builds were
+   deleted. Lowering the mark is safe only when no build ever had an id above the new value, because the next upload
+   would hand that id out again. On an install that existed before 026, the mark starts at the highest id still
+   present, so an id purged before the upgrade can be handed out once more.
 
 iOS build format: `.app.zip` **or** `.tar.gz`/`.tgz` (EAS `eas build` simulator artifacts). `.ipa` uploads return 400. `.tar.gz` is stored natively (no re-zip) so the `.app`'s exec bits / symlinks survive to install time; `tar` extraction happens on the macOS agent.
 - Auto-extracts `CFBundleIdentifier`, `CFBundleShortVersionString`, `CFBundleVersion`, `CFBundleDisplayName`/`CFBundleName` from the top-level `*.app/Info.plist` (zip: `unzip -p`; tar: `tar -xzOf`).
 - Validates simulator slices by reading `LC_BUILD_VERSION`'s platform from the executable's Mach-O header (`lib/machoPlatform.ts`, #1338), so it runs on every OS, Linux and Docker included. A CPU check cannot do it: a device slice and an Apple Silicon simulator slice are both arm64. A file it cannot read, or a slice without `LC_BUILD_VERSION` (a deployment target below iOS 12, even from a current Xcode), skips the check and the install reports the problem instead.
 - `.tar.gz` uploads are validated before storage (`validateTarGz`): rejects path traversal (`..`/absolute), symlink/hardlink entries, corrupt gzip, and gzip bombs (`TAPFLOW_MAX_UNPACKED_BYTES`, default upload cap ×4). `tar` resolves PAX/GNU long names so header parsing can't be bypassed.
+- `.app.zip` uploads get the same refusals (`validateZip`), read from the central directory in-process (`lib/zipEntries.ts`), because the Docker image's BusyBox `unzip` shows no mode bits. Its size check uses the declared sizes: the relay never inflates a whole zip.
 
 ## HOW
 

@@ -5,6 +5,56 @@
 // held only gains contact time. Both channels hold a fast tap's up until it has lasted this long.
 export const MIN_CONTACT_MS = 50
 
+/** What a lift waits for. `stillDown` turns false when the finger was lifted, or cancelled, without it. */
+export type LiftHold = (stillDown: () => boolean) => Promise<unknown>
+
+/**
+ * A finger's lift, held back: for the minimum contact, then for `hold` when one is given (a switch the app has not taken
+ * hold of yet, `AppObserver.awaitSwitch`). One per channel. The next touch, a cancel or a stop settles it early.
+ */
+export class HeldLift {
+  private held: { timer?: ReturnType<typeof setTimeout>; resolve: (sent: boolean) => void } | null = null
+
+  constructor(private readonly lift: () => boolean) {}
+
+  get pending(): boolean {
+    return this.held !== null
+  }
+
+  /** Lifts after `waitMs` and `hold`, and answers what the lift did. A second lift of the same touch settles the first. */
+  after(waitMs: number, hold?: LiftHold): Promise<boolean> {
+    if (waitMs <= 0 && !hold) return Promise.resolve(this.lift())
+    this.liftNow()
+    return new Promise((resolve) => {
+      const held: NonNullable<typeof this.held> = { resolve }
+      this.held = held
+      const lift = (): void => {
+        if (this.held !== held) return
+        this.held = null
+        resolve(this.lift())
+      }
+      // Whatever `hold` comes to, the finger goes up: it is never what leaves a touch down.
+      const next = (): void => { if (hold) void hold(() => this.held === held).then(lift, lift); else lift() }
+      if (waitMs > 0) held.timer = setTimeout(next, waitMs)
+      else next()
+    })
+  }
+
+  /** Lifts a held-back finger at once. */
+  liftNow(): void {
+    if (this.held) this.settle(this.lift())
+  }
+
+  /** Answers a held-back lift with `sent`, writing nothing. */
+  settle(sent: boolean): void {
+    const held = this.held
+    if (!held) return
+    this.held = null
+    clearTimeout(held.timer)
+    held.resolve(sent)
+  }
+}
+
 /**
  * Everything IOSAgent sends to a device as input, behind one seam.
  *
@@ -33,7 +83,8 @@ export interface InputChannel {
   touchStart(x: number, y: number): boolean
   touchMove(x: number, y: number): boolean
   touchEnd(): boolean
-  touchEndAfterMinContact(): Promise<boolean>
+  /** `hold`: awaited after the minimum contact, before the finger goes up. */
+  touchEndAfterMinContact(hold?: LiftHold): Promise<boolean>
   /** Lift the open single-finger touch as cancelled, or with an up where the channel cannot cancel. False when no
    *  touch is down. The end that follows writes nothing. */
   touchCancel(): boolean

@@ -52,9 +52,9 @@ export function isEnvironmentStepFailure(error: unknown): boolean {
     || (typeof error === 'object' && error !== null && markedEnvironmentFailures.has(error))
 }
 
-const MAX_ERROR_VISITS = 64
+export const MAX_ERROR_VISITS = 64
 
-function readProp(obj: object, key: string): unknown {
+export function readProp(obj: object, key: string): unknown {
   try {
     return (obj as Record<string, unknown>)[key]
   } catch {
@@ -62,7 +62,7 @@ function readProp(obj: object, key: string): unknown {
   }
 }
 
-function nonEmptyString(value: unknown): string | undefined {
+export function nonEmptyString(value: unknown): string | undefined {
   return typeof value === 'string' && value.trim().length > 0 ? value : undefined
 }
 

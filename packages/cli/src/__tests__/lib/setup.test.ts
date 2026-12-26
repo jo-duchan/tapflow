@@ -92,6 +92,9 @@ const NON_INTERACTIVE: [string, () => void][] = [
 describe('runSetupAndroid', () => {
   beforeEach(() => {
     vi.resetAllMocks()
+    // The Homebrew path is the macOS one. CI runs this suite on Linux, where `runSetupAndroid` now
+    // takes the Linux path (setup-android-linux.ts, covered in its own suite).
+    vi.spyOn(process, 'platform', 'get').mockReturnValue('darwin')
     vi.stubEnv('SHELL', '/bin/zsh')
     mockReadFileSync.mockReturnValue('')
     mockConfirm.mockResolvedValue(true as never)

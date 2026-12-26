@@ -23,6 +23,13 @@ function setup(opts: { running?: boolean; deadlineMs?: number } = {}) {
   return { observer, dir, asked }
 }
 
+/** An answer as app-observer.m writes one: whole, or not there. Written in place, the agent's poll can read it empty,
+ *  which it takes for no answer of its own (CI on #1571's merge: `unanswered` for `declined`). */
+function writeAnswer(path: string, body: unknown) {
+  writeFileSync(`${path}.tmp`, JSON.stringify(body), { mode: 0o600 })
+  renameSync(`${path}.tmp`, path)
+}
+
 /**
  * Plays the app: answers each request it finds, the way app-observer.m does, with `body` filled in. Given `bundle`, it
  * answers only a request naming that bundle, as app-observer.m does; without one it answers any.
@@ -40,7 +47,7 @@ function app(dir: string, body: (nonce: string) => Record<string, unknown> | und
     last = nonce
     const answer = body(nonce)
     // A tree request's first line is `tree:<nonce>`; the answer is named by the nonce alone, as app-observer.m names it.
-    if (answer) writeFileSync(join(dir, `${nonce.replace(/^(tree|reach):/, '')}.json`), JSON.stringify(answer), { mode: 0o600 })
+    if (answer) writeAnswer(join(dir, `${nonce.replace(/^(tree|reach):/, '')}.json`), answer)
   }, 1)
   return () => clearInterval(timer)
 }
@@ -477,6 +484,20 @@ describe('the app\'s touch reports', () => {
     expect(touches.map((t) => t.observation.interfaceTurn)).toEqual([270, 90, 0, 270, undefined, undefined, undefined, undefined])
   })
 
+  it('takes whether the switch under the touch was on, with or without an element, and never on a surface', async () => {
+    const { observer, dir } = setup()
+    await observer.prepare(UDID)
+    const write = (seq: number, body: Record<string, unknown>) => writeFileSync(join(dir, `touch-${seq}.json`), JSON.stringify({ seq, at: 1000 + seq, bundle: 'com.app', point: { x: 0.5, y: 0.4 }, moving: false, ...body }))
+    write(1, { on: true, element: { label: 'Wi-Fi', traits: 1 } })
+    write(2, { on: false })
+    write(3, { element: { label: 'Wi-Fi', traits: 1 } })
+    write(4, { on: 1 })
+    write(5, { on: true, surface: 'web' })
+    const touches = await observer.takeTouches(UDID) as AppTouch[]
+    expect(touches.map((t) => t.observation.checked)).toEqual([true, false, undefined, undefined, undefined])
+    expect(touches.map((t) => 'checked' in t.observation)).toEqual([true, true, false, false, false])
+  })
+
   it('reads each report once, oldest first, and keeps only what the protocol carries', async () => {
     const { observer, dir } = setup()
     await observer.prepare(UDID)
@@ -576,7 +597,7 @@ describe('inserting through the app', () => {
         try { renameSync(join(dir, name), claimed) } catch { continue }
         seen.push(JSON.parse(readFileSync(claimed, 'utf8')) as Record<string, unknown>)
         rmSync(claimed, { force: true })
-        if (outcome) writeFileSync(join(dir, `${m[1]}.json`), JSON.stringify({ nonce: m[1], bundle, pid: 1, insert: outcome }), { mode: 0o600 })
+        if (outcome) writeAnswer(join(dir, `${m[1]}.json`), { nonce: m[1], bundle, pid: 1, insert: outcome })
       }
     }, 1)
     return () => clearInterval(timer)
@@ -695,5 +716,280 @@ describe('inserting through the app', () => {
     stop()
     expect(existsSync(old)).toBe(false)
     expect(existsSync(fresh)).toBe(true)
+  })
+})
+
+// The first tree after a launch: the app is still coming up, and the runner could not read it sooner.
+describe('the first tree of a launched process', () => {
+  async function first(opts: { answerAt?: number; started?: string; pid?: number; pids?: (number | null)[]; away?: number }) {
+    root = mkdtempSync(join(tmpdir(), 'observer-'))
+    const pids = [...(opts.pids ?? [])]
+    const observer = new AppObserver({ appRunning: async () => true, appPid: async () => (pids.length ? pids.shift()! : 7) },
+      { root, deadlineMs: 60, launchDeadlineMs: 400, launchRecheckMs: 60, pollMs: 2, processCheckMs: 10 })
+    await observer.prepare(UDID)
+    const dir = observer.dir(UDID)
+    if (opts.started) writeFileSync(join(dir, 'started.7'), opts.started)
+    if (opts.away) setTimeout(() => writeFileSync(join(dir, 'background'), 'com.app'), opts.away)
+    let late: ReturnType<typeof setTimeout> | undefined
+    const from = Date.now()
+    const stop = opts.answerAt === undefined ? () => {} : app(dir, (nonce) => {
+      const n = nonce.replace('tree:', '')
+      late = setTimeout(() => writeAnswer(join(dir, `${n}.json`), { nonce: n, bundle: 'com.app', pid: 7, tree: { nodes: [], orientation: 1 } }), opts.answerAt)
+      return undefined
+    })
+    const read = await observer.tree(UDID, 'com.app', opts.pid)
+    stop()
+    clearTimeout(late)
+    return { kind: read.kind, ms: Date.now() - from }
+  }
+
+  it('is awaited past the usual deadline when the process loaded its observer', async () => {
+    expect((await first({ pid: 7, started: 'com.app', answerAt: 150 })).kind).toBe('answer')
+  })
+
+  it.each([
+    ['a process that never loaded it', { pid: 7 }],
+    ['another app\'s record under that pid', { pid: 7, started: 'com.other' }],
+    ['another process than the launched one', { pid: 8, started: 'com.app' }],
+    ['a read that is not the first', { started: 'com.app' }],
+  ])('has the usual deadline for %s', async (_, opts) => {
+    const { kind, ms } = await first({ ...opts, answerAt: 250 })
+    expect(kind).toBe('silent')
+    expect(ms).toBeLessThan(230)
+  })
+
+  it('expires when the app never answers', async () => {
+    const { kind, ms } = await first({ pid: 7, started: 'com.app' })
+    expect(kind).toBe('silent')
+    expect(ms).toBeGreaterThanOrEqual(390)
+  })
+
+  it.each([
+    ['crashed as it came up', { pids: [null] }],
+    ['crashed later in the wait', { pids: [7, null] }],
+    ['went behind the home screen', { away: 30 }],
+    ['went behind it later in the wait', { away: 100 }],
+  ])('ends when the app %s', async (_, opts) => {
+    const { kind, ms } = await first({ pid: 7, started: 'com.app', ...opts })
+    expect(kind).toBe('away')
+    expect(ms).toBeLessThan(300)
+  })
+
+  // Its `started` file outlives it, and the app reopened from its icon is another process.
+  it('ends as silent when another process of the app runs', async () => {
+    const { kind, ms } = await first({ pid: 7, started: 'com.app', pids: [8] })
+    expect(kind).toBe('silent')
+    expect(ms).toBeLessThan(300)
+  })
+
+  it('asks for the process one at a time, however slow the answer', async () => {
+    root = mkdtempSync(join(tmpdir(), 'observer-'))
+    let asking = 0
+    let most = 0
+    let asked = 0
+    const appPid = async () => {
+      asked++
+      most = Math.max(most, ++asking)
+      await new Promise((r) => setTimeout(r, 60))
+      asking--
+      return 7
+    }
+    const observer = new AppObserver({ appRunning: async () => true, appPid },
+      { root, deadlineMs: 20, launchDeadlineMs: 300, launchRecheckMs: 20, pollMs: 2, processCheckMs: 10 })
+    await observer.prepare(UDID)
+    writeFileSync(join(observer.dir(UDID), 'started.7'), 'com.app')
+    await observer.tree(UDID, 'com.app', 7)
+    expect(most).toBe(1)
+    expect(asked).toBeGreaterThan(1)
+  })
+
+  // Two reads in line together: the second waits behind the first, and is not the first when its turn comes.
+  it('is one read a process: the next has the usual deadline, a new process its own', async () => {
+    root = mkdtempSync(join(tmpdir(), 'observer-'))
+    const order = [7, 7, 8, 7]
+    const ends: number[] = []
+    const observer = new AppObserver({ appRunning: async () => true, appPid: async () => order[ends.length]! }, { root, deadlineMs: 40, launchDeadlineMs: 200, pollMs: 2, processCheckMs: 10 })
+    await observer.prepare(UDID)
+    for (const pid of [7, 8]) writeFileSync(join(observer.dir(UDID), `started.${pid}`), 'com.app')
+    const from = Date.now()
+    await Promise.all(order.map((pid) => observer.tree(UDID, 'com.app', pid).then(() => ends.push(Date.now() - from))))
+    const took = ends.map((e, i) => e - (ends[i - 1] ?? 0))
+    expect(took[0]).toBeGreaterThanOrEqual(195)
+    expect(took[1]).toBeLessThan(150)
+    expect(took[2]).toBeGreaterThanOrEqual(195)
+    expect(took[3]).toBeLessThan(150)
+  })
+})
+
+// An app that let a tree request pass in silence (#1505): waited for in the background, while its reads go to the runner.
+describe('waiting for a silent app to answer', () => {
+  const request = (dir: string) => { try { return readFileSync(join(dir, 'request'), 'utf8') } catch { return undefined } }
+
+  /** A clock that moves only when the wait sleeps; `each` runs at every look, as the app or another read would. */
+  async function waiting(each: (turn: number, dir: string, observer: AppObserver, stop: AbortController) => unknown, expiryMs = 1_000) {
+    root = mkdtempSync(join(tmpdir(), 'observer-'))
+    let t = 0
+    let turn = 0
+    let n = 100n
+    const stop = new AbortController()
+    const observer: AppObserver = new AppObserver({ appRunning: async () => true }, {
+      root, deadlineMs: 60, pollMs: 2, awaitPollMs: 50, nonce: () => ++n, now: () => t,
+      sleep: async (ms) => { t += ms; await each(++turn, dir, observer, stop) },
+    })
+    const dir = observer.dir(UDID)
+    await observer.prepare(UDID)
+    const end = await observer.awaitAnswer(UDID, 'com.app', stop.signal, expiryMs)
+    return { end, at: t, dir }
+  }
+  const answer = (dir: string, nonce: string, bundle = 'com.app') =>
+    writeAnswer(join(dir, `${nonce}.json`), { nonce, bundle, pid: 1, tree: { why: 'inactive' } })
+
+  it('leaves one tree request for the app, and ends when the app answers it', async () => {
+    const seen: Array<string | undefined> = []
+    const { end, at, dir } = await waiting((turn, d) => {
+      seen.push(request(d))
+      if (turn === 4) answer(d, '101')
+    })
+    expect(end).toBe('answered')
+    expect(at).toBe(200)
+    expect(seen).toEqual(Array(4).fill('tree:101\ncom.app'))
+    expect(readdirSync(dir)).toEqual([])
+  })
+
+  it('expires, and takes its request back', async () => {
+    const { end, at, dir } = await waiting((turn, d) => { if (turn === 2) answer(d, '101', 'com.other') })
+    expect(end).toBe('expired')
+    expect(at).toBe(1_000)
+    expect(readdirSync(dir)).toEqual([])
+  })
+
+  it('stops when told to, and takes its request back', async () => {
+    const { end, dir } = await waiting((turn, _d, _o, stop) => { if (turn === 3) stop.abort() })
+    expect(end).toBe('stopped')
+    expect(readdirSync(dir)).toEqual([])
+  })
+
+  it('writes its request again each second, for a process that starts while it waits', async () => {
+    const inodes: number[] = []
+    await waiting((_turn, d) => { inodes.push(statSync(join(d, 'request')).ino) }, 2_500)
+    expect(inodes.filter((ino, i) => i > 0 && ino !== inodes[i - 1])).toHaveLength(2)
+  })
+
+  it('does not ask again when the app answered while the request waited in line', async () => {
+    let after: string | undefined = 'not looked'
+    const { end } = await waiting(async (turn, d, observer) => {
+      if (turn !== 1) { after = request(d); return }
+      void observer.read(UDID, 'com.app')
+      await vi.waitFor(() => expect(request(d)).toBe('102\ncom.app'), { interval: 1 })
+      setTimeout(() => answer(d, '101'), 10)   // inside the read's 60 ms, so before the queued write
+    })
+    expect(end).toBe('answered')
+    expect(after).toBeUndefined()
+  })
+
+  it('does not write over a read in flight, and asks again behind it', async () => {
+    let read: Promise<ObserverRead> | undefined
+    const during: Array<string | undefined> = []
+    let after: string | undefined
+    const { end } = await waiting(async (turn, d, observer) => {
+      if (turn === 1) {
+        read = observer.read(UDID, 'com.app')
+        await vi.waitFor(() => expect(request(d)).toBe('102\ncom.app'), { interval: 1 })
+        const timer = setInterval(() => during.push(request(d)), 1)
+        void read.finally(() => clearInterval(timer))
+      }
+      if (turn === 2) { after = request(d); answer(d, '101') }
+    })
+    expect(end).toBe('answered')
+    expect((await read)?.kind).toBe('silent')
+    expect(during.length).toBeGreaterThan(0)
+    expect(during.filter((r) => r !== undefined && r !== '102\ncom.app')).toEqual([])
+    expect(after).toBe('tree:101\ncom.app')
+  })
+})
+
+// #1537: `UISwitch` flips only when its recogniser began before the lift. The app is asked whether it got the touch, and
+// says in `switch` when the switch under it took hold.
+describe('awaiting the switch under a finger', () => {
+  const DOWN = 1_000_000
+
+  /** `step(n)` runs at the n-th sleep, on a clock that moves only by sleeping. The app's tree said `lift` unless told. */
+  async function awaiting(step: (n: number, dir: string, answer: () => void) => void, opts: { lift?: boolean; bundle?: string; contact?: number; stillDown?: () => boolean } = {}) {
+    root = mkdtempSync(join(tmpdir(), 'observer-'))
+    let t = DOWN + (opts.contact ?? 50), n = 0
+    let nonce = 100n
+    let asked: string | undefined
+    const answer = () => writeFileSync(join(observer.dir(UDID), `${asked!.split('\n')[0]}.json`), '{}')
+    const observer = new AppObserver({ appRunning: async () => true }, {
+      root, pollMs: 5, deadlineMs: 300, nonce: () => ++nonce, now: () => t,
+      sleep: async (ms) => { t += ms; asked ??= readFileSync(join(observer.dir(UDID), 'lift'), 'utf8'); step(++n, observer.dir(UDID), answer) },
+    })
+    await observer.prepare(UDID)
+    const stop = app(observer.dir(UDID), (id) => ({ nonce: id.replace('tree:', ''), bundle: 'com.app', pid: 1, tree: { nodes: [] }, ...(opts.lift === false ? {} : { lift: 1 }) }))
+    await observer.tree(UDID, 'com.app')
+    stop()
+    const wait = () => { const from = t; return observer.awaitSwitch(UDID, opts.bundle ?? 'com.app', DOWN, opts.stillDown).then((outcome) => ({ outcome, waited: t - from })) }
+    return { got: await wait(), asked, wait, dir: observer.dir(UDID) }
+  }
+  const say = (dir: string, down: number, held: boolean) => writeFileSync(join(dir, 'switch'), JSON.stringify({ down, held }))
+
+  it('asks with the bundle and when the finger went down, and lifts once the app has the touch and it is on no switch', async () => {
+    const { got, asked, dir } = await awaiting((n, _dir, answer) => { if (n === 2) answer() })
+    expect(got).toEqual({ outcome: 'none', waited: 10 })
+    expect(asked?.split('\n').slice(1)).toEqual(['com.app', String(DOWN)])
+    // Taken back with its answer: a process that starts later would answer it.
+    await vi.waitFor(() => expect(readdirSync(dir)).toEqual([]))
+  })
+
+  it('does not take the switch an earlier touch was on for this one', async () => {
+    const { got } = await awaiting((n, dir, answer) => { if (n === 1) { say(dir, DOWN - 60, true); answer() } })
+    expect(got).toEqual({ outcome: 'none', waited: 5 })
+  })
+
+  it('waits until the switch has taken hold, past the answer and however long past the minimum contact', async () => {
+    const { got } = await awaiting((n, dir, answer) => {
+      if (n === 20) { say(dir, DOWN - 4, false); answer() }
+      if (n === 100) say(dir, DOWN - 4, true)
+    })
+    expect(got).toEqual({ outcome: 'held', waited: 500 })
+  })
+
+  it('gives up on a switch at its expiry', async () => {
+    const { got } = await awaiting((n, dir) => { if (n === 1) say(dir, DOWN, false) })
+    expect(got).toEqual({ outcome: 'expired', waited: 2_000 })
+  })
+
+  it('lifts before a touch turns into a long press when the app never says it got it, and does not ask that app again', async () => {
+    const { got, wait } = await awaiting(() => {})
+    expect(got).toEqual({ outcome: 'unseen', waited: 350 })
+    expect(await wait()).toEqual({ outcome: 'none', waited: 0 })
+  })
+
+  it('counts a person\'s own contact towards that, and does not hold an app\'s silence against it when there was no time', async () => {
+    expect((await awaiting(() => {}, { contact: 160 })).got).toEqual({ outcome: 'unseen', waited: 240 })
+    rmSync(root, { recursive: true, force: true })
+    const { got } = await awaiting((n, _dir, answer) => { if (n === 1) answer() }, { contact: 380 })
+    expect(got).toEqual({ outcome: 'none', waited: 5 })
+    rmSync(root, { recursive: true, force: true })
+    const late = await awaiting(() => {}, { contact: 380 })
+    expect(late.got).toEqual({ outcome: 'unseen', waited: 20 })
+    expect(await late.wait()).toEqual({ outcome: 'unseen', waited: 0 })   // asked again
+  })
+
+  it('stops once the finger was lifted without it, and goes on asking that app', async () => {
+    let down = true
+    const { got, wait } = await awaiting((n, dir) => { if (n === 1) say(dir, DOWN, false); if (n === 3) down = false }, { stillDown: () => down })
+    expect(got).toEqual({ outcome: 'none', waited: 15 })
+    down = true
+    expect((await wait()).outcome).toBe('expired')
+  })
+
+  it('does not ask an app whose tree did not say it answers, or another app', async () => {
+    for (const opts of [{ lift: false }, { bundle: 'com.other' }]) {
+      const { got, asked } = await awaiting(() => {}, opts)
+      expect(got).toEqual({ outcome: 'none', waited: 0 })
+      expect(asked).toBeUndefined()
+      rmSync(root, { recursive: true, force: true })
+    }
   })
 })

@@ -66,6 +66,8 @@ tapflow init
 
 `tapflow init` asks about a tunnel, streaming performance and Lean mode, and writes the answers to `tapflow.config.json`. It asks about streaming performance (plain HTTP or HTTPS) only when you choose no tunnel, and about Lean mode only on a machine that can run devices. If `tapflow.config.json` already exists, it is kept and nothing is asked. Other settings, such as the port and SMTP, also go in `tapflow.config.json` or in environment variables, and secrets in the data directory's `.env`. See [Configure tapflow](/operate/configure).
 
+`tapflow init` also writes instructions for coding agents, so you can [ask one about your install](/get-started/ask-ai#ask-from-your-install).
+
 ## 4. Start the relay and agent {#_4-start-the-relay-agent}
 
 On the same Mac, run:

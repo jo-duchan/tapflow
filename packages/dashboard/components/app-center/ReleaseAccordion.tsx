@@ -16,6 +16,7 @@ interface Props {
   onScheduleDeletion: (buildId: number) => void
   onCancelDeletion: (buildId: number) => void
   onEdit: (build: Build) => void
+  onDelete: (build: Build) => void
   /** False for Viewer: the rows show their status but offer no control that changes it. */
   canWrite: boolean
   /** Ids describing the header — App Center passes its status line to the first release, which is
@@ -35,6 +36,7 @@ export function ReleaseAccordion({
   onScheduleDeletion,
   onCancelDeletion,
   onEdit,
+  onDelete,
   canWrite,
   describedBy,
   rowNote,
@@ -84,6 +86,7 @@ export function ReleaseAccordion({
               onScheduleDeletion={onScheduleDeletion}
               onCancelDeletion={onCancelDeletion}
               onEdit={onEdit}
+              onDelete={onDelete}
               canWrite={canWrite}
               statusDescribedBy={rowNote?.buildId === b.id ? rowNote.id : undefined}
             />
