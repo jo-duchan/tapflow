@@ -40,12 +40,12 @@ model: claude-opus-5
 ## 5. changeset 작성/보완
 
 - 이번 테마를 담은 changeset이 없으면 추가한다(기본 changelog 생성기는 changeset 본문만 CHANGELOG에 넣으므로, 핵심 변경이 changeset에 없으면 누락된다).
-- **fixed 그룹**(`tapflow`·`agent-core`·`ios-agent`·`android-agent`·`relay`·`flow-runner`·`mcp-server`)은 멤버 하나만 명시해도 전체가 동반 bump되지만, CHANGELOG 본문은 명시된 패키지에만 들어간다 → 본문이 필요한 핵심 패키지를 모두 명시한다.
+- **fixed 그룹**(`tapflow`·`protocol`·`agent-core`·`ios-agent`·`android-agent`·`relay`·`flow-runner`·`mcp-server`)은 멤버 하나만 명시해도 전체가 동반 bump되지만, CHANGELOG 본문은 명시된 패키지에만 들어간다 → 본문이 필요한 핵심 패키지를 모두 명시한다.
 
 ## 6. 버전 적용
 
 - `pnpm changeset version`
-- fixed 그룹 7개가 함께 `X.Y.Z`로 올랐는지, changeset 파일이 소비됐는지 확인.
+- fixed 그룹 8개가 함께 `X.Y.Z`로 올랐는지, changeset 파일이 소비됐는지 확인.
 
 ## 7. 이 레포 전용 수동 단계 (놓치기 가장 쉬움)
 
@@ -226,17 +226,21 @@ model: claude-opus-5
         || { missing="$missing $name@$ver(no document)"; continue; }
       got=$(printf '%s' "$doc" | python3 -c 'import json,sys
   d = json.load(sys.stdin); v = sys.argv[1]
-  print(("ok" if d.get("dist-tags",{}).get("latest") == v else "latest=" + str(d.get("dist-tags",{}).get("latest"))) if v in d.get("versions",{}) else "absent")' "$ver") \
+  print(("ok " + d["versions"][v]["dist"]["tarball"] if d.get("dist-tags",{}).get("latest") == v else "latest=" + str(d.get("dist-tags",{}).get("latest"))) if v in d.get("versions",{}) else "absent")' "$ver") \
         || { missing="$missing $name@$ver(unreadable)"; continue; }
       case "$got" in
-        ok) ;;
+        # The document can name a version whose tarball is still a 404, and then every install fails.
+        "ok "*)
+          left=$(( deadline - $(date +%s) )); [ "$left" -gt 30 ] && left=30
+          if [ "$left" -le 0 ]; then missing="$missing $name@$ver(tarball unchecked, deadline)"
+          else curl -sfI -o /dev/null --max-time "$left" "${got#ok }" || missing="$missing $name@$ver(no tarball)"; fi ;;
         absent) missing="$missing $name@$ver" ;;
         *)     stale="$stale $name@$ver($got)" ;;
       esac
     done <<EOF
   $want
   EOF
-    [ -n "$missing$stale" ] || { echo "all $n packages published, and latest points at them"; break; }
+    [ -n "$missing$stale" ] || { echo "all $n packages published, latest points at them, and their tarballs are served"; break; }
     if [ "$(date +%s)" -ge "$deadline" ]; then
       [ -n "$missing" ] && echo "DEADLINE — never appeared:$missing"
       [ -n "$stale" ] && echo "DEADLINE — published but latest points elsewhere:$stale (checking the wrong tag?)"
@@ -250,11 +254,13 @@ model: claude-opus-5
   done
   ```
 
-  세 가지를 일부러 이렇게 했다:
+  네 가지를 일부러 이렇게 했다:
 
   - **`versions`에 있는 것과 `dist-tags.latest`가 그것을 가리키는 것은 다르다.** `npm install tapflow`는
     latest를 가져가므로 둘 다 본다. 메시지도 둘을 나눈다 — `absent`는 아직 안 올라온 것이고,
     `latest=…`는 올라왔는데 latest가 딴 데를 가리키는 것이라 **엉뚱한 태그를 검증 중**이라는 뜻일 때가 많다.
+  - **tarball 주소가 응답하는지도 본다.** v0.38.0에서 9개 모두 `latest`가 새 버전을 가리킨 뒤에도 `relay`·`ios-agent`·`protocol`의
+    tarball은 약 3분간 404였고, 그동안 `npm install tapflow`가 실패했다. 버전 문서만 보던 판은 그때 이미 완료라고 했다.
   - **기대 버전은 작업 트리가 아니라 태그에서 읽는다.** 다른 세션이 낡은 브랜치를 체크아웃해 둘 수 있다. 이걸
     짜면서 실제로 그 상태였고, 트리에서 읽던 판은 `0.19.0`을 기대하며 영원히 기다렸다. 그리고 릴리즈에
     버전선이 하나라는 보장이 없다 — v0.20.0에서 `audiotap-helper`는 `0.3.1`이었으므로 버전은 패키지마다
@@ -263,5 +269,8 @@ model: claude-opus-5
     같은 낡은 브랜치에서 그것이 `v0.19.0`을 골랐고, 검사는 직전 릴리즈를 조용히 검증할 뻔했다.
 
   일부러 깨뜨려 재봤다: 없는 태그 → 바닥 판정으로 exit 1, 낡은 태그 → `latest points elsewhere`로 exit 1,
-  없는 패키지 → `no document`, 발행된 적 없는 버전 → `absent`. 정상 실행은 `all 9 packages published,
-  and latest points at them`으로 exit 0.
+  없는 패키지 → `no document`, 발행된 적 없는 버전 → `absent`, tarball이 404 → `no tarball`. 정상 실행은 `all 9 packages published,
+  latest points at them, and their tarballs are served`로 exit 0.
+- **마지막으로 빈 폴더에 실제로 설치해 본다.** `npm install --ignore-scripts --prefer-online tapflow@X.Y.Z @tapflowio/mcp-server@X.Y.Z`가
+  성공하고 `node_modules`의 버전이 맞으면 "설치할 수 있다"고 보고한다. 보안 수정이 든 릴리스는 이때 설치한 relay로 수정을
+  확인하고, advisory는 그 뒤에 공개한다.
