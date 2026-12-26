@@ -1,11 +1,36 @@
 ---
 title: 설치와 에이전트
-description: "시작할 때 중지되거나 릴레이에 연결되지 않는 에이전트, tapflow doctor의 실패 항목과 각 항목의 조치 방법, 예상하지 못한 설정이나 데이터베이스를 사용하는 릴레이를 다룹니다."
+description: "npm 12나 pnpm 10으로 설치한 뒤 시작되지 않는 릴레이, 시작할 때 중지되거나 릴레이에 연결되지 않는 에이전트, tapflow doctor의 실패 항목과 각 항목의 조치 방법, 예상하지 못한 설정이나 데이터베이스를 사용하는 릴레이를 다룹니다."
 ---
 
 # 설치와 에이전트
 
 시작되지 않거나 연결되지 않는 tapflow 에이전트, `tapflow doctor`의 실패 항목, 예상하지 못한 설정을 읽는 릴레이의 문제 해결 방법을 안내합니다. 에이전트를 시작하고 연결하는 방법은 [에이전트 설정](/ko/operate/agents)을 참고하세요.
+
+## 설치한 뒤 릴레이가 시작되지 않음 {#install-scripts-blocked}
+
+`tapflow start`나 `tapflow relay start`가 `Could not locate the bindings file`을 출력하고 중지되면 패키지 매니저가 tapflow에 필요한 설치 스크립트를 차단한 것입니다. npm 12 이상과 pnpm 10 이상은 설치 스크립트를 기본으로 차단하지만 설치는 성공으로 끝납니다.
+
+이 스크립트는 릴레이의 데이터베이스 드라이버를 내려받고 기기를 조작하는 프로그램에 실행 권한을 줍니다. 에이전트만 실행하는 Mac에서는 이 스크립트 없이도 에이전트가 시작되지만 iOS 시뮬레이터가 제대로 동작하지 않습니다. tapflow를 설치할 때 아래 명령으로 허용하세요. 이미 잘못 설치했다면 같은 명령을 실행해 복구할 수 있습니다.
+
+::: code-group
+
+```sh [npm]
+npm install -g tapflow \
+  --allow-scripts=better-sqlite3,@tapflowio/ios-agent,@tapflowio/android-agent,@tapflowio/audiotap-helper
+```
+
+```sh [pnpm]
+pnpm add -g --force tapflow \
+  --allow-build=better-sqlite3 \
+  --allow-build=@tapflowio/ios-agent \
+  --allow-build=@tapflowio/android-agent \
+  --allow-build=@tapflowio/audiotap-helper
+```
+
+:::
+
+tapflow를 업데이트할 때도 `npm update -g tapflow` 대신 이 명령을 사용하세요. npm은 옵션을 넣어 실행한 명령에만 허용을 적용합니다. npm과 pnpm이 `tapflow`와 `protobufjs`를 차단했다고 계속 표시할 수 있습니다. 이 두 스크립트가 없어도 tapflow는 정상으로 동작하므로 함께 표시되는 명령은 실행하지 않아도 됩니다.
 
 ## 에이전트가 시작할 때 중지됨 {#agent-connection-issues}
 

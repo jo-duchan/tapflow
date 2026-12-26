@@ -40,6 +40,10 @@ pnpm add -g tapflow
 
 :::
 
+::: warning npm 12 이상, pnpm 10 이상
+이 버전은 tapflow에 필요한 설치 스크립트를 차단하므로 위 명령으로 설치하면 릴레이가 시작되지 않습니다. 대신 [스크립트를 허용하는 명령](/ko/troubleshooting/install-and-agents#install-scripts-blocked)으로 설치하세요. 버전은 `npm --version` 또는 `pnpm --version`으로 확인합니다.
+:::
+
 <a id="_2-환경-준비"></a>
 
 ## 2. 환경 준비 {#_2-set-up-the-environment}
