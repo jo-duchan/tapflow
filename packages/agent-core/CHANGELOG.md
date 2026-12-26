@@ -1,5 +1,16 @@
 # @tapflowio/agent-core
 
+## 0.38.0
+
+### Patch Changes
+
+- Updated dependencies [5956865]
+- Updated dependencies [cb17f53]
+- Updated dependencies [bfe340f]
+- Updated dependencies [09a22cb]
+- Updated dependencies [be79033]
+  - @tapflowio/protocol@0.38.0
+
 ## 0.37.0
 
 ### Patch Changes

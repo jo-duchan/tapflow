@@ -1,5 +1,49 @@
 # tapflow
 
+## 0.38.0
+
+### Minor Changes
+
+- 5956865: On Android, `turnOn` and `turnOff` find an unnamed switch or checkbox by the title of its row, as in the Settings app and a Compose `toggleable` row. The UI tree gives such a control `rowLabel`. A `tapOn` by the same name still finds the title alone. A step on an unnamed Compose row, selected by `role` and `index`, no longer fails with `was not where the screen was read`.
+- 04a8ecf: Flows can check that a switch or checkbox is on or off without pressing it: `assertVisible: { id: wifi, checked: false }`. `tapflow flow import` converts Maestro's `checked` on a visibility check.
+- cb17f53: Flows can turn a switch or checkbox on or off with `turnOn` and `turnOff`: pressed only when it is not in that state yet, and failed when it does not change. The UI tree now gives a switch or checkbox that is off `checked: false`, which it used to leave out; an element without `checked` has no known state.
+- 9f29938: `turnOn` and `turnOff` take an `expect` for what else the press changes. It is not checked when the switch was already in that state, since nothing was pressed.
+
+### Patch Changes
+
+- b48bbea: The section `tapflow init` writes into `AGENTS.md` says the docs follow the latest release, not the latest source. Run `tapflow init` again to refresh it; your configuration is kept.
+- 0111de7: The banner `tapflow` prints with no command says what it is for now: self-hosted iOS and Android app testing for the whole team, instead of simulator streaming for QA teams.
+- 98750ec: `tapflow setup android` works on Linux (x64 only) like it does on Windows: it finds or installs a JDK, installs the Android SDK in `ANDROID_HOME`, `ANDROID_SDK_ROOT` or `~/Android/Sdk`, creates the AVDs, and reports whether KVM hardware acceleration is available. On arm64 it stops unless an emulator is already installed, since Google's Android SDK does not ship an emulator package for Linux arm64. Plain `tapflow setup` offers Android on Linux when `adb` is missing, and the Android agent's "not found" error suggests the Linux SDK path. Linux is community-supported; starting and streaming an Android emulator on Linux has not been verified yet.
+- dee357f: When the CLI or the MCP server cannot connect to a relay on another computer from a Mac (`EHOSTUNREACH`), the error now also names the macOS setting that can cause it: System Settings > Privacy & Security > Local Network.
+- Updated dependencies [ec2cb8a]
+- Updated dependencies [5956865]
+- Updated dependencies [811cb03]
+- Updated dependencies [04a8ecf]
+- Updated dependencies [ba292fb]
+- Updated dependencies [539b62c]
+- Updated dependencies [6fb8d17]
+- Updated dependencies [ec90ccd]
+- Updated dependencies [cb17f53]
+- Updated dependencies [f96b32f]
+- Updated dependencies [fba8923]
+- Updated dependencies [91ee147]
+- Updated dependencies [5b5e55d]
+- Updated dependencies [98750ec]
+- Updated dependencies [dee357f]
+- Updated dependencies [a042024]
+- Updated dependencies [ff91aac]
+- Updated dependencies [623058e]
+- Updated dependencies [bfe340f]
+- Updated dependencies [09a22cb]
+- Updated dependencies [be79033]
+- Updated dependencies [9f29938]
+- Updated dependencies [4e73104]
+  - @tapflowio/android-agent@0.38.0
+  - @tapflowio/flow-runner@0.38.0
+  - @tapflowio/relay@0.38.0
+  - @tapflowio/ios-agent@0.38.0
+  - @tapflowio/agent-core@0.38.0
+
 ## 0.37.0
 
 ### Patch Changes

@@ -1,5 +1,45 @@
 # @tapflowio/relay
 
+## 0.38.0
+
+### Minor Changes
+
+- 5956865: On Android, `turnOn` and `turnOff` find an unnamed switch or checkbox by the title of its row, as in the Settings app and a Compose `toggleable` row. The UI tree gives such a control `rowLabel`. A `tapOn` by the same name still finds the title alone. A step on an unnamed Compose row, selected by `role` and `index`, no longer fails with `was not where the screen was read`.
+- 04a8ecf: Flows can check that a switch or checkbox is on or off without pressing it: `assertVisible: { id: wifi, checked: false }`. `tapflow flow import` converts Maestro's `checked` on a visibility check.
+- 6fb8d17: Flow Capture writes a tap that turned a switch or checkbox as `turnOn` or `turnOff`, in the dashboard and through MCP. A tap that leaves the state as it was, such as one on a list item already selected, stays a tap.
+- ec90ccd: Delete a single build immediately (#435). `DELETE /api/v1/builds/:id` deletes a build with its comments, recordings and run records, and refuses with `409` and a list of reasons while the build is in use; `?force=true` deletes it anyway. The dashboard's build menu gains **Delete build…**, with two extra confirmations for a forced delete. A new migration (`026_build_id_high_water`) makes sure a deleted build's id is never given to a later build.
+- cb17f53: Flows can turn a switch or checkbox on or off with `turnOn` and `turnOff`: pressed only when it is not in that state yet, and failed when it does not change. The UI tree now gives a switch or checkbox that is off `checked: false`, which it used to leave out; an element without `checked` has no known state.
+- bfe340f: On Android, Flow Capture says when it could not read what a tap touched, instead of naming the step from the screen alone without a word. Edit asks you to check the step, and marks it fragile when it taps a point, finds its element by its place, or taps a switch or checkbox. New agent → relay message `capture:missed`, sent only to a relay that names `touch-missed`.
+- 9f29938: `turnOn` and `turnOff` take an `expect` for what else the press changes. It is not checked when the switch was already in that state, since nothing was pressed.
+
+### Patch Changes
+
+- ba292fb: The relay's Docker image ships axios 1.22.0. The relay does not use the code GHSA-6746-99mh-37fc is about (axios's fetch adapter), so this only clears reports from image scanners.
+- 539b62c: When a session ends while keyboard focus is on the breadcrumb's build or Mac entry, moving focus to the Mac list no longer depends on when the tooltip library re-renders.
+
+  <!-- changelog: internal — focus already moves with the tooltip version we ship; this keeps it so when that is updated -->
+
+- 91ee147: The live screen of an iPhone with an odd screen width (iPhone 16, 15, 15 Pro, 14 Pro, 11 Pro, Xs, X) shows again over HTTPS or localhost. Low-latency H.264, on since 0.35.0 at native size, refuses every frame of an odd size, so the viewer stayed on "Waiting for first frame...". The agent now encodes such a screen one pixel larger with its last column repeated, and the viewer leaves that column out, so nothing is rescaled. If low-latency mode refuses its first frames for another reason, the agent uses the default encoder and logs the encoder's status.
+- a042024: On the QA Session's Select Mac screen, keyboard focus stays on the Mac it was on when the list changes order, also when two Macs share a name.
+- ff91aac: An overloaded Mac on the QA Session's Select Mac screen can be reached with the keyboard and says why it cannot be picked, to a screen reader as well as in the tooltip.
+- 623058e: A `device:boot` or `device:shutdown` now acts only on its session's own device, and a WebSocket connection to the path `//` no longer stops the relay.
+- 09a22cb: A recorded touch's report (`capture:touched`) says whether the switch or checkbox the finger went down on was on, read before the touch changed it. Flow Capture writes `turnOn` and `turnOff` from it.
+
+  <!-- changelog: internal — a field on the recording's touch report; Flow Capture writing turnOn and turnOff from it has the entry -->
+
+- be79033: On Android, Flow Capture finds the switch a recorded tap touched by the title of its row, instead of taking the nearest switch with the same identifier when the list stopped at another place. When it cannot tell which one it was, the tap keeps its recorded point and is marked fragile.
+
+  Two taps on one element are no longer taken for a tap and its retry when their recorded pictures are blank, or when the app reported the switch in different states.
+
+- 4e73104: An `.app.zip` build is checked at upload, as a `.tar.gz` already was: the relay refuses one that holds a symbolic link or special file, or an absolute path or `..`, and one whose entries declare more than `TAPFLOW_MAX_UNPACKED_BYTES` in total (a declared size; a `.tar.gz` is measured as it unpacks). The iOS agent no longer installs a `.app` that is a link to a folder elsewhere, and an install whose archive does not extract or holds no usable `.app` leaves the app it was replacing in place. Thanks to @fazralbs for the report.
+- Updated dependencies [5956865]
+- Updated dependencies [cb17f53]
+- Updated dependencies [bfe340f]
+- Updated dependencies [09a22cb]
+- Updated dependencies [be79033]
+  - @tapflowio/protocol@0.38.0
+  - @tapflowio/agent-core@0.38.0
+
 ## 0.37.0
 
 ### Minor Changes
