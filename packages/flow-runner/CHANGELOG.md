@@ -1,5 +1,31 @@
 # @tapflowio/flow-runner
 
+## 0.38.0
+
+### Minor Changes
+
+- 5956865: On Android, `turnOn` and `turnOff` find an unnamed switch or checkbox by the title of its row, as in the Settings app and a Compose `toggleable` row. The UI tree gives such a control `rowLabel`. A `tapOn` by the same name still finds the title alone. A step on an unnamed Compose row, selected by `role` and `index`, no longer fails with `was not where the screen was read`.
+- 04a8ecf: Flows can check that a switch or checkbox is on or off without pressing it: `assertVisible: { id: wifi, checked: false }`. `tapflow flow import` converts Maestro's `checked` on a visibility check.
+- 6fb8d17: Flow Capture writes a tap that turned a switch or checkbox as `turnOn` or `turnOff`, in the dashboard and through MCP. A tap that leaves the state as it was, such as one on a list item already selected, stays a tap.
+- cb17f53: Flows can turn a switch or checkbox on or off with `turnOn` and `turnOff`: pressed only when it is not in that state yet, and failed when it does not change. The UI tree now gives a switch or checkbox that is off `checked: false`, which it used to leave out; an element without `checked` has no known state.
+- bfe340f: On Android, Flow Capture says when it could not read what a tap touched, instead of naming the step from the screen alone without a word. Edit asks you to check the step, and marks it fragile when it taps a point, finds its element by its place, or taps a switch or checkbox. New agent → relay message `capture:missed`, sent only to a relay that names `touch-missed`.
+- 9f29938: `turnOn` and `turnOff` take an `expect` for what else the press changes. It is not checked when the switch was already in that state, since nothing was pressed.
+
+### Patch Changes
+
+- dee357f: When the CLI or the MCP server cannot connect to a relay on another computer from a Mac (`EHOSTUNREACH`), the error now also names the macOS setting that can cause it: System Settings > Privacy & Security > Local Network.
+- be79033: On Android, Flow Capture finds the switch a recorded tap touched by the title of its row, instead of taking the nearest switch with the same identifier when the list stopped at another place. When it cannot tell which one it was, the tap keeps its recorded point and is marked fragile.
+
+  Two taps on one element are no longer taken for a tap and its retry when their recorded pictures are blank, or when the app reported the switch in different states.
+
+- Updated dependencies [5956865]
+- Updated dependencies [cb17f53]
+- Updated dependencies [bfe340f]
+- Updated dependencies [09a22cb]
+- Updated dependencies [be79033]
+  - @tapflowio/protocol@0.38.0
+  - @tapflowio/agent-core@0.38.0
+
 ## 0.37.0
 
 ### Minor Changes

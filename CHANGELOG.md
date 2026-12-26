@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.38.0] - 2026-12-27
+
 ### Added
 
 - **Flows can turn a switch or checkbox on or off with `turnOn` and `turnOff`.** A `tapOn` flips a switch from whatever it was. These steps name the state instead: they press only when the switch is not in it yet, check that it changed, and fail when it did not. They work on a switch with no name of its own (`turnOn: { role: switch, index: 1 }`) and on the row of a SwiftUI Toggle without `at`. On Android they also find an unnamed switch by the title of its row (`turnOn: "Bold text"`), in rows like those of the Settings app and in a Compose `toggleable` row. An `expect` beside them checks what else the press changes, and is not checked when the switch was already in that state and nothing was pressed. Update both the `tapflow` your CI uses and the agent on the Mac: an older `tapflow` refuses a flow with these steps, and with an older agent, which does not report off, only `turnOn` on a switch that is already on passes.
@@ -1481,7 +1483,8 @@ found out by waiting.
 
 - Automatic `tapflow.config.json` creation as a side effect of `tapflow start` / `tapflow relay start`.
 
-[Unreleased]: https://github.com/jo-duchan/tapflow/compare/v0.37.0...HEAD
+[Unreleased]: https://github.com/jo-duchan/tapflow/compare/v0.38.0...HEAD
+[0.38.0]: https://github.com/jo-duchan/tapflow/compare/v0.37.0...v0.38.0
 [0.37.0]: https://github.com/jo-duchan/tapflow/compare/v0.36.0...v0.37.0
 [0.36.0]: https://github.com/jo-duchan/tapflow/compare/v0.35.0...v0.36.0
 [0.35.0]: https://github.com/jo-duchan/tapflow/compare/v0.34.0...v0.35.0
