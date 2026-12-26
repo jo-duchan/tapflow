@@ -42,9 +42,10 @@ describe('seenAt', () => {
       expect(titled(row([]))).toBe('Wi-Fi')
       expect(titled(undefined)).toBeUndefined()
     })
-    it('is cut as every reported name is', () => {
-      const r = row([]); r.n[1]!.t = 'x'.repeat(300)
-      expect(titled(r)).toBe('x'.repeat(256))
+    it('is said whole or not at all, since a cut one could be another row\'s', () => {
+      const of = (length: number) => { const r = row([]); r.n[1]!.t = 'x'.repeat(length); return titled(r) }
+      expect(of(1024)).toBe('x'.repeat(1024))
+      expect(of(1025)).toBeUndefined()
     })
     it('is not said of a row holding something typed into, whose text stays on the device', () => {
       expect(titled(row([{ k: 4, p: 0 }]))).toBeUndefined()

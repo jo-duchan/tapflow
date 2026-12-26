@@ -54,6 +54,12 @@ export async function recordedAlike(a: string, b: string, masks: ScreenRect[], s
   return diff !== null && unchanged(diff)
 }
 
+/** Whether the pixel's middle lies in one of `masks`, which are fractions of the picture. */
+const masked = (x: number, y: number, p: Pixels, masks: readonly ScreenRect[]): boolean => {
+  const fx = (x + 0.5) / p.width, fy = (y + 0.5) / p.height
+  return masks.some((m) => fx >= m.x && fx < m.x + m.width && fy >= m.y && fy < m.y + m.height)
+}
+
 /**
  * Pixels of `b` that differ from `a` by more than `tolerance` in any channel, outside `masks` (fractions of the
  * picture). Not `screenDiff`'s grid: that averages a 48-wide grid and passes a cell under 24/255, so a counter's digit
@@ -64,10 +70,8 @@ export function pixelsChanged(a: Pixels, b: Pixels, masks: readonly ScreenRect[]
   if (a.width !== b.width || a.height !== b.height) return Number.POSITIVE_INFINITY
   let changed = 0
   for (let y = 0; y < a.height; y++) {
-    const fy = (y + 0.5) / a.height
     for (let x = 0; x < a.width; x++) {
-      const fx = (x + 0.5) / a.width
-      if (masks.some((m) => fx >= m.x && fx < m.x + m.width && fy >= m.y && fy < m.y + m.height)) continue
+      if (masked(x, y, a, masks)) continue
       const i = (y * a.width + x) * 4
       const d = Math.max(Math.abs(a.data[i]! - b.data[i]!), Math.abs(a.data[i + 1]! - b.data[i + 1]!), Math.abs(a.data[i + 2]! - b.data[i + 2]!))
       if (d > tolerance) changed++
@@ -82,9 +86,11 @@ export const PIXEL_TOLERANCE = 64
 /** One colour all over, outside `masks`: a viewer with no video frame yet records its empty canvas, and two of those are
  *  the same picture whatever the screens were (iOS 26.4: two switch taps left out as retried). */
 export function showsNothing(p: Pixels, masks: readonly ScreenRect[]): boolean {
+  // The colour of a pixel that is compared: one under a mask is what was set aside (CodeRabbit on #1572).
+  let first = 0
+  while (first < p.width * p.height && masked(first % p.width, Math.floor(first / p.width), p, masks)) first++
   const flat = new Uint8ClampedArray(p.data.length)
-  const middle = (Math.floor(p.height / 2) * p.width + Math.floor(p.width / 2)) * 4
-  for (let i = 0; i < flat.length; i++) flat[i] = p.data[middle + (i % 4)]!
+  for (let i = 0; i < flat.length; i++) flat[i] = p.data[first * 4 + (i % 4)]!
   return pixelsChanged({ ...p, data: flat }, p, masks) === 0
 }
 

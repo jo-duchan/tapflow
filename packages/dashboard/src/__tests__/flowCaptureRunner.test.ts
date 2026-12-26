@@ -1062,6 +1062,22 @@ describe('loadSnapshot: a tap made again', () => {
     expect(await diffOf(picture(false, true), picture(false, true))).toBeNull()
   })
 
+  it('sees nothing in a screen that shows something only where it is not compared, the middle included', async () => {
+    const { showsNothing } = await import('@/lib/flowCapture/screenCompare')
+    const p = { width: 40, height: 80, data: new Uint8ClampedArray(40 * 80 * 4).fill(255) }
+    for (let y = 30; y < 50; y++) for (let x = 0; x < 40; x++) p.data[(y * 40 + x) * 4] = 0
+    const dialog = { x: 0, y: 0.35, width: 1, height: 0.3 }
+    expect(showsNothing(p, [])).toBe(false)
+    expect(showsNothing(p, [dialog])).toBe(true)
+    // The status bar's own colour is no reference either.
+    p.data[0] = 0
+    expect(showsNothing(p, [dialog, { x: 0, y: 0, width: 1, height: 0.06 }])).toBe(true)
+    p.data[0] = 255
+    p.data[(70 * 40 + 5) * 4] = 0
+    expect(showsNothing(p, [dialog])).toBe(false)
+    expect(showsNothing(p, [{ x: 0, y: 0, width: 1, height: 1 }])).toBe(true)
+  })
+
   // Review of P2c: Match's 1% "same screen" read a stepper's digit as alike. Measured on af948002: the pair scores 0.
   it('takes a picture as unchanged only when not a cell differs', async () => {
     const { unchanged } = await import('@/lib/flowCapture/screenCompare')

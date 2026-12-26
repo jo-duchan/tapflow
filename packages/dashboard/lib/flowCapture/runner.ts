@@ -847,6 +847,8 @@ export async function matchRange(
     lastTap = undefined
     // The screen came to match only after it was looked at again: what was read of it before is of a screen since gone.
     let cameLate = false
+    // The tap before it was pressed again, so the screen `named` was chosen on is gone (CodeRabbit on #1572).
+    let pressedBefore = false
     // A tap made while the screen the tap before it brought was still coming (`madeMidTransition`), looking unlike its
     // recording: its picture is of the screen before that tap acted, which the replay never sees. Not a stop.
     let midTransition = false
@@ -944,13 +946,15 @@ export async function matchRange(
         hooks.signal.throwIfAborted()
         URL.revokeObjectURL(differs.nowUrl)
         if (now) await stopAt(now)
+        else cameLate = true
         return
       }
       if (retry === 'pressed' && prevTap) {
         URL.revokeObjectURL(differs.nowUrl)
         await readAgain()
         // What the tap did is what the second press did: watched again, so Edit's "after this tap" and the expectations
-        // a flow gets are the screen it made. The current step is still replayed as it was chosen before (named or not).
+        // a flow gets are the screen it made. A named step is named again below, on the screen now there.
+        pressedBefore = true
         const reopen = lastClosed?.step === prevTap.step ? lastClosed : prevTap.closed
         if (reopen) {
           watching = reopen
@@ -997,7 +1001,9 @@ export async function matchRange(
     }
     // A turned app replays its taps at their points (`namedTap`), so the swipe before one is compared as any other.
     const swipeTurn = raw.kind === 'swipe' && raw.space === 'frame' ? frameTurnOf(await chromeNow(channel, tap)) : undefined
-    if (compared(raw) && !skipCompare && (!named || named.moved) && (!!before?.interfaceTurn || !swipeBeforeNamedTap(slice, offset, swipeTurn, before?.aspect))) await compareNow()
+    // Said before the name is chosen again: on the screen that came, the same tap can be found in its place.
+    const comparedFirst = !named || named.moved === true
+    if (compared(raw) && !skipCompare && comparedFirst && (!!before?.interfaceTurn || !swipeBeforeNamedTap(slice, offset, swipeTurn, before?.aspect))) await compareNow()
     // Read while the screen was late, the tree may not hold what the person tapped (an alert's OK under a spinner): read
     // again, and named from that, the tap goes to its element rather than to a point on a screen that has moved.
     if (midTransition && await leftUnsent()) continue
@@ -1005,6 +1011,8 @@ export async function matchRange(
       await rereadLate()
       // A field read while the screen was late (a splash before the form) may only now be there to focus.
       focus ??= await focusFirst()
+      named = before ? namedTap(raw, before.elements, previousSent(slice, offset), await namedTurns(before)) : undefined
+    } else if (pressedBefore && named) {
       named = before ? namedTap(raw, before.elements, previousSent(slice, offset), await namedTurns(before)) : undefined
     }
     const shoot = () => channel.screenshot(sessionId, hooks.signal).catch(() => null)
@@ -1067,12 +1075,13 @@ export async function matchRange(
         shot = await shoot()
       }
       // Once per screen: a `moved` tap's was compared before it was tried.
-      if (!skipCompare && (scrolled || !named.moved)) await compareNow()
+      pressedBefore = false
+      if (!skipCompare && (scrolled || !comparedFirst)) await compareNow()
       if (midTransition && await leftUnsent()) continue
-      if (cameLate) {
-        await rereadLate()
-        if (!after) shot = await shoot()
-      }
+      // The picture is of the screen the step is matched on: taken again once that one has gone.
+      const changed = cameLate || pressedBefore
+      if (cameLate) await rereadLate()
+      if (changed && !after) shot = await shoot()
       ;({ questions, reach } = await ask(before?.elements ?? []))
     }
     // Not one made on a screen still coming, or laid out another way: what lies at its point is not known to be its switch.

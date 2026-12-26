@@ -14,6 +14,8 @@ const TYPE_INPUT_METHOD = 2
 
 /** As the iOS observer cuts them: the relay refuses an observation past 1024. */
 const OBSERVED_TEXT_MAX = 256
+/** A row's title is matched whole, so it goes whole or not at all, up to what the relay takes. */
+const ROW_TITLE_MAX = 1024
 
 /** One node of the branch under the point, deepest first, as `Hit.java` writes it. */
 export interface HitNode {
@@ -203,7 +205,9 @@ function rowLabelAt({ row, w, h }: HitAnswer): string | undefined {
   })
   const title = rowTitle(nodes, row.at)
   // Off the screen, the tree does not have it either.
-  return title !== undefined && frameOf(row.n[title]!.b, w, h) ? row.n[title]!.t!.slice(0, OBSERVED_TEXT_MAX) : undefined
+  const text = title !== undefined && frameOf(row.n[title]!.b, w, h) ? row.n[title]!.t : undefined
+  // Never cut: a cut one misses its own row and can be another's (CodeRabbit on #1572).
+  return text !== undefined && text.length <= ROW_TITLE_MAX ? text : undefined
 }
 
 /** A node as an `ObservedElement`, or `null` for one the tree would not let a selector find by name. */
