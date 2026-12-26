@@ -1,7 +1,7 @@
 import { describe, it, expect } from 'vitest'
 import type { TouchObservation, UIElement } from '@tapflowio/protocol'
 import {
-  agentFlow, agentSteps, capturedStepLabel, matchStep, namedAsRecorded, namedByVerify, switchAt, switchTurns, toFlowSteps, withoutSecretNames, withTurn,
+  agentFlow, agentSteps, capturedStepLabel, matchStep, namedAsRecorded, namedByVerify, recordedSelector, reportedTap, retryCandidates, switchAt, tapSelector, switchTurns, toFlowSteps, withoutSecretNames, withTurn,
   type AgentAction, type AgentCapture, type RawStep,
 } from '../capture/index.js'
 import { controlSelector, controlSelectors } from '../controls.js'
@@ -367,5 +367,119 @@ describe('runFlow — what a turn says of its press', () => {
     expect(already.status).toBe('passed')
     expect(already).not.toHaveProperty('pressed')
     expect(already).not.toHaveProperty('named')
+  })
+})
+
+// PR 5: an Android settings row's switch has the id every row's has; the title of its row is what tells them apart.
+describe('a switch reported with its row\'s title', () => {
+  const SWITCH = { identifier: 'android:id/switch_widget', traits: 0 }
+  const titled = (rowLabel: string, checked = false): TouchObservation => observed(checked, { element: { ...SWITCH, frame: at(0.3) }, rowLabel })
+  const page = (...rows: Array<[string, boolean]>): UIElement[] => rows.flatMap(([t, on], i) => settingsRow(t, on, 0.3 + i * 0.1))
+  const matchTap = (tree: UIElement[], touched: TouchObservation) => matchStep(tap(0, touched), { tree, postures: [], platform: 'android' })
+
+  it('is that row\'s wherever the list rests, not the one now under the point', () => {
+    const tree = page(['Vibrate', false], ['Wi-Fi', false])
+    expect(switchAt(tree, KNOB, titled('Wi-Fi'))).toEqual({ control: tree[3], selector: { label: 'Wi-Fi', exact: true } })
+    expect(reportedTap(tree, KNOB, titled('Wi-Fi'))).toEqual({ element: tree[3] })
+  })
+  it('is none of them when two rows have the title, or none has', () => {
+    for (const tree of [page(['Wi-Fi', false], ['Wi-Fi', false]), page(['Vibrate', false], ['Sound', false])]) {
+      expect(switchAt(tree, KNOB, titled('Wi-Fi'))).toBeNull()
+      expect(matchTap(tree, titled('Wi-Fi'))).toMatchObject({ step: { type: 'tapPoint' }, fragile: 'no-selector' })
+    }
+    // Two: not to be searched for either. None: it may be further down.
+    expect(reportedTap(page(['Wi-Fi', false], ['Wi-Fi', false]), KNOB, titled('Wi-Fi'))).toBe('point')
+    expect(reportedTap(page(['Vibrate', false]), KNOB, titled('Wi-Fi'))).toBeNull()
+  })
+  it('is not whatever else lies under the point now', () => {
+    const edit = el({ role: 'button', label: 'Edit' })
+    for (const tree of [[edit], [edit, ...settingsRow('Wi-Fi', false, 0.6)]]) {
+      expect(matchTap(tree, titled('Wi-Fi'))).toMatchObject({ step: { type: 'tapPoint' }, fragile: 'no-selector' })
+    }
+    // A Compose row is the control, and its text is in it.
+    const row = [el({ rowLabel: 'Wi-Fi', checked: false, frame: { x: 0, y: 0.3, width: 1, height: 0.06 } }), el({ role: 'text', label: 'Wi-Fi', frame: { x: 0.7, y: 0.31, width: 0.3, height: 0.04 } })]
+    expect(matchTap(row, titled('Wi-Fi'))).toMatchObject({ step: { type: 'tapOn', selector: { text: 'Wi-Fi' } } })
+  })
+  it('is searched for, and told from another\'s retry, by the title', () => {
+    expect(recordedSelector(titled('Wi-Fi'))).toEqual({ label: 'Wi-Fi', exact: true })
+    expect(retryCandidates([tap(0, titled('Wi-Fi')), tap(2_000, titled('Vibrate'))])).toEqual([])
+    expect(retryCandidates([tap(0, titled('Wi-Fi')), tap(2_000, titled('Wi-Fi'))])).toEqual([[0, 1]])
+    // Found the other way by the second: the first turned it, whatever the pictures show (iOS 26.4, three taps, two lost).
+    expect(retryCandidates([tap(0, titled('Wi-Fi', false)), tap(2_000, titled('Wi-Fi', true))])).toEqual([])
+  })
+  it('is tapped by the title where it is no turn, never by its place among the switches', () => {
+    const tree = page(['Wi-Fi', false], ['Vibrate', false])
+    expect(tapSelector(tree, tree[1]!)).toEqual({ text: 'Wi-Fi' })
+    // Alone on the screen too, where the id would find it.
+    expect(tapSelector(tree.slice(0, 2), tree[1]!)).toEqual({ text: 'Wi-Fi' })
+    expect(matchTap(tree, titled('Wi-Fi'))).toMatchObject({ step: { type: 'tapOn', selector: { text: 'Wi-Fi' } } })
+    const heading = [el({ role: 'text', label: 'Wi-Fi', frame: { x: 0, y: 0.1, width: 1, height: 0.05 } }), ...tree]
+    expect(tapSelector(heading, tree[1]!)).toBeNull()
+    // Nor by a heading's own id, which is not the row's.
+    expect(tapSelector([{ ...heading[0]!, identifier: 'heading' }, ...tree], tree[1]!)).toBeNull()
+    expect(matchTap(heading, titled('Wi-Fi'))).toMatchObject({ step: { type: 'tapPoint' }, fragile: 'no-selector' })
+  })
+  it('keeps an id of the app\'s own', () => {
+    const tree = [el({ role: 'text', label: 'Wi-Fi', frame: { x: 0, y: 0.31, width: 0.3, height: 0.04 } }), el({ identifier: 'com.app:id/wifi', rowLabel: 'Wi-Fi', checked: false })]
+    expect(tapSelector(tree, tree[1]!)).toEqual({ id: 'com.app:id/wifi' })
+  })
+  it('whose title says its state is known only where it is on already, and its name is marked', () => {
+    const on = soundPage(true)
+    const found = switchAt(on, KNOB, titled('Sound is off', false))
+    expect(found?.control).toBe(on[1])
+    expect(namedAsRecorded(on, on[1]!, titled('Sound is off', false))).toEqual({ selector: { label: 'Sound is on', exact: true }, byState: true })
+    // Off where the tap turned it off: it would have to be pressed to know, and may be another row's.
+    expect(switchAt(soundPage(false), KNOB, titled('Sound is on', true))).toBeNull()
+    expect(namedAsRecorded(on, on[1]!, titled('Sound is on', false))).toEqual({ selector: { label: 'Sound is on', exact: true } })
+  })
+  it('is marked too where only an id its rows can share would be left', () => {
+    const tree = [el({ identifier: 'com.app:id/toggle', rowLabel: 'Sound is on', checked: true }), el({ role: 'text', label: 'Sound is on', frame: { x: 0, y: 0.31, width: 0.3, height: 0.04 } })]
+    expect(namedAsRecorded(tree, tree[0]!, titled('Sound is off'))).toEqual({ selector: { label: 'Sound is on', exact: true }, byState: true })
+  })
+  it('is no mismatch with the switch an agent asked for by its place', () => {
+    const tree = page(['Wi-Fi', false], ['Vibrate', false])
+    const capture: AgentCapture = { actions: [{ kind: 'tap', at: 10, point: KNOB, selector: { id: 'android:id/switch_widget', index: 0 }, observed: titled('Wi-Fi') } as unknown as AgentAction], trees: [{ at: 5, elements: tree }] } as unknown as AgentCapture
+    expect(agentSteps(capture)[0]).not.toHaveProperty('mismatch')
+    // Nor with what is around it.
+    const around = el({ role: 'other', identifier: 'wifi_row', frame: { x: 0, y: 0.29, width: 1, height: 0.07 } })
+    expect(agentSteps({ ...capture, actions: [{ ...capture.actions[0]!, selector: { id: 'wifi_row' } } as AgentAction], trees: [{ at: 5, elements: [around, ...tree] }] })[0]).not.toHaveProperty('mismatch')
+    ;(capture.actions[0] as { observed: TouchObservation }).observed = titled('Vibrate')
+    expect(agentSteps(capture)[0]).toHaveProperty('mismatch')
+  })
+})
+
+describe('a report that fits several elements and does not say which', () => {
+  const icon = (y: number, id = 'com.app:id/more') => el({ role: 'button', identifier: id, frame: at(y) })
+  const said = (id: string, y: number): TouchObservation => observed(undefined, { element: { identifier: id, traits: 0, frame: at(y) } })
+  it('is the one still in its place, and otherwise keeps the point', () => {
+    const still = [icon(0.3), icon(0.5)]
+    expect(reportedTap(still, KNOB, said('com.app:id/more', 0.3))).toEqual({ element: still[0] })
+    const moved = [icon(0.295), icon(0.47)]
+    expect(reportedTap(moved, KNOB, said('com.app:id/more', 0.3))).toBe('point')
+    expect(matchStep(tap(0, said('com.app:id/more', 0.3)), { tree: moved, postures: [], platform: 'android' })).toMatchObject({ step: { type: 'tapPoint' }, fragile: 'no-selector' })
+  })
+  it('is the only one with an id of the app\'s own, said to have moved', () => {
+    const one = [icon(0.5)]
+    expect(reportedTap(one, KNOB, said('com.app:id/more', 0.3))).toEqual({ element: one[0], moved: true })
+    expect(reportedTap(one, KNOB, said('com.app:id/more', 0.5))).toEqual({ element: one[0] })
+    // Not a resource id: nothing shares it.
+    const ios = [icon(0.5, 'more')]
+    expect(reportedTap(ios, KNOB, said('more', 0.3))).toEqual({ element: ios[0] })
+  })
+  it('is a field by its id wherever it is, which its label never tells', () => {
+    const field = [el({ role: 'input', identifier: 'android:id/edit', frame: at(0.5) })]
+    const typed = observed(undefined, { element: { identifier: 'android:id/edit', traits: 0, input: true, frame: at(0.3) } })
+    expect(reportedTap(field, KNOB, typed)).toEqual({ element: field[0] })
+    expect(recordedSelector(typed)).toEqual({ id: 'android:id/edit' })
+  })
+  it('has no name to search by when it is the id of every row\'s switch', () => {
+    expect(recordedSelector(said('android:id/switch_widget', 0.3))).toBeNull()
+    expect(recordedSelector(said('com.app:id/more', 0.3))).toEqual({ id: 'com.app:id/more' })
+  })
+  it('turns no switch where the name it had is gone from the screen, unless it stands where it did', () => {
+    const tree = [el({ label: 'On', checked: true })]
+    const named = (y: number) => observed(false, { element: { label: 'Off', traits: 0, frame: { ...at(y), y } } })
+    expect(switchAt(tree, KNOB, named(0.31))?.control).toBe(tree[0])
+    expect(switchAt(tree, KNOB, named(0.5))).toBeNull()
   })
 })

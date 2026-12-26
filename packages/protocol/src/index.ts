@@ -2297,6 +2297,13 @@ export interface TouchObservation {
    * which no fact tells from a switch): a press leaves that one on, so `true` alone does not say the touch turned it off.
    */
   checked?: boolean
+  /**
+   * The title of the row the switch or checkbox under the finger belongs to, where it has no name of its own: what
+   * `UIElement.rowLabel` says of it in the tree, by the same rule. A fact about the touch, as `checked` is. It tells a
+   * settings row's switch from the next row's, which has the same identifier. Android only; absent where the row has no
+   * title or one too long to send whole, on iOS and from an older agent.
+   */
+  rowLabel?: string
 }
 
 /** An element as the app's accessibility names it. `label` is absent for a text input, whose label can be its text. */

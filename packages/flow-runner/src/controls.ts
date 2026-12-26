@@ -36,7 +36,7 @@ export function controlIn(tree: readonly UIElement[], el: UIElement, name: strin
 export interface Pressed { el: UIElement; control: UIElement; screen: readonly UIElement[] }
 
 /** Android's and AndroidX's own ids for the switch in a settings row: the same in every row of every app. */
-const ROW_SWITCH_ID = /^android:id\/|:id\/switchWidget$/
+export const ROW_SWITCH_ID = /^android:id\/|:id\/switchWidget$/
 
 /**
  * `was`, on a later screen. Not by the selector: a press that opened a page leaves "the first switch" to be that page's,

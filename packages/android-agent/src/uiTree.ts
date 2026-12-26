@@ -34,7 +34,7 @@ function decodeEntities(s: string): string {
     .replace(/&amp;/g, '&')
 }
 
-interface RawNode {
+export interface RawNode {
   attrs: Record<string, string>
   bounds: { x1: number; y1: number; x2: number; y2: number } | null
   /** Index of the node this one is in, -1 at the top. */
@@ -66,7 +66,7 @@ const CLICKS = (a: Record<string, string>): boolean => a['clickable'] === 'true'
  * takes none any more), else the nearest node that takes one (a settings row, whose switch does not). Only a row that is for this one control: another thing to press, check, scroll or type into inside it and
  * the text may be about that (an alarm's card opens the alarm, and has its own switch).
  */
-function rowTitle(nodes: readonly RawNode[], i: number): number | undefined {
+export function rowTitle(nodes: readonly RawNode[], i: number): number | undefined {
   let row = i
   const texts = (n: RawNode) => !!n.attrs['text']?.trim()
   if (!CLICKS(nodes[i]!.attrs) && !nodes.slice(i + 1, nodes[i]!.end).some(texts)) {

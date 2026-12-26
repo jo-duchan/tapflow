@@ -210,7 +210,10 @@ export function agentSteps(capture: AgentCapture): AgentStep[] {
         if (mine) {
           const asked = before && onlyMatch(before.elements, mine)
           const theirs = before && observed && onlyMatch(before.elements, observed)
-          const mismatch = asked && theirs && asked !== theirs ? { mismatch: observed! } : {}
+          // The title of the row whose switch the agent asked for, itself or by what is around it, is not another element.
+          const row = a.observed?.rowLabel
+          const itsRow = !!asked && !!row && before!.elements.some((e) => e.rowLabel === row && (e === asked || sitsIn(e, asked)))
+          const mismatch = asked && theirs && asked !== theirs && !itsRow ? { mismatch: observed! } : {}
           out.push({ ...base, step: said(mine), origin: 'agent', ...mismatch })
           break
         }
