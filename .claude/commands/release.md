@@ -233,7 +233,7 @@ model: claude-opus-5
         "ok "*)
           left=$(( deadline - $(date +%s) )); [ "$left" -gt 30 ] && left=30
           if [ "$left" -le 0 ]; then missing="$missing $name@$ver(tarball unchecked, deadline)"
-          else curl -sfI -o /dev/null --max-time "$left" "${got#ok }" || missing="$missing $name@$ver(no tarball)"; fi ;;
+          else curl -sfIL -o /dev/null --max-time "$left" "${got#ok }" || missing="$missing $name@$ver(no tarball)"; fi ;;
         absent) missing="$missing $name@$ver" ;;
         *)     stale="$stale $name@$ver($got)" ;;
       esac
@@ -271,7 +271,20 @@ model: claude-opus-5
   일부러 깨뜨려 재봤다: 없는 태그 → 바닥 판정으로 exit 1, 낡은 태그 → `latest points elsewhere`로 exit 1,
   없는 패키지 → `no document`, 발행된 적 없는 버전 → `absent`, tarball이 404 → `no tarball`. 정상 실행은 `all 9 packages published,
   latest points at them, and their tarballs are served`로 exit 0.
-- **마지막으로 빈 폴더에 실제로 설치하고 relay를 띄워 본다.** `npm install --prefer-online tapflow@X.Y.Z @tapflowio/mcp-server@X.Y.Z`가
-  성공하고, `node_modules`의 버전이 맞고, 설치한 relay가 임시 `TAPFLOW_HOME`과 빈 포트에서 뜨면 "설치할 수 있다"고 보고한다.
-  `--ignore-scripts`는 쓰지 않는다. `better-sqlite3`의 실행 파일이 빠져 설치는 성공해도 relay가 뜨지 않는다(v0.38.0으로 확인).
-  보안 수정이 든 릴리스는 이 relay로 수정을 확인하고, advisory는 그 뒤에 공개한다.
+- **마지막으로 레포 밖 임시 폴더(`mktemp -d`)에 실제로 설치하고 relay를 띄워 본다.** 레포 안에 만들면 npm이 상위 `package.json`을 찾아
+  레포에 설치한다. 두 가지로 설치한다.
+  - 지금 npm: `npm install --prefer-online tapflow@X.Y.Z @tapflowio/mcp-server@X.Y.Z`. `--ignore-scripts`는 쓰지 않는다.
+    `better-sqlite3`의 실행 파일이 빠져 설치는 성공해도 relay가 뜨지 않는다(v0.38.0으로 확인).
+  - npm 12의 전역 설치. npm 12는 설치 스크립트를 기본으로 막고도 exit 0이라, npm 11로만 확인하면 놓친다(v0.38.0이 그랬다).
+    `--prefix`로 임시 폴더에 설치해 실제 전역 설치를 건드리지 않는다. 허용 목록은 tapflow.dev의 Troubleshooting → Install & agents에
+    적힌 것과 같아야 한다.
+
+    ```sh
+    d=$(mktemp -d) && cd "$d"
+    npx -y npm@12 install -g --prefix "$d/global" --prefer-online tapflow@X.Y.Z \
+      --allow-scripts=better-sqlite3,@tapflowio/ios-agent,@tapflowio/android-agent,@tapflowio/audiotap-helper
+    TAPFLOW_HOME="$d" "$d/global/bin/tapflow" relay start --port 4999
+    ```
+
+  두 설치 모두 버전이 맞고 relay가 임시 `TAPFLOW_HOME`과 빈 포트에서 뜨면 "설치할 수 있다"고 보고한다. 보안 수정이 든 릴리스는
+  이 relay로 수정을 확인하고, advisory는 그 뒤에 공개한다.
