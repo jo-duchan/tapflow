@@ -1,12 +1,13 @@
 import type { UIElement } from '@tapflowio/agent-core'
 import type { ReachResult, TouchLanding, TouchObservation } from '@tapflowio/protocol'
 import { matchSelector } from '../selector.js'
+import { pressedAgain } from '../controls.js'
 import { firstPointStep } from '../engine.js'
 import { isSecretName, type InElement, type Selector, type Step, type Viewport } from '../schema.js'
 import { keyboardArea } from '../effect.js'
 import { expectedFor, type ExpectWarning } from './expected.js'
 import { mentionsSecret, secretPieces, selectorHoldsSecret, stepHoldsSecret } from './secrets.js'
-import { centre, givesWay, hitTest, recordedSelector, target, toFlowSteps, flowSteps, type CapturedStep, type FragileReason } from './match.js'
+import { centre, givesWay, hitTest, recordedSelector, switchAt, target, toFlowSteps, flowSteps, withTurn, type CapturedStep, type FragileReason, type TurnStep } from './match.js'
 import { LONG_PRESS_MS, type Point, type RawStep } from './segment.js'
 import { flowToYaml } from './yaml.js'
 import { agreeEffects, withoutSecretAnchors } from './effects.js'
@@ -72,6 +73,9 @@ export interface TreeRead {
 export interface AgentCapture {
   actions: AgentAction[]
   trees: TreeRead[]
+  /** When a Verify reset the device the capture is on: a tree read after one is of another run, and says nothing of what
+   *  was done before it. */
+  resets?: number[]
 }
 
 /** Where a step's name came from: the agent's own element, its observation of the touch, the tree it had just read, a
@@ -115,6 +119,22 @@ function treeBetween(trees: readonly TreeRead[], after: number, at: number): Tre
   return best
 }
 
+/**
+ * A tap seen to turn a switch, as the step that says so: the switch under it read one way before and the other after.
+ * Seen, both ways: a list item already chosen reads as a switch that is on does (Compose `selectable`), and tapping it
+ * again leaves it on. A screen read before the switch answered leaves the tap a tap.
+ */
+function turnOf(a: Extract<AgentAction, { kind: 'tap' }>, before: UIElement[], after: UIElement[]): TurnStep | null {
+  const said = a.observed
+  if (said?.acted === false) return null
+  const on = switchAt(before, a.point, said)
+  // The app's word is of the moment of the touch; a tree that says otherwise is of another.
+  if (!on?.selector || (said?.checked !== undefined && said.checked !== on.control.checked)) return null
+  const now = pressedAgain(after, { el: on.control, control: on.control, screen: before })
+  if (now?.checked === undefined || now.checked === on.control.checked) return null
+  return { type: now.checked ? 'turnOn' : 'turnOff', selector: on.selector }
+}
+
 /** The one element a selector finds in a tree, or none. */
 function onlyMatch(tree: readonly UIElement[], selector: Selector): UIElement | undefined {
   const found = matchSelector([...tree], selector)
@@ -132,6 +152,7 @@ function onlyMatch(tree: readonly UIElement[], selector: Selector): UIElement | 
  *   `fragile`.
  * - **Typed text** is written into the flow only into a field the read before it saw focused and `secure: false`;
  *   anything else is a secret (fail-closed: no read, nothing focused, `secure` absent).
+ * - **A tap that turned a switch**, seen in the trees around it, is also `turnOn` / `turnOff` (`turnOf`), however it was named.
  * - **A swipe** is a swipe, with the tree before it, so `toFlowSteps` turns it into `scroll { until }` as Manual's does.
  * - **A `run_flow`'s steps** are taken as written, marked as the agent's, and those past where it failed are `failed`.
  */
@@ -143,10 +164,11 @@ export function agentSteps(capture: AgentCapture): AgentStep[] {
   // written. Each piece between a Tab or a Return too, since those may have typed into two fields (CodeRabbit, #1244).
   const secrets = typedSecrets(actions)
   const leaks = (s: Selector): boolean => selectorHoldsSecret(s, secrets)
+  const resets = capture.resets ?? []
   for (const [i, a] of actions.entries()) {
     const nextAt = actions[i + 1]?.at ?? Infinity
-    const before = treeBetween(capture.trees, previousAt, a.at)
-    const after = treeBetween(capture.trees, a.at, nextAt)
+    const before = treeBetween(capture.trees, Math.max(previousAt, ...resets.filter((r) => r <= a.at)), a.at)
+    const after = treeBetween(capture.trees, a.at, Math.min(nextAt, ...resets.filter((r) => r > a.at)))
     const keyboard = after ? keyboardArea(after.elements) : undefined
     const expectable = after && (a.kind === 'tap' || a.kind === 'swipe' || a.kind === 'button' || a.kind === 'launch' || a.kind === 'key')
       ? after.elements.flatMap((e) => {
@@ -242,6 +264,11 @@ export function agentSteps(capture: AgentCapture): AgentStep[] {
         }))
         break
     }
+    const last = out.at(-1)
+    if (a.kind === 'tap' && last && before && after && (last.step?.type === 'tapOn' || last.step?.type === 'tapPoint')) {
+      const turn = turnOf(a, before.elements, after.elements)
+      if (turn && !stepHoldsSecret(turn, secrets)) out[out.length - 1] = withTurn(last, turn)
+    }
   }
   // The exit: whatever made it, no step leaves holding a typed secret. Each case above names around one where it can;
   // this is for the step none of them thought of (CodeRabbit, #1248).
@@ -290,6 +317,10 @@ function typedSecrets(actions: readonly AgentAction[]): string[] {
   return secretPieces(actions.flatMap((a) => (a.kind === 'type' && !writable(a) ? [a.text] : [])))
 }
 
+/** The steps Verify names again by what it saw them touch. */
+const isNamed = (s: Step): s is Extract<Step, { type: 'tapOn' | 'longPressOn' | 'turnOn' | 'turnOff' }> =>
+  s.type === 'tapOn' || s.type === 'longPressOn' || s.type === 'turnOn' || s.type === 'turnOff'
+
 /**
  * The flow a passed Verify ran (`runFlow` with `nameTouches`), with each tap and long press named as Manual's capture
  * names a person's: by `selectorFor`, on the screen the step found its element in on the reset device — the screen
@@ -311,7 +342,7 @@ export function namedByVerify(
   const same = (a: Selector, b: Selector) => JSON.stringify(a) === JSON.stringify(b)
   for (const r of ran) {
     const step = steps[r.index]
-    if (r.status !== 'passed' || !r.named || !step || (step.type !== 'tapOn' && step.type !== 'longPressOn')) continue
+    if (r.status !== 'passed' || !r.named || !step || !isNamed(step)) continue
     const k = flow.origins[r.index]
     if (k == null || listed[k - 1]?.origin === 'agent-step') continue
     if (selectorHoldsSecret(r.named, secrets) || same(r.named, step.selector)) continue

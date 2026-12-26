@@ -158,7 +158,7 @@ Some controls have no label or identifier of their own. A SwiftUI Toggle is a ro
 - `at: [x, y]` is a fraction of the selected element's frame, 0–1, for a spot that no element inside it marks. The fraction stays the same when the layout changes, so the control you meant can move away from it. Use `at: { role }` when a role reaches the control.
 - The step checks again until the selector's `timeout`, then fails saying why, when the element has no element of that role inside it or more than one (it never picks one), when the element is off the screen, or when the point lies under a control outside the element that takes touches.
 - A point `on` cannot take `at`, and `pinch` has no `at`.
-- Flow Capture writes `at`, in the dashboard and through MCP alike, when the element tapped has no label or identifier and sits inside a control that has one.
+- Flow Capture writes `at`, in the dashboard and through MCP alike, when the element tapped has no label or identifier and sits inside a control that has one. A tap that turned a switch or checkbox on or off is written as [`turnOn` or `turnOff`](#switches-and-checkboxes) instead.
 - A `tapflow` CLI or MCP server older than this feature refuses a flow that uses `at`. Update the `tapflow` your CI uses as well.
 
 ### Switches and checkboxes {#switches-and-checkboxes}

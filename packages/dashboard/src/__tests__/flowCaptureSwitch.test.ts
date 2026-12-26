@@ -1,0 +1,229 @@
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
+import type { CapturedStep, RawStep } from '@tapflowio/flow-runner/browser'
+import type { TouchObservation, UIElement } from '@tapflowio/protocol'
+
+// Match replays a tap on a switch as the `turnOn` / `turnOff` it was (`turnSwitch`). The engine is the real one, on a
+// device that acts: only the settle read is stubbed, whose waits are real time.
+let device: Device
+vi.mock('@tapflowio/flow-runner/browser', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('@tapflowio/flow-runner/browser')>()),
+  rangeStartOrientation: () => undefined,
+  waitForStableScreen: async () => ({ elements: device.tree() }),
+  replayStep: async (_c: unknown, _s: string, raw: RawStep) => { device.raw.push(raw.kind); if (raw.kind === 'tap') device.press(raw.point) },
+}))
+const { matchRange, PauseLease } = await import('@/lib/flowCapture/runner')
+const { toFlowSteps } = await import('@tapflowio/flow-runner/browser')
+type Tap = ConstructorParameters<typeof PauseLease>[0]
+type Channel = Parameters<typeof matchRange>[1]
+
+const el = (over: Partial<UIElement>): UIElement => ({ role: 'switch', label: '', frame: { x: 0.8, y: 0.31, width: 0.12, height: 0.04 }, enabled: true, ...over })
+const KNOB: [number, number] = [0.86, 0.33]
+
+/** What pressing it does: a switch flips, a list item is chosen and stays so, `stuck` never changes. */
+type Kind = 'switch' | 'choice' | 'stuck'
+class Device {
+  presses = 0
+  raw: string[] = []
+  shown = true
+  /** The tree holds the row, scrolled past (iOS keeps such rows), until the list is swiped. */
+  below = false
+  /** Two rows with one title: nothing names the switch alone. */
+  twin = false
+  constructor(public on: boolean, readonly kind: Kind, readonly named = true, readonly dialogOn?: boolean) {}
+  dialog = false
+  tree(): UIElement[] {
+    if (!this.shown) return [el({ role: 'cell', label: 'Inbox', frame: { x: 0, y: 0.5, width: 1, height: 0.06 } })]
+    const label = this.named ? { label: 'Wi-Fi', identifier: 'wifi' } : { rowLabel: 'Wi-Fi', identifier: 'android:id/switch_widget' }
+    const title = el({ role: 'text', label: 'Wi-Fi', frame: { x: 0.05, y: 0.31, width: 0.3, height: 0.04 } })
+    if (this.below) return [title, el({ ...label, checked: this.on })].map((e) => ({ ...e, frame: { ...e.frame, y: e.frame.y + 1 } }))
+    const twin = this.twin ? [title, el({ ...label, checked: false })].map((e) => ({ ...e, frame: { ...e.frame, y: 0.7 } })) : []
+    return [title, el({ ...label, checked: this.on }), ...twin, ...(this.dialog ? [el({ role: 'button', label: 'Turn on Wi-Fi?', frame: { x: 0.1, y: 0.2, width: 0.85, height: 0.3 } })] : [])]
+  }
+  press(_p: unknown): void {
+    this.presses++
+    if (this.dialog) return
+    if (this.kind === 'switch') this.on = !this.on
+    if (this.kind === 'choice') this.on = true
+    if (this.dialogOn === this.on) this.dialog = true
+  }
+}
+
+const channel = {
+  runReset: async () => ({ done: [], failed: [] }), launchApp: async () => {}, setKeyboard: async () => 'done', chrome: async () => null,
+  queryUITreeWithTurn: async () => ({ elements: device.tree() }),
+  tap: async (_s: string, x: number, y: number) => { device.press([x, y]) },
+  swipe: async () => { device.shown = true; device.below = false },
+  screenshot: async () => new Uint8Array([device.on ? 1 : 0]),
+  reach: async (_s: string, targets: UIElement[]) => targets.map((t) => device.dialog
+    ? { state: 'occluded', by: 'Turn on Wi-Fi?' }
+    : { state: 'reachable', atCentre: true, point: [t.frame.x + t.frame.width / 2, t.frame.y + t.frame.height / 2], frame: t.frame }),
+} as unknown as Channel
+const ctap = { sessionId: 's1', platform: 'ios', buildId: 7, postures: () => ({ postures: [] }), chrome: () => null } as unknown as Tap
+
+const base = { at: 0, endAt: 0, outcome: 'landed', messages: [] }
+const launch = { ...base, kind: 'launch', buildId: 7, messages: [{ at: 0, msg: { type: 'app:launch' } }] } as unknown as RawStep
+const tapOn = (checked: boolean | undefined, named: boolean, over: Partial<TouchObservation> = {}): RawStep => ({
+  ...base, kind: 'tap', point: KNOB,
+  touched: { point: { x: KNOB[0], y: KNOB[1] }, moving: false, ...(checked === undefined ? {} : { checked }), ...(named ? { element: { identifier: 'wifi', label: 'Wi-Fi', traits: 0, frame: { x: 0.8, y: 0.31, width: 0.12, height: 0.04 } } } : {}), ...over },
+}) as unknown as RawStep
+
+async function match(steps: RawStep[], hooks: object = {}): Promise<{ flow: unknown[]; matched: CapturedStep[]; onStep: ReturnType<typeof vi.fn> }> {
+  let now = 0
+  const onStep = vi.fn()
+  const lease = new PauseLease(ctap)
+  const matched = await matchRange(ctap, channel, lease, steps, { start: 0, end: steps.length }, null, {
+    onStep, signal: new AbortController().signal, lookAgain: { forMs: 0, everyMs: 0 },
+    clock: { now: () => { now += 5; return now }, sleep: async (ms: number) => { now += ms } },
+    ...hooks,
+  })
+  await lease.stop()
+  return { flow: toFlowSteps(matched).steps.filter((s) => s.raw.kind !== 'launch').map((s) => s.step), matched, onStep }
+}
+beforeEach(() => { vi.stubGlobal('fetch', vi.fn(async () => new Response(JSON.stringify({ ttlMs: 30_000 })))) })
+afterEach(() => { vi.unstubAllGlobals() })
+
+const wifi = { label: 'Wi-Fi', exact: true }
+
+// Named: the tap goes to its element through the engine. Unnamed: at its point, an Android settings row's switch.
+describe.each([['the app named', true], ['the app did not name', false]])('a tap on a switch %s', (_what, named) => {
+  it.each<[string, boolean, Kind, boolean, { steps: string[]; presses: number; ends: boolean }]>([
+    ['off, off now', false, 'switch', false, { steps: ['turnOn'], presses: 1, ends: true }],
+    ['off, on by now', false, 'switch', true, { steps: ['turnOn'], presses: 0, ends: true }],
+    ['on, on now', true, 'switch', true, { steps: ['turnOff'], presses: 1, ends: false }],
+    ['on, off by now: put back on first', true, 'switch', false, { steps: ['turnOff'], presses: 2, ends: false }],
+    ['a list item, chosen when it was not', false, 'choice', false, { steps: ['turnOn'], presses: 1, ends: true }],
+  ])('recorded %s', async (_case, was, kind, now, want) => {
+    device = new Device(now, kind, named)
+    const { flow } = await match([launch, tapOn(was, named)])
+    expect(flow).toEqual(want.steps.map((type) => ({ type, selector: wifi })))
+    expect(device.presses).toBe(want.presses)
+    expect(device.on).toBe(want.ends)
+    expect(device.raw).not.toContain('tap')
+  })
+
+  // A list item already chosen reads as a switch that is on: tapped again it stays, and `turnOff` would pass after a reset.
+  it('stays a tap on a list item already chosen, pressed once', async () => {
+    device = new Device(true, 'choice', named)
+    const { flow } = await match([launch, tapOn(true, named)])
+    expect(flow).toEqual([expect.objectContaining({ type: named ? 'tapOn' : expect.stringMatching(/^tap/) })])
+    expect(device.presses).toBe(1)
+  })
+
+  it('writes the step that chose the list item again before its tap, when the replay had to', async () => {
+    device = new Device(false, 'choice', named)
+    const { flow, matched, onStep } = await match([launch, tapOn(true, named)])
+    expect(flow).toEqual([{ type: 'turnOn', selector: wifi }, expect.objectContaining({ type: expect.stringMatching(/^tap/) })])
+    expect(device.on).toBe(true)
+    expect(device.presses).toBe(2)
+    expect(matched.at(-1)).not.toMatchObject({ fragile: 'switch-state' })
+    // Told as one the replay put in, with a recording of its own.
+    expect(onStep.mock.calls.at(-2)![2]).toBe(true)
+    expect(matched.at(-2)!.raw).not.toBe(matched.at(-1)!.raw)
+  })
+
+  it('is not pressed again when the press did not turn it', async () => {
+    device = new Device(false, 'stuck', named)
+    const { flow } = await match([launch, tapOn(false, named)])
+    expect(flow).toEqual([expect.objectContaining({ type: expect.stringMatching(/^tap/) })])
+    expect(device.presses).toBe(1)
+  })
+
+  it('says so when the switch could not be put back on', async () => {
+    device = new Device(false, 'stuck', named)
+    const { matched } = await match([launch, tapOn(true, named)])
+    expect(matched.at(-1)).toMatchObject({ fragile: 'switch-state' })
+    expect(matched.at(-1)).not.toHaveProperty('turn')
+    expect(device.presses).toBe(1)
+  })
+
+  // Design review: turning it back on raised a question over it. Its tap is not sent at the question.
+  it('does not tap through what came up over it when it was put back on', async () => {
+    device = new Device(false, 'switch', named, true)
+    const { flow, matched } = await match([launch, tapOn(true, named)])
+    expect(device.presses).toBe(1)
+    expect(flow).toEqual([{ type: 'turnOn', selector: wifi }, expect.objectContaining({ type: expect.stringMatching(/^tap/) })])
+    expect(matched.at(-1)).toMatchObject({ fragile: 'switch-state' })
+  })
+
+  it('gives each step the screen and picture from before it, when the switch was put back on', async () => {
+    device = new Device(false, 'choice', named)
+    const pictures: number[] = []
+    vi.spyOn(URL, 'createObjectURL').mockImplementation((b) => { pictures.push((b as Blob).size); return `blob:${pictures.length}` })
+    const { matched, onStep } = await match([launch, tapOn(true, named)])
+    const shows = (s: CapturedStep) => s.tree!.find((e) => e.role === 'switch')!.checked
+    expect([shows(matched.at(-2)!), shows(matched.at(-1)!)]).toEqual([false, true])
+    // One picture each, not one for both.
+    const [back, tapped] = onStep.mock.calls.slice(-2).map((c) => c[1] as string)
+    expect(back).toMatch(/^blob:/)
+    expect(tapped).toMatch(/^blob:/)
+    expect(back).not.toBe(tapped)
+  })
+
+  // Pressed again, a switch the first press did not visibly turn would be turned back by the second.
+  it('is not pressed again when the next screen differs, as another tap would be', async () => {
+    device = new Device(false, 'stuck', named)
+    const back = { ...base, kind: 'tap', point: [0.2, 0.9] } as unknown as RawStep
+    const tapDidNothing = vi.fn(async () => true)
+    const onDiverged = vi.fn(async () => {})
+    const compare = async (raw: RawStep) => (raw === back ? { diff: 0.2, nowUrl: 'blob:now', masks: [], areas: [], mostly: false, cells: { cols: 0, rows: 0, share: 1, cells: [] } } : null)
+    await match([launch, tapOn(false, named), back], { compare, onDiverged, tapDidNothing })
+    expect(tapDidNothing).not.toHaveBeenCalled()
+    // It came to the question, and the only other press is the next step's own.
+    expect(onDiverged).toHaveBeenCalled()
+    expect(device.presses).toBe(2)
+  })
+
+  it.each<[string, RawStep]>([
+    ['says no state', tapOn(undefined, named)],
+    ['the app did not respond to', tapOn(false, named, { acted: false })],
+  ])('is an ordinary tap when the recording %s', async (_why, step) => {
+    device = new Device(false, 'switch', named)
+    const { matched } = await match([launch, step])
+    expect(matched.at(-1)).not.toHaveProperty('turn')
+    expect(device.presses).toBe(1)
+  })
+})
+
+describe('a tap on a switch that has to be scrolled to', () => {
+  it.each([['the tree did not hold', 'shown'], ['the tree held off the screen', 'below']] as const)('turns a switch %s once the search has brought it on', async (_what, how) => {
+    device = new Device(true, 'switch')
+    if (how === 'shown') device.shown = false
+    else device.below = true
+    const swipe = { ...base, kind: 'swipe', from: [0.5, 0.7], to: [0.5, 0.3], durationMs: 300 } as unknown as RawStep
+    // The recorded swipe does not bring it on here: the search has to.
+    const { matched } = await match([launch, swipe, tapOn(true, true)])
+    expect(matched.at(-1)!.turn).toEqual({ type: 'turnOff', selector: wifi })
+    expect(device.presses).toBe(1)
+  }, 20_000)
+})
+
+describe('a tap on a switch nothing names alone', () => {
+  // It goes at its point, as before, and from off it turns on what the person turned off.
+  it.each([[true, false, 'switch-state'], [false, true, 'switch-state'], [true, true, undefined], [false, false, undefined]] as const)('recorded %s, now %s', async (was, now, why) => {
+    device = new Device(now, 'switch', false)
+    device.twin = true
+    const { matched } = await match([launch, tapOn(was, false)])
+    const last = matched.at(-1)!
+    expect(last).not.toHaveProperty('turn')
+    expect(device.presses).toBe(1)
+    if (why) expect(last.fragile).toBeDefined()
+    expect(last.fragile === 'switch-state').toBe(why !== undefined)
+  })
+})
+
+describe('a tap on a switch right after another touch', () => {
+  // A screen can show a switch's default before the value the app stored: "already on" is not believed that soon.
+  it('waits for the stored value, and turns it', async () => {
+    let now = 0
+    let stored = Infinity
+    device = new Device(true, 'switch')
+    const tree = device.tree.bind(device)
+    device.tree = () => { if (now >= stored) { stored = Infinity; device.on = false } return tree() }
+    device.press = () => { device.presses++; if (device.presses === 1) stored = now + 300; else device.on = !device.on }
+    const elsewhere = { ...base, kind: 'tap', point: [0.2, 0.8] } as unknown as RawStep
+    const { matched } = await match([launch, elsewhere, tapOn(false, true)], { clock: { now: () => { now += 5; return now }, sleep: async (ms: number) => { now += ms } } })
+    expect(matched.at(-1)!.turn).toEqual({ type: 'turnOn', selector: wifi })
+    expect(device.presses).toBe(2)
+    expect(device.on).toBe(true)
+  })
+})

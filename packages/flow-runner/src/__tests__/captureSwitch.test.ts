@@ -1,0 +1,242 @@
+import { describe, it, expect } from 'vitest'
+import type { TouchObservation, UIElement } from '@tapflowio/protocol'
+import {
+  agentFlow, agentSteps, capturedStepLabel, matchStep, namedByVerify, switchAt, switchTurns, toFlowSteps, withoutSecretNames, withTurn,
+  type AgentAction, type AgentCapture, type RawStep,
+} from '../capture/index.js'
+import { controlSelector } from '../controls.js'
+import { runFlow, type FlowDriver } from '../engine.js'
+
+// Flow Capture writes a tap that turned a switch as `turnOn` / `turnOff`: which taps those are, and what the step is named by.
+const el = (over: Partial<UIElement>): UIElement => ({ role: 'switch', label: '', frame: { x: 0.8, y: 0.31, width: 0.12, height: 0.04 }, enabled: true, ...over })
+const at = (y: number) => ({ x: 0.8, y: y + 0.01, width: 0.12, height: 0.04 })
+/** A SwiftUI Toggle: a named row that is a switch, its text, and the unnamed switch that acts at its end. */
+const toggle = (label: string, on: boolean, y = 0.3): UIElement[] => [
+  el({ label, frame: { x: 0.04, y, width: 0.92, height: 0.06 }, checked: on }),
+  el({ role: 'text', label, frame: { x: 0.06, y: y + 0.01, width: 0.3, height: 0.04 } }),
+  el({ checked: on, frame: at(y) }),
+]
+/** An Android settings row: its title is text, and its switch has the id every row's has. */
+const settingsRow = (title: string, on: boolean, y: number): UIElement[] => [
+  el({ role: 'text', label: title, identifier: 'android:id/title', frame: { x: 0.06, y: y + 0.01, width: 0.4, height: 0.04 } }),
+  el({ identifier: 'android:id/switch_widget', rowLabel: title, checked: on, frame: at(y) }),
+]
+const KNOB: [number, number] = [0.86, 0.33]
+const observed = (checked: boolean | undefined, over: Partial<TouchObservation> = {}): TouchObservation =>
+  ({ point: { x: KNOB[0], y: KNOB[1] }, moving: false, ...(checked === undefined ? {} : { checked }), ...over })
+const tap = (atMs: number, touched?: TouchObservation, over: object = {}): RawStep =>
+  ({ kind: 'tap', at: atMs, endAt: atMs + 50, outcome: 'landed', messages: [], point: KNOB, ...(touched ? { touched } : {}), ...over }) as unknown as RawStep
+
+describe('controlSelector', () => {
+  it('names a Toggle\'s inner switch by its row, in whole', () => {
+    const tree = toggle('Wi-Fi', true)
+    expect(controlSelector(tree, tree[2]!)).toEqual({ label: 'Wi-Fi', exact: true })
+  })
+
+  it('names an Android settings switch by its row\'s title, never by the id every row has', () => {
+    const tree = [...settingsRow('Bold text', false, 0.3), ...settingsRow('High contrast', true, 0.4)]
+    expect(controlSelector(tree, tree[1]!)).toEqual({ label: 'Bold text', exact: true })
+    // Alone on the screen the id finds it, and finds any other page's switch as well.
+    const { rowLabel: _none, ...untitled } = tree[1]!
+    expect(controlSelector([untitled], untitled)).toBeNull()
+  })
+
+  it('takes an id of the app\'s own', () => {
+    const tree = [el({ identifier: 'com.app:id/notify', checked: true })]
+    expect(controlSelector(tree, tree[0]!)).toEqual({ id: 'com.app:id/notify' })
+  })
+
+  it('does not name one by its position, nor by a row with two switches', () => {
+    const twins = [el({ identifier: 'com.app:id/s', checked: true }), el({ identifier: 'com.app:id/s', checked: true, frame: at(0.5) })]
+    expect(controlSelector(twins, twins[0]!)).toBeNull()
+    const card = el({ role: 'cell', label: 'Card', frame: { x: 0, y: 0.2, width: 1, height: 0.5 } })
+    const two = [card, el({ checked: true }), el({ checked: true, frame: at(0.5) })]
+    expect(controlSelector(two, two[1]!)).toBeNull()
+  })
+})
+
+describe('switchAt', () => {
+  it('finds the switch where the touch lay in the element the app reported, after a list moved', () => {
+    const tree = [...toggle('Other', false, 0.3), ...toggle('Wi-Fi', true, 0.5)]
+    const touched = observed(true, { element: { label: 'Wi-Fi', traits: 0, frame: { x: 0.04, y: 0.3, width: 0.92, height: 0.06 } } } as Partial<TouchObservation>)
+    expect(switchAt(tree, KNOB, touched)).toMatchObject({ control: { frame: at(0.5) }, selector: { label: 'Wi-Fi' } })
+  })
+
+  // Code review: after a fling the nearest switch with the shared id is another row's, and would be written by that row's title.
+  it('does not take another settings row for the one touched once the list rests elsewhere', () => {
+    const touched = observed(false, { element: { identifier: 'android:id/switch_widget', traits: 0, frame: at(0.3) } } as Partial<TouchObservation>)
+    const rows = (dy: number) => [...settingsRow('Bold text', false, 0.3 - dy), ...settingsRow('High contrast', false, 0.4 - dy)]
+    expect(switchAt(rows(0), KNOB, touched)).toMatchObject({ selector: { label: 'Bold text' } })
+    expect(switchAt(rows(0.07), KNOB, touched)).toBeNull()
+    expect(switchAt(settingsRow('High contrast', false, 0.33), KNOB, touched)).toBeNull()
+  })
+
+  it('says which control it is when nothing names it alone', () => {
+    const twins = [...settingsRow('Same', false, 0.3), ...settingsRow('Same', false, 0.5)]
+    expect(switchAt(twins, KNOB)).toEqual({ control: twins[1], selector: null })
+  })
+
+  it('finds none on a caption, without a state, or where two that do not nest overlap', () => {
+    const row = settingsRow('Bold text', false, 0.3)
+    expect(switchAt(row, [0.1, 0.33])).toBeNull()
+    expect(switchAt([el({ label: 'Wi-Fi' })], KNOB)).toBeNull()
+    const over = [el({ label: 'A', checked: true }), el({ label: 'B', checked: true, frame: { x: 0.85, y: 0.32, width: 0.12, height: 0.04 } })]
+    expect(switchAt(over, [0.88, 0.33])).toBeNull()
+  })
+})
+
+describe('switchTurns', () => {
+  const of = (...steps: RawStep[]) => [...switchTurns(steps)]
+
+  it('is the opposite of the state the touch found it in', () => {
+    expect(of(tap(0, observed(false)), tap(5000, observed(true)))).toEqual([[0, true], [1, false]])
+  })
+
+  it.each([
+    ['says no state', tap(0, observed(undefined))],
+    ['has no report', tap(0)],
+    ['the app did not respond to', tap(0, observed(false, { acted: false }))],
+    ['stopped a moving list', tap(0, observed(false, { moving: true }))],
+    ['the device refused', tap(0, observed(false), { outcome: 'refused' })],
+    ['was left out', tap(0, observed(false), { dropped: 'retried' })],
+    ['was held', { ...tap(0, observed(false)), kind: 'longPress', durationMs: 900 } as unknown as RawStep],
+  ])('leaves out a touch that %s', (_what, step) => { expect(of(step)).toEqual([]) })
+
+  it('leaves out two quick taps on one switch that found it the same, and only those', () => {
+    expect(of(tap(0, observed(false)), tap(400, observed(false)))).toEqual([])
+    expect(of(tap(0, observed(false)), tap(1200, observed(false, { tapCount: 2 })))).toEqual([])
+    // A second apart, the first was not taken or the app asked for the same state twice: on, both times.
+    expect(of(tap(0, observed(false)), tap(1200, observed(false)))).toEqual([[0, true], [1, true]])
+    // Quick, but the first is seen to have turned it.
+    expect(of(tap(0, observed(false)), tap(400, observed(true)))).toEqual([[0, true], [1, false]])
+    // Another switch.
+    expect(of(tap(0, observed(false)), tap(400, observed(false), { point: [0.86, 0.6] }))).toEqual([[0, true], [1, true]])
+    // The first is known to have done nothing.
+    expect(of(tap(0, observed(false, { acted: false })), tap(400, observed(false)))).toEqual([[1, true]])
+  })
+})
+
+describe('a turn on its way to the file', () => {
+  const tree = toggle('Wi-Fi', false)
+  const turn = { type: 'turnOn' as const, selector: { label: 'Wi-Fi', exact: true as const } }
+  const matched = () => withTurn(matchStep(tap(0, observed(false)), { tree }), turn)
+
+  it('takes the tap\'s place, without its `at`, and keeps the tap\'s point to fall back to', () => {
+    const { steps } = toFlowSteps([matched()])
+    expect(steps[0]!.step).toEqual(turn)
+    expect(steps[0]).not.toHaveProperty('turn')
+    expect(steps[0]!.unnamed).toEqual({ type: 'tapPoint', at: KNOB })
+    expect(capturedStepLabel(matched())).toMatch(/^turnOn/)
+  })
+
+  it('falls back to the point when its name holds a secret', () => {
+    const { steps } = toFlowSteps([matched()])
+    expect(withoutSecretNames(steps[0]!, ['Wi-Fi'])).toMatchObject({ step: { type: 'tapPoint' }, fragile: 'secret-name' })
+  })
+
+  it('falls back to the point of a tap that was only a point, when the row\'s title is a secret', () => {
+    const titled = withTurn({ raw: tap(0), step: { type: 'tapPoint' as const, at: KNOB } }, { type: 'turnOn', selector: { label: 'HomeNet', exact: true } })
+    expect(withoutSecretNames(toFlowSteps([titled]).steps[0]!, ['HomeNet'])).toMatchObject({ step: { type: 'tapPoint', at: KNOB } })
+  })
+
+  it('drops a reason about the tap\'s name, and keeps any other', () => {
+    const point = { raw: tap(0), step: { type: 'tapPoint' as const, at: KNOB } }
+    expect(withTurn({ ...point, fragile: 'no-selector' }, turn)).not.toHaveProperty('fragile')
+    expect(withTurn({ ...point, fragile: 'turned' }, turn).fragile).toBe('turned')
+  })
+
+  it('makes the swipe before it a scroll to the switch, for a tap that was only a point too', () => {
+    const list = (dy: number): UIElement[] => [0, 1, 2, 3, 4, 5].map((i) => el({ role: 'cell', label: `Row ${i}`, frame: { x: 0, y: 0.1 + i * 0.12 - dy, width: 1, height: 0.1 } }))
+    const swipe = { kind: 'swipe', at: 0, endAt: 300, outcome: 'landed', messages: [], from: [0.5, 0.7], to: [0.5, 0.4], durationMs: 300 } as unknown as RawStep
+    const point = { raw: tap(1000), step: { type: 'tapPoint' as const, at: KNOB }, tree: [...list(0.3), ...settingsRow('Bold text', false, 0.3)] }
+    const { steps } = toFlowSteps([matchStep(swipe, { tree: list(0) }), withTurn(point, { type: 'turnOn', selector: { label: 'Bold text', exact: true } })])
+    expect(steps.map((s) => s.step)).toEqual([
+      { type: 'scroll', direction: 'down', until: { label: 'Bold text', exact: true } },
+      { type: 'turnOn', selector: { label: 'Bold text', exact: true } },
+    ])
+  })
+})
+
+describe('a scroll before a turn', () => {
+  // `{ label, exact, role }` finds an unnamed switch by its row's title in a turn, and nothing in a scroll.
+  it('is not made to search by a name that only a turn resolves', () => {
+    const list = (dy: number): UIElement[] => [0, 1, 2, 3, 4, 5].map((i) => el({ role: 'cell', label: `Row ${i}`, frame: { x: 0, y: 0.1 + i * 0.12 - dy, width: 1, height: 0.1 } }))
+    const swipe = { kind: 'swipe', at: 0, endAt: 300, outcome: 'landed', messages: [], from: [0.5, 0.7], to: [0.5, 0.4], durationMs: 300 } as unknown as RawStep
+    const selector = { label: 'Bold text', exact: true as const, role: 'switch' as const }
+    const point = { raw: tap(1000), step: { type: 'tapPoint' as const, at: KNOB }, tree: [...list(0.3), ...settingsRow('Bold text', false, 0.3)] }
+    const { steps } = toFlowSteps([matchStep(swipe, { tree: list(0) }), withTurn(point, { type: 'turnOn', selector })])
+    expect(steps.map((s) => s.step?.type)).toEqual(['swipe', 'turnOn'])
+  })
+})
+
+describe('agentSteps — a tap that turned a switch', () => {
+  const act = (atMs: number, over: Partial<Extract<AgentAction, { kind: 'tap' }>> = {}): AgentAction => ({ kind: 'tap', at: atMs, point: KNOB, ...over })
+  const read = (atMs: number, elements: UIElement[]) => ({ at: atMs, elements })
+  const only = (c: AgentCapture) => agentSteps(c)[0]!
+  const off = toggle('Wi-Fi', false), on = toggle('Wi-Fi', true)
+
+  it('is the way it was seen to turn, both ways', () => {
+    expect(only({ actions: [act(10)], trees: [read(5, off), read(20, on)] }).turn).toEqual({ type: 'turnOn', selector: { label: 'Wi-Fi', exact: true } })
+    expect(only({ actions: [act(10)], trees: [read(5, on), read(20, off)] }).turn).toEqual({ type: 'turnOff', selector: { label: 'Wi-Fi', exact: true } })
+  })
+
+  it.each<[string, AgentCapture]>([
+    ['the state stayed', { actions: [act(10)], trees: [read(5, on), read(20, on)] }],
+    ['nothing was read after', { actions: [act(10)], trees: [read(5, off)] }],
+    ['the next read is after the next action', { actions: [act(10), { kind: 'button', name: 'home', at: 15 }], trees: [read(5, off), read(20, on)] }],
+    ['the app said another state at the touch', { actions: [act(10, { observed: observed(true) })], trees: [read(5, off), read(20, on)] }],
+    ['the app did not respond', { actions: [act(10, { observed: observed(false, { acted: false }) })], trees: [read(5, off), read(20, on)] }],
+    ['another page came up', { actions: [act(10)], trees: [read(5, off), read(20, toggle('Bluetooth', true, 0.6))] }],
+    ['it was held', { actions: [act(10, { holdMs: 900 })], trees: [read(5, off), read(20, on)] }],
+  ])('is a tap when %s', (_why, c) => { expect(only(c)).not.toHaveProperty('turn') })
+
+  // Design review: a list item already chosen, tapped again, then a Verify that failed. What the agent reads after it is
+  // the reset app, where the item is not chosen, and `turnOff` passes there without pressing.
+  it('does not read a screen from after a Verify\'s reset as what the last tap did', () => {
+    const trees = [read(5, on), read(20, on), read(40, off)]
+    expect(only({ actions: [act(10)], trees, resets: [30] })).not.toHaveProperty('turn')
+    expect(only({ actions: [act(10)], trees }).turn?.type).toBe('turnOff')
+    // Nor one from before it as the screen a later tap was made on.
+    const later = agentSteps({ actions: [act(35)], trees: [read(5, on), read(40, off)], resets: [30] })
+    expect(later[0]).not.toHaveProperty('turn')
+  })
+
+  it('drops the turn, not the tap, when its name holds a typed secret', () => {
+    const row = (state: boolean) => settingsRow('HomeNet', state, 0.3)
+    const c: AgentCapture = { actions: [{ kind: 'type', text: 'HomeNet', at: 1, field: null }, act(10)], trees: [read(5, row(false)), read(20, row(true))] }
+    const s = agentSteps(c)[1]!
+    expect(s).not.toHaveProperty('turn')
+    expect(s.step).not.toBeNull()
+  })
+
+  it('reaches the flow, and is named again by Verify when it pressed', () => {
+    const own = (state: boolean) => [el({ identifier: 'wifi', label: state ? 'On' : 'Off', checked: state })]
+    const c: AgentCapture = { actions: [{ kind: 'launch', at: 0 }, act(10)], trees: [read(5, own(false)), read(20, own(true))] }
+    const made = agentFlow(agentSteps(c), { name: 'f' })
+    if (!made.ok) throw new Error('refused')
+    expect(made.flow.yaml).toContain('turnOn')
+    const k = made.flow.steps.findIndex((s) => s.type === 'turnOn')
+    const named = namedByVerify(c, made.flow, [{ index: k, status: 'passed', named: { id: 'wifi' } }], { name: 'f' })
+    expect(named.flow.steps[k]).toEqual({ type: 'turnOn', selector: { id: 'wifi' } })
+  })
+})
+
+describe('runFlow — what a turn says of its press', () => {
+  const device = (press: (state: boolean) => boolean, start: boolean) => {
+    let state = start, now = 0, taps = 0
+    const driver = { queryUITree: async () => { now += 5; return toggle('Wi-Fi', state) }, tap: async () => { taps++; state = press(state) }, screenshot: async () => Buffer.from('') } as unknown as FlowDriver
+    return { driver, taps: () => taps, clock: { now: () => now, sleep: async (ms: number) => { now += ms } } }
+  }
+  const run = async (d: ReturnType<typeof device>) => (await runFlow({ name: 'f', steps: [{ type: 'turnOff', selector: { text: 'Wi-Fi' } }] }, d.driver, { clock: d.clock, defaultTimeoutMs: 2000, nameTouches: true })).steps[0]!
+
+  it('says it pressed when it passed and when it did not turn, and nothing when it was so already', async () => {
+    expect(await run(device((s) => !s, true))).toMatchObject({ status: 'passed', pressed: true, named: { label: 'Wi-Fi', exact: true } })
+    const stays = device((s) => s, true)
+    expect(await run(stays)).toMatchObject({ status: 'failed', pressed: true })
+    expect(stays.taps()).toBe(1)
+    const already = await run(device((s) => !s, false))
+    expect(already.status).toBe('passed')
+    expect(already).not.toHaveProperty('pressed')
+    expect(already).not.toHaveProperty('named')
+  })
+})
