@@ -146,7 +146,7 @@ export const copy = {
     'mid-transition': 'Tapped while the screen was still changing from the tap before it, so it may now land on the new screen. Remove it if it was a stray second tap.',
     'secret-name': 'This step named text you made a secret, so the flow replays it by position instead.',
     turned: 'The app was turned another way here than when you recorded, so this may land on something else. Check it, or remove it.',
-    'switch-state': 'This was in the other state when you tapped it, and tapflow could not put it back before the tap, so the tap may turn it the other way. Check it, or remove it.',
+    'switch-state': 'This was in the other state when you tapped it, and tapflow could not repeat the tap from that state, so the flow may stop here or leave it the other way. Check it, or remove it.',
     'state-name': 'This switch is known only by a name that says whether it is on, so a run that starts in the other state will not find it. Give it an id in the app, or check that each run starts in the same state.',
   } satisfies Record<FragileReason, string>,
   skipReasons: {

@@ -3,7 +3,7 @@ import {
   recordedTurns, replaced, sameScreenShape, turnsBetween, type Direction,
   reportedTap, toScreen, replayStep, runFlow, scrollDirectionOf, segment, selectorFor, exactUntil, SocketFlowDriver, statusBarRect,
   diffAreas, SCREEN_DIFF_THRESHOLD, withoutAreas, type ScreenCells,
-  centre, namedAsRecorded, switchAt, switchTurns, withTurn, type FragileReason, type TurnStep,
+  namedAsRecorded, switchAt, switchTurns, withTurn, type FragileReason, type TurnStep,
   toFlowSteps, waitForStableScreen, madeMidTransition, type CapturedStep, type Flow, type FlowResult, type KeyModifier, type MatchContext,
   type PinchFingers, type RawStep, type ScreenRect, type ScrollDirection, type Selector, type Step, type StepExpect, type StepRange,
 } from '@tapflowio/flow-runner/browser'
@@ -589,7 +589,7 @@ export async function matchRange(
    * Turned off only when a press was seen to do it. A list item already chosen reads as a switch that is on does
    * (Compose `selectable`), tapping it leaves it chosen, and a `turnOff` would find it off after a reset and pass. So a
    * switch that is off by now (a setting a server kept) is first put back on, as the person had it, and then pressed: a
-   * switch goes off, a list item stays, and both are left as the recording left them. When it does not go off, the step
+   * switch goes off, a list item stays, and both are left as the recording left them; one whose only name went with the state is left on, marked. When it does not go off, the step
    * that put it back goes into the flow (`restored`), or its tap would start from the other state there.
    */
   let alreadyThere = false
@@ -628,12 +628,13 @@ export async function matchRange(
     hooks.signal.throwIfAborted()
     // The picture of the screen its elements are from: without those, both are the ones from before.
     const then = now ? { before: now.elements, touched: on.control, shot } : seen
-    // Its name went with the state: by the one it has now, where it was.
-    const again = byState && now ? switchAt(now.elements, centre(on.control)) : null
-    if (again?.selector && again.control.identifier === on.control.identifier) selector = again.selector
+    const put = back === 'turned' ? { restored, restoredByState } : {}
+    // Its name went with the state, and nothing else finds it: left on, not looked for. Whatever stands in its place, or
+    // reads as it might by now, can be another row's switch, which the press would turn off.
+    if (byState) return { ...then, ...put, fragile: 'switch-state' }
     const off = await press(false)
     if (off === 'turned') return { ...then, turn: step(false), byState }
-    return { ...then, ...(back === 'turned' ? { restored, restoredByState } : {}), ...(off === 'pressed' ? {} : { fragile: 'switch-state' as const }) }
+    return { ...then, ...put, ...(off === 'pressed' ? {} : { fragile: 'switch-state' as const }) }
   }
   /** `again` judges the tap once more on the screen a search brought the element onto (#1527): a row the tree did not
    *  hold, or held off the screen, cannot say before then whether its switch takes the touch, and is tapped with `at`

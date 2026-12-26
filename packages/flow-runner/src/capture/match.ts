@@ -563,15 +563,24 @@ export function switchAt(tree: UIElement[], point: Point, touched?: TouchObserva
 /**
  * How a flow names `control`, found on already where the tap turned it on, so that no press shows it in its other state:
  * the app's report of the touch does, by the label it had then under the same id. A name that is another now says the
- * state. A row's title is not reported, nor is anything known of a control with no id: those keep their name, unmarked.
+ * state. Where the report has no name for it, an id is taken over a name that may say the state, but not one that rows
+ * can share (`RESOURCE_ID`): that switch, and one with only a row's title (not reported), keep their name, unmarked.
  */
 export function namedAsRecorded(tree: UIElement[], control: UIElement, touched?: TouchObservation): { selector: Selector; byState?: true } | null {
-  const said = [touched?.element, touched?.button].filter((o) => o?.identifier && o.label)
-  const then = tree.map((e) => {
-    const was = e.label && isControl(e) && (e === control || sitsIn(control, e)) ? said.find((o) => o!.identifier === e.identifier) : undefined
-    return was ? { ...e, label: was.label! } : e
-  })
-  return controlSelectors(tree, control, { tree: then, control: then[tree.indexOf(control)]! })
+  const said = [touched?.element, touched?.button].filter((o) => o?.label)
+  // Whatever `controlSelector` may name it by: itself, or what a person aims at around it.
+  const ours = (e: UIElement) => e === control || (AIMED.has(e.role) && sitsIn(control, e))
+  const reported = (e: UIElement) => (e.label && ours(e) ? said.find((o) => o!.identifier && o!.identifier === e.identifier) : undefined)
+  const as = (change: (e: UIElement) => UIElement) => {
+    const then = tree.map(change)
+    return controlSelectors(tree, control, { tree: then, control: then[tree.indexOf(control)]! })
+  }
+  if (tree.some(reported)) return as((e) => { const was = reported(e); return was ? { ...e, label: was.label! } : e })
+  // A name the report has too is a name it had in both states. Any other is as good as gone.
+  const same = (e: UIElement) => said.some((o) => o!.label === (e.label || e.rowLabel))
+  const kept = as((e) => (ours(e) && !same(e) ? { ...e, label: '', rowLabel: undefined } : e))
+  const selector = kept && !RESOURCE_ID.test(kept.selector.id ?? '') ? kept.selector : controlSelector(tree, control)
+  return selector && { selector }
 }
 
 /**

@@ -8,7 +8,10 @@ let device: Device
 vi.mock('@tapflowio/flow-runner/browser', async (importOriginal) => ({
   ...(await importOriginal<typeof import('@tapflowio/flow-runner/browser')>()),
   rangeStartOrientation: () => undefined,
-  waitForStableScreen: async () => (device.unread() ? null : { elements: device.tree() }),
+  waitForStableScreen: async () => {
+    if (device.pushes && device.presses === 1) device.pushed = true
+    return (device.unread() ? null : { elements: device.tree() })
+  },
   replayStep: async (_c: unknown, _s: string, raw: RawStep) => { device.raw.push(raw.kind); if (raw.kind === 'tap') device.press(raw.point) },
 }))
 const { matchRange, PauseLease } = await import('@/lib/flowCapture/runner')
@@ -37,12 +40,19 @@ class Device {
   pictureFails = false
   /** What says the switch's state: its own name, beside an id, or its row's title, with no id of its own. */
   says?: 'name' | 'title'
+  /** With `title`: once it was seen on, a row comes up in its place, with a switch that is on. */
+  pushes = false
+  pushed = false
+  other = true
+  otherTitle = 'Vibrate'
   unread(): boolean { return this.settleFails && this.presses === 1 }
   tree(): UIElement[] {
     if (!this.shown) return [el({ role: 'cell', label: 'Inbox', frame: { x: 0, y: 0.5, width: 1, height: 0.06 } })]
     if (this.says === 'title') {
       const rowLabel = this.on ? 'Sound is on' : 'Sound is off'
-      return [el({ rowLabel, identifier: 'android:id/switch_widget', checked: this.on }), ...[rowLabel, 'Settings', 'Volume', 'Ringtone'].map((label, i) => el({ role: 'text', label, frame: { x: 0.05, y: 0.31 + i * 0.1, width: 0.3, height: 0.04 } }))]
+      const page = [el({ rowLabel, identifier: 'android:id/switch_widget', checked: this.on }), ...[rowLabel, 'Settings', 'Volume', 'Ringtone'].map((label, i) => el({ role: 'text', label, frame: { x: 0.05, y: 0.31 + i * 0.1, width: 0.3, height: 0.04 } }))]
+      if (!this.pushed) return page
+      return [el({ rowLabel: this.otherTitle, identifier: 'android:id/switch_widget', checked: this.other }), el({ role: 'text', label: this.otherTitle, frame: { x: 0.05, y: 0.31, width: 0.3, height: 0.04 } }), ...page.map((e) => ({ ...e, frame: { ...e.frame, y: e.frame.y + 0.1 } }))]
     }
     const label = this.says ? { label: this.on ? 'On' : 'Off', identifier: 'wifi' } : this.named ? { label: 'Wi-Fi', identifier: 'wifi' } : { rowLabel: 'Wi-Fi', identifier: 'android:id/switch_widget' }
     const title = el({ role: 'text', label: 'Wi-Fi', frame: { x: 0.05, y: 0.31, width: 0.3, height: 0.04 } })
@@ -50,8 +60,9 @@ class Device {
     const twin = this.twin ? [title, el({ ...label, checked: false })].map((e) => ({ ...e, frame: { ...e.frame, y: 0.7 } })) : []
     return [title, el({ ...label, checked: this.on }), ...twin, ...(this.dialog ? [el({ role: 'button', label: 'Turn on Wi-Fi?', frame: { x: 0.1, y: 0.2, width: 0.85, height: 0.3 } })] : [])]
   }
-  press(_p: unknown): void {
+  press(p: unknown): void {
     this.presses++
+    if (this.pushed && Math.abs((p as number[])[1]! - KNOB[1]) < 0.02) { this.other = !this.other; return }
     if (this.dialog) return
     if (this.kind === 'switch') this.on = !this.on
     if (this.kind === 'choice') this.on = true
@@ -283,13 +294,32 @@ describe('a tap on a switch whose name says its state', () => {
     expect(flow).toEqual([{ type: 'turnOn', selector: { id: 'wifi' } }])
     expect(device.presses).toBe(0)
   })
-  it('is put back on and turned off again by the title it has each time', async () => {
+  it('is put back on and left so, marked, when its title went with the state', async () => {
     device = new Device(false, 'switch')
     device.says = 'title'
     const { flow, matched } = await match([launch, said(true)])
-    expect(flow).toEqual([{ type: 'turnOff', selector: { label: 'Sound is on', exact: true } }])
-    expect(matched.at(-1)!.fragile).toBe('state-name')
-    expect([device.presses, device.on]).toEqual([2, false])
+    expect(flow[0]).toEqual({ type: 'turnOn', selector: { label: 'Sound is off', exact: true } })
+    expect(matched.at(-1)).toMatchObject({ fragile: 'switch-state' })
+    expect([device.presses, device.on]).toEqual([1, true])
+  })
+  // CodeRabbit, #1571: every settings row's switch has one id, so its place and id do not say it is the same one.
+  it.each(['Vibrate', 'Sound is off'])('leaves alone the switch titled %s that came up in its place once it was put back on', async (title) => {
+    device = new Device(false, 'switch')
+    device.says = 'title'
+    device.pushes = true
+    device.otherTitle = title
+    const { flow, matched } = await match([launch, said(true)])
+    expect(device.other).toBe(true)
+    expect(device.presses).toBe(1)
+    expect(flow[0]).toEqual({ type: 'turnOn', selector: { label: 'Sound is off', exact: true } })
+    expect(matched.at(-1)).toMatchObject({ fragile: 'switch-state' })
+    expect(matched.at(-1)).not.toHaveProperty('turn')
+  })
+  it('recorded off, on by now, with no name reported: is named by its id', async () => {
+    device = new Device(true, 'switch')
+    device.says = 'name'
+    const { flow } = await match([launch, said(false)])
+    expect(flow).toEqual([{ type: 'turnOn', selector: { id: 'wifi' } }])
   })
   it('marks the step that put it back too, when that one stays', async () => {
     device = new Device(false, 'choice')

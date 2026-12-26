@@ -90,9 +90,36 @@ describe('namedAsRecorded', () => {
     expect(namedAsRecorded(now, now[0]!, said({ identifier: 'wifi', label: 'On' }))).toEqual({ selector: { label: 'On', exact: true } })
   })
   it('doubts nothing on a report of something else, or none', () => {
+    const row = [el({ identifier: 'com.app:id/toggle', label: 'On', checked: true })]
     for (const t of [undefined, observed(false), said({ identifier: 'other', label: 'Off' }), said({ label: 'Off' })]) {
-      expect(namedAsRecorded(now, now[0]!, t)).toEqual({ selector: { label: 'On', exact: true } })
+      // An id rows share is not taken over a name nothing says is wrong; one that is a control's own is.
+      expect(namedAsRecorded(row, row[0]!, t)).toEqual({ selector: { label: 'On', exact: true } })
+      expect(namedAsRecorded(now, now[0]!, t)).toEqual({ selector: { id: 'wifi' } })
     }
+  })
+  it('reads the name of a cell around the switch too, which is no control itself', () => {
+    const tree = [el({ role: 'cell', identifier: 'sound', label: 'Sound is on', frame: { x: 0, y: 0.3, width: 1, height: 0.06 } }), el({ checked: true })]
+    expect(namedAsRecorded(tree, tree[1]!, said({ identifier: 'sound', label: 'Sound is off' }))).toEqual({ selector: { id: 'sound' } })
+  })
+  it('keeps the name a report without an id had it under', () => {
+    // Neither has an id: the report may be of another element.
+    const bare = [el({ label: 'On', checked: true })]
+    expect(namedAsRecorded(bare, bare[0]!, said({ label: 'Off' }))).toEqual({ selector: { label: 'On', exact: true } })
+    expect(namedAsRecorded(now, now[0]!, said({ label: 'On' }))).toEqual({ selector: { label: 'On', exact: true } })
+  })
+  it('does not take the resource id of a row around it, and takes the row\'s name where the report had that one', () => {
+    const inRow = (row: Partial<UIElement>, label: string) => [el({ role: 'cell', frame: { x: 0, y: 0.3, width: 1, height: 0.06 }, ...row }), el({ label, checked: true })]
+    const shared = inRow({ identifier: 'com.app:id/row' }, 'Wi-Fi')
+    expect(namedAsRecorded(shared, shared[1]!, observed(false))).toEqual({ selector: { label: 'Wi-Fi', exact: true } })
+    const titled = inRow({ label: 'Sound' }, 'On')
+    expect(namedAsRecorded(titled, titled[1]!, said({ label: 'Sound' }))).toEqual({ selector: { label: 'Sound', exact: true } })
+  })
+  it('takes the id of the row around an unnamed switch, and keeps the name where the id finds two', () => {
+    const [row, text, knob] = toggle('Wi-Fi is on', true)
+    const tree = [{ ...row!, identifier: 'wifi' }, text!, knob!]
+    expect(namedAsRecorded(tree, knob!, observed(false))).toEqual({ selector: { id: 'wifi' } })
+    const two = [now[0]!, el({ identifier: 'wifi', role: 'switch', label: 'Other', checked: true, frame: at(0.6) })]
+    expect(namedAsRecorded(two, two[0]!, observed(false))).toEqual({ selector: { label: 'On', exact: true } })
   })
 })
 
