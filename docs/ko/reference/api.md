@@ -1275,6 +1275,7 @@ Each step (JSON):
   effect       string   선택  "confirmed" | "failed". 다른 값이면 저장하지 않습니다
   suggestions  array    선택  실패한 단계에만 최대 3개를 저장합니다: [{ yaml, element: { role, label, identifier? } }]. yaml이 "tapOn: ", "turnOn: ", "turnOff: " 중 하나로 시작하고 최대 600자이며, role, label, identifier가 각각 최대 50자, 200자, 200자인 경우에만 제안을 저장합니다
   anchorFailure  object  선택  실패한 단계에만 저장합니다: { reason, missing?, expect }. reason은 "not-shown"(missing에 끝까지 빠진 요소) 또는 "already"(missing 없음)입니다. missing과 expect는 { appear?, gone? } 모양입니다. 각 목록은 id나 text가 있는 요소 { id?, text?, role?, checked?, selected?, ignoreNumbers? } 1~8개입니다. ignoreNumbers는 true이거나 없으며 text가 있는 appear 요소에만 붙습니다. 다른 키가 있거나 id나 text가 200자를 넘거나 missing의 요소가 expect에 없으면 통째로 저장하지 않습니다
+  load         object   선택  실패한 단계에만 저장합니다: { screenReads, slowestReadMs?, hostCpuPercent? }. slowestReadMs는 0 이상의 정수이고 screenReads가 0보다 클 때만 저장합니다. hostCpuPercent는 0에서 100까지입니다. 맞지 않는 값은 버리고, 둘 다 남지 않으면 객체 전체를 버립니다
 ```
 
 **응답 `200`**

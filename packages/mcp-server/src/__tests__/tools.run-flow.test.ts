@@ -249,6 +249,15 @@ describe('run_flow — install before replay', () => {
     expect(readField).toHaveBeenCalledWith('s1', expect.any(AbortSignal))
   })
 
+  it('tells how busy the machine was with a failed step', async () => {
+    const client = fakeClient([])
+    const listDevices = vi.fn(async (_ms?: number) => [{ resources: { cpuPercent: 93 }, devices: [{ sessionId: 's1' }] }])
+    ;(client as unknown as { listDevices: typeof listDevices }).listDevices = listDevices
+    const result = await runFlow(parseFlow('steps:\n  - assertVisible: { text: Nowhere, timeout: 0.2 }\n', 'f.yaml'), makeFlowDriver(client, 's1', undefined))
+    expect(result.steps[0]!.load).toMatchObject({ screenReads: expect.any(Number) as number, hostCpuPercent: 93 })
+    expect(listDevices).toHaveBeenCalledWith(1_000)
+  })
+
   it('missing buildId on launchApp is an environment failure', async () => {
     const calls: string[] = []
     const client = fakeClient(calls)

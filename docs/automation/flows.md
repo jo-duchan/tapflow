@@ -493,7 +493,11 @@ Distinguishing `1` from `2` matters: a product failure (`1`) and an infrastructu
 
 A run cancelled while its flows are running leaves its session and, when it is being recorded, marks the record cancelled before it exits. A second signal exits at once.
 
+### When a step fails {#failed-steps}
+
 A failed flow leaves a screenshot from the point of failure in `.tapflow/artifacts/` (`--artifacts` changes it), and with `--junit` each flow is recorded as one `testcase`. A skipped flow is a `testcase` with `<skipped>`.
+
+Under a failed step's message, the runner prints how busy the machine was, as in `host CPU 96% · screen read 4 times, slowest 3.4 s`. The first part is the CPU use of the machine the device runs on, as its agent last reported it (every 5 seconds). The second is how many times that step read the screen, and the slowest read. High CPU use means the machine may have been too busy for the step to finish in time, so run the flow again before looking for a bug in the app. When CPU use is low and a read was slow, the app itself may have stopped responding, because reading the screen waits for the app to answer. The line never changes a flow's result or the exit code. A part that is not known is left out. The [run record](#run-records) keeps the line too.
 
 ## File location convention
 

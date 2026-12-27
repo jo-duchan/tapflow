@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto'
 import type {
+  AgentResources,
   NetworkStatePayload,
   BootRefusalReason, BrowserToRelay, CaptureObservation, ChromePayload, DeviceSummary, RunResetReport, PosturesPayload, InputErrorReason, LaunchApplied, LaunchOptions, ReachResult, ReachTarget, SessionTerminatedReason, UIElement,
   CapturePhase,
@@ -16,6 +17,7 @@ import { chromeOrientation, interfaceTurnOf, type InterfaceTurn } from '@tapflow
 export interface AgentSession {
   agentName?: string
   platform?: string
+  resources?: AgentResources
   devices: DeviceSummary[]
 }
 
@@ -1016,9 +1018,9 @@ export class TapflowClient {
     return Array.isArray(features) ? features.filter((f): f is string => typeof f === 'string') : []
   }
 
-  async listDevices(): Promise<AgentSession[]> {
+  async listDevices(timeoutMs = 5_000): Promise<AgentSession[]> {
     this.send({ type: 'agents:list' })
-    const msg = await this.waitFor((m) => m['type'] === 'agents:listed', 5_000)
+    const msg = await this.waitFor((m) => m['type'] === 'agents:listed', timeoutMs)
     return (msg['sessions'] as AgentSession[]) ?? []
   }
 

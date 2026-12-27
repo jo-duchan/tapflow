@@ -4,7 +4,7 @@
 // and `DeviceDetails`; the old `DeviceInfo` also collided with the relay's own `DeviceInfo`, which is
 // the *other* shape. Re-exported so this module stays the one import site for view code.
 import type { VideoSummary } from './runVideo'
-import type { AnchorFailure } from '@tapflowio/flow-runner/browser'
+import type { AnchorFailure, StepLoad } from '@tapflowio/flow-runner/browser'
 import type {
   AgentResources, AndroidButton, ChromeButton, ChromeData, ChromeRect,
   AndroidChrome, BrowserInbound, ChromePayload, DeviceDetails, DevicePosture, DeviceSummary,
@@ -187,6 +187,8 @@ export interface RunStep {
   suggestions?: { yaml: string; element: { role: string; label: string; identifier?: string } }[]
   /** A step that failed on its `expect` (#1148): which anchors and why, and the step's whole `expect`. */
   anchorFailure?: AnchorFailure
+  /** On a failed step: the host's CPU and how slowly the screen was read. */
+  load?: StepLoad
 }
 
 /**

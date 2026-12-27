@@ -1111,6 +1111,13 @@ describe('RelayClient — session lifecycle (#512, finding 4)', () => {
     await expect(install).resolves.toBeUndefined()
   })
 
+  it('waits for the device list no longer than it is told', async () => {
+    const { client } = await harness()
+    const began = Date.now()
+    await expect(client.listDevices(30)).rejects.toThrow('timed out')
+    expect(Date.now() - began).toBeLessThan(2_000)
+  })
+
   // `agents:list` carries no session on the wire, so no session ending can be about it.
   it('leaves a session-less waiter alone', async () => {
     const { client, push } = await harness()

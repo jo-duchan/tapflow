@@ -414,6 +414,31 @@ describe('flow run records', () => {
     ])
   })
 
+  describe('load', () => {
+    const post = async (load: unknown, status = 'failed') => {
+      const id = await create()
+      const step = { index: 0, name: 'tapOn("Save")', status, durationMs: 900, load }
+      await call('POST', `/api/v1/runs/${id}/flows/0`, bearer(PAT_CI), { status: 'failed', durationMs: 900, steps: [step] })
+      return ((await call('GET', `/api/v1/runs/${id}`, bearer(PAT_VIEW))).body.flows[0].steps as { load?: unknown }[])[0]!
+    }
+
+    it('keeps the numbers of a failed step, and nothing else', async () => {
+      const load = { screenReads: 4, slowestReadMs: 3400, hostCpuPercent: 96.4 }
+      expect((await post({ ...load, note: 'x' })).load).toEqual(load)
+      expect((await post({ screenReads: 0, hostCpuPercent: 12 })).load).toEqual({ screenReads: 0, hostCpuPercent: 12 })
+      expect((await post({ ...load, hostCpuPercent: 400 })).load).toEqual({ screenReads: 4, slowestReadMs: 3400 })
+    })
+
+    it.each([[{ screenReads: 0 }], [{ screenReads: 2, slowestReadMs: 'slow' }], ['busy'], [null]])('drops %j, and keeps the step', async (load) => {
+      expect(await post(load)).toMatchObject({ name: 'tapOn("Save")' })
+      expect(await post(load)).not.toHaveProperty('load')
+    })
+
+    it('drops it on a step that passed', async () => {
+      expect(await post({ screenReads: 1, slowestReadMs: 5 }, 'passed')).not.toHaveProperty('load')
+    })
+  })
+
   // #1148: a failed step's anchors, whole or not at all — Run detail tells a person to remove these lines from the flow,
   // and a cut text or a dropped key is a line the file does not have.
   describe('anchorFailure', () => {

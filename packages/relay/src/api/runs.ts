@@ -173,6 +173,17 @@ function anchorSides(v: unknown): AnchorSides | null {
   return { ...(appear ? { appear } : {}), ...(gone ? { gone } : {}) }
 }
 
+/** What a failed step says of the machine's load, or null: numbers only, and nothing without a read or a CPU. */
+function stepLoad(v: unknown): { screenReads: number; slowestReadMs?: number; hostCpuPercent?: number } | null {
+  if (!isObj(v)) return null
+  const screenReads = nonNegInt(v.screenReads) ?? 0
+  const slowestReadMs = screenReads > 0 ? nonNegInt(v.slowestReadMs) : null
+  const cpu = v.hostCpuPercent
+  const hostCpuPercent = typeof cpu === 'number' && cpu >= 0 && cpu <= 100 ? cpu : null
+  if (slowestReadMs === null && hostCpuPercent === null) return null
+  return { screenReads, ...(slowestReadMs !== null ? { slowestReadMs } : {}), ...(hostCpuPercent !== null ? { hostCpuPercent } : {}) }
+}
+
 /**
  * Which anchors a step failed on (#1148), kept whole or not at all, like `suggestions`: Run detail tells a person to
  * find these lines in the flow and remove them, and from `expect` whether that would leave an empty list. A cut text,
@@ -459,6 +470,7 @@ export async function handleReportFlow(
   const steps: {
     index: number; name: string; status: string; durationMs: number; message?: string; reach?: string; reachNote?: string; effect?: string
     suggestions?: ReturnType<typeof suggestions>; anchorFailure?: StoredAnchorFailure
+    load?: NonNullable<ReturnType<typeof stepLoad>>
   }[] = []
   for (const s of body.steps as unknown[]) {
     if (!isObj(s) || typeof s.status !== 'string' || !STEP_STATUSES.has(s.status)) {
@@ -471,6 +483,7 @@ export async function handleReportFlow(
     const reachNote = reach === 'unchecked' ? str(s.reachNote, MAX_STEP_MESSAGE) : null
     const effect = typeof s.effect === 'string' && STEP_EFFECTS.has(s.effect) ? s.effect : null
     const anchors = s.status === 'failed' ? anchorFailure(s.anchorFailure) : null
+    const load = s.status === 'failed' ? stepLoad(s.load) : null
     steps.push({
       index: nonNegInt(s.index) ?? steps.length,
       name: str(s.name, MAX_NAME) ?? '',
@@ -482,6 +495,7 @@ export async function handleReportFlow(
       ...(effect !== null ? { effect } : {}),
       ...(suggested.length > 0 ? { suggestions: suggested } : {}),
       ...(anchors !== null ? { anchorFailure: anchors } : {}),
+      ...(load !== null ? { load } : {}),
     })
   }
   const planned = (JSON.parse(run.flows_json) as { name: string; file: string | null }[])[idx]
