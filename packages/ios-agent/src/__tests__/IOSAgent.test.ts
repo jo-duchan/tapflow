@@ -7566,6 +7566,24 @@ describe('IOSAgent', () => {
       browser.close()
     })
 
+    it('does not take a device offline by a request older than its boot', async () => {
+      const agent = new IOSAgent({ intervalMs: 50 }, mockSimctl(true))
+      await agent.connect(`ws://127.0.0.1:${port}`)
+      const browser = await bootedSession(agent)
+      const states = [...internals(agent).deviceStates.values()] as unknown as { booted: boolean; bootSeq: number }[]
+      for (const state of states) state.booted = false
+      vi.spyOn(agent as unknown as { isBooted: (id: string) => Promise<boolean> }, 'isBooted')
+        .mockImplementation(async () => { for (const state of states) state.bootSeq++; return true })
+
+      browser.send(JSON.stringify({ type: 'network:set', requestId: 'rq-old', sessionId: agent.sessionId, payload: { offline: true } }))
+      const reply = await waitForType(browser, 'network:error')
+      expect(reply.requestId).toBe('rq-old')
+      expect(reply.message).toContain('restarted')
+
+      agent.disconnect()
+      browser.close()
+    })
+
     it('resolves the capability entry points against simctl when the cache says nothing is up', async () => {
       // `setNetworkOffline`/`networkState` are the in-process path — no session id, so they *find*
       // the device. They read `booted`, which `initDeviceStates` clears on every reconnect, so after
