@@ -187,6 +187,20 @@ struct HardScreen: View {
 
 // MARK: - Gestures
 
+/// One request to a small page Apple keeps for connection checks, for what a flow's `setNetwork` changes. A session of
+/// its own each time, so no answer comes from a cache or over a connection that was already open.
+func fetchOnce(_ said: @escaping (String) -> Void) {
+    said("net.sending")
+    let config = URLSessionConfiguration.ephemeral
+    config.timeoutIntervalForRequest = 8
+    let session = URLSession(configuration: config)
+    session.dataTask(with: URL(string: "https://www.apple.com/library/test/success.html")!) { _, response, _ in
+        let ok = (response as? HTTPURLResponse)?.statusCode == 200
+        DispatchQueue.main.async { said(ok ? "net.ok" : "net.failed") }
+    }.resume()
+    session.finishTasksAndInvalidate()
+}
+
 /// What a flow's `longPressOn` and `pinch` steps act on. A quick tap and a long press on the same element say
 /// different things, so a long press that arrived as a tap is visible as one.
 struct GesturesScreen: View {
@@ -202,8 +216,14 @@ struct GesturesScreen: View {
 
     private func content(landscape: Bool) -> some View {
         VStack(spacing: 20) {
-            Text(landscape ? "orientation:landscape" : "orientation:portrait")
-                .accessibilityIdentifier("gesture.orientation")
+            // Beside the label, not under it: a phone in landscape has no height to spare.
+            HStack {
+                Text(landscape ? "orientation:landscape" : "orientation:portrait")
+                    .accessibilityIdentifier("gesture.orientation")
+                Spacer()
+                Button("Fetch") { fetchOnce(status.tapped) }
+                    .accessibilityIdentifier("net.fetch")
+            }
             Text("Hold me")
                 .frame(maxWidth: .infinity, minHeight: 64)
                 .background(Color.blue.opacity(0.2))

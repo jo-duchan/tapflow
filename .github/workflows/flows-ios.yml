@@ -123,7 +123,8 @@ jobs:
           TAPFLOW_TOKEN=$(playground/sample-apps/ci-stack.sh "$RUNNER_TEMP/stack" ios tf-flows 4100)
           echo "::add-mask::$TAPFLOW_TOKEN"
           export TAPFLOW_TOKEN
-          node playground/sample-apps/check-flows.mjs --platform ios --device tf-flows \
+          # Nobody is there to approve tapflow's network extension, so the flows that go offline are left out.
+          node playground/sample-apps/check-flows.mjs --platform ios --device tf-flows --no-network \
             --relay ws://localhost:4100 --out "$RUNNER_TEMP/out"
 
       # Logs and failure screenshots only: the stack directory also holds the throwaway relay's credentials.
