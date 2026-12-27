@@ -7,7 +7,7 @@ import { isSecretName, type InElement, type NetworkPosition, type Selector, type
 import { keyboardArea } from '../effect.js'
 import { expectedFor, type ExpectWarning } from './expected.js'
 import { mentionsSecret, secretPieces, selectorHoldsSecret, stepHoldsSecret } from './secrets.js'
-import { AIMED, centre, givesWay, hitTest, recordedSelector, sitsIn, switchAt, target, toFlowSteps, flowSteps, withTurn, type CapturedStep, type FragileReason, type TurnStep } from './match.js'
+import { AIMED, CUT_SHORT_MS, centre, givesWay, hitTest, recordedSelector, sitsIn, switchAt, target, toFlowSteps, flowSteps, withTurn, type CapturedStep, type FragileReason, type TurnStep } from './match.js'
 import { LONG_PRESS_MS, type Point, type RawStep } from './segment.js'
 import { flowToYaml } from './yaml.js'
 import { agreeEffects, withoutSecretAnchors } from './effects.js'
@@ -53,6 +53,8 @@ export type AgentAction = (
   | { kind: 'key'; code: string }
   | { kind: 'button'; name: string }
   | { kind: 'launch' }
+  /** `set_network`, once the device took it. */
+  | { kind: 'network'; offline: boolean }
   | { kind: 'clearState'; bundleId?: string }
   | { kind: 'openUrl'; url: string }
   /**
@@ -81,6 +83,9 @@ export interface AgentCapture {
   /** When a Verify reset the device the capture is on: a tree read after one is of another run, and says nothing of what
    *  was done before it. */
   resets?: number[]
+  /** Each time the device said where its network is, asked or not: what tells a step done offline, and a device that
+   *  came back online by itself. The first is where the capture began, when that was known. */
+  networks?: Array<{ at: number; offline: boolean }>
 }
 
 /** Where a step's name came from: the agent's own element, its observation of the touch, the tree it had just read, a
@@ -101,6 +106,8 @@ export interface AgentStep extends CapturedStep {
   /** A tap the app did not respond to (Manual's rule): offered to be left out, never left out by itself. */
   noResponse?: true
   landed?: TouchLanding
+  /** A network switch the agent did not make: a reset, a boot or the device itself did, between two steps. */
+  unasked?: true
   /** A name for it held a secret's value, so it was not used: named by the next way, or left a point. A step with no
    *  other way to be named (a `run_flow`'s) is left out (`step: null`). */
   withheld?: true
@@ -109,7 +116,7 @@ export interface AgentStep extends CapturedStep {
 /** The relay-record half of a step, which an agent's step has none of: only its time, and a swipe's ends, are read
  *  (`toFlowSteps` reads `raw` for a typed field's `replace`, which an agent's typing never has). */
 function raw(at: number, swipe?: { from: Point; to: Point; durationMs: number }): RawStep {
-  const base = { at, endAt: at, outcome: 'landed' as const, messages: [] }
+  const base = { at, endAt: at + (swipe?.durationMs ?? 0), outcome: 'landed' as const, messages: [] }
   return swipe ? { ...base, kind: 'swipe', ...swipe } : { ...base, kind: 'button', name: 'agent' }
 }
 
@@ -175,7 +182,15 @@ export function agentSteps(capture: AgentCapture): AgentStep[] {
   const secrets = typedSecrets(actions)
   const leaks = (s: Selector): boolean => selectorHoldsSecret(s, secrets)
   const resets = capture.resets ?? []
+  /** Where the steps so far leave the network, as `segment` keeps it for a person's. */
+  let implied: boolean | undefined
   for (const [i, a] of actions.entries()) {
+    const offline = capture.networks?.filter((n) => n.at <= a.at).at(-1)?.offline ?? implied ?? false
+    if (implied !== undefined && implied !== offline && a.kind !== 'network') {
+      out.push({ raw: { ...raw(a.at), ...(implied ? { whileOffline: true as const } : {}) }, step: { type: 'setNetwork', network: offline ? 'offline' : 'online' }, origin: 'observed', unasked: true })
+    }
+    implied = offline
+    const first = out.length
     const nextAt = actions[i + 1]?.at ?? Infinity
     const before = treeBetween(capture.trees, Math.max(previousAt, ...resets.filter((r) => r <= a.at)), a.at)
     const after = treeBetween(capture.trees, a.at, Math.min(nextAt, ...resets.filter((r) => r > a.at)))
@@ -210,7 +225,7 @@ export function agentSteps(capture: AgentCapture): AgentStep[] {
         const seen = recordedSelector(a.observed)
         const mine = usable(a.selector)
         const observed = usable(seen)
-        const base = { raw: raw(a.at), ...common, ...(a.landed ? { landed: a.landed } : {}),
+        const base = { raw: { ...raw(a.at), endAt: a.at + (a.holdMs ?? 0) }, ...common, ...(a.landed ? { landed: a.landed } : {}),
           ...(a.observed?.acted === false ? { noResponse: true as const } : {}), ...(hid.any ? { withheld: true as const } : {}) }
         if (mine) {
           const asked = before && onlyMatch(before.elements, mine)
@@ -270,17 +285,28 @@ export function agentSteps(capture: AgentCapture): AgentStep[] {
         out.push({ raw: raw(a.at), step: { type: 'clearState', ...(a.bundleId ? { appId: a.bundleId } : {}) }, origin: 'agent', ...common })
         break
       case 'openUrl': out.push({ raw: raw(a.at), step: { type: 'openUrl', url: a.url }, origin: 'agent', ...common }); break
-      case 'flow':
+      case 'network':
+        out.push({ raw: raw(a.at), step: { type: 'setNetwork', network: a.offline ? 'offline' : 'online' }, origin: 'agent', ...common })
+        implied = a.offline
+        break
+      case 'flow': {
+        // Where each step of the block was done: its own switches count for the steps after them.
+        let off = offline
+        const at = (): RawStep => ({ ...raw(a.at), ...(off ? { whileOffline: true as const } : {}) })
         // A step holding a typed secret is left out by the check below: it has no other way to be named.
-        a.steps.forEach((step, k) => out.push({
-          raw: raw(a.at), step, origin: 'agent-step', block: a.block, ...(k >= a.passed ? { failed: true as const } : {}),
-        }))
+        a.steps.forEach((step, k) => {
+          out.push({ raw: at(), step, origin: 'agent-step', block: a.block, ...(k >= a.passed ? { failed: true as const } : {}) })
+          if (step.type === 'setNetwork' && k < a.passed) off = step.network === 'offline'
+        })
         // Only where a switch of the block's is in the list to be undone: one that failed is refused from a flow anyway.
         if (a.restored && a.steps.slice(0, a.passed).some((s) => s.type === 'setNetwork')) {
-          out.push({ raw: raw(a.at), step: { type: 'setNetwork', network: a.restored }, origin: 'agent-step', block: a.block })
+          out.push({ raw: at(), step: { type: 'setNetwork', network: a.restored }, origin: 'agent-step', block: a.block })
         }
+        implied = a.restored ? a.restored === 'offline' : off
         break
+      }
     }
+    if (offline && a.kind !== 'flow') for (let k = first; k < out.length; k++) out[k] = { ...out[k]!, raw: { ...out[k]!.raw, whileOffline: true } }
     const last = out.at(-1)
     if (a.kind === 'tap' && last && before && after && (last.step?.type === 'tapOn' || last.step?.type === 'tapPoint')) {
       const turn = turnOf(a, before.elements, after.elements)
@@ -325,6 +351,8 @@ export interface AgentFlow {
   /** For each of `steps`, the number of the listed step it came from (an expectation, its step's); `null` for one the
    *  export added (the app's clear-state and launch). How a Verify's failed step is told to the agent in its numbers. */
   origins: Array<number | null>
+  /** Indexes in `steps` of what going offline right after cuts short, for Verify not to watch (`EngineOptions.notObserved`). */
+  cutShort: number[]
   /** Written only when a step touches a point. */
   viewport?: Viewport
 }
@@ -423,6 +451,15 @@ const NO_EXPECTATION = 'Warning: no expectation — the flow checks only that ea
 const ACTING = new Set<Step['type']>(['tapOn', 'turnOn', 'turnOff', 'tapPoint', 'longPressOn', 'longPressPoint', 'inputText', 'inputSecret', 'pressKey',
   'imeAction', 'swipe', 'scroll', 'openUrl', 'pressButton', 'pinch', 'setOrientation', 'setPosture', 'setNetwork'])
 
+/** What can begin a request a switch right after it cuts off, as `cutsShort` counts a person's. */
+const BEGINS_A_REQUEST = new Set<Step['type']>(['tapOn', 'turnOn', 'turnOff', 'tapPoint', 'longPressOn', 'longPressPoint', 'pressKey', 'imeAction', 'swipe', 'scroll', 'pressButton', 'pinch'])
+
+/** Whether going offline came right after `action`, within the time a person's counts. The steps of one `run_flow` share
+ *  its time, so two in a row always did. */
+function cutOff(action: AgentStep, next: AgentStep): boolean {
+  return !next.unasked && next.raw.at - action.raw.endAt <= CUT_SHORT_MS
+}
+
 /** As many steps left out as this, or half of those that act, is called out in the file. */
 const MANY_DROPPED = 3
 
@@ -489,6 +526,22 @@ export function agentFlow(steps: readonly AgentStep[], j: AgentJudgement, opts: 
   const origins = withExpects.find((s) => s.step !== null)?.step?.type === 'clearState'
     ? [saidFrom[0]!, ...added, ...saidFrom.slice(1)]
     : [...added, ...saidFrom]
+  // A range that begins offline says so, where Manual's does: before the flow's own launch, so the app starts offline, or
+  // after the one the flow adds. By where the range begins, not by the first step kept: a switch the agent left out of it
+  // was left out on purpose.
+  const begins = steps[from - 1]!
+  const startsOffline = begins.raw.whileOffline === true && begins.step?.type !== 'setNetwork'
+  if (startsOffline) {
+    const start = flowStepsOut.findIndex((s) => s.type !== 'clearState')
+    const at = captured.launchAdded ? start + 1 : start
+    flowStepsOut.splice(at, 0, { type: 'setNetwork', network: 'offline' })
+    origins.splice(at, 0, null)
+  }
+  const cutShort = flowStepsOut.flatMap((s, i) => {
+    const next = flowStepsOut[i + 1]
+    const [k, n] = [origins[i], origins[i + 1]]
+    return BEGINS_A_REQUEST.has(s.type) && next?.type === 'setNetwork' && next.network === 'offline' && k != null && n != null && cutOff(steps[k - 1]!, steps[n - 1]!) ? [i] : []
+  })
   if (!flowStepsOut.some((s) => ACTING.has(s.type))) return { ok: false, refusals: [{ reason: 'nothing-done' }] }
 
   const notes: string[] = []
@@ -503,6 +556,9 @@ export function agentFlow(steps: readonly AgentStep[], j: AgentJudgement, opts: 
   if (afterFailure.length) notes.push(`Left out after they failed in an earlier Verify (dropped-after-verify-failure): ${afterFailure.map(label).join(', ')}`)
   // As exported: a swipe that became `scroll { until }` is not fragile any more.
   const fragile = chosen.flatMap((c, i) => (captured.steps[i]!.fragile && captured.steps[i]!.step?.type !== 'scroll' ? [`${label(c.k)} ${captured.steps[i]!.fragile}`] : []))
+  if (startsOffline) notes.push(`Starts offline, as the device was at ${label(from)}`)
+  const itself = chosen.filter((c) => (c.s as AgentStep).unasked).map((c) => label(c.k))
+  if (itself.length) notes.push(`The network changed without a switch by the agent (a reset, a boot or the device itself): ${itself.join(', ')}`)
   if (fragile.length) notes.push(`Fragile: ${fragile.join(', ')}`)
   const mismatched = chosen.filter((c) => (c.s as AgentStep).mismatch).map((c) => label(c.k))
   const withheld = chosen.filter((c) => (c.s as AgentStep).withheld)
@@ -522,5 +578,5 @@ export function agentFlow(steps: readonly AgentStep[], j: AgentJudgement, opts: 
   // The screen the points were made on, only where a step touches one: a selector finds its element on any screen.
   const viewport = opts.viewport && firstPointStep({ steps: flowStepsOut }) >= 0 ? { viewport: opts.viewport } : {}
   const yaml = flowToYaml({ name: j.name, ...(opts.appId ? { appId: opts.appId } : {}), ...viewport, steps: flowStepsOut }, { comment: header.join('\n') })
-  return { ok: true, flow: { steps: flowStepsOut, yaml, secrets, notes, comment: header.join('\n'), origins, ...viewport } }
+  return { ok: true, flow: { steps: flowStepsOut, yaml, secrets, notes, comment: header.join('\n'), origins, cutShort, ...viewport } }
 }

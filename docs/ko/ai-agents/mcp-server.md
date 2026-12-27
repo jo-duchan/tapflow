@@ -252,6 +252,7 @@ run_flow    → 수정한 플로우를 기기에서 재생해 확인
 | `type_text` | 포커스된 필드에 텍스트를 입력합니다. |
 | `press_key` | 키보드 키를 누릅니다. |
 | `press_button` | 하드웨어 버튼을 누릅니다. 홈, 잠금 버튼 등이 있습니다. |
+| `set_network` | 브라우저의 [네트워크 제어](/ko/testing/network-control)처럼 기기를 오프라인으로 전환하거나(`offline: true`) 다시 온라인으로 전환합니다. 다시 전환하거나 기기를 초기화하거나 부팅할 때까지 그 상태가 유지됩니다. AI 에이전트가 오프라인으로 전환한 기기는 AI 에이전트가 `disconnect_device`를 호출하거나 MCP 서버가 종료 요청을 받으면 온라인으로 돌아갑니다. 초기화나 부팅으로 기기가 온라인이 되면 다음 도구 결과에서 알려 줍니다. AI 에이전트가 연결할 때 기기가 이미 오프라인이었다면 `connect_device` 결과에 표시하고, 그사이 AI 에이전트가 온라인으로 전환하지 않았다면 끝날 때도 오프라인으로 둡니다. 요청을 도중에 끊으려면 탭과 [`setNetwork`](/ko/automation/flows#going-offline)를 `run_flow` 하나에 넣습니다. |
 
 ### 앱 {#tools-apps}
 
@@ -265,7 +266,7 @@ run_flow    → 수정한 플로우를 기기에서 재생해 확인
 
 | 도구 | 설명 |
 |------|-------------|
-| `run_flow` | YAML 플로우에 적힌 단계를 모델 호출 없이 그대로 재생합니다. AI 에이전트가 핀치 제스처를 하거나 기기를 회전하거나 접거나 오프라인으로 전환할 때도 이 도구를 사용합니다. [`pinch`](/ko/automation/flows#pinch), [`setOrientation`, `setPosture`](/ko/automation/flows#orientation-and-posture), [`setNetwork`](/ko/automation/flows#going-offline) 단계를 사용합니다. 플로우가 끝나면 네트워크를 실행 전 상태로 되돌립니다. 되돌리지 못하면 결과의 `networkNotRestored`에 이유가 표시되며 기기가 실행 전 상태가 아닐 수 있습니다. |
+| `run_flow` | YAML 플로우에 적힌 단계를 모델 호출 없이 그대로 재생합니다. AI 에이전트가 핀치 제스처를 하거나 기기를 회전하거나 접을 때, 탭 직후에 오프라인으로 전환할 때도 이 도구를 사용합니다. [`pinch`](/ko/automation/flows#pinch), [`setOrientation`, `setPosture`](/ko/automation/flows#orientation-and-posture), [`setNetwork`](/ko/automation/flows#going-offline) 단계를 사용합니다. 플로우가 끝나면 네트워크를 실행 전 상태로 되돌립니다. 되돌리지 못하면 결과의 `networkNotRestored`에 이유가 표시되며 기기가 실행 전 상태가 아닐 수 있습니다. |
 | `list_captured_steps` | 열린 캡처의 단계를 번호와 함께 보여 줍니다. 단계마다 셀렉터와 화면 좌표 중 무엇으로 저장되는지와 기대 요소 후보를 표시합니다([AI 에이전트 Flow Capture](/ko/ai-agents/agent-flow-capture)). |
 | `capture_flow` | AI 에이전트가 고른 단계와 기대 요소로 플로우를 만들고 `tapflow flow run`과 같은 방식으로 기기를 초기화한 뒤 재생합니다. 재생에 성공한 경우에만 YAML을 반환합니다. tapflow 에이전트가 전체 초기화를 지원하지 않는 이전 버전이면 결과의 `resetNote`에 대신 초기화한 범위가 나옵니다([AI 에이전트 Flow Capture](/ko/ai-agents/agent-flow-capture)). |
 | `list_runs` | `tapflow flow run`이 릴레이에 남긴 실행 기록을 최신순으로 나열합니다. 기본으로 한 번에 10개를 표시하며 상태, 빌드, 플로우 이름, CI 또는 로컬로 필터링할 수 있습니다. |

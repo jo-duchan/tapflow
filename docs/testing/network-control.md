@@ -19,7 +19,7 @@ On iOS, this needs a network extension the operator installs once on the Mac ([S
 
 When you finish, press **Bring device online**. On iOS, leaving the session also brings the device back online. On Android it does not: the emulator stays offline until it next starts in a session, a restart included, or until `tapflow flow run` resets it before a run.
 
-To repeat the check automatically, turn the steps you took into a flow with [Flow Capture](/testing/flow-capture#switching-the-network), or write the [`setNetwork`](/automation/flows#going-offline) step yourself.
+To repeat the check automatically, turn the steps you took into a flow with [Flow Capture](/testing/flow-capture#switching-the-network), or write the [`setNetwork`](/automation/flows#going-offline) step yourself. An AI agent switches the network with the MCP server's [`set_network`](/ai-agents/mcp-server#tools-input) tool.
 
 ## What is cut, and what is not {#what-is-cut-and-what-is-not}
 

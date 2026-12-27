@@ -237,6 +237,75 @@ describe('agentSteps', () => {
     expect(agentFlow(steps, { name: 'offline' }).ok).toBe(true)
   })
 
+  describe('a network switch of the agent\'s own (#1552)', () => {
+    const goes = (at: number, offline: boolean): AgentAction => ({ kind: 'network', at, offline })
+    const press = (at: number): AgentAction => ({ kind: 'button', at, name: 'home' })
+    const launch = (at: number): AgentAction => ({ kind: 'launch', at })
+    const names = (steps: ReturnType<typeof agentSteps>) => steps.map((s) => (s.step?.type === 'setNetwork' ? s.step.network : s.step?.type))
+    const flowOf = (c: AgentCapture, over: Partial<Parameters<typeof agentFlow>[1]> = {}) => {
+      const r = agentFlow(agentSteps(c), { name: 'n', ...over }, { appId: 'com.app' })
+      if (!r.ok) throw new Error(JSON.stringify(r.refusals))
+      return { ...r.flow, said: r.flow.steps.map((s) => (s.type === 'setNetwork' ? s.network : s.type)) }
+    }
+
+    it('is a step, and what follows is marked done offline', () => {
+      const steps = agentSteps(capture([launch(1), goes(10, true), press(20), goes(30, false), press(40)]))
+      expect(names(steps)).toEqual(['launchApp', 'offline', 'pressButton', 'online', 'pressButton'])
+      expect(steps.map((s) => s.raw.whileOffline)).toEqual([undefined, undefined, true, true, undefined])
+    })
+
+    it('adds a switch the device made by itself, and none for one the agent or its run_flow made', () => {
+      const back = agentSteps({ ...capture([launch(1), goes(10, true), press(20), press(40)]), networks: [{ at: 0, offline: false }, { at: 11, offline: true }, { at: 30, offline: false }] })
+      expect(names(back)).toEqual(['launchApp', 'offline', 'pressButton', 'online', 'pressButton'])
+      expect(back[3]!.unasked).toBe(true)
+      const flow: AgentAction = { kind: 'flow', at: 10, block: 1, passed: 1, source: { hash: 'h' }, restored: 'online', steps: [{ type: 'setNetwork', network: 'offline' }] }
+      const own = agentSteps({ ...capture([launch(1), flow, press(40)]), networks: [{ at: 0, offline: false }, { at: 11, offline: true }, { at: 12, offline: false }] })
+      expect(names(own)).toEqual(['launchApp', 'offline', 'online', 'pressButton'])
+      expect(own.some((s) => s.unasked)).toBe(false)
+    })
+
+    it('places each step of a run_flow by the switches before it in the block, so a range can start inside one', () => {
+      const block = (network: 'offline' | 'online'): AgentAction => ({ kind: 'flow', at: 10, block: 1, passed: 2, source: { hash: 'h' }, steps: [{ type: 'setNetwork', network }, { type: 'tapOn', selector: { id: 'login' } }] })
+      expect(flowOf(capture([launch(1), block('offline')]), { from: 3 }).said).toEqual(['clearState', 'launchApp', 'offline', 'tapOn'])
+      expect(flowOf(capture([launch(1), goes(5, true), block('online')]), { from: 4 }).said).toEqual(['clearState', 'launchApp', 'tapOn'])
+      // One that never ran in the block changed nothing for the steps after it.
+      const failed = agentSteps(capture([launch(1), { ...block('offline'), passed: 0 } as AgentAction, press(20)]))
+      expect(failed.map((s) => s.raw.whileOffline)).toEqual([undefined, undefined, undefined, undefined])
+    })
+
+    it('starts offline where the range did: ahead of its own launch, behind an added one', () => {
+      const networks = [{ at: 0, offline: true }]
+      const own = flowOf({ ...capture([launch(1), press(20)]), networks })
+      expect(own.said).toEqual(['clearState', 'offline', 'launchApp', 'pressButton'])
+      expect(own.origins).toEqual([null, null, 1, 2])
+      expect(own.notes).toContain('Starts offline, as the device was at #1')
+      const added = flowOf({ ...capture([press(10), press(20)]), networks })
+      expect(added.said).toEqual(['clearState', 'launchApp', 'offline', 'pressButton', 'pressButton'])
+      expect(added.origins).toEqual([null, null, null, 1, 2])
+    })
+
+    it('does not take a range offline first that begins with a switch', () => {
+      const f = flowOf({ ...capture([goes(5, false), launch(10), press(20)]), networks: [{ at: 0, offline: true }, { at: 6, offline: false }] })
+      expect(f.said).toEqual(['clearState', 'online', 'launchApp', 'pressButton'])
+    })
+
+    it('starts online where the range did, though the switch in it was left out', () => {
+      expect(flowOf(capture([launch(1), goes(10, true), press(20)]), { drop: [2] }).said).toEqual(['clearState', 'launchApp', 'pressButton'])
+    })
+
+    it('says which touch going offline right after cuts short', () => {
+      const cut = (c: AgentCapture) => { const f = flowOf(c); return f.cutShort.map((i) => f.said[i]) }
+      expect(cut(capture([launch(1), press(10), goes(3_010, true)]))).toEqual(['pressButton'])
+      expect(cut(capture([launch(1), press(10), goes(3_011, true)]))).toEqual([])
+      expect(cut(capture([launch(1), tapAt(10, [0.25, 0.82], { selector: { id: 'login' }, holdMs: 2_500 }), goes(3_500, true)]))).toEqual(['longPressOn'])
+      expect(cut(capture([launch(1), goes(5, true), press(10), goes(20, false)]))).toEqual([])
+      const together: AgentAction = { kind: 'flow', at: 10, block: 1, passed: 2, source: { hash: 'h' }, steps: [{ type: 'tapOn', selector: { id: 'login' } }, { type: 'setNetwork', network: 'offline' }] }
+      expect(cut(capture([launch(1), together]))).toEqual(['tapOn'])
+      // The device's own doing cut nothing on purpose.
+      expect(cut({ ...capture([launch(1), press(10), press(30)]), networks: [{ at: 0, offline: false }, { at: 20, offline: true }] })).toEqual([])
+    })
+  })
+
   it('leaves out a run_flow step holding a typed secret anywhere, and says so (CodeRabbit, #1248)', () => {
     const typed: AgentAction = { kind: 'type', at: 1, text: '4826', field: { secure: true } }
     const block: AgentAction = { kind: 'flow', at: 2, block: 1, passed: 4, source: { hash: 'h' }, steps: [

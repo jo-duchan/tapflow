@@ -427,6 +427,11 @@ export function reasonAdvice(reason: string | undefined): string {
 }
 
 
+/** How long a join waits to hear where the device's network is. An agent reads it in well under a second. */
+const JOINED_NETWORK_MS = 1_000
+/** How long the end of the process waits for devices to come back online. */
+const CLOSE_WAIT_MS = 1_500
+
 export class TapflowClient {
   private ws: WebSocket | null = null
   private lastClose: { code: number; reason: string } | null = null
@@ -682,11 +687,14 @@ export class TapflowClient {
    *  `pressButton` against before replaying. Same lifetime as `lifecycle`. */
   private readonly chromes = new Map<string, ChromePayload>()
   /** The latest network state heard for each session, asked for or not. `run_flow` puts the network back to it. */
+  private readonly networkListeners = new Set<(sessionId: string, state: NetworkStatePayload) => void>()
   private readonly networks = new Map<string, NetworkStatePayload>()
   /** How many times each session's device was reported back online by itself. */
   private readonly networkLosses = new Map<string, number>()
   /** Sessions whose device this client asked to go offline and has not seen online since, by the last such request: what a leave undoes. */
   private readonly tookOffline = new Map<string, string>()
+  /** Sessions whose device was offline as this client joined: left so, whatever a flow switched and put back in between. */
+  private readonly foundOffline = new Set<string>()
   /** The latest postures the relay sent for each session — what `run_flow`'s `setPosture` picks an id from. */
   private readonly postures = new Map<string, PosturesPayload>()
 
@@ -788,6 +796,9 @@ export class TapflowClient {
     }
     if (msg['type'] === 'network:state' && typeof msg['sessionId'] === 'string' && isNetworkState(msg['payload'])) {
       this.networks.set(msg['sessionId'], msg['payload'])
+      // Online by a reset, a boot or the device: what is taken offline from here on is this client's.
+      if (msg['requestId'] === undefined && isBackOnline(msg['payload'])) this.foundOffline.delete(msg['sessionId'])
+      for (const l of this.networkListeners) l(msg['sessionId'], msg['payload'])
       if (msg['payload'].available === false && msg['payload'].reason === 'enforcement-lost') {
         this.networkLosses.set(msg['sessionId'], this.networkLost(msg['sessionId']) + 1)
       }
@@ -911,6 +922,12 @@ export class TapflowClient {
     return () => { this.sendListeners.delete(listener) }
   }
 
+  /** Told of each `network:state`, asked for or not: where a session's device is. */
+  onNetworkState(listener: (sessionId: string, state: NetworkStatePayload) => void): () => void {
+    this.networkListeners.add(listener)
+    return () => { this.networkListeners.delete(listener) }
+  }
+
   /** Told of each `capture:observation` the relay passes on: what the agent saw of a touch this client sent. */
   onObservation(listener: (msg: CaptureObservation) => void): () => void {
     this.observationListeners.add(listener)
@@ -1007,6 +1024,7 @@ export class TapflowClient {
   /** @returns where a person can watch this session in the dashboard — see `watchUrlFor`. */
   /** `streaming` is the relay's word on whether the device's screen is streaming now: absent from an older relay. */
   async connectDevice(sessionId: string): Promise<{ watchUrl: string; streaming?: boolean }> {
+    const heard = this.networks.get(sessionId)
     // Nothing here reads the stream (binary is dropped on arrival; screenshots are REST), so the relay sends none.
     this.send({ type: 'session:start', sessionId, clientKind: 'mcp', stream: false })
     const msg = await this.waitFor(
@@ -1051,6 +1069,13 @@ export class TapflowClient {
       throw new Error(ended ? `${detail} — the relay ended this session (${ended})` : detail)
     }
     const streaming = msg['streaming']
+    // The relay asks a running device where its network is as someone joins, and the answer comes on its own. Waited for so
+    // the join can say the device is offline; one that does not come (Android could not read it) says nothing.
+    const capabilities = msg['capabilities']
+    if (streaming === true && Array.isArray(capabilities) && capabilities.includes('network-control') && this.networks.get(sessionId) === heard) {
+      await this.waitFor((m) => m['type'] === 'network:state' && m['sessionId'] === sessionId, JOINED_NETWORK_MS, sessionId).catch(() => undefined)
+    }
+    if (this.isOffline(sessionId) && !this.tookOffline.has(sessionId)) this.foundOffline.add(sessionId)
     return { watchUrl: this.watchUrlFor(sessionId, msg['watchUrl']), ...(typeof streaming === 'boolean' ? { streaming } : {}) }
   }
 
@@ -1098,6 +1123,7 @@ export class TapflowClient {
       this.send({ type: 'network:set', sessionId, requestId: randomUUID(), payload: { offline: false } })
     }
     this.networks.delete(sessionId)
+    this.foundOffline.delete(sessionId)
     this.send({ type: 'session:leave', sessionId })
     this.leaves.set(sessionId, (this.leaves.get(sessionId) ?? 0) + 1)
     this.held.delete(sessionId)
@@ -1627,7 +1653,7 @@ export class TapflowClient {
       NETWORK_ANSWER_MS, sessionId,
     )
     const owed = this.tookOffline.get(sessionId)
-    if (offline) this.tookOffline.set(sessionId, requestId)
+    if (offline && !this.foundOffline.has(sessionId)) this.tookOffline.set(sessionId, requestId)
     const undoes = this.tookOffline.get(sessionId)
     try {
       this.send({ type: 'network:set', sessionId, requestId, payload: { offline } })
@@ -1656,6 +1682,32 @@ export class TapflowClient {
     // Not an offline sent after this one: its answer is still to come.
     if (isBackOnline(msg['payload']) && this.tookOffline.get(sessionId) === undoes) this.tookOffline.delete(sessionId)
     return msg['payload']
+  }
+
+  /** The agent brought the device online itself: what it takes offline after that is its own to undo. Not in `setNetwork`,
+   *  which a flow's own switches go through too. */
+  forgetFoundOffline(sessionId: string): void {
+    this.foundOffline.delete(sessionId)
+  }
+
+  /** Whether this client has the device offline, and so owes it online when it leaves. */
+  tookItOffline(sessionId: string): boolean {
+    return this.tookOffline.has(sessionId)
+  }
+
+  /**
+   * Leave as the process ends: bring online every device this client took offline, then close. A dropped socket leaves a
+   * device as it is, and the next `connect_device` does not boot one that is up. Bounded, since the MCP client kills a
+   * server that is slow to go (the TypeScript SDK 2 s after its SIGTERM).
+   */
+  async close(waitMs = CLOSE_WAIT_MS): Promise<void> {
+    const owed = [...this.tookOffline.keys()].map((id) => this.setNetwork(id, false).catch(() => undefined))
+    if (owed.length) {
+      let timer: NodeJS.Timeout | undefined
+      await Promise.race([Promise.all(owed), new Promise((r) => { timer = setTimeout(r, waitMs) })])
+      clearTimeout(timer)
+    }
+    this.disconnect()
   }
 
   /** How many times this session's device was reported back online by itself (`enforcement-lost`). */

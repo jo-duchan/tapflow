@@ -19,7 +19,7 @@ iOS에서는 운영자가 Mac에 네트워크 확장을 한 번 설치해 두어
 
 확인을 마치면 **Bring device online**을 누르세요. iOS에서는 세션을 나가도 기기가 온라인으로 돌아옵니다. Android에서는 그렇지 않습니다. 에뮬레이터는 세션에서 다시 시작되거나(재시작 포함) `tapflow flow run`이 실행 전에 기기를 초기화할 때까지 오프라인으로 남습니다.
 
-같은 확인을 자동으로 반복하려면 [Flow Capture](/ko/testing/flow-capture#switching-the-network)로 테스트한 과정을 플로우로 만들거나 [`setNetwork`](/ko/automation/flows#going-offline) 단계를 직접 작성하세요.
+같은 확인을 자동으로 반복하려면 [Flow Capture](/ko/testing/flow-capture#switching-the-network)로 테스트한 과정을 플로우로 만들거나 [`setNetwork`](/ko/automation/flows#going-offline) 단계를 직접 작성하세요. AI 에이전트는 MCP 서버의 [`set_network`](/ko/ai-agents/mcp-server#tools-input) 도구로 네트워크를 전환합니다.
 
 <a id="무엇이-끊기고-무엇이-남는가"></a>
 

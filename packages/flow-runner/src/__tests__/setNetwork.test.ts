@@ -4,6 +4,7 @@ import { runFlow, type EngineOptions, type FlowDriver } from '../engine.js'
 import { SocketFlowDriver, type SessionDevice } from '../SocketFlowDriver.js'
 import { SessionChannel, type RelayMsg } from '../sessionChannel.js'
 import { parseFlow } from '../schema.js'
+import { positionOf, switchNetwork } from '../network.js'
 import { NetworkUnsupportedError } from '../errors.js'
 import { flowToYaml } from '../capture/yaml.js'
 import { stepHoldsSecret } from '../capture/secrets.js'
@@ -423,5 +424,38 @@ describe('SessionChannel.setNetwork', () => {
     ch.receive({ type: 'network:state', sessionId: 's1', payload: lost })
     ch.receive({ type: 'network:state', sessionId: 's2', payload: ONLINE })
     expect([ch.networkLost('s1'), ch.networkLost('s2')]).toEqual([2, 0])
+  })
+})
+
+describe('switchNetwork — one switch outside a flow', () => {
+  const go = (d: ReturnType<typeof device>, to: 'offline' | 'online') => switchNetwork(d.driver.setNetwork!, d.clock, to)
+
+  it('is done once the device says it is there', async () => {
+    const d = device()
+    expect(await go(d, 'offline')).toEqual({ done: true })
+    expect(await go(d, 'online')).toEqual({ done: true })
+    expect(d.calls).toEqual(['offline', 'online'])
+  })
+
+  it('asks a running app again, and gives up soon on one that is not there', async () => {
+    expect(await go(device((_o, n) => (n < 3 ? WAITING : OFFLINE)), 'offline')).toEqual({ done: true })
+    const none = device(() => WAITING)
+    expect(await go(none, 'offline')).toMatchObject({ done: true, why: expect.stringContaining('no app') })
+    expect(none.clock.now()).toBeLessThanOrEqual(2_000)
+  })
+
+  it('is not done on an unconfirmed answer, asked for longer, nor on a refusal, asked once', async () => {
+    const unsure = device((offline) => ({ offline, available: false, reason: 'state-unconfirmed' }))
+    expect(await go(unsure, 'offline')).toMatchObject({ done: false })
+    expect(unsure.clock.now()).toBeGreaterThan(10_000)
+    const refused = device(() => ({ offline: true, available: false, reason: 'filter-unavailable' }))
+    expect(await go(refused, 'offline')).toMatchObject({ done: false, why: expect.stringContaining('network filter') })
+    expect(refused.calls).toEqual(['offline'])
+  })
+
+  it('reads a position only from an answer that has one', () => {
+    expect([OFFLINE, ONLINE, WAITING].map(positionOf)).toEqual(['offline', 'online', 'offline'])
+    expect(positionOf({ offline: true, available: false, reason: 'state-unconfirmed' })).toBeUndefined()
+    expect(positionOf({ available: false, reason: 'state-unconfirmed' })).toBeUndefined()
   })
 })
