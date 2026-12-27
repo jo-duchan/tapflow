@@ -21,7 +21,7 @@ The example uses Claude Code in GitHub Actions.
 | Booted iOS simulator | The example's prompt connects to one. Boot it before the step runs. |
 | `TAPFLOW_TOKEN` | An API-type personal access token (PAT) (`view, builds:write`). Create it in **Settings → Tokens**, which Admins, Developers and QA can open. Store it as a CI secret. |
 | `ANTHROPIC_API_KEY` | Claude Code authenticates to the Anthropic API with it. Store it as a CI secret. |
-| MCP server and Claude Code | Install both in the job: `npm install -g @tapflowio/mcp-server @anthropic-ai/claude-code` (Node.js 22 or later). With npm 12 or later, add `--allow-scripts=@anthropic-ai/claude-code`, or `claude` does not run. |
+| MCP server and Claude Code | Install both in the job: `npm install -g @tapflowio/mcp-server @anthropic-ai/claude-code` (Node.js 22.14 or later). With npm 12 or later, add `--allow-scripts=@anthropic-ai/claude-code`, or `claude` does not run. |
 | `.mcp.json` | At the repository root, registering the MCP server. Use the one in [Authoring flows with an AI agent](/automation/ci#authoring-flows-with-an-agent). It hands the MCP server the step's `TAPFLOW_RELAY_URL` and `TAPFLOW_TOKEN`, so the AI agent reaches the relay the build was uploaded to. |
 | Runner tools | `bash`, `curl` and `jq`, which the step below uses |
 

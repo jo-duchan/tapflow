@@ -6,7 +6,7 @@
   "private": true,
   "packageManager": "pnpm@9.15.1",
   "engines": {
-    "node": ">=22.0.0"
+    "node": "^22.14.0 || >=23.6.0"
   },
   "scripts": {
     "build": "pnpm --filter @tapflowio/protocol build && pnpm --filter @tapflowio/agent-core build && pnpm --filter @tapflowio/flow-runner build && pnpm --filter @tapflowio/dashboard build && pnpm --filter @tapflowio/relay build && pnpm --filter @tapflowio/ios-agent build && pnpm --filter @tapflowio/android-agent build && pnpm --filter tapflow build && pnpm --filter @tapflowio/mcp-server build",
@@ -59,6 +59,9 @@
     "overrides": {
       "vitepress>vite@>=5.0.0 <6.4.6": "6.4.6"
     },
+    "neverBuiltDependencies": [
+      "better-sqlite3"
+    ],
     "patchedDependencies": {
       "next-themes@0.4.6": "patches/next-themes@0.4.6.patch"
     }

@@ -1,6 +1,6 @@
 ---
 title: 시스템 요구사항
-description: "릴레이 호스트, 기기를 실행하는 머신, 팀원의 브라우저에 필요한 환경을 안내합니다. Node.js 22, iOS용 Apple silicon Mac과 Xcode, Android용 Android SDK(Mac, Linux 또는 Windows PC)와 tapflow를 테스트한 macOS 및 Xcode 버전을 다룹니다."
+description: "릴레이 호스트, 기기를 실행하는 머신, 팀원의 브라우저에 필요한 환경을 안내합니다. Node.js 22.14, iOS용 Apple silicon Mac과 Xcode, Android용 Android SDK(Mac, Linux 또는 Windows PC)와 tapflow를 테스트한 macOS 및 Xcode 버전을 다룹니다."
 ---
 
 # 시스템 요구사항
@@ -11,8 +11,8 @@ tapflow는 세 부분으로 구성됩니다. 세 부분을 한 머신에서 실�
 
 ## 릴레이 {#relay-server}
 
-- Node.js 22 이상이 필요합니다.
-- macOS를 포함해 Node.js를 실행할 수 있는 모든 OS를 사용할 수 있습니다. 릴레이는 기기를 실행하지 않으므로 Xcode, 에뮬레이터, Apple silicon이 필요하지 않습니다.
+- Node.js 22.14 이상이 필요합니다. Node.js 23은 23.6 이상이어야 합니다.
+- x64 또는 arm64의 macOS, Linux, Windows를 사용할 수 있습니다. Linux는 Ubuntu 22.04나 Debian 12처럼 glibc 2.34 이상을 쓰거나 Alpine처럼 musl을 쓰는 배포판이어야 합니다. 그 밖의 시스템에서는 [릴레이의 데이터베이스 모듈을 따로 설치](/ko/troubleshooting/install-and-agents#database-module)하세요. 릴레이는 기기를 실행하지 않으므로 Xcode, 에뮬레이터, Apple silicon이 필요하지 않습니다.
 - Android 빌드를 업로드할 때 앱 이름, 버전, 패키지 이름을 읽으려면 릴레이 호스트에 Android SDK build-tools의 `aapt`가 필요합니다. `aapt`가 없으면 특정 앱에 업로드한 `.apk`는 거부되고 앱을 지정하지 않고 업로드한 파일은 알 수 없는 앱으로 분류됩니다.
 - 업로드한 iOS 빌드에 시뮬레이터용으로 빌드된 코드가 있는지는 Linux와 Docker를 포함한 모든 릴레이 호스트에서 확인합니다. 릴레이가 앱 실행 파일에서 각 슬라이스의 빌드 대상 플랫폼을 읽으므로 실제 기기용 빌드는 업로드할 때 거부됩니다. 배포 대상(deployment target)이 iOS 12 미만인 빌드처럼 플랫폼을 읽을 수 없는 빌드는 확인하지 않으므로 업로드된 뒤 열 때 실패할 수 있습니다([iOS 빌드가 업로드되지만 열리지 않음](/ko/troubleshooting/builds#ios-build-does-not-open)).
 
@@ -20,7 +20,7 @@ tapflow는 세 부분으로 구성됩니다. 세 부분을 한 머신에서 실�
 
 ## 기기를 실행하는 머신 {#agent}
 
-tapflow 에이전트는 시뮬레이터와 에뮬레이터를 시작하고 릴레이로 스트리밍합니다. 어느 머신이든 Node.js 22 이상이 필요합니다. Mac에서는 iOS와 Android를 함께 실행할 수 있고 Linux와 Windows PC에서는 Android만 실행합니다.
+tapflow 에이전트는 시뮬레이터와 에뮬레이터를 시작하고 릴레이로 스트리밍합니다. 어느 머신이든 릴레이와 마찬가지로 Node.js 22.14 이상(Node.js 23은 23.6 이상)이 필요합니다. Mac에서는 iOS와 Android를 함께 실행할 수 있고 Linux와 Windows PC에서는 Android만 실행합니다.
 
 ### iOS(Mac) {#ios}
 

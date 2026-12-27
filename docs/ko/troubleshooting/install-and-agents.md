@@ -34,6 +34,22 @@ pnpm 명령은 pnpm 10.4 이상에서 사용할 수 있습니다. pnpm 10.0~10.3
 
 tapflow를 업데이트할 때도 `npm update -g tapflow` 대신 이 명령을 사용하세요. npm은 옵션을 넣어 실행한 명령에만 허용을 적용합니다. npm과 pnpm이 `tapflow`와 `protobufjs`를 차단했다고 계속 표시할 수 있습니다. 이 두 스크립트가 없어도 tapflow는 정상으로 동작하므로 함께 표시되는 명령은 실행하지 않아도 됩니다.
 
+## 릴레이가 데이터베이스 모듈을 불러오지 못함 {#database-module}
+
+릴레이가 `Could not load the database module`을 출력하고 중지되면 메시지에 사용 중인 시스템이 표시되고 끝의 괄호 안에 이유가 나옵니다. 릴레이에는 x64와 arm64의 macOS, Linux, Windows용 모듈이 들어 있습니다. Linux에서는 glibc 2.34 이상이나 musl이 필요합니다.
+
+사용 중인 시스템이 여기에 해당하면 설치된 파일이 빠졌거나 손상된 것입니다. tapflow를 다시 설치하세요.
+
+Debian 11이나 32비트 ARM Linux 같은 다른 시스템에서는 npm으로 이 모듈의 버전 12를 tapflow와 함께 설치하세요. 릴레이는 자체 모듈을 불러올 수 없을 때 이 모듈을 사용합니다.
+
+```sh
+npm install -g tapflow better-sqlite3@12
+```
+
+npm 12 이상에서는 `--allow-scripts=better-sqlite3`를 추가하세요. 이 버전은 Node.js 메이저 버전마다 따로 빌드되므로 Node.js를 다른 메이저 버전으로 바꾼 뒤에는 명령을 다시 실행하세요.
+
+릴레이가 `Node.js 22.14 or later is required`를 출력하고 중지되면 Node.js를 업데이트하세요.
+
 ## 에이전트가 시작할 때 중지됨 {#agent-connection-issues}
 
 <a id="에이전트-연결-문제"></a>

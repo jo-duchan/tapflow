@@ -69,7 +69,7 @@ For the product direction and philosophy behind these — start anywhere, replay
 ## HOW
 
 ### Language & Stack
-- TypeScript throughout. No `any`. Node.js ≥ 22. Everything else is in each package's `package.json`.
+- TypeScript throughout. No `any`. Node.js ≥ 22.14. Everything else is in each package's `package.json`.
 
 ### Branches, Commits & Releases
 → [CONTRIBUTING.md](./CONTRIBUTING.md)

@@ -14,7 +14,7 @@ Mac 한 대에 tapflow를 설치하고 브라우저에서 앱을 테스트합니
 ::: info 시작하기 전에
 - **Apple silicon(M 시리즈) Mac**: iOS에 필요합니다. Intel Mac에서는 tapflow로 iOS 시뮬레이터를 실행할 수 없습니다. Android 에뮬레이터는 Intel Mac에서도 실행되지만 tapflow는 그 환경에서 테스트하지 않았습니다.
 - **tapflow를 테스트한 macOS 버전**: tapflow는 버전을 확인하지 않습니다. 다만 테스트한 macOS와 Xcode 버전은 [시스템 요구사항](/ko/operate/requirements)에 있는 버전뿐입니다.
-- **[Node.js](https://nodejs.org/) 22 이상**: tapflow를 설치하기 전에 설치하세요.
+- **[Node.js](https://nodejs.org/) 22.14 이상**: tapflow를 설치하기 전에 설치하세요.
 - **Apple 계정(iOS만 해당)**: App Store 또는 Apple 개발자 사이트에서 Xcode를 다운로드할 때 필요합니다. Xcode가 없으면 2단계에서 `tapflow setup`이 App Store를 열어 줄지 묻습니다.
 - **Mac의 관리자 비밀번호**: `tapflow setup`이 Homebrew와 JDK를 설치할 때와 Xcode 설정을 마무리할 때 묻습니다.
 - **테스트할 앱 빌드**: iOS는 시뮬레이터용 `.app.zip`, `.tar.gz`, `.tgz`, Android는 `.apk`가 필요합니다. 실제 기기용 `.ipa`는 업로드할 수 없습니다. 네이티브 코드가 있는 APK를 Apple silicon Mac의 에뮬레이터에 설치하려면 ABI에 `arm64-v8a`가 있어야 합니다([자세히](/ko/troubleshooting/builds#install-failed-no-matching-abis-—-apk-not-compatible-with-apple-silicon-emulator)). 아직 빌드가 없다면 앱 개발자에게 시뮬레이터 또는 에뮬레이터용 빌드를 요청하세요.

@@ -67,7 +67,7 @@ tapflow doctor android
 
 검사할 때 시뮬레이터나 AVD가 부팅되어 있을 필요는 없습니다. 세션에서 필요할 때 부팅합니다.
 
-- **공통**: Node.js 버전(22 이상)과 포트 4000의 사용 가능 여부를 검사합니다. `local.port` 값과 관계없이 포트 4000을 검사하며 실행 중인 릴레이를 포함해 포트가 이미 사용 중이면 실패합니다.
+- **공통**: Node.js 버전(22.14 이상, Node.js 23은 23.6 이상)과 포트 4000의 사용 가능 여부를 검사합니다. `local.port` 값과 관계없이 포트 4000을 검사하며 실행 중인 릴레이를 포함해 포트가 이미 사용 중이면 실패합니다.
 - **iOS**(macOS에서만): Xcode, `xcrun simctl`, 시뮬레이터, 네트워크 필터, 네트워크 훅과 훅의 심볼, Lean 모드를 검사합니다. Xcode가 없거나 선택되지 않았으면 Xcode, 네트워크 필터, 네트워크 훅만 검사합니다. 다른 OS에서 `tapflow doctor ios`를 실행하면 `iOS testing requires macOS.` 경고 하나를 출력합니다.
 - **Android**: Android SDK, adb, aapt(build-tools), AVD, Lean 모드를 검사합니다. SDK가 없으면 실패하고 AVD가 없으면 경고합니다.
 

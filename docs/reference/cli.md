@@ -67,7 +67,7 @@ tapflow doctor android
 
 A simulator or AVD does not need to be booted for these checks; it is booted when a session needs it.
 
-- **Common**: the Node.js version (22 or later), and whether port 4000 is free. The port check looks at 4000 whatever `local.port` is, and fails when the port is already in use, by a running relay too.
+- **Common**: the Node.js version (22.14 or later, or 23.6 or later on Node.js 23), and whether port 4000 is free. The port check looks at 4000 whatever `local.port` is, and fails when the port is already in use, by a running relay too.
 - **iOS** (macOS only): Xcode, `xcrun simctl`, a simulator, the network filter, the network hook, the network hook's symbols, and Lean mode. When Xcode is missing or not selected, only Xcode, the network filter and the network hook are checked. On another OS, `tapflow doctor ios` prints one warning, `iOS testing requires macOS.`
 - **Android**: the Android SDK, adb, aapt (build-tools), an AVD, and Lean mode. A missing SDK is a failure; a missing AVD is a warning.
 

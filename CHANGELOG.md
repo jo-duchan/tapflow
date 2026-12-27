@@ -7,6 +7,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- **Node.js 22.14 or later is now required** (on Node.js 23, 23.6 or later). On an older one the relay stops and says so, and `tapflow doctor` reports it. The database module the relay now uses crashes there.
+- **On Linux, the relay needs glibc 2.34 or later, or musl, on x64 or arm64.** Ubuntu 22.04 and Debian 12 have it. On an older or a 32-bit ARM system, install `better-sqlite3` 12 next to tapflow, and the relay uses that one.
+
+### Fixed
+
+- **The relay starts after a plain install or update with npm 12 or pnpm 10 and later.** They block install scripts by default, and the relay's database module was downloaded by one, so it stopped with `Could not locate the bindings file` although the install had succeeded. The relay package now carries the module, and nothing has to be allowed or compiled.
+
 ## [0.38.0] - 2026-12-27
 
 ### Added

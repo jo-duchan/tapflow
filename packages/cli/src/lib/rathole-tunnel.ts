@@ -16,7 +16,7 @@ const REMOTE_PID_FILE = '/tmp/tapflow-rathole.pid'
 // Bind every interface, not serverAddr itself: behind 1:1 NAT (EC2, GCP) the public IP is on no local
 // interface, so binding it fails. rathole's client dials only the first address it resolves (v0.5.0), so an
 // IPv6-first host gets [::] and anything else 0.0.0.0, since [::] fails on a VPS with IPv6 disabled.
-// `verbatim` is for Node 22.0, which ignores `order`; either keeps --dns-result-order from reordering the answer.
+// `verbatim` was for Node 22.0, which ignored `order` and is no longer supported; either keeps --dns-result-order from reordering the answer.
 async function serverBindAddr(serverAddr: string): Promise<string> {
   if (!serverAddr) throw new Error('tunnel.serverAddr is required in tapflow.config.json')
   const match = /^(\[[^\]]+\]|[^:[\]]+):(\d+)$/.exec(serverAddr.trim())

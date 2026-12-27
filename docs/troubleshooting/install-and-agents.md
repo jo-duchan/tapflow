@@ -34,6 +34,22 @@ The pnpm command needs pnpm 10.4 or later. On pnpm 10.0 to 10.3, update pnpm fir
 
 Use this command to update tapflow too, instead of `npm update -g tapflow`. npm applies the permission only to the command you pass it to. npm and pnpm may still list `tapflow` and `protobufjs` as blocked. tapflow works without those two scripts, so you do not need to run the command they suggest.
 
+## The relay cannot load its database module {#database-module}
+
+If the relay stops with `Could not load the database module`, the message names your system and ends with the reason in parentheses. The relay comes with this module for macOS, Linux and Windows on x64 and arm64. On Linux it needs glibc 2.34 or later, or musl.
+
+If your system is one of these, the installed files are missing or damaged. Install tapflow again.
+
+On another system, such as Debian 11 or 32-bit ARM Linux, install version 12 of the module beside tapflow with npm. The relay uses it when its own cannot load:
+
+```sh
+npm install -g tapflow better-sqlite3@12
+```
+
+With npm 12 or later, add `--allow-scripts=better-sqlite3`. This version is built for one major version of Node.js, so run the command again after you move to another.
+
+If the relay stops with `Node.js 22.14 or later is required`, update Node.js.
+
 ## The agent stops when it starts {#agent-connection-issues}
 
 ### AGENT ALREADY RUNNING {#agent-already-running}

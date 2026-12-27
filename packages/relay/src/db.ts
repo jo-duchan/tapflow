@@ -1,9 +1,10 @@
-import Database from 'better-sqlite3'
+import type Database from 'better-sqlite3'
 import fs from 'fs'
 import path from 'path'
 import { PlatformError } from '@tapflowio/agent-core'
 import { hashToken } from './lib/tokenHash.js'
 import { ensureDataDir } from './lib/dataDir.js'
+import { openDatabase } from './lib/sqlite.js'
 
 let db: Database.Database | null = null
 
@@ -24,7 +25,7 @@ export function closeDb(): void {
 
 export function initDb(dbPath: string): void {
   ensureDataDir(path.dirname(dbPath))
-  db = new Database(dbPath)
+  db = openDatabase(dbPath)
   db.pragma('journal_mode = WAL')
   db.pragma('foreign_keys = ON')
   runMigrations()

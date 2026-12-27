@@ -21,7 +21,7 @@ AI 에이전트는 스크린샷이나 열어 본 저장소 파일처럼 읽은 �
 | 부팅된 iOS 시뮬레이터 | 예제 프롬프트가 부팅된 시뮬레이터에 연결합니다. CI 단계가 실행되기 전에 부팅해 두세요. |
 | `TAPFLOW_TOKEN` | 개인 액세스 토큰(PAT)입니다. **Settings → Tokens**에서 API 유형(`view, builds:write`)으로 만드세요. 이 화면은 Admin, Developer, QA가 열 수 있습니다. 토큰은 CI 시크릿으로 저장하세요. |
 | `ANTHROPIC_API_KEY` | Claude Code가 이 키로 Anthropic API에 인증합니다. CI 시크릿으로 저장하세요. |
-| MCP 서버와 Claude Code | 작업 안에서 둘 다 설치하세요. `npm install -g @tapflowio/mcp-server @anthropic-ai/claude-code`(Node.js 22 이상) npm 12 이상에서는 `--allow-scripts=@anthropic-ai/claude-code`를 추가하세요. 추가하지 않으면 `claude`가 실행되지 않습니다. |
+| MCP 서버와 Claude Code | 작업 안에서 둘 다 설치하세요. `npm install -g @tapflowio/mcp-server @anthropic-ai/claude-code`(Node.js 22.14 이상) npm 12 이상에서는 `--allow-scripts=@anthropic-ai/claude-code`를 추가하세요. 추가하지 않으면 `claude`가 실행되지 않습니다. |
 | `.mcp.json` | MCP 서버를 등록하는 파일로, 저장소 루트에 둡니다. [AI 에이전트로 플로우 작성](/ko/automation/ci#authoring-flows-with-an-agent)에 있는 파일을 쓰세요. 이 파일의 설정으로 MCP 서버가 CI 단계의 `TAPFLOW_RELAY_URL`과 `TAPFLOW_TOKEN`을 받으므로 AI 에이전트는 빌드를 올린 릴레이에 접속합니다. |
 | 러너 도구 | 아래 CI 단계에서 쓰는 `bash`, `curl`, `jq` |
 

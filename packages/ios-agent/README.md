@@ -7,7 +7,7 @@ Controls iOS simulators via `xcrun simctl`, streams frames using SimulatorKit IO
 ## Requirements
 
 - macOS only
-- Node.js ≥ 22
+- Node.js ≥ 22.14
 - Xcode Command Line Tools (`xcrun`)
 
 ## Usage
