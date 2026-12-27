@@ -159,6 +159,20 @@ describe('flow run --parallel', () => {
     expect(process.exitCode).toBe(1)
   })
 
+  // A report that cannot be written is the environment's, but it must not hide what the flows already said.
+  it.each([
+    ['a failed flow', { retries: 0 }, ['failed'], 1],
+    ['a flaky flow under --fail-on-flaky', { retries: 1, failOnFlaky: true }, ['failed', 'passed'], 1],
+    ['a flaky flow without it', { retries: 1 }, ['failed', 'passed'], 2],
+  ] as const)('exits by the flows when the JUnit report cannot be written: %s', async (_, opts, attempts, code) => {
+    leases(A)
+    for (const a of attempts) mocks.runFlow.mockResolvedValueOnce(result('one', a))
+    const blocked = path.join(dir, 'file')
+    fs.writeFileSync(blocked, '')
+    await cmdFlowRun(flowFiles('one'), { parallel: 1, platform: 'ios', junit: path.join(blocked, 'r.xml'), ...opts })
+    expect(process.exitCode).toBe(code)
+  })
+
   it('records a retried flow once, and keeps its failure when a cancel lands in the retry', async () => {
     const posts: { url: string; body: Record<string, unknown> }[] = []
     vi.stubGlobal('fetch', vi.fn(async (url: string | URL, init?: RequestInit) => {

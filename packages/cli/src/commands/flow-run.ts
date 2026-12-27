@@ -773,6 +773,12 @@ export async function cmdFlowRun(files: string[], opts: FlowRunOptions): Promise
       const ranIdx = new Set(ran.map((r) => r.idx))
       const notRun = eligible.filter((i) => !ranIdx.has(i))
       const devices = new Set(ran.map((r) => r.sessionId)).size
+      // Before the report is written: a throw there exits by these.
+      const results = [...refused.map((r) => r.result), ...ran.map((r) => r.result)]
+      const failed = results.filter((r) => outcomeOf(r) === 'failed')
+      const flaky = results.filter((r) => outcomeOf(r) === 'flaky').length
+      sawProductFailure = failed.some((r) => (r.failureKind ?? 'product') !== 'environment')
+      gated = flaky > 0 && opts.failOnFlaky === true
       if (opts.junit) {
         const left: SkippedFlow[] = notRun.map((i) => ({ name: flows[i].name, ...(flows[i].file ? { file: flows[i].file } : {}), message: 'not run: no device was left to run it' }))
         const suites = suitesOf(ran)
@@ -780,10 +786,6 @@ export async function cmdFlowRun(files: string[], opts: FlowRunOptions): Promise
         writeJUnit(opts.junit, toJUnitXmlSuites(suites, skipped, left))
         console.log(`JUnit report: ${opts.junit}`)
       }
-      const results = [...refused.map((r) => r.result), ...ran.map((r) => r.result)]
-      const failed = results.filter((r) => outcomeOf(r) === 'failed')
-      const flaky = results.filter((r) => outcomeOf(r) === 'flaky').length
-      sawProductFailure = failed.some((r) => (r.failureKind ?? 'product') !== 'environment')
       console.log(
         `\n${results.length - failed.length}/${eligible.length + refused.length} flows passed on ${devices} device${devices === 1 ? '' : 's'}` +
         `${flaky > 0 ? `, ${flaky} flaky` : ''}${skipped.length > 0 ? `, ${skipped.length} skipped` : ''}${notRun.length > 0 ? `, ${notRun.length} not run` : ''}`,

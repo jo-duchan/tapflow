@@ -17,6 +17,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **`tapflow flow run --parallel` exits with `1` when a flow failed on the app and the JUnit report could not be written.** It exited with `2`, an environment problem.
 - **`tapflow migrate --ignore-running-devices net-filter` runs the net-filter migration.** With the option before the subcommand, the subcommand was read as the option's value.
 - iOS: two network switches sent close together right after the agent reconnected are applied in the order they were sent. A device could stay offline after the later one asked for online ([#1552](https://github.com/jo-duchan/tapflow/issues/1552)).
 - **On Android, Bring device online waits until the device has a network again.** The button showed the device online about two seconds before its network was back, so a request made right away failed. Taking the device offline waits in the same way. The wait is at most five seconds. If the device still has a network five seconds after going offline, tapflow says it could not confirm the change. Update the agent on the Mac.
