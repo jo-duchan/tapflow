@@ -289,6 +289,11 @@ describe('agentSteps', () => {
       expect(f.said).toEqual(['clearState', 'online', 'launchApp', 'pressButton'])
     })
 
+    it('refuses a range that did nothing, though it starts offline', () => {
+      const steps = agentSteps({ ...capture([launch(1), press(20)]), networks: [{ at: 0, offline: true }] })
+      expect(agentFlow(steps, { name: 'n', drop: [2] })).toEqual({ ok: false, refusals: [{ reason: 'nothing-done' }] })
+    })
+
     it('starts online where the range did, though the switch in it was left out', () => {
       expect(flowOf(capture([launch(1), goes(10, true), press(20)]), { drop: [2] }).said).toEqual(['clearState', 'launchApp', 'pressButton'])
     })
@@ -301,6 +306,8 @@ describe('agentSteps', () => {
       expect(cut(capture([launch(1), goes(5, true), press(10), goes(20, false)]))).toEqual([])
       const together: AgentAction = { kind: 'flow', at: 10, block: 1, passed: 2, source: { hash: 'h' }, steps: [{ type: 'tapOn', selector: { id: 'login' } }, { type: 'setNetwork', network: 'offline' }] }
       expect(cut(capture([launch(1), together]))).toEqual(['tapOn'])
+      // Offline already: asking again cut nothing.
+      expect(cut(capture([launch(1), goes(5, true), press(10), goes(20, true)]))).toEqual([])
       // The device's own doing cut nothing on purpose.
       expect(cut({ ...capture([launch(1), press(10), press(30)]), networks: [{ at: 0, offline: false }, { at: 20, offline: true }] })).toEqual([])
     })

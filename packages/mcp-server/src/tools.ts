@@ -763,8 +763,8 @@ export function registerTools(server: McpServer, client: TapflowClient, options:
             // Read in the same step as the swap: another opening may have published during the awaits above, and the
             // device to disarm is the one whose recorder this call replaces now (CodeRabbit, #1490).
             const before = capture
-            const offline = client.isOffline(sessionId)
-            published.noteNetwork(sessionId, offline === undefined ? undefined : offline ? 'offline' : 'online')
+            const said = client.networkState(sessionId)
+            published.noteNetwork(sessionId, said && positionOf(said))
             capture = published
             publications++
             release()

@@ -454,10 +454,10 @@ const ACTING = new Set<Step['type']>(['tapOn', 'turnOn', 'turnOff', 'tapPoint', 
 /** What can begin a request a switch right after it cuts off, as `cutsShort` counts a person's. */
 const BEGINS_A_REQUEST = new Set<Step['type']>(['tapOn', 'turnOn', 'turnOff', 'tapPoint', 'longPressOn', 'longPressPoint', 'pressKey', 'imeAction', 'swipe', 'scroll', 'pressButton', 'pinch'])
 
-/** Whether going offline came right after `action`, within the time a person's counts. The steps of one `run_flow` share
+/** Whether going offline, from online, came right after `action`, within the time a person's counts. The steps of one `run_flow` share
  *  its time, so two in a row always did. */
 function cutOff(action: AgentStep, next: AgentStep): boolean {
-  return !next.unasked && next.raw.at - action.raw.endAt <= CUT_SHORT_MS
+  return !next.unasked && !next.raw.whileOffline && next.raw.at - action.raw.endAt <= CUT_SHORT_MS
 }
 
 /** As many steps left out as this, or half of those that act, is called out in the file. */
@@ -526,6 +526,8 @@ export function agentFlow(steps: readonly AgentStep[], j: AgentJudgement, opts: 
   const origins = withExpects.find((s) => s.step !== null)?.step?.type === 'clearState'
     ? [saidFrom[0]!, ...added, ...saidFrom.slice(1)]
     : [...added, ...saidFrom]
+  // Before the switch added below, which is no more something done than the launch is.
+  if (!flowStepsOut.some((s) => ACTING.has(s.type))) return { ok: false, refusals: [{ reason: 'nothing-done' }] }
   // A range that begins offline says so, where Manual's does: before the flow's own launch, so the app starts offline, or
   // after the one the flow adds. By where the range begins, not by the first step kept: a switch the agent left out of it
   // was left out on purpose.
@@ -542,7 +544,6 @@ export function agentFlow(steps: readonly AgentStep[], j: AgentJudgement, opts: 
     const [k, n] = [origins[i], origins[i + 1]]
     return BEGINS_A_REQUEST.has(s.type) && next?.type === 'setNetwork' && next.network === 'offline' && k != null && n != null && cutOff(steps[k - 1]!, steps[n - 1]!) ? [i] : []
   })
-  if (!flowStepsOut.some((s) => ACTING.has(s.type))) return { ok: false, refusals: [{ reason: 'nothing-done' }] }
 
   const notes: string[] = []
   const failedBefore = new Set(j.failedBefore ?? [])

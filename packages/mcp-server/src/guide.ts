@@ -78,7 +78,7 @@ Goal: find real defects in the requested feature and prove each with evidence. L
 ## 3. Not testable here: list, never attempt
 Rotation, dark mode, font size, locale and RTL, network throttling, push notifications, calls, location, paste and autofill, long-press, multi-touch, granting or revoking permissions outside the app, performance, contrast, screen-reader order. If the feature depends on one, write "untested: <item> (no tool)". Never describe how it behaves.
 
-Network loss is testable: set_network with offline: true, check, then offline: false. On iOS a WebView already open keeps its connections, so go offline before launch_app. To cut a request off midway, run_flow the tap and setNetwork: offline together: between two calls it may finish. A flow undoes its own switch unless the result says networkNotRestored.
+Network loss is testable: set_network with offline: true, check, then put it back as connect_device found it. On iOS a WebView already open keeps its connections: go offline, then run_flow clearState and launchApp, since launch_app only brings a running app forward. To cut a request off midway, run_flow the tap and setNetwork: offline together: between two calls it may finish. A flow undoes its own switch unless the result says networkNotRestored.
 
 ## 4. Before calling something a bug
 - Read the tree again after the action. A missing element may still be loading: check a few times first.

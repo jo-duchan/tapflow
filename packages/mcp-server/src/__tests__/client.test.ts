@@ -1146,6 +1146,35 @@ describe('TapflowClient', () => {
       expect([client.isOffline('sess-1'), heard]).toEqual([true, [['sess-1', true]]])
     })
 
+    it('takes nothing offline once it is closing', async () => {
+      const going = client.setNetwork('sess-1', true)
+      await answerTo('network:state', { payload: { offline: true, available: true } })
+      await going
+      const closing = client.close(200)
+      await expect(client.setNetwork('sess-1', true)).rejects.toThrow('stopping')
+      await closing
+      await vi.waitFor(() => expect(sets()).toEqual([true, false]))
+    })
+
+    it('leaves a switch its own answer while a join waits to hear where the device is', async () => {
+      echoReply(relay, 'session:start', { type: 'session:joined', sessionId: 'sess-1', capabilities: ['network-control'], streaming: true })
+      const joining = client.connectDevice('sess-1')
+      await new Promise((r) => setTimeout(r, 150))
+      const going = client.setNetwork('sess-1', true)
+      await answerTo('network:state', { payload: { offline: true, available: true } })
+      const answered = await Promise.race([going, new Promise((r) => setTimeout(() => r('no answer'), 500))])
+      expect(answered).toEqual({ offline: true, available: true })
+      await joining
+    })
+
+    it('fails a join whose session was left while it waited', async () => {
+      echoReply(relay, 'session:start', { type: 'session:joined', sessionId: 'sess-1', capabilities: ['network-control'], streaming: true })
+      const joining = client.connectDevice('sess-1').catch((e: unknown) => e)
+      await new Promise((r) => setTimeout(r, 150))
+      client.disconnectDevice('sess-1')
+      expect(await joining).toBeInstanceOf(SessionLeftError)
+    })
+
     it('joins a device that does not say where it is, after a second', async () => {
       echoReply(relay, 'session:start', { type: 'session:joined', sessionId: 'sess-1', capabilities: ['network-control'], streaming: true })
       const at = Date.now()

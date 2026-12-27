@@ -63,6 +63,7 @@ function harness(opts: { observe?: () => Promise<boolean>; platform?: string; la
     isOffline: vi.fn((_s: string): boolean | undefined => undefined),
     networkLost: vi.fn((_s: string) => 0),
     tookItOffline: vi.fn((_s: string) => false),
+    networkState: vi.fn((_s: string): NetworkStatePayload | undefined => undefined),
     forgetFoundOffline: vi.fn(),
     setNetwork: vi.fn(async (_s: string, offline: boolean) => ({ offline, available: true as const })),
     noteRun: vi.fn((_s: string, _l: LastAction, _leaves: number) => {}),
@@ -1054,6 +1055,7 @@ describe('MCP Flow Capture', () => {
       let offline = false
       h.client.isOffline.mockImplementation(() => offline)
       h.client.tookItOffline.mockImplementation(() => offline)
+      h.client.networkState.mockImplementation(() => ({ offline, available: true }))
       h.client.setNetwork.mockImplementation(async (_s: string, to: boolean) => { await pause(); offline = to; h.hearNetwork({ offline: to, available: true }); return { offline: to, available: true as const } })
       h.client.runReset.mockImplementation(async () => { offline = false; h.hearNetwork({ offline: false, available: true }); return { done: ['app-reinstall'], failed: [] } })
       return h
@@ -1090,6 +1092,16 @@ describe('MCP Flow Capture', () => {
       const yaml = String(made['yaml'])
       expect(yaml.indexOf('setNetwork: offline')).toBeGreaterThan(-1)
       expect(yaml.indexOf('setNetwork: offline')).toBeLessThan(yaml.indexOf('launchApp'))
+    })
+
+    it('does not start a capture offline on an answer the device could not confirm', async () => {
+      const h = onDevice()
+      h.client.isOffline.mockReturnValue(true)
+      h.client.networkState.mockReturnValue({ offline: true, available: false, reason: 'state-unconfirmed' })
+      await h.call('connect_device', { sessionId: 's1', capture: true })
+      await pause()
+      await h.call('launch_app', { sessionId: 's1', buildId: 1 })
+      expect((await listed(h)).map((s) => s.offline)).toEqual([undefined])
     })
 
     it('lists a device that came back online by itself', async () => {
