@@ -248,6 +248,7 @@ A `list_devices` response can also carry values set in the dashboard: `displayNa
 | `type_text` | Type text into the focused field |
 | `press_key` | Press a keyboard key |
 | `press_button` | Press a hardware button (home, lock, etc.) |
+| `set_network` | Take the device offline (`offline: true`) or bring it back online, as [network control](/testing/network-control) does in the browser. The device stays that way until it is changed again, reset or booted. If the AI agent took it offline, it goes back online when the agent calls `disconnect_device` or the MCP server is told to stop. If a reset or a boot brings the device online, the next tool result mentions it. If the device was already offline when the AI agent connected, the result of `connect_device` says so, and the device is left offline at the end unless the agent switched it online in between. To cut off a request partway, the AI agent puts the tap and [`setNetwork`](/automation/flows#going-offline) in one `run_flow` |
 
 ### Apps {#tools-apps}
 
@@ -261,7 +262,7 @@ A `list_devices` response can also carry values set in the dashboard: `displayNa
 
 | Tool | Description |
 |------|-------------|
-| `run_flow` | Replay a YAML flow deterministically (no further model calls). Also how an AI agent pinches, turns or folds the device or takes it offline: a [`pinch`](/automation/flows#pinch), [`setOrientation`, `setPosture`](/automation/flows#orientation-and-posture) or [`setNetwork`](/automation/flows#going-offline) step. When the flow ends, the network is put back as it was before the flow; if that fails, the result's `networkNotRestored` says why, and the device may not be as it was |
+| `run_flow` | Replay a YAML flow deterministically (no further model calls). Also how an AI agent pinches, turns or folds the device, or takes it offline right after a tap: a [`pinch`](/automation/flows#pinch), [`setOrientation`, `setPosture`](/automation/flows#orientation-and-posture) or [`setNetwork`](/automation/flows#going-offline) step. When the flow ends, the network is put back as it was before the flow; if that fails, the result's `networkNotRestored` says why, and the device may not be as it was |
 | `list_captured_steps` | The open capture's numbered steps, whether each is saved with a selector or screen coordinates, and the elements each step offers as expectations ([AI Agent Flow Capture](/ai-agents/agent-flow-capture)) |
 | `capture_flow` | Build a flow from the steps and expectations the AI agent chooses, reset the device the same way as `tapflow flow run`, and replay the flow. Returns the YAML only if the replay passes. With a tapflow agent too old for the full reset, the result's `resetNote` says what was reset instead ([AI Agent Flow Capture](/ai-agents/agent-flow-capture)) |
 | `list_runs` | List the run records `tapflow flow run` left on the relay, newest first, 10 at a time by default (filter by status, build, flow name, CI or local) |

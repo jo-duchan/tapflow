@@ -34,6 +34,7 @@ function client(reach: (target: UIElement) => ReachResult, tree: UIElement[] = [
     leaveCount: vi.fn((_s: string) => 0),
     isOffline: vi.fn((_s: string): boolean | undefined => undefined),
     networkLost: vi.fn((_s: string) => 0),
+    tookItOffline: vi.fn((_s: string) => false),
     setNetwork: vi.fn(async (_s: string, offline: boolean) => ({ offline, available: true as const })),
     noteRun: vi.fn((_s: string, _l: LastAction, _leaves: number) => {}),
     activity: vi.fn(),

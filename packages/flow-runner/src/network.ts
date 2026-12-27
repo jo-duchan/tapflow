@@ -45,6 +45,28 @@ const isAt = (s: NetworkStatePayload, to: NetworkPosition): boolean =>
 /** Whether an answer shows the device online, so nothing is left to undo. */
 export const isBackOnline = (s: NetworkStatePayload): boolean => isAt(s, 'online')
 
+/** How long an app may take to say the switch reached it before it is taken that none is running: one already up answers
+ *  within half a second. */
+const NO_APP_MS = 2_000
+
+/**
+ * One switch asked for outside a flow (MCP's `set_network`), judged as `FlowNetwork` judges a step's. `why` with `done`
+ * is what is still open: nothing launched through tapflow has taken the switch yet, and the next launch will.
+ */
+export async function switchNetwork(send: (offline: boolean) => Promise<NetworkStatePayload>, clock: EngineClock, to: NetworkPosition): Promise<{ done: boolean; why?: string }> {
+  const began = clock.now()
+  for (;;) {
+    const state = await send(to === 'offline')
+    if (isAt(state, to) && (state.available || to === 'online')) return { done: true }
+    const noApp = isAt(state, to) && !state.available && state.reason === 'awaiting-app'
+    if (!mayChange(state) || clock.now() + ASK_AGAIN_MS >= began + (noApp ? NO_APP_MS : SETTLES_MS)) return { done: noApp, why: why(state) }
+    await clock.sleep(ASK_AGAIN_MS)
+  }
+}
+
+/** Where an answer puts the device, or nothing when it cannot say (`state-unconfirmed`). */
+export const positionOf = (s: NetworkStatePayload): NetworkPosition | undefined => (isAt(s, 'offline') ? 'offline' : isAt(s, 'online') ? 'online' : undefined)
+
 /**
  * What one flow did to the device's network, and what it owes the device after (#1552). One per run.
  *

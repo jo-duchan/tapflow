@@ -55,7 +55,9 @@ The AI agent opens a capture by passing `capture: true` to `connect_device`. Fro
 
 ### 2. Run the test {#walk-the-path}
 
-The AI agent runs the test as it would without a capture. The MCP server records taps, swipes, typing, keys, buttons, app launches and the steps of each flow that the AI agent runs with `run_flow`, but not installs.
+The AI agent runs the test as it would without a capture. The MCP server records taps, swipes, typing, keys, buttons, app launches, network switches and the steps of each flow that the AI agent runs with `run_flow`, but not installs.
+
+When the AI agent takes the device offline or online with `set_network`, the flow gets a [`setNetwork`](/automation/flows#going-offline) step. If the device was already offline where the chosen range starts, the flow takes it offline there too.
 
 On the capture's device, the AI agent types text with `type_text`, after tapping the field. The MCP server refuses `press_key` with a key that types a character, and a whole `run_flow` that types text or presses such a key. Tapping the field first matters because typed text stays as plain text in the flow only when the focused field reports that it is not a secure text field ([Secrets](#secrets)).
 
