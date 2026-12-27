@@ -235,8 +235,10 @@ export function purgeExpiredRecordings(recordingsDir: string): void {
     }
 
     // orphan 파일 정리 (DB row 없는 파일)
+    // Prepared once: a statement made inside a synchronous loop is not freed until the loop ends (better-sqlite3#1535).
+    const byFilename = db.prepare(`SELECT id FROM recordings WHERE filename = ?`)
     for (const file of fs.readdirSync(recordingsDir)) {
-      const row = db.prepare(`SELECT id FROM recordings WHERE filename = ?`).get(file)
+      const row = byFilename.get(file)
       if (!row) fs.unlink(path.join(recordingsDir, file), () => {})
     }
   } catch {

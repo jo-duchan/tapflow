@@ -123,7 +123,7 @@ jobs:
       - run: pnpm lint
       - run: pnpm typecheck
 
-  # 22 is the floor `engines.node` declares; 24 is what Docker and the release job run. Testing
+  # 22.14.0 is the floor `engines.node` declares, spelled out because `22` means the newest 22.x; 24 is what Docker and the release job run. Testing
   # both is what keeps the floor honest — `>=20.12.0` was declared for a year and never exercised
   # on 20.12, which is how it drifted below what undici already required.
   #
@@ -146,7 +146,7 @@ jobs:
       # Without this, a failure on 22 cancels 24 and hides whether the break is version-specific.
       fail-fast: false
       matrix:
-        node: [22, 24, 26]
+        node: ['22.14.0', 24, 26]
         suite: [scripts, dashboard, packages]
     name: test (${{ matrix.node }}, ${{ matrix.suite }})
     runs-on: ubuntu-latest

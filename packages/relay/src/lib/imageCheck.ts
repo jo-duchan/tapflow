@@ -24,7 +24,7 @@ export async function isWholeImage(file: string): Promise<boolean> {
   try { return isPng(buf) || isJpeg(buf) || isWebp(buf) } catch { return false }
 }
 
-// `zlib.crc32` arrived in Node 22.2, after the floor `engines` allows: imported, a relay on 22.0 would not start.
+// Written when `engines` still allowed a Node.js without `zlib.crc32` (added in 22.2). It could be replaced by that now.
 const CRC_TABLE = (() => {
   const table = new Uint32Array(256)
   for (let n = 0; n < 256; n++) {

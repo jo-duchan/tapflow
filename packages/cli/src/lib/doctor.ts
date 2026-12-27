@@ -3,7 +3,7 @@ import { accessSync, constants, existsSync, readdirSync, readFileSync } from 'no
 import { createServer } from 'node:net'
 import { join, win32 } from 'node:path'
 import { LeanStore } from '@tapflowio/ios-agent'
-import { androidSdkCandidates as hostSdkCandidates, findOnPath, hostExecutableName } from '@tapflowio/agent-core/utils'
+import { androidSdkCandidates as hostSdkCandidates, findOnPath, hostExecutableName, NODE_REQUIREMENT, nodeCanOpenDatabase } from '@tapflowio/agent-core/utils'
 import {
   isFilterEnforcing, isNetFilterCurrent, isNewer, readNetFilterState, removalSteps, shellQuote, shippedHookPath,
 } from './net-filter.js'
@@ -545,13 +545,11 @@ function checkAndroidLeanMode(lean: boolean): DoctorCheck {
 }
 
 function checkNodeVersion(): DoctorCheck {
-  const version = process.version
-  const [, major] = version.match(/^v(\d+)/) ?? []
-  const ok = Number(major) >= 22
+  const ok = nodeCanOpenDatabase()
   return {
-    label: `Node ${version}`,
+    label: `Node ${process.version}`,
     ok,
-    detail: ok ? undefined : 'Node ≥ 22 required. Install from https://nodejs.org/',
+    detail: ok ? undefined : `${NODE_REQUIREMENT} Install it from https://nodejs.org/`,
   }
 }
 
