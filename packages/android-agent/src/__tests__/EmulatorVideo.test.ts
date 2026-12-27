@@ -270,7 +270,7 @@ describe('ensureExecutable', () => {
     const bin = path.join(dir, 'emulator-encoder')
     try {
       fs.writeFileSync(bin, '#!/bin/sh\n')
-      fs.chmodSync(bin, 0o644) // no exec bit — mimics a --ignore-scripts install
+      fs.chmodSync(bin, 0o644) // no exec bit — as an install that lost the mode leaves it
       expect(() => fs.accessSync(bin, fs.constants.X_OK)).toThrow()
 
       ensureExecutable(bin)
