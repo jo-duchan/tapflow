@@ -1156,6 +1156,19 @@ describe('TapflowClient', () => {
       await vi.waitFor(() => expect(sets()).toEqual([true, false]))
     })
 
+    it('still puts a device found offline back there while it is closing', async () => {
+      echoReply(relay, 'session:start', { type: 'session:joined', sessionId: 'sess-2', capabilities: ['network-control'], streaming: true })
+      setTimeout(() => relay.send({ type: 'network:state', sessionId: 'sess-2', payload: { offline: true, available: true } }), 100)
+      await client.connectDevice('sess-2')
+      // Another device's restore is what `close` waits for.
+      void client.setNetwork('sess-1', true).catch(() => {})
+      const closing = client.close(200)
+      void client.setNetwork('sess-2', true).catch(() => {})
+      await closing
+      await vi.waitFor(() => expect(relay.sentMessages().filter((m) => m['type'] === 'network:set').map((m) => [m['sessionId'], (m['payload'] as { offline: boolean }).offline]))
+        .toEqual([['sess-1', true], ['sess-1', false], ['sess-2', true]]))
+    })
+
     it('leaves a switch its own answer while a join waits to hear where the device is', async () => {
       echoReply(relay, 'session:start', { type: 'session:joined', sessionId: 'sess-1', capabilities: ['network-control'], streaming: true })
       const joining = client.connectDevice('sess-1')

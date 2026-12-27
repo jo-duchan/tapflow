@@ -1649,7 +1649,8 @@ export class TapflowClient {
   /** Take the device offline or bring it back. Same rules as flow-runner's `SessionChannel.setNetwork`. */
   async setNetwork(sessionId: string, offline: boolean): Promise<NetworkStatePayload> {
     // A tool still running as the process ends would leave the device offline behind the restore `close` just sent.
-    if (offline && this.closing) throw new EnvironmentStepError(this.failed(sessionId, 'network offline: the MCP server is stopping').message)
+    // One found offline is owed none, and a flow putting it back there leaves it as it was.
+    if (offline && this.closing && !this.foundOffline.has(sessionId)) throw new EnvironmentStepError(this.failed(sessionId, 'network offline: the MCP server is stopping').message)
     const requestId = randomUUID()
     const what = `network ${offline ? 'offline' : 'online'}`
     const reply = this.waitFor(
