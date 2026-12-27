@@ -42,6 +42,7 @@ describe('cmdFlowImport', () => {
     const text = read('.tapflow/flows/login.yaml')
     expect(text.startsWith('# Converted from .maestro/login.yaml by `tapflow flow import --from maestro`.\n')).toBe(true)
     expect(parseFlow(text, 'login.yaml').steps).toEqual([
+      { type: 'clearState' },
       { type: 'launchApp' },
       { type: 'tapOn', selector: { id: 'password', timeoutMs: 17000 } },
       { type: 'inputSecret', name: 'PASSWORD' },
@@ -54,7 +55,9 @@ describe('cmdFlowImport', () => {
       complete: true,
       assertions: { source: 1, converted: 1 },
     })
-    expect(r.items[1]).toEqual({
+    expect(r.clearState).toBe('added')
+    expect(logs.join('\n')).toMatch(/1 given a clearState the source does not have/)
+    expect(r.items[2]).toEqual({
       kind: 'step', step: { tapOn: { id: 'password', timeout: 17 } },
       origin: { file: '.maestro/common/fill.yaml', line: 3, via: [{ file: '.maestro/login.yaml', line: 4 }] },
     })
@@ -73,7 +76,7 @@ describe('cmdFlowImport', () => {
       complete: false,
       assertions: { source: 0, converted: 0 },
       items: [
-        { kind: 'step', step: 'launchApp', detail: expect.stringMatching(/permission/), origin: { file: 'm/bad.yaml', line: 3 } },
+        { kind: 'step', step: { launchApp: { restart: true } }, detail: expect.stringMatching(/permission/), origin: { file: 'm/bad.yaml', line: 3 } },
         { kind: 'gap', command: 'takeScreenshot', reason: 'no-step', text: '- takeScreenshot: x', detail: expect.any(String), origin: { file: 'm/bad.yaml', line: 4 } },
       ],
     })
@@ -112,6 +115,13 @@ describe('cmdFlowImport', () => {
     expect(await run(['m'], { from: 'maestro', overwrite: true })).toBe(1)
     expect(read('.tapflow/flows/login.yaml')).toMatch(/launchApp/)
     expect(logs.join('\n')).toMatch(/stale.*still replays it/)
+  })
+
+  it('names the flows that do not start from cleared data', async () => {
+    write('m/kept.yaml', 'appId: com.a\n---\n- launchApp:\n    clearState: false\n')
+    expect(await run(['m'], { from: 'maestro' })).toBe(0)
+    expect(logs.join('\n')).toMatch(/1 not starting with clearState.*\.tapflow\/flows\/kept\.yaml/)
+    expect(logs.join('\n')).not.toMatch(/given a clearState/)
   })
 
   it('refuses outputs that would land on the Maestro files it reads', async () => {

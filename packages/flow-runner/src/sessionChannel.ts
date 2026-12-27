@@ -4,6 +4,7 @@ import type {
   BrowserToRelay, ChromePayload, InputErrorReason, LaunchApplied, LaunchOptions, PosturesPayload, SessionTerminatedReason,
 } from '@tapflowio/protocol'
 import { PlatformError } from '@tapflowio/agent-core/errors'
+import { hasLaunchValues } from '@tapflowio/protocol/launch'
 import { chromeOrientation } from '@tapflowio/protocol/screen'
 import type { PinchFingers } from './engine.js'
 import { DeviceLacksError, NetworkUnsupportedError, markEnvironmentFailure, TransientQueryError } from './errors.js'
@@ -606,8 +607,14 @@ export abstract class SessionChannel {
   async launchApp(sessionId: string, buildId: number, options?: LaunchOptions): Promise<LaunchApplied | undefined> {
     // An older relay's validator strips both fields and the launch still answers done, so a flow that asked for
     // arguments would pass having launched without them.
-    if (options && !(await this.relayFeatures()).includes('launch-options')) {
-      throw markEnvironmentFailure(this.failed(sessionId, 'This tapflow relay is too old to pass launch arguments — update the relay'))
+    if (options) {
+      const features = await this.relayFeatures()
+      if (hasLaunchValues(options) && !features.includes('launch-options')) {
+        throw markEnvironmentFailure(this.failed(sessionId, 'This tapflow relay is too old to pass launch arguments — update the relay'))
+      }
+      if (options.restart && !features.includes('launch-restart')) {
+        throw markEnvironmentFailure(this.failed(sessionId, 'This tapflow relay is too old to restart the app — update the relay'))
+      }
     }
     const requestId = newRequestId()
     this.send({ type: 'app:launch', sessionId, requestId, buildId, ...options })
@@ -624,10 +631,14 @@ export abstract class SessionChannel {
     }
     // The agent names the keys it applied. Sent with keys and answered without them means something on the way
     // dropped them, which the feature check above cannot see past the relay.
-    if (options && msg['applied'] === undefined) {
+    if (hasLaunchValues(options) && msg['applied'] === undefined) {
       throw markEnvironmentFailure(this.failed(sessionId, 'The device\'s tapflow agent launched the app without the launch arguments — update tapflow on that Mac'))
     }
     const applied = msg['applied']
+    // Its own answer, since the app coming forward as it was is what a launch without it does.
+    if (options?.restart && (applied as Partial<LaunchApplied> | null | undefined)?.restart !== true) {
+      throw markEnvironmentFailure(this.failed(sessionId, 'The device\'s tapflow agent did not say it restarted the app — update tapflow on that Mac'))
+    }
     if (applied === undefined) return undefined
     // Read off an agent's reply, which nothing on the way validates; a malformed one would throw later, after the
     // app is up, and be counted as the app failing.

@@ -44,7 +44,7 @@ These steps cover most scenarios.
 | Step | Form | Behavior |
 |------|------|----------|
 | `clearState` | keyword or `clearState: <bundleId>` | Resets the app data. The keyword form uses the top-level `appId`. |
-| `launchApp` | keyword or `launchApp: { arguments, env }` | Launches the build under test and waits for its screen to settle: the role, label and id of every UI tree element unchanged for a second, so a splash screen is not taken for the first screen. A screen with no UI tree elements, such as a game, moves on after that second too. A screen whose labels keep changing moves on 3 seconds after it was first read, and one that cannot be read at all after the default per-selector wait. The wait never fails the step. A splash that stays unchanged for longer than a second can still be taken for the first screen. To pass launch arguments, see [Launch arguments](#launch-arguments). |
+| `launchApp` | keyword or `launchApp: { restart, arguments, env }` | Launches the build under test and waits for its screen to settle: the role, label and id of every UI tree element unchanged for a second, so a splash screen is not taken for the first screen. A screen with no UI tree elements, such as a game, moves on after that second too. A screen whose labels keep changing moves on 3 seconds after it was first read, and one that cannot be read at all after the default per-selector wait. The wait never fails the step. A splash that stays unchanged for longer than a second can still be taken for the first screen. A running app is only brought forward, unless you add `restart: true` or pass launch arguments ([Resetting state](#resetting-state)). To pass launch arguments, see [Launch arguments](#launch-arguments). |
 | `tapOn` | selector or `[x, y]` | Taps the matched element where the device says a touch reaches it ([Where a touch lands](#where-a-touch-lands)), or a point. See [Tapping a point](#tapping-a-point). To tap a spot inside the element, such as the switch at the end of a row, add `at` ([Tapping inside an element](#tapping-inside-an-element)). With an `expect` beside it, checks that the screen changes as it says after the tap ([Expected effects](#expected-effects)). |
 | `turnOn` / `turnOff` | selector | Leaves a switch or checkbox on, or off. Presses it only when it is not in that state yet, and fails if it does not change. Takes an `expect`, as `tapOn` does. See [Switches and checkboxes](#switches-and-checkboxes). |
 | `inputText` | string, `{ text, replace: true }` or `{ secret: NAME }` | Types text into the focused input field. With `replace: true` the text replaces what the field holds instead of being added to it; on Android that needs Android 13 or later, and an older device fails the step. On iOS the text is put into a native text field from inside the app, and the app's own input rules apply as they do to a paste: text a field refuses, such as more characters than it takes, fails the step with nothing typed. Other fields, such as one in a web view, are typed by pasting. A field in an app tapflow did not start, such as one opened from the home screen, may be typed by pasting too. To avoid that, start the flow with `clearState` before `launchApp`, since `launchApp` alone does not restart an app that is already running ([Resetting state](#resetting-state)). If a field refuses the paste, text of digits only is typed one key at a time, and any other text, or a step with `replace: true`, fails. For a value that must not be written in the flow file, such as a password, see [Secrets](#secrets). |
@@ -399,7 +399,9 @@ The step ends as an environment failure when one of these is missing, or when th
 
 `tapflow flow run` also resets the device once, before its first flow, unless you pass `--no-reset`, to clear what an earlier run left in the app. Flows after the first are not reset between them. On iOS the reset also covers the keychain and privacy permissions of every app on the simulator. A reset that fails, or an agent or relay too old to reset, is reported, and the run goes on. What each platform resets, and when the build is included, is listed under [`tapflow flow run`](/reference/cli#tapflow-flow-run). `clearState` is still how a flow resets its app between its own steps.
 
-If the app is already running, `launchApp` does not restart it: it brings the app forward on whatever screen it was last on. A `launchApp` with [launch arguments](#launch-arguments) is the exception. A flow can then start from a screen an earlier run or a manual test left behind, so a flow that must start from the app's first screen puts `clearState` before `launchApp`. `clearState` stops the app before wiping its data.
+If the app is already running, `launchApp` does not restart it: it brings the app forward on whatever screen it was last on. A flow can then start from a screen an earlier run or a manual test left behind, so a flow that must start from the app's first screen puts `clearState` before `launchApp`. `clearState` stops the app before wiping its data.
+
+To start the app again in the middle of a flow and keep its data, for example to check that a sign-in survives a restart, use `launchApp: { restart: true }`. A `launchApp` with [launch arguments](#launch-arguments) also stops the app and starts it again. `restart` needs a relay and an agent that support it. With an older one the step ends as an environment failure.
 
 ```yaml
 # uses the top-level appId
@@ -407,6 +409,9 @@ If the app is already running, `launchApp` does not restart it: it brings the ap
 
 # names a different bundle
 - clearState: com.other.app
+
+# restarts the app, keeping its data
+- launchApp: { restart: true }
 ```
 
 ### Launch arguments {#launch-arguments}
@@ -552,7 +557,7 @@ tapflow flow import --from maestro .maestro/
 
 | Maestro | Becomes |
 |---------|---------|
-| `launchApp` (with `clearState: true`, `arguments`) | `launchApp`, after `clearState` when it cleared state. Maestro allows every permission when it launches, and tapflow does not. After `flow run`'s device reset the app asks again on every run, so add a `tapOn` on the prompt's button where the prompt appears, with the button's whole label, such as `tapOn: { label: "Allow While Using App", exact: true }` ([Selectors](#selectors)). With `--no-reset`, a permission granted in an earlier run is not asked for again. On iOS, a prompt over an app drawn in landscape cannot be selected, so tap its button by a point there ([Tapping a point](#tapping-a-point)). |
+| `launchApp` (with `clearState: true`, `stopApp`, `arguments`) | `launchApp: { restart: true }`, since Maestro stops a running app before it launches it. Right after a `clearState`, which already stops the app, and with `stopApp: false`, it is `launchApp` without `restart`. `clearState: true` becomes a `clearState` before it, and a flow without one [can get one at its start](#import-clear-state). `arguments` are kept. Maestro allows every permission when it launches, and tapflow does not. After `flow run`'s device reset the app asks again on every run, so add a `tapOn` on the prompt's button where the prompt appears, with the button's whole label, such as `tapOn: { label: "Allow While Using App", exact: true }` ([Selectors](#selectors)). On iOS with `--no-reset`, a permission granted in an earlier run is not asked for again. On Android, `clearState` also takes back the permissions. On iOS, a prompt over an app drawn in landscape cannot be selected, so tap its button by a point there ([Tapping a point](#tapping-a-point)). |
 | `clearState`, `tapOn`, `longPressOn`, `assertVisible`, `scroll`, `setOrientation: PORTRAIT` | The step of the same name. `longPressOn` holds for 3000 ms, as Maestro does. |
 | `inputText` | `inputText`. Text that is a whole `${NAME}` becomes `inputText: { secret: NAME }`, so its value is in neither the flow nor the report. See [Secrets](#secrets). The secret is named after where the value comes from: `--env` or a variable never set keeps its own name, and a value written in an `env` keeps the name it was set under. |
 | `openLink` | `openUrl` |
@@ -586,11 +591,18 @@ A command that cannot be converted is a gap in the report, with its file, line a
 - Selector options with no counterpart: relative position (`below`, `above`, `leftOf`, `rightOf`), hierarchy (`childOf`, `containsChild`, `containsDescendants`), state (`enabled`, `selected`, `focused`, and `checked` anywhere but in `assertVisible` and the `visible` of `extendedWaitUntil`), size (`width`, `height`, `tolerance`), `traits`, `css` and `point`.
 - `index`, because Maestro counts matches by screen position and tapflow in tree order, so the same index could tap another element.
 - `assertNotVisible`, and `extendedWaitUntil` with `notVisible`. Maestro matches `text` and `id` ignoring case, and text also against hint text, so a narrower match could make these assertions pass while the element is on screen.
-- `launchApp` with `stopApp: false`, `clearKeychain` or `permissions`, or for another app. `setOrientation` other than `PORTRAIT`. `scrollUntilVisible` with `visibilityPercentage` other than 100, or `centerElement: true`.
+- `launchApp` with `clearKeychain` or `permissions`, with `stopApp: false` and `arguments` together, or for another app. `setOrientation` other than `PORTRAIT`. `scrollUntilVisible` with `visibilityPercentage` other than 100, or `centerElement: true`.
 - `${...}` that is a JavaScript expression, a variable that is not set, or an `env` key with no value. A `runFlow` file path with `${...}`, which Maestro does not fill either. Typed text that mixes a variable with other text, which cannot be a secret, and one secret name standing for two different values in a flow.
 - A flow that would be over 10,000 steps once its `repeat`s are written out.
 
 Options that only change how Maestro waits for or retries something, such as `waitForAnimationToEnd`, `retryTapIfNoChange` and `scrollUntilVisible`'s `speed`, are left out and listed as removed. tapflow reads the screen again until a selector matches, and a tap waits for its element to stop moving. So are options written as their default, such as `optional: false`, a subflow's `name` and `tags`, `jsEngine`, and config keys Maestro keeps without acting on them. A web flow's `url` is a gap.
+
+### Where a converted flow starts {#import-clear-state}
+
+Maestro keeps the app's data between flows unless a flow clears it. When the source does not clear the data before it opens the app, the converted flow gets a `clearState` at its start, so it does not pass or fail on the app data the flow before it left. The report marks that step as added, and the output counts the flows that got one. On iOS, `clearState` leaves keychain items in place, so an app that keeps its sign-in there may still start signed in.
+
+- If a flow builds on what another flow left, such as a sign-in, the converted flow can fail when you run it. Put the sign-in steps in the flow itself, or remove the added `clearState` and pass the flow after the one that signs in, in one `flow run`.
+- No `clearState` is added when the source's first `launchApp` says `clearState: false` or `stopApp: false`, when the flow touches the app before it launches it, or when it never opens the app. The output lists these flows, because what an earlier flow left can change their result.
 
 ### The import report {#import-report}
 
@@ -618,6 +630,7 @@ The report is written to `.tapflow/import/`, at the flow file's path with `.repo
 | Field | Meaning |
 |-------|---------|
 | `complete` | `true` when no item is a gap. Only then is the flow file written. |
+| `clearState` | Where the `clearState` at the start of a complete flow came from: `source` when the source clears the data before it opens the app, `added` when the conversion added it, or `none` when the flow has none. Left out when the report has a gap. |
 | `assertions` | `source` is how many assertion commands the source runs, those inside a gap included, counted as the flow would run: once per subflow call and per `repeat` pass, and a conditional body once. `converted` is how many assertion steps the conversion wrote. A conditional body is a gap, so its assertions count in `source` and not in `converted`, and the difference shows what was lost. |
 | `items[].kind` | `step` (a converted step, in the flow file's form), `removed` or `gap` |
 | `items[].reason` | For a gap: `no-step`, `unsupported-option`, `selector`, `script`, `conditional`, `unresolved-variable` or `unreadable`. For a removed command: `implicit`. |

@@ -670,12 +670,17 @@ export type LaunchArgumentValue = string | number | boolean | string[]
 export interface LaunchOptions {
   arguments?: Record<string, LaunchArgumentValue>
   env?: Record<string, string>
+  /** Stop a running app and launch it again, its data kept. Without it, or the two above, a running app is only
+   *  brought forward. Never `false`: next to `arguments`, which restart the app anyway, it would not be true. */
+  restart?: true
 }
 
-/** The names of the launch options an agent applied: never the values. */
+/** The names of the launch options an agent applied: never the values. `restart` when it was asked for and the app was
+ *  stopped first. */
 export interface LaunchApplied {
   arguments: string[]
   env: string[]
+  restart?: true
 }
 
 export interface ScreenshotRequest {
@@ -1558,9 +1563,10 @@ export interface AgentsListed {
 /** Values of `AgentsListed.features`. A client meeting one it does not know ignores it.
  *  `'launch-options'`: `app:launch` carries `arguments` and `env` through. An older relay's validator strips both and
  *  still answers `app:launch-done`, so a client checks this before sending either.
+ *  `'launch-restart'`: the same for `restart`, which an older relay strips.
  *  `'capture-observe'`: the relay takes `capture:observe` (L6a). An older one drops it unanswered while still passing an
  *  agent's `capture-observe` capability through, so a client needs both before it sends one. */
-export type RelayFeature = 'device-lease' | 'launch-options' | 'capture-observe'
+export type RelayFeature = 'device-lease' | 'launch-options' | 'launch-restart' | 'capture-observe'
 
 export interface SessionJoined {
   type: 'session:joined'

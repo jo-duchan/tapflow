@@ -506,7 +506,7 @@ function matchAction(raw: RawStep, ctx: MatchContext): CapturedStep {
     case 'launch': {
       const msg = raw.messages[0]!.msg
       const options = msg.type === 'app:launch'
-        ? { ...(msg.arguments ? { arguments: msg.arguments } : {}), ...(msg.env ? { env: msg.env } : {}) }
+        ? { ...(msg.arguments ? { arguments: msg.arguments } : {}), ...(msg.env ? { env: msg.env } : {}), ...(msg.restart ? { restart: msg.restart } : {}) }
         : {}
       return { raw, step: Object.keys(options).length > 0 ? { type: 'launchApp', options } : { type: 'launchApp' } }
     }

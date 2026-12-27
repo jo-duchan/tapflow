@@ -1851,7 +1851,7 @@ export class RelayServer {
             this.sessions.list(this.ownerOf(ws), (holder) => this.isAlive(holder), (group) => this.macAdmission(group), this.userOf(ws)),
             this.userOf(ws),
           ),
-          features: ['device-lease', 'launch-options', 'capture-observe'],
+          features: ['device-lease', 'launch-options', 'launch-restart', 'capture-observe'],
         })
         break
       }
@@ -4472,6 +4472,9 @@ export class RelayServer {
     if (caller && !hasCapability(session.agentCapabilities, 'launch-options')) {
       return fail('This device\'s tapflow agent is too old to pass launch arguments. Update tapflow on the Mac running it', 'agent-outdated')
     }
+    if (msg.restart && !hasCapability(session.agentCapabilities, 'launch-restart')) {
+      return fail('This device\'s tapflow agent is too old to restart the app. Update tapflow on the Mac running it', 'agent-outdated')
+    }
     // `Object.hasOwn` is not needed: a Map holds only what the config named, whatever the uploaded id is called.
     const merged = mergeLaunch(this.options.launchDefaults?.get(build.bundle_id), caller, {
       options: hasCapability(session.agentCapabilities, 'launch-options'),
@@ -4493,7 +4496,12 @@ export class RelayServer {
       type: 'app:launch',
       sessionId,
       requestId,
-      payload: { bundleId: build.bundle_id, ...options, ...(merged.defaultsOnly ? { defaultsOnly: true } : {}) },
+      // `restart` is kept out of the merge: it is the caller's, but the defaults beside it are still only defaults, which
+      // the agent may leave out.
+      payload: {
+        bundleId: build.bundle_id, ...options, ...(msg.restart ? { restart: true } : {}),
+        ...(merged.defaultsOnly ? { defaultsOnly: true } : {}),
+      },
     })
     if (!watched) {
       this.appLogLaunches.set(sessionId, {

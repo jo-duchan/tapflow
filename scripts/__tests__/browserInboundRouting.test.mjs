@@ -364,7 +364,7 @@ describe('browser-inbound routing matches the protocol union', () => {
       'device:lease': 'payload requestId',
       'device:shutdown': 'payload requestId? sessionId',
       'app:install': 'buildId keepIfInstalled? requestId sessionId',
-      'app:launch': 'arguments? buildId env? requestId sessionId',
+      'app:launch': 'arguments? buildId env? requestId restart? sessionId',
       'app:clear-state': 'payload requestId sessionId',
       'device:keyboard-set': 'payload requestId sessionId',
       'device:run-reset': 'payload requestId sessionId',

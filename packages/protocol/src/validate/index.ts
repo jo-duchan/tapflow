@@ -242,6 +242,7 @@ const BROWSER_INBOUND = {
     type: z.literal('app:launch'), sessionId, requestId, buildId: z.number().int(),
     arguments: z.record(z.string(), z.union([z.string(), z.number(), z.boolean(), z.array(z.string())])).optional(),
     env: z.record(z.string(), z.string()).optional(),
+    restart: z.literal(true).optional(),
   }),
   'app:clear-state': z.object({
     type: z.literal('app:clear-state'), sessionId, requestId,

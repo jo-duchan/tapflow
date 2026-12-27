@@ -421,6 +421,12 @@ describe('SimctlWrapper', () => {
 
     // Without options a running app is only brought forward, as before #1047; with them it is restarted, because a
     // running process has already read its arguments.
+    it('restarts a running app when asked to, with nothing else to pass', async () => {
+      const runner = mockRunner({ launch: 'com.example.app: 4242\n' })
+      await expect(new SimctlWrapper(runner).launchApp('dev-1', 'com.example.app', { restart: true })).resolves.toBe(4242)
+      expect(runner.execWithOpts).toHaveBeenCalledWith({ env: {} }, 'launch', '--terminate-running-process', 'dev-1', 'com.example.app')
+    })
+
     it('restarts the app and passes arguments as argv and env as SIMCTL_CHILD_ when given options', async () => {
       const runner = mockRunner({ launch: 'com.example.app: 4242\n' })
       const wrapper = new SimctlWrapper(runner)

@@ -877,6 +877,7 @@ describe('runFlow', () => {
   // #1047, PR 2. The relay's per-app defaults are applied outside the YAML, so the run record names them — keys only,
   // since the relay sends no values back — or the same flow's result would depend on a config nobody can see.
   it.each([
+    ['a restart', 'steps:\n  - launchApp: { restart: true }\n', 'launchApp(restart; config: a, b, env LOG_LEVEL)'],
     ['a plain launch', 'steps:\n  - launchApp\n', 'launchApp(config: a, b, env LOG_LEVEL)'],
     ['a launch whose own keys overlap the defaults', 'steps:\n  - launchApp: { arguments: { b: 3 } }\n', 'launchApp(b=3; config: a, env LOG_LEVEL)'],
   ])('names the defaults the relay added to %s', async (_, yaml, expected) => {

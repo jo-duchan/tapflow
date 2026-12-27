@@ -364,7 +364,7 @@ function describeSelector(sel: Selector): string {
 function describeLaunchOptions(opts: LaunchOptions): string {
   const args = Object.entries(opts.arguments ?? {}).map(([k, v]) => `${k}=${JSON.stringify(v)}`)
   const env = Object.keys(opts.env ?? {}).map((k) => `${k}=***`)
-  return [...args, ...(env.length > 0 ? [`env ${env.join(', ')}`] : [])].join(', ')
+  return [...(opts.restart ? ['restart'] : []), ...args, ...(env.length > 0 ? [`env ${env.join(', ')}`] : [])].join(', ')
 }
 
 // The step's own options, then the keys the relay's per-app defaults added (names only: their values are not sent
