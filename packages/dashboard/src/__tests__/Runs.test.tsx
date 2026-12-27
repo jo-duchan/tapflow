@@ -481,6 +481,11 @@ describe('Run detail', () => {
     }
     const field = (name = 'Lines to remove for tapOn("Save")') => screen.findByRole('textbox', { name }) as Promise<HTMLTextAreaElement>
 
+    it('says how busy the machine was', async () => {
+      failedOn({ load: { screenReads: 4, slowestReadMs: 3400, hostCpuPercent: 96 } })
+      expect(await screen.findByText('host CPU 96% · screen read 4 times, slowest 3.4 s')).toBeTruthy()
+    })
+
     it('names every anchor that did not appear, puts the app changing first, and gives the lines to remove', async () => {
       const online = { text: 'Online', role: 'text' }
       const fresh = { text: '3 new', role: 'text' }

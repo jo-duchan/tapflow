@@ -34,6 +34,16 @@ function driverWith(client: Record<string, (...args: never[]) => Promise<unknown
   return new RelayDriver(client as unknown as RelayClient, 's1', 7)
 }
 
+describe('RelayDriver.hostCpu', () => {
+  it('asks the relay for the CPU of the machine that has its session, for a second at most', async () => {
+    const listDevices = vi.fn(async (_ms: number) => [
+      { resources: { cpuPercent: 10 }, devices: [{ sessionId: 'other' }] }, { resources: { cpuPercent: 91 }, devices: [{ sessionId: 's1' }] },
+    ])
+    expect(await driverWith({ listDevices }).hostCpu()).toBe(91)
+    expect(listDevices).toHaveBeenCalledWith(1_000)
+  })
+})
+
 describe('RelayDriver failure-kind mapping (#543)', () => {
   it('retypes relay/agent/session failures as EnvironmentStepError, message and cause preserved', async () => {
     const cases: Array<() => Error> = [

@@ -213,6 +213,7 @@ run_flow    → replay the fixed flow on a device to check it
 - `run_flow` does not take secrets, so a fixed flow that types a secret cannot be checked this way. Check it with `tapflow flow run` and `--secret` instead.
 - `get_run` returns screenshots of up to 4 failed flows, 4 MB in all, with the record. A passed flow's last screen and the videos are not included. Open the run's page at the result's `url` to see them.
 - A `failureKind` of `environment` means the run failed outside the app and the flow's steps: the device, the tapflow agent or the relay, or how the run was set up, such as a secret that was not passed. Fix that instead of the flow.
+- A failed step's `load` says how busy the machine running the device was: `hostCpuPercent`, `screenReads` and `slowestReadMs`. When the CPU use is high, replay the flow before changing it. When it is low and a read was slow, the app itself may have stopped responding. `run_flow` returns `load` too.
 
 The result's `url` is built from the `TAPFLOW_RELAY_URL` the MCP server connected with. Unlike the watch link, it does not use the relay's public address, so a server that connected by a name inside a container network (such as `ws://relay:4000`) gets a link a browser cannot open.
 

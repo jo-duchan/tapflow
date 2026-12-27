@@ -1,4 +1,5 @@
 import type { RelayClient } from './RelayClient.js'
+import { HOST_CPU_TIMEOUT_MS, hostCpuOf } from './stepLoad.js'
 import { SocketFlowDriver, type SentTouch } from './SocketFlowDriver.js'
 
 /** `SocketFlowDriver` over a `RelayClient`: the Node host `tapflow flow run` drives a session with. */
@@ -19,5 +20,9 @@ export class RelayDriver extends SocketFlowDriver {
    */
   override screenshot(signal?: AbortSignal) {
     return this.guard(() => this.relay.screenshot(this.session, signal, 'jpeg'))
+  }
+
+  async hostCpu(): Promise<number | undefined> {
+    return hostCpuOf(await this.relay.listDevices(HOST_CPU_TIMEOUT_MS), this.session)
   }
 }

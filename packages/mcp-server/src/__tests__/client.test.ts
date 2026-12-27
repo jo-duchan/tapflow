@@ -217,6 +217,12 @@ describe('TapflowClient', () => {
       expect(msg).toMatchObject({ type: 'agents:list' })
     })
 
+    it('waits no longer than it is told', async () => {
+      const began = Date.now()
+      await expect(client.listDevices(30)).rejects.toThrow('timed out')
+      expect(Date.now() - began).toBeLessThan(2_000)
+    })
+
     it('returns empty array when sessions is missing', async () => {
       setTimeout(() => relay.send({ type: 'agents:listed' }), 10)
       const result = await client.listDevices()

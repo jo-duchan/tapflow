@@ -6,7 +6,7 @@ import type { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js'
 import { fromFramePoint, toFramePoint, type InterfaceTurn } from '@tapflowio/protocol/screen'
 import type { CapturePhase, UIElementFrame } from '@tapflowio/protocol'
 import { createHash } from 'crypto'
-import { DeviceLacksError, EnvironmentStepError, InputRefusedError, activityLabel, isEligible, missingSecret, missingSecretMessage, parseFlow, positionOf, reachTargetOf, refusedFlow, runFlow, switchNetwork, unavailableButton, unavailableButtonMessage, viewportOf, waitForStableScreen, type FlowDriver, type FlowResult, type EngineOptions, type EngineClock, type LastAction, type NetworkPosition } from '@tapflowio/flow-runner'
+import { DeviceLacksError, EnvironmentStepError, HOST_CPU_TIMEOUT_MS, InputRefusedError, activityLabel, hostCpuOf, isEligible, missingSecret, missingSecretMessage, parseFlow, positionOf, reachTargetOf, refusedFlow, runFlow, switchNetwork, unavailableButton, unavailableButtonMessage, viewportOf, waitForStableScreen, type FlowDriver, type FlowResult, type EngineOptions, type EngineClock, type LastAction, type NetworkPosition } from '@tapflowio/flow-runner'
 import { agentFlow, agentSteps, effectsByVerify, namedByVerify, type AgentFlow, type AgentStep } from '@tapflowio/flow-runner/browser'
 import { SessionEndedError, SessionLeftError, UNCONFIRMED_INPUT_PREFIX, type TapflowClient } from './client.js'
 import { AgentCaptureRecorder, KEEP_AFTER_RELEASE_MS, recordingDriver } from './capture.js'
@@ -141,6 +141,7 @@ export function makeFlowDriver(client: TapflowClient, sessionId: string, buildId
     },
     // `assertField` (#1486). Left out, the step would fail on every MCP run as a host that cannot read a field.
     readField: (signal) => guard(() => client.readField(sessionId, signal)),
+    hostCpu: async () => hostCpuOf(await client.listDevices(HOST_CPU_TIMEOUT_MS), sessionId),
     // `holdMs` passed on, for `scroll { until }`'s drags (see `holdStill`).
     swipe: (from, to, durationMs, holdMs) => {
       const [fx, fy] = at(...from), [tx, ty] = at(...to)
@@ -1282,6 +1283,7 @@ export function registerTools(server: McpServer, client: TapflowClient, options:
           ...(result.failureMessage ? { message: result.failureMessage } : {}),
           ...(result.failureKind ? { failureKind: result.failureKind } : {}),
           ...(failed?.suggestions ? { suggestions: failed.suggestions } : {}),
+          ...(failed?.load ? { load: failed.load } : {}),
         }))
       } catch (e) {
         return err(`capture_flow failed: ${(e as Error).message}`)
@@ -1451,6 +1453,7 @@ export function registerTools(server: McpServer, client: TapflowClient, options:
           tapped: false, element: done?.name, message: done?.message ?? 'not tapped',
           ...(result.failureKind ? { failureKind: result.failureKind } : {}),
           ...(done?.suggestions ? { suggestions: done.suggestions } : {}),
+          ...(done?.load ? { load: done.load } : {}),
           ...(screenshotPath ? { failureScreenshotPath: screenshotPath } : {}),
         }, null, 2))
       }

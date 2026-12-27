@@ -7,6 +7,7 @@ import { matchSelector } from './selector.js'
 import { AIMED, contains, holds, sameBox, sitsIn } from './capture/match.js'
 import { controlIn, controlSelectors, onOff, pressedAgain, REACH_AGREE, sameFrame, type Pressed } from './controls.js'
 import { FlowNetwork, LOST } from './network.js'
+import { HOST_CPU_TIMEOUT_MS, type StepLoad } from './stepLoad.js'
 import { exactUntil, selectorFor, suggestSelectors, type SelectorSuggestion } from './suggest.js'
 import { DeviceLacksError, EnvironmentStepError, isEnvironmentStepFailure, markEnvironmentFailure, TransientQueryError } from './errors.js'
 import {
@@ -87,6 +88,9 @@ export interface FlowDriver {
   /** The focused field, for `assertField` (#1486); `undefined` when this host cannot ask. Optional: a driver written
    *  before it runs every other step, and an `assertField` fails as the environment's. */
   readField?(signal?: AbortSignal): Promise<FieldRead | undefined>
+  /** The CPU use of the machine the device runs on, 0-100, or `undefined` when nothing says. Asked once, of a step that
+   *  failed, and waited for `HOST_CPU_TIMEOUT_MS` at most. Optional. */
+  hostCpu?(): Promise<number | undefined>
 }
 
 export interface EngineOptions {
@@ -197,6 +201,8 @@ export interface StepResult {
   /** On a step that failed on its `expect` (#1148): which anchors, and why, for a page to name them and say what to
    *  remove from the flow. Absent on any other failure, an environment one included. */
   anchorFailure?: AnchorFailure
+  /** On a failed step: how busy the machine was (`StepLoad`). */
+  load?: StepLoad
 }
 
 /**
@@ -305,6 +311,22 @@ const SCROLL_GESTURES: Record<ScrollDirection, { from: [number, number]; to: [nu
 const delay = (ms: number) => new Promise<void>((r) => setTimeout(r, ms))
 const REAL_CLOCK: EngineClock = { now: () => Date.now(), sleep: delay }
 const round4 = (n: number): number => Math.round(n * 10000) / 10000
+
+/** Never rejects and never outlasts its limit: the flow's network is put back only after this. */
+async function askHostCpu(driver: FlowDriver): Promise<number | undefined> {
+  if (!driver.hostCpu) return undefined
+  let timer: ReturnType<typeof setTimeout> | undefined
+  try {
+    return await Promise.race([
+      driver.hostCpu(),
+      new Promise<undefined>((resolve) => { timer = setTimeout(() => resolve(undefined), HOST_CPU_TIMEOUT_MS) }),
+    ])
+  } catch {
+    return undefined
+  } finally {
+    clearTimeout(timer)
+  }
+}
 
 async function captureScreenshot(driver: FlowDriver, timeoutMs: number): Promise<Uint8Array | undefined> {
   const controller = new AbortController()
@@ -2047,6 +2069,7 @@ async function runSteps(flow: Flow, driver: FlowDriver, options: EngineOptions, 
       continue
     }
     const stepStart = Date.now()
+    pace.stepStarted()
     options.onStep?.({ index, name: started, phase: 'start', label: activityLabel(step) })
     const report: StepReport = {}
     const touched = () => ({
@@ -2105,12 +2128,18 @@ async function runSteps(flow: Flow, driver: FlowDriver, options: EngineOptions, 
       if (e instanceof DeviceLacksError) deviceLacks = true
       const suggestions = e instanceof StepFailure ? e.suggestions : undefined
       const anchorFailure = e instanceof StepFailure ? e.anchorFailure : undefined
-      steps.push({
+      const failed: StepResult = {
         index, name, status: 'failed', durationMs: Date.now() - stepStart, message, ...(suggestions ? { suggestions } : {}), ...touched(),
         ...(anchorFailure ? { anchorFailure } : {}),
-      })
+      }
+      steps.push(failed)
+      const load = pace.load
       options.onStep?.({ index, name, phase: 'end', status: 'failed' })
+      const cpu = askHostCpu(driver)
       failureScreenshot = await captureScreenshot(driver, FAILURE_SCREENSHOT_TIMEOUT_MS)
+      const hostCpuPercent = await cpu
+      if (hostCpuPercent !== undefined) load.hostCpuPercent = hostCpuPercent
+      if (load.screenReads > 0 || load.hostCpuPercent !== undefined) failed.load = load
       if (failureScreenshot === undefined) screenshotMissed = true
     }
   }

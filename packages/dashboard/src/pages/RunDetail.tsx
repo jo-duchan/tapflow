@@ -16,7 +16,7 @@ import {
 } from '@/lib/runs'
 import type { RunDetail as Run, RunDevice, RunFlow, RunStep, ScreenshotNote, ServiceTier } from '@/lib/types'
 import { RunVideo } from '@/components/runs/RunVideo'
-import { anchorsToYaml, describeAnchor, type AnchorFailure, type EffectAnchor, type StepExpect } from '@tapflowio/flow-runner/browser'
+import { anchorsToYaml, describeAnchor, describeLoad, type AnchorFailure, type EffectAnchor, type StepExpect } from '@tapflowio/flow-runner/browser'
 
 /**
  * One run: what each flow did, why it failed, and — while it is running — a link to watch it. The watch link is
@@ -202,6 +202,7 @@ function FlowItem({ runId, flow }: { runId: string; flow: RunFlow }) {
                     {step.anchorFailure
                       ? <AnchorFailureNote step={step} failure={step.anchorFailure} />
                       : step.message && <span className="block text-muted-foreground">{step.message}</span>}
+                    {step.load && <span className="block text-muted-foreground">{describeLoad(step.load)}</span>}
                     {step.suggestions && step.suggestions.length > 0 && <StepSuggestions step={step} />}
                   </span>
                   <TechLabel className="text-muted-foreground">{formatDuration(step.durationMs)}</TechLabel>

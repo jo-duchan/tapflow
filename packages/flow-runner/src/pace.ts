@@ -1,5 +1,6 @@
 import type { UIElement } from '@tapflowio/agent-core'
 import type { EngineClock, FlowDriver } from './engine.js'
+import type { StepLoad } from './stepLoad.js'
 
 /**
  * The least a condition is re-checked after (#1505 E). Under it, a check reads the screen faster than a person sees it
@@ -77,7 +78,22 @@ export class Pace {
   /** Whether a read succeeded since the last action: without one, the last tree is the screen before an earlier action. */
   private readSinceAction = false
 
+  /** The reads of the step running now. A read keeps the object it started in, so one that outlives its step is not
+   *  counted in the next. */
+  private reads: { count: number; slowestMs: number; openAt?: number } = { count: 0, slowestMs: 0 }
+
   constructor(readonly cap: number, readonly clock: EngineClock) {}
+
+  stepStarted(): void {
+    this.reads = { count: 0, slowestMs: 0 }
+  }
+
+  /** What the step's reads came to so far, for a failure to tell. */
+  get load(): StepLoad {
+    const { count, slowestMs, openAt } = this.reads
+    if (count === 0) return { screenReads: 0 }
+    return { screenReads: count, slowestReadMs: Math.round(Math.max(slowestMs, openAt === undefined ? 0 : this.clock.now() - openAt)) }
+  }
 
   /**
    * Picks up where an earlier run on the same session left off (#1524): an MCP `tap` is a run of its own, and a tap made
@@ -153,6 +169,9 @@ export class Pace {
         if (prop === 'queryUITree') {
           return async (signal?: AbortSignal) => {
             const at = this.clock.now()
+            const reads = this.reads
+            reads.count++
+            reads.openAt = at
             try {
               const tree = await target.queryUITree(signal)
               const now = this.clock.now()
@@ -179,6 +198,9 @@ export class Pace {
             } catch (e) {
               this.lastReadMs = undefined
               throw e
+            } finally {
+              reads.slowestMs = Math.max(reads.slowestMs, this.clock.now() - at)
+              if (reads.openAt === at) delete reads.openAt
             }
           }
         }

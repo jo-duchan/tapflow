@@ -25,8 +25,8 @@ const mocks = vi.hoisted(() => ({
 
 vi.mock('@tapflowio/flow-runner', async (importOriginal) => ({
   // The real tap and token resolution: these tests feed it frames and tokens and check what reaches the relay.
-  ...(({ VideoTap, resolveToken, tokenRefusal, fetchWithToken, fixedToken, isEligible, lookupBuild, parseTagList, retryAdmission, admissionRefusalOf, AdmissionRefusedError, parseServiceTier, describeConnectError, formatError, refusedFlow, unavailableButton, unavailableButtonMessage, missingSecret, missingSecretMessage, toJUnitXmlSuites }) => ({
-    VideoTap, resolveToken, tokenRefusal, fetchWithToken, fixedToken, isEligible, lookupBuild, parseTagList, retryAdmission, admissionRefusalOf, AdmissionRefusedError, parseServiceTier, describeConnectError, formatError, refusedFlow, unavailableButton, unavailableButtonMessage, missingSecret, missingSecretMessage, toJUnitXmlSuites,
+  ...(({ VideoTap, resolveToken, tokenRefusal, fetchWithToken, fixedToken, isEligible, lookupBuild, parseTagList, retryAdmission, admissionRefusalOf, AdmissionRefusedError, parseServiceTier, describeConnectError, describeLoad, formatError, refusedFlow, unavailableButton, unavailableButtonMessage, missingSecret, missingSecretMessage, toJUnitXmlSuites }) => ({
+    VideoTap, resolveToken, tokenRefusal, fetchWithToken, fixedToken, isEligible, lookupBuild, parseTagList, retryAdmission, admissionRefusalOf, AdmissionRefusedError, parseServiceTier, describeConnectError, describeLoad, formatError, refusedFlow, unavailableButton, unavailableButtonMessage, missingSecret, missingSecretMessage, toJUnitXmlSuites,
   }))(
     await importOriginal<typeof import('@tapflowio/flow-runner')>(),
   ),
@@ -467,6 +467,19 @@ describe('cmdFlowRun records the run on the relay (A3)', () => {
     expect(errLines()).toContain('  try: tapOn: "Sign in"')
     const report = relay.calls.find((c) => c.url.endsWith('/flows/0'))!.body as { steps: { suggestions?: unknown[] }[] }
     expect(report.steps[0]!.suggestions).toEqual([suggestion])
+  })
+
+  it('says how busy the machine was under a failure, and records it', async () => {
+    const relay = fakeRelay()
+    const load = { screenReads: 4, slowestReadMs: 3400, hostCpuPercent: 96 }
+    mocks.runFlow.mockResolvedValue({
+      ...resultOf('failed', 'product'),
+      steps: [{ index: 0, name: 'tapOn("Save")', status: 'failed', durationMs: 5, message: 'no element', load }],
+    })
+    await cmdFlowRun([file], { token: 'tflw_pat_x' })
+    expect(errLines()).toContain('  host CPU 96% · screen read 4 times, slowest 3.4 s')
+    const report = relay.calls.find((c) => c.url.endsWith('/flows/0'))!.body as { steps: { load?: unknown }[] }
+    expect(report.steps[0]!.load).toEqual(load)
   })
 
   // #1148: which anchors a step failed on goes with the step to the record, for Run detail to name them.

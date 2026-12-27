@@ -819,7 +819,7 @@ describe('MCP Flow Capture', () => {
     // On the replay, the device refuses the second tap.
     h.client.tap.mockImplementationOnce(async () => {}).mockImplementationOnce(async () => { throw new Error('Input failed (malformed)') })
     const { body: failed } = await h.json('capture_flow', { sessionId: 's1', name: 'l' })
-    expect(failed).toMatchObject({ verified: false, attempt: 1, failedStep: 3 })
+    expect(failed).toMatchObject({ verified: false, attempt: 1, failedStep: 3, load: { screenReads: expect.any(Number) as number } })
     const { body: list } = await h.json('list_captured_steps')
     expect(list['notes']).toContain('Failed in an earlier Verify: #3')
     const { body: passed } = await h.json('capture_flow', { sessionId: 's1', name: 'l', drop: [3] })

@@ -1,5 +1,6 @@
 import { randomUUID } from 'node:crypto'
 import type {
+  AgentResources,
   AdmissionRefusal, BootRefusalReason, BrowserToRelay, RunResetRequest, ServiceTier, DeviceSummary, SessionStartFailure,
 } from '@tapflowio/protocol'
 import { WebSocket } from 'ws'
@@ -140,6 +141,7 @@ export interface StreamListener {
 export interface AgentSession {
   agentName?: string
   platform?: string
+  resources?: AgentResources
   devices: DeviceSummary[]
 }
 
@@ -358,9 +360,9 @@ export class RelayClient extends SessionChannel {
     this.send(msg)
   }
 
-  async listDevices(): Promise<AgentSession[]> {
+  async listDevices(timeoutMs = 5_000): Promise<AgentSession[]> {
     this.sendFirstRequest({ type: 'agents:list' })
-    const msg = await this.waitFor((m) => m['type'] === 'agents:listed', 5_000, 'agents:list')
+    const msg = await this.waitFor((m) => m['type'] === 'agents:listed', timeoutMs, 'agents:list')
     return (msg['sessions'] as AgentSession[]) ?? []
   }
 

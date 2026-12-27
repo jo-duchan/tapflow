@@ -1271,6 +1271,7 @@ Each step (JSON):
   effect       string   optional  "confirmed" | "failed". Dropped when it is another value
   suggestions  array    optional  Kept only on a failed step, at most 3: [{ yaml, element: { role, label, identifier? } }]. A suggestion is dropped unless yaml starts with "tapOn: ", "turnOn: " or "turnOff: " and is at most 600 characters, and role, label and identifier are at most 50, 200 and 200 characters
   anchorFailure  object  optional  Kept only on a failed step: { reason, missing?, expect }. reason is "not-shown", with missing holding the anchors still missing, or "already", without it. missing and expect are { appear?, gone? }, each a list of 1 to 8 anchors { id?, text?, role?, checked?, selected?, ignoreNumbers? } that each have id or text. ignoreNumbers is true or absent, and only on an appear anchor with text. Dropped whole when it holds another key, an id or text over 200 characters, or a missing anchor that expect does not have
+  load         object   optional  Kept only on a failed step: { screenReads, slowestReadMs?, hostCpuPercent? }. slowestReadMs is a non-negative integer, kept only when screenReads is above 0. hostCpuPercent is 0 to 100. A value that does not fit is dropped, and the whole object when neither of the two is left
 ```
 
 **Response `200`**

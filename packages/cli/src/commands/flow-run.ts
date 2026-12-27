@@ -23,6 +23,7 @@ import {
   leasedSessionOf,
   parseServiceTier,
   describeConnectError,
+  describeLoad,
   formatError,
   type AdmissionReason,
   type BootOutcome,
@@ -215,8 +216,11 @@ function runResetFor(opts: FlowRunOptions, target: EligibilityTarget, flows: Flo
 /** What a failed flow left: its message, the lines to try instead (B2), and its screenshot written to the artifacts. */
 function printFailure(result: FlowResult, flow: Flow, flowIndex: number, opts: FlowRunOptions, prefix = ''): void {
   console.error(`${prefix}  ${result.failureMessage}`)
+  const failed = result.steps.find((st) => st.status === 'failed')
+  const load = failed?.load && describeLoad(failed.load)
+  if (load) console.error(`${prefix}  ${load}`)
   // Lines that tap an element on the screen it failed on (B2): a misspelled or ambiguous tapOn's likely fix.
-  for (const s of result.steps.find((st) => st.status === 'failed')?.suggestions ?? []) console.error(`${prefix}  try: ${s.yaml}`)
+  for (const s of failed?.suggestions ?? []) console.error(`${prefix}  try: ${s.yaml}`)
   if (result.failureScreenshot) {
     // Runtime data belongs in the gitignored .tapflow/artifacts/, and the
     // index prefix keeps same-named flows from different directories
@@ -276,6 +280,7 @@ function flowReport(result: FlowResult, device?: DeviceInfo): FlowReport {
       ...(st.effect ? { effect: st.effect } : {}),
       ...(st.suggestions ? { suggestions: st.suggestions } : {}),
       ...(st.anchorFailure ? { anchorFailure: st.anchorFailure } : {}),
+      ...(st.load ? { load: st.load } : {}),
     })),
     // A flow refused before a device was chosen ran on none.
     ...(device ? { device: { id: device.id, name: device.name, platform: device.platform } } : {}),

@@ -89,7 +89,7 @@ Network loss is testable: set_network with offline: true, check, then put it bac
 
 ## 5. Flows, when asked
 - Only if the person asked for a flow. capture_flow resets the device, and on iOS that clears the keychain and permissions of every app on it, including apps other people use. Before you open a capture (connect_device with capture: true) or edit a flow, call get_testing_guide with topic flows: how to capture, what to edit, and the steps.
-- For a failed CI run, list_runs then get_run: it separates app failures from environment ones and suggests selectors.
+- For a failed CI run, list_runs then get_run: it separates app failures from environment ones and suggests selectors. A high load.hostCpuPercent on the failed step means its machine may have been too busy: replay the flow before editing it. A low one with a slow read (slowestReadMs) can be the app hanging.
 
 ## 6. Report
 One block per finding:
