@@ -169,15 +169,19 @@ export function segment(entries: readonly CaptureEntry[]): RawStep[] {
   let pinch: TimedMessage[] | null = null
   let run: { steps: TimedMessage[]; text: string } | null = null
   const buttonsDown = new Map<string, TimedMessage>()
-  const push = (step: RawStep): void => {
-    if (out.length === 0) implied = offline
+  /** The network when the gesture or held button in progress began: it is pushed at its end, and was made in this. */
+  let begunOffline = false
+  const push = (step: RawStep, was = offline): void => {
+    if (out.length === 0) implied = was
     if (step.kind === 'network') {
       if (step.outcome !== 'refused') implied = step.offline
-    } else if (implied !== offline) {
-      out.push({ at: reportedAt, endAt: reportedAt, outcome: 'landed', messages: [], kind: 'network', offline, ...(chrome === undefined ? {} : { chrome }), ...(implied ? { whileOffline: true as const } : {}) })
-      implied = offline
+    } else if (implied !== was) {
+      // Not before the end of a gesture it was reported during.
+      const at = Math.max(reportedAt, out[out.length - 1]?.endAt ?? 0)
+      out.push({ at, endAt: at, outcome: 'landed', messages: [], kind: 'network', offline: was, ...(chrome === undefined ? {} : { chrome }), ...(implied ? { whileOffline: true as const } : {}) })
+      implied = was
     }
-    out.push({ ...step, ...(chrome === undefined ? {} : { chrome }), ...(offline ? { whileOffline: true as const } : {}) })
+    out.push({ ...step, ...(chrome === undefined ? {} : { chrome }), ...(was ? { whileOffline: true as const } : {}) })
   }
   const base = (messages: TimedMessage[], outcome: Outcome) => ({
     at: messages[0]!.at, endAt: messages[messages.length - 1]!.at, outcome, messages, ...thumbnailKeyOf(messages),
@@ -228,6 +232,7 @@ export function segment(entries: readonly CaptureEntry[]): RawStep[] {
     switch (m.type) {
       case 'input:touch:start':
         touch = [timed]
+        begunOffline = offline
         break
       case 'input:touch:move':
         touch?.push(timed)
@@ -239,12 +244,13 @@ export function segment(entries: readonly CaptureEntry[]): RawStep[] {
       case 'input:touch:end': {
         if (!touch) break
         touch.push(timed)
-        push(onKeyboard(touchStep(touch, outcomeOf(m.requestId)), keyboard))
+        push(onKeyboard(touchStep(touch, outcomeOf(m.requestId)), keyboard), begunOffline)
         touch = null
         break
       }
       case 'input:pinch:start':
         pinch = [timed]
+        begunOffline = offline
         break
       case 'input:pinch:move':
         pinch?.push(timed)
@@ -252,19 +258,19 @@ export function segment(entries: readonly CaptureEntry[]): RawStep[] {
       case 'input:pinch:end': {
         if (!pinch) break
         pinch.push(timed)
-        push(pinchStep(pinch, outcomeOf(m.requestId)))
+        push(pinchStep(pinch, outcomeOf(m.requestId)), begunOffline)
         pinch = null
         break
       }
       case 'input:button': {
         const { name, phase } = m.payload
-        if (phase === 'down') { buttonsDown.set(name, timed); break }
+        if (phase === 'down') { buttonsDown.set(name, timed); begunOffline = offline; break }
         if (phase === 'up') {
           const down = buttonsDown.get(name)
           buttonsDown.delete(name)
           if (!down) break
           const outcome = worst(outcomeOf((down.msg as Msg<'input:button'>).requestId), outcomeOf(m.requestId))
-          push({ ...base([down, timed], outcome), kind: 'button', name, heldMs: timed.at - down.at })
+          push({ ...base([down, timed], outcome), kind: 'button', name, heldMs: timed.at - down.at }, begunOffline)
           break
         }
         push({ ...base([timed], outcomeOf(m.requestId)), kind: 'button', name })
@@ -306,7 +312,7 @@ export function segment(entries: readonly CaptureEntry[]): RawStep[] {
         push({ ...base([timed], outcomeOf(m.requestId)), kind: 'network', offline: m.payload.offline })
         // Not at the report, which comes after the answer: a tap made in between was made offline already. One whose
         // outcome is not known is replayed, so it counts; the next report corrects it.
-        if (outcomeOf(m.requestId) !== 'refused') offline = m.payload.offline
+        if (outcomeOf(m.requestId) !== 'refused') offline = begunOffline = m.payload.offline
         break
     }
   }

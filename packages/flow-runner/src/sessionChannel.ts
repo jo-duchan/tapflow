@@ -897,6 +897,7 @@ export abstract class SessionChannel {
       NETWORK_ANSWER_MS, what, sessionId,
     )
     // Before the send: an answer that never comes may still have landed.
+    const owed = this.tookOffline.get(sessionId)
     if (offline) this.tookOffline.set(sessionId, requestId)
     const undoes = this.tookOffline.get(sessionId)
     try {
@@ -907,7 +908,11 @@ export abstract class SessionChannel {
     }
     const msg = await answered
     if (msg['type'] === 'network:error' && msg['reason'] === 'unsupported') {
-      if (this.tookOffline.get(sessionId) === requestId) this.tookOffline.delete(sessionId)
+      // This one changed nothing; an earlier one the device took is still to undo.
+      if (this.tookOffline.get(sessionId) === requestId) {
+        if (owed === undefined) this.tookOffline.delete(sessionId)
+        else this.tookOffline.set(sessionId, owed)
+      }
       throw new NetworkUnsupportedError(this.failed(sessionId, `${what} failed: ${String(msg['message'])}`).message)
     }
     if (msg['type'] === 'network:error' || !isNetworkState(msg['payload'])) {

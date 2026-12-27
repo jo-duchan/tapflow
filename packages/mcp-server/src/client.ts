@@ -1626,6 +1626,7 @@ export class TapflowClient {
       (m) => (m['type'] === 'network:state' || m['type'] === 'network:error') && m['sessionId'] === sessionId && m['requestId'] === requestId,
       NETWORK_ANSWER_MS, sessionId,
     )
+    const owed = this.tookOffline.get(sessionId)
     if (offline) this.tookOffline.set(sessionId, requestId)
     const undoes = this.tookOffline.get(sessionId)
     try {
@@ -1642,7 +1643,11 @@ export class TapflowClient {
       throw e
     }
     if (msg['type'] === 'network:error' && msg['reason'] === 'unsupported') {
-      if (this.tookOffline.get(sessionId) === requestId) this.tookOffline.delete(sessionId)
+      // This one changed nothing; an earlier one the device took is still to undo.
+      if (this.tookOffline.get(sessionId) === requestId) {
+        if (owed === undefined) this.tookOffline.delete(sessionId)
+        else this.tookOffline.set(sessionId, owed)
+      }
       throw new NetworkUnsupportedError(this.failed(sessionId, `${what} failed: ${String(msg['message'])}`).message)
     }
     if (msg['type'] === 'network:error' || !isNetworkState(msg['payload'])) {

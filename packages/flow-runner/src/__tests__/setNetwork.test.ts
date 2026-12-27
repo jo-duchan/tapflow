@@ -147,6 +147,26 @@ describe('setNetwork — putting it back', () => {
     expect(result.networkNotRestored).toBeUndefined()
   })
 
+  // The agent was replaced by one without the switch while the flow had the device offline.
+  it('still owes an earlier switch the device took when a later one is refused', async () => {
+    const d = device((_o, nth) => (nth === 1 ? OFFLINE : new NetworkUnsupportedError('the agent cannot switch the network')))
+    expect((await d.run('  - setNetwork: offline\n  - setNetwork: online\n')).networkNotRestored).toBeDefined()
+    expect(d.calls.filter((c) => c !== 'screenshot')).toEqual(['offline', 'online', 'online'])
+  })
+
+  it('owes a switch the device may have taken before it was asked again and refused', async () => {
+    const d = device((_o, nth) => (nth === 1 ? { offline: true, available: false, reason: 'state-unconfirmed' } : new NetworkUnsupportedError('the agent cannot switch the network')))
+    expect((await d.run('  - setNetwork: offline\n')).networkNotRestored).toBeDefined()
+  })
+
+  it('owes nothing for a refused switch after one it already undid', async () => {
+    const d = device((o, nth) => (nth <= 2 ? (o ? OFFLINE : ONLINE) : new NetworkUnsupportedError('the agent cannot switch the network')))
+    const result = await d.run('  - setNetwork: offline\n  - setNetwork: online\n  - setNetwork: offline\n')
+    expect(result).toMatchObject({ status: 'failed', deviceLacks: true })
+    expect(result.networkNotRestored).toBeUndefined()
+    expect(d.calls.filter((c) => c !== 'screenshot')).toEqual(['offline', 'online', 'offline'])
+  })
+
   it('puts it back when the run itself throws', async () => {
     const d = device()
     await expect(d.run('  - setNetwork: offline\n  - tapOn: Save\n', { onStep: (m) => { if (m.index === 1) throw new Error('host') } })).rejects.toThrow('host')

@@ -1,6 +1,8 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 import type { CapturedStep, RawStep } from '@tapflowio/flow-runner/browser'
 import type { CaptureSnapshot } from '@tapflowio/protocol/capture'
+import type { NetworkStatePayload } from '@tapflowio/protocol'
+import type { BrowserInbound } from '@/lib/types'
 
 // Network switches in Match and Verify (#1552): made on the device by the engine's own rules, and the device's network
 // left as the person had it. The matching and the judging are the engine's, unstubbed; only the settle wait is.
@@ -241,11 +243,11 @@ describe('Verify', () => {
 describe('a dialog closed under a replay', () => {
   const opened = () => {
     const out: Array<{ type: string; payload?: unknown }> = []
-    const heard = new Set<(m: unknown) => void>()
+    const heard = new Set<(m: BrowserInbound) => void>()
     let dropped = false
-    const viewer = { sessionId: 's1', chrome: () => null, postures: () => ({ postures: [] }), subscribe: (f: (m: unknown) => void) => { heard.add(f); return () => { heard.delete(f) } }, onConnectionLost: () => () => {},
+    const viewer = { sessionId: 's1', chrome: () => null, postures: () => ({ postures: [] }), subscribe: (f: (m: BrowserInbound) => void) => { heard.add(f); return () => { heard.delete(f) } }, onConnectionLost: () => () => {},
       send: (m: { type: string }) => { if (dropped) return false; out.push(m); return true } } as unknown as Tap
-    return { out, heard, drop: () => { dropped = true }, hear: (m: unknown) => { for (const f of [...heard]) f(m) }, channel: new DashboardSessionChannel(viewer) }
+    return { out, heard, drop: () => { dropped = true }, hear: (m: BrowserInbound) => { for (const f of [...heard]) f(m) }, channel: new DashboardSessionChannel(viewer) }
   }
 
   it('puts the network back at once, and only once', async () => {
@@ -272,7 +274,7 @@ describe('a dialog closed under a replay', () => {
 
   it('asks again while the device cannot say where it is', async () => {
     const { out, channel, hear } = opened()
-    const say = (n: number, payload: object) => hear({ type: 'network:state', requestId: (out[n] as unknown as { requestId: string }).requestId, payload })
+    const say = (n: number, payload: NetworkStatePayload) => hear({ type: 'network:state', sessionId: 's1', requestId: (out[n] as unknown as { requestId: string }).requestId, payload })
     channel.networkAfter = 'offline'
     const ended = channel.close()
     say(0, { offline: true, available: false, reason: 'state-unconfirmed' })
@@ -282,16 +284,23 @@ describe('a dialog closed under a replay', () => {
     expect(out).toHaveLength(2)
   })
 
-  it('leaves a switch the person made while it waited for the reset', async () => {
+  // The reset's own network step can come after the person's switch, and undoes it.
+  it.each([true, false])('leaves the network where the person put it while it waited for the reset (offline: %s)', async (offline) => {
     const { out, channel, hear } = opened()
+    const id = (n: number) => (out[n] as unknown as { requestId: string }).requestId
     channel.networkAfter = 'offline'
     void channel.runReset('s1', []).catch(() => {})
     const ended = channel.close()
+    hear({ type: 'network:state', sessionId: 's1', requestId: 'the toolbar', payload: { offline: !offline, available: true } })
+    hear({ type: 'network:state', sessionId: 's1', requestId: 'the toolbar', payload: { offline, available: true } })
     // The reset's own report names no request.
-    hear({ type: 'network:state', payload: { offline: false, available: true } })
-    hear({ type: 'network:state', requestId: 'the toolbar', payload: { offline: false, available: true } })
+    hear({ type: 'network:state', sessionId: 's1', payload: { offline: false, available: true } })
+    expect(out).toHaveLength(1)
+    hear({ type: 'device:run-reset-done', sessionId: 's1', requestId: id(0), report: { done: [], failed: [] } })
+    await vi.waitFor(() => expect(out).toHaveLength(2))
+    expect(out[1]).toMatchObject({ type: 'network:set', payload: { offline } })
+    hear({ type: 'network:state', sessionId: 's1', requestId: id(1), payload: { offline, available: true } })
     await ended
-    expect(out.map((m) => m.type)).toEqual(['device:run-reset'])
   })
 
   it('ends at once when the socket is gone, with a finger down', async () => {
@@ -314,7 +323,7 @@ describe('a dialog closed under a replay', () => {
     const next = loadSnapshot(tap)
     await new Promise((r) => setTimeout(r, 0))
     expect(done).toEqual([])
-    hear({ type: 'network:state', requestId: (out[0] as unknown as { requestId: string }).requestId, payload: { offline: true, available: true } })
+    hear({ type: 'network:state', sessionId: 's1', requestId: (out[0] as unknown as { requestId: string }).requestId, payload: { offline: true, available: true } })
     await next
     expect(done).toEqual(['unpaused', 'snapshot'])
   })
@@ -328,9 +337,9 @@ describe('a dialog closed under a replay', () => {
     await reset
     expect(out.map((m) => m.type)).toEqual(['device:run-reset'])
     const id = (n: number) => (out[n] as unknown as { requestId: string }).requestId
-    hear({ type: 'device:run-reset-done', requestId: id(0), report: {} })
+    hear({ type: 'device:run-reset-done', sessionId: 's1', requestId: id(0), report: { done: [], failed: [] } })
     await vi.waitFor(() => expect(out).toHaveLength(2))
-    hear({ type: 'network:state', requestId: id(1), payload: { offline: true, available: true } })
+    hear({ type: 'network:state', sessionId: 's1', requestId: id(1), payload: { offline: true, available: true } })
     await later
     expect(out.slice(1)).toEqual([expect.objectContaining({ type: 'network:set', payload: { offline: true } })])
     expect(heard.size).toBe(0)

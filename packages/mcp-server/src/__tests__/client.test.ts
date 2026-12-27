@@ -1085,6 +1085,19 @@ describe('TapflowClient', () => {
       await vi.waitFor(() => expect(sets()).toEqual([true, 'session:leave']))
     })
 
+    it('still undoes an offline the device took before one the relay refused', async () => {
+      const first = client.setNetwork('sess-1', true)
+      await answerTo('network:state', { payload: { offline: true, available: true } })
+      await first
+      const second = client.setNetwork('sess-1', true).catch((e: unknown) => e)
+      await vi.waitFor(() => expect(sets()).toEqual([true, true]))
+      const sent = relay.sentMessages().filter((m) => m['type'] === 'network:set')[1]!
+      relay.send({ type: 'network:error', sessionId: 'sess-1', requestId: sent['requestId'], message: 'cannot switch', reason: 'unsupported' })
+      expect(await second).toBeInstanceOf(NetworkUnsupportedError)
+      client.disconnectDevice('sess-1')
+      await vi.waitFor(() => expect(sets()).toEqual([true, true, false, 'session:leave']))
+    })
+
     it('hears what it did not ask for: where a device is, and each time one came back by itself', async () => {
       relay.send({ type: 'network:state', sessionId: 'sess-1', payload: { offline: true, available: true } })
       await settle(relay, client)

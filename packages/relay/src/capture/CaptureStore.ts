@@ -870,15 +870,18 @@ export class CaptureStore {
     }
     while (cut < capture.entries.length && !startsClean(capture.entries[cut]!)) cut++
     // The last chrome before the cut goes with the anchors: the points after it are in its frame. The last network
-    // position too: the steps after it were taken in it.
+    // position before the cut and before each anchor too: the steps after it were taken in it.
     const head = capture.entries.slice(0, cut)
     let lastChrome = -1
     let lastNetwork = -1
+    const networks = new Set<number>()
     for (let i = 0; i < head.length; i++) {
       if (head[i]!.kind === 'chrome') lastChrome = i
       if (head[i]!.kind === 'network') lastNetwork = i
+      if (isAnchor(head[i]!)) networks.add(lastNetwork)
     }
-    this.replace(capture, [...head.filter((e, i) => isAnchor(e) || i === lastChrome || i === lastNetwork), ...capture.entries.slice(cut)])
+    networks.add(lastNetwork)
+    this.replace(capture, [...head.filter((e, i) => isAnchor(e) || i === lastChrome || networks.has(i)), ...capture.entries.slice(cut)])
   }
 
   private replace(capture: Capture, entries: CaptureEntry[]): void {

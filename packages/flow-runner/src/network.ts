@@ -59,6 +59,8 @@ export class FlowNetwork {
   /** Whether the device may be off the network by this flow's doing. Not after answers that all say it stayed online or
    *  say nothing: an Android image with no airplane-mode command gives those, for every flow. */
   private mayBeOff = false
+  /** Switches that may have reached the device. */
+  private reached = 0
   /** `networkLost()` when the flow last went offline. */
   private lostBefore = 0
 
@@ -77,11 +79,16 @@ export class FlowNetwork {
     // Before `asked`: a host that cannot switch has nothing to put back.
     if (!this.driver.setNetwork) throw new EnvironmentStepError(CANNOT)
     if (to === 'online') this.assertHeld()
-    else this.lostBefore = this.lost()
+    const before = { asked: this.asked, confirmed: this.confirmed, mayBeOff: this.mayBeOff, lostBefore: this.lostBefore, reached: this.reached }
+    if (to === 'offline') this.lostBefore = this.lost()
     this.asked = to
     if (to === 'online') this.mayBeOff = true
     this.confirmed = false
-    const state = await this.settle(to, appStartsNext)
+    const state = await this.settle(to, appStartsNext).catch((e: unknown) => {
+      // Refused before it reached the device: what is owed is what was owed before it.
+      if (e instanceof NetworkUnsupportedError && this.reached === before.reached) Object.assign(this, before)
+      throw e
+    })
     if (isAt(state, to) && (to === 'online' || state.available || appStartsNext && state.reason !== 'filter-unavailable')) {
       this.confirmed = true
       return
@@ -150,11 +157,12 @@ export class FlowNetwork {
     if (to === 'offline') this.mayBeOff = true // until answered: a switch that never is may have landed
     try {
       const state = await this.driver.setNetwork(to === 'offline')
+      this.reached++
       if (to === 'offline') this.mayBeOff = before || state.offline === true
       return state
     } catch (e) {
-      // Refused before it reached the device, as every switch of this run is: nothing to put back.
-      if (e instanceof NetworkUnsupportedError) this.asked = undefined
+      if (e instanceof NetworkUnsupportedError) this.mayBeOff = before
+      else this.reached++
       throw e
     }
   }

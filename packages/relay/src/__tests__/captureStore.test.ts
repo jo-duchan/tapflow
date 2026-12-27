@@ -81,6 +81,15 @@ describe('the device\'s network (#1552)', () => {
     expect(types(s).slice(0, 3)).toEqual(['app:launch', 'network', 'input:touch:start'])
     expect(networks(s)).toEqual([true])
   })
+
+  it('keeps with each launch it keeps the position the launch was made in', () => {
+    const { s } = store({ maxEntries: 40, offlineOf: () => true })
+    s.recordInput('s', ALICE, launch)
+    s.recordNetwork('s', ALICE, false, undefined)
+    for (let i = 0; i < 60; i++) for (const m of tap(`t${i}`)) s.recordInput('s', ALICE, m)
+    expect(types(s).slice(0, 4)).toEqual(['network', 'app:launch', 'network', 'input:touch:start'])
+    expect(networks(s)).toEqual([true, false])
+  })
 })
 
 describe('what is recorded', () => {

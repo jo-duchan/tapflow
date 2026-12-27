@@ -1580,6 +1580,18 @@ describe('matchStep', () => {
       expect(cutsShort(steps[2], { ...steps[3]!, at: steps[2]!.endAt })).toBe(false)
     })
 
+    // A press held while the device came back was begun offline, and was made in that.
+    it('is put in after a gesture the device came back during', () => {
+      const down = net(new Rec().launch(), true, true).wait(4_000)
+      down.msg({ type: 'input:touch:start', sessionId: 's', payload: { x: 0.5, y: 0.5 } })
+      const r = report(down, false).wait(1_000)
+      r.msg({ type: 'input:touch:end', sessionId: 's', requestId: r.id() }, true)
+      const steps = r.wait(1_000).touch([[0.5, 0.5]]).steps()
+      expect(steps.map((s) => (s.kind === 'network' ? s.offline : s.kind))).toEqual(['launch', true, 'longPress', false, 'tap'])
+      expect(steps.map((s) => s.whileOffline ?? false)).toEqual([false, false, true, true, false])
+      expect(steps[3]!.at).toBeGreaterThanOrEqual(steps[2]!.endAt)
+    })
+
     it('is not put in for a replay between two steps, which leaves it where it was', () => {
       const r = report(net(new Rec().launch(), true, true), true)
       expect(report(report(r, false), true).wait(1_000).touch([[0.5, 0.5]]).steps().map((s) => s.kind)).toEqual(['launch', 'network', 'tap'])

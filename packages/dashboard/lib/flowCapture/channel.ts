@@ -109,9 +109,15 @@ export class DashboardSessionChannel extends SessionChannel {
   }
 
   private async afterReset(requestId: string, after: NetworkPosition): Promise<void> {
-    // Nothing of this dialog's switches the network now, so an answer to a switch is one the person made since: theirs stands.
-    const said = await this.heard((m) => m['requestId'] === requestId || (m['type'] === 'network:state' && m['requestId'] !== undefined), RUN_RESET_WAIT_MS)
-    if (said?.['type'] !== 'network:state') await this.putBack(after)
+    // Nothing of this dialog's switches the network now, so an answer to a switch is one the person made since: theirs
+    // stands. The reset can still undo it, so it is put back too.
+    let to = after
+    await this.heard((m) => {
+      const said = m['type'] === 'network:state' && m['requestId'] !== undefined ? m['payload'] as { offline?: unknown; reason?: unknown } | undefined : undefined
+      if (typeof said?.offline === 'boolean' && said.reason !== 'state-unconfirmed') to = said.offline ? 'offline' : 'online'
+      return m['requestId'] === requestId
+    }, RUN_RESET_WAIT_MS)
+    await this.putBack(to)
   }
 
   /** Asked again while the device cannot say where it is, as `FlowNetwork` asks: it can be in either position. */

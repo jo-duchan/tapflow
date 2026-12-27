@@ -13,12 +13,12 @@ import { withQuery } from './withQuery'
 
 // Flow Capture's dialog (#1125), found by role and name only: its look is still moving, its order is not.
 
-const heard = new Set<(msg: object) => void>()
+const heard = new Set<Parameters<CaptureTap['subscribe']>[0]>()
 const tap: CaptureTap = {
   sessionId: 's1', platform: 'ios', buildId: 7,
   // A closed dialog waits for the device to say its network is back: this one always does.
-  send: (msg) => { if (msg.type === 'network:set') queueMicrotask(() => { for (const f of heard) f({ type: 'network:state', requestId: msg.requestId }) }); return true },
-  subscribe: (f) => { heard.add(f as never); return () => { heard.delete(f as never) } }, onConnectionLost: () => () => {}, connected: () => true,
+  send: (msg) => { if (msg.type === 'network:set') queueMicrotask(() => { for (const f of heard) f({ type: 'network:state', sessionId: 's1', requestId: msg.requestId, payload: { ...msg.payload, available: true } }) }); return true },
+  subscribe: (f) => { heard.add(f); return () => { heard.delete(f) } }, onConnectionLost: () => () => {}, connected: () => true,
   chrome: () => null, postures: () => ({ postures: [], currentId: null }), surface: () => null,
 }
 
