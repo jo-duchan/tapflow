@@ -1,3 +1,4 @@
+import { outcomeOf, type AttemptedFlow } from './attempts.js'
 import type { FlowResult } from './engine.js'
 
 function esc(s: string): string {
@@ -27,14 +28,14 @@ export interface SkippedFlow {
   message: string
 }
 
-export function toJUnitXml(results: FlowResult[], skipped: SkippedFlow[] = []): string {
+export function toJUnitXml(results: AttemptedFlow[], skipped: SkippedFlow[] = []): string {
   return document([suite('tapflow-flows', results, skipped)])
 }
 
 /** One device's flows, for a run that shared its flows across several. */
 export interface JUnitSuite {
   name: string
-  results: FlowResult[]
+  results: AttemptedFlow[]
 }
 
 /**
@@ -53,21 +54,41 @@ export function toJUnitXmlSuites(suites: JUnitSuite[], skipped: SkippedFlow[] = 
 
 interface RenderedSuite { xml: string; tests: number; failures: number; errors: number; skipped: number; ms: number }
 
-function suite(name: string, results: FlowResult[], skipped: SkippedFlow[], notRun: SkippedFlow[] = []): RenderedSuite {
-  const failures = results.filter((r) => r.status === 'failed').length
+/**
+ * An attempt that is not the flow's result, in Surefire's elements (its XSD wants the log in `stackTrace`), which CI
+ * tools already read: `flaky*` when a later attempt passed, `rerun*` for each that failed after the first.
+ */
+function attempt(of: 'flaky' | 'rerun', r: FlowResult): string {
+  const kind = r.failureKind === 'environment' ? 'Error' : 'Failure'
+  return `      <${of}${kind} message="${esc(r.failureMessage ?? 'flow failed')}" type="${r.failureKind ?? 'product'}">\n` +
+    `        <stackTrace>${esc(stepLog(r))}</stackTrace>\n` +
+    `      </${of}${kind}>\n`
+}
+
+const totalMs = (r: AttemptedFlow): number => (r.retries ?? []).reduce((ms, a) => ms + a.durationMs, r.durationMs)
+
+function suite(name: string, results: AttemptedFlow[], skipped: SkippedFlow[], notRun: SkippedFlow[] = []): RenderedSuite {
+  const failures = results.filter((r) => outcomeOf(r) === 'failed').length
+  const flakes = results.filter((r) => outcomeOf(r) === 'flaky').length
   const tests = results.length + skipped.length + notRun.length
-  const ms = results.reduce((acc, r) => acc + r.durationMs, 0)
+  const ms = results.reduce((acc, r) => acc + totalMs(r), 0)
   const totalSec = (ms / 1000).toFixed(3)
 
   const cases = results
     .map((r) => {
-      const attrs = `name="${esc(r.name)}" classname="${esc(r.file ?? r.name)}" time="${(r.durationMs / 1000).toFixed(3)}"`
+      const attrs = `name="${esc(r.name)}" classname="${esc(r.file ?? r.name)}" time="${(totalMs(r) / 1000).toFixed(3)}"`
+      const retries = r.retries ?? []
       if (r.status === 'passed') {
         return `    <testcase ${attrs}>\n      <system-out>${esc(stepLog(r))}</system-out>\n    </testcase>`
+      }
+      if (outcomeOf(r) === 'flaky') {
+        return `    <testcase ${attrs}>\n${[r, ...retries.slice(0, -1)].map((a) => attempt('flaky', a)).join('')}` +
+          `      <system-out>${esc(stepLog(retries.at(-1)!))}</system-out>\n    </testcase>`
       }
       return (
         `    <testcase ${attrs}>\n` +
         `      <failure message="${esc(r.failureMessage ?? 'flow failed')}">${esc(stepLog(r))}</failure>\n` +
+        retries.map((a) => attempt('rerun', a)).join('') +
         `    </testcase>`
       )
     })
@@ -84,7 +105,7 @@ function suite(name: string, results: FlowResult[], skipped: SkippedFlow[], notR
   // `errors` only where a suite can have any, so the single-device report keeps the attributes it always had.
   const errors = notRun.length > 0 ? ` errors="${notRun.length}"` : ''
   return {
-    xml: `  <testsuite name="${esc(name)}" tests="${tests}" failures="${failures}"${errors} skipped="${skipped.length}" time="${totalSec}">\n` +
+    xml: `  <testsuite name="${esc(name)}" tests="${tests}" failures="${failures}"${errors} skipped="${skipped.length}"${flakes > 0 ? ` flakes="${flakes}"` : ''} time="${totalSec}">\n` +
       `${cases}\n` +
       '  </testsuite>\n',
     tests, failures, errors: notRun.length, skipped: skipped.length, ms,

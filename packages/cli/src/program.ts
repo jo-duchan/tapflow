@@ -29,6 +29,7 @@ export const RUN_ONLY_OPTIONS: Record<string, string> = {
   junit: '--junit', artifacts: '--artifacts', timeout: '--timeout', serviceTier: '--service-tier', keep: '--keep',
   admissionTimeout: '--admission-timeout', record: '--no-record', reset: '--no-reset', includeTags: '--include-tags',
   excludeTags: '--exclude-tags', parallel: '--parallel', platform: '--platform', secret: '--secret',
+  retries: '--retries', failOnFlaky: '--fail-on-flaky',
 }
 export const IMPORT_ONLY_OPTIONS: Record<string, string> = {
   from: '--from', out: '--out', env: '--env', overwrite: '--overwrite', agent: '--agent', agentTimeout: '--agent-timeout',
@@ -175,6 +176,8 @@ export function createCli(): CAC {
     .option('--parallel <n>', 'Share the flows across up to n devices the relay chooses and boots (1-16)')
     .option('--platform <platform>', 'ios or android: the platform of a --parallel run without --build')
     .option('--secret <name>', 'An environment variable an inputText { secret: NAME } step may type; repeat for each')
+    .option('--retries <n>', 'Run a flow that failed on the app again, up to n times (0-3); one that then passes is reported as flaky')
+    .option('--fail-on-flaky', 'Exit 1 when a flow passed only on a retry (needs --retries)')
     .option('--from <format>', 'import only: the format of the flows to convert (maestro)')
     .option('--out <dir>', 'import only: where converted flows are written (default: .tapflow/flows)')
     .option('--env <KEY=VALUE>', 'import only: a value for ${KEY} in the source flows (repeatable)')
@@ -185,7 +188,7 @@ export function createCli(): CAC {
     .option('--yes', 'import only: run the agent without asking first')
     .action(async (subcommand: string, files: string[], opts: Omit<FlowRunOptions, 'includeTags' | 'excludeTags' | 'secret'> & FlowImportOptions & {
       build?: string | number; timeout?: string | number; admissionTimeout?: string | number; includeTags?: TagsArg; excludeTags?: TagsArg
-      parallel?: string | number; secret?: TagsArg
+      parallel?: string | number; secret?: TagsArg; retries?: string | number
     }) => {
       // cac offers every option to every subcommand, so one that belongs to the other is refused rather than
       // ignored: an option that silently does nothing reads as one that worked.
@@ -216,6 +219,8 @@ export function createCli(): CAC {
         timeout: opts.timeout !== undefined ? Number(opts.timeout) : undefined,
         admissionTimeout: opts.admissionTimeout !== undefined ? Number(opts.admissionTimeout) : undefined,
         parallel: opts.parallel !== undefined ? Number(opts.parallel) : undefined,
+        // cac reads `--retries ""` as 0: an unset variable in CI would turn retries off with nothing said.
+        retries: opts.retries === undefined ? undefined : rawOption(process.argv, '--retries') === '' ? NaN : Number(opts.retries),
         includeTags: tagsArg(opts.includeTags),
         excludeTags: tagsArg(opts.excludeTags),
         secret: secretArg(opts.secret),
@@ -271,6 +276,15 @@ export function createCli(): CAC {
           },
     ),
   )
+  // cac hands the parser a boolean option's camelCase name only, so `--fail-on-flaky a.yaml` read `a.yaml` as its value
+  // and the flow went unrun with nothing said. The name as typed is added; `name` and the parsed key stay as they were. Not to a
+  // negated one, which cac already registers dashed and would then refuse as unknown.
+  for (const command of cli.commands) {
+    for (const option of command.options) {
+      const typed = /^--([a-z]+(?:-[a-z]+)+)$/.exec(option.rawName)?.[1]
+      if (option.isBoolean && !option.negated && typed && !option.names.includes(typed)) option.names.push(typed)
+    }
+  }
   cli.version(version)
   return cli
 }

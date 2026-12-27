@@ -370,6 +370,8 @@ tapflow flow run .tapflow/flows/login-smoke.yaml
 | `--exclude-tags <tags>` | — | Skip flows tagged with any of these (comma-separated). Wins over `--include-tags`. |
 | `--parallel <n>` | — | Share the flows across up to `n` devices (1–16) the relay chooses. See [Parallel runs](#flow-run-parallel). |
 | `--platform <platform>` | — | The platform of a `--parallel` run without `--build`: `ios` or `android` |
+| `--retries <n>` | `0` | Run a flow that failed on the app again, up to `n` times (0–3). A flow that then passes is reported as flaky. See [Retrying a failed flow](/automation/flows#retries). |
+| `--fail-on-flaky` | — | Exit with `1` when a flow passed only on a retry. Needs `--retries`. |
 | `--secret <name>` | — | An environment variable an `inputText: { secret: NAME }` step may type. Repeat it for each. See [Secrets](/automation/flows#secrets). |
 
 Without `--parallel`, `--session` or `--device`, it uses the booted device when exactly one is booted. With none booted, or more than one, it stops with an environment error.
@@ -388,7 +390,7 @@ A Mac boots one device at a time, because a booting device slows the other sessi
 
 ### Parallel runs {#flow-run-parallel}
 
-With `--parallel 3`, the relay chooses up to three devices of the platform and gives them to the run: devices an earlier run left up first, then devices it boots. It never picks a device a person is using, or one a person left and can still come back to. Each device is reset (unless `--no-reset`) and has the build installed, then takes flows one at a time until none are left, so a slow flow holds up only its own device. The platform comes from the `--build` build, or from `--platform` when there is none, and `--parallel` cannot be combined with `--device` or `--session`. A device that fails to boot or install, whose flow fails for a reason outside the app, or that cannot be [brought back online](/automation/flows#going-offline) after a flow, leaves the run and the others go on; that flow is not run again. Each device's lines are prefixed with its name, and the JUnit report has a `<testsuite>` per device. Flows no device ran are reported as errors and end the run with exit code `2`, or `1` when another flow failed on the app.
+With `--parallel 3`, the relay chooses up to three devices of the platform and gives them to the run: devices an earlier run left up first, then devices it boots. It never picks a device a person is using, or one a person left and can still come back to. Each device is reset (unless `--no-reset`) and has the build installed, then takes flows one at a time until none are left, so a slow flow holds up only its own device. The platform comes from the `--build` build, or from `--platform` when there is none, and `--parallel` cannot be combined with `--device` or `--session`. A device that fails to boot or install, whose flow fails for a reason outside the app, or that cannot be [brought back online](/automation/flows#going-offline) after a flow, leaves the run and the others go on; that flow is not given to another device. With [`--retries`](/automation/flows#retries), a flow that failed on the app is run again on the device it failed on. Each device's lines are prefixed with its name, and the JUnit report has a `<testsuite>` per device. Flows no device ran are reported as errors and end the run with exit code `2`, or `1` when another flow failed on the app or, with `--fail-on-flaky`, was flaky.
 
 ### Skipped flows, exit codes and records {#flow-run-results}
 

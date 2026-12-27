@@ -483,8 +483,8 @@ The exit codes are a contract so CI can tell what happened.
 
 | Code | Meaning |
 |------|---------|
-| `0` | At least one flow ran, and every flow that ran passed |
-| `1` | At least one product failure, including a run with both product and environment failures |
+| `0` | At least one flow ran, and every flow that ran passed, on a [retry](#retries) or not |
+| `1` | At least one product failure, including a run with both product and environment failures. With `--fail-on-flaky`, also a run where a flow passed only on a retry, whatever else failed. |
 | `2` | Environment/config error before execution, every failed flow was environmental, or a run with no product failure left flows that no device ran |
 | `130` | Cancelled by `SIGINT` (Ctrl+C, or a cancelled GitHub Actions job) |
 | `143` | Cancelled by `SIGTERM` (what `kill` sends by default) |
@@ -498,6 +498,31 @@ A run cancelled while its flows are running leaves its session and, when it is b
 A failed flow leaves a screenshot from the point of failure in `.tapflow/artifacts/` (`--artifacts` changes it), and with `--junit` each flow is recorded as one `testcase`. A skipped flow is a `testcase` with `<skipped>`.
 
 Under a failed step's message, the runner prints how busy the machine was, as in `host CPU 96% · screen read 4 times, slowest 3.4 s`. The first part is the CPU use of the machine the device runs on, as its agent last reported it (every 5 seconds). The second is how many times that step read the screen, and the slowest read. High CPU use means the machine may have been too busy for the step to finish in time, so run the flow again before looking for a bug in the app. When CPU use is low and a read was slow, the app itself may have stopped responding, because reading the screen waits for the app to answer. The line never changes a flow's result or the exit code. A part that is not known is left out. The [run record](#run-records) keeps the line too.
+
+### Retrying a failed flow {#retries}
+
+A flaky flow fails on one run and passes on the next, with no change to the app. `--retries` runs a failed flow again, so a flaky flow does not fail the CI job and is still reported.
+
+```sh
+tapflow flow run .tapflow/flows/*.yaml --build 42 --retries 2
+```
+
+```text
+▶ Checkout ✗
+  tapOn("Pay"): no element matched "Pay" within 10s
+  host CPU 96% · screen read 4 times, slowest 3.4 s
+  screenshot: .tapflow/artifacts/03-Checkout-failure.jpg
+  retry 1 of 2 ✓ flaky (8.2s)
+
+12/12 flows passed, 1 flaky
+```
+
+- A flow is retried right after it fails, on the same device, up to the number you give (3 at most), and stops at the first pass. Only a product failure is retried. An environment failure is not, because the device or the relay is likely to fail the next attempt too.
+- A flow that passes on a retry counts as passed, and the exit code stays `0`. Add `--fail-on-flaky` to exit with `1` instead, for example on a nightly run where you want to find flaky flows.
+- The device is not reset and the build is not installed again before a retry, so the retry starts from the state the failed attempt left. Start the flow with `clearState`, so that every attempt starts with empty app data, and set the orientation with `setOrientation` if the flow turns the device. On iOS, `clearState` leaves keychain items in place, so an app that keeps its sign-in there may still be signed in on the retry.
+- When a flow that does not start with `clearState` passes on a retry, the runner prints a warning. Check such a flow before you treat it as flaky: the app may fail only on its first launch after an install, and a retry is no longer a first launch.
+- The [run record](#run-records) keeps the steps, the screenshot and the video of the first attempt, because that is the failure to look into. Of each retry it keeps only the result, the duration and the failure message, which [`GET /api/v1/runs/:id`](/reference/api#get-api-v1-runs-id) and the `get_run` MCP tool return.
+- In the JUnit report, a flaky flow is a passing `testcase` with a `<flakyFailure>` for each failed attempt. When every attempt failed, the retries follow `<failure>` as `<rerunFailure>`, or `<rerunError>` for one that failed on the environment. These are the elements Maven Surefire writes.
 
 ## File location convention
 

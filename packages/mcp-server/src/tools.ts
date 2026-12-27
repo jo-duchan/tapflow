@@ -581,9 +581,9 @@ export function registerTools(server: McpServer, client: TapflowClient, options:
     'get_run',
     {
       description:
-        'Read one recorded flow run: each failed flow\'s steps (a passed flow\'s step count, stepCount), failure message, ' +
+        'Read one recorded flow run: each failed or flaky flow\'s steps (else stepCount), failure message, ' +
         'whether the failure was the app ("product") or the environment, and the flow file\'s path. A failed tapOn, turnOn or turnOff step may ' +
-        'carry "suggestions": lines that each tap one element on the screen it failed on. Screenshots of up to four failed flows come back as images (4 MB in all; one that is missing or over that is ' +
+        'carry "suggestions": lines that each tap one element on the screen it failed on. Screenshots of up to four of them come back as images (4 MB in all; one that is missing or over that is ' +
         'named in the text instead). A ' +
         'file path is as the runner was given it, relative to the directory it ran in (the CI job\'s, for a CI run), so ' +
         'find that file in your checkout before editing it (get_testing_guide topic flows); then replay it with run_flow. Read-only.',
@@ -599,13 +599,14 @@ export function registerTools(server: McpServer, client: TapflowClient, options:
         // JSON for the same reason.
         const brief = {
           ...run,
-          flows: run.flows.map(({ steps, ...f }) => (f.status === 'passed' ? { ...f, stepCount: steps?.length ?? 0 } : { ...f, ...(steps ? { steps } : {}) })),
+          flows: run.flows.map(({ steps, ...f }) => (f.status === 'passed' && !f.flaky ? { ...f, stepCount: steps?.length ?? 0 } : { ...f, ...(steps ? { steps } : {}) })),
         }
         const content: ToolResult['content'] = [{ type: 'text', text: JSON.stringify(brief) }]
-        // Only failed flows: a passed flow's last screen is evidence for a person, and would only make the answer
+        // Failed flows, then flaky ones (their screenshot is the failed attempt's): a passed flow's last screen is evidence for a person, and would only make the answer
         // larger here. Capped by count and by bytes, since each image is a screen's worth of tokens and a client may
         // refuse a whole answer over one large image.
-        const failed = run.flows.filter((f) => f.status === 'failed' && f.hasScreenshot)
+        const shown = run.flows.filter((f) => f.hasScreenshot)
+        const failed = [...shown.filter((f) => f.status === 'failed'), ...shown.filter((f) => f.flaky)]
         let bytes = 0
         let attached = 0
         let tried = 0
@@ -635,7 +636,7 @@ export function registerTools(server: McpServer, client: TapflowClient, options:
           attached++
         }
         const left = failed.length - tried
-        if (left > 0) content.push({ type: 'text', text: `${left} more failed flows have a screenshot; open the run's page (url) to see them.` })
+        if (left > 0) content.push({ type: 'text', text: `${left} more failed or flaky flows have a screenshot; open the run's page (url) to see them.` })
         return { content }
       } catch (e) {
         return err(`get_run failed: ${(e as Error).message}`)

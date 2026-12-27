@@ -1263,6 +1263,7 @@ Body (JSON):
   failureMessage  string   선택  (4000자를 넘으면 잘라 냄) 건너뛴 플로우의 경우 건너뛴 이유를 글로 설명합니다
   deviceId, deviceName, platform  string  선택
   screenshotMissed  boolean  선택  러너가 스크린샷을 찍으려 했으나 얻지 못한 경우 true
+  retries         array    선택  첫 시도가 실패한 뒤의 재시도, 최대 10개: [{ status, durationMs, failureKind?, failureMessage? }]. retries를 보낼 때 플로우의 status에는 마지막 시도의 결과를, 나머지 필드에는 첫 시도의 값을 넣습니다. retries 항목의 status가 "passed"나 "failed"가 아니면 그 항목은 버립니다
 
 Each step (JSON):
   status       string   필수  "passed" | "failed" | "skipped"
@@ -1283,6 +1284,8 @@ Each step (JSON):
 ```json
 { "ok": true }
 ```
+
+`retries`와 함께 `passed`로 보고한 플로우는 flaky이며 응답에 `"flaky": true`가 추가됩니다. 재시도를 지원하지 않는 이전 버전의 릴레이는 이 필드 없이 응답하고 플로우를 일반 통과로 저장합니다.
 
 `skipped`는 러너가 실행하지 않은 플로우입니다. 플로우의 `appId`가 빌드의 bundle ID와 다르면 `app-mismatch`, 태그 옵션으로 제외되었으면 `tag-filter`입니다. 건너뛰지 않은 플로우에 `skipReason`을 지정하면 `400`을 반환합니다. 이미 `passed`나 `failed`로 보고한 플로우는 건너뛴 것으로 보고할 수 없습니다(`409`).
 
@@ -1362,6 +1365,7 @@ Query:
       "flowsTotal": 2,
       "flowsPassed": 1,
       "flowsFailed": 1,
+      "flowsFlaky": 0,
       "flowsSkipped": 0,
       "createdAt": "2026-12-06 09:30:00",
       "finishedAt": "2026-12-06 09:31:05"
@@ -1376,6 +1380,8 @@ Query:
 
 더 오래된 실행이 없으면 `nextCursor`가 `null`이며 더 새로운 실행이 없으면 `prevCursor`가 `null`입니다. `finishedBy`, `failureKind`, `errorMessage`, `exitCode`, `finishedAt`은 실행이 끝날 때까지 `null`입니다. `failureKind`와 `errorMessage`는 종료 후에도 `null`일 수 있습니다. 로컬 실행의 `ci`는 `null`이며 러너가 보내지 않은 `ci` 필드도 `null`입니다. `serviceTier`, `deviceReset`, `build`, `createdBy`는 `null`일 수 있습니다. `build`의 `appName`, `versionName`, `buildNumber`, `platform`도 `null`일 수 있습니다.
 
+`flowsFlaky`는 `flowsPassed` 중 재시도에서만 통과한 플로우의 수입니다.
+
 `finishedBy: "relay"`는 러너가 `finish`를 보내기 전에 사라져 릴레이가 실행을 종료했음을 뜻합니다. 종료 시점은 [`POST /api/v1/runs`](#post-api-v1-runs)를 참고하세요. 이런 실행은 `status: "aborted"`, `failureKind: "holder-lost"`, `errorMessage: "The flow runner disconnected before the run finished"`를 가집니다. [플로우 실행 기록 (Flow Runs)](/ko/automation/runs#statuses) 페이지는 `aborted`를 **Cancelled**로 표시하고 `failureKind`가 `environment`인 `failed` 실행을 **Environment problem**으로 표시합니다.
 
 ### `GET /api/v1/runs/:id`
@@ -1384,12 +1390,13 @@ Query:
 
 **인증:** 쿠키 또는 PAT(`view`)
 
-응답에는 목록 항목에서 `flowsPassed`, `flowsFailed`, `flowsSkipped`를 뺀 필드와 다음 필드가 있습니다.
+응답에는 목록 항목에서 `flowsPassed`, `flowsFailed`, `flowsFlaky`, `flowsSkipped`를 뺀 필드와 다음 필드가 있습니다.
 
 - `deviceReset`: 실행에서 요청한 기기 초기화 내용과 러너가 보고한 결과입니다. 초기화 기능이 생기기 전 러너의 실행에서는 `null`입니다. `requested`는 실행에서 초기화를 요청했는지 나타냅니다. 부팅을 보고하면 `booted: true`가 추가되며 러너가 `cold`와 `report`를 보냈다면 그 값도 추가됩니다. 러너가 세션을 지정하면 `devices`에 기기별 `sessionId`, `deviceId`, `deviceName`, `cold`, `report`가 담깁니다. 기기가 여러 대이면 `devices` 옆의 필드는 첫 번째 기기의 값입니다. 목록 항목에도 이 필드가 있습니다.
 - `flows`: 계획한 순서의 플로우입니다. 모든 플로우에 `idx`, `name`, `file`, `status`, `video`가 있습니다.
   - 결과를 보고한 플로우에는 `status`(`passed` 또는 `failed`), `steps`, `device`, `durationMs`, `failureKind`, `failureMessage`, `hasScreenshot`, `screenshotNote`가 있습니다. `device`는 `{ id, name, platform }`이며 러너가 `deviceId`를 보내지 않았으면 `null`입니다.
   - `screenshotNote`는 플로우에 스크린샷이 없는 이유입니다. 릴레이가 업로드를 거부했으면 `too-large`, `not-image`, `storage-full` 중 하나이며 러너가 스크린샷 촬영을 시도했지만 얻지 못했으면 `not-taken`입니다. 플로우에 스크린샷이 있거나 알려진 이유가 없으면 `null`입니다.
+  - 다시 실행한 플로우에는 `retries`가 있고 재시도에서 통과했다면 `flaky: true`도 있습니다. 플로우의 `status`는 마지막 시도의 결과이고 나머지 필드는 첫 시도의 값입니다.
   - 건너뛴 플로우에는 `status: "skipped"`, `skipReason`과 이유를 설명하는 `failureMessage`가 있습니다.
   - `video`는 `{ ended, endReason, evicted, notRecorded, bytes }`이며 영상이 없으면 `null`입니다. `notRecorded`는 러너가 영상을 보관하지 못한 이유를 나타냅니다(`jpeg`, `no-keyframe`).
   - 아직 결과를 보고하지 않은 플로우는 진행 중인 실행에서 `running`(현재 진행 중) 또는 `pending`이며 종료된 실행에서는 `not-run`입니다. 러너가 시작을 보고한 `running` 플로우에는 `device`(`id`, `name`, `sessionId`)가 있습니다. 시작을 보고하지 않는 러너의 실행에서는 아직 결과를 보고하지 않은 첫 플로우를 `running`으로 표시합니다.
@@ -1414,7 +1421,7 @@ Query:
 
 쓰기에는 두 가지 차이를 제외하면 [실행 엔드포인트](#runs)와 같은 규칙을 적용합니다. 러너가 `finish`를 보낸 뒤에도 마지막 플로우 영상의 끝부분이 도착할 수 있도록 120초 동안 모든 플로우의 영상 쓰기를 받습니다. 릴레이가 실행을 종료하면(`finishedBy: "relay"`) 영상은 종료된 것으로 취급하며(`runner-lost`) 청크에는 `409`를 반환합니다.
 
-릴레이는 다음 두 경우에 영상을 삭제합니다. 두 경우 모두 종료된 실행에서 끝난 영상에만 적용합니다.
+릴레이는 다음 두 경우에 영상을 삭제합니다. 두 경우 모두 종료된 실행에서 끝난 영상에만 적용합니다. flaky 플로우의 영상은 실패한 시도를 담고 있으므로 통과한 플로우가 아니라 실패한 플로우의 영상으로 다룹니다.
 
 - 통과한 플로우의 영상이 보관 기간보다 오래되면 삭제합니다. 기본 보관 기간은 3일입니다.
 - 저장 공간이 가득 차면 공간을 확보하도록 영상을 삭제합니다. 통과한 플로우의 영상을 오래된 순서로 먼저 삭제하고 나머지 영상도 오래된 순서로 삭제합니다. 청크를 저장하면 영상의 총용량이 저장 공간 상한을 넘거나 릴레이 호스트의 디스크 여유 공간이 1 GB와 디스크 용량의 10% 중 더 큰 값보다 작아질 때 저장 공간이 가득 찬 것으로 봅니다. 저장 공간 상한의 기본값은 20480 MB(20 GB)입니다.

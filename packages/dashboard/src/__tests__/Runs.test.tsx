@@ -590,6 +590,17 @@ describe('Run detail', () => {
     expect(screen.queryByText(/Try instead/)).toBeNull()
   })
 
+  // #1212: its screen is the failed attempt's, so "ended on" would be false.
+  it('calls a flow that passed on a retry flaky, and its screen the one it failed on', async () => {
+    stubRelay(() => Response.json(detail({
+      flows: [{ idx: 0, name: 'login', file: null, status: 'passed', device: null, failureKind: 'product', failureMessage: 'no Pay', durationMs: 1200, steps: [], hasScreenshot: true, flaky: true, retries: [{ status: 'passed', durationMs: 5 }] }],
+    })))
+    renderAt('/automation/runs/r1')
+    expect(await screen.findByText('Flaky')).toBeTruthy()
+    expect(screen.getByRole('img', { name: 'The screen when login failed' })).toBeTruthy()
+    expect(screen.getByText(/passed on a retry\. no Pay/)).toBeTruthy()
+  })
+
   it('shows the screen a passed flow ended on, as its evidence', async () => {
     stubRelay(() => Response.json(detail({
       flows: [{ idx: 0, name: 'login', file: null, status: 'passed', device: null, failureKind: null, failureMessage: null, durationMs: 1200, steps: [], hasScreenshot: true }],

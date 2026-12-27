@@ -404,6 +404,7 @@ A flow's whole recording, as evidence that it passed as much as of how it failed
 chunks of the stream it already receives, and ends it; the dashboard reads the chunk index and fetches byte ranges.
 Files live in `run-videos/` beside `uploads/`.
 
+- **`passed` with `retries_json` is a flaky flow** (#1212): its steps, message, screenshot and video are the failed attempt's, so every rule that lets a passed flow's evidence go first (`makeRoom`, `purgeRunVideos`) must ask for `retries_json IS NULL` too. The report's answer says `flaky: true`, which is how the CLI knows this relay keeps it.
 - **A video is its own row, not a column of the flow's.** Chunks arrive while the flow runs, before any flow row
   exists, and a runner killed mid-flow never reports one.
 - **Chunks are numbered and written at the committed length** (`r+` at `bytes`, never append). A retried chunk is a

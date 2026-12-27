@@ -306,11 +306,11 @@ describe('flow run videos', () => {
 
   // ── the disk cap, on the append path ──────────────────────────────────────
 
-  async function finishedVideo(status: 'passed' | 'failed', bytes: number): Promise<string> {
+  async function finishedVideo(status: 'passed' | 'failed', bytes: number, retries?: object[]): Promise<string> {
     const id = await newRun(1)
     await open(id)
     await chunk(id, 0, Buffer.alloc(bytes, 7))
-    await call('POST', `/api/v1/runs/${id}/flows/0`, bearer(PAT_CI), { status, durationMs: 10, steps: [] })
+    await call('POST', `/api/v1/runs/${id}/flows/0`, bearer(PAT_CI), { status, durationMs: 10, steps: [], ...(retries ? { retries } : {}) })
     await end(id, 0)
     await call('POST', `/api/v1/runs/${id}/finish`, bearer(PAT_CI), { status, exitCode: status === 'passed' ? 0 : 1 })
     return id
@@ -336,6 +336,18 @@ describe('flow run videos', () => {
     expect(full.body.reason).toBe('storage-full')
     expect(await index(live)).toMatchObject({ evicted: false, ended: true, endReason: 'storage-full' })
     expect(fs.readdirSync(videosDir)).toHaveLength(1)
+  })
+
+  // #1212: a flaky flow's video is the attempt that failed, so it goes with the failures though the flow passed.
+  it('keeps a flaky flow\'s video past a later pass\'s', async () => {
+    const flaky = await finishedVideo('passed', 400_000, [{ status: 'passed', durationMs: 5 }])
+    const passed = await finishedVideo('passed', 400_000)
+    getDb().prepare('UPDATE team_settings SET video_storage_cap_mb = 1 WHERE id = 1').run()
+    const live = await newRun()
+    await open(live)
+    expect((await chunk(live, 0, Buffer.alloc(500_000, 1))).status).toBe(200)
+    expect((await index(flaky)).evicted).toBe(false)
+    expect((await index(passed)).evicted).toBe(true)
   })
 
   // The two guards back each other up, so each is tested where the other one passes: a running run's flow can have
@@ -371,7 +383,9 @@ describe('flow run videos', () => {
     const passed = await finishedVideo('passed', 10)
     const failed = await finishedVideo('failed', 10)
     const recent = await finishedVideo('passed', 10)
-    getDb().prepare(`UPDATE flow_run_videos SET created_at = datetime('now', '-4 days') WHERE run_seq IN (SELECT seq FROM flow_runs WHERE id IN (?, ?))`).run(passed, failed)
+    // Its video is the attempt that failed.
+    const flaky = await finishedVideo('passed', 10, [{ status: 'passed', durationMs: 5 }])
+    getDb().prepare(`UPDATE flow_run_videos SET created_at = datetime('now', '-4 days') WHERE run_seq IN (SELECT seq FROM flow_runs WHERE id IN (?, ?, ?))`).run(passed, failed, flaky)
     fs.writeFileSync(path.join(videosDir, 'stray.tfv'), 'x')
     const gone = await finishedVideo('failed', 10)
     const goneFile = getDb().prepare(`SELECT file FROM flow_run_videos v JOIN flow_runs r ON r.seq = v.run_seq WHERE r.id = ?`).get(gone) as { file: string }
@@ -381,6 +395,7 @@ describe('flow run videos', () => {
     expect((await index(passed)).evicted).toBe(true)
     expect((await index(failed)).evicted).toBe(false)
     expect((await index(recent)).evicted).toBe(false)
+    expect((await index(flaky)).evicted).toBe(false)
     expect((await index(gone)).evicted).toBe(true)
     expect(fs.existsSync(path.join(videosDir, 'stray.tfv'))).toBe(false)
   })

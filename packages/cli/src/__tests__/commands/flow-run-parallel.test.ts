@@ -132,6 +132,86 @@ describe('flow run --parallel', () => {
     expect(mocks.lease).not.toHaveBeenCalled()
   })
 
+  // #1212: the retry stays on the device that failed, and is one result.
+  it('retries a failed flow on its own device and counts it flaky', async () => {
+    leases(A, B)
+    let tries = 0
+    mocks.runFlow.mockImplementation(async (flow: { name: string }, driver: { sessionId: string }) => {
+      await new Promise((r) => setTimeout(r, 5))
+      ranOn.push([flow.name, driver.sessionId])
+      return result(flow.name, flow.name === 'one' && tries++ === 0 ? 'failed' : 'passed')
+    })
+    const junit = path.join(dir, 'r.xml')
+    await cmdFlowRun(flowFiles('one', 'two', 'three'), { parallel: 2, platform: 'ios', retries: 1, junit })
+    expect(process.exitCode).toBe(0)
+    const one = ranOn.filter(([n]) => n === 'one')
+    expect(one).toHaveLength(2)
+    expect(one[0]![1]).toBe(one[1]![1])
+    const screens = mocks.runFlow.mock.calls.filter(([f]) => f.name === 'one').map((c) => c[2].captureLastScreen)
+    expect(screens[0]).not.toBe(false)
+    expect(screens[1]).toBe(false)
+    expect(logLines().at(-2) + logLines().at(-1)!).toContain('3/3 flows passed on 2 devices, 1 flaky')
+    expect(fs.readFileSync(junit, 'utf-8').match(/<testcase /g)).toHaveLength(3)
+
+    tries = 0
+    leases(A, B)
+    await cmdFlowRun(flowFiles('one'), { parallel: 1, platform: 'ios', retries: 1, failOnFlaky: true })
+    expect(process.exitCode).toBe(1)
+  })
+
+  // A report that cannot be written is the environment's, but it must not hide what the flows already said.
+  it.each([
+    ['a failed flow', { retries: 0 }, ['failed'], 1],
+    ['a flaky flow under --fail-on-flaky', { retries: 1, failOnFlaky: true }, ['failed', 'passed'], 1],
+    ['a flaky flow without it', { retries: 1 }, ['failed', 'passed'], 2],
+  ] as const)('exits by the flows when the JUnit report cannot be written: %s', async (_, opts, attempts, code) => {
+    leases(A)
+    for (const a of attempts) mocks.runFlow.mockResolvedValueOnce(result('one', a))
+    const blocked = path.join(dir, 'file')
+    fs.writeFileSync(blocked, '')
+    await cmdFlowRun(flowFiles('one'), { parallel: 1, platform: 'ios', junit: path.join(blocked, 'r.xml'), ...opts })
+    expect(process.exitCode).toBe(code)
+  })
+
+  it('records a retried flow once, and keeps its failure when a cancel lands in the retry', async () => {
+    const posts: { url: string; body: Record<string, unknown> }[] = []
+    vi.stubGlobal('fetch', vi.fn(async (url: string | URL, init?: RequestInit) => {
+      if (typeof init?.body === 'string') posts.push({ url: String(url), body: JSON.parse(init.body) as Record<string, unknown> })
+      return Response.json({ id: 'run-1', ok: true, flaky: true }, { status: 201 })
+    }))
+    const reports = () => posts.filter((p) => p.url.endsWith('/flows/0')).map((p) => p.body)
+    const before = { SIGINT: process.listeners('SIGINT'), SIGTERM: process.listeners('SIGTERM') }
+    try {
+      leases(A)
+      mocks.runFlow.mockResolvedValueOnce(result('one', 'failed')).mockResolvedValueOnce(result('one'))
+      await cmdFlowRun(flowFiles('one'), { parallel: 1, platform: 'ios', retries: 1, token: 'tflw_pat_x' })
+      expect(reports()).toEqual([expect.objectContaining({ status: 'passed', retries: [{ status: 'passed', durationMs: 1 }] })])
+
+      posts.length = 0
+      let exited: (code: number) => void = () => {}
+      const code = new Promise<number>((resolve) => { exited = resolve })
+      vi.spyOn(process, 'exit').mockImplementation(((c: number) => { exited(c) }) as never)
+      leases(A)
+      mocks.runFlow.mockResolvedValueOnce(result('one', 'failed')).mockImplementationOnce(async () => { process.emit('SIGINT', 'SIGINT'); return result('one', 'environment') })
+      void cmdFlowRun(flowFiles('one'), { parallel: 1, platform: 'ios', retries: 1, token: 'tflw_pat_x' })
+      expect(await code).toBe(130)
+      expect(reports()).toEqual([expect.objectContaining({ status: 'failed', failureKind: 'product' })])
+      expect(posts.at(-1)!.url).toMatch(/\/finish$/)
+    } finally {
+      vi.unstubAllGlobals()
+      for (const sig of ['SIGINT', 'SIGTERM'] as const) for (const l of process.listeners(sig)) if (!before[sig].includes(l)) process.off(sig, l)
+    }
+  })
+
+  it('keeps the failure, and leaves the device, when the retry throws', async () => {
+    leases(A)
+    mocks.runFlow.mockResolvedValueOnce(result('one', 'failed')).mockRejectedValueOnce(new Error('socket gone'))
+    await cmdFlowRun(flowFiles('one'), { parallel: 1, platform: 'ios', retries: 1 })
+    expect(process.exitCode).toBe(1)
+    expect(logLines().some((l) => l.includes('not run'))).toBe(false)
+    expect(mocks.leaveSession).toHaveBeenCalledWith('sa')
+  })
+
   // An older relay drops a lease without a word: asked first, so the run says why instead of waiting forever.
   it('stops with exit 2 when the relay cannot lease', async () => {
     mocks.canLease.mockResolvedValue(false)
