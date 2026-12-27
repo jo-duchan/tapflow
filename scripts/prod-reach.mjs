@@ -37,15 +37,24 @@ const unquote = (s) => s.replace(/^['"]|['"]$/g, '')
 const indent = (l) => l.length - l.trimStart().length
 
 /**
- * `{ 'packages/relay': { 'better-sqlite3': '12.11.1', … } }` — production dependencies only.
+ * devDependencies whose files a published package carries inside its own tarball.
  *
- * `devDependencies` is deliberately skipped: a devDependency of a published package is not
- * installed by anyone who depends on it, which is the whole distinction this file exists to draw.
+ * The relay's build copies better-sqlite3 into `dist/vendor` (`packages/relay/scripts/bundle-sqlite.mjs`), so a
+ * bump changes what ships even though nobody installs it as a dependency.
+ */
+export const BUNDLED_DEV_DEPS = { 'packages/relay': ['better-sqlite3'] }
+
+/**
+ * `{ 'packages/relay': { 'better-sqlite3': '13.2.0', … } }` — what ships only.
+ *
+ * `devDependencies` is deliberately skipped, except the bundled ones above: a devDependency of a published package
+ * is not installed by anyone who depends on it, which is the whole distinction this file exists to draw.
  */
 export function importerProdDeps(lock) {
   const out = {}
   let importer = null
   let inProd = false
+  let inDev = false
   let dep = null
 
   for (const l of section(lock, 'importers')) {
@@ -56,15 +65,18 @@ export function importerProdDeps(lock) {
       importer = unquote(text.slice(0, -1))
       out[importer] = {}
       inProd = false
+      inDev = false
       dep = null
     } else if (w === 4 && text.endsWith(':')) {
       // `dependencies:` is production. `optionalDependencies` installs by default, so it counts too.
       const key = text.slice(0, -1)
       inProd = key === 'dependencies' || key === 'optionalDependencies'
+      inDev = key === 'devDependencies'
       dep = null
-    } else if (w === 6 && inProd && text.endsWith(':')) {
-      dep = unquote(text.slice(0, -1))
-    } else if (w === 8 && inProd && dep && text.startsWith('version:')) {
+    } else if (w === 6 && (inProd || inDev) && text.endsWith(':')) {
+      const name = unquote(text.slice(0, -1))
+      dep = inProd || BUNDLED_DEV_DEPS[importer]?.includes(name) ? name : null
+    } else if (w === 8 && dep && text.startsWith('version:')) {
       out[importer][dep] = text.slice('version:'.length).trim()
       dep = null
     }

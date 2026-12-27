@@ -13,6 +13,8 @@ description: "보이는 증상으로 tapflow 문제를 찾아 해결합니다. �
 
 | 보이는 증상 | 해결 방법 |
 |---|---|
+| 설치하거나 업데이트한 뒤 릴레이가 `Could not locate the bindings file`을 출력하고 중지됨 | [설치한 뒤 릴레이가 시작되지 않음](/ko/troubleshooting/install-and-agents#install-scripts-blocked) |
+| 릴레이가 `Could not load the database module`을 출력하고 중지됨 | [릴레이가 데이터베이스 모듈을 불러오지 못함](/ko/troubleshooting/install-and-agents#database-module) |
 | `tapflow agent start`가 **AGENT ALREADY RUNNING**, **CLAIM LEFT BY ANOTHER ACCOUNT** 또는 **NO PLATFORM AVAILABLE**을 출력하고 중지됨 | [에이전트가 시작할 때 중지됨](/ko/troubleshooting/install-and-agents#agent-connection-issues) |
 | 에이전트가 대시보드에 나타나지 않거나 **CONNECTION FAILED**를 출력함 | [에이전트가 릴레이에 연결되지 않음](/ko/troubleshooting/install-and-agents#agent-cannot-connect-to-the-relay) |
 | 에이전트가 `reconnecting in …`을 계속 로그에 남김 | [연결된 뒤 계속 재연결함](/ko/troubleshooting/install-and-agents#agent-keeps-reconnecting) |

@@ -78,7 +78,7 @@ describe('classify against the shipped list', () => {
       'packages/android-agent/bin/tapflow-uidump.source-sha256',
       'packages/ios-agent/ios-netfilter/shipped.json',
       'packages/ios-agent/nethook-shipped.json',
-      'packages/cli/bin/postinstall.js',
+      'packages/cli/bin/tapflow.js',
       'packages/ios-agent/build-guest-helper.sh',
       'packages/android-agent/scripts/build-uidump.sh',
       'packages/ios-agent/ios-netfilter/build.sh',
@@ -88,7 +88,7 @@ describe('classify against the shipped list', () => {
     expect(c.flag).toEqual([
       'packages/android-agent/scripts/build-uidump.sh',
       'packages/android-agent/scripts/download-scrcpy-server.mjs',
-      'packages/cli/bin/postinstall.js',
+      'packages/cli/bin/tapflow.js',
       'packages/ios-agent/build-guest-helper.sh',
       'packages/ios-agent/ios-netfilter/build.sh',
     ])

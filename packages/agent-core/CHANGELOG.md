@@ -1,5 +1,12 @@
 # @tapflowio/agent-core
 
+## 0.38.1
+
+### Patch Changes
+
+- a006020: The relay carries its database module, so it starts after an install with npm 12 or pnpm 10, which block install scripts. Node.js 22.14 or later is now required.
+  - @tapflowio/protocol@0.38.1
+
 ## 0.38.0
 
 ### Patch Changes

@@ -134,6 +134,30 @@ describe('prodVersionChanges', () => {
     expect(prodVersionChanges(LOCK, after, ['packages/relay'])).toEqual([])
   })
 
+  it('notices a bundled devDependency that moved, because the tarball carries its files', () => {
+    const bundled = (version) => `lockfileVersion: '9.0'
+
+importers:
+
+  packages/relay:
+    devDependencies:
+      better-sqlite3:
+        specifier: ${version}
+        version: ${version}
+      typescript:
+        specifier: ^5.0.0
+        version: 5.0.0
+
+snapshots:
+
+  better-sqlite3@${version}: {}
+
+  typescript@5.0.0: {}
+`
+    expect(prodVersionChanges(bundled('13.2.0'), bundled('13.2.1'), ['packages/relay'])).toEqual(['better-sqlite3'])
+    expect(importerProdDeps(bundled('13.2.0'))['packages/relay'].typescript).toBeUndefined()
+  })
+
   it('sees no change when nothing moved', () => {
     expect(prodVersionChanges(LOCK, LOCK, ['packages/relay'])).toEqual([])
   })

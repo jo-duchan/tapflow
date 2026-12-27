@@ -106,9 +106,9 @@ Next: [invite your team](https://www.tapflow.dev/operate/team-and-roles) · [con
 
 | Component | Requirements |
 |-----------|-------------|
-| **Relay** | Node.js ≥ 22 on any OS, or Docker |
-| **iOS agent** | Apple silicon Mac, macOS 26 or 27, Xcode 26 or 27 with an iOS Simulator runtime, Node.js ≥ 22 |
-| **Android agent** | Mac, Java, Android SDK with an AVD, Node.js ≥ 22. Windows (x64) is community-supported |
+| **Relay** | macOS, Linux or Windows on x64 or arm64, Node.js ≥ 22.14. Or Docker |
+| **iOS agent** | Apple silicon Mac, macOS 26 or 27, Xcode 26 or 27 with an iOS Simulator runtime, Node.js ≥ 22.14 |
+| **Android agent** | Mac, Java, Android SDK with an AVD, Node.js ≥ 22.14. Windows (x64) is community-supported |
 | **Browser** | A current version of Chrome, Firefox, Safari or Edge |
 
 The maintainers do not test on Windows, and starting and streaming an emulator there has not been verified. See [Requirements](https://www.tapflow.dev/operate/requirements).
@@ -153,7 +153,7 @@ Full docs: **[www.tapflow.dev](https://www.tapflow.dev)**
 
 tapflow is actively developed and PRs are welcome — see [CONTRIBUTING.md](https://github.com/jo-duchan/tapflow/blob/main/CONTRIBUTING.md) for branch strategy, commit conventions, and an architecture overview. For deep dives, the [contributor notes](https://github.com/jo-duchan/tapflow/blob/main/CONTRIBUTING.md#technical-internals) cover the SimulatorKit reverse-engineering and the streaming render pipeline. Everyone taking part is expected to follow the [Code of Conduct](https://github.com/jo-duchan/tapflow/blob/main/CODE_OF_CONDUCT.md).
 
-**Requirements**: Node.js ≥ 22, pnpm ≥ 9
+**Requirements**: Node.js ≥ 22.14, pnpm ≥ 9
 
 ```sh
 git clone https://github.com/jo-duchan/tapflow.git

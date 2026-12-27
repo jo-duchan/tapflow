@@ -7,7 +7,8 @@
 //
 // Moving the numbers was not enough. The duplication is what produced the drift, so this pins the
 // copies to each other: every published package agrees on the floor, and `doctor` enforces that
-// same floor rather than a number someone typed next to it.
+// same floor rather than a number someone typed next to it. The check itself is in agent-core, because the
+// relay asks it too before it opens its database.
 import { describe, it, expect } from 'vitest'
 import { readFileSync, readdirSync, existsSync } from 'fs'
 import { join, dirname } from 'path'
@@ -43,20 +44,36 @@ describe('the Node floor is stated once and agreed on everywhere', () => {
     expect(root.engines.node).toBe(published()[0].pkg.engines.node)
   })
 
-  it('tapflow doctor enforces the floor the CLI manifest declares', () => {
-    const cli = JSON.parse(readFileSync(join(PKGS, 'cli', 'package.json'), 'utf8'))
-    const declared = Number(cli.engines.node.match(/(\d+)/)[1])
+  // `^22.14.0 || >=23.6.0`: the two versions where Node-API 10 arrived, which is what the check compares.
+  const floors = () => published()[0].pkg.engines.node.match(/\d+\.\d+/g)
 
-    const doctor = readFileSync(join(PKGS, 'cli', 'src', 'lib', 'doctor.ts'), 'utf8')
-    const enforced = Number(doctor.match(/Number\(major\)\s*>=\s*(\d+)/)[1])
-
-    expect(enforced).toBe(declared)
+  it('the message about an unsupported Node names every version the manifests declare', () => {
+    const source = readFileSync(join(PKGS, 'agent-core', 'src', 'utils', 'nodeSupport.ts'), 'utf8')
+    const message = source.match(/NODE_REQUIREMENT = '([^']+)'/)[1]
+    expect(floors()).toHaveLength(2)
+    expect(message.match(/\d+\.\d+/g)).toEqual(floors())
   })
 
-  it('the message doctor prints names the floor it enforces', () => {
+  it('tapflow doctor uses that check and that message rather than numbers of its own', () => {
     const doctor = readFileSync(join(PKGS, 'cli', 'src', 'lib', 'doctor.ts'), 'utf8')
-    const enforced = doctor.match(/Number\(major\)\s*>=\s*(\d+)/)[1]
-    // Two separate literals on adjacent lines; the message went stale independently once already.
-    expect(doctor).toContain(`Node ≥ ${enforced} required`)
+    const check = doctor.slice(doctor.indexOf('function checkNodeVersion'))
+    const body = check.slice(0, check.indexOf('\n}'))
+    expect(body).toContain('nodeCanOpenDatabase()')
+    expect(body).toContain('NODE_REQUIREMENT')
+    expect(body).not.toMatch(/\d{2}/)
+  })
+
+  it('no README states a lower one', () => {
+    const readmes = [join(ROOT, 'README.md'), join(ROOT, 'CONTRIBUTING.md'),
+      ...published().map(({ dir }) => join(PKGS, dir, 'README.md')).filter(existsSync)]
+    const stated = readmes.flatMap((file) =>
+      [...readFileSync(file, 'utf8').matchAll(/Node\.js ≥ (\d+(?:\.\d+)?)/g)].map(([, version]) => version))
+    expect(stated.length).toBeGreaterThan(5)
+    expect([...new Set(stated)]).toEqual([floors()[0]])
+  })
+
+  it('CI runs the suites on the lowest version declared, not on the newest of its major', () => {
+    const ci = readFileSync(join(ROOT, '.github', 'workflows', 'ci.yml'), 'utf8')
+    expect(ci).toContain(`node: ['${floors()[0]}.0', `)
   })
 })

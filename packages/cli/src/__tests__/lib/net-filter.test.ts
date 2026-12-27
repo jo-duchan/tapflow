@@ -293,10 +293,8 @@ describe('net filter — installing', () => {
   afterEach(() => { vi.restoreAllMocks() })
 
   it('puts the executable bit back on what the tarball flattened', () => {
-    // **Measured, not hypothetical.** The app arrives from a pnpm-packed tarball at `rw-r--r--`, and
-    // `ditto` copies that faithfully into /Applications, where `--install` cannot then run. The
-    // package's `postinstall` chmods `bin/` one level deep, which for a bundle sets the mode of the
-    // directory and never reaches `Contents/MacOS`.
+    // **Measured, not hypothetical.** Up to 0.38.0 the app arrived from the registry at `rw-r--r--`, and
+    // `ditto` copies that faithfully into /Applications, where `--install` cannot then run.
     machine({ installed: null, activated: null })
     bundleOnDisk()
     installNetFilter()
@@ -408,9 +406,8 @@ describe('net filter — installing', () => {
 
     const offs = hostCalls('--off').map((c) => String(c[0]))
     expect(offs).toHaveLength(2)
-    // **Executable, not just named.** A tarball need not carry file modes and pnpm's does not — which
-    // is the whole reason `restoreExecutableBits` exists — so the package's own binary arrives at
-    // `rw-r--r--` and `spawnSync` answers `status: null` for it. This call is best-effort by design, so
+    // **Executable, not just named.** An install that lost the file modes, as every one up to 0.38.0 did, has
+    // the package's own binary at `rw-r--r--` and `spawnSync` answers `status: null` for it. This call is best-effort by design, so
     // nothing downstream would report that: the disable would silently not happen and the ordering the
     // rest of this test asserts would be decoration.
     expect(mockChmodSync.mock.calls.map((c) => String(c[0])),
@@ -1604,8 +1601,8 @@ describe('net filter — how to remove it', () => {
     // **This package's binary, not `/Applications`'s**: every caller is the state where that one is
     // gone, so naming it would hand someone a command that cannot run.
     const bin = join(SHIPPED_APP, 'Contents', 'MacOS', 'TapflowNetFilter')
-    // `chmod +x` in the same command: a registry install ships this binary without its executable bit,
-    // and nothing on these paths restores it, so a bare path is `permission denied`.
+    // `chmod +x` in the same command: an install that lost the file modes has this binary without its executable
+    // bit, and nothing on these paths restores it, so a bare path is `permission denied`.
     const off = steps.findIndex((s) => s.includes(`chmod +x ${bin} && ${bin} --off`))
     const remove = steps.findIndex((s) => s.includes('System Settings') && s.includes('Network Extensions'))
     const restart = steps.findIndex((s) => /Restart/.test(s))

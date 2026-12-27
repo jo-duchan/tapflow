@@ -1,6 +1,6 @@
 {
   "name": "tapflow",
-  "version": "0.38.0",
+  "version": "0.38.1",
   "description": "Open-source, self-hosted iOS and Android app testing for the whole team, on your own Macs. Manual testing in the browser, AI agent testing through MCP, and automated regression testing in CI.",
   "keywords": [
     "ios",
@@ -32,7 +32,7 @@
     "LICENSE"
   ],
   "engines": {
-    "node": ">=22.0.0"
+    "node": "^22.14.0 || >=23.6.0"
   },
   "publishConfig": {
     "access": "public"
@@ -50,8 +50,7 @@
     "typecheck": "tsc -b && tsc -p src/__tests__/tsconfig.json",
     "dev": "tsx src/index.ts",
     "test": "vitest run",
-    "lint": "eslint src",
-    "postinstall": "node bin/postinstall.js"
+    "lint": "eslint src"
   },
   "dependencies": {
     "@clack/prompts": "^1.9.0",

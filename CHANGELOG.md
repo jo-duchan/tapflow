@@ -7,6 +7,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.38.1] - 2026-12-27
+
+### Changed
+
+- **Node.js 22.14 or later is now required** (on Node.js 23, 23.6 or later). On an older one the relay stops and says so, and `tapflow doctor` reports it. The database module the relay now uses crashes there.
+- **On Linux, the relay needs glibc 2.34 or later, or musl, on x64 or arm64.** Ubuntu 22.04 and Debian 12 have it. On an older or a 32-bit ARM system, install `better-sqlite3` 12 next to tapflow, and the relay uses that one.
+
+### Fixed
+
+- **The relay starts after a plain install or update with npm 12 or pnpm 10 and later.** They block install scripts by default, and the relay's database module was downloaded by one, so it stopped with `Could not locate the bindings file` although the install had succeeded. The relay package now carries the module, and nothing has to be allowed or compiled.
+- **iOS simulators and device audio work after the same kind of install.** The agents' helper programs arrived without permission to run, and the script that gave it was blocked too: the agent started, but its iOS simulators did not work properly. The programs are now executable as published, and no tapflow package runs a script at install any more. npm and pnpm may still list `protobufjs` as blocked; tapflow does not need its script.
+
 ## [0.38.0] - 2026-12-27
 
 ### Added
@@ -1483,7 +1495,8 @@ found out by waiting.
 
 - Automatic `tapflow.config.json` creation as a side effect of `tapflow start` / `tapflow relay start`.
 
-[Unreleased]: https://github.com/jo-duchan/tapflow/compare/v0.38.0...HEAD
+[Unreleased]: https://github.com/jo-duchan/tapflow/compare/v0.38.1...HEAD
+[0.38.1]: https://github.com/jo-duchan/tapflow/compare/v0.38.0...v0.38.1
 [0.38.0]: https://github.com/jo-duchan/tapflow/compare/v0.37.0...v0.38.0
 [0.37.0]: https://github.com/jo-duchan/tapflow/compare/v0.36.0...v0.37.0
 [0.36.0]: https://github.com/jo-duchan/tapflow/compare/v0.35.0...v0.36.0

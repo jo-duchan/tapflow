@@ -1,6 +1,6 @@
 ---
 title: Requirements
-description: "What the relay host, the machine that runs the devices and a teammate's browser need: Node.js 22, an Apple silicon Mac with Xcode for iOS, the Android SDK on a Mac, Linux or Windows PC for Android, and the macOS and Xcode versions tapflow is tested on."
+description: "What the relay host, the machine that runs the devices and a teammate's browser need: Node.js 22.14, an Apple silicon Mac with Xcode for iOS, the Android SDK on a Mac, Linux or Windows PC for Android, and the macOS and Xcode versions tapflow is tested on."
 ---
 
 # Requirements
@@ -9,14 +9,14 @@ tapflow has three parts, and they can run on separate machines or on one: the re
 
 ## Relay {#relay-server}
 
-- Node.js 22 or later.
-- Any OS that runs Node.js, macOS included. The relay does not run devices, so it needs no Xcode, no emulator and no Apple silicon.
+- Node.js 22.14 or later. On Node.js 23, 23.6 or later.
+- macOS, Linux or Windows, on x64 or arm64. Linux needs glibc 2.34 or later, such as Ubuntu 22.04 or Debian 12, or musl, such as Alpine. On another system, [the relay needs its database module installed separately](/troubleshooting/install-and-agents#database-module). The relay does not run devices, so it needs no Xcode, no emulator and no Apple silicon.
 - To read an Android build's app name, version and package name when it is uploaded, the relay host needs `aapt` from the Android SDK build-tools. Without it, an `.apk` uploaded to a specific app is refused, and one uploaded without an app is filed under an unknown app.
 - The relay checks that an uploaded iOS build has a slice built for the simulator, on any host, Linux and Docker included. It reads the platform each slice was built for from the app's executable, so a build for real devices is refused at upload. A build whose platform it cannot read, such as one with a deployment target below iOS 12, is not checked, and can upload and then fail when it is opened ([An iOS build uploads but does not open](/troubleshooting/builds#ios-build-does-not-open)).
 
 ## The machine that runs the devices {#agent}
 
-The tapflow agent starts the simulators and emulators and streams them to the relay. It needs Node.js 22 or later on any machine. A Mac can run iOS and Android together; a Linux or Windows PC runs Android only.
+The tapflow agent starts the simulators and emulators and streams them to the relay. Like the relay, it needs Node.js 22.14 or later (23.6 or later on Node.js 23), on any machine. A Mac can run iOS and Android together; a Linux or Windows PC runs Android only.
 
 ### iOS (Mac) {#ios}
 

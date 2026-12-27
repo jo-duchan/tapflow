@@ -391,6 +391,9 @@ function fetchAdvisories(names) {
  *
  * Private packages are excluded: `@tapflowio/playground` shows up in `pnpm why --prod` output and
  * ships nothing, so counting it would mark a dev-only override as reaching users.
+ *
+ * `--prod` also leaves out `BUNDLED_DEV_DEPS` (prod-reach.mjs), whose files do ship: an override on one of those
+ * reaches users whatever this says.
  */
 function prodReachable(names) {
   const publishedNames = publishedWorkspaceNames(

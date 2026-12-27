@@ -14,7 +14,7 @@ If someone on your team has already sent you an invite link, go to [For teammate
 ::: info Before you begin
 - **An Apple silicon (M-series) Mac** — required for iOS. An Intel Mac cannot run iOS simulators with tapflow. Android emulators also run on an Intel Mac, but tapflow is not tested there.
 - **A macOS version tapflow is tested on** — tapflow does not check the version, but only the macOS and Xcode versions in [Requirements](/operate/requirements) are tested.
-- **[Node.js](https://nodejs.org/) 22 or later** — install it before you install tapflow.
+- **[Node.js](https://nodejs.org/) 22.14 or later** — install it before you install tapflow.
 - **An Apple account (iOS only)** — needed to download Xcode from the App Store or from Apple's developer site. If Xcode isn't installed, `tapflow setup` offers to open the App Store in step 2.
 - **Your Mac's administrator password** — `tapflow setup` asks for it when it installs Homebrew and the JDK, and while it finishes setting up Xcode.
 - **An app build to test** — a simulator `.app.zip`, `.tar.gz` or `.tgz` for iOS, or an `.apk` for Android. Device `.ipa` files cannot be uploaded. An APK with native code needs `arm64-v8a` among its ABIs to install on an emulator on an Apple silicon Mac ([details](/troubleshooting/builds#install-failed-no-matching-abis-—-apk-not-compatible-with-apple-silicon-emulator)). If you don't have a build yet, ask your app's developers for a simulator or emulator build.

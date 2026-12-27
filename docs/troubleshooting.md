@@ -13,6 +13,8 @@ Find what you see below and go to its fix. When nothing below matches, run [`tap
 
 | What you see | Where to go |
 |---|---|
+| The relay stops with `Could not locate the bindings file` after an install or update | [The relay does not start after an install](/troubleshooting/install-and-agents#install-scripts-blocked) |
+| The relay stops with `Could not load the database module` | [The relay cannot load its database module](/troubleshooting/install-and-agents#database-module) |
 | `tapflow agent start` stops with **AGENT ALREADY RUNNING**, **CLAIM LEFT BY ANOTHER ACCOUNT** or **NO PLATFORM AVAILABLE** | [The agent stops when it starts](/troubleshooting/install-and-agents#agent-connection-issues) |
 | An agent does not appear in the dashboard, or prints **CONNECTION FAILED** | [The agent cannot connect to the relay](/troubleshooting/install-and-agents#agent-cannot-connect-to-the-relay) |
 | An agent keeps logging `reconnecting in …` | [It connected, then keeps reconnecting](/troubleshooting/install-and-agents#agent-keeps-reconnecting) |

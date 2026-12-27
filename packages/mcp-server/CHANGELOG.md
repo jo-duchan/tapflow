@@ -1,5 +1,12 @@
 # @tapflowio/mcp-server
 
+## 0.38.1
+
+### Patch Changes
+
+- @tapflowio/flow-runner@0.38.1
+- @tapflowio/protocol@0.38.1
+
 ## 0.38.0
 
 ### Minor Changes

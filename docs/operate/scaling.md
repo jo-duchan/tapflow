@@ -9,7 +9,7 @@ Add Macs to the same relay to run more simulators and emulators at once. Each Ma
 
 ## Add a Mac {#adding-a-second-mac}
 
-1. Install the relay's version of tapflow on the new Mac (`npm install -g tapflow@<version>`, with the version `tapflow --version` prints on the relay host), then prepare the platforms it will run with `tapflow setup` ([Environment setup](/operate/environment-setup)).
+1. Install the relay's version of tapflow on the new Mac (`npm install -g tapflow@<version>`, with the version `tapflow --version` prints on the relay host), then prepare the platforms it will run with `tapflow setup` ([Environment setup](/operate/environment-setup)). If the relay runs 0.38.0 or older, [upgrade it](/operate/relay-operations#upgrade) first: when npm 12 or later installs those versions, iOS simulators do not work properly.
 2. Create an Agent-type token (scope `agent`) as an Admin, in **Settings → Tokens** ([Agents](/operate/agents#remote-relay-authentication)).
 3. Start the agent on the new Mac with the relay host's LAN address, not `localhost`, which on that Mac would be the Mac itself:
 

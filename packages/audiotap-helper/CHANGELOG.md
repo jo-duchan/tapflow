@@ -1,5 +1,13 @@
 # @tapflowio/audiotap-helper
 
+## 0.3.24
+
+### Patch Changes
+
+- c5156d2: The agents' helper programs are executable as installed, so iOS simulators and device audio work after an install that blocks install scripts. No tapflow package runs a script at install any more.
+- Updated dependencies [a006020]
+  - @tapflowio/agent-core@0.38.1
+
 ## 0.3.23
 
 ### Patch Changes

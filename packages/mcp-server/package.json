@@ -1,6 +1,6 @@
 {
   "name": "@tapflowio/mcp-server",
-  "version": "0.38.0",
+  "version": "0.38.1",
   "description": "MCP server for tapflow — lets LLM agents control iOS/Android simulators via Model Context Protocol",
   "keywords": [
     "tapflow",
@@ -30,7 +30,7 @@
     "dist"
   ],
   "engines": {
-    "node": ">=22.0.0"
+    "node": "^22.14.0 || >=23.6.0"
   },
   "publishConfig": {
     "access": "public"

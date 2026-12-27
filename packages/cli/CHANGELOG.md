@@ -1,5 +1,19 @@
 # tapflow
 
+## 0.38.1
+
+### Patch Changes
+
+- c5156d2: The agents' helper programs are executable as installed, so iOS simulators and device audio work after an install that blocks install scripts. No tapflow package runs a script at install any more.
+- a006020: The relay carries its database module, so it starts after an install with npm 12 or pnpm 10, which block install scripts. Node.js 22.14 or later is now required.
+- Updated dependencies [c5156d2]
+- Updated dependencies [a006020]
+  - @tapflowio/ios-agent@0.38.1
+  - @tapflowio/android-agent@0.38.1
+  - @tapflowio/relay@0.38.1
+  - @tapflowio/agent-core@0.38.1
+  - @tapflowio/flow-runner@0.38.1
+
 ## 0.38.0
 
 ### Minor Changes
