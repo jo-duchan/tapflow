@@ -25,17 +25,13 @@ pnpm add -g tapflow
 
 :::
 
-::: warning npm 12 or later, pnpm 10 or later
-These versions block install scripts that tapflow needs, and the relay does not start without them. Install with [the command that allows them](/troubleshooting/install-and-agents#install-scripts-blocked) instead. `npm --version` or `pnpm --version` prints yours.
-:::
-
 To update:
 
 ```sh
 npm update -g tapflow
 ```
 
-With npm 12 or later, or if you installed with pnpm 10 or later, update with [the install command that allows the scripts](/troubleshooting/install-and-agents#install-scripts-blocked) instead.
+If you installed with pnpm, run `pnpm add -g tapflow@latest` instead.
 
 ## Which relay a command connects to {#relay-address}
 

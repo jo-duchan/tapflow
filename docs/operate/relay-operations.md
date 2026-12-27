@@ -85,7 +85,7 @@ On the first start after an upgrade, the relay updates its database to the new v
 With tapflow installed from npm:
 
 1. Stop the relay and the agents: Ctrl+C, `pm2 stop relay` and `pm2 stop agent` under PM2, or `sudo systemctl stop tapflow-relay` under systemd.
-2. Install the new version on the relay host and on every computer that runs an agent: `npm update -g tapflow`. With npm 12 or later, run [the install command that allows the scripts](/troubleshooting/install-and-agents#install-scripts-blocked) instead, or the relay does not start and iOS simulators do not work properly after the upgrade. The relay does not check which version an agent runs, so upgrade all of them together.
+2. Install the new version on the relay host and on every computer that runs an agent: `npm update -g tapflow`. The relay does not check which version an agent runs, so upgrade all of them together.
 3. On each of those hosts, run `tapflow migrate`. It lists the migrations that install still needs, such as moving an older `.tapflow-data/` directory or updating the iOS network filter, and runs them ([CLI reference](/reference/cli#tapflow-migrate)). If it moves the data directory, also update settings that point at the old path, such as `TAPFLOW_DATA_DIR` or the database path in `litestream.yml`. Under [systemd](#systemd-linux-relay-server), run it as the service user, which can write to `/var/lib/tapflow`: `sudo -u tapflow env TAPFLOW_HOME=/var/lib/tapflow tapflow migrate`.
 4. Start the relay, then the agents: `pm2 start relay` and then `pm2 start agent`, if you added one, under PM2, or `sudo systemctl start tapflow-relay` under systemd.
 
@@ -103,8 +103,6 @@ pm2 start tapflow --name relay -- relay start
 pm2 save
 pm2 startup
 ```
-
-With npm 12 or later, [allow tapflow's install scripts](/troubleshooting/install-and-agents#install-scripts-blocked) in the first command, or the relay does not start.
 
 `pm2 startup` prints a command that registers PM2 to start with the Mac. Run that command too.
 
@@ -131,8 +129,6 @@ systemd starts the relay at boot, restarts it after a crash and writes its logs 
 ```sh
 npm install -g tapflow
 ```
-
-With npm 12 or later, [allow tapflow's install scripts](/troubleshooting/install-and-agents#install-scripts-blocked) in this command, or the relay does not start.
 
 Create a dedicated user with its home at `/var/lib/tapflow`. The unit below sets `TAPFLOW_HOME` to the same path, which makes it the install directory:
 

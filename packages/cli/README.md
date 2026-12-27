@@ -98,8 +98,6 @@ tapflow setup   # installs what the simulators and emulators need
 tapflow start   # starts the relay and the agents (Android only: add --platform android)
 ```
 
-With npm 12 or later, or pnpm 10 or later, install with [this command](https://www.tapflow.dev/troubleshooting/install-and-agents#install-scripts-blocked) instead. Those versions block install scripts the relay needs.
-
 Open `http://localhost:4000`, create the admin account, and upload a build. If something is missing, `tapflow doctor` says what.
 
 Next: [invite your team](https://www.tapflow.dev/operate/team-and-roles) · [connect an AI agent](https://www.tapflow.dev/ai-agents/mcp-server) · [run flows in CI](https://www.tapflow.dev/automation/ci)

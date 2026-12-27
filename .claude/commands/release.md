@@ -273,17 +273,17 @@ model: claude-opus-5
   latest points at them, and their tarballs are served`로 exit 0.
 - **마지막으로 레포 밖 임시 폴더(`mktemp -d`)에 실제로 설치하고 relay를 띄워 본다.** 레포 안에 만들면 npm이 상위 `package.json`을 찾아
   레포에 설치한다. 두 가지로 설치한다.
-  - 지금 npm: `npm install --prefer-online tapflow@X.Y.Z @tapflowio/mcp-server@X.Y.Z`. `--ignore-scripts`는 쓰지 않는다.
-    `better-sqlite3`의 실행 파일이 빠져 설치는 성공해도 relay가 뜨지 않는다(v0.38.0으로 확인).
+  - 지금 npm: `npm install --prefer-online tapflow@X.Y.Z @tapflowio/mcp-server@X.Y.Z`.
     설치한 폴더에서 `TAPFLOW_HOME="$PWD" npx --no-install tapflow relay start --port 4998`로 이 설치의 relay도 띄운다.
   - npm 12의 전역 설치. npm 12는 설치 스크립트를 기본으로 막고도 exit 0이라, npm 11로만 확인하면 놓친다(v0.38.0이 그랬다).
-    `--prefix`로 임시 폴더에 설치해 실제 전역 설치를 건드리지 않는다. 허용 목록은 tapflow.dev의 Troubleshooting → Install & agents에
-    적힌 것과 같아야 한다.
+    `--prefix`로 임시 폴더에 설치해 실제 전역 설치를 건드리지 않는다. **허용 옵션 없이** 설치한다. v0.38.1부터는 설치 스크립트가 필요
+    없어야 하고, 옵션을 붙이면 다시 필요해진 것을 놓친다. 막혔다는 경고에는 `protobufjs`만 나와야 한다(tapflow에는 필요 없는 스크립트다).
 
     ```sh
     d=$(mktemp -d) && cd "$d"
-    npx -y npm@12 install -g --prefix "$d/global" --prefer-online tapflow@X.Y.Z \
-      --allow-scripts=better-sqlite3,@tapflowio/ios-agent,@tapflowio/android-agent,@tapflowio/audiotap-helper
+    npx -y npm@12 install -g --prefix "$d/global" --prefer-online tapflow@X.Y.Z
+    find "$d/global/lib/node_modules/tapflow/node_modules/@tapflowio" -type f \
+      \( -name '*-helper' -o -name emulator-encoder -o -path '*/Contents/MacOS/*' \) ! -perm -111   # 아무것도 나오지 않아야 한다
     TAPFLOW_HOME="$d" "$d/global/bin/tapflow" relay start --port 4999
     ```
 
