@@ -973,6 +973,36 @@ describe('AndroidAgent', () => {
       expect(seen.indexOf('device:ready')).toBeLessThan(seen.indexOf('network:state'))
     })
 
+    // A switch sent while the device boots waits behind the boot's clear and lands before the report. If the report's own
+    // read then fails, it must fall back to that switch, not to what the boot had seen (CodeRabbit, #1583).
+    it('does not report what the boot saw over a switch made since', async () => {
+      const a = mockAdb(true)
+      let release!: () => void
+      const reads: Array<() => Promise<boolean>> = [
+        () => new Promise((r) => { release = () => r(false) }), // the boot's
+        async () => false,                                      // the switch's own
+        async () => { throw new Error('cannot read') },         // the report's
+      ]
+      const read = vi.spyOn(a, 'airplaneMode').mockImplementation(() => reads.shift()!())
+      vi.spyOn(a, 'setAirplaneMode').mockResolvedValue({ confirmed: true, offline: true })
+      await session(a)
+      const states: NetworkState[] = []
+      browser.on('message', (d) => {
+        const m = JSON.parse(d.toString()) as NetworkState
+        if (m.type === 'network:state') states.push(m)
+      })
+      browser.send(JSON.stringify({
+        type: 'device:boot', requestId: 'rq-b', sessionId: agent.sessionId, payload: { deviceId: 'avd:Pixel_8_API_34' },
+      }))
+      await vi.waitFor(() => expect(read).toHaveBeenCalledTimes(1))
+      internals(agent).handleRelayMessage({
+        type: 'network:set', sessionId: agent.sessionId, requestId: 'rq-1', payload: { offline: true },
+      })
+      release()
+      await vi.waitFor(() => expect(states).toHaveLength(2))
+      expect(states.map((m) => [m.requestId, m.payload.offline])).toEqual([['rq-1', true], [undefined, true]])
+    })
+
     // A cancelled run sends `online` right after its `offline`. Run side by side, the first could land last.
     it('makes one change at a time, in the order they were asked for', async () => {
       const a = mockAdb(true)

@@ -2595,7 +2595,7 @@ export class AndroidAgent implements DeviceAgent, NetworkControlCapability {
       // At boot rather than at teardown, because airplane mode lives in the AVD's userdata and outlives `emu kill` — and
       // a session that ended in a crash, a closed terminal or `dev:down` never reaches a teardown path at all. Clearing
       // on the way up survives however the last one died; clearing on the way out only works when someone was there.
-      const networkOffline = await this.clearNetworkAtBoot(state, seq)
+      await this.clearNetworkAtBoot(state, seq)
       if (seq !== state.bootSeq) { this.abandonBoot(state, seq, sessionId, requestId); return }
       this.sendChrome(state)
       void this.sendPostures(state)
@@ -2610,7 +2610,7 @@ export class AndroidAgent implements DeviceAgent, NetworkControlCapability {
       // idea whether this device is on the network. Queued behind any `network:set` already running, so a read taken
       // before that one lands cannot be sent after its answer.
       void this.networkQueue(avdId, async () => {
-        if (seq === state.bootSeq) await this.reportNetworkState(sessionId, 'device-ready', networkOffline)
+        if (seq === state.bootSeq) await this.reportNetworkState(sessionId, 'device-ready')
       }).catch((e: unknown) => { logger.warn('network report failed:', (e as Error).message) })
       // At boot for the same reason, and after `device:ready` because it is never the boot's job:
       // a device that cannot be reconciled is logged and tried again next boot.
@@ -2737,30 +2737,30 @@ export class AndroidAgent implements DeviceAgent, NetworkControlCapability {
   private readonly networkQueue = createKeyedSerialQueue()
 
   /**
-   * Put a device back on the network if the last session left it off, and say where it is: `undefined` when it could not
-   * be read, never `false`, which would report "online" for a device nobody had read.
+   * Put a device back on the network if the last session left it off. What it saw goes into `lastNetworkOffline`, in the
+   * turn, rather than back to the boot: the report after the ready falls back to it, and a `network:set` that ran in
+   * between has written something newer there.
    *
    * **Guarded by `bootSeq` like every other await in the boot path**: this writes to the device, and a boot that has
    * been superseded must not — the read is an adb round trip, and the newer boot may have a person on it by then.
    *
    * Never fails the boot. A device that cannot be cleared is reported as it is.
    */
-  private async clearNetworkAtBoot(state: DeviceState, seq: number): Promise<boolean | undefined> {
-    let known: boolean | undefined
+  private async clearNetworkAtBoot(state: DeviceState, seq: number): Promise<void> {
     try {
       await this.networkQueue(state.deviceId, async () => {
         const serial = this.adb.getSerial(state.deviceId)
         if (seq !== state.bootSeq || !serial) return
         // Conditional: an already-online device is left alone, so an ordinary boot writes no setting nobody asked about.
-        known = await this.adb.airplaneMode(serial)
-        if (seq !== state.bootSeq || !known) return
-        known = (await this.adb.setAirplaneMode(serial, false)).offline
+        state.lastNetworkOffline = await this.adb.airplaneMode(serial)
+        if (seq !== state.bootSeq || !state.lastNetworkOffline) return
+        const cleared = await this.adb.setAirplaneMode(serial, false)
+        if (cleared.confirmed) state.lastNetworkOffline = cleared.offline
       })
     } catch (e) {
       // An image that cannot do this has nothing to clear. The report after the ready says so.
       logger.warn('could not clear airplane mode on boot:', (e as Error).message)
     }
-    return known
   }
 
   /**
