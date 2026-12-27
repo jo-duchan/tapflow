@@ -173,7 +173,7 @@ function FlowItem({ runId, flow }: { runId: string; flow: RunFlow }) {
             <Badge tone="backlog" className="text-xs">{SKIP_REASON_LABEL[flow.skipReason] ?? 'Skipped'}</Badge>
           ) : isReported(flow) ? (
             <>
-              <Badge tone={badge?.tone} className="text-xs">{badge?.label}</Badge>
+              <Badge tone={flow.flaky ? 'progress' : badge?.tone} className="text-xs">{flow.flaky ? 'Flaky' : badge?.label}</Badge>
               <TechLabel className="text-muted-foreground">{formatDuration(flow.durationMs)}</TechLabel>
               {flow.device?.name && <span className="text-xs text-muted-foreground">{flow.device.name}</span>}
             </>
@@ -212,6 +212,10 @@ function FlowItem({ runId, flow }: { runId: string; flow: RunFlow }) {
           )}
           {flow.hasScreenshot ? <LastScreen runId={runId} flow={flow} /> : <ScreenshotMissing note={flow.screenshotNote} />}
         </>
+      )}
+      {/* Its screen is the failed attempt's, so it must not read as what the flow ended on. */}
+      {isReported(flow) && flow.flaky && (
+        <p className="text-sm text-muted-foreground">Failed first, then passed on a retry. {flow.failureMessage}</p>
       )}
       {isReported(flow) && <UncheckedTouches steps={flow.steps} />}
       {/* A passed flow's last screen is the evidence that it passed — what the login landed on. */}
@@ -427,7 +431,7 @@ function LastScreen({ runId, flow }: { runId: string; flow: ReportedFlow }) {
     <a href={url} target="_blank" rel="noreferrer" className="block w-fit">
       <img
         src={url}
-        alt={flow.status === 'failed' ? `The screen when ${flow.name} failed` : `The screen ${flow.name} ended on`}
+        alt={flow.status === 'failed' || flow.flaky ? `The screen when ${flow.name} failed` : `The screen ${flow.name} ended on`}
         loading="lazy"
         className={`${flow.status === 'failed' ? 'max-h-96' : 'max-h-64'} rounded-md border`}
       />

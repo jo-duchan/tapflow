@@ -24,6 +24,7 @@ import {
   parseServiceTier,
   describeConnectError,
   describeLoad,
+  outcomeOf,
   formatError,
   type AdmissionReason,
   type BootOutcome,
@@ -32,11 +33,13 @@ import {
   type SkippedFlow,
   type Flow,
   type FlowResult,
+  type AttemptedFlow,
   type EngineOptions,
   type DeviceInfo,
   type JUnitSuite,
   type Lease,
 } from '@tapflowio/flow-runner'
+import { runAttempts } from '../lib/attempts.js'
 import { ciContext, runningInCI } from '../lib/ci.js'
 import { RESETTABLE_APP_ID } from '@tapflowio/agent-core/utils'
 import { RunRecorder, type FlowReport } from '../lib/runRecorder.js'
@@ -66,6 +69,9 @@ export interface FlowRunOptions {
   excludeTags?: string
   /** Share the flows across this many devices the relay chooses (`device:lease`). */
   parallel?: number
+  /** How many times a flow that failed on the app is run again, and whether a pass on a retry fails the run. */
+  retries?: number
+  failOnFlaky?: boolean
   /** The platform of a `--parallel` run without `--build`; with one, the relay reads the build's. */
   platform?: string
   /** Environment variables an `inputText: { secret }` step may type. Only these: the rest of the environment holds
@@ -92,6 +98,8 @@ const MAX_TIMEOUT_SECONDS = 2_147_483_647 / 1000
 const DEFAULT_ADMISSION_TIMEOUT_SECONDS = 600
 /** A ceiling on `--parallel`, so a typo cannot ask a relay for a hundred devices. */
 const MAX_PARALLEL = 16
+/** A ceiling on `--retries`: a flow that needs more is failing, and each one holds the device for a whole replay. */
+const MAX_RETRIES = 3
 
 /** What the run is waiting for, as the log line says it. */
 const ADMISSION_WAITS: Record<AdmissionReason, string> = {
@@ -266,9 +274,25 @@ function printReset(report: BootOutcome['runReset'], deviceName: string, prefix 
   if (report.failed.length > 0) console.error(`${prefix}reset failed: ${report.failed.join(', ')} — the run goes on, and these may hold what an earlier run left`)
 }
 
-function flowReport(result: FlowResult, device?: DeviceInfo): FlowReport {
+/** A retry's line: how it ended, under the failure it answers. */
+function retryLine(result: FlowResult): string {
+  return result.status === 'passed' ? `✓ flaky (${(result.durationMs / 1000).toFixed(1)}s)` : `✗ ${result.failureMessage ?? 'flow failed'}`
+}
+
+/** A retry gets no reset or install: what a flow without `clearState` proved on it, it proved on what the failure left. */
+function printFlaky(result: AttemptedFlow, flow: Flow, prefix = ''): void {
+  if (outcomeOf(result) !== 'flaky') return
+  if (flow.steps[0]?.type !== 'clearState') console.error(`${prefix}  ! this flow does not start with clearState, so the retry began from what the failed attempt left`)
+}
+
+/** What `--fail-on-flaky` says when it is what failed the run. */
+function flakyGate(flaky: number): string {
+  return `${flaky} flaky flow${flaky === 1 ? '' : 's'} (--fail-on-flaky)`
+}
+
+function flowReport(result: AttemptedFlow, device?: DeviceInfo): FlowReport {
   return {
-    status: result.status,
+    status: outcomeOf(result) === 'failed' ? 'failed' : 'passed',
     durationMs: result.durationMs,
     ...(result.failureKind ? { failureKind: result.failureKind } : {}),
     ...(result.failureMessage ? { failureMessage: result.failureMessage } : {}),
@@ -285,6 +309,12 @@ function flowReport(result: FlowResult, device?: DeviceInfo): FlowReport {
     // A flow refused before a device was chosen ran on none.
     ...(device ? { device: { id: device.id, name: device.name, platform: device.platform } } : {}),
     ...(result.screenshotMissed ? { screenshotMissed: true as const } : {}),
+    ...(result.retries ? {
+      retries: result.retries.map((r) => ({
+        status: r.status, durationMs: r.durationMs,
+        ...(r.failureKind ? { failureKind: r.failureKind } : {}), ...(r.failureMessage ? { failureMessage: r.failureMessage } : {}),
+      })),
+    } : {}),
   }
 }
 
@@ -294,6 +324,8 @@ interface Worker {
   tap?: VideoTap
   /** Set while it holds a device, so a cancel can let the device go. */
   sessionId?: string
+  /** Records the flow that failed and is being retried: a cancel must not take a failure already seen with it. */
+  settle?: () => void
 }
 
 interface ParallelRun {
@@ -318,7 +350,7 @@ interface ParallelRun {
 /** What the workers did: each flow that ran with its device, and why any worker stopped short. */
 interface ParallelOutcome {
   /** `label`: the device's name, numbered when two leased devices share one, as the output and the JUnit suites say it. */
-  ran: { idx: number; result: FlowResult; device: DeviceInfo; sessionId: string; label: string }[]
+  ran: { idx: number; result: AttemptedFlow; device: DeviceInfo; sessionId: string; label: string }[]
   problems: string[]
 }
 
@@ -328,8 +360,8 @@ class NothingLeft extends Error {}
 /**
  * Share the eligible flows across `--parallel` devices. Each worker leases a device (the relay chooses it and boots it
  * with the run's reset), installs the build and takes flows off one queue until it is empty — a slow flow holds up only
- * its own device. A worker that cannot boot or install, or loses its device mid-flow, leaves; its flow is not run again
- * (a second replay would be a different execution, and its video and record are keyed by flow), and the others go on.
+ * its own device. A worker that cannot boot or install, or loses its device mid-flow, leaves; its flow is not given to
+ * another device, and the others go on. `--retries` runs a flow again on the worker's own device.
  * The devices a worker left are excluded from every later lease of the run, so a broken one is not handed out twice.
  */
 async function runParallel(run: ParallelRun, workerCount: number): Promise<ParallelOutcome> {
@@ -424,20 +456,35 @@ async function runParallel(run: ParallelRun, workerCount: number): Promise<Paral
         recorder?.reportFlowStart(idx, ref)
         const sink = lane?.video(idx)
         if (sink) worker.tap?.begin(sink, lease.platform)
-        const result = await runFlow(flow, driver, engineOpts)
-        if (run.cancelled()) return
-        if (sink) {
-          sink.failed = result.status === 'failed'
-          worker.tap?.end()
-        }
-        outcome.ran.push({ idx, result, device, sessionId: lease.sessionId, label })
-        recorder?.reportFlow(idx, flowReport(result, device), result.failureScreenshot ?? result.lastScreenshot)
-        console.log(`${prefix}${result.status === 'passed' ? '✓' : '✗'} ${flow.name} (${(result.durationMs / 1000).toFixed(1)}s)`)
-        if (result.status === 'failed') printFailure(result, flow, idx, opts, prefix)
-        printUnchecked(result, prefix)
-        printNotRestored(result, prefix)
+        const last = await runAttempts({
+          // A retry's last screen is not kept.
+          run: (n) => runFlow(flow, driver, n === 0 ? engineOpts : { ...engineOpts, captureLastScreen: false }),
+          retries: opts.retries ?? 0,
+          cancelled: run.cancelled,
+          onFirst: (first) => {
+            // The video is the first attempt's, as the record is.
+            if (sink) {
+              sink.failed = first.status === 'failed'
+              worker.tap?.end()
+            }
+            worker.settle = () => recorder?.reportFlow(idx, flowReport(first, device), first.failureScreenshot ?? first.lastScreenshot)
+            console.log(`${prefix}${first.status === 'passed' ? '✓' : '✗'} ${flow.name} (${(first.durationMs / 1000).toFixed(1)}s)`)
+            if (first.status === 'failed') printFailure(first, flow, idx, opts, prefix)
+          },
+          onRetryStart: (n) => console.log(`${prefix}  retry ${n} of ${opts.retries}`),
+          onRetryEnd: (again) => console.log(`${prefix}  ${retryLine(again)}`),
+          onSettled: (result) => {
+            outcome.ran.push({ idx, result, device, sessionId: lease.sessionId, label })
+            worker.settle?.()
+            worker.settle = undefined
+            printFlaky(result, flow, prefix)
+          },
+        })
+        if (!last) return
+        printUnchecked(last, prefix)
+        printNotRestored(last, prefix)
         // Passed or failed: the flows after it would start offline.
-        if (result.networkNotRestored !== undefined) {
+        if (last.networkNotRestored !== undefined) {
           leftBehind.add(lease.sessionId)
           return
         }
@@ -447,7 +494,7 @@ async function runParallel(run: ParallelRun, workerCount: number): Promise<Paral
         // that is Android's adb fallback, which an emulator reaches only when its pointer channel is down — the device.
         // And not over a step the device cannot do (`deviceLacks`, a posture on a device that does not fold): the
         // device is fine for every other flow.
-        if (result.status === 'failed' && result.failureKind === 'environment' && !result.failedBeforeRun && !result.deviceLacks) {
+        if (last.status === 'failed' && last.failureKind === 'environment' && !last.failedBeforeRun && !last.deviceLacks) {
           leftBehind.add(lease.sessionId)
           console.error(`${prefix}leaving this device: the flow failed for a reason outside the app`)
           return
@@ -491,12 +538,16 @@ export async function cmdFlowRun(files: string[], opts: FlowRunOptions): Promise
   let exitCode = 0
   let joinedSessionId: string | undefined
   let sawProductFailure = false
+  /** A flaky flow under `--fail-on-flaky`: exits 1 as a product failure does, whatever else went wrong. */
+  let gated = false
   let errorMessage: string | undefined
   /** The dashboard this run's links point at — the watch link's origin, so the two agree. */
   let dashboardBase: string | undefined
   /** A `--parallel` run's devices, and the one lane their videos share. */
   const workers: Worker[] = []
   let parallelLane: VideoLane | undefined
+  /** The one device of a run without `--parallel`, for what a cancel must record. */
+  const mainRun: Pick<Worker, 'settle'> = {}
 
   // A cancelled run still leaves the session and says so in its record, then exits as the signal would have.
   // A second signal does not wait for any of that.
@@ -511,6 +562,7 @@ export async function cmdFlowRun(files: string[], opts: FlowRunOptions): Promise
     try {
       if (client && joinedSessionId !== undefined) client.leaveSession(joinedSessionId)
     } catch { /* leaving is best effort on the way out */ }
+    for (const w of [mainRun, ...workers]) w.settle?.()
     for (const w of workers) {
       try {
         if (w.sessionId !== undefined) w.client.leaveSession(w.sessionId)
@@ -564,6 +616,13 @@ export async function cmdFlowRun(files: string[], opts: FlowRunOptions): Promise
       }
     } else if (opts.platform !== undefined) {
       envFail('--platform is for --parallel; without it, pick the device with --device or --session')
+    }
+    const retries = opts.retries ?? 0
+    if (!(Number.isInteger(retries) && retries >= 0 && retries <= MAX_RETRIES)) envFail(`--retries must be a whole number of retries from 0 to ${MAX_RETRIES}`)
+    if (opts.failOnFlaky !== undefined) {
+      if (typeof opts.failOnFlaky !== 'boolean') envFail('--fail-on-flaky takes no value')
+      // Not refused at `--retries 0`: a CI template passes the count as a variable.
+      if (opts.retries === undefined) envFail('--fail-on-flaky needs --retries: without it no flow is run again')
     }
     const secrets = readSecrets(opts.secret)
     const admissionTimeout = opts.admissionTimeout ?? DEFAULT_ADMISSION_TIMEOUT_SECONDS
@@ -722,11 +781,12 @@ export async function cmdFlowRun(files: string[], opts: FlowRunOptions): Promise
         console.log(`JUnit report: ${opts.junit}`)
       }
       const results = [...refused.map((r) => r.result), ...ran.map((r) => r.result)]
-      const failed = results.filter((r) => r.status === 'failed')
+      const failed = results.filter((r) => outcomeOf(r) === 'failed')
+      const flaky = results.filter((r) => outcomeOf(r) === 'flaky').length
       sawProductFailure = failed.some((r) => (r.failureKind ?? 'product') !== 'environment')
       console.log(
         `\n${results.length - failed.length}/${eligible.length + refused.length} flows passed on ${devices} device${devices === 1 ? '' : 's'}` +
-        `${skipped.length > 0 ? `, ${skipped.length} skipped` : ''}${notRun.length > 0 ? `, ${notRun.length} not run` : ''}`,
+        `${flaky > 0 ? `, ${flaky} flaky` : ''}${skipped.length > 0 ? `, ${skipped.length} skipped` : ''}${notRun.length > 0 ? `, ${notRun.length} not run` : ''}`,
       )
       // A flow nobody ran was tested by nobody: that is the environment's failure, as a run that found no device is,
       // unless a product failure says more. A device that dropped out after the others ran everything changes nothing.
@@ -735,6 +795,12 @@ export async function cmdFlowRun(files: string[], opts: FlowRunOptions): Promise
       if (notRun.length > 0) {
         errorMessage = `${notRun.length} flow${notRun.length === 1 ? '' : 's'} not run${problems.length > 0 ? `: ${problems.join('; ')}` : ''}`
         console.error(`✗ ${errorMessage}`)
+      }
+      if (flaky > 0 && opts.failOnFlaky && !sawProductFailure) {
+        // 1 over 2, as a product failure is: a job that runs again on 2 must not run past the gate.
+        exitCode = EXIT_FLOW_FAILED
+        errorMessage = [flakyGate(flaky), ...(errorMessage ? [errorMessage] : [])].join('; ')
+        console.error(`✗ ${flakyGate(flaky)}`)
       }
       return
     }
@@ -795,7 +861,7 @@ export async function cmdFlowRun(files: string[], opts: FlowRunOptions): Promise
         video?.tap.step(mark)
       },
     }
-    const results: FlowResult[] = refused.map((r) => r.result)
+    const results: AttemptedFlow[] = refused.map((r) => r.result)
     let notRun: number[] = []
 
     for (const flowIndex of eligible) {
@@ -804,24 +870,38 @@ export async function cmdFlowRun(files: string[], opts: FlowRunOptions): Promise
       recorder?.reportFlowStart(flowIndex, { sessionId, id: device.id, name: device.name })
       const sink = video?.lane.video(flowIndex)
       if (sink) video?.tap.begin(sink, device.platform)
-      const result = await runFlow(flow, driver, engineOpts)
-      // Cancelled meanwhile: the signal path left the session, which fails the step in flight. That failure is
-      // the cancel, not the product, so it is neither printed nor recorded.
-      if (cancelling) return
-      if (sink) {
-        // Before the end: the end is what tells the lane the failure's moment is in its last chunk.
-        sink.failed = result.status === 'failed'
-        video?.tap.end()
-      }
-      results.push(result)
-      // The screen the flow ended on, failed or passed.
-      recorder?.reportFlow(flowIndex, flowReport(result, device), result.failureScreenshot ?? result.lastScreenshot)
-      if (result.status === 'failed' && result.failureKind !== 'environment') sawProductFailure = true
-      console.log(result.status === 'passed' ? `✓ (${(result.durationMs / 1000).toFixed(1)}s)` : '✗')
-      if (result.status === 'failed') printFailure(result, flow, flowIndex, opts)
-      printUnchecked(result)
-      printNotRestored(result)
-      if (result.networkNotRestored !== undefined) {
+      const last = await runAttempts({
+        run: (n) => runFlow(flow, driver, n === 0 ? engineOpts : { ...engineOpts, captureLastScreen: false }),
+        retries,
+        // Cancelled meanwhile: the signal path left the session, which fails the step in flight. That failure is
+        // the cancel, not the product, so it is neither printed nor recorded.
+        cancelled: () => cancelling,
+        onFirst: (first) => {
+          if (sink) {
+            // Before the end: the end is what tells the lane the failure's moment is in its last chunk.
+            sink.failed = first.status === 'failed'
+            video?.tap.end()
+          }
+          // The screen the flow ended on, failed or passed.
+          mainRun.settle = () => recorder?.reportFlow(flowIndex, flowReport(first, device), first.failureScreenshot ?? first.lastScreenshot)
+          console.log(first.status === 'passed' ? `✓ (${(first.durationMs / 1000).toFixed(1)}s)` : '✗')
+          if (first.status === 'failed') printFailure(first, flow, flowIndex, opts)
+        },
+        onRetryStart: (n) => process.stdout.write(`  retry ${n} of ${retries} `),
+        onRetryEnd: (again) => console.log(retryLine(again)),
+        onSettled: (result) => {
+          results.push(result)
+          mainRun.settle?.()
+          mainRun.settle = undefined
+          if (outcomeOf(result) === 'failed' && result.failureKind !== 'environment') sawProductFailure = true
+          if (outcomeOf(result) === 'flaky' && opts.failOnFlaky) gated = true
+          printFlaky(result, flow)
+        },
+      })
+      if (!last) return
+      printUnchecked(last)
+      printNotRestored(last)
+      if (last.networkNotRestored !== undefined) {
         notRun = eligible.slice(eligible.indexOf(flowIndex) + 1)
         break
       }
@@ -833,8 +913,9 @@ export async function cmdFlowRun(files: string[], opts: FlowRunOptions): Promise
       console.log(`JUnit report: ${opts.junit}`)
     }
 
-    const failed = results.filter((r) => r.status === 'failed')
-    console.log(`\n${results.length - failed.length}/${results.length + notRun.length} flows passed${skipped.length > 0 ? `, ${skipped.length} skipped` : ''}${notRun.length > 0 ? `, ${notRun.length} not run` : ''}`)
+    const failed = results.filter((r) => outcomeOf(r) === 'failed')
+    const flaky = results.filter((r) => outcomeOf(r) === 'flaky').length
+    console.log(`\n${results.length - failed.length}/${results.length + notRun.length} flows passed${flaky > 0 ? `, ${flaky} flaky` : ''}${skipped.length > 0 ? `, ${skipped.length} skipped` : ''}${notRun.length > 0 ? `, ${notRun.length} not run` : ''}`)
     // All failed flows environmental → exit 2 (infrastructure, not a regression). Any
     // product failure keeps exit 1, so a real regression is never masked by a blip.
     if (failed.length > 0) {
@@ -848,13 +929,19 @@ export async function cmdFlowRun(files: string[], opts: FlowRunOptions): Promise
       errorMessage = `${notRun.length} flow${notRun.length === 1 ? '' : 's'} not run: an earlier flow left the device offline`
       console.error(`✗ ${errorMessage}`)
     }
+    if (flaky > 0 && opts.failOnFlaky && !sawProductFailure) {
+      // 1 over 2, as a product failure is: a job that runs again on 2 must not run past the gate.
+      exitCode = EXIT_FLOW_FAILED
+      errorMessage = [flakyGate(flaky), ...(errorMessage ? [errorMessage] : [])].join('; ')
+      console.error(`✗ ${flakyGate(flaky)}`)
+    }
 
   } catch (e) {
     // Same as above, for a step that rejects rather than reports the leave.
     if (cancelling) return
     errorMessage = (e as Error).message
     console.error(`✗ ${errorMessage}`)
-    if (exitCode === 0) exitCode = sawProductFailure ? EXIT_FLOW_FAILED : EXIT_ENV_ERROR
+    if (exitCode === 0) exitCode = sawProductFailure || gated ? EXIT_FLOW_FAILED : EXIT_ENV_ERROR
   } finally {
     if (client && joinedSessionId !== undefined) {
       try {

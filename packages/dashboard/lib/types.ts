@@ -168,6 +168,8 @@ export interface RunDevice {
 export interface RunListItem extends RunSummary {
   flowsPassed: number
   flowsFailed: number
+  /** Those of `flowsPassed` that passed only on a retry. Absent from an older relay. */
+  flowsFlaky?: number
   /** Flows the runner chose not to replay. */
   flowsSkipped: number
 }
@@ -230,6 +232,9 @@ export type RunFlow =
       screenshotNote?: ScreenshotNote | null
       /** Absent from a relay older than flow videos; null when this flow has none. */
       video?: VideoSummary | null
+      /** It failed, then passed when run again (`--retries`). Its steps, message and screenshot are the failed attempt's. */
+      flaky?: true
+      retries?: { status: 'passed' | 'failed'; durationMs: number; failureKind?: string; failureMessage?: string }[]
     }
 
 /** Why a flow's screenshot was not kept: refused by the relay (too large, not an image, no disk room), or never taken. */

@@ -30,6 +30,17 @@ describe('flow option scope', () => {
     expect(misplaced(optionsOf(['flow', 'run', '--env', 'A=1', '--overwrite', 'a.yaml']), IMPORT_ONLY_OPTIONS)).toEqual(['--env', '--overwrite'])
   })
 
+  // cac tells its parser a boolean's camelCase name only, so the dashed one took the next word as its value: the first
+  // flow file went unrun.
+  it.each([
+    [['flow', 'run', '--retries', '2', '--fail-on-flaky', 'a.yaml', 'b.yaml'], 'failOnFlaky', ['a.yaml', 'b.yaml']],
+    [['migrate', '--ignore-running-devices', 'net-filter'], 'ignoreRunningDevices', ['net-filter']],
+  ])('reads a dashed flag before a file as a flag: %j', (argv, key, rest) => {
+    const parsed = createCli().parse(['node', 'tapflow', ...argv], { run: false })
+    expect(parsed.options[key]).toBe(true)
+    expect(parsed.args.filter((a) => a !== 'run')).toEqual(rest)
+  })
+
   it('lists every option the flow command registers under exactly one subcommand', () => {
     const flow = createCli().commands.find((c) => c.name === 'flow')!
     const keys = flow.options.map((o) => o.names[0]).filter((n) => n !== 'help')

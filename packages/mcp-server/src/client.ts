@@ -55,8 +55,9 @@ export interface RunInfo {
   build: string | null
   buildId: number | null
   ci: { branch: string | null; commit: string | null; jobUrl: string | null } | null
-  /** `skipped` is the flows the run chose not to replay (another app's, or filtered out by tag). */
-  flows: { passed: number; failed: number; skipped: number; total: number }
+  /** `skipped` is the flows the run chose not to replay (another app's, or filtered out by tag). `flaky` counts those of
+   *  `passed` that failed first and passed on a retry; absent when none did. */
+  flows: { passed: number; flaky?: number; failed: number; skipped: number; total: number }
   createdAt: string
   finishedAt: string | null
   /** The run's dashboard page, for the person the agent works for. */
@@ -76,6 +77,10 @@ export interface RunFlowInfo {
   hasScreenshot?: boolean
   /** Why a flow has no screenshot: `too-large`, `not-image`, `storage-full` (the relay refused it) or `not-taken`. */
   screenshotNote?: string | null
+  /** It failed, then passed when run again. Its steps, message and screenshot are the failed attempt's. */
+  flaky?: true
+  /** The attempts after the first one failed. */
+  retries?: unknown[]
 }
 
 export interface RunDetailInfo extends Omit<RunInfo, 'flows'> {
@@ -106,6 +111,7 @@ interface RawRun {
   flowsTotal: number
   flowsPassed?: number
   flowsFailed?: number
+  flowsFlaky?: number
   flowsSkipped?: number
   createdAt: string
   finishedAt: string | null
@@ -2041,7 +2047,7 @@ export class TapflowClient {
     // The cursor goes back out: without it an agent can reach only the newest page of what matches.
     const runs = (body.items ?? []).map((r) => ({
       ...this.runHead(r),
-      flows: { passed: r.flowsPassed ?? 0, failed: r.flowsFailed ?? 0, skipped: r.flowsSkipped ?? 0, total: r.flowsTotal },
+      flows: { passed: r.flowsPassed ?? 0, ...(r.flowsFlaky ? { flaky: r.flowsFlaky } : {}), failed: r.flowsFailed ?? 0, skipped: r.flowsSkipped ?? 0, total: r.flowsTotal },
       createdAt: r.createdAt,
       finishedAt: r.finishedAt,
     }))
@@ -2073,6 +2079,8 @@ export class TapflowClient {
           ...('device' in f ? { device: device ? { name: device.name ?? null, platform: device.platform ?? null } : null } : {}),
           ...('steps' in f ? { steps: f['steps'] as unknown[] } : {}),
           ...('hasScreenshot' in f ? { hasScreenshot: f['hasScreenshot'] as boolean } : {}),
+          ...(f['flaky'] === true ? { flaky: true as const } : {}),
+          ...('retries' in f ? { retries: f['retries'] as unknown[] } : {}),
           ...('screenshotNote' in f ? { screenshotNote: f['screenshotNote'] as string | null } : {}),
         }
       }),

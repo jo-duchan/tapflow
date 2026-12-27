@@ -25,8 +25,8 @@ const mocks = vi.hoisted(() => ({
 
 vi.mock('@tapflowio/flow-runner', async (importOriginal) => ({
   // The real tap and token resolution: these tests feed it frames and tokens and check what reaches the relay.
-  ...(({ VideoTap, resolveToken, tokenRefusal, fetchWithToken, fixedToken, isEligible, lookupBuild, parseTagList, retryAdmission, admissionRefusalOf, AdmissionRefusedError, parseServiceTier, describeConnectError, describeLoad, formatError, refusedFlow, unavailableButton, unavailableButtonMessage, missingSecret, missingSecretMessage, toJUnitXmlSuites }) => ({
-    VideoTap, resolveToken, tokenRefusal, fetchWithToken, fixedToken, isEligible, lookupBuild, parseTagList, retryAdmission, admissionRefusalOf, AdmissionRefusedError, parseServiceTier, describeConnectError, describeLoad, formatError, refusedFlow, unavailableButton, unavailableButtonMessage, missingSecret, missingSecretMessage, toJUnitXmlSuites,
+  ...(({ VideoTap, resolveToken, tokenRefusal, fetchWithToken, fixedToken, isEligible, lookupBuild, parseTagList, retryAdmission, admissionRefusalOf, AdmissionRefusedError, parseServiceTier, describeConnectError, describeLoad, outcomeOf, formatError, refusedFlow, unavailableButton, unavailableButtonMessage, missingSecret, missingSecretMessage, toJUnitXmlSuites }) => ({
+    VideoTap, resolveToken, tokenRefusal, fetchWithToken, fixedToken, isEligible, lookupBuild, parseTagList, retryAdmission, admissionRefusalOf, AdmissionRefusedError, parseServiceTier, describeConnectError, describeLoad, outcomeOf, formatError, refusedFlow, unavailableButton, unavailableButtonMessage, missingSecret, missingSecretMessage, toJUnitXmlSuites,
   }))(
     await importOriginal<typeof import('@tapflowio/flow-runner')>(),
   ),
@@ -156,6 +156,132 @@ describe('cmdFlowRun exit codes (#543)', () => {
       await run([flowFile('a.yaml')])
       expect(process.exitCode).toBe(0)
       expect(errors().some((l) => l.includes('may still be offline'))).toBe(true)
+    })
+  })
+
+  // #1212: a flow that failed on the app is run again on the same device; one that then passes is flaky.
+  describe('--retries', () => {
+    const errors = () => vi.mocked(console.error).mock.calls.map((c) => String(c[0]))
+    const logs = () => vi.mocked(console.log).mock.calls.map((c) => String(c[0]))
+    const answers = (...rs: FlowResult[]) => { mocks.runFlow.mockReset(); for (const r of rs) mocks.runFlow.mockResolvedValueOnce(r) }
+    const fail = () => resultOf('failed', 'product')
+
+    it('runs nothing again without it', async () => {
+      answers(fail(), resultOf('passed'))
+      await run([flowFile('a.yaml')])
+      expect(mocks.runFlow).toHaveBeenCalledTimes(1)
+      expect(process.exitCode).toBe(1)
+    })
+
+    it('stops at the first pass and exits 0, saying the flow is flaky', async () => {
+      answers(fail(), resultOf('passed'), resultOf('passed'))
+      await run([flowFile('a.yaml')], { retries: 3 })
+      expect(mocks.runFlow).toHaveBeenCalledTimes(2)
+      expect(process.exitCode).toBe(0)
+      expect(logs().at(-1)).toBe('\n1/1 flows passed, 1 flaky')
+      // Nothing keeps a retry's last screen, so it is not taken.
+      expect(mocks.runFlow.mock.calls[1]![2].captureLastScreen).toBe(false)
+      expect(mocks.runFlow.mock.calls[0]![2].captureLastScreen).not.toBe(false)
+    })
+
+    it('stops at the count and exits 1 when every attempt failed', async () => {
+      answers(fail(), fail(), fail(), resultOf('passed'))
+      await run([flowFile('a.yaml')], { retries: 2 })
+      expect(mocks.runFlow).toHaveBeenCalledTimes(3)
+      expect(process.exitCode).toBe(1)
+      expect(logs().join('\n')).not.toContain('flaky')
+    })
+
+    it('does not run an environment failure again', async () => {
+      answers(resultOf('failed', 'environment'), resultOf('passed'))
+      await run([flowFile('a.yaml')], { retries: 2 })
+      expect(mocks.runFlow).toHaveBeenCalledTimes(1)
+      expect(process.exitCode).toBe(2)
+    })
+
+    it('keeps a product failure when its retry ended on the environment, and tries no more', async () => {
+      answers(fail(), resultOf('failed', 'environment'), resultOf('passed'))
+      await run([flowFile('a.yaml')], { retries: 3 })
+      expect(mocks.runFlow).toHaveBeenCalledTimes(2)
+      expect(process.exitCode).toBe(1)
+    })
+
+    it('keeps a product failure when a retry throws', async () => {
+      answers(fail())
+      mocks.runFlow.mockRejectedValueOnce(new Error('socket gone'))
+      await run([flowFile('a.yaml')], { retries: 1 })
+      expect(process.exitCode).toBe(1)
+      expect(errors()).toContain('✗ socket gone')
+    })
+
+    // The screenshot is written as the failure is printed: a full disk there must not turn it into an environment's.
+    it('keeps a product failure whose screenshot cannot be written', async () => {
+      const blocked = path.join(dir, 'file')
+      fs.writeFileSync(blocked, '')
+      answers({ ...fail(), failureScreenshot: Buffer.from([0xff, 0xd8, 0xff]) })
+      await run([flowFile('a.yaml')], { artifacts: blocked })
+      expect(process.exitCode).toBe(1)
+    })
+
+    it('runs nothing more on a device a retry left offline', async () => {
+      answers(fail(), { ...resultOf('passed'), networkNotRestored: 'no answer' })
+      await run([flowFile('a.yaml'), flowFile('b.yaml')], { retries: 1 })
+      expect(mocks.runFlow).toHaveBeenCalledTimes(2)
+      expect(process.exitCode).toBe(2)
+    })
+
+    it('does not retry on a device the failed attempt left offline', async () => {
+      answers({ ...fail(), networkNotRestored: 'no answer' }, resultOf('passed'))
+      await run([flowFile('a.yaml')], { retries: 1 })
+      expect(mocks.runFlow).toHaveBeenCalledTimes(1)
+    })
+
+    it('says a flow that does not clear its state was retried on what the failure left', async () => {
+      const note = expect.stringContaining('does not start with clearState')
+      answers(fail(), resultOf('passed'))
+      await run([flowFile('a.yaml')], { retries: 1 })
+      expect(errors()).toEqual(expect.arrayContaining([note]))
+      vi.mocked(console.error).mockClear()
+      mocks.parseFlow.mockImplementationOnce(() => ({ name: 'a', steps: [{ type: 'clearState' }] as never[] }))
+      answers(fail(), resultOf('passed'))
+      await run([flowFile('b.yaml')], { retries: 1 })
+      expect(errors()).not.toEqual(expect.arrayContaining([note]))
+    })
+
+    it('exits 1 on a flaky flow with --fail-on-flaky, over an exit 2 too', async () => {
+      answers(fail(), resultOf('passed'))
+      await run([flowFile('a.yaml')], { retries: 1, failOnFlaky: true })
+      expect(process.exitCode).toBe(1)
+      expect(errors()).toContain('✗ 1 flaky flow (--fail-on-flaky)')
+
+      answers(fail(), resultOf('passed'), resultOf('failed', 'environment'))
+      await run([flowFile('b.yaml'), flowFile('c.yaml')], { retries: 1, failOnFlaky: true })
+      expect(process.exitCode).toBe(1)
+
+      answers(fail(), resultOf('passed'))
+      mocks.runFlow.mockRejectedValueOnce(new Error('socket gone'))
+      await run([flowFile('d.yaml'), flowFile('e.yaml')], { retries: 1, failOnFlaky: true })
+      expect(process.exitCode).toBe(1)
+    })
+
+    it('exits 0 with --fail-on-flaky when nothing was flaky', async () => {
+      answers(resultOf('passed'))
+      await run([flowFile('a.yaml')], { retries: 0, failOnFlaky: true })
+      expect(process.exitCode).toBe(0)
+    })
+
+    it.each([
+      [{ retries: 4 }, '✗ --retries must be a whole number of retries from 0 to 3'],
+      [{ retries: -1 }, '✗ --retries must be a whole number of retries from 0 to 3'],
+      [{ retries: 1.5 }, '✗ --retries must be a whole number of retries from 0 to 3'],
+      [{ retries: NaN }, '✗ --retries must be a whole number of retries from 0 to 3'],
+      [{ failOnFlaky: true }, '✗ --fail-on-flaky needs --retries: without it no flow is run again'],
+      [{ retries: 1, failOnFlaky: 'false' as never }, '✗ --fail-on-flaky takes no value'],
+    ])('refuses %o before touching a device', async (opts, message) => {
+      await run([flowFile('a.yaml')], opts)
+      expect(process.exitCode).toBe(2)
+      expect(errors()).toContain(message)
+      expect(mocks.joinSession).not.toHaveBeenCalled()
     })
   })
 
@@ -690,6 +816,64 @@ describe('cmdFlowRun records the run on the relay (A3)', () => {
     }
   })
 
+  describe('a retried flow (#1212)', () => {
+    const first = { ...resultOf('failed', 'product'), failureMessage: 'no Pay', durationMs: 40, failureScreenshot: Buffer.from('first') }
+    const posted = (relay: ReturnType<typeof fakeRelay>) => relay.calls.filter((c) => c.url.endsWith('/flows/0') )
+
+    it('is recorded once, as passed with the first failure\'s account and its retries', async () => {
+      const relay = fakeRelay((url) => (url.endsWith('/flows/0') ? Response.json({ ok: true, flaky: true }) : defaultAnswer(url)))
+      mocks.runFlow.mockReset()
+      mocks.runFlow.mockResolvedValueOnce(first).mockResolvedValueOnce({ ...resultOf('passed'), durationMs: 70, lastScreenshot: Buffer.from('second') })
+      await cmdFlowRun([file], { token: 'tflw_pat_x', retries: 1 })
+      expect(posted(relay)).toHaveLength(1)
+      expect(posted(relay)[0]!.body).toMatchObject({
+        status: 'passed', durationMs: 40, failureKind: 'product', failureMessage: 'no Pay', retries: [{ status: 'passed', durationMs: 70 }],
+      })
+      const shot = relay.calls.find((c) => c.url.endsWith('/screenshot'))!
+      expect(Buffer.from(shot.body as Uint8Array).toString()).toBe('first')
+      expect(errLines().join()).not.toContain('does not know retries')
+    })
+
+    it('warns once when the relay does not know retries', async () => {
+      fakeRelay()
+      const other = path.join(dir, 'b.yaml')
+      fs.writeFileSync(other, 'steps: []\n')
+      mocks.runFlow.mockReset()
+      for (let i = 0; i < 2; i++) mocks.runFlow.mockResolvedValueOnce(first).mockResolvedValueOnce(resultOf('passed'))
+      await cmdFlowRun([file, other], { token: 'tflw_pat_x', retries: 1 })
+      expect(errLines().filter((l) => l.includes('does not know retries'))).toHaveLength(1)
+    })
+
+    it('sends --fail-on-flaky\'s reason with the run', async () => {
+      const relay = fakeRelay()
+      mocks.runFlow.mockReset()
+      mocks.runFlow.mockResolvedValueOnce(first).mockResolvedValueOnce(resultOf('passed'))
+      await cmdFlowRun([file], { token: 'tflw_pat_x', retries: 1, failOnFlaky: true })
+      expect(relay.calls.find((c) => c.url.endsWith('/finish'))!.body).toMatchObject({ status: 'failed', exitCode: 1, errorMessage: '1 flaky flow (--fail-on-flaky)' })
+    })
+
+    it('keeps the failure when a cancel lands in the retry, ahead of the finish', async () => {
+      const relay = fakeRelay()
+      const before = { SIGINT: process.listeners('SIGINT'), SIGTERM: process.listeners('SIGTERM') }
+      let exited: (code: number) => void = () => {}
+      const exitCode = new Promise<number>((resolve) => { exited = resolve })
+      vi.spyOn(process, 'exit').mockImplementation(((code: number) => { exited(code) }) as never)
+      mocks.runFlow.mockReset()
+      // The retry fails because the session was left: that is the cancel, not a result.
+      mocks.runFlow.mockResolvedValueOnce(first).mockImplementationOnce(async () => { process.emit('SIGINT', 'SIGINT'); return resultOf('failed', 'environment') })
+      void cmdFlowRun([file], { token: 'tflw_pat_x', retries: 1 })
+      expect(await exitCode).toBe(130)
+      expect(posted(relay)).toHaveLength(1)
+      expect(posted(relay)[0]!.body).toMatchObject({ status: 'failed', failureMessage: 'no Pay' })
+      expect(posted(relay)[0]!.body).not.toHaveProperty('retries')
+      expect(vi.mocked(console.log).mock.calls.map(([l]) => String(l)).join()).not.toContain('step: failed')
+      expect(relay.calls.at(-1)!.url).toMatch(/\/finish$/)
+      for (const sig of ['SIGINT', 'SIGTERM'] as const) {
+        for (const l of process.listeners(sig)) if (!before[sig].includes(l)) process.off(sig, l)
+      }
+    })
+  })
+
   it('on SIGINT finishes the record as aborted, leaves the session and exits 130', async () => {
     const relay = fakeRelay()
     const before = { SIGINT: process.listeners('SIGINT'), SIGTERM: process.listeners('SIGTERM') }
@@ -1080,6 +1264,19 @@ describe('cmdFlowRun keeps each flow\'s video beside the record (A4)', () => {
     expect(process.exitCode).toBe(0)
     expect(relay.calls.some((c) => c.url.endsWith('/finish'))).toBe(true)
     expect(vi.mocked(console.error).mock.calls.map(([l]) => String(l))).toEqual([expect.stringContaining('video stopped: the relay answered 500')])
+  })
+
+  it('keeps the first attempt\'s video only, ended before the retry starts', async () => {
+    const relay = fakeRelay()
+    mocks.runFlow.mockReset()
+    mocks.runFlow
+      .mockImplementationOnce(async () => { streamListener().frame(IDR); return resultOf('failed', 'product') })
+      .mockImplementationOnce(async () => { streamListener().frame(IDR); streamListener().frame(PFRAME); return resultOf('passed') })
+    await cmdFlowRun([file], { token: 'tflw_pat_x', retries: 1 })
+    expect(relay.calls.filter((c) => c.url.endsWith('/0/video/open'))).toHaveLength(1)
+    const ends = relay.calls.filter((c) => c.url.endsWith('/0/video/end'))
+    expect(ends).toHaveLength(1)
+    expect(ends[0]!.body).toMatchObject({ lastSeq: 0 })
   })
 
   it('on SIGINT ends the flow\'s video as cancelled, after finishing the record', async () => {

@@ -211,7 +211,7 @@ function makeRoom(len: number, videosDir: string, room: DiskRoom, keep: { runSeq
       JOIN flow_runs r ON r.seq = v.run_seq
       LEFT JOIN flow_run_flows f ON f.run_seq = v.run_seq AND f.idx = v.idx
      WHERE v.evicted_at IS NULL AND r.status != 'running'
-     ORDER BY CASE WHEN f.status = 'passed' THEN 0 ELSE 1 END, v.created_at, v.run_seq, v.idx
+     ORDER BY CASE WHEN f.status = 'passed' AND f.retries_json IS NULL THEN 0 ELSE 1 END, v.created_at, v.run_seq, v.idx
   `).all() as (Pick<VideoRow, 'run_seq' | 'idx' | 'file' | 'bytes' | 'ended_at'> & Pick<RunRow, 'status' | 'finished_by' | 'finished_at'>)[]
   const evict = db.prepare(`UPDATE flow_run_videos SET evicted_at = datetime('now') WHERE run_seq = ? AND idx = ?`)
   const files: string[] = []
@@ -522,7 +522,7 @@ export function purgeRunVideos(videosDir: string, holders: RunHolders): void {
       FROM flow_run_videos v
       JOIN flow_runs r ON r.seq = v.run_seq
       JOIN flow_run_flows f ON f.run_seq = v.run_seq AND f.idx = v.idx
-     WHERE v.evicted_at IS NULL AND r.status != 'running' AND f.status = 'passed' AND v.created_at < datetime('now', ?)
+     WHERE v.evicted_at IS NULL AND r.status != 'running' AND f.status = 'passed' AND f.retries_json IS NULL AND v.created_at < datetime('now', ?)
   `).all(`-${passRetentionDays} days`) as (Pick<VideoRow, 'run_seq' | 'idx' | 'file' | 'ended_at'> & Pick<RunRow, 'status' | 'finished_by' | 'finished_at'>)[]
   const evict = db.prepare(`UPDATE flow_run_videos SET evicted_at = datetime('now') WHERE run_seq = ? AND idx = ?`)
   const files: string[] = []

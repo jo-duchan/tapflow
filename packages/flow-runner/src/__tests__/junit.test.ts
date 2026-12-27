@@ -114,3 +114,37 @@ describe('toJUnitXmlSuites', () => {
     )
   })
 })
+
+// `flow run --retries` (#1212): Surefire's elements, in its XSD's order, which the CI tools that mark flaky tests read.
+describe('retried flows in JUnit', () => {
+  const again = (status: 'passed' | 'failed', extra: Partial<FlowResult> = {}): FlowResult => ({
+    name: 'checkout', status, durationMs: 2000, steps: [{ index: 0, name: `again-${status}`, status, durationMs: 2000 }],
+    ...(status === 'failed' ? { failureMessage: 'again & again' } : {}), ...extra,
+  })
+
+  it('writes a flow that passed on a retry as passed, with each failed attempt as a flakyFailure', () => {
+    const xml = toJUnitXml([passed, { ...failed, retries: [again('failed'), again('passed')] }])
+    expect(xml).toContain('failures="0"')
+    expect(xml).toMatch(/<testsuite [^>]*flakes="1"/)
+    expect(xml).not.toContain('<failure')
+    expect(xml.match(/<flakyFailure /g)).toHaveLength(2)
+    expect(xml).toMatch(/<flakyFailure message="again &amp; again" type="product">\s*<stackTrace>/)
+    // The attempt that passed is the case's own log, and its time is every attempt's.
+    expect(xml).toMatch(/<\/flakyFailure>\s*<system-out>[^<]*again-passed/)
+    expect(xml).toContain('time="9.000"')
+  })
+
+  it('writes a flow every attempt failed as one failure, the retries after it', () => {
+    const xml = toJUnitXml([{ ...failed, retries: [again('failed'), again('failed', { failureKind: 'environment' })] }])
+    expect(xml).toContain('failures="1"')
+    expect(xml).not.toContain('flakes=')
+    expect(xml).not.toContain('flaky')
+    expect(xml).toMatch(/<\/failure>\s*<rerunFailure [\s\S]*<\/rerunFailure>\s*<rerunError message="again &amp; again" type="environment">/)
+  })
+
+  it('counts flaky flows per device in a parallel report', () => {
+    const xml = toJUnitXmlSuites([{ name: 'A', results: [{ ...failed, retries: [again('passed')] }] }, { name: 'B', results: [passed] }])
+    expect(xml).toMatch(/<testsuite name="A"[^>]*flakes="1"/)
+    expect(xml).not.toMatch(/<testsuite name="B"[^>]*flakes=/)
+  })
+})
