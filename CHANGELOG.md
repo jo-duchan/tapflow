@@ -15,6 +15,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Fixed
 
 - **The relay starts after a plain install or update with npm 12 or pnpm 10 and later.** They block install scripts by default, and the relay's database module was downloaded by one, so it stopped with `Could not locate the bindings file` although the install had succeeded. The relay package now carries the module, and nothing has to be allowed or compiled.
+- **iOS simulators and device audio work after the same kind of install.** The agents' helper programs arrived without permission to run, and the script that gave it was blocked too: the agent started, but its iOS simulators did not work properly. The programs are now executable as published, and no tapflow package runs a script at install any more. npm and pnpm may still list `protobufjs` as blocked; tapflow does not need its script.
 
 ## [0.38.0] - 2026-12-27
 

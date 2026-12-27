@@ -21,7 +21,7 @@ export function ensureExecutable(bin: string): void {
   } catch {
     try {
       fs.chmodSync(bin, 0o755)
-      logger.info(`restored exec bit on ${bin} (postinstall likely skipped)`)
+      logger.info(`restored exec bit on ${bin} (the install did not keep it)`)
     } catch { /* read-only fs — spawn surfaces EACCES and we fall back to scrcpy as before */ }
   }
 }

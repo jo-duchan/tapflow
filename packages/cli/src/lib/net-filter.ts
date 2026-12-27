@@ -386,7 +386,7 @@ export const APPROVAL_PATH = 'System Settings → General → Login Items & Exte
  * `installNetFilter` records that measurement, taken with an app still in `/Applications`; from the
  * package with none there is the same bundle identifier and has not been measured as a pair).
  *
- * **`chmod +x` first**, because a registry install delivers that binary at `rw-r--r--` (see
+ * **`chmod +x` first**, because an install path that drops file modes leaves that binary at `rw-r--r--` (see
  * `restoreExecutableBits`) and none of the callers get as far as restoring it — `refused-host-unknown`
  * returns before the install does. Printed rather than performed so `doctor` stays read-only.
  *
@@ -1133,14 +1133,10 @@ function hostLogTail(): string {
 /**
  * Put the executable bit back on everything under a `Contents/MacOS` inside the bundle.
  *
- * **Measured, not defensive.** A tarball does not have to carry file modes, and pnpm's does not: the
- * app arrives from the registry with its binaries at `rw-r--r--`, and `ditto` faithfully copies that
- * into `/Applications`, where `--install` then fails to execute. The package's `postinstall` chmods
- * `bin/` one level deep, which for a bundle sets the mode of the *directory* and never reaches
- * `Contents/MacOS/` — so the five flat helpers beside it are covered and this is not.
- *
- * Done here rather than only in `postinstall` because that script does not always run: `--ignore-scripts`
- * is a normal thing for a CI install to pass.
+ * **Measured, not defensive.** pnpm packs a file as `rw-r--r--` unless the manifest names it, and up to 0.38.0 nothing
+ * did: the app arrived from the registry unable to run, and `ditto` faithfully copied that into `/Applications`, where
+ * `--install` then failed to execute. The package now names its binaries (`publishConfig.executableFiles`, held by
+ * `scripts/__tests__/helpersPackExecutable.test.mjs`), so what is left for this is an install path that drops modes.
  *
  * Changing the mode does not disturb the signature: code signing seals contents, and `codesign
  * --verify --deep --strict` and `stapler validate` both still pass afterwards (measured).

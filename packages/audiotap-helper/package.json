@@ -41,10 +41,12 @@
     "node": "^22.14.0 || >=23.6.0"
   },
   "publishConfig": {
-    "access": "public"
+    "access": "public",
+    "executableFiles": [
+      "./bin/audiotap-helper.app/Contents/MacOS/audiotap-helper"
+    ]
   },
   "scripts": {
-    "postinstall": "node -e \"if (process.platform === 'darwin') { try { require('fs').chmodSync('bin/audiotap-helper.app/Contents/MacOS/audiotap-helper', 0o755) } catch {} }\"",
     "build": "tsc -b",
     "typecheck": "tsc -b && tsc -p src/__tests__/tsconfig.json",
     "test": "vitest run",

@@ -50,8 +50,7 @@
     "typecheck": "tsc -b && tsc -p src/__tests__/tsconfig.json",
     "dev": "tsx src/index.ts",
     "test": "vitest run",
-    "lint": "eslint src",
-    "postinstall": "node bin/postinstall.js"
+    "lint": "eslint src"
   },
   "dependencies": {
     "@clack/prompts": "^1.9.0",

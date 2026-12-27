@@ -52,10 +52,19 @@
     "node": "^22.14.0 || >=23.6.0"
   },
   "publishConfig": {
-    "access": "public"
+    "access": "public",
+    "executableFiles": [
+      "./bin/TapflowNetFilter.app/Contents/Library/SystemExtensions/dev.tapflow.netfilter.ext.systemextension/Contents/MacOS/dev.tapflow.netfilter.ext",
+      "./bin/TapflowNetFilter.app/Contents/MacOS/TapflowNetFilter",
+      "./bin/guest-helper",
+      "./bin/keyboard-helper",
+      "./bin/libtapflow-nethook.dylib",
+      "./bin/rotation-helper",
+      "./bin/screencapture-helper",
+      "./bin/touch-helper"
+    ]
   },
   "scripts": {
-    "postinstall": "node -e \"if (process.platform === 'darwin') { require('fs').readdirSync('bin').forEach(f => require('fs').chmodSync('bin/' + f, 0o755)) }\"",
     "build": "tsc -b",
     "typecheck": "tsc -b && tsc -p src/__tests__/tsconfig.json",
     "test": "vitest run",

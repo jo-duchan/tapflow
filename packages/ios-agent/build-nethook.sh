@@ -30,8 +30,7 @@ xcrun --sdk iphonesimulator clang \
   -o "$out" \
   src/network-hook.m src/inline-hook.c src/app-observer.m src/main-bundle.c
 
-# The tarball flattens the executable bit (measured on the netfilter app, same cause), and
-# `postinstall` puts it back on everything in `bin/`. Set it here so a local build matches.
+# Committed as executable, and named in `publishConfig.executableFiles`, without which pnpm packs it as rw-r--r--.
 chmod 755 "$out"
 echo "built $out"
 otool -l "$out" | grep -A3 LC_BUILD_VERSION | sed 's/^/  /'
