@@ -30,6 +30,8 @@ pnpm add -g --force tapflow \
 
 :::
 
+pnpm 명령은 pnpm 10.4 이상에서 사용할 수 있습니다. pnpm 10.0~10.3을 사용한다면 pnpm부터 업데이트하세요.
+
 tapflow를 업데이트할 때도 `npm update -g tapflow` 대신 이 명령을 사용하세요. npm은 옵션을 넣어 실행한 명령에만 허용을 적용합니다. npm과 pnpm이 `tapflow`와 `protobufjs`를 차단했다고 계속 표시할 수 있습니다. 이 두 스크립트가 없어도 tapflow는 정상으로 동작하므로 함께 표시되는 명령은 실행하지 않아도 됩니다.
 
 ## 에이전트가 시작할 때 중지됨 {#agent-connection-issues}

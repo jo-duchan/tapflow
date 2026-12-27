@@ -30,6 +30,8 @@ pnpm add -g --force tapflow \
 
 :::
 
+The pnpm command needs pnpm 10.4 or later. On pnpm 10.0 to 10.3, update pnpm first.
+
 Use this command to update tapflow too, instead of `npm update -g tapflow`. npm applies the permission only to the command you pass it to. npm and pnpm may still list `tapflow` and `protobufjs` as blocked. tapflow works without those two scripts, so you do not need to run the command they suggest.
 
 ## The agent stops when it starts {#agent-connection-issues}
