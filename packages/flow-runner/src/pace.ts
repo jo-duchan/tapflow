@@ -45,6 +45,9 @@ export interface LastAction {
   movedAt?: number
 }
 
+/** `open`: the reads not answered yet. More than one when a step gave up on a read and made another. */
+interface StepReads { count: number; slowestMs: number; open: Set<{ at: number }> }
+
 /**
  * How long a run waits before it checks a condition again: twice the last read of the screen that succeeded, between
  * `CHECK_FLOOR_MS` and the run's `pollIntervalMs`, which stays the most it waits (#1505 E). A fixed 500 ms was sized
@@ -80,19 +83,20 @@ export class Pace {
 
   /** The reads of the step running now. A read keeps the object it started in, so one that outlives its step is not
    *  counted in the next. */
-  private reads: { count: number; slowestMs: number; openAt?: number } = { count: 0, slowestMs: 0 }
+  private reads: StepReads = { count: 0, slowestMs: 0, open: new Set() }
 
   constructor(readonly cap: number, readonly clock: EngineClock) {}
 
   stepStarted(): void {
-    this.reads = { count: 0, slowestMs: 0 }
+    this.reads = { count: 0, slowestMs: 0, open: new Set() }
   }
 
   /** What the step's reads came to so far, for a failure to tell. */
   get load(): StepLoad {
-    const { count, slowestMs, openAt } = this.reads
+    const { count, slowestMs, open } = this.reads
     if (count === 0) return { screenReads: 0 }
-    return { screenReads: count, slowestReadMs: Math.round(Math.max(slowestMs, openAt === undefined ? 0 : this.clock.now() - openAt)) }
+    const now = this.clock.now()
+    return { screenReads: count, slowestReadMs: Math.round(Math.max(slowestMs, ...[...open].map((r) => now - r.at))) }
   }
 
   /**
@@ -171,7 +175,8 @@ export class Pace {
             const at = this.clock.now()
             const reads = this.reads
             reads.count++
-            reads.openAt = at
+            const read = { at }
+            reads.open.add(read)
             try {
               const tree = await target.queryUITree(signal)
               const now = this.clock.now()
@@ -200,7 +205,7 @@ export class Pace {
               throw e
             } finally {
               reads.slowestMs = Math.max(reads.slowestMs, this.clock.now() - at)
-              if (reads.openAt === at) delete reads.openAt
+              reads.open.delete(read)
             }
           }
         }

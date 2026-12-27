@@ -88,6 +88,21 @@ describe('what a failed step says of the machine it ran on', () => {
     expect(asked).toBe(0)
   })
 
+  it('still times a read under way once a later one has ended', async () => {
+    let now = 0
+    const finish: ((t: UIElement[]) => void)[] = []
+    const pace = new Pace(500, { now: () => now, sleep: async () => {} })
+    const watched = pace.watch({ queryUITree: () => new Promise<UIElement[]>((r) => { finish.push(r) }) } as unknown as FlowDriver)
+    pace.stepStarted()
+    void watched.queryUITree()
+    now = 3_000
+    const second = watched.queryUITree()
+    now = 3_010
+    finish[1]!([])
+    await second
+    expect(pace.load).toEqual({ screenReads: 2, slowestReadMs: 3_010 })
+  })
+
   it('tells of a read still under way, and leaves it out of the next step', async () => {
     let now = 0
     let finish = (_: UIElement[]) => {}
