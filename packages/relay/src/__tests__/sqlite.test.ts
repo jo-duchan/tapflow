@@ -70,6 +70,7 @@ describe('openDatabase', () => {
   it("passes on the file's own error, not a message about the module", () => {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'tapflow-sqlite-'))
     dirs.push(dir)
-    expect(() => openDatabase(dir)).toThrow(expect.objectContaining({ code: 'SQLITE_CANTOPEN' }))
+    // Windows says `SQLITE_CANTOPEN_ISDIR`.
+    expect(() => openDatabase(dir)).toThrow(expect.objectContaining({ code: expect.stringMatching(/^SQLITE_CANTOPEN/) }))
   })
 })
