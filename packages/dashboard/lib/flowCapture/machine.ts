@@ -86,6 +86,8 @@ export interface CaptureState {
   /** What the device reset did before the replay running or last run (#1139): `null` when its agent could not reset
    *  it, absent until it has answered. */
   reset?: HeldResetReport | null
+  /** Why the last replay could not put the device's network back where the person had it (#1552). */
+  networkLeft?: string
   /** Match is waiting at a step whose screen looked different from its recording (1b-3b). `diff` is kept to tune the
    *  threshold by: what a stop measured is the only data there will be. */
   diverged?: Divergence
@@ -177,6 +179,7 @@ export type CaptureEvent =
   | { type: 'go-to'; step: number }
   | { type: 'verify-started' }
   | { type: 'device-reset'; report: HeldResetReport | null }
+  | { type: 'network-left'; why: string }
   /** `at`: when the dialog heard it, which times the step. */
   | { type: 'verify-step'; mark: StepMark; at: number }
   | { type: 'verify-finished'; result: FlowResult }
@@ -346,7 +349,8 @@ export function reduce(state: CaptureState, event: CaptureEvent): CaptureState {
       return phase && canGoTo(state, event.step) ? { ...state, phase, error: null, review: undefined } : state
     }
     case 'verify-started': return { ...state, phase: 'verifying', verify: { status: 'running', done: 0, live: [] }, reached: 3, reset: undefined, error: null }
-    case 'device-reset': return { ...state, reset: event.report }
+    case 'device-reset': return { ...state, reset: event.report, networkLeft: undefined }
+    case 'network-left': return { ...state, networkLeft: event.why }
     case 'verify-step': return state.verify ? { ...state, verify: liveStep(state.verify, event.mark, event.at) } : state
     case 'verify-finished': return state.verify
       ? { ...state, verify: { ...state.verify, status: event.result.status, done: event.result.steps.length, result: event.result } }

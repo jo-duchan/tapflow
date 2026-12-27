@@ -118,12 +118,15 @@ function pastOtherSurfaces(steps: readonly RawStep[], from: number): number {
  *  the same place — nor a volume or power press, which changes the device the flow then runs on. */
 const FINDS_THE_APP = new Set<RawStep['kind']>(['tap', 'longPress', 'swipe', 'holdDrag', 'pinch'])
 const NAVIGATION_BUTTONS = new Set(['home', 'back', 'recent_apps'])
-const findsTheApp = (s: RawStep): boolean => FINDS_THE_APP.has(s.kind) || (s.kind === 'button' && NAVIGATION_BUTTONS.has(s.name))
+/** A network switch made on the way too: the steps after it say they were taken offline (`RawStep.whileOffline`), so the flow
+ *  starts offline without it. */
+const findsTheApp = (s: RawStep): boolean => FINDS_THE_APP.has(s.kind) || s.kind === 'network' || (s.kind === 'button' && NAVIGATION_BUTTONS.has(s.name))
 
 export function rangeWarnings(steps: readonly RawStep[], range: StepRange): RangeWarning[] {
   // The first step the replay sends: one left out before it (`dropped`) launches nothing and is in no app.
   let at = range.start
-  while (at < range.end - 1 && steps[at]?.dropped) at++
+  // Nor does a network switch, which says nothing of the app: a person goes offline, then launches it.
+  while (at < range.end - 1 && (steps[at]?.dropped || steps[at]?.kind === 'network')) at++
   const first = steps[at]
   const out: RangeWarning[] = []
   // A step the reads place in the app needs no launch of its own to start from: the replay launches the app first. So

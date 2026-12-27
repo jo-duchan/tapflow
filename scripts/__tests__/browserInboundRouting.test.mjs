@@ -348,7 +348,7 @@ describe('browser-inbound routing matches the protocol union', () => {
       'clipboard:error': 'message payload? requestId sessionId',
       // Moved here from RelayToBrowser (#455): both agents answer a shutdown they could not confirm.
       'device:shutdown-error': 'message requestId? sessionId',
-      'network:error': 'message requestId sessionId',
+      'network:error': 'message reason? requestId sessionId',
       // Moved here from AgentToBrowser (#1087): the relay answers an install with `keepIfInstalled` itself when the
       // build is already on the device.
       'app:install-done': 'requestId sessionId',

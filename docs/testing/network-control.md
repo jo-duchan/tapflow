@@ -17,9 +17,9 @@ On iOS, this needs a network extension the operator installs once on the Mac ([S
 3. Make the app send a new request to a server, for example by opening a screen or pulling to refresh, and check how it behaves offline.
 4. Press **Bring device online** to restore the network.
 
-When you finish, press **Bring device online**. On iOS, leaving the session also brings the device back online. On Android it does not: the emulator stays offline until it next starts in a session, a restart included, or until a flow is replayed on it.
+When you finish, press **Bring device online**. On iOS, leaving the session also brings the device back online. On Android it does not: the emulator stays offline until it next starts in a session, a restart included, or until `tapflow flow run` resets it before a run.
 
-To repeat the check automatically, use the [`setNetwork`](/automation/flows#going-offline) step in a flow.
+To repeat the check automatically, turn the steps you took into a flow with [Flow Capture](/testing/flow-capture#switching-the-network), or write the [`setNetwork`](/automation/flows#going-offline) step yourself.
 
 ## What is cut, and what is not {#what-is-cut-and-what-is-not}
 

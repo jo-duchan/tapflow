@@ -116,6 +116,8 @@ export interface CaptureStoreOptions {
   /** The device's chrome as the relay holds it now. A capture starts with it, since a capture begun after a turn would
    *  otherwise not know which frame its first points are in. */
   chromeOf?: (sessionId: string) => unknown
+  /** Whether the device was last reported off the network: a capture begun offline starts with it, for the same reason. */
+  offlineOf?: (sessionId: string) => boolean | undefined
   now?: () => number
   maxEntries?: number
   maxBytes?: number
@@ -496,6 +498,24 @@ export class CaptureStore {
     } catch { /* see recordInput */ }
   }
 
+  /**
+   * The device's network as the agent reported it (`offline`; undefined when it could not say), and its answer to the
+   * switch `requestId` asked for. Judged by the position alone: `available: false` with the position asked for is an
+   * offline device whose app has not started. An answer that could not say leaves the switch's outcome unknown.
+   *
+   * The position is kept through a pause, which is about whose inputs these are: a replay leaves the device where it
+   * leaves it, and the person's next step begins there. Never begins a capture.
+   */
+  recordNetwork(sessionId: string, holder: Holder, offline: boolean | undefined, requestId: string | undefined): void {
+    try {
+      const capture = this.captures.get(sessionId)
+      if (!capture || offline === undefined || !this.eligible(holder) || holder.user !== capture.ownerUser) return
+      const sent = requestId === undefined ? undefined : findLastInput(capture.entries, requestId)
+      if (sent?.type === 'network:set') this.append(capture, { at: this.now(), kind: 'ack', requestId: requestId!, ok: sent.payload.offline === offline })
+      this.append(capture, { at: this.now(), kind: 'network', offline })
+    } catch { /* see recordInput */ }
+  }
+
   recordChrome(sessionId: string, holder: Holder, chrome: unknown): void {
     try {
       const capture = this.captureFor(sessionId, holder)
@@ -801,6 +821,7 @@ export class CaptureStore {
       this.captures.set(sessionId, capture)
       const chrome = this.opts.chromeOf?.(sessionId)
       if (chrome !== undefined) this.append(capture, { at: this.now(), kind: 'chrome', chrome: withoutImages(chrome) })
+      if (this.opts.offlineOf?.(sessionId)) this.append(capture, { at: this.now(), kind: 'network', offline: true })
     }
     return capture
   }
@@ -848,11 +869,19 @@ export class CaptureStore {
       cut++
     }
     while (cut < capture.entries.length && !startsClean(capture.entries[cut]!)) cut++
-    // The last chrome before the cut goes with the anchors: the points after it are in its frame.
+    // The last chrome before the cut goes with the anchors: the points after it are in its frame. The last network
+    // position before the cut and before each anchor too: the steps after it were taken in it.
     const head = capture.entries.slice(0, cut)
     let lastChrome = -1
-    for (let i = 0; i < head.length; i++) if (head[i]!.kind === 'chrome') lastChrome = i
-    this.replace(capture, [...head.filter((e, i) => isAnchor(e) || i === lastChrome), ...capture.entries.slice(cut)])
+    let lastNetwork = -1
+    const networks = new Set<number>()
+    for (let i = 0; i < head.length; i++) {
+      if (head[i]!.kind === 'chrome') lastChrome = i
+      if (head[i]!.kind === 'network') lastNetwork = i
+      if (isAnchor(head[i]!)) networks.add(lastNetwork)
+    }
+    networks.add(lastNetwork)
+    this.replace(capture, [...head.filter((e, i) => isAnchor(e) || i === lastChrome || networks.has(i)), ...capture.entries.slice(cut)])
   }
 
   private replace(capture: Capture, entries: CaptureEntry[]): void {

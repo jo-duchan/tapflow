@@ -13,9 +13,12 @@ import { withQuery } from './withQuery'
 
 // Flow Capture's dialog (#1125), found by role and name only: its look is still moving, its order is not.
 
+const heard = new Set<Parameters<CaptureTap['subscribe']>[0]>()
 const tap: CaptureTap = {
   sessionId: 's1', platform: 'ios', buildId: 7,
-  send: () => true, subscribe: () => () => {}, onConnectionLost: () => () => {}, connected: () => true,
+  // A closed dialog waits for the device to say its network is back: this one always does.
+  send: (msg) => { if (msg.type === 'network:set') queueMicrotask(() => { for (const f of heard) f({ type: 'network:state', sessionId: 's1', requestId: msg.requestId, payload: { ...msg.payload, available: true } }) }); return true },
+  subscribe: (f) => { heard.add(f); return () => { heard.delete(f) } }, onConnectionLost: () => () => {}, connected: () => true,
   chrome: () => null, postures: () => ({ postures: [], currentId: null }), surface: () => null,
 }
 
@@ -101,7 +104,7 @@ describe('FlowCaptureDialog', () => {
     const fetch = relay()
     // Listening to the viewer is what a closed channel stops doing: every answer the replay waits for comes this way.
     const listeners = new Set<unknown>()
-    const listened: CaptureTap = { ...tap, subscribe: (h) => { listeners.add(h); return () => listeners.delete(h) } }
+    const listened: CaptureTap = { ...tap, subscribe: (h) => { listeners.add(h); const off = tap.subscribe(h); return () => { off(); listeners.delete(h) } } }
     const returnFocusRef = { current: null as HTMLButtonElement | null }
     const { unmount } = render(<StrictMode>{withQuery(<FlowCaptureDialog tap={listened} returnFocusRef={returnFocusRef} onClose={vi.fn()} />)}</StrictMode>)
     await userEvent.click(await screen.findByRole('button', { name: 'Continue' }))
@@ -198,6 +201,13 @@ describe('EditScreen — Verify', () => {
     <EditScreen state={{ ...initialState, phase: 'edit', captured: { steps, launchAdded: false, secrets: {} }, removed }}
       dispatch={vi.fn()} flow={null} renameCheck={() => ({})} onVerify={vi.fn()} onBackToRange={vi.fn()} verifyRef={{ current: null }} />,
   )
+
+  // #1552: Match's own screen is gone once it passed.
+  it('says the network could not be put back after a Match that passed', () => {
+    render(<EditScreen state={{ ...initialState, phase: 'edit', captured: { steps: [step({})], launchAdded: false, secrets: {} }, networkLeft: 'no answer' }}
+      dispatch={vi.fn()} flow={null} renameCheck={() => ({})} onVerify={vi.fn()} onBackToRange={vi.fn()} verifyRef={{ current: null }} />)
+    expect(screen.getByText('no answer')).toBeInTheDocument()
+  })
 
   it('cannot verify a flow left with no step a flow can say', () => {
     const tapStep = step({ raw: { at: 0, endAt: 0, outcome: 'landed', messages: [], kind: 'tap', point: [0.4, 0.6] }, step: { type: 'tapPoint', at: [0.4, 0.6] }, skipped: undefined })

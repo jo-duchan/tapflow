@@ -12,7 +12,9 @@ export type { FlowDriver, FlowResult, StepResult, EngineOptions, EngineClock, Se
 export type { LastAction } from './pace.js'
 export { unavailableButton, unavailableButtonMessage } from './platformCheck.js'
 export type { UnavailableButton } from './platformCheck.js'
-export { DeviceLacksError, EnvironmentStepError, TransientQueryError, formatError, isEnvironmentStepFailure, markEnvironmentFailure } from './errors.js'
+export { FlowNetwork } from './network.js'
+export type { NetworkPosition } from './schema.js'
+export { DeviceLacksError, EnvironmentStepError, NetworkUnsupportedError, TransientQueryError, formatError, isEnvironmentStepFailure, markEnvironmentFailure } from './errors.js'
 export {
   ENVIRONMENTAL_INPUT_REASONS, InputRefusedError, InputUnconfirmedError, RelayClosedError, RelayHttpError,
   RelayUnavailableError, RequestTimeoutError, SessionEndedError, SessionLeftError, SessionUnavailableError,

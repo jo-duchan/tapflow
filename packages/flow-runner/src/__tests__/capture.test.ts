@@ -6,6 +6,7 @@ import type { UIElement } from '@tapflowio/agent-core'
 import type { KeyboardState } from '@tapflowio/protocol'
 import type { CaptureEntry, CapturedMessage } from '@tapflowio/protocol/capture'
 import {
+  cutsShort, cutShort, CUT_SHORT_MS,
   askedValues, segment, defaultRange, rangeWarnings, stepsBeforeRange, matchStep, reachQuestions, toFlowSteps, flowSteps, flowToYaml, anchorsToYaml, rawStepLabel, capturedStepLabel,
   recordedTarget, recordedSelector, scrollDirectionOf, replayStep, noResponseTaps, leaveOut, retryCandidates, dropRetried, madeMidTransition,
   withoutSecretNames,
@@ -1526,8 +1527,128 @@ describe('matchStep', () => {
 
   it('leaves out what a flow cannot say, with the reason', () => {
     const r = new Rec().touch([[0.5, 0.5], [0.5, 0.7]], { holdMs: 700 }).touch([[0.5, 0.5]], { ok: false }).install()
-    r.msg({ type: 'network:set', sessionId: 's', requestId: 'n', payload: { offline: true } }, true)
-    expect(r.steps().map((s) => matchStep(s, ctxOf([])).skipped)).toEqual(['hold-drag', 'refused', 'install', 'network'])
+    r.msg({ type: 'network:set', sessionId: 's', requestId: 'n', payload: { offline: true } }, false)
+    expect(r.steps().map((s) => matchStep(s, ctxOf([])).skipped)).toEqual(['hold-drag', 'refused', 'install', 'refused'])
+  })
+
+  describe('a network switch (#1552)', () => {
+    const net = (r: Rec, offline: boolean, ok?: boolean) => r.wait(5_000).msg({ type: 'network:set', sessionId: 's', requestId: r.id(), payload: { offline } }, ok)
+    const report = (r: Rec, offline: boolean) => { r.entries.push({ at: r.t + 20, kind: 'network', offline }); return r }
+    const flowOf = (steps: RawStep[]) => flowSteps(toFlowSteps(steps.map((s) => matchStep(s, ctxOf([])))), { appId: 'com.x' }).map((s) => s.type)
+
+    it('is a setNetwork step, and says of the steps after it that they were taken offline', () => {
+      const r = new Rec().launch()
+      net(r, true, true).wait(1_000).touch([[0.5, 0.5]])
+      net(r, false, true).wait(1_000).touch([[0.5, 0.5]])
+      const steps = r.steps()
+      expect(steps.map((s) => s.whileOffline ?? false)).toEqual([false, false, true, true, false])
+      expect(matchStep(steps[1]!, ctxOf([])).step).toEqual({ type: 'setNetwork', network: 'offline' })
+      expect(matchStep(steps[3]!, ctxOf([])).step).toEqual({ type: 'setNetwork', network: 'online' })
+    })
+
+    it('changes nothing after it when the device refused it, and goes by the device\'s own report', () => {
+      const refused = net(new Rec().launch(), true, false).wait(1_000).touch([[0.5, 0.5]])
+      expect(refused.steps()[2]!.whileOffline).toBeUndefined()
+      // Never answered: the report says where it is.
+      const reported = report(net(new Rec().launch(), true), true).wait(1_000).touch([[0.5, 0.5]])
+      expect(reported.steps()[2]!.whileOffline).toBe(true)
+      expect(report(reported, false).wait(1_000).touch([[0.5, 0.5]]).steps().at(-1)!.whileOffline).toBeUndefined()
+    })
+
+    // A step whose outcome is not known is replayed, so what follows was made offline (Android just booted: `state-unconfirmed`).
+    it('counts when it was never answered', () => {
+      const steps = net(new Rec().install(), true).launch().steps()
+      expect(steps.map((s) => s.kind)).toEqual(['install', 'network', 'launch'])
+      expect(steps[2]!.whileOffline).toBe(true)
+    })
+
+    // What a tap made offline brought ("You're offline") is there to check: going back online cuts nothing.
+    it('cuts short what a tap began only when it goes offline', () => {
+      const r = net(new Rec().launch(), true, true).wait(5_000).touch([[0.5, 0.5]]).wait(-4_000)
+      const [, , touch, on] = net(r, false, true).steps()
+      expect(on!.at - touch!.endAt).toBeLessThan(CUT_SHORT_MS)
+      expect(cutsShort(touch, on!)).toBe(false)
+      expect(cutsShort(touch, { ...on!, offline: true } as RawStep)).toBe(true)
+    })
+
+    // The agent restarted and the boot brought it online, or the filter let go: the tap after it was made online.
+    it('is put in where the device came back by itself', () => {
+      const r = report(net(new Rec().launch(), true, true), true).wait(4_000).touch([[0.5, 0.5]])
+      const steps = report(r, false).wait(9_000).touch([[0.5, 0.5]]).touch([[0.5, 0.5]]).steps()
+      expect(steps.map((s) => (s.kind === 'network' ? s.offline : s.kind))).toEqual(['launch', true, 'tap', false, 'tap', 'tap'])
+      expect(steps.map((s) => s.whileOffline ?? false)).toEqual([false, false, true, true, false, false])
+      expect(cutsShort(steps[2], { ...steps[3]!, at: steps[2]!.endAt })).toBe(false)
+    })
+
+    // A press held while the device came back was begun offline, and was made in that.
+    it('is put in after a gesture the device came back during', () => {
+      const down = net(new Rec().launch(), true, true).wait(4_000)
+      down.msg({ type: 'input:touch:start', sessionId: 's', payload: { x: 0.5, y: 0.5 } })
+      const r = report(down, false).wait(1_000)
+      r.msg({ type: 'input:touch:end', sessionId: 's', requestId: r.id() }, true)
+      const steps = r.wait(1_000).touch([[0.5, 0.5]]).steps()
+      expect(steps.map((s) => (s.kind === 'network' ? s.offline : s.kind))).toEqual(['launch', true, 'longPress', false, 'tap'])
+      expect(steps.map((s) => s.whileOffline ?? false)).toEqual([false, false, true, true, false])
+      expect(steps[3]!.at).toBeGreaterThanOrEqual(steps[2]!.endAt)
+    })
+
+    it('is not put in for a replay between two steps, which leaves it where it was', () => {
+      const r = report(net(new Rec().launch(), true, true), true)
+      expect(report(report(r, false), true).wait(1_000).touch([[0.5, 0.5]]).steps().map((s) => s.kind)).toEqual(['launch', 'network', 'tap'])
+    })
+
+    it('is where a capture begun offline starts', () => {
+      expect(report(new Rec(), true).launch().steps()[0]!.whileOffline).toBe(true)
+    })
+
+    it('leaves the default range at the launch, which says it was made offline', () => {
+      const steps = net(new Rec().install(), true, true).launch().touch([[0.5, 0.5]]).steps()
+      const range = defaultRange(steps)
+      expect(range).toEqual({ start: 2, end: 4 })
+      expect(steps[range.start]!.whileOffline).toBe(true)
+      // Moved back to the switch, the range still starts with a launch.
+      expect(rangeWarnings(steps, { start: 1, end: 4 })).toEqual([])
+      expect(rangeWarnings(net(new Rec(), true, true).touch([[0.5, 0.5]]).steps(), { start: 0, end: 2 })).toEqual(['no-launch-at-start'])
+    })
+
+    // Made on the home screen on the way to the icon, it does not hold the range there: the first tap in the app says it.
+    it('is passed over with the home-screen steps the range leaves out', () => {
+      const r = new Rec().install().wait(500).touch([[0.9, 0.5], [0.1, 0.5]]).landed('home')
+      net(r, true, true)
+      r.entries.push({ at: r.t - 1_000, kind: 'keyboard', requestedAt: r.t - 1_100, keyboard: { shown: false, onHome: true }, settled: true })
+      r.wait(500).touch([[0.5, 0.5]]).landed('home').wait(2_000).touch([[0.2, 0.2]]).landed('app')
+      const steps = r.steps()
+      expect(steps.map((s) => s.kind)).toEqual(['install', 'swipe', 'network', 'tap', 'tap'])
+      expect(defaultRange(steps)).toEqual({ start: 4, end: 5 })
+      expect(steps[4]!.whileOffline).toBe(true)
+    })
+
+    it('adds no launch behind a flow that goes offline and then launches', () => {
+      expect(flowOf(net(new Rec(), true, true).launch().steps())).toEqual(['clearState', 'setNetwork', 'launchApp'])
+      expect(flowOf(net(new Rec(), true, true).touch([[0.5, 0.5]]).steps())).toEqual(['clearState', 'launchApp', 'setNetwork', 'tapPoint'])
+    })
+
+    it('cuts short what an action just before it began, up to three seconds', () => {
+      const pair = (gap: number, first = (r: Rec) => r.touch([[0.5, 0.5]])) => {
+        const r = first(new Rec())
+        r.wait(gap).msg({ type: 'network:set', sessionId: 's', requestId: 'n', payload: { offline: true } }, true)
+        return r.steps()
+      }
+      const cuts = (steps: RawStep[]) => cutsShort(steps[0], steps[1]!)
+      expect(cuts(pair(CUT_SHORT_MS))).toBe(true)
+      expect(cuts(pair(CUT_SHORT_MS + 1))).toBe(false)
+      expect(cuts(pair(500, (r) => r.key('Enter')))).toBe(true)
+      expect(cuts(pair(500, (r) => r.launch()))).toBe(false)
+      expect(cutsShort(undefined, pair(500)[1]!)).toBe(false)
+    })
+
+    it('leaves a touch to be watched where the person put a check before the switch', () => {
+      const r = new Rec().touch([[0.5, 0.5]])
+      r.wait(500).msg({ type: 'network:set', sessionId: 's', requestId: 'n', payload: { offline: true } }, true)
+      const [touch, off] = r.steps().map((s) => matchStep(s, ctxOf([])))
+      expect(cutShort([touch!, off!])).toEqual(new Set([touch!.step]))
+      expect(cutShort([touch!, { raw: touch!.raw, step: { type: 'assertVisible', selector: { text: 'Uploading' } } }, off!]).size).toBe(0)
+    })
   })
 
   it('turns a rotate into the orientation it ended in', () => {

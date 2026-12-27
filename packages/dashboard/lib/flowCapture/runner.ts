@@ -4,6 +4,7 @@ import {
   reportedTap, toScreen, replayStep, runFlow, scrollDirectionOf, segment, tapSelector, exactUntil, SocketFlowDriver, statusBarRect,
   diffAreas, SCREEN_DIFF_THRESHOLD, withoutAreas, type ScreenCells,
   namedAsRecorded, switchAt, switchTurns, withTurn, type FragileReason, type TurnStep,
+  cutsShort, cutShort, FlowNetwork, type NetworkPosition,
   toFlowSteps, waitForStableScreen, madeMidTransition, type CapturedStep, type Flow, type FlowResult, type KeyModifier, type MatchContext,
   type PinchFingers, type RawStep, type ScreenRect, type ScrollDirection, type Selector, type Step, type StepExpect, type StepRange,
 } from '@tapflowio/flow-runner/browser'
@@ -22,10 +23,28 @@ const base = (tap: CaptureTap) => `/api/v1/sessions/${tap.sessionId}/capture`
 const SETTLE_TIMEOUT_MS = 15_000
 /** What a flow's start is made of: a turn the range was held in goes after them (`matchRange`). */
 const STARTS_A_FLOW = new Set<RawStep['kind']>(['clearState', 'install', 'launch'])
+/** What says nothing of where the app is: a launch after only these starts it (the engine's `BEFORE_LAUNCH`). */
+const BEFORE_THE_APP = new Set<RawStep['kind']>(['clearState', 'install', 'network', 'rotate', 'posture'])
 /** Renewed at a third of the relay's 30 s lease, so one late timer does not lose it. */
 const RENEW_EVERY_MS = 10_000
+/** Neither may hang: the next dialog waits for this one's pause to end (`endReplay`). */
+const PAUSE_REQUEST_MS = 10_000
 
 export class CaptureGone extends Error {}
+
+/** Dialogs closed under a replay and still putting the network back, by session. One opened meanwhile would take where the
+ *  replay left the network for where the person had it, and be switched and unpaused under its own replay. */
+const endings = new Map<string, Promise<void>>()
+
+/** End a dialog's channel and pause, in that order. */
+export function endReplay(sessionId: string, channel: Pick<DashboardSessionChannel, 'close'>, lease: Pick<PauseLease, 'stop'>): void {
+  const putBack = channel.close()
+  if (!putBack) { void lease.stop(); return }
+  const ending: Promise<void> = Promise.all([putBack, endings.get(sessionId)]).then(() => lease.stop()).finally(() => {
+    if (endings.get(sessionId) === ending) endings.delete(sessionId)
+  })
+  endings.set(sessionId, ending)
+}
 
 /** The person's steps so far, frozen for the dialog. `null` when nothing was captured on this device. */
 /** The snapshot as the dialog reads it, with the taps found to be retried (P2c) by index into `stepsOf`'s steps. */
@@ -34,6 +53,7 @@ export type LoadedSnapshot = CaptureSnapshot & { retried?: number[] }
 export async function loadSnapshot(
   tap: CaptureTap, alike: (a: string, b: string, masks: ScreenRect[]) => Promise<boolean> = recordedAlike,
 ): Promise<LoadedSnapshot | null> {
+  await endings.get(tap.sessionId)
   // The pictures of the last steps go up after the steps themselves: wait for them, or the newest tiles are blank.
   await tap.flushThumbnails?.()
   const res = await fetch(`${base(tap)}/snapshot`, { method: 'POST', credentials: 'include' })
@@ -77,6 +97,15 @@ export function stepsOf(snapshot: LoadedSnapshot): { steps: RawStep[]; range: St
 export function keyboardOf(snapshot: CaptureSnapshot, steps: readonly RawStep[], range: StepRange): string | undefined {
   const first = steps[range.start]
   return first ? rangeStartKeyboard(snapshot.entries, first.at) : undefined
+}
+
+/** Where the person had the device's network when the snapshot was taken, for every replay to leave it. */
+export function networkOf(snapshot: CaptureSnapshot): NetworkPosition {
+  const refused = new Set(snapshot.entries.flatMap((e) => (e.kind === 'ack' && !e.ok ? [e.requestId] : [])))
+  // A switch not answered yet, or answered with a state the device could not confirm, is where the person wanted it.
+  const last = snapshot.entries.findLast((e) => e.kind === 'network' || (e.kind === 'input' && e.msg.type === 'network:set' && !refused.has(e.msg.requestId)))
+  const offline = last?.kind === 'network' ? last.offline : last?.kind === 'input' && last.msg.type === 'network:set' && last.msg.payload.offline
+  return offline ? 'offline' : 'online'
 }
 
 /** Whether the person typed on the on-screen keyboard in the range, for the dialog's advice to type on their own. */
@@ -129,7 +158,7 @@ export class PauseLease {
   }
 
   private async put(): Promise<boolean> {
-    const res = await fetch(`${base(this.tap)}/pause`, { method: 'PUT', credentials: 'include' }).catch(() => null)
+    const res = await fetch(`${base(this.tap)}/pause`, { method: 'PUT', credentials: 'include', signal: AbortSignal.timeout(PAUSE_REQUEST_MS) }).catch(() => null)
     if (!res?.ok) return false
     const body = await res.json().catch(() => ({})) as { ttlMs?: number }
     if (typeof body.ttlMs === 'number') this.ttlMs = body.ttlMs
@@ -167,7 +196,7 @@ export class PauseLease {
     await Promise.all(this.inflight)
     if (!this.held) return
     this.held = false
-    await fetch(`${base(this.tap)}/pause`, { method: 'DELETE', credentials: 'include' }).catch(() => {})
+    await fetch(`${base(this.tap)}/pause`, { method: 'DELETE', credentials: 'include', signal: AbortSignal.timeout(PAUSE_REQUEST_MS) }).catch(() => {})
   }
 }
 
@@ -284,6 +313,8 @@ const TURNED_POINTS = new Set<RawStep['kind']>(['tap', 'longPress', 'swipe', 'ho
 const SHOWN_AFTER = new Set<RawStep['kind']>([...TYPING, 'imeAction'])
 
 export interface MatchHooks {
+  /** The device's network could not be put back to where the person had it. */
+  onNetworkLeft?: (why: string) => void
   /** What the rotate waits count on; the real clock when absent. */
   clock?: Clock
   /** `inserted`: a step the replay added (a tap on the field typed into), not one of the range's, so not counted. */
@@ -477,17 +508,62 @@ export async function resetDevice(
  * launched when the range does not begin with a launch. Each step waits for the screen to settle and is matched against that read.
  * An install in the range is not replayed (below).
  */
-export async function matchRange(
+export function matchRange(
   tap: CaptureTap, channel: DashboardSessionChannel, lease: PauseLease,
-  steps: RawStep[], range: StepRange, bundleId: string | null, hooks: MatchHooks, keyboard?: string,
+  steps: RawStep[], range: StepRange, bundleId: string | null, hooks: MatchHooks, keyboard?: string, after: NetworkPosition = 'online',
+): Promise<CapturedStep[]> {
+  return leavingNetwork(tap, channel, after, hooks.clock ?? realClock, hooks.onNetworkLeft, (network) =>
+    replayRange(tap, channel, lease, steps, range, bundleId, hooks, keyboard, network))
+}
+
+/** The last replay on each channel. One waits for the one before it, stopped or not: that one's last act is to put the
+ *  network back, and sent into the next replay it would take the device offline there. */
+const replays = new WeakMap<DashboardSessionChannel, Promise<unknown>>()
+
+/**
+ * A replay on the person's own device, with its network left as they had it (`after`) however the replay ends. The reset
+ * every replay begins with brings the device online, so there is something to put back though no step switched it.
+ */
+async function leavingNetwork<T>(
+  tap: CaptureTap, channel: DashboardSessionChannel, after: NetworkPosition, clock: Clock,
+  onNetworkLeft: ((why: string) => void) | undefined, replay: (network: FlowNetwork) => Promise<T>,
+): Promise<T> {
+  const before = replays.get(channel)
+  const run = (async () => {
+    if (before) await before.catch(() => {})
+    const network = new FlowNetwork(new SocketFlowDriver(channel, tap.sessionId, tap.buildId), clock, after)
+    network.foundOnline()
+    channel.networkAfter = after
+    try {
+      return await replay(network)
+    } finally {
+      const { notRestored } = await network.restore()
+      channel.networkAfter = undefined
+      if (notRestored) onNetworkLeft?.(notRestored)
+    }
+  })()
+  replays.set(channel, run)
+  return run
+}
+
+/** After the reset: an agent that could not bring the network back leaves the device as the person had it. */
+async function startOnline(channel: DashboardSessionChannel, network: FlowNetwork, reset: HeldResetReport | null): Promise<void> {
+  if (channel.networkAfter === 'offline' && !reset?.done.includes('network')) await network.set('online', true)
+}
+
+async function replayRange(
+  tap: CaptureTap, channel: DashboardSessionChannel, lease: PauseLease,
+  steps: RawStep[], range: StepRange, bundleId: string | null, hooks: MatchHooks, keyboard: string | undefined, network: FlowNetwork,
 ): Promise<CapturedStep[]> {
   const sessionId = tap.sessionId
   const slice = steps.slice(range.start, range.end)
   await lease.start()
+  hooks.signal.throwIfAborted()
   // Apart from the report: `onReset?.(await …)` skips the reset itself when nobody listens.
   const clock = hooks.clock ?? realClock
   const reset = await resetDevice(channel, sessionId, bundleId, hooks.signal, clock)
   hooks.onReset?.(reset)
+  await startOnline(channel, network, reset)
   hooks.signal.throwIfAborted()
   // Where the device is held, unknown: the reset stood it up and the chrome has yet to say so (`resetDevice` waited), or
   // a turn never showed in time (below). A turn counted from such a base can take an earlier turn's late chrome for its
@@ -529,7 +605,9 @@ export async function matchRange(
   if (!restored && orientation) await channel.setOrientation(sessionId, orientation, 10_000)
   // Turned since the last touch: the next one waits for the app to draw itself turned, as the person did (#1428).
   let turnedSince = restored
-  if (slice[0]?.kind !== 'launch') await channel.launchApp(sessionId, tap.buildId)
+  // Not for a range that goes offline and then launches: the app would be up, and online, before it.
+  let appUp = slice.find((s) => s.kind !== 'network')?.kind !== 'launch'
+  if (appUp) await channel.launchApp(sessionId, tap.buildId)
 
   const read = (signal: AbortSignal) => channel.queryUITreeWithTurn(sessionId, signal)
   // Read again until the app's turn is `want`, or, not knowing it, until two reads agree, for up to `APP_TURN_WAIT_MS`.
@@ -555,7 +633,7 @@ export async function matchRange(
   // change (`EngineOptions.lastAction`), and each step here is a run of its own.
   let sentAt: number | undefined
   const acted = () => { sentAt = clock.now() }
-  if (slice[0]?.kind !== 'launch') acted()
+  if (appUp) acted()
   // The engine Verify runs, for the taps the app named: found and tapped as `flow run` would.
   const driver = new AligningDriver(channel, sessionId, tap.buildId, alignment, hooks.onTouch, hooks.signal)
   // Whether the element was tapped, and whether a search ran — taken as having moved the screen away from the read
@@ -741,6 +819,10 @@ export async function matchRange(
   let turnPending = startTurn !== undefined && restored
     ? startTurn === 90 || startTurn === 270 || (startTurn === 180 && (startAppTurn === 90 || startAppTurn === 270))
     : orientation === 'landscape'
+  // The range began offline (the switch was before it), so the flow and the replay do too: ahead of the range's own launch,
+  // since the app was started offline, or after the launch the flow adds.
+  let offlinePending = steps[range.start]?.whileOffline === true
+  const appStartsNext = (from: number) => slice.slice(from).find((s) => !BEFORE_THE_APP.has(s.kind))?.kind === 'launch'
   // The step after a turn the replay put in, or after an install it left out, begins on a screen the recording did not:
   // not compared.
   let unlike = false
@@ -753,7 +835,23 @@ export async function matchRange(
     let raw = asRecorded
     let skipCompare = unlike
     unlike = false
-    if (turnPending && !STARTS_A_FLOW.has(raw.kind)) {
+    if (offlinePending && raw.kind !== 'clearState' && raw.kind !== 'install') {
+      offlinePending = false
+      skipCompare = true
+      // The range's own first switch says it.
+      if (raw.kind !== 'network' || !raw.offline || raw.outcome === 'refused') {
+        // As the flow's launch does before its next step: an app cut off while it starts is not the one the person had.
+        if (appUp && !appStartsNext(offset)) await waitForStableScreen(read, { timeoutMs: SETTLE_TIMEOUT_MS })
+        hooks.signal.throwIfAborted()
+        await network.set('offline', appStartsNext(offset))
+        acted()
+        const step = matchStep({ at: raw.at, endAt: raw.at, outcome: 'landed', messages: [], kind: 'network', offline: true }, { tree: [] })
+        matched.push(step)
+        hooks.onStep(step, undefined, true)
+      }
+    }
+    // Nor before a switch ahead of the launch: the flow would read as starting without one, and start the app online first.
+    if (turnPending && !STARTS_A_FLOW.has(raw.kind) && !(raw.kind === 'network' && appStartsNext(offset))) {
       turnPending = false
       skipCompare = true
       const turn: RawStep = { at: raw.at, endAt: raw.at, outcome: 'landed', messages: [], kind: 'rotate', to: { orientation: 'landscape' } }
@@ -770,7 +868,36 @@ export async function matchRange(
       unlike = true
       continue
     }
+    network.assertHeld()
     await lease.ensure()
+    if (raw.kind === 'network') {
+      const quick = cutsShort(previousSent(slice, offset), raw)
+      if (quick && watching) {
+        // What the touch brought is not read: the read would wait for it, and it is what the switch is there to cut.
+        observed.set(watching.step, null)
+        hooks.onObserved?.(watching.index, null)
+        watching = undefined
+        // An app about to be started is stopped, or left as it is: a read of it goes unanswered for its whole deadline.
+      } else if (!quick && appUp && (watching || !appStartsNext(offset + 1))) {
+        await closeWatch(await waitForStableScreen(read, { timeoutMs: SETTLE_TIMEOUT_MS }))
+      }
+      // Pressed again after this, a tap that did nothing would be another tap: it is offline now.
+      lastTap = undefined
+      hooks.signal.throwIfAborted()
+      const picture = appUp ? channel.screenshot(sessionId, hooks.signal).catch(() => null) : null
+      if (raw.outcome !== 'refused') {
+        const since = quick && sentAt !== undefined ? clock.now() - sentAt : undefined
+        const wait = since === undefined ? 0 : raw.at - previousSent(slice, offset)!.endAt - since
+        if (wait > 0) await clock.sleep(wait)
+        hooks.signal.throwIfAborted()
+        await network.set(raw.offline ? 'offline' : 'online', appStartsNext(offset + 1))
+        acted()
+      }
+      const step = matchStep(raw, { tree: [] })
+      matched.push(step)
+      hooks.onStep(step, pictureUrl(await picture))
+      continue
+    }
     // A launch makes its own screen, so nothing on the one before it is acted on or compared: it is read only when a
     // touch is waiting for the screen it left. After the reset the app is not running, and that read went unanswered
     // until its 15 s deadline, every Match (measured, Sample SwiftUI on iOS 26.5).
@@ -1017,7 +1144,10 @@ export async function matchRange(
     }
     const shoot = () => channel.screenshot(sessionId, hooks.signal).catch(() => null)
     // A password is pictured before it is typed: after, Android shows its last character for a moment.
-    const after = SHOWN_AFTER.has(raw.kind) && !(raw.kind === 'text' && (raw.fieldRead === 'secure' || raw.askValue))
+    // Cut short by the switch after it, it is not waited out either.
+    const next = slice.slice(offset + 1).find((s) => !s.dropped)
+    const cut = next !== undefined && cutsShort(raw, next)
+    const after = SHOWN_AFTER.has(raw.kind) && !cut && !(raw.kind === 'text' && (raw.fieldRead === 'secure' || raw.askValue))
     let shot = after ? null : await shoot()
     const chrome = await chromeNow(channel, tap)
     // Read off `before` each time: a screen read again once it came late may show the app turned since, and the point
@@ -1095,6 +1225,10 @@ export async function matchRange(
         throw unfocused ? new Error(copy.typedBeforeRange, { cause: e }) : e
       })
       acted()
+      if (raw.kind === 'launch' && raw.outcome !== 'refused' && !raw.dropped) {
+        appUp = true
+        await network.launched()
+      }
     }
     const ctx: MatchContext = {
       tree: before?.elements ?? [],
@@ -1105,7 +1239,7 @@ export async function matchRange(
       postures: tap.postures().postures,
       platform: tap.platform,
     }
-    if (SHOWN_AFTER.has(raw.kind)) {
+    if (SHOWN_AFTER.has(raw.kind) && !cut) {
       const settled = await waitForStableScreen(read, { timeoutMs: SETTLE_TIMEOUT_MS })
       if (settled && TYPING.has(raw.kind)) ctx.treeAfter = settled.elements
       if (after) shot = await shoot()
@@ -1145,6 +1279,7 @@ export async function matchRange(
   }
   // The last touch has no next step to read after it.
   if (watching) await closeWatch(await waitForStableScreen(read, { timeoutMs: SETTLE_TIMEOUT_MS }))
+  network.assertHeld()
   // A Stop pressed during those last reads, which do not watch the signal, is a stop, not a run that finished.
   hooks.signal.throwIfAborted()
   return matched.map((m) => (observed.has(m) ? { ...m, observed: observed.get(m)! } : m))
@@ -1153,15 +1288,31 @@ export async function matchRange(
 export { toFlowSteps }
 
 /** Run the edited flow on the device with the engine `tapflow flow run` uses. No run record: a check, not a run. */
-export async function verifyFlow(
+export function verifyFlow(
   tap: CaptureTap, channel: DashboardSessionChannel, lease: PauseLease, flow: Omit<Flow, 'file'>,
   secrets: Record<string, string>, onStep: (mark: FlowStepMark) => void, keyboard?: string, onTouch?: (mark: StepMark) => void,
   onReset?: (report: HeldResetReport | null) => void,
+  opts: { after?: NetworkPosition; captured?: readonly CapturedStep[]; onNetworkLeft?: (why: string) => void } = {},
+): Promise<FlowResult> {
+  // The engine puts the network back online when the flow ends; the person's own position is put back after it.
+  return leavingNetwork(tap, channel, opts.after ?? 'online', realClock, opts.onNetworkLeft, async (network) => {
+    const result = await runVerify(network, tap, channel, lease, flow, secrets, onStep, keyboard, onTouch, onReset, opts.captured)
+    // Left offline by the engine, and online is where it goes: nothing is sent after it. Offline is asked for again.
+    if (result.networkNotRestored && opts.after !== 'offline') opts.onNetworkLeft?.(result.networkNotRestored)
+    return result
+  })
+}
+
+async function runVerify(
+  network: FlowNetwork, tap: CaptureTap, channel: DashboardSessionChannel, lease: PauseLease, flow: Omit<Flow, 'file'>,
+  secrets: Record<string, string>, onStep: (mark: FlowStepMark) => void, keyboard?: string, onTouch?: (mark: StepMark) => void,
+  onReset?: (report: HeldResetReport | null) => void, captured: readonly CapturedStep[] = [],
 ): Promise<FlowResult> {
   await lease.start()
   // From where a run starts, as Match did: the flow's own `clearState` cannot reach the keychain or the turn (#1139).
   const reset = await resetDevice(channel, tap.sessionId, flow.appId ?? null)
   onReset?.(reset)
+  await startOnline(channel, network, reset)
   const alignment = new KeyboardAlignment(channel, tap.sessionId, keyboard)
   await alignment.align()
   const driver = new AligningDriver(channel, tap.sessionId, tap.buildId, alignment, onTouch)
@@ -1170,6 +1321,8 @@ export async function verifyFlow(
     platform: tap.platform,
     // What each touch does, for Export to write beside it (#1125): a run then fails when the touch stops doing it.
     observeEffects: true,
+    // By identity: `flowSteps` hands the captured steps' own on.
+    notObserved: cutShort(captured),
     onStep: (mark) => {
       if (mark.phase === 'start') lease.touch()
       onStep({ index: mark.index, name: mark.name, phase: mark.phase, ...(mark.status ? { status: mark.status } : {}) })

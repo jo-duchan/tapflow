@@ -4,7 +4,7 @@ import type {
   BootRefusalReason, BrowserToRelay, CaptureObservation, ChromePayload, DeviceSummary, RunResetReport, PosturesPayload, InputErrorReason, LaunchApplied, LaunchOptions, ReachResult, ReachTarget, SessionTerminatedReason, UIElement,
   CapturePhase,
 } from '@tapflowio/protocol'
-import { AdmissionRefusedError, DeviceLacksError, EnvironmentStepError, TransientQueryError, formatError, markEnvironmentFailure, authHeader, fetchWithToken, fixedToken, lookupBuild, reachRequest, readReachResults, readFieldBody, type FieldRead, tokenRefusal, keyModifierBits, holdStill, MAX_HOLD_MS, isBackOnline, isNetworkState, NETWORK_ANSWER_MS, type BuildLookup, type KeyModifier, type TokenSource, type LastAction } from '@tapflowio/flow-runner'
+import { AdmissionRefusedError, DeviceLacksError, EnvironmentStepError, NetworkUnsupportedError, TransientQueryError, formatError, markEnvironmentFailure, authHeader, fetchWithToken, fixedToken, lookupBuild, reachRequest, readReachResults, readFieldBody, type FieldRead, tokenRefusal, keyModifierBits, holdStill, MAX_HOLD_MS, isBackOnline, isNetworkState, NETWORK_ANSWER_MS, type BuildLookup, type KeyModifier, type TokenSource, type LastAction } from '@tapflowio/flow-runner'
 
 // Protocol owns the wire shape; this file used to declare an identical copy under a name the
 // relay uses for a *different* shape. Kept exported as `DeviceInfo` because that is this
@@ -1626,6 +1626,7 @@ export class TapflowClient {
       (m) => (m['type'] === 'network:state' || m['type'] === 'network:error') && m['sessionId'] === sessionId && m['requestId'] === requestId,
       NETWORK_ANSWER_MS, sessionId,
     )
+    const owed = this.tookOffline.get(sessionId)
     if (offline) this.tookOffline.set(sessionId, requestId)
     const undoes = this.tookOffline.get(sessionId)
     try {
@@ -1640,6 +1641,14 @@ export class TapflowClient {
     } catch (e) {
       if (e instanceof RequestTimeoutError) throw new EnvironmentStepError(this.failed(sessionId, `${what}: the device did not answer within ${NETWORK_ANSWER_MS / 1000}s`).message)
       throw e
+    }
+    if (msg['type'] === 'network:error' && msg['reason'] === 'unsupported') {
+      // This one changed nothing; an earlier one the device took is still to undo.
+      if (this.tookOffline.get(sessionId) === requestId) {
+        if (owed === undefined) this.tookOffline.delete(sessionId)
+        else this.tookOffline.set(sessionId, owed)
+      }
+      throw new NetworkUnsupportedError(this.failed(sessionId, `${what} failed: ${String(msg['message'])}`).message)
     }
     if (msg['type'] === 'network:error' || !isNetworkState(msg['payload'])) {
       throw new EnvironmentStepError(this.failed(sessionId, `${what} failed: ${typeof msg['message'] === 'string' ? msg['message'] : 'the answer could not be read'}`).message)

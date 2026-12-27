@@ -25,6 +25,73 @@ const launch: CapturedMessage = { type: 'app:launch', sessionId: 's', requestId:
 const entries = (s: CaptureStore, user = '1') => s.takeSnapshot('s', user)?.entries ?? []
 const types = (s: CaptureStore) => entries(s).map((e) => (e.kind === 'input' ? e.msg.type : e.kind))
 
+describe('the device\'s network (#1552)', () => {
+  const set = (requestId: string, offline: boolean): CapturedMessage => ({ type: 'network:set', sessionId: 's', requestId, payload: { offline } })
+  const networks = (s: CaptureStore) => entries(s).flatMap((e): Array<string | boolean> => (e.kind === 'network' ? [e.offline] : e.kind === 'ack' ? [`${e.requestId} ${e.ok}`] : []))
+
+  it('is what a capture begun offline starts with, and one begun online does not', () => {
+    const offline = store({ offlineOf: () => true }).s
+    offline.recordInput('s', ALICE, launch)
+    expect(types(offline)).toEqual(['network', 'app:launch'])
+    const online = store({ offlineOf: () => false }).s
+    online.recordInput('s', ALICE, launch)
+    expect(types(online)).toEqual(['app:launch'])
+  })
+
+  it('settles the switch that asked for it by where the device is, not by what was asked', () => {
+    const { s } = store()
+    s.recordInput('s', ALICE, set('a', true))
+    s.recordNetwork('s', ALICE, true, 'a')
+    s.recordInput('s', ALICE, set('b', false))
+    s.recordNetwork('s', ALICE, true, 'b')
+    s.recordInput('s', ALICE, set('c', false))
+    // Could not say: the outcome stays unknown.
+    s.recordNetwork('s', ALICE, undefined, 'c')
+    s.recordNetwork('s', ALICE, false, undefined)
+    expect(networks(s)).toEqual(['a true', true, 'b false', true, false])
+  })
+
+  it('is kept through a pause, but not the answer to a switch the replay made, and never for another holder', () => {
+    const { s } = store()
+    s.recordNetwork('s', ALICE, true, undefined)
+    expect(s.takeSnapshot('s', '1')).toBeNull()
+    s.recordInput('s', ALICE, launch)
+    s.pause('s', '1')
+    s.recordInput('s', ALICE, set('replay', true))
+    s.recordNetwork('s', ALICE, true, 'replay')
+    s.recordNetwork('s', BOB, false, undefined)
+    expect(networks(s)).toEqual([true])
+  })
+
+  it('settles the person\'s own switch when its answer comes during a pause', () => {
+    const { s } = store()
+    s.recordInput('s', ALICE, launch)
+    s.recordInput('s', ALICE, set('a', true))
+    s.pause('s', '1')
+    s.recordNetwork('s', ALICE, false, 'a')
+    expect(networks(s)).toEqual(['a false', false])
+  })
+
+  it('goes with the anchors when the head is cut', () => {
+    const { s } = store({ maxEntries: 40 })
+    s.recordInput('s', ALICE, launch)
+    s.recordNetwork('s', ALICE, false, undefined)
+    s.recordNetwork('s', ALICE, true, undefined)
+    for (let i = 0; i < 60; i++) for (const m of tap(`t${i}`)) s.recordInput('s', ALICE, m)
+    expect(types(s).slice(0, 3)).toEqual(['app:launch', 'network', 'input:touch:start'])
+    expect(networks(s)).toEqual([true])
+  })
+
+  it('keeps with each launch it keeps the position the launch was made in', () => {
+    const { s } = store({ maxEntries: 40, offlineOf: () => true })
+    s.recordInput('s', ALICE, launch)
+    s.recordNetwork('s', ALICE, false, undefined)
+    for (let i = 0; i < 60; i++) for (const m of tap(`t${i}`)) s.recordInput('s', ALICE, m)
+    expect(types(s).slice(0, 4)).toEqual(['network', 'app:launch', 'network', 'input:touch:start'])
+    expect(networks(s)).toEqual([true, false])
+  })
+})
+
 describe('what is recorded', () => {
   it('keeps a person\'s inputs in order, stamped with the relay\'s clock', () => {
     const { s, tick } = store()
