@@ -43,6 +43,17 @@ const CEILINGS = [
   },
 ]
 
+/** What an Android boot spends before `device:ready` on a device left offline, at most: airplane mode is read, written
+ *  and read back, one bound each, and then the network is waited for. */
+const networkClear = () => {
+  const file = 'packages/android-agent/src/AdbWrapper.ts'
+  const call = valueOf({ file, pattern: /NETWORK_CALL_TIMEOUT_MS = ([\d_]+)/ })
+  const follows = valueOf({ file, pattern: /NETWORK_FOLLOWS_MS = ([\d_]+)/ })
+  expect(call).toBeGreaterThan(0)
+  expect(follows).toBeGreaterThan(0)
+  return 3 * call + follows
+}
+
 const DEADLINES = [
   {
     what: 'mcp-server bootDevice',
@@ -105,12 +116,12 @@ describe('a relay client outlives the agent boot it is waiting on', () => {
   })
 
   it('each client deadline clears the slowest agent poll by the stated margin', () => {
-    const slowest = Math.max(...CEILINGS.map(valueOf))
+    const slowest = Math.max(...CEILINGS.map((c) => valueOf(c) + (c.what.startsWith('Android') ? networkClear() : 0)))
     for (const d of DEADLINES) {
       const deadline = valueOf(d)
       expect(
         clears(deadline, slowest) ? MIN_MARGIN_MS : deadline - slowest,
-        `${d.what} is ${deadline}ms against a ${slowest}ms poll — leaves ${deadline - slowest}ms for the ` +
+        `${d.what} is ${deadline}ms against ${slowest}ms of poll and network clear — leaves ${deadline - slowest}ms for the ` +
           `stages that have no ceiling (list, shutdown, erase, boot, open stream). Raise it, or lower the poll.`,
       ).toBeGreaterThanOrEqual(MIN_MARGIN_MS)
     }
@@ -126,11 +137,11 @@ describe('a relay client outlives the agent boot it is waiting on', () => {
       valueOf({ file: 'packages/android-agent/src/AndroidAgent.ts', pattern: /RUN_RESET_CMD_TIMEOUT_MS = ([\d_]+)/ }),
     ]
     for (const v of [budget, ...steps]) expect(v).toBeGreaterThan(0)
-    const ceiling = Math.max(...CEILINGS.map(valueOf)) + budget + 2 * Math.max(...steps)
+    const ceiling = Math.max(...CEILINGS.map(valueOf)) + networkClear() + budget + 2 * Math.max(...steps)
     const deadline = valueOf(DEADLINES.find((d) => d.what === 'flow-runner bootDevice'))
     expect(
       deadline - ceiling,
-      `flow-runner bootDevice is ${deadline}ms against ${ceiling}ms of poll, reset budget and two reset steps`,
+      `flow-runner bootDevice is ${deadline}ms against ${ceiling}ms of poll, network clear, reset budget and two reset steps`,
     ).toBeGreaterThanOrEqual(MIN_MARGIN_MS)
   })
 
@@ -148,11 +159,12 @@ describe('a relay client outlives the agent boot it is waiting on', () => {
       valueOf({ file: 'packages/ios-agent/src/IOSAgent.ts', pattern: /RUN_RESET_PASTEBOARD_TIMEOUT_MS = ([\d_]+)/ }),
     ]
     for (const v of [budget, install, ...steps]) expect(v).toBeGreaterThan(0)
-    const ceiling = budget + 2 * command + install + Math.max(...steps)
+    // The reinstall is iOS's alone, and the network step Android's, so each platform has a longest case of its own.
+    const ceiling = Math.max(budget + 2 * command + install + Math.max(...steps), budget + networkClear() + Math.max(...steps))
     const deadline = valueOf({ file, pattern: /RUN_RESET_WAIT_MS = ([\d_]+)/ })
     expect(
       deadline - ceiling,
-      `the dialog waits ${deadline}ms for a reset against ${ceiling}ms of budget, a reinstall and one more step`,
+      `the dialog waits ${deadline}ms for a reset against ${ceiling}ms of budget, its longest step and one more`,
     ).toBeGreaterThanOrEqual(MIN_MARGIN_MS)
     // The waiter, not the constant: the wait it passes is what gives up.
     expect(read(file)).toMatch(/'device:run-reset-error'[\s\S]{0,160}?\n\s+RUN_RESET_WAIT_MS,/)

@@ -1339,7 +1339,8 @@ export type NetworkUnavailableReason =
   | 'unsupported-device'
   /**
    * **A read that could not be confirmed, so what the device is doing is not known.** On Android that
-   * is an adb round trip failing: the write threw, or the read threw, or the answer did not parse. On
+   * is an adb round trip failing: the write threw, or the read threw, or the answer did not parse — or
+   * the device still having a network seconds after airplane mode went on. On
    * iOS it is the injected library's verdict file arriving in a shape that says nothing — caught
    * mid-write, since the library writes it non-atomically, but equally a file that parses and carries
    * no verdict. What it is *not* is a verdict about the device — the same shape is produced by a

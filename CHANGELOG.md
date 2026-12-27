@@ -7,6 +7,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- **On Android, Bring device online waits until the device has a network again.** The button showed the device online about two seconds before its network was back, so a request made right away failed. Taking the device offline waits in the same way. The wait is at most five seconds. If the device still has a network five seconds after going offline, tapflow says it could not confirm the change. Update the agent on the Mac.
+- **An Android emulator left offline goes back online before it is reported ready.** It used to start going back online only afterwards, so an app launched right away, as a flow run does, could start offline. It could also undo a **Take device offline** pressed at that moment. Starting such an emulator takes about two seconds longer.
+
 ## [0.38.1] - 2026-12-27
 
 ### Changed

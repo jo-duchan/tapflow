@@ -2361,9 +2361,15 @@ export class AndroidAgent implements DeviceAgent, NetworkControlCapability {
         item: 'network',
         run: async () => {
           // Read first, as a boot does: an online device is left alone and no setting is written.
-          let offline = await bounded(this.adb.airplaneMode(serial), ms, 'airplane mode read')
-          if (offline) offline = (await bounded(this.adb.setAirplaneMode(serial, false), ms, 'airplane mode off')).offline
-          await this.reportNetworkState(held.sessionId, 'device-ready', offline)
+          const offline = await this.networkQueue(state.deviceId, async () => {
+            // Read again in the turn, as `switchNetwork` does.
+            const at = this.adb.getSerial(state.deviceId)
+            if (!at) throw new PlatformError('the device is not running')
+            let now = await this.adb.airplaneMode(at)
+            if (now) now = (await this.adb.setAirplaneMode(at, false)).offline
+            await this.reportNetworkState(held.sessionId, 'device-ready', now)
+            return now
+          })
           if (offline) throw new PlatformError('the device stayed in airplane mode')
         },
       })
@@ -2583,6 +2589,14 @@ export class AndroidAgent implements DeviceAgent, NetworkControlCapability {
       if (seq !== state.bootSeq) { this.abandonBoot(state, seq, sessionId, requestId); return }
       await this.awaitPendingClears(state.deviceId)
       if (seq !== state.bootSeq) { this.abandonBoot(state, seq, sessionId, requestId); return }
+      // Clear a network condition the last session left behind (#607), **before the ready**: whoever booted the device
+      // launches its app on that ready, and airplane mode going off a moment later started the app offline (#1552).
+      //
+      // At boot rather than at teardown, because airplane mode lives in the AVD's userdata and outlives `emu kill` — and
+      // a session that ended in a crash, a closed terminal or `dev:down` never reaches a teardown path at all. Clearing
+      // on the way up survives however the last one died; clearing on the way out only works when someone was there.
+      const networkOffline = await this.clearNetworkAtBoot(state, seq)
+      if (seq !== state.bootSeq) { this.abandonBoot(state, seq, sessionId, requestId); return }
       this.sendChrome(state)
       void this.sendPostures(state)
       state.booted = true
@@ -2592,16 +2606,12 @@ export class AndroidAgent implements DeviceAgent, NetworkControlCapability {
       this.applyObservation(avdId, observeTouches)
       this.sendMsg({ type: 'device:ready', sessionId, requestId, payload: { deviceId: avdId, cold: launched, ...(runResetReport ? { runReset: runResetReport } : {}) } })
       this.raiseAppLogWatch(state)
-      // Clear a network condition the last session left behind, then report (#607).
-      //
-      // **At boot rather than at teardown**, because airplane mode lives in the AVD's userdata and
-      // outlives `emu kill` — and a session that ended in a crash, a closed terminal or `dev:down`
-      // never reaches a teardown path at all. Clearing on the way up survives however the last one
-      // died; clearing on the way out only works when someone was there to run it.
-      //
-      // The report that follows is the first of the three unsolicited producers the protocol names.
-      // Without it a viewer opening a session has no idea whether this device is on the network.
-      void this.resetNetworkForSession(sessionId, state, seq)
+      // The first of the three unsolicited producers the protocol names. Without it a viewer opening a session has no
+      // idea whether this device is on the network. Queued behind any `network:set` already running, so a read taken
+      // before that one lands cannot be sent after its answer.
+      void this.networkQueue(avdId, async () => {
+        if (seq === state.bootSeq) await this.reportNetworkState(sessionId, 'device-ready', networkOffline)
+      }).catch((e: unknown) => { logger.warn('network report failed:', (e as Error).message) })
       // At boot for the same reason, and after `device:ready` because it is never the boot's job:
       // a device that cannot be reconciled is logged and tried again next boot.
       void this.reconcileLeanForSession(sessionId, state, seq, launched)
@@ -2656,7 +2666,9 @@ export class AndroidAgent implements DeviceAgent, NetworkControlCapability {
    *   that image throws from the write and lands in the branch below, which `AdbWrapper` now records
    *   at the return it describes. What reaches this branch is unmeasured, so the member names the
    *   observation and a consumer keeps offering the retry.
-   * - `offline === requested` — nothing was observed. `state-unconfirmed`, which a retry may fix.
+   * - `offline === requested` — nothing was observed, or the device still had a network 5 s after going offline (not
+   *   seen on any image measured). `state-unconfirmed`, which a retry may fix. A later report reads only the setting,
+   *   so it does not repeat that doubt.
    *
    * Shared by the WS path and the capability path on purpose: they answer the same question, and the
    * doc on `setNetworkOffline` records that they had already disagreed once.
@@ -2715,36 +2727,40 @@ export class AndroidAgent implements DeviceAgent, NetworkControlCapability {
   }
 
   /**
-   * Put a device back on the network if the last session left it off, then report where it is.
+   * One network change or report at a time per device, in the order they were asked for. Each is a read, a write and a
+   * wait, so two at once could land in either order: a boot's clear over a flow's `offline`, or a cancelled run's
+   * `online` under the `offline` it was undoing (#1552). iOS serialises for the same reason (`SimulatorNetwork`).
    *
-   * **Guarded by `bootSeq` like every other await in the boot path**, and for the reason the wipe
-   * block states two hundred lines up: this **writes to the device**, and a boot that has been
-   * superseded must not. The window is a real one rather than a race — the read below is an adb
-   * round trip, and a tester whose device just went ready can arm the network toggle inside it.
-   * Without the check, this wakes up and puts them back online with nobody having asked.
+   * A turn needs no bound of its own: `AdbWrapper` kills each of its commands at 5 s, so none holds the queue for good
+   * and none resumes after a later turn has started.
    */
-  private async resetNetworkForSession(sessionId: string, state: DeviceState, seq: number): Promise<void> {
-    const serial = this.serialFor(sessionId)
-    if (!serial) return
-    // **`undefined` until read, not `false`.** This started at `false`, so a boot whose read failed
-    // reported "online" for a device nobody had read — on the first `network:state` any viewer gets.
+  private readonly networkQueue = createKeyedSerialQueue()
+
+  /**
+   * Put a device back on the network if the last session left it off, and say where it is: `undefined` when it could not
+   * be read, never `false`, which would report "online" for a device nobody had read.
+   *
+   * **Guarded by `bootSeq` like every other await in the boot path**: this writes to the device, and a boot that has
+   * been superseded must not — the read is an adb round trip, and the newer boot may have a person on it by then.
+   *
+   * Never fails the boot. A device that cannot be cleared is reported as it is.
+   */
+  private async clearNetworkAtBoot(state: DeviceState, seq: number): Promise<boolean | undefined> {
     let known: boolean | undefined
     try {
-      // Conditional: an already-online device is left alone, so an ordinary boot issues no command
-      // at all. Unconditional would work too and is worse — it makes every boot a write to a
-      // setting nobody asked about, on a path where a failure is not the tester's problem to solve.
-      known = await this.adb.airplaneMode(serial)
-      if (seq !== state.bootSeq) return
-      if (known) {
-        const r = await this.adb.setAirplaneMode(serial, false)
-        known = r.offline
-      }
+      await this.networkQueue(state.deviceId, async () => {
+        const serial = this.adb.getSerial(state.deviceId)
+        if (seq !== state.bootSeq || !serial) return
+        // Conditional: an already-online device is left alone, so an ordinary boot writes no setting nobody asked about.
+        known = await this.adb.airplaneMode(serial)
+        if (seq !== state.bootSeq || !known) return
+        known = (await this.adb.setAirplaneMode(serial, false)).offline
+      })
     } catch (e) {
-      // An image that cannot do this has nothing to clear. The report below says so.
+      // An image that cannot do this has nothing to clear. The report after the ready says so.
       logger.warn('could not clear airplane mode on boot:', (e as Error).message)
     }
-    if (seq !== state.bootSeq) return
-    await this.reportNetworkState(sessionId, 'device-ready', known)
+    return known
   }
 
   /**
@@ -2783,29 +2799,37 @@ export class AndroidAgent implements DeviceAgent, NetworkControlCapability {
   }
 
   private async handleNetworkSet(sessionId: string, offline: boolean, requestId: string): Promise<void> {
-    const serial = this.serialFor(sessionId)
-    if (!serial) {
+    const state = this.deviceStates.get(sessionId)
+    const payload = state ? await this.networkQueue(state.deviceId, () => this.switchNetwork(state, offline)) : null
+    if (payload === null) {
       this.sendMsg({
         type: 'network:error', sessionId, requestId,
         message: 'No booted device — boot one before changing its network.',
       })
       return
     }
+    this.sendMsg({ type: 'network:state', sessionId, requestId, payload })
+  }
 
+  /**
+   * The switch itself, for the WS path and the capability: they answer the same question, and had drifted apart. Null
+   * when no device is up. The serial is read here, in the turn: an emulator can stop while the turn waits, and its
+   * serial goes to the next one started.
+   */
+  private async switchNetwork(state: DeviceState, offline: boolean): Promise<NetworkStatePayload | null> {
+    const serial = this.adb.getSerial(state.deviceId)
+    if (!serial) return null
     // What the device says now. Only used when the **write** fails, where the device is unchanged
     // and this is still true — every other path reports what the wrapper observed after writing.
     //
     // **The last confirmed value is the fallback, not `false`.** Two failures in a row — this read and
     // then the write — used to answer `offline: false` for a device the agent had already confirmed
-    // offline, which draws an online control over a device whose app can reach nothing. The report
-    // path has always passed this; the two write paths did not, so the one moment a device is least
-    // readable was the one where the memory was dropped.
-    const beforeState = this.deviceStates.get(sessionId)
-    const before = await this.readNetworkState(serial, beforeState?.lastNetworkOffline)
-    // A read that succeeded is an observation, and it was being thrown away. Someone flipping airplane
-    // mode in the emulator's own UI between the boot read and this toggle is seen here and nowhere
-    // else, so without this a later unreadable device falls back past it to the older value.
-    if (beforeState && before.available) beforeState.lastNetworkOffline = before.offline
+    // offline, which draws an online control over a device whose app can reach nothing.
+    const before = await this.readNetworkState(serial, state.lastNetworkOffline)
+    // A read that succeeded is an observation. Someone flipping airplane mode in the emulator's own UI
+    // between the boot read and this toggle is seen here and nowhere else, so without this a later
+    // unreadable device falls back past it to the older value.
+    if (before.available) state.lastNetworkOffline = before.offline
 
     let result: { confirmed: boolean; offline: boolean }
     try {
@@ -2819,11 +2843,9 @@ export class AndroidAgent implements DeviceAgent, NetworkControlCapability {
       // the one shape that does say so on its own — see `classifyWrite`.
       //
       // **An answer, not a failure.** The viewer needs to say this and stay usable; `network:error`
-      // is for a request that could not be dispatched at all, which is the no-device case above and a
-      // different fix for the tester.
+      // is for a request that could not be dispatched at all, which is a different fix for the tester.
       logger.warn('airplane mode write failed:', (e as Error).message)
-      this.sendMsg({ type: 'network:state', sessionId, requestId, payload: writeFailed(before) })
-      return
+      return writeFailed(before)
     }
 
     // `result.offline` is what the wrapper saw where it could see anything, and the requested value
@@ -2832,45 +2854,28 @@ export class AndroidAgent implements DeviceAgent, NetworkControlCapability {
     // requested one than the old one. Reporting the old value here is how an offline device gets
     // rendered as online, which is the failure this whole feature exists to avoid. **Which of those
     // two an unconfirmed result is, is the whole discriminator** — see `classifyWrite`.
-    // Remember it for the same reason the boot path hands its read to the report: a later re-join
-    // whose own read fails falls back to this, and the write path is the freshest truth there is.
-    // Only a **confirmed** result counts — an unconfirmed one is already a guess, and standing one
-    // guess on another is how a stale value outlives the thing it described.
-    const state = this.deviceStates.get(sessionId)
-    if (state && result.confirmed) state.lastNetworkOffline = result.offline
-
-    this.sendMsg({
-      type: 'network:state', sessionId, requestId,
-      payload: this.classifyWrite(result, offline),
-    })
+    //
+    // Remembered so a later re-join whose own read fails has something to fall back to. Only a
+    // **confirmed** result counts — an unconfirmed one is already a guess, and standing one guess on
+    // another is how a stale value outlives the thing it described.
+    if (result.confirmed) state.lastNetworkOffline = result.offline
+    return this.classifyWrite(result, offline)
   }
 
   /**
    * **Answers rather than throwing when the device cannot do it**, which is what
    * `NetworkControlCapability` declares — the return type can express `available: false`, and a
-   * device that does not support this is not a caller error. The WS path answers the same way; the
-   * two must not disagree about the same question, and this one drifted first.
+   * device that does not support this is not a caller error.
    *
    * A device that is not booted still throws: there is no state to describe.
    */
   async setNetworkOffline(offline: boolean): Promise<NetworkStatePayload> {
     // **The write #617 was filed about.** This took the first-registered session, so on an agent
     // holding several it took *someone else's* device off the network while they were testing on it.
-    const { state, serial } = this.soleLive()
-    // Same fallback as the WS path, for the reason recorded there.
-    const before = await this.readNetworkState(serial, state.lastNetworkOffline)
-    if (before.available) state.lastNetworkOffline = before.offline
-    try {
-      const result = await this.adb.setAirplaneMode(serial, offline)
-      // **And it remembers, which this path did not.** The WS path has always stored the confirmed
-      // value, so a caller that toggled through MCP and then lost the device read `false` from a
-      // memory nothing had written — the fallback above had nothing to fall back to. Only a confirmed
-      // result counts, for the reason the WS path gives: an unconfirmed one is already a guess.
-      if (result.confirmed) state.lastNetworkOffline = result.offline
-      return this.classifyWrite(result, offline)
-    } catch {
-      return writeFailed(before)
-    }
+    const { state } = this.soleLive()
+    const payload = await this.networkQueue(state.deviceId, () => this.switchNetwork(state, offline))
+    if (payload === null) throw new PlatformError('No booted device — boot one before changing its network.')
+    return payload
   }
 
   async networkState(): Promise<NetworkStatePayload> {
@@ -3808,9 +3813,15 @@ export class AndroidAgent implements DeviceAgent, NetworkControlCapability {
       // The relay asks on a viewer's re-join (#614). Uncorrelated both ways: the reply is a report,
       // and nothing here is waiting on it — a session with no booted device answers nothing at all,
       // because `network:error` would be addressed to a requester that does not exist.
-      case 'network:request-state':
-        void this.reportNetworkState(msg.sessionId, 're-join')
+      case 'network:request-state': {
+        // Behind a change already running, so what it read before that change cannot arrive after its answer.
+        const joined = this.deviceStates.get(msg.sessionId)
+        if (joined) {
+          void this.networkQueue(joined.deviceId, () => this.reportNetworkState(msg.sessionId, 're-join'))
+            .catch((e: unknown) => { logger.warn('network report failed:', (e as Error).message) })
+        }
         break
+      }
       // Clipboard bridge. Emulator-only: it rides the gRPC EmulatorController, since the
       // AVD images have no `adb shell cmd clipboard`. The chord is pressed HERE, not by the
       // viewer — the browser cannot know when the key lands, and reading too early returns
