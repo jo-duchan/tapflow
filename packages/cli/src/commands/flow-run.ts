@@ -246,6 +246,12 @@ function printUnchecked(result: FlowResult, prefix = ''): void {
   console.error(`${prefix}  ! ${unchecked.length} touch${unchecked.length === 1 ? '' : 'es'} not checked to land on ${unchecked.length === 1 ? 'its element' : 'their elements'} (${why}) — touched at the centre`)
 }
 
+/** The device a flow took offline and could not be put back: nothing more runs on it, or it would run offline. */
+function printNotRestored(result: FlowResult, prefix = ''): void {
+  if (result.networkNotRestored === undefined) return
+  console.error(`${prefix}  ! the device's network could not be put back after this flow (${result.networkNotRestored}): it may still be offline. It goes back online when tapflow next boots it`)
+}
+
 /** What a run's boot reset, said once per device. */
 function printReset(report: BootOutcome['runReset'], deviceName: string, prefix = ''): void {
   if (!report) {
@@ -424,6 +430,12 @@ async function runParallel(run: ParallelRun, workerCount: number): Promise<Paral
         console.log(`${prefix}${result.status === 'passed' ? '✓' : '✗'} ${flow.name} (${(result.durationMs / 1000).toFixed(1)}s)`)
         if (result.status === 'failed') printFailure(result, flow, idx, opts, prefix)
         printUnchecked(result, prefix)
+        printNotRestored(result, prefix)
+        // Passed or failed: the flows after it would start offline.
+        if (result.networkNotRestored !== undefined) {
+          leftBehind.add(lease.sessionId)
+          return
+        }
         // The device, not the app: whatever went wrong may still be wrong for the next flow, so this worker stops.
         // Unless nothing reached the device — a flow pressing a button this device lacks says nothing about the device,
         // and leaving over it would cost the run a healthy one per such flow. A pinch refused as unsupported does leave:
@@ -779,6 +791,7 @@ export async function cmdFlowRun(files: string[], opts: FlowRunOptions): Promise
       },
     }
     const results: FlowResult[] = refused.map((r) => r.result)
+    let notRun: number[] = []
 
     for (const flowIndex of eligible) {
       const flow = flows[flowIndex]
@@ -802,21 +815,33 @@ export async function cmdFlowRun(files: string[], opts: FlowRunOptions): Promise
       console.log(result.status === 'passed' ? `✓ (${(result.durationMs / 1000).toFixed(1)}s)` : '✗')
       if (result.status === 'failed') printFailure(result, flow, flowIndex, opts)
       printUnchecked(result)
+      printNotRestored(result)
+      if (result.networkNotRestored !== undefined) {
+        notRun = eligible.slice(eligible.indexOf(flowIndex) + 1)
+        break
+      }
     }
 
     if (opts.junit) {
-      writeJUnit(opts.junit, toJUnitXml(results, skipped))
+      const left: SkippedFlow[] = notRun.map((i) => ({ name: flows[i].name, ...(flows[i].file ? { file: flows[i].file } : {}), message: 'not run: an earlier flow left the device offline' }))
+      writeJUnit(opts.junit, left.length > 0 ? toJUnitXmlSuites([{ name: 'tapflow-flows', results }], skipped, left) : toJUnitXml(results, skipped))
       console.log(`JUnit report: ${opts.junit}`)
     }
 
     const failed = results.filter((r) => r.status === 'failed')
-    console.log(`\n${results.length - failed.length}/${results.length} flows passed${skipped.length > 0 ? `, ${skipped.length} skipped` : ''}`)
+    console.log(`\n${results.length - failed.length}/${results.length + notRun.length} flows passed${skipped.length > 0 ? `, ${skipped.length} skipped` : ''}${notRun.length > 0 ? `, ${notRun.length} not run` : ''}`)
     // All failed flows environmental → exit 2 (infrastructure, not a regression). Any
     // product failure keeps exit 1, so a real regression is never masked by a blip.
     if (failed.length > 0) {
       exitCode = failed.every((r) => (r.failureKind ?? 'product') === 'environment')
         ? EXIT_ENV_ERROR
         : EXIT_FLOW_FAILED
+    }
+    // As a `--parallel` run counts them: a flow nobody ran was tested by nobody.
+    if (notRun.length > 0) {
+      if (exitCode === 0) exitCode = EXIT_ENV_ERROR
+      errorMessage = `${notRun.length} flow${notRun.length === 1 ? '' : 's'} not run: an earlier flow left the device offline`
+      console.error(`✗ ${errorMessage}`)
     }
 
   } catch (e) {

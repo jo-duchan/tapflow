@@ -33,7 +33,7 @@ export function selectorHoldsSecret(sel: Selector, secrets: readonly string[]): 
  * value typed into a field that could not say it was plain took every `pressKey: Tab` with it (review of #1248's
  * follow-up). An `inputSecret`'s name is the point of it.
  */
-const UNTYPED = new Set<Step['type']>(['inputSecret', 'pressKey', 'pressButton', 'imeAction', 'setOrientation', 'setPosture', 'clearState'])
+const UNTYPED = new Set<Step['type']>(['inputSecret', 'pressKey', 'pressButton', 'imeAction', 'setOrientation', 'setPosture', 'setNetwork', 'clearState'])
 /** The same kind of word inside a step: a step's `type`, an element's `role` (button, cell), a scroll's `direction`.
  *  Never inside a launch's options, whose `env` and `arguments` are maps a name like these can key (CodeRabbit, #1253). */
 const VOCABULARY = new Set(['type', 'role', 'direction'])

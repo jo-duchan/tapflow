@@ -66,6 +66,7 @@ function actionValue(step: Step): unknown {
     case 'pinch': return { pinch: { on: Array.isArray(step.on) ? step.on : selectorValue(step.on), scale: step.scale, durationMs: step.durationMs } }
     case 'setOrientation': return { setOrientation: step.orientation }
     case 'setPosture': return { setPosture: step.posture }
+    case 'setNetwork': return { setNetwork: step.network }
     // The return type is `unknown`, so a step left out here would be written as nothing without a word.
     default: throw new Error(`no YAML for step ${JSON.stringify(step satisfies never)}`)
   }

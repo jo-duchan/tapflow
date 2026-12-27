@@ -44,6 +44,9 @@ export function keyModifierBits(modifiers: readonly KeyModifier[] = []): number 
   return modifiers.reduce((bits, m) => bits | KEY_MODIFIER_BITS[m], 0)
 }
 
+/** Where a flow puts the device's network (#1552). A target, never a toggle, as `setOrientation`. */
+export type NetworkPosition = 'offline' | 'online'
+
 export type Step =
   | { type: 'clearState'; appId?: string }
   | { type: 'launchApp'; options?: LaunchOptions }
@@ -89,6 +92,7 @@ export type Step =
   | { type: 'pinch'; on: Selector | [number, number]; scale: number; durationMs: number }
   | { type: 'setOrientation'; orientation: 'portrait' | 'landscape' }
   | { type: 'setPosture'; posture: 'folded' | 'unfolded' }
+  | { type: 'setNetwork'; network: NetworkPosition }
 
 /** A screen's size in the device's own units (iOS points, Android pixels), the shorter side first. */
 export interface Viewport {
@@ -510,6 +514,10 @@ function parseAction(raw: unknown, ctx: string): Step {
       // end of the device's list it wants: folded is the most closed posture, unfolded the most open.
       if (value !== 'folded' && value !== 'unfolded') throw new ValidationError(`${ctx}: "setPosture" must be folded or unfolded`)
       return { type: 'setPosture', posture: value }
+    }
+    case 'setNetwork': {
+      if (value !== 'offline' && value !== 'online') throw new ValidationError(`${ctx}: "setNetwork" must be offline or online`)
+      return { type: 'setNetwork', network: value }
     }
     default:
       throw new ValidationError(`${ctx}: unknown step "${key}"${STEP_HINTS[key!] ?? ''}`)

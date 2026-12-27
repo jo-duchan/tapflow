@@ -210,6 +210,8 @@ export function makeFlowDriver(client: TapflowClient, sessionId: string, buildId
       }
     },
     setPosture: (posture, timeoutMs) => guard(() => client.setPosture(sessionId, posture, timeoutMs)),
+    setNetwork: (offline) => guard(() => client.setNetwork(sessionId, offline)),
+    networkLost: () => client.networkLost(sessionId),
   }
 }
 
@@ -801,6 +803,8 @@ export function registerTools(server: McpServer, client: TapflowClient, options:
     async ({ sessionId }) => {
       try {
         client.disconnectDevice(sessionId)
+        // The leave asks for online. If that fails too, the next offline heard is taken as somebody's.
+        stranded.delete(sessionId)
         const c = currentCapture()
         if (c?.sessionId === sessionId) {
           c.release()
@@ -886,6 +890,14 @@ export function registerTools(server: McpServer, client: TapflowClient, options:
     },
   )
 
+  /** Sessions a flow took offline and could not bring back: found offline by the next flow, which must not leave them so. */
+  const stranded = new Set<string>()
+  /** What a flow run to end online did to `stranded`, `run_flow`'s and a Verify's alike. */
+  const noteNetwork = (sessionId: string, result: FlowResult): void => {
+    if (result.networkNotRestored !== undefined) stranded.add(sessionId)
+    else if (result.networkRestored) stranded.delete(sessionId)
+  }
+
   function flowResponse(result: FlowResult, appCheckSkipped?: string): Record<string, unknown> {
     let screenshotPath: string | undefined
     if (result.failureScreenshot) {
@@ -900,6 +912,7 @@ export function registerTools(server: McpServer, client: TapflowClient, options:
       ...(result.failureMessage ? { failureMessage: result.failureMessage } : {}),
       ...(result.failureKind ? { failureKind: result.failureKind } : {}),
       ...(screenshotPath ? { failureScreenshotPath: screenshotPath } : {}),
+      ...(result.networkNotRestored !== undefined ? { networkNotRestored: result.networkNotRestored } : {}),
       // The flow ran without its appId being compared with the build's, and why.
       ...(appCheckSkipped ? { appCheckSkipped } : {}),
     }
@@ -985,12 +998,17 @@ export function registerTools(server: McpServer, client: TapflowClient, options:
         // The block's time is its start: a tree it reads is after it, not the screen after the step before it.
         const blockAt = Date.now()
         const leaves = client.leaveCount(sessionId)
+        // Online again since, by a flow's own step or a leave: the next offline is somebody's choice.
+        if (client.isOffline(sessionId) === false) stranded.delete(sessionId)
+        const networkAfter = client.isOffline(sessionId) && !stranded.has(sessionId) ? 'offline' : 'online'
         const result = await runFlow(parsed, driver, {
           onStep: stepsToWatchers(sessionId, progressOf(extra)),
           ...(platform !== undefined ? { platform } : {}),
+          networkAfter,
           ...carried(sessionId),
         })
         if (result.lastAction) client.noteRun(sessionId, result.lastAction, leaves)
+        if (networkAfter === 'online') noteNetwork(sessionId, result)
         if (rec) {
           rec.take()
           const passed = result.steps.findIndex((s) => s.status !== 'passed')
@@ -1000,6 +1018,7 @@ export function registerTools(server: McpServer, client: TapflowClient, options:
           if (buildId !== undefined && launched) rec.buildId = buildId
           rec.addBlock({
             kind: 'flow', at: blockAt, steps: parsed.steps, passed: passed < 0 ? parsed.steps.length : passed,
+            ...(result.networkRestored ? { restored: result.networkRestored } : {}),
             source: { ...(flowPath !== undefined ? { path: flowPath } : {}), hash: createHash('sha256').update(yamlText).digest('hex').slice(0, 12) },
           })
         }
@@ -1159,6 +1178,8 @@ export function registerTools(server: McpServer, client: TapflowClient, options:
           // touch did watched, as Manual's Verify watches it (`effectsByVerify`).
           { secrets: made.flow.secrets, onStep: stepsToWatchers(sessionId, progressOf(extra), 'Verify replay 1, '), nameTouches: true, observeEffects: true, ...verifyClock, ...(platform !== undefined ? { platform } : {}) },
         )
+        noteNetwork(sessionId, result)
+        let networkNotRestored = result.networkNotRestored
         const resetNote = reset ? {} : { resetNote: appId ? 'The device\'s agent cannot reset it as a run does: only the app\'s data was cleared.' : 'The device\'s agent cannot reset it as a run does, and nothing was reset.' }
         if (result.status === 'passed') {
           // The names are kept only once they have been replayed from a reset too: a name chosen on one screen cannot
@@ -1195,6 +1216,8 @@ export function registerTools(server: McpServer, client: TapflowClient, options:
                 makeFlowDriver(client, sessionId, c.buildId),
                 { secrets: replayed.secrets, onStep: stepsToWatchers(sessionId, progressOf(extra), 'Verify replay 2, '), observeEffects: true, ...verifyClock, ...(platform !== undefined ? { platform } : {}) },
               )
+              noteNetwork(sessionId, second)
+              networkNotRestored = second.networkNotRestored
               secondSteps = second.steps
               if (second.status === 'passed') kept = replayed
               else {
@@ -1217,7 +1240,7 @@ export function registerTools(server: McpServer, client: TapflowClient, options:
           const yaml = kept.yaml
           end({ result: 'passed', ...(yaml.length <= CAPTURE_YAML_MAX ? { yaml } : { yamlOmitted: 'too-large' as const }) }, attempt)
           return ok(JSON.stringify({
-            verified: true, attempt: c.attempts, ...resetNote, notes: [...kept.notes, ...replayNotes], yaml,
+            verified: true, attempt: c.attempts, ...resetNote, ...(networkNotRestored !== undefined ? { networkNotRestored } : {}), notes: [...kept.notes, ...replayNotes], yaml,
           }))
         }
         const failed = result.steps.find((s) => s.status === 'failed')
@@ -1229,7 +1252,7 @@ export function registerTools(server: McpServer, client: TapflowClient, options:
         const k = failed ? made.flow.origins[failed.index] : null
         if (k) c.failedBefore.add(k)
         return ok(JSON.stringify({
-          verified: false, attempt: c.attempts, ...resetNote,
+          verified: false, attempt: c.attempts, ...resetNote, ...(networkNotRestored !== undefined ? { networkNotRestored } : {}),
           ...(k ? { failedStep: k } : {}), ...(failed ? { flowStep: failed.index + 1, name: failed.name } : {}),
           ...(result.failureMessage ? { message: result.failureMessage } : {}),
           ...(result.failureKind ? { failureKind: result.failureKind } : {}),

@@ -38,6 +38,7 @@ export {
 export type { AgentSession, AdmissionReason, BootOutcome, DeviceInfo, Lease, LeaseRequest, StreamListener } from './RelayClient.js'
 export { VideoTap, VIDEO_FORMAT_VERSION, MAX_FLOW_VIDEO_BYTES, carriesParameterSets } from './video.js'
 export type { VideoChunk, VideoEndReason, VideoMeta, VideoSink } from './video.js'
+export { isBackOnline, isNetworkState, NETWORK_ANSWER_MS } from './network.js'
 export { RelayDriver } from './RelayDriver.js'
 export { SocketFlowDriver, reachTargetOf } from './SocketFlowDriver.js'
 export type { SessionDevice, SentTouch } from './SocketFlowDriver.js'

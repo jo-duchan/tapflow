@@ -218,6 +218,25 @@ describe('agentSteps', () => {
     expect(steps.map((s) => [s.origin, s.block, s.failed])).toEqual([['agent-step', 1, undefined], ['agent-step', 1, true]])
   })
 
+  it('adds where a run_flow put the network back to, after a block that failed too, so the steps after it start there', () => {
+    const block = (passed: number, restored?: 'online'): AgentAction => ({
+      kind: 'flow', at: 1, block: 1, passed, source: { hash: 'h' }, ...(restored ? { restored } : {}),
+      steps: [{ type: 'launchApp' }, { type: 'setNetwork', network: 'offline' }, { type: 'assertVisible', selector: { label: 'No connection' } }],
+    })
+    const said = (a: AgentAction) => agentSteps(capture([a])).map((s) => [s.step?.type === 'setNetwork' ? s.step.network : s.step?.type, s.block, s.failed])
+    const back = ['online', 1, undefined]
+    expect(said(block(3, 'online')).at(-1)).toEqual(back)
+    expect(said(block(2, 'online')).slice(2)).toEqual([['assertVisible', 1, true], back])
+    // The switch itself failed: nothing in the flow is left to undo.
+    expect(said(block(1, 'online'))).toHaveLength(3)
+    expect(said(block(3))).toHaveLength(3)
+  })
+
+  it('counts a network switch as something the flow does', () => {
+    const steps = agentSteps(capture([{ kind: 'flow', at: 1, block: 1, passed: 2, source: { hash: 'h' }, steps: [{ type: 'launchApp' }, { type: 'setNetwork', network: 'offline' }] }]))
+    expect(agentFlow(steps, { name: 'offline' }).ok).toBe(true)
+  })
+
   it('leaves out a run_flow step holding a typed secret anywhere, and says so (CodeRabbit, #1248)', () => {
     const typed: AgentAction = { kind: 'type', at: 1, text: '4826', field: { secure: true } }
     const block: AgentAction = { kind: 'flow', at: 2, block: 1, passed: 4, source: { hash: 'h' }, steps: [

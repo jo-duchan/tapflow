@@ -265,7 +265,7 @@ run_flow    → 수정한 플로우를 기기에서 재생해 확인
 
 | 도구 | 설명 |
 |------|-------------|
-| `run_flow` | YAML 플로우에 적힌 단계를 모델 호출 없이 그대로 재생합니다. AI 에이전트가 핀치 제스처를 하거나 기기를 회전하거나 접을 때도 이 도구를 사용합니다. [`pinch`](/ko/automation/flows#pinch), [`setOrientation` 또는 `setPosture`](/ko/automation/flows#orientation-and-posture) 단계를 사용합니다. |
+| `run_flow` | YAML 플로우에 적힌 단계를 모델 호출 없이 그대로 재생합니다. AI 에이전트가 핀치 제스처를 하거나 기기를 회전하거나 접거나 오프라인으로 전환할 때도 이 도구를 사용합니다. [`pinch`](/ko/automation/flows#pinch), [`setOrientation`, `setPosture`](/ko/automation/flows#orientation-and-posture), [`setNetwork`](/ko/automation/flows#going-offline) 단계를 사용합니다. 플로우가 끝나면 네트워크를 실행 전 상태로 되돌립니다. 되돌리지 못하면 결과의 `networkNotRestored`에 이유가 표시되며 기기가 실행 전 상태가 아닐 수 있습니다. |
 | `list_captured_steps` | 열린 캡처의 단계를 번호와 함께 보여 줍니다. 단계마다 셀렉터와 화면 좌표 중 무엇으로 저장되는지와 기대 요소 후보를 표시합니다([AI 에이전트 Flow Capture](/ko/ai-agents/agent-flow-capture)). |
 | `capture_flow` | AI 에이전트가 고른 단계와 기대 요소로 플로우를 만들고 `tapflow flow run`과 같은 방식으로 기기를 초기화한 뒤 재생합니다. 재생에 성공한 경우에만 YAML을 반환합니다. tapflow 에이전트가 전체 초기화를 지원하지 않는 이전 버전이면 결과의 `resetNote`에 대신 초기화한 범위가 나옵니다([AI 에이전트 Flow Capture](/ko/ai-agents/agent-flow-capture)). |
 | `list_runs` | `tapflow flow run`이 릴레이에 남긴 실행 기록을 최신순으로 나열합니다. 기본으로 한 번에 10개를 표시하며 상태, 빌드, 플로우 이름, CI 또는 로컬로 필터링할 수 있습니다. |

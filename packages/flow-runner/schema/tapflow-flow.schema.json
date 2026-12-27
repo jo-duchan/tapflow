@@ -329,6 +329,10 @@
               "enum": ["folded", "unfolded"],
               "description": "Fold or unfold a foldable and wait until it reports the posture. A device that does not fold fails the step as the environment's."
             },
+            "setNetwork": {
+              "enum": ["offline", "online"],
+              "description": "Take the device offline or bring it back, and wait until it reports the change. The device goes back online when the flow ends. iOS needs the tapflow network extension on the agent Mac; without it the step fails as the environment's."
+            },
             "pinch": {
               "type": "object",
               "additionalProperties": false,

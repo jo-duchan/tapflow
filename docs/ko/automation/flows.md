@@ -61,6 +61,7 @@ steps:
 | `pinch` | `{ on, scale, durationMs? }` | 요소나 지점의 중심을 두고 두 손가락으로 핀치합니다. [핀치](#pinch)를 보세요. |
 | `setOrientation` | `portrait` 또는 `landscape` | 기기를 세로나 가로로 돌립니다. [화면 방향과 접힘 상태](#orientation-and-posture)를 보세요. |
 | `setPosture` | `folded` 또는 `unfolded` | 폴더블 기기를 접거나 펼칩니다. [화면 방향과 접힘 상태](#orientation-and-posture)를 보세요. |
+| `setNetwork` | `offline` 또는 `online` | 기기를 오프라인이나 온라인으로 전환합니다. [오프라인 동작 확인](#going-offline)을 보세요. |
 
 고정된 `sleep` 단계는 없습니다. 대기는 언제나 조건 기반입니다. 화면 전환을 기다리려면 `assertVisible`에 `timeout`을 주면 됩니다.
 
@@ -359,6 +360,41 @@ Android 15 이상의 폴더블은 접을 때 "Swipe up to continue" 잠금 화�
 
 기기가 할 수 없는 단계는 환경 실패로 끝납니다. `setPosture`는 접히지 않는 기기에서 이렇게 끝납니다. `setOrientation`은 어느 방향으로 들려 있는지 알리지 않는 기기에서 이렇게 끝나는데 패널이 여러 개인 iOS 기기와 gRPC 없이 scrcpy로 스트리밍하는 Android 기기가 여기에 해당합니다. `--parallel`에서는 이 실패로 워커가 기기를 떠나지 않습니다. 다른 플로우는 그 기기에서 문제없이 돌기 때문입니다.
 
+### 오프라인 동작 확인 {#going-offline}
+
+`setNetwork`로 기기를 오프라인(`offline`)으로 전환하고 다시 온라인(`online`)으로 복구할 수 있습니다. 오프라인 배너, 요청 실패, 재시도를 플로우에서 확인할 때 사용하세요.
+
+```yaml
+- tapOn: "업로드"
+- setNetwork: offline
+- assertVisible: "업로드 실패"
+- setNetwork: online
+- tapOn: "다시 시도"
+- assertVisible: { text: "업로드 완료", timeout: 20 }
+```
+
+이 단계는 기기가 바뀌었다고 알릴 때까지 기다립니다. 앱이 보내던 요청은 1초 안팎에 실패하므로 작은 파일은 끊기기 전에 업로드가 끝날 수 있습니다. 끊는 시점에도 업로드가 진행 중일 만큼 큰 파일을 사용하세요.
+
+연결이 없을 때 앱이 어떻게 시작되는지 확인하려면 먼저 오프라인으로 전환한 뒤 앱을 초기화하고 실행하세요. `clearState`는 앱을 종료하는 역할도 합니다. 이 단계가 없으면 `launchApp`은 실행 중인 앱을 앞으로 가져오기만 합니다([상태 초기화](#상태-초기화)).
+
+```yaml
+- setNetwork: offline
+- clearState
+- launchApp
+- assertVisible: "연결 없음"
+```
+
+iOS의 WebView 화면도 이 방법으로 확인하세요. 이미 열려 있는 WebView는 기존 연결을 유지하므로 오프라인에서도 요청이 성공할 수 있습니다([네트워크 제어의 제한 사항](/ko/testing/network-control#limits)).
+
+**`tapflow flow run`은 플로우가 끝나면 기기를 다시 온라인으로 전환합니다.** 플로우가 통과하든 실패하든 마찬가지여서 다음 플로우가 오프라인에서 시작하지 않습니다. 온라인으로 전환하지 못해도 그 플로우의 결과는 바뀌지 않지만 그 기기에서는 플로우를 더 실행하지 않습니다. 실행할 기기가 없어 남은 플로우는 실행되지 않은 것으로 집계됩니다. 이때 실행은 종료 코드 2로 끝나고 앱에서 실패한 플로우가 있으면 1로 끝납니다. 실행을 취소하면 tapflow는 기기에 온라인 전환을 요청하고 응답을 기다리지 않은 채 종료합니다. MCP 서버의 `run_flow`는 네트워크를 플로우 실행 전 상태로 되돌립니다.
+
+iOS에서 `setNetwork: offline`을 사용하려면 두 가지가 필요합니다.
+
+- CI용 Mac을 포함해 플로우를 실행하는 모든 Mac에 [네트워크 확장](/ko/operate/network-extension)을 설치해야 합니다.
+- 플로우가 이 단계보다 앞에서, 또는 바로 뒤에서 `launchApp`으로 앱을 실행해야 합니다. 사이에는 `clearState`, `setOrientation`, `setPosture`만 올 수 있습니다. tapflow는 자신이 실행한 앱만 오프라인으로 전환할 수 있습니다.
+
+둘 중 하나가 없거나, 플랫폼과 관계없이 기기가 전환을 확인해 주지 않으면 이 단계는 환경 실패로 끝납니다. iOS에서는 오프라인이던 기기가 스스로 온라인으로 돌아온 경우에도 플로우가 환경 실패로 끝납니다. 그동안 확인한 결과를 믿을 수 없기 때문입니다.
+
 ### 상태 초기화
 
 `clearState`는 앱 데이터를 초기화해 매 실행이 같은 시작 상태에서 출발하도록 합니다. Android에서는 `pm clear`, iOS에서는 앱 데이터 컨테이너를 비우는 방식으로 동작하며 설치된 앱 바이너리는 그대로 유지되므로 `clearState` 다음에 `launchApp`을 이어 쓸 수 있습니다.
@@ -453,7 +489,7 @@ CI가 실행 결과를 구분할 수 있도록 종료 코드를 정해 두었습
 |------|------|
 | `0` | 최소 한 플로우가 실행되었고 실행된 플로우가 모두 통과 |
 | `1` | 하나 이상의 제품 실패. 제품과 환경 실패가 섞인 실행도 포함 |
-| `2` | 실행 전 환경·설정 오류, 모든 실패 플로우가 환경 문제인 경우, 또는 제품 실패 없이 `--parallel`에서 아무 기기도 실행하지 못한 플로우가 남은 경우 |
+| `2` | 실행 전 환경·설정 오류, 모든 실패 플로우가 환경 문제인 경우, 또는 제품 실패 없이 아무 기기도 실행하지 못한 플로우가 남은 경우 |
 | `130` | `SIGINT`로 취소됨(Ctrl+C, GitHub Actions 잡 취소) |
 | `143` | `SIGTERM`으로 취소됨(`kill`의 기본 신호) |
 
@@ -495,6 +531,7 @@ tapflow flow import --from maestro .maestro/
 | `clearState`, `tapOn`, `longPressOn`, `assertVisible`, `scroll`, `setOrientation: PORTRAIT` | 같은 이름의 단계. `longPressOn`은 Maestro처럼 3000ms 동안 누릅니다. |
 | `inputText` | `inputText`. 텍스트 전체가 `${NAME}` 하나라면 `inputText: { secret: NAME }`이 되어 값이 플로우에도 보고서에도 남지 않습니다. [시크릿](#secrets)을 참고하세요. 시크릿의 이름은 값이 온 곳을 따릅니다. `--env`로 받았거나 한 번도 정하지 않은 변수는 그 이름을 쓰고, `env`에 적은 값은 그 값을 정한 이름을 씁니다. |
 | `openLink` | `openUrl` |
+| `setAirplaneMode` | `setNetwork`. `enabled`는 `offline`, `disabled`는 `online`이 됩니다. Maestro의 명령은 iOS에서 아무 일도 하지 않지만 `setNetwork`는 시뮬레이터를 오프라인으로 전환하며 [설정](#going-offline)이 필요합니다. tapflow는 플로우가 끝날 때마다 온라인으로 복구하므로 앞 플로우가 만든 오프라인 상태에 기대던 플로우에는 `setNetwork: offline`을 따로 넣어야 합니다. |
 | `back` | `pressButton: back` |
 | `visible`을 쓰는 `extendedWaitUntil` | 같은 `timeout`을 쓰는 `assertVisible` |
 | `scrollUntilVisible` | `until`을 쓰는 `scroll`. Maestro의 `timeout`(없으면 20초)이 지나면 찾기를 멈추고, 그 전이라도 목록 끝에서 세 번 밀어도 움직이지 않으면 멈춥니다. tapflow는 중심에 닿을 수 있으면 일부가 잘린 요소에서도 멈추지만, Maestro는 요소 전체가 보일 때까지 스크롤합니다. |
@@ -518,7 +555,7 @@ tapflow flow import --from maestro .maestro/
 변환할 수 없는 명령은 보고서에 `gap`으로 남고, 파일과 줄 번호와 원본 텍스트가 함께 적힙니다. `gap`이 있는 플로우는 플로우 파일이 만들어지지 않습니다. 다음이 `gap`이 됩니다.
 
 - 설정 부분이 없거나 설정 부분에 `appId`도 `url`도 없는 플로우 파일(서브플로우 포함). Maestro는 이런 파일을 실행하지 않습니다.
-- tapflow에 대응하는 단계가 없는 명령(`takeScreenshot`, `hideKeyboard`, `copyTextFrom`, `doubleTapOn`, `retry` 등)과 스크립트(`evalScript`, `runScript`, `assertTrue`)
+- tapflow에 대응하는 단계가 없는 명령(`takeScreenshot`, `hideKeyboard`, `toggleAirplaneMode`, `copyTextFrom`, `doubleTapOn`, `retry` 등)과 스크립트(`evalScript`, `runScript`, `assertTrue`)
 - `while`을 쓰는 `repeat`, `when`을 쓰는 `runFlow`, `onFlowStart`·`onFlowComplete` 훅
 - `optional: true`. tapflow의 단계는 실행되거나 플로우를 실패시키거나 둘 중 하나입니다.
 - 대응하는 기능이 없는 셀렉터 옵션: 상대 위치(`below`, `above`, `leftOf`, `rightOf`), 계층(`childOf`, `containsChild`, `containsDescendants`), 상태(`enabled`, `selected`, `focused`, 그리고 `assertVisible`과 `extendedWaitUntil`의 `visible`이 아닌 곳에 쓴 `checked`), 크기(`width`, `height`, `tolerance`), `traits`, `css`, `point`
