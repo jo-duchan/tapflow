@@ -13,7 +13,7 @@ description: "Mac을 추가해 더 많은 기기를 동시에 실행하는 방�
 
 <a id="mac-추가"></a>
 
-1. 새 Mac에 릴레이와 같은 버전의 tapflow를 설치한 뒤(릴레이 호스트에서 `tapflow --version`으로 확인한 버전으로 `npm install -g tapflow@<version>`) `tapflow setup`으로 실행할 플랫폼을 준비합니다([환경 준비](/ko/operate/environment-setup)). npm 12 이상에서는 설치 명령에 [이 명령](/ko/troubleshooting/install-and-agents#install-scripts-blocked)의 `--allow-scripts` 옵션을 추가하세요.
+1. 새 Mac에 릴레이와 같은 버전의 tapflow를 설치한 뒤(릴레이 호스트에서 `tapflow --version`으로 확인한 버전으로 `npm install -g tapflow@<version>`) `tapflow setup`으로 실행할 플랫폼을 준비합니다([환경 준비](/ko/operate/environment-setup)). 릴레이가 0.38.0 이하라면 먼저 [업그레이드](/ko/operate/relay-operations#upgrade)하세요. npm 12 이상으로 그 버전을 설치하면 iOS 시뮬레이터가 제대로 동작하지 않습니다.
 2. Admin이 **Settings → Tokens**에서 **Agent** 유형 토큰(스코프 `agent`)을 만듭니다([에이전트 설정](/ko/operate/agents#remote-relay-authentication)).
 3. 새 Mac에서 에이전트를 시작할 때는 `localhost`가 아닌 릴레이 호스트의 LAN 주소를 사용합니다. 새 Mac에서 `localhost`는 그 Mac 자신을 가리킵니다.
 

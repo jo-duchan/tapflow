@@ -38,10 +38,6 @@ pnpm add -g tapflow
 
 :::
 
-::: warning npm 12 or later, pnpm 10 or later
-These versions block install scripts that tapflow needs, and the relay does not start without them. Install with [the command that allows them](/troubleshooting/install-and-agents#install-scripts-blocked) instead. `npm --version` or `pnpm --version` prints yours.
-:::
-
 ## 2. Set up the environment {#_2-set-up-the-environment}
 
 On the Mac that will run your simulators and emulators, run:

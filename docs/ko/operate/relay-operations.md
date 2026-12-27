@@ -92,7 +92,7 @@ litestream replicate -config litestream.yml
 npm으로 tapflow를 설치했다면 다음 단계를 따르세요.
 
 1. 릴레이와 에이전트를 중지합니다. Ctrl+C를 누르거나 PM2에서는 `pm2 stop relay`와 `pm2 stop agent`를 실행하고 systemd에서는 `sudo systemctl stop tapflow-relay`를 실행합니다.
-2. 릴레이 호스트와 에이전트를 실행하는 모든 컴퓨터에 새 버전을 설치합니다. `npm update -g tapflow`를 실행합니다. npm 12 이상에서는 대신 [스크립트를 허용하는 설치 명령](/ko/troubleshooting/install-and-agents#install-scripts-blocked)을 실행하세요. 그러지 않으면 업그레이드한 뒤 릴레이가 시작되지 않고 iOS 시뮬레이터가 제대로 동작하지 않습니다. 릴레이는 에이전트가 실행하는 버전을 확인하지 않으므로 모두 함께 업그레이드합니다.
+2. 릴레이 호스트와 에이전트를 실행하는 모든 컴퓨터에 새 버전을 설치합니다. `npm update -g tapflow`를 실행합니다. 릴레이는 에이전트가 실행하는 버전을 확인하지 않으므로 모두 함께 업그레이드합니다.
 3. 각 호스트에서 `tapflow migrate`를 실행합니다. 이 명령은 이전 `.tapflow-data/` 디렉터리를 옮기거나 iOS 네트워크 필터를 업데이트하는 등 설치에 필요한 마이그레이션을 나열하고 실행합니다([CLI 레퍼런스](/ko/reference/cli#tapflow-migrate)). 데이터 디렉터리가 옮겨졌다면 `TAPFLOW_DATA_DIR`이나 `litestream.yml`의 데이터베이스 경로처럼 예전 경로를 가리키는 설정도 바꾸세요. [systemd](#systemd-linux-relay-server)로 운영한다면 `/var/lib/tapflow`에 쓸 수 있는 서비스 사용자로 `sudo -u tapflow env TAPFLOW_HOME=/var/lib/tapflow tapflow migrate`를 실행합니다.
 4. 릴레이를 시작한 뒤 에이전트를 시작합니다. PM2에서는 `pm2 start relay`를 실행한 뒤 에이전트를 추가했다면 `pm2 start agent`를 실행합니다. systemd에서는 `sudo systemctl start tapflow-relay`를 실행합니다.
 
@@ -112,8 +112,6 @@ pm2 start tapflow --name relay -- relay start
 pm2 save
 pm2 startup
 ```
-
-npm 12 이상에서는 첫 번째 명령에 [tapflow의 설치 스크립트를 허용하는 옵션](/ko/troubleshooting/install-and-agents#install-scripts-blocked)을 추가하세요. 추가하지 않으면 릴레이가 시작되지 않습니다.
 
 `pm2 startup`은 Mac이 시작될 때 PM2도 시작하도록 등록하는 명령을 출력합니다. 그 명령도 실행하세요.
 
@@ -142,8 +140,6 @@ systemd는 부팅할 때 릴레이를 시작하고 비정상 종료되면 다시
 ```sh
 npm install -g tapflow
 ```
-
-npm 12 이상에서는 이 명령에 [tapflow의 설치 스크립트를 허용하는 옵션](/ko/troubleshooting/install-and-agents#install-scripts-blocked)을 추가하세요. 추가하지 않으면 릴레이가 시작되지 않습니다.
 
 홈 디렉터리가 `/var/lib/tapflow`인 전용 계정을 만드세요. 아래 유닛은 `TAPFLOW_HOME`을 같은 경로로 설정해 이 경로를 설치 디렉터리로 사용합니다.
 

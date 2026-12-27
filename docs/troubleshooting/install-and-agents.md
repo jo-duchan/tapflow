@@ -1,6 +1,6 @@
 ---
 title: Install & agents
-description: "A relay that does not start after an install with npm 12 or pnpm 10, an agent that stops at start or will not connect to the relay, tapflow doctor failures and what each line asks you to do, and a relay that uses a configuration or database you did not expect."
+description: "A relay that does not start after an install or update, an agent that stops at start or will not connect to the relay, tapflow doctor failures and what each line asks you to do, and a relay that uses a configuration or database you did not expect."
 ---
 
 # Install & agents
@@ -9,30 +9,29 @@ Fixes for a tapflow agent that will not start or connect, for `tapflow doctor` f
 
 ## The relay does not start after an install {#install-scripts-blocked}
 
-If `tapflow start` or `tapflow relay start` stops with `Could not locate the bindings file`, your package manager blocked the install scripts tapflow needs. npm 12 and later and pnpm 10 and later block them by default, and the install still ends as a success.
+If `tapflow start` or `tapflow relay start` stops with `Could not locate the bindings file`, you have tapflow 0.38.0 or older, and your package manager blocked the install scripts those versions need. npm 12 and later and pnpm 10 and later block them by default, and the install still ends as a success.
 
-These scripts download the relay's database driver and make the programs that control devices executable. On a Mac that runs only an agent, the agent starts without them, but its iOS simulators do not work properly. Allow the scripts when you install tapflow. To repair an install that is already broken, run the same command:
+A Mac that runs only an agent shows no such error after a blocked install. The agent starts, but its iOS simulators do not work properly.
+
+Install the latest version, which needs no install scripts:
 
 ::: code-group
 
 ```sh [npm]
-npm install -g tapflow \
-  --allow-scripts=better-sqlite3,@tapflowio/ios-agent,@tapflowio/android-agent,@tapflowio/audiotap-helper
+npm install -g tapflow@latest
 ```
 
 ```sh [pnpm]
-pnpm add -g --force tapflow \
-  --allow-build=better-sqlite3 \
-  --allow-build=@tapflowio/ios-agent \
-  --allow-build=@tapflowio/android-agent \
-  --allow-build=@tapflowio/audiotap-helper
+pnpm add -g tapflow@latest
 ```
 
 :::
 
-The pnpm command needs pnpm 10.4 or later. On pnpm 10.0 to 10.3, update pnpm first.
+Then start tapflow again. If an agent is still running, stop it first.
 
-Use this command to update tapflow too, instead of `npm update -g tapflow`. npm applies the permission only to the command you pass it to. npm and pnpm may still list `tapflow` and `protobufjs` as blocked. tapflow works without those two scripts, so you do not need to run the command they suggest.
+If the relay and the agents run on separate computers, [upgrade all of them together](/operate/relay-operations#upgrade).
+
+npm and pnpm may still list `protobufjs` as blocked. tapflow works without that script, so you do not need to run the command they suggest.
 
 ## The relay cannot load its database module {#database-module}
 
