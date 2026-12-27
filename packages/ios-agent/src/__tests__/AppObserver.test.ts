@@ -80,11 +80,15 @@ describe('asking the app', () => {
     const { observer, dir } = setup()
     await observer.prepare(UDID)
     const requests: string[] = []
-    const peek = setInterval(() => { try { requests.push(readFileSync(join(dir, 'request'), 'utf8')) } catch { /* not yet */ } }, 1)
     const other = app(dir, (nonce) => ({ nonce, bundle: 'com.other', pid: 1, keyboard: {}, field: {} }), 'com.other')
-    const asked = app(dir, (nonce) => ({ nonce, bundle: 'com.app', pid: 2, keyboard: KEYBOARD_UP, field: { reason: 'no-focus' } }), 'com.app')
+    const asked = app(dir, (nonce) => {
+      // Read here, before the answer: once there is one the agent takes the request back, and a timer of its own could
+      // find it gone already (CI on #1589).
+      requests.push(readFileSync(join(dir, 'request'), 'utf8'))
+      return { nonce, bundle: 'com.app', pid: 2, keyboard: KEYBOARD_UP, field: { reason: 'no-focus' } }
+    }, 'com.app')
     const read = await observer.read(UDID, 'com.app')
-    other(); asked(); clearInterval(peek)
+    other(); asked()
     expect(read).toEqual({ kind: 'answer', keyboard: KEYBOARD_UP, field: { reason: 'no-focus' } })
     expect(requests[0]).toBe('101\ncom.app')
   })
