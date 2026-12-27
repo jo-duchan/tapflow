@@ -116,7 +116,7 @@ export class FlowNetwork {
    * landed, so it is put back too. Nothing is sent by a flow that switched nothing, or that ended where it began.
    */
   async restore(): Promise<{ restored?: NetworkPosition; notRestored?: string }> {
-    if (this.asked === undefined || (this.asked === this.after && this.confirmed)) return {}
+    if (this.asked === undefined || (this.asked === this.after && this.confirmed && !this.brokeOffline())) return {}
     try {
       // Asked once all the same where nothing says it went off: a write can land and its adb drop.
       const state = this.mayBeOff || this.after === 'offline' ? await this.settle(this.after, true) : await this.send(this.after)

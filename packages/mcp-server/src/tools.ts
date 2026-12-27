@@ -1217,7 +1217,9 @@ export function registerTools(server: McpServer, client: TapflowClient, options:
                 { secrets: replayed.secrets, onStep: stepsToWatchers(sessionId, progressOf(extra), 'Verify replay 2, '), observeEffects: true, ...verifyClock, ...(platform !== undefined ? { platform } : {}) },
               )
               noteNetwork(sessionId, second)
-              networkNotRestored = second.networkNotRestored
+              // An agent too old for the reset left the first replay's network as it was: only a restore clears that.
+              if (again !== undefined || second.networkRestored) networkNotRestored = second.networkNotRestored
+              else networkNotRestored = second.networkNotRestored ?? networkNotRestored
               secondSteps = second.steps
               if (second.status === 'passed') kept = replayed
               else {

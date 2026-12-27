@@ -250,6 +250,14 @@ describe('setNetwork — a device that came back online by itself', () => {
     expect(r.failureMessage).toMatch(/No connection.*came back online by itself/s)
   })
 
+  it('takes it offline again for a caller that had it so', async () => {
+    const d = device()
+    d.onTap = () => { d.lost = 1 }
+    const r = await d.run('  - setNetwork: offline\n  - tapOn: Save\n', { networkAfter: 'offline' })
+    expect(r).toMatchObject({ status: 'failed', networkRestored: 'offline' })
+    expect(d.calls).toEqual(['offline', 'tap', 'screenshot', 'offline'])
+  })
+
   it('is not forgotten by the switch a launch sends again', async () => {
     const d = device()
     d.onLaunch = () => { d.lost = 1 }
@@ -334,6 +342,17 @@ describe('SessionChannel.setNetwork', () => {
     }
     guess.leaveSession('s1')
     expect(sentOf(guess)).toEqual(['set true', 'set false', 'set false', 'session:leave'])
+
+    // An online answered only after a later offline was sent says nothing of that one.
+    const crossed = new Channel()
+    const on = crossed.setNetwork('s1', false)
+    const { requestId } = crossed.sent.at(-1) as { requestId: string }
+    const off = crossed.setNetwork('s1', true)
+    crossed.receive({ type: 'network:state', sessionId: 's1', requestId, payload: ONLINE })
+    crossed.answer(OFFLINE)
+    await Promise.all([on, off])
+    crossed.leaveSession('s1')
+    expect(sentOf(crossed)).toEqual(['set false', 'set true', 'set false', 'session:leave'])
 
     const never = new Channel()
     never.leaveSession('s1')

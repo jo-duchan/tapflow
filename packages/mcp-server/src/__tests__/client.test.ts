@@ -1057,6 +1057,17 @@ describe('TapflowClient', () => {
       await vi.waitFor(() => expect(sets()).toEqual([true, false, false, 'session:leave']))
     })
 
+    it('keeps an offline to undo when an earlier online is answered after it was sent', async () => {
+      const both = [client.setNetwork('sess-1', false), client.setNetwork('sess-1', true)]
+      await vi.waitFor(() => expect(sets()).toEqual([false, true]))
+      relay.sentMessages().filter((m) => m['type'] === 'network:set').forEach((m) => {
+        relay.send({ type: 'network:state', sessionId: 'sess-1', requestId: m['requestId'], payload: { offline: (m['payload'] as { offline: boolean }).offline, available: true } })
+      })
+      await Promise.all(both)
+      client.disconnectDevice('sess-1')
+      await vi.waitFor(() => expect(sets()).toEqual([false, true, false, 'session:leave']))
+    })
+
     it('is the environment\'s failure when it was refused', async () => {
       const going = client.setNetwork('sess-1', true).catch((e: unknown) => e)
       await answerTo('network:error', { message: 'No booted device' })

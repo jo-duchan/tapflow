@@ -226,8 +226,8 @@ export abstract class SessionChannel {
   private readonly postures = new Map<string, PosturesPayload>()
   /** How many times each session's device was reported back online by itself: told unasked, so kept. Same lifetime. */
   private readonly networkLosses = new Map<string, number>()
-  /** Sessions whose device this client asked to go offline and has not seen online since: what `leaveSession` undoes. */
-  private readonly tookOffline = new Set<string>()
+  /** Sessions whose device this client asked to go offline and has not seen online since, by the last such request: what `leaveSession` undoes. */
+  private readonly tookOffline = new Map<string, string>()
   /** A gesture this client opened and has not ended, per session — what `leaveSession` closes before it goes. */
   private readonly openGestures = new Map<string, OpenGesture>()
 
@@ -897,7 +897,8 @@ export abstract class SessionChannel {
       NETWORK_ANSWER_MS, what, sessionId,
     )
     // Before the send: an answer that never comes may still have landed.
-    if (offline) this.tookOffline.add(sessionId)
+    if (offline) this.tookOffline.set(sessionId, requestId)
+    const undoes = this.tookOffline.get(sessionId)
     try {
       this.send({ type: 'network:set', sessionId, requestId, payload: { offline } })
     } catch (e) {
@@ -908,7 +909,8 @@ export abstract class SessionChannel {
     if (msg['type'] === 'network:error' || !isNetworkState(msg['payload'])) {
       throw markEnvironmentFailure(this.failed(sessionId, `${what} failed: ${typeof msg['message'] === 'string' ? msg['message'] : 'the answer could not be read'}`))
     }
-    if (isBackOnline(msg['payload'])) this.tookOffline.delete(sessionId)
+    // Not an offline sent after this one: its answer is still to come.
+    if (isBackOnline(msg['payload']) && this.tookOffline.get(sessionId) === undoes) this.tookOffline.delete(sessionId)
     return msg['payload']
   }
 

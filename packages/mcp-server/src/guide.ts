@@ -76,7 +76,7 @@ Goal: find real defects in the requested feature and prove each with evidence. L
 - Overlapping or clipped text: report only when clearly visible.
 
 ## 3. Not testable here: list, never attempt
-Rotation, dark mode, font size, locale and RTL, network throttling, push notifications, calls, location, paste and autofill, long-press, multi-touch, granting or revoking permissions outside the app, performance, contrast, screen-reader order. If the feature depends on one, write "untested: <item> (no tool)". Network loss: only inside a run_flow, with setNetwork: offline (undone when the flow ends). Never describe how it behaves.
+Rotation, dark mode, font size, locale and RTL, network throttling, push notifications, calls, location, paste and autofill, long-press, multi-touch, granting or revoking permissions outside the app, performance, contrast, screen-reader order. If the feature depends on one, write "untested: <item> (no tool)". Network loss: only inside a run_flow, with setNetwork: offline (undone when the flow ends, unless the result says networkNotRestored). Never describe how it behaves.
 
 ## 4. Before calling something a bug
 - Read the tree again after the action. A missing element may still be loading: check a few times first.

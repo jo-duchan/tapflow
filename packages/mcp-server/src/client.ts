@@ -685,8 +685,8 @@ export class TapflowClient {
   private readonly networks = new Map<string, NetworkStatePayload>()
   /** How many times each session's device was reported back online by itself. */
   private readonly networkLosses = new Map<string, number>()
-  /** Sessions whose device this client asked to go offline and has not seen online since: what a leave undoes. */
-  private readonly tookOffline = new Set<string>()
+  /** Sessions whose device this client asked to go offline and has not seen online since, by the last such request: what a leave undoes. */
+  private readonly tookOffline = new Map<string, string>()
   /** The latest postures the relay sent for each session — what `run_flow`'s `setPosture` picks an id from. */
   private readonly postures = new Map<string, PosturesPayload>()
 
@@ -1626,7 +1626,8 @@ export class TapflowClient {
       (m) => (m['type'] === 'network:state' || m['type'] === 'network:error') && m['sessionId'] === sessionId && m['requestId'] === requestId,
       NETWORK_ANSWER_MS, sessionId,
     )
-    if (offline) this.tookOffline.add(sessionId)
+    if (offline) this.tookOffline.set(sessionId, requestId)
+    const undoes = this.tookOffline.get(sessionId)
     try {
       this.send({ type: 'network:set', sessionId, requestId, payload: { offline } })
     } catch (e) {
@@ -1643,7 +1644,8 @@ export class TapflowClient {
     if (msg['type'] === 'network:error' || !isNetworkState(msg['payload'])) {
       throw new EnvironmentStepError(this.failed(sessionId, `${what} failed: ${typeof msg['message'] === 'string' ? msg['message'] : 'the answer could not be read'}`).message)
     }
-    if (isBackOnline(msg['payload'])) this.tookOffline.delete(sessionId)
+    // Not an offline sent after this one: its answer is still to come.
+    if (isBackOnline(msg['payload']) && this.tookOffline.get(sessionId) === undoes) this.tookOffline.delete(sessionId)
     return msg['payload']
   }
 
@@ -1652,7 +1654,8 @@ export class TapflowClient {
     return this.networkLosses.get(sessionId) ?? 0
   }
 
-  /** Whether the device was last heard to be offline: `undefined` when it never said, or could not confirm being online. */
+  /** Whether the device was last heard to be offline: `undefined` when it never said, or could not confirm being
+   *  online. An offline it could not confirm still counts: somebody asked for it, and a flow should leave it so. */
   isOffline(sessionId: string): boolean | undefined {
     const said = this.networks.get(sessionId)
     if (said === undefined) return undefined

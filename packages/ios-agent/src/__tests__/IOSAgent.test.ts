@@ -7547,6 +7547,25 @@ describe('IOSAgent', () => {
       browser.close()
     })
 
+    it('switches in the order asked, even while it still has to ask whether the device is up', async () => {
+      // A cancelled flow's `online` overtaking its `offline` leaves the device offline after the leave.
+      const agent = new IOSAgent({ intervalMs: 50 }, mockSimctl(true))
+      await agent.connect(`ws://127.0.0.1:${port}`)
+      const browser = await bootedSession(agent)
+      for (const state of internals(agent).deviceStates.values()) state.booted = false
+      const lookups = [60, 0]
+      vi.spyOn(agent as unknown as { isBooted: (id: string) => Promise<boolean> }, 'isBooted')
+        .mockImplementation(async () => { await new Promise((r) => setTimeout(r, lookups.shift() ?? 0)); return true })
+
+      for (const [requestId, offline] of [['rq-first', true], ['rq-second', false]] as const) {
+        browser.send(JSON.stringify({ type: 'network:set', requestId, sessionId: agent.sessionId, payload: { offline } }))
+      }
+      expect((await waitForType(browser, 'network:state')).requestId).toBe('rq-first')
+
+      agent.disconnect()
+      browser.close()
+    })
+
     it('resolves the capability entry points against simctl when the cache says nothing is up', async () => {
       // `setNetworkOffline`/`networkState` are the in-process path — no session id, so they *find*
       // the device. They read `booted`, which `initDeviceStates` clears on every reconnect, so after

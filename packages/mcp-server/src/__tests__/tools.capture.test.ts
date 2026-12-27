@@ -1019,6 +1019,20 @@ describe('MCP Flow Capture', () => {
     expect(body).not.toHaveProperty('networkNotRestored')
   })
 
+  it('keeps the first replay\'s warning when nothing after it could have brought the device back', async () => {
+    const h = harness()
+    await h.call('connect_device', { sessionId: 's1', capture: true })
+    await h.call('launch_app', { sessionId: 's1', buildId: 1 })
+    await h.json('run_flow', { sessionId: 's1', flow: 'name: t\nsteps:\n  - tapOn: { id: login }\n  - setNetwork: offline\n' })
+    const listed = ((await h.json('list_captured_steps')).body as unknown as Listed).steps
+    // An agent too old for the run reset, and a second replay that stops before it switches anything.
+    h.client.runReset.mockResolvedValue(undefined as never)
+    h.client.setNetwork.mockImplementation((async (_s: string, offline: boolean) => (offline ? { offline, available: true } : { offline: true, available: false, reason: 'filter-unavailable' })) as never)
+    h.client.tap.mockImplementationOnce(async () => {}).mockImplementation(async () => { throw new Error('Input failed (malformed)') })
+    const { body } = await h.json('capture_flow', { sessionId: 's1', name: 'f', drop: [listed.length] })
+    expect(body).toMatchObject({ verified: true, networkNotRestored: expect.stringContaining('network filter') })
+  })
+
   it('lists where a run_flow put the network back to, so the steps after it start where the agent\'s did', async () => {
     const h = harness()
     await h.call('connect_device', { sessionId: 's1', capture: true })

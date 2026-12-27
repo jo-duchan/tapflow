@@ -4363,7 +4363,15 @@ export class IOSAgent implements DeviceAgent, NetworkControlCapability, Posturab
     }
   }
 
-  private async handleNetworkSet(sessionId: string, offline: boolean, requestId: string): Promise<void> {
+  /** In the order they came: `deviceFor` can wait on simctl, and a cancelled flow's `online` overtook its `offline`. */
+  private handleNetworkSet(sessionId: string, offline: boolean, requestId: string): Promise<void> {
+    const run = this.networkTurn.then(() => this.switchNetwork(sessionId, offline, requestId))
+    this.networkTurn = run.catch(() => {})
+    return run
+  }
+  private networkTurn: Promise<void> = Promise.resolve()
+
+  private async switchNetwork(sessionId: string, offline: boolean, requestId: string): Promise<void> {
     const deviceId = await this.deviceFor(sessionId)
     if (!deviceId) {
       this.sendMsg({

@@ -1,6 +1,7 @@
 ---
 "@tapflowio/flow-runner": minor
 "@tapflowio/mcp-server": minor
+"@tapflowio/ios-agent": patch
 "@tapflowio/relay": patch
 "tapflow": minor
 ---
