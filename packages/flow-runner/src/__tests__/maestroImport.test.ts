@@ -228,6 +228,18 @@ tags:
     expect(gaps(g).map((i) => i.reason)).toEqual(['unsupported-option', 'unsupported-option'])
   })
 
+  it('takes setAirplaneMode as setNetwork in both its forms, and says where it differs; a toggle names no target', () => {
+    const r = one('- setAirplaneMode: enabled\n- setAirplaneMode:\n    value: disabled\n')
+    expect(gaps(r)).toEqual([])
+    const steps = stepItems(r)
+    expect(steps.map((i) => i.step)).toEqual([{ setNetwork: 'offline' }, { setNetwork: 'online' }])
+    expect(steps[0]!.detail).toMatch(/on iOS this really takes the device offline/)
+    expect(gaps(one('- setAirplaneMode: on\n- toggleAirplaneMode\n')).map((g) => [g.reason, g.detail])).toEqual([
+      ['unsupported-option', '"setAirplaneMode" must be enabled or disabled, not on'],
+      ['no-step', expect.stringContaining('does not say which it leads to')],
+    ])
+  })
+
   it('makes setOrientation values other than portrait gaps, since tapflow says only upright or sideways', () => {
     expect(gaps(one('- setOrientation: LANDSCAPE_LEFT\n- setOrientation: UPSIDE_DOWN\n')).map((g) => g.reason)).toEqual(['unsupported-option', 'unsupported-option'])
   })

@@ -1,11 +1,12 @@
 import { Pace, positions, TRANSITION_MS, type LastAction } from './pace.js'
 import type { UIElement } from '@tapflowio/agent-core'
-import type { ChromePayload, LaunchApplied, LaunchOptions, ReachResult } from '@tapflowio/protocol'
-import { EXPECTING_STEPS, type Flow, type InElement, type KeyModifier, type Selector, type Step, type ScrollDirection, type Viewport } from './schema.js'
+import type { ChromePayload, LaunchApplied, LaunchOptions, NetworkStatePayload, ReachResult } from '@tapflowio/protocol'
+import { EXPECTING_STEPS, type Flow, type InElement, type KeyModifier, type NetworkPosition, type Selector, type Step, type ScrollDirection, type Viewport } from './schema.js'
 import { describeAnchor, effectPending, EffectWatch, observeEffect, judgeEffect, unmetAnchors, type EffectVerdict, type StepExpect } from './effect.js'
 import { matchSelector } from './selector.js'
 import { AIMED, contains, holds, sameBox, sitsIn } from './capture/match.js'
 import { controlIn, controlSelectors, onOff, pressedAgain, REACH_AGREE, sameFrame, type Pressed } from './controls.js'
+import { FlowNetwork, LOST } from './network.js'
 import { exactUntil, selectorFor, suggestSelectors, type SelectorSuggestion } from './suggest.js'
 import { DeviceLacksError, EnvironmentStepError, isEnvironmentStepFailure, markEnvironmentFailure, TransientQueryError } from './errors.js'
 import {
@@ -69,6 +70,15 @@ export interface FlowDriver {
    */
   setPosture(posture: 'folded' | 'unfolded', timeoutMs: number): Promise<void>
   /**
+   * Take the device offline or bring it back, and resolve to what it answers. The driver judges nothing: `available:
+   * false` is an answer, and `FlowNetwork` reads it. Optional, for a driver written before it: a flow with a
+   * `setNetwork` then fails as the environment's.
+   */
+  setNetwork?(offline: boolean): Promise<NetworkStatePayload>
+  /** How many times this device has been reported back online by itself (`enforcement-lost`). It is told unasked, and
+   *  the next answer hides it, so it is counted rather than read from the latest state. */
+  networkLost?(): number
+  /**
    * Where touches meant for elements land, judged by the device rather than by a frame's centre (#1125). Points are in
    * the app's interface, as a selector's centre is. Optional: a driver without it taps the centre, and the step says
    * the tap was not checked.
@@ -127,6 +137,11 @@ export interface EngineOptions {
    * run.
    */
   observeEffects?: boolean
+  /**
+   * Where the network is left when a flow that switched it ends (default online). `offline` for a host whose caller had
+   * the device offline before the flow: `run_flow`.
+   */
+  networkAfter?: NetworkPosition
   /**
    * The clock the engine's waits read and sleep by: `launchApp`'s wait for the first screen, the wait for a still screen
    * before a point touch or swipe, with `observeEffects` the settled read after each touch and the confirming one after
@@ -249,6 +264,13 @@ export interface FlowResult {
    * fold. Environmental, and like `failedBeforeRun` it does not make the device suspect.
    */
   deviceLacks?: true
+  /** The flow switched the network, and this is where the run put it back to. Absent when there was nothing to put back. */
+  networkRestored?: NetworkPosition
+  /**
+   * The flow switched the network and it could not be put back: why. **The flow's own status stands** — what it checked
+   * was checked — but the device may still be offline, so nothing else should be run on it.
+   */
+  networkNotRestored?: string
   /**
    * The last action this run sent and the last move it saw, or the ones it was given (`EngineOptions.lastAction`), for
    * the next run on the session to pick up. Not for a report: it holds a whole screen.
@@ -355,6 +377,7 @@ function describeStep(step: Step): string {
     case 'pinch': return `pinch(${Array.isArray(step.on) ? `[${step.on.join(',')}]` : describeSelector(step.on)}, ×${step.scale})`
     case 'setOrientation': return `setOrientation(${step.orientation})`
     case 'setPosture': return `setPosture(${step.posture})`
+    case 'setNetwork': return `setNetwork(${step.network})`
   }
 }
 
@@ -1630,7 +1653,7 @@ function pinchFingers(center: [number, number], scale: number): { start: PinchFi
 
 // Resolves to what a launch applied; every other step to nothing.
 async function executeStep(
-  step: Step, flow: Flow, driver: FlowDriver, timeoutMs: number, pace: Pace,
+  step: Exclude<Step, { type: 'setNetwork' }>, flow: Flow, driver: FlowDriver, timeoutMs: number, pace: Pace,
   secrets: EngineOptions['secrets'], report: StepReport,
 ): Promise<LaunchApplied | void> {
   // A wait that compares reads over time keeps the whole interval; a check of a condition takes the pace's gap (#1505 E).
@@ -1958,7 +1981,30 @@ export function firstPointStep(flow: Pick<Flow, 'steps'>): number {
     || (s.type === 'pinch' && Array.isArray(s.on)))
 }
 
+/** Steps that can stand between an offline device and the launch that starts its app: they touch and read nothing of the app's. */
+const BEFORE_LAUNCH: ReadonlySet<Step['type']> = new Set(['clearState', 'setOrientation', 'setPosture', 'setNetwork'])
+
+/** Whether `launchApp` is the next thing after step `index` that has to do with the app. */
+const appStartsNext = (flow: Flow, index: number): boolean =>
+  flow.steps.slice(index + 1).find((s) => !BEFORE_LAUNCH.has(s.type))?.type === 'launchApp'
+
 export async function runFlow(flow: Flow, driver: FlowDriver, options: EngineOptions = {}): Promise<FlowResult> {
+  const network = new FlowNetwork(driver, options.clock ?? REAL_CLOCK, options.networkAfter ?? 'online')
+  let result: FlowResult
+  try {
+    result = await runSteps(flow, driver, options, network)
+  } catch (e) {
+    await network.restore()
+    throw e
+  }
+  // After the last screen was taken, so the picture is of the app as the flow left it.
+  const { restored, notRestored } = await network.restore()
+  if (restored) result.networkRestored = restored
+  if (notRestored !== undefined) result.networkNotRestored = notRestored
+  return result
+}
+
+async function runSteps(flow: Flow, driver: FlowDriver, options: EngineOptions, network: FlowNetwork): Promise<FlowResult> {
   const timeoutMs = normalizeTimeoutMs(options.defaultTimeoutMs ?? DEFAULT_TIMEOUT_MS, 'default timeout')
   const pollIntervalMs = options.pollIntervalMs ?? DEFAULT_POLL_INTERVAL_MS
   const pace = new Pace(pollIntervalMs, options.clock ?? REAL_CLOCK)
@@ -2023,7 +2069,9 @@ export async function runFlow(flow: Flow, driver: FlowDriver, options: EngineOpt
           throw new EnvironmentStepError(`the screen before this touch could not be read within ${timeoutMs / 1000}s, so what it does could not be told from what was there already: it was not sent`)
         }
       }
-      const applied = await executeStep(step, flow, paced, timeoutMs, pace, options.secrets, report)
+      const applied = step.type === 'setNetwork' ? await network.set(step.network, appStartsNext(flow, index))
+        : await executeStep(step, flow, paced, timeoutMs, pace, options.secrets, report)
+      if (step.type === 'launchApp') await network.launched()
       if (!CHECK_STEPS.has(step.type) && !SELF_PACED.has(step.type)) pace.acted()
       if (expect && !SELF_PACED.has(step.type)) await confirmEffect(paced, expect, report, timeoutMs, pace)
       // A turn too: what it brought must not be taken for a later touch's.
@@ -2033,6 +2081,7 @@ export async function runFlow(flow: Flow, driver: FlowDriver, options: EngineOpt
           ...(report.touched ? { touched: report.touched } : {}),
         }, options.clock)
       }
+      network.assertHeld()
       // Known only once the launch answers, so the start mark carries the name without the relay's defaults.
       const name = step.type === 'launchApp' && applied ? describeLaunch(step.options, applied)
         : report.already ? `${started}: already ${onOff(step.type === 'turnOn')}${expect ? ', expect not checked' : ''}` : started
@@ -2043,9 +2092,12 @@ export async function runFlow(flow: Flow, driver: FlowDriver, options: EngineOpt
       options.onStep?.({ index, name, phase: 'end', status: 'passed' })
     } catch (e) {
       const name = started
-      const message = e instanceof Error ? e.message : String(e)
+      const said = e instanceof Error ? e.message : String(e)
+      // An app that behaved as online because it was: the check that failed is not the product's.
+      const broke = network.brokeOffline() && said !== LOST
+      const message = broke ? `${said} — ${LOST}` : said
       failureMessage = `${name}: ${message}`
-      if (failureKind === undefined) failureKind = isEnvironmentStepFailure(e) ? 'environment' : 'product'
+      if (failureKind === undefined) failureKind = broke || isEnvironmentStepFailure(e) ? 'environment' : 'product'
       if (e instanceof DeviceLacksError) deviceLacks = true
       const suggestions = e instanceof StepFailure ? e.suggestions : undefined
       const anchorFailure = e instanceof StepFailure ? e.anchorFailure : undefined

@@ -25,8 +25,8 @@ const mocks = vi.hoisted(() => ({
 
 vi.mock('@tapflowio/flow-runner', async (importOriginal) => ({
   // The real tap and token resolution: these tests feed it frames and tokens and check what reaches the relay.
-  ...(({ VideoTap, resolveToken, tokenRefusal, fetchWithToken, fixedToken, isEligible, lookupBuild, parseTagList, retryAdmission, admissionRefusalOf, AdmissionRefusedError, parseServiceTier, describeConnectError, formatError, refusedFlow, unavailableButton, unavailableButtonMessage, missingSecret, missingSecretMessage }) => ({
-    VideoTap, resolveToken, tokenRefusal, fetchWithToken, fixedToken, isEligible, lookupBuild, parseTagList, retryAdmission, admissionRefusalOf, AdmissionRefusedError, parseServiceTier, describeConnectError, formatError, refusedFlow, unavailableButton, unavailableButtonMessage, missingSecret, missingSecretMessage,
+  ...(({ VideoTap, resolveToken, tokenRefusal, fetchWithToken, fixedToken, isEligible, lookupBuild, parseTagList, retryAdmission, admissionRefusalOf, AdmissionRefusedError, parseServiceTier, describeConnectError, formatError, refusedFlow, unavailableButton, unavailableButtonMessage, missingSecret, missingSecretMessage, toJUnitXmlSuites }) => ({
+    VideoTap, resolveToken, tokenRefusal, fetchWithToken, fixedToken, isEligible, lookupBuild, parseTagList, retryAdmission, admissionRefusalOf, AdmissionRefusedError, parseServiceTier, describeConnectError, formatError, refusedFlow, unavailableButton, unavailableButtonMessage, missingSecret, missingSecretMessage, toJUnitXmlSuites,
   }))(
     await importOriginal<typeof import('@tapflowio/flow-runner')>(),
   ),
@@ -127,6 +127,36 @@ describe('cmdFlowRun exit codes (#543)', () => {
     })
     await run([flowFile('a.yaml')])
     expect(mocks.activity.mock.calls).toEqual([['s1', 'step 2: inputText (7 chars)']])
+  })
+
+  describe('a device whose network could not be put back (#1552)', () => {
+    const stuck = (status: 'passed' | 'failed') => ({ ...resultOf(status), networkNotRestored: 'no answer' })
+    const errors = () => vi.mocked(console.error).mock.calls.map((c) => String(c[0]))
+
+    it('runs nothing more on it, and counts the rest as not run', async () => {
+      mocks.runFlow.mockResolvedValueOnce(resultOf('passed')).mockResolvedValueOnce(stuck('passed'))
+      const junit = path.join(dir, 'r.xml')
+      await run([flowFile('a.yaml'), flowFile('b.yaml'), flowFile('c.yaml')], { junit })
+      expect(mocks.runFlow).toHaveBeenCalledTimes(2)
+      expect(process.exitCode).toBe(2)
+      expect(errors()).toContain('✗ 1 flow not run: an earlier flow left the device offline')
+      const xml = fs.readFileSync(junit, 'utf-8')
+      expect(xml).toMatch(/c\.yaml[\s\S]*<error message="not run: an earlier flow left the device offline"/)
+      expect(xml).toContain('tests="3"')
+    })
+
+    it('keeps a product failure\'s exit code', async () => {
+      mocks.runFlow.mockResolvedValueOnce(stuck('failed'))
+      await run([flowFile('a.yaml'), flowFile('b.yaml')])
+      expect(process.exitCode).toBe(1)
+    })
+
+    it('only warns after the last flow', async () => {
+      mocks.runFlow.mockResolvedValueOnce(stuck('passed'))
+      await run([flowFile('a.yaml')])
+      expect(process.exitCode).toBe(0)
+      expect(errors().some((l) => l.includes('may still be offline'))).toBe(true)
+    })
   })
 
   // Flow Capture: a flow types only the secrets the run names, and the run reads them before it touches a device.

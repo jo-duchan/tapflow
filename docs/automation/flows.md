@@ -61,6 +61,7 @@ These steps cover most scenarios.
 | `pinch` | `{ on, scale, durationMs? }` | Two fingers about the center of an element or a point. See [Pinch](#pinch). |
 | `setOrientation` | `portrait` or `landscape` | Turns the device upright or sideways. See [Orientation and posture](#orientation-and-posture). |
 | `setPosture` | `folded` or `unfolded` | Folds or unfolds a foldable device. See [Orientation and posture](#orientation-and-posture). |
+| `setNetwork` | `offline` or `online` | Takes the device offline or brings it back online. See [Going offline](#going-offline). |
 
 There is no fixed `sleep` step. Waiting is always condition-based. To wait for a transition, give `assertVisible` a `timeout`.
 
@@ -357,6 +358,41 @@ A foldable on Android 15 or later puts up a "Swipe up to continue" lock screen w
 
 A step the device cannot do ends as an environment failure. `setPosture` fails this way on a device that does not fold. `setOrientation` fails this way on a device that does not report which way it is held: an iOS device with more than one panel, or an Android device streaming over scrcpy without gRPC. With `--parallel`, the worker does not leave the device over this failure, because other flows still run fine on it.
 
+### Going offline {#going-offline}
+
+`setNetwork` takes the device offline (`offline`) and brings it back (`online`), so a flow can check offline banners, failed requests and retries.
+
+```yaml
+- tapOn: "Upload"
+- setNetwork: offline
+- assertVisible: "Upload failed"
+- setNetwork: online
+- tapOn: "Try again"
+- assertVisible: { text: "Uploaded", timeout: 20 }
+```
+
+The step waits until the device reports the change. A request the app has in progress fails within about a second, so a small upload can finish before it is cut. Use a file large enough to still be uploading.
+
+To check how the app starts with no connection, go offline first, then clear the app and launch it. `clearState` also stops the app: without it, `launchApp` only brings a running app forward ([Resetting state](#resetting-state)).
+
+```yaml
+- setNetwork: offline
+- clearState
+- launchApp
+- assertVisible: "No connection"
+```
+
+Check a screen in a WebView on iOS this way too. A WebView that is already open keeps its connections, and its requests can still succeed ([Network control limits](/testing/network-control#limits)).
+
+**`tapflow flow run` brings the device back online when a flow ends**, passed or failed, so the next flow does not start offline. If it cannot, the flow's own result stands, but no more flows run on that device. Flows left with no device to run them are counted as not run, and the run exits with code 2, or 1 if a flow failed in the app. When you cancel a run, tapflow asks the device to go back online and exits without waiting for the answer. The MCP server's `run_flow` puts the network back as it was before the flow.
+
+On iOS, `setNetwork: offline` has two requirements:
+
+- The [network extension](/operate/network-extension) is installed on every Mac that runs the flows, CI Macs included.
+- The flow launches the app with `launchApp`, before this step or right after it. Only `clearState`, `setOrientation` and `setPosture` can come between. tapflow can take an app offline only if tapflow launched it.
+
+The step ends as an environment failure when one of these is missing, or when the device does not confirm the change on either platform. On iOS, a flow also ends this way when the device comes back online by itself, because what it checked while offline can no longer be trusted.
+
 ### Resetting state
 
 `clearState` wipes the app data so every run starts from the same state. It uses `pm clear` on Android and empties the app data container on iOS. The installed binary survives either way, so you can follow `clearState` with `launchApp`.
@@ -449,7 +485,7 @@ The exit codes are a contract so CI can tell what happened.
 |------|---------|
 | `0` | At least one flow ran, and every flow that ran passed |
 | `1` | At least one product failure, including a run with both product and environment failures |
-| `2` | Environment/config error before execution, every failed flow was environmental, or a `--parallel` run with no product failure left flows that no device ran |
+| `2` | Environment/config error before execution, every failed flow was environmental, or a run with no product failure left flows that no device ran |
 | `130` | Cancelled by `SIGINT` (Ctrl+C, or a cancelled GitHub Actions job) |
 | `143` | Cancelled by `SIGTERM` (what `kill` sends by default) |
 
@@ -491,6 +527,7 @@ tapflow flow import --from maestro .maestro/
 | `clearState`, `tapOn`, `longPressOn`, `assertVisible`, `scroll`, `setOrientation: PORTRAIT` | The step of the same name. `longPressOn` holds for 3000 ms, as Maestro does. |
 | `inputText` | `inputText`. Text that is a whole `${NAME}` becomes `inputText: { secret: NAME }`, so its value is in neither the flow nor the report. See [Secrets](#secrets). The secret is named after where the value comes from: `--env` or a variable never set keeps its own name, and a value written in an `env` keeps the name it was set under. |
 | `openLink` | `openUrl` |
+| `setAirplaneMode` | `setNetwork`: `enabled` becomes `offline`, `disabled` becomes `online`. Maestro's command does nothing on iOS, while `setNetwork` takes the simulator offline and needs [the setup for it](#going-offline). A flow that relied on an earlier one to go offline needs its own `setNetwork: offline`, since tapflow goes back online after each flow. |
 | `back` | `pressButton: back` |
 | `extendedWaitUntil` with `visible` | `assertVisible` with the same `timeout` |
 | `scrollUntilVisible` | `scroll` with `until`. The search ends when Maestro's `timeout` (20 s when it is not given) runs out, or sooner, at the end of the list, when three swipes move nothing. tapflow stops at an element whose center it can reach, even when part of it is cut off, where Maestro keeps scrolling until the whole of it is in view. |
@@ -514,7 +551,7 @@ The conversion aims never to let a step pass where Maestro's command would have 
 A command that cannot be converted is a gap in the report, with its file, line and source text. A flow with a gap gets no flow file. These are gaps:
 
 - A flow file with no config section, or with one that names neither `appId` nor `url`, subflows included. Maestro refuses to run such a file.
-- Commands with no tapflow step, such as `takeScreenshot`, `hideKeyboard`, `copyTextFrom`, `doubleTapOn` and `retry`, and scripts: `evalScript`, `runScript` and `assertTrue`.
+- Commands with no tapflow step, such as `takeScreenshot`, `hideKeyboard`, `toggleAirplaneMode`, `copyTextFrom`, `doubleTapOn` and `retry`, and scripts: `evalScript`, `runScript` and `assertTrue`.
 - `repeat` with `while`, `runFlow` with `when`, and `onFlowStart` / `onFlowComplete` hooks.
 - `optional: true`, since a tapflow step either runs or fails the flow.
 - Selector options with no counterpart: relative position (`below`, `above`, `leftOf`, `rightOf`), hierarchy (`childOf`, `containsChild`, `containsDescendants`), state (`enabled`, `selected`, `focused`, and `checked` anywhere but in `assertVisible` and the `visible` of `extendedWaitUntil`), size (`width`, `height`, `tolerance`), `traits`, `css` and `point`.

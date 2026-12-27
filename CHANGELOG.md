@@ -7,8 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- **A flow can take the device offline with `setNetwork: offline` and bring it back with `setNetwork: online`.** Use it to check offline banners, a request cut partway and retries. The device goes back online when the flow ends, passed or failed, and a cancelled run asks it to. On iOS it needs the network extension on the Mac that runs the device; without it, the step ends as an environment failure. Works in `tapflow flow run` and the MCP `run_flow` tool, and `tapflow flow import` converts Maestro's `setAirplaneMode` to it. When the network could not be put back, `flow run` runs nothing more on that device, and `run_flow` and `capture_flow` say so in `networkNotRestored`. Update `tapflow` and the MCP server wherever flows run: older versions refuse the step ([#1552](https://github.com/jo-duchan/tapflow/issues/1552)).
+
 ### Fixed
 
+- iOS: two network switches sent close together right after the agent reconnected are applied in the order they were sent. A device could stay offline after the later one asked for online ([#1552](https://github.com/jo-duchan/tapflow/issues/1552)).
 - **On Android, Bring device online waits until the device has a network again.** The button showed the device online about two seconds before its network was back, so a request made right away failed. Taking the device offline waits in the same way. The wait is at most five seconds. If the device still has a network five seconds after going offline, tapflow says it could not confirm the change. Update the agent on the Mac.
 - **An Android emulator left offline goes back online before it is reported ready.** It used to start going back online only afterwards, so an app launched right away, as a flow run does, could start offline. It could also undo a **Take device offline** pressed at that moment. tapflow waits up to five seconds for the network, so starting such an emulator takes about two seconds longer.
 

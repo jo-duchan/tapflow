@@ -169,7 +169,7 @@ const ASSERTIONS: ReadonlySet<string> = new Set([
 const CONVERTIBLE: ReadonlySet<string> = new Set([
   'launchApp', 'clearState', 'tapOn', 'longPressOn', 'assertVisible', 'assertNotVisible', 'extendedWaitUntil',
   'scrollUntilVisible', 'waitForAnimationToEnd', 'eraseText', 'pressKey', 'back', 'openLink', 'scroll', 'swipe',
-  'setOrientation', 'inputText',
+  'setOrientation', 'setAirplaneMode', 'inputText',
 ])
 const SCRIPTS: ReadonlySet<string> = new Set(['evalScript', 'runScript', 'assertTrue'])
 
@@ -196,6 +196,8 @@ const WAIT_OPTIONS: ReadonlySet<string> = new Set(['retryTapIfNoChange', 'waitTo
 
 const TEXT_DETAIL = 'Maestro\'s text also matches hint text and ignores case; tapflow matches the label exactly, so an element found by its hint or in another case fails on replay'
 const TEXT_AS_WRITTEN_DETAIL = 'Maestro reads this text as a pattern or as the text itself; tapflow matches it as written, so an element only the pattern finds fails on replay'
+// Maestro's does nothing on iOS and passes, and outlives the flow that sets it.
+const AIRPLANE_DETAIL = 'on iOS this really takes the device offline, where Maestro\'s does nothing; and the network is put back when the flow ends, so a later file does not start offline'
 const LABEL_DETAIL = 'a step description; tapflow names a step by what it acts on'
 const LAUNCH_PERMISSIONS_DETAIL = 'Maestro\'s launchApp allows every permission unless told otherwise; tapflow grants none, so a permission prompt the app shows fails the step after it'
 const SCROLL_UNTIL_DETAIL = 'tapflow stops at an element whose centre it can reach, even when part of it is cut off, where Maestro keeps scrolling until the whole of it is in view'
@@ -846,6 +848,8 @@ function repeat(rawArg: unknown, argNode: Node | null, at: At, vars: Vars, ctx: 
 
 function convertCommand(name: string, rawArg: unknown, at: At, vars: Vars, ctx: Context): void {
   if (SCRIPTS.has(name)) throw new Gap('script', `tapflow runs no JavaScript, so "${name}" cannot be converted`)
+  // Which way it goes depends on where the device was, which is not in the file.
+  if (name === 'toggleAirplaneMode') throw new Gap('no-step', 'tapflow\'s setNetwork names offline or online, and "toggleAirplaneMode" does not say which it leads to')
   if (!CONVERTIBLE.has(name)) throw new Gap('no-step', `tapflow has no step for Maestro's "${name}"`)
   // Typed text is read before substitution, so `${NAME}` becomes a secret rather than the value it holds.
   if (name === 'inputText') return inputText(rawArg, at, vars, ctx)
@@ -986,6 +990,19 @@ function convertCommand(name: string, rawArg: unknown, at: At, vars: Vars, ctx: 
         throw new Gap('unsupported-option', `tapflow's setOrientation is portrait or landscape, with no ${String(orientation)}`)
       }
       step(ctx, at, { type: 'setOrientation', orientation: 'portrait' })
+      return
+    }
+    case 'setAirplaneMode': {
+      let mode: unknown = arg
+      if (isRecord(arg)) {
+        const { value, label, optional, ...rest } = arg
+        rejectOptional(optional, at, name)
+        rejectKeys(rest, name)
+        if (label !== undefined) removed(at, name, LABEL_DETAIL)
+        mode = value
+      }
+      if (mode !== 'enabled' && mode !== 'disabled') throw new Gap('unsupported-option', `"setAirplaneMode" must be enabled or disabled, not ${String(mode)}`)
+      step(ctx, at, { type: 'setNetwork', network: mode === 'enabled' ? 'offline' : 'online' }, AIRPLANE_DETAIL)
       return
     }
     default:

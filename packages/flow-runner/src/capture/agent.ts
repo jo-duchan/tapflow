@@ -3,7 +3,7 @@ import type { ReachResult, TouchLanding, TouchObservation } from '@tapflowio/pro
 import { matchSelector } from '../selector.js'
 import { controlSelectors, pressedAgain } from '../controls.js'
 import { firstPointStep } from '../engine.js'
-import { isSecretName, type InElement, type Selector, type Step, type Viewport } from '../schema.js'
+import { isSecretName, type InElement, type NetworkPosition, type Selector, type Step, type Viewport } from '../schema.js'
 import { keyboardArea } from '../effect.js'
 import { expectedFor, type ExpectWarning } from './expected.js'
 import { mentionsSecret, secretPieces, selectorHoldsSecret, stepHoldsSecret } from './secrets.js'
@@ -59,7 +59,12 @@ export type AgentAction = (
    * A `run_flow` the agent ran: its steps as parsed, and how many of them passed (all of them when it passed). Written by
    * the agent, not observed, so a flow keeps saying so (`origin: 'agent-step'`).
    */
-  | { kind: 'flow'; block: number; steps: Step[]; passed: number; source: { path?: string; hash: string } }
+  | {
+      kind: 'flow'; block: number; steps: Step[]; passed: number; source: { path?: string; hash: string }
+      /** Where the run put the network back to when it ended (`FlowResult.networkRestored`), whether it passed or failed:
+       *  the steps after the block were done there, so a flow made of them has to go there too. */
+      restored?: NetworkPosition
+    }
 ) & { at: number }
 
 /** A UI tree the agent or its engine read, and when (`query_ui_tree`, an element tap's own read). */
@@ -270,6 +275,10 @@ export function agentSteps(capture: AgentCapture): AgentStep[] {
         a.steps.forEach((step, k) => out.push({
           raw: raw(a.at), step, origin: 'agent-step', block: a.block, ...(k >= a.passed ? { failed: true as const } : {}),
         }))
+        // Only where a switch of the block's is in the list to be undone: one that failed is refused from a flow anyway.
+        if (a.restored && a.steps.slice(0, a.passed).some((s) => s.type === 'setNetwork')) {
+          out.push({ raw: raw(a.at), step: { type: 'setNetwork', network: a.restored }, origin: 'agent-step', block: a.block })
+        }
         break
     }
     const last = out.at(-1)
@@ -412,7 +421,7 @@ const NO_EXPECTATION = 'Warning: no expectation — the flow checks only that ea
 
 /** Steps that do something, beyond starting the app. */
 const ACTING = new Set<Step['type']>(['tapOn', 'turnOn', 'turnOff', 'tapPoint', 'longPressOn', 'longPressPoint', 'inputText', 'inputSecret', 'pressKey',
-  'imeAction', 'swipe', 'scroll', 'openUrl', 'pressButton', 'pinch', 'setOrientation', 'setPosture'])
+  'imeAction', 'swipe', 'scroll', 'openUrl', 'pressButton', 'pinch', 'setOrientation', 'setPosture', 'setNetwork'])
 
 /** As many steps left out as this, or half of those that act, is called out in the file. */
 const MANY_DROPPED = 3

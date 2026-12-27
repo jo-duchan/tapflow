@@ -346,6 +346,17 @@ describe('flow run --parallel', () => {
     expect(process.exitCode).toBe(0)
   })
 
+  // #1552: the next flow on it would start offline.
+  it('leaves a device whose network could not be put back, whatever the flow came to', async () => {
+    leases(A)
+    mocks.runFlow.mockImplementation(async (flow: { name: string }) => ({ ...result(flow.name), networkNotRestored: 'no answer' }))
+    await cmdFlowRun(flowFiles('one', 'two'), { parallel: 1, platform: 'ios' })
+    expect(mocks.runFlow).toHaveBeenCalledTimes(1)
+    expect(errLines().some((l) => l.includes('could not be put back after this flow (no answer)'))).toBe(true)
+    expect(process.exitCode).toBe(2)
+    expect(logLines().some((l) => l.includes('1/2 flows passed') && l.includes('1 not run'))).toBe(true)
+  })
+
   it('records each device and says which device each flow started on', async () => {
     const urls: [string, unknown][] = []
     vi.stubGlobal('fetch', vi.fn(async (url: string, init: RequestInit) => {

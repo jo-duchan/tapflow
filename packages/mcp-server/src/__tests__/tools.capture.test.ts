@@ -58,6 +58,9 @@ function harness(opts: { observe?: () => Promise<boolean>; platform?: string; la
     releasedByReconnect: vi.fn((_s: string): string | undefined => undefined),
     lastAction: vi.fn((_s: string): LastAction | undefined => undefined),
     leaveCount: vi.fn((_s: string) => 0),
+    isOffline: vi.fn((_s: string): boolean | undefined => undefined),
+    networkLost: vi.fn((_s: string) => 0),
+    setNetwork: vi.fn(async (_s: string, offline: boolean) => ({ offline, available: true as const })),
     noteRun: vi.fn((_s: string, _l: LastAction, _leaves: number) => {}),
     activity: vi.fn(),
     capturePhase: vi.fn(),
@@ -980,6 +983,62 @@ describe('MCP Flow Capture', () => {
     await h.json('run_flow', { sessionId: 's1', flow: 'name: t\nsteps:\n  - tapOn: { id: login }\n' })
     const steps = ((await h.json('list_captured_steps')).body as unknown as Listed).steps
     expect(steps.map((s) => [s.step, s.origin])).toEqual([[{ type: 'tapOn', selector: { id: 'login' } }, 'agent-step']])
+  })
+
+  it('says when a Verify could not bring the device back online, passed or failed', async () => {
+    for (const missing of [false, true]) {
+      const h = harness()
+      await h.call('connect_device', { sessionId: 's1', capture: true })
+      await h.call('launch_app', { sessionId: 's1', buildId: 1 })
+      await h.json('run_flow', { sessionId: 's1', flow: 'name: t\nsteps:\n  - tapOn: { id: login }\n  - setNetwork: offline\n' })
+      const listed = ((await h.json('list_captured_steps')).body as unknown as Listed).steps
+      h.client.setNetwork.mockImplementation((async (_s: string, offline: boolean) => (offline ? { offline, available: true } : { offline: true, available: false, reason: 'filter-unavailable' })) as never)
+      if (missing) h.client.setNetwork.mockImplementation((async () => ({ offline: true, available: false, reason: 'filter-unavailable' })) as never)
+      // Without the step that goes online, bringing it back is left to the run.
+      const { body } = await h.json('capture_flow', { sessionId: 's1', name: 'f', drop: [listed.length] })
+      expect(body).toMatchObject({ verified: !missing, networkNotRestored: expect.stringContaining('network filter') })
+      // Offline by the Verify's doing, so the next flow does not take it for how the device was found.
+      h.client.isOffline.mockReturnValue(true)
+      h.client.setNetwork.mockReset().mockImplementation(async (_s: string, offline: boolean) => ({ offline, available: true as const }))
+      await h.json('run_flow', { sessionId: 's1', flow: 'name: t\nsteps:\n  - setNetwork: offline\n' })
+      expect(h.client.setNetwork.mock.calls.at(-1)?.[1]).toBe(false)
+    }
+  })
+
+  it('says nothing of a first replay left offline once the second, from a reset, came back online', async () => {
+    const h = harness()
+    await h.call('connect_device', { sessionId: 's1', capture: true })
+    await h.call('launch_app', { sessionId: 's1', buildId: 1 })
+    await h.json('run_flow', { sessionId: 's1', flow: 'name: t\nsteps:\n  - tapOn: { id: login }\n  - setNetwork: offline\n' })
+    const listed = ((await h.json('list_captured_steps')).body as unknown as Listed).steps
+    let onlines = 0
+    h.client.setNetwork.mockImplementation((async (_s: string, offline: boolean) => (offline || ++onlines > 1 ? { offline, available: true } : { offline: true, available: false, reason: 'filter-unavailable' })) as never)
+    const { body } = await h.json('capture_flow', { sessionId: 's1', name: 'f', drop: [listed.length] })
+    expect(body['verified']).toBe(true)
+    expect(onlines).toBe(2)
+    expect(body).not.toHaveProperty('networkNotRestored')
+  })
+
+  it('keeps the first replay\'s warning when nothing after it could have brought the device back', async () => {
+    const h = harness()
+    await h.call('connect_device', { sessionId: 's1', capture: true })
+    await h.call('launch_app', { sessionId: 's1', buildId: 1 })
+    await h.json('run_flow', { sessionId: 's1', flow: 'name: t\nsteps:\n  - tapOn: { id: login }\n  - setNetwork: offline\n' })
+    const listed = ((await h.json('list_captured_steps')).body as unknown as Listed).steps
+    // An agent too old for the run reset, and a second replay that stops before it switches anything.
+    h.client.runReset.mockResolvedValue(undefined as never)
+    h.client.setNetwork.mockImplementation((async (_s: string, offline: boolean) => (offline ? { offline, available: true } : { offline: true, available: false, reason: 'filter-unavailable' })) as never)
+    h.client.tap.mockImplementationOnce(async () => {}).mockImplementation(async () => { throw new Error('Input failed (malformed)') })
+    const { body } = await h.json('capture_flow', { sessionId: 's1', name: 'f', drop: [listed.length] })
+    expect(body).toMatchObject({ verified: true, networkNotRestored: expect.stringContaining('network filter') })
+  })
+
+  it('lists where a run_flow put the network back to, so the steps after it start where the agent\'s did', async () => {
+    const h = harness()
+    await h.call('connect_device', { sessionId: 's1', capture: true })
+    await h.json('run_flow', { sessionId: 's1', flow: 'name: t\nsteps:\n  - setNetwork: offline\n' })
+    const steps = ((await h.json('list_captured_steps')).body as unknown as Listed).steps
+    expect(steps.map((s) => s.step)).toEqual([{ type: 'setNetwork', network: 'offline' }, { type: 'setNetwork', network: 'online' }])
   })
 
   // A tap that turned a switch is written as the state it left (`turnOn` / `turnOff`), and replayed so.

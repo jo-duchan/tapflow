@@ -1,9 +1,10 @@
 import { randomUUID } from 'node:crypto'
 import type {
+  NetworkStatePayload,
   BootRefusalReason, BrowserToRelay, CaptureObservation, ChromePayload, DeviceSummary, RunResetReport, PosturesPayload, InputErrorReason, LaunchApplied, LaunchOptions, ReachResult, ReachTarget, SessionTerminatedReason, UIElement,
   CapturePhase,
 } from '@tapflowio/protocol'
-import { AdmissionRefusedError, DeviceLacksError, EnvironmentStepError, TransientQueryError, formatError, markEnvironmentFailure, authHeader, fetchWithToken, fixedToken, lookupBuild, reachRequest, readReachResults, readFieldBody, type FieldRead, tokenRefusal, keyModifierBits, holdStill, MAX_HOLD_MS, type BuildLookup, type KeyModifier, type TokenSource, type LastAction } from '@tapflowio/flow-runner'
+import { AdmissionRefusedError, DeviceLacksError, EnvironmentStepError, TransientQueryError, formatError, markEnvironmentFailure, authHeader, fetchWithToken, fixedToken, lookupBuild, reachRequest, readReachResults, readFieldBody, type FieldRead, tokenRefusal, keyModifierBits, holdStill, MAX_HOLD_MS, isBackOnline, isNetworkState, NETWORK_ANSWER_MS, type BuildLookup, type KeyModifier, type TokenSource, type LastAction } from '@tapflowio/flow-runner'
 
 // Protocol owns the wire shape; this file used to declare an identical copy under a name the
 // relay uses for a *different* shape. Kept exported as `DeviceInfo` because that is this
@@ -680,6 +681,12 @@ export class TapflowClient {
   /** The latest chrome the relay sent for each session — the device's buttons, which `run_flow` checks a
    *  `pressButton` against before replaying. Same lifetime as `lifecycle`. */
   private readonly chromes = new Map<string, ChromePayload>()
+  /** The latest network state heard for each session, asked for or not. `run_flow` puts the network back to it. */
+  private readonly networks = new Map<string, NetworkStatePayload>()
+  /** How many times each session's device was reported back online by itself. */
+  private readonly networkLosses = new Map<string, number>()
+  /** Sessions whose device this client asked to go offline and has not seen online since, by the last such request: what a leave undoes. */
+  private readonly tookOffline = new Map<string, string>()
   /** The latest postures the relay sent for each session — what `run_flow`'s `setPosture` picks an id from. */
   private readonly postures = new Map<string, PosturesPayload>()
 
@@ -778,6 +785,12 @@ export class TapflowClient {
     }
     if (msg['type'] === 'device:postures' && typeof msg['sessionId'] === 'string' && isPostures(msg['payload'])) {
       this.postures.set(msg['sessionId'], msg['payload'])
+    }
+    if (msg['type'] === 'network:state' && typeof msg['sessionId'] === 'string' && isNetworkState(msg['payload'])) {
+      this.networks.set(msg['sessionId'], msg['payload'])
+      if (msg['payload'].available === false && msg['payload'].reason === 'enforcement-lost') {
+        this.networkLosses.set(msg['sessionId'], this.networkLost(msg['sessionId']) + 1)
+      }
     }
     // Read before the waiter loop, and read whether or not anything is waiting — the same rule the ack
     // ledger below is written to, for the same reason. `terminated` settles every waiter for its session;
@@ -1079,6 +1092,12 @@ export class TapflowClient {
       this.send({ type: 'input:touch:end', sessionId, requestId: randomUUID(), payload: touch })
       this.openTouches.delete(sessionId)
     }
+    // A leave keeps the device up as it is, and `connect_device` does not boot a device that is up: left offline, it
+    // would stay so for whoever takes it next.
+    if (this.tookOffline.delete(sessionId)) {
+      this.send({ type: 'network:set', sessionId, requestId: randomUUID(), payload: { offline: false } })
+    }
+    this.networks.delete(sessionId)
     this.send({ type: 'session:leave', sessionId })
     this.leaves.set(sessionId, (this.leaves.get(sessionId) ?? 0) + 1)
     this.held.delete(sessionId)
@@ -1597,6 +1616,50 @@ export class TapflowClient {
       if (e instanceof RequestTimeoutError) throw new EnvironmentStepError(this.failed(sessionId, `setPosture: the device did not report ${posture} within ${timeoutMs / 1000}s`).message)
       throw e
     }
+  }
+
+  /** Take the device offline or bring it back. Same rules as flow-runner's `SessionChannel.setNetwork`. */
+  async setNetwork(sessionId: string, offline: boolean): Promise<NetworkStatePayload> {
+    const requestId = randomUUID()
+    const what = `network ${offline ? 'offline' : 'online'}`
+    const reply = this.waitFor(
+      (m) => (m['type'] === 'network:state' || m['type'] === 'network:error') && m['sessionId'] === sessionId && m['requestId'] === requestId,
+      NETWORK_ANSWER_MS, sessionId,
+    )
+    if (offline) this.tookOffline.set(sessionId, requestId)
+    const undoes = this.tookOffline.get(sessionId)
+    try {
+      this.send({ type: 'network:set', sessionId, requestId, payload: { offline } })
+    } catch (e) {
+      reply.catch(() => {})
+      throw e
+    }
+    let msg: RelayMsg
+    try {
+      msg = await this.answered(sessionId, reply)
+    } catch (e) {
+      if (e instanceof RequestTimeoutError) throw new EnvironmentStepError(this.failed(sessionId, `${what}: the device did not answer within ${NETWORK_ANSWER_MS / 1000}s`).message)
+      throw e
+    }
+    if (msg['type'] === 'network:error' || !isNetworkState(msg['payload'])) {
+      throw new EnvironmentStepError(this.failed(sessionId, `${what} failed: ${typeof msg['message'] === 'string' ? msg['message'] : 'the answer could not be read'}`).message)
+    }
+    // Not an offline sent after this one: its answer is still to come.
+    if (isBackOnline(msg['payload']) && this.tookOffline.get(sessionId) === undoes) this.tookOffline.delete(sessionId)
+    return msg['payload']
+  }
+
+  /** How many times this session's device was reported back online by itself (`enforcement-lost`). */
+  networkLost(sessionId: string): number {
+    return this.networkLosses.get(sessionId) ?? 0
+  }
+
+  /** Whether the device was last heard to be offline: `undefined` when it never said, or could not confirm being
+   *  online. An offline it could not confirm still counts: somebody asked for it, and a flow should leave it so. */
+  isOffline(sessionId: string): boolean | undefined {
+    const said = this.networks.get(sessionId)
+    if (said === undefined) return undefined
+    return isBackOnline(said) ? false : said.offline === true ? true : undefined
   }
 
   /** The session's chrome, or the next to arrive within `timeoutMs`; `null` when none did. */

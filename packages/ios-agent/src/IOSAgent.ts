@@ -4363,8 +4363,23 @@ export class IOSAgent implements DeviceAgent, NetworkControlCapability, Posturab
     }
   }
 
+  /** The lookups ahead of the switches, one at a time: `deviceFor` can wait on simctl, and a cancelled flow's `online`
+   *  overtook its `offline`. The switches themselves queue in `SimulatorNetwork`, with the boots. */
+  private networkLookups: Promise<unknown> = Promise.resolve()
+
   private async handleNetworkSet(sessionId: string, offline: boolean, requestId: string): Promise<void> {
-    const deviceId = await this.deviceFor(sessionId)
+    const seq = this.deviceStates.get(sessionId)?.bootSeq
+    const lookup = this.networkLookups.then(() => this.deviceFor(sessionId))
+    this.networkLookups = lookup.catch(() => {})
+    const deviceId = await lookup
+    // A boot clears the network, and this was asked of the device before it.
+    if (deviceId && this.deviceStates.get(sessionId)?.bootSeq !== seq) {
+      this.sendMsg({
+        type: 'network:error', sessionId, requestId,
+        message: 'The device was restarted before its network was changed — try again.',
+      })
+      return
+    }
     if (!deviceId) {
       this.sendMsg({
         type: 'network:error', sessionId, requestId,
