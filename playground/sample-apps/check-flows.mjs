@@ -6,6 +6,8 @@
 // only the check at the end, which names a device that does not exist, does.
 //
 //   TAPFLOW_TOKEN=… node playground/sample-apps/check-flows.mjs --platform ios --device <name> [--relay ws://…] [--out <dir>]
+//
+// --no-network leaves out the flows that take the device offline, for a Mac without tapflow's network extension.
 import { spawn } from 'node:child_process'
 import { mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs'
 import path from 'node:path'
@@ -20,6 +22,7 @@ const { values: opts } = parseArgs({
     relay: { type: 'string', default: 'ws://localhost:4000' },
     builds: { type: 'string', default: path.join(here, '../test-builds') },
     out: { type: 'string', default: '.tapflow/artifacts/check-flows' },
+    'no-network': { type: 'boolean', default: false },
   },
 })
 const token = process.env.TAPFLOW_TOKEN
@@ -40,6 +43,11 @@ const MUST_FAIL = {
 const SKIP = { 'posture.yaml': 'needs a foldable' }
 if (opts.platform === 'android') PASS.push('android-back.yaml')
 else SKIP['android-back.yaml'] = 'Android only'
+if (opts['no-network']) SKIP['network.yaml'] = SKIP['must-fail/offline-request.yaml'] = '--no-network'
+else {
+  PASS.push('network.yaml')
+  MUST_FAIL['must-fail/offline-request.yaml'] = 'no element matched label="tapped:net.ok"'
+}
 
 const known = new Set([...PASS, ...Object.keys(MUST_FAIL), ...Object.keys(SKIP)])
 const unlisted = readdirSync(path.join(here, 'flows'), { recursive: true }).filter((f) => /\.ya?ml$/.test(f) && !known.has(f))

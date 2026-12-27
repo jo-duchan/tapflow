@@ -306,6 +306,20 @@ final class HardViewController: UIViewController {
 
 // MARK: - Gestures
 
+/// One request to a small page Apple keeps for connection checks, for what a flow's `setNetwork` changes. A session of
+/// its own each time, so no answer comes from a cache or over a connection that was already open.
+func fetchOnce(_ said: @escaping (String) -> Void) {
+    said("net.sending")
+    let config = URLSessionConfiguration.ephemeral
+    config.timeoutIntervalForRequest = 8
+    let session = URLSession(configuration: config)
+    session.dataTask(with: URL(string: "https://www.apple.com/library/test/success.html")!) { _, response, _ in
+        let ok = (response as? HTTPURLResponse)?.statusCode == 200
+        DispatchQueue.main.async { said(ok ? "net.ok" : "net.failed") }
+    }.resume()
+    session.finishTasksAndInvalidate()
+}
+
 /// What a flow's `longPressOn` and `pinch` steps act on. Plain views with identifiers, like `CustomControl`. A quick
 /// tap and a long press on the hold area say different things, so a long press that arrived as a tap shows as one.
 final class GesturesViewController: UIViewController {
@@ -321,7 +335,6 @@ final class GesturesViewController: UIViewController {
     override func viewDidLoad() {
         super.viewDidLoad()
         view.backgroundColor = .systemBackground
-        orientation.textAlignment = .center
         orientation.accessibilityIdentifier = "gesture.orientation"
 
         let hold = UILabel()
@@ -344,7 +357,13 @@ final class GesturesViewController: UIViewController {
         zoom.accessibilityIdentifier = "gesture.zoom"
         zoom.addGestureRecognizer(UIPinchGestureRecognizer(target: self, action: #selector(pinched(_:))))
 
-        let stack = UIStackView(arrangedSubviews: [orientation, hold, zoom])
+        // Beside the label, not under it: a phone in landscape has no height to spare.
+        let fetch = UIButton(type: .system, primaryAction: UIAction(title: "Fetch") { _ in fetchOnce(Status.shared.tapped) })
+        fetch.accessibilityIdentifier = "net.fetch"
+        fetch.setContentHuggingPriority(.required, for: .horizontal)
+        let top = UIStackView(arrangedSubviews: [orientation, fetch])
+
+        let stack = UIStackView(arrangedSubviews: [top, hold, zoom])
         stack.axis = .vertical
         stack.spacing = 20
         stack.translatesAutoresizingMaskIntoConstraints = false

@@ -12,7 +12,7 @@ proven without looking at the screen.
 | `expected/` | What each app's screens should expose, per screen and group |
 | `build.sh` | Builds the iOS targets and the Android app into `playground/test-builds/` (gitignored); `ios` or `android` builds one |
 | `measure.ts` | Uploads a build, drives it through the relay, prints recall and round trip per group |
-| `flows/` | Flows for every app: `gestures.yaml` (long press, pinch, the home button), `orientation.yaml`, `form.yaml` (typing) and `switches.yaml` (`turnOn`, `turnOff`, their `expect`, and `assertVisible` with `checked`), plus `android-back.yaml` on Android and `posture.yaml` on a foldable |
+| `flows/` | Flows for every app: `gestures.yaml` (long press, pinch, the home button), `orientation.yaml`, `form.yaml` (typing), `switches.yaml` (`turnOn`, `turnOff`, their `expect`, and `assertVisible` with `checked`) and `network.yaml` (`setNetwork`), plus `android-back.yaml` on Android and `posture.yaml` on a foldable |
 | `flows/must-fail/` | Flows that have to exit `1`. One that passes is a false pass |
 | `check-flows.mjs` | Replays the flows through a running relay and compares each exit code with the one it has to give |
 | `ci-stack.sh` | Starts a relay and one agent in a directory of their own, for `check-flows.mjs` in CI |
@@ -66,6 +66,10 @@ press that arrived as a tap fails the flow rather than passing it. A pinch on th
 `app.background`, which is what `pressButton: home` leaves for the next `launchApp` to show, and Android's back
 button on this tab sets `app.back` instead of closing the app.
 
+**Fetch** sends one request to a connection-check page of Apple's or Google's, and sets `net.sending`, then `net.ok` or
+`net.failed`. It is what `network.yaml` takes offline, so that flow needs the internet and, on iOS, tapflow's
+[network extension](https://www.tapflow.dev/operate/network-extension) on the Mac.
+
 ```sh
 tapflow flow run playground/sample-apps/flows/gestures.yaml --build <id>
 ```
@@ -86,6 +90,8 @@ The block is for a terminal: read the last line, since its exit code says nothin
 the check and the `kill` a step each, and run the last one whenever the start succeeded, even if the check failed. A start
 that was refused leaves the pids of the stack already there, which is not yours to stop.
 [`flows-ios.yml`](../../.github/workflows/flows-ios.yml) has no such step because its runner is thrown away.
+
+On a Mac without the network extension, pass `--no-network` to leave out the flows that go offline.
 
 `check-flows.mjs` prints the flows it skips and why, and refuses to start when a file under `flows/` is not in its lists.
 
