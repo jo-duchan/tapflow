@@ -1,5 +1,13 @@
 # @tapflowio/flow-runner
 
+## 0.38.1
+
+### Patch Changes
+
+- Updated dependencies [a006020]
+  - @tapflowio/agent-core@0.38.1
+  - @tapflowio/protocol@0.38.1
+
 ## 0.38.0
 
 ### Minor Changes

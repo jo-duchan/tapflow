@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.38.1] - 2026-12-27
+
 ### Changed
 
 - **Node.js 22.14 or later is now required** (on Node.js 23, 23.6 or later). On an older one the relay stops and says so, and `tapflow doctor` reports it. The database module the relay now uses crashes there.
@@ -1493,7 +1495,8 @@ found out by waiting.
 
 - Automatic `tapflow.config.json` creation as a side effect of `tapflow start` / `tapflow relay start`.
 
-[Unreleased]: https://github.com/jo-duchan/tapflow/compare/v0.38.0...HEAD
+[Unreleased]: https://github.com/jo-duchan/tapflow/compare/v0.38.1...HEAD
+[0.38.1]: https://github.com/jo-duchan/tapflow/compare/v0.38.0...v0.38.1
 [0.38.0]: https://github.com/jo-duchan/tapflow/compare/v0.37.0...v0.38.0
 [0.37.0]: https://github.com/jo-duchan/tapflow/compare/v0.36.0...v0.37.0
 [0.36.0]: https://github.com/jo-duchan/tapflow/compare/v0.35.0...v0.36.0
