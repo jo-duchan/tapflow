@@ -275,6 +275,7 @@ model: claude-opus-5
   레포에 설치한다. 두 가지로 설치한다.
   - 지금 npm: `npm install --prefer-online tapflow@X.Y.Z @tapflowio/mcp-server@X.Y.Z`. `--ignore-scripts`는 쓰지 않는다.
     `better-sqlite3`의 실행 파일이 빠져 설치는 성공해도 relay가 뜨지 않는다(v0.38.0으로 확인).
+    설치한 폴더에서 `TAPFLOW_HOME="$PWD" npx --no-install tapflow relay start --port 4998`로 이 설치의 relay도 띄운다.
   - npm 12의 전역 설치. npm 12는 설치 스크립트를 기본으로 막고도 exit 0이라, npm 11로만 확인하면 놓친다(v0.38.0이 그랬다).
     `--prefix`로 임시 폴더에 설치해 실제 전역 설치를 건드리지 않는다. 허용 목록은 tapflow.dev의 Troubleshooting → Install & agents에
     적힌 것과 같아야 한다.
