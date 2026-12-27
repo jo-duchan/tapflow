@@ -1154,6 +1154,107 @@ describe('AdbWrapper', () => {
       await expect(new AdbWrapper(runner).setAirplaneMode('emulator-5554', true)).rejects.toThrow()
     })
 
+    // A call that hangs would hold the device's network queue, or land after a later change on it (#1552).
+    it('bounds every command, so none outlives its turn', async () => {
+      const runner = mockRunner()
+      runner.execBounded = vi.fn(async (_ms: number, ...args: string[]) => (args.includes('enable') ? '' : 'enabled\n'))
+      await new AdbWrapper(runner).setAirplaneMode('emulator-5554', true)
+      expect(vi.mocked(runner.execBounded).mock.calls.map(([ms]) => ms)).toEqual([5_000, 5_000, expect.any(Number)])
+      expect(runner.exec).not.toHaveBeenCalled()
+    })
+
+    it('reads the device back when the write is killed at its bound, since it may have landed', async () => {
+      const killed = Object.assign(new Error('killed'), { killed: true })
+      const r = await new AdbWrapper(connectivity('enabled', { setExit: killed })).setAirplaneMode('emulator-5554', true)
+      expect(r).toEqual({ confirmed: true, offline: true })
+    })
+
+    describe('waits for the network to follow the setting', () => {
+      /** A device whose setting reads back at once and whose default network answers `networks` in turn, then its last. */
+      const following = (setting: 'enabled' | 'disabled', networks: (string | Error)[]) => {
+        const runner = connectivity(setting)
+        const plain = vi.mocked(runner.exec).getMockImplementation()!
+        let at = 0
+        const reads: number[] = []
+        vi.mocked(runner.exec).mockImplementation(async (...args: string[]) => {
+          if (!args.some((x) => x.includes('dumpsys connectivity'))) return plain(...args)
+          const next = networks[Math.min(reads.push(at) - 1, networks.length - 1)]!
+          if (next instanceof Error) throw next
+          return next
+        })
+        const adb = new AdbWrapper(runner, () => at, async (ms) => { at += ms })
+        return { adb, reads, elapsed: () => at }
+      }
+      const NONE = 'Active default network: none\n'
+      const BACK = 'Active default network: 105\n'
+
+      it('answers online only once a default network is back', async () => {
+        const d = following('disabled', [NONE, NONE, NONE, BACK])
+        expect(await d.adb.setAirplaneMode('emulator-5554', false)).toEqual({ confirmed: true, offline: false })
+        expect(d.reads).toHaveLength(4)
+      })
+
+      it('answers offline only once the default network is gone', async () => {
+        const d = following('enabled', [BACK, BACK, NONE])
+        expect(await d.adb.setAirplaneMode('emulator-5554', true)).toEqual({ confirmed: true, offline: true })
+        expect(d.reads).toHaveLength(3)
+      })
+
+      // Seen on the network 5 s after airplane mode went on: "offline" would be a sign-off on something nobody saw.
+      it('does not confirm offline while a network is still there after 5 s', async () => {
+        vi.spyOn(console, 'warn').mockImplementation(() => {})
+        const d = following('enabled', [BACK])
+        expect(await d.adb.setAirplaneMode('emulator-5554', true)).toEqual({ confirmed: false, offline: true })
+        expect(d.elapsed()).toBe(5_000)
+      })
+
+      // The last read has only the time that is left, and being cut off must not turn "seen" into "could not read".
+      it('does not confirm offline when the last read is cut off', async () => {
+        vi.spyOn(console, 'warn').mockImplementation(() => {})
+        let at = 0
+        let cut = 0
+        const runner = mockRunner()
+        runner.execBounded = vi.fn(async (ms: number, ...args: string[]) => {
+          if (!args.some((x) => x.includes('dumpsys'))) return args.includes('enable') ? '' : 'enabled\n'
+          at += Math.min(ms, 90)
+          if (ms < 90) {
+            cut++
+            throw Object.assign(new Error('killed'), { killed: true })
+          }
+          return BACK
+        })
+        const adb = new AdbWrapper(runner, () => at, async (ms) => { at += ms })
+        expect(await adb.setAirplaneMode('emulator-5554', true)).toEqual({ confirmed: false, offline: true })
+        // The case itself happened: 90 ms reads 100 ms apart leave the last one 60 ms.
+        expect(cut).toBe(1)
+      })
+
+      // A device may have no network to come back to, so this is not a failure to go online.
+      it('gives up after 5 s and answers what the setting said', async () => {
+        vi.spyOn(console, 'warn').mockImplementation(() => {})
+        const d = following('disabled', [NONE])
+        expect(await d.adb.setAirplaneMode('emulator-5554', false)).toEqual({ confirmed: true, offline: false })
+        expect(d.elapsed()).toBe(5_000)
+      })
+
+      it.each([
+        ['the line is not there', 'something else\n'],
+        ['the read fails', new Error('exit 1')],
+      ])('does not wait when %s', async (_why, answer) => {
+        vi.spyOn(console, 'warn').mockImplementation(() => {})
+        const d = following('disabled', [answer])
+        expect(await d.adb.setAirplaneMode('emulator-5554', false)).toEqual({ confirmed: true, offline: false })
+        expect(d.reads).toHaveLength(1)
+        expect(d.elapsed()).toBe(0)
+      })
+
+      it('does not wait for a switch the device did not make', async () => {
+        const d = following('enabled', [NONE])
+        expect(await d.adb.setAirplaneMode('emulator-5554', false)).toEqual({ confirmed: false, offline: true })
+        expect(d.reads).toHaveLength(0)
+      })
+    })
+
     // Output tapflow cannot read is not "off" — reporting it as off is the same false negative the
     // read-back exists to prevent, arrived at from the other side.
     it('refuses to read an answer it does not recognise', async () => {

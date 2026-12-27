@@ -83,6 +83,12 @@ export class DumpNoXmlError extends PlatformError {
 const CLOSE_BEFORE_CLEAR_MS = 3_000
 const TASK_GONE_AFTER_CLEAR_MS = 2_000
 const APP_SCREENS_POLL_MS = 50
+/** One airplane-mode command. The adb child is killed at the bound, so a call that hangs neither holds the device's network
+ *  queue nor resumes after a later change. A command already inside the device can still finish. `bootDeadlineOutlivesAgent.test.mjs` adds these up. */
+const NETWORK_CALL_TIMEOUT_MS = 5_000
+/** How long a switch waits for the network to follow the setting. The dashboard gives up on the whole answer at 8 s. */
+const NETWORK_FOLLOWS_MS = 5_000
+const NETWORK_POLL_MS = 100
 /**
  * Every task, activity and window on the device, a line each. Only these lines: an app's name stays in others, such as
  * `mLastFocusedRootTask`, after it closed. `true` because grep exits 1 when it finds nothing, which adb passes on.
@@ -457,8 +463,8 @@ export class AdbWrapper {
    * the other, so the two cannot disagree about whether this device is supported.
    */
   async airplaneMode(serial: string): Promise<boolean> {
-    const out = (await this.runner.exec(
-      '-s', serial, 'shell', 'cmd', 'connectivity', 'airplane-mode',
+    const out = (await this.execWithin(
+      NETWORK_CALL_TIMEOUT_MS, '-s', serial, 'shell', 'cmd', 'connectivity', 'airplane-mode',
     )).trim()
     if (out === 'enabled') return true
     if (out === 'disabled') return false
@@ -478,7 +484,8 @@ export class AdbWrapper {
    * produce: a tester signs off offline behaviour they never saw, and the bug goes to the app.
    *
    * A write that fails **does** throw: the device is unchanged and the caller's own before-state is
-   * still true, so there is nothing here it needs to be told.
+   * still true, so there is nothing here it needs to be told. One **killed at its bound** may have
+   * landed, so it is read back like a write that returned.
    *
    * - `{ confirmed: true, offline }` — wrote and read it back.
    * - `{ confirmed: false, offline }` — the read disagreed. `offline` is what the **device** said;
@@ -489,25 +496,69 @@ export class AdbWrapper {
    *   **answers non-zero and throws from the write**, so it never reaches this branch. What does
    *   reach it has not been measured, so the branch is named by what was observed and not by a cause.
    * - `{ confirmed: false, offline: <requested> }` — the read failed outright. The write was
-   *   accepted, so the requested value is the best evidence there is; it is not a default.
+   *   accepted, so the requested value is the best evidence there is; it is not a default. The same
+   *   answer when the device went into airplane mode and still had a network 5 s later.
    *
    * **The last two are the same shape, and the value is what tells them apart** — a caller comparing
    * `offline` against what it asked for learns which of the two it got, and that is the only place
    * that distinction exists. It is load-bearing: `AndroidAgent.classifyWrite` reads it to decide
    * between `unsupported-device` (the device answered and had not moved) and `state-unconfirmed`
-   * (nothing was observed). Returning the requested value in the disagreement branch would collapse
+   * (nothing was observed, or a network was still there). Returning the requested value in the disagreement branch would collapse
    * them. Neither is a claim about permanence — see the members' own docs for why.
    */
   async setAirplaneMode(serial: string, on: boolean): Promise<{ confirmed: boolean; offline: boolean }> {
-    await this.runner.exec(
-      '-s', serial, 'shell', 'cmd', 'connectivity', 'airplane-mode', on ? 'enable' : 'disable',
-    )
+    try {
+      await this.execWithin(
+        NETWORK_CALL_TIMEOUT_MS, '-s', serial, 'shell', 'cmd', 'connectivity', 'airplane-mode', on ? 'enable' : 'disable',
+      )
+    } catch (e) {
+      if ((e as { killed?: unknown }).killed !== true) throw e
+    }
     try {
       const actual = await this.airplaneMode(serial)
-      return { confirmed: actual === on, offline: actual }
+      if (actual !== on) return { confirmed: false, offline: actual }
+      // Only going offline can be contradicted by what is seen: a device may have no network to come back to.
+      const followed = await this.networkFollows(serial, on)
+      return { confirmed: followed || !on, offline: actual }
     } catch {
       return { confirmed: false, offline: on }
     }
+  }
+
+  /**
+   * Wait until the device's default network is gone, or back.
+   *
+   * The setting reads back at once, and the network follows: measured on API 34 and 36 (2026-12-27, 4 each), open
+   * connections died 0.4–0.6 s after the switch and a default network was back 2.1–2.3 s after it, with the first request
+   * then succeeding every time. Answering before that made a flow's retry, tapped right after going online, fail (#1552).
+   *
+   * False only when the time ran out with the network **seen** in the other state. `dumpsys` is not an API, so an output
+   * without the line, or a read that fails, leaves what the setting said and is logged. A read cut off by the deadline
+   * is not a failed one once an earlier read has seen the network.
+   */
+  private async networkFollows(serial: string, offline: boolean): Promise<boolean> {
+    const deadline = this.now() + NETWORK_FOLLOWS_MS
+    let seen = false
+    for (let left = NETWORK_FOLLOWS_MS; left > 0; left = deadline - this.now()) {
+      let line: string
+      try {
+        line = await this.execWithin(left, '-s', serial, 'shell', "dumpsys connectivity | grep 'Active default network:'")
+      } catch (e) {
+        if (seen && (e as { killed?: unknown }).killed === true) break
+        logger.warn(`could not read the default network on ${serial}: ${(e as Error).message}`)
+        return true
+      }
+      const network = /Active default network: (\S+)/.exec(line)?.[1]
+      if (network === undefined) {
+        logger.warn(`could not read the default network on ${serial}`)
+        return true
+      }
+      if ((network === 'none') === offline) return true
+      seen = true
+      await this.sleep(NETWORK_POLL_MS)
+    }
+    logger.warn(`${serial} still ${offline ? 'has a' : 'has no'} default network ${NETWORK_FOLLOWS_MS} ms after airplane mode was turned ${offline ? 'on' : 'off'}`)
+    return false
   }
 
   async installApp(serial: string, apkPath: string): Promise<void> {

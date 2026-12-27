@@ -225,8 +225,9 @@ function correlatesWith(msg: RelayMsg, requestId: string): boolean {
  * host timeout below this number turns the diagnosis back into silence.
  */
 // 240 s, not the 180 s it was: this client's boot can carry a run reset, which runs before `device:ready` for up to
-// agent-core's `RUN_RESET_BUDGET_MS` after the slowest boot poll. `bootDeadlineOutlivesAgent.test.mjs` holds the sum.
-const BOOT_DEADLINE_MS = 240_000
+// agent-core's `RUN_RESET_BUDGET_MS` after the slowest boot poll. 250 s since an Android boot also puts a device left
+// offline back on the network before `device:ready` (#1552). `bootDeadlineOutlivesAgent.test.mjs` holds the sum.
+const BOOT_DEADLINE_MS = 250_000
 
 // Minimal relay client for the deterministic runner: WebSocket for session and
 // input control, REST for ui-tree and screenshots. Mirrors the message shapes

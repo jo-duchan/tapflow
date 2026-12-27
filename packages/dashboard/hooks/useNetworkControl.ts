@@ -65,8 +65,9 @@ export const NETWORK_REPORT_DEADLINE_MS = 3_000
  * How long to wait for the answer to a request before giving the control back.
  *
  * Longer than the report deadline because a `network:set` is a *write* — the agent writes airplane
- * mode and then reads it back to confirm, so two adb round trips rather than one — and because
- * giving up early on a request that is merely slow would report a failure that did not happen.
+ * mode, reads it back, and then waits up to 5 s for the emulator's network to follow (about 2 s, as
+ * measured) — and because giving up early on a request that is merely slow would report a failure that
+ * did not happen. An answer that comes after it is still applied.
  */
 export const NETWORK_REQUEST_DEADLINE_MS = 8_000
 

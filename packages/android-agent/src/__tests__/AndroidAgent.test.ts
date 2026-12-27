@@ -822,7 +822,6 @@ describe('AndroidAgent', () => {
         payload: { deviceId: 'avd:Pixel_8_API_34' },
       }))
       await waitForType(browser, 'device:ready')
-      // Barrier first, then read the recording — the reset runs after `device:ready` goes out.
       const state = await waitForType<NetworkState>(browser, 'network:state')
 
       expect(a.setAirplaneMode).toHaveBeenCalledWith('emulator-5554', false)
@@ -882,36 +881,149 @@ describe('AndroidAgent', () => {
     // boot waking up would put them back online with nobody having asked.
     it('abandons the boot-time reset when a newer boot supersedes it', async () => {
       const a = mockAdb(true)
-      // One resolver per call, kept in order — a single slot would be overwritten by the second
-      // boot's own read, and releasing that would wake the *current* reset rather than the
-      // superseded one, which is a different test that would pass for the wrong reason.
-      const parked: Array<() => void> = []
-      vi.spyOn(a, 'airplaneMode').mockImplementation(
-        () => new Promise((r) => { parked.push(() => r(true)) }),
-      )
+      // One resolver per read, in order.
+      const parked: Array<(offline: boolean) => void> = []
+      vi.spyOn(a, 'airplaneMode').mockImplementation(() => new Promise((r) => { parked.push(r) }))
       const setSpy = vi.spyOn(a, 'setAirplaneMode').mockResolvedValue({ confirmed: true, offline: false })
       await session(a)
-
-      browser.send(JSON.stringify({
-        type: 'device:boot', requestId: 'rq-1', sessionId: agent.sessionId,
-        payload: { deviceId: 'avd:Pixel_8_API_34' },
+      const boot = (requestId: string) => browser.send(JSON.stringify({
+        type: 'device:boot', requestId, sessionId: agent.sessionId, payload: { deviceId: 'avd:Pixel_8_API_34' },
       }))
-      await waitForType(browser, 'device:ready')
+
+      boot('rq-1')
       await vi.waitFor(() => expect(parked.length).toBe(1))
-
       // A second boot bumps the seq while the first reset is parked on its read.
-      browser.send(JSON.stringify({
-        type: 'device:boot', requestId: 'rq-2', sessionId: agent.sessionId,
-        payload: { deviceId: 'avd:Pixel_8_API_34' },
-      }))
-      await waitForType(browser, 'device:ready')
-
+      const state = internals(agent).deviceStates.get(agent.sessionId!)!
+      const seq = state.bootSeq
+      boot('rq-2')
+      await vi.waitFor(() => expect(state.bootSeq).toBeGreaterThan(seq))
+      parked[0]!(true)               // the superseded reset wakes up holding "device is offline"
+      // The newer boot's own read comes after it on the device's queue, so by then the first is done.
       await vi.waitFor(() => expect(parked.length).toBe(2))
-      setSpy.mockClear()
-      parked[0]!()                   // the superseded reset wakes up holding "device is offline"
-      await new Promise((r) => setTimeout(r, 50))
-
       expect(setSpy).not.toHaveBeenCalled()
+      parked[1]!(false)
+      await waitForType(browser, 'device:ready')
+    })
+
+    // A report read before a change lands must not be sent after that change's answer.
+    it('reports to a viewer coming back only after the change already running', async () => {
+      const a = mockAdb(true)
+      let offline = false
+      let land!: () => void
+      vi.spyOn(a, 'airplaneMode').mockImplementation(async () => offline)
+      const setSpy = vi.spyOn(a, 'setAirplaneMode').mockImplementation((_s, on) => new Promise((r) => {
+        land = () => { offline = on; r({ confirmed: true, offline: on }) }
+      }))
+      await session(a)
+      const states: NetworkState[] = []
+      browser.on('message', (d) => {
+        const m = JSON.parse(d.toString()) as NetworkState
+        if (m.type === 'network:state') states.push(m)
+      })
+      set(true, 'rq-1')
+      await vi.waitFor(() => expect(setSpy).toHaveBeenCalled())
+      internals(agent).handleRelayMessage({ type: 'network:request-state', sessionId: agent.sessionId })
+      await new Promise((r) => setTimeout(r, 50))
+      expect(states).toEqual([])
+      land()
+      await vi.waitFor(() => expect(states).toHaveLength(2))
+      expect(states.map((m) => [m.requestId, m.payload.offline])).toEqual([['rq-1', true], [undefined, true]])
+    })
+
+    // An emulator can stop while a change waits its turn, and its serial then goes to the next one started.
+    it('answers no device for a change whose emulator stopped while it waited', async () => {
+      const a = mockAdb(true)
+      vi.spyOn(a, 'airplaneMode').mockResolvedValue(false)
+      let land!: () => void
+      const setSpy = vi.spyOn(a, 'setAirplaneMode').mockImplementation((_s, on) => new Promise((r) => {
+        land = () => r({ confirmed: true, offline: on })
+      }))
+      await session(a)
+      set(true, 'rq-1')
+      set(false, 'rq-2')
+      await vi.waitFor(() => expect(setSpy).toHaveBeenCalledTimes(1))
+      vi.spyOn(a, 'getSerial').mockReturnValue(undefined)
+      land()
+      expect((await waitForType<NetworkError>(browser, 'network:error')).requestId).toBe('rq-2')
+      expect(setSpy).toHaveBeenCalledTimes(1)
+    })
+
+    // Whoever booted the device launches its app on the ready, so airplane mode has to be off by then (#1552).
+    it('is ready only once a device left offline is back on the network', async () => {
+      const a = mockAdb(true)
+      let offline = true
+      let land!: () => void
+      vi.spyOn(a, 'airplaneMode').mockImplementation(async () => offline)
+      const setSpy = vi.spyOn(a, 'setAirplaneMode').mockImplementation(() => new Promise((r) => {
+        land = () => { offline = false; r({ confirmed: true, offline: false }) }
+      }))
+      await session(a)
+      const seen: string[] = []
+      browser.on('message', (d) => { seen.push((JSON.parse(d.toString()) as { type: string }).type) })
+      browser.send(JSON.stringify({
+        type: 'device:boot', requestId: 'rq-b', sessionId: agent.sessionId, payload: { deviceId: 'avd:Pixel_8_API_34' },
+      }))
+      await vi.waitFor(() => expect(setSpy).toHaveBeenCalledWith('emulator-5554', false))
+      // Long enough for a ready that did not wait to have arrived.
+      await new Promise((r) => setTimeout(r, 50))
+      expect(seen).not.toContain('device:ready')
+      land()
+      await vi.waitFor(() => expect(seen).toContain('network:state'))
+      expect(seen.indexOf('device:ready')).toBeGreaterThanOrEqual(0)
+      expect(seen.indexOf('device:ready')).toBeLessThan(seen.indexOf('network:state'))
+    })
+
+    // A switch sent while the device boots waits behind the boot's clear and lands before the report. If the report's own
+    // read then fails, it must fall back to that switch, not to what the boot had seen (CodeRabbit, #1583).
+    it('does not report what the boot saw over a switch made since', async () => {
+      const a = mockAdb(true)
+      let release!: () => void
+      const reads: Array<() => Promise<boolean>> = [
+        () => new Promise((r) => { release = () => r(false) }), // the boot's
+        async () => false,                                      // the switch's own
+        async () => { throw new Error('cannot read') },         // the report's
+      ]
+      const read = vi.spyOn(a, 'airplaneMode').mockImplementation(() => reads.shift()!())
+      vi.spyOn(a, 'setAirplaneMode').mockResolvedValue({ confirmed: true, offline: true })
+      await session(a)
+      const states: NetworkState[] = []
+      browser.on('message', (d) => {
+        const m = JSON.parse(d.toString()) as NetworkState
+        if (m.type === 'network:state') states.push(m)
+      })
+      browser.send(JSON.stringify({
+        type: 'device:boot', requestId: 'rq-b', sessionId: agent.sessionId, payload: { deviceId: 'avd:Pixel_8_API_34' },
+      }))
+      await vi.waitFor(() => expect(read).toHaveBeenCalledTimes(1))
+      internals(agent).handleRelayMessage({
+        type: 'network:set', sessionId: agent.sessionId, requestId: 'rq-1', payload: { offline: true },
+      })
+      release()
+      await vi.waitFor(() => expect(states).toHaveLength(2))
+      expect(states.map((m) => [m.requestId, m.payload.offline])).toEqual([['rq-1', true], [undefined, true]])
+    })
+
+    // A cancelled run sends `online` right after its `offline`. Run side by side, the first could land last.
+    it('makes one change at a time, in the order they were asked for', async () => {
+      const a = mockAdb(true)
+      vi.spyOn(a, 'airplaneMode').mockResolvedValue(false)
+      const landing: Array<() => void> = []
+      const setSpy = vi.spyOn(a, 'setAirplaneMode').mockImplementation((_s, on) => new Promise((r) => {
+        landing.push(() => r({ confirmed: true, offline: on }))
+      }))
+      await session(a)
+      set(true, 'rq-1')
+      set(false, 'rq-2')
+      await vi.waitFor(() => expect(landing.length).toBe(1))
+      await new Promise((r) => setTimeout(r, 50))
+      expect(setSpy.mock.calls.map((c) => c[1])).toEqual([true])
+      landing[0]!()
+      expect((await waitForType<NetworkState>(browser, 'network:state')).requestId).toBe('rq-1')
+      await vi.waitFor(() => expect(landing.length).toBe(2))
+      landing[1]!()
+      const last = await waitForType<NetworkState>(browser, 'network:state')
+      expect(last.requestId).toBe('rq-2')
+      expect(last.payload).toEqual({ offline: false, available: true })
     })
 
     // The control. Without it, an implementation that flips airplane mode on every boot passes the
@@ -925,9 +1037,7 @@ describe('AndroidAgent', () => {
         payload: { deviceId: 'avd:Pixel_8_API_34' },
       }))
       await waitForType(browser, 'device:ready')
-      // `device:ready` is the trigger's echo, not a barrier — the reset is dispatched with `void`
-      // on the line after it. Its own last act is this report, so waiting for it is what puts the
-      // absence assertion after the work rather than beside it.
+      // The report is the boot's last act on the network, so the absence below is asserted after all of it.
       await waitForType(browser, 'network:state')
 
       expect(a.setAirplaneMode).not.toHaveBeenCalled()
