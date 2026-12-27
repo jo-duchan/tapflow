@@ -109,6 +109,16 @@ describe('network control relay routing (#607)', () => {
     agent.close(); browser.close()
   })
 
+  // An agent that does not take it drops the frame: the asker waited out its deadline, then took the device as offline.
+  it('answers for an agent that cannot switch the network, and sends it nothing', async () => {
+    const { agent, browser, sessionId } = await setup(['clipboard'])
+    browser.send(JSON.stringify(setMsg(sessionId, 'rq-old', true)))
+    const err = await waitForType<NetworkError>(browser, 'network:error')
+    expect(err).toMatchObject({ sessionId, requestId: 'rq-old', reason: 'unsupported' })
+    expect(await waitForTypeOrNull(agent, 'network:set', 100)).toBeNull()
+    agent.close(); browser.close()
+  })
+
   it('routes network:state back to the browser, echoing the requestId', async () => {
     const { agent, browser, sessionId } = await setup()
     browser.send(JSON.stringify(setMsg(sessionId, 'rq-2', true)))

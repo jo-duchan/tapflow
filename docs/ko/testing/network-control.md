@@ -17,9 +17,9 @@ iOS에서는 운영자가 Mac에 네트워크 확장을 한 번 설치해 두어
 3. 화면을 열거나 당겨서 새로고침하는 등 앱이 서버에 새 요청을 보내게 한 뒤 오프라인에서 어떻게 동작하는지 확인합니다.
 4. **Bring device online**을 눌러 네트워크를 복구합니다.
 
-확인을 마치면 **Bring device online**을 누르세요. iOS에서는 세션을 나가도 기기가 온라인으로 돌아옵니다. Android에서는 그렇지 않습니다. 에뮬레이터는 재시작을 포함해 다음에 세션에서 시작될 때나 플로우를 재생하기 전까지 오프라인으로 남습니다.
+확인을 마치면 **Bring device online**을 누르세요. iOS에서는 세션을 나가도 기기가 온라인으로 돌아옵니다. Android에서는 그렇지 않습니다. 에뮬레이터는 세션에서 다시 시작되거나(재시작 포함) `tapflow flow run`이 실행 전에 기기를 초기화할 때까지 오프라인으로 남습니다.
 
-같은 확인을 자동으로 반복하려면 플로우에서 [`setNetwork`](/ko/automation/flows#going-offline) 단계를 사용하세요.
+같은 확인을 자동으로 반복하려면 [Flow Capture](/ko/testing/flow-capture#switching-the-network)로 테스트한 과정을 플로우로 만들거나 [`setNetwork`](/ko/automation/flows#going-offline) 단계를 직접 작성하세요.
 
 <a id="무엇이-끊기고-무엇이-남는가"></a>
 

@@ -4,6 +4,7 @@ import { runFlow, type EngineOptions, type FlowDriver } from '../engine.js'
 import { SocketFlowDriver, type SessionDevice } from '../SocketFlowDriver.js'
 import { SessionChannel, type RelayMsg } from '../sessionChannel.js'
 import { parseFlow } from '../schema.js'
+import { NetworkUnsupportedError } from '../errors.js'
 import { flowToYaml } from '../capture/yaml.js'
 import { stepHoldsSecret } from '../capture/secrets.js'
 
@@ -138,10 +139,33 @@ describe('setNetwork — putting it back', () => {
     expect(silent).toHaveProperty('networkNotRestored')
   })
 
+  // An agent without `network-control`, which the relay answers for: nothing went to the device.
+  it('puts nothing back on a device whose agent does not take the switch, and keeps the device', async () => {
+    const d = device(() => new NetworkUnsupportedError('the agent cannot switch the network'))
+    const result = await d.run('  - launchApp\n  - setNetwork: offline\n')
+    expect(result).toMatchObject({ status: 'failed', failureKind: 'environment', deviceLacks: true })
+    expect(result.networkNotRestored).toBeUndefined()
+  })
+
   it('puts it back when the run itself throws', async () => {
     const d = device()
     await expect(d.run('  - setNetwork: offline\n  - tapOn: Save\n', { onStep: (m) => { if (m.index === 1) throw new Error('host') } })).rejects.toThrow('host')
     expect(d.calls).toEqual(['offline', 'online'])
+  })
+})
+
+describe('setNetwork — right after a touch', () => {
+  // Watching a touch waits its screen out, and a short upload is over by then.
+  it('goes straight on to the switch after a touch it is told not to watch', async () => {
+    const flow = parseFlow('steps:\n  - tapOn: Save\n  - setNetwork: offline\n  - tapOn: Save\n', 'f.yaml')
+    const d = device()
+    const at: number[] = []
+    d.onTap = () => { at.push(d.clock.now()) }
+    const took: number[] = []
+    const driver = { ...d.driver, setNetwork: async (offline: boolean) => { took.push(d.clock.now()); return d.driver.setNetwork!(offline) } }
+    const run = await runFlow(flow, driver, { defaultTimeoutMs: 1000, clock: d.clock, observeEffects: true, notObserved: new Set([flow.steps[0]!]) })
+    expect(run.steps.map((s) => 'observed' in s)).toEqual([false, false, true])
+    expect(took[0]! - at[0]!).toBeLessThan(100)
   })
 })
 
@@ -308,6 +332,18 @@ describe('SessionChannel.setNetwork', () => {
     expect(refused).toMatchObject({ failureKind: 'environment', failureMessage: expect.stringContaining('No booted device') })
     const odd = await run((ch) => ch.answer({ nonsense: 1 }))
     expect(odd).toMatchObject({ failureKind: 'environment', failureMessage: expect.stringContaining('could not be read') })
+  })
+
+  it('has nothing to undo when the relay says the agent does not take the switch', async () => {
+    const ch = new Channel()
+    const p = runFlow(parseFlow('steps:\n  - setNetwork: offline\n', 'f.yaml'), new SocketFlowDriver(ch as unknown as SessionDevice, 's1'), { defaultTimeoutMs: 20 })
+    await Promise.resolve()
+    ch.answer(undefined, 'network:error', { message: 'cannot switch', reason: 'unsupported' })
+    const result = await p
+    expect(result).toMatchObject({ deviceLacks: true, failureMessage: expect.stringContaining('cannot switch') })
+    expect(result.networkNotRestored).toBeUndefined()
+    ch.leaveSession('s1')
+    expect(sentOf(ch)).toEqual(['set true', 'session:leave'])
   })
 
   it('brings the device online before it leaves, answered or not, and only a device it took offline', async () => {

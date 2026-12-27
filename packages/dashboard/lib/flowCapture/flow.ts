@@ -1,5 +1,5 @@
 import {
-  agreeEffects, flowSteps, flowToYaml, mentionsSecret, secretPieces, selectorHoldsSecret, withoutSecretAnchors, withoutSecretNames, type CapturedFlow, type CapturedStep, type Flow, type FlowResult, type Selector, type Step,
+  agreeEffects, flowSteps, flowToYaml, mentionsSecret, secretPieces, selectorHoldsSecret, startsWithLaunch, withoutSecretAnchors, withoutSecretNames, type CapturedFlow, type CapturedStep, type Flow, type FlowResult, type Selector, type Step,
   type EffectAnchor, type StepExpect,
 } from '@tapflowio/flow-runner/browser'
 import { checkKey, type CaptureState, type CheckKind } from './machine'
@@ -49,8 +49,7 @@ export function editedCapture(state: Pick<CaptureState, 'captured' | 'removed' |
   // A launch left out for a secret in its arguments may be the one the flow started with: then it gets the plain launch
   // `flowSteps` adds, never a flow that clears the app and touches it unlaunched (CodeRabbit, #1253). A launch the person
   // removed is left as it was.
-  const lead = steps.flatMap((s) => (s.step ? [s.step] : [])).find((s) => s.type !== 'clearState')
-  return { ...captured, steps, secrets, launchAdded: captured.launchAdded || (launchWithheld && lead?.type !== 'launchApp') }
+  return { ...captured, steps, secrets, launchAdded: captured.launchAdded || (launchWithheld && !startsWithLaunch(steps)) }
 }
 
 /** Match's look of a touch with the appear checks set to ignore their numbers marked so. */

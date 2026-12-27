@@ -19,9 +19,8 @@ export type ReplayOutcome = 'replayed' | 'refused-before' | 'not-replayed'
  * the request's and not the recording's — an install installs fresh even when the viewer had asked to keep the app,
  * as a dashboard coming back to a device does, because a flow starts from a clean app.
  *
- * Not replayed: an input the device refused (it changed nothing), a network switch and a cut (a flow cannot say them,
- * and taking the device offline in the middle of the dialog would leave it unable to read the screen), the keyboard
- * toggle. A turn is replayed as recorded and may be relative (`direction`), so the host first puts the device in
+ * Not replayed: an input the device refused (it changed nothing), a cut (a flow cannot say it), the keyboard toggle. A
+ * network switch is the host's to make, through `FlowNetwork`, which also puts the network back. A turn is replayed as recorded and may be relative (`direction`), so the host first puts the device in
  * `rangeStartOrientation` — from another orientation every point after the turn would land somewhere else.
  */
 /**

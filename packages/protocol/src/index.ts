@@ -1510,6 +1510,9 @@ export interface NetworkError extends SessionScoped {
   type: 'network:error'
   message: string
   requestId: string
+  /** `unsupported`: the relay did not send it, because the agent does not take `network:set` (no `network-control`
+   *  capability). The one refusal that says nothing reached the device: any other may follow a switch that half landed. */
+  reason?: 'unsupported'
 }
 
 export type RelayOrAgentToBrowser =

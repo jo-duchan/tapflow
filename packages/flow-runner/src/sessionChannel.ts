@@ -6,7 +6,7 @@ import type {
 import { PlatformError } from '@tapflowio/agent-core/errors'
 import { chromeOrientation } from '@tapflowio/protocol/screen'
 import type { PinchFingers } from './engine.js'
-import { DeviceLacksError, markEnvironmentFailure, TransientQueryError } from './errors.js'
+import { DeviceLacksError, NetworkUnsupportedError, markEnvironmentFailure, TransientQueryError } from './errors.js'
 import { isBackOnline, isNetworkState, NETWORK_ANSWER_MS } from './network.js'
 import { keyModifierBits, type KeyModifier } from './schema.js'
 import {
@@ -510,7 +510,7 @@ export abstract class SessionChannel {
   }
 
   /** Close the gesture this client left open on the session, unanswered — see `leaveSession`. A held button is let go. */
-  private liftOpenGesture(sessionId: string): void {
+  protected liftOpenGesture(sessionId: string): void {
     const open = this.openGestures.get(sessionId)
     if (!open) return
     this.openGestures.delete(sessionId)
@@ -906,6 +906,10 @@ export abstract class SessionChannel {
       throw e
     }
     const msg = await answered
+    if (msg['type'] === 'network:error' && msg['reason'] === 'unsupported') {
+      if (this.tookOffline.get(sessionId) === requestId) this.tookOffline.delete(sessionId)
+      throw new NetworkUnsupportedError(this.failed(sessionId, `${what} failed: ${String(msg['message'])}`).message)
+    }
     if (msg['type'] === 'network:error' || !isNetworkState(msg['payload'])) {
       throw markEnvironmentFailure(this.failed(sessionId, `${what} failed: ${typeof msg['message'] === 'string' ? msg['message'] : 'the answer could not be read'}`))
     }

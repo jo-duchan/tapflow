@@ -47,6 +47,9 @@ interface StepBase {
    *  answered before the step and the first asked after it: right after a field is tapped the one before can still have
    *  the keyboard on its way up, or be missing, and leaving a little more out costs less than a false stop. */
   keyboardRect?: KeyboardRect
+  /** The device was off the network as the step began: by the agent's reports, and by a switch before it that landed.
+   *  Absent when it was on, or nothing said. */
+  whileOffline?: true
   /** Left out before the replay (`DropReason`): not sent, not compared, not in the flow, and said so in the list. */
   dropped?: DropReason
 }
@@ -157,12 +160,24 @@ export function segment(entries: readonly CaptureEntry[]): RawStep[] {
   const out: RawStep[] = []
   const keyboard = keyboardTimeline(entries)
   let chrome: unknown
+  let offline = false
+  /** Where the steps so far leave the network, when it is not where the device says it is: put right before the next
+   *  step. A device can come back online with no switch (its agent restarted, the filter let go). */
+  let implied = false
+  let reportedAt = 0
   let touch: TimedMessage[] | null = null
   let pinch: TimedMessage[] | null = null
   let run: { steps: TimedMessage[]; text: string } | null = null
   const buttonsDown = new Map<string, TimedMessage>()
   const push = (step: RawStep): void => {
-    out.push(chrome === undefined ? step : { ...step, chrome })
+    if (out.length === 0) implied = offline
+    if (step.kind === 'network') {
+      if (step.outcome !== 'refused') implied = step.offline
+    } else if (implied !== offline) {
+      out.push({ at: reportedAt, endAt: reportedAt, outcome: 'landed', messages: [], kind: 'network', offline, ...(chrome === undefined ? {} : { chrome }), ...(implied ? { whileOffline: true as const } : {}) })
+      implied = offline
+    }
+    out.push({ ...step, ...(chrome === undefined ? {} : { chrome }), ...(offline ? { whileOffline: true as const } : {}) })
   }
   const base = (messages: TimedMessage[], outcome: Outcome) => ({
     at: messages[0]!.at, endAt: messages[messages.length - 1]!.at, outcome, messages, ...thumbnailKeyOf(messages),
@@ -176,6 +191,8 @@ export function segment(entries: readonly CaptureEntry[]): RawStep[] {
 
   for (const e of entries) {
     if (e.kind === 'chrome') { chrome = e.chrome; continue }
+    // The run typed before it was typed before it.
+    if (e.kind === 'network') { if (e.offline !== offline) endRun(); offline = e.offline; reportedAt = e.at; continue }
     if (e.kind !== 'input') continue
     const timed: TimedMessage = { at: e.at, msg: e.msg }
     const m = e.msg
@@ -287,6 +304,9 @@ export function segment(entries: readonly CaptureEntry[]): RawStep[] {
         break
       case 'network:set':
         push({ ...base([timed], outcomeOf(m.requestId)), kind: 'network', offline: m.payload.offline })
+        // Not at the report, which comes after the answer: a tap made in between was made offline already. One whose
+        // outcome is not known is replayed, so it counts; the next report corrects it.
+        if (outcomeOf(m.requestId) !== 'refused') offline = m.payload.offline
         break
     }
   }

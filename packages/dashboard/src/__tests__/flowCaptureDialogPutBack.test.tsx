@@ -4,7 +4,7 @@ import userEvent from '@testing-library/user-event'
 import type { CaptureEntry, CaptureSnapshot } from '@tapflowio/protocol/capture'
 import type { CapturedStep, RawStep } from '@tapflowio/flow-runner/browser'
 import FlowCaptureDialog from '@/components/flow-capture/FlowCaptureDialog'
-import { matchRange } from '@/lib/flowCapture/runner'
+import { matchRange, verifyFlow } from '@/lib/flowCapture/runner'
 import { copy } from '@/lib/flowCapture/copy'
 import type { CaptureTap } from '@/lib/flowCapture/tap'
 import { withQuery } from './withQuery'
@@ -14,6 +14,7 @@ import { withQuery } from './withQuery'
 vi.mock('@/lib/flowCapture/runner', async (importOriginal) => ({
   ...(await importOriginal<typeof import('@/lib/flowCapture/runner')>()),
   matchRange: vi.fn(),
+  verifyFlow: vi.fn(),
 }))
 
 afterEach(() => { cleanup(); vi.restoreAllMocks() })
@@ -86,5 +87,28 @@ describe('Put back and match again', () => {
     await userEvent.click(await screen.findByRole('button', { name: 'Put back and match again' }))
     await screen.findByRole('button', { name: copy.verifyAndExport })
     expect(screen.queryByText(copy.reviewHint)).toBeNull()
+  })
+})
+
+// #1552: a stopped Match ends only once the device's network is back, which Verify's start does not wait for.
+describe('Verify begun while a stopped Match is still ending', () => {
+  it('is not failed by it', async () => {
+    relay()
+    let end: (e: Error) => void = () => {}
+    vi.mocked(matchRange).mockImplementationOnce((_t, _c, _l, steps, _r, _b, hooks) => {
+      hooks.onStep({ raw: steps[1]!, step: { type: 'launchApp' } } as CapturedStep)
+      void hooks.onDiverged!(3, stop).catch(() => {})
+      return new Promise<never>((_, reject) => { end = reject })
+    })
+    vi.mocked(verifyFlow).mockImplementationOnce(() => new Promise<never>(() => {}))
+    render(withQuery(<FlowCaptureDialog tap={tap} returnFocusRef={{ current: null }} onClose={vi.fn()} />))
+    await userEvent.click(await screen.findByRole('button', { name: 'Continue' }))
+    await userEvent.click(await screen.findByRole('button', { name: 'Edit what matched' }))
+    await userEvent.click(await screen.findByRole('button', { name: copy.verifyAndExport }))
+    await waitFor(() => expect(verifyFlow).toHaveBeenCalled())
+    end(new Error('late'))
+    await new Promise((r) => setTimeout(r, 0))
+    expect(screen.queryByText(copy.matchStopped)).toBeNull()
+    expect(screen.getByText(copy.resetting)).toBeTruthy()
   })
 })

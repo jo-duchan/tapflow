@@ -522,6 +522,7 @@ export class RelayServer {
   private readonly captures = new CaptureStore({
     isEnabled: (user) => this.flowCapturePref.isEnabled(user),
     chromeOf: (sessionId) => this.sessions.get(sessionId)?.chromeData,
+    offlineOf: (sessionId) => this.sessions.get(sessionId)?.networkOffline,
     readField: (sessionId) => this.readField(sessionId),
     readKeyboard: (sessionId) => this.readKeyboard(sessionId),
   })
@@ -2206,6 +2207,15 @@ export class RelayServer {
       case 'clipboard:error': {
         const session = this.sessions.get(msg.sessionId)
         if (session?.agentSocket !== ws) break
+        if (msg.type === 'network:state') {
+          // Only the envelope of an agent frame is checked, so the payload is read as anything.
+          const said = (raw['payload'] ?? {}) as { offline?: unknown; reason?: unknown }
+          // A state the agent could not confirm places nothing: the offline it carries may be the one asked for.
+          const offline = typeof said.offline === 'boolean' && said.reason !== 'state-unconfirmed' ? said.offline : undefined
+          if (offline !== undefined) session.networkOffline = offline
+          this.captures.recordNetwork(session.id, captureHolder(session), offline, msg.requestId)
+        }
+        // A `network:error` records no ack: the switch may have half landed, so the step replays (`mayHaveLanded`).
         if (session.browserSocket?.readyState === WebSocket.OPEN) {
           session.browserSocket.send(JSON.stringify(raw))
         }
@@ -2523,7 +2533,14 @@ export class RelayServer {
       // `reachableTarget` `device:shutdown` uses — there is no teardown race to accommodate.
       case 'network:set': {
         const net = this.dispatchTarget(ws, msg.sessionId)
-        if (net.ok) {
+        // An agent without it drops the frame, and the asker waits its whole deadline and then has to take the device as
+        // possibly switched.
+        if (net.ok && !hasCapability(net.session.agentCapabilities, 'network-control')) {
+          this.sendTo(ws, {
+            type: 'network:error', sessionId: msg.sessionId, requestId: msg.requestId, reason: 'unsupported',
+            message: 'The agent on this device\'s Mac cannot switch the network. Update tapflow there.',
+          })
+        } else if (net.ok) {
           net.session.agentSocket.send(JSON.stringify(msg))
           this.captures.recordInput(net.session.id, captureHolder(net.session), msg)
         } else if (ws.readyState === WebSocket.OPEN) {

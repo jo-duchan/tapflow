@@ -571,6 +571,7 @@ export function MatchScreen({ state, tap, touch, onStop, onRestart, onTakeWhatMa
           </p>
           <p className="text-sm text-muted-foreground">{copy.matchingHelp}</p>
           <ResetReport reset={state.reset} />
+          {state.networkLeft && <Notice title={copy.networkLeft}>{state.networkLeft}</Notice>}
         </div>
       </div>
       <Footer>
@@ -881,6 +882,8 @@ export function EditScreen({ state, dispatch, flow, renameCheck, onVerify, onBac
             )}
         </div>
         <div className="flex min-h-0 flex-col gap-2">
+          {/* A Match that passed comes straight here. */}
+          {state.networkLeft && <Notice title={copy.networkLeft}>{state.networkLeft}</Notice>}
           <h3 className="text-sm font-medium">{copy.editHeading(kept.length)}</h3>
           <ol ref={listRef} aria-label={copy.steps[2]} className="-m-1 min-h-0 flex-1 space-y-1 overflow-y-auto p-1">
             {kept.map(({ s, i }, position) => (
@@ -1433,6 +1436,7 @@ export function VerifyScreen({ state, tap, touch, total, written, onExport, onBa
         <h3 className="text-sm font-medium">{copy.verifyHeading}</h3>
         <p className="text-sm text-muted-foreground">{copy.verifyHelp}</p>
         <ResetReport reset={state.reset} />
+        {state.networkLeft && <Notice title={copy.networkLeft}>{state.networkLeft}</Notice>}
         <p role="status" className={cn('flex items-center gap-2 text-sm', failed && 'text-destructive')}>
           {verify?.status === 'running' && !state.error && <Busy />}
           {state.error ?? (verify?.status === 'running' && state.reset === undefined && verify.done === 0 ? copy.resetting

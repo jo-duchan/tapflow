@@ -4,7 +4,7 @@ import type { IncomingMessage } from 'node:http'
 import { WebSocketServer, WebSocket } from 'ws'
 import { TapflowClient, REASON_ADVICE, SessionEndedError, SessionLeftError, reasonAdvice, UNCONFIRMED_INPUT_PREFIX } from '../client.js'
 import { makeFlowDriver } from '../tools.js'
-import { EnvironmentStepError, TransientQueryError, isEnvironmentStepFailure } from '@tapflowio/flow-runner'
+import { EnvironmentStepError, NetworkUnsupportedError, TransientQueryError, isEnvironmentStepFailure } from '@tapflowio/flow-runner'
 
 // inputAck models the agent's terminal-input ack: 'done' = new agent (booted), 'error' = rejects with prose only, 'error-with-reason' = rejects with the machine-readable reason too, 'none' = older agent that never acks (degradation).
 function createMockRelay(): {
@@ -1074,6 +1074,15 @@ describe('TapflowClient', () => {
       const e = await going
       expect(e).toBeInstanceOf(EnvironmentStepError)
       expect((e as Error).message).toContain('No booted device')
+    })
+
+    it('has nothing to undo when the relay says the agent does not take the switch', async () => {
+      const going = client.setNetwork('sess-1', true).catch((e: unknown) => e)
+      await answerTo('network:error', { message: 'cannot switch', reason: 'unsupported' })
+      const e = await going
+      expect(e).toBeInstanceOf(NetworkUnsupportedError)
+      client.disconnectDevice('sess-1')
+      await vi.waitFor(() => expect(sets()).toEqual([true, 'session:leave']))
     })
 
     it('hears what it did not ask for: where a device is, and each time one came back by itself', async () => {

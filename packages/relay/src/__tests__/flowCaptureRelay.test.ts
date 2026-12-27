@@ -94,6 +94,7 @@ describe('Flow Capture through the relay', () => {
     await waitForOpen(agent)
     agent.send(JSON.stringify({
       type: 'agent:register', platform: 'ios', agentName: `capture-agent-${seq}`,
+      capabilities: ['network-control'],
       devices: [{ id: 'dev-1', name: 'iPhone 17 Pro', platform: 'ios', status: 'booted' }],
     }))
     sessionId = (await waitForType<AgentRegistered>(agent, 'agent:registered')).registeredSessions[0]!.sessionId
@@ -603,6 +604,55 @@ describe('Flow Capture through the relay', () => {
     expect(pat.status).toBe(401)
     expect((await api('PUT', `/sessions/${sessionId}/capture/pause`, { authorization: `Bearer ${VIEW_PAT}` })).status).toBe(401)
     expect(await snapshot(1)).not.toBeNull()
+  })
+
+  // #1552: the answer decides whether the switch happened, and where the device is decides how a flow starts.
+  it('records where the network is, and whether each switch happened', async () => {
+    const ws = await browser(1)
+    await join(ws)
+    const answer = async (requestId: string, offline: boolean, reply: object) => {
+      ws.send(JSON.stringify({ type: 'network:set', sessionId, requestId, payload: { offline } }))
+      await waitForType(agent, 'network:set')
+      agent.send(JSON.stringify({ sessionId, requestId, ...reply }))
+      await waitForType(ws, (reply as { type: string }).type)
+    }
+    await answer('n1', true, { type: 'network:state', payload: { offline: true, available: false, reason: 'awaiting-app' } })
+    await answer('n2', false, { type: 'network:state', payload: { offline: false, available: false, reason: 'state-unconfirmed' } })
+    await answer('n3', false, { type: 'network:error', message: 'no device' })
+    const said = (await snapshot(1))!.entries.flatMap((e): Array<string | boolean> => (e.kind === 'network' ? [e.offline] : e.kind === 'ack' ? [`${e.requestId} ${e.ok}`] : []))
+    // An error may follow a switch that half landed, as an unconfirmed state may: neither is taken as refused.
+    expect(said).toEqual(['n1 true', true])
+  })
+
+  it('starts a capture offline when the device was reported so before it', async () => {
+    const ws = await browser(1)
+    await join(ws)
+    agent.send(JSON.stringify({ type: 'network:state', sessionId, payload: { offline: true, available: true } }))
+    await waitForType(ws, 'network:state')
+    await tap(ws, 'r1')
+    expect(kinds((await snapshot(1))!.entries)).toContain('network')
+  })
+
+  it.each(['a boot', 'its agent coming back'])('does not start one offline after %s', async (how) => {
+    agent.send(JSON.stringify({ type: 'network:state', sessionId, payload: { offline: true, available: true } }))
+    if (how === 'a boot') agent.send(JSON.stringify({ type: 'device:booting', sessionId, payload: { deviceId: 'dev-1' } }))
+    else {
+      const was = sessionId
+      agent.close()
+      agent = new WebSocket(`ws://127.0.0.1:${relayPort}`)
+      open.push(agent)
+      await waitForOpen(agent)
+      agent.send(JSON.stringify({
+        type: 'agent:register', platform: 'ios', agentName: `capture-agent-${seq}`, capabilities: ['network-control'],
+        devices: [{ id: 'dev-1', name: 'iPhone 17 Pro', platform: 'ios', status: 'booted' }],
+      }))
+      sessionId = (await waitForType<AgentRegistered>(agent, 'agent:registered')).registeredSessions[0]!.sessionId
+      expect(sessionId).toBe(was)
+    }
+    const ws = await browser(1)
+    await join(ws)
+    await tap(ws, 'r1')
+    expect(kinds((await snapshot(1))!.entries)).not.toContain('network')
   })
 
   it('records nothing while the owner holds the replay pause', async () => {

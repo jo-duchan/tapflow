@@ -1,5 +1,5 @@
 import type { NetworkStatePayload, NetworkUnavailableReason } from '@tapflowio/protocol'
-import { DeviceLacksError, EnvironmentStepError } from './errors.js'
+import { DeviceLacksError, EnvironmentStepError, NetworkUnsupportedError } from './errors.js'
 import type { EngineClock, FlowDriver } from './engine.js'
 import type { NetworkPosition } from './schema.js'
 
@@ -91,6 +91,13 @@ export class FlowNetwork {
     throw !state.available && state.reason === 'filter-unavailable' ? new DeviceLacksError(message) : new EnvironmentStepError(message)
   }
 
+  /** The host brought the device online itself, before the run: `restore` then puts it back to `after` though no step
+   *  switches anything. */
+  foundOnline(): void {
+    this.asked = 'online'
+    this.confirmed = true
+  }
+
   /** After a `launchApp`: an app started while offline has to take the switch too, or it is told it is online. */
   async launched(): Promise<void> {
     if (this.asked !== 'offline') return
@@ -139,12 +146,17 @@ export class FlowNetwork {
 
   private async send(to: NetworkPosition): Promise<NetworkStatePayload> {
     if (!this.driver.setNetwork) throw new EnvironmentStepError(CANNOT)
-    if (to === 'online') return this.driver.setNetwork(false)
     const before = this.mayBeOff
-    this.mayBeOff = true // until answered: a switch that never is may have landed
-    const state = await this.driver.setNetwork(true)
-    this.mayBeOff = before || state.offline === true
-    return state
+    if (to === 'offline') this.mayBeOff = true // until answered: a switch that never is may have landed
+    try {
+      const state = await this.driver.setNetwork(to === 'offline')
+      if (to === 'offline') this.mayBeOff = before || state.offline === true
+      return state
+    } catch (e) {
+      // Refused before it reached the device, as every switch of this run is: nothing to put back.
+      if (e instanceof NetworkUnsupportedError) this.asked = undefined
+      throw e
+    }
   }
 
   private lost(): number {

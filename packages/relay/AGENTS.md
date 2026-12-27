@@ -302,8 +302,9 @@ and goes with the input when a trim cuts it — unless the dialog's snapshot sti
 ids it has pictures of; each is read with `GET …/capture/snapshot/thumbnails/:requestId`, `private, no-store`.
 
 - **Recorded after the send, never before.** One `captures.recordInput` call follows each `agentSocket.send` in the
-  input, app-command, clipboard and network paths, so a refused input is not recorded. `CaptureStore` never throws into
-  that path. The agent's ack is recorded too (`recordAck`), so a refused or failed input reads differently from one that
+  input, app-command, clipboard and network paths, so a refused input is not recorded. A network switch is settled by the
+  position the agent then reports, never by `available`, and that position is kept beside it (`recordNetwork`, #1552),
+  through a pause too. A `network:error` records no ack, since the switch may have half landed. `CaptureStore` never throws into that path. The agent's ack is recorded too (`recordAck`), so a refused or failed input reads differently from one that
   landed — except an error that may have landed (`unconfirmed`, or a reason this relay does not know: `mayHaveLanded`),
   which records none, so the step replays rather than being skipped as refused, and so is each chrome change (a turn or fold: points on either side are in different frames) — its geometry
   only: the bezel and button images are emptied (`withoutImages`), keeping `framePng` as a key since it marks iOS chrome.

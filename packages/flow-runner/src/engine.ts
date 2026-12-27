@@ -137,6 +137,9 @@ export interface EngineOptions {
    * run.
    */
   observeEffects?: boolean
+  /** With `observeEffects`, touches not to watch, as the flow holds them: watching one waits its screen out, and the
+   *  request a `setNetwork` right after it is there to cut would be over (`cutShort`). */
+  notObserved?: ReadonlySet<Step>
   /**
    * Where the network is left when a flow that switched it ends (default online). `offline` for a host whose caller had
    * the device offline before the flow: `run_flow`.
@@ -2052,7 +2055,8 @@ async function runSteps(flow: Flow, driver: FlowDriver, options: EngineOptions, 
       ...(report.pressed ? { pressed: report.pressed } : {}),
     })
     const expect = EXPECTING_STEPS.has(step.type) ? (step as { expect?: StepExpect }).expect : undefined
-    const watch = EXPECTING_STEPS.has(step.type) && (expect !== undefined || options.observeEffects === true)
+    const observing = options.observeEffects === true && !options.notObserved?.has(step)
+    const watch = EXPECTING_STEPS.has(step.type) && (expect !== undefined || observing)
     try {
       // A point names no element to wait for, so it waits for the screen to stop moving (a piece springing back from a
       // missed drop was still travelling home when the next swipe grabbed at it; Verify, Android 16).
@@ -2075,7 +2079,7 @@ async function runSteps(flow: Flow, driver: FlowDriver, options: EngineOptions, 
       if (!CHECK_STEPS.has(step.type) && !SELF_PACED.has(step.type)) pace.acted()
       if (expect && !SELF_PACED.has(step.type)) await confirmEffect(paced, expect, report, timeoutMs, pace)
       // A turn too: what it brought must not be taken for a later touch's.
-      if (watch && options.observeEffects) {
+      if (watch && observing) {
         report.observed = await observeTouch(paced, report.screen, timeoutMs, pollIntervalMs, effects, {
           hidden: Object.values(options.secrets ?? {}),
           ...(report.touched ? { touched: report.touched } : {}),

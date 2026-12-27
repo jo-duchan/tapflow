@@ -51,6 +51,7 @@ export const copy = {
   resetFailed: (items: string) => `Could not reset: ${items}. The replay went on, and these may still hold what was left on the device.`,
   // At most the app's data: a build whose bundle id was not read has none to clear.
   resetUnsupported: 'This device’s tapflow agent cannot reset it the way a run does. Update tapflow on that Mac.',
+  networkLeft: 'Could not put this device’s network back as you had it. Check the network button in the toolbar.',
   resetting: 'Resetting the device…',
   resetItems: {
     'app-reinstall': 'app reinstall', 'app-data': 'app data', 'app-files': 'app files', 'app-uninstall': 'app removal',
@@ -160,7 +161,7 @@ export const copy = {
     'orientation-upside-down': 'The device ended up upside down, and a flow can turn it only to portrait or landscape.',
     'posture-between': 'A flow can fold or unfold fully, not stop between.',
     install: 'The run installs the build itself.',
-    network: 'Switching the network is not recorded. To replay it, add a setNetwork step to the file.',
+    network: 'Switching the network was left out.',
     cut: 'A flow cannot cut text.',
     keyboard: 'The on-screen keyboard toggle is not a flow step.',
     'keyboard-key': 'A key on the on-screen keyboard. What it typed could not be read, so it is not in the flow. Type with your computer’s keyboard for text the flow can replay.',
