@@ -483,10 +483,17 @@ export abstract class SessionChannel {
   }
 
   /**
+   * How the connection this channel sends on was lost for good, or `undefined` while it is open or can come back. A host
+   * that never reconnects says so here, and a read that fails after it ends its step (#1250).
+   */
+  protected lostForGood(): string | undefined { return undefined }
+
+  /**
    * What a failed ui-tree read means, for a host that read it over its own transport. **Judged by what this client
    * knows about the session before the HTTP status**: a `terminated` session can never answer again and a rebound one
    * cannot answer *this run* — nothing in a flow boots — so those fail now and name the cause, while a retryable status
-   * becomes a `TransientQueryError` the runner polls past. Permanent failures keep their type.
+   * becomes a `TransientQueryError` the runner polls past, unless the connection is `lostForGood`. Permanent failures
+   * keep their type.
    */
   protected treeQueryFailure(sessionId: string, e: unknown): unknown {
     const s = this.lifecycle.get(sessionId)
@@ -505,6 +512,9 @@ export abstract class SessionChannel {
       return new SessionUnavailableError(`ui-tree query failed — ${why}`, { cause: e })
     }
     if (e instanceof RelayHttpError && !e.permanent && !PERMANENT_QUERY_STATUSES.has(e.status)) {
+      // Only a read worth asking again: a refusal already names its fix, a token's above all.
+      const lost = this.lostForGood()
+      if (lost !== undefined) return new SessionUnavailableError(`${e.message} — ${lost}`, { cause: e })
       return new TransientQueryError(e.message, { cause: e })
     }
     return e
