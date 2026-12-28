@@ -129,7 +129,7 @@ The outputs are for later steps in the job. Give the step an `id`, such as `flow
 | `build-id` | The ID of the build that was tested |
 | `run-id` | The ID of the run's record on the relay. Empty when the run was not recorded. |
 | `exit-code` | The exit code |
-| `total`, `passed`, `flaky`, `failed`, `skipped`, `not-run` | How many flows ended each way, as in the [result file](/reference/cli#flow-run-result-file). Empty when the step stopped before `tapflow flow run` started, such as on a failed upload. When the run stops before its first flow, the flows count as `not-run`. |
+| `total`, `passed`, `flaky`, `failed`, `skipped`, `not-run` | How many flows ended each way, as in the [result file](/reference/cli#flow-run-result-file). Empty when the step stopped before `tapflow flow run` started, such as on a failed upload. |
 
 For a flow that types a [secret](/automation/flows#secrets), set the secret in the step's `env` and name it in `options`, as in `--secret LOGIN_PASSWORD`.
 

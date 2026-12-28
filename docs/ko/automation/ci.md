@@ -130,7 +130,7 @@ jobs:
 | `build-id` | 테스트한 빌드의 ID |
 | `run-id` | 릴레이에 남은 실행 기록의 ID. 기록하지 않은 실행이면 비어 있습니다. |
 | `exit-code` | 종료 코드 |
-| `total`, `passed`, `flaky`, `failed`, `skipped`, `not-run` | 결과별 플로우 수. [결과 파일](/ko/reference/cli#flow-run-result-file)의 값과 같습니다. 업로드 실패처럼 `tapflow flow run`을 시작하기 전에 멈췄다면 비어 있습니다. 첫 플로우 전에 실행이 멈추면 플로우는 `not-run`으로 집계됩니다. |
+| `total`, `passed`, `flaky`, `failed`, `skipped`, `not-run` | 결과별 플로우 수. [결과 파일](/ko/reference/cli#flow-run-result-file)의 값과 같습니다. 업로드 실패처럼 `tapflow flow run`을 시작하기 전에 멈췄다면 비어 있습니다. |
 
 플로우에서 [시크릿](/ko/automation/flows#secrets)을 입력한다면 CI 단계의 `env`에 시크릿을 설정하고 `options`에 `--secret LOGIN_PASSWORD`처럼 이름을 적으세요.
 

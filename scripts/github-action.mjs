@@ -76,7 +76,8 @@ export function expand(patterns, what) {
     if (matches.length === 0) throw new ActionError(`No ${what} matches ${pattern}.`)
     return matches
   })
-  return [...new Set(found)]
+  // By where they are: `a.yaml` and `./a.yaml` are one flow.
+  return [...new Map(found.map((f) => [path.resolve(f), f])).values()]
 }
 
 /**

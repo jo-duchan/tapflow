@@ -213,6 +213,11 @@ describe.skipIf(process.platform === 'win32')('the GitHub Action', () => {
     expect(existsSync(join(dir, 'npm.log'))).toBe(false)
   })
 
+  it('runs a file once however many lines name it, in the order given', async () => {
+    const r = await run({ ...base, build: '7', flows: '.tapflow/flows/b.yaml\n./.tapflow/flows/b.yaml\n.tapflow/flows/*.yaml' })
+    expect(r.calls[0].args.slice(2, r.calls[0].args.indexOf('--relay'))).toEqual(['.tapflow/flows/b.yaml', '.tapflow/flows/a.yaml'])
+  })
+
   it('refuses a build glob that matches two files', async () => {
     writeFileSync(join(dir, 'work/b.apk'), '')
     const r = await run({ ...base, 'app-file': '*.apk' })
