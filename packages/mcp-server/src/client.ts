@@ -1929,8 +1929,9 @@ export class TapflowClient {
     try {
       body = Buffer.from(await res.arrayBuffer())
     } catch (e) {
-      // A refusal is one without its body. A 404 is not: whether the session or the route is missing is in the body.
-      const refused = !res.ok && res.status !== 404 && PERMANENT_QUERY_STATUSES.has(res.status)
+      // A refusal is one without its body. A 404 is not where an older relay lacks the route: which of the two is missing is
+      // in the body.
+      const refused = !res.ok && PERMANENT_QUERY_STATUSES.has(res.status) && (res.status !== 404 || predates === undefined)
       const detail = refused ? (res.status === 401 ? tokenRefusal(this.tokens) : String(res.status)) : this.fetchDetail(e)
       throw this.readFailure(sessionId, `${what} failed: ${detail}`, refused, e)
     }

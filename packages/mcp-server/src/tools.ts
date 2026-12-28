@@ -143,7 +143,7 @@ export function makeFlowDriver(client: TapflowClient, sessionId: string, buildId
     tap: async (x, y) => { const [fx, fy] = at(x, y); return guard(() => client.tap(sessionId, fx, fy)) },
     // Points come back in the app's interface, as a selector's centre is, so `tap` turns them as it turns any point.
     reach: async (targets, signal) => {
-      const results = await guard(() => client.reach(sessionId, targets.map(reachTargetOf), signal))
+      const results = await read(() => client.reach(sessionId, targets.map(reachTargetOf), signal))
       return results.map((r) => (r.state === 'reachable' ? { ...r, point: fromFramePoint(turn, r.point) } : r))
     },
     // `assertField` (#1486). Left out, the step would fail on every MCP run as a host that cannot read a field.

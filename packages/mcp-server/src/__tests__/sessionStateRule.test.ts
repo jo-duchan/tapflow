@@ -8,14 +8,14 @@ import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js'
 import type { CallToolResult } from '@modelcontextprotocol/sdk/types.js'
 import { EnvironmentStepError, TransientQueryError } from '@tapflowio/flow-runner'
 import { TapflowClient } from '../client.js'
-import { registerTools } from '../tools.js'
+import { makeFlowDriver, registerTools } from '../tools.js'
 
 // #1250: the four requests a flow reads the screen with judge the session's state by one rule, whether the request never
 // arrived or the relay answered it with an error.
 const sessionId = 's-1'
 const tree = { elements: [{ role: 'button', label: 'Other', frame: { x: 0, y: 0, width: 0.5, height: 0.1 }, enabled: true }] }
 
-type Answer = 'ok' | 'drop' | 'cut' | { status: number; error: string } | { status: number; page: string }
+type Answer = 'ok' | 'drop' | 'cut' | { status: number; error: string } | { status: number; page: string } | { cut: number }
 
 async function relay() {
   let answer: Answer = 'ok'
@@ -23,13 +23,13 @@ async function relay() {
   const http = createServer((req, res) => {
     onRead?.()
     if (answer === 'drop') { req.socket.destroy(); return }
-    if (answer === 'cut') {
-      res.writeHead(200, { 'Content-Type': 'application/json', 'Content-Length': '1000' })
+    if (answer === 'cut' || (typeof answer === 'object' && 'cut' in answer)) {
+      res.writeHead(answer === 'cut' ? 200 : answer.cut, { 'Content-Type': 'application/json', 'Content-Length': '1000' })
       res.write('{"elements":', () => { res.destroy() })
       return
     }
     res.writeHead(answer === 'ok' ? 200 : answer.status, { 'Content-Type': 'application/json' })
-    res.end(answer !== 'ok' && 'page' in answer ? answer.page : JSON.stringify(answer === 'ok' ? tree : { error: answer.error }))
+    res.end(answer !== 'ok' && 'page' in answer ? answer.page : JSON.stringify(answer === 'ok' ? (req.url?.endsWith('/field') ? { field: null } : tree) : { error: answer.error }))
   })
   const sockets = new WebSocketServer({ server: http })
   let peer: WebSocket | undefined
@@ -179,6 +179,27 @@ describe('how a failed read judges the session', () => {
     r.answer('drop')
     const { message } = await failure(read)
     expect(message.match(/(?:query|request) failed/g)).toHaveLength(1)
+  })
+
+  // Only reach and field read a 404's body to tell an older relay from a missing session.
+  it.each([
+    ['screenshot', requests[0]![1], EnvironmentStepError],
+    ['ui tree', requests[1]![1], EnvironmentStepError],
+    ['reach', requests[2]![1], TransientQueryError],
+    ['field', requests[3]![1], TransientQueryError],
+  ] as const)('%s: judges a 404 whose body was cut off by whether the body was needed', async (_, read, type) => {
+    r.answer({ cut: 404 })
+    expect(await failure(read)).toBeInstanceOf(type)
+  })
+
+  it.each([
+    ['tree', (d: ReturnType<typeof makeFlowDriver>) => d.queryUITree()],
+    ['field', (d: ReturnType<typeof makeFlowDriver>) => d.readField!()],
+    ['reach', (d: ReturnType<typeof makeFlowDriver>) => d.reach!([tree.elements[0] as never])],
+  ])('a flow does not count a %s read answered after the relay let go of the session', async (_, read) => {
+    await r.client.connectDevice(sessionId)
+    await r.closeSocket()
+    await expect(read(makeFlowDriver(r.client, sessionId))).rejects.toThrow('call connect_device again')
   })
 
   it.each(requests)('%s: gives the status, not the page a proxy answered with', async (_, read) => {

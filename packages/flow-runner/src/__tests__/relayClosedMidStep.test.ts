@@ -60,6 +60,25 @@ describe('a relay connection that closes while a step waits', () => {
     expect(seconds).toBeLessThan(TIMEOUT_S - 1)
   })
 
+  it('does not count where a touch lands, answered after the connection closed', async () => {
+    const http = createServer((_req, res) => { res.end(JSON.stringify({ results: [{ state: 'unknown', reason: 'x' }] })) })
+    const wss = new WebSocketServer({ server: http })
+    await new Promise<void>((resolve) => http.listen(0, '127.0.0.1', resolve))
+    const client = new RelayClient(`ws://127.0.0.1:${(http.address() as AddressInfo).port}`, 't')
+    try {
+      await client.connect()
+      const reach = () => client.reach('s1', [{} as never])
+      expect(await reach()).toHaveLength(1)
+      for (const ws of wss.clients) ws.terminate()
+      await expect.poll(() => reach().then(() => '', (e: Error) => e.message)).toContain('relay connection closed')
+    } finally {
+      client.disconnect()
+      wss.close()
+      http.closeAllConnections()
+      await new Promise<void>((resolve) => http.close(() => resolve()))
+    }
+  })
+
   it('gives the reason the relay closed it with', async () => {
     const { result } = await runWith((wss) => { for (const ws of wss.clients) ws.close(1008, 'token revoked') })
     expect(result.failureKind).toBe('environment')

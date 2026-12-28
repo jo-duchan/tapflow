@@ -637,7 +637,7 @@ export class RelayClient extends SessionChannel {
   async reach(sessionId: string, targets: ReachTarget[], signal?: AbortSignal): Promise<ReachResult[]> {
     try {
       const body = await this.getJson<unknown>(`/api/v1/sessions/${sessionId}/reach`, 'reach query', signal, reachRequest(targets))
-      return readReachResults(body, targets.length)
+      return this.stillOurs(sessionId, 'reach query', readReachResults(body, targets.length))
     } catch (e) {
       // The route's 404, not the session's: a relay with the route answers an unknown session `Session not found`.
       if (e instanceof RelayHttpError && e.status === 404 && e.message !== 'Session not found') {
