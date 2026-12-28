@@ -25,6 +25,7 @@ import {
   describeConnectError,
   describeLoad,
   outcomeOf,
+  startsCleared,
   formatError,
   type AdmissionReason,
   type BootOutcome,
@@ -282,7 +283,7 @@ function retryLine(result: FlowResult): string {
 /** A retry gets no reset or install: what a flow without `clearState` proved on it, it proved on what the failure left. */
 function printFlaky(result: AttemptedFlow, flow: Flow, prefix = ''): void {
   if (outcomeOf(result) !== 'flaky') return
-  if (flow.steps[0]?.type !== 'clearState') console.error(`${prefix}  ! this flow does not start with clearState, so the retry began from what the failed attempt left`)
+  if (!startsCleared(flow)) console.error(`${prefix}  ! this flow does not start with clearState, so the retry began from what the failed attempt left`)
 }
 
 /** What `--fail-on-flaky` says when it is what failed the run. */

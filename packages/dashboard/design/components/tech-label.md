@@ -40,7 +40,7 @@ It has no states: it is not interactive.
 | Value | Looks like | Call sites | Where |
 |-------|------------|-----------:|-------|
 | `inherit` | The parent's color | 8 | `--foreground`: Runs table (flows passed, duration), the build row's number, the release header's version (which sets `text-foreground` on the label itself, the same color). `--muted-foreground` from the parent: the build row's upload date, the run header's commit, duration and exit code |
-| `muted` | `--muted-foreground` set on the label (`text-muted-foreground`) | 6 | Flow and step durations and the flow file on a run's page, the video's size and clock, an app's bundle ID in the App Center sidebar |
+| `muted` | `--muted-foreground` set on the label (`text-muted-foreground`) | 6 | A flow's duration, its file and each device's reset on a run's page, the video's size and clock, an app's bundle ID in the App Center sidebar |
 
 Call-site counts are a snapshot (2026-10-18). On screen most TechLabels are muted: 4 of the 8 `inherit` sites sit
 in a muted line.
@@ -72,7 +72,8 @@ the code, not a second style, so draw them as TechLabel. The rest are not techni
 ## Usage
 
 - Wrap a value a person might compare, copy or read back character by character in TechLabel: build numbers,
-  version names, bundle IDs, commits, durations, counts in a table.
+  version names, bundle IDs, commits, durations, counts in a table. A time in a `TraceStep` row is not one: it takes the
+  row's type.
 - Leave the words around it in Inter: `build <TechLabel>42</TechLabel>`, `Took <TechLabel>1m 05s</TechLabel>`.
 - Set the color on the label only when the parent is a different color; otherwise let it inherit.
 - Do not use it for prose or for names people chose (an app name, a flow name). The release header is the one

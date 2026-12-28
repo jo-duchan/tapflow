@@ -25,8 +25,8 @@ const mocks = vi.hoisted(() => ({
 
 vi.mock('@tapflowio/flow-runner', async (importOriginal) => ({
   // The real tap and token resolution: these tests feed it frames and tokens and check what reaches the relay.
-  ...(({ VideoTap, resolveToken, tokenRefusal, fetchWithToken, fixedToken, isEligible, lookupBuild, parseTagList, retryAdmission, admissionRefusalOf, AdmissionRefusedError, parseServiceTier, describeConnectError, describeLoad, outcomeOf, formatError, refusedFlow, unavailableButton, unavailableButtonMessage, missingSecret, missingSecretMessage, toJUnitXmlSuites }) => ({
-    VideoTap, resolveToken, tokenRefusal, fetchWithToken, fixedToken, isEligible, lookupBuild, parseTagList, retryAdmission, admissionRefusalOf, AdmissionRefusedError, parseServiceTier, describeConnectError, describeLoad, outcomeOf, formatError, refusedFlow, unavailableButton, unavailableButtonMessage, missingSecret, missingSecretMessage, toJUnitXmlSuites,
+  ...(({ VideoTap, resolveToken, tokenRefusal, fetchWithToken, fixedToken, isEligible, lookupBuild, parseTagList, retryAdmission, admissionRefusalOf, AdmissionRefusedError, parseServiceTier, describeConnectError, describeLoad, outcomeOf, startsCleared, formatError, refusedFlow, unavailableButton, unavailableButtonMessage, missingSecret, missingSecretMessage, toJUnitXmlSuites }) => ({
+    VideoTap, resolveToken, tokenRefusal, fetchWithToken, fixedToken, isEligible, lookupBuild, parseTagList, retryAdmission, admissionRefusalOf, AdmissionRefusedError, parseServiceTier, describeConnectError, describeLoad, outcomeOf, startsCleared, formatError, refusedFlow, unavailableButton, unavailableButtonMessage, missingSecret, missingSecretMessage, toJUnitXmlSuites,
   }))(
     await importOriginal<typeof import('@tapflowio/flow-runner')>(),
   ),
@@ -245,6 +245,11 @@ describe('cmdFlowRun exit codes (#543)', () => {
       mocks.parseFlow.mockImplementationOnce(() => ({ name: 'a', steps: [{ type: 'clearState' }] as never[] }))
       answers(fail(), resultOf('passed'))
       await run([flowFile('b.yaml')], { retries: 1 })
+      expect(errors()).not.toEqual(expect.arrayContaining([note]))
+      // Going offline first leaves the app as it was, so the clear after it still starts the flow.
+      mocks.parseFlow.mockImplementationOnce(() => ({ name: 'a', steps: [{ type: 'setNetwork', network: 'offline' }, { type: 'clearState' }] as never[] }))
+      answers(fail(), resultOf('passed'))
+      await run([flowFile('c.yaml')], { retries: 1 })
       expect(errors()).not.toEqual(expect.arrayContaining([note]))
     })
 

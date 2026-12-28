@@ -1,11 +1,11 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 import { useEffect } from 'react'
-import { fireEvent, render, screen, waitFor } from '@testing-library/react'
+import { fireEvent, render, screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { Link, MemoryRouter, Route, Routes, useLocation } from 'react-router-dom'
 import { Runs } from '@/src/pages/Runs'
 import { RunDetail } from '@/src/pages/RunDetail'
-import { failureBadge, pollWhileRunning, runOutcomeText, runSourceLabel, RUNS_POLL_MS } from '@/lib/runs'
+import { failureBadge, formatStepTime, pollWhileRunning, runFlakyText, runOutcomeText, runSourceLabel, RUNS_POLL_MS } from '@/lib/runs'
 import type { RunDetail as Run, RunListItem } from '@/lib/types'
 import { withQuery } from './withQuery'
 
@@ -73,6 +73,15 @@ describe('Runs list', () => {
     const rows = (await screen.findAllByRole('link', { name: /^Coffee 1\.2\.0 · build 42, Passed, / })).map((l) => l.closest('tr')?.textContent)
     expect(rows[0]).toContain('1/3(2 skipped)')
     expect(rows[1]).not.toContain('skipped')
+  })
+
+  it('names the flows that passed only on a retry beside the passed count', async () => {
+    stubRelay(() => Response.json({ items: [listItem({ flowsTotal: 4, flowsFlaky: 1, flowsSkipped: 2 }), listItem({ id: 'r2', flowsFlaky: 0 }), listItem({ id: 'r3' })], nextCursor: null, prevCursor: null }))
+    renderAt('/automation/runs')
+    const rows = (await screen.findAllByRole('link', { name: /^Coffee 1\.2\.0 · build 42, Passed, / })).map((l) => l.closest('tr')?.textContent)
+    expect(rows[0]).toContain('2/4(1 flaky)(2 skipped)')
+    expect(rows[1]).not.toContain('flaky')
+    expect(rows[2]).not.toContain('flaky')
   })
 
   it('says how many devices a run shared, and nothing for a run on one', async () => {
@@ -473,7 +482,7 @@ describe('Run detail', () => {
       stubRelay(() => Response.json(detail({
         status: 'failed', exitCode: 1, failureKind: 'product',
         flows: [{
-          idx: 0, name: 'edit', file: null, status: 'failed', device: null, failureKind: 'product', failureMessage: 'tapOn("Save"): failed', durationMs: 900, hasScreenshot: false,
+          idx: 0, name: 'edit', file: null, status: 'failed', device: null, failureKind: 'product', failureMessage: 'tapOn("Save"): the touch was sent, but "Online" did not appear', durationMs: 900, hasScreenshot: false,
           steps: [{ index: 0, name: 'tapOn("Save")', status: 'failed', durationMs: 500, message: 'the touch was sent, but "Online" did not appear', effect: 'failed', reach: 'verified', ...step }],
         }],
       })))
@@ -503,6 +512,7 @@ describe('Run detail', () => {
       expect(remove).toHaveTextContent('expect.appear')
       // The step's own message is what this replaces; the flow's failure line above still says it.
       expect(screen.queryByText('the touch was sent, but "Online" did not appear')).toBeNull()
+      expect(screen.getByText('tapOn("Save"): the touch was sent, but "Online" did not appear')).toBeTruthy()
       expect(screen.queryByText(/empty list/)).toBeNull()
     })
 
@@ -590,15 +600,80 @@ describe('Run detail', () => {
     expect(screen.queryByText(/Try instead/)).toBeNull()
   })
 
-  // #1212: its screen is the failed attempt's, so "ended on" would be false.
-  it('calls a flow that passed on a retry flaky, and its screen the one it failed on', async () => {
-    stubRelay(() => Response.json(detail({
-      flows: [{ idx: 0, name: 'login', file: null, status: 'passed', device: null, failureKind: 'product', failureMessage: 'no Pay', durationMs: 1200, steps: [], hasScreenshot: true, flaky: true, retries: [{ status: 'passed', durationMs: 5 }] }],
-    })))
-    renderAt('/automation/runs/r1')
-    expect(await screen.findByText('Flaky')).toBeTruthy()
-    expect(screen.getByRole('img', { name: 'The screen when login failed' })).toBeTruthy()
-    expect(screen.getByText(/passed on a retry\. no Pay/)).toBeTruthy()
+  // #1212: what was kept is the failed attempt's, so it is inside that attempt and never reads as the one that passed.
+  describe('a flow that was run again', () => {
+    const flow = (overrides: Record<string, unknown> = {}) => ({
+      idx: 0, name: 'login', file: null, status: 'passed', device: null, failureKind: 'product', failureMessage: 'tapOn("Pay"): no Pay', durationMs: 11_100, hasScreenshot: true, flaky: true,
+      steps: [
+        { index: 0, name: 'launchApp', status: 'passed', durationMs: 2140 },
+        { index: 1, name: 'tapOn("Pay")', status: 'failed', durationMs: 5000, message: 'no Pay' },
+        { index: 2, name: 'pressButton(home)', status: 'skipped', durationMs: 0 },
+      ],
+      retries: [{ status: 'passed', durationMs: 8200 }],
+      ...overrides,
+    }) as unknown as Run['flows'][number]
+    const attempts = async () => [...(await screen.findByRole('list', { name: 'Attempts of login' })).children] as HTMLElement[]
+
+    it('lists its attempts, with the first one\'s steps, screen and time inside it', async () => {
+      stubRelay(() => Response.json(detail({ flows: [flow()] })))
+      renderAt('/automation/runs/r1')
+      const [first, retry, ...rest] = await attempts()
+      expect(rest).toEqual([])
+      expect(within(first!).getByRole('button', { name: /^First attempt, failed\s*11\.1s$/ })).toHaveAttribute('aria-expanded', 'true')
+      const steps = [...within(first!).getByRole('list', { name: 'Steps of login' }).children].map((li) => li.textContent)
+      expect(steps).toEqual(['launchApp, passed2.1s', 'tapOn("Pay"), failed5.0sno Pay', 'pressButton(home), skipped'])
+      expect(within(first!).getByRole('img', { name: 'The screen when login failed' })).toBeTruthy()
+      expect(retry).toHaveTextContent('Retry 1, passed8.2s')
+      expect(within(retry!).queryByRole('button')).toBeNull()
+      // Its failure is the open step's, said once.
+      expect(screen.queryByText('tapOn("Pay"): no Pay')).toBeNull()
+      expect(screen.getByText('Flaky')).toBeTruthy()
+      // Every attempt's time, as JUnit counts it.
+      expect(screen.getByText('19.3s')).toBeTruthy()
+      expect(screen.getByRole('status')).toHaveTextContent('Every flow passed, 1 only on a retry.')
+      await userEvent.click(within(first!).getByRole('button', { name: /^First attempt/ }))
+      expect(screen.queryByRole('img')).toBeNull()
+    })
+
+    it('says what each retry failed on, closed, and when it was the same or the environment', async () => {
+      stubRelay(() => Response.json(detail({ status: 'failed', failureKind: 'product', exitCode: 1, flows: [flow({ status: 'failed', flaky: undefined, retries: [
+        { status: 'failed', durationMs: 8000, failureKind: 'product', failureMessage: 'tapOn("Pay"): no Pay' },
+        { status: 'failed', durationMs: 9000, failureKind: 'environment', failureMessage: 'agent went away' },
+      ] })] })))
+      renderAt('/automation/runs/r1')
+      const [, one, two] = await attempts()
+      expect(screen.queryByText(/Same failure/)).toBeNull()
+      await userEvent.click(within(one!).getByRole('button', { name: /^Retry 1, failed/ }))
+      expect(one).toHaveTextContent('Same failure as the first attempt.')
+      await userEvent.click(within(two!).getByRole('button', { name: /^Retry 2, failed/ }))
+      expect(two).toHaveTextContent('Environment problem: agent went away')
+      expect(screen.queryByText('Flaky')).toBeNull()
+    })
+
+    it('lists no attempts for a flow that ran once', async () => {
+      stubRelay(() => Response.json(detail({ status: 'failed', failureKind: 'product', exitCode: 1, flows: [flow({ status: 'failed', flaky: undefined, retries: undefined })] })))
+      renderAt('/automation/runs/r1')
+      expect(await screen.findByRole('list', { name: 'Steps of login' })).toBeTruthy()
+      expect(screen.queryByRole('list', { name: /^Attempts/ })).toBeNull()
+    })
+  })
+
+  // Mutation: draw a running flow's video and a finished one's in two places, and a video being watched starts over.
+  it('keeps the video where it is when its flow ends', async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true })
+    try {
+      const video = { bytes: 10, ended: false, evicted: false, endReason: null }
+      let done = false
+      stubRelay(() => Response.json(detail(done
+        ? { flows: [{ idx: 0, name: 'login', file: null, status: 'passed', device: null, failureKind: null, failureMessage: null, durationMs: 10, steps: [], hasScreenshot: true, video: { ...video, ended: true } }] as unknown as Run['flows'] }
+        : { status: 'running', finishedAt: null, exitCode: null, flows: [{ idx: 0, name: 'login', file: null, status: 'running', video }] as unknown as Run['flows'] })))
+      renderAt('/automation/runs/r1')
+      const play = await screen.findByRole('button', { name: /Play the video/ })
+      done = true
+      await vi.advanceTimersByTimeAsync(RUNS_POLL_MS)
+      await screen.findByRole('img', { name: 'The screen login ended on' })
+      expect(screen.getByRole('button', { name: /Play the video/ })).toBe(play)
+    } finally { vi.useRealTimers() }
   })
 
   it('shows the screen a passed flow ended on, as its evidence', async () => {
@@ -640,6 +715,25 @@ describe('run wording and polling', () => {
     expect(runOutcomeText({ ...base, status: 'failed', failureKind: 'environment', errorMessage: 'no booted device' })).toBe('Environment problem: no booted device')
     expect(runOutcomeText({ ...base, status: 'failed', failureKind: 'product' })).toBe('At least one flow failed on the app.')
     expect(runOutcomeText(base)).toBeNull()
+  })
+
+  it('adds the flows that passed only on a retry to the outcome, unless its message counts them', () => {
+    const base = listItem()
+    const flaky = { idx: 0, name: 'a', file: null, status: 'passed', flaky: true } as unknown as Run['flows'][number]
+    const plain = { ...flaky, flaky: undefined } as Run['flows'][number]
+    const skipped = { idx: 1, name: 'b', file: null, status: 'skipped' } as unknown as Run['flows'][number]
+    expect(runFlakyText(base, [flaky, plain])).toBe('Every flow passed, 1 only on a retry.')
+    expect(runFlakyText(base, [flaky, skipped])).toBe('Every flow that ran passed, 1 only on a retry.')
+    expect(runFlakyText(base, [plain])).toBeNull()
+    expect(runFlakyText({ ...base, status: 'failed', failureKind: 'product' }, [flaky, flaky])).toBe('At least one flow failed on the app. 2 passed only on a retry.')
+    expect(runFlakyText({ ...base, status: 'failed', failureKind: 'environment', errorMessage: 'agent gone' }, [flaky])).toBe('Environment problem: agent gone. 1 passed only on a retry.')
+    expect(runFlakyText({ ...base, status: 'failed', failureKind: 'product', errorMessage: '1 flaky flow (--fail-on-flaky)' }, [flaky])).toBe('1 flaky flow (--fail-on-flaky)')
+    expect(runFlakyText({ ...base, status: 'aborted' }, [flaky])).toBe('Cancelled.')
+    expect(runFlakyText({ ...base, status: 'running' }, [flaky])).toBeNull()
+  })
+
+  it('writes a step\'s time to a tenth, and minutes past one', () => {
+    expect([0, 640, 5000, 59_940, 59_960, 65_000].map(formatStepTime)).toEqual(['0.0s', '0.6s', '5.0s', '59.9s', '1m 00s', '1m 05s'])
   })
 
   it('names a local run by who ran it', () => {

@@ -10,7 +10,7 @@ cva: badgeVariants
 > This file holds only what is specific to Badge.
 
 `components/ui/badge.tsx` has one `cva` with two axes. `variant` is the shadcn set, drawn from tokens. `tone` is
-ours: the QA status and the platform, drawn from Tailwind's palette. A call site passes one or the other, never
+ours: the QA status and the platform, drawn from Tailwind's palette (`warning` from tokens). A call site passes one or the other, never
 both with a look of its own (see [How the two axes combine](#how-the-two-axes-combine)).
 
 ## Anatomy
@@ -44,7 +44,7 @@ in the base class but nothing changes color.
 ### `tone`
 
 Light-mode fill / text, then dark. No border (`border-transparent`). These are Tailwind palette colors, not
-tokens: a tone does not follow a token change.
+tokens, so a tone does not follow a token change. `warning` is the exception: it is the notice's pair of tokens.
 
 | Value | Light | Dark | Means | Shown for |
 |-------|-------|------|-------|-----------|
@@ -52,6 +52,7 @@ tokens: a tone does not follow a token change.
 | `progress` | `blue-50` / `blue-700` | `blue-950` / `blue-300` | Under way | Build status `In Progress`; run and flow `Running` |
 | `done` | `green-50` / `green-700` | `green-950` / `green-300` | Finished well | Build status `Done`; run and flow `Passed` |
 | `rejected` | `red-50` / `red-700` | `red-950` / `red-300` | A problem with the app, or something about to happen | Build status `Rejected`; run and flow `Failed`; build `Deletes in …` under 6h, and `Deleting…` |
+| `warning` | `--warning` / `--warning-foreground` | the same tokens | Ended well, but look at it | Flow `Flaky`: passed only on a retry |
 | `ios` | `sky-50` / `sky-700` | `sky-950` / `sky-300` | Platform | Build row, Settings → Apps |
 | `android` | `emerald-50` / `emerald-700` | `emerald-950` / `emerald-300` | Platform | Build row, Settings → Apps |
 
@@ -66,7 +67,7 @@ a list of runs is scanned for. Draw both.
 
 `variant` defaults to `default`, so a `tone` badge also gets the `default` classes, and the `tone` classes come
 after them and win (`tailwind-merge` keeps the last fill and the last text color). On screen a `tone` badge looks
-only like its tone. In Figma the set is effectively one list of ten looks: four variants, six tones, no cross
+only like its tone. In Figma the set is effectively one list of eleven looks: four variants, seven tones, no cross
 product. That is how DESIGN.md counts it.
 
 No call site switches between the axes. Settings → Apps used to show `both` as `secondary`; it now shows one `tone`
@@ -89,7 +90,7 @@ draw 16px. The chip around it stays non-interactive.
 
 ## Usage
 
-- Use `tone` for a status or a platform, `variant` for everything else. A new status gets one of the four status
+- Use `tone` for a status or a platform, `variant` for everything else. A new status gets one of the five status
   tones by what it means (table above), not a new color.
 - Put the text on the badge, not just the color: every badge here says its state in words, so it reads the same
   without color.
@@ -100,4 +101,5 @@ draw 16px. The chip around it stays non-interactive.
 ## Figma
 
 Component set **Badge** (`1:1867`) on the `Data display` page of tapflow-design-system — one `variant` axis of 10:
-the four variants and the six tones in one list, as described above. The names match this spec.
+the four variants and six tones in one list, as described above. The names match this spec. `warning` is not in it yet
+([to-figma.md](../sync/to-figma.md)).
