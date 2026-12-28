@@ -8,6 +8,7 @@
   ],
   "flag": [
     ".github/**",
+    "action.yml",
     ".claude/**",
     ".vscode/**",
     ".coderabbit.yaml",

@@ -1,6 +1,6 @@
 ---
 title: CI에서 빌드 올리기
-description: "CI에서 빌드마다 App Center에 업로드하면 팀원이 브라우저에서 테스트할 수 있습니다. 필요한 러너와 API 유형 토큰, 업로드 요청과 필드, 커밋 댓글, GitHub Actions 예제, 리뷰 상태를 설정하는 역할을 안내합니다."
+description: "CI에서 빌드마다 App Center에 업로드하면 팀원이 브라우저에서 테스트할 수 있습니다. 필요한 러너와 API 유형 토큰, 업로드 명령, 커밋 댓글, GitHub Actions 예제, 리뷰 상태를 설정하는 역할을 안내합니다."
 ---
 
 # CI에서 빌드 올리기 {#build-distribution}
@@ -18,7 +18,7 @@ CI 작업에서 새 빌드마다 릴레이에 업로드하면 [App Center](/ko/t
 
 | 항목 | 설명 |
 |---|---|
-| 릴레이에 접속할 수 있는 러너 | [아래](#how-ci-reaches-the-relay)를 참고하세요. `curl`과 빌드 ID를 읽을 `jq`가 필요합니다. |
+| 릴레이에 접속할 수 있는 러너 | [아래](#how-ci-reaches-the-relay)를 참고하세요. v0.39.0 이상의 `tapflow` CLI(`npm install -g tapflow`, Node.js 22.14 이상)가 필요하고 선택 사항인 댓글에는 `curl`을 사용합니다. |
 | API 유형 토큰 | Admin, Developer, QA가 **Settings → Tokens**에서 만듭니다([1단계](#_1-generate-a-token)). 소유자가 Viewer인 토큰으로는 업로드할 수 없습니다. |
 | iOS 빌드 | 시뮬레이터 빌드를 `.app.zip`(`xcodebuild -sdk iphonesimulator`로 만든 `.app` 폴더를 압축한 파일)으로 준비하거나 클라우드 시뮬레이터 빌드를 `.tar.gz` 또는 `.tgz`로 준비합니다. `.ipa`는 실제 기기용 빌드이므로 거부됩니다. |
 | Android 빌드 | `.apk`를 준비합니다. |
@@ -54,38 +54,35 @@ tapflow는 fly.io나 Railway 같은 클라우드 호스트에서 릴레이 자�
 
 <a id="_2-빌드-업로드"></a>
 
-2단계와 3단계는 하나의 Bash 스크립트입니다. 같은 CI 단계에서 실행하거나 `BUILD_ID`, `RELAY_HTTP`와 아래 변수를 다음 CI 단계에 전달합니다. CI 변수에서 브랜치, 커밋, 커밋 메시지를 가져와 `GIT_BRANCH`, `GIT_SHA`, `GIT_COMMIT_MSG`에 설정합니다.
+2단계와 3단계는 하나의 Bash 스크립트입니다. 같은 CI 단계에서 실행하거나 `BUILD_ID`와 아래 변수를 다음 CI 단계에 전달합니다. CI 변수에서 브랜치, 커밋, 커밋 메시지를 가져와 `GIT_BRANCH`, `GIT_SHA`, `GIT_COMMIT_MSG`에 설정합니다.
 
-빌드가 끝나면 릴레이의 HTTP 주소에서 `POST /api/v1/builds`로 파일을 보냅니다. HTTP 주소는 릴레이 주소의 `ws`를 `http`로 바꾼 주소입니다.
+빌드가 끝나면 [`tapflow build upload`](/ko/reference/cli#tapflow-build-upload)로 파일을 업로드합니다. 이 명령은 `TAPFLOW_TOKEN`의 토큰을 사용하고 새 빌드의 ID를 출력합니다.
 
 ```bash
 set -eo pipefail
-RELAY_HTTP="${TAPFLOW_RELAY_URL/#ws/http}"
-BUILD_ID=$(curl -sSf -X POST "$RELAY_HTTP/api/v1/builds" \
-  -H "Authorization: Bearer $TAPFLOW_TOKEN" \
-  -F "file=@MyApp.app.zip" \
-  --form-string "status=In Progress" \
-  --form-string "label=$GIT_BRANCH" | jq -er '.id')
+BUILD_ID=$(tapflow build upload MyApp.app.zip \
+  --relay "$TAPFLOW_RELAY_URL" \
+  --status "In Progress" \
+  --label "$GIT_BRANCH")
 ```
 
-Android는 `file`에 `MyApp.apk`를 보냅니다. 응답에는 새 빌드가 JSON으로 담기며 `jq`가 `id`에서 숫자 ID를 가져옵니다. `set -eo pipefail`을 사용하므로 업로드가 실패하면 `BUILD_ID`가 빈 채로 남는 대신 스크립트가 중단됩니다.
+Android는 `MyApp.apk`를 지정합니다. `set -eo pipefail`을 사용하므로 업로드가 실패하면 `BUILD_ID`가 빈 채로 남는 대신 스크립트가 중단됩니다.
 
-| 필드 | 설명 |
+| 옵션 | 설명 |
 |---|---|
-| `file` | 빌드 파일입니다(필수). |
-| `status` | 빌드에 처음 설정할 [리뷰 상태](/ko/testing/app-center#review-status)입니다. 정확히 `Backlog`, `In Progress`, `Done`, `Rejected` 중 하나를 입력합니다. 생략하거나 다른 값을 입력하면 빌드에 상태가 설정되지 않습니다. `In Progress`는 "리뷰 준비 완료"를 뜻합니다. |
-| `label` | 빌드 행에 표시되고 App Center 검색에 사용되는 메모입니다. 브랜치 이름이나 티켓 번호 등을 입력할 수 있습니다. 100자가 넘는 라벨은 100자로 잘립니다. |
-| `version_name`, `build_number` | App Center에서 파일에서 읽은 값 대신 표시하고 빌드를 묶는 데 사용할 버전과 빌드 번호입니다. 한 버전의 QA 빌드처럼 여러 빌드에서 파일의 값이 같을 때 사용합니다. 파일 자체는 변경되지 않습니다. 어느 한 값이라도 100자를 넘으면 업로드가 거부됩니다. |
+| `--status` | 빌드에 처음 설정할 [리뷰 상태](/ko/testing/app-center#review-status)입니다. `Backlog`, `In Progress`, `Done`, `Rejected` 중 하나를 지정합니다. 생략하면 빌드에 상태가 설정되지 않습니다. `In Progress`는 "리뷰 준비 완료"를 뜻합니다. |
+| `--label` | 빌드 행에 표시되고 App Center 검색에 사용되는 메모입니다. 브랜치 이름이나 티켓 번호 등을 입력할 수 있습니다. 100자가 넘는 라벨은 100자로 잘립니다. |
 
-텍스트 필드는 `-F` 대신 `--form-string`으로 전달합니다. `-F`는 `@`나 `<`로 시작하는 값을 파일로 읽는데 브랜치 이름이나 커밋 메시지가 이 문자로 시작할 수 있습니다. `app_id`를 포함한 전체 필드 목록은 [REST API 레퍼런스](/ko/reference/api#빌드-builds)를 참고하세요. 업로드 오류는 [빌드와 업로드](/ko/troubleshooting/builds)를 참고하세요.
+CLI 없이 업로드하거나 버전 이름과 빌드 번호를 파일에 든 값과 다르게 지정하려면 `POST /api/v1/builds`로 파일을 직접 보내세요. 필드 목록은 [REST API 레퍼런스](/ko/reference/api#빌드-builds)에 나와 있습니다. 업로드 오류는 [빌드와 업로드](/ko/troubleshooting/builds)를 참고하세요.
 
 ## 3. 커밋 세부 정보를 댓글로 추가 (선택) {#_3-post-build-metadata-optional}
 
 <a id="_3-빌드-메타데이터-첨부-선택"></a>
 
-리뷰어에게 변경 내용을 알리려면 2단계의 `BUILD_ID`를 사용해 브랜치, 커밋, 메시지를 빌드에 댓글로 남깁니다.
+리뷰어에게 변경 내용을 알리려면 2단계의 `BUILD_ID`를 사용해 브랜치, 커밋, 메시지를 빌드에 댓글로 남깁니다. CLI에는 댓글 명령이 없으므로 릴레이의 HTTP 주소로 REST API를 호출합니다. HTTP 주소는 릴레이 주소의 `ws`를 `http`로 바꾼 주소입니다.
 
 ```bash
+RELAY_HTTP="${TAPFLOW_RELAY_URL/#ws/http}"
 curl -sSf -X POST "$RELAY_HTTP/api/v1/comments" \
   -H "Authorization: Bearer $TAPFLOW_TOKEN" \
   --form-string "build_id=$BUILD_ID" \
@@ -94,13 +91,13 @@ Commit: $GIT_SHA
 $GIT_COMMIT_MSG"
 ```
 
-같은 API 유형 토큰으로 댓글을 추가합니다.
+같은 API 유형 토큰으로 댓글을 추가합니다. 텍스트는 `-F` 대신 `--form-string`으로 전달하세요. `-F`는 `@`나 `<`로 시작하는 값을 파일로 읽는데 커밋 메시지가 이 문자로 시작할 수 있습니다.
 
 ## GitHub Actions 예제 {#github-actions-example}
 
 <a id="github-actions-예시"></a>
 
-이 워크플로는 릴레이의 LAN 주소에 접속할 수 있는 자체 호스팅 macOS 러너에서 iOS 앱을 빌드하고 업로드한 뒤 커밋 세부 정보를 추가합니다. 풀 리퀘스트에서는 커밋 메시지 대신 풀 리퀘스트 제목이 댓글에 들어갑니다. 릴레이에 공개 URL이 있다면([VPS + rathole](#how-ci-reaches-the-relay)) `runs-on`에 `macos-latest` 같은 GitHub 호스팅 러너를 쓸 수 있습니다.
+이 워크플로는 릴레이의 LAN 주소에 접속할 수 있는 자체 호스팅 macOS 러너에서 iOS 앱을 빌드하고 업로드한 뒤 커밋 세부 정보를 추가합니다. 풀 리퀘스트에서는 커밋 메시지 대신 풀 리퀘스트 제목이 댓글에 들어갑니다. 릴레이에 공개 URL이 있다면([VPS + rathole](#how-ci-reaches-the-relay)) `runs-on`에 `macos-latest` 같은 GitHub 호스팅 러너를 쓸 수 있습니다. 이때는 업로드 단계 앞에서 Node.js와 `tapflow` CLI를 설치하세요.
 
 ::: warning 자체 호스팅 러너와 풀 리퀘스트
 자체 호스팅 러너는 네트워크 안의 Mac에서 워크플로가 체크아웃한 코드를 그대로 실행합니다. 아래 `if:`는 포크에서 온 풀 리퀘스트를 건너뛰므로 자체 저장소의 브랜치만 그 Mac에서 빌드합니다. 이 조건을 유지하고 외부 풀 리퀘스트를 받는 공개 저장소에는 자체 호스팅 러너를 연결하지 마세요.
@@ -116,7 +113,7 @@ on:
 
 jobs:
   upload:
-    if: github.event_name == 'push' || github.event.pull_request.head.repo.full_name == github.repository
+    if: github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository
     runs-on: [self-hosted, macos]
 
     steps:
@@ -139,15 +136,14 @@ jobs:
           COMMIT_MSG: ${{ github.event.head_commit.message || github.event.pull_request.title }}
         run: |
           set -eo pipefail
-          RELAY_HTTP="${TAPFLOW_RELAY_URL/#ws/http}"
-          BUILD_ID=$(curl -sSf -X POST "$RELAY_HTTP/api/v1/builds" \
-            -H "Authorization: Bearer $TAPFLOW_TOKEN" \
-            -F "file=@build/Debug/MyApp.app.zip" \
-            --form-string "status=In Progress" \
-            --form-string "label=$BRANCH" | jq -er '.id')
+          BUILD_ID=$(tapflow build upload build/Debug/MyApp.app.zip \
+            --relay "$TAPFLOW_RELAY_URL" \
+            --status "In Progress" \
+            --label "$BRANCH")
 
           COMMENT="Branch: $BRANCH"$'\n'"Commit: $COMMIT"$'\n'"$COMMIT_MSG"
 
+          RELAY_HTTP="${TAPFLOW_RELAY_URL/#ws/http}"
           curl -sSf -X POST "$RELAY_HTTP/api/v1/comments" \
             -H "Authorization: Bearer $TAPFLOW_TOKEN" \
             --form-string "build_id=$BUILD_ID" \

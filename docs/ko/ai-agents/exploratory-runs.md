@@ -23,7 +23,7 @@ AI 에이전트는 스크린샷이나 열어 본 저장소 파일처럼 읽은 �
 | `ANTHROPIC_API_KEY` | Claude Code가 이 키로 Anthropic API에 인증합니다. CI 시크릿으로 저장하세요. |
 | MCP 서버와 Claude Code | 작업 안에서 둘 다 설치하세요. `npm install -g @tapflowio/mcp-server @anthropic-ai/claude-code`(Node.js 22.14 이상) npm 12 이상에서는 `--allow-scripts=@anthropic-ai/claude-code`를 추가하세요. 추가하지 않으면 `claude`가 실행되지 않습니다. |
 | `.mcp.json` | MCP 서버를 등록하는 파일로, 저장소 루트에 둡니다. [AI 에이전트로 플로우 작성](/ko/automation/ci#authoring-flows-with-an-agent)에 있는 파일을 쓰세요. 이 파일의 설정으로 MCP 서버가 CI 단계의 `TAPFLOW_RELAY_URL`과 `TAPFLOW_TOKEN`을 받으므로 AI 에이전트는 빌드를 올린 릴레이에 접속합니다. |
-| 러너 도구 | 아래 CI 단계에서 쓰는 `bash`, `curl`, `jq` |
+| 러너 도구 | 아래 CI 단계에서 쓰는 `bash`와 v0.39.0 이상의 `tapflow` CLI(`npm install -g tapflow`) |
 
 GitHub 호스팅 러너는 기본적으로 LAN에 있는 릴레이에 접속할 수 없습니다. 같은 네트워크에서 자체 호스팅 러너를 쓰거나 [외부 접속](/ko/operate/external-access)을 설정해 네트워크 밖에서 릴레이에 접속할 수 있게 하세요.
 
@@ -40,12 +40,7 @@ GitHub 호스팅 러너는 기본적으로 LAN에 있는 릴레이에 접속할 
           ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
         run: |
           set -eo pipefail
-          # The MCP server takes the relay's ws:// address. The upload API is the same relay over http.
-          RELAY_HTTP="${TAPFLOW_RELAY_URL/#ws/http}"
-          BUILD_ID=$(curl -sf -X POST "$RELAY_HTTP/api/v1/builds" \
-            -H "Authorization: Bearer $TAPFLOW_TOKEN" \
-            -F "file=@MyApp.app.zip" | jq -er '.id')
-          [[ "$BUILD_ID" =~ ^[0-9]+$ ]]
+          BUILD_ID=$(tapflow build upload MyApp.app.zip --relay "$TAPFLOW_RELAY_URL")
 
           claude --mcp-config .mcp.json --allowedTools "mcp__tapflow" -p "
             List available devices and connect to a booted iOS simulator.
@@ -61,7 +56,7 @@ GitHub 호스팅 러너는 기본적으로 LAN에 있는 릴레이에 접속할 
 
 프롬프트의 확인 내용을 원하는 시나리오로 바꾸세요([프롬프트 작성](#write-the-prompt)). 플로우 저장과 앱 데이터 삭제를 막는 줄은 남겨 두세요. 플로우를 저장하면 팀원도 쓰는 기기가 초기화됩니다. 더 넓게 탐색하게 하려면 "Do only this check"는 빼도 되며 이때는 아래처럼 실행 상한을 두세요. 단계의 나머지 부분은 다음과 같이 동작합니다.
 
-- **먼저 업로드합니다.** AI 에이전트가 앱을 설치할 때 쓰는 MCP 서버의 `install_app` 도구는 러너의 파일이 아니라 릴레이에 이미 올라온 빌드의 ID를 받습니다. 그래서 CI 단계는 먼저 [빌드 API](/ko/operate/ci-distribution)로 `MyApp.app.zip`을 업로드하고 반환된 ID를 프롬프트에 넣습니다. 업로드에 실패하면 `claude`를 실행하기 전에 CI 단계가 멈춥니다.
+- **먼저 업로드합니다.** AI 에이전트가 앱을 설치할 때 쓰는 MCP 서버의 `install_app` 도구는 러너의 파일이 아니라 릴레이에 이미 올라온 빌드의 ID를 받습니다. 그래서 CI 단계는 먼저 [`tapflow build upload`](/ko/reference/cli#tapflow-build-upload)로 `MyApp.app.zip`을 업로드하고 반환된 ID를 프롬프트에 넣습니다. 업로드에 실패하면 `claude`를 실행하기 전에 CI 단계가 멈춥니다.
 - **도구를 승인합니다.** `claude -p`로 실행하면 도구 호출을 승인할 사람이 없으므로 승인이 필요한 호출은 거부됩니다. `--allowedTools "mcp__tapflow"`는 tapflow MCP 서버의 도구를 미리 승인합니다. 이 옵션이 AI 에이전트를 tapflow 도구로 제한하지는 않습니다. Claude Code 설정에서 이미 허용한 도구와 파일 읽기처럼 승인이 필요 없는 도구도 실행됩니다.
 - **판정 결과를 확인합니다.** `claude`는 앱에 문제가 있다고 답해도 답변을 마치면 `0`으로 종료합니다. 그래서 CI 단계는 종료 코드 대신 출력의 마지막 줄을 확인하고 `TAPFLOW_VERDICT: pass`일 때만 통과합니다. 실패 판정, 판정 없음, 실행이 도중에 멈춘 경우는 모두 CI 단계가 실패합니다. 실패 이유가 담긴 답변은 작업 로그에서 볼 수 있습니다.
 

@@ -449,7 +449,7 @@ To start the app again in the middle of a flow and keep its data, for example to
 tapflow flow run .tapflow/flows/login-smoke.yaml --build 42
 ```
 
-`--build` takes the ID of a build uploaded to the relay. [`tapflow build upload`](/reference/cli#tapflow-build-upload) uploads one and prints its ID, and [`tapflow build latest`](/reference/cli#tapflow-build-latest) finds the newest one already there. What the runner and token need is in [Upload from CI](/operate/ci-distribution). A flow with a `launchApp` step needs a build ID. You can pass several files at once.
+`--build` takes the ID of a build uploaded to the relay. [`tapflow build upload`](/reference/cli#tapflow-build-upload) uploads one and prints its ID, and [`tapflow build latest`](/reference/cli#tapflow-build-latest) finds the newest one already there. For a CI job that uploads a build and runs flows on it, see [Run flows in CI](/automation/ci). A flow with a `launchApp` step needs a build ID. You can pass several files at once.
 
 ```sh
 tapflow flow run .tapflow/flows/login.yaml .tapflow/flows/checkout.yaml --build 42
