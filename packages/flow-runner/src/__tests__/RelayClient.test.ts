@@ -2102,6 +2102,25 @@ describe('RelayClient launch options', () => {
     expect(isEnvironmentStepFailure(err)).toBe(false)
   })
 
+  // A launch without the restart brings the app forward as it was, so every way of losing it has to fail.
+  it('sends a restart and takes the agent\'s word that it did it', async () => {
+    const { client, received } = await relay({ features: ['launch-options', 'launch-restart'], applied: { arguments: [], env: [], restart: true } })
+    expect(await client.launchApp('s1', 7, { restart: true })).toEqual({ arguments: [], env: [], restart: true })
+    expect(received.find((m) => m['type'] === 'app:launch')).toMatchObject({ restart: true })
+  })
+
+  it.each([
+    ['a relay that strips it', { features: ['launch-options'] }, /relay is too old to restart/, false],
+    ['an answer with no applied', { features: ['launch-options', 'launch-restart'] }, /did not say it restarted/, true],
+    ['an answer that names no restart', { features: ['launch-options', 'launch-restart'], applied: true }, /did not say it restarted/, true],
+  ])('fails a restart as environment on %s', async (_, opts, message, sent) => {
+    const { client, received } = await relay(opts)
+    const err = await client.launchApp('s1', 7, { restart: true }).catch((e: unknown) => e)
+    expect((err as Error).message).toMatch(message)
+    expect(isEnvironmentStepFailure(err)).toBe(true)
+    expect(received.some((m) => m['type'] === 'app:launch')).toBe(sent)
+  })
+
   it('asks the relay nothing for a plain launch, and needs no applied keys', async () => {
     const { client, received } = await relay({})
     await client.launchApp('s1', 7)

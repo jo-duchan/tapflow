@@ -474,6 +474,8 @@ describe('AdbWrapper', () => {
   describe('launchApp', () => {
     const PKG = 'com.example.app'
     const START_FIELDS = ['-a', 'android.intent.action.MAIN', '-c', 'android.intent.category.LAUNCHER', '-f', '0x10200000']
+    // CLEAR_TASK too, or another app's screen left in the task is what comes forward.
+    const FRESH_FIELDS = [...START_FIELDS.slice(0, -1), '0x10208000']
     // Answers each adb call by what it runs, so a test names the device's replies rather than their order.
     const launcher = (replies: { resolve?: string | Error; start?: string | Error; monkey?: string | Error }): AdbRunner => ({
       exec: vi.fn(async (...args: string[]) => {
@@ -597,7 +599,7 @@ describe('AdbWrapper', () => {
         const runner = launcher({ resolve: RESOLVED, start: STARTED })
         await new AdbWrapper(runner).launchApp('emulator-5554', PKG, { arguments: ARGS })
         expect(ran(runner, 'am')).toEqual([[
-          '-s', 'emulator-5554', 'shell', 'timeout', '10', 'am', 'start', '-S', '-W', ...START_FIELDS, '-n', 'com.example.app/.MainActivity',
+          '-s', 'emulator-5554', 'shell', 'timeout', '10', 'am', 'start', '-S', '-W', ...FRESH_FIELDS, '-n', 'com.example.app/.MainActivity',
           '--ez', "'FIRDebugEnabled'", 'true', '--ei', "'port'", '8080', '--el', "'big'", '3000000000',
           '--es', "'host'", "'a'\\''b; echo x'", '--esa', "'langs'", "'en,ko'", '2>&1',
         ]])
@@ -668,6 +670,73 @@ describe('AdbWrapper', () => {
         it('still fails when the app itself does not start', async () => {
           const runner = launcher({ resolve: RESOLVED, start: 'Starting: Intent { cmp=com.example.app/.MainActivity }\nError: Activity class {com.example.app/.MainActivity} does not exist.\n' })
           await expect(new AdbWrapper(runner).launchApp('emulator-5554', PKG, { arguments: { flag: true } }, true)).rejects.toThrow(/Error/)
+        })
+      })
+
+      describe('restart', () => {
+        const NONE = 'android/com.android.internal.app.ResolverActivity\n'
+
+        it('stops and starts the app in one command, with no arguments', async () => {
+          const runner = launcher({ resolve: RESOLVED, start: STARTED })
+          expect(await new AdbWrapper(runner).launchApp('emulator-5554', PKG, { restart: true })).toEqual({ restart: true })
+          expect(ran(runner, 'am')).toHaveLength(1)
+          expect(ran(runner, 'am')[0]).toContain('-S')
+        })
+
+        // monkey can launch it, having nothing to carry, but it does not stop a running app.
+        it('stops the app before monkey when no single launcher activity resolves', async () => {
+          const runner = launcher({ resolve: NONE })
+          expect(await new AdbWrapper(runner).launchApp('emulator-5554', PKG, { restart: true })).toEqual({ restart: true })
+          const what = vi.mocked(runner.exec).mock.calls.filter((c) => c.includes('force-stop') || c.includes('monkey')).map((c) => (c.includes('monkey') ? 'monkey' : 'stop'))
+          expect(what).toEqual(['stop', 'monkey'])
+          // monkey launches the current user's app, so that is the one to stop.
+          expect(ran(runner, 'force-stop')[0]!.slice(-3)).toEqual(['--user', 'current', PKG])
+        })
+
+        // Measured on API 34 with Settings on top of the app's task: monkey exits 0 and the app stays stopped.
+        const watched = (pids: string[]) => {
+          const runner = launcher({ resolve: NONE })
+          const base = vi.mocked(runner.exec).getMockImplementation()!
+          vi.mocked(runner.exec).mockImplementation(async (...args) => {
+            if (args.includes('-U')) return `package:${PKG} uid:10193\n`
+            if (args.includes('ps')) {
+              const pid = pids.length > 1 ? pids.shift() : pids[0]
+              // As the device does: no process is exit 1 with the header on stdout.
+              if (!pid) throw Object.assign(new Error('Command failed'), { code: 1, stdout: 'PID NAME\n' })
+              return `PID NAME\n${pid} ${PKG}\n`
+            }
+            return base(...args)
+          })
+          let t = 0
+          return { runner, adb: new AdbWrapper(runner, () => t, async (ms) => { t += ms }) }
+        }
+
+        it('fails when monkey left the app stopped', async () => {
+          await expect(watched(['']).adb.launchApp('emulator-5554', PKG, { restart: true })).rejects.toThrow(/did not start again/)
+        })
+
+        it('waits for a process that is slow to show up', async () => {
+          const { runner, adb } = watched(['', '', '4884'])
+          expect(await adb.launchApp('emulator-5554', PKG, { restart: true })).toEqual({ restart: true })
+          expect(ran(runner, 'ps')).toHaveLength(3)
+        })
+
+        it('fails when the app cannot be stopped, rather than bringing it forward', async () => {
+          const runner = launcher({ resolve: NONE, start: new Error('device offline') })
+          await expect(new AdbWrapper(runner).launchApp('emulator-5554', PKG, { restart: true })).rejects.toThrow(/device offline/)
+          expect(ran(runner, 'monkey')).toHaveLength(0)
+        })
+
+        it('still restarts when the relay\'s defaults beside it cannot be delivered, and says so when they can', async () => {
+          const undeliverable = launcher({ resolve: NONE })
+          expect(await new AdbWrapper(undeliverable).launchApp('emulator-5554', PKG, { arguments: ARGS, restart: true }, true)).toEqual({ restart: true })
+          expect(ran(undeliverable, 'force-stop')).toHaveLength(1)
+          const runner = launcher({ resolve: RESOLVED, start: STARTED })
+          expect(await new AdbWrapper(runner).launchApp('emulator-5554', PKG, { arguments: ARGS, restart: true }, true)).toEqual({ arguments: ARGS, restart: true })
+        })
+
+        it('refuses the caller\'s own arguments where they cannot be delivered, as without it', async () => {
+          await expect(new AdbWrapper(launcher({ resolve: NONE })).launchApp('emulator-5554', PKG, { arguments: ARGS, restart: true })).rejects.toThrow(/launcher activity/)
         })
       })
 

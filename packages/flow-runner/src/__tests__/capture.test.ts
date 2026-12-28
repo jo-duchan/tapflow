@@ -1145,6 +1145,11 @@ describe('defaultRange', () => {
 describe('matchStep', () => {
   const signIn = el({ label: 'Sign in', frame: { x: 0.3, y: 0.55, width: 0.4, height: 0.1 } })
 
+  it('writes the restart a launch was recorded with', () => {
+    const [launch] = new Rec().msg({ type: 'app:launch', sessionId: 's', requestId: 'l', buildId: 7, restart: true }, true).steps()
+    expect(matchStep(launch!, { tree: [] }).step).toEqual({ type: 'launchApp', options: { restart: true } })
+  })
+
   it('names the element a tap landed on', () => {
     const [tap] = new Rec().touch([[0.45, 0.6]]).steps()
     expect(matchStep(tap!, ctxOf([signIn])).step).toEqual({ type: 'tapOn', selector: { text: 'Sign in' } })

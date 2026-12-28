@@ -137,7 +137,7 @@ interface TouchWatch {
   /** Gestures in a row the log placed nothing for, once it had spoken. */
   misses: number
 }
-const AGENT_CAPABILITIES: AgentCapability[] = ['clipboard', 'full-reset', 'network-control', 'build-download', 'launch-options', 'launch-env', 'touch-cancel', 'field-value', 'keyboard-reset', 'keyboard-state', 'keyboard-set', 'run-reset', 'reach', 'app-logs', 'app-log-watch', 'capture-observe']
+const AGENT_CAPABILITIES: AgentCapability[] = ['clipboard', 'full-reset', 'network-control', 'build-download', 'launch-options', 'launch-env', 'launch-restart', 'touch-cancel', 'field-value', 'keyboard-reset', 'keyboard-state', 'keyboard-set', 'run-reset', 'reach', 'app-logs', 'app-log-watch', 'capture-observe']
 
 // Human prose for each reason. Not in `@tapflowio/protocol`: that package's main entry must stay
 // runtime-free so it erases under `import type` and never reaches the dashboard bundle — a lookup
@@ -3083,7 +3083,7 @@ export class IOSAgent implements DeviceAgent, NetworkControlCapability, Posturab
         break
       }
       case 'app:launch': {
-        const { bundleId, arguments: args, env } = msg.payload as AppLaunchToAgent['payload']
+        const { bundleId, arguments: args, env, restart } = msg.payload as AppLaunchToAgent['payload']
         const sessionId = msg.sessionId
         const { requestId } = msg
         if (typeof requestId !== 'string' || requestId === '') {
@@ -3105,7 +3105,7 @@ export class IOSAgent implements DeviceAgent, NetworkControlCapability, Posturab
           respond({ type: 'app:launch-error', message: problem })
           break
         }
-        const options = compactLaunchOptions({ arguments: args, env })
+        const options = compactLaunchOptions({ arguments: args, env, restart })
         const appLogGeneration = this.stopAppLogStream(launchState)
         // The target is named BEFORE the launch, and the order is the whole point: dyld reads the
         // environment when the process starts, so naming it afterwards arms the next launch and leaves

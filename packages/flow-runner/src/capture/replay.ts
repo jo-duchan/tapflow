@@ -78,8 +78,8 @@ export async function replayStep(channel: ReplayChannel, sessionId: string, raw:
     case 'type': await untilAborted(channel.typeText(sessionId, raw.text), signal); return 'replayed'
     case 'launch': {
       const msg = raw.messages[0]!.msg
-      const options = msg.type === 'app:launch' && (msg.arguments || msg.env)
-        ? { ...(msg.arguments ? { arguments: msg.arguments } : {}), ...(msg.env ? { env: msg.env } : {}) }
+      const options = msg.type === 'app:launch' && (msg.arguments || msg.env || msg.restart)
+        ? { ...(msg.arguments ? { arguments: msg.arguments } : {}), ...(msg.env ? { env: msg.env } : {}), ...(msg.restart ? { restart: msg.restart } : {}) }
         : undefined
       await channel.launchApp(sessionId, raw.buildId, options)
       return 'replayed'

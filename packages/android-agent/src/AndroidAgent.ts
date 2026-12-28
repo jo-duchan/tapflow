@@ -90,7 +90,7 @@ const APP_LOG_PID_RETRY_INTERVAL_MS = 250
 // split the protocol documents. Added last, after the handler and the boot-time reset, because the
 // string on its own is what puts a control on screen.
 const AGENT_CAPABILITIES: AgentCapability[] = [
-  'clipboard', 'full-reset', 'network-control', 'build-download', 'launch-options', 'touch-cancel',
+  'clipboard', 'full-reset', 'network-control', 'build-download', 'launch-options', 'launch-restart', 'touch-cancel',
   'field-value', 'keyboard-state', 'keyboard-set', 'run-reset', 'reach', 'app-logs', 'app-log-watch', 'capture-observe',
 ]
 
@@ -3316,7 +3316,7 @@ export class AndroidAgent implements DeviceAgent, NetworkControlCapability {
         break
       }
       case 'app:launch': {
-        const { bundleId, arguments: args, env, defaultsOnly } = msg.payload as AppLaunchToAgent['payload']
+        const { bundleId, arguments: args, env, restart, defaultsOnly } = msg.payload as AppLaunchToAgent['payload']
         const sessionId = msg.sessionId
         const { requestId } = msg
         if (typeof requestId !== 'string' || requestId === '') {
@@ -3338,7 +3338,7 @@ export class AndroidAgent implements DeviceAgent, NetworkControlCapability {
           respond({ type: 'app:launch-error', message: problem })
           break
         }
-        const options = compactLaunchOptions({ arguments: args, env })
+        const options = compactLaunchOptions({ arguments: args, env, restart })
         const launchNo = (this.launchSeq.get(state!.deviceId) ?? 0) + 1
         this.launchSeq.set(state!.deviceId, launchNo)
         // Flow Capture's Match saw a launch go unanswered for its 30 s in 4 of 28 replays on an emulator (2026-11-17),

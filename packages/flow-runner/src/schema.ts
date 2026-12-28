@@ -341,14 +341,15 @@ function parseAction(raw: unknown, ctx: string): Step {
     case 'launchApp': {
       // `launchApp:` with nothing after it is YAML null, the same step as the bare keyword.
       if (value === null) return { type: 'launchApp' }
-      if (!isRecord(value)) throw new ValidationError(`${ctx}: "launchApp" takes { arguments, env } or nothing`)
-      const { arguments: args, env, ...rest } = value
+      if (!isRecord(value)) throw new ValidationError(`${ctx}: "launchApp" takes { arguments, env, restart } or nothing`)
+      const { arguments: args, env, restart, ...rest } = value
       const unknownKeys = Object.keys(rest)
-      if (unknownKeys.length > 0) throw new ValidationError(`${ctx}: unknown launchApp keys: ${unknownKeys.join(', ')} (expected arguments, env)`)
+      if (unknownKeys.length > 0) throw new ValidationError(`${ctx}: unknown launchApp keys: ${unknownKeys.join(', ')} (expected arguments, env, restart)`)
+      if (restart !== undefined && restart !== true) throw new ValidationError(`${ctx}: launchApp restart takes only true; leave it out to bring a running app forward as it is`)
       // The same check the relay and the agents apply, so a flow that loads is one every door accepts.
       const problem = launchOptionsProblem({ arguments: args, env })
       if (problem) throw new ValidationError(`${ctx}: launchApp ${problem}`)
-      const options = compactLaunchOptions({ arguments: args, env } as LaunchOptions)
+      const options = compactLaunchOptions({ arguments: args, env, restart } as LaunchOptions)
       return options ? { type: 'launchApp', options } : { type: 'launchApp' }
     }
     // An array is a point and anything else a selector, as `pinch.on` reads them.

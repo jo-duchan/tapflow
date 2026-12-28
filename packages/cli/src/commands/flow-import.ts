@@ -260,6 +260,12 @@ export async function cmdFlowImport(inputs: string[], opts: FlowImportOptions, c
     if (taken.length > 0) {
       console.error(`✗ ${taken.length === 1 ? 'this file exists' : 'these files exist'} from an earlier import; pass --overwrite to replace ${taken.length === 1 ? 'it' : 'them'}:`)
       for (const t of taken) console.error(`    ${display(t)}`)
+      // Another version of tapflow can convert the same source differently, and --overwrite runs the finished units again.
+      if (agent !== undefined) {
+        console.error('  --overwrite also runs the AI agent again on flows it finished. To keep those, move the files above and run again.')
+        const finished = planned.filter((p) => taken.includes(p.output) && firstLine(p.output) === finishedHeader(display(p.source)))
+        if (finished.length > 0) console.error(`  The AI agent finished ${finished.map((p) => display(p.output)).join(', ')}, which tapflow now converts by itself: keep your copy if you want the agent's version.`)
+      }
       return EXIT_USAGE
     }
   }
@@ -418,6 +424,10 @@ function printResults(planned: Planned[], display: (p: string) => string, cwd: s
   const complete = planned.filter((p) => p.result.report.complete).length
   console.log()
   console.log(`${complete} converted, ${planned.length - complete} with gaps`)
+  const cleared = planned.filter((p) => p.result.report.clearState === 'added').length
+  if (cleared > 0) console.log(`${cleared} given a clearState the source does not have, so ${cleared === 1 ? 'it does' : 'they do'} not depend on the flow before; remove it from a flow that builds on what another left`)
+  const kept = planned.filter((p) => p.result.report.clearState === 'none')
+  if (kept.length > 0) console.log(`${kept.length} not starting with clearState, so what an earlier flow left can change the result: ${kept.map((p) => display(p.output)).join(', ')}`)
 }
 
 function identity(file: string): string | undefined {

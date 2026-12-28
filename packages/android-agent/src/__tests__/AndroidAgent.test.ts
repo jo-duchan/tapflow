@@ -4684,6 +4684,14 @@ describe('AndroidAgent', () => {
     })
 
     describe('misc — app:launch', () => {
+      it('passes a restart on and says it was done', async () => {
+        const launchSpy = vi.spyOn(adb, 'launchApp').mockResolvedValue({ restart: true })
+        const done = waitForType(browser, 'app:launch-done')
+        inject({ type: 'app:launch', requestId: 'rqi-r', payload: { bundleId: 'com.example.app', restart: true } })
+        expect((await done)['applied']).toEqual({ arguments: [], env: [], restart: true })
+        expect(launchSpy).toHaveBeenCalledWith('emulator-5554', 'com.example.app', { restart: true }, false, expect.any(Function))
+      })
+
       it('launches the package and acks with app:launch-done', async () => {
         const launchSpy = vi.spyOn(adb, 'launchApp')
         const done = waitForType(browser, 'app:launch-done')

@@ -1541,6 +1541,21 @@ describe('TapflowClient', () => {
       expect(isEnvironmentStepFailure(err)).toBe(true)
     })
 
+    it('fails a restart the relay strips or the agent does not name', async () => {
+      echoReply(relay, 'agents:list', { type: 'agents:listed', sessions: [], features: ['launch-options'] })
+      await expect(client.launchApp('sess-1', 42, { restart: true })).rejects.toThrow(/relay is too old to restart/)
+    })
+
+    it('sends a restart, and fails one the agent does not name', async () => {
+      echoReply(relay, 'agents:list', { type: 'agents:listed', sessions: [], features: ['launch-options', 'launch-restart'] })
+      echoReply(relay, 'app:launch', { type: 'app:launch-done', sessionId: 'sess-1', applied: { arguments: [], env: [] } })
+      const sent = waitForMessage(relay, 'app:launch')
+      const err = await client.launchApp('sess-1', 42, { restart: true }).catch((e: unknown) => e)
+      expect(await sent).toMatchObject({ restart: true })
+      expect((err as Error).message).toMatch(/did not say it restarted/)
+      expect(isEnvironmentStepFailure(err)).toBe(true)
+    })
+
     it('fails a launch answered without the applied keys', async () => {
       echoReply(relay, 'agents:list', { type: 'agents:listed', sessions: [], features: ['launch-options'] })
       echoReply(relay, 'app:launch', { type: 'app:launch-done', sessionId: 'sess-1' })

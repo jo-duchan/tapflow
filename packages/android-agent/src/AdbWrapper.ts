@@ -8,7 +8,7 @@ import { fileURLToPath } from 'url'
 import { defaultRunner, type AdbRunner } from './adb.js'
 import { FocusedServers, type FocusedOp } from './FocusedServer.js'
 import type { LaunchOptions, ReachResult, ReachTarget } from '@tapflowio/protocol'
-import { hasLaunchOptions } from '@tapflowio/protocol/launch'
+import { hasLaunchValues } from '@tapflowio/protocol/launch'
 import { androidLaunchExtras, shellQuote } from './launchExtras.js'
 import { parseKeyguard } from './postures.js'
 import { isPng, withoutLeadingText } from './screenshotJpeg.js'
@@ -82,6 +82,11 @@ export class DumpNoXmlError extends PlatformError {
 // a read or two (0.4 s in all, Android 14); the limits are for an app that never lets go, which is cleared anyway.
 const CLOSE_BEFORE_CLEAR_MS = 3_000
 const TASK_GONE_AFTER_CLEAR_MS = 2_000
+/** How long a restart's own `am force-stop` may take. */
+const FORCE_STOP_MS = 5_000
+/** How long after monkey's launch the app's process may take to show up, and how often it is looked for. */
+const PROCESS_WAIT_MS = 5_000
+const PROCESS_POLL_MS = 200
 const APP_SCREENS_POLL_MS = 50
 /** One airplane-mode command. The adb child is killed at the bound, so a call that hangs neither holds the device's network
  *  queue nor resumes after a later change. A command already inside the device can still finish. `bootDeadlineOutlivesAgent.test.mjs` adds these up. */
@@ -610,7 +615,8 @@ export class AdbWrapper {
     requirePackageName(packageName)
     // Resolved once and reused by whichever launch follows, so a default that falls back costs no second resolve.
     let resolved: { component: string | undefined } | undefined
-    if (hasLaunchOptions(options)) {
+    const restart = options?.restart ? { restart: true as const } : {}
+    if (hasLaunchValues(options)) {
       if (!defaultsOnly) {
         await this.launchFresh(serial, packageName, options!, undefined, onStart)
         return options
@@ -621,13 +627,42 @@ export class AdbWrapper {
       const deliverable = deliverableDefaults(packageName, options!, resolved.component)
       if (deliverable) {
         await this.launchFresh(serial, packageName, deliverable, resolved.component, onStart)
-        return deliverable
+        return { ...deliverable, ...restart }
       }
     }
     const component = resolved ? resolved.component : await this.launcherComponent(serial, packageName)
+    if (options?.restart) {
+      if (component) await this.launchFresh(serial, packageName, {}, component, onStart)
+      else {
+        // Nothing to carry, so monkey can launch what has no single launcher activity, once the app is stopped. A stop
+        // that fails is the launch's failure: going on would bring the app forward as it was.
+        // The current user's, since that is whose app monkey launches.
+        await this.execWithin(FORCE_STOP_MS, '-s', serial, 'shell', 'am', 'force-stop', '--user', 'current', packageName)
+        await this.launchWithMonkey(serial, packageName, onStart)
+        await this.requireStarted(serial, packageName)
+      }
+      return { restart: true }
+    }
     if (component && await this.startAndWait(serial, component, onStart)) return undefined
     await this.launchWithMonkey(serial, packageName, onStart)
     return undefined
+  }
+
+  /**
+   * Fails when a stopped app did not come up. With another app's screen on top of its task, monkey brings that forward
+   * and exits 0 with the app still stopped (measured, API 34), and it takes no flag to clear the task as `launchFresh`
+   * does. A device that cannot say is let through, as monkey's launch always was.
+   */
+  private async requireStarted(serial: string, packageName: string): Promise<void> {
+    const uid = await this.getAppUid(serial, packageName).catch(() => null)
+    if (uid === null) return
+    const deadline = this.now() + PROCESS_WAIT_MS
+    for (;;) {
+      const running = await this.processesForUid(serial, uid).catch(() => undefined)
+      if (running === undefined || running.length > 0) return
+      if (this.now() >= deadline) throw new PlatformError('The app was stopped but did not start again. Another app\'s screen may be open on top of it')
+      await this.sleep(PROCESS_POLL_MS)
+    }
   }
 
   async getAppUid(serial: string, packageName: string, timeoutMs = 2_000): Promise<number | null> {
@@ -714,7 +749,7 @@ export class AdbWrapper {
   }
 
   /**
-   * A launch carrying arguments (#1047). Three differences from the plain one, each so that the arguments are applied
+   * A launch carrying arguments (#1047), or a restart. Three differences from the plain one, each so that the arguments are applied
    * or the launch fails, never a launch without them:
    * - `env` is refused: Android gives an app's process no environment from outside.
    * - No monkey fallback: monkey cannot carry intent extras. A package with no single launcher activity fails here.
@@ -739,7 +774,9 @@ export class AdbWrapper {
     try {
       onStart?.(await this.readDeviceTime(serial))
       const args = ['-s', serial, 'shell', 'timeout', String(AM_START_WAIT_SEC), 'am', 'start', '-S', '-W',
-        '-a', 'android.intent.action.MAIN', '-c', 'android.intent.category.LAUNCHER', '-f', '0x10200000', '-n', component,
+        // The launcher's flags and CLEAR_TASK: `-S` leaves another app's screen (a permission dialog, Settings) on top of
+        // the app's task, and the launch then only brought that forward, the app stopped (measured, API 34).
+        '-a', 'android.intent.action.MAIN', '-c', 'android.intent.category.LAUNCHER', '-f', '0x10208000', '-n', component,
         ...androidLaunchExtras(options.arguments),
         '2>&1']
       out = await (this.runner.execBounded?.(hostBound(AM_START_WAIT_SEC), ...args) ?? this.runner.exec(...args))

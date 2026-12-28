@@ -46,6 +46,11 @@ export interface ImportReport {
   /** True when no item is a `gap`; only then is a flow file written. */
   complete: boolean
   /**
+   * Where a complete flow's clear of the app's data at its start came from: the source, or the converter, which adds one.
+   * `none` when it has none, so it starts with what the flow before it left.
+   */
+  clearState?: 'source' | 'added' | 'none'
+  /**
    * Assertions in the source and in the converted steps, so lost ones show even when `complete` is true. Both count
    * what runs: an assertion in a subflow called twice, or in a `repeat` written out three times, counts each time.
    * Inside a gap `source` counts the commands as they would run too: a fixed-count repeat once per pass, a subflow

@@ -58,6 +58,9 @@ export interface Device {
 // reads it to leave a per-app env default out of a launch on a device that cannot take it, rather than naming a
 // platform — a caller's own `env` is still the agent's to refuse.
 //
+// `launch-restart`: the agent applies `app:launch`'s `restart`, stopping a running app first. One without it would only
+// bring the app forward and answer done, so the relay refuses the launch instead.
+//
 // `touch-cancel`: the agent takes `input:touch:cancel` as a cancel — the app sees its touch cancelled, and the
 // `input:touch:end` a leaving client sends after it injects nothing (#1115). The relay reads it to leave that end out
 // of what a watcher is shown; an agent without it completes the gesture with the end, which is a tap worth showing.
@@ -91,7 +94,7 @@ export interface Device {
 // A runtime value rather than only a union so the relay, which can import from here, checks its
 // gates through `hasCapability` and a rename fails to compile there. The dashboard still cannot, and
 // `scripts/__tests__/agentCapabilityConsumers.test.mjs` holds its literals against this array.
-export const KNOWN_AGENT_CAPABILITIES = ['clipboard', 'full-reset', 'network-control', 'build-download', 'launch-options', 'launch-env', 'touch-cancel', 'field-value', 'keyboard-reset', 'keyboard-state', 'keyboard-set', 'run-reset', 'reach', 'app-logs', 'app-log-watch', 'capture-observe'] as const
+export const KNOWN_AGENT_CAPABILITIES = ['clipboard', 'full-reset', 'network-control', 'build-download', 'launch-options', 'launch-env', 'launch-restart', 'touch-cancel', 'field-value', 'keyboard-reset', 'keyboard-state', 'keyboard-set', 'run-reset', 'reach', 'app-logs', 'app-log-watch', 'capture-observe'] as const
 export type AgentCapability = (typeof KNOWN_AGENT_CAPABILITIES)[number]
 
 export function isAgentCapability(s: string): s is AgentCapability {

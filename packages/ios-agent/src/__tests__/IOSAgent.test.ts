@@ -6949,6 +6949,17 @@ describe('IOSAgent', () => {
         agent.disconnect(); browser.close()
       })
 
+      it('launch passes a restart on and says it was done', async () => {
+        const { simctl, agent, browser } = await bootedAgent()
+
+        const done = waitForType(browser, 'app:launch-done')
+        deliver(agent, { type: 'app:launch', requestId: 'rq-restart', sessionId: agent.sessionId, payload: { bundleId: 'com.example.app', restart: true } })
+        expect((await done)['applied']).toEqual({ arguments: [], env: [], restart: true })
+        expect(simctl.launchApp).toHaveBeenCalledWith('dev-1', 'com.example.app', { restart: true })
+
+        agent.disconnect(); browser.close()
+      })
+
       it('launch with empty option maps is a plain launch, with no applied keys', async () => {
         const { simctl, agent, browser } = await bootedAgent()
 

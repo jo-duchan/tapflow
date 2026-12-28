@@ -429,6 +429,20 @@ describe('app command failures reach the caller (#445)', () => {
     agent.close(); browser.close()
   })
 
+  it('forwards a restart to an agent that does it, and refuses one for an agent that would only bring the app forward', async () => {
+    const buildId = insertBuild('com.example.demo')
+    const able = await connectAgentAndBrowser(['launch-options', 'launch-restart'])
+    able.browser.send(JSON.stringify({ type: 'app:launch', requestId: 'rq-r1', sessionId: able.sessionId, buildId, restart: true }))
+    expect((await waitForType(able.agent, 'app:launch')).payload).toEqual({ bundleId: 'com.example.demo', restart: true })
+    able.agent.close(); able.browser.close()
+
+    const old = await connectAgentAndBrowser(['launch-options'])
+    old.browser.send(JSON.stringify({ type: 'app:launch', requestId: 'rq-r2', sessionId: old.sessionId, buildId, restart: true }))
+    const msg = await waitForType(old.browser, 'app:launch-error')
+    expect(msg).toMatchObject({ requestId: 'rq-r2', reason: 'agent-outdated', message: expect.stringMatching(/too old to restart the app/) })
+    old.agent.close(); old.browser.close()
+  })
+
   it('refuses options the shared check refuses, naming the key, without forwarding', async () => {
     const { agent, browser, sessionId } = await connectAgentAndBrowser(['launch-options'])
     const buildId = insertBuild('com.example.demo')
@@ -456,6 +470,13 @@ describe('app command failures reach the caller (#445)', () => {
     it('sends them on a plain launch, marked as defaults only', async () => {
       const { agent, browser } = await launch(['launch-options', 'launch-env'])
       expect((await waitForType(agent, 'app:launch')).payload).toEqual({ bundleId: 'com.example.defaults', ...DEFAULTS, defaultsOnly: true })
+      agent.close(); browser.close()
+    })
+
+    // The restart is the caller's, but the defaults beside it may still be left out.
+    it('keeps them defaults only beside a caller\'s restart', async () => {
+      const { agent, browser } = await launch(['launch-options', 'launch-env', 'launch-restart'], { restart: true })
+      expect((await waitForType(agent, 'app:launch')).payload).toEqual({ bundleId: 'com.example.defaults', ...DEFAULTS, restart: true, defaultsOnly: true })
       agent.close(); browser.close()
     })
 
@@ -496,7 +517,7 @@ describe('app command failures reach the caller (#445)', () => {
     await waitForOpen(browser)
     const listed = waitForType(browser, 'agents:listed')
     browser.send(JSON.stringify({ type: 'agents:list' }))
-    expect((await listed).features).toContain('launch-options')
+    expect((await listed).features).toEqual(expect.arrayContaining(['launch-options', 'launch-restart']))
     browser.close()
   })
 

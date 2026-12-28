@@ -72,6 +72,14 @@ describe('replayStep', () => {
     await outcome
   })
 
+  it('launches again with the options the launch had, a restart included', async () => {
+    const [launch] = segment(recorded([[1000, { type: 'app:launch', requestId: 'l', buildId: 7, restart: true }]]))
+    const ch = new MemoryChannel()
+    const sent = vi.spyOn(ch, 'launchApp').mockResolvedValue(undefined)
+    await replayStep(ch, 'now', launch!, new AbortController().signal)
+    expect(sent).toHaveBeenCalledWith('now', 7, { restart: true })
+  })
+
   it('sends a swipe as recorded, at its pace, on this session with new correlators', async () => {
     vi.useFakeTimers()
     const [swipe] = segment(recorded([

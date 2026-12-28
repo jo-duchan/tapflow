@@ -497,7 +497,7 @@ export class SimctlWrapper {
   // can't be parsed. The audiotap-helper taps this PID; non-audio callers ignore it.
   //
   // With options, a running app is terminated first: `simctl launch` on a running bundle returns the existing pid and
-  // starts nothing, so the arguments would reach no process. Without them a running app is only brought forward, as
+  // starts nothing, so the arguments would reach no process. `restart` alone asks for the same. Without them a running app is only brought forward, as
   // it always was.
   async launchApp(udid: string, bundleId: string, options?: LaunchOptions): Promise<number | null> {
     const out = hasLaunchOptions(options)
