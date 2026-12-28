@@ -689,6 +689,8 @@ describe('AdbWrapper', () => {
           expect(await new AdbWrapper(runner).launchApp('emulator-5554', PKG, { restart: true })).toEqual({ restart: true })
           const what = vi.mocked(runner.exec).mock.calls.filter((c) => c.includes('force-stop') || c.includes('monkey')).map((c) => (c.includes('monkey') ? 'monkey' : 'stop'))
           expect(what).toEqual(['stop', 'monkey'])
+          // monkey launches the current user's app, so that is the one to stop.
+          expect(ran(runner, 'force-stop')[0]!.slice(-3)).toEqual(['--user', 'current', PKG])
         })
 
         // Measured on API 34 with Settings on top of the app's task: monkey exits 0 and the app stays stopped.

@@ -43,7 +43,7 @@ describe('cmdFlowImport', () => {
     expect(text.startsWith('# Converted from .maestro/login.yaml by `tapflow flow import --from maestro`.\n')).toBe(true)
     expect(parseFlow(text, 'login.yaml').steps).toEqual([
       { type: 'clearState' },
-      { type: 'launchApp' },
+      { type: 'launchApp', options: { restart: true } },
       { type: 'tapOn', selector: { id: 'password', timeoutMs: 17000 } },
       { type: 'inputSecret', name: 'PASSWORD' },
       { type: 'assertVisible', selector: { id: 'home', timeoutMs: 17000 } },

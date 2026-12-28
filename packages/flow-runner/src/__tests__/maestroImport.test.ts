@@ -382,11 +382,11 @@ tags:
     const types = (r: MaestroImport) => r.flow!.steps.map((s) => (s.type === 'launchApp' && s.options?.restart ? 'restart' : s.type))
 
     it.each([
-      ['a launch', '- launchApp\n- back\n', ['clearState', 'launchApp', 'pressButton'], 'added'],
-      ['a launch that names the app', '- launchApp: com.example.app\n', ['clearState', 'launchApp'], 'added'],
+      ['a launch', '- launchApp\n- back\n', ['clearState', 'restart', 'pressButton'], 'added'],
+      ['a launch that names the app', '- launchApp: com.example.app\n', ['clearState', 'restart'], 'added'],
       ['a deep link', '- openLink: https://x.test\n', ['clearState', 'openUrl'], 'added'],
-      ['going offline, then a launch', '- setAirplaneMode: enabled\n- launchApp\n', ['clearState', 'setNetwork', 'launchApp'], 'added'],
-      ['another app cleared, then a launch', '- clearState: com.other\n- launchApp\n', ['clearState', 'clearState', 'launchApp'], 'added'],
+      ['going offline, then a launch', '- setAirplaneMode: enabled\n- launchApp\n', ['clearState', 'setNetwork', 'restart'], 'added'],
+      ['another app cleared, then a launch', '- clearState: com.other\n- launchApp\n', ['clearState', 'clearState', 'restart'], 'added'],
       ['its own clearState', '- clearState\n- launchApp\n', ['clearState', 'launchApp'], 'source'],
       ['a launch that clears', '- launchApp:\n    clearState: true\n', ['clearState', 'launchApp'], 'source'],
       ['a launch that says it keeps the data', '- launchApp:\n    clearState: false\n', ['restart'], 'none'],
@@ -401,13 +401,13 @@ tags:
       expect(r.report.clearState).toBe(clearState)
     })
 
-    it('restarts the app at every launch after the first, as Maestro does', () => {
+    it('restarts the app at every launch, the one after the added clear included, since that clear may be removed', () => {
       expect(types(one('- launchApp\n- back\n- launchApp\n- clearState\n- back\n- launchApp\n')))
-        .toEqual(['clearState', 'launchApp', 'pressButton', 'restart', 'clearState', 'pressButton', 'restart'])
+        .toEqual(['clearState', 'restart', 'pressButton', 'restart', 'clearState', 'pressButton', 'restart'])
     })
 
     it('keeps the arguments of the launch after the added clear', () => {
-      expect(one('- launchApp:\n    arguments:\n      a: 1\n').flow!.steps).toEqual([{ type: 'clearState' }, { type: 'launchApp', options: { arguments: { a: 1 } } }])
+      expect(one('- launchApp:\n    arguments:\n      a: 1\n').flow!.steps).toEqual([{ type: 'clearState' }, { type: 'launchApp', options: { arguments: { a: 1 }, restart: true } }])
     })
 
     it('adds nothing to a flow with a gap, which an AI agent finishes, or to one that names no app', () => {

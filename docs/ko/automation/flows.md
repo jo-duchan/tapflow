@@ -561,7 +561,7 @@ tapflow flow import --from maestro .maestro/
 
 | Maestro | 변환 결과 |
 |---------|-----------|
-| `launchApp` (`clearState: true`, `stopApp`, `arguments` 포함) | Maestro는 실행 중인 앱을 종료한 뒤 다시 열므로 `launchApp: { restart: true }`가 됩니다. 앱을 이미 종료한 `clearState` 바로 뒤이거나 `stopApp: false`가 있으면 `restart` 없이 `launchApp`만 씁니다. `clearState: true`는 그 앞의 `clearState`가 되고 원본에 없어도 [맨 앞에 추가될 수 있습니다](#import-clear-state). `arguments`는 그대로 옮깁니다. Maestro는 앱을 열 때 모든 권한을 허용하지만 tapflow는 허용하지 않습니다. `flow run`이 기기를 초기화하면 앱은 실행마다 권한을 다시 요청하므로 요청 창이 뜨는 자리에 그 버튼을 누르는 `tapOn`을 넣으세요. `tapOn: { label: "Allow While Using App", exact: true }`처럼 버튼의 라벨 전체를 씁니다([셀렉터](#셀렉터)). iOS에서 `--no-reset`으로 실행하면 이전 실행에서 허용한 권한은 다시 요청하지 않습니다. Android에서는 `clearState`가 허용한 권한도 취소합니다. iOS에서 가로로 그려진 앱 위의 요청 창은 셀렉터로 찾을 수 없으므로 버튼을 좌표로 누르세요([좌표 탭](#tapping-a-point)). |
+| `launchApp` (`clearState: true`, `stopApp`, `arguments` 포함) | Maestro는 실행 중인 앱을 종료한 뒤 다시 열므로 `launchApp: { restart: true }`가 됩니다. 앱을 이미 종료한 원본의 `clearState` 바로 뒤이거나 `stopApp: false`가 있으면 `restart` 없이 `launchApp`만 씁니다. `clearState: true`는 그 앞의 `clearState`가 되고 원본에 없어도 [맨 앞에 추가될 수 있습니다](#import-clear-state). `arguments`는 그대로 옮깁니다. Maestro는 앱을 열 때 모든 권한을 허용하지만 tapflow는 허용하지 않습니다. `flow run`이 기기를 초기화하면 앱은 실행마다 권한을 다시 요청하므로 요청 창이 뜨는 자리에 그 버튼을 누르는 `tapOn`을 넣으세요. `tapOn: { label: "Allow While Using App", exact: true }`처럼 버튼의 라벨 전체를 씁니다([셀렉터](#셀렉터)). iOS에서 `--no-reset`으로 실행하면 이전 실행에서 허용한 권한은 다시 요청하지 않습니다. Android에서는 `clearState`가 허용한 권한도 취소합니다. iOS에서 가로로 그려진 앱 위의 요청 창은 셀렉터로 찾을 수 없으므로 버튼을 좌표로 누르세요([좌표 탭](#tapping-a-point)). |
 | `clearState`, `tapOn`, `longPressOn`, `assertVisible`, `scroll`, `setOrientation: PORTRAIT` | 같은 이름의 단계. `longPressOn`은 Maestro처럼 3000ms 동안 누릅니다. |
 | `inputText` | `inputText`. 텍스트 전체가 `${NAME}` 하나라면 `inputText: { secret: NAME }`이 되어 값이 플로우에도 보고서에도 남지 않습니다. [시크릿](#secrets)을 참고하세요. 시크릿의 이름은 값이 온 곳을 따릅니다. `--env`로 받았거나 한 번도 정하지 않은 변수는 그 이름을 쓰고, `env`에 적은 값은 그 값을 정한 이름을 씁니다. |
 | `openLink` | `openUrl` |
@@ -605,7 +605,7 @@ tapflow flow import --from maestro .maestro/
 
 Maestro는 플로우가 직접 지우지 않으면 앱 데이터를 다음 플로우까지 그대로 둡니다. 원본이 앱을 열기 전에 데이터를 지우지 않으면 tapflow가 변환한 플로우의 맨 앞에 `clearState`를 추가합니다. 그래서 앞선 플로우가 남긴 앱 데이터에 결과가 좌우되지 않습니다. 보고서에는 이 단계를 추가했다고 표시하고 출력에는 추가한 플로우의 수를 보여 줍니다. iOS에서 `clearState`는 키체인 항목을 지우지 않으므로 로그인 정보를 키체인에 저장하는 앱은 로그인된 상태로 시작할 수 있습니다.
 
-- 다른 플로우에서 한 로그인처럼 앞선 플로우의 상태를 이어 쓰는 플로우는 변환되더라도 실행하면 실패할 수 있습니다. 로그인 단계를 그 플로우 안에 넣으세요. 아니면 추가된 `clearState`를 지우고 로그인하는 플로우 다음에 오도록 한 번의 `flow run`에 함께 넘기세요.
+- 다른 플로우에서 한 로그인처럼 앞선 플로우의 상태를 이어 쓰는 플로우는 변환되더라도 실행하면 실패할 수 있습니다. 로그인 단계를 그 플로우 안에 넣으세요. 아니면 추가된 `clearState`를 지우고 로그인하는 플로우 다음에 오도록 한 번의 `flow run`에 함께 넘기세요. 이때 `launchApp`의 `restart: true`는 그대로 두세요. 그래야 Maestro에서처럼 앱이 다시 시작됩니다.
 - 원본의 첫 `launchApp`에 `clearState: false`나 `stopApp: false`가 있는 플로우, 앱을 실행하기 전에 앱을 조작하는 플로우, 앱을 열지 않는 플로우에는 추가하지 않습니다. 이런 플로우는 앞선 플로우가 남긴 상태에 따라 결과가 달라질 수 있어 출력에 목록으로 표시합니다.
 
 ### 가져오기 보고서 {#import-report}

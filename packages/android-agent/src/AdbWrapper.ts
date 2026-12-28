@@ -636,7 +636,8 @@ export class AdbWrapper {
       else {
         // Nothing to carry, so monkey can launch what has no single launcher activity, once the app is stopped. A stop
         // that fails is the launch's failure: going on would bring the app forward as it was.
-        await this.execWithin(FORCE_STOP_MS, '-s', serial, 'shell', 'am', 'force-stop', '--user', '0', packageName)
+        // The current user's, since that is whose app monkey launches.
+        await this.execWithin(FORCE_STOP_MS, '-s', serial, 'shell', 'am', 'force-stop', '--user', 'current', packageName)
         await this.launchWithMonkey(serial, packageName, onStart)
         await this.requireStarted(serial, packageName)
       }

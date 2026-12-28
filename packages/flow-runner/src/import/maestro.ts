@@ -330,14 +330,15 @@ function startClean(items: Collected[], hasAppId: boolean, file: string): { item
   const out: Collected[] = clearState === 'added'
     ? [{ kind: 'step', step: { type: 'clearState' }, detail: ADDED_CLEAR_DETAIL, origin: { file }, text: '' }, ...items]
     : items
-  // A clear-state stops the app, so the launch it leads to has nothing to restart.
+  // A clear-state stops the app, so the launch it leads to has nothing to restart. The added one is the reader's to
+  // remove, and the launch after it then still has to restart the app as Maestro's does (CodeRabbit on #1590).
   let after = false
   return {
     clearState,
-    items: out.map((i) => {
+    items: out.map((i, at) => {
       if (i.kind !== 'step') return i
       const bare = after && i.step.type === 'launchApp' && i.step.options?.restart === true
-      if (!beforeStart(i.step)) after = i.step.type === 'clearState'
+      if (!beforeStart(i.step)) after = i.step.type === 'clearState' && !(clearState === 'added' && at === 0)
       if (!bare || i.step.type !== 'launchApp') return i
       const options = compactLaunchOptions({ ...i.step.options, restart: undefined })
       return { ...i, step: options ? { type: 'launchApp', options } : { type: 'launchApp' } }
