@@ -11,6 +11,7 @@ interface FakeDevice { sessionId: string; deviceId: string; deviceName: string; 
 const mocks = vi.hoisted(() => ({
   parseFlow: vi.fn((_text: string, file?: string): { name: string; file?: string; steps: unknown[] } => ({ name: path.basename(file ?? 'flow', '.yaml'), steps: [] })),
   runFlow: vi.fn(),
+  connect: vi.fn(async () => {}),
   canLease: vi.fn(async () => true),
   lease: vi.fn(),
   installApp: vi.fn(async (_sessionId: string, _build: number) => {}),
@@ -32,7 +33,7 @@ vi.mock('@tapflowio/flow-runner', async (importOriginal) => {
         this.clientId = opts.clientId ?? 'client-1'
         mocks.clients.push(this)
       }
-      connect = async () => {}
+      connect = () => mocks.connect()
       canLease = mocks.canLease
       lease = (req: unknown) => mocks.lease(req)
       installApp = mocks.installApp
@@ -173,6 +174,22 @@ describe('flow run --parallel', () => {
     expect(process.exitCode).toBe(code)
   })
 
+  it('in CI names no address when a device\'s own connection fails', async () => {
+    vi.stubEnv('CI', 'true')
+    const summary = path.join(os.tmpdir(), `tapflow-summary-${process.pid}.md`)
+    mocks.connect.mockResolvedValueOnce(undefined).mockRejectedValue(new Error('connect ECONNREFUSED 203.0.113.9:443'))
+    try {
+      await cmdFlowRun(flowFiles('one', 'two'), { parallel: 2, platform: 'ios', relay: 'wss://relay.example.test', summary })
+      const errors = JSON.stringify(vi.mocked(console.error).mock.calls)
+      expect(errors).toContain('cannot connect to the relay (connect ECONNREFUSED)')
+      expect(fs.readFileSync(summary, 'utf-8')).toContain('connect ECONNREFUSED')
+      expect(errors + fs.readFileSync(summary, 'utf-8')).not.toMatch(/203\.0|relay\.example/)
+    } finally {
+      mocks.connect.mockReset().mockResolvedValue(undefined)
+      fs.rmSync(summary, { force: true })
+    }
+  })
+
   it('records a retried flow once, and keeps its failure when a cancel lands in the retry', async () => {
     const posts: { url: string; body: Record<string, unknown> }[] = []
     vi.stubGlobal('fetch', vi.fn(async (url: string | URL, init?: RequestInit) => {
@@ -218,7 +235,7 @@ describe('flow run --parallel', () => {
     const file = path.join(dir, 'result.json')
     await cmdFlowRun(flowFiles('a', 'b', 'c'), { parallel: 2, platform: 'ios', result: file })
     expect(JSON.parse(fs.readFileSync(file, 'utf-8'))).toEqual({
-      exitCode: 2, runId: null, flows: { total: 3, passed: 0, flaky: 0, failed: 2, skipped: 0, notRun: 1 },
+      exitCode: 2, runId: null, runUrl: null, flows: { total: 3, passed: 0, flaky: 0, failed: 2, skipped: 0, notRun: 1 },
     })
   })
 

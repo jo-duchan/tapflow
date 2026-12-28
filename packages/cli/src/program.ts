@@ -30,7 +30,8 @@ export const RUN_ONLY_OPTIONS: Record<string, string> = {
   junit: '--junit', artifacts: '--artifacts', timeout: '--timeout', serviceTier: '--service-tier', keep: '--keep',
   admissionTimeout: '--admission-timeout', record: '--no-record', reset: '--no-reset', includeTags: '--include-tags',
   excludeTags: '--exclude-tags', parallel: '--parallel', platform: '--platform', secret: '--secret',
-  retries: '--retries', failOnFlaky: '--fail-on-flaky', result: '--result',
+  retries: '--retries', failOnFlaky: '--fail-on-flaky', result: '--result', summary: '--summary',
+  dashboardUrl: '--dashboard-url',
 }
 /** What `build latest` takes and `build upload` does not: the file says both. */
 export const LATEST_ONLY_OPTIONS: Record<string, string> = { platform: '--platform', app: '--app' }
@@ -197,6 +198,8 @@ export function createCli(): CAC {
     .option('--no-install', 'Skip installing --build before the run')
     .option('--junit <path>', 'Write a JUnit XML report')
     .option('--result <path>', 'Write what the run came to as JSON: its exit code, run id and flow counts')
+    .option('--summary <path>', 'Append a Markdown table of the results, such as to $GITHUB_STEP_SUMMARY')
+    .option('--dashboard-url <url>', "The dashboard's address for the link to the run's page, which is then printed in CI too")
     .option('--artifacts <dir>', 'Failure screenshot directory (default: .tapflow/artifacts)')
     .option('--timeout <seconds>', 'Default per-selector wait (default: 10)')
     .option('--service-tier <tier>', 'Services the device boots with: stock, lean or slim (iOS 18.5+; default: the agent\'s setting)')
@@ -259,6 +262,8 @@ export function createCli(): CAC {
         secret: secretArg(opts.secret),
         // As typed: cac reads `--result ""` as 0, which is a file descriptor.
         ...(opts.result !== undefined ? { result: rawOption(process.argv, '--result') ?? String(opts.result) } : {}),
+        ...(opts.summary !== undefined ? { summary: rawOption(process.argv, '--summary') ?? String(opts.summary) } : {}),
+        ...(opts.dashboardUrl !== undefined ? { dashboardUrl: rawOption(process.argv, '--dashboard-url') ?? String(opts.dashboardUrl) } : {}),
       })
     })
 

@@ -1,6 +1,7 @@
 import fs from 'fs'
 import os from 'os'
 import path from 'path'
+import { runningInCI } from './ci.js'
 
 /**
  * Where a client's token comes from, and how a rotated one reaches a process that is already running (T1).
@@ -150,30 +151,32 @@ export async function fetchWithToken(
 /**
  * Why the relay refused, and the fix, by where the token came from. Every client's 401 says this, so a person sees
  * the same cause whichever tool met it.
+ *
+ * In CI without the address: the origin is the relay URL rewritten (`wss://host` → `https://host`), so a secret that
+ * holds the URL does not mask it, and a log may be public.
  */
-export function tokenRefusal(source: TokenSource): string {
-  const store = `store one in ${source.path} under "${source.origin}"`
+export function tokenRefusal(source: TokenSource, env: NodeJS.ProcessEnv = process.env): string {
+  const ci = runningInCI(env)
+  const relay = ci ? 'the relay' : `the relay at ${source.origin}`
+  const setIt = `run \`tapflow token set --relay ${ci ? '<relay URL>' : source.origin}\``
+  // The path stays beside the command: an MCP-only machine has no CLI.
+  const store = `store one in ${source.path} under ${ci ? 'its address' : `"${source.origin}"`}`
   switch (source.from) {
     case 'flag':
     case 'env': {
       const name = source.from === 'flag' ? '--token' : 'TAPFLOW_TOKEN'
-      return `the relay at ${source.origin} did not accept the token from ${name} (unknown on this relay, revoked or expired): ` +
-        `pass one minted on this relay, or remove ${name} and ${setIt(source.origin)} (or ${store})`
+      return `${relay} did not accept the token from ${name} (unknown on this relay, revoked or expired): ` +
+        `pass one minted on this relay, or remove ${name} and ${setIt} (or ${store})`
     }
     case 'file':
-      return `the relay at ${source.origin} did not accept the token stored for it in ${source.path} ` +
-        `(unknown on this relay, revoked or expired): ${setIt(source.origin)} with one minted on this relay, or replace it there`
+      return `${relay} did not accept the token stored for it in ${source.path} ` +
+        `(unknown on this relay, revoked or expired): ${setIt} with one minted on this relay, or replace it there`
     case 'none': {
       const others = readCredential(source.path, source.origin).origins
-      return `no token for the relay at ${source.origin}: ${setIt(source.origin)}, or ${store}` +
-        (others.length > 0 ? ` (the file has tokens for ${others.join(', ')})` : '')
+      return `no token for ${relay}: ${setIt}, or ${store}` +
+        (others.length > 0 ? ` (the file has tokens for ${ci ? `${others.length} other relay${others.length === 1 ? '' : 's'}` : others.join(', ')})` : '')
     }
   }
-}
-
-/** The command that stores a token, for messages. The path stays beside it: an MCP-only machine has no CLI. */
-function setIt(origin: string): string {
-  return `run \`tapflow token set --relay ${origin}\``
 }
 
 /** A tapflow personal access token's shape (`api/tokens.ts`): checked before a token is sent anywhere. */

@@ -12,8 +12,13 @@ import { fileURLToPath } from 'url'
 
 const EXIT_ERROR = 2
 const SIGNALS = { SIGINT: 130, SIGTERM: 143 }
-/** What the action sets itself. Given twice, an option reaches the CLI as a list. */
-const OWN_OPTIONS = { '--relay': 'relay', '--token': 'token', '--build': 'build', '--device': 'device', '--result': null }
+/** What the action sets itself, and what to do instead. Given twice, an option reaches the CLI as a list. */
+const useInput = (name) => `Use the ${name} input instead of --${name} in options.`
+const OWN_OPTIONS = {
+  ...Object.fromEntries(['relay', 'token', 'build', 'device', 'dashboard-url'].map((name) => [`--${name}`, useInput(name)])),
+  '--result': '--result cannot be used in options: read the action\'s outputs.',
+  '--summary': '--summary cannot be used in options: the action writes the job summary.',
+}
 
 /** A problem to report in one line, with no stack trace. `code` is the step's exit code. */
 class ActionError extends Error {
@@ -30,7 +35,7 @@ export function readInputs(env) {
   const get = (name) => (env[`TAPFLOW_ACTION_${name}`] ?? '').trim()
   const inputs = {
     relay: get('RELAY'), appFile: get('APP_FILE'), build: get('BUILD'), label: get('LABEL'), status: get('STATUS'),
-    platform: get('PLATFORM'), app: get('APP'), flows: lines(get('FLOWS')), device: get('DEVICE'), options: parseOptions(get('OPTIONS')),
+    platform: get('PLATFORM'), app: get('APP'), flows: lines(get('FLOWS')), device: get('DEVICE'), dashboardUrl: get('DASHBOARD_URL'), options: parseOptions(get('OPTIONS')),
   }
   const unset = 'is empty. If it comes from a secret, check that the secret is set; a pull request from a fork gets none.'
   if (!inputs.relay) throw new ActionError(`relay ${unset}`)
@@ -46,6 +51,13 @@ export function readInputs(env) {
   for (const name of unused) {
     if (inputs[name]) throw new ActionError(`${name} has no use with ${inputs.appFile ? 'app-file' : 'a build ID'}.`)
   }
+  // The CLI refuses it too, but only once the build is uploaded.
+  if (inputs.dashboardUrl) {
+    const url = URL.canParse(inputs.dashboardUrl) ? new URL(inputs.dashboardUrl) : null
+    if (!url || !/^https?:$/.test(url.protocol) || url.username || url.password) {
+      throw new ActionError('dashboard-url must be the address the dashboard opens at, such as https://tapflow.example.com, without a user name or password.')
+    }
+  }
   if (inputs.flows.length === 0) throw new ActionError('flows is empty.')
   return inputs
 }
@@ -57,7 +69,7 @@ export function parseOptions(text) {
     if (!m) throw new ActionError(`options takes one option a line, such as --junit report.xml (got ${JSON.stringify(line)}).`)
     const [, name, value] = m
     if (Object.hasOwn(OWN_OPTIONS, name)) {
-      throw new ActionError(OWN_OPTIONS[name] ? `Use the ${OWN_OPTIONS[name]} input instead of ${name} in options.` : `${name} cannot be used in options: read the action's outputs.`)
+      throw new ActionError(OWN_OPTIONS[name])
     }
     if (value === undefined || value === '') return [name]
     if (/^(["'])(?:(?!\1).)*\1$/.test(value)) return [name, value.slice(1, -1)]
@@ -83,15 +95,16 @@ export function expand(patterns, what) {
 /**
  * What of the relay's address to keep out of the log beside the secret. GitHub masks the secret as it was typed,
  * `wss://host`, and a connection error names the host alone, or the IP address it resolved to. A local or one-word name
- * gives nothing away, and masking it would blank that word everywhere.
+ * gives nothing away, and masking it would blank that word everywhere. Nor anything `dashboard-url` holds, which is there
+ * to be shown: masking it would break the link.
  */
-export async function hostsToMask(relay, lookup = dns.lookup) {
+export async function hostsToMask(relay, dashboardUrl = '', lookup = dns.lookup) {
   let host
   // An address that is no URL is the CLI's to refuse.
   try { host = new URL(relay).hostname.replace(/^\[|\]$/g, '') } catch { return [] }
   // One that does not resolve has no address to show.
   const found = await lookup(host, { all: true }).catch(() => [])
-  return [...new Set([host, ...found.map((a) => a.address)])].filter((h) => /[.:]/.test(h) && !/^127\.|^::1$/.test(h))
+  return [...new Set([host, ...found.map((a) => a.address)])].filter((h) => /[.:]/.test(h) && !/^(?:127(?:\.\d{1,3}){3}|::1)$/.test(h) && !dashboardUrl.toLowerCase().includes(h))
 }
 
 let child = null
@@ -147,7 +160,7 @@ async function main() {
   const root = path.join(path.dirname(fileURLToPath(import.meta.url)), '..')
   const { version } = JSON.parse(fs.readFileSync(path.join(root, 'packages/cli/package.json'), 'utf8'))
   const inputs = readInputs(process.env)
-  for (const host of await hostsToMask(inputs.relay)) console.log(`::add-mask::${host}`)
+  for (const host of await hostsToMask(inputs.relay, inputs.dashboardUrl)) console.log(`::add-mask::${host}`)
   const flows = expand(inputs.flows, 'flow file')
   const appFiles = inputs.appFile ? expand([inputs.appFile], 'build file') : []
   if (appFiles.length > 1) throw new ActionError(`app-file matches ${appFiles.length} files: ${appFiles.join(', ')}.`)
@@ -174,12 +187,14 @@ async function main() {
   const resultFile = path.join(resultDir, 'result.json')
   // Files first: an option that takes no value would swallow the one after it.
   const { code } = await cli([
-    'flow', 'run', ...flows, '--relay', inputs.relay, '--build', build, '--result', resultFile, ...given('--device', inputs.device), ...inputs.options,
+    'flow', 'run', ...flows, '--relay', inputs.relay, '--build', build, '--result', resultFile, ...given('--device', inputs.device),
+    ...given('--dashboard-url', inputs.dashboardUrl), ...given('--summary', process.env.GITHUB_STEP_SUMMARY), ...inputs.options,
   ])
   const result = readResult(resultFile)
   fs.rmSync(resultDir, { recursive: true, force: true })
   if (result) {
     setOutput('run-id', result.runId ?? '')
+    setOutput('run-url', result.runUrl ?? '')
     for (const [key, name] of [['total', 'total'], ['passed', 'passed'], ['flaky', 'flaky'], ['failed', 'failed'], ['skipped', 'skipped'], ['notRun', 'not-run']]) {
       setOutput(name, result.flows[key])
     }

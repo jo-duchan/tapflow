@@ -1,5 +1,5 @@
 import { Suspense } from 'react'
-import { Outlet, Navigate, useLocation } from 'react-router-dom'
+import { Link, Outlet, Navigate, useLocation } from 'react-router-dom'
 import { SidebarInset, SidebarProvider, SidebarTrigger } from '@/components/ui/sidebar'
 import { AppSidebar } from '@/components/AppSidebar'
 import { ThemeToggle } from '@/components/ThemeToggle'
@@ -38,7 +38,8 @@ export function DashboardLayout() {
   const location = useLocation()
 
   if (loading) return null
-  if (!user) return <Navigate to="/login" replace />
+  // Where they were going, for after they sign in: a link from a CI job opens one run's page.
+  if (!user) return <Navigate to="/login" replace state={{ from: location }} />
 
   if (!maySeeSettingsPage(location.pathname, user.role)) {
     return (
@@ -46,6 +47,8 @@ export function DashboardLayout() {
         <div className="text-center space-y-2">
           <p className="text-lg font-semibold">Access Denied</p>
           <p className="text-sm text-muted-foreground">Your role does not have access to this page.</p>
+          {/* No sidebar here, and signing in from a link can end on this page. */}
+          <Link to="/app-center" className="inline-block text-sm underline underline-offset-4">Go to App Center</Link>
         </div>
       </div>
     )

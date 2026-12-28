@@ -4,7 +4,7 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 import { act, render, screen, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
-import { MemoryRouter, Navigate, Route, Routes } from 'react-router-dom'
+import { MemoryRouter, Navigate, Route, Routes, useLocation } from 'react-router-dom'
 import { QueryClient, QueryClientProvider, focusManager } from '@tanstack/react-query'
 import type { ReactElement } from 'react'
 
@@ -15,6 +15,7 @@ import { Setup } from '@/src/pages/Setup'
 import { Invite } from '@/src/pages/Invite'
 import { ResetPassword } from '@/src/pages/ResetPassword'
 import { useAuth } from '@/hooks/useAuth'
+import { DashboardLayout } from '@/src/layouts/DashboardLayout'
 
 const json = (body: unknown, status = 200) => new Response(JSON.stringify(body), { status })
 /** Past the answer's handling, so "did not redirect" means never, not "not yet". */
@@ -398,5 +399,35 @@ describe('signing in on a browser someone else used', () => {
     await userEvent.click(screen.getByRole('button', { name: 'Sign in' }))
     await screen.findByText('app center')
     expect(client.getQueryData(['tokens'])).toBeUndefined()
+  })
+})
+
+describe('signing in from a link', () => {
+  // A CI job's link opens one run. Landing on App Center instead would lose it, since only the job had it.
+  it('opens the page the link was to, its query and hash included', async () => {
+    fetchMock.mockImplementation(async (input: RequestInfo | URL) => {
+      const url = String(input)
+      if (url === '/api/v1/auth/status') return json({ initialized: true })
+      if (url.endsWith('/api/v1/auth/login')) return json({ ok: true })
+      return json({ error: 'no session' }, 401)
+    })
+    function Where() { const l = useLocation(); return <p>at {l.pathname}{l.search}{l.hash}</p> }
+    /** The guard once, then the page: the layout itself needs a browser this one is not. */
+    let guarded = false
+    function Guard() { const first = !guarded; guarded = true; return first ? <DashboardLayout /> : <Where /> }
+    render(
+      <QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: 0 } } })}>
+        <MemoryRouter initialEntries={['/automation/runs/run-1?flow=2#step']}>
+          <Routes>
+            <Route path="/login" element={<Login />} />
+            <Route path="/automation/runs/:id" element={<Guard />} />
+          </Routes>
+        </MemoryRouter>
+      </QueryClientProvider>,
+    )
+    await userEvent.type(await screen.findByLabelText('Email'), 'admin@example.com')
+    await userEvent.type(screen.getByLabelText('Password'), 'password123')
+    await userEvent.click(screen.getByRole('button', { name: 'Sign in' }))
+    expect(await screen.findByText('at /automation/runs/run-1?flow=2#step')).toBeInTheDocument()
   })
 })

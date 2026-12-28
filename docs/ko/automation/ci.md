@@ -85,7 +85,7 @@ jobs:
 - **초기화한 기기에서 플로우를 재생합니다.** 기본적으로 첫 플로우를 실행하기 전에 기기를 한 번 초기화해 이전 실행이 남긴 앱 상태를 지웁니다. iOS에서는 시뮬레이터의 모든 앱에 속한 키체인과 개인정보 권한도 초기화합니다. 플랫폼별 초기화 항목은 [`tapflow flow run`](/ko/reference/cli#tapflow-flow-run)에 나와 있습니다. 초기화에 실패하면 알림을 남기고 초기화 없이 실행을 계속합니다.
 - **종료 코드를 반환합니다.** `0`은 실행한 플로우가 모두 통과했다는 뜻이고 `1`은 플로우가 앱에서 실패했다는 뜻입니다. `2`는 기기, 에이전트, 릴레이의 문제나 잘못된 입력 같은 환경 문제를 가리킵니다. `1`이나 `2`를 반환하면 잡이 실패합니다. [종료 코드](/ko/automation/flows#exit-codes)는 플로우 레퍼런스에 나와 있습니다. flaky 플로우 때문에 잡이 실패하지 않게 하려면 `options`에 [`--retries 1`](/ko/automation/flows#retries)을 추가하세요.
 
-`Publish report`는 플로우가 실패해도 실행되며(`if: always()`) JUnit 리포트와 실패한 플로우의 스크린샷을 보관합니다. 실행은 대시보드의 [플로우 실행 기록 (Flow Runs)](/ko/automation/runs) 페이지에도 기록됩니다. 여기에서 플로우별 결과와 `tapflow flow run`이 남긴 스크린샷과 영상을 열어 볼 수 있습니다. CI에서 `tapflow flow run`은 릴레이 주소가 로그에 남지 않도록 링크 대신 실행 ID를 출력합니다.
+`Publish report`는 플로우가 실패해도 실행되며(`if: always()`) JUnit 리포트와 실패한 플로우의 스크린샷을 보관합니다. 실행은 대시보드의 [플로우 실행 기록 (Flow Runs)](/ko/automation/runs) 페이지에도 기록됩니다. 여기에서 플로우별 결과와 `tapflow flow run`이 남긴 스크린샷과 영상을 열어 볼 수 있습니다. GitHub의 잡 요약 페이지에는 플로우별 결과와 시간, 실패 이유가 표로 나옵니다. 릴레이 주소가 드러나지 않도록 링크 대신 실행 ID를 적습니다. 링크를 넣으려면 [실행 페이지로 연결하기](#run-link)를 참고하세요.
 
 풀 리퀘스트에서도 self-hosted 러너로 이 잡을 실행하려면 [CI에서 빌드 올리기](/ko/operate/ci-distribution#github-actions-example)에 있는 `if:` 조건을 추가해 포크에서 온 풀 리퀘스트를 건너뛰세요.
 
@@ -110,6 +110,16 @@ jobs:
 
 `label`은 업로드할 때 붙인 라벨과 정확히 같아야 합니다. `platform`과 `app`은 함께 지정하세요. 조건에 맞는 빌드가 여러 앱이나 플랫폼에 걸쳐 있으면 하나를 고르는 대신 종료 코드 `2`로 멈춥니다. 특정 빌드를 테스트하려면 `build: 42`처럼 ID를 지정하세요.
 
+### 실행 페이지로 연결하기 {#run-link}
+
+링크가 있으면 리뷰어가 잡에서 바로 실행 영상과 스크린샷을 열 수 있습니다. 대시보드에 접속하는 주소(예: `https://tapflow.example.com`)를 리포지토리 변수 `TAPFLOW_DASHBOARD_URL`에 저장하세요(GitHub의 **Settings → Secrets and variables → Actions → Variables**). 시크릿에 저장하면 GitHub가 `***`로 가려 링크가 깨집니다. 그런 다음 `Run flows` CI 단계의 `with:`에 다음 줄을 추가하세요.
+
+```yaml
+          dashboard-url: ${{ vars.TAPFLOW_DASHBOARD_URL }}
+```
+
+그러면 로그와 잡 요약에 링크가 나옵니다. `run-url` 출력에도 들어가므로 풀 리퀘스트에 댓글을 다는 CI 단계에서 쓸 수 있습니다. 실행 페이지는 tapflow 계정으로 로그인해야 열리지만 주소 자체는 로그를 볼 수 있는 모든 사람에게 보입니다. 공개 리포지토리라면 공개해도 되는 주소를 지정하세요.
+
 ### 입력과 출력 {#action-inputs}
 
 | 입력 | 설명 |
@@ -121,6 +131,7 @@ jobs:
 | `platform`, `app` | `build: latest`와 함께 씁니다. 플랫폼(`ios` 또는 `android`)과 bundle ID 또는 패키지 이름이 일치하는 빌드만 찾습니다. |
 | `flows` | 플로우 파일. 경로나 glob을 한 줄에 하나씩 적습니다. 기본값은 `.tapflow/flows/*.yaml`입니다. |
 | `device` | 기기 이름. 꺼져 있으면 부팅합니다. 이 입력과 `--parallel`을 모두 생략하면 부팅된 기기가 정확히 하나여야 합니다. |
+| `dashboard-url` | 대시보드에 접속하는 주소. [실행 페이지로 연결](#run-link)할 때 씁니다. |
 | `options` | 그 밖의 [`tapflow flow run`](/ko/reference/cli#tapflow-flow-run) 옵션. 한 줄에 하나씩 적습니다. 값에 공백이 있어도 따옴표가 필요 없습니다. |
 
 출력은 같은 잡의 다음 단계에서 사용합니다. CI 단계에 `flows` 같은 `id`를 붙이고 <code v-pre>${{ steps.flows.outputs.failed }}</code>처럼 읽으세요. 플로우가 실패해도 출력이 설정되므로 출력을 읽는 단계에는 `if: always()`가 필요합니다.
@@ -129,6 +140,7 @@ jobs:
 |---|---|
 | `build-id` | 테스트한 빌드의 ID |
 | `run-id` | 릴레이에 남은 실행 기록의 ID. 기록하지 않은 실행이면 비어 있습니다. |
+| `run-url` | 대시보드의 실행 페이지 주소. `dashboard-url`을 지정하지 않았거나 기록하지 않은 실행이면 비어 있습니다. |
 | `exit-code` | 종료 코드 |
 | `total`, `passed`, `flaky`, `failed`, `skipped`, `not-run` | 결과별 플로우 수. [결과 파일](/ko/reference/cli#flow-run-result-file)의 값과 같습니다. 업로드 실패처럼 `tapflow flow run`을 시작하기 전에 멈췄다면 비어 있습니다. |
 
@@ -148,7 +160,7 @@ tapflow flow run .tapflow/flows/*.yaml \
   --junit report.xml
 ```
 
-`flow run`과 `build`는 토큰을 `TAPFLOW_TOKEN`에서 가져오지만 `TAPFLOW_RELAY_URL`은 읽지 않으므로 주소를 `--relay`로 넘기세요. 다음 단계에서 결과를 사용하려면 [`--result`](/ko/reference/cli#flow-run-result-file)를 추가하세요.
+`flow run`과 `build`는 토큰을 `TAPFLOW_TOKEN`에서 가져오지만 `TAPFLOW_RELAY_URL`은 읽지 않으므로 주소를 `--relay`로 넘기세요. 다음 단계에서 결과를 사용하려면 [`--result`](/ko/reference/cli#flow-run-result-file)를 추가하세요. 결과 표와 실행 페이지 링크가 필요하면 [`--summary`](/ko/reference/cli#flow-run-summary)와 `--dashboard-url`을 추가하세요.
 
 ## 플로우를 만드는 방법 {#authoring-flows-with-an-agent}
 

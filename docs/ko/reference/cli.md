@@ -388,7 +388,9 @@ tapflow flow run .tapflow/flows/login-smoke.yaml
 | `--build <id>` | — | 테스트할 빌드. 실행 전에 설치하며 `launchApp` 단계에서 실행합니다. |
 | `--no-install` | — | `--build`를 설치하지 않고 실행합니다. 이미 설치된 빌드에서 다시 실행할 때 사용합니다. |
 | `--junit <path>` | — | JUnit XML 보고서를 작성할 경로 |
-| `--result <path>` | — | 종료 코드, 실행 ID, 플로우 개수를 JSON으로 작성할 경로. [결과 파일](#flow-run-result-file)을 참고하세요. |
+| `--result <path>` | — | 종료 코드, 실행 ID와 링크, 플로우 개수를 JSON으로 작성할 경로. [결과 파일](#flow-run-result-file)을 참고하세요. |
+| `--summary <path>` | — | 결과 표를 추가할 Markdown 파일. 예: `"$GITHUB_STEP_SUMMARY"`. [요약](#flow-run-summary)을 참고하세요. |
+| `--dashboard-url <url>` | — | 실행 페이지 링크에 쓸 대시보드 주소. 지정하면 CI에서도 링크를 출력합니다. |
 | `--artifacts <dir>` | `.tapflow/artifacts` | 실패 스크린샷을 저장할 디렉터리 |
 | `--timeout <seconds>` | `10` | 셀렉터당 기본 대기 시간(초, 최대 2147483.647) |
 | `--service-tier <tier>` | 에이전트 설정 | 기기를 부팅할 때 켜는 백그라운드 서비스. `stock`(모두 켬), `lean`, `slim`(거의 모두 끔) 중 하나입니다. 다른 등급으로 실행 중인 기기는 재시작합니다. iOS 18.5 이상에서 사용하며 Android나 이전 런타임에는 영향을 주지 않습니다. [서비스 등급](#flow-run-service-tier)을 참고하세요. |
@@ -438,15 +440,23 @@ Mac에서는 한 번에 기기 하나를 부팅합니다. 부팅 중인 기기�
 {
   "exitCode": 1,
   "runId": "f9b21b61-b567-4141-9221-bfe5fb837f76",
+  "runUrl": "https://tapflow.example.com/automation/runs/f9b21b61-b567-4141-9221-bfe5fb837f76",
   "flows": { "total": 5, "passed": 3, "flaky": 1, "failed": 1, "skipped": 1, "notRun": 0 }
 }
 ```
 
 - `runId`는 릴레이에 남은 실행 기록의 ID입니다. 기록하지 않은 실행이면 `null`입니다.
+- `runUrl`은 대시보드의 실행 페이지 주소입니다. 기록하지 않은 실행이면 `null`입니다. `--dashboard-url`을 지정하지 않았다면 CI에서 실행했거나 기기를 확보하기 전에 끝난 실행도 `null`입니다.
 - `passed`, `failed`, `skipped`, `notRun`을 더하면 `total`이 됩니다. `flaky`는 `passed` 가운데 처음에는 실패했다가 [재시도](/ko/automation/flows#retries)에서 통과한 플로우의 수입니다.
 - `notRun`은 실행이 도중에 멈추거나 취소되어 결과가 없는 플로우의 수입니다.
 
 플로우를 하나도 시작하지 못하고 실패하거나 실행이 취소되어도 파일을 작성합니다. 같은 경로에 있던 이전 결과 파일은 실행을 시작할 때 지웁니다. 결과 파일이 아닌 파일이 있으면 그대로 두고 종료 코드 `2`로 중단합니다. 알 수 없는 옵션처럼 명령줄 자체가 거부되면 파일을 작성하지 않고 이전 파일도 그대로 남으므로 파일을 읽기 전에 종료 코드를 확인하세요. 파일을 쓸 수 없으면 `0`으로 마칠 실행도 `2`로 마칩니다.
+
+### 요약 {#flow-run-summary}
+
+`--summary summary.md`를 지정하면 파일에 결과를 정리한 Markdown 표를 추가합니다. GitHub Actions의 `$GITHUB_STEP_SUMMARY`처럼 잡 페이지에 Markdown을 보여 주는 CI 서비스에서 쓸 수 있습니다. 표에는 플로우별 결과, 시간, 실패 이유가 나오며 실패한 플로우를 맨 위에 둡니다. 표 아래에는 `runUrl` 값이 있으면 실행 페이지 링크를, 없으면 실행 ID를 적습니다. 플로우 이름과 실패 이유에 나온 릴레이 주소는 가립니다. 릴레이가 같은 컴퓨터에서 실행 중이면 가리지 않습니다. 링크에는 대시보드 주소가 그대로 나옵니다.
+
+표는 파일 끝에 추가하며 기존 내용은 지우지 않습니다. 실행을 시작할 때 파일을 쓸 수 없거나 경로가 플로우 파일처럼 `.yaml` 또는 `.yml`로 끝나면 종료 코드 `2`로 중단합니다. 실행이 끝난 뒤 쓰지 못하면 경고만 출력하고 종료 코드는 바꾸지 않습니다.
 
 ## `tapflow flow import`
 

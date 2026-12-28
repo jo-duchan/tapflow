@@ -84,7 +84,7 @@ The `Run flows` step uses the tapflow action, which is part of the tapflow repos
 - **Replays the flows on a reset device.** Before the first flow, the run resets the device once by default, to clear the app state an earlier run left. On iOS the reset also covers the keychain and privacy permissions of every app on the simulator. [`tapflow flow run`](/reference/cli#tapflow-flow-run) lists what each platform resets. A reset that fails is reported, and the run goes on without it.
 - **Ends with an exit code.** `0` means every flow that ran passed, `1` that a flow failed on the app, and `2` an environment problem such as the device, the agent, the relay or a wrong input. The job fails on `1` or `2`. The [exit codes](/automation/flows#exit-codes) are in the Flow reference. To keep a flaky flow from failing the job, add [`--retries 1`](/automation/flows#retries) to `options`.
 
-`Publish report` runs even when a flow fails (`if: always()`) and keeps the JUnit report and the screenshots of failed flows. The run is also recorded on the dashboard's [Flow Runs](/automation/runs) page, where you can open each flow's result and the screenshot and video the runner kept. In CI the runner prints the run's ID rather than a link, so the relay's address stays out of the log.
+`Publish report` runs even when a flow fails (`if: always()`) and keeps the JUnit report and the screenshots of failed flows. The run is also recorded on the dashboard's [Flow Runs](/automation/runs) page, where you can open each flow's result and the screenshot and video the runner kept. The job's summary page on GitHub lists each flow's result, time and failure reason. It gives the run's ID rather than a link, so the relay's address stays out of it. To link the run, see [Link to the run](#run-link).
 
 If you also run the job on pull requests, a self-hosted runner needs the `if:` condition in [Upload from CI](/operate/ci-distribution#github-actions-example), which skips pull requests from forks.
 
@@ -109,6 +109,16 @@ A scheduled job can test the newest build another job uploaded. Give `build: lat
 
 `label` has to be exactly the one the build was uploaded with. Give both `platform` and `app`: when the matching builds belong to more than one app or platform, the step stops with `2` instead of choosing. For one particular build, give its ID, as in `build: 42`.
 
+### Link to the run {#run-link}
+
+A link takes a reviewer from the job to the run's video and screenshots. Create a repository variable `TAPFLOW_DASHBOARD_URL` that holds the address the dashboard opens at, such as `https://tapflow.example.com` (on GitHub, **Settings → Secrets and variables → Actions → Variables**). Do not use a secret: GitHub replaces it with `***`, which breaks the link. Then add this under `with:` in the `Run flows` step:
+
+```yaml
+          dashboard-url: ${{ vars.TAPFLOW_DASHBOARD_URL }}
+```
+
+The link then appears in the log and the job summary, and in the `run-url` output for a step that comments on the pull request. Opening the run still takes a tapflow account, but anyone who can read the log sees the address. In a public repository, give an address you are willing to publish.
+
 ### Inputs and outputs {#action-inputs}
 
 | Input | Description |
@@ -120,6 +130,7 @@ A scheduled job can test the newest build another job uploaded. Give `build: lat
 | `platform`, `app` | With `build: latest`, only builds of this platform (`ios` or `android`) and this bundle ID or package name. |
 | `flows` | Flow files, one path or glob a line. `.tapflow/flows/*.yaml` by default. |
 | `device` | The name of the device. It is booted when it is shut down. Without it or `--parallel`, exactly one device has to be booted. |
+| `dashboard-url` | The address the dashboard opens at, to [link the run](#run-link). |
 | `options` | Other [`tapflow flow run`](/reference/cli#tapflow-flow-run) options, one a line. A value with spaces needs no quotes. |
 
 The outputs are for later steps in the job. Give the step an `id`, such as `flows`, and read them as <code v-pre>${{ steps.flows.outputs.failed }}</code>. They are set when a flow fails too, so a step that reads them needs `if: always()`.
@@ -128,6 +139,7 @@ The outputs are for later steps in the job. Give the step an `id`, such as `flow
 |---|---|
 | `build-id` | The ID of the build that was tested |
 | `run-id` | The ID of the run's record on the relay. Empty when the run was not recorded. |
+| `run-url` | The run's page on the dashboard. Empty without `dashboard-url`, or when the run was not recorded. |
 | `exit-code` | The exit code |
 | `total`, `passed`, `flaky`, `failed`, `skipped`, `not-run` | How many flows ended each way, as in the [result file](/reference/cli#flow-run-result-file). Empty when the step stopped before `tapflow flow run` started, such as on a failed upload. |
 
@@ -147,7 +159,7 @@ tapflow flow run .tapflow/flows/*.yaml \
   --junit report.xml
 ```
 
-`flow run` and `build` take the token from `TAPFLOW_TOKEN`, but they do not read `TAPFLOW_RELAY_URL`, so pass the address with `--relay`. To act on the result in a later step, add [`--result`](/reference/cli#flow-run-result-file).
+`flow run` and `build` take the token from `TAPFLOW_TOKEN`, but they do not read `TAPFLOW_RELAY_URL`, so pass the address with `--relay`. To act on the result in a later step, add [`--result`](/reference/cli#flow-run-result-file). For a table of the results and a link to the run, add [`--summary`](/reference/cli#flow-run-summary) and `--dashboard-url`.
 
 ## Where flows come from {#authoring-flows-with-an-agent}
 

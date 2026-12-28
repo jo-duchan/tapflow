@@ -28,7 +28,7 @@ if (args[0] === 'build') {
   const file = args[args.indexOf('--result') + 1]
   if (fs.existsSync(file)) throw new Error('an earlier result was left')
   const finish = (code) => {
-    if (!process.env.FAKE_NO_RESULT) fs.writeFileSync(file, JSON.stringify({ exitCode: code, runId: process.env.FAKE_NO_RUN_ID ? null : 'run-1', flows: { total: 5, passed: 3, flaky: 1, failed: 1, skipped: 1, notRun: 0 } }))
+    if (!process.env.FAKE_NO_RESULT) fs.writeFileSync(file, JSON.stringify({ exitCode: code, runId: process.env.FAKE_NO_RUN_ID ? null : 'run-1', runUrl: args.includes('--dashboard-url') ? 'https://qa.example.com/automation/runs/run-1' : null, flows: { total: 5, passed: 3, flaky: 1, failed: 1, skipped: 1, notRun: 0 } }))
     process.exit(code)
   }
   if (process.env.FAKE_WAIT) {
@@ -96,9 +96,16 @@ describe.skipIf(process.platform === 'win32')('the GitHub Action', () => {
       ['flow', 'run', '.tapflow/flows/a.yaml', '.tapflow/flows/b.yaml', '--relay', base.relay, '--build', '42', '--result', 'TEMP/tapflow-result/result.json',
         '--device', 'iPhone 16 Pro', '--junit', 'out dir/report.xml', '--no-reset'],
     ])
-    expect(r.outputs).toEqual({ 'build-id': '42', 'run-id': 'run-1', 'exit-code': '0', total: '5', passed: '3', flaky: '1', failed: '1', skipped: '1', 'not-run': '0' })
+    expect(r.outputs).toEqual({ 'build-id': '42', 'run-id': 'run-1', 'run-url': '', 'exit-code': '0', total: '5', passed: '3', flaky: '1', failed: '1', skipped: '1', 'not-run': '0' })
     expect(readdirSync(join(dir, 'work')).sort()).toEqual(['.tapflow', 'app.apk'])
     expect(readdirSync(join(dir, 'temp'))).toEqual([`tapflow-cli-${VERSION}`])
+  })
+
+  it('writes the job summary, and links the run at the address it was given', async () => {
+    const r = await run({ ...base, build: '7', 'dashboard-url': 'https://qa.example.com' }, { GITHUB_STEP_SUMMARY: join(dir, 'summary') })
+    const { args } = r.calls[0]
+    expect(args.slice(args.indexOf('--dashboard-url'))).toEqual(['--dashboard-url', 'https://qa.example.com', '--summary', join(dir, 'summary')])
+    expect(r.outputs['run-url']).toBe('https://qa.example.com/automation/runs/run-1')
   })
 
   it('installs the version it was tagged with, in the temporary folder, without the token', async () => {
@@ -199,6 +206,9 @@ describe.skipIf(process.platform === 'win32')('the GitHub Action', () => {
     ['a flow glob that matches nothing', { flows: '.tapflow/flows/*.yaml\nflows/*.yml' }, 'No flow file matches flows/*.yml'],
     ['a build glob that matches nothing', { build: '', 'app-file': '*.zip' }, 'No build file matches *.zip'],
     ['an option it sets itself', { options: '--result out.json' }, '--result cannot be used'],
+    ['the summary option', { options: '--summary out.md' }, 'the action writes the job summary'],
+    ['a dashboard address that is none', { 'dashboard-url': 'wss://relay.example.com' }, 'dashboard-url must be'],
+    ['a dashboard address with a password', { 'dashboard-url': 'https://u:p@qa.example.com' }, 'without a user name or password'],
     ['an option that has an input', { options: '--device=Pixel' }, 'Use the device input'],
     ['two options on a line', { options: '--junit report.xml --fail-on-flaky' }, 'one option a line'],
     ['two quoted options on a line', { options: '--junit "a.xml" --include-tags "smoke"' }, 'one option a line'],
@@ -261,12 +271,22 @@ describe('parseOptions', () => {
 describe('hostsToMask', () => {
   const lookup = (...addresses) => async () => addresses.map((address) => ({ address }))
   it('gives the name and the addresses it resolves to, which a refused connection prints', async () => {
-    expect(await hostsToMask('wss://relay.example.com', lookup('10.0.0.5', 'fd00::5'))).toEqual(['relay.example.com', '10.0.0.5', 'fd00::5'])
-    expect(await hostsToMask('ws://mac:4000', lookup('192.168.0.7'))).toEqual(['192.168.0.7'])
+    expect(await hostsToMask('wss://relay.example.com', '', lookup('10.0.0.5', 'fd00::5'))).toEqual(['relay.example.com', '10.0.0.5', 'fd00::5'])
+    expect(await hostsToMask('wss://127.example.com', '', lookup('10.0.0.5'))).toEqual(['127.example.com', '10.0.0.5'])
+    expect(await hostsToMask('ws://mac:4000', '', lookup('192.168.0.7'))).toEqual(['192.168.0.7'])
   })
   it('gives no loopback address, and only the name when it does not resolve', async () => {
-    expect(await hostsToMask('ws://localhost:4000', lookup('::1', '127.0.0.1'))).toEqual([])
-    expect(await hostsToMask('wss://relay.example.com', async () => { throw new Error('ENOTFOUND') })).toEqual(['relay.example.com'])
+    expect(await hostsToMask('ws://localhost:4000', '', lookup('::1', '127.0.0.1'))).toEqual([])
+    expect(await hostsToMask('wss://relay.example.com', '', async () => { throw new Error('ENOTFOUND') })).toEqual(['relay.example.com'])
+  })
+})
+
+describe('hostsToMask with a dashboard-url', () => {
+  const lookup = async () => [{ address: '10.0.0.5' }]
+  it('leaves out what the link has to show, and still masks the rest', async () => {
+    expect(await hostsToMask('wss://relay.example.com', 'https://Relay.example.com', lookup)).toEqual(['10.0.0.5'])
+    expect(await hostsToMask('ws://10.0.0.5:4000', 'http://10.0.0.5:4000', lookup)).toEqual([])
+    expect(await hostsToMask('wss://relay.example.com', 'https://qa.example.com', lookup)).toEqual(['relay.example.com', '10.0.0.5'])
   })
 })
 
