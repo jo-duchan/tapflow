@@ -1,0 +1,92 @@
+name: Run tapflow flows
+description: Upload a build to your tapflow relay, or pick one that is there, and replay saved flows on it.
+
+inputs:
+  relay:
+    description: The relay's ws:// or wss:// address, from a secret. The runner has to be able to reach it.
+    required: true
+  token:
+    description: An API-type token (view, builds:write) whose owner is not a Viewer, from a secret.
+    required: true
+  app-file:
+    description: The build to upload and test, an .app.zip, .tar.gz or .tgz with a simulator build, or an .apk. Give this or build.
+  build:
+    description: A build already on the relay, by its ID, or latest for the newest one that matches platform, app, label and status.
+  label:
+    description: With app-file, a note on the build, such as its branch. With build latest, only builds with exactly this label.
+  status:
+    description: With app-file, the review status the build starts with. With build latest, only builds with this status.
+  platform:
+    description: With build latest, ios or android.
+  app:
+    description: With build latest, the app's bundle ID or package name.
+  flows:
+    description: Flow files, one path or glob a line.
+    default: .tapflow/flows/*.yaml
+  device:
+    description: The device the flows run on, by name.
+  options:
+    description: More options of tapflow flow run, one a line, such as --junit report.xml.
+
+outputs:
+  build-id:
+    description: The ID of the build the flows ran on.
+    value: ${{ steps.run.outputs.build-id }}
+  run-id:
+    description: The ID of the run's record on the relay. Empty when the run was not recorded.
+    value: ${{ steps.run.outputs.run-id }}
+  exit-code:
+    description: 0 passed, 1 a flow failed on the app, 2 an environment or usage problem, 130 or 143 cancelled.
+    value: ${{ steps.run.outputs.exit-code }}
+  total:
+    description: How many flows were given. passed, failed, skipped and not-run add up to it.
+    value: ${{ steps.run.outputs.total }}
+  passed:
+    description: How many flows passed, the flaky ones included.
+    value: ${{ steps.run.outputs.passed }}
+  flaky:
+    description: How many flows passed only on a retry.
+    value: ${{ steps.run.outputs.flaky }}
+  failed:
+    description: How many flows failed.
+    value: ${{ steps.run.outputs.failed }}
+  skipped:
+    description: How many flows were skipped, for another app or by their tags.
+    value: ${{ steps.run.outputs.skipped }}
+  not-run:
+    description: How many flows have no result, because the run stopped before them or was cancelled.
+    value: ${{ steps.run.outputs.not-run }}
+
+runs:
+  using: composite
+  steps:
+    - id: run
+      shell: bash
+      # Inputs go in as variables, never into the script's text: a branch name can hold shell syntax.
+      env:
+        TAPFLOW_TOKEN: ${{ inputs.token }}
+        TAPFLOW_ACTION_RELAY: ${{ inputs.relay }}
+        TAPFLOW_ACTION_APP_FILE: ${{ inputs.app-file }}
+        TAPFLOW_ACTION_BUILD: ${{ inputs.build }}
+        TAPFLOW_ACTION_LABEL: ${{ inputs.label }}
+        TAPFLOW_ACTION_STATUS: ${{ inputs.status }}
+        TAPFLOW_ACTION_PLATFORM: ${{ inputs.platform }}
+        TAPFLOW_ACTION_APP: ${{ inputs.app }}
+        TAPFLOW_ACTION_FLOWS: ${{ inputs.flows }}
+        TAPFLOW_ACTION_DEVICE: ${{ inputs.device }}
+        TAPFLOW_ACTION_OPTIONS: ${{ inputs.options }}
+      run: |
+        if ! command -v node >/dev/null 2>&1; then
+          echo "exit-code=2" >> "$GITHUB_OUTPUT"
+          echo "::error title=tapflow::Node.js is not on this runner. Add actions/setup-node before this step."
+          exit 2
+        fi
+        # Here and not in the script, which an old enough Node.js cannot parse: that exits 1, a flow's failure.
+        # Node-API 10 is what the CLI's own check compares (agent-core's nodeSupport.ts).
+        if ! node -e 'process.exit(Number(process.versions.napi) >= 10 ? 0 : 1)'; then
+          echo "exit-code=2" >> "$GITHUB_OUTPUT"
+          echo "::error title=tapflow::Node.js 22.14 or later is required (on Node.js 23, 23.6 or later). This runner has $(node --version). Add actions/setup-node before this step."
+          exit 2
+        fi
+        # exec: a cancelled job signals this process alone, and the run has to hear it to release the device.
+        exec node "$GITHUB_ACTION_PATH/scripts/github-action.mjs" --as-action

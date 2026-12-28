@@ -23,7 +23,7 @@ The example uses Claude Code in GitHub Actions.
 | `ANTHROPIC_API_KEY` | Claude Code authenticates to the Anthropic API with it. Store it as a CI secret. |
 | MCP server and Claude Code | Install both in the job: `npm install -g @tapflowio/mcp-server @anthropic-ai/claude-code` (Node.js 22.14 or later). With npm 12 or later, add `--allow-scripts=@anthropic-ai/claude-code`, or `claude` does not run. |
 | `.mcp.json` | At the repository root, registering the MCP server. Use the one in [Authoring flows with an AI agent](/automation/ci#authoring-flows-with-an-agent). It hands the MCP server the step's `TAPFLOW_RELAY_URL` and `TAPFLOW_TOKEN`, so the AI agent reaches the relay the build was uploaded to. |
-| Runner tools | `bash`, `curl` and `jq`, which the step below uses |
+| Runner tools | `bash` and the `tapflow` CLI, v0.39.0 or later (`npm install -g tapflow`), which the step below uses |
 
 By default, a GitHub-hosted runner cannot reach a relay on your LAN. Use a self-hosted runner on that network, or make the relay reachable from outside it with [External access](/operate/external-access).
 
@@ -40,12 +40,7 @@ Add the step below after the step that builds `MyApp.app.zip`. It uploads the bu
           ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
         run: |
           set -eo pipefail
-          # The MCP server takes the relay's ws:// address. The upload API is the same relay over http.
-          RELAY_HTTP="${TAPFLOW_RELAY_URL/#ws/http}"
-          BUILD_ID=$(curl -sf -X POST "$RELAY_HTTP/api/v1/builds" \
-            -H "Authorization: Bearer $TAPFLOW_TOKEN" \
-            -F "file=@MyApp.app.zip" | jq -er '.id')
-          [[ "$BUILD_ID" =~ ^[0-9]+$ ]]
+          BUILD_ID=$(tapflow build upload MyApp.app.zip --relay "$TAPFLOW_RELAY_URL")
 
           claude --mcp-config .mcp.json --allowedTools "mcp__tapflow" -p "
             List available devices and connect to a booted iOS simulator.
@@ -61,7 +56,7 @@ Add the step below after the step that builds `MyApp.app.zip`. It uploads the bu
 
 Change the check in the prompt to your own scenario ([Write the prompt](#write-the-prompt)). Keep the line that forbids saving a flow or clearing the app's data: saving a flow resets the device, which teammates may also use. Drop "Do only this check" for a broader run, and cap the run as described below. The rest of the step works as follows:
 
-- **Upload first.** The AI agent installs the app with the MCP server's `install_app` tool, which takes the ID of a build already on the relay, not a file on the runner. The step therefore uploads `MyApp.app.zip` through the [builds API](/operate/ci-distribution) first and passes the returned ID in the prompt. If the upload fails, the step stops before `claude` runs.
+- **Upload first.** The AI agent installs the app with the MCP server's `install_app` tool, which takes the ID of a build already on the relay, not a file on the runner. The step therefore uploads `MyApp.app.zip` with [`tapflow build upload`](/reference/cli#tapflow-build-upload) first and passes the returned ID in the prompt. If the upload fails, the step stops before `claude` runs.
 - **Tool approval.** A `claude -p` run has no one to approve a tool call, so a call that needs approval is refused. `--allowedTools "mcp__tapflow"` approves the tapflow MCP server's tools in advance. It does not limit the AI agent to those tools: a tool that your Claude Code settings already allow still runs, and so do tools that need no approval, such as reading files.
 - **The verdict line.** `claude` exits with `0` when it finishes answering, even when its answer says the app is broken. The step checks the last line of the output instead and passes only when it is `TAPFLOW_VERDICT: pass`. A fail verdict, a missing verdict and a run that stopped early all fail the step. The answer, with the reason for a fail, is in the job's log.
 
