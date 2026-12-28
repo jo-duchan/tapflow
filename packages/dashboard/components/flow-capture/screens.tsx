@@ -20,6 +20,7 @@ import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from '@/comp
 import { cn } from '@/lib/utils'
 import { copy } from '@/lib/flowCapture/copy'
 import { compared } from '@/lib/flowCapture/runner'
+import { formatStepTime } from '@/lib/runs'
 import { asSecret, editChecks, fileNameOf, holdsSecret, moveEdge, secretValues, yamlOf, type Edge, type EditCheck } from '@/lib/flowCapture/flow'
 import { askedReady, type CaptureEvent, type CaptureState, type Review } from '@/lib/flowCapture/machine'
 import { Accordion, AccordionContent, AccordionItem, AccordionTrigger } from '@/components/ui/accordion'
@@ -1503,7 +1504,7 @@ function VerifyTrace({ verify, written }: { verify: CaptureState['verify']; writ
             <TraceStep
               state={s.status === 'passed' ? 'done' : s.status}
               label={<>{s.name}<span className="sr-only">, {copy.stepStatus[s.status]}</span></>}
-              {...(s.durationMs !== undefined && s.status !== 'running' ? { meta: seconds(s.durationMs) } : {})}
+              {...(s.durationMs !== undefined && s.status !== 'running' ? { meta: formatStepTime(s.durationMs) } : {})}
               {...(why ? { open, onToggle: () => setToggled((t) => ({ ...t, [s.index]: !open })), contentId: `${id}-${s.index}` } : {})}
             >
               {why && (
@@ -1530,8 +1531,6 @@ function VerifyTrace({ verify, written }: { verify: CaptureState['verify']; writ
     </ol>
   )
 }
-
-const seconds = (ms: number) => `${(ms / 1000).toFixed(1)}s`
 
 /** What a run will look for after a touch, in a line: `"Saved" appears, "Save" goes`. */
 function effectLine(seen: StepExpect): string {

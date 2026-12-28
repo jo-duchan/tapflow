@@ -63,7 +63,7 @@ export function AgentActivity({ actions, verifies = [], captured = false, driver
       return (
         <li key={seg.key}>
           <TraceStep
-            state={live && i === all.length - 1 ? 'running' : 'done'} label="Test" meta="the agent's own actions"
+            state={live && i === all.length - 1 ? 'running' : 'done'} label="Test" note="the agent's own actions"
             open={open} onToggle={toggle} contentId={`agent-${seg.key}`}
           >
             <ol className="flex flex-col gap-2">{inner}</ol>
@@ -126,7 +126,7 @@ function Step({ group: g, running, open, onToggle }: { group: Group; running: bo
 
 function ActionLine({ at, action }: { at: number; action: Action }) {
   return (
-    <span title={time(at)} className="flex min-w-0 items-center gap-2.5">
+    <span title={time(at)} className="flex min-w-0 items-center gap-2">
       {iconFor(action)}
       <span className="truncate">{actionText(action)}</span>
     </span>

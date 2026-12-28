@@ -25,8 +25,8 @@ const mocks = vi.hoisted(() => ({
 
 vi.mock('@tapflowio/flow-runner', async (importOriginal) => ({
   // The real tap and token resolution: these tests feed it frames and tokens and check what reaches the relay.
-  ...(({ VideoTap, resolveToken, tokenRefusal, fetchWithToken, fixedToken, isEligible, lookupBuild, parseTagList, retryAdmission, admissionRefusalOf, AdmissionRefusedError, parseServiceTier, describeConnectError, describeLoad, outcomeOf, formatError, refusedFlow, unavailableButton, unavailableButtonMessage, missingSecret, missingSecretMessage, toJUnitXmlSuites }) => ({
-    VideoTap, resolveToken, tokenRefusal, fetchWithToken, fixedToken, isEligible, lookupBuild, parseTagList, retryAdmission, admissionRefusalOf, AdmissionRefusedError, parseServiceTier, describeConnectError, describeLoad, outcomeOf, formatError, refusedFlow, unavailableButton, unavailableButtonMessage, missingSecret, missingSecretMessage, toJUnitXmlSuites,
+  ...(({ VideoTap, resolveToken, tokenRefusal, fetchWithToken, fixedToken, isEligible, lookupBuild, parseTagList, retryAdmission, admissionRefusalOf, AdmissionRefusedError, parseServiceTier, describeConnectError, describeLoad, outcomeOf, startsCleared, formatError, refusedFlow, unavailableButton, unavailableButtonMessage, missingSecret, missingSecretMessage, toJUnitXmlSuites }) => ({
+    VideoTap, resolveToken, tokenRefusal, fetchWithToken, fixedToken, isEligible, lookupBuild, parseTagList, retryAdmission, admissionRefusalOf, AdmissionRefusedError, parseServiceTier, describeConnectError, describeLoad, outcomeOf, startsCleared, formatError, refusedFlow, unavailableButton, unavailableButtonMessage, missingSecret, missingSecretMessage, toJUnitXmlSuites,
   }))(
     await importOriginal<typeof import('@tapflowio/flow-runner')>(),
   ),
@@ -245,6 +245,11 @@ describe('cmdFlowRun exit codes (#543)', () => {
       mocks.parseFlow.mockImplementationOnce(() => ({ name: 'a', steps: [{ type: 'clearState' }] as never[] }))
       answers(fail(), resultOf('passed'))
       await run([flowFile('b.yaml')], { retries: 1 })
+      expect(errors()).not.toEqual(expect.arrayContaining([note]))
+      // Going offline first leaves the app as it was, so the clear after it still starts the flow.
+      mocks.parseFlow.mockImplementationOnce(() => ({ name: 'a', steps: [{ type: 'setNetwork', network: 'offline' }, { type: 'clearState' }] as never[] }))
+      answers(fail(), resultOf('passed'))
+      await run([flowFile('c.yaml')], { retries: 1 })
       expect(errors()).not.toEqual(expect.arrayContaining([note]))
     })
 
@@ -961,6 +966,20 @@ describe('cmdFlowRun runs only the flows that apply to this build and these tags
     expect(relay.calls.find((c) => c.url.endsWith('/flows/1'))!.body).toMatchObject({ status: 'passed' })
     expect(mocks.toJUnitXml).toHaveBeenCalledWith([expect.anything()], [{ name: 'other.yaml', file: other, message: 'flow is for com.a, build 7 is com.b' }])
     expect(process.exitCode).toBe(0)
+  })
+
+  // #1591: a flow that names no app is about the build's, so clearing another one leaves what the failure did.
+  it('warns that a retry began uncleared when the flow cleared an app other than the build\'s', async () => {
+    const retried = async (name: string, appId: string) => {
+      vi.mocked(console.error).mockClear()
+      relayWith()
+      mocks.parseFlow.mockImplementationOnce(() => ({ name, steps: [{ type: 'clearState', appId }, { type: 'launchApp' }] as never[] }))
+      mocks.runFlow.mockResolvedValueOnce(resultOf('failed', 'product')).mockResolvedValueOnce(resultOf('passed'))
+      await cmdFlowRun([flowFile(name)], { token: 'tflw_pat_x', build: 7, retries: 1 })
+      return errLines().some((l) => l.includes('does not start with clearState'))
+    }
+    expect(await retried('a.yaml', 'com.a')).toBe(true)
+    expect(await retried('b.yaml', 'com.b')).toBe(false)
   })
 
   it('exits 2 without touching a device when no flow applies, and records the run as an environment failure', async () => {

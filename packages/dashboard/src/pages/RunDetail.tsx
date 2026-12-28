@@ -1,4 +1,4 @@
-import { useEffect, useRef } from 'react'
+import { useEffect, useId, useRef, useState, type ReactNode } from 'react'
 import { toast } from 'sonner'
 import { Link, useParams } from 'react-router-dom'
 import { useQuery } from '@tanstack/react-query'
@@ -11,11 +11,12 @@ import { TechLabel } from '@/components/ui/tech-label'
 import { useBreadcrumb } from '@/hooks/useBreadcrumb'
 import { getRun, queryKeys, runScreenshotUrl } from '@/lib/queries'
 import {
-  SKIP_REASON_LABEL, UNREPORTED_FLOW_LABEL, failureBadge, formatAgo, formatDuration, runBuildLabel,
-  pollWhileRunning, runDuration, runOutcomeText, runSourceLabel, shortCommit,
+  SKIP_REASON_LABEL, UNREPORTED_FLOW_LABEL, failureBadge, formatAgo, formatStepTime, runBuildLabel,
+  pollWhileRunning, runDuration, runFlakyText, runSourceLabel, shortCommit,
 } from '@/lib/runs'
 import type { RunDetail as Run, RunDevice, RunFlow, RunStep, ScreenshotNote, ServiceTier } from '@/lib/types'
 import { RunVideo } from '@/components/runs/RunVideo'
+import { TraceStep, type TraceState } from '@/components/TraceStep'
 import { anchorsToYaml, describeAnchor, describeLoad, type AnchorFailure, type EffectAnchor, type StepExpect } from '@tapflowio/flow-runner/browser'
 
 /**
@@ -62,7 +63,7 @@ export function RunDetail() {
 }
 
 function RunBody({ run }: { run: Run }) {
-  const outcome = runOutcomeText(run)
+  const outcome = runFlakyText(run, run.flows)
   const badge = failureBadge(run.status, run.failureKind)
   // A run on several devices says each one's reset and watch link in a list of its own, as a CI page lists its jobs;
   // one device keeps them in the header, where a run has always said them.
@@ -173,8 +174,8 @@ function FlowItem({ runId, flow }: { runId: string; flow: RunFlow }) {
             <Badge tone="backlog" className="text-xs">{SKIP_REASON_LABEL[flow.skipReason] ?? 'Skipped'}</Badge>
           ) : isReported(flow) ? (
             <>
-              <Badge tone={flow.flaky ? 'progress' : badge?.tone} className="text-xs">{flow.flaky ? 'Flaky' : badge?.label}</Badge>
-              <TechLabel className="text-muted-foreground">{formatDuration(flow.durationMs)}</TechLabel>
+              <Badge tone={flow.flaky ? 'warning' : badge?.tone} className="text-xs">{flow.flaky ? 'Flaky' : badge?.label}</Badge>
+              <TechLabel className="text-muted-foreground">{formatStepTime(totalMs(flow))}</TechLabel>
               {flow.device?.name && <span className="text-xs text-muted-foreground">{flow.device.name}</span>}
             </>
           ) : (
@@ -186,48 +187,116 @@ function FlowItem({ runId, flow }: { runId: string; flow: RunFlow }) {
         {flow.file && <TechLabel className="block text-muted-foreground">{flow.file}</TechLabel>}
       </div>
       {flow.status === 'skipped' && flow.failureMessage && <p className="text-sm text-muted-foreground">{flow.failureMessage}</p>}
-      {isReported(flow) && flow.status === 'failed' && (
-        <>
-          {flow.failureMessage && <p className="text-sm text-destructive">{flow.failureMessage}</p>}
-          {flow.steps.length > 0 && (
-            <ol className="flex flex-col gap-1 text-xs" aria-label={`Steps of ${flow.name}`}>
-              {flow.steps.map((step) => (
-                <li key={step.index} className="flex gap-2">
-                  <span className={step.status === 'failed' ? 'text-destructive' : 'text-muted-foreground'}>
-                    {step.status === 'passed' ? '✓' : step.status === 'failed' ? '✗' : '–'}
-                    <span className="sr-only"> {step.status}</span>
-                  </span>
-                  <span className="min-w-0 flex-1">
-                    {step.name}
-                    {step.anchorFailure
-                      ? <AnchorFailureNote step={step} failure={step.anchorFailure} />
-                      : step.message && <span className="block text-muted-foreground">{step.message}</span>}
-                    {step.load && <span className="block text-muted-foreground">{describeLoad(step.load)}</span>}
-                    {step.suggestions && step.suggestions.length > 0 && <StepSuggestions step={step} />}
-                  </span>
-                  <TechLabel className="text-muted-foreground">{formatDuration(step.durationMs)}</TechLabel>
-                </li>
-              ))}
-            </ol>
-          )}
-          {flow.hasScreenshot ? <LastScreen runId={runId} flow={flow} /> : <ScreenshotMissing note={flow.screenshotNote} />}
-        </>
-      )}
-      {/* Its screen is the failed attempt's, so it must not read as what the flow ended on. */}
-      {isReported(flow) && flow.flaky && (
-        <p className="text-sm text-muted-foreground">Failed first, then passed on a retry. {flow.failureMessage}</p>
-      )}
-      {isReported(flow) && <UncheckedTouches steps={flow.steps} />}
-      {/* A passed flow's last screen is the evidence that it passed — what the login landed on. */}
-      {isReported(flow) && flow.status === 'passed' && (flow.hasScreenshot ? <LastScreen runId={runId} flow={flow} /> : <ScreenshotMissing note={flow.screenshotNote} />)}
-      {/* The whole flow, passed or failed: the screenshot shows where it ended, the video how it got there. */}
-      {flow.video && (
-        <RunVideo runId={runId} idx={flow.idx} flowName={flow.name} summary={flow.video} running={!flow.video.ended} />
-      )}
+      {isReported(flow) && (flow.retries?.length
+        ? <Attempts flow={flow} first={<><Evidence runId={runId} flow={flow} /><FlowVideo runId={runId} flow={flow} /></>} />
+        : <Evidence runId={runId} flow={flow} />)}
+      {/* The whole flow, passed or failed: the screenshot shows where it ended, the video how it got there. One place for
+          a flow still running and a finished one, so a video being watched goes on when the flow ends. */}
+      {!(isReported(flow) && flow.retries?.length) && <FlowVideo runId={runId} flow={flow} />}
     </li>
   )
 }
 
+/** Every attempt of it, as the JUnit report counts a flow's time. */
+function totalMs(flow: ReportedFlow): number {
+  return flow.durationMs + (flow.retries ?? []).reduce((sum, r) => sum + r.durationMs, 0)
+}
+
+/**
+ * A flow run again after it failed (#1212): each attempt in order. All that was kept is the first one's, the failure to
+ * look into, so its steps, screen and video are inside it and cannot read as the attempt that passed. A retry has its
+ * result alone, closed, with what it failed on where it did.
+ */
+function Attempts({ flow, first }: { flow: ReportedFlow; first: ReactNode }) {
+  const [toggled, setToggled] = useState<Record<number, boolean>>({})
+  const id = useId()
+  const rows = [
+    { label: 'First attempt', status: 'failed' as const, durationMs: flow.durationMs, body: <div className="flex flex-col gap-4 text-foreground">{first}</div> },
+    ...flow.retries!.map((r, i) => ({ label: `Retry ${i + 1}`, status: r.status, durationMs: r.durationMs, body: r.status === 'failed' ? retryFailure(r, flow) : null })),
+  ]
+  return (
+    <ol className="flex flex-col gap-2 text-sm" aria-label={`Attempts of ${flow.name}`}>
+      {rows.map((r, i) => {
+        const open = toggled[i] ?? i === 0
+        return (
+          <li key={i}>
+            <TraceStep
+              state={r.status === 'passed' ? 'done' : 'failed'}
+              label={<>{r.label}<span className="sr-only">, {r.status}</span></>}
+              meta={formatStepTime(r.durationMs)}
+              open={open} onToggle={() => setToggled((t) => ({ ...t, [i]: !open }))} contentId={`${id}-${i}`}
+            >
+              {r.body}
+            </TraceStep>
+          </li>
+        )
+      })}
+    </ol>
+  )
+}
+
+function retryFailure(r: NonNullable<ReportedFlow['retries']>[number], flow: ReportedFlow): ReactNode {
+  if (!r.failureMessage && r.failureKind !== 'environment') return null
+  const what = r.failureMessage && r.failureMessage === flow.failureMessage ? 'Same failure as the first attempt.' : r.failureMessage
+  return <p className="text-foreground">{r.failureKind === 'environment' ? `Environment problem${what ? `: ${what}` : ''}` : what}</p>
+}
+
+/** What was kept of a flow's run, or of its first attempt: why it failed, its steps, its last screen. */
+function Evidence({ runId, flow }: { runId: string; flow: ReportedFlow }) {
+  const failed = flow.status === 'failed' || flow.flaky === true
+  // The runner writes a flow's failure as its step's name and message, which the open step below says already.
+  const said = flow.steps.some((s) => s.status === 'failed' && !s.anchorFailure && s.message !== undefined && flow.failureMessage === `${s.name}: ${s.message}`)
+  return (
+    <>
+      {failed && flow.failureMessage && !said && <p className="text-sm text-destructive">{flow.failureMessage}</p>}
+      {failed && flow.steps.length > 0 && <Steps flow={flow} />}
+      <UncheckedTouches steps={flow.steps} />
+      {/* A passed flow's last screen is the evidence that it passed — what the login landed on. */}
+      {flow.hasScreenshot ? <LastScreen runId={runId} flow={flow} /> : <ScreenshotMissing note={flow.screenshotNote} />}
+    </>
+  )
+}
+
+function FlowVideo({ runId, flow }: { runId: string; flow: RunFlow }) {
+  if (!flow.video) return null
+  return <RunVideo runId={runId} idx={flow.idx} flowName={flow.name} summary={flow.video} running={!flow.video.ended} />
+}
+
+const STEP_STATE = { passed: 'done', failed: 'failed', skipped: 'skipped' } as const satisfies Record<RunStep['status'], TraceState>
+
+/** A failed flow's steps, drawn as Flow Capture's Verify draws them. A step with something to say starts open. */
+function Steps({ flow }: { flow: ReportedFlow }) {
+  const [closed, setClosed] = useState<Record<number, boolean>>({})
+  const id = useId()
+  return (
+    <ol className="flex flex-col gap-2 text-sm" aria-label={`Steps of ${flow.name}`}>
+      {flow.steps.map((step) => {
+        const says = Boolean(step.anchorFailure || step.message || step.load || step.suggestions?.length)
+        return (
+          <li key={step.index}>
+            <TraceStep
+              state={STEP_STATE[step.status]} wrap
+              label={<>{step.name}<span className="sr-only">, {step.status}</span></>}
+              // A step that never ran took no time.
+              {...(step.status === 'skipped' ? {} : { meta: formatStepTime(step.durationMs) })}
+              open={!closed[step.index]} onToggle={() => setClosed((c) => ({ ...c, [step.index]: !c[step.index] }))} contentId={`${id}-${step.index}`}
+            >
+              {says && (
+                <div className="flex flex-col gap-1.5 text-foreground">
+                  {step.anchorFailure
+                    ? <AnchorFailureNote step={step} failure={step.anchorFailure} />
+                    : step.message && <p>{step.message}</p>}
+                  {step.load && <p className="text-muted-foreground">{describeLoad(step.load)}</p>}
+                  {step.suggestions && step.suggestions.length > 0 && <StepSuggestions step={step} />}
+                </div>
+              )}
+            </TraceStep>
+          </li>
+        )
+      })}
+    </ol>
+  )
+}
 
 const SCREENSHOT_NOTE_TEXT: Record<ScreenshotNote, string> = {
   'too-large': 'Screenshot not kept: it was larger than the relay\'s 5 MB limit.',
@@ -266,7 +335,7 @@ function UncheckedTouches({ steps }: { steps: RunStep[] }) {
  */
 function StepSuggestions({ step }: { step: RunStep }) {
   return (
-    <span className="mt-1.5 flex flex-col gap-1">
+    <span className="flex flex-col gap-1">
       <span className="text-muted-foreground">Try instead, from the screen it failed on:</span>
       {step.suggestions!.map((s, i) => <SuggestionLine key={s.yaml} yaml={s.yaml} n={i + 1} stepName={step.name} />)}
     </span>
@@ -312,7 +381,7 @@ function AnchorFailureNote({ step, failure }: { step: RunStep; failure: AnchorFa
   if (failure.reason === 'already') {
     const { appear = [], gone = [] } = failure.expect
     return (
-      <span className="mt-1 flex flex-col gap-1.5">
+      <span className="flex flex-col gap-1.5">
         <span className="block text-foreground">
           Before this touch the screen already
           {appear.length > 0 && <> showed {anchorNames(appear)}</>}
@@ -338,7 +407,7 @@ function AnchorFailureNote({ step, failure }: { step: RunStep; failure: AnchorFa
   const numbered = appear.filter((a) => !a.ignoreNumbers && a.text !== undefined && /\d/.test(a.text))
   const loose = numbered.length > 0 ? anchorsToYaml(numbered.map((a) => ({ ...a, ignoreNumbers: true as const }))) : null
   return (
-    <span className="mt-1 flex flex-col gap-1.5">
+    <span className="flex flex-col gap-1.5">
       <span className="block text-foreground">
         {appear.length > 0 && <>{anchorNames(appear)} did not appear after this touch.</>}
         {appear.length > 0 && gone.length > 0 && ' '}

@@ -7,6 +7,7 @@ export { runFlow, firstPointStep, viewportOf, waitForStableScreen, missingSecret
 export type { FlowDriver, FlowResult, StepResult, EngineOptions, EngineClock, SelectorSuggestion, PinchFingers, AnchorFailure } from './engine.js'
 export type { LastAction } from './pace.js'
 export { outcomeOf, type AttemptedFlow } from './attempts.js'
+export { startsCleared } from './startState.js'
 export { describeLoad, hostCpuOf, HOST_CPU_TIMEOUT_MS, type StepLoad } from './stepLoad.js'
 export { unavailableButton, unavailableButtonMessage } from './platformCheck.js'
 export type { UnavailableButton } from './platformCheck.js'

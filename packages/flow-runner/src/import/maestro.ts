@@ -4,6 +4,7 @@ import { LineCounter, isMap, isPair, isScalar, isSeq, parseAllDocuments, visit, 
 import { compactLaunchOptions, launchOptionsProblem, type LaunchOptions } from '@tapflowio/protocol/launch'
 import type { Flow, Selector, Step } from '../schema.js'
 import { stepValue } from '../capture/yaml.js'
+import { beforeStart } from '../startState.js'
 import type { GapReason, ImportCallSite, ImportItem, ImportOrigin, ImportReport } from './report.js'
 
 /**
@@ -306,10 +307,6 @@ function finish(ctx: Context, header: { appId?: string; name?: string; tags?: st
     },
   }
 }
-
-/** A step that leaves the app under test as it was, so what comes after it is still where the flow starts. */
-const beforeStart = (s: Step): boolean =>
-  s.type === 'setNetwork' || s.type === 'setOrientation' || (s.type === 'clearState' && s.appId !== undefined)
 
 /**
  * A complete flow, started from cleared app data as every captured flow is (#1125), so it neither passes on what the flow

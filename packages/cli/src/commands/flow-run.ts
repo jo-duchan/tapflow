@@ -25,6 +25,7 @@ import {
   describeConnectError,
   describeLoad,
   outcomeOf,
+  startsCleared,
   formatError,
   type AdmissionReason,
   type BootOutcome,
@@ -280,9 +281,9 @@ function retryLine(result: FlowResult): string {
 }
 
 /** A retry gets no reset or install: what a flow without `clearState` proved on it, it proved on what the failure left. */
-function printFlaky(result: AttemptedFlow, flow: Flow, prefix = ''): void {
+function printFlaky(result: AttemptedFlow, flow: Flow, buildApp: string | undefined, prefix = ''): void {
   if (outcomeOf(result) !== 'flaky') return
-  if (flow.steps[0]?.type !== 'clearState') console.error(`${prefix}  ! this flow does not start with clearState, so the retry began from what the failed attempt left`)
+  if (!startsCleared(flow, buildApp)) console.error(`${prefix}  ! this flow does not start with clearState, so the retry began from what the failed attempt left`)
 }
 
 /** What `--fail-on-flaky` says when it is what failed the run. */
@@ -338,6 +339,8 @@ interface ParallelRun {
   eligible: number[]
   serviceTier?: ServiceTier
   runReset?: { uninstall: string[]; clear: string[] }
+  /** The build under test's app, when the relay said it. */
+  buildApp?: string
   secrets?: Record<string, string>
   admissionTimeoutMs: number
   recorder?: RunRecorder
@@ -477,7 +480,7 @@ async function runParallel(run: ParallelRun, workerCount: number): Promise<Paral
             outcome.ran.push({ idx, result, device, sessionId: lease.sessionId, label })
             worker.settle?.()
             worker.settle = undefined
-            printFlaky(result, flow, prefix)
+            printFlaky(result, flow, run.buildApp, prefix)
           },
         })
         if (!last) return
@@ -761,7 +764,7 @@ export async function cmdFlowRun(files: string[], opts: FlowRunOptions): Promise
     if (parallel !== undefined) {
       const { ran, problems } = await runParallel({
         relayUrl, tokens, clientId: client.clientId, opts, flows, eligible,
-        ...(serviceTier ? { serviceTier } : {}), ...(runReset ? { runReset } : {}), ...(secrets ? { secrets } : {}),
+        ...(serviceTier ? { serviceTier } : {}), ...(runReset ? { runReset } : {}), ...(target.build?.bundleId ? { buildApp: target.build.bundleId } : {}), ...(secrets ? { secrets } : {}),
         admissionTimeoutMs: admissionTimeout * 1000, ...(recorder ? { recorder } : {}), ...(parallelLane ? { lane: parallelLane } : {}),
         workers, cancelled: () => cancelling,
         onLease: (lease) => {
@@ -897,7 +900,7 @@ export async function cmdFlowRun(files: string[], opts: FlowRunOptions): Promise
           mainRun.settle = undefined
           if (outcomeOf(result) === 'failed' && result.failureKind !== 'environment') sawProductFailure = true
           if (outcomeOf(result) === 'flaky' && opts.failOnFlaky) gated = true
-          printFlaky(result, flow)
+          printFlaky(result, flow, target.build?.bundleId ?? undefined)
         },
       })
       if (!last) return
