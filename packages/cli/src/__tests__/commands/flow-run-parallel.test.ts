@@ -212,6 +212,24 @@ describe('flow run --parallel', () => {
     expect(mocks.leaveSession).toHaveBeenCalledWith('sa')
   })
 
+  it('counts every device\'s flows in --result, and those no device ran', async () => {
+    leases(A, B)
+    outcomes = { a: 'environment', b: 'environment' }
+    const file = path.join(dir, 'result.json')
+    await cmdFlowRun(flowFiles('a', 'b', 'c'), { parallel: 2, platform: 'ios', result: file })
+    expect(JSON.parse(fs.readFileSync(file, 'utf-8'))).toEqual({
+      exitCode: 2, runId: null, flows: { total: 3, passed: 0, flaky: 0, failed: 2, skipped: 0, notRun: 1 },
+    })
+  })
+
+  it('counts a flaky flow once in --result, among the passed', async () => {
+    leases(A)
+    mocks.runFlow.mockResolvedValueOnce(result('a', 'failed')).mockResolvedValueOnce(result('a'))
+    const file = path.join(dir, 'result.json')
+    await cmdFlowRun(flowFiles('a'), { parallel: 1, platform: 'ios', retries: 1, result: file })
+    expect(JSON.parse(fs.readFileSync(file, 'utf-8'))).toMatchObject({ exitCode: 0, flows: { total: 1, passed: 1, flaky: 1, failed: 0, notRun: 0 } })
+  })
+
   // An older relay drops a lease without a word: asked first, so the run says why instead of waiting forever.
   it('stops with exit 2 when the relay cannot lease', async () => {
     mocks.canLease.mockResolvedValue(false)

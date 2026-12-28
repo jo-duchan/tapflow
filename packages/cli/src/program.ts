@@ -15,6 +15,7 @@ import { cmdStart } from './commands/start.js'
 import { cmdRelayStart } from './commands/relay-start.js'
 import { cmdAgentStart } from './commands/agent-start.js'
 import { cmdTokenSet, cmdTokenStatus } from './commands/token.js'
+import { cmdBuildLatest, cmdBuildUpload, type BuildOptions } from './commands/build.js'
 import { cmdReset } from './commands/reset.js'
 import { cmdStatus } from './commands/status.js'
 import { cmdLogs } from './commands/logs.js'
@@ -29,8 +30,10 @@ export const RUN_ONLY_OPTIONS: Record<string, string> = {
   junit: '--junit', artifacts: '--artifacts', timeout: '--timeout', serviceTier: '--service-tier', keep: '--keep',
   admissionTimeout: '--admission-timeout', record: '--no-record', reset: '--no-reset', includeTags: '--include-tags',
   excludeTags: '--exclude-tags', parallel: '--parallel', platform: '--platform', secret: '--secret',
-  retries: '--retries', failOnFlaky: '--fail-on-flaky',
+  retries: '--retries', failOnFlaky: '--fail-on-flaky', result: '--result',
 }
+/** What `build latest` takes and `build upload` does not: the file says both. */
+export const LATEST_ONLY_OPTIONS: Record<string, string> = { platform: '--platform', app: '--app' }
 export const IMPORT_ONLY_OPTIONS: Record<string, string> = {
   from: '--from', out: '--out', env: '--env', overwrite: '--overwrite', agent: '--agent', agentTimeout: '--agent-timeout',
   limit: '--limit', yes: '--yes',
@@ -156,6 +159,35 @@ export function createCli(): CAC {
     .action((opts: { relay?: string; lines?: number }) => cmdLogs(opts))
 
   cli
+    .command('build <subcommand> [...files]', 'Put a build on the relay or find one there, and print its id (subcommand: upload | latest)')
+    .option('--relay <url>', 'Relay URL (default: ws://localhost:4000)')
+    .option('--token <token>', 'PAT with the builds:write scope (or TAPFLOW_TOKEN env, or ~/.config/tapflow/credentials.json)')
+    .option('--label <text>', 'upload: a note on the build, such as its branch. latest: only builds with exactly this label')
+    .option('--status <status>', 'upload: the review status it starts with. latest: only builds with this status (Backlog, In Progress, Done or Rejected)')
+    .option('--platform <platform>', 'latest only: ios or android')
+    .option('--app <id>', 'latest only: the bundle ID or package name of the app')
+    .action(async (subcommand: string, files: string[], parsed: object) => {
+      if (subcommand !== 'upload' && subcommand !== 'latest') {
+        console.error(`unknown build subcommand: ${subcommand} (expected: upload | latest)`)
+        process.exit(2)
+      }
+      if (subcommand === 'upload') {
+        const latestOnly = misplaced(parsed, LATEST_ONLY_OPTIONS)
+        if (latestOnly.length > 0) {
+          console.error(`${latestOnly.join(', ')} ${latestOnly.length === 1 ? 'applies' : 'apply'} to \`build latest\` only`)
+          process.exit(2)
+        }
+      }
+      // As typed: cac reads `--label 007` as 7 and `--label ""` as 0, and a branch can be called either.
+      const opts: BuildOptions = {}
+      for (const key of ['relay', 'token', 'label', 'status', 'platform', 'app'] as const) {
+        const value = rawOption(process.argv, `--${key}`)
+        if (value !== undefined) opts[key] = value
+      }
+      process.exitCode = await (subcommand === 'upload' ? cmdBuildUpload(files, opts) : cmdBuildLatest(files, opts))
+    })
+
+  cli
     .command('flow <subcommand> [...files]', 'Deterministic flow commands (subcommand: run | import)')
     .option('--relay <url>', 'Relay URL (default: ws://localhost:4000)')
     .option('--token <token>', 'PAT for a remote relay (or TAPFLOW_TOKEN env, or ~/.config/tapflow/credentials.json)')
@@ -164,6 +196,7 @@ export function createCli(): CAC {
     .option('--build <id>', 'Build under test — installed before the run, launched by the launchApp step')
     .option('--no-install', 'Skip installing --build before the run')
     .option('--junit <path>', 'Write a JUnit XML report')
+    .option('--result <path>', 'Write what the run came to as JSON: its exit code, run id and flow counts')
     .option('--artifacts <dir>', 'Failure screenshot directory (default: .tapflow/artifacts)')
     .option('--timeout <seconds>', 'Default per-selector wait (default: 10)')
     .option('--service-tier <tier>', 'Services the device boots with: stock, lean or slim (iOS 18.5+; default: the agent\'s setting)')
@@ -224,6 +257,8 @@ export function createCli(): CAC {
         includeTags: tagsArg(opts.includeTags),
         excludeTags: tagsArg(opts.excludeTags),
         secret: secretArg(opts.secret),
+        // As typed: cac reads `--result ""` as 0, which is a file descriptor.
+        ...(opts.result !== undefined ? { result: rawOption(process.argv, '--result') ?? String(opts.result) } : {}),
       })
     })
 

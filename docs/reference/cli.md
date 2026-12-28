@@ -1,6 +1,6 @@
 ---
 title: CLI Reference
-description: "Every tapflow CLI command and flag: doctor, setup, init, admin init, start, relay start, agent start, devices, boot, reset, status, logs, flow run, flow import, token and the migrate commands, with defaults and exit codes."
+description: "Every tapflow CLI command and flag: doctor, setup, init, admin init, start, relay start, agent start, devices, boot, reset, status, logs, build upload, build latest, flow run, flow import, token and the migrate commands, with defaults and exit codes."
 ---
 
 # CLI Reference
@@ -41,7 +41,7 @@ Commands that talk to a relay do not all pick its address the same way. `--relay
 |---|---|
 | `agent start`, `status`, `admin init` | `relay.url` from `tapflow.config.json` (`TAPFLOW_RELAY_URL` overrides it), else this machine at `local.port` (4000 by default) |
 | `logs` | This machine at `local.port`. `relay.url` is not read. |
-| `flow run` | `ws://localhost:4000`. Neither `relay.url` nor `TAPFLOW_RELAY_URL` is read. |
+| `build upload`, `build latest`, `flow run` | `ws://localhost:4000`. Neither `relay.url` nor `TAPFLOW_RELAY_URL` is read. |
 | `token set`, `token status` | `TAPFLOW_RELAY_URL`, else `ws://localhost:4000`. `relay.url` is not read. |
 
 `status` uses `wss://` for this machine when the config has a `tls` section. `admin init` and `logs` turn a `ws://` address into `http://` and `wss://` into `https://`. When they fall back to this machine (`logs` always does; `admin init` only without `relay.url`), the address is `https://localhost:<port>` if the config has a `tls` section and `http://localhost:<port>` otherwise.
@@ -340,6 +340,47 @@ tapflow logs
 
 The relay shows these entries only to its own host, so run the command there. On a relay that serves HTTPS it connects to `https://localhost:<port>` and, over a loopback address (`localhost`, `127.0.0.1` or `[::1]`), does not check the relay's certificate; any other address is checked. From another machine it gets `403`, and the CLI says what to run on the relay host instead. Under Docker, a CLI outside the container counts as another machine; use `docker compose logs relay`. Exits with `1` when the relay cannot be reached or refuses.
 
+## `tapflow build upload`
+
+Upload a build to the relay and print its ID, which `tapflow flow run --build` takes. The upload appears in [App Center](/testing/app-center) like any other.
+
+```sh
+RELAY=ws://192.168.0.10:4000
+BUILD_ID=$(tapflow build upload MyApp.app.zip --relay "$RELAY" --label main)
+tapflow flow run .tapflow/flows/*.yaml --relay "$RELAY" --build "$BUILD_ID"
+```
+
+Give both commands the same `--relay`, because an ID belongs to the relay the build was uploaded to. For a relay on this machine at port 4000, leave it out.
+
+The file is an `.app.zip`, `.tar.gz` or `.tgz` with a simulator build for iOS, or an `.apk` for Android ([what CI can upload](/operate/ci-distribution#prerequisites)). Only the ID goes to standard output. Progress and errors go to standard error, so a script can keep the ID in a variable.
+
+| Option | Default | Description |
+|--------|---------|-------------|
+| `--relay <url>` | `ws://localhost:4000` | Relay URL. Does not read `relay.url` or `TAPFLOW_RELAY_URL`. |
+| `--token <token>` | `TAPFLOW_TOKEN`, then the [token file](/ai-agents/mcp-server#token-file) | An API-type token (`view, builds:write`) whose owner is not a Viewer. Required even for a relay on this machine. |
+| `--label <text>` | — | A note on the build, such as its branch name. `build latest --label` finds the build by it. A label over 100 characters is cut. |
+| `--status <status>` | — | The [review status](/testing/app-center#review-status) the build starts with: `Backlog`, `In Progress`, `Done` or `Rejected` |
+
+Exits with `2` when the file cannot be read, there is no token, the relay cannot be reached or refuses the build, or an option is unknown, invalid or empty.
+
+## `tapflow build latest`
+
+Print the ID of the newest build on the relay that matches the options. Use it to run flows on a build another job uploaded, such as a nightly one.
+
+```sh
+tapflow build latest --platform ios --app com.example.app --label main
+```
+
+| Option | Default | Description |
+|--------|---------|-------------|
+| `--relay <url>`, `--token <token>` | as `build upload` | The relay to look on, and a token with the `builds:write` scope |
+| `--platform <platform>` | — | Only `ios` or only `android` builds |
+| `--app <id>` | — | Only builds of the app with this bundle ID or package name |
+| `--label <text>` | — | Only builds whose label is exactly this. `main` does not match `main-2`. |
+| `--status <status>` | — | Only builds with this review status now, such as `Done` for the most recently uploaded approved build |
+
+When the matching builds belong to more than one app, or to one app on both platforms, it exits with `2` instead of choosing, and lists the `--platform` and `--app` values to choose from. Add `--platform` and `--app` in CI, so another app's upload cannot stop the job. It also exits with `2` when no build matches, there is no token, the relay cannot be reached or refuses the token, or an option is unknown, invalid or empty.
+
 ## `tapflow flow run`
 
 Replay saved flow files with no AI model. How to write them is in the [Flow Reference](/automation/flows).
@@ -359,6 +400,7 @@ tapflow flow run .tapflow/flows/login-smoke.yaml
 | `--build <id>` | — | Build under test. Installed before the run and launched by the `launchApp` step. |
 | `--no-install` | — | Run without installing `--build`, to re-run against a build that is already installed |
 | `--junit <path>` | — | Where to write a JUnit XML report |
+| `--result <path>` | — | Where to write the exit code, run ID and flow counts as JSON. See [Result file](#flow-run-result-file). |
 | `--artifacts <dir>` | `.tapflow/artifacts` | Directory for failure screenshots |
 | `--timeout <seconds>` | `10` | Default wait per selector (seconds, at most 2147483.647) |
 | `--service-tier <tier>` | the agent's setting | Background services the device boots with: `stock` (all on), `lean`, or `slim` (almost all off). A device running on another tier is restarted. iOS 18.5 and later; no effect on Android or on older runtimes. See [Service tiers](#flow-run-service-tier). |
@@ -400,6 +442,24 @@ The exit codes (`0` passed, `1` a product failure, `2` an environment or usage p
 
 With a token that has `builds:write` and an owner who is not a Viewer, the run is recorded on the relay unless you pass `--no-record`. Recording never changes the exit code. See [Run records](/automation/flows#run-records).
 
+### Result file {#flow-run-result-file}
+
+`--result result.json` writes what the run came to, for a script or CI step that acts on it:
+
+```json
+{
+  "exitCode": 1,
+  "runId": "f9b21b61-b567-4141-9221-bfe5fb837f76",
+  "flows": { "total": 5, "passed": 3, "flaky": 1, "failed": 1, "skipped": 1, "notRun": 0 }
+}
+```
+
+- `runId` is the run's record on the relay, or `null` when the run was not recorded.
+- `passed`, `failed`, `skipped` and `notRun` add up to `total`. `flaky` counts the flows in `passed` that passed only on a [retry](/automation/flows#retries).
+- `notRun` counts flows with no result, because the run stopped before them or was cancelled.
+
+The file is also written when the run fails before any flow starts, or is cancelled. An earlier result at that path is deleted when the run starts. If the path holds any other file, the run stops with `2` and leaves it alone. When the command line itself is refused, as with an unknown option, no file is written and an earlier one stays, so check the exit code before you read the file. When the file cannot be written, a run that would exit with `0` exits with `2`.
+
 ## `tapflow flow import`
 
 Convert Maestro flows into tapflow flows. Without `--agent`, nothing is run and no relay is needed. With `--agent`, your own AI agent CLI finishes each flow the conversion could not, as well as each Appium, Espresso or XCUITest test file. A flow is kept only after `tapflow flow run` replays it from a reset.
@@ -438,7 +498,7 @@ With `--overwrite`, a flow that now has a gap (a command that could not be conve
 
 ## `tapflow token set`
 
-Store a token in the [token file](/ai-agents/mcp-server#token-file) the MCP server and `tapflow flow run` read. The relay is asked first, and a token it does not accept is not stored.
+Store a token in the [token file](/ai-agents/mcp-server#token-file) the MCP server, `tapflow flow run` and `tapflow build` read. The relay is asked first, and a token it does not accept is not stored.
 
 ```sh
 tapflow token set --relay wss://tapflow.example.com

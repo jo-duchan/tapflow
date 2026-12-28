@@ -80,6 +80,12 @@ describe('resolveToken', () => {
     expect(resolveToken({ relayUrl: 'ws://localhost:4000', env: env(), warn }).token).toBe('')
     expect(warn.mock.calls.map(([l]) => l)).toEqual([expect.stringContaining('not valid JSON')])
   })
+
+  it.each(['null', '[]', '"text"', '{"relays":null}'])('reads no token from a file that holds %s', (content) => {
+    fs.writeFileSync(file, content)
+    fs.chmodSync(file, 0o600)
+    expect(resolveToken({ relayUrl: 'ws://localhost:4000', env: env() }).token).toBe('')
+  })
 })
 
 describe('fetchWithToken', () => {
