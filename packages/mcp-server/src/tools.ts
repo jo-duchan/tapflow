@@ -122,6 +122,13 @@ export function makeFlowDriver(client: TapflowClient, sessionId: string, buildId
       throw toEnvironmentError(e)
     }
   }
+  /** A read a step decides by: it counts only while the session is still this client's. */
+  const read = async <T>(fn: () => Promise<T>): Promise<T> => {
+    const value = await guard(fn)
+    const released = client.releasedError(sessionId)
+    if (released) throw released
+    return value
+  }
   // The app's interface turn from the latest tree this driver read, held by this driver — one `run_flow` call — so a
   // value from another call or from `query_ui_tree` is never applied. Every point a flow sends is turned by it, the way
   // flow-runner's `RelayDriver` does; undefined (Android, an older agent) turns nothing.
@@ -129,18 +136,18 @@ export function makeFlowDriver(client: TapflowClient, sessionId: string, buildId
   const at = (x: number, y: number) => toFramePoint(turn, [x, y])
   return {
     queryUITree: async (signal) => {
-      const read = await guard(() => client.queryUITreeWithTurn(sessionId, signal))
-      turn = read.interfaceTurn
-      return read.elements
+      const tree = await read(() => client.queryUITreeWithTurn(sessionId, signal))
+      turn = tree.interfaceTurn
+      return tree.elements
     },
     tap: async (x, y) => { const [fx, fy] = at(x, y); return guard(() => client.tap(sessionId, fx, fy)) },
     // Points come back in the app's interface, as a selector's centre is, so `tap` turns them as it turns any point.
     reach: async (targets, signal) => {
-      const results = await guard(() => client.reach(sessionId, targets.map(reachTargetOf), signal))
+      const results = await read(() => client.reach(sessionId, targets.map(reachTargetOf), signal))
       return results.map((r) => (r.state === 'reachable' ? { ...r, point: fromFramePoint(turn, r.point) } : r))
     },
     // `assertField` (#1486). Left out, the step would fail on every MCP run as a host that cannot read a field.
-    readField: (signal) => guard(() => client.readField(sessionId, signal)),
+    readField: (signal) => read(() => client.readField(sessionId, signal)),
     hostCpu: async () => hostCpuOf(await client.listDevices(HOST_CPU_TIMEOUT_MS), sessionId),
     // `holdMs` passed on, for `scroll { until }`'s drags (see `holdStill`).
     swipe: (from, to, durationMs, holdMs) => {

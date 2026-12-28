@@ -58,6 +58,7 @@ function harness(opts: { observe?: () => Promise<boolean>; platform?: string; la
     screenshot: vi.fn(async () => Buffer.from('png')),
     reconnectIfClosed: vi.fn(async () => {}),
     releasedByReconnect: vi.fn((_s: string): string | undefined => undefined),
+    releasedError: vi.fn(() => undefined),
     lastAction: vi.fn((_s: string): LastAction | undefined => undefined),
     leaveCount: vi.fn((_s: string) => 0),
     isOffline: vi.fn((_s: string): boolean | undefined => undefined),

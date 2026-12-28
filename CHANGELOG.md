@@ -27,6 +27,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- **MCP: `run_flow` blames the relay, not the app, when the relay's connection closes mid-step.** The step ends at once and says to call `connect_device` again. It used to wait out its timeout and could end as "no element matched". Screenshots, UI trees, tap positions and focused fields now judge a session the same way, and a session you left no longer gets advice to boot it.
+- **`tapflow flow run` exits with `2`, not `1`, when the relay's connection closes mid-step.** The step ends at once as an environment failure. It used to wait out its timeout and could end as "no element matched", a failure of the app.
+- **MCP: `connect_device` works on a session whose agent restarted or went away.** On a device whose screen was not streaming it joined the session, then failed saying this client no longer held it.
 - **In CI, a refused token or a failed connection no longer prints the relay's host.** The messages rewrote `wss://` as `https://` or named the host alone, which a CI secret holding the relay's URL does not mask. This covers `tapflow flow run`, `tapflow build` and the MCP server's messages when it starts. The address as you typed it can still appear, so keep it in a secret.
 - **Signing in from a link opens the page the link was to.** It opened App Center, so a link to a run was lost.
 - **A Maestro `launchApp` is converted to one that restarts the app.** It became a plain `launchApp`, which leaves a running app on the screen it was on, so a converted flow could start or go on from the wrong screen. `stopApp: false` is now converted too. Import the flows again, or write `launchApp: { restart: true }` in them.

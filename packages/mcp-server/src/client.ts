@@ -125,6 +125,11 @@ export type { UIElement } from '@tapflowio/protocol'
 
 type RelayMsg = Record<string, unknown>
 const UI_ROLES = new Set(['button', 'text', 'input', 'image', 'checkbox', 'switch', 'slider', 'list', 'cell', 'tab', 'other'])
+/** An error body worth quoting: a short text, not a proxy's page. */
+const shortText = (text: string): string | undefined => {
+  const line = text.trim()
+  return line && line.length <= 200 && !line.startsWith('<') ? line : undefined
+}
 const PERMANENT_QUERY_STATUSES = new Set([400, 401, 403, 404, 409])
 const MAX_TIMER_MS = 2_147_483_647
 // Same cap as a flow's `durationMs`: a hold or a pinch keeps a pointer down for its whole length, and nothing lifts one
@@ -1147,7 +1152,7 @@ export class TapflowClient {
   /** Whether this client holds the session now: joined, not left, not ended by the relay, and on a socket still open.
    *  Neither `held` nor a termination is cleared until the next reconnect or join, so both are asked about directly. */
   holds(sessionId: string): boolean {
-    return this.held.has(sessionId) && this.lifecycle.get(sessionId)?.terminated === undefined
+    return this.held.has(sessionId) && !this.lifecycle.get(sessionId)?.terminated
       && this.ws?.readyState === WebSocket.OPEN
   }
 
@@ -1846,122 +1851,142 @@ export class TapflowClient {
     return applied
   }
 
-  async screenshot(sessionId: string, format: 'png' | 'jpeg' = 'png', signal?: AbortSignal): Promise<Buffer> {
-    const httpBase = this.relayUrl.replace(/^wss?/, (p) => (p === 'wss' ? 'https' : 'http'))
-    const url = new URL(`/api/v1/sessions/${sessionId}/screenshot`, httpBase)
-    if (format === 'jpeg') url.searchParams.set('format', 'jpeg')
-    let res: Response
-    try {
-      res = await fetchWithToken(this.tokens, url.toString(), { ...(signal ? { signal } : {}) })
-    } catch (e) {
-      if (signal?.aborted) throw e
-      const cause = e instanceof Error && e.cause instanceof Error ? e.cause : undefined
-      const causeDetail = cause ? formatError(cause) : undefined
-      // `formatError` falls back to `err.name` (e.g. `Error`) or `Unknown error` when an error carries no detail;
-      // in that case fall back to the outer fetch error instead of hiding it behind a bare cause name.
-      const hasCauseDetail = cause !== undefined && causeDetail !== undefined && causeDetail !== cause.name && causeDetail !== 'Unknown error'
-      const detail = hasCauseDetail ? causeDetail : formatError(e)
-      const closeDetail = this.closeDetail()
-      const session = this.lifecycle.get(sessionId)
-      const held = this.held.has(sessionId)
-      // The relay releases the session on close, even if the client cannot reconnect yet.
-      let rejoin: string | undefined
-      if (!session?.terminated) {
-        rejoin = this.releasedByReconnect(sessionId)
-        if (rejoin === undefined && this.lastClose && held) {
-          rejoin = 'the relay released this session when its connection closed; call connect_device again'
-        }
-      }
-      // Leaving a session keeps its lifecycle entry, including any old boot or away advice.
-      if (rejoin || session?.terminated || (held && session?.needsReboot)) {
-        throw new EnvironmentStepError(this.failed(sessionId, `Screenshot request failed: ${detail}${closeDetail}`, rejoin).message, { cause: e })
-      }
-      const message = `Screenshot request failed: ${detail}${closeDetail}`
-      throw new TransientQueryError(held ? this.failed(sessionId, message).message : message, { cause: e })
+  /**
+   * What a failed read of the screen (screenshot, UI tree, reach, focused field) means, by one rule (#1250): a
+   * `TransientQueryError` when asking again can help, an `EnvironmentStepError` when it cannot. **What this client knows
+   * about the session comes before the HTTP status**, which is the same before and after the thing that settles it.
+   *
+   * 1. The relay ended the session: ids are not reused.
+   * 2. The relay's connection closed, and the session went with it. `run_flow` does not reconnect, so waiting out the
+   *    step would end in "no element matched" and blame the app.
+   * 3. A session held here needs a boot, which nothing in a flow does.
+   * 4. Otherwise `permanent` decides. An agent that is only away is transient here, for a caller that polls; `run_flow`
+   *    ends its step on the away note instead (`toEnvironmentError`), since an agent that comes back needs a boot anyway.
+   *
+   * 3 and the away note count only while the session is held: leaving one keeps its lifecycle entry, advice included.
+   */
+  private readFailure(sessionId: string, message: string, permanent: boolean, cause?: unknown): Error {
+    const s = this.lifecycle.get(sessionId)
+    const held = this.held.has(sessionId)
+    const options = cause === undefined ? undefined : { cause }
+    let note: string | undefined
+    let ended = true
+    if (s?.terminated) {
+      note = this.sessionNote(sessionId)
+    } else if (this.releasedNote(sessionId) !== undefined) {
+      note = this.releasedNote(sessionId)
+    } else {
+      note = held ? this.sessionNote(sessionId) : undefined
+      ended = held && s?.needsReboot === true
+      // `sessionNote` names only what is current, and waiting for the agent is not all this session needs.
+      if (ended && s?.away) note = `${note}; once it is back, this session needs boot_device again`
     }
-    if (!res.ok) {
-      // Read text first — res.json() consumes the body, so a later res.text()
-      // fallback can never run after a failed JSON parse.
-      const text = await res.text().catch(() => '')
-      let message = text || `Screenshot failed: ${res.status}`
-      try {
-        const body = JSON.parse(text) as { error?: string }
-        if (body.error) message = body.error
-      } catch { /* keep the raw text */ }
-      // "Unauthorized" names neither the relay nor the fix.
-      if (res.status === 401) message = tokenRefusal(this.tokens)
-      throw this.failed(sessionId, message)
-    }
-    return Buffer.from(await res.arrayBuffer())
+    const text = `${message}${this.closeDetail()}`
+    if (ended || permanent) return new EnvironmentStepError(note ? `${text} — ${note}` : text, options)
+    return new TransientQueryError(note ? `${text} — ${note}` : text, options)
+  }
+
+  /** Why the relay let go of a session this client held: its connection closed, whether or not another one is open by now. */
+  private releasedNote(sessionId: string): string | undefined {
+    return this.releasedByReconnect(sessionId)
+      ?? (this.held.has(sessionId) && this.lastClose ? 'the relay released this session when its connection closed; call connect_device again' : undefined)
   }
 
   /**
-   * Where touches meant for `targets` land, as the device's agent judges them (#1125), for `run_flow`'s taps. Failures
-   * are classed as a tree read's are, so a blip is retried until the step's deadline rather than taken as a tap nobody
-   * checked; a relay that predates the route (404) answers every target `unknown`, and the flow taps the centre unchecked.
+   * The error a flow's step ends with when the relay let go of its session, though the screen was read: reads go over
+   * HTTP, which can outlive the socket, and the screen may by then be one another client is driving.
+   */
+  releasedError(sessionId: string): EnvironmentStepError | undefined {
+    const note = this.releasedNote(sessionId)
+    return note === undefined ? undefined : new EnvironmentStepError(this.failed(sessionId, `the relay connection was lost${this.closeDetail()}`, note).message)
+  }
+
+  /** The words of a request that got no answer: node's own reason when `fetch` carries one, since its own is only `fetch failed`. */
+  private fetchDetail(e: unknown): string {
+    const cause = e instanceof Error && e.cause instanceof Error ? e.cause : undefined
+    const causeDetail = cause ? formatError(cause) : undefined
+    // `formatError` falls back to `err.name` (e.g. `Error`) or `Unknown error` when an error carries no detail;
+    // in that case fall back to the outer fetch error instead of hiding it behind a bare cause name.
+    const hasCauseDetail = cause !== undefined && causeDetail !== undefined && causeDetail !== cause.name && causeDetail !== 'Unknown error'
+    return hasCauseDetail ? causeDetail : formatError(e)
+  }
+
+  /**
+   * GET or POST one of the session's screen reads and return its whole body. A request that failed, and an answer cut
+   * off while it arrived, throw as `readFailure` says. An error status throws too, unless `predates` recognises an older
+   * relay's answer in it, which returns null; `predates` gets the body's `error`, and only once the body arrived whole.
+   */
+  private async readScreen(
+    sessionId: string, url: URL, what: string, init: Parameters<typeof fetchWithToken>[2], predates?: (status: number, error: unknown) => boolean,
+  ): Promise<Buffer | null> {
+    let res: Response
+    try {
+      res = await fetchWithToken(this.tokens, url.toString(), init)
+    } catch (e) {
+      throw this.readFailure(sessionId, `${what} failed: ${this.fetchDetail(e)}`, false, e)
+    }
+    let body: Buffer
+    try {
+      body = Buffer.from(await res.arrayBuffer())
+    } catch (e) {
+      // A refusal is one without its body. A 404 is not where an older relay lacks the route: which of the two is missing is
+      // in the body.
+      const refused = !res.ok && PERMANENT_QUERY_STATUSES.has(res.status) && (res.status !== 404 || predates === undefined)
+      const detail = refused ? (res.status === 401 ? tokenRefusal(this.tokens) : String(res.status)) : this.fetchDetail(e)
+      throw this.readFailure(sessionId, `${what} failed: ${detail}`, refused, e)
+    }
+    if (res.ok) return body
+    const text = body.toString('utf8')
+    let error: unknown
+    try { error = (JSON.parse(text) as { error?: unknown } | null)?.error } catch { /* not JSON: a proxy's page */ }
+    if (predates?.(res.status, error)) return null
+    // "Unauthorized" names neither the relay nor the fix.
+    const detail = res.status === 401 ? tokenRefusal(this.tokens) : typeof error === 'string' && error ? error : shortText(text) ?? String(res.status)
+    throw this.readFailure(sessionId, `${what} failed: ${detail}`, PERMANENT_QUERY_STATUSES.has(res.status))
+  }
+
+  private sessionUrl(sessionId: string, route: string): URL {
+    const httpBase = this.relayUrl.replace(/^wss?/, (p) => (p === 'wss' ? 'https' : 'http'))
+    return new URL(`/api/v1/sessions/${sessionId}/${route}`, httpBase)
+  }
+
+  async screenshot(sessionId: string, format: 'png' | 'jpeg' = 'png', signal?: AbortSignal): Promise<Buffer> {
+    const url = this.sessionUrl(sessionId, 'screenshot')
+    if (format === 'jpeg') url.searchParams.set('format', 'jpeg')
+    try {
+      return (await this.readScreen(sessionId, url, 'Screenshot request', signal ? { signal } : {}))!
+    } catch (e) {
+      if (signal?.aborted && e instanceof Error && e.cause !== undefined) throw e.cause
+      throw e
+    }
+  }
+
+  /**
+   * Where touches meant for `targets` land, as the device's agent judges them (#1125), for `run_flow`'s taps. A blip is
+   * retried until the step's deadline rather than taken as a tap nobody checked; a relay that predates the route (404)
+   * answers every target `unknown`, and the flow taps the centre unchecked.
    */
   async reach(sessionId: string, targets: ReachTarget[], signal?: AbortSignal): Promise<ReachResult[]> {
-    const httpBase = this.relayUrl.replace(/^wss?/, (p) => (p === 'wss' ? 'https' : 'http'))
-    const ended = () => { const s = this.lifecycle.get(sessionId); return !!(s?.terminated || s?.needsReboot) }
-    let res: Response
-    try {
-      res = await fetchWithToken(this.tokens, new URL(`/api/v1/sessions/${sessionId}/reach`, httpBase).toString(), reachRequest(targets, signal))
-    } catch (e) {
-      const message = `reach query failed: ${(e as Error).message}`
-      if (ended()) throw new EnvironmentStepError(`reach query failed: ${this.failed(sessionId, message).message}`)
-      throw new TransientQueryError(message, { cause: e })
-    }
-    if (!res.ok) {
-      const error = ((await res.json().catch(() => null)) as { error?: unknown } | null)?.error
-      // The route's 404, not the session's: a relay with the route answers an unknown session `Session not found`.
-      if (res.status === 404 && error !== 'Session not found') return targets.map(() => ({ state: 'unknown', reason: 'this relay predates reach' }))
-      const cause = this.failed(sessionId, res.status === 401 ? tokenRefusal(this.tokens) : typeof error === 'string' ? error : `reach query failed: ${res.status}`)
-      if (ended() || PERMANENT_QUERY_STATUSES.has(res.status)) throw new EnvironmentStepError(`reach query failed: ${cause.message}`, { cause })
-      throw new TransientQueryError(cause.message, { cause })
-    }
-    return readReachResults(await res.json().catch(() => null), targets.length)
+    // The route's 404, not the session's: a relay with the route answers an unknown session `Session not found`.
+    const body = await this.readScreen(sessionId, this.sessionUrl(sessionId, 'reach'), 'reach query', reachRequest(targets, signal),
+      (status, error) => status === 404 && error !== 'Session not found')
+    if (body === null) return targets.map(() => ({ state: 'unknown', reason: 'this relay predates reach' }))
+    let answer: unknown = null
+    try { answer = JSON.parse(body.toString('utf8')) } catch { /* read as an unreadable answer */ }
+    return readReachResults(answer, targets.length)
   }
 
   /**
-   * The focused field, for `run_flow`'s `assertField` (#1486). Failures are classed as `reach`'s are; a relay that
-   * predates the route answers `relay-predates` — its 404 is not `Session not found`, or, older still, it answers the
-   * dashboard's page, which is not JSON.
+   * The focused field, for `run_flow`'s `assertField` (#1486). A relay that predates the route answers `relay-predates`:
+   * its 404 is not `Session not found`, or, older still, it answers the dashboard's page, which is not JSON.
    */
   async readField(sessionId: string, signal?: AbortSignal): Promise<FieldRead> {
-    const httpBase = this.relayUrl.replace(/^wss?/, (p) => (p === 'wss' ? 'https' : 'http'))
-    const ended = () => { const s = this.lifecycle.get(sessionId); return !!(s?.terminated || s?.needsReboot) }
-    let res: Response
-    try {
-      res = await fetchWithToken(this.tokens, new URL(`/api/v1/sessions/${sessionId}/field`, httpBase).toString(), signal ? { signal } : {})
-    } catch (e) {
-      const cause = this.failed(sessionId, `field query failed: ${(e as Error).message}`)
-      if (ended()) throw new EnvironmentStepError(`field query failed: ${cause.message}`, { cause })
-      throw new TransientQueryError(cause.message, { cause })
-    }
-    // The body is read before the status is judged: a 200 or a 404 cut off (the read's deadline, a dropped connection) is
-    // a fetch that failed, never an old relay, whose 404 or page is told apart only once it has arrived whole. Any other
-    // status keeps its meaning without the body (a 403 stays a refusal).
-    let text = ''
-    try {
-      text = await res.text()
-    } catch (e) {
-      if (res.ok || res.status === 404) {
-        const cause = this.failed(sessionId, `field query failed: ${(e as Error).message}`)
-        if (ended()) throw new EnvironmentStepError(`field query failed: ${cause.message}`, { cause })
-        throw new TransientQueryError(cause.message, { cause })
-      }
-    }
-    if (!res.ok) {
-      let error: unknown
-      try { error = (JSON.parse(text) as { error?: unknown } | null)?.error } catch { /* not JSON: a proxy's page */ }
-      if (res.status === 404 && error !== 'Session not found') return { field: null, reason: 'relay-predates' }
-      const cause = this.failed(sessionId, res.status === 401 ? tokenRefusal(this.tokens) : typeof error === 'string' ? error : `field query failed: ${res.status}`)
-      if (ended() || PERMANENT_QUERY_STATUSES.has(res.status)) throw new EnvironmentStepError(`field query failed: ${cause.message}`, { cause })
-      throw new TransientQueryError(cause.message, { cause })
-    }
-    let body: unknown
-    try { body = JSON.parse(text) } catch { return { field: null, reason: 'relay-predates' } }
-    return readFieldBody(body)
+    const body = await this.readScreen(sessionId, this.sessionUrl(sessionId, 'field'), 'field query', signal ? { signal } : {},
+      (status, error) => status === 404 && error !== 'Session not found')
+    if (body === null) return { field: null, reason: 'relay-predates' }
+    let answer: unknown
+    try { answer = JSON.parse(body.toString('utf8')) } catch { return { field: null, reason: 'relay-predates' } }
+    return readFieldBody(answer)
   }
 
   async queryUITree(sessionId: string, signal?: AbortSignal): Promise<UIElement[]> {
@@ -1970,46 +1995,15 @@ export class TapflowClient {
 
   /** The tree with the app's interface turn beside it, when the agent sent one (`UiTreeResponse.interfaceTurn`). */
   async queryUITreeWithTurn(sessionId: string, signal?: AbortSignal): Promise<{ elements: UIElement[]; interfaceTurn?: InterfaceTurn; aspect?: number }> {
-    const httpBase = this.relayUrl.replace(/^wss?/, (p) => (p === 'wss' ? 'https' : 'http'))
-    const url = new URL(`/api/v1/sessions/${sessionId}/ui-tree`, httpBase)
-    let res: Response
-    try {
-      res = await fetchWithToken(this.tokens, url.toString(), { ...(signal ? { signal } : {}) })
-    } catch (e) {
-      const session = this.lifecycle.get(sessionId)
-      if (session?.terminated || session?.needsReboot) {
-        const cause = this.failed(sessionId, `UI tree query failed: ${(e as Error).message}`)
-        throw new EnvironmentStepError(`UI tree query failed: ${cause.message}`, { cause })
-      }
-      throw new TransientQueryError(`UI tree query failed: ${(e as Error).message}`, { cause: e })
-    }
-    if (!res.ok) {
-      // Read text first — res.json() consumes the body, so a later res.text()
-      // fallback can never run after a failed JSON parse.
-      const text = await res.text().catch(() => '')
-      let message = text || `UI tree query failed: ${res.status}`
-      try {
-        const body = JSON.parse(text) as { error?: string }
-        if (body.error) message = body.error
-      } catch { /* keep the raw text */ }
-      if (res.status === 401) message = tokenRefusal(this.tokens)
-      const cause = this.failed(sessionId, message)
-      const session = this.lifecycle.get(sessionId)
-      if (session?.terminated || session?.needsReboot || PERMANENT_QUERY_STATUSES.has(res.status)) {
-        throw new EnvironmentStepError(`UI tree query failed: ${cause.message}`, { cause })
-      }
-      throw new TransientQueryError(cause.message, { cause })
-    }
+    const answer = (await this.readScreen(sessionId, this.sessionUrl(sessionId, 'ui-tree'), 'UI tree query', signal ? { signal } : {}))!
     let body: unknown
     try {
-      body = await res.json()
+      body = JSON.parse(answer.toString('utf8'))
     } catch (e) {
-      const cause = this.failed(sessionId, `UI tree query returned invalid JSON: ${(e as Error).message}`)
-      throw new EnvironmentStepError(`UI tree query failed: ${cause.message}`, { cause })
+      throw this.readFailure(sessionId, `UI tree query failed: the relay returned invalid JSON: ${(e as Error).message}`, true, e)
     }
     if (typeof body !== 'object' || body === null || Array.isArray(body) || !('elements' in body) || !Array.isArray(body.elements) || !body.elements.every(isUIElement)) {
-      const cause = this.failed(sessionId, 'UI tree query returned an invalid response shape')
-      throw new EnvironmentStepError(`UI tree query failed: ${cause.message}`, { cause })
+      throw this.readFailure(sessionId, 'UI tree query failed: the relay returned an invalid response shape', true)
     }
     const interfaceTurn = interfaceTurnOf((body as { interfaceTurn?: unknown }).interfaceTurn)
     // The screen's height ÷ width the tree was read on (#1210), for Flow Capture's scroll rule.

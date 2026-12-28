@@ -36,6 +36,7 @@ function fakeClient(calls: string[]): TapflowClient {
     reach: vi.fn(async (_s: string, targets: unknown[]) => targets.map(() => ({ state: 'unknown', reason: 'fake client' }))),
     reconnectIfClosed: vi.fn(async () => {}),
     releasedByReconnect: vi.fn(() => undefined),
+    releasedError: vi.fn(() => undefined),
     lastAction: vi.fn((_s: string): LastAction | undefined => undefined),
     leaveCount: vi.fn((_s: string) => 0),
     isOffline: vi.fn((_s: string): boolean | undefined => undefined),
