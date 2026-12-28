@@ -178,15 +178,70 @@ const shapeMatches = (e: UIElement, a: EffectAnchor): boolean =>
  * there would let "Cart 4" before the touch pass for the "Cart 5" it brings.
  */
 function shownAnew(a: EffectAnchor, now: readonly UIElement[], baseline: readonly UIElement[] | undefined): boolean {
-  if (!baseline) return false
-  const counts = (tree: readonly UIElement[]) => {
-    const c = new Map<string, number>()
-    for (const e of tree) if (shapeMatches(e, a)) c.set(e.label, (c.get(e.label) ?? 0) + 1)
-    return c
-  }
-  const before = counts(baseline)
-  return [...counts(now)].some(([label, n]) => n > (before.get(label) ?? 0))
+  return baseline !== undefined && labelsAnew(a, now, baseline).length > 0
 }
+
+/** The labels of an anchor's shape, each with how many of the elements it may be shown on show it. */
+function shapeLabels(a: EffectAnchor, tree: readonly UIElement[]): Map<string, number> {
+  const counts = new Map<string, number>()
+  for (const e of tree) if (shapeMatches(e, a)) counts.set(e.label, (counts.get(e.label) ?? 0) + 1)
+  return counts
+}
+
+/** The labels of an anchor's shape that `now` shows on more elements than `baseline`. */
+function labelsAnew(a: EffectAnchor, now: readonly UIElement[], baseline: readonly UIElement[]): string[] {
+  const before = shapeLabels(a, baseline)
+  return [...shapeLabels(a, now)].filter(([label, n]) => n > (before.get(label) ?? 0)).map(([label]) => label)
+}
+
+/** What a touch did to an anchor's text with its numbers ignored (#1460): for a check another look saw with another number. */
+export interface ShapeLook {
+  /** As it was given. */
+  anchor: EffectAnchor
+  /** The labels of its shape the touch brought. */
+  labels: string[]
+  /** Its number was seen to change with no touch to change it, or came too late to tell. */
+  byItself: boolean
+  /** A label of its shape was on the screen before the touch: the touch changed its number. */
+  inPlace: boolean
+}
+
+/** The screens around one touch: before it, once settled, a moment later, and one more read when something came late.
+ *  `previous` is the last screen seen after the touch before it. */
+export interface TouchReads {
+  before: readonly UIElement[]
+  after: readonly UIElement[]
+  confirm: readonly UIElement[]
+  again?: readonly UIElement[] | undefined
+  previous?: readonly UIElement[] | undefined
+}
+
+/** Whether an anchor's shape is new on the confirming read alone, as a number a server answers is: it takes one more read
+ *  to tell it from one that changes by itself. */
+export const cameLate = (a: EffectAnchor, { before, after, confirm }: TouchReads): boolean =>
+  labelsAnew(a, after, before).length === 0 && labelsAnew(a, confirm, before).length > 0
+
+/**
+ * Which of `anchors` the touch brought with any number, judged as a run judges one that ignores numbers (`shownAnew`), on
+ * the last read. `byItself` looks at the elements the anchor may be shown on, by the shape that takes `1,000` for one
+ * number, where `driftingShapes` would miss 999 going to 1,000. It also looks between the last touch and this one, which
+ * is what a ticker slower than the reads around a touch gives itself away by; one that moves only while the touch is
+ * watched cannot be told apart. A step in between that changed the number counts too: an offer missed, never a wrong one.
+ */
+export function looksByShape(anchors: readonly EffectAnchor[], reads: TouchReads): ShapeLook[] {
+  const { before, after, confirm, again, previous } = reads
+  return anchors.flatMap((anchor): ShapeLook[] => {
+    const labels = labelsAnew(anchor, again ?? confirm, before)
+    if (labels.length === 0) return []
+    const moved = (from: readonly UIElement[] | undefined, to: readonly UIElement[] | undefined) =>
+      from !== undefined && to !== undefined && labelsAnew(anchor, to, from).length > 0 && labelsAnew(anchor, from, to).length > 0
+    const byItself = moved(previous, before) || moved(confirm, again) || (cameLate(anchor, reads) ? !again : moved(after, confirm))
+    return [{ anchor, labels, byItself, inPlace: shapeLabels(anchor, before).size > 0 }]
+  })
+}
+
+/** Whether two anchors are one check once numbers are ignored. */
+export const sameButNumbers = (a: EffectAnchor, b: EffectAnchor): boolean => shapeKey(a) === shapeKey(b)
 
 /** Whether `now` shows an `appear` anchor: as written, or anew by shape when it ignores numbers. */
 const appears = (a: EffectAnchor, now: readonly UIElement[], baseline: readonly UIElement[] | undefined): boolean =>
@@ -360,6 +415,9 @@ export class EffectWatch {
   /** The last screen a touch was watched on: what appeared between it and the next touch, a step that is not watched
    *  brought (a toast after `imeAction` — review of #1125), and its leaving is no touch's doing either. */
   private lastSeen: readonly UIElement[] | undefined
+
+  /** The last screen a touch was watched on. */
+  get lastScreen(): readonly UIElement[] | undefined { return this.lastSeen }
 
   observe(
     before: readonly UIElement[], after: readonly UIElement[], confirm: readonly UIElement[],

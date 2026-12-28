@@ -1,5 +1,5 @@
 import {
-  askedValues, defaultRange, leaveOut, noResponseTaps, stepsBeforeRange, toFlowSteps, type CapturedFlow, type CapturedStep, type DropReason, type FlowResult, type RawStep, type ScreenRect, type Selector, type StepExpect,
+  askedValues, defaultRange, leaveOut, noResponseTaps, sameButNumbers, stepsBeforeRange, toFlowSteps, type CapturedFlow, type CapturedStep, type DropReason, type FlowResult, type RawStep, type ScreenRect, type Selector, type StepExpect,
   type StepRange, type EffectAnchor,
 } from '@tapflowio/flow-runner/browser'
 import type { AfterTouch } from './runner'
@@ -173,6 +173,9 @@ export type CaptureEvent =
   | { type: 'restore-checks'; index: number }
   /** An appear check's numbers ignored, or matched exactly again (#1148 B1). */
   | { type: 'toggle-numbers'; index: number; anchor: EffectAnchor }
+  /** The same setting, made on Verify's screen from what it saw (#1460): the flow it ran is the same one, only what is
+   *  written beside a touch changes, so its result stands. */
+  | { type: 'keep-number'; index: number; anchor: EffectAnchor }
   | { type: 'make-secret'; index: number }
   | { type: 'keep-as-text'; index: number }
   /** The stepper: go to a step already reached (`canGoTo`). */
@@ -204,6 +207,21 @@ const PHASE_AT: Record<number, Phase> = { 0: 'range', 2: 'edit', 3: 'verifying',
 
 /** An edit makes a verification a check of a different flow: dropped, and Verify and Export must be reached again. */
 const edited = (state: CaptureState) => ({ verify: null, reached: Math.min(state.reached, 2) })
+
+function toggledNumbers(state: CaptureState, { index, anchor }: { index: number; anchor: EffectAnchor }): Record<number, string[]> {
+  const list = state.looseChecks?.[index] ?? []
+  const key = checkKey('appear', anchor)
+  return { ...state.looseChecks, [index]: list.includes(key) ? list.filter((k) => k !== key) : [...list, key] }
+}
+
+/** As `toggledNumbers`, but leaving one out takes every check of its shape set loose with it: Verify's screen shows one of
+ *  them, and another left in would keep the check in the file. */
+function keptNumber(state: CaptureState, event: { index: number; anchor: EffectAnchor }): Record<number, string[]> {
+  const list = state.looseChecks?.[event.index] ?? []
+  if (!list.includes(checkKey('appear', event.anchor))) return toggledNumbers(state, event)
+  const twins = (state.captured?.steps[event.index]?.observed?.appear ?? []).filter((a) => sameButNumbers(a, event.anchor)).map((a) => checkKey('appear', a))
+  return { ...state.looseChecks, [event.index]: list.filter((k) => !twins.includes(k)) }
+}
 
 export function reduce(state: CaptureState, event: CaptureEvent): CaptureState {
   switch (event.type) {
@@ -321,12 +339,8 @@ export function reduce(state: CaptureState, event: CaptureEvent): CaptureState {
       if (list.includes(key)) return state
       return { ...state, ...edited(state), droppedChecks: { ...state.droppedChecks, [event.index]: [...list, key] } }
     }
-    case 'toggle-numbers': {
-      const list = state.looseChecks?.[event.index] ?? []
-      const key = checkKey('appear', event.anchor)
-      const next = list.includes(key) ? list.filter((k) => k !== key) : [...list, key]
-      return { ...state, ...edited(state), looseChecks: { ...state.looseChecks, [event.index]: next } }
-    }
+    case 'toggle-numbers': return { ...state, ...edited(state), looseChecks: toggledNumbers(state, event) }
+    case 'keep-number': return state.verify?.result ? { ...state, looseChecks: keptNumber(state, event) } : state
     case 'restore-checks': {
       if (!state.droppedChecks?.[event.index]?.length) return state
       const { [event.index]: _restored, ...rest } = state.droppedChecks

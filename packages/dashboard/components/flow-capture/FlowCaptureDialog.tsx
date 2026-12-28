@@ -8,7 +8,7 @@ import { getBuild, queryKeys } from '@/lib/queries'
 import { useFocusAfterSwap } from '@/hooks/useFocusAfterSwap'
 import { DashboardSessionChannel } from '@/lib/flowCapture/channel'
 import { copy } from '@/lib/flowCapture/copy'
-import { editedCapture, exportedFlow, flowOf, secretRename } from '@/lib/flowCapture/flow'
+import { editedCapture, exportedFlow, flowOf, numberOffers, secretRename } from '@/lib/flowCapture/flow'
 import { canGoTo, initialState, reachedStep, matchEnded, reduce, stepIndex, withAsked, type CaptureState } from '@/lib/flowCapture/machine'
 import { DialogRun, endReplay, keyboardOf, loadSnapshot, matchRange, networkOf, PauseLease, stepsOf, verifyFlow } from '@/lib/flowCapture/runner'
 import { compareWithRecording, recordedAlike, tapDidNothing } from '@/lib/flowCapture/screenCompare'
@@ -308,7 +308,8 @@ function CaptureSession({ tap, session, snapshot, bundleId, setBusy, close }: {
           />
         )}
         {state.phase === 'verifying' && (
-          <VerifyScreen state={state} tap={tap} touch={touch} total={flow?.steps.length ?? 0} written={verifiedChecks(state, bundleId)} onExport={() => dispatch({ type: 'to-export' })} onBack={() => dispatch({ type: 'go-to', step: 2 })} primaryRef={fallback} />
+          <VerifyScreen state={state} tap={tap} touch={touch} total={flow?.steps.length ?? 0} written={verifiedChecks(state, bundleId)} offers={numberOffers(state, bundleId)}
+            onKeepNumber={(o) => dispatch({ type: 'keep-number', index: o.index, anchor: o.anchor })} onExport={() => dispatch({ type: 'to-export' })} onBack={() => dispatch({ type: 'go-to', step: 2 })} primaryRef={fallback} />
         )}
         {state.phase === 'export' && flow && <ExportScreen flow={exportedFlow(state, bundleId) ?? flow} bundleId={bundleId} onDone={close} doneRef={fallback} />}
       </div>

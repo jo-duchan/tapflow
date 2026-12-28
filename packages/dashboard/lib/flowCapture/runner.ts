@@ -1323,6 +1323,12 @@ async function runVerify(
     observeEffects: true,
     // By identity: `flowSteps` hands the captured steps' own on.
     notObserved: cutShort(captured),
+    // What Match saw appear with a number in it, looked for with any: a check whose number differs here can then be
+    // offered (#1460), and one set to ignore its numbers is kept whatever its number has become.
+    judgeByShape: new Map(captured.flatMap((s) => {
+      const numbered = (s.observed?.appear ?? []).filter((a) => a.text !== undefined && /\d/.test(a.text))
+      return s.step && numbered.length > 0 ? [[s.step, numbered] as const] : []
+    })),
     onStep: (mark) => {
       if (mark.phase === 'start') lease.touch()
       onStep({ index: mark.index, name: mark.name, phase: mark.phase, ...(mark.status ? { status: mark.status } : {}) })

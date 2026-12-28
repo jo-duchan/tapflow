@@ -2,7 +2,7 @@ import { useEffect, useId, useRef, useState, type Dispatch, type KeyboardEvent, 
 import { ChevronRight, Download, ImageOff, Info, Keyboard, LoaderCircle, RotateCcw, Sparkles, Trash2 } from 'lucide-react'
 import {
   askedValues, capturedStepLabel, defaultRange, expectedFor, matchSelector, rangeWarnings, rawStepLabel, stepsBeforeRange, type CapturedStep, type Flow,
-  keyboardArea, splitNumbers, withoutSecretNames, type RawStep, type ScreenRect, type Selector, type StepExpect,
+  keyboardArea, splitNumbers, withoutSecretNames, type RawStep, type ScreenRect, type Selector, type ShapeLook, type StepExpect,
 } from '@tapflowio/flow-runner/browser'
 import type { UIElement } from '@tapflowio/protocol'
 import { Badge } from '@/components/ui/badge'
@@ -21,7 +21,7 @@ import { cn } from '@/lib/utils'
 import { copy } from '@/lib/flowCapture/copy'
 import { compared } from '@/lib/flowCapture/runner'
 import { formatStepTime } from '@/lib/runs'
-import { asSecret, editChecks, fileNameOf, holdsSecret, moveEdge, secretValues, yamlOf, type Edge, type EditCheck } from '@/lib/flowCapture/flow'
+import { asSecret, editChecks, fileNameOf, holdsSecret, moveEdge, secretValues, yamlOf, type Edge, type EditCheck, type NumberOffer, type StepOffers } from '@/lib/flowCapture/flow'
 import { askedReady, type CaptureEvent, type CaptureState, type Review } from '@/lib/flowCapture/machine'
 import { Accordion, AccordionContent, AccordionItem, AccordionTrigger } from '@/components/ui/accordion'
 import { Checkbox } from '@/components/ui/checkbox'
@@ -1412,7 +1412,7 @@ function YamlField({ yaml, fill = false, contentRef }: { yaml: string; fill?: bo
 
 // ── Verify ────────────────────────────────────────────────────────────────────────────────────────────────────────
 
-export function VerifyScreen({ state, tap, touch, total, written, onExport, onBack, primaryRef }: {
+export function VerifyScreen({ state, tap, touch, total, written, offers, onKeepNumber, onExport, onBack, primaryRef }: {
   state: CaptureState
   tap: CaptureTap
   touch: MachineTouch | null
@@ -1421,6 +1421,9 @@ export function VerifyScreen({ state, tap, touch, total, written, onExport, onBa
   /** What the file checks after each step, by the run's steps (#1148): what Verify and Match both saw, less what the
    *  person took out. Said instead of what Verify saw alone, which the file may not hold. */
   written?: Array<StepExpect | undefined>
+  /** By the run's steps: the checks left out because their number differed from Match, which can be kept (#1460). */
+  offers: Array<StepOffers | undefined>
+  onKeepNumber: (offer: NumberOffer) => void
   onExport: () => void
   onBack: () => void
   primaryRef: RefObject<HTMLButtonElement | null>
@@ -1429,6 +1432,9 @@ export function VerifyScreen({ state, tap, touch, total, written, onExport, onBa
   const result = verify?.result
   const failed = result?.status === 'failed' || state.error !== null
   const stuck = state.error !== null && !result
+  const bare = offers.filter((o) => o?.bare).length
+  // Said once every one is kept too, where the count was: the box going away would say nothing of what a click did.
+  const [keptHere, setKeptHere] = useState(false)
   return (
     <div className="grid h-full min-h-0 grid-rows-[minmax(0,1fr)_auto] gap-4">
     <div className="grid min-h-0 gap-4 sm:grid-cols-[minmax(0,1fr)_minmax(0,1fr)]">
@@ -1445,7 +1451,13 @@ export function VerifyScreen({ state, tap, touch, total, written, onExport, onBa
             ? <SteadyCount text={copy.verifying(Math.min(verify.done + 1, total), total)} widest={copy.verifying(total, total)} />
             : verify?.status === 'passed' ? copy.passed : result ? `${copy.failed} ${result.failureMessage ?? ''}` : '')}
         </p>
-        <VerifyTrace verify={verify} written={written} />
+        {result && (bare > 0 || keptHere) && (
+          <div role="status" className="rounded-lg bg-machine px-3 py-2.5 text-sm text-machine-foreground">
+            <p className="font-medium">{bare > 0 ? copy.numbersDiffered(bare) : copy.numbersKept}</p>
+            {bare > 0 && <p>{failed ? copy.numbersDifferedHelp : `${copy.numbersDifferedHelp} ${copy.numbersNoVerify}`}</p>}
+          </div>
+        )}
+        <VerifyTrace verify={verify} written={written} offers={offers} onKeepNumber={(o, wasBare) => { if (wasBare) setKeptHere(true); onKeepNumber(o) }} />
       </div>
     </div>
       {/* The same footer as every step, at the bottom of the dialog: buttons that move between steps do not move. */}
@@ -1471,7 +1483,12 @@ export function VerifyScreen({ state, tap, touch, total, written, onExport, onBa
  * The verification as a trace, as MCP's Agent activity shows a run (`TraceStep`): each step as it starts and ends while
  * the run goes, then every step of the result, the one that failed open onto why and on what to select instead.
  */
-function VerifyTrace({ verify, written }: { verify: CaptureState['verify']; written?: Array<StepExpect | undefined> }) {
+function VerifyTrace({ verify, written, offers, onKeepNumber }: {
+  verify: CaptureState['verify']
+  written?: Array<StepExpect | undefined>
+  offers: Array<StepOffers | undefined>
+  onKeepNumber: (offer: NumberOffer, bare: boolean) => void
+}) {
   const [toggled, setToggled] = useState<Record<number, boolean>>({})
   const id = useId()
   // Follows the step running, as Agent activity does: a long flow ran below the dialog's fold and had to be scrolled to.
@@ -1481,7 +1498,7 @@ function VerifyTrace({ verify, written }: { verify: CaptureState['verify']; writ
   if (!verify) return null
   const rows: Array<{
     index: number; name: string; status: 'running' | 'passed' | 'failed' | 'skipped'; durationMs?: number; message?: string
-    reach?: string; reachNote?: string; suggestions?: { yaml: string }[]; observed?: StepExpect | null
+    reach?: string; reachNote?: string; suggestions?: { yaml: string }[]; observed?: StepExpect | null; byShape?: ShapeLook[]
   }> =
     verify.result ? verify.result.steps : verify.live
   if (rows.length === 0) return null
@@ -1491,13 +1508,17 @@ function VerifyTrace({ verify, written }: { verify: CaptureState['verify']; writ
         // A touch the device could not judge opens too, on a passed step: a covered element passes that way (#1125). So
         // does one that changed nothing: an overlay the tree does not show takes the touch and the step still passes.
         const unchecked = s.reach === 'unchecked'
-        const unchanged = s.status === 'passed' && s.observed === null
-        const opens = Boolean((s.status === 'failed' && (s.message || s.suggestions?.length)) || unchecked || unchanged)
         const checks = written ? written[s.index] : s.observed ?? undefined
+        const offered = offers[s.index]
+        // A number the touch moved is a change, though it may be no anchor. One moving by itself is none of the touch's:
+        // under an overlay that took the touch, it would hide the one warning there is (review of #1460).
+        const moved = s.byShape?.some((l) => !l.byItself) ?? false
+        const unchanged = s.status === 'passed' && s.observed === null && !moved
+        const opens = Boolean((s.status === 'failed' && (s.message || s.suggestions?.length)) || unchecked || unchanged || offered?.bare)
         const effect = checks ? effectLine(checks) : null
         // It changed the screen, and the file checks none of it: Match did not agree, or the person took them out.
-        const notChecked = written !== undefined && !checks && Boolean(s.observed)
-        const why = opens || effect !== null || notChecked
+        const notChecked = written !== undefined && !checks && !offered && (Boolean(s.observed) || moved)
+        const why = opens || effect !== null || notChecked || offered !== undefined
         const open = toggled[s.index] ?? opens
         return (
           <li key={s.index}>
@@ -1514,6 +1535,14 @@ function VerifyTrace({ verify, written }: { verify: CaptureState['verify']; writ
                   {unchanged && <p className="text-muted-foreground">{copy.touchChangedNothing}</p>}
                   {effect && <p className="text-muted-foreground">{copy.touchEffect(effect)}</p>}
                   {notChecked && <p className="text-muted-foreground">{copy.touchNotChecked}</p>}
+                  {/* By place: leaving one out can bring another in its place, and the button pressed keeps the focus. */}
+                  {offered?.offers.map((o, n) => (
+                    <NumberOfferRow key={n} offer={o} onToggle={() => {
+                      // Kept, the step has its check and would close under the button just pressed.
+                      setToggled((t) => ({ ...t, [s.index]: true }))
+                      onKeepNumber(o, offered.bare)
+                    }} />
+                  ))}
                   {s.status === 'failed' && s.suggestions && s.suggestions.length > 0 && (
                     <>
                       <p className="text-muted-foreground">{copy.suggestionsHeading}</p>
@@ -1532,9 +1561,31 @@ function VerifyTrace({ verify, written }: { verify: CaptureState['verify']; writ
   )
 }
 
+/** A check left out because its number differed (#1460), as Edit's chip draws one, with the one thing to do about it. */
+function NumberOfferRow({ offer, onToggle }: { offer: NumberOffer; onToggle: () => void }) {
+  const text = offer.anchor.text ?? ''
+  return (
+    <div className="flex flex-col gap-1.5">
+      {!offer.kept && <p>{copy.numberDiffered(text, offer.seen)}</p>}
+      <div className="flex flex-wrap items-center gap-2">
+        {/* The button says it by name. */}
+        <span aria-hidden className={cn('inline-flex h-6 items-center gap-1 rounded-full border px-2 text-xs text-machine-foreground',
+          offer.kept ? 'border-transparent bg-machine' : 'border-dashed border-machine-solid bg-background')}>
+          <Sparkles className="size-[13px] shrink-0 text-machine-solid" />
+          <span className="whitespace-pre">“{splitNumbers(text).map((part, k) => (k % 2 === 1 && offer.kept
+            ? <span key={k} className="rounded-md bg-machine-solid px-1 font-medium text-background">#</span> : part))}”</span>
+        </span>
+        <Button variant="outline" size="sm" onClick={onToggle}>
+          {offer.kept ? copy.leaveOutNumber : copy.keepWithAnyNumber}{' '}<span className="sr-only">“{text}”</span>
+        </Button>
+      </div>
+    </div>
+  )
+}
+
 /** What a run will look for after a touch, in a line: `"Saved" appears, "Save" goes`. */
 function effectLine(seen: StepExpect): string {
-  const name = (a: NonNullable<StepExpect['appear']>[number]) => (a.text !== undefined ? `"${a.text}"` : a.id ?? '')
+  const name = (a: NonNullable<StepExpect['appear']>[number]) => `${a.text !== undefined ? `"${a.text}"` : a.id ?? ''}${a.ignoreNumbers ? ' (any number)' : ''}`
   return [...(seen.appear ?? []).map((a) => `${name(a)} appears`), ...(seen.gone ?? []).map((a) => `${name(a)} goes`)].join(', ')
 }
 
