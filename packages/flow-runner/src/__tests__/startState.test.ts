@@ -22,4 +22,10 @@ describe('startsCleared', () => {
   ])('%s', (_, f, cleared) => {
     expect(startsCleared(f)).toBe(cleared)
   })
+
+  it('takes the build\'s app for a flow that names none, and the flow\'s own over it', () => {
+    expect(startsCleared(flow([clear('com.b'), launch]), 'com.a')).toBe(false)
+    expect(startsCleared(flow([clear('com.a'), launch]), 'com.a')).toBe(true)
+    expect(startsCleared(flow([clear('com.b'), launch], 'com.b'), 'com.a')).toBe(true)
+  })
 })

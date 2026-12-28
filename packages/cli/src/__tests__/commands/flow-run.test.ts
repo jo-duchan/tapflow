@@ -968,6 +968,20 @@ describe('cmdFlowRun runs only the flows that apply to this build and these tags
     expect(process.exitCode).toBe(0)
   })
 
+  // #1591: a flow that names no app is about the build's, so clearing another one leaves what the failure did.
+  it('warns that a retry began uncleared when the flow cleared an app other than the build\'s', async () => {
+    const retried = async (name: string, appId: string) => {
+      vi.mocked(console.error).mockClear()
+      relayWith()
+      mocks.parseFlow.mockImplementationOnce(() => ({ name, steps: [{ type: 'clearState', appId }, { type: 'launchApp' }] as never[] }))
+      mocks.runFlow.mockResolvedValueOnce(resultOf('failed', 'product')).mockResolvedValueOnce(resultOf('passed'))
+      await cmdFlowRun([flowFile(name)], { token: 'tflw_pat_x', build: 7, retries: 1 })
+      return errLines().some((l) => l.includes('does not start with clearState'))
+    }
+    expect(await retried('a.yaml', 'com.a')).toBe(true)
+    expect(await retried('b.yaml', 'com.b')).toBe(false)
+  })
+
   it('exits 2 without touching a device when no flow applies, and records the run as an environment failure', async () => {
     const relay = relayWith()
     await cmdFlowRun([flowFile('other.yaml', { appId: 'com.a' })], { token: 'tflw_pat_x', build: 7 })
