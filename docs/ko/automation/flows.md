@@ -451,7 +451,7 @@ iOS에서 `setNetwork: offline`을 사용하려면 두 가지가 필요합니다
 tapflow flow run .tapflow/flows/login-smoke.yaml --build 42
 ```
 
-`--build`에는 릴레이에 업로드한 빌드의 ID를 넘깁니다([CI에서 빌드 올리기](/ko/operate/ci-distribution) 참고). `launchApp` 단계가 있는 플로우에는 빌드 ID가 필요합니다. 여러 파일을 한 번에 넘길 수 있습니다.
+`--build`에는 릴레이에 업로드한 빌드의 ID를 넘깁니다. [`tapflow build upload`](/ko/reference/cli#tapflow-build-upload)는 빌드를 업로드하고 ID를 출력합니다. 이미 올라온 빌드를 쓰려면 [`tapflow build latest`](/ko/reference/cli#tapflow-build-latest)로 가장 최근 빌드의 ID를 확인하세요. 필요한 러너와 토큰은 [CI에서 빌드 올리기](/ko/operate/ci-distribution)를 참고하세요. `launchApp` 단계가 있는 플로우에는 빌드 ID가 필요합니다. 여러 파일을 한 번에 넘길 수 있습니다.
 
 ```sh
 tapflow flow run .tapflow/flows/login.yaml .tapflow/flows/checkout.yaml --build 42

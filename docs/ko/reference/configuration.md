@@ -109,10 +109,10 @@ description: "릴레이와 명령, 에이전트가 읽는 tapflow.config.json �
 |----------|------------|---------|-------------|
 | `TAPFLOW_HOME` | — | `~/.tapflow` | `tapflow.config.json`과 기본 데이터 디렉터리가 있는 설치 디렉터리입니다. 모든 명령이 읽습니다. 상대 경로는 현재 디렉터리를 기준으로 하며 빈 값은 설정하지 않은 것으로 봅니다. 존재하지 않는 디렉터리를 지정하면 `start`, `relay start`, `agent start`, `status`, `logs`, `admin init`은 중단하지만 `tapflow init`은 디렉터리를 만듭니다. |
 | `TAPFLOW_DATA_DIR` | `local.dataDir` | [데이터 디렉터리](#데이터-디렉토리) 참고 | 데이터베이스와 업로드 디렉터리입니다. 현재 디렉터리를 기준으로 합니다. |
-| `TAPFLOW_RELAY_URL` | `relay.url` | 비어 있음 | `relay.url`을 덮어씁니다. MCP 서버와 `tapflow token`은 이 변수를 직접 읽으며 설정하지 않으면 `ws://localhost:4000`을 사용합니다. `tapflow flow run`은 읽지 않습니다. |
+| `TAPFLOW_RELAY_URL` | `relay.url` | 비어 있음 | `relay.url`을 덮어씁니다. MCP 서버와 `tapflow token`은 이 변수를 직접 읽으며 설정하지 않으면 `ws://localhost:4000`을 사용합니다. `tapflow flow run`과 `tapflow build`는 읽지 않습니다. |
 | `TAPFLOW_AGENT_TOKEN` | — | 비어 있음 | `tapflow agent start`가 원격 릴레이에 사용하는 **Agent** 유형 토큰(스코프 `agent`)입니다. `--token`이 이 변수보다 우선합니다. [다른 호스트의 릴레이에 연결](/ko/operate/agents#remote-relay-authentication)을 참고하세요. |
-| `TAPFLOW_TOKEN` | — | 비어 있음 | `tapflow flow run`과 MCP 서버가 원격 릴레이에 사용하는 개인 액세스 토큰(PAT)입니다. 플로우를 실행하는 데는 `view`로 충분하고 실행 기록에는 `builds:write`도 필요합니다. API 유형 토큰(스코프 `view, builds:write`)에는 둘 다 있습니다. `flow run`에서는 `--token`이 이 변수보다 우선합니다. 값이 비어 있으면 둘 다 [토큰 파일](/ko/ai-agents/mcp-server#token-file)을 읽습니다. MCP 서버에서 사용하려면 `.env`가 아닌 AI 에이전트의 MCP 설정에 지정하세요. |
-| `TAPFLOW_TOKEN_FILE` | — | `~/.config/tapflow/credentials.json` | `tapflow flow run`과 MCP 서버가 읽는 토큰 파일의 경로입니다. `XDG_CONFIG_HOME`을 설정하면 그 아래의 `tapflow/credentials.json`이 기본값입니다. |
+| `TAPFLOW_TOKEN` | — | 비어 있음 | `tapflow flow run`과 MCP 서버가 원격 릴레이에 사용하는 개인 액세스 토큰(PAT)입니다. 플로우를 실행하는 데는 `view`로 충분하고 실행 기록에는 `builds:write`도 필요합니다. API 유형 토큰(스코프 `view, builds:write`)에는 둘 다 있습니다. `tapflow build`도 이 변수를 사용하며 같은 컴퓨터의 릴레이에 연결할 때도 `builds:write`가 필요합니다. `flow run`과 `build`에서는 `--token`이 이 변수보다 우선합니다. 값이 비어 있으면 모두 [토큰 파일](/ko/ai-agents/mcp-server#token-file)을 읽습니다. MCP 서버에서 사용하려면 `.env`가 아닌 AI 에이전트의 MCP 설정에 지정하세요. |
+| `TAPFLOW_TOKEN_FILE` | — | `~/.config/tapflow/credentials.json` | `tapflow flow run`, `tapflow build`, MCP 서버가 읽는 토큰 파일의 경로입니다. `XDG_CONFIG_HOME`을 설정하면 그 아래의 `tapflow/credentials.json`이 기본값입니다. |
 
 ### 에이전트 {#agent-variables}
 

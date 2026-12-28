@@ -48,6 +48,19 @@ describe('CLI smoke tests', { timeout: 30_000 }, () => {
     expect(fs.existsSync(path.join(home, '.tapflow'))).toBe(false)
   })
 
+  // For what CI runs, 1 means a flow failed on the app: a typo must not read as one.
+  it.each([
+    [['flow', 'run', 'a.yaml', '--retry', '1'], 2, 'Unknown option `--retry`'],
+    [['build', 'latest', '--label'], 2, 'value is missing'],
+    [['status', '--nope'], 1, 'Unknown option `--nope`'],
+  ])('%j is refused in one line, exit %i', (args, code, message) => {
+    const { stdout, stderr, status } = run(...args)
+    expect(status).toBe(code)
+    expect(stdout).toBe('')
+    expect(stderr.trim().split('\n')).toHaveLength(1)
+    expect(stderr).toContain(message)
+  })
+
   it('tapflow --version → semver 출력, exit 0', () => {
     const { stdout, status } = run('--version')
     expect(status).toBe(0)

@@ -159,6 +159,88 @@ describe('cmdFlowRun exit codes (#543)', () => {
     })
   })
 
+  // #1211: what a CI step reads instead of the log. However the run ends, the counts add up to the flows given.
+  describe('--result', () => {
+    const file = () => path.join(dir, 'out', 'result.json')
+    const read = () => JSON.parse(fs.readFileSync(file(), 'utf-8')) as unknown
+
+    it('counts passed, flaky, failed and skipped flows', async () => {
+      mocks.runFlow.mockReset()
+      for (const s of ['passed', 'failed', 'passed', 'failed', 'failed'] as const) mocks.runFlow.mockResolvedValueOnce(resultOf(s, 'product'))
+      for (const tags of [[], [], [], ['slow']]) mocks.parseFlow.mockImplementationOnce((_t: string, f?: string) => ({ name: f ?? 'flow', steps: [], tags }))
+      await run(['a', 'b', 'c', 'd'].map((n) => flowFile(`${n}.yaml`)), { result: file(), retries: 1, excludeTags: 'slow' })
+      expect(read()).toEqual({ exitCode: 1, runId: null, flows: { total: 4, passed: 2, flaky: 1, failed: 1, skipped: 1, notRun: 0 } })
+    })
+
+    it('is written when no flow could start, over an earlier run\'s', async () => {
+      fs.mkdirSync(path.dirname(file()), { recursive: true })
+      fs.writeFileSync(file(), JSON.stringify({ exitCode: 0, runId: null, flows: { total: 1 } }))
+      mocks.listDevices.mockResolvedValue([])
+      await run([flowFile('a.yaml'), flowFile('b.yaml')], { result: file() })
+      expect(read()).toEqual({ exitCode: 2, runId: null, flows: { total: 2, passed: 0, flaky: 0, failed: 0, skipped: 0, notRun: 2 } })
+    })
+
+    it('leaves the flows after a lost device as not run', async () => {
+      mocks.runFlow.mockResolvedValueOnce({ ...resultOf('passed'), networkNotRestored: 'no answer' })
+      await run([flowFile('a.yaml'), flowFile('b.yaml')], { result: file() })
+      expect(read()).toMatchObject({ exitCode: 2, flows: { total: 2, passed: 1, notRun: 1 } })
+    })
+
+    it.each(['', ' '])('refuses the empty path %j before running anything', async (result) => {
+      await run([flowFile('a.yaml')], { result })
+      expect(process.exitCode).toBe(2)
+      expect(mocks.connect).not.toHaveBeenCalled()
+    })
+
+    it('refuses a path it cannot write to before running anything', async () => {
+      await run([flowFile('a.yaml')], { result: dir })
+      expect(process.exitCode).toBe(2)
+      expect(mocks.connect).not.toHaveBeenCalled()
+    })
+
+    // `--result $OUT *.yaml` with OUT unset: the first flow becomes the path, and the others would pass without it.
+    it.each([['a flow', 'name: login\nsteps: []\n'], ['someone\'s JSON', '{"exitCode":"x"}'], ['a JSON null', 'null']])(
+      'leaves %s at the path as it is, and runs nothing', async (_what, text) => {
+        const other = path.join(dir, 'login.yaml')
+        fs.writeFileSync(other, text)
+        await run([flowFile('pay.yaml')], { result: other })
+        expect(process.exitCode).toBe(2)
+        expect(fs.readFileSync(other, 'utf-8')).toBe(text)
+        expect(mocks.connect).not.toHaveBeenCalled()
+      })
+
+    it.skipIf(process.platform === 'win32')('leaves a device alone, though it reads as empty', async () => {
+      const rm = vi.spyOn(fs, 'rmSync').mockImplementation(() => {})
+      await run([flowFile('a.yaml')], { result: '/dev/null' })
+      expect(process.exitCode).toBe(2)
+      expect(rm).not.toHaveBeenCalled()
+      rm.mockRestore()
+      expect(mocks.connect).not.toHaveBeenCalled()
+    })
+
+    it('writes over an empty file, as mktemp makes', async () => {
+      const temp = path.join(dir, 'tmp')
+      fs.writeFileSync(temp, '')
+      mocks.runFlow.mockResolvedValueOnce(resultOf('passed'))
+      await run([flowFile('a.yaml')], { result: temp })
+      expect(JSON.parse(fs.readFileSync(temp, 'utf-8'))).toMatchObject({ exitCode: 0, flows: { passed: 1 } })
+    })
+
+    it('counts a flow refused before the run as failed', async () => {
+      vi.stubGlobal('fetch', vi.fn(async () => Response.json({ bundle_id: 'com.x', platform: 'android' })))
+      mocks.parseFlow.mockImplementationOnce(() => ({ name: 'lock', steps: [{ type: 'pressButton', button: 'siri' }] as never[] }))
+      await run([flowFile('a.yaml')], { result: file(), build: 1, token: 'tflw_pat_x', record: false })
+      expect(read()).toMatchObject({ exitCode: 2, flows: { total: 1, failed: 1, notRun: 0 } })
+      vi.unstubAllGlobals()
+    })
+
+    it('fails a green run whose result could not be written', async () => {
+      mocks.runFlow.mockImplementationOnce(async () => { fs.mkdirSync(file()); return resultOf('passed') })
+      await run([flowFile('a.yaml')], { result: file() })
+      expect(process.exitCode).toBe(2)
+    })
+  })
+
   // #1212: a flow that failed on the app is run again on the same device; one that then passes is flaky.
   describe('--retries', () => {
     const errors = () => vi.mocked(console.error).mock.calls.map((c) => String(c[0]))
@@ -866,8 +948,10 @@ describe('cmdFlowRun records the run on the relay (A3)', () => {
       mocks.runFlow.mockReset()
       // The retry fails because the session was left: that is the cancel, not a result.
       mocks.runFlow.mockResolvedValueOnce(first).mockImplementationOnce(async () => { process.emit('SIGINT', 'SIGINT'); return resultOf('failed', 'environment') })
-      void cmdFlowRun([file], { token: 'tflw_pat_x', retries: 1 })
+      const result = path.join(dir, 'result.json')
+      void cmdFlowRun([file], { token: 'tflw_pat_x', retries: 1, result })
       expect(await exitCode).toBe(130)
+      expect(JSON.parse(fs.readFileSync(result, 'utf-8'))).toMatchObject({ exitCode: 130, runId: 'run-1', flows: { failed: 1, notRun: 0 } })
       expect(posted(relay)).toHaveLength(1)
       expect(posted(relay)[0]!.body).toMatchObject({ status: 'failed', failureMessage: 'no Pay' })
       expect(posted(relay)[0]!.body).not.toHaveProperty('retries')
@@ -879,6 +963,22 @@ describe('cmdFlowRun records the run on the relay (A3)', () => {
     })
   })
 
+  it('has written --result by the time a second signal ends it', async () => {
+    fakeRelay()
+    const before = { SIGINT: process.listeners('SIGINT'), SIGTERM: process.listeners('SIGTERM') }
+    const result = path.join(dir, 'result.json')
+    let atSecond: unknown
+    const exit = vi.spyOn(process, 'exit').mockImplementation((() => { atSecond ??= fs.existsSync(result) && JSON.parse(fs.readFileSync(result, 'utf-8')) }) as never)
+    mocks.runFlow.mockImplementation(() => { process.emit('SIGINT', 'SIGINT'); process.emit('SIGTERM', 'SIGTERM'); return new Promise(() => {}) })
+    void cmdFlowRun([file], { token: 'tflw_pat_x', result })
+    // The mock does not end the process, so both signals' drains get to their own exit too.
+    await vi.waitFor(() => expect(exit).toHaveBeenCalledTimes(3))
+    expect(atSecond).toMatchObject({ exitCode: 130, flows: { total: 1, notRun: 1 } })
+    for (const sig of ['SIGINT', 'SIGTERM'] as const) {
+      for (const l of process.listeners(sig)) if (!before[sig].includes(l)) process.off(sig, l)
+    }
+  })
+
   it('on SIGINT finishes the record as aborted, leaves the session and exits 130', async () => {
     const relay = fakeRelay()
     const before = { SIGINT: process.listeners('SIGINT'), SIGTERM: process.listeners('SIGTERM') }
@@ -887,9 +987,13 @@ describe('cmdFlowRun records the run on the relay (A3)', () => {
     vi.spyOn(process, 'exit').mockImplementation(((code: number) => { exited(code) }) as never)
     // The flow is mid-step when the signal arrives, and never finishes on its own.
     mocks.runFlow.mockImplementation(() => { process.emit('SIGINT', 'SIGINT'); return new Promise(() => {}) })
-    void cmdFlowRun([file], { token: 'tflw_pat_x' })
+    const result = path.join(dir, 'result.json')
+    void cmdFlowRun([file], { token: 'tflw_pat_x', result })
 
     expect(await exitCode).toBe(130)
+    expect(JSON.parse(fs.readFileSync(result, 'utf-8'))).toEqual({
+      exitCode: 130, runId: 'run-1', flows: { total: 1, passed: 0, flaky: 0, failed: 0, skipped: 0, notRun: 1 },
+    })
     expect(relay.calls.at(-1)).toEqual({
       url: 'http://localhost:4000/api/v1/runs/run-1/finish',
       body: { status: 'aborted', exitCode: 130, errorMessage: 'cancelled (SIGINT)' },

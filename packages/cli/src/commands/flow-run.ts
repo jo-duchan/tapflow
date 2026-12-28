@@ -54,6 +54,8 @@ export interface FlowRunOptions {
   build?: number
   install?: boolean
   junit?: string
+  /** Where to write `RunResult`, for a CI step that acts on the run rather than reads it. */
+  result?: string
   artifacts?: string
   timeout?: number
   /** How long to wait for a Mac that is busy booting another device, in seconds. */
@@ -112,6 +114,17 @@ const ADMISSION_WAITS: Record<AdmissionReason, string> = {
   'unrecognised-refusal': 'the relay is holding boots on this Mac',
 }
 
+/**
+ * `--result`'s file. Part of the CI contract, as the exit codes are: the GitHub Action reads it. Written however the run
+ * ended, so `flows` always adds up: `passed + failed + skipped + notRun` is `total`, and `flaky` flows are in `passed`.
+ */
+export interface RunResult {
+  exitCode: number
+  /** The run's record on the relay, or null when there is none. */
+  runId: string | null
+  flows: { total: number; passed: number; flaky: number; failed: number; skipped: number; notRun: number }
+}
+
 class FlowRunEnvironmentError extends Error {}
 
 /** `--secret`, once or repeated, as the parser hands it back; a value is kept as typed, since it is a name. */
@@ -157,6 +170,38 @@ function httpBaseOf(relayUrl: string): string {
 function writeJUnit(file: string, xml: string): void {
   fs.mkdirSync(path.dirname(path.resolve(file)), { recursive: true })
   fs.writeFileSync(file, xml)
+}
+
+/**
+ * Before the run: a path that cannot be written is said now, and an earlier run's file is not left to be read as this
+ * one's. **Only a result file is replaced.** `--result $OUT .tapflow/flows/*.yaml` with `$OUT` unset makes the first
+ * flow the path: deleting it would run the others and pass.
+ */
+function clearResult(file: string): void {
+  if (file.trim() === '') envFail('--result is empty: it takes the path to write to')
+  try {
+    fs.mkdirSync(path.dirname(path.resolve(file)), { recursive: true })
+    if (!fs.existsSync(file)) return
+    // A device or a pipe is no file to replace: /dev/null reads as empty, and reading a pipe waits for a writer.
+    if (fs.statSync(file).isFile() && isResult(fs.readFileSync(file, 'utf-8'))) {
+      fs.rmSync(file)
+      return
+    }
+  } catch (e) {
+    envFail(`--result: cannot write ${file}: ${(e as Error).message}`)
+  }
+  envFail(`--result: ${file} is there already and is not a result file, so it is left as it is`)
+}
+
+/** What `--result` wrote, or an empty file made to be written to (`mktemp`). */
+function isResult(text: string): boolean {
+  if (text.trim() === '') return true
+  try {
+    const v = JSON.parse(text) as Partial<RunResult> | null
+    return typeof v?.exitCode === 'number' && typeof v.flows?.total === 'number'
+  } catch {
+    return false
+  }
 }
 
 function envFail(message: string): never {
@@ -325,7 +370,7 @@ interface Worker {
   tap?: VideoTap
   /** Set while it holds a device, so a cancel can let the device go. */
   sessionId?: string
-  /** Records the flow that failed and is being retried: a cancel must not take a failure already seen with it. */
+  /** Records and counts the flow that failed and is being retried: a cancel must not take a failure already seen with it. */
   settle?: () => void
 }
 
@@ -348,6 +393,7 @@ interface ParallelRun {
   workers: Worker[]
   cancelled: () => boolean
   onLease: (lease: Lease) => void
+  onSettled: (result: AttemptedFlow) => void
 }
 
 /** What the workers did: each flow that ran with its device, and why any worker stopped short. */
@@ -470,7 +516,10 @@ async function runParallel(run: ParallelRun, workerCount: number): Promise<Paral
               sink.failed = first.status === 'failed'
               worker.tap?.end()
             }
-            worker.settle = () => recorder?.reportFlow(idx, flowReport(first, device), first.failureScreenshot ?? first.lastScreenshot)
+            worker.settle = () => {
+              run.onSettled(first)
+              recorder?.reportFlow(idx, flowReport(first, device), first.failureScreenshot ?? first.lastScreenshot)
+            }
             console.log(`${prefix}${first.status === 'passed' ? '✓' : '✗'} ${flow.name} (${(first.durationMs / 1000).toFixed(1)}s)`)
             if (first.status === 'failed') printFailure(first, flow, idx, opts, prefix)
           },
@@ -549,6 +598,28 @@ export async function cmdFlowRun(files: string[], opts: FlowRunOptions): Promise
   /** A `--parallel` run's devices, and the one lane their videos share. */
   const workers: Worker[] = []
   let parallelLane: VideoLane | undefined
+  /** Every flow with an outcome and how many were skipped, for `--result`: a run can end anywhere after either. */
+  const settled: AttemptedFlow[] = []
+  const skipped: SkippedFlow[] = []
+  /** The path once it is known to be ours to write. */
+  let resultFile: string | undefined
+  const writeResult = (code: number) => {
+    if (resultFile === undefined) return
+    const failed = settled.filter((r) => outcomeOf(r) === 'failed').length
+    const result: RunResult = {
+      exitCode: code,
+      runId: recorder?.runId ?? null,
+      flows: {
+        total: files.length,
+        passed: settled.length - failed,
+        flaky: settled.filter((r) => outcomeOf(r) === 'flaky').length,
+        failed,
+        skipped: skipped.length,
+        notRun: files.length - settled.length - skipped.length,
+      },
+    }
+    fs.writeFileSync(resultFile, `${JSON.stringify(result, null, 2)}\n`)
+  }
   /** The one device of a run without `--parallel`, for what a cancel must record. */
   const mainRun: Pick<Worker, 'settle'> = {}
 
@@ -575,9 +646,15 @@ export async function cmdFlowRun(files: string[], opts: FlowRunOptions): Promise
     // The flow's video so far, ended as cut short. It drains after `finish`, inside the same budget.
     video?.tap.end('cancelled')
     for (const w of workers) w.tap?.end('cancelled')
+    const writeCancelled = () => {
+      try { writeResult(code) } catch (e) { console.error(`✗ --result: ${(e as Error).message}`) }
+    }
+    // Now, since a second signal exits without waiting, and again below, when a late record's id is known.
+    writeCancelled()
     void drainAll(RECORD_DRAIN_ON_SIGNAL_MS).finally(() => {
       client?.disconnect()
       for (const w of workers) w.client.disconnect()
+      writeCancelled()
       process.exit(code)
     })
   }
@@ -593,6 +670,10 @@ export async function cmdFlowRun(files: string[], opts: FlowRunOptions): Promise
   }
 
   try {
+    if (opts.result !== undefined) {
+      clearResult(opts.result)
+      resultFile = opts.result
+    }
     if (files.length === 0) envFail('no flow files given — usage: tapflow flow run .tapflow/flows/*.yaml')
     // NaN would disable every deadline check in the engine (Date.now() >= NaN is
     // always false) and hang the run — reject bad numeric flags up front.
@@ -710,7 +791,6 @@ export async function cmdFlowRun(files: string[], opts: FlowRunOptions): Promise
       else if (flows.some((f) => f.appId !== undefined)) console.error(`app check skipped (${build.reason}): flows run whatever their appId`)
     }
     const eligible: number[] = []
-    const skipped: SkippedFlow[] = []
     const skipCounts = new Map<string, number>()
     for (const [flowIndex, flow] of flows.entries()) {
       const verdict = isEligible(flow, target)
@@ -742,6 +822,7 @@ export async function cmdFlowRun(files: string[], opts: FlowRunOptions): Promise
         eligible.splice(eligible.indexOf(idx), 1)
         const result = refusedFlow(flows[idx], missing.index, unavailableButtonMessage(missing, platform), { beforeRun: true })
         refused.push({ idx, result })
+        settled.push(result)
         console.log(`✗ ${flows[idx].name}`)
         printFailure(result, flows[idx], idx, opts)
         recorder?.reportFlow(idx, flowReport(result))
@@ -771,6 +852,7 @@ export async function cmdFlowRun(files: string[], opts: FlowRunOptions): Promise
           if (dashboardBase === undefined) dashboardBase = lease.watchUrl
           if (!runningInCI()) console.log(`watch ${lease.deviceName}: ${lease.watchUrl}`)
         },
+        onSettled: (result) => { settled.push(result) },
       }, Math.min(parallel, eligible.length))
       if (cancelling) return
       const ranIdx = new Set(ran.map((r) => r.idx))
@@ -888,7 +970,10 @@ export async function cmdFlowRun(files: string[], opts: FlowRunOptions): Promise
             video?.tap.end()
           }
           // The screen the flow ended on, failed or passed.
-          mainRun.settle = () => recorder?.reportFlow(flowIndex, flowReport(first, device), first.failureScreenshot ?? first.lastScreenshot)
+          mainRun.settle = () => {
+            settled.push(first)
+            recorder?.reportFlow(flowIndex, flowReport(first, device), first.failureScreenshot ?? first.lastScreenshot)
+          }
           console.log(first.status === 'passed' ? `✓ (${(first.durationMs / 1000).toFixed(1)}s)` : '✗')
           if (first.status === 'failed') printFailure(first, flow, flowIndex, opts)
         },
@@ -985,6 +1070,15 @@ export async function cmdFlowRun(files: string[], opts: FlowRunOptions): Promise
     process.off('SIGINT', onSignal)
     process.off('SIGTERM', onSignal)
     // Here rather than after the block: a --parallel run returns from inside it.
-    if (!cancelling) process.exitCode = exitCode
+    if (!cancelling) {
+      try {
+        writeResult(exitCode)
+      } catch (e) {
+        // As a JUnit report that cannot be written: a green job must not follow a file its next step will not find.
+        console.error(`✗ --result: ${(e as Error).message}`)
+        if (exitCode === 0) exitCode = EXIT_ENV_ERROR
+      }
+      process.exitCode = exitCode
+    }
   }
 }
