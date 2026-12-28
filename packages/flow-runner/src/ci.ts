@@ -13,7 +13,7 @@ export function runningInCI(env: NodeJS.ProcessEnv = process.env): boolean {
  */
 export function withoutDialled(text: string): string {
   return text
-    .replace(/\b(connect|getaddrinfo|query[A-Z]\w*) (E[A-Z0-9_]+|UNKNOWN) (?!127\.|::1(?=:\d+\b|\s|$)|localhost\b)[^\s,;)]+(?: - Local \([^)]*\))?/g, '$1 $2')
+    .replace(/\b(connect|getaddrinfo|query[A-Z]\w*) (E[A-Z0-9_]+|UNKNOWN) (?!(?:127(?:\.\d{1,3}){3}|::1|localhost)(?::\d+)?(?:[\s,;)]|$))[^\s,;)]+(?: - Local \([^)]*\))?/g, '$1 $2')
     .replace(/\(attempted address(?:es)?: .*?, (timeout: [^)]*)\)/g, '($1)')
     .replace(/(does not match certificate's altnames).*/gs, '$1')
 }
@@ -27,7 +27,7 @@ export function withoutRelayAddress(text: string, relayUrl: string): string {
   let host: string
   try { host = new URL(relayUrl).hostname.replace(/^\[|\]$/g, '').replace(/\.$/, '') } catch { host = '' }
   // Nothing of its own to hide, but an agent on another Mac reaches the same relay by an address that is.
-  if (host === 'localhost' || host === '::1' || host.startsWith('127.')) return withoutDialled(text)
+  if (/^(?:localhost|::1|127(?:\.\d{1,3}){3})$/.test(host)) return withoutDialled(text)
   const typed = withoutDialled(relayUrl === '' ? text : text.replaceAll(relayUrl, '***'))
   // `host:4000` reads as a URL with no host, and an empty one would match everywhere.
   if (host === '') return typed

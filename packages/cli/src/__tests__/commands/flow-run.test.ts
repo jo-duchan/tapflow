@@ -941,6 +941,8 @@ describe('cmdFlowRun records the run on the relay (A3)', () => {
       ['a dashboard address with a password', { dashboardUrl: 'https://u:hunter2@relay.example.test' }],
       ['one with a password and another scheme', { dashboardUrl: 'wss://u:hunter2@relay.example.test' }],
       ['an empty summary path', { summary: ' ' }],
+      ['a summary in the result file', { summary: path.join(os.tmpdir(), 'tapflow-same.json'), result: `${os.tmpdir()}/./tapflow-same.json` }],
+      ['a summary in the JUnit report', { summary: path.join(os.tmpdir(), 'tapflow-same.xml'), junit: path.join(os.tmpdir(), 'tapflow-same.xml') }],
       ['a summary path that is a folder', { summary: os.tmpdir() }],
     ])('refuses %s before connecting', async (_what, opts) => {
       await cmdFlowRun([file], opts)

@@ -104,7 +104,7 @@ export async function hostsToMask(relay, dashboardUrl = '', lookup = dns.lookup)
   try { host = new URL(relay).hostname.replace(/^\[|\]$/g, '') } catch { return [] }
   // One that does not resolve has no address to show.
   const found = await lookup(host, { all: true }).catch(() => [])
-  return [...new Set([host, ...found.map((a) => a.address)])].filter((h) => /[.:]/.test(h) && !/^127\.|^::1$/.test(h) && !dashboardUrl.toLowerCase().includes(h))
+  return [...new Set([host, ...found.map((a) => a.address)])].filter((h) => /[.:]/.test(h) && !/^(?:127(?:\.\d{1,3}){3}|::1)$/.test(h) && !dashboardUrl.toLowerCase().includes(h))
 }
 
 let child = null

@@ -763,6 +763,10 @@ export async function cmdFlowRun(files: string[], opts: FlowRunOptions): Promise
       resultFile = opts.result
     }
     if (opts.summary !== undefined) {
+      // The summary is added to whatever the other wrote, and neither JSON nor XML reads after that.
+      for (const [flag, other] of [['--result', opts.result], ['--junit', opts.junit]] as const) {
+        if (other && path.resolve(other) === path.resolve(opts.summary)) envFail(`--summary and ${flag} name the same file: give each its own`)
+      }
       openSummary(opts.summary)
       summaryFile = opts.summary
     }

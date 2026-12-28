@@ -11,6 +11,8 @@ describe('withoutRelayAddress', () => {
     ['an IPv6 address, bracketed or not', 'ws://[fd00::5]:4000', 'fd00::5:4000 and [fd00::5]:4000', '*** and ***'],
     ['an address it resolved to', 'wss://relay.example.com', 'connect ECONNREFUSED 203.0.113.9:443', 'connect ECONNREFUSED'],
     ['another Mac dialled, for a relay on this machine', 'ws://localhost:4000', 'connect ECONNREFUSED 10.0.0.5:4000', 'connect ECONNREFUSED'],
+    ['whose name starts as this machine\'s does', 'wss://localhost.example.com', 'GET https://localhost.example.com/x: getaddrinfo ENOTFOUND localhost.example.com', 'GET ***/x: getaddrinfo ENOTFOUND'],
+    ['whose name starts as a loopback address does', 'wss://127.example.com', 'GET https://127.example.com/x: getaddrinfo ENOTFOUND 127.example.com', 'GET ***/x: getaddrinfo ENOTFOUND'],
     ['the URL of a one-word host, and not the word', 'ws://mac:4000', 'the mac at http://mac:4000/x', 'the mac at ***/x'],
   ])('takes out the relay %s', (_what, relay, text, out) => {
     expect(withoutRelayAddress(text, relay)).toBe(out)

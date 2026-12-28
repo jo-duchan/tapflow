@@ -272,6 +272,7 @@ describe('hostsToMask', () => {
   const lookup = (...addresses) => async () => addresses.map((address) => ({ address }))
   it('gives the name and the addresses it resolves to, which a refused connection prints', async () => {
     expect(await hostsToMask('wss://relay.example.com', '', lookup('10.0.0.5', 'fd00::5'))).toEqual(['relay.example.com', '10.0.0.5', 'fd00::5'])
+    expect(await hostsToMask('wss://127.example.com', '', lookup('10.0.0.5'))).toEqual(['127.example.com', '10.0.0.5'])
     expect(await hostsToMask('ws://mac:4000', '', lookup('192.168.0.7'))).toEqual(['192.168.0.7'])
   })
   it('gives no loopback address, and only the name when it does not resolve', async () => {
