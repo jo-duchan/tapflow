@@ -1,4 +1,4 @@
-import { Navigate, useNavigate } from 'react-router-dom'
+import { Navigate, useLocation, useNavigate, type Location } from 'react-router-dom'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { getAuthStatus, queryKeys } from '@/lib/queries'
 import { useTheme } from 'next-themes'
@@ -22,6 +22,7 @@ type FormData = z.infer<typeof schema>
 
 export function Login() {
   const navigate = useNavigate()
+  const from = (useLocation().state as { from?: Location } | null)?.from
   const { resolvedTheme } = useTheme()
   const defaultLogo = resolvedTheme === 'dark' ? '/logo-dark.svg' : '/logo.svg'
 
@@ -43,7 +44,7 @@ export function Login() {
       // "nobody" that sent this person here, which the layout would read on arrival and bounce them
       // back to sign in. Sign-out clears the cache too; a session that expired never signed out.
       queryClient.clear()
-      navigate('/app-center', { replace: true })
+      navigate(from ?? '/app-center', { replace: true })
     } catch {
       setError('root', { message: 'Network error. Please try again.' })
     }

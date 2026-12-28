@@ -400,7 +400,9 @@ tapflow flow run .tapflow/flows/login-smoke.yaml
 | `--build <id>` | — | Build under test. Installed before the run and launched by the `launchApp` step. |
 | `--no-install` | — | Run without installing `--build`, to re-run against a build that is already installed |
 | `--junit <path>` | — | Where to write a JUnit XML report |
-| `--result <path>` | — | Where to write the exit code, run ID and flow counts as JSON. See [Result file](#flow-run-result-file). |
+| `--result <path>` | — | Where to write the exit code, run ID and link, and flow counts as JSON. See [Result file](#flow-run-result-file). |
+| `--summary <path>` | — | Markdown file to add a table of the results to, such as `"$GITHUB_STEP_SUMMARY"`. See [Summary](#flow-run-summary). |
+| `--dashboard-url <url>` | — | Address the dashboard opens at, for the link to the run's page. With it, the link is printed in CI too. |
 | `--artifacts <dir>` | `.tapflow/artifacts` | Directory for failure screenshots |
 | `--timeout <seconds>` | `10` | Default wait per selector (seconds, at most 2147483.647) |
 | `--service-tier <tier>` | the agent's setting | Background services the device boots with: `stock` (all on), `lean`, or `slim` (almost all off). A device running on another tier is restarted. iOS 18.5 and later; no effect on Android or on older runtimes. See [Service tiers](#flow-run-service-tier). |
@@ -450,15 +452,23 @@ With a token that has `builds:write` and an owner who is not a Viewer, the run i
 {
   "exitCode": 1,
   "runId": "f9b21b61-b567-4141-9221-bfe5fb837f76",
+  "runUrl": "https://tapflow.example.com/automation/runs/f9b21b61-b567-4141-9221-bfe5fb837f76",
   "flows": { "total": 5, "passed": 3, "flaky": 1, "failed": 1, "skipped": 1, "notRun": 0 }
 }
 ```
 
 - `runId` is the run's record on the relay, or `null` when the run was not recorded.
+- `runUrl` is the run's page on the dashboard. It is `null` when the run was not recorded. Without `--dashboard-url`, it is also `null` in CI and when the run ended before it got a device.
 - `passed`, `failed`, `skipped` and `notRun` add up to `total`. `flaky` counts the flows in `passed` that passed only on a [retry](/automation/flows#retries).
 - `notRun` counts flows with no result, because the run stopped before them or was cancelled.
 
 The file is also written when the run fails before any flow starts, or is cancelled. An earlier result at that path is deleted when the run starts. If the path holds any other file, the run stops with `2` and leaves it alone. When the command line itself is refused, as with an unknown option, no file is written and an earlier one stays, so check the exit code before you read the file. When the file cannot be written, a run that would exit with `0` exits with `2`.
+
+### Summary {#flow-run-summary}
+
+`--summary summary.md` adds a Markdown table of the results to a file. Use it with a CI service that shows Markdown on the job's page, such as GitHub Actions with `$GITHUB_STEP_SUMMARY`. The table has each flow's result, time and failure reason, with failed flows first. The run's page is linked below the table when `runUrl` has a value, and the run ID is given otherwise. The relay's address is left out of flow names and failure reasons, unless the relay runs on the same machine. The link shows the dashboard's address.
+
+The table is added to the end of the file and nothing is deleted. If the file cannot be written when the run starts, or its path ends in `.yaml` or `.yml` like a flow file's, the run stops with `2`. If writing fails after the run, a warning is printed and the exit code stays as it is.
 
 ## `tapflow flow import`
 

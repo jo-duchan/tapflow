@@ -113,7 +113,7 @@ describe('RelayClient.queryUITree — transient vs permanent classification', ()
     vi.spyOn(globalThis, 'fetch').mockImplementation(cutWith(403))
     await expect(client().readField('s1')).rejects.toMatchObject({ status: 403 })
     vi.spyOn(globalThis, 'fetch').mockImplementation(cutWith(401))
-    await expect(client().readField('s1')).rejects.toMatchObject({ status: 401, message: expect.stringContaining('the relay at') })
+    await expect(client().readField('s1')).rejects.toMatchObject({ status: 401, message: expect.stringMatching(/the relay.* did not accept the token/) })
   })
 
   it('carries the server error message', async () => {

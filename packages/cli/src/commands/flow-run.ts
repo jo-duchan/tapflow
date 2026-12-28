@@ -10,6 +10,8 @@ import {
   VideoTap,
   resolveToken,
   tokenRefusal,
+  runningInCI,
+  withoutRelayAddress,
   isEligible,
   lookupBuild,
   refusedFlow,
@@ -26,7 +28,6 @@ import {
   describeLoad,
   outcomeOf,
   startsCleared,
-  formatError,
   type AdmissionReason,
   type BootOutcome,
   type ServiceTier,
@@ -41,9 +42,10 @@ import {
   type Lease,
 } from '@tapflowio/flow-runner'
 import { runAttempts } from '../lib/attempts.js'
-import { ciContext, runningInCI } from '../lib/ci.js'
+import { ciContext } from '../lib/ci.js'
 import { RESETTABLE_APP_ID } from '@tapflowio/agent-core/utils'
 import { RunRecorder, type FlowReport } from '../lib/runRecorder.js'
+import { runSummary } from '../lib/runSummary.js'
 import { VideoLane } from '../lib/videoLane.js'
 
 export interface FlowRunOptions {
@@ -56,6 +58,11 @@ export interface FlowRunOptions {
   junit?: string
   /** Where to write `RunResult`, for a CI step that acts on the run rather than reads it. */
   result?: string
+  /** A Markdown file the results are added to, for a CI job's summary page. */
+  summary?: string
+  /** The dashboard's address, for the link to the run's page. Given, the link is printed in CI too: naming the address
+   *  here is the choice to show it. */
+  dashboardUrl?: string
   artifacts?: string
   timeout?: number
   /** How long to wait for a Mac that is busy booting another device, in seconds. */
@@ -122,6 +129,9 @@ export interface RunResult {
   exitCode: number
   /** The run's record on the relay, or null when there is none. */
   runId: string | null
+  /** The run's page, as the end of the run prints it. Null when there is no record, and without
+   *  `--dashboard-url` in CI and in a run that ended before it had a device. */
+  runUrl: string | null
   flows: { total: number; passed: number; flaky: number; failed: number; skipped: number; notRun: number }
 }
 
@@ -193,6 +203,32 @@ function clearResult(file: string): void {
   envFail(`--result: ${file} is there already and is not a result file, so it is left as it is`)
 }
 
+/**
+ * Before the run, as `clearResult`: a path that cannot be written is said now. Added to rather than replaced, since
+ * `$GITHUB_STEP_SUMMARY` can hold what the step wrote before. So a flow file is refused by its name: `--summary $OUT
+ * .tapflow/flows/*.yaml` with `$OUT` unset would add to the first flow and run the others.
+ */
+function openSummary(file: string): void {
+  if (file.trim() === '') envFail('--summary is empty: it takes the path to write to')
+  if (/\.ya?ml$/i.test(file)) envFail(`--summary: ${file} is a YAML file, so it is left as it is: give the path of a Markdown file`)
+  try {
+    fs.mkdirSync(path.dirname(path.resolve(file)), { recursive: true })
+    fs.appendFileSync(file, '')
+  } catch (e) {
+    envFail(`--summary: cannot write ${file}: ${(e as Error).message}`)
+  }
+}
+
+/** The origin `--dashboard-url` names. */
+function dashboardOrigin(value: string): string {
+  let url: URL | undefined
+  try { url = new URL(value) } catch { /* said below */ }
+  if (!url || !/^https?:$/.test(url.protocol)) envFail(`--dashboard-url takes the address the dashboard opens at, such as https://tapflow.example.com`)
+  // The link is printed, and a password in it would be too. Neither message repeats the value, for the same reason.
+  if (url.username || url.password) envFail('--dashboard-url must not hold a user name or password')
+  return url.origin
+}
+
 /** What `--result` wrote, or an empty file made to be written to (`mktemp`). */
 function isResult(text: string): boolean {
   if (text.trim() === '') return true
@@ -201,6 +237,23 @@ function isResult(text: string): boolean {
     return typeof v?.exitCode === 'number' && typeof v.flows?.total === 'number'
   } catch {
     return false
+  }
+}
+
+/** What goes to a CI log or a report in one leaves the relay's address out: either can be public. */
+const forCI = (text: string, relayUrl: string | undefined): string => (runningInCI() ? withoutRelayAddress(text, relayUrl ?? 'ws://localhost:4000') : text)
+
+function resultForCI(r: FlowResult, relayUrl: string | undefined): FlowResult {
+  if (!runningInCI()) return r
+  return {
+    ...r,
+    ...(r.failureMessage !== undefined ? { failureMessage: forCI(r.failureMessage, relayUrl) } : {}),
+    ...(r.networkNotRestored !== undefined ? { networkNotRestored: forCI(r.networkNotRestored, relayUrl) } : {}),
+    steps: r.steps.map((s) => ({
+      ...s,
+      ...(s.message !== undefined ? { message: forCI(s.message, relayUrl) } : {}),
+      ...(s.reachNote !== undefined ? { reachNote: forCI(s.reachNote, relayUrl) } : {}),
+    })),
   }
 }
 
@@ -393,7 +446,7 @@ interface ParallelRun {
   workers: Worker[]
   cancelled: () => boolean
   onLease: (lease: Lease) => void
-  onSettled: (result: AttemptedFlow) => void
+  onSettled: (idx: number, result: AttemptedFlow) => void
 }
 
 /** What the workers did: each flow that ran with its device, and why any worker stopped short. */
@@ -437,7 +490,7 @@ async function runParallel(run: ParallelRun, workerCount: number): Promise<Paral
     try {
       await client.connect()
     } catch (e) {
-      outcome.problems.push(`${label}: cannot connect to the relay (${formatError(e)})`)
+      outcome.problems.push(`${label}: cannot connect to the relay (${describeConnectError(e)})`)
       return
     }
     if (worker.tap) client.setStreamListener(worker.tap)
@@ -466,8 +519,9 @@ async function runParallel(run: ParallelRun, workerCount: number): Promise<Paral
       if (failedOn !== undefined) leftBehind.add(failedOn)
       // A lease that can never be served (no device of the platform) or a wait that ran out: the flows this worker would
       // have run are left to the others, and counted as not run if nobody gets to them.
-      outcome.problems.push(`${label}: ${(e as Error).message}`)
-      console.error(`✗ [${label}] ${(e as Error).message}`)
+      const message = forCI((e as Error).message, opts.relay)
+      outcome.problems.push(`${label}: ${message}`)
+      console.error(`✗ [${label}] ${message}`)
       return
     }
     worker.sessionId = lease.sessionId
@@ -507,7 +561,7 @@ async function runParallel(run: ParallelRun, workerCount: number): Promise<Paral
         if (sink) worker.tap?.begin(sink, lease.platform)
         const last = await runAttempts({
           // A retry's last screen is not kept.
-          run: (n) => runFlow(flow, driver, n === 0 ? engineOpts : { ...engineOpts, captureLastScreen: false }),
+          run: (n) => runFlow(flow, driver, n === 0 ? engineOpts : { ...engineOpts, captureLastScreen: false }).then((r) => resultForCI(r, opts.relay)),
           retries: opts.retries ?? 0,
           cancelled: run.cancelled,
           onFirst: (first) => {
@@ -517,7 +571,7 @@ async function runParallel(run: ParallelRun, workerCount: number): Promise<Paral
               worker.tap?.end()
             }
             worker.settle = () => {
-              run.onSettled(first)
+              run.onSettled(idx, first)
               recorder?.reportFlow(idx, flowReport(first, device), first.failureScreenshot ?? first.lastScreenshot)
             }
             console.log(`${prefix}${first.status === 'passed' ? '✓' : '✗'} ${flow.name} (${(first.durationMs / 1000).toFixed(1)}s)`)
@@ -554,8 +608,9 @@ async function runParallel(run: ParallelRun, workerCount: number): Promise<Paral
       }
     } catch (e) {
       leftBehind.add(lease.sessionId)
-      outcome.problems.push(`${label}: ${(e as Error).message}`)
-      console.error(`✗ ${prefix}${(e as Error).message}`)
+      const message = forCI((e as Error).message, opts.relay)
+      outcome.problems.push(`${label}: ${message}`)
+      console.error(`✗ ${prefix}${message}`)
     } finally {
       if (!run.cancelled() && worker.sessionId !== undefined) {
         try { client.leaveSession(worker.sessionId) } catch { /* the socket is gone, and the relay let the device go with it */ }
@@ -598,27 +653,59 @@ export async function cmdFlowRun(files: string[], opts: FlowRunOptions): Promise
   /** A `--parallel` run's devices, and the one lane their videos share. */
   const workers: Worker[] = []
   let parallelLane: VideoLane | undefined
-  /** Every flow with an outcome and how many were skipped, for `--result`: a run can end anywhere after either. */
-  const settled: AttemptedFlow[] = []
+  /** From `--dashboard-url`. */
+  let shownDashboard: string | undefined
+  const flows: Flow[] = []
+  /** Every flow with an outcome, by its place in `files`, and the ones skipped, for `--result` and `--summary`: a run can
+   *  end anywhere after either. */
+  const settled = new Map<number, AttemptedFlow>()
+  const skipReasons = new Map<number, string>()
   const skipped: SkippedFlow[] = []
   /** The path once it is known to be ours to write. */
   let resultFile: string | undefined
+  let summaryFile: string | undefined
+  /** The run's page. In CI only at the address `--dashboard-url` names: the watch link's origin is the relay's address
+   *  rewritten, and a log may be public. */
+  const runPage = (): string | null => {
+    const base = shownDashboard ?? (runningInCI() ? undefined : dashboardBase)
+    return base && recorder?.runId ? new URL(`/automation/runs/${encodeURIComponent(recorder.runId)}`, base).toString() : null
+  }
   const writeResult = (code: number) => {
     if (resultFile === undefined) return
-    const failed = settled.filter((r) => outcomeOf(r) === 'failed').length
+    const outcomes = [...settled.values()].map(outcomeOf)
+    const failed = outcomes.filter((o) => o === 'failed').length
     const result: RunResult = {
       exitCode: code,
       runId: recorder?.runId ?? null,
+      runUrl: runPage(),
       flows: {
         total: files.length,
-        passed: settled.length - failed,
-        flaky: settled.filter((r) => outcomeOf(r) === 'flaky').length,
+        passed: outcomes.length - failed,
+        flaky: outcomes.filter((o) => o === 'flaky').length,
         failed,
         skipped: skipped.length,
-        notRun: files.length - settled.length - skipped.length,
+        notRun: files.length - outcomes.length - skipped.length,
       },
     }
     fs.writeFileSync(resultFile, `${JSON.stringify(result, null, 2)}\n`)
+  }
+  /** Once, at the very end: the file is added to. A summary is for people to read, so failing to write it fails no run. */
+  const writeSummary = (error?: string) => {
+    if (summaryFile === undefined) return
+    try {
+      // Apart from what is there: a heading right after text or an HTML block is not read as one.
+      const gap = fs.statSync(summaryFile).size > 0 ? '\n\n' : ''
+      fs.appendFileSync(summaryFile, gap + runSummary({
+        flows: files.map((file, i) => ({
+          name: flows[i]?.name ?? file,
+          ...(settled.has(i) ? { result: settled.get(i) } : {}),
+          ...(skipReasons.has(i) ? { skipped: skipReasons.get(i) } : {}),
+        })),
+        runId: recorder?.runId ?? null, runUrl: runPage(), relayUrl: opts.relay ?? '', ...(error !== undefined ? { error } : {}),
+      }))
+    } catch (e) {
+      console.error(`--summary was not written: ${(e as Error).message}`)
+    }
   }
   /** The one device of a run without `--parallel`, for what a cancel must record. */
   const mainRun: Pick<Worker, 'settle'> = {}
@@ -655,6 +742,7 @@ export async function cmdFlowRun(files: string[], opts: FlowRunOptions): Promise
       client?.disconnect()
       for (const w of workers) w.client.disconnect()
       writeCancelled()
+      writeSummary(`cancelled (${signal})`)
       process.exit(code)
     })
   }
@@ -674,6 +762,11 @@ export async function cmdFlowRun(files: string[], opts: FlowRunOptions): Promise
       clearResult(opts.result)
       resultFile = opts.result
     }
+    if (opts.summary !== undefined) {
+      openSummary(opts.summary)
+      summaryFile = opts.summary
+    }
+    if (opts.dashboardUrl !== undefined) shownDashboard = dashboardOrigin(opts.dashboardUrl)
     if (files.length === 0) envFail('no flow files given — usage: tapflow flow run .tapflow/flows/*.yaml')
     // NaN would disable every deadline check in the engine (Date.now() >= NaN is
     // always false) and hang the run — reject bad numeric flags up front.
@@ -716,7 +809,6 @@ export async function cmdFlowRun(files: string[], opts: FlowRunOptions): Promise
 
     // Parse everything up front: a schema error is a config problem (exit 2),
     // not a test failure, and it should surface before touching any device.
-    const flows: Flow[] = []
     for (const file of files) {
       let text: string
       try {
@@ -800,6 +892,7 @@ export async function cmdFlowRun(files: string[], opts: FlowRunOptions): Promise
       }
       console.log(`– ${flow.name} (skipped: ${verdict.message})`)
       skipped.push({ name: flow.name, ...(flow.file ? { file: flow.file } : {}), message: verdict.message })
+      skipReasons.set(flowIndex, verdict.message)
       skipCounts.set(verdict.reason, (skipCounts.get(verdict.reason) ?? 0) + 1)
       recorder?.reportSkipped(flowIndex, { reason: verdict.reason, message: verdict.message })
     }
@@ -822,7 +915,7 @@ export async function cmdFlowRun(files: string[], opts: FlowRunOptions): Promise
         eligible.splice(eligible.indexOf(idx), 1)
         const result = refusedFlow(flows[idx], missing.index, unavailableButtonMessage(missing, platform), { beforeRun: true })
         refused.push({ idx, result })
-        settled.push(result)
+        settled.set(idx, result)
         console.log(`✗ ${flows[idx].name}`)
         printFailure(result, flows[idx], idx, opts)
         recorder?.reportFlow(idx, flowReport(result))
@@ -852,7 +945,7 @@ export async function cmdFlowRun(files: string[], opts: FlowRunOptions): Promise
           if (dashboardBase === undefined) dashboardBase = lease.watchUrl
           if (!runningInCI()) console.log(`watch ${lease.deviceName}: ${lease.watchUrl}`)
         },
-        onSettled: (result) => { settled.push(result) },
+        onSettled: (idx, result) => { settled.set(idx, result) },
       }, Math.min(parallel, eligible.length))
       if (cancelling) return
       const ranIdx = new Set(ran.map((r) => r.idx))
@@ -958,7 +1051,7 @@ export async function cmdFlowRun(files: string[], opts: FlowRunOptions): Promise
       const sink = video?.lane.video(flowIndex)
       if (sink) video?.tap.begin(sink, device.platform)
       const last = await runAttempts({
-        run: (n) => runFlow(flow, driver, n === 0 ? engineOpts : { ...engineOpts, captureLastScreen: false }),
+        run: (n) => runFlow(flow, driver, n === 0 ? engineOpts : { ...engineOpts, captureLastScreen: false }).then((r) => resultForCI(r, opts.relay)),
         retries,
         // Cancelled meanwhile: the signal path left the session, which fails the step in flight. That failure is
         // the cancel, not the product, so it is neither printed nor recorded.
@@ -971,7 +1064,7 @@ export async function cmdFlowRun(files: string[], opts: FlowRunOptions): Promise
           }
           // The screen the flow ended on, failed or passed.
           mainRun.settle = () => {
-            settled.push(first)
+            settled.set(flowIndex, first)
             recorder?.reportFlow(flowIndex, flowReport(first, device), first.failureScreenshot ?? first.lastScreenshot)
           }
           console.log(first.status === 'passed' ? `✓ (${(first.durationMs / 1000).toFixed(1)}s)` : '✗')
@@ -1029,7 +1122,7 @@ export async function cmdFlowRun(files: string[], opts: FlowRunOptions): Promise
   } catch (e) {
     // Same as above, for a step that rejects rather than reports the leave.
     if (cancelling) return
-    errorMessage = (e as Error).message
+    errorMessage = forCI((e as Error).message, opts.relay)
     console.error(`✗ ${errorMessage}`)
     if (exitCode === 0) exitCode = sawProductFailure || gated ? EXIT_FLOW_FAILED : EXIT_ENV_ERROR
   } finally {
@@ -1037,7 +1130,7 @@ export async function cmdFlowRun(files: string[], opts: FlowRunOptions): Promise
       try {
         client.leaveSession(joinedSessionId)
       } catch (e) {
-        console.error(`✗ could not leave session cleanly: ${(e as Error).message}`)
+        console.error(`✗ could not leave session cleanly: ${forCI((e as Error).message, opts.relay)}`)
         if (exitCode === 0) exitCode = sawProductFailure ? EXIT_FLOW_FAILED : EXIT_ENV_ERROR
       }
     }
@@ -1052,11 +1145,9 @@ export async function cmdFlowRun(files: string[], opts: FlowRunOptions): Promise
       })
       video?.tap.end()
       const { runId, complete } = (await drainAll(RECORD_DRAIN_MS))!
-      // Incomplete has already been warned about; the id is still worth having to find what did arrive. The page's
-      // link only outside CI, for the watch link's reason: it is the relay's address, and a log may be public.
+      // Incomplete has already been warned about; the id is still worth having to find what did arrive.
       if (runId) {
-        const page = dashboardBase && !runningInCI() ? `: ${new URL(`/automation/runs/${encodeURIComponent(runId)}`, dashboardBase).toString()}` : ''
-        console.log(`recorded as run ${runId}${complete ? '' : ' (incomplete)'}${page}`)
+        console.log(`recorded as run ${runId}${complete ? '' : ' (incomplete)'}${runPage() ? `: ${runPage()}` : ''}`)
       }
     }
     client?.setStreamListener(null)
@@ -1078,6 +1169,7 @@ export async function cmdFlowRun(files: string[], opts: FlowRunOptions): Promise
         console.error(`✗ --result: ${(e as Error).message}`)
         if (exitCode === 0) exitCode = EXIT_ENV_ERROR
       }
+      writeSummary(errorMessage)
       process.exitCode = exitCode
     }
   }

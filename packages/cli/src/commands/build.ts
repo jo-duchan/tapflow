@@ -1,6 +1,6 @@
 import fs from 'fs'
 import path from 'path'
-import { describeConnectError, fetchWithToken, resolveToken, tokenRefusal, type TokenSource } from '@tapflowio/flow-runner'
+import { describeConnectError, fetchWithToken, resolveToken, runningInCI, tokenRefusal, withoutRelayAddress, type TokenSource } from '@tapflowio/flow-runner'
 
 /**
  * `tapflow build upload` / `tapflow build latest` (#1211): put a build on the relay, or find one that is there, and
@@ -116,7 +116,7 @@ async function call(relay: Relay, route: string, init: RequestInit = {}): Promis
     const text = await res.text()
     try { body = JSON.parse(text) } catch { body = undefined }
   } catch (e) {
-    throw new BuildError(`could not reach the relay at ${relay.url}: ${describeConnectError(e)}`)
+    throw new BuildError(`could not reach the relay at ${relay.url}: ${runningInCI() ? withoutRelayAddress(describeConnectError(e), relay.url) : describeConnectError(e)}`)
   }
   if (res.ok) return body
   if (res.status === 401) throw new BuildError(tokenRefusal(relay.tokens))

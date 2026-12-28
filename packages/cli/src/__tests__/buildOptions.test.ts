@@ -44,9 +44,9 @@ describe('tapflow build on the command line', () => {
   })
 
   // cac reads an empty value as 0, and writing to 0 is writing to a file descriptor.
-  it.each([['', ''], ['2026', '2026'], ['out/r.json', 'out/r.json']])('hands flow run --result %j on as text', async (typed, given) => {
-    parse('flow', 'run', 'a.yaml', '--result', typed)
+  it.each((['result', 'summary', 'dashboard-url'] as const).flatMap((o) => ['', '2026', 'out/r.json'].map((v) => [o, v] as const)))('hands flow run --%s %j on as text', async (option, typed) => {
+    parse('flow', 'run', 'a.yaml', `--${option}`, typed)
     await vi.waitFor(() => expect(cmds.cmdFlowRun).toHaveBeenCalledTimes(1))
-    expect(cmds.cmdFlowRun.mock.calls[0]![1].result).toBe(given)
+    expect(cmds.cmdFlowRun.mock.calls[0]![1][option === 'dashboard-url' ? 'dashboardUrl' : option]).toBe(typed)
   })
 })

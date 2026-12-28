@@ -25,8 +25,8 @@ const mocks = vi.hoisted(() => ({
 
 vi.mock('@tapflowio/flow-runner', async (importOriginal) => ({
   // The real tap and token resolution: these tests feed it frames and tokens and check what reaches the relay.
-  ...(({ VideoTap, resolveToken, tokenRefusal, fetchWithToken, fixedToken, isEligible, lookupBuild, parseTagList, retryAdmission, admissionRefusalOf, AdmissionRefusedError, parseServiceTier, describeConnectError, describeLoad, outcomeOf, startsCleared, formatError, refusedFlow, unavailableButton, unavailableButtonMessage, missingSecret, missingSecretMessage, toJUnitXmlSuites }) => ({
-    VideoTap, resolveToken, tokenRefusal, fetchWithToken, fixedToken, isEligible, lookupBuild, parseTagList, retryAdmission, admissionRefusalOf, AdmissionRefusedError, parseServiceTier, describeConnectError, describeLoad, outcomeOf, startsCleared, formatError, refusedFlow, unavailableButton, unavailableButtonMessage, missingSecret, missingSecretMessage, toJUnitXmlSuites,
+  ...(({ VideoTap, resolveToken, tokenRefusal, runningInCI, withoutRelayAddress, fetchWithToken, fixedToken, isEligible, lookupBuild, parseTagList, retryAdmission, admissionRefusalOf, AdmissionRefusedError, parseServiceTier, describeConnectError, describeLoad, outcomeOf, startsCleared, formatError, refusedFlow, unavailableButton, unavailableButtonMessage, missingSecret, missingSecretMessage, toJUnitXmlSuites }) => ({
+    VideoTap, resolveToken, tokenRefusal, runningInCI, withoutRelayAddress, fetchWithToken, fixedToken, isEligible, lookupBuild, parseTagList, retryAdmission, admissionRefusalOf, AdmissionRefusedError, parseServiceTier, describeConnectError, describeLoad, outcomeOf, startsCleared, formatError, refusedFlow, unavailableButton, unavailableButtonMessage, missingSecret, missingSecretMessage, toJUnitXmlSuites,
   }))(
     await importOriginal<typeof import('@tapflowio/flow-runner')>(),
   ),
@@ -169,7 +169,7 @@ describe('cmdFlowRun exit codes (#543)', () => {
       for (const s of ['passed', 'failed', 'passed', 'failed', 'failed'] as const) mocks.runFlow.mockResolvedValueOnce(resultOf(s, 'product'))
       for (const tags of [[], [], [], ['slow']]) mocks.parseFlow.mockImplementationOnce((_t: string, f?: string) => ({ name: f ?? 'flow', steps: [], tags }))
       await run(['a', 'b', 'c', 'd'].map((n) => flowFile(`${n}.yaml`)), { result: file(), retries: 1, excludeTags: 'slow' })
-      expect(read()).toEqual({ exitCode: 1, runId: null, flows: { total: 4, passed: 2, flaky: 1, failed: 1, skipped: 1, notRun: 0 } })
+      expect(read()).toEqual({ exitCode: 1, runId: null, runUrl: null, flows: { total: 4, passed: 2, flaky: 1, failed: 1, skipped: 1, notRun: 0 } })
     })
 
     it('is written when no flow could start, over an earlier run\'s', async () => {
@@ -177,7 +177,7 @@ describe('cmdFlowRun exit codes (#543)', () => {
       fs.writeFileSync(file(), JSON.stringify({ exitCode: 0, runId: null, flows: { total: 1 } }))
       mocks.listDevices.mockResolvedValue([])
       await run([flowFile('a.yaml'), flowFile('b.yaml')], { result: file() })
-      expect(read()).toEqual({ exitCode: 2, runId: null, flows: { total: 2, passed: 0, flaky: 0, failed: 0, skipped: 0, notRun: 2 } })
+      expect(read()).toEqual({ exitCode: 2, runId: null, runUrl: null, flows: { total: 2, passed: 0, flaky: 0, failed: 0, skipped: 0, notRun: 2 } })
     })
 
     it('leaves the flows after a lost device as not run', async () => {
@@ -871,6 +871,101 @@ describe('cmdFlowRun records the run on the relay (A3)', () => {
     expect(errLines().find((l) => l.startsWith('run not recorded'))).toContain(says)
   })
 
+  describe('--dashboard-url and --summary', () => {
+    const written = (name: string) => fs.readFileSync(path.join(path.dirname(file), name), 'utf-8')
+    const at = (name: string) => path.join(path.dirname(file), name)
+    afterEach(() => { for (const n of ['r.json', 's.md']) fs.rmSync(at(n), { force: true }) })
+
+    it('links the run in CI at the address it was given, in the log, the result and the summary', async () => {
+      fakeRelay()
+      vi.stubEnv('CI', 'true')
+      fs.writeFileSync(at('s.md'), 'before\n')
+      mocks.runFlow.mockResolvedValue(resultOf('passed'))
+      await cmdFlowRun([file], { token: 'tflw_pat_x', relay: 'wss://relay.example.test', dashboardUrl: 'https://qa.example.test/login', result: at('r.json'), summary: at('s.md') })
+      const link = 'https://qa.example.test/automation/runs/run-1'
+      expect(console.log).toHaveBeenCalledWith(`recorded as run run-1: ${link}`)
+      expect(JSON.parse(written('r.json'))).toMatchObject({ runId: 'run-1', runUrl: link })
+      expect(written('s.md')).toMatch(/^before\n\n\n### tapflow: 1\/1 flows passed\n/)
+      expect(written('s.md')).toContain(`(${link})`)
+    })
+
+    it('shows the relay\'s address nowhere in CI without it', async () => {
+      fakeRelay()
+      vi.stubEnv('CI', 'true')
+      mocks.joinSession.mockResolvedValueOnce({ watchUrl: 'https://relay.example.test/automation/sessions/s1' })
+      mocks.runFlow.mockResolvedValue({ ...resultOf('failed', 'environment'), failureMessage: 'GET https://relay.example.test/x failed' })
+      await cmdFlowRun([file], { token: 'tflw_pat_x', relay: 'wss://relay.example.test', result: at('r.json'), summary: at('s.md') })
+      expect(JSON.parse(written('r.json'))).toMatchObject({ runId: 'run-1', runUrl: null })
+      expect(written('s.md')).toContain('GET \\*\\*\\*/x failed')
+      expect(written('r.json') + written('s.md') + vi.mocked(console.log).mock.calls.flat().join('')).not.toContain('relay.example.test')
+    })
+
+    // An agent on another Mac says in its own words why it could not reach the relay.
+    it('takes the address out of what an agent or a step reports, in the log and the JUnit report', async () => {
+      vi.stubEnv('CI', 'true')
+      const said = 'Could not reach the relay: connect ECONNREFUSED 203.0.113.9:443 (relay.example.test)'
+      const step = { index: 0, name: 'tapOn', status: 'failed', durationMs: 1, message: said }
+      mocks.runFlow.mockResolvedValue({ ...resultOf('failed', 'environment'), failureMessage: said, steps: [step] as never })
+      const junit = at('j.xml')
+      await cmdFlowRun([file], { relay: 'wss://relay.example.test', junit })
+      expect(JSON.stringify(mocks.toJUnitXml.mock.lastCall)).toContain('Could not reach the relay: connect ECONNREFUSED')
+      mocks.installApp.mockRejectedValueOnce(new Error(said))
+      await cmdFlowRun([file], { relay: 'wss://relay.example.test', build: 1 })
+      expect(errLines().some((l) => l.includes('Could not reach the relay'))).toBe(true)
+      const all = JSON.stringify([mocks.toJUnitXml.mock.lastCall, vi.mocked(console.log).mock.calls, errLines()])
+      expect(all).not.toMatch(/relay\.example|203\.0/)
+      fs.rmSync(junit, { force: true })
+    })
+
+    it('gives the printed link outside CI', async () => {
+      fakeRelay()
+      vi.stubEnv('CI', '')
+      mocks.runFlow.mockResolvedValue(resultOf('passed'))
+      await cmdFlowRun([file], { token: 'tflw_pat_x', result: at('r.json') })
+      expect(JSON.parse(written('r.json')).runUrl).toBe('http://localhost:4000/automation/runs/run-1')
+    })
+
+    it('lists a run that stopped before any flow, with why', async () => {
+      mocks.connect.mockRejectedValueOnce(new Error('getaddrinfo ENOTFOUND relay.example.test'))
+      await cmdFlowRun([file], { relay: 'wss://relay.example.test', summary: at('s.md') })
+      expect(process.exitCode).toBe(2)
+      expect(written('s.md')).toContain('cannot connect to relay at \\*\\*\\*: getaddrinfo ENOTFOUND')
+      expect(written('s.md')).toContain('| Not run |')
+      expect(written('s.md')).not.toContain('relay.example')
+    })
+
+    it.each([
+      ['a dashboard address of another scheme', { dashboardUrl: 'wss://relay.example.test' }],
+      ['a dashboard address that is none', { dashboardUrl: 'relay.example.test' }],
+      ['an empty dashboard address', { dashboardUrl: '' }],
+      ['a dashboard address with a password', { dashboardUrl: 'https://u:hunter2@relay.example.test' }],
+      ['one with a password and another scheme', { dashboardUrl: 'wss://u:hunter2@relay.example.test' }],
+      ['an empty summary path', { summary: ' ' }],
+      ['a summary path that is a folder', { summary: os.tmpdir() }],
+    ])('refuses %s before connecting', async (_what, opts) => {
+      await cmdFlowRun([file], opts)
+      expect(process.exitCode).toBe(2)
+      expect(mocks.connect).not.toHaveBeenCalled()
+      expect(errLines().join('\n')).not.toContain('hunter2')
+    })
+
+    // `--summary $OUT *.yaml` with OUT unset: the first flow becomes the path.
+    it('adds nothing to a flow file', async () => {
+      const text = fs.readFileSync(file, 'utf-8')
+      await cmdFlowRun(['other.yaml'], { summary: file })
+      expect(process.exitCode).toBe(2)
+      expect(fs.readFileSync(file, 'utf-8')).toBe(text)
+    })
+
+    it('does not fail a green run whose summary could not be written', async () => {
+      mocks.runFlow.mockImplementationOnce(async () => { fs.rmSync(at('s.md')); fs.mkdirSync(at('s.md')); return resultOf('passed') })
+      await cmdFlowRun([file], { summary: at('s.md') })
+      fs.rmdirSync(at('s.md'))
+      expect(process.exitCode).toBe(0)
+      expect(errLines().some((l) => l.startsWith('--summary was not written'))).toBe(true)
+    })
+  })
+
   it('says the record is incomplete beside its id when a later call failed', async () => {
     fakeRelay((u) => u.endsWith('/finish') ? Response.json({ error: 'boom' }, { status: 500 }) : defaultAnswer(u))
     mocks.runFlow.mockResolvedValue(resultOf('passed'))
@@ -988,11 +1083,17 @@ describe('cmdFlowRun records the run on the relay (A3)', () => {
     // The flow is mid-step when the signal arrives, and never finishes on its own.
     mocks.runFlow.mockImplementation(() => { process.emit('SIGINT', 'SIGINT'); return new Promise(() => {}) })
     const result = path.join(dir, 'result.json')
-    void cmdFlowRun([file], { token: 'tflw_pat_x', result })
+    const summary = path.join(dir, 'summary.md')
+    void cmdFlowRun([file], { token: 'tflw_pat_x', result, summary })
 
     expect(await exitCode).toBe(130)
+    // Added to, so written once: with the record's ID, which the first write of the result may not have had.
+    const text = fs.readFileSync(summary, 'utf-8')
+    expect(text.match(/### tapflow/g)).toHaveLength(1)
+    expect(text).toContain('cancelled (SIGINT)')
+    expect(text).toContain('/automation/runs/run-1')
     expect(JSON.parse(fs.readFileSync(result, 'utf-8'))).toEqual({
-      exitCode: 130, runId: 'run-1', flows: { total: 1, passed: 0, flaky: 0, failed: 0, skipped: 0, notRun: 1 },
+      exitCode: 130, runId: 'run-1', runUrl: 'http://localhost:4000/automation/runs/run-1', flows: { total: 1, passed: 0, flaky: 0, failed: 0, skipped: 0, notRun: 1 },
     })
     expect(relay.calls.at(-1)).toEqual({
       url: 'http://localhost:4000/api/v1/runs/run-1/finish',

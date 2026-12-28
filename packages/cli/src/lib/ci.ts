@@ -1,10 +1,4 @@
-/** `CI` is set by GitHub Actions, GitLab CI, CircleCI, Buildkite and most others (`false`, `0` and empty mean
- *  not CI). Jenkins and Azure Pipelines set no `CI`, so their own markers count too. */
-export function runningInCI(env: NodeJS.ProcessEnv = process.env): boolean {
-  const v = env['CI']
-  if (v !== undefined && v !== '' && v.toLowerCase() !== 'false' && v !== '0') return true
-  return Boolean(env['JENKINS_URL'] || env['TF_BUILD'])
-}
+import { runningInCI } from '@tapflowio/flow-runner'
 
 export interface CiContext {
   provider: string
