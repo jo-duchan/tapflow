@@ -70,14 +70,14 @@ export function readCredential(file: string, origin: string, warn?: (line: strin
     // Not refused: refusing would break a working setup on upgrade. Said, because the file holds a credential.
     if (process.platform !== 'win32' && (mode & 0o077) !== 0) warn?.(`${file} is readable by other users; run: chmod 600 ${file}`)
   } catch { /* the read above is what matters */ }
-  let parsed: Partial<CredentialsFile>
+  let parsed: Partial<CredentialsFile> | null
   try {
-    parsed = JSON.parse(raw) as Partial<CredentialsFile>
+    parsed = JSON.parse(raw) as Partial<CredentialsFile> | null
   } catch {
     warn?.(`${file} is not valid JSON; no token read from it`)
     return { token: '', origins: [] }
   }
-  const relays = parsed.relays && typeof parsed.relays === 'object' ? parsed.relays : {}
+  const relays = parsed?.relays && typeof parsed.relays === 'object' ? parsed.relays : {}
   const keys = Object.keys(relays)
   // Keys are compared as origins, so a file written by hand with `ws://127.0.0.1:4000/` still matches.
   const hit = keys.find((k) => {
