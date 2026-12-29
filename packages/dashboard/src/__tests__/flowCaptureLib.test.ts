@@ -1,7 +1,7 @@
 import { describe, it, expect } from 'vitest'
 import { parseFlow, type CapturedFlow, type CapturedStep, type FlowResult, type RawStep } from '@tapflowio/flow-runner/browser'
 import { askedReady, canGoTo, initialState, reachedStep, reduce, stepIndex, withAsked, type CaptureState } from '@/lib/flowCapture/machine'
-import { editChecks, editedCapture, exportedFlow, fileNameOf, flowOf, moveEdge, withEffects, yamlOf } from '@/lib/flowCapture/flow'
+import { editChecks, editedCapture, exportedFlow, fileNameOf, flowOf, moveEdge, numberOffers, withEffects, yamlOf } from '@/lib/flowCapture/flow'
 import { markOf, mirrorMark, touchOfMark } from '@/lib/flowCapture/marks'
 import type { ChromePayload } from '@tapflowio/protocol'
 
@@ -524,5 +524,114 @@ describe('checks set to ignore their numbers in Edit', () => {
     expect(exportedFlow(verifiedAgain(dropped, base), null)?.steps[0]).toEqual({ ...tapPlus, expect: { appear: [added] } })
     const restored = reduce(dropped, { type: 'restore-checks', index: 0 } as never)
     expect(editChecks(restored, 0).checks).toEqual([{ kind: 'appear', anchor: { text: 'Cart 5', role: 'text' }, loose: true }, { kind: 'appear', anchor: added }])
+  })
+})
+
+// #1460: after Verify, a check whose number differed is offered, and announced only where the touch has no check left.
+describe('checks left out because their number differed', () => {
+  const tapPlus = { type: 'tapOn', selector: { text: '+' } } as const
+  const cart = (n: string | number) => ({ text: `Cart ${n}`, role: 'text' })
+  const added = { text: 'Added', role: 'text' }
+  const look = (anchor: object, labels: string[], over: object = {}) => ({ anchor, labels, byItself: false, inPlace: true, movedOn: 1, ticks: false, ...over })
+  const stateWith = (matchSaw: unknown, verifySaw: unknown, byShape: unknown[], extra: object = {}) => {
+    const captured = { launchAdded: false, secrets: {}, steps: [{ raw: {}, step: tapPlus, observed: matchSaw }] }
+    const result = { name: 'f', status: 'passed', durationMs: 1, steps: [{ index: 0, name: 's0', status: 'passed', durationMs: 1, observed: verifySaw, byShape }] }
+    return { ...initialState, phase: 'verifying', reached: 3, captured, name: 'f', verify: { status: 'passed', done: 1, live: [], result }, ...extra } as unknown as CaptureState
+  }
+  const keep = (state: CaptureState, index: number, anchor: object) => reduce(state, { type: 'keep-number', index, anchor } as never)
+  const only = stateWith({ appear: [cart(5)] }, { appear: [cart(6)] }, [look(cart(5), ['Cart 6'])])
+
+  it('offers it where nothing is left to check, and keeps it without another Verify', () => {
+    expect(numberOffers(only, null)).toEqual([{ bare: true, offers: [{ index: 0, anchor: cart(5), seen: 'Cart 6', kept: false }] }])
+    expect(exportedFlow(only, null)?.steps[0]).toEqual(tapPlus)
+    const kept = keep(only, 0, cart(5))
+    expect(kept.verify).toBe(only.verify)
+    expect(kept.reached).toBe(3)
+    expect(exportedFlow(kept, null)?.steps[0]).toEqual({ ...tapPlus, expect: { appear: [{ ...cart(5), ignoreNumbers: true }] } })
+    expect(numberOffers(kept, null)[0]).toEqual({ bare: false, offers: [{ index: 0, anchor: cart(5), seen: 'Cart 6', kept: true }] })
+    // Edit shows it as its own number control would.
+    expect(editChecks(kept, 0).checks).toEqual([{ kind: 'appear', anchor: cart(5), loose: true }])
+    const undone = keep(kept, 0, cart(5))
+    expect(exportedFlow(undone, null)?.steps[0]).toEqual(tapPlus)
+    expect(numberOffers(undone, null)).toEqual(numberOffers(only, null))
+  })
+
+  it('does not call a touch bare that another check or the person\'s own expectation still covers', () => {
+    const other = stateWith({ appear: [cart(5), added] }, { appear: [cart(6), added] }, [look(cart(5), ['Cart 6'])])
+    expect(numberOffers(other, null)[0]).toMatchObject({ bare: false, offers: [{ kept: false }] })
+    const own = { ...only, expected: { 0: [{ text: 'Added' }] } } as CaptureState
+    expect(numberOffers({ ...own, verify: { ...only.verify!, result: { ...only.verify!.result!, steps: [...only.verify!.result!.steps, { index: 1, name: 'a', status: 'passed', durationMs: 1 }] } } } as CaptureState, null)[0])
+      .toMatchObject({ bare: false })
+  })
+
+  it('offers one on a bare touch, a number changed in place before one that is new', () => {
+    const likes = { text: 'Likes 3', role: 'text' }
+    const state = stateWith({ appear: [likes, cart(5)] }, null, [look(likes, ['Likes 9'], { inPlace: false }), look(cart(5), ['Cart 6'])])
+    expect(numberOffers(state, null)[0]!.offers).toEqual([{ index: 0, anchor: cart(5), seen: 'Cart 6', kept: false }])
+    // Still that one alone once it is kept.
+    expect(numberOffers(keep(state, 0, cart(5)), null)[0]!.offers).toHaveLength(1)
+  })
+
+  // Found on Android: a counter that ticked during the tap was offered in place of the cart's own number.
+  it('offers the number one touch changes before one that moves on most', () => {
+    const viewers = { text: 'Viewers 211', role: 'text' }
+    const state = stateWith({ appear: [viewers, cart(5)] }, null, [look(viewers, ['Viewers 217'], { movedOn: 4 }), look(cart(5), ['Cart 6'])])
+    expect(numberOffers(state, null)[0]!.offers.map((o) => o.anchor)).toEqual([cart(5)])
+  })
+
+  it.each([
+    ['moves by itself', look(cart(5), ['Cart 6'], { byItself: true })],
+    ['ticks over the run', look(cart(5), ['Cart 6'], { ticks: true })],
+    ['is the same number after all', look(cart(5), ['Cart 5'])],
+    ['reads as a time now', look(cart(5), ['Cart 5:30'])],
+  ])('offers nothing whose number %s', (_, seen) => {
+    expect(numberOffers(stateWith({ appear: [cart(5)] }, null, [seen]), null)[0]).toBeUndefined()
+  })
+
+  it('offers nothing whose new label is a check already, and one of two of the same shape', () => {
+    const row = (n: number) => ({ text: `Row ${n}`, role: 'text' })
+    const claimed = stateWith({ appear: [row(5), row(6)] }, { appear: [row(5)] }, [look(row(5), ['Row 5']), look(row(6), ['Row 5'])])
+    expect(numberOffers(claimed, null)[0]).toBeUndefined()
+    const other = stateWith({ appear: [added, row(5), row(6)] }, { appear: [added, row(8)] }, [look(row(5), ['Row 8']), look(row(6), ['Row 8'])])
+    expect(numberOffers(other, null)[0]!.offers).toHaveLength(1)
+  })
+
+  it('leaves out every check of one shape at once, as only one of them is shown', () => {
+    const [five, six] = [{ text: 'Row 5', role: 'text' }, { text: 'Row 6', role: 'text' }]
+    const looseChecks = { 0: [five, six].map((a) => `appear:${JSON.stringify(a)}`) }
+    const state = stateWith({ appear: [five, six] }, null, [look(five, ['Row 8']), look(six, ['Row 8'])], { looseChecks })
+    expect(numberOffers(state, null)[0]!.offers).toEqual([{ index: 0, anchor: five, seen: 'Row 8', kept: true }])
+    expect(exportedFlow(keep(state, 0, five), null)?.steps[0]).toEqual(tapPlus)
+  })
+
+  it('offers nothing that would show a secret, though only Verify\'s label holds it', () => {
+    const state = stateWith({ appear: [cart(5)] }, null, [look(cart(5), ['Cart 4821'])])
+    const secret = { ...state, captured: { ...state.captured!, secrets: { CODE: '4821' } } } as CaptureState
+    expect(numberOffers(state, null)[0]!.offers).toHaveLength(1)
+    expect(numberOffers(secret, null)[0]).toBeUndefined()
+  })
+
+  it('keeps a check set in Edit when Verify saw only a number too long to be a check, and drops one it never saw', () => {
+    const loose = { 0: [`appear:${JSON.stringify(cart(5))}`] }
+    const long = stateWith({ appear: [cart(5)] }, null, [look(cart(5), ['Cart 1,000'], { byItself: true })], { looseChecks: loose })
+    expect(exportedFlow(long, null)?.steps[0]).toEqual({ ...tapPlus, expect: { appear: [{ ...cart(5), ignoreNumbers: true }] } })
+    expect(exportedFlow(stateWith({ appear: [cart(5)] }, null, [], { looseChecks: loose }), null)?.steps[0]).toEqual(tapPlus)
+  })
+
+  // The flow's steps are not the captured ones by place: an added launch, a removed step and an expectation move them.
+  it('keeps the check of the step it was offered on when the flow\'s steps moved', () => {
+    const wait = { type: 'tapOn', selector: { text: 'Gone' } } as const
+    const back = { type: 'tapOn', selector: { text: 'Back' } } as const
+    const captured = { launchAdded: true, secrets: {}, steps: [
+      { raw: {}, step: wait }, { raw: {}, step: back }, { raw: {}, step: tapPlus, observed: { appear: [cart(5)] } },
+    ] }
+    const ran = (index: number, extra: object = {}) => ({ index, name: 's', status: 'passed', durationMs: 1, ...extra })
+    const state = { ...only, captured, removed: [0], expected: { 1: [{ text: 'Home' }] }, verify: { ...only.verify!, result: { name: 'f', status: 'passed', durationMs: 1, steps: [
+      ran(0), ran(1), ran(2), ran(3), ran(4, { observed: null, byShape: [look(cart(5), ['Cart 6'])] }),
+    ] } } } as unknown as CaptureState
+    // clearState, launchApp, tap Back, assertVisible Home, tap +.
+    expect(flowOf(state, 'com.app')?.steps.map((s) => s.type)).toEqual(['clearState', 'launchApp', 'tapOn', 'assertVisible', 'tapOn'])
+    expect(numberOffers(state, 'com.app')[4]).toEqual({ bare: true, offers: [{ index: 2, anchor: cart(5), seen: 'Cart 6', kept: false }] })
+    expect(exportedFlow(keep(state, 2, cart(5)), 'com.app')?.steps[4]).toHaveProperty('expect')
   })
 })

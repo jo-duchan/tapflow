@@ -1,5 +1,5 @@
 import {
-  agreeEffects, flowSteps, flowToYaml, mentionsSecret, secretPieces, selectorHoldsSecret, startsWithLaunch, withoutSecretAnchors, withoutSecretNames, type CapturedFlow, type CapturedStep, type Flow, type FlowResult, type Selector, type Step,
+  agreeEffects, flowSteps, flowToYaml, mentionsSecret, sameButNumbers, secretPieces, selectorHoldsSecret, startsWithLaunch, tellsTime, withoutSecretAnchors, withoutSecretNames, type CapturedFlow, type CapturedStep, type Flow, type FlowResult, type Selector, type Step,
   type EffectAnchor, type StepExpect,
 } from '@tapflowio/flow-runner/browser'
 import { checkKey, type CaptureState, type CheckKind } from './machine'
@@ -7,6 +7,12 @@ import { checkKey, type CaptureState, type CheckKind } from './machine'
 /** The captured flow as Edit left it: typed text made a secret, each touch followed by what the person expects it to
  *  bring, removed steps gone (with what was expected of them), renamed secrets renamed, values of unused secrets dropped. */
 export function editedCapture(state: Pick<CaptureState, 'captured' | 'removed' | 'renamed' | 'made' | 'expected' | 'droppedChecks' | 'looseChecks'>): CapturedFlow | null {
+  return editedSteps(state)?.edited ?? null
+}
+
+/** `editedCapture`, with the captured step each of its steps came from: `from[i]` is `edited.steps[i]`'s index into
+ *  `captured.steps`, which removed steps, expectations and steps said another way keep from being told by place. */
+function editedSteps(state: Parameters<typeof editedCapture>[0]): { edited: CapturedFlow; from: number[] } | null {
   const { captured, removed, renamed, made, expected, droppedChecks, looseChecks } = state
   if (!captured) return null
   const values: Record<string, string> = { ...captured.secrets }
@@ -19,6 +25,7 @@ export function editedCapture(state: Pick<CaptureState, 'captured' | 'removed' |
   const shows = (sel: Selector) => !holdsSecret(sel, hidden)
   let launchWithheld = false
   // One pass over the captured steps, by their own indices: what is removed and what is expected are both keyed by them.
+  const from: number[] = []
   const steps = captured.steps
     .flatMap((s, i): CapturedStep[] => {
       if (removed.includes(i)) return []
@@ -35,6 +42,7 @@ export function editedCapture(state: Pick<CaptureState, 'captured' | 'removed' |
       const step = changed ? { ...named, observed: loosened(withoutChecks(named.observed!, droppedChecks?.[i] ?? []), looseChecks?.[i] ?? []) } : named
       if (s.step?.type === 'launchApp' && step.step === null) launchWithheld = true
       const checks = (expected[i] ?? []).filter(shows).map((selector): CapturedStep => ({ raw: s.raw, step: { type: 'assertVisible', selector } }))
+      from.push(i, ...checks.map(() => i))
       return [step, ...checks]
     })
     .map((s) => s.step?.type === 'inputSecret' && renamed[s.step.name] !== undefined
@@ -49,7 +57,7 @@ export function editedCapture(state: Pick<CaptureState, 'captured' | 'removed' |
   // A launch left out for a secret in its arguments may be the one the flow started with: then it gets the plain launch
   // `flowSteps` adds, never a flow that clears the app and touches it unlaunched (CodeRabbit, #1253). A launch the person
   // removed is left as it was.
-  return { ...captured, steps, secrets, launchAdded: captured.launchAdded || (launchWithheld && !startsWithLaunch(steps)) }
+  return { from, edited: { ...captured, steps, secrets, launchAdded: captured.launchAdded || (launchWithheld && !startsWithLaunch(steps)) } }
 }
 
 /** Match's look of a touch with the appear checks set to ignore their numbers marked so. */
@@ -156,7 +164,8 @@ export function withEffects(flow: Omit<Flow, 'file'>, verified: FlowResult | und
   const byMatch = new Map<Step, StepExpect | null>()
   for (const m of matched) if (m.step && m.observed !== undefined) byMatch.set(m.step, m.observed)
   // Paired by identity here, then by position in the rule MCP's capture writes by too (flow-runner `agreeEffects`).
-  const { steps } = agreeEffects(flow, flow.steps.map((_, i) => verified.steps[i]?.observed ?? null), flow.steps.map((step) => byMatch.get(step)))
+  const { steps } = agreeEffects(flow, flow.steps.map((_, i) => verified.steps[i]?.observed ?? null), flow.steps.map((step) => byMatch.get(step)),
+    flow.steps.map((_, i) => verified.steps[i]?.byShape?.map((l) => l.anchor)))
   return { ...flow, ...(verified.viewport ? { viewport: verified.viewport } : {}), steps }
 }
 
@@ -170,6 +179,69 @@ export function exportedFlow(state: Pick<CaptureState, 'captured' | 'removed' | 
   // The exit for what Verify saw: its engine hides only the secrets this flow types, not a removed step's made value nor
   // a piece of one, which the file must not hold either.
   return withoutSecretAnchors(flow, secretValues(state))
+}
+
+/** A check left out because its number differed between Match and Verify (#1460), which the person can keep. */
+export interface NumberOffer {
+  /** Into `captured.steps`, with Match's anchor: what `keep-number` takes. */
+  index: number
+  anchor: EffectAnchor
+  /** The label Verify saw in its place. */
+  seen: string
+  kept: boolean
+}
+
+export interface StepOffers {
+  /** The touch has no check at all, the person's own expectation included: worth saying before it is asked for. */
+  bare: boolean
+  offers: NumberOffer[]
+}
+
+/**
+ * What Verify's screen offers on each step of the flow it ran. Not one Verify saw change by itself, one that reads as a
+ * time, or one whose new label another check already holds: kept, that one would check nothing more. On a touch with no
+ * other check, one is enough to notice it breaking, so one is offered: a number the touch changed in place first, as a
+ * count it sets is; of those, the one that moved on the fewest touches, which a ticker usually is not; then Match's own order.
+ */
+export function numberOffers(state: Parameters<typeof exportedFlow>[0], appId: string | null): Array<StepOffers | undefined> {
+  const result = state.verify?.result
+  const edited = editedSteps(state)
+  const flow = exportedFlow(state, appId)
+  if (!result || !edited || !flow) return []
+  // By the flow Verify ran: `exportedFlow` makes new objects of the steps it writes an `expect` on.
+  const ran = flowFrom(edited.edited, state, appId).steps
+  if (result.steps.length !== ran.length) return []
+  const cameFrom = new Map(edited.edited.steps.flatMap((s, i) => (s.step ? [[s.step, edited.from[i]!] as const] : [])))
+  const hidden = secretValues(state)
+  return ran.map((step, i): StepOffers | undefined => {
+    const index = cameFrom.get(step)
+    const looks = result.steps[i]?.byShape
+    if (index === undefined || !looks?.length) return undefined
+    const written = flow.steps[i]!
+    const expect = 'expect' in written ? written.expect : undefined
+    const exact = (expect?.appear ?? []).filter((a) => !a.ignoreNumbers)
+    const loose = state.looseChecks?.[index] ?? []
+    const all: Array<NumberOffer & { inPlace: boolean; movedOn: number }> = []
+    for (const { anchor: given, labels, byItself, inPlace, movedOn, ticks } of looks) {
+      const { ignoreNumbers: _set, ...anchor } = given
+      const claimed = exact.filter((a) => sameButNumbers(a, anchor)).map((a) => a.text)
+      const seen = labels.find((l) => !claimed.includes(l))
+      if (byItself || ticks || seen === undefined || anchor.text === undefined || labels.includes(anchor.text) || tellsTime(seen)) continue
+      if ([anchor.id, anchor.text, ...labels].some((v) => v !== undefined && mentionsSecret(v, hidden))) continue
+      const offer = { index, anchor, seen, kept: loose.includes(checkKey('appear', anchor)), inPlace, movedOn }
+      const twin = all.findIndex((o) => sameButNumbers(o.anchor, anchor))
+      if (twin < 0) all.push(offer)
+      else if (offer.kept && !all[twin]!.kept) all[twin] = offer
+    }
+    if (all.length === 0) return undefined
+    const plain = ({ inPlace: _, movedOn: __, ...o }: (typeof all)[number]): NumberOffer => o
+    const isOffer = (a: EffectAnchor) => a.ignoreNumbers === true && all.some((o) => sameButNumbers(o.anchor, a))
+    const others = (expect?.appear ?? []).some((a) => !isOffer(a)) || Boolean(expect?.gone?.length) || flow.steps[i + 1]?.type === 'assertVisible'
+    if (others) return { bare: false, offers: all.map(plain) }
+    const kept = all.filter((o) => o.kept)
+    const first = [...all].sort((a, b) => Number(b.inPlace) - Number(a.inPlace) || a.movedOn - b.movedOn)[0]!
+    return kept.length > 0 ? { bare: false, offers: kept.map(plain) } : { bare: true, offers: [plain(first)] }
+  })
 }
 
 export function yamlOf(flow: Omit<Flow, 'file'>): string {

@@ -2,7 +2,10 @@ import { Pace, positions, TRANSITION_MS, type LastAction } from './pace.js'
 import type { UIElement } from '@tapflowio/agent-core'
 import type { ChromePayload, LaunchApplied, LaunchOptions, NetworkStatePayload, ReachResult } from '@tapflowio/protocol'
 import { EXPECTING_STEPS, type Flow, type InElement, type KeyModifier, type NetworkPosition, type Selector, type Step, type ScrollDirection, type Viewport } from './schema.js'
-import { describeAnchor, effectPending, EffectWatch, observeEffect, judgeEffect, unmetAnchors, type EffectVerdict, type StepExpect } from './effect.js'
+import {
+  cameLate, describeAnchor, elementAt, effectPending, EffectWatch, judgeEffect, looksByShape, NumberMoves, observeEffect, unmetAnchors,
+  type EffectAnchor, type EffectVerdict, type ShapeLook, type StepExpect, type TouchReads,
+} from './effect.js'
 import { matchSelector } from './selector.js'
 import { AIMED, contains, holds, sameBox, sitsIn } from './capture/match.js'
 import { controlIn, controlSelectors, onOff, pressedAgain, REACH_AGREE, sameFrame, type Pressed } from './controls.js'
@@ -144,6 +147,10 @@ export interface EngineOptions {
   /** With `observeEffects`, touches not to watch, as the flow holds them: watching one waits its screen out, and the
    *  request a `setNetwork` right after it is there to cut would be over (`cutShort`). */
   notObserved?: ReadonlySet<Step>
+  /** With `observeEffects`, anchors to look for with any number after a touch, by its step as the flow holds it
+   *  (`StepResult.byShape`): what another look saw the touch bring, whose number may differ here (#1460). Costs one more
+   *  read, and only where one of them came late. */
+  judgeByShape?: ReadonlyMap<Step, readonly EffectAnchor[]>
   /**
    * Where the network is left when a flow that switched it ends (default online). `offline` for a host whose caller had
    * the device offline before the flow: `run_flow`.
@@ -195,6 +202,8 @@ export interface StepResult {
   /** With `observeEffects`, on a touch step: what the touch was seen to do, `null` when nothing that may be an anchor
    *  changed. Absent when the screen could not be read around it. */
   observed?: StepExpect | null
+  /** With `judgeByShape`, on its step: the anchors the touch brought with any number. Absent when it brought none. */
+  byShape?: ShapeLook[]
   /** On a `turnOn` / `turnOff` whose press reached the device, passed or failed: one that fails after it must not be
    *  touched again by a host with another way to make the touch (Flow Capture's Match). */
   pressed?: true
@@ -233,6 +242,7 @@ interface StepReport {
   turned?: { tree: UIElement[]; control: UIElement }
   effect?: StepResult['effect']
   observed?: StepExpect | null
+  byShape?: ShapeLook[]
 }
 
 export type { SelectorSuggestion }
@@ -1225,9 +1235,10 @@ const OBSERVE_CONFIRM_MS = 1_500
 
 async function observeTouch(
   driver: FlowDriver, before: UIElement[] | undefined, timeoutMs: number, pollIntervalMs: number,
-  watch: EffectWatch, opts: { hidden: string[]; touched?: UIElement }, clock: EngineClock = REAL_CLOCK,
-): Promise<StepExpect | null | undefined> {
+  watch: EffectWatch, opts: { hidden: string[]; touched?: UIElement }, anchors: readonly EffectAnchor[] = [], moved?: (reads: TouchReads, looks: ShapeLook[]) => void, clock: EngineClock = REAL_CLOCK,
+): Promise<{ observed: StepExpect | null; byShape: ShapeLook[] } | undefined> {
   if (!before) return undefined
+  const previous = watch.lastScreen
   try {
     const read = (signal: AbortSignal) => driver.queryUITree(signal).then((elements) => ({ elements }))
     const after = await waitForStableScreen(read, { timeoutMs, pollIntervalMs, clock })
@@ -1243,14 +1254,22 @@ async function observeTouch(
     // left out, which leaves the flow checking less, never failing wrongly.
     // A number that moved between the settled read and this one changes by itself, on either call (second review of #1498).
     const earlier = after.elements
-    if (observeEffect(earlier, confirm, confirm, { hidden: opts.hidden, earlier })?.appear) {
+    const lateEffect = Boolean(observeEffect(earlier, confirm, confirm, { hidden: opts.hidden, earlier })?.appear)
+    // A number that came late is none of that, as it reads as one changing by itself: the read more tells the two apart
+    // for the anchors looked for by shape alone, and `watch` never sees it.
+    const lateNumber = anchors.some((a) => cameLate(a, { before, after: earlier, confirm }))
+    let again: UIElement[] | undefined
+    if (lateEffect || lateNumber) {
       await clock.sleep(OBSERVE_CONFIRM_MS)
       // A read that fails here leaves only the late one unconfirmed: what the first two reads agreed on is still the
       // touch's, and dropping it left the next touch to take a toast that went by itself as its own (CodeRabbit, #1503).
-      const again = await readScreen(driver, timeoutMs).catch(() => undefined)
-      if (again) return watch.observe(before, confirm, again, { ...opts, earlier })
+      again = await readScreen(driver, timeoutMs).catch(() => undefined)
     }
-    return watch.observe(before, after.elements, confirm, opts)
+    const observed = lateEffect && again ? watch.observe(before, confirm, again, { ...opts, earlier }) : watch.observe(before, earlier, confirm, opts)
+    const reads = { before, after: earlier, confirm, again, previous }
+    const byShape = looksByShape(anchors, reads)
+    moved?.(reads, byShape)
+    return { observed, byShape }
   } catch {
     // Watching is for the person verifying; a read that fails here says nothing about the step, which the next one reads.
     return undefined
@@ -2061,6 +2080,7 @@ async function runSteps(flow: Flow, driver: FlowDriver, options: EngineOptions, 
   let screenshotMissed = false
   // What earlier touches brought, kept across steps that changed nothing — a toast outlives a step or two (review of #1125).
   const effects = new EffectWatch()
+  const moves = options.judgeByShape ? new NumberMoves([...options.judgeByShape.values()].flat()) : undefined
 
   for (const [index, step] of flow.steps.entries()) {
     const started = describeStep(step)
@@ -2075,6 +2095,7 @@ async function runSteps(flow: Flow, driver: FlowDriver, options: EngineOptions, 
     const touched = () => ({
       ...(report.reach ? { reach: report.reach } : {}), ...(report.reachNote ? { reachNote: report.reachNote } : {}),
       ...(report.effect ? { effect: report.effect } : {}), ...(report.observed !== undefined ? { observed: report.observed } : {}),
+      ...(report.byShape?.length ? { byShape: report.byShape } : {}),
       ...(report.pressed ? { pressed: report.pressed } : {}),
     })
     const expect = EXPECTING_STEPS.has(step.type) ? (step as { expect?: StepExpect }).expect : undefined
@@ -2103,10 +2124,14 @@ async function runSteps(flow: Flow, driver: FlowDriver, options: EngineOptions, 
       if (expect && !SELF_PACED.has(step.type)) await confirmEffect(paced, expect, report, timeoutMs, pace)
       // A turn too: what it brought must not be taken for a later touch's.
       if (watch && observing) {
-        report.observed = await observeTouch(paced, report.screen, timeoutMs, pollIntervalMs, effects, {
+        const at = step.type === 'tapPoint' || step.type === 'longPressPoint' ? elementAt(report.screen ?? [], step.at) : undefined
+        const target = at ?? started
+        const look = await observeTouch(paced, report.screen, timeoutMs, pollIntervalMs, effects, {
           hidden: Object.values(options.secrets ?? {}),
           ...(report.touched ? { touched: report.touched } : {}),
-        }, options.clock)
+        }, options.judgeByShape?.get(step), (reads, looks) => moves?.touched(target, reads, looks), options.clock)
+        report.observed = look?.observed
+        report.byShape = look?.byShape
       }
       network.assertHeld()
       // Known only once the launch answers, so the start mark carries the name without the relay's defaults.

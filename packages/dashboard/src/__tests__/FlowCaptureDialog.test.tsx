@@ -437,7 +437,7 @@ describe('VerifyScreen', () => {
   // The count said the step it was on twice ("2 of 2") until the result came, and moved the line as it grew.
   it('counts through the flow\'s own steps, in the room of the widest count', () => {
     const running = { ...initialState, phase: 'verifying' as const, verify: { status: 'running' as const, done: 2, live: [] } }
-    render(<VerifyScreen state={running} tap={{ surface: () => null } as never} touch={null} total={15}
+    render(<VerifyScreen offers={[]} onKeepNumber={vi.fn()} state={running} tap={{ surface: () => null } as never} touch={null} total={15}
       onExport={vi.fn()} onBack={vi.fn()} primaryRef={{ current: null }} />)
     const status = screen.getByRole('status')
     expect(status).toHaveTextContent('Running step 3 of 15')
@@ -450,10 +450,10 @@ describe('VerifyScreen', () => {
     const running = { ...initialState, phase: 'verifying' as const, verify: { status: 'running' as const, done: 1, live: [] } }
     const onBack = vi.fn()
     const props = { tap: { surface: () => null } as never, touch: null, total: 3, onExport: vi.fn(), onBack, primaryRef: { current: null } }
-    const { rerender } = render(<VerifyScreen state={running} {...props} />)
+    const { rerender } = render(<VerifyScreen offers={[]} onKeepNumber={vi.fn()} state={running} {...props} />)
     const button = screen.getByRole('button', { name: 'Continue' })
     button.focus()
-    rerender(<VerifyScreen state={{ ...running, error: 'the connection to the relay closed' }} {...props} />)
+    rerender(<VerifyScreen offers={[]} onKeepNumber={vi.fn()} state={{ ...running, error: 'the connection to the relay closed' }} {...props} />)
     expect(screen.getAllByRole('button', { name: 'Back to Edit' })).toHaveLength(1)
     expect(screen.queryByRole('button', { name: 'Export anyway' })).toBeNull()
     expect(button).toHaveFocus()
@@ -469,7 +469,7 @@ describe('VerifyScreen', () => {
       { index: 1, name: 'tapOn("Row 23")', status: 'running' as const, startedAt: 1200 },
     ] } }
     const props = { tap: { surface: () => null } as never, touch: null, total: 3, onExport: vi.fn(), onBack: vi.fn(), primaryRef: { current: null } }
-    const { rerender } = render(<VerifyScreen state={live} {...props} />)
+    const { rerender } = render(<VerifyScreen offers={[]} onKeepNumber={vi.fn()} state={live} {...props} />)
     const list = screen.getByRole('list', { name: 'Verify' })
     expect(within(list).getByText('launchApp')).toBeInTheDocument()
     expect(within(list).getByText('1.2s')).toBeInTheDocument()
@@ -480,7 +480,7 @@ describe('VerifyScreen', () => {
         suggestions: [{ yaml: 'tapOn: "Row 22"', element: { role: 'button', label: 'Row 22' } }] },
       { index: 2, name: 'tapOn("Submit")', status: 'skipped', durationMs: 0 },
     ] } as never } }
-    rerender(<VerifyScreen state={failed} {...props} />)
+    rerender(<VerifyScreen offers={[]} onKeepNumber={vi.fn()} state={failed} {...props} />)
     const why = screen.getByRole('button', { name: /tapOn\("Row 23"\)/ })
     expect(why).toHaveAttribute('aria-expanded', 'true')
     expect(screen.getByText('tapOn: "Row 22"')).toBeInTheDocument()
@@ -494,12 +494,12 @@ describe('VerifyScreen', () => {
     const props = { tap: { surface: () => null } as never, touch: null, total: 3, onExport: vi.fn(), onBack: vi.fn(), primaryRef: { current: null } }
     const step0 = { index: 0, name: 'launchApp', status: 'passed' as const, startedAt: 0, durationMs: 1200 }
     const one = { ...initialState, phase: 'verifying' as const, verify: { status: 'running' as const, done: 0, live: [step0] } }
-    const { rerender } = render(<VerifyScreen state={one} {...props} />)
+    const { rerender } = render(<VerifyScreen offers={[]} onKeepNumber={vi.fn()} state={one} {...props} />)
     const list = screen.getByRole('list', { name: 'Verify' })
     Object.defineProperty(list, 'scrollHeight', { configurable: true, value: 300 })
     Object.defineProperty(list, 'clientHeight', { configurable: true, value: 100 })
     const two = { ...one, verify: { ...one.verify, done: 1, live: [step0, { index: 1, name: 'tapOn("Row 23")', status: 'running' as const, startedAt: 1200 }] } }
-    rerender(<VerifyScreen state={two} {...props} />)
+    rerender(<VerifyScreen offers={[]} onKeepNumber={vi.fn()} state={two} {...props} />)
     expect(list.scrollTop).toBe(300)
     Object.defineProperty(list, 'scrollHeight', { configurable: true, value: 900 })
     const failed = { ...two, verify: { ...two.verify, status: 'failed' as const, result: { status: 'failed', steps: [
@@ -507,7 +507,7 @@ describe('VerifyScreen', () => {
       { index: 1, name: 'tapOn("Row 23")', status: 'failed', durationMs: 10000, message: 'no element matched "Row 23" within 10s' },
       { index: 2, name: 'tapOn("Submit")', status: 'skipped', durationMs: 0 },
     ] } as never } }
-    rerender(<VerifyScreen state={failed} {...props} />)
+    rerender(<VerifyScreen offers={[]} onKeepNumber={vi.fn()} state={failed} {...props} />)
     expect(list.scrollTop).toBe(300)
   })
 
@@ -518,7 +518,7 @@ describe('VerifyScreen', () => {
       { index: 0, name: 'tapOn("Row 13")', status: 'passed', durationMs: 900, reach: 'unchecked', reachNote: 'old agent' },
       { index: 1, name: 'tapOn("Save")', status: 'passed', durationMs: 900, reach: 'verified' },
     ] } as never } }
-    render(<VerifyScreen state={passed} {...props} />)
+    render(<VerifyScreen offers={[]} onKeepNumber={vi.fn()} state={passed} {...props} />)
     expect(screen.getByRole('button', { name: /tapOn\("Row 13"\)/ })).toHaveAttribute('aria-expanded', 'true')
     expect(screen.getByText(/Not checked to land on its element \(old agent\)/)).toBeInTheDocument()
     expect(screen.queryByRole('button', { name: /tapOn\("Save"\)/ })).toBeNull()
@@ -532,7 +532,7 @@ describe('VerifyScreen', () => {
       { index: 0, name: 'tapOn("Row 13")', status: 'passed', durationMs: 900, reach: 'verified', observed: null },
       { index: 1, name: 'tapOn("Save")', status: 'passed', durationMs: 900, reach: 'verified', observed: { appear: [{ text: 'Saved', role: 'text' }], gone: [{ id: 'save' }] } },
     ] } as never } }
-    render(<VerifyScreen state={passed} {...props} />)
+    render(<VerifyScreen offers={[]} onKeepNumber={vi.fn()} state={passed} {...props} />)
     expect(screen.getByRole('button', { name: /tapOn\("Row 13"\)/ })).toHaveAttribute('aria-expanded', 'true')
     expect(screen.getByText(/Nothing on the screen changed after this touch/)).toBeInTheDocument()
     const save = screen.getByRole('button', { name: /tapOn\("Save"\)/ })
@@ -550,7 +550,7 @@ describe('VerifyScreen', () => {
       { index: 0, name: 'tapOn("Save")', status: 'passed', durationMs: 900, reach: 'verified', observed: saw },
       { index: 1, name: 'tapOn("Back")', status: 'passed', durationMs: 900, reach: 'verified', observed: saw },
     ] } as never } }
-    render(<VerifyScreen state={passed} {...props} written={[{ appear: [{ text: 'Saved', role: 'text' }] }, undefined]} />)
+    render(<VerifyScreen offers={[]} onKeepNumber={vi.fn()} state={passed} {...props} written={[{ appear: [{ text: 'Saved', role: 'text' }] }, undefined]} />)
     fireEvent.click(screen.getByRole('button', { name: /tapOn\("Save"\)/ }))
     expect(screen.getByText('A run checks that "Saved" appears after this touch.')).toBeInTheDocument()
     fireEvent.click(screen.getByRole('button', { name: /tapOn\("Back"\)/ }))
@@ -619,7 +619,7 @@ describe('focus through a run', () => {
   // With nothing to hold, focus fell to the page when Verify began and stayed there after it finished.
   it('has its primary button there, busy, while Verify runs', () => {
     const running = { ...initialState, phase: 'verifying' as const, verify: { status: 'running' as const, done: 0, live: [] } }
-    render(<VerifyScreen state={running} tap={tapStub} touch={touch} total={3} onExport={vi.fn()} onBack={vi.fn()} primaryRef={{ current: null }} />)
+    render(<VerifyScreen offers={[]} onKeepNumber={vi.fn()} state={running} tap={tapStub} touch={touch} total={3} onExport={vi.fn()} onBack={vi.fn()} primaryRef={{ current: null }} />)
     expect(screen.getByRole('button', { name: 'Continue' })).toHaveAttribute('aria-disabled', 'true')
   })
 })
@@ -643,5 +643,74 @@ describe('ExportScreen', () => {
     expect(window.getSelection()?.toString()).toContain('secret: PASSWORD')
     await userEvent.click(screen.getByRole('button', { name: 'Done' }))
     expect(onDone).toHaveBeenCalled()
+  })
+})
+
+// #1460: what Verify says of a check left out because its number differed.
+describe('VerifyScreen, a check whose number differed', () => {
+  const anchor = { text: 'Cart 5', role: 'text' }
+  const passed = { ...initialState, phase: 'verifying' as const, verify: { status: 'passed' as const, done: 2, live: [], result: { status: 'passed', steps: [
+    { index: 0, name: 'tapOn("+")', status: 'passed', durationMs: 900, observed: null, byShape: [{ anchor, labels: ['Cart 6'], byItself: false, inPlace: true, movedOn: 1, ticks: false }] },
+    { index: 1, name: 'tapOn("Like")', status: 'passed', durationMs: 900, observed: { appear: [{ text: 'Liked' }] } },
+  ] } as never } }
+  const props = { tap: { surface: () => null } as never, touch: null, total: 2, onExport: vi.fn(), onBack: vi.fn(), primaryRef: { current: null } }
+  const offer = (kept: boolean) => ({ index: 7, anchor, seen: 'Cart 6', kept })
+  const liked = { appear: [{ text: 'Liked' }] }
+  const row = (name: RegExp) => screen.getByRole('button', { name })
+
+  it('opens the step with no check left onto the offer, and keeps it in place', async () => {
+    const onKeepNumber = vi.fn()
+    const { rerender } = render(<VerifyScreen {...props} state={passed} written={[undefined, liked]} offers={[{ bare: true, offers: [offer(false)] }, undefined]} onKeepNumber={onKeepNumber} />)
+    expect(screen.getByText('1 step has no check left: its number differed from Match')).toBeInTheDocument()
+    expect(row(/tapOn\("\+"\)/)).toHaveAttribute('aria-expanded', 'true')
+    expect(screen.getByText('“Cart 5” in Match was “Cart 6” here, so a run will not check it.')).toBeInTheDocument()
+    expect(screen.queryByText(/Nothing on the screen changed/)).toBeNull()
+    const button = screen.getByRole('button', { name: 'Keep with any number “Cart 5”' })
+    await userEvent.click(button)
+    expect(onKeepNumber).toHaveBeenCalledWith(offer(false))
+    rerender(<VerifyScreen {...props} state={passed} written={[{ appear: [{ ...anchor, ignoreNumbers: true }] }, liked]} offers={[{ bare: false, offers: [offer(true)] }, undefined]} onKeepNumber={onKeepNumber} />)
+    expect(row(/tapOn\("\+"\)/)).toHaveAttribute('aria-expanded', 'true')
+    expect(screen.getByText('A run checks that "Cart 5" (any number) appears after this touch.')).toBeInTheDocument()
+    expect(screen.getByText('Every step with a differing number has a check again')).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Leave out “Cart 5”' })).toHaveFocus()
+  })
+
+  it('says nothing of it on a step another check covers, until the step is opened', async () => {
+    render(<VerifyScreen {...props} state={passed} written={[liked, liked]} offers={[{ bare: false, offers: [offer(false)] }, undefined]} onKeepNumber={vi.fn()} />)
+    expect(screen.queryByText(/no check left/)).toBeNull()
+    expect(row(/tapOn\("\+"\)/)).toHaveAttribute('aria-expanded', 'false')
+    await userEvent.click(row(/tapOn\("\+"\)/))
+    expect(screen.getByRole('button', { name: /Keep with any number/ })).toBeInTheDocument()
+  })
+
+  // Review of #1460: a ticker under an overlay that took the touch is not the touch's change.
+  it('still warns that nothing changed when only a number moving by itself did', () => {
+    const steps = [{ index: 0, name: 'tapOn("+")', status: 'passed', durationMs: 900, observed: null, byShape: [{ anchor, labels: ['Cart 8'], byItself: true, inPlace: true, movedOn: 1, ticks: false }] }]
+    const ticking = { ...passed, verify: { ...passed.verify, result: { status: 'passed', steps } as never } }
+    render(<VerifyScreen {...props} state={ticking} written={[undefined]} offers={[undefined]} onKeepNumber={vi.fn()} />)
+    expect(row(/tapOn\("\+"\)/)).toHaveAttribute('aria-expanded', 'true')
+    expect(screen.getByText(/Nothing on the screen changed/)).toBeInTheDocument()
+    expect(screen.queryByText(/A run does not check what this touch changes/)).toBeNull()
+  })
+
+  // Three buttons that change one total look like a ticker over the run; the touch did change it all the same.
+  it('does not say nothing changed for a number only the whole run takes for a ticker', () => {
+    const steps = [{ index: 0, name: 'tapOn("+")', status: 'passed', durationMs: 900, observed: null, byShape: [{ anchor, labels: ['Cart 8'], byItself: false, inPlace: true, movedOn: 3, ticks: true }] }]
+    render(<VerifyScreen {...props} state={{ ...passed, verify: { ...passed.verify, result: { status: 'passed', steps } as never } }} written={[undefined]} offers={[undefined]} onKeepNumber={vi.fn()} />)
+    expect(row(/tapOn\("\+"\)/)).toHaveAttribute('aria-expanded', 'false')
+  })
+
+  it('says no second Verify is needed only when this one passed, and keeps the focus when another offer takes the place', async () => {
+    const view = (state: typeof passed, o: ReturnType<typeof offer>) => (
+      <VerifyScreen {...props} state={state} written={[undefined, liked]} offers={[{ bare: true, offers: [o] }, undefined]} onKeepNumber={vi.fn()} />)
+    const { rerender } = render(view(passed, offer(false)))
+    expect(screen.getByText(/No need to verify again/)).toBeInTheDocument()
+    await userEvent.click(screen.getByRole('button', { name: /Keep with any number/ }))
+    rerender(view(passed, { ...offer(false), anchor: { text: 'Likes 3', role: 'text' } }))
+    expect(screen.getByRole('button', { name: 'Keep with any number “Likes 3”' })).toHaveFocus()
+    const result = { ...(passed.verify.result as object), status: 'failed' } as never
+    rerender(view({ ...passed, verify: { ...passed.verify, result } }, offer(false)))
+    expect(screen.getByText(/keep the check with any number/)).toBeInTheDocument()
+    expect(screen.queryByText(/No need to verify again/)).toBeNull()
   })
 })

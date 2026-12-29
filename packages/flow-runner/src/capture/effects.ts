@@ -1,4 +1,4 @@
-import { agreedEffect, type EffectAnchor, type StepExpect } from '../effect.js'
+import { agreedEffect, sameButNumbers, type EffectAnchor, type StepExpect } from '../effect.js'
 import { EXPECTING_STEPS, type Step } from '../schema.js'
 import { mentionsSecret } from './secrets.js'
 
@@ -14,19 +14,36 @@ export type EffectLook = StepExpect | null | undefined
  * `second[i]` are looks at `flow.steps[i]`. Where the second look did not watch a step, the first stands alone (Manual:
  * a touch Match could not watch keeps what Verify saw); where they share nothing, the step gets no `expect`. Only the
  * touches a replay judges an `expect` on take one. A step with nothing agreed is returned as the same object.
+ *
+ * `shown[i]` is what the first look met of the second's anchors with any number (`StepResult.byShape`, #1460). One of them
+ * the person set to ignore its numbers is kept, also where the first look has no anchor to pair it with: "Cart 1,000" is
+ * too long a number to be one, and a run would find it all the same.
  */
-export function agreeEffects<F extends { steps: Step[] }>(flow: F, first: readonly EffectLook[], second: readonly EffectLook[]): F {
+export function agreeEffects<F extends { steps: Step[] }>(flow: F, first: readonly EffectLook[], second: readonly EffectLook[], shown: ReadonlyArray<readonly EffectAnchor[] | undefined> = []): F {
   return {
     ...flow,
     steps: flow.steps.map((step, i): Step => {
       const one = first[i] ?? null
       const other = second[i]
-      const seen = other !== undefined ? agreedEffect(one, other) : one
+      const seen = other !== undefined ? withShown(agreedEffect(one, other), other, shown[i]) : one
       if (!seen || !EXPECTING_STEPS.has(step.type)) return step
       return { ...step, expect: seen } as Step
     }),
   }
 }
+
+function withShown(agreed: StepExpect | null, second: StepExpect | null, shown: readonly EffectAnchor[] = []): StepExpect | null {
+  const appear = [...(agreed?.appear ?? [])]
+  for (const a of second?.appear ?? []) {
+    if (!a.ignoreNumbers || appear.some((b) => b.ignoreNumbers && sameButNumbers(a, b))) continue
+    if (shown.some((s) => sameAnchor(s, a))) appear.push(a)
+  }
+  return appear.length === (agreed?.appear?.length ?? 0) ? agreed : { ...agreed, appear }
+}
+
+/** One anchor, whether or not either is set to ignore its numbers. */
+const sameAnchor = (a: EffectAnchor, b: EffectAnchor): boolean =>
+  JSON.stringify({ ...a, ignoreNumbers: undefined }) === JSON.stringify({ ...b, ignoreNumbers: undefined })
 
 /**
  * The flow with no effect anchor naming a secret's value or a piece of one (`hidden`): the exit for what a replay saw,

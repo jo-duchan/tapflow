@@ -112,3 +112,28 @@ describe('Verify begun while a stopped Match is still ending', () => {
     expect(screen.getByText(copy.resetting)).toBeTruthy()
   })
 })
+
+// #1460: from what the run saw, through the offer and its button, to the file.
+describe('a check whose number differed in Verify', () => {
+  it('is written with any number once it is kept, with no second Verify', async () => {
+    relay()
+    const cart = { text: 'Cart 5', role: 'text' }
+    vi.mocked(verifyFlow).mockClear()
+    vi.mocked(matchRange).mockImplementationOnce(async (_t, _c, _l, steps, range) =>
+      steps.slice(range.start, range.end).map((raw) => (raw.kind === 'launch'
+        ? { raw, step: { type: 'launchApp' } } : { raw, step: { type: 'tapOn', selector: { text: '+' } }, observed: { appear: [cart] } }) as CapturedStep))
+    vi.mocked(verifyFlow).mockImplementationOnce(async (_t, _c, _l, flow) => ({
+      name: 'f', status: 'passed', durationMs: 1,
+      steps: flow.steps.map((s, index) => ({ index, name: s.type, status: 'passed' as const, durationMs: 1,
+        ...(s.type === 'tapOn' ? { observed: null, byShape: [{ anchor: cart, labels: ['Cart 6'], byItself: false, inPlace: true, movedOn: 1, ticks: false }] } : {}) })),
+    }))
+    render(withQuery(<FlowCaptureDialog tap={tap} returnFocusRef={{ current: null }} onClose={vi.fn()} />))
+    await userEvent.click(await screen.findByRole('button', { name: 'Continue' }))
+    await userEvent.click(await screen.findByRole('button', { name: copy.verifyAndExport }))
+    await userEvent.click((await screen.findAllByRole('button', { name: 'Keep with any number “Cart 5”' }))[0]!)
+    expect(screen.getAllByRole('button', { name: 'Leave out “Cart 5”' }).length).toBeGreaterThan(0)
+    await userEvent.click(screen.getByRole('button', { name: 'Continue' }))
+    await waitFor(() => expect(document.body.textContent).toMatch(/Cart 5.*ignoreNumbers: true/s))
+    expect(verifyFlow).toHaveBeenCalledTimes(1)
+  })
+})
