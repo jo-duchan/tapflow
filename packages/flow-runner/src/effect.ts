@@ -204,6 +204,11 @@ export interface ShapeLook {
   byItself: boolean
   /** A label of its shape was on the screen before the touch: the touch changed its number. */
   inPlace: boolean
+  /** On how many different touches of the run (by what they touched) a number of its shape moved: one for a count its
+   *  button sets, however often it is pressed, and most of them for a ticker. */
+  movedOn: number
+  /** By the whole run it is a ticker (`NumberMoves`). Its own field, as it says nothing sure of this touch. */
+  ticks: boolean
 }
 
 /** The screens around one touch: before it, once settled, a moment later, and one more read when something came late.
@@ -221,22 +226,79 @@ export interface TouchReads {
 export const cameLate = (a: EffectAnchor, { before, after, confirm }: TouchReads): boolean =>
   labelsAnew(a, after, before).length === 0 && labelsAnew(a, confirm, before).length > 0
 
+/** Whether a number of the anchor's shape changed from one screen to the other: one label of it left and another came. */
+const numberMoved = (a: EffectAnchor, from: readonly UIElement[] | undefined, to: readonly UIElement[] | undefined): boolean =>
+  from !== undefined && to !== undefined && labelsAnew(a, to, from).length > 0 && labelsAnew(a, from, to).length > 0
+
+/** A number that moved on this many different touches, and on over half of those it was on the screen for, is a ticker. */
+const TICKER_TOUCHES = 3
+
+/**
+ * Tells a ticker by the whole run, where one touch cannot: one that ticks every few seconds moves while a touch is watched
+ * and stands still between the reads that would give it away. Offered, it was asked about on every touch that did nothing
+ * (measured, a 4 s ticker on Android 15). Counted by what was touched, so a count one button sets is not a ticker for
+ * being pressed five times, and only where the screen shows one label of the shape before and after: a price on one screen
+ * and another on the next moved nothing. A total that three buttons change can be taken for a ticker, so this decides
+ * only what is offered (`ticks`), never what the touch is said to have done; a run of fewer touches can still offer one.
+ * Keeps every look so far up to date.
+ */
+export class NumberMoves {
+  private readonly looks: ShapeLook[] = []
+  private readonly shapes: Map<string, { anchor: EffectAnchor; on: Set<string>; shown: Set<string> }>
+
+  constructor(anchors: Iterable<EffectAnchor>) {
+    this.shapes = new Map([...anchors].map((anchor) => [shapeKey(anchor), { anchor, on: new Set(), shown: new Set() }]))
+  }
+
+  touched(target: string, reads: TouchReads, looks: readonly ShapeLook[]): void {
+    this.looks.push(...looks)
+    for (const s of this.shapes.values()) {
+      // From the touch before, so a tick between the two counts; a screen without the label has nothing to compare.
+      const from = onlyLabel(s.anchor, reads.previous ?? reads.before)
+      const to = onlyLabel(s.anchor, reads.again ?? reads.confirm)
+      if (from === undefined || to === undefined) continue
+      s.shown.add(target)
+      if (from !== to) s.on.add(target)
+    }
+    for (const look of this.looks) {
+      const s = this.shapes.get(shapeKey(look.anchor))
+      if (!s) continue
+      look.movedOn = s.on.size
+      look.ticks = s.on.size >= TICKER_TOUCHES && s.on.size * 2 > s.shown.size
+    }
+  }
+}
+
+/** The label of the one element an anchor of this shape may be shown on; `undefined` for none, or for several. */
+function onlyLabel(a: EffectAnchor, tree: readonly UIElement[]): string | undefined {
+  const labels = [...shapeLabels(a, tree)]
+  return labels.length === 1 && labels[0]![1] === 1 ? labels[0]![0] : undefined
+}
+
+/** What a touch at a point was on, for telling two touches of one button from touches of two: the smallest element there,
+ *  as no two presses of a finger land on the same point. */
+export function elementAt(tree: readonly UIElement[], [x, y]: readonly [number, number]): string | undefined {
+  const [e] = tree.filter(({ frame: f }) => x >= f.x && y >= f.y && x <= f.x + f.width && y <= f.y + f.height)
+    .sort((a, b) => a.frame.width * a.frame.height - b.frame.width * b.frame.height)
+  return e && JSON.stringify([e.identifier, e.role, e.frame])
+}
+
 /**
  * Which of `anchors` the touch brought with any number, judged as a run judges one that ignores numbers (`shownAnew`), on
  * the last read. `byItself` looks at the elements the anchor may be shown on, by the shape that takes `1,000` for one
  * number, where `driftingShapes` would miss 999 going to 1,000. It also looks between the last touch and this one, which
  * is what a ticker slower than the reads around a touch gives itself away by; one that moves only while the touch is
- * watched cannot be told apart. A step in between that changed the number counts too: an offer missed, never a wrong one.
+ * watched cannot be told apart here (`movedOn` ranks it below what one touch changes). A step in between that changed the number counts too: an offer missed, never a wrong one.
  */
 export function looksByShape(anchors: readonly EffectAnchor[], reads: TouchReads): ShapeLook[] {
   const { before, after, confirm, again, previous } = reads
   return anchors.flatMap((anchor): ShapeLook[] => {
     const labels = labelsAnew(anchor, again ?? confirm, before)
     if (labels.length === 0) return []
-    const moved = (from: readonly UIElement[] | undefined, to: readonly UIElement[] | undefined) =>
-      from !== undefined && to !== undefined && labelsAnew(anchor, to, from).length > 0 && labelsAnew(anchor, from, to).length > 0
-    const byItself = moved(previous, before) || moved(confirm, again) || (cameLate(anchor, reads) ? !again : moved(after, confirm))
-    return [{ anchor, labels, byItself, inPlace: shapeLabels(anchor, before).size > 0 }]
+    const byItself = numberMoved(anchor, previous, before) || numberMoved(anchor, confirm, again)
+      || labelsAnew(anchor, confirm, before).length === 0 // Only on the read made after it settled: nothing confirmed it.
+      || (cameLate(anchor, reads) ? !again : numberMoved(anchor, after, confirm))
+    return [{ anchor, labels, byItself, inPlace: shapeLabels(anchor, before).size > 0, movedOn: 0, ticks: false }]
   })
 }
 

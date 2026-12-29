@@ -125,7 +125,7 @@ describe('a check whose number differed in Verify', () => {
     vi.mocked(verifyFlow).mockImplementationOnce(async (_t, _c, _l, flow) => ({
       name: 'f', status: 'passed', durationMs: 1,
       steps: flow.steps.map((s, index) => ({ index, name: s.type, status: 'passed' as const, durationMs: 1,
-        ...(s.type === 'tapOn' ? { observed: null, byShape: [{ anchor: cart, labels: ['Cart 6'], byItself: false, inPlace: true }] } : {}) })),
+        ...(s.type === 'tapOn' ? { observed: null, byShape: [{ anchor: cart, labels: ['Cart 6'], byItself: false, inPlace: true, movedOn: 1, ticks: false }] } : {}) })),
     }))
     render(withQuery(<FlowCaptureDialog tap={tap} returnFocusRef={{ current: null }} onClose={vi.fn()} />))
     await userEvent.click(await screen.findByRole('button', { name: 'Continue' }))

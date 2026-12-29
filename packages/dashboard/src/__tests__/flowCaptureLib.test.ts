@@ -532,7 +532,7 @@ describe('checks left out because their number differed', () => {
   const tapPlus = { type: 'tapOn', selector: { text: '+' } } as const
   const cart = (n: string | number) => ({ text: `Cart ${n}`, role: 'text' })
   const added = { text: 'Added', role: 'text' }
-  const look = (anchor: object, labels: string[], over: object = {}) => ({ anchor, labels, byItself: false, inPlace: true, ...over })
+  const look = (anchor: object, labels: string[], over: object = {}) => ({ anchor, labels, byItself: false, inPlace: true, movedOn: 1, ticks: false, ...over })
   const stateWith = (matchSaw: unknown, verifySaw: unknown, byShape: unknown[], extra: object = {}) => {
     const captured = { launchAdded: false, secrets: {}, steps: [{ raw: {}, step: tapPlus, observed: matchSaw }] }
     const result = { name: 'f', status: 'passed', durationMs: 1, steps: [{ index: 0, name: 's0', status: 'passed', durationMs: 1, observed: verifySaw, byShape }] }
@@ -572,8 +572,16 @@ describe('checks left out because their number differed', () => {
     expect(numberOffers(keep(state, 0, cart(5)), null)[0]!.offers).toHaveLength(1)
   })
 
+  // Found on Android: a counter that ticked during the tap was offered in place of the cart's own number.
+  it('offers the number one touch changes before one that moves on most', () => {
+    const viewers = { text: 'Viewers 211', role: 'text' }
+    const state = stateWith({ appear: [viewers, cart(5)] }, null, [look(viewers, ['Viewers 217'], { movedOn: 4 }), look(cart(5), ['Cart 6'])])
+    expect(numberOffers(state, null)[0]!.offers.map((o) => o.anchor)).toEqual([cart(5)])
+  })
+
   it.each([
     ['moves by itself', look(cart(5), ['Cart 6'], { byItself: true })],
+    ['ticks over the run', look(cart(5), ['Cart 6'], { ticks: true })],
     ['is the same number after all', look(cart(5), ['Cart 5'])],
     ['reads as a time now', look(cart(5), ['Cart 5:30'])],
   ])('offers nothing whose number %s', (_, seen) => {

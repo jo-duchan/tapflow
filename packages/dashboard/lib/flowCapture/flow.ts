@@ -201,7 +201,7 @@ export interface StepOffers {
  * What Verify's screen offers on each step of the flow it ran. Not one Verify saw change by itself, one that reads as a
  * time, or one whose new label another check already holds: kept, that one would check nothing more. On a touch with no
  * other check, one is enough to notice it breaking, so one is offered: a number the touch changed in place first, as a
- * count it sets is, then Match's own order.
+ * count it sets is; of those, the one that moved on the fewest touches, which a ticker usually is not; then Match's own order.
  */
 export function numberOffers(state: Parameters<typeof exportedFlow>[0], appId: string | null): Array<StepOffers | undefined> {
   const result = state.verify?.result
@@ -221,25 +221,26 @@ export function numberOffers(state: Parameters<typeof exportedFlow>[0], appId: s
     const expect = 'expect' in written ? written.expect : undefined
     const exact = (expect?.appear ?? []).filter((a) => !a.ignoreNumbers)
     const loose = state.looseChecks?.[index] ?? []
-    const all: Array<NumberOffer & { inPlace: boolean }> = []
-    for (const { anchor: given, labels, byItself, inPlace } of looks) {
+    const all: Array<NumberOffer & { inPlace: boolean; movedOn: number }> = []
+    for (const { anchor: given, labels, byItself, inPlace, movedOn, ticks } of looks) {
       const { ignoreNumbers: _set, ...anchor } = given
       const claimed = exact.filter((a) => sameButNumbers(a, anchor)).map((a) => a.text)
       const seen = labels.find((l) => !claimed.includes(l))
-      if (byItself || seen === undefined || anchor.text === undefined || labels.includes(anchor.text) || tellsTime(seen)) continue
+      if (byItself || ticks || seen === undefined || anchor.text === undefined || labels.includes(anchor.text) || tellsTime(seen)) continue
       if ([anchor.id, anchor.text, ...labels].some((v) => v !== undefined && mentionsSecret(v, hidden))) continue
-      const offer = { index, anchor, seen, kept: loose.includes(checkKey('appear', anchor)), inPlace }
+      const offer = { index, anchor, seen, kept: loose.includes(checkKey('appear', anchor)), inPlace, movedOn }
       const twin = all.findIndex((o) => sameButNumbers(o.anchor, anchor))
       if (twin < 0) all.push(offer)
       else if (offer.kept && !all[twin]!.kept) all[twin] = offer
     }
     if (all.length === 0) return undefined
-    const plain = ({ inPlace: _, ...o }: (typeof all)[number]): NumberOffer => o
+    const plain = ({ inPlace: _, movedOn: __, ...o }: (typeof all)[number]): NumberOffer => o
     const isOffer = (a: EffectAnchor) => a.ignoreNumbers === true && all.some((o) => sameButNumbers(o.anchor, a))
     const others = (expect?.appear ?? []).some((a) => !isOffer(a)) || Boolean(expect?.gone?.length) || flow.steps[i + 1]?.type === 'assertVisible'
     if (others) return { bare: false, offers: all.map(plain) }
     const kept = all.filter((o) => o.kept)
-    return kept.length > 0 ? { bare: false, offers: kept.map(plain) } : { bare: true, offers: [plain(all.find((o) => o.inPlace) ?? all[0]!)] }
+    const first = [...all].sort((a, b) => Number(b.inPlace) - Number(a.inPlace) || a.movedOn - b.movedOn)[0]!
+    return kept.length > 0 ? { bare: false, offers: kept.map(plain) } : { bare: true, offers: [plain(first)] }
   })
 }
 

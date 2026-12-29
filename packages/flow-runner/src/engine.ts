@@ -3,8 +3,8 @@ import type { UIElement } from '@tapflowio/agent-core'
 import type { ChromePayload, LaunchApplied, LaunchOptions, NetworkStatePayload, ReachResult } from '@tapflowio/protocol'
 import { EXPECTING_STEPS, type Flow, type InElement, type KeyModifier, type NetworkPosition, type Selector, type Step, type ScrollDirection, type Viewport } from './schema.js'
 import {
-  cameLate, describeAnchor, effectPending, EffectWatch, judgeEffect, looksByShape, observeEffect, unmetAnchors,
-  type EffectAnchor, type EffectVerdict, type ShapeLook, type StepExpect,
+  cameLate, describeAnchor, elementAt, effectPending, EffectWatch, judgeEffect, looksByShape, NumberMoves, observeEffect, unmetAnchors,
+  type EffectAnchor, type EffectVerdict, type ShapeLook, type StepExpect, type TouchReads,
 } from './effect.js'
 import { matchSelector } from './selector.js'
 import { AIMED, contains, holds, sameBox, sitsIn } from './capture/match.js'
@@ -1235,7 +1235,7 @@ const OBSERVE_CONFIRM_MS = 1_500
 
 async function observeTouch(
   driver: FlowDriver, before: UIElement[] | undefined, timeoutMs: number, pollIntervalMs: number,
-  watch: EffectWatch, opts: { hidden: string[]; touched?: UIElement }, anchors: readonly EffectAnchor[] = [], clock: EngineClock = REAL_CLOCK,
+  watch: EffectWatch, opts: { hidden: string[]; touched?: UIElement }, anchors: readonly EffectAnchor[] = [], moved?: (reads: TouchReads, looks: ShapeLook[]) => void, clock: EngineClock = REAL_CLOCK,
 ): Promise<{ observed: StepExpect | null; byShape: ShapeLook[] } | undefined> {
   if (!before) return undefined
   const previous = watch.lastScreen
@@ -1266,7 +1266,10 @@ async function observeTouch(
       again = await readScreen(driver, timeoutMs).catch(() => undefined)
     }
     const observed = lateEffect && again ? watch.observe(before, confirm, again, { ...opts, earlier }) : watch.observe(before, earlier, confirm, opts)
-    return { observed, byShape: looksByShape(anchors, { before, after: earlier, confirm, again, previous }) }
+    const reads = { before, after: earlier, confirm, again, previous }
+    const byShape = looksByShape(anchors, reads)
+    moved?.(reads, byShape)
+    return { observed, byShape }
   } catch {
     // Watching is for the person verifying; a read that fails here says nothing about the step, which the next one reads.
     return undefined
@@ -2077,6 +2080,7 @@ async function runSteps(flow: Flow, driver: FlowDriver, options: EngineOptions, 
   let screenshotMissed = false
   // What earlier touches brought, kept across steps that changed nothing — a toast outlives a step or two (review of #1125).
   const effects = new EffectWatch()
+  const moves = options.judgeByShape ? new NumberMoves([...options.judgeByShape.values()].flat()) : undefined
 
   for (const [index, step] of flow.steps.entries()) {
     const started = describeStep(step)
@@ -2120,10 +2124,12 @@ async function runSteps(flow: Flow, driver: FlowDriver, options: EngineOptions, 
       if (expect && !SELF_PACED.has(step.type)) await confirmEffect(paced, expect, report, timeoutMs, pace)
       // A turn too: what it brought must not be taken for a later touch's.
       if (watch && observing) {
+        const at = step.type === 'tapPoint' || step.type === 'longPressPoint' ? elementAt(report.screen ?? [], step.at) : undefined
+        const target = at ?? started
         const look = await observeTouch(paced, report.screen, timeoutMs, pollIntervalMs, effects, {
           hidden: Object.values(options.secrets ?? {}),
           ...(report.touched ? { touched: report.touched } : {}),
-        }, options.judgeByShape?.get(step), options.clock)
+        }, options.judgeByShape?.get(step), (reads, looks) => moves?.touched(target, reads, looks), options.clock)
         report.observed = look?.observed
         report.byShape = look?.byShape
       }

@@ -650,7 +650,7 @@ describe('ExportScreen', () => {
 describe('VerifyScreen, a check whose number differed', () => {
   const anchor = { text: 'Cart 5', role: 'text' }
   const passed = { ...initialState, phase: 'verifying' as const, verify: { status: 'passed' as const, done: 2, live: [], result: { status: 'passed', steps: [
-    { index: 0, name: 'tapOn("+")', status: 'passed', durationMs: 900, observed: null, byShape: [{ anchor, labels: ['Cart 6'], byItself: false, inPlace: true }] },
+    { index: 0, name: 'tapOn("+")', status: 'passed', durationMs: 900, observed: null, byShape: [{ anchor, labels: ['Cart 6'], byItself: false, inPlace: true, movedOn: 1, ticks: false }] },
     { index: 1, name: 'tapOn("Like")', status: 'passed', durationMs: 900, observed: { appear: [{ text: 'Liked' }] } },
   ] } as never } }
   const props = { tap: { surface: () => null } as never, touch: null, total: 2, onExport: vi.fn(), onBack: vi.fn(), primaryRef: { current: null } }
@@ -685,12 +685,19 @@ describe('VerifyScreen, a check whose number differed', () => {
 
   // Review of #1460: a ticker under an overlay that took the touch is not the touch's change.
   it('still warns that nothing changed when only a number moving by itself did', () => {
-    const steps = [{ index: 0, name: 'tapOn("+")', status: 'passed', durationMs: 900, observed: null, byShape: [{ anchor, labels: ['Cart 8'], byItself: true, inPlace: true }] }]
+    const steps = [{ index: 0, name: 'tapOn("+")', status: 'passed', durationMs: 900, observed: null, byShape: [{ anchor, labels: ['Cart 8'], byItself: true, inPlace: true, movedOn: 1, ticks: false }] }]
     const ticking = { ...passed, verify: { ...passed.verify, result: { status: 'passed', steps } as never } }
     render(<VerifyScreen {...props} state={ticking} written={[undefined]} offers={[undefined]} onKeepNumber={vi.fn()} />)
     expect(row(/tapOn\("\+"\)/)).toHaveAttribute('aria-expanded', 'true')
     expect(screen.getByText(/Nothing on the screen changed/)).toBeInTheDocument()
     expect(screen.queryByText(/A run does not check what this touch changes/)).toBeNull()
+  })
+
+  // Three buttons that change one total look like a ticker over the run; the touch did change it all the same.
+  it('does not say nothing changed for a number only the whole run takes for a ticker', () => {
+    const steps = [{ index: 0, name: 'tapOn("+")', status: 'passed', durationMs: 900, observed: null, byShape: [{ anchor, labels: ['Cart 8'], byItself: false, inPlace: true, movedOn: 3, ticks: true }] }]
+    render(<VerifyScreen {...props} state={{ ...passed, verify: { ...passed.verify, result: { status: 'passed', steps } as never } }} written={[undefined]} offers={[undefined]} onKeepNumber={vi.fn()} />)
+    expect(row(/tapOn\("\+"\)/)).toHaveAttribute('aria-expanded', 'false')
   })
 
   it('says no second Verify is needed only when this one passed, and keeps the focus when another offer takes the place', async () => {

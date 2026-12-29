@@ -15,7 +15,7 @@ const cart = { text: 'Cart 5', role: 'text' }
 describe('looksByShape', () => {
   it('finds a number the touch changed in place', () => {
     expect(looksByShape([cart], { before: [el('Cart 5')], after: [el('Cart 6')], confirm: [el('Cart 6')] }))
-      .toEqual([{ anchor: cart, labels: ['Cart 6'], byItself: false, inPlace: true }])
+      .toEqual([{ anchor: cart, labels: ['Cart 6'], byItself: false, inPlace: true, movedOn: 0, ticks: false }])
   })
 
   it('finds one that is new on the screen, and tells it from one changed in place', () => {
@@ -47,6 +47,12 @@ describe('looksByShape', () => {
     expect(looksByShape([cart], late)[0]).toMatchObject({ byItself: true })
     // Back to what it was: it did not last.
     expect(looksByShape([cart], { ...late, again: [el('Cart 5')] })).toEqual([])
+  })
+
+  // Another effect that came late asks for the extra read; a number first seen there was confirmed by none (CodeRabbit, #1597).
+  it('does not take a number only the extra read found for the touch\'s', () => {
+    const reads = { before: [], after: [], confirm: [el('Saved')], again: [el('Saved'), el('Cart 6')] }
+    expect(looksByShape([cart], reads)[0]).toMatchObject({ labels: ['Cart 6'], byItself: true })
   })
 
   it('looks only at elements the anchor may be shown on', () => {
@@ -100,7 +106,7 @@ describe('a run asked to judge anchors by shape', () => {
 
   it('says what it saw, and leaves what it observed as it was', async () => {
     const { step, confirms } = await run(() => 'Cart 6')
-    expect(step.byShape).toEqual([{ anchor: cart, labels: ['Cart 6'], byItself: false, inPlace: true }])
+    expect(step.byShape).toEqual([{ anchor: cart, labels: ['Cart 6'], byItself: false, inPlace: true, movedOn: 1, ticks: false }])
     expect(confirms).toBe(1)
     const plain = await run(() => 'Cart 6', false)
     expect(plain.step).not.toHaveProperty('byShape')
@@ -110,7 +116,7 @@ describe('a run asked to judge anchors by shape', () => {
   it('reads once more for a number that came late, only when asked, and observes the same', async () => {
     const late = (n: number) => (n <= 3 ? 'Cart 5' : 'Cart 6')
     const { step, confirms } = await run(late)
-    expect(step.byShape).toEqual([{ anchor: cart, labels: ['Cart 6'], byItself: false, inPlace: true }])
+    expect(step.byShape).toEqual([{ anchor: cart, labels: ['Cart 6'], byItself: false, inPlace: true, movedOn: 1, ticks: false }])
     expect(confirms).toBe(2)
     const plain = await run(late, false)
     expect(plain.confirms).toBe(1)
@@ -151,6 +157,48 @@ describe('a run asked to judge anchors by shape', () => {
     }
     expect(await go(0)).toBe(false)
     expect(await go(1)).toBe(true)
+  })
+
+  // A 4 s ticker on Android: between the reads around a touch it stood still, and it was offered on every one. `at` is a
+  // tap's point; `viewers` is what the screen shows after `done` taps, `undefined` for a screen without it.
+  type Tap = string | [number, number]
+  const ticking = async (taps: Tap[], viewers: (done: number, reads: number) => string[] = (n) => [`Viewers ${200 + n}`]) => {
+    let done = 0
+    let reads = 0
+    let now = 0
+    let cartNow = 5
+    const buttons = ['+', 'A', 'B', 'C', 'D', 'E'].map((l, i) => el(l, { role: 'button', frame: { x: 0.1, y: 0.5 + i / 20, width: 0.3, height: 0.04 } }))
+    const driver = {
+      queryUITree: vi.fn(async () => [...buttons, el(`Cart ${cartNow}`), ...viewers(done, ++reads).map((l, i) => el(l, { frame: { x: 0.1, y: 0.3 + i / 20, width: 0.3, height: 0.04 } }))]),
+      tap: vi.fn(async (_x: number, y: number) => { done++; reads = 0; if (y < 0.545) cartNow++ }),
+    } as unknown as FlowDriver
+    const flow = parseFlow(`steps:\n${taps.map((t) => `  - tapOn: ${JSON.stringify(t)}\n`).join('')}`, 'f.yaml')
+    const result = await runFlow(flow, driver, {
+      pollIntervalMs: 500, defaultTimeoutMs: 10_000, observeEffects: true, clock: { now: () => now, sleep: async (ms) => { now += ms } },
+      judgeByShape: new Map([[flow.steps[0]!, [{ text: 'Viewers 190', role: 'text' }, { text: 'Cart 4', role: 'text' }]]]),
+    })
+    return Object.fromEntries(result.steps[0]!.byShape!.map((l) => [l.anchor.text!.split(' ')[0], [l.movedOn, l.ticks]]))
+  }
+
+  it('takes a number that moves on most of what is touched for a ticker, and leaves its look at the touch as it was', async () => {
+    expect(await ticking(['+', 'A', 'B'])).toEqual({ Viewers: [3, true], Cart: [1, false] })
+  })
+
+  it('does not take one for it that one button moves, however often it is pressed, nor on two touches', async () => {
+    expect(await ticking(['+', '+', '+', '+', 'A'])).toEqual({ Viewers: [2, false], Cart: [1, false] })
+    expect((await ticking([[0.2, 0.51], [0.21, 0.52], [0.22, 0.53]]))['Cart']).toEqual([1, false])
+  })
+
+  it('goes by the touches it was on the screen for', async () => {
+    const all: Tap[] = ['+', 'A', 'B', 'C', 'D', 'E']
+    expect((await ticking(all, (n) => [`Viewers ${200 + Math.min(n, 3)}`]))['Viewers']).toEqual([3, false])
+    expect((await ticking(all, (n) => (n <= 3 ? [`Viewers ${200 + n}`] : [])))['Viewers']).toEqual([3, true])
+  })
+
+  it('counts a tick between two touches, and not one label giving way to another in a list', async () => {
+    // After the first touch it ticks only once a touch has been read (4 reads), before the next one is made.
+    expect((await ticking(['+', 'A', 'B', 'C'], (n, reads) => [`Viewers ${200 + n + (n > 0 && reads > 4 ? 1 : 0)}`]))['Viewers']).toEqual([4, true])
+    expect((await ticking(['+', 'A', 'B'], (n) => [`Viewers ${n}`, `Viewers ${n + 1}`]))['Viewers']).toEqual([0, false])
   })
 
   it('has no look when the touch did nothing', async () => {
