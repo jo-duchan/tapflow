@@ -62,7 +62,9 @@ export function pipeRequest(req: http.IncomingMessage, parser: Writable): void {
   // busboy also emits that error once per malformed part, so each route listens with `once`: a body with two
   // such parts made the route answer twice, and the throw from the second answer escaped the same way. This
   // listener is the one that stays for every later error, so it must not be removed or made `once` too: an
-  // 'error' with no listener throws.
+  // 'error' with no listener throws. And each route's 'finish' returns when 'error' has answered: busboy can still
+  // finish after reporting a part it held while `end()` arrived (seen with busboy alone and a slow writer; not
+  // reproduced through the relay).
   let errored = false
   parser.on('error', () => { errored = true })
   req.on('close', () => {

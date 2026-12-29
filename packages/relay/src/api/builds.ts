@@ -777,6 +777,7 @@ export function handleUploadBuild(
   })
 
   bb.on('finish', async () => {
+    if (failed) return // answered by 'error'; see pipeRequest
     // A failed write rejects this, and an uncaught rejection in this async listener would end the relay.
     // `pipeUpload` has already removed the file.
     try {

@@ -50,6 +50,7 @@ export function handleUpdateProfile(
   })
 
   bb.on('finish', async () => {
+    if (failed) return // answered by 'error'; see pipeRequest
     if (sizeError) {
       if (stagedPath) unlinkSafe(stagedPath, 'oversized avatar')
       return json(res, 400, { error: 'Max 2MB for avatar' })

@@ -70,6 +70,7 @@ export function handleAccept(
   })
 
   bb.on('finish', () => {
+    if (res.headersSent) return // answered by 'error'; see pipeRequest
     if (formTooLarge) return json(res, 413, { error: 'Body too large' })
     if (sizeError) return json(res, 400, { error: 'Max 2MB for avatar' })
 
