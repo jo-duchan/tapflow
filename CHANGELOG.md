@@ -46,6 +46,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Security
 
 - **The agents refuse a boot or a shutdown of another session's device too.** The relay has done so since 0.38.0 ([GHSA-5vwh-v5pm-gjc2](https://github.com/jo-duchan/tapflow/security/advisories/GHSA-5vwh-v5pm-gjc2)), and that alone closes the hole. The iOS and Android agents now check it as well, which also covers an updated agent connected to an older relay.
+- **A multipart upload with malformed parts no longer stops the relay** ([GHSA-839c-jg69-wj42](https://github.com/jo-duchan/tapflow/security/advisories/GHSA-839c-jg69-wj42)). busboy reports each part whose header is malformed and reads on, and each upload route answered every report, so a body with two such parts made the second answer throw out of the relay. Accepting an invitation needs no sign-in, so anyone who could reach the relay could stop it with one small request. This is the case GHSA-9q7f-p82q-6r7x (0.27.1) left: that fix covered a body that ends inside a file. Each route now answers the first error only. Update the relay. Thanks to Fausto Daluiso (Zenita Group) for the report.
 
 ## [0.38.1] - 2026-12-27
 
