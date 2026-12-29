@@ -43,6 +43,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - **On Android, Bring device online waits until the device has a network again.** The button showed the device online about two seconds before its network was back, so a request made right away failed. Taking the device offline waits in the same way. The wait is at most five seconds. If the device still has a network five seconds after going offline, tapflow says it could not confirm the change. Update the agent on the Mac.
 - **An Android emulator left offline goes back online before it is reported ready.** It used to start going back online only afterwards, so an app launched right away, as a flow run does, could start offline. It could also undo a **Take device offline** pressed at that moment. tapflow waits up to five seconds for the network, so starting such an emulator takes about two seconds longer.
 
+### Security
+
+- **The agents refuse a boot or a shutdown of another session's device too.** The relay has done so since 0.38.0 ([GHSA-5vwh-v5pm-gjc2](https://github.com/jo-duchan/tapflow/security/advisories/GHSA-5vwh-v5pm-gjc2)), and that alone closes the hole. The iOS and Android agents now check it as well, which also covers an updated agent connected to an older relay.
+
 ## [0.38.1] - 2026-12-27
 
 ### Changed

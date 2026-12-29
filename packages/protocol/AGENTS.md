@@ -254,6 +254,12 @@ attempted — listed at the declaration, so a consumer may say the device was no
 It is the one member of this pair a consumer **should** correlate — `shutdownDevice` awaits both halves on
 one predicate, since matching only `-done` would leave the fix invisible to the caller it was written for.
 
+**`payload.deviceId` of a boot or a shutdown must be the session's device, and both the relay and the agent check it.**
+Ownership is judged by `sessionId` alone, so a frame acted on by its device id reaches a device someone else holds
+(GHSA-5vwh-v5pm-gjc2). The relay refuses it first; the agent's check is for a relay without that one (#1576). A new
+agent path takes its device from the session's state, not from the message. The agent answers a refused boot only when
+it carries a `requestId`, since an uncorrelated `device:boot-error` means a dead stream; a refused shutdown always.
+
 **Optional means the reply's echo is enforced by tests alone.** `<Pair>ReplyBody` cannot be built for an
 optional field — `Omit<T,'sessionId'|'requestId'>` is satisfied by an object that simply has no correlator, so
 the excess-property trick that catches a freshly minted id has nothing to bite on. Everything the compiler does

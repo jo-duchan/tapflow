@@ -218,6 +218,14 @@ export const BOOT_NO_SESSION_STATE =
 export const SHUTDOWN_NO_SESSION_STATE =
   'No device state for this session on the agent, so no shutdown was attempted — re-join the session first.'
 
+/** A boot, or a shutdown below, that names a device other than its session's (#1576). The relay refuses it too, in other
+ *  words, so a log or a test tells which of the two did. */
+export const BOOT_OTHER_DEVICE =
+  'The agent did not boot: the request names another device than this session\'s.'
+
+export const SHUTDOWN_OTHER_DEVICE =
+  'The agent attempted no shutdown: the request names another device than this session\'s.'
+
 
 // ── Audio frames ────────────────────────────────────────────────────────────
 //
