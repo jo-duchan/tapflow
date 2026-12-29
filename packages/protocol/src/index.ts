@@ -1685,7 +1685,7 @@ export interface GenericError extends SessionScoped {
  * - the relay dispatched it and the session ended before the agent answered — the outcome is unknown;
  * - an agent attempted it and could not confirm it — both tear the session's stream down *before* they
  *   try, so the device may still be running with nothing streaming from it;
- * - an agent held no state for the session — nothing was attempted.
+ * - an agent held no state for the session, or the request named another device — nothing was attempted.
  *
  * So a consumer that renders it must not claim the device was left untouched, nor that it is still up.
  *

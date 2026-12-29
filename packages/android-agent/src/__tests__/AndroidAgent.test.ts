@@ -146,7 +146,7 @@ import { WebSocket, WebSocketServer } from 'ws'
 import { RelayServer, initDb, closeDb } from '@tapflowio/relay'
 import { hasEnvelope, readEnvelopeFlags, CODEC_H264, CODEC_JPEG } from '@tapflowio/agent-core/utils'
 import { AndroidAgent, pickAndroidBackend, parseSpsFromNal, toNaturalPoint } from '../AndroidAgent'
-import { isPosturable, SHUTDOWN_NO_SESSION_STATE } from '@tapflowio/agent-core'
+import { isPosturable, SHUTDOWN_NO_SESSION_STATE, BOOT_OTHER_DEVICE, SHUTDOWN_OTHER_DEVICE } from '@tapflowio/agent-core'
 import type { SkinRotation } from '../emulator/EmulatorGrpcClient'
 import { AdbWrapper, DumpNoXmlError, StorageFullError } from '../AdbWrapper'
 import { ScrcpySession } from '../scrcpy/ScrcpySession'
@@ -4631,6 +4631,37 @@ describe('AndroidAgent', () => {
         const msg = await err
         expect(msg['requestId']).toBe('rq-nostate')
         expect(msg['message']).toBe(SHUTDOWN_NO_SESSION_STATE)
+      })
+
+      // Delivered to the agent, not sent through the relay: the relay refuses these first, and would hide a missing check.
+      it('refuses a boot or a shutdown of another device, and leaves the session\'s own boot alone (#1576)', async () => {
+        const sessionId = agent.sessionId
+        const state = internals(agent).deviceStates.get(sessionId!)!
+        adb.setSerial('avd:Other', 'emulator-5556')
+        const shutdown = vi.spyOn(adb, 'shutdown').mockResolvedValue(undefined)
+        vi.mocked(stopEmulatorProcess).mockClear()
+        const sent = vi.spyOn(agent as unknown as { sendMsg(m: unknown): void }, 'sendMsg')
+        const deliver = (msg: object) => internals(agent).handleRelayMessage({ sessionId, ...msg })
+
+        deliver({ type: 'device:boot', requestId: 'own', payload: { deviceId: 'avd:Pixel_8_API_34', secureContext: true } })
+        const before = { ...state }
+        const other = { deviceId: 'avd:Other', resetMode: 'full-erase', secureContext: false, external: true }
+        sent.mockClear()
+        deliver({ type: 'device:boot', requestId: 'b', payload: other })
+        deliver({ type: 'device:boot', payload: other })
+        deliver({ type: 'device:shutdown', requestId: 's', payload: { deviceId: 'avd:Other' } })
+        deliver({ type: 'device:shutdown', payload: { deviceId: 'avd:Other' } })
+        expect({ ...state }).toEqual(before)
+        expect(sent.mock.calls.map(([m]) => m)).toEqual([
+          { type: 'device:boot-error', sessionId, requestId: 'b', message: BOOT_OTHER_DEVICE },
+          { type: 'device:shutdown-error', sessionId, requestId: 's', message: SHUTDOWN_OTHER_DEVICE },
+          { type: 'device:shutdown-error', sessionId, requestId: undefined, message: SHUTDOWN_OTHER_DEVICE },
+        ])
+
+        await vi.waitFor(() => expect(sent).toHaveBeenCalledWith(expect.objectContaining({ type: 'device:ready', requestId: 'own' })), { timeout: 3000 })
+        expect(shutdown).not.toHaveBeenCalled()
+        expect(stopEmulatorProcess).not.toHaveBeenCalled()
+        expect(adb.getSerial('avd:Other')).toBe('emulator-5556')
       })
     })
 

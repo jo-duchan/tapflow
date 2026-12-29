@@ -16,7 +16,7 @@ import { isKeyName, type KeyName } from '@tapflowio/protocol/keys'
 import fs from 'fs'
 import path from 'path'
 import { tmpdir } from 'os'
-import { createLogger, PlatformError, ValidationError, bootAbandonMessage, BOOT_NO_SESSION_STATE, SHUTDOWN_NO_SESSION_STATE, downloadBuild } from '@tapflowio/agent-core'
+import { createLogger, PlatformError, ValidationError, bootAbandonMessage, BOOT_NO_SESSION_STATE, SHUTDOWN_NO_SESSION_STATE, BOOT_OTHER_DEVICE, SHUTDOWN_OTHER_DEVICE, downloadBuild } from '@tapflowio/agent-core'
 import { outcomeMessage, wireReason, type InputOutcome } from './inputOutcome.js'
 import {
   MAX_CLIPBOARD_BYTES, clipboardByteLength,
@@ -2466,6 +2466,14 @@ export class AndroidAgent implements DeviceAgent, NetworkControlCapability {
       if (requestId) this.sendMsg({ type: 'device:boot-error', sessionId, requestId, message: BOOT_NO_SESSION_STATE })
       return
     }
+    // The device is the session's, never the frame's (GHSA-5vwh-v5pm-gjc2). The relay checks the same; this holds when it
+    // is older than that check, or loses it. Before anything below: a refusal must leave the session's own boot and
+    // stream alone. No answer without a correlator, as an uncorrelated boot-error reads as a dead stream.
+    if (avdId !== state.deviceId) {
+      logger.warn(`refused a boot of another device through the session of ${state.deviceId}`)
+      if (requestId) this.sendMsg({ type: 'device:boot-error', sessionId, requestId, message: BOOT_OTHER_DEVICE })
+      return
+    }
 
     const seq = this.bumpBootSeq(state, 'superseded')
     state.bootsInFlight.add(seq)
@@ -2898,6 +2906,13 @@ export class AndroidAgent implements DeviceAgent, NetworkControlCapability {
       // so an id-less sender that is waiting can only learn of the failure this way (protocol/AGENTS.md,
       // 「The sender must hold the session」).
       if (requestId) this.sendMsg({ type: 'device:shutdown-error', sessionId, requestId, message: SHUTDOWN_NO_SESSION_STATE })
+      return
+    }
+    // As `handleDeviceBoot`, but answered either way: the relay's own id-less shutdowns always name the session's device,
+    // so this one came from a client, and the relay took it for a shutdown under way until it hears otherwise.
+    if (avdId !== state.deviceId) {
+      logger.warn(`refused a shutdown of another device through the session of ${state.deviceId}`)
+      this.sendMsg({ type: 'device:shutdown-error', sessionId, requestId, message: SHUTDOWN_OTHER_DEVICE })
       return
     }
 

@@ -4,7 +4,7 @@ import http from 'http'
 import os from 'os'
 import path from 'path'
 import { spawnSync } from 'child_process'
-import { ValidationError, PlatformError, SHUTDOWN_NO_SESSION_STATE, CLIPBOARD_SENTINEL_PREFIX } from '@tapflowio/agent-core'
+import { ValidationError, PlatformError, SHUTDOWN_NO_SESSION_STATE, BOOT_OTHER_DEVICE, SHUTDOWN_OTHER_DEVICE, CLIPBOARD_SENTINEL_PREFIX } from '@tapflowio/agent-core'
 import { ClipboardTooLargeError } from '../SimctlWrapper.js'
 import { SimulatorNetwork } from '../SimulatorNetwork.js'
 
@@ -6607,6 +6607,38 @@ describe('IOSAgent', () => {
         expect(simctl.installApp).toHaveBeenCalledWith('dev-2', '/tmp/iface.app')
 
         agent.disconnect(); browser.close()
+      })
+
+      // Delivered to the agent, not sent through the relay: the relay refuses these first, and would hide a missing check.
+      it('refuses a boot or a shutdown of another device, and leaves the session\'s own boot alone (#1576)', async () => {
+        const simctl = mockSimctlTwoDevices()
+        const agent = new IOSAgent({ intervalMs: 50 }, simctl)
+        await agent.connect(`ws://127.0.0.1:${port}`)
+        const [sessionId, state] = [...internals(agent).deviceStates.entries()].find(([, v]) => v.deviceId === 'dev-1')!
+        const sent = vi.spyOn(agent as unknown as { sendMsg(m: unknown): void }, 'sendMsg')
+
+        deliver(agent, { type: 'device:boot', requestId: 'own', sessionId, payload: { deviceId: 'dev-1', secureContext: true } })
+        const before = { ...state }
+        const other = { deviceId: 'dev-2', resetMode: 'full-erase', acceptH264: true, secureContext: false, external: true }
+        sent.mockClear()
+        deliver(agent, { type: 'device:boot', requestId: 'b', sessionId, payload: other })
+        deliver(agent, { type: 'device:boot', sessionId, payload: other })
+        deliver(agent, { type: 'device:shutdown', requestId: 's', sessionId, payload: { deviceId: 'dev-2' } })
+        deliver(agent, { type: 'device:shutdown', sessionId, payload: { deviceId: 'dev-2' } })
+        expect({ ...state }).toEqual(before)
+        expect(sent.mock.calls.map(([m]) => m)).toEqual([
+          { type: 'device:boot-error', sessionId, requestId: 'b', message: BOOT_OTHER_DEVICE },
+          { type: 'device:shutdown-error', sessionId, requestId: 's', message: SHUTDOWN_OTHER_DEVICE },
+          { type: 'device:shutdown-error', sessionId, requestId: undefined, message: SHUTDOWN_OTHER_DEVICE },
+        ])
+
+        await vi.waitFor(() => expect(sent).toHaveBeenCalledWith(expect.objectContaining({ type: 'device:ready', requestId: 'own' })), { timeout: 3000 })
+        const touched = Object.values(simctl).flatMap((f) => (vi.isMockFunction(f) ? f.mock.calls.flat() : []))
+        expect(touched).toContain('dev-1')
+        expect(touched).not.toContain('dev-2')
+        expect(simctl.shutdown).not.toHaveBeenCalled()
+
+        agent.disconnect()
       })
 
       it('a session drives its own device, not the first registered one', async () => {
