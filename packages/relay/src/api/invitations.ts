@@ -117,7 +117,8 @@ export function handleAccept(
     res.end(JSON.stringify({ ok: true }))
   })
 
-  bb.on('error', () => json(res, 500, { error: 'Failed to process request' }))
+  // `once`: see pipeRequest. This route needs no sign-in.
+  bb.once('error', () => { if (!res.headersSent) json(res, 500, { error: 'Failed to process request' }) })
   pipeRequest(req, bb)
 }
 

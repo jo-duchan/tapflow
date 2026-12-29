@@ -904,10 +904,10 @@ export function handleUploadBuild(
     json(res, 201, withBinary(build))
   })
 
-  bb.on('error', () => {
+  bb.once('error', () => {
     failed = true
     removeAfterWrite(writePromise, savedPath, 'abandoned build upload')
-    json(res, 500, { error: 'Upload failed' })
+    if (!res.headersSent) json(res, 500, { error: 'Upload failed' })
   })
   pipeRequest(req, bb)
 }

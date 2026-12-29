@@ -82,10 +82,10 @@ export function handleUpdateProfile(
     json(res, 200, { ok: true })
   })
 
-  bb.on('error', () => {
+  bb.once('error', () => {
     failed = true
     removeAfterWrite(written, stagedPath, 'staged avatar')
-    json(res, 500, { error: 'Update failed' })
+    if (!res.headersSent) json(res, 500, { error: 'Update failed' })
   })
   pipeRequest(req, bb)
 }

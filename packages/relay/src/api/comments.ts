@@ -170,10 +170,10 @@ export function handleCreateComment(
     }
   })
 
-  bb.on('error', () => {
+  bb.once('error', () => {
     failed = true
     removeAfterWrite(writePromise, attachmentPath, 'abandoned comment attachment')
-    json(res, 500, { error: 'Upload failed' })
+    if (!res.headersSent) json(res, 500, { error: 'Upload failed' })
   })
   pipeRequest(req, bb)
 }

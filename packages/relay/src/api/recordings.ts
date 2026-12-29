@@ -116,11 +116,11 @@ export function handleUploadRecording(
       })
       .finally(release)
   })
-  bb.on('error', () => {
+  bb.once('error', () => {
     failed = true
     removeAfterWrite(writeDone, filePath, 'abandoned recording upload')
     release()
-    res.writeHead(500); res.end('Upload failed')
+    if (!res.headersSent) { res.writeHead(500); res.end('Upload failed') }
   })
   pipeRequest(req, bb)
 }
