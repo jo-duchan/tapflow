@@ -593,12 +593,63 @@ jobs:
           min-severity: medium
           advanced-security: false   # no SARIF upload, so no `security-events: write`
 
+  # **What is published has to install where the docs say it runs.** Every other job works in the workspace, where pnpm
+  # links the packages and no manifest rule of npm's applies. An `"os": ["darwin"]` on `ios-agent` therefore made
+  # `npm install tapflow` fail with EBADPLATFORM on Linux and Windows for months, with CI green on both.
+  #
+  # Packed once, on Linux as a release is, then installed with npm outside the checkout. The dashboard is not built:
+  # nothing here reads it, and the relay serves its API without it.
+  pack:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - uses: ./.github/actions/setup
+        with:
+          node-version-file: .nvmrc
+          build: 'false'
+      - run: pnpm --filter './packages/*' --filter '!@tapflowio/dashboard' --if-present build
+      - run: pnpm -r --filter './packages/*' --filter '!@tapflowio/dashboard' --filter '!@tapflowio/test-utils' exec pnpm pack --pack-destination "$RUNNER_TEMP/packed"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: packed
+          path: ${{ runner.temp }}/packed/*.tgz
+          if-no-files-found: error
+          retention-days: 1
+
+  install:
+    needs: pack
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version-file: .nvmrc
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: packed
+          path: packed
+      - run: node scripts/install-smoke.mjs packed
+
   # Both `if: always()` and the explicit assertion are load bearing. Without `always()` this job
   # is SKIPPED when `test` fails, and a skipped required check counts as passing here — that is
   # exactly how the `changeset` job below exempts bot PRs. Without the assertion it has no step
   # that can fail, so it always succeeds. Either omission makes the gate decorative.
   ci:
-    needs: [changes, static, test, test-relay-windows, coverage, test-swift, docs, zizmor]
+    needs: [changes, static, test, test-relay-windows, coverage, test-swift, docs, zizmor, pack, install]
     if: always()
     runs-on: ubuntu-latest
     permissions:
@@ -628,12 +679,16 @@ jobs:
           echo "test-swift result: ${{ needs['test-swift'].result }}"
           echo "docs result:       ${{ needs.docs.result }} (docs=${{ needs.changes.outputs.docs }})"
           echo "zizmor result:     ${{ needs.zizmor.result }}"
+          echo "pack result:       ${{ needs.pack.result }}"
+          echo "install result:    ${{ needs.install.result }}"
           [ "${{ needs.changes.result }}" = "success" ]
           [ "${{ needs.static.result }}" = "success" ]
           [ "${{ needs.test.result }}" = "success" ]
           [ "${{ needs['test-relay-windows'].result }}" = "success" ]
           [ "${{ needs.coverage.result }}" = "success" ]
           [ "${{ needs.zizmor.result }}" = "success" ]
+          [ "${{ needs.pack.result }}" = "success" ]
+          [ "${{ needs.install.result }}" = "success" ]
           # **A skipped `test-swift` is accepted only when the gate says why.** Loosening this to
           # `success || skipped` would be the hole the paragraph above warns about, one job over: a
           # cancelled runner, a dependency that failed, or a mistyped `if:` all produce `skipped`, and
