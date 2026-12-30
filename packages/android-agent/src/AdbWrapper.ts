@@ -1009,22 +1009,29 @@ export class AdbWrapper {
     this.keptXml.delete(serial)
   }
 
-  /** Before the rotation lock is written: a UiAutomation connection puts back the lock it found when it closes, so one
-   *  left up by a dump would undo what was written meanwhile (`UiAutomationConnection.disconnect`). */
-  private async letGoOfKept(serial: string): Promise<void> {
-    const timer = this.keptTimers.get(serial)
-    if (timer) await this.releaseKept(serial, timer).catch(() => {})
+  /** Write the rotation lock with no dump's connection up: a UiAutomation connection puts back the lock it found when it
+   *  closes, undoing what was written meanwhile (`UiAutomationConnection.disconnect`). In the queue, so that a dump
+   *  running or waiting when the turn was asked for cannot leave one up, nor a later one connect during the write. */
+  private async writeRotation(serial: string, ...lock: string[]): Promise<void> {
+    await this.inDumpQueue(serial, async () => {
+      await this.letGoOfKept(serial).catch(() => {})
+      await this.runner.exec('-s', serial, 'shell', 'wm', 'user-rotation', ...lock)
+    })
   }
 
   private async releaseKept(serial: string, timer: ReturnType<typeof setTimeout>): Promise<void> {
     await this.inDumpQueue(serial, async () => {
       // A dump that was queued ahead of this has set its own.
-      if (this.keptTimers.get(serial) !== timer) return
-      this.forgetKept(serial)
-      const jar = this.uidumpDevicePath
-      // Asked only of a server that is up: a request starts one, which nobody wants on a device that has gone.
-      if (this.focusedServers?.isKept(serial) && jar) await this.focusedServers.request(serial, jar, 'release')
+      if (this.keptTimers.get(serial) === timer) await this.letGoOfKept(serial)
     })
+  }
+
+  /** Only inside `inDumpQueue`. */
+  private async letGoOfKept(serial: string): Promise<void> {
+    this.forgetKept(serial)
+    const jar = this.uidumpDevicePath
+    // Asked only of a server that is up: a request starts one, which nobody wants on a device that has gone.
+    if (this.focusedServers?.isKept(serial) && jar) await this.focusedServers.request(serial, jar, 'release')
   }
 
   private async dumpViaServer(serial: string, op: 'dump' | 'dump-keep'): Promise<string | undefined> {
@@ -1076,7 +1083,7 @@ export class AdbWrapper {
     })
   }
 
-  // One UiAutomation connection per device at a time: every jar run, and the dump fallback, waits its turn.
+  // One UiAutomation connection per device at a time: every jar run, the dump fallback, and a rotation (`writeRotation`), waits its turn.
   private async inDumpQueue<T>(serial: string, run: () => Promise<T>): Promise<T> {
     const previous = this.dumpQueue.get(serial) ?? Promise.resolve()
     const mine = previous.catch(() => {}).then(run)
@@ -1344,8 +1351,7 @@ export class AdbWrapper {
   // ignored on newer Android (API 35+) — the display never rotates, only a rotation-suggestion appears.
   // wm user-rotation locks regardless of auto-rotate and works on API 34 through 37 alike.
   async setRotation(serial: string, rotation: 0 | 1 | 2 | 3): Promise<void> {
-    await this.letGoOfKept(serial)
-    await this.runner.exec('-s', serial, 'shell', 'wm', 'user-rotation', 'lock', String(rotation))
+    await this.writeRotation(serial, 'lock', String(rotation))
   }
 
   /**
@@ -1364,8 +1370,7 @@ export class AdbWrapper {
 
   /** Let Android rotate with the device again (`wm user-rotation free`): what an AVD comes with. */
   async freeRotation(serial: string): Promise<void> {
-    await this.letGoOfKept(serial)
-    await this.runner.exec('-s', serial, 'shell', 'wm', 'user-rotation', 'free')
+    await this.writeRotation(serial, 'free')
   }
 
   /**

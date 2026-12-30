@@ -72,14 +72,19 @@ final class Dump {
     xml.attribute("", name, Boolean.toString(value));
   }
 
-  /** Characters XML cannot carry become a dot, as in the platform's dumper. */
+  /** Characters XML cannot carry become a dot, as in the platform's dumper, and half of a surrogate pair too: text cut
+   *  inside an emoji has one, and the serializer throws on it. */
   private static String printable(CharSequence text) {
     if (text == null) return "";
     StringBuilder out = new StringBuilder();
     for (int i = 0; i < text.length(); i++) {
       char c = text.charAt(i);
+      if (i + 1 < text.length() && Character.isSurrogatePair(c, text.charAt(i + 1))) {
+        out.append(c).append(text.charAt(++i));
+        continue;
+      }
       boolean refused = c <= 0x8 || c == 0xB || c == 0xC || (c >= 0xE && c <= 0x1F) || (c >= 0x7F && c <= 0x84)
-          || (c >= 0x86 && c <= 0x9F) || (c >= 0xFDD0 && c <= 0xFDDF) || c >= 0xFFFE;
+          || (c >= 0x86 && c <= 0x9F) || (c >= 0xFDD0 && c <= 0xFDDF) || c >= 0xFFFE || Character.isSurrogate(c);
       out.append(refused ? '.' : c);
     }
     return out.toString();

@@ -146,6 +146,17 @@ describe('tree dumps that share a connection', () => {
     expect(d.ops.at(-1)).toBe('dump-keep')
   })
 
+  it('is not let go by the two seconds of the read before, when they end during a read', async () => {
+    const d = device()
+    const { adb } = adbOf({ [A]: d })
+    await adb.dumpUiHierarchy(A, 10, still)
+    const second = adb.dumpUiHierarchy(A, 10, still)
+    vi.advanceTimersByTime(2_100)
+    await second
+    for (let i = 0; i < 20; i++) await new Promise((r) => setImmediate(r))
+    expect(d.ops).toEqual(['dump-keep', 'dump-keep'])
+  })
+
   it('does not start a server to let go on a device that has gone', async () => {
     const d = device()
     const { adb, runner } = adbOf({ [A]: d })
@@ -189,11 +200,37 @@ describe('tree dumps that share a connection', () => {
       expect(d.ops).toEqual(['dump-keep', 'release'])
     })
 
+  it.each([['lock', (adb: AdbWrapper) => adb.setRotation(A, 3)], ['free', (adb: AdbWrapper) => adb.freeRotation(A)]] as const)(
+    'has no connection up while the rotation is written (%s), whatever dumps surround it', async (mode, turn) => {
+      const d = device()
+      const { adb, runner } = adbOf({ [A]: d })
+      const during: string[] = []
+      runner.exec.mockImplementation(async (...args: string[]) => {
+        if (!args.includes(mode)) return ''
+        during.push(d.connection)
+        // Long enough for a dump that did not wait its turn to connect.
+        for (let i = 0; i < 20; i++) await new Promise((r) => setImmediate(r))
+        during.push(d.connection)
+        return ''
+      })
+      // One running and one waiting when the turn is asked for, none kept yet; one asked for right after it.
+      await Promise.all([adb.dumpUiHierarchy(A, 10, still), adb.dumpUiHierarchy(A, 10, still), turn(adb), adb.dumpUiHierarchy(A, 10, still)])
+      expect(during).toEqual(['none', 'none'])
+      expect(d.ops).toEqual(['dump-keep', 'dump-keep', 'release', 'dump-keep'])
+    })
+
   // The fake lets go for the jar: without these lines in it a touch asked about on a kept connection is lost.
   it('is let go by the jar itself for anything but a dump, and for a hold', () => {
     const java = readFileSync(new URL('../../uidump/src/dev/tapflow/uidump/Focused.java', import.meta.url), 'utf8')
     expect(java).toMatch(/\n {4}if \(kept && !"dump"\.equals\(mode\)\) release\(\);\n {4}if \(held != null\) \{/)
     expect(java).toMatch(/String hold\(\) \{\n(?: {4}\/\/.*\n)* {4}if \(kept\) release\(\);\n {4}if \(held != null\)/)
+  })
+
+  // Seen on Android 9 and 14: the serializer throws on half an emoji, and the whole read is lost.
+  it('has the jar write half of a surrogate pair as a dot, and a whole one as it is', () => {
+    const java = readFileSync(new URL('../../uidump/src/dev/tapflow/uidump/Dump.java', import.meta.url), 'utf8')
+    expect(java).toMatch(/if \(i \+ 1 < text\.length\(\) && Character\.isSurrogatePair\(c, text\.charAt\(i \+ 1\)\)\) \{\n +out\.append\(c\)\.append\(text\.charAt\(\+\+i\)\);/)
+    expect(java).toMatch(/c >= 0xFFFE \|\| Character\.isSurrogate\(c\);/)
   })
 
   it('keeps two devices apart', async () => {
