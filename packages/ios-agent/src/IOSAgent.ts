@@ -1534,6 +1534,11 @@ export class IOSAgent implements DeviceAgent, NetworkControlCapability, Posturab
       // simulator that is gone — shut down outside tapflow (DeviceHub quitting takes every one), or about to be
       // — and kept, the boot waited out its respawn cooldown and started from the panel lit before.
       if (cold) this.stopGuest(deviceId)
+      // Left shown, the soft keyboard is hidden after a restart once it has ever been hidden (iOS 26.5): remembered as
+      // shown, the first press of the keyboard button asked to hide it, and nothing happened. A new simulator comes up
+      // with it shown until then, and there the first press changes nothing either way (measured with both). A device
+      // still up is taken down below, and forgotten there once it is: a shutdown that fails leaves the keyboard shown.
+      if (target.status !== 'booted') state.softKeyboardVisible = false
 
       if (fullErase) {
         // `simctl erase` only accepts a shut-down device, and a device is often already running —
@@ -1553,6 +1558,7 @@ export class IOSAgent implements DeviceAgent, NetworkControlCapability, Posturab
         // destination), and one already serving would outlive the simulator it reads.
         this.uiTreeReader.stopIfDevice(deviceId)
         if (target.status !== 'shutdown') await this.simctl.shutdown(deviceId)
+        state.softKeyboardVisible = false // before the seq check: a newer boot may find the device up already
         // The shutdown is an await, so a newer boot for this device may have overtaken us while it
         // ran. Without this check the superseded boot goes on to erase a device the tester has
         // since re-picked with the toggle off — the exact wipe-with-no-click this issue is about.
@@ -1595,6 +1601,7 @@ export class IOSAgent implements DeviceAgent, NetworkControlCapability, Posturab
           // As for a Full reset: a runner starting for this device would boot it back up mid-change.
           this.uiTreeReader.stopIfDevice(deviceId)
           await this.simctl.shutdown(deviceId)
+          state.softKeyboardVisible = false
           if (seq !== state.bootSeq) { this.abandonBoot(state, seq, sessionId, requestId); return }
           this.prepareTier(target, serviceTier)
         } else if (target.status === 'shutdown') {
@@ -2223,6 +2230,7 @@ export class IOSAgent implements DeviceAgent, NetworkControlCapability, Posturab
     })
     try {
       await this.simctl.shutdown(deviceId)
+      state.softKeyboardVisible = false // here too: booted outside tapflow, the next boot is not a cold one
       this.revertLean(deviceId)
       // **After the shutdown lands, not with the teardown above.** Everything before this point is
       // the session's state, which is correct to drop the moment a shutdown is asked for. Ownership
@@ -2997,6 +3005,7 @@ export class IOSAgent implements DeviceAgent, NetworkControlCapability, Posturab
     void this.network.forget(deviceId).catch((e: unknown) => {
       logger.warn('could not clear the network rule for a device shut down outside tapflow:', (e as Error).message)
     })
+    state.softKeyboardVisible = false
     state.booted = false
     streamWs.close()
     if (state.streamWs === streamWs) state.streamWs = null

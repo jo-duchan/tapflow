@@ -535,6 +535,9 @@ export function DeviceViewer({ sessionId, deviceId, formFactor, platform = 'ios'
       setCaptureTap(null);
     }
     if (msg.type === 'device:ready') {
+      // The agent forgets where the keyboard was when the device goes down. `cold` only: a warm boot keeps it, and the
+      // relay's replay to a re-joining viewer says neither.
+      if (msg.payload?.cold === true) setSwKeyboardVisible(false);
       if (appLogWatchRef.current && msg.payload?.cold === true) {
         appLogFeed.handle({ kind: 'mark', text: appLogMarkText('device-restarted'), onlyIfShown: true });
       }
