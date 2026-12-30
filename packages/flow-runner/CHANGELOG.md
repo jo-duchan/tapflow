@@ -1,5 +1,35 @@
 # @tapflowio/flow-runner
 
+## 0.39.0
+
+### Minor Changes
+
+- d2fad91: Flow Capture in the dashboard records going offline and back online as `setNetwork` steps, and Match and Verify switch the device as the person did. The device is left as it was when a replay ends or is stopped. The relay now answers a network switch for an agent that does not support it, so a flow fails at once instead of waiting for an answer.
+- b84aee7: A failed flow step says how busy the machine running the device was: its CPU use, how many times the step read the screen and the slowest read. `tapflow flow run`, the Flow Runs page and the MCP results show it, and it never changes a flow's result.
+- 96c1e88: `tapflow flow run --retries <n>` runs a flow that failed on the app again, up to 3 times, and reports one that then passes as flaky; `--fail-on-flaky` exits 1 for it. The JUnit report, run records, a run's page and `get_run` say which flows were flaky. `tapflow migrate --ignore-running-devices net-filter` no longer reads the subcommand as the option's value.
+- 5f14d0a: Flow Runs counts the flows that passed only on a retry, and a run's page lists every attempt of a flow that was run again. A failed flow's steps show their time beside their name. `tapflow flow run --retries` does not warn about how a flow starts when only device steps such as `setNetwork`, or another app's `clearState`, come before its `clearState`.
+- 2a8ece1: A flow can take the device offline and bring it back with `setNetwork: offline | online`. The network is put back when the flow ends, passed or failed, and a cancelled run asks for it too. iOS needs the network extension on the Mac that runs the device.
+- d39f170: `launchApp: { restart: true }` stops a running app and starts it again, keeping its data. `tapflow flow import --from maestro` writes it for a Maestro `launchApp` without `stopApp: false`, and puts a `clearState` at the start of a fully converted flow that opens the app first, unless the source clears the data itself or its first `launchApp` says `clearState: false` or `stopApp: false`.
+- 7417cf4: New MCP tool `set_network` takes the device offline and brings it back, and AI Agent Flow Capture records it as a `setNetwork` step. `connect_device` says when the device is already offline, and a device the agent took offline is brought back when it disconnects or the server is told to stop.
+- 5f0ea47: `tapflow flow run --summary <path>` adds a Markdown table of the results to a file, and `--dashboard-url <url>` links the run's page in CI too, in the log, the summary and the `runUrl` of `--result`. In CI, a refused token or a failed connection no longer prints the relay's host. Signing in to the dashboard from a link opens the page the link was to.
+- 0ee5e95: Flow Capture's Verify offers to keep a check whose number differed from Match, and keeps one already set to ignore its numbers when the number grew too long to be a check. The engine takes `judgeByShape` with `observeEffects` and answers with `StepResult.byShape`.
+
+### Patch Changes
+
+- cfbbcb5: Android: a network switch waits up to 5 seconds for the device's network to go or come back before it is answered, and airplane mode left on is turned off before the device is reported ready.
+- 70f9703: A failed screenshot, UI tree, tap-position or focused-field read judges the session by one rule. When the relay's connection closes during `run_flow`, the step ends at once as an environment failure that says to call `connect_device` again, even when the screen can still be read, instead of waiting out its timeout and reporting that no element matched. Boot advice left over from a session the client has left is no longer given.
+
+  `connect_device` no longer fails on a session whose agent restarted or went away, saying the client no longer holds it.
+
+  `tapflow flow run` ends a step at once when the relay's connection closes, as an environment failure (exit code `2`). It used to wait out the step's timeout and could end as a failure of the app (exit code `1`).
+
+- c5890b4: A token file that holds only `null` is read as having no token, instead of throwing.
+- Updated dependencies [4ad13ba]
+- Updated dependencies [d2fad91]
+- Updated dependencies [d39f170]
+  - @tapflowio/agent-core@0.39.0
+  - @tapflowio/protocol@0.39.0
+
 ## 0.38.1
 
 ### Patch Changes
