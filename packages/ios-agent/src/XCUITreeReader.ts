@@ -144,6 +144,9 @@ export class XCUITreeReader {
   // stop()'s share, so stopping everything also cancels a device that is only building and holds no handle yet.
   private readonly generations = new Map<string, number>()
   private epoch = 0
+  // How many times each device was stopped for good: shut down or erased, not a fault or a replacement, which move the
+  // generation too. What waited on a launch starts its own after those, and must not after this one.
+  private readonly stops = new Map<string, number>()
   // A runner an automation client's boot warmed stays for the device's life. Any other — started by a person's Capture
   // dialog asking for a tree or a reach — is released once no request has been in flight for `idleMs`: an attached
   // runner made a busy SwiftUI app visibly lag with no query running (measured on Food Truck, iOS 26.5), so one left
@@ -193,6 +196,10 @@ export class XCUITreeReader {
     return `${this.epoch}/${this.generations.get(udid) ?? 0}`
   }
 
+  private life(udid: string): string {
+    return `${this.epoch}/${this.stops.get(udid) ?? 0}`
+  }
+
   private bumpGeneration(udid: string): void {
     this.generations.set(udid, (this.generations.get(udid) ?? 0) + 1)
   }
@@ -237,6 +244,7 @@ export class XCUITreeReader {
     // Serialize concurrent callers for one device so we never double-spawn or hand back an un-ready runner.
     // A loop, not one wait: two callers that both waited out a failed launch would otherwise both start their own.
     // Other devices are never touched.
+    const life = this.life(udid)
     for (;;) {
       const held = this.runners.get(udid)
       if (this.ready(held)) return held
@@ -244,6 +252,9 @@ export class XCUITreeReader {
       if (!pending) break
       const h = await pending.catch(() => undefined)
       if (h && this.ready(h) && this.runners.get(udid) === h) return h
+      // The launch ended because the device was shut down: one of our own would boot it again (seen on iOS 26.5, a tree
+      // read waiting on the warm-up's launch).
+      if (this.life(udid) !== life) throw new PlatformError('tree runner start cancelled — the device was shut down, or the agent stopped, while it was starting')
     }
     const starting = this.launchRunner(udid)
     this.starting.set(udid, starting)
@@ -501,6 +512,7 @@ export class XCUITreeReader {
     this.kept.clear()
     for (const timer of this.idle.values()) clearTimeout(timer)
     this.idle.clear()
+    this.starting.clear()
     for (const handle of this.runners.values()) this.killHandle(handle)
     this.runners.clear()
   }
@@ -512,6 +524,10 @@ export class XCUITreeReader {
 
   private stopRunner(udid: string, deviceStaysUp: boolean): void {
     this.bumpGeneration(udid)
+    if (!deviceStaysUp) this.stops.set(udid, (this.stops.get(udid) ?? 0) + 1)
+    // The launch it cancelled ends later; left here, a replacement would take it for a runner to replace and start one,
+    // and the next boot's warm-up would take it for its own.
+    this.starting.delete(udid)
     this.kept.delete(udid)
     clearTimeout(this.idle.get(udid))
     this.idle.delete(udid)

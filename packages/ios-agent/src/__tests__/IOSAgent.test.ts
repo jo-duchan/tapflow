@@ -4179,6 +4179,23 @@ describe('IOSAgent', () => {
       browser.close()
     })
 
+    // A device quit outside tapflow with no stream up keeps its last app, so a tree read during its next boot starts a
+    // runner, which boots a shut-down simulator.
+    it.each([[false], [true]])('with its helper refused, stops its runner and forgets its app only when it is shut down (was up: %s)', async (booted) => {
+      const { agent, browser, simctl } = await bootedDuo({ fatal: 'HIDVirtualEventService missing', booted, boot: false })
+      const inner = agent as unknown as { app: { markLaunched(u: string, b: string): void; current(u: string): string | undefined }; uiTreeReader: { stopIfDevice(u: string): void } }
+      inner.app.markLaunched('dev-1', 'com.example.app')
+      const stop = vi.spyOn(inner.uiTreeReader, 'stopIfDevice')
+      const err = waitForType(browser, 'device:boot-error')
+      browser.send(JSON.stringify({ type: 'device:boot', requestId: 'rq-duo-runner', sessionId: agent.sessionId, payload: { deviceId: 'dev-1' } }))
+      await err
+      expect(inner.app.current('dev-1')).toBe(booted ? 'com.example.app' : undefined)
+      if (booted) expect(stop).not.toHaveBeenCalled()
+      else expect(stop.mock.invocationCallOrder[0]).toBeLessThan((simctl.shutdown as ReturnType<typeof vi.fn>).mock.invocationCallOrder[0]!)
+      agent.disconnect()
+      browser.close()
+    })
+
     // Quitting DeviceHub shuts every simulator down under tapflow, and the helper serving the old boot stayed
     // registered: the next boot found it, waited on it, and started from the panel lit before. Mutation: drop
     // the stop for a cold boot — the second boot spawns nothing.
