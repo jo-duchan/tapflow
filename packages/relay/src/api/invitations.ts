@@ -70,6 +70,7 @@ export function handleAccept(
   })
 
   bb.on('finish', () => {
+    if (res.headersSent) return // answered by 'error'; see pipeRequest
     if (formTooLarge) return json(res, 413, { error: 'Body too large' })
     if (sizeError) return json(res, 400, { error: 'Max 2MB for avatar' })
 
@@ -117,7 +118,8 @@ export function handleAccept(
     res.end(JSON.stringify({ ok: true }))
   })
 
-  bb.on('error', () => json(res, 500, { error: 'Failed to process request' }))
+  // `once`: see pipeRequest. This route needs no sign-in.
+  bb.once('error', () => { if (!res.headersSent) json(res, 500, { error: 'Failed to process request' }) })
   pipeRequest(req, bb)
 }
 

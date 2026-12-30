@@ -105,6 +105,7 @@ export function handleCreateComment(
   })
 
   bb.on('finish', async () => {
+    if (failed) return // answered by 'error'; see pipeRequest
     // 쓰기 완료를 기다린 뒤 삭제해야 잘린 파일이 디스크에 남지 않는다.
     const writeError = await writePromise.then(() => null, (err: unknown) => err)
     if (writeError instanceof StorageFullError) return json(res, 507, { error: writeError.message })
@@ -170,10 +171,10 @@ export function handleCreateComment(
     }
   })
 
-  bb.on('error', () => {
+  bb.once('error', () => {
     failed = true
     removeAfterWrite(writePromise, attachmentPath, 'abandoned comment attachment')
-    json(res, 500, { error: 'Upload failed' })
+    if (!res.headersSent) json(res, 500, { error: 'Upload failed' })
   })
   pipeRequest(req, bb)
 }

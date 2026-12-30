@@ -80,6 +80,7 @@ export function handleUpdateSettings(
   })
 
   bb.on('finish', async () => {
+    if (failed) return // answered by 'error'; see pipeRequest
     // The policy fields are checked before the logo is put in place, so a refused update changes nothing.
     const videoFields: [string, number][] = []
     for (const [field, min, max] of [
@@ -126,10 +127,10 @@ export function handleUpdateSettings(
     json(res, 200, { ok: true })
   })
 
-  bb.on('error', () => {
+  bb.once('error', () => {
     failed = true
     removeAfterWrite(written, stagedPath, 'staged team logo')
-    json(res, 500, { error: 'Update failed' })
+    if (!res.headersSent) json(res, 500, { error: 'Update failed' })
   })
   pipeRequest(req, bb)
 }
