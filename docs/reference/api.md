@@ -954,7 +954,7 @@ Body (JSON):
 { "ok": true }
 ```
 
-Returns `400` when `role` is not one of the four, and `404` when the member does not exist. Changing a member to a role other than Admin revokes the pending invitations they sent.
+Returns `400` when `role` is not one of the four, and `404` when the member does not exist. Changing a member to a role other than Admin revokes the pending invitations recorded as sent by them. Older invitations with no recorded sender (`invited_by` is `null`) are not revoked this way; an Admin must revoke them from the pending invitations list.
 
 ### `DELETE /api/v1/team/members/:id`
 
@@ -964,7 +964,7 @@ Delete a member.
 
 **Response `204`** (no body)
 
-The member's PATs are revoked with them, the pending invitations they sent are revoked, and the member's open connections, agents included, are closed. Deleting yourself gets `400`. An unknown member gets `404`.
+The member's PATs are revoked with them, the pending invitations recorded as sent by them are revoked, and the member's open connections, agents included, are closed. Older invitations with no recorded sender (`invited_by` is `null`) are not revoked this way; an Admin must revoke them from the pending invitations list. Deleting yourself gets `400`. An unknown member gets `404`.
 
 ## Tokens (Personal Access Tokens) {#tokens-personal-access-tokens}
 

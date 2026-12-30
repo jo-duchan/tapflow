@@ -254,7 +254,6 @@ export function TeamSettings() {
     } catch {
       toast.error('Failed to revoke invitation')
     }
-    setPendingRevoke(null)
     void queryClient.invalidateQueries({ queryKey: queryKeys.teamInvitations })
   }
 
@@ -271,8 +270,9 @@ export function TeamSettings() {
           <AlertDialogHeader>
             <AlertDialogTitle>Remove this member?</AlertDialogTitle>
             <AlertDialogDescription>
-              This member will lose access to the team immediately. Pending invitations they sent
-              will be revoked.
+              This member will lose access to the team immediately. Pending invitations recorded
+              as sent by them will be revoked. Older invitations with no recorded sender must be
+              revoked from the pending invitations list.
             </AlertDialogDescription>
           </AlertDialogHeader>
           <AlertDialogFooter>
