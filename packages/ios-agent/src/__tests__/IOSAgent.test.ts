@@ -1333,7 +1333,7 @@ describe('IOSAgent', () => {
     type Internals = {
       app: { lastBundleIds: Map<string, string> }
       touchWatch: Map<string, unknown>
-      observeChains: Map<string, Promise<void>>
+      captures: { observeChains: Map<string, Promise<void>> }
       handleRelayMessage(msg: { type: string; sessionId: string; requestId?: string }): void
       sendMsg(msg: { type: string }): void
     }
@@ -1484,7 +1484,7 @@ describe('IOSAgent', () => {
       expect(enable).toHaveBeenCalledWith('dev-1')
       internals.handleRelayMessage({ type: 'capture:observe', sessionId: agent.sessionId!, requestId: 'o1', payload: { on: true } } as never)
       internals.handleRelayMessage({ type: 'capture:observe', sessionId: agent.sessionId!, requestId: 'o2', payload: { on: false } } as never)
-      await vi.waitFor(() => expect(internals.observeChains.has('dev-1')).toBe(false), { timeout: 2000 })
+      await vi.waitFor(() => expect(internals.captures.observeChains.has('dev-1')).toBe(false), { timeout: 2000 })
       // Both observe messages reached the setting (each an `enable`: the boot's reason holds it on), and none restored.
       expect(enable).toHaveBeenCalledTimes(3)
       expect(restore).not.toHaveBeenCalled()
@@ -2153,7 +2153,7 @@ describe('IOSAgent', () => {
           send('device:boot', `rq-b${n}`, { deviceId: 'dev-1', touchObservations: true, ...(observed ? { observed: true } : {}) })
           await vi.waitFor(() => expect(booted.sent.filter((m) => m.type === 'device:ready')).toHaveLength(n), { timeout: 3000 })
         }
-        const settled = () => vi.waitFor(() => expect(booted.internals.observeChains.has('dev-1')).toBe(false), { timeout: 2000 })
+        const settled = () => vi.waitFor(() => expect(booted.internals.captures.observeChains.has('dev-1')).toBe(false), { timeout: 2000 })
         const install = async (id: string) => {
           send('app:install', id, { filePath: '/b.zip', bundleId: 'com.app' })
           await vi.waitFor(() => expect(booted.sent.some((m) => m.requestId === id && m.type === 'app:install-done')).toBe(true), { timeout: 2000 })
@@ -2405,7 +2405,7 @@ describe('IOSAgent', () => {
       internals.handleRelayMessage({ type: 'device:boot', sessionId: agent.sessionId!, requestId: 'rq-c', payload: { deviceId: 'dev-1', touchObservations: true } } as never)
       await vi.waitFor(() => expect(sent.filter((m) => m.type === 'device:ready')).toHaveLength(2), { timeout: 3000 })
       release()
-      await vi.waitFor(() => expect(internals.observeChains.has('dev-1')).toBe(false), { timeout: 2000 })
+      await vi.waitFor(() => expect(internals.captures.observeChains.has('dev-1')).toBe(false), { timeout: 2000 })
       internals.handleRelayMessage({ type: 'app:install', sessionId: agent.sessionId!, requestId: 'i1', payload: { filePath: '/b.zip', bundleId: 'com.app' } } as never)
       await vi.waitFor(() => expect(sent.some((m) => m.type === 'app:install-done')).toBe(true), { timeout: 2000 })
       // The overtaking boot was warm (the device was running): it marked the runner it kept.
@@ -2453,7 +2453,7 @@ describe('IOSAgent', () => {
       internals.handleRelayMessage({ type: 'device:boot', sessionId: agent.sessionId!, requestId: 'rq-c', payload: { deviceId: 'dev-1', touchObservations: true } } as never)
       await vi.waitFor(() => expect(sent.filter((m) => m.type === 'device:ready')).toHaveLength(2), { timeout: 3000 })
       release()
-      await vi.waitFor(() => expect(internals.observeChains.has('dev-1')).toBe(false), { timeout: 2000 })
+      await vi.waitFor(() => expect(internals.captures.observeChains.has('dev-1')).toBe(false), { timeout: 2000 })
       // o1 was already writing when the boot came; o2 had not started, and starts nothing.
       expect(enable).toHaveBeenCalledTimes(1)
       watch.mockRestore(); enable.mockRestore(); restore.mockRestore()
@@ -2484,7 +2484,7 @@ describe('IOSAgent', () => {
       const newer = internals.touchWatch.get('dev-1')
       expect(newer).toBeDefined()
       release()
-      await vi.waitFor(() => expect(internals.observeChains.has('dev-1')).toBe(false), { timeout: 2000 })
+      await vi.waitFor(() => expect(internals.captures.observeChains.has('dev-1')).toBe(false), { timeout: 2000 })
       expect(internals.touchWatch.get('dev-1')).toBe(newer)
       expect(internals.touchWatch.has('dev-1')).toBe(true)
       expect(stop.mock.calls.filter(([id]) => id === 'dev-1').length).toBe(0)
@@ -3292,7 +3292,7 @@ describe('IOSAgent', () => {
         const { simctl, calls } = heldResetSimctl()
         const recycle = vi.spyOn(XCUITreeReader.prototype, 'recycle').mockImplementation(async () => { calls.push('recycle') })
         const { agent, browser, internals, sent } = await bootedAgent(simctl)
-        ;(agent as unknown as { runnerFromCapture: Set<string> }).runnerFromCapture.add('dev-1')
+        ;(agent as unknown as { captures: { runnerFromCapture: Set<string> } }).captures.runnerFromCapture.add('dev-1')
         calls.length = 0
         internals.handleRelayMessage({ type: 'device:run-reset', sessionId: agent.sessionId!, requestId: 'rq-rc', payload: { apps: ['com.app'] } } as never)
         await vi.waitFor(() => expect(sent.find((m) => m.requestId === 'rq-rc')).toBeDefined(), { timeout: 3000 })
@@ -3311,7 +3311,7 @@ describe('IOSAgent', () => {
         const recycle = vi.spyOn(XCUITreeReader.prototype, 'recycle').mockImplementation(() => new Promise<void>((r) => { calls.push('recycle'); release = r }))
         vi.mocked(simctl.setKeyboardLanguage).mockImplementation(async () => { calls.push('keyboard-set'); return true })
         const { agent, browser, internals, sent } = await bootedAgent(simctl)
-        ;(agent as unknown as { runnerFromCapture: Set<string> }).runnerFromCapture.add('dev-1')
+        ;(agent as unknown as { captures: { runnerFromCapture: Set<string> } }).captures.runnerFromCapture.add('dev-1')
         calls.length = 0
         internals.handleRelayMessage({ type: 'device:run-reset', sessionId: agent.sessionId!, requestId: 'rq-q1', payload: { apps: ['com.app'] } } as never)
         await vi.waitFor(() => expect(calls).toContain('recycle'), { timeout: 2000 })
