@@ -1,4 +1,7 @@
 import { execFile, spawn, spawnSync, type ChildProcess } from 'child_process'
+import { closeSync, openSync, readFileSync, unlinkSync } from 'fs'
+import { tmpdir } from 'os'
+import { join } from 'path'
 import { promisify } from 'util'
 import { createLogger, PlatformError } from '@tapflowio/agent-core'
 import { getAdbPath, getEmulatorPath } from './sdk.js'
@@ -120,51 +123,80 @@ export function buildEmulatorArgs(avdName: string, grpcPort?: number, opts?: Emu
 }
 
 interface LaunchState {
-  recentStderr: string[]
-  pendingStderr: string
+  logPath: string
   exit: { code: number | null } | null
+  error: Error | null
+  wake?: () => void
 }
 
 export class EmulatorLauncher {
-  /** Per-AVD launch state, kept so an early exit reports its own stderr without crossing devices. */
+  /** Per-AVD launch state, kept so an early exit reports its own log output without crossing devices. */
   private launches = new Map<string, LaunchState>()
+  private launchSeq = 0
 
   /** `grpcPort`, when set, opens the emulator's unprotected localhost gRPC endpoint
    *  (`-grpc <port>`) for host-side screen capture + input — the same trust boundary as
    *  scrcpy's localhost ADB. Verified to work under `-no-window` headless. */
   launch(avdName: string, grpcPort?: number, opts?: EmulatorLaunchOpts): void {
     const args = buildEmulatorArgs(avdName, grpcPort, opts)
-    const state: LaunchState = { recentStderr: [], pendingStderr: '', exit: null }
+    const safeName = avdName.replace(/[^a-zA-Z0-9._-]/g, '_')
+    const logPath = join(tmpdir(), `tapflow-emulator-${safeName}-${process.pid}-${++this.launchSeq}.log`)
+    const logFd = openSync(logPath, 'w')
+    let proc: ChildProcess
+    try {
+      proc = spawn(getEmulatorPath(), args, {
+        detached: true,
+        stdio: ['ignore', logFd, logFd],
+      })
+    } catch (err) {
+      try { unlinkSync(logPath) } catch { /* ignore */ }
+      throw err
+    } finally {
+      closeSync(logFd)
+    }
+
+    const state: LaunchState = { logPath, exit: null, error: null }
     this.launches.set(avdName, state)
-    const proc: ChildProcess = spawn(getEmulatorPath(), args, {
-      detached: true,
-      stdio: ['ignore', 'pipe', 'pipe'],
+    proc.on('error', (err) => {
+      state.error = err
+      state.wake?.()
+      logger.error(`emulator launch failed: ${err.message}`)
     })
-    const pushStderrLine = (line: string) => {
-      const text = line.trim()
-      if (!text) return
-      state.recentStderr.push(text)
-      if (state.recentStderr.length > 5) state.recentStderr.shift()
-    }
-    const keepStderr = (chunk: Buffer | string) => {
-      state.pendingStderr += chunk.toString()
-      const lines = state.pendingStderr.split(/\r?\n/)
-      state.pendingStderr = lines.pop() ?? ''
-      for (const line of lines) pushStderrLine(line)
-    }
-    const flushStderr = () => {
-      if (!state.pendingStderr) return
-      pushStderrLine(state.pendingStderr)
-      state.pendingStderr = ''
-    }
-    proc.stderr?.on('data', keepStderr)
-    proc.stderr?.on('end', flushStderr)
-    proc.stdout?.on('data', () => {})
-    proc.on('error', (err) => logger.error(`emulator launch failed: ${err.message}`))
     proc.on('exit', (code) => {
       state.exit = { code }
+      state.wake?.()
     })
     proc.unref()
+  }
+
+  private async lookupSerial(adb: string, avdName: string): Promise<string | null> {
+    const { stdout } = await execFileAsync(adb, ['devices'])
+    const serials = stdout
+      .split('\n')
+      .slice(1)
+      .map((l) => l.split('\t'))
+      .filter(([s, state]) => s?.startsWith('emulator-') && state?.trim() === 'device')
+      .map(([s]) => s.trim())
+
+    for (const serial of serials) {
+      const { stdout: name } = await execFileAsync(adb, [
+        '-s', serial, 'emu', 'avd', 'name',
+      ])
+      if (name.split('\n')[0].trim() === avdName) return serial
+    }
+    return null
+  }
+
+  private readLastLogLines(logPath: string): string[] {
+    try {
+      return readFileSync(logPath, 'utf8')
+        .split(/\r?\n/)
+        .map((line) => line.trim())
+        .filter(Boolean)
+        .slice(-5)
+    } catch {
+      return []
+    }
   }
 
   async findSerial(avdName: string, timeoutMs = 30_000): Promise<string> {
@@ -174,35 +206,45 @@ export class EmulatorLauncher {
 
     try {
       while (Date.now() < deadline) {
-        if (launch?.exit) break
         try {
-          const { stdout } = await execFileAsync(adb, ['devices'])
-          const serials = stdout
-            .split('\n')
-            .slice(1)
-            .map((l) => l.split('\t'))
-            .filter(([s, state]) => s?.startsWith('emulator-') && state?.trim() === 'device')
-            .map(([s]) => s.trim())
-
-          for (const serial of serials) {
-            const { stdout: name } = await execFileAsync(adb, [
-              '-s', serial, 'emu', 'avd', 'name',
-            ])
-            if (name.split('\n')[0].trim() === avdName) return serial
-          }
+          const serial = await this.lookupSerial(adb, avdName)
+          if (serial) return serial
         } catch { /* not ready yet */ }
 
-        await new Promise((r) => setTimeout(r, 2_000))
+        if (launch?.exit || launch?.error) break
+
+        await new Promise<void>((resolve) => {
+          const timer = setTimeout(() => {
+            if (launch?.wake === wake) launch.wake = undefined
+            resolve()
+          }, 2_000)
+          const wake = () => {
+            clearTimeout(timer)
+            if (launch) launch.wake = undefined
+            resolve()
+          }
+          if (launch) launch.wake = wake
+        })
       }
 
-      if (launch?.exit) {
-        const lines = [...launch.recentStderr]
-        const trailing = launch.pendingStderr.trim()
-        if (trailing) lines.push(trailing)
-        const recent = lines.slice(-5)
-        const detail = recent.length > 0 ? `: ${recent.join(' | ')}` : ''
+      if (launch?.exit || launch?.error) {
+        // A second launch on an AVD that is still starting loses the lock and exits;
+        // check adb devices before treating that exit as a failure.
+        try {
+          const serial = await this.lookupSerial(adb, avdName)
+          if (serial) return serial
+        } catch { /* ignore lookup failure when reporting launch error */ }
+
+        if (launch.exit) {
+          const recent = this.readLastLogLines(launch.logPath)
+          const detail = recent.length > 0 ? `: ${recent.join(' | ')}` : ''
+          throw new PlatformError(
+            `Emulator for AVD "${avdName}" exited (${launch.exit.code ?? 'no code'})${detail}`,
+          )
+        }
+
         throw new PlatformError(
-          `Emulator for AVD "${avdName}" exited (${launch.exit.code ?? 'no code'})${detail}`,
+          `Emulator for AVD "${avdName}" failed to launch: ${launch.error!.message}`,
         )
       }
 
@@ -210,6 +252,9 @@ export class EmulatorLauncher {
     } finally {
       if (launch && this.launches.get(avdName) === launch) {
         this.launches.delete(avdName)
+      }
+      if (launch && (launch.exit || launch.error)) {
+        try { unlinkSync(launch.logPath) } catch { /* ignore */ }
       }
     }
   }
@@ -232,9 +277,11 @@ export class EmulatorLauncher {
    *
    * **Throws on timeout, and that is the whole point.** Proceeding to launch looks like the
    * forgiving choice and is the dangerous one: the second emulator loses the lock and exits, and
-   * nothing here notices — `launch` spawns `detached` with `stdio: 'ignore'` and reads no exit
-   * code, while `findSerial` scans `adb devices` for **any** emulator answering to this AVD name,
-   * so it returns the survivor. `waitForBoot` then passes instantly against a device that is
+   * `findSerial` still checks `adb devices` for **any** emulator answering to this AVD name before
+   * reporting that exit, so it returns the survivor. `launch` now spawns `detached` with stdout
+   * and stderr redirected to a log file and records the exit code so a standalone launch failure
+   * is reported promptly, but that does not protect Full reset when the old emulator is still alive.
+   * `waitForBoot` then passes instantly against a device that is
    * already up, and the session reports Full reset complete on a device that was never wiped.
    * A failed boot the tester can see beats a silent lie about erasing their data.
    *

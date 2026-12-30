@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- `EmulatorLauncher.findSerial` stops waiting as soon as the launched emulator exits or fails to spawn, and reports the last lines of its output log file (redirected to a file so a booted emulator still outlives an agent restart) after checking `adb devices` for a running emulator.
+
 ## [0.39.1] - 2026-12-30
 
 ### Fixed

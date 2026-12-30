@@ -8,8 +8,6 @@ vi.mock('child_process', () => ({
   spawn: vi.fn(() => ({
     on: vi.fn(),
     unref: vi.fn(),
-    stderr: { on: vi.fn() },
-    stdout: { on: vi.fn() },
   })),
   execFile: vi.fn(),
   // `probeEmulator` reads `status` and `error` off the result rather than catching a throw, which
@@ -23,6 +21,7 @@ vi.mock('child_process', () => ({
 vi.mock('../sdk', () => ({ getEmulatorPath: () => '/fake/emulator', getAdbPath: () => '/fake/adb' }))
 
 import { EventEmitter } from 'events'
+import { writeSync } from 'fs'
 import { execFile, spawn, spawnSync } from 'child_process'
 import { buildEmulatorArgs, EmulatorLauncher, findEmulatorPid, probeEmulator, stopEmulatorProcess } from '../EmulatorLauncher'
 
@@ -75,7 +74,21 @@ describe('buildEmulatorArgs', () => {
 })
 
 describe('EmulatorLauncher.launch', () => {
-  beforeEach(() => vi.mocked(spawn).mockClear())
+  beforeEach(() => {
+    vi.mocked(spawn).mockClear()
+    vi.mocked(execFile).mockImplementation(((
+      _cmd: string,
+      _args: string[],
+      cb: (err: Error | null, res: { stdout: string }) => void,
+    ) => {
+      cb(null, { stdout: 'List of devices attached\n' })
+      return {} as never
+    }) as never)
+  })
+  afterEach(() => {
+    vi.mocked(execFile).mockReset()
+    vi.useRealTimers()
+  })
 
   /** The argv the emulator process is actually given. */
   function argvOf(): string[] {
@@ -99,66 +112,98 @@ describe('EmulatorLauncher.launch', () => {
     expect(argvOf()).not.toContain('-no-audio')
   })
 
-  it('reports an emulator that exits before a serial appears, with its last error', async () => {
-    vi.useFakeTimers()
-    const stderr = new EventEmitter()
-    const proc = new EventEmitter() as EventEmitter & { stderr: EventEmitter; stdout: EventEmitter; unref: () => void }
-    proc.stderr = stderr
-    proc.stdout = new EventEmitter()
+  it('redirects stdout and stderr to a log file fd instead of pipes', async () => {
+    const proc = new EventEmitter() as EventEmitter & { unref: () => void }
     proc.unref = vi.fn()
     vi.mocked(spawn).mockReturnValueOnce(proc as never)
     const launcher = new EmulatorLauncher()
     launcher.launch('Pixel', 8554)
-    stderr.emit('data', 'INFO | emulator start\n')
-    stderr.emit('data', 'ERROR | Could not start renderer\n')
-    proc.emit('exit', 1)
-
-    const pending = launcher.findSerial('Pixel', 30_000)
-    const assertion = expect(pending).rejects.toThrow(/exited \(1\).*Could not start renderer/)
-    await vi.runAllTimersAsync()
-    await assertion
-    expect(buildEmulatorArgs('Pixel', 8554)).toContain('host')
-    vi.useRealTimers()
+    const opts = vi.mocked(spawn).mock.calls[0]?.[2] as { detached?: boolean; stdio?: unknown[] } | undefined
+    expect(opts?.detached).toBe(true)
+    expect(opts?.stdio?.[0]).toBe('ignore')
+    expect(typeof opts?.stdio?.[1]).toBe('number')
+    expect(opts?.stdio?.[2]).toBe(opts?.stdio?.[1])
+    proc.emit('exit', 0)
+    await expect(launcher.findSerial('Pixel', 100)).rejects.toThrow(/exited \(0\)/)
   })
 
-  it('reassembles stderr lines split across chunks before keeping the last five', async () => {
+  it('reports an emulator that exits before a serial appears, with its last log lines', async () => {
     vi.useFakeTimers()
-    const stderr = new EventEmitter()
-    const proc = new EventEmitter() as EventEmitter & { stderr: EventEmitter; stdout: EventEmitter; unref: () => void }
-    proc.stderr = stderr
-    proc.stdout = new EventEmitter()
+    const proc = new EventEmitter() as EventEmitter & { unref: () => void }
     proc.unref = vi.fn()
-    vi.mocked(spawn).mockReturnValueOnce(proc as never)
+    vi.mocked(spawn).mockImplementationOnce((_cmd, _args, opts) => {
+      const fd = (opts as { stdio?: unknown[] })?.stdio?.[1] as number
+      writeSync(fd, 'INFO | emulator start\nERROR | Could not start renderer\n')
+      return proc as never
+    })
     const launcher = new EmulatorLauncher()
-    launcher.launch('Pixel', 8554)
-    for (const chunk of ['ERROR | ', 'Could ', 'not ', 'start ', 'ren', 'derer\n', 'trailing detail']) {
-      stderr.emit('data', chunk)
+    try {
+      launcher.launch('Pixel', 8554)
+      proc.emit('exit', 1)
+
+      const pending = launcher.findSerial('Pixel', 30_000)
+      await expect(pending).rejects.toThrow(/exited \(1\).*Could not start renderer/)
+      expect(buildEmulatorArgs('Pixel', 8554)).toContain('host')
+    } finally {
+      vi.useRealTimers()
     }
-    stderr.emit('end')
-    proc.emit('exit', 1)
-
-    const pending = launcher.findSerial('Pixel', 30_000)
-    const assertion = expect(pending).rejects.toThrow(
-      /exited \(1\): ERROR \| Could not start renderer \| trailing detail/,
-    )
-    await vi.runAllTimersAsync()
-    await assertion
-    vi.useRealTimers()
   })
 
-  it('keeps exit state and stderr isolated per launch on a shared launcher', async () => {
+  it('checks adb devices before failing when a second launch exits after losing the AVD lock', async () => {
     vi.useFakeTimers()
-    const makeProc = () => {
-      const stderr = new EventEmitter()
-      const proc = new EventEmitter() as EventEmitter & { stderr: EventEmitter; stdout: EventEmitter; unref: () => void }
-      proc.stderr = stderr
-      proc.stdout = new EventEmitter()
+    const proc = new EventEmitter() as EventEmitter & { unref: () => void }
+    proc.unref = vi.fn()
+    vi.mocked(spawn).mockReturnValueOnce(proc as never)
+    vi.mocked(execFile).mockImplementation(((
+      _cmd: string,
+      args: string[],
+      cb: (err: Error | null, res: { stdout: string }) => void,
+    ) => {
+      if (args[0] === 'devices') {
+        cb(null, { stdout: 'List of devices attached\nemulator-5554\tdevice\n' })
+      } else {
+        cb(null, { stdout: 'Pixel\n' })
+      }
+      return {} as never
+    }) as never)
+
+    try {
+      const launcher = new EmulatorLauncher()
+      launcher.launch('Pixel', 8554)
+      proc.emit('exit', 1)
+      await expect(launcher.findSerial('Pixel', 30_000)).resolves.toBe('emulator-5554')
+    } finally {
+      vi.mocked(execFile).mockReset()
+      vi.useRealTimers()
+    }
+  })
+
+  it('ends the wait immediately on a spawn error instead of waiting 30 seconds', async () => {
+    vi.useFakeTimers()
+    const proc = new EventEmitter() as EventEmitter & { unref: () => void }
+    proc.unref = vi.fn()
+    vi.mocked(spawn).mockReturnValueOnce(proc as never)
+    const launcher = new EmulatorLauncher()
+    launcher.launch('Pixel', 8554)
+    const pending = launcher.findSerial('Pixel', 30_000)
+    proc.emit('error', new Error('ENOENT'))
+    await expect(pending).rejects.toThrow(/failed to launch: ENOENT/)
+  })
+
+  it('keeps exit state and log files isolated per launch on a shared launcher', async () => {
+    vi.useFakeTimers()
+    const makeProc = (line: string) => {
+      const proc = new EventEmitter() as EventEmitter & { unref: () => void }
       proc.unref = vi.fn()
-      return { proc, stderr }
+      vi.mocked(spawn).mockImplementationOnce((_cmd, _args, opts) => {
+        const fd = (opts as { stdio?: unknown[] })?.stdio?.[1] as number
+        writeSync(fd, `${line}\n`)
+        return proc as never
+      })
+      return proc
     }
-    const a = makeProc()
-    const b = makeProc()
-    vi.mocked(spawn).mockReturnValueOnce(a.proc as never).mockReturnValueOnce(b.proc as never)
+    const a = makeProc('ERROR | A failed')
+    makeProc('INFO | B running')
     vi.mocked(execFile).mockImplementation(((
       _cmd: string,
       args: string[],
@@ -176,8 +221,7 @@ describe('EmulatorLauncher.launch', () => {
       const launcher = new EmulatorLauncher()
       launcher.launch('A', 8554)
       launcher.launch('B', 8556)
-      a.stderr.emit('data', 'ERROR | A failed\n')
-      a.proc.emit('exit', 1)
+      a.emit('exit', 1)
 
       const pendingB = launcher.findSerial('B', 30_000)
       const pendingA = launcher.findSerial('A', 30_000)
