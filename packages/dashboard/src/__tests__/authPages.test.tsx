@@ -69,6 +69,28 @@ describe('Login', () => {
     expect(screen.getByLabelText('Password')).toBeInTheDocument()
   })
 
+  it('carries the page the person was opening into the SSO start', async () => {
+    fetchMock.mockResolvedValue(json({
+      initialized: true,
+      oidc: { enabled: true, providerName: 'Example SSO' },
+    }))
+    render(
+      <QueryClientProvider client={new QueryClient({ defaultOptions: { queries: { retry: 0 } } })}>
+        <MemoryRouter initialEntries={[{
+          pathname: '/login',
+          state: { from: { pathname: '/automation/runs/run-1', search: '?flow=2', hash: '#step' } },
+        }]}>
+          <Routes><Route path="/login" element={<Login />} /></Routes>
+        </MemoryRouter>
+      </QueryClientProvider>,
+    )
+    const link = await screen.findByRole('link', { name: 'Continue with Example SSO' })
+    expect(link).toHaveAttribute(
+      'href',
+      `/api/v1/auth/oidc/login?returnTo=${encodeURIComponent('/automation/runs/run-1?flow=2#step')}`,
+    )
+  })
+
   it('shows no SSO button when the relay has no provider', async () => {
     fetchMock.mockResolvedValue(json({ initialized: true, oidc: { enabled: false, providerName: null } }))
     renderAt('/login', '/login', <Login />)
@@ -266,7 +288,7 @@ describe('after the move to Query', () => {
     // Both pages read one cached status. Setup must record that it is now initialised, or Login
     // reads the stale "not yet" and bounces the new admin straight back.
     fetchMock.mockImplementation(async (input: RequestInfo | URL) => {
-      if (String(input) === '/api/v1/auth/status') return json({ initialized: false })
+      if (String(input) === '/api/v1/auth/status') return json({ initialized: false, oidc: { enabled: true, providerName: 'Example SSO' } })
       if (String(input) === '/api/v1/auth/init') return json({ ok: true })
       return json({}, 404)
     })
@@ -290,6 +312,9 @@ describe('after the move to Query', () => {
     await settle()
     expect(screen.getByText('Welcome back')).toBeInTheDocument()
     expect(screen.queryByLabelText(/admin email/i)).toBeNull()
+    // Recording initialization must not discard the rest of the cached status: the SSO
+    // offer Setup already read is still on the login page it hands over to.
+    expect(screen.getByRole('link', { name: 'Continue with Example SSO' })).toBeInTheDocument()
   })
 
   it('asks for the signed-in user once however many places read it', async () => {

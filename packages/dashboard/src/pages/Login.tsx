@@ -25,6 +25,12 @@ export function Login() {
   const route = useLocation()
   const from = (route.state as { from?: Location } | null)?.from
   const ssoFailed = new URLSearchParams(route.search).get('error') === 'oidc'
+  // Carry where the person was going into the SSO start. The relay validates it as a
+  // same-origin relative path, keeps it with the pending flow, and lands there after the
+  // callback; the callback itself never reads a destination from its own request.
+  const ssoHref = from
+    ? `/api/v1/auth/oidc/login?returnTo=${encodeURIComponent(`${from.pathname}${from.search}${from.hash}`)}`
+    : '/api/v1/auth/oidc/login'
   const { resolvedTheme } = useTheme()
   const defaultLogo = resolvedTheme === 'dark' ? '/logo-dark.svg' : '/logo.svg'
 
@@ -116,7 +122,7 @@ export function Login() {
                 <span className="h-px flex-1 bg-border" />
               </div>
               <Button asChild variant="outline" size="lg" className="w-full">
-                <a href="/api/v1/auth/oidc/login">
+                <a href={ssoHref}>
                   Continue with {status.data.oidc.providerName ?? 'SSO'}
                 </a>
               </Button>

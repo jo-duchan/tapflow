@@ -1,6 +1,6 @@
 import { Navigate, useNavigate } from 'react-router-dom'
 import { useQuery, useQueryClient } from '@tanstack/react-query'
-import { getAuthStatus, queryKeys } from '@/lib/queries'
+import { getAuthStatus, queryKeys, type AuthStatus } from '@/lib/queries'
 import { useForm } from 'react-hook-form'
 import { zodResolver } from '@hookform/resolvers/zod'
 import { z } from 'zod'
@@ -52,7 +52,12 @@ export function Setup() {
       }
       // The cached answer said "not initialized", and nothing refetches it: without this, Login would
       // read it and send the new admin straight back here.
-      queryClient.setQueryData(queryKeys.authStatus, { initialized: true })
+      // Preserve the rest of the cached status (the SSO offer included): replacing it with
+      // only this field would hide the provider button on the login page that follows.
+      queryClient.setQueryData<AuthStatus>(queryKeys.authStatus, (previous) => ({
+        ...previous,
+        initialized: true,
+      }))
       navigate('/login', { replace: true })
     } catch {
       setError('root', { message: 'Network error. Please try again.' })

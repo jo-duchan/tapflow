@@ -149,15 +149,15 @@ Compose 파일이나 릴레이 자체 `.env`에서 변수를 전달하는 방법
 
 ## OIDC 싱글 사인온 {#oidc-single-sign-on}
 
-Admin은 팀이 tapflow 비밀번호 대신 OpenID Connect 제공자(Google Workspace, Microsoft Entra ID, Okta, Keycloak, Authentik 등)로 로그인하게 할 수 있습니다. 비밀번호 로그인은 그대로 남고, SSO 로그인도 비밀번호 로그인과 같은 세션으로 끝납니다.
+Admin은 팀이 tapflow 비밀번호 대신 OpenID Connect 제공자(Google Workspace, Okta, Keycloak, Authentik 등)로 로그인하게 할 수 있습니다. 비밀번호 로그인은 그대로 남고, SSO 로그인도 비밀번호 로그인과 같은 세션으로 끝납니다.
 
 먼저 `/setup`이나 `tapflow admin init`으로 첫 Admin 계정을 만드세요. SSO는 첫 계정을 만들지 않으므로, 소유자가 생기기 전에 제공자를 통해 새 설치를 차지할 수 없습니다.
 
 켜는 방법:
 
-1. 제공자에 웹 애플리케이션(confidential client)을 등록합니다.
+1. 제공자에 웹 애플리케이션(confidential client)을 등록합니다. 토큰 엔드포인트 인증 방식은 `client_secret_post`로 설정하세요. 릴레이는 클라이언트 ID와 클라이언트 시크릿을 토큰 요청 본문에 넣어 보내며, 다른 방식을 협상하지 않습니다.
 2. 리디렉션 URI를 정확히 등록합니다. 예: `https://tapflow.example.com/api/v1/auth/oidc/callback`. 팀이 tapflow를 여는 주소를 쓰세요. 릴레이는 요청에서 이 주소를 추측하지 않으므로, 제공자에 등록한 값과 글자 하나까지 같아야 합니다.
-3. `openid`, `email`, `profile` 스코프를 허용합니다. 제공자는 확인된 이메일 주소를 돌려줘야 합니다. ID 토큰이나 userinfo 엔드포인트에서 `email` 클레임과 true인 `email_verified`가 필요합니다.
+3. `openid`, `email`, `profile` 스코프를 허용합니다. 제공자는 확인된 이메일 주소를 돌려줘야 합니다. ID 토큰이나 userinfo 엔드포인트에서 `email` 클레임과 true인 `email_verified`가 필요합니다. `email_verified`를 주장하지 않는 제공자는 SSO 로그인에 사용할 수 없습니다.
 4. 데이터 디렉터리의 `.env`나 서비스 환경에 변수를 설정하고 릴레이를 다시 시작합니다:
 
 ```bash
@@ -169,7 +169,7 @@ TAPFLOW_OIDC_PROVIDER_NAME=Google
 TAPFLOW_OIDC_ALLOWED_EMAIL_DOMAINS=example.com
 ```
 
-issuer는 제공자의 기본 URL로, 릴레이가 그 아래의 `/.well-known/openid-configuration` 문서를 읽습니다. 자주 쓰는 값은 Google의 `https://accounts.google.com`, Microsoft Entra ID의 `https://login.microsoftonline.com/<tenant-id>/v2.0`, Okta의 `https://<your-domain>.okta.com`, Keycloak의 `https://<host>/realms/<realm>`입니다. 필수 변수 네 개를 모두 설정해야 하며, 하나라도 없으면 SSO는 꺼진 상태로 남고 릴레이가 빠진 변수를 로그에 남깁니다. issuer와 리디렉션 URI는 https여야 합니다. 로컬 테스트용 제공자는 루프백에서 http도 됩니다.
+issuer는 제공자의 기본 URL로, 릴레이가 그 아래의 `/.well-known/openid-configuration` 문서를 읽습니다. 자주 쓰는 값은 Google의 `https://accounts.google.com`, Okta의 `https://<your-domain>.okta.com`, Keycloak의 `https://<host>/realms/<realm>`입니다. 필수 변수 네 개를 모두 설정해야 하며, 하나라도 없으면 SSO는 꺼진 상태로 남고 릴레이가 빠진 변수를 로그에 남깁니다. issuer와 리디렉션 URI는 https여야 합니다. 로컬 테스트용 제공자는 루프백에서 http도 됩니다.
 
 계정을 맞추는 방식:
 
@@ -177,7 +177,7 @@ issuer는 제공자의 기본 URL로, 릴레이가 그 아래의 `/.well-known/o
 - 계정이 없으면 새로 만듭니다. 역할은 `TAPFLOW_OIDC_DEFAULT_ROLE` 값(`QA`나 `Developer`를 고르지 않으면 `Viewer`)이고 비밀번호는 없습니다. Admin은 나중에 팀 페이지에서 역할을 바꿀 수 있습니다. `Admin`은 기본값으로 허용되지 않습니다.
 - 첫 로그인 뒤에는 제공자 신원(issuer와 subject)이 로그인 기준이므로, 제공자에서 이메일을 바꿔도 같은 계정으로 들어갑니다.
 - 제공자가 확인하지 않은 이메일은 거부합니다. 확인되지 않은 주소로 계정을 맞추면, 제공자에 그 주소를 등록한 사람이 계정을 가져갈 수 있기 때문입니다.
-- `TAPFLOW_OIDC_ALLOWED_EMAIL_DOMAINS`를 설정하면 그 도메인만 로그인할 수 있습니다. Google처럼 누구나 확인된 주소를 가질 수 있는 공개 제공자에서는 꼭 설정하세요. 설정하지 않으면 확인된 주소라면 누구나 `Viewer` 계정을 만들 수 있습니다. 단일 Entra ID 테넌트나 비공개 Keycloak realm처럼 조직 안으로 제한된 제공자는 이미 로그인할 수 있는 사람을 제한합니다.
+- `TAPFLOW_OIDC_ALLOWED_EMAIL_DOMAINS`를 설정하면 그 도메인만 로그인할 수 있습니다. Google처럼 누구나 확인된 주소를 가질 수 있는 공개 제공자에서는 꼭 설정하세요. 설정하지 않으면 확인된 주소라면 누구나 `Viewer` 계정을 만들 수 있습니다. 비공개 Keycloak realm처럼 조직 안으로 제한된 제공자는 이미 로그인할 수 있는 사람을 제한합니다.
 
 보안 참고:
 

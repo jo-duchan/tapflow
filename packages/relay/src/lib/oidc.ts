@@ -295,15 +295,28 @@ export class OidcClient {
     const claims = await this.verifyIdToken(token.id_token, nonce)
     // Some providers put the email only on userinfo. Fill gaps from there, and only for the
     // same subject: a userinfo answer about somebody else must never complete this sign-in.
-    if ((typeof claims.email !== 'string' || claims.email_verified === undefined)
+    const idTokenEmail = typeof claims.email === 'string' && claims.email !== '' ? claims.email : null
+    if ((!idTokenEmail || claims.email_verified === undefined)
       && doc.userinfoEndpoint && typeof token.access_token === 'string' && token.access_token !== '') {
       const info = await fetchJson(this.fetchFn, doc.userinfoEndpoint, {
         headers: { Authorization: `Bearer ${token.access_token}`, Accept: 'application/json' },
       }, 'userinfo-failed')
       if (info.sub !== claims.sub) throw new OidcError('userinfo-subject-mismatch')
-      for (const field of ['email', 'email_verified', 'name']) {
-        if (claims[field] === undefined && info[field] !== undefined) claims[field] = info[field]
+      const userinfoEmail = typeof info.email === 'string' && info.email !== '' ? info.email : null
+      if (!idTokenEmail && userinfoEmail) {
+        // The address and its verification arrive together, so both describe the same email.
+        claims.email = userinfoEmail
+        if (claims.email_verified === undefined && info.email_verified !== undefined) {
+          claims.email_verified = info.email_verified
+        }
+      } else if (idTokenEmail && claims.email_verified === undefined && userinfoEmail
+        && normalizeEmail(userinfoEmail) === normalizeEmail(idTokenEmail)
+        && info.email_verified !== undefined) {
+        // Only a verification of the address being used counts. A verified flag beside a
+        // different userinfo address says nothing about the ID token address, so it stays unset.
+        claims.email_verified = info.email_verified
       }
+      if (claims.name === undefined && info.name !== undefined) claims.name = info.name
     }
     return claims
   }
@@ -505,6 +518,16 @@ export function resolveOidcUser(config: OidcConfig, claims: OidcClaims): OidcUse
     ).all(email) as UserRow[]
     if (matches.length > 1) throw new OidcError('email-ambiguous')
     let user = matches[0]
+    if (user) {
+      // An account already linked to a different subject at this issuer must not gain a second
+      // identity for the same address: that is how a recycled or re-registered provider
+      // account would take the account over. The same subject returned above, and a different
+      // issuer is a different provider identity, so both still sign in.
+      const conflicting = db.prepare(
+        'SELECT subject FROM oidc_identities WHERE user_id = ? AND issuer = ? AND subject <> ?',
+      ).get(user.id, config.issuer, subject)
+      if (conflicting) throw new OidcError('email-linked-to-another-subject')
+    }
     if (!user) {
       const inserted = db.prepare(
         'INSERT INTO users (email, display_name, role, password_hash) VALUES (?, ?, ?, NULL)',

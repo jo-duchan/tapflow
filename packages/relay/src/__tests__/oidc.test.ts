@@ -18,6 +18,7 @@ import {
   type OidcJwk,
 } from '../lib/oidc.js'
 import { getAuth } from '../middleware/auth.js'
+import { createRateLimiter } from '../middleware/rateLimit.js'
 
 // A mock identity provider with real RSA keys: discovery, JWKS, a token endpoint that checks
 // the PKCE verifier against the challenge the login redirect carried, and signed ID tokens.
@@ -53,6 +54,7 @@ function signIdToken(claims: OidcClaims, key: crypto.KeyObject = idpKeys.private
 }
 
 class MockIdp {
+  issuer = ISSUER
   nonce = ''
   expectedChallenge = ''
   claimOverrides: OidcClaims = {}
@@ -64,7 +66,7 @@ class MockIdp {
   claims(): OidcClaims {
     const nowSec = Math.floor(Date.now() / 1000)
     const claims: OidcClaims = {
-      iss: ISSUER,
+      iss: this.issuer,
       aud: CONFIG.clientId,
       sub: 'subject-1',
       email: 'alice@example.com',
@@ -87,20 +89,20 @@ class MockIdp {
       status,
       headers: { 'Content-Type': 'application/json' },
     })
-    if (url === `${ISSUER}/.well-known/openid-configuration`) {
+    if (url === `${this.issuer}/.well-known/openid-configuration`) {
       return json({
         issuer: this.discoveryIssuer,
-        authorization_endpoint: `${ISSUER}/authorize`,
-        token_endpoint: `${ISSUER}/token`,
-        jwks_uri: `${ISSUER}/jwks`,
-        userinfo_endpoint: `${ISSUER}/userinfo`,
+        authorization_endpoint: `${this.issuer}/authorize`,
+        token_endpoint: `${this.issuer}/token`,
+        jwks_uri: `${this.issuer}/jwks`,
+        userinfo_endpoint: `${this.issuer}/userinfo`,
         response_types_supported: ['code'],
         code_challenge_methods_supported: ['S256'],
         id_token_signing_alg_values_supported: ['RS256'],
       })
     }
-    if (url === `${ISSUER}/jwks`) return json({ keys: [publicJwk()] })
-    if (url === `${ISSUER}/token`) {
+    if (url === `${this.issuer}/jwks`) return json({ keys: [publicJwk()] })
+    if (url === `${this.issuer}/token`) {
       const body = new URLSearchParams(String(init.body))
       this.tokenRequests.push(body)
       const challenge = crypto.createHash('sha256').update(body.get('code_verifier') ?? '').digest('base64url')
@@ -113,7 +115,7 @@ class MockIdp {
       }
       return json({ id_token: signIdToken(this.claims()), access_token: 'access-token-1', token_type: 'Bearer' })
     }
-    if (url === `${ISSUER}/userinfo`) {
+    if (url === `${this.issuer}/userinfo`) {
       const headers = init.headers as Record<string, string>
       if (headers.Authorization !== 'Bearer access-token-1') return json({ error: 'invalid_token' }, 401)
       return json({ sub: 'subject-1', email: 'alice@example.com', email_verified: true, ...this.userinfoClaims })
@@ -127,6 +129,7 @@ function makeReq(url: string, headers: Record<string, string> = {}): http.Incomi
   em.headers = headers
   em.method = 'GET'
   em.url = url
+  em.socket = { remoteAddress: '203.0.113.10' } as http.IncomingMessage['socket']
   return em
 }
 
@@ -169,10 +172,14 @@ beforeEach(() => {
 })
 
 /** Run login then callback against the mock provider, the way a browser would. */
-async function runFlow(idp: MockIdp, config: OidcConfig = CONFIG): Promise<Captured> {
+async function runFlow(
+  idp: MockIdp,
+  config: OidcConfig = CONFIG,
+  options: { loginUrl?: string; callbackExtra?: string } = {},
+): Promise<Captured> {
   const pending = new Map()
   const login = makeRes()
-  await handleOidcLogin(makeReq('/api/v1/auth/oidc/login'), login.res, { config, fetchFn: idp.fetch, pending })
+  await handleOidcLogin(makeReq(options.loginUrl ?? '/api/v1/auth/oidc/login'), login.res, { config, fetchFn: idp.fetch, pending })
   const loginResult = login.captured()
   expect(loginResult.status).toBe(302)
   const authorize = new URL(String(loginResult.headers.Location))
@@ -182,7 +189,7 @@ async function runFlow(idp: MockIdp, config: OidcConfig = CONFIG): Promise<Captu
   const cookie = (loginResult.headers['Set-Cookie'] as string[])[0].split(';')[0]
   const callback = makeRes()
   await handleOidcCallback(
-    makeReq(`/api/v1/auth/oidc/callback?code=auth-code-1&state=${state}`, { cookie }),
+    makeReq(`/api/v1/auth/oidc/callback?code=auth-code-1&state=${state}${options.callbackExtra ?? ''}`, { cookie }),
     callback.res,
     { config, fetchFn: idp.fetch, pending },
   )
@@ -278,6 +285,51 @@ describe('OIDC login redirect', () => {
     const callback = makeRes()
     await handleOidcCallback(makeReq('/api/v1/auth/oidc/callback?code=x&state=y'), callback.res, { config: null })
     expect(callback.captured().status).toBe(404)
+  })
+
+  it('throttles login starts per client address before discovery or allocation', async () => {
+    const idp = new MockIdp()
+    let fetches = 0
+    const fetchFn: FetchFn = async (url, init) => { fetches += 1; return idp.fetch(url, init) }
+    const pending = new Map()
+    const limiter = createRateLimiter({ maxAttempts: 3, baseDelayMs: 60_000 })
+    const start = async (): Promise<Captured> => {
+      const login = makeRes()
+      await handleOidcLogin(makeReq('/api/v1/auth/oidc/login'), login.res, {
+        config: CONFIG, fetchFn, pending, limiter,
+      })
+      return login.captured()
+    }
+    for (let i = 0; i < 3; i += 1) expect((await start()).status).toBe(302)
+    const fetchesBefore = fetches
+    const throttled = await start()
+    expect(throttled.status).toBe(429)
+    expect(throttled.headers['Retry-After']).toBe('60')
+    // The refused start reached neither the provider nor the pending-flow map.
+    expect(fetches).toBe(fetchesBefore)
+    expect(pending.size).toBe(3)
+  })
+
+  it('keeps pending flows at the cap when starts race through discovery', async () => {
+    const idp = new MockIdp()
+    let release: () => void = () => {}
+    const gate = new Promise<void>((resolve) => { release = resolve })
+    const fetchFn: FetchFn = async (url, init) => { await gate; return idp.fetch(url, init) }
+    const pending = new Map()
+    const limiter = createRateLimiter({ maxAttempts: 10_000 })
+    const starts = Array.from({ length: 1005 }, () => {
+      const login = makeRes()
+      return { login, done: handleOidcLogin(makeReq('/api/v1/auth/oidc/login'), login.res, {
+        config: CONFIG, fetchFn, pending, limiter,
+      }) }
+    })
+    // Every start is still waiting on discovery, and the cap already holds: the slot is
+    // reserved before that await, not inserted after it.
+    expect(pending.size).toBe(1000)
+    release()
+    await Promise.all(starts.map((start) => start.done))
+    expect(pending.size).toBe(1000)
+    for (const start of starts) expect(start.login.captured().status).toBe(302)
   })
 })
 
@@ -390,6 +442,86 @@ describe('OIDC callback', () => {
     )
     expect(callback.captured().headers.Location).toBe('/login?error=oidc')
     expect(idp.tokenRequests).toHaveLength(0)
+  })
+})
+
+describe('OIDC return destination', () => {
+  it('lands on the page the person was opening, query and hash included', async () => {
+    const destination = '/automation/runs/run-1?flow=2#step'
+    const result = await runFlow(new MockIdp(), CONFIG, {
+      loginUrl: `/api/v1/auth/oidc/login?returnTo=${encodeURIComponent(destination)}`,
+    })
+    expect(result.headers.Location).toBe(destination)
+  })
+
+  it('drops a destination that would leave the origin or re-enter auth', async () => {
+    for (const destination of [
+      'https://evil.example/phish',
+      '//evil.example/phish',
+      '/\\evil.example/phish',
+      '/..//evil.example/phish',
+      '/api/v1/auth/oidc/login',
+      '/login',
+    ]) {
+      const result = await runFlow(new MockIdp(), CONFIG, {
+        loginUrl: `/api/v1/auth/oidc/login?returnTo=${encodeURIComponent(destination)}`,
+      })
+      expect(result.headers.Location).toBe('/app-center')
+    }
+  })
+
+  it('ignores a destination supplied to the callback itself', async () => {
+    const result = await runFlow(new MockIdp(), CONFIG, {
+      callbackExtra: `&returnTo=${encodeURIComponent('/automation/runs/run-1')}`,
+    })
+    expect(result.headers.Location).toBe('/app-center')
+  })
+})
+
+describe('OIDC identity linking', () => {
+  it('refuses a second subject at the same issuer for an already linked account', async () => {
+    await runFlow(new MockIdp())
+    const second = new MockIdp()
+    second.claimOverrides = { sub: 'subject-2' }
+    const result = await runFlow(second)
+    expect(result.headers.Location).toBe('/login?error=oidc')
+    expect(users()).toHaveLength(2)
+    expect(getDb().prepare('SELECT issuer, subject FROM oidc_identities').all())
+      .toEqual([{ issuer: ISSUER, subject: 'subject-1' }])
+  })
+
+  it('allows the same account to link a subject from a different issuer', async () => {
+    await runFlow(new MockIdp())
+    const otherIssuer = 'https://idp2.example.com'
+    const second = new MockIdp()
+    second.issuer = otherIssuer
+    second.discoveryIssuer = otherIssuer
+    second.claimOverrides = { sub: 'subject-2' }
+    const result = await runFlow(second, { ...CONFIG, issuer: otherIssuer })
+    expect(result.headers.Location).toBe('/app-center')
+    expect(getDb().prepare('SELECT issuer, subject FROM oidc_identities ORDER BY issuer').all()).toEqual([
+      { issuer: ISSUER, subject: 'subject-1' },
+      { issuer: otherIssuer, subject: 'subject-2' },
+    ])
+  })
+
+  it('does not take email_verified from userinfo for a different address', async () => {
+    const idp = new MockIdp()
+    idp.claimOverrides = { email_verified: undefined }
+    idp.userinfoClaims = { email: 'bob@example.com', email_verified: true }
+    const result = await runFlow(idp)
+    expect(result.headers.Location).toBe('/login?error=oidc')
+    expect(users()).toHaveLength(1)
+    expect(getDb().prepare('SELECT COUNT(*) AS n FROM oidc_identities').get()).toEqual({ n: 0 })
+  })
+
+  it('takes email_verified from userinfo for the same address, case aside', async () => {
+    const idp = new MockIdp()
+    idp.claimOverrides = { email: 'Alice@Example.com', email_verified: undefined }
+    idp.userinfoClaims = { email: 'alice@example.com', email_verified: true }
+    const result = await runFlow(idp)
+    expect(result.headers.Location).toBe('/app-center')
+    expect(users().find((user) => user.email === 'alice@example.com')).toBeTruthy()
   })
 })
 

@@ -148,15 +148,15 @@ How to pass them, in the Compose file or in the relay's own `.env`, is in [Deplo
 
 ## OIDC single sign-on {#oidc-single-sign-on}
 
-An Admin can let the team sign in with an OpenID Connect provider (Google Workspace, Microsoft Entra ID, Okta, Keycloak, Authentik, and similar) instead of a tapflow password. Password sign-in stays available either way, and an SSO sign-in ends in the same session as a password sign-in.
+An Admin can let the team sign in with an OpenID Connect provider (Google Workspace, Okta, Keycloak, Authentik, and similar) instead of a tapflow password. Password sign-in stays available either way, and an SSO sign-in ends in the same session as a password sign-in.
 
 Create the first Admin account first, with `/setup` or `tapflow admin init`. SSO never creates the first account, so a new install cannot be claimed through the provider before its owner exists.
 
 To turn it on:
 
-1. Register a web application (a confidential client) with your provider.
+1. Register a web application (a confidential client) with your provider. Set its token endpoint authentication method to `client_secret_post`: the relay sends the client ID and client secret in the token request body and does not negotiate another method.
 2. Register the redirect URI exactly, for example `https://tapflow.example.com/api/v1/auth/oidc/callback`. Use the address your team opens tapflow at. The relay never guesses this address from a request, so it has to match what the provider has, character for character.
-3. Allow the `openid`, `email` and `profile` scopes. The provider must return a verified email address: the `email` claim with `email_verified` set to true, in the ID token or from the userinfo endpoint.
+3. Allow the `openid`, `email` and `profile` scopes. The provider must return a verified email address: the `email` claim with `email_verified` set to true, in the ID token or from the userinfo endpoint. A provider that does not assert `email_verified` cannot be used for SSO sign-in.
 4. Set the variables, in the data directory's `.env` or the service environment, and restart the relay:
 
 ```bash
@@ -168,7 +168,7 @@ TAPFLOW_OIDC_PROVIDER_NAME=Google
 TAPFLOW_OIDC_ALLOWED_EMAIL_DOMAINS=example.com
 ```
 
-The issuer is the provider's base URL, the one whose `/.well-known/openid-configuration` document the relay reads. Common values: `https://accounts.google.com` for Google, `https://login.microsoftonline.com/<tenant-id>/v2.0` for Microsoft Entra ID, `https://<your-domain>.okta.com` for Okta, and `https://<host>/realms/<realm>` for Keycloak. All four required variables must be set, or SSO stays off and the relay logs which ones are missing. Issuer and redirect URI must be https, except on loopback for a local test provider.
+The issuer is the provider's base URL, the one whose `/.well-known/openid-configuration` document the relay reads. Common values: `https://accounts.google.com` for Google, `https://<your-domain>.okta.com` for Okta, and `https://<host>/realms/<realm>` for Keycloak. All four required variables must be set, or SSO stays off and the relay logs which ones are missing. Issuer and redirect URI must be https, except on loopback for a local test provider.
 
 How accounts are matched:
 
@@ -176,7 +176,7 @@ How accounts are matched:
 - A person with no account gets one, with the role in `TAPFLOW_OIDC_DEFAULT_ROLE` (`Viewer` unless you choose `QA` or `Developer`) and no password. An Admin can change the role afterwards on the Team page. `Admin` is not an allowed default.
 - After the first sign-in, the provider identity (issuer and subject) is what signs the person in, so an email change at the provider keeps landing on the same account.
 - An email the provider has not verified is refused. Matching an account on an unverified address would let whoever registers that address at the provider take the account over.
-- With `TAPFLOW_OIDC_ALLOWED_EMAIL_DOMAINS` set, only those domains may sign in. Set it when the provider is a public one such as Google, where anyone can hold a verified address: without it, any verified address can create a `Viewer` account. A provider restricted to your own organization, such as a single Entra ID tenant or a private Keycloak realm, already limits who can sign in.
+- With `TAPFLOW_OIDC_ALLOWED_EMAIL_DOMAINS` set, only those domains may sign in. Set it when the provider is a public one such as Google, where anyone can hold a verified address: without it, any verified address can create a `Viewer` account. A provider restricted to your own organization, such as a private Keycloak realm, already limits who can sign in.
 
 Security notes:
 

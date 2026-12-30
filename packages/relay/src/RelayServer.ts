@@ -711,7 +711,7 @@ export class RelayServer {
     this.router.post('/api/v1/auth/init', (req, res) => handleInit(req, res, this.options.trustedProxies ?? []))
     this.router.get('/api/v1/auth/me', handleMe)
     this.router.post('/api/v1/auth/login', (req, res) => handleLogin(req, res, this.options.trustedProxies ?? []))
-    this.router.get('/api/v1/auth/oidc/login', (req, res) => handleOidcLogin(req, res))
+    this.router.get('/api/v1/auth/oidc/login', (req, res) => handleOidcLogin(req, res, { trustedProxies: this.options.trustedProxies ?? [] }))
     this.router.get('/api/v1/auth/oidc/callback', (req, res) => handleOidcCallback(req, res))
     this.router.post('/api/v1/auth/logout', handleLogout)
     this.router.post('/api/v1/auth/change-password', (req, res) => handleChangePassword(req, res, this.onAuthChanged))
