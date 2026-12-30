@@ -181,7 +181,12 @@ describe('browser-role outbound is typed against the wire contract', () => {
     expect(decl, 'AppClearState is gone').not.toBeNull()
     expect(decl[1]).toMatch(/^ {2}payload: \{ bundleId: string \}$/m)
 
-    const engine = stripComments(readFileSync(join(root, 'packages/flow-runner/src/engine.ts'), 'utf8'))
-    expect(engine).not.toMatch(/clearState\(step\.appId \?\? flow\.appId!\)/)
+    // Read wherever the step is run from, and the call has to be there: an absence is only worth asserting in
+    // source that still holds the thing that could go wrong.
+    const runner = sources('packages/flow-runner/src')
+      .map((f) => stripComments(readFileSync(join(root, f), 'utf8'))).join('\n')
+    expect(runner).toMatch(/driver\.clearState\(appId\)/)
+    // Any `appId!`, not only one inside the call: a line above it is where the assertion would move to.
+    expect(runner).not.toMatch(/\bappId\)?!/)
   })
 })

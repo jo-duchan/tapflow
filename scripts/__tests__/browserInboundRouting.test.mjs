@@ -2,6 +2,7 @@ import { describe, it, expect } from 'vitest'
 import { sources } from './sourceFiles.mjs'
 import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
+import ts from 'typescript'
 
 // The relay forwards an agent's reply to the browser with `JSON.stringify(msg)` — it never
 // constructs one. So `sendTo(socket, msg: RelayOutbound)` does not see these messages and the
@@ -16,7 +17,10 @@ import { join } from 'node:path'
 // through `sendTo`, so the compiler already holds them to the union.
 
 const root = join(import.meta.dirname, '../..')
-const relaySrc = readFileSync(join(root, 'packages/relay/src/RelayServer.ts'), 'utf8')
+// Every relay source, not `RelayServer.ts` alone: a forward moved to another file is still a forward, and the
+// assertions below that say a shape is *absent* would pass over it.
+const relayFiles = sources('packages/relay/src')
+const relaySrc = relayFiles.map((f) => readFileSync(join(root, f), 'utf8')).join('\n')
 const protocolSrc = readFileSync(join(root, 'packages/protocol/src/index.ts'), 'utf8')
 
 /** Case labels whose block forwards to a browser socket. Labels fall through — two of these blocks
@@ -249,7 +253,55 @@ describe('browser-inbound routing matches the protocol union', () => {
   // — which for the Envelope tier is *every* payload. The symptom would be a viewer that renders
   // nothing, from a change that looks like a rename.
   it('no browser-bound forward serialises the parse product', () => {
+    expect(relayFiles).toContain('packages/relay/src/RelayServer.ts')
     expect(relaySrc).not.toMatch(/browserSocket\.send\(JSON\.stringify\(msg\)\)/)
+  })
+
+  // The assertion above reads the receiver's name and one spelling, so a forward written against a parameter
+  // called `socket`, or serialized a line before it is sent, is outside it. This one parses every relay file that
+  // sends, and takes each `JSON.stringify` in it: what it is given and which socket it goes straight into. A file
+  // that serializes and hands the text to a function which sends it elsewhere is not seen.
+  it('every serialization in a relay file that sends goes to a known socket, or is listed here', () => {
+    const direct = []
+    const held = []
+    for (const path of relayFiles) {
+      const sf = ts.createSourceFile(path, readFileSync(join(root, path), 'utf8'), ts.ScriptTarget.Latest, true)
+      const isSend = (n) => ts.isCallExpression(n) && ts.isPropertyAccessExpression(n.expression) && n.expression.name.text === 'send'
+      const found = []
+      let sends = false
+      const visit = (node) => {
+        if (isSend(node)) sends = true
+        if (ts.isCallExpression(node) && node.expression.getText(sf) === 'JSON.stringify') found.push(node)
+        ts.forEachChild(node, visit)
+      }
+      visit(sf)
+      if (!sends) continue
+      for (const call of found) {
+        const arg = call.arguments[0].getText(sf)
+        if (isSend(call.parent)) direct.push({ to: call.parent.expression.expression.getText(sf), arg })
+        else held.push(arg.split('\n')[0])
+      }
+    }
+    const named = (name) => direct.filter((d) => d.to.replace(/[?!]/g, '').split('.').at(-1) === name)
+    // To a browser: the frame as it arrived, never the parse product. To an agent: the parse product, or the relay's own.
+    expect(named('browserSocket').map((d) => d.arg).sort()).toEqual(['fromAgent', ...Array(11).fill('raw')])
+    expect([...new Set(named('agentSocket').map((d) => d.arg))].sort()).toEqual(['msg', 'out'])
+    const known = new Set([...named('browserSocket'), ...named('agentSocket')])
+    expect(direct.filter((d) => !known.has(d)).map((d) => `${d.to} <- ${d.arg}`).sort()).toEqual([
+      // An app-log watcher's socket, sent the agent's frame as it arrived.
+      'entry.ws <- raw',
+      // `sendTo`, whose parameter is typed `RelayOutbound`.
+      'socket <- msg',
+    ])
+    expect(held.sort()).toEqual([
+      // An error message.
+      'never',
+      // `forwardToWatchers`: one text for every watcher, of the agent's frame as it arrived.
+      'raw',
+      // HTTP bodies: the log buffer, and the relay's status.
+      'this.logBuffer.slice(-lines)',
+      '{',
+    ].sort())
   })
 
   // #557, restated for the door that exists now. The issue asks that `AGENT_MSG_TYPE_LIST` be tied to

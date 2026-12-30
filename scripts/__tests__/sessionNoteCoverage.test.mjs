@@ -1,6 +1,7 @@
 import { describe, it, expect } from 'vitest'
 import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
+import { sources } from './sourceFiles.mjs'
 
 // `mcp-server` and `flow-runner` both decorate a session-scoped failure with what the relay has told them
 // about that session — `failed()` appends `sessionNote(sessionId)`, so a caller reading "No booted device"
@@ -319,6 +320,40 @@ describe('a session-scoped failure carries what the client knows about the sessi
       })
     })
   }
+
+  // `FILES` is a list, and the counts above are floors, so a method moved to a new file with its bare `Error`
+  // would leave both as they are. Every other source of the two packages is read too, and what it builds is
+  // either judged by being in `FILES` or named here with why the session has nothing to add.
+  const NOT_THE_SESSIONS = [
+    // The caller named no build: the run's configuration, before the session is asked anything.
+    "packages/mcp-server/src/tools.ts: throw new EnvironmentStepError('this flow uses launchApp — pass buildId (see list_builds)')",
+    "packages/flow-runner/src/SocketFlowDriver.ts: throw new EnvironmentStepError('launchApp needs a build under test — pass --build <id> (CLI) or buildId (run_flow)')",
+    // The channel has no such method, whatever the session's state.
+    "packages/flow-runner/src/SocketFlowDriver.ts: if (!ask) return Promise.reject(new EnvironmentStepError('this channel cannot switch the device\\'s network'))",
+    // Rewraps the client's own failure, whose message already carries the note.
+    'packages/mcp-server/src/tools.ts: throw new EnvironmentStepError(e.message, { cause: e })',
+    // The device answered and refused the press; the original stays on `cause`.
+    'packages/flow-runner/src/capture/replay.ts: throw selectAllRefused(e) ? new Error(SELECT_ALL_REFUSED, { cause: e }) : e',
+  ]
+  it('no other file in either package builds a session-scoped failure this check does not judge', () => {
+    const listed = new Set(FILES.map((f) => f.path))
+    const all = ['packages/mcp-server/src', 'packages/flow-runner/src'].flatMap((d) => sources(d))
+    for (const path of listed) expect(all).toContain(path)
+    const elsewhere = all.filter((f) => !listed.has(f)).flatMap((f) => constructions(code(f))
+      .filter((b) => b.sessionScoped && !SELF_DESCRIBING.has(b.cls))
+      .map((b) => `${f}: ${b.message.split('\n')[0].trim()}`))
+    expect(elsewhere.sort()).toEqual([...NOT_THE_SESSIONS].sort())
+  })
+
+  // Not covered by the test above, which knows a session by the word `sessionId`: a waiter that lost its note lost
+  // that word with it. For the same reason a parameter named anything else (`id`) is not seen there.
+  it('no other file in either package settles a waiter', () => {
+    const listed = new Set(FILES.map((f) => f.path))
+    const settling = ['packages/mcp-server/src', 'packages/flow-runner/src'].flatMap((d) => sources(d))
+      .filter((f) => /new (?:RequestTimeoutError|RelayClosedError)\(/.test(code(f)))
+    expect(settling.filter((f) => !listed.has(f)), 'add it to FILES, so its message is judged').toEqual([])
+    expect(settling.length).toBeGreaterThanOrEqual(2)
+  })
 
   it('there is no line-anchored escape hatch', () => {
     // The mechanism is kept because a future site may genuinely need one, and emptiness is the fence: an

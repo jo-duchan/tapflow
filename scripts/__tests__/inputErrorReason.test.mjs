@@ -1,5 +1,6 @@
 import { describe, it, expect } from 'vitest'
 import { readFileSync } from 'fs'
+import { sources as sourceFiles } from './sourceFiles.mjs'
 
 // The only place a cross-package assertion can live: each agent's tests run inside its own package,
 // and neither depends on the other. So this reads source as text, the way testsReadSource.test.mjs
@@ -64,7 +65,9 @@ describe('input:error reason — one contract, two producers', () => {
       const src = read(file)
       expect(src).toMatch(/import type \{[^}]*InputErrorReason[^}]*\} from '@tapflowio\/protocol'/)
       // A local re-declaration would let the two drift, which is the whole failure this guards.
-      expect(src).not.toMatch(/(export )?type InputErrorReason\s*=/)
+      // Anywhere in the package: the handlers that name a reason do not all have to live in this file.
+      const redeclared = sourceFiles(`packages/${name}/src`).filter((f) => /\btype InputErrorReason\s*=/.test(read(f)))
+      expect(redeclared).toEqual([])
     })
   }
 
