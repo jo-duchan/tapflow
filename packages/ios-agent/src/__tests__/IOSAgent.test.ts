@@ -8704,8 +8704,10 @@ describe('IOSAgent', () => {
     it('a device shutdown stops the audio streamer and its poll', async () => {
       const setSpy = vi.spyOn(globalThis, 'setInterval')
       const clearSpy = vi.spyOn(globalThis, 'clearInterval')
+      let session: Awaited<ReturnType<typeof bootSession>> | undefined
       try {
-        const { agent, browser } = await bootSession()
+        session = await bootSession()
+        const { agent, browser } = session
         const pollAt = () => setSpy.mock.calls.findIndex(([, ms]) => ms === 1500)
         await vi.waitFor(() => expect(pollAt()).toBeGreaterThanOrEqual(0))
         const poll = setSpy.mock.results[pollAt()].value as unknown
@@ -8717,8 +8719,8 @@ describe('IOSAgent', () => {
         await waitForType(browser, 'device:shutdown-done')
         expect(instance.stop).toHaveBeenCalled()
         expect(clearSpy).toHaveBeenCalledWith(poll)
-        agent.disconnect(); browser.close()
       } finally {
+        session?.agent.disconnect(); session?.browser.close()
         setSpy.mockRestore()
         clearSpy.mockRestore()
       }
