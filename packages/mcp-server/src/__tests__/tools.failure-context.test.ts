@@ -38,6 +38,15 @@ function fakeClient(): TapflowClient {
     disconnectDevice: vi.fn(),
     activity: vi.fn(),
     lookupBuild: vi.fn(async () => ({ kind: 'unknown', reason: 'no token' })),
+    connectDevice: vi.fn(async () => ({ watchUrl: 'http://relay/watch' })),
+    listDevices: vi.fn(async () => [{ platform: 'ios', devices: [{ sessionId: 's1', name: 'iPhone A' }, { sessionId: 's2', name: 'iPhone B' }] }]),
+    observe: vi.fn(async () => true),
+    chrome: vi.fn(async () => null),
+    networkState: vi.fn(() => undefined),
+    holds: vi.fn(() => true),
+    onSend: vi.fn(() => () => {}),
+    onObservation: vi.fn(() => () => {}),
+    onNetworkState: vi.fn(() => () => {}),
   } as unknown as TapflowClient
 }
 
@@ -135,5 +144,92 @@ describe('tap failure context', () => {
       uiTree: { count: 1, elements: [home] },
       appLogs: { lines: ['app started', 'request failed: 500'] },
     })
+  })
+})
+
+describe('recorded typed values in failure context', () => {
+  const echoing = (client: TapflowClient): void => {
+    vi.mocked(client.queryUITreeWithTurn).mockResolvedValue({
+      elements: [home, { ...home, role: 'text', label: 'Welcome hunter2' }],
+    })
+    vi.mocked(client.appLogsSince).mockReturnValue({
+      seen: true, lines: ['echo hunter2 accepted'], droppedLines: 0,
+    })
+  }
+  const expectRedacted = (body: Record<string, unknown>): void => {
+    const context = body['failureContext'] as {
+      uiTree: { elements: Array<{ label: string }> }
+      appLogs: { lines: string[] }
+    }
+    expect(context.uiTree.elements.map((e) => e.label)).toEqual(['Home', 'Welcome [redacted]'])
+    expect(context.appLogs.lines).toEqual(['echo [redacted] accepted'])
+    expect(JSON.stringify(body)).not.toContain('hunter2')
+  }
+
+  it('redacts a retained type_text value after a later failed tap', async () => {
+    const client = fakeClient()
+    echoing(client)
+    const tools = captureTools(client)
+    await tools.get('connect_device')!({ sessionId: 's1', capture: true })
+    await tools.get('type_text')!({ sessionId: 's1', text: 'hunter2' })
+    vi.mocked(client.tap).mockRejectedValue(new Error('tap refused'))
+    const res = await tools.get('tap')!({ sessionId: 's1', element: { text: 'Home' } })
+    expectRedacted(payload(res))
+  })
+
+  it('redacts a retained type_text value after a key-only run_flow fails', async () => {
+    const client = fakeClient()
+    echoing(client)
+    const tools = captureTools(client)
+    await tools.get('connect_device')!({ sessionId: 's1', capture: true })
+    await tools.get('type_text')!({ sessionId: 's1', text: 'hunter2' })
+    vi.mocked(client.pressKey).mockRejectedValue(new Error('key refused'))
+    const res = await tools.get('run_flow')!({
+      sessionId: 's1', flow: 'steps:\n  - pressKey: Enter\n',
+    })
+    expectRedacted(payload(res))
+  })
+
+  it('does not carry one session recorder values into another session failure', async () => {
+    const client = fakeClient()
+    echoing(client)
+    const tools = captureTools(client)
+    await tools.get('connect_device')!({ sessionId: 's1', capture: true })
+    await tools.get('type_text')!({ sessionId: 's1', text: 'hunter2' })
+    vi.mocked(client.tap).mockRejectedValue(new Error('tap refused'))
+    const res = await tools.get('tap')!({ sessionId: 's2', element: { text: 'Home' } })
+    const context = payload(res)['failureContext'] as { appLogs: { lines: string[] } }
+    expect(context.appLogs.lines).toEqual(['echo hunter2 accepted'])
+  })
+})
+
+describe('network restore and the failure tree', () => {
+  it('waits for the pending tree snapshot before restoring connectivity', async () => {
+    const client = fakeClient()
+    const order: string[] = []
+    let releaseTree: (() => void) | undefined
+    vi.mocked(client.queryUITreeWithTurn).mockImplementation(() => new Promise((resolve) => {
+      releaseTree = () => { order.push('tree'); resolve({ elements: [home] }) }
+    }))
+    vi.mocked(client.pressKey).mockRejectedValue(new Error('key refused'))
+    vi.mocked(client.setNetwork).mockImplementation(async (_s: string, offline: boolean) => {
+      order.push(offline ? 'offline' : 'online')
+      return { offline, available: true as const }
+    })
+    const pending = captureTools(client).get('run_flow')!({
+      sessionId: 's1', flow: 'steps:\n  - setNetwork: offline\n  - pressKey: Enter\n',
+    })
+    // Let the run reach the failure and begin the tree read.
+    for (let i = 0; i < 50 && releaseTree === undefined; i++) {
+      await new Promise((r) => setTimeout(r, 10))
+    }
+    expect(releaseTree).toBeDefined()
+    await new Promise((r) => setTimeout(r, 50))
+    expect(order).toEqual(['offline'])
+    releaseTree!()
+    const body = payload(await pending)
+    expect(order).toEqual(['offline', 'tree', 'online'])
+    expect(body).toMatchObject({ status: 'failed' })
+    expect(body['failureContext']).toMatchObject({ uiTree: { count: 1, elements: [home] } })
   })
 })

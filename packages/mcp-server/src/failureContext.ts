@@ -1,4 +1,5 @@
 import type { UIElement } from '@tapflowio/protocol'
+import { secretPieces } from '@tapflowio/flow-runner/browser'
 
 /**
  * What a failed flow run hands back beside its failure (#1599): the screen it
@@ -27,23 +28,82 @@ export const APP_LOG_BUFFER_MAX_CHARS = 131_072
 
 const TRUNCATED = ' [truncated]'
 
-function cut(text: string, max: number): string {
+/** `text` cut to `max` characters, saying whether anything was cut: redaction alone is not truncation. */
+function bounded(text: string, max: number): { text: string; cut: boolean } {
   const chars = [...text]
-  return chars.length <= max ? text : chars.slice(0, max).join('') + TRUNCATED
+  return chars.length <= max
+    ? { text, cut: false }
+    : { text: chars.slice(0, max).join('') + TRUNCATED, cut: true }
+}
+
+function cut(text: string, max: number): string {
+  return bounded(text, max).text
 }
 
 /**
  * Values the run itself typed or was given as secrets, kept out of the
  * context it hands back: an app can log what it was typed, and a field's
- * label can hold it. Short values are left alone, since replacing every
- * "123" would mangle the lines around it and prove nothing.
+ * label can hold it. Each value is looked for whole and in the pieces a Tab
+ * or Return splits it into (`secretPieces`), since the app may log one field
+ * of a typing that filled two, and a line split may already have cut a
+ * multiline value apart. A value of four or more characters is masked
+ * wherever it stands. A shorter one is still a declared secret or a typed
+ * value, so it is masked too, but only as a whole token: a PIN of "123" goes
+ * where it stands alone and stays inside "1234", so the lines around it are
+ * not mangled for nothing.
  */
-function redact(text: string, redactions: readonly string[]): string {
-  let out = text
-  for (const value of redactions) {
-    if (value.length >= 4) out = out.split(value).join('[redacted]')
+function prepareRedactions(redactions: readonly string[]): string[] {
+  return [...new Set(secretPieces(redactions))]
+}
+
+const WORD_CHAR = /[\p{L}\p{N}_]/u
+
+/** Whether a short value at `at` stands as its own token, judged on the sides where it has a word character to run into a neighbour. */
+function wholeToken(text: string, at: number, value: string): boolean {
+  const beforeOk = !WORD_CHAR.test(value[0]!) || at === 0 || !WORD_CHAR.test(text[at - 1]!)
+  const end = at + value.length
+  const afterOk = !WORD_CHAR.test(value[value.length - 1]!) || end >= text.length || !WORD_CHAR.test(text[end]!)
+  return beforeOk && afterOk
+}
+
+/**
+ * Mask every value in `text`. Each value is matched against the original
+ * text and the spans are merged, so masking a shorter value first cannot
+ * hide a longer one it overlaps ("pass" inside "password123" left
+ * "word123" showing). `tail` is an unfinished last log line: it may end
+ * partway through a value the next chunk would complete, so a trailing
+ * prefix of four or more characters is masked as the value itself would be.
+ */
+function redact(text: string, values: readonly string[], tail = false): string {
+  const spans: Array<[number, number]> = []
+  for (const value of values) {
+    for (let at = text.indexOf(value); at >= 0; at = text.indexOf(value, at + 1)) {
+      if (value.length >= 4 || wholeToken(text, at, value)) spans.push([at, at + value.length])
+    }
+    if (tail) {
+      for (let len = Math.min(value.length - 1, text.length); len >= 4; len--) {
+        if (text.endsWith(value.slice(0, len))) {
+          spans.push([text.length - len, text.length])
+          break
+        }
+      }
+    }
   }
-  return out
+  if (spans.length === 0) return text
+  spans.sort((a, b) => a[0] - b[0] || a[1] - b[1])
+  const merged: Array<[number, number]> = []
+  for (const span of spans) {
+    const last = merged[merged.length - 1]
+    if (last && span[0] <= last[1]) last[1] = Math.max(last[1], span[1])
+    else merged.push([...span])
+  }
+  let out = ''
+  let covered = 0
+  for (const [start, end] of merged) {
+    out += text.slice(covered, start) + '[redacted]'
+    covered = end
+  }
+  return out + text.slice(covered)
 }
 
 export interface FailureTree {
@@ -75,6 +135,10 @@ export interface AppLogSnapshot {
   lines: string[]
   /** Lines the buffer itself dropped before this snapshot was taken. */
   droppedLines: number
+  /** A line in `lines` was cut to the buffer's character cap and carries the truncation marker. */
+  truncated?: boolean
+  /** The last line is unfinished: no newline has ended it yet, so it may end partway through a value. */
+  partial?: boolean
 }
 
 /**
@@ -85,9 +149,11 @@ export interface AppLogSnapshot {
  * process, and the newest lines are the ones a failure needs.
  */
 export class AppLogBuffer {
-  private entries: Array<{ at: number; line: string }> = []
+  private entries: Array<{ at: number; line: string; cut?: boolean }> = []
   private partial = ''
   private partialAt = 0
+  /** The unfinished line already filled the character cap: the rest of it is discarded as it arrives, until its newline. */
+  private partialCut = false
   private chars = 0
   /** When the newest dropped lines arrived, so a snapshot only charges a run for drops inside its window. */
   private droppedAt: number[] = []
@@ -97,11 +163,26 @@ export class AppLogBuffer {
 
   append(text: string, at: number): void {
     this.seen = true
+    let rest = text
+    if (this.partialCut) {
+      const newline = rest.indexOf('\n')
+      if (newline < 0) return
+      this.push(this.partial, at, true)
+      this.partial = ''
+      this.partialCut = false
+      rest = rest.slice(newline + 1)
+      if (rest === '') {
+        this.trim()
+        return
+      }
+    }
     const hadPartial = this.partial !== ''
-    const pieces = (this.partial + text).split('\n')
+    const pieces = (this.partial + rest).split('\n')
     this.partial = pieces.pop() ?? ''
-    // An unfinished line keeps the moment its first chunk arrived.
-    if (!hadPartial && this.partial !== '') this.partialAt = at
+    // An unfinished line keeps the moment its first chunk arrived. A chunk
+    // that finishes the line before it and starts this one is this line's
+    // first chunk, whatever was unfinished before it.
+    if (this.partial !== '' && (pieces.length > 0 || !hadPartial)) this.partialAt = at
     for (const line of pieces) this.push(line.replace(/\r$/, ''), at)
     this.trim()
   }
@@ -110,22 +191,32 @@ export class AppLogBuffer {
   mark(event: 'started' | 'running' | 'exited', pid: number, at: number): void {
     this.seen = true
     if (this.partial !== '') {
-      this.push(this.partial.replace(/\r$/, ''), this.partialAt)
+      this.push(this.partial.replace(/\r$/, ''), this.partialAt, this.partialCut)
       this.partial = ''
+      this.partialCut = false
     }
     const label = event === 'started' ? `App started (pid ${pid})` : event === 'running' ? `App running (pid ${pid})` : `App exited (pid ${pid})`
     this.push(`[${label}]`, at)
     this.trim()
   }
 
-  private push(line: string, at: number): void {
-    this.entries.push({ at, line })
-    this.chars += line.length
+  private push(line: string, at: number, cut = false): void {
+    // One line past the character cap is kept to the cap and marked cut, so
+    // it never reads as the whole line and never holds the buffer open.
+    const over = line.length > APP_LOG_BUFFER_MAX_CHARS
+    // Joined back together so the kept head does not retain the whole
+    // oversized line behind it.
+    const stored = over ? [...line.slice(0, APP_LOG_BUFFER_MAX_CHARS)].join('') : line
+    this.entries.push({ at, line: stored, ...(cut || over ? { cut: true } : {}) })
+    this.chars += stored.length
   }
 
   private trim(): void {
-    while (this.entries.length > 1
-      && (this.entries.length > APP_LOG_BUFFER_MAX_LINES || this.chars > APP_LOG_BUFFER_MAX_CHARS)) {
+    // The unfinished line counts against the character cap too: the oldest
+    // finished lines go first, and a tail that alone fills the cap is cut
+    // to it, with the rest of that line discarded as it arrives.
+    while (this.entries.length > APP_LOG_BUFFER_MAX_LINES
+      || (this.entries.length > 0 && this.chars + this.partial.length > APP_LOG_BUFFER_MAX_CHARS)) {
       const [gone] = this.entries.splice(0, 1)
       this.chars -= gone!.line.length
       this.droppedAt.push(gone!.at)
@@ -134,25 +225,44 @@ export class AppLogBuffer {
         this.droppedOverflow++
       }
     }
+    if (this.partial.length > APP_LOG_BUFFER_MAX_CHARS) {
+      this.partial = [...this.partial.slice(0, APP_LOG_BUFFER_MAX_CHARS)].join('')
+      this.partialCut = true
+    }
   }
 
   /** The lines from `since` on, plus an unfinished last line begun in that window. */
   snapshot(since: number): AppLogSnapshot {
-    const lines = this.entries.filter((e) => e.at >= since).map((e) => e.line)
-    if (this.partial !== '' && this.partialAt >= since) lines.push(this.partial.replace(/\r$/, ''))
+    const kept = this.entries.filter((e) => e.at >= since)
+    const lines = kept.map((e) => (e.cut ? e.line + TRUNCATED : e.line))
+    let truncated = kept.some((e) => e.cut)
+    const partial = this.partial !== '' && this.partialAt >= since
+    if (partial) {
+      lines.push(this.partial.replace(/\r$/, '') + (this.partialCut ? TRUNCATED : ''))
+      truncated = truncated || this.partialCut
+    }
     const droppedLines = this.droppedAt.filter((at) => at >= since).length
       + (this.droppedOverflowUntil >= since ? this.droppedOverflow : 0)
-    return { seen: this.seen, lines, droppedLines }
+    return {
+      seen: this.seen, lines, droppedLines,
+      ...(truncated ? { truncated: true } : {}),
+      ...(partial ? { partial: true } : {}),
+    }
   }
 }
 
-function boundedElement(element: UIElement, redactions: readonly string[]): UIElement {
+function boundedElement(element: UIElement, values: readonly string[]): { element: UIElement; cut: boolean } {
   // A secure field's label can hold what was typed, and an input whose agent
   // did not say is treated as secure, as everywhere a typed value could be
   // written down. The placeholder is the hint, not the value, and stays.
   const secret = element.secure === true || (element.role === 'input' && element.secure === undefined)
-  const field = (text: string) => cut(redact(text, redactions), FAILURE_TREE_MAX_FIELD_CHARS)
-  return {
+  let wasCut = false
+  const field = (text: string): string => {
+    const result = bounded(redact(text, values), FAILURE_TREE_MAX_FIELD_CHARS)
+    wasCut = wasCut || result.cut
+    return result.text
+  }
+  const out = {
     ...element,
     label: secret && element.label !== '' ? '[secure field]' : field(element.label),
     ...(element.identifier !== undefined ? { identifier: field(element.identifier) } : {}),
@@ -160,20 +270,17 @@ function boundedElement(element: UIElement, redactions: readonly string[]): UIEl
     ...(element.rawRole !== undefined ? { rawRole: field(element.rawRole) } : {}),
     ...(element.rowLabel !== undefined ? { rowLabel: field(element.rowLabel) } : {}),
   }
+  return { element: out, cut: wasCut }
 }
 
 export function boundUITree(elements: UIElement[], redactions: readonly string[] = []): FailureTree {
-  const shown = elements.slice(0, FAILURE_TREE_MAX_ELEMENTS).map((e) => boundedElement(e, redactions))
-  const fieldCut = shown.some((e, i) => e.label !== elements[i]!.label && e.label.endsWith(TRUNCATED)
-    || (e.identifier ?? '') !== (elements[i]!.identifier ?? '')
-    || (e.placeholder ?? '') !== (elements[i]!.placeholder ?? '')
-    || (e.rawRole ?? '') !== (elements[i]!.rawRole ?? '')
-    || (e.rowLabel ?? '') !== (elements[i]!.rowLabel ?? ''))
+  const values = prepareRedactions(redactions)
+  const results = elements.slice(0, FAILURE_TREE_MAX_ELEMENTS).map((e) => boundedElement(e, values))
   return {
     count: elements.length,
-    shown: shown.length,
-    truncated: shown.length < elements.length || fieldCut,
-    elements: shown,
+    shown: results.length,
+    truncated: results.length < elements.length || results.some((r) => r.cut),
+    elements: results.map((r) => r.element),
   }
 }
 
@@ -187,11 +294,16 @@ export function boundAppLogs(snapshot: AppLogSnapshot, redactions: readonly stri
     droppedLines += lines.length - FAILURE_LOG_MAX_LINES
     lines = lines.slice(-FAILURE_LOG_MAX_LINES)
   }
-  let lineCut = false
-  lines = lines.map((line) => {
-    const bounded = cut(redact(line, redactions), FAILURE_LOG_MAX_LINE_CHARS)
-    if (bounded !== line) lineCut = true
-    return bounded
+  const values = prepareRedactions(redactions)
+  let lineCut = snapshot.truncated === true
+  lines = lines.map((line, i) => {
+    // The unfinished last line may end partway through a value: its tail is
+    // masked as the whole value would be. A finished line ending the same
+    // way is the app's own text and stays.
+    const tail = snapshot.partial === true && i === lines.length - 1
+    const result = bounded(redact(line, values, tail), FAILURE_LOG_MAX_LINE_CHARS)
+    lineCut = lineCut || result.cut
+    return result.text
   })
   let chars = lines.reduce((sum, line) => sum + line.length, 0)
   while (lines.length > 1 && chars > FAILURE_LOG_MAX_CHARS) {
@@ -219,6 +331,7 @@ export interface FailureContextSource {
  */
 export class FailureContextCapture {
   private tree: Promise<FailureContextPart<FailureTree>> | undefined
+  private begunAt = 0
 
   constructor(
     private readonly source: FailureContextSource,
@@ -235,6 +348,7 @@ export class FailureContextCapture {
 
   begin(): void {
     if (this.tree) return
+    this.begunAt = Date.now()
     this.tree = (async (): Promise<FailureContextPart<FailureTree>> => {
       try {
         const read = await this.source.queryUITreeWithTurn(this.sessionId, AbortSignal.timeout(FAILURE_TREE_TIMEOUT_MS))
@@ -243,6 +357,29 @@ export class FailureContextCapture {
         return { unavailable: cut(e instanceof Error ? e.message : String(e), 300) }
       }
     })()
+  }
+
+  /**
+   * Wait for the tree read begun at the failure, so putting the network back
+   * cannot change the screen under it. Nothing begun, nothing waited for: a
+   * switch during the run goes as it always has. The wait ends with the
+   * read's own timeout, counted from when it began, however often it is
+   * asked, so a read that never answers delays the restore by that much
+   * and no more.
+   */
+  async treeSettled(): Promise<void> {
+    if (!this.tree) return
+    const remaining = this.begunAt + FAILURE_TREE_TIMEOUT_MS - Date.now()
+    if (remaining <= 0) return
+    let timer: NodeJS.Timeout | undefined
+    try {
+      await Promise.race([
+        this.tree,
+        new Promise<void>((resolve) => { timer = setTimeout(resolve, remaining) }),
+      ])
+    } finally {
+      clearTimeout(timer)
+    }
   }
 
   async result(): Promise<FailureContext> {

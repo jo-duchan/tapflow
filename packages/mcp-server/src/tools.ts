@@ -7,7 +7,7 @@ import { fromFramePoint, toFramePoint, type InterfaceTurn } from '@tapflowio/pro
 import type { CapturePhase, UIElementFrame } from '@tapflowio/protocol'
 import { createHash } from 'crypto'
 import { DeviceLacksError, EnvironmentStepError, HOST_CPU_TIMEOUT_MS, InputRefusedError, activityLabel, hostCpuOf, isEligible, missingSecret, missingSecretMessage, parseFlow, positionOf, reachTargetOf, refusedFlow, runFlow, switchNetwork, unavailableButton, unavailableButtonMessage, viewportOf, waitForStableScreen, type FlowDriver, type FlowResult, type EngineOptions, type EngineClock, type LastAction, type NetworkPosition } from '@tapflowio/flow-runner'
-import { agentFlow, agentSteps, effectsByVerify, namedByVerify, type AgentFlow, type AgentStep } from '@tapflowio/flow-runner/browser'
+import { agentFlow, agentSteps, effectsByVerify, namedByVerify, secretPieces, type AgentFlow, type AgentStep } from '@tapflowio/flow-runner/browser'
 import { SessionEndedError, SessionLeftError, UNCONFIRMED_INPUT_PREFIX, type TapflowClient } from './client.js'
 import { AgentCaptureRecorder, KEEP_AFTER_RELEASE_MS, recordingDriver } from './capture.js'
 import { FailureContextCapture, type FailureContext } from './failureContext.js'
@@ -492,6 +492,38 @@ export function registerTools(server: McpServer, client: TapflowClient, options:
   /** What a flow types, so a failure context can keep it out of the tree and logs it quotes. */
   const typedValues = (steps: readonly { type: string; text?: string }[]): string[] =>
     steps.flatMap((s) => (s.type === 'inputText' && s.text !== undefined ? [s.text] : []))
+  /**
+   * What the open capture typed on this session, retained after the typing
+   * itself: a later failed tap or a key-only `run_flow` types nothing, and
+   * its failure context would quote the app logging that earlier value back.
+   * Only the recorder on this session counts. Another session's values are
+   * not this screen's or this log's to redact, and naming them here would
+   * carry them into a result about a different device.
+   */
+  const recordedValues = (sessionId: string): string[] => {
+    const c = currentCapture()
+    if (!c || c.sessionId !== sessionId) return []
+    return secretPieces(c.actions.flatMap((a) => (a.kind === 'type' ? [a.text] : [])))
+  }
+  /**
+   * A driver whose network switch waits for the failure tree read begun at
+   * the failed step. The engine puts connectivity back after its failure
+   * screenshot, and a tree read still in flight then would read the screen
+   * the restore changed, not the one the step failed on. A switch before
+   * any failure waits for nothing, and the wait is bounded by the tree
+   * read's own timeout (`treeSettled`).
+   */
+  const networkAfterTree = (driver: FlowDriver, capture: FailureContextCapture): FlowDriver => {
+    if (!driver.setNetwork) return driver
+    const setNetwork = driver.setNetwork
+    return {
+      ...driver,
+      setNetwork: async (offline) => {
+        await capture.treeSettled()
+        return setNetwork(offline)
+      },
+    }
+  }
   /** A failure that threw instead of answering, with its context after the message when one was begun. */
   const failureError = async (message: string, capture: FailureContextCapture | undefined): Promise<ToolResult> =>
     err(capture?.begun ? `${message}\n${JSON.stringify({ failureContext: await capture.result() })}` : message)
@@ -1057,8 +1089,9 @@ export function registerTools(server: McpServer, client: TapflowClient, options:
         // Online again since, by a flow's own step or a leave: the next offline is somebody's choice.
         if (client.isOffline(sessionId) === false) stranded.delete(sessionId)
         const networkAfter = client.isOffline(sessionId) && !stranded.has(sessionId) ? 'offline' : 'online'
-        failureCapture = new FailureContextCapture(client, sessionId, startedAt, typedValues(parsed.steps))
-        const result = await runFlow(parsed, driver, {
+        failureCapture = new FailureContextCapture(client, sessionId, startedAt,
+          [...typedValues(parsed.steps), ...recordedValues(sessionId)])
+        const result = await runFlow(parsed, networkAfterTree(driver, failureCapture), {
           onStep: stepsWithFailureContext(sessionId, failureCapture, progressOf(extra)),
           ...(platform !== undefined ? { platform } : {}),
           networkAfter,
@@ -1239,10 +1272,10 @@ export function registerTools(server: McpServer, client: TapflowClient, options:
         // The first replay's failure is the one the agent can fix, so it alone carries a context (#1599); the
         // second replay's failure is a note on a pass. Secrets and typed values are redacted from it.
         failureCapture = new FailureContextCapture(client, sessionId, Date.now(),
-          [...typedValues(made.flow.steps), ...Object.values(made.flow.secrets)])
+          [...typedValues(made.flow.steps), ...Object.values(made.flow.secrets), ...recordedValues(sessionId)])
         const result = await runFlow(
           { name, ...(appId ? { appId } : {}), ...(made.flow.viewport ? { viewport: made.flow.viewport } : {}), steps: made.flow.steps },
-          makeFlowDriver(client, sessionId, c.buildId),
+          networkAfterTree(makeFlowDriver(client, sessionId, c.buildId), failureCapture),
           // Each tap named as Manual's capture names it, on the reset device's screen (`namedByVerify`), and what each
           // touch did watched, as Manual's Verify watches it (`effectsByVerify`).
           { secrets: made.flow.secrets, onStep: stepsWithFailureContext(sessionId, failureCapture, progressOf(extra), 'Verify replay 1, '), nameTouches: true, observeEffects: true, notObserved: cutShortOf(made.flow), ...verifyClock, ...(platform !== undefined ? { platform } : {}) },
@@ -1469,7 +1502,7 @@ export function registerTools(server: McpServer, client: TapflowClient, options:
     const selector = text !== undefined ? text : { ...keys, timeout: ELEMENT_WAIT_S }
     const step = holdMs === undefined ? { tapOn: selector } : { longPressOn: { on: selector, durationMs: holdMs } }
     // A tap on an element is a one-step flow run, so its failure carries the same context as run_flow's (#1599).
-    const failureCapture = new FailureContextCapture(client, sessionId, Date.now())
+    const failureCapture = new FailureContextCapture(client, sessionId, Date.now(), recordedValues(sessionId))
     try {
       // JSON is YAML, and the parser `run_flow` uses is what says an element names nothing.
       const flow = parseFlow(JSON.stringify({ steps: [step] }), 'tap')
@@ -1479,7 +1512,8 @@ export function registerTools(server: McpServer, client: TapflowClient, options:
       const rec = recording(sessionId)
       const touch: Parameters<typeof recordingDriver>[2] = {}
       const leaves = client.leaveCount(sessionId)
-      const result = await runFlow(flow, rec ? recordingDriver(makeFlowDriver(client, sessionId), rec, touch) : makeFlowDriver(client, sessionId),
+      const base = networkAfterTree(makeFlowDriver(client, sessionId), failureCapture)
+      const result = await runFlow(flow, rec ? recordingDriver(base, rec, touch) : base,
         { ...carried(sessionId), onStep: failureMark(failureCapture) })
       if (result.lastAction) client.noteRun(sessionId, result.lastAction, leaves)
       const done = result.steps[0]

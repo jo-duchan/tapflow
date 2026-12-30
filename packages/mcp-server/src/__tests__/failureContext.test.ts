@@ -2,7 +2,7 @@ import { describe, expect, it, vi } from 'vitest'
 import type { UIElement } from '@tapflowio/protocol'
 import {
   AppLogBuffer, FailureContextCapture, boundAppLogs, boundUITree,
-  FAILURE_LOG_MAX_CHARS, FAILURE_LOG_MAX_LINES, FAILURE_TREE_MAX_ELEMENTS,
+  APP_LOG_BUFFER_MAX_CHARS, FAILURE_LOG_MAX_CHARS, FAILURE_LOG_MAX_LINES, FAILURE_TREE_MAX_ELEMENTS,
 } from '../failureContext.js'
 
 const element = (label: string, over: Partial<UIElement> = {}): UIElement => ({
@@ -78,6 +78,7 @@ describe('AppLogBuffer', () => {
       seen: true,
       lines: ['partial line', '[App exited (pid 42)]', 'tail without newline'],
       droppedLines: 0,
+      partial: true,
     })
     expect(buffer.snapshot(0).lines[0]).toBe('before')
   })
@@ -118,5 +119,131 @@ describe('FailureContextCapture', () => {
       uiTree: { unavailable: 'tree read timed out' },
       appLogs: { unavailable: 'buffer gone' },
     })
+  })
+})
+
+describe('redaction', () => {
+  it('redaction alone is not truncation, in the tree or the logs', () => {
+    const tree = boundUITree([
+      element('Welcome hunter2', { role: 'text', identifier: 'user-hunter2', placeholder: 'hunter2' }),
+      element('hunter2', { role: 'input', secure: true }),
+    ], ['hunter2'])
+    expect(tree.truncated).toBe(false)
+    expect(tree.elements[0]).toMatchObject({
+      label: 'Welcome [redacted]', identifier: 'user-[redacted]', placeholder: '[redacted]',
+    })
+    expect(tree.elements[1]!.label).toBe('[secure field]')
+    const logs = boundAppLogs({ seen: true, lines: ['token hunter2 accepted'], droppedLines: 0 }, ['hunter2'])
+    expect(logs).toEqual({ lines: ['token [redacted] accepted'], truncated: false, droppedLines: 0 })
+  })
+
+  it('masks overlapping values as a union, so a short value cannot hide a longer one', () => {
+    const logs = boundAppLogs(
+      { seen: true, lines: ['the password123 was typed', 'abcdef'], droppedLines: 0 },
+      ['pass', 'password123', 'abcd', 'cdef'],
+    )
+    if (!('lines' in logs)) throw new Error('expected lines')
+    expect(logs.lines).toEqual(['the [redacted] was typed', '[redacted]'])
+    const tree = boundUITree([element('password123', { role: 'text' })], ['pass', 'password123'])
+    expect(tree.elements[0]!.label).toBe('[redacted]')
+  })
+
+  it('masks each piece of a tabbed or multiline value after the line split', () => {
+    const logs = boundAppLogs(
+      { seen: true, lines: ['user@example.com', 'hunter2', 'alpha', 'beta-secret', 'user@example.com\thunter2'], droppedLines: 0 },
+      ['user@example.com\thunter2', 'alpha\nbeta-secret'],
+    )
+    if (!('lines' in logs)) throw new Error('expected lines')
+    expect(logs.lines).toEqual(['[redacted]', '[redacted]', '[redacted]', '[redacted]', '[redacted]'])
+  })
+
+  it('masks a short declared value as a whole token, and only there', () => {
+    const logs = boundAppLogs(
+      { seen: true, lines: ['pin 123 ok', 'pin=123.', 'pin 1234', 'x123', '123x', 'a cat'], droppedLines: 0 },
+      ['123', 'a'],
+    )
+    if (!('lines' in logs)) throw new Error('expected lines')
+    expect(logs.lines).toEqual(['pin [redacted] ok', 'pin=[redacted].', 'pin 1234', 'x123', '123x', '[redacted] cat'])
+    // A short piece of a longer typing is held to the same rule.
+    const piece = boundAppLogs({ seen: true, lines: ['ab', 'xab'], droppedLines: 0 }, ['ab\tpassword123'])
+    if (!('lines' in piece)) throw new Error('expected lines')
+    expect(piece.lines).toEqual(['[redacted]', 'xab'])
+  })
+
+  it('masks a trailing prefix of a value on the unfinished line, and only there', () => {
+    const buffer = new AppLogBuffer()
+    buffer.append('token pass', 100)
+    const logs = boundAppLogs(buffer.snapshot(0), ['password123'])
+    if (!('lines' in logs)) throw new Error('expected lines')
+    expect(logs.lines).toEqual(['token [redacted]'])
+    // A finished line ending the same way is the app's own text.
+    const done = new AppLogBuffer()
+    done.append('token pass\n', 100)
+    const finished = boundAppLogs(done.snapshot(0), ['password123'])
+    if (!('lines' in finished)) throw new Error('expected lines')
+    expect(finished.lines).toEqual(['token pass'])
+    // Under four characters of prefix stays, as a short value inside a word does.
+    const short = new AppLogBuffer()
+    short.append('token pas', 100)
+    const kept = boundAppLogs(short.snapshot(0), ['password123'])
+    if (!('lines' in kept)) throw new Error('expected lines')
+    expect(kept.lines).toEqual(['token pas'])
+    // The complete value on the unfinished line is still masked whole.
+    const whole = new AppLogBuffer()
+    whole.append('token password123', 100)
+    const masked = boundAppLogs(whole.snapshot(0), ['password123'])
+    if (!('lines' in masked)) throw new Error('expected lines')
+    expect(masked.lines).toEqual(['token [redacted]'])
+  })
+})
+
+describe('AppLogBuffer caps and timing', () => {
+  it('a chunk that finishes one line and starts the next dates the new tail from itself', () => {
+    const buffer = new AppLogBuffer()
+    buffer.append('first part', 100)
+    buffer.append(' done\nsecond part', 200)
+    expect(buffer.snapshot(150).lines).toEqual(['first part done', 'second part'])
+    expect(buffer.snapshot(201).lines).toEqual([])
+  })
+
+  it('caps one oversized completed line and says it was cut', () => {
+    const buffer = new AppLogBuffer()
+    buffer.append(`${'x'.repeat(APP_LOG_BUFFER_MAX_CHARS + 10)}\n`, 100)
+    const snapshot = buffer.snapshot(0)
+    expect(snapshot.lines).toHaveLength(1)
+    expect(snapshot.lines[0]!.length).toBe(APP_LOG_BUFFER_MAX_CHARS + ' [truncated]'.length)
+    expect(snapshot.lines[0]!.endsWith(' [truncated]')).toBe(true)
+    expect(snapshot.truncated).toBe(true)
+    expect(snapshot.droppedLines).toBe(0)
+    const logs = boundAppLogs(snapshot)
+    if (!('lines' in logs)) throw new Error('expected lines')
+    expect(logs.truncated).toBe(true)
+  })
+
+  it('caps unfinished text, discards the rest of that line, and keeps what follows it', () => {
+    const buffer = new AppLogBuffer()
+    buffer.append('y'.repeat(APP_LOG_BUFFER_MAX_CHARS + 10), 100)
+    const snapshot = buffer.snapshot(0)
+    expect(snapshot.lines[0]!.length).toBe(APP_LOG_BUFFER_MAX_CHARS + ' [truncated]'.length)
+    expect(snapshot).toMatchObject({ truncated: true, partial: true, droppedLines: 0 })
+    buffer.append('more of the same line\nnext line\n', 200)
+    const after = buffer.snapshot(0)
+    // The cut line filled the cap, so the newer line takes its place and the
+    // loss is counted rather than the cut line reading as whole.
+    expect(after.lines).toEqual(['next line'])
+    expect(after.droppedLines).toBe(1)
+    const logs = boundAppLogs(after)
+    if (!('lines' in logs)) throw new Error('expected lines')
+    expect(logs.truncated).toBe(true)
+  })
+
+  it('counts unfinished text against the cap, dropping the oldest finished lines for it', () => {
+    const buffer = new AppLogBuffer()
+    buffer.append(`${'a'.repeat(100_000)}\n`, 100)
+    buffer.append('b'.repeat(50_000), 200)
+    const snapshot = buffer.snapshot(0)
+    expect(snapshot.lines).toEqual(['b'.repeat(50_000)])
+    expect(snapshot.droppedLines).toBe(1)
+    expect(snapshot.partial).toBe(true)
   })
 })
