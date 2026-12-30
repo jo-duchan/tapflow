@@ -279,7 +279,7 @@ describe('browser-inbound routing matches the protocol union', () => {
       for (const call of found) {
         const arg = call.arguments[0].getText(sf)
         if (isSend(call.parent)) direct.push({ to: call.parent.expression.expression.getText(sf), arg })
-        else held.push(arg.split('\n')[0])
+        else held.push(ts.isObjectLiteralExpression(call.arguments[0]) ? '{…}' : arg)
       }
     }
     const named = (name) => direct.filter((d) => d.to.replace(/[?!]/g, '').split('.').at(-1) === name)
@@ -300,7 +300,7 @@ describe('browser-inbound routing matches the protocol union', () => {
       'raw',
       // HTTP bodies: the log buffer, and the relay's status.
       'this.logBuffer.slice(-lines)',
-      '{',
+      '{…}',
     ].sort())
   })
 

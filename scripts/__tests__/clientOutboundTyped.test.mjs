@@ -187,6 +187,6 @@ describe('browser-role outbound is typed against the wire contract', () => {
       .map((f) => stripComments(readFileSync(join(root, f), 'utf8'))).join('\n')
     expect(runner).toMatch(/driver\.clearState\(appId\)/)
     // Any `appId!`, not only one inside the call: a line above it is where the assertion would move to.
-    expect(runner).not.toMatch(/\bappId\)?!/)
+    expect(runner).not.toMatch(/\bappId\)?!(?!=)/)
   })
 })
