@@ -58,3 +58,5 @@ Android 에뮬레이터만 사용한다면 Linux에서도 에이전트를 실행
 ## 브라우저 {#dashboard}
 
 팀원은 일반적으로 사용하는 브라우저의 최신 버전이 필요합니다. 사무실 밖에서 접속하도록 [Tailscale](/ko/operate/external-access#tailscale-권장)을 설정하면 팀원 각자의 컴퓨터에도 Tailscale이 필요합니다.
+
+macOS의 Firefox에서 iOS 시뮬레이터에 [텍스트를 붙여넣을 수 있습니다](/ko/testing/device-controls#clipboard).

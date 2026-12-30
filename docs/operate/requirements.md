@@ -52,3 +52,5 @@ If you use only Android emulators, the agent can also run on Linux. Linux is com
 ## Browser {#dashboard}
 
 Teammates need a current version of any common browser. If you set up [Tailscale](/operate/external-access#tailscale-recommended) for access from outside the office, each teammate's computer also needs Tailscale.
+
+On macOS, you can [paste text into an iOS simulator](/testing/device-controls#clipboard) from Firefox.
