@@ -1,6 +1,8 @@
 import { describe, it, expect } from 'vitest'
 import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
+import ts from 'typescript'
+import { sources } from './sourceFiles.mjs'
 
 // **A client that gives up before the agent does replaces a reason with a bare timeout.** The agents poll
 // for a booting device — 90s on iOS, 120s on Android — and then answer `device:boot-error` with what went
@@ -23,6 +25,24 @@ import { join } from 'node:path'
 
 const root = join(import.meta.dirname, '../..')
 const read = (p) => readFileSync(join(root, p), 'utf8')
+/** The arguments of every call to `name` in a package, whichever file it sits in and whether it is called on an
+ *  object or bare. Parsed, because a regex that stops at the first `)` stops inside `isStale: () => …` and never
+ *  reads the key after it. A function called under another name is not seen. */
+function callsTo(dir, name) {
+  const calls = []
+  for (const path of sources(dir)) {
+    const sf = ts.createSourceFile(path, read(path), ts.ScriptTarget.Latest, true)
+    const visit = (node) => {
+      if (ts.isCallExpression(node)) {
+        const callee = ts.isPropertyAccessExpression(node.expression) ? node.expression.name : node.expression
+        if (ts.isIdentifier(callee) && callee.text === name) calls.push(node.arguments.map((a) => a.getText(sf)))
+      }
+      ts.forEachChild(node, visit)
+    }
+    visit(sf)
+  }
+  return calls
+}
 
 /** How much a client must allow beyond the poll it can see, for the stages it cannot. */
 const MIN_MARGIN_MS = 30_000
@@ -186,19 +206,18 @@ describe('a relay client outlives the agent boot it is waiting on', () => {
     // one-platform version reads as coverage while leaving the other free to drift. What stays unseen is
     // written down rather than implied: the stages with no ceiling at all (`listDevices`, `shutdown`,
     // `erase`, `boot`, opening the stream), which is what `MIN_MARGIN_MS` is the allowance for.
-    const androidCalls = [...read('packages/android-agent/src/AndroidAgent.ts').matchAll(/waitForBoot\(([^)]*)\)/g)]
-      .map((m) => m[1])
+    const androidCalls = callsTo('packages/android-agent/src', 'waitForBoot')
     expect(androidCalls.length, 'no waitForBoot call found — did it move?').toBeGreaterThan(0)
     for (const args of androidCalls) {
-      expect(args.split(',').length, `waitForBoot(${args}) passes its own timeout, which this check cannot see`).toBe(1)
+      expect(args.length, `waitForBoot(${args.join(', ')}) passes its own timeout, which this check cannot see`).toBe(1)
     }
 
     // iOS takes its override in an options bag, and the in-repo caller passes that bag — with `isStale` and
     // no `timeoutMs`. So the assertion is on the key, not on the argument count.
-    const iosCalls = [...read('packages/ios-agent/src/IOSAgent.ts').matchAll(/waitUntilBooted\(([^)]*\})?[^)]*\)/g)]
-      .map((m) => m[0])
+    const iosCalls = callsTo('packages/ios-agent/src', 'waitUntilBooted')
     expect(iosCalls.length, 'no waitUntilBooted call found — did it move?').toBeGreaterThan(0)
-    for (const call of iosCalls) {
+    for (const args of iosCalls) {
+      const call = `waitUntilBooted(${args.join(', ')})`
       expect(call, `${call} sets its own timeoutMs, which this check cannot see`).not.toContain('timeoutMs')
     }
   })
