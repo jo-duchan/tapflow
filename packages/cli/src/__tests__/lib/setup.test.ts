@@ -549,6 +549,8 @@ describe('runSetupIos', () => {
 
   beforeEach(() => {
     vi.resetAllMocks()
+    // CI runs this suite on Linux, where `runSetupIos` stops before its first step.
+    vi.spyOn(process, 'platform', 'get').mockReturnValue('darwin')
     mockSpawnSync.mockReturnValue(okSpawn as never)
     mockConfirm.mockResolvedValue(true as never)
     mockText.mockResolvedValue('' as never)
@@ -586,6 +588,20 @@ describe('runSetupIos', () => {
     vi.restoreAllMocks()
     vi.unstubAllEnvs()
     setTTY(undefined)
+  })
+
+  it.each(['linux', 'win32'] as const)('says iOS needs a Mac on %s, and asks and runs nothing', async (platform) => {
+    vi.spyOn(process, 'platform', 'get').mockReturnValue(platform)
+    // A bare machine and a terminal: what would otherwise be offered Homebrew and the App Store.
+    setTTY(true)
+    mockExistsSync.mockReturnValue(false)
+    mockExecSync.mockImplementation(() => { throw new Error('not found') })
+
+    const results = await runSetupIos()
+    expect(results).toEqual([{ label: 'iOS', ok: false, warn: true, detail: 'iOS testing requires macOS.' }])
+    expect(mockConfirm).not.toHaveBeenCalled()
+    expect(mockText).not.toHaveBeenCalled()
+    expect(mockSpawnSync).not.toHaveBeenCalled()
   })
 
   it('Xcode 설치돼 있으면 ok', async () => {
@@ -752,15 +768,12 @@ describe('runSetupIos', () => {
   // #807. The guards below read stdout alone, so a run with stdin at `/dev/null` walked into each
   // of these prompts and stopped there — and because the prompt never settles, the process left the
   // event loop at exit 0: no results list, no `SETUP INCOMPLETE` banner, and nothing to say which
-  // step it died on. `setUpNetFilter` is the one step with a `process.platform` branch of its own,
-  // so a case that wants its guard has to say which platform it is on — CI runs this suite on
-  // ubuntu, where the step returns `macOS only` without ever reaching the guard under test.
+  // step it died on.
   it.each(NON_INTERACTIVE)('오디오 권한을 묻지 않고, 뒤 단계까지 보고한다 (%s)', async (_shape, notATerminal) => {
     // **The step the issue is named for.** It prompts on every macOS 14.2+ run whose output is a
     // terminal, so a Mac that is already set up reaches it — and it runs before the network filter,
     // which is why one unanswerable question took the whole rest of the run with it.
     notATerminal()
-    vi.spyOn(process, 'platform', 'get').mockReturnValue('darwin')
 
     const results = await runSetupIos()
     expect(mockConfirm).not.toHaveBeenCalled()
@@ -771,11 +784,6 @@ describe('runSetupIos', () => {
 
   it.each(NON_INTERACTIVE)('넷필터 미설치면 설치를 묻지 않는다 (%s)', async (_shape, notATerminal) => {
     notATerminal()
-    // **Named, because this step is the one that asks what platform it is on.** On ubuntu — which is
-    // where CI runs this suite — `setUpNetFilter` skips both of its `darwin` blocks and answers
-    // `macOS only`, so the guard under test is never reached and the case would pass, or fail, for
-    // a reason that has nothing to do with it.
-    vi.spyOn(process, 'platform', 'get').mockReturnValue('darwin')
     // No `TapflowNetFilter.app` and no heartbeat: the step falls past its own no-op check.
     mockExistsSync.mockImplementation((path) => path === XCODE_APP || path === `${XCODE_APP}/Contents/Developer`)
 
@@ -799,7 +807,6 @@ describe('runSetupIos', () => {
     // for this install or any other. `ok` is the only field `SETUP INCOMPLETE` is made of.
     setTTY(true)
     mockConfirm.mockResolvedValue(false as never)
-    vi.spyOn(process, 'platform', 'get').mockReturnValue('darwin')
     mockExistsSync.mockImplementation((path) => path === XCODE_APP || path === `${XCODE_APP}/Contents/Developer`)
 
     const results = await runSetupIos()

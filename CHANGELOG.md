@@ -7,6 +7,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- **`npm install -g tapflow` works on Linux and Windows.** npm refused it with `EBADPLATFORM`, because the iOS agent that comes with it was marked as macOS only. The GitHub Action failed the same way on a Linux or Windows runner. The Docker image was not affected, and the iOS agent still runs only on a Mac.
+- `tapflow setup ios` on Linux or Windows says that iOS testing requires macOS. It offered to install Homebrew and to open the App Store.
+
 ## [0.39.0] - 2026-12-30
 
 ### Added

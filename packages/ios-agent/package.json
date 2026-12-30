@@ -20,9 +20,6 @@
   },
   "license": "MIT",
   "author": "tapflow contributors",
-  "os": [
-    "darwin"
-  ],
   "type": "module",
   "main": "dist/index.js",
   "types": "dist/index.d.ts",

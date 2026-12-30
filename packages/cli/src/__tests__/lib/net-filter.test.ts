@@ -1734,23 +1734,6 @@ describe('setup and migrate share one install', () => {
   beforeEach(() => { vi.resetAllMocks() })
   afterEach(() => { vi.restoreAllMocks() })
 
-  it('marks the step skipped on a host that cannot have it', async () => {
-    // **Asserted as a present marker, not as an absence.** "It skips and says so" passes on a build
-    // where the step was never written; a step that exists and reports itself skipped cannot.
-    const real = process.platform
-    Object.defineProperty(process, 'platform', { value: 'linux', configurable: true })
-    try {
-      machine({})
-      mockExecSyncForIos()
-      const step = (await runSetupIos()).find((r) => r.label === 'Network filter')
-      expect(step, 'the step is missing entirely, so nothing reported the skip').toBeDefined()
-      expect(step).toMatchObject({ ok: true, warn: true })
-      expect(step?.detail).toMatch(/macOS only/)
-    } finally {
-      Object.defineProperty(process, 'platform', { value: real, configurable: true })
-    }
-  })
-
   it('asks before installing a system extension, and installs when told to', async () => {
     await onMacFor(async () => {
       machine({ installed: null, activated: null })
