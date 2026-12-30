@@ -1,4 +1,4 @@
-import { execFile, spawn, spawnSync } from 'child_process'
+import { execFile, spawn, spawnSync, type ChildProcess } from 'child_process'
 import { promisify } from 'util'
 import { createLogger, PlatformError } from '@tapflowio/agent-core'
 import { getAdbPath, getEmulatorPath } from './sdk.js'
@@ -120,16 +120,36 @@ export function buildEmulatorArgs(avdName: string, grpcPort?: number, opts?: Emu
 }
 
 export class EmulatorLauncher {
+  /** Last lines of the emulator started by `launch`, kept so an early exit can say why. */
+  private recentStderr: string[] = []
+  /** Set when that emulator process exits before a serial is found. */
+  private launchExit: { code: number | null } | null = null
+
   /** `grpcPort`, when set, opens the emulator's unprotected localhost gRPC endpoint
    *  (`-grpc <port>`) for host-side screen capture + input — the same trust boundary as
    *  scrcpy's localhost ADB. Verified to work under `-no-window` headless. */
   launch(avdName: string, grpcPort?: number, opts?: EmulatorLaunchOpts): void {
     const args = buildEmulatorArgs(avdName, grpcPort, opts)
-    const proc = spawn(getEmulatorPath(), args, {
+    this.recentStderr = []
+    this.launchExit = null
+    const proc: ChildProcess = spawn(getEmulatorPath(), args, {
       detached: true,
-      stdio: 'ignore',
+      stdio: ['ignore', 'pipe', 'pipe'],
     })
+    const keepStderr = (chunk: Buffer | string) => {
+      for (const line of chunk.toString().split(/\r?\n/)) {
+        const text = line.trim()
+        if (!text) continue
+        this.recentStderr.push(text)
+        if (this.recentStderr.length > 5) this.recentStderr.shift()
+      }
+    }
+    proc.stderr?.on('data', keepStderr)
+    proc.stdout?.on('data', () => {})
     proc.on('error', (err) => logger.error(`emulator launch failed: ${err.message}`))
+    proc.on('exit', (code) => {
+      this.launchExit = { code }
+    })
     proc.unref()
   }
 
@@ -138,6 +158,7 @@ export class EmulatorLauncher {
     const deadline = Date.now() + timeoutMs
 
     while (Date.now() < deadline) {
+      if (this.launchExit) break
       try {
         const { stdout } = await execFileAsync(adb, ['devices'])
         const serials = stdout
@@ -156,6 +177,13 @@ export class EmulatorLauncher {
       } catch { /* not ready yet */ }
 
       await new Promise((r) => setTimeout(r, 2_000))
+    }
+
+    if (this.launchExit) {
+      const detail = this.recentStderr.length > 0 ? `: ${this.recentStderr.join(' | ')}` : ''
+      throw new PlatformError(
+        `Emulator for AVD "${avdName}" exited (${this.launchExit.code ?? 'no code'})${detail}`,
+      )
     }
 
     throw new PlatformError(`Could not find emulator serial for AVD "${avdName}" within ${timeoutMs / 1000}s`)

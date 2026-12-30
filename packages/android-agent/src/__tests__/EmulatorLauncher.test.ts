@@ -5,7 +5,12 @@ import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 // that receives its argv had nothing covering it, so dropping `opts` from the call inside `launch`
 // left the whole suite green while killing `-wipe-data` (#447) and `-no-audio` (#341) together.
 vi.mock('child_process', () => ({
-  spawn: vi.fn(() => ({ on: vi.fn(), unref: vi.fn() })),
+  spawn: vi.fn(() => ({
+    on: vi.fn(),
+    unref: vi.fn(),
+    stderr: { on: vi.fn() },
+    stdout: { on: vi.fn() },
+  })),
   execFile: vi.fn(),
   // `probeEmulator` reads `status` and `error` off the result rather than catching a throw, which
   // is also what makes both of its outcomes reachable from a test — this runner reports an error
@@ -17,6 +22,7 @@ vi.mock('child_process', () => ({
 // host that has an Android SDK installed.
 vi.mock('../sdk', () => ({ getEmulatorPath: () => '/fake/emulator', getAdbPath: () => '/fake/adb' }))
 
+import { EventEmitter } from 'events'
 import { spawn, spawnSync } from 'child_process'
 import { buildEmulatorArgs, EmulatorLauncher, findEmulatorPid, probeEmulator, stopEmulatorProcess } from '../EmulatorLauncher'
 
@@ -91,6 +97,28 @@ describe('EmulatorLauncher.launch', () => {
     vi.mocked(spawn).mockClear()
     new EmulatorLauncher().launch('Pixel', 8554, { audio: true })
     expect(argvOf()).not.toContain('-no-audio')
+  })
+
+  it('reports an emulator that exits before a serial appears, with its last error', async () => {
+    vi.useFakeTimers()
+    const stderr = new EventEmitter()
+    const proc = new EventEmitter() as EventEmitter & { stderr: EventEmitter; stdout: EventEmitter; unref: () => void }
+    proc.stderr = stderr
+    proc.stdout = new EventEmitter()
+    proc.unref = vi.fn()
+    vi.mocked(spawn).mockReturnValueOnce(proc as never)
+    const launcher = new EmulatorLauncher()
+    launcher.launch('Pixel', 8554)
+    stderr.emit('data', 'INFO | emulator start\n')
+    stderr.emit('data', 'ERROR | Could not start renderer\n')
+    proc.emit('exit', 1)
+
+    const pending = launcher.findSerial('Pixel', 30_000)
+    const assertion = expect(pending).rejects.toThrow(/exited \(1\).*Could not start renderer/)
+    await vi.runAllTimersAsync()
+    await assertion
+    expect(buildEmulatorArgs('Pixel', 8554)).toContain('host')
+    vi.useRealTimers()
   })
 })
 
