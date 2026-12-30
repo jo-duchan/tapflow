@@ -21,7 +21,8 @@ vi.mock('child_process', () => ({
 vi.mock('../sdk', () => ({ getEmulatorPath: () => '/fake/emulator', getAdbPath: () => '/fake/adb' }))
 
 import { EventEmitter } from 'events'
-import { writeSync } from 'fs'
+import { readdirSync, writeSync } from 'fs'
+import { tmpdir } from 'os'
 import { execFile, spawn, spawnSync } from 'child_process'
 import { buildEmulatorArgs, EmulatorLauncher, findEmulatorPid, probeEmulator, stopEmulatorProcess } from '../EmulatorLauncher'
 
@@ -175,6 +176,89 @@ describe('EmulatorLauncher.launch', () => {
     } finally {
       vi.mocked(execFile).mockReset()
       vi.useRealTimers()
+    }
+  })
+
+  it('keeps polling after a lock-loss exit while a surviving emulator is still offline', async () => {
+    vi.useFakeTimers()
+    const proc = new EventEmitter() as EventEmitter & { unref: () => void }
+    proc.unref = vi.fn()
+    vi.mocked(spawn).mockReturnValueOnce(proc as never)
+    vi.mocked(spawnSync).mockReturnValue({ status: 0, stdout: '4321\n', error: undefined } as never)
+    let devicesCalls = 0
+    vi.mocked(execFile).mockImplementation(((
+      _cmd: string,
+      args: string[],
+      cb: (err: Error | null, res: { stdout: string }) => void,
+    ) => {
+      if (args[0] === 'devices') {
+        devicesCalls += 1
+        cb(null, {
+          stdout: devicesCalls === 1
+            ? 'List of devices attached\nemulator-5554\toffline\n'
+            : 'List of devices attached\nemulator-5554\tdevice\n',
+        })
+      } else {
+        cb(null, { stdout: 'Pixel\n' })
+      }
+      return {} as never
+    }) as never)
+
+    try {
+      const launcher = new EmulatorLauncher()
+      launcher.launch('Pixel', 8554)
+      proc.emit('exit', 1)
+
+      const pending = launcher.findSerial('Pixel', 30_000)
+      await vi.advanceTimersByTimeAsync(2_000)
+      await expect(pending).resolves.toBe('emulator-5554')
+      expect(devicesCalls).toBe(2)
+    } finally {
+      vi.mocked(spawnSync).mockReturnValue({ status: 1, stdout: '', error: undefined } as never)
+      vi.mocked(execFile).mockReset()
+      vi.useRealTimers()
+    }
+  })
+
+  it('cleans up the temp log file on successful findSerial and on live timeout', async () => {
+    const logsFor = (avd: string) =>
+      readdirSync(tmpdir()).filter((f) => f.startsWith(`tapflow-emulator-${avd}-${process.pid}-`))
+
+    vi.mocked(execFile).mockImplementation(((
+      _cmd: string,
+      args: string[],
+      cb: (err: Error | null, res: { stdout: string }) => void,
+    ) => {
+      if (args[0] === 'devices') {
+        cb(null, { stdout: 'List of devices attached\nemulator-5554\tdevice\n' })
+      } else {
+        cb(null, { stdout: 'LogCleanOk\n' })
+      }
+      return {} as never
+    }) as never)
+
+    try {
+      const launcher = new EmulatorLauncher()
+      launcher.launch('LogCleanOk', 8554)
+      expect(logsFor('LogCleanOk').length).toBeGreaterThan(0)
+      await expect(launcher.findSerial('LogCleanOk', 1_000)).resolves.toBe('emulator-5554')
+      expect(logsFor('LogCleanOk')).toEqual([])
+
+      vi.mocked(execFile).mockImplementation(((
+        _cmd: string,
+        _args: string[],
+        cb: (err: Error | null, res: { stdout: string }) => void,
+      ) => {
+        cb(null, { stdout: 'List of devices attached\n' })
+        return {} as never
+      }) as never)
+
+      launcher.launch('LogCleanTimeout', 8556)
+      expect(logsFor('LogCleanTimeout').length).toBeGreaterThan(0)
+      await expect(launcher.findSerial('LogCleanTimeout', 0)).rejects.toThrow(/Could not find emulator serial/)
+      expect(logsFor('LogCleanTimeout')).toEqual([])
+    } finally {
+      vi.mocked(execFile).mockReset()
     }
   })
 

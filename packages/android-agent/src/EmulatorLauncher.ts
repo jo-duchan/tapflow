@@ -211,7 +211,10 @@ export class EmulatorLauncher {
           if (serial) return serial
         } catch { /* not ready yet */ }
 
-        if (launch?.exit || launch?.error) break
+        if (launch?.error) break
+        // A second launch losing the AVD lock exits while the surviving emulator may still
+        // be offline in adb; keep polling within the deadline as long as a qemu process holds it.
+        if (launch?.exit && probeEmulator(avdName).state !== 'running') break
 
         await new Promise<void>((resolve) => {
           const timer = setTimeout(() => {
@@ -253,7 +256,7 @@ export class EmulatorLauncher {
       if (launch && this.launches.get(avdName) === launch) {
         this.launches.delete(avdName)
       }
-      if (launch && (launch.exit || launch.error)) {
+      if (launch) {
         try { unlinkSync(launch.logPath) } catch { /* ignore */ }
       }
     }
